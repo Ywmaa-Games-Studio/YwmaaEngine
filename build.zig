@@ -17,16 +17,31 @@ const builtin = @import("builtin");
 //const android = @import("android");
 
 fn generate_version_string(allocator: std.mem.Allocator, major: i32, minor: i32) ![]u8 {
-    // Get current time as timespec
-    const now: i64 = std.time.milliTimestamp();
-
-    // Convert milliseconds to seconds
-    const seconds = @divTrunc(now, 1000);
-
+    const seconds: i64 = switch (builtin.os.tag) {
+        .linux => blk: {
+            var ts: std.os.linux.timespec = undefined;
+            const rc = std.os.linux.clock_gettime(.REALTIME, &ts);
+            if (rc != 0) break :blk 0;
+            break :blk @intCast(ts.sec);
+        },
+        .macos => blk: {
+            var ts: std.c.timespec = undefined;
+            _ = std.c.clock_gettime(.REALTIME, &ts);
+            break :blk @intCast(ts.sec);
+        },
+        .windows => blk: {
+            const ft = std.os.windows.ntdll.RtlGetSystemTimePrecise();
+            // Convert from Windows epoch (1601) to Unix epoch (1970)
+            // and from 100ns intervals to seconds
+            break :blk @divTrunc(ft - 116444736000000000, 10000000);
+        },
+        else => 0,
+    };
     return std.fmt.allocPrint(allocator, "{d}.{d} {d}", .{ major, minor, seconds });
 }
 
 pub fn build(b: *std.Build) !void {
+    const io = b.graph.io;
     const exe_name: []const u8 = "testbed";
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -42,22 +57,13 @@ pub fn build(b: *std.Build) !void {
     const version_str = generate_version_string(b.allocator, major, minor) catch unreachable;
 
     // Write to version.h
-    const out_path = "engine/src/version.h";
-    const file = try std.fs.cwd().createFile(out_path, .{ .truncate = true });
-    defer file.close();
-    var buf: [1024]u8 = undefined;
-    var file_writer = file.writer(&buf);
-
-    // Access the new interface part
-    const writer = &file_writer.interface;
-
-    try writer.print(
+    const wf = b.addWriteFiles();
+    _ = wf.add("version.h", try std.fmt.allocPrint(b.allocator,
         \\#pragma once
         \\
         \\#define YVERSION "{s}"
         \\
-    , .{version_str});
-    try writer.flush(); // flush to ensure buffered data is written
+    , .{version_str}));
 
     // Print it in the build output
     std.log.info("Generated version: {s}", .{version_str});
@@ -98,7 +104,9 @@ pub fn build(b: *std.Build) !void {
     try engine_flags.append("-Werror");
     try engine_flags.append("-Wno-gnu");
     try engine_flags.append("-Wno-missing-braces");
-
+    if (is_web) {
+        try engine_flags.append("-fno-sanitize=undefined");
+    }
     const testbed_flags = [_][]const u8{
         "-DYIMPORT",
     };
@@ -106,7 +114,6 @@ pub fn build(b: *std.Build) !void {
     // Testbed Flag -DYIMPORT
 
     const libengine = if (is_web) blk: {
-        // 1. Create a copy of the target query and add features
         var web_target = target.query;
         const wasm_features = std.Target.wasm.featureSet(&.{ .atomics, .bulk_memory });
         web_target.cpu_features_add = wasm_features;
@@ -118,6 +125,8 @@ pub fn build(b: *std.Build) !void {
                 .target = b.resolveTargetQuery(web_target),
                 .optimize = optimize,
                 .root_source_file = b.path("testbed/src/main.zig"),
+                .link_libc = true,
+                .sanitize_c = .off, // disable UBSan for emscripten
             }),
         });
     } else b.addLibrary(.{
@@ -126,38 +135,39 @@ pub fn build(b: *std.Build) !void {
         .root_module = b.createModule(.{
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
         }),
     });
-    libengine.addIncludePath(.{ .cwd_relative = "engine/src" });
+    libengine.root_module.addIncludePath(wf.getDirectory());
+    libengine.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
     if (target.result.os.tag == .linux) {
-        libengine.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers" });
-        libengine.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers/wayland" });
+        libengine.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers" });
+        libengine.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers/wayland" });
     }
-
     // Search for all C files in `src` and add them
     {
-        var dir = try std.fs.cwd().openDir("engine/src", .{ .iterate = true });
-
+        const cwd = std.Io.Dir.cwd();
+        var dir = try cwd.openDir(io, "engine/src", .{ .iterate = true });
+        defer dir.close(io);
         var walker = try dir.walk(b.allocator);
         defer walker.deinit();
 
         const allowed_exts = [_][]const u8{ ".c", ".m" };
-        while (try walker.next()) |entry| {
+        while (try walker.next(io)) |entry| {
             const ext = std.fs.path.extension(entry.basename);
             const include_file = for (allowed_exts) |e| {
-                if (std.mem.eql(u8, ext, e))
-                    break true;
+                if (std.mem.eql(u8, ext, e)) break true;
             } else false;
             if (include_file) {
                 std.debug.print("Engine: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
-                libengine.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "engine/src", entry.path })), .flags = engine_flags.items });
+                libengine.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "engine/src", entry.path })), .flags = engine_flags.items });
             }
         }
     }
     if (target.result.os.tag == .macos) {
-        libengine.linkFramework("Foundation");
-        libengine.linkFramework("Cocoa");
-        libengine.linkFramework("QuartzCore");
+        libengine.root_module.linkFramework("Foundation", .{});
+        libengine.root_module.linkFramework("Cocoa", .{});
+        libengine.root_module.linkFramework("QuartzCore", .{});
     }
     if (!is_web) {
         libengine.root_module.addRPathSpecial("$ORIGIN");
@@ -165,8 +175,6 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.addRPathSpecial("$ORIGIN/../lib");
         libengine.root_module.addRPathSpecial(".");
     }
-
-    libengine.linkLibC();
 
     var exe: *std.Build.Step.Compile = if (target.result.abi.isAndroid()) b.addLibrary(.{
         .name = exe_name,
@@ -186,20 +194,20 @@ pub fn build(b: *std.Build) !void {
     });
 
     if (is_web) {
-        libengine.addIncludePath(.{ .cwd_relative = "testbed/src" });
+        libengine.root_module.addIncludePath(.{ .cwd_relative = "testbed/src" });
     } else {
-        exe.addIncludePath(.{ .cwd_relative = "engine/src" });
-        exe.addIncludePath(.{ .cwd_relative = "testbed/src" });
+        exe.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
+        exe.root_module.addIncludePath(.{ .cwd_relative = "testbed/src" });
     }
     // Search for all C files in `src` and add them
     {
-        var dir = try std.fs.cwd().openDir("testbed/src", .{ .iterate = true });
+        var dir = try std.Io.Dir.cwd().openDir(io, "testbed/src", .{ .iterate = true });
 
         var walker = try dir.walk(b.allocator);
         defer walker.deinit();
 
         const allowed_exts = [_][]const u8{".c"};
-        while (try walker.next()) |entry| {
+        while (try walker.next(io)) |entry| {
             const ext = std.fs.path.extension(entry.basename);
             const include_file = for (allowed_exts) |e| {
                 if (std.mem.eql(u8, ext, e))
@@ -208,9 +216,9 @@ pub fn build(b: *std.Build) !void {
             if (include_file) {
                 std.debug.print("Testbed: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
                 if (is_web) {
-                    libengine.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed/src", entry.path })), .flags = &testbed_flags });
+                    libengine.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed/src", entry.path })), .flags = &testbed_flags });
                 } else {
-                    exe.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed/src", entry.path })), .flags = &testbed_flags });
+                    exe.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed/src", entry.path })), .flags = &testbed_flags });
                 }
             }
         }
@@ -226,21 +234,21 @@ pub fn build(b: *std.Build) !void {
         }),
     });
     if (is_web) {
-        libengine.addIncludePath(.{ .cwd_relative = "testbed_lib/src" });
+        libengine.root_module.addIncludePath(.{ .cwd_relative = "testbed_lib/src" });
     } else {
         // we are using stuff from the engine
-        testbed_lib.addIncludePath(.{ .cwd_relative = "engine/src" });
-        testbed_lib.addIncludePath(.{ .cwd_relative = "testbed_lib/src" });
-        testbed_lib.linkLibrary(libengine);
+        testbed_lib.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
+        testbed_lib.root_module.addIncludePath(.{ .cwd_relative = "testbed_lib/src" });
+        testbed_lib.root_module.linkLibrary(libengine);
     }
     {
-        var dir = try std.fs.cwd().openDir("testbed_lib/src", .{ .iterate = true });
+        var dir = try std.Io.Dir.cwd().openDir(io, "testbed_lib/src", .{ .iterate = true });
 
         var walker = try dir.walk(b.allocator);
         defer walker.deinit();
 
         const allowed_exts = [_][]const u8{".c"};
-        while (try walker.next()) |entry| {
+        while (try walker.next(io)) |entry| {
             const ext = std.fs.path.extension(entry.basename);
             const include_file = for (allowed_exts) |e| {
                 if (std.mem.eql(u8, ext, e))
@@ -249,9 +257,9 @@ pub fn build(b: *std.Build) !void {
             if (include_file) {
                 std.debug.print("Testbed Lib: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
                 if (is_web) {
-                    libengine.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed_lib/src", entry.path })), .flags = engine_flags.items });
+                    libengine.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed_lib/src", entry.path })), .flags = engine_flags.items });
                 } else {
-                    testbed_lib.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed_lib/src", entry.path })), .flags = engine_flags.items });
+                    testbed_lib.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed_lib/src", entry.path })), .flags = engine_flags.items });
                 }
             }
         }
@@ -262,26 +270,29 @@ pub fn build(b: *std.Build) !void {
     const webgpu_plugin = b.addLibrary(.{ //addStaticLibrary/addSharedLibrary
         .linkage = .dynamic, // make it a shared library
         .name = "webgpu_renderer",
-        .root_module = b.createModule(.{ .target = target, .optimize = optimize }),
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
     });
     if (is_web) {
-        libengine.addIncludePath(.{ .cwd_relative = "webgpu_renderer/src" });
+        libengine.root_module.addIncludePath(.{ .cwd_relative = "webgpu_renderer/src" });
     } else {
         // we are using stuff from the engine
-        webgpu_plugin.addIncludePath(.{ .cwd_relative = "engine/src" });
-        webgpu_plugin.addIncludePath(.{ .cwd_relative = "webgpu_renderer/src" });
-        webgpu_plugin.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers" });
-        webgpu_plugin.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers/wayland" });
-        webgpu_plugin.linkLibC();
+        webgpu_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
+        webgpu_plugin.root_module.addIncludePath(.{ .cwd_relative = "webgpu_renderer/src" });
+        webgpu_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers" });
+        webgpu_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers/wayland" });
     }
     {
-        var dir = try std.fs.cwd().openDir("webgpu_renderer/src", .{ .iterate = true });
+        var dir = try std.Io.Dir.cwd().openDir(io, "webgpu_renderer/src", .{ .iterate = true });
 
         var walker = try dir.walk(b.allocator);
         defer walker.deinit();
 
         const allowed_exts = [_][]const u8{".c"};
-        while (try walker.next()) |entry| {
+        while (try walker.next(io)) |entry| {
             const ext = std.fs.path.extension(entry.basename);
             const include_file = for (allowed_exts) |e| {
                 if (std.mem.eql(u8, ext, e))
@@ -290,9 +301,9 @@ pub fn build(b: *std.Build) !void {
             if (include_file) {
                 std.debug.print("Webgpu Renderer Plugin: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
                 if (is_web) {
-                    libengine.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "webgpu_renderer/src", entry.path })), .flags = engine_flags.items });
+                    libengine.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "webgpu_renderer/src", entry.path })), .flags = engine_flags.items });
                 } else {
-                    webgpu_plugin.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "webgpu_renderer/src", entry.path })), .flags = engine_flags.items });
+                    webgpu_plugin.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "webgpu_renderer/src", entry.path })), .flags = engine_flags.items });
                 }
             }
         }
@@ -335,12 +346,12 @@ pub fn build(b: *std.Build) !void {
             .install_subdir = "bin/",
             .include_extensions = &.{".dll"},
         });
-        webgpu_plugin.addLibraryPath(lib_file);
-        webgpu_plugin.linkSystemLibrary2("wgpu_native.dll", .{
+        webgpu_plugin.root_module.addLibraryPath(lib_file);
+        webgpu_plugin.root_module.linkSystemLibrary("wgpu_native.dll", .{
             .use_pkg_config = .no,
             .preferred_link_mode = .dynamic,
         });
-        //libengine.linkSystemLibrary2("wgpu_native", .{
+        //libengine.linkSystemLibrary("wgpu_native", .{
         //    .use_pkg_config = .no,
         //    .preferred_link_mode = .static,
         //});
@@ -351,14 +362,14 @@ pub fn build(b: *std.Build) !void {
         //    .install_subdir = "lib/",
         //    .include_extensions = &.{ ".dylib", ".so" },
         //});
-        webgpu_plugin.addLibraryPath(lib_file);
-        webgpu_plugin.linkSystemLibrary2("wgpu_native", .{
+        webgpu_plugin.root_module.addLibraryPath(lib_file);
+        webgpu_plugin.root_module.linkSystemLibrary("wgpu_native", .{
             .use_pkg_config = .no,
             .preferred_link_mode = .dynamic,
         });
     }
     if (!is_web) {
-        webgpu_plugin.linkLibrary(libengine);
+        webgpu_plugin.root_module.linkLibrary(libengine);
     }
     //END ************ WEBGPU RENDERER PLUGIN ************//
 
@@ -370,23 +381,24 @@ pub fn build(b: *std.Build) !void {
             .root_module = b.createModule(.{
                 .target = target,
                 .optimize = optimize,
+                .link_libc = true,
             }),
         });
         // we are using stuff from the engine
-        vulkan_plugin.addIncludePath(.{ .cwd_relative = "engine/src" });
-        vulkan_plugin.addIncludePath(.{ .cwd_relative = "vulkan_renderer/src" });
-        vulkan_plugin.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers" });
-        vulkan_plugin.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers/wayland" });
+        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
+        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/src" });
+        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers" });
+        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers/wayland" });
         // Vullkan Headers extracted from: https://github.com/hexops/vulkan-headers
-        vulkan_plugin.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/vulkan_headers" });
+        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/vulkan_headers" });
         {
-            var dir = try std.fs.cwd().openDir("vulkan_renderer/src", .{ .iterate = true });
+            var dir = try std.Io.Dir.cwd().openDir(io, "vulkan_renderer/src", .{ .iterate = true });
 
             var walker = try dir.walk(b.allocator);
             defer walker.deinit();
 
             const allowed_exts = [_][]const u8{".c"};
-            while (try walker.next()) |entry| {
+            while (try walker.next(io)) |entry| {
                 const ext = std.fs.path.extension(entry.basename);
                 const include_file = for (allowed_exts) |e| {
                     if (std.mem.eql(u8, ext, e))
@@ -394,11 +406,10 @@ pub fn build(b: *std.Build) !void {
                 } else false;
                 if (include_file) {
                     std.debug.print("Vulkan Renderer Plugin: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
-                    vulkan_plugin.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "vulkan_renderer/src", entry.path })), .flags = engine_flags.items });
+                    vulkan_plugin.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "vulkan_renderer/src", entry.path })), .flags = engine_flags.items });
                 }
             }
         }
-        vulkan_plugin.linkLibC();
 
         const glslang_lib = b.addLibrary(.{
             .name = "glslang_compiler",
@@ -406,14 +417,15 @@ pub fn build(b: *std.Build) !void {
             .root_module = b.createModule(.{
                 .target = target,
                 .optimize = optimize,
+                .link_libc = true,
+                .link_libcpp = true,
             }),
         });
-        glslang_lib.linkLibCpp();
-        glslang_lib.linkLibC();
-        glslang_lib.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang" });
-        glslang_lib.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/glslang" });
-        glslang_lib.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/SPIRV" });
-        glslang_lib.addCSourceFiles(.{
+
+        glslang_lib.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang" });
+        glslang_lib.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/glslang" });
+        glslang_lib.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/SPIRV" });
+        glslang_lib.root_module.addCSourceFiles(.{
             .files = &[_][]const u8{
                 //"thirdparty/glslang/glslang/Include/glslang_c_interface.h"
                 //cinterface
@@ -478,14 +490,14 @@ pub fn build(b: *std.Build) !void {
             },
             .flags = &[_][]const u8{},
         });
-        vulkan_plugin.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang" });
-        vulkan_plugin.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/glslang" });
-        vulkan_plugin.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/SPIRV" });
-        vulkan_plugin.linkLibrary(glslang_lib);
+        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang" });
+        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/glslang" });
+        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/SPIRV" });
+        vulkan_plugin.root_module.linkLibrary(glslang_lib);
         vulkan_plugin.root_module.addRPathSpecial("$ORIGIN/Engine");
         vulkan_plugin.root_module.addRPathSpecial("$ORIGIN/../lib");
         vulkan_plugin.root_module.addRPathSpecial("$ORIGIN");
-        vulkan_plugin.linkLibrary(libengine);
+        vulkan_plugin.root_module.linkLibrary(libengine);
         //END ************ VULKAN RENDERER PLUGIN ************//
 
         b.installArtifact(glslang_lib); //use this when the glslang_lib is compiled as a shared library
@@ -495,7 +507,7 @@ pub fn build(b: *std.Build) !void {
         exe.root_module.addRPathSpecial("$ORIGIN/../lib");
         exe.root_module.addRPathSpecial("$ORIGIN");
         exe.root_module.addRPathSpecial(".");
-        exe.linkLibrary(libengine);
+        exe.root_module.linkLibrary(libengine);
         b.installArtifact(libengine); //use this when the engine is compiled as a shared library
         b.installArtifact(exe);
         b.installArtifact(webgpu_plugin); //use this when the webgpu_plugin is compiled as a shared library
@@ -515,30 +527,30 @@ pub fn build(b: *std.Build) !void {
         std.debug.print("Using emcc at: {s}\n", .{emcc_path});
 
         // Check if emsdk is already installed
-        if (!fileExists(install_marker)) {
+        if (!fileExists(io, install_marker)) {
             std.debug.print("Installing emsdk latest...\n", .{});
             const install_args = [_][]const u8{ emsdk_path, "install", "latest" };
-            if (!runCommand(install_args)) {
+            if (!runCommand(io, install_args)) {
                 std.debug.print("Failed to activate emsdk\n", .{});
                 @panic("emsdk activate failed");
             }
 
             const activate_args = [_][]const u8{ emsdk_path, "activate", "latest" };
-            if (!runCommand(activate_args)) {
+            if (!runCommand(io, activate_args)) {
                 std.debug.print("Failed to activate emsdk\n", .{});
                 @panic("emsdk activate failed");
             }
 
             // Create marker file to avoid re-installing next time
-            createEmptyFile(install_marker) catch @panic("Failed to create marker file");
+            createEmptyFile(io, install_marker) catch @panic("Failed to create marker file");
         } else {
             std.debug.print("emsdk already installed, skipping install.\n", .{});
         }
 
         // get headers like webgpu headers
-        libengine.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ emsdk_sysroot, "include" }) });
+        libengine.root_module.addSystemIncludePath(.{ .cwd_relative = b.pathJoin(&.{ emsdk_sysroot, "include" }) });
         const webgpu_include = b.pathJoin(&.{ emsdk_emdawnwebgpu_pkg, "webgpu", "include" });
-        libengine.addSystemIncludePath(.{ .cwd_relative = webgpu_include });
+        libengine.root_module.addSystemIncludePath(.{ .cwd_relative = webgpu_include });
 
         // --- emcc warm step ---
         var warmup_args: [][]const u8 = undefined;
@@ -708,13 +720,13 @@ pub fn build(b: *std.Build) !void {
     //unit_tests.addIncludePath(.{ .cwd_relative = "test/src" });
     //// Search for all C/C++ files in `src` and add them
     //{
-    //    var dir = try std.fs.cwd().openDir("test/src", .{ .iterate = true });
+    //    var dir = try std.Io.Dir.cwd().openDir(io, "test/src", .{ .iterate = true });
     //
     //    var walker = try dir.walk(b.allocator);
     //    defer walker.deinit();
     //
     //    const allowed_exts = [_][]const u8{".c"};
-    //    while (try walker.next()) |entry| {
+    //    while (try walker.next(io)) |entry| {
     //        const ext = std.fs.path.extension(entry.basename);
     //        const include_file = for (allowed_exts) |e| {
     //            if (std.mem.eql(u8, ext, e))
@@ -780,38 +792,32 @@ pub fn build(b: *std.Build) !void {
     //    b.getInstallStep().dependOn(&android_lib_step.step);
 }
 
-fn fileExists(path: []const u8) bool {
-    const file_result = std.fs.cwd().openFile(path, .{}) catch return false;
-    defer file_result.close();
+fn fileExists(io: std.Io, path: []const u8) bool {
+    const file_result = std.Io.Dir.cwd().openFile(io, path, .{}) catch return false;
+    defer file_result.close(io);
     return true;
 }
 
-fn createEmptyFile(path: []const u8) !void {
-    const file = try std.fs.cwd().createFile(path, .{});
-    file.close();
+fn createEmptyFile(io: std.Io, path: []const u8) !void {
+    const file = try std.Io.Dir.cwd().createFile(io, path, .{});
+    file.close(io);
 }
 
-fn runCommand(argv: [3][]const u8) bool {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    var arena = std.heap.ArenaAllocator.init(gpa.allocator());
-    defer arena.deinit();
-
-    var child = std.process.Child.init(&argv, arena.allocator());
-    //child.cwd = cwd;
-    child.stdin_behavior = .Ignore;
-
-    child.spawn() catch |err| {
+fn runCommand(io: std.Io, argv: [3][]const u8) bool {
+    var child = std.process.spawn(io, .{
+        .argv = &argv,
+        .stdin = .ignore,
+    }) catch |err| {
         std.debug.print("Failed to spawn child process: {}\n", .{err});
         return false;
     };
 
     std.debug.print("Child process spawned successfully.\n", .{});
 
-    const term = child.wait() catch |err| {
+    const term = child.wait(io) catch |err| {
         std.debug.print("Error while waiting for child process: {}\n", .{err});
         return false;
     };
 
-    return term == .Exited and term.Exited == 0;
+    return term == .exited and term.exited == 0;
 }

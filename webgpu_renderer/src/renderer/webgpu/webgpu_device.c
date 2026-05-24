@@ -80,7 +80,7 @@ b8 webgpu_device_create(WEBGPU_CONTEXT* context){
     if (!post_adapter_request(context)) {
         return false;
     }
-    
+
     return post_device_request(context);
 }
 
@@ -171,7 +171,7 @@ b8 post_device_request(WEBGPU_CONTEXT* context){
     PRINT_TRACE("device.maxSampledTexturesPerShaderStage: %i", context->device_supported_limits.maxSampledTexturesPerShaderStage);
 #endif
     //context->swapchain_format = wgpuSurfaceGetPreferredFormat(context->surface, context->adapter); This changed to the code below
-    WGPUSurfaceCapabilities capabilities;
+    WGPUSurfaceCapabilities capabilities = {0};
     wgpuSurfaceGetCapabilities( context->surface, context->adapter, &capabilities );
     //context->swapchain_format = capabilities.formats[0];
     // currently use linear format
@@ -407,4 +407,3 @@ WGPUNativeLimits get_required_limits(WEBGPU_CONTEXT* context) {
     return requiredLimits;
 }
 #endif
-

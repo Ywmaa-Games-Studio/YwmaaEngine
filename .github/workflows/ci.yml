@@ -16,7 +16,7 @@ on:
       - "**.md"
       - "LICENSE**"
 env:
- ZIG_VERSION: "0.15.1"
+  ZIG_VERSION: "0.16.0"
 jobs:
   x86_64-linux-to-x86_64-linux:
     runs-on: ubuntu-latest
@@ -63,7 +63,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v2
         with:
-          submodules: recursive   # this automatically fetches submodules
+          submodules: recursive # this automatically fetches submodules
       - name: Setup Zig
         run: |
           sudo apt install xz-utils

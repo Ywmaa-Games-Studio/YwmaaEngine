@@ -10,6 +10,7 @@
 
 # Zig Compiler folders
 .zig-cache/*
+zig-pkg/*
 zig-out/*
 
 # Generated files

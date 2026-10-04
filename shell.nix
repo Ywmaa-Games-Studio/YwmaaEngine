@@ -24,6 +24,9 @@ with pkgs;
     renderdoc           # Graphics debugger
     #tracy               # Graphics profiler
     vulkan-tools-lunarg # vkconfig
+
+    #OpenXR (VR, run with --xr). The runtime comes from your system (SteamVR, Monado, ...).
+    openxr-loader
     gdb # Debugger for vs code
 
     clang-tools
@@ -38,7 +41,7 @@ with pkgs;
   ];
 
   #These are only specific to NixOS because it doesn't provide it at runtime
-  LD_LIBRARY_PATH = "${pkgs.wayland}/lib:${pkgs.xorg.libX11}/lib:${pkgs.xorg.libxcb}/lib:${vulkan-loader}/lib:${vulkan-validation-layers}/lib";
+  LD_LIBRARY_PATH = "${pkgs.wayland}/lib:${pkgs.xorg.libX11}/lib:${pkgs.xorg.libxcb}/lib:${vulkan-loader}/lib:${vulkan-validation-layers}/lib:${openxr-loader}/lib";
 
   # Android SDK build-tools (zipalign, aapt2) need their bundled libc++, otherwise nix-ld's
   # libc++.so (a linker script) is picked up and they fail with "file too short".

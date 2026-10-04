@@ -166,7 +166,8 @@ b8 render_view_skybox_on_render(const struct RENDER_VIEW* self, const struct REN
             }
 
             // Get the view matrix, but zero out the position so the skybox stays put on screen.
-            Matrice4 view_matrix = camera_view_get(data->world_camera);
+            // Taken from the packet rather than the camera, so XR can render it per eye.
+            Matrice4 view_matrix = packet->view_matrix;
             view_matrix.data[12] = 0.0f;
             view_matrix.data[13] = 0.0f;
             view_matrix.data[14] = 0.0f;

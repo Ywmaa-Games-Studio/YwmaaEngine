@@ -11,6 +11,7 @@
 #include "core/event.h"
 #include "input/input.h"
 #include "platform/platform.h"
+#include "platform/xr/platform_xr.h"
 #include "systems/resource_system.h"
 #include "systems/shader_system.h"
 #include "renderer/renderer_frontend.h"
@@ -174,6 +175,14 @@ static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICAT
         return false;
     }
 
+    // XR system, before the renderer since it renders through it.
+    if (platform_xr_requested()) {
+        if (!systems_manager_register(state, Y_SYSTEM_TYPE_XR, platform_xr_system_startup, platform_xr_system_shutdown, platform_xr_system_update, (void*)app_config->name)) {
+            PRINT_ERROR("Failed to register XR system.");
+            return false;
+        }
+    }
+
     // Renderer system
     RENDERER_SYSTEM_CONFIG renderer_sys_config = {0};
     renderer_sys_config.application_name = app_config->name;
@@ -247,6 +256,10 @@ static void shutdown_known_systems(SYSTEMS_MANAGER_STATE* state) {
     state->systems[Y_SYSTEM_TYPE_JOB].shutdown(state->systems[Y_SYSTEM_TYPE_JOB].state);
     state->systems[Y_SYSTEM_TYPE_SHADER].shutdown(state->systems[Y_SYSTEM_TYPE_SHADER].state);
     state->systems[Y_SYSTEM_TYPE_RENDERER].shutdown(state->systems[Y_SYSTEM_TYPE_RENDERER].state);
+    // After the renderer, which owns the XR swapchains and session.
+    if (state->systems[Y_SYSTEM_TYPE_XR].shutdown) {
+        state->systems[Y_SYSTEM_TYPE_XR].shutdown(state->systems[Y_SYSTEM_TYPE_XR].state);
+    }
 
     state->systems[Y_SYSTEM_TYPE_RESOURCE].shutdown(state->systems[Y_SYSTEM_TYPE_RESOURCE].state);
     state->systems[Y_SYSTEM_TYPE_PLATFORM].shutdown(state->systems[Y_SYSTEM_TYPE_PLATFORM].state);

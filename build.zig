@@ -51,6 +51,12 @@ pub fn build(b: *std.Build) !void {
     }
     // Android is built for one ABI at a time, e.g. -Dtarget=aarch64-linux-android
     const is_android = target.result.abi.isAndroid();
+    // Android only: an APK for standalone VR headsets (Meta Quest, ...) which always runs in OpenXR.
+    // On desktop, XR is chosen at runtime instead (--xr).
+    const openxr = b.option(bool, "openxr", "Android: build for standalone OpenXR headsets (Meta Quest, ...)") orelse false;
+    // Android only: Vulkan validation layer to package, for debugging GPU errors on device.
+    // Prebuilt ones: https://github.com/KhronosGroup/Vulkan-ValidationLayers/releases (android-binaries)
+    const android_validation_layer = b.option([]const u8, "android-validation-layer", "Android: path to a libVkLayer_khronos_validation.so to package (enables Vulkan validation in Debug builds)");
     if (is_android) {
         std.debug.print("Building for Android...\n", .{});
     }
@@ -80,7 +86,7 @@ pub fn build(b: *std.Build) !void {
         // Uses $ANDROID_HOME (or $ANDROID_SDK_ROOT), the versions below must be installed there.
         const android_sdk = android.Sdk.create(b, .{});
         const apk = android_sdk.createApk(.{
-            .name = "YwmaaEngine",
+            .name = if (openxr) "YwmaaEngineXR" else "YwmaaEngine",
             .api_level = .android15,
             .build_tools_version = "35.0.0",
             .ndk_version = "28.0.13004108",
@@ -88,8 +94,25 @@ pub fn build(b: *std.Build) !void {
 
         const key_store_file = android_sdk.createKeyStore(.example);
         apk.setKeyStore(key_store_file);
-        apk.setAndroidManifest(b.path("android/AndroidManifest.xml"));
+        apk.setAndroidManifest(b.path(if (openxr) "android/AndroidManifest.openxr.xml" else "android/AndroidManifest.xml"));
+        if (openxr) {
+            // The Khronos OpenXR loader, it finds the headset's runtime. Loaded at runtime by the engine.
+            switch (target.result.cpu.arch) {
+                .aarch64 => apk.addLibraryFile(.arm64_v8a, b.path("engine/thirdparty/openxr/android/arm64-v8a/libopenxr_loader.so")),
+                .arm => apk.addLibraryFile(.armeabi_v7a, b.path("engine/thirdparty/openxr/android/armeabi-v7a/libopenxr_loader.so")),
+                .x86_64 => apk.addLibraryFile(.x86_64, b.path("engine/thirdparty/openxr/android/x86_64/libopenxr_loader.so")),
+                else => std.debug.print("No OpenXR loader for this Android target, XR won't be available.\n", .{}),
+            }
+        }
         apk.addResourceDirectory(b.path("android/res"));
+        if (android_validation_layer) |layer_path| {
+            switch (target.result.cpu.arch) {
+                .aarch64 => apk.addLibraryFile(.arm64_v8a, .{ .cwd_relative = layer_path }),
+                .arm => apk.addLibraryFile(.armeabi_v7a, .{ .cwd_relative = layer_path }),
+                .x86_64 => apk.addLibraryFile(.x86_64, .{ .cwd_relative = layer_path }),
+                else => {},
+            }
+        }
 
         // Assets are packed into the APK, then extracted to internal storage on first launch.
         // The manifest lists them, since Android can't enumerate APK asset subdirectories.
@@ -151,6 +174,7 @@ pub fn build(b: *std.Build) !void {
     });
     libengine.root_module.addIncludePath(wf.getDirectory());
     libengine.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
+    libengine.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/openxr/include" });
     if (target.result.os.tag == .linux) {
         libengine.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers" });
         libengine.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers/wayland" });
@@ -215,6 +239,14 @@ pub fn build(b: *std.Build) !void {
             .optimize = optimize,
         }),
     });
+
+    // Build options for testbed/src/main.zig (which is the engine's root on the web).
+    const build_options = b.addOptions();
+    build_options.addOption(bool, "openxr", openxr);
+    exe.root_module.addOptions("build_options", build_options);
+    if (is_web) {
+        libengine.root_module.addOptions("build_options", build_options);
+    }
 
     if (is_web) {
         libengine.root_module.addIncludePath(.{ .cwd_relative = "testbed/src" });
@@ -425,6 +457,7 @@ pub fn build(b: *std.Build) !void {
         // we are using stuff from the engine
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/src" });
+        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/openxr/include" });
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers" });
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "engine/thirdparty/linuxbsd_headers/wayland" });
         // Vullkan Headers extracted from: https://github.com/hexops/vulkan-headers

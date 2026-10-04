@@ -1,7 +1,10 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const build_options = @import("build_options");
 
 pub extern fn engine_main(backend: RendererBackend) i32;
+// Asks the engine to render in VR through OpenXR (Vulkan only), see engine/src/platform/xr/platform_xr.h
+extern fn platform_xr_request() void;
 
 // The main entry point of the application.
 
@@ -31,10 +34,16 @@ fn android_main(app: *anyopaque) callconv(.c) void {
         const value = std.mem.sliceTo(&value_buffer, 0);
         backend = std.meta.stringToEnum(RendererBackend, value) orelse .VULKAN;
     }
+    // Headset builds (-Dopenxr=true) always run in VR, which needs Vulkan.
+    if (build_options.openxr) {
+        platform_xr_request();
+        backend = .VULKAN;
+    }
     _ = engine_main(backend);
     // The engine's global state can't be re-initialized, so don't let Android
-    // reuse this process if the app is launched again.
-    std.process.exit(0);
+    // reuse this process if the app is launched again. _exit skips static destructors,
+    // which crash in some system libraries when run from this thread (seen on Quest).
+    std.c._exit(0);
 }
 comptime {
     if (builtin.abi.isAndroid()) {
@@ -63,6 +72,10 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             };
             std.debug.print("Renderer set to: {s}\n", .{value});
+        } else if (std.mem.eql(u8, arg, "--xr")) {
+            // Render in VR through OpenXR when a runtime and headset are available (Vulkan only).
+            platform_xr_request();
+            backend = .VULKAN;
         }
     }
 

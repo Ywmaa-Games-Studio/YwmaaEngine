@@ -33,6 +33,7 @@
 #include "debug_console.h"
 #include "game_commands.h"
 #include "game_keybinds.h"
+#include "game_xr_controls.h"
 // TODO: end temp
 
 b8 configure_render_views(APPLICATION_CONFIG* config);
@@ -454,6 +455,7 @@ VSync: %s Drawn: %-5u Hovered: %s%u",
     debug_console_update(&((TESTBED_GAME_STATE*)application_instance->state)->debug_console);
 
     game_touch_controls_update(application_instance, p_frame_data->delta_time);
+    game_xr_controls_update(application_instance, p_frame_data->delta_time);
 
     clock_update(&state->update_clock);
     state->last_update_elapsed = state->update_clock.elapsed;

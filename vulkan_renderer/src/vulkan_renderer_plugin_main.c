@@ -56,6 +56,9 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->depth_attachment_get = vulkan_renderer_depth_attachment_get;
     out_renderer_backend->window_attachment_index_get = vulkan_renderer_window_attachment_index_get;
     out_renderer_backend->window_attachment_count_get = vulkan_renderer_window_attachment_count_get;
+    out_renderer_backend->xr_eye_count_get = vulkan_renderer_xr_eye_count_get;
+    out_renderer_backend->xr_eye_begin = vulkan_renderer_xr_eye_begin;
+    out_renderer_backend->xr_eye_size_get = vulkan_renderer_xr_eye_size_get;
 
     out_renderer_backend->is_multithreaded = vulkan_renderer_is_multithreaded;
     out_renderer_backend->flag_enabled_get = vulkan_renderer_flag_enabled_get;

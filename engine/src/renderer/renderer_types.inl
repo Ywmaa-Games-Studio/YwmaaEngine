@@ -556,6 +556,30 @@ typedef struct RENDERER_PLUGIN {
     u8 (*window_attachment_count_get)(struct RENDERER_PLUGIN* plugin);
 
     /**
+     * @brief Returns the number of XR eyes to render this frame, or 0 when not rendering in XR.
+     * Optional, only for plugins supporting XR. Valid after frame_begin.
+     *
+     * @param plugin A pointer to the renderer plugin interface.
+     */
+    u8 (*xr_eye_count_get)(struct RENDERER_PLUGIN* plugin);
+
+    /**
+     * @brief Makes the following rendering target the given XR eye. Optional.
+     *
+     * @param plugin A pointer to the renderer plugin interface.
+     * @param eye The eye index, less than xr_eye_count_get().
+     * @return The window attachment index of the eye's image.
+     */
+    u8 (*xr_eye_begin)(struct RENDERER_PLUGIN* plugin, u8 eye);
+
+    /**
+     * @brief Obtains the size of the XR eye images, which views render at in XR. Optional.
+     *
+     * @return True when rendering in XR; otherwise false.
+     */
+    b8 (*xr_eye_size_get)(struct RENDERER_PLUGIN* plugin, u32* out_width, u32* out_height);
+
+    /**
      * @brief Indicates if the renderer is capable of multi-threading.
      *
      * @param plugin A pointer to the renderer plugin interface.

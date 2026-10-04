@@ -40,3 +40,8 @@ void vulkan_command_buffer_end_single_use(
     VkCommandPool pool,
     VULKAN_COMMAND_BUFFER* command_buffer,
     VkQueue queue);
+
+/**
+ * @brief The graphics command buffer being recorded this frame (see VULKAN_CONTEXT::command_buffer_index).
+ */
+VULKAN_COMMAND_BUFFER* vulkan_command_buffer_current(VULKAN_CONTEXT* context);

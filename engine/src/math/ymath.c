@@ -26,6 +26,10 @@ f32 yacos(f32 x) {
     return acosf(x);
 }
 
+f32 yatan2(f32 y, f32 x) {
+    return atan2f(y, x);
+}
+
 f32 ysqrt(f32 x) {
     return sqrtf(x);
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "defines.h"
+#include "math/math_types.h"
 
 struct KEYMAP;
 struct FRAME_DATA;
@@ -229,6 +230,46 @@ YAPI b8 input_get_touch(u32 index, INPUT_TOUCH* out_touch);
  * @return True if the finger was on the screen in the previous frame; otherwise false (it was just pressed).
  */
 YAPI b8 input_get_previous_touch(u32 id, INPUT_TOUCH* out_touch);
+
+// XR (VR) input
+typedef enum E_XR_HAND {
+    XR_HAND_LEFT = 0,
+    XR_HAND_RIGHT = 1,
+    XR_HAND_COUNT = 2
+} E_XR_HAND;
+
+typedef struct INPUT_XR_CONTROLLER {
+    /** @brief True while the controller's pose is being tracked. */
+    b8 active;
+    /** @brief Grip pose in the XR tracking space (meters), same space as the head pose. */
+    Vector3 position;
+    Quaternion orientation;
+    /** @brief Thumbstick (or trackpad), -1..1 with +y forward/up. */
+    Vector2 thumbstick;
+    /** @brief Analog trigger and grip, 0..1. */
+    f32 trigger;
+    f32 grip;
+    /** @brief A/X button. */
+    b8 primary_button;
+    /** @brief B/Y button. */
+    b8 secondary_button;
+    b8 thumbstick_click;
+    b8 menu_button;
+} INPUT_XR_CONTROLLER;
+
+/** @brief True while an XR session is running and feeding head/controller input. */
+YAPI b8 input_xr_active(void);
+/**
+ * @brief Obtains the headset pose in the XR tracking space (meters).
+ * @return True if the head is tracked; otherwise false.
+ */
+YAPI b8 input_get_xr_head(Vector3* out_position, Quaternion* out_orientation);
+YAPI void input_get_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller);
+YAPI void input_get_previous_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller);
+
+void input_process_xr_active(b8 active);
+void input_process_xr_head(b8 tracked, Vector3 position, Quaternion orientation);
+void input_process_xr_controller(E_XR_HAND hand, const INPUT_XR_CONTROLLER* controller);
 
 void input_process_touch_pressed(u32 id, i16 x, i16 y);
 void input_process_touch_moved(u32 id, i16 x, i16 y);

@@ -6,6 +6,7 @@
 **/
 
 #include "../platform.h"
+#include "platform_android.h"
 
 #if defined(YPLATFORM_ANDROID)
 
@@ -101,6 +102,11 @@ void platform_android_set_app(void* app) {
     if (chdir(android_app_ptr->activity->internalDataPath) != 0) {
         __android_log_print(ANDROID_LOG_ERROR, "YwmaaEngine", "Failed to chdir to '%s' (errno=%i)", android_app_ptr->activity->internalDataPath, errno);
     }
+}
+
+void platform_android_jni_get(void** out_vm, void** out_activity) {
+    *out_vm = android_app_ptr ? android_app_ptr->activity->vm : 0;
+    *out_activity = android_app_ptr ? android_app_ptr->activity->clazz : 0;
 }
 
 b8 platform_android_get_launch_extra(const char* name, char* out_value, u32 out_size) {

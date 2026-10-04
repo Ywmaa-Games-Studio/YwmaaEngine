@@ -17,6 +17,7 @@
 #include "systems/camera_system.h"
 #include "systems/render_view_system.h"
 #include "systems/layers_system.h"
+#include "platform/xr/platform_xr.h"
 
 typedef struct RENDERER_SYSTEM_STATE {
     RENDERER_PLUGIN plugin;
@@ -88,6 +89,12 @@ E_RENDERER_BACKEND_API renderer_get_backend_api(void) {
 void renderer_on_resized(u16 width, u16 height) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (state_ptr) {
+        // In XR, views render at the headset's eye image size, not the window's.
+        u32 eye_width, eye_height;
+        if (state_ptr->plugin.xr_eye_size_get && state_ptr->plugin.xr_eye_size_get(&state_ptr->plugin, &eye_width, &eye_height)) {
+            width = (u16)eye_width;
+            height = (u16)eye_height;
+        }
         // Flag as resizing and store the change, but wait to regenerate.
         state_ptr->resizing = true;
         state_ptr->framebuffer_width = width;
@@ -97,6 +104,81 @@ void renderer_on_resized(u16 width, u16 height) {
     } else {
         PRINT_WARNING("renderer backend does not exist to accept resize: %i %i", width, height);
     }
+}
+
+// Clip planes for the XR eye projections, same as the world view's.
+#define XR_NEAR_CLIP 0.1f
+#define XR_FAR_CLIP 1000.0f
+// Max views in a packet that XR can override matrices for.
+#define XR_MAX_PACKET_VIEWS 16
+
+// Asymmetric perspective projection from an XR eye's field of view, same conventions as Matrice4_perspective.
+static Matrice4 xr_eye_projection(const PLATFORM_XR_EYE* eye, f32 near_clip, f32 far_clip) {
+    f32 tan_left = ytan(eye->angle_left);
+    f32 tan_right = ytan(eye->angle_right);
+    f32 tan_up = ytan(eye->angle_up);
+    f32 tan_down = ytan(eye->angle_down);
+
+    Matrice4 out_matrix;
+    yzero_memory(out_matrix.data, sizeof(f32) * 16);
+    out_matrix.data[0] = 2.0f / (tan_right - tan_left);
+    out_matrix.data[5] = 2.0f / (tan_up - tan_down);
+    out_matrix.data[8] = (tan_right + tan_left) / (tan_right - tan_left);
+    out_matrix.data[9] = (tan_up + tan_down) / (tan_up - tan_down);
+    out_matrix.data[10] = -((far_clip + near_clip) / (far_clip - near_clip));
+    out_matrix.data[11] = -1.0f;
+    out_matrix.data[14] = -((2.0f * far_clip * near_clip) / (far_clip - near_clip));
+    return out_matrix;
+}
+
+// The eye pose is in the XR tracking space, whose origin is the camera: undo the eye's pose after the camera's view.
+static Matrice4 xr_eye_view(Matrice4 camera_view, const PLATFORM_XR_EYE* eye) {
+    // NOTE: Quaternion_to_Matrice4 yields the inverse rotation in the engine's (row vector) convention, which is what's needed here.
+    Matrice4 eye_inverse = Matrice4_multiply(
+        Matrice4_translation(Vector3_multiply_scalar(eye->position, -1.0f)),
+        Quaternion_to_Matrice4(eye->orientation));
+    return Matrice4_multiply(camera_view, eye_inverse);
+}
+
+// Renders every view once per eye, with eye matrices derived from the views' camera matrices.
+static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet, u8 eye_count) {
+    u32 view_count = YMIN(packet->view_count, XR_MAX_PACKET_VIEWS);
+    Matrice4 camera_views[XR_MAX_PACKET_VIEWS];
+    for (u32 i = 0; i < view_count; ++i) {
+        camera_views[i] = packet->views[i].view_matrix;
+    }
+
+    for (u8 eye = 0; eye < eye_count; ++eye) {
+        // Each eye renders into its own images and per-image resources, so treat it as its own frame.
+        if (eye > 0) {
+            state_ptr->plugin.frame_number++;
+        }
+        u8 attachment_index = state_ptr->plugin.xr_eye_begin(&state_ptr->plugin, eye);
+
+        PLATFORM_XR_EYE xr_eye;
+        if (!platform_xr_eye_get(eye, &xr_eye)) {
+            continue;
+        }
+
+        for (u32 i = 0; i < view_count; ++i) {
+            RENDER_VIEW_PACKET* view_packet = &packet->views[i];
+            E_RENDER_VIEW_KNOWN_TYPE type = view_packet->view->type;
+            // Picking follows the mouse, which means nothing in a headset.
+            if (type == RENDERER_VIEW_KNOWN_TYPE_PICK) {
+                continue;
+            }
+            if (type == RENDERER_VIEW_KNOWN_TYPE_WORLD || type == RENDERER_VIEW_KNOWN_TYPE_SKYBOX) {
+                view_packet->projection_matrix = xr_eye_projection(&xr_eye, XR_NEAR_CLIP, XR_FAR_CLIP);
+                view_packet->view_matrix = xr_eye_view(camera_views[i], &xr_eye);
+            }
+
+            if (!render_view_system_on_render(view_packet->view, view_packet, state_ptr->plugin.frame_number, attachment_index)) {
+                PRINT_ERROR("Error rendering view index %i for eye %u.", i, eye);
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_data) {
@@ -130,13 +212,18 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
 
     // If the begin frame returned successfully, mid-frame operations may continue.
     if (state_ptr->plugin.frame_begin(&state_ptr->plugin, p_frame_data)) {
-        u8 attachment_index = state_ptr->plugin.window_attachment_index_get(&state_ptr->plugin);
-        // Render each view.
-        for (u32 i = 0; i < packet->view_count; ++i) {
-            if (!render_view_system_on_render(packet->views[i].view, &packet->views[i], state_ptr->plugin.frame_number, attachment_index)) {
-                PRINT_ERROR("Error rendering view index %i.", i);
-                return false;
+        u8 eye_count = state_ptr->plugin.xr_eye_count_get ? state_ptr->plugin.xr_eye_count_get(&state_ptr->plugin) : 0;
+        if (eye_count == 0) {
+            u8 attachment_index = state_ptr->plugin.window_attachment_index_get(&state_ptr->plugin);
+            // Render each view.
+            for (u32 i = 0; i < packet->view_count; ++i) {
+                if (!render_view_system_on_render(packet->views[i].view, &packet->views[i], state_ptr->plugin.frame_number, attachment_index)) {
+                    PRINT_ERROR("Error rendering view index %i.", i);
+                    return false;
+                }
             }
+        } else if (!render_xr_eyes(state_ptr, packet, eye_count)) {
+            return false;
         }
 
         // End the frame. If this fails, it is likely unrecoverable.

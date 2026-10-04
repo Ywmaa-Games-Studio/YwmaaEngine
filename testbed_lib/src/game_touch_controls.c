@@ -185,7 +185,8 @@ void game_touch_controls_on_resize(APPLICATION* game_instance, u32 width, u32 he
 
 u32 game_touch_controls_texts_get(APPLICATION* game_instance, UI_TEXT** out_texts) {
     TOUCH_CONTROLS_STATE* touch = touch_state_get(game_instance);
-    if (!touch->visible) {
+    // Nothing to touch in a headset.
+    if (!touch->visible || input_xr_active()) {
         return 0;
     }
     out_texts[0] = &touch->scene_button;

@@ -1,0 +1,824 @@
+/* PLATFORM XR.c
+ *   by Youssef Abdelkareem (ywmaa)
+ *
+ * Description:
+ *   OpenXR Platform Layer (Linux PC VR and Android standalone headsets)
+**/
+
+#include "platform_xr.h"
+
+#include "core/logger.h"
+#include "core/event.h"
+#include "core/ymemory.h"
+#include "core/ystring.h"
+#include "input/input.h"
+
+static b8 xr_requested = false;
+
+void platform_xr_request(void) {
+    xr_requested = true;
+}
+
+b8 platform_xr_requested(void) {
+    return xr_requested;
+}
+
+#if defined(YPLATFORM_LINUX)
+
+#include <dlfcn.h>
+
+#if defined(YPLATFORM_ANDROID)
+#include <jni.h>
+#define XR_USE_PLATFORM_ANDROID
+#include <openxr/openxr_platform.h>
+#include "platform/android/platform_android.h"
+#define XR_LOADER_LIBRARY_NAMES {"libopenxr_loader.so"}
+#else
+#define XR_LOADER_LIBRARY_NAMES {"libopenxr_loader.so.1", "libopenxr_loader.so"}
+#endif
+
+// Loaded with xrGetInstanceProcAddr once the instance exists.
+#define XR_INSTANCE_FUNCTIONS(X)              \
+    X(xrDestroyInstance)                      \
+    X(xrGetInstanceProperties)                \
+    X(xrResultToString)                       \
+    X(xrGetSystem)                            \
+    X(xrGetSystemProperties)                  \
+    X(xrEnumerateEnvironmentBlendModes)       \
+    X(xrCreateSession)                        \
+    X(xrDestroySession)                       \
+    X(xrBeginSession)                         \
+    X(xrEndSession)                           \
+    X(xrPollEvent)                            \
+    X(xrCreateReferenceSpace)                 \
+    X(xrDestroySpace)                         \
+    X(xrLocateSpace)                          \
+    X(xrWaitFrame)                            \
+    X(xrBeginFrame)                           \
+    X(xrEndFrame)                             \
+    X(xrLocateViews)                          \
+    X(xrStringToPath)                         \
+    X(xrCreateActionSet)                      \
+    X(xrDestroyActionSet)                     \
+    X(xrCreateAction)                         \
+    X(xrSuggestInteractionProfileBindings)    \
+    X(xrAttachSessionActionSets)              \
+    X(xrSyncActions)                          \
+    X(xrGetActionStateBoolean)                \
+    X(xrGetActionStateFloat)                  \
+    X(xrGetActionStateVector2f)               \
+    X(xrGetActionStatePose)                   \
+    X(xrCreateActionSpace)
+
+#define XR_DECLARE_FUNCTION(name) static PFN_##name name = 0;
+static PFN_xrGetInstanceProcAddr xrGetInstanceProcAddr = 0;
+static PFN_xrEnumerateInstanceExtensionProperties xrEnumerateInstanceExtensionProperties = 0;
+static PFN_xrCreateInstance xrCreateInstance = 0;
+XR_INSTANCE_FUNCTIONS(XR_DECLARE_FUNCTION)
+
+typedef enum E_XR_ACTION {
+    XR_ACTION_GRIP_POSE,
+    XR_ACTION_THUMBSTICK,
+    XR_ACTION_TRIGGER,
+    XR_ACTION_GRIP,
+    XR_ACTION_PRIMARY,
+    XR_ACTION_SECONDARY,
+    XR_ACTION_THUMBSTICK_CLICK,
+    XR_ACTION_MENU,
+    XR_ACTION_COUNT
+} E_XR_ACTION;
+
+typedef struct XR_ACTION_INFO {
+    const char* name;
+    const char* localized_name;
+    XrActionType type;
+} XR_ACTION_INFO;
+
+static const XR_ACTION_INFO action_infos[XR_ACTION_COUNT] = {
+    {"grip_pose", "Grip Pose", XR_ACTION_TYPE_POSE_INPUT},
+    {"thumbstick", "Thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT},
+    {"trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT},
+    {"grip", "Grip", XR_ACTION_TYPE_FLOAT_INPUT},
+    {"primary_button", "Primary Button", XR_ACTION_TYPE_BOOLEAN_INPUT},
+    {"secondary_button", "Secondary Button", XR_ACTION_TYPE_BOOLEAN_INPUT},
+    {"thumbstick_click", "Thumbstick Click", XR_ACTION_TYPE_BOOLEAN_INPUT},
+    {"menu_button", "Menu Button", XR_ACTION_TYPE_BOOLEAN_INPUT},
+};
+
+typedef struct XR_BINDING {
+    E_XR_ACTION action;
+    const char* path;
+} XR_BINDING;
+
+typedef struct PLATFORM_XR_STATE {
+    void* loader_library;
+    XrInstance instance;
+    XrSystemId system_id;
+    XrEnvironmentBlendMode blend_mode;
+
+    XrSession session;
+    XrSessionState session_state;
+    b8 session_running;
+    // The tracking space everything is located in, and the head inside it.
+    XrSpace app_space;
+    XrSpace view_space;
+
+    XrActionSet action_set;
+    XrAction actions[XR_ACTION_COUNT];
+    XrPath hand_paths[XR_HAND_COUNT];
+    XrSpace hand_spaces[XR_HAND_COUNT];
+
+    // Current frame.
+    b8 frame_begun;
+    b8 first_frame_submitted;
+    XrTime predicted_display_time;
+    u32 eye_count;
+    XrView eyes[PLATFORM_XR_MAX_EYES];
+} PLATFORM_XR_STATE;
+
+static PLATFORM_XR_STATE* state_ptr = 0;
+
+static b8 xr_check(XrResult result, const char* what) {
+    if (XR_SUCCEEDED(result)) {
+        return true;
+    }
+    char result_string[XR_MAX_RESULT_STRING_SIZE] = "unknown";
+    if (xrResultToString && state_ptr && state_ptr->instance) {
+        xrResultToString(state_ptr->instance, result, result_string);
+    }
+    PRINT_ERROR("OpenXR %s failed: %s (%d)", what, result_string, result);
+    return false;
+}
+
+static b8 load_loader(void) {
+    const char* names[] = XR_LOADER_LIBRARY_NAMES;
+    for (u32 i = 0; i < sizeof(names) / sizeof(names[0]) && !state_ptr->loader_library; ++i) {
+        state_ptr->loader_library = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+    }
+    if (!state_ptr->loader_library) {
+        PRINT_WARNING("OpenXR loader not found (%s).", dlerror());
+        return false;
+    }
+
+    xrGetInstanceProcAddr = (PFN_xrGetInstanceProcAddr)dlsym(state_ptr->loader_library, "xrGetInstanceProcAddr");
+    if (!xrGetInstanceProcAddr) {
+        PRINT_ERROR("OpenXR loader has no xrGetInstanceProcAddr.");
+        return false;
+    }
+
+#if defined(YPLATFORM_ANDROID)
+    // The Android loader needs the JNI handles before anything else.
+    PFN_xrInitializeLoaderKHR xrInitializeLoaderKHR = 0;
+    xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR", (PFN_xrVoidFunction*)&xrInitializeLoaderKHR);
+    if (!xrInitializeLoaderKHR) {
+        PRINT_ERROR("OpenXR loader has no xrInitializeLoaderKHR.");
+        return false;
+    }
+    void* vm = 0;
+    void* activity = 0;
+    platform_android_jni_get(&vm, &activity);
+    XrLoaderInitInfoAndroidKHR loader_init = {XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
+    loader_init.applicationVM = vm;
+    loader_init.applicationContext = activity;
+    if (!xr_check(xrInitializeLoaderKHR((const XrLoaderInitInfoBaseHeaderKHR*)&loader_init), "xrInitializeLoaderKHR")) {
+        return false;
+    }
+#endif
+
+    xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties", (PFN_xrVoidFunction*)&xrEnumerateInstanceExtensionProperties);
+    xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrCreateInstance", (PFN_xrVoidFunction*)&xrCreateInstance);
+    return xrEnumerateInstanceExtensionProperties && xrCreateInstance;
+}
+
+static b8 extension_available(const XrExtensionProperties* extensions, u32 count, const char* name) {
+    for (u32 i = 0; i < count; ++i) {
+        if (strings_equal(extensions[i].extensionName, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static b8 create_instance(const char* application_name) {
+    u32 extension_count = 0;
+    if (!xr_check(xrEnumerateInstanceExtensionProperties(0, 0, &extension_count, 0), "xrEnumerateInstanceExtensionProperties")) {
+        return false;
+    }
+    XrExtensionProperties* extensions = yallocate_aligned(sizeof(XrExtensionProperties) * extension_count, 8, MEMORY_TAG_ARRAY);
+    for (u32 i = 0; i < extension_count; ++i) {
+        extensions[i] = (XrExtensionProperties){XR_TYPE_EXTENSION_PROPERTIES};
+    }
+    xrEnumerateInstanceExtensionProperties(0, extension_count, &extension_count, extensions);
+
+    const char* required_extensions[] = {
+        // XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME, the macro needs the Vulkan headers.
+        "XR_KHR_vulkan_enable2",
+#if defined(YPLATFORM_ANDROID)
+        XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
+#endif
+    };
+    u32 required_count = sizeof(required_extensions) / sizeof(required_extensions[0]);
+    b8 all_found = true;
+    for (u32 i = 0; i < required_count; ++i) {
+        if (!extension_available(extensions, extension_count, required_extensions[i])) {
+            PRINT_ERROR("OpenXR runtime is missing required extension: %s", required_extensions[i]);
+            all_found = false;
+        }
+    }
+    yfree(extensions);
+    if (!all_found) {
+        return false;
+    }
+
+    XrInstanceCreateInfo create_info = {XR_TYPE_INSTANCE_CREATE_INFO};
+    string_ncopy(create_info.applicationInfo.applicationName, application_name ? application_name : "Ywmaa Engine", XR_MAX_APPLICATION_NAME_SIZE - 1);
+    create_info.applicationInfo.applicationVersion = 1;
+    string_ncopy(create_info.applicationInfo.engineName, "Ywmaa Engine", XR_MAX_ENGINE_NAME_SIZE - 1);
+    create_info.applicationInfo.engineVersion = 1;
+    // 1.0 is the most widely supported, nothing newer is needed.
+    create_info.applicationInfo.apiVersion = XR_API_VERSION_1_0;
+    create_info.enabledExtensionCount = required_count;
+    create_info.enabledExtensionNames = required_extensions;
+
+#if defined(YPLATFORM_ANDROID)
+    void* vm = 0;
+    void* activity = 0;
+    platform_android_jni_get(&vm, &activity);
+    XrInstanceCreateInfoAndroidKHR android_info = {XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+    android_info.applicationVM = vm;
+    android_info.applicationActivity = activity;
+    create_info.next = &android_info;
+#endif
+
+    if (!xr_check(xrCreateInstance(&create_info, &state_ptr->instance), "xrCreateInstance")) {
+        return false;
+    }
+
+#define XR_LOAD_FUNCTION(name)                                                                        \
+    if (!XR_SUCCEEDED(xrGetInstanceProcAddr(state_ptr->instance, #name, (PFN_xrVoidFunction*)&name))) { \
+        PRINT_ERROR("Failed to load OpenXR function " #name);                                         \
+        return false;                                                                                 \
+    }
+    XR_INSTANCE_FUNCTIONS(XR_LOAD_FUNCTION)
+#undef XR_LOAD_FUNCTION
+
+    XrInstanceProperties properties = {XR_TYPE_INSTANCE_PROPERTIES};
+    if (XR_SUCCEEDED(xrGetInstanceProperties(state_ptr->instance, &properties))) {
+        PRINT_INFO("OpenXR runtime: %s %u.%u.%u", properties.runtimeName,
+                   XR_VERSION_MAJOR(properties.runtimeVersion), XR_VERSION_MINOR(properties.runtimeVersion), XR_VERSION_PATCH(properties.runtimeVersion));
+    }
+    return true;
+}
+
+static b8 get_system(void) {
+    XrSystemGetInfo system_info = {XR_TYPE_SYSTEM_GET_INFO};
+    system_info.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    XrResult result = xrGetSystem(state_ptr->instance, &system_info, &state_ptr->system_id);
+    if (result == XR_ERROR_FORM_FACTOR_UNAVAILABLE) {
+        PRINT_WARNING("OpenXR: no headset is connected.");
+        return false;
+    }
+    if (!xr_check(result, "xrGetSystem")) {
+        return false;
+    }
+
+    XrSystemProperties properties = {XR_TYPE_SYSTEM_PROPERTIES};
+    if (XR_SUCCEEDED(xrGetSystemProperties(state_ptr->instance, state_ptr->system_id, &properties))) {
+        PRINT_INFO("OpenXR headset: %s", properties.systemName);
+    }
+
+    // Use the runtime's preferred blend mode (opaque for VR headsets).
+    u32 blend_mode_count = 0;
+    XrEnvironmentBlendMode blend_modes[8];
+    state_ptr->blend_mode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    if (XR_SUCCEEDED(xrEnumerateEnvironmentBlendModes(state_ptr->instance, state_ptr->system_id, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 8, &blend_mode_count, blend_modes)) && blend_mode_count > 0) {
+        state_ptr->blend_mode = blend_modes[0];
+    }
+    return true;
+}
+
+static XrPath path_get(const char* path_string) {
+    XrPath path = XR_NULL_PATH;
+    xrStringToPath(state_ptr->instance, path_string, &path);
+    return path;
+}
+
+static void suggest_bindings(const char* profile, const XR_BINDING* bindings, u32 count) {
+    XrActionSuggestedBinding suggested[32];
+    for (u32 i = 0; i < count; ++i) {
+        suggested[i].action = state_ptr->actions[bindings[i].action];
+        suggested[i].binding = path_get(bindings[i].path);
+    }
+
+    XrInteractionProfileSuggestedBinding info = {XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+    info.interactionProfile = path_get(profile);
+    info.suggestedBindings = suggested;
+    info.countSuggestedBindings = count;
+    XrResult result = xrSuggestInteractionProfileBindings(state_ptr->instance, &info);
+    if (!XR_SUCCEEDED(result)) {
+        // Not fatal, the runtime may not know this profile.
+        PRINT_WARNING("OpenXR bindings for %s were rejected (%d).", profile, result);
+    }
+}
+
+static b8 create_actions(void) {
+    XrActionSetCreateInfo set_info = {XR_TYPE_ACTION_SET_CREATE_INFO};
+    string_ncopy(set_info.actionSetName, "gameplay", XR_MAX_ACTION_SET_NAME_SIZE - 1);
+    string_ncopy(set_info.localizedActionSetName, "Gameplay", XR_MAX_LOCALIZED_ACTION_SET_NAME_SIZE - 1);
+    if (!xr_check(xrCreateActionSet(state_ptr->instance, &set_info, &state_ptr->action_set), "xrCreateActionSet")) {
+        return false;
+    }
+
+    state_ptr->hand_paths[XR_HAND_LEFT] = path_get("/user/hand/left");
+    state_ptr->hand_paths[XR_HAND_RIGHT] = path_get("/user/hand/right");
+
+    for (u32 i = 0; i < XR_ACTION_COUNT; ++i) {
+        XrActionCreateInfo action_info = {XR_TYPE_ACTION_CREATE_INFO};
+        action_info.actionType = action_infos[i].type;
+        string_ncopy(action_info.actionName, action_infos[i].name, XR_MAX_ACTION_NAME_SIZE - 1);
+        string_ncopy(action_info.localizedActionName, action_infos[i].localized_name, XR_MAX_LOCALIZED_ACTION_NAME_SIZE - 1);
+        action_info.countSubactionPaths = XR_HAND_COUNT;
+        action_info.subactionPaths = state_ptr->hand_paths;
+        if (!xr_check(xrCreateAction(state_ptr->action_set, &action_info, &state_ptr->actions[i]), "xrCreateAction")) {
+            return false;
+        }
+    }
+
+    // Meta Quest (Touch controllers).
+    const XR_BINDING oculus_touch[] = {
+        {XR_ACTION_GRIP_POSE, "/user/hand/left/input/grip/pose"},
+        {XR_ACTION_GRIP_POSE, "/user/hand/right/input/grip/pose"},
+        {XR_ACTION_THUMBSTICK, "/user/hand/left/input/thumbstick"},
+        {XR_ACTION_THUMBSTICK, "/user/hand/right/input/thumbstick"},
+        {XR_ACTION_TRIGGER, "/user/hand/left/input/trigger/value"},
+        {XR_ACTION_TRIGGER, "/user/hand/right/input/trigger/value"},
+        {XR_ACTION_GRIP, "/user/hand/left/input/squeeze/value"},
+        {XR_ACTION_GRIP, "/user/hand/right/input/squeeze/value"},
+        {XR_ACTION_PRIMARY, "/user/hand/left/input/x/click"},
+        {XR_ACTION_PRIMARY, "/user/hand/right/input/a/click"},
+        {XR_ACTION_SECONDARY, "/user/hand/left/input/y/click"},
+        {XR_ACTION_SECONDARY, "/user/hand/right/input/b/click"},
+        {XR_ACTION_THUMBSTICK_CLICK, "/user/hand/left/input/thumbstick/click"},
+        {XR_ACTION_THUMBSTICK_CLICK, "/user/hand/right/input/thumbstick/click"},
+        {XR_ACTION_MENU, "/user/hand/left/input/menu/click"},
+    };
+    suggest_bindings("/interaction_profiles/oculus/touch_controller", oculus_touch, sizeof(oculus_touch) / sizeof(oculus_touch[0]));
+
+    // Valve Index.
+    const XR_BINDING valve_index[] = {
+        {XR_ACTION_GRIP_POSE, "/user/hand/left/input/grip/pose"},
+        {XR_ACTION_GRIP_POSE, "/user/hand/right/input/grip/pose"},
+        {XR_ACTION_THUMBSTICK, "/user/hand/left/input/thumbstick"},
+        {XR_ACTION_THUMBSTICK, "/user/hand/right/input/thumbstick"},
+        {XR_ACTION_TRIGGER, "/user/hand/left/input/trigger/value"},
+        {XR_ACTION_TRIGGER, "/user/hand/right/input/trigger/value"},
+        {XR_ACTION_GRIP, "/user/hand/left/input/squeeze/value"},
+        {XR_ACTION_GRIP, "/user/hand/right/input/squeeze/value"},
+        {XR_ACTION_PRIMARY, "/user/hand/left/input/a/click"},
+        {XR_ACTION_PRIMARY, "/user/hand/right/input/a/click"},
+        {XR_ACTION_SECONDARY, "/user/hand/left/input/b/click"},
+        {XR_ACTION_SECONDARY, "/user/hand/right/input/b/click"},
+        {XR_ACTION_THUMBSTICK_CLICK, "/user/hand/left/input/thumbstick/click"},
+        {XR_ACTION_THUMBSTICK_CLICK, "/user/hand/right/input/thumbstick/click"},
+    };
+    suggest_bindings("/interaction_profiles/valve/index_controller", valve_index, sizeof(valve_index) / sizeof(valve_index[0]));
+
+    // HTC Vive wands: the trackpad stands in for the thumbstick.
+    const XR_BINDING htc_vive[] = {
+        {XR_ACTION_GRIP_POSE, "/user/hand/left/input/grip/pose"},
+        {XR_ACTION_GRIP_POSE, "/user/hand/right/input/grip/pose"},
+        {XR_ACTION_THUMBSTICK, "/user/hand/left/input/trackpad"},
+        {XR_ACTION_THUMBSTICK, "/user/hand/right/input/trackpad"},
+        {XR_ACTION_TRIGGER, "/user/hand/left/input/trigger/value"},
+        {XR_ACTION_TRIGGER, "/user/hand/right/input/trigger/value"},
+        {XR_ACTION_GRIP, "/user/hand/left/input/squeeze/click"},
+        {XR_ACTION_GRIP, "/user/hand/right/input/squeeze/click"},
+        {XR_ACTION_THUMBSTICK_CLICK, "/user/hand/left/input/trackpad/click"},
+        {XR_ACTION_THUMBSTICK_CLICK, "/user/hand/right/input/trackpad/click"},
+        {XR_ACTION_MENU, "/user/hand/left/input/menu/click"},
+        {XR_ACTION_MENU, "/user/hand/right/input/menu/click"},
+    };
+    suggest_bindings("/interaction_profiles/htc/vive_controller", htc_vive, sizeof(htc_vive) / sizeof(htc_vive[0]));
+
+    // Generic fallback every runtime supports.
+    const XR_BINDING simple_controller[] = {
+        {XR_ACTION_GRIP_POSE, "/user/hand/left/input/grip/pose"},
+        {XR_ACTION_GRIP_POSE, "/user/hand/right/input/grip/pose"},
+        {XR_ACTION_TRIGGER, "/user/hand/left/input/select/click"},
+        {XR_ACTION_TRIGGER, "/user/hand/right/input/select/click"},
+        {XR_ACTION_MENU, "/user/hand/left/input/menu/click"},
+        {XR_ACTION_MENU, "/user/hand/right/input/menu/click"},
+    };
+    suggest_bindings("/interaction_profiles/khr/simple_controller", simple_controller, sizeof(simple_controller) / sizeof(simple_controller[0]));
+
+    return true;
+}
+
+static void cleanup(void) {
+    platform_xr_session_destroy();
+    if (state_ptr->action_set) {
+        xrDestroyActionSet(state_ptr->action_set);
+        state_ptr->action_set = XR_NULL_HANDLE;
+    }
+    if (state_ptr->instance) {
+        xrDestroyInstance(state_ptr->instance);
+        state_ptr->instance = XR_NULL_HANDLE;
+    }
+    if (state_ptr->loader_library) {
+        dlclose(state_ptr->loader_library);
+        state_ptr->loader_library = 0;
+    }
+}
+
+b8 platform_xr_system_startup(u64* memory_requirement, void* state, void* config) {
+    *memory_requirement = sizeof(PLATFORM_XR_STATE);
+    if (state == 0) {
+        return true;
+    }
+
+    state_ptr = (PLATFORM_XR_STATE*)state;
+    yzero_memory(state_ptr, sizeof(PLATFORM_XR_STATE));
+
+    // Not finding a runtime or headset isn't fatal, the engine just runs without XR.
+    if (!load_loader() || !create_instance((const char*)config) || !get_system() || !create_actions()) {
+        PRINT_WARNING("OpenXR is not available, continuing without XR.");
+        cleanup();
+        return true;
+    }
+
+    PRINT_INFO("OpenXR initialized.");
+    return true;
+}
+
+void platform_xr_system_shutdown(void* state) {
+    if (state_ptr) {
+        cleanup();
+        state_ptr = 0;
+    }
+}
+
+b8 platform_xr_available(void) {
+    return state_ptr && state_ptr->instance && state_ptr->system_id != XR_NULL_SYSTEM_ID;
+}
+
+b8 platform_xr_session_running(void) {
+    return state_ptr && state_ptr->session_running;
+}
+
+XrInstance platform_xr_instance_get(void) {
+    return state_ptr ? state_ptr->instance : XR_NULL_HANDLE;
+}
+
+XrSystemId platform_xr_system_id_get(void) {
+    return state_ptr ? state_ptr->system_id : XR_NULL_SYSTEM_ID;
+}
+
+XrSession platform_xr_session_get(void) {
+    return state_ptr ? state_ptr->session : XR_NULL_HANDLE;
+}
+
+PFN_xrGetInstanceProcAddr platform_xr_get_instance_proc_addr(void) {
+    return xrGetInstanceProcAddr;
+}
+
+b8 platform_xr_session_create(const void* graphics_binding) {
+    if (!platform_xr_available()) {
+        return false;
+    }
+
+    XrSessionCreateInfo session_info = {XR_TYPE_SESSION_CREATE_INFO};
+    session_info.next = graphics_binding;
+    session_info.systemId = state_ptr->system_id;
+    if (!xr_check(xrCreateSession(state_ptr->instance, &session_info, &state_ptr->session), "xrCreateSession")) {
+        return false;
+    }
+
+    // LOCAL: the origin is where the head was when the app started, so the engine camera is the player's head.
+    XrReferenceSpaceCreateInfo space_info = {XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    space_info.poseInReferenceSpace.orientation.w = 1.0f;
+    if (!xr_check(xrCreateReferenceSpace(state_ptr->session, &space_info, &state_ptr->app_space), "xrCreateReferenceSpace(LOCAL)")) {
+        return false;
+    }
+    space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+    if (!xr_check(xrCreateReferenceSpace(state_ptr->session, &space_info, &state_ptr->view_space), "xrCreateReferenceSpace(VIEW)")) {
+        return false;
+    }
+
+    for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) {
+        XrActionSpaceCreateInfo action_space_info = {XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        action_space_info.action = state_ptr->actions[XR_ACTION_GRIP_POSE];
+        action_space_info.subactionPath = state_ptr->hand_paths[hand];
+        action_space_info.poseInActionSpace.orientation.w = 1.0f;
+        if (!xr_check(xrCreateActionSpace(state_ptr->session, &action_space_info, &state_ptr->hand_spaces[hand]), "xrCreateActionSpace")) {
+            return false;
+        }
+    }
+
+    XrSessionActionSetsAttachInfo attach_info = {XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
+    attach_info.countActionSets = 1;
+    attach_info.actionSets = &state_ptr->action_set;
+    if (!xr_check(xrAttachSessionActionSets(state_ptr->session, &attach_info), "xrAttachSessionActionSets")) {
+        return false;
+    }
+
+    PRINT_INFO("OpenXR session created.");
+    return true;
+}
+
+void platform_xr_session_destroy(void) {
+    if (!state_ptr || !state_ptr->session) {
+        return;
+    }
+    if (state_ptr->session_running) {
+        xrEndSession(state_ptr->session);
+        state_ptr->session_running = false;
+    }
+    for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) {
+        if (state_ptr->hand_spaces[hand]) {
+            xrDestroySpace(state_ptr->hand_spaces[hand]);
+            state_ptr->hand_spaces[hand] = XR_NULL_HANDLE;
+        }
+    }
+    if (state_ptr->view_space) {
+        xrDestroySpace(state_ptr->view_space);
+        state_ptr->view_space = XR_NULL_HANDLE;
+    }
+    if (state_ptr->app_space) {
+        xrDestroySpace(state_ptr->app_space);
+        state_ptr->app_space = XR_NULL_HANDLE;
+    }
+    xrDestroySession(state_ptr->session);
+    state_ptr->session = XR_NULL_HANDLE;
+    input_process_xr_active(false);
+}
+
+static void handle_session_state(XrSessionState new_state) {
+    state_ptr->session_state = new_state;
+    switch (new_state) {
+        case XR_SESSION_STATE_READY: {
+            XrSessionBeginInfo begin_info = {XR_TYPE_SESSION_BEGIN_INFO};
+            begin_info.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+            if (xr_check(xrBeginSession(state_ptr->session, &begin_info), "xrBeginSession")) {
+                state_ptr->session_running = true;
+                PRINT_INFO("OpenXR session started.");
+            }
+        } break;
+        case XR_SESSION_STATE_STOPPING:
+            xrEndSession(state_ptr->session);
+            state_ptr->session_running = false;
+            input_process_xr_active(false);
+            PRINT_INFO("OpenXR session stopped.");
+            break;
+        case XR_SESSION_STATE_EXITING:
+        case XR_SESSION_STATE_LOSS_PENDING:
+            // The runtime (or the user, from the headset's menu) is closing the app.
+            PRINT_INFO("OpenXR session is ending, shutting down.");
+            event_fire(EVENT_CODE_APPLICATION_QUIT, 0, (EVENT_CONTEXT){0});
+            break;
+        default:
+            break;
+    }
+}
+
+static void poll_events(void) {
+    XrEventDataBuffer event = {XR_TYPE_EVENT_DATA_BUFFER};
+    while (xrPollEvent(state_ptr->instance, &event) == XR_SUCCESS) {
+        switch (event.type) {
+            case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
+                const XrEventDataSessionStateChanged* changed = (const XrEventDataSessionStateChanged*)&event;
+                if (changed->session == state_ptr->session) {
+                    handle_session_state(changed->state);
+                }
+            } break;
+            case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING:
+                PRINT_WARNING("OpenXR instance is being lost, shutting down.");
+                event_fire(EVENT_CODE_APPLICATION_QUIT, 0, (EVENT_CONTEXT){0});
+                break;
+            default:
+                break;
+        }
+        event = (XrEventDataBuffer){XR_TYPE_EVENT_DATA_BUFFER};
+    }
+}
+
+static b8 locate(XrSpace space, Vector3* out_position, Quaternion* out_orientation) {
+    XrSpaceLocation location = {XR_TYPE_SPACE_LOCATION};
+    if (!XR_SUCCEEDED(xrLocateSpace(space, state_ptr->app_space, state_ptr->predicted_display_time, &location))) {
+        return false;
+    }
+    const XrSpaceLocationFlags required = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    if ((location.locationFlags & required) != required) {
+        return false;
+    }
+    *out_position = (Vector3){{{location.pose.position.x, location.pose.position.y, location.pose.position.z}}};
+    *out_orientation = (Quaternion){{{location.pose.orientation.x, location.pose.orientation.y, location.pose.orientation.z, location.pose.orientation.w}}};
+    return true;
+}
+
+static b8 action_boolean_get(E_XR_ACTION action, u32 hand) {
+    XrActionStateGetInfo info = {XR_TYPE_ACTION_STATE_GET_INFO};
+    info.action = state_ptr->actions[action];
+    info.subactionPath = state_ptr->hand_paths[hand];
+    XrActionStateBoolean value = {XR_TYPE_ACTION_STATE_BOOLEAN};
+    return XR_SUCCEEDED(xrGetActionStateBoolean(state_ptr->session, &info, &value)) && value.isActive && value.currentState;
+}
+
+static f32 action_float_get(E_XR_ACTION action, u32 hand) {
+    XrActionStateGetInfo info = {XR_TYPE_ACTION_STATE_GET_INFO};
+    info.action = state_ptr->actions[action];
+    info.subactionPath = state_ptr->hand_paths[hand];
+    XrActionStateFloat value = {XR_TYPE_ACTION_STATE_FLOAT};
+    if (XR_SUCCEEDED(xrGetActionStateFloat(state_ptr->session, &info, &value)) && value.isActive) {
+        return value.currentState;
+    }
+    return 0.0f;
+}
+
+static Vector2 action_vector2_get(E_XR_ACTION action, u32 hand) {
+    XrActionStateGetInfo info = {XR_TYPE_ACTION_STATE_GET_INFO};
+    info.action = state_ptr->actions[action];
+    info.subactionPath = state_ptr->hand_paths[hand];
+    XrActionStateVector2f value = {XR_TYPE_ACTION_STATE_VECTOR2F};
+    if (XR_SUCCEEDED(xrGetActionStateVector2f(state_ptr->session, &info, &value)) && value.isActive) {
+        return (Vector2){{{value.currentState.x, value.currentState.y}}};
+    }
+    return (Vector2){0};
+}
+
+static void update_input(void) {
+    // Only focused sessions get input, sync anyway (returns XR_SESSION_NOT_FOCUSED otherwise).
+    XrActiveActionSet active_set = {state_ptr->action_set, XR_NULL_PATH};
+    XrActionsSyncInfo sync_info = {XR_TYPE_ACTIONS_SYNC_INFO};
+    sync_info.countActiveActionSets = 1;
+    sync_info.activeActionSets = &active_set;
+    xrSyncActions(state_ptr->session, &sync_info);
+
+    input_process_xr_active(true);
+
+    // Poses need a time, so they start with the first frame.
+    if (state_ptr->predicted_display_time == 0) {
+        return;
+    }
+
+    Vector3 head_position = {0};
+    Quaternion head_orientation = {0};
+    b8 head_tracked = locate(state_ptr->view_space, &head_position, &head_orientation);
+    input_process_xr_head(head_tracked, head_position, head_orientation);
+
+    for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) {
+        INPUT_XR_CONTROLLER controller = {0};
+        controller.active = locate(state_ptr->hand_spaces[hand], &controller.position, &controller.orientation);
+        controller.thumbstick = action_vector2_get(XR_ACTION_THUMBSTICK, hand);
+        controller.trigger = action_float_get(XR_ACTION_TRIGGER, hand);
+        controller.grip = action_float_get(XR_ACTION_GRIP, hand);
+        controller.primary_button = action_boolean_get(XR_ACTION_PRIMARY, hand);
+        controller.secondary_button = action_boolean_get(XR_ACTION_SECONDARY, hand);
+        controller.thumbstick_click = action_boolean_get(XR_ACTION_THUMBSTICK_CLICK, hand);
+        controller.menu_button = action_boolean_get(XR_ACTION_MENU, hand);
+        input_process_xr_controller((E_XR_HAND)hand, &controller);
+    }
+}
+
+b8 platform_xr_system_update(void* state, const struct FRAME_DATA* p_frame_data) {
+    if (!platform_xr_available()) {
+        return true;
+    }
+
+    poll_events();
+    if (state_ptr->session_running) {
+        update_input();
+    }
+    return true;
+}
+
+E_PLATFORM_XR_FRAME_RESULT platform_xr_frame_begin(void) {
+    if (!state_ptr || !state_ptr->session_running) {
+        return PLATFORM_XR_FRAME_SKIPPED;
+    }
+
+    // Blocks to pace the app to the headset's display.
+    XrFrameWaitInfo wait_info = {XR_TYPE_FRAME_WAIT_INFO};
+    XrFrameState frame_state = {XR_TYPE_FRAME_STATE};
+    if (!xr_check(xrWaitFrame(state_ptr->session, &wait_info, &frame_state), "xrWaitFrame")) {
+        return PLATFORM_XR_FRAME_SKIPPED;
+    }
+
+    XrFrameBeginInfo begin_info = {XR_TYPE_FRAME_BEGIN_INFO};
+    if (!xr_check(xrBeginFrame(state_ptr->session, &begin_info), "xrBeginFrame")) {
+        return PLATFORM_XR_FRAME_SKIPPED;
+    }
+    state_ptr->frame_begun = true;
+    state_ptr->predicted_display_time = frame_state.predictedDisplayTime;
+    state_ptr->eye_count = 0;
+
+    if (!frame_state.shouldRender) {
+        return PLATFORM_XR_FRAME_NO_RENDER;
+    }
+
+    XrViewLocateInfo locate_info = {XR_TYPE_VIEW_LOCATE_INFO};
+    locate_info.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+    locate_info.displayTime = frame_state.predictedDisplayTime;
+    locate_info.space = state_ptr->app_space;
+    XrViewState view_state = {XR_TYPE_VIEW_STATE};
+    for (u32 i = 0; i < PLATFORM_XR_MAX_EYES; ++i) {
+        state_ptr->eyes[i] = (XrView){XR_TYPE_VIEW};
+    }
+    u32 eye_count = 0;
+    if (!xr_check(xrLocateViews(state_ptr->session, &locate_info, &view_state, PLATFORM_XR_MAX_EYES, &eye_count, state_ptr->eyes), "xrLocateViews")) {
+        return PLATFORM_XR_FRAME_NO_RENDER;
+    }
+    if ((view_state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) == 0) {
+        // Not tracking (e.g. headset off), nothing meaningful to render.
+        return PLATFORM_XR_FRAME_NO_RENDER;
+    }
+
+    state_ptr->eye_count = eye_count;
+    return PLATFORM_XR_FRAME_RENDER;
+}
+
+b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height) {
+    if (!state_ptr || !state_ptr->frame_begun) {
+        return true;
+    }
+    state_ptr->frame_begun = false;
+
+    XrCompositionLayerProjectionView projection_views[PLATFORM_XR_MAX_EYES];
+    XrCompositionLayerProjection projection_layer = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    const XrCompositionLayerBaseHeader* layers[1] = {(const XrCompositionLayerBaseHeader*)&projection_layer};
+
+    XrFrameEndInfo end_info = {XR_TYPE_FRAME_END_INFO};
+    end_info.displayTime = state_ptr->predicted_display_time;
+    end_info.environmentBlendMode = state_ptr->blend_mode;
+
+    if (swapchains && state_ptr->eye_count > 0) {
+        for (u32 i = 0; i < state_ptr->eye_count; ++i) {
+            projection_views[i] = (XrCompositionLayerProjectionView){XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+            projection_views[i].pose = state_ptr->eyes[i].pose;
+            projection_views[i].fov = state_ptr->eyes[i].fov;
+            projection_views[i].subImage.swapchain = swapchains[i];
+            projection_views[i].subImage.imageRect.extent.width = (i32)width;
+            projection_views[i].subImage.imageRect.extent.height = (i32)height;
+        }
+        projection_layer.space = state_ptr->app_space;
+        projection_layer.viewCount = state_ptr->eye_count;
+        projection_layer.views = projection_views;
+        end_info.layerCount = 1;
+        end_info.layers = layers;
+    }
+
+    if (!xr_check(xrEndFrame(state_ptr->session, &end_info), "xrEndFrame")) {
+        return false;
+    }
+    if (end_info.layerCount > 0 && !state_ptr->first_frame_submitted) {
+        state_ptr->first_frame_submitted = true;
+        PRINT_INFO("OpenXR: first frame submitted to the compositor.");
+    }
+    return true;
+}
+
+u32 platform_xr_eye_count(void) {
+    return state_ptr ? state_ptr->eye_count : 0;
+}
+
+b8 platform_xr_eye_get(u32 eye, PLATFORM_XR_EYE* out_eye) {
+    if (!state_ptr || eye >= state_ptr->eye_count) {
+        return false;
+    }
+    const XrView* view = &state_ptr->eyes[eye];
+    out_eye->position = (Vector3){{{view->pose.position.x, view->pose.position.y, view->pose.position.z}}};
+    out_eye->orientation = (Quaternion){{{view->pose.orientation.x, view->pose.orientation.y, view->pose.orientation.z, view->pose.orientation.w}}};
+    out_eye->angle_left = view->fov.angleLeft;
+    out_eye->angle_right = view->fov.angleRight;
+    out_eye->angle_up = view->fov.angleUp;
+    out_eye->angle_down = view->fov.angleDown;
+    return true;
+}
+
+#else
+
+// TODO: OpenXR on Windows and macOS. Until then, XR is reported as unavailable.
+
+b8 platform_xr_system_startup(u64* memory_requirement, void* state, void* config) {
+    *memory_requirement = 0;
+    if (state) {
+        PRINT_WARNING("OpenXR is not supported on this platform yet, continuing without XR.");
+    }
+    return true;
+}
+void platform_xr_system_shutdown(void* state) {}
+b8 platform_xr_system_update(void* state, const struct FRAME_DATA* p_frame_data) { return true; }
+b8 platform_xr_available(void) { return false; }
+b8 platform_xr_session_running(void) { return false; }
+XrInstance platform_xr_instance_get(void) { return XR_NULL_HANDLE; }
+XrSystemId platform_xr_system_id_get(void) { return XR_NULL_SYSTEM_ID; }
+XrSession platform_xr_session_get(void) { return XR_NULL_HANDLE; }
+PFN_xrGetInstanceProcAddr platform_xr_get_instance_proc_addr(void) { return 0; }
+b8 platform_xr_session_create(const void* graphics_binding) { return false; }
+void platform_xr_session_destroy(void) {}
+E_PLATFORM_XR_FRAME_RESULT platform_xr_frame_begin(void) { return PLATFORM_XR_FRAME_SKIPPED; }
+b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height) { return true; }
+u32 platform_xr_eye_count(void) { return 0; }
+b8 platform_xr_eye_get(u32 eye, PLATFORM_XR_EYE* out_eye) { return false; }
+
+#endif // defined(YPLATFORM_LINUX)

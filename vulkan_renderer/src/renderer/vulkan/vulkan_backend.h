@@ -62,6 +62,10 @@ TEXTURE* vulkan_renderer_depth_attachment_get(RENDERER_PLUGIN* backend, u8 index
 u8 vulkan_renderer_window_attachment_index_get(RENDERER_PLUGIN* backend);
 u8 vulkan_renderer_window_attachment_count_get(RENDERER_PLUGIN* backend);
 
+u8 vulkan_renderer_xr_eye_count_get(RENDERER_PLUGIN* plugin);
+u8 vulkan_renderer_xr_eye_begin(RENDERER_PLUGIN* plugin, u8 eye);
+b8 vulkan_renderer_xr_eye_size_get(RENDERER_PLUGIN* plugin, u32* out_width, u32* out_height);
+
 b8 vulkan_renderer_is_multithreaded(RENDERER_PLUGIN* backend);
 b8 vulkan_renderer_flag_enabled_get(RENDERER_PLUGIN* backend, RENDERER_CONFIG_FLAGS flag);
 void vulkan_renderer_flag_enabled_set(RENDERER_PLUGIN* backend, RENDERER_CONFIG_FLAGS flag, b8 enabled);

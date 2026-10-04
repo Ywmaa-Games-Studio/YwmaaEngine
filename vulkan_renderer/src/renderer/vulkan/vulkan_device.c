@@ -1,5 +1,7 @@
 #include "vulkan_device.h"
+#include "vulkan_xr.h"
 #include "core/logger.h"
+#include "math/ymath.h"
 #include "core/ystring.h"
 #include "core/ymemory.h"
 #include "data_structures/darray.h"
@@ -34,8 +36,62 @@ static b8 physical_device_meets_requirements(
     VULKAN_PHYSICAL_DEVICE_QUEUE_FAMILY_INFO* out_queue_family_info,
     VULKAN_SWAPCHAIN_SUPPORT_INFO* out_swapchain_support);
 
+// With XR, the runtime decides the GPU (the one the headset is connected to), and there is no window surface.
+static b8 select_xr_physical_device(VULKAN_CONTEXT* context) {
+    VkPhysicalDevice physical_device = 0;
+    if (!vulkan_xr_physical_device_get(context, &physical_device)) {
+        return false;
+    }
+
+    VULKAN_DEVICE* device = &context->device;
+    device->physical_device = physical_device;
+    vkGetPhysicalDeviceProperties(physical_device, &device->properties);
+    vkGetPhysicalDeviceFeatures(physical_device, &device->features);
+    vkGetPhysicalDeviceMemoryProperties(physical_device, &device->memory);
+    PRINT_INFO("Selected device for XR: '%s'.", device->properties.deviceName);
+
+    device->supports_device_local_host_visible = false;
+    for (u32 i = 0; i < device->memory.memoryTypeCount; ++i) {
+        VkMemoryPropertyFlags flags = device->memory.memoryTypes[i].propertyFlags;
+        if ((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+            device->supports_device_local_host_visible = true;
+            break;
+        }
+    }
+
+    // One graphics queue does everything; the XR compositor presents.
+    u32 queue_family_count = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &queue_family_count, 0);
+    VkQueueFamilyProperties queue_families[32];
+    queue_family_count = YMIN(queue_family_count, 32u);
+    vkGetPhysicalDeviceQueueFamilyProperties(physical_device, &queue_family_count, queue_families);
+    device->graphics_queue_index = -1;
+    for (u32 i = 0; i < queue_family_count; ++i) {
+        if (queue_families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+            device->graphics_queue_index = i;
+            break;
+        }
+    }
+    if (device->graphics_queue_index == -1) {
+        PRINT_ERROR("The XR device has no graphics queue.");
+        return false;
+    }
+    device->present_queue_index = device->graphics_queue_index;
+    device->transfer_queue_index = device->graphics_queue_index;
+
+    if (!device->features.samplerAnisotropy) {
+        PRINT_ERROR("The XR device does not support samplerAnisotropy.");
+        return false;
+    }
+    return true;
+}
+
 b8 vulkan_device_create(VULKAN_CONTEXT* context) {
-    if (!select_physical_device(context)) {
+    if (vulkan_xr_enabled()) {
+        if (!select_xr_physical_device(context)) {
+            return false;
+        }
+    } else if (!select_physical_device(context)) {
         return false;
     }
 
@@ -509,11 +565,16 @@ void create_logical_device(VULKAN_CONTEXT* context){
     device_create_info.ppEnabledLayerNames = 0;
 
     // Create the device.
-    VK_CHECK(vkCreateDevice(
-        context->device.physical_device,
-        &device_create_info,
-        context->allocator,
-        &context->device.logical_device));
+    if (vulkan_xr_enabled()) {
+        b8 created = vulkan_xr_device_create(context, &device_create_info, &context->device.logical_device);
+        YASSERT_MSG(created, "Failed to create the Vulkan device through OpenXR.");
+    } else {
+        VK_CHECK(vkCreateDevice(
+            context->device.physical_device,
+            &device_create_info,
+            context->allocator,
+            &context->device.logical_device));
+    }
 
     PRINT_INFO("Logical device created.");
 

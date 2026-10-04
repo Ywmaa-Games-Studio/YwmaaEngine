@@ -125,6 +125,37 @@ Notes:
  - Leaving the app (which destroys its window) closes it for now, since the renderer can't recreate its surface yet.
  - On NixOS, the build-tools need their bundled libc++ (shell.nix does this for you): ```export LD_LIBRARY_PATH=$ANDROID_HOME/build-tools/35.0.0/lib64:$LD_LIBRARY_PATH```
 
+## VR (OpenXR)
+
+VR rendering goes through OpenXR and the Vulkan renderer only. The OpenXR code lives in `engine/src/platform/xr/` (session, frames, head/controller input) and `vulkan_renderer/src/renderer/vulkan/vulkan_xr.c` (Vulkan device and eye swapchains).
+
+### Standalone headsets (Meta Quest)
+
+Build an APK for the headset: ```zig build -Dtarget=aarch64-linux-android -Dopenxr=true```
+
+Build, Install & Run on a connected headset: ```zig build run -Dtarget=aarch64-linux-android -Dopenxr=true```
+
+The APK is written to ```zig-out/bin/YwmaaEngineXR.apk```. It bundles the Khronos OpenXR loader (`engine/thirdparty/openxr`) and uses `android/AndroidManifest.openxr.xml`, so it always runs in VR. Developer mode must be enabled on the headset for adb.
+
+### PC VR (Linux)
+
+Run with ```zig build run -- --xr``` (or ```./testbed --xr```). It needs the OpenXR loader (`libopenxr_loader.so.1`, provided by shell.nix) and an OpenXR runtime with a headset (SteamVR, Monado, ...). Without them, the engine logs why and runs on the desktop as usual.
+
+To try it without a headset, Monado has a simulated one: ```SIMULATED_ENABLE=1 monado-service```, then run with ```XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json```.
+
+### Controls (testbed)
+
+ - Left thumbstick: move where you look
+ - Right thumbstick: turn (left/right), fly (up/down)
+ - A button or right trigger: load/unload the scene
+
+### Known limitations
+
+ - Colors look lighter than on desktop: the engine doesn't render in linear color space yet, while headsets expect sRGB eye images.
+ - The 2D UI (debug text) is drawn in each eye like a HUD, and mouse picking is disabled in VR.
+ - The desktop window stays black while rendering in VR (no mirror view yet).
+ - Each eye is rendered separately (no multiview yet).
+
 # Contributing Guide
 
 ### Naming Conventions

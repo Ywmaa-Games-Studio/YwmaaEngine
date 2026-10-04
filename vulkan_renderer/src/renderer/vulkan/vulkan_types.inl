@@ -346,6 +346,8 @@ typedef struct VULKAN_SHADER {
     VkDescriptorSetLayout descriptor_set_layouts[2];
     /** @brief Global descriptor sets, one per frame. */
     VkDescriptorSet global_descriptor_sets[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    /** @brief Offset of the global UBO in the uniform buffer, one per swapchain image. */
+    u64 global_ubo_offsets[VULKAN_MAX_SWAPCHAIN_IMAGES];
     /** @brief The uniform buffer used by this shader. */
     RENDER_BUFFER uniform_buffer;
 
@@ -415,8 +417,13 @@ typedef struct VULKAN_CONTEXT {
     // Holds pointers to fences which exist and are owned elsewhere, one per frame.
     VkFence images_in_flight[VULKAN_MAX_SWAPCHAIN_IMAGES];
 
+    /** @brief The swapchain image (or XR eye image slot) being rendered to; also indexes per-image resources. */
     u32 image_index;
     u32 current_frame;
+    /** @brief The command buffer recorded this frame: the image index, or the frame in flight in XR (where all eyes share one). */
+    u32 command_buffer_index;
+    /** @brief The Vulkan 1.x minor version in use (instance and device), shaders target it. */
+    u32 api_version_minor;
 
     b8 recreating_swapchain;
 

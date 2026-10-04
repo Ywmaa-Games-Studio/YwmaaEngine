@@ -9,6 +9,7 @@
 #include "vulkan_utils.h"
 #include "vulkan_image.h"
 #include "vulkan_pipeline.h"
+#include "vulkan_xr.h"
 
 #include "core/logger.h"
 #include "core/ystring.h"
@@ -33,9 +34,11 @@
 // #define YVULKAN_ALLOCATOR_TRACE 1
 // #endif
 
-// NOTE: To disable the custom allocator, comment this out or set to 0.
+// NOTE: Set to 1 to route the driver's own allocations through the engine allocator (to track them in the
+// memory stats). Off by default: Adreno drivers (e.g. Meta Quest) fail to create pipelines with it
+// (VK_ERROR_UNKNOWN), and drivers are best at managing their own memory.
 #ifndef YVULKAN_USE_CUSTOM_ALLOCATOR
-#define YVULKAN_USE_CUSTOM_ALLOCATOR 1
+#define YVULKAN_USE_CUSTOM_ALLOCATOR 0
 #endif
 
 
@@ -152,8 +155,13 @@ void* vulkan_alloc_reallocation(void* user_data, void* original, size_t size, si
         PRINT_TRACE("Block %p reallocated to %p, copying data...", original, result);
 #endif
 
-        // Copy over the original memory.
-        ycopy_memory(result, original, size);
+        // Copy over the original memory, no more than the original block holds.
+        u64 original_size = size;
+        u8 original_tag = 0;
+        if (ymemory_get_size(original, &original_size, &original_tag)) {
+            original_size = YMIN(original_size, (u64)size);
+        }
+        ycopy_memory(result, original, original_size);
 #ifdef YVULKAN_ALLOCATOR_TRACE
         PRINT_TRACE("Freeing original aligned block %p...", original);
 #endif
@@ -271,11 +279,20 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
 
     vulkan_setup_extensions(&create_info);
 
-    VkResult instance_result = vkCreateInstance(&create_info, context->allocator, &context->instance);
-    if (!vulkan_result_is_success(instance_result)) {
-        const char* result_string = vulkan_result_string(instance_result, true);
-        PRINT_ERROR("Vulkan instance creation failed with result: '%s'", result_string);
-        return false;
+    // With XR, the runtime creates the instance and device, adding the extensions it needs.
+    b8 use_xr = vulkan_xr_initialize(context);
+    if (use_xr) {
+        app_info.apiVersion = vulkan_xr_api_version_clamp(app_info.apiVersion);
+        if (!vulkan_xr_instance_create(context, &create_info, &context->instance)) {
+            return false;
+        }
+    } else {
+        VkResult instance_result = vkCreateInstance(&create_info, context->allocator, &context->instance);
+        if (!vulkan_result_is_success(instance_result)) {
+            const char* result_string = vulkan_result_string(instance_result, true);
+            PRINT_ERROR("Vulkan instance creation failed with result: '%s'", result_string);
+            return false;
+        }
     }
     volkLoadInstance(context->instance);
     PRINT_INFO("Vulkan Instance created.");
@@ -287,12 +304,15 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
     vulkan_setup_debugger(context);
 
     //START Surface
-    PRINT_DEBUG("Creating Vulkan surface...");
-    if (!platform_create_vulkan_surface(context)) {
-        PRINT_ERROR("Failed to create platform surface!");
-        return false;
+    // XR renders into the headset's swapchains, not the window.
+    if (!use_xr) {
+        PRINT_DEBUG("Creating Vulkan surface...");
+        if (!platform_create_vulkan_surface(context)) {
+            PRINT_ERROR("Failed to create platform surface!");
+            return false;
+        }
+        PRINT_DEBUG("Vulkan surface created.");
     }
-    PRINT_DEBUG("Vulkan surface created.");
     //END
 
     //START Device creation
@@ -300,15 +320,26 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
         PRINT_ERROR("Failed to create device!");
         return false;
     }
+    // The version actually usable: what was asked for (limited by XR runtimes) and what the device supports.
+    // Shaders are compiled for it.
+    context->api_version_minor = YMIN(VK_API_VERSION_MINOR(app_info.apiVersion), VK_API_VERSION_MINOR(context->device.properties.apiVersion));
+    PRINT_INFO("Using Vulkan 1.%u.", context->api_version_minor);
     //END
 
     // Swapchain
-    vulkan_swapchain_create(
-        context,
-        context->framebuffer_width,
-        context->framebuffer_height,
-        config->flags,
-        &context->swapchain);
+    if (use_xr) {
+        if (!vulkan_xr_swapchains_create(context)) {
+            PRINT_ERROR("Failed to create the OpenXR session and swapchains!");
+            return false;
+        }
+    } else {
+        vulkan_swapchain_create(
+            context,
+            context->framebuffer_width,
+            context->framebuffer_height,
+            config->flags,
+            &context->swapchain);
+    }
 
     // Save off the number of images we have as the number of render targets needed.
     *out_window_render_target_count = context->swapchain.image_count;
@@ -417,7 +448,11 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     context->graphics_command_buffers = 0;
 
     // Swapchain
-    vulkan_swapchain_destroy(context, &context->swapchain);
+    if (vulkan_xr_enabled()) {
+        vulkan_xr_swapchains_destroy(context);
+    } else {
+        vulkan_swapchain_destroy(context, &context->swapchain);
+    }
 
     PRINT_DEBUG("Destroying Vulkan device...");
     vulkan_device_destroy(context);
@@ -455,6 +490,10 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
 void vulkan_renderer_backend_on_resized(RENDERER_PLUGIN* plugin, u16 width, u16 height) {
     // cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    // XR eye images have a fixed size, unrelated to the window.
+    if (vulkan_xr_enabled()) {
+        return;
+    }
     // Update the "framebuffer size generation", a counter which indicates when the
     // framebuffer size has been updated.
     context->framebuffer_width = width;
@@ -468,6 +507,10 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
     // cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_DEVICE* device = &context->device;
+
+    if (vulkan_xr_enabled()) {
+        return vulkan_xr_frame_begin(context);
+    }
 
     // Check if recreating swap chain and boot out.
     if (context->recreating_swapchain) {
@@ -524,7 +567,8 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
     }
 
     // Begin recording commands.
-    VULKAN_COMMAND_BUFFER* command_buffer = &context->graphics_command_buffers[context->image_index];
+    context->command_buffer_index = context->image_index;
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
     vulkan_command_buffer_reset(command_buffer);
     vulkan_command_buffer_begin(command_buffer, false, false, false);
 
@@ -541,7 +585,10 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
 b8 vulkan_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data) {
     // cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    VULKAN_COMMAND_BUFFER* command_buffer = &context->graphics_command_buffers[context->image_index];
+    if (vulkan_xr_enabled()) {
+        return vulkan_xr_frame_end(context);
+    }
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
 
     vulkan_command_buffer_end(command_buffer);
 
@@ -619,7 +666,7 @@ void vulkan_renderer_viewport_set(RENDERER_PLUGIN* plugin, Vector4 rect) {
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
 
-    VULKAN_COMMAND_BUFFER* command_buffer = &context->graphics_command_buffers[context->image_index];
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
 
     vkCmdSetViewport(command_buffer->handle, 0, 1, &viewport);
 }
@@ -640,7 +687,7 @@ void vulkan_renderer_scissor_set(RENDERER_PLUGIN* plugin, Vector4 rect) {
     scissor.extent.width = rect.z;
     scissor.extent.height = rect.w;
 
-    VULKAN_COMMAND_BUFFER* command_buffer = &context->graphics_command_buffers[context->image_index];
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
 
     vkCmdSetScissor(command_buffer->handle, 0, 1, &scissor);
 }
@@ -655,7 +702,7 @@ void vulkan_renderer_scissor_reset(RENDERER_PLUGIN* plugin) {
 b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_TARGET* target) {
     // cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    VULKAN_COMMAND_BUFFER* command_buffer = &context->graphics_command_buffers[context->image_index];
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
 
     // Begin the render pass.
     VULKAN_RENDERPASS* internal_data = pass->internal_data;
@@ -710,7 +757,7 @@ b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
 b8 vulkan_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
     // cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    VULKAN_COMMAND_BUFFER* command_buffer = &context->graphics_command_buffers[context->image_index];
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
     // End the renderpass.
     vkCmdEndRenderPass(command_buffer->handle);
     command_buffer->state = COMMAND_BUFFER_STATE_RECORDING;
@@ -1770,18 +1817,22 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
 
     // Uniform  buffer.
     // TODO: max count should be configurable, or perhaps long term support of buffer resizing.
-    u64 total_buffer_size = shader->global_ubo_stride + (shader->ubo_stride * VULKAN_MAX_MATERIAL_COUNT);  // global + (locals)
+    // One global region per swapchain image (or XR eye image), so a frame (or the other eye) never overwrites globals still in use.
+    u64 total_buffer_size = shader->global_ubo_stride * context->swapchain.image_count + (shader->ubo_stride * VULKAN_MAX_MATERIAL_COUNT);  // globals + (locals)
     if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, total_buffer_size, true, &internal_shader->uniform_buffer)) {
         PRINT_ERROR("Vulkan buffer creation failed for object shader.");
         return false;
     }
     renderer_renderbuffer_bind(&internal_shader->uniform_buffer, 0);
 
-    // Allocate space for the global UBO, whcih should occupy the _stride_ space, _not_ the actual size used.
-    if (!renderer_renderbuffer_allocate(&internal_shader->uniform_buffer, shader->global_ubo_stride, &shader->global_ubo_offset)) {
-        PRINT_ERROR("Failed to allocate space for the uniform buffer!");
-        return false;
+    // Allocate space for the global UBOs, which should occupy the _stride_ space, _not_ the actual size used.
+    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+        if (!renderer_renderbuffer_allocate(&internal_shader->uniform_buffer, shader->global_ubo_stride, &internal_shader->global_ubo_offsets[i])) {
+            PRINT_ERROR("Failed to allocate space for the uniform buffer!");
+            return false;
+        }
     }
+    shader->global_ubo_offset = internal_shader->global_ubo_offsets[0];
 
     // Map the entire buffer'internal_shader memory.
     internal_shader->mapped_uniform_buffer_block = vulkan_buffer_map_memory(plugin, &internal_shader->uniform_buffer, 0, VK_WHOLE_SIZE);
@@ -1813,7 +1864,7 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
 b8 vulkan_renderer_shader_use(RENDERER_PLUGIN* plugin, SHADER* shader) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_SHADER* internal_shader = shader->internal_data;
-    vulkan_pipeline_bind(&context->graphics_command_buffers[context->image_index], VK_PIPELINE_BIND_POINT_GRAPHICS, &internal_shader->pipeline);
+    vulkan_pipeline_bind(vulkan_command_buffer_current(context), VK_PIPELINE_BIND_POINT_GRAPHICS, &internal_shader->pipeline);
     return true;
 }
 
@@ -1822,8 +1873,10 @@ b8 vulkan_renderer_shader_bind_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
         return false;
     }
 
-    // Global UBO is always at the beginning, but use this anyway.
-    s->bound_ubo_offset = s->global_ubo_offset;
+    // Each swapchain image (or XR eye image) has its own globals.
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    VULKAN_SHADER* internal = s->internal_data;
+    s->bound_ubo_offset = (u32)internal->global_ubo_offsets[context->image_index];
     return true;
 }
 
@@ -1844,13 +1897,13 @@ b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     u32 image_index = context->image_index;
     VULKAN_SHADER* internal = s->internal_data;
-    VkCommandBuffer command_buffer = context->graphics_command_buffers[image_index].handle;
+    VkCommandBuffer command_buffer = vulkan_command_buffer_current(context)->handle;
     VkDescriptorSet global_descriptor = internal->global_descriptor_sets[image_index];
 
     // Apply UBO first
     VkDescriptorBufferInfo bufferInfo;
     bufferInfo.buffer = ((VULKAN_BUFFER*)internal->uniform_buffer.internal_data)->handle;
-    bufferInfo.offset = s->global_ubo_offset;
+    bufferInfo.offset = internal->global_ubo_offsets[image_index];
     bufferInfo.range = s->global_ubo_stride;
 
     // Update descriptor sets.
@@ -1892,7 +1945,7 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
     }
 
     u32 image_index = context->image_index;
-    VkCommandBuffer command_buffer = context->graphics_command_buffers[image_index].handle;
+    VkCommandBuffer command_buffer = vulkan_command_buffer_current(context)->handle;
 
     // Obtain instance data.
     VULKAN_SHADER_INSTANCE_STATE* object_state = &internal->instance_states[s->bound_instance_id];
@@ -2194,7 +2247,7 @@ b8 vulkan_renderer_uniform_set(RENDERER_PLUGIN* plugin, SHADER* s, SHADER_UNIFOR
     } else {
         if (uniform->scope == SHADER_SCOPE_LOCAL) {
             // Is local, using push constants. Do this immediately.
-            VkCommandBuffer command_buffer = context->graphics_command_buffers[context->image_index].handle;
+            VkCommandBuffer command_buffer = vulkan_command_buffer_current(context)->handle;
             vkCmdPushConstants(command_buffer, internal->pipeline.pipeline_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, uniform->offset, uniform->size, value);
         } else {
             // Map the appropriate memory location and copy the data over.
@@ -2284,7 +2337,9 @@ b8 vulkan_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
             attachment_desc.initialLayout = attachment_config->load_operation == RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_LOAD ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
 
             // If this is the last pass writing to this attachment, present after should be set to true.
-            attachment_desc.finalLayout = attachment_config->present_after ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;  // Transitioned to after the render pass
+            // XR compositors take eye images in COLOR_ATTACHMENT_OPTIMAL.
+            b8 present = attachment_config->present_after && !vulkan_xr_enabled();
+            attachment_desc.finalLayout = present ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;  // Transitioned to after the render pass
             attachment_desc.flags = 0;
 
             // Push to color attachments array.
@@ -2514,6 +2569,18 @@ u8 vulkan_renderer_window_attachment_index_get(RENDERER_PLUGIN* plugin) {
 u8 vulkan_renderer_window_attachment_count_get(RENDERER_PLUGIN* plugin) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     return (u8)context->swapchain.image_count;
+}
+
+u8 vulkan_renderer_xr_eye_count_get(RENDERER_PLUGIN* plugin) {
+    return vulkan_xr_eye_count();
+}
+
+u8 vulkan_renderer_xr_eye_begin(RENDERER_PLUGIN* plugin, u8 eye) {
+    return vulkan_xr_eye_begin((VULKAN_CONTEXT*)plugin->internal_context, eye);
+}
+
+b8 vulkan_renderer_xr_eye_size_get(RENDERER_PLUGIN* plugin, u32* out_width, u32* out_height) {
+    return vulkan_xr_eye_size_get(out_width, out_height);
 }
 
 b8 vulkan_renderer_is_multithreaded(RENDERER_PLUGIN* plugin) {
@@ -2913,7 +2980,7 @@ b8 vulkan_buffer_copy_range(RENDERER_PLUGIN* plugin, RENDER_BUFFER* source, u64 
 
 b8 vulkan_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset, u32 element_count, b8 bind_only) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    VULKAN_COMMAND_BUFFER* command_buffer = &context->graphics_command_buffers[context->image_index];
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
 
     if (buffer->type == RENDERBUFFER_TYPE_VERTEX) {
         // Bind vertex buffer at offset.
@@ -2968,7 +3035,8 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, VULKAN_SHADER* sh
     SpirVBinary spirv_resource = compileShaderToSPIRV_Vulkan(
         glslang_stage,
         text_resource.data,
-        config.file_name);
+        config.file_name,
+        context->api_version_minor);
     // Release the resource.
     resource_system_unload(&text_resource);
     if (spirv_resource.size == 0 || spirv_resource.words == 0) {

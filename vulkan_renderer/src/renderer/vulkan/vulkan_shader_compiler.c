@@ -3,16 +3,30 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 
-SpirVBinary compileShaderToSPIRV_Vulkan(glslang_stage_t stage, const char* shaderSource, const char* fileName) {
+SpirVBinary compileShaderToSPIRV_Vulkan(glslang_stage_t stage, const char* shaderSource, const char* fileName, u32 vulkan_minor_version) {
     PRINT_DEBUG("Compiling shader '%s' stage %i to SPIR-V...", fileName, stage);
-    
+
+    // Newer SPIR-V is rejected by older Vulkan versions (e.g. XR runtimes limiting the device to 1.1).
+    glslang_target_client_version_t client_version = GLSLANG_TARGET_VULKAN_1_3;
+    glslang_target_language_version_t spirv_version = GLSLANG_TARGET_SPV_1_6;
+    if (vulkan_minor_version == 0) {
+        client_version = GLSLANG_TARGET_VULKAN_1_0;
+        spirv_version = GLSLANG_TARGET_SPV_1_0;
+    } else if (vulkan_minor_version == 1) {
+        client_version = GLSLANG_TARGET_VULKAN_1_1;
+        spirv_version = GLSLANG_TARGET_SPV_1_3;
+    } else if (vulkan_minor_version == 2) {
+        client_version = GLSLANG_TARGET_VULKAN_1_2;
+        spirv_version = GLSLANG_TARGET_SPV_1_5;
+    }
+
     const glslang_input_t input = {
         .language = GLSLANG_SOURCE_GLSL,
         .stage = stage,
         .client = GLSLANG_CLIENT_VULKAN,
-        .client_version = GLSLANG_TARGET_VULKAN_1_4,
+        .client_version = client_version,
         .target_language = GLSLANG_TARGET_SPV,
-        .target_language_version = GLSLANG_TARGET_SPV_1_6,
+        .target_language_version = spirv_version,
         .code = shaderSource,
         .default_version = 450,
         .default_profile = GLSLANG_NO_PROFILE,

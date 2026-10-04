@@ -21,6 +21,14 @@ typedef struct TOUCH_STATE {
     INPUT_TOUCH touches[INPUT_MAX_TOUCHES];
 } TOUCH_STATE;
 
+typedef struct XR_STATE {
+    b8 active;
+    b8 head_tracked;
+    Vector3 head_position;
+    Quaternion head_orientation;
+    INPUT_XR_CONTROLLER controllers[XR_HAND_COUNT];
+} XR_STATE;
+
 typedef struct INPUT_STATE {
     KEYBOARD_STATE keyboard_current;
     KEYBOARD_STATE keyboard_previous;
@@ -28,6 +36,8 @@ typedef struct INPUT_STATE {
     MOUSE_STATE mouse_previous;
     TOUCH_STATE touch_current;
     TOUCH_STATE touch_previous;
+    XR_STATE xr_current;
+    XR_STATE xr_previous;
     STACK keymap_stack;
     // KEYMAP active_keymap;
 } INPUT_STATE;
@@ -99,6 +109,7 @@ void input_update(const struct FRAME_DATA* p_frame_data) {
     ycopy_memory(&state_ptr->keyboard_previous, &state_ptr->keyboard_current, sizeof(KEYBOARD_STATE));
     ycopy_memory(&state_ptr->mouse_previous, &state_ptr->mouse_current, sizeof(MOUSE_STATE));
     ycopy_memory(&state_ptr->touch_previous, &state_ptr->touch_current, sizeof(TOUCH_STATE));
+    ycopy_memory(&state_ptr->xr_previous, &state_ptr->xr_current, sizeof(XR_STATE));
 }
 
 static b8 check_modifiers(KEYMAP_MODIFIER modifiers) {
@@ -283,6 +294,55 @@ void input_process_touch_released(u32 id, i16 x, i16 y) {
     }
     touch_state->count--;
     touch_event_fire(EVENT_CODE_TOUCH_RELEASED, id, x, y);
+}
+
+void input_process_xr_active(b8 active) {
+    state_ptr->xr_current.active = active;
+    if (!active) {
+        // Nothing is tracked without a running session.
+        yzero_memory(&state_ptr->xr_current, sizeof(XR_STATE));
+    }
+}
+
+void input_process_xr_head(b8 tracked, Vector3 position, Quaternion orientation) {
+    state_ptr->xr_current.head_tracked = tracked;
+    if (tracked) {
+        state_ptr->xr_current.head_position = position;
+        state_ptr->xr_current.head_orientation = orientation;
+    }
+}
+
+void input_process_xr_controller(E_XR_HAND hand, const INPUT_XR_CONTROLLER* controller) {
+    if (hand < XR_HAND_COUNT) {
+        state_ptr->xr_current.controllers[hand] = *controller;
+    }
+}
+
+b8 input_xr_active(void) {
+    return state_ptr && state_ptr->xr_current.active;
+}
+
+b8 input_get_xr_head(Vector3* out_position, Quaternion* out_orientation) {
+    if (!state_ptr || !state_ptr->xr_current.head_tracked) {
+        return false;
+    }
+    *out_position = state_ptr->xr_current.head_position;
+    *out_orientation = state_ptr->xr_current.head_orientation;
+    return true;
+}
+
+void input_get_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller) {
+    yzero_memory(out_controller, sizeof(INPUT_XR_CONTROLLER));
+    if (state_ptr && hand < XR_HAND_COUNT) {
+        *out_controller = state_ptr->xr_current.controllers[hand];
+    }
+}
+
+void input_get_previous_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller) {
+    yzero_memory(out_controller, sizeof(INPUT_XR_CONTROLLER));
+    if (state_ptr && hand < XR_HAND_COUNT) {
+        *out_controller = state_ptr->xr_previous.controllers[hand];
+    }
 }
 
 u32 input_get_touch_count(void) {

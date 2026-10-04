@@ -201,6 +201,39 @@ void input_process_button(E_BUTTONS button, b8 pressed);
 void input_process_mouse_move(i16 x, i16 y);
 void input_process_mouse_wheel(i8 z_delta);
 
+// touch input
+#define INPUT_MAX_TOUCHES 10
+
+typedef struct INPUT_TOUCH {
+    /** @brief Identifies the finger, stays the same while it is on the screen. */
+    u32 id;
+    i16 x;
+    i16 y;
+} INPUT_TOUCH;
+
+/** @brief The number of fingers currently on the screen. */
+YAPI u32 input_get_touch_count(void);
+/**
+ * @brief Obtains a finger currently on the screen, in the order they were pressed.
+ *
+ * @param index The touch index, less than input_get_touch_count().
+ * @param out_touch A pointer to hold the touch.
+ * @return True if the index is valid; otherwise false.
+ */
+YAPI b8 input_get_touch(u32 index, INPUT_TOUCH* out_touch);
+/**
+ * @brief Obtains where the given finger was on the previous frame.
+ *
+ * @param id The touch id.
+ * @param out_touch A pointer to hold the touch.
+ * @return True if the finger was on the screen in the previous frame; otherwise false (it was just pressed).
+ */
+YAPI b8 input_get_previous_touch(u32 id, INPUT_TOUCH* out_touch);
+
+void input_process_touch_pressed(u32 id, i16 x, i16 y);
+void input_process_touch_moved(u32 id, i16 x, i16 y);
+void input_process_touch_released(u32 id, i16 x, i16 y);
+
 /**
  * @brief Returns a string representation of the provided key. Ex. "tab" for the tab key.
  *

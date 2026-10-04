@@ -13,6 +13,13 @@
     {                                \
         YASSERT(expr == VK_SUCCESS); \
     }
+
+// Max number of swapchain images, sizes the per-image arrays below.
+// Desktop drivers usually give 3, some Android drivers create 10 or more.
+#define VULKAN_MAX_SWAPCHAIN_IMAGES 16
+// Max number of frames recorded on the CPU while the GPU is still busy with previous ones.
+#define VULKAN_MAX_FRAMES_IN_FLIGHT 2
+
 typedef struct VULKAN_BUFFER {
     VkBuffer handle;
     VkBufferUsageFlagBits usage;
@@ -102,7 +109,7 @@ typedef struct VULKAN_SWAPCHAIN {
      * @brief Render targets used for on-screen rendering, one per frame. 
      * The images contained in these are created and owned by the swapchain.
      * */
-    RENDER_TARGET render_targets[3];
+    RENDER_TARGET render_targets[VULKAN_MAX_SWAPCHAIN_IMAGES];
 } VULKAN_SWAPCHAIN;
 
 typedef enum VULKAN_COMMAND_BUFFER_STATE {
@@ -236,13 +243,13 @@ typedef struct VULKAN_SHADER_CONFIG {
 /**
  * @brief Represents a state for a given descriptor. This is used
  * to determine when a descriptor needs updating. There is a state
- * per frame (with a max of 3).
+ * per swapchain image.
  */
 typedef struct VULKAN_DESCRIPTOR_STATE {
     /** @brief The descriptor generation, per frame. */
-    u8 generations[3];
+    u8 generations[VULKAN_MAX_SWAPCHAIN_IMAGES];
     /** @brief The identifier, per frame. Typically used for texture ids. */
-    u32 ids[3];
+    u32 ids[VULKAN_MAX_SWAPCHAIN_IMAGES];
 } VULKAN_DESCRIPTOR_STATE;
 
 /**
@@ -252,7 +259,7 @@ typedef struct VULKAN_DESCRIPTOR_STATE {
  */
 typedef struct VULKAN_SHADER_DESCRIPTOR_SET_STATE {
     /** @brief The descriptor sets for this instance, one per frame. */
-    VkDescriptorSet descriptor_sets[3];
+    VkDescriptorSet descriptor_sets[VULKAN_MAX_SWAPCHAIN_IMAGES];
 
     /** @brief A descriptor state per descriptor, which in turn handles frames. Count is managed in shader config. */
     VULKAN_DESCRIPTOR_STATE descriptor_states[VULKAN_SHADER_MAX_BINDINGS];
@@ -338,7 +345,7 @@ typedef struct VULKAN_SHADER {
     /** @brief Descriptor set layouts, max of 2. Index 0=global, 1=instance. */
     VkDescriptorSetLayout descriptor_set_layouts[2];
     /** @brief Global descriptor sets, one per frame. */
-    VkDescriptorSet global_descriptor_sets[3];
+    VkDescriptorSet global_descriptor_sets[VULKAN_MAX_SWAPCHAIN_IMAGES];
     /** @brief The uniform buffer used by this shader. */
     RENDER_BUFFER uniform_buffer;
 
@@ -403,10 +410,10 @@ typedef struct VULKAN_CONTEXT {
     VkSemaphore* queue_complete_semaphores;
 
     u32 in_flight_fence_count;
-    VkFence in_flight_fences[2];
+    VkFence in_flight_fences[VULKAN_MAX_FRAMES_IN_FLIGHT];
 
     // Holds pointers to fences which exist and are owned elsewhere, one per frame.
-    VkFence images_in_flight[3];
+    VkFence images_in_flight[VULKAN_MAX_SWAPCHAIN_IMAGES];
 
     u32 image_index;
     u32 current_frame;
@@ -419,7 +426,7 @@ typedef struct VULKAN_CONTEXT {
     VULKAN_GEOMETRY_DATA geometries[VULKAN_MAX_GEOMETRY_COUNT];
 
     /** @brief Render targets used for world rendering. @note One per frame. */
-    RENDER_TARGET world_render_targets[3];
+    RENDER_TARGET world_render_targets[VULKAN_MAX_SWAPCHAIN_IMAGES];
 
     /** @brief Indicates if multi-threading is supported by this device. */
     b8 multithreading_enabled;

@@ -101,6 +101,30 @@ git submodule update --init --recursive
 then run the build command
 ```
 
+## Building For Android
+
+Notes: Android supports both Vulkan (default) and WebGPU. WebGPU is only available on ARM (`aarch64`/`arm`), since those are the vendored wgpu-native builds.
+
+Build Command: ```zig build -Dtarget=aarch64-linux-android``` (use `x86_64-linux-android` for an x86_64 emulator, Vulkan only)
+
+Build, Install & Run on a connected device: ```zig build run -Dtarget=aarch64-linux-android```
+
+Choosing the renderer: ```zig build run -Dtarget=aarch64-linux-android -- --renderer=WEBGPU```, or when launching by hand: ```adb shell am start -n com.ywmaa.ywmaaengine/android.app.NativeActivity --es renderer WEBGPU```
+
+Touch controls (testbed): drag on the left half of the screen to move, drag on the right half to look around, and tap the top-right button to load/unload the scene.
+
+The APK is written to ```zig-out/bin/YwmaaEngine.apk```, logs go to logcat: ```adb logcat -s YwmaaEngine```
+
+Requirements:
+ - `ANDROID_HOME` pointing to the Android SDK, with `build-tools;35.0.0`, `platforms;android-35` and `ndk;28.0.13004108` installed (versions are set in build.zig)
+ - A JDK (for `keytool`/`apksigner`)
+
+Notes:
+ - Assets are packed into the APK and extracted to the app's internal storage on the first launch of each build.
+ - There is no hot-reloading of the game library on Android.
+ - Leaving the app (which destroys its window) closes it for now, since the renderer can't recreate its surface yet.
+ - On NixOS, the build-tools need their bundled libc++ (shell.nix does this for you): ```export LD_LIBRARY_PATH=$ANDROID_HOME/build-tools/35.0.0/lib64:$LD_LIBRARY_PATH```
+
 # Contributing Guide
 
 ### Naming Conventions

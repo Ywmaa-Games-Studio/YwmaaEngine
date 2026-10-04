@@ -144,7 +144,8 @@ static b8 select_physical_device(VULKAN_CONTEXT* context) {
     // NOTE: Enable this if compute will be required.
     // requirements.compute = true;
     requirements.sampler_anisotropy = true;
-#if YPLATFORM_APPLE
+#if YPLATFORM_APPLE || YPLATFORM_ANDROID
+    // Mobile and Apple Silicon GPUs are integrated.
     requirements.discrete_gpu = false;
 #else
     requirements.discrete_gpu = true;

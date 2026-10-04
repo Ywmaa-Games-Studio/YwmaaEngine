@@ -39,4 +39,13 @@ with pkgs;
 
   #These are only specific to NixOS because it doesn't provide it at runtime
   LD_LIBRARY_PATH = "${pkgs.wayland}/lib:${pkgs.xorg.libX11}/lib:${pkgs.xorg.libxcb}/lib:${vulkan-loader}/lib:${vulkan-validation-layers}/lib";
+
+  # Android SDK build-tools (zipalign, aapt2) need their bundled libc++, otherwise nix-ld's
+  # libc++.so (a linker script) is picked up and they fail with "file too short".
+  # Keep the version in sync with build_tools_version in build.zig.
+  shellHook = ''
+    if [ -n "$ANDROID_HOME" ]; then
+      export LD_LIBRARY_PATH="$ANDROID_HOME/build-tools/35.0.0/lib64:$LD_LIBRARY_PATH"
+    fi
+  '';
 }

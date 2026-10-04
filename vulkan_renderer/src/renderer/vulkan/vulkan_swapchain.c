@@ -132,7 +132,14 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
             }
         }
     } else {
-        present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+        // FIFO is the only mode guaranteed to exist (Android usually lacks IMMEDIATE).
+        present_mode = VK_PRESENT_MODE_FIFO_KHR;
+        for (u32 i = 0; i < context->device.swapchain_support.present_mode_count; ++i) {
+            if (context->device.swapchain_support.present_modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+                present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+                break;
+            }
+        }
     }
 
     // Requery swapchain support.
@@ -157,7 +164,13 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
         image_count = context->device.swapchain_support.capabilities.maxImageCount;
     }
 
-    swapchain->max_frames_in_flight = image_count - 1;
+    // Per-image arrays in vulkan_types.inl are sized for at most VULKAN_MAX_SWAPCHAIN_IMAGES.
+    if (image_count > VULKAN_MAX_SWAPCHAIN_IMAGES) {
+        image_count = YMAX(context->device.swapchain_support.capabilities.minImageCount, VULKAN_MAX_SWAPCHAIN_IMAGES);
+    }
+
+    // Frames in flight are independent of the image count (some Android drivers require 6+ images).
+    swapchain->max_frames_in_flight = YMIN(image_count - 1, VULKAN_MAX_FRAMES_IN_FLIGHT);
 
     // Swapchain create info
     VkSwapchainCreateInfoKHR swapchain_create_info = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
@@ -183,8 +196,29 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
         swapchain_create_info.pQueueFamilyIndices = 0;
     }
 
-    swapchain_create_info.preTransform = context->device.swapchain_support.capabilities.currentTransform;
+    const VkSurfaceCapabilitiesKHR* capabilities = &context->device.swapchain_support.capabilities;
+
+    // Rendering isn't pre-rotated, so prefer identity and let the compositor rotate if needed
+    // (on Android, currentTransform follows the device orientation).
+    if (capabilities->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
+        swapchain_create_info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    } else {
+        swapchain_create_info.preTransform = capabilities->currentTransform;
+    }
+
+    // Prefer opaque, falling back to whatever the surface supports (Android often only has inherit).
+    const VkCompositeAlphaFlagBitsKHR composite_alpha_candidates[] = {
+        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR};
     swapchain_create_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    for (u32 i = 0; i < sizeof(composite_alpha_candidates) / sizeof(composite_alpha_candidates[0]); ++i) {
+        if (capabilities->supportedCompositeAlpha & composite_alpha_candidates[i]) {
+            swapchain_create_info.compositeAlpha = composite_alpha_candidates[i];
+            break;
+        }
+    }
     swapchain_create_info.presentMode = present_mode;
     swapchain_create_info.clipped = VK_TRUE;
     swapchain_create_info.oldSwapchain = 0;
@@ -197,6 +231,12 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
     // Images
     swapchain->image_count = 0;
     VK_CHECK(vkGetSwapchainImagesKHR(context->device.logical_device, swapchain->handle, &swapchain->image_count, 0));
+    PRINT_INFO("Swapchain images: requested %u (surface min %u, max %u), created %u.",
+               image_count,
+               context->device.swapchain_support.capabilities.minImageCount,
+               context->device.swapchain_support.capabilities.maxImageCount,
+               swapchain->image_count);
+    YASSERT_MSG(swapchain->image_count <= VULKAN_MAX_SWAPCHAIN_IMAGES, "Driver created more swapchain images than VULKAN_MAX_SWAPCHAIN_IMAGES.");
     if (!swapchain->render_textures) {
         swapchain->render_textures = (TEXTURE*)yallocate_aligned(sizeof(TEXTURE) * swapchain->image_count, 8, MEMORY_TAG_RENDERER);
         // If creating the array, then the internal texture objects aren't created yet either.

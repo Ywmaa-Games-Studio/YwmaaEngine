@@ -270,6 +270,10 @@ b8 application_init(APPLICATION* application_instance) {
     }
     ui_text_position_set(&state->test_sys_text, Vector3_create(500, 550, 0));
 
+    if (!game_touch_controls_create(application_instance)) {
+        return false;
+    }
+
     // Load up some test UI geometry.
     GEOMETRY_CONFIG ui_config;
     ui_config.vertex_size = sizeof(Vertex2D);
@@ -359,6 +363,7 @@ void application_shutdown(APPLICATION* application_instance) {
     // Destroy ui texts
     ui_text_destroy(&state->test_text);
     ui_text_destroy(&state->test_sys_text);
+    game_touch_controls_destroy(application_instance);
 
     debug_console_unload(&state->debug_console);
 }
@@ -448,6 +453,8 @@ VSync: %s Drawn: %-5u Hovered: %s%u",
 
     debug_console_update(&((TESTBED_GAME_STATE*)application_instance->state)->debug_console);
 
+    game_touch_controls_update(application_instance, p_frame_data->delta_time);
+
     clock_update(&state->update_clock);
     state->last_update_elapsed = state->update_clock.elapsed;
 
@@ -503,13 +510,15 @@ b8 application_render(APPLICATION* application_instance, struct RENDER_PACKET* p
     if (render_debug_conole) {
         ui_packet.text_count += 2;
     }
-    UI_TEXT** texts = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(UI_TEXT*) * ui_packet.text_count);
+    // Room for the touch controls' texts.
+    UI_TEXT** texts = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(UI_TEXT*) * (ui_packet.text_count + 2));
     texts[0] = &state->test_text;
     texts[1] = &state->test_sys_text;
     if (render_debug_conole) {
         texts[2] = debug_console_text;
         texts[3] = debug_console_get_entry_text(&state->debug_console);
     }
+    ui_packet.text_count += game_touch_controls_texts_get(application_instance, &texts[ui_packet.text_count]);
     ui_packet.texts = texts;
     if (!render_view_system_packet_build(render_view_system_get("ui"), p_frame_data->frame_allocator, &ui_packet, &packet->views[2])) {
         PRINT_ERROR("Failed to build packet for view 'ui'.");
@@ -548,6 +557,8 @@ void application_on_resize(APPLICATION* application_instance, u32 width, u32 hei
     // Move debug text to new bottom of screen.
     ui_text_position_set(&state->test_text, Vector3_create(20, state->height - 75, 0));
     // TODO: end temp
+
+    game_touch_controls_on_resize(application_instance, width, height);
 }
 
 void application_lib_on_unload(struct APPLICATION* application_instance) {
@@ -594,6 +605,8 @@ void application_register_events(struct APPLICATION* application_instance) {
         event_register(EVENT_CODE_KEY_RELEASED, application_instance, application_on_key);
 
         event_register(EVENT_CODE_YVAR_CHANGED, 0, application_on_yvar_changed);
+
+        game_touch_controls_register_events(application_instance);
     }
 }
 
@@ -608,6 +621,8 @@ void application_unregister_events(struct APPLICATION* application_instance) {
     event_unregister(EVENT_CODE_KEY_RELEASED, application_instance, application_on_key);
 
     event_unregister(EVENT_CODE_YVAR_CHANGED, 0, application_on_yvar_changed);
+
+    game_touch_controls_unregister_events(application_instance);
 }
 
 b8 configure_render_views(APPLICATION_CONFIG* config) {

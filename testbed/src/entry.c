@@ -11,12 +11,19 @@
 #include "../../webgpu_renderer/src/webgpu_renderer_plugin_main.h"
 #endif
 
+// Android can't write next to its native libraries, so it loads the game lib directly (no hot-reload).
+#ifdef YPLATFORM_ANDROID
+#define GAME_LIB_LOAD_NAME "testbed_lib"
+#else
+#define GAME_LIB_LOAD_NAME "testbed_lib_loaded"
+#endif
+
 typedef b8 (*PFN_plugin_create)(RENDERER_PLUGIN* out_plugin);
 typedef u64 (*PFN_application_state_size)();
 
 b8 load_game_lib(APPLICATION* app) {
     // Dynamically load game library
-    if (!platform_dynamic_library_load("testbed_lib_loaded", &app->game_library)) {
+    if (!platform_dynamic_library_load(GAME_LIB_LOAD_NAME, &app->game_library)) {
         return false;
     }
 
@@ -134,6 +141,7 @@ b8 create_application(APPLICATION* out_application) {
     out_application->app_config.name = "YWMAA Engine Testbed";
 
 #ifndef YPLATFORM_WEB
+#ifndef YPLATFORM_ANDROID
     E_PLATFORM_ERROR_CODE err_code = PLATFORM_ERROR_FILE_LOCKED;
     const char* prefix = platform_dynamic_library_prefix();
     const char* extension = platform_dynamic_library_extension();
@@ -174,6 +182,7 @@ b8 create_application(APPLICATION* out_application) {
         PRINT_ERROR("File copy failed! %i", err_code);
         return false;
     }
+#endif
 
     if (!load_game_lib(out_application)) {
         PRINT_ERROR("Initial game lib load failed!");
@@ -252,7 +261,7 @@ b8 init_application(APPLICATION* app) {
     yzero_memory(path, sizeof(char) * 260);
     string_format(path, "%s%s%s", prefix, "testbed_lib", extension);
 
-#ifndef YPLATFORM_WEB
+#if !defined(YPLATFORM_WEB) && !defined(YPLATFORM_ANDROID)
     if (!platform_watch_file(path, &app->game_library.watch_id)) {
         yzero_memory(path, sizeof(char) * 260);
         string_format(path, "../lib/%s%s%s", prefix, "testbed_lib", extension);

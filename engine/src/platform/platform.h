@@ -151,3 +151,26 @@ typedef enum E_PLATFORM_BACKEND {
 
 YAPI E_PLATFORM_BACKEND platform_get_linux_active_display_protocol(void);
 #endif
+
+// Android platform layer
+#if defined(YPLATFORM_ANDROID)
+/**
+ * @brief Hands the native_app_glue `struct android_app*` to the platform layer.
+ * Must be called from android_main before the engine starts. This also changes the
+ * working directory to the app's internal storage, where assets are extracted.
+ *
+ * @param app The `struct android_app*` passed to android_main.
+ */
+YAPI void platform_android_set_app(void* app);
+
+/**
+ * @brief Reads a string extra from the Intent that launched the app,
+ * e.g. `adb shell am start ... --es renderer WEBGPU`.
+ *
+ * @param name The extra's name.
+ * @param out_value A buffer to hold the value.
+ * @param out_size The size of out_value, in bytes.
+ * @return True if the extra exists; otherwise false.
+ */
+YAPI b8 platform_android_get_launch_extra(const char* name, char* out_value, u32 out_size);
+#endif

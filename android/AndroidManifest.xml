@@ -3,15 +3,26 @@
     xmlns:tools="http://schemas.android.com/tools"
     package="com.ywmaa.ywmaaengine">
 
+    <!-- Vulkan 1.0 is the minimum, Vulkan is available from Android 7 (API 24). -->
+    <uses-sdk android:minSdkVersion="24" />
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400000" android:required="true" />
+
     <application
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:hasCode="false"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
         tools:targetApi="31">
+        <!-- configChanges keeps rotation/resizing from recreating the activity (and the engine). -->
         <activity
             android:name="android.app.NativeActivity"
             android:exported="true"
-            android:label="@string/app_name">
+            android:label="@string/app_name"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
+            <!-- The native library (libtestbed.so) that NativeActivity loads. -->
+            <meta-data android:name="android.app.lib_name" android:value="testbed" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 

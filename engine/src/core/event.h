@@ -151,5 +151,26 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_WATCHED_FILE_DELETED = 0x19,
 
+    /**
+     * @brief A finger touched the screen.
+     * Context usage:
+     * i16 x = context.data.i16[0];
+     * i16 y = context.data.i16[1];
+     * u32 touch_id = context.data.u32[1];
+     */
+    EVENT_CODE_TOUCH_PRESSED = 0x1A,
+
+    /**
+     * @brief A finger moved on the screen.
+     * Context usage: same as EVENT_CODE_TOUCH_PRESSED.
+     */
+    EVENT_CODE_TOUCH_MOVED = 0x1B,
+
+    /**
+     * @brief A finger left the screen (or the touch was cancelled).
+     * Context usage: same as EVENT_CODE_TOUCH_PRESSED.
+     */
+    EVENT_CODE_TOUCH_RELEASED = 0x1C,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

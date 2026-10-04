@@ -44,6 +44,9 @@ b8 vulkan_setup_extensions(VkInstanceCreateInfo* create_info);
 b8 vulkan_setup_validation_layers(VkInstanceCreateInfo* create_info);
 void vulkan_setup_debugger(VULKAN_CONTEXT* context);
 
+// Set by vulkan_setup_validation_layers. Debug utils are only enabled along with validation.
+static b8 validation_enabled = false;
+
 VKAPI_ATTR VkBool32 VKAPI_CALL vk_debug_callback(
     VkDebugUtilsMessageSeverityFlagBitsEXT message_severity,
     VkDebugUtilsMessageTypeFlagsEXT message_types,
@@ -264,9 +267,9 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
 
 
 
-    vulkan_setup_extensions(&create_info);
-
     if (vulkan_setup_validation_layers(&create_info) == false) return false;
+
+    vulkan_setup_extensions(&create_info);
 
     VkResult instance_result = vkCreateInstance(&create_info, context->allocator, &context->instance);
     if (!vulkan_result_is_success(instance_result)) {
@@ -334,7 +337,7 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
     // In flight fences should not yet exist at this point, so clear the list. These are stored in pointers
     // because the initial state should be 0, and will be 0 when not in use. Acutal fences are not owned
     // by this list.
-    for (u32 i = 0; i < context->swapchain.image_count-1; ++i) {
+    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
         context->images_in_flight[i] = 0;
     }
 
@@ -841,9 +844,9 @@ b8 vulkan_setup_extensions(VkInstanceCreateInfo* create_info){
     darray_push(required_extensions, &VK_KHR_SURFACE_EXTENSION_NAME);  // Generic surface extension
     platform_get_required_extension_names(&required_extensions);       // Platform-specific extension(s)
     u32 required_extension_count = 0;
-#if defined(_DEBUG)
-    darray_push(required_extensions, &VK_EXT_DEBUG_UTILS_EXTENSION_NAME);  // debug utilities
-#endif
+    if (validation_enabled) {
+        darray_push(required_extensions, &VK_EXT_DEBUG_UTILS_EXTENSION_NAME);  // debug utilities
+    }
     required_extension_count = darray_length(required_extensions);
 #if defined(_DEBUG)
     PRINT_DEBUG("Required extensions:");
@@ -915,14 +918,22 @@ b8 vulkan_setup_validation_layers(VkInstanceCreateInfo* create_info){
         }
 
         if (!found) {
+#if defined(YPLATFORM_ANDROID)
+            // Android only has validation layers when they're packaged into the APK.
+            PRINT_WARNING("Validation layer is missing: %s. Continuing without validation.", required_validation_layer_names[i]);
+            darray_destroy(available_layers);
+            return true;
+#else
             PRINT_ERROR("Required validation layer is missing: %s", required_validation_layer_names[i]);
             return false;
+#endif
         }
     }
     // Clean up.
     darray_destroy(available_layers);
 
     PRINT_INFO("All required validation layers are present.");
+    validation_enabled = true;
 #endif
 
     create_info->enabledLayerCount = required_validation_layer_count;
@@ -942,6 +953,9 @@ b8 vulkan_setup_validation_layers(VkInstanceCreateInfo* create_info){
 void vulkan_setup_debugger(VULKAN_CONTEXT* context){
     // Debugger
 #if defined(_DEBUG)
+    if (!validation_enabled) {
+        return;
+    }
     PRINT_DEBUG("Creating Vulkan debugger...");
     u32 log_severity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT |
                        VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
@@ -1666,11 +1680,18 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
         offset += shader->attributes[i].size;
     }
 
-    // Descriptor pool.
+    // Descriptor pool. Sets are allocated per swapchain image, and the configured sizes assume 3 images,
+    // so scale them for drivers that create more (e.g. 11 on some Android devices).
+    u32 image_count = YMAX(context->swapchain.image_count, 3u);
+    VkDescriptorPoolSize pool_sizes[2];
+    for (u32 i = 0; i < 2; ++i) {
+        pool_sizes[i] = internal_shader->config.pool_sizes[i];
+        pool_sizes[i].descriptorCount = (pool_sizes[i].descriptorCount * image_count + 2) / 3;
+    }
     VkDescriptorPoolCreateInfo pool_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool_info.poolSizeCount = 2;
-    pool_info.pPoolSizes = internal_shader->config.pool_sizes;
-    pool_info.maxSets = internal_shader->config.max_descriptor_set_count;
+    pool_info.pPoolSizes = pool_sizes;
+    pool_info.maxSets = (internal_shader->config.max_descriptor_set_count * image_count + 2) / 3;
     pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 
     // Create descriptor pool.
@@ -1765,15 +1786,15 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
     // Map the entire buffer'internal_shader memory.
     internal_shader->mapped_uniform_buffer_block = vulkan_buffer_map_memory(plugin, &internal_shader->uniform_buffer, 0, VK_WHOLE_SIZE);
 
-    // Allocate global descriptor sets, one per frame. Global is always the first set.
-    VkDescriptorSetLayout global_layouts[3] = {
-        internal_shader->descriptor_set_layouts[DESC_SET_INDEX_GLOBAL],
-        internal_shader->descriptor_set_layouts[DESC_SET_INDEX_GLOBAL],
-        internal_shader->descriptor_set_layouts[DESC_SET_INDEX_GLOBAL]};
+    // Allocate global descriptor sets, one per swapchain image. Global is always the first set.
+    VkDescriptorSetLayout global_layouts[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+        global_layouts[i] = internal_shader->descriptor_set_layouts[DESC_SET_INDEX_GLOBAL];
+    }
 
     VkDescriptorSetAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     alloc_info.descriptorPool = internal_shader->descriptor_pool;
-    alloc_info.descriptorSetCount = 3;
+    alloc_info.descriptorSetCount = context->swapchain.image_count;
     alloc_info.pSetLayouts = global_layouts;
     VK_CHECK(vkAllocateDescriptorSets(context->device.logical_device, &alloc_info, internal_shader->global_descriptor_sets));
 
@@ -2096,21 +2117,21 @@ b8 vulkan_renderer_shader_instance_resources_acquire(RENDERER_PLUGIN* plugin, SH
     u32 binding_count = internal->config.descriptor_sets[DESC_SET_INDEX_INSTANCE].binding_count;
     yzero_memory(set_state->descriptor_states, sizeof(VULKAN_DESCRIPTOR_STATE) * VULKAN_SHADER_MAX_BINDINGS);
     for (u32 i = 0; i < binding_count; ++i) {
-        for (u32 j = 0; j < 3; ++j) {
+        for (u32 j = 0; j < VULKAN_MAX_SWAPCHAIN_IMAGES; ++j) {
             set_state->descriptor_states[i].generations[j] = INVALID_ID_U8;
             set_state->descriptor_states[i].ids[j] = INVALID_ID;
         }
     }
 
-    // Allocate 3 descriptor sets (one per frame).
-    VkDescriptorSetLayout layouts[3] = {
-        internal->descriptor_set_layouts[DESC_SET_INDEX_INSTANCE],
-        internal->descriptor_set_layouts[DESC_SET_INDEX_INSTANCE],
-        internal->descriptor_set_layouts[DESC_SET_INDEX_INSTANCE]};
+    // Allocate one descriptor set per swapchain image.
+    VkDescriptorSetLayout layouts[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+        layouts[i] = internal->descriptor_set_layouts[DESC_SET_INDEX_INSTANCE];
+    }
 
     VkDescriptorSetAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     alloc_info.descriptorPool = internal->descriptor_pool;
-    alloc_info.descriptorSetCount = 3;
+    alloc_info.descriptorSetCount = context->swapchain.image_count;
     alloc_info.pSetLayouts = layouts;
     VkResult result = vkAllocateDescriptorSets(
         context->device.logical_device,
@@ -2132,11 +2153,11 @@ b8 vulkan_renderer_shader_instance_resources_release(RENDERER_PLUGIN* plugin, SH
     // Wait for any pending operations using the descriptor set to finish.
     vkDeviceWaitIdle(context->device.logical_device);
 
-    // Free 3 descriptor sets (one per frame)
+    // Free the descriptor sets (one per swapchain image)
     VkResult result = vkFreeDescriptorSets(
         context->device.logical_device,
         internal->descriptor_pool,
-        3,
+        context->swapchain.image_count,
         instance_state->descriptor_set_state.descriptor_sets);
     if (result != VK_SUCCESS) {
         PRINT_ERROR("Error freeing object shader descriptor sets!");

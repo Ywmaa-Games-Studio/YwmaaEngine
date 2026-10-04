@@ -14,6 +14,7 @@
 #include <resources/simple_scene.h>
 
 #include "debug_console.h"
+#include "game_touch_controls.h"
 
 typedef struct TESTBED_GAME_STATE {
     f32 delta_time;
@@ -40,6 +41,8 @@ typedef struct TESTBED_GAME_STATE {
     UI_TEXT test_sys_text;
 
     DEBUG_CONSOLE_STATE debug_console;
+
+    TOUCH_CONTROLS_STATE touch_controls;
 
     // The unique identifier of the currently hovered-over object.
     u32 hovered_object_id;

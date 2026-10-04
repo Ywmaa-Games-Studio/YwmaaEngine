@@ -36,8 +36,9 @@ typedef struct BITMAP_FONT_LOOKUP {
 typedef struct SYSTEM_FONT_LOOKUP {
     u16 id;
     u16 reference_count;
-    // darray
-    FONT_DATA* size_variants;
+    // darray of individually allocated variants, so the FONT_DATA pointers
+    // held by UI texts stay valid when more sizes are added.
+    FONT_DATA** size_variants;
     // A copy of all this is kept for each for convenience.
     u64 binary_size;
     char* face;
@@ -59,6 +60,7 @@ typedef struct FONT_SYSTEM_STATE {
 
 static b8 setup_font_data(FONT_DATA* font);
 static void cleanup_font_data(FONT_DATA* font);
+static FONT_DATA* size_variant_store(struct SYSTEM_FONT_LOOKUP* lookup, const FONT_DATA* variant);
 static b8 create_system_font_variant(SYSTEM_FONT_LOOKUP* lookup, u16 size, const char* font_name, FONT_DATA* out_variant);
 static b8 rebuild_system_font_variant_atlas(SYSTEM_FONT_LOOKUP* lookup, FONT_DATA* variant);
 static b8 verify_system_font_size_variant(SYSTEM_FONT_LOOKUP* lookup, FONT_DATA* variant, const char* text);
@@ -154,8 +156,9 @@ void font_system_shutdown(void* memory) {
                 // Cleanup each variant.
                 u32 variant_count = darray_length(state_ptr->system_fonts[i].size_variants);
                 for (u32 j = 0; j < variant_count; ++j) {
-                    FONT_DATA* data = &state_ptr->system_fonts[i].size_variants[j];
+                    FONT_DATA* data = state_ptr->system_fonts[i].size_variants[j];
                     cleanup_font_data(data);
+                    yfree(data);
                 }
                 state_ptr->bitmap_fonts[i].id = INVALID_ID_U16;
 
@@ -216,7 +219,7 @@ b8 font_system_system_font_load(SYSTEM_FONT_CONFIG* config) {
         lookup->face = string_duplicate(face->name);
         lookup->index = i;
         // To hold the size variants.
-        lookup->size_variants = darray_create(FONT_DATA);
+        lookup->size_variants = darray_create(FONT_DATA*);
 
         // The offset
         lookup->offset = stbtt_GetFontOffsetForIndex(lookup->font_binary, i);
@@ -241,7 +244,7 @@ b8 font_system_system_font_load(SYSTEM_FONT_CONFIG* config) {
         }
 
         // Add to the lookup's size variants.
-        darray_push(lookup->size_variants, variant);
+        size_variant_store(lookup, &variant);
 
         // Set the entry id here last before updating the hashtable.
         lookup->id = id;
@@ -346,9 +349,9 @@ b8 font_system_acquire(const char* font_name, u16 font_size, struct UI_TEXT* tex
         // Search the size variants for the correct size.
         u32 count = darray_length(lookup->size_variants);
         for (u32 i = 0; i < count; ++i) {
-            if (lookup->size_variants[i].size == font_size) {
+            if (lookup->size_variants[i]->size == font_size) {
                 // Assign the data, increment the reference.
-                text->data = &lookup->size_variants[i];
+                text->data = lookup->size_variants[i];
                 lookup->reference_count++;
                 return true;
             }
@@ -367,10 +370,8 @@ b8 font_system_acquire(const char* font_name, u16 font_size, struct UI_TEXT* tex
         }
 
         // Add to the lookup's size variants.
-        darray_push(lookup->size_variants, variant);
-        u32 length = darray_length(lookup->size_variants);
         // Assign the data, increment the reference.
-        text->data = &lookup->size_variants[length - 1];
+        text->data = size_variant_store(lookup, &variant);
         lookup->reference_count++;
         return true;
     }
@@ -458,6 +459,14 @@ static void cleanup_font_data(FONT_DATA* font) {
         texture_system_release(font->atlas.texture->name);
     }
     font->atlas.texture = 0;
+}
+
+// Copies the variant to its own allocation and adds it to the lookup. Returns the stored variant.
+static FONT_DATA* size_variant_store(SYSTEM_FONT_LOOKUP* lookup, const FONT_DATA* variant) {
+    FONT_DATA* stored = yallocate_aligned(sizeof(FONT_DATA), 8, MEMORY_TAG_SYSTEM_FONT);
+    *stored = *variant;
+    darray_push(lookup->size_variants, stored);
+    return stored;
 }
 
 static b8 create_system_font_variant(SYSTEM_FONT_LOOKUP* lookup, u16 size, const char* font_name, FONT_DATA* out_variant) {

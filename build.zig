@@ -14,7 +14,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-//const android = @import("android");
+const android = @import("android");
 
 fn generate_version_string(allocator: std.mem.Allocator, major: i32, minor: i32) ![]u8 {
     const seconds: i64 = switch (builtin.os.tag) {
@@ -45,10 +45,14 @@ pub fn build(b: *std.Build) !void {
     const exe_name: []const u8 = "testbed";
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    //const android_targets = android.standardTargets(b, target);
     const is_web = target.result.os.tag == .emscripten;
     if (is_web) {
         std.debug.print("Building for the web...\n", .{});
+    }
+    // Android is built for one ABI at a time, e.g. -Dtarget=aarch64-linux-android
+    const is_android = target.result.abi.isAndroid();
+    if (is_android) {
+        std.debug.print("Building for Android...\n", .{});
     }
 
     const major = 0;
@@ -69,26 +73,33 @@ pub fn build(b: *std.Build) !void {
     std.log.info("Generated version: {s}", .{version_str});
 
     // If building with Android, initialize the tools / build
-    // const android_apk: ?*android.Apk = blk: {
-    //     if (android_targets.len == 0) {
-    //         break :blk null;
-    //     }
-    //     const android_sdk = android.Sdk.create(b, .{});
-    //     const apk = android_sdk.createApk(.{
-    //         .api_level = .android15,
-    //         .build_tools_version = "35.0.0",
-    //         .ndk_version = "28.0.13004108", //"29.0.13113456",//"27.0.12077973",
-    //     });
+    const android_apk: ?*android.Apk = blk: {
+        if (!is_android) {
+            break :blk null;
+        }
+        // Uses $ANDROID_HOME (or $ANDROID_SDK_ROOT), the versions below must be installed there.
+        const android_sdk = android.Sdk.create(b, .{});
+        const apk = android_sdk.createApk(.{
+            .name = "YwmaaEngine",
+            .api_level = .android15,
+            .build_tools_version = "35.0.0",
+            .ndk_version = "28.0.13004108",
+        });
 
-    //     const key_store_file = android_sdk.createKeyStore(.example);
-    //     apk.setKeyStore(key_store_file);
-    //     apk.setAndroidManifest(b.path("android/AndroidManifest.xml"));
-    //     apk.addResourceDirectory(b.path("android/res"));
+        const key_store_file = android_sdk.createKeyStore(.example);
+        apk.setKeyStore(key_store_file);
+        apk.setAndroidManifest(b.path("android/AndroidManifest.xml"));
+        apk.addResourceDirectory(b.path("android/res"));
 
-    //     // Add Java files
-    //     apk.addJavaSourceFile(.{ .file = b.path("android/src/NativeInvocationHandler.java") });
-    //     break :blk apk;
-    // };
+        // Assets are packed into the APK, then extracted to internal storage on first launch.
+        // The manifest lists them, since Android can't enumerate APK asset subdirectories.
+        apk.addAssetDirectory(b.path("assets"));
+        const asset_manifest = b.addWriteFiles();
+        _ = asset_manifest.add("asset_manifest.txt", try generateAssetManifest(b, io, "assets", version_str));
+        apk.addAssetDirectory(asset_manifest.getDirectory());
+
+        break :blk apk;
+    };
 
     const is_debug = optimize == .Debug;
 
@@ -169,6 +180,16 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.linkFramework("Cocoa", .{});
         libengine.root_module.linkFramework("QuartzCore", .{});
     }
+    // The NDK's android_native_app_glue, compiled into the testbed below and used by the engine's platform layer.
+    const native_app_glue_dir: ?std.Build.LazyPath = if (android_apk) |apk|
+        .{ .cwd_relative = b.pathJoin(&.{ apk.ndk.path, "sources", "android", "native_app_glue" }) }
+    else
+        null;
+    if (native_app_glue_dir) |glue_dir| {
+        libengine.root_module.addSystemIncludePath(glue_dir);
+        libengine.root_module.linkSystemLibrary("android", .{});
+        libengine.root_module.linkSystemLibrary("log", .{});
+    }
     if (!is_web) {
         libengine.root_module.addRPathSpecial("$ORIGIN");
         libengine.root_module.addRPathSpecial("$ORIGIN/lib");
@@ -176,13 +197,15 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.addRPathSpecial(".");
     }
 
-    var exe: *std.Build.Step.Compile = if (target.result.abi.isAndroid()) b.addLibrary(.{
+    // On Android, NativeActivity loads the testbed as libtestbed.so (see android.app.lib_name in AndroidManifest.xml).
+    var exe: *std.Build.Step.Compile = if (is_android) b.addLibrary(.{
         .name = exe_name,
         .linkage = .dynamic, // make it a shared library
         .root_module = b.createModule(.{
             .root_source_file = b.path("testbed/src/main.zig"),
             .target = target,
             .optimize = optimize,
+            .link_libc = true,
         }),
     }) else b.addExecutable(.{
         .name = exe_name,
@@ -198,6 +221,13 @@ pub fn build(b: *std.Build) !void {
     } else {
         exe.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
         exe.root_module.addIncludePath(.{ .cwd_relative = "testbed/src" });
+    }
+    if (native_app_glue_dir) |glue_dir| {
+        // Provides ANativeActivity_onCreate, which runs android_main (testbed/src/main.zig) on its own thread.
+        exe.root_module.addCSourceFile(.{ .file = glue_dir.path(b, "android_native_app_glue.c") });
+        exe.root_module.addSystemIncludePath(glue_dir);
+        exe.root_module.linkSystemLibrary("android", .{});
+        exe.root_module.linkSystemLibrary("log", .{});
     }
     // Search for all C files in `src` and add them
     {
@@ -231,6 +261,8 @@ pub fn build(b: *std.Build) !void {
         .root_module = b.createModule(.{
             .target = target,
             .optimize = optimize,
+            // Android needs this to find the NDK's libc headers and libraries.
+            .link_libc = if (is_android) true else null,
         }),
     });
     if (is_web) {
@@ -310,19 +342,18 @@ pub fn build(b: *std.Build) !void {
     }
     //In The Future I Should replace this with compiling WGPU from source to be able to statically link WGPU
     var lib_file = b.path("webgpu_renderer/thirdparty/wgpu/bin");
-    if (target.result.os.tag == .linux) {
+    if (is_android) {
+        // Only arm builds of wgpu-native are vendored for Android.
         if (target.result.cpu.arch == .aarch64) {
-            if (target.result.abi == .android) {
-                lib_file = b.path("webgpu_renderer/thirdparty/wgpu/bin/linux-aarch64");
-            } else {
-                lib_file = b.path("webgpu_renderer/thirdparty/wgpu/bin/linux-aarch64");
-            }
+            lib_file = b.path("webgpu_renderer/thirdparty/wgpu/bin/android-aarch64");
+        } else if (target.result.cpu.arch == .arm) {
+            lib_file = b.path("webgpu_renderer/thirdparty/wgpu/bin/android-armv7");
+        }
+    } else if (target.result.os.tag == .linux) {
+        if (target.result.cpu.arch == .aarch64) {
+            lib_file = b.path("webgpu_renderer/thirdparty/wgpu/bin/linux-aarch64");
         } else if (target.result.cpu.arch == .x86_64) {
-            if (target.result.abi == .android) {
-                lib_file = b.path("webgpu_renderer/thirdparty/wgpu/bin/linux-x86_64");
-            } else {
-                lib_file = b.path("webgpu_renderer/thirdparty/wgpu/bin/linux-x86_64");
-            }
+            lib_file = b.path("webgpu_renderer/thirdparty/wgpu/bin/linux-x86_64");
         }
     } else if (target.result.os.tag == .windows) {
         if (target.result.cpu.arch == .aarch64) {
@@ -365,8 +396,15 @@ pub fn build(b: *std.Build) !void {
         webgpu_plugin.root_module.addLibraryPath(lib_file);
         webgpu_plugin.root_module.linkSystemLibrary("wgpu_native", .{
             .use_pkg_config = .no,
-            .preferred_link_mode = .dynamic,
+            // On Android, link it into the plugin: the prebuilt .so isn't 16KB page aligned, and it's one less library to package.
+            .preferred_link_mode = if (is_android) .static else .dynamic,
         });
+        if (android_apk) |apk| {
+            webgpu_plugin.root_module.linkSystemLibrary("android", .{});
+            webgpu_plugin.root_module.linkSystemLibrary("log", .{});
+            // wgpu-native is Rust, its standard library needs the unwinder (_Unwind_*).
+            webgpu_plugin.root_module.addObjectFile(.{ .cwd_relative = try findNdkLibUnwind(b, io, apk.ndk.sysroot_path, target) });
+        }
     }
     if (!is_web) {
         webgpu_plugin.root_module.linkLibrary(libengine);
@@ -490,6 +528,10 @@ pub fn build(b: *std.Build) !void {
             },
             .flags = &[_][]const u8{},
         });
+        if (is_android) {
+            // zig-android-sdk swaps Zig's libc++ for the NDK's libc++abi, so the rest of libc++ comes from the NDK too.
+            glslang_lib.root_module.linkSystemLibrary("c++_static", .{ .preferred_link_mode = .static });
+        }
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang" });
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/glslang" });
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/SPIRV" });
@@ -500,18 +542,27 @@ pub fn build(b: *std.Build) !void {
         vulkan_plugin.root_module.linkLibrary(libengine);
         //END ************ VULKAN RENDERER PLUGIN ************//
 
-        b.installArtifact(glslang_lib); //use this when the glslang_lib is compiled as a shared library
-        b.installArtifact(vulkan_plugin); //use this when the vulkan_plugin is compiled as a shared library
-
         exe.root_module.addRPathSpecial("$ORIGIN/Engine");
         exe.root_module.addRPathSpecial("$ORIGIN/../lib");
         exe.root_module.addRPathSpecial("$ORIGIN");
         exe.root_module.addRPathSpecial(".");
         exe.root_module.linkLibrary(libengine);
-        b.installArtifact(libengine); //use this when the engine is compiled as a shared library
-        b.installArtifact(exe);
-        b.installArtifact(webgpu_plugin); //use this when the webgpu_plugin is compiled as a shared library
-        b.installArtifact(testbed_lib); //use this when the game is compiled as a shared library
+
+        if (android_apk) |apk| {
+            // Linked libraries (engine, glslang) are packaged automatically,
+            // the dynamically loaded ones are added explicitly.
+            apk.addArtifact(exe);
+            apk.addArtifact(vulkan_plugin);
+            apk.addArtifact(webgpu_plugin);
+            apk.addArtifact(testbed_lib);
+        } else {
+            b.installArtifact(glslang_lib); //use this when the glslang_lib is compiled as a shared library
+            b.installArtifact(vulkan_plugin); //use this when the vulkan_plugin is compiled as a shared library
+            b.installArtifact(libengine); //use this when the engine is compiled as a shared library
+            b.installArtifact(exe);
+            b.installArtifact(webgpu_plugin); //use this when the webgpu_plugin is compiled as a shared library
+            b.installArtifact(testbed_lib); //use this when the game is compiled as a shared library
+        }
     }
 
     if (is_web) {
@@ -664,15 +715,24 @@ pub fn build(b: *std.Build) !void {
         b.getInstallStep().dependOn(&copy_html.step);
     }
 
-    // if (target.result.abi == .android) {
-    //     const apk: *android.Apk = android_apk orelse @panic("Android APK should be initialized");
-    //     apk.addArtifact(libengine);
-    //     apk.addArtifact(exe);
-    // }
-    // if (android_apk) |apk_file| {
-    //     apk_file.installApk();
-    // }
-    if (!is_web) {
+    if (android_apk) |apk| {
+        const installed_apk = apk.addInstallApk();
+        b.getInstallStep().dependOn(&installed_apk.step);
+
+        const run_step = b.step("run", "Install and run the app on a connected Android device");
+        const adb_install = apk.sdk.addAdbInstall(installed_apk.source);
+        const adb_start = apk.sdk.addAdbStart("com.ywmaa.ywmaaengine/android.app.NativeActivity");
+        // Forward --renderer=X as an Intent extra, read by android_main (testbed/src/main.zig).
+        if (b.args) |args| {
+            for (args) |arg| {
+                if (std.mem.startsWith(u8, arg, "--renderer=")) {
+                    adb_start.addArgs(&.{ "--es", "renderer", arg["--renderer=".len..] });
+                }
+            }
+        }
+        adb_start.step.dependOn(&adb_install.step);
+        run_step.dependOn(&adb_start.step);
+    } else if (!is_web) {
         b.installDirectory(.{
             .source_dir = b.path("assets"),
             .install_dir = .prefix,
@@ -751,45 +811,59 @@ pub fn build(b: *std.Build) !void {
 
     //const test_step = b.step("test", "Run unit tests");
     //test_step.dependOn(&run_unit_tests.step);
+}
 
-    // Add Android target options
-    //    const target_android = b.standardTargetOptions(.{
-    //        .default_target = .{
-    //            .cpu_arch = .aarch64,
-    //            .os_tag = .android,
-    //            .abi = .android,
-    //        },
-    //    });
-    //
-    //    // Modify the Android library section to use C files instead:
-    //    const android_lib = b.addSharedLibrary(.{
-    //        .name = "game_engine",
-    //        .target = target_android,
-    //        .optimize = optimize,
-    //    });
-    //
-    //    // Add the C source files
-    //    android_lib.addCSourceFile(.{
-    //        .file = .{ .path = "engine/src/platform/android/platform_android_main.c" },
-    //        .flags = &.{"-D_GNU_SOURCE"},
-    //    });
-    //
-    //    android_lib.addCSourceFile(.{
-    //        .file = .{ .path = "engine/src/platform/android/android_native_app_glue.c" },
-    //        .flags = &.{"-D_GNU_SOURCE"},
-    //    });
-    //
-    //    // Add include directories
-    //    android_lib.addIncludePath(.{ .path = "src/platform/android" });
-    //
-    //    // Link against Android libraries
-    //    android_lib.linkSystemLibrary("android");
-    //    android_lib.linkSystemLibrary("EGL");
-    //    android_lib.linkSystemLibrary("GLESv3");
-    //    android_lib.linkSystemLibrary("log");
-    //
-    //    const android_lib_step = b.addInstallArtifact(android_lib);
-    //    b.getInstallStep().dependOn(&android_lib_step.step);
+/// Finds the NDK's static libunwind for the target, ie.
+/// "{sysroot}/../lib/clang/{clang_version}/lib/linux/aarch64/libunwind.a"
+fn findNdkLibUnwind(b: *std.Build, io: std.Io, ndk_sysroot_path: []const u8, target: std.Build.ResolvedTarget) ![]const u8 {
+    const arch_dir = switch (target.result.cpu.arch) {
+        .aarch64 => "aarch64",
+        .arm => "arm",
+        .x86_64 => "x86_64",
+        .x86 => "i386",
+        else => return error.UnsupportedAndroidArch,
+    };
+    const clang_dir_path = b.pathJoin(&.{ std.fs.path.dirname(ndk_sysroot_path).?, "lib", "clang" });
+
+    var clang_dir = try std.Io.Dir.cwd().openDir(io, clang_dir_path, .{ .iterate = true });
+    defer clang_dir.close(io);
+    var it = clang_dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (entry.kind != .directory) continue;
+        const path = b.pathJoin(&.{ clang_dir_path, entry.name, "lib", "linux", arch_dir, "libunwind.a" });
+        if (fileExists(io, path)) return path;
+    }
+    std.debug.print("libunwind.a for {s} not found in {s}\n", .{ arch_dir, clang_dir_path });
+    return error.NdkLibUnwindNotFound;
+}
+
+/// Lists every file under `dir_path` (relative to it, '/' separated), with `version` as the first line.
+/// Skips the names aapt2 leaves out of APKs by default (hidden files, '_' directories, '~' backups).
+fn generateAssetManifest(b: *std.Build, io: std.Io, dir_path: []const u8, version: []const u8) ![]const u8 {
+    var manifest = std.array_list.Managed(u8).init(b.allocator);
+    try manifest.appendSlice(version);
+    try manifest.append('\n');
+
+    var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(b.allocator);
+    defer walker.deinit();
+
+    walk: while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        if (std.mem.startsWith(u8, entry.basename, ".") or std.mem.endsWith(u8, entry.basename, "~")) continue;
+
+        var components = std.mem.tokenizeAny(u8, entry.path, "/\\");
+        while (components.next()) |component| {
+            if (component.ptr != entry.basename.ptr and (component[0] == '_' or component[0] == '.')) continue :walk;
+        }
+
+        const start = manifest.items.len;
+        try manifest.appendSlice(entry.path);
+        std.mem.replaceScalar(u8, manifest.items[start..], '\\', '/');
+        try manifest.append('\n');
+    }
+    return manifest.items;
 }
 
 fn fileExists(io: std.Io, path: []const u8) bool {

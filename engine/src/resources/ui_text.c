@@ -292,7 +292,7 @@ static void regenerate_geometry(UI_TEXT* text) {
                 text_width += g->x_advance;
             }
         } else {
-            PRINT_ERROR("Unable to find unknown codepoint. Skipping.");
+            PRINT_ERROR("Unable to find codepoint %i (or the unknown codepoint) in font '%s' size %u. Skipping.", text->text[c], text->data->face, text->data->size);
             continue;
         }
 
@@ -459,7 +459,7 @@ static void regenerate_geometry(UI_TEXT* text) {
             x += g->x_advance + kerning;
 
         } else {
-            PRINT_ERROR("Unable to find unknown codepoint. Skipping.");
+            PRINT_ERROR("Unable to find codepoint %i (or the unknown codepoint) in font '%s' size %u. Skipping.", codepoint, text->data->face, text->data->size);
             // Increment utf-8 character count.
             uc++;
             continue;

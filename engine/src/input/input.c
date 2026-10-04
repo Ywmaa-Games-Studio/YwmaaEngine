@@ -16,11 +16,18 @@ typedef struct MOUSE_STATE {
     b8 buttons[BUTTON_MAX_BUTTONS];
 } MOUSE_STATE;
 
+typedef struct TOUCH_STATE {
+    u32 count;
+    INPUT_TOUCH touches[INPUT_MAX_TOUCHES];
+} TOUCH_STATE;
+
 typedef struct INPUT_STATE {
     KEYBOARD_STATE keyboard_current;
     KEYBOARD_STATE keyboard_previous;
     MOUSE_STATE mouse_current;
     MOUSE_STATE mouse_previous;
+    TOUCH_STATE touch_current;
+    TOUCH_STATE touch_previous;
     STACK keymap_stack;
     // KEYMAP active_keymap;
 } INPUT_STATE;
@@ -91,6 +98,7 @@ void input_update(const struct FRAME_DATA* p_frame_data) {
     // Copy current states to previous states.
     ycopy_memory(&state_ptr->keyboard_previous, &state_ptr->keyboard_current, sizeof(KEYBOARD_STATE));
     ycopy_memory(&state_ptr->mouse_previous, &state_ptr->mouse_current, sizeof(MOUSE_STATE));
+    ycopy_memory(&state_ptr->touch_previous, &state_ptr->touch_current, sizeof(TOUCH_STATE));
 }
 
 static b8 check_modifiers(KEYMAP_MODIFIER modifiers) {
@@ -213,6 +221,95 @@ void input_process_mouse_wheel(i8 z_delta) {
     EVENT_CONTEXT context;
     context.data.i8[0] = z_delta;
     event_fire(EVENT_CODE_MOUSE_WHEEL, 0, context);
+}
+
+static i32 touch_index_get(const TOUCH_STATE* touch_state, u32 id) {
+    for (u32 i = 0; i < touch_state->count; ++i) {
+        if (touch_state->touches[i].id == id) {
+            return (i32)i;
+        }
+    }
+    return -1;
+}
+
+static void touch_event_fire(u16 code, u32 id, i16 x, i16 y) {
+    EVENT_CONTEXT context = {0};
+    context.data.i16[0] = x;
+    context.data.i16[1] = y;
+    context.data.u32[1] = id;
+    event_fire(code, 0, context);
+}
+
+void input_process_touch_pressed(u32 id, i16 x, i16 y) {
+    TOUCH_STATE* touch_state = &state_ptr->touch_current;
+    if (touch_index_get(touch_state, id) != -1) {
+        // Already known, treat it as a move.
+        input_process_touch_moved(id, x, y);
+        return;
+    }
+    if (touch_state->count == INPUT_MAX_TOUCHES) {
+        return;
+    }
+
+    touch_state->touches[touch_state->count++] = (INPUT_TOUCH){id, x, y};
+    touch_event_fire(EVENT_CODE_TOUCH_PRESSED, id, x, y);
+}
+
+void input_process_touch_moved(u32 id, i16 x, i16 y) {
+    i32 index = touch_index_get(&state_ptr->touch_current, id);
+    if (index == -1) {
+        return;
+    }
+
+    INPUT_TOUCH* touch = &state_ptr->touch_current.touches[index];
+    // Only process if actually different
+    if (touch->x != x || touch->y != y) {
+        touch->x = x;
+        touch->y = y;
+        touch_event_fire(EVENT_CODE_TOUCH_MOVED, id, x, y);
+    }
+}
+
+void input_process_touch_released(u32 id, i16 x, i16 y) {
+    TOUCH_STATE* touch_state = &state_ptr->touch_current;
+    i32 index = touch_index_get(touch_state, id);
+    if (index == -1) {
+        return;
+    }
+
+    // Keep the remaining touches in press order.
+    for (u32 i = (u32)index; i + 1 < touch_state->count; ++i) {
+        touch_state->touches[i] = touch_state->touches[i + 1];
+    }
+    touch_state->count--;
+    touch_event_fire(EVENT_CODE_TOUCH_RELEASED, id, x, y);
+}
+
+u32 input_get_touch_count(void) {
+    if (!state_ptr) {
+        return 0;
+    }
+    return state_ptr->touch_current.count;
+}
+
+b8 input_get_touch(u32 index, INPUT_TOUCH* out_touch) {
+    if (!state_ptr || index >= state_ptr->touch_current.count) {
+        return false;
+    }
+    *out_touch = state_ptr->touch_current.touches[index];
+    return true;
+}
+
+b8 input_get_previous_touch(u32 id, INPUT_TOUCH* out_touch) {
+    if (!state_ptr) {
+        return false;
+    }
+    i32 index = touch_index_get(&state_ptr->touch_previous, id);
+    if (index == -1) {
+        return false;
+    }
+    *out_touch = state_ptr->touch_previous.touches[index];
+    return true;
 }
 
 b8 input_is_key_just_pressed(E_KEYS key) {

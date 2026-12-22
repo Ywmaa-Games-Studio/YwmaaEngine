@@ -14,7 +14,19 @@ b8 webgpu_swapchain_create(WEBGPU_CONTEXT* context,
     config.viewFormatCount = 0;
     config.viewFormats = NULL;
     config.device = context->device;
-    config.presentMode = context->flags & RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT ? WGPUPresentMode_Fifo : WGPUPresentMode_Fifo; // WGPUPresentMode_Immediate; #TODO: Immediate is not available in this WebGPU Lib
+    // Choose present mode based on vsync/power flags and cached surface capabilities.
+    WGPUPresentMode present_mode = WGPUPresentMode_Fifo;
+    if (context->flags & RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT) {
+        if ((context->flags & RENDERER_CONFIG_FLAG_POWER_SAVING_BIT) == 0 && context->supports_present_mailbox) {
+            present_mode = WGPUPresentMode_Mailbox;
+        }
+    } else if (context->supports_present_immediate) {
+        present_mode = WGPUPresentMode_Immediate;
+    } else if (context->supports_present_mailbox) {
+        present_mode = WGPUPresentMode_Mailbox;
+    }
+    config.presentMode = present_mode;
+    PRINT_INFO("WebGPU swapchain configured: %ux%u, format=%i, present_mode=%i", width, height, (int)config.format, (int)config.presentMode);
     config.alphaMode = WGPUCompositeAlphaMode_Auto;
     wgpuSurfaceConfigure(context->surface, &config);
     

@@ -889,7 +889,9 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     blend_state.alpha.dstFactor = WGPUBlendFactor_One;
     blend_state.alpha.operation = WGPUBlendOperation_Add;
     WGPUColorTargetState color_target = {0};
-    color_target.format = context->swapchain_format;
+    color_target.format = (shader_internal_data->renderpass && shader_internal_data->renderpass->color_format != WGPUTextureFormat_Undefined)
+        ? shader_internal_data->renderpass->color_format
+        : context->swapchain_format;
     color_target.blend = &blend_state;
     color_target.writeMask = WGPUColorWriteMask_All; // We could write to only some of the color channels.
 
@@ -1386,9 +1388,11 @@ b8 webgpu_shader_after_renderpass(RENDERER_PLUGIN* plugin, struct SHADER *shader
 }
 
 b8 webgpu_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* config, RENDERPASS* out_renderpass) {
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     out_renderpass->internal_data = yallocate_aligned(sizeof(WEBGPU_RENDERPASS), 8, MEMORY_TAG_RENDERER);
     WEBGPU_RENDERPASS* internal_data = (WEBGPU_RENDERPASS*)out_renderpass->internal_data;
 
+    internal_data->color_format = WGPUTextureFormat_Undefined;
     internal_data->depth = config->depth;
     internal_data->stencil = config->stencil;
 
@@ -1408,6 +1412,11 @@ b8 webgpu_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
         RENDER_TARGET_ATTACHMENT_CONFIG* attachment_config = &config->target.attachments[i];
 
         if (attachment_config->type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR) {
+            if (internal_data->color_format == WGPUTextureFormat_Undefined) {
+                internal_data->color_format = (attachment_config->source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT)
+                    ? context->swapchain_format
+                    : WGPUTextureFormat_RGBA8Unorm;
+            }
             // Color attachment
             b8 do_clear_color = (out_renderpass->clear_flags & RENDERPASS_CLEAR_COLOR_BUFFER_FLAG) != 0;
 

@@ -12,7 +12,7 @@ void on_adapter_request_ended(WGPURequestAdapterStatus status, WGPUAdapter adapt
 WGPUDevice request_device_sync(WGPUAdapter adapter, WGPUDeviceDescriptor const * descriptor, WEBGPU_CONTEXT* context);
 void on_device_request_ended(WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2);
 void on_device_lost(WGPUDevice const * device, WGPUDeviceLostReason reason, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2);
-void on_device_error(WGPUErrorType type, char const* message, void* /* pUserData */);
+void on_device_error(WGPUDevice const * device, WGPUErrorType type, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2);
 b8 post_adapter_request(WEBGPU_CONTEXT* context);
 b8 post_device_request(WEBGPU_CONTEXT* context);
 
@@ -59,18 +59,13 @@ b8 webgpu_device_create(WEBGPU_CONTEXT* context){
     //Adapter
     PRINT_DEBUG("Requesting adapter...");
 
+    context->tried_fallback_adapter = false;
+
     WGPURequestAdapterOptions adapter_opts = {0};
     //adapter_opts.backendType = WGPUBackendType_OpenGL;
-#ifdef YPLATFORM_WEB
-    //adapter_opts.powerPreference = WGPUPowerPreference_Undefined;
-    //adapter_opts.featureLevel = WGPUFeatureLevel_Compatibility;
-    adapter_opts.forceFallbackAdapter = true;
-    adapter_opts.powerPreference = (context->flags & RENDERER_CONFIG_FLAG_POWER_SAVING_BIT) == 0 ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance;
+    adapter_opts.forceFallbackAdapter = false;
+    adapter_opts.powerPreference = (context->flags & RENDERER_CONFIG_FLAG_POWER_SAVING_BIT) != 0 ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance;
     adapter_opts.featureLevel = WGPUFeatureLevel_Core;
-#else
-    adapter_opts.powerPreference = (context->flags & RENDERER_CONFIG_FLAG_POWER_SAVING_BIT) == 0 ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance;
-    adapter_opts.featureLevel = WGPUFeatureLevel_Core;
-#endif
     adapter_opts.nextInChain = NULL;
     adapter_opts.compatibleSurface = context->surface;
     context->adapter = request_adapter_sync(context->instance, &adapter_opts, context);
@@ -119,7 +114,7 @@ b8 post_adapter_request(WEBGPU_CONTEXT* context){
 
 /*     WGPUNativeLimits required_limits_extras = get_required_limits(context);
     required_limits_extras.chain.sType = WGPUSType_NativeLimits; */
-#ifndef YPLATFORM_WEB
+#if !defined(YPLATFORM_WEB) && defined(YWEBGPU_USE_PUSH_CONSTANTS)
     WGPUNativeLimits required_limits_extras = {
       .maxPushConstantSize = 128,
     };
@@ -132,7 +127,7 @@ b8 post_adapter_request(WEBGPU_CONTEXT* context){
 #endif
     WGPULimits required_limits = {0};
     wgpuAdapterGetLimits(context->adapter, &required_limits);
-#ifndef YPLATFORM_WEB
+#if !defined(YPLATFORM_WEB) && defined(YWEBGPU_USE_PUSH_CONSTANTS)
     required_limits.nextInChain = &required_limits_extras.chain;
 #else
     required_limits.nextInChain = NULL;
@@ -140,9 +135,9 @@ b8 post_adapter_request(WEBGPU_CONTEXT* context){
     // Device
     PRINT_DEBUG("Requesting device...");
     WGPUDeviceDescriptor device_desc = {0};
-    char *device_name = "WebGPU Device";
-    device_desc.label = (WGPUStringView){device_name, sizeof(device_name)};
-#ifndef YPLATFORM_WEB
+    const char* device_name = "WebGPU Device";
+    device_desc.label = (WGPUStringView){device_name, string_length(device_name)};
+#if !defined(YPLATFORM_WEB) && defined(YWEBGPU_USE_PUSH_CONSTANTS)
     device_desc.requiredFeatureCount = 1;
     device_desc.requiredFeatures = (WGPUFeatureName*)required_features;
 #else
@@ -151,7 +146,8 @@ b8 post_adapter_request(WEBGPU_CONTEXT* context){
     device_desc.requiredLimits = &required_limits;
     device_desc.defaultQueue.nextInChain = NULL;
     device_desc.defaultQueue.label = (WGPUStringView){"The default queue", sizeof("The default queue")-1};
-    device_desc.deviceLostCallbackInfo = (WGPUDeviceLostCallbackInfo){NULL, WGPUCallbackMode_AllowSpontaneous, on_device_lost};
+    device_desc.deviceLostCallbackInfo = (WGPUDeviceLostCallbackInfo){NULL, WGPUCallbackMode_AllowSpontaneous, on_device_lost, context, NULL};
+    device_desc.uncapturedErrorCallbackInfo = (WGPUUncapturedErrorCallbackInfo){NULL, on_device_error, context, NULL};
     // [...] Build device descriptor
     context->device = request_device_sync(context->adapter, &device_desc, context);
 
@@ -170,13 +166,37 @@ b8 post_device_request(WEBGPU_CONTEXT* context){
     PRINT_TRACE("device.maxSamplersPerShaderStage: %i", context->device_supported_limits.maxSamplersPerShaderStage);
     PRINT_TRACE("device.maxSampledTexturesPerShaderStage: %i", context->device_supported_limits.maxSampledTexturesPerShaderStage);
 #endif
-    //context->swapchain_format = wgpuSurfaceGetPreferredFormat(context->surface, context->adapter); This changed to the code below
+    //START Surface capabilities query
     WGPUSurfaceCapabilities capabilities = {0};
-    wgpuSurfaceGetCapabilities( context->surface, context->adapter, &capabilities );
-    //context->swapchain_format = capabilities.formats[0];
-    // currently use linear format
-    context->swapchain_format = WGPUTextureFormat_RGBA8Unorm;
-    wgpuSurfaceCapabilitiesFreeMembers( capabilities );
+    wgpuSurfaceGetCapabilities(context->surface, context->adapter, &capabilities);
+
+    // Choose the first supported non-sRGB 8-bit format to match the engine's current linear/unorm pipeline.
+    context->swapchain_format = capabilities.formatCount > 0 ? capabilities.formats[0] : WGPUTextureFormat_RGBA8Unorm;
+    for (size_t i = 0; i < capabilities.formatCount; ++i) {
+        if (capabilities.formats[i] == WGPUTextureFormat_BGRA8Unorm ||
+            capabilities.formats[i] == WGPUTextureFormat_RGBA8Unorm) {
+            context->swapchain_format = capabilities.formats[i];
+            break;
+        }
+    }
+
+    context->supports_present_immediate = false;
+    context->supports_present_mailbox = false;
+    for (size_t i = 0; i < capabilities.presentModeCount; ++i) {
+        if (capabilities.presentModes[i] == WGPUPresentMode_Immediate) {
+            context->supports_present_immediate = true;
+        } else if (capabilities.presentModes[i] == WGPUPresentMode_Mailbox) {
+            context->supports_present_mailbox = true;
+        }
+    }
+    PRINT_INFO("Surface capabilities: chosen format=%i, immediate=%i, mailbox=%i (formats=%zu, present_modes=%zu)",
+               (int)context->swapchain_format,
+               (int)context->supports_present_immediate,
+               (int)context->supports_present_mailbox,
+               capabilities.formatCount,
+               capabilities.presentModeCount);
+    wgpuSurfaceCapabilitiesFreeMembers(capabilities);
+    //END Surface capabilities query
     //END Device creation
     PRINT_DEBUG("device get queue")
 
@@ -256,26 +276,24 @@ b8 webgpu_device_detect_depth_format(WEBGPU_CONTEXT* context, b8 need_stencil) {
  */
 // A simple structure holding the local information shared with the
 // onAdapterRequestEnded callback.
-struct adapter_request_data {
-    WGPUAdapter adapter;
-    b8 request_ended;
-};
 WGPUAdapter request_adapter_sync(WGPUInstance instance, WGPURequestAdapterOptions const * options, WEBGPU_CONTEXT* context) {
-    struct adapter_request_data adapter_data;
+    WEBGPU_ADAPTER_REQUEST_DATA* adapter_data = &context->adapter_request;
+    adapter_data->adapter = NULL;
+    adapter_data->request_ended = false;
     // Call to the WebGPU request adapter procedure
     wgpuInstanceRequestAdapter(
         instance /* equivalent of navigator.gpu */,
         options,
-        (WGPURequestAdapterCallbackInfo){NULL, WGPUCallbackMode_AllowSpontaneous, on_adapter_request_ended, &adapter_data, context}
+        (WGPURequestAdapterCallbackInfo){NULL, WGPUCallbackMode_AllowSpontaneous, on_adapter_request_ended, adapter_data, context}
     );
 
     PRINT_INFO("Adapter Request Ended");
     // We wait until userData.request_ended gets true
     // [...] Wait for request to end
 #ifndef YPLATFORM_WEB
-    YASSERT(adapter_data.request_ended);
+    YASSERT(adapter_data->request_ended);
 #endif
-    return adapter_data.adapter;
+    return adapter_data->adapter;
 }
 
 // Callback called by wgpuInstanceRequestAdapter when the request returns
@@ -287,14 +305,29 @@ WGPUAdapter request_adapter_sync(WGPUInstance instance, WGPURequestAdapterOption
 // provided as the last argument of wgpuInstanceRequestAdapter and received
 // by the callback as its last argument.
 void on_adapter_request_ended(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView message, void* userdata1, void* userdata2 ) {
-    struct adapter_request_data* adapter_data = (userdata1);
-    if (status == WGPURequestAdapterStatus_Success) {
+    WEBGPU_ADAPTER_REQUEST_DATA* adapter_data = (WEBGPU_ADAPTER_REQUEST_DATA*)userdata1;
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)userdata2;
+    if (status == WGPURequestAdapterStatus_Success && adapter != NULL) {
         adapter_data->adapter = adapter;
 #ifdef YPLATFORM_WEB
-        WEBGPU_CONTEXT* context = (userdata2);
         context->adapter = adapter;
         post_adapter_request(context);
 #endif
+    } else if (!context->tried_fallback_adapter) {
+        PRINT_WARNING("No hardware WebGPU adapter available (%.*s, status %i); retrying with fallback adapter.", WGPU_SV_ARGS(message), status);
+        context->tried_fallback_adapter = true;
+        WGPURequestAdapterOptions fallback_opts = {0};
+        fallback_opts.nextInChain = NULL;
+        fallback_opts.compatibleSurface = context->surface;
+        fallback_opts.forceFallbackAdapter = true;
+        fallback_opts.powerPreference = (context->flags & RENDERER_CONFIG_FLAG_POWER_SAVING_BIT) != 0 ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance;
+        fallback_opts.featureLevel = WGPUFeatureLevel_Core;
+        wgpuInstanceRequestAdapter(
+            context->instance,
+            &fallback_opts,
+            (WGPURequestAdapterCallbackInfo){NULL, WGPUCallbackMode_AllowSpontaneous, on_adapter_request_ended, adapter_data, context}
+        );
+        return;
     } else {
         PRINT_ERROR("Could not get WebGPU adapter: %.*s, error %i ", WGPU_SV_ARGS(message), status);
     }
@@ -311,37 +344,34 @@ void on_adapter_request_ended(WGPURequestAdapterStatus status, WGPUAdapter adapt
  *     const device = await adapter.requestDevice(descriptor);
  * It is very similar to requestAdapter
  */
-struct device_request_data {
-    WGPUDevice device;
-    b8 request_ended;
-    b8 success;
-};
-
 WGPUDevice request_device_sync(WGPUAdapter adapter, WGPUDeviceDescriptor const * descriptor, WEBGPU_CONTEXT* context) {
-    struct device_request_data device_data;
+    WEBGPU_DEVICE_REQUEST_DATA* device_data = &context->device_request;
+    device_data->device = NULL;
+    device_data->request_ended = false;
+    device_data->success = false;
 
     wgpuAdapterRequestDevice(
         adapter,
         descriptor,
-        (WGPURequestDeviceCallbackInfo) {NULL, WGPUCallbackMode_AllowSpontaneous, on_device_request_ended, &device_data, context}
+        (WGPURequestDeviceCallbackInfo) {NULL, WGPUCallbackMode_AllowSpontaneous, on_device_request_ended, device_data, context}
     );
 
 #ifndef YPLATFORM_WEB
-    YASSERT_MSG(device_data.success, "Failed to get WGPU Device");
+    YASSERT_MSG(device_data->success, "Failed to get WGPU Device");
 #endif
 
-    return device_data.device;
+    return device_data->device;
 }
 #ifdef YPLATFORM_WEB
 #include "core/engine.h"
 #endif
 void on_device_request_ended(WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2) {
-    struct device_request_data* device_data = (userdata1);
+    WEBGPU_DEVICE_REQUEST_DATA* device_data = (WEBGPU_DEVICE_REQUEST_DATA*)userdata1;
     if (status == WGPURequestDeviceStatus_Success) {
         device_data->device = device;
         device_data->success = true;
 #ifdef YPLATFORM_WEB
-        WEBGPU_CONTEXT* context = (userdata2);
+        WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)userdata2;
         context->device = device;
         post_device_request(context);
 
@@ -364,23 +394,22 @@ void on_device_request_ended(WGPURequestDeviceStatus status, WGPUDevice device, 
 
 
 void on_device_lost(WGPUDevice const * device, WGPUDeviceLostReason reason, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2) {
-    PRINT_ERROR("Device lost: reason ", reason);
+    PRINT_ERROR("Device lost: reason %i", (int)reason);
     if (message.data) PRINT_ERROR("message: %.*s", WGPU_SV_ARGS(message));
 }
 
-void on_device_error(WGPUErrorType type, char const* message, void* pUserData) {
-    PRINT_ERROR("Uncaptured device error: type %i", type);
-    if (message) PRINT_ERROR("message: %s", message);
+void on_device_error(WGPUDevice const * device, WGPUErrorType type, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2) {
+    PRINT_ERROR("Uncaptured WebGPU device error (type %i): %.*s", (int)type, WGPU_SV_ARGS(message));
 }
 
 
 #ifndef YPLATFORM_WEB
 void on_queue_work_done(WGPUQueueWorkDoneStatus status, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2) {
-    PRINT_DEBUG("Queued work finished with status: ", status);
+    PRINT_DEBUG("Queued work finished with status: %i", (int)status);
 }
 #else
 void on_queue_work_done(WGPUQueueWorkDoneStatus status, struct WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2) {
-    PRINT_DEBUG("Queued work finished with status: ", status);
+    PRINT_DEBUG("Queued work finished with status: %i", (int)status);
 }
 #endif
 void webgpu_set_default(WGPULimits limits) {

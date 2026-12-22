@@ -39,6 +39,7 @@ typedef struct WEBGPU_PIPELINE {
 typedef struct WEBGPU_RENDERPASS {
     WGPURenderPassEncoder handle;
     WGPURenderPassDescriptor descriptor;
+    WGPUTextureFormat color_format;
 
     f32 depth;
     u32 stencil;
@@ -245,6 +246,17 @@ typedef struct WEBGPU_SHADER {
     u8 local_uniform_count;
 } WEBGPU_SHADER;
 
+typedef struct WEBGPU_ADAPTER_REQUEST_DATA {
+    WGPUAdapter adapter;
+    b8 request_ended;
+} WEBGPU_ADAPTER_REQUEST_DATA;
+
+typedef struct WEBGPU_DEVICE_REQUEST_DATA {
+    WGPUDevice device;
+    b8 request_ended;
+    b8 success;
+} WEBGPU_DEVICE_REQUEST_DATA;
+
 typedef struct WEBGPU_CONTEXT {
     RENDERER_PLUGIN* plugin;
     // The framebuffer's current width.
@@ -270,6 +282,11 @@ typedef struct WEBGPU_CONTEXT {
     WGPUInstance instance;
     WGPUAdapter adapter;
     WGPUDevice device;
+    WEBGPU_ADAPTER_REQUEST_DATA adapter_request;
+    WEBGPU_DEVICE_REQUEST_DATA device_request;
+    b8 tried_fallback_adapter;
+    b8 supports_present_immediate;
+    b8 supports_present_mailbox;
     WGPULimits device_supported_limits;
     WGPUTextureFormat depth_format;
     /** @brief The chosen depth format's number of channels.*/

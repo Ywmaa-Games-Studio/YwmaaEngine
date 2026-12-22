@@ -55,6 +55,17 @@ VKAPI_ATTR VkBool32 VKAPI_CALL vk_debug_callback(
     const VkDebugUtilsMessengerCallbackDataEXT* callback_data,
     void* user_data);
 
+static void vulkan_pass_state_reset(VULKAN_CONTEXT* context) {
+    context->bound_pipeline = VK_NULL_HANDLE;
+    context->bound_pipeline_layout = VK_NULL_HANDLE;
+    context->bound_descriptor_sets[0] = VK_NULL_HANDLE;
+    context->bound_descriptor_sets[1] = VK_NULL_HANDLE;
+    context->bound_vertex_buffer = VK_NULL_HANDLE;
+    context->bound_vertex_offset = 0;
+    context->bound_index_buffer = VK_NULL_HANDLE;
+    context->bound_index_offset = 0;
+}
+
 static VkSampler vulkan_sampler_get(VULKAN_CONTEXT* context, RHI_SAMPLER sampler) {
     if (!context || sampler.id == RHI_HANDLE_INVALID_ID || sampler.id > VULKAN_MAX_SAMPLERS) {
         return VK_NULL_HANDLE;
@@ -389,6 +400,13 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     vkDeviceWaitIdle(context->device.logical_device);
 
     // Destroy in the opposite order of creation.
+
+    // Persistent pick readback buffer
+    if (context->pick_readback_buffer_created) {
+        renderer_renderbuffer_unbind(&context->pick_readback_buffer);
+        renderer_renderbuffer_destroy(&context->pick_readback_buffer);
+        context->pick_readback_buffer_created = false;
+    }
 
     // Sync objects
     for (u8 i = 0; i < context->swapchain.max_frames_in_flight; ++i) {
@@ -758,6 +776,7 @@ b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
 
     vkCmdBeginRenderPass(command_buffer->handle, &begin_info, VK_SUBPASS_CONTENTS_INLINE);
     command_buffer->state = COMMAND_BUFFER_STATE_IN_RENDER_PASS;
+    vulkan_pass_state_reset(context);
 
     return true;
 }
@@ -769,6 +788,7 @@ b8 vulkan_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
     // End the renderpass.
     vkCmdEndRenderPass(command_buffer->handle);
     command_buffer->state = COMMAND_BUFFER_STATE_RECORDING;
+    vulkan_pass_state_reset(context);
     return true;
 }
 
@@ -1211,16 +1231,14 @@ void vulkan_renderer_texture_read_pixel(RENDERER_PLUGIN* plugin, TEXTURE* t, u32
 
     VkFormat image_format = vulkan_channel_count_to_format(t->channel_count, VK_FORMAT_R8G8B8A8_UNORM);
 
-    // TODO: creating a buffer every time isn't great. Could optimize this by creating a buffer once
-    // and just reusing it.
-
-    // Create a staging buffer and load data into it.
-    RENDER_BUFFER staging;
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_READ, sizeof(u8) * 4, false, &staging)) {
-        PRINT_ERROR("Failed to create staging buffer for texture pixel read.");
-        return;
+    if (!context->pick_readback_buffer_created) {
+        if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_READ, sizeof(u8) * 4, false, &context->pick_readback_buffer)) {
+            PRINT_ERROR("Failed to create staging buffer for texture pixel read.");
+            return;
+        }
+        renderer_renderbuffer_bind(&context->pick_readback_buffer, 0);
+        context->pick_readback_buffer_created = true;
     }
-    renderer_renderbuffer_bind(&staging, 0);
 
     VULKAN_COMMAND_BUFFER temp_buffer;
     VkCommandPool pool = context->device.graphics_command_pool;
@@ -1239,8 +1257,7 @@ void vulkan_renderer_texture_read_pixel(RENDERER_PLUGIN* plugin, TEXTURE* t, u32
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
     // Copy the data to the buffer.
-    // vulkan_image_copy_to_buffer(context, t->type, image, ((VULKAN_BUFFER*)staging.internal_data)->handle, &temp_buffer);
-    vulkan_image_copy_pixel_to_buffer(context, t->type, image, ((VULKAN_BUFFER*)staging.internal_data)->handle, x, y, &temp_buffer);
+    vulkan_image_copy_pixel_to_buffer(context, t->type, image, ((VULKAN_BUFFER*)context->pick_readback_buffer.internal_data)->handle, x, y, &temp_buffer);
 
     // Transition from optimal for data reading to shader-read-only optimal layout.
     vulkan_image_transition_layout(
@@ -1254,12 +1271,9 @@ void vulkan_renderer_texture_read_pixel(RENDERER_PLUGIN* plugin, TEXTURE* t, u32
 
     vulkan_command_buffer_end_single_use(context, pool, &temp_buffer, queue);
 
-    if (!vulkan_buffer_read(plugin, &staging, 0, sizeof(u8) * 4, (void**)out_rgba)) {
+    if (!vulkan_buffer_read(plugin, &context->pick_readback_buffer, 0, sizeof(u8) * 4, (void**)out_rgba)) {
         PRINT_ERROR("vulkan_buffer_read failed.");
     }
-
-    renderer_renderbuffer_unbind(&staging);
-    renderer_renderbuffer_destroy(&staging);
 }
 
 void vulkan_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new_width, u32 new_height) {
@@ -1550,6 +1564,18 @@ void vulkan_renderer_shader_destroy(RENDERER_PLUGIN* plugin, SHADER* s) {
         // Destroy the configuration.
         yzero_memory(&shader->config, sizeof(VULKAN_SHADER_CONFIG));
 
+        // Free any remaining per-instance allocations.
+        for (u32 i = 0; i < VULKAN_MAX_MATERIAL_COUNT; ++i) {
+            if (shader->instance_states[i].sampler_states) {
+                yfree(shader->instance_states[i].sampler_states);
+                shader->instance_states[i].sampler_states = 0;
+            }
+            if (shader->instance_states[i].instance_texture_maps) {
+                yfree(shader->instance_states[i].instance_texture_maps);
+                shader->instance_states[i].instance_texture_maps = 0;
+            }
+        }
+
         // Free the internal data memory.
         yfree(s->internal_data);
         s->internal_data = 0;
@@ -1761,7 +1787,15 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
 b8 vulkan_renderer_shader_use(RENDERER_PLUGIN* plugin, SHADER* shader) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_SHADER* internal_shader = shader->internal_data;
-    vulkan_pipeline_bind(vulkan_command_buffer_current(context), VK_PIPELINE_BIND_POINT_GRAPHICS, &internal_shader->pipeline);
+    if (context->bound_pipeline != internal_shader->pipeline.handle) {
+        vulkan_pipeline_bind(vulkan_command_buffer_current(context), VK_PIPELINE_BIND_POINT_GRAPHICS, &internal_shader->pipeline);
+        context->bound_pipeline = internal_shader->pipeline.handle;
+    }
+    if (context->bound_pipeline_layout != internal_shader->pipeline.pipeline_layout) {
+        context->bound_descriptor_sets[0] = VK_NULL_HANDLE;
+        context->bound_descriptor_sets[1] = VK_NULL_HANDLE;
+        context->bound_pipeline_layout = internal_shader->pipeline.pipeline_layout;
+    }
     return true;
 }
 
@@ -1804,7 +1838,10 @@ b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
     }
 
     // Global UBO descriptors are written once during shader initialization.
-    vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, internal->pipeline.pipeline_layout, 0, 1, &global_descriptor, 0, 0);
+    if (context->bound_descriptor_sets[0] != global_descriptor || context->bound_pipeline_layout != internal->pipeline.pipeline_layout) {
+        vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, internal->pipeline.pipeline_layout, 0, 1, &global_descriptor, 0, 0);
+        context->bound_descriptor_sets[0] = global_descriptor;
+    }
     return true;
 }
 
@@ -1863,9 +1900,8 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
         if (internal->instance_uniform_sampler_count > 0) {
             u8 sampler_binding_index = internal->config.descriptor_sets[DESC_SET_INDEX_INSTANCE].sampler_binding_index;
             u32 total_sampler_count = internal->config.descriptor_sets[DESC_SET_INDEX_INSTANCE].bindings[sampler_binding_index].descriptorCount;
-            u32 update_sampler_count = 0;
+            b8 samplers_dirty = false;
             for (u32 i = 0; i < total_sampler_count; ++i) {
-                // TODO: only update in the list if actually needing an update.
                 TEXTURE_MAP* map = internal->instance_states[s->bound_instance_id].instance_texture_maps[i];
                 TEXTURE* t = map->texture;
 
@@ -1888,30 +1924,39 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
                     }
                 }
 
+                u32 tex_id = t->id;
+                u32 tex_gen = t->generation;
+                u32 samp_id = (u32)(uintptr_t)map->internal_data;
+
+                if (!object_state->sampler_states ||
+                    object_state->sampler_states[i].texture_ids[image_index] != tex_id ||
+                    object_state->sampler_states[i].texture_generations[image_index] != tex_gen ||
+                    object_state->sampler_states[i].sampler_ids[image_index] != samp_id) {
+                    samplers_dirty = true;
+                    if (object_state->sampler_states) {
+                        object_state->sampler_states[i].texture_ids[image_index] = tex_id;
+                        object_state->sampler_states[i].texture_generations[image_index] = tex_gen;
+                        object_state->sampler_states[i].sampler_ids[image_index] = samp_id;
+                    }
+                }
+
                 VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
                 image_infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 image_infos[i].imageView = image->view;
-                image_infos[i].sampler = vulkan_sampler_get(context, (RHI_SAMPLER){(u32)(uintptr_t)map->internal_data});
-
-                // TODO: change up descriptor state to handle this properly.
-                // Sync frame generation if not using a default texture.
-                // if (t->generation != INVALID_ID) {
-                //     *descriptor_generation = t->generation;
-                //     *descriptor_id = t->id;
-                // }
-
-                update_sampler_count++;
+                image_infos[i].sampler = vulkan_sampler_get(context, (RHI_SAMPLER){samp_id});
             }
 
-            VkWriteDescriptorSet sampler_descriptor = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            sampler_descriptor.dstSet = object_descriptor_set;
-            sampler_descriptor.dstBinding = descriptor_index;
-            sampler_descriptor.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            sampler_descriptor.descriptorCount = update_sampler_count;
-            sampler_descriptor.pImageInfo = image_infos;
+            if (samplers_dirty) {
+                VkWriteDescriptorSet sampler_descriptor = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                sampler_descriptor.dstSet = object_descriptor_set;
+                sampler_descriptor.dstBinding = descriptor_index;
+                sampler_descriptor.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                sampler_descriptor.descriptorCount = total_sampler_count;
+                sampler_descriptor.pImageInfo = image_infos;
 
-            descriptor_writes[descriptor_count] = sampler_descriptor;
-            descriptor_count++;
+                descriptor_writes[descriptor_count] = sampler_descriptor;
+                descriptor_count++;
+            }
         }
 
         if (descriptor_count > 0) {
@@ -1920,7 +1965,10 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
     }
 
     // Bind the descriptor set to be updated, or in case the shader changed.
-    vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, internal->pipeline.pipeline_layout, 1, 1, &object_descriptor_set, 0, 0);
+    if (context->bound_descriptor_sets[1] != object_descriptor_set || context->bound_pipeline_layout != internal->pipeline.pipeline_layout) {
+        vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, internal->pipeline.pipeline_layout, 1, 1, &object_descriptor_set, 0, 0);
+        context->bound_descriptor_sets[1] = object_descriptor_set;
+    }
     return true;
 }
 
@@ -2044,6 +2092,16 @@ b8 vulkan_renderer_shader_instance_resources_acquire(RENDERER_PLUGIN* plugin, SH
                 instance_state->instance_texture_maps[i]->texture = default_texture;
             }
         }
+        instance_state->sampler_states = yallocate_aligned(sizeof(VULKAN_SAMPLER_DESCRIPTOR_STATE) * s->instance_texture_count, 8, MEMORY_TAG_ARRAY);
+        for (u32 i = 0; i < s->instance_texture_count; ++i) {
+            for (u32 j = 0; j < VULKAN_MAX_SWAPCHAIN_IMAGES; ++j) {
+                instance_state->sampler_states[i].texture_ids[j] = INVALID_ID;
+                instance_state->sampler_states[i].texture_generations[j] = INVALID_ID;
+                instance_state->sampler_states[i].sampler_ids[j] = INVALID_ID;
+            }
+        }
+    } else {
+        instance_state->sampler_states = 0;
     }
     // Allocate some space in the UBO - by the stride, not the size.
     u64 size = s->ubo_stride;
@@ -2108,6 +2166,11 @@ b8 vulkan_renderer_shader_instance_resources_release(RENDERER_PLUGIN* plugin, SH
 
     // Destroy descriptor states.
     yzero_memory(instance_state->descriptor_set_state.descriptor_states, sizeof(VULKAN_DESCRIPTOR_STATE) * VULKAN_SHADER_MAX_BINDINGS);
+
+    if (instance_state->sampler_states) {
+        yfree(instance_state->sampler_states);
+        instance_state->sampler_states = 0;
+    }
 
     if (instance_state->instance_texture_maps) {
         yfree(instance_state->instance_texture_maps);
@@ -2879,16 +2942,24 @@ b8 vulkan_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset
     VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
 
     if (buffer->type == RENDERBUFFER_TYPE_VERTEX || buffer->type == RENDERBUFFER_TYPE_VERTEX_DYNAMIC) {
-        // Bind vertex buffer at offset.
-        VkDeviceSize offsets[1] = {offset};
-        vkCmdBindVertexBuffers(command_buffer->handle, 0, 1, &((VULKAN_BUFFER*)buffer->internal_data)->handle, offsets);
+        VkBuffer handle = ((VULKAN_BUFFER*)buffer->internal_data)->handle;
+        if (context->bound_vertex_buffer != handle || context->bound_vertex_offset != offset) {
+            VkDeviceSize offsets[1] = {offset};
+            vkCmdBindVertexBuffers(command_buffer->handle, 0, 1, &handle, offsets);
+            context->bound_vertex_buffer = handle;
+            context->bound_vertex_offset = offset;
+        }
         if (!bind_only) {
             vkCmdDraw(command_buffer->handle, element_count, 1, 0, 0);
         }
         return true;
     } else if (buffer->type == RENDERBUFFER_TYPE_INDEX) {
-        // Bind index buffer at offset.
-        vkCmdBindIndexBuffer(command_buffer->handle, ((VULKAN_BUFFER*)buffer->internal_data)->handle, offset, VK_INDEX_TYPE_UINT32);
+        VkBuffer handle = ((VULKAN_BUFFER*)buffer->internal_data)->handle;
+        if (context->bound_index_buffer != handle || context->bound_index_offset != offset) {
+            vkCmdBindIndexBuffer(command_buffer->handle, handle, offset, VK_INDEX_TYPE_UINT32);
+            context->bound_index_buffer = handle;
+            context->bound_index_offset = offset;
+        }
         if (!bind_only) {
             vkCmdDrawIndexed(command_buffer->handle, element_count, 1, 0, 0, 0);
         }

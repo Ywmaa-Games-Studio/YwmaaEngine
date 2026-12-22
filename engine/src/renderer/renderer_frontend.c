@@ -56,6 +56,13 @@ typedef struct RENDERER_SYSTEM_STATE {
     u32 sampler_cache_count;
     RENDERER_FRAME_STATS current_frame_stats;
     RENDERER_FRAME_STATS last_frame_stats;
+    // Per-pass state cache (reset on renderpass begin/end).
+    b8 in_renderpass;
+    SHADER* bound_shader;
+    b8 viewport_valid;
+    Vector4 bound_viewport;
+    b8 scissor_valid;
+    Vector4 bound_scissor;
     // The number of render targets. Typically lines up with the amount of swapchain images.
     u8 window_render_target_count;
     // The current window framebuffer width.
@@ -69,6 +76,12 @@ typedef struct RENDERER_SYSTEM_STATE {
     // Only set if resizing = true. Otherwise 0.
     u8 frames_since_resize;
 } RENDERER_SYSTEM_STATE;
+
+static void renderer_pass_state_reset(RENDERER_SYSTEM_STATE* state_ptr) {
+    state_ptr->bound_shader = 0;
+    state_ptr->viewport_valid = false;
+    state_ptr->scissor_valid = false;
+}
 
 b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     RENDERER_SYSTEM_CONFIG* typed_config = (RENDERER_SYSTEM_CONFIG*)config;
@@ -92,6 +105,8 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->sampler_cache_count = 0;
     yzero_memory(&state_ptr->current_frame_stats, sizeof(RENDERER_FRAME_STATS));
     yzero_memory(&state_ptr->last_frame_stats, sizeof(RENDERER_FRAME_STATS));
+    state_ptr->in_renderpass = false;
+    renderer_pass_state_reset(state_ptr);
 
     RENDERER_BACKEND_CONFIG renderer_config = {0};
     renderer_config.application_name = typed_config->application_name;
@@ -418,24 +433,48 @@ void renderer_frame_stats_log(void) {
 
 void renderer_viewport_set(Vector4 rect) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr->in_renderpass && state_ptr->viewport_valid &&
+        state_ptr->bound_viewport.x == rect.x &&
+        state_ptr->bound_viewport.y == rect.y &&
+        state_ptr->bound_viewport.z == rect.z &&
+        state_ptr->bound_viewport.w == rect.w) {
+        return;
+    }
     state_ptr->current_frame_stats.viewport_sets++;
     state_ptr->plugin.viewport_set(&state_ptr->plugin, rect);
+    if (state_ptr->in_renderpass) {
+        state_ptr->bound_viewport = rect;
+        state_ptr->viewport_valid = true;
+    }
 }
 
 void renderer_viewport_reset(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->viewport_valid = false;
     state_ptr->current_frame_stats.viewport_sets++;
     state_ptr->plugin.viewport_reset(&state_ptr->plugin);
 }
 
 void renderer_scissor_set(Vector4 rect) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr->in_renderpass && state_ptr->scissor_valid &&
+        state_ptr->bound_scissor.x == rect.x &&
+        state_ptr->bound_scissor.y == rect.y &&
+        state_ptr->bound_scissor.z == rect.z &&
+        state_ptr->bound_scissor.w == rect.w) {
+        return;
+    }
     state_ptr->current_frame_stats.scissor_sets++;
     state_ptr->plugin.scissor_set(&state_ptr->plugin, rect);
+    if (state_ptr->in_renderpass) {
+        state_ptr->bound_scissor = rect;
+        state_ptr->scissor_valid = true;
+    }
 }
 
 void renderer_scissor_reset(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->scissor_valid = false;
     state_ptr->current_frame_stats.scissor_sets++;
     state_ptr->plugin.scissor_reset(&state_ptr->plugin);
 }
@@ -622,12 +661,20 @@ void renderer_geometry_draw(GEOMETRY_RENDER_DATA* data) {
 b8 renderer_renderpass_begin(RENDERPASS* pass, RENDER_TARGET* target) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->current_frame_stats.render_passes++;
-    return state_ptr->plugin.renderpass_begin(&state_ptr->plugin, pass, target);
+    renderer_pass_state_reset(state_ptr);
+    b8 result = state_ptr->plugin.renderpass_begin(&state_ptr->plugin, pass, target);
+    if (result) {
+        state_ptr->in_renderpass = true;
+    }
+    return result;
 }
 
 b8 renderer_renderpass_end(RENDERPASS* pass) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    return state_ptr->plugin.renderpass_end(&state_ptr->plugin, pass);
+    b8 result = state_ptr->plugin.renderpass_end(&state_ptr->plugin, pass);
+    state_ptr->in_renderpass = false;
+    renderer_pass_state_reset(state_ptr);
+    return result;
 }
 
 b8 renderer_shader_create(SHADER* s, const SHADER_CONFIG* config, RENDERPASS* pass, u8 stage_count, const char** stage_filenames, E_SHADER_STAGE* stages) {
@@ -647,8 +694,15 @@ b8 renderer_shader_init(SHADER* s) {
 
 b8 renderer_shader_use(SHADER* s) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr->in_renderpass && state_ptr->bound_shader == s) {
+        return true;
+    }
     state_ptr->current_frame_stats.shader_binds++;
-    return state_ptr->plugin.shader_use(&state_ptr->plugin, s);
+    b8 result = state_ptr->plugin.shader_use(&state_ptr->plugin, s);
+    if (result && state_ptr->in_renderpass) {
+        state_ptr->bound_shader = s;
+    }
+    return result;
 }
 
 b8 renderer_shader_bind_globals(SHADER* s) {

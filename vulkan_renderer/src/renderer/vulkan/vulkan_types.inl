@@ -250,6 +250,12 @@ typedef struct VULKAN_SHADER_DESCRIPTOR_SET_STATE {
     VULKAN_DESCRIPTOR_STATE descriptor_states[VULKAN_SHADER_MAX_BINDINGS];
 } VULKAN_SHADER_DESCRIPTOR_SET_STATE;
 
+typedef struct VULKAN_SAMPLER_DESCRIPTOR_STATE {
+    u32 texture_ids[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    u32 texture_generations[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    u32 sampler_ids[VULKAN_MAX_SWAPCHAIN_IMAGES];
+} VULKAN_SAMPLER_DESCRIPTOR_STATE;
+
 /**
  * @brief The instance-level state for a shader.
  */
@@ -265,6 +271,8 @@ typedef struct VULKAN_SHADER_INSTANCE_STATE {
      * are set by calls to set_sampler.
      */
     TEXTURE_MAP** instance_texture_maps;
+    /** @brief Per-sampler cached texture/sampler identities per swapchain image. */
+    VULKAN_SAMPLER_DESCRIPTOR_STATE* sampler_states;
 } VULKAN_SHADER_INSTANCE_STATE;
 
 /**
@@ -421,6 +429,20 @@ typedef struct VULKAN_CONTEXT {
 
     /** @brief Pool of GPU samplers indexed by RHI_SAMPLER.id - 1. */
     VkSampler samplers[VULKAN_MAX_SAMPLERS];
+
+    //START Per-pass bound state cache.
+    VkPipeline bound_pipeline;
+    VkPipelineLayout bound_pipeline_layout;
+    VkDescriptorSet bound_descriptor_sets[2];
+    VkBuffer bound_vertex_buffer;
+    u64 bound_vertex_offset;
+    VkBuffer bound_index_buffer;
+    u64 bound_index_offset;
+    //END Per-pass bound state cache.
+
+    /** @brief Persistent 4-byte staging buffer reused for pick pixel readback. */
+    RENDER_BUFFER pick_readback_buffer;
+    b8 pick_readback_buffer_created;
 
     i32 (*find_memory_index)(struct VULKAN_CONTEXT* context, u32 type_filter, u32 property_flags);
 

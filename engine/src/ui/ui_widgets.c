@@ -440,9 +440,6 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
     return changed;
 }
 
-static UI_ID g_scrollbar_drag_id = UI_ID_NONE;
-static f32 g_scrollbar_grab_offset = 0.0f;
-
 UI_BOX* ui_scroll_begin(const char* label, f32 height) {
     theme_ensure();
     UI_CONTEXT* context = ui_context_get_current();
@@ -455,7 +452,7 @@ UI_BOX* ui_scroll_begin(const char* label, f32 height) {
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
 
     // Retained scrollbar drag with pointer capture so dragging stays locked even if the cursor
-    // drifts horizontally outside the scrollbar strip.
+    // drifts horizontally outside the scrollbar strip. Stored per UI_CONTEXT.
     if (context) {
         f32 border = box->style.border_width;
         f32 inner_h = box->rect.h - border * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
@@ -464,14 +461,14 @@ UI_BOX* ui_scroll_begin(const char* label, f32 height) {
         f32 track_y1 = box->rect.y + box->rect.h - border - 2.0f;
         f32 track_h = track_y1 - track_y0;
         if (!context->input.pointer_down) {
-            if (g_scrollbar_drag_id == box->id) g_scrollbar_drag_id = UI_ID_NONE;
+            if (context->scrollbar_drag_id == box->id) context->scrollbar_drag_id = UI_ID_NONE;
         } else if (max_scroll > 0.0f && track_h > 0.0f && inner_h > 0.0f) {
             f32 thumb_h = track_h * (inner_h / box->content_size[UI_AXIS_Y]);
             if (thumb_h < 24.0f) thumb_h = 24.0f;
             if (thumb_h > track_h) thumb_h = track_h;
             f32 travel = track_h - thumb_h;
 
-            if (g_scrollbar_drag_id == UI_ID_NONE && context->press_started) {
+            if (context->scrollbar_drag_id == UI_ID_NONE && context->press_started) {
                 f32 bar_left = box->rect.x + box->rect.w - 14.0f;
                 if (context->input.pointer.x >= bar_left &&
                     context->input.pointer.x <= box->rect.x + box->rect.w &&
@@ -480,19 +477,19 @@ UI_BOX* ui_scroll_begin(const char* label, f32 height) {
                     f32 cur_t = box->scroll[UI_AXIS_Y] / max_scroll;
                     cur_t = cur_t < 0.0f ? 0.0f : (cur_t > 1.0f ? 1.0f : cur_t);
                     f32 thumb_y0 = track_y0 + travel * cur_t;
-                    g_scrollbar_drag_id = box->id;
+                    context->scrollbar_drag_id = box->id;
                     ui_capture_set(box->id);
                     if (context->input.pointer.y >= thumb_y0 && context->input.pointer.y <= thumb_y0 + thumb_h) {
-                        g_scrollbar_grab_offset = context->input.pointer.y - thumb_y0;
+                        context->scrollbar_grab_offset = context->input.pointer.y - thumb_y0;
                     } else {
-                        g_scrollbar_grab_offset = thumb_h * 0.5f;
+                        context->scrollbar_grab_offset = thumb_h * 0.5f;
                     }
                 }
             }
 
-            if (g_scrollbar_drag_id == box->id) {
+            if (context->scrollbar_drag_id == box->id) {
                 ui_capture_set(box->id);
-                f32 t = travel > 0.0f ? (context->input.pointer.y - track_y0 - g_scrollbar_grab_offset) / travel : 0.0f;
+                f32 t = travel > 0.0f ? (context->input.pointer.y - track_y0 - context->scrollbar_grab_offset) / travel : 0.0f;
                 t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
                 box->scroll[UI_AXIS_Y] = t * max_scroll;
             }
@@ -567,7 +564,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
         if (root && trigger->rect.y + float_y + est_h > root->rect.h && trigger->rect.y > est_h) {
             float_y = -est_h - 2.0f;
         }
-        UI_BOX* menu = ui_box_begin("##menu", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP);
+        UI_BOX* menu = ui_box_begin("##menu", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP | UI_BOX_FLAG_POPUP);
         menu->layout.axis = UI_AXIS_Y;
         menu->layout.gap = 2.0f;
         menu->layout.padding = UI_EDGES_ALL(4.0f);
@@ -712,17 +709,10 @@ void ui_tooltip(const char* text) {
     ui_box_end();
 }
 
-#define UI_VLIST_MAX_DEPTH 16
-typedef struct UI_VLIST_STATE {
-    u32 item_count;
-    u32 last;
-    f32 item_height;
-} UI_VLIST_STATE;
-static UI_VLIST_STATE g_vlist_stack[UI_VLIST_MAX_DEPTH];
-static u32 g_vlist_depth = 0;
-
 UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height, f32 viewport_height) {
     UI_VLIST_RANGE range = {0, 0};
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!context) return range;
     if (item_height <= 0.0f) item_height = 20.0f;
     UI_BOX* box = ui_scroll_begin(label, viewport_height);
     if (!box) return range;
@@ -739,8 +729,8 @@ UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height
     if (last > item_count) last = item_count;
     if (last < first) last = first;
 
-    if (g_vlist_depth < UI_VLIST_MAX_DEPTH) {
-        g_vlist_stack[g_vlist_depth++] = (UI_VLIST_STATE){item_count, last, item_height};
+    if (context->vlist_depth < UI_VLIST_MAX_DEPTH) {
+        context->vlist_stack[context->vlist_depth++] = (UI_VLIST_STATE){item_count, last, item_height};
     }
 
     UI_BOX* top_spacer = ui_box_make("##vlist_top", 0);
@@ -754,8 +744,9 @@ UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height
 }
 
 void ui_vlist_end(void) {
-    if (g_vlist_depth > 0) {
-        UI_VLIST_STATE s = g_vlist_stack[--g_vlist_depth];
+    UI_CONTEXT* context = ui_context_get_current();
+    if (context && context->vlist_depth > 0) {
+        UI_VLIST_STATE s = context->vlist_stack[--context->vlist_depth];
         u32 remaining = s.item_count > s.last ? s.item_count - s.last : 0;
         UI_BOX* bot_spacer = ui_box_make("##vlist_bot", 0);
         if (bot_spacer) {
@@ -852,26 +843,6 @@ void ui_tree_item_end(void) {
     ui_box_end();  // container
 }
 
-typedef struct UI_WINDOW_DRAG {
-    UI_ID id;
-    Vector2 last_pointer;
-    b8 active;
-} UI_WINDOW_DRAG;
-static UI_WINDOW_DRAG g_window_drags[16];
-
-static UI_WINDOW_DRAG* window_drag_slot(UI_ID id) {
-    for (u32 i = 0; i < 16; ++i) {
-        if (g_window_drags[i].id == id) return &g_window_drags[i];
-    }
-    for (u32 i = 0; i < 16; ++i) {
-        if (g_window_drags[i].id == UI_ID_NONE) {
-            g_window_drags[i].id = id;
-            return &g_window_drags[i];
-        }
-    }
-    return &g_window_drags[0];
-}
-
 b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open) {
     theme_ensure();
     if (open && !*open) return false;
@@ -934,17 +905,16 @@ b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open
             position->y += dy;
             win->layout.float_offset = *position;
         } else {
-            UI_WINDOW_DRAG* drag = window_drag_slot(bar->id);
             if (bar_sig.press_started) {
-                drag->active = true;
-                drag->last_pointer = context->input.pointer;
-            } else if (bar_sig.pressed && drag->active) {
-                position->x += context->input.pointer.x - drag->last_pointer.x;
-                position->y += context->input.pointer.y - drag->last_pointer.y;
-                drag->last_pointer = context->input.pointer;
+                context->window_drag_id = bar->id;
+                context->window_drag_last_pointer = context->input.pointer;
+            } else if (bar_sig.pressed && context->window_drag_id == bar->id) {
+                position->x += context->input.pointer.x - context->window_drag_last_pointer.x;
+                position->y += context->input.pointer.y - context->window_drag_last_pointer.y;
+                context->window_drag_last_pointer = context->input.pointer;
                 win->layout.float_offset = *position;
-            } else if (!bar_sig.pressed) {
-                drag->active = false;
+            } else if (!bar_sig.pressed && context->window_drag_id == bar->id) {
+                context->window_drag_id = UI_ID_NONE;
             }
         }
     }
@@ -977,7 +947,7 @@ b8 ui_menu_begin(const char* label, Vector2 anchor) {
         if (x + 180.0f > root->rect.w && root->rect.w > 180.0f) x = root->rect.w - 180.0f;
         if (y + 180.0f > root->rect.h && y > 180.0f) y -= 180.0f;
     }
-    UI_BOX* menu = ui_box_begin(label, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP);
+    UI_BOX* menu = ui_box_begin(label, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP | UI_BOX_FLAG_POPUP);
     if (!menu) return false;
     menu->layout.axis = UI_AXIS_Y;
     menu->layout.gap = 2.0f;

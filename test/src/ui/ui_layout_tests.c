@@ -736,6 +736,35 @@ u8 ui_scrollbar_drag_holds_outside_strip() {
     test_ui_end();
     return true;
 }
+
+u8 ui_multi_context_isolation() {
+    UI_CONFIG cfg = {.default_backend = UI_BACKEND_RENDERED};
+    UI_CONTEXT ctx_a, ctx_b;
+    ui_context_create(&cfg, &ctx_a);
+    ui_context_create(&cfg, &ctx_b);
+
+    UI_INPUT input = {0};
+    input.pointer_present = true;
+    input.pointer = (Vector2){{{395.0f, 10.0f}}};
+
+    ui_context_set_current(&ctx_a);
+    build_draggable_scroll_box(&input);
+    input.pointer_down = true;
+    build_draggable_scroll_box(&input);
+    expect_to_be_true(ctx_a.scrollbar_drag_id != UI_ID_NONE);
+    expect_to_be_true(ctx_b.scrollbar_drag_id == UI_ID_NONE);
+
+    // Context B stays completely unaffected.
+    ui_context_set_current(&ctx_b);
+    input.pointer = (Vector2){{{150.0f, 95.0f}}};
+    UI_BOX* sc_b = build_draggable_scroll_box(&input);
+    expect_float_to_be(0.0f, sc_b->scroll[UI_AXIS_Y]);
+    expect_to_be_true(ctx_b.scrollbar_drag_id == UI_ID_NONE);
+
+    ui_context_destroy(&ctx_a);
+    ui_context_destroy(&ctx_b);
+    return true;
+}
 //END Interaction
 
 void ui_layout_register_tests() {
@@ -758,4 +787,5 @@ void ui_layout_register_tests() {
     test_manager_register_test(input_pen_ring_buffer_test, "Input: coalesced pen sample buffer");
     test_manager_register_test(ui_graph_culling_test, "UI graph: off-screen node culling");
     test_manager_register_test(ui_scrollbar_drag_holds_outside_strip, "UI scrollbar: holds drag outside strip");
+    test_manager_register_test(ui_multi_context_isolation, "UI core: widget state isolated per context");
 }

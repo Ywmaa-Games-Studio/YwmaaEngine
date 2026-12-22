@@ -150,6 +150,13 @@ typedef struct UI_CONTEXT {
     b8 drop_occurred;
     u32 dropped_type;
     u64 dropped_id;
+    // Per-context widget state (so multiple contexts / XR panels never collide)
+    UI_ID scrollbar_drag_id;
+    f32 scrollbar_grab_offset;
+    UI_ID window_drag_id;
+    Vector2 window_drag_last_pointer;
+    UI_VLIST_STATE vlist_stack[UI_VLIST_MAX_DEPTH];
+    u32 vlist_depth;
     //END Interaction
 
     //START Keyboard focus

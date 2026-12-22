@@ -26,7 +26,7 @@ Module['uiDom'] = (function () {
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
           EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11;
     // E_UI_BOX_FLAGS
-    const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80;
+    const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200;
     // E_UI_ROLE
     const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6, ROLE_CUSTOM = 7, ROLE_VIEWPORT = 8;
 
@@ -113,10 +113,10 @@ Module['uiDom'] = (function () {
             dragLastX = e.clientX;
             dragLastY = e.clientY;
         }
-        // Dismiss open popups/dropdowns when clicking outside floating menus and buttons.
-        if (root && root.querySelector('[style*="z-index:100"]')) {
+        // Dismiss open popups/dropdowns when clicking outside explicit [data-ui-popup] elements.
+        if (root && root.querySelector('[data-ui-popup="1"]')) {
             const inButton = e.target && e.target.closest && e.target.closest('.ui-button');
-            const inPopup = e.target && e.target.closest && e.target.closest('[style*="z-index:100"]');
+            const inPopup = e.target && e.target.closest && e.target.closest('[data-ui-popup="1"]');
             if (!inButton && !inPopup) {
                 pushEvent(EVENT_OUTSIDE_CLICK, 0);
             }
@@ -249,6 +249,39 @@ Module['uiDom'] = (function () {
         return `rgba(${r},${g},${b},${a.toFixed(3)})`;
     }
 
+    let gradCanvas = null, gradCtx = null, gradImg = null;
+    function drawBilinearGradient(ctx, x, y, w, h, f, w0) {
+        if (w <= 0 || h <= 0) return;
+        const S = 32;
+        if (!gradCanvas) {
+            gradCanvas = document.createElement('canvas');
+            gradCanvas.width = S;
+            gradCanvas.height = S;
+            gradCtx = gradCanvas.getContext('2d');
+            gradImg = gradCtx.createImageData(S, S);
+        }
+        const d = gradImg.data;
+        const tl = w0 + 16, tr = w0 + 20, br = w0 + 24, bl = w0 + 28;
+        for (let py = 0; py < S; py++) {
+            const v = py / (S - 1), iv = 1 - v;
+            for (let px = 0; px < S; px++) {
+                const u = px / (S - 1), iu = 1 - u;
+                const off = (py * S + px) * 4;
+                for (let c = 0; c < 4; c++) {
+                    const top = f[tl + c] * iu + f[tr + c] * u;
+                    const bot = f[bl + c] * iu + f[br + c] * u;
+                    const val = top * iv + bot * v;
+                    d[off + c] = Math.round(Math.max(0, Math.min(1, val)) * 255);
+                }
+            }
+        }
+        gradCtx.putImageData(gradImg, 0, 0);
+        const prevSmooth = ctx.imageSmoothingEnabled;
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(gradCanvas, x, y, w, h);
+        ctx.imageSmoothingEnabled = prevSmooth;
+    }
+
     function replayPaintData(el, cmdBufferU32, cmdCount, textRaw) {
         if (!el || el.tagName !== 'CANVAS') return;
         const rect = el.getBoundingClientRect();
@@ -276,8 +309,6 @@ Module['uiDom'] = (function () {
             const p4 = f[w0 + 8], p5 = f[w0 + 9], p6 = f[w0 + 10], p7 = f[w0 + 11];
             const thickness = f[w0 + 12], param = f[w0 + 13];
             const c1 = colorCss(f, w0 + 16);
-            const c2 = colorCss(f, w0 + 20);
-            const c3 = colorCss(f, w0 + 24);
             ctx.beginPath();
             if (op === 1) {  // RECT
                 ctx.fillStyle = c1;
@@ -306,13 +337,8 @@ Module['uiDom'] = (function () {
                 ctx.moveTo(p0, p1);
                 ctx.bezierCurveTo(p2, p3, p4, p5, p6, p7);
                 ctx.stroke();
-            } else if (op === 6) {  // GRADIENT_RECT
-                const grad = ctx.createLinearGradient(p0, p1, p0 + p2, p1 + p3);
-                grad.addColorStop(0, c1);
-                grad.addColorStop(0.5, c2);
-                grad.addColorStop(1, c3);
-                ctx.fillStyle = grad;
-                ctx.fillRect(p0, p1, p2, p3);
+            } else if (op === 6) {  // GRADIENT_RECT (exact 4-corner bilinear interpolation)
+                drawBilinearGradient(ctx, p0, p1, p2, p3, f, w0);
             } else if (op === 7 && textRaw && tLen > 0) {  // TEXT
                 ctx.fillStyle = c1;
                 ctx.font = `${thickness || 14}px var(--ui-font)`;
@@ -471,6 +497,8 @@ Module['uiDom'] = (function () {
         const el = nodes[handle];
         if (!el) return;
         if (flags & FLAG_DRAGGABLE) el.dataset.uiDraggable = '1'; else delete el.dataset.uiDraggable;
+        if (flags & FLAG_MODAL) el.dataset.uiModal = '1'; else delete el.dataset.uiModal;
+        if (flags & FLAG_POPUP) el.dataset.uiPopup = '1'; else delete el.dataset.uiPopup;
         const target = el._uiInput || el;
         if (target.tagName === 'BUTTON' || target.tagName === 'INPUT') {
             target.disabled = (flags & FLAG_DISABLED) !== 0;

@@ -621,6 +621,55 @@ u8 ui_html_viewport_rect_sync() {
     return true;
 }
 
+u8 ui_html_popup_and_modal_zindex() {
+    UI_BOX popup = {0};
+    popup.flags = UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_POPUP;
+    UI_BOX modal = {0};
+    modal.flags = UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_MODAL;
+    UI_BOX win = {0};
+    win.flags = UI_BOX_FLAG_FLOATING;
+
+    char css[512];
+    ui_html_css_build(&popup, 0, css, sizeof(css));
+    expect_to_be_true(strstr(css, "z-index:200;") != 0);
+    ui_html_css_build(&modal, 0, css, sizeof(css));
+    expect_to_be_true(strstr(css, "z-index:300;") != 0);
+    ui_html_css_build(&win, 0, css, sizeof(css));
+    expect_to_be_true(strstr(css, "z-index:50;") != 0);
+
+    // Ensure OP_SET_FLAGS carries UI_BOX_FLAG_POPUP.
+    html_begin();
+    ui_begin_frame(800, 600);
+    ui_panel_begin("p", 0);
+    ui_box_make("pop", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_POPUP);
+    ui_panel_end();
+    ui_end_frame();
+    u32 size = ui_html_diff(&g_html, &g_html_context);
+    const u32* words = (const u32*)g_html.commands;
+    b8 saw_popup_flag = false;
+    u32 i = 0, end = size / 4;
+    while (i < end) {
+        u32 op = words[i];
+        switch (op) {
+            case UI_HTML_OP_CREATE: i += 3; break;
+            case UI_HTML_OP_REMOVE: i += 2; break;
+            case UI_HTML_OP_INSERT: i += 4; break;
+            case UI_HTML_OP_SET_FLAGS:
+                if (words[i + 2] & UI_BOX_FLAG_POPUP) saw_popup_flag = true;
+                i += 3;
+                break;
+            case UI_HTML_OP_SET_CHECKED: i += 3; break;
+            case UI_HTML_OP_SET_RANGE: i += 5; break;
+            case UI_HTML_OP_SET_SCROLL: i += 4; break;
+            case UI_HTML_OP_SET_PAINT: i += 4 + words[i + 2] * 32 + ((words[i + 3] + 3) / 4); break;
+            default: i += 3 + ((words[i + 2] + 3) / 4); break;
+        }
+    }
+    expect_to_be_true(saw_popup_flag);
+    html_end();
+    return true;
+}
+
 void ui_html_register_tests() {
     test_manager_register_test(ui_html_first_frame_then_idle, "UI HTML: first frame builds the panel, idle frames send nothing");
     test_manager_register_test(ui_html_text_change_only, "UI HTML: a text change sends one command");
@@ -634,4 +683,5 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_html_image_tree_window_nineslice, "UI HTML: image, tree, window and nine-slice");
     test_manager_register_test(ui_paint_and_html_canvas, "UI paint: hashing, HTML idle and RENDERED quads");
     test_manager_register_test(ui_html_viewport_rect_sync, "UI HTML: viewport ResizeObserver rect sync");
+    test_manager_register_test(ui_html_popup_and_modal_zindex, "UI HTML: popup/modal flags and z-index tiers");
 }

@@ -40,7 +40,8 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_FLOATING = 0x20,
     UI_BOX_FLAG_DISABLED = 0x40,
     UI_BOX_FLAG_DRAGGABLE = 0x80,
-    UI_BOX_FLAG_MODAL = 0x100
+    UI_BOX_FLAG_MODAL = 0x100,
+    UI_BOX_FLAG_POPUP = 0x200
 } E_UI_BOX_FLAGS;
 
 typedef enum E_UI_AXIS {
@@ -269,6 +270,14 @@ typedef struct UI_DRAG_PAYLOAD {
     u32 size;
     char preview[64];
 } UI_DRAG_PAYLOAD;
+
+#define UI_VLIST_MAX_DEPTH 16
+
+typedef struct UI_VLIST_STATE {
+    u32 item_count;
+    u32 last;
+    f32 item_height;
+} UI_VLIST_STATE;
 
 // The system clipboard. A paste comes back later through ui_event_paste.
 typedef void (*PFN_ui_clipboard_set)(void* user_data, const char* text, u32 length);

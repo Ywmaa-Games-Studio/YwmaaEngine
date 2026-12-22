@@ -1087,6 +1087,7 @@ void ui_begin_frame(f32 width, f32 height) {
     context->edit_started_id = UI_ID_NONE;
     context->edit_committed_id = UI_ID_NONE;
     context->drop_occurred = false;
+    context->vlist_depth = 0;
 
     // Before any box is rebuilt: hit-test what was drawn last frame.
     interaction_update(context);

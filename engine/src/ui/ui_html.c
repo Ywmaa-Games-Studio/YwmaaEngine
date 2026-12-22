@@ -159,11 +159,18 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
     if (box->layout.direction == UI_DIRECTION_RTL) css_text(&w, "direction:rtl;");
 
     if (box->flags & UI_BOX_FLAG_FLOATING) {
-        // position:absolute from the parent's top-left corner; sizes other than FIXED fit or grow to 100%.
-        if (box->role == UI_ROLE_CUSTOM && !(box->flags & UI_BOX_FLAG_CLICKABLE)) {
+        // position:absolute from the parent's top-left corner with explicit z-index tiers:
+        // non-clickable custom layer (1) < floating nodes (10) < windows/panels (50) < popups (200) < modals (300).
+        if (box->flags & UI_BOX_FLAG_MODAL) {
+            css_text(&w, "z-index:300;");
+        } else if (box->flags & UI_BOX_FLAG_POPUP) {
+            css_text(&w, "z-index:200;");
+        } else if (box->role == UI_ROLE_CUSTOM && !(box->flags & UI_BOX_FLAG_CLICKABLE)) {
             css_text(&w, "z-index:1;pointer-events:none;");
+        } else if (box->role == UI_ROLE_TEXT) {
+            css_text(&w, "z-index:10;");
         } else {
-            css_text(&w, "z-index:100;");
+            css_text(&w, "z-index:50;");
         }
         css_px(&w, "position:absolute;left", box->layout.float_offset.x);
         css_px(&w, "top", box->layout.float_offset.y);
@@ -389,7 +396,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         }
     }
 
-    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE);
+    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_POPUP);
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
         command_words(state, words, 3);

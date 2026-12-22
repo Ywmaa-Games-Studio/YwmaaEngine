@@ -101,6 +101,11 @@ YAPI void renderer_texture_read_data(TEXTURE* t, u32 offset, u32 size, void** ou
  */
 YAPI void renderer_texture_read_pixel(TEXTURE* t, u32 x, u32 y, u8** out_rgba);
 
+/**
+ * @brief Transitions a texture between portable RHI resource states.
+ */
+YAPI void renderer_texture_transition(TEXTURE* t, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state);
+
 YAPI b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices);
 YAPI void renderer_geometry_destroy(GEOMETRY* geometry);
 

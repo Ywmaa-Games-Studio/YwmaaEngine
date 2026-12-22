@@ -532,6 +532,8 @@ void create_logical_device(VULKAN_CONTEXT* context){
     device_features.samplerAnisotropy = VK_TRUE;  // Request anistrophy
 
     b8 portability_required = false;
+    b8 has_dynamic_rendering_ext = false;
+    b8 has_sync2_ext = false;
     u32 available_extension_count = 0;
     VkExtensionProperties* available_extensions = 0;
     VK_CHECK(vkEnumerateDeviceExtensionProperties(context->device.physical_device, 0, &available_extension_count, 0));
@@ -542,18 +544,80 @@ void create_logical_device(VULKAN_CONTEXT* context){
             if (strings_equal(available_extensions[i].extensionName, "VK_KHR_portability_subset")) {
                 PRINT_INFO("Adding required extension 'VK_KHR_portability_subset'.");
                 portability_required = true;
-                break;
+            } else if (strings_equal(available_extensions[i].extensionName, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME)) {
+                has_dynamic_rendering_ext = true;
+            } else if (strings_equal(available_extensions[i].extensionName, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
+                has_sync2_ext = true;
             }
         }
     }
     yfree(available_extensions);
 
-    u32 extension_count = portability_required ? 2 : 1;
-    const char** extension_names = portability_required
-            ? (const char* [2]) { VK_KHR_SWAPCHAIN_EXTENSION_NAME, "VK_KHR_portability_subset" }
-            : (const char* [1]) { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    const char* extension_names[8];
+    u32 extension_count = 0;
+    extension_names[extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    if (portability_required) {
+        extension_names[extension_count++] = "VK_KHR_portability_subset";
+    }
+
+    // Keep feature structs at function scope so pointers chained into pNext stay valid for vkCreateDevice.
+    context->device.supports_dynamic_rendering = false;
+    context->device.supports_sync2 = false;
+    VkPhysicalDeviceVulkan13Features enabled_13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceDynamicRenderingFeaturesKHR enabled_dyn_khr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+    VkPhysicalDeviceSynchronization2FeaturesKHR enabled_sync2_khr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+    void* pnext_head = 0;
+
+    u32 effective_minor = YMIN(context->api_version_minor, VK_API_VERSION_MINOR(context->device.properties.apiVersion));
+    if (effective_minor >= 3) {
+        VkPhysicalDeviceVulkan13Features supported_13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features2.pNext = &supported_13;
+        vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2);
+
+        if (supported_13.dynamicRendering) {
+            enabled_13.dynamicRendering = VK_TRUE;
+            context->device.supports_dynamic_rendering = true;
+        }
+        if (supported_13.synchronization2) {
+            enabled_13.synchronization2 = VK_TRUE;
+            context->device.supports_sync2 = true;
+        }
+        if (context->device.supports_dynamic_rendering || context->device.supports_sync2) {
+            enabled_13.pNext = pnext_head;
+            pnext_head = &enabled_13;
+        }
+    } else {
+        if (has_dynamic_rendering_ext && vkGetPhysicalDeviceFeatures2) {
+            VkPhysicalDeviceDynamicRenderingFeaturesKHR supported_dyn = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+            VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            features2.pNext = &supported_dyn;
+            vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2);
+            if (supported_dyn.dynamicRendering) {
+                extension_names[extension_count++] = VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME;
+                enabled_dyn_khr.dynamicRendering = VK_TRUE;
+                enabled_dyn_khr.pNext = pnext_head;
+                pnext_head = &enabled_dyn_khr;
+                context->device.supports_dynamic_rendering = true;
+            }
+        }
+        if (has_sync2_ext && vkGetPhysicalDeviceFeatures2) {
+            VkPhysicalDeviceSynchronization2FeaturesKHR supported_sync2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+            VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            features2.pNext = &supported_sync2;
+            vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2);
+            if (supported_sync2.synchronization2) {
+                extension_names[extension_count++] = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
+                enabled_sync2_khr.synchronization2 = VK_TRUE;
+                enabled_sync2_khr.pNext = pnext_head;
+                pnext_head = &enabled_sync2_khr;
+                context->device.supports_sync2 = true;
+            }
+        }
+    }
 
     VkDeviceCreateInfo device_create_info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    device_create_info.pNext = pnext_head;
     device_create_info.queueCreateInfoCount = index_count;
     device_create_info.pQueueCreateInfos = queue_create_infos;
     device_create_info.pEnabledFeatures = &device_features;
@@ -576,7 +640,12 @@ void create_logical_device(VULKAN_CONTEXT* context){
             &context->device.logical_device));
     }
 
-    PRINT_INFO("Logical device created.");
+    volkLoadDevice(context->device.logical_device);
+    PRINT_INFO(
+        "Vulkan 1.%u logical device created (dynamic_rendering=%u, sync2=%u).",
+        effective_minor,
+        (u32)context->device.supports_dynamic_rendering,
+        (u32)context->device.supports_sync2);
 
     // Get queues.
     vkGetDeviceQueue(

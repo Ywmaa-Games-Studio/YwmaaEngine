@@ -2465,6 +2465,13 @@ void webgpu_renderer_texture_destroy(RENDERER_PLUGIN* plugin, TEXTURE* texture){
 
 }
 
+void webgpu_renderer_texture_transition(RENDERER_PLUGIN* plugin, TEXTURE* texture, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state) {
+    (void)plugin;
+    (void)texture;
+    (void)old_state;
+    (void)new_state;
+}
+
 void webgpu_bind_layout_set_default(WGPUBindGroupLayoutEntry *bindingLayout) {
     bindingLayout->buffer.nextInChain = NULL;
     bindingLayout->buffer.type = WGPUBufferBindingType_BindingNotUsed;

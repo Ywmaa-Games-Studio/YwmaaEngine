@@ -27,6 +27,7 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->texture_write_data = webgpu_renderer_texture_write_data;
     out_renderer_backend->texture_read_data = webgpu_renderer_texture_read_data;
     out_renderer_backend->texture_read_pixel = webgpu_renderer_texture_read_pixel;
+    out_renderer_backend->texture_transition = webgpu_renderer_texture_transition;
 
     out_renderer_backend->shader_create = webgpu_renderer_shader_create;
     out_renderer_backend->shader_destroy = webgpu_renderer_shader_destroy;

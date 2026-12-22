@@ -107,6 +107,150 @@ void vulkan_image_view_create(
     VK_CHECK(vkCreateImageView(context->device.logical_device, &view_create_info, context->allocator, &image->view));
 }
 
+static void vulkan_rhi_state_to_sync2(
+    E_RHI_RESOURCE_STATE state,
+    b8 is_depth,
+    VkImageLayout* out_layout,
+    VkPipelineStageFlags2* out_stage,
+    VkAccessFlags2* out_access) {
+    switch (state) {
+        case RHI_RESOURCE_STATE_UNDEFINED:
+            *out_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            *out_stage = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+            *out_access = 0;
+            break;
+        case RHI_RESOURCE_STATE_COMMON:
+            *out_layout = VK_IMAGE_LAYOUT_GENERAL;
+            *out_stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            *out_access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            break;
+        case RHI_RESOURCE_STATE_SHADER_READ:
+            *out_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            *out_stage = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            *out_access = VK_ACCESS_2_SHADER_READ_BIT;
+            break;
+        case RHI_RESOURCE_STATE_COLOR_ATTACHMENT:
+            *out_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            *out_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            *out_access = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            break;
+        case RHI_RESOURCE_STATE_DEPTH_ATTACHMENT:
+            *out_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+            *out_stage = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+            *out_access = is_depth
+                ? (VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+                : 0;
+            break;
+        case RHI_RESOURCE_STATE_COPY_SRC:
+            *out_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            *out_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            *out_access = VK_ACCESS_2_TRANSFER_READ_BIT;
+            break;
+        case RHI_RESOURCE_STATE_COPY_DST:
+            *out_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            *out_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            *out_access = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            break;
+        case RHI_RESOURCE_STATE_PRESENT:
+            *out_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            *out_stage = VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT;
+            *out_access = 0;
+            break;
+        default:
+            *out_layout = VK_IMAGE_LAYOUT_GENERAL;
+            *out_stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+            *out_access = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+            break;
+    }
+}
+
+static void vulkan_emit_image_barrier_sync2(
+    VULKAN_CONTEXT* context,
+    VULKAN_COMMAND_BUFFER* command_buffer,
+    VkImage image,
+    VkImageAspectFlags aspect,
+    u32 layer_count,
+    VkImageLayout old_layout,
+    VkImageLayout new_layout,
+    VkPipelineStageFlags2 src_stage,
+    VkAccessFlags2 src_access,
+    VkPipelineStageFlags2 dst_stage,
+    VkAccessFlags2 dst_access) {
+    VkImageMemoryBarrier2 barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    barrier.srcStageMask = src_stage;
+    barrier.srcAccessMask = src_access;
+    barrier.dstStageMask = dst_stage;
+    barrier.dstAccessMask = dst_access;
+    barrier.oldLayout = old_layout;
+    barrier.newLayout = new_layout;
+    barrier.srcQueueFamilyIndex = context->device.graphics_queue_index;
+    barrier.dstQueueFamilyIndex = context->device.graphics_queue_index;
+    barrier.image = image;
+    barrier.subresourceRange.aspectMask = aspect;
+    barrier.subresourceRange.baseMipLevel = 0;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.layerCount = layer_count;
+
+    VkDependencyInfo dep_info = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep_info.imageMemoryBarrierCount = 1;
+    dep_info.pImageMemoryBarriers = &barrier;
+
+    if (vkCmdPipelineBarrier2) {
+        vkCmdPipelineBarrier2(command_buffer->handle, &dep_info);
+    } else if (vkCmdPipelineBarrier2KHR) {
+        vkCmdPipelineBarrier2KHR(command_buffer->handle, &dep_info);
+    }
+}
+
+void vulkan_image_transition_state(
+    VULKAN_CONTEXT* context,
+    E_TEXTURE_TYPE type,
+    VULKAN_COMMAND_BUFFER* command_buffer,
+    VULKAN_IMAGE* image,
+    b8 is_depth,
+    E_RHI_RESOURCE_STATE old_state,
+    E_RHI_RESOURCE_STATE new_state) {
+    if (!context || !command_buffer || !image) {
+        return;
+    }
+
+    VkImageLayout old_layout, new_layout;
+    VkPipelineStageFlags2 src_stage, dst_stage;
+    VkAccessFlags2 src_access, dst_access;
+    vulkan_rhi_state_to_sync2(old_state, is_depth, &old_layout, &src_stage, &src_access);
+    vulkan_rhi_state_to_sync2(new_state, is_depth, &new_layout, &dst_stage, &dst_access);
+
+    VkImageAspectFlags aspect = is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    u32 layer_count = type == TEXTURE_TYPE_CUBE ? 6 : 1;
+
+    if (context->device.supports_sync2 && (vkCmdPipelineBarrier2 || vkCmdPipelineBarrier2KHR)) {
+        vulkan_emit_image_barrier_sync2(
+            context, command_buffer, image->handle, aspect, layer_count,
+            old_layout, new_layout, src_stage, src_access, dst_stage, dst_access);
+        return;
+    }
+
+    // Legacy Sync1 fallback.
+    VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    barrier.oldLayout = old_layout;
+    barrier.newLayout = new_layout;
+    barrier.srcQueueFamilyIndex = context->device.graphics_queue_index;
+    barrier.dstQueueFamilyIndex = context->device.graphics_queue_index;
+    barrier.image = image->handle;
+    barrier.subresourceRange.aspectMask = aspect;
+    barrier.subresourceRange.baseMipLevel = 0;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.layerCount = layer_count;
+    barrier.srcAccessMask = (VkAccessFlags)src_access;
+    barrier.dstAccessMask = (VkAccessFlags)dst_access;
+
+    VkPipelineStageFlags s1 = src_stage ? (VkPipelineStageFlags)src_stage : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+    VkPipelineStageFlags d1 = dst_stage ? (VkPipelineStageFlags)dst_stage : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+    vkCmdPipelineBarrier(command_buffer->handle, s1, d1, 0, 0, 0, 0, 0, 1, &barrier);
+}
+
 void vulkan_image_transition_layout(
     VULKAN_CONTEXT* context,
     E_TEXTURE_TYPE type,
@@ -115,6 +259,46 @@ void vulkan_image_transition_layout(
     VkFormat format,
     VkImageLayout old_layout,
     VkImageLayout new_layout) {
+    (void)format;
+    VkPipelineStageFlags2 src_stage2 = 0;
+    VkPipelineStageFlags2 dst_stage2 = 0;
+    VkAccessFlags2 src_access2 = 0;
+    VkAccessFlags2 dst_access2 = 0;
+
+    // Don't care about the old layout - transition to optimal layout (for the underlying implementation).
+    if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
+        src_access2 = 0;
+        dst_access2 = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        src_stage2 = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+        dst_stage2 = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    } else if (old_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && new_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        src_access2 = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        dst_access2 = VK_ACCESS_2_SHADER_READ_BIT;
+        src_stage2 = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        dst_stage2 = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    } else if (old_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && new_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        src_access2 = VK_ACCESS_2_TRANSFER_READ_BIT;
+        dst_access2 = VK_ACCESS_2_SHADER_READ_BIT;
+        src_stage2 = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+        dst_stage2 = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    } else if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+        src_access2 = 0;
+        dst_access2 = VK_ACCESS_2_TRANSFER_READ_BIT;
+        src_stage2 = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+        dst_stage2 = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    } else {
+        PRINT_ERROR("unsupported layout transition!");
+        return;
+    }
+
+    u32 layer_count = type == TEXTURE_TYPE_CUBE ? 6 : 1;
+    if (context->device.supports_sync2 && (vkCmdPipelineBarrier2 || vkCmdPipelineBarrier2KHR)) {
+        vulkan_emit_image_barrier_sync2(
+            context, command_buffer, image->handle, VK_IMAGE_ASPECT_COLOR_BIT, layer_count,
+            old_layout, new_layout, src_stage2, src_access2, dst_stage2, dst_access2);
+        return;
+    }
+
     VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     barrier.oldLayout = old_layout;
     barrier.newLayout = new_layout;
@@ -125,58 +309,13 @@ void vulkan_image_transition_layout(
     barrier.subresourceRange.baseMipLevel = 0;
     barrier.subresourceRange.levelCount = 1;
     barrier.subresourceRange.baseArrayLayer = 0;
-    barrier.subresourceRange.layerCount = type == TEXTURE_TYPE_CUBE ? 6 : 1;
-
-    VkPipelineStageFlags source_stage;
-    VkPipelineStageFlags dest_stage;
-
-    // Don't care about the old layout - transition to optimal layout (for the underlying implementation).
-    if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
-        barrier.srcAccessMask = 0;
-        barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-
-        // Don't care what stage the pipeline is in at the start.
-        source_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-
-        // Used for copying
-        dest_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    } else if (old_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && new_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-        // Transitioning from a transfer destination layout to a shader-readonly layout.
-        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-
-        // From a copying stage to...
-        source_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-
-        // The fragment stage.
-        dest_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    } else if (old_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL && new_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-        // Transitioning from a transfer source layout to a shader-readonly layout.
-        barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-
-        // From a copying stage to...
-        source_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-
-        // The fragment stage.
-        dest_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    } else if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
-        barrier.srcAccessMask = 0;
-        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-
-        // Don't care what stage the pipeline is in at the start.
-        source_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-
-        // Used for copying
-        dest_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    } else {
-        PRINT_ERROR("unsupported layout transition!");
-        return;
-    }
+    barrier.subresourceRange.layerCount = layer_count;
+    barrier.srcAccessMask = (VkAccessFlags)src_access2;
+    barrier.dstAccessMask = (VkAccessFlags)dst_access2;
 
     vkCmdPipelineBarrier(
         command_buffer->handle,
-        source_stage, dest_stage,
+        (VkPipelineStageFlags)src_stage2, (VkPipelineStageFlags)dst_stage2,
         0,
         0, 0,
         0, 0,

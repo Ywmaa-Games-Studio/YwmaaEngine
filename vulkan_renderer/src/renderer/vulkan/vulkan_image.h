@@ -35,6 +35,19 @@ void vulkan_image_transition_layout(
     VkImageLayout new_layout);
 
 /**
+ * Transitions the provided image between portable RHI resource states using
+ * Synchronization2 when available, falling back to Sync1 on legacy drivers.
+ */
+void vulkan_image_transition_state(
+    VULKAN_CONTEXT* context,
+    E_TEXTURE_TYPE type,
+    VULKAN_COMMAND_BUFFER* command_buffer,
+    VULKAN_IMAGE* image,
+    b8 is_depth,
+    E_RHI_RESOURCE_STATE old_state,
+    E_RHI_RESOURCE_STATE new_state);
+
+/**
  * Copies data in buffer to provided image.
  * @param context The Vulkan context.
  * @param type The type of texture. Provides hints to creation.

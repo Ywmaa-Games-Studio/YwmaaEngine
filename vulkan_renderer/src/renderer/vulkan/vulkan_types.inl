@@ -56,6 +56,8 @@ typedef struct VULKAN_DEVICE {
     VkPhysicalDeviceFeatures features;
     VkPhysicalDeviceMemoryProperties memory;
     b8 supports_device_local_host_visible;
+    b8 supports_dynamic_rendering;
+    b8 supports_sync2;
 
     VkFormat depth_format;
     /** @brief The chosen depth format's number of channels.*/

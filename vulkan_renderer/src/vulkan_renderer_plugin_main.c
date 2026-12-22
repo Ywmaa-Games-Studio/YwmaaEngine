@@ -27,6 +27,7 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->texture_write_data = vulkan_renderer_texture_write_data;
     out_renderer_backend->texture_read_data = vulkan_renderer_texture_read_data;
     out_renderer_backend->texture_read_pixel = vulkan_renderer_texture_read_pixel;
+    out_renderer_backend->texture_transition = vulkan_renderer_texture_transition;
 
     out_renderer_backend->shader_create = vulkan_renderer_shader_create;
     out_renderer_backend->shader_destroy = vulkan_renderer_shader_destroy;

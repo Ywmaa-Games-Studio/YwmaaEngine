@@ -30,6 +30,7 @@ void vulkan_renderer_texture_resize(RENDERER_PLUGIN* backend, TEXTURE* t, u32 ne
 void vulkan_renderer_texture_write_data(RENDERER_PLUGIN* backend, TEXTURE* t, u32 offset, u32 size, const u8* pixels);
 void vulkan_renderer_texture_read_data(RENDERER_PLUGIN* backend, TEXTURE* t, u32 offset, u32 size, void** out_memory);
 void vulkan_renderer_texture_read_pixel(RENDERER_PLUGIN* backend, TEXTURE* t, u32 x, u32 y, u8** out_rgba);
+void vulkan_renderer_texture_transition(RENDERER_PLUGIN* plugin, TEXTURE* texture, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state);
 
 b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* backend, struct SHADER* shader, const SHADER_CONFIG* config, RENDERPASS* pass, u8 stage_count, const char** stage_filenames, E_SHADER_STAGE* stages);
 void vulkan_renderer_shader_destroy(RENDERER_PLUGIN* backend, struct SHADER* shader);

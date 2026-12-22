@@ -322,13 +322,14 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
     //END
 
     //START Device creation
+    context->api_version_minor = VK_API_VERSION_MINOR(app_info.apiVersion);
     if (!vulkan_device_create(context)) {
         PRINT_ERROR("Failed to create device!");
         return false;
     }
     // The version actually usable: what was asked for (limited by XR runtimes) and what the device supports.
     // Shaders are compiled for it.
-    context->api_version_minor = YMIN(VK_API_VERSION_MINOR(app_info.apiVersion), VK_API_VERSION_MINOR(context->device.properties.apiVersion));
+    context->api_version_minor = YMIN(context->api_version_minor, VK_API_VERSION_MINOR(context->device.properties.apiVersion));
     PRINT_INFO("Using Vulkan 1.%u.", context->api_version_minor);
     //END
 
@@ -487,8 +488,8 @@ void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->max_bind_groups = YMIN(4u, context->device.properties.limits.maxBoundDescriptorSets);
     out_caps->max_sampler_anisotropy = context->device.properties.limits.maxSamplerAnisotropy;
     out_caps->supports_push_constants = true;
-    out_caps->supports_dynamic_rendering = (context->api_version_minor >= 3);
-    out_caps->supports_sync2 = (context->api_version_minor >= 3);
+    out_caps->supports_dynamic_rendering = context->device.supports_dynamic_rendering;
+    out_caps->supports_sync2 = context->device.supports_sync2;
     out_caps->supports_anisotropy = context->device.features.samplerAnisotropy ? true : false;
     out_caps->supports_bindless = false;
     out_caps->supports_multi_draw_indirect = context->device.features.multiDrawIndirect ? true : false;
@@ -1304,6 +1305,19 @@ void vulkan_renderer_texture_destroy(RENDERER_PLUGIN* plugin, struct TEXTURE* te
         yfree(texture->internal_data);
     }
     yzero_memory(texture, sizeof(struct TEXTURE));
+}
+
+void vulkan_renderer_texture_transition(RENDERER_PLUGIN* plugin, TEXTURE* texture, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state) {
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context || !texture || !texture->internal_data) {
+        return;
+    }
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
+    if (!command_buffer || !command_buffer->handle) {
+        return;
+    }
+    b8 is_depth = (texture->flags & TEXTURE_FLAG_DEPTH) != 0;
+    vulkan_image_transition_state(context, texture->type, command_buffer, (VULKAN_IMAGE*)texture->internal_data, is_depth, old_state, new_state);
 }
 
 

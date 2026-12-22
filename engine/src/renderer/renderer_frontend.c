@@ -415,6 +415,13 @@ void renderer_texture_read_pixel(TEXTURE* t, u32 x, u32 y, u8** out_rgba) {
     state_ptr->plugin.texture_read_pixel(&state_ptr->plugin, t, x, y, out_rgba);
 }
 
+void renderer_texture_transition(TEXTURE* t, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr && state_ptr->plugin.texture_transition && t) {
+        state_ptr->plugin.texture_transition(&state_ptr->plugin, t, old_state, new_state);
+    }
+}
+
 void renderer_texture_resize(TEXTURE* t, u32 new_width, u32 new_height) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->plugin.texture_resize(&state_ptr->plugin, t, new_width, new_height);

@@ -357,6 +357,11 @@ typedef struct RENDERER_PLUGIN {
     void (*texture_read_pixel)(struct RENDERER_PLUGIN* plugin, TEXTURE* t, u32 x, u32 y, u8** out_rgba);
 
     /**
+     * @brief Transitions a texture between portable resource states (barrier on Vulkan/DX12, no-op on WebGPU/Metal).
+     */
+    void (*texture_transition)(struct RENDERER_PLUGIN* plugin, struct TEXTURE* texture, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state);
+
+    /**
      * @brief Creates internal shader resources using the provided parameters.
      *
      * @param plugin A pointer to the renderer plugin interface.

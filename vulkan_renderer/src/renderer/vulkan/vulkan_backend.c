@@ -1951,6 +1951,7 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
         u32 descriptor_index = 0;
 
         VkDescriptorBufferInfo buffer_info = {0};
+        VkDescriptorImageInfo image_infos[VULKAN_SHADER_MAX_GLOBAL_TEXTURES] = {0};
 
         // Descriptor 0 - Uniform buffer
         if (internal->instance_uniform_count > 0) {
@@ -1983,7 +1984,6 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
             u8 sampler_binding_index = internal->config.descriptor_sets[DESC_SET_INDEX_INSTANCE].sampler_binding_index;
             u32 total_sampler_count = internal->config.descriptor_sets[DESC_SET_INDEX_INSTANCE].bindings[sampler_binding_index].descriptorCount;
             u32 update_sampler_count = 0;
-            VkDescriptorImageInfo image_infos[VULKAN_SHADER_MAX_GLOBAL_TEXTURES];
             for (u32 i = 0; i < total_sampler_count; ++i) {
                 // TODO: only update in the list if actually needing an update.
                 TEXTURE_MAP* map = internal->instance_states[s->bound_instance_id].instance_texture_maps[i];

@@ -34,6 +34,7 @@ b8 webgpu_pipeline_create(
 #ifndef YPLATFORM_WEB
     // Push constants
     WGPUPipelineLayoutExtras pipeline_extras = {0};
+    WGPUPushConstantRange ranges[32] = {0};
     pipeline_extras.chain.next = NULL;
     pipeline_extras.chain.sType = (WGPUSType)WGPUSType_PipelineLayoutExtras;
     if (config->push_constant_range_count > 0) {
@@ -43,7 +44,6 @@ b8 webgpu_pipeline_create(
         }
 
         // NOTE: 32 is the max number of ranges we can ever have, since spec only guarantees 128 bytes with 4-byte alignment.
-        WGPUPushConstantRange ranges[32];
         yzero_memory(ranges, sizeof(WGPUPushConstantRange) * 32);
         for (u32 i = 0; i < config->push_constant_range_count; ++i) {
             ranges[i].stages = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
@@ -103,9 +103,9 @@ b8 webgpu_pipeline_create(
             pipeline_desc.primitive.cullMode = WGPUCullMode_Back;
             break;
     }
+    WGPUDepthStencilState depthStencilState = {0};
     if (config->shader_flags & SHADER_FLAG_DEPTH_TEST){
         // [...] Describe stencil/depth pipeline state
-        WGPUDepthStencilState depthStencilState = {0};
         depth_set_default(&depthStencilState);
         depthStencilState.nextInChain = NULL;
         depthStencilState.depthCompare = WGPUCompareFunction_Less;

@@ -109,7 +109,9 @@ static b8 image_loader_load(RESOURCE_LOADER* self, const char* name, void* param
 }
 
 static void image_loader_unload(RESOURCE_LOADER* self, RESOURCE* resource) {
-    stbi_image_free(((IMAGE_RESOURCE_DATA*)resource->data)->pixels);
+    if (resource && resource->data) {
+        stbi_image_free(((IMAGE_RESOURCE_DATA*)resource->data)->pixels);
+    }
     if (!resource_unload(self, resource, MEMORY_TAG_TEXTURE)) {
         PRINT_WARNING("image_loader_unload called with nullptr for self or resource.");
         return;

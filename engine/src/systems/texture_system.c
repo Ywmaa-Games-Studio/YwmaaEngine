@@ -472,8 +472,9 @@ static void texture_load_job_success(void* params) {
     // Take a copy of the old texture.
     TEXTURE old = *texture_params->out_texture;
 
-    // Assign the temp texture to the pointer.
+    // Assign the temp texture to the pointer, preserving the slot id.
     *texture_params->out_texture = texture_params->temp_texture;
+    texture_params->out_texture->id = old.id;
 
     // Destroy the old texture.
     renderer_texture_destroy(&old);
@@ -500,7 +501,13 @@ static void texture_load_job_fail(void* params) {
 
     PRINT_ERROR("Failed to load texture '%s'.", texture_params->resource_name);
 
-    resource_system_unload(&texture_params->image_resource);
+    if (texture_params->image_resource.data) {
+        resource_system_unload(&texture_params->image_resource);
+    }
+    if (texture_params->resource_name) {
+        yfree(texture_params->resource_name);
+        texture_params->resource_name = 0;
+    }
 }
 
 static b8 texture_load_job_start(void* params, void* result_data) {
@@ -512,6 +519,10 @@ static b8 texture_load_job_start(void* params, void* result_data) {
     b8 result = resource_system_load(load_params->resource_name, RESOURCE_TYPE_IMAGE, &resource_params, &load_params->image_resource);
 
     IMAGE_RESOURCE_DATA* resource_data = load_params->image_resource.data;
+    if (!result || !resource_data) {
+        ycopy_memory(result_data, load_params, sizeof(TEXTURE_LOAD_PARAMS));
+        return false;
+    }
 
     // Use a temporary texture to load into.
     load_params->temp_texture.width = resource_data->width;

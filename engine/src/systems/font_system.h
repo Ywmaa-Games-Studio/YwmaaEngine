@@ -101,6 +101,27 @@ b8 font_system_bitmap_font_load(BITMAP_FONT_CONFIG* config);
 b8 font_system_acquire(const char* font_name, u16 font_size, struct UI_TEXT* text);
 
 /**
+ * @brief Gets a loaded font by name, creating the size variant of a system font if needed.
+ *
+ * @param type The font type.
+ * @param font_name The name of the font. Must be an already loaded font.
+ * @param font_size The font size. Ignored for bitmap fonts.
+ * @return The font data, valid until the font system shuts down; 0 if not found.
+ */
+YAPI FONT_DATA* font_system_font_get(E_FONT_TYPE type, const char* font_name, u16 font_size);
+
+/**
+ * @brief Makes sure the atlas of a system font contains the given codepoints,
+ * rebuilding it if any are missing. Use this for shaped text (presentation forms).
+ *
+ * @param font A pointer to the font to be verified.
+ * @param codepoints The codepoints required.
+ * @param count The number of codepoints.
+ * @return True on success; otherwise false.
+ */
+YAPI b8 font_system_verify_codepoints(FONT_DATA* font, const i32* codepoints, u32 count);
+
+/**
  * @brief Releases references to the font held by the provided UI_TEXT.
  *
  * @param text A pointer to the text object to release the font from.

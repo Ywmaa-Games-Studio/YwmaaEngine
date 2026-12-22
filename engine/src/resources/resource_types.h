@@ -183,6 +183,11 @@ typedef struct FONT_DATA {
     u32 kerning_count;
     FONT_KERNING* kernings;
     f32 tab_x_advance;
+    // Bumped whenever glyphs or the atlas are rebuilt, so caches keyed on this font know to refresh.
+    u32 generation;
+    // System fonts are sized by pixel height (ascent to descent); CSS sizes by the em square.
+    // A CSS font-size times this is the size to ask for. 1 for bitmap fonts (0 means 1).
+    f32 em_to_size;
     u32 internal_data_size;
     void* internal_data;
 } FONT_DATA;

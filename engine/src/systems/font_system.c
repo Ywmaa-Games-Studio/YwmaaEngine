@@ -64,6 +64,8 @@ static FONT_DATA* size_variant_store(struct SYSTEM_FONT_LOOKUP* lookup, const FO
 static b8 create_system_font_variant(SYSTEM_FONT_LOOKUP* lookup, u16 size, const char* font_name, FONT_DATA* out_variant);
 static b8 rebuild_system_font_variant_atlas(SYSTEM_FONT_LOOKUP* lookup, FONT_DATA* variant);
 static b8 verify_system_font_size_variant(SYSTEM_FONT_LOOKUP* lookup, FONT_DATA* variant, const char* text);
+static b8 system_font_variant_add_codepoint(FONT_DATA* variant, i32 codepoint);
+static SYSTEM_FONT_LOOKUP* system_font_lookup_get(const char* face);
 
 static FONT_SYSTEM_STATE* state_ptr;
 
@@ -310,50 +312,36 @@ b8 font_system_bitmap_font_load(BITMAP_FONT_CONFIG* config) {
     return result;
 }
 
-b8 font_system_acquire(const char* font_name, u16 font_size, struct UI_TEXT* text) {
-    if (text->type == UI_TEXT_TYPE_BITMAP) {
+FONT_DATA* font_system_font_get(E_FONT_TYPE type, const char* font_name, u16 font_size) {
+    if (type == FONT_TYPE_BITMAP) {
         u16 id = INVALID_ID_U16;
         if (!hashtable_get(&state_ptr->bitmap_font_lookup, font_name, &id)) {
             PRINT_ERROR("Bitmap font lookup failed on acquire.");
-            return false;
+            return 0;
         }
 
         if (id == INVALID_ID_U16) {
             PRINT_ERROR("A bitmap font named '%s' was not found. Font acquisition failed.", font_name);
-            return false;
+            return 0;
         }
 
-        // Get the lookup.
+        // Get the lookup, increment the reference.
         BITMAP_FONT_LOOKUP* lookup = &state_ptr->bitmap_fonts[id];
-
-        // Assign the data, increment the reference.
-        text->data = &lookup->font.resource_data->data;
         lookup->reference_count++;
-
-        return true;
-    } else if (text->type == UI_TEXT_TYPE_SYSTEM) {
-        u16 id = INVALID_ID_U16;
-        if (!hashtable_get(&state_ptr->system_font_lookup, font_name, &id)) {
-            PRINT_ERROR("System font lookup failed on acquire.");
-            return false;
-        }
-
-        if (id == INVALID_ID_U16) {
+        return &lookup->font.resource_data->data;
+    } else if (type == FONT_TYPE_SYSTEM) {
+        SYSTEM_FONT_LOOKUP* lookup = system_font_lookup_get(font_name);
+        if (!lookup) {
             PRINT_ERROR("A system font named '%s' was not found. Font acquisition failed.", font_name);
-            return false;
+            return 0;
         }
-
-        // Get the lookup.
-        SYSTEM_FONT_LOOKUP* lookup = &state_ptr->system_fonts[id];
 
         // Search the size variants for the correct size.
         u32 count = darray_length(lookup->size_variants);
         for (u32 i = 0; i < count; ++i) {
             if (lookup->size_variants[i]->size == font_size) {
-                // Assign the data, increment the reference.
-                text->data = lookup->size_variants[i];
                 lookup->reference_count++;
-                return true;
+                return lookup->size_variants[i];
             }
         }
 
@@ -361,7 +349,7 @@ b8 font_system_acquire(const char* font_name, u16 font_size, struct UI_TEXT* tex
         FONT_DATA variant;
         if (!create_system_font_variant(lookup, font_size, font_name, &variant)) {
             PRINT_ERROR("Failed to create variant: %s, index %i, size %i", lookup->face, lookup->index, font_size);
-            return false;
+            return 0;
         }
 
         // Also perform setup for the variant
@@ -370,14 +358,18 @@ b8 font_system_acquire(const char* font_name, u16 font_size, struct UI_TEXT* tex
         }
 
         // Add to the lookup's size variants.
-        // Assign the data, increment the reference.
-        text->data = size_variant_store(lookup, &variant);
         lookup->reference_count++;
-        return true;
+        return size_variant_store(lookup, &variant);
     }
 
-    PRINT_ERROR("Unrecognized font type: %d", text->type);
-    return false;
+    PRINT_ERROR("Unrecognized font type: %d", type);
+    return 0;
+}
+
+b8 font_system_acquire(const char* font_name, u16 font_size, struct UI_TEXT* text) {
+    E_FONT_TYPE type = text->type == UI_TEXT_TYPE_BITMAP ? FONT_TYPE_BITMAP : FONT_TYPE_SYSTEM;
+    text->data = font_system_font_get(type, font_name, font_size);
+    return text->data != 0;
 }
 
 b8 font_system_release(struct UI_TEXT* text) {
@@ -390,25 +382,59 @@ b8 font_system_verify_atlas(FONT_DATA* font, const char* text) {
         // Bitmaps don't need verification since they are already generated.
         return true;
     } else if (font->type == FONT_TYPE_SYSTEM) {
-        u16 id = INVALID_ID_U16;
-        if (!hashtable_get(&state_ptr->system_font_lookup, font->face, &id)) {
-            PRINT_ERROR("System font lookup failed on acquire.");
-            return false;
-        }
-
-        if (id == INVALID_ID_U16) {
+        SYSTEM_FONT_LOOKUP* lookup = system_font_lookup_get(font->face);
+        if (!lookup) {
             PRINT_ERROR("A system font named '%s' was not found. Font atlas verification failed.", font->face);
             return false;
         }
-
-        // Get the lookup.
-        SYSTEM_FONT_LOOKUP* lookup = &state_ptr->system_fonts[id];
-
         return verify_system_font_size_variant(lookup, font, text);
     }
 
     PRINT_ERROR("font_system_verify_atlas failed: Unknown font type.");
     return false;
+}
+
+b8 font_system_verify_codepoints(FONT_DATA* font, const i32* codepoints, u32 count) {
+    if (!font || font->type == FONT_TYPE_BITMAP) {
+        return font != 0;  // Bitmap atlases are pre-generated.
+    }
+    SYSTEM_FONT_LOOKUP* lookup = system_font_lookup_get(font->face);
+    if (!lookup) {
+        PRINT_ERROR("A system font named '%s' was not found. Font atlas verification failed.", font->face);
+        return false;
+    }
+    u32 added = 0;
+    for (u32 i = 0; i < count; ++i) {
+        if (system_font_variant_add_codepoint(font, codepoints[i])) {
+            added++;
+        }
+    }
+    return added > 0 ? rebuild_system_font_variant_atlas(lookup, font) : true;
+}
+
+static SYSTEM_FONT_LOOKUP* system_font_lookup_get(const char* face) {
+    u16 id = INVALID_ID_U16;
+    if (!hashtable_get(&state_ptr->system_font_lookup, face, &id)) {
+        PRINT_ERROR("System font lookup failed.");
+        return 0;
+    }
+    return id == INVALID_ID_U16 ? 0 : &state_ptr->system_fonts[id];
+}
+
+// Adds a codepoint to the variant's list if missing (ascii is always there). Returns true if added.
+static b8 system_font_variant_add_codepoint(FONT_DATA* variant, i32 codepoint) {
+    if (codepoint < 128) {
+        return false;
+    }
+    SYSTEM_FONT_VARIANT_DATA* internal_data = (SYSTEM_FONT_VARIANT_DATA*)variant->internal_data;
+    u32 codepoint_count = darray_length(internal_data->codepoints);
+    for (u32 j = 95; j < codepoint_count; ++j) {
+        if (internal_data->codepoints[j] == codepoint) {
+            return false;
+        }
+    }
+    darray_push(internal_data->codepoints, codepoint);
+    return true;
 }
 
 static b8 setup_font_data(FONT_DATA* font) {
@@ -521,6 +547,9 @@ static b8 create_system_font_variant(SYSTEM_FONT_LOOKUP* lookup, u16 size, const
     i32 ascent, descent, line_gap;
     stbtt_GetFontVMetrics(&lookup->info, &ascent, &descent, &line_gap);
     out_variant->line_height = (ascent - descent + line_gap) * internal_data->scale;
+    // Glyph y offsets from stb are relative to the baseline; this is its distance from the line top.
+    out_variant->baseline = ascent * internal_data->scale;
+    out_variant->em_to_size = stbtt_ScaleForMappingEmToPixels(&lookup->info, 1.0f) / stbtt_ScaleForPixelHeight(&lookup->info, 1.0f);
 
     return rebuild_system_font_variant_atlas(lookup, out_variant);
 }
@@ -594,6 +623,7 @@ static b8 rebuild_system_font_variant_atlas(SYSTEM_FONT_LOOKUP* lookup, FONT_DAT
     }
 
     yfree(packed_chars);
+    variant->generation++;
 
     // Regenerate kernings
     if (variant->kernings && variant->kerning_count) {
@@ -661,8 +691,6 @@ static b8 rebuild_system_font_variant_atlas(SYSTEM_FONT_LOOKUP* lookup, FONT_DAT
 }
 
 static b8 verify_system_font_size_variant(SYSTEM_FONT_LOOKUP* lookup, FONT_DATA* variant, const char* text) {
-    SYSTEM_FONT_VARIANT_DATA* internal_data = (SYSTEM_FONT_VARIANT_DATA*)variant->internal_data;
-
     u32 char_length = string_length(text);
     u32 added_codepoint_count = 0;
     for (u32 i = 0; i < char_length;) {
@@ -673,22 +701,8 @@ static b8 verify_system_font_size_variant(SYSTEM_FONT_LOOKUP* lookup, FONT_DATA*
             ++i;
             continue;
         } else {
-            // Check if the codepoint is already contained. Note that ascii
-            // codepoints are always included, so checking those may be skipped.
             i += advance;
-            if (codepoint < 128) {
-                continue;
-            }
-            u32 codepoint_count = darray_length(internal_data->codepoints);
-            b8 found = false;
-            for (u32 j = 95; j < codepoint_count; ++j) {
-                if (internal_data->codepoints[j] == codepoint) {
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) {
-                darray_push(internal_data->codepoints, codepoint);
+            if (system_font_variant_add_codepoint(variant, codepoint)) {
                 added_codepoint_count++;
             }
         }

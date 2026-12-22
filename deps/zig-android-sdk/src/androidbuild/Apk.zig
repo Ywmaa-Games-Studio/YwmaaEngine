@@ -452,14 +452,7 @@ fn doInstallApk(apk: *Apk) Allocator.Error!*Step.InstallFile {
         const so_dir = androidbuild.getTargetLibDir(b, precompiled_library.target);
         // NOTE(jae): 2026-04-12
         // Can likely just change to "precompiled_library.path.basename()" in the future if this breaks
-        const precompiled_lib_basename = std.fs.path.basename(switch (precompiled_library.path) {
-            .src_path => |sp| sp.sub_path,
-            .cwd_relative => |sub_path| sub_path,
-            .generated => @panic("invalid precompiled library, cannot be generated"),
-            .dependency => |dep| dep.sub_path,
-            // TODO(jae): 2026-06-29: Handle .relative in Zig 0.17.X
-            // .relative => @panic("UNHANDLED: invalid relative path"),
-        });
+        const precompiled_lib_basename = std.fs.path.basename(precompiledLibrarySubPath(precompiled_library.path));
         _ = apk_files.addCopyFile(precompiled_library.path, b.fmt("lib/{s}/{s}", .{ so_dir, precompiled_lib_basename }));
     }
 
@@ -677,8 +670,21 @@ fn doInstallApk(apk: *Apk) Allocator.Error!*Step.InstallFile {
         if (builtin.zig_version.major == 0 and builtin.zig_version.minor <= 16) {
             D8Glob.create(b, d8, java_classes_output_dir, root_jar);
         } else {
-            // TODO(jae): 2026-06-29: Update D8Glob to collect files as seperate Run artifact
-            @compileError("TODO: Rewrite D8Glob to use Step.Run");
+            // Zig 0.17.X+: custom make steps are gone, so the *.class files can't be globbed after
+            // javac runs. Pack the whole output directory into one jar instead and give d8 that
+            // single input (this also avoids "command line too long", see D8Glob).
+            // (Local change, see VENDORED.md.)
+            const jar_classes = b.addSystemCommand(&[_][]const u8{
+                apk.sdk.java_tools.jar,
+            });
+            jar_classes.setName(runNameContext("jar (pack android_classes)"));
+            try apk.updatePathWithJdk(jar_classes);
+            jar_classes.addArg("--create");
+            const classes_jar = jar_classes.addPrefixedOutputFileArg("--file=", "android_classes.jar");
+            jar_classes.addArg("-C");
+            jar_classes.addDirectoryArg(java_classes_output_dir);
+            jar_classes.addArg(".");
+            d8.addFileArg(classes_jar);
         }
 
         // ie. android_sdk/platforms/android-{api-level}/android.jar
@@ -1151,6 +1157,27 @@ fn updateSharedLibraryOptions(artifact: *std.Build.Step.Compile) void {
     // artifact.link_function_sections = true;
     // Seemingly not "needed" anymore, at least for x86_64 Android builds
     // artifact.export_table = true;
+}
+
+/// Path of a precompiled library file, for its basename. Zig 0.17.X+ adds LazyPath.relative,
+/// so each Zig version gets its own exhaustive switch. (Local change, see VENDORED.md.)
+fn precompiledLibrarySubPath(path: LazyPath) []const u8 {
+    if (comptime builtin.zig_version.major == 0 and builtin.zig_version.minor <= 16) {
+        return switch (path) {
+            .src_path => |sp| sp.sub_path,
+            .cwd_relative => |sub_path| sub_path,
+            .generated => @panic("invalid precompiled library, cannot be generated"),
+            .dependency => |dep| dep.sub_path,
+        };
+    } else {
+        return switch (path) {
+            .src_path => |sp| sp.sub_path,
+            .cwd_relative => |sub_path| sub_path,
+            .generated => @panic("invalid precompiled library, cannot be generated"),
+            .dependency => |dep| dep.sub_path,
+            .relative => |rel| rel.sub_path,
+        };
+    }
 }
 
 /// Prepend JDK bin path so "d8", "apksigner", etc can always find "java"

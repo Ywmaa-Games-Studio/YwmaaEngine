@@ -57,6 +57,8 @@ pub fn build(b: *std.Build) !void {
     // Android only: Vulkan validation layer to package, for debugging GPU errors on device.
     // Prebuilt ones: https://github.com/KhronosGroup/Vulkan-ValidationLayers/releases (android-binaries)
     const android_validation_layer = b.option([]const u8, "android-validation-layer", "Android: path to a libVkLayer_khronos_validation.so to package (enables Vulkan validation in Debug builds)");
+    // Android only: renderer `zig build run` launches with (VULKAN/WEBGPU), passed as an Intent extra.
+    const android_renderer = b.option([]const u8, "android-renderer", "Android: renderer to launch with on `zig build run` (VULKAN/WEBGPU)");
     if (is_android) {
         std.debug.print("Building for Android...\n", .{});
     }
@@ -124,7 +126,7 @@ pub fn build(b: *std.Build) !void {
         break :blk apk;
     };
 
-    const is_debug = optimize == .Debug;
+    const is_debug = optimize == .debug;
 
     var engine_flags = std.array_list.Managed([]const u8).init(b.allocator);
     defer engine_flags.deinit();
@@ -402,7 +404,7 @@ pub fn build(b: *std.Build) !void {
     }
 
     if (target.result.os.tag == .windows) {
-        std.debug.print("Webgpu Renderer Plugin: Dynamic Linking {s}\n", .{lib_file.getPath(b)});
+        std.debug.print("Webgpu Renderer Plugin: Dynamic Linking {s}\n", .{lib_file.src_path.sub_path});
         b.installDirectory(.{
             .source_dir = lib_file,
             .install_dir = .prefix,
@@ -419,12 +421,17 @@ pub fn build(b: *std.Build) !void {
         //    .preferred_link_mode = .static,
         //});
     } else if (!is_web) {
-        //b.installDirectory(.{
-        //    .source_dir = lib_file,
-        //    .install_dir = .prefix,
-        //    .install_subdir = "lib/",
-        //    .include_extensions = &.{ ".dylib", ".so" },
-        //});
+        if (target.result.os.tag == .linux and !is_android) {
+            // libwgpu_native.so has no SONAME. Zig 0.16 linked it by absolute path (only worked in
+            // this checkout); Zig 0.17 links it by name. Ship it next to the plugin and find it via $ORIGIN.
+            b.installDirectory(.{
+                .source_dir = lib_file,
+                .install_dir = .prefix,
+                .install_subdir = "lib/",
+                .include_extensions = &.{".so"},
+            });
+            webgpu_plugin.root_module.addRPathSpecial("$ORIGIN");
+        }
         webgpu_plugin.root_module.addLibraryPath(lib_file);
         webgpu_plugin.root_module.linkSystemLibrary("wgpu_native", .{
             .use_pkg_config = .no,
@@ -755,13 +762,10 @@ pub fn build(b: *std.Build) !void {
         const run_step = b.step("run", "Install and run the app on a connected Android device");
         const adb_install = apk.sdk.addAdbInstall(installed_apk.source);
         const adb_start = apk.sdk.addAdbStart("com.ywmaa.ywmaaengine/android.app.NativeActivity");
-        // Forward --renderer=X as an Intent extra, read by android_main (testbed/src/main.zig).
-        if (b.args) |args| {
-            for (args) |arg| {
-                if (std.mem.startsWith(u8, arg, "--renderer=")) {
-                    adb_start.addArgs(&.{ "--es", "renderer", arg["--renderer=".len..] });
-                }
-            }
+        // Forward -Dandroid-renderer=X as an Intent extra, read by android_main (testbed/src/main.zig).
+        // A build option, because since Zig 0.17 the build script can't read the `-- args`.
+        if (android_renderer) |renderer| {
+            adb_start.addArgs(&.{ "--es", "renderer", renderer });
         }
         adb_start.step.dependOn(&adb_install.step);
         run_step.dependOn(&adb_start.step);
@@ -774,12 +778,11 @@ pub fn build(b: *std.Build) !void {
 
         const run_cmd = b.addRunArtifact(exe);
         //run_cmd.cwd = "zig-out/bin"; // (relative to project root)
-        run_cmd.cwd = .{ .cwd_relative = b.exe_dir };
+        run_cmd.setCwd(b.graph.path(.install_bin, ""));
         run_cmd.step.dependOn(b.getInstallStep());
 
-        if (b.args) |args| {
-            run_cmd.addArgs(args);
-        }
+        // zig build run -- --renderer=WEBGPU
+        run_cmd.addPassthruArgs();
 
         const run_step = b.step("run", "Run the app");
         run_step.dependOn(&run_cmd.step);

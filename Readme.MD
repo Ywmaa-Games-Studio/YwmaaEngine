@@ -66,19 +66,19 @@ extracted from https://ziglang.org/documentation/master/#Build-Mode
 
 ### Windows
 
- - `zig 0.16` the compiler
+ - `zig 0.17` the compiler
  - There shouldn't be other required dependencies, if it fails please report.
 
 ### Linux
 
 Install these via package manager:
- - `zig 0.16` the compiler
+ - `zig 0.17` the compiler
  - There shouldn't be other required dependencies, if it fails please report.
 
 You can also check the required dependecies for linux in shell.nix
 
 ### Mac OS
- - `zig 0.16` the compiler
+ - `zig 0.17` the compiler
  - There shouldn't be other required dependencies, if it fails please report.
  - Note: Unfortunately it isn't possible to cross-compile from linux/windows to Mac OS for now.
 
@@ -109,7 +109,7 @@ Build Command: ```zig build -Dtarget=aarch64-linux-android``` (use `x86_64-linux
 
 Build, Install & Run on a connected device: ```zig build run -Dtarget=aarch64-linux-android```
 
-Choosing the renderer: ```zig build run -Dtarget=aarch64-linux-android -- --renderer=WEBGPU```, or when launching by hand: ```adb shell am start -n com.ywmaa.ywmaaengine/android.app.NativeActivity --es renderer WEBGPU```
+Choosing the renderer: ```zig build run -Dtarget=aarch64-linux-android -Dandroid-renderer=WEBGPU```, or when launching by hand: ```adb shell am start -n com.ywmaa.ywmaaengine/android.app.NativeActivity --es renderer WEBGPU```
 
 Touch controls (testbed): drag on the left half of the screen to move, drag on the right half to look around, and tap the top-right button to load/unload the scene.
 

@@ -14,7 +14,7 @@
 
 .{
     .name = .YwmaaEngine,
-    .minimum_zig_version = "0.15.0",
+    .minimum_zig_version = "0.17.0",
     .fingerprint = 0xbe8bf3332efec0af,
     .version = "0.1.0",
     .paths = .{
@@ -26,8 +26,8 @@
     },
     .dependencies = .{
         .android = .{
-            .url = "https://github.com/silbinarywolf/zig-android-sdk/archive/0e8dfe60ec5120e99d6705ab4606079bc3160a53.tar.gz",
-            .hash = "android-0.3.0-7iz7Qp9IAgBlbdmEnCTne54Rn_lfHtiN3Er6HFkhn5y8",
+            // Vendored and patched for Zig 0.17, see deps/zig-android-sdk/VENDORED.md
+            .path = "deps/zig-android-sdk",
         },
     },
 }

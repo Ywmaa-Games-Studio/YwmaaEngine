@@ -47,8 +47,50 @@ pub fn create(owner: *Build, run: *Run, dir: LazyPath) void {
         // If dir is generated then this will wait for that dir to generate
         dir.addStepDependencies(&self.step);
     } else {
-        // TODO(jae): 2026-06-29: Find all files in directory input
-        @compileError("TODO: Update this in the same way I've updated D8Glob");
+        // Zig 0.17.X+: custom make steps are gone and the build script only runs at configure time.
+        // Directory arguments are hashed by path only, so list the directory now and add each
+        // file as an input; the Run step then re-runs when any of them changes.
+        // (Local change, see VENDORED.md.)
+        addDirectoryFilesAsInputs(owner, run, dir) catch |err|
+            debug.panic("DirectoryFileInput: unable to list files of input directory: {t}", .{err});
+    }
+}
+
+/// Zig 0.17.X+: walk `dir` at configure time and add every file in it as a file input of `run`.
+/// Generated directories are skipped: their content-hashed path already changes with their files.
+/// Files added or removed later are seen the next time the build is configured.
+fn addDirectoryFilesAsInputs(owner: *Build, run: *Run, dir: LazyPath) !void {
+    const io = owner.graph.io;
+    const arena = owner.graph.arena;
+
+    // Where the directory is on disk, and how to build a LazyPath for a file inside it.
+    const Base = union(enum) {
+        src: *Build,
+        dep: *Build.Dependency,
+        cwd,
+    };
+    const base: Base, const base_root: Build.Cache.Path, const sub_path: []const u8 = switch (dir) {
+        .src_path => |sp| .{ .{ .src = sp.owner }, sp.owner.root, sp.sub_path },
+        .dependency => |dep| .{ .{ .dep = dep.dependency }, dep.dependency.builder.root, dep.sub_path },
+        .cwd_relative => |p| .{ .cwd, Build.Cache.Path.cwd(), p },
+        // Generated directories live in content-hashed cache folders, so a change in their files
+        // changes their path, which the Run step already hashes. Nothing to add.
+        else => return,
+    };
+
+    var handle = try base_root.openDir(io, sub_path, .{ .iterate = true });
+    defer handle.close(io);
+
+    var walker = try handle.walk(arena);
+    defer walker.deinit();
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const file_sub_path = try fs.path.join(arena, &.{ sub_path, entry.path });
+        run.addFileInput(switch (base) {
+            .src => |b| b.path(file_sub_path),
+            .dep => |d| d.path(file_sub_path),
+            .cwd => .{ .cwd_relative = file_sub_path },
+        });
     }
 }
 

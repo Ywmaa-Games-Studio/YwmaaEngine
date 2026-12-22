@@ -33,7 +33,7 @@ with pkgs;
   ];
 
   buildInputs = with pkgs; [ # Required packages for build
-    unstable.zig
+    unstable.zig_0_17 # pinned: bump with build.zig.zon minimum_zig_version
 
     # For Android, only required when building for Android
     jdk17

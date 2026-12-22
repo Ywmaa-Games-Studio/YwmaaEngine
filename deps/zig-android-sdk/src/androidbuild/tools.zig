@@ -347,7 +347,16 @@ pub fn createOrGetLibCFile(sdk: *Sdk, compile: *Step.Compile, android_api_level:
         \\# Only needed when targeting MSVC on Windows.
         \\kernel32_lib_dir=
         \\
+    ++ if (builtin.zig_version.major == 0 and builtin.zig_version.minor <= 16)
         \\gcc_dir=
+    else
+        // Zig 0.17.X+ requires cc_dir for Linux targets (Android included) and a darwin_sdk_dir
+        // line. The NDK keeps crtbegin_so.o/crtend_so.o next to crt1.o. (Local change, see VENDORED.md.)
+        \\# The directory that contains `crtbegin.o` and `crtend.o`.
+        \\cc_dir={[crt_dir]s}
+        \\
+        \\# Only needed when targeting Darwin.
+        \\darwin_sdk_dir=
     ;
 
     const include_dir = b.fmt("{s}/usr/include", .{ndk_sysroot_path});

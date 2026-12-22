@@ -13,6 +13,30 @@ This document tracks YwmaaEngine's rendering architecture decisions, completed m
 
 ---
 
+## Architecture Layering
+
+```text
+Application / Testbed (builds RENDER_PACKET with views: skybox, world, ui, pick)
+        │
+        ▼
+Renderer Frontend (engine/src/renderer/renderer_frontend.c)
+  ├── RENDER_GRAPH (engine/src/renderer/render_graph.h/.c)
+  │     Schedules passes, culls dead passes, plans barriers, aliases transients
+  ├── Per-pass state cache (bound_shader, viewport, scissor)
+  ├── Shared geometry pool (vertex/index buffers) & shared sampler cache
+  └── RENDER_VIEW callbacks (skybox, world, ui, pick)
+        │  each view owns its RENDERPASS config & shader bindings
+        ▼
+RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
+  ├── Typed opaque u32 handles + RHI_CAPABILITIES
+  └── RENDERER_PLUGIN vtable
+        ├── Vulkan Backend (primary fast path: push constants, 1.3 dynamic rendering + Sync2,
+        │                   automatic legacy 1.1/1.2 VkRenderPass + Sync1 fallback)
+        └── WebGPU Backend (compatibility & web path: dynamic UBO rings, state cache)
+```
+
+---
+
 ## Completed Milestones
 
 ### Track 1 — WebGPU Performance & Correctness (Phases 1 & 2)
@@ -71,6 +95,10 @@ This document tracks YwmaaEngine's rendering architecture decisions, completed m
 
 ## Upcoming — Phase 5: Modern Rendering Features (Unblocked by Render Graph)
 
-- **Shadow Mapping:** Directional cascaded shadow maps (CSM) and point-light shadows declared as graph passes writing depth transients consumed by the world pass.
-- **PBR / IBL / HDR & Post-Processing:** HDR color transient target, irradiance/prefilter/BRDF LUT IBL, bloom mip chain, and tone-mapping/gamma pass to swapchain.
-- **GPU-Driven & Bindless Paths (Vulkan):** Leverage `RHI_CAPABILITIES` (`supports_multi_draw_indirect`, `supports_bindless`) for indirect draw submission and bindless texture arrays while keeping WebGPU and legacy Vulkan fallbacks functional.
+| Sub-phase | Commit | Summary |
+| --- | --- | --- |
+| **5a** | *(current)* | Vulkan global shader samplers (with per-image dirty tracking), sampled depth writeable textures (`VK_IMAGE_USAGE_SAMPLED_BIT`), and depth-only graphics pipelines (`attachmentCount = 0` when no color attachments) |
+
+- **5b — Directional Shadow Mapping:** Declare a depth-only shadow pass in `RENDER_GRAPH` writing a transient depth texture, then bind it as a global sampler in the world shader (with PCF sampling) and mirror the WebGPU path.
+- **5c — PBR / IBL / HDR & Post-Processing:** HDR color transient target, irradiance/prefilter/BRDF LUT IBL, bloom mip chain, and tone-mapping/gamma pass to swapchain.
+- **5d — GPU-Driven & Bindless Paths (Vulkan):** Leverage `RHI_CAPABILITIES` (`supports_multi_draw_indirect`, `supports_bindless`) for indirect draw submission and bindless texture arrays while keeping WebGPU and legacy Vulkan fallbacks functional.

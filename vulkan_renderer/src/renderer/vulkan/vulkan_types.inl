@@ -350,6 +350,8 @@ typedef struct VULKAN_SHADER {
     VkDescriptorSetLayout descriptor_set_layouts[2];
     /** @brief Global descriptor sets, one per frame. */
     VkDescriptorSet global_descriptor_sets[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    /** @brief Per-sampler cached texture/sampler identities for global samplers, per swapchain image. */
+    VULKAN_SAMPLER_DESCRIPTOR_STATE* global_sampler_states;
     /** @brief Offset of the global UBO in the uniform buffer, one per swapchain image. */
     u64 global_ubo_offsets[VULKAN_MAX_SWAPCHAIN_IMAGES];
     /** @brief The uniform buffer used by this shader. */

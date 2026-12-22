@@ -1286,7 +1286,7 @@ void vulkan_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
     VkImageAspectFlagBits aspect;
     VkFormat image_format;
     if (t->flags & TEXTURE_FLAG_DEPTH) {
-        usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
         image_format = context->device.depth_format;
     } else {
@@ -1691,6 +1691,12 @@ void vulkan_renderer_shader_destroy(RENDERER_PLUGIN* plugin, SHADER* s) {
         // Destroy the configuration.
         yzero_memory(&shader->config, sizeof(VULKAN_SHADER_CONFIG));
 
+        // Free global sampler dirty-tracking states.
+        if (shader->global_sampler_states) {
+            yfree(shader->global_sampler_states);
+            shader->global_sampler_states = 0;
+        }
+
         // Free any remaining per-instance allocations.
         for (u32 i = 0; i < VULKAN_MAX_MATERIAL_COUNT; ++i) {
             if (shader->instance_states[i].sampler_states) {
@@ -1880,24 +1886,43 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
     alloc_info.pSetLayouts = global_layouts;
     VK_CHECK(vkAllocateDescriptorSets(context->device.logical_device, &alloc_info, internal_shader->global_descriptor_sets));
 
-    // Write static global UBO descriptors once per swapchain image.
-    VkDescriptorBufferInfo global_buffer_infos[VULKAN_MAX_SWAPCHAIN_IMAGES];
-    VkWriteDescriptorSet global_writes[VULKAN_MAX_SWAPCHAIN_IMAGES];
-    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
-        global_buffer_infos[i] = (VkDescriptorBufferInfo){0};
-        global_buffer_infos[i].buffer = ((VULKAN_BUFFER*)internal_shader->uniform_buffer.internal_data)->handle;
-        global_buffer_infos[i].offset = internal_shader->global_ubo_offsets[i];
-        global_buffer_infos[i].range = shader->global_ubo_stride;
-
-        global_writes[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        global_writes[i].dstSet = internal_shader->global_descriptor_sets[i];
-        global_writes[i].dstBinding = 0;
-        global_writes[i].dstArrayElement = 0;
-        global_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        global_writes[i].descriptorCount = 1;
-        global_writes[i].pBufferInfo = &global_buffer_infos[i];
+    // Allocate per-sampler dirty-tracking states for global samplers.
+    if (internal_shader->global_uniform_sampler_count > 0) {
+        internal_shader->global_sampler_states = yallocate_aligned(
+            sizeof(VULKAN_SAMPLER_DESCRIPTOR_STATE) * internal_shader->global_uniform_sampler_count,
+            8,
+            MEMORY_TAG_ARRAY);
+        for (u32 i = 0; i < internal_shader->global_uniform_sampler_count; ++i) {
+            for (u32 j = 0; j < VULKAN_MAX_SWAPCHAIN_IMAGES; ++j) {
+                internal_shader->global_sampler_states[i].texture_ids[j] = INVALID_ID;
+                internal_shader->global_sampler_states[i].texture_generations[j] = INVALID_ID;
+                internal_shader->global_sampler_states[i].sampler_ids[j] = INVALID_ID;
+            }
+        }
+    } else {
+        internal_shader->global_sampler_states = 0;
     }
-    vkUpdateDescriptorSets(context->device.logical_device, context->swapchain.image_count, global_writes, 0, 0);
+
+    // Write static global UBO descriptors once per swapchain image.
+    if (internal_shader->global_uniform_count > 0) {
+        VkDescriptorBufferInfo global_buffer_infos[VULKAN_MAX_SWAPCHAIN_IMAGES];
+        VkWriteDescriptorSet global_writes[VULKAN_MAX_SWAPCHAIN_IMAGES];
+        for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+            global_buffer_infos[i] = (VkDescriptorBufferInfo){0};
+            global_buffer_infos[i].buffer = ((VULKAN_BUFFER*)internal_shader->uniform_buffer.internal_data)->handle;
+            global_buffer_infos[i].offset = internal_shader->global_ubo_offsets[i];
+            global_buffer_infos[i].range = shader->global_ubo_stride;
+
+            global_writes[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            global_writes[i].dstSet = internal_shader->global_descriptor_sets[i];
+            global_writes[i].dstBinding = 0;
+            global_writes[i].dstArrayElement = 0;
+            global_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            global_writes[i].descriptorCount = 1;
+            global_writes[i].pBufferInfo = &global_buffer_infos[i];
+        }
+        vkUpdateDescriptorSets(context->device.logical_device, context->swapchain.image_count, global_writes, 0, 0);
+    }
 
     return true;
 }
@@ -1958,10 +1983,73 @@ b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
     VkCommandBuffer command_buffer = vulkan_command_buffer_current(context)->handle;
     VkDescriptorSet global_descriptor = internal->global_descriptor_sets[image_index];
 
-    u32 global_set_binding_count = internal->config.descriptor_sets[DESC_SET_INDEX_GLOBAL].binding_count;
-    if (global_set_binding_count > 1) {
-        // TODO: There are samplers to be written. Support this.
-        PRINT_ERROR("Global image samplers are not yet supported.");
+    // Update global image samplers when their texture/generation/sampler changed for this swapchain image.
+    if (internal->global_uniform_sampler_count > 0) {
+        u8 sampler_binding_index = internal->config.descriptor_sets[DESC_SET_INDEX_GLOBAL].sampler_binding_index;
+        u32 total_sampler_count = internal->config.descriptor_sets[DESC_SET_INDEX_GLOBAL].bindings[sampler_binding_index].descriptorCount;
+        if (total_sampler_count > VULKAN_SHADER_MAX_GLOBAL_TEXTURES) {
+            PRINT_ERROR("vulkan_renderer_shader_apply_globals: global sampler count %u exceeds max %u.", total_sampler_count, VULKAN_SHADER_MAX_GLOBAL_TEXTURES);
+            return false;
+        }
+
+        VkDescriptorImageInfo image_infos[VULKAN_SHADER_MAX_GLOBAL_TEXTURES] = {0};
+        b8 samplers_dirty = false;
+        for (u32 i = 0; i < total_sampler_count; ++i) {
+            TEXTURE_MAP* map = s->global_texture_maps[i];
+            TEXTURE* t = (map && map->texture) ? map->texture : texture_system_get_default_texture();
+
+            if (t->generation == INVALID_ID) {
+                if (map) {
+                    switch (map->use) {
+                        case TEXTURE_USE_MAP_DIFFUSE:
+                            t = texture_system_get_default_diffuse_texture();
+                            break;
+                        case TEXTURE_USE_MAP_SPECULAR:
+                            t = texture_system_get_default_specular_texture();
+                            break;
+                        case TEXTURE_USE_MAP_NORMAL:
+                            t = texture_system_get_default_normal_texture();
+                            break;
+                        default:
+                            t = texture_system_get_default_texture();
+                            break;
+                    }
+                } else {
+                    t = texture_system_get_default_texture();
+                }
+            }
+
+            u32 tex_id = t->id;
+            u32 tex_gen = t->generation;
+            u32 samp_id = map ? (u32)(uintptr_t)map->internal_data : RHI_HANDLE_INVALID_ID;
+
+            if (!internal->global_sampler_states ||
+                internal->global_sampler_states[i].texture_ids[image_index] != tex_id ||
+                internal->global_sampler_states[i].texture_generations[image_index] != tex_gen ||
+                internal->global_sampler_states[i].sampler_ids[image_index] != samp_id) {
+                samplers_dirty = true;
+                if (internal->global_sampler_states) {
+                    internal->global_sampler_states[i].texture_ids[image_index] = tex_id;
+                    internal->global_sampler_states[i].texture_generations[image_index] = tex_gen;
+                    internal->global_sampler_states[i].sampler_ids[image_index] = samp_id;
+                }
+            }
+
+            VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
+            image_infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            image_infos[i].imageView = image->view;
+            image_infos[i].sampler = vulkan_sampler_get(context, (RHI_SAMPLER){samp_id});
+        }
+
+        if (samplers_dirty) {
+            VkWriteDescriptorSet sampler_write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            sampler_write.dstSet = global_descriptor;
+            sampler_write.dstBinding = sampler_binding_index;
+            sampler_write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            sampler_write.descriptorCount = total_sampler_count;
+            sampler_write.pImageInfo = image_infos;
+            vkUpdateDescriptorSets(context->device.logical_device, 1, &sampler_write, 0, 0);
+        }
     }
 
     // Global UBO descriptors are written once during shader initialization.

@@ -386,10 +386,20 @@ static u8 shadow_map_should_project_focus_center_to_ndc_origin(void) {
     f32 w = focus.x * ls.data[3] + focus.y * ls.data[7] + focus.z * ls.data[11] + ls.data[15];
 
     expect_float_to_be(1.0f, w);
-    expect_float_to_be(0.0f, x / w);
-    expect_float_to_be(0.0f, y / w);
+    expect_should_be(true, yabs(x / w) < 0.005f);
+    expect_should_be(true, yabs(y / w) < 0.005f);
     f32 ndc_z = z / w;
     expect_should_be(true, ndc_z > 0.0f && ndc_z < 1.0f);
+
+    // Sub-texel camera shift along light X axis must produce the exact same snapped matrix.
+    Vector3 dir = Vector3_normalized(light_dir);
+    Vector3 x_axis = Vector3_normalized(Vector3_cross(dir, (Vector3){{{0.0f, 1.0f, 0.0f}}}));
+    f32 texel_size = (2.0f * cfg.ortho_half_extent) / (f32)cfg.resolution;
+    Vector3 focus_shifted = Vector3_add(focus, Vector3_multiply_scalar(x_axis, texel_size * 0.1f));
+    Matrice4 ls_shifted = shadow_map_compute_light_space(light_dir, focus_shifted, &cfg);
+    for (u32 i = 0; i < 16; ++i) {
+        expect_float_to_be(ls.data[i], ls_shifted.data[i]);
+    }
     return true;
 }
 

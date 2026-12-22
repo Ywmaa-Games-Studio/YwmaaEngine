@@ -5,9 +5,9 @@
 SHADOW_MAP_CONFIG shadow_map_config_default(void) {
     SHADOW_MAP_CONFIG config;
     config.resolution = 2048;
-    config.ortho_half_extent = 35.0f;
+    config.ortho_half_extent = 65.0f;
     config.near_clip = 0.1f;
-    config.far_clip = 150.0f;
+    config.far_clip = 250.0f;
     config.depth_bias = 0.002f;
     return config;
 }
@@ -37,8 +37,21 @@ Matrice4 shadow_map_compute_light_space(Vector3 light_direction, Vector3 focus_c
         up = (Vector3){{{0.0f, 0.0f, 1.0f}}};
     }
 
-    Vector3 eye = Vector3_sub(focus_center, Vector3_multiply_scalar(dir, cfg.far_clip * 0.5f));
-    Matrice4 light_view = Matrice4_look_at(eye, focus_center, up);
+    // Snap focus center to light-space texel increments so shadows stay static on world geometry.
+    Vector3 z_axis = dir;
+    Vector3 x_axis = Vector3_normalized(Vector3_cross(z_axis, up));
+    Vector3 y_axis = Vector3_cross(x_axis, z_axis);
+
+    f32 texel_size = (2.0f * cfg.ortho_half_extent) / (f32)(cfg.resolution > 0 ? cfg.resolution : 2048);
+    f32 lx = (f32)((i64)(Vector3_dot(focus_center, x_axis) / texel_size)) * texel_size;
+    f32 ly = (f32)((i64)(Vector3_dot(focus_center, y_axis) / texel_size)) * texel_size;
+    f32 lz = Vector3_dot(focus_center, z_axis);
+    Vector3 snapped_center = Vector3_add(
+        Vector3_add(Vector3_multiply_scalar(x_axis, lx), Vector3_multiply_scalar(y_axis, ly)),
+        Vector3_multiply_scalar(z_axis, lz));
+
+    Vector3 eye = Vector3_sub(snapped_center, Vector3_multiply_scalar(dir, cfg.far_clip * 0.5f));
+    Matrice4 light_view = Matrice4_look_at(eye, snapped_center, up);
     f32 e = cfg.ortho_half_extent;
     Matrice4 light_proj = shadow_map_orthographic_zo(-e, e, -e, e, cfg.near_clip, cfg.far_clip);
     return Matrice4_multiply(light_view, light_proj);

@@ -500,6 +500,67 @@ u8 ui_core_focus_nav_and_animation() {
     test_ui_end();
     return true;
 }
+
+u8 ui_core_capture_modal_edit() {
+    test_ui_begin(0);
+    UI_ID bg_btn_id = 0, modal_btn_id = 0, modal_id = 0;
+
+    // Frame 1: background button + closed modal
+    ui_begin_frame(800, 600);
+    UI_BOX* bg_btn = ui_box_make("bg_btn", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    bg_btn->size[UI_AXIS_X] = UI_FIXED(100);
+    bg_btn->size[UI_AXIS_Y] = UI_FIXED(40);
+    bg_btn_id = bg_btn->id;
+    ui_end_frame();
+
+    // Focus bg_btn, then open modal -> focus saved & trapped.
+    ui_focus_set(bg_btn_id);
+    ui_begin_frame(800, 600);
+    ui_box_make("bg_btn", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    UI_BOX* modal = ui_box_begin("confirm", UI_BOX_FLAG_MODAL | UI_BOX_FLAG_FLOATING);
+    modal_id = modal->id;
+    ui_popup_open_ex(modal_id, true);
+    UI_BOX* ok = ui_box_make("ok", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    ok->size[UI_AXIS_X] = UI_FIXED(80);
+    ok->size[UI_AXIS_Y] = UI_FIXED(30);
+    modal_btn_id = ok->id;
+    ui_box_end();
+    ui_end_frame();
+
+    expect_to_be_true(ui_modal_is_active());
+    ui_event_key(UI_KEY_TAB, 0);
+    ui_begin_frame(800, 600);
+    ui_box_make("bg_btn", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    ui_box_begin("confirm", UI_BOX_FLAG_MODAL | UI_BOX_FLAG_FLOATING);
+    ui_box_make("ok", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    ui_box_end();
+    ui_end_frame();
+    expect_to_be_true(ui_focus_get() == modal_btn_id);
+
+    // Closing modal restores bg_btn focus.
+    ui_popup_close();
+    expect_to_be_true(ui_focus_get() == bg_btn_id);
+
+    // Pointer capture & edit lifecycle.
+    ui_capture_set(bg_btn_id);
+    expect_to_be_true(ui_capture_get() == bg_btn_id);
+    expect_to_be_true(ui_wants_pointer());
+
+    ui_begin_frame(800, 600);
+    ui_edit_begin(bg_btn_id);
+    UI_BOX* b = ui_box_make("bg_btn", UI_BOX_FLAG_CLICKABLE);
+    UI_SIGNAL s = ui_box_signal(b);
+    expect_to_be_true(s.edit_started);
+    expect_to_be_true(ui_edit_is_active(bg_btn_id));
+    ui_edit_commit(bg_btn_id);
+    s = ui_box_signal(b);
+    expect_to_be_true(s.edit_committed);
+    expect_to_be_false(ui_edit_is_active(bg_btn_id));
+    ui_end_frame();
+
+    test_ui_end();
+    return true;
+}
 //END Interaction
 
 void ui_layout_register_tests() {
@@ -516,4 +577,5 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_core_click, "UI core: click");
     test_manager_register_test(ui_core_wheel_scrolls, "UI core: wheel scrolls");
     test_manager_register_test(ui_core_focus_nav_and_animation, "UI core: focus nav and animation");
+    test_manager_register_test(ui_core_capture_modal_edit, "UI core: capture, modal focus trap and edit hooks");
 }

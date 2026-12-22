@@ -374,17 +374,34 @@ static b8 box_is_clickable(const UI_BOX* box) {
     return (box->flags & UI_BOX_FLAG_CLICKABLE) && !(box->flags & UI_BOX_FLAG_DISABLED);
 }
 
+static b8 is_in_subtree(const UI_CONTEXT* context, u32 box_index, UI_ID ancestor_id) {
+    if (ancestor_id == UI_ID_NONE) return true;
+    for (u32 b = box_index; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        if (context->boxes[b].id == ancestor_id) return true;
+    }
+    return false;
+}
+
+static UI_ID active_modal_id(const UI_CONTEXT* context) {
+    for (i32 i = (i32)context->popup_depth - 1; i >= 0; --i) {
+        if (context->popup_stack[i].modal) return context->popup_stack[i].id;
+    }
+    return UI_ID_NONE;
+}
+
 // Hit-tests the boxes as last drawn. The topmost opaque box under the pointer decides: the
 // nearest clickable box at or above it in the tree becomes hot, and the nearest scrollable one
 // takes the wheel.
 static void interaction_update(UI_CONTEXT* context) {
     const UI_INPUT* input = &context->input;
+    UI_ID modal_id = active_modal_id(context);
     u32 top = UI_INDEX_NONE;
     if (input->pointer_present) {
         for (u32 i = context->draw_order_count; i > 0; --i) {
             const UI_DRAW_ITEM* item = &context->draw_order[i - 1];
             const UI_BOX* box = &context->boxes[item->box];
             if (item->box == context->root || box->id == UI_ID_NONE) continue;
+            if (modal_id != UI_ID_NONE && !is_in_subtree(context, item->box, modal_id)) continue;
             if (!rect_contains(box->rect, input->pointer) || !rect_contains(item->clip, input->pointer)) continue;
             if (box_is_opaque(box)) {
                 top = item->box;
@@ -504,6 +521,8 @@ UI_SIGNAL ui_box_signal(const UI_BOX* box) {
     signal.focused = box->id == context->focused_id;
     signal.activated = box->id == context->activated_id;
     signal.clicked = box->id == context->clicked_id || signal.activated;
+    signal.edit_started = box->id == context->edit_started_id;
+    signal.edit_committed = box->id == context->edit_committed_id;
     for (u32 i = 0; i < context->external_click_count && !signal.clicked; ++i) {
         signal.clicked = context->external_clicks[i] == box->id;
     }
@@ -729,19 +748,94 @@ void ui_box_tooltip_set(UI_BOX* box, const char* text) {
     box->tooltip = text ? frame_string_copy(context, text, 0) : 0;
 }
 
-void ui_popup_open(UI_ID id) {
+void ui_popup_open_ex(UI_ID id, b8 modal) {
     UI_CONTEXT* context = g_ui_context;
-    if (context) context->open_popup_id = id;
+    if (!context || id == UI_ID_NONE) return;
+    for (u32 i = 0; i < context->popup_depth; ++i) {
+        if (context->popup_stack[i].id == id) return;
+    }
+    if (context->popup_depth >= UI_MAX_POPUPS) return;
+    context->popup_stack[context->popup_depth++] = (UI_POPUP_ENTRY){id, context->focused_id, modal};
+    context->open_popup_id = id;
+    if (modal) ui_focus_set(UI_ID_NONE);
+}
+
+void ui_popup_open(UI_ID id) {
+    ui_popup_open_ex(id, false);
 }
 
 void ui_popup_close(void) {
     UI_CONTEXT* context = g_ui_context;
-    if (context) context->open_popup_id = UI_ID_NONE;
+    if (!context || context->popup_depth == 0) return;
+    UI_POPUP_ENTRY closed = context->popup_stack[--context->popup_depth];
+    context->open_popup_id = context->popup_depth ? context->popup_stack[context->popup_depth - 1].id : UI_ID_NONE;
+    if (closed.modal && closed.prev_focus != UI_ID_NONE) {
+        ui_focus_set(closed.prev_focus);
+    }
+}
+
+UI_ID ui_popup_top(void) {
+    UI_CONTEXT* context = g_ui_context;
+    return context && context->popup_depth ? context->popup_stack[context->popup_depth - 1].id : UI_ID_NONE;
 }
 
 b8 ui_popup_is_open(UI_ID id) {
     UI_CONTEXT* context = g_ui_context;
-    return context && id != UI_ID_NONE && context->open_popup_id == id;
+    if (!context || id == UI_ID_NONE) return false;
+    for (u32 i = 0; i < context->popup_depth; ++i) {
+        if (context->popup_stack[i].id == id) return true;
+    }
+    return false;
+}
+
+b8 ui_modal_is_active(void) {
+    UI_CONTEXT* context = g_ui_context;
+    return context && active_modal_id(context) != UI_ID_NONE;
+}
+
+UI_ID ui_capture_get(void) {
+    UI_CONTEXT* context = g_ui_context;
+    return context ? context->active_id : UI_ID_NONE;
+}
+
+void ui_capture_set(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) {
+        context->active_id = id;
+        context->wants_pointer = context->wants_pointer || id != UI_ID_NONE;
+    }
+}
+
+Vector2 ui_box_local_pointer(const UI_BOX* box) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box) return (Vector2){{{0.0f, 0.0f}}};
+    return (Vector2){{{context->input.pointer.x - box->rect.x, context->input.pointer.y - box->rect.y}}};
+}
+
+void ui_edit_begin(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || id == UI_ID_NONE) return;
+    if (context->editing_id != id) {
+        if (context->editing_id != UI_ID_NONE) {
+            context->edit_committed_id = context->editing_id;
+        }
+        context->editing_id = id;
+        context->edit_started_id = id;
+    }
+}
+
+void ui_edit_commit(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || id == UI_ID_NONE) return;
+    if (context->editing_id == id) {
+        context->editing_id = UI_ID_NONE;
+        context->edit_committed_id = id;
+    }
+}
+
+b8 ui_edit_is_active(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    return context && id != UI_ID_NONE && context->editing_id == id;
 }
 
 void ui_event_outside_click(void) {
@@ -755,6 +849,7 @@ b8 ui_outside_clicked(void) {
 }
 
 static void focus_move_order(UI_CONTEXT* context, i32 delta) {
+    UI_ID modal_id = active_modal_id(context);
     u32 first = UI_INDEX_NONE, last = UI_INDEX_NONE;
     u32 prev = UI_INDEX_NONE, next = UI_INDEX_NONE;
     b8 seen_focused = false;
@@ -762,6 +857,7 @@ static void focus_move_order(UI_CONTEXT* context, i32 delta) {
         u32 index = context->draw_order[i].box;
         const UI_BOX* box = &context->boxes[index];
         if (!box_is_focusable(box)) continue;
+        if (modal_id != UI_ID_NONE && !is_in_subtree(context, index, modal_id)) continue;
         if (!first) first = index;
         if (box->id == context->focused_id) {
             seen_focused = true;
@@ -889,6 +985,8 @@ void ui_begin_frame(f32 width, f32 height) {
     context->id_depth = 0;
     context->duplicate_id_count = 0;
     context->last_box = 0;
+    context->edit_started_id = UI_ID_NONE;
+    context->edit_committed_id = UI_ID_NONE;
 
     // Before any box is rebuilt: hit-test what was drawn last frame.
     interaction_update(context);
@@ -898,7 +996,9 @@ void ui_begin_frame(f32 width, f32 height) {
     context->pending_click_count = 0;
     context->outside_click = context->pending_outside_click;
     context->pending_outside_click = false;
-    if (context->outside_click) context->open_popup_id = UI_ID_NONE;
+    if (context->outside_click && context->popup_depth > 0 && !context->popup_stack[context->popup_depth - 1].modal) {
+        ui_popup_close();
+    }
     // Value and scroll events queued since the last frame belong to this one.
     context->external_value_count = context->pending_value_count;
     for (u32 i = 0; i < context->pending_value_count; ++i) {

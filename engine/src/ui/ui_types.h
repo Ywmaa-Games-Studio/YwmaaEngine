@@ -39,7 +39,8 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_CLIP = 0x10,
     UI_BOX_FLAG_FLOATING = 0x20,
     UI_BOX_FLAG_DISABLED = 0x40,
-    UI_BOX_FLAG_DRAGGABLE = 0x80
+    UI_BOX_FLAG_DRAGGABLE = 0x80,
+    UI_BOX_FLAG_MODAL = 0x100
 } E_UI_BOX_FLAGS;
 
 typedef enum E_UI_AXIS {
@@ -181,6 +182,8 @@ typedef struct UI_SIGNAL {
     b8 clicked;  // released over it after being pressed on it, or activated via keyboard/nav
     b8 focused;  // has keyboard/nav focus
     b8 activated;  // Space/Enter/UI_NAV_ACTIVATE pressed while focused (non-text-input)
+    b8 edit_started;   // undo hook: an edit session (slider drag / text edit) began this frame
+    b8 edit_committed; // undo hook: the active edit session finished this frame
 } UI_SIGNAL;
 
 // A box in draw order (tree order, floating boxes after the rest), with its clip rectangle.

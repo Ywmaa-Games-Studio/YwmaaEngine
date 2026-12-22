@@ -334,6 +334,10 @@ u32 ui_text_input(const char* label, char* buffer, u32 capacity) {
     if (context->focused_id == box->id) {
         ui_text_edit_clamp(&edit, &context->focus_edit);  // the app may have changed the text
         result = text_input_keys(context, box, &edit, &context->focus_edit);
+        if (result & UI_TEXT_INPUT_CHANGED) ui_edit_begin(box->id);
+        if ((result & UI_TEXT_INPUT_SUBMITTED) && ui_edit_is_active(box->id)) ui_edit_commit(box->id);
+    } else if (ui_edit_is_active(box->id)) {
+        ui_edit_commit(box->id);
     }
     box->style.border_color = context->focused_id == box->id ? g_theme.input_border_focus : g_theme.input_border;
     ui_box_text_set_n(box, buffer, edit.length);
@@ -390,7 +394,9 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
     if (ui_box_external_value(box, &ext)) {
         v = ext < min ? min : (ext > max ? max : ext);
         changed = v != before;
+        if (changed) ui_edit_begin(box->id);
     } else if ((signal.pressed || signal.press_started) && max > min) {
+        if (signal.press_started) ui_edit_begin(box->id);
         f32 thumb_r = 8.0f;
         f32 x0 = box->rect.x + box->style.border_width + box->layout.padding.left + thumb_r;
         f32 usable = box->rect.w - box->style.border_width * 2.0f - box->layout.padding.left - box->layout.padding.right - thumb_r * 2.0f;
@@ -400,6 +406,8 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
             v = min + t * (max - min);
             changed = v != before;
         }
+    } else if (ui_edit_is_active(box->id) && !signal.pressed) {
+        ui_edit_commit(box->id);
     }
 
     if (signal.focused && max > min) {
@@ -921,6 +929,135 @@ void ui_window_end(void) {
     ui_box_end();  // win
     ui_html_scope_end();
 }
+
+//START Menus and modals
+b8 ui_menu_begin(const char* label, Vector2 anchor) {
+    theme_ensure();
+    UI_ID id = ui_id_from_label(label);
+    if (!ui_popup_is_open(id)) return false;
+    UI_BOX* root = ui_box_root();
+    f32 x = anchor.x, y = anchor.y;
+    if (root) {
+        if (x + 180.0f > root->rect.w && root->rect.w > 180.0f) x = root->rect.w - 180.0f;
+        if (y + 180.0f > root->rect.h && y > 180.0f) y -= 180.0f;
+    }
+    UI_BOX* menu = ui_box_begin(label, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP);
+    if (!menu) return false;
+    menu->layout.axis = UI_AXIS_Y;
+    menu->layout.gap = 2.0f;
+    menu->layout.padding = UI_EDGES_ALL(4.0f);
+    menu->layout.float_offset = (Vector2){{{x, y}}};
+    menu->size[UI_AXIS_X].min = 160.0f;
+    menu->style.background = g_theme.tooltip_bg;
+    menu->style.border_color = g_theme.panel_border;
+    menu->style.border_width = g_theme.border_width;
+    menu->style.corner_radius = g_theme.corner_radius;
+    return true;
+}
+
+b8 ui_menu_item(const char* label) {
+    theme_ensure();
+    UI_BOX* item = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    if (!item) return false;
+    UI_SIGNAL sig = ui_box_signal(item);
+    item->role = UI_ROLE_BUTTON;
+    item->size[UI_AXIS_X] = UI_GROW(1);
+    item->layout.padding = (UI_EDGES){10.0f, 5.0f, 10.0f, 5.0f};
+    item->style.background = color_lerp((Color){{{0, 0, 0, 0}}}, g_theme.button_hot, item->hot_t);
+    item->style.corner_radius = g_theme.corner_radius * 0.5f;
+    item->style.text_color = g_theme.text;
+    item->style.font_size = g_theme.font_size;
+    ui_box_text_set_n(item, label, ui_label_display_length(label));
+    if (sig.clicked) {
+        ui_popup_close();
+        return true;
+    }
+    return false;
+}
+
+void ui_menu_end(void) {
+    UI_CONTEXT* context = ui_context_get_current();
+    if (context) {
+        u32 kcount = 0;
+        const UI_KEY_EVENT* events = ui_key_events_get(&kcount);
+        for (u32 k = 0; k < kcount; ++k) {
+            if (events[k].type == UI_KEY_EVENT_KEY && events[k].key == UI_KEY_ESCAPE) {
+                ui_popup_close();
+                break;
+            }
+        }
+    }
+    ui_box_end();
+}
+
+b8 ui_modal_begin(const char* title, b8* open) {
+    theme_ensure();
+    if (!open || !*open) {
+        return false;
+    }
+    UI_ID id = ui_id_from_label(title);
+    if (!ui_popup_is_open(id)) ui_popup_open_ex(id, true);
+    if (ui_backend_resolve(UI_BACKEND_AUTO) == UI_BACKEND_HTML) {
+        ui_html_scope_begin();
+    }
+    UI_BOX* root = ui_box_root();
+    UI_BOX* backdrop = ui_box_begin(title, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_CLICKABLE);
+    if (!backdrop) {
+        ui_html_scope_end();
+        return false;
+    }
+    backdrop->layout.axis = UI_AXIS_Y;
+    backdrop->layout.main_align = UI_ALIGN_CENTER;
+    backdrop->layout.cross_align = UI_ALIGN_CENTER;
+    backdrop->layout.float_offset = (Vector2){{{0.0f, 0.0f}}};
+    backdrop->size[UI_AXIS_X] = root ? UI_FIXED(root->rect.w) : UI_GROW(1);
+    backdrop->size[UI_AXIS_Y] = root ? UI_FIXED(root->rect.h) : UI_GROW(1);
+    backdrop->style.background = (Color){{{0.0f, 0.0f, 0.0f, 0.55f}}};
+
+    UI_BOX* dialog = ui_box_begin("##dialog", UI_BOX_FLAG_CLICKABLE);
+    dialog->layout.axis = UI_AXIS_Y;
+    dialog->layout.gap = g_theme.gap;
+    dialog->layout.padding = UI_EDGES_ALL(g_theme.padding);
+    dialog->size[UI_AXIS_X] = UI_FIXED(380.0f);
+    dialog->style.background = g_theme.panel_background;
+    dialog->style.border_color = g_theme.panel_border;
+    dialog->style.border_width = g_theme.border_width;
+    dialog->style.corner_radius = g_theme.corner_radius * 1.5f;
+
+    UI_BOX* header = ui_box_begin("##modal_header", 0);
+    header->layout.axis = UI_AXIS_X;
+    header->layout.cross_align = UI_ALIGN_CENTER;
+    header->size[UI_AXIS_X] = UI_GROW(1);
+    UI_BOX* tbox = ui_box_make(0, 0);
+    tbox->role = UI_ROLE_TEXT;
+    tbox->size[UI_AXIS_X] = UI_GROW(1);
+    tbox->style.text_color = g_theme.text;
+    tbox->style.font_size = g_theme.font_size * 1.15f;
+    ui_box_text_set_n(tbox, title, ui_label_display_length(title));
+    UI_BOX* close_btn = ui_box_make("##modal_close", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    UI_SIGNAL csig = ui_box_signal(close_btn);
+    close_btn->role = UI_ROLE_BUTTON;
+    close_btn->layout.padding = (UI_EDGES){8.0f, 2.0f, 8.0f, 2.0f};
+    close_btn->style.background = color_lerp(g_theme.button, g_theme.button_hot, close_btn->hot_t);
+    close_btn->style.corner_radius = g_theme.corner_radius * 0.6f;
+    close_btn->style.text_color = g_theme.button_text;
+    close_btn->style.font_size = g_theme.font_size * 0.9f;
+    ui_box_text_set(close_btn, "x");
+    ui_box_end();  // header
+
+    if (csig.clicked) {
+        *open = false;
+        ui_popup_close();
+    }
+    return true;
+}
+
+void ui_modal_end(void) {
+    ui_box_end();  // dialog
+    ui_box_end();  // backdrop
+    ui_html_scope_end();
+}
+//END Menus and modals
 //END Image, tree item, window
 //END Controls
 

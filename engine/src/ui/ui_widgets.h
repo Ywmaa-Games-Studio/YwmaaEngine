@@ -136,4 +136,13 @@ YAPI void ui_tree_item_end(void);
 // build contents and call ui_window_end(). position and size may be modified by dragging.
 YAPI b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open);
 YAPI void ui_window_end(void);
+
+// Popup context menu anchored at anchor (flipped to stay inside the viewport).
+YAPI b8 ui_menu_begin(const char* label, Vector2 anchor);
+YAPI b8 ui_menu_item(const char* label);
+YAPI void ui_menu_end(void);
+
+// Centered modal dialog with dimmed backdrop, focus trap, and focus restore on close.
+YAPI b8 ui_modal_begin(const char* title, b8* open);
+YAPI void ui_modal_end(void);
 //END Content

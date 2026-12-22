@@ -45,6 +45,13 @@ typedef struct UI_CONFIG {
 #define UI_MAX_EXTERNAL_VALUES 32
 #define UI_MAX_KEY_EVENTS 64
 #define UI_MAX_NAV_ACTIONS 16
+#define UI_MAX_POPUPS 8
+
+typedef struct UI_POPUP_ENTRY {
+    UI_ID id;
+    UI_ID prev_focus;
+    b8 modal;
+} UI_POPUP_ENTRY;
 
 typedef struct UI_EXTERNAL_VALUE {
     UI_ID id;
@@ -135,7 +142,12 @@ typedef struct UI_CONTEXT {
     //END Keyboard focus
 
     u32 last_box;          // most recently touched box (for ui_tooltip)
-    UI_ID open_popup_id;   // currently open popup/dropdown ID, or UI_ID_NONE
+    UI_ID open_popup_id;   // top of popup stack (kept in sync for convenience), or UI_ID_NONE
+    UI_POPUP_ENTRY popup_stack[UI_MAX_POPUPS];
+    u32 popup_depth;
+    UI_ID editing_id;        // undo edit lifecycle
+    UI_ID edit_started_id;
+    UI_ID edit_committed_id;
     b8 pending_outside_click;
     b8 outside_click;
 
@@ -236,12 +248,23 @@ YAPI UI_BOX* ui_last_box(void);
 YAPI b8 ui_in_html_scope(void);
 // Copies tooltip text into frame memory and attaches it to box.
 YAPI void ui_box_tooltip_set(UI_BOX* box, const char* text);
-// Popup/dropdown state.
+// Popup/modal stack state.
 YAPI void ui_popup_open(UI_ID id);
+YAPI void ui_popup_open_ex(UI_ID id, b8 modal);
 YAPI void ui_popup_close(void);
+YAPI UI_ID ui_popup_top(void);
 YAPI b8 ui_popup_is_open(UI_ID id);
+YAPI b8 ui_modal_is_active(void);
 YAPI void ui_event_outside_click(void);
 YAPI b8 ui_outside_clicked(void);
+// Pointer capture & box-local pointer coordinates.
+YAPI UI_ID ui_capture_get(void);
+YAPI void ui_capture_set(UI_ID id);
+YAPI Vector2 ui_box_local_pointer(const UI_BOX* box);
+// Undo edit lifecycle (one slider drag or text edit session = one undo step).
+YAPI void ui_edit_begin(UI_ID id);
+YAPI void ui_edit_commit(UI_ID id);
+YAPI b8 ui_edit_is_active(UI_ID id);
 //END Keyboard
 
 //START Drawing order

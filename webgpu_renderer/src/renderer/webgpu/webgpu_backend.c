@@ -35,6 +35,181 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin);
 
 WGPUTextureView get_next_surface_texture_view(WEBGPU_CONTEXT* context);
 
+// The index of the global bind set.
+const u32 BIND_GROUP_SET_INDEX_GLOBAL = 0;
+// The index of the instance bind set.
+const u32 BIND_GROUP_SET_INDEX_INSTANCE = 1;
+
+static void webgpu_shader_global_ring_destroy(RENDERER_PLUGIN* plugin, WEBGPU_SHADER* shader) {
+    //START Destroy global uniform ring.
+    if (shader->global_bind_group) {
+        wgpuBindGroupRelease(shader->global_bind_group);
+        shader->global_bind_group = 0;
+    }
+    if (shader->global_ubo_buffer.internal_data) {
+        webgpu_buffer_destroy_internal(plugin, &shader->global_ubo_buffer);
+    }
+    if (shader->cpu_global_ring) {
+        yfree(shader->cpu_global_ring);
+        shader->cpu_global_ring = 0;
+    }
+    shader->global_ring_capacity = 0;
+    shader->global_ring_cursor = 0;
+    shader->global_ring_needs_grow = false;
+    //END Destroy global uniform ring.
+}
+
+static b8 webgpu_shader_global_ring_create(RENDERER_PLUGIN* plugin, WEBGPU_SHADER* shader, u32 capacity) {
+    //START Create global uniform ring.
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    SHADER* frontend = shader->frontend_shader;
+    if (!frontend || frontend->global_ubo_stride == 0 || capacity == 0) {
+        return true;
+    }
+
+    webgpu_shader_global_ring_destroy(plugin, shader);
+
+    u64 buffer_size = (u64)capacity * frontend->global_ubo_stride;
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, buffer_size, false, &shader->global_ubo_buffer)) {
+        PRINT_ERROR("Failed to create WebGPU global uniform ring buffer for shader '%s'.", frontend->name);
+        return false;
+    }
+
+    shader->cpu_global_ring = yallocate_aligned(buffer_size, 16, MEMORY_TAG_RENDERER);
+    yzero_memory(shader->cpu_global_ring, buffer_size);
+    shader->global_ring_capacity = capacity;
+    shader->global_ring_cursor = 0;
+    shader->global_ring_needs_grow = false;
+
+    WGPUBindGroupEntry binding_entry = {0};
+    binding_entry.nextInChain = NULL;
+    binding_entry.binding = 0;
+    binding_entry.buffer = ((WEBGPU_BUFFER*)shader->global_ubo_buffer.internal_data)->handle;
+    binding_entry.offset = 0;
+    binding_entry.size = frontend->global_ubo_stride;
+
+    WGPUBindGroupDescriptor bind_group_desc = {0};
+    bind_group_desc.nextInChain = NULL;
+    bind_group_desc.label = (WGPUStringView){"global bind group", sizeof("global bind group") - 1};
+    bind_group_desc.layout = shader->bind_group_layouts[BIND_GROUP_SET_INDEX_GLOBAL];
+    bind_group_desc.entryCount = 1;
+    bind_group_desc.entries = &binding_entry;
+
+    shader->global_bind_group = wgpuDeviceCreateBindGroup(context->device, &bind_group_desc);
+    if (!shader->global_bind_group) {
+        PRINT_ERROR("Failed to create WebGPU global bind group for shader '%s'.", frontend->name);
+        webgpu_shader_global_ring_destroy(plugin, shader);
+        return false;
+    }
+    return true;
+    //END Create global uniform ring.
+}
+
+static void webgpu_shader_instance_ring_destroy(RENDERER_PLUGIN* plugin, WEBGPU_SHADER* shader) {
+    //START Destroy instance uniform ring.
+    if (shader->instance_bind_group) {
+        wgpuBindGroupRelease(shader->instance_bind_group);
+        shader->instance_bind_group = 0;
+    }
+    if (shader->instance_ubo_buffer.internal_data) {
+        webgpu_buffer_destroy_internal(plugin, &shader->instance_ubo_buffer);
+    }
+    if (shader->cpu_instance_ring) {
+        yfree(shader->cpu_instance_ring);
+        shader->cpu_instance_ring = 0;
+    }
+    shader->instance_ring_capacity = 0;
+    shader->instance_ring_cursor = 0;
+    shader->instance_ring_needs_grow = false;
+    shader->instance_draw_dirty = false;
+    //END Destroy instance uniform ring.
+}
+
+static b8 webgpu_shader_instance_ring_create(RENDERER_PLUGIN* plugin, WEBGPU_SHADER* shader, u32 capacity) {
+    //START Create instance uniform ring.
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    SHADER* frontend = shader->frontend_shader;
+    if (!frontend || frontend->ubo_stride == 0 || capacity == 0) {
+        return true;
+    }
+
+    webgpu_shader_instance_ring_destroy(plugin, shader);
+
+    u64 buffer_size = (u64)capacity * frontend->ubo_stride;
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, buffer_size, false, &shader->instance_ubo_buffer)) {
+        PRINT_ERROR("Failed to create WebGPU instance uniform ring buffer for shader '%s'.", frontend->name);
+        return false;
+    }
+
+    shader->cpu_instance_ring = yallocate_aligned(buffer_size, 16, MEMORY_TAG_RENDERER);
+    yzero_memory(shader->cpu_instance_ring, buffer_size);
+    shader->instance_ring_capacity = capacity;
+    shader->instance_ring_cursor = 0;
+    shader->instance_ring_needs_grow = false;
+    shader->instance_draw_dirty = false;
+
+    WGPUBindGroupEntry binding_entry = {0};
+    binding_entry.nextInChain = NULL;
+    binding_entry.binding = 0;
+    binding_entry.buffer = ((WEBGPU_BUFFER*)shader->instance_ubo_buffer.internal_data)->handle;
+    binding_entry.offset = 0;
+    binding_entry.size = frontend->ubo_stride;
+
+    WGPUBindGroupDescriptor bind_group_desc = {0};
+    bind_group_desc.nextInChain = NULL;
+    bind_group_desc.label = (WGPUStringView){"instance bind group", sizeof("instance bind group") - 1};
+    bind_group_desc.layout = shader->bind_group_layouts[BIND_GROUP_SET_INDEX_INSTANCE];
+    bind_group_desc.entryCount = 1;
+    bind_group_desc.entries = &binding_entry;
+
+    shader->instance_bind_group = wgpuDeviceCreateBindGroup(context->device, &bind_group_desc);
+    if (!shader->instance_bind_group) {
+        PRINT_ERROR("Failed to create WebGPU instance bind group for shader '%s'.", frontend->name);
+        webgpu_shader_instance_ring_destroy(plugin, shader);
+        return false;
+    }
+    return true;
+    //END Create instance uniform ring.
+}
+
+static void webgpu_shader_commit_instance_ubo(WEBGPU_CONTEXT* context, SHADER* frontend_shader) {
+    //START Commit per-draw instance uniform slice.
+    if (!frontend_shader || !frontend_shader->internal_data) {
+        return;
+    }
+    WEBGPU_SHADER* internal = (WEBGPU_SHADER*)frontend_shader->internal_data;
+    if (internal->instance_uniform_count < 1 || !internal->instance_bind_group || !internal->cpu_instance_shadow || !internal->cpu_instance_ring) {
+        return;
+    }
+    if (!internal->instance_draw_dirty || frontend_shader->ubo_stride == 0) {
+        return;
+    }
+    if (frontend_shader->bound_instance_id >= WEBGPU_MAX_MATERIAL_COUNT) {
+        return;
+    }
+
+    u32 slot = internal->instance_ring_cursor;
+    if (slot >= internal->instance_ring_capacity) {
+        if (!internal->instance_ring_needs_grow) {
+            PRINT_WARNING("WebGPU instance uniform ring exhausted (%u slots) for shader '%s'; growing next frame.", internal->instance_ring_capacity, frontend_shader->name);
+        }
+        internal->instance_ring_needs_grow = true;
+        slot = internal->instance_ring_capacity - 1;
+    } else {
+        internal->instance_ring_cursor++;
+    }
+
+    u64 stride = frontend_shader->ubo_stride;
+    u64 dst_offset = (u64)slot * stride;
+    u64 src_offset = (u64)frontend_shader->bound_instance_id * stride;
+    ycopy_memory(internal->cpu_instance_ring + dst_offset, internal->cpu_instance_shadow + src_offset, stride);
+
+    u32 dynamic_offset = (u32)dst_offset;
+    wgpuRenderPassEncoderSetBindGroup(internal->renderpass->handle, BIND_GROUP_SET_INDEX_INSTANCE, internal->instance_bind_group, 1, &dynamic_offset);
+    internal->instance_draw_dirty = false;
+    //END Commit per-draw instance uniform slice.
+}
+
 b8 webgpu_device_poll(WEBGPU_CONTEXT* context){
 #ifndef YPLATFORM_WEB
     return wgpuDevicePoll(context->device, true, NULL);
@@ -208,9 +383,33 @@ b8 webgpu_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
         return false;
     }
 
+    //START Prepare dynamic uniform rings for this frame.
+    for (u32 i = 0; i < context->registered_shader_count; ++i) {
+        WEBGPU_SHADER* shader = context->registered_shaders[i];
+        if (!shader) {
+            continue;
+        }
+        if (shader->global_ring_needs_grow) {
+            webgpu_device_poll(context);
+            u32 new_capacity = shader->global_ring_capacity * 2;
+            PRINT_INFO("Growing WebGPU global uniform ring for '%s' to %u slots.", shader->frontend_shader->name, new_capacity);
+            webgpu_shader_global_ring_create(plugin, shader, new_capacity);
+        }
+        if (shader->instance_ring_needs_grow) {
+            webgpu_device_poll(context);
+            u32 new_capacity = shader->instance_ring_capacity * 2;
+            PRINT_INFO("Growing WebGPU instance uniform ring for '%s' to %u slots.", shader->frontend_shader->name, new_capacity);
+            webgpu_shader_instance_ring_create(plugin, shader, new_capacity);
+        }
+        shader->global_ring_cursor = 0;
+        shader->instance_ring_cursor = 0;
+        shader->instance_draw_dirty = false;
+    }
+    //END Prepare dynamic uniform rings for this frame.
+
     WGPUCommandEncoderDescriptor encoder_desc = {0};
     encoder_desc.nextInChain = NULL;
-    encoder_desc.label = (WGPUStringView){"command encoder", sizeof("command encoder")};
+    encoder_desc.label = (WGPUStringView){"command encoder", sizeof("command encoder") - 1};
     context->encoder = wgpuDeviceCreateCommandEncoder(context->device, &encoder_desc);
 
     return true;
@@ -219,9 +418,28 @@ b8 webgpu_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
 b8 webgpu_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
 
+    //START Upload active uniform ring slices before submitting commands.
+    for (u32 i = 0; i < context->registered_shader_count; ++i) {
+        WEBGPU_SHADER* shader = context->registered_shaders[i];
+        if (!shader || !shader->frontend_shader) {
+            continue;
+        }
+        if (shader->global_ring_cursor > 0 && shader->global_ubo_buffer.internal_data && shader->cpu_global_ring) {
+            WGPUBuffer handle = ((WEBGPU_BUFFER*)shader->global_ubo_buffer.internal_data)->handle;
+            u64 upload_size = (u64)shader->global_ring_cursor * shader->frontend_shader->global_ubo_stride;
+            wgpuQueueWriteBuffer(context->queue, handle, 0, shader->cpu_global_ring, upload_size);
+        }
+        if (shader->instance_ring_cursor > 0 && shader->instance_ubo_buffer.internal_data && shader->cpu_instance_ring) {
+            WGPUBuffer handle = ((WEBGPU_BUFFER*)shader->instance_ubo_buffer.internal_data)->handle;
+            u64 upload_size = (u64)shader->instance_ring_cursor * shader->frontend_shader->ubo_stride;
+            wgpuQueueWriteBuffer(context->queue, handle, 0, shader->cpu_instance_ring, upload_size);
+        }
+    }
+    //END Upload active uniform ring slices before submitting commands.
+
     WGPUCommandBufferDescriptor cmd_buffer_descriptor = {0};
     cmd_buffer_descriptor.nextInChain = NULL;
-    cmd_buffer_descriptor.label = (WGPUStringView){"Command buffer", sizeof("Command buffer")};
+    cmd_buffer_descriptor.label = (WGPUStringView){"Command buffer", sizeof("Command buffer") - 1};
     WGPUCommandBuffer command = wgpuCommandEncoderFinish(context->encoder, &cmd_buffer_descriptor);
 
     // Finally submit the command queue
@@ -491,10 +709,6 @@ void webgpu_renderer_geometry_draw(RENDERER_PLUGIN* plugin, GEOMETRY_RENDER_DATA
 
 }
 
-// The index of the global bind set.
-const u32 BIND_GROUP_SET_INDEX_GLOBAL = 0;
-// The index of the instance bind set.
-const u32 BIND_GROUP_SET_INDEX_INSTANCE = 1;
 // The index of the texturex bind set.
 // it will take the last bind group index.
 //const u32 BIND_GROUP_SET_INDEX_TEXTURES = 2;
@@ -610,10 +824,10 @@ b8 webgpu_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER *shader,
         // Global descriptor set config.
         WGPUBindGroupLayoutDescriptor global_bind_group_layout_desc = {0};
         global_bind_group_layout_desc.nextInChain = NULL;
-        global_bind_group_layout_desc.label = (WGPUStringView){"Global object shader bind group descriptor", sizeof("Global object shader bind group descriptor")};
+        global_bind_group_layout_desc.label = (WGPUStringView){"Global object shader bind group descriptor", sizeof("Global object shader bind group descriptor") - 1};
         global_bind_group_layout_desc.entryCount = 0;
         // Define binding layout
-        WGPUBindGroupLayoutEntry* binding_layout = yallocate_aligned(sizeof(WGPUBindGroupLayoutEntry), 8, MEMORY_TAG_RENDERER);
+        WGPUBindGroupLayoutEntry* binding_layout = &internal_shader->config.global_bind_group_entries[0];
         // The binding index as used in the @binding attribute in the shader
         webgpu_bind_layout_set_default(binding_layout);
         // Global UBO binding is first, if present.
@@ -622,10 +836,10 @@ b8 webgpu_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER *shader,
         binding_layout->binding = binding_index;
         binding_layout->buffer.type = WGPUBufferBindingType_Uniform;
         binding_layout->buffer.minBindingSize = 0;
-        binding_layout->buffer.hasDynamicOffset = false;
+        binding_layout->buffer.hasDynamicOffset = true;
         binding_layout->visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
 
-        global_bind_group_layout_desc.entries = binding_layout;
+        global_bind_group_layout_desc.entries = internal_shader->config.global_bind_group_entries;
         global_bind_group_layout_desc.entryCount += 1;
         // Increment the set counter.
         internal_shader->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_GLOBAL] = global_bind_group_layout_desc;
@@ -637,7 +851,7 @@ b8 webgpu_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER *shader,
         // If using instances, add a second descriptor set.
         WGPUBindGroupLayoutDescriptor instance_bind_group_layout_desc = {0};
         instance_bind_group_layout_desc.nextInChain = NULL;
-        instance_bind_group_layout_desc.label = (WGPUStringView){"Instance object shader bind group descriptor", sizeof("Instance object shader bind group descriptor")};
+        instance_bind_group_layout_desc.label = (WGPUStringView){"Instance object shader bind group descriptor", sizeof("Instance object shader bind group descriptor") - 1};
         instance_bind_group_layout_desc.entryCount = 0;
         instance_bind_group_layout_desc.entries = NULL;
         // Add a UBO to it, as instances should always have one available.
@@ -649,7 +863,7 @@ b8 webgpu_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER *shader,
         internal_shader->config.instance_bind_group_entries[binding_index].binding = binding_index;
         internal_shader->config.instance_bind_group_entries[binding_index].buffer.type = WGPUBufferBindingType_Uniform;
         internal_shader->config.instance_bind_group_entries[binding_index].buffer.minBindingSize = 0;
-        internal_shader->config.instance_bind_group_entries[binding_index].buffer.hasDynamicOffset = 0;
+        internal_shader->config.instance_bind_group_entries[binding_index].buffer.hasDynamicOffset = true;
         internal_shader->config.instance_bind_group_entries[binding_index].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
 
         instance_bind_group_layout_desc.entries = internal_shader->config.instance_bind_group_entries;
@@ -693,38 +907,51 @@ void webgpu_renderer_shader_destroy(RENDERER_PLUGIN* plugin, struct SHADER *s)
             return;
         }
 
-        if (shader->global_bind_group) {
-            wgpuBindGroupRelease(shader->global_bind_group);
+        //START Unregister shader from context.
+        for (u32 i = 0; i < context->registered_shader_count; ++i) {
+            if (context->registered_shaders[i] == shader) {
+                context->registered_shaders[i] = context->registered_shaders[context->registered_shader_count - 1];
+                context->registered_shaders[context->registered_shader_count - 1] = 0;
+                context->registered_shader_count--;
+                break;
+            }
         }
+        //END Unregister shader from context.
 
-        if (shader->instance_states->instance_bind_state.bind_group) {
-            wgpuBindGroupRelease(shader->instance_states->instance_bind_state.bind_group);
+        //START Release instance bind groups and texture map arrays.
+        for (u32 i = 0; i < WEBGPU_MAX_MATERIAL_COUNT; ++i) {
+            WEBGPU_SHADER_INSTANCE_STATE* instance_state = &shader->instance_states[i];
+            if (instance_state->instance_bind_state.textures_bind_group) {
+                wgpuBindGroupRelease(instance_state->instance_bind_state.textures_bind_group);
+                instance_state->instance_bind_state.textures_bind_group = 0;
+            }
+            if (instance_state->instance_texture_maps) {
+                yfree(instance_state->instance_texture_maps);
+                instance_state->instance_texture_maps = 0;
+            }
         }
+        //END Release instance bind groups and texture map arrays.
 
-        if (shader->instance_states->instance_bind_state.textures_bind_group) {
-            wgpuBindGroupRelease(shader->instance_states->instance_bind_state.textures_bind_group);
+        // Uniform rings and CPU shadows.
+        webgpu_shader_global_ring_destroy(plugin, shader);
+        webgpu_shader_instance_ring_destroy(plugin, shader);
+        if (shader->cpu_global_shadow) {
+            yfree(shader->cpu_global_shadow);
+            shader->cpu_global_shadow = 0;
+        }
+        if (shader->cpu_instance_shadow) {
+            yfree(shader->cpu_instance_shadow);
+            shader->cpu_instance_shadow = 0;
         }
 
         // bind groups layouts.
         for (u32 i = 0; i < shader->config.bind_group_count; ++i) {
-
             if (shader->bind_group_layouts[i]) {
                 wgpuBindGroupLayoutRelease(shader->bind_group_layouts[i]);
                 shader->bind_group_layouts[i] = 0;
             }
         }
 
-        // Uniform buffer.
-        //wgpuBufferUnmap(shader->uniform_buffer.handle);
-        // Uniform buffer.
-        renderer_renderbuffer_destroy(&shader->uniform_buffer);
-#ifdef YPLATFORM_WEB
-    for (u16 i = 0; i <= WEBGPU_STAGING_BUFFERS_COUNT; i++) {
-        renderer_renderbuffer_destroy(&shader->uniform_staging_buffers[i]);
-    }
-#else
-        renderer_renderbuffer_destroy(&shader->uniform_buffer_staging);
-#endif
         // Pipeline
         webgpu_pipeline_destroy(context, &shader->pipeline);
 
@@ -833,7 +1060,7 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     }
 
     // Create descriptor set layouts.
-    yzero_memory(shader_internal_data->bind_group_layouts, shader_internal_data->config.bind_group_count);
+    yzero_memory(shader_internal_data->bind_group_layouts, sizeof(WGPUBindGroupLayout) * WEBGPU_SHADER_BIND_GROUPS);
     for (u32 i = 0; i < shader_internal_data->config.bind_group_count; ++i) {
         shader_internal_data->bind_group_layouts[i] = wgpuDeviceCreateBindGroupLayout(context->device, &shader_internal_data->config.bind_group_layout_desc[i]);
         if (!shader_internal_data->bind_group_layouts[i]) {
@@ -925,73 +1152,35 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     // Make sure the UBO is aligned according to device requirements.
     shader->global_ubo_stride = get_aligned(shader->global_ubo_size, shader->required_ubo_alignment);
     shader->ubo_stride = get_aligned(shader->ubo_size, shader->required_ubo_alignment);
+    shader->global_ubo_offset = 0;
 
-    // Uniform  buffer.
-    // TODO: max count should be configurable, or perhaps long term support of buffer resizing.
-    u64 total_buffer_size = shader->global_ubo_stride + (shader->ubo_stride * WEBGPU_MAX_MATERIAL_COUNT);  // global + (locals)
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, total_buffer_size, true, &shader_internal_data->uniform_buffer)) {
-        PRINT_ERROR("WebGPU buffer creation failed for object shader.");
-        return false;
-    }
-#ifdef YPLATFORM_WEB
-    for (u16 i = 0; i <= WEBGPU_STAGING_BUFFERS_COUNT; i++) {
-        PRINT_INFO("creating staging buffer %i", i)
-        if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_STAGING, total_buffer_size, true, &shader_internal_data->uniform_staging_buffers[i])) {
-            PRINT_ERROR("WebGPU buffer creation failed for object shader.");
+    shader_internal_data->frontend_shader = shader;
+
+    //START Create CPU shadow buffers and dynamic uniform rings.
+    if (shader_internal_data->global_uniform_count > 0 && shader->global_ubo_stride > 0) {
+        shader_internal_data->cpu_global_shadow = yallocate_aligned(shader->global_ubo_stride, 16, MEMORY_TAG_RENDERER);
+        yzero_memory(shader_internal_data->cpu_global_shadow, shader->global_ubo_stride);
+        if (!webgpu_shader_global_ring_create(plugin, shader_internal_data, WEBGPU_INITIAL_GLOBAL_RING_CAPACITY)) {
             return false;
         }
     }
-#else
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_STAGING, total_buffer_size, true, &shader_internal_data->uniform_buffer_staging)) {
-        PRINT_ERROR("WebGPU buffer creation failed for object shader.");
-        return false;
-    }
-#endif
-    // Allocate space for the global UBO, whcih should occupy the _stride_ space, _not_ the actual size used.
-    if (!renderer_renderbuffer_allocate(&shader_internal_data->uniform_buffer, shader->global_ubo_stride, &shader->global_ubo_offset)) {
-        PRINT_ERROR("Failed to allocate space for the uniform buffer!");
-        return false;
-    }
-#ifdef YPLATFORM_WEB
-    for (u16 i = 0; i <= WEBGPU_STAGING_BUFFERS_COUNT; i++) {
-        if (!renderer_renderbuffer_allocate(&shader_internal_data->uniform_staging_buffers[i], shader->global_ubo_stride, &shader->global_ubo_offset)) {
-            PRINT_ERROR("Failed to allocate space for the uniform buffer staging!");
+
+    if (shader_internal_data->instance_uniform_count > 0 && shader->ubo_stride > 0) {
+        u64 shadow_size = (u64)WEBGPU_MAX_MATERIAL_COUNT * shader->ubo_stride;
+        shader_internal_data->cpu_instance_shadow = yallocate_aligned(shadow_size, 16, MEMORY_TAG_RENDERER);
+        yzero_memory(shader_internal_data->cpu_instance_shadow, shadow_size);
+        if (!webgpu_shader_instance_ring_create(plugin, shader_internal_data, WEBGPU_INITIAL_INSTANCE_RING_CAPACITY)) {
             return false;
         }
-        WEBGPU_BUFFER* uniform_buffer_staging = shader_internal_data->uniform_staging_buffers[i].internal_data;
-        uniform_buffer_staging->map_state = WGPUBufferMapState_Unmapped;
     }
-#else
-    if (!renderer_renderbuffer_allocate(&shader_internal_data->uniform_buffer_staging, shader->global_ubo_stride, &shader->global_ubo_offset)) {
-        PRINT_ERROR("Failed to allocate space for the uniform buffer staging!");
+
+    if (context->registered_shader_count < WEBGPU_MAX_SHADERS) {
+        context->registered_shaders[context->registered_shader_count++] = shader_internal_data;
+    } else {
+        PRINT_ERROR("WebGPU shader registration limit (%u) exceeded; uniforms for '%s' will not be uploaded.", WEBGPU_MAX_SHADERS, shader->name);
         return false;
     }
-    WEBGPU_BUFFER* uniform_buffer_staging = shader_internal_data->uniform_buffer_staging.internal_data;
-    uniform_buffer_staging->map_state = WGPUBufferMapState_Unmapped;
-#endif
-
-
-    // Create a binding
-    WGPUBindGroupEntry binding_entry = {0};
-    binding_entry.nextInChain = NULL;
-    // The index of the binding (the entries in bindGroupDesc can be in any order)
-    binding_entry.binding = BIND_GROUP_SET_INDEX_GLOBAL;
-    // The buffer it is actually bound to
-    binding_entry.buffer = ((WEBGPU_BUFFER*)shader_internal_data->uniform_buffer.internal_data)->handle;
-    // We can specify an offset within the buffer, so that a single buffer can hold
-    // multiple uniform blocks.
-    binding_entry.offset = shader->global_ubo_offset;
-    // And we specify again the size of the buffer.
-    binding_entry.size = shader->global_ubo_stride;
-    // A bind group contains one or multiple bindings
-    WGPUBindGroupDescriptor bind_groupt_desc = {0};
-    bind_groupt_desc.nextInChain = NULL;
-    bind_groupt_desc.label = (WGPUStringView){ "global bind group", sizeof("global bind group") };
-    bind_groupt_desc.layout = shader_internal_data->bind_group_layouts[BIND_GROUP_SET_INDEX_GLOBAL];
-    // There must be as many bindings as declared in the layout!
-    bind_groupt_desc.entryCount = shader_internal_data->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_GLOBAL].entryCount;
-    bind_groupt_desc.entries = &binding_entry;
-    shader_internal_data->global_bind_group = wgpuDeviceCreateBindGroup(context->device, &bind_groupt_desc);
+    //END Create CPU shadow buffers and dynamic uniform rings.
 
     return true;
 }
@@ -1001,15 +1190,8 @@ b8 webgpu_renderer_shader_use(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     context->current_shader = shader;
     WEBGPU_SHADER* internal_shader = shader->internal_data;
+    internal_shader->instance_draw_dirty = true;
     wgpuRenderPassEncoderSetPipeline(internal_shader->renderpass->handle, internal_shader->pipeline.handle);
-#ifdef YPLATFORM_WEB
-    for (u16 i = 0; i <= WEBGPU_STAGING_BUFFERS_COUNT; i++) {
-        webgpu_buffer_map_memory(plugin, &internal_shader->uniform_staging_buffers[i], 0, 0);
-    }
-#else
-    webgpu_buffer_map_memory(plugin, &internal_shader->uniform_buffer_staging, 0, 0);
-    webgpu_device_poll(context);
-#endif
     return true;
 }
 
@@ -1019,8 +1201,7 @@ b8 webgpu_renderer_shader_bind_globals(RENDERER_PLUGIN* plugin, struct SHADER *s
         return false;
     }
 
-    // Global UBO is always at the beginning, but use this anyway.
-    s->bound_ubo_offset = s->global_ubo_offset;
+    s->bound_ubo_offset = 0;
     return true;
 }
 
@@ -1033,8 +1214,8 @@ b8 webgpu_renderer_shader_bind_instance(RENDERER_PLUGIN* plugin, struct SHADER *
     WEBGPU_SHADER* internal = s->internal_data;
 
     s->bound_instance_id = instance_id;
-    WEBGPU_SHADER_INSTANCE_STATE* object_state = &internal->instance_states[instance_id];
-    s->bound_ubo_offset = object_state->offset;
+    s->bound_ubo_offset = (u32)((u64)instance_id * s->ubo_stride);
+    internal->instance_draw_dirty = true;
     return true;
 }
 
@@ -1047,17 +1228,33 @@ b8 webgpu_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, struct SHADER *
         // TODO: There are samplers to be written. Support this.
         global_set_binding_count = 1;
         PRINT_ERROR("Global image samplers are not yet supported.");
-
     }
 
-    wgpuRenderPassEncoderSetBindGroup(internal->renderpass->handle, BIND_GROUP_SET_INDEX_GLOBAL, internal->global_bind_group, 0, NULL);
+    if (internal->global_uniform_count > 0 && internal->global_bind_group && internal->cpu_global_shadow && internal->cpu_global_ring) {
+        u32 slot = internal->global_ring_cursor;
+        if (slot >= internal->global_ring_capacity) {
+            if (!internal->global_ring_needs_grow) {
+                PRINT_WARNING("WebGPU global uniform ring exhausted (%u slots) for shader '%s'; growing next frame.", internal->global_ring_capacity, s->name);
+            }
+            internal->global_ring_needs_grow = true;
+            slot = internal->global_ring_capacity - 1;
+        } else {
+            internal->global_ring_cursor++;
+        }
 
+        u64 dst_offset = (u64)slot * s->global_ubo_stride;
+        ycopy_memory(internal->cpu_global_ring + dst_offset, internal->cpu_global_shadow, s->global_ubo_stride);
+
+        u32 dynamic_offset = (u32)dst_offset;
+        wgpuRenderPassEncoderSetBindGroup(internal->renderpass->handle, BIND_GROUP_SET_INDEX_GLOBAL, internal->global_bind_group, 1, &dynamic_offset);
+    }
 
     return true;
 }
 
 b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER *s, b8 needs_update)
 {
+    (void)needs_update;
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     WEBGPU_SHADER* internal = s->internal_data;
     if (internal->instance_uniform_count < 1 && internal->instance_uniform_sampler_count < 1) {
@@ -1068,124 +1265,99 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
     // Obtain instance data.
     WEBGPU_SHADER_INSTANCE_STATE* object_state = &internal->instance_states[s->bound_instance_id];
 
-    if (needs_update) {
-        if (internal->instance_uniform_count > 0){
-            // A bind group contains one or multiple bindings
-            WGPUBindGroupDescriptor instance_bind_group_desc = {0};
-            instance_bind_group_desc.nextInChain = NULL;
-            instance_bind_group_desc.label = (WGPUStringView){"instance bind group", sizeof("instance bind group")-1};
-            instance_bind_group_desc.entryCount = 0;
-            instance_bind_group_desc.entries = NULL;
-
-            u32 total_bind_count = internal->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_INSTANCE].entryCount;
-            instance_bind_group_desc.layout = internal->bind_group_layouts[BIND_GROUP_SET_INDEX_INSTANCE];
-            u32 bind_index = 0;
-            WGPUBindGroupEntry binding[total_bind_count];
-            // Binding 0 - Uniform buffer
-            binding[bind_index].binding = bind_index;
-            binding[bind_index].buffer = ((WEBGPU_BUFFER*)internal->uniform_buffer.internal_data)->handle;
-            // We can specify an offset within the buffer, so that a single buffer can hold
-            // multiple uniform blocks.
-            binding[bind_index].offset = object_state->offset;
-            // And we specify again the size of the buffer.
-            binding[bind_index].size = s->ubo_stride;
-            binding[bind_index].sampler = NULL;
-            binding[bind_index].textureView = NULL;
-            binding[bind_index].nextInChain = NULL;
-            instance_bind_group_desc.entryCount = 1;
-            instance_bind_group_desc.entries = binding;
-            // Only do this if the descriptor has not yet been updated.
-            u8* instance_ubo_generation = &object_state->instance_bind_state.bind_group_states[bind_index].generations;
-            // TODO: determine if update is required.
-            if (*instance_ubo_generation == INVALID_ID_U8 /*|| *global_ubo_generation != material->generation*/) {
-                *instance_ubo_generation = 1;  // material->generation; TODO: some generation from... somewhere
-            }
-            bind_index++;
-            if (!object_state->instance_bind_state.bind_group) {
-                object_state->instance_bind_state.bind_group = wgpuDeviceCreateBindGroup(context->device, &instance_bind_group_desc);
-            }
-            wgpuRenderPassEncoderSetBindGroup(internal->renderpass->handle, BIND_GROUP_SET_INDEX_INSTANCE, object_state->instance_bind_state.bind_group, 0, NULL);
-        }
+    // Defer group 1 dynamic-offset binding until draw so local uniforms (model) set after apply_instance are included.
+    if (internal->instance_uniform_count > 0) {
+        internal->instance_draw_dirty = true;
     }
 
     if (internal->global_uniform_sampler_count > 0 || internal->instance_uniform_sampler_count > 0) {
-        const u32 BIND_GROUP_SET_INDEX_TEXTURES = internal->config.bind_group_count-1;
+        const u32 BIND_GROUP_SET_INDEX_TEXTURES = internal->config.bind_group_count - 1;
         u32 textures_total_bind_count = internal->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_TEXTURES].entryCount;
 
-        if (needs_update){
-            WGPUBindGroupEntry binding[textures_total_bind_count];
-            // Samplers will always be in the binding. If the binding count is less than 2, there are no samplers.
-            if (internal->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_TEXTURES].entryCount > 1) {
-                u32 sampler_count = 0;
-                // Iterate samplers.
-                for (u32 i = 0; i < textures_total_bind_count; ++i) {
-                    if (internal->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_TEXTURES].entries[i].sampler.type != WGPUSamplerBindingType_BindingNotUsed){
-                        sampler_count++;
+        //START Check whether the textures bind group must be built or rebuilt.
+        b8 rebuild_textures = (object_state->instance_bind_state.textures_bind_group == 0);
+        WGPUBindGroupEntry binding[WEBGPU_SHADER_MAX_INSTANCE_TEXTURES];
+        u32 resolved_ids[WEBGPU_SHADER_MAX_BINDINGS];
+        u8 resolved_gens[WEBGPU_SHADER_MAX_BINDINGS];
+        u32 texture_count = 0;
+
+        if (textures_total_bind_count > 1) {
+            u32 sampler_count = 0;
+            for (u32 i = 0; i < textures_total_bind_count; ++i) {
+                if (internal->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_TEXTURES].entries[i].sampler.type != WGPUSamplerBindingType_BindingNotUsed) {
+                    sampler_count++;
+                }
+            }
+
+            texture_count = sampler_count;
+            for (u32 i = 0; i < (sampler_count * 2); i += 2) {
+                u32 texture_index = i / 2;
+                TEXTURE_MAP* map = object_state->instance_texture_maps[texture_index];
+                TEXTURE* t = map->texture;
+
+                // Ensure the texture is valid.
+                if (t->generation == INVALID_ID) {
+                    switch (map->use) {
+                        case TEXTURE_USE_MAP_DIFFUSE:
+                            t = texture_system_get_default_diffuse_texture();
+                            break;
+                        case TEXTURE_USE_MAP_SPECULAR:
+                            t = texture_system_get_default_specular_texture();
+                            break;
+                        case TEXTURE_USE_MAP_NORMAL:
+                            t = texture_system_get_default_normal_texture();
+                            break;
+                        default:
+                            PRINT_WARNING("Undefined texture use %d", map->use);
+                            t = texture_system_get_default_texture();
+                            break;
                     }
                 }
 
-                //u32 update_sampler_count = 0;
-                // increment by 2 because each sampler has a texture after it
-                for (u32 i = 0; i < (sampler_count*2); i+= 2) {
-                    // TODO: only update in the list if actually needing an update.
+                u32 tex_id = t->id;
+                u8 tex_gen = (u8)t->generation;
+                resolved_ids[texture_index] = tex_id;
+                resolved_gens[texture_index] = tex_gen;
 
-                    // i is sampler position which is usually odd number, increase 1 to get to the next even, divide by 2 (because each 2 are one texture), subtract 1 to start index at 0
-                    u32 texture_index = ((i)/2);
-                    TEXTURE_MAP* map = internal->instance_states[s->bound_instance_id].instance_texture_maps[texture_index];
-                    TEXTURE* t = map->texture;
-
-                    // Ensure the texture is valid.
-                    if (t->generation == INVALID_ID) {
-                        switch (map->use) {
-                            case TEXTURE_USE_MAP_DIFFUSE:
-                                t = texture_system_get_default_diffuse_texture();
-                                break;
-                            case TEXTURE_USE_MAP_SPECULAR:
-                                t = texture_system_get_default_specular_texture();
-                                break;
-                            case TEXTURE_USE_MAP_NORMAL:
-                                t = texture_system_get_default_normal_texture();
-                                break;
-                            default:
-                                PRINT_WARNING("Undefined texture use %d", map->use);
-                                t = texture_system_get_default_texture();
-                                break;
-                        }
-                    }
-
-                    WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
-                    // Assign view and sampler.
-                    // Create a binding
-
-                    binding[i].binding = i;
-                    binding[i].sampler = *(WGPUSampler*)map->internal_data;
-                    binding[i].textureView = NULL;
-                    binding[i].buffer = NULL;
-                    binding[i].nextInChain = NULL;
-                    // The texture is always after the sampler
-                    binding[i+1].binding = i+1;
-                    binding[i+1].textureView = image->view;
-                    binding[i+1].sampler = NULL;
-                    binding[i+1].buffer = NULL;
-                    binding[i+1].nextInChain = NULL;
-
+                WEBGPU_BIND_GROUP_STATE* tex_state = &object_state->instance_bind_state.bind_group_states[texture_index];
+                if (tex_state->ids != tex_id || tex_state->generations != tex_gen) {
+                    rebuild_textures = true;
                 }
 
+                WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
+                binding[i].binding = i;
+                binding[i].sampler = *(WGPUSampler*)map->internal_data;
+                binding[i].textureView = NULL;
+                binding[i].buffer = NULL;
+                binding[i].nextInChain = NULL;
+                binding[i + 1].binding = i + 1;
+                binding[i + 1].textureView = image->view;
+                binding[i + 1].sampler = NULL;
+                binding[i + 1].buffer = NULL;
+                binding[i + 1].nextInChain = NULL;
+            }
+        }
+
+        if (rebuild_textures) {
+            if (object_state->instance_bind_state.textures_bind_group) {
+                wgpuBindGroupRelease(object_state->instance_bind_state.textures_bind_group);
+                object_state->instance_bind_state.textures_bind_group = 0;
             }
 
             WGPUBindGroupDescriptor instance_textures_bind_group_desc = {0};
             instance_textures_bind_group_desc.nextInChain = NULL;
-            instance_textures_bind_group_desc.label = (WGPUStringView){"instance textures bind group", sizeof("instance textures bind group")-1};
+            instance_textures_bind_group_desc.label = (WGPUStringView){"instance textures bind group", sizeof("instance textures bind group") - 1};
             instance_textures_bind_group_desc.layout = internal->bind_group_layouts[BIND_GROUP_SET_INDEX_TEXTURES];
-            // There must be as many bindings as declared in the layout!
             instance_textures_bind_group_desc.entryCount = textures_total_bind_count;
             instance_textures_bind_group_desc.entries = binding;
 
-            if (!object_state->instance_bind_state.textures_bind_group){
-                object_state->instance_bind_state.textures_bind_group = wgpuDeviceCreateBindGroup(context->device, &instance_textures_bind_group_desc);
+            object_state->instance_bind_state.textures_bind_group = wgpuDeviceCreateBindGroup(context->device, &instance_textures_bind_group_desc);
+            for (u32 i = 0; i < texture_count; ++i) {
+                object_state->instance_bind_state.bind_group_states[i].ids = resolved_ids[i];
+                object_state->instance_bind_state.bind_group_states[i].generations = resolved_gens[i];
             }
-            webgpu_device_poll(context);
         }
+        //END Check whether the textures bind group must be built or rebuilt.
 
         wgpuRenderPassEncoderSetBindGroup(internal->renderpass->handle, BIND_GROUP_SET_INDEX_TEXTURES, object_state->instance_bind_state.textures_bind_group, 0, NULL);
     }
@@ -1198,7 +1370,7 @@ b8 webgpu_renderer_shader_instance_resources_acquire(RENDERER_PLUGIN* plugin, st
     WEBGPU_SHADER* internal = s->internal_data;
     // TODO: dynamic
     *out_instance_id = INVALID_ID;
-    for (u32 i = 0; i < 1024; ++i) {
+    for (u32 i = 0; i < WEBGPU_MAX_MATERIAL_COUNT; ++i) {
         if (internal->instance_states[i].id == INVALID_ID) {
             internal->instance_states[i].id = i;
             *out_instance_id = i;
@@ -1234,59 +1406,38 @@ b8 webgpu_renderer_shader_instance_resources_acquire(RENDERER_PLUGIN* plugin, st
         }
     }
 
-    // Allocate some space in the UBO - by the stride, not the size.
-    u64 size = s->ubo_stride;
-    if (size > 0) {
-        if (!renderer_renderbuffer_allocate(&internal->uniform_buffer, size, &instance_state->offset)) {
-            PRINT_ERROR("webgpu_material_shader_acquire_resources failed to acquire ubo space");
-            return false;
-        }
-    #ifdef YPLATFORM_WEB
-        for (u16 i = 0; i <= WEBGPU_STAGING_BUFFERS_COUNT; i++) {
-            if (!renderer_renderbuffer_allocate(&internal->uniform_staging_buffers[i], size, &instance_state->offset)) {
-                PRINT_ERROR("webgpu_material_shader_acquire_resources failed to acquire ubo space");
-                return false;
-            }
-        }
-    #else
-        if (!renderer_renderbuffer_allocate(&internal->uniform_buffer_staging, size, &instance_state->offset)) {
-            PRINT_ERROR("webgpu_material_shader_acquire_resources failed to acquire ubo space");
-            return false;
-        }
-    #endif
+    // Reserve this instance's slot inside the CPU instance shadow buffer.
+    instance_state->offset = (u64)(*out_instance_id) * s->ubo_stride;
+    if (s->ubo_stride > 0 && internal->cpu_instance_shadow) {
+        yzero_memory(internal->cpu_instance_shadow + instance_state->offset, s->ubo_stride);
     }
 
     WEBGPU_SHADER_BIND_GROUP_SET_STATE* set_state = &instance_state->instance_bind_state;
+    set_state->textures_bind_group = 0;
     yzero_memory(set_state->bind_group_states, sizeof(WEBGPU_BIND_GROUP_STATE) * WEBGPU_SHADER_MAX_BINDINGS);
-    for (u32 i = 0; i < binding_count; ++i) {
+    for (u32 i = 0; i < WEBGPU_SHADER_MAX_BINDINGS; ++i) {
         set_state->bind_group_states[i].generations = INVALID_ID_U8;
         set_state->bind_group_states[i].ids = INVALID_ID;
     }
-
-
 
     return true;
 }
 
 b8 webgpu_renderer_shader_instance_resources_release(RENDERER_PLUGIN* plugin, struct SHADER *s, u32 instance_id)
 {
-    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-    //WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-    webgpu_device_poll(context);
-
     WEBGPU_SHADER* internal = s->internal_data;
     WEBGPU_SHADER_INSTANCE_STATE* instance_state = &internal->instance_states[instance_id];
 
+    if (instance_state->instance_bind_state.textures_bind_group) {
+        wgpuBindGroupRelease(instance_state->instance_bind_state.textures_bind_group);
+        instance_state->instance_bind_state.textures_bind_group = 0;
+    }
 
     if (instance_state->instance_texture_maps) {
         yfree(instance_state->instance_texture_maps);
         instance_state->instance_texture_maps = 0;
     }
-    if (s->ubo_stride != 0) {
-        if (!renderer_renderbuffer_free(&internal->uniform_buffer, s->ubo_stride, instance_state->offset)) {
-            PRINT_ERROR("webgpu_renderer_shader_instance_resources_release failed to free range from renderbuffer.");
-        }
-    }
+
     instance_state->offset = INVALID_ID;
     instance_state->id = INVALID_ID;
 
@@ -1308,82 +1459,32 @@ b8 webgpu_renderer_uniform_set(RENDERER_PLUGIN* plugin, struct SHADER *frontend_
             // Is local, using push constants. Do this immediately.
             wgpuRenderPassEncoderSetPushConstants(
                 internal->renderpass->handle,
-                WGPUShaderStage_Vertex | WGPUShaderStage_Fragment, // Shader stage visibility
-                uniform->offset,          // Byte offset
-                uniform->size,            // Byte size
-                value                     // Pointer to data
+                WGPUShaderStage_Vertex | WGPUShaderStage_Fragment,
+                uniform->offset,
+                uniform->size,
+                value
             );
-
-        } else {
-#endif
-
-#ifdef YPLATFORM_WEB
-            // choose the first as default
-            internal->uniform_buffer_staging = internal->uniform_staging_buffers[0];
-            // check if we have any ready buffer, if so, then use it
-            for (u16 i = 0; i <= WEBGPU_STAGING_BUFFERS_COUNT; i++) {
-                WEBGPU_BUFFER* uniform_buffer_staging = internal->uniform_staging_buffers[i].internal_data;
-                if (uniform_buffer_staging->map_state == WGPUBufferMapState_Mapped) {
-                    internal->uniform_buffer_staging = internal->uniform_staging_buffers[i];
-                    break;
-                }
-            }
-#endif
-
-            WEBGPU_BUFFER* uniform_buffer_staging = internal->uniform_buffer_staging.internal_data;
-
-#ifdef YPLATFORM_WEB
-        //uniform_buffer_staging->map_state == WGPUBufferMapState_Mapped
-        if (uniform_buffer_staging->map_state == WGPUBufferMapState_Mapped) {
-#endif
-            // Map the appropriate memory location and copy the data over.
-            u64 addr = (u64)uniform_buffer_staging->mapped_buffer_block;
-            addr += frontend_shader->bound_ubo_offset + uniform->offset;
-            ycopy_memory((void*)addr, value, uniform->size);
-            if (addr) {
-            }
-#ifdef YPLATFORM_WEB
-        } else {
-            WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-            WGPUBuffer target_handle = ((WEBGPU_BUFFER*)internal->uniform_buffer.internal_data)->handle;
-            u64 final_offset = frontend_shader->bound_ubo_offset + uniform->offset;
-
-            wgpuQueueWriteBuffer(
-                context->queue,    // Your WGPUQueue
-                target_handle,     // The actual destination UBO
-                final_offset,      // Offset in the destination buffer
-                value,             // The source data pointer from C
-                uniform->size      // Size of the data (e.g., 64 for mat4)
-            );
+            return true;
         }
 #endif
-#ifdef YWEBGPU_USE_PUSH_CONSTANTS
+        if (uniform->scope == SHADER_SCOPE_GLOBAL) {
+            if (internal->cpu_global_shadow) {
+                ycopy_memory(internal->cpu_global_shadow + uniform->offset, value, uniform->size);
+            }
+        } else {
+            if (internal->cpu_instance_shadow && frontend_shader->bound_instance_id < WEBGPU_MAX_MATERIAL_COUNT) {
+                u64 offset = (u64)frontend_shader->bound_instance_id * frontend_shader->ubo_stride + uniform->offset;
+                ycopy_memory(internal->cpu_instance_shadow + offset, value, uniform->size);
+                internal->instance_draw_dirty = true;
+            }
         }
-#endif
     }
     return true;
 }
 
 b8 webgpu_shader_after_renderpass(RENDERER_PLUGIN* plugin, struct SHADER *shader) {
-    //WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-    //PRINT_INFO("buffer size after renderpass");
-    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-    WEBGPU_SHADER* internal = shader->internal_data;
-    WEBGPU_BUFFER* uniform_buffer_staging = internal->uniform_buffer_staging.internal_data;
-    //uniform_buffer_staging->map_state == WGPUBufferMapState_Mapped
-    if (uniform_buffer_staging->map_state == WGPUBufferMapState_Mapped) {
-        webgpu_device_poll(context);
-        webgpu_buffer_copy_range(
-            plugin,
-            &internal->uniform_buffer_staging,
-            0,
-            &internal->uniform_buffer,
-            0,
-            wgpuBufferGetSize(((WEBGPU_BUFFER*)internal->uniform_buffer.internal_data)->handle)
-        );
-        webgpu_buffer_unmap_memory(plugin, &internal->uniform_buffer_staging, 0, 0);
-    }
-
+    (void)plugin;
+    (void)shader;
     return true;
 }
 
@@ -1946,6 +2047,7 @@ b8 webgpu_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset
         // the rest of the buffer (like Vulkan does) instead of guessing a byte size.
         wgpuRenderPassEncoderSetVertexBuffer(internal->renderpass->handle, 0, buffer_handle, offset, WGPU_WHOLE_SIZE);
         if (!bind_only) {
+            webgpu_shader_commit_instance_ubo(context, context->current_shader);
             wgpuRenderPassEncoderDraw(internal->renderpass->handle, element_count, 1, 0, 0);
         }
         return true;
@@ -1953,6 +2055,7 @@ b8 webgpu_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset
         // Bind index buffer at offset.
         wgpuRenderPassEncoderSetIndexBuffer(internal->renderpass->handle, buffer_handle, WGPUIndexFormat_Uint32, offset, element_count * sizeof(u32) );
         if (!bind_only) {
+            webgpu_shader_commit_instance_ubo(context, context->current_shader);
             wgpuRenderPassEncoderDrawIndexed(internal->renderpass->handle, element_count, 1, 0, 0, 0);
         }
         return true;

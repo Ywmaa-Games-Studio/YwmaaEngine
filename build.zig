@@ -736,14 +736,24 @@ pub fn build(b: *std.Build) !void {
             "ENVIRONMENT=web,worker", // Target web environment
             "-s",
             "PTHREAD_POOL_SIZE=16",
-            "-s",
-            "ASSERTIONS=1", // Enable assertions for debugging
             //"-sSAFE_HEAP=1", // Additional runtime checks (needed when hunting a segfault)
             //"-sEXCEPTION_DEBUG=1", // Debug exceptions (needed when hunting a throw)
-            "-g", // Generate debug info
-            "--source-map", // map debug info to C functions
             //"-v", //Verbose log
         });
+        switch (optimize) {
+            .debug => {
+                emcc.addArgs(&.{ "-s", "ASSERTIONS=1", "-g", "--source-map" });
+            },
+            .fast => {
+                emcc.addArgs(&.{ "-O3", "-s", "ASSERTIONS=0" });
+            },
+            .safe => {
+                emcc.addArgs(&.{ "-O2", "-s", "ASSERTIONS=0" });
+            },
+            .small => {
+                emcc.addArgs(&.{ "-Os", "-s", "ASSERTIONS=0" });
+            },
+        }
 
         emcc.setEnvironmentVariable("EMSDK", emsdk_dir);
         emcc.setEnvironmentVariable("EMSCRIPTEN_SYSROOT", emsdk_sysroot);

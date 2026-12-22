@@ -4,6 +4,7 @@
 
 #include <defines.h>
 #include <ui/ui_core.h>
+#include <ui/ui_dock.h>
 
 //START Helpers
 // Monospace text: 10 units per byte, 20 per line, greedy wrapping at spaces.
@@ -619,6 +620,33 @@ u8 ui_core_drag_and_drop() {
     test_ui_end();
     return true;
 }
+u8 ui_dock_split_and_serialize() {
+    UI_DOCK_SPACE dock;
+    ui_dock_init(&dock);
+    u32 left = 0, right = 0;
+    ui_dock_split(&dock, dock.root, UI_AXIS_X, 0.3f, &left, &right);
+    ui_dock_add_tab(&dock, left, 0);
+    ui_dock_add_tab(&dock, left, 1);
+    u32 top = 0, bottom = 0;
+    ui_dock_split(&dock, right, UI_AXIS_Y, 0.99f, &top, &bottom);  // clamped to 0.9
+    ui_dock_add_tab(&dock, top, 2);
+    ui_dock_add_tab(&dock, bottom, 3);
+    expect_float_to_be(0.9f, dock.nodes[right].ratio);
+
+    char buf[1024];
+    u32 len = ui_dock_serialize(&dock, buf, sizeof(buf));
+    expect_to_be_true(len > 0);
+
+    UI_DOCK_SPACE copy;
+    expect_to_be_true(ui_dock_deserialize(&copy, buf));
+    expect_should_be(dock.node_count, copy.node_count);
+    expect_should_be(dock.root, copy.root);
+    expect_should_be(dock.nodes[left].tab_count, copy.nodes[left].tab_count);
+    expect_should_be(dock.nodes[left].tab_ids[1], copy.nodes[left].tab_ids[1]);
+    expect_float_to_be(0.3f, copy.nodes[copy.root].ratio);
+    expect_float_to_be(0.9f, copy.nodes[right].ratio);
+    return true;
+}
 //END Interaction
 
 void ui_layout_register_tests() {
@@ -637,4 +665,5 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_core_focus_nav_and_animation, "UI core: focus nav and animation");
     test_manager_register_test(ui_core_capture_modal_edit, "UI core: capture, modal focus trap and edit hooks");
     test_manager_register_test(ui_core_drag_and_drop, "UI core: drag and drop with typed payloads");
+    test_manager_register_test(ui_dock_split_and_serialize, "UI dock: split, clamp and serialize round-trip");
 }

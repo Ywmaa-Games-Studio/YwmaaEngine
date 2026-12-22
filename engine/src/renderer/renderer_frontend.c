@@ -1,4 +1,5 @@
 #include "renderer_frontend.h"
+#include "renderer/render_graph.h"
 #include <stdint.h>
 
 #include "core/logger.h"
@@ -56,6 +57,7 @@ typedef struct RENDERER_SYSTEM_STATE {
     u32 sampler_cache_count;
     RENDERER_FRAME_STATS current_frame_stats;
     RENDERER_FRAME_STATS last_frame_stats;
+    RENDER_GRAPH frame_graph;
     // Per-pass state cache (reset on renderpass begin/end).
     b8 in_renderpass;
     SHADER* bound_shader;
@@ -105,6 +107,7 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->sampler_cache_count = 0;
     yzero_memory(&state_ptr->current_frame_stats, sizeof(RENDERER_FRAME_STATS));
     yzero_memory(&state_ptr->last_frame_stats, sizeof(RENDERER_FRAME_STATS));
+    render_graph_init(&state_ptr->frame_graph);
     state_ptr->in_renderpass = false;
     renderer_pass_state_reset(state_ptr);
 
@@ -221,6 +224,14 @@ const RHI_CAPABILITIES* renderer_device_capabilities_get(void) {
     return &state_ptr->capabilities;
 }
 
+RENDER_GRAPH* renderer_frame_graph_get(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr) {
+        return 0;
+    }
+    return &state_ptr->frame_graph;
+}
+
 E_RENDERER_BACKEND_API renderer_get_backend_api(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (state_ptr) {
@@ -285,6 +296,128 @@ static Matrice4 xr_eye_view(Matrice4 camera_view, const PLATFORM_XR_EYE* eye) {
     return Matrice4_multiply(camera_view, eye_inverse);
 }
 
+typedef struct RENDERER_VIEW_GRAPH_EXEC_DATA {
+    RENDER_VIEW_PACKET* view_packet;
+    u64 frame_number;
+    u8 attachment_index;
+    u32 view_index;
+} RENDERER_VIEW_GRAPH_EXEC_DATA;
+
+typedef struct RENDERER_GRAPH_TRANSITION_CTX {
+    TEXTURE* swapchain_color;
+    TEXTURE* swapchain_depth;
+} RENDERER_GRAPH_TRANSITION_CTX;
+
+static void renderer_graph_transition_cb(TEXTURE* texture, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state, void* user_data) {
+    const RENDERER_GRAPH_TRANSITION_CTX* ctx = (const RENDERER_GRAPH_TRANSITION_CTX*)user_data;
+    if (!texture) {
+        return;
+    }
+    // Swapchain color/depth transitions are currently handled inside backend RENDERPASS begin/end.
+    if (ctx && (texture == ctx->swapchain_color || texture == ctx->swapchain_depth)) {
+        return;
+    }
+    renderer_texture_transition(texture, old_state, new_state);
+}
+
+static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_index, void* user_data) {
+    (void)graph;
+    (void)pass_index;
+    RENDERER_VIEW_GRAPH_EXEC_DATA* exec = (RENDERER_VIEW_GRAPH_EXEC_DATA*)user_data;
+    if (!render_view_system_on_render(exec->view_packet->view, exec->view_packet, exec->frame_number, exec->attachment_index)) {
+        PRINT_ERROR("Error rendering view index %u through render graph.", exec->view_index);
+        return false;
+    }
+    return true;
+}
+
+static b8 renderer_execute_views_via_graph(
+    RENDERER_SYSTEM_STATE* state_ptr,
+    RENDER_PACKET* packet,
+    u32 view_count,
+    u8 attachment_index,
+    b8 is_xr) {
+    RENDER_GRAPH* graph = &state_ptr->frame_graph;
+    render_graph_reset(graph);
+
+    TEXTURE* window_color = state_ptr->plugin.window_attachment_get(&state_ptr->plugin, attachment_index);
+    TEXTURE* window_depth = state_ptr->plugin.depth_attachment_get(&state_ptr->plugin, attachment_index);
+
+    RENDERER_GRAPH_TRANSITION_CTX transition_ctx = {
+        .swapchain_color = window_color,
+        .swapchain_depth = window_depth,
+    };
+    render_graph_set_transition_callback(graph, renderer_graph_transition_cb, &transition_ctx);
+
+    RG_RESOURCE_HANDLE color_res = render_graph_import_texture(
+        graph,
+        "swapchain_color",
+        window_color,
+        RHI_RESOURCE_STATE_UNDEFINED,
+        is_xr ? RHI_RESOURCE_STATE_COLOR_ATTACHMENT : RHI_RESOURCE_STATE_PRESENT);
+    RG_RESOURCE_HANDLE depth_res = render_graph_import_texture(
+        graph,
+        "swapchain_depth",
+        window_depth,
+        RHI_RESOURCE_STATE_UNDEFINED,
+        RHI_RESOURCE_STATE_UNDEFINED);
+
+    RENDERER_VIEW_GRAPH_EXEC_DATA exec_data[RENDER_GRAPH_MAX_PASSES];
+    u32 clamped_count = YMIN(view_count, RENDER_GRAPH_MAX_PASSES);
+
+    for (u32 i = 0; i < clamped_count; ++i) {
+        RENDER_VIEW_PACKET* view_packet = &packet->views[i];
+        const RENDER_VIEW* view = view_packet->view;
+        E_RENDER_VIEW_KNOWN_TYPE type = view->type;
+        // Picking follows the mouse, which means nothing in a headset.
+        if (is_xr && type == RENDERER_VIEW_KNOWN_TYPE_PICK) {
+            continue;
+        }
+
+        exec_data[i].view_packet = view_packet;
+        exec_data[i].frame_number = state_ptr->plugin.frame_number;
+        exec_data[i].attachment_index = attachment_index;
+        exec_data[i].view_index = i;
+
+        b8 has_side_effects = false;
+        if (type == RENDERER_VIEW_KNOWN_TYPE_PICK) {
+            has_side_effects = true;
+        }
+
+        u32 pass_idx = render_graph_add_pass(graph, view->name, renderer_graph_view_pass_execute, &exec_data[i], has_side_effects);
+        if (pass_idx == INVALID_ID) {
+            return false;
+        }
+
+        switch (type) {
+            case RENDERER_VIEW_KNOWN_TYPE_SKYBOX:
+                render_graph_pass_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                break;
+            case RENDERER_VIEW_KNOWN_TYPE_WORLD:
+                render_graph_pass_read_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                render_graph_pass_write(graph, pass_idx, depth_res, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
+                break;
+            case RENDERER_VIEW_KNOWN_TYPE_UI:
+                render_graph_pass_read_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                break;
+            case RENDERER_VIEW_KNOWN_TYPE_PICK:
+                // Offscreen pick target and CPU pixel readback (side-effect pass).
+                break;
+            default:
+                graph->passes[pass_idx].has_side_effects = true;
+                render_graph_pass_read_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                break;
+        }
+    }
+
+    if (!render_graph_compile(graph)) {
+        PRINT_ERROR("renderer_execute_views_via_graph: render graph compilation failed.");
+        return false;
+    }
+
+    return render_graph_execute(graph);
+}
+
 // Renders every view once per eye, with eye matrices derived from the views' camera matrices.
 static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet, u8 eye_count) {
     u32 view_count = YMIN(packet->view_count, XR_MAX_PACKET_VIEWS);
@@ -308,19 +441,15 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
         for (u32 i = 0; i < view_count; ++i) {
             RENDER_VIEW_PACKET* view_packet = &packet->views[i];
             E_RENDER_VIEW_KNOWN_TYPE type = view_packet->view->type;
-            // Picking follows the mouse, which means nothing in a headset.
-            if (type == RENDERER_VIEW_KNOWN_TYPE_PICK) {
-                continue;
-            }
             if (type == RENDERER_VIEW_KNOWN_TYPE_WORLD || type == RENDERER_VIEW_KNOWN_TYPE_SKYBOX) {
                 view_packet->projection_matrix = xr_eye_projection(&xr_eye, XR_NEAR_CLIP, XR_FAR_CLIP);
                 view_packet->view_matrix = xr_eye_view(camera_views[i], &xr_eye);
             }
+        }
 
-            if (!render_view_system_on_render(view_packet->view, view_packet, state_ptr->plugin.frame_number, attachment_index)) {
-                PRINT_ERROR("Error rendering view index %i for eye %u.", i, eye);
-                return false;
-            }
+        if (!renderer_execute_views_via_graph(state_ptr, packet, view_count, attachment_index, true)) {
+            PRINT_ERROR("Error rendering views for eye %u.", eye);
+            return false;
         }
     }
     return true;
@@ -365,12 +494,9 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
         u8 eye_count = state_ptr->plugin.xr_eye_count_get ? state_ptr->plugin.xr_eye_count_get(&state_ptr->plugin) : 0;
         if (eye_count == 0) {
             u8 attachment_index = state_ptr->plugin.window_attachment_index_get(&state_ptr->plugin);
-            // Render each view.
-            for (u32 i = 0; i < packet->view_count; ++i) {
-                if (!render_view_system_on_render(packet->views[i].view, &packet->views[i], state_ptr->plugin.frame_number, attachment_index)) {
-                    PRINT_ERROR("Error rendering view index %i.", i);
-                    return false;
-                }
+            if (!renderer_execute_views_via_graph(state_ptr, packet, packet->view_count, attachment_index, false)) {
+                PRINT_ERROR("Error executing frame render graph.");
+                return false;
             }
         } else if (!render_xr_eyes(state_ptr, packet, eye_count)) {
             return false;

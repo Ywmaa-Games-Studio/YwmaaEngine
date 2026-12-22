@@ -57,21 +57,14 @@ This document tracks YwmaaEngine's rendering architecture decisions, completed m
 
 ## Current Work — Phase 4: Declarative Render Graph
 
-### Phase 4a — Core Render Graph Compiler, Barrier Planner & Unit Tests *(In Progress)*
-- Add [`render_graph.h`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.h) and [`render_graph.c`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.c) with zero heap allocations:
-  - Fixed-size imported and transient resource registry (`RENDER_GRAPH_MAX_RESOURCES`).
-  - Pass declarations with `READ`, `WRITE`, and `READ_WRITE` resource accesses and side-effect flags.
-  - Dependency graph construction (RAW, WAW, WAR edges, including out-of-order producer/consumer).
-  - Deterministic topological sort (Kahn's algorithm) with cycle detection.
-  - Backward dead-pass culling seeded from side-effecting passes and writes to imported resources.
-  - Automatic per-pass pre-barrier and epilogue barrier planning emitting `renderer_texture_transition()` calls (or a custom callback for testing/backends).
-- Unit tests in `test/src/renderer/render_graph_tests.c` verifying linear chains, out-of-order sorting, dead-pass culling, and cycle detection.
+### Completed Sub-Phases
 
-### Phase 4b — Migrate `renderer_draw_frame()` to Render Graph *(Next)*
-- Express `skybox`, `world`, `ui`, and `pick` views as declarative graph passes for both desktop and OpenXR per-eye rendering.
-- Replace hardcoded pass ordering and manual transition assumptions with graph-driven execution.
+| Sub-phase | Commit | Summary |
+| --- | --- | --- |
+| **4a** | `21fc170` | Added [`render_graph.h`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.h) / [`render_graph.c`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.c) (zero heap allocations, RAW/WAW/WAR edges, Kahn's topological sort, cycle detection, dead-pass culling, automatic pre-pass/epilogue barrier planning) and 4 unit tests (63/63 passing) |
+| **4b** | *(current)* | Migrated `renderer_draw_frame()` (desktop and OpenXR per-eye) to execute `skybox`, `world`, `ui`, and `pick` views through `RENDER_GRAPH` via `renderer_execute_views_via_graph()` and exposed `renderer_frame_graph_get()` |
 
-### Phase 4c — Transient Render-Target Pooling & Auto-Resize *(Planned)*
+### Phase 4c — Transient Render-Target Pooling & Auto-Resize *(Next)*
 - Pool GPU textures for `RG_RESOURCE_KIND_TRANSIENT` resources by descriptor (`RHI_TEXTURE_DESC`) with frame-lifetime aliasing.
 - Automatically allocate/recreate transient attachments on viewport or XR eye size changes.
 

@@ -21,14 +21,14 @@ Module['uiDom'] = (function () {
 
     // E_UI_HTML_OP
     const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6, OP_SET_THEME = 7,
-          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11;
+          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12;
     // E_UI_HTML_EVENT
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
-          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8;
+          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9;
     // E_UI_BOX_FLAGS
-    const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40;
+    const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80;
     // E_UI_ROLE
-    const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5;
+    const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6;
 
     const nodes = [];  // handle -> element
     const decoder = new TextDecoder();
@@ -64,6 +64,7 @@ Module['uiDom'] = (function () {
 .ui-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
 .ui-scroll::-webkit-scrollbar-track { background: var(--ui-scrollbar-track, rgba(255,255,255,0.05)); border-radius: 4px; }
 .ui-scroll::-webkit-scrollbar-thumb { background: var(--ui-scrollbar-thumb, rgba(255,255,255,0.25)); border-radius: 4px; }
+.ui-image { object-fit: contain; user-select: none; -webkit-user-drag: none; }
 `;
 
     function ensureRoot() {
@@ -84,13 +85,44 @@ Module['uiDom'] = (function () {
         root.addEventListener('focusout', onBlur);
         root.addEventListener('keydown', onKeyDown);
         document.addEventListener('pointermove', onPointerTrack, { passive: true });
-        document.addEventListener('pointerdown', onPointerTrack, { passive: true });
+        document.addEventListener('pointerdown', onPointerDown, { passive: true });
+        document.addEventListener('pointerup', onPointerUp, { passive: true });
         document.addEventListener('pointerleave', onPointerLeave, { passive: true });
         return root;
     }
 
+    let dragHandle = 0, dragLastX = 0, dragLastY = 0;
+
     function onPointerTrack(e) {
         pointerOver = !!root && e.target !== root && root.contains(e.target);
+        if (dragHandle) {
+            const dx = e.clientX - dragLastX, dy = e.clientY - dragLastY;
+            dragLastX = e.clientX;
+            dragLastY = e.clientY;
+            if (dx || dy) pushFloatEvent(EVENT_DRAG, dragHandle, dx, dy);
+        }
+    }
+
+    function onPointerDown(e) {
+        pointerOver = !!root && e.target !== root && root.contains(e.target);
+        const dragEl = e.target && e.target.closest ? e.target.closest('[data-ui-draggable="1"]') : null;
+        if (dragEl && root && root.contains(dragEl) && !e.target.closest('.ui-button')) {
+            dragHandle = dragEl._uiHandle || 0;
+            dragLastX = e.clientX;
+            dragLastY = e.clientY;
+        }
+        // Dismiss open popups/dropdowns when clicking outside floating menus and buttons.
+        if (root && root.querySelector('[style*="z-index:100"]')) {
+            const inButton = e.target && e.target.closest && e.target.closest('.ui-button');
+            const inPopup = e.target && e.target.closest && e.target.closest('[style*="z-index:100"]');
+            if (!inButton && !inPopup) {
+                pushEvent(EVENT_OUTSIDE_CLICK, 0);
+            }
+        }
+    }
+
+    function onPointerUp() {
+        dragHandle = 0;
     }
 
     function onPointerLeave() {
@@ -98,7 +130,7 @@ Module['uiDom'] = (function () {
     }
 
     function pushEventBytes(type, handle, bytes) {
-        if (!eventsPointer || !handle) return;
+        if (!eventsPointer || (!handle && type !== EVENT_OUTSIDE_CLICK)) return;
         const length = bytes ? bytes.length : 0;
         const words = 3 + ((length + 3) >> 2);
         const heap = HEAPU32, base = eventsPointer >> 2;
@@ -229,6 +261,10 @@ Module['uiDom'] = (function () {
             el.className = 'ui-box ui-input';
             el.spellcheck = false;
             el.autocomplete = 'off';
+        } else if (role === ROLE_IMAGE) {
+            el = document.createElement('img');
+            el.className = 'ui-box ui-image';
+            el.draggable = false;
         } else {
             el = document.createElement('div');
             el.className = 'ui-box';
@@ -282,6 +318,7 @@ Module['uiDom'] = (function () {
     function setFlags(handle, flags) {
         const el = nodes[handle];
         if (!el) return;
+        if (flags & FLAG_DRAGGABLE) el.dataset.uiDraggable = '1'; else delete el.dataset.uiDraggable;
         const target = el._uiInput || el;
         if (target.tagName === 'BUTTON' || target.tagName === 'INPUT') {
             target.disabled = (flags & FLAG_DISABLED) !== 0;
@@ -325,7 +362,8 @@ Module['uiDom'] = (function () {
                 case OP_SET_TEXT:
                 case OP_SET_STYLE:
                 case OP_SET_THEME:
-                case OP_SET_TOOLTIP: {
+                case OP_SET_TOOLTIP:
+                case OP_SET_IMAGE: {
                     const length = words[i + 2];
                     const text = readString((i + 3) * 4, length);
                     if (op === OP_SET_TEXT) setText(handle, text);
@@ -334,6 +372,11 @@ Module['uiDom'] = (function () {
                         const el = nodes[handle];
                         if (el) {
                             if (text) el.title = text; else el.removeAttribute('title');
+                        }
+                    } else if (op === OP_SET_IMAGE) {
+                        const el = nodes[handle];
+                        if (el) {
+                            if (text) el.src = text; else el.removeAttribute('src');
                         }
                     } else if (nodes[handle]) nodes[handle].style.cssText = text;
                     i += 3 + ((length + 3) >> 2);

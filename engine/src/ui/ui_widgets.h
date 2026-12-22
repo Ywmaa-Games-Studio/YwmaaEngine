@@ -123,4 +123,17 @@ typedef struct UI_VLIST_RANGE {
 // Virtualised vertical list: creates only the visible rows plus top/bottom spacers.
 YAPI UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height, f32 viewport_height);
 YAPI void ui_vlist_end(void);
+
+// Image box: uses texture_map (TEXTURE_MAP*) on RENDERED and image_source URL on HTML.
+YAPI UI_BOX* ui_image(const char* label, void* texture_map, const char* image_source, f32 width, f32 height);
+
+// Tree node row. If it returns true (not leaf and *expanded is true), build children and call
+// ui_tree_item_end(). If it returns false, do not call ui_tree_item_end().
+YAPI b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf);
+YAPI void ui_tree_item_end(void);
+
+// Floating draggable window with title bar and optional close button. If it returns true,
+// build contents and call ui_window_end(). position and size may be modified by dragging.
+YAPI b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open);
+YAPI void ui_window_end(void);
 //END Content

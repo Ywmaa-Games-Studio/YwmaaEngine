@@ -38,7 +38,8 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_SCROLL_Y = 0x08,
     UI_BOX_FLAG_CLIP = 0x10,
     UI_BOX_FLAG_FLOATING = 0x20,
-    UI_BOX_FLAG_DISABLED = 0x40
+    UI_BOX_FLAG_DISABLED = 0x40,
+    UI_BOX_FLAG_DRAGGABLE = 0x80
 } E_UI_BOX_FLAGS;
 
 typedef enum E_UI_AXIS {

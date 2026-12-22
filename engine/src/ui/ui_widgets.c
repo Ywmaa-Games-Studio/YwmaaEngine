@@ -722,6 +722,206 @@ void ui_vlist_end(void) {
     ui_scroll_end();
 }
 //END Dropdown, tabs, tooltip, virtualised list
+
+//START Image, tree item, window
+UI_BOX* ui_image(const char* label, void* texture_map, const char* image_source, f32 width, f32 height) {
+    theme_ensure();
+    UI_BOX* box = ui_box_make(label, 0);
+    if (!box) return 0;
+    box->role = UI_ROLE_IMAGE;
+    box->size[UI_AXIS_X] = UI_FIXED(width);
+    box->size[UI_AXIS_Y] = UI_FIXED(height);
+    box->style.texture = texture_map;
+    box->style.image_source = image_source;
+    box->style.image_uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
+    return box;
+}
+
+b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
+    theme_ensure();
+    UI_BOX* container = ui_box_begin(label, 0);
+    if (!container) return false;
+    container->layout.axis = UI_AXIS_Y;
+    container->layout.gap = g_theme.gap * 0.25f;
+    container->size[UI_AXIS_X] = UI_GROW(1);
+
+    b8 open = !is_leaf && expanded && *expanded;
+    u32 display_len = ui_label_display_length(label);
+    char row_text[256];
+    const char* prefix = is_leaf ? "   " : (open ? "v  " : ">  ");
+    u32 plen = 3;
+    for (u32 i = 0; i < plen; ++i) row_text[i] = prefix[i];
+    u32 copy_len = display_len < sizeof(row_text) - plen - 1 ? display_len : (u32)sizeof(row_text) - plen - 1;
+    for (u32 i = 0; i < copy_len; ++i) row_text[plen + i] = label[i];
+    row_text[plen + copy_len] = 0;
+
+    UI_BOX* header = ui_box_make("##header", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    UI_SIGNAL sig = ui_box_signal(header);
+    header->role = UI_ROLE_BUTTON;
+    header->size[UI_AXIS_X] = UI_GROW(1);
+    header->layout.padding = (UI_EDGES){6.0f, 3.0f, 6.0f, 3.0f};
+    Color hbg = color_lerp((Color){{{0.0f, 0.0f, 0.0f, 0.0f}}}, g_theme.button_hot, header->hot_t);
+    header->style.background = color_lerp(hbg, g_theme.button_active, header->active_t);
+    header->style.corner_radius = g_theme.corner_radius * 0.5f;
+    header->style.text_color = g_theme.text;
+    header->style.font_size = g_theme.font_size;
+    ui_box_text_set(header, row_text);
+
+    if (!is_leaf && expanded) {
+        if (sig.clicked) {
+            *expanded = !*expanded;
+            open = *expanded;
+        }
+        if (sig.focused) {
+            u32 kcount = 0;
+            const UI_KEY_EVENT* events = ui_key_events_get(&kcount);
+            for (u32 k = 0; k < kcount; ++k) {
+                if (events[k].type != UI_KEY_EVENT_KEY) continue;
+                if (events[k].key == UI_KEY_RIGHT) {
+                    *expanded = true;
+                    open = true;
+                } else if (events[k].key == UI_KEY_LEFT) {
+                    *expanded = false;
+                    open = false;
+                }
+            }
+        }
+    }
+
+    if (open) {
+        UI_BOX* children = ui_box_begin("##children", 0);
+        if (children) {
+            children->layout.axis = UI_AXIS_Y;
+            children->layout.gap = g_theme.gap * 0.25f;
+            children->layout.padding = (UI_EDGES){18.0f, 2.0f, 0.0f, 2.0f};
+            children->size[UI_AXIS_X] = UI_GROW(1);
+        }
+        return true;
+    }
+
+    ui_box_end();
+    return false;
+}
+
+void ui_tree_item_end(void) {
+    ui_box_end();  // children
+    ui_box_end();  // container
+}
+
+typedef struct UI_WINDOW_DRAG {
+    UI_ID id;
+    Vector2 last_pointer;
+    b8 active;
+} UI_WINDOW_DRAG;
+static UI_WINDOW_DRAG g_window_drags[16];
+
+static UI_WINDOW_DRAG* window_drag_slot(UI_ID id) {
+    for (u32 i = 0; i < 16; ++i) {
+        if (g_window_drags[i].id == id) return &g_window_drags[i];
+    }
+    for (u32 i = 0; i < 16; ++i) {
+        if (g_window_drags[i].id == UI_ID_NONE) {
+            g_window_drags[i].id = id;
+            return &g_window_drags[i];
+        }
+    }
+    return &g_window_drags[0];
+}
+
+b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open) {
+    theme_ensure();
+    if (open && !*open) return false;
+    if (ui_backend_resolve(UI_BACKEND_AUTO) == UI_BACKEND_HTML) {
+        ui_html_scope_begin();
+    }
+    UI_CONTEXT* context = ui_context_get_current();
+    UI_BOX* win = ui_box_begin(title, UI_BOX_FLAG_FLOATING);
+    if (!win) {
+        ui_html_scope_end();
+        return false;
+    }
+    win->layout.axis = UI_AXIS_Y;
+    win->layout.float_offset = position ? *position : (Vector2){{{100.0f, 100.0f}}};
+    if (size && size->x > 0.0f) win->size[UI_AXIS_X] = UI_FIXED(size->x);
+    if (size && size->y > 0.0f) win->size[UI_AXIS_Y] = UI_FIXED(size->y);
+    win->style.background = g_theme.panel_background;
+    win->style.border_color = g_theme.panel_border;
+    win->style.border_width = g_theme.border_width;
+    win->style.corner_radius = g_theme.corner_radius * 1.25f;
+
+    // Title bar (draggable on both RENDERED and HTML).
+    UI_BOX* bar = ui_box_begin("##titlebar", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
+    UI_SIGNAL bar_sig = ui_box_signal(bar);
+    bar->layout.axis = UI_AXIS_X;
+    bar->layout.cross_align = UI_ALIGN_CENTER;
+    bar->layout.gap = g_theme.gap;
+    bar->layout.padding = (UI_EDGES){g_theme.padding, 6.0f, 6.0f, 6.0f};
+    bar->size[UI_AXIS_X] = UI_GROW(1);
+    bar->style.background = g_theme.window_title_bg;
+    bar->style.corner_radius = g_theme.corner_radius;
+
+    UI_BOX* title_box = ui_box_make(0, 0);
+    title_box->role = UI_ROLE_TEXT;
+    title_box->size[UI_AXIS_X] = UI_GROW(1);
+    title_box->style.text_color = g_theme.text;
+    title_box->style.font_size = g_theme.font_size;
+    ui_box_text_set_n(title_box, title, ui_label_display_length(title));
+
+    if (open) {
+        UI_BOX* close_btn = ui_box_make("##close", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+        UI_SIGNAL csig = ui_box_signal(close_btn);
+        close_btn->role = UI_ROLE_BUTTON;
+        close_btn->layout.padding = (UI_EDGES){8.0f, 2.0f, 8.0f, 2.0f};
+        close_btn->style.background = color_lerp(g_theme.button, g_theme.button_hot, close_btn->hot_t);
+        close_btn->style.corner_radius = g_theme.corner_radius * 0.6f;
+        close_btn->style.text_color = g_theme.button_text;
+        close_btn->style.font_size = g_theme.font_size * 0.9f;
+        ui_box_text_set(close_btn, "x");
+        if (csig.clicked) {
+            *open = false;
+        }
+    }
+    ui_box_end();  // titlebar
+
+    if (position && context) {
+        f32 dx = 0.0f, dy = 0.0f;
+        if (ui_box_external_drag(bar, &dx, &dy)) {
+            position->x += dx;
+            position->y += dy;
+            win->layout.float_offset = *position;
+        } else {
+            UI_WINDOW_DRAG* drag = window_drag_slot(bar->id);
+            if (bar_sig.press_started) {
+                drag->active = true;
+                drag->last_pointer = context->input.pointer;
+            } else if (bar_sig.pressed && drag->active) {
+                position->x += context->input.pointer.x - drag->last_pointer.x;
+                position->y += context->input.pointer.y - drag->last_pointer.y;
+                drag->last_pointer = context->input.pointer;
+                win->layout.float_offset = *position;
+            } else if (!bar_sig.pressed) {
+                drag->active = false;
+            }
+        }
+    }
+
+    UI_BOX* body = ui_box_begin("##body", 0);
+    if (body) {
+        body->layout.axis = UI_AXIS_Y;
+        body->layout.gap = g_theme.gap;
+        body->layout.padding = UI_EDGES_ALL(g_theme.padding);
+        body->size[UI_AXIS_X] = UI_GROW(1);
+        if (size && size->y > 0.0f) body->size[UI_AXIS_Y] = UI_GROW(1);
+    }
+    return true;
+}
+
+void ui_window_end(void) {
+    ui_box_end();  // body
+    ui_box_end();  // win
+    ui_html_scope_end();
+}
+//END Image, tree item, window
 //END Controls
 
 //END Content

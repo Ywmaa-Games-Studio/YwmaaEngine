@@ -24,7 +24,8 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_SET_CHECKED, // handle, u32 (0 or 1)
     UI_HTML_OP_SET_RANGE,   // handle, f32 value, f32 min, f32 max (bit-cast to u32)
     UI_HTML_OP_SET_SCROLL,  // handle, f32 x, f32 y (bit-cast to u32)
-    UI_HTML_OP_SET_TOOLTIP  // handle, string
+    UI_HTML_OP_SET_TOOLTIP, // handle, string
+    UI_HTML_OP_SET_IMAGE    // handle, string (img src URL)
 } E_UI_HTML_OP;
 
 // Events from the DOM, written by web/ui_dom.js into a u32 buffer C owns: [0] words of records
@@ -38,7 +39,8 @@ typedef enum E_UI_HTML_EVENT {
     UI_HTML_EVENT_SUBMIT,         // Enter in an <input>
     UI_HTML_EVENT_VALUE_CHANGED,  // 4-byte f32 payload (checkbox 0/1, slider value)
     UI_HTML_EVENT_SCROLL,         // 8-byte {f32 x, f32 y} payload
-    UI_HTML_EVENT_OUTSIDE_CLICK   // click outside an open popup
+    UI_HTML_EVENT_OUTSIDE_CLICK,  // click outside an open popup
+    UI_HTML_EVENT_DRAG            // 8-byte {f32 dx, f32 dy} payload
 } E_UI_HTML_EVENT;
 
 #define UI_HTML_EVENT_HEADER_WORDS 2
@@ -51,6 +53,7 @@ typedef struct UI_HTML_NODE {
     u64 style_hash;    // of the inputs the CSS is made from
     u64 text_hash;
     u64 tooltip_hash;
+    u64 image_hash;
     u64 value_hash;
     u32 flags;
     u32 seen_frame;    // diff number this node was last visited in

@@ -5,12 +5,13 @@
 #include <defines.h>
 #include <string.h>
 #include <core/ymemory.h>
+#include <ui/ui_draw.h>
 #include <ui/ui_html.h>
 #include <ui/ui_widgets.h>
 
 //START Helpers
 typedef struct COMMAND_COUNTS {
-    u32 ops[UI_HTML_OP_SET_TOOLTIP + 1];
+    u32 ops[UI_HTML_OP_SET_IMAGE + 1];
     u32 total;
     u32 last_text_handle;
     char last_text[128];
@@ -26,7 +27,7 @@ static COMMAND_COUNTS commands_read(const UI_HTML_STATE* html, u32 size) {
     u32 i = 0, end = size / 4;
     while (i < end) {
         u32 op = words[i], handle = words[i + 1];
-        if (op == 0 || op > UI_HTML_OP_SET_TOOLTIP) {
+        if (op == 0 || op > UI_HTML_OP_SET_IMAGE) {
             counts.valid = false;
             break;
         }
@@ -454,6 +455,64 @@ u8 ui_html_dropdown_tabs_tooltip_vlist() {
     return true;
 }
 
+u8 ui_html_image_tree_window_nineslice() {
+    html_begin();
+    b8 expanded = true;
+    b8 win_open = true;
+    Vector2 win_pos = {{{100.0f, 80.0f}}};
+    Vector2 win_size = {{{260.0f, 180.0f}}};
+
+    ui_begin_frame(800, 600);
+    UI_BOX* panel = ui_panel_begin("panel", 0);
+    panel->style.image_source = "panel_bg.png";
+    panel->style.nine_slice = UI_EDGES_ALL(8.0f);
+    ui_image("logo", 0, "logo.png", 64.0f, 64.0f);
+    if (ui_tree_item_begin("Root", &expanded, false)) {
+        ui_tree_item_begin("Leaf", 0, true);
+        ui_tree_item_end();
+    }
+    ui_panel_end();
+    if (ui_window_begin("Inspector", &win_pos, &win_size, &win_open)) {
+        ui_label("Inside window");
+        ui_window_end();
+    }
+    ui_end_frame();
+    COMMAND_COUNTS first = commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+    expect_to_be_true(first.valid);
+    expect_should_be(1, first.ops[UI_HTML_OP_SET_IMAGE]);
+
+    // Verify nine-slice CSS output.
+    char css[1024];
+    ui_html_css_build(panel, 0, css, sizeof(css));
+    expect_to_be_true(strstr(css, "border-image-source") != 0);
+    html_end();
+
+    // Verify nine-slice RENDERED emits 9 quads in 1 batch.
+    UI_CONFIG rconfig = {.default_backend = UI_BACKEND_RENDERED};
+    UI_CONTEXT rctx;
+    ui_context_create(&rconfig, &rctx);
+    ui_context_set_current(&rctx);
+    ui_begin_frame(800, 600);
+    UI_BOX* box = ui_box_make("nineslice", 0);
+    box->size[UI_AXIS_X] = UI_FIXED(120.0f);
+    box->size[UI_AXIS_Y] = UI_FIXED(80.0f);
+    static TEXTURE_MAP dummy_map = {0};
+    box->style.texture = &dummy_map;
+    box->style.nine_slice = UI_EDGES_ALL(8.0f);
+    box->style.nine_slice_size = (Vector2){{{64.0f, 64.0f}}};
+    ui_end_frame();
+
+    UI_DRAW_LIST draw_list;
+    ui_draw_list_create(64, &draw_list);
+    UI_DRAW_CONFIG dcfg = {.viewport_width = 800.0f, .viewport_height = 600.0f, .scale = 1.0f};
+    ui_draw_build(&rctx, &dcfg, &draw_list);
+    expect_should_be(9, draw_list.quad_count);
+    expect_should_be(1, draw_list.batch_count);
+    ui_draw_list_destroy(&draw_list);
+    ui_context_destroy(&rctx);
+    return true;
+}
+
 void ui_html_register_tests() {
     test_manager_register_test(ui_html_first_frame_then_idle, "UI HTML: first frame builds the panel, idle frames send nothing");
     test_manager_register_test(ui_html_text_change_only, "UI HTML: a text change sends one command");
@@ -464,4 +523,5 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_html_text_input, "UI HTML: <input> value, focus, typing and Enter");
     test_manager_register_test(ui_html_checkbox_slider_scroll, "UI HTML: checkbox, slider and scroll events");
     test_manager_register_test(ui_html_dropdown_tabs_tooltip_vlist, "UI HTML: dropdown, tabs, tooltip and vlist");
+    test_manager_register_test(ui_html_image_tree_window_nineslice, "UI HTML: image, tree, window and nine-slice");
 }

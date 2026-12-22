@@ -112,6 +112,10 @@ typedef struct UI_CONTEXT {
     u32 pending_value_count;
     UI_EXTERNAL_VALUE external_values[UI_MAX_EXTERNAL_VALUES];
     u32 external_value_count;
+    UI_EXTERNAL_VALUE pending_drags[UI_MAX_EXTERNAL_VALUES];
+    u32 pending_drag_count;
+    UI_EXTERNAL_VALUE external_drags[UI_MAX_EXTERNAL_VALUES];
+    u32 external_drag_count;
     //END Interaction
 
     //START Keyboard focus
@@ -194,6 +198,9 @@ YAPI void ui_event_value(UI_ID id, f32 value);
 YAPI void ui_event_scroll(UI_ID id, f32 x, f32 y);
 // True if an external value event arrived for box this frame; writes it to out_value.
 YAPI b8 ui_box_external_value(const UI_BOX* box, f32* out_value);
+// A drag delta reported by a backend (HTML draggable title bar).
+YAPI void ui_event_drag(UI_ID id, f32 dx, f32 dy);
+YAPI b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);
 // Lets a backend that does its own hit-testing (HTML) report whether the pointer is over its UI.

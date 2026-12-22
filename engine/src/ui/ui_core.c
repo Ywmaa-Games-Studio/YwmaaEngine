@@ -560,6 +560,33 @@ b8 ui_box_external_value(const UI_BOX* box, f32* out_value) {
     return false;
 }
 
+void ui_event_drag(UI_ID id, f32 dx, f32 dy) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || id == UI_ID_NONE) return;
+    for (u32 i = 0; i < context->pending_drag_count; ++i) {
+        if (context->pending_drags[i].id == id) {
+            context->pending_drags[i].value += dx;
+            context->pending_drags[i].secondary += dy;
+            return;
+        }
+    }
+    if (context->pending_drag_count >= UI_MAX_EXTERNAL_VALUES) return;
+    context->pending_drags[context->pending_drag_count++] = (UI_EXTERNAL_VALUE){id, dx, dy, false};
+}
+
+b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE) return false;
+    for (u32 i = 0; i < context->external_drag_count; ++i) {
+        if (context->external_drags[i].id == box->id) {
+            if (out_dx) *out_dx = context->external_drags[i].value;
+            if (out_dy) *out_dy = context->external_drags[i].secondary;
+            return true;
+        }
+    }
+    return false;
+}
+
 //START Keyboard
 static UI_KEY_QUEUE* key_queue_pending(UI_CONTEXT* context) {
     return &context->key_queues[context->key_queue_pending];
@@ -885,6 +912,11 @@ void ui_begin_frame(f32 width, f32 height) {
         }
     }
     context->pending_value_count = 0;
+    context->external_drag_count = context->pending_drag_count;
+    for (u32 i = 0; i < context->pending_drag_count; ++i) {
+        context->external_drags[i] = context->pending_drags[i];
+    }
+    context->pending_drag_count = 0;
     // Keys and nav actions queued since the last frame belong to this one.
     context->key_queue_pending ^= 1;
     key_queue_pending(context)->count = 0;

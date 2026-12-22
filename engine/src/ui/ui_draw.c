@@ -108,7 +108,56 @@ static UI_RECT rect_scale(UI_RECT r, f32 scale) {
     return (UI_RECT){r.x * scale, r.y * scale, r.w * scale, r.h * scale};
 }
 
+static b8 has_nine_slice(const UI_STYLE* s) {
+    return s->texture && s->nine_slice_size.x > 0.0f && s->nine_slice_size.y > 0.0f &&
+           (s->nine_slice.left > 0.0f || s->nine_slice.top > 0.0f || s->nine_slice.right > 0.0f || s->nine_slice.bottom > 0.0f);
+}
+
+static void draw_nine_slice(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+    const UI_STYLE* s = &box->style;
+    UI_RECT r = rect_scale(box->rect, scale);
+    Vector4 tint = s->background.a > 0.0f ? s->background : (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
+    Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_IMAGE, 0.0f}}};
+    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+
+    f32 sl = s->nine_slice.left * scale, sr = s->nine_slice.right * scale;
+    f32 st = s->nine_slice.top * scale, sb = s->nine_slice.bottom * scale;
+    if (sl + sr > r.w && sl + sr > 0.0f) {
+        f32 k = r.w / (sl + sr);
+        sl *= k;
+        sr *= k;
+    }
+    if (st + sb > r.h && st + sb > 0.0f) {
+        f32 k = r.h / (st + sb);
+        st *= k;
+        sb *= k;
+    }
+
+    UI_RECT uv = s->image_uv;
+    if (uv.w <= 0.0f || uv.h <= 0.0f) uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
+    f32 xs[4] = {r.x, r.x + sl, r.x + r.w - sr, r.x + r.w};
+    f32 ys[4] = {r.y, r.y + st, r.y + r.h - sb, r.y + r.h};
+    f32 us[4] = {uv.x, uv.x + uv.w * (s->nine_slice.left / s->nine_slice_size.x),
+                 uv.x + uv.w * (1.0f - s->nine_slice.right / s->nine_slice_size.x), uv.x + uv.w};
+    f32 vs[4] = {uv.y, uv.y + uv.h * (s->nine_slice.top / s->nine_slice_size.y),
+                 uv.y + uv.h * (1.0f - s->nine_slice.bottom / s->nine_slice_size.y), uv.y + uv.h};
+
+    for (u32 gy = 0; gy < 3; ++gy) {
+        if (ys[gy + 1] <= ys[gy]) continue;
+        for (u32 gx = 0; gx < 3; ++gx) {
+            if (xs[gx + 1] <= xs[gx]) continue;
+            UI_VERTEX* v = quad_push(list, (TEXTURE_MAP*)s->texture, scissor);
+            if (!v) return;
+            quad_write(v, xs[gx], ys[gy], xs[gx + 1], ys[gy + 1], us[gx], vs[gy], us[gx + 1], vs[gy + 1], tint, params, none);
+        }
+    }
+}
+
 static void draw_box(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+    if (has_nine_slice(&box->style)) {
+        draw_nine_slice(list, box, scale, scissor);
+        return;
+    }
     b8 has_border = box->style.border_width > 0.0f && box->style.border_color.a > 0.0f;
     if (box->style.background.a <= 0.0f && !has_border) return;
     UI_VERTEX* v = quad_push(list, 0, scissor);
@@ -120,6 +169,23 @@ static void draw_box(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT s
     radius = radius > max_radius ? max_radius : (radius < 0.0f ? 0.0f : radius);
     Vector4 params = {{{radius, has_border ? box->style.border_width * scale : 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
     quad_write(v, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, 0.0f, 0.0f, 0.0f, 0.0f, box->style.background, params, box->style.border_color);
+}
+
+static void draw_image(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+    const UI_STYLE* s = &box->style;
+    if (!s->texture) {
+        draw_box(list, box, scale, scissor);
+        return;
+    }
+    UI_VERTEX* v = quad_push(list, (TEXTURE_MAP*)s->texture, scissor);
+    if (!v) return;
+    UI_RECT r = rect_scale(box->rect, scale);
+    UI_RECT uv = s->image_uv;
+    if (uv.w <= 0.0f || uv.h <= 0.0f) uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
+    Vector4 tint = s->background.a > 0.0f ? s->background : (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
+    Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_IMAGE, 0.0f}}};
+    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+    quad_write(v, r.x, r.y, r.x + r.w, r.y + r.h, uv.x, uv.y, uv.x + uv.w, uv.y + uv.h, tint, params, none);
 }
 
 static Vector4 text_color(const UI_BOX* box) {
@@ -442,6 +508,8 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
             draw_checkbox(list, config, box, scale, scissor);
         } else if (box->role == UI_ROLE_SLIDER) {
             draw_slider(list, box, scale, scissor);
+        } else if (box->role == UI_ROLE_IMAGE) {
+            draw_image(list, box, scale, scissor);
         } else {
             draw_box(list, box, scale, scissor);
             if (box->role == UI_ROLE_TEXT_INPUT) {

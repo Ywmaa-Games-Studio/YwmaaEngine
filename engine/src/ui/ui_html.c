@@ -32,6 +32,11 @@ static u64 style_inputs_hash(const UI_BOX* box, const UI_BOX* parent) {
     hash = hash_bytes(hash, box->size, sizeof(box->size));
     hash = hash_bytes(hash, &box->layout, sizeof(box->layout));
     hash = hash_bytes(hash, &box->style, sizeof(box->style));
+    if (box->style.image_source) {
+        u32 len = 0;
+        while (box->style.image_source[len]) len++;
+        hash = hash_bytes(hash, box->style.image_source, len);
+    }
     return hash;
 }
 //END Hashing
@@ -194,8 +199,22 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
     if (box->flags & UI_BOX_FLAG_SCROLL_Y) css_text(&w, "overflow-y:auto;");
 
     const UI_STYLE* s = &box->style;
+    if (box->flags & UI_BOX_FLAG_DRAGGABLE) css_text(&w, "cursor:move;user-select:none;-webkit-user-select:none;");
     if (s->background.a > 0.0f) css_color(&w, "background-color", s->background);
-    if (s->border_width > 0.0f) {
+    if (s->image_source && s->image_source[0] &&
+        (s->nine_slice.left > 0.0f || s->nine_slice.top > 0.0f || s->nine_slice.right > 0.0f || s->nine_slice.bottom > 0.0f)) {
+        css_text(&w, "border-style:solid;border-image-source:url(\"");
+        css_text(&w, s->image_source);
+        css_text(&w, "\");border-image-slice:");
+        css_number(&w, s->nine_slice.top); css_text(&w, " ");
+        css_number(&w, s->nine_slice.right); css_text(&w, " ");
+        css_number(&w, s->nine_slice.bottom); css_text(&w, " ");
+        css_number(&w, s->nine_slice.left); css_text(&w, " fill;border-image-width:");
+        css_number(&w, s->nine_slice.top); css_text(&w, "px ");
+        css_number(&w, s->nine_slice.right); css_text(&w, "px ");
+        css_number(&w, s->nine_slice.bottom); css_text(&w, "px ");
+        css_number(&w, s->nine_slice.left); css_text(&w, "px;border-image-repeat:stretch;");
+    } else if (s->border_width > 0.0f) {
         css_px(&w, "border-width", s->border_width);
         css_text(&w, "border-style:solid;");
         css_color(&w, "border-color", s->border_color);
@@ -282,6 +301,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         node->style_hash = 0;
         node->text_hash = HASH_START;  // a new element has no text
         node->tooltip_hash = HASH_START;
+        node->image_hash = HASH_START;
         node->value_hash = 0;
         node->flags = 0xFFFFFFFFu;
     }
@@ -319,7 +339,19 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         node->tooltip_hash = tooltip_hash;
     }
 
-    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE);
+    if (box->role == UI_ROLE_IMAGE) {
+        u32 img_len = 0;
+        if (box->style.image_source) {
+            while (box->style.image_source[img_len]) img_len++;
+        }
+        u64 img_hash = img_len ? hash_bytes(HASH_START, box->style.image_source, img_len) ^ img_len : HASH_START;
+        if (img_hash != node->image_hash) {
+            command_string(state, UI_HTML_OP_SET_IMAGE, index, box->style.image_source ? box->style.image_source : "", img_len);
+            node->image_hash = img_hash;
+        }
+    }
+
+    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE);
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
         command_words(state, words, 3);
@@ -426,6 +458,11 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
         const char* text = (const char*)&records[i + 3];
         // Handles are checked against the boxes they were made for, so an event from an element
         // that is already gone does nothing.
+        if (type == UI_HTML_EVENT_OUTSIDE_CLICK) {
+            ui_event_outside_click();
+            i += words;
+            continue;
+        }
         UI_ID id = ui_html_handle_id(state, handle);
         if (id != UI_ID_NONE) {
             switch (type) {
@@ -458,6 +495,13 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
                     break;
                 case UI_HTML_EVENT_OUTSIDE_CLICK:
                     ui_event_outside_click();
+                    break;
+                case UI_HTML_EVENT_DRAG:
+                    if (length >= 8) {
+                        f32 delta[2] = {0.0f, 0.0f};
+                        ycopy_memory(delta, text, sizeof(delta));
+                        ui_event_drag(id, delta[0], delta[1]);
+                    }
                     break;
                 default: break;
             }

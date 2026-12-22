@@ -1101,6 +1101,22 @@ b8 ui_custom_pointer(const UI_BOX* box, Vector2* out_local_pos, b8* out_down, b8
     return true;
 }
 //END Custom canvas
+
+//START Viewport
+UI_RECT ui_viewport(const char* label, void* texture_map, f32 width, f32 height) {
+    theme_ensure();
+    UI_BOX* box = ui_box_make(label, 0);
+    if (!box) return (UI_RECT){0};
+    box->role = UI_ROLE_VIEWPORT;
+    box->size[UI_AXIS_X] = width > 0.0f ? UI_FIXED(width) : UI_GROW(1);
+    box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
+    box->style.texture = texture_map;
+    box->style.image_uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
+    box->style.border_width = g_theme.border_width;
+    box->style.border_color = g_theme.panel_border;
+    return box->rect;
+}
+//END Viewport
 //END Image, tree item, window
 //END Controls
 

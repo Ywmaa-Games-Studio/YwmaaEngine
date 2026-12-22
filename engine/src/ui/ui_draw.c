@@ -643,6 +643,12 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
             draw_image(list, box, scale, scissor);
         } else if (box->role == UI_ROLE_CUSTOM) {
             draw_custom(list, config, box, scale, scissor);
+        } else if (box->role == UI_ROLE_VIEWPORT) {
+            if (box->style.texture) {
+                draw_image(list, box, scale, scissor);
+            } else {
+                draw_box(list, box, scale, scissor);
+            }
         } else {
             draw_box(list, box, scale, scissor);
             if (box->role == UI_ROLE_TEXT_INPUT) {

@@ -42,7 +42,8 @@ typedef enum E_UI_HTML_EVENT {
     UI_HTML_EVENT_SCROLL,         // 8-byte {f32 x, f32 y} payload
     UI_HTML_EVENT_OUTSIDE_CLICK,  // click outside an open popup
     UI_HTML_EVENT_DRAG,           // 8-byte {f32 dx, f32 dy} payload
-    UI_HTML_EVENT_POINTER         // 16-byte {f32 x, f32 y, u32 buttons, u32 phase} payload
+    UI_HTML_EVENT_POINTER,        // 16-byte {f32 x, f32 y, u32 buttons, u32 phase} payload
+    UI_HTML_EVENT_RECT            // 16-byte {f32 x, f32 y, f32 w, f32 h} payload (ResizeObserver)
 } E_UI_HTML_EVENT;
 
 #define UI_HTML_EVENT_HEADER_WORDS 2

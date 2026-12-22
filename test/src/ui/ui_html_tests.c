@@ -581,6 +581,36 @@ u8 ui_paint_and_html_canvas() {
     return true;
 }
 
+u8 ui_html_viewport_rect_sync() {
+    html_begin();
+    ui_begin_frame(800, 600);
+    ui_panel_begin("p", 0);
+    ui_viewport("view3d", 0, 320, 200);
+    UI_BOX* vp = ui_last_box();
+    ui_panel_end();
+    ui_end_frame();
+    COMMAND_COUNTS first = commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+    expect_to_be_true(first.valid);
+
+    u32 handle = (u32)(vp - g_html_context.boxes);
+    u32 events[32] = {0, 30};
+    f32 rect_vals[4] = {10.0f, 20.0f, 320.0f, 200.0f};
+    event_write_floats(events, UI_HTML_EVENT_RECT, handle, rect_vals, 4);
+    ui_html_events_apply(&g_html, events);
+
+    ui_begin_frame(800, 600);
+    ui_panel_begin("p", 0);
+    UI_RECT r = ui_viewport("view3d", 0, 320, 200);
+    ui_panel_end();
+    ui_end_frame();
+    expect_float_to_be(10.0f, r.x);
+    expect_float_to_be(20.0f, r.y);
+    expect_float_to_be(320.0f, r.w);
+    expect_float_to_be(200.0f, r.h);
+    html_end();
+    return true;
+}
+
 void ui_html_register_tests() {
     test_manager_register_test(ui_html_first_frame_then_idle, "UI HTML: first frame builds the panel, idle frames send nothing");
     test_manager_register_test(ui_html_text_change_only, "UI HTML: a text change sends one command");
@@ -593,4 +623,5 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_html_dropdown_tabs_tooltip_vlist, "UI HTML: dropdown, tabs, tooltip and vlist");
     test_manager_register_test(ui_html_image_tree_window_nineslice, "UI HTML: image, tree, window and nine-slice");
     test_manager_register_test(ui_paint_and_html_canvas, "UI paint: hashing, HTML idle and RENDERED quads");
+    test_manager_register_test(ui_html_viewport_rect_sync, "UI HTML: viewport ResizeObserver rect sync");
 }

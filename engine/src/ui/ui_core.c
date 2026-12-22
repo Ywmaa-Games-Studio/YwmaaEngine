@@ -635,6 +635,19 @@ b8 ui_box_external_pointer(const UI_BOX* box, UI_EXTERNAL_POINTER* out_pointer) 
     return found;
 }
 
+void ui_event_rect(UI_ID id, UI_RECT rect) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || id == UI_ID_NONE) return;
+    for (u32 i = 0; i < context->pending_rect_count; ++i) {
+        if (context->pending_rects[i].id == id) {
+            context->pending_rects[i].rect = rect;
+            return;
+        }
+    }
+    if (context->pending_rect_count >= UI_MAX_EXTERNAL_VALUES) return;
+    context->pending_rects[context->pending_rect_count++] = (UI_EXTERNAL_RECT){id, rect};
+}
+
 //START Keyboard
 static UI_KEY_QUEUE* key_queue_pending(UI_CONTEXT* context) {
     return &context->key_queues[context->key_queue_pending];
@@ -1051,6 +1064,11 @@ void ui_begin_frame(f32 width, f32 height) {
         context->external_pointers[i] = context->pending_pointers[i];
     }
     context->pending_pointer_count = 0;
+    for (u32 i = 0; i < context->pending_rect_count; ++i) {
+        UI_BOX* target = ui_box_from_id(context->pending_rects[i].id);
+        if (target) target->rect = context->pending_rects[i].rect;
+    }
+    context->pending_rect_count = 0;
     // Keys and nav actions queued since the last frame belong to this one.
     context->key_queue_pending ^= 1;
     key_queue_pending(context)->count = 0;

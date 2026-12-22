@@ -67,6 +67,11 @@ typedef struct UI_EXTERNAL_POINTER {
     u32 phase;  // 0: move, 1: down, 2: up
 } UI_EXTERNAL_POINTER;
 
+typedef struct UI_EXTERNAL_RECT {
+    UI_ID id;
+    UI_RECT rect;
+} UI_EXTERNAL_RECT;
+
 // Queued keyboard input: filled between frames, handed to the frame that follows.
 typedef struct UI_KEY_QUEUE {
     UI_KEY_EVENT events[UI_MAX_KEY_EVENTS];
@@ -134,6 +139,8 @@ typedef struct UI_CONTEXT {
     u32 pending_pointer_count;
     UI_EXTERNAL_POINTER external_pointers[UI_MAX_EXTERNAL_VALUES];
     u32 external_pointer_count;
+    UI_EXTERNAL_RECT pending_rects[UI_MAX_EXTERNAL_VALUES];
+    u32 pending_rect_count;
     //END Interaction
 
     //START Keyboard focus
@@ -227,6 +234,8 @@ YAPI b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy);
 // Raw local pointer events reported by a backend (HTML custom <canvas>).
 YAPI void ui_event_pointer(UI_ID id, f32 x, f32 y, u32 buttons, u32 phase);
 YAPI b8 ui_box_external_pointer(const UI_BOX* box, UI_EXTERNAL_POINTER* out_pointer);
+// Viewport/element rectangle reported by a backend (HTML ResizeObserver).
+YAPI void ui_event_rect(UI_ID id, UI_RECT rect);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);
 // Lets a backend that does its own hit-testing (HTML) report whether the pointer is over its UI.

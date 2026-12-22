@@ -24,11 +24,11 @@ Module['uiDom'] = (function () {
           OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13;
     // E_UI_HTML_EVENT
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
-          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10;
+          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80;
     // E_UI_ROLE
-    const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6, ROLE_CUSTOM = 7;
+    const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6, ROLE_CUSTOM = 7, ROLE_VIEWPORT = 8;
 
     const nodes = [];  // handle -> element
     const decoder = new TextDecoder();
@@ -66,6 +66,7 @@ Module['uiDom'] = (function () {
 .ui-scroll::-webkit-scrollbar-thumb { background: var(--ui-scrollbar-thumb, rgba(255,255,255,0.25)); border-radius: 4px; }
 .ui-image { object-fit: contain; user-select: none; -webkit-user-drag: none; }
 .ui-custom { display: block; cursor: crosshair; touch-action: none; }
+.ui-viewport { background: transparent; pointer-events: none; }
 `;
 
     function ensureRoot() {
@@ -333,6 +334,26 @@ Module['uiDom'] = (function () {
         el.addEventListener('pointerup', (e) => { send(e, 2); });
     }
 
+    let resizeObserver = null;
+    function ensureResizeObserver() {
+        if (resizeObserver || typeof ResizeObserver === 'undefined') return resizeObserver;
+        resizeObserver = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+                const el = entry.target;
+                if (!el || !el._uiHandle) continue;
+                const r = el.getBoundingClientRect();
+                const buf = new ArrayBuffer(16);
+                const view = new DataView(buf);
+                view.setFloat32(0, r.left, true);
+                view.setFloat32(4, r.top, true);
+                view.setFloat32(8, r.width, true);
+                view.setFloat32(12, r.height, true);
+                pushEventBytes(EVENT_RECT, el._uiHandle, new Uint8Array(buf));
+            }
+        });
+        return resizeObserver;
+    }
+
     function create(handle, role) {
         let el;
         if (role === ROLE_BUTTON) {
@@ -374,6 +395,11 @@ Module['uiDom'] = (function () {
             el.className = 'ui-box ui-custom';
             el.tabIndex = 0;
             bindCanvasPointer(el, handle);
+        } else if (role === ROLE_VIEWPORT) {
+            el = document.createElement('div');
+            el.className = 'ui-box ui-viewport';
+            const ro = ensureResizeObserver();
+            if (ro) ro.observe(el);
         } else {
             el = document.createElement('div');
             el.className = 'ui-box';
@@ -386,7 +412,10 @@ Module['uiDom'] = (function () {
 
     function remove(handle) {
         const el = nodes[handle];
-        if (el) el.remove();
+        if (el) {
+            if (resizeObserver && el.classList && el.classList.contains('ui-viewport')) resizeObserver.unobserve(el);
+            el.remove();
+        }
         nodes[handle] = undefined;
     }
 

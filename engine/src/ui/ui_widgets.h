@@ -151,4 +151,7 @@ YAPI void ui_modal_end(void);
 YAPI UI_BOX* ui_custom_canvas(const char* label, const char* accessible_label, f32 width, f32 height, const UI_PAINT_LIST* paint);
 // Local pointer state for a custom canvas (works on both RENDERED and HTML).
 YAPI b8 ui_custom_pointer(const UI_BOX* box, Vector2* out_local_pos, b8* out_down, b8* out_pressed, b8* out_released);
+
+// Reserves a rectangle for engine rendering (texture on RENDERED; transparent hole + ResizeObserver on HTML).
+YAPI UI_RECT ui_viewport(const char* label, void* texture_map, f32 width, f32 height);
 //END Content

@@ -536,6 +536,13 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
                         ui_event_pointer(id, xy[0], xy[1], bp[0], bp[1]);
                     }
                     break;
+                case UI_HTML_EVENT_RECT:
+                    if (length >= 16) {
+                        UI_RECT rect = {0};
+                        ycopy_memory(&rect, text, sizeof(UI_RECT));
+                        ui_event_rect(id, rect);
+                    }
+                    break;
                 default: break;
             }
         }

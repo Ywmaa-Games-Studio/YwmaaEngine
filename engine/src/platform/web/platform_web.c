@@ -38,7 +38,20 @@ typedef struct PLATFORM_STATE {
     i32 width;
     i32 height;
     f64 pixel_ratio;  // canvas pixels per CSS pixel
+    f64 canvas_left, canvas_top;  // the canvas's position in the viewport, CSS pixels
 } PLATFORM_STATE;
+
+// The canvas's top-left corner in the viewport, for events listened to on the window.
+EM_JS(void, web_canvas_client_offset, (f64* out_left, f64* out_top), {
+    const rect = Module['canvas'] ? Module['canvas'].getBoundingClientRect() : { left: 0, top: 0 };
+    HEAPF64[out_left >> 3] = rect.left;
+    HEAPF64[out_top >> 3] = rect.top;
+})
+
+// Keyboard focus is in an HTML UI panel (web/ui_dom.js): keys belong to the browser there.
+EM_JS(int, web_ui_has_focus, (void), {
+    return Module.uiDom && Module.uiDom.hasFocus() ? 1 : 0;
+})
 
 static PLATFORM_STATE *state_ptr;
 static E_KEYS translate_keycode(DOM_PK_CODE_TYPE keycode);
@@ -97,12 +110,20 @@ static void canvas_fit(i32 fallback_width, i32 fallback_height) {
         state_ptr->height = fallback_height;
     }
     emscripten_set_canvas_element_size(web_canvas_name, state_ptr->width, state_ptr->height);
+    // Through locals: HEAPF64 needs 8-byte alignment, which the state block doesn't promise.
+    f64 left = 0.0, top = 0.0;
+    web_canvas_client_offset(&left, &top);
+    state_ptr->canvas_left = left;
+    state_ptr->canvas_top = top;
 }
 
+// Listened to on the window, so drags still track outside the canvas; positions are made
+// relative to the canvas. Returns EM_FALSE so HTML UI panels keep working normally.
 static EM_BOOL mouse_move_callback(int eventType, const EmscriptenMouseEvent *e, void *userData) {
-    // e->targetX/Y are relative to the canvas element, in CSS pixels
-    input_process_mouse_move((i32)(e->targetX * state_ptr->pixel_ratio), (i32)(e->targetY * state_ptr->pixel_ratio));
-    return EM_TRUE;
+    f64 x = (e->clientX - state_ptr->canvas_left) * state_ptr->pixel_ratio;
+    f64 y = (e->clientY - state_ptr->canvas_top) * state_ptr->pixel_ratio;
+    input_process_mouse_move((i32)x, (i32)y);
+    return EM_FALSE;
 }
 
 static EM_BOOL emscripten_mouse_button_callback(int eventType,const EmscriptenMouseEvent* e,void* userData) {
@@ -121,8 +142,11 @@ static EM_BOOL emscripten_mouse_button_callback(int eventType,const EmscriptenMo
             break;
     }
 
+    if (mouse_button == BUTTON_MAX_BUTTONS) return EM_FALSE;
     input_process_button(mouse_button, pressed);
-    return EM_TRUE;
+    // Presses come from the canvas only, so a press on an HTML panel never reaches the game.
+    // Releases come from the window and stay unhandled, so the browser still sees them.
+    return pressed ? EM_TRUE : EM_FALSE;
 }
 
 static EM_BOOL wheel_callback(int eventType, const EmscriptenWheelEvent *e, void *userData) {
@@ -147,6 +171,9 @@ bool key_callback(int eventType, const EmscriptenKeyboardEvent *e, void *userDat
     int dom_pk_code = emscripten_compute_dom_pk_code(e->code);
     E_KEYS key = translate_keycode(dom_pk_code);
     b8 pressed = (eventType == EMSCRIPTEN_EVENT_KEYDOWN);
+    // While an HTML UI element has focus, key presses are its (typing, Enter on a button).
+    // Releases still go through, so no key stays held in the engine.
+    if (pressed && web_ui_has_focus()) return 0;
     // Pass to the input subsystem for processing.
     input_process_key(key, pressed);
   //printf("%s, key: \"%s\" (printable: %s), code: \"%s\" = %s (%d), location: %i,%s%s%s%s repeat: %d, locale: \"%s\", char: \"%s\", charCode: %u (interpreted: %d), keyCode: %s(%u), which: %u\n",
@@ -198,15 +225,14 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, EM_TRUE, key_callback);
     emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, false, resize_callback);
 
-    // Use the canvas name for movement so coordinates are relative to the element
+    // Moves and releases on the window, so drags that leave the canvas still track and end.
     emscripten_set_mousemove_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, EM_TRUE, mouse_move_callback);
+    emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, EM_TRUE, emscripten_mouse_button_callback);
 
-    // Wheel events are usually better captured on the window or canvas
-    emscripten_set_wheel_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, EM_TRUE, wheel_callback);
-
-    emscripten_set_mousedown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, EM_TRUE, emscripten_mouse_button_callback);
-
-    emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL,EM_TRUE, emscripten_mouse_button_callback);
+    // Presses and the wheel on the canvas only: over an HTML UI panel they belong to the panel
+    // (clicks, text selection, scrolling).
+    emscripten_set_wheel_callback(web_canvas_name, 0, EM_TRUE, wheel_callback);
+    emscripten_set_mousedown_callback(web_canvas_name, NULL, EM_TRUE, emscripten_mouse_button_callback);
 
     // Fire initial resize event
     EVENT_CONTEXT context;

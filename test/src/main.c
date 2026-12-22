@@ -6,6 +6,7 @@
 #include "ui/ui_text_layout_tests.h"
 #include "ui/ui_html_tests.h"
 #include "ui/ui_text_edit_tests.h"
+#include "renderer/render_graph_tests.h"
 
 #include <core/logger.h>
 #include <core/ymemory.h>
@@ -28,6 +29,7 @@ int main() {
     ui_text_layout_register_tests();
     ui_html_register_tests();
     ui_text_edit_register_tests();
+    render_graph_register_tests();
 
 
     PRINT_DEBUG("Starting tests...");

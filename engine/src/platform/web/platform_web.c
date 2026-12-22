@@ -37,6 +37,7 @@ const char* web_canvas_name = "#RenderingSurface";
 typedef struct PLATFORM_STATE {
     i32 width;
     i32 height;
+    f64 pixel_ratio;  // canvas pixels per CSS pixel
 } PLATFORM_STATE;
 
 static PLATFORM_STATE *state_ptr;
@@ -82,9 +83,25 @@ int emscripten_key_event_is_printable_character(const EmscriptenKeyboardEvent *k
   return number_of_characters_in_utf8_string(keyEvent->key) == 1;
 }
 
+// Sizes the canvas's drawing buffer to its displayed size, so nothing is stretched and mouse
+// positions (CSS pixels, scaled by pixel_ratio) match framebuffer pixels.
+static void canvas_fit(i32 fallback_width, i32 fallback_height) {
+    f64 css_width = 0.0, css_height = 0.0;
+    state_ptr->pixel_ratio = emscripten_get_device_pixel_ratio();
+    if (state_ptr->pixel_ratio <= 0.0) state_ptr->pixel_ratio = 1.0;
+    if (emscripten_get_element_css_size(web_canvas_name, &css_width, &css_height) == EMSCRIPTEN_RESULT_SUCCESS && css_width >= 1.0 && css_height >= 1.0) {
+        state_ptr->width = (i32)(css_width * state_ptr->pixel_ratio + 0.5);
+        state_ptr->height = (i32)(css_height * state_ptr->pixel_ratio + 0.5);
+    } else {
+        state_ptr->width = fallback_width;
+        state_ptr->height = fallback_height;
+    }
+    emscripten_set_canvas_element_size(web_canvas_name, state_ptr->width, state_ptr->height);
+}
+
 static EM_BOOL mouse_move_callback(int eventType, const EmscriptenMouseEvent *e, void *userData) {
-    // e->targetX/Y are relative to the canvas element
-    input_process_mouse_move((i32)e->targetX, (i32)e->targetY);
+    // e->targetX/Y are relative to the canvas element, in CSS pixels
+    input_process_mouse_move((i32)(e->targetX * state_ptr->pixel_ratio), (i32)(e->targetY * state_ptr->pixel_ratio));
     return EM_TRUE;
 }
 
@@ -146,9 +163,10 @@ bool resize_callback(int eventType, const EmscriptenUiEvent *e, void *userData) 
     //emscripten_event_type_to_string(eventType), e->detail, e->documentBodyClientWidth, e->documentBodyClientHeight,
     //e->windowInnerWidth, e->windowInnerHeight, e->scrollTop, e->scrollLeft);
 
+    canvas_fit(state_ptr->width, state_ptr->height);
     EVENT_CONTEXT context;
-    context.data.u16[0] = e->documentBodyClientWidth;
-    context.data.u16[1] = e->documentBodyClientHeight;
+    context.data.u16[0] = (u16)state_ptr->width;
+    context.data.u16[1] = (u16)state_ptr->height;
     event_fire(EVENT_CODE_RESIZED, 0, context);
 
   return 0;
@@ -169,7 +187,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     state_ptr = state;
     // Get the canvas element
     PRINT_DEBUG("Web Platform system startup");
-    emscripten_set_canvas_element_size(web_canvas_name, typed_config->width, typed_config->height);
+    canvas_fit(typed_config->width, typed_config->height);
     EMSCRIPTEN_RESULT result = emscripten_get_canvas_element_size(web_canvas_name, &state_ptr->width, &state_ptr->height);
     PRINT_INFO("canvas width: %i, height: %i", state_ptr->width, state_ptr->height);
     if (result != EMSCRIPTEN_RESULT_SUCCESS) {

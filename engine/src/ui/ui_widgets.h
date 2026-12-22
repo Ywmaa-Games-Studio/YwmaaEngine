@@ -1,13 +1,16 @@
 #pragma once
 // Widgets built from boxes. Each works on both backends (UISystem.md, section 3).
 //
-//     ui_panel_begin("settings");
+//     ui_panel_begin("settings", 0);  // or &(UI_PANEL_CONFIG){.backend = UI_BACKEND_RENDERED}
 //         ui_label("Volume");
 //         ui_paragraph("A long text that wraps to the panel's width.");
 //         if (ui_button("Apply")) {
 //             settings_apply();
 //         }
 //     ui_panel_end();
+//
+// A top-level panel is shown by the backend its config asks for; AUTO means HTML on web and
+// RENDERED elsewhere. Panels inside other panels use their parent's backend.
 //
 // Labels and paragraphs are anonymous: their ID is their position among their siblings. Buttons
 // are keyed by their label; "Delete##row" shows "Delete".
@@ -33,9 +36,14 @@ typedef struct UI_THEME {
 YAPI const UI_THEME* ui_theme_get(void);
 YAPI void ui_theme_set(const UI_THEME* theme);
 
+typedef struct UI_PANEL_CONFIG {
+    E_UI_BACKEND backend;
+} UI_PANEL_CONFIG;
+
 //START Containers
 // A column with the panel background, padding and gap. Fits its content unless sized.
-YAPI UI_BOX* ui_panel_begin(const char* label);
+// config may be 0 (backend AUTO).
+YAPI UI_BOX* ui_panel_begin(const char* label, const UI_PANEL_CONFIG* config);
 YAPI void ui_panel_end(void);
 // Plain containers with the theme's gap.
 YAPI UI_BOX* ui_column_begin(const char* label);

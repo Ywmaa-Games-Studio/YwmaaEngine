@@ -748,6 +748,10 @@ pub fn build(b: *std.Build) !void {
         emcc.setEnvironmentVariable("EMSDK", emsdk_dir);
         emcc.setEnvironmentVariable("EMSCRIPTEN_SYSROOT", emsdk_sysroot);
 
+        // The HTML UI backend's DOM side (UISystem.md, section 6); runs inside the module.
+        emcc.addArg("--pre-js");
+        emcc.addFileArg(b.path("web/ui_dom.js"));
+
         // Add the engine and testbed as inputs
         emcc.addFileArg(libengine.getEmittedBin());
 

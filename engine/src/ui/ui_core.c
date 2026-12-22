@@ -316,6 +316,29 @@ UI_BOX* ui_box_root(void) {
 }
 //END Boxes
 
+//START Backends
+E_UI_BACKEND ui_backend_resolve(E_UI_BACKEND backend) {
+    if (backend != UI_BACKEND_AUTO) return backend;
+    UI_CONTEXT* context = g_ui_context;
+    if (context && context->config.default_backend != UI_BACKEND_AUTO) return context->config.default_backend;
+    return UI_BACKEND_RENDERED;
+}
+
+b8 ui_html_scope_begin(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !context->in_frame || !context->html_root) return false;
+    if (current_parent(context) != context->root) return false;
+    parent_push(context, context->html_root, context->boxes[context->html_root].id);
+    return true;
+}
+
+void ui_html_scope_end(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !context->in_frame || !context->html_root) return;
+    if (current_parent(context) == context->html_root) parent_pop(context);
+}
+//END Backends
+
 //START Interaction
 static b8 rect_contains(UI_RECT r, Vector2 p) {
     return p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h;
@@ -454,7 +477,20 @@ UI_SIGNAL ui_box_signal(const UI_BOX* box) {
     signal.hovered = box->id == context->hot_id;
     signal.pressed = box->id == context->active_id;
     signal.clicked = box->id == context->clicked_id;
+    for (u32 i = 0; i < context->external_click_count && !signal.clicked; ++i) {
+        signal.clicked = context->external_clicks[i] == box->id;
+    }
     return signal;
+}
+
+void ui_event_click(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || id == UI_ID_NONE) return;
+    if (context->pending_click_count >= UI_MAX_EXTERNAL_CLICKS) {
+        PRINT_WARNING("UI: more than %u clicks queued in one frame; dropping one.", UI_MAX_EXTERNAL_CLICKS);
+        return;
+    }
+    context->pending_clicks[context->pending_click_count++] = id;
 }
 
 b8 ui_wants_pointer(void) {
@@ -485,8 +521,17 @@ void ui_begin_frame(f32 width, f32 height) {
 
     // Before any box is rebuilt: hit-test what was drawn last frame.
     interaction_update(context);
+    // Clicks queued since the last frame belong to this one.
+    for (u32 i = 0; i < context->pending_click_count; ++i) context->external_clicks[i] = context->pending_clicks[i];
+    context->external_click_count = context->pending_click_count;
+    context->pending_click_count = 0;
 
     u32 index;
+    // Made with no parent, before the root is pushed.
+    UI_BOX* html_root = box_touch(context, "##ui_html_root", 0, &index);
+    html_root->layout.axis = UI_AXIS_Y;
+    context->html_root = index;
+
     UI_BOX* root = box_touch(context, "##ui_root", 0, &index);
     root->size[UI_AXIS_X] = UI_FIXED(width);
     root->size[UI_AXIS_Y] = UI_FIXED(height);

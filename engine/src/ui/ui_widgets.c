@@ -27,9 +27,15 @@ static Color color_lerp(Color a, Color b, f32 t) {
 }
 
 //START Containers
-UI_BOX* ui_panel_begin(const char* label) {
+UI_BOX* ui_panel_begin(const char* label, const UI_PANEL_CONFIG* config) {
+    if (ui_backend_resolve(config ? config->backend : UI_BACKEND_AUTO) == UI_BACKEND_HTML) {
+        ui_html_scope_begin();  // false when nested: the panel stays in its parent's tree
+    }
     UI_BOX* box = ui_box_begin(label, 0);
-    if (!box) return 0;
+    if (!box) {
+        ui_html_scope_end();
+        return 0;
+    }
     box->layout.axis = UI_AXIS_Y;
     box->layout.gap = g_theme.gap;
     box->layout.padding = UI_EDGES_ALL(g_theme.padding);
@@ -40,7 +46,10 @@ UI_BOX* ui_panel_begin(const char* label) {
     return box;
 }
 
-void ui_panel_end(void) { ui_box_end(); }
+void ui_panel_end(void) {
+    ui_box_end();
+    ui_html_scope_end();  // only pops if this panel opened the HTML scope
+}
 
 UI_BOX* ui_column_begin(const char* label) {
     UI_BOX* box = ui_box_begin(label, 0);

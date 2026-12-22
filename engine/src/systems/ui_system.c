@@ -9,11 +9,25 @@
 #include "systems/font_system.h"
 #include "ui/ui_core.h"
 #include "ui/ui_draw.h"
+#include "ui/ui_html.h"
 #include "ui/ui_text_layout.h"
+
+#ifdef YPLATFORM_WEB
+#include <emscripten.h>
+
+// web/ui_dom.js (emcc --pre-js) defines Module.uiDom.
+EM_JS(void, ui_dom_init, (void* events), {
+    if (Module.uiDom) Module.uiDom.init(events);
+})
+EM_JS(void, ui_dom_flush, (const void* commands, u32 size), {
+    if (Module.uiDom) Module.uiDom.flush(commands, size);
+})
+#endif
 
 #define UI_SYSTEM_FONT_SIZE_MAX 16
 #define UI_SYSTEM_DEFAULT_FONT_SIZE 16.0f
 #define UI_SYSTEM_TEXT_ARENA_SIZE (1024 * 1024)
+#define UI_SYSTEM_HTML_EVENT_CAPACITY 64
 
 typedef struct UI_SYSTEM_FONT_SIZE {
     f32 font_size;  // as styles give it: the em size, like CSS
@@ -36,6 +50,10 @@ typedef struct UI_SYSTEM_STATE {
     Vector2 last_touch;
     b8 mouse_press_latched; // a left press arrived since the last frame, so a press and release inside one frame still clicks
     b8 frame_open;
+    b8 html_enabled;
+    UI_HTML_STATE html;
+    // Written by web/ui_dom.js: count, capacity, then {type, handle} records.
+    u32 html_events[2 + UI_SYSTEM_HTML_EVENT_CAPACITY * 2];
 } UI_SYSTEM_STATE;
 
 static UI_SYSTEM_STATE* state_ptr = 0;
@@ -118,6 +136,11 @@ b8 ui_system_init(u64* memory_requirement, void* memory, void* config) {
     UI_CONFIG ui_config = {0};
     ui_config.max_boxes = state->config.max_boxes;
     ui_config.measure_text = measure_text;
+#ifdef YPLATFORM_WEB
+    ui_config.default_backend = UI_BACKEND_HTML;
+#else
+    ui_config.default_backend = UI_BACKEND_RENDERED;
+#endif
     if (!ui_context_create(&ui_config, &state->context)) {
         PRINT_ERROR("ui_system_init: failed to create the UI context.");
         return false;
@@ -129,6 +152,17 @@ b8 ui_system_init(u64* memory_requirement, void* memory, void* config) {
         return false;
     }
     state->config.max_quads = state->draw_list.quad_capacity;
+
+#ifdef YPLATFORM_WEB
+    if (!ui_html_create(state->context.box_capacity, &state->html)) {
+        PRINT_ERROR("ui_system_init: failed to create the HTML backend.");
+        return false;
+    }
+    state->html_events[0] = 0;
+    state->html_events[1] = UI_SYSTEM_HTML_EVENT_CAPACITY;
+    ui_dom_init(state->html_events);
+    state->html_enabled = true;
+#endif
 
     state->text_arena_block = yallocate_aligned(UI_SYSTEM_TEXT_ARENA_SIZE, 16, MEMORY_TAG_UI);
     linear_allocator_create(UI_SYSTEM_TEXT_ARENA_SIZE, state->text_arena_block, &state->text_arena);
@@ -148,6 +182,7 @@ void ui_system_shutdown(void* memory) {
     event_unregister(EVENT_CODE_RESIZED, state, on_event);
     event_unregister(EVENT_CODE_BUTTON_PRESSED, state, on_event);
     ui_draw_list_destroy(&state->draw_list);
+    ui_html_destroy(&state->html);
     ui_context_destroy(&state->context);
     linear_allocator_destroy(&state->text_arena);
     if (state->text_arena_block) yfree(state->text_arena_block);
@@ -192,6 +227,17 @@ b8 ui_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
 
     ui_context_set_current(&state->context);
     ui_input_set(&input);
+    if (state->html_enabled) {
+        // DOM events since the last frame. Handles are checked against the boxes they were made
+        // for, so a click on an element that is already gone does nothing.
+        u32 count = state->html_events[0] < UI_SYSTEM_HTML_EVENT_CAPACITY ? state->html_events[0] : UI_SYSTEM_HTML_EVENT_CAPACITY;
+        for (u32 i = 0; i < count; ++i) {
+            u32 type = state->html_events[2 + i * 2];
+            u32 handle = state->html_events[3 + i * 2];
+            if (type == UI_HTML_EVENT_CLICK) ui_event_click(ui_html_handle_id(&state->html, handle));
+        }
+        state->html_events[0] = 0;
+    }
     ui_begin_frame(state->width, state->height);
     state->frame_open = true;
     return true;
@@ -215,6 +261,13 @@ void ui_system_end_frame(void) {
     draw_config.viewport_width = state_ptr->width;
     draw_config.viewport_height = state_ptr->height;
     ui_draw_build(&state_ptr->context, &draw_config, &state_ptr->draw_list);
+
+#ifdef YPLATFORM_WEB
+    if (state_ptr->html_enabled) {
+        u32 size = ui_html_diff(&state_ptr->html, &state_ptr->context);
+        if (size) ui_dom_flush(state_ptr->html.commands, size);  // nothing changed: no call
+    }
+#endif
 }
 
 const struct UI_DRAW_LIST* ui_system_draw_list_get(void) {

@@ -8,7 +8,8 @@
 
 // 1,000 solid boxes in one floating panel: they should draw in a handful of batches.
 static void stress_test_build(void) {
-    UI_BOX* panel = ui_panel_begin("stress_test");
+    // Always engine-drawn, also on web, next to the HTML settings panel.
+    UI_BOX* panel = ui_panel_begin("stress_test", &(UI_PANEL_CONFIG){.backend = UI_BACKEND_RENDERED});
     panel->flags |= UI_BOX_FLAG_FLOATING;
     panel->layout.float_offset = (Vector2){{{480.0f, 24.0f}}};
     panel->layout.gap = 2.0f;
@@ -29,7 +30,7 @@ static void stress_test_build(void) {
 }
 
 void game_ui_build(TESTBED_GAME_STATE* state) {
-    UI_BOX* panel = ui_panel_begin("settings");
+    UI_BOX* panel = ui_panel_begin("settings", 0);
     panel->flags |= UI_BOX_FLAG_FLOATING;
     panel->layout.float_offset = (Vector2){{{24.0f, 24.0f}}};
     panel->size[UI_AXIS_X] = UI_FIXED(420);

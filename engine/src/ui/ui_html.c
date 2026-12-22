@@ -1,0 +1,340 @@
+#include "ui_html.h"
+
+#include "core/logger.h"
+#include "core/ymemory.h"
+
+#define UI_HTML_START_COMMAND_CAPACITY (16 * 1024)
+#define UI_HTML_CSS_CAPACITY 1024
+
+//START Hashing
+static u64 hash_bytes(u64 hash, const void* data, u64 size) {  // FNV-1a
+    const u8* bytes = data;
+    for (u64 i = 0; i < size; ++i) {
+        hash ^= bytes[i];
+        hash *= 0x100000001B3ull;
+    }
+    return hash;
+}
+
+#define HASH_START 0xCBF29CE484222325ull
+
+// Everything ui_html_css_build reads. The structs are made of 4-byte fields with no padding.
+static u64 style_inputs_hash(const UI_BOX* box, const UI_BOX* parent) {
+    u64 hash = HASH_START;
+    u32 header[4] = {
+        (u32)box->role,
+        box->flags,
+        parent ? (u32)parent->layout.axis : (u32)UI_AXIS_Y,
+        (box->first_child != UI_INDEX_NONE ? 1u : 0u) | (box->text_length ? 2u : 0u),
+    };
+    hash = hash_bytes(hash, header, sizeof(header));
+    hash = hash_bytes(hash, box->size, sizeof(box->size));
+    hash = hash_bytes(hash, &box->layout, sizeof(box->layout));
+    hash = hash_bytes(hash, &box->style, sizeof(box->style));
+    return hash;
+}
+//END Hashing
+
+//START CSS
+typedef struct CSS_WRITER {
+    char* out;
+    u32 length;
+    u32 capacity;
+} CSS_WRITER;
+
+static void css_text(CSS_WRITER* w, const char* text) {
+    for (; *text; ++text) {
+        if (w->length + 1 >= w->capacity) return;
+        w->out[w->length++] = *text;
+    }
+}
+
+// Up to two decimals, no exponent, no locale.
+static void css_number(CSS_WRITER* w, f32 value) {
+    char digits[32];
+    u32 count = 0;
+    b8 negative = value < 0.0f;
+    if (negative) value = -value;
+    if (value > 1.0e9f) value = 1.0e9f;
+    u64 hundredths = (u64)(value * 100.0f + 0.5f);
+    u64 whole = hundredths / 100;
+    u32 fraction = (u32)(hundredths % 100);
+    if (negative && hundredths) digits[count++] = '-';
+    char reversed[24];
+    u32 reversed_count = 0;
+    do {
+        reversed[reversed_count++] = (char)('0' + whole % 10);
+        whole /= 10;
+    } while (whole);
+    while (reversed_count) digits[count++] = reversed[--reversed_count];
+    if (fraction) {
+        digits[count++] = '.';
+        digits[count++] = (char)('0' + fraction / 10);
+        if (fraction % 10) digits[count++] = (char)('0' + fraction % 10);
+    }
+    digits[count] = 0;
+    css_text(w, digits);
+}
+
+static void css_px(CSS_WRITER* w, const char* property, f32 value) {
+    css_text(w, property);
+    css_text(w, ":");
+    css_number(w, value);
+    css_text(w, "px;");
+}
+
+static void css_color(CSS_WRITER* w, const char* property, Color c) {
+    css_text(w, property);
+    css_text(w, ":rgba(");
+    css_number(w, (f32)(u32)(c.r * 255.0f + 0.5f));
+    css_text(w, ",");
+    css_number(w, (f32)(u32)(c.g * 255.0f + 0.5f));
+    css_text(w, ",");
+    css_number(w, (f32)(u32)(c.b * 255.0f + 0.5f));
+    css_text(w, ",");
+    css_number(w, c.a);
+    css_text(w, ");");
+}
+
+static const char* css_align(E_UI_ALIGN align) {
+    switch (align) {
+        case UI_ALIGN_CENTER: return "center";
+        case UI_ALIGN_END: return "flex-end";
+        default: return "flex-start";
+    }
+}
+
+static void css_min_max(CSS_WRITER* w, const UI_SIZE* size, E_UI_AXIS axis) {
+    if (size->min > 0.0f) css_px(w, axis == UI_AXIS_X ? "min-width" : "min-height", size->min);
+    if (size->max > 0.0f) css_px(w, axis == UI_AXIS_X ? "max-width" : "max-height", size->max);
+}
+
+// The table in UISystem.md, section 4.
+u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 capacity) {
+    if (!out || capacity == 0) return 0;
+    CSS_WRITER w = {out, 0, capacity};
+    b8 text_leaf = box->first_child == UI_INDEX_NONE && box->text_length > 0;
+
+    if (text_leaf) {
+        css_text(&w, "display:block;white-space:pre-wrap;");
+    } else {
+        css_text(&w, box->layout.axis == UI_AXIS_X ? "display:flex;flex-direction:row;" : "display:flex;flex-direction:column;");
+        if (box->layout.gap > 0.0f) css_px(&w, "gap", box->layout.gap);
+        css_text(&w, "justify-content:");
+        css_text(&w, css_align(box->layout.main_align));
+        css_text(&w, ";align-items:");
+        css_text(&w, css_align(box->layout.cross_align));
+        css_text(&w, ";");
+    }
+    const UI_EDGES* p = &box->layout.padding;
+    if (p->left > 0.0f || p->top > 0.0f || p->right > 0.0f || p->bottom > 0.0f) {
+        css_text(&w, "padding:");
+        css_number(&w, p->top);
+        css_text(&w, "px ");
+        css_number(&w, p->right);
+        css_text(&w, "px ");
+        css_number(&w, p->bottom);
+        css_text(&w, "px ");
+        css_number(&w, p->left);
+        css_text(&w, "px;");
+    }
+    if (box->layout.direction == UI_DIRECTION_LTR) css_text(&w, "direction:ltr;");
+    if (box->layout.direction == UI_DIRECTION_RTL) css_text(&w, "direction:rtl;");
+
+    if (box->flags & UI_BOX_FLAG_FLOATING) {
+        // position:absolute from the parent's top-left corner; sizes other than FIXED fit.
+        css_px(&w, "position:absolute;left", box->layout.float_offset.x);
+        css_px(&w, "top", box->layout.float_offset.y);
+        for (u32 axis = 0; axis < 2; ++axis) {
+            if (box->size[axis].kind == UI_SIZE_FIXED) css_px(&w, axis == UI_AXIS_X ? "width" : "height", box->size[axis].value);
+            css_min_max(&w, &box->size[axis], (E_UI_AXIS)axis);
+        }
+    } else {
+        E_UI_AXIS main = parent ? parent->layout.axis : UI_AXIS_Y;  // the UI root is a column
+        E_UI_AXIS cross = main == UI_AXIS_X ? UI_AXIS_Y : UI_AXIS_X;
+        const UI_SIZE* main_size = &box->size[main];
+        switch (main_size->kind) {
+            case UI_SIZE_FIXED:
+                css_text(&w, "flex:0 0 ");
+                css_number(&w, main_size->value);
+                css_text(&w, "px;");
+                break;
+            case UI_SIZE_GROW:
+                css_text(&w, "flex:");
+                css_number(&w, main_size->value > 0.0f ? main_size->value : 1.0f);
+                css_text(&w, " 1 0px;");
+                if (main_size->min <= 0.0f) css_text(&w, main == UI_AXIS_X ? "min-width:0;" : "min-height:0;");
+                break;
+            default:
+                css_text(&w, "flex:0 0 auto;");
+                break;
+        }
+        css_min_max(&w, main_size, main);
+
+        const UI_SIZE* cross_size = &box->size[cross];
+        if (cross_size->kind == UI_SIZE_FIXED) css_px(&w, cross == UI_AXIS_X ? "width" : "height", cross_size->value);
+        if (cross_size->kind == UI_SIZE_GROW) css_text(&w, "align-self:stretch;");
+        css_min_max(&w, cross_size, cross);
+    }
+
+    if (box->flags & UI_BOX_FLAG_CLIP) css_text(&w, "overflow:hidden;");
+    if (box->flags & UI_BOX_FLAG_SCROLL_X) css_text(&w, "overflow-x:auto;");
+    if (box->flags & UI_BOX_FLAG_SCROLL_Y) css_text(&w, "overflow-y:auto;");
+
+    const UI_STYLE* s = &box->style;
+    if (s->background.a > 0.0f) css_color(&w, "background-color", s->background);
+    if (s->border_width > 0.0f) {
+        css_px(&w, "border-width", s->border_width);
+        css_text(&w, "border-style:solid;");
+        css_color(&w, "border-color", s->border_color);
+    }
+    if (s->corner_radius > 0.0f) css_px(&w, "border-radius", s->corner_radius);
+    if (s->text_color.a > 0.0f) css_color(&w, "color", s->text_color);
+    if (s->font_size > 0.0f) css_px(&w, "font-size", s->font_size);
+
+    out[w.length] = 0;
+    return w.length;
+}
+//END CSS
+
+//START Commands
+static b8 commands_reserve(UI_HTML_STATE* state, u32 bytes) {
+    if (state->command_size + bytes <= state->command_capacity) return true;
+    u32 capacity = state->command_capacity ? state->command_capacity : UI_HTML_START_COMMAND_CAPACITY;
+    while (capacity < state->command_size + bytes) capacity *= 2;
+    u8* commands = yallocate_aligned(capacity, 16, MEMORY_TAG_UI);
+    if (!commands) return false;
+    if (state->commands) {
+        ycopy_memory(commands, state->commands, state->command_size);
+        yfree(state->commands);
+    }
+    state->commands = commands;
+    state->command_capacity = capacity;
+    return true;
+}
+
+static void command_words(UI_HTML_STATE* state, const u32* words, u32 count) {
+    if (!commands_reserve(state, count * 4)) return;
+    ycopy_memory(state->commands + state->command_size, words, count * 4);
+    state->command_size += count * 4;
+}
+
+static void command_string(UI_HTML_STATE* state, E_UI_HTML_OP op, u32 handle, const char* text, u32 length) {
+    u32 padded = (length + 3) & ~3u;
+    if (!commands_reserve(state, 12 + padded)) return;
+    u32 header[3] = {op, handle, length};
+    command_words(state, header, 3);
+    ycopy_memory(state->commands + state->command_size, text, length);
+    yzero_memory(state->commands + state->command_size + length, padded - length);
+    state->command_size += padded;
+}
+//END Commands
+
+//START Diff
+b8 ui_html_create(u32 box_capacity, UI_HTML_STATE* out_state) {
+    if (!out_state) return false;
+    yzero_memory(out_state, sizeof(UI_HTML_STATE));
+    out_state->node_capacity = box_capacity;
+    u64 size = sizeof(UI_HTML_NODE) * box_capacity;
+    out_state->nodes = yallocate_aligned(size, 16, MEMORY_TAG_UI);
+    if (!out_state->nodes) return false;
+    yzero_memory(out_state->nodes, size);
+    return commands_reserve(out_state, UI_HTML_START_COMMAND_CAPACITY);
+}
+
+void ui_html_destroy(UI_HTML_STATE* state) {
+    if (!state) return;
+    if (state->nodes) yfree(state->nodes);
+    if (state->commands) yfree(state->commands);
+    yzero_memory(state, sizeof(UI_HTML_STATE));
+}
+
+static void node_remove(UI_HTML_STATE* state, u32 handle) {
+    u32 words[2] = {UI_HTML_OP_REMOVE, handle};
+    command_words(state, words, 2);
+    yzero_memory(&state->nodes[handle], sizeof(UI_HTML_NODE));
+}
+
+// Tree order, so a box's parent and previous sibling are in place before it is inserted.
+static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 index, u32 parent_handle, u32 previous_handle) {
+    const UI_BOX* box = &context->boxes[index];
+    UI_HTML_NODE* node = &state->nodes[index];
+
+    if (node->live && node->id != box->id) node_remove(state, index);  // the index was reused
+    if (!node->live) {
+        u32 words[3] = {UI_HTML_OP_CREATE, index, (u32)box->role};
+        command_words(state, words, 3);
+        node->live = true;
+        node->id = box->id;
+        node->parent = node->previous = 0xFFFFFFFFu;  // forces the insert below
+        node->style_hash = 0;
+        node->text_hash = HASH_START;  // a new element has no text
+        node->flags = 0xFFFFFFFFu;
+    }
+    node->seen_frame = state->frame;
+
+    if (node->parent != parent_handle || node->previous != previous_handle) {
+        u32 words[4] = {UI_HTML_OP_INSERT, index, parent_handle, previous_handle};
+        command_words(state, words, 4);
+        node->parent = parent_handle;
+        node->previous = previous_handle;
+    }
+
+    const UI_BOX* parent = parent_handle ? &context->boxes[parent_handle] : 0;
+    u64 style_hash = style_inputs_hash(box, parent);
+    if (style_hash != node->style_hash) {
+        char css[UI_HTML_CSS_CAPACITY];
+        u32 length = ui_html_css_build(box, parent, css, sizeof(css));
+        command_string(state, UI_HTML_OP_SET_STYLE, index, css, length);
+        node->style_hash = style_hash;
+    }
+
+    u64 text_hash = box->text_length ? hash_bytes(HASH_START, box->text, box->text_length) ^ box->text_length : HASH_START;
+    if (text_hash != node->text_hash) {
+        command_string(state, UI_HTML_OP_SET_TEXT, index, box->text ? box->text : "", box->text_length);
+        node->text_hash = text_hash;
+    }
+
+    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE);
+    if (flags != node->flags) {
+        u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
+        command_words(state, words, 3);
+        node->flags = flags;
+    }
+
+    u32 previous = 0;
+    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+        diff_visit(state, context, c, index, previous);
+        previous = c;
+    }
+}
+
+u32 ui_html_diff(UI_HTML_STATE* state, const UI_CONTEXT* context) {
+    if (!state || !state->nodes || !context) return 0;
+    state->command_size = 0;
+    state->frame++;
+    if (state->frame == 0) state->frame = 1;  // 0 means never seen
+
+    u32 count = context->box_capacity < state->node_capacity ? context->box_capacity : state->node_capacity;
+    if (context->html_root && context->html_root < count) {
+        // The HTML root is the page's UI root element (handle 0); its children are the panels.
+        const UI_BOX* root = &context->boxes[context->html_root];
+        u32 previous = 0;
+        for (u32 c = root->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+            diff_visit(state, context, c, 0, previous);
+            previous = c;
+        }
+    }
+
+    // Elements whose boxes were pruned or left the HTML tree.
+    for (u32 i = 1; i < count; ++i) {
+        if (state->nodes[i].live && state->nodes[i].seen_frame != state->frame) node_remove(state, i);
+    }
+    return state->command_size;
+}
+
+UI_ID ui_html_handle_id(const UI_HTML_STATE* state, u32 handle) {
+    if (!state || handle == 0 || handle >= state->node_capacity || !state->nodes[handle].live) return UI_ID_NONE;
+    return state->nodes[handle].id;
+}
+//END Diff

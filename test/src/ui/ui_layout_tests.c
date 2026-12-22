@@ -323,12 +323,12 @@ u8 ui_core_prunes_untouched_boxes() {
     b->hot_t = 1.0f;
     UI_ID b_id = b->id;
     ui_end_frame();
-    expect_to_be_true(g_test_context.live_count == 3);  // root, a, b
+    expect_to_be_true(g_test_context.live_count == 4);  // HTML root, root, a, b
 
     ui_begin_frame(800, 600);
     ui_box_make("a", 0);
     ui_end_frame();
-    expect_to_be_true(g_test_context.live_count == 2);
+    expect_to_be_true(g_test_context.live_count == 3);
     expect_to_be_true(ui_box_from_id(b_id) == 0);
 
     // Made again, it starts with fresh state.
@@ -342,7 +342,7 @@ u8 ui_core_prunes_untouched_boxes() {
 }
 
 u8 ui_core_out_of_boxes() {
-    test_ui_begin(3);  // root + 2
+    test_ui_begin(4);  // HTML root, root + 2
     PRINT_DEBUG("The following 2 error messages are intentional.");
     ui_begin_frame(800, 600);
     UI_BOX* parent = ui_box_begin("parent", 0);
@@ -356,7 +356,7 @@ u8 ui_core_out_of_boxes() {
     expect_to_be_true(overflow != 0);
     expect_to_be_true(overflow == &g_test_context.boxes[0]);
     expect_to_be_true(parent->child_count == 1);
-    expect_to_be_true(g_test_context.live_count == 3);
+    expect_to_be_true(g_test_context.live_count == 4);
     test_ui_end();
     return true;
 }

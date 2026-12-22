@@ -30,7 +30,11 @@ typedef struct UI_CONFIG {
     u64 frame_memory_size;  // per-frame bytes for strings; 0 = 256 KiB
     PFN_ui_measure_text measure_text;
     void* measure_user_data;
+    // What UI_BACKEND_AUTO means. AUTO here means RENDERED.
+    E_UI_BACKEND default_backend;
 } UI_CONFIG;
+
+#define UI_MAX_EXTERNAL_CLICKS 16
 
 // Open addressing UI_ID -> pool index. Key 0 marks an empty slot (UI_ID_NONE is never used).
 typedef struct UI_ID_MAP {
@@ -52,6 +56,9 @@ typedef struct UI_CONTEXT {
     u64 frame_index;
     b8 in_frame;
     u32 root;
+    // Parent of the HTML panels. Engine layout, drawing and hit-testing never see this tree;
+    // the HTML backend (ui_html.h) mirrors it into the DOM.
+    u32 html_root;
 
     u32 parent_stack[UI_MAX_DEPTH];
     u32 id_depth_at_parent[UI_MAX_DEPTH];
@@ -68,6 +75,12 @@ typedef struct UI_CONTEXT {
     UI_ID active_id;   // pressed on, until the pointer is released
     UI_ID clicked_id;  // released over the box it was pressed on, this frame
     b8 wants_pointer;  // the pointer is over UI, or dragging from it
+    // Clicks reported by a backend that does its own hit-testing (HTML): queued by
+    // ui_event_click, seen by ui_box_signal during the next frame.
+    UI_ID pending_clicks[UI_MAX_EXTERNAL_CLICKS];
+    u32 pending_click_count;
+    UI_ID external_clicks[UI_MAX_EXTERNAL_CLICKS];
+    u32 external_click_count;
     //END Interaction
 
     UI_DRAW_ITEM* draw_order;  // [box_capacity], rebuilt by ui_end_frame
@@ -105,10 +118,24 @@ YAPI UI_BOX* ui_box_from_id(UI_ID id);
 YAPI UI_BOX* ui_box_root(void);
 //END Boxes
 
+//START Backends
+// AUTO becomes the context's default backend.
+YAPI E_UI_BACKEND ui_backend_resolve(E_UI_BACKEND backend);
+// Makes the HTML root the parent of the next boxes, so a top-level panel made now becomes an
+// HTML panel. Only works at the top level (the parent is the root); returns false otherwise,
+// and the panel stays in the tree it is in. Boxes inside an HTML panel are HTML too.
+YAPI b8 ui_html_scope_begin(void);
+// Ends ui_html_scope_begin if the HTML root is the current parent; otherwise does nothing.
+YAPI void ui_html_scope_end(void);
+//END Backends
+
 //START Interaction
 // Pointer state for the next ui_begin_frame.
 YAPI void ui_input_set(const UI_INPUT* input);
 YAPI UI_SIGNAL ui_box_signal(const UI_BOX* box);
+// A click a backend detected itself (a DOM click on an HTML panel). ui_box_signal reports it as
+// clicked during the next frame.
+YAPI void ui_event_click(UI_ID id);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);
 // Boxes in draw order with their clip rectangles, from the last ui_end_frame.

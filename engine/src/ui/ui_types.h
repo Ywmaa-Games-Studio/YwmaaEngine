@@ -24,6 +24,13 @@ typedef enum E_UI_ROLE {  // meaning: drives the HTML tag and accessibility
     UI_ROLE_VIEWPORT      // transparent hole showing the engine canvas
 } E_UI_ROLE;
 
+// Where a panel is shown. Chosen per top-level panel (UISystem.md, section 1).
+typedef enum E_UI_BACKEND {
+    UI_BACKEND_AUTO = 0,  // the context's default: HTML for screen panels on web, RENDERED elsewhere
+    UI_BACKEND_RENDERED,  // engine layout and batched quads; works everywhere, including XR
+    UI_BACKEND_HTML       // real DOM elements laid out by the browser; web builds only
+} E_UI_BACKEND;
+
 typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_CLICKABLE = 0x01,
     UI_BOX_FLAG_FOCUSABLE = 0x02,

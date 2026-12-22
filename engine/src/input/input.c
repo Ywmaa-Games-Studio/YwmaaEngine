@@ -50,6 +50,11 @@ typedef struct INPUT_STATE {
     E_KEYS repeat_key;       // the last non-modifier key pressed; KEYS_MAX_KEYS when none
     u32 repeat_codepoint;    // the character it typed, 0 if none
     f64 repeat_next_time;
+
+    // Coalesced pen / stylus samples for painting tools.
+    INPUT_PEN_SAMPLE pen_samples[INPUT_MAX_PEN_SAMPLES];
+    u32 pen_sample_count;
+    b8 pen_sample_this_frame;
 } INPUT_STATE;
 
 // Internal input state pointer
@@ -192,6 +197,7 @@ void input_update(const struct FRAME_DATA* p_frame_data) {
     ycopy_memory(&state_ptr->mouse_previous, &state_ptr->mouse_current, sizeof(MOUSE_STATE));
     ycopy_memory(&state_ptr->touch_previous, &state_ptr->touch_current, sizeof(TOUCH_STATE));
     ycopy_memory(&state_ptr->xr_previous, &state_ptr->xr_current, sizeof(XR_STATE));
+    state_ptr->pen_sample_this_frame = false;
 }
 
 static b8 check_modifiers(KEYMAP_MODIFIER modifiers) {
@@ -297,6 +303,16 @@ void input_process_button(E_BUTTONS button, b8 pressed) {
     // If the state changed, fire an event.
     if (state_ptr->mouse_current.buttons[button] != pressed) {
         state_ptr->mouse_current.buttons[button] = pressed;
+        if (button == BUTTON_LEFT && !state_ptr->pen_sample_this_frame) {
+            INPUT_PEN_SAMPLE sample = {0};
+            sample.position = (Vector2){{{(f32)state_ptr->mouse_current.x, (f32)state_ptr->mouse_current.y}}};
+            sample.pressure = pressed ? 1.0f : 0.0f;
+            sample.timestamp = platform_get_absolute_time();
+            sample.is_down = pressed;
+            if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
+                state_ptr->pen_samples[state_ptr->pen_sample_count++] = sample;
+            }
+        }
         // Fire the event.
         EVENT_CONTEXT context;
         context.data.u16[0] = button;
@@ -314,12 +330,44 @@ void input_process_mouse_move(i16 x, i16 y) {
         state_ptr->mouse_current.x = x;
         state_ptr->mouse_current.y = y;
 
+        if (state_ptr->mouse_current.buttons[BUTTON_LEFT] && !state_ptr->pen_sample_this_frame) {
+            INPUT_PEN_SAMPLE sample = {0};
+            sample.position = (Vector2){{{(f32)x, (f32)y}}};
+            sample.pressure = 1.0f;
+            sample.timestamp = platform_get_absolute_time();
+            sample.is_down = true;
+            if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
+                state_ptr->pen_samples[state_ptr->pen_sample_count++] = sample;
+            }
+        }
+
         // Fire the event.
         EVENT_CONTEXT context;
         context.data.i16[0] = x;
         context.data.i16[1] = y;
         event_fire(EVENT_CODE_MOUSE_MOVED, 0, context);
     }
+}
+
+void input_process_pen_sample(const INPUT_PEN_SAMPLE* sample) {
+    if (!state_ptr || !sample) return;
+    state_ptr->pen_sample_this_frame = true;
+    if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
+        state_ptr->pen_samples[state_ptr->pen_sample_count++] = *sample;
+    }
+}
+
+u32 input_pen_samples_get(INPUT_PEN_SAMPLE* out_samples, u32 max_count) {
+    if (!state_ptr) return 0;
+    u32 count = state_ptr->pen_sample_count;
+    if (out_samples && max_count > 0) {
+        if (count > max_count) count = max_count;
+        for (u32 i = 0; i < count; ++i) out_samples[i] = state_ptr->pen_samples[i];
+    } else {
+        count = 0;
+    }
+    state_ptr->pen_sample_count = 0;
+    return count;
 }
 
 void input_process_mouse_wheel(i8 z_delta) {

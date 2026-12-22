@@ -296,6 +296,23 @@ void input_process_touch_pressed(u32 id, i16 x, i16 y);
 void input_process_touch_moved(u32 id, i16 x, i16 y);
 void input_process_touch_released(u32 id, i16 x, i16 y);
 
+// High-frequency pen / stylus input (pressure, tilt, eraser, coalesced samples).
+#define INPUT_MAX_PEN_SAMPLES 256
+
+typedef struct INPUT_PEN_SAMPLE {
+    Vector2 position;
+    f32 pressure;    // 0..1; 1 when the device has no pressure sensor
+    Vector2 tilt;    // degrees
+    f64 timestamp;   // seconds
+    b8 is_down;
+    b8 is_pen;
+    b8 is_eraser;
+} INPUT_PEN_SAMPLE;
+
+YAPI void input_process_pen_sample(const INPUT_PEN_SAMPLE* sample);
+/** @brief Drains queued pen samples recorded since the previous call. */
+YAPI u32 input_pen_samples_get(INPUT_PEN_SAMPLE* out_samples, u32 max_count);
+
 /**
  * @brief Returns a string representation of the provided key. Ex. "tab" for the tab key.
  *

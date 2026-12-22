@@ -131,6 +131,68 @@ static void web_clipboard_pump(void) {
     free(text);
 }
 
+//START Web pen / pointer samples
+EM_JS(void, web_pen_init, (void), {
+    if (Module["ywPen"]) return;
+    const pen = Module["ywPen"] = { queue: [] };
+    const push = (e, isDown) => {
+        const list = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+        for (let i = 0; i < list.length; i++) {
+            const ev = list[i];
+            if (pen.queue.length >= 256) break;
+            const rect = (ev.target && ev.target.getBoundingClientRect) ? ev.target.getBoundingClientRect() : { left: 0, top: 0 };
+            pen.queue.push({
+                x: ev.clientX - rect.left,
+                y: ev.clientY - rect.top,
+                p: ev.pressure !== undefined ? ev.pressure : (isDown ? 1.0 : 0.0),
+                tx: ev.tiltX || 0,
+                ty: ev.tiltY || 0,
+                t: (ev.timeStamp || 0) * 0.001,
+                d: isDown ? 1 : 0,
+                pen: ev.pointerType === "pen" ? 1 : 0,
+                er: ((ev.buttons || 0) & 32) ? 1 : 0,
+            });
+        }
+    };
+    window.addEventListener("pointerdown", (e) => { if (e.pointerType === "pen") push(e, true); }, { passive: true });
+    window.addEventListener("pointermove", (e) => { if (e.pointerType === "pen" && (e.buttons & 1 || e.buttons & 32)) push(e, true); }, { passive: true });
+    window.addEventListener("pointerup", (e) => { if (e.pointerType === "pen") push(e, false); }, { passive: true });
+})
+
+EM_JS(int, web_pen_pop, (f32* out_floats, f64* out_time, int* out_flags), {
+    const pen = Module["ywPen"];
+    if (!pen || pen.queue.length === 0) return 0;
+    const s = pen.queue.shift();
+    HEAPF32[(out_floats >> 2) + 0] = s.x;
+    HEAPF32[(out_floats >> 2) + 1] = s.y;
+    HEAPF32[(out_floats >> 2) + 2] = s.p;
+    HEAPF32[(out_floats >> 2) + 3] = s.tx;
+    HEAPF32[(out_floats >> 2) + 4] = s.ty;
+    HEAPF64[(out_time >> 3)] = s.t;
+    HEAP32[(out_flags >> 2) + 0] = s.d;
+    HEAP32[(out_flags >> 2) + 1] = s.pen;
+    HEAP32[(out_flags >> 2) + 2] = s.er;
+    return 1;
+})
+
+static void web_pen_pump(void) {
+    f32 vals[5];
+    f64 ts = 0.0;
+    int flags[3];
+    while (web_pen_pop(vals, &ts, flags)) {
+        INPUT_PEN_SAMPLE sample = {0};
+        sample.position = (Vector2){{{vals[0], vals[1]}}};
+        sample.pressure = vals[2];
+        sample.tilt = (Vector2){{{vals[3], vals[4]}}};
+        sample.timestamp = ts;
+        sample.is_down = flags[0] != 0;
+        sample.is_pen = flags[1] != 0;
+        sample.is_eraser = flags[2] != 0;
+        input_process_pen_sample(&sample);
+    }
+}
+//END Web pen / pointer samples
+
 void platform_clipboard_set_text(const char* text, u32 length) {
     clipboard_own_set(text, length);
     web_clipboard_write(text ? text : "", text ? length : 0);
@@ -346,6 +408,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     // (clicks, text selection, scrolling).
     emscripten_set_wheel_callback(web_canvas_name, 0, EM_TRUE, wheel_callback);
     emscripten_set_mousedown_callback(web_canvas_name, NULL, EM_TRUE, emscripten_mouse_button_callback);
+    web_pen_init();
 
     // Fire initial resize event
     EVENT_CONTEXT context;
@@ -361,6 +424,7 @@ void platform_system_shutdown(void* platform_state){
 
 b8 platform_pump_messages(void){
     web_clipboard_pump();
+    web_pen_pump();
     return true;
 }
 

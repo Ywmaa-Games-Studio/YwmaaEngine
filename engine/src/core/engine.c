@@ -35,6 +35,8 @@ typedef struct ENGINE_STATE_T {
     // An allocator used for per-frame allocations, that is reset every frame.
     LINEAR_ALLOCATOR frame_allocator;
     FRAME_DATA p_frame_data;
+    b8 idle_rendering;
+    u32 redraw_frames;
 } ENGINE_STATE_T;
 
 static ENGINE_STATE_T* engine_state;
@@ -76,6 +78,8 @@ b8 engine_create(APPLICATION* game_instance) {
     engine_state->game_instance = game_instance;
     engine_state->is_running = false;
     engine_state->is_suspended = false;
+    engine_state->idle_rendering = false;
+    engine_state->redraw_frames = 4;
 
     game_instance->app_config.renderer_plugin = game_instance->render_plugin;
 
@@ -145,6 +149,13 @@ b8 render_loop(void) {
     }
 
     if(!engine_state->is_suspended) {
+        if (engine_state->idle_rendering && engine_state->redraw_frames == 0) {
+            #ifndef YPLATFORM_WEB
+            platform_sleep(8);
+            #endif
+            return true;
+        }
+        if (engine_state->redraw_frames > 0) engine_state->redraw_frames--;
         // Update clock and get delta time.
         clock_update(&engine_state->clock);
         f64 current_time = engine_state->clock.elapsed;
@@ -318,10 +329,39 @@ void engine_get_framebuffer_size(u32* width, u32* height) {
     *height = engine_state->height;
 }
 
+static b8 engine_on_input_redraw(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT context) {
+    (void)code; (void)sender; (void)listener_inst; (void)context;
+    engine_request_redraw();
+    return false;
+}
+
+void engine_idle_rendering_set(b8 enabled) {
+    if (engine_state) {
+        engine_state->idle_rendering = enabled;
+        engine_state->redraw_frames = 4;
+    }
+}
+
+void engine_request_redraw(void) {
+    if (engine_state && engine_state->redraw_frames < 2) {
+        engine_state->redraw_frames = 2;
+    }
+}
+
 void engine_on_event_system_initialized(void) {
     // Register for engine-level events.
     event_register(EVENT_CODE_APPLICATION_QUIT, 0, engine_on_event);
     event_register(EVENT_CODE_RESIZED, 0, engine_on_resized);
+    event_register(EVENT_CODE_KEY_PRESSED, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_KEY_RELEASED, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_KEY_CHAR, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_BUTTON_PRESSED, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_BUTTON_RELEASED, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_MOUSE_MOVED, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_MOUSE_WHEEL, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_TOUCH_PRESSED, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_TOUCH_MOVED, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_TOUCH_RELEASED, 0, engine_on_input_redraw);
 }
 
 const struct FRAME_DATA* engine_frame_data_get(struct APPLICATION* game_instance) {
@@ -349,6 +389,7 @@ static b8 engine_on_resized(u16 code, void* sender, void* listener_inst, EVENT_C
         if (width != engine_state->width || height != engine_state->height) {
             engine_state->width = width;
             engine_state->height = height;
+            engine_request_redraw();
 
             PRINT_DEBUG("Window resize: %i, %i", width, height);
 

@@ -80,6 +80,10 @@ void engine_on_event_system_initialized(void);
  * @return A constant pointer to the current frame data.
  */
 YAPI const struct FRAME_DATA* engine_frame_data_get(struct APPLICATION* game_instance);
+/** @brief Enables or disables on-demand rendering (skips frames when idle). Off by default. */
+YAPI void engine_idle_rendering_set(b8 enabled);
+/** @brief Requests redraw frames when idle rendering is enabled. */
+YAPI void engine_request_redraw(void);
 #ifdef YPLATFORM_WEB
 YAPI struct APPLICATION* get_application_instance(void);
 #endif

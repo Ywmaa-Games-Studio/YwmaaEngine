@@ -45,8 +45,8 @@ b8 vulkan_renderer_shader_instance_resources_release(RENDERER_PLUGIN* backend, s
 b8 vulkan_renderer_uniform_set(RENDERER_PLUGIN* backend, struct SHADER* frontend_shader, struct SHADER_UNIFORM* uniform, const void* value);
 b8 vulkan_shader_after_renderpass(RENDERER_PLUGIN* backend, struct SHADER *shader);
 
-b8 vulkan_renderer_texture_map_resources_acquire(RENDERER_PLUGIN* backend, TEXTURE_MAP* map);
-void vulkan_renderer_texture_map_resources_release(RENDERER_PLUGIN* backend, TEXTURE_MAP* map);
+RHI_SAMPLER vulkan_renderer_sampler_create(RENDERER_PLUGIN* plugin, const RHI_SAMPLER_DESC* desc);
+void vulkan_renderer_sampler_destroy(RENDERER_PLUGIN* plugin, RHI_SAMPLER sampler);
 
 b8 vulkan_renderpass_create(RENDERER_PLUGIN* backend, const RENDERPASS_CONFIG* config, RENDERPASS* out_renderpass);
 void vulkan_renderpass_destroy(RENDERER_PLUGIN* backend, RENDERPASS* pass);

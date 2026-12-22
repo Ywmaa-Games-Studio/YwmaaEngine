@@ -354,6 +354,8 @@ typedef struct VULKAN_SHADER {
 
 } VULKAN_SHADER;
 
+#define VULKAN_MAX_SAMPLERS 64
+
 typedef struct VULKAN_CONTEXT {
     // The framebuffer's current width.
     u32 framebuffer_width;
@@ -414,6 +416,9 @@ typedef struct VULKAN_CONTEXT {
 
     /** @brief Indicates if multi-threading is supported by this device. */
     b8 multithreading_enabled;
+
+    /** @brief Pool of GPU samplers indexed by RHI_SAMPLER.id - 1. */
+    VkSampler samplers[VULKAN_MAX_SAMPLERS];
 
     i32 (*find_memory_index)(struct VULKAN_CONTEXT* context, u32 type_filter, u32 property_flags);
 

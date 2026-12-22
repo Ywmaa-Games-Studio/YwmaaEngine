@@ -1,6 +1,7 @@
 #include "webgpu_types.inl"
 
 #include "webgpu_backend.h"
+#include <stdint.h>
 #include "platform/webgpu_platform.h"
 #include "webgpu_swapchain.h"
 #include "webgpu_device.h"
@@ -28,6 +29,13 @@
 #endif
 void webgpu_bind_layout_set_default(WGPUBindGroupLayoutEntry *bindingLayout);
 
+
+static WGPUSampler webgpu_sampler_get(WEBGPU_CONTEXT* context, RHI_SAMPLER sampler) {
+    if (!context || sampler.id == RHI_HANDLE_INVALID_ID || sampler.id > WEBGPU_MAX_SAMPLERS) {
+        return 0;
+    }
+    return context->samplers[sampler.id - 1];
+}
 
 static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin);
 
@@ -325,15 +333,14 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
         renderer_renderbuffer_destroy(&context->pick_readback_buffer);
     }
 
-    //START Release cached samplers.
-    for (u32 i = 0; i < context->sampler_cache_count; ++i) {
-        if (context->sampler_cache[i].handle) {
-            wgpuSamplerRelease(context->sampler_cache[i].handle);
-            context->sampler_cache[i].handle = 0;
+    //START Release any remaining pooled samplers.
+    for (u32 i = 0; i < WEBGPU_MAX_SAMPLERS; ++i) {
+        if (context->samplers[i]) {
+            wgpuSamplerRelease(context->samplers[i]);
+            context->samplers[i] = 0;
         }
     }
-    context->sampler_cache_count = 0;
-    //END Release cached samplers.
+    //END Release any remaining pooled samplers.
 
     webgpu_swapchain_destroy(context);
 
@@ -1302,9 +1309,14 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
                     rebuild_textures = true;
                 }
 
+                WGPUSampler sampler = webgpu_sampler_get(context, (RHI_SAMPLER){(u32)(uintptr_t)map->internal_data});
+                if (!sampler) {
+                    PRINT_ERROR("webgpu_renderer_shader_apply_instance: sampler handle %u is invalid for shader '%s'.", (u32)(uintptr_t)map->internal_data, s->name);
+                    return false;
+                }
                 WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
                 binding[i].binding = i;
-                binding[i].sampler = *(WGPUSampler*)map->internal_data;
+                binding[i].sampler = sampler;
                 binding[i].textureView = NULL;
                 binding[i].buffer = NULL;
                 binding[i].nextInChain = NULL;
@@ -2075,34 +2087,34 @@ static WGPUFilterMode webgpu_convert_filter_type(const char* op, E_TEXTURE_FILTE
     }
 }
 
-b8 webgpu_renderer_texture_map_resources_acquire(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map) {
+RHI_SAMPLER webgpu_renderer_sampler_create(RENDERER_PLUGIN* plugin, const RHI_SAMPLER_DESC* desc) {
+    RHI_SAMPLER invalid = {RHI_HANDLE_INVALID_ID};
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-    WGPUFilterMode mag_filter = webgpu_convert_filter_type("mag", map->filter_magnify);
-    WGPUFilterMode min_filter = webgpu_convert_filter_type("min", map->filter_minify);
-    WGPUAddressMode repeat_u = webgpu_convert_repeat_type("U", map->repeat_u);
-    WGPUAddressMode repeat_v = webgpu_convert_repeat_type("V", map->repeat_v);
-    WGPUAddressMode repeat_w = webgpu_convert_repeat_type("W", map->repeat_w);
-    // WebGPU requires linear filtering when maxAnisotropy > 1.
-    u16 max_anisotropy = (min_filter == WGPUFilterMode_Linear && mag_filter == WGPUFilterMode_Linear) ? 4 : 1;
+    if (!context || !desc) {
+        return invalid;
+    }
 
-    //START Lookup cached sampler.
-    for (u32 i = 0; i < context->sampler_cache_count; ++i) {
-        WEBGPU_SAMPLER_CACHE_ENTRY* entry = &context->sampler_cache[i];
-        if (entry->min_filter == min_filter &&
-            entry->mag_filter == mag_filter &&
-            entry->repeat_u == repeat_u &&
-            entry->repeat_v == repeat_v &&
-            entry->repeat_w == repeat_w &&
-            entry->max_anisotropy == max_anisotropy) {
-            map->internal_data = &entry->handle;
-            return true;
+    u32 slot = WEBGPU_MAX_SAMPLERS;
+    for (u32 i = 0; i < WEBGPU_MAX_SAMPLERS; ++i) {
+        if (!context->samplers[i]) {
+            slot = i;
+            break;
         }
     }
-    //END Lookup cached sampler.
+    if (slot == WEBGPU_MAX_SAMPLERS) {
+        PRINT_ERROR("WebGPU sampler pool exhausted (%u entries).", WEBGPU_MAX_SAMPLERS);
+        return invalid;
+    }
 
-    if (context->sampler_cache_count >= WEBGPU_MAX_CACHED_SAMPLERS) {
-        PRINT_ERROR("WebGPU sampler cache exhausted (%u entries).", WEBGPU_MAX_CACHED_SAMPLERS);
-        return false;
+    WGPUFilterMode mag_filter = webgpu_convert_filter_type("mag", desc->mag_filter);
+    WGPUFilterMode min_filter = webgpu_convert_filter_type("min", desc->min_filter);
+    WGPUAddressMode repeat_u = webgpu_convert_repeat_type("U", desc->repeat_u);
+    WGPUAddressMode repeat_v = webgpu_convert_repeat_type("V", desc->repeat_v);
+    WGPUAddressMode repeat_w = webgpu_convert_repeat_type("W", desc->repeat_w);
+    // WebGPU requires linear filtering when maxAnisotropy > 1.
+    u16 max_anisotropy = 1;
+    if (min_filter == WGPUFilterMode_Linear && mag_filter == WGPUFilterMode_Linear && desc->max_anisotropy >= 1.0f) {
+        max_anisotropy = (u16)desc->max_anisotropy;
     }
 
     WGPUSamplerDescriptor sampler_desc = {0};
@@ -2121,27 +2133,22 @@ b8 webgpu_renderer_texture_map_resources_acquire(RENDERER_PLUGIN* plugin, TEXTUR
 
     WGPUSampler sampler = wgpuDeviceCreateSampler(context->device, &sampler_desc);
     if (!sampler) {
-        PRINT_ERROR("Failed to create sampler for texture map.");
-        return false;
+        PRINT_ERROR("Failed to create WebGPU sampler.");
+        return invalid;
     }
 
-    WEBGPU_SAMPLER_CACHE_ENTRY* entry = &context->sampler_cache[context->sampler_cache_count++];
-    entry->handle = sampler;
-    entry->min_filter = min_filter;
-    entry->mag_filter = mag_filter;
-    entry->repeat_u = repeat_u;
-    entry->repeat_v = repeat_v;
-    entry->repeat_w = repeat_w;
-    entry->max_anisotropy = max_anisotropy;
-    map->internal_data = &entry->handle;
-    return true;
+    context->samplers[slot] = sampler;
+    return (RHI_SAMPLER){slot + 1};
 }
 
-void webgpu_renderer_texture_map_resources_release(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map) {
-    (void)plugin;
-    if (map) {
-        // Shared samplers are owned by context->sampler_cache and released on shutdown.
-        map->internal_data = 0;
+void webgpu_renderer_sampler_destroy(RENDERER_PLUGIN* plugin, RHI_SAMPLER sampler) {
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context || sampler.id == RHI_HANDLE_INVALID_ID || sampler.id > WEBGPU_MAX_SAMPLERS) {
+        return;
+    }
+    if (context->samplers[sampler.id - 1]) {
+        wgpuSamplerRelease(context->samplers[sampler.id - 1]);
+        context->samplers[sampler.id - 1] = 0;
     }
 }
 

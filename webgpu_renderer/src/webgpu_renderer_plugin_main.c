@@ -42,8 +42,8 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->shader_instance_resources_release = webgpu_renderer_shader_instance_resources_release;
     out_renderer_backend->shader_after_renderpass = webgpu_shader_after_renderpass;
 
-    out_renderer_backend->texture_map_resources_acquire = webgpu_renderer_texture_map_resources_acquire;
-    out_renderer_backend->texture_map_resources_release = webgpu_renderer_texture_map_resources_release;
+    out_renderer_backend->sampler_create = webgpu_renderer_sampler_create;
+    out_renderer_backend->sampler_destroy = webgpu_renderer_sampler_destroy;
 
     out_renderer_backend->renderpass_create = webgpu_renderpass_create;
     out_renderer_backend->renderpass_destroy = webgpu_renderpass_destroy;

@@ -1,4 +1,5 @@
 #include "vulkan_backend.h"
+#include <stdint.h>
 #include "vulkan_types.inl"
 #include "platform/vulkan_platform.h"
 #include "vulkan_device.h"
@@ -53,6 +54,13 @@ VKAPI_ATTR VkBool32 VKAPI_CALL vk_debug_callback(
     VkDebugUtilsMessageTypeFlagsEXT message_types,
     const VkDebugUtilsMessengerCallbackDataEXT* callback_data,
     void* user_data);
+
+static VkSampler vulkan_sampler_get(VULKAN_CONTEXT* context, RHI_SAMPLER sampler) {
+    if (!context || sampler.id == RHI_HANDLE_INVALID_ID || sampler.id > VULKAN_MAX_SAMPLERS) {
+        return VK_NULL_HANDLE;
+    }
+    return context->samplers[sampler.id - 1];
+}
 
 static i32 find_memory_index(VULKAN_CONTEXT* context, u32 type_filter, u32 property_flags);
 
@@ -1869,7 +1877,7 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
                 VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
                 image_infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 image_infos[i].imageView = image->view;
-                image_infos[i].sampler = (VkSampler)map->internal_data;
+                image_infos[i].sampler = vulkan_sampler_get(context, (RHI_SAMPLER){(u32)(uintptr_t)map->internal_data});
 
                 // TODO: change up descriptor state to handle this properly.
                 // Sync frame generation if not using a default texture.
@@ -1930,21 +1938,35 @@ static VkFilter vulkan_convert_filter_type(const char* op, E_TEXTURE_FILTER filt
     }
 }
 
-b8 vulkan_renderer_texture_map_resources_acquire(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map) {
+RHI_SAMPLER vulkan_renderer_sampler_create(RENDERER_PLUGIN* plugin, const RHI_SAMPLER_DESC* desc) {
+    RHI_SAMPLER invalid = {RHI_HANDLE_INVALID_ID};
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    // Create a sampler for the texture
+    if (!context || !desc) {
+        return invalid;
+    }
+
+    u32 slot = VULKAN_MAX_SAMPLERS;
+    for (u32 i = 0; i < VULKAN_MAX_SAMPLERS; ++i) {
+        if (context->samplers[i] == VK_NULL_HANDLE) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == VULKAN_MAX_SAMPLERS) {
+        PRINT_ERROR("Vulkan sampler pool exhausted (%u entries).", VULKAN_MAX_SAMPLERS);
+        return invalid;
+    }
+
     VkSamplerCreateInfo sampler_info = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sampler_info.minFilter = vulkan_convert_filter_type("min", desc->min_filter);
+    sampler_info.magFilter = vulkan_convert_filter_type("mag", desc->mag_filter);
+    sampler_info.addressModeU = vulkan_convert_repeat_type("U", desc->repeat_u);
+    sampler_info.addressModeV = vulkan_convert_repeat_type("V", desc->repeat_v);
+    sampler_info.addressModeW = vulkan_convert_repeat_type("W", desc->repeat_w);
 
-    sampler_info.minFilter = vulkan_convert_filter_type("min", map->filter_minify);
-    sampler_info.magFilter = vulkan_convert_filter_type("mag", map->filter_magnify);
-
-    sampler_info.addressModeU = vulkan_convert_repeat_type("U", map->repeat_u);
-    sampler_info.addressModeV = vulkan_convert_repeat_type("V", map->repeat_v);
-    sampler_info.addressModeW = vulkan_convert_repeat_type("W", map->repeat_w);
-
-    // TODO: Configurable
-    sampler_info.anisotropyEnable = VK_TRUE;
-    sampler_info.maxAnisotropy = 16;
+    b8 use_aniso = (desc->max_anisotropy > 1.0f && context->device.features.samplerAnisotropy);
+    sampler_info.anisotropyEnable = use_aniso ? VK_TRUE : VK_FALSE;
+    sampler_info.maxAnisotropy = use_aniso ? desc->max_anisotropy : 1.0f;
     sampler_info.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
     sampler_info.unnormalizedCoordinates = VK_FALSE;
     sampler_info.compareEnable = VK_FALSE;
@@ -1954,22 +1976,25 @@ b8 vulkan_renderer_texture_map_resources_acquire(RENDERER_PLUGIN* plugin, TEXTUR
     sampler_info.minLod = 0.0f;
     sampler_info.maxLod = 0.0f;
 
-    VkResult result = vkCreateSampler(context->device.logical_device, &sampler_info, context->allocator, (VkSampler*)&map->internal_data);
+    VkResult result = vkCreateSampler(context->device.logical_device, &sampler_info, context->allocator, &context->samplers[slot]);
     if (!vulkan_result_is_success(result)) {
         PRINT_ERROR("Error creating texture sampler: %s", vulkan_result_string(result, true));
-        return false;
+        context->samplers[slot] = VK_NULL_HANDLE;
+        return invalid;
     }
 
-    return true;
+    return (RHI_SAMPLER){slot + 1};
 }
 
-void vulkan_renderer_texture_map_resources_release(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map) {
+void vulkan_renderer_sampler_destroy(RENDERER_PLUGIN* plugin, RHI_SAMPLER sampler) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    if (map) {
-        // Make sure there's no way this is in use.
-        vkDeviceWaitIdle(context->device.logical_device);
-        vkDestroySampler(context->device.logical_device, map->internal_data, context->allocator);
-        map->internal_data = 0;
+    if (!context || sampler.id == RHI_HANDLE_INVALID_ID || sampler.id > VULKAN_MAX_SAMPLERS) {
+        return;
+    }
+    VkSampler handle = context->samplers[sampler.id - 1];
+    if (handle != VK_NULL_HANDLE) {
+        vkDestroySampler(context->device.logical_device, handle, context->allocator);
+        context->samplers[sampler.id - 1] = VK_NULL_HANDLE;
     }
 }
 

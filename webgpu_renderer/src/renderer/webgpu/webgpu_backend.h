@@ -48,8 +48,8 @@ b8 webgpu_renderer_shader_instance_resources_release(RENDERER_PLUGIN* plugin, st
 b8 webgpu_renderer_uniform_set(RENDERER_PLUGIN* plugin, struct SHADER* frontend_shader, struct SHADER_UNIFORM* uniform, const void* value);
 b8 webgpu_shader_after_renderpass(RENDERER_PLUGIN* plugin, struct SHADER *shader);
 
-b8 webgpu_renderer_texture_map_resources_acquire(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map);
-void webgpu_renderer_texture_map_resources_release(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map);
+RHI_SAMPLER webgpu_renderer_sampler_create(RENDERER_PLUGIN* plugin, const RHI_SAMPLER_DESC* desc);
+void webgpu_renderer_sampler_destroy(RENDERER_PLUGIN* plugin, RHI_SAMPLER sampler);
 
 b8 webgpu_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* config, RENDERPASS* out_renderpass);
 void webgpu_renderpass_destroy(RENDERER_PLUGIN* plugin, RENDERPASS* pass);

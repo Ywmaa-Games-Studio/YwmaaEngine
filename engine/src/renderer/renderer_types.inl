@@ -471,21 +471,14 @@ typedef struct RENDERER_PLUGIN {
     b8 (*shader_after_renderpass)(struct RENDERER_PLUGIN* plugin, struct SHADER* s);
 
     /**
-     * @brief Acquires internal resources for the given texture map.
-     *
-     * @param plugin A pointer to the renderer plugin interface.
-     * @param map A pointer to the texture map to obtain resources for.
-     * @return True on success; otherwise false.
+     * @brief Creates a GPU sampler handle from the given descriptor.
      */
-    b8 (*texture_map_resources_acquire)(struct RENDERER_PLUGIN* plugin, struct TEXTURE_MAP* map);
+    RHI_SAMPLER (*sampler_create)(struct RENDERER_PLUGIN* plugin, const RHI_SAMPLER_DESC* desc);
 
     /**
-     * @brief Releases internal resources for the given texture map.
-     *
-     * @param plugin A pointer to the renderer plugin interface.
-     * @param map A pointer to the texture map to release resources from.
+     * @brief Destroys a previously created GPU sampler handle.
      */
-    void (*texture_map_resources_release)(struct RENDERER_PLUGIN* plugin, struct TEXTURE_MAP* map);
+    void (*sampler_destroy)(struct RENDERER_PLUGIN* plugin, RHI_SAMPLER sampler);
 
     /**
      * @brief Creates a new render target using the provided data.

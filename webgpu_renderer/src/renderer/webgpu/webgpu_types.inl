@@ -90,17 +90,7 @@ typedef struct WEBGPU_BIND_GROUP_STATE {
 #define WEBGPU_MAX_SHADERS 64
 #define WEBGPU_INITIAL_GLOBAL_RING_CAPACITY 16
 #define WEBGPU_INITIAL_INSTANCE_RING_CAPACITY 4096
-#define WEBGPU_MAX_CACHED_SAMPLERS 64
-
-typedef struct WEBGPU_SAMPLER_CACHE_ENTRY {
-    WGPUSampler handle;
-    WGPUFilterMode min_filter;
-    WGPUFilterMode mag_filter;
-    WGPUAddressMode repeat_u;
-    WGPUAddressMode repeat_v;
-    WGPUAddressMode repeat_w;
-    u16 max_anisotropy;
-} WEBGPU_SAMPLER_CACHE_ENTRY;
+#define WEBGPU_MAX_SAMPLERS 64
 
 /**
  * @brief Represents the state for a descriptor set. This is used to track
@@ -311,8 +301,8 @@ typedef struct WEBGPU_CONTEXT {
     WEBGPU_SHADER* registered_shaders[WEBGPU_MAX_SHADERS];
     u32 registered_shader_count;
 
-    WEBGPU_SAMPLER_CACHE_ENTRY sampler_cache[WEBGPU_MAX_CACHED_SAMPLERS];
-    u32 sampler_cache_count;
+    /** @brief Pool of GPU samplers indexed by RHI_SAMPLER.id - 1. */
+    WGPUSampler samplers[WEBGPU_MAX_SAMPLERS];
 
     // Per-renderpass state cache (reset at renderpass begin/end).
     WGPURenderPipeline bound_pipeline;

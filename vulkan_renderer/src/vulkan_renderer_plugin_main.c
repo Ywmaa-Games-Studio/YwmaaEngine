@@ -42,8 +42,8 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->shader_instance_resources_release = vulkan_renderer_shader_instance_resources_release;
     out_renderer_backend->shader_after_renderpass = vulkan_shader_after_renderpass;
 
-    out_renderer_backend->texture_map_resources_acquire = vulkan_renderer_texture_map_resources_acquire;
-    out_renderer_backend->texture_map_resources_release = vulkan_renderer_texture_map_resources_release;
+    out_renderer_backend->sampler_create = vulkan_renderer_sampler_create;
+    out_renderer_backend->sampler_destroy = vulkan_renderer_sampler_destroy;
 
     out_renderer_backend->render_target_create = vulkan_renderer_render_target_create;
     out_renderer_backend->render_target_destroy = vulkan_renderer_render_target_destroy;

@@ -1,4 +1,5 @@
 #include "renderer_frontend.h"
+#include <stdint.h>
 
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -33,6 +34,14 @@ typedef struct RENDERER_GEOMETRY_DATA {
     u64 index_buffer_offset;
 } RENDERER_GEOMETRY_DATA;
 
+// Max number of cached GPU samplers shared across texture maps.
+#define RENDERER_MAX_CACHED_SAMPLERS 64
+
+typedef struct RENDERER_SAMPLER_CACHE_ENTRY {
+    RHI_SAMPLER_DESC desc;
+    RHI_SAMPLER handle;
+} RENDERER_SAMPLER_CACHE_ENTRY;
+
 typedef struct RENDERER_SYSTEM_STATE {
     RENDERER_PLUGIN plugin;
     RHI_CAPABILITIES capabilities;
@@ -41,6 +50,8 @@ typedef struct RENDERER_SYSTEM_STATE {
     RENDER_BUFFER object_vertex_buffer;
     RENDER_BUFFER object_index_buffer;
     RENDERER_GEOMETRY_DATA geometries[RENDERER_MAX_GEOMETRY_COUNT];
+    RENDERER_SAMPLER_CACHE_ENTRY sampler_cache[RENDERER_MAX_CACHED_SAMPLERS];
+    u32 sampler_cache_count;
     // The number of render targets. Typically lines up with the amount of swapchain images.
     u8 window_render_target_count;
     // The current window framebuffer width.
@@ -74,6 +85,7 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     yzero_memory(&state_ptr->capabilities, sizeof(RHI_CAPABILITIES));
     state_ptr->capabilities_cached = false;
     state_ptr->device_initialized = false;
+    state_ptr->sampler_cache_count = 0;
 
     RENDERER_BACKEND_CONFIG renderer_config = {0};
     renderer_config.application_name = typed_config->application_name;
@@ -150,6 +162,17 @@ void renderer_system_shutdown(void* state) {
             if (typed_state->plugin.wait_idle) {
                 typed_state->plugin.wait_idle(&typed_state->plugin);
             }
+            //START Destroy cached GPU samplers.
+            if (typed_state->plugin.sampler_destroy) {
+                for (u32 i = 0; i < typed_state->sampler_cache_count; ++i) {
+                    if (RHI_HANDLE_IS_VALID(typed_state->sampler_cache[i].handle)) {
+                        typed_state->plugin.sampler_destroy(&typed_state->plugin, typed_state->sampler_cache[i].handle);
+                        typed_state->sampler_cache[i].handle.id = RHI_HANDLE_INVALID_ID;
+                    }
+                }
+            }
+            typed_state->sampler_cache_count = 0;
+            //END Destroy cached GPU samplers.
             renderer_renderbuffer_destroy(&typed_state->object_vertex_buffer);
             renderer_renderbuffer_destroy(&typed_state->object_index_buffer);
             typed_state->device_initialized = false;
@@ -600,14 +623,83 @@ b8 renderer_shader_after_renderpass(SHADER* s) {
     return state_ptr->plugin.shader_after_renderpass(&state_ptr->plugin, s);
 }
 
+RHI_SAMPLER renderer_sampler_create(const RHI_SAMPLER_DESC* desc) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    RHI_SAMPLER invalid = {RHI_HANDLE_INVALID_ID};
+    if (!state_ptr || !desc || !state_ptr->plugin.sampler_create) {
+        return invalid;
+    }
+    return state_ptr->plugin.sampler_create(&state_ptr->plugin, desc);
+}
+
+void renderer_sampler_destroy(RHI_SAMPLER sampler) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !RHI_HANDLE_IS_VALID(sampler) || !state_ptr->plugin.sampler_destroy) {
+        return;
+    }
+    state_ptr->plugin.sampler_destroy(&state_ptr->plugin, sampler);
+}
+
 b8 renderer_texture_map_resources_acquire(struct TEXTURE_MAP* map) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    return state_ptr->plugin.texture_map_resources_acquire(&state_ptr->plugin, map);
+    if (!state_ptr || !map) {
+        return false;
+    }
+
+    RHI_SAMPLER_DESC desc = {0};
+    desc.min_filter = map->filter_minify;
+    desc.mag_filter = map->filter_magnify;
+    desc.repeat_u = map->repeat_u;
+    desc.repeat_v = map->repeat_v;
+    desc.repeat_w = map->repeat_w;
+
+    const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
+    if (map->filter_minify == TEXTURE_FILTER_MODE_LINEAR &&
+        map->filter_magnify == TEXTURE_FILTER_MODE_LINEAR &&
+        caps && caps->supports_anisotropy) {
+        desc.max_anisotropy = YMIN(caps->max_sampler_anisotropy, 16.0f);
+    } else {
+        desc.max_anisotropy = 1.0f;
+    }
+
+    //START Lookup cached sampler.
+    for (u32 i = 0; i < state_ptr->sampler_cache_count; ++i) {
+        RENDERER_SAMPLER_CACHE_ENTRY* entry = &state_ptr->sampler_cache[i];
+        if (entry->desc.min_filter == desc.min_filter &&
+            entry->desc.mag_filter == desc.mag_filter &&
+            entry->desc.repeat_u == desc.repeat_u &&
+            entry->desc.repeat_v == desc.repeat_v &&
+            entry->desc.repeat_w == desc.repeat_w &&
+            entry->desc.max_anisotropy == desc.max_anisotropy) {
+            map->internal_data = (void*)(uintptr_t)entry->handle.id;
+            return true;
+        }
+    }
+    //END Lookup cached sampler.
+
+    if (state_ptr->sampler_cache_count >= RENDERER_MAX_CACHED_SAMPLERS) {
+        PRINT_ERROR("Renderer sampler cache exhausted (%u entries).", RENDERER_MAX_CACHED_SAMPLERS);
+        return false;
+    }
+
+    RHI_SAMPLER handle = renderer_sampler_create(&desc);
+    if (!RHI_HANDLE_IS_VALID(handle)) {
+        PRINT_ERROR("Failed to create GPU sampler for texture map.");
+        return false;
+    }
+
+    RENDERER_SAMPLER_CACHE_ENTRY* entry = &state_ptr->sampler_cache[state_ptr->sampler_cache_count++];
+    entry->desc = desc;
+    entry->handle = handle;
+    map->internal_data = (void*)(uintptr_t)handle.id;
+    return true;
 }
 
 void renderer_texture_map_resources_release(struct TEXTURE_MAP* map) {
-    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    state_ptr->plugin.texture_map_resources_release(&state_ptr->plugin, map);
+    if (map) {
+        // Shared samplers are owned by the renderer sampler cache and destroyed on shutdown.
+        map->internal_data = 0;
+    }
 }
 
 void renderer_render_target_create(u8 attachment_count, RENDER_TARGET_ATTACHMENT* attachments, RENDERPASS* pass, u32 width, u32 height, RENDER_TARGET* out_target) {

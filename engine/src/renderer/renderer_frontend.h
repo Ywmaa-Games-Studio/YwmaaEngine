@@ -230,6 +230,9 @@ YAPI b8 renderer_shader_uniform_set(struct SHADER* s, struct SHADER_UNIFORM* uni
 
 YAPI b8 renderer_shader_after_renderpass(struct SHADER* s);
 
+YAPI RHI_SAMPLER renderer_sampler_create(const RHI_SAMPLER_DESC* desc);
+YAPI void renderer_sampler_destroy(RHI_SAMPLER sampler);
+
 /**
  * @brief Acquires internal resources for the given texture map.
  *

@@ -287,10 +287,15 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
         return false;
     }
 
-    GEOMETRY_RENDER_DATA* geometry_data = (GEOMETRY_RENDER_DATA*)data;
+    WORLD_PACKET_DATA* world_data = (WORLD_PACKET_DATA*)data;
+    GEOMETRY_RENDER_DATA* geometry_data = world_data->world_geometries;
+    GEOMETRY_RENDER_DATA* shadow_geometry_data = world_data->shadow_geometries;
     RENDER_VIEW_WORLD_INTERNAL_DATA* internal_data = (RENDER_VIEW_WORLD_INTERNAL_DATA*)self->internal_data;
 
     out_packet->geometries = darray_create(GEOMETRY_RENDER_DATA);
+    out_packet->geometry_count = 0;
+    out_packet->shadow_geometries = darray_create(GEOMETRY_RENDER_DATA);
+    out_packet->shadow_geometry_count = 0;
     out_packet->view = self;
 
     // Set matrices, etc.
@@ -344,11 +349,25 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
     // Clean up.
     darray_destroy(geometry_distances);
 
+    if (shadow_geometry_data) {
+        u32 shadow_data_count = darray_length(shadow_geometry_data);
+        for (u32 i = 0; i < shadow_data_count; ++i) {
+            if (!shadow_geometry_data[i].geometry) {
+                continue;
+            }
+            darray_push(out_packet->shadow_geometries, shadow_geometry_data[i]);
+            out_packet->shadow_geometry_count++;
+        }
+    }
+
     return true;
 }
 
 void render_view_world_on_packet_destroy(const struct RENDER_VIEW* self, struct RENDER_VIEW_PACKET* packet) {
     darray_destroy(packet->geometries);
+    if (packet->shadow_geometries) {
+        darray_destroy(packet->shadow_geometries);
+    }
     yzero_memory(packet, sizeof(RENDER_VIEW_PACKET));
 }
 
@@ -357,7 +376,9 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     u32 shader_id = data->shader->id;
 
     //START Directional shadow depth pass.
-    if (data->shadow_ready && packet->geometry_count > 0) {
+    GEOMETRY_RENDER_DATA* shadow_geoms = packet->shadow_geometries ? packet->shadow_geometries : packet->geometries;
+    u32 shadow_count = packet->shadow_geometries ? packet->shadow_geometry_count : packet->geometry_count;
+    if (data->shadow_ready && shadow_count > 0) {
         u32 target_idx = (render_target_index < data->shadow_target_count) ? (u32)render_target_index : 0;
         DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
         Vector3 light_dir = dir_light
@@ -374,9 +395,9 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                 shader_system_uniform_set_by_index(data->shadow_light_space_location, &light_space);
                 shader_system_apply_global();
 
-                for (u32 i = 0; i < packet->geometry_count; ++i) {
-                    shader_system_uniform_set_by_index(data->shadow_model_location, &packet->geometries[i].model);
-                    renderer_geometry_draw(&packet->geometries[i]);
+                for (u32 i = 0; i < shadow_count; ++i) {
+                    shader_system_uniform_set_by_index(data->shadow_model_location, &shadow_geoms[i].model);
+                    renderer_geometry_draw(&shadow_geoms[i]);
                 }
             }
 

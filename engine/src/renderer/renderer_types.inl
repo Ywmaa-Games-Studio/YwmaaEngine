@@ -903,6 +903,10 @@ typedef struct RENDER_VIEW_PACKET {
     u32 geometry_count;
     /** @brief The geometries to be drawn. */
     GEOMETRY_RENDER_DATA* geometries;
+    /** @brief The number of shadow-caster geometries (not culled by the camera frustum). */
+    u32 shadow_geometry_count;
+    /** @brief The shadow-caster geometries to render into shadow maps. */
+    GEOMETRY_RENDER_DATA* shadow_geometries;
     /** @brief The name of the custom shader to use, if applicable. Otherwise 0. */
     const char* custom_shader_name;
     /** @brief Holds a pointer to freeform data, typically understood both by the object and consuming view. */
@@ -913,6 +917,13 @@ typedef struct MESH_PACKET_DATA {
     u32 mesh_count;
     Mesh** meshes;
 } MESH_PACKET_DATA;
+
+typedef struct WORLD_PACKET_DATA {
+    /** @brief Camera-frustum-culled geometries for the main world pass (darray). */
+    GEOMETRY_RENDER_DATA* world_geometries;
+    /** @brief Scene shadow-caster geometries not culled by the camera frustum (darray). */
+    GEOMETRY_RENDER_DATA* shadow_geometries;
+} WORLD_PACKET_DATA;
 
 struct UI_TEXT;
 typedef struct UI_PACKET_DATA {

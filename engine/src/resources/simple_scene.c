@@ -272,6 +272,7 @@ b8 simple_scene_populate_render_packet(SIMPLE_SCENE* scene, struct Camera* curre
             // NOTE: starting at a reasonable default to avoid too many reallocs.
             // TODO: Use frame allocator.
             GEOMETRY_RENDER_DATA* world_geometries = darray_reserve(GEOMETRY_RENDER_DATA, 512);
+            GEOMETRY_RENDER_DATA* shadow_geometries = darray_reserve(GEOMETRY_RENDER_DATA, 512);
             p_frame_data->drawn_mesh_count = 0;
 
             u32 mesh_count = darray_length(scene->meshes);
@@ -282,6 +283,14 @@ b8 simple_scene_populate_render_packet(SIMPLE_SCENE* scene, struct Camera* curre
 
                     for (u32 j = 0; j < m->geometry_count; ++j) {
                         GEOMETRY* g = m->geometries[j];
+
+                        // Include all active scene geometries as shadow casters so shadows
+                        // behind, beside, or above the camera do not disappear or pop.
+                        GEOMETRY_RENDER_DATA shadow_data = {0};
+                        shadow_data.model = model;
+                        shadow_data.geometry = g;
+                        shadow_data.unique_id = m->unique_id;
+                        darray_push(shadow_geometries, shadow_data);
 
                         // // Bounding sphere calculation.
                         // {
@@ -339,13 +348,19 @@ b8 simple_scene_populate_render_packet(SIMPLE_SCENE* scene, struct Camera* curre
             }
 
             // World
-            if (!render_view_system_packet_build(render_view_system_get("world"), p_frame_data->frame_allocator, world_geometries, &packet->views[1])) {
+            WORLD_PACKET_DATA world_data = {0};
+            world_data.world_geometries = world_geometries;
+            world_data.shadow_geometries = shadow_geometries;
+            if (!render_view_system_packet_build(render_view_system_get("world"), p_frame_data->frame_allocator, &world_data, &packet->views[1])) {
                 PRINT_ERROR("Failed to build packet for view 'world_opaque'.");
+                darray_destroy(world_geometries);
+                darray_destroy(shadow_geometries);
                 return false;
             }
 
             // TODO: bad.....
             darray_destroy(world_geometries);
+            darray_destroy(shadow_geometries);
         }
     }
 

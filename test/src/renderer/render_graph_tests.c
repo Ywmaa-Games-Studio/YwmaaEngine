@@ -393,12 +393,43 @@ static u8 shadow_map_should_project_focus_center_to_ndc_origin(void) {
 
     // Sub-texel camera shift along light X axis must produce the exact same snapped matrix.
     Vector3 dir = Vector3_normalized(light_dir);
-    Vector3 x_axis = Vector3_normalized(Vector3_cross(dir, (Vector3){{{0.0f, 1.0f, 0.0f}}}));
+    Vector3 up = {{{0.0f, 1.0f, 0.0f}}};
+    Vector3 x_axis = Vector3_normalized(Vector3_cross(dir, up));
+    Vector3 y_axis = Vector3_cross(x_axis, dir);
     f32 texel_size = (2.0f * cfg.ortho_half_extent) / (f32)cfg.resolution;
     Vector3 focus_shifted = Vector3_add(focus, Vector3_multiply_scalar(x_axis, texel_size * 0.1f));
     Matrice4 ls_shifted = shadow_map_compute_light_space(light_dir, focus_shifted, &cfg);
     for (u32 i = 0; i < 16; ++i) {
         expect_float_to_be(ls.data[i], ls_shifted.data[i]);
+    }
+
+    // Floor snapping must keep a uniform 1-texel bucket across zero (no truncation jump)
+    // and snap along the light Z axis as well.
+    Vector3 axes[3] = {x_axis, y_axis, dir};
+    for (u32 a = 0; a < 3; ++a) {
+        Vector3 neg_hi = Vector3_multiply_scalar(axes[a], -0.1f * texel_size);
+        Vector3 neg_lo = Vector3_multiply_scalar(axes[a], -0.9f * texel_size);
+        Vector3 pos_lo = Vector3_multiply_scalar(axes[a], 0.1f * texel_size);
+        Vector3 pos_hi = Vector3_multiply_scalar(axes[a], 0.9f * texel_size);
+
+        Matrice4 ls_neg_hi = shadow_map_compute_light_space(light_dir, neg_hi, &cfg);
+        Matrice4 ls_neg_lo = shadow_map_compute_light_space(light_dir, neg_lo, &cfg);
+        Matrice4 ls_pos_lo = shadow_map_compute_light_space(light_dir, pos_lo, &cfg);
+        Matrice4 ls_pos_hi = shadow_map_compute_light_space(light_dir, pos_hi, &cfg);
+
+        for (u32 i = 0; i < 16; ++i) {
+            expect_float_to_be(ls_neg_hi.data[i], ls_neg_lo.data[i]);
+            expect_float_to_be(ls_pos_lo.data[i], ls_pos_hi.data[i]);
+        }
+
+        b8 differs = false;
+        for (u32 i = 12; i < 15; ++i) {
+            if (yabs(ls_neg_hi.data[i] - ls_pos_lo.data[i]) > 1e-6f) {
+                differs = true;
+                break;
+            }
+        }
+        expect_should_be(true, differs);
     }
     return true;
 }

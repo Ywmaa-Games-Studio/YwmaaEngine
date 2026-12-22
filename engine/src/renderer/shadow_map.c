@@ -2,6 +2,11 @@
 
 #include "math/ymath.h"
 
+static f32 shadow_floorf(f32 x) {
+    i64 i = (i64)x;
+    return (f32)(x < (f32)i ? i - 1 : i);
+}
+
 SHADOW_MAP_CONFIG shadow_map_config_default(void) {
     SHADOW_MAP_CONFIG config;
     config.resolution = 2048;
@@ -43,9 +48,9 @@ Matrice4 shadow_map_compute_light_space(Vector3 light_direction, Vector3 focus_c
     Vector3 y_axis = Vector3_cross(x_axis, z_axis);
 
     f32 texel_size = (2.0f * cfg.ortho_half_extent) / (f32)(cfg.resolution > 0 ? cfg.resolution : 2048);
-    f32 lx = (f32)((i64)(Vector3_dot(focus_center, x_axis) / texel_size)) * texel_size;
-    f32 ly = (f32)((i64)(Vector3_dot(focus_center, y_axis) / texel_size)) * texel_size;
-    f32 lz = Vector3_dot(focus_center, z_axis);
+    f32 lx = shadow_floorf(Vector3_dot(focus_center, x_axis) / texel_size) * texel_size;
+    f32 ly = shadow_floorf(Vector3_dot(focus_center, y_axis) / texel_size) * texel_size;
+    f32 lz = shadow_floorf(Vector3_dot(focus_center, z_axis) / texel_size) * texel_size;
     Vector3 snapped_center = Vector3_add(
         Vector3_add(Vector3_multiply_scalar(x_axis, lx), Vector3_multiply_scalar(y_axis, ly)),
         Vector3_multiply_scalar(z_axis, lz));

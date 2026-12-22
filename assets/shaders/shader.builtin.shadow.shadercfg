@@ -7,7 +7,7 @@ vulkan_stagefiles=shaders/builtin.shadow.vertex.glsl
 webgpu_stagefiles=shaders/shadow.wgsl
 depth_test=1
 depth_write=1
-cull_mode=back
+cull_mode=none
 
 # Attributes: type,name
 attribute=vec3,in_position

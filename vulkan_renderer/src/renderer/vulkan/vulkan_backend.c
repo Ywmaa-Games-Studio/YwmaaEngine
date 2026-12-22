@@ -55,6 +55,10 @@ VKAPI_ATTR VkBool32 VKAPI_CALL vk_debug_callback(
     const VkDebugUtilsMessengerCallbackDataEXT* callback_data,
     void* user_data);
 
+static b8 vulkan_use_dynamic_rendering(const VULKAN_CONTEXT* context) {
+    return context && context->device.supports_dynamic_rendering && (vkCmdBeginRendering || vkCmdBeginRenderingKHR);
+}
+
 static void vulkan_pass_state_reset(VULKAN_CONTEXT* context) {
     context->bound_pipeline = VK_NULL_HANDLE;
     context->bound_pipeline_layout = VK_NULL_HANDLE;
@@ -733,6 +737,99 @@ b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
     // Begin the render pass.
     VULKAN_RENDERPASS* internal_data = pass->internal_data;
 
+    if (vulkan_use_dynamic_rendering(context)) {
+        VkRenderingAttachmentInfo color_attachments[VULKAN_MAX_COLOR_ATTACHMENTS];
+        u32 color_count = 0;
+        VkRenderingAttachmentInfo depth_attachment = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        b8 has_depth = false;
+
+        b8 do_clear_color = (pass->clear_flags & RENDERPASS_CLEAR_COLOR_BUFFER_FLAG) != 0;
+        b8 do_clear_depth = (pass->clear_flags & RENDERPASS_CLEAR_DEPTH_BUFFER_FLAG) != 0;
+        b8 do_clear_stencil = (pass->clear_flags & RENDERPASS_CLEAR_STENCIL_BUFFER_FLAG) != 0;
+
+        for (u32 i = 0; i < target->attachment_count; ++i) {
+            RENDER_TARGET_ATTACHMENT* a = &target->attachments[i];
+            TEXTURE* tex = a->texture;
+            VULKAN_IMAGE* img = (VULKAN_IMAGE*)tex->internal_data;
+
+            if (a->type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR) {
+                if (color_count >= VULKAN_MAX_COLOR_ATTACHMENTS) {
+                    PRINT_ERROR("vulkan_renderer_renderpass_begin: exceeded VULKAN_MAX_COLOR_ATTACHMENTS (%u).", VULKAN_MAX_COLOR_ATTACHMENTS);
+                    return false;
+                }
+                VkAttachmentLoadOp load_op = do_clear_color
+                    ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                    : (a->load_operation == RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_LOAD
+                        ? VK_ATTACHMENT_LOAD_OP_LOAD
+                        : VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+                VkAttachmentStoreOp store_op = (a->store_operation == RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE)
+                    ? VK_ATTACHMENT_STORE_OP_STORE
+                    : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+
+                if (load_op == VK_ATTACHMENT_LOAD_OP_LOAD) {
+                    vulkan_image_transition_state(context, tex->type, command_buffer, img, false, RHI_RESOURCE_STATE_COLOR_ATTACHMENT, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                } else {
+                    vulkan_image_transition_state(context, tex->type, command_buffer, img, false, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                }
+
+                VkRenderingAttachmentInfo* att = &color_attachments[color_count++];
+                yzero_memory(att, sizeof(VkRenderingAttachmentInfo));
+                att->sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                att->imageView = img->view;
+                att->imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                att->loadOp = load_op;
+                att->storeOp = store_op;
+                ycopy_memory(att->clearValue.color.float32, pass->clear_color.elements, sizeof(f32) * 4);
+            } else if (a->type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH) {
+                VkAttachmentLoadOp load_op = do_clear_depth
+                    ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                    : (a->load_operation == RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_LOAD
+                        ? VK_ATTACHMENT_LOAD_OP_LOAD
+                        : VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+                VkAttachmentStoreOp store_op = (a->store_operation == RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE)
+                    ? VK_ATTACHMENT_STORE_OP_STORE
+                    : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+
+                if (load_op == VK_ATTACHMENT_LOAD_OP_LOAD) {
+                    vulkan_image_transition_state(context, tex->type, command_buffer, img, true, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
+                } else {
+                    vulkan_image_transition_state(context, tex->type, command_buffer, img, true, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
+                }
+
+                yzero_memory(&depth_attachment, sizeof(VkRenderingAttachmentInfo));
+                depth_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                depth_attachment.imageView = img->view;
+                depth_attachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                depth_attachment.loadOp = load_op;
+                depth_attachment.storeOp = store_op;
+                depth_attachment.clearValue.depthStencil.depth = internal_data->depth;
+                depth_attachment.clearValue.depthStencil.stencil = do_clear_stencil ? internal_data->stencil : 0;
+                has_depth = true;
+            }
+        }
+
+        VkRenderingInfo rendering_info = {VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering_info.renderArea.offset.x = (i32)pass->render_area.x;
+        rendering_info.renderArea.offset.y = (i32)pass->render_area.y;
+        rendering_info.renderArea.extent.width = (u32)pass->render_area.z;
+        rendering_info.renderArea.extent.height = (u32)pass->render_area.w;
+        rendering_info.layerCount = 1;
+        rendering_info.colorAttachmentCount = color_count;
+        rendering_info.pColorAttachments = color_count > 0 ? color_attachments : 0;
+        rendering_info.pDepthAttachment = has_depth ? &depth_attachment : 0;
+
+        if (vkCmdBeginRendering) {
+            vkCmdBeginRendering(command_buffer->handle, &rendering_info);
+        } else {
+            vkCmdBeginRenderingKHR(command_buffer->handle, &rendering_info);
+        }
+
+        internal_data->active_target = target;
+        command_buffer->state = COMMAND_BUFFER_STATE_IN_RENDER_PASS;
+        vulkan_pass_state_reset(context);
+        return true;
+    }
+
     VkRenderPassBeginInfo begin_info = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     begin_info.renderPass = internal_data->handle;
     begin_info.framebuffer = target->internal_framebuffer;
@@ -785,6 +882,36 @@ b8 vulkan_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
     // cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
+    VULKAN_RENDERPASS* internal_data = pass->internal_data;
+
+    if (vulkan_use_dynamic_rendering(context)) {
+        if (vkCmdEndRendering) {
+            vkCmdEndRendering(command_buffer->handle);
+        } else {
+            vkCmdEndRenderingKHR(command_buffer->handle);
+        }
+
+        if (internal_data->present_after && internal_data->active_target) {
+            for (u32 i = 0; i < internal_data->active_target->attachment_count; ++i) {
+                RENDER_TARGET_ATTACHMENT* a = &internal_data->active_target->attachments[i];
+                if (a->type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR && a->texture && a->texture->internal_data) {
+                    vulkan_image_transition_state(
+                        context,
+                        a->texture->type,
+                        command_buffer,
+                        (VULKAN_IMAGE*)a->texture->internal_data,
+                        false,
+                        RHI_RESOURCE_STATE_COLOR_ATTACHMENT,
+                        RHI_RESOURCE_STATE_PRESENT);
+                }
+            }
+        }
+        internal_data->active_target = 0;
+        command_buffer->state = COMMAND_BUFFER_STATE_RECORDING;
+        vulkan_pass_state_reset(context);
+        return true;
+    }
+
     // End the renderpass.
     vkCmdEndRenderPass(command_buffer->handle);
     command_buffer->state = COMMAND_BUFFER_STATE_RECORDING;
@@ -2221,9 +2348,37 @@ b8 vulkan_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     out_renderpass->internal_data = yallocate_aligned(sizeof(VULKAN_RENDERPASS), 8, MEMORY_TAG_RENDERER);
     VULKAN_RENDERPASS* internal_data = (VULKAN_RENDERPASS*)out_renderpass->internal_data;
+    yzero_memory(internal_data, sizeof(VULKAN_RENDERPASS));
 
     internal_data->depth = config->depth;
     internal_data->stencil = config->stencil;
+
+    //START Populate dynamic rendering attachment format metadata.
+    for (u32 i = 0; i < config->target.attachment_count; ++i) {
+        RENDER_TARGET_ATTACHMENT_CONFIG* attachment_config = &config->target.attachments[i];
+        if (attachment_config->type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR) {
+            if (internal_data->color_attachment_count >= VULKAN_MAX_COLOR_ATTACHMENTS) {
+                PRINT_ERROR("vulkan_renderpass_create: exceeded VULKAN_MAX_COLOR_ATTACHMENTS (%u).", VULKAN_MAX_COLOR_ATTACHMENTS);
+                return false;
+            }
+            VkFormat fmt = attachment_config->source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT
+                ? context->swapchain.image_format.format
+                : VK_FORMAT_R8G8B8A8_UNORM;
+            internal_data->color_attachment_formats[internal_data->color_attachment_count++] = fmt;
+            if (attachment_config->present_after && !vulkan_xr_enabled()) {
+                internal_data->present_after = true;
+            }
+        } else if (attachment_config->type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH) {
+            internal_data->has_depth_attachment = true;
+            internal_data->depth_attachment_format = context->device.depth_format;
+        }
+    }
+
+    if (vulkan_use_dynamic_rendering(context)) {
+        internal_data->handle = VK_NULL_HANDLE;
+        return true;
+    }
+    //END Populate dynamic rendering attachment format metadata.
 
     // Main subpass
     VkSubpassDescription subpass = {0};
@@ -2453,8 +2608,10 @@ void vulkan_renderpass_destroy(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     if (pass && pass->internal_data) {
         VULKAN_RENDERPASS* internal_data = pass->internal_data;
-        vkDestroyRenderPass(context->device.logical_device, internal_data->handle, context->allocator);
-        internal_data->handle = 0;
+        if (internal_data->handle != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(context->device.logical_device, internal_data->handle, context->allocator);
+            internal_data->handle = 0;
+        }
         yfree(internal_data);
         pass->internal_data = 0;
     }
@@ -2462,13 +2619,18 @@ void vulkan_renderpass_destroy(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
 
 b8 vulkan_renderer_render_target_create(RENDERER_PLUGIN* plugin, u8 attachment_count, RENDER_TARGET_ATTACHMENT* attachments, RENDERPASS* pass, u32 width, u32 height, RENDER_TARGET* out_target) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    ycopy_memory(out_target->attachments, attachments, sizeof(RENDER_TARGET_ATTACHMENT) * attachment_count);
+
+    if (vulkan_use_dynamic_rendering(context)) {
+        out_target->internal_framebuffer = 0;
+        return true;
+    }
+
     // Max number of attachments
     VkImageView attachment_views[32];
     for (u32 i = 0; i < attachment_count; ++i) {
         attachment_views[i] = ((VULKAN_IMAGE*)attachments[i].texture->internal_data)->view;
     }
-
-    ycopy_memory(out_target->attachments, attachments, sizeof(RENDER_TARGET_ATTACHMENT) * attachment_count);
 
     VkFramebufferCreateInfo framebuffer_create_info = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     framebuffer_create_info.renderPass = ((VULKAN_RENDERPASS*)pass->internal_data)->handle;
@@ -2483,10 +2645,12 @@ b8 vulkan_renderer_render_target_create(RENDERER_PLUGIN* plugin, u8 attachment_c
 }
 void vulkan_renderer_render_target_destroy(RENDERER_PLUGIN* plugin, RENDER_TARGET* target, b8 free_internal_memory) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    if (target && target->internal_framebuffer) {
-        vkDestroyFramebuffer(context->device.logical_device, (VkFramebuffer)target->internal_framebuffer, context->allocator);
-        target->internal_framebuffer = 0;
-        if (free_internal_memory) {
+    if (target) {
+        if (target->internal_framebuffer) {
+            vkDestroyFramebuffer(context->device.logical_device, (VkFramebuffer)target->internal_framebuffer, context->allocator);
+            target->internal_framebuffer = 0;
+        }
+        if (free_internal_memory && target->attachments) {
             yfree(target->attachments);
             target->attachments = 0;
             target->attachment_count = 0;

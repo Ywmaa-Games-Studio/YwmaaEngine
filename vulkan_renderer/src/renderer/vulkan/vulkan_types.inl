@@ -85,6 +85,8 @@ typedef enum VULKAN_RENDER_PASS_STATE {
     NOT_ALLOCATED
 } VULKAN_RENDER_PASS_STATE;
 
+#define VULKAN_MAX_COLOR_ATTACHMENTS 8
+
 typedef struct VULKAN_RENDERPASS {
     VkRenderPass handle;
 
@@ -92,6 +94,15 @@ typedef struct VULKAN_RENDERPASS {
     u32 stencil;
 
     VULKAN_RENDER_PASS_STATE state;
+
+    //START Dynamic rendering metadata.
+    u32 color_attachment_count;
+    VkFormat color_attachment_formats[VULKAN_MAX_COLOR_ATTACHMENTS];
+    b8 has_depth_attachment;
+    VkFormat depth_attachment_format;
+    b8 present_after;
+    RENDER_TARGET* active_target;
+    //END Dynamic rendering metadata.
 } VULKAN_RENDERPASS;
 
 typedef struct VULKAN_SWAPCHAIN {

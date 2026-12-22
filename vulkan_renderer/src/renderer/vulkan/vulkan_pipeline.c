@@ -165,7 +165,18 @@ b8 vulkan_graphics_pipeline_create(VULKAN_CONTEXT* context, const VULKAN_PIPELIN
 
     pipeline_create_info.layout = out_pipeline->pipeline_layout;
 
-    pipeline_create_info.renderPass = config->renderpass->handle;
+    VkPipelineRenderingCreateInfo rendering_info = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    b8 use_dynamic_rendering = context->device.supports_dynamic_rendering && (vkCmdBeginRendering || vkCmdBeginRenderingKHR);
+    if (use_dynamic_rendering) {
+        rendering_info.colorAttachmentCount = config->renderpass->color_attachment_count;
+        rendering_info.pColorAttachmentFormats = config->renderpass->color_attachment_count > 0 ? config->renderpass->color_attachment_formats : 0;
+        rendering_info.depthAttachmentFormat = config->renderpass->has_depth_attachment ? config->renderpass->depth_attachment_format : VK_FORMAT_UNDEFINED;
+        rendering_info.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
+        pipeline_create_info.pNext = &rendering_info;
+        pipeline_create_info.renderPass = VK_NULL_HANDLE;
+    } else {
+        pipeline_create_info.renderPass = config->renderpass->handle;
+    }
     pipeline_create_info.subpass = 0;
     pipeline_create_info.basePipelineHandle = VK_NULL_HANDLE;
     pipeline_create_info.basePipelineIndex = -1;

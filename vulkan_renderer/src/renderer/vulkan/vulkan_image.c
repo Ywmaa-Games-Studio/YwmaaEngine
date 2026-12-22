@@ -221,7 +221,14 @@ void vulkan_image_transition_state(
     vulkan_rhi_state_to_sync2(old_state, is_depth, &old_layout, &src_stage, &src_access);
     vulkan_rhi_state_to_sync2(new_state, is_depth, &new_layout, &dst_stage, &dst_access);
 
-    VkImageAspectFlags aspect = is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    if (is_depth) {
+        aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+        if (context->device.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+            context->device.depth_format == VK_FORMAT_D24_UNORM_S8_UINT) {
+            aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
+    }
     u32 layer_count = type == TEXTURE_TYPE_CUBE ? 6 : 1;
 
     if (context->device.supports_sync2 && (vkCmdPipelineBarrier2 || vkCmdPipelineBarrier2KHR)) {

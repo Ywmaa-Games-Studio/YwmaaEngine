@@ -51,6 +51,28 @@ static b8 rg_test_record_pass(const RENDER_GRAPH* graph, u32 pass_index, void* u
     return true;
 }
 
+typedef struct RG_TEST_POOL_STATS {
+    u32 create_count;
+    u32 destroy_count;
+    u32 next_id;
+} RG_TEST_POOL_STATS;
+
+static b8 rg_test_transient_create(const RHI_TEXTURE_DESC* desc, TEXTURE* out_texture, void* user_data) {
+    RG_TEST_POOL_STATS* stats = (RG_TEST_POOL_STATS*)user_data;
+    yzero_memory(out_texture, sizeof(TEXTURE));
+    out_texture->id = ++stats->next_id;
+    out_texture->width = desc->width;
+    out_texture->height = desc->height;
+    stats->create_count++;
+    return true;
+}
+
+static void rg_test_transient_destroy(TEXTURE* texture, void* user_data) {
+    (void)texture;
+    RG_TEST_POOL_STATS* stats = (RG_TEST_POOL_STATS*)user_data;
+    stats->destroy_count++;
+}
+
 static u8 render_graph_should_order_and_barrier_linear_chain(void) {
     RENDER_GRAPH graph;
     RG_TEST_RECORDER rec;
@@ -103,7 +125,9 @@ static u8 render_graph_should_order_and_barrier_linear_chain(void) {
 static u8 render_graph_should_sort_out_of_order_producer_consumer(void) {
     RENDER_GRAPH graph;
     RG_TEST_RECORDER rec;
+    RG_TEST_POOL_STATS pool_stats;
     yzero_memory(&rec, sizeof(rec));
+    yzero_memory(&pool_stats, sizeof(pool_stats));
     TEXTURE dummy_backbuffer = {0};
     RHI_TEXTURE_DESC transient_desc = {0};
     transient_desc.type = TEXTURE_TYPE_2D;
@@ -113,6 +137,7 @@ static u8 render_graph_should_sort_out_of_order_producer_consumer(void) {
 
     render_graph_init(&graph);
     render_graph_set_transition_callback(&graph, rg_test_record_barrier, &rec);
+    render_graph_set_transient_callbacks(&graph, rg_test_transient_create, rg_test_transient_destroy, &pool_stats);
 
     RG_RESOURCE_HANDLE backbuffer = render_graph_import_texture(
         &graph, "backbuffer", &dummy_backbuffer, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_PRESENT);
@@ -212,9 +237,146 @@ static u8 render_graph_should_detect_cycles(void) {
     return true;
 }
 
+static u8 render_graph_should_alias_non_overlapping_transients(void) {
+    RENDER_GRAPH graph;
+    RG_TEST_POOL_STATS pool_stats;
+    yzero_memory(&pool_stats, sizeof(pool_stats));
+    TEXTURE dummy_backbuffer = {0};
+    RHI_TEXTURE_DESC desc = {0};
+    desc.type = TEXTURE_TYPE_2D;
+    desc.format = RHI_FORMAT_RGBA8_UNORM;
+    desc.width = 1280;
+    desc.height = 720;
+
+    render_graph_init(&graph);
+    render_graph_set_transient_callbacks(&graph, rg_test_transient_create, rg_test_transient_destroy, &pool_stats);
+
+    RG_RESOURCE_HANDLE bb = render_graph_import_texture(&graph, "bb", &dummy_backbuffer, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_PRESENT);
+    RG_RESOURCE_HANDLE t1 = render_graph_create_transient(&graph, "t1", &desc);
+    RG_RESOURCE_HANDLE t2 = render_graph_create_transient(&graph, "t2", &desc);
+    RG_RESOURCE_HANDLE t3 = render_graph_create_transient(&graph, "t3", &desc);
+
+    u32 pa = render_graph_add_pass(&graph, "a", 0, 0, false);
+    render_graph_pass_write(&graph, pa, t1, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+    u32 pb = render_graph_add_pass(&graph, "b", 0, 0, false);
+    render_graph_pass_read(&graph, pb, t1, RHI_RESOURCE_STATE_SHADER_READ);
+    render_graph_pass_write(&graph, pb, t2, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+    u32 pc = render_graph_add_pass(&graph, "c", 0, 0, false);
+    render_graph_pass_read(&graph, pc, t2, RHI_RESOURCE_STATE_SHADER_READ);
+    render_graph_pass_write(&graph, pc, t3, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+    u32 pd = render_graph_add_pass(&graph, "d", 0, 0, false);
+    render_graph_pass_read(&graph, pd, t3, RHI_RESOURCE_STATE_SHADER_READ);
+    render_graph_pass_write(&graph, pd, bb, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+    expect_should_be(true, render_graph_compile(&graph));
+    TEXTURE* tex1 = render_graph_resource_texture_get(&graph, t1);
+    TEXTURE* tex2 = render_graph_resource_texture_get(&graph, t2);
+    TEXTURE* tex3 = render_graph_resource_texture_get(&graph, t3);
+
+    expect_should_not_be(0, tex1);
+    expect_should_not_be(0, tex2);
+    expect_should_not_be(0, tex3);
+    expect_should_be(2, pool_stats.create_count);
+    expect_should_be(tex1, tex3);
+    expect_should_not_be(tex1, tex2);
+
+    render_graph_shutdown(&graph);
+    expect_should_be(2, pool_stats.destroy_count);
+    return true;
+}
+
+static u8 render_graph_should_not_allocate_culled_transients(void) {
+    RENDER_GRAPH graph;
+    RG_TEST_POOL_STATS pool_stats;
+    yzero_memory(&pool_stats, sizeof(pool_stats));
+    TEXTURE dummy_backbuffer = {0};
+    RHI_TEXTURE_DESC desc = {0};
+    desc.type = TEXTURE_TYPE_2D;
+    desc.format = RHI_FORMAT_RGBA8_UNORM;
+    desc.width = 512;
+    desc.height = 512;
+
+    render_graph_init(&graph);
+    render_graph_set_transient_callbacks(&graph, rg_test_transient_create, rg_test_transient_destroy, &pool_stats);
+
+    RG_RESOURCE_HANDLE bb = render_graph_import_texture(&graph, "bb", &dummy_backbuffer, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_PRESENT);
+    RG_RESOURCE_HANDLE t_dead = render_graph_create_transient(&graph, "t_dead", &desc);
+
+    u32 dead_pass = render_graph_add_pass(&graph, "dead", 0, 0, false);
+    render_graph_pass_write(&graph, dead_pass, t_dead, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+    u32 live_pass = render_graph_add_pass(&graph, "live", 0, 0, false);
+    render_graph_pass_write(&graph, live_pass, bb, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+    expect_should_be(true, render_graph_compile(&graph));
+    expect_should_be(0, pool_stats.create_count);
+    expect_should_be(0, render_graph_resource_texture_get(&graph, t_dead));
+
+    render_graph_shutdown(&graph);
+    return true;
+}
+
+static u8 render_graph_should_evict_stale_transients_after_resize_and_shutdown(void) {
+    RENDER_GRAPH graph;
+    RG_TEST_POOL_STATS pool_stats;
+    yzero_memory(&pool_stats, sizeof(pool_stats));
+    TEXTURE dummy_backbuffer = {0};
+    RHI_TEXTURE_DESC desc_small = {0};
+    desc_small.type = TEXTURE_TYPE_2D;
+    desc_small.format = RHI_FORMAT_RGBA8_UNORM;
+    desc_small.width = 1280;
+    desc_small.height = 720;
+
+    RHI_TEXTURE_DESC desc_large = desc_small;
+    desc_large.width = 1920;
+    desc_large.height = 1080;
+
+    render_graph_init(&graph);
+    render_graph_set_transient_callbacks(&graph, rg_test_transient_create, rg_test_transient_destroy, &pool_stats);
+
+    // Frame 1 uses 1280x720 transient.
+    RG_RESOURCE_HANDLE bb = render_graph_import_texture(&graph, "bb", &dummy_backbuffer, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_PRESENT);
+    RG_RESOURCE_HANDLE t = render_graph_create_transient(&graph, "t", &desc_small);
+    u32 p1 = render_graph_add_pass(&graph, "p1", 0, 0, false);
+    render_graph_pass_write(&graph, p1, t, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+    u32 p2 = render_graph_add_pass(&graph, "p2", 0, 0, false);
+    render_graph_pass_read(&graph, p2, t, RHI_RESOURCE_STATE_SHADER_READ);
+    render_graph_pass_write(&graph, p2, bb, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+    expect_should_be(true, render_graph_compile(&graph));
+    expect_should_be(1, pool_stats.create_count);
+    expect_should_be(0, pool_stats.destroy_count);
+
+    // Subsequent frames use 1920x1080 transient; after TTL frames, 1280x720 is evicted.
+    for (u32 f = 0; f < RENDER_GRAPH_TRANSIENT_IDLE_TTL; ++f) {
+        render_graph_reset(&graph);
+        bb = render_graph_import_texture(&graph, "bb", &dummy_backbuffer, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_PRESENT);
+        t = render_graph_create_transient(&graph, "t", &desc_large);
+        p1 = render_graph_add_pass(&graph, "p1", 0, 0, false);
+        render_graph_pass_write(&graph, p1, t, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+        p2 = render_graph_add_pass(&graph, "p2", 0, 0, false);
+        render_graph_pass_read(&graph, p2, t, RHI_RESOURCE_STATE_SHADER_READ);
+        render_graph_pass_write(&graph, p2, bb, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+        expect_should_be(true, render_graph_compile(&graph));
+    }
+
+    expect_should_be(2, pool_stats.create_count);
+    expect_should_be(1, pool_stats.destroy_count);
+
+    render_graph_shutdown(&graph);
+    expect_should_be(2, pool_stats.destroy_count);
+    return true;
+}
+
 void render_graph_register_tests(void) {
     test_manager_register_test(render_graph_should_order_and_barrier_linear_chain, "Render graph orders linear chain and emits barriers");
     test_manager_register_test(render_graph_should_sort_out_of_order_producer_consumer, "Render graph sorts out-of-order producer before consumer");
     test_manager_register_test(render_graph_should_cull_unused_passes, "Render graph culls unused transient passes");
     test_manager_register_test(render_graph_should_detect_cycles, "Render graph detects dependency cycles");
+    test_manager_register_test(render_graph_should_alias_non_overlapping_transients, "Render graph aliases non-overlapping transient textures");
+    test_manager_register_test(render_graph_should_not_allocate_culled_transients, "Render graph skips allocation for culled transients");
+    test_manager_register_test(render_graph_should_evict_stale_transients_after_resize_and_shutdown, "Render graph evicts stale transients after TTL and shutdown");
 }

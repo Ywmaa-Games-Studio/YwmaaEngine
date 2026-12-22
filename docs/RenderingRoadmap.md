@@ -62,11 +62,10 @@ This document tracks YwmaaEngine's rendering architecture decisions, completed m
 | Sub-phase | Commit | Summary |
 | --- | --- | --- |
 | **4a** | `21fc170` | Added [`render_graph.h`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.h) / [`render_graph.c`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.c) (zero heap allocations, RAW/WAW/WAR edges, Kahn's topological sort, cycle detection, dead-pass culling, automatic pre-pass/epilogue barrier planning) and 4 unit tests (63/63 passing) |
-| **4b** | *(current)* | Migrated `renderer_draw_frame()` (desktop and OpenXR per-eye) to execute `skybox`, `world`, `ui`, and `pick` views through `RENDER_GRAPH` via `renderer_execute_views_via_graph()` and exposed `renderer_frame_graph_get()` |
+| **4b** | `fb357ed` | Migrated `renderer_draw_frame()` (desktop and OpenXR per-eye) to execute `skybox`, `world`, `ui`, and `pick` views through `RENDER_GRAPH` via `renderer_execute_views_via_graph()` and exposed `renderer_frame_graph_get()` |
+| **4c** | *(current)* | Added transient render-target pool (`RENDER_GRAPH_MAX_POOLED_TEXTURES`) keyed by `RHI_TEXTURE_DESC` with frame-lifetime aliasing, idle TTL eviction, resize/shutdown cleanup, and 3 new unit tests (66/66 passing) |
 
-### Phase 4c — Transient Render-Target Pooling & Auto-Resize *(Next)*
-- Pool GPU textures for `RG_RESOURCE_KIND_TRANSIENT` resources by descriptor (`RHI_TEXTURE_DESC`) with frame-lifetime aliasing.
-- Automatically allocate/recreate transient attachments on viewport or XR eye size changes.
+**Phase 4 is complete.** Ready for **Phase 5** (Shadow Mapping, PBR/IBL/HDR + post-processing, and GPU-driven/bindless Vulkan paths).
 
 ---
 

@@ -197,6 +197,7 @@ void renderer_system_shutdown(void* state) {
             }
             typed_state->sampler_cache_count = 0;
             //END Destroy cached GPU samplers.
+            render_graph_shutdown(&typed_state->frame_graph);
             renderer_renderbuffer_destroy(&typed_state->object_vertex_buffer);
             renderer_renderbuffer_destroy(&typed_state->object_index_buffer);
             typed_state->device_initialized = false;
@@ -467,6 +468,8 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
         if (state_ptr->frames_since_resize >= 30) {
             f32 width = state_ptr->framebuffer_width;
             f32 height = state_ptr->framebuffer_height;
+            renderer_device_wait_idle();
+            render_graph_pool_clear(&state_ptr->frame_graph);
             render_view_system_on_window_resize(width, height);
             state_ptr->plugin.resized(&state_ptr->plugin, width, height);
 

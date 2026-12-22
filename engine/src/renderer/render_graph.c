@@ -8,6 +8,47 @@ static b8 rg_access_is_write(E_RG_ACCESS_MODE mode) {
     return mode == RG_ACCESS_WRITE || mode == RG_ACCESS_READ_WRITE;
 }
 
+static b8 rg_format_is_depth(E_RHI_FORMAT format) {
+    return format == RHI_FORMAT_D32_FLOAT ||
+           format == RHI_FORMAT_D24_UNORM_S8_UINT ||
+           format == RHI_FORMAT_D32_FLOAT_S8_UINT;
+}
+
+static b8 rg_desc_equals(const RHI_TEXTURE_DESC* a, const RHI_TEXTURE_DESC* b) {
+    return a->type == b->type &&
+           a->format == b->format &&
+           a->width == b->width &&
+           a->height == b->height &&
+           a->mip_levels == b->mip_levels &&
+           a->usage == b->usage;
+}
+
+static b8 rg_default_transient_create(const RHI_TEXTURE_DESC* desc, TEXTURE* out_texture, void* user_data) {
+    (void)user_data;
+    if (!desc || !out_texture) {
+        return false;
+    }
+    yzero_memory(out_texture, sizeof(TEXTURE));
+    out_texture->type = desc->type;
+    out_texture->width = desc->width;
+    out_texture->height = desc->height;
+    out_texture->channel_count = 4;
+    out_texture->generation = 0;
+    out_texture->flags = TEXTURE_FLAG_IS_WRITEABLE;
+    if (rg_format_is_depth(desc->format) || (desc->usage & RHI_TEXTURE_USAGE_DEPTH_STENCIL_BIT)) {
+        out_texture->flags |= TEXTURE_FLAG_DEPTH;
+    }
+    renderer_texture_create_writeable(out_texture);
+    return out_texture->internal_data != 0;
+}
+
+static void rg_default_transient_destroy(TEXTURE* texture, void* user_data) {
+    (void)user_data;
+    if (texture) {
+        renderer_texture_destroy(texture);
+    }
+}
+
 static b8 rg_pass_add_access(RENDER_GRAPH* graph, u32 pass_index, RG_RESOURCE_HANDLE resource, E_RG_ACCESS_MODE mode, E_RHI_RESOURCE_STATE required_state) {
     if (!graph || pass_index >= graph->pass_count) {
         PRINT_ERROR("rg_pass_add_access: invalid graph or pass index %u.", pass_index);
@@ -54,11 +95,41 @@ void render_graph_reset(RENDER_GRAPH* graph) {
     if (!graph) {
         return;
     }
-    PFN_rg_transition_callback cb = graph->transition_callback;
-    void* user_data = graph->transition_user_data;
+    yzero_memory(graph->resources, sizeof(graph->resources));
+    graph->resource_count = 0;
+    yzero_memory(graph->passes, sizeof(graph->passes));
+    graph->pass_count = 0;
+    yzero_memory(graph->execution_order, sizeof(graph->execution_order));
+    graph->execution_count = 0;
+    yzero_memory(graph->barriers, sizeof(graph->barriers));
+    graph->barrier_count = 0;
+    yzero_memory(graph->epilogue_barriers, sizeof(graph->epilogue_barriers));
+    graph->epilogue_barrier_count = 0;
+    graph->compiled = false;
+}
+
+void render_graph_pool_clear(RENDER_GRAPH* graph) {
+    if (!graph) {
+        return;
+    }
+    PFN_rg_transient_destroy destroy_cb = graph->transient_destroy_callback
+        ? graph->transient_destroy_callback
+        : rg_default_transient_destroy;
+    for (u32 i = 0; i < RENDER_GRAPH_MAX_POOLED_TEXTURES; ++i) {
+        RG_POOLED_TEXTURE* slot = &graph->transient_pool[i];
+        if (slot->occupied) {
+            destroy_cb(&slot->texture, graph->transient_user_data);
+            yzero_memory(slot, sizeof(RG_POOLED_TEXTURE));
+        }
+    }
+}
+
+void render_graph_shutdown(RENDER_GRAPH* graph) {
+    if (!graph) {
+        return;
+    }
+    render_graph_pool_clear(graph);
     yzero_memory(graph, sizeof(RENDER_GRAPH));
-    graph->transition_callback = cb;
-    graph->transition_user_data = user_data;
 }
 
 void render_graph_set_transition_callback(RENDER_GRAPH* graph, PFN_rg_transition_callback callback, void* user_data) {
@@ -67,6 +138,15 @@ void render_graph_set_transition_callback(RENDER_GRAPH* graph, PFN_rg_transition
     }
     graph->transition_callback = callback;
     graph->transition_user_data = user_data;
+}
+
+void render_graph_set_transient_callbacks(RENDER_GRAPH* graph, PFN_rg_transient_create create_cb, PFN_rg_transient_destroy destroy_cb, void* user_data) {
+    if (!graph) {
+        return;
+    }
+    graph->transient_create_callback = create_cb;
+    graph->transient_destroy_callback = destroy_cb;
+    graph->transient_user_data = user_data;
 }
 
 RG_RESOURCE_HANDLE render_graph_import_texture(
@@ -90,6 +170,7 @@ RG_RESOURCE_HANDLE render_graph_import_texture(
     res->initial_state = initial_state;
     res->final_state = final_state;
     res->current_state = initial_state;
+    res->pool_slot = INVALID_ID;
     graph->compiled = false;
     return (RG_RESOURCE_HANDLE){index + 1};
 }
@@ -113,6 +194,7 @@ RG_RESOURCE_HANDLE render_graph_create_transient(
     res->initial_state = RHI_RESOURCE_STATE_UNDEFINED;
     res->final_state = RHI_RESOURCE_STATE_UNDEFINED;
     res->current_state = RHI_RESOURCE_STATE_UNDEFINED;
+    res->pool_slot = INVALID_ID;
     graph->compiled = false;
     return (RG_RESOURCE_HANDLE){index + 1};
 }
@@ -316,6 +398,99 @@ b8 render_graph_compile(RENDER_GRAPH* graph) {
         }
     }
     //END Dead-pass culling.
+
+    //START Transient texture pooling with frame-lifetime aliasing and TTL eviction.
+    graph->frame_index++;
+    for (u32 i = 0; i < RENDER_GRAPH_MAX_POOLED_TEXTURES; ++i) {
+        graph->transient_pool[i].frame_pass_mask = 0;
+    }
+
+    PFN_rg_transient_create create_cb = graph->transient_create_callback
+        ? graph->transient_create_callback
+        : rg_default_transient_create;
+    PFN_rg_transient_destroy destroy_cb = graph->transient_destroy_callback
+        ? graph->transient_destroy_callback
+        : rg_default_transient_destroy;
+
+    for (u32 r = 0; r < graph->resource_count; ++r) {
+        RG_RESOURCE* res = &graph->resources[r];
+        if (res->kind != RG_RESOURCE_KIND_TRANSIENT) {
+            continue;
+        }
+        u32 handle_id = r + 1;
+        u32 first_exec = INVALID_ID;
+        u32 last_exec = 0;
+        for (u32 i = 0; i < graph->execution_count; ++i) {
+            const RG_PASS* pass = &graph->passes[graph->execution_order[i]];
+            for (u32 a = 0; a < pass->access_count; ++a) {
+                if (pass->accesses[a].resource.id == handle_id) {
+                    if (first_exec == INVALID_ID) {
+                        first_exec = i;
+                    }
+                    last_exec = i;
+                    break;
+                }
+            }
+        }
+
+        if (first_exec == INVALID_ID) {
+            res->texture = 0;
+            res->pool_slot = INVALID_ID;
+            continue;
+        }
+
+        u32 span = last_exec - first_exec + 1;
+        u32 range_mask = (span >= 32) ? 0xFFFFFFFFu : (((1u << span) - 1u) << first_exec);
+
+        u32 chosen_slot = INVALID_ID;
+        for (u32 s = 0; s < RENDER_GRAPH_MAX_POOLED_TEXTURES; ++s) {
+            RG_POOLED_TEXTURE* slot = &graph->transient_pool[s];
+            if (slot->occupied &&
+                rg_desc_equals(&slot->desc, &res->desc) &&
+                (slot->frame_pass_mask & range_mask) == 0) {
+                chosen_slot = s;
+                break;
+            }
+        }
+
+        if (chosen_slot == INVALID_ID) {
+            for (u32 s = 0; s < RENDER_GRAPH_MAX_POOLED_TEXTURES; ++s) {
+                if (!graph->transient_pool[s].occupied) {
+                    chosen_slot = s;
+                    break;
+                }
+            }
+            if (chosen_slot == INVALID_ID) {
+                PRINT_ERROR("render_graph_compile: transient texture pool exhausted (%u).", RENDER_GRAPH_MAX_POOLED_TEXTURES);
+                return false;
+            }
+            RG_POOLED_TEXTURE* slot = &graph->transient_pool[chosen_slot];
+            yzero_memory(slot, sizeof(RG_POOLED_TEXTURE));
+            if (!create_cb(&res->desc, &slot->texture, graph->transient_user_data)) {
+                PRINT_ERROR("render_graph_compile: failed to allocate transient texture '%s'.", res->name ? res->name : "unnamed");
+                return false;
+            }
+            slot->occupied = true;
+            slot->desc = res->desc;
+        }
+
+        RG_POOLED_TEXTURE* slot = &graph->transient_pool[chosen_slot];
+        slot->frame_pass_mask |= range_mask;
+        slot->last_used_frame = graph->frame_index;
+        res->texture = &slot->texture;
+        res->pool_slot = chosen_slot;
+    }
+
+    for (u32 s = 0; s < RENDER_GRAPH_MAX_POOLED_TEXTURES; ++s) {
+        RG_POOLED_TEXTURE* slot = &graph->transient_pool[s];
+        if (slot->occupied &&
+            slot->frame_pass_mask == 0 &&
+            (graph->frame_index - slot->last_used_frame) >= RENDER_GRAPH_TRANSIENT_IDLE_TTL) {
+            destroy_cb(&slot->texture, graph->transient_user_data);
+            yzero_memory(slot, sizeof(RG_POOLED_TEXTURE));
+        }
+    }
+    //END Transient texture pooling.
 
     //START Barrier planning.
     for (u32 r = 0; r < graph->resource_count; ++r) {

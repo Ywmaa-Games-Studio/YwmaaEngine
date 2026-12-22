@@ -8,6 +8,8 @@
 #define RENDER_GRAPH_MAX_PASSES 32
 #define RENDER_GRAPH_MAX_PASS_ACCESSES 16
 #define RENDER_GRAPH_MAX_BARRIERS 128
+#define RENDER_GRAPH_MAX_POOLED_TEXTURES 32
+#define RENDER_GRAPH_TRANSIENT_IDLE_TTL 8u
 
 #define RG_HANDLE_INVALID_ID 0u
 #define RG_HANDLE_IS_VALID(h) ((h).id != RG_HANDLE_INVALID_ID)
@@ -43,6 +45,16 @@ struct RENDER_GRAPH;
 
 typedef b8 (*PFN_rg_pass_execute)(const struct RENDER_GRAPH* graph, u32 pass_index, void* user_data);
 typedef void (*PFN_rg_transition_callback)(TEXTURE* texture, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state, void* user_data);
+typedef b8 (*PFN_rg_transient_create)(const RHI_TEXTURE_DESC* desc, TEXTURE* out_texture, void* user_data);
+typedef void (*PFN_rg_transient_destroy)(TEXTURE* texture, void* user_data);
+
+typedef struct RG_POOLED_TEXTURE {
+    b8 occupied;
+    RHI_TEXTURE_DESC desc;
+    TEXTURE texture;
+    u64 last_used_frame;
+    u32 frame_pass_mask;
+} RG_POOLED_TEXTURE;
 
 typedef struct RG_RESOURCE {
     const char* name;
@@ -53,6 +65,7 @@ typedef struct RG_RESOURCE {
     E_RHI_RESOURCE_STATE final_state;
     E_RHI_RESOURCE_STATE current_state;
     b8 written_in_graph;
+    u32 pool_slot;
 } RG_RESOURCE;
 
 typedef struct RG_PASS {
@@ -87,12 +100,21 @@ typedef struct RENDER_GRAPH {
 
     PFN_rg_transition_callback transition_callback;
     void* transition_user_data;
+
+    RG_POOLED_TEXTURE transient_pool[RENDER_GRAPH_MAX_POOLED_TEXTURES];
+    u64 frame_index;
+    PFN_rg_transient_create transient_create_callback;
+    PFN_rg_transient_destroy transient_destroy_callback;
+    void* transient_user_data;
 } RENDER_GRAPH;
 
 //START Render graph lifecycle.
 YAPI void render_graph_init(RENDER_GRAPH* graph);
 YAPI void render_graph_reset(RENDER_GRAPH* graph);
+YAPI void render_graph_shutdown(RENDER_GRAPH* graph);
+YAPI void render_graph_pool_clear(RENDER_GRAPH* graph);
 YAPI void render_graph_set_transition_callback(RENDER_GRAPH* graph, PFN_rg_transition_callback callback, void* user_data);
+YAPI void render_graph_set_transient_callbacks(RENDER_GRAPH* graph, PFN_rg_transient_create create_cb, PFN_rg_transient_destroy destroy_cb, void* user_data);
 //END Render graph lifecycle.
 
 //START Resource and pass declaration.

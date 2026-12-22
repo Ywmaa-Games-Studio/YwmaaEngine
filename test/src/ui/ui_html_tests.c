@@ -243,6 +243,84 @@ u8 ui_html_css() {
     return true;
 }
 
+//START Text input
+static char g_name[16];
+static u32 g_name_result;
+
+static COMMAND_COUNTS input_frame(void) {
+    ui_begin_frame(800, 600);
+    ui_panel_begin("form", 0);
+    g_name_result = ui_text_input("name", g_name, sizeof(g_name));
+    ui_panel_end();
+    ui_end_frame();
+    return commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+}
+
+// Appends a record the way web/ui_dom.js writes one.
+static void event_write(u32* buffer, u32 type, u32 handle, const char* text) {
+    u32 length = text ? (u32)strlen(text) : 0;
+    u32* record = buffer + UI_HTML_EVENT_HEADER_WORDS + buffer[0];
+    record[0] = type;
+    record[1] = handle;
+    record[2] = length;
+    memset(&record[3], 0, (length + 3) & ~3u);
+    if (length) memcpy(&record[3], text, length);
+    buffer[0] += 3 + ((length + 3) / 4);
+}
+
+u8 ui_html_text_input() {
+    html_begin();
+    memset(g_name, 0, sizeof(g_name));
+    memcpy(g_name, "Sam", 3);
+    COMMAND_COUNTS first = input_frame();
+    u32 handle = 0;
+    for (u32 h = 1; h < g_html.node_capacity; ++h) {
+        if (g_html.nodes[h].live && g_html_context.boxes[h].role == UI_ROLE_TEXT_INPUT) handle = h;
+    }
+    expect_to_be_true(handle != 0);
+    // The value goes to the <input> as its text.
+    expect_should_be(handle, first.last_text_handle);
+    expect_to_be_true(strcmp(first.last_text, "Sam") == 0);
+
+    // The user focuses it, types (Arabic too), then presses Enter.
+    u32 events[UI_HTML_EVENT_HEADER_WORDS + 64] = {0, 64};
+    event_write(events, UI_HTML_EVENT_FOCUS, handle, 0);
+    event_write(events, UI_HTML_EVENT_TEXT_CHANGED, handle, "Sami");
+    event_write(events, UI_HTML_EVENT_TEXT_CHANGED, handle, "Sami \xD8\xB3");
+    event_write(events, UI_HTML_EVENT_SUBMIT, handle, 0);
+    ui_html_events_apply(&g_html, events);
+    expect_should_be(0, events[0]);
+    expect_to_be_true(ui_wants_keyboard());
+
+    COMMAND_COUNTS typed = input_frame();
+    expect_should_be((UI_TEXT_INPUT_CHANGED | UI_TEXT_INPUT_SUBMITTED), g_name_result);
+    expect_to_be_true(strcmp(g_name, "Sami \xD8\xB3") == 0);
+    // The value goes back (the element ignores an equal one); the focused style changes.
+    expect_to_be_true(strcmp(typed.last_text, "Sami \xD8\xB3") == 0);
+
+    // Too long for the buffer: cut at a codepoint, and the <input> is told.
+    event_write(events, UI_HTML_EVENT_TEXT_CHANGED, handle, "abcdefghijklmn\xD8\xB3");  // 14 + 2 bytes; room for 15
+    ui_html_events_apply(&g_html, events);
+    COMMAND_COUNTS cut = input_frame();
+    expect_to_be_true(strcmp(g_name, "abcdefghijklmn") == 0);
+    expect_to_be_true(strcmp(cut.last_text, "abcdefghijklmn") == 0);
+
+    // Blur: keyboard back to the game.
+    event_write(events, UI_HTML_EVENT_BLUR, handle, 0);
+    ui_html_events_apply(&g_html, events);
+    expect_to_be_false(ui_wants_keyboard());
+    input_frame();
+    expect_should_be(0, g_name_result);
+
+    // Events for an element that is gone do nothing.
+    event_write(events, UI_HTML_EVENT_FOCUS, handle + 100, 0);
+    ui_html_events_apply(&g_html, events);
+    expect_to_be_false(ui_wants_keyboard());
+    html_end();
+    return true;
+}
+//END Text input
+
 void ui_html_register_tests() {
     test_manager_register_test(ui_html_first_frame_then_idle, "UI HTML: first frame builds the panel, idle frames send nothing");
     test_manager_register_test(ui_html_text_change_only, "UI HTML: a text change sends one command");
@@ -250,4 +328,5 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_html_click_event, "UI HTML: DOM clicks reach the button");
     test_manager_register_test(ui_html_backend_choice, "UI HTML: backend per top-level panel");
     test_manager_register_test(ui_html_css, "UI HTML: CSS from the layout table");
+    test_manager_register_test(ui_html_text_input, "UI HTML: <input> value, focus, typing and Enter");
 }

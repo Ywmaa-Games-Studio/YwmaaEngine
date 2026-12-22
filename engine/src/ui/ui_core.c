@@ -534,7 +534,7 @@ void ui_event_char(u32 codepoint) {
     key_event_push((UI_KEY_EVENT){.type = UI_KEY_EVENT_CHAR, .codepoint = codepoint});
 }
 
-void ui_event_paste(const char* text, u32 length) {
+static void key_event_push_text(E_UI_KEY_EVENT_TYPE type, const char* text, u32 length) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || context->focused_id == UI_ID_NONE || !text) return;
     UI_KEY_QUEUE* queue = key_queue_pending(context);
@@ -548,7 +548,15 @@ void ui_event_paste(const char* text, u32 length) {
     u32 offset = queue->text_length;
     ycopy_memory(queue->text + offset, text, length);
     queue->text_length += length;
-    key_event_push((UI_KEY_EVENT){.type = UI_KEY_EVENT_PASTE, .text_offset = offset, .text_length = length});
+    key_event_push((UI_KEY_EVENT){.type = (u8)type, .text_offset = offset, .text_length = length});
+}
+
+void ui_event_paste(const char* text, u32 length) {
+    key_event_push_text(UI_KEY_EVENT_PASTE, text, length);
+}
+
+void ui_event_text_replace(const char* text, u32 length) {
+    key_event_push_text(UI_KEY_EVENT_REPLACE, text, length);
 }
 
 const UI_KEY_EVENT* ui_key_events_get(u32* out_count) {
@@ -564,7 +572,7 @@ const UI_KEY_EVENT* ui_key_events_get(u32* out_count) {
 
 const char* ui_key_event_text(const UI_KEY_EVENT* event) {
     UI_CONTEXT* context = g_ui_context;
-    if (!context || !event || event->type != UI_KEY_EVENT_PASTE) return "";
+    if (!context || !event || (event->type != UI_KEY_EVENT_PASTE && event->type != UI_KEY_EVENT_REPLACE)) return "";
     return context->key_queues[context->key_queue_pending ^ 1].text + event->text_offset;
 }
 

@@ -157,6 +157,16 @@ static u32 text_input_keys(UI_CONTEXT* context, UI_BOX* box, UI_TEXT_EDIT_BUFFER
             changed = ui_text_edit_insert(edit, state, bytes, n);
         } else if (event->type == UI_KEY_EVENT_PASTE) {
             changed = ui_text_edit_insert(edit, state, ui_key_event_text(event), event->text_length);
+        } else if (event->type == UI_KEY_EVENT_REPLACE) {
+            const char* text = ui_key_event_text(event);
+            b8 same = event->text_length == edit->length;
+            for (u32 b = 0; same && b < edit->length; ++b) same = text[b] == edit->text[b];
+            if (!same) {
+                ui_text_edit_select_all(edit, state);
+                ui_text_edit_delete(edit, state, UI_TEXT_MOVE_PREVIOUS);
+                ui_text_edit_insert(edit, state, text, event->text_length);
+                changed = true;
+            }
         } else if (event->type == UI_KEY_EVENT_KEY) {
             b8 shift = (event->modifiers & UI_MODIFIER_SHIFT) != 0;
             b8 word = (event->modifiers & UI_MODIFIER_WORD) != 0;

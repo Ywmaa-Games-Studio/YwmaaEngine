@@ -194,7 +194,8 @@ typedef enum E_UI_MODIFIERS {
 typedef enum E_UI_KEY_EVENT_TYPE {
     UI_KEY_EVENT_KEY = 1,    // key pressed or repeated
     UI_KEY_EVENT_CHAR,       // a typed character
-    UI_KEY_EVENT_PASTE       // clipboard text arrived
+    UI_KEY_EVENT_PASTE,      // clipboard text arrived: insert it
+    UI_KEY_EVENT_REPLACE     // the whole text was changed outside (an HTML <input>): take it
 } E_UI_KEY_EVENT_TYPE;
 
 typedef struct UI_KEY_EVENT {
@@ -202,7 +203,7 @@ typedef struct UI_KEY_EVENT {
     u8 modifiers;   // E_UI_MODIFIERS, for KEY
     u16 key;        // E_UI_KEY, for KEY
     u32 codepoint;  // CHAR
-    u32 text_offset, text_length;  // PASTE: bytes in the frame's paste text (ui_key_event_text)
+    u32 text_offset, text_length;  // PASTE, REPLACE: bytes in the frame's text (ui_key_event_text)
 } UI_KEY_EVENT;
 //END Keyboard
 

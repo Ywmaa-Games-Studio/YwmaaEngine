@@ -174,9 +174,11 @@ YAPI b8 ui_wants_pointer(void);
 YAPI void ui_event_key(E_UI_KEY key, u32 modifiers);
 YAPI void ui_event_char(u32 codepoint);
 YAPI void ui_event_paste(const char* text, u32 length);
+// The focused box's whole text, as edited by a backend that edits it itself (an HTML <input>).
+YAPI void ui_event_text_replace(const char* text, u32 length);
 // This frame's keyboard events, in the order they happened.
 YAPI const UI_KEY_EVENT* ui_key_events_get(u32* out_count);
-// The pasted text of a UI_KEY_EVENT_PASTE event.
+// The text of a UI_KEY_EVENT_PASTE or UI_KEY_EVENT_REPLACE event.
 YAPI const char* ui_key_event_text(const UI_KEY_EVENT* event);
 // Gives a box keyboard focus (UI_ID_NONE: none). A press anywhere else takes it away.
 YAPI void ui_focus_set(UI_ID id);

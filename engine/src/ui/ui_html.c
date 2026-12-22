@@ -114,8 +114,13 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
     if (!out || capacity == 0) return 0;
     CSS_WRITER w = {out, 0, capacity};
     b8 text_leaf = box->first_child == UI_INDEX_NONE && box->text_length > 0;
+    b8 text_input = box->role == UI_ROLE_TEXT_INPUT;
 
-    if (text_leaf) {
+    if (text_input) {
+        // An <input>: as wide as 10em unless sized, like the RENDERED layout (ui_layout.c).
+        css_text(&w, "display:block;min-width:0;");
+        if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) css_text(&w, "width:10em;");
+    } else if (text_leaf) {
         css_text(&w, "display:block;white-space:pre-wrap;");
     } else {
         css_text(&w, box->layout.axis == UI_AXIS_X ? "display:flex;flex-direction:row;" : "display:flex;flex-direction:column;");
@@ -336,5 +341,40 @@ u32 ui_html_diff(UI_HTML_STATE* state, const UI_CONTEXT* context) {
 UI_ID ui_html_handle_id(const UI_HTML_STATE* state, u32 handle) {
     if (!state || handle == 0 || handle >= state->node_capacity || !state->nodes[handle].live) return UI_ID_NONE;
     return state->nodes[handle].id;
+}
+
+void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
+    if (!state || !buffer) return;
+    u32 used = buffer[0] < buffer[1] ? buffer[0] : buffer[1];
+    const u32* records = buffer + UI_HTML_EVENT_HEADER_WORDS;
+    for (u32 i = 0; i + 3 <= used;) {
+        u32 type = records[i], handle = records[i + 1], length = records[i + 2];
+        u32 words = 3 + ((length + 3) >> 2);
+        if (i + words > used) break;  // cut short: ignore the rest
+        const char* text = (const char*)&records[i + 3];
+        // Handles are checked against the boxes they were made for, so an event from an element
+        // that is already gone does nothing.
+        UI_ID id = ui_html_handle_id(state, handle);
+        if (id != UI_ID_NONE) {
+            switch (type) {
+                case UI_HTML_EVENT_CLICK: ui_event_click(id); break;
+                case UI_HTML_EVENT_FOCUS: ui_focus_set(id); break;
+                case UI_HTML_EVENT_BLUR:
+                    if (ui_focus_get() == id) ui_focus_set(UI_ID_NONE);
+                    break;
+                case UI_HTML_EVENT_TEXT_CHANGED:
+                    // Focus comes first, but a script may change an unfocused input: take it.
+                    if (ui_focus_get() != id) ui_focus_set(id);
+                    ui_event_text_replace(text, length);
+                    break;
+                case UI_HTML_EVENT_SUBMIT:
+                    if (ui_focus_get() == id) ui_event_key(UI_KEY_ENTER, 0);
+                    break;
+                default: break;
+            }
+        }
+        i += words;
+    }
+    buffer[0] = 0;
 }
 //END Diff

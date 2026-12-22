@@ -22,11 +22,18 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_SET_FLAGS    // handle, flags (E_UI_BOX_FLAGS): disabled, focusable
 } E_UI_HTML_OP;
 
-// Events from the DOM, written by web/ui_dom.js into the buffer ui_system hands it:
-// u32 count, u32 capacity, then count records of {u32 type, u32 handle}.
+// Events from the DOM, written by web/ui_dom.js into a u32 buffer C owns: [0] words of records
+// used, [1] words of record space, then records of {u32 type, u32 handle, u32 byte length, the
+// UTF-8 bytes padded to 4}. A record that doesn't fit is dropped.
 typedef enum E_UI_HTML_EVENT {
-    UI_HTML_EVENT_CLICK = 1
+    UI_HTML_EVENT_CLICK = 1,
+    UI_HTML_EVENT_TEXT_CHANGED,  // the <input>'s whole value (not sent while an IME is composing)
+    UI_HTML_EVENT_FOCUS,
+    UI_HTML_EVENT_BLUR,
+    UI_HTML_EVENT_SUBMIT         // Enter in an <input>
 } E_UI_HTML_EVENT;
+
+#define UI_HTML_EVENT_HEADER_WORDS 2
 
 // What the DOM was last told about the box at the same pool index.
 typedef struct UI_HTML_NODE {
@@ -61,6 +68,10 @@ YAPI u32 ui_html_diff(UI_HTML_STATE* state, const UI_CONTEXT* context);
 
 // The ID of the box a handle in an event refers to, or UI_ID_NONE if that element is gone.
 YAPI UI_ID ui_html_handle_id(const UI_HTML_STATE* state, u32 handle);
+
+// Hands the DOM events in buffer to the current UI context (clicks, focus, typed text) and
+// empties the buffer. Call before ui_begin_frame.
+YAPI void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer);
 
 // The CSS declarations for a box (exposed for tests). parent is 0 for a top-level panel.
 // Returns the length written, at most capacity - 1.

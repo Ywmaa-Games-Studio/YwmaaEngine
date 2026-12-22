@@ -31,7 +31,7 @@ EM_JS(void, ui_dom_flush, (const void* commands, u32 size), {
 #define UI_SYSTEM_FONT_SIZE_MAX 16
 #define UI_SYSTEM_DEFAULT_FONT_SIZE 16.0f
 #define UI_SYSTEM_TEXT_ARENA_SIZE (1024 * 1024)
-#define UI_SYSTEM_HTML_EVENT_CAPACITY 64
+#define UI_SYSTEM_HTML_EVENT_WORDS (16 * 1024)  // 64 KiB: room for a long <input> value
 
 typedef struct UI_SYSTEM_FONT_SIZE {
     f32 font_size;  // as styles give it: the em size, like CSS
@@ -57,8 +57,8 @@ typedef struct UI_SYSTEM_STATE {
     b8 frame_open;
     b8 html_enabled;
     UI_HTML_STATE html;
-    // Written by web/ui_dom.js: count, capacity, then {type, handle} records.
-    u32 html_events[2 + UI_SYSTEM_HTML_EVENT_CAPACITY * 2];
+    // Written by web/ui_dom.js; layout in ui_html.h.
+    u32 html_events[UI_HTML_EVENT_HEADER_WORDS + UI_SYSTEM_HTML_EVENT_WORDS];
 } UI_SYSTEM_STATE;
 
 static UI_SYSTEM_STATE* state_ptr = 0;
@@ -262,7 +262,7 @@ b8 ui_system_init(u64* memory_requirement, void* memory, void* config) {
         return false;
     }
     state->html_events[0] = 0;
-    state->html_events[1] = UI_SYSTEM_HTML_EVENT_CAPACITY;
+    state->html_events[1] = UI_SYSTEM_HTML_EVENT_WORDS;
     ui_dom_init(state->html_events);
     state->html_enabled = true;
 #endif
@@ -340,15 +340,8 @@ b8 ui_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     ui_context_set_current(&state->context);
     ui_input_set(&input);
     if (state->html_enabled) {
-        // DOM events since the last frame. Handles are checked against the boxes they were made
-        // for, so a click on an element that is already gone does nothing.
-        u32 count = state->html_events[0] < UI_SYSTEM_HTML_EVENT_CAPACITY ? state->html_events[0] : UI_SYSTEM_HTML_EVENT_CAPACITY;
-        for (u32 i = 0; i < count; ++i) {
-            u32 type = state->html_events[2 + i * 2];
-            u32 handle = state->html_events[3 + i * 2];
-            if (type == UI_HTML_EVENT_CLICK) ui_event_click(ui_html_handle_id(&state->html, handle));
-        }
-        state->html_events[0] = 0;
+        // DOM events since the last frame: clicks, focus, what was typed into <input>s.
+        ui_html_events_apply(&state->html, state->html_events);
     }
     ui_begin_frame(state->width / state->scale, state->height / state->scale);
     state->frame_open = true;

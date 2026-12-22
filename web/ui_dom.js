@@ -3,8 +3,14 @@
 //
 // C -> JS: ui_html.c writes every change of a frame to one command buffer, and flush() applies it
 // in one pass. An idle panel produces no buffer, so flush() is not called at all.
-// JS -> C: DOM events are written straight into a buffer C owns ({count, capacity, then
-// {type, handle} records}); C reads and clears it at the start of each frame.
+// JS -> C: DOM events are written straight into a buffer C owns ({words used, words of space,
+// then {type, handle, byte length, UTF-8 bytes padded to 4} records}, see ui_html.h); C reads and
+// clears it at the start of each frame.
+//
+// Text inputs are real <input>s: typing, the caret, selection, the clipboard and IMEs are the
+// browser's. Each change sends the whole value to C. C sends its value back as text, which is set
+// only when it differs from what the element holds (so echoes do nothing) and never while an
+// IME is composing.
 //
 // Rules from the design: text goes through textContent/Text nodes, never innerHTML; a focused
 // element is never moved; the heap views are looked up on every call, because memory can grow;
@@ -16,14 +22,15 @@ Module['uiDom'] = (function () {
     // E_UI_HTML_OP
     const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6;
     // E_UI_HTML_EVENT
-    const EVENT_CLICK = 1;
+    const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40;
     // E_UI_ROLE
-    const ROLE_TEXT = 1, ROLE_BUTTON = 2;
+    const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_TEXT_INPUT = 5;
 
     const nodes = [];  // handle -> element
     const decoder = new TextDecoder();
+    const encoder = new TextEncoder();
     let root = null;
     let eventsPointer = 0;
     let flushCount = 0;
@@ -43,6 +50,8 @@ Module['uiDom'] = (function () {
 .ui-button:active { filter: brightness(0.85); }
 .ui-button:disabled { opacity: 0.5; cursor: default; filter: none; }
 .ui-box:focus-visible { outline: 2px solid #6ea8fe; outline-offset: 2px; }
+.ui-input { cursor: text; user-select: text; -webkit-user-select: text; line-height: 1.5; }
+.ui-input:focus-visible { outline: none; }
 `;
 
     function ensureRoot() {
@@ -54,17 +63,78 @@ Module['uiDom'] = (function () {
         root.id = 'ui-root';
         document.body.appendChild(root);
         root.addEventListener('click', onClick);
+        root.addEventListener('input', onInput);
+        root.addEventListener('compositionstart', onCompositionStart);
+        root.addEventListener('compositionend', onCompositionEnd);
+        root.addEventListener('focusin', onFocus);
+        root.addEventListener('focusout', onBlur);
+        root.addEventListener('keydown', onKeyDown);
         return root;
     }
 
-    function pushEvent(type, handle) {
-        if (!eventsPointer) return;
+    // text: a string for TEXT_CHANGED, otherwise undefined.
+    function pushEvent(type, handle, text) {
+        if (!eventsPointer || !handle) return;
+        const bytes = text === undefined ? null : encoder.encode(text);
+        const length = bytes ? bytes.length : 0;
+        const words = 3 + ((length + 3) >> 2);
         const heap = HEAPU32, base = eventsPointer >> 2;
-        const count = heap[base], capacity = heap[base + 1];
-        if (count >= capacity) return;  // C drops nothing it saw; this click is lost
-        heap[base + 2 + count * 2] = type;
-        heap[base + 3 + count * 2] = handle;
-        heap[base] = count + 1;
+        const used = heap[base], capacity = heap[base + 1];
+        if (used + words > capacity) {
+            console.warn('ui_dom: event buffer full; an event was dropped');
+            return;
+        }
+        const at = base + 2 + used;
+        heap[at] = type;
+        heap[at + 1] = handle;
+        heap[at + 2] = length;
+        if (bytes) {
+            const start = (at + 3) * 4;
+            HEAPU8.fill(0, start, start + ((length + 3) & ~3));
+            HEAPU8.set(bytes, start);
+        }
+        heap[base] = used + words;
+    }
+
+    function inputOf(e) {
+        const el = e.target;
+        return el && el.tagName === 'INPUT' && el._uiHandle && root.contains(el) ? el : null;
+    }
+
+    function onInput(e) {
+        const el = inputOf(e);
+        // Mid-composition values are the IME's preview; compositionend sends the result.
+        if (el && !e.isComposing && !el._uiComposing) pushEvent(EVENT_TEXT_CHANGED, el._uiHandle, el.value);
+    }
+
+    function onCompositionStart(e) {
+        const el = inputOf(e);
+        if (el) el._uiComposing = true;
+    }
+
+    function onCompositionEnd(e) {
+        const el = inputOf(e);
+        if (!el) return;
+        el._uiComposing = false;
+        pushEvent(EVENT_TEXT_CHANGED, el._uiHandle, el.value);
+        // C takes this value and sends it back (or its own, if it had to cut it to fit).
+    }
+
+    function onFocus(e) {
+        const el = inputOf(e);
+        if (el) pushEvent(EVENT_FOCUS, el._uiHandle);
+    }
+
+    function onBlur(e) {
+        const el = inputOf(e);
+        if (el) pushEvent(EVENT_BLUR, el._uiHandle);
+    }
+
+    function onKeyDown(e) {
+        const el = inputOf(e);
+        if (!el || e.isComposing || el._uiComposing) return;  // Enter that ends a composition isn't a submit
+        if (e.key === 'Enter') pushEvent(EVENT_SUBMIT, el._uiHandle);
+        else if (e.key === 'Escape') el.blur();
     }
 
     function onClick(e) {
@@ -81,11 +151,17 @@ Module['uiDom'] = (function () {
         } else if (role === ROLE_TEXT) {
             el = document.createElement('span');
             el.className = 'ui-box ui-text';
+        } else if (role === ROLE_TEXT_INPUT) {
+            el = document.createElement('input');
+            el.type = 'text';
+            el.className = 'ui-box ui-input';
+            el.spellcheck = false;
+            el.autocomplete = 'off';
         } else {
             el = document.createElement('div');
             el.className = 'ui-box';
         }
-        if (role === ROLE_TEXT || role === ROLE_BUTTON) el.dir = 'auto';
+        if (role === ROLE_TEXT || role === ROLE_BUTTON || role === ROLE_TEXT_INPUT) el.dir = 'auto';
         el._uiHandle = handle;
         el.dataset.uiId = handle;
         nodes[handle] = el;
@@ -115,6 +191,11 @@ Module['uiDom'] = (function () {
     function setText(handle, text) {
         const el = nodes[handle];
         if (!el) return;
+        if (el.tagName === 'INPUT') {
+            // Only what the app changed itself; setting the same value would move the caret.
+            if (!el._uiComposing && el.value !== text) el.value = text;
+            return;
+        }
         if (!el._uiText) {
             el._uiText = document.createTextNode('');
             el.insertBefore(el._uiText, el.firstChild);
@@ -125,7 +206,7 @@ Module['uiDom'] = (function () {
     function setFlags(handle, flags) {
         const el = nodes[handle];
         if (!el) return;
-        if (el.tagName === 'BUTTON') {
+        if (el.tagName === 'BUTTON' || el.tagName === 'INPUT') {
             el.disabled = (flags & FLAG_DISABLED) !== 0;
             if (flags & FLAG_FOCUSABLE) el.removeAttribute('tabindex'); else el.tabIndex = -1;
         } else if (flags & FLAG_FOCUSABLE) {
@@ -175,7 +256,7 @@ Module['uiDom'] = (function () {
         hasFocus() { return !!root && root.contains(document.activeElement); },
         // Something in the UI can take focus, so Tab should move it.
         hasFocusable() {
-            return !!root && root.querySelector('button:not([disabled]):not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])') !== null;
+            return !!root && root.querySelector('button:not([disabled]):not([tabindex="-1"]),input:not([disabled]):not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])') !== null;
         },
         stats() { return { flushes: flushCount, elements: nodes.filter(Boolean).length }; },
     };

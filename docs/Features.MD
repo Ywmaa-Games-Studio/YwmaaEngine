@@ -1,0 +1,139 @@
+# Features
+
+A complete overview of the features currently implemented in **YwmaaEngine** (AMRT Engine), organized by subsystem.
+
+---
+
+## 1. Platforms & Build System
+
+- **Language & build:** C engine and game libraries orchestrated by Zig (`build.zig`), with reproducible Linux dev environment via NixOS (`shell.nix`).
+- **Desktop targets:**
+  - **Linux:** X11 and Wayland (`xdg-shell`, `xkb`), runtime clipboard support on both.
+  - **Windows:** `x86_64-windows` (`platform_win32.c`).
+  - **macOS:** Cocoa / QuartzCore / Foundation (`platform_macos.m`).
+- **Android:** `aarch64` / `x86_64` APK packaging via `NativeActivity` and `android_native_app_glue`, automatic `asset_manifest.txt` generation and extraction on first launch, optional Vulkan validation layer packaging (`-Dandroid-validation-layer`), and launcher renderer selection (`-Dandroid-renderer`).
+- **Web:** `wasm32-emscripten` static build with WebAssembly atomics and bulk-memory support, hosted via `web/index.html` and `web/ui_dom.js`.
+- **Hot-reloading game library:** `testbed_lib` builds as a shared library and can be reloaded live via platform file watching.
+
+---
+
+## 2. Rendering & XR
+
+- **Dual runtime-selectable renderer plugins:**
+  - **Vulkan** (`vulkan_renderer`, `--renderer=VULKAN`).
+  - **WebGPU** (`webgpu_renderer`, `--renderer=WEBGPU`) targeting both native (`wgpu-native`) and browser WebGPU.
+- **Render views:** Modular views for `skybox`, `world`, `ui`, and GPU `pick` (`render_view_system`).
+- **Materials & lighting:**
+  - Blinn-Phong material shader (diffuse, specular, normal maps, shininess) in both GLSL and WGSL.
+  - Directional and point lights (`light_system`).
+  - Cubemap skybox rendering.
+- **GPU picking:** World object picking (`shader.builtin.worldpick`) and UI element picking (`shader.builtin.uipick`) in GLSL and WGSL.
+- **UI rendering:** Batched orthographic UI pass with an SDF rounded-box, glyph, and image shader (`shader.builtin.uibox` in GLSL and WGSL), plus legacy UI shader support (`shader.builtin.ui`).
+- **OpenXR support:**
+  - Desktop OpenXR via `--xr` runtime flag (`platform_xr.c`).
+  - Standalone Android headset APKs (e.g., Meta Quest) via `-Dopenxr=true` with bundled Khronos `libopenxr_loader.so`.
+  - Per-frame head pose and per-hand controller tracking.
+- **On-demand idle rendering:** Optional mode (`engine_idle_rendering_set` / `engine_request_redraw`) that skips redundant frames when nothing changes.
+
+---
+
+## 3. UI System
+
+An immediate-style API backed by a retained box pool under `engine/src/ui/` (core and layout remain free of renderer, platform, and Emscripten dependencies).
+
+### Architecture & Backends
+- **Multi-context safe:** State lives in `UI_CONTEXT` (including drag-and-drop and virtualised list state).
+- **Dual per-panel backends:**
+  - `RENDERED`: Engine-drawn batched GPU quads rendered through the active Vulkan or WebGPU backend.
+  - `HTML`: Web DOM backend driven by a diffed command buffer (`ui_html.c` + `web/ui_dom.js`) with zero-flush idle frames.
+- **6-pass flexbox-subset layout (`ui_layout.c`):** `FIXED`, `FIT`, and `GROW` sizing, weights, min/max constraints, wrapping, scrolling, floating overlays, explicit popup layering (`UI_BOX_FLAG_POPUP` with z-index tiers), and RTL mirroring.
+- **Input gating:** `ui_wants_pointer()` and `ui_wants_keyboard()` to prevent UI interactions from leaking into gameplay controls.
+- **Pointer capture:** Consistent mouse/touch capture across widgets (e.g., sliders, scrollbar thumbs, splitters, custom canvases).
+- **Undo edit hooks:** Lifecycle hooks (`edit_started` / `edit_committed`) for integrating editor undo/redo stacks.
+
+### Text, Bidirectional Layout & Editing
+- **International text layout (`ui_text_layout.c`, `arabic_utils.h`):** Arabic contextual letter joining, lam-alef ligatures, combining marks, and a UAX #9 bidi subset with shared runs between layout and rendering.
+- **Full UTF-8 text editing (`ui_text_edit.c`):** Caret movement, selection, word navigation, delete/backspace, and multi-platform system clipboard (`platform_clipboard.h`: Linux X11/Wayland, Windows, Android, Web, macOS).
+- **Web IME:** Real `<input>` elements in HTML panels for native browser IME and clipboard integration.
+
+### Widgets & Tooling Components
+- **Layout & containers:** Panel, row, column, scroll area (mouse wheel + draggable scrollbar thumb), draggable window, tabs, virtualised list (`ui_vlist`), and nine-slice styled boxes.
+- **Basic controls:** Label, paragraph, button, checkbox, slider, dropdown, tooltip, image box, tree item, and text input.
+- **Overlays:** Popup menu and modal dialog with backdrop, focus trap, and focus restoration.
+- **Custom canvas (`UI_ROLE_CUSTOM` + `UI_PAINT`):** Immediate-mode vector/primitive paint lists drawn on both `RENDERED` quads and HTML `<canvas>`, including lines, curves, and exact 4-corner bilinear gradients on both backends.
+- **Viewport widget (`UI_ROLE_VIEWPORT`):** Embeddable scene viewport with `ResizeObserver` rect synchronization on HTML.
+- **Drag and drop:** Core-owned typed drag payloads and drop targets.
+- **Docking (`ui_dock.c`):** Binary split docking layout with tabs, resizable splitters, and text serialization/deserialization.
+- **Node graph (`ui_graph.c`):** Blender-style pan/zoom canvas with minor/major grid, zoom limits and pan clamping, off-screen node culling, draggable/collapsible nodes with colored headers, color-coded typed sockets, and interactive single-layer bezier wire connections (drag-to-connect and click-to-connect).
+- **Color picker (`ui_color_picker.c`):** Inline widget and floating window with RGB/HSV conversion, hex formatting/parsing, layered SV square, Hue bar, optional checkerboard Alpha bar, preview swatch, RGB/HSV slider tabs, and preset swatches.
+
+### Styling, Transitions & Navigation
+- **Theming:** Dark and light presets with theme tokens, mirrored as CSS custom properties on the HTML backend.
+- **Transitions:** Smooth hover, press, and focus visual transitions.
+- **Focus navigation:** Keyboard focus traversal (`Tab` / `Shift+Tab`, arrow keys, `Space`, `Enter`, `Escape`) and gamepad-ready `E_UI_NAV_ACTION` bindings.
+
+---
+
+## 4. Input System
+
+- **Keyboard (`input.h`):** Press/release state polling (`is`/`was`), engine-timed key repeat, and Unicode `EVENT_CODE_KEY_CHAR` events.
+- **Keymaps (`keymap.h`):** Stackable keymaps with modifier support and suspend/resume behavior.
+- **Mouse:** Button state polling, current and previous cursor position, and scroll wheel deltas.
+- **Multi-touch:** Up to 10 tracked touch points with previous positions and events.
+- **Pen / stylus:** Coalesced sample buffer (`INPUT_PEN_SAMPLE`) recording pressure, tilt, eraser state, and timestamps — populated via Web Pointer Events `getCoalescedEvents()` on web, with a mouse fallback on native platforms.
+- **OpenXR input:** Head pose and per-hand controller state (pose, thumbstick, trigger, grip, buttons).
+
+---
+
+## 5. Core, Memory & Concurrency
+
+- **Memory management (`ymemory.h`, `engine/src/memory/`):**
+  - Tagged allocations with tracking and metrics.
+  - Allocators: `linear_allocator`, `dynamic_allocator`, `freelist`, and `hpha_allocator`.
+  - Built-in memory benchmark (`memory_benchmark.c`).
+- **Data structures (`engine/src/data_structures/`):** `darray`, `hashtable`, `ring_queue`, `rope`, and `stack`.
+- **Event system (`event.h`):** Publish/subscribe engine event bus.
+- **Logging (`logger.h`):** Multi-level logging with console consumers and file output.
+- **Console & variables:** Interactive command console (`console.h`), runtime variables (`yvar.h`), and a debug console UI rebuilt on the new UI system.
+- **Layer stack (`layers_system.h`):** Ordered application/overlay layers.
+- **Concurrency:** Multi-threaded `job_system`, threads (`ythread.h`), and mutexes (`ymutex.h`).
+- **Utilities & math (`engine/src/core/`, `engine/src/math/`):** UUIDs, unique identifiers, clocks, frame metrics, string utilities, assertions, filesystem I/O (`io/filesystem.h`), vectors/matrices/quaternions (`ymath.h`), transforms, geometry utilities, frustum, and camera math.
+
+---
+
+## 6. Resources & Asset Pipeline
+
+- **Loader-per-type `resource_system` (`engine/src/resources/loaders/`):**
+  - Text (`text_loader`) and binary (`binary_loader`).
+  - Images (`image_loader`, powered by `stb_image`).
+  - Materials (`material_loader`, `.y_material`).
+  - Shaders (`shader_loader`, `.shadercfg`).
+  - Meshes (`mesh_loader`, OBJ and glTF via `cgltf` imported to `.y_mesh`).
+  - Bitmap fonts (`bitmap_font_loader`, `.ybf`).
+  - System/TrueType fonts (`system_font_loader`, powered by `stb_truetype`).
+  - Simple scenes (`simple_scene_loader`, `.y_simple_scene`).
+- **Managed resource systems (`engine/src/systems/`):** Reference-counted `texture_system` (with async texture loading via the job system), `material_system`, `geometry_system`, `shader_system`, `font_system`, `light_system`, `camera_system`, `render_view_system`, and `ui_system`.
+
+---
+
+## 7. Testbed & Testing
+
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with 59 passing tests covering memory (`linear_allocator`), data structures (`hashtable`), UI layout, UI text layout, UI text editing, color picker math/hex, node graph/docking, and HTML backend diffing/commands.
+- **Testbed application (`testbed_lib/`):**
+  - 3D Sponza scene with cubemap skybox and interactive camera.
+  - On-screen touch controls (`game_touch_controls.c`) and XR controls (`game_xr_controls.c`).
+  - Rebuilt Debug Console (`debug_console.c`) using the new UI system.
+  - Tabbed UI widget showcase (`game_ui.c`).
+  - 4-pane Editor Mock-Up (`game_editor_mockup.c`) featuring a 1,000-layer tree, curve editor, paint canvas with Color Picker Window, and 200-node Blender-style shader graph.
+- **Web automated verification:** Supports headless Chromium/Brave verification over CDP against the WebGPU + HTML DOM build.
+
+---
+
+## Known Limits & Planned Next
+
+- **3D / XR diegetic UI panels:** Not yet implemented (planned UI milestone).
+- **Native pen / tablet backends:** Coalesced pen sample buffering is implemented on web; native OS pen/stylus APIs (Windows Ink, Linux XInput2/libinput/Wayland tablet, Android MotionEvent stylus) are on the input roadmap.
+- **GPU stencil clipping:** Arbitrary non-rectangular clipping via stencil buffer is deferred.
+- **Renderer modernization:** Modernizing existing renderer infrastructure and improving WebGPU backend performance.
+- **X11 clipboard INCR:** Very large pastes using the X11 `INCR` protocol are not yet handled.
+- **Unverified runtime targets:** Windows, Android, and macOS runtime paths have not yet been fully verified with the latest UI changes (build checks pass for Linux, Windows, Android, and Web).

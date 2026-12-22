@@ -122,6 +122,55 @@ static void draw_box(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT s
     quad_write(v, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, 0.0f, 0.0f, 0.0f, 0.0f, box->style.background, params, box->style.border_color);
 }
 
+static Vector4 text_color(const UI_BOX* box) {
+    return box->style.text_color.a > 0.0f ? box->style.text_color : (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
+}
+
+// Places a layout's glyphs in a container container_width wide at (origin_x, origin_y), pixels.
+static void draw_layout_glyphs(UI_DRAW_LIST* list, LINEAR_ALLOCATOR* arena, const UI_TEXT_LAYOUT* layout, f32 container_width,
+                               f32 origin_x, f32 origin_y, Vector4 color, UI_RECT scissor) {
+    if (!layout->glyph_count) return;
+    FONT_DATA* font = layout->font;
+    arena->allocated = (arena->allocated + 7) & ~(u64)7;
+    UI_TEXT_PLACED_GLYPH* placed = linear_allocator_allocate(arena, sizeof(UI_TEXT_PLACED_GLYPH) * layout->glyph_count);
+    if (!placed) return;
+    u32 count = ui_text_layout_place(layout, container_width, placed, layout->glyph_count);
+    Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_GLYPH, 0.0f}}};
+    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+    f32 inv_w = 1.0f / (f32)font->atlas_size_x, inv_h = 1.0f / (f32)font->atlas_size_y;
+    b8 flip_v = font->type == FONT_TYPE_BITMAP;  // bitmap atlases are stored bottom-up
+    // Whole-pixel origin keeps glyphs sharp.
+    origin_x = floor_f(origin_x + 0.5f);
+    origin_y = floor_f(origin_y + 0.5f);
+    for (u32 i = 0; i < count; ++i) {
+        const FONT_GLYPH* g = placed[i].glyph;
+        f32 x0 = origin_x + floor_f(placed[i].x + 0.5f), y0 = origin_y + floor_f(placed[i].y + 0.5f);
+        f32 x1 = x0 + g->width, y1 = y0 + g->height;
+        UI_RECT quad = {x0, y0, x1 - x0, y1 - y0};
+        if (!rects_overlap(quad, scissor)) continue;
+        f32 u0 = g->x * inv_w, u1 = (g->x + g->width) * inv_w;
+        f32 v0 = g->y * inv_h, v1 = (g->y + g->height) * inv_h;
+        if (flip_v) {
+            v0 = 1.0f - v0;
+            v1 = 1.0f - v1;
+        }
+        UI_VERTEX* v = quad_push(list, &font->atlas, scissor);
+        if (!v) break;
+        quad_write(v, x0, y0, x1, y1, u0, v0, u1, v1, color, params, none);
+    }
+}
+
+// A plain rectangle (selection, caret), pixels.
+static void draw_solid(UI_DRAW_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, Vector4 color, UI_RECT scissor) {
+    UI_RECT quad = {x0, y0, x1 - x0, y1 - y0};
+    if (quad.w <= 0.0f || quad.h <= 0.0f || !rects_overlap(quad, scissor)) return;
+    UI_VERTEX* v = quad_push(list, 0, scissor);
+    if (!v) return;
+    Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+    quad_write(v, x0, y0, x1, y1, 0.0f, 0.0f, 0.0f, 0.0f, color, params, none);
+}
+
 static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     if (!box->text || box->text_length == 0 || !config->font_for_size || !config->text_arena) return;
     // The font at its size in pixels; the layout below is in pixels too.
@@ -137,35 +186,85 @@ static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI
     LINEAR_ALLOCATOR* arena = config->text_arena;
     u64 mark = arena->allocated;
     UI_TEXT_LAYOUT layout;
-    if (ui_text_layout_compute(font, box->text, box->text_length, content_w > 0.0f ? content_w : 0.001f, arena, &layout) && layout.glyph_count) {
-        arena->allocated = (arena->allocated + 7) & ~(u64)7;
-        UI_TEXT_PLACED_GLYPH* placed = linear_allocator_allocate(arena, sizeof(UI_TEXT_PLACED_GLYPH) * layout.glyph_count);
-        if (placed) {
-            u32 count = ui_text_layout_place(&layout, content_w, placed, layout.glyph_count);
-            Vector4 color = box->style.text_color.a > 0.0f ? box->style.text_color : (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
-            Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_GLYPH, 0.0f}}};
-            Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
-            f32 inv_w = 1.0f / (f32)font->atlas_size_x, inv_h = 1.0f / (f32)font->atlas_size_y;
-            b8 flip_v = font->type == FONT_TYPE_BITMAP;  // bitmap atlases are stored bottom-up
-            // Whole-pixel origin keeps glyphs sharp.
-            f32 origin_x = floor_f(content_x + 0.5f), origin_y = floor_f(content_y + 0.5f);
-            for (u32 i = 0; i < count; ++i) {
-                const FONT_GLYPH* g = placed[i].glyph;
-                f32 x0 = origin_x + floor_f(placed[i].x + 0.5f), y0 = origin_y + floor_f(placed[i].y + 0.5f);
-                f32 x1 = x0 + g->width, y1 = y0 + g->height;
-                UI_RECT quad = {x0, y0, x1 - x0, y1 - y0};
-                if (!rects_overlap(quad, scissor)) continue;
-                f32 u0 = g->x * inv_w, u1 = (g->x + g->width) * inv_w;
-                f32 v0 = g->y * inv_h, v1 = (g->y + g->height) * inv_h;
-                if (flip_v) {
-                    v0 = 1.0f - v0;
-                    v1 = 1.0f - v1;
-                }
-                UI_VERTEX* v = quad_push(list, &font->atlas, scissor);
-                if (!v) break;
-                quad_write(v, x0, y0, x1, y1, u0, v0, u1, v1, color, params, none);
+    if (ui_text_layout_compute(font, box->text, box->text_length, content_w > 0.0f ? content_w : 0.001f, arena, &layout)) {
+        draw_layout_glyphs(list, arena, &layout, content_w, content_x, content_y, text_color(box), scissor);
+    }
+    arena->allocated = mark;
+}
+
+#define UI_CARET_BLINK_PERIOD 1.0f  // seconds: shown for the first half
+
+// One line, scrolled inside the content box so the caret stays in view. The focused input also
+// gets its selection and a blinking caret; its scroll is kept in the context for the next frame.
+static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI_CONTEXT* context, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+    if (!config->font_for_size || !config->text_arena) return;
+    FONT_DATA* font = config->font_for_size(config->font_user_data, box->style.font_size * scale);
+    if (!font) return;
+
+    f32 border = box->style.border_width;
+    const UI_EDGES* pad = &box->layout.padding;
+    f32 content_x = (box->rect.x + border + pad->left) * scale;
+    f32 content_y = (box->rect.y + border + pad->top) * scale;
+    f32 content_w = (box->rect.w - border * 2.0f - pad->left - pad->right) * scale;
+    f32 content_h = (box->rect.h - border * 2.0f - pad->top - pad->bottom) * scale;
+    if (content_w <= 0.0f || content_h <= 0.0f) return;
+    // Text doesn't spill into the padding: clip to the content box (whole pixels).
+    UI_RECT content = {floor_f(content_x), floor_f(content_y), 0.0f, 0.0f};
+    content.w = ceil_f(content_x + content_w) - content.x;
+    content.h = ceil_f(content_y + content_h) - content.y;
+    f32 cx0 = content.x > scissor.x ? content.x : scissor.x, cy0 = content.y > scissor.y ? content.y : scissor.y;
+    f32 cx1 = content.x + content.w < scissor.x + scissor.w ? content.x + content.w : scissor.x + scissor.w;
+    f32 cy1 = content.y + content.h < scissor.y + scissor.h ? content.y + content.h : scissor.y + scissor.h;
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+    UI_RECT clip = {cx0, cy0, cx1 - cx0, cy1 - cy0};
+
+    LINEAR_ALLOCATOR* arena = config->text_arena;
+    u64 mark = arena->allocated;
+    UI_TEXT_LAYOUT layout;
+    if (!ui_text_layout_compute(font, box->text ? box->text : "", box->text_length, 0.0f, arena, &layout)) {
+        arena->allocated = mark;
+        return;
+    }
+
+    b8 focused = box->id != UI_ID_NONE && box->id == context->focused_id;
+    f32 scroll = focused ? context->focus_scroll * scale : 0.0f;
+    f32 left;
+    f32 container = ui_text_layout_scroll_window(&layout, content_w, &scroll, &left);
+    f32 caret_x = 0.0f;
+    if (focused) {
+        caret_x = ui_text_layout_caret_x(&layout, container, context->focus_edit.cursor);
+        ui_text_layout_scroll_to_caret(&layout, content_w, caret_x, &scroll);
+        container = ui_text_layout_scroll_window(&layout, content_w, &scroll, &left);
+        context->focus_scroll = scroll / scale;
+    }
+    f32 origin_x = content_x - left;
+    // Centre the line in the content box.
+    f32 origin_y = content_y + (content_h - layout.line_height) * 0.5f;
+    Vector4 color = text_color(box);
+
+    if (focused) {
+        u32 start, end;
+        if (ui_text_edit_selection(&context->focus_edit, &start, &end)) {
+            f32 spans[16];
+            u32 span_count = ui_text_layout_selection_spans(&layout, container, start, end, spans, 8);
+            Vector4 selection = {{{color.r, color.g, color.b, color.a * 0.3f}}};
+            for (u32 i = 0; i < span_count; ++i) {
+                draw_solid(list, floor_f(origin_x + spans[i * 2] + 0.5f), floor_f(origin_y + 0.5f), floor_f(origin_x + spans[i * 2 + 1] + 0.5f),
+                           floor_f(origin_y + layout.line_height + 0.5f), selection, clip);
             }
         }
+    }
+
+    draw_layout_glyphs(list, arena, &layout, container, origin_x, origin_y, color, clip);
+
+    f32 blink = context->caret_time - (f32)(i32)(context->caret_time / UI_CARET_BLINK_PERIOD) * UI_CARET_BLINK_PERIOD;
+    if (focused && blink < UI_CARET_BLINK_PERIOD * 0.5f) {
+        f32 width = floor_f(scale + 0.5f);
+        width = width < 1.0f ? 1.0f : width;
+        f32 x = floor_f(origin_x + caret_x + 0.5f);
+        // Keep a caret at the very end inside the box.
+        if (x + width > content.x + content.w) x = content.x + content.w - width;
+        draw_solid(list, x, floor_f(origin_y + 0.5f), x + width, floor_f(origin_y + layout.line_height + 0.5f), color, clip);
     }
     arena->allocated = mark;
 }
@@ -184,6 +283,10 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
         UI_RECT scissor = scissor_from_clip(rect_scale(item->clip, scale), config->viewport_width, config->viewport_height);
         if (scissor.w <= 0.0f || scissor.h <= 0.0f || !rects_overlap(rect_scale(box->rect, scale), scissor)) continue;
         draw_box(list, box, scale, scissor);
-        draw_text(list, config, box, scale, scissor);
+        if (box->role == UI_ROLE_TEXT_INPUT) {
+            draw_text_input(list, config, context, box, scale, scissor);
+        } else {
+            draw_text(list, config, box, scale, scissor);
+        }
     }
 }

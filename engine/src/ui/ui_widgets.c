@@ -1,4 +1,5 @@
 #include "ui_widgets.h"
+#include "ui_text_edit.h"
 
 static UI_THEME g_theme = {
     .panel_background = {{{0.11f, 0.12f, 0.14f, 0.94f}}},
@@ -9,6 +10,9 @@ static UI_THEME g_theme = {
     .button_active = {{{0.17f, 0.19f, 0.25f, 1.0f}}},
     .button_text = {{{0.96f, 0.97f, 1.0f, 1.0f}}},
     .button_border = {{{1.0f, 1.0f, 1.0f, 0.14f}}},
+    .input = {{{0.06f, 0.07f, 0.08f, 1.0f}}},
+    .input_border = {{{1.0f, 1.0f, 1.0f, 0.18f}}},
+    .input_border_focus = {{{0.40f, 0.62f, 1.0f, 1.0f}}},
     .font_size = 18.0f,
     .padding = 12.0f,
     .gap = 8.0f,
@@ -111,4 +115,136 @@ b8 ui_button(const char* label) {
     ui_box_text_set_n(box, label, ui_label_display_length(label));
     return signal.clicked;
 }
+//START Text input
+static u32 buffer_length(const char* buffer, u32 capacity) {
+    u32 length = 0;
+    while (length + 1 < capacity && buffer[length]) length++;
+    return length;
+}
+
+// Puts the caret at the pointer.
+static u32 text_input_hit(UI_CONTEXT* context, const UI_BOX* box, const UI_TEXT_EDIT_BUFFER* edit, f32 scroll) {
+    if (!context->config.text_hit) return edit->length;
+    f32 border = box->style.border_width;
+    f32 content_left = box->rect.x + border + box->layout.padding.left;
+    f32 content_width = box->rect.w - border * 2.0f - box->layout.padding.left - box->layout.padding.right;
+    return context->config.text_hit(context->config.platform_user_data, edit->text, edit->length, box->style.font_size,
+                                     content_width, scroll, context->input.pointer.x - content_left);
+}
+
+static void text_input_copy(UI_CONTEXT* context, const UI_TEXT_EDIT_BUFFER* edit, const UI_TEXT_EDIT_STATE* state) {
+    u32 start, end;
+    if (!ui_text_edit_selection(state, &start, &end) || !context->config.clipboard_set) return;
+    context->config.clipboard_set(context->config.platform_user_data, edit->text + start, end - start);
+}
+
+// Applies this frame's keys. Returns E_UI_TEXT_INPUT_RESULT flags.
+static u32 text_input_keys(UI_CONTEXT* context, UI_BOX* box, UI_TEXT_EDIT_BUFFER* edit, UI_TEXT_EDIT_STATE* state) {
+    u32 result = 0;
+    u32 count;
+    const UI_KEY_EVENT* events = ui_key_events_get(&count);
+    for (u32 i = 0; i < count && context->focused_id == box->id; ++i) {
+        const UI_KEY_EVENT* event = &events[i];
+        UI_TEXT_EDIT_STATE before = *state;
+        b8 changed = false;
+        if (event->type == UI_KEY_EVENT_CHAR) {
+            char bytes[4];
+            u32 cp = event->codepoint, n;
+            if (cp < 0x80) bytes[0] = (char)cp, n = 1;
+            else if (cp < 0x800) bytes[0] = (char)(0xC0 | (cp >> 6)), bytes[1] = (char)(0x80 | (cp & 0x3F)), n = 2;
+            else if (cp < 0x10000) bytes[0] = (char)(0xE0 | (cp >> 12)), bytes[1] = (char)(0x80 | ((cp >> 6) & 0x3F)), bytes[2] = (char)(0x80 | (cp & 0x3F)), n = 3;
+            else bytes[0] = (char)(0xF0 | (cp >> 18)), bytes[1] = (char)(0x80 | ((cp >> 12) & 0x3F)), bytes[2] = (char)(0x80 | ((cp >> 6) & 0x3F)), bytes[3] = (char)(0x80 | (cp & 0x3F)), n = 4;
+            changed = ui_text_edit_insert(edit, state, bytes, n);
+        } else if (event->type == UI_KEY_EVENT_PASTE) {
+            changed = ui_text_edit_insert(edit, state, ui_key_event_text(event), event->text_length);
+        } else if (event->type == UI_KEY_EVENT_KEY) {
+            b8 shift = (event->modifiers & UI_MODIFIER_SHIFT) != 0;
+            b8 word = (event->modifiers & UI_MODIFIER_WORD) != 0;
+            b8 shortcut = (event->modifiers & UI_MODIFIER_SHORTCUT) != 0;
+            switch (event->key) {
+                case UI_KEY_LEFT:
+                case UI_KEY_RIGHT: {
+                    // Arrows go the way they point: in a right-to-left field, Left moves forward.
+                    b8 forward = (event->key == UI_KEY_RIGHT) != ui_text_edit_is_rtl(edit);
+                    E_UI_TEXT_MOVE move = forward ? (word ? UI_TEXT_MOVE_WORD_NEXT : UI_TEXT_MOVE_NEXT)
+                                                  : (word ? UI_TEXT_MOVE_WORD_PREVIOUS : UI_TEXT_MOVE_PREVIOUS);
+                    ui_text_edit_move(edit, state, move, shift);
+                } break;
+                case UI_KEY_UP:
+                case UI_KEY_HOME: ui_text_edit_move(edit, state, UI_TEXT_MOVE_START, shift); break;
+                case UI_KEY_DOWN:
+                case UI_KEY_END: ui_text_edit_move(edit, state, UI_TEXT_MOVE_END, shift); break;
+                case UI_KEY_BACKSPACE: changed = ui_text_edit_delete(edit, state, word ? UI_TEXT_MOVE_WORD_PREVIOUS : UI_TEXT_MOVE_PREVIOUS); break;
+                case UI_KEY_DELETE: changed = ui_text_edit_delete(edit, state, word ? UI_TEXT_MOVE_WORD_NEXT : UI_TEXT_MOVE_NEXT); break;
+                case UI_KEY_ENTER: result |= UI_TEXT_INPUT_SUBMITTED; break;
+                case UI_KEY_ESCAPE: ui_focus_set(UI_ID_NONE); break;
+                case UI_KEY_A:
+                    if (shortcut) ui_text_edit_select_all(edit, state);
+                    break;
+                case UI_KEY_C:
+                    if (shortcut) text_input_copy(context, edit, state);
+                    break;
+                case UI_KEY_X:
+                    if (shortcut) {
+                        text_input_copy(context, edit, state);
+                        u32 start, end;
+                        if (ui_text_edit_selection(state, &start, &end)) changed = ui_text_edit_delete(edit, state, UI_TEXT_MOVE_PREVIOUS);
+                    }
+                    break;
+                case UI_KEY_V:
+                    if (shortcut && context->config.clipboard_request) context->config.clipboard_request(context->config.platform_user_data);
+                    break;
+                default: break;
+            }
+        }
+        if (changed) result |= UI_TEXT_INPUT_CHANGED;
+        if (changed || state->cursor != before.cursor || state->anchor != before.anchor) context->caret_time = 0.0f;
+    }
+    return result;
+}
+
+u32 ui_text_input(const char* label, char* buffer, u32 capacity) {
+    UI_CONTEXT* context = ui_context_get_current();
+    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    if (!context || !box || box->id == UI_ID_NONE || !buffer || capacity == 0) return 0;
+    UI_SIGNAL signal = ui_box_signal(box);
+
+    box->role = UI_ROLE_TEXT_INPUT;
+    box->size[UI_AXIS_X] = UI_GROW(1);
+    box->layout.padding = (UI_EDGES){g_theme.padding * 0.75f, g_theme.padding * 0.5f, g_theme.padding * 0.75f, g_theme.padding * 0.5f};
+    box->style.background = g_theme.input;
+    box->style.border_width = g_theme.border_width;
+    box->style.corner_radius = g_theme.corner_radius;
+    box->style.text_color = g_theme.text;
+    box->style.font_size = g_theme.font_size;
+
+    buffer[capacity - 1] = 0;
+    UI_TEXT_EDIT_BUFFER edit = {buffer, buffer_length(buffer, capacity), capacity};
+    u32 result = 0;
+
+    // A press focuses the field and puts the caret there; dragging selects.
+    if (signal.press_started) {
+        b8 was_focused = context->focused_id == box->id;
+        u32 offset = text_input_hit(context, box, &edit, was_focused ? context->focus_scroll : 0.0f);
+        ui_focus_set(box->id);
+        ui_text_edit_set_cursor(&edit, &context->focus_edit, offset, false);
+        context->caret_time = 0.0f;
+    } else if (signal.pressed && context->focused_id == box->id) {
+        u32 offset = text_input_hit(context, box, &edit, context->focus_scroll);
+        if (offset != context->focus_edit.cursor) {
+            ui_text_edit_set_cursor(&edit, &context->focus_edit, offset, true);
+            context->caret_time = 0.0f;
+        }
+    }
+
+    if (context->focused_id == box->id) {
+        ui_text_edit_clamp(&edit, &context->focus_edit);  // the app may have changed the text
+        result = text_input_keys(context, box, &edit, &context->focus_edit);
+    }
+    box->style.border_color = context->focused_id == box->id ? g_theme.input_border_focus : g_theme.input_border;
+    ui_box_text_set_n(box, buffer, edit.length);
+    return result;
+}
+//END Text input
+
 //END Content

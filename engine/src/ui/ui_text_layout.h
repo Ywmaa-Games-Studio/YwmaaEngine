@@ -48,6 +48,7 @@ typedef struct UI_TEXT_LAYOUT {
     f32 width;   // widest line
     f32 height;  // line_count * line_height
     f32 line_height;
+    u32 text_length;  // bytes of source text
 } UI_TEXT_LAYOUT;
 
 // A glyph quad ready to draw, relative to the text's top-left corner.
@@ -63,6 +64,30 @@ YAPI b8 ui_text_layout_compute(FONT_DATA* font, const char* text, u32 length, f3
 // Positions the glyphs of a layout inside a box of the given width; each line starts at the
 // edge of its paragraph's direction. Returns the number of glyphs written (at most max_count).
 YAPI u32 ui_text_layout_place(const UI_TEXT_LAYOUT* layout, f32 box_width, UI_TEXT_PLACED_GLYPH* out_glyphs, u32 max_count);
+
+//START Carets
+// Caret positions use the same placement as ui_text_layout_place, in a container of the given
+// width. A caret sits at the leading edge of the glyph that starts at the byte offset: its left
+// side in left-to-right runs, its right side in right-to-left runs. At the end of the text it is
+// at the trailing edge of the last glyph.
+
+// The caret's x for a byte offset (on a codepoint boundary).
+YAPI f32 ui_text_layout_caret_x(const UI_TEXT_LAYOUT* layout, f32 container_width, u32 offset);
+// The byte offset of the caret position nearest to (x, y).
+YAPI u32 ui_text_layout_hit(const UI_TEXT_LAYOUT* layout, f32 container_width, f32 x, f32 y);
+// The x spans (left, right pairs in out_spans) on line 0 covered by the bytes [start, end). In
+// mixed-direction text one selection can be several spans. Returns the number of spans.
+YAPI u32 ui_text_layout_selection_spans(const UI_TEXT_LAYOUT* layout, f32 container_width, u32 start, u32 end, f32* out_spans, u32 max_spans);
+// Sum of the advances on line 0, trailing spaces included (a text input's scrollable width).
+YAPI f32 ui_text_layout_line_extent(const UI_TEXT_LAYOUT* layout);
+
+// One line in a box content_width wide (a text input), scrolled by *scroll from its start edge:
+// the left edge in LTR text, the right edge in RTL text. Clamps *scroll. Returns the container
+// width to place and hit-test the line in; *out_left is the container x shown at the box's left.
+YAPI f32 ui_text_layout_scroll_window(const UI_TEXT_LAYOUT* layout, f32 content_width, f32* scroll, f32* out_left);
+// Changes *scroll as little as possible so the caret at container x caret_x is in view.
+YAPI void ui_text_layout_scroll_to_caret(const UI_TEXT_LAYOUT* layout, f32 content_width, f32 caret_x, f32* scroll);
+//END Carets
 
 // The glyph for a codepoint, or the font's unknown glyph (-1), or 0. Hashed, not a linear search.
 YAPI const FONT_GLYPH* ui_font_glyph_find(FONT_DATA* font, i32 codepoint);

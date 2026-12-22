@@ -46,6 +46,16 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
     ui_paragraph("Mixed: the UI \xD9\x8A\xD8\xAF\xD8\xB9\xD9\x85 \xD8\xA7\xD9\x84\xD8\xB9\xD8\xB1\xD8\xA8\xD9\x8A\xD8\xA9 "
                  "and English \xD9\x81\xD9\x8A \xD9\x86\xD9\x81\xD8\xB3 \xD8\xA7\xD9\x84\xD8\xB3\xD8\xB7\xD8\xB1 2026.");
 
+    ui_label("Name");
+    if (ui_text_input("name", state->ui_name, sizeof(state->ui_name)) & UI_TEXT_INPUT_SUBMITTED) {
+        state->ui_name_submits++;
+    }
+    if (state->ui_name[0]) {
+        char greeting[128];
+        string_format(greeting, "Hello, %s! (Enter pressed %u times)", state->ui_name, state->ui_name_submits);
+        ui_paragraph(greeting);
+    }
+
     ui_row_begin("buttons");
     if (ui_button("Apply")) {
         state->ui_apply_count++;

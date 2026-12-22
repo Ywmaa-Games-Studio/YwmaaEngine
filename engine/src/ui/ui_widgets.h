@@ -26,6 +26,9 @@ typedef struct UI_THEME {
     Color button_active;
     Color button_text;
     Color button_border;
+    Color input;               // text input background
+    Color input_border;
+    Color input_border_focus;  // while it has keyboard focus
     f32 font_size;
     f32 padding;
     f32 gap;
@@ -59,4 +62,15 @@ YAPI UI_BOX* ui_label(const char* text);
 YAPI UI_BOX* ui_paragraph(const char* text);
 // Returns true on the frame it is clicked.
 YAPI b8 ui_button(const char* label);
+
+typedef enum E_UI_TEXT_INPUT_RESULT {
+    UI_TEXT_INPUT_CHANGED = 0x01,    // the text in the buffer changed this frame
+    UI_TEXT_INPUT_SUBMITTED = 0x02   // Enter was pressed
+} E_UI_TEXT_INPUT_RESULT;
+
+// A one-line text field editing buffer (UTF-8, zero-terminated, capacity bytes with the
+// terminator). Click it to type; Enter submits, Escape or a click elsewhere leaves it. While it
+// has focus, game keybinds don't run (ui_wants_keyboard). Ctrl+A/C/X/V select all, copy, cut
+// and paste through the system clipboard. Returns E_UI_TEXT_INPUT_RESULT flags.
+YAPI u32 ui_text_input(const char* label, char* buffer, u32 capacity);
 //END Content

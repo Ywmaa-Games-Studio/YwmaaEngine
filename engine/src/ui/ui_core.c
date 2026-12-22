@@ -7,6 +7,7 @@
 
 #define UI_DEFAULT_MAX_BOXES 4096
 #define UI_DEFAULT_FRAME_MEMORY (256 * 1024)
+#define UI_DEFAULT_PASTE_CAPACITY (64 * 1024)
 #define UI_SCROLL_STEP 48.0f    // UI units per wheel step
 #define UI_ANIMATION_RATE 15.0f  // hot_t/active_t approach speed, per second
 
@@ -112,6 +113,11 @@ b8 ui_context_create(const UI_CONFIG* config, UI_CONTEXT* out_context) {
     linear_allocator_create(out_context->config.frame_memory_size, frame_block, &out_context->frame_memory);
 
     out_context->draw_order = yallocate_aligned(sizeof(UI_DRAW_ITEM) * out_context->box_capacity, 16, MEMORY_TAG_UI);
+
+    if (out_context->config.paste_capacity == 0) out_context->config.paste_capacity = UI_DEFAULT_PASTE_CAPACITY;
+    for (u32 i = 0; i < 2; ++i) {
+        out_context->key_queues[i].text = yallocate_aligned(out_context->config.paste_capacity, 16, MEMORY_TAG_UI);
+    }
     return true;
 }
 
@@ -125,6 +131,9 @@ void ui_context_destroy(UI_CONTEXT* context) {
     if (context->map.values) yfree(context->map.values);
     if (context->boxes) yfree(context->boxes);
     if (context->draw_order) yfree(context->draw_order);
+    for (u32 i = 0; i < 2; ++i) {
+        if (context->key_queues[i].text) yfree(context->key_queues[i].text);
+    }
     yzero_memory(context, sizeof(UI_CONTEXT));
 }
 
@@ -406,8 +415,13 @@ static void interaction_update(UI_CONTEXT* context) {
 
     b8 down = input->pointer_present && input->pointer_down;
     context->clicked_id = UI_ID_NONE;
-    if (down && !context->pointer_was_down) {
+    context->press_started = down && !context->pointer_was_down;
+    if (context->press_started) {
         context->active_id = context->hot_id;
+        // A press anywhere else takes keyboard focus away; a text input pressed takes it back.
+        if (context->focused_id != UI_ID_NONE && context->hot_id != context->focused_id) {
+            ui_focus_set(UI_ID_NONE);
+        }
     } else if (!down && context->pointer_was_down) {
         if (context->active_id != UI_ID_NONE && context->active_id == context->hot_id) {
             context->clicked_id = context->active_id;
@@ -476,6 +490,7 @@ UI_SIGNAL ui_box_signal(const UI_BOX* box) {
     if (!context || !box || box->id == UI_ID_NONE) return signal;
     signal.hovered = box->id == context->hot_id;
     signal.pressed = box->id == context->active_id;
+    signal.press_started = signal.pressed && context->press_started;
     signal.clicked = box->id == context->clicked_id;
     for (u32 i = 0; i < context->external_click_count && !signal.clicked; ++i) {
         signal.clicked = context->external_clicks[i] == box->id;
@@ -492,6 +507,89 @@ void ui_event_click(UI_ID id) {
     }
     context->pending_clicks[context->pending_click_count++] = id;
 }
+
+//START Keyboard
+static UI_KEY_QUEUE* key_queue_pending(UI_CONTEXT* context) {
+    return &context->key_queues[context->key_queue_pending];
+}
+
+static void key_event_push(UI_KEY_EVENT event) {
+    UI_CONTEXT* context = g_ui_context;
+    // Keys only matter to a focused box.
+    if (!context || context->focused_id == UI_ID_NONE) return;
+    UI_KEY_QUEUE* queue = key_queue_pending(context);
+    if (queue->count >= UI_MAX_KEY_EVENTS) {
+        PRINT_WARNING("UI: more than %u key events in one frame; dropping one.", UI_MAX_KEY_EVENTS);
+        return;
+    }
+    queue->events[queue->count++] = event;
+}
+
+void ui_event_key(E_UI_KEY key, u32 modifiers) {
+    if (key == UI_KEY_NONE) return;
+    key_event_push((UI_KEY_EVENT){.type = UI_KEY_EVENT_KEY, .modifiers = (u8)modifiers, .key = (u16)key});
+}
+
+void ui_event_char(u32 codepoint) {
+    key_event_push((UI_KEY_EVENT){.type = UI_KEY_EVENT_CHAR, .codepoint = codepoint});
+}
+
+void ui_event_paste(const char* text, u32 length) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || context->focused_id == UI_ID_NONE || !text) return;
+    UI_KEY_QUEUE* queue = key_queue_pending(context);
+    u32 room = context->config.paste_capacity - queue->text_length;
+    if (length > room) {
+        PRINT_WARNING("UI: pasted text cut to %u bytes.", room);
+        length = room;
+        // Don't end inside a codepoint.
+        while (length > 0 && (((const u8*)text)[length] & 0xC0) == 0x80) length--;
+    }
+    u32 offset = queue->text_length;
+    ycopy_memory(queue->text + offset, text, length);
+    queue->text_length += length;
+    key_event_push((UI_KEY_EVENT){.type = UI_KEY_EVENT_PASTE, .text_offset = offset, .text_length = length});
+}
+
+const UI_KEY_EVENT* ui_key_events_get(u32* out_count) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) {
+        if (out_count) *out_count = 0;
+        return 0;
+    }
+    const UI_KEY_QUEUE* queue = &context->key_queues[context->key_queue_pending ^ 1];
+    if (out_count) *out_count = queue->count;
+    return queue->events;
+}
+
+const char* ui_key_event_text(const UI_KEY_EVENT* event) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !event || event->type != UI_KEY_EVENT_PASTE) return "";
+    return context->key_queues[context->key_queue_pending ^ 1].text + event->text_offset;
+}
+
+void ui_focus_set(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || context->focused_id == id) return;
+    context->focused_id = id;
+    context->focus_edit = (UI_TEXT_EDIT_STATE){0};
+    context->focus_scroll = 0.0f;
+    context->caret_time = 0.0f;
+    // Keys typed for the box that had focus don't go to the next one.
+    key_queue_pending(context)->count = 0;
+    key_queue_pending(context)->text_length = 0;
+}
+
+UI_ID ui_focus_get(void) {
+    UI_CONTEXT* context = g_ui_context;
+    return context ? context->focused_id : UI_ID_NONE;
+}
+
+b8 ui_wants_keyboard(void) {
+    UI_CONTEXT* context = g_ui_context;
+    return context && context->focused_id != UI_ID_NONE;
+}
+//END Keyboard
 
 b8 ui_wants_pointer(void) {
     UI_CONTEXT* context = g_ui_context;
@@ -525,6 +623,11 @@ void ui_begin_frame(f32 width, f32 height) {
     for (u32 i = 0; i < context->pending_click_count; ++i) context->external_clicks[i] = context->pending_clicks[i];
     context->external_click_count = context->pending_click_count;
     context->pending_click_count = 0;
+    // Keys queued since the last frame belong to this one.
+    context->key_queue_pending ^= 1;
+    key_queue_pending(context)->count = 0;
+    key_queue_pending(context)->text_length = 0;
+    context->caret_time += context->input.delta_time;
 
     u32 index;
     // Made with no parent, before the root is pushed.
@@ -554,6 +657,7 @@ void ui_end_frame(void) {
     for (u32 i = 1; i < context->box_capacity; ++i) {
         UI_BOX* box = &context->boxes[i];
         if (box->id == UI_ID_NONE || box->last_frame_touched == context->frame_index) continue;
+        if (box->id == context->focused_id) ui_focus_set(UI_ID_NONE);  // the focused box is gone
         map_remove(&context->map, box->id);
         yzero_memory(box, sizeof(UI_BOX));
         box->next_sibling = context->free_head;

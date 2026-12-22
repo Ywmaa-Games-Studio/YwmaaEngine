@@ -6,6 +6,9 @@
 #include "core/ymemory.h"
 #include "input/input.h"
 #include "memory/linear_allocator.h"
+#include "platform/platform.h"
+
+#include <stdint.h>
 #include "systems/font_system.h"
 #include "ui/ui_core.h"
 #include "ui/ui_draw.h"
@@ -104,7 +107,79 @@ static Vector2 measure_text(void* user_data, const char* text, u32 length, f32 f
     arena->allocated = mark;
     return size;
 }
+// Text input clicks: the caret position under x, laid out as ui_draw lays the input out.
+static u32 text_hit(void* user_data, const char* text, u32 length, f32 font_size, f32 content_width, f32 scroll, f32 x) {
+    (void)user_data;
+    f32 scale = state_ptr->scale;
+    FONT_DATA* font = ui_system_font_get(font_size * scale);
+    if (!font || !text) return length;
+    LINEAR_ALLOCATOR* arena = &state_ptr->text_arena;
+    u64 mark = arena->allocated;
+    u32 offset = length;
+    UI_TEXT_LAYOUT layout;
+    if (ui_text_layout_compute(font, text, length, 0.0f, arena, &layout)) {
+        f32 s = scroll * scale, left;
+        f32 container = ui_text_layout_scroll_window(&layout, content_width * scale, &s, &left);
+        offset = ui_text_layout_hit(&layout, container, left + x * scale, 0.0f);
+    }
+    arena->allocated = mark;
+    return offset;
+}
 //END Fonts and measuring
+
+//START Clipboard
+static void clipboard_set(void* user_data, const char* text, u32 length) {
+    (void)user_data;
+    platform_clipboard_set_text(text, length);
+}
+
+static void clipboard_request(void* user_data) {
+    (void)user_data;
+    platform_clipboard_request_text();  // answered by EVENT_CODE_CLIPBOARD_TEXT
+}
+//END Clipboard
+
+//START Keyboard
+static E_UI_KEY ui_key_from(u16 key) {
+    switch (key) {
+        case KEY_LEFT: return UI_KEY_LEFT;
+        case KEY_RIGHT: return UI_KEY_RIGHT;
+        case KEY_UP: return UI_KEY_UP;
+        case KEY_DOWN: return UI_KEY_DOWN;
+        case KEY_HOME: return UI_KEY_HOME;
+        case KEY_END: return UI_KEY_END;
+        case KEY_BACKSPACE: return UI_KEY_BACKSPACE;
+        case KEY_DELETE: return UI_KEY_DELETE;
+        case KEY_ENTER: return UI_KEY_ENTER;
+        case KEY_ESCAPE: return UI_KEY_ESCAPE;
+        case KEY_TAB: return UI_KEY_TAB;
+        case KEY_A: return UI_KEY_A;
+        case KEY_C: return UI_KEY_C;
+        case KEY_V: return UI_KEY_V;
+        case KEY_X: return UI_KEY_X;
+        default: return UI_KEY_NONE;
+    }
+}
+
+static b8 any_pressed(E_KEYS a, E_KEYS b, E_KEYS c) {
+    return input_is_key_pressed(a) || input_is_key_pressed(b) || input_is_key_pressed(c);
+}
+
+static u32 ui_modifiers(void) {
+    u32 modifiers = 0;
+    if (any_pressed(KEY_SHIFT, KEY_LSHIFT, KEY_RSHIFT)) modifiers |= UI_MODIFIER_SHIFT;
+    b8 control = any_pressed(KEY_CONTROL, KEY_LCONTROL, KEY_RCONTROL);
+#if defined(YPLATFORM_APPLE)
+    // Cmd+C, Cmd+V; Option+arrow moves by word.
+    if (input_is_key_pressed(KEY_LSUPER) || input_is_key_pressed(KEY_RSUPER)) modifiers |= UI_MODIFIER_SHORTCUT;
+    if (input_is_key_pressed(KEY_LALT) || input_is_key_pressed(KEY_RALT)) modifiers |= UI_MODIFIER_WORD;
+#else
+    if (control) modifiers |= UI_MODIFIER_SHORTCUT | UI_MODIFIER_WORD;
+#endif
+    (void)control;
+    return modifiers;
+}
+//END Keyboard
 
 static void scale_refresh(UI_SYSTEM_STATE* state) {
     f32 scale = state->config.scale;
@@ -126,6 +201,12 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
         state->wheel += (f32)context.data.i8[0];
     } else if (code == EVENT_CODE_BUTTON_PRESSED) {
         if (context.data.u16[0] == BUTTON_LEFT) state->mouse_press_latched = true;
+    } else if (code == EVENT_CODE_KEY_PRESSED || code == EVENT_CODE_KEY_REPEATED) {
+        if (ui_wants_keyboard()) ui_event_key(ui_key_from(context.data.u16[0]), ui_modifiers());
+    } else if (code == EVENT_CODE_KEY_CHAR) {
+        if (ui_wants_keyboard()) ui_event_char(context.data.u32[0]);
+    } else if (code == EVENT_CODE_CLIPBOARD_TEXT) {
+        if (ui_wants_keyboard()) ui_event_paste((const char*)(uintptr_t)context.data.u64[0], context.data.u32[2]);
     } else if (code == EVENT_CODE_RESIZED) {
         state->width = (f32)context.data.u16[0];
         state->height = (f32)context.data.u16[1];
@@ -155,6 +236,9 @@ b8 ui_system_init(u64* memory_requirement, void* memory, void* config) {
     UI_CONFIG ui_config = {0};
     ui_config.max_boxes = state->config.max_boxes;
     ui_config.measure_text = measure_text;
+    ui_config.text_hit = text_hit;
+    ui_config.clipboard_set = clipboard_set;
+    ui_config.clipboard_request = clipboard_request;
 #ifdef YPLATFORM_WEB
     ui_config.default_backend = UI_BACKEND_HTML;
 #else
@@ -189,6 +273,10 @@ b8 ui_system_init(u64* memory_requirement, void* memory, void* config) {
     event_register(EVENT_CODE_MOUSE_WHEEL, state, on_event);
     event_register(EVENT_CODE_RESIZED, state, on_event);
     event_register(EVENT_CODE_BUTTON_PRESSED, state, on_event);
+    event_register(EVENT_CODE_KEY_PRESSED, state, on_event);
+    event_register(EVENT_CODE_KEY_REPEATED, state, on_event);
+    event_register(EVENT_CODE_KEY_CHAR, state, on_event);
+    event_register(EVENT_CODE_CLIPBOARD_TEXT, state, on_event);
 
     state_ptr = state;
     return true;
@@ -200,6 +288,11 @@ void ui_system_shutdown(void* memory) {
     event_unregister(EVENT_CODE_MOUSE_WHEEL, state, on_event);
     event_unregister(EVENT_CODE_RESIZED, state, on_event);
     event_unregister(EVENT_CODE_BUTTON_PRESSED, state, on_event);
+    event_unregister(EVENT_CODE_KEY_PRESSED, state, on_event);
+    event_unregister(EVENT_CODE_KEY_REPEATED, state, on_event);
+    event_unregister(EVENT_CODE_KEY_CHAR, state, on_event);
+    event_unregister(EVENT_CODE_CLIPBOARD_TEXT, state, on_event);
+    input_keymaps_suspend(false);
     ui_draw_list_destroy(&state->draw_list);
     ui_html_destroy(&state->html);
     ui_context_destroy(&state->context);
@@ -274,6 +367,8 @@ void ui_system_end_frame(void) {
     state_ptr->frame_open = false;
     ui_context_set_current(&state_ptr->context);
     ui_end_frame();
+    // Typing into a focused text input doesn't trigger game keybinds.
+    input_keymaps_suspend(ui_wants_keyboard());
 
     UI_DRAW_CONFIG draw_config = {0};
     draw_config.font_for_size = font_for_size;

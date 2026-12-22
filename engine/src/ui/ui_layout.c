@@ -8,6 +8,11 @@
 //   4. Fit heights, bottom-up.     5. Grow heights, top-down.
 //   6. Positions, top-down, including scroll offset and RTL mirroring.
 // Each pass is written once for an axis and run for X, then Y.
+//
+// Text inputs size like an HTML <input>: whatever they hold, their natural width is
+// UI_TEXT_INPUT_WIDTH_EM em and their content is one line high (the text scrolls inside).
+
+#define UI_TEXT_INPUT_WIDTH_EM 10.0f
 
 typedef struct UI_LAYOUT_PASS {
     UI_BOX* boxes;
@@ -70,6 +75,16 @@ static Vector2 measure(UI_LAYOUT_PASS* pass, const UI_BOX* box, f32 max_width) {
     }
     return pass->measure_text(pass->measure_user_data, box->text, box->text_length, box->style.font_size, max_width);
 }
+
+static b8 is_text_input(const UI_BOX* box) {
+    return box->role == UI_ROLE_TEXT_INPUT;
+}
+
+// The height of one line of the box's font.
+static f32 line_height(UI_LAYOUT_PASS* pass, const UI_BOX* box) {
+    if (!pass->measure_text) return 0.0f;
+    return pass->measure_text(pass->measure_user_data, "M", 1, box->style.font_size, 0.0f).y;
+}
 //END Helpers
 
 //START Passes 1 and 4: natural sizes, bottom-up
@@ -92,7 +107,10 @@ static void natural_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
         content += box->layout.gap * (f32)(flow_count - 1);
     }
 
-    if (has_text(box)) {
+    if (is_text_input(box)) {
+        f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
+        content = max_f(content, axis == UI_AXIS_X ? font_size * UI_TEXT_INPUT_WIDTH_EM : box->text_height);
+    } else if (has_text(box)) {
         // Width: one unwrapped line (max-content). Height: wrapped at the final width (pass 3).
         f32 text = axis == UI_AXIS_X ? measure(pass, box, 0.0f).x : box->text_height;
         content = max_f(content, text);
@@ -223,7 +241,9 @@ static void grow_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
 static void wrap_pass(UI_LAYOUT_PASS* pass, u32 index) {
     UI_BOX* box = &pass->boxes[index];
     box->text_height = 0.0f;
-    if (has_text(box)) {
+    if (is_text_input(box)) {
+        box->text_height = line_height(pass, box);  // one line, empty or not
+    } else if (has_text(box)) {
         f32 width = box->size_final[UI_AXIS_X] - inset(box, UI_AXIS_X);
         // A zero-width box still wraps (every word on its own line); 0 would mean "don't wrap".
         box->text_height = measure(pass, box, max_f(width, 0.001f)).y;

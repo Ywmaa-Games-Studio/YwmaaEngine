@@ -423,6 +423,7 @@ b8 ui_text_layout_compute(FONT_DATA* font, const char* text, u32 length, f32 max
     if (!font || !text || !arena) return false;
     out_layout->font = font;
     out_layout->line_height = (f32)font->line_height;
+    out_layout->text_length = length;
     if (length == 0) return true;
 
     UI_TEXT_GLYPH* glyphs = arena_allocate(arena, sizeof(UI_TEXT_GLYPH) * length);
@@ -549,3 +550,167 @@ u32 ui_text_layout_place(const UI_TEXT_LAYOUT* layout, f32 box_width, UI_TEXT_PL
     }
     return written;
 }
+
+//START Carets
+#define UI_TEXT_NO_GLYPH 0xFFFFFFFFu
+
+static f32 line_total(const UI_TEXT_LAYOUT* layout, const UI_TEXT_LINE* line) {
+    f32 total = 0.0f;
+    for (u32 i = line->first; i < line->first + line->count; ++i) total += layout->glyphs[i].advance;
+    return total;
+}
+
+// Where a line's first visual glyph starts, as in ui_text_layout_place.
+static f32 line_origin(const UI_TEXT_LAYOUT* layout, const UI_TEXT_LINE* line, f32 container_width) {
+    f32 container = container_width > 0.0f ? container_width : layout->width;
+    return line->rtl ? container - line_total(layout, line) : 0.0f;
+}
+
+static b8 glyph_is_caret_stop(const UI_TEXT_GLYPH* g) {
+    return !(g->flags & (UI_TEXT_GLYPH_FLAG_MARK | UI_TEXT_GLYPH_FLAG_NEWLINE));
+}
+
+// The byte offset after glyph i and its marks: the next stop's start, or the end of the text.
+static u32 glyph_end_offset(const UI_TEXT_LAYOUT* layout, u32 i) {
+    for (u32 n = i + 1; n < layout->glyph_count; ++n) {
+        if (!(layout->glyphs[n].flags & UI_TEXT_GLYPH_FLAG_MARK)) return layout->glyphs[n].byte_offset;
+    }
+    return layout->text_length;
+}
+
+static u32 line_of_glyph(const UI_TEXT_LAYOUT* layout, u32 index) {
+    for (u32 l = 0; l < layout->line_count; ++l) {
+        if (index < layout->lines[l].first + layout->lines[l].count) return l;
+    }
+    return layout->line_count ? layout->line_count - 1 : 0;
+}
+
+// The pen position (left edge) of glyph index on its line.
+static f32 glyph_left(const UI_TEXT_LAYOUT* layout, f32 container_width, u32 index) {
+    const UI_TEXT_LINE* line = &layout->lines[line_of_glyph(layout, index)];
+    f32 pen = line_origin(layout, line, container_width);
+    for (u32 v = 0; v < line->count; ++v) {
+        u32 i = layout->visual_order[line->first + v];
+        if (i == index) break;
+        pen += layout->glyphs[i].advance;
+    }
+    return pen;
+}
+
+f32 ui_text_layout_caret_x(const UI_TEXT_LAYOUT* layout, f32 container_width, u32 offset) {
+    if (!layout || layout->line_count == 0 || layout->glyph_count == 0) {
+        return 0.0f;
+    }
+    // The last stop starting at or before offset (glyphs are in logical order).
+    u32 at = UI_TEXT_NO_GLYPH;
+    for (u32 i = 0; i < layout->glyph_count; ++i) {
+        const UI_TEXT_GLYPH* g = &layout->glyphs[i];
+        if (g->byte_offset > offset) break;
+        if (glyph_is_caret_stop(g)) at = i;
+    }
+    b8 leading = true, middle = false;
+    if (at == UI_TEXT_NO_GLYPH) {
+        for (at = 0; at < layout->glyph_count && !glyph_is_caret_stop(&layout->glyphs[at]); ++at) {}
+        if (at == layout->glyph_count) return 0.0f;
+    } else if (layout->glyphs[at].byte_offset != offset) {
+        // Past the glyph's own bytes: after it. Inside them (a lam-alef ligature): its middle.
+        if (offset >= glyph_end_offset(layout, at)) leading = false;
+        else middle = true;
+    }
+    const UI_TEXT_GLYPH* g = &layout->glyphs[at];
+    f32 left = glyph_left(layout, container_width, at);
+    if (middle) return left + g->advance * 0.5f;
+    b8 rtl = g->level & 1;
+    return (leading != rtl) ? left : left + g->advance;
+}
+
+u32 ui_text_layout_hit(const UI_TEXT_LAYOUT* layout, f32 container_width, f32 x, f32 y) {
+    if (!layout || layout->line_count == 0) return 0;
+    i32 l = layout->line_height > 0.0f ? (i32)(y / layout->line_height) : 0;
+    if (l < 0) l = 0;
+    if (l >= (i32)layout->line_count) l = (i32)layout->line_count - 1;
+    const UI_TEXT_LINE* line = &layout->lines[l];
+
+    u32 best = line->count ? layout->glyphs[line->first].byte_offset : 0;
+    f32 best_distance = 3.402823e+38f;
+    f32 pen = line_origin(layout, line, container_width);
+    for (u32 v = 0; v < line->count; ++v) {
+        u32 i = layout->visual_order[line->first + v];
+        const UI_TEXT_GLYPH* g = &layout->glyphs[i];
+        if (glyph_is_caret_stop(g)) {
+            b8 rtl = g->level & 1;
+            f32 lead_x = rtl ? pen + g->advance : pen;
+            f32 trail_x = rtl ? pen : pen + g->advance;
+            f32 lead_d = x > lead_x ? x - lead_x : lead_x - x;
+            f32 trail_d = x > trail_x ? x - trail_x : trail_x - x;
+            if (lead_d < best_distance) {
+                best_distance = lead_d;
+                best = g->byte_offset;
+            }
+            if (trail_d < best_distance) {
+                best_distance = trail_d;
+                best = glyph_end_offset(layout, i);
+            }
+        }
+        pen += g->advance;
+    }
+    return best;
+}
+
+u32 ui_text_layout_selection_spans(const UI_TEXT_LAYOUT* layout, f32 container_width, u32 start, u32 end, f32* out_spans, u32 max_spans) {
+    if (!layout || layout->line_count == 0 || !out_spans || max_spans == 0 || start >= end) return 0;
+    const UI_TEXT_LINE* line = &layout->lines[0];
+    u32 count = 0;
+    b8 open = false;
+    f32 pen = line_origin(layout, line, container_width);
+    for (u32 v = 0; v < line->count; ++v) {
+        u32 i = layout->visual_order[line->first + v];
+        const UI_TEXT_GLYPH* g = &layout->glyphs[i];
+        // A mark is selected with its base.
+        u32 offset = (g->flags & UI_TEXT_GLYPH_FLAG_MARK) ? layout->glyphs[g->base].byte_offset : g->byte_offset;
+        b8 selected = offset >= start && offset < end;
+        if (selected && g->advance > 0.0f) {
+            if (open) {
+                out_spans[count * 2 - 1] = pen + g->advance;
+            } else if (count < max_spans) {
+                out_spans[count * 2] = pen;
+                out_spans[count * 2 + 1] = pen + g->advance;
+                count++;
+                open = true;
+            }
+        } else if (!selected) {
+            open = false;
+        }
+        pen += g->advance;
+    }
+    return count;
+}
+
+f32 ui_text_layout_line_extent(const UI_TEXT_LAYOUT* layout) {
+    if (!layout || layout->line_count == 0) return 0.0f;
+    return line_total(layout, &layout->lines[0]);
+}
+
+f32 ui_text_layout_scroll_window(const UI_TEXT_LAYOUT* layout, f32 content_width, f32* scroll, f32* out_left) {
+    f32 extent = ui_text_layout_line_extent(layout);
+    f32 container = extent > content_width ? extent : content_width;
+    f32 max_scroll = container - content_width;
+    f32 s = scroll ? *scroll : 0.0f;
+    s = s < 0.0f ? 0.0f : (s > max_scroll ? max_scroll : s);
+    if (scroll) *scroll = s;
+    b8 rtl = layout && layout->line_count && layout->lines[0].rtl;
+    if (out_left) *out_left = rtl ? container - content_width - s : s;
+    return container;
+}
+
+void ui_text_layout_scroll_to_caret(const UI_TEXT_LAYOUT* layout, f32 content_width, f32 caret_x, f32* scroll) {
+    if (!scroll) return;
+    f32 left;
+    f32 container = ui_text_layout_scroll_window(layout, content_width, scroll, &left);
+    if (caret_x < left) left = caret_x;
+    else if (caret_x > left + content_width - 1.0f) left = caret_x - content_width + 1.0f;
+    b8 rtl = layout && layout->line_count && layout->lines[0].rtl;
+    *scroll = rtl ? container - content_width - left : left;
+    ui_text_layout_scroll_window(layout, content_width, scroll, 0);  // clamp
+}
+//END Carets

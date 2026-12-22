@@ -153,6 +153,7 @@ typedef struct UI_INPUT {
 typedef struct UI_SIGNAL {
     b8 hovered;  // topmost interactive box under the pointer
     b8 pressed;  // pointer went down on it and is still held
+    b8 press_started;  // pressed, and the press began this frame
     b8 clicked;  // released over it after being pressed on it
 } UI_SIGNAL;
 
@@ -162,6 +163,57 @@ typedef struct UI_DRAW_ITEM {
     UI_RECT clip;
 } UI_DRAW_ITEM;
 
+//START Keyboard
+// Keys a focused UI box handles. The platform side (ui_system) maps engine keys to these, so
+// ui_core needs no input include.
+typedef enum E_UI_KEY {
+    UI_KEY_NONE = 0,
+    UI_KEY_LEFT,
+    UI_KEY_RIGHT,
+    UI_KEY_UP,
+    UI_KEY_DOWN,
+    UI_KEY_HOME,
+    UI_KEY_END,
+    UI_KEY_BACKSPACE,
+    UI_KEY_DELETE,
+    UI_KEY_ENTER,
+    UI_KEY_ESCAPE,
+    UI_KEY_TAB,
+    UI_KEY_A,  // with UI_MODIFIER_SHORTCUT: select all
+    UI_KEY_C,  // copy
+    UI_KEY_V,  // paste
+    UI_KEY_X   // cut
+} E_UI_KEY;
+
+typedef enum E_UI_MODIFIERS {
+    UI_MODIFIER_SHIFT = 0x01,
+    UI_MODIFIER_SHORTCUT = 0x02,  // Ctrl, or Cmd on macOS: Ctrl+C, Ctrl+V
+    UI_MODIFIER_WORD = 0x04       // moves and deletes by word: Ctrl, or Alt on macOS
+} E_UI_MODIFIERS;
+
+typedef enum E_UI_KEY_EVENT_TYPE {
+    UI_KEY_EVENT_KEY = 1,    // key pressed or repeated
+    UI_KEY_EVENT_CHAR,       // a typed character
+    UI_KEY_EVENT_PASTE       // clipboard text arrived
+} E_UI_KEY_EVENT_TYPE;
+
+typedef struct UI_KEY_EVENT {
+    u8 type;        // E_UI_KEY_EVENT_TYPE
+    u8 modifiers;   // E_UI_MODIFIERS, for KEY
+    u16 key;        // E_UI_KEY, for KEY
+    u32 codepoint;  // CHAR
+    u32 text_offset, text_length;  // PASTE: bytes in the frame's paste text (ui_key_event_text)
+} UI_KEY_EVENT;
+//END Keyboard
+
 // Measures UTF-8 text. max_width <= 0 means no wrapping. Returns the width of the widest line
 // and the total height. Layout calls it, so tests can run without a GPU or fonts.
 typedef Vector2 (*PFN_ui_measure_text)(void* user_data, const char* text, u32 length, f32 font_size, f32 max_width);
+
+// The byte offset of the caret position nearest to x in a single line of text (a text input),
+// given in UI units from the left of a box content_width wide, scrolled by scroll from the
+// text's start edge. See ui_text_layout_scroll_window.
+typedef u32 (*PFN_ui_text_hit)(void* user_data, const char* text, u32 length, f32 font_size, f32 content_width, f32 scroll, f32 x);
+// The system clipboard. A paste comes back later through ui_event_paste.
+typedef void (*PFN_ui_clipboard_set)(void* user_data, const char* text, u32 length);
+typedef void (*PFN_ui_clipboard_request)(void* user_data);

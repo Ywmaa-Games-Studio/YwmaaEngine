@@ -20,6 +20,7 @@
 // stable item ID with ui_push_id_u64 so state follows the item when rows move.
 
 #include "ui_types.h"
+#include "ui_text_edit.h"
 #include "memory/linear_allocator.h"
 
 #define UI_MAX_DEPTH 64
@@ -32,9 +33,24 @@ typedef struct UI_CONFIG {
     void* measure_user_data;
     // What UI_BACKEND_AUTO means. AUTO here means RENDERED.
     E_UI_BACKEND default_backend;
+    // Text inputs: caret placement from a click, and the clipboard. Any may be 0.
+    PFN_ui_text_hit text_hit;
+    PFN_ui_clipboard_set clipboard_set;
+    PFN_ui_clipboard_request clipboard_request;
+    void* platform_user_data;  // for text_hit and the clipboard
+    u32 paste_capacity;        // bytes of pasted text per frame; 0 = 64 KiB
 } UI_CONFIG;
 
 #define UI_MAX_EXTERNAL_CLICKS 16
+#define UI_MAX_KEY_EVENTS 64
+
+// Queued keyboard input: filled between frames, handed to the frame that follows.
+typedef struct UI_KEY_QUEUE {
+    UI_KEY_EVENT events[UI_MAX_KEY_EVENTS];
+    u32 count;
+    char* text;  // paste text, [paste_capacity]
+    u32 text_length;
+} UI_KEY_QUEUE;
 
 // Open addressing UI_ID -> pool index. Key 0 marks an empty slot (UI_ID_NONE is never used).
 typedef struct UI_ID_MAP {
@@ -74,6 +90,7 @@ typedef struct UI_CONTEXT {
     UI_ID hot_id;      // topmost clickable box under the pointer
     UI_ID active_id;   // pressed on, until the pointer is released
     UI_ID clicked_id;  // released over the box it was pressed on, this frame
+    b8 press_started;  // the pointer went down this frame
     b8 wants_pointer;  // the pointer is over UI, or dragging from it
     // Clicks reported by a backend that does its own hit-testing (HTML): queued by
     // ui_event_click, seen by ui_box_signal during the next frame.
@@ -82,6 +99,17 @@ typedef struct UI_CONTEXT {
     UI_ID external_clicks[UI_MAX_EXTERNAL_CLICKS];
     u32 external_click_count;
     //END Interaction
+
+    //START Keyboard focus
+    UI_ID focused_id;      // the box keys go to (a text input), or UI_ID_NONE
+    b8 focus_from_pointer; // focus was given by a press this frame
+    UI_KEY_QUEUE key_queues[2];  // [pending]: being filled; the other: this frame's
+    u32 key_queue_pending;
+    // The focused text input's editing state: only one box has it at a time.
+    UI_TEXT_EDIT_STATE focus_edit;
+    f32 focus_scroll;      // UI units from the text's start edge; kept by drawing
+    f32 caret_time;        // seconds since the caret last moved, for blinking
+    //END Keyboard focus
 
     UI_DRAW_ITEM* draw_order;  // [box_capacity], rebuilt by ui_end_frame
     u32 draw_order_count;
@@ -138,9 +166,29 @@ YAPI UI_SIGNAL ui_box_signal(const UI_BOX* box);
 YAPI void ui_event_click(UI_ID id);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);
+//END Interaction
+
+//START Keyboard
+// Keyboard input for the focused box, queued for the next frame. Platform keys are mapped to
+// E_UI_KEY by the caller (ui_system); key repeats are sent as more presses.
+YAPI void ui_event_key(E_UI_KEY key, u32 modifiers);
+YAPI void ui_event_char(u32 codepoint);
+YAPI void ui_event_paste(const char* text, u32 length);
+// This frame's keyboard events, in the order they happened.
+YAPI const UI_KEY_EVENT* ui_key_events_get(u32* out_count);
+// The pasted text of a UI_KEY_EVENT_PASTE event.
+YAPI const char* ui_key_event_text(const UI_KEY_EVENT* event);
+// Gives a box keyboard focus (UI_ID_NONE: none). A press anywhere else takes it away.
+YAPI void ui_focus_set(UI_ID id);
+YAPI UI_ID ui_focus_get(void);
+// True when a UI box has keyboard focus: typing belongs to it, not to game keybinds.
+YAPI b8 ui_wants_keyboard(void);
+//END Keyboard
+
+//START Drawing order
 // Boxes in draw order with their clip rectangles, from the last ui_end_frame.
 YAPI const UI_DRAW_ITEM* ui_draw_order_get(u32* out_count);
-//END Interaction
+//END Drawing order
 
 //START IDs
 YAPI void ui_push_id_u64(u64 value);

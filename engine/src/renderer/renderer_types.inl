@@ -198,7 +198,9 @@ typedef enum E_RENDERBUFFER_TYPE {
     /** @brief Buffer is used for reading purposes (i.e copy to from device local, then read) */
     RENDERBUFFER_TYPE_READ,
     /** @brief Buffer is used for data storage. */
-    RENDERBUFFER_TYPE_STORAGE
+    RENDERBUFFER_TYPE_STORAGE,
+    /** @brief Vertex data rewritten every frame: host-visible, so loads skip the staging copy. Keep a region per frame in flight. */
+    RENDERBUFFER_TYPE_VERTEX_DYNAMIC
 } E_RENDERBUFFER_TYPE;
 
 typedef struct RENDER_BUFFER {

@@ -2630,6 +2630,12 @@ b8 vulkan_buffer_create_internal(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer)
             internal_buffer.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
             internal_buffer.memory_property_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
             break;
+        case RENDERBUFFER_TYPE_VERTEX_DYNAMIC: {
+            // Rewritten by the CPU every frame, so load_range maps it instead of staging and waiting for the queue.
+            u32 device_local_bits = context->device.supports_device_local_host_visible ? VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT : 0;
+            internal_buffer.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            internal_buffer.memory_property_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | device_local_bits;
+        } break;
         case RENDERBUFFER_TYPE_INDEX:
             internal_buffer.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
             internal_buffer.memory_property_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -2982,7 +2988,7 @@ b8 vulkan_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
 
-    if (buffer->type == RENDERBUFFER_TYPE_VERTEX) {
+    if (buffer->type == RENDERBUFFER_TYPE_VERTEX || buffer->type == RENDERBUFFER_TYPE_VERTEX_DYNAMIC) {
         // Bind vertex buffer at offset.
         VkDeviceSize offsets[1] = {offset};
         vkCmdBindVertexBuffers(command_buffer->handle, 0, 1, &((VULKAN_BUFFER*)buffer->internal_data)->handle, offsets);

@@ -1652,6 +1652,7 @@ b8 webgpu_buffer_create_internal(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer)
     buffer_desc.mappedAtCreation = false;
     switch (buffer->type) {
         case RENDERBUFFER_TYPE_VERTEX:
+        case RENDERBUFFER_TYPE_VERTEX_DYNAMIC:  // loads already go through wgpuQueueWriteBuffer
             buffer_desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc | WGPUBufferUsage_Vertex;
             break;
         case RENDERBUFFER_TYPE_INDEX:
@@ -1930,7 +1931,7 @@ b8 webgpu_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset
    WEBGPU_SHADER* internal = context->current_shader->internal_data;
    WEBGPU_BUFFER* webgpu_buffer = ((WEBGPU_BUFFER*)buffer->internal_data);
    WGPUBuffer buffer_handle = webgpu_buffer->handle;
-    if (buffer->type == RENDERBUFFER_TYPE_VERTEX) {
+    if (buffer->type == RENDERBUFFER_TYPE_VERTEX || buffer->type == RENDERBUFFER_TYPE_VERTEX_DYNAMIC) {
         // Bind vertex buffer at offset.
         // element_count is a vertex count and the stride depends on the vertex layout, so bind
         // the rest of the buffer (like Vulkan does) instead of guessing a byte size.

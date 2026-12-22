@@ -443,6 +443,14 @@ static void interaction_update(UI_CONTEXT* context) {
             ui_focus_set(UI_ID_NONE);
         }
     } else if (!down && context->pointer_was_down) {
+        if (context->dragging) {
+            context->drop_occurred = true;
+            context->dropped_type = context->drag_payload.type;
+            context->dropped_id = context->drag_payload.id;
+            context->dragging = false;
+            context->drag_source_id = UI_ID_NONE;
+        }
+        context->drag_candidate_id = UI_ID_NONE;
         if (context->active_id != UI_ID_NONE && context->active_id == context->hot_id) {
             context->clicked_id = context->active_id;
         }
@@ -646,6 +654,53 @@ void ui_event_rect(UI_ID id, UI_RECT rect) {
     }
     if (context->pending_rect_count >= UI_MAX_EXTERNAL_VALUES) return;
     context->pending_rects[context->pending_rect_count++] = (UI_EXTERNAL_RECT){id, rect};
+}
+
+b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE) return false;
+    UI_SIGNAL sig = ui_box_signal(box);
+    if (sig.press_started) {
+        context->drag_candidate_id = box->id;
+        context->drag_start_pos = context->input.pointer;
+    }
+    if (!context->dragging && context->drag_candidate_id == box->id && sig.pressed) {
+        f32 dx = context->input.pointer.x - context->drag_start_pos.x;
+        f32 dy = context->input.pointer.y - context->drag_start_pos.y;
+        if (dx < 0.0f) dx = -dx;
+        if (dy < 0.0f) dy = -dy;
+        if (dx + dy >= 4.0f) {
+            context->dragging = true;
+            context->drag_source_id = box->id;
+            yzero_memory(&context->drag_payload, sizeof(UI_DRAG_PAYLOAD));
+            context->drag_payload.type = payload_type;
+            context->drag_payload.id = item_id;
+            if (preview_label) {
+                u32 i = 0;
+                for (; preview_label[i] && i + 1 < sizeof(context->drag_payload.preview); ++i) {
+                    context->drag_payload.preview[i] = preview_label[i];
+                }
+                context->drag_payload.preview[i] = 0;
+            }
+        }
+    }
+    return context->dragging && context->drag_source_id == box->id;
+}
+
+b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box) return false;
+    if (context->drop_occurred && context->dropped_type == accepted_type && rect_contains(box->rect, context->input.pointer)) {
+        if (out_dropped_id) *out_dropped_id = context->dropped_id;
+        context->drop_occurred = false;
+        return true;
+    }
+    return false;
+}
+
+const UI_DRAG_PAYLOAD* ui_drag_active(void) {
+    UI_CONTEXT* context = g_ui_context;
+    return context && context->dragging ? &context->drag_payload : 0;
 }
 
 //START Keyboard
@@ -1029,6 +1084,7 @@ void ui_begin_frame(f32 width, f32 height) {
     context->last_box = 0;
     context->edit_started_id = UI_ID_NONE;
     context->edit_committed_id = UI_ID_NONE;
+    context->drop_occurred = false;
 
     // Before any box is rebuilt: hit-test what was drawn last frame.
     interaction_update(context);

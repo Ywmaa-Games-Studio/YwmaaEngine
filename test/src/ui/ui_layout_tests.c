@@ -561,6 +561,64 @@ u8 ui_core_capture_modal_edit() {
     test_ui_end();
     return true;
 }
+
+u8 ui_core_drag_and_drop() {
+    test_ui_begin(0);
+    UI_INPUT input = {0};
+    input.pointer_present = true;
+    input.pointer = (Vector2){{{40.0f, 20.0f}}};
+
+    // Frame 1: lay out source (0..100, 0..40) and target (0..100, 50..90).
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    UI_BOX* src = ui_box_make("src", UI_BOX_FLAG_CLICKABLE);
+    src->size[UI_AXIS_X] = UI_FIXED(100); src->size[UI_AXIS_Y] = UI_FIXED(40);
+    UI_BOX* dst = ui_box_make("dst", UI_BOX_FLAG_CLICKABLE);
+    dst->size[UI_AXIS_X] = UI_FIXED(100); dst->size[UI_AXIS_Y] = UI_FIXED(40);
+    ui_end_frame();
+
+    // Press on src.
+    input.pointer_down = true;
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    src = ui_box_make("src", UI_BOX_FLAG_CLICKABLE);
+    src->size[UI_AXIS_X] = UI_FIXED(100); src->size[UI_AXIS_Y] = UI_FIXED(40);
+    ui_drag_source(src, 42, 999, "Layer 999");
+    dst = ui_box_make("dst", UI_BOX_FLAG_CLICKABLE);
+    dst->size[UI_AXIS_X] = UI_FIXED(100); dst->size[UI_AXIS_Y] = UI_FIXED(40);
+    ui_end_frame();
+    expect_to_be_true(ui_drag_active() == 0);  // below threshold
+
+    // Move past 4px threshold -> drag starts.
+    input.pointer = (Vector2){{{40.0f, 65.0f}}};
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    src = ui_box_make("src", UI_BOX_FLAG_CLICKABLE);
+    src->size[UI_AXIS_X] = UI_FIXED(100); src->size[UI_AXIS_Y] = UI_FIXED(40);
+    ui_drag_source(src, 42, 999, "Layer 999");
+    dst = ui_box_make("dst", UI_BOX_FLAG_CLICKABLE);
+    dst->size[UI_AXIS_X] = UI_FIXED(100); dst->size[UI_AXIS_Y] = UI_FIXED(40);
+    ui_end_frame();
+    expect_to_be_true(ui_drag_active() != 0);
+    expect_should_be(999, ui_drag_active()->id);
+
+    // Release over dst -> mismatched type rejected, matching type accepted.
+    input.pointer_down = false;
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    src = ui_box_make("src", UI_BOX_FLAG_CLICKABLE);
+    src->size[UI_AXIS_X] = UI_FIXED(100); src->size[UI_AXIS_Y] = UI_FIXED(40);
+    dst = ui_box_make("dst", UI_BOX_FLAG_CLICKABLE);
+    dst->size[UI_AXIS_X] = UI_FIXED(100); dst->size[UI_AXIS_Y] = UI_FIXED(40);
+    u64 dropped = 0;
+    expect_to_be_false(ui_drop_target(dst, 77, &dropped));
+    expect_to_be_true(ui_drop_target(dst, 42, &dropped));
+    expect_should_be(999, dropped);
+    ui_end_frame();
+
+    test_ui_end();
+    return true;
+}
 //END Interaction
 
 void ui_layout_register_tests() {
@@ -578,4 +636,5 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_core_wheel_scrolls, "UI core: wheel scrolls");
     test_manager_register_test(ui_core_focus_nav_and_animation, "UI core: focus nav and animation");
     test_manager_register_test(ui_core_capture_modal_edit, "UI core: capture, modal focus trap and edit hooks");
+    test_manager_register_test(ui_core_drag_and_drop, "UI core: drag and drop with typed payloads");
 }

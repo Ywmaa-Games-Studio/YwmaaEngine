@@ -262,6 +262,14 @@ typedef Vector2 (*PFN_ui_measure_text)(void* user_data, const char* text, u32 le
 // given in UI units from the left of a box content_width wide, scrolled by scroll from the
 // text's start edge. See ui_text_layout_scroll_window.
 typedef u32 (*PFN_ui_text_hit)(void* user_data, const char* text, u32 length, f32 font_size, f32 content_width, f32 scroll, f32 x);
+typedef struct UI_DRAG_PAYLOAD {
+    u32 type;
+    u64 id;
+    void* data;
+    u32 size;
+    char preview[64];
+} UI_DRAG_PAYLOAD;
+
 // The system clipboard. A paste comes back later through ui_event_paste.
 typedef void (*PFN_ui_clipboard_set)(void* user_data, const char* text, u32 length);
 typedef void (*PFN_ui_clipboard_request)(void* user_data);

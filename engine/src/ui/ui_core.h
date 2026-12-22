@@ -141,6 +141,15 @@ typedef struct UI_CONTEXT {
     u32 external_pointer_count;
     UI_EXTERNAL_RECT pending_rects[UI_MAX_EXTERNAL_VALUES];
     u32 pending_rect_count;
+    // Drag and drop (core-owned, works without HTML5 DnD API)
+    b8 dragging;
+    UI_ID drag_source_id;
+    UI_ID drag_candidate_id;
+    UI_DRAG_PAYLOAD drag_payload;
+    Vector2 drag_start_pos;
+    b8 drop_occurred;
+    u32 dropped_type;
+    u64 dropped_id;
     //END Interaction
 
     //START Keyboard focus
@@ -236,6 +245,10 @@ YAPI void ui_event_pointer(UI_ID id, f32 x, f32 y, u32 buttons, u32 phase);
 YAPI b8 ui_box_external_pointer(const UI_BOX* box, UI_EXTERNAL_POINTER* out_pointer);
 // Viewport/element rectangle reported by a backend (HTML ResizeObserver).
 YAPI void ui_event_rect(UI_ID id, UI_RECT rect);
+// Core-owned drag and drop with typed payloads.
+YAPI b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label);
+YAPI b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id);
+YAPI const UI_DRAG_PAYLOAD* ui_drag_active(void);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);
 // Lets a backend that does its own hit-testing (HTML) report whether the pointer is over its UI.

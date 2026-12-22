@@ -37,7 +37,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-    let hdr = max(textureSample(hdr_texture, hdr_sampler, in.texcoord).rgb, vec3f(0.0));
+    let hdr = clamp(textureSample(hdr_texture, hdr_sampler, in.texcoord).rgb, vec3f(0.0), vec3f(65000.0));
     let exposure = global_ubo.params.x;
     let gamma = global_ubo.params.y;
     let mode = i32(global_ubo.params.z + 0.5);

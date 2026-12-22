@@ -102,50 +102,51 @@ fn calculate_shadow(light_space_pos: vec4f, normal: vec3f, light_dir: vec3f) -> 
 }
 
 fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, view_direction: vec3f, light_space_pos: vec4f) -> vec4f {
-    var diffuse_factor: f32 = max(dot(normal, -light.direction.xyz), 0.0);
+    let diffuse_factor: f32 = max(dot(normal, -light.direction.xyz), 0.0);
 
-    var half_direction: vec3f = normalize(view_direction - light.direction.xyz);
-    var specular_factor: f32 = pow(max(dot(half_direction, normal), 0.0), object_ubo.shiness);
+    let half_raw: vec3f = view_direction - light.direction.xyz;
+    let half_direction: vec3f = select(normal, normalize(half_raw), dot(half_raw, half_raw) > 1e-6);
+    let shiness: f32 = max(object_ubo.shiness, 1.0);
+    let specular_factor: f32 = pow(max(dot(half_direction, normal), 0.0), shiness);
 
-    var ambient: vec4f = vec4f(vec3f(ambient_color.rgb * object_ubo.diffuse_color.rgb), diff_samp.a);
-    var diffuse: vec4f = vec4f(vec3f(light.color.rgb * diffuse_factor), diff_samp.a);
-    var specular: vec4f = vec4f(vec3(light.color.rgb * specular_factor), diff_samp.a);
+    var ambient: vec3f = ambient_color.rgb * object_ubo.diffuse_color.rgb;
+    var diffuse: vec3f = light.color.rgb * diffuse_factor;
+    var specular: vec3f = light.color.rgb * specular_factor;
     
-    if(global_ubo.mode == 0) {
-        diffuse *= diff_samp;
-        ambient *= diff_samp;
-        specular *= vec4f(spec_samp.rgb, diffuse.a);
+    if (global_ubo.mode == 0) {
+        diffuse *= diff_samp.rgb;
+        ambient *= diff_samp.rgb;
+        specular *= spec_samp.rgb;
     }
 
     let shadow = calculate_shadow(light_space_pos, normal, light.direction.xyz);
-    return ambient + (diffuse + specular) * (1.0 - shadow);
+    return vec4f(max(ambient + (diffuse + specular) * (1.0 - shadow), vec3f(0.0)), clamp(diff_samp.a, 0.0, 1.0));
 }
 
 fn calculate_point_light(light: point_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, frag_position: vec3f, view_direction: vec3f) -> vec4f {
-    var light_direction : vec3f =  normalize(light.position.xyz - frag_position);
-    var diff : f32 = max(dot(normal, light_direction), 0.0);
+    let light_vec: vec3f = light.position.xyz - frag_position;
+    let distance: f32 = length(light_vec);
+    let light_direction: vec3f = select(vec3f(0.0, 1.0, 0.0), light_vec / distance, distance > 1e-4);
+    let diff: f32 = max(dot(normal, light_direction), 0.0);
 
-    var reflect_direction : vec3f = reflect(-light_direction, normal);
-    var spec : f32 = pow(max(dot(view_direction, reflect_direction), 0.0), object_ubo.shiness);
+    let reflect_direction: vec3f = reflect(-light_direction, normal);
+    let shiness: f32 = max(object_ubo.shiness, 1.0);
+    let spec: f32 = pow(max(dot(view_direction, reflect_direction), 0.0), shiness);
 
     // Calculate attenuation, or light falloff over distance.
-    var distance : f32 = length(light.position.xyz - frag_position);
-    var attenuation : f32 = 1.0 / (light.constant + light.linear * distance + light.quadratic * (distance * distance));
+    let attenuation: f32 = 1.0 / max(light.constant + light.linear * distance + light.quadratic * (distance * distance), 1e-4);
 
-    var ambient : vec4f = ambient_color;
-    var diffuse : vec4f = light.color * diff;
-    var specular: vec4f = light.color * spec;
+    var ambient: vec3f = ambient_color.rgb;
+    var diffuse: vec3f = light.color.rgb * diff;
+    var specular: vec3f = light.color.rgb * spec;
     
-    if(global_ubo.mode == 0) {
-        diffuse *= diff_samp;
-        ambient *= diff_samp;
-        specular *= vec4f(spec_samp.rgb, diffuse.a);
+    if (global_ubo.mode == 0) {
+        diffuse *= diff_samp.rgb;
+        ambient *= diff_samp.rgb;
+        specular *= spec_samp.rgb;
     }
 
-    ambient *= attenuation;
-    diffuse *= attenuation;
-    specular *= attenuation;
-    return (ambient + diffuse + specular);
+    return vec4f(max((ambient + diffuse + specular) * attenuation, vec3f(0.0)), 0.0);
 }
 
 @vertex
@@ -188,23 +189,31 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     var local_normal : vec3f = 2.0 * textureSample(normal_texture, normal_sampler, in.tex_coord).rgb - 1.0;
     var diff_samp : vec4f = textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
     var spec_samp : vec4f = textureSample(specular_texture, specular_sampler, in.tex_coord);
-    normal = normalize(TBN * local_normal);
+    let mapped_normal : vec3f = TBN * local_normal;
+    if (dot(mapped_normal, mapped_normal) > 1e-6) {
+        normal = normalize(mapped_normal);
+    } else if (dot(in.normal, in.normal) > 1e-6) {
+        normal = normalize(in.normal);
+    } else {
+        normal = vec3f(0.0, 1.0, 0.0);
+    }
 
     var color = vec4f(1.0);
-    if(global_ubo.mode == 0 || global_ubo.mode == 1) {
-        var view_direction: vec3f = normalize(in.view_position - in.frag_position);
+    if (global_ubo.mode == 0 || global_ubo.mode == 1) {
+        let view_dir_raw: vec3f = in.view_position - in.frag_position;
+        let view_direction: vec3f = select(vec3f(0.0, 0.0, 1.0), normalize(view_dir_raw), dot(view_dir_raw, view_dir_raw) > 1e-6);
 
-        // Directional lighting calculation
-        color = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.light_space_pos);
+        // Directional lighting calculation (preserves clamped diffuse alpha).
+        let dir_result = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.light_space_pos);
+        var total_rgb = dir_result.rgb;
 
-        // point lights calculations
-
-        for(var i = 0; i < object_ubo.num_p_lights; i++) {
-            color += calculate_point_light(object_ubo.p_lights[i], normal, in.ambient, diff_samp, spec_samp, in.frag_position, view_direction);
+        // Point lights add RGB radiance only so HDR alpha stays in [0, 1] for blending.
+        for (var i = 0; i < object_ubo.num_p_lights; i++) {
+            total_rgb += calculate_point_light(object_ubo.p_lights[i], normal, in.ambient, diff_samp, spec_samp, in.frag_position, view_direction).rgb;
         }
 
-        //color += calculate_point_light(p_light_0, normal, in.ambient, in.tex_coord, in.frag_position, view_direction);
-    } else if(global_ubo.mode == 2) {
+        color = vec4f(max(total_rgb, vec3f(0.0)), clamp(dir_result.a, 0.0, 1.0));
+    } else if (global_ubo.mode == 2) {
         color = vec4f(abs(normal), 1.0);
     }
     

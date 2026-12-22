@@ -20,7 +20,7 @@ vec3 tonemap_aces(vec3 x) {
 }
 
 void main() {
-    vec3 hdr = max(texture(hdr_texture, in_texcoord).rgb, vec3(0.0));
+    vec3 hdr = clamp(texture(hdr_texture, in_texcoord).rgb, vec3(0.0), vec3(65000.0));
     float exposure = global_ubo.params.x;
     float gamma = global_ubo.params.y;
     int mode = int(global_ubo.params.z + 0.5);

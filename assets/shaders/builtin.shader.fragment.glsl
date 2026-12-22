@@ -65,20 +65,28 @@ void main() {
 
     // Update the normal to use a sample from the normal map.
     vec3 local_normal = 2.0 * texture(samplers[SAMP_NORMAL], in_dto.tex_coord).rgb - 1.0;
-    normal = normalize(TBN * local_normal);
+    vec3 mapped_normal = TBN * local_normal;
+    if (dot(mapped_normal, mapped_normal) > 1e-6) {
+        normal = normalize(mapped_normal);
+    } else if (dot(in_dto.normal, in_dto.normal) > 1e-6) {
+        normal = normalize(in_dto.normal);
+    } else {
+        normal = vec3(0.0, 1.0, 0.0);
+    }
     if(in_mode == 0 || in_mode == 1) { // lighting mode
-        vec3 view_direction = normalize(in_dto.view_position - in_dto.frag_position);
+        vec3 view_dir_raw = in_dto.view_position - in_dto.frag_position;
+        vec3 view_direction = (dot(view_dir_raw, view_dir_raw) > 1e-6) ? normalize(view_dir_raw) : vec3(0.0, 0.0, 1.0);
 
-        // Directional lighting calculation
-        out_color = calculate_directional_light(object_ubo.dir_light, normal, view_direction);
+        // Directional lighting calculation (preserves clamped diffuse alpha).
+        vec4 dir_result = calculate_directional_light(object_ubo.dir_light, normal, view_direction);
+        vec3 total_rgb = dir_result.rgb;
 
-        // point lights calculations
-
+        // Point lights add RGB radiance only so HDR alpha stays in [0, 1] for blending.
         for(int i = 0; i < object_ubo.num_p_lights; ++i) {
-            out_color += calculate_point_light(object_ubo.p_lights[i], normal, in_dto.frag_position, view_direction);
+            total_rgb += calculate_point_light(object_ubo.p_lights[i], normal, in_dto.frag_position, view_direction).rgb;
         }
 
-        //out_color += calculate_point_light(p_light_0, normal, in_dto.frag_position, view_direction);
+        out_color = vec4(max(total_rgb, vec3(0.0)), clamp(dir_result.a, 0.0, 1.0));
     } else if(in_mode == 2) { // normal maps debugging view
         out_color = vec4(abs(normal), 1.0);
     }
@@ -109,48 +117,49 @@ float calculate_shadow(vec4 light_space_pos, vec3 normal, vec3 light_dir) {
 vec4 calculate_directional_light(directional_light light, vec3 normal, vec3 view_direction) {
     float diffuse_factor = max(dot(normal, -light.direction.xyz), 0.0);
 
-    vec3 half_direction = normalize(view_direction - light.direction.xyz);
-    float specular_factor = pow(max(dot(half_direction, normal), 0.0), object_ubo.shiness);
+    vec3 half_raw = view_direction - light.direction.xyz;
+    vec3 half_direction = (dot(half_raw, half_raw) > 1e-6) ? normalize(half_raw) : normal;
+    float shiness = max(object_ubo.shiness, 1.0);
+    float specular_factor = pow(max(dot(half_direction, normal), 0.0), shiness);
 
     vec4 diff_samp = texture(samplers[SAMP_DIFFUSE], in_dto.tex_coord);
-    vec4 ambient = vec4(vec3(in_dto.ambient * object_ubo.diffuse_color), diff_samp.a);
-    vec4 diffuse = vec4(vec3(light.color * diffuse_factor), diff_samp.a);
-    vec4 specular = vec4(vec3(light.color * specular_factor), diff_samp.a);
+    vec3 ambient = (in_dto.ambient * object_ubo.diffuse_color).rgb;
+    vec3 diffuse = light.color.rgb * diffuse_factor;
+    vec3 specular = light.color.rgb * specular_factor;
     
     if(in_mode == 0) {
-        diffuse *= diff_samp;
-        ambient *= diff_samp;
-        specular *= vec4(texture(samplers[SAMP_SPECULAR], in_dto.tex_coord).rgb, diffuse.a);
+        diffuse *= diff_samp.rgb;
+        ambient *= diff_samp.rgb;
+        specular *= texture(samplers[SAMP_SPECULAR], in_dto.tex_coord).rgb;
     }
 
     float shadow = calculate_shadow(in_dto.light_space_pos, normal, light.direction.xyz);
-    return ambient + (diffuse + specular) * (1.0 - shadow);
+    return vec4(max(ambient + (diffuse + specular) * (1.0 - shadow), vec3(0.0)), clamp(diff_samp.a, 0.0, 1.0));
 }
 
 vec4 calculate_point_light(point_light light, vec3 normal, vec3 frag_position, vec3 view_direction) {
-    vec3 light_direction =  normalize(light.position.xyz - frag_position);
+    vec3 light_vec = light.position.xyz - frag_position;
+    float distance = length(light_vec);
+    vec3 light_direction = (distance > 1e-4) ? (light_vec / distance) : vec3(0.0, 1.0, 0.0);
     float diff = max(dot(normal, light_direction), 0.0);
 
     vec3 reflect_direction = reflect(-light_direction, normal);
-    float spec = pow(max(dot(view_direction, reflect_direction), 0.0), object_ubo.shiness);
+    float shiness = max(object_ubo.shiness, 1.0);
+    float spec = pow(max(dot(view_direction, reflect_direction), 0.0), shiness);
 
     // Calculate attenuation, or light falloff over distance.
-    float distance = length(light.position.xyz - frag_position);
-    float attenuation = 1.0 / (light.constant_f + light.linear * distance + light.quadratic * (distance * distance));
+    float attenuation = 1.0 / max(light.constant_f + light.linear * distance + light.quadratic * (distance * distance), 1e-4);
 
-    vec4 ambient = in_dto.ambient;
-    vec4 diffuse = light.color * diff;
-    vec4 specular = light.color * spec;
+    vec3 ambient = in_dto.ambient.rgb;
+    vec3 diffuse = light.color.rgb * diff;
+    vec3 specular = light.color.rgb * spec;
     
     if(in_mode == 0) {
-        vec4 diff_samp = texture(samplers[SAMP_DIFFUSE], in_dto.tex_coord);
+        vec3 diff_samp = texture(samplers[SAMP_DIFFUSE], in_dto.tex_coord).rgb;
         diffuse *= diff_samp;
         ambient *= diff_samp;
-        specular *= vec4(texture(samplers[SAMP_SPECULAR], in_dto.tex_coord).rgb, diffuse.a);
+        specular *= texture(samplers[SAMP_SPECULAR], in_dto.tex_coord).rgb;
     }
 
-    ambient *= attenuation;
-    diffuse *= attenuation;
-    specular *= attenuation;
-    return (ambient + diffuse + specular);
+    return vec4(max((ambient + diffuse + specular) * attenuation, vec3(0.0)), 0.0);
 }

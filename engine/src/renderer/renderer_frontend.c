@@ -4,9 +4,11 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/yvar.h"
+#include "core/metrics.h"
 #include "core/frame_data.h"
 #include "core/ystring.h"
 #include "math/ymath.h"
+#include "platform/platform.h"
 
 #include "resources/resource_types.h"
 #include "core/systems_manager.h"
@@ -52,6 +54,8 @@ typedef struct RENDERER_SYSTEM_STATE {
     RENDERER_GEOMETRY_DATA geometries[RENDERER_MAX_GEOMETRY_COUNT];
     RENDERER_SAMPLER_CACHE_ENTRY sampler_cache[RENDERER_MAX_CACHED_SAMPLERS];
     u32 sampler_cache_count;
+    RENDERER_FRAME_STATS current_frame_stats;
+    RENDERER_FRAME_STATS last_frame_stats;
     // The number of render targets. Typically lines up with the amount of swapchain images.
     u8 window_render_target_count;
     // The current window framebuffer width.
@@ -86,6 +90,8 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->capabilities_cached = false;
     state_ptr->device_initialized = false;
     state_ptr->sampler_cache_count = 0;
+    yzero_memory(&state_ptr->current_frame_stats, sizeof(RENDERER_FRAME_STATS));
+    yzero_memory(&state_ptr->last_frame_stats, sizeof(RENDERER_FRAME_STATS));
 
     RENDERER_BACKEND_CONFIG renderer_config = {0};
     renderer_config.application_name = typed_config->application_name;
@@ -335,7 +341,12 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
     layers_system_render(p_frame_data);
 
     // If the begin frame returned successfully, mid-frame operations may continue.
+    yzero_memory(&state_ptr->current_frame_stats, sizeof(RENDERER_FRAME_STATS));
+    f64 t_total_start = platform_get_absolute_time();
     if (state_ptr->plugin.frame_begin(&state_ptr->plugin, p_frame_data)) {
+        f64 t_after_begin = platform_get_absolute_time();
+        state_ptr->current_frame_stats.cpu_frame_begin_ms = (t_after_begin - t_total_start) * 1000.0;
+
         u8 eye_count = state_ptr->plugin.xr_eye_count_get ? state_ptr->plugin.xr_eye_count_get(&state_ptr->plugin) : 0;
         if (eye_count == 0) {
             u8 attachment_index = state_ptr->plugin.window_attachment_index_get(&state_ptr->plugin);
@@ -350,35 +361,82 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
             return false;
         }
 
+        f64 t_after_views = platform_get_absolute_time();
+        state_ptr->current_frame_stats.cpu_render_views_ms = (t_after_views - t_after_begin) * 1000.0;
+
         // End the frame. If this fails, it is likely unrecoverable.
         b8 result = state_ptr->plugin.frame_end(&state_ptr->plugin, p_frame_data);
+
+        f64 t_after_end = platform_get_absolute_time();
+        state_ptr->current_frame_stats.cpu_frame_end_ms = (t_after_end - t_after_views) * 1000.0;
+        state_ptr->current_frame_stats.cpu_total_render_ms = (t_after_end - t_total_start) * 1000.0;
 
         if (!result) {
             PRINT_ERROR("renderer_end_frame failed. Application shutting down...");
             return false;
         }
+        state_ptr->last_frame_stats = state_ptr->current_frame_stats;
     }
 
     return true;
 }
 
+void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats) {
+    if (!out_stats) {
+        return;
+    }
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr) {
+        yzero_memory(out_stats, sizeof(RENDERER_FRAME_STATS));
+        return;
+    }
+    *out_stats = state_ptr->last_frame_stats;
+}
+
+void renderer_frame_stats_log(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr) {
+        return;
+    }
+    METRICS_FRAME_STATS ms;
+    metrics_frame_stats(&ms);
+    const RENDERER_FRAME_STATS* rs = &state_ptr->last_frame_stats;
+    const char* api_name = state_ptr->plugin.backend_api == RENDERER_BACKEND_API_VULKAN ? "vulkan"
+        : (state_ptr->plugin.backend_api == RENDERER_BACKEND_API_WEBGPU ? "webgpu" : "unknown");
+    PRINT_INFO(
+        "[PERF] api=%s fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u",
+        api_name,
+        ms.fps,
+        ms.avg_ms, ms.p50_ms, ms.p95_ms, ms.p99_ms,
+        rs->cpu_total_render_ms, rs->cpu_frame_begin_ms, rs->cpu_render_views_ms, rs->cpu_frame_end_ms,
+        rs->render_passes,
+        rs->draw_calls, rs->indexed_draw_calls,
+        (unsigned long long)rs->triangles,
+        rs->shader_binds, rs->shader_global_applies, rs->shader_instance_applies, rs->uniform_sets,
+        rs->viewport_sets, rs->scissor_sets, rs->texture_transitions);
+}
+
 void renderer_viewport_set(Vector4 rect) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->current_frame_stats.viewport_sets++;
     state_ptr->plugin.viewport_set(&state_ptr->plugin, rect);
 }
 
 void renderer_viewport_reset(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->current_frame_stats.viewport_sets++;
     state_ptr->plugin.viewport_reset(&state_ptr->plugin);
 }
 
 void renderer_scissor_set(Vector4 rect) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->current_frame_stats.scissor_sets++;
     state_ptr->plugin.scissor_set(&state_ptr->plugin, rect);
 }
 
 void renderer_scissor_reset(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->current_frame_stats.scissor_sets++;
     state_ptr->plugin.scissor_reset(&state_ptr->plugin);
 }
 
@@ -418,6 +476,7 @@ void renderer_texture_read_pixel(TEXTURE* t, u32 x, u32 y, u8** out_rgba) {
 void renderer_texture_transition(TEXTURE* t, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (state_ptr && state_ptr->plugin.texture_transition && t) {
+        state_ptr->current_frame_stats.texture_transitions++;
         state_ptr->plugin.texture_transition(&state_ptr->plugin, t, old_state, new_state);
     }
 }
@@ -562,6 +621,7 @@ void renderer_geometry_draw(GEOMETRY_RENDER_DATA* data) {
 
 b8 renderer_renderpass_begin(RENDERPASS* pass, RENDER_TARGET* target) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->current_frame_stats.render_passes++;
     return state_ptr->plugin.renderpass_begin(&state_ptr->plugin, pass, target);
 }
 
@@ -587,6 +647,7 @@ b8 renderer_shader_init(SHADER* s) {
 
 b8 renderer_shader_use(SHADER* s) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->current_frame_stats.shader_binds++;
     return state_ptr->plugin.shader_use(&state_ptr->plugin, s);
 }
 
@@ -602,11 +663,13 @@ b8 renderer_shader_bind_instance(SHADER* s, u32 instance_id) {
 
 b8 renderer_shader_apply_globals(SHADER* s) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->current_frame_stats.shader_global_applies++;
     return state_ptr->plugin.shader_apply_globals(&state_ptr->plugin, s);
 }
 
 b8 renderer_shader_apply_instance(SHADER* s, b8 needs_update) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->current_frame_stats.shader_instance_applies++;
     return state_ptr->plugin.shader_apply_instance(&state_ptr->plugin, s, needs_update);
 }
 
@@ -622,6 +685,7 @@ b8 renderer_shader_instance_resources_release(SHADER* s, u32 instance_id) {
 
 b8 renderer_shader_uniform_set(SHADER* s, SHADER_UNIFORM* uniform, const void* value) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->current_frame_stats.uniform_sets++;
     return state_ptr->plugin.shader_uniform_set(&state_ptr->plugin, s, uniform, value);
 }
 
@@ -967,5 +1031,12 @@ b8 renderer_renderbuffer_copy_range(RENDER_BUFFER* source, u64 source_offset, RE
 
 b8 renderer_renderbuffer_draw(RENDER_BUFFER* buffer, u64 offset, u32 element_count, b8 bind_only) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!bind_only) {
+        state_ptr->current_frame_stats.draw_calls++;
+        if (buffer->type == RENDERBUFFER_TYPE_INDEX) {
+            state_ptr->current_frame_stats.indexed_draw_calls++;
+        }
+        state_ptr->current_frame_stats.triangles += element_count / 3;
+    }
     return state_ptr->plugin.renderbuffer_draw(&state_ptr->plugin, buffer, offset, element_count, bind_only);
 }

@@ -24,6 +24,18 @@ YAPI f64 metrics_fps(void);
  */
 YAPI f64 metrics_frame_time(void);
 
+typedef struct METRICS_FRAME_STATS {
+    f64 fps;
+    f64 avg_ms;
+    f64 min_ms;
+    f64 max_ms;
+    f64 p50_ms;
+    f64 p95_ms;
+    f64 p99_ms;
+    u32 sample_count;
+    u64 total_frames;
+} METRICS_FRAME_STATS;
+
 /**
  * @brief Gets both the running average frames per second (fps) and frametime in milliseconds.
  *
@@ -31,3 +43,8 @@ YAPI f64 metrics_frame_time(void);
  * @param out_frame_ms A pointer to hold the running average frametime in milliseconds.
  */
 YAPI void metrics_frame(f64* out_fps, f64* out_frame_ms);
+
+/**
+ * @brief Gets frame-time percentiles and min/max/avg over the recent sample window.
+ */
+YAPI void metrics_frame_stats(METRICS_FRAME_STATS* out_stats);

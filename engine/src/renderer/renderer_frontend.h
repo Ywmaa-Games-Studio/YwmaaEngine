@@ -17,6 +17,8 @@ YAPI void renderer_system_shutdown(void* state);
 
 YAPI void renderer_device_wait_idle(void);
 YAPI const RHI_CAPABILITIES* renderer_device_capabilities_get(void);
+YAPI void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats);
+YAPI void renderer_frame_stats_log(void);
 
 YAPI E_RENDERER_BACKEND_API renderer_get_backend_api(void);
 

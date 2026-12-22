@@ -175,4 +175,22 @@ typedef struct RHI_RENDER_PASS_DESC {
     Vector4 render_area;
     const char* debug_name;
 } RHI_RENDER_PASS_DESC;
+
+typedef struct RENDERER_FRAME_STATS {
+    u32 render_passes;
+    u32 draw_calls;
+    u32 indexed_draw_calls;
+    u64 triangles;
+    u32 shader_binds;
+    u32 shader_global_applies;
+    u32 shader_instance_applies;
+    u32 uniform_sets;
+    u32 viewport_sets;
+    u32 scissor_sets;
+    u32 texture_transitions;
+    f64 cpu_frame_begin_ms;
+    f64 cpu_render_views_ms;
+    f64 cpu_frame_end_ms;
+    f64 cpu_total_render_ms;
+} RENDERER_FRAME_STATS;
 //END Backend capabilities and descriptors.

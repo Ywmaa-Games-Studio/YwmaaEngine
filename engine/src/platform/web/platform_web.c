@@ -582,8 +582,8 @@ static E_KEYS translate_keycode(DOM_PK_CODE_TYPE keycode) {
             return KEY_PERIOD;
         case DOM_PK_SLASH:
             return KEY_SLASH;
-        //case XK_grave:
-        //    return KEY_GRAVE;
+        case DOM_PK_BACKQUOTE:
+            return KEY_GRAVE;
 
         case DOM_PK_A:
             return KEY_A;

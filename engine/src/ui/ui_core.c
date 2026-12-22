@@ -6,7 +6,7 @@
 #include "core/ystring.h"
 
 #define UI_DEFAULT_MAX_BOXES 4096
-#define UI_DEFAULT_FRAME_MEMORY (256 * 1024)
+#define UI_DEFAULT_FRAME_MEMORY (1024 * 1024)
 #define UI_DEFAULT_PASTE_CAPACITY (64 * 1024)
 #define UI_SCROLL_STEP 48.0f    // UI units per wheel step
 #define UI_ANIMATION_RATE 15.0f  // hot_t/active_t approach speed, per second

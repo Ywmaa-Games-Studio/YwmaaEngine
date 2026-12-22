@@ -4,7 +4,9 @@
 
 #include <defines.h>
 #include <core/ymemory.h>
+#include <core/ystring.h>
 #include <input/input.h>
+#include <ui/ui_color_picker.h>
 #include <ui/ui_core.h>
 #include <ui/ui_dock.h>
 #include <ui/ui_graph.h>
@@ -765,6 +767,86 @@ u8 ui_multi_context_isolation() {
     ui_context_destroy(&ctx_b);
     return true;
 }
+
+u8 ui_color_rgb_hsv_and_hex() {
+    Color src = {{{0.20f, 0.60f, 0.80f, 0.50f}}};
+    f32 h = 0.0f, s = 0.0f, v = 0.0f;
+    ui_color_rgb_to_hsv(src, &h, &s, &v);
+    expect_float_to_be(200.0f, h);
+    expect_float_to_be(0.75f, s);
+    expect_float_to_be(0.80f, v);
+
+    Color roundtrip = ui_color_hsv_to_rgb(h, s, v, src.a);
+    expect_float_to_be(src.r, roundtrip.r);
+    expect_float_to_be(src.g, roundtrip.g);
+    expect_float_to_be(src.b, roundtrip.b);
+    expect_float_to_be(src.a, roundtrip.a);
+
+    // Pure red, green, blue, white, black.
+    Color red = ui_color_hsv_to_rgb(0.0f, 1.0f, 1.0f, 1.0f);
+    expect_float_to_be(1.0f, red.r);
+    expect_float_to_be(0.0f, red.g);
+    expect_float_to_be(0.0f, red.b);
+
+    char hex[16];
+    ui_color_to_hex((Color){{{1.0f, 0.5f, 0.0f, 1.0f}}}, hex, sizeof(hex), false);
+    expect_to_be_true(strings_equal(hex, "#FF8000"));
+    ui_color_to_hex((Color){{{1.0f, 0.0f, 0.0f, 0.5f}}}, hex, sizeof(hex), true);
+    expect_to_be_true(strings_equal(hex, "#FF000080"));
+
+    Color parsed = {{{0, 0, 0, 0}}};
+    expect_to_be_true(ui_color_from_hex("#f80", &parsed));
+    expect_float_to_be(1.0f, parsed.r);
+    expect_float_to_be(136.0f / 255.0f, parsed.g);
+    expect_float_to_be(0.0f, parsed.b);
+    expect_float_to_be(1.0f, parsed.a);
+
+    expect_to_be_true(ui_color_from_hex("33669980", &parsed));
+    expect_float_to_be(51.0f / 255.0f, parsed.r);
+    expect_float_to_be(102.0f / 255.0f, parsed.g);
+    expect_float_to_be(153.0f / 255.0f, parsed.b);
+    expect_float_to_be(128.0f / 255.0f, parsed.a);
+
+    expect_to_be_false(ui_color_from_hex("#ZZZZZZ", &parsed));
+    expect_to_be_false(ui_color_from_hex("#12", &parsed));
+    return true;
+}
+
+u8 ui_graph_sockets_and_grid() {
+    Color c_float = ui_socket_type_color(UI_SOCKET_FLOAT);
+    Color c_vec = ui_socket_type_color(UI_SOCKET_VECTOR);
+    Color c_col = ui_socket_type_color(UI_SOCKET_COLOR);
+    Color c_shd = ui_socket_type_color(UI_SOCKET_SHADER);
+    // Distinct type colors.
+    expect_to_be_true(c_float.b != c_vec.b);
+    expect_to_be_true(c_col.r != c_shd.r);
+    expect_to_be_true(c_shd.g > c_shd.r && c_shd.g > c_shd.b);
+
+    UI_GRAPH_STATE g;
+    ui_graph_init(&g);
+    g.pan = (Vector2){{{40.0f, 20.0f}}};
+    g.zoom = 1.5f;
+    UI_RECT local = ui_graph_world_to_local(&g, (UI_RECT){10.0f, 20.0f, 100.0f, 50.0f});
+    expect_float_to_be(55.0f, local.x);
+    expect_float_to_be(50.0f, local.y);
+    expect_float_to_be(150.0f, local.w);
+    expect_float_to_be(75.0f, local.h);
+
+    test_ui_begin(64);
+    ui_begin_frame(800, 600);
+    UI_PAINT_LIST* grid = ui_paint_list_begin(256);
+    ui_graph_draw_grid(grid, &g, (UI_RECT){0.0f, 0.0f, 600.0f, 300.0f});
+    expect_to_be_true(grid->count > 0 && grid->count <= 256);
+
+    // Zoomed far out: skips minor grid lines to keep command count low.
+    g.zoom = 0.3f;
+    UI_PAINT_LIST* grid_far = ui_paint_list_begin(256);
+    ui_graph_draw_grid(grid_far, &g, (UI_RECT){0.0f, 0.0f, 600.0f, 300.0f});
+    expect_to_be_true(grid_far->count > 0 && grid_far->count < grid->count);
+    ui_end_frame();
+    test_ui_end();
+    return true;
+}
 //END Interaction
 
 void ui_layout_register_tests() {
@@ -788,4 +870,6 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_graph_culling_test, "UI graph: off-screen node culling");
     test_manager_register_test(ui_scrollbar_drag_holds_outside_strip, "UI scrollbar: holds drag outside strip");
     test_manager_register_test(ui_multi_context_isolation, "UI core: widget state isolated per context");
+    test_manager_register_test(ui_color_rgb_hsv_and_hex, "UI color picker: RGB/HSV and hex round-trip");
+    test_manager_register_test(ui_graph_sockets_and_grid, "UI graph: socket colors, transforms and grid");
 }

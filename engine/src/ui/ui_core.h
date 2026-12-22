@@ -42,8 +42,16 @@ typedef struct UI_CONFIG {
 } UI_CONFIG;
 
 #define UI_MAX_EXTERNAL_CLICKS 16
+#define UI_MAX_EXTERNAL_VALUES 32
 #define UI_MAX_KEY_EVENTS 64
 #define UI_MAX_NAV_ACTIONS 16
+
+typedef struct UI_EXTERNAL_VALUE {
+    UI_ID id;
+    f32 value;
+    f32 secondary;
+    b8 is_scroll;
+} UI_EXTERNAL_VALUE;
 
 // Queued keyboard input: filled between frames, handed to the frame that follows.
 typedef struct UI_KEY_QUEUE {
@@ -100,6 +108,10 @@ typedef struct UI_CONTEXT {
     u32 pending_click_count;
     UI_ID external_clicks[UI_MAX_EXTERNAL_CLICKS];
     u32 external_click_count;
+    UI_EXTERNAL_VALUE pending_values[UI_MAX_EXTERNAL_VALUES];
+    u32 pending_value_count;
+    UI_EXTERNAL_VALUE external_values[UI_MAX_EXTERNAL_VALUES];
+    u32 external_value_count;
     //END Interaction
 
     //START Keyboard focus
@@ -173,6 +185,12 @@ YAPI UI_SIGNAL ui_box_signal(const UI_BOX* box);
 // A click a backend detected itself (a DOM click on an HTML panel). ui_box_signal reports it as
 // clicked during the next frame.
 YAPI void ui_event_click(UI_ID id);
+// A value change reported by a backend (HTML checkbox or range slider).
+YAPI void ui_event_value(UI_ID id, f32 value);
+// A scroll offset reported by a backend (HTML scroll event).
+YAPI void ui_event_scroll(UI_ID id, f32 x, f32 y);
+// True if an external value event arrived for box this frame; writes it to out_value.
+YAPI b8 ui_box_external_value(const UI_BOX* box, f32* out_value);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);
 // Lets a backend that does its own hit-testing (HTML) report whether the pointer is over its UI.

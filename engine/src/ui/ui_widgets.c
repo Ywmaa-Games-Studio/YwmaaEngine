@@ -340,4 +340,140 @@ u32 ui_text_input(const char* label, char* buffer, u32 capacity) {
 }
 //END Text input
 
+//START Controls
+b8 ui_checkbox(const char* label, b8* value) {
+    theme_ensure();
+    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    if (!box || !value) return false;
+    UI_SIGNAL signal = ui_box_signal(box);
+    b8 changed = false;
+    f32 ext = 0.0f;
+    if (ui_box_external_value(box, &ext)) {
+        b8 next = ext > 0.5f;
+        if (next != *value) {
+            *value = next;
+            changed = true;
+        }
+    } else if (signal.clicked) {
+        *value = !*value;
+        changed = true;
+    }
+
+    box->role = UI_ROLE_CHECKBOX;
+    box->layout.padding = (UI_EDGES){0.0f, 2.0f, 0.0f, 2.0f};
+    box->style.background = g_theme.checkbox_bg;
+    box->style.border_color = *value ? g_theme.checkbox_check : g_theme.input_border;
+    box->style.border_width = g_theme.border_width;
+    box->style.corner_radius = g_theme.corner_radius * 0.5f;
+    box->style.text_color = g_theme.text;
+    box->style.font_size = g_theme.font_size;
+    box->value.kind = UI_VALUE_CHECKED;
+    box->value.checked = *value;
+    ui_box_text_set_n(box, label, ui_label_display_length(label));
+    return changed;
+}
+
+b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
+    theme_ensure();
+    UI_CONTEXT* context = ui_context_get_current();
+    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    if (!context || !box || !value) return false;
+    UI_SIGNAL signal = ui_box_signal(box);
+
+    if (max < min) max = min;
+    f32 before = *value;
+    f32 v = before < min ? min : (before > max ? max : before);
+    b8 changed = false;
+
+    f32 ext = 0.0f;
+    if (ui_box_external_value(box, &ext)) {
+        v = ext < min ? min : (ext > max ? max : ext);
+        changed = v != before;
+    } else if ((signal.pressed || signal.press_started) && max > min) {
+        f32 thumb_r = 8.0f;
+        f32 x0 = box->rect.x + box->style.border_width + box->layout.padding.left + thumb_r;
+        f32 usable = box->rect.w - box->style.border_width * 2.0f - box->layout.padding.left - box->layout.padding.right - thumb_r * 2.0f;
+        if (usable > 0.0f) {
+            f32 t = (context->input.pointer.x - x0) / usable;
+            t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+            v = min + t * (max - min);
+            changed = v != before;
+        }
+    }
+
+    if (signal.focused && max > min) {
+        u32 count = 0;
+        const UI_KEY_EVENT* events = ui_key_events_get(&count);
+        for (u32 i = 0; i < count; ++i) {
+            if (events[i].type != UI_KEY_EVENT_KEY) continue;
+            f32 step = (max - min) * ((events[i].modifiers & UI_MODIFIER_SHIFT) ? 0.01f : 0.05f);
+            if (events[i].key == UI_KEY_LEFT) {
+                v = v - step < min ? min : v - step;
+                changed = v != before;
+            } else if (events[i].key == UI_KEY_RIGHT) {
+                v = v + step > max ? max : v + step;
+                changed = v != before;
+            }
+        }
+    }
+
+    *value = v;
+    box->role = UI_ROLE_SLIDER;
+    box->size[UI_AXIS_X] = UI_GROW(1);
+    box->style.background = g_theme.slider_track;
+    box->style.border_color = g_theme.slider_fill;
+    box->style.text_color = g_theme.slider_thumb;
+    box->value.kind = UI_VALUE_RANGE;
+    box->value.value = v;
+    box->value.min = min;
+    box->value.max = max;
+    return changed;
+}
+
+UI_BOX* ui_scroll_begin(const char* label, f32 height) {
+    theme_ensure();
+    UI_CONTEXT* context = ui_context_get_current();
+    UI_BOX* box = ui_box_begin(label, UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
+    if (!box) return 0;
+    box->layout.axis = UI_AXIS_Y;
+    box->layout.gap = g_theme.gap * 0.5f;
+    box->layout.padding = (UI_EDGES){4.0f, 4.0f, 12.0f, 4.0f};
+    box->size[UI_AXIS_X] = UI_GROW(1);
+    box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
+
+    // Dragging the right scrollbar strip scrolls directly on RENDERED.
+    if (context && context->input.pointer_present && context->input.pointer_down) {
+        f32 inner_h = box->rect.h - box->style.border_width * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
+        f32 bar_left = box->rect.x + box->rect.w - 12.0f;
+        if (box->content_size[UI_AXIS_Y] > inner_h && context->input.pointer.x >= bar_left &&
+            context->input.pointer.x <= box->rect.x + box->rect.w &&
+            context->input.pointer.y >= box->rect.y && context->input.pointer.y <= box->rect.y + box->rect.h) {
+            f32 t = (context->input.pointer.y - box->rect.y) / (box->rect.h > 0.0f ? box->rect.h : 1.0f);
+            t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+            box->scroll[UI_AXIS_Y] = t * (box->content_size[UI_AXIS_Y] - inner_h);
+        }
+    }
+    return box;
+}
+
+void ui_scroll_end(void) {
+    ui_box_end();
+}
+
+void ui_scroll_set(UI_BOX* box, f32 x, f32 y) {
+    if (!box) return;
+    box->scroll[UI_AXIS_X] = x < 0.0f ? 0.0f : x;
+    box->scroll[UI_AXIS_Y] = y < 0.0f ? 0.0f : y;
+    box->scroll_set_by_app = true;
+}
+
+void ui_scroll_to_bottom(UI_BOX* box) {
+    if (!box) return;
+    f32 inner_h = box->rect.h - box->style.border_width * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
+    f32 max_scroll = box->content_size[UI_AXIS_Y] > inner_h ? box->content_size[UI_AXIS_Y] - inner_h : 0.0f;
+    box->scroll[UI_AXIS_Y] = max_scroll;
+    box->scroll_set_by_app = true;
+}
+//END Controls
+
 //END Content

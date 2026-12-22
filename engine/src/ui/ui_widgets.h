@@ -92,4 +92,17 @@ typedef enum E_UI_TEXT_INPUT_RESULT {
 // has focus, game keybinds don't run (ui_wants_keyboard). Ctrl+A/C/X/V select all, copy, cut
 // and paste through the system clipboard. Returns E_UI_TEXT_INPUT_RESULT flags.
 YAPI u32 ui_text_input(const char* label, char* buffer, u32 capacity);
+
+// Checkbox bound to *value. Returns true on the frame the value changed.
+YAPI b8 ui_checkbox(const char* label, b8* value);
+
+// Horizontal slider bound to *value in [min, max]. Returns true on the frame the value changed.
+YAPI b8 ui_slider(const char* label, f32* value, f32 min, f32 max);
+
+// Scrollable, clipped vertical container. height > 0 fixes the height; 0 grows to fill parent.
+YAPI UI_BOX* ui_scroll_begin(const char* label, f32 height);
+YAPI void ui_scroll_end(void);
+// Programmatically moves a scroll box and notifies the HTML backend on web.
+YAPI void ui_scroll_set(UI_BOX* box, f32 x, f32 y);
+YAPI void ui_scroll_to_bottom(UI_BOX* box);
 //END Content

@@ -292,6 +292,139 @@ static void draw_focus_ring(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, Co
     quad_write(v, r.x, r.y, r.x + r.w, r.y + r.h, 0.0f, 0.0f, 0.0f, 0.0f, fill, params, color);
 }
 
+static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+    f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
+    f32 indicator = font_size * 1.05f * scale;
+    f32 border = box->style.border_width * scale;
+    f32 pad_l = box->layout.padding.left * scale;
+    f32 pad_t = box->layout.padding.top * scale;
+    f32 pad_b = box->layout.padding.bottom * scale;
+    f32 content_h = box->rect.h * scale - border * 2.0f - pad_t - pad_b;
+    f32 x0 = box->rect.x * scale + border + pad_l;
+    f32 y0 = box->rect.y * scale + border + pad_t + (content_h - indicator) * 0.5f;
+
+    // Outer box
+    UI_VERTEX* v = quad_push(list, 0, scissor);
+    if (v) {
+        f32 radius = 4.0f * scale;
+        f32 bw = (box->style.border_width > 0.0f ? box->style.border_width : 1.0f) * scale;
+        Vector4 bg = box->style.background.a > 0.0f ? box->style.background : (Color){{{0.07f, 0.08f, 0.10f, 1.0f}}};
+        Vector4 bc = box->style.border_color.a > 0.0f ? box->style.border_color : (Color){{{0.36f, 0.62f, 1.0f, 1.0f}}};
+        Vector4 params = {{{radius, bw, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+        quad_write(v, x0, y0, x0 + indicator, y0 + indicator, 0.0f, 0.0f, 0.0f, 0.0f, bg, params, bc);
+    }
+    // Inner check mark fill
+    if (box->value.checked) {
+        f32 inset = indicator * 0.22f;
+        UI_VERTEX* cv = quad_push(list, 0, scissor);
+        if (cv) {
+            Vector4 check = box->style.border_color.a > 0.0f ? box->style.border_color : (Color){{{0.36f, 0.62f, 1.0f, 1.0f}}};
+            Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+            Vector4 params = {{{2.5f * scale, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+            quad_write(cv, x0 + inset, y0 + inset, x0 + indicator - inset, y0 + indicator - inset, 0.0f, 0.0f, 0.0f, 0.0f, check, params, none);
+        }
+    }
+    // Label text to the right of indicator
+    if (box->text && box->text_length > 0 && config->font_for_size && config->text_arena) {
+        FONT_DATA* font = config->font_for_size(config->font_user_data, font_size * scale);
+        if (font) {
+            f32 gap = 8.0f * scale;
+            f32 tx = x0 + indicator + gap;
+            f32 tw = (box->rect.x + box->rect.w - box->style.border_width - box->layout.padding.right) * scale - tx;
+            LINEAR_ALLOCATOR* arena = config->text_arena;
+            u64 mark = arena->allocated;
+            UI_TEXT_LAYOUT layout;
+            if (ui_text_layout_compute(font, box->text, box->text_length, tw > 0.0f ? tw : 0.001f, arena, &layout)) {
+                f32 ty = box->rect.y * scale + border + pad_t + (content_h - layout.height) * 0.5f;
+                draw_layout_glyphs(list, arena, &layout, tw, tx, ty, text_color(box), scissor);
+            }
+            arena->allocated = mark;
+        }
+    }
+}
+
+static void draw_slider(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+    UI_RECT r = rect_scale(box->rect, scale);
+    f32 border = box->style.border_width * scale;
+    f32 x0 = r.x + border + box->layout.padding.left * scale;
+    f32 x1 = r.x + r.w - border - box->layout.padding.right * scale;
+    f32 w = x1 - x0;
+    if (w <= 0.0f) return;
+    f32 cy = r.y + r.h * 0.5f;
+    f32 track_h = 6.0f * scale;
+    f32 thumb_r = 8.0f * scale;
+    f32 range = box->value.max - box->value.min;
+    f32 t = range > 0.0f ? (box->value.value - box->value.min) / range : 0.0f;
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    f32 usable_w = w - thumb_r * 2.0f;
+    if (usable_w < 0.0f) usable_w = 0.0f;
+    f32 thumb_cx = x0 + thumb_r + usable_w * t;
+
+    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+    // Track
+    UI_VERTEX* tv = quad_push(list, 0, scissor);
+    if (tv) {
+        Vector4 track_col = box->style.background.a > 0.0f ? box->style.background : (Color){{{0.06f, 0.07f, 0.09f, 1.0f}}};
+        Vector4 params = {{{track_h * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+        quad_write(tv, x0, cy - track_h * 0.5f, x1, cy + track_h * 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, track_col, params, none);
+    }
+    // Filled track
+    if (thumb_cx > x0) {
+        UI_VERTEX* fv = quad_push(list, 0, scissor);
+        if (fv) {
+            Vector4 fill_col = box->style.border_color.a > 0.0f ? box->style.border_color : (Color){{{0.30f, 0.56f, 0.96f, 1.0f}}};
+            Vector4 params = {{{track_h * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+            quad_write(fv, x0, cy - track_h * 0.5f, thumb_cx, cy + track_h * 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, fill_col, params, none);
+        }
+    }
+    // Thumb
+    UI_VERTEX* hv = quad_push(list, 0, scissor);
+    if (hv) {
+        Vector4 thumb_col = box->style.text_color.a > 0.0f ? box->style.text_color : (Color){{{0.94f, 0.96f, 1.0f, 1.0f}}};
+        Vector4 params = {{{thumb_r, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+        quad_write(hv, thumb_cx - thumb_r, cy - thumb_r, thumb_cx + thumb_r, cy + thumb_r, 0.0f, 0.0f, 0.0f, 0.0f, thumb_col, params, none);
+    }
+}
+
+static void draw_scrollbar(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+    if (!(box->flags & UI_BOX_FLAG_SCROLL_Y)) return;
+    f32 border = box->style.border_width;
+    f32 inner_h = box->rect.h - border * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
+    if (inner_h <= 0.0f || box->content_size[UI_AXIS_Y] <= inner_h + 0.5f) return;
+    f32 bar_w = 6.0f * scale;
+    f32 pad = 2.0f * scale;
+    f32 track_x1 = (box->rect.x + box->rect.w - border) * scale - pad;
+    f32 track_x0 = track_x1 - bar_w;
+    f32 track_y0 = (box->rect.y + border) * scale + pad;
+    f32 track_y1 = (box->rect.y + box->rect.h - border) * scale - pad;
+    f32 track_h = track_y1 - track_y0;
+    if (track_h <= 0.0f) return;
+
+    f32 ratio = inner_h / box->content_size[UI_AXIS_Y];
+    f32 thumb_h = track_h * ratio;
+    f32 min_thumb = 20.0f * scale;
+    if (thumb_h < min_thumb) thumb_h = min_thumb;
+    if (thumb_h > track_h) thumb_h = track_h;
+    f32 max_scroll = box->content_size[UI_AXIS_Y] - inner_h;
+    f32 t = max_scroll > 0.0f ? box->scroll[UI_AXIS_Y] / max_scroll : 0.0f;
+    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+    f32 thumb_y0 = track_y0 + (track_h - thumb_h) * t;
+
+    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+    UI_VERTEX* tr = quad_push(list, 0, scissor);
+    if (tr) {
+        Vector4 col = {{{1.0f, 1.0f, 1.0f, 0.06f}}};
+        Vector4 params = {{{bar_w * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+        quad_write(tr, track_x0, track_y0, track_x1, track_y1, 0.0f, 0.0f, 0.0f, 0.0f, col, params, none);
+    }
+    UI_VERTEX* th = quad_push(list, 0, scissor);
+    if (th) {
+        Vector4 col = {{{1.0f, 1.0f, 1.0f, 0.28f}}};
+        Vector4 params = {{{bar_w * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+        quad_write(th, track_x0, thumb_y0, track_x1, thumb_y0 + thumb_h, 0.0f, 0.0f, 0.0f, 0.0f, col, params, none);
+    }
+}
+
 void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LIST* list) {
     if (!list) return;
     list->quad_count = 0;
@@ -305,12 +438,19 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
         const UI_BOX* box = &context->boxes[item->box];
         UI_RECT scissor = scissor_from_clip(rect_scale(item->clip, scale), config->viewport_width, config->viewport_height);
         if (scissor.w <= 0.0f || scissor.h <= 0.0f || !rects_overlap(rect_scale(box->rect, scale), scissor)) continue;
-        draw_box(list, box, scale, scissor);
-        if (box->role == UI_ROLE_TEXT_INPUT) {
-            draw_text_input(list, config, context, box, scale, scissor);
+        if (box->role == UI_ROLE_CHECKBOX) {
+            draw_checkbox(list, config, box, scale, scissor);
+        } else if (box->role == UI_ROLE_SLIDER) {
+            draw_slider(list, box, scale, scissor);
         } else {
-            draw_text(list, config, box, scale, scissor);
+            draw_box(list, box, scale, scissor);
+            if (box->role == UI_ROLE_TEXT_INPUT) {
+                draw_text_input(list, config, context, box, scale, scissor);
+            } else {
+                draw_text(list, config, box, scale, scissor);
+            }
         }
+        draw_scrollbar(list, box, scale, scissor);
         draw_focus_ring(list, box, scale, config->focus_ring_color, scissor);
     }
 }

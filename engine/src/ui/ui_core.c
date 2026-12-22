@@ -520,6 +520,46 @@ void ui_event_click(UI_ID id) {
     context->pending_clicks[context->pending_click_count++] = id;
 }
 
+void ui_event_value(UI_ID id, f32 value) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || id == UI_ID_NONE) return;
+    // Coalesce multiple slider drag updates for the same box within one frame.
+    for (u32 i = 0; i < context->pending_value_count; ++i) {
+        if (!context->pending_values[i].is_scroll && context->pending_values[i].id == id) {
+            context->pending_values[i].value = value;
+            return;
+        }
+    }
+    if (context->pending_value_count >= UI_MAX_EXTERNAL_VALUES) return;
+    context->pending_values[context->pending_value_count++] = (UI_EXTERNAL_VALUE){id, value, 0.0f, false};
+}
+
+void ui_event_scroll(UI_ID id, f32 x, f32 y) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || id == UI_ID_NONE) return;
+    for (u32 i = 0; i < context->pending_value_count; ++i) {
+        if (context->pending_values[i].is_scroll && context->pending_values[i].id == id) {
+            context->pending_values[i].value = x;
+            context->pending_values[i].secondary = y;
+            return;
+        }
+    }
+    if (context->pending_value_count >= UI_MAX_EXTERNAL_VALUES) return;
+    context->pending_values[context->pending_value_count++] = (UI_EXTERNAL_VALUE){id, x, y, true};
+}
+
+b8 ui_box_external_value(const UI_BOX* box, f32* out_value) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE) return false;
+    for (u32 i = 0; i < context->external_value_count; ++i) {
+        if (!context->external_values[i].is_scroll && context->external_values[i].id == box->id) {
+            if (out_value) *out_value = context->external_values[i].value;
+            return true;
+        }
+    }
+    return false;
+}
+
 //START Keyboard
 static UI_KEY_QUEUE* key_queue_pending(UI_CONTEXT* context) {
     return &context->key_queues[context->key_queue_pending];
@@ -787,6 +827,19 @@ void ui_begin_frame(f32 width, f32 height) {
     for (u32 i = 0; i < context->pending_click_count; ++i) context->external_clicks[i] = context->pending_clicks[i];
     context->external_click_count = context->pending_click_count;
     context->pending_click_count = 0;
+    // Value and scroll events queued since the last frame belong to this one.
+    context->external_value_count = context->pending_value_count;
+    for (u32 i = 0; i < context->pending_value_count; ++i) {
+        context->external_values[i] = context->pending_values[i];
+        if (context->external_values[i].is_scroll) {
+            UI_BOX* target = ui_box_from_id(context->external_values[i].id);
+            if (target) {
+                target->scroll[UI_AXIS_X] = context->external_values[i].value;
+                target->scroll[UI_AXIS_Y] = context->external_values[i].secondary;
+            }
+        }
+    }
+    context->pending_value_count = 0;
     // Keys and nav actions queued since the last frame belong to this one.
     context->key_queue_pending ^= 1;
     key_queue_pending(context)->count = 0;

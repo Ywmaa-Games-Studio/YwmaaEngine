@@ -10,7 +10,7 @@
 
 //START Helpers
 typedef struct COMMAND_COUNTS {
-    u32 ops[UI_HTML_OP_SET_THEME + 1];
+    u32 ops[UI_HTML_OP_SET_SCROLL + 1];
     u32 total;
     u32 last_text_handle;
     char last_text[128];
@@ -26,7 +26,7 @@ static COMMAND_COUNTS commands_read(const UI_HTML_STATE* html, u32 size) {
     u32 i = 0, end = size / 4;
     while (i < end) {
         u32 op = words[i], handle = words[i + 1];
-        if (op == 0 || op > UI_HTML_OP_SET_THEME) {
+        if (op == 0 || op > UI_HTML_OP_SET_SCROLL) {
             counts.valid = false;
             break;
         }
@@ -42,6 +42,9 @@ static COMMAND_COUNTS commands_read(const UI_HTML_STATE* html, u32 size) {
                 i += 4;
                 break;
             case UI_HTML_OP_SET_FLAGS: i += 3; break;
+            case UI_HTML_OP_SET_CHECKED: i += 3; break;
+            case UI_HTML_OP_SET_RANGE: i += 5; break;
+            case UI_HTML_OP_SET_SCROLL: i += 4; break;
             default: {
                 u32 length = words[i + 2];
                 if (op == UI_HTML_OP_SET_TEXT) {
@@ -321,6 +324,82 @@ u8 ui_html_text_input() {
 }
 //END Text input
 
+//START Controls
+static void event_write_floats(u32* buffer, E_UI_HTML_EVENT type, u32 handle, const f32* values, u32 count) {
+    u32 bytes = count * 4;
+    u32 at = UI_HTML_EVENT_HEADER_WORDS + buffer[0];
+    buffer[at] = type;
+    buffer[at + 1] = handle;
+    buffer[at + 2] = bytes;
+    ycopy_memory(&buffer[at + 3], values, bytes);
+    buffer[0] += 3 + count;
+}
+
+u8 ui_html_checkbox_slider_scroll() {
+    html_begin();
+    b8 checked = false;
+    f32 slider = 0.25f;
+    UI_BOX* cb = 0;
+    UI_BOX* sl = 0;
+    UI_BOX* sc = 0;
+
+    ui_begin_frame(800, 600);
+    ui_panel_begin("controls", 0);
+    ui_checkbox("Enable", &checked);
+    cb = ui_last_box();
+    ui_slider("Volume", &slider, 0.0f, 1.0f);
+    sl = ui_last_box();
+    sc = ui_scroll_begin("Log", 100.0f);
+    ui_scroll_end();
+    ui_panel_end();
+    ui_end_frame();
+    COMMAND_COUNTS first = commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+    expect_to_be_true(first.valid);
+    expect_should_be(1, first.ops[UI_HTML_OP_SET_CHECKED]);
+    expect_should_be(1, first.ops[UI_HTML_OP_SET_RANGE]);
+
+    // Idle frame emits nothing.
+    ui_begin_frame(800, 600);
+    ui_panel_begin("controls", 0);
+    ui_checkbox("Enable", &checked);
+    ui_slider("Volume", &slider, 0.0f, 1.0f);
+    ui_scroll_begin("Log", 100.0f);
+    ui_scroll_end();
+    ui_panel_end();
+    ui_end_frame();
+    COMMAND_COUNTS idle = commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+    expect_should_be(0, idle.total);
+
+    // Send DOM events for checkbox, slider, and scroll.
+    u32 cb_handle = (u32)(cb - g_html_context.boxes);
+    u32 sl_handle = (u32)(sl - g_html_context.boxes);
+    u32 sc_handle = (u32)(sc - g_html_context.boxes);
+    u32 events[64] = {0, 62};
+    f32 one = 1.0f, val = 0.75f, scr[2] = {0.0f, 42.0f};
+    event_write_floats(events, UI_HTML_EVENT_VALUE_CHANGED, cb_handle, &one, 1);
+    event_write_floats(events, UI_HTML_EVENT_VALUE_CHANGED, sl_handle, &val, 1);
+    event_write_floats(events, UI_HTML_EVENT_SCROLL, sc_handle, scr, 2);
+    ui_html_events_apply(&g_html, events);
+
+    b8 cb_changed = false, sl_changed = false;
+    ui_begin_frame(800, 600);
+    ui_panel_begin("controls", 0);
+    cb_changed = ui_checkbox("Enable", &checked);
+    sl_changed = ui_slider("Volume", &slider, 0.0f, 1.0f);
+    sc = ui_scroll_begin("Log", 100.0f);
+    ui_scroll_end();
+    ui_panel_end();
+    ui_end_frame();
+    expect_to_be_true(cb_changed);
+    expect_to_be_true(checked);
+    expect_to_be_true(sl_changed);
+    expect_float_to_be(0.75f, slider);
+    expect_to_be_true(sc != 0);
+    html_end();
+    return true;
+}
+//END Controls
+
 void ui_html_register_tests() {
     test_manager_register_test(ui_html_first_frame_then_idle, "UI HTML: first frame builds the panel, idle frames send nothing");
     test_manager_register_test(ui_html_text_change_only, "UI HTML: a text change sends one command");
@@ -329,4 +408,5 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_html_backend_choice, "UI HTML: backend per top-level panel");
     test_manager_register_test(ui_html_css, "UI HTML: CSS from the layout table");
     test_manager_register_test(ui_html_text_input, "UI HTML: <input> value, focus, typing and Enter");
+    test_manager_register_test(ui_html_checkbox_slider_scroll, "UI HTML: checkbox, slider and scroll events");
 }

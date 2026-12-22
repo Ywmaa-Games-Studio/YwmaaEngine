@@ -121,6 +121,11 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         // An <input>: as wide as 10em unless sized, like the RENDERED layout (ui_layout.c).
         css_text(&w, "display:block;min-width:0;");
         if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) css_text(&w, "width:10em;");
+    } else if (box->role == UI_ROLE_SLIDER) {
+        css_text(&w, "display:block;min-width:0;");
+        if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) css_text(&w, "width:160px;");
+    } else if (box->role == UI_ROLE_CHECKBOX) {
+        css_text(&w, "display:flex;flex-direction:row;align-items:center;gap:8px;");
     } else if (text_leaf) {
         css_text(&w, "display:block;white-space:pre-wrap;");
     } else {
@@ -275,6 +280,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         node->parent = node->previous = 0xFFFFFFFFu;  // forces the insert below
         node->style_hash = 0;
         node->text_hash = HASH_START;  // a new element has no text
+        node->value_hash = 0;
         node->flags = 0xFFFFFFFFu;
     }
     node->seen_frame = state->frame;
@@ -306,6 +312,36 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
         command_words(state, words, 3);
         node->flags = flags;
+    }
+
+    if (box->value.kind == UI_VALUE_CHECKED) {
+        u32 checked = box->value.checked ? 1u : 0u;
+        u64 vh = hash_bytes(HASH_START, &checked, sizeof(checked)) ^ 1u;
+        if (vh != node->value_hash) {
+            u32 words[3] = {UI_HTML_OP_SET_CHECKED, index, checked};
+            command_words(state, words, 3);
+            node->value_hash = vh;
+        }
+    } else if (box->value.kind == UI_VALUE_RANGE) {
+        f32 range[3] = {box->value.value, box->value.min, box->value.max};
+        u64 vh = hash_bytes(HASH_START, range, sizeof(range)) ^ 2u;
+        if (vh != node->value_hash) {
+            u32 words[5];
+            words[0] = UI_HTML_OP_SET_RANGE;
+            words[1] = index;
+            ycopy_memory(&words[2], range, sizeof(range));
+            command_words(state, words, 5);
+            node->value_hash = vh;
+        }
+    }
+
+    if (box->scroll_set_by_app) {
+        f32 scroll[2] = {box->scroll[0], box->scroll[1]};
+        u32 words[4];
+        words[0] = UI_HTML_OP_SET_SCROLL;
+        words[1] = index;
+        ycopy_memory(&words[2], scroll, sizeof(scroll));
+        command_words(state, words, 4);
     }
 
     u32 previous = 0;
@@ -393,6 +429,20 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
                     break;
                 case UI_HTML_EVENT_SUBMIT:
                     if (ui_focus_get() == id) ui_event_key(UI_KEY_ENTER, 0);
+                    break;
+                case UI_HTML_EVENT_VALUE_CHANGED:
+                    if (length >= 4) {
+                        f32 value = 0.0f;
+                        ycopy_memory(&value, text, sizeof(f32));
+                        ui_event_value(id, value);
+                    }
+                    break;
+                case UI_HTML_EVENT_SCROLL:
+                    if (length >= 8) {
+                        f32 scroll[2] = {0.0f, 0.0f};
+                        ycopy_memory(scroll, text, sizeof(scroll));
+                        ui_event_scroll(id, scroll[0], scroll[1]);
+                    }
                     break;
                 default: break;
             }

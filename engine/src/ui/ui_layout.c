@@ -80,6 +80,14 @@ static b8 is_text_input(const UI_BOX* box) {
     return box->role == UI_ROLE_TEXT_INPUT;
 }
 
+static b8 is_slider(const UI_BOX* box) {
+    return box->role == UI_ROLE_SLIDER;
+}
+
+static b8 is_checkbox(const UI_BOX* box) {
+    return box->role == UI_ROLE_CHECKBOX;
+}
+
 // The height of one line of the box's font.
 static f32 line_height(UI_LAYOUT_PASS* pass, const UI_BOX* box) {
     if (!pass->measure_text) return 0.0f;
@@ -110,6 +118,17 @@ static void natural_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
     if (is_text_input(box)) {
         f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
         content = max_f(content, axis == UI_AXIS_X ? font_size * UI_TEXT_INPUT_WIDTH_EM : box->text_height);
+    } else if (is_slider(box)) {
+        content = max_f(content, axis == UI_AXIS_X ? 160.0f : 22.0f);
+    } else if (is_checkbox(box)) {
+        f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
+        f32 indicator = font_size * 1.05f;
+        if (axis == UI_AXIS_X) {
+            f32 text_w = has_text(box) ? measure(pass, box, 0.0f).x : 0.0f;
+            content = max_f(content, indicator + (text_w > 0.0f ? 8.0f + text_w : 0.0f));
+        } else {
+            content = max_f(content, max_f(indicator, box->text_height));
+        }
     } else if (has_text(box)) {
         // Width: one unwrapped line (max-content). Height: wrapped at the final width (pass 3).
         f32 text = axis == UI_AXIS_X ? measure(pass, box, 0.0f).x : box->text_height;
@@ -243,6 +262,11 @@ static void wrap_pass(UI_LAYOUT_PASS* pass, u32 index) {
     box->text_height = 0.0f;
     if (is_text_input(box)) {
         box->text_height = line_height(pass, box);  // one line, empty or not
+    } else if (is_checkbox(box) && has_text(box)) {
+        f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
+        f32 indicator = font_size * 1.05f;
+        f32 width = box->size_final[UI_AXIS_X] - inset(box, UI_AXIS_X) - indicator - 8.0f;
+        box->text_height = measure(pass, box, max_f(width, 0.001f)).y;
     } else if (has_text(box)) {
         f32 width = box->size_final[UI_AXIS_X] - inset(box, UI_AXIS_X);
         // A zero-width box still wraps (every word on its own line); 0 would mean "don't wrap".

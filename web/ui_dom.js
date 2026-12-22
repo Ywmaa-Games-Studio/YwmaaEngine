@@ -20,13 +20,15 @@ Module['uiDom'] = (function () {
     'use strict';
 
     // E_UI_HTML_OP
-    const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6, OP_SET_THEME = 7;
+    const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6, OP_SET_THEME = 7,
+          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10;
     // E_UI_HTML_EVENT
-    const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5;
+    const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
+          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40;
     // E_UI_ROLE
-    const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_TEXT_INPUT = 5;
+    const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5;
 
     const nodes = [];  // handle -> element
     const decoder = new TextDecoder();
@@ -56,6 +58,12 @@ Module['uiDom'] = (function () {
 .ui-box:focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: 2px; }
 .ui-input { cursor: text; user-select: text; -webkit-user-select: text; line-height: 1.5; transition: border-color 120ms ease, background-color 120ms ease; }
 .ui-input:focus-visible { outline: none; }
+.ui-checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; cursor: pointer; user-select: none; -webkit-user-select: none; }
+.ui-checkbox input[type="checkbox"] { all: revert; margin: 0; width: 16px; height: 16px; accent-color: var(--ui-accent); cursor: pointer; }
+.ui-slider { all: revert; margin: 0; accent-color: var(--ui-accent); cursor: pointer; height: 22px; }
+.ui-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.ui-scroll::-webkit-scrollbar-track { background: var(--ui-scrollbar-track, rgba(255,255,255,0.05)); border-radius: 4px; }
+.ui-scroll::-webkit-scrollbar-thumb { background: var(--ui-scrollbar-thumb, rgba(255,255,255,0.25)); border-radius: 4px; }
 `;
 
     function ensureRoot() {
@@ -67,7 +75,9 @@ Module['uiDom'] = (function () {
         root.id = 'ui-root';
         document.body.appendChild(root);
         root.addEventListener('click', onClick);
+        root.addEventListener('change', onChange);
         root.addEventListener('input', onInput);
+        root.addEventListener('scroll', onScroll, { capture: true, passive: true });
         root.addEventListener('compositionstart', onCompositionStart);
         root.addEventListener('compositionend', onCompositionEnd);
         root.addEventListener('focusin', onFocus);
@@ -87,10 +97,8 @@ Module['uiDom'] = (function () {
         pointerOver = false;
     }
 
-    // text: a string for TEXT_CHANGED, otherwise undefined.
-    function pushEvent(type, handle, text) {
+    function pushEventBytes(type, handle, bytes) {
         if (!eventsPointer || !handle) return;
-        const bytes = text === undefined ? null : encoder.encode(text);
         const length = bytes ? bytes.length : 0;
         const words = 3 + ((length + 3) >> 2);
         const heap = HEAPU32, base = eventsPointer >> 2;
@@ -111,12 +119,44 @@ Module['uiDom'] = (function () {
         heap[base] = used + words;
     }
 
+    // text: a string for TEXT_CHANGED, otherwise undefined.
+    function pushEvent(type, handle, text) {
+        pushEventBytes(type, handle, text === undefined ? null : encoder.encode(text));
+    }
+
+    function pushFloatEvent(type, handle, a, b) {
+        const buf = new ArrayBuffer(b === undefined ? 4 : 8);
+        const view = new DataView(buf);
+        view.setFloat32(0, a, true);
+        if (b !== undefined) view.setFloat32(4, b, true);
+        pushEventBytes(type, handle, new Uint8Array(buf));
+    }
+
     function inputOf(e) {
         const el = e.target;
-        return el && el.tagName === 'INPUT' && el._uiHandle && root.contains(el) ? el : null;
+        return el && el.tagName === 'INPUT' && el.type === 'text' && el._uiHandle && root.contains(el) ? el : null;
+    }
+
+    function onChange(e) {
+        const el = e.target;
+        if (el && el.tagName === 'INPUT' && el.type === 'checkbox' && el._uiHandle && root.contains(el)) {
+            pushFloatEvent(EVENT_VALUE_CHANGED, el._uiHandle, el.checked ? 1.0 : 0.0);
+        }
+    }
+
+    function onScroll(e) {
+        const el = e.target;
+        if (el && el._uiHandle && root.contains(el)) {
+            pushFloatEvent(EVENT_SCROLL, el._uiHandle, el.scrollLeft || 0, el.scrollTop || 0);
+        }
     }
 
     function onInput(e) {
+        const target = e.target;
+        if (target && target.tagName === 'INPUT' && target.type === 'range' && target._uiHandle && root.contains(target)) {
+            pushFloatEvent(EVENT_VALUE_CHANGED, target._uiHandle, parseFloat(target.value) || 0);
+            return;
+        }
         const el = inputOf(e);
         // Mid-composition values are the IME's preview; compositionend sends the result.
         if (el && !e.isComposing && !el._uiComposing) pushEvent(EVENT_TEXT_CHANGED, el._uiHandle, el.value);
@@ -166,6 +206,23 @@ Module['uiDom'] = (function () {
         } else if (role === ROLE_TEXT) {
             el = document.createElement('span');
             el.className = 'ui-box ui-text';
+        } else if (role === ROLE_CHECKBOX) {
+            el = document.createElement('label');
+            el.className = 'ui-box ui-checkbox';
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            input._uiHandle = handle;
+            const span = document.createElement('span');
+            span.dir = 'auto';
+            el.appendChild(input);
+            el.appendChild(span);
+            el._uiInput = input;
+            el._uiLabel = span;
+        } else if (role === ROLE_SLIDER) {
+            el = document.createElement('input');
+            el.type = 'range';
+            el.step = 'any';
+            el.className = 'ui-box ui-slider';
         } else if (role === ROLE_TEXT_INPUT) {
             el = document.createElement('input');
             el.type = 'text';
@@ -208,7 +265,11 @@ Module['uiDom'] = (function () {
         if (!el) return;
         if (el.tagName === 'INPUT') {
             // Only what the app changed itself; setting the same value would move the caret.
-            if (!el._uiComposing && el.value !== text) el.value = text;
+            if (el.type === 'text' && !el._uiComposing && el.value !== text) el.value = text;
+            return;
+        }
+        if (el._uiLabel) {
+            if (el._uiLabel.textContent !== text) el._uiLabel.textContent = text;
             return;
         }
         if (!el._uiText) {
@@ -221,13 +282,14 @@ Module['uiDom'] = (function () {
     function setFlags(handle, flags) {
         const el = nodes[handle];
         if (!el) return;
-        if (el.tagName === 'BUTTON' || el.tagName === 'INPUT') {
-            el.disabled = (flags & FLAG_DISABLED) !== 0;
-            if (flags & FLAG_FOCUSABLE) el.removeAttribute('tabindex'); else el.tabIndex = -1;
+        const target = el._uiInput || el;
+        if (target.tagName === 'BUTTON' || target.tagName === 'INPUT') {
+            target.disabled = (flags & FLAG_DISABLED) !== 0;
+            if (flags & FLAG_FOCUSABLE) target.removeAttribute('tabindex'); else target.tabIndex = -1;
         } else if (flags & FLAG_FOCUSABLE) {
-            el.tabIndex = 0;
+            target.tabIndex = 0;
         } else {
-            el.removeAttribute('tabindex');
+            target.removeAttribute('tabindex');
         }
     }
 
@@ -272,6 +334,34 @@ Module['uiDom'] = (function () {
                     break;
                 }
                 case OP_SET_FLAGS: setFlags(handle, words[i + 2]); i += 3; break;
+                case OP_SET_CHECKED: {
+                    const el = nodes[handle];
+                    if (el && el._uiInput) el._uiInput.checked = words[i + 2] !== 0;
+                    i += 3;
+                    break;
+                }
+                case OP_SET_RANGE: {
+                    const el = nodes[handle];
+                    if (el && el.tagName === 'INPUT' && el.type === 'range') {
+                        const f = HEAPF32;
+                        const val = f[i + 2], min = f[i + 3], max = f[i + 4];
+                        el.min = String(min);
+                        el.max = String(max);
+                        if (Math.abs((parseFloat(el.value) || 0) - val) > 1e-4) el.value = String(val);
+                    }
+                    i += 5;
+                    break;
+                }
+                case OP_SET_SCROLL: {
+                    const el = nodes[handle];
+                    if (el) {
+                        const f = HEAPF32;
+                        el.scrollLeft = f[i + 2];
+                        el.scrollTop = f[i + 3];
+                    }
+                    i += 4;
+                    break;
+                }
                 default:
                     console.error('ui_dom: unknown command ' + op + '; the rest of this flush is skipped');
                     return;

@@ -107,6 +107,17 @@ typedef struct WEBGPU_BIND_GROUP_STATE {
 #define WEBGPU_MAX_SHADERS 64
 #define WEBGPU_INITIAL_GLOBAL_RING_CAPACITY 16
 #define WEBGPU_INITIAL_INSTANCE_RING_CAPACITY 4096
+#define WEBGPU_MAX_CACHED_SAMPLERS 64
+
+typedef struct WEBGPU_SAMPLER_CACHE_ENTRY {
+    WGPUSampler handle;
+    WGPUFilterMode min_filter;
+    WGPUFilterMode mag_filter;
+    WGPUAddressMode repeat_u;
+    WGPUAddressMode repeat_v;
+    WGPUAddressMode repeat_w;
+    u16 max_anisotropy;
+} WEBGPU_SAMPLER_CACHE_ENTRY;
 
 /**
  * @brief Represents the state for a descriptor set. This is used to track
@@ -321,6 +332,21 @@ typedef struct WEBGPU_CONTEXT {
 
     WEBGPU_SHADER* registered_shaders[WEBGPU_MAX_SHADERS];
     u32 registered_shader_count;
+
+    WEBGPU_SAMPLER_CACHE_ENTRY sampler_cache[WEBGPU_MAX_CACHED_SAMPLERS];
+    u32 sampler_cache_count;
+
+    // Per-renderpass state cache (reset at renderpass begin/end).
+    WGPURenderPipeline bound_pipeline;
+    WGPUBindGroup bound_bind_groups[WEBGPU_SHADER_BIND_GROUPS];
+    u32 bound_dynamic_offsets[WEBGPU_SHADER_BIND_GROUPS];
+    b8 bound_has_dynamic[WEBGPU_SHADER_BIND_GROUPS];
+    WGPUBuffer bound_vertex_buffer;
+    u64 bound_vertex_offset;
+    WGPUBuffer bound_index_buffer;
+    u64 bound_index_offset;
+    u32 bound_scissor[4];
+    b8 bound_scissor_valid;
 
     /** @brief Indicates if multi-threading is supported by this device. */
     b8 multithreading_enabled;

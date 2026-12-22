@@ -69,19 +69,17 @@ struct object_uniform_object {
 //var<push_constant> push_constants: model_uniform_object;
 
 
-fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_color: vec4f, tex_coord: vec2f, view_direction: vec3f) -> vec4f {
+fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, view_direction: vec3f) -> vec4f {
     var diffuse_factor: f32 = max(dot(normal, -light.direction.xyz), 0.0);
 
     var half_direction: vec3f = normalize(view_direction - light.direction.xyz);
     var specular_factor: f32 = pow(max(dot(half_direction, normal), 0.0), object_ubo.shiness);
 
-    var diff_samp: vec4f = textureSample(diffuse_texture, diffuse_sampler, tex_coord);
     var ambient: vec4f = vec4f(vec3f(ambient_color.rgb * object_ubo.diffuse_color.rgb), diff_samp.a);
     var diffuse: vec4f = vec4f(vec3f(light.color.rgb * diffuse_factor), diff_samp.a);
     var specular: vec4f = vec4f(vec3(light.color.rgb * specular_factor), diff_samp.a);
     
     if(global_ubo.mode == 0) {
-        var spec_samp: vec4f = textureSample(specular_texture, specular_sampler, tex_coord);
         diffuse *= diff_samp;
         ambient *= diff_samp;
         specular *= vec4f(spec_samp.rgb, diffuse.a);
@@ -91,7 +89,7 @@ fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_
     return (ambient + diffuse + specular);
 }
 
-fn calculate_point_light(light: point_light, normal: vec3f, ambient_color: vec4f, tex_coord: vec2f, frag_position: vec3f, view_direction: vec3f) -> vec4f {
+fn calculate_point_light(light: point_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, frag_position: vec3f, view_direction: vec3f) -> vec4f {
     var light_direction : vec3f =  normalize(light.position.xyz - frag_position);
     var diff : f32 = max(dot(normal, light_direction), 0.0);
 
@@ -107,10 +105,9 @@ fn calculate_point_light(light: point_light, normal: vec3f, ambient_color: vec4f
     var specular: vec4f = light.color * spec;
     
     if(global_ubo.mode == 0) {
-        var diff_samp : vec4f = textureSample(diffuse_texture, diffuse_sampler, tex_coord);
         diffuse *= diff_samp;
         ambient *= diff_samp;
-        specular *= vec4f(textureSample(specular_texture, specular_sampler, tex_coord).rgb, diffuse.a);
+        specular *= vec4f(spec_samp.rgb, diffuse.a);
     }
 
     ambient *= attenuation;
@@ -154,9 +151,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     var bitangent : vec3f = cross(in.normal, in.tangent);
     TBN = mat3x3<f32>(tangent, bitangent, normal);
 
-    // Update the normal to use a sample from the normal map.
-    
+    // Sample maps once in uniform control flow before lighting calculations.
     var local_normal : vec3f = 2.0 * textureSample(normal_texture, normal_sampler, in.tex_coord).rgb - 1.0;
+    var diff_samp : vec4f = textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
+    var spec_samp : vec4f = textureSample(specular_texture, specular_sampler, in.tex_coord);
     normal = normalize(TBN * local_normal);
 
     var color = vec4f(1.0);
@@ -164,12 +162,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         var view_direction: vec3f = normalize(in.view_position - in.frag_position);
 
         // Directional lighting calculation
-        color = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, in.tex_coord, view_direction);
+        color = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction);
 
         // point lights calculations
 
         for(var i = 0; i < object_ubo.num_p_lights; i++) {
-            color += calculate_point_light(object_ubo.p_lights[i], normal, in.ambient, in.tex_coord, in.frag_position, view_direction);
+            color += calculate_point_light(object_ubo.p_lights[i], normal, in.ambient, diff_samp, spec_samp, in.frag_position, view_direction);
         }
 
         //color += calculate_point_light(p_light_0, normal, in.ambient, in.tex_coord, in.frag_position, view_direction);

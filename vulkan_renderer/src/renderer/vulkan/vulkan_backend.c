@@ -1847,6 +1847,25 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
     alloc_info.pSetLayouts = global_layouts;
     VK_CHECK(vkAllocateDescriptorSets(context->device.logical_device, &alloc_info, internal_shader->global_descriptor_sets));
 
+    // Write static global UBO descriptors once per swapchain image.
+    VkDescriptorBufferInfo global_buffer_infos[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    VkWriteDescriptorSet global_writes[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+        global_buffer_infos[i] = (VkDescriptorBufferInfo){0};
+        global_buffer_infos[i].buffer = ((VULKAN_BUFFER*)internal_shader->uniform_buffer.internal_data)->handle;
+        global_buffer_infos[i].offset = internal_shader->global_ubo_offsets[i];
+        global_buffer_infos[i].range = shader->global_ubo_stride;
+
+        global_writes[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        global_writes[i].dstSet = internal_shader->global_descriptor_sets[i];
+        global_writes[i].dstBinding = 0;
+        global_writes[i].dstArrayElement = 0;
+        global_writes[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        global_writes[i].descriptorCount = 1;
+        global_writes[i].pBufferInfo = &global_buffer_infos[i];
+    }
+    vkUpdateDescriptorSets(context->device.logical_device, context->swapchain.image_count, global_writes, 0, 0);
+
     return true;
 }
 
@@ -1898,37 +1917,13 @@ b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
     VkCommandBuffer command_buffer = vulkan_command_buffer_current(context)->handle;
     VkDescriptorSet global_descriptor = internal->global_descriptor_sets[image_index];
 
-    // Apply UBO first
-    VkDescriptorBufferInfo bufferInfo = {0};
-    bufferInfo.buffer = ((VULKAN_BUFFER*)internal->uniform_buffer.internal_data)->handle;
-    bufferInfo.offset = internal->global_ubo_offsets[image_index];
-    bufferInfo.range = s->global_ubo_stride;
-
-    // Update descriptor sets.
-    VkWriteDescriptorSet ubo_write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    ubo_write.dstSet = internal->global_descriptor_sets[image_index];
-    ubo_write.dstBinding = 0;
-    ubo_write.dstArrayElement = 0;
-    ubo_write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    ubo_write.descriptorCount = 1;
-    ubo_write.pBufferInfo = &bufferInfo;
-
-    VkWriteDescriptorSet descriptor_writes[2];
-    descriptor_writes[0] = ubo_write;
-
     u32 global_set_binding_count = internal->config.descriptor_sets[DESC_SET_INDEX_GLOBAL].binding_count;
     if (global_set_binding_count > 1) {
         // TODO: There are samplers to be written. Support this.
-        global_set_binding_count = 1;
         PRINT_ERROR("Global image samplers are not yet supported.");
-
-        // VkWriteDescriptorSet sampler_write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        // descriptor_writes[1] = ...
     }
 
-    vkUpdateDescriptorSets(context->device.logical_device, global_set_binding_count, descriptor_writes, 0, 0);
-
-    // Bind the global descriptor set to be updated.
+    // Global UBO descriptors are written once during shader initialization.
     vkCmdBindDescriptorSets(command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, internal->pipeline.pipeline_layout, 0, 1, &global_descriptor, 0, 0);
     return true;
 }

@@ -38,6 +38,40 @@ const u32 BIND_GROUP_SET_INDEX_GLOBAL = 0;
 // The index of the instance bind set.
 const u32 BIND_GROUP_SET_INDEX_INSTANCE = 1;
 
+static void webgpu_pass_state_reset(WEBGPU_CONTEXT* context) {
+    //START Reset per-renderpass state cache.
+    context->bound_pipeline = 0;
+    for (u32 i = 0; i < WEBGPU_SHADER_BIND_GROUPS; ++i) {
+        context->bound_bind_groups[i] = 0;
+        context->bound_dynamic_offsets[i] = 0;
+        context->bound_has_dynamic[i] = false;
+    }
+    context->bound_vertex_buffer = 0;
+    context->bound_vertex_offset = 0;
+    context->bound_index_buffer = 0;
+    context->bound_index_offset = 0;
+    context->bound_scissor_valid = false;
+    //END Reset per-renderpass state cache.
+}
+
+static void webgpu_pass_set_bind_group(WEBGPU_CONTEXT* context, WGPURenderPassEncoder pass, u32 group_index, WGPUBindGroup group, b8 has_dynamic, u32 dynamic_offset) {
+    if (group_index < WEBGPU_SHADER_BIND_GROUPS) {
+        if (context->bound_bind_groups[group_index] == group &&
+            context->bound_has_dynamic[group_index] == has_dynamic &&
+            (!has_dynamic || context->bound_dynamic_offsets[group_index] == dynamic_offset)) {
+            return;
+        }
+        context->bound_bind_groups[group_index] = group;
+        context->bound_has_dynamic[group_index] = has_dynamic;
+        context->bound_dynamic_offsets[group_index] = has_dynamic ? dynamic_offset : 0;
+    }
+    if (has_dynamic) {
+        wgpuRenderPassEncoderSetBindGroup(pass, group_index, group, 1, &dynamic_offset);
+    } else {
+        wgpuRenderPassEncoderSetBindGroup(pass, group_index, group, 0, NULL);
+    }
+}
+
 static void webgpu_shader_global_ring_destroy(RENDERER_PLUGIN* plugin, WEBGPU_SHADER* shader) {
     //START Destroy global uniform ring.
     if (shader->global_bind_group) {
@@ -203,7 +237,7 @@ static void webgpu_shader_commit_instance_ubo(WEBGPU_CONTEXT* context, SHADER* f
     ycopy_memory(internal->cpu_instance_ring + dst_offset, internal->cpu_instance_shadow + src_offset, stride);
 
     u32 dynamic_offset = (u32)dst_offset;
-    wgpuRenderPassEncoderSetBindGroup(internal->renderpass->handle, BIND_GROUP_SET_INDEX_INSTANCE, internal->instance_bind_group, 1, &dynamic_offset);
+    webgpu_pass_set_bind_group(context, internal->renderpass->handle, BIND_GROUP_SET_INDEX_INSTANCE, internal->instance_bind_group, true, dynamic_offset);
     internal->instance_draw_dirty = false;
     //END Commit per-draw instance uniform slice.
 }
@@ -312,6 +346,16 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     }
     renderer_renderbuffer_destroy(&context->object_vertex_buffer);
     renderer_renderbuffer_destroy(&context->object_index_buffer);
+
+    //START Release cached samplers.
+    for (u32 i = 0; i < context->sampler_cache_count; ++i) {
+        if (context->sampler_cache[i].handle) {
+            wgpuSamplerRelease(context->sampler_cache[i].handle);
+            context->sampler_cache[i].handle = 0;
+        }
+    }
+    context->sampler_cache_count = 0;
+    //END Release cached samplers.
 
     webgpu_swapchain_destroy(context);
 
@@ -514,7 +558,23 @@ void webgpu_renderer_scissor_set(RENDERER_PLUGIN* plugin, Vector4 rect) {
     f32 y0 = YCLAMP(rect.y, 0.0f, max_h);
     f32 x1 = YCLAMP(rect.x + rect.z, x0, max_w);
     f32 y1 = YCLAMP(rect.y + rect.w, y0, max_h);
-    wgpuRenderPassEncoderSetScissorRect(context->current_renderpass, (u32)x0, (u32)y0, (u32)(x1 - x0), (u32)(y1 - y0));
+    u32 sx = (u32)x0;
+    u32 sy = (u32)y0;
+    u32 sw = (u32)(x1 - x0);
+    u32 sh = (u32)(y1 - y0);
+    if (context->bound_scissor_valid &&
+        context->bound_scissor[0] == sx &&
+        context->bound_scissor[1] == sy &&
+        context->bound_scissor[2] == sw &&
+        context->bound_scissor[3] == sh) {
+        return;
+    }
+    context->bound_scissor[0] = sx;
+    context->bound_scissor[1] = sy;
+    context->bound_scissor[2] = sw;
+    context->bound_scissor[3] = sh;
+    context->bound_scissor_valid = true;
+    wgpuRenderPassEncoderSetScissorRect(context->current_renderpass, sx, sy, sw, sh);
 }
 
 void webgpu_renderer_scissor_reset(RENDERER_PLUGIN* plugin) {
@@ -522,7 +582,22 @@ void webgpu_renderer_scissor_reset(RENDERER_PLUGIN* plugin) {
     if (!context->current_renderpass) {
         return;
     }
-    wgpuRenderPassEncoderSetScissorRect(context->current_renderpass, 0, 0, context->current_target_width, context->current_target_height);
+    u32 sx = 0, sy = 0;
+    u32 sw = context->current_target_width;
+    u32 sh = context->current_target_height;
+    if (context->bound_scissor_valid &&
+        context->bound_scissor[0] == sx &&
+        context->bound_scissor[1] == sy &&
+        context->bound_scissor[2] == sw &&
+        context->bound_scissor[3] == sh) {
+        return;
+    }
+    context->bound_scissor[0] = sx;
+    context->bound_scissor[1] = sy;
+    context->bound_scissor[2] = sw;
+    context->bound_scissor[3] = sh;
+    context->bound_scissor_valid = true;
+    wgpuRenderPassEncoderSetScissorRect(context->current_renderpass, sx, sy, sw, sh);
 }
 
 b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_TARGET* target) {
@@ -567,6 +642,7 @@ b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
         context->current_target_width = first->width;
         context->current_target_height = first->height;
     }
+    webgpu_pass_state_reset(context);
 
     return true;
 }
@@ -574,6 +650,7 @@ b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
 b8 webgpu_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     WEBGPU_RENDERPASS* internal_data = (WEBGPU_RENDERPASS*)pass->internal_data;
+    webgpu_pass_state_reset(context);
     context->current_renderpass = 0;
     wgpuRenderPassEncoderEnd(internal_data->handle);
     wgpuRenderPassEncoderRelease(internal_data->handle);
@@ -1208,8 +1285,11 @@ b8 webgpu_renderer_shader_use(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     context->current_shader = shader;
     WEBGPU_SHADER* internal_shader = shader->internal_data;
-    internal_shader->instance_draw_dirty = true;
-    wgpuRenderPassEncoderSetPipeline(internal_shader->renderpass->handle, internal_shader->pipeline.handle);
+    if (context->bound_pipeline != internal_shader->pipeline.handle) {
+        wgpuRenderPassEncoderSetPipeline(internal_shader->renderpass->handle, internal_shader->pipeline.handle);
+        context->bound_pipeline = internal_shader->pipeline.handle;
+        internal_shader->instance_draw_dirty = true;
+    }
     return true;
 }
 
@@ -1239,6 +1319,7 @@ b8 webgpu_renderer_shader_bind_instance(RENDERER_PLUGIN* plugin, struct SHADER *
 
 b8 webgpu_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, struct SHADER *s)
 {
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     WEBGPU_SHADER* internal = s->internal_data;
 
     u32 global_set_binding_count = internal->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_GLOBAL].entryCount;
@@ -1264,7 +1345,7 @@ b8 webgpu_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, struct SHADER *
         ycopy_memory(internal->cpu_global_ring + dst_offset, internal->cpu_global_shadow, s->global_ubo_stride);
 
         u32 dynamic_offset = (u32)dst_offset;
-        wgpuRenderPassEncoderSetBindGroup(internal->renderpass->handle, BIND_GROUP_SET_INDEX_GLOBAL, internal->global_bind_group, 1, &dynamic_offset);
+        webgpu_pass_set_bind_group(context, internal->renderpass->handle, BIND_GROUP_SET_INDEX_GLOBAL, internal->global_bind_group, true, dynamic_offset);
     }
 
     return true;
@@ -1387,7 +1468,7 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
         }
         //END Check whether the textures bind group must be built or rebuilt.
 
-        wgpuRenderPassEncoderSetBindGroup(internal->renderpass->handle, BIND_GROUP_SET_INDEX_TEXTURES, object_state->instance_bind_state.textures_bind_group, 0, NULL);
+        webgpu_pass_set_bind_group(context, internal->renderpass->handle, BIND_GROUP_SET_INDEX_TEXTURES, object_state->instance_bind_state.textures_bind_group, false, 0);
     }
 
     return true;
@@ -2070,18 +2151,24 @@ b8 webgpu_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset
    WEBGPU_BUFFER* webgpu_buffer = ((WEBGPU_BUFFER*)buffer->internal_data);
    WGPUBuffer buffer_handle = webgpu_buffer->handle;
     if (buffer->type == RENDERBUFFER_TYPE_VERTEX || buffer->type == RENDERBUFFER_TYPE_VERTEX_DYNAMIC) {
-        // Bind vertex buffer at offset.
-        // element_count is a vertex count and the stride depends on the vertex layout, so bind
-        // the rest of the buffer (like Vulkan does) instead of guessing a byte size.
-        wgpuRenderPassEncoderSetVertexBuffer(internal->renderpass->handle, 0, buffer_handle, offset, WGPU_WHOLE_SIZE);
+        // Bind vertex buffer at offset (skip if already bound at the exact offset).
+        if (context->bound_vertex_buffer != buffer_handle || context->bound_vertex_offset != offset) {
+            wgpuRenderPassEncoderSetVertexBuffer(internal->renderpass->handle, 0, buffer_handle, offset, WGPU_WHOLE_SIZE);
+            context->bound_vertex_buffer = buffer_handle;
+            context->bound_vertex_offset = offset;
+        }
         if (!bind_only) {
             webgpu_shader_commit_instance_ubo(context, context->current_shader);
             wgpuRenderPassEncoderDraw(internal->renderpass->handle, element_count, 1, 0, 0);
         }
         return true;
     } else if (buffer->type == RENDERBUFFER_TYPE_INDEX) {
-        // Bind index buffer at offset.
-        wgpuRenderPassEncoderSetIndexBuffer(internal->renderpass->handle, buffer_handle, WGPUIndexFormat_Uint32, offset, element_count * sizeof(u32) );
+        // Bind index buffer at offset using WGPU_WHOLE_SIZE so cached bindings remain valid for any index count.
+        if (context->bound_index_buffer != buffer_handle || context->bound_index_offset != offset) {
+            wgpuRenderPassEncoderSetIndexBuffer(internal->renderpass->handle, buffer_handle, WGPUIndexFormat_Uint32, offset, WGPU_WHOLE_SIZE);
+            context->bound_index_buffer = buffer_handle;
+            context->bound_index_offset = offset;
+        }
         if (!bind_only) {
             webgpu_shader_commit_instance_ubo(context, context->current_shader);
             wgpuRenderPassEncoderDrawIndexed(internal->renderpass->handle, element_count, 1, 0, 0, 0);
@@ -2119,41 +2206,72 @@ static WGPUFilterMode webgpu_convert_filter_type(const char* op, E_TEXTURE_FILTE
     }
 }
 
-b8 webgpu_renderer_texture_map_resources_acquire(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map){
+b8 webgpu_renderer_texture_map_resources_acquire(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-    // Create a sampler
+    WGPUFilterMode mag_filter = webgpu_convert_filter_type("mag", map->filter_magnify);
+    WGPUFilterMode min_filter = webgpu_convert_filter_type("min", map->filter_minify);
+    WGPUAddressMode repeat_u = webgpu_convert_repeat_type("U", map->repeat_u);
+    WGPUAddressMode repeat_v = webgpu_convert_repeat_type("V", map->repeat_v);
+    WGPUAddressMode repeat_w = webgpu_convert_repeat_type("W", map->repeat_w);
+    // WebGPU requires linear filtering when maxAnisotropy > 1.
+    u16 max_anisotropy = (min_filter == WGPUFilterMode_Linear && mag_filter == WGPUFilterMode_Linear) ? 4 : 1;
+
+    //START Lookup cached sampler.
+    for (u32 i = 0; i < context->sampler_cache_count; ++i) {
+        WEBGPU_SAMPLER_CACHE_ENTRY* entry = &context->sampler_cache[i];
+        if (entry->min_filter == min_filter &&
+            entry->mag_filter == mag_filter &&
+            entry->repeat_u == repeat_u &&
+            entry->repeat_v == repeat_v &&
+            entry->repeat_w == repeat_w &&
+            entry->max_anisotropy == max_anisotropy) {
+            map->internal_data = &entry->handle;
+            return true;
+        }
+    }
+    //END Lookup cached sampler.
+
+    if (context->sampler_cache_count >= WEBGPU_MAX_CACHED_SAMPLERS) {
+        PRINT_ERROR("WebGPU sampler cache exhausted (%u entries).", WEBGPU_MAX_CACHED_SAMPLERS);
+        return false;
+    }
+
     WGPUSamplerDescriptor sampler_desc = {0};
-    // TODO: These filters should be configurable.
     sampler_desc.nextInChain = NULL;
     sampler_desc.label = (WGPUStringView){"Texture sampler", sizeof("Texture sampler") - 1};
-    sampler_desc.magFilter = webgpu_convert_filter_type("mag", map->filter_magnify);
-    sampler_desc.minFilter = webgpu_convert_filter_type("min", map->filter_minify);
-    sampler_desc.addressModeU = webgpu_convert_repeat_type("U", map->repeat_u);
-    sampler_desc.addressModeV = webgpu_convert_repeat_type("V", map->repeat_v);
-    sampler_desc.addressModeW = webgpu_convert_repeat_type("W", map->repeat_w);
-    sampler_desc.mipmapFilter = WGPUMipmapFilterMode_Linear;
+    sampler_desc.magFilter = mag_filter;
+    sampler_desc.minFilter = min_filter;
+    sampler_desc.addressModeU = repeat_u;
+    sampler_desc.addressModeV = repeat_v;
+    sampler_desc.addressModeW = repeat_w;
+    sampler_desc.mipmapFilter = (min_filter == WGPUFilterMode_Linear) ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest;
     sampler_desc.lodMinClamp = 0.0f;
     sampler_desc.lodMaxClamp = 1.0f;
     sampler_desc.compare = WGPUCompareFunction_Undefined;
-    sampler_desc.maxAnisotropy = 16;
-    map->internal_data = (WGPUSampler*)yallocate_aligned(sizeof(WGPUSampler), 8, MEMORY_TAG_TEXTURE);
-    *(WGPUSampler*)map->internal_data = wgpuDeviceCreateSampler(context->device, &sampler_desc);
+    sampler_desc.maxAnisotropy = max_anisotropy;
 
-    if (!map->internal_data) {
+    WGPUSampler sampler = wgpuDeviceCreateSampler(context->device, &sampler_desc);
+    if (!sampler) {
         PRINT_ERROR("Failed to create sampler for texture map.");
         return false;
     }
 
+    WEBGPU_SAMPLER_CACHE_ENTRY* entry = &context->sampler_cache[context->sampler_cache_count++];
+    entry->handle = sampler;
+    entry->min_filter = min_filter;
+    entry->mag_filter = mag_filter;
+    entry->repeat_u = repeat_u;
+    entry->repeat_v = repeat_v;
+    entry->repeat_w = repeat_w;
+    entry->max_anisotropy = max_anisotropy;
+    map->internal_data = &entry->handle;
     return true;
 }
-void webgpu_renderer_texture_map_resources_release(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map){
+
+void webgpu_renderer_texture_map_resources_release(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map) {
+    (void)plugin;
     if (map) {
-        if (!map->internal_data){
-            PRINT_WARNING("webgpu_renderer_texture_map_resources_release: map->internal_data is NULL, nothing to release.");
-            return;
-        }
-        wgpuSamplerRelease(*(WGPUSampler*)map->internal_data);
-        yfree(map->internal_data);
+        // Shared samplers are owned by context->sampler_cache and released on shutdown.
         map->internal_data = 0;
     }
 }

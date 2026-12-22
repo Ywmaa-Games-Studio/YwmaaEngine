@@ -388,21 +388,19 @@ b8 material_system_apply_instance(MATERIAL* m, b8 needs_update) {
                 DIRECTIONAL_LIGHT_DATA data = {0};
                 MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.dir_light, &data));
             }
-            // Point lights.
+            // Point lights (stack arrays matching light_system MAX_POINT_LIGHTS).
             u32 p_light_count = light_system_point_light_count();
+            if (p_light_count > 10) {
+                p_light_count = 10;
+            }
             if (p_light_count) {
-                // TODO: frame allocator?
-                POINT_LIGHT* p_lights = yallocate_aligned(sizeof(POINT_LIGHT) * p_light_count, 8, MEMORY_TAG_ARRAY);
+                POINT_LIGHT p_lights[10];
+                POINT_LIGHT_DATA p_light_datas[10];
                 light_system_point_lights_get(p_lights);
-
-                POINT_LIGHT_DATA* p_light_datas = yallocate_aligned(sizeof(POINT_LIGHT_DATA) * p_light_count, 8, MEMORY_TAG_ARRAY);
                 for (u32 i = 0; i < p_light_count; ++i) {
                     p_light_datas[i] = p_lights[i].data;
                 }
-
                 MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.p_lights, p_light_datas));
-                yfree(p_light_datas);
-                yfree(p_lights);
             }
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.num_p_lights, &p_light_count));
         } else if (m->shader_id == state_ptr->ui_shader_id) {

@@ -44,6 +44,7 @@ typedef struct RENDER_VIEW_PICK_INTERNAL_DATA {
     b8* instance_updated;
 
     i16 mouse_x, mouse_y;
+    b8 pick_dirty;
     // u32 render_mode;
 } RENDER_VIEW_PICK_INTERNAL_DATA;
 
@@ -59,8 +60,11 @@ b8 on_mouse_moved(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT eve
         i16 y = event_data.data.i16[1];
         i16 x = event_data.data.i16[0];
 
-        data->mouse_x = x;
-        data->mouse_y = y;
+        if (x != data->mouse_x || y != data->mouse_y) {
+            data->mouse_x = x;
+            data->mouse_y = y;
+            data->pick_dirty = true;
+        }
 
         return true;
     }
@@ -187,6 +191,7 @@ b8 render_view_pick_on_create(struct RENDER_VIEW* self) {
         data->world_shader_info.view = Matrice4_identity();
 
         data->instance_count = 0;
+        data->pick_dirty = false;
 
         yzero_memory(&data->color_target_attachment_texture, sizeof(TEXTURE));
         yzero_memory(&data->depth_target_attachment_texture, sizeof(TEXTURE));
@@ -231,6 +236,7 @@ void render_view_pick_on_resize(struct RENDER_VIEW* self, u32 width, u32 height)
 
     self->width = width;
     self->height = height;
+    data->pick_dirty = true;
 
     // UI
     data->ui_shader_info.projection = Matrice4_orthographic(0.0f, (f32)width, (f32)height, 0.0f, data->ui_shader_info.near_clip, data->ui_shader_info.far_clip);
@@ -327,183 +333,192 @@ void render_view_pick_on_packet_destroy(const struct RENDER_VIEW* self, struct R
 }
 
 b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index) {
+    (void)render_target_index;
+#ifdef YPLATFORM_WEB
+    // Pixel readback is disabled on Web, so skip both pick passes completely.
+    (void)self;
+    (void)packet;
+    (void)frame_number;
+    return true;
+#else
     RENDER_VIEW_PICK_INTERNAL_DATA* data = self->internal_data;
+    if (!data->pick_dirty) {
+        return true;
+    }
 
     u32 p = 0;
     RENDERPASS* pass = &self->passes[p];  // First pass
 
-    if (render_target_index == 0) {
-        // Reset.
-        u64 count = darray_length(data->instance_updated);
-        for (u64 i = 0; i < count; ++i) {
-            data->instance_updated[i] = false;
-        }
+    // Reset.
+    u64 count = darray_length(data->instance_updated);
+    for (u64 i = 0; i < count; ++i) {
+        data->instance_updated[i] = false;
+    }
 
-        if (!renderer_renderpass_begin(pass, &pass->targets[render_target_index])) {
-            PRINT_ERROR("render_view_ui_on_render pass index %u failed to start.", p);
+    if (!renderer_renderpass_begin(pass, &pass->targets[0])) {
+        PRINT_ERROR("render_view_ui_on_render pass index %u failed to start.", p);
+        return false;
+    }
+
+    PICK_PACKET_DATA* packet_data = (PICK_PACKET_DATA*)packet->extended_data;
+
+    i32 current_instance_id = 0;
+
+    // World
+    if (!shader_system_use_by_id(data->world_shader_info.s->id)) {
+        PRINT_ERROR("Failed to use world pick shader. Render frame failed.");
+        return false;
+    }
+
+    // Apply globals
+    if (!shader_system_uniform_set_by_index(data->world_shader_info.projection_location, &data->world_shader_info.projection)) {
+        PRINT_ERROR("Failed to apply projection matrix");
+    }
+    if (!shader_system_uniform_set_by_index(data->world_shader_info.view_location, &data->world_shader_info.view)) {
+        PRINT_ERROR("Failed to apply view matrix");
+    }
+    shader_system_apply_global();
+
+    // Draw geometries. Start from 0 since world geometries are added first, and stop at the world geometry count.
+    u32 world_geometry_count = !packet_data->world_mesh_data ? 0 : darray_length(packet_data->world_mesh_data);
+    for (u32 i = 0; i < world_geometry_count; ++i) {
+        GEOMETRY_RENDER_DATA* geo = &packet->geometries[i];
+        current_instance_id = geo->unique_id;
+
+        shader_system_bind_instance(current_instance_id);
+
+        // Get color based on id
+        Vector3 id_color;
+        u32 r, g, b;
+        u32_to_rgb(geo->unique_id, &r, &g, &b);
+        rgb_u32_to_Vector3(r, g, b, &id_color);
+        if (!shader_system_uniform_set_by_index(data->world_shader_info.id_color_location, &id_color)) {
+            PRINT_ERROR("Failed to apply id color uniform.");
             return false;
         }
 
-        PICK_PACKET_DATA* packet_data = (PICK_PACKET_DATA*)packet->extended_data;
+        b8 needs_update = !data->instance_updated[current_instance_id];
+        shader_system_apply_instance(needs_update);
+        data->instance_updated[current_instance_id] = true;
 
-        i32 current_instance_id = 0;
+        // Apply the locals
+        if (!shader_system_uniform_set_by_index(data->world_shader_info.model_location, &geo->model)) {
+            PRINT_ERROR("Failed to apply model matrix for world geometry.");
+        }
 
-        // World
-        if (!shader_system_use_by_id(data->world_shader_info.s->id)) {
-            PRINT_ERROR("Failed to use world pick shader. Render frame failed.");
+        // Draw it.
+        renderer_geometry_draw(&packet->geometries[i]);
+    }
+
+    if (!renderer_renderpass_end(pass)) {
+        PRINT_ERROR("render_view_ui_on_render pass index %u failed to end.", p);
+        return false;
+    }
+    if (!shader_system_after_renderpass(data->world_shader_info.s->id)) {
+        PRINT_ERROR("render_view_ui_on_render pass index %u failed to end.", p);
+        return false;
+    }
+
+    p++;
+    pass = &self->passes[p];  // Second pass
+
+    if (!renderer_renderpass_begin(pass, &pass->targets[0])) {
+        PRINT_ERROR("render_view_ui_on_render pass index %u failed to start.", p);
+        return false;
+    }
+
+    // UI
+    if (!shader_system_use_by_id(data->ui_shader_info.s->id)) {
+        PRINT_ERROR("Failed to use material shader. Render frame failed.");
+        return false;
+    }
+
+    // Apply globals
+    if (!shader_system_uniform_set_by_index(data->ui_shader_info.projection_location, &data->ui_shader_info.projection)) {
+        PRINT_ERROR("Failed to apply projection matrix");
+    }
+    if (!shader_system_uniform_set_by_index(data->ui_shader_info.view_location, &data->ui_shader_info.view)) {
+        PRINT_ERROR("Failed to apply view matrix");
+    }
+    shader_system_apply_global();
+
+    // Draw geometries. Start off where world geometries left off.
+    for (u32 i = world_geometry_count; i < packet->geometry_count; ++i) {
+        GEOMETRY_RENDER_DATA* geo = &packet->geometries[i];
+        current_instance_id = geo->unique_id;
+
+        shader_system_bind_instance(current_instance_id);
+
+        // Get color based on id
+        Vector3 id_color;
+        u32 r, g, b;
+        u32_to_rgb(geo->unique_id, &r, &g, &b);
+        rgb_u32_to_Vector3(r, g, b, &id_color);
+        if (!shader_system_uniform_set_by_index(data->ui_shader_info.id_color_location, &id_color)) {
+            PRINT_ERROR("Failed to apply id color uniform.");
             return false;
         }
 
-        // Apply globals
-        if (!shader_system_uniform_set_by_index(data->world_shader_info.projection_location, &data->world_shader_info.projection)) {
-            PRINT_ERROR("Failed to apply projection matrix");
-        }
-        if (!shader_system_uniform_set_by_index(data->world_shader_info.view_location, &data->world_shader_info.view)) {
-            PRINT_ERROR("Failed to apply view matrix");
-        }
-        shader_system_apply_global();
+        b8 needs_update = !data->instance_updated[current_instance_id];
+        shader_system_apply_instance(needs_update);
+        data->instance_updated[current_instance_id] = true;
 
-        // Draw geometries. Start from 0 since world geometries are added first, and stop at the world geometry count.
-        u32 world_geometry_count = !packet_data->world_mesh_data ? 0 : darray_length(packet_data->world_mesh_data);
-        for (u32 i = 0; i < world_geometry_count; ++i) {
-            GEOMETRY_RENDER_DATA* geo = &packet->geometries[i];
-            current_instance_id = geo->unique_id;
-
-            shader_system_bind_instance(current_instance_id);
-
-            // Get color based on id
-            Vector3 id_color;
-            u32 r, g, b;
-            u32_to_rgb(geo->unique_id, &r, &g, &b);
-            rgb_u32_to_Vector3(r, g, b, &id_color);
-            if (!shader_system_uniform_set_by_index(data->world_shader_info.id_color_location, &id_color)) {
-                PRINT_ERROR("Failed to apply id color uniform.");
-                return false;
-            }
-
-            b8 needs_update = !data->instance_updated[current_instance_id];
-            shader_system_apply_instance(needs_update);
-            data->instance_updated[current_instance_id] = true;
-
-            // Apply the locals
-            if (!shader_system_uniform_set_by_index(data->world_shader_info.model_location, &geo->model)) {
-                PRINT_ERROR("Failed to apply model matrix for world geometry.");
-            }
-
-            // Draw it.
-            renderer_geometry_draw(&packet->geometries[i]);
+        // Apply the locals
+        if (!shader_system_uniform_set_by_index(data->ui_shader_info.model_location, &geo->model)) {
+            PRINT_ERROR("Failed to apply model matrix for text");
         }
 
-        if (!renderer_renderpass_end(pass)) {
-            PRINT_ERROR("render_view_ui_on_render pass index %u failed to end.", p);
-            return false;
-        }
-        if (!shader_system_after_renderpass(data->world_shader_info.s->id)) {
-            PRINT_ERROR("render_view_ui_on_render pass index %u failed to end.", p);
+        // Draw it.
+        renderer_geometry_draw(&packet->geometries[i]);
+    }
+
+    // Draw bitmap text
+    for (u32 i = 0; i < packet_data->text_count; ++i) {
+        UI_TEXT* text = packet_data->texts[i];
+        current_instance_id = text->unique_id;
+        shader_system_bind_instance(current_instance_id);
+
+        // Get color based on id
+        Vector3 id_color;
+        u32 r, g, b;
+        u32_to_rgb(text->unique_id, &r, &g, &b);
+        rgb_u32_to_Vector3(r, g, b, &id_color);
+        if (!shader_system_uniform_set_by_index(data->ui_shader_info.id_color_location, &id_color)) {
+            PRINT_ERROR("Failed to apply id color uniform.");
             return false;
         }
 
-        p++;
-        pass = &self->passes[p];  // Second pass
+        shader_system_apply_instance(true);
 
-        if (!renderer_renderpass_begin(pass, &pass->targets[render_target_index])) {
-            PRINT_ERROR("render_view_ui_on_render pass index %u failed to start.", p);
-            return false;
+        // Apply the locals
+        Matrice4 model = transform_world_get(&text->transform);
+        if (!shader_system_uniform_set_by_index(data->ui_shader_info.model_location, &model)) {
+            PRINT_ERROR("Failed to apply model matrix for text");
         }
 
-        // UI
-        if (!shader_system_use_by_id(data->ui_shader_info.s->id)) {
-            PRINT_ERROR("Failed to use material shader. Render frame failed.");
-            return false;
-        }
+        ui_text_draw(text);
+    }
 
-        // Apply globals
-        if (!shader_system_uniform_set_by_index(data->ui_shader_info.projection_location, &data->ui_shader_info.projection)) {
-            PRINT_ERROR("Failed to apply projection matrix");
-        }
-        if (!shader_system_uniform_set_by_index(data->ui_shader_info.view_location, &data->ui_shader_info.view)) {
-            PRINT_ERROR("Failed to apply view matrix");
-        }
-        shader_system_apply_global();
-
-        // Draw geometries. Start off where world geometries left off.
-        for (u32 i = world_geometry_count; i < packet->geometry_count; ++i) {
-            GEOMETRY_RENDER_DATA* geo = &packet->geometries[i];
-            current_instance_id = geo->unique_id;
-
-            shader_system_bind_instance(current_instance_id);
-
-            // Get color based on id
-            Vector3 id_color;
-            u32 r, g, b;
-            u32_to_rgb(geo->unique_id, &r, &g, &b);
-            rgb_u32_to_Vector3(r, g, b, &id_color);
-            if (!shader_system_uniform_set_by_index(data->ui_shader_info.id_color_location, &id_color)) {
-                PRINT_ERROR("Failed to apply id color uniform.");
-                return false;
-            }
-
-            b8 needs_update = !data->instance_updated[current_instance_id];
-            shader_system_apply_instance(needs_update);
-            data->instance_updated[current_instance_id] = true;
-
-            // Apply the locals
-            if (!shader_system_uniform_set_by_index(data->ui_shader_info.model_location, &geo->model)) {
-                PRINT_ERROR("Failed to apply model matrix for text");
-            }
-
-            // Draw it.
-            renderer_geometry_draw(&packet->geometries[i]);
-        }
-
-        // Draw bitmap text
-        for (u32 i = 0; i < packet_data->text_count; ++i) {
-            UI_TEXT* text = packet_data->texts[i];
-            current_instance_id = text->unique_id;
-            shader_system_bind_instance(current_instance_id);
-
-            // Get color based on id
-            Vector3 id_color;
-            u32 r, g, b;
-            u32_to_rgb(text->unique_id, &r, &g, &b);
-            rgb_u32_to_Vector3(r, g, b, &id_color);
-            if (!shader_system_uniform_set_by_index(data->ui_shader_info.id_color_location, &id_color)) {
-                PRINT_ERROR("Failed to apply id color uniform.");
-                return false;
-            }
-
-            shader_system_apply_instance(true);
-
-            // Apply the locals
-            Matrice4 model = transform_world_get(&text->transform);
-            if (!shader_system_uniform_set_by_index(data->ui_shader_info.model_location, &model)) {
-                PRINT_ERROR("Failed to apply model matrix for text");
-            }
-
-            ui_text_draw(text);
-        }
-
-        if (!renderer_renderpass_end(pass)) {
-            PRINT_ERROR("render_view_ui_on_render pass index %u failed to end.", p);
-            return false;
-        }
-        if (!shader_system_after_renderpass(data->ui_shader_info.s->id)) {
-            PRINT_ERROR("render_view_ui_on_render pass index %u failed to end.", p);
-            return false;
-        }
+    if (!renderer_renderpass_end(pass)) {
+        PRINT_ERROR("render_view_ui_on_render pass index %u failed to end.", p);
+        return false;
+    }
+    if (!shader_system_after_renderpass(data->ui_shader_info.s->id)) {
+        PRINT_ERROR("render_view_ui_on_render pass index %u failed to end.", p);
+        return false;
     }
 
     // Read pixel data.
     // Read the pixel at the mouse coordinate.
     u8 pixel_rgba[4] = {0};
     u8* pixel = &pixel_rgba[0];
-#ifndef YPLATFORM_WEB //TODO: reading texture in web with webgpu doesn't work
     TEXTURE* t = &data->color_target_attachment_texture;
     // Clamp to image size
     u16 x_coord = YCLAMP(data->mouse_x, 0, self->width - 1);
     u16 y_coord = YCLAMP(data->mouse_y, 0, self->height - 1);
     renderer_texture_read_pixel(t, x_coord, y_coord, &pixel);
-#endif
+    data->pick_dirty = false;
+
     // Extract the id from the sampled color.
     u32 id = INVALID_ID;
     rgbu_to_u32(pixel[0], pixel[1], pixel[2], &id);
@@ -517,6 +532,7 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     event_fire(EVENT_CODE_OBJECT_HOVER_ID_CHANGED, 0, context);
 
     return true;
+#endif
 }
 
 b8 render_view_pick_attachment_target_regenerate(struct RENDER_VIEW* self, u32 pass_index, struct RENDER_TARGET_ATTACHMENT* attachment) {

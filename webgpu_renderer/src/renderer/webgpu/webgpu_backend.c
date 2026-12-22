@@ -307,6 +307,9 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     // Destroy in the opposite order of creation.
 
+    if (context->pick_readback_buffer.internal_data) {
+        renderer_renderbuffer_destroy(&context->pick_readback_buffer);
+    }
     renderer_renderbuffer_destroy(&context->object_vertex_buffer);
     renderer_renderbuffer_destroy(&context->object_index_buffer);
 
@@ -2426,21 +2429,18 @@ void webgpu_renderer_texture_read_pixel(RENDERER_PLUGIN* plugin, TEXTURE* t, u32
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
 
-    //WGPUTextureFormat image_format = webgpu_channel_count_to_format(t->channel_count, WGPUTextureFormat_RGBA8Unorm);
-
-    // TODO: creating a buffer every time isn't great. Could optimize this by creating a buffer once
-    // and just reusing it.
-    // Create a staging buffer and load data into it.
-    RENDER_BUFFER staging;
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_READ, 256, false, &staging)) {
-        PRINT_ERROR("Failed to create staging buffer for texture pixel read.");
-        return;
+    // Lazily create and reuse a persistent 256-byte readback staging buffer.
+    if (!context->pick_readback_buffer.internal_data) {
+        if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_READ, 256, false, &context->pick_readback_buffer)) {
+            PRINT_ERROR("Failed to create persistent staging buffer for texture pixel read.");
+            return;
+        }
     }
 
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(context->device, NULL);
 
     // Copy the data to the buffer.
-    webgpu_image_copy_pixel_to_buffer(t->type, image, t->channel_count, ((WEBGPU_BUFFER*)staging.internal_data)->handle, x, y, &encoder);
+    webgpu_image_copy_pixel_to_buffer(t->type, image, t->channel_count, ((WEBGPU_BUFFER*)context->pick_readback_buffer.internal_data)->handle, x, y, &encoder);
 
     WGPUCommandBuffer cmd_buffer = wgpuCommandEncoderFinish(encoder, NULL);
     wgpuQueueSubmit(context->queue, 1, &cmd_buffer);
@@ -2448,12 +2448,9 @@ void webgpu_renderer_texture_read_pixel(RENDERER_PLUGIN* plugin, TEXTURE* t, u32
     wgpuCommandBufferRelease(cmd_buffer);
     wgpuCommandEncoderRelease(encoder);
 
-
-    if (!webgpu_buffer_read(plugin, &staging, 0, sizeof(u8) * 4, (void**)out_rgba)) {
+    if (!webgpu_buffer_read(plugin, &context->pick_readback_buffer, 0, sizeof(u8) * 4, (void**)out_rgba)) {
         PRINT_ERROR("webgpu_buffer_read failed.");
     }
-
-    renderer_renderbuffer_destroy(&staging);
 }
 
 void webgpu_renderer_texture_destroy(RENDERER_PLUGIN* plugin, TEXTURE* texture){

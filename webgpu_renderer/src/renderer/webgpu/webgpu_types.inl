@@ -314,6 +314,7 @@ typedef struct WEBGPU_CONTEXT {
 
     RENDER_BUFFER object_vertex_buffer;
     RENDER_BUFFER object_index_buffer;
+    RENDER_BUFFER pick_readback_buffer;
 
     // TODO: make dynamic
     WEBGPU_GEOMETRY_DATA geometries[WEBGPU_MAX_GEOMETRY_COUNT];

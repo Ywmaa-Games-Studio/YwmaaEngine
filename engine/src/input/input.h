@@ -187,6 +187,27 @@ YAPI b8 input_was_key_released(E_KEYS key);
 YAPI b8 input_was_key_pressed(E_KEYS key);
 
 void input_process_key(E_KEYS key, b8 pressed);
+/**
+ * @brief Text the platform typed (EVENT_CODE_KEY_CHAR). Call right after input_process_key for
+ * the key that produced it, so the character repeats with that key. Platforms pass only the
+ * first press: the engine times repeats itself, the same on every platform.
+ */
+void input_process_char(u32 codepoint);
+
+/**
+ * @brief Key repeat timing, for EVENT_CODE_KEY_REPEATED and repeated characters. Platforms that
+ * know the user's setting (Wayland's repeat_info) set it; the default is 0.5 s, 30 per second.
+ * A rate of 0 turns repeat off.
+ */
+void input_key_repeat_set(f32 delay_seconds, f32 rate_per_second);
+/** @brief When enabled, repeats also trigger keymap press bindings. Off by default. */
+YAPI void input_key_repeats_enable(b8 enabled);
+/**
+ * @brief While suspended, keymaps (press, release and hold bindings) don't run; key state and
+ * events still update. The UI suspends them while a text box has keyboard focus.
+ */
+YAPI void input_keymaps_suspend(b8 suspended);
+YAPI b8 input_keymaps_suspended(void);
 
 // mouse input
 YAPI b8 input_is_button_just_pressed(E_BUTTONS button);

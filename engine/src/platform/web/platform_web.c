@@ -167,6 +167,22 @@ static EM_BOOL wheel_callback(int eventType, const EmscriptenWheelEvent *e, void
     return EM_TRUE;
 }
 
+// The codepoint of a one-character UTF-8 string ("a", "ب"), or 0 for key names like "Enter".
+static u32 single_codepoint(const char* s) {
+    const u8* b = (const u8*)s;
+    u32 cp, n;
+    if (b[0] < 0x80) { cp = b[0]; n = 1; }
+    else if ((b[0] & 0xE0) == 0xC0) { cp = b[0] & 0x1F; n = 2; }
+    else if ((b[0] & 0xF0) == 0xE0) { cp = b[0] & 0x0F; n = 3; }
+    else if ((b[0] & 0xF8) == 0xF0) { cp = b[0] & 0x07; n = 4; }
+    else return 0;
+    for (u32 i = 1; i < n; ++i) {
+        if ((b[i] & 0xC0) != 0x80) return 0;
+        cp = (cp << 6) | (b[i] & 0x3F);
+    }
+    return b[n] == 0 ? cp : 0;
+}
+
 bool key_callback(int eventType, const EmscriptenKeyboardEvent *e, void *userData) {
     int dom_pk_code = emscripten_compute_dom_pk_code(e->code);
     E_KEYS key = translate_keycode(dom_pk_code);
@@ -174,8 +190,16 @@ bool key_callback(int eventType, const EmscriptenKeyboardEvent *e, void *userDat
     // While an HTML UI element has focus, key presses are its (typing, Enter on a button).
     // Releases still go through, so no key stays held in the engine.
     if (pressed && web_ui_has_focus()) return 0;
+    // Browser repeats are dropped: the engine times repeats itself.
+    if (pressed && e->repeat) return 0;
     // Pass to the input subsystem for processing.
     input_process_key(key, pressed);
+    // Text for engine-drawn text boxes. (HTML text boxes are real <input>s with the browser's
+    // IME.) Ctrl/Meta shortcuts don't type; AltGr (Ctrl+Alt) does.
+    if (pressed && (!e->ctrlKey || e->altKey) && !e->metaKey) {
+        u32 codepoint = single_codepoint(e->key);
+        if (codepoint) input_process_char(codepoint);
+    }
   //printf("%s, key: \"%s\" (printable: %s), code: \"%s\" = %s (%d), location: %i,%s%s%s%s repeat: %d, locale: \"%s\", char: \"%s\", charCode: %u (interpreted: %d), keyCode: %s(%u), which: %u\n",
   //  emscripten_event_type_to_string(eventType), e->key, emscripten_key_event_is_printable_character(e) ? "true" : "false", e->code,
   //  emscripten_dom_pk_code_to_string(dom_pk_code), dom_pk_code, e->location,

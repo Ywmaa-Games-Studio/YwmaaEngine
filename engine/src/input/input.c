@@ -5,6 +5,7 @@
 #include "input/keymap.h"
 #include "core/frame_data.h"
 #include "data_structures/stack.h"
+#include "platform/platform.h"
 
 typedef struct KEYBOARD_STATE {
     b8 keys[256];
@@ -40,12 +41,89 @@ typedef struct INPUT_STATE {
     XR_STATE xr_previous;
     STACK keymap_stack;
     // KEYMAP active_keymap;
+    b8 keymaps_suspended;
+
+    // Key repeat, timed here so every platform repeats the same way.
+    f32 repeat_delay;
+    f32 repeat_interval;  // 0: no repeat
+    b8 repeats_run_keymaps;
+    E_KEYS repeat_key;       // the last non-modifier key pressed; KEYS_MAX_KEYS when none
+    u32 repeat_codepoint;    // the character it typed, 0 if none
+    f64 repeat_next_time;
 } INPUT_STATE;
 
 // Internal input state pointer
 static INPUT_STATE* state_ptr;
 
 static b8 check_modifiers(KEYMAP_MODIFIER modifiers);
+static void keymaps_run(E_KEYS key, b8 pressed);
+
+static b8 key_is_modifier(E_KEYS key) {
+    switch (key) {
+        case KEY_SHIFT: case KEY_LSHIFT: case KEY_RSHIFT:
+        case KEY_CONTROL: case KEY_LCONTROL: case KEY_RCONTROL:
+        case KEY_LALT: case KEY_RALT: case KEY_LSUPER: case KEY_RSUPER:
+        case KEY_CAPITAL: case KEY_NUMLOCK:
+            return true;
+        default:
+            return false;
+    }
+}
+
+//START Repeat and characters
+void input_key_repeat_set(f32 delay_seconds, f32 rate_per_second) {
+    if (!state_ptr) return;
+    state_ptr->repeat_delay = delay_seconds > 0.0f ? delay_seconds : 0.0f;
+    state_ptr->repeat_interval = rate_per_second > 0.0f ? 1.0f / rate_per_second : 0.0f;
+}
+
+void input_key_repeats_enable(b8 enabled) {
+    if (state_ptr) state_ptr->repeats_run_keymaps = enabled;
+}
+
+void input_keymaps_suspend(b8 suspended) {
+    if (state_ptr) state_ptr->keymaps_suspended = suspended;
+}
+
+b8 input_keymaps_suspended(void) {
+    return state_ptr ? state_ptr->keymaps_suspended : false;
+}
+
+static void char_fire(u32 codepoint) {
+    EVENT_CONTEXT context = {0};
+    context.data.u32[0] = codepoint;
+    event_fire(EVENT_CODE_KEY_CHAR, 0, context);
+}
+
+void input_process_char(u32 codepoint) {
+    if (!state_ptr) return;
+    // No control characters (C0, DEL, C1); keys like Backspace and Enter arrive as keys.
+    if (codepoint < 0x20 || (codepoint >= 0x7F && codepoint <= 0x9F) || codepoint > 0x10FFFF) return;
+    if (state_ptr->repeat_key != KEYS_MAX_KEYS) state_ptr->repeat_codepoint = codepoint;
+    char_fire(codepoint);
+}
+
+// Fires the repeats that are due. Called every frame.
+static void repeat_update(void) {
+    E_KEYS key = state_ptr->repeat_key;
+    if (key == KEYS_MAX_KEYS || state_ptr->repeat_interval <= 0.0f) return;
+    if (!state_ptr->keyboard_current.keys[key]) {
+        state_ptr->repeat_key = KEYS_MAX_KEYS;
+        return;
+    }
+    f64 now = platform_get_absolute_time();
+    // At most a few per frame, so a long frame doesn't type a burst.
+    for (u32 i = 0; i < 4 && now >= state_ptr->repeat_next_time; ++i) {
+        state_ptr->repeat_next_time += state_ptr->repeat_interval;
+        EVENT_CONTEXT context = {0};
+        context.data.u16[0] = key;
+        event_fire(EVENT_CODE_KEY_REPEATED, 0, context);
+        if (state_ptr->repeats_run_keymaps) keymaps_run(key, true);
+        if (state_ptr->repeat_codepoint) char_fire(state_ptr->repeat_codepoint);
+    }
+    if (now >= state_ptr->repeat_next_time) state_ptr->repeat_next_time = now + state_ptr->repeat_interval;
+}
+//END Repeat and characters
 
 b8 input_system_init(u64* memory_requirement, void* state, void* config) {
     *memory_requirement = sizeof(INPUT_STATE);
@@ -58,6 +136,8 @@ b8 input_system_init(u64* memory_requirement, void* state, void* config) {
     // Create the keymap stack and an active keymap to apply to.
     stack_create(&state_ptr->keymap_stack, sizeof(KEYMAP));
     // state_ptr->active_keymap = keymap_create();
+    state_ptr->repeat_key = KEYS_MAX_KEYS;
+    input_key_repeat_set(0.5f, 30.0f);
 
     PRINT_INFO("Input subsystem initialized.");
 
@@ -74,8 +154,10 @@ void input_update(const struct FRAME_DATA* p_frame_data) {
         return;
     }
 
+    repeat_update();
+
     // Handle hold bindings.
-    for (u32 k = 0; k < KEYS_MAX_KEYS; ++k) {
+    for (u32 k = 0; k < KEYS_MAX_KEYS && !state_ptr->keymaps_suspended; ++k) {
         E_KEYS key = (E_KEYS)k;
         if (input_is_key_pressed(key) && input_was_key_pressed(key)) {
             u32 map_count = state_ptr->keymap_stack.element_count;
@@ -156,6 +238,27 @@ void input_process_key(E_KEYS key, b8 pressed) {
         // Update internal state.
         state_ptr->keyboard_current.keys[key] = pressed;
 
+        if (pressed && !key_is_modifier(key)) {
+            state_ptr->repeat_key = key;
+            state_ptr->repeat_codepoint = 0;  // input_process_char sets it, if the key types
+            state_ptr->repeat_next_time = platform_get_absolute_time() + state_ptr->repeat_delay;
+        } else if (!pressed && key == state_ptr->repeat_key) {
+            state_ptr->repeat_key = KEYS_MAX_KEYS;
+        }
+
+        keymaps_run(key, pressed);
+
+        // Fire off an event for immediate processing.
+        EVENT_CONTEXT context;
+        context.data.u16[0] = key;
+        event_fire(pressed ? EVENT_CODE_KEY_PRESSED : EVENT_CODE_KEY_RELEASED, 0, context);
+    }
+}
+
+// Press and release bindings, top of the keymap stack down.
+static void keymaps_run(E_KEYS key, b8 pressed) {
+    if (state_ptr->keymaps_suspended) return;
+    {
         // Check for key bindings
         // Iterate keymaps top-down on the stack.
         u32 map_count = state_ptr->keymap_stack.element_count;
@@ -186,11 +289,6 @@ void input_process_key(E_KEYS key, b8 pressed) {
                 break;
             }
         }
-
-        // Fire off an event for immediate processing.
-        EVENT_CONTEXT context;
-        context.data.u16[0] = key;
-        event_fire(pressed ? EVENT_CODE_KEY_PRESSED : EVENT_CODE_KEY_RELEASED, 0, context);
     }
 }
 

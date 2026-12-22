@@ -181,6 +181,18 @@ typedef xcb_void_cookie_t (* PFN_xcb_destroy_window) (xcb_connection_t*, xcb_win
 typedef int (* PFN_xcb_flush) (xcb_connection_t*);
 typedef xcb_generic_event_t* (* PFN_xcb_poll_for_event) (xcb_connection_t*);
 
+// Keyboard: report held keys once, not as release/press pairs.
+typedef Bool (* PFN_XkbSetDetectableAutoRepeat_live)(Display*, Bool, Bool*);
+
+// Clipboard (selections)
+typedef xcb_void_cookie_t (* PFN_xcb_set_selection_owner)(xcb_connection_t*, xcb_window_t, xcb_atom_t, xcb_timestamp_t);
+typedef xcb_void_cookie_t (* PFN_xcb_convert_selection)(xcb_connection_t*, xcb_window_t, xcb_atom_t, xcb_atom_t, xcb_atom_t, xcb_timestamp_t);
+typedef xcb_void_cookie_t (* PFN_xcb_send_event)(xcb_connection_t*, uint8_t, xcb_window_t, uint32_t, const char*);
+typedef xcb_get_property_cookie_t (* PFN_xcb_get_property)(xcb_connection_t*, uint8_t, xcb_window_t, xcb_atom_t, xcb_atom_t, uint32_t, uint32_t);
+typedef xcb_get_property_reply_t* (* PFN_xcb_get_property_reply)(xcb_connection_t*, xcb_get_property_cookie_t, xcb_generic_error_t**);
+typedef void* (* PFN_xcb_get_property_value)(const xcb_get_property_reply_t*);
+typedef int (* PFN_xcb_get_property_value_length)(const xcb_get_property_reply_t*);
+
 
 /* typedef Bool (* PFN_XF86VidModeQueryExtension)(Display*,int*,int*);
 typedef Bool (* PFN_XF86VidModeGetGammaRamp)(Display*,int,int,unsigned short*,unsigned short*,unsigned short*);
@@ -262,6 +274,15 @@ extern PFN_xcb_map_window loader_xcb_map_window;
 extern PFN_xcb_flush loader_xcb_flush;
 extern PFN_xcb_destroy_window loader_xcb_destroy_window;
 extern PFN_xcb_poll_for_event loader_xcb_poll_for_event;
+
+extern PFN_XkbSetDetectableAutoRepeat_live loader_XkbSetDetectableAutoRepeat;
+extern PFN_xcb_set_selection_owner loader_xcb_set_selection_owner;
+extern PFN_xcb_convert_selection loader_xcb_convert_selection;
+extern PFN_xcb_send_event loader_xcb_send_event;
+extern PFN_xcb_get_property loader_xcb_get_property;
+extern PFN_xcb_get_property_reply loader_xcb_get_property_reply;
+extern PFN_xcb_get_property_value loader_xcb_get_property_value;
+extern PFN_xcb_get_property_value_length loader_xcb_get_property_value_length;
 
 #ifdef X11_DYNAMIC_LOAD_IMPLEMENTATION
 #undef X11_DYNAMIC_LOAD_IMPLEMENTATION

@@ -626,6 +626,7 @@ b8 ymutex_unlock(YMUTEX* mutex) {
 // if X11 is loaded dynamically then define this
 #define X11_DYNAMIC_LOAD_IMPLEMENTATION
 #include "../../../thirdparty/x11_loader/X11_loader.h"
+#include "keysym_unicode.h"
 
 
 typedef struct X11_HANDLE_INFO {
@@ -696,6 +697,12 @@ b8 platform_x11_system_startup(
     if (loader_xcb_connection_has_error(platform_state->handle.connection)) {
         PRINT_ERROR("Failed to connect to X server via XCB.");
         return false;
+    }
+
+    // Held keys send repeated presses only, not release/press pairs; the engine drops them
+    // and times its own repeats.
+    if (loader_XkbSetDetectableAutoRepeat) {
+        loader_XkbSetDetectableAutoRepeat(platform_state->display, True, 0);
     }
 
     // Get data from the X server
@@ -839,9 +846,22 @@ b8 platform_x11_pump_messages(void) {
                         0/* code & ShiftMask ? 1 : 0 */);
 
                     E_KEYS key = translate_keycode(key_sym);
+                    // Already down: an auto-repeat. The engine repeats keys itself.
+                    if (pressed && input_is_key_pressed(key)) break;
 
                     // Pass to the input subsystem for processing.
                     input_process_key(key, pressed);
+
+                    // Typed text: the keysym for the layout group, shift level and caps lock
+                    // in the event's state. Ctrl shortcuts don't type; AltGr is Mod5, not Ctrl.
+                    if (pressed && loader_XkbLookupKeySym && !(kb_event->state & XCB_MOD_MASK_CONTROL)) {
+                        unsigned int consumed = 0;
+                        KeySym typed = 0;
+                        if (loader_XkbLookupKeySym(state->display, (KeyCode)code, kb_event->state, &consumed, &typed)) {
+                            u32 codepoint = x11_keysym_to_unicode(typed);
+                            if (codepoint) input_process_char(codepoint);
+                        }
+                    }
                 } break;
                 case XCB_BUTTON_PRESS:
                 case XCB_BUTTON_RELEASE: {
@@ -1221,6 +1241,9 @@ static E_KEYS translate_keycode(u32 x_keycode) {
 #define WAYLAND_DYNAMIC_LOAD_IMPLEMENTATION
 #include "wayland/wayland_loader/wayland_loader.h"
 #include "wayland/xdg-shell.h"
+#include "wayland/xkb_loader.h"
+#include <sys/mman.h>
+#include <unistd.h>
 
 typedef struct WAYLAND_HANDLE_INFO {
     struct wl_display* display;
@@ -1248,6 +1271,12 @@ typedef struct WAYLAND_PLATFORM_STATE {
     b8 closed;
     b8 resized;
     b8 has_focus;
+
+    // Typed text: the compositor's keymap through xkbcommon (0 when it isn't available).
+    XKB_LOADER xkb;
+    struct xkb_context* xkb_context;
+    struct xkb_keymap* xkb_keymap;
+    struct xkb_state* xkb_state;
 } WAYLAND_PLATFORM_STATE;
 
 // Wayland protocol handlers
@@ -1421,8 +1450,33 @@ E_KEYS translate_keysym(uint32_t key) {
 
 // Keyboard input handling
 static void keyboard_handle_keymap(void* data, struct wl_keyboard* keyboard, uint32_t format, int fd, uint32_t size) {
-    // Just close the fd if we're not interested in the keymap
-    //close(fd);
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || !state->xkb_context) {
+        close(fd);
+        return;
+    }
+    char* text = mmap(0, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (text == MAP_FAILED) {
+        PRINT_WARNING("Wayland: couldn't map the keymap; typing is off.");
+        return;
+    }
+    struct xkb_keymap* keymap = state->xkb.keymap_new_from_string(state->xkb_context, text, XKB_KEYMAP_FORMAT_TEXT_V1, 0);
+    munmap(text, size);
+    if (!keymap) {
+        PRINT_WARNING("Wayland: couldn't compile the keymap; typing is off.");
+        return;
+    }
+    struct xkb_state* xkb_state = state->xkb.state_new(keymap);
+    if (!xkb_state) {
+        state->xkb.keymap_unref(keymap);
+        return;
+    }
+    // A new keymap (layout change) replaces the old one.
+    if (state->xkb_state) state->xkb.state_unref(state->xkb_state);
+    if (state->xkb_keymap) state->xkb.keymap_unref(state->xkb_keymap);
+    state->xkb_keymap = keymap;
+    state->xkb_state = xkb_state;
 }
 
 static void keyboard_handle_enter(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface, struct wl_array* keys) {
@@ -1438,12 +1492,23 @@ static void keyboard_handle_leave(void* data, struct wl_keyboard* keyboard, uint
 static void keyboard_handle_key(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
     // Convert keycode to our key format and forward to input system
     //PRINT_INFO("%i\n", key);
+    WAYLAND_PLATFORM_STATE* platform_state = (WAYLAND_PLATFORM_STATE*)data;
     E_KEYS translated_key = translate_keysym(key);
-    input_process_key(translated_key, state == WL_KEYBOARD_KEY_STATE_PRESSED);
+    b8 pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    input_process_key(translated_key, pressed);
+    // Typed text, with the layout and modifiers (Ctrl+letter gives a control character, which
+    // the input system drops). xkb key codes are evdev codes + 8. Wayland sends no repeats.
+    if (pressed && platform_state->xkb_state) {
+        u32 codepoint = platform_state->xkb.state_key_get_utf32(platform_state->xkb_state, key + 8);
+        if (codepoint) input_process_char(codepoint);
+    }
 }
 
 static void keyboard_handle_modifiers(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t mods_depressed, uint32_t mods_latched, uint32_t mods_locked, uint32_t group) {
-    // Handle modifiers if needed
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (state->xkb_state) {
+        state->xkb.state_update_mask(state->xkb_state, mods_depressed, mods_latched, mods_locked, 0, 0, group);
+    }
 }
 
 // Add this callback function for keyboard repeat info
@@ -1453,6 +1518,8 @@ static void keyboard_handle_repeat_info(void *data, struct wl_keyboard *wl_keybo
     // - rate: characters per second, or 0 for no repeat
     // - delay: delay in ms before repeating starts
     PRINT_DEBUG("Keyboard repeat info - rate: %d, delay: %d", rate, delay);
+    // The user's setting; Wayland leaves repeating to the client.
+    input_key_repeat_set((f32)delay / 1000.0f, (f32)rate);
 }
 
 // Update your keyboard_listener structure to include all events
@@ -1649,6 +1716,13 @@ b8 platform_wayland_system_startup(
     WAYLAND_PLATFORM_STATE* platform_state = (WAYLAND_PLATFORM_STATE*)state;
     memset(platform_state, 0, sizeof(WAYLAND_PLATFORM_STATE));
 
+    if (xkb_loader_load(&platform_state->xkb)) {
+        platform_state->xkb_context = platform_state->xkb.context_new(0);
+    }
+    if (!platform_state->xkb_context) {
+        PRINT_WARNING("Wayland: libxkbcommon not found; keys work, but typing text doesn't.");
+    }
+
     // Store window dimensions
     platform_state->width = width;
     platform_state->height = height;
@@ -1748,6 +1822,10 @@ void platform_wayland_system_shutdown(void* platform_state) {
     if (state->keyboard) {
         wl_keyboard_destroy(state->keyboard);
     }
+    if (state->xkb_state) state->xkb.state_unref(state->xkb_state);
+    if (state->xkb_keymap) state->xkb.keymap_unref(state->xkb_keymap);
+    if (state->xkb_context) state->xkb.context_unref(state->xkb_context);
+    xkb_loader_unload(&state->xkb);
 
     if (state->pointer) {
         wl_pointer_destroy(state->pointer);

@@ -178,9 +178,32 @@ static void platform_update_watches(void);
 }
 
 - (void)keyDown:(NSEvent *)event {
+    // OS repeats are dropped: the engine times repeats itself.
+    if ([event isARepeat]) {
+        return;
+    }
     E_KEYS key = translate_keycode((u32)[event keyCode]);
 
     input_process_key(key, true);
+
+    // Typed text (UTF-16), but not Cmd/Ctrl shortcuts. Function and arrow keys type
+    // private-use codes (U+F700..U+F8FF), which are skipped.
+    NSEventModifierFlags flags = [event modifierFlags];
+    if (!(flags & NSEventModifierFlagCommand) && !(flags & NSEventModifierFlagControl)) {
+        NSString* chars = [event characters];
+        NSUInteger count = [chars length];
+        for (NSUInteger i = 0; i < count; ++i) {
+            unichar unit = [chars characterAtIndex:i];
+            u32 codepoint = unit;
+            if (CFStringIsSurrogateHighCharacter(unit) && i + 1 < count) {
+                unichar low = [chars characterAtIndex:++i];
+                codepoint = (u32)CFStringGetLongCharacterForSurrogatePair(unit, low);
+            }
+            if (codepoint < 0xF700 || codepoint > 0xF8FF) {
+                input_process_char(codepoint);
+            }
+        }
+    }
 
     // [self interpretKeyEvents:@[event]];
 }

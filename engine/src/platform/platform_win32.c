@@ -66,7 +66,8 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
 
     // Setup and register window class.
     HICON icon = LoadIcon(state_ptr->handle.h_instance, IDI_APPLICATION);
-    WNDCLASSA wc;
+    // A Unicode window, so WM_CHAR carries UTF-16 rather than the system code page.
+    WNDCLASSW wc;
     memset(&wc, 0, sizeof(wc));
     wc.style = CS_DBLCLKS;  // Get double-clicks
     wc.lpfnWndProc = win32_process_message;
@@ -76,9 +77,9 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     wc.hIcon = icon;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);  // NULL; // Manage the cursor manually
     wc.hbrBackground = NULL;                   // Transparent
-    wc.lpszClassName = "YWMAA_window_class";
+    wc.lpszClassName = L"YWMAA_window_class";
 
-    if (!RegisterClassA(&wc)) {
+    if (!RegisterClassW(&wc)) {
         MessageBoxA(0, "Window registration failed", "Error", MB_ICONEXCLAMATION | MB_OK);
         return false;
     }
@@ -113,8 +114,12 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     window_width += border_rect.right - border_rect.left;
     window_height += border_rect.bottom - border_rect.top;
 
-    HWND handle = CreateWindowExA(
-        window_ex_style, "YWMAA_window_class", typed_config->application_name,
+    wchar_t window_title[256];
+    if (!MultiByteToWideChar(CP_UTF8, 0, typed_config->application_name ? typed_config->application_name : "", -1, window_title, 256)) {
+        window_title[0] = 0;
+    }
+    HWND handle = CreateWindowExW(
+        window_ex_style, L"YWMAA_window_class", window_title,
         window_style, window_x, window_y, window_width, window_height,
         0, 0, state_ptr->handle.h_instance, 0);
 
@@ -151,9 +156,9 @@ void platform_system_shutdown(void *plat_state) {
 b8 platform_pump_messages(void) {
     if (state_ptr) {
         MSG message;
-        while (PeekMessageA(&message, NULL, 0, 0, PM_REMOVE)) {
+        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&message);
-            DispatchMessageA(&message);
+            DispatchMessageW(&message);
         }
     }
     platform_update_watches();
@@ -636,6 +641,23 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             context.data.u16[1] = (u16)height;
             event_fire(EVENT_CODE_RESIZED, 0, context);
         } break;
+        case WM_CHAR: {
+            // UTF-16 code units; a character outside the BMP comes as a surrogate pair.
+            // Bit 30: the key was already down, an OS repeat. The engine times repeats itself.
+            static u16 high_surrogate = 0;
+            if (l_param & (1 << 30)) return 0;
+            u16 unit = (u16)w_param;
+            if (unit >= 0xD800 && unit <= 0xDBFF) {
+                high_surrogate = unit;
+            } else if (unit >= 0xDC00 && unit <= 0xDFFF) {
+                if (high_surrogate) input_process_char(0x10000 + (((u32)high_surrogate - 0xD800) << 10) + ((u32)unit - 0xDC00));
+                high_surrogate = 0;
+            } else {
+                high_surrogate = 0;
+                input_process_char(unit);
+            }
+            return 0;
+        } break;
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
         case WM_KEYUP:
@@ -706,7 +728,7 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
         } break;
     }
 
-    return DefWindowProcA(hwnd, msg, w_param, l_param);
+    return DefWindowProcW(hwnd, msg, w_param, l_param);
 }
 
 #endif // YPLATFORM_WINDOWS

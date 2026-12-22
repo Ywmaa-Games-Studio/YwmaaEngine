@@ -24,6 +24,7 @@ int x11_initialize(void)
 	loader_XOpenDisplay = (PFN_XOpenDisplay)dlsym(x11_module, "XOpenDisplay");
 	loader_XkbKeycodeToKeysym = (PFN_XkbKeycodeToKeysym)dlsym(x11_module, "XkbKeycodeToKeysym");
 	loader_XkbLookupKeySym = (PFN_XkbLookupKeySym)dlsym(x11_module, "XkbLookupKeySym");
+	loader_XkbSetDetectableAutoRepeat = (PFN_XkbSetDetectableAutoRepeat_live)dlsym(x11_module, "XkbSetDetectableAutoRepeat");
 
 	void* libxcb_module = dlopen("libxcb.so.1", RTLD_LAZY | RTLD_LOCAL);
 	if (!libxcb_module)
@@ -45,6 +46,13 @@ int x11_initialize(void)
 	loader_xcb_flush = (PFN_xcb_flush)dlsym(libxcb_module, "xcb_flush");
 	loader_xcb_destroy_window = (PFN_xcb_destroy_window)dlsym(libxcb_module, "xcb_destroy_window");	
 	loader_xcb_poll_for_event = (PFN_xcb_poll_for_event)dlsym(libxcb_module, "xcb_poll_for_event");	
+	loader_xcb_set_selection_owner = (PFN_xcb_set_selection_owner)dlsym(libxcb_module, "xcb_set_selection_owner");
+	loader_xcb_convert_selection = (PFN_xcb_convert_selection)dlsym(libxcb_module, "xcb_convert_selection");
+	loader_xcb_send_event = (PFN_xcb_send_event)dlsym(libxcb_module, "xcb_send_event");
+	loader_xcb_get_property = (PFN_xcb_get_property)dlsym(libxcb_module, "xcb_get_property");
+	loader_xcb_get_property_reply = (PFN_xcb_get_property_reply)dlsym(libxcb_module, "xcb_get_property_reply");
+	loader_xcb_get_property_value = (PFN_xcb_get_property_value)dlsym(libxcb_module, "xcb_get_property_value");
+	loader_xcb_get_property_value_length = (PFN_xcb_get_property_value_length)dlsym(libxcb_module, "xcb_get_property_value_length");
 
 	void* libx11xcb_module = dlopen("libX11-xcb-1.so", RTLD_LAZY | RTLD_LOCAL);
 	if (!libx11xcb_module)
@@ -106,6 +114,15 @@ PFN_xcb_map_window loader_xcb_map_window;
 PFN_xcb_flush loader_xcb_flush;
 PFN_xcb_destroy_window loader_xcb_destroy_window;
 PFN_xcb_poll_for_event loader_xcb_poll_for_event;
+
+PFN_XkbSetDetectableAutoRepeat_live loader_XkbSetDetectableAutoRepeat;
+PFN_xcb_set_selection_owner loader_xcb_set_selection_owner;
+PFN_xcb_convert_selection loader_xcb_convert_selection;
+PFN_xcb_send_event loader_xcb_send_event;
+PFN_xcb_get_property loader_xcb_get_property;
+PFN_xcb_get_property_reply loader_xcb_get_property_reply;
+PFN_xcb_get_property_value loader_xcb_get_property_value;
+PFN_xcb_get_property_value_length loader_xcb_get_property_value_length;
 
 #ifdef __GNUC__
 #	pragma GCC visibility pop

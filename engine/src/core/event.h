@@ -172,5 +172,30 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_TOUCH_RELEASED = 0x1C,
 
+    /**
+     * @brief Text typed: one Unicode codepoint, after the keyboard layout (and IME, where the
+     * platform has one). Control characters are not sent. Repeats while the key is held.
+     * Context usage:
+     * u32 codepoint = data.data.u32[0];
+     */
+    EVENT_CODE_KEY_CHAR = 0x1D,
+
+    /**
+     * @brief A held key repeats (after the repeat delay, at the repeat rate). Sent for every
+     * key but modifiers; keymaps ignore it unless input_key_repeats_enable(true).
+     * Context usage:
+     * u16 key_code = data.data.u16[0];
+     */
+    EVENT_CODE_KEY_REPEATED = 0x1E,
+
+    /**
+     * @brief Text from the system clipboard, after platform_clipboard_request_text (or a paste
+     * the platform started itself, as on web).
+     * Context usage:
+     * const char* utf8 = (const char*)data.data.u64[0]; valid only during the event
+     * u32 length = data.data.u32[2]; bytes
+     */
+    EVENT_CODE_CLIPBOARD_TEXT = 0x1F,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

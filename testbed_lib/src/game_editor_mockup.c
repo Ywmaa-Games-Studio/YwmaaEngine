@@ -8,12 +8,144 @@
 
 #define DRAG_TYPE_LAYER 0x4C415952u
 
+// Matches ui_graph.c row layout metrics so wires stay locked to sockets on the same frame.
+#define MOCKUP_HEADER_H 26.0f
+#define MOCKUP_BODY_PAD_TOP 4.0f
+#define MOCKUP_ROW_H 22.0f
+
+typedef struct MOCKUP_SOCKET_DEF {
+    u32 id;
+    b8 is_output;
+    E_UI_SOCKET_TYPE type;
+    const char* label;
+} MOCKUP_SOCKET_DEF;
+
+typedef struct MOCKUP_NODE_DESC {
+    const char* title;
+    Color header_color;
+    f32 width;
+    u32 socket_count;
+    const MOCKUP_SOCKET_DEF* sockets;
+} MOCKUP_NODE_DESC;
+
+static const MOCKUP_SOCKET_DEF g_node0_socks[] = {
+    {0, true, UI_SOCKET_VECTOR, "Generated"},
+    {1, true, UI_SOCKET_VECTOR, "UV"},
+};
+static const MOCKUP_SOCKET_DEF g_node1_socks[] = {
+    {0, true, UI_SOCKET_FLOAT, "Fac"},
+    {1, true, UI_SOCKET_COLOR, "Color"},
+    {0, false, UI_SOCKET_VECTOR, "Vector"},
+    {1, false, UI_SOCKET_FLOAT, "Scale"},
+};
+static const MOCKUP_SOCKET_DEF g_node2_socks[] = {
+    {0, true, UI_SOCKET_COLOR, "Color"},
+    {1, true, UI_SOCKET_FLOAT, "Alpha"},
+    {0, false, UI_SOCKET_FLOAT, "Fac"},
+};
+static const MOCKUP_SOCKET_DEF g_node3_socks[] = {
+    {0, true, UI_SOCKET_COLOR, "Result"},
+    {0, false, UI_SOCKET_FLOAT, "Factor"},
+    {1, false, UI_SOCKET_COLOR, "A"},
+    {2, false, UI_SOCKET_COLOR, "B"},
+};
+static const MOCKUP_SOCKET_DEF g_node4_socks[] = {
+    {0, true, UI_SOCKET_SHADER, "BSDF"},
+    {0, false, UI_SOCKET_COLOR, "Base Color"},
+    {1, false, UI_SOCKET_FLOAT, "Roughness"},
+    {2, false, UI_SOCKET_FLOAT, "Metallic"},
+};
+static const MOCKUP_SOCKET_DEF g_node5_socks[] = {
+    {0, false, UI_SOCKET_SHADER, "Surface"},
+    {1, false, UI_SOCKET_SHADER, "Volume"},
+};
+static const MOCKUP_SOCKET_DEF g_generic_socks[] = {
+    {0, true, UI_SOCKET_FLOAT, "Value"},
+    {0, false, UI_SOCKET_FLOAT, "A"},
+};
+
+static const MOCKUP_NODE_DESC g_shader_nodes[6] = {
+    {"Texture Coordinate", {{{0.56f, 0.21f, 0.26f, 1.0f}}}, 165.0f, 2, g_node0_socks},
+    {"Noise Texture",      {{{0.68f, 0.40f, 0.16f, 1.0f}}}, 155.0f, 4, g_node1_socks},
+    {"ColorRamp",          {{{0.18f, 0.36f, 0.56f, 1.0f}}}, 145.0f, 3, g_node2_socks},
+    {"Mix Color",          {{{0.58f, 0.49f, 0.16f, 1.0f}}}, 140.0f, 4, g_node3_socks},
+    {"Principled BSDF",    {{{0.22f, 0.48f, 0.28f, 1.0f}}}, 175.0f, 4, g_node4_socks},
+    {"Material Output",    {{{0.50f, 0.18f, 0.18f, 1.0f}}}, 150.0f, 2, g_node5_socks},
+};
+
+static const MOCKUP_NODE_DESC* node_desc_get(u32 node_id) {
+    if (node_id < 6) return &g_shader_nodes[node_id];
+    static const MOCKUP_NODE_DESC generic_desc = {
+        "Math",
+        {{{0.22f, 0.38f, 0.52f, 1.0f}}},
+        130.0f,
+        2,
+        g_generic_socks,
+    };
+    return &generic_desc;
+}
+
+static b8 socket_anchor_world(const EDITOR_MOCKUP_STATE* state, u32 node_id, u32 socket_id, b8 is_output, Vector2* out_pos, E_UI_SOCKET_TYPE* out_type) {
+    if (node_id >= MOCKUP_NODE_COUNT) return false;
+    const MOCKUP_NODE_DESC* desc = node_desc_get(node_id);
+    u32 row_idx = 0;
+    b8 found = false;
+    E_UI_SOCKET_TYPE stype = UI_SOCKET_FLOAT;
+    for (u32 i = 0; i < desc->socket_count; ++i) {
+        if (desc->sockets[i].id == socket_id && desc->sockets[i].is_output == is_output) {
+            row_idx = i;
+            stype = desc->sockets[i].type;
+            found = true;
+            break;
+        }
+    }
+    if (!found) return false;
+    f32 x = state->node_pos[node_id].x + (is_output ? desc->width : 0.0f);
+    f32 y = state->node_collapsed[node_id]
+                ? (state->node_pos[node_id].y + MOCKUP_HEADER_H * 0.5f)
+                : (state->node_pos[node_id].y + MOCKUP_HEADER_H + MOCKUP_BODY_PAD_TOP + ((f32)row_idx + 0.5f) * MOCKUP_ROW_H);
+    if (out_pos) *out_pos = (Vector2){{{x, y}}};
+    if (out_type) *out_type = stype;
+    return true;
+}
+
+static b8 is_socket_linked(const EDITOR_MOCKUP_STATE* state, u32 node_id, u32 socket_id, b8 is_output) {
+    for (u32 i = 0; i < state->link_count; ++i) {
+        if (is_output && state->links[i].from_node == node_id && state->links[i].from_socket == socket_id) return true;
+        if (!is_output && state->links[i].to_node == node_id && state->links[i].to_socket == socket_id) return true;
+    }
+    return false;
+}
+
+static void link_add(EDITOR_MOCKUP_STATE* state, u32 from_node, u32 from_sock, u32 to_node, u32 to_sock) {
+    // Blender rule: one incoming link per input socket (replace existing if present).
+    for (u32 i = 0; i < state->link_count; ++i) {
+        if (state->links[i].to_node == to_node && state->links[i].to_socket == to_sock) {
+            state->links[i].from_node = from_node;
+            state->links[i].from_socket = from_sock;
+            return;
+        }
+    }
+    if (state->link_count < MOCKUP_MAX_LINKS) {
+        state->links[state->link_count++] = (MOCKUP_NODE_LINK){from_node, from_sock, to_node, to_sock};
+    }
+}
+
+static void link_remove_input(EDITOR_MOCKUP_STATE* state, u32 to_node, u32 to_sock) {
+    for (u32 i = 0; i < state->link_count; ++i) {
+        if (state->links[i].to_node == to_node && state->links[i].to_socket == to_sock) {
+            state->links[i] = state->links[--state->link_count];
+            return;
+        }
+    }
+}
+
 static void mockup_init(EDITOR_MOCKUP_STATE* state) {
     ui_dock_init(&state->dock);
     u32 left = 0, right = 0, left_top = 0, left_bot = 0, right_top = 0, right_bot = 0;
     ui_dock_split(&state->dock, state->dock.root, UI_AXIS_X, 0.28f, &left, &right);
     ui_dock_split(&state->dock, left, UI_AXIS_Y, 0.55f, &left_top, &left_bot);
-    ui_dock_split(&state->dock, right, UI_AXIS_Y, 0.50f, &right_top, &right_bot);
+    ui_dock_split(&state->dock, right, UI_AXIS_Y, 0.42f, &right_top, &right_bot);
     ui_dock_add_tab(&state->dock, left_top, 0);   // Layers
     ui_dock_add_tab(&state->dock, left_bot, 1);   // Curve Editor
     ui_dock_add_tab(&state->dock, right_top, 2);  // Paint Canvas
@@ -25,7 +157,41 @@ static void mockup_init(EDITOR_MOCKUP_STATE* state) {
     state->curve_pts[2] = (Vector2){{{0.65f, 0.85f}}};
     state->curve_pts[3] = (Vector2){{{0.92f, 0.15f}}};
     state->curve_drag_pt = -1;
+
+    state->brush_color = (Color){{{0.96f, 0.54f, 0.28f, 0.95f}}};
+    state->color_picker_open = false;
+    state->color_picker_pos = (Vector2){{{760.0f, 90.0f}}};
+    ui_color_picker_init(&state->color_picker, state->brush_color);
+
     ui_graph_init(&state->graph);
+    state->selected_node = 4;  // Principled BSDF selected by default
+
+    // Main Blender shader chain (nodes 0..5).
+    state->node_pos[0] = (Vector2){{{20.0f,  40.0f}}};
+    state->node_pos[1] = (Vector2){{{215.0f, 25.0f}}};
+    state->node_pos[2] = (Vector2){{{400.0f, 25.0f}}};
+    state->node_pos[3] = (Vector2){{{240.0f, 165.0f}}};
+    state->node_pos[4] = (Vector2){{{575.0f, 40.0f}}};
+    state->node_pos[5] = (Vector2){{{785.0f, 55.0f}}};
+
+    link_add(state, 0, 1, 1, 0);  // TexCoord.UV -> Noise.Vector
+    link_add(state, 1, 0, 2, 0);  // Noise.Fac -> ColorRamp.Fac
+    link_add(state, 1, 1, 3, 1);  // Noise.Color -> Mix.A
+    link_add(state, 2, 0, 4, 0);  // ColorRamp.Color -> Principled.Base Color
+    link_add(state, 4, 0, 5, 0);  // Principled.BSDF -> Output.Surface
+
+    // Nodes 6..199: tiled math nodes for culling stress test.
+    const u32 cols = 20;
+    for (u32 i = 6; i < MOCKUP_NODE_COUNT; ++i) {
+        u32 idx = i - 6;
+        u32 col = idx % cols;
+        u32 row = idx / cols;
+        state->node_pos[i] = (Vector2){{{(f32)col * 170.0f + 20.0f, (f32)row * 100.0f + 320.0f}}};
+        if (col + 1 < cols && i + 1 < MOCKUP_NODE_COUNT) {
+            link_add(state, i, 0, i + 1, 0);
+        }
+    }
+
     state->initialized = true;
 }
 
@@ -114,16 +280,30 @@ static void draw_curve_pane(EDITOR_MOCKUP_STATE* state) {
 static void draw_paint_pane(EDITOR_MOCKUP_STATE* state) {
     ui_row_begin("paint_bar");
     if (ui_button("Clear##paint_clear")) state->stroke_count = 0;
+    UI_BOX* swatch = ui_box_make("##brush_swatch", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    if (swatch) {
+        UI_SIGNAL sig = ui_box_signal(swatch);
+        swatch->role = UI_ROLE_BUTTON;
+        swatch->size[UI_AXIS_X] = UI_FIXED(28.0f);
+        swatch->size[UI_AXIS_Y] = UI_FIXED(22.0f);
+        swatch->style.background = state->brush_color;
+        swatch->style.border_color = sig.hovered ? ui_theme_get()->accent : ui_theme_get()->panel_border;
+        swatch->style.border_width = sig.hovered ? 2.0f : 1.0f;
+        swatch->style.corner_radius = 4.0f;
+        if (sig.clicked) state->color_picker_open = !state->color_picker_open;
+    }
+    if (ui_button(state->color_picker_open ? "Hide Picker##paint_cp" : "Color Picker##paint_cp")) {
+        state->color_picker_open = !state->color_picker_open;
+    }
     char info[64];
-    string_format(info, "Strokes: %u (pressure-scaled)", state->stroke_count);
+    string_format(info, "Strokes: %u", state->stroke_count);
     ui_label(info);
     ui_row_end();
 
     UI_PAINT_LIST* paint = ui_paint_list_begin(state->stroke_count + 4);
-    Color stroke_col = {{{0.96f, 0.54f, 0.28f, 0.95f}}};
     for (u32 i = 0; i < state->stroke_count; ++i) {
         const MOCKUP_STROKE_SEG* seg = &state->strokes[i];
-        ui_paint_line(paint, seg->a.x, seg->a.y, seg->b.x, seg->b.y, seg->radius * 2.0f, stroke_col);
+        ui_paint_line(paint, seg->a.x, seg->a.y, seg->b.x, seg->b.y, seg->radius * 2.0f, seg->color);
     }
 
     UI_BOX* canvas = ui_custom_canvas("paint_canvas", "Painting Viewport", 0.0f, 0.0f, paint);
@@ -142,7 +322,7 @@ static void draw_paint_pane(EDITOR_MOCKUP_STATE* state) {
             state->paint_last = lp;
         } else if (down && state->painting && state->stroke_count < MOCKUP_MAX_STROKES) {
             f32 r = 2.0f + last_pressure * 6.0f;
-            state->strokes[state->stroke_count++] = (MOCKUP_STROKE_SEG){state->paint_last, lp, r};
+            state->strokes[state->stroke_count++] = (MOCKUP_STROKE_SEG){state->paint_last, lp, r, state->brush_color};
             state->paint_last = lp;
         }
         if (released || !down) state->painting = false;
@@ -152,25 +332,29 @@ static void draw_paint_pane(EDITOR_MOCKUP_STATE* state) {
 static void draw_graph_pane(EDITOR_MOCKUP_STATE* state) {
     UI_BOX* graph = ui_graph_begin("node_graph", &state->graph, 0.0f, 0.0f);
     if (!graph) return;
-    UI_RECT vp = graph->rect;
-    if (vp.w <= 0.0f) vp.w = 600.0f;
-    if (vp.h <= 0.0f) vp.h = 300.0f;
+    UI_RECT vp = state->graph.viewport_rect;
 
-    // Draw all visible wires in one UI_PAINT_LIST layer.
-    UI_PAINT_LIST* wires = ui_paint_list_begin(256);
-    Color wire_col = {{{0.45f, 0.65f, 0.95f, 0.85f}}};
-    const u32 cols = 20;
-    for (u32 i = 0; i + 1 < MOCKUP_NODE_COUNT; ++i) {
-        u32 col = i % cols, row = i / cols;
-        if (col + 1 < cols) {
-            Vector2 a = {{{(f32)col * 160.0f + 120.0f, (f32)row * 80.0f + 26.0f}}};
-            Vector2 b = {{{(f32)(col + 1) * 160.0f, (f32)row * 80.0f + 26.0f}}};
-            UI_RECT span = {a.x, a.y - 20.0f, b.x - a.x, 40.0f};
-            if (ui_graph_node_visible(&state->graph, span, vp)) {
-                ui_graph_wire(wires, &state->graph, a, b, 2.0f, wire_col);
-            }
+    // Single UI_PAINT_LIST layer: Blender-style background grid + all visible links + live wire preview.
+    UI_PAINT_LIST* wires = ui_paint_list_begin(768);
+    ui_graph_draw_grid(wires, &state->graph, vp);
+
+    for (u32 i = 0; i < state->link_count; ++i) {
+        const MOCKUP_NODE_LINK* l = &state->links[i];
+        Vector2 a, b;
+        E_UI_SOCKET_TYPE stype = UI_SOCKET_FLOAT;
+        if (!socket_anchor_world(state, l->from_node, l->from_socket, true, &a, &stype)) continue;
+        if (!socket_anchor_world(state, l->to_node, l->to_socket, false, &b, 0)) continue;
+        f32 min_x = a.x < b.x ? a.x : b.x;
+        f32 max_x = a.x > b.x ? a.x : b.x;
+        f32 min_y = a.y < b.y ? a.y : b.y;
+        f32 max_y = a.y > b.y ? a.y : b.y;
+        UI_RECT span = {min_x - 30.0f, min_y - 30.0f, (max_x - min_x) + 60.0f, (max_y - min_y) + 60.0f};
+        if (ui_graph_node_visible(&state->graph, span, vp)) {
+            ui_graph_wire(wires, &state->graph, a, b, 2.5f, ui_socket_type_color(stype));
         }
     }
+    ui_graph_link_draw_preview(wires, &state->graph);
+
     UI_BOX* wire_layer = ui_custom_canvas("graph_wires", "Graph Wires", 0.0f, 0.0f, wires);
     if (wire_layer) {
         wire_layer->flags = UI_BOX_FLAG_FLOATING;
@@ -182,32 +366,54 @@ static void draw_graph_pane(EDITOR_MOCKUP_STATE* state) {
     }
 
     // Draw only visible nodes out of 200.
-    const UI_THEME* t = ui_theme_get();
     for (u32 i = 0; i < MOCKUP_NODE_COUNT; ++i) {
-        u32 col = i % cols, row = i / cols;
-        UI_RECT world = {(f32)col * 160.0f, (f32)row * 80.0f, 120.0f, 52.0f};
-        if (!ui_graph_node_visible(&state->graph, world, vp)) continue;
-        UI_RECT local = ui_graph_world_to_local(&state->graph, world);
-        ui_push_id_u64(i);
-        UI_BOX* node = ui_box_make("##node", UI_BOX_FLAG_FLOATING);
-        if (node) {
-            node->role = UI_ROLE_TEXT;
-            node->layout.float_offset = (Vector2){{{local.x, local.y}}};
-            node->size[UI_AXIS_X] = UI_FIXED(local.w);
-            node->size[UI_AXIS_Y] = UI_FIXED(local.h);
-            node->layout.padding = UI_EDGES_ALL(6.0f);
-            node->style.background = t->panel_background;
-            node->style.border_color = t->accent;
-            node->style.border_width = 1.0f;
-            node->style.corner_radius = 6.0f;
-            node->style.text_color = t->text;
-            node->style.font_size = 12.0f;
-            char name[32];
-            string_format(name, "Node %u", i);
-            ui_box_text_set(node, name);
+        const MOCKUP_NODE_DESC* desc = node_desc_get(i);
+        char title_buf[48];
+        const char* title = desc->title;
+        if (i >= 6) {
+            string_format(title_buf, "Math %u", i);
+            title = title_buf;
         }
-        ui_pop_id();
+        b8 clicked = false;
+        if (!ui_graph_node_begin(&state->graph, i, title, desc->header_color, &state->node_pos[i], desc->width, &state->node_collapsed[i], state->selected_node == (i32)i, &clicked)) {
+            continue;
+        }
+        if (clicked) state->selected_node = (i32)i;
+
+        for (u32 s = 0; s < desc->socket_count; ++s) {
+            const MOCKUP_SOCKET_DEF* sd = &desc->sockets[s];
+            b8 linked = is_socket_linked(state, i, sd->id, sd->is_output);
+            ui_graph_socket(&state->graph, i, sd->id, sd->is_output, sd->type, (Color){{{0, 0, 0, 0}}}, sd->label, linked, 0);
+        }
+
+        // Principled BSDF displays a Base Color swatch button that opens the Color Picker Window.
+        if (i == 4 && !state->node_collapsed[i]) {
+            UI_BOX* swatch_btn = ui_box_make("##bsdf_color", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+            if (swatch_btn) {
+                UI_SIGNAL sig = ui_box_signal(swatch_btn);
+                swatch_btn->role = UI_ROLE_BUTTON;
+                swatch_btn->size[UI_AXIS_X] = UI_GROW(1);
+                swatch_btn->size[UI_AXIS_Y] = UI_FIXED(18.0f * state->graph.zoom);
+                swatch_btn->style.background = state->brush_color;
+                swatch_btn->style.border_color = sig.hovered ? (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}} : (Color){{{0.08f, 0.08f, 0.09f, 1.0f}}};
+                swatch_btn->style.border_width = 1.0f;
+                swatch_btn->style.corner_radius = 3.0f * state->graph.zoom;
+                if (sig.clicked) state->color_picker_open = true;
+            }
+        }
+
+        ui_graph_node_end();
     }
+
+    UI_GRAPH_LINK link_ev;
+    while (ui_graph_link_poll(&state->graph, &link_ev)) {
+        if (link_ev.disconnected) {
+            link_remove_input(state, link_ev.to_node, link_ev.to_socket);
+        } else {
+            link_add(state, link_ev.from_node, link_ev.from_socket, link_ev.to_node, link_ev.to_socket);
+        }
+    }
+
     ui_graph_end();
 }
 
@@ -243,10 +449,17 @@ void game_editor_mockup_build(EDITOR_MOCKUP_STATE* state) {
         title->size[UI_AXIS_X] = UI_GROW(1);
         title->style.font_size = 18.0f;
     }
+    if (ui_button(state->color_picker_open ? "Hide Color Picker##hdr_cp" : "Color Picker##hdr_cp")) {
+        state->color_picker_open = !state->color_picker_open;
+    }
     if (ui_button("Close editor##close_editor")) state->open = false;
     ui_row_end();
 
     const char* titles[4] = {"Layers (1000)", "Curve Editor", "Paint Canvas", "Node Graph (200)"};
     ui_dock_render(&state->dock, "editor_dock", titles, draw_dock_pane, state);
     ui_panel_end();
+
+    if (state->color_picker_open) {
+        ui_color_picker_window("Color Picker", &state->color_picker_pos, &state->color_picker_open, &state->brush_color, &state->color_picker, true);
+    }
 }

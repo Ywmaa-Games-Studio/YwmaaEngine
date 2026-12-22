@@ -37,6 +37,9 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         state->ui_tree_root_open = true;
         state->ui_dark_theme = true;
         state->ui_window_pos = (Vector2){{{500.0f, 120.0f}}};
+        state->ui_color_picker_pos = (Vector2){{{520.0f, 100.0f}}};
+        state->ui_demo_color = (Color){{{0.36f, 0.68f, 1.0f, 1.0f}}};
+        ui_color_picker_init(&state->ui_color_picker, state->ui_demo_color);
         state->ui_state_initialized = true;
     }
 
@@ -92,6 +95,9 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         if (ui_button(state->editor_mockup.open ? "Hide editor##ed" : "Editor mockup##ed")) {
             state->editor_mockup.open = !state->editor_mockup.open;
         }
+        if (ui_button(state->ui_color_picker_open ? "Hide color##cp" : "Color picker##cp")) {
+            state->ui_color_picker_open = !state->ui_color_picker_open;
+        }
         ui_row_end();
     } else if (state->ui_tab == 1) {
         ui_checkbox("Enable feature", &state->ui_checkbox_val);
@@ -146,6 +152,10 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
             ui_slider("win_volume", &state->ui_slider_val, 0.0f, 1.0f);
             ui_window_end();
         }
+    }
+
+    if (state->ui_color_picker_open) {
+        ui_color_picker_window("Color Picker##settings_cp", &state->ui_color_picker_pos, &state->ui_color_picker_open, &state->ui_demo_color, &state->ui_color_picker, true);
     }
 
     if (state->ui_stress_test) {

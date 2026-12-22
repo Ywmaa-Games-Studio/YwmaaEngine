@@ -16,6 +16,7 @@
 #include "debug_console.h"
 #include "game_editor_mockup.h"
 #include "game_touch_controls.h"
+#include <ui/ui_color_picker.h>
 
 typedef struct TESTBED_GAME_STATE {
     f32 delta_time;
@@ -66,6 +67,10 @@ typedef struct TESTBED_GAME_STATE {
     b8 ui_tree_child_open;
     b8 ui_window_open;
     Vector2 ui_window_pos;
+    b8 ui_color_picker_open;
+    Vector2 ui_color_picker_pos;
+    Color ui_demo_color;
+    UI_COLOR_PICKER_STATE ui_color_picker;
     b8 ui_dark_theme;
     b8 ui_state_initialized;
     EDITOR_MOCKUP_STATE editor_mockup;

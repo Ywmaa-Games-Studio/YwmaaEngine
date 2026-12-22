@@ -70,6 +70,7 @@ typedef struct RENDERER_SYSTEM_STATE {
     SHADER* tonemap_shader;
     u16 tonemap_params_location;
     u16 tonemap_texture_location;
+    u16 tonemap_bloom_texture_location;
     u32 tonemap_instance_ids[RENDERER_MAX_HDR_TARGETS];
     RENDER_BUFFER tonemap_vertex_buffer;
     u32 tonemap_target_widths[RENDERER_MAX_HDR_TARGETS];
@@ -80,6 +81,32 @@ typedef struct RENDERER_SYSTEM_STATE {
     u8 tonemap_target_count;
     b8 tonemap_initialized;
     b8 tonemap_failed;
+    //START Half-resolution ping-pong HDR Bloom pass state.
+    TEXTURE bloom_a_textures[RENDERER_MAX_HDR_TARGETS];
+    TEXTURE bloom_b_textures[RENDERER_MAX_HDR_TARGETS];
+    b8 bloom_tex_created[RENDERER_MAX_HDR_TARGETS];
+    TEXTURE_MAP bloom_a_maps[RENDERER_MAX_HDR_TARGETS];
+    TEXTURE_MAP bloom_b_maps[RENDERER_MAX_HDR_TARGETS];
+    b8 bloom_map_acquired[RENDERER_MAX_HDR_TARGETS];
+    RENDERPASS bloom_pass;
+    RENDER_TARGET bloom_targets_b[RENDERER_MAX_HDR_TARGETS];
+    RENDER_TARGET_ATTACHMENT bloom_b_attachments[RENDERER_MAX_HDR_TARGETS];
+    b8 bloom_target_created[RENDERER_MAX_HDR_TARGETS];
+    u32 bloom_widths[RENDERER_MAX_HDR_TARGETS];
+    u32 bloom_heights[RENDERER_MAX_HDR_TARGETS];
+    SHADER* bloom_shader;
+    u16 bloom_settings_location;
+    u16 bloom_pass_params_location;
+    u16 bloom_source_texture_location;
+    u32 bloom_extract_instance_ids[RENDERER_MAX_HDR_TARGETS];
+    u32 bloom_blur_h_instance_ids[RENDERER_MAX_HDR_TARGETS];
+    u32 bloom_blur_v_instance_ids[RENDERER_MAX_HDR_TARGETS];
+    f32 bloom_threshold;
+    f32 bloom_knee;
+    f32 bloom_intensity;
+    b8 bloom_initialized;
+    b8 bloom_failed;
+    //END Half-resolution ping-pong HDR Bloom pass state.
     //END HDR offscreen color targets & ACES tone-mapping pass.
     // Per-pass state cache (reset on renderpass begin/end).
     b8 in_renderpass;
@@ -139,10 +166,16 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->tonemap_shader = 0;
     state_ptr->tonemap_params_location = INVALID_ID_U16;
     state_ptr->tonemap_texture_location = INVALID_ID_U16;
+    state_ptr->tonemap_bloom_texture_location = INVALID_ID_U16;
     for (u32 i = 0; i < RENDERER_MAX_HDR_TARGETS; ++i) {
         state_ptr->tonemap_instance_ids[i] = INVALID_ID;
         state_ptr->tonemap_target_widths[i] = 0;
         state_ptr->tonemap_target_heights[i] = 0;
+        state_ptr->bloom_extract_instance_ids[i] = INVALID_ID;
+        state_ptr->bloom_blur_h_instance_ids[i] = INVALID_ID;
+        state_ptr->bloom_blur_v_instance_ids[i] = INVALID_ID;
+        state_ptr->bloom_widths[i] = 0;
+        state_ptr->bloom_heights[i] = 0;
     }
     yzero_memory(&state_ptr->tonemap_vertex_buffer, sizeof(state_ptr->tonemap_vertex_buffer));
     state_ptr->tonemap_exposure = 1.15f;
@@ -151,6 +184,25 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->tonemap_target_count = 0;
     state_ptr->tonemap_initialized = false;
     state_ptr->tonemap_failed = false;
+    yzero_memory(state_ptr->bloom_a_textures, sizeof(state_ptr->bloom_a_textures));
+    yzero_memory(state_ptr->bloom_b_textures, sizeof(state_ptr->bloom_b_textures));
+    yzero_memory(state_ptr->bloom_tex_created, sizeof(state_ptr->bloom_tex_created));
+    yzero_memory(state_ptr->bloom_a_maps, sizeof(state_ptr->bloom_a_maps));
+    yzero_memory(state_ptr->bloom_b_maps, sizeof(state_ptr->bloom_b_maps));
+    yzero_memory(state_ptr->bloom_map_acquired, sizeof(state_ptr->bloom_map_acquired));
+    yzero_memory(&state_ptr->bloom_pass, sizeof(state_ptr->bloom_pass));
+    yzero_memory(state_ptr->bloom_targets_b, sizeof(state_ptr->bloom_targets_b));
+    yzero_memory(state_ptr->bloom_b_attachments, sizeof(state_ptr->bloom_b_attachments));
+    yzero_memory(state_ptr->bloom_target_created, sizeof(state_ptr->bloom_target_created));
+    state_ptr->bloom_shader = 0;
+    state_ptr->bloom_settings_location = INVALID_ID_U16;
+    state_ptr->bloom_pass_params_location = INVALID_ID_U16;
+    state_ptr->bloom_source_texture_location = INVALID_ID_U16;
+    state_ptr->bloom_threshold = 0.85f;
+    state_ptr->bloom_knee = 0.45f;
+    state_ptr->bloom_intensity = 0.28f;
+    state_ptr->bloom_initialized = false;
+    state_ptr->bloom_failed = false;
     state_ptr->in_renderpass = false;
     renderer_pass_state_reset(state_ptr);
 
@@ -229,8 +281,31 @@ void renderer_system_shutdown(void* state) {
             if (typed_state->plugin.wait_idle) {
                 typed_state->plugin.wait_idle(&typed_state->plugin);
             }
-            //START Destroy HDR offscreen color targets & tone-mapping resources.
+            //START Destroy HDR offscreen color targets, Bloom, & tone-mapping resources.
             // Note: shader_system_shutdown() runs before renderer_system_shutdown() and releases shader instances.
+            if (typed_state->bloom_initialized) {
+                for (u32 i = 0; i < typed_state->tonemap_target_count; ++i) {
+                    if (typed_state->bloom_target_created[i]) {
+                        renderer_render_target_destroy(&typed_state->bloom_targets_b[i], false);
+                        typed_state->bloom_target_created[i] = false;
+                    }
+                }
+                renderer_renderpass_destroy(&typed_state->bloom_pass);
+                typed_state->bloom_shader = 0;
+                typed_state->bloom_initialized = false;
+            }
+            for (u32 i = 0; i < RENDERER_MAX_HDR_TARGETS; ++i) {
+                if (typed_state->bloom_map_acquired[i]) {
+                    renderer_texture_map_resources_release(&typed_state->bloom_a_maps[i]);
+                    renderer_texture_map_resources_release(&typed_state->bloom_b_maps[i]);
+                    typed_state->bloom_map_acquired[i] = false;
+                }
+                if (typed_state->bloom_tex_created[i]) {
+                    renderer_texture_destroy(&typed_state->bloom_a_textures[i]);
+                    renderer_texture_destroy(&typed_state->bloom_b_textures[i]);
+                    typed_state->bloom_tex_created[i] = false;
+                }
+            }
             if (typed_state->tonemap_initialized) {
                 renderer_renderbuffer_destroy(&typed_state->tonemap_vertex_buffer);
                 renderer_renderpass_destroy(&typed_state->tonemap_pass);
@@ -247,7 +322,7 @@ void renderer_system_shutdown(void* state) {
                     typed_state->hdr_color_created[i] = false;
                 }
             }
-            //END Destroy HDR offscreen color targets & tone-mapping resources.
+            //END Destroy HDR offscreen color targets, Bloom, & tone-mapping resources.
             //START Destroy cached GPU samplers.
             if (typed_state->plugin.sampler_destroy) {
                 for (u32 i = 0; i < typed_state->sampler_cache_count; ++i) {
@@ -399,6 +474,261 @@ typedef struct RENDERER_TONEMAP_GRAPH_EXEC_DATA {
     u8 attachment_index;
 } RENDERER_TONEMAP_GRAPH_EXEC_DATA;
 
+typedef struct RENDERER_BLOOM_GRAPH_EXEC_DATA {
+    RENDERER_SYSTEM_STATE* state_ptr;
+    u8 attachment_index;
+    u32 subpass; // 0 = extract+downsample, 1 = blur H, 2 = blur V
+} RENDERER_BLOOM_GRAPH_EXEC_DATA;
+
+static void renderer_bloom_create_tex_pair(RENDERER_SYSTEM_STATE* state_ptr, u8 idx, u32 bw, u32 bh) {
+    u32 next_gen = 1;
+    if (state_ptr->bloom_tex_created[idx]) {
+        next_gen = state_ptr->bloom_a_textures[idx].generation + 1;
+        renderer_texture_destroy(&state_ptr->bloom_a_textures[idx]);
+        renderer_texture_destroy(&state_ptr->bloom_b_textures[idx]);
+    }
+    TEXTURE* ta = &state_ptr->bloom_a_textures[idx];
+    TEXTURE* tb = &state_ptr->bloom_b_textures[idx];
+    yzero_memory(ta, sizeof(TEXTURE));
+    yzero_memory(tb, sizeof(TEXTURE));
+
+    ta->id = 0x7D000000u + (u32)idx * 2u;
+    ta->type = TEXTURE_TYPE_2D;
+    ta->width = bw;
+    ta->height = bh;
+    ta->channel_count = 4;
+    ta->flags = TEXTURE_FLAG_HDR | TEXTURE_FLAG_IS_WRITEABLE;
+    ta->generation = next_gen;
+    string_ncopy(ta->name, "__bloom_a__", TEXTURE_NAME_MAX_LENGTH);
+    renderer_texture_create_writeable(ta);
+
+    tb->id = 0x7D000000u + (u32)idx * 2u + 1u;
+    tb->type = TEXTURE_TYPE_2D;
+    tb->width = bw;
+    tb->height = bh;
+    tb->channel_count = 4;
+    tb->flags = TEXTURE_FLAG_HDR | TEXTURE_FLAG_IS_WRITEABLE;
+    tb->generation = next_gen;
+    string_ncopy(tb->name, "__bloom_b__", TEXTURE_NAME_MAX_LENGTH);
+    renderer_texture_create_writeable(tb);
+
+    state_ptr->bloom_tex_created[idx] = true;
+}
+
+static void renderer_bloom_ensure_targets_for_index(RENDERER_SYSTEM_STATE* state_ptr, u8 idx, u32 hdr_w, u32 hdr_h) {
+    u32 bw = (hdr_w > 1) ? (hdr_w / 2u) : 1u;
+    u32 bh = (hdr_h > 1) ? (hdr_h / 2u) : 1u;
+    if (state_ptr->bloom_target_created[idx] && state_ptr->bloom_widths[idx] == bw && state_ptr->bloom_heights[idx] == bh) {
+        return;
+    }
+
+    if (state_ptr->bloom_target_created[idx]) {
+        renderer_render_target_destroy(&state_ptr->bloom_pass.targets[idx], false);
+        renderer_render_target_destroy(&state_ptr->bloom_targets_b[idx], false);
+    }
+
+    renderer_bloom_create_tex_pair(state_ptr, idx, bw, bh);
+
+    RENDER_TARGET* target_a = &state_ptr->bloom_pass.targets[idx];
+    target_a->attachments[0].texture = &state_ptr->bloom_a_textures[idx];
+    renderer_render_target_create(1, target_a->attachments, &state_ptr->bloom_pass, bw, bh, target_a);
+
+    RENDER_TARGET_ATTACHMENT* att_b = &state_ptr->bloom_b_attachments[idx];
+    att_b->type = RENDER_TARGET_ATTACHMENT_TYPE_COLOR;
+    att_b->source = RENDER_TARGET_ATTACHMENT_SOURCE_VIEW;
+    att_b->load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+    att_b->store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    att_b->present_after = false;
+    att_b->is_hdr = true;
+    att_b->texture = &state_ptr->bloom_b_textures[idx];
+    state_ptr->bloom_targets_b[idx].attachment_count = 1;
+    state_ptr->bloom_targets_b[idx].attachments = att_b;
+    state_ptr->bloom_targets_b[idx].sync_to_window_size = false;
+    renderer_render_target_create(1, att_b, &state_ptr->bloom_pass, bw, bh, &state_ptr->bloom_targets_b[idx]);
+
+    state_ptr->bloom_widths[idx] = bw;
+    state_ptr->bloom_heights[idx] = bh;
+    state_ptr->bloom_target_created[idx] = true;
+}
+
+static b8 renderer_bloom_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
+    if (state_ptr->bloom_initialized) {
+        return true;
+    }
+    if (state_ptr->bloom_failed) {
+        return false;
+    }
+
+    u8 target_count = state_ptr->tonemap_target_count;
+    TEXTURE* hdr0 = renderer_hdr_attachment_get(0);
+    u32 bw0 = (hdr0 && hdr0->width > 1) ? (hdr0->width / 2u) : 1u;
+    u32 bh0 = (hdr0 && hdr0->height > 1) ? (hdr0->height / 2u) : 1u;
+
+    RENDER_TARGET_ATTACHMENT_CONFIG att_cfg = {0};
+    att_cfg.type = RENDER_TARGET_ATTACHMENT_TYPE_COLOR;
+    att_cfg.source = RENDER_TARGET_ATTACHMENT_SOURCE_VIEW;
+    att_cfg.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+    att_cfg.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    att_cfg.present_after = false;
+    att_cfg.is_hdr = true;
+
+    RENDERPASS_CONFIG pass_cfg = {0};
+    pass_cfg.name = "renderpass.builtin.bloom";
+    pass_cfg.depth = 1.0f;
+    pass_cfg.stencil = 0;
+    pass_cfg.render_area = (Vector4){{{0.0f, 0.0f, (f32)bw0, (f32)bh0}}};
+    pass_cfg.clear_color = (Vector4){{{0.0f, 0.0f, 0.0f, 1.0f}}};
+    pass_cfg.clear_flags = RENDERPASS_CLEAR_COLOR_BUFFER_FLAG;
+    pass_cfg.render_target_count = target_count;
+    pass_cfg.target.attachment_count = 1;
+    pass_cfg.target.attachments = &att_cfg;
+
+    if (!renderer_renderpass_create(&pass_cfg, &state_ptr->bloom_pass)) {
+        PRINT_ERROR("renderer_bloom_ensure_initialized: failed to create bloom renderpass.");
+        state_ptr->bloom_failed = true;
+        return false;
+    }
+
+    for (u8 i = 0; i < target_count; ++i) {
+        TEXTURE* hdr_i = renderer_hdr_attachment_get(i);
+        u32 hw = hdr_i ? hdr_i->width : state_ptr->framebuffer_width;
+        u32 hh = hdr_i ? hdr_i->height : state_ptr->framebuffer_height;
+        renderer_bloom_ensure_targets_for_index(state_ptr, i, hw, hh);
+
+        yzero_memory(&state_ptr->bloom_a_maps[i], sizeof(TEXTURE_MAP));
+        state_ptr->bloom_a_maps[i].texture = &state_ptr->bloom_a_textures[i];
+        state_ptr->bloom_a_maps[i].filter_minify = TEXTURE_FILTER_MODE_LINEAR;
+        state_ptr->bloom_a_maps[i].filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+        state_ptr->bloom_a_maps[i].repeat_u = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+        state_ptr->bloom_a_maps[i].repeat_v = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+        state_ptr->bloom_a_maps[i].repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+        state_ptr->bloom_a_maps[i].use = TEXTURE_USE_UNKNOWN;
+
+        yzero_memory(&state_ptr->bloom_b_maps[i], sizeof(TEXTURE_MAP));
+        state_ptr->bloom_b_maps[i].texture = &state_ptr->bloom_b_textures[i];
+        state_ptr->bloom_b_maps[i].filter_minify = TEXTURE_FILTER_MODE_LINEAR;
+        state_ptr->bloom_b_maps[i].filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+        state_ptr->bloom_b_maps[i].repeat_u = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+        state_ptr->bloom_b_maps[i].repeat_v = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+        state_ptr->bloom_b_maps[i].repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+        state_ptr->bloom_b_maps[i].use = TEXTURE_USE_UNKNOWN;
+
+        if (!renderer_texture_map_resources_acquire(&state_ptr->bloom_a_maps[i]) ||
+            !renderer_texture_map_resources_acquire(&state_ptr->bloom_b_maps[i])) {
+            PRINT_ERROR("renderer_bloom_ensure_initialized: failed to acquire bloom maps %u.", i);
+            state_ptr->bloom_failed = true;
+            return false;
+        }
+        state_ptr->bloom_map_acquired[i] = true;
+    }
+
+    RESOURCE shader_res;
+    if (!resource_system_load("shader.builtin.bloom", RESOURCE_TYPE_SHADER, 0, &shader_res)) {
+        PRINT_ERROR("renderer_bloom_ensure_initialized: failed to load shader.builtin.bloom.");
+        state_ptr->bloom_failed = true;
+        return false;
+    }
+    SHADER_CONFIG* shader_cfg = (SHADER_CONFIG*)shader_res.data;
+    b8 created = shader_system_create(&state_ptr->bloom_pass, shader_cfg, renderer_get_backend_api());
+    resource_system_unload(&shader_res);
+    if (!created) {
+        PRINT_ERROR("renderer_bloom_ensure_initialized: failed to create bloom shader.");
+        state_ptr->bloom_failed = true;
+        return false;
+    }
+
+    state_ptr->bloom_shader = shader_system_get("shader.builtin.bloom");
+    state_ptr->bloom_settings_location = shader_system_uniform_index(state_ptr->bloom_shader, "bloom_settings");
+    state_ptr->bloom_pass_params_location = shader_system_uniform_index(state_ptr->bloom_shader, "pass_params");
+    state_ptr->bloom_source_texture_location = shader_system_uniform_index(state_ptr->bloom_shader, "source_texture");
+
+    for (u8 i = 0; i < target_count; ++i) {
+        TEXTURE_MAP* ext_maps[1] = {&state_ptr->hdr_color_maps[i]};
+        TEXTURE_MAP* h_maps[1] = {&state_ptr->bloom_a_maps[i]};
+        TEXTURE_MAP* v_maps[1] = {&state_ptr->bloom_b_maps[i]};
+        if (!renderer_shader_instance_resources_acquire(state_ptr->bloom_shader, ext_maps, &state_ptr->bloom_extract_instance_ids[i]) ||
+            !renderer_shader_instance_resources_acquire(state_ptr->bloom_shader, h_maps, &state_ptr->bloom_blur_h_instance_ids[i]) ||
+            !renderer_shader_instance_resources_acquire(state_ptr->bloom_shader, v_maps, &state_ptr->bloom_blur_v_instance_ids[i])) {
+            PRINT_ERROR("renderer_bloom_ensure_initialized: failed to acquire bloom shader instances %u.", i);
+            state_ptr->bloom_failed = true;
+            return false;
+        }
+    }
+
+    state_ptr->bloom_initialized = true;
+    PRINT_INFO("HDR Bloom pipeline initialized (%u targets, half-res %ux%u).", target_count, bw0, bh0);
+    return true;
+}
+
+static b8 renderer_bloom_pass_execute(const RENDER_GRAPH* graph, u32 pass_index, void* user_data) {
+    (void)graph;
+    (void)pass_index;
+    RENDERER_BLOOM_GRAPH_EXEC_DATA* exec = (RENDERER_BLOOM_GRAPH_EXEC_DATA*)user_data;
+    RENDERER_SYSTEM_STATE* state_ptr = exec->state_ptr;
+    u8 idx = (exec->attachment_index < state_ptr->tonemap_target_count) ? exec->attachment_index : 0;
+
+    u32 bw = state_ptr->bloom_widths[idx];
+    u32 bh = state_ptr->bloom_heights[idx];
+    if (bw == 0 || bh == 0) {
+        return false;
+    }
+
+    RENDER_TARGET* target = (exec->subpass == 1) ? &state_ptr->bloom_targets_b[idx] : &state_ptr->bloom_pass.targets[idx];
+    TEXTURE_MAP* src_map = 0;
+    u32 inst_id = INVALID_ID;
+    Vector4 pass_params = {0};
+
+    if (exec->subpass == 0) {
+        TEXTURE* hdr_tex = &state_ptr->hdr_color_textures[idx];
+        f32 inv_w = (hdr_tex->width > 0) ? (0.5f / (f32)hdr_tex->width) : 0.0f;
+        f32 inv_h = (hdr_tex->height > 0) ? (0.5f / (f32)hdr_tex->height) : 0.0f;
+        src_map = &state_ptr->hdr_color_maps[idx];
+        inst_id = state_ptr->bloom_extract_instance_ids[idx];
+        pass_params = (Vector4){{{0.0f, inv_w, inv_h, 0.0f}}};
+    } else if (exec->subpass == 1) {
+        src_map = &state_ptr->bloom_a_maps[idx];
+        inst_id = state_ptr->bloom_blur_h_instance_ids[idx];
+        pass_params = (Vector4){{{1.0f, 1.0f / (f32)bw, 0.0f, 0.0f}}};
+    } else {
+        src_map = &state_ptr->bloom_b_maps[idx];
+        inst_id = state_ptr->bloom_blur_v_instance_ids[idx];
+        pass_params = (Vector4){{{1.0f, 0.0f, 1.0f / (f32)bh, 0.0f}}};
+    }
+
+    state_ptr->bloom_pass.render_area = (Vector4){{{0.0f, 0.0f, (f32)bw, (f32)bh}}};
+    if (!renderer_renderpass_begin(&state_ptr->bloom_pass, target)) {
+        PRINT_ERROR("renderer_bloom_pass_execute: failed to begin bloom pass (subpass %u).", exec->subpass);
+        return false;
+    }
+
+    f32 fbw = (f32)bw;
+    f32 fbh = (f32)bh;
+    renderer_viewport_set((Vector4){{{0.0f, fbh, fbw, -fbh}}});
+    renderer_scissor_set((Vector4){{{0.0f, 0.0f, fbw, fbh}}});
+
+    if (shader_system_use_by_id(state_ptr->bloom_shader->id)) {
+        // Ensure the pipeline is bound for this new render pass even when the previous pass used the same shader.
+        renderer_shader_use(state_ptr->bloom_shader);
+        renderer_shader_bind_globals(state_ptr->bloom_shader);
+        Vector4 settings = {{{state_ptr->bloom_threshold, state_ptr->bloom_knee, 0.0f, 0.0f}}};
+        shader_system_uniform_set_by_index(state_ptr->bloom_settings_location, &settings);
+        shader_system_apply_global();
+
+        shader_system_bind_instance(inst_id);
+        shader_system_uniform_set_by_index(state_ptr->bloom_pass_params_location, &pass_params);
+        shader_system_uniform_set_by_index(state_ptr->bloom_source_texture_location, src_map);
+        shader_system_apply_instance(true);
+
+        renderer_renderbuffer_draw(&state_ptr->tonemap_vertex_buffer, 0, 3, false);
+    }
+
+    if (!renderer_renderpass_end(&state_ptr->bloom_pass)) {
+        PRINT_ERROR("renderer_bloom_pass_execute: failed to end bloom pass (subpass %u).", exec->subpass);
+        return false;
+    }
+    return true;
+}
+
 static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
     if (state_ptr->tonemap_initialized) {
         return true;
@@ -485,9 +815,16 @@ static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) 
     state_ptr->tonemap_shader = shader_system_get("shader.builtin.tonemap");
     state_ptr->tonemap_params_location = shader_system_uniform_index(state_ptr->tonemap_shader, "params");
     state_ptr->tonemap_texture_location = shader_system_uniform_index(state_ptr->tonemap_shader, "hdr_texture");
+    state_ptr->tonemap_bloom_texture_location = shader_system_uniform_index(state_ptr->tonemap_shader, "bloom_texture");
+
+    // Initialize half-res Bloom pipeline so tonemap instances can bind bloom_a directly.
+    b8 bloom_ok = renderer_bloom_ensure_initialized(state_ptr);
 
     for (u8 i = 0; i < target_count; ++i) {
-        TEXTURE_MAP* maps[1] = {&state_ptr->hdr_color_maps[i]};
+        TEXTURE_MAP* maps[2] = {
+            &state_ptr->hdr_color_maps[i],
+            bloom_ok ? &state_ptr->bloom_a_maps[i] : &state_ptr->hdr_color_maps[i]
+        };
         if (!renderer_shader_instance_resources_acquire(state_ptr->tonemap_shader, maps, &state_ptr->tonemap_instance_ids[i])) {
             PRINT_ERROR("renderer_tonemap_ensure_initialized: failed to acquire shader instance %u.", i);
             state_ptr->tonemap_failed = true;
@@ -548,12 +885,18 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     renderer_scissor_reset();
 
     if (shader_system_use_by_id(state_ptr->tonemap_shader->id)) {
-        Vector4 params = {{{state_ptr->tonemap_exposure, state_ptr->tonemap_gamma, (f32)state_ptr->tonemap_mode, 0.0f}}};
+        renderer_shader_use(state_ptr->tonemap_shader);
+        renderer_shader_bind_globals(state_ptr->tonemap_shader);
+        f32 bloom_amount = state_ptr->bloom_initialized ? state_ptr->bloom_intensity : 0.0f;
+        Vector4 params = {{{state_ptr->tonemap_exposure, state_ptr->tonemap_gamma, (f32)state_ptr->tonemap_mode, bloom_amount}}};
         shader_system_uniform_set_by_index(state_ptr->tonemap_params_location, &params);
         shader_system_apply_global();
 
         shader_system_bind_instance(state_ptr->tonemap_instance_ids[idx]);
         shader_system_uniform_set_by_index(state_ptr->tonemap_texture_location, &state_ptr->hdr_color_maps[idx]);
+        shader_system_uniform_set_by_index(
+            state_ptr->tonemap_bloom_texture_location,
+            state_ptr->bloom_initialized ? &state_ptr->bloom_a_maps[idx] : &state_ptr->hdr_color_maps[idx]);
         shader_system_apply_instance(true);
 
         renderer_renderbuffer_draw(&state_ptr->tonemap_vertex_buffer, 0, 3, false);
@@ -602,6 +945,11 @@ static b8 renderer_execute_views_via_graph(
         .state_ptr = state_ptr,
         .attachment_index = attachment_index,
     };
+    RENDERER_BLOOM_GRAPH_EXEC_DATA bloom_exec[3] = {
+        {.state_ptr = state_ptr, .attachment_index = attachment_index, .subpass = 0},
+        {.state_ptr = state_ptr, .attachment_index = attachment_index, .subpass = 1},
+        {.state_ptr = state_ptr, .attachment_index = attachment_index, .subpass = 2},
+    };
     u32 clamped_count = YMIN(view_count, RENDER_GRAPH_MAX_PASSES);
 
     b8 hdr_active = false;
@@ -618,6 +966,9 @@ static b8 renderer_execute_views_via_graph(
 
     RG_RESOURCE_HANDLE scene_color_res = color_res;
     RG_RESOURCE_HANDLE hdr_res = {RG_HANDLE_INVALID_ID};
+    RG_RESOURCE_HANDLE bloom_a_res = {RG_HANDLE_INVALID_ID};
+    RG_RESOURCE_HANDLE bloom_b_res = {RG_HANDLE_INVALID_ID};
+    b8 bloom_active = false;
     b8 tonemap_pending = false;
     if (hdr_active && renderer_tonemap_ensure_initialized(state_ptr)) {
         TEXTURE* hdr_color = renderer_hdr_attachment_get(attachment_index);
@@ -628,6 +979,23 @@ static b8 renderer_execute_views_via_graph(
                 hdr_color,
                 RHI_RESOURCE_STATE_UNDEFINED,
                 RHI_RESOURCE_STATE_UNDEFINED);
+            if (state_ptr->bloom_initialized) {
+                u8 b_idx = (attachment_index < state_ptr->tonemap_target_count) ? attachment_index : 0;
+                renderer_bloom_ensure_targets_for_index(state_ptr, b_idx, hdr_color->width, hdr_color->height);
+                bloom_a_res = render_graph_import_texture(
+                    graph,
+                    "bloom_a",
+                    &state_ptr->bloom_a_textures[b_idx],
+                    RHI_RESOURCE_STATE_UNDEFINED,
+                    RHI_RESOURCE_STATE_UNDEFINED);
+                bloom_b_res = render_graph_import_texture(
+                    graph,
+                    "bloom_b",
+                    &state_ptr->bloom_b_textures[b_idx],
+                    RHI_RESOURCE_STATE_UNDEFINED,
+                    RHI_RESOURCE_STATE_UNDEFINED);
+                bloom_active = true;
+            }
             scene_color_res = hdr_res;
             tonemap_pending = true;
         }
@@ -642,13 +1010,32 @@ static b8 renderer_execute_views_via_graph(
             continue;
         }
 
-        // Insert ACES tone-mapping pass after scene passes and before SDR UI.
+        // Insert half-res Bloom and ACES tone-mapping passes after scene passes and before SDR UI.
         if (tonemap_pending && type == RENDERER_VIEW_KNOWN_TYPE_UI) {
+            if (bloom_active) {
+                u32 b_ext = render_graph_add_pass(graph, "bloom_extract", renderer_bloom_pass_execute, &bloom_exec[0], false);
+                u32 b_h = render_graph_add_pass(graph, "bloom_blur_h", renderer_bloom_pass_execute, &bloom_exec[1], false);
+                u32 b_v = render_graph_add_pass(graph, "bloom_blur_v", renderer_bloom_pass_execute, &bloom_exec[2], false);
+                if (b_ext == INVALID_ID || b_h == INVALID_ID || b_v == INVALID_ID) {
+                    return false;
+                }
+                render_graph_pass_read(graph, b_ext, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
+                render_graph_pass_write(graph, b_ext, bloom_a_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+                render_graph_pass_read(graph, b_h, bloom_a_res, RHI_RESOURCE_STATE_SHADER_READ);
+                render_graph_pass_write(graph, b_h, bloom_b_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+                render_graph_pass_read(graph, b_v, bloom_b_res, RHI_RESOURCE_STATE_SHADER_READ);
+                render_graph_pass_write(graph, b_v, bloom_a_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+            }
             u32 tm_pass = render_graph_add_pass(graph, "tonemap", renderer_tonemap_pass_execute, &tonemap_exec, false);
             if (tm_pass == INVALID_ID) {
                 return false;
             }
             render_graph_pass_read(graph, tm_pass, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
+            if (bloom_active) {
+                render_graph_pass_read(graph, tm_pass, bloom_a_res, RHI_RESOURCE_STATE_SHADER_READ);
+            }
             render_graph_pass_write(graph, tm_pass, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
             tonemap_pending = false;
         }
@@ -690,11 +1077,30 @@ static b8 renderer_execute_views_via_graph(
     }
 
     if (tonemap_pending) {
+        if (bloom_active) {
+            u32 b_ext = render_graph_add_pass(graph, "bloom_extract", renderer_bloom_pass_execute, &bloom_exec[0], false);
+            u32 b_h = render_graph_add_pass(graph, "bloom_blur_h", renderer_bloom_pass_execute, &bloom_exec[1], false);
+            u32 b_v = render_graph_add_pass(graph, "bloom_blur_v", renderer_bloom_pass_execute, &bloom_exec[2], false);
+            if (b_ext == INVALID_ID || b_h == INVALID_ID || b_v == INVALID_ID) {
+                return false;
+            }
+            render_graph_pass_read(graph, b_ext, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
+            render_graph_pass_write(graph, b_ext, bloom_a_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+            render_graph_pass_read(graph, b_h, bloom_a_res, RHI_RESOURCE_STATE_SHADER_READ);
+            render_graph_pass_write(graph, b_h, bloom_b_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+
+            render_graph_pass_read(graph, b_v, bloom_b_res, RHI_RESOURCE_STATE_SHADER_READ);
+            render_graph_pass_write(graph, b_v, bloom_a_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+        }
         u32 tm_pass = render_graph_add_pass(graph, "tonemap", renderer_tonemap_pass_execute, &tonemap_exec, false);
         if (tm_pass == INVALID_ID) {
             return false;
         }
         render_graph_pass_read(graph, tm_pass, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
+        if (bloom_active) {
+            render_graph_pass_read(graph, tm_pass, bloom_a_res, RHI_RESOURCE_STATE_SHADER_READ);
+        }
         render_graph_pass_write(graph, tm_pass, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
     }
 

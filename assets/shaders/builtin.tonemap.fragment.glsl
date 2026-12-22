@@ -4,11 +4,11 @@ layout(location = 0) in vec2 in_texcoord;
 layout(location = 0) out vec4 out_color;
 
 layout(set = 0, binding = 0) uniform global_uniform_object {
-    // x = exposure, y = gamma (1.0 disables extra pow), z = mode (0=ACES, 1=Reinhard, 2=passthrough)
+    // x = exposure, y = gamma (1.0 disables extra pow), z = mode (0=ACES, 1=Reinhard, 2=passthrough), w = bloom_intensity
     vec4 params;
 } global_ubo;
 
-layout(set = 1, binding = 0) uniform sampler2D hdr_texture;
+layout(set = 1, binding = 0) uniform sampler2D samplers[2];
 
 vec3 tonemap_aces(vec3 x) {
     const float a = 2.51;
@@ -20,7 +20,9 @@ vec3 tonemap_aces(vec3 x) {
 }
 
 void main() {
-    vec3 hdr = clamp(texture(hdr_texture, in_texcoord).rgb, vec3(0.0), vec3(65000.0));
+    vec3 hdr = clamp(texture(samplers[0], in_texcoord).rgb, vec3(0.0), vec3(65000.0));
+    vec3 bloom = clamp(texture(samplers[1], in_texcoord).rgb, vec3(0.0), vec3(65000.0));
+    hdr += bloom * global_ubo.params.w;
     float exposure = global_ubo.params.x;
     float gamma = global_ubo.params.y;
     int mode = int(global_ubo.params.z + 0.5);

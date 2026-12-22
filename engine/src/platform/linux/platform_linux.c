@@ -222,7 +222,8 @@ E_PLATFORM_ERROR_CODE platform_copy_file(const char* source, const char* dest, b
     u64 size = (u64)source_stat.st_size;
 
     // Obtain a file descriptor for the source file.
-    dest_fd = open(dest, O_WRONLY | O_CREAT);
+    // O_CREAT needs a mode: keep the source's permissions. O_TRUNC so a shorter copy leaves no stale bytes.
+    dest_fd = open(dest, O_WRONLY | O_CREAT | O_TRUNC, source_stat.st_mode & 0777);
     if (dest_fd == -1) {
         if (errno == ENOENT) {
             PRINT_ERROR("Destination file could not be created: %s", dest);

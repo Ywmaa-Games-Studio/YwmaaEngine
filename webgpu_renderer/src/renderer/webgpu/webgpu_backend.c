@@ -259,11 +259,28 @@ void webgpu_renderer_viewport_reset(RENDERER_PLUGIN* plugin) {
 }
 
 void webgpu_renderer_scissor_set(RENDERER_PLUGIN* plugin, Vector4 rect) {
-
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context->current_renderpass) {
+        PRINT_WARNING("webgpu_renderer_scissor_set called outside of a render pass, ignoring.");
+        return;
+    }
+    // Same convention as Vulkan: x, y = top-left corner in pixels, z, w = width, height.
+    // WebGPU rejects rects outside the attachment, so clamp to it.
+    f32 max_w = (f32)context->current_target_width;
+    f32 max_h = (f32)context->current_target_height;
+    f32 x0 = YCLAMP(rect.x, 0.0f, max_w);
+    f32 y0 = YCLAMP(rect.y, 0.0f, max_h);
+    f32 x1 = YCLAMP(rect.x + rect.z, x0, max_w);
+    f32 y1 = YCLAMP(rect.y + rect.w, y0, max_h);
+    wgpuRenderPassEncoderSetScissorRect(context->current_renderpass, (u32)x0, (u32)y0, (u32)(x1 - x0), (u32)(y1 - y0));
 }
 
 void webgpu_renderer_scissor_reset(RENDERER_PLUGIN* plugin) {
-
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context->current_renderpass) {
+        return;
+    }
+    wgpuRenderPassEncoderSetScissorRect(context->current_renderpass, 0, 0, context->current_target_width, context->current_target_height);
 }
 
 b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_TARGET* target) {
@@ -305,11 +322,23 @@ b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
 
     internal_data->handle = wgpuCommandEncoderBeginRenderPass(context->encoder, &internal_data->descriptor);
 
+    // A new pass starts with a full-target scissor; remember the size for clamping.
+    context->current_renderpass = internal_data->handle;
+    context->current_target_width = context->framebuffer_width;
+    context->current_target_height = context->framebuffer_height;
+    if (target->attachment_count > 0) {
+        WEBGPU_IMAGE* first = (WEBGPU_IMAGE*)target->attachments[0].texture->internal_data;
+        context->current_target_width = first->width;
+        context->current_target_height = first->height;
+    }
+
     return true;
 }
 
 b8 webgpu_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     WEBGPU_RENDERPASS* internal_data = (WEBGPU_RENDERPASS*)pass->internal_data;
+    context->current_renderpass = 0;
     wgpuRenderPassEncoderEnd(internal_data->handle);
     wgpuRenderPassEncoderRelease(internal_data->handle);
 
@@ -1763,7 +1792,7 @@ b8 webgpu_buffer_unbind(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer) {
 void on_buffer_map_callback(WGPUMapAsyncStatus status, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2) {
     WEBGPU_BUFFER* internal_buffer = userdata1;
     if (status != WGPUMapAsyncStatus_Success){
-        PRINT_ERROR("Failed to map buffer, error: %s", message.data);
+        PRINT_ERROR("Failed to map buffer, error: %.*s", WGPU_SV_ARGS(message));
         internal_buffer->map_state = WGPUBufferMapState_Unmapped;
         return;
     }
@@ -1903,7 +1932,9 @@ b8 webgpu_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset
    WGPUBuffer buffer_handle = webgpu_buffer->handle;
     if (buffer->type == RENDERBUFFER_TYPE_VERTEX) {
         // Bind vertex buffer at offset.
-        wgpuRenderPassEncoderSetVertexBuffer(internal->renderpass->handle, 0, buffer_handle, offset, element_count * sizeof(u32));
+        // element_count is a vertex count and the stride depends on the vertex layout, so bind
+        // the rest of the buffer (like Vulkan does) instead of guessing a byte size.
+        wgpuRenderPassEncoderSetVertexBuffer(internal->renderpass->handle, 0, buffer_handle, offset, WGPU_WHOLE_SIZE);
         if (!bind_only) {
             wgpuRenderPassEncoderDraw(internal->renderpass->handle, element_count, 1, 0, 0);
         }

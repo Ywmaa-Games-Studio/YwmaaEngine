@@ -296,7 +296,7 @@ void on_adapter_request_ended(WGPURequestAdapterStatus status, WGPUAdapter adapt
         post_adapter_request(context);
 #endif
     } else {
-        PRINT_ERROR("Could not get WebGPU adapter: %s, error %i ", message, status);
+        PRINT_ERROR("Could not get WebGPU adapter: %.*s, error %i ", WGPU_SV_ARGS(message), status);
     }
     adapter_data->request_ended = true;
 }
@@ -355,7 +355,7 @@ void on_device_request_ended(WGPURequestDeviceStatus status, WGPUDevice device, 
         }
 #endif
     } else {
-        PRINT_ERROR("Could not get WebGPU device: %s", message.data);
+        PRINT_ERROR("Could not get WebGPU device: %.*s", WGPU_SV_ARGS(message));
         device_data->success = false;
     }
     device_data->request_ended = true;
@@ -365,7 +365,7 @@ void on_device_request_ended(WGPURequestDeviceStatus status, WGPUDevice device, 
 
 void on_device_lost(WGPUDevice const * device, WGPUDeviceLostReason reason, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2) {
     PRINT_ERROR("Device lost: reason ", reason);
-    if (message.data) PRINT_ERROR("message: %s", message.data);
+    if (message.data) PRINT_ERROR("message: %.*s", WGPU_SV_ARGS(message));
 }
 
 void on_device_error(WGPUErrorType type, char const* message, void* pUserData) {

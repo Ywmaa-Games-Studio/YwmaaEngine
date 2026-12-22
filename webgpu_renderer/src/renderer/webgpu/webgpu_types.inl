@@ -10,6 +10,14 @@
 #include "../thirdparty/wgpu/include/webgpu.h"
 #endif
 #include "memory/freelist.h"
+#include "core/ystring.h"
+
+// WGPUStringView isn't null-terminated: print it with "%.*s", WGPU_SV_ARGS(view).
+static inline int wgpu_string_view_length(WGPUStringView view) {
+    if (!view.data) return 0;
+    return view.length == WGPU_STRLEN ? (int)string_length(view.data) : (int)view.length;
+}
+#define WGPU_SV_ARGS(view) wgpu_string_view_length(view), ((view).data ? (view).data : "")
 
 typedef struct WEBGPU_BUFFER {
     WGPUBuffer handle;
@@ -270,6 +278,12 @@ typedef struct WEBGPU_CONTEXT {
     WGPUQueue queue;
     WGPUCommandEncoder encoder;
     struct SHADER* current_shader;
+
+    // The render pass currently being recorded, 0 outside of a pass. Scissor is set on it.
+    WGPURenderPassEncoder current_renderpass;
+    // Size of the current pass's attachments; scissor rects must stay inside them.
+    u32 current_target_width;
+    u32 current_target_height;
 
     WGPUSurfaceTexture current_surface_texture;
     TEXTURE* render_texture;

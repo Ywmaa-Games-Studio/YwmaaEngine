@@ -658,6 +658,12 @@ void ui_event_rect(UI_ID id, UI_RECT rect) {
     context->pending_rects[context->pending_rect_count++] = (UI_EXTERNAL_RECT){id, rect};
 }
 
+void ui_event_wheel(f32 delta) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    context->pending_wheel += delta;
+}
+
 b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || !box || box->id == UI_ID_NONE) return false;
@@ -1128,6 +1134,10 @@ void ui_begin_frame(f32 width, f32 height) {
         if (target) target->rect = context->pending_rects[i].rect;
     }
     context->pending_rect_count = 0;
+    if (context->pending_wheel != 0.0f) {
+        context->input.scroll.y += context->pending_wheel;
+        context->pending_wheel = 0.0f;
+    }
     // Keys and nav actions queued since the last frame belong to this one.
     context->key_queue_pending ^= 1;
     key_queue_pending(context)->count = 0;

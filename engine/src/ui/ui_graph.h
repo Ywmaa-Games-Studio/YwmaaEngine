@@ -66,12 +66,16 @@ typedef struct UI_GRAPH_STATE {
     b8 current_node_collapsed;
 } UI_GRAPH_STATE;
 
+#define UI_GRAPH_MIN_ZOOM 0.45f
+#define UI_GRAPH_MAX_ZOOM 1.65f
+
 YAPI void ui_graph_init(UI_GRAPH_STATE* state);
 YAPI Color ui_socket_type_color(E_UI_SOCKET_TYPE type);
 
 YAPI UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 height);
 YAPI b8 ui_graph_node_visible(const UI_GRAPH_STATE* state, UI_RECT world_rect, UI_RECT viewport_rect);
 YAPI UI_RECT ui_graph_world_to_local(const UI_GRAPH_STATE* state, UI_RECT world_rect);
+YAPI void ui_graph_clamp_pan(UI_GRAPH_STATE* state, UI_RECT content_world_bounds);
 YAPI void ui_graph_draw_grid(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, UI_RECT viewport_rect);
 YAPI void ui_graph_wire(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, Vector2 from_world, Vector2 to_world, f32 thickness, Color color);
 YAPI void ui_graph_link_draw_preview(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state);

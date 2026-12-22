@@ -24,7 +24,7 @@ Module['uiDom'] = (function () {
           OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13;
     // E_UI_HTML_EVENT
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
-          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11;
+          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11, EVENT_WHEEL = 12;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200;
     // E_UI_ROLE
@@ -86,6 +86,7 @@ Module['uiDom'] = (function () {
         root.addEventListener('focusin', onFocus);
         root.addEventListener('focusout', onBlur);
         root.addEventListener('keydown', onKeyDown);
+        root.addEventListener('wheel', onWheel, { passive: false });
         document.addEventListener('pointermove', onPointerTrack, { passive: true });
         document.addEventListener('pointerdown', onPointerDown, { passive: true });
         document.addEventListener('pointerup', onPointerUp, { passive: true });
@@ -127,12 +128,27 @@ Module['uiDom'] = (function () {
         dragHandle = 0;
     }
 
+    function onWheel(e) {
+        const dragEl = e.target && e.target.closest ? e.target.closest('[data-ui-draggable="1"]') : null;
+        if (!dragEl || !root || !root.contains(dragEl)) return;
+        // Let scrollable lists/containers inside UI scroll natively.
+        let cur = e.target;
+        while (cur && cur !== root) {
+            const ov = getComputedStyle(cur).overflowY;
+            if ((ov === 'auto' || ov === 'scroll') && cur.scrollHeight > cur.clientHeight + 1) return;
+            cur = cur.parentElement;
+        }
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 1.0 : (e.deltaY > 0 ? -1.0 : 0.0);
+        if (delta !== 0.0) pushFloatEvent(EVENT_WHEEL, dragEl._uiHandle || 0, delta);
+    }
+
     function onPointerLeave() {
         pointerOver = false;
     }
 
     function pushEventBytes(type, handle, bytes) {
-        if (!eventsPointer || (!handle && type !== EVENT_OUTSIDE_CLICK)) return;
+        if (!eventsPointer || (!handle && type !== EVENT_OUTSIDE_CLICK && type !== EVENT_WHEEL)) return;
         const length = bytes ? bytes.length : 0;
         const words = 3 + ((length + 3) >> 2);
         const heap = HEAPU32, base = eventsPointer >> 2;

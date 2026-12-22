@@ -75,7 +75,7 @@ static void dock_render_node(UI_DOCK_SPACE* dock, u32 node_idx, const char* cons
 
     if (node->type == UI_DOCK_SPLIT_X || node->type == UI_DOCK_SPLIT_Y) {
         E_UI_AXIS axis = node->type == UI_DOCK_SPLIT_X ? UI_AXIS_X : UI_AXIS_Y;
-        UI_BOX* split = ui_box_begin("##split", 0);
+        UI_BOX* split = ui_box_begin("##split", UI_BOX_FLAG_CLIP);
         if (split) {
             split->layout.axis = axis;
             split->size[UI_AXIS_X] = UI_GROW(1);
@@ -98,15 +98,21 @@ static void dock_render_node(UI_DOCK_SPACE* dock, u32 node_idx, const char* cons
                 bar->size[axis == UI_AXIS_X ? UI_AXIS_Y : UI_AXIS_X] = UI_GROW(1);
                 bar->style.background = sig.hovered || sig.pressed ? theme->accent : theme->panel_border;
                 f32 extent = axis == UI_AXIS_X ? split->rect.w : split->rect.h;
+                if (extent <= 10.0f) extent = 600.0f;
                 f32 dx = 0.0f, dy = 0.0f;
-                if (extent > 10.0f) {
-                    if (ui_box_external_drag(bar, &dx, &dy)) {
-                        f32 delta = axis == UI_AXIS_X ? dx : dy;
-                        node->ratio = clamp_ratio(node->ratio + delta / extent);
-                    } else if (sig.pressed && context) {
+                if (ui_box_external_drag(bar, &dx, &dy)) {
+                    f32 delta = axis == UI_AXIS_X ? dx : dy;
+                    node->ratio = clamp_ratio(node->ratio + delta / extent);
+                } else if (context) {
+                    if (sig.press_started) {
+                        ui_capture_set(bar->id);
+                    }
+                    if (sig.pressed || (ui_capture_get() == bar->id && context->input.pointer_down)) {
                         f32 origin = axis == UI_AXIS_X ? split->rect.x : split->rect.y;
                         f32 ptr = axis == UI_AXIS_X ? context->input.pointer.x : context->input.pointer.y;
                         node->ratio = clamp_ratio((ptr - origin) / extent);
+                    } else if (!context->input.pointer_down && ui_capture_get() == bar->id) {
+                        ui_capture_set(UI_ID_NONE);
                     }
                 }
             }

@@ -845,6 +845,46 @@ u8 ui_graph_sockets_and_grid() {
     expect_to_be_true(grid_far->count > 0 && grid_far->count < grid->count);
     ui_end_frame();
     test_ui_end();
+
+    // Extreme pan/zoom clamping keeps content overlapping viewport.
+    UI_GRAPH_STATE cg;
+    ui_graph_init(&cg);
+    cg.viewport_rect = (UI_RECT){0.0f, 0.0f, 600.0f, 300.0f};
+    cg.zoom = 10.0f;
+    cg.pan = (Vector2){{{99999.0f, -99999.0f}}};
+    UI_RECT bounds = {0.0f, 0.0f, 400.0f, 200.0f};
+    ui_graph_clamp_pan(&cg, bounds);
+    expect_float_to_be(UI_GRAPH_MAX_ZOOM, cg.zoom);
+    expect_to_be_true(ui_graph_node_visible(&cg, bounds, cg.viewport_rect));
+
+    // Dock splitter external drag updates ratio cleanly even before ResizeObserver.
+    test_ui_begin(64);
+    UI_DOCK_SPACE dock;
+    ui_dock_init(&dock);
+    u32 d_left = 0, d_right = 0;
+    ui_dock_split(&dock, dock.root, UI_AXIS_X, 0.5f, &d_left, &d_right);
+    ui_dock_add_tab(&dock, d_left, 0);
+    ui_dock_add_tab(&dock, d_right, 1);
+    const char* titles[2] = {"A", "B"};
+    ui_begin_frame(600, 400);
+    ui_dock_render(&dock, "test_dock", titles, 0, 0);
+    ui_end_frame();
+    UI_ID split_bar_id = UI_ID_NONE;
+    UI_CONTEXT* cur = ui_context_get_current();
+    for (u32 i = 1; i < cur->box_capacity; ++i) {
+        if ((cur->boxes[i].flags & UI_BOX_FLAG_DRAGGABLE) != 0) {
+            split_bar_id = cur->boxes[i].id;
+            break;
+        }
+    }
+    expect_to_be_true(split_bar_id != UI_ID_NONE);
+    f32 before_ratio = dock.nodes[dock.root].ratio;
+    ui_event_drag(split_bar_id, 60.0f, 0.0f);
+    ui_begin_frame(600, 400);
+    ui_dock_render(&dock, "test_dock", titles, 0, 0);
+    ui_end_frame();
+    expect_to_be_true(dock.nodes[dock.root].ratio > before_ratio);
+    test_ui_end();
     return true;
 }
 //END Interaction

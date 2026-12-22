@@ -14,6 +14,13 @@ static f32 abs_f32(f32 x) {
     return x < 0.0f ? -x : x;
 }
 
+static f32 quantize_font_size(f32 size) {
+    f32 q = (f32)((i32)(size * 0.5f + 0.5f)) * 2.0f;
+    if (q < 9.0f) return 9.0f;
+    if (q > 18.0f) return 18.0f;
+    return q;
+}
+
 Color ui_socket_type_color(E_UI_SOCKET_TYPE type) {
     switch (type) {
         case UI_SOCKET_FLOAT:  return (Color){{{0.63f, 0.63f, 0.63f, 1.0f}}};  // gray
@@ -109,18 +116,23 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
             state->panning = false;
         }
 
-        // Zoom via wheel when hovering graph.
-        if ((sig.hovered || context->hot_id != UI_ID_NONE) && context->input.scroll.y != 0.0f) {
+        // Zoom via wheel when pointer is inside the graph (works on both RENDERED and HTML).
+        if (context->input.scroll.y != 0.0f) {
             b8 over_graph = context->input.pointer.x >= box->rect.x &&
                             context->input.pointer.x <= box->rect.x + box->rect.w &&
                             context->input.pointer.y >= box->rect.y &&
                             context->input.pointer.y <= box->rect.y + box->rect.h;
             if (over_graph) {
                 f32 old_zoom = state->zoom;
-                f32 factor = context->input.scroll.y > 0.0f ? 1.12f : (1.0f / 1.12f);
+                f32 steps = context->input.scroll.y;
+                f32 abs_steps = abs_f32(steps);
+                if (abs_steps > 8.0f) abs_steps = 8.0f;
+                f32 step_mul = steps > 0.0f ? 1.12f : (1.0f / 1.12f);
+                f32 factor = 1.0f;
+                for (f32 s = 0.0f; s < abs_steps; s += 1.0f) factor *= step_mul;
                 f32 next_zoom = old_zoom * factor;
-                if (next_zoom < 0.25f) next_zoom = 0.25f;
-                if (next_zoom > 2.5f) next_zoom = 2.5f;
+                if (next_zoom < UI_GRAPH_MIN_ZOOM) next_zoom = UI_GRAPH_MIN_ZOOM;
+                if (next_zoom > UI_GRAPH_MAX_ZOOM) next_zoom = UI_GRAPH_MAX_ZOOM;
                 Vector2 local = ui_box_local_pointer(box);
                 state->pan.x = local.x - (local.x - state->pan.x) * (next_zoom / old_zoom);
                 state->pan.y = local.y - (local.y - state->pan.y) * (next_zoom / old_zoom);
@@ -146,6 +158,33 @@ UI_RECT ui_graph_world_to_local(const UI_GRAPH_STATE* state, UI_RECT world_rect)
 b8 ui_graph_node_visible(const UI_GRAPH_STATE* state, UI_RECT world_rect, UI_RECT viewport_rect) {
     UI_RECT r = ui_graph_world_to_local(state, world_rect);
     return r.x < viewport_rect.w && r.x + r.w > 0.0f && r.y < viewport_rect.h && r.y + r.h > 0.0f;
+}
+
+void ui_graph_clamp_pan(UI_GRAPH_STATE* state, UI_RECT content_world_bounds) {
+    if (!state) return;
+    f32 z = state->zoom > 0.0f ? state->zoom : 1.0f;
+    if (z < UI_GRAPH_MIN_ZOOM) z = UI_GRAPH_MIN_ZOOM;
+    if (z > UI_GRAPH_MAX_ZOOM) z = UI_GRAPH_MAX_ZOOM;
+    state->zoom = z;
+
+    f32 vw = state->viewport_rect.w > 0.0f ? state->viewport_rect.w : 600.0f;
+    f32 vh = state->viewport_rect.h > 0.0f ? state->viewport_rect.h : 300.0f;
+    f32 margin_x = vw * 0.35f < 120.0f ? vw * 0.35f : 120.0f;
+    f32 margin_y = vh * 0.35f < 120.0f ? vh * 0.35f : 120.0f;
+
+    f32 min_pan_x = margin_x - (content_world_bounds.x + content_world_bounds.w) * z;
+    f32 max_pan_x = (vw - margin_x) - content_world_bounds.x * z;
+    f32 min_pan_y = margin_y - (content_world_bounds.y + content_world_bounds.h) * z;
+    f32 max_pan_y = (vh - margin_y) - content_world_bounds.y * z;
+
+    if (min_pan_x <= max_pan_x) {
+        if (state->pan.x < min_pan_x) state->pan.x = min_pan_x;
+        if (state->pan.x > max_pan_x) state->pan.x = max_pan_x;
+    }
+    if (min_pan_y <= max_pan_y) {
+        if (state->pan.y < min_pan_y) state->pan.y = min_pan_y;
+        if (state->pan.y > max_pan_y) state->pan.y = max_pan_y;
+    }
 }
 
 void ui_graph_draw_grid(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* state, UI_RECT viewport_rect) {
@@ -236,7 +275,7 @@ b8 ui_graph_node_begin(UI_GRAPH_STATE* state, u32 node_id, const char* title, Co
     b8 is_collapsed = collapsed && *collapsed;
 
     // Conservative culling box (real height may be smaller/larger depending on sockets).
-    f32 cull_h = is_collapsed ? UI_GRAPH_HEADER_HEIGHT : 180.0f;
+    f32 cull_h = is_collapsed ? UI_GRAPH_HEADER_HEIGHT : 260.0f;
     UI_RECT world_rect = {world_pos->x, world_pos->y, world_width, cull_h};
     if (!ui_graph_node_visible(state, world_rect, state->viewport_rect)) {
         return false;
@@ -283,7 +322,7 @@ b8 ui_graph_node_begin(UI_GRAPH_STATE* state, u32 node_id, const char* title, Co
                 toggle->style.background = (Color){{{0.0f, 0.0f, 0.0f, 0.18f}}};
                 toggle->style.corner_radius = 3.0f * z;
                 toggle->style.text_color = (Color){{{0.95f, 0.95f, 0.95f, 1.0f}}};
-                toggle->style.font_size = 10.0f * z;
+                toggle->style.font_size = quantize_font_size(10.0f * z);
                 ui_box_text_set(toggle, is_collapsed ? ">" : "v");
                 if (tsig.clicked) {
                     *collapsed = !*collapsed;
@@ -297,7 +336,7 @@ b8 ui_graph_node_begin(UI_GRAPH_STATE* state, u32 node_id, const char* title, Co
             title_box->role = UI_ROLE_TEXT;
             title_box->size[UI_AXIS_X] = UI_GROW(1);
             title_box->style.text_color = (Color){{{0.96f, 0.96f, 0.96f, 1.0f}}};
-            title_box->style.font_size = 12.0f * z;
+            title_box->style.font_size = quantize_font_size(12.0f * z);
             ui_box_text_set(title_box, title ? title : "Node");
         }
 
@@ -396,7 +435,7 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
                 text->role = UI_ROLE_TEXT;
                 text->size[UI_AXIS_X] = UI_GROW(1);
                 text->style.text_color = (Color){{{0.85f, 0.85f, 0.87f, 1.0f}}};
-                text->style.font_size = 11.0f * z;
+                text->style.font_size = quantize_font_size(11.0f * z);
                 ui_box_text_set(text, label ? label : "Out");
             }
         }
@@ -502,7 +541,7 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
                 text->role = UI_ROLE_TEXT;
                 text->size[UI_AXIS_X] = UI_GROW(1);
                 text->style.text_color = (Color){{{0.85f, 0.85f, 0.87f, 1.0f}}};
-                text->style.font_size = 11.0f * z;
+                text->style.font_size = quantize_font_size(11.0f * z);
                 ui_box_text_set(text, label ? label : "In");
             }
         }

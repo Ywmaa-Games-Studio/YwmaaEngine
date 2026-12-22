@@ -334,6 +334,18 @@ static void draw_graph_pane(EDITOR_MOCKUP_STATE* state) {
     if (!graph) return;
     UI_RECT vp = state->graph.viewport_rect;
 
+    // Clamp pan/zoom so nodes always remain reachable and visible.
+    f32 min_x = state->node_pos[0].x, min_y = state->node_pos[0].y;
+    f32 max_x = min_x + node_desc_get(0)->width, max_y = min_y + 180.0f;
+    for (u32 i = 1; i < MOCKUP_NODE_COUNT; ++i) {
+        f32 nw = node_desc_get(i)->width;
+        if (state->node_pos[i].x < min_x) min_x = state->node_pos[i].x;
+        if (state->node_pos[i].y < min_y) min_y = state->node_pos[i].y;
+        if (state->node_pos[i].x + nw > max_x) max_x = state->node_pos[i].x + nw;
+        if (state->node_pos[i].y + 140.0f > max_y) max_y = state->node_pos[i].y + 140.0f;
+    }
+    ui_graph_clamp_pan(&state->graph, (UI_RECT){min_x, min_y, max_x - min_x, max_y - min_y});
+
     // Single UI_PAINT_LIST layer: Blender-style background grid + all visible links + live wire preview.
     UI_PAINT_LIST* wires = ui_paint_list_begin(768);
     ui_graph_draw_grid(wires, &state->graph, vp);
@@ -411,6 +423,28 @@ static void draw_graph_pane(EDITOR_MOCKUP_STATE* state) {
             link_remove_input(state, link_ev.to_node, link_ev.to_socket);
         } else {
             link_add(state, link_ev.from_node, link_ev.from_socket, link_ev.to_node, link_ev.to_socket);
+        }
+    }
+
+    // Floating Reset View button in the top-left corner of the graph pane.
+    UI_BOX* reset_btn = ui_box_make("##graph_reset_view", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    if (reset_btn) {
+        UI_SIGNAL rsig = ui_box_signal(reset_btn);
+        reset_btn->role = UI_ROLE_BUTTON;
+        reset_btn->layout.float_offset = (Vector2){{{8.0f, 8.0f}}};
+        reset_btn->layout.padding = (UI_EDGES){8.0f, 3.0f, 8.0f, 3.0f};
+        reset_btn->style.background = rsig.hovered ? ui_theme_get()->button_hot : (Color){{{0.16f, 0.16f, 0.18f, 0.88f}}};
+        reset_btn->style.border_color = ui_theme_get()->panel_border;
+        reset_btn->style.border_width = 1.0f;
+        reset_btn->style.corner_radius = 4.0f;
+        reset_btn->style.text_color = ui_theme_get()->button_text;
+        reset_btn->style.font_size = 11.0f;
+        char zlabel[32];
+        string_format(zlabel, "Reset %.0f%%", state->graph.zoom * 100.0f);
+        ui_box_text_set(reset_btn, zlabel);
+        if (rsig.clicked) {
+            state->graph.pan = (Vector2){{{0.0f, 0.0f}}};
+            state->graph.zoom = 1.0f;
         }
     }
 

@@ -508,6 +508,15 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
             i += words;
             continue;
         }
+        if (type == UI_HTML_EVENT_WHEEL) {
+            if (length >= 4) {
+                f32 delta = 0.0f;
+                ycopy_memory(&delta, text, sizeof(f32));
+                ui_event_wheel(delta);
+            }
+            i += words;
+            continue;
+        }
         UI_ID id = ui_html_handle_id(state, handle);
         if (id != UI_ID_NONE) {
             switch (type) {

@@ -21,6 +21,7 @@
 
 // systems
 #include "core/systems_manager.h"
+#include "core/console.h"
 
 typedef struct ENGINE_STATE_T {
     APPLICATION* game_instance;
@@ -159,6 +160,8 @@ b8 render_loop(void) {
 
         // Update systems.
         systems_manager_update(&engine_state->sys_manager_state, &engine_state->p_frame_data);
+        // Log lines written by job threads since the last frame.
+        console_flush_pending();
 
         // update metrics
         metrics_update(frame_elapsed_time);

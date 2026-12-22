@@ -3,7 +3,18 @@
 #include "asserts.h"
 
 #include "core/ystring.h"
+#include "core/ymutex.h"
 #include "data_structures/darray.h"
+#include "core/ythread.h"
+
+// Lines written off the console's thread wait here; fixed storage, so queueing never allocates.
+#define CONSOLE_PENDING_LINES 64
+#define CONSOLE_PENDING_LINE_SIZE 512
+
+typedef struct CONSOLE_PENDING_LINE {
+    E_LOG_LEVEL level;
+    char text[CONSOLE_PENDING_LINE_SIZE];
+} CONSOLE_PENDING_LINE;
 
 typedef struct CONSOLE_CONSUMER {
     PFN_console_consumer_write callback;
@@ -22,6 +33,15 @@ typedef struct CONSOLE_STATE {
 
     // darray of registered commands.
     CONSOLE_COMMAND* registered_commands;
+
+    // Consumers aren't thread-safe (the debug console appends to a darray), so they only run
+    // on this thread; other threads queue their lines.
+    u64 owner_thread_id;
+    YMUTEX pending_mutex;
+    CONSOLE_PENDING_LINE pending[CONSOLE_PENDING_LINES];
+    u32 pending_first;
+    u32 pending_count;
+    u32 pending_dropped;
 } CONSOLE_STATE;
 
 const u32 MAX_CONSUMER_COUNT = 10;
@@ -40,6 +60,10 @@ b8 console_init(u64* memory_requirement, void* memory, void* config) {
     state_ptr->consumers = (CONSOLE_CONSUMER*)((u64)memory + sizeof(CONSOLE_STATE));
 
     state_ptr->registered_commands = darray_create(CONSOLE_COMMAND);
+    state_ptr->owner_thread_id = platform_current_thread_id();
+    if (!ymutex_create(&state_ptr->pending_mutex)) {
+        return false;
+    }
 
     return true;
 }
@@ -47,6 +71,7 @@ b8 console_init(u64* memory_requirement, void* memory, void* config) {
 void console_shutdown(void* state) {
     if (state_ptr) {
         darray_destroy(state_ptr->registered_commands);
+        ymutex_destroy(&state_ptr->pending_mutex);
 
         yzero_memory(state, sizeof(CONSOLE_STATE) + (sizeof(CONSOLE_CONSUMER) * MAX_CONSUMER_COUNT));
     }
@@ -76,16 +101,70 @@ void console_consumer_update(u8 consumer_id, void* inst, PFN_console_consumer_wr
     }
 }
 
-void console_write_line(E_LOG_LEVEL level, const char* message) {
-    if (state_ptr) {
-        // Notify each consumer that a line has been added.
-        for (u8 i = 0; i < state_ptr->consumer_count; ++i) {
-            CONSOLE_CONSUMER* consumer = &state_ptr->consumers[i];
-            if (consumer->callback) {
-                consumer->callback(consumer->instance, level, message);
-            }
+static void consumers_notify(E_LOG_LEVEL level, const char* message) {
+    for (u8 i = 0; i < state_ptr->consumer_count; ++i) {
+        CONSOLE_CONSUMER* consumer = &state_ptr->consumers[i];
+        if (consumer->callback) {
+            consumer->callback(consumer->instance, level, message);
         }
     }
+}
+
+// Copies the line; never allocates.
+static void pending_push(E_LOG_LEVEL level, const char* message) {
+    if (!ymutex_lock(&state_ptr->pending_mutex)) return;
+    if (state_ptr->pending_count == CONSOLE_PENDING_LINES) {
+        state_ptr->pending_dropped++;
+    } else {
+        CONSOLE_PENDING_LINE* line = &state_ptr->pending[(state_ptr->pending_first + state_ptr->pending_count) % CONSOLE_PENDING_LINES];
+        line->level = level;
+        u32 i = 0;
+        for (; message[i] && i < CONSOLE_PENDING_LINE_SIZE - 1; ++i) line->text[i] = message[i];
+        line->text[i] = 0;
+        state_ptr->pending_count++;
+    }
+    ymutex_unlock(&state_ptr->pending_mutex);
+}
+
+void console_flush_pending(void) {
+    if (!state_ptr || platform_current_thread_id() != state_ptr->owner_thread_id) return;
+    if (ymemory_allocating_on_this_thread()) return;
+    while (true) {
+        // One line at a time, delivered outside the lock: a consumer may log too.
+        CONSOLE_PENDING_LINE line;
+        u32 dropped = 0;
+        if (!ymutex_lock(&state_ptr->pending_mutex)) return;
+        b8 have_line = state_ptr->pending_count > 0;
+        if (have_line) {
+            line = state_ptr->pending[state_ptr->pending_first];
+            state_ptr->pending_first = (state_ptr->pending_first + 1) % CONSOLE_PENDING_LINES;
+            state_ptr->pending_count--;
+        } else {
+            dropped = state_ptr->pending_dropped;
+            state_ptr->pending_dropped = 0;
+        }
+        ymutex_unlock(&state_ptr->pending_mutex);
+        if (!have_line) {
+            if (dropped) {
+                char note[96];
+                string_format(note, "[WARN]:  %u console lines from other threads were dropped.\n", dropped);
+                consumers_notify(LOG_LEVEL_WARNING, note);
+            }
+            return;
+        }
+        consumers_notify(line.level, line.text);
+    }
+}
+
+void console_write_line(E_LOG_LEVEL level, const char* message) {
+    if (!state_ptr) return;
+    // Another thread, or inside the allocator (consumers allocate): deliver later.
+    if (platform_current_thread_id() != state_ptr->owner_thread_id || ymemory_allocating_on_this_thread()) {
+        pending_push(level, message);
+        return;
+    }
+    console_flush_pending();  // keep the order lines were written in
+    consumers_notify(level, message);
 }
 
 b8 console_command_register(const char* command, u8 arg_count, PFN_console_command func) {

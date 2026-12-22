@@ -147,6 +147,13 @@ void memory_system_shutdown(void* state) {
 }
 
 
+// Set while this thread holds allocation_mutex inside the allocator.
+static _Thread_local b8 g_allocating = false;
+
+b8 ymemory_allocating_on_this_thread(void) {
+    return g_allocating;
+}
+
 void* yallocate(u64 size, E_MEMORY_TAG tag) {
     return yallocate_aligned(size, 1, tag);
 }
@@ -173,7 +180,9 @@ void* yallocate_aligned(u64 size, u16 alignment, E_MEMORY_TAG tag) {
     
 #if Y_USE_CUSTOM_MEMORY_ALLOCATOR
     u64 allocated_size = 0; 
+    g_allocating = true;
     void* block = hpha_allocate(&state_ptr->allocator, size, alignment, tag, &allocated_size);
+    g_allocating = false;
     ymutex_unlock(&state_ptr->allocation_mutex);
     // Track stats
     yallocate_report(allocated_size, tag);
@@ -258,11 +267,13 @@ void yfree(void* block) {
         u64 size;
         u8 tag;
         // Use HPHA for freeing
+        g_allocating = true;
         b8 result = hpha_free(&state_ptr->allocator, block, &size, &tag);
+        g_allocating = false;
+        ymutex_unlock(&state_ptr->allocation_mutex);
         if (!result) {
             PRINT_ERROR("Failed to free memory block in custom allocator %p", block);
         }
-        ymutex_unlock(&state_ptr->allocation_mutex);
         yfree_report(size, tag);
 #else
         yfree(block);

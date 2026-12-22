@@ -84,6 +84,13 @@ YAPI void console_consumer_update(u8 consumer_id, void* inst, PFN_console_consum
 void console_write_line(E_LOG_LEVEL level, const char* message);
 
 /**
+ * @brief Delivers lines written from other threads (or from inside the allocator) to the
+ * consumers. Consumers only ever run on the thread that initialized the console; the engine
+ * calls this once per frame, and console_write_line calls it on that thread too.
+ */
+void console_flush_pending(void);
+
+/**
  * @brief Registers a console command with the console system.
  *
  * @param command The name of the command.

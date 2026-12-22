@@ -74,6 +74,10 @@ void yfree_report(u64 size, E_MEMORY_TAG tag);
 
 YAPI b8 ymemory_get_size(void* block, u64* out_size, u8* out_tag);
 
+// True while this thread holds the allocation lock. Code that may run then (logging from inside
+// the allocator) must not allocate, or the thread would lock the allocator again.
+YAPI b8 ymemory_allocating_on_this_thread(void);
+
 YAPI void* yzero_memory(void* block, u64 size);
 
 YAPI void* ycopy_memory(void* dest, const void* source, u64 size);

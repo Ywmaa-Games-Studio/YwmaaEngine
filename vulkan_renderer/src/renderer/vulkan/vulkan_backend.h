@@ -9,6 +9,8 @@ struct FRAME_DATA;
 
 b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* backend, const RENDERER_BACKEND_CONFIG* config, u8* out_window_render_target_count);
 void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* backend);
+void vulkan_renderer_wait_idle(RENDERER_PLUGIN* plugin);
+void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES* out_caps);
 
 void vulkan_renderer_backend_on_resized(RENDERER_PLUGIN* backend, u16 width, u16 height);
 

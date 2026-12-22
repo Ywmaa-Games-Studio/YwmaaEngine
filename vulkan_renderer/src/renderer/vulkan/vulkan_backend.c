@@ -485,6 +485,34 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     }
 }
 
+void vulkan_renderer_wait_idle(RENDERER_PLUGIN* plugin) {
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (context && context->device.logical_device) {
+        vkDeviceWaitIdle(context->device.logical_device);
+    }
+}
+
+void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES* out_caps) {
+    if (!out_caps) {
+        return;
+    }
+    yzero_memory(out_caps, sizeof(RHI_CAPABILITIES));
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context) {
+        return;
+    }
+    out_caps->min_uniform_buffer_offset_alignment = (u32)context->device.properties.limits.minUniformBufferOffsetAlignment;
+    out_caps->max_push_constant_size = context->device.properties.limits.maxPushConstantsSize;
+    out_caps->max_bind_groups = YMIN(4u, context->device.properties.limits.maxBoundDescriptorSets);
+    out_caps->max_sampler_anisotropy = context->device.properties.limits.maxSamplerAnisotropy;
+    out_caps->supports_push_constants = true;
+    out_caps->supports_dynamic_rendering = (context->api_version_minor >= 3);
+    out_caps->supports_sync2 = (context->api_version_minor >= 3);
+    out_caps->supports_anisotropy = context->device.features.samplerAnisotropy ? true : false;
+    out_caps->supports_bindless = false;
+    out_caps->supports_multi_draw_indirect = context->device.features.multiDrawIndirect ? true : false;
+}
+
 void vulkan_renderer_backend_on_resized(RENDERER_PLUGIN* plugin, u16 width, u16 height) {
     // cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;

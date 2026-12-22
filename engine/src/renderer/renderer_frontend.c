@@ -21,6 +21,8 @@
 
 typedef struct RENDERER_SYSTEM_STATE {
     RENDERER_PLUGIN plugin;
+    RHI_CAPABILITIES capabilities;
+    b8 capabilities_cached;
     // The number of render targets. Typically lines up with the amount of swapchain images.
     u8 window_render_target_count;
     // The current window framebuffer width.
@@ -51,6 +53,8 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
 
     state_ptr->plugin = typed_config->plugin;
     state_ptr->plugin.frame_number = 0;
+    yzero_memory(&state_ptr->capabilities, sizeof(RHI_CAPABILITIES));
+    state_ptr->capabilities_cached = false;
 
     RENDERER_BACKEND_CONFIG renderer_config = {0};
     renderer_config.application_name = typed_config->application_name;
@@ -74,6 +78,25 @@ void renderer_system_shutdown(void* state) {
         RENDERER_SYSTEM_STATE* typed_state = (RENDERER_SYSTEM_STATE*)state;
         typed_state->plugin.shutdown(&typed_state->plugin);
     }
+}
+
+void renderer_device_wait_idle(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr && state_ptr->plugin.wait_idle) {
+        state_ptr->plugin.wait_idle(&state_ptr->plugin);
+    }
+}
+
+const RHI_CAPABILITIES* renderer_device_capabilities_get(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr) {
+        return 0;
+    }
+    if (!state_ptr->capabilities_cached && state_ptr->plugin.capabilities_get) {
+        state_ptr->plugin.capabilities_get(&state_ptr->plugin, &state_ptr->capabilities);
+        state_ptr->capabilities_cached = true;
+    }
+    return &state_ptr->capabilities;
 }
 
 E_RENDERER_BACKEND_API renderer_get_backend_api(void) {

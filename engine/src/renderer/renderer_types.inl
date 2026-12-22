@@ -4,6 +4,7 @@
 #include "math/math_types.h"
 #include "resources/resource_types.h"
 #include "memory/freelist.h"
+#include "renderer/render_device.h"
 
 struct SHADER;
 struct SHADER_UNIFORM;
@@ -251,6 +252,9 @@ typedef struct RENDERER_PLUGIN {
     b8 (*init)(struct RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_CONFIG* config, u8* out_window_render_target_count);
 
     void (*shutdown)(struct RENDERER_PLUGIN* plugin);
+
+    void (*wait_idle)(struct RENDERER_PLUGIN* plugin);
+    void (*capabilities_get)(struct RENDERER_PLUGIN* plugin, RHI_CAPABILITIES* out_caps);
 
     void (*resized)(struct RENDERER_PLUGIN* plugin, u16 width, u16 height);
 

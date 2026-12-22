@@ -8,6 +8,8 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
 
     out_renderer_backend->init = vulkan_renderer_backend_init;
     out_renderer_backend->shutdown = vulkan_renderer_backend_shutdown;
+    out_renderer_backend->wait_idle = vulkan_renderer_wait_idle;
+    out_renderer_backend->capabilities_get = vulkan_renderer_capabilities_get;
     out_renderer_backend->frame_begin = vulkan_renderer_backend_frame_begin;
     out_renderer_backend->frame_end = vulkan_renderer_backend_frame_end;
     out_renderer_backend->viewport_set = vulkan_renderer_viewport_set;
@@ -81,5 +83,5 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
 }
 
 void plugin_destroy(RENDERER_PLUGIN* renderer_backend) {
-    yzero_memory(renderer_backend, sizeof(renderer_backend));
+    yzero_memory(renderer_backend, sizeof(RENDERER_PLUGIN));
 }

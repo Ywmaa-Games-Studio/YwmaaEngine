@@ -370,6 +370,43 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
 
 }
 
+void webgpu_renderer_wait_idle(RENDERER_PLUGIN* plugin) {
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (context && context->device) {
+        webgpu_device_poll(context);
+    }
+}
+
+void webgpu_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES* out_caps) {
+    if (!out_caps) {
+        return;
+    }
+    yzero_memory(out_caps, sizeof(RHI_CAPABILITIES));
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context) {
+        return;
+    }
+    out_caps->min_uniform_buffer_offset_alignment = context->device_supported_limits.minUniformBufferOffsetAlignment
+        ? context->device_supported_limits.minUniformBufferOffsetAlignment
+        : 256u;
+    out_caps->max_bind_groups = context->device_supported_limits.maxBindGroups
+        ? context->device_supported_limits.maxBindGroups
+        : 4u;
+    out_caps->max_sampler_anisotropy = 4.0f;
+    out_caps->supports_anisotropy = true;
+#ifdef YWEBGPU_USE_PUSH_CONSTANTS
+    out_caps->supports_push_constants = true;
+    out_caps->max_push_constant_size = 128;
+#else
+    out_caps->supports_push_constants = false;
+    out_caps->max_push_constant_size = 0;
+#endif
+    out_caps->supports_dynamic_rendering = true;
+    out_caps->supports_sync2 = false;
+    out_caps->supports_bindless = false;
+    out_caps->supports_multi_draw_indirect = false;
+}
+
 void webgpu_renderer_backend_on_resized(RENDERER_PLUGIN* plugin, u16 width, u16 height) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     // Update the "framebuffer size generation", a counter which indicates when the

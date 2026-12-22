@@ -8,6 +8,8 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
 
     out_renderer_backend->init = webgpu_renderer_backend_init;
     out_renderer_backend->shutdown = webgpu_renderer_backend_shutdown;
+    out_renderer_backend->wait_idle = webgpu_renderer_wait_idle;
+    out_renderer_backend->capabilities_get = webgpu_renderer_capabilities_get;
     out_renderer_backend->frame_begin = webgpu_renderer_backend_frame_begin;
     out_renderer_backend->frame_end = webgpu_renderer_backend_frame_end;
     out_renderer_backend->viewport_set = webgpu_renderer_viewport_set;

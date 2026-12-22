@@ -60,7 +60,8 @@ static const char* memory_tag_strings[MEMORY_TAG_MAX_TAGS] = {
     "BITMAP_FONT",
     "SYSTEM_FONT",
     "KEYMAP     ",
-    "HASHTABLE  "};
+    "HASHTABLE  ",
+    "UI         "};
 
 typedef struct MEMORY_SYSTEM_STATE {
     MEMORY_SYSTEM_CONFIG config;

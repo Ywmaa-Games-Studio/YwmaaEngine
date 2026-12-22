@@ -1,0 +1,375 @@
+#include "ui_layout_tests.h"
+#include "../test_manager.h"
+#include "../expect.h"
+
+#include <defines.h>
+#include <ui/ui_core.h>
+
+//START Helpers
+// Monospace text: 10 units per byte, 20 per line, greedy wrapping at spaces.
+#define MOCK_CHAR_WIDTH 10.0f
+#define MOCK_LINE_HEIGHT 20.0f
+
+static Vector2 mock_measure_text(void* user_data, const char* text, u32 length, f32 font_size, f32 max_width) {
+    (void)user_data;
+    (void)font_size;
+    f32 widest = 0.0f;
+    f32 line = 0.0f;
+    u32 lines = 0;
+    u32 i = 0;
+    while (i < length) {
+        while (i < length && text[i] == ' ') i++;
+        u32 start = i;
+        while (i < length && text[i] != ' ') i++;
+        if (i == start) break;
+        f32 word = (f32)(i - start) * MOCK_CHAR_WIDTH;
+        if (lines == 0) {
+            lines = 1;
+            line = word;
+        } else if (max_width <= 0.0f || line + MOCK_CHAR_WIDTH + word <= max_width) {
+            line += MOCK_CHAR_WIDTH + word;
+        } else {
+            lines++;
+            line = word;
+        }
+        if (line > widest) widest = line;
+    }
+    return (Vector2){{{widest, (f32)lines * MOCK_LINE_HEIGHT}}};
+}
+
+static UI_CONTEXT g_test_context;
+
+static void test_ui_begin(u32 max_boxes) {
+    UI_CONFIG config = {.max_boxes = max_boxes, .measure_text = mock_measure_text};
+    ui_context_create(&config, &g_test_context);
+    ui_context_set_current(&g_test_context);
+}
+
+static void test_ui_end(void) {
+    ui_context_destroy(&g_test_context);
+}
+
+static UI_BOX* row_begin(const char* label, f32 width, f32 height) {
+    UI_BOX* row = ui_box_begin(label, 0);
+    row->layout.axis = UI_AXIS_X;
+    row->size[UI_AXIS_X] = UI_FIXED(width);
+    row->size[UI_AXIS_Y] = UI_FIXED(height);
+    return row;
+}
+
+static UI_BOX* leaf(const char* label, UI_SIZE width) {
+    UI_BOX* box = ui_box_make(label, 0);
+    box->size[UI_AXIS_X] = width;
+    return box;
+}
+//END Helpers
+
+u8 ui_layout_fixed_fit_grow() {
+    test_ui_begin(0);
+    ui_begin_frame(800, 600);
+    UI_BOX* row = row_begin("row", 400, 100);
+    row->layout.gap = 10;
+    UI_BOX* a = leaf("a", UI_FIXED(50));
+    UI_BOX* b = leaf("b", UI_FIT());
+    ui_box_text_set(b, "abcd");
+    UI_BOX* c = leaf("c", UI_GROW(1));
+    ui_box_end();
+    ui_end_frame();
+
+    expect_float_to_be(400.0f, row->rect.w);
+    expect_float_to_be(100.0f, row->rect.h);
+    expect_float_to_be(50.0f, a->rect.w);
+    expect_float_to_be(40.0f, b->rect.w);
+    expect_float_to_be(20.0f, b->rect.h);
+    expect_float_to_be(290.0f, c->rect.w);
+    expect_float_to_be(0.0f, a->rect.x);
+    expect_float_to_be(60.0f, b->rect.x);
+    expect_float_to_be(110.0f, c->rect.x);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_layout_grow_weights() {
+    test_ui_begin(0);
+    ui_begin_frame(800, 600);
+    row_begin("row", 300, 50);
+    UI_BOX* a = leaf("a", UI_GROW(1));
+    UI_BOX* b = leaf("b", UI_GROW(2));
+    ui_box_end();
+    ui_end_frame();
+
+    expect_float_to_be(100.0f, a->rect.w);
+    expect_float_to_be(200.0f, b->rect.w);
+    expect_float_to_be(100.0f, b->rect.x);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_layout_grow_min_max() {
+    test_ui_begin(0);
+    ui_begin_frame(800, 600);
+    // Max: a is frozen at 50, the rest is shared by b and c.
+    row_begin("max_row", 300, 50);
+    UI_BOX* a = leaf("a", UI_GROW(1));
+    a->size[UI_AXIS_X].max = 50;
+    UI_BOX* b = leaf("b", UI_GROW(1));
+    UI_BOX* c = leaf("c", UI_GROW(1));
+    ui_box_end();
+    // Min: d is frozen at 80, e gets what is left.
+    row_begin("min_row", 100, 50);
+    UI_BOX* d = leaf("d", UI_GROW(1));
+    d->size[UI_AXIS_X].min = 80;
+    UI_BOX* e = leaf("e", UI_GROW(1));
+    ui_box_end();
+    // Min and max on a fixed size: min wins.
+    row_begin("clamp_row", 100, 50);
+    UI_BOX* f = leaf("f", UI_FIXED(10));
+    f->size[UI_AXIS_X].min = 30;
+    f->size[UI_AXIS_X].max = 20;
+    ui_box_end();
+    ui_end_frame();
+
+    expect_float_to_be(50.0f, a->rect.w);
+    expect_float_to_be(125.0f, b->rect.w);
+    expect_float_to_be(125.0f, c->rect.w);
+    expect_float_to_be(80.0f, d->rect.w);
+    expect_float_to_be(20.0f, e->rect.w);
+    expect_float_to_be(30.0f, f->rect.w);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_layout_nested_wrapping_text() {
+    test_ui_begin(0);
+    ui_begin_frame(400, 300);
+    // A column of fixed width: the text stretches to 90 and wraps to 2 lines.
+    UI_BOX* panel = ui_box_begin("panel", 0);
+    panel->layout.axis = UI_AXIS_Y;
+    panel->layout.padding = UI_EDGES_ALL(5);
+    panel->size[UI_AXIS_X] = UI_FIXED(100);
+    UI_BOX* text = leaf("text", UI_GROW(1));
+    ui_box_text_set(text, "aaa bbb ccc");
+    ui_box_end();
+    // A row of two grow boxes: each is 100 wide and wraps, the row fits the taller one.
+    UI_BOX* row = ui_box_begin("row", 0);
+    row->layout.axis = UI_AXIS_X;
+    row->size[UI_AXIS_X] = UI_FIXED(200);
+    UI_BOX* left = leaf("left", UI_GROW(1));
+    ui_box_text_set(left, "aa bb cc dd ee");
+    UI_BOX* right = leaf("right", UI_GROW(1));
+    ui_box_text_set(right, "aa");
+    ui_box_end();
+    ui_end_frame();
+
+    expect_float_to_be(90.0f, text->rect.w);
+    expect_float_to_be(40.0f, text->rect.h);
+    expect_float_to_be(5.0f, text->rect.x);
+    expect_float_to_be(5.0f, text->rect.y);
+    expect_float_to_be(50.0f, panel->rect.h);
+    expect_float_to_be(50.0f, row->rect.y);
+    expect_float_to_be(40.0f, row->rect.h);
+    expect_float_to_be(100.0f, left->rect.w);
+    expect_float_to_be(40.0f, left->rect.h);
+    expect_float_to_be(100.0f, right->rect.x);
+    expect_float_to_be(20.0f, right->rect.h);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_layout_rtl_row() {
+    test_ui_begin(0);
+    ui_begin_frame(800, 600);
+    UI_BOX* row = row_begin("row", 300, 100);
+    row->layout.direction = UI_DIRECTION_RTL;
+    row->layout.gap = 10;
+    row->layout.padding.left = 5;
+    row->layout.padding.right = 7;
+    UI_BOX* a = leaf("a", UI_FIXED(50));
+    UI_BOX* b = leaf("b", UI_FIXED(100));
+    // A column inherits RTL: its start-aligned children sit on the right.
+    UI_BOX* column = ui_box_begin("column", 0);
+    column->layout.axis = UI_AXIS_Y;
+    column->size[UI_AXIS_X] = UI_FIXED(80);
+    UI_BOX* inner = leaf("inner", UI_FIXED(20));
+    ui_box_end();
+    ui_box_end();
+    ui_end_frame();
+
+    expect_float_to_be(243.0f, a->rect.x);
+    expect_float_to_be(133.0f, b->rect.x);
+    expect_float_to_be(43.0f, column->rect.x);
+    expect_float_to_be(103.0f, inner->rect.x);
+
+    // main_align END in RTL packs the children to the left.
+    ui_begin_frame(800, 600);
+    row = row_begin("row", 300, 100);
+    row->layout.direction = UI_DIRECTION_RTL;
+    row->layout.main_align = UI_ALIGN_END;
+    a = leaf("a", UI_FIXED(50));
+    b = leaf("b", UI_FIXED(100));
+    ui_box_end();
+    ui_end_frame();
+
+    expect_float_to_be(100.0f, a->rect.x);
+    expect_float_to_be(0.0f, b->rect.x);
+    test_ui_end();
+    return true;
+}
+
+static UI_BOX* build_scroll_list(void) {
+    ui_begin_frame(800, 600);
+    UI_BOX* list = ui_box_begin("list", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
+    list->layout.axis = UI_AXIS_Y;
+    list->size[UI_AXIS_X] = UI_FIXED(100);
+    list->size[UI_AXIS_Y] = UI_FIXED(100);
+    for (u32 i = 0; i < 5; ++i) {
+        UI_BOX* item = ui_box_make(0, 0);
+        item->size[UI_AXIS_Y] = UI_FIXED(50);
+    }
+    ui_box_end();
+    ui_end_frame();
+    return list;
+}
+
+u8 ui_layout_scroll() {
+    test_ui_begin(0);
+    UI_BOX* list = build_scroll_list();
+    expect_float_to_be(250.0f, list->content_size[UI_AXIS_Y]);
+
+    // Scrolling is clamped to content - viewport.
+    list->scroll[UI_AXIS_Y] = 1000.0f;
+    list = build_scroll_list();
+    expect_float_to_be(150.0f, list->scroll[UI_AXIS_Y]);
+    UI_BOX* first = &g_test_context.boxes[list->first_child];
+    expect_float_to_be(-150.0f, first->rect.y);
+
+    list->scroll[UI_AXIS_Y] = 30.0f;
+    list = build_scroll_list();
+    UI_BOX* second = &g_test_context.boxes[g_test_context.boxes[list->first_child].next_sibling];
+    expect_float_to_be(20.0f, second->rect.y);
+
+    list->scroll[UI_AXIS_Y] = -10.0f;
+    list = build_scroll_list();
+    expect_float_to_be(0.0f, list->scroll[UI_AXIS_Y]);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_core_duplicate_ids() {
+    test_ui_begin(0);
+    PRINT_DEBUG("The following error message is intentional.");
+    ui_begin_frame(800, 600);
+    UI_BOX* first = ui_box_make("item", 0);
+    UI_BOX* second = ui_box_make("item", 0);
+    UI_BOX* root = ui_box_root();
+    ui_end_frame();
+
+    expect_to_be_true(g_test_context.duplicate_id_count == 1);
+    expect_to_be_true(first != second);
+    expect_to_be_true(first->id != second->id);
+    expect_to_be_true(root->child_count == 2);
+
+    // Labels that differ only after ## are different boxes with the same display text.
+    ui_begin_frame(800, 600);
+    UI_BOX* delete_a = ui_box_make("Delete##a", 0);
+    UI_BOX* delete_b = ui_box_make("Delete##b", 0);
+    ui_end_frame();
+    expect_to_be_true(g_test_context.duplicate_id_count == 0);
+    expect_to_be_true(delete_a->id != delete_b->id);
+    expect_to_be_true(ui_label_display_length("Delete##a") == 6);
+    expect_to_be_true(ui_label_display_length("Delete") == 6);
+    test_ui_end();
+    return true;
+}
+
+static UI_BOX* build_keyed_rows(const u64* keys, u32 count, u64 wanted_key) {
+    UI_BOX* wanted = 0;
+    ui_begin_frame(800, 600);
+    for (u32 i = 0; i < count; ++i) {
+        ui_push_id_u64(keys[i]);
+        UI_BOX* row = ui_box_make("row", 0);
+        row->size[UI_AXIS_Y] = UI_FIXED(10);
+        if (keys[i] == wanted_key) wanted = row;
+        ui_pop_id();
+    }
+    ui_end_frame();
+    return wanted;
+}
+
+u8 ui_core_state_survives_reorder() {
+    test_ui_begin(0);
+    u64 order_a[] = {10, 20, 30};
+    u64 order_b[] = {30, 10, 20};
+
+    UI_BOX* row = build_keyed_rows(order_a, 3, 20);
+    expect_float_to_be(10.0f, row->rect.y);
+    row->hot_t = 0.5f;
+    UI_ID id = row->id;
+
+    row = build_keyed_rows(order_b, 3, 20);
+    expect_to_be_true(row->id == id);
+    expect_float_to_be(0.5f, row->hot_t);
+    expect_float_to_be(20.0f, row->rect.y);
+    expect_to_be_true(g_test_context.duplicate_id_count == 0);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_core_prunes_untouched_boxes() {
+    test_ui_begin(0);
+    ui_begin_frame(800, 600);
+    ui_box_make("a", 0);
+    UI_BOX* b = ui_box_make("b", 0);
+    b->hot_t = 1.0f;
+    UI_ID b_id = b->id;
+    ui_end_frame();
+    expect_to_be_true(g_test_context.live_count == 3);  // root, a, b
+
+    ui_begin_frame(800, 600);
+    ui_box_make("a", 0);
+    ui_end_frame();
+    expect_to_be_true(g_test_context.live_count == 2);
+    expect_to_be_true(ui_box_from_id(b_id) == 0);
+
+    // Made again, it starts with fresh state.
+    ui_begin_frame(800, 600);
+    b = ui_box_make("b", 0);
+    ui_end_frame();
+    expect_to_be_true(b->id == b_id);
+    expect_float_to_be(0.0f, b->hot_t);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_core_out_of_boxes() {
+    test_ui_begin(3);  // root + 2
+    PRINT_DEBUG("The following 2 error messages are intentional.");
+    ui_begin_frame(800, 600);
+    UI_BOX* parent = ui_box_begin("parent", 0);
+    ui_box_make("child", 0);
+    UI_BOX* overflow = ui_box_begin("overflow", 0);
+    ui_box_make("overflow_child", 0);
+    ui_box_end();
+    ui_box_end();
+    ui_end_frame();
+
+    expect_to_be_true(overflow != 0);
+    expect_to_be_true(overflow == &g_test_context.boxes[0]);
+    expect_to_be_true(parent->child_count == 1);
+    expect_to_be_true(g_test_context.live_count == 3);
+    test_ui_end();
+    return true;
+}
+
+void ui_layout_register_tests() {
+    test_manager_register_test(ui_layout_fixed_fit_grow, "UI layout: fixed, fit and grow");
+    test_manager_register_test(ui_layout_grow_weights, "UI layout: grow weights");
+    test_manager_register_test(ui_layout_grow_min_max, "UI layout: grow with min/max");
+    test_manager_register_test(ui_layout_nested_wrapping_text, "UI layout: nested wrapping text");
+    test_manager_register_test(ui_layout_rtl_row, "UI layout: RTL rows");
+    test_manager_register_test(ui_layout_scroll, "UI layout: scrolling");
+    test_manager_register_test(ui_core_duplicate_ids, "UI core: duplicate IDs");
+    test_manager_register_test(ui_core_state_survives_reorder, "UI core: state survives a reorder");
+    test_manager_register_test(ui_core_prunes_untouched_boxes, "UI core: prunes untouched boxes");
+    test_manager_register_test(ui_core_out_of_boxes, "UI core: out of boxes");
+}

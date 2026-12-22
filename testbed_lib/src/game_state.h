@@ -14,6 +14,7 @@
 #include <resources/simple_scene.h>
 
 #include "debug_console.h"
+#include "game_editor_mockup.h"
 #include "game_touch_controls.h"
 
 typedef struct TESTBED_GAME_STATE {
@@ -67,6 +68,7 @@ typedef struct TESTBED_GAME_STATE {
     Vector2 ui_window_pos;
     b8 ui_dark_theme;
     b8 ui_state_initialized;
+    EDITOR_MOCKUP_STATE editor_mockup;
     // TODO: end temp
 } TESTBED_GAME_STATE;
 

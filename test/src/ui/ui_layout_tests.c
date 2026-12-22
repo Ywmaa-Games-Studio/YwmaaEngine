@@ -7,6 +7,7 @@
 #include <input/input.h>
 #include <ui/ui_core.h>
 #include <ui/ui_dock.h>
+#include <ui/ui_graph.h>
 
 //START Helpers
 // Monospace text: 10 units per byte, 20 per line, greedy wrapping at spaces.
@@ -675,6 +676,20 @@ u8 input_pen_ring_buffer_test() {
     yfree(mem);
     return true;
 }
+
+u8 ui_graph_culling_test() {
+    UI_GRAPH_STATE g;
+    ui_graph_init(&g);
+    UI_RECT vp = {0, 0, 400, 200};
+    u32 visible_count = 0;
+    for (u32 i = 0; i < 200; ++i) {
+        u32 col = i % 20, row = i / 20;
+        UI_RECT world = {(f32)col * 160.0f, (f32)row * 80.0f, 120.0f, 52.0f};
+        if (ui_graph_node_visible(&g, world, vp)) visible_count++;
+    }
+    expect_to_be_true(visible_count > 0 && visible_count < 20);
+    return true;
+}
 //END Interaction
 
 void ui_layout_register_tests() {
@@ -695,4 +710,5 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_core_drag_and_drop, "UI core: drag and drop with typed payloads");
     test_manager_register_test(ui_dock_split_and_serialize, "UI dock: split, clamp and serialize round-trip");
     test_manager_register_test(input_pen_ring_buffer_test, "Input: coalesced pen sample buffer");
+    test_manager_register_test(ui_graph_culling_test, "UI graph: off-screen node culling");
 }

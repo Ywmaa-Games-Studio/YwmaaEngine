@@ -1,4 +1,5 @@
 #include "game_ui.h"
+#include "game_editor_mockup.h"
 #include "game_state.h"
 
 #include <core/ystring.h>
@@ -85,6 +86,9 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         if (ui_button(state->ui_window_open ? "Hide window##win" : "Window##win")) {
             state->ui_window_open = !state->ui_window_open;
         }
+        if (ui_button(state->editor_mockup.open ? "Hide editor##ed" : "Editor mockup##ed")) {
+            state->editor_mockup.open = !state->editor_mockup.open;
+        }
         ui_row_end();
     } else if (state->ui_tab == 1) {
         ui_checkbox("Enable feature", &state->ui_checkbox_val);
@@ -143,5 +147,9 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
 
     if (state->ui_stress_test) {
         stress_test_build();
+    }
+
+    if (state->editor_mockup.open) {
+        game_editor_mockup_build(&state->editor_mockup);
     }
 }

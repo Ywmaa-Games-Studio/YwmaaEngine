@@ -23,8 +23,6 @@ void vulkan_renderer_scissor_reset(RENDERER_PLUGIN* backend);
 b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_TARGET* target);
 b8 vulkan_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass);
 
-void vulkan_renderer_geometry_draw(RENDERER_PLUGIN* backend, GEOMETRY_RENDER_DATA* data);
-
 void vulkan_renderer_texture_create(RENDERER_PLUGIN* backend, const u8* pixels, TEXTURE* texture);
 void vulkan_renderer_texture_destroy(RENDERER_PLUGIN* backend, TEXTURE* texture);
 void vulkan_renderer_texture_create_writeable(RENDERER_PLUGIN* backend, TEXTURE* t);
@@ -32,9 +30,6 @@ void vulkan_renderer_texture_resize(RENDERER_PLUGIN* backend, TEXTURE* t, u32 ne
 void vulkan_renderer_texture_write_data(RENDERER_PLUGIN* backend, TEXTURE* t, u32 offset, u32 size, const u8* pixels);
 void vulkan_renderer_texture_read_data(RENDERER_PLUGIN* backend, TEXTURE* t, u32 offset, u32 size, void** out_memory);
 void vulkan_renderer_texture_read_pixel(RENDERER_PLUGIN* backend, TEXTURE* t, u32 x, u32 y, u8** out_rgba);
-
-b8 vulkan_renderer_geometry_create(RENDERER_PLUGIN* backend, GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices);
-void vulkan_renderer_geometry_destroy(RENDERER_PLUGIN* backend, GEOMETRY* geometry);
 
 b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* backend, struct SHADER* shader, const SHADER_CONFIG* config, RENDERPASS* pass, u8 stage_count, const char** stage_filenames, E_SHADER_STAGE* stages);
 void vulkan_renderer_shader_destroy(RENDERER_PLUGIN* backend, struct SHADER* shader);

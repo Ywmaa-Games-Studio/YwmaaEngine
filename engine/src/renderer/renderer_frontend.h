@@ -12,6 +12,7 @@ typedef struct RENDERER_SYSTEM_CONFIG {
 } RENDERER_SYSTEM_CONFIG;
 
 YAPI b8 renderer_system_init(u64* memory_requirement, void* state, void* config);
+YAPI b8 renderer_post_device_init(void);
 YAPI void renderer_system_shutdown(void* state);
 
 YAPI void renderer_device_wait_idle(void);

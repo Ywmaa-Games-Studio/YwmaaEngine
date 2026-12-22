@@ -275,6 +275,12 @@ static void shutdown_known_systems(SYSTEMS_MANAGER_STATE* state) {
 }
 
 static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_config) {
+    // Finish renderer device initialization now that the GPU device is ready (sync on native, async on web).
+    if (!renderer_post_device_init()) {
+        PRINT_ERROR("Renderer post-device initialization failed.");
+        return false;
+    }
+
     // Texture system.
     TEXTURE_SYSTEM_CONFIG texture_sys_config;
     texture_sys_config.max_texture_count = 65536;

@@ -140,23 +140,6 @@ typedef struct VULKAN_PIPELINE {
 // Max number of material instances
 // TODO: make configurable
 #define VULKAN_MAX_MATERIAL_COUNT 1024
-// Max number of simultaneously uploaded geometries
-// TODO: make configurable
-#define VULKAN_MAX_GEOMETRY_COUNT 4096
-
-/**
- * @brief Internal buffer data for geometry.
- */
-typedef struct VULKAN_GEOMETRY_DATA {
-    u32 id;
-    u32 generation;
-    u32 vertex_count;
-    u32 vertex_element_size;
-    u64 vertex_buffer_offset;
-    u32 index_count;
-    u32 index_element_size;
-    u64 index_buffer_offset;
-} VULKAN_GEOMETRY_DATA;
 /*
  * @brief Max number of UI control instances
  * @todo TODO: make configurable
@@ -399,9 +382,6 @@ typedef struct VULKAN_CONTEXT {
 
     VULKAN_SWAPCHAIN swapchain;
 
-    RENDER_BUFFER object_vertex_buffer;
-    RENDER_BUFFER object_index_buffer;
-
     // darray
     VULKAN_COMMAND_BUFFER* graphics_command_buffers;
 
@@ -428,9 +408,6 @@ typedef struct VULKAN_CONTEXT {
     b8 recreating_swapchain;
 
     b8 render_flag_changed;
-
-    // TODO: make dynamic
-    VULKAN_GEOMETRY_DATA geometries[VULKAN_MAX_GEOMETRY_COUNT];
 
     /** @brief Render targets used for world rendering. @note One per frame. */
     RENDER_TARGET world_render_targets[VULKAN_MAX_SWAPCHAIN_IMAGES];

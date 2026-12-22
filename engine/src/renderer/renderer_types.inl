@@ -297,8 +297,6 @@ typedef struct RENDERER_PLUGIN {
     b8 (*renderpass_begin)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_TARGET* target);
     b8 (*renderpass_end)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass);
 
-    void (*geometry_draw)(struct RENDERER_PLUGIN* plugin, GEOMETRY_RENDER_DATA* data);
-
     void (*texture_create)(struct RENDERER_PLUGIN* plugin, const u8* pixels, struct TEXTURE* texture);
     void (*texture_destroy)(struct RENDERER_PLUGIN* plugin, TEXTURE* texture);
 
@@ -357,9 +355,6 @@ typedef struct RENDERER_PLUGIN {
      * @param out_rgba A pointer to an array of u8s to hold the pixel data (should be sizeof(u8) * 4)
      */
     void (*texture_read_pixel)(struct RENDERER_PLUGIN* plugin, TEXTURE* t, u32 x, u32 y, u8** out_rgba);
-
-    b8 (*geometry_create)(struct RENDERER_PLUGIN* plugin, GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices);
-    void (*geometry_destroy)(struct RENDERER_PLUGIN* plugin, GEOMETRY* geometry);
 
     /**
      * @brief Creates internal shader resources using the provided parameters.

@@ -19,10 +19,28 @@
 #include "systems/layers_system.h"
 #include "platform/xr/platform_xr.h"
 
+// Max number of simultaneously uploaded geometries
+#define RENDERER_MAX_GEOMETRY_COUNT 4096
+
+typedef struct RENDERER_GEOMETRY_DATA {
+    u32 id;
+    u32 generation;
+    u32 vertex_count;
+    u32 vertex_element_size;
+    u64 vertex_buffer_offset;
+    u32 index_count;
+    u32 index_element_size;
+    u64 index_buffer_offset;
+} RENDERER_GEOMETRY_DATA;
+
 typedef struct RENDERER_SYSTEM_STATE {
     RENDERER_PLUGIN plugin;
     RHI_CAPABILITIES capabilities;
     b8 capabilities_cached;
+    b8 device_initialized;
+    RENDER_BUFFER object_vertex_buffer;
+    RENDER_BUFFER object_index_buffer;
+    RENDERER_GEOMETRY_DATA geometries[RENDERER_MAX_GEOMETRY_COUNT];
     // The number of render targets. Typically lines up with the amount of swapchain images.
     u8 window_render_target_count;
     // The current window framebuffer width.
@@ -55,6 +73,7 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->plugin.frame_number = 0;
     yzero_memory(&state_ptr->capabilities, sizeof(RHI_CAPABILITIES));
     state_ptr->capabilities_cached = false;
+    state_ptr->device_initialized = false;
 
     RENDERER_BACKEND_CONFIG renderer_config = {0};
     renderer_config.application_name = typed_config->application_name;
@@ -73,9 +92,68 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     return true;
 }
 
+b8 renderer_post_device_init(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr) {
+        PRINT_ERROR("renderer_post_device_init called before renderer system initialization.");
+        return false;
+    }
+    if (state_ptr->device_initialized) {
+        return true;
+    }
+
+    //START Query and cache backend capabilities.
+    if (state_ptr->plugin.capabilities_get) {
+        state_ptr->plugin.capabilities_get(&state_ptr->plugin, &state_ptr->capabilities);
+        state_ptr->capabilities_cached = true;
+        PRINT_INFO(
+            "Renderer device capabilities: push_constants=%u (%uB), min_ubo_align=%u, dynamic_rendering=%u, sync2=%u, anisotropy=%u (%.0fx)",
+            (u32)state_ptr->capabilities.supports_push_constants,
+            state_ptr->capabilities.max_push_constant_size,
+            state_ptr->capabilities.min_uniform_buffer_offset_alignment,
+            (u32)state_ptr->capabilities.supports_dynamic_rendering,
+            (u32)state_ptr->capabilities.supports_sync2,
+            (u32)state_ptr->capabilities.supports_anisotropy,
+            state_ptr->capabilities.max_sampler_anisotropy);
+    }
+    //END Query and cache backend capabilities.
+
+    //START Initialize shared geometry vertex/index buffers.
+    const u64 vertex_buffer_size = sizeof(Vertex3D) * 2 * 1024 * 1024;
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX, vertex_buffer_size, true, &state_ptr->object_vertex_buffer)) {
+        PRINT_ERROR("Error creating shared renderer vertex buffer.");
+        return false;
+    }
+    renderer_renderbuffer_bind(&state_ptr->object_vertex_buffer, 0);
+
+    const u64 index_buffer_size = sizeof(u32) * 2 * 1024 * 1024;
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDEX, index_buffer_size, true, &state_ptr->object_index_buffer)) {
+        PRINT_ERROR("Error creating shared renderer index buffer.");
+        return false;
+    }
+    renderer_renderbuffer_bind(&state_ptr->object_index_buffer, 0);
+
+    for (u32 i = 0; i < RENDERER_MAX_GEOMETRY_COUNT; ++i) {
+        state_ptr->geometries[i].id = INVALID_ID;
+        state_ptr->geometries[i].generation = INVALID_ID;
+    }
+    //END Initialize shared geometry vertex/index buffers.
+
+    state_ptr->device_initialized = true;
+    return true;
+}
+
 void renderer_system_shutdown(void* state) {
     if (state) {
         RENDERER_SYSTEM_STATE* typed_state = (RENDERER_SYSTEM_STATE*)state;
+        if (typed_state->device_initialized) {
+            if (typed_state->plugin.wait_idle) {
+                typed_state->plugin.wait_idle(&typed_state->plugin);
+            }
+            renderer_renderbuffer_destroy(&typed_state->object_vertex_buffer);
+            renderer_renderbuffer_destroy(&typed_state->object_index_buffer);
+            typed_state->device_initialized = false;
+        }
         typed_state->plugin.shutdown(&typed_state->plugin);
     }
 }
@@ -321,17 +399,135 @@ void renderer_texture_resize(TEXTURE* t, u32 new_width, u32 new_height) {
 
 b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    return state_ptr->plugin.geometry_create(&state_ptr->plugin, geometry, vertex_size, vertex_count, vertices, index_size, index_count, indices);
+    if (!state_ptr || !state_ptr->device_initialized) {
+        PRINT_ERROR("renderer_geometry_create called before renderer device initialization.");
+        return false;
+    }
+    if (!vertex_count || !vertices) {
+        PRINT_ERROR("renderer_geometry_create requires vertex data, and none was supplied. vertex_count=%d, vertices=%p", vertex_count, vertices);
+        return false;
+    }
+
+    // Check if this is a re-upload. If it is, free the old range afterward.
+    b8 is_reupload = geometry->internal_id != INVALID_ID;
+    RENDERER_GEOMETRY_DATA old_range = {0};
+
+    RENDERER_GEOMETRY_DATA* internal_data = 0;
+    if (is_reupload) {
+        internal_data = &state_ptr->geometries[geometry->internal_id];
+        old_range = *internal_data;
+    } else {
+        for (u32 i = 0; i < RENDERER_MAX_GEOMETRY_COUNT; ++i) {
+            if (state_ptr->geometries[i].id == INVALID_ID) {
+                geometry->internal_id = i;
+                state_ptr->geometries[i].id = i;
+                internal_data = &state_ptr->geometries[i];
+                break;
+            }
+        }
+    }
+    if (!internal_data) {
+        PRINT_ERROR("renderer_geometry_create failed to find a free index for a new geometry upload. Adjust config to allow for more.");
+        return false;
+    }
+
+    // Vertex data.
+    internal_data->vertex_count = vertex_count;
+    internal_data->vertex_element_size = vertex_size;
+    u64 total_size = (u64)vertex_count * vertex_size;
+
+    if (!renderer_renderbuffer_allocate(&state_ptr->object_vertex_buffer, total_size, &internal_data->vertex_buffer_offset)) {
+        PRINT_ERROR("renderer_geometry_create failed to allocate from the vertex buffer!");
+        return false;
+    }
+
+    if (!renderer_renderbuffer_load_range(&state_ptr->object_vertex_buffer, internal_data->vertex_buffer_offset, total_size, vertices)) {
+        PRINT_ERROR("renderer_geometry_create failed to upload to the vertex buffer!");
+        return false;
+    }
+
+    // Index data, if applicable.
+    if (index_count && indices) {
+        internal_data->index_count = index_count;
+        internal_data->index_element_size = index_size;
+        total_size = (u64)index_count * index_size;
+        if (!renderer_renderbuffer_allocate(&state_ptr->object_index_buffer, total_size, &internal_data->index_buffer_offset)) {
+            PRINT_ERROR("renderer_geometry_create failed to allocate from the index buffer!");
+            return false;
+        }
+
+        if (!renderer_renderbuffer_load_range(&state_ptr->object_index_buffer, internal_data->index_buffer_offset, total_size, indices)) {
+            PRINT_ERROR("renderer_geometry_create failed to upload to the index buffer!");
+            return false;
+        }
+    }
+
+    if (internal_data->generation == INVALID_ID) {
+        internal_data->generation = 0;
+    } else {
+        internal_data->generation++;
+    }
+
+    if (is_reupload) {
+        if (!renderer_renderbuffer_free(&state_ptr->object_vertex_buffer, (u64)old_range.vertex_element_size * old_range.vertex_count, old_range.vertex_buffer_offset)) {
+            PRINT_ERROR("renderer_geometry_create free operation failed during reupload of vertex data.");
+            return false;
+        }
+        if (old_range.index_element_size > 0) {
+            if (!renderer_renderbuffer_free(&state_ptr->object_index_buffer, (u64)old_range.index_element_size * old_range.index_count, old_range.index_buffer_offset)) {
+                PRINT_ERROR("renderer_geometry_create free operation failed during reupload of index data.");
+                return false;
+            }
+        }
+    }
+
+    return true;
 }
 
 void renderer_geometry_destroy(GEOMETRY* geometry) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    state_ptr->plugin.geometry_destroy(&state_ptr->plugin, geometry);
+    if (!state_ptr || !state_ptr->device_initialized) {
+        return;
+    }
+    if (geometry && geometry->internal_id != INVALID_ID) {
+        renderer_device_wait_idle();
+        RENDERER_GEOMETRY_DATA* internal_data = &state_ptr->geometries[geometry->internal_id];
+
+        if (!renderer_renderbuffer_free(&state_ptr->object_vertex_buffer, (u64)internal_data->vertex_element_size * internal_data->vertex_count, internal_data->vertex_buffer_offset)) {
+            PRINT_ERROR("renderer_geometry_destroy failed to free vertex buffer range.");
+        }
+
+        if (internal_data->index_element_size > 0) {
+            if (!renderer_renderbuffer_free(&state_ptr->object_index_buffer, (u64)internal_data->index_element_size * internal_data->index_count, internal_data->index_buffer_offset)) {
+                PRINT_ERROR("renderer_geometry_destroy failed to free index buffer range.");
+            }
+        }
+
+        yzero_memory(internal_data, sizeof(RENDERER_GEOMETRY_DATA));
+        internal_data->id = INVALID_ID;
+        internal_data->generation = INVALID_ID;
+    }
 }
 
 void renderer_geometry_draw(GEOMETRY_RENDER_DATA* data) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    state_ptr->plugin.geometry_draw(&state_ptr->plugin, data);
+    if (!state_ptr || !state_ptr->device_initialized || !data || !data->geometry || data->geometry->internal_id == INVALID_ID) {
+        return;
+    }
+
+    RENDERER_GEOMETRY_DATA* buffer_data = &state_ptr->geometries[data->geometry->internal_id];
+    b8 includes_index_data = buffer_data->index_count > 0;
+    if (!renderer_renderbuffer_draw(&state_ptr->object_vertex_buffer, buffer_data->vertex_buffer_offset, buffer_data->vertex_count, includes_index_data)) {
+        PRINT_ERROR("renderer_geometry_draw failed to draw vertex buffer.");
+        return;
+    }
+
+    if (includes_index_data) {
+        if (!renderer_renderbuffer_draw(&state_ptr->object_index_buffer, buffer_data->index_buffer_offset, buffer_data->index_count, !includes_index_data)) {
+            PRINT_ERROR("renderer_geometry_draw failed to draw index buffer.");
+            return;
+        }
+    }
 }
 
 b8 renderer_renderpass_begin(RENDERPASS* pass, RENDER_TARGET* target) {

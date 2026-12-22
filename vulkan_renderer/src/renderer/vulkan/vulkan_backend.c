@@ -370,29 +370,6 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
         context->images_in_flight[i] = 0;
     }
 
-    // Create buffers
-
-    // Geometry vertex buffer
-    const u64 vertex_buffer_size = sizeof(Vertex3D) * 2 * 1024 * 1024;
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX, vertex_buffer_size, true, &context->object_vertex_buffer)) {
-        PRINT_ERROR("Error creating vertex buffer.");
-        return false;
-    }
-    renderer_renderbuffer_bind(&context->object_vertex_buffer, 0);
-
-    // Geometry index buffer
-    const u64 index_buffer_size = sizeof(u32) * 2 * 1024 * 1024;
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDEX, index_buffer_size, true, &context->object_index_buffer)) {
-        PRINT_ERROR("Error creating index buffer.");
-        return false;
-    }
-    renderer_renderbuffer_bind(&context->object_index_buffer, 0);
-
-    // Mark all geometries as invalid
-    for (u32 i = 0; i < VULKAN_MAX_GEOMETRY_COUNT; ++i) {
-        context->geometries[i].id = INVALID_ID;
-    }
-
     PRINT_INFO("Vulkan renderer initialized successfully.");
     return true;
 }
@@ -403,10 +380,6 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     vkDeviceWaitIdle(context->device.logical_device);
 
     // Destroy in the opposite order of creation.
-
-    // Destroy buffers
-    renderer_renderbuffer_destroy(&context->object_vertex_buffer);
-    renderer_renderbuffer_destroy(&context->object_index_buffer);
 
     // Sync objects
     for (u8 i = 0; i < context->swapchain.max_frames_in_flight; ++i) {
@@ -1323,149 +1296,6 @@ void vulkan_renderer_texture_destroy(RENDERER_PLUGIN* plugin, struct TEXTURE* te
         yfree(texture->internal_data);
     }
     yzero_memory(texture, sizeof(struct TEXTURE));
-}
-
-
-b8 vulkan_renderer_geometry_create(RENDERER_PLUGIN* plugin, GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices) {
-    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    if (!vertex_count || !vertices) {
-        PRINT_ERROR("vulkan_renderer_geometry_create requires vertex data, and none was supplied. vertex_count=%d, vertices=%p", vertex_count, vertices);
-        return false;
-    }
-
-    // Check if this is a re-upload. If it is, need to free old data afterward.
-    b8 is_reupload = geometry->internal_id != INVALID_ID;
-    VULKAN_GEOMETRY_DATA old_range;
-
-    VULKAN_GEOMETRY_DATA* internal_data = 0;
-    if (is_reupload) {
-        internal_data = &context->geometries[geometry->internal_id];
-
-        // Take a copy of the old range.
-        old_range.index_buffer_offset = internal_data->index_buffer_offset;
-        old_range.index_count = internal_data->index_count;
-        old_range.index_element_size = internal_data->index_element_size;
-        old_range.vertex_buffer_offset = internal_data->vertex_buffer_offset;
-        old_range.vertex_count = internal_data->vertex_count;
-        old_range.vertex_element_size = internal_data->vertex_element_size;
-    } else {
-        for (u32 i = 0; i < VULKAN_MAX_GEOMETRY_COUNT; ++i) {
-            if (context->geometries[i].id == INVALID_ID) {
-                // Found a free index.
-                geometry->internal_id = i;
-                context->geometries[i].id = i;
-                internal_data = &context->geometries[i];
-                break;
-            }
-        }
-    }
-    if (!internal_data) {
-        PRINT_ERROR("vulkan_renderer_geometry_create failed to find a free index for a new geometry upload. Adjust config to allow for more.");
-        return false;
-    }
-
-    // Vertex data.
-    internal_data->vertex_count = vertex_count;
-    internal_data->vertex_element_size = vertex_size;
-    u32 total_size = vertex_count * vertex_size;
-
-    // Allocate space in the buffer.
-    if (!renderer_renderbuffer_allocate(&context->object_vertex_buffer, total_size, &internal_data->vertex_buffer_offset)) {
-        PRINT_ERROR("vulkan_renderer_geometry_create failed to allocate from the vertex buffer!");
-        return false;
-    }
-
-    // Load the data.
-    if (!renderer_renderbuffer_load_range(&context->object_vertex_buffer, internal_data->vertex_buffer_offset, total_size, vertices)) {
-        PRINT_ERROR("vulkan_renderer_geometry_create failed to upload to the vertex buffer!");
-        return false;
-    }
-
-    // Index data, if applicable
-    if (index_count && indices) {
-        internal_data->index_count = index_count;
-        internal_data->index_element_size = index_size;
-        total_size = index_count * index_size;
-        if (!renderer_renderbuffer_allocate(&context->object_index_buffer, total_size, &internal_data->index_buffer_offset)) {
-            PRINT_ERROR("vulkan_renderer_geometry_create failed to allocate from the index buffer!");
-            return false;
-        }
-
-        if (!renderer_renderbuffer_load_range(&context->object_index_buffer, internal_data->index_buffer_offset, total_size, indices)) {
-            PRINT_ERROR("vulkan_renderer_geometry_create failed to upload to the index buffer!");
-            return false;
-        }
-    }
-
-    if (internal_data->generation == INVALID_ID) {
-        internal_data->generation = 0;
-    } else {
-        internal_data->generation++;
-    }
-
-    if (is_reupload) {
-        // Free vertex data
-        if (!renderer_renderbuffer_free(&context->object_vertex_buffer, old_range.vertex_element_size * old_range.vertex_count, old_range.vertex_buffer_offset)) {
-            PRINT_ERROR("vulkan_renderer_geometry_create free operation failed during reupload of vertex data.");
-            return false;
-        }
-        // Free index data, if applicable
-        if (old_range.index_element_size > 0) {
-            if (!renderer_renderbuffer_free(&context->object_index_buffer, old_range.index_element_size * old_range.index_count, old_range.index_buffer_offset)) {
-                PRINT_ERROR("vulkan_renderer_geometry_create free operation failed during reupload of index data.");
-                return false;
-            }
-        }
-    }
-
-    return true;
-}
-
-void vulkan_renderer_geometry_destroy(RENDERER_PLUGIN* plugin,GEOMETRY* geometry) {
-    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    if (geometry && geometry->internal_id != INVALID_ID) {
-        vkDeviceWaitIdle(context->device.logical_device);
-        VULKAN_GEOMETRY_DATA* internal_data = &context->geometries[geometry->internal_id];
-
-        // Free vertex data
-        if (!renderer_renderbuffer_free(&context->object_vertex_buffer, internal_data->vertex_element_size * internal_data->vertex_count, internal_data->vertex_buffer_offset)) {
-            PRINT_ERROR("vulkan_renderer_geometry_destroy failed to free vertex buffer range.");
-        }
-
-        // Free index data, if applicable
-        if (internal_data->index_element_size > 0) {
-            if (!renderer_renderbuffer_free(&context->object_index_buffer, internal_data->index_element_size * internal_data->index_count, internal_data->index_buffer_offset)) {
-                PRINT_ERROR("vulkan_renderer_geometry_destroy failed to free index buffer range.");
-            }
-        }
-
-        // Clean up data.
-        yzero_memory(internal_data, sizeof(VULKAN_GEOMETRY_DATA));
-        internal_data->id = INVALID_ID;
-        internal_data->generation = INVALID_ID;
-    }
-}
-
-void vulkan_renderer_geometry_draw(RENDERER_PLUGIN* plugin, GEOMETRY_RENDER_DATA* data) {
-    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    // Ignore non-uploaded geometries.
-    if (data->geometry && data->geometry->internal_id == INVALID_ID) {
-        return;
-    }
-
-    VULKAN_GEOMETRY_DATA* buffer_data = &context->geometries[data->geometry->internal_id];
-    b8 includes_index_data = buffer_data->index_count > 0;
-    if (!vulkan_buffer_draw(plugin, &context->object_vertex_buffer, buffer_data->vertex_buffer_offset, buffer_data->vertex_count, includes_index_data)) {
-        PRINT_ERROR("vulkan_renderer_geometry_draw failed to draw vertex buffer;");
-        return;
-    }
-
-    if (includes_index_data) {
-        if (!vulkan_buffer_draw(plugin, &context->object_index_buffer, buffer_data->index_buffer_offset, buffer_data->index_count, !includes_index_data)) {
-            PRINT_ERROR("vulkan_renderer_geometry_draw failed to draw index buffer;");
-            return;
-        }
-    }
 }
 
 

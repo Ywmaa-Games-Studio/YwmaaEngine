@@ -49,23 +49,6 @@ typedef struct WEBGPU_RENDERPASS {
 // Max number of material instances
 // TODO: make configurable
 #define WEBGPU_MAX_MATERIAL_COUNT 1024
-// Max number of simultaneously uploaded geometries
-// TODO: make configurable
-#define WEBGPU_MAX_GEOMETRY_COUNT 4096
-
-/**
- * @brief Internal buffer data for geometry.
- */
-typedef struct WEBGPU_GEOMETRY_DATA {
-    u32 id;
-    u32 generation;
-    u32 vertex_count;
-    u32 vertex_element_size;
-    u64 vertex_buffer_offset;
-    u32 index_count;
-    u32 index_element_size;
-    u64 index_buffer_offset;
-} WEBGPU_GEOMETRY_DATA;
 // Max number of ui control instances
 // TODO: make configurable
 #define WEBGPU_MAX_UI_SHADER_COUNT 1024
@@ -323,12 +306,7 @@ typedef struct WEBGPU_CONTEXT {
     TEXTURE* depth_texture;
     WGPUTextureFormat swapchain_format;
 
-    RENDER_BUFFER object_vertex_buffer;
-    RENDER_BUFFER object_index_buffer;
     RENDER_BUFFER pick_readback_buffer;
-
-    // TODO: make dynamic
-    WEBGPU_GEOMETRY_DATA geometries[WEBGPU_MAX_GEOMETRY_COUNT];
 
     WEBGPU_SHADER* registered_shaders[WEBGPU_MAX_SHADERS];
     u32 registered_shader_count;

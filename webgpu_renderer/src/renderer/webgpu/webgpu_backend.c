@@ -313,26 +313,6 @@ b8 webgpu_renderer_backend_post_device_init(struct WEBGPU_CONTEXT* context){
         return false;
     }
 
-    // Geometry vertex buffer
-    const u64 vertex_buffer_size = sizeof(Vertex3D) * 2 * 1024 * 1024;
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX, vertex_buffer_size, true, &context->object_vertex_buffer)) {
-        PRINT_ERROR("Error creating vertex buffer.");
-        return false;
-    }
-
-    // Geometry index buffer
-    const u64 index_buffer_size = sizeof(u32) * 2 * 1024 * 1024;
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDEX, index_buffer_size, true, &context->object_index_buffer)) {
-        PRINT_ERROR("Error creating index buffer.");
-        return false;
-    }
-
-    // Mark all geometries as invalid
-    for (u32 i = 0; i < WEBGPU_MAX_GEOMETRY_COUNT; ++i) {
-        context->geometries[i].id = INVALID_ID;
-    }
-
-
     PRINT_INFO("WebGPU renderer initialized successfully.");
     return true;
 }
@@ -344,8 +324,6 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     if (context->pick_readback_buffer.internal_data) {
         renderer_renderbuffer_destroy(&context->pick_readback_buffer);
     }
-    renderer_renderbuffer_destroy(&context->object_vertex_buffer);
-    renderer_renderbuffer_destroy(&context->object_index_buffer);
 
     //START Release cached samplers.
     for (u32 i = 0; i < context->sampler_cache_count; ++i) {
@@ -693,152 +671,6 @@ b8 webgpu_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
     wgpuRenderPassEncoderRelease(internal_data->handle);
 
     return true;
-}
-
-b8 webgpu_renderer_geometry_create(RENDERER_PLUGIN* plugin, GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices) {
-    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-    if (!vertex_count || !vertices) {
-        PRINT_ERROR("webgpu_renderer_geometry_create requires vertex data, and none was supplied. vertex_count=%d, vertices=%p", vertex_count, vertices);
-        return false;
-    }
-
-    // Check if this is a re-upload. If it is, need to free old data afterward.
-    b8 is_reupload = geometry->internal_id != INVALID_ID;
-    WEBGPU_GEOMETRY_DATA old_range;
-
-    WEBGPU_GEOMETRY_DATA* internal_data = 0;
-    if (is_reupload) {
-        internal_data = &context->geometries[geometry->internal_id];
-
-        // Take a copy of the old range.
-        old_range.index_buffer_offset = internal_data->index_buffer_offset;
-        old_range.index_count = internal_data->index_count;
-        old_range.index_element_size = internal_data->index_element_size;
-        old_range.vertex_buffer_offset = internal_data->vertex_buffer_offset;
-        old_range.vertex_count = internal_data->vertex_count;
-        old_range.vertex_element_size = internal_data->vertex_element_size;
-    } else {
-        for (u32 i = 0; i < WEBGPU_MAX_GEOMETRY_COUNT; ++i) {
-            if (context->geometries[i].id == INVALID_ID) {
-                // Found a free index.
-                geometry->internal_id = i;
-                context->geometries[i].id = i;
-                internal_data = &context->geometries[i];
-                break;
-            }
-        }
-    }
-    if (!internal_data) {
-        PRINT_ERROR("webgpu_renderer_geometry_create failed to find a free index for a new geometry upload. Adjust config to allow for more.");
-        return false;
-    }
-
-    // Vertex data.
-    //PRINT_DEBUG("webgpu_renderer_geometry_create: vertex_size=%d, vertex_count=%d, vertices=%p ", vertex_size, vertex_count, vertices);
-    internal_data->vertex_count = vertex_count;
-    internal_data->vertex_element_size = vertex_size;
-    u32 total_size = vertex_count * vertex_size;
-
-    // Allocate space in the buffer.
-    if (!renderer_renderbuffer_allocate(&context->object_vertex_buffer, total_size, &internal_data->vertex_buffer_offset)) {
-        PRINT_ERROR("webgpu_renderer_geometry_create failed to allocate from the vertex buffer!");
-        return false;
-    }
-
-    // Load the data.
-    if (!renderer_renderbuffer_load_range(&context->object_vertex_buffer, internal_data->vertex_buffer_offset, total_size, vertices)) {
-        PRINT_ERROR("webgpu_renderer_geometry_create failed to upload to the vertex buffer!");
-        return false;
-    }
-
-    // Index data, if applicable
-    if (index_count && indices) {
-        internal_data->index_count = index_count;
-        internal_data->index_element_size = index_size;
-        total_size = index_count * index_size;
-        if (!renderer_renderbuffer_allocate(&context->object_index_buffer, total_size, &internal_data->index_buffer_offset)) {
-            PRINT_ERROR("webgpu_renderer_geometry_create failed to allocate from the index buffer!");
-            return false;
-        }
-
-        if (!renderer_renderbuffer_load_range(&context->object_index_buffer, internal_data->index_buffer_offset, total_size, indices)) {
-            PRINT_ERROR("webgpu_renderer_geometry_create failed to upload to the index buffer!");
-            return false;
-        }
-    }
-
-    if (internal_data->generation == INVALID_ID) {
-        internal_data->generation = 0;
-    } else {
-        internal_data->generation++;
-    }
-
-    if (is_reupload) {
-        // Free vertex data
-        if (!renderer_renderbuffer_free(&context->object_vertex_buffer, old_range.vertex_element_size * old_range.vertex_count, old_range.vertex_buffer_offset)) {
-            PRINT_ERROR("webgpu_renderer_geometry_create free operation failed during reupload of vertex data.");
-            return false;
-        }
-        // Free index data, if applicable
-        if (old_range.index_element_size > 0) {
-            if (!renderer_renderbuffer_free(&context->object_index_buffer, old_range.index_element_size * old_range.index_count, old_range.index_buffer_offset)) {
-                PRINT_ERROR("webgpu_renderer_geometry_create free operation failed during reupload of index data.");
-                return false;
-            }
-        }
-    }
-
-    return true;
-}
-
-void webgpu_renderer_geometry_destroy(RENDERER_PLUGIN* plugin, GEOMETRY* geometry) {
-    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-    if (geometry && geometry->internal_id != INVALID_ID) {
-        webgpu_device_poll(context);
-        WEBGPU_GEOMETRY_DATA* internal_data = &context->geometries[geometry->internal_id];
-
-        // Free vertex data
-        if (!renderer_renderbuffer_free(&context->object_vertex_buffer, internal_data->vertex_element_size * internal_data->vertex_count, internal_data->vertex_buffer_offset)) {
-            PRINT_ERROR("webgpu_renderer_geometry_destroy failed to free vertex buffer range.");
-        }
-
-        // Free index data, if applicable
-        if (internal_data->index_element_size > 0) {
-            if (!renderer_renderbuffer_free(&context->object_index_buffer, internal_data->index_element_size * internal_data->index_count, internal_data->index_buffer_offset)) {
-                PRINT_ERROR("webgpu_renderer_geometry_destroy failed to free index buffer range.");
-            }
-        }
-
-        // Clean up data.
-        yzero_memory(internal_data, sizeof(WEBGPU_GEOMETRY_DATA));
-        internal_data->id = INVALID_ID;
-        internal_data->generation = INVALID_ID;
-    }
-}
-
-void webgpu_renderer_geometry_draw(RENDERER_PLUGIN* plugin, GEOMETRY_RENDER_DATA* data) {
-    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-    // Ignore non-uploaded geometries.
-    if (data->geometry && data->geometry->internal_id == INVALID_ID) {
-        return;
-    }
-
-    WEBGPU_GEOMETRY_DATA* buffer_data = &context->geometries[data->geometry->internal_id];
-    // Set vertex buffer while encoding the render pass
-
-    b8 includes_index_data = buffer_data->index_count > 0;
-    if (!webgpu_buffer_draw(plugin, &context->object_vertex_buffer, buffer_data->vertex_buffer_offset, buffer_data->vertex_count, includes_index_data)) {
-        PRINT_ERROR("webgpu_renderer_geometry_draw failed to draw vertex buffer;");
-        return;
-    }
-
-    if (includes_index_data) {
-        if (!webgpu_buffer_draw(plugin, &context->object_index_buffer, buffer_data->index_buffer_offset, buffer_data->index_count, !includes_index_data)) {
-            PRINT_ERROR("webgpu_renderer_geometry_draw failed to draw index buffer;");
-            return;
-        }
-    }
-
 }
 
 // The index of the texturex bind set.

@@ -19,7 +19,6 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->renderpass_begin = vulkan_renderer_renderpass_begin;
     out_renderer_backend->renderpass_end = vulkan_renderer_renderpass_end;
     out_renderer_backend->resized = vulkan_renderer_backend_on_resized;
-    out_renderer_backend->geometry_draw = vulkan_renderer_geometry_draw;
 
     out_renderer_backend->texture_create = vulkan_renderer_texture_create;
     out_renderer_backend->texture_destroy = vulkan_renderer_texture_destroy;
@@ -28,9 +27,6 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->texture_write_data = vulkan_renderer_texture_write_data;
     out_renderer_backend->texture_read_data = vulkan_renderer_texture_read_data;
     out_renderer_backend->texture_read_pixel = vulkan_renderer_texture_read_pixel;
-
-    out_renderer_backend->geometry_create = vulkan_renderer_geometry_create;
-    out_renderer_backend->geometry_destroy = vulkan_renderer_geometry_destroy;
 
     out_renderer_backend->shader_create = vulkan_renderer_shader_create;
     out_renderer_backend->shader_destroy = vulkan_renderer_shader_destroy;

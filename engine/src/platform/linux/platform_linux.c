@@ -14,6 +14,7 @@
 
 #include "../platform.h"
 #include "platform_linux.h"
+#include "../platform_clipboard.h"
 
 // Linux platform layer - coordinator for Wayland/X11 fallback
 #if defined(YPLATFORM_LINUX) && !defined(YPLATFORM_ANDROID)
@@ -119,6 +120,38 @@ b8 platform_pump_messages(void) {
             break;
     }
     return false;
+}
+
+void platform_clipboard_set_text(const char* text, u32 length) {
+    clipboard_own_set(text, length);
+    switch (active_backend) {
+        case PLATFORM_BACKEND_WAYLAND:
+            #ifdef WAYLAND_ENABLED
+            platform_wayland_clipboard_set();
+            #endif
+            break;
+        case PLATFORM_BACKEND_X11:
+            platform_x11_clipboard_set();
+            break;
+        default:
+            break;
+    }
+}
+
+void platform_clipboard_request_text(void) {
+    switch (active_backend) {
+        #ifdef WAYLAND_ENABLED
+        case PLATFORM_BACKEND_WAYLAND:
+            platform_wayland_clipboard_request();
+            return;
+        #endif
+        case PLATFORM_BACKEND_X11:
+            platform_x11_clipboard_request();
+            return;
+        default:
+            clipboard_deliver_own();
+            return;
+    }
 }
 
 void* platform_allocate(u64 size, b8 aligned) {
@@ -639,7 +672,22 @@ typedef struct PLATFORM_STATE {
     xcb_screen_t* screen;
     xcb_atom_t wm_protocols;
     xcb_atom_t wm_delete_win;
+
+    // Clipboard (the CLIPBOARD selection)
+    xcb_atom_t atom_clipboard;
+    xcb_atom_t atom_utf8_string;
+    xcb_atom_t atom_targets;
+    xcb_atom_t atom_transfer;  // property on our window that pasted text arrives in
+    b8 owns_clipboard;
 } PLATFORM_STATE;
+
+static xcb_atom_t x11_atom(xcb_connection_t* connection, const char* name) {
+    xcb_intern_atom_cookie_t cookie = loader_xcb_intern_atom(connection, 0, (u16)strlen(name), name);
+    xcb_intern_atom_reply_t* reply = loader_xcb_intern_atom_reply(connection, cookie, NULL);
+    xcb_atom_t atom = reply ? reply->atom : XCB_ATOM_NONE;
+    free(reply);
+    return atom;
+}
 
 // Key translation
 static E_KEYS translate_keycode(u32 x_keycode);
@@ -795,6 +843,11 @@ b8 platform_x11_system_startup(
         1,
         &wm_delete_reply->atom);
 
+    platform_state->atom_clipboard = x11_atom(platform_state->handle.connection, "CLIPBOARD");
+    platform_state->atom_utf8_string = x11_atom(platform_state->handle.connection, "UTF8_STRING");
+    platform_state->atom_targets = x11_atom(platform_state->handle.connection, "TARGETS");
+    platform_state->atom_transfer = x11_atom(platform_state->handle.connection, "YWMAA_CLIPBOARD");
+
     // Map the window to the screen
     loader_xcb_map_window(platform_state->handle.connection, platform_state->handle.window);
 
@@ -819,6 +872,82 @@ void platform_x11_system_shutdown(void* platform_state) {
         PLATFORM_STATE* state = (PLATFORM_STATE*)platform_state;
         loader_xcb_destroy_window(state->handle.connection, state->handle.window);
     }
+}
+
+//START X11 clipboard
+static void x11_clipboard_set(PLATFORM_STATE* state) {
+    if (!state->atom_clipboard) return;
+    loader_xcb_set_selection_owner(state->handle.connection, state->handle.window, state->atom_clipboard, XCB_CURRENT_TIME);
+    loader_xcb_flush(state->handle.connection);
+    state->owns_clipboard = true;
+}
+
+static void x11_clipboard_request(PLATFORM_STATE* state) {
+    if (state->owns_clipboard || !state->atom_clipboard) {
+        clipboard_deliver_own();
+        return;
+    }
+    // Answered by a SelectionNotify, handled in x11_clipboard_receive.
+    loader_xcb_convert_selection(state->handle.connection, state->handle.window, state->atom_clipboard,
+                                 state->atom_utf8_string, state->atom_transfer, XCB_CURRENT_TIME);
+    loader_xcb_flush(state->handle.connection);
+}
+
+// Another program pastes: hand it our text (or the list of formats we offer).
+static void x11_clipboard_answer(PLATFORM_STATE* state, const xcb_selection_request_event_t* request) {
+    xcb_selection_notify_event_t notify = {0};
+    notify.response_type = XCB_SELECTION_NOTIFY;
+    notify.time = request->time;
+    notify.requestor = request->requestor;
+    notify.selection = request->selection;
+    notify.target = request->target;
+    notify.property = XCB_ATOM_NONE;  // refused, unless set below
+    // Obsolete clients leave the property empty and mean the target.
+    xcb_atom_t property = request->property ? request->property : request->target;
+    if (request->target == state->atom_targets) {
+        xcb_atom_t targets[3] = {state->atom_targets, state->atom_utf8_string, XCB_ATOM_STRING};
+        loader_xcb_change_property(state->handle.connection, XCB_PROP_MODE_REPLACE, request->requestor, property, XCB_ATOM_ATOM, 32, 3, targets);
+        notify.property = property;
+    } else if (request->target == state->atom_utf8_string || request->target == XCB_ATOM_STRING) {
+        loader_xcb_change_property(state->handle.connection, XCB_PROP_MODE_REPLACE, request->requestor, property, request->target, 8,
+                                   clipboard_own_length, clipboard_own_text ? clipboard_own_text : "");
+        notify.property = property;
+    }
+    loader_xcb_send_event(state->handle.connection, 0, request->requestor, XCB_EVENT_MASK_NO_EVENT, (const char*)&notify);
+    loader_xcb_flush(state->handle.connection);
+}
+
+static void x11_clipboard_receive(PLATFORM_STATE* state, const xcb_selection_notify_event_t* notify) {
+    if (notify->property == XCB_ATOM_NONE) {
+        clipboard_deliver("", 0);  // nothing to paste, or not as text
+        return;
+    }
+    // Read and delete the property. (Very large pastes use INCR transfers, which aren't handled.)
+    xcb_get_property_cookie_t cookie = loader_xcb_get_property(state->handle.connection, 1, state->handle.window, notify->property,
+                                                               XCB_GET_PROPERTY_TYPE_ANY, 0, 0x1FFFFFFF);
+    xcb_get_property_reply_t* reply = loader_xcb_get_property_reply(state->handle.connection, cookie, NULL);
+    if (!reply) {
+        clipboard_deliver("", 0);
+        return;
+    }
+    if (reply->format == 8 && reply->type != XCB_ATOM_NONE) {
+        const char* text = loader_xcb_get_property_value(reply);
+        clipboard_deliver(text, (u32)loader_xcb_get_property_value_length(reply));
+    } else {
+        PRINT_WARNING("X11 clipboard: the text came in a form this platform layer doesn't read (INCR?).");
+        clipboard_deliver("", 0);
+    }
+    free(reply);
+}
+//END X11 clipboard
+
+void platform_x11_clipboard_set(void) {
+    if (state_ptr) x11_clipboard_set((PLATFORM_STATE*)state_ptr);
+}
+
+void platform_x11_clipboard_request(void) {
+    if (state_ptr) x11_clipboard_request((PLATFORM_STATE*)state_ptr);
+    else clipboard_deliver_own();
 }
 
 b8 platform_x11_pump_messages(void) {
@@ -914,6 +1043,17 @@ b8 platform_x11_pump_messages(void) {
                     if (cm->data.data32[0] == state->wm_delete_win) {
                         quit_flagged = true;
                     }
+                } break;
+
+                // Clipboard: another program wants our text, or our paste request was answered.
+                case XCB_SELECTION_CLEAR: {
+                    state->owns_clipboard = false;
+                } break;
+                case XCB_SELECTION_REQUEST: {
+                    x11_clipboard_answer(state, (xcb_selection_request_event_t*)event);
+                } break;
+                case XCB_SELECTION_NOTIFY: {
+                    x11_clipboard_receive(state, (xcb_selection_notify_event_t*)event);
                 } break;
                 default:
                     // Something else
@@ -1244,6 +1384,9 @@ static E_KEYS translate_keycode(u32 x_keycode) {
 #include "wayland/xkb_loader.h"
 #include <sys/mman.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <errno.h>
 
 typedef struct WAYLAND_HANDLE_INFO {
     struct wl_display* display;
@@ -1277,6 +1420,16 @@ typedef struct WAYLAND_PLATFORM_STATE {
     struct xkb_context* xkb_context;
     struct xkb_keymap* xkb_keymap;
     struct xkb_state* xkb_state;
+
+    // Clipboard
+    u32 last_input_serial;  // setting the selection needs the serial of a recent input event
+    struct wl_data_device_manager* data_device_manager;
+    struct wl_data_device* data_device;
+    struct wl_data_offer* new_offer;  // the offer whose MIME types are being announced
+    const char* new_offer_mime;
+    struct wl_data_offer* selection_offer;  // what the clipboard holds now (0: empty)
+    const char* selection_mime;
+    struct wl_data_source* own_source;      // set while this program owns the clipboard
 } WAYLAND_PLATFORM_STATE;
 
 // Wayland protocol handlers
@@ -1482,6 +1635,7 @@ static void keyboard_handle_keymap(void* data, struct wl_keyboard* keyboard, uin
 static void keyboard_handle_enter(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface, struct wl_array* keys) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     state->has_focus = true;
+    state->last_input_serial = serial;
 }
 
 static void keyboard_handle_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface) {
@@ -1493,6 +1647,7 @@ static void keyboard_handle_key(void* data, struct wl_keyboard* keyboard, uint32
     // Convert keycode to our key format and forward to input system
     //PRINT_INFO("%i\n", key);
     WAYLAND_PLATFORM_STATE* platform_state = (WAYLAND_PLATFORM_STATE*)data;
+    platform_state->last_input_serial = serial;
     E_KEYS translated_key = translate_keysym(key);
     b8 pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
     input_process_key(translated_key, pressed);
@@ -1564,6 +1719,7 @@ static void pointer_handle_motion(void* data, struct wl_pointer* pointer, uint32
 }
 
 static void pointer_handle_button(void* data, struct wl_pointer* pointer, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
+    ((WAYLAND_PLATFORM_STATE*)data)->last_input_serial = serial;
     // Map Wayland button codes to our engine codes
     E_BUTTONS mapped_button;
     switch (button) {
@@ -1670,6 +1826,145 @@ static const struct wl_seat_listener seat_listener = {
 };
 
 // Registry handling
+//START Wayland clipboard
+// Text MIME types, best first.
+static const char* wayland_text_mimes[] = {"text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"};
+#define WAYLAND_TEXT_MIME_COUNT (sizeof(wayland_text_mimes) / sizeof(wayland_text_mimes[0]))
+
+static u32 wayland_mime_rank(const char* mime) {
+    for (u32 i = 0; i < WAYLAND_TEXT_MIME_COUNT; ++i) {
+        if (strcmp(mime, wayland_text_mimes[i]) == 0) return i;
+    }
+    return WAYLAND_TEXT_MIME_COUNT;
+}
+
+static void data_offer_handle_offer(void* data, struct wl_data_offer* offer, const char* mime) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (offer != state->new_offer) return;
+    u32 rank = wayland_mime_rank(mime);
+    if (rank < WAYLAND_TEXT_MIME_COUNT && (!state->new_offer_mime || rank < wayland_mime_rank(state->new_offer_mime))) {
+        state->new_offer_mime = wayland_text_mimes[rank];
+    }
+}
+static void data_offer_handle_source_actions(void* data, struct wl_data_offer* offer, uint32_t actions) {}
+static void data_offer_handle_action(void* data, struct wl_data_offer* offer, uint32_t action) {}
+static const struct wl_data_offer_listener data_offer_listener = {
+    .offer = data_offer_handle_offer,
+    .source_actions = data_offer_handle_source_actions,
+    .action = data_offer_handle_action,
+};
+
+// A new offer: its MIME types follow, then a selection (or drag) event names it.
+static void data_device_handle_data_offer(void* data, struct wl_data_device* device, struct wl_data_offer* offer) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    state->new_offer = offer;
+    state->new_offer_mime = 0;
+    wl_data_offer_add_listener(offer, &data_offer_listener, state);
+}
+// Drag and drop isn't used: drop the offer.
+static void data_device_handle_enter(void* data, struct wl_data_device* device, uint32_t serial, struct wl_surface* surface,
+                                     wl_fixed_t x, wl_fixed_t y, struct wl_data_offer* offer) {
+    if (offer) wl_data_offer_destroy(offer);
+}
+static void data_device_handle_leave(void* data, struct wl_data_device* device) {}
+static void data_device_handle_motion(void* data, struct wl_data_device* device, uint32_t time, wl_fixed_t x, wl_fixed_t y) {}
+static void data_device_handle_drop(void* data, struct wl_data_device* device) {}
+static void data_device_handle_selection(void* data, struct wl_data_device* device, struct wl_data_offer* offer) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (state->selection_offer && state->selection_offer != offer) wl_data_offer_destroy(state->selection_offer);
+    state->selection_offer = offer;
+    state->selection_mime = (offer && offer == state->new_offer) ? state->new_offer_mime : 0;
+}
+static const struct wl_data_device_listener data_device_listener = {
+    .data_offer = data_device_handle_data_offer,
+    .enter = data_device_handle_enter,
+    .leave = data_device_handle_leave,
+    .motion = data_device_handle_motion,
+    .drop = data_device_handle_drop,
+    .selection = data_device_handle_selection,
+};
+
+// Another program pastes our text: write it to the pipe it gave us.
+static void data_source_handle_send(void* data, struct wl_data_source* source, const char* mime, int32_t fd) {
+    const char* text = clipboard_own_text ? clipboard_own_text : "";
+    u32 left = clipboard_own_length;
+    while (left > 0) {
+        ssize_t written = write(fd, text, left);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        text += written;
+        left -= (u32)written;
+    }
+    close(fd);
+}
+static void data_source_handle_cancelled(void* data, struct wl_data_source* source) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (state->own_source == source) state->own_source = 0;
+    wl_data_source_destroy(source);
+}
+static void data_source_handle_target(void* data, struct wl_data_source* source, const char* mime) {}
+static void data_source_handle_dnd_drop_performed(void* data, struct wl_data_source* source) {}
+static void data_source_handle_dnd_finished(void* data, struct wl_data_source* source) {}
+static void data_source_handle_action(void* data, struct wl_data_source* source, uint32_t action) {}
+static const struct wl_data_source_listener data_source_listener = {
+    .target = data_source_handle_target,
+    .send = data_source_handle_send,
+    .cancelled = data_source_handle_cancelled,
+    .dnd_drop_performed = data_source_handle_dnd_drop_performed,
+    .dnd_finished = data_source_handle_dnd_finished,
+    .action = data_source_handle_action,
+};
+
+void platform_wayland_clipboard_set(void) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    if (!state || !state->data_device_manager || !state->data_device) return;
+    struct wl_data_source* source = wl_data_device_manager_create_data_source(state->data_device_manager);
+    wl_data_source_add_listener(source, &data_source_listener, state);
+    for (u32 i = 0; i < WAYLAND_TEXT_MIME_COUNT; ++i) wl_data_source_offer(source, wayland_text_mimes[i]);
+    wl_data_device_set_selection(state->data_device, source, state->last_input_serial);
+    state->own_source = source;  // a replaced source gets "cancelled" and destroys itself
+    WAYLAND_wl_display_flush(state->handle.display);
+}
+
+void platform_wayland_clipboard_request(void) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    if (!state || state->own_source || !state->selection_offer || !state->selection_mime) {
+        clipboard_deliver_own();  // ours, or no system clipboard text
+        return;
+    }
+    int fds[2];
+    if (pipe(fds) != 0) {
+        clipboard_deliver("", 0);
+        return;
+    }
+    wl_data_offer_receive(state->selection_offer, state->selection_mime, fds[1]);
+    close(fds[1]);
+    WAYLAND_wl_display_flush(state->handle.display);
+
+    // The other program writes straight into the pipe. Wait up to a second at a time for it.
+    char* text = 0;
+    u32 length = 0, capacity = 0;
+    struct pollfd poll_fd = {fds[0], POLLIN, 0};
+    while (poll(&poll_fd, 1, 1000) > 0) {
+        if (length + 4096 > capacity) {
+            u32 grown_capacity = capacity ? capacity * 2 : 8192;
+            char* grown = realloc(text, (size_t)grown_capacity + 1);
+            if (!grown) break;
+            text = grown;
+            capacity = grown_capacity;
+        }
+        ssize_t got = read(fds[0], text + length, capacity - length);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;  // done (or failed)
+        length += (u32)got;
+    }
+    close(fds[0]);
+    if (text) text[length] = 0;
+    clipboard_deliver(text ? text : "", length);
+    free(text);
+}
+//END Wayland clipboard
+
 static void registry_handle_global(void* data, struct wl_registry* registry, uint32_t id, const char* interface, uint32_t version) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
 
@@ -1683,6 +1978,8 @@ static void registry_handle_global(void* data, struct wl_registry* registry, uin
         wl_seat_add_listener(state->seat, &seat_listener, state);
     } else if (strcmp(interface, wl_shm_interface.name) == 0) {
         state->shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
+    } else if (strcmp(interface, wl_data_device_manager_interface.name) == 0) {
+        state->data_device_manager = wl_registry_bind(registry, id, &wl_data_device_manager_interface, version < 3 ? version : 3);
     }
 }
 
@@ -1740,6 +2037,11 @@ b8 platform_wayland_system_startup(
 
     // First roundtrip to get registry objects
     WAYLAND_wl_display_roundtrip(platform_state->handle.display);
+
+    if (platform_state->data_device_manager && platform_state->seat) {
+        platform_state->data_device = wl_data_device_manager_get_data_device(platform_state->data_device_manager, platform_state->seat);
+        wl_data_device_add_listener(platform_state->data_device, &data_device_listener, platform_state);
+    }
 
     // Check if we got the required interfaces
     if (!platform_state->compositor) {
@@ -1822,6 +2124,10 @@ void platform_wayland_system_shutdown(void* platform_state) {
     if (state->keyboard) {
         wl_keyboard_destroy(state->keyboard);
     }
+    if (state->own_source) wl_data_source_destroy(state->own_source);
+    if (state->selection_offer) wl_data_offer_destroy(state->selection_offer);
+    if (state->data_device) wl_data_device_release(state->data_device);
+    if (state->data_device_manager) wl_data_device_manager_destroy(state->data_device_manager);
     if (state->xkb_state) state->xkb.state_unref(state->xkb_state);
     if (state->xkb_keymap) state->xkb.keymap_unref(state->xkb_keymap);
     if (state->xkb_context) state->xkb.context_unref(state->xkb_context);

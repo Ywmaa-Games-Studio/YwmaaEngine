@@ -32,6 +32,7 @@
 #include <dlfcn.h>
 #include "core/ythread.h"
 #include "core/ymutex.h"
+#include "platform/platform_clipboard.h"
 
 const char* web_canvas_name = "#RenderingSurface";
 typedef struct PLATFORM_STATE {
@@ -52,6 +53,93 @@ EM_JS(void, web_canvas_client_offset, (f64* out_left, f64* out_top), {
 EM_JS(int, web_ui_has_focus, (void), {
     return Module.uiDom && Module.uiDom.hasFocus() ? 1 : 0;
 })
+
+//START Web clipboard
+// Pasted text arrives in the page's "paste" event (Ctrl+V), which needs no permission. A paste
+// asked for any other way (a menu button) falls back to navigator.clipboard.readText().
+EM_JS(void, web_clipboard_init, (void), {
+    const clip = Module["ywClipboard"] = { pending: null, wanted: false, askedAt: 0, reading: false };
+    document.addEventListener("paste", (e) => {
+        // A focused HTML UI element takes its own pastes.
+        if (Module.uiDom && Module.uiDom.hasFocus()) return;
+        const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
+        clip.pending = text || "";
+    });
+})
+
+EM_JS(void, web_clipboard_write, (const char* text, u32 length), {
+    const value = new TextDecoder().decode(HEAPU8.slice(text, text + length));
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(value).catch(() => {});
+    }
+})
+
+EM_JS(void, web_clipboard_want, (void), {
+    const clip = Module["ywClipboard"];
+    clip.wanted = true;
+    clip.askedAt = performance.now();
+})
+
+// Bytes of UTF-8 waiting to be delivered, or -1: none. -2: nothing came, use the own copy.
+EM_JS(int, web_clipboard_pending_length, (void), {
+    const clip = Module["ywClipboard"];
+    if (!clip) return -1;
+    if (clip.pending !== null) {
+        if (!clip.wanted) { clip.pending = null; return -1; }  // not asked for: drop it
+        return lengthBytesUTF8(clip.pending);
+    }
+    if (!clip.wanted || clip.reading) return -1;
+    // No paste event shortly after asking: read the clipboard directly.
+    if (performance.now() - clip.askedAt < 100) return -1;
+    if (navigator.clipboard && navigator.clipboard.readText) {
+        clip.reading = true;
+        navigator.clipboard.readText()
+            .then((text) => { clip.pending = text || ""; })
+            .catch(() => { clip.pending = null; clip.wanted = false; clip.failed = true; })
+            .finally(() => { clip.reading = false; });
+        return -1;
+    }
+    clip.wanted = false;
+    return -2;
+})
+
+EM_JS(int, web_clipboard_take_failed, (void), {
+    const clip = Module["ywClipboard"];
+    if (!clip || !clip.failed) return 0;
+    clip.failed = false;
+    return 1;
+})
+
+EM_JS(void, web_clipboard_take, (char* out, u32 capacity), {
+    const clip = Module["ywClipboard"];
+    stringToUTF8(clip.pending, out, capacity);
+    clip.pending = null;
+    clip.wanted = false;
+})
+
+static void web_clipboard_pump(void) {
+    int length = web_clipboard_pending_length();
+    if (length == -2 || web_clipboard_take_failed()) {
+        clipboard_deliver_own();
+        return;
+    }
+    if (length < 0) return;
+    char* text = malloc((size_t)length + 1);
+    if (!text) return;
+    web_clipboard_take(text, (u32)length + 1);
+    clipboard_deliver(text, (u32)length);
+    free(text);
+}
+
+void platform_clipboard_set_text(const char* text, u32 length) {
+    clipboard_own_set(text, length);
+    web_clipboard_write(text ? text : "", text ? length : 0);
+}
+
+void platform_clipboard_request_text(void) {
+    web_clipboard_want();
+}
+//END Web clipboard
 
 static PLATFORM_STATE *state_ptr;
 static E_KEYS translate_keycode(DOM_PK_CODE_TYPE keycode);
@@ -236,6 +324,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
 #pragma clang diagnostic pop
     // in web it is started already
     state_ptr = state;
+    web_clipboard_init();
     // Get the canvas element
     PRINT_DEBUG("Web Platform system startup");
     canvas_fit(typed_config->width, typed_config->height);
@@ -271,6 +360,7 @@ void platform_system_shutdown(void* platform_state){
 }
 
 b8 platform_pump_messages(void){
+    web_clipboard_pump();
     return true;
 }
 

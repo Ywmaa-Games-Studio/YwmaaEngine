@@ -16,6 +16,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <stdlib.h>
+#include "platform/platform_clipboard.h"
 
 typedef struct WIN32_HANDLE_INFO {
     HINSTANCE h_instance;
@@ -730,5 +731,45 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
 
     return DefWindowProcW(hwnd, msg, w_param, l_param);
 }
+
+
+//START Clipboard
+void platform_clipboard_set_text(const char* text, u32 length) {
+    clipboard_own_set(text, length);
+    if (!state_ptr || !OpenClipboard(state_ptr->handle.hwnd)) return;
+    EmptyClipboard();
+    i32 units = MultiByteToWideChar(CP_UTF8, 0, text, (i32)length, 0, 0);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, ((SIZE_T)units + 1) * sizeof(wchar_t));
+    if (memory) {
+        wchar_t* wide = GlobalLock(memory);
+        MultiByteToWideChar(CP_UTF8, 0, text, (i32)length, wide, units);
+        wide[units] = 0;
+        GlobalUnlock(memory);
+        if (!SetClipboardData(CF_UNICODETEXT, memory)) GlobalFree(memory);  // owned by the system on success
+    }
+    CloseClipboard();
+}
+
+void platform_clipboard_request_text(void) {
+    if (!state_ptr || !OpenClipboard(state_ptr->handle.hwnd)) {
+        clipboard_deliver_own();
+        return;
+    }
+    HANDLE memory = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t* wide = memory ? GlobalLock(memory) : 0;
+    if (!wide) {
+        CloseClipboard();
+        clipboard_deliver("", 0);
+        return;
+    }
+    i32 bytes = WideCharToMultiByte(CP_UTF8, 0, wide, -1, 0, 0, 0, 0);  // includes the terminator
+    char* utf8 = bytes > 0 ? malloc((size_t)bytes) : 0;
+    if (utf8) WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, bytes, 0, 0);
+    GlobalUnlock(memory);
+    CloseClipboard();
+    clipboard_deliver(utf8 ? utf8 : "", utf8 ? (u32)(bytes - 1) : 0);
+    free(utf8);
+}
+//END Clipboard
 
 #endif // YPLATFORM_WINDOWS

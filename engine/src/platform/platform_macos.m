@@ -9,6 +9,7 @@
 #include "core/ymutex.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
+#include "platform/platform_clipboard.h"
 
 #include "data_structures/darray.h"
 
@@ -458,6 +459,28 @@ void platform_system_shutdown(void* platform_state) {
     }
     state_ptr = 0;
 }
+
+//START macOS clipboard
+void platform_clipboard_set_text(const char* text, u32 length) {
+    clipboard_own_set(text, length);
+    @autoreleasepool {
+        NSString* value = [[NSString alloc] initWithBytes:(text ? text : "") length:(text ? length : 0) encoding:NSUTF8StringEncoding];
+        if (!value) return;
+        NSPasteboard* board = [NSPasteboard generalPasteboard];
+        [board clearContents];
+        [board setString:value forType:NSPasteboardTypeString];
+    }
+}
+
+void platform_clipboard_request_text(void) {
+    @autoreleasepool {
+        NSString* value = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        const char* utf8 = value ? [value UTF8String] : 0;
+        if (utf8) clipboard_deliver(utf8, (u32)strlen(utf8));
+        else clipboard_deliver("", 0);
+    }
+}
+//END macOS clipboard
 
 b8 platform_pump_messages(void) {
     if (state_ptr) {

@@ -17,6 +17,7 @@
 #include "core/ymutex.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
+#include "platform/platform_clipboard.h"
 
 #include <android_native_app_glue.h>
 #include <jni.h>
@@ -150,6 +151,150 @@ b8 platform_android_get_launch_extra(const char* name, char* out_value, u32 out_
     (*activity->vm)->DetachCurrentThread(activity->vm);
     return found;
 }
+
+//START Android clipboard
+// The calling thread's JNI env. *out_attached says whether it had to be attached (detach after).
+static JNIEnv* android_jni_env(b8* out_attached) {
+    *out_attached = false;
+    if (!android_app_ptr) return 0;
+    JavaVM* vm = android_app_ptr->activity->vm;
+    JNIEnv* env = 0;
+    if ((*vm)->GetEnv(vm, (void**)&env, JNI_VERSION_1_6) == JNI_OK) return env;
+    if ((*vm)->AttachCurrentThread(vm, &env, 0) != JNI_OK) return 0;
+    *out_attached = true;
+    return env;
+}
+
+static void android_jni_done(JNIEnv* env, b8 attached) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (attached) {
+        JavaVM* vm = android_app_ptr->activity->vm;
+        (*vm)->DetachCurrentThread(vm);
+    }
+}
+
+// activity.getSystemService("clipboard")
+static jobject android_clipboard_manager(JNIEnv* env) {
+    jobject activity = android_app_ptr->activity->clazz;
+    jclass activity_class = (*env)->GetObjectClass(env, activity);
+    jmethodID get_service = (*env)->GetMethodID(env, activity_class, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;");
+    jstring name = (*env)->NewStringUTF(env, "clipboard");
+    jobject manager = get_service ? (*env)->CallObjectMethod(env, activity, get_service, name) : 0;
+    (*env)->DeleteLocalRef(env, name);
+    (*env)->DeleteLocalRef(env, activity_class);
+    if ((*env)->ExceptionCheck(env)) return 0;
+    return manager;
+}
+
+// new String(bytes, "UTF-8"). (NewStringUTF takes modified UTF-8, which mangles emoji.)
+static jstring android_string_from_utf8(JNIEnv* env, const char* text, u32 length) {
+    jbyteArray bytes = (*env)->NewByteArray(env, (jsize)length);
+    if (!bytes) return 0;
+    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)length, (const jbyte*)text);
+    jclass string_class = (*env)->FindClass(env, "java/lang/String");
+    jmethodID init = (*env)->GetMethodID(env, string_class, "<init>", "([BLjava/lang/String;)V");
+    jstring charset = (*env)->NewStringUTF(env, "UTF-8");
+    jstring result = (jstring)(*env)->NewObject(env, string_class, init, bytes, charset);
+    (*env)->DeleteLocalRef(env, charset);
+    (*env)->DeleteLocalRef(env, string_class);
+    (*env)->DeleteLocalRef(env, bytes);
+    return (*env)->ExceptionCheck(env) ? 0 : result;
+}
+
+void platform_clipboard_set_text(const char* text, u32 length) {
+    clipboard_own_set(text, length);
+    b8 attached;
+    JNIEnv* env = android_jni_env(&attached);
+    if (!env) return;
+    jobject manager = android_clipboard_manager(env);
+    jstring value = manager ? android_string_from_utf8(env, text ? text : "", text ? length : 0) : 0;
+    if (value) {
+        // manager.setPrimaryClip(ClipData.newPlainText("text", value))
+        jclass clip_data_class = (*env)->FindClass(env, "android/content/ClipData");
+        jmethodID new_plain_text = (*env)->GetStaticMethodID(env, clip_data_class, "newPlainText",
+            "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;");
+        jstring label = (*env)->NewStringUTF(env, "text");
+        jobject clip = (*env)->CallStaticObjectMethod(env, clip_data_class, new_plain_text, label, value);
+        if (clip && !(*env)->ExceptionCheck(env)) {
+            jclass manager_class = (*env)->GetObjectClass(env, manager);
+            jmethodID set_primary = (*env)->GetMethodID(env, manager_class, "setPrimaryClip", "(Landroid/content/ClipData;)V");
+            if (set_primary) (*env)->CallVoidMethod(env, manager, set_primary, clip);
+            (*env)->DeleteLocalRef(env, manager_class);
+            (*env)->DeleteLocalRef(env, clip);
+        }
+        (*env)->DeleteLocalRef(env, label);
+        (*env)->DeleteLocalRef(env, clip_data_class);
+        (*env)->DeleteLocalRef(env, value);
+    }
+    if (manager) (*env)->DeleteLocalRef(env, manager);
+    android_jni_done(env, attached);
+}
+
+void platform_clipboard_request_text(void) {
+    b8 attached;
+    JNIEnv* env = android_jni_env(&attached);
+    if (!env) {
+        clipboard_deliver_own();
+        return;
+    }
+    b8 delivered = false;
+    jobject manager = android_clipboard_manager(env);
+    if (manager) {
+        // manager.getPrimaryClip().getItemAt(0).coerceToText(activity).toString().getBytes("UTF-8")
+        jclass manager_class = (*env)->GetObjectClass(env, manager);
+        jmethodID get_primary = (*env)->GetMethodID(env, manager_class, "getPrimaryClip", "()Landroid/content/ClipData;");
+        jobject clip = get_primary ? (*env)->CallObjectMethod(env, manager, get_primary) : 0;
+        if (clip && !(*env)->ExceptionCheck(env)) {
+            jclass clip_class = (*env)->GetObjectClass(env, clip);
+            jmethodID item_count = (*env)->GetMethodID(env, clip_class, "getItemCount", "()I");
+            jmethodID item_at = (*env)->GetMethodID(env, clip_class, "getItemAt", "(I)Landroid/content/ClipData$Item;");
+            jobject item = (item_count && item_at && (*env)->CallIntMethod(env, clip, item_count) > 0)
+                ? (*env)->CallObjectMethod(env, clip, item_at, 0) : 0;
+            if (item && !(*env)->ExceptionCheck(env)) {
+                jclass item_class = (*env)->GetObjectClass(env, item);
+                jmethodID coerce = (*env)->GetMethodID(env, item_class, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;");
+                jobject chars = coerce ? (*env)->CallObjectMethod(env, item, coerce, android_app_ptr->activity->clazz) : 0;
+                if (chars && !(*env)->ExceptionCheck(env)) {
+                    jclass object_class = (*env)->FindClass(env, "java/lang/Object");
+                    jmethodID to_string = (*env)->GetMethodID(env, object_class, "toString", "()Ljava/lang/String;");
+                    jstring string = (jstring)(*env)->CallObjectMethod(env, chars, to_string);
+                    if (string && !(*env)->ExceptionCheck(env)) {
+                        jclass string_class = (*env)->GetObjectClass(env, string);
+                        jmethodID get_bytes = (*env)->GetMethodID(env, string_class, "getBytes", "(Ljava/lang/String;)[B");
+                        jstring charset = (*env)->NewStringUTF(env, "UTF-8");
+                        jbyteArray bytes = (jbyteArray)(*env)->CallObjectMethod(env, string, get_bytes, charset);
+                        if (bytes && !(*env)->ExceptionCheck(env)) {
+                            jsize length = (*env)->GetArrayLength(env, bytes);
+                            char* text = malloc((size_t)length + 1);
+                            if (text) {
+                                (*env)->GetByteArrayRegion(env, bytes, 0, length, (jbyte*)text);
+                                text[length] = 0;
+                                clipboard_deliver(text, (u32)length);
+                                delivered = true;
+                                free(text);
+                            }
+                            (*env)->DeleteLocalRef(env, bytes);
+                        }
+                        (*env)->DeleteLocalRef(env, charset);
+                        (*env)->DeleteLocalRef(env, string_class);
+                        (*env)->DeleteLocalRef(env, string);
+                    }
+                    (*env)->DeleteLocalRef(env, object_class);
+                    (*env)->DeleteLocalRef(env, chars);
+                }
+                (*env)->DeleteLocalRef(env, item_class);
+                (*env)->DeleteLocalRef(env, item);
+            }
+            (*env)->DeleteLocalRef(env, clip_class);
+            (*env)->DeleteLocalRef(env, clip);
+        }
+        (*env)->DeleteLocalRef(env, manager_class);
+        (*env)->DeleteLocalRef(env, manager);
+    }
+    android_jni_done(env, attached);
+    if (!delivered) clipboard_deliver("", 0);
+}
+//END Android clipboard
 
 b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
     *memory_requirement = sizeof(PLATFORM_STATE);

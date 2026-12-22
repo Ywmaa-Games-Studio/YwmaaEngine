@@ -140,6 +140,19 @@ YAPI b8 platform_watch_file(const char* file_path, u32* out_watch_id);
  */
 YAPI b8 platform_unwatch_file(u32 watch_id);
 
+/**
+ * @brief Puts UTF-8 text on the system clipboard. A copy is also kept in the program, so
+ * platforms without a reachable clipboard still paste it back.
+ */
+YAPI void platform_clipboard_set_text(const char* text, u32 length);
+
+/**
+ * @brief Asks for the clipboard's text. It arrives as EVENT_CODE_CLIPBOARD_TEXT, during this
+ * call or a few frames later (X11, web). On web, the browser's own paste (Ctrl+V) sends the
+ * event too, without a request.
+ */
+YAPI void platform_clipboard_request_text(void);
+
 // Linux platform layer
 #if defined(YPLATFORM_LINUX) && !defined(YPLATFORM_ANDROID)
 // Track which platform backend is active

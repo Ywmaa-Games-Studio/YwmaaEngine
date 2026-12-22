@@ -139,16 +139,16 @@ void ui_text_text_set(UI_TEXT* u_text, const char* text) {
 }
 
 void ui_text_draw(UI_TEXT* u_text) {
-    // TODO: utf8 length
-    u32 text_length = string_length(u_text->text);
-    if (text_length > 0) {
+    // Draw exactly the quads regenerate_geometry wrote (not one per byte of UTF-8).
+    u32 quad_count = u_text->quad_count;
+    if (quad_count > 0) {
         static const u64 quad_vert_count = 4;
-        if (!renderer_renderbuffer_draw(&u_text->vertex_buffer, 0, text_length * quad_vert_count, true)) {
+        if (!renderer_renderbuffer_draw(&u_text->vertex_buffer, 0, quad_count * quad_vert_count, true)) {
             PRINT_ERROR("Failed to draw ui font vertex buffer.");
         }
 
         static const u8 quad_index_count = 6;
-        if (!renderer_renderbuffer_draw(&u_text->index_buffer, 0, text_length * quad_index_count, false)) {
+        if (!renderer_renderbuffer_draw(&u_text->index_buffer, 0, quad_count * quad_index_count, false)) {
             PRINT_ERROR("Failed to draw ui font index buffer.");
         }
     }
@@ -185,6 +185,7 @@ static void regenerate_geometry(UI_TEXT* text) {
 
     // Don't try to regenerate geometry for something that doesn't have any text.
     if (text_length_utf8 < 1) {
+        text->quad_count = 0;
         return;
     }
 
@@ -230,6 +231,7 @@ static void regenerate_geometry(UI_TEXT* text) {
         if (!bytes_to_codepoint(text->text, c, &codepoint, &advance)) {
             PRINT_WARNING("Invalid UTF-8 found in string, using unknown codepoint of -1");
             codepoint = -1;
+            advance = 1;  // Skip one byte; 0 would make "c += advance - 1" loop forever.
         }
 
         b8 is_arabic = is_character_in_arabic_codepoint_range(codepoint);
@@ -292,7 +294,8 @@ static void regenerate_geometry(UI_TEXT* text) {
                 text_width += g->x_advance;
             }
         } else {
-            PRINT_ERROR("Unable to find codepoint %i (or the unknown codepoint) in font '%s' size %u. Skipping.", text->text[c], text->data->face, text->data->size);
+            PRINT_ERROR("Unable to find codepoint %i (or the unknown codepoint) in font '%s' size %u. Skipping.", codepoint, text->data->face, text->data->size);
+            c += advance - 1;  // Skip the rest of this UTF-8 sequence.
             continue;
         }
 
@@ -308,22 +311,22 @@ static void regenerate_geometry(UI_TEXT* text) {
     u32* index_buffer_data = yallocate(index_buffer_size, MEMORY_TAG_ARRAY);
 
     codepoint_prev = 0;  // Previous codepoint
+    // uc counts quads written, packed densely: characters without a quad (newline, tab,
+    // missing glyph, merged lam-alef) leave no holes, and ui_text_draw draws exactly uc quads.
+    u32 uc = 0;
     // Take the length in chars and get the correct codepoint from it.
-    for (u32 c = 0, uc = 0; c < char_length; ++c) {
+    for (u32 c = 0; c < char_length; ++c) {
         i32 codepoint = text->text[c];
 
         // Continue to next line for newline.
         if (codepoint == '\n') {
             x = 0;
             y += text->data->line_height;
-            // Increment utf-8 character count.
-            uc++;
             continue;
         }
 
         if (codepoint == '\t') {
             x += text->data->tab_x_advance;
-            uc++;
             continue;
         }
 
@@ -332,6 +335,7 @@ static void regenerate_geometry(UI_TEXT* text) {
         if (!bytes_to_codepoint(text->text, c, &codepoint, &advance)) {
             PRINT_WARNING("Invalid UTF-8 found in string, using unknown codepoint of -1");
             codepoint = -1;
+            advance = 1;  // Skip one byte; 0 would make "c += advance - 1" loop forever.
         }
         b8 is_arabic = is_character_in_arabic_codepoint_range(codepoint);
         b8 is_arabic_diacritics = is_diacritics_or_sign(codepoint);
@@ -361,8 +365,6 @@ static void regenerate_geometry(UI_TEXT* text) {
                 if (arabic_codepoint == -1){
                     // Now advance c
                     c += advance - 1;  // Subtracting 1 because the loop always increments once for single-byte anyway.
-                    // Increment utf-8 character count.
-                    uc++;
                     continue;
                 }
             }
@@ -438,20 +440,22 @@ static void regenerate_geometry(UI_TEXT* text) {
 
             // Get the offset of the next character. If there is no advance, move forward one,
             // otherwise use advance as-is.
+            // offset is a byte index, so compare it with the byte length. Kerning tables hold
+            // base codepoints, so shaped (presentation-form) Arabic is not kerned.
             u32 offset = c + advance;  //(advance < 1 ? 1 : advance);
-            if (offset < text_length_utf8 - 1) {
+            if (!is_arabic && !is_arabic_diacritics && offset < char_length) {
                 // Get the next codepoint.
                 i32 next_codepoint = 0;
                 u8 advance_next = 0;
 
                 if (!bytes_to_codepoint(text->text, offset, &next_codepoint, &advance_next)) {
-                    PRINT_WARNING("Invalid UTF-8 found in string, using unknown codepoint of -1");
-                    codepoint = -1;
+                    PRINT_WARNING("Invalid UTF-8 found in string, skipping kerning");
                 } else {
                     for (u32 i = 0; i < text->data->kerning_count; ++i) {
                         FONT_KERNING* k = &text->data->kernings[i];
                         if (k->codepoint_0 == codepoint && k->codepoint_1 == next_codepoint) {
                             kerning = k->amount;
+                            break;
                         }
                     }
                 }
@@ -460,8 +464,7 @@ static void regenerate_geometry(UI_TEXT* text) {
 
         } else {
             PRINT_ERROR("Unable to find codepoint %i (or the unknown codepoint) in font '%s' size %u. Skipping.", codepoint, text->data->face, text->data->size);
-            // Increment utf-8 character count.
-            uc++;
+            c += advance - 1;  // Skip the rest of this UTF-8 sequence.
             continue;
         }
 
@@ -475,9 +478,10 @@ static void regenerate_geometry(UI_TEXT* text) {
 
         // Now advance c
         c += advance - 1;  // Subtracting 1 because the loop always increments once for single-byte anyway.
-        // Increment utf-8 character count.
+        // One more quad written.
         uc++;
     }
+    text->quad_count = uc;
 
     // Load up the data.
     b8 vertex_load_result = renderer_renderbuffer_load_range(&text->vertex_buffer, 0, vertex_buffer_size, vertex_buffer_data);

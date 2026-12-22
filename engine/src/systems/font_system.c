@@ -469,6 +469,28 @@ static FONT_DATA* size_variant_store(SYSTEM_FONT_LOOKUP* lookup, const FONT_DATA
     return stored;
 }
 
+typedef struct GLYPH_INDEX_CODEPOINT {
+    i32 glyph_index;
+    i32 codepoint;
+} GLYPH_INDEX_CODEPOINT;
+
+// Binary search in a map sorted by glyph index. Returns -1 when the glyph isn't in it.
+static i32 glyph_index_to_codepoint(const GLYPH_INDEX_CODEPOINT* map, u32 count, i32 glyph_index) {
+    u32 low = 0;
+    u32 high = count;
+    while (low < high) {
+        u32 mid = low + (high - low) / 2;
+        if (map[mid].glyph_index < glyph_index) {
+            low = mid + 1;
+        } else if (map[mid].glyph_index > glyph_index) {
+            high = mid;
+        } else {
+            return map[mid].codepoint;
+        }
+    }
+    return -1;
+}
+
 static b8 create_system_font_variant(SYSTEM_FONT_LOOKUP* lookup, u16 size, const char* font_name, FONT_DATA* out_variant) {
     yzero_memory(out_variant, sizeof(FONT_DATA));
     out_variant->atlas_size_x = 1024;  // TODO: configurable size
@@ -571,29 +593,68 @@ static b8 rebuild_system_font_variant_atlas(SYSTEM_FONT_LOOKUP* lookup, FONT_DAT
         g->x_advance = pc->xadvance;
     }
 
+    yfree(packed_chars);
+
     // Regenerate kernings
     if (variant->kernings && variant->kerning_count) {
         yfree(variant->kernings);
     }
-    variant->kerning_count = stbtt_GetKerningTableLength(&lookup->info);
-    if (variant->kerning_count) {
-        variant->kernings = yallocate(sizeof(FONT_KERNING) * variant->kerning_count, MEMORY_TAG_ARRAY);
+    variant->kernings = 0;
+    variant->kerning_count = 0;
+    u32 table_length = stbtt_GetKerningTableLength(&lookup->info);
+    if (table_length) {
         // Get the kerning table for the current font.
-        stbtt_kerningentry* kerning_table = yallocate(sizeof(stbtt_kerningentry) * variant->kerning_count, MEMORY_TAG_ARRAY);
-        u32 entry_count = stbtt_GetKerningTable(&lookup->info, kerning_table, variant->kerning_count);
-        if (entry_count != variant->kerning_count) {
-            PRINT_ERROR("Kerning entry count mismatch: %u->%u", entry_count, variant->kerning_count);
+        stbtt_kerningentry* kerning_table = yallocate(sizeof(stbtt_kerningentry) * table_length, MEMORY_TAG_ARRAY);
+        u32 entry_count = stbtt_GetKerningTable(&lookup->info, kerning_table, table_length);
+        if (entry_count != table_length) {
+            PRINT_ERROR("Kerning entry count mismatch: %u->%u", entry_count, table_length);
+            yfree(kerning_table);
             return false;
         }
 
-        for (u32 i = 0; i < variant->kerning_count; ++i) {
-            FONT_KERNING* k = &variant->kernings[i];
-            k->codepoint_0 = kerning_table[i].glyph1;
-            k->codepoint_1 = kerning_table[i].glyph2;
-            k->amount = kerning_table[i].advance;
+        // stb's table holds glyph indices, but UI text looks kernings up by codepoint.
+        // Map the atlas's codepoints to glyph indices, sorted, to translate each entry back.
+        GLYPH_INDEX_CODEPOINT* map = yallocate(sizeof(GLYPH_INDEX_CODEPOINT) * codepoint_count, MEMORY_TAG_ARRAY);
+        u32 map_count = 0;
+        for (u32 i = 0; i < codepoint_count; ++i) {
+            i32 codepoint = internal_data->codepoints[i];
+            if (codepoint < 0) {
+                continue;
+            }
+            i32 glyph_index = stbtt_FindGlyphIndex(&lookup->info, codepoint);
+            if (glyph_index == 0) {
+                continue;  // Missing glyph; it never kerns.
+            }
+            // Insertion sort by glyph index; atlases hold a few hundred codepoints at most.
+            u32 j = map_count;
+            while (j > 0 && map[j - 1].glyph_index > glyph_index) {
+                map[j] = map[j - 1];
+                --j;
+            }
+            map[j] = (GLYPH_INDEX_CODEPOINT){glyph_index, codepoint};
+            map_count++;
         }
-    } else {
-        variant->kernings = 0;
+
+        variant->kernings = yallocate(sizeof(FONT_KERNING) * entry_count, MEMORY_TAG_ARRAY);
+        for (u32 i = 0; i < entry_count; ++i) {
+            i32 codepoint_0 = glyph_index_to_codepoint(map, map_count, kerning_table[i].glyph1);
+            i32 codepoint_1 = glyph_index_to_codepoint(map, map_count, kerning_table[i].glyph2);
+            if (codepoint_0 < 0 || codepoint_1 < 0) {
+                continue;  // Pair not in the atlas.
+            }
+            FONT_KERNING* k = &variant->kernings[variant->kerning_count++];
+            k->codepoint_0 = codepoint_0;
+            k->codepoint_1 = codepoint_1;
+            // The table is in font units; glyph advances are in pixels.
+            f32 amount = kerning_table[i].advance * internal_data->scale;
+            k->amount = (i16)(amount < 0.0f ? amount - 0.5f : amount + 0.5f);
+        }
+        yfree(map);
+        yfree(kerning_table);
+        if (variant->kerning_count == 0) {
+            yfree(variant->kernings);
+            variant->kernings = 0;
+        }
     }
 
     return true;

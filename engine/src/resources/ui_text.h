@@ -26,6 +26,8 @@ typedef struct UI_TEXT {
     struct FONT_DATA* data;
     RENDER_BUFFER vertex_buffer;
     RENDER_BUFFER index_buffer;
+    // Glyph quads in the buffers, set by geometry generation; what ui_text_draw draws.
+    u32 quad_count;
     char* text;
     Transform transform;
     u32 instance_id;

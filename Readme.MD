@@ -10,6 +10,11 @@ Made with C & Zig, the goal is to write a neat engine that is 1024% usable, low 
 
 ![Sponza](docs/Sponza.png)
 
+## Documentation
+
+- [Features](docs/Features.MD) — complete feature overview by subsystem
+- [Rendering Roadmap](docs/RenderingRoadmap.md) — architecture decisions, completed modernization milestones, and upcoming phases
+
 # why AMRT as a name 
 
 AMRT stands for "أمرت" in arabic which means "I Commanded"

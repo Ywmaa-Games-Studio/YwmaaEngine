@@ -20,13 +20,18 @@ A complete overview of the features currently implemented in **YwmaaEngine** (AM
 ## 2. Rendering & XR
 
 - **Dual runtime-selectable renderer plugins:**
-  - **Vulkan** (`vulkan_renderer`, `--renderer=VULKAN`).
-  - **WebGPU** (`webgpu_renderer`, `--renderer=WEBGPU`) targeting both native (`wgpu-native`) and browser WebGPU.
+  - **Vulkan** (`vulkan_renderer`, `--renderer=VULKAN`): primary high-performance backend using Vulkan 1.3 dynamic rendering (`vkCmdBeginRendering`) and Synchronization2 (`vkCmdPipelineBarrier2`) with automatic legacy Vulkan 1.1/1.2 `VkRenderPass` + Sync1 fallback, push constants, per-pass state caching, per-sampler dirty tracking, 16x anisotropic filtering, and persistent pick readback buffers.
+  - **WebGPU** (`webgpu_renderer`, `--renderer=WEBGPU`): cross-platform compatibility & web backend (native `wgpu-native` and browser WebGPU) with hardware adapter selection, dynamic UBO ring buffers, per-pass state caching, sampler deduplication, 4x anisotropic filtering, and 60 FPS hardware WebGPU rendering.
+- **Hybrid RHI (`render_device.h`):** Thin `RENDER_DEVICE` boundary with typed opaque `u32` handles, `RHI_CAPABILITIES`, shared frontend geometry pool (vertex/index buffers), shared sampler cache, and unified frontend per-pass state caching.
+- **Declarative Render Graph (`render_graph.h/.c`):** Zero-heap-allocation frame graph with RAW/WAW/WAR dependency edges, Kahn's topological sort, cycle detection, dead-pass culling, automatic layout transitions/barriers, and a transient render-target pool with frame-lifetime aliasing and idle TTL eviction. Executes both desktop and OpenXR per-eye views.
 - **Render views:** Modular views for `skybox`, `world`, `ui`, and GPU `pick` (`render_view_system`).
+- **HDR & post-processing:** Internal `RGBA16F` offscreen color targets for `skybox` and `world` with a Render Graph-scheduled fullscreen ACES filmic tone-mapping pass (`shader.builtin.tonemap`, with Reinhard and passthrough modes, exposure, and optional gamma) before SDR UI across Vulkan, WebGPU native, and Web.
+- **Directional shadow mapping (`shadow_map.h/.c`):** `2048×2048` depth-only shadow pass rendering unculled two-sided scene casters with a forward-biased, floor texel-snapped orthographic frustum, smooth frustum edge fade, and 3×3 PCF filtering in both GLSL and WGSL.
 - **Materials & lighting:**
-  - Blinn-Phong material shader (diffuse, specular, normal maps, shininess) in both GLSL and WGSL.
+  - Blinn-Phong material shader (diffuse, specular, normal maps, shininess) in both GLSL and WGSL with HDR alpha & NaN/Inf safety.
   - Directional and point lights (`light_system`).
   - Cubemap skybox rendering.
+- **Performance instrumentation:** Rolling 120-frame percentiles (`avg`/`p50`/`p95`/`p99`), `RENDERER_FRAME_STATS` (CPU phase timings, passes, draws, tris, shader/uniform/state/barrier counts), HUD stats line, and `perf` console command.
 - **GPU picking:** World object picking (`shader.builtin.worldpick`) and UI element picking (`shader.builtin.uipick`) in GLSL and WGSL.
 - **UI rendering:** Batched orthographic UI pass with an SDF rounded-box, glyph, and image shader (`shader.builtin.uibox` in GLSL and WGSL), plus legacy UI shader support (`shader.builtin.ui`).
 - **OpenXR support:**
@@ -118,7 +123,7 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with 59 passing tests covering memory (`linear_allocator`), data structures (`hashtable`), UI layout, UI text layout, UI text editing, color picker math/hex, node graph/docking, and HTML backend diffing/commands.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with 68 passing tests covering memory (`linear_allocator`), data structures (`hashtable`), UI layout, UI text layout, UI text editing, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, and directional shadow map math/texel snapping.
 - **Testbed application (`testbed_lib/`):**
   - 3D Sponza scene with cubemap skybox and interactive camera.
   - On-screen touch controls (`game_touch_controls.c`) and XR controls (`game_xr_controls.c`).
@@ -134,6 +139,6 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
 - **3D / XR diegetic UI panels:** Not yet implemented (planned UI milestone).
 - **Native pen / tablet backends:** Coalesced pen sample buffering is implemented on web; native OS pen/stylus APIs (Windows Ink, Linux XInput2/libinput/Wayland tablet, Android MotionEvent stylus) are on the input roadmap.
 - **GPU stencil clipping:** Arbitrary non-rectangular clipping via stencil buffer is deferred.
-- **Renderer modernization:** Modernizing existing renderer infrastructure and improving WebGPU backend performance.
+- **Upcoming rendering features:** See [Rendering Roadmap](RenderingRoadmap.md) for upcoming Bloom, Metallic-Roughness PBR / IBL, Cascaded Shadow Maps (CSM), and GPU-driven/bindless Vulkan paths.
 - **X11 clipboard INCR:** Very large pastes using the X11 `INCR` protocol are not yet handled.
 - **Unverified runtime targets:** Windows, Android, and macOS runtime paths have not yet been fully verified with the latest UI changes (build checks pass for Linux, Windows, Android, and Web).

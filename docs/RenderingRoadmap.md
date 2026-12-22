@@ -1,0 +1,84 @@
+# Rendering Roadmap & Modernization Log
+
+This document tracks YwmaaEngine's rendering architecture decisions, completed milestones, current work, and upcoming phases across both the Vulkan and WebGPU backends.
+
+---
+
+## Architecture Goals & Design Decisions
+
+- **Hybrid RHI Design:** A thin Godot-style `RENDER_DEVICE` boundary (typed opaque `u32` handles + `RHI_CAPABILITIES` in [`render_device.h`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_device.h)) built in YwmaaEngine's C99 `RENDERER_PLUGIN` style. Higher-level systems (`material_system`, `shader_system`, `geometry_system`, `texture_system`) remain intact and backend-agnostic.
+- **Vulkan (Primary High-Performance Backend):** Targets the fastest native paths gated by `RHI_CAPABILITIES` — push constants, Vulkan 1.3 dynamic rendering (`vkCmdBeginRendering` + `VkPipelineRenderingCreateInfo`), Synchronization2 (`vkCmdPipelineBarrier2`), and `16x` anisotropic filtering — with **automatic legacy Vulkan 1.1/1.2 fallback** (`VK_KHR_dynamic_rendering` / `VK_KHR_synchronization2`, or cached `VkRenderPass`/`VkFramebuffer` + Sync1 `vkCmdPipelineBarrier`).
+- **WebGPU (Cross-Platform & Web Compatibility Backend):** Uses dynamic UBO ring buffers with queue writes, per-pass state caching, `4x` anisotropic filtering, and automatic resource transitions. Designed around Web's async device initialization via a single post-device hook (`renderer_post_device_init()`).
+- **Performance Discipline:** Zero heap allocations in hot frame paths, per-pass redundant-call elimination, rolling frame-time percentiles (`p50`/`p95`/`p99`), and zero warnings under `-Wall -Wpedantic -Werror`.
+
+---
+
+## Completed Milestones
+
+### Track 1 — WebGPU Performance & Correctness (Phases 1 & 2)
+
+| Commit | Summary |
+| --- | --- |
+| `5907b14` | WebGPU hardware adapter selection, surface capabilities, error callback, and async init safety |
+| `07fc86e` | WebGPU dynamic UBO ring buffer with queue writes; removed hot-path device polls and staging copies |
+| `624943c` | Material system sampler acquisition for default material; WebGPU null sampler map guards |
+| `13d39af` | Removed optimize-off pragmas, implemented viewport, fixed renderpass/image/geometry bugs on WebGPU & Vulkan |
+| `0d0532c` | Render View Pick: skip unused web pick passes and only render on pointer movement; persistent WebGPU readback buffer |
+| `94f6b5b` | WebGPU per-pass state cache & sampler deduplication; Vulkan static global descriptor caching; stack point-light buffers; hoisted WGSL samples |
+| `163f956` | Fixed block-scoped lifetime bugs for depth/stencil & push-constant structs (WebGPU) and `image_infos` (Vulkan) |
+| `0f49cee` | Optimized Emscripten web link flags (`-O3`/`-O2`/`-Os`, `-s ASSERTIONS=0` for release; kept `ALLOW_MEMORY_GROWTH=1`, `1536MB`–`4GB`) |
+| `d2df2d5` | Null-terminated string path helpers (`string_directory_from_path`, `string_mid`) & fixed duplicate glTF slash (root cause of missing Sponza/Falcon textures on Web) |
+| `8fa0644` | Texture system: preserve texture ID on async load and guard failed image loads |
+
+**Verified Result:** 60.1 FPS UI / 60.2–60.3 FPS Sponza on hardware WebGPU (AMD `gcn-5` via Vulkan), 64 Sponza textures and 3 Falcon textures loaded, 0 runtime/assertion/OOM/WebGPU errors.
+
+---
+
+### Performance Instrumentation
+
+| Commit | Summary |
+| --- | --- |
+| `aa1040f` | Rolling 120-frame percentiles (`avg`/`p50`/`p95`/`p99`), `RENDERER_FRAME_STATS` (CPU phase timings, passes, draws, tris, shader/uniform/state/barrier counts), HUD stats line, and `perf` console command |
+
+---
+
+### Track 2 — Phase 3: `RENDER_DEVICE` Foundation & Vulkan Modernization
+
+| Sub-phase | Commit(s) | Summary |
+| --- | --- | --- |
+| **3a** | `d656354`, `4e6f952`, `1f31392` | Added `render_device.h` typed opaque handles & `RHI_CAPABILITIES`; moved shared geometry pool & vertex/index buffers to frontend (`-203` net lines); added `RHI_SAMPLER` pools and shared frontend sampler cache; added `renderer_post_device_init()` hook |
+| **3b** | `5bbcd8e` | Enabled Vulkan 1.3 `dynamicRendering` + `synchronization2` with automatic 1.1/1.2 KHR extension fallback + `volkLoadDevice`; added portable `renderer_texture_transition()` with Sync2 + Sync1 fallback (WebGPU no-op) |
+| **3c** | `aae2138` | Unified frontend per-pass state cache (`bound_shader`, `viewport`, `scissor`); Vulkan per-pass state cache (`pipeline`, `pipeline_layout`, `descriptor_sets[2]`, `vertex/index buffer+offset`); Vulkan per-sampler `(tex_id, tex_gen, sampler_id)` dirty tracking per swapchain image; persistent 4-byte Vulkan pick readback buffer |
+| **3d** | `4571d39` | Vulkan 1.3 `vkCmdBeginRendering` / `vkCmdEndRendering` + `VkPipelineRenderingCreateInfo` dynamic rendering with automatic legacy `VkRenderPass` / `VkFramebuffer` fallback; fixed depth-stencil aspect mask for stencil formats in `vulkan_image_transition_state()` |
+
+**Verified Result:** 59/59 unit tests passing; Debug Vulkan validation smoke test reports **0 validation errors** on RTX 3070 Laptop GPU (`dynamic_rendering=1`, `sync2=1`, `push_constants=1 (256B)`, `anisotropy=1 (16x)`); ReleaseFast native Vulkan/WebGPU and ReleaseSmall Web builds all clean.
+
+---
+
+## Current Work — Phase 4: Declarative Render Graph
+
+### Phase 4a — Core Render Graph Compiler, Barrier Planner & Unit Tests *(In Progress)*
+- Add [`render_graph.h`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.h) and [`render_graph.c`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.c) with zero heap allocations:
+  - Fixed-size imported and transient resource registry (`RENDER_GRAPH_MAX_RESOURCES`).
+  - Pass declarations with `READ`, `WRITE`, and `READ_WRITE` resource accesses and side-effect flags.
+  - Dependency graph construction (RAW, WAW, WAR edges, including out-of-order producer/consumer).
+  - Deterministic topological sort (Kahn's algorithm) with cycle detection.
+  - Backward dead-pass culling seeded from side-effecting passes and writes to imported resources.
+  - Automatic per-pass pre-barrier and epilogue barrier planning emitting `renderer_texture_transition()` calls (or a custom callback for testing/backends).
+- Unit tests in `test/src/renderer/render_graph_tests.c` verifying linear chains, out-of-order sorting, dead-pass culling, and cycle detection.
+
+### Phase 4b — Migrate `renderer_draw_frame()` to Render Graph *(Next)*
+- Express `skybox`, `world`, `ui`, and `pick` views as declarative graph passes for both desktop and OpenXR per-eye rendering.
+- Replace hardcoded pass ordering and manual transition assumptions with graph-driven execution.
+
+### Phase 4c — Transient Render-Target Pooling & Auto-Resize *(Planned)*
+- Pool GPU textures for `RG_RESOURCE_KIND_TRANSIENT` resources by descriptor (`RHI_TEXTURE_DESC`) with frame-lifetime aliasing.
+- Automatically allocate/recreate transient attachments on viewport or XR eye size changes.
+
+---
+
+## Upcoming — Phase 5: Modern Rendering Features (Unblocked by Render Graph)
+
+- **Shadow Mapping:** Directional cascaded shadow maps (CSM) and point-light shadows declared as graph passes writing depth transients consumed by the world pass.
+- **PBR / IBL / HDR & Post-Processing:** HDR color transient target, irradiance/prefilter/BRDF LUT IBL, bloom mip chain, and tone-mapping/gamma pass to swapchain.
+- **GPU-Driven & Bindless Paths (Vulkan):** Leverage `RHI_CAPABILITIES` (`supports_multi_draw_indirect`, `supports_bindless`) for indirect draw submission and bindless texture arrays while keeping WebGPU and legacy Vulkan fallbacks functional.

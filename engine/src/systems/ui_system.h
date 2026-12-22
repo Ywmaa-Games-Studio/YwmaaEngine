@@ -23,6 +23,9 @@ typedef struct UI_SYSTEM_CONFIG {
     u32 max_quads;  // 0: 16384
     u16 start_width;
     u16 start_height;
+    // Framebuffer pixels per UI unit. 0: the platform's (devicePixelRatio on web, 1 elsewhere).
+    // UI sizes, font sizes and positions are in UI units; on web they match CSS pixels.
+    f32 scale;
 } UI_SYSTEM_CONFIG;
 
 b8 ui_system_init(u64* memory_requirement, void* memory, void* config);
@@ -33,6 +36,9 @@ b8 ui_system_update(void* state, const struct FRAME_DATA* p_frame_data);
 // Sets the layout size. The engine calls it after boot, since the first resize event fires
 // before this system exists.
 void ui_system_on_resized(u16 width, u16 height);
+
+// Framebuffer pixels per UI unit.
+YAPI f32 ui_system_scale_get(void);
 
 // Ends the UI frame: prunes, lays out and builds the draw list.
 YAPI void ui_system_end_frame(void);

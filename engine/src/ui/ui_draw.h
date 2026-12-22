@@ -17,7 +17,7 @@ typedef enum E_UI_VERTEX_MODE {
 
 // Matches the attributes of shader.builtin.uibox.
 typedef struct UI_VERTEX {
-    Vector2 position;     // UI units, top-left origin
+    Vector2 position;     // framebuffer pixels, top-left origin
     Vector2 texcoord;
     Vector4 color;        // fill
     Vector4 rect;         // xy: position relative to the box centre; zw: half size
@@ -49,7 +49,10 @@ typedef struct UI_DRAW_CONFIG {
     PFN_ui_font_for_size font_for_size;
     void* font_user_data;
     struct LINEAR_ALLOCATOR* text_arena;  // scratch for text layout; left as it was found
-    f32 viewport_width, viewport_height;
+    f32 viewport_width, viewport_height;  // framebuffer pixels
+    // Framebuffer pixels per UI unit (device pixel ratio). Layout is in UI units; vertices,
+    // scissors and fonts are in pixels, so text is rasterized at its real size. 0 means 1.
+    f32 scale;
 } UI_DRAW_CONFIG;
 
 YAPI b8 ui_draw_list_create(u32 max_quads, UI_DRAW_LIST* out_list);

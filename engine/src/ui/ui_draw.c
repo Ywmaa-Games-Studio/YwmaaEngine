@@ -104,29 +104,35 @@ static b8 rects_overlap(UI_RECT a, UI_RECT b) {
 }
 //END Quads
 
-static void draw_box(UI_DRAW_LIST* list, const UI_BOX* box, UI_RECT scissor) {
+static UI_RECT rect_scale(UI_RECT r, f32 scale) {
+    return (UI_RECT){r.x * scale, r.y * scale, r.w * scale, r.h * scale};
+}
+
+static void draw_box(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     b8 has_border = box->style.border_width > 0.0f && box->style.border_color.a > 0.0f;
     if (box->style.background.a <= 0.0f && !has_border) return;
     UI_VERTEX* v = quad_push(list, 0, scissor);
     if (!v) return;
+    UI_RECT rect = rect_scale(box->rect, scale);
     // A corner radius can't exceed half the shorter side.
-    f32 radius = box->style.corner_radius;
-    f32 max_radius = (box->rect.w < box->rect.h ? box->rect.w : box->rect.h) * 0.5f;
+    f32 radius = box->style.corner_radius * scale;
+    f32 max_radius = (rect.w < rect.h ? rect.w : rect.h) * 0.5f;
     radius = radius > max_radius ? max_radius : (radius < 0.0f ? 0.0f : radius);
-    Vector4 params = {{{radius, has_border ? box->style.border_width : 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
-    quad_write(v, box->rect.x, box->rect.y, box->rect.x + box->rect.w, box->rect.y + box->rect.h, 0.0f, 0.0f, 0.0f, 0.0f, box->style.background, params, box->style.border_color);
+    Vector4 params = {{{radius, has_border ? box->style.border_width * scale : 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+    quad_write(v, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, 0.0f, 0.0f, 0.0f, 0.0f, box->style.background, params, box->style.border_color);
 }
 
-static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, UI_RECT scissor) {
+static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     if (!box->text || box->text_length == 0 || !config->font_for_size || !config->text_arena) return;
-    FONT_DATA* font = config->font_for_size(config->font_user_data, box->style.font_size);
+    // The font at its size in pixels; the layout below is in pixels too.
+    FONT_DATA* font = config->font_for_size(config->font_user_data, box->style.font_size * scale);
     if (!font) return;
 
     f32 border = box->style.border_width;
     const UI_EDGES* pad = &box->layout.padding;
-    f32 content_x = box->rect.x + border + pad->left;
-    f32 content_y = box->rect.y + border + pad->top;
-    f32 content_w = box->rect.w - border * 2.0f - pad->left - pad->right;
+    f32 content_x = (box->rect.x + border + pad->left) * scale;
+    f32 content_y = (box->rect.y + border + pad->top) * scale;
+    f32 content_w = (box->rect.w - border * 2.0f - pad->left - pad->right) * scale;
 
     LINEAR_ALLOCATOR* arena = config->text_arena;
     u64 mark = arena->allocated;
@@ -170,13 +176,14 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
     list->batch_count = 0;
     list->overflowed = false;
     if (!context || !config) return;
+    f32 scale = config->scale > 0.0f ? config->scale : 1.0f;
 
     for (u32 i = 0; i < context->draw_order_count; ++i) {
         const UI_DRAW_ITEM* item = &context->draw_order[i];
         const UI_BOX* box = &context->boxes[item->box];
-        UI_RECT scissor = scissor_from_clip(item->clip, config->viewport_width, config->viewport_height);
-        if (scissor.w <= 0.0f || scissor.h <= 0.0f || !rects_overlap(box->rect, scissor)) continue;
-        draw_box(list, box, scissor);
-        draw_text(list, config, box, scissor);
+        UI_RECT scissor = scissor_from_clip(rect_scale(item->clip, scale), config->viewport_width, config->viewport_height);
+        if (scissor.w <= 0.0f || scissor.h <= 0.0f || !rects_overlap(rect_scale(box->rect, scale), scissor)) continue;
+        draw_box(list, box, scale, scissor);
+        draw_text(list, config, box, scale, scissor);
     }
 }

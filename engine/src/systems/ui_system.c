@@ -14,6 +14,7 @@
 
 #ifdef YPLATFORM_WEB
 #include <emscripten.h>
+#include <emscripten/html5.h>
 
 // web/ui_dom.js (emcc --pre-js) defines Module.uiDom.
 EM_JS(void, ui_dom_init, (void* events), {
@@ -44,7 +45,8 @@ typedef struct UI_SYSTEM_STATE {
     UI_SYSTEM_FONT_SIZE fonts[UI_SYSTEM_FONT_SIZE_MAX];
     u32 font_count;
     f32 em_to_size;  // from the font: CSS font-size to font system size
-    f32 width, height;
+    f32 width, height;  // framebuffer pixels
+    f32 scale;          // framebuffer pixels per UI unit
     f32 wheel;           // steps since the last frame
     b8 touching;         // a finger was down last frame
     Vector2 last_touch;
@@ -85,21 +87,36 @@ static FONT_DATA* font_for_size(void* user_data, f32 font_size) {
     return ui_system_font_get(font_size);
 }
 
+// Measures with the font ui_draw will draw with (its size in pixels), then converts back to UI
+// units, so layout and drawing agree on where lines break.
 static Vector2 measure_text(void* user_data, const char* text, u32 length, f32 font_size, f32 max_width) {
     (void)user_data;
     Vector2 size = {{{0.0f, 0.0f}}};
-    FONT_DATA* font = ui_system_font_get(font_size);
+    f32 scale = state_ptr->scale;
+    FONT_DATA* font = ui_system_font_get(font_size * scale);
     if (!font) return size;
     LINEAR_ALLOCATOR* arena = &state_ptr->text_arena;
     u64 mark = arena->allocated;
     UI_TEXT_LAYOUT layout;
-    if (ui_text_layout_compute(font, text, length, max_width, arena, &layout)) {
-        size = (Vector2){{{layout.width, layout.height}}};
+    if (ui_text_layout_compute(font, text, length, max_width > 0.0f ? max_width * scale : max_width, arena, &layout)) {
+        size = (Vector2){{{layout.width / scale, layout.height / scale}}};
     }
     arena->allocated = mark;
     return size;
 }
 //END Fonts and measuring
+
+static void scale_refresh(UI_SYSTEM_STATE* state) {
+    f32 scale = state->config.scale;
+#ifdef YPLATFORM_WEB
+    if (scale <= 0.0f) scale = (f32)emscripten_get_device_pixel_ratio();
+#endif
+    state->scale = scale > 0.0f ? scale : 1.0f;
+}
+
+f32 ui_system_scale_get(void) {
+    return state_ptr ? state_ptr->scale : 1.0f;
+}
 
 //START Events
 static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
@@ -112,6 +129,7 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     } else if (code == EVENT_CODE_RESIZED) {
         state->width = (f32)context.data.u16[0];
         state->height = (f32)context.data.u16[1];
+        scale_refresh(state);  // the window may have moved to another screen
     }
     return false;  // others may use these too
 }
@@ -132,6 +150,7 @@ b8 ui_system_init(u64* memory_requirement, void* memory, void* config) {
     state->config.font_name = state->font_name;
     state->width = state->config.start_width;
     state->height = state->config.start_height;
+    scale_refresh(state);
 
     UI_CONFIG ui_config = {0};
     ui_config.max_boxes = state->config.max_boxes;
@@ -202,7 +221,7 @@ b8 ui_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     // Touch first: a finger acts as a pointer while it is down, and for the frame it lifts.
     INPUT_TOUCH touch;
     if (input_get_touch_count() > 0 && input_get_touch(0, &touch)) {
-        state->last_touch = (Vector2){{{(f32)touch.x, (f32)touch.y}}};
+        state->last_touch = (Vector2){{{(f32)touch.x / state->scale, (f32)touch.y / state->scale}}};
         input.pointer = state->last_touch;
         input.pointer_present = true;
         input.pointer_down = true;
@@ -216,7 +235,7 @@ b8 ui_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
 #ifndef YPLATFORM_ANDROID
         i32 x, y;
         input_get_mouse_position(&x, &y);
-        input.pointer = (Vector2){{{(f32)x, (f32)y}}};
+        input.pointer = (Vector2){{{(f32)x / state->scale, (f32)y / state->scale}}};
         input.pointer_present = true;
         // Hold a press that was already released for one frame; the release is seen next frame.
         input.pointer_down = input_is_button_pressed(BUTTON_LEFT) || state->mouse_press_latched;
@@ -238,7 +257,7 @@ b8 ui_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
         }
         state->html_events[0] = 0;
     }
-    ui_begin_frame(state->width, state->height);
+    ui_begin_frame(state->width / state->scale, state->height / state->scale);
     state->frame_open = true;
     return true;
 }
@@ -247,6 +266,7 @@ void ui_system_on_resized(u16 width, u16 height) {
     if (!state_ptr) return;
     state_ptr->width = (f32)width;
     state_ptr->height = (f32)height;
+    scale_refresh(state_ptr);
 }
 
 void ui_system_end_frame(void) {
@@ -260,6 +280,7 @@ void ui_system_end_frame(void) {
     draw_config.text_arena = &state_ptr->text_arena;
     draw_config.viewport_width = state_ptr->width;
     draw_config.viewport_height = state_ptr->height;
+    draw_config.scale = state_ptr->scale;
     ui_draw_build(&state_ptr->context, &draw_config, &state_ptr->draw_list);
 
 #ifdef YPLATFORM_WEB

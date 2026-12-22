@@ -1,0 +1,5 @@
+# Font configuration file
+file=NotoSansArabic-Regular.ttf
+# Font faces provide names for each index, which are loaded into a lookup table.
+# Noto Sans Arabic also covers Latin, digits and the Arabic presentation forms the UI shapes to.
+face=Noto Sans Arabic

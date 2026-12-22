@@ -34,6 +34,8 @@
 #include "game_commands.h"
 #include "game_keybinds.h"
 #include "game_xr_controls.h"
+#include "game_ui.h"
+#include <systems/ui_system.h>
 // TODO: end temp
 
 b8 configure_render_views(APPLICATION_CONFIG* config);
@@ -166,9 +168,19 @@ b8 application_boot(struct APPLICATION* application_instance) {
     sys_font_config.name = "Noto Sans";
     sys_font_config.resource_name = "NotoSansCJK";
 
-    config->font_config.default_system_font_count = 1;
-    config->font_config.system_font_configs = yallocate_aligned(sizeof(SYSTEM_FONT_CONFIG) * 1, 8, MEMORY_TAG_ARRAY);
+    // Latin, Arabic and the presentation forms in one face: the UI system's font.
+    SYSTEM_FONT_CONFIG ui_font_config;
+    ui_font_config.default_size = 18;
+    ui_font_config.name = "Noto Sans Arabic";
+    ui_font_config.resource_name = "NotoSansArabic";
+
+    config->font_config.default_system_font_count = 2;
+    config->font_config.system_font_configs = yallocate_aligned(sizeof(SYSTEM_FONT_CONFIG) * 2, 8, MEMORY_TAG_ARRAY);
     config->font_config.system_font_configs[0] = sys_font_config;
+    config->font_config.system_font_configs[1] = ui_font_config;
+
+    config->ui_config.font_name = "Noto Sans Arabic";
+    config->ui_config.font_type = FONT_TYPE_SYSTEM;
 
     config->font_config.max_bitmap_font_count = 64;
     config->font_config.max_system_font_count = 64;
@@ -454,6 +466,8 @@ VSync: %s Drawn: %-5u Hovered: %s%u",
 
     debug_console_update(&((TESTBED_GAME_STATE*)application_instance->state)->debug_console);
 
+    game_ui_build(state);
+
     game_touch_controls_update(application_instance, p_frame_data->delta_time);
     game_xr_controls_update(application_instance, p_frame_data->delta_time);
 
@@ -522,6 +536,7 @@ b8 application_render(APPLICATION* application_instance, struct RENDER_PACKET* p
     }
     ui_packet.text_count += game_touch_controls_texts_get(application_instance, &texts[ui_packet.text_count]);
     ui_packet.texts = texts;
+    ui_packet.draw_list = ui_system_draw_list_get();
     if (!render_view_system_packet_build(render_view_system_get("ui"), p_frame_data->frame_allocator, &ui_packet, &packet->views[2])) {
         PRINT_ERROR("Failed to build packet for view 'ui'.");
         return false;

@@ -51,6 +51,10 @@ typedef struct TESTBED_GAME_STATE {
 
     u64 alloc_count;
     u64 prev_alloc_count;
+
+    // UI system demo (game_ui.c).
+    u32 ui_apply_count;
+    b8 ui_stress_test;
     // TODO: end temp
 } TESTBED_GAME_STATE;
 

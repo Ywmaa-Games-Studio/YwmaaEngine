@@ -105,4 +105,22 @@ YAPI void ui_scroll_end(void);
 // Programmatically moves a scroll box and notifies the HTML backend on web.
 YAPI void ui_scroll_set(UI_BOX* box, f32 x, f32 y);
 YAPI void ui_scroll_to_bottom(UI_BOX* box);
+
+// Dropdown selector over items[0..item_count-1]. Returns true when *selected changes.
+YAPI b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 item_count);
+
+// Horizontal tab bar over labels[0..count-1]. Returns true when *active_tab changes.
+YAPI b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 count);
+
+// Attaches a tooltip to the most recently created widget.
+YAPI void ui_tooltip(const char* text);
+
+typedef struct UI_VLIST_RANGE {
+    u32 first;
+    u32 last;  // exclusive
+} UI_VLIST_RANGE;
+
+// Virtualised vertical list: creates only the visible rows plus top/bottom spacers.
+YAPI UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height, f32 viewport_height);
+YAPI void ui_vlist_end(void);
 //END Content

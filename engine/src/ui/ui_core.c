@@ -685,6 +685,48 @@ UI_BOX* ui_last_box(void) {
     return &context->boxes[context->last_box];
 }
 
+b8 ui_in_html_scope(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !context->html_root) return false;
+    u32 p = current_parent(context);
+    while (p != UI_INDEX_NONE) {
+        if (p == context->html_root) return true;
+        p = context->boxes[p].parent;
+    }
+    return false;
+}
+
+void ui_box_tooltip_set(UI_BOX* box, const char* text) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box) return;
+    box->tooltip = text ? frame_string_copy(context, text, 0) : 0;
+}
+
+void ui_popup_open(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->open_popup_id = id;
+}
+
+void ui_popup_close(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->open_popup_id = UI_ID_NONE;
+}
+
+b8 ui_popup_is_open(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    return context && id != UI_ID_NONE && context->open_popup_id == id;
+}
+
+void ui_event_outside_click(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->pending_outside_click = true;
+}
+
+b8 ui_outside_clicked(void) {
+    UI_CONTEXT* context = g_ui_context;
+    return context ? context->outside_click : false;
+}
+
 static void focus_move_order(UI_CONTEXT* context, i32 delta) {
     u32 first = UI_INDEX_NONE, last = UI_INDEX_NONE;
     u32 prev = UI_INDEX_NONE, next = UI_INDEX_NONE;
@@ -827,6 +869,9 @@ void ui_begin_frame(f32 width, f32 height) {
     for (u32 i = 0; i < context->pending_click_count; ++i) context->external_clicks[i] = context->pending_clicks[i];
     context->external_click_count = context->pending_click_count;
     context->pending_click_count = 0;
+    context->outside_click = context->pending_outside_click;
+    context->pending_outside_click = false;
+    if (context->outside_click) context->open_popup_id = UI_ID_NONE;
     // Value and scroll events queued since the last frame belong to this one.
     context->external_value_count = context->pending_value_count;
     for (u32 i = 0; i < context->pending_value_count; ++i) {

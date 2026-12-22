@@ -10,7 +10,7 @@
 
 //START Helpers
 typedef struct COMMAND_COUNTS {
-    u32 ops[UI_HTML_OP_SET_SCROLL + 1];
+    u32 ops[UI_HTML_OP_SET_TOOLTIP + 1];
     u32 total;
     u32 last_text_handle;
     char last_text[128];
@@ -26,7 +26,7 @@ static COMMAND_COUNTS commands_read(const UI_HTML_STATE* html, u32 size) {
     u32 i = 0, end = size / 4;
     while (i < end) {
         u32 op = words[i], handle = words[i + 1];
-        if (op == 0 || op > UI_HTML_OP_SET_SCROLL) {
+        if (op == 0 || op > UI_HTML_OP_SET_TOOLTIP) {
             counts.valid = false;
             break;
         }
@@ -400,6 +400,60 @@ u8 ui_html_checkbox_slider_scroll() {
 }
 //END Controls
 
+u8 ui_html_dropdown_tabs_tooltip_vlist() {
+    html_begin();
+    i32 selected = 0;
+    i32 active_tab = 0;
+    const char* items[3] = {"Low", "Medium", "High"};
+    const char* tabs[2] = {"General", "Widgets"};
+
+    ui_begin_frame(800, 600);
+    ui_panel_begin("panel", 0);
+    ui_tabs("tabs", &active_tab, tabs, 2);
+    ui_dropdown("quality", &selected, items, 3);
+    ui_tooltip("Pick render quality");
+    UI_VLIST_RANGE range = ui_vlist_begin("items", 10000, 20.0f, 120.0f);
+    expect_to_be_true(range.first == 0);
+    expect_to_be_true(range.last < 30);
+    for (u32 i = range.first; i < range.last; ++i) {
+        ui_push_id_u64(i);
+        ui_label("Row");
+        ui_pop_id();
+    }
+    ui_vlist_end();
+    ui_panel_end();
+    ui_end_frame();
+    COMMAND_COUNTS first = commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+    expect_to_be_true(first.valid);
+    expect_should_be(1, first.ops[UI_HTML_OP_SET_TOOLTIP]);
+    // 10,000 items should only create a tiny number of boxes.
+    expect_to_be_true(g_html_context.live_count < 60);
+
+    // Click second tab via DOM click.
+    ui_push_id_u64(0); // dummy check
+    ui_pop_id();
+    UI_ID tab_id = 0;
+    for (u32 i = 1; i < g_html_context.box_capacity; ++i) {
+        UI_BOX* b = &g_html_context.boxes[i];
+        if (b->role == UI_ROLE_BUTTON && b->text && strcmp(b->text, "Widgets") == 0) {
+            tab_id = b->id;
+            break;
+        }
+    }
+    expect_to_be_true(tab_id != 0);
+    ui_event_click(tab_id);
+    b8 tab_changed = false;
+    ui_begin_frame(800, 600);
+    ui_panel_begin("panel", 0);
+    tab_changed = ui_tabs("tabs", &active_tab, tabs, 2);
+    ui_panel_end();
+    ui_end_frame();
+    expect_to_be_true(tab_changed);
+    expect_should_be(1, active_tab);
+    html_end();
+    return true;
+}
+
 void ui_html_register_tests() {
     test_manager_register_test(ui_html_first_frame_then_idle, "UI HTML: first frame builds the panel, idle frames send nothing");
     test_manager_register_test(ui_html_text_change_only, "UI HTML: a text change sends one command");
@@ -409,4 +463,5 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_html_css, "UI HTML: CSS from the layout table");
     test_manager_register_test(ui_html_text_input, "UI HTML: <input> value, focus, typing and Enter");
     test_manager_register_test(ui_html_checkbox_slider_scroll, "UI HTML: checkbox, slider and scroll events");
+    test_manager_register_test(ui_html_dropdown_tabs_tooltip_vlist, "UI HTML: dropdown, tabs, tooltip and vlist");
 }

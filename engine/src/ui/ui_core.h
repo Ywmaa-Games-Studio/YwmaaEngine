@@ -131,6 +131,9 @@ typedef struct UI_CONTEXT {
     //END Keyboard focus
 
     u32 last_box;          // most recently touched box (for ui_tooltip)
+    UI_ID open_popup_id;   // currently open popup/dropdown ID, or UI_ID_NONE
+    b8 pending_outside_click;
+    b8 outside_click;
 
     UI_DRAW_ITEM* draw_order;  // [box_capacity], rebuilt by ui_end_frame
     u32 draw_order_count;
@@ -222,6 +225,16 @@ YAPI void ui_nav_action(E_UI_NAV_ACTION action);
 YAPI void ui_transition_rate_set(f32 rate);
 // Most recently created/touched box in this frame (for attaching tooltips).
 YAPI UI_BOX* ui_last_box(void);
+// True when the current parent is inside the HTML tree (not RENDERED).
+YAPI b8 ui_in_html_scope(void);
+// Copies tooltip text into frame memory and attaches it to box.
+YAPI void ui_box_tooltip_set(UI_BOX* box, const char* text);
+// Popup/dropdown state.
+YAPI void ui_popup_open(UI_ID id);
+YAPI void ui_popup_close(void);
+YAPI b8 ui_popup_is_open(UI_ID id);
+YAPI void ui_event_outside_click(void);
+YAPI b8 ui_outside_clicked(void);
 //END Keyboard
 
 //START Drawing order

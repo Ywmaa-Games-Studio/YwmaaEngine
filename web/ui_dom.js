@@ -21,10 +21,10 @@ Module['uiDom'] = (function () {
 
     // E_UI_HTML_OP
     const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6, OP_SET_THEME = 7,
-          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10;
+          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11;
     // E_UI_HTML_EVENT
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
-          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7;
+          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40;
     // E_UI_ROLE
@@ -324,12 +324,18 @@ Module['uiDom'] = (function () {
                 case OP_INSERT: insert(handle, words[i + 2], words[i + 3]); i += 4; break;
                 case OP_SET_TEXT:
                 case OP_SET_STYLE:
-                case OP_SET_THEME: {
+                case OP_SET_THEME:
+                case OP_SET_TOOLTIP: {
                     const length = words[i + 2];
                     const text = readString((i + 3) * 4, length);
                     if (op === OP_SET_TEXT) setText(handle, text);
                     else if (op === OP_SET_THEME) setThemeVars(text);
-                    else if (nodes[handle]) nodes[handle].style.cssText = text;
+                    else if (op === OP_SET_TOOLTIP) {
+                        const el = nodes[handle];
+                        if (el) {
+                            if (text) el.title = text; else el.removeAttribute('title');
+                        }
+                    } else if (nodes[handle]) nodes[handle].style.cssText = text;
                     i += 3 + ((length + 3) >> 2);
                     break;
                 }

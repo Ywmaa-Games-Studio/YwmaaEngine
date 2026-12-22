@@ -154,6 +154,7 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
 
     if (box->flags & UI_BOX_FLAG_FLOATING) {
         // position:absolute from the parent's top-left corner; sizes other than FIXED fit.
+        css_text(&w, "z-index:100;");
         css_px(&w, "position:absolute;left", box->layout.float_offset.x);
         css_px(&w, "top", box->layout.float_offset.y);
         for (u32 axis = 0; axis < 2; ++axis) {
@@ -280,6 +281,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         node->parent = node->previous = 0xFFFFFFFFu;  // forces the insert below
         node->style_hash = 0;
         node->text_hash = HASH_START;  // a new element has no text
+        node->tooltip_hash = HASH_START;
         node->value_hash = 0;
         node->flags = 0xFFFFFFFFu;
     }
@@ -305,6 +307,16 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
     if (text_hash != node->text_hash) {
         command_string(state, UI_HTML_OP_SET_TEXT, index, box->text ? box->text : "", box->text_length);
         node->text_hash = text_hash;
+    }
+
+    u32 tooltip_len = 0;
+    if (box->tooltip) {
+        while (box->tooltip[tooltip_len]) tooltip_len++;
+    }
+    u64 tooltip_hash = tooltip_len ? hash_bytes(HASH_START, box->tooltip, tooltip_len) ^ tooltip_len : HASH_START;
+    if (tooltip_hash != node->tooltip_hash) {
+        command_string(state, UI_HTML_OP_SET_TOOLTIP, index, box->tooltip ? box->tooltip : "", tooltip_len);
+        node->tooltip_hash = tooltip_hash;
     }
 
     u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE);
@@ -443,6 +455,9 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
                         ycopy_memory(scroll, text, sizeof(scroll));
                         ui_event_scroll(id, scroll[0], scroll[1]);
                     }
+                    break;
+                case UI_HTML_EVENT_OUTSIDE_CLICK:
+                    ui_event_outside_click();
                     break;
                 default: break;
             }

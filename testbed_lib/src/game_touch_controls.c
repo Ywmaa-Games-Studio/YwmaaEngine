@@ -6,6 +6,7 @@
 #include <input/input.h>
 #include <math/ymath.h>
 #include <renderer/camera.h>
+#include <ui/ui_core.h>
 
 // A face name from assets/fonts/NotoSansCJK.fontcfg (same font as the debug console).
 #define TOUCH_FONT_NAME "Noto Sans CJK JP"
@@ -63,6 +64,9 @@ static b8 game_touch_controls_on_event(u16 code, void* sender, void* listener_in
 
     if (code == EVENT_CODE_TOUCH_PRESSED) {
         touch->visible = true;
+        if (ui_wants_pointer()) {
+            return false;
+        }
 
         if (scene_button_hit(touch, x, y)) {
             // Same as the L/U keys.

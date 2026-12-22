@@ -92,6 +92,7 @@ typedef struct UI_CONTEXT {
     UI_ID clicked_id;  // released over the box it was pressed on, this frame
     b8 press_started;  // the pointer went down this frame
     b8 wants_pointer;  // the pointer is over UI, or dragging from it
+    b8 external_wants_pointer;  // pointer is over a backend-owned UI surface (e.g., HTML)
     // Clicks reported by a backend that does its own hit-testing (HTML): queued by
     // ui_event_click, seen by ui_box_signal during the next frame.
     UI_ID pending_clicks[UI_MAX_EXTERNAL_CLICKS];
@@ -166,6 +167,8 @@ YAPI UI_SIGNAL ui_box_signal(const UI_BOX* box);
 YAPI void ui_event_click(UI_ID id);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);
+// Lets a backend that does its own hit-testing (HTML) report whether the pointer is over its UI.
+YAPI void ui_pointer_external_set(b8 wants_pointer);
 //END Interaction
 
 //START Keyboard

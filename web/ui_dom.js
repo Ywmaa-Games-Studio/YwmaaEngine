@@ -34,6 +34,7 @@ Module['uiDom'] = (function () {
     let root = null;
     let eventsPointer = 0;
     let flushCount = 0;
+    let pointerOver = false;
 
     const css = `
 #ui-root {
@@ -69,7 +70,18 @@ Module['uiDom'] = (function () {
         root.addEventListener('focusin', onFocus);
         root.addEventListener('focusout', onBlur);
         root.addEventListener('keydown', onKeyDown);
+        document.addEventListener('pointermove', onPointerTrack, { passive: true });
+        document.addEventListener('pointerdown', onPointerTrack, { passive: true });
+        document.addEventListener('pointerleave', onPointerLeave, { passive: true });
         return root;
+    }
+
+    function onPointerTrack(e) {
+        pointerOver = !!root && e.target !== root && root.contains(e.target);
+    }
+
+    function onPointerLeave() {
+        pointerOver = false;
     }
 
     // text: a string for TEXT_CHANGED, otherwise undefined.
@@ -254,6 +266,7 @@ Module['uiDom'] = (function () {
         flush,
         // Keyboard focus is on a UI element: the engine should leave keys to the browser.
         hasFocus() { return !!root && root.contains(document.activeElement); },
+        wantsPointer() { return pointerOver; },
         // Something in the UI can take focus, so Tab should move it.
         hasFocusable() {
             return !!root && root.querySelector('button:not([disabled]):not([tabindex="-1"]),input:not([disabled]):not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])') !== null;

@@ -26,6 +26,9 @@ EM_JS(void, ui_dom_init, (void* events), {
 EM_JS(void, ui_dom_flush, (const void* commands, u32 size), {
     if (Module.uiDom) Module.uiDom.flush(commands, size);
 })
+EM_JS(int, ui_dom_wants_pointer, (void), {
+    return Module.uiDom ? (Module.uiDom.wantsPointer() ? 1 : 0) : 0;
+})
 #endif
 
 #define UI_SYSTEM_FONT_SIZE_MAX 16
@@ -342,6 +345,9 @@ b8 ui_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     if (state->html_enabled) {
         // DOM events since the last frame: clicks, focus, what was typed into <input>s.
         ui_html_events_apply(&state->html, state->html_events);
+#ifdef YPLATFORM_WEB
+        ui_pointer_external_set(ui_dom_wants_pointer() != 0);
+#endif
     }
     ui_begin_frame(state->width / state->scale, state->height / state->scale);
     state->frame_open = true;

@@ -601,7 +601,12 @@ b8 ui_wants_keyboard(void) {
 
 b8 ui_wants_pointer(void) {
     UI_CONTEXT* context = g_ui_context;
-    return context ? context->wants_pointer : false;
+    return context ? (context->wants_pointer || context->external_wants_pointer) : false;
+}
+
+void ui_pointer_external_set(b8 wants_pointer) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->external_wants_pointer = wants_pointer;
 }
 
 const UI_DRAW_ITEM* ui_draw_order_get(u32* out_count) {

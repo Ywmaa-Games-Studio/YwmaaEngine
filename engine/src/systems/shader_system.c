@@ -445,7 +445,7 @@ b8 add_sampler(SHADER* shader, SHADER_UNIFORM_CONFIG* config) {
 
         // Allocate a pointer assign the texture, and push into global texture maps.
         // NOTE: This allocation is only done for global texture maps.
-        TEXTURE_MAP* map = yallocate(sizeof(TEXTURE_MAP), MEMORY_TAG_RENDERER);
+        TEXTURE_MAP* map = yallocate_aligned(sizeof(TEXTURE_MAP), 8, MEMORY_TAG_RENDERER);
         *map = default_map;
         map->texture = texture_system_get_default_texture();
 

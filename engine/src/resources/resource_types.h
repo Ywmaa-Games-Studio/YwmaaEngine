@@ -77,7 +77,9 @@ typedef enum E_TEXTURE_FLAG {
     /** @brief Indicates if the texture was created via wrapping vs traditional creation. */
     TEXTURE_FLAG_IS_WRAPPED = 0x4,
     /** @brief Indicates the texture is a depth texture. */
-    TEXTURE_FLAG_DEPTH = 0x8
+    TEXTURE_FLAG_DEPTH = 0x8,
+    /** @brief Indicates the texture uses a floating-point HDR format (RGBA16F). */
+    TEXTURE_FLAG_HDR = 0x10
 } E_TEXTURE_FLAG;
 
 /** @brief Holds bit flags for textures.. */

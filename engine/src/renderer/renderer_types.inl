@@ -98,6 +98,7 @@ typedef struct RENDER_TARGET_ATTACHMENT_CONFIG {
     E_RENDER_TARGET_ATTACHMENT_LOAD_OPERATION load_operation;
     E_RENDER_TARGET_ATTACHMENT_STORE_OPERATION store_operation;
     b8 present_after;
+    b8 is_hdr;
 } RENDER_TARGET_ATTACHMENT_CONFIG;
 
 typedef struct RENDER_TARGET_CONFIG {
@@ -111,6 +112,7 @@ typedef struct RENDER_TARGET_ATTACHMENT {
     E_RENDER_TARGET_ATTACHMENT_LOAD_OPERATION load_operation;
     E_RENDER_TARGET_ATTACHMENT_STORE_OPERATION store_operation;
     b8 present_after;
+    b8 is_hdr;
     struct TEXTURE* texture;
 } RENDER_TARGET_ATTACHMENT;
 

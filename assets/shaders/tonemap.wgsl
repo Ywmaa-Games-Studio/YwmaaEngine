@@ -1,0 +1,59 @@
+struct VertexInput {
+    @builtin(vertex_index) vertex_index: u32,
+    @location(0) position: vec2f,
+    @location(1) texcoord: vec2f,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4f,
+    @location(0) texcoord: vec2f,
+};
+
+struct global_uniform_object {
+    // x = exposure, y = gamma (1.0 disables extra pow), z = mode (0=ACES, 1=Reinhard, 2=passthrough)
+    params: vec4f,
+};
+
+@group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
+@group(1) @binding(0) var hdr_sampler: sampler;
+@group(1) @binding(1) var hdr_texture: texture_2d<f32>;
+
+fn tonemap_aces(x: vec3f) -> vec3f {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3f(0.0), vec3f(1.0));
+}
+
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.texcoord = in.texcoord;
+    out.position = vec4f(in.position, 0.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    let hdr = max(textureSample(hdr_texture, hdr_sampler, in.texcoord).rgb, vec3f(0.0));
+    let exposure = global_ubo.params.x;
+    let gamma = global_ubo.params.y;
+    let mode = i32(global_ubo.params.z + 0.5);
+
+    var mapped = hdr * exposure;
+    if (mode == 0) {
+        mapped = tonemap_aces(mapped);
+    } else if (mode == 1) {
+        mapped = mapped / (mapped + vec3f(1.0));
+    } else {
+        mapped = clamp(mapped, vec3f(0.0), vec3f(1.0));
+    }
+
+    if (gamma > 0.0 && abs(gamma - 1.0) > 0.001) {
+        mapped = pow(max(mapped, vec3f(0.0)), vec3f(1.0 / gamma));
+    }
+
+    return vec4f(mapped, 1.0);
+}

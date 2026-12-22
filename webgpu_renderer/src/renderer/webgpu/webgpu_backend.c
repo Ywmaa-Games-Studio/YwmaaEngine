@@ -1508,9 +1508,11 @@ b8 webgpu_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
 
         if (attachment_config->type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR) {
             if (internal_data->color_format == WGPUTextureFormat_Undefined) {
-                internal_data->color_format = (attachment_config->source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT)
-                    ? context->swapchain_format
-                    : WGPUTextureFormat_RGBA8Unorm;
+                internal_data->color_format = attachment_config->is_hdr
+                    ? WGPUTextureFormat_RGBA16Float
+                    : ((attachment_config->source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT)
+                        ? context->swapchain_format
+                        : WGPUTextureFormat_RGBA8Unorm);
             }
             // Color attachment
             b8 do_clear_color = (out_renderpass->clear_flags & RENDERPASS_CLEAR_COLOR_BUFFER_FLAG) != 0;
@@ -2378,6 +2380,10 @@ void webgpu_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
         image_usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
         image_aspect = WGPUTextureAspect_DepthOnly;
         image_format = context->depth_format;
+    } else if (t->flags & TEXTURE_FLAG_HDR) {
+        image_usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc | WGPUTextureUsage_RenderAttachment;
+        image_aspect = WGPUTextureAspect_All;
+        image_format = WGPUTextureFormat_RGBA16Float;
     } else {
         image_usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc | WGPUTextureUsage_RenderAttachment;
         image_aspect = WGPUTextureAspect_All;

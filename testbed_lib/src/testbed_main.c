@@ -680,6 +680,7 @@ b8 configure_render_views(APPLICATION_CONFIG* config) {
     skybox_target_color.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
     skybox_target_color.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
     skybox_target_color.present_after = false;
+    skybox_target_color.is_hdr = true;
     darray_push(skybox_pass.target.attachments, skybox_target_color);
 
     skybox_pass.target.attachment_count = darray_length(skybox_pass.target.attachments);
@@ -717,6 +718,7 @@ b8 configure_render_views(APPLICATION_CONFIG* config) {
     world_target_color.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_LOAD;
     world_target_color.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
     world_target_color.present_after = false;
+    world_target_color.is_hdr = true;
     darray_push(world_pass.target.attachments, world_target_color);
 
     // Depth attachment

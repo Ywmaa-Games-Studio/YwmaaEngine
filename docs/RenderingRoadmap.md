@@ -87,18 +87,22 @@ RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
 | --- | --- | --- |
 | **4a** | `21fc170` | Added [`render_graph.h`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.h) / [`render_graph.c`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.c) (zero heap allocations, RAW/WAW/WAR edges, Kahn's topological sort, cycle detection, dead-pass culling, automatic pre-pass/epilogue barrier planning) and 4 unit tests (63/63 passing) |
 | **4b** | `fb357ed` | Migrated `renderer_draw_frame()` (desktop and OpenXR per-eye) to execute `skybox`, `world`, `ui`, and `pick` views through `RENDER_GRAPH` via `renderer_execute_views_via_graph()` and exposed `renderer_frame_graph_get()` |
-| **4c** | *(current)* | Added transient render-target pool (`RENDER_GRAPH_MAX_POOLED_TEXTURES`) keyed by `RHI_TEXTURE_DESC` with frame-lifetime aliasing, idle TTL eviction, resize/shutdown cleanup, and 3 new unit tests (66/66 passing) |
+| **4c** | `1581b16` | Added transient render-target pool (`RENDER_GRAPH_MAX_POOLED_TEXTURES`) keyed by `RHI_TEXTURE_DESC` with frame-lifetime aliasing, idle TTL eviction, resize/shutdown cleanup, and 3 new unit tests (66/66 passing) |
 
-**Phase 4 is complete.** Ready for **Phase 5** (Shadow Mapping, PBR/IBL/HDR + post-processing, and GPU-driven/bindless Vulkan paths).
+**Phase 4 is complete.**
 
 ---
 
-## Upcoming — Phase 5: Modern Rendering Features (Unblocked by Render Graph)
+## Current Work — Phase 5: Modern Rendering Features (Unblocked by Render Graph)
 
 | Sub-phase | Commit | Summary |
 | --- | --- | --- |
 | **5a** | `28f5338` | Vulkan global shader samplers (with per-image dirty tracking), sampled depth writeable textures (`VK_IMAGE_USAGE_SAMPLED_BIT`), and depth-only graphics pipelines (`attachmentCount = 0` when no color attachments) |
-| **5b** | *(current)* | Directional shadow mapping (`shadow_map.h/.c`, `depth_samp` uniform type, depth-only `shader.builtin.shadow`, live `2048×2048` shadow pass + 3×3 PCF filtering in GLSL & WGSL, WebGPU depth-only & global sampler support, fixed `shader_system` global sampler acquire bug) |
+| **5b** | `7994531`, `553fb10`, `d1a2436`, `0fbd2ab`, `a8b2404` | Directional shadow mapping (`shadow_map.h/.c`, `depth_samp` uniform type, depth-only `shader.builtin.shadow`, live `2048×2048` shadow pass with unculled two-sided casters, forward-biased texel-snapped `110`-unit frustum, smooth edge fade, and 3×3 PCF filtering in GLSL & WGSL; verified on Vulkan and WebGPU) |
+| **5c-1** | *(current)* | HDR offscreen `RGBA16F` color targets for skybox/world and Render Graph-scheduled ACES filmic tone-mapping pass (`shader.builtin.tonemap`) before SDR UI on both Vulkan (dynamic rendering + legacy fallback) and WebGPU |
 
-- **5c — PBR / IBL / HDR & Post-Processing:** HDR color transient target, irradiance/prefilter/BRDF LUT IBL, bloom mip chain, and tone-mapping/gamma pass to swapchain.
+## Upcoming
+
+- **5c-2 — Bloom, PBR & IBL:** Bloom mip chain, metallic-roughness PBR lighting, and irradiance/prefilter/BRDF LUT IBL.
+- **5b+ — Cascaded Shadow Maps (CSM):** Split directional shadow map into 3–4 cascades for sharper close-up shadows on large scenes.
 - **5d — GPU-Driven & Bindless Paths (Vulkan):** Leverage `RHI_CAPABILITIES` (`supports_multi_draw_indirect`, `supports_bindless`) for indirect draw submission and bindless texture arrays while keeping WebGPU and legacy Vulkan fallbacks functional.

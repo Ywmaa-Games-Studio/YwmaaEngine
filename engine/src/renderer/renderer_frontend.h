@@ -294,6 +294,14 @@ YAPI TEXTURE* renderer_window_attachment_get(u8 index);
 YAPI TEXTURE* renderer_depth_attachment_get(u8 index);
 
 /**
+ * @brief Returns a pointer to the HDR floating-point color render target for the given attachment index.
+ *
+ * @param index The index of the attachment to get. Must be within the range of window render target count.
+ * @return A pointer to the HDR texture attachment if successful; otherwise 0.
+ */
+YAPI TEXTURE* renderer_hdr_attachment_get(u8 index);
+
+/**
  * @brief Returns the current window attachment index.
  */
 YAPI u8 renderer_window_attachment_index_get(void);

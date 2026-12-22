@@ -1289,6 +1289,10 @@ void vulkan_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
         usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
         image_format = context->device.depth_format;
+    } else if (t->flags & TEXTURE_FLAG_HDR) {
+        usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+        image_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     } else {
         usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         aspect = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -2455,9 +2459,11 @@ b8 vulkan_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
                 PRINT_ERROR("vulkan_renderpass_create: exceeded VULKAN_MAX_COLOR_ATTACHMENTS (%u).", VULKAN_MAX_COLOR_ATTACHMENTS);
                 return false;
             }
-            VkFormat fmt = attachment_config->source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT
-                ? context->swapchain.image_format.format
-                : VK_FORMAT_R8G8B8A8_UNORM;
+            VkFormat fmt = attachment_config->is_hdr
+                ? VK_FORMAT_R16G16B16A16_SFLOAT
+                : (attachment_config->source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT
+                    ? context->swapchain.image_format.format
+                    : VK_FORMAT_R8G8B8A8_UNORM);
             internal_data->color_attachment_formats[internal_data->color_attachment_count++] = fmt;
             if (attachment_config->present_after && !vulkan_xr_enabled()) {
                 internal_data->present_after = true;
@@ -2493,7 +2499,9 @@ b8 vulkan_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
             // Colour attachment.
             b8 do_clear_colour = (out_renderpass->clear_flags & RENDERPASS_CLEAR_COLOR_BUFFER_FLAG) != 0;
 
-            if (attachment_config->source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT) {
+            if (attachment_config->is_hdr) {
+                attachment_desc.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+            } else if (attachment_config->source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT) {
                 attachment_desc.format = context->swapchain.image_format.format;
             } else {
                 // TODO: configurable format?

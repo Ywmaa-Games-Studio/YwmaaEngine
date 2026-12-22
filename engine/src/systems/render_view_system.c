@@ -242,7 +242,7 @@ void render_view_system_render_targets_regenerate(RENDER_VIEW* view) {
                 RENDER_TARGET_ATTACHMENT* attachment = &target->attachments[a];
                 if (attachment->source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT) {
                     if (attachment->type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR) {
-                        attachment->texture = renderer_window_attachment_get(i);
+                        attachment->texture = attachment->is_hdr ? renderer_hdr_attachment_get(i) : renderer_window_attachment_get(i);
                     } else if (attachment->type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH) {
                         attachment->texture = renderer_depth_attachment_get(i);
                     } else {

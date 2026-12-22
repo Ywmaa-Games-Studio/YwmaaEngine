@@ -40,6 +40,9 @@ typedef struct RENDERER_GEOMETRY_DATA {
 // Max number of cached GPU samplers shared across texture maps.
 #define RENDERER_MAX_CACHED_SAMPLERS 64
 
+// Max number of per-swapchain-image HDR targets for tone mapping.
+#define RENDERER_MAX_HDR_TARGETS 16
+
 typedef struct RENDERER_SAMPLER_CACHE_ENTRY {
     RHI_SAMPLER_DESC desc;
     RHI_SAMPLER handle;
@@ -58,6 +61,26 @@ typedef struct RENDERER_SYSTEM_STATE {
     RENDERER_FRAME_STATS current_frame_stats;
     RENDERER_FRAME_STATS last_frame_stats;
     RENDER_GRAPH frame_graph;
+    //START HDR offscreen color targets & ACES tone-mapping pass.
+    TEXTURE hdr_color_textures[RENDERER_MAX_HDR_TARGETS];
+    b8 hdr_color_created[RENDERER_MAX_HDR_TARGETS];
+    TEXTURE_MAP hdr_color_maps[RENDERER_MAX_HDR_TARGETS];
+    b8 hdr_map_acquired[RENDERER_MAX_HDR_TARGETS];
+    RENDERPASS tonemap_pass;
+    SHADER* tonemap_shader;
+    u16 tonemap_params_location;
+    u16 tonemap_texture_location;
+    u32 tonemap_instance_ids[RENDERER_MAX_HDR_TARGETS];
+    RENDER_BUFFER tonemap_vertex_buffer;
+    u32 tonemap_target_widths[RENDERER_MAX_HDR_TARGETS];
+    u32 tonemap_target_heights[RENDERER_MAX_HDR_TARGETS];
+    f32 tonemap_exposure;
+    f32 tonemap_gamma;
+    u32 tonemap_mode;
+    u8 tonemap_target_count;
+    b8 tonemap_initialized;
+    b8 tonemap_failed;
+    //END HDR offscreen color targets & ACES tone-mapping pass.
     // Per-pass state cache (reset on renderpass begin/end).
     b8 in_renderpass;
     SHADER* bound_shader;
@@ -108,6 +131,26 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     yzero_memory(&state_ptr->current_frame_stats, sizeof(RENDERER_FRAME_STATS));
     yzero_memory(&state_ptr->last_frame_stats, sizeof(RENDERER_FRAME_STATS));
     render_graph_init(&state_ptr->frame_graph);
+    yzero_memory(state_ptr->hdr_color_textures, sizeof(state_ptr->hdr_color_textures));
+    yzero_memory(state_ptr->hdr_color_created, sizeof(state_ptr->hdr_color_created));
+    yzero_memory(state_ptr->hdr_color_maps, sizeof(state_ptr->hdr_color_maps));
+    yzero_memory(state_ptr->hdr_map_acquired, sizeof(state_ptr->hdr_map_acquired));
+    yzero_memory(&state_ptr->tonemap_pass, sizeof(state_ptr->tonemap_pass));
+    state_ptr->tonemap_shader = 0;
+    state_ptr->tonemap_params_location = INVALID_ID_U16;
+    state_ptr->tonemap_texture_location = INVALID_ID_U16;
+    for (u32 i = 0; i < RENDERER_MAX_HDR_TARGETS; ++i) {
+        state_ptr->tonemap_instance_ids[i] = INVALID_ID;
+        state_ptr->tonemap_target_widths[i] = 0;
+        state_ptr->tonemap_target_heights[i] = 0;
+    }
+    yzero_memory(&state_ptr->tonemap_vertex_buffer, sizeof(state_ptr->tonemap_vertex_buffer));
+    state_ptr->tonemap_exposure = 1.15f;
+    state_ptr->tonemap_gamma = 1.0f;
+    state_ptr->tonemap_mode = 0;
+    state_ptr->tonemap_target_count = 0;
+    state_ptr->tonemap_initialized = false;
+    state_ptr->tonemap_failed = false;
     state_ptr->in_renderpass = false;
     renderer_pass_state_reset(state_ptr);
 
@@ -186,6 +229,25 @@ void renderer_system_shutdown(void* state) {
             if (typed_state->plugin.wait_idle) {
                 typed_state->plugin.wait_idle(&typed_state->plugin);
             }
+            //START Destroy HDR offscreen color targets & tone-mapping resources.
+            // Note: shader_system_shutdown() runs before renderer_system_shutdown() and releases shader instances.
+            if (typed_state->tonemap_initialized) {
+                renderer_renderbuffer_destroy(&typed_state->tonemap_vertex_buffer);
+                renderer_renderpass_destroy(&typed_state->tonemap_pass);
+                typed_state->tonemap_shader = 0;
+                typed_state->tonemap_initialized = false;
+            }
+            for (u32 i = 0; i < RENDERER_MAX_HDR_TARGETS; ++i) {
+                if (typed_state->hdr_map_acquired[i]) {
+                    renderer_texture_map_resources_release(&typed_state->hdr_color_maps[i]);
+                    typed_state->hdr_map_acquired[i] = false;
+                }
+                if (typed_state->hdr_color_created[i]) {
+                    renderer_texture_destroy(&typed_state->hdr_color_textures[i]);
+                    typed_state->hdr_color_created[i] = false;
+                }
+            }
+            //END Destroy HDR offscreen color targets & tone-mapping resources.
             //START Destroy cached GPU samplers.
             if (typed_state->plugin.sampler_destroy) {
                 for (u32 i = 0; i < typed_state->sampler_cache_count; ++i) {
@@ -332,6 +394,178 @@ static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_i
     return true;
 }
 
+typedef struct RENDERER_TONEMAP_GRAPH_EXEC_DATA {
+    RENDERER_SYSTEM_STATE* state_ptr;
+    u8 attachment_index;
+} RENDERER_TONEMAP_GRAPH_EXEC_DATA;
+
+static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
+    if (state_ptr->tonemap_initialized) {
+        return true;
+    }
+    if (state_ptr->tonemap_failed) {
+        return false;
+    }
+
+    u8 target_count = state_ptr->plugin.window_attachment_count_get(&state_ptr->plugin);
+    if (target_count == 0) {
+        target_count = 1;
+    }
+    if (target_count > RENDERER_MAX_HDR_TARGETS) {
+        target_count = RENDERER_MAX_HDR_TARGETS;
+    }
+    state_ptr->tonemap_target_count = target_count;
+
+    TEXTURE* win0 = state_ptr->plugin.window_attachment_get(&state_ptr->plugin, 0);
+    u32 w = win0 ? win0->width : state_ptr->framebuffer_width;
+    u32 h = win0 ? win0->height : state_ptr->framebuffer_height;
+
+    RENDER_TARGET_ATTACHMENT_CONFIG att_cfg = {0};
+    att_cfg.type = RENDER_TARGET_ATTACHMENT_TYPE_COLOR;
+    att_cfg.source = RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT;
+    att_cfg.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+    att_cfg.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    att_cfg.present_after = false;
+    att_cfg.is_hdr = false;
+
+    RENDERPASS_CONFIG pass_cfg = {0};
+    pass_cfg.name = "renderpass.builtin.tonemap";
+    pass_cfg.depth = 1.0f;
+    pass_cfg.stencil = 0;
+    pass_cfg.render_area = (Vector4){{{0.0f, 0.0f, (f32)w, (f32)h}}};
+    pass_cfg.clear_color = (Vector4){{{0.0f, 0.0f, 0.0f, 1.0f}}};
+    pass_cfg.clear_flags = RENDERPASS_CLEAR_COLOR_BUFFER_FLAG;
+    pass_cfg.render_target_count = target_count;
+    pass_cfg.target.attachment_count = 1;
+    pass_cfg.target.attachments = &att_cfg;
+
+    if (!renderer_renderpass_create(&pass_cfg, &state_ptr->tonemap_pass)) {
+        PRINT_ERROR("renderer_tonemap_ensure_initialized: failed to create tonemap renderpass.");
+        state_ptr->tonemap_failed = true;
+        return false;
+    }
+
+    for (u8 i = 0; i < target_count; ++i) {
+        TEXTURE* hdr_tex = renderer_hdr_attachment_get(i);
+        if (!hdr_tex) {
+            state_ptr->tonemap_failed = true;
+            return false;
+        }
+        yzero_memory(&state_ptr->hdr_color_maps[i], sizeof(TEXTURE_MAP));
+        state_ptr->hdr_color_maps[i].texture = hdr_tex;
+        state_ptr->hdr_color_maps[i].filter_minify = TEXTURE_FILTER_MODE_LINEAR;
+        state_ptr->hdr_color_maps[i].filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+        state_ptr->hdr_color_maps[i].repeat_u = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+        state_ptr->hdr_color_maps[i].repeat_v = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+        state_ptr->hdr_color_maps[i].repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+        state_ptr->hdr_color_maps[i].use = TEXTURE_USE_UNKNOWN;
+        if (!renderer_texture_map_resources_acquire(&state_ptr->hdr_color_maps[i])) {
+            PRINT_ERROR("renderer_tonemap_ensure_initialized: failed to acquire HDR color map %u.", i);
+            state_ptr->tonemap_failed = true;
+            return false;
+        }
+        state_ptr->hdr_map_acquired[i] = true;
+    }
+
+    RESOURCE shader_res;
+    if (!resource_system_load("shader.builtin.tonemap", RESOURCE_TYPE_SHADER, 0, &shader_res)) {
+        PRINT_ERROR("renderer_tonemap_ensure_initialized: failed to load shader.builtin.tonemap.");
+        state_ptr->tonemap_failed = true;
+        return false;
+    }
+    SHADER_CONFIG* shader_cfg = (SHADER_CONFIG*)shader_res.data;
+    b8 created = shader_system_create(&state_ptr->tonemap_pass, shader_cfg, renderer_get_backend_api());
+    resource_system_unload(&shader_res);
+    if (!created) {
+        PRINT_ERROR("renderer_tonemap_ensure_initialized: failed to create tonemap shader.");
+        state_ptr->tonemap_failed = true;
+        return false;
+    }
+
+    state_ptr->tonemap_shader = shader_system_get("shader.builtin.tonemap");
+    state_ptr->tonemap_params_location = shader_system_uniform_index(state_ptr->tonemap_shader, "params");
+    state_ptr->tonemap_texture_location = shader_system_uniform_index(state_ptr->tonemap_shader, "hdr_texture");
+
+    for (u8 i = 0; i < target_count; ++i) {
+        TEXTURE_MAP* maps[1] = {&state_ptr->hdr_color_maps[i]};
+        if (!renderer_shader_instance_resources_acquire(state_ptr->tonemap_shader, maps, &state_ptr->tonemap_instance_ids[i])) {
+            PRINT_ERROR("renderer_tonemap_ensure_initialized: failed to acquire shader instance %u.", i);
+            state_ptr->tonemap_failed = true;
+            return false;
+        }
+    }
+
+    // Fullscreen triangle covering [-1,1]x[-1,1] with UV (0,0) at top-left, (1,1) at bottom-right.
+    const f32 vertices[12] = {
+        -1.0f, -1.0f, 0.0f,  1.0f,
+         3.0f, -1.0f, 2.0f,  1.0f,
+        -1.0f,  3.0f, 0.0f, -1.0f
+    };
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX, sizeof(vertices), false, &state_ptr->tonemap_vertex_buffer) ||
+        !renderer_renderbuffer_bind(&state_ptr->tonemap_vertex_buffer, 0) ||
+        !renderer_renderbuffer_load_range(&state_ptr->tonemap_vertex_buffer, 0, sizeof(vertices), vertices)) {
+        PRINT_ERROR("renderer_tonemap_ensure_initialized: failed to create fullscreen vertex buffer.");
+        state_ptr->tonemap_failed = true;
+        return false;
+    }
+
+    state_ptr->tonemap_initialized = true;
+    PRINT_INFO("HDR ACES tone-mapping pass initialized (%u targets).", target_count);
+    return true;
+}
+
+static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_index, void* user_data) {
+    (void)graph;
+    (void)pass_index;
+    RENDERER_TONEMAP_GRAPH_EXEC_DATA* exec = (RENDERER_TONEMAP_GRAPH_EXEC_DATA*)user_data;
+    RENDERER_SYSTEM_STATE* state_ptr = exec->state_ptr;
+    u8 idx = (exec->attachment_index < state_ptr->tonemap_target_count) ? exec->attachment_index : 0;
+
+    TEXTURE* window_color = state_ptr->plugin.window_attachment_get(&state_ptr->plugin, idx);
+    if (!window_color) {
+        return false;
+    }
+
+    RENDER_TARGET* target = &state_ptr->tonemap_pass.targets[idx];
+    if (state_ptr->tonemap_target_widths[idx] != window_color->width ||
+        state_ptr->tonemap_target_heights[idx] != window_color->height ||
+        target->attachments[0].texture != window_color) {
+        if (state_ptr->tonemap_target_widths[idx] != 0) {
+            renderer_render_target_destroy(target, false);
+        }
+        target->attachments[0].texture = window_color;
+        renderer_render_target_create(1, target->attachments, &state_ptr->tonemap_pass, window_color->width, window_color->height, target);
+        state_ptr->tonemap_target_widths[idx] = window_color->width;
+        state_ptr->tonemap_target_heights[idx] = window_color->height;
+    }
+    state_ptr->tonemap_pass.render_area = (Vector4){{{0.0f, 0.0f, (f32)window_color->width, (f32)window_color->height}}};
+
+    if (!renderer_renderpass_begin(&state_ptr->tonemap_pass, target)) {
+        PRINT_ERROR("renderer_tonemap_pass_execute: failed to begin tonemap renderpass.");
+        return false;
+    }
+    renderer_viewport_reset();
+    renderer_scissor_reset();
+
+    if (shader_system_use_by_id(state_ptr->tonemap_shader->id)) {
+        Vector4 params = {{{state_ptr->tonemap_exposure, state_ptr->tonemap_gamma, (f32)state_ptr->tonemap_mode, 0.0f}}};
+        shader_system_uniform_set_by_index(state_ptr->tonemap_params_location, &params);
+        shader_system_apply_global();
+
+        shader_system_bind_instance(state_ptr->tonemap_instance_ids[idx]);
+        shader_system_uniform_set_by_index(state_ptr->tonemap_texture_location, &state_ptr->hdr_color_maps[idx]);
+        shader_system_apply_instance(true);
+
+        renderer_renderbuffer_draw(&state_ptr->tonemap_vertex_buffer, 0, 3, false);
+    }
+
+    if (!renderer_renderpass_end(&state_ptr->tonemap_pass)) {
+        PRINT_ERROR("renderer_tonemap_pass_execute: failed to end tonemap renderpass.");
+        return false;
+    }
+    return true;
+}
+
 static b8 renderer_execute_views_via_graph(
     RENDERER_SYSTEM_STATE* state_ptr,
     RENDER_PACKET* packet,
@@ -364,7 +598,40 @@ static b8 renderer_execute_views_via_graph(
         RHI_RESOURCE_STATE_UNDEFINED);
 
     RENDERER_VIEW_GRAPH_EXEC_DATA exec_data[RENDER_GRAPH_MAX_PASSES];
+    RENDERER_TONEMAP_GRAPH_EXEC_DATA tonemap_exec = {
+        .state_ptr = state_ptr,
+        .attachment_index = attachment_index,
+    };
     u32 clamped_count = YMIN(view_count, RENDER_GRAPH_MAX_PASSES);
+
+    b8 hdr_active = false;
+    for (u32 i = 0; i < clamped_count; ++i) {
+        const RENDER_VIEW* view = packet->views[i].view;
+        if ((view->type == RENDERER_VIEW_KNOWN_TYPE_SKYBOX || view->type == RENDERER_VIEW_KNOWN_TYPE_WORLD) &&
+            view->renderpass_count > 0 && view->passes[0].render_target_count > 0 &&
+            view->passes[0].targets[0].attachment_count > 0 &&
+            view->passes[0].targets[0].attachments[0].is_hdr) {
+            hdr_active = true;
+            break;
+        }
+    }
+
+    RG_RESOURCE_HANDLE scene_color_res = color_res;
+    RG_RESOURCE_HANDLE hdr_res = {RG_HANDLE_INVALID_ID};
+    b8 tonemap_pending = false;
+    if (hdr_active && renderer_tonemap_ensure_initialized(state_ptr)) {
+        TEXTURE* hdr_color = renderer_hdr_attachment_get(attachment_index);
+        if (hdr_color) {
+            hdr_res = render_graph_import_texture(
+                graph,
+                "hdr_color",
+                hdr_color,
+                RHI_RESOURCE_STATE_UNDEFINED,
+                RHI_RESOURCE_STATE_UNDEFINED);
+            scene_color_res = hdr_res;
+            tonemap_pending = true;
+        }
+    }
 
     for (u32 i = 0; i < clamped_count; ++i) {
         RENDER_VIEW_PACKET* view_packet = &packet->views[i];
@@ -373,6 +640,17 @@ static b8 renderer_execute_views_via_graph(
         // Picking follows the mouse, which means nothing in a headset.
         if (is_xr && type == RENDERER_VIEW_KNOWN_TYPE_PICK) {
             continue;
+        }
+
+        // Insert ACES tone-mapping pass after scene passes and before SDR UI.
+        if (tonemap_pending && type == RENDERER_VIEW_KNOWN_TYPE_UI) {
+            u32 tm_pass = render_graph_add_pass(graph, "tonemap", renderer_tonemap_pass_execute, &tonemap_exec, false);
+            if (tm_pass == INVALID_ID) {
+                return false;
+            }
+            render_graph_pass_read(graph, tm_pass, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
+            render_graph_pass_write(graph, tm_pass, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+            tonemap_pending = false;
         }
 
         exec_data[i].view_packet = view_packet;
@@ -392,10 +670,10 @@ static b8 renderer_execute_views_via_graph(
 
         switch (type) {
             case RENDERER_VIEW_KNOWN_TYPE_SKYBOX:
-                render_graph_pass_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                render_graph_pass_write(graph, pass_idx, scene_color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
                 break;
             case RENDERER_VIEW_KNOWN_TYPE_WORLD:
-                render_graph_pass_read_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                render_graph_pass_read_write(graph, pass_idx, scene_color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
                 render_graph_pass_write(graph, pass_idx, depth_res, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
                 break;
             case RENDERER_VIEW_KNOWN_TYPE_UI:
@@ -409,6 +687,15 @@ static b8 renderer_execute_views_via_graph(
                 render_graph_pass_read_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
                 break;
         }
+    }
+
+    if (tonemap_pending) {
+        u32 tm_pass = render_graph_add_pass(graph, "tonemap", renderer_tonemap_pass_execute, &tonemap_exec, false);
+        if (tm_pass == INVALID_ID) {
+            return false;
+        }
+        render_graph_pass_read(graph, tm_pass, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
+        render_graph_pass_write(graph, tm_pass, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
     }
 
     if (!render_graph_compile(graph)) {
@@ -472,6 +759,13 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
             render_graph_pool_clear(&state_ptr->frame_graph);
             render_view_system_on_window_resize(width, height);
             state_ptr->plugin.resized(&state_ptr->plugin, width, height);
+            for (u32 i = 0; i < RENDERER_MAX_HDR_TARGETS; ++i) {
+                if (state_ptr->tonemap_initialized && i < state_ptr->tonemap_target_count && state_ptr->tonemap_target_widths[i] != 0) {
+                    renderer_render_target_destroy(&state_ptr->tonemap_pass.targets[i], false);
+                }
+                state_ptr->tonemap_target_widths[i] = 0;
+                state_ptr->tonemap_target_heights[i] = 0;
+            }
 
             // Notify views of the resize.
             render_view_system_on_window_resize(width, height);
@@ -980,6 +1274,37 @@ TEXTURE* renderer_depth_attachment_get(u8 index) {
     return state_ptr->plugin.depth_attachment_get(&state_ptr->plugin, index);
 }
 
+TEXTURE* renderer_hdr_attachment_get(u8 index) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || index >= RENDERER_MAX_HDR_TARGETS) {
+        return 0;
+    }
+    TEXTURE* win_tex = state_ptr->plugin.window_attachment_get(&state_ptr->plugin, index);
+    u32 target_w = (win_tex && win_tex->width > 0) ? win_tex->width : state_ptr->framebuffer_width;
+    u32 target_h = (win_tex && win_tex->height > 0) ? win_tex->height : state_ptr->framebuffer_height;
+
+    TEXTURE* tex = &state_ptr->hdr_color_textures[index];
+    if (!state_ptr->hdr_color_created[index] || tex->width != target_w || tex->height != target_h) {
+        u32 next_gen = 1;
+        if (state_ptr->hdr_color_created[index]) {
+            next_gen = tex->generation + 1;
+            renderer_texture_destroy(tex);
+        }
+        yzero_memory(tex, sizeof(TEXTURE));
+        tex->id = 0x7E000000u + index;
+        tex->type = TEXTURE_TYPE_2D;
+        tex->width = target_w;
+        tex->height = target_h;
+        tex->channel_count = 4;
+        tex->flags = TEXTURE_FLAG_HDR | TEXTURE_FLAG_IS_WRITEABLE;
+        tex->generation = next_gen;
+        string_ncopy(tex->name, "__hdr_color_target__", TEXTURE_NAME_MAX_LENGTH);
+        renderer_texture_create_writeable(tex);
+        state_ptr->hdr_color_created[index] = true;
+    }
+    return tex;
+}
+
 u8 renderer_window_attachment_index_get(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     return state_ptr->plugin.window_attachment_index_get(&state_ptr->plugin);
@@ -1024,6 +1349,8 @@ b8 renderer_renderpass_create(const RENDERPASS_CONFIG* config, RENDERPASS* out_r
             attachment->type = attachment_config->type;
             attachment->load_operation = attachment_config->load_operation;
             attachment->store_operation = attachment_config->store_operation;
+            attachment->present_after = attachment_config->present_after;
+            attachment->is_hdr = attachment_config->is_hdr;
             attachment->texture = 0;
         }
     }

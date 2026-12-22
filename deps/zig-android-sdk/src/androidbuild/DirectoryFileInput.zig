@@ -58,7 +58,8 @@ pub fn create(owner: *Build, run: *Run, dir: LazyPath) void {
 
 /// Zig 0.17.X+: walk `dir` at configure time and add every file in it as a file input of `run`.
 /// Generated directories are skipped: their content-hashed path already changes with their files.
-/// Files added or removed later are seen the next time the build is configured.
+/// Each walked directory is declared as a configure dependency, so adding or removing a file
+/// reruns the configure phase instead of reusing the cached file list.
 fn addDirectoryFilesAsInputs(owner: *Build, run: *Run, dir: LazyPath) !void {
     const io = owner.graph.io;
     const arena = owner.graph.arena;
@@ -81,16 +82,26 @@ fn addDirectoryFilesAsInputs(owner: *Build, run: *Run, dir: LazyPath) !void {
     var handle = try base_root.openDir(io, sub_path, .{ .iterate = true });
     defer handle.close(io);
 
+    const lazyPath = struct {
+        fn of(b: Base, path: []const u8) LazyPath {
+            return switch (b) {
+                .src => |owner_b| owner_b.path(path),
+                .dep => |d| d.path(path),
+                .cwd => .{ .cwd_relative = path },
+            };
+        }
+    }.of;
+
+    owner.dependOnDirectoryContents(lazyPath(base, sub_path));
     var walker = try handle.walk(arena);
     defer walker.deinit();
     while (try walker.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        const file_sub_path = try fs.path.join(arena, &.{ sub_path, entry.path });
-        run.addFileInput(switch (base) {
-            .src => |b| b.path(file_sub_path),
-            .dep => |d| d.path(file_sub_path),
-            .cwd => .{ .cwd_relative = file_sub_path },
-        });
+        const entry_sub_path = try fs.path.join(arena, &.{ sub_path, entry.path });
+        switch (entry.kind) {
+            .directory => owner.dependOnDirectoryContents(lazyPath(base, entry_sub_path)),
+            .file => run.addFileInput(lazyPath(base, entry_sub_path)),
+            else => {},
+        }
     }
 }
 

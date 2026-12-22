@@ -9,6 +9,8 @@ all behind the existing Zig version checks so Zig 0.16 behaves as upstream:
 
 - DirectoryFileInput: on Zig 0.17+, walk source directories at configure time
   and add each file as a Run input, so aapt2 re-runs when an asset changes.
+  Each walked directory is a configure dependency, so adding or removing a
+  file reconfigures instead of reusing the cached file list.
 - Apk (D8): on Zig 0.17+, pack the javac output directory into one jar with
   the JDK `jar` tool and pass that to d8, instead of globbing *.class files in
   a custom make step.

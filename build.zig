@@ -190,7 +190,10 @@ pub fn build(b: *std.Build) !void {
         defer walker.deinit();
 
         const allowed_exts = [_][]const u8{ ".c", ".m" };
+        // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
+        b.dependOnDirectoryContents(.{ .cwd_relative = "engine/src" });
         while (try walker.next(io)) |entry| {
+            if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ "engine/src", entry.path }) });
             const ext = std.fs.path.extension(entry.basename);
             const include_file = for (allowed_exts) |e| {
                 if (std.mem.eql(u8, ext, e)) break true;
@@ -271,7 +274,10 @@ pub fn build(b: *std.Build) !void {
         defer walker.deinit();
 
         const allowed_exts = [_][]const u8{".c"};
+        // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
+        b.dependOnDirectoryContents(.{ .cwd_relative = "testbed/src" });
         while (try walker.next(io)) |entry| {
+            if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ "testbed/src", entry.path }) });
             const ext = std.fs.path.extension(entry.basename);
             const include_file = for (allowed_exts) |e| {
                 if (std.mem.eql(u8, ext, e))
@@ -314,7 +320,10 @@ pub fn build(b: *std.Build) !void {
         defer walker.deinit();
 
         const allowed_exts = [_][]const u8{".c"};
+        // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
+        b.dependOnDirectoryContents(.{ .cwd_relative = "testbed_lib/src" });
         while (try walker.next(io)) |entry| {
+            if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ "testbed_lib/src", entry.path }) });
             const ext = std.fs.path.extension(entry.basename);
             const include_file = for (allowed_exts) |e| {
                 if (std.mem.eql(u8, ext, e))
@@ -358,7 +367,10 @@ pub fn build(b: *std.Build) !void {
         defer walker.deinit();
 
         const allowed_exts = [_][]const u8{".c"};
+        // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
+        b.dependOnDirectoryContents(.{ .cwd_relative = "webgpu_renderer/src" });
         while (try walker.next(io)) |entry| {
+            if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ "webgpu_renderer/src", entry.path }) });
             const ext = std.fs.path.extension(entry.basename);
             const include_file = for (allowed_exts) |e| {
                 if (std.mem.eql(u8, ext, e))
@@ -476,7 +488,10 @@ pub fn build(b: *std.Build) !void {
             defer walker.deinit();
 
             const allowed_exts = [_][]const u8{".c"};
+            // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
+            b.dependOnDirectoryContents(.{ .cwd_relative = "vulkan_renderer/src" });
             while (try walker.next(io)) |entry| {
+                if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ "vulkan_renderer/src", entry.path }) });
                 const ext = std.fs.path.extension(entry.basename);
                 const include_file = for (allowed_exts) |e| {
                     if (std.mem.eql(u8, ext, e))
@@ -826,7 +841,13 @@ pub fn build(b: *std.Build) !void {
             var walker = try dir.walk(b.allocator);
             defer walker.deinit();
 
+            // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
+
+            b.dependOnDirectoryContents(.{ .cwd_relative = "test/src" });
+
             while (try walker.next(io)) |entry| {
+
+                if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ "test/src", entry.path }) });
                 if (std.mem.eql(u8, std.fs.path.extension(entry.basename), ".c")) {
                     unit_tests.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "test/src", entry.path })), .flags = &testbed_flags });
                 }
@@ -876,7 +897,13 @@ fn generateAssetManifest(b: *std.Build, io: std.Io, dir_path: []const u8, versio
     var walker = try dir.walk(b.allocator);
     defer walker.deinit();
 
+    // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
+
+    b.dependOnDirectoryContents(.{ .cwd_relative = dir_path });
+
     walk: while (try walker.next(io)) |entry| {
+
+        if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ dir_path, entry.path }) });
         if (entry.kind != .file) continue;
         if (std.mem.startsWith(u8, entry.basename, ".") or std.mem.endsWith(u8, entry.basename, "~")) continue;
 

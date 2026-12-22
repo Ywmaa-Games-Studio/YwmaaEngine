@@ -1058,6 +1058,49 @@ void ui_modal_end(void) {
     ui_html_scope_end();
 }
 //END Menus and modals
+
+//START Custom canvas
+UI_BOX* ui_custom_canvas(const char* label, const char* accessible_label, f32 width, f32 height, const UI_PAINT_LIST* paint) {
+    theme_ensure();
+    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_CLIP);
+    if (!box) return 0;
+    box->role = UI_ROLE_CUSTOM;
+    box->size[UI_AXIS_X] = width > 0.0f ? UI_FIXED(width) : UI_GROW(1);
+    box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_FIXED(160.0f);
+    box->style.background = g_theme.input;
+    box->style.border_color = g_theme.input_border;
+    box->style.border_width = g_theme.border_width;
+    box->style.corner_radius = g_theme.corner_radius * 0.5f;
+    box->paint = paint;
+    if (accessible_label) {
+        box->aria_label = accessible_label;
+        ui_box_tooltip_set(box, accessible_label);
+    }
+    return box;
+}
+
+b8 ui_custom_pointer(const UI_BOX* box, Vector2* out_local_pos, b8* out_down, b8* out_pressed, b8* out_released) {
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!context || !box) return false;
+
+    UI_EXTERNAL_POINTER ep;
+    if (ui_box_external_pointer(box, &ep)) {
+        if (out_local_pos) *out_local_pos = (Vector2){{{ep.x, ep.y}}};
+        if (out_down) *out_down = (ep.buttons & 1) != 0 || ep.phase == 1;
+        if (out_pressed) *out_pressed = ep.phase == 1;
+        if (out_released) *out_released = ep.phase == 2;
+        return true;
+    }
+
+    UI_SIGNAL sig = ui_box_signal(box);
+    if (!sig.hovered && !sig.pressed && !sig.press_started && !sig.clicked) return false;
+    if (out_local_pos) *out_local_pos = ui_box_local_pointer(box);
+    if (out_down) *out_down = sig.pressed || sig.press_started;
+    if (out_pressed) *out_pressed = sig.press_started;
+    if (out_released) *out_released = !sig.pressed && context->clicked_id == box->id;
+    return true;
+}
+//END Custom canvas
 //END Image, tree item, window
 //END Controls
 

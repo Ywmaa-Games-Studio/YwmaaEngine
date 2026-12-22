@@ -7,11 +7,12 @@
 #include <core/ymemory.h>
 #include <ui/ui_draw.h>
 #include <ui/ui_html.h>
+#include <ui/ui_paint.h>
 #include <ui/ui_widgets.h>
 
 //START Helpers
 typedef struct COMMAND_COUNTS {
-    u32 ops[UI_HTML_OP_SET_IMAGE + 1];
+    u32 ops[UI_HTML_OP_SET_PAINT + 1];
     u32 total;
     u32 last_text_handle;
     char last_text[128];
@@ -27,7 +28,7 @@ static COMMAND_COUNTS commands_read(const UI_HTML_STATE* html, u32 size) {
     u32 i = 0, end = size / 4;
     while (i < end) {
         u32 op = words[i], handle = words[i + 1];
-        if (op == 0 || op > UI_HTML_OP_SET_IMAGE) {
+        if (op == 0 || op > UI_HTML_OP_SET_PAINT) {
             counts.valid = false;
             break;
         }
@@ -46,6 +47,12 @@ static COMMAND_COUNTS commands_read(const UI_HTML_STATE* html, u32 size) {
             case UI_HTML_OP_SET_CHECKED: i += 3; break;
             case UI_HTML_OP_SET_RANGE: i += 5; break;
             case UI_HTML_OP_SET_SCROLL: i += 4; break;
+            case UI_HTML_OP_SET_PAINT: {
+                u32 cmd_count = words[i + 2];
+                u32 text_bytes = words[i + 3];
+                i += 4 + cmd_count * 32 + ((text_bytes + 3) / 4);
+                break;
+            }
             default: {
                 u32 length = words[i + 2];
                 if (op == UI_HTML_OP_SET_TEXT) {
@@ -513,6 +520,67 @@ u8 ui_html_image_tree_window_nineslice() {
     return true;
 }
 
+u8 ui_paint_and_html_canvas() {
+    html_begin();
+    Color white = {{{1, 1, 1, 1}}}, red = {{{1, 0, 0, 1}}}, blue = {{{0, 0, 1, 1}}};
+    ui_begin_frame(800, 600);
+    ui_panel_begin("p", 0);
+    UI_PAINT_LIST* p1 = ui_paint_list_begin(16);
+    ui_paint_rect(p1, 0, 0, 100, 50, 4, red);
+    ui_paint_circle(p1, 50, 50, 10, white);
+    ui_paint_line(p1, 0, 0, 100, 100, 2, blue);
+    ui_paint_bezier(p1, 0, 50, 30, 0, 70, 100, 100, 50, 2, white);
+    ui_paint_gradient_rect(p1, 10, 10, 40, 40, red, white, blue, white);
+    u64 h1 = p1->hash;
+    ui_custom_canvas("curve", "Curve Editor", 200, 120, p1);
+    ui_panel_end();
+    ui_end_frame();
+    COMMAND_COUNTS first = commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+    expect_to_be_true(first.valid);
+    expect_should_be(1, first.ops[UI_HTML_OP_SET_PAINT]);
+
+    // Same commands -> same hash -> zero OP_SET_PAINT commands.
+    ui_begin_frame(800, 600);
+    ui_panel_begin("p", 0);
+    UI_PAINT_LIST* p2 = ui_paint_list_begin(16);
+    ui_paint_rect(p2, 0, 0, 100, 50, 4, red);
+    ui_paint_circle(p2, 50, 50, 10, white);
+    ui_paint_line(p2, 0, 0, 100, 100, 2, blue);
+    ui_paint_bezier(p2, 0, 50, 30, 0, 70, 100, 100, 50, 2, white);
+    ui_paint_gradient_rect(p2, 10, 10, 40, 40, red, white, blue, white);
+    expect_to_be_true(p2->hash == h1);
+    ui_custom_canvas("curve", "Curve Editor", 200, 120, p2);
+    ui_panel_end();
+    ui_end_frame();
+    COMMAND_COUNTS idle = commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+    expect_should_be(0, idle.ops[UI_HTML_OP_SET_PAINT]);
+    html_end();
+
+    // Verify RENDERED quad emission (1 bg + 1 rect + 1 circle + 1 line + 20 bezier + 1 gradient = 25 quads in 1 batch).
+    UI_CONFIG rconfig = {.default_backend = UI_BACKEND_RENDERED};
+    UI_CONTEXT rctx;
+    ui_context_create(&rconfig, &rctx);
+    ui_context_set_current(&rctx);
+    ui_begin_frame(800, 600);
+    UI_PAINT_LIST* p3 = ui_paint_list_begin(16);
+    ui_paint_rect(p3, 0, 0, 100, 50, 4, red);
+    ui_paint_circle(p3, 50, 50, 10, white);
+    ui_paint_line(p3, 0, 0, 100, 100, 2, blue);
+    ui_paint_bezier(p3, 0, 50, 30, 0, 70, 100, 100, 50, 2, white);
+    ui_paint_gradient_rect(p3, 10, 10, 40, 40, red, white, blue, white);
+    ui_custom_canvas("curve", "Curve Editor", 200, 120, p3);
+    ui_end_frame();
+    UI_DRAW_LIST draw_list;
+    ui_draw_list_create(64, &draw_list);
+    UI_DRAW_CONFIG dcfg = {.viewport_width = 800, .viewport_height = 600, .scale = 1};
+    ui_draw_build(&rctx, &dcfg, &draw_list);
+    expect_should_be(25, draw_list.quad_count);
+    expect_should_be(2, draw_list.batch_count);  // 1 bg box + 1 clipped custom paint batch
+    ui_draw_list_destroy(&draw_list);
+    ui_context_destroy(&rctx);
+    return true;
+}
+
 void ui_html_register_tests() {
     test_manager_register_test(ui_html_first_frame_then_idle, "UI HTML: first frame builds the panel, idle frames send nothing");
     test_manager_register_test(ui_html_text_change_only, "UI HTML: a text change sends one command");
@@ -524,4 +592,5 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_html_checkbox_slider_scroll, "UI HTML: checkbox, slider and scroll events");
     test_manager_register_test(ui_html_dropdown_tabs_tooltip_vlist, "UI HTML: dropdown, tabs, tooltip and vlist");
     test_manager_register_test(ui_html_image_tree_window_nineslice, "UI HTML: image, tree, window and nine-slice");
+    test_manager_register_test(ui_paint_and_html_canvas, "UI paint: hashing, HTML idle and RENDERED quads");
 }

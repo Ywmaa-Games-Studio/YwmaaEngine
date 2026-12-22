@@ -21,14 +21,14 @@ Module['uiDom'] = (function () {
 
     // E_UI_HTML_OP
     const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6, OP_SET_THEME = 7,
-          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12;
+          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13;
     // E_UI_HTML_EVENT
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
-          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9;
+          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80;
     // E_UI_ROLE
-    const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6;
+    const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6, ROLE_CUSTOM = 7;
 
     const nodes = [];  // handle -> element
     const decoder = new TextDecoder();
@@ -65,6 +65,7 @@ Module['uiDom'] = (function () {
 .ui-scroll::-webkit-scrollbar-track { background: var(--ui-scrollbar-track, rgba(255,255,255,0.05)); border-radius: 4px; }
 .ui-scroll::-webkit-scrollbar-thumb { background: var(--ui-scrollbar-thumb, rgba(255,255,255,0.25)); border-radius: 4px; }
 .ui-image { object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.ui-custom { display: block; cursor: crosshair; touch-action: none; }
 `;
 
     function ensureRoot() {
@@ -229,6 +230,109 @@ Module['uiDom'] = (function () {
         if (button && root.contains(button) && !button.disabled) pushEvent(EVENT_CLICK, button._uiHandle);
     }
 
+    function pushPointerEvent(handle, x, y, buttons, phase) {
+        const buf = new ArrayBuffer(16);
+        const view = new DataView(buf);
+        view.setFloat32(0, x, true);
+        view.setFloat32(4, y, true);
+        view.setUint32(8, buttons, true);
+        view.setUint32(12, phase, true);
+        pushEventBytes(EVENT_POINTER, handle, new Uint8Array(buf));
+    }
+
+    function colorCss(f, idx) {
+        const r = Math.round(Math.max(0, Math.min(1, f[idx])) * 255);
+        const g = Math.round(Math.max(0, Math.min(1, f[idx + 1])) * 255);
+        const b = Math.round(Math.max(0, Math.min(1, f[idx + 2])) * 255);
+        const a = Math.max(0, Math.min(1, f[idx + 3]));
+        return `rgba(${r},${g},${b},${a.toFixed(3)})`;
+    }
+
+    function replayPaint(el, cmdWordOffset, cmdCount, textBytes) {
+        if (!el || el.tagName !== 'CANVAS') return;
+        const rect = el.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const w = Math.max(1, Math.round((rect.width || parseFloat(el.style.width) || 200) * dpr));
+        const h = Math.max(1, Math.round((rect.height || parseFloat(el.style.height) || 150) * dpr));
+        if (el.width !== w || el.height !== h) {
+            el.width = w;
+            el.height = h;
+        }
+        const ctx = el.getContext('2d');
+        if (!ctx) return;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, w / dpr, h / dpr);
+
+        const u = HEAPU32, f = HEAPF32;
+        const textStartByte = (cmdWordOffset + cmdCount * 32) * 4;
+        const textStr = textBytes > 0 ? readString(textStartByte, textBytes) : '';
+        const textRaw = textBytes > 0 ? HEAPU8.slice(textStartByte, textStartByte + textBytes) : null;
+
+        for (let k = 0; k < cmdCount; k++) {
+            const w0 = cmdWordOffset + k * 32;  // 128 bytes = 32 u32 words
+            const op = u[w0];
+            const tOff = u[w0 + 1], tLen = u[w0 + 2];
+            const p0 = f[w0 + 4], p1 = f[w0 + 5], p2 = f[w0 + 6], p3 = f[w0 + 7];
+            const p4 = f[w0 + 8], p5 = f[w0 + 9], p6 = f[w0 + 10], p7 = f[w0 + 11];
+            const thickness = f[w0 + 12], param = f[w0 + 13];
+            const c1 = colorCss(f, w0 + 16);
+            const c2 = colorCss(f, w0 + 20);
+            const c3 = colorCss(f, w0 + 24);
+            ctx.beginPath();
+            if (op === 1) {  // RECT
+                ctx.fillStyle = c1;
+                if (thickness > 0 && ctx.roundRect) ctx.roundRect(p0, p1, p2, p3, thickness);
+                else ctx.rect(p0, p1, p2, p3);
+                ctx.fill();
+            } else if (op === 2) {  // RECT_OUTLINE
+                ctx.strokeStyle = c1;
+                ctx.lineWidth = thickness || 1;
+                if (param > 0 && ctx.roundRect) ctx.roundRect(p0, p1, p2, p3, param);
+                else ctx.rect(p0, p1, p2, p3);
+                ctx.stroke();
+            } else if (op === 3) {  // CIRCLE
+                ctx.fillStyle = c1;
+                ctx.arc(p0, p1, Math.max(0, p2), 0, Math.PI * 2);
+                ctx.fill();
+            } else if (op === 4) {  // LINE
+                ctx.strokeStyle = c1;
+                ctx.lineWidth = thickness || 1;
+                ctx.moveTo(p0, p1);
+                ctx.lineTo(p2, p3);
+                ctx.stroke();
+            } else if (op === 5) {  // BEZIER
+                ctx.strokeStyle = c1;
+                ctx.lineWidth = thickness || 1;
+                ctx.moveTo(p0, p1);
+                ctx.bezierCurveTo(p2, p3, p4, p5, p6, p7);
+                ctx.stroke();
+            } else if (op === 6) {  // GRADIENT_RECT
+                const grad = ctx.createLinearGradient(p0, p1, p0 + p2, p1 + p3);
+                grad.addColorStop(0, c1);
+                grad.addColorStop(0.5, c2);
+                grad.addColorStop(1, c3);
+                ctx.fillStyle = grad;
+                ctx.fillRect(p0, p1, p2, p3);
+            } else if (op === 7 && textRaw && tLen > 0) {  // TEXT
+                ctx.fillStyle = c1;
+                ctx.font = `${thickness || 14}px var(--ui-font)`;
+                ctx.textBaseline = 'top';
+                const label = decoder.decode(textRaw.subarray(tOff, tOff + tLen));
+                ctx.fillText(label || textStr, p0, p1);
+            }
+        }
+    }
+
+    function bindCanvasPointer(el, handle) {
+        const send = (e, phase) => {
+            const r = el.getBoundingClientRect();
+            pushPointerEvent(handle, e.clientX - r.left, e.clientY - r.top, e.buttons || 0, phase);
+        };
+        el.addEventListener('pointerdown', (e) => { el.setPointerCapture(e.pointerId); send(e, 1); });
+        el.addEventListener('pointermove', (e) => { send(e, 0); });
+        el.addEventListener('pointerup', (e) => { send(e, 2); });
+    }
+
     function create(handle, role) {
         let el;
         if (role === ROLE_BUTTON) {
@@ -265,6 +369,11 @@ Module['uiDom'] = (function () {
             el = document.createElement('img');
             el.className = 'ui-box ui-image';
             el.draggable = false;
+        } else if (role === ROLE_CUSTOM) {
+            el = document.createElement('canvas');
+            el.className = 'ui-box ui-custom';
+            el.tabIndex = 0;
+            bindCanvasPointer(el, handle);
         } else {
             el = document.createElement('div');
             el.className = 'ui-box';
@@ -409,6 +518,14 @@ Module['uiDom'] = (function () {
                         el.scrollTop = f[i + 3];
                     }
                     i += 4;
+                    break;
+                }
+                case OP_SET_PAINT: {
+                    const cmdCount = words[i + 2], textBytes = words[i + 3];
+                    const cmdWords = cmdCount * 32;
+                    const textWords = (textBytes + 3) >> 2;
+                    replayPaint(nodes[handle], i + 4, cmdCount, textBytes);
+                    i += 4 + cmdWords + textWords;
                     break;
                 }
                 default:

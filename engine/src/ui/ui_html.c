@@ -1,4 +1,5 @@
 #include "ui_html.h"
+#include "ui_paint.h"
 #include "ui_widgets.h"
 
 #include "core/logger.h"
@@ -302,6 +303,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         node->text_hash = HASH_START;  // a new element has no text
         node->tooltip_hash = HASH_START;
         node->image_hash = HASH_START;
+        node->paint_hash = 0;
         node->value_hash = 0;
         node->flags = 0xFFFFFFFFu;
     }
@@ -348,6 +350,28 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         if (img_hash != node->image_hash) {
             command_string(state, UI_HTML_OP_SET_IMAGE, index, box->style.image_source ? box->style.image_source : "", img_len);
             node->image_hash = img_hash;
+        }
+    }
+
+    if (box->role == UI_ROLE_CUSTOM && box->paint) {
+        if (box->paint->hash != node->paint_hash) {
+            u32 cmd_bytes = box->paint->count * (u32)sizeof(UI_PAINT_CMD);
+            u32 text_bytes = box->paint->text_length;
+            u32 padded_text = (text_bytes + 3) & ~3u;
+            if (commands_reserve(state, 16 + cmd_bytes + padded_text)) {
+                u32 header[4] = {UI_HTML_OP_SET_PAINT, index, box->paint->count, text_bytes};
+                command_words(state, header, 4);
+                if (cmd_bytes) {
+                    ycopy_memory(state->commands + state->command_size, box->paint->cmds, cmd_bytes);
+                    state->command_size += cmd_bytes;
+                }
+                if (text_bytes) {
+                    ycopy_memory(state->commands + state->command_size, box->paint->text, text_bytes);
+                    yzero_memory(state->commands + state->command_size + text_bytes, padded_text - text_bytes);
+                    state->command_size += padded_text;
+                }
+            }
+            node->paint_hash = box->paint->hash;
         }
     }
 
@@ -501,6 +525,15 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
                         f32 delta[2] = {0.0f, 0.0f};
                         ycopy_memory(delta, text, sizeof(delta));
                         ui_event_drag(id, delta[0], delta[1]);
+                    }
+                    break;
+                case UI_HTML_EVENT_POINTER:
+                    if (length >= 16) {
+                        f32 xy[2] = {0.0f, 0.0f};
+                        u32 bp[2] = {0, 0};
+                        ycopy_memory(xy, text, 8);
+                        ycopy_memory(bp, text + 8, 8);
+                        ui_event_pointer(id, xy[0], xy[1], bp[0], bp[1]);
                     }
                     break;
                 default: break;

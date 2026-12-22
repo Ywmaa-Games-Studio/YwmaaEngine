@@ -16,6 +16,7 @@
 // are keyed by their label; "Delete##row" shows "Delete".
 
 #include "ui_core.h"
+#include "ui_paint.h"
 
 typedef struct UI_THEME {
     Color panel_background;
@@ -145,4 +146,9 @@ YAPI void ui_menu_end(void);
 // Centered modal dialog with dimmed backdrop, focus trap, and focus restore on close.
 YAPI b8 ui_modal_begin(const char* title, b8* open);
 YAPI void ui_modal_end(void);
+
+// Custom-drawn widget backed by a UI_PAINT_LIST (quads on RENDERED, <canvas> on HTML).
+YAPI UI_BOX* ui_custom_canvas(const char* label, const char* accessible_label, f32 width, f32 height, const UI_PAINT_LIST* paint);
+// Local pointer state for a custom canvas (works on both RENDERED and HTML).
+YAPI b8 ui_custom_pointer(const UI_BOX* box, Vector2* out_local_pos, b8* out_down, b8* out_pressed, b8* out_released);
 //END Content

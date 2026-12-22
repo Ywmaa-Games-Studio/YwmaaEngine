@@ -145,6 +145,8 @@ typedef struct UI_BOX {
     u32 text_length;   // bytes
     const char* label;  // the full label the ID came from, frame memory (debug/logging)
     const char* tooltip;  // optional tooltip text, frame memory
+    const char* aria_label;  // accessible label for custom/icon boxes
+    const struct UI_PAINT_LIST* paint;  // frame memory paint commands for UI_ROLE_CUSTOM
     UI_VALUE value;       // widget value state (checkbox/slider) for HTML diffing
     //END Set every frame by the code building the UI
 

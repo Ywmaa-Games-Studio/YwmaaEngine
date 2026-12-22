@@ -1,5 +1,7 @@
 #include "ui_draw.h"
+#include "ui_paint.h"
 #include "ui_text_layout.h"
+#include "math/ymath.h"
 
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -491,6 +493,135 @@ static void draw_scrollbar(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_
     }
 }
 
+static void draw_line_quad(UI_DRAW_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, f32 thickness, Vector4 color, UI_RECT scissor) {
+    f32 dx = x1 - x0, dy = y1 - y0;
+    f32 len = ysqrt(dx * dx + dy * dy);
+    if (len < 0.001f || thickness <= 0.0f) return;
+    f32 min_x = x0 < x1 ? x0 : x1, max_x = x0 > x1 ? x0 : x1;
+    f32 min_y = y0 < y1 ? y0 : y1, max_y = y0 > y1 ? y0 : y1;
+    UI_RECT bounds = {min_x - thickness, min_y - thickness, (max_x - min_x) + thickness * 2.0f, (max_y - min_y) + thickness * 2.0f};
+    if (!rects_overlap(bounds, scissor)) return;
+
+    f32 nx = (-dy / len) * thickness * 0.5f;
+    f32 ny = (dx / len) * thickness * 0.5f;
+    UI_VERTEX* v = quad_push(list, 0, scissor);
+    if (!v) return;
+    Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+    Vector4 solid_rect = {{{0.0f, 0.0f, 1.0f, 1.0f}}};
+    // Order matches ui_draw_quad_indices: TL, BR, BL, TR.
+    Vector2 pts[4] = {
+        {{{x0 + nx, y0 + ny}}},
+        {{{x1 - nx, y1 - ny}}},
+        {{{x0 - nx, y0 - ny}}},
+        {{{x1 + nx, y1 + ny}}},
+    };
+    for (u32 i = 0; i < 4; ++i) {
+        v[i].position = pts[i];
+        v[i].texcoord = (Vector2){{{0.0f, 0.0f}}};
+        v[i].color = color;
+        v[i].rect = solid_rect;
+        v[i].params = params;
+        v[i].border_color = none;
+    }
+}
+
+static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+    draw_box(list, box, scale, scissor);
+    const UI_PAINT_LIST* paint = box->paint;
+    if (!paint || !paint->cmds || paint->count == 0) return;
+
+    // Clip custom painting to the box's rectangle.
+    UI_RECT br = rect_scale(box->rect, scale);
+    f32 cx0 = br.x > scissor.x ? br.x : scissor.x, cy0 = br.y > scissor.y ? br.y : scissor.y;
+    f32 cx1 = br.x + br.w < scissor.x + scissor.w ? br.x + br.w : scissor.x + scissor.w;
+    f32 cy1 = br.y + br.h < scissor.y + scissor.h ? br.y + br.h : scissor.y + scissor.h;
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+    UI_RECT clip = {floor_f(cx0), floor_f(cy0), ceil_f(cx1) - floor_f(cx0), ceil_f(cy1) - floor_f(cy0)};
+
+    f32 ox = br.x, oy = br.y;
+    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+
+    for (u32 i = 0; i < paint->count; ++i) {
+        const UI_PAINT_CMD* c = &paint->cmds[i];
+        switch ((E_UI_PAINT_OP)c->op) {
+            case UI_PAINT_RECT: {
+                f32 x0 = ox + c->p[0] * scale, y0 = oy + c->p[1] * scale;
+                f32 w = c->p[2] * scale, h = c->p[3] * scale;
+                if (w <= 0.0f || h <= 0.0f) break;
+                UI_VERTEX* v = quad_push(list, 0, clip);
+                if (!v) break;
+                f32 rad = c->thickness * scale;
+                Vector4 params = {{{rad, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+                quad_write(v, x0, y0, x0 + w, y0 + h, 0.0f, 0.0f, 0.0f, 0.0f, c->color, params, none);
+            } break;
+            case UI_PAINT_RECT_OUTLINE: {
+                f32 x0 = ox + c->p[0] * scale, y0 = oy + c->p[1] * scale;
+                f32 w = c->p[2] * scale, h = c->p[3] * scale;
+                if (w <= 0.0f || h <= 0.0f) break;
+                UI_VERTEX* v = quad_push(list, 0, clip);
+                if (!v) break;
+                Vector4 params = {{{c->param * scale, c->thickness * scale, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+                quad_write(v, x0, y0, x0 + w, y0 + h, 0.0f, 0.0f, 0.0f, 0.0f, none, params, c->color);
+            } break;
+            case UI_PAINT_CIRCLE: {
+                f32 cx = ox + c->p[0] * scale, cy = oy + c->p[1] * scale, r = c->p[2] * scale;
+                if (r <= 0.0f) break;
+                UI_VERTEX* v = quad_push(list, 0, clip);
+                if (!v) break;
+                Vector4 params = {{{r, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+                quad_write(v, cx - r, cy - r, cx + r, cy + r, 0.0f, 0.0f, 0.0f, 0.0f, c->color, params, none);
+            } break;
+            case UI_PAINT_LINE: {
+                draw_line_quad(list, ox + c->p[0] * scale, oy + c->p[1] * scale,
+                               ox + c->p[2] * scale, oy + c->p[3] * scale,
+                               c->thickness * scale, c->color, clip);
+            } break;
+            case UI_PAINT_BEZIER: {
+                const u32 segs = 20;
+                f32 px = ox + c->p[0] * scale, py = oy + c->p[1] * scale;
+                for (u32 s = 1; s <= segs; ++s) {
+                    f32 t = (f32)s / (f32)segs;
+                    f32 it = 1.0f - t;
+                    f32 b0 = it * it * it, b1 = 3.0f * it * it * t, b2 = 3.0f * it * t * t, b3 = t * t * t;
+                    f32 nx = ox + (b0 * c->p[0] + b1 * c->p[2] + b2 * c->p[4] + b3 * c->p[6]) * scale;
+                    f32 ny = oy + (b0 * c->p[1] + b1 * c->p[3] + b2 * c->p[5] + b3 * c->p[7]) * scale;
+                    draw_line_quad(list, px, py, nx, ny, c->thickness * scale, c->color, clip);
+                    px = nx;
+                    py = ny;
+                }
+            } break;
+            case UI_PAINT_GRADIENT_RECT: {
+                f32 x0 = ox + c->p[0] * scale, y0 = oy + c->p[1] * scale;
+                f32 w = c->p[2] * scale, h = c->p[3] * scale;
+                if (w <= 0.0f || h <= 0.0f) break;
+                UI_VERTEX* v = quad_push(list, 0, clip);
+                if (!v) break;
+                Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+                quad_write(v, x0, y0, x0 + w, y0 + h, 0.0f, 0.0f, 0.0f, 0.0f, c->color, params, none);
+                // Order: TL, BR, BL, TR
+                v[0].color = c->color;
+                v[1].color = c->color3;
+                v[2].color = c->color4;
+                v[3].color = c->color2;
+            } break;
+            case UI_PAINT_TEXT: {
+                if (!paint->text || c->text_length == 0 || !config->font_for_size || !config->text_arena) break;
+                FONT_DATA* font = config->font_for_size(config->font_user_data, c->thickness * scale);
+                if (!font) break;
+                LINEAR_ALLOCATOR* arena = config->text_arena;
+                u64 mark = arena->allocated;
+                UI_TEXT_LAYOUT layout;
+                if (ui_text_layout_compute(font, paint->text + c->text_offset, c->text_length, 0.0f, arena, &layout)) {
+                    draw_layout_glyphs(list, arena, &layout, layout.width, ox + c->p[0] * scale, oy + c->p[1] * scale, c->color, clip);
+                }
+                arena->allocated = mark;
+            } break;
+            default: break;
+        }
+    }
+}
+
 void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LIST* list) {
     if (!list) return;
     list->quad_count = 0;
@@ -510,6 +641,8 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
             draw_slider(list, box, scale, scissor);
         } else if (box->role == UI_ROLE_IMAGE) {
             draw_image(list, box, scale, scissor);
+        } else if (box->role == UI_ROLE_CUSTOM) {
+            draw_custom(list, config, box, scale, scissor);
         } else {
             draw_box(list, box, scale, scissor);
             if (box->role == UI_ROLE_TEXT_INPUT) {

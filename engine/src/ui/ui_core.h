@@ -60,6 +60,13 @@ typedef struct UI_EXTERNAL_VALUE {
     b8 is_scroll;
 } UI_EXTERNAL_VALUE;
 
+typedef struct UI_EXTERNAL_POINTER {
+    UI_ID id;
+    f32 x, y;
+    u32 buttons;
+    u32 phase;  // 0: move, 1: down, 2: up
+} UI_EXTERNAL_POINTER;
+
 // Queued keyboard input: filled between frames, handed to the frame that follows.
 typedef struct UI_KEY_QUEUE {
     UI_KEY_EVENT events[UI_MAX_KEY_EVENTS];
@@ -123,6 +130,10 @@ typedef struct UI_CONTEXT {
     u32 pending_drag_count;
     UI_EXTERNAL_VALUE external_drags[UI_MAX_EXTERNAL_VALUES];
     u32 external_drag_count;
+    UI_EXTERNAL_POINTER pending_pointers[UI_MAX_EXTERNAL_VALUES];
+    u32 pending_pointer_count;
+    UI_EXTERNAL_POINTER external_pointers[UI_MAX_EXTERNAL_VALUES];
+    u32 external_pointer_count;
     //END Interaction
 
     //START Keyboard focus
@@ -213,6 +224,9 @@ YAPI b8 ui_box_external_value(const UI_BOX* box, f32* out_value);
 // A drag delta reported by a backend (HTML draggable title bar).
 YAPI void ui_event_drag(UI_ID id, f32 dx, f32 dy);
 YAPI b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy);
+// Raw local pointer events reported by a backend (HTML custom <canvas>).
+YAPI void ui_event_pointer(UI_ID id, f32 x, f32 y, u32 buttons, u32 phase);
+YAPI b8 ui_box_external_pointer(const UI_BOX* box, UI_EXTERNAL_POINTER* out_pointer);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);
 // Lets a backend that does its own hit-testing (HTML) report whether the pointer is over its UI.

@@ -606,6 +606,35 @@ b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy) {
     return false;
 }
 
+void ui_event_pointer(UI_ID id, f32 x, f32 y, u32 buttons, u32 phase) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || id == UI_ID_NONE) return;
+    // Keep the latest move per box, preserve down/up transitions.
+    if (phase == 0) {
+        for (u32 i = 0; i < context->pending_pointer_count; ++i) {
+            if (context->pending_pointers[i].id == id && context->pending_pointers[i].phase == 0) {
+                context->pending_pointers[i] = (UI_EXTERNAL_POINTER){id, x, y, buttons, phase};
+                return;
+            }
+        }
+    }
+    if (context->pending_pointer_count >= UI_MAX_EXTERNAL_VALUES) return;
+    context->pending_pointers[context->pending_pointer_count++] = (UI_EXTERNAL_POINTER){id, x, y, buttons, phase};
+}
+
+b8 ui_box_external_pointer(const UI_BOX* box, UI_EXTERNAL_POINTER* out_pointer) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE) return false;
+    b8 found = false;
+    for (u32 i = 0; i < context->external_pointer_count; ++i) {
+        if (context->external_pointers[i].id == box->id) {
+            if (out_pointer) *out_pointer = context->external_pointers[i];
+            found = true;
+        }
+    }
+    return found;
+}
+
 //START Keyboard
 static UI_KEY_QUEUE* key_queue_pending(UI_CONTEXT* context) {
     return &context->key_queues[context->key_queue_pending];
@@ -1017,6 +1046,11 @@ void ui_begin_frame(f32 width, f32 height) {
         context->external_drags[i] = context->pending_drags[i];
     }
     context->pending_drag_count = 0;
+    context->external_pointer_count = context->pending_pointer_count;
+    for (u32 i = 0; i < context->pending_pointer_count; ++i) {
+        context->external_pointers[i] = context->pending_pointers[i];
+    }
+    context->pending_pointer_count = 0;
     // Keys and nav actions queued since the last frame belong to this one.
     context->key_queue_pending ^= 1;
     key_queue_pending(context)->count = 0;

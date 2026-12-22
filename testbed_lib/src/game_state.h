@@ -57,6 +57,16 @@ typedef struct TESTBED_GAME_STATE {
     b8 ui_stress_test;
     char ui_name[64];        // the settings panel's text field
     u32 ui_name_submits;
+    i32 ui_tab;
+    b8 ui_checkbox_val;
+    f32 ui_slider_val;
+    i32 ui_dropdown_idx;
+    b8 ui_tree_root_open;
+    b8 ui_tree_child_open;
+    b8 ui_window_open;
+    Vector2 ui_window_pos;
+    b8 ui_dark_theme;
+    b8 ui_state_initialized;
     // TODO: end temp
 } TESTBED_GAME_STATE;
 

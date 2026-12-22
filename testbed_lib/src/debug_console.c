@@ -4,145 +4,83 @@
 #include <core/ymemory.h>
 #include <core/ystring.h>
 #include <data_structures/darray.h>
-#include <core/event.h>
 #include <input/input.h>
+#include <ui/ui_core.h>
+#include <ui/ui_widgets.h>
 
-b8 debug_console_consumer_write(void* inst, E_LOG_LEVEL level, const char* message) {
-    DEBUG_CONSOLE_STATE* state = (DEBUG_CONSOLE_STATE*)inst;
-    if (state) {
-        // Create a new copy of the string, and try splitting it
-        // by newlines to make each one count as a new line.
-        // NOTE: The lack of cleanup on the strings is intentional
-        // here because the strings need to live on so that they can
-        // be accessed by this debug console. Ordinarily a cleanup
-        // via string_cleanup_split_array would be warranted.
-        char** split_message = darray_create(char*);
-        u32 count = string_split(message, '\n', &split_message, true, false);
-        // Push each to the array as a new line.
-        for (u32 i = 0; i < count; ++i) {
-            darray_push(state->lines, split_message[i]);
-        }
-
-        // DO clean up the temporary array itself though (just
-        // not its content in this case).
-        darray_destroy(split_message);
-        state->dirty = true;
-    }
+static b8 line_matches_filter(E_LOG_LEVEL level, i32 filter_level) {
+    if (filter_level == 1) return level <= LOG_LEVEL_WARNING;
+    if (filter_level == 2) return level <= LOG_LEVEL_ERROR;
     return true;
 }
 
-static b8 debug_console_on_key(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT context) {
-    DEBUG_CONSOLE_STATE* state = (DEBUG_CONSOLE_STATE*)listener_inst;
-    if (!state->visible) {
-        return false;
+static Color line_color(E_LOG_LEVEL level, const UI_THEME* theme) {
+    switch (level) {
+        case LOG_LEVEL_ERROR:
+            return (Color){{{0.98f, 0.42f, 0.42f, 1.0f}}};
+        case LOG_LEVEL_WARNING:
+            return (Color){{{0.96f, 0.78f, 0.34f, 1.0f}}};
+        case LOG_LEVEL_DEBUG:
+        case LOG_LEVEL_TRACE:
+            return theme->text_muted;
+        default:
+            return theme->text;
     }
-    if (code == EVENT_CODE_KEY_PRESSED) {
-        u16 key_code = context.data.u16[0];
-        b8 shift_held = input_is_key_pressed(KEY_LSHIFT) || input_is_key_pressed(KEY_RSHIFT) || input_is_key_pressed(KEY_SHIFT);
+}
 
-        if (key_code == KEY_ENTER) {
-            u32 len = string_length(state->entry_control.text);
-            if (len > 0) {
-                // Keep the command in the history list.
-                COMMAND_HISTORY_ENTRY entry;
-                entry.command = string_duplicate(state->entry_control.text);
-                darray_push(state->history, entry);
+b8 debug_console_consumer_write(void* inst, E_LOG_LEVEL level, const char* message) {
+    DEBUG_CONSOLE_STATE* state = (DEBUG_CONSOLE_STATE*)inst;
+    if (!state || !message) return true;
 
-                // Execute the command and clear the text.
-                if (!console_command_execute(state->entry_control.text)) {
-                    // TODO: handle error?
-                }
-                // Clear the text.
-                ui_text_text_set(&state->entry_control, "");
-            }
-        } else if (key_code == KEY_BACKSPACE) {
-            u32 len = string_length(state->entry_control.text);
-            if (len > 0) {
-                char* str = string_duplicate(state->entry_control.text);
-                str[len - 1] = 0;
-                ui_text_text_set(&state->entry_control, str);
-                yfree(str);
-            }
-        } else {
-            // Use A-Z and 0-9 as-is.
-            char char_code = key_code;
-            if ((key_code >= KEY_A && key_code <= KEY_Z)) {
-                // TODO: check caps lock.
-                if (!shift_held) {
-                    char_code = key_code + 32;
-                }
-            } else if ((key_code >= KEY_0 && key_code <= KEY_9)) {
-                if (shift_held) {
-                    // NOTE: this handles US standard keyboard layouts.
-                    // Will need to handle other layouts as well.
-                    switch(key_code) {
-                        case KEY_0: char_code = ')'; break;
-                        case KEY_1: char_code = '!'; break;
-                        case KEY_2: char_code = '@'; break;
-                        case KEY_3: char_code = '#'; break;
-                        case KEY_4: char_code = '$'; break;
-                        case KEY_5: char_code = '%'; break;
-                        case KEY_6: char_code = '^'; break;
-                        case KEY_7: char_code = '&'; break;
-                        case KEY_8: char_code = '*'; break;
-                        case KEY_9: char_code = '('; break;
-                    }
-                }
-            } else {
-                switch (key_code) {
-                    case KEY_SPACE:
-                        char_code = key_code;
-                        break;
-                    case KEY_MINUS:
-                        char_code = shift_held ? '_' : '-';
-                        break;
-                    case KEY_EQUAL:
-                        char_code = shift_held ? '+' : '=';
-                        break;
-                    default:
-                        // Not valid for entry, use 0
-                        char_code = 0;
-                        break;
-                }
-            }
-
-            if (char_code != 0) {
-                u32 len = string_length(state->entry_control.text);
-                char* new_text = yallocate(len + 2, MEMORY_TAG_STRING);
-                string_format(new_text, "%s%c", state->entry_control.text, char_code);
-                ui_text_text_set(&state->entry_control, new_text);
-                yfree(new_text);
-            }
-        }
-
-        // TODO: keep command history, up/down to navigate it.
+    char** split_message = darray_create(char*);
+    u32 count = string_split(message, '\n', &split_message, true, false);
+    for (u32 i = 0; i < count; ++i) {
+        DEBUG_CONSOLE_LINE line;
+        line.text = split_message[i];
+        line.level = level;
+        darray_push(state->lines, line);
     }
+    darray_destroy(split_message);
+    state->dirty = true;
+    state->scroll_to_bottom = true;
+    return true;
+}
 
-    return false;
+static void console_clear_lines(DEBUG_CONSOLE_STATE* state) {
+    if (!state || !state->lines) return;
+    u32 count = darray_length(state->lines);
+    for (u32 i = 0; i < count; ++i) {
+        if (state->lines[i].text) string_free(state->lines[i].text);
+    }
+    darray_clear(state->lines);
+    state->dirty = true;
+    state->scroll_to_bottom = true;
+}
+
+static void console_execute_input(DEBUG_CONSOLE_STATE* state) {
+    if (!state || state->input_buffer[0] == 0) return;
+
+    COMMAND_HISTORY_ENTRY entry;
+    entry.command = string_duplicate(state->input_buffer);
+    darray_push(state->history, entry);
+    state->history_offset = -1;
+
+    console_command_execute(state->input_buffer);
+    state->input_buffer[0] = 0;
+    state->scroll_to_bottom = true;
+    state->request_focus = true;
 }
 
 void debug_console_create(DEBUG_CONSOLE_STATE* out_console_state) {
-    if (out_console_state) {
-        out_console_state->line_display_count = 10;
-        out_console_state->line_offset = 0;
-        out_console_state->lines = darray_create(char*);
-        out_console_state->visible = false;
-        out_console_state->history = darray_create(COMMAND_HISTORY_ENTRY);
-        out_console_state->history_offset = 0;
+    if (!out_console_state) return;
+    yzero_memory(out_console_state, sizeof(DEBUG_CONSOLE_STATE));
+    out_console_state->lines = darray_create(DEBUG_CONSOLE_LINE);
+    out_console_state->history = darray_create(COMMAND_HISTORY_ENTRY);
+    out_console_state->history_offset = -1;
+    out_console_state->visible = false;
+    out_console_state->scroll_to_bottom = true;
 
-        // NOTE: update the text based on number of lines to display and
-        // the number of lines offset from the bottom. A UI Text object is
-        // used for display for now. Can worry about color in a separate pass.
-        // Not going to consider word wrap.
-        // NOTE: also should consider clipping rectangles and newlines.
-
-        // Register as a console consumer.
-        console_consumer_register(out_console_state, debug_console_consumer_write, &out_console_state->console_consumer_id);
-
-        // Register for key events.
-        event_register(EVENT_CODE_KEY_PRESSED, out_console_state, debug_console_on_key);
-        event_register(EVENT_CODE_KEY_RELEASED, out_console_state, debug_console_on_key);
-    }
+    console_consumer_register(out_console_state, debug_console_consumer_write, &out_console_state->console_consumer_id);
 }
 
 b8 debug_console_load(DEBUG_CONSOLE_STATE* state) {
@@ -150,180 +88,186 @@ b8 debug_console_load(DEBUG_CONSOLE_STATE* state) {
         PRINT_ERROR("debug_console_load() called before console was initialized!");
         return false;
     }
-
-    // Create a ui text control for rendering.
-    if (!ui_text_create(UI_TEXT_TYPE_SYSTEM, "Noto Sans CJK JP", 31, "", &state->text_control)) {
-        PRINT_ERROR("Unable to create text control for debug console.");
-        return false;
-    }
-
-    ui_text_position_set(&state->text_control, (Vector3){3.0f, 30.0f, 0.0f});
-
-    // Create another ui text control for rendering typed text.
-    if (!ui_text_create(UI_TEXT_TYPE_SYSTEM, "Noto Sans CJK JP", 31, "", &state->entry_control)) {
-        PRINT_ERROR("Unable to create entry text control for debug console.");
-        return false;
-    }
-
-    ui_text_position_set(&state->entry_control, (Vector3){3.0f, 30.0f + (31.0f * state->line_display_count), 0.0f});
-
     return true;
 }
 
 void debug_console_unload(DEBUG_CONSOLE_STATE* state) {
-    if (state) {
-        ui_text_destroy(&state->text_control);
-        ui_text_destroy(&state->entry_control);
+    if (!state) return;
+    console_clear_lines(state);
+    if (state->lines) {
+        darray_destroy(state->lines);
+        state->lines = 0;
+    }
+    if (state->history) {
+        u32 hcount = darray_length(state->history);
+        for (u32 i = 0; i < hcount; ++i) {
+            if (state->history[i].command) string_free((char*)state->history[i].command);
+        }
+        darray_destroy(state->history);
+        state->history = 0;
     }
 }
 
 void debug_console_update(DEBUG_CONSOLE_STATE* state) {
-    if (state && state->dirty) {
-        u32 line_count = darray_length(state->lines);
-        u32 max_lines = YMIN(state->line_display_count, YMAX(line_count, state->line_display_count));
+    if (state) state->dirty = false;
+}
 
-        // Calculate the min line first, taking into account the line offset as well.
-        u32 min_line = YMAX(line_count - max_lines - state->line_offset, 0);
-        u32 max_line = min_line + max_lines - 1;
+void debug_console_build_ui(DEBUG_CONSOLE_STATE* state) {
+    if (!state || !state->visible) return;
 
-        // Hopefully big enough to handle most things.
-        char buffer[16384];
-        yzero_memory(buffer, sizeof(char) * 16384);
-        u32 buffer_pos = 0;
-        for (u32 i = min_line; i <= max_line; ++i) {
-            // TODO: insert color codes for the message type.
+    const UI_THEME* theme = ui_theme_get();
+    UI_BOX* root = ui_box_root();
+    f32 panel_w = root && root->rect.w > 40.0f && root->rect.w < 768.0f ? root->rect.w - 48.0f : 720.0f;
 
-            const char* line = state->lines[i];
-            u32 line_length = string_length(line);
-            for (u32 c = 0; c < line_length; c++, buffer_pos++) {
-                buffer[buffer_pos] = line[c];
-            }
-            // Append a newline
-            buffer[buffer_pos] = '\n';
-            buffer_pos++;
-        }
+    UI_BOX* panel = ui_panel_begin("debug_console", 0);
+    if (!panel) return;
+    panel->flags |= UI_BOX_FLAG_FLOATING;
+    panel->layout.float_offset = (Vector2){{{24.0f, 24.0f}}};
+    panel->size[UI_AXIS_X] = UI_FIXED(panel_w);
 
-        // Make sure the string is null-terminated
-        buffer[buffer_pos] = '\0';
-
-        // Once the string is built, set the text.
-        ui_text_text_set(&state->text_control, buffer);
-
-        state->dirty = false;
+    // Header row
+    ui_row_begin("console_header");
+    UI_BOX* title = ui_label("Debug Console");
+    if (title) {
+        title->style.font_size = 20.0f;
+        title->size[UI_AXIS_X] = UI_GROW(1);
     }
+    const char* filters[3] = {"All", "Warn", "Error"};
+    if (ui_tabs("##console_filter", &state->filter_level, filters, 3)) {
+        state->scroll_to_bottom = true;
+    }
+    if (ui_button("Clear##console_clear")) {
+        console_clear_lines(state);
+    }
+    if (ui_button("Close##console_close")) {
+        state->visible = false;
+        ui_focus_set(UI_ID_NONE);
+    }
+    ui_row_end();
+
+    // Build filtered index list in a small scratch array if lines exist.
+    u32 total = state->lines ? darray_length(state->lines) : 0;
+    u32 filtered_count = 0;
+    u32* filtered_indices = darray_create(u32);
+    for (u32 i = 0; i < total; ++i) {
+        if (line_matches_filter(state->lines[i].level, state->filter_level)) {
+            darray_push(filtered_indices, i);
+            filtered_count++;
+        }
+    }
+
+    // Virtualised scrollable log list.
+    UI_ID list_id = ui_id_from_label("console_lines");
+    UI_VLIST_RANGE range = ui_vlist_begin("console_lines", filtered_count, 22.0f, 260.0f);
+    UI_BOX* list_box = ui_box_from_id(list_id);
+    for (u32 i = range.first; i < range.last; ++i) {
+        const DEBUG_CONSOLE_LINE* line = &state->lines[filtered_indices[i]];
+        ui_push_id_u64(i);
+        UI_BOX* label = ui_label(line->text ? line->text : "");
+        if (label) {
+            label->size[UI_AXIS_X] = UI_GROW(1);
+            label->size[UI_AXIS_Y] = UI_FIXED(22.0f);
+            label->style.font_size = 14.0f;
+            label->style.text_color = line_color(line->level, theme);
+        }
+        ui_pop_id();
+    }
+    if (state->scroll_to_bottom && list_box) {
+        ui_scroll_to_bottom(list_box);
+        state->scroll_to_bottom = false;
+    }
+    ui_vlist_end();
+    darray_destroy(filtered_indices);
+
+    // Input row
+    ui_row_begin("console_entry");
+    u32 input_result = ui_text_input("##console_input", state->input_buffer, sizeof(state->input_buffer));
+    UI_BOX* input_box = ui_last_box();
+    if (state->request_focus && input_box) {
+        ui_focus_set(input_box->id);
+        state->request_focus = false;
+    }
+    if (input_box && ui_focus_get() == input_box->id) {
+        u32 key_count = 0;
+        const UI_KEY_EVENT* events = ui_key_events_get(&key_count);
+        for (u32 k = 0; k < key_count; ++k) {
+            if (events[k].type != UI_KEY_EVENT_KEY) continue;
+            if (events[k].key == UI_KEY_UP) debug_console_history_back(state);
+            else if (events[k].key == UI_KEY_DOWN) debug_console_history_forward(state);
+        }
+    }
+    b8 run_clicked = ui_button("Run##console_run");
+    ui_row_end();
+
+    if ((input_result & UI_TEXT_INPUT_SUBMITTED) || run_clicked) {
+        console_execute_input(state);
+    }
+
+    ui_panel_end();
 }
 
 void debug_console_on_lib_load(DEBUG_CONSOLE_STATE* state, b8 update_consumer) {
-    if (update_consumer) {
-        event_register(EVENT_CODE_KEY_PRESSED, state, debug_console_on_key);
-        event_register(EVENT_CODE_KEY_RELEASED, state, debug_console_on_key);
+    if (update_consumer && state) {
         console_consumer_update(state->console_consumer_id, state, debug_console_consumer_write);
     }
 }
 
 void debug_console_on_lib_unload(DEBUG_CONSOLE_STATE* state) {
-    event_unregister(EVENT_CODE_KEY_PRESSED, state, debug_console_on_key);
-    event_unregister(EVENT_CODE_KEY_RELEASED, state, debug_console_on_key);
-    console_consumer_update(state->console_consumer_id, 0, 0);
-}
-
-UI_TEXT* debug_console_get_text(DEBUG_CONSOLE_STATE* state) {
-    if (state) {
-        return &state->text_control;
-    }
-    return 0;
-}
-
-UI_TEXT* debug_console_get_entry_text(DEBUG_CONSOLE_STATE* state) {
-    if (state) {
-        return &state->entry_control;
-    }
-    return 0;
+    if (state) console_consumer_update(state->console_consumer_id, 0, 0);
 }
 
 b8 debug_console_visible(DEBUG_CONSOLE_STATE* state) {
-    if (!state) {
-        return false;
-    }
-
-    return state->visible;
+    return state ? state->visible : false;
 }
 
 void debug_console_visible_set(DEBUG_CONSOLE_STATE* state, b8 visible) {
-    if (state) {
+    if (!state) return;
+    if (state->visible != visible) {
         state->visible = visible;
+        if (visible) {
+            state->scroll_to_bottom = true;
+            state->request_focus = true;
+        } else {
+            ui_focus_set(UI_ID_NONE);
+        }
     }
 }
 
 void debug_console_move_up(DEBUG_CONSOLE_STATE* state) {
-    if (state) {
-        state->dirty = true;
-        u32 line_count = darray_length(state->lines);
-        // Don't bother with trying an offset, just reset and boot out.
-        if (line_count <= state->line_display_count) {
-            state->line_offset = 0;
-            return;
-        }
-        state->line_offset++;
-        state->line_offset = YMIN(state->line_offset, line_count - state->line_display_count);
-    }
+    if (state) state->scroll_to_bottom = false;
 }
 
 void debug_console_move_down(DEBUG_CONSOLE_STATE* state) {
-    if (state) {
-        if(state->line_offset == 0) {
-            return;
-        }
-        state->dirty = true;
-        u32 line_count = darray_length(state->lines);
-        // Don't bother with trying an offset, just reset and boot out.
-        if (line_count <= state->line_display_count) {
-            state->line_offset = 0;
-            return;
-        }
-
-        state->line_offset--;
-        state->line_offset = YMAX(state->line_offset, 0);
-    }
+    (void)state;
 }
 
 void debug_console_move_to_top(DEBUG_CONSOLE_STATE* state) {
-    if (state) {
-        state->dirty = true;
-        u32 line_count = darray_length(state->lines);
-        // Don't bother with trying an offset, just reset and boot out.
-        if (line_count <= state->line_display_count) {
-            state->line_offset = 0;
-            return;
-        }
-
-        state->line_offset = line_count - state->line_display_count;
-    }
+    if (state) state->scroll_to_bottom = false;
 }
 
 void debug_console_move_to_bottom(DEBUG_CONSOLE_STATE* state) {
-    if (state) {
-        state->dirty = true;
-        state->line_offset = 0;
-    }
+    if (state) state->scroll_to_bottom = true;
 }
 
 void debug_console_history_back(DEBUG_CONSOLE_STATE* state) {
-    if (state) {
-        u32 length = darray_length(state->history);
-        if (length > 0) {
-            state->history_offset = YMIN(state->history_offset++, length - 1);
-            ui_text_text_set(&state->entry_control, state->history[length - state->history_offset - 1].command);
-        }
-    }
+    if (!state || !state->history) return;
+    i32 length = (i32)darray_length(state->history);
+    if (length == 0) return;
+    if (state->history_offset < length - 1) state->history_offset++;
+    string_ncopy(state->input_buffer, state->history[length - state->history_offset - 1].command, sizeof(state->input_buffer) - 1);
+    state->input_buffer[sizeof(state->input_buffer) - 1] = 0;
 }
 
 void debug_console_history_forward(DEBUG_CONSOLE_STATE* state) {
-    if (state) {
-        u32 length = darray_length(state->history);
-        if (length > 0) {
-            state->history_offset = YMAX(state->history_offset--, 0);
-            ui_text_text_set(&state->entry_control, state->history[length - state->history_offset - 1].command);
-        }
+    if (!state || !state->history) return;
+    i32 length = (i32)darray_length(state->history);
+    if (length == 0) return;
+    if (state->history_offset > 0) {
+        state->history_offset--;
+        string_ncopy(state->input_buffer, state->history[length - state->history_offset - 1].command, sizeof(state->input_buffer) - 1);
+        state->input_buffer[sizeof(state->input_buffer) - 1] = 0;
+    } else {
+        state->history_offset = -1;
+        state->input_buffer[0] = 0;
     }
 }

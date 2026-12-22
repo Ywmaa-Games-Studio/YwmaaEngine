@@ -466,7 +466,18 @@ VSync: %s Drawn: %-5u Hovered: %s%u",
 
     debug_console_update(&((TESTBED_GAME_STATE*)application_instance->state)->debug_console);
 
+    // Allow ` to close the debug console even while its text input has keyboard focus.
+    if (debug_console_visible(&state->debug_console) && input_keymaps_suspended() && input_is_key_just_pressed(KEY_GRAVE)) {
+        debug_console_visible_set(&state->debug_console, false);
+        input_keymap_pop();
+    }
+
     game_ui_build(state);
+    b8 console_was_open = debug_console_visible(&state->debug_console);
+    debug_console_build_ui(&state->debug_console);
+    if (console_was_open && !debug_console_visible(&state->debug_console)) {
+        input_keymap_pop();
+    }
 
     game_touch_controls_update(application_instance, p_frame_data->delta_time);
     game_xr_controls_update(application_instance, p_frame_data->delta_time);
@@ -521,19 +532,10 @@ b8 application_render(APPLICATION* application_instance, struct RENDER_PACKET* p
     ui_packet.mesh_data.mesh_count = ui_mesh_count;
     ui_packet.mesh_data.meshes = ui_meshes;
     ui_packet.text_count = 2;
-    UI_TEXT* debug_console_text = debug_console_get_text(&state->debug_console);
-    b8 render_debug_conole = debug_console_text && debug_console_visible(&state->debug_console);
-    if (render_debug_conole) {
-        ui_packet.text_count += 2;
-    }
     // Room for the touch controls' texts.
     UI_TEXT** texts = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(UI_TEXT*) * (ui_packet.text_count + 2));
     texts[0] = &state->test_text;
     texts[1] = &state->test_sys_text;
-    if (render_debug_conole) {
-        texts[2] = debug_console_text;
-        texts[3] = debug_console_get_entry_text(&state->debug_console);
-    }
     ui_packet.text_count += game_touch_controls_texts_get(application_instance, &texts[ui_packet.text_count]);
     ui_packet.texts = texts;
     ui_packet.draw_list = ui_system_draw_list_get();

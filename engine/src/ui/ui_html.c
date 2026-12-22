@@ -1,4 +1,5 @@
 #include "ui_html.h"
+#include "ui_widgets.h"
 
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -321,6 +322,29 @@ u32 ui_html_diff(UI_HTML_STATE* state, const UI_CONTEXT* context) {
     if (state->frame == 0) state->frame = 1;  // 0 means never seen
 
     u32 count = context->box_capacity < state->node_capacity ? context->box_capacity : state->node_capacity;
+
+    u32 theme_version = ui_theme_version_get();
+    if (state->theme_version != theme_version) {
+        const UI_THEME* t = ui_theme_get();
+        char vars[UI_HTML_CSS_CAPACITY];
+        CSS_WRITER w = {vars, 0, sizeof(vars)};
+        css_color(&w, "--ui-panel-bg", t->panel_background);
+        css_color(&w, "--ui-panel-border", t->panel_border);
+        css_color(&w, "--ui-text", t->text);
+        css_color(&w, "--ui-text-muted", t->text_muted);
+        css_color(&w, "--ui-accent", t->accent);
+        css_color(&w, "--ui-accent-hot", t->accent_hot);
+        css_color(&w, "--ui-accent-active", t->accent_active);
+        css_color(&w, "--ui-focus-ring", t->focus_ring);
+        css_color(&w, "--ui-tooltip-bg", t->tooltip_bg);
+        css_color(&w, "--ui-scrollbar-track", t->scrollbar_track);
+        css_color(&w, "--ui-scrollbar-thumb", t->scrollbar_thumb);
+        css_px(&w, "--ui-radius", t->corner_radius);
+        vars[w.length] = 0;
+        command_string(state, UI_HTML_OP_SET_THEME, 0, vars, w.length);
+        state->theme_version = theme_version;
+    }
+
     if (context->html_root && context->html_root < count) {
         // The HTML root is the page's UI root element (handle 0); its children are the panels.
         const UI_BOX* root = &context->boxes[context->html_root];

@@ -20,7 +20,7 @@ Module['uiDom'] = (function () {
     'use strict';
 
     // E_UI_HTML_OP
-    const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6;
+    const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6, OP_SET_THEME = 7;
     // E_UI_HTML_EVENT
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5;
     // E_UI_BOX_FLAGS
@@ -39,19 +39,22 @@ Module['uiDom'] = (function () {
     const css = `
 #ui-root {
     --ui-font: system-ui, "Noto Sans", "Noto Sans Arabic", "Segoe UI", sans-serif;
+    --ui-focus-ring: #6ea8fe;
+    --ui-accent: #4c8ff5;
+    --ui-tooltip-bg: rgba(13, 15, 20, 0.96);
     position: fixed; inset: 0; display: flex; flex-direction: column; align-items: flex-start;
     pointer-events: none; font-family: var(--ui-font); font-size: 16px; line-height: 1.5;
-    color: #ebedf2;
+    color: var(--ui-text, #ebedf2);
 }
 #ui-root > * { pointer-events: auto; }
 .ui-box { all: unset; box-sizing: border-box; position: relative; display: flex; flex-direction: column; font: inherit; color: inherit; }
 .ui-text { user-select: text; -webkit-user-select: text; unicode-bidi: plaintext; }
-.ui-button { cursor: pointer; user-select: none; -webkit-user-select: none; unicode-bidi: plaintext; text-align: start; }
+.ui-button { cursor: pointer; user-select: none; -webkit-user-select: none; unicode-bidi: plaintext; text-align: start; transition: background-color 120ms ease, border-color 120ms ease, filter 120ms ease, opacity 120ms ease; }
 .ui-button:hover { filter: brightness(1.25); }
 .ui-button:active { filter: brightness(0.85); }
 .ui-button:disabled { opacity: 0.5; cursor: default; filter: none; }
-.ui-box:focus-visible { outline: 2px solid #6ea8fe; outline-offset: 2px; }
-.ui-input { cursor: text; user-select: text; -webkit-user-select: text; line-height: 1.5; }
+.ui-box:focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: 2px; }
+.ui-input { cursor: text; user-select: text; -webkit-user-select: text; line-height: 1.5; transition: border-color 120ms ease, background-color 120ms ease; }
 .ui-input:focus-visible { outline: none; }
 `;
 
@@ -228,6 +231,19 @@ Module['uiDom'] = (function () {
         }
     }
 
+    function setThemeVars(cssText) {
+        if (!root || !cssText) return;
+        const parts = cssText.split(';');
+        for (let p = 0; p < parts.length; p++) {
+            const colon = parts[p].indexOf(':');
+            if (colon > 0) {
+                const name = parts[p].slice(0, colon).trim();
+                const value = parts[p].slice(colon + 1).trim();
+                if (name.startsWith('--')) root.style.setProperty(name, value);
+            }
+        }
+    }
+
     function readString(byteOffset, length) {
         return length ? decoder.decode(HEAPU8.slice(byteOffset, byteOffset + length)) : '';
     }
@@ -245,10 +261,12 @@ Module['uiDom'] = (function () {
                 case OP_REMOVE: remove(handle); i += 2; break;
                 case OP_INSERT: insert(handle, words[i + 2], words[i + 3]); i += 4; break;
                 case OP_SET_TEXT:
-                case OP_SET_STYLE: {
+                case OP_SET_STYLE:
+                case OP_SET_THEME: {
                     const length = words[i + 2];
                     const text = readString((i + 3) * 4, length);
                     if (op === OP_SET_TEXT) setText(handle, text);
+                    else if (op === OP_SET_THEME) setThemeVars(text);
                     else if (nodes[handle]) nodes[handle].style.cssText = text;
                     i += 3 + ((length + 3) >> 2);
                     break;

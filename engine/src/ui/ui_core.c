@@ -184,6 +184,8 @@ static void box_reset_for_frame(UI_BOX* box) {
     box->scroll[1] = retained.scroll[1];
     box->hot_t = retained.hot_t;
     box->active_t = retained.active_t;
+    box->focus_t = retained.focus_t;
+    box->scroll_set_by_app = false;
     box->property_hash = retained.property_hash;
 }
 
@@ -239,6 +241,7 @@ static UI_BOX* box_touch(UI_CONTEXT* context, const char* label, u32 flags, u32*
     }
 
     *out_index = index;
+    context->last_box = index;
     return box;
 }
 
@@ -431,16 +434,23 @@ static void interaction_update(UI_CONTEXT* context) {
     context->pointer_was_down = down;
     context->wants_pointer = top != UI_INDEX_NONE || context->active_id != UI_ID_NONE;
 
-    // Hover and press animations.
-    f32 step = input->delta_time * UI_ANIMATION_RATE;
+    // Hover, press, and focus animations.
+    f32 rate = context->transition_rate > 0.0f ? context->transition_rate : UI_ANIMATION_RATE;
+    f32 step = input->delta_time * rate;
     step = step > 1.0f ? 1.0f : step;
     for (u32 i = 1; i < context->box_capacity; ++i) {
         UI_BOX* box = &context->boxes[i];
-        if (box->id == UI_ID_NONE || !(box->flags & UI_BOX_FLAG_CLICKABLE)) continue;
-        f32 hot = box->id == context->hot_id ? 1.0f : 0.0f;
-        f32 active = box->id == context->active_id ? 1.0f : 0.0f;
-        box->hot_t += (hot - box->hot_t) * step;
-        box->active_t += (active - box->active_t) * step;
+        if (box->id == UI_ID_NONE) continue;
+        if (box->flags & UI_BOX_FLAG_CLICKABLE) {
+            f32 hot = box->id == context->hot_id ? 1.0f : 0.0f;
+            f32 active = box->id == context->active_id ? 1.0f : 0.0f;
+            box->hot_t += (hot - box->hot_t) * step;
+            box->active_t += (active - box->active_t) * step;
+        }
+        if (box->flags & UI_BOX_FLAG_FOCUSABLE) {
+            f32 focus = box->id == context->focused_id ? 1.0f : 0.0f;
+            box->focus_t += (focus - box->focus_t) * step;
+        }
     }
 }
 
@@ -491,7 +501,9 @@ UI_SIGNAL ui_box_signal(const UI_BOX* box) {
     signal.hovered = box->id == context->hot_id;
     signal.pressed = box->id == context->active_id;
     signal.press_started = signal.pressed && context->press_started;
-    signal.clicked = box->id == context->clicked_id;
+    signal.focused = box->id == context->focused_id;
+    signal.activated = box->id == context->activated_id;
+    signal.clicked = box->id == context->clicked_id || signal.activated;
     for (u32 i = 0; i < context->external_click_count && !signal.clicked; ++i) {
         signal.clicked = context->external_clicks[i] == box->id;
     }
@@ -515,8 +527,10 @@ static UI_KEY_QUEUE* key_queue_pending(UI_CONTEXT* context) {
 
 static void key_event_push(UI_KEY_EVENT event) {
     UI_CONTEXT* context = g_ui_context;
-    // Keys only matter to a focused box.
-    if (!context || context->focused_id == UI_ID_NONE) return;
+    // Keys only matter to a focused box, except Tab which can enter focus navigation.
+    if (!context) return;
+    b8 is_tab = event.type == UI_KEY_EVENT_KEY && event.key == UI_KEY_TAB;
+    if (context->focused_id == UI_ID_NONE && !is_tab) return;
     UI_KEY_QUEUE* queue = key_queue_pending(context);
     if (queue->count >= UI_MAX_KEY_EVENTS) {
         PRINT_WARNING("UI: more than %u key events in one frame; dropping one.", UI_MAX_KEY_EVENTS);
@@ -597,6 +611,142 @@ b8 ui_wants_keyboard(void) {
     UI_CONTEXT* context = g_ui_context;
     return context && context->focused_id != UI_ID_NONE;
 }
+
+static b8 box_is_focusable(const UI_BOX* box) {
+    return box->id != UI_ID_NONE && (box->flags & UI_BOX_FLAG_FOCUSABLE) && !(box->flags & UI_BOX_FLAG_DISABLED);
+}
+
+b8 ui_has_focusable(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return false;
+    for (u32 i = 0; i < context->draw_order_count; ++i) {
+        if (box_is_focusable(&context->boxes[context->draw_order[i].box])) return true;
+    }
+    return false;
+}
+
+void ui_nav_action(E_UI_NAV_ACTION action) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || action == UI_NAV_NONE) return;
+    u32 q = context->nav_queue_pending;
+    if (context->nav_counts[q] < UI_MAX_NAV_ACTIONS) {
+        context->nav_queues[q][context->nav_counts[q]++] = action;
+    }
+}
+
+void ui_transition_rate_set(f32 rate) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->transition_rate = rate;
+}
+
+UI_BOX* ui_last_box(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !context->last_box) return 0;
+    return &context->boxes[context->last_box];
+}
+
+static void focus_move_order(UI_CONTEXT* context, i32 delta) {
+    u32 first = UI_INDEX_NONE, last = UI_INDEX_NONE;
+    u32 prev = UI_INDEX_NONE, next = UI_INDEX_NONE;
+    b8 seen_focused = false;
+    for (u32 i = 0; i < context->draw_order_count; ++i) {
+        u32 index = context->draw_order[i].box;
+        const UI_BOX* box = &context->boxes[index];
+        if (!box_is_focusable(box)) continue;
+        if (!first) first = index;
+        if (box->id == context->focused_id) {
+            seen_focused = true;
+            prev = last;
+        } else if (seen_focused && !next) {
+            next = index;
+        }
+        last = index;
+    }
+    if (!first) return;
+    if (!seen_focused) {
+        ui_focus_set(context->boxes[delta >= 0 ? first : last].id);
+        return;
+    }
+    if (delta >= 0) {
+        ui_focus_set(context->boxes[next ? next : first].id);
+    } else {
+        ui_focus_set(context->boxes[prev ? prev : last].id);
+    }
+}
+
+static void focus_move_direction(UI_CONTEXT* context, f32 dir_x, f32 dir_y) {
+    const UI_BOX* current = ui_box_from_id(context->focused_id);
+    if (!current || !box_is_focusable(current)) {
+        focus_move_order(context, (dir_x + dir_y) >= 0.0f ? 1 : -1);
+        return;
+    }
+    f32 cx = current->rect.x + current->rect.w * 0.5f;
+    f32 cy = current->rect.y + current->rect.h * 0.5f;
+    UI_ID best_id = UI_ID_NONE;
+    f32 best_score = 1.0e30f;
+    for (u32 i = 0; i < context->draw_order_count; ++i) {
+        const UI_BOX* box = &context->boxes[context->draw_order[i].box];
+        if (!box_is_focusable(box) || box->id == current->id) continue;
+        f32 tx = box->rect.x + box->rect.w * 0.5f;
+        f32 ty = box->rect.y + box->rect.h * 0.5f;
+        f32 vx = tx - cx, vy = ty - cy;
+        f32 along = vx * dir_x + vy * dir_y;
+        if (along <= 0.5f) continue;
+        f32 perp = vx * (-dir_y) + vy * dir_x;
+        if (perp < 0.0f) perp = -perp;
+        f32 score = along + perp * 2.5f;
+        if (score < best_score) {
+            best_score = score;
+            best_id = box->id;
+        }
+    }
+    if (best_id != UI_ID_NONE) ui_focus_set(best_id);
+}
+
+static void focus_nav_update(UI_CONTEXT* context) {
+    context->activated_id = UI_ID_NONE;
+
+    // Keyboard Tab, Space/Enter activation (non-text-input), Escape cancel.
+    const UI_KEY_QUEUE* keys = &context->key_queues[context->key_queue_pending ^ 1];
+    for (u32 i = 0; i < keys->count; ++i) {
+        const UI_KEY_EVENT* event = &keys->events[i];
+        if (event->type != UI_KEY_EVENT_KEY) continue;
+        if (event->key == UI_KEY_TAB) {
+            focus_move_order(context, (event->modifiers & UI_MODIFIER_SHIFT) ? -1 : 1);
+            continue;
+        }
+        const UI_BOX* focused = ui_box_from_id(context->focused_id);
+        if (!focused || focused->role == UI_ROLE_TEXT_INPUT) continue;
+        if (event->key == UI_KEY_SPACE || event->key == UI_KEY_ENTER) {
+            context->activated_id = focused->id;
+            if (box_is_clickable(focused)) context->clicked_id = focused->id;
+        } else if (event->key == UI_KEY_ESCAPE) {
+            ui_focus_set(UI_ID_NONE);
+        }
+    }
+
+    // High-level nav actions (gamepad/keyboard).
+    u32 nq = context->nav_queue_pending ^ 1;
+    for (u32 i = 0; i < context->nav_counts[nq]; ++i) {
+        switch (context->nav_queues[nq][i]) {
+            case UI_NAV_NEXT: focus_move_order(context, 1); break;
+            case UI_NAV_PREV: focus_move_order(context, -1); break;
+            case UI_NAV_UP: focus_move_direction(context, 0.0f, -1.0f); break;
+            case UI_NAV_DOWN: focus_move_direction(context, 0.0f, 1.0f); break;
+            case UI_NAV_LEFT: focus_move_direction(context, -1.0f, 0.0f); break;
+            case UI_NAV_RIGHT: focus_move_direction(context, 1.0f, 0.0f); break;
+            case UI_NAV_ACTIVATE: {
+                const UI_BOX* focused = ui_box_from_id(context->focused_id);
+                if (focused && focused->id != UI_ID_NONE) {
+                    context->activated_id = focused->id;
+                    if (box_is_clickable(focused)) context->clicked_id = focused->id;
+                }
+            } break;
+            case UI_NAV_CANCEL: ui_focus_set(UI_ID_NONE); break;
+            default: break;
+        }
+    }
+}
 //END Keyboard
 
 b8 ui_wants_pointer(void) {
@@ -629,6 +779,7 @@ void ui_begin_frame(f32 width, f32 height) {
     context->parent_depth = 0;
     context->id_depth = 0;
     context->duplicate_id_count = 0;
+    context->last_box = 0;
 
     // Before any box is rebuilt: hit-test what was drawn last frame.
     interaction_update(context);
@@ -636,10 +787,13 @@ void ui_begin_frame(f32 width, f32 height) {
     for (u32 i = 0; i < context->pending_click_count; ++i) context->external_clicks[i] = context->pending_clicks[i];
     context->external_click_count = context->pending_click_count;
     context->pending_click_count = 0;
-    // Keys queued since the last frame belong to this one.
+    // Keys and nav actions queued since the last frame belong to this one.
     context->key_queue_pending ^= 1;
     key_queue_pending(context)->count = 0;
     key_queue_pending(context)->text_length = 0;
+    context->nav_queue_pending ^= 1;
+    context->nav_counts[context->nav_queue_pending] = 0;
+    focus_nav_update(context);
     context->caret_time += context->input.delta_time;
 
     u32 index;

@@ -21,6 +21,10 @@ typedef struct UI_THEME {
     Color panel_background;
     Color panel_border;
     Color text;
+    Color text_muted;
+    Color accent;
+    Color accent_hot;
+    Color accent_active;
     Color button;
     Color button_hot;
     Color button_active;
@@ -29,15 +33,30 @@ typedef struct UI_THEME {
     Color input;               // text input background
     Color input_border;
     Color input_border_focus;  // while it has keyboard focus
+    Color checkbox_bg;
+    Color checkbox_check;
+    Color slider_track;
+    Color slider_fill;
+    Color slider_thumb;
+    Color scrollbar_track;
+    Color scrollbar_thumb;
+    Color tab_active;
+    Color tooltip_bg;
+    Color window_title_bg;
+    Color focus_ring;
     f32 font_size;
     f32 padding;
     f32 gap;
     f32 corner_radius;
     f32 border_width;
+    f32 transition_rate;       // hover/press/focus animation speed per second
 } UI_THEME;
 
+YAPI UI_THEME ui_theme_default_dark(void);
+YAPI UI_THEME ui_theme_default_light(void);
 YAPI const UI_THEME* ui_theme_get(void);
 YAPI void ui_theme_set(const UI_THEME* theme);
+YAPI u32 ui_theme_version_get(void);
 
 typedef struct UI_PANEL_CONFIG {
     E_UI_BACKEND backend;

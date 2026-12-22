@@ -43,6 +43,7 @@ typedef struct UI_CONFIG {
 
 #define UI_MAX_EXTERNAL_CLICKS 16
 #define UI_MAX_KEY_EVENTS 64
+#define UI_MAX_NAV_ACTIONS 16
 
 // Queued keyboard input: filled between frames, handed to the frame that follows.
 typedef struct UI_KEY_QUEUE {
@@ -102,15 +103,22 @@ typedef struct UI_CONTEXT {
     //END Interaction
 
     //START Keyboard focus
-    UI_ID focused_id;      // the box keys go to (a text input), or UI_ID_NONE
+    UI_ID focused_id;      // the box keys go to (a text input or focused widget), or UI_ID_NONE
+    UI_ID activated_id;    // focused box activated via Space/Enter/UI_NAV_ACTIVATE this frame
     b8 focus_from_pointer; // focus was given by a press this frame
     UI_KEY_QUEUE key_queues[2];  // [pending]: being filled; the other: this frame's
     u32 key_queue_pending;
+    E_UI_NAV_ACTION nav_queues[2][UI_MAX_NAV_ACTIONS];
+    u32 nav_counts[2];
+    u32 nav_queue_pending;
+    f32 transition_rate;   // hot_t/active_t/focus_t speed per second; 0 = default (15)
     // The focused text input's editing state: only one box has it at a time.
     UI_TEXT_EDIT_STATE focus_edit;
     f32 focus_scroll;      // UI units from the text's start edge; kept by drawing
     f32 caret_time;        // seconds since the caret last moved, for blinking
     //END Keyboard focus
+
+    u32 last_box;          // most recently touched box (for ui_tooltip)
 
     UI_DRAW_ITEM* draw_order;  // [box_capacity], rebuilt by ui_end_frame
     u32 draw_order_count;
@@ -188,6 +196,14 @@ YAPI void ui_focus_set(UI_ID id);
 YAPI UI_ID ui_focus_get(void);
 // True when a UI box has keyboard focus: typing belongs to it, not to game keybinds.
 YAPI b8 ui_wants_keyboard(void);
+// True when there is at least one enabled focusable box in the last frame's draw order.
+YAPI b8 ui_has_focusable(void);
+// Queues a focus navigation action (gamepad/keyboard) for the next frame.
+YAPI void ui_nav_action(E_UI_NAV_ACTION action);
+// Sets the hover/press/focus animation rate (per second).
+YAPI void ui_transition_rate_set(f32 rate);
+// Most recently created/touched box in this frame (for attaching tooltips).
+YAPI UI_BOX* ui_last_box(void);
 //END Keyboard
 
 //START Drawing order

@@ -434,6 +434,72 @@ u8 ui_core_wheel_scrolls() {
     test_ui_end();
     return true;
 }
+
+static void build_focus_panel(UI_ID* out_ids, UI_SIGNAL* out_signals, f32 dt) {
+    UI_INPUT input = {0};
+    input.delta_time = dt;
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    UI_BOX* row = ui_box_begin("row", 0);
+    row->layout.axis = UI_AXIS_X;
+    row->layout.gap = 10.0f;
+    const char* names[4] = {"a", "b_disabled", "c", "d"};
+    for (u32 i = 0; i < 4; ++i) {
+        u32 flags = UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE | (i == 1 ? UI_BOX_FLAG_DISABLED : 0);
+        UI_BOX* box = ui_box_make(names[i], flags);
+        box->size[UI_AXIS_X] = UI_FIXED(80);
+        box->size[UI_AXIS_Y] = UI_FIXED(40);
+        if (out_ids) out_ids[i] = box->id;
+        if (out_signals) out_signals[i] = ui_box_signal(box);
+    }
+    ui_box_end();
+    ui_end_frame();
+}
+
+u8 ui_core_focus_nav_and_animation() {
+    test_ui_begin(0);
+    UI_ID ids[4];
+    UI_SIGNAL sigs[4];
+    build_focus_panel(ids, sigs, 0.0f);
+    expect_to_be_true(ui_has_focusable());
+    expect_to_be_true(ui_focus_get() == UI_ID_NONE);
+
+    // Tab enters focus on first enabled box ("a").
+    ui_event_key(UI_KEY_TAB, 0);
+    build_focus_panel(ids, sigs, 0.05f);
+    expect_to_be_true(ui_focus_get() == ids[0]);
+    expect_to_be_true(sigs[0].focused);
+
+    // Tab skips disabled "b_disabled" and lands on "c".
+    ui_event_key(UI_KEY_TAB, 0);
+    build_focus_panel(ids, sigs, 0.05f);
+    expect_to_be_true(ui_focus_get() == ids[2]);
+
+    // Gamepad/directional nav right goes to "d".
+    ui_nav_action(UI_NAV_RIGHT);
+    build_focus_panel(ids, sigs, 0.05f);
+    expect_to_be_true(ui_focus_get() == ids[3]);
+
+    // Activate triggers clicked and activated on focused box.
+    ui_nav_action(UI_NAV_ACTIVATE);
+    build_focus_panel(ids, sigs, 0.05f);
+    expect_to_be_true(sigs[3].activated);
+    expect_to_be_true(sigs[3].clicked);
+    expect_to_be_true(ui_box_from_id(ids[3])->focus_t > 0.0f);
+
+    // Shift+Tab goes back to "c".
+    ui_event_key(UI_KEY_TAB, UI_MODIFIER_SHIFT);
+    build_focus_panel(ids, sigs, 0.05f);
+    expect_to_be_true(ui_focus_get() == ids[2]);
+
+    // Cancel clears focus.
+    ui_nav_action(UI_NAV_CANCEL);
+    build_focus_panel(ids, sigs, 0.05f);
+    expect_to_be_true(ui_focus_get() == UI_ID_NONE);
+
+    test_ui_end();
+    return true;
+}
 //END Interaction
 
 void ui_layout_register_tests() {
@@ -449,4 +515,5 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_core_out_of_boxes, "UI core: out of boxes");
     test_manager_register_test(ui_core_click, "UI core: click");
     test_manager_register_test(ui_core_wheel_scrolls, "UI core: wheel scrolls");
+    test_manager_register_test(ui_core_focus_nav_and_animation, "UI core: focus nav and animation");
 }

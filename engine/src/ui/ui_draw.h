@@ -53,6 +53,7 @@ typedef struct UI_DRAW_CONFIG {
     // Framebuffer pixels per UI unit (device pixel ratio). Layout is in UI units; vertices,
     // scissors and fonts are in pixels, so text is rasterized at its real size. 0 means 1.
     f32 scale;
+    Color focus_ring_color;  // alpha 0 uses a default blue
 } UI_DRAW_CONFIG;
 
 YAPI b8 ui_draw_list_create(u32 max_quads, UI_DRAW_LIST* out_list);

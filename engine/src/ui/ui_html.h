@@ -19,7 +19,8 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_INSERT,      // handle, parent handle, previous sibling handle (0: first child)
     UI_HTML_OP_SET_TEXT,    // handle, string
     UI_HTML_OP_SET_STYLE,   // handle, string: CSS declarations for the element's style attribute
-    UI_HTML_OP_SET_FLAGS    // handle, flags (E_UI_BOX_FLAGS): disabled, focusable
+    UI_HTML_OP_SET_FLAGS,   // handle, flags (E_UI_BOX_FLAGS): disabled, focusable
+    UI_HTML_OP_SET_THEME    // handle (0), string: CSS custom properties for #ui-root
 } E_UI_HTML_OP;
 
 // Events from the DOM, written by web/ui_dom.js into a u32 buffer C owns: [0] words of records
@@ -54,6 +55,7 @@ typedef struct UI_HTML_STATE {
     u32 command_size;
     u32 command_capacity;
     u32 frame;
+    u32 theme_version;
 } UI_HTML_STATE;
 
 YAPI b8 ui_html_create(u32 box_capacity, UI_HTML_STATE* out_state);

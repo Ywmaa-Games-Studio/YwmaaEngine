@@ -10,7 +10,7 @@
 
 //START Helpers
 typedef struct COMMAND_COUNTS {
-    u32 ops[UI_HTML_OP_SET_FLAGS + 1];
+    u32 ops[UI_HTML_OP_SET_THEME + 1];
     u32 total;
     u32 last_text_handle;
     char last_text[128];
@@ -26,7 +26,7 @@ static COMMAND_COUNTS commands_read(const UI_HTML_STATE* html, u32 size) {
     u32 i = 0, end = size / 4;
     while (i < end) {
         u32 op = words[i], handle = words[i + 1];
-        if (op == 0 || op > UI_HTML_OP_SET_FLAGS) {
+        if (op == 0 || op > UI_HTML_OP_SET_THEME) {
             counts.valid = false;
             break;
         }

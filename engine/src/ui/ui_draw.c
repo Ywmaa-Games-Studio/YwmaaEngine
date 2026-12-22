@@ -269,6 +269,29 @@ static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI
     arena->allocated = mark;
 }
 
+static void draw_focus_ring(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, Color color, UI_RECT scissor) {
+    if (box->role == UI_ROLE_TEXT_INPUT || box->focus_t <= 0.01f) return;
+    if (!(box->flags & UI_BOX_FLAG_FOCUSABLE)) return;
+    if (color.a <= 0.0f) color = (Color){{{0.43f, 0.66f, 1.0f, 1.0f}}};
+    color.a *= box->focus_t;
+    f32 outset = 2.0f * scale;
+    f32 bw = 2.0f * scale;
+    UI_RECT r = rect_scale(box->rect, scale);
+    r.x -= outset;
+    r.y -= outset;
+    r.w += outset * 2.0f;
+    r.h += outset * 2.0f;
+    if (!rects_overlap(r, scissor)) return;
+    UI_VERTEX* v = quad_push(list, 0, scissor);
+    if (!v) return;
+    f32 radius = box->style.corner_radius * scale + outset;
+    f32 max_radius = (r.w < r.h ? r.w : r.h) * 0.5f;
+    radius = radius > max_radius ? max_radius : (radius < 0.0f ? 0.0f : radius);
+    Vector4 fill = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+    Vector4 params = {{{radius, bw, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+    quad_write(v, r.x, r.y, r.x + r.w, r.y + r.h, 0.0f, 0.0f, 0.0f, 0.0f, fill, params, color);
+}
+
 void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LIST* list) {
     if (!list) return;
     list->quad_count = 0;
@@ -288,5 +311,6 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
         } else {
             draw_text(list, config, box, scale, scissor);
         }
+        draw_focus_ring(list, box, scale, config->focus_ring_color, scissor);
     }
 }

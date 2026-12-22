@@ -94,6 +94,10 @@ typedef struct UI_LAYOUT {
     Vector2 float_offset;
 } UI_LAYOUT;
 
+typedef struct UI_RECT {
+    f32 x, y, w, h;
+} UI_RECT;
+
 typedef struct UI_STYLE {
     Color background;
     Color border_color;
@@ -101,11 +105,27 @@ typedef struct UI_STYLE {
     f32 border_width;  // all sides; takes layout space (box-sizing: border-box)
     f32 corner_radius;
     f32 font_size;
+    // Image / nine-slice (texture is an opaque TEXTURE_MAP* on RENDERED; image_source is used on HTML).
+    void* texture;
+    const char* image_source;  // frame memory or string literal
+    UI_RECT image_uv;          // zero w/h means (0, 0, 1, 1)
+    UI_EDGES nine_slice;       // border insets in UI units
+    Vector2 nine_slice_size;   // source texture size in pixels (for nine-slice UVs)
 } UI_STYLE;
 
-typedef struct UI_RECT {
-    f32 x, y, w, h;
-} UI_RECT;
+typedef enum E_UI_VALUE_KIND {
+    UI_VALUE_NONE = 0,
+    UI_VALUE_CHECKED,
+    UI_VALUE_RANGE
+} E_UI_VALUE_KIND;
+
+typedef struct UI_VALUE {
+    E_UI_VALUE_KIND kind;
+    f32 value;
+    f32 min;
+    f32 max;
+    b8 checked;
+} UI_VALUE;
 
 typedef struct UI_BOX {
     UI_ID id;
@@ -122,6 +142,8 @@ typedef struct UI_BOX {
     const char* text;  // frame memory; valid this frame only
     u32 text_length;   // bytes
     const char* label;  // the full label the ID came from, frame memory (debug/logging)
+    const char* tooltip;  // optional tooltip text, frame memory
+    UI_VALUE value;       // widget value state (checkbox/slider) for HTML diffing
     //END Set every frame by the code building the UI
 
     //START Layout scratch, valid after the frame's layout
@@ -135,7 +157,8 @@ typedef struct UI_BOX {
     //START Retained between frames
     UI_RECT rect;   // from the last completed layout
     f32 scroll[2];  // clamped by layout to the scrollable range
-    f32 hot_t, active_t;  // animation 0..1
+    b8 scroll_set_by_app;  // tells HTML to write scroll[0..1] back to the DOM element
+    f32 hot_t, active_t, focus_t;  // animation 0..1
     u64 property_hash;    // used by the HTML diff
     //END Retained between frames
 } UI_BOX;
@@ -154,7 +177,9 @@ typedef struct UI_SIGNAL {
     b8 hovered;  // topmost interactive box under the pointer
     b8 pressed;  // pointer went down on it and is still held
     b8 press_started;  // pressed, and the press began this frame
-    b8 clicked;  // released over it after being pressed on it
+    b8 clicked;  // released over it after being pressed on it, or activated via keyboard/nav
+    b8 focused;  // has keyboard/nav focus
+    b8 activated;  // Space/Enter/UI_NAV_ACTIVATE pressed while focused (non-text-input)
 } UI_SIGNAL;
 
 // A box in draw order (tree order, floating boxes after the rest), with its clip rectangle.
@@ -179,11 +204,27 @@ typedef enum E_UI_KEY {
     UI_KEY_ENTER,
     UI_KEY_ESCAPE,
     UI_KEY_TAB,
+    UI_KEY_SPACE,
+    UI_KEY_PAGE_UP,
+    UI_KEY_PAGE_DOWN,
     UI_KEY_A,  // with UI_MODIFIER_SHORTCUT: select all
     UI_KEY_C,  // copy
     UI_KEY_V,  // paste
     UI_KEY_X   // cut
 } E_UI_KEY;
+
+// High-level focus navigation actions (keyboard, gamepad, or remote control).
+typedef enum E_UI_NAV_ACTION {
+    UI_NAV_NONE = 0,
+    UI_NAV_NEXT,
+    UI_NAV_PREV,
+    UI_NAV_UP,
+    UI_NAV_DOWN,
+    UI_NAV_LEFT,
+    UI_NAV_RIGHT,
+    UI_NAV_ACTIVATE,
+    UI_NAV_CANCEL
+} E_UI_NAV_ACTION;
 
 typedef enum E_UI_MODIFIERS {
     UI_MODIFIER_SHIFT = 0x01,

@@ -1,29 +1,106 @@
 #include "ui_widgets.h"
 #include "ui_text_edit.h"
 
-static UI_THEME g_theme = {
-    .panel_background = {{{0.11f, 0.12f, 0.14f, 0.94f}}},
-    .panel_border = {{{1.0f, 1.0f, 1.0f, 0.10f}}},
-    .text = {{{0.92f, 0.93f, 0.95f, 1.0f}}},
-    .button = {{{0.22f, 0.25f, 0.31f, 1.0f}}},
-    .button_hot = {{{0.29f, 0.34f, 0.44f, 1.0f}}},
-    .button_active = {{{0.17f, 0.19f, 0.25f, 1.0f}}},
-    .button_text = {{{0.96f, 0.97f, 1.0f, 1.0f}}},
-    .button_border = {{{1.0f, 1.0f, 1.0f, 0.14f}}},
-    .input = {{{0.06f, 0.07f, 0.08f, 1.0f}}},
-    .input_border = {{{1.0f, 1.0f, 1.0f, 0.18f}}},
-    .input_border_focus = {{{0.40f, 0.62f, 1.0f, 1.0f}}},
-    .font_size = 18.0f,
-    .padding = 12.0f,
-    .gap = 8.0f,
-    .corner_radius = 6.0f,
-    .border_width = 1.0f,
-};
+UI_THEME ui_theme_default_dark(void) {
+    return (UI_THEME){
+        .panel_background = {{{0.11f, 0.12f, 0.14f, 0.94f}}},
+        .panel_border = {{{1.0f, 1.0f, 1.0f, 0.10f}}},
+        .text = {{{0.92f, 0.93f, 0.95f, 1.0f}}},
+        .text_muted = {{{0.62f, 0.66f, 0.72f, 1.0f}}},
+        .accent = {{{0.30f, 0.56f, 0.96f, 1.0f}}},
+        .accent_hot = {{{0.40f, 0.64f, 1.0f, 1.0f}}},
+        .accent_active = {{{0.22f, 0.45f, 0.84f, 1.0f}}},
+        .button = {{{0.22f, 0.25f, 0.31f, 1.0f}}},
+        .button_hot = {{{0.29f, 0.34f, 0.44f, 1.0f}}},
+        .button_active = {{{0.17f, 0.19f, 0.25f, 1.0f}}},
+        .button_text = {{{0.96f, 0.97f, 1.0f, 1.0f}}},
+        .button_border = {{{1.0f, 1.0f, 1.0f, 0.14f}}},
+        .input = {{{0.06f, 0.07f, 0.08f, 1.0f}}},
+        .input_border = {{{1.0f, 1.0f, 1.0f, 0.18f}}},
+        .input_border_focus = {{{0.40f, 0.62f, 1.0f, 1.0f}}},
+        .checkbox_bg = {{{0.07f, 0.08f, 0.10f, 1.0f}}},
+        .checkbox_check = {{{0.36f, 0.62f, 1.0f, 1.0f}}},
+        .slider_track = {{{0.06f, 0.07f, 0.09f, 1.0f}}},
+        .slider_fill = {{{0.30f, 0.56f, 0.96f, 1.0f}}},
+        .slider_thumb = {{{0.94f, 0.96f, 1.0f, 1.0f}}},
+        .scrollbar_track = {{{1.0f, 1.0f, 1.0f, 0.05f}}},
+        .scrollbar_thumb = {{{1.0f, 1.0f, 1.0f, 0.24f}}},
+        .tab_active = {{{0.18f, 0.22f, 0.29f, 1.0f}}},
+        .tooltip_bg = {{{0.05f, 0.06f, 0.08f, 0.96f}}},
+        .window_title_bg = {{{0.15f, 0.17f, 0.22f, 1.0f}}},
+        .focus_ring = {{{0.43f, 0.66f, 1.0f, 1.0f}}},
+        .font_size = 18.0f,
+        .padding = 12.0f,
+        .gap = 8.0f,
+        .corner_radius = 6.0f,
+        .border_width = 1.0f,
+        .transition_rate = 15.0f,
+    };
+}
 
-const UI_THEME* ui_theme_get(void) { return &g_theme; }
+UI_THEME ui_theme_default_light(void) {
+    return (UI_THEME){
+        .panel_background = {{{0.95f, 0.96f, 0.98f, 0.96f}}},
+        .panel_border = {{{0.10f, 0.12f, 0.16f, 0.14f}}},
+        .text = {{{0.11f, 0.13f, 0.16f, 1.0f}}},
+        .text_muted = {{{0.38f, 0.42f, 0.48f, 1.0f}}},
+        .accent = {{{0.18f, 0.46f, 0.90f, 1.0f}}},
+        .accent_hot = {{{0.24f, 0.53f, 0.96f, 1.0f}}},
+        .accent_active = {{{0.13f, 0.36f, 0.76f, 1.0f}}},
+        .button = {{{0.87f, 0.89f, 0.93f, 1.0f}}},
+        .button_hot = {{{0.81f, 0.84f, 0.90f, 1.0f}}},
+        .button_active = {{{0.74f, 0.78f, 0.85f, 1.0f}}},
+        .button_text = {{{0.10f, 0.12f, 0.16f, 1.0f}}},
+        .button_border = {{{0.10f, 0.12f, 0.16f, 0.18f}}},
+        .input = {{{1.0f, 1.0f, 1.0f, 1.0f}}},
+        .input_border = {{{0.10f, 0.12f, 0.16f, 0.24f}}},
+        .input_border_focus = {{{0.18f, 0.46f, 0.90f, 1.0f}}},
+        .checkbox_bg = {{{1.0f, 1.0f, 1.0f, 1.0f}}},
+        .checkbox_check = {{{0.18f, 0.46f, 0.90f, 1.0f}}},
+        .slider_track = {{{0.82f, 0.85f, 0.89f, 1.0f}}},
+        .slider_fill = {{{0.18f, 0.46f, 0.90f, 1.0f}}},
+        .slider_thumb = {{{0.18f, 0.46f, 0.90f, 1.0f}}},
+        .scrollbar_track = {{{0.0f, 0.0f, 0.0f, 0.05f}}},
+        .scrollbar_thumb = {{{0.0f, 0.0f, 0.0f, 0.24f}}},
+        .tab_active = {{{0.82f, 0.86f, 0.93f, 1.0f}}},
+        .tooltip_bg = {{{0.14f, 0.16f, 0.20f, 0.96f}}},
+        .window_title_bg = {{{0.88f, 0.90f, 0.94f, 1.0f}}},
+        .focus_ring = {{{0.18f, 0.46f, 0.90f, 1.0f}}},
+        .font_size = 18.0f,
+        .padding = 12.0f,
+        .gap = 8.0f,
+        .corner_radius = 6.0f,
+        .border_width = 1.0f,
+        .transition_rate = 15.0f,
+    };
+}
+
+static UI_THEME g_theme;
+static b8 g_theme_initialized = false;
+static u32 g_theme_version = 1;
+
+static void theme_ensure(void) {
+    if (!g_theme_initialized) {
+        g_theme = ui_theme_default_dark();
+        g_theme_initialized = true;
+    }
+}
+
+const UI_THEME* ui_theme_get(void) {
+    theme_ensure();
+    return &g_theme;
+}
 
 void ui_theme_set(const UI_THEME* theme) {
-    if (theme) g_theme = *theme;
+    if (!theme) return;
+    g_theme = *theme;
+    g_theme_initialized = true;
+    g_theme_version++;
+    if (ui_context_get_current()) ui_transition_rate_set(g_theme.transition_rate);
+}
+
+u32 ui_theme_version_get(void) {
+    return g_theme_version;
 }
 
 static Color color_lerp(Color a, Color b, f32 t) {
@@ -32,6 +109,7 @@ static Color color_lerp(Color a, Color b, f32 t) {
 
 //START Containers
 UI_BOX* ui_panel_begin(const char* label, const UI_PANEL_CONFIG* config) {
+    theme_ensure();
     if (ui_backend_resolve(config ? config->backend : UI_BACKEND_AUTO) == UI_BACKEND_HTML) {
         ui_html_scope_begin();  // false when nested: the panel stays in its parent's tree
     }
@@ -56,6 +134,7 @@ void ui_panel_end(void) {
 }
 
 UI_BOX* ui_column_begin(const char* label) {
+    theme_ensure();
     UI_BOX* box = ui_box_begin(label, 0);
     if (!box) return 0;
     box->layout.axis = UI_AXIS_Y;
@@ -66,6 +145,7 @@ UI_BOX* ui_column_begin(const char* label) {
 void ui_column_end(void) { ui_box_end(); }
 
 UI_BOX* ui_row_begin(const char* label) {
+    theme_ensure();
     UI_BOX* box = ui_box_begin(label, 0);
     if (!box) return 0;
     box->layout.axis = UI_AXIS_X;
@@ -78,6 +158,7 @@ void ui_row_end(void) { ui_box_end(); }
 
 //START Content
 static UI_BOX* text_box(const char* text) {
+    theme_ensure();
     UI_BOX* box = ui_box_make(0, 0);
     if (!box) return 0;
     box->role = UI_ROLE_TEXT;
@@ -100,6 +181,7 @@ UI_BOX* ui_paragraph(const char* text) {
 }
 
 b8 ui_button(const char* label) {
+    theme_ensure();
     UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!box) return false;
     UI_SIGNAL signal = ui_box_signal(box);
@@ -214,6 +296,7 @@ static u32 text_input_keys(UI_CONTEXT* context, UI_BOX* box, UI_TEXT_EDIT_BUFFER
 }
 
 u32 ui_text_input(const char* label, char* buffer, u32 capacity) {
+    theme_ensure();
     UI_CONTEXT* context = ui_context_get_current();
     UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!context || !box || box->id == UI_ID_NONE || !buffer || capacity == 0) return 0;

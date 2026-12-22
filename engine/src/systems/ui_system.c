@@ -14,6 +14,7 @@
 #include "ui/ui_draw.h"
 #include "ui/ui_html.h"
 #include "ui/ui_text_layout.h"
+#include "ui/ui_widgets.h"
 
 #ifdef YPLATFORM_WEB
 #include <emscripten.h>
@@ -156,6 +157,9 @@ static E_UI_KEY ui_key_from(u16 key) {
         case KEY_ENTER: return UI_KEY_ENTER;
         case KEY_ESCAPE: return UI_KEY_ESCAPE;
         case KEY_TAB: return UI_KEY_TAB;
+        case KEY_SPACE: return UI_KEY_SPACE;
+        case KEY_PAGEUP: return UI_KEY_PAGE_UP;
+        case KEY_PAGEDOWN: return UI_KEY_PAGE_DOWN;
         case KEY_A: return UI_KEY_A;
         case KEY_C: return UI_KEY_C;
         case KEY_V: return UI_KEY_V;
@@ -205,7 +209,10 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     } else if (code == EVENT_CODE_BUTTON_PRESSED) {
         if (context.data.u16[0] == BUTTON_LEFT) state->mouse_press_latched = true;
     } else if (code == EVENT_CODE_KEY_PRESSED || code == EVENT_CODE_KEY_REPEATED) {
-        if (ui_wants_keyboard()) ui_event_key(ui_key_from(context.data.u16[0]), ui_modifiers());
+        u16 key = context.data.u16[0];
+        if (ui_wants_keyboard() || (key == KEY_TAB && ui_has_focusable())) {
+            ui_event_key(ui_key_from(key), ui_modifiers());
+        }
     } else if (code == EVENT_CODE_KEY_CHAR) {
         if (ui_wants_keyboard()) ui_event_char(context.data.u32[0]);
     } else if (code == EVENT_CODE_CLIPBOARD_TEXT) {
@@ -375,6 +382,7 @@ void ui_system_end_frame(void) {
     draw_config.viewport_width = state_ptr->width;
     draw_config.viewport_height = state_ptr->height;
     draw_config.scale = state_ptr->scale;
+    draw_config.focus_ring_color = ui_theme_get()->focus_ring;
     ui_draw_build(&state_ptr->context, &draw_config, &state_ptr->draw_list);
 
 #ifdef YPLATFORM_WEB

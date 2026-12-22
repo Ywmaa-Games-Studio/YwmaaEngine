@@ -233,6 +233,10 @@ typedef struct WEBGPU_SHADER {
     u8 instance_uniform_sampler_count;
     /** @brief The number of local non-sampler uniforms. */
     u8 local_uniform_count;
+    /** @brief Scope tracking for group-2 texture/sampler slots. */
+    b8 sampler_is_global[WEBGPU_SHADER_MAX_INSTANCE_TEXTURES];
+    u8 sampler_scope_index[WEBGPU_SHADER_MAX_INSTANCE_TEXTURES];
+    u8 total_sampler_count;
 } WEBGPU_SHADER;
 
 typedef struct WEBGPU_ADAPTER_REQUEST_DATA {

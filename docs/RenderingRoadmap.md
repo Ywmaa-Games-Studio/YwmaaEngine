@@ -97,8 +97,8 @@ RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
 
 | Sub-phase | Commit | Summary |
 | --- | --- | --- |
-| **5a** | *(current)* | Vulkan global shader samplers (with per-image dirty tracking), sampled depth writeable textures (`VK_IMAGE_USAGE_SAMPLED_BIT`), and depth-only graphics pipelines (`attachmentCount = 0` when no color attachments) |
+| **5a** | `28f5338` | Vulkan global shader samplers (with per-image dirty tracking), sampled depth writeable textures (`VK_IMAGE_USAGE_SAMPLED_BIT`), and depth-only graphics pipelines (`attachmentCount = 0` when no color attachments) |
+| **5b** | *(current)* | Directional shadow mapping (`shadow_map.h/.c`, `depth_samp` uniform type, depth-only `shader.builtin.shadow`, live `2048×2048` shadow pass + 3×3 PCF filtering in GLSL & WGSL, WebGPU depth-only & global sampler support, fixed `shader_system` global sampler acquire bug) |
 
-- **5b — Directional Shadow Mapping:** Declare a depth-only shadow pass in `RENDER_GRAPH` writing a transient depth texture, then bind it as a global sampler in the world shader (with PCF sampling) and mirror the WebGPU path.
 - **5c — PBR / IBL / HDR & Post-Processing:** HDR color transient target, irradiance/prefilter/BRDF LUT IBL, bloom mip chain, and tone-mapping/gamma pass to swapchain.
 - **5d — GPU-Driven & Bindless Paths (Vulkan):** Leverage `RHI_CAPABILITIES` (`supports_multi_draw_indirect`, `supports_bindless`) for indirect draw submission and bindless texture arrays while keeping WebGPU and legacy Vulkan fallbacks functional.

@@ -224,9 +224,7 @@ static void webgpu_shader_commit_instance_ubo(WEBGPU_CONTEXT* context, SHADER* f
     if (!internal->instance_draw_dirty || frontend_shader->ubo_stride == 0) {
         return;
     }
-    if (frontend_shader->bound_instance_id >= WEBGPU_MAX_MATERIAL_COUNT) {
-        return;
-    }
+    u32 inst_id = (frontend_shader->bound_instance_id < WEBGPU_MAX_MATERIAL_COUNT) ? frontend_shader->bound_instance_id : 0;
 
     u32 slot = internal->instance_ring_cursor;
     if (slot >= internal->instance_ring_capacity) {
@@ -241,7 +239,7 @@ static void webgpu_shader_commit_instance_ubo(WEBGPU_CONTEXT* context, SHADER* f
 
     u64 stride = frontend_shader->ubo_stride;
     u64 dst_offset = (u64)slot * stride;
-    u64 src_offset = (u64)frontend_shader->bound_instance_id * stride;
+    u64 src_offset = (u64)inst_id * stride;
     ycopy_memory(internal->cpu_instance_ring + dst_offset, internal->cpu_instance_shadow + src_offset, stride);
 
     u32 dynamic_offset = (u32)dst_offset;
@@ -766,14 +764,18 @@ b8 webgpu_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER *shader,
     for (u32 i = 0; i < total_count; ++i) {
         switch (config->uniforms[i].scope) {
             case SHADER_SCOPE_GLOBAL:
-                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER || config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER) {
+                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
+                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
+                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
                     internal_shader->global_uniform_sampler_count++;
                 } else {
                     internal_shader->global_uniform_count++;
                 }
                 break;
             case SHADER_SCOPE_INSTANCE:
-                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER || config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER) {
+                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
+                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
+                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
                     internal_shader->instance_uniform_sampler_count++;
                 } else {
                     internal_shader->instance_uniform_count++;
@@ -1000,22 +1002,29 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     // Process uniforms.
     u32 uniform_count = darray_length(shader->uniforms);
     u32 sampler_position = 0;
+    shader_internal_data->total_sampler_count = 0;
     for (u32 i = 0; i < uniform_count; ++i) {
         // For samplers, the descriptor bindings need to be updated. Other types of uniforms don't need anything to be done here.
-        if (shader->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER || shader->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER) {
-            const u32 set_index = shader_internal_data->config.bind_group_count-1;
+        if (shader->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
+            shader->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
+            shader->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+            const u32 set_index = shader_internal_data->config.bind_group_count - 1;
             WGPUBindGroupLayoutDescriptor* bind_config = &shader_internal_data->config.bind_group_layout_desc[set_index];
+            u32 slot = sampler_position / 2;
+            shader_internal_data->sampler_is_global[slot] = (shader->uniforms[i].scope == SHADER_SCOPE_GLOBAL);
+            shader_internal_data->sampler_scope_index[slot] = (u8)shader->uniforms[i].location;
+            shader_internal_data->total_sampler_count = (u8)(slot + 1);
 
             bind_config->entryCount += 2;
-
-            // Define texture binding layout
-            // Setup texture binding
+            b8 is_depth = (shader->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER);
 
             webgpu_bind_layout_set_default(&shader_internal_data->config.textures_bind_group_entries[sampler_position]);
             shader_internal_data->config.textures_bind_group_entries[sampler_position].nextInChain = NULL;
             shader_internal_data->config.textures_bind_group_entries[sampler_position].binding = sampler_position;
             shader_internal_data->config.textures_bind_group_entries[sampler_position].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
-            shader_internal_data->config.textures_bind_group_entries[sampler_position].sampler.type = WGPUSamplerBindingType_Filtering;
+            shader_internal_data->config.textures_bind_group_entries[sampler_position].sampler.type = is_depth
+                ? WGPUSamplerBindingType_NonFiltering
+                : WGPUSamplerBindingType_Filtering;
 
             sampler_position++;
 
@@ -1023,7 +1032,9 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
             shader_internal_data->config.textures_bind_group_entries[sampler_position].nextInChain = NULL;
             shader_internal_data->config.textures_bind_group_entries[sampler_position].binding = sampler_position;
             shader_internal_data->config.textures_bind_group_entries[sampler_position].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
-            shader_internal_data->config.textures_bind_group_entries[sampler_position].texture.sampleType = WGPUTextureSampleType_Float;
+            shader_internal_data->config.textures_bind_group_entries[sampler_position].texture.sampleType = is_depth
+                ? WGPUTextureSampleType_Depth
+                : WGPUTextureSampleType_Float;
             shader_internal_data->config.textures_bind_group_entries[sampler_position].texture.viewDimension = (shader->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ? WGPUTextureViewDimension_Cube : WGPUTextureViewDimension_2D);
 
             sampler_position++;
@@ -1200,13 +1211,7 @@ b8 webgpu_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, struct SHADER *
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     WEBGPU_SHADER* internal = s->internal_data;
 
-    u32 global_set_binding_count = internal->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_GLOBAL].entryCount;
-    if (global_set_binding_count > 1) {
-        // TODO: There are samplers to be written. Support this.
-        global_set_binding_count = 1;
-        PRINT_ERROR("Global image samplers are not yet supported.");
-    }
-
+    // Global samplers are bound in group 2 alongside instance textures in WebGPU.
     if (internal->global_uniform_count > 0 && internal->global_bind_group && internal->cpu_global_shadow && internal->cpu_global_ring) {
         u32 slot = internal->global_ring_cursor;
         if (slot >= internal->global_ring_capacity) {
@@ -1270,7 +1275,9 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
             texture_count = sampler_count;
             for (u32 i = 0; i < (sampler_count * 2); i += 2) {
                 u32 texture_index = i / 2;
-                TEXTURE_MAP* map = object_state->instance_texture_maps[texture_index];
+                TEXTURE_MAP* map = internal->sampler_is_global[texture_index]
+                    ? s->global_texture_maps[internal->sampler_scope_index[texture_index]]
+                    : object_state->instance_texture_maps[internal->sampler_scope_index[texture_index]];
                 if (!map || !map->internal_data) {
                     PRINT_ERROR("webgpu_renderer_shader_apply_instance: texture map %u (or its sampler) is NULL for shader '%s'.", texture_index, s->name);
                     return false;
@@ -1375,14 +1382,6 @@ b8 webgpu_renderer_shader_instance_resources_acquire(RENDERER_PLUGIN* plugin, st
     }
 
     WEBGPU_SHADER_INSTANCE_STATE* instance_state = &internal->instance_states[*out_instance_id];
-    const u32 BIND_GROUP_SET_INDEX_TEXTURES = internal->config.bind_group_count-1;
-    u32 binding_count = internal->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_TEXTURES].entryCount;
-    u32 instance_texture_count = 0;
-    for (u32 i = 0; i < binding_count; i++){
-        if (internal->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_TEXTURES].entries[i].sampler.type != WGPUSamplerBindingType_BindingNotUsed){
-            instance_texture_count++;
-        }
-    }
 
     // Only setup if the shader actually requires it.
     if (s->instance_texture_count > 0) {
@@ -1391,7 +1390,7 @@ b8 webgpu_renderer_shader_instance_resources_acquire(RENDERER_PLUGIN* plugin, st
         TEXTURE* default_texture = texture_system_get_default_texture();
         ycopy_memory(instance_state->instance_texture_maps, maps, sizeof(TEXTURE_MAP*) * s->instance_texture_count);
         // Set unassigned texture pointers to default until assigned.
-        for (u32 i = 0; i < instance_texture_count; ++i) {
+        for (u32 i = 0; i < s->instance_texture_count; ++i) {
             if (!maps[i]->texture) {
                 instance_state->instance_texture_maps[i]->texture = default_texture;
             }
@@ -1439,7 +1438,9 @@ b8 webgpu_renderer_shader_instance_resources_release(RENDERER_PLUGIN* plugin, st
 b8 webgpu_renderer_uniform_set(RENDERER_PLUGIN* plugin, struct SHADER *frontend_shader, struct SHADER_UNIFORM *uniform, const void *value)
 {
     WEBGPU_SHADER* internal = frontend_shader->internal_data;
-    if (uniform->type == SHADER_UNIFORM_TYPE_SAMPLER || uniform->type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER) {
+    if (uniform->type == SHADER_UNIFORM_TYPE_SAMPLER ||
+        uniform->type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
+        uniform->type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
         if (uniform->scope == SHADER_SCOPE_GLOBAL) {
             frontend_shader->global_texture_maps[uniform->location] = (TEXTURE_MAP*)value;
         } else {
@@ -1464,8 +1465,9 @@ b8 webgpu_renderer_uniform_set(RENDERER_PLUGIN* plugin, struct SHADER *frontend_
                 ycopy_memory(internal->cpu_global_shadow + uniform->offset, value, uniform->size);
             }
         } else {
-            if (internal->cpu_instance_shadow && frontend_shader->bound_instance_id < WEBGPU_MAX_MATERIAL_COUNT) {
-                u64 offset = (u64)frontend_shader->bound_instance_id * frontend_shader->ubo_stride + uniform->offset;
+            u32 inst_id = (frontend_shader->bound_instance_id < WEBGPU_MAX_MATERIAL_COUNT) ? frontend_shader->bound_instance_id : 0;
+            if (internal->cpu_instance_shadow) {
+                u64 offset = (u64)inst_id * frontend_shader->ubo_stride + uniform->offset;
                 ycopy_memory(internal->cpu_instance_shadow + offset, value, uniform->size);
                 internal->instance_draw_dirty = true;
             }

@@ -253,6 +253,9 @@ static b8 shader_loader_load(struct RESOURCE_LOADER* self, const char* name, voi
                 } else if (strings_equali(fields[0], "cube_samp") || strings_equali(fields[0], "cube_sampler")) {
                     uniform.type = SHADER_UNIFORM_TYPE_CUBE_SAMPLER;
                     uniform.size = 0;  // Samplers don't have a size.
+                } else if (strings_equali(fields[0], "depth_samp") || strings_equali(fields[0], "depth_sampler")) {
+                    uniform.type = SHADER_UNIFORM_TYPE_DEPTH_SAMPLER;
+                    uniform.size = 0;  // Samplers don't have a size.
                 } else if (strings_nequali(fields[0], "struct", 6)) {
                     u32 len = string_length(fields[0]);
                     if (len <= 6) {

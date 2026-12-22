@@ -34,6 +34,7 @@ layout(set = 1, binding = 0) uniform local_uniform_object {
 const int SAMP_DIFFUSE = 0;
 const int SAMP_SPECULAR = 1;
 const int SAMP_NORMAL = 2;
+layout(set = 0, binding = 1) uniform sampler2D shadow_map;
 layout(set = 1, binding = 1) uniform sampler2D samplers[3];
 
 layout(location = 0) flat in int in_mode;
@@ -46,10 +47,12 @@ layout(location = 1) in struct dto {
 	vec3 frag_position;
     vec4 color;
 	vec3 tangent;
+	vec4 light_space_pos;
 } in_dto;
 
 mat3 TBN;
 
+float calculate_shadow(vec4 light_space_pos, vec3 normal, vec3 light_dir);
 vec4 calculate_directional_light(directional_light light, vec3 normal, vec3 view_direction);
 vec4 calculate_point_light(point_light light, vec3 normal, vec3 frag_position, vec3 view_direction);
 
@@ -81,6 +84,26 @@ void main() {
     }
 }
 
+float calculate_shadow(vec4 light_space_pos, vec3 normal, vec3 light_dir) {
+    vec3 proj = light_space_pos.xyz / light_space_pos.w;
+    vec2 uv = vec2(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
+    if (proj.z <= 0.0 || proj.z >= 1.0 || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        return 0.0;
+    }
+
+    float bias = max(0.004 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0015);
+    float current_depth = proj.z;
+    vec2 texel_size = 1.0 / vec2(textureSize(shadow_map, 0));
+    float shadow = 0.0;
+    for (int x = -1; x <= 1; ++x) {
+        for (int y = -1; y <= 1; ++y) {
+            float pcf_depth = texture(shadow_map, uv + vec2(x, y) * texel_size).r;
+            shadow += (current_depth - bias > pcf_depth) ? 1.0 : 0.0;
+        }
+    }
+    return shadow / 9.0;
+}
+
 vec4 calculate_directional_light(directional_light light, vec3 normal, vec3 view_direction) {
     float diffuse_factor = max(dot(normal, -light.direction.xyz), 0.0);
 
@@ -98,7 +121,8 @@ vec4 calculate_directional_light(directional_light light, vec3 normal, vec3 view
         specular *= vec4(texture(samplers[SAMP_SPECULAR], in_dto.tex_coord).rgb, diffuse.a);
     }
 
-    return (ambient + diffuse + specular);
+    float shadow = calculate_shadow(in_dto.light_space_pos, normal, light.direction.xyz);
+    return ambient + (diffuse + specular) * (1.0 - shadow);
 }
 
 vec4 calculate_point_light(point_light light, vec3 normal, vec3 frag_position, vec3 view_direction) {

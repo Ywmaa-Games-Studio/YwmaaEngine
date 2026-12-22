@@ -1556,14 +1556,18 @@ b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER* shader,
     for (u32 i = 0; i < total_count; ++i) {
         switch (config->uniforms[i].scope) {
             case SHADER_SCOPE_GLOBAL:
-                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER || config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER) {
+                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
+                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
+                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
                     internal_shader->global_uniform_sampler_count++;
                 } else {
                     internal_shader->global_uniform_count++;
                 }
                 break;
             case SHADER_SCOPE_INSTANCE:
-                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER || config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER) {
+                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
+                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
+                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
                     internal_shader->instance_uniform_sampler_count++;
                 } else {
                     internal_shader->instance_uniform_count++;
@@ -2406,7 +2410,9 @@ b8 vulkan_renderer_shader_instance_resources_release(RENDERER_PLUGIN* plugin, SH
 b8 vulkan_renderer_uniform_set(RENDERER_PLUGIN* plugin, SHADER* s, SHADER_UNIFORM* uniform, const void* value) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_SHADER* internal = s->internal_data;
-    if (uniform->type == SHADER_UNIFORM_TYPE_SAMPLER || uniform->type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER) {
+    if (uniform->type == SHADER_UNIFORM_TYPE_SAMPLER ||
+        uniform->type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
+        uniform->type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
         if (uniform->scope == SHADER_SCOPE_GLOBAL) {
             s->global_texture_maps[uniform->location] = (TEXTURE_MAP*)value;
         } else {

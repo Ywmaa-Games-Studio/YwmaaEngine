@@ -19,6 +19,7 @@ attribute=vec3,in_tangent
 # NOTE: For scope: 0=global, 1=instance, 2=local
 uniform=mat4,0,projection
 uniform=mat4,0,view
+uniform=mat4,0,light_space
 uniform=vec4,0,ambient_color
 uniform=vec3,0,view_position
 uniform=u32,0,mode
@@ -31,3 +32,4 @@ uniform=struct32,1,dir_light
 uniform=struct480,1,p_lights
 uniform=i32,1,num_p_lights
 uniform=f32,1,shiness
+uniform=depth_samp,0,shadow_map

@@ -12,7 +12,9 @@
 #include "systems/render_view_system.h"
 #include "systems/shader_system.h"
 #include "systems/camera_system.h"
+#include "systems/light_system.h"
 #include "renderer/renderer_frontend.h"
+#include "renderer/shadow_map.h"
 
 typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     SHADER* shader;
@@ -23,6 +25,17 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     Camera* world_camera;
     Vector4 ambient_color;
     u32 render_mode;
+
+    //START Directional shadow map pass state.
+    SHADOW_MAP_CONFIG shadow_config;
+    RENDERPASS shadow_pass;
+    TEXTURE shadow_depth_texture;
+    TEXTURE_MAP shadow_map;
+    SHADER* shadow_shader;
+    u16 shadow_light_space_location;
+    u16 shadow_model_location;
+    b8 shadow_ready;
+    //END Directional shadow map pass state.
 } RENDER_VIEW_WORLD_INTERNAL_DATA;
 
 /** @brief A private structure used to sort geometry by distance from the camera. */
@@ -129,6 +142,77 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
             return false;
         }
 
+        //START Directional shadow map setup.
+        data->shadow_ready = false;
+        data->shadow_config = shadow_map_config_default();
+        u32 shadow_res = data->shadow_config.resolution;
+
+        RENDER_TARGET_ATTACHMENT_CONFIG shadow_att_cfg = {0};
+        shadow_att_cfg.type = RENDER_TARGET_ATTACHMENT_TYPE_DEPTH;
+        shadow_att_cfg.source = RENDER_TARGET_ATTACHMENT_SOURCE_VIEW;
+        shadow_att_cfg.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+        shadow_att_cfg.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+        shadow_att_cfg.present_after = false;
+
+        RENDERPASS_CONFIG shadow_pass_cfg = {0};
+        shadow_pass_cfg.name = "renderpass.builtin.shadow";
+        shadow_pass_cfg.depth = 1.0f;
+        shadow_pass_cfg.stencil = 0;
+        shadow_pass_cfg.render_area = (Vector4){{{0.0f, 0.0f, (f32)shadow_res, (f32)shadow_res}}};
+        shadow_pass_cfg.clear_flags = RENDERPASS_CLEAR_DEPTH_BUFFER_FLAG;
+        shadow_pass_cfg.render_target_count = 1;
+        shadow_pass_cfg.target.attachment_count = 1;
+        shadow_pass_cfg.target.attachments = &shadow_att_cfg;
+
+        if (renderer_renderpass_create(&shadow_pass_cfg, &data->shadow_pass)) {
+            yzero_memory(&data->shadow_depth_texture, sizeof(TEXTURE));
+            data->shadow_depth_texture.id = INVALID_ID;
+            data->shadow_depth_texture.type = TEXTURE_TYPE_2D;
+            data->shadow_depth_texture.width = shadow_res;
+            data->shadow_depth_texture.height = shadow_res;
+            data->shadow_depth_texture.channel_count = 4;
+            data->shadow_depth_texture.generation = 0;
+            data->shadow_depth_texture.flags = TEXTURE_FLAG_DEPTH | TEXTURE_FLAG_IS_WRITEABLE;
+            renderer_texture_create_writeable(&data->shadow_depth_texture);
+
+            RENDER_TARGET_ATTACHMENT shadow_att = {0};
+            shadow_att.type = RENDER_TARGET_ATTACHMENT_TYPE_DEPTH;
+            shadow_att.source = RENDER_TARGET_ATTACHMENT_SOURCE_VIEW;
+            shadow_att.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+            shadow_att.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+            shadow_att.present_after = false;
+            shadow_att.texture = &data->shadow_depth_texture;
+            renderer_render_target_create(1, &shadow_att, &data->shadow_pass, shadow_res, shadow_res, &data->shadow_pass.targets[0]);
+
+            yzero_memory(&data->shadow_map, sizeof(TEXTURE_MAP));
+            data->shadow_map.texture = &data->shadow_depth_texture;
+            data->shadow_map.filter_minify = TEXTURE_FILTER_MODE_NEAREST;
+            data->shadow_map.filter_magnify = TEXTURE_FILTER_MODE_NEAREST;
+            data->shadow_map.repeat_u = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+            data->shadow_map.repeat_v = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+            data->shadow_map.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+            data->shadow_map.use = TEXTURE_USE_UNKNOWN;
+
+            RESOURCE shadow_shader_res;
+            if (renderer_texture_map_resources_acquire(&data->shadow_map) &&
+                resource_system_load("shader.builtin.shadow", RESOURCE_TYPE_SHADER, 0, &shadow_shader_res)) {
+                SHADER_CONFIG* shadow_shader_cfg = (SHADER_CONFIG*)shadow_shader_res.data;
+                if (shader_system_create(&data->shadow_pass, shadow_shader_cfg, renderer_get_backend_api())) {
+                    data->shadow_shader = shader_system_get("shader.builtin.shadow");
+                    data->shadow_light_space_location = shader_system_uniform_index(data->shadow_shader, "light_space");
+                    data->shadow_model_location = shader_system_uniform_index(data->shadow_shader, "model");
+                    data->shadow_ready = true;
+                    Matrice4 identity = Matrice4_identity();
+                    material_system_shadow_state_set(&identity, &data->shadow_map);
+                }
+                resource_system_unload(&shadow_shader_res);
+            }
+            if (!data->shadow_ready) {
+                PRINT_WARNING("render_view_world_on_create: shadow map setup failed; continuing without shadows.");
+            }
+        }
+        //END Directional shadow map setup.
+
         return true;
     }
 
@@ -138,6 +222,14 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
 
 void render_view_world_on_destroy(struct RENDER_VIEW* self) {
     if (self && self->internal_data) {
+        RENDER_VIEW_WORLD_INTERNAL_DATA* data = (RENDER_VIEW_WORLD_INTERNAL_DATA*)self->internal_data;
+        if (data->shadow_ready) {
+            material_system_shadow_state_set(0, 0);
+            renderer_texture_map_resources_release(&data->shadow_map);
+            renderer_renderpass_destroy(&data->shadow_pass);
+            renderer_texture_destroy(&data->shadow_depth_texture);
+            data->shadow_ready = false;
+        }
         event_unregister(EVENT_CODE_SET_RENDER_MODE, self, render_view_on_event);
 
         // Unregister from the event.
@@ -242,12 +334,44 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     RENDER_VIEW_WORLD_INTERNAL_DATA* data = self->internal_data;
     u32 shader_id = data->shader->id;
 
+    //START Directional shadow depth pass.
+    if (data->shadow_ready && packet->geometry_count > 0) {
+        DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
+        Vector3 light_dir = dir_light
+            ? (Vector3){{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}}
+            : (Vector3){{{-0.5f, -1.0f, -0.5f}}};
+        Matrice4 light_space = shadow_map_compute_light_space(light_dir, packet->view_position, &data->shadow_config);
+        f32 res = (f32)data->shadow_config.resolution;
+
+        if (renderer_renderpass_begin(&data->shadow_pass, &data->shadow_pass.targets[0])) {
+            renderer_viewport_set((Vector4){{{0.0f, res, res, -res}}});
+            renderer_scissor_set((Vector4){{{0.0f, 0.0f, res, res}}});
+
+            if (shader_system_use_by_id(data->shadow_shader->id)) {
+                shader_system_uniform_set_by_index(data->shadow_light_space_location, &light_space);
+                shader_system_apply_global();
+
+                for (u32 i = 0; i < packet->geometry_count; ++i) {
+                    shader_system_uniform_set_by_index(data->shadow_model_location, &packet->geometries[i].model);
+                    renderer_geometry_draw(&packet->geometries[i]);
+                }
+            }
+
+            renderer_renderpass_end(&data->shadow_pass);
+            renderer_texture_transition(&data->shadow_depth_texture, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
+            material_system_shadow_state_set(&light_space, &data->shadow_map);
+        }
+    }
+    //END Directional shadow depth pass.
+
     for (u32 p = 0; p < self->renderpass_count; ++p) {
         RENDERPASS* pass = &self->passes[p];
         if (!renderer_renderpass_begin(pass, &pass->targets[render_target_index])) {
             PRINT_ERROR("render_view_world_on_render pass index %u failed to start.", p);
             return false;
         }
+        renderer_viewport_reset();
+        renderer_scissor_reset();
 
         if (!shader_system_use_by_id(shader_id)) {
             PRINT_ERROR("Failed to use material shader. Render frame failed.");

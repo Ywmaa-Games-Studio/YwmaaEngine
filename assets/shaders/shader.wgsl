@@ -16,11 +16,13 @@ struct VertexOutput {
     @location(4) frag_position: vec3f,
     @location(5) color: vec4f,
     @location(6) tangent: vec3f,
+    @location(7) light_space_pos: vec4f,
 };
 
 struct global_uniform_object {
     projection: mat4x4<f32>,
     view: mat4x4<f32>,
+    light_space: mat4x4<f32>,
     ambient_color: vec4f,
     view_position: vec3f,
     mode: u32,
@@ -65,11 +67,39 @@ struct object_uniform_object {
 @group(2) @binding(3) var specular_texture: texture_2d<f32>;
 @group(2) @binding(4) var normal_sampler: sampler;
 @group(2) @binding(5) var normal_texture: texture_2d<f32>;
+@group(2) @binding(6) var shadow_sampler: sampler;
+@group(2) @binding(7) var shadow_map: texture_depth_2d;
 
 //var<push_constant> push_constants: model_uniform_object;
 
 
-fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, view_direction: vec3f) -> vec4f {
+fn calculate_shadow(light_space_pos: vec4f, normal: vec3f, light_dir: vec3f) -> f32 {
+    let proj = light_space_pos.xyz / light_space_pos.w;
+    let uv = vec2f(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
+    if (proj.z <= 0.0 || proj.z >= 1.0 || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        return 0.0;
+    }
+
+    let bias = max(0.004 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0015);
+    let current_depth = proj.z;
+    let dims = vec2i(textureDimensions(shadow_map));
+    let base_coord = vec2i(uv * vec2f(dims));
+    let max_coord = dims - vec2i(1, 1);
+
+    var shadow: f32 = 0.0;
+    for (var x: i32 = -1; x <= 1; x++) {
+        for (var y: i32 = -1; y <= 1; y++) {
+            let coord = clamp(base_coord + vec2i(x, y), vec2i(0, 0), max_coord);
+            let pcf_depth = textureLoad(shadow_map, coord, 0);
+            if (current_depth - bias > pcf_depth) {
+                shadow += 1.0;
+            }
+        }
+    }
+    return shadow / 9.0;
+}
+
+fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, view_direction: vec3f, light_space_pos: vec4f) -> vec4f {
     var diffuse_factor: f32 = max(dot(normal, -light.direction.xyz), 0.0);
 
     var half_direction: vec3f = normalize(view_direction - light.direction.xyz);
@@ -85,8 +115,8 @@ fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_
         specular *= vec4f(spec_samp.rgb, diffuse.a);
     }
 
-
-    return (ambient + diffuse + specular);
+    let shadow = calculate_shadow(light_space_pos, normal, light.direction.xyz);
+    return ambient + (diffuse + specular) * (1.0 - shadow);
 }
 
 fn calculate_point_light(light: point_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, frag_position: vec3f, view_direction: vec3f) -> vec4f {
@@ -138,6 +168,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 	out.ambient = global_ubo.ambient_color;
     out.view_position = global_ubo.view_position;
+    out.light_space_pos = global_ubo.light_space * vec4f(out.frag_position, 1.0);
 	return out;
 }
 
@@ -162,7 +193,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         var view_direction: vec3f = normalize(in.view_position - in.frag_position);
 
         // Directional lighting calculation
-        color = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction);
+        color = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.light_space_pos);
 
         // point lights calculations
 

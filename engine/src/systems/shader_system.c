@@ -192,7 +192,9 @@ b8 shader_system_create(RENDERPASS* pass, const SHADER_CONFIG* config, E_RENDERE
 
     // Process uniforms
     for (u32 i = 0; i < config->uniform_count; ++i) {
-        if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER || config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER) {
+        if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
+            config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
+            config->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
             add_sampler(out_shader, &config->uniforms[i]);
         } else {
             add_uniform(out_shader, &config->uniforms[i]);
@@ -430,9 +432,15 @@ b8 add_sampler(SHADER* shader, SHADER_UNIFORM_CONFIG* config) {
         location = global_texture_count;
         // NOTE: creating a default texture map to be used here. Can always be updated later.
         TEXTURE_MAP default_map = {0};
-        default_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-        default_map.filter_minify = TEXTURE_FILTER_MODE_LINEAR;
-        default_map.repeat_u = default_map.repeat_v = default_map.repeat_w = TEXTURE_REPEAT_REPEAT;
+        if (config->type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+            default_map.filter_magnify = TEXTURE_FILTER_MODE_NEAREST;
+            default_map.filter_minify = TEXTURE_FILTER_MODE_NEAREST;
+            default_map.repeat_u = default_map.repeat_v = default_map.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+        } else {
+            default_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+            default_map.filter_minify = TEXTURE_FILTER_MODE_LINEAR;
+            default_map.repeat_u = default_map.repeat_v = default_map.repeat_w = TEXTURE_REPEAT_REPEAT;
+        }
         default_map.use = TEXTURE_USE_UNKNOWN;
 
         // Allocate a pointer assign the texture, and push into global texture maps.
@@ -441,7 +449,7 @@ b8 add_sampler(SHADER* shader, SHADER_UNIFORM_CONFIG* config) {
         *map = default_map;
         map->texture = texture_system_get_default_texture();
 
-        if (!renderer_texture_map_resources_acquire(&default_map)) {
+        if (!renderer_texture_map_resources_acquire(map)) {
             PRINT_ERROR("Failed to acquire resources for global texture map during shader creation.");
             return false;
         }

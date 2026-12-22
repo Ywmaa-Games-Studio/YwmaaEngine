@@ -16,6 +16,8 @@
 typedef struct MATERIAL_SHADER_UNIFORM_LOCATIONS {
     u16 projection;
     u16 view;
+    u16 light_space;
+    u16 shadow_map;
     u16 ambient_color;
     u16 view_position;
     u16 shiness;
@@ -56,6 +58,10 @@ typedef struct MATERIAL_SYSTEM_STATE {
     // Known locations for the UI shader.
     UI_SHADER_UNIFORM_LOCATIONS ui_locations;
     u32 ui_shader_id;
+
+    // Active directional shadow map state.
+    Matrice4 shadow_light_space;
+    TEXTURE_MAP* shadow_map;
 } MATERIAL_SYSTEM_STATE;
 
 typedef struct MATERIAL_REFERENCE {
@@ -93,6 +99,10 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_shader_id = INVALID_ID;
     state_ptr->material_locations.view = INVALID_ID_U16;
     state_ptr->material_locations.projection = INVALID_ID_U16;
+    state_ptr->material_locations.light_space = INVALID_ID_U16;
+    state_ptr->material_locations.shadow_map = INVALID_ID_U16;
+    state_ptr->shadow_light_space = Matrice4_identity();
+    state_ptr->shadow_map = 0;
     state_ptr->material_locations.diffuse_color = INVALID_ID_U16;
     state_ptr->material_locations.diffuse_texture = INVALID_ID_U16;
     state_ptr->material_locations.specular_texture = INVALID_ID_U16;
@@ -146,6 +156,8 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_shader_id = s->id;
     state_ptr->material_locations.projection = shader_system_uniform_index(s, "projection");
     state_ptr->material_locations.view = shader_system_uniform_index(s, "view");
+    state_ptr->material_locations.light_space = shader_system_uniform_index(s, "light_space");
+    state_ptr->material_locations.shadow_map = shader_system_uniform_index(s, "shadow_map");
     state_ptr->material_locations.ambient_color = shader_system_uniform_index(s, "ambient_color");
     state_ptr->material_locations.view_position = shader_system_uniform_index(s, "view_position");
     state_ptr->material_locations.diffuse_color = shader_system_uniform_index(s, "diffuse_color");
@@ -335,6 +347,16 @@ MATERIAL* material_system_get_default(void) {
         return false;                                 \
     }
 
+void material_system_shadow_state_set(const Matrice4* light_space, TEXTURE_MAP* shadow_map) {
+    if (!state_ptr) {
+        return;
+    }
+    if (light_space) {
+        state_ptr->shadow_light_space = *light_space;
+    }
+    state_ptr->shadow_map = shadow_map;
+}
+
 b8 material_system_apply_global(u32 shader_id,\
                     u64 renderer_frame_number,\
                     const Matrice4* projection,\
@@ -352,6 +374,10 @@ b8 material_system_apply_global(u32 shader_id,\
     if (shader_id == state_ptr->material_shader_id) {
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.projection, projection));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view, view));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space, &state_ptr->shadow_light_space));
+        if (state_ptr->shadow_map) {
+            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.shadow_map, state_ptr->shadow_map));
+        }
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.ambient_color, ambient_color));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view_position, view_position));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.render_mode, &render_mode));

@@ -1073,37 +1073,39 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     //END Vertex stage setup
 
     //START Fragment stage setup
-    fragment_stage_desc.entryPoint = (WGPUStringView){ "fs_main", 7 };
-    fragment_stage_desc.constantCount = 0;
-    fragment_stage_desc.constants = 0;
-    // We'll configure the blending stage here
+    b8 has_fragment_stage = fragment_stage_desc.module != 0;
     WGPUBlendState blend_state = {0};
-    // Configure color blending equation
-    blend_state.color.srcFactor = WGPUBlendFactor_SrcAlpha;
-    blend_state.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
-    blend_state.color.operation = WGPUBlendOperation_Add;
-    // Configure alpha blending equation
-    blend_state.alpha.srcFactor = WGPUBlendFactor_Zero;
-    blend_state.alpha.dstFactor = WGPUBlendFactor_One;
-    blend_state.alpha.operation = WGPUBlendOperation_Add;
     WGPUColorTargetState color_target = {0};
-    color_target.format = (shader_internal_data->renderpass && shader_internal_data->renderpass->color_format != WGPUTextureFormat_Undefined)
-        ? shader_internal_data->renderpass->color_format
-        : context->swapchain_format;
-    color_target.blend = &blend_state;
-    color_target.writeMask = WGPUColorWriteMask_All; // We could write to only some of the color channels.
+    if (has_fragment_stage) {
+        fragment_stage_desc.entryPoint = (WGPUStringView){ "fs_main", 7 };
+        fragment_stage_desc.constantCount = 0;
+        fragment_stage_desc.constants = 0;
+        // Configure color blending equation
+        blend_state.color.srcFactor = WGPUBlendFactor_SrcAlpha;
+        blend_state.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
+        blend_state.color.operation = WGPUBlendOperation_Add;
+        // Configure alpha blending equation
+        blend_state.alpha.srcFactor = WGPUBlendFactor_Zero;
+        blend_state.alpha.dstFactor = WGPUBlendFactor_One;
+        blend_state.alpha.operation = WGPUBlendOperation_Add;
+        color_target.format = (shader_internal_data->renderpass && shader_internal_data->renderpass->color_format != WGPUTextureFormat_Undefined)
+            ? shader_internal_data->renderpass->color_format
+            : context->swapchain_format;
+        color_target.blend = &blend_state;
+        color_target.writeMask = WGPUColorWriteMask_All; // We could write to only some of the color channels.
 
-    // We have only one target because our render pass has only one output color
-    // attachment.
-    fragment_stage_desc.targetCount = 1;
-    fragment_stage_desc.targets = &color_target;
+        // We have only one target because our render pass has only one output color
+        // attachment.
+        fragment_stage_desc.targetCount = 1;
+        fragment_stage_desc.targets = &color_target;
+    }
     //END Fragment stage setup
 
     WEBGPU_PIPELINE_CONFIG pipeline_config = {0};
     pipeline_config.bind_group_layout_count = shader_internal_data->config.bind_group_count;
     pipeline_config.bind_group_layouts = shader_internal_data->bind_group_layouts;
     pipeline_config.vertex_stage = &vertex_stage_desc;
-    pipeline_config.fragment_stage = &fragment_stage_desc;
+    pipeline_config.fragment_stage = has_fragment_stage ? &fragment_stage_desc : NULL;
     pipeline_config.cull_mode = shader_internal_data->config.cull_mode;
     pipeline_config.is_wireframe = false;
     pipeline_config.shader_flags = shader->flags;
@@ -2371,7 +2373,7 @@ void webgpu_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
     WGPUTextureAspect image_aspect;
     WGPUTextureFormat image_format;
     if (t->flags & TEXTURE_FLAG_DEPTH) {
-        image_usage = WGPUTextureUsage_RenderAttachment;
+        image_usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
         image_aspect = WGPUTextureAspect_DepthOnly;
         image_format = context->depth_format;
     } else {

@@ -1,0 +1,22 @@
+# shader config file
+version=1.0
+name=shader.builtin.shadow
+renderpass=renderpass.builtin.shadow
+stages=vertex
+vulkan_stagefiles=shaders/builtin.shadow.vertex.glsl
+webgpu_stagefiles=shaders/shadow.wgsl
+depth_test=1
+depth_write=1
+cull_mode=front
+
+# Attributes: type,name
+attribute=vec3,in_position
+attribute=vec3,in_normal
+attribute=vec2,in_texcoord
+attribute=vec4,in_color
+attribute=vec3,in_tangent
+
+# Uniforms: type,scope,name
+# NOTE: For scope: 0=global, 1=instance, 2=local
+uniform=mat4,0,light_space
+uniform=mat4,2,model

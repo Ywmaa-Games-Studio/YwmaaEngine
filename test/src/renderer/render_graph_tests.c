@@ -6,6 +6,8 @@
 #include <core/logger.h>
 #include <core/ymemory.h>
 #include <renderer/render_graph.h>
+#include <renderer/shadow_map.h>
+#include <math/ymath.h>
 
 typedef struct RG_TEST_EVENT {
     b8 is_barrier;
@@ -371,6 +373,43 @@ static u8 render_graph_should_evict_stale_transients_after_resize_and_shutdown(v
     return true;
 }
 
+static u8 shadow_map_should_project_focus_center_to_ndc_origin(void) {
+    SHADOW_MAP_CONFIG cfg = shadow_map_config_default();
+    Vector3 light_dir = {{{-0.5f, -1.0f, -0.5f}}};
+    Vector3 focus = {{{10.0f, 2.0f, -4.0f}}};
+    Matrice4 ls = shadow_map_compute_light_space(light_dir, focus, &cfg);
+
+    // Row-vector multiply matching Matrice4_multiply (V * P) == GLSL column-major (P * V * v).
+    f32 x = focus.x * ls.data[0] + focus.y * ls.data[4] + focus.z * ls.data[8] + ls.data[12];
+    f32 y = focus.x * ls.data[1] + focus.y * ls.data[5] + focus.z * ls.data[9] + ls.data[13];
+    f32 z = focus.x * ls.data[2] + focus.y * ls.data[6] + focus.z * ls.data[10] + ls.data[14];
+    f32 w = focus.x * ls.data[3] + focus.y * ls.data[7] + focus.z * ls.data[11] + ls.data[15];
+
+    expect_float_to_be(1.0f, w);
+    expect_float_to_be(0.0f, x / w);
+    expect_float_to_be(0.0f, y / w);
+    f32 ndc_z = z / w;
+    expect_should_be(true, ndc_z > 0.0f && ndc_z < 1.0f);
+    return true;
+}
+
+static u8 shadow_map_should_handle_vertical_and_zero_light_directions(void) {
+    Vector3 focus = {{{0.0f, 0.0f, 0.0f}}};
+    Vector3 vertical = {{{0.0f, -1.0f, 0.0f}}};
+    Vector3 zero = {{{0.0f, 0.0f, 0.0f}}};
+
+    Matrice4 ls_vert = shadow_map_compute_light_space(vertical, focus, 0);
+    Matrice4 ls_zero = shadow_map_compute_light_space(zero, focus, 0);
+
+    for (u32 i = 0; i < 16; ++i) {
+        expect_should_be(true, ls_vert.data[i] == ls_vert.data[i]);
+        expect_should_be(true, ls_zero.data[i] == ls_zero.data[i]);
+    }
+    expect_float_to_be(1.0f, ls_vert.data[15]);
+    expect_float_to_be(1.0f, ls_zero.data[15]);
+    return true;
+}
+
 void render_graph_register_tests(void) {
     test_manager_register_test(render_graph_should_order_and_barrier_linear_chain, "Render graph orders linear chain and emits barriers");
     test_manager_register_test(render_graph_should_sort_out_of_order_producer_consumer, "Render graph sorts out-of-order producer before consumer");
@@ -379,4 +418,6 @@ void render_graph_register_tests(void) {
     test_manager_register_test(render_graph_should_alias_non_overlapping_transients, "Render graph aliases non-overlapping transient textures");
     test_manager_register_test(render_graph_should_not_allocate_culled_transients, "Render graph skips allocation for culled transients");
     test_manager_register_test(render_graph_should_evict_stale_transients_after_resize_and_shutdown, "Render graph evicts stale transients after TTL and shutdown");
+    test_manager_register_test(shadow_map_should_project_focus_center_to_ndc_origin, "Shadow map projects focus center to NDC origin within [0,1] depth");
+    test_manager_register_test(shadow_map_should_handle_vertical_and_zero_light_directions, "Shadow map handles vertical and zero light directions");
 }

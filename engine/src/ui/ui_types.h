@@ -133,6 +133,28 @@ typedef struct UI_BOX {
     //END Retained between frames
 } UI_BOX;
 
+// Pointer state for one frame, in UI units. Filled by the platform side (ui_system).
+typedef struct UI_INPUT {
+    Vector2 pointer;
+    b8 pointer_present;  // a mouse, or a touch that is down (or lifting this frame)
+    b8 pointer_down;
+    Vector2 scroll;      // wheel steps this frame; positive y scrolls content up
+    f32 delta_time;      // seconds, for hover/press animations
+} UI_INPUT;
+
+// What happened to a box this frame, from hit-testing last frame's layout.
+typedef struct UI_SIGNAL {
+    b8 hovered;  // topmost interactive box under the pointer
+    b8 pressed;  // pointer went down on it and is still held
+    b8 clicked;  // released over it after being pressed on it
+} UI_SIGNAL;
+
+// A box in draw order (tree order, floating boxes after the rest), with its clip rectangle.
+typedef struct UI_DRAW_ITEM {
+    u32 box;
+    UI_RECT clip;
+} UI_DRAW_ITEM;
+
 // Measures UTF-8 text. max_width <= 0 means no wrapping. Returns the width of the widest line
 // and the total height. Layout calls it, so tests can run without a GPU or fonts.
 typedef Vector2 (*PFN_ui_measure_text)(void* user_data, const char* text, u32 length, f32 font_size, f32 max_width);

@@ -11,6 +11,10 @@
 //         ui_box_end();
 //     ui_end_frame();  // prunes boxes not touched this frame, then lays out
 //
+// Interaction uses the previous frame's layout: ui_begin_frame hit-tests the boxes as they were
+// drawn, and ui_box_signal tells the code building this frame whether a box is hovered, pressed
+// or clicked.
+//
 // IDs: hash of the parent's ID (or the last pushed ID) and the label. "Delete##row" hashes the
 // whole string; ui_label_display_length gives the part to show ("Delete"). In loops, push a
 // stable item ID with ui_push_id_u64 so state follows the item when rows move.
@@ -56,6 +60,18 @@ typedef struct UI_CONTEXT {
     u32 id_depth;
 
     u32 duplicate_id_count;  // this frame
+
+    //START Interaction, from hit-testing last frame's layout in ui_begin_frame
+    UI_INPUT input;
+    b8 pointer_was_down;
+    UI_ID hot_id;      // topmost clickable box under the pointer
+    UI_ID active_id;   // pressed on, until the pointer is released
+    UI_ID clicked_id;  // released over the box it was pressed on, this frame
+    b8 wants_pointer;  // the pointer is over UI, or dragging from it
+    //END Interaction
+
+    UI_DRAW_ITEM* draw_order;  // [box_capacity], rebuilt by ui_end_frame
+    u32 draw_order_count;
 } UI_CONTEXT;
 
 //START Context
@@ -82,10 +98,22 @@ YAPI void ui_box_end(void);
 YAPI UI_BOX* ui_box_make(const char* label, u32 flags);
 // Copies text into frame memory and sets it on the box.
 YAPI void ui_box_text_set(UI_BOX* box, const char* text);
+// The same for the first length bytes of text.
+YAPI void ui_box_text_set_n(UI_BOX* box, const char* text, u32 length);
 // The live box with this ID, or 0.
 YAPI UI_BOX* ui_box_from_id(UI_ID id);
 YAPI UI_BOX* ui_box_root(void);
 //END Boxes
+
+//START Interaction
+// Pointer state for the next ui_begin_frame.
+YAPI void ui_input_set(const UI_INPUT* input);
+YAPI UI_SIGNAL ui_box_signal(const UI_BOX* box);
+// True when the pointer is over a UI box (or dragging from one): the game should ignore it.
+YAPI b8 ui_wants_pointer(void);
+// Boxes in draw order with their clip rectangles, from the last ui_end_frame.
+YAPI const UI_DRAW_ITEM* ui_draw_order_get(u32* out_count);
+//END Interaction
 
 //START IDs
 YAPI void ui_push_id_u64(u64 value);

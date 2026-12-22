@@ -923,6 +923,8 @@ typedef struct UI_PACKET_DATA {
     // TODO: temp
     u32 text_count;
     struct UI_TEXT** texts;
+    // Boxes from the UI system (ui_system_draw_list_get), drawn after the meshes and texts. Optional.
+    const struct UI_DRAW_LIST* draw_list;
 } UI_PACKET_DATA;
 
 typedef struct PICK_PACKET_DATA {

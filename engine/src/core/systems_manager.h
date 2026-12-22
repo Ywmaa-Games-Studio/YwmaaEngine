@@ -64,6 +64,8 @@ typedef enum E_Y_SYSTEM_TYPE {
     Y_SYSTEM_TYPE_MATERIAL,
     Y_SYSTEM_TYPE_GEOMETRY,
     Y_SYSTEM_TYPE_LIGHT,
+    // Before LAYERS: its update starts the UI frame that layers and the game build into.
+    Y_SYSTEM_TYPE_UI,
     Y_SYSTEM_TYPE_LAYERS,
     Y_SYSTEM_TYPE_XR,
 

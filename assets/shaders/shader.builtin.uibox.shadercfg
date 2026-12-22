@@ -1,0 +1,26 @@
+# shader config file
+# UI boxes, glyphs and images in one shader, batched by the UI system (engine/src/ui/ui_draw.h).
+version=1.0
+name=shader.builtin.uibox
+renderpass=renderpass.builtin.ui
+stages=vertex,fragment
+vulkan_stagefiles=shaders/builtin.uiboxshader.vertex.glsl,shaders/builtin.uiboxshader.fragment.glsl
+webgpu_stagefiles=shaders/uibox_shader.wgsl,shaders/uibox_shader.wgsl
+depth_test=0
+depth_write=0
+
+# Attributes: type,name (UI_VERTEX)
+attribute=vec2,in_position
+attribute=vec2,in_texcoord
+attribute=vec4,in_color
+attribute=vec4,in_rect
+attribute=vec4,in_params
+attribute=vec4,in_border_color
+
+# Uniforms: type,scope,name
+# NOTE: For scope: 0=global, 1=instance, 2=local
+uniform=mat4,0,projection
+uniform=mat4,0,view
+uniform=mat4,2,model
+uniform=vec4,1,diffuse_color
+uniform=samp,1,diffuse_texture

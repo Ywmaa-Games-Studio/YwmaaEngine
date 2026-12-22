@@ -1,0 +1,76 @@
+// UI boxes, glyphs and images. Keep in step with builtin.uiboxshader.*.glsl.
+
+struct VertexInput {
+    @location(0) position: vec2f,
+    @location(1) texcoord: vec2f,
+    @location(2) color: vec4f,
+    @location(3) rect: vec4f,          // xy: position from the box centre, zw: half size
+    @location(4) params: vec4f,        // x: corner radius, y: border width, z: mode
+    @location(5) border_color: vec4f,
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4f,
+    @location(0) tex_coord: vec2f,
+    @location(1) color: vec4f,
+    @location(2) rect: vec4f,
+    @location(3) params: vec4f,
+    @location(4) border_color: vec4f,
+};
+
+struct global_uniform_object {
+    projection: mat4x4<f32>,
+    view: mat4x4<f32>,
+};
+// Local (model) and instance (diffuse_color) uniforms share one buffer on WebGPU.
+struct object_uniform_object {
+    model: mat4x4<f32>,
+    diffuse_color: vec4f,
+};
+@group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
+@group(1) @binding(0) var<uniform> object_ubo: object_uniform_object;
+@group(2) @binding(0) var diffuse_sampler: sampler;
+@group(2) @binding(1) var diffuse_texture: texture_2d<f32>;
+
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    out.position = global_ubo.projection * global_ubo.view * object_ubo.model * vec4f(in.position, 0.0, 1.0);
+    out.tex_coord = in.texcoord;
+    out.color = in.color;
+    out.rect = in.rect;
+    out.params = in.params;
+    out.border_color = in.border_color;
+    return out;
+}
+
+// Signed distance to a rounded rectangle centred on the origin: negative inside.
+fn rounded_box_distance(p: vec2f, half_size: vec2f, radius: f32) -> f32 {
+    let q = abs(p) - half_size + vec2f(radius);
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    // Sample in uniform control flow, then pick the output by mode.
+    let texel = textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
+    let mode = i32(in.params.z + 0.5);
+    if (mode == 1) {
+        // Glyph: coverage in the atlas alpha.
+        return vec4f(in.color.rgb, in.color.a * texel.a);
+    }
+    if (mode == 2) {
+        // Image.
+        return in.color * texel;
+    }
+    // Box: rounded rectangle, antialiased over one pixel, with an inner border.
+    let d = rounded_box_distance(in.rect.xy, in.rect.zw, in.params.x);
+    let coverage = clamp(0.5 - d, 0.0, 1.0);
+    var fill = in.color;
+    let border = in.params.y;
+    if (border > 0.0) {
+        let inside = clamp(0.5 - (d + border), 0.0, 1.0);
+        fill = mix(in.border_color, in.color, inside);
+    }
+    return vec4f(fill.rgb, fill.a * coverage);
+}

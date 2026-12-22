@@ -124,6 +124,7 @@ b8 engine_post_boot(void) {
 
     // Call resize once to ensure the proper size has been set.
     renderer_on_resized(engine_state->width, engine_state->height);
+    ui_system_on_resized(engine_state->width, engine_state->height);
     engine_state->game_instance->on_resize(engine_state->game_instance, engine_state->width, engine_state->height);
 
     return true;
@@ -167,6 +168,9 @@ b8 render_loop(void) {
             engine_state->is_running = false;
             return false;
         }
+
+        // The UI built during update is laid out here, before the game's render reads it.
+        ui_system_end_frame();
 
         // TODO: refactor packet creation
         RENDER_PACKET packet = {0};

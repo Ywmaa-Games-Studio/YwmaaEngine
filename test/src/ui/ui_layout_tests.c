@@ -361,6 +361,81 @@ u8 ui_core_out_of_boxes() {
     return true;
 }
 
+//START Interaction
+static UI_BOX* build_button_panel(const UI_INPUT* input, UI_SIGNAL* out_signal) {
+    ui_input_set(input);
+    ui_begin_frame(800, 600);
+    UI_BOX* panel = ui_box_begin("panel", UI_BOX_FLAG_FLOATING);
+    panel->layout.float_offset = (Vector2){{{20.0f, 20.0f}}};
+    panel->layout.padding = UI_EDGES_ALL(10);
+    panel->style.background = (Color){{{0.1f, 0.1f, 0.1f, 1.0f}}};
+    UI_BOX* button = ui_box_make("button", UI_BOX_FLAG_CLICKABLE);
+    button->size[UI_AXIS_X] = UI_FIXED(100);
+    button->size[UI_AXIS_Y] = UI_FIXED(40);
+    *out_signal = ui_box_signal(button);
+    // A label inside the button must not take the click.
+    ui_box_end();
+    ui_end_frame();
+    return button;
+}
+
+u8 ui_core_click() {
+    test_ui_begin(0);
+    UI_SIGNAL signal;
+    UI_INPUT input = {0};
+    input.pointer_present = true;
+    input.pointer = (Vector2){{{70.0f, 50.0f}}};  // inside the button (30..130, 30..70)
+
+    UI_BOX* button = build_button_panel(&input, &signal);  // first frame: nothing laid out yet
+    expect_float_to_be(30.0f, button->rect.x);
+    expect_to_be_false(signal.hovered);
+
+    build_button_panel(&input, &signal);
+    expect_to_be_true(signal.hovered);
+    expect_to_be_true(ui_wants_pointer());
+
+    input.pointer_down = true;
+    build_button_panel(&input, &signal);
+    expect_to_be_true(signal.pressed);
+    expect_to_be_false(signal.clicked);
+
+    input.pointer_down = false;
+    build_button_panel(&input, &signal);
+    expect_to_be_true(signal.clicked);
+
+    build_button_panel(&input, &signal);
+    expect_to_be_false(signal.clicked);
+
+    // Pressed outside, released inside: not a click.
+    input.pointer = (Vector2){{{500.0f, 500.0f}}};
+    input.pointer_down = true;
+    build_button_panel(&input, &signal);
+    expect_to_be_false(ui_wants_pointer());
+    input.pointer = (Vector2){{{70.0f, 50.0f}}};
+    input.pointer_down = false;
+    build_button_panel(&input, &signal);
+    expect_to_be_false(signal.clicked);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_core_wheel_scrolls() {
+    test_ui_begin(0);
+    UI_INPUT input = {0};
+    input.pointer_present = true;
+    input.pointer = (Vector2){{{50.0f, 50.0f}}};
+    ui_input_set(&input);
+    UI_BOX* list = build_scroll_list();
+    list = build_scroll_list();
+    input.scroll.y = -1.0f;  // wheel towards the user: content moves up
+    ui_input_set(&input);
+    list = build_scroll_list();
+    expect_float_to_be(48.0f, list->scroll[UI_AXIS_Y]);
+    test_ui_end();
+    return true;
+}
+//END Interaction
+
 void ui_layout_register_tests() {
     test_manager_register_test(ui_layout_fixed_fit_grow, "UI layout: fixed, fit and grow");
     test_manager_register_test(ui_layout_grow_weights, "UI layout: grow weights");
@@ -372,4 +447,6 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_core_state_survives_reorder, "UI core: state survives a reorder");
     test_manager_register_test(ui_core_prunes_untouched_boxes, "UI core: prunes untouched boxes");
     test_manager_register_test(ui_core_out_of_boxes, "UI core: out of boxes");
+    test_manager_register_test(ui_core_click, "UI core: click");
+    test_manager_register_test(ui_core_wheel_scrolls, "UI core: wheel scrolls");
 }

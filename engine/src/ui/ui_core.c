@@ -7,6 +7,8 @@
 
 #define UI_DEFAULT_MAX_BOXES 4096
 #define UI_DEFAULT_FRAME_MEMORY (256 * 1024)
+#define UI_SCROLL_STEP 48.0f    // UI units per wheel step
+#define UI_ANIMATION_RATE 15.0f  // hot_t/active_t approach speed, per second
 
 static UI_CONTEXT* g_ui_context = 0;
 
@@ -108,6 +110,8 @@ b8 ui_context_create(const UI_CONFIG* config, UI_CONTEXT* out_context) {
 
     void* frame_block = yallocate_aligned(out_context->config.frame_memory_size, 16, MEMORY_TAG_UI);
     linear_allocator_create(out_context->config.frame_memory_size, frame_block, &out_context->frame_memory);
+
+    out_context->draw_order = yallocate_aligned(sizeof(UI_DRAW_ITEM) * out_context->box_capacity, 16, MEMORY_TAG_UI);
     return true;
 }
 
@@ -120,6 +124,7 @@ void ui_context_destroy(UI_CONTEXT* context) {
     if (context->map.keys) yfree(context->map.keys);
     if (context->map.values) yfree(context->map.values);
     if (context->boxes) yfree(context->boxes);
+    if (context->draw_order) yfree(context->draw_order);
     yzero_memory(context, sizeof(UI_CONTEXT));
 }
 
@@ -144,8 +149,7 @@ static UI_ID id_for_label(const UI_CONTEXT* context, const char* label) {
     return hash_combine(current_seed(context), 0xA5A5A5A500000000ull | sibling_index);
 }
 
-static const char* frame_string_copy(UI_CONTEXT* context, const char* str, u32* out_length) {
-    u64 length = string_length(str);
+static const char* frame_string_copy_n(UI_CONTEXT* context, const char* str, u64 length, u32* out_length) {
     char* copy = linear_allocator_allocate(&context->frame_memory, length + 1);
     if (!copy) {
         if (out_length) *out_length = 0;
@@ -155,6 +159,10 @@ static const char* frame_string_copy(UI_CONTEXT* context, const char* str, u32* 
     copy[length] = 0;
     if (out_length) *out_length = (u32)length;
     return copy;
+}
+
+static const char* frame_string_copy(UI_CONTEXT* context, const char* str, u32* out_length) {
+    return frame_string_copy_n(context, str, string_length(str), out_length);
 }
 
 // Starts a fresh frame for a box: links and per-frame properties are cleared, retained state kept.
@@ -283,6 +291,17 @@ void ui_box_text_set(UI_BOX* box, const char* text) {
     box->text = frame_string_copy(context, text, &box->text_length);
 }
 
+void ui_box_text_set_n(UI_BOX* box, const char* text, u32 length) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box) return;
+    if (!text || length == 0) {
+        box->text = 0;
+        box->text_length = 0;
+        return;
+    }
+    box->text = frame_string_copy_n(context, text, length, &box->text_length);
+}
+
 UI_BOX* ui_box_from_id(UI_ID id) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || id == UI_ID_NONE) return 0;
@@ -297,6 +316,159 @@ UI_BOX* ui_box_root(void) {
 }
 //END Boxes
 
+//START Interaction
+static b8 rect_contains(UI_RECT r, Vector2 p) {
+    return p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h;
+}
+
+static UI_RECT rect_intersect(UI_RECT a, UI_RECT b) {
+    f32 x0 = a.x > b.x ? a.x : b.x;
+    f32 y0 = a.y > b.y ? a.y : b.y;
+    f32 x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w;
+    f32 y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
+    return (UI_RECT){x0, y0, x1 > x0 ? x1 - x0 : 0.0f, y1 > y0 ? y1 - y0 : 0.0f};
+}
+
+// Blocks the pointer: interactive, or draws something.
+static b8 box_is_opaque(const UI_BOX* box) {
+    return (box->flags & (UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y)) ||
+           box->style.background.a > 0.0f || (box->style.border_width > 0.0f && box->style.border_color.a > 0.0f);
+}
+
+static b8 box_is_clickable(const UI_BOX* box) {
+    return (box->flags & UI_BOX_FLAG_CLICKABLE) && !(box->flags & UI_BOX_FLAG_DISABLED);
+}
+
+// Hit-tests the boxes as last drawn. The topmost opaque box under the pointer decides: the
+// nearest clickable box at or above it in the tree becomes hot, and the nearest scrollable one
+// takes the wheel.
+static void interaction_update(UI_CONTEXT* context) {
+    const UI_INPUT* input = &context->input;
+    u32 top = UI_INDEX_NONE;
+    if (input->pointer_present) {
+        for (u32 i = context->draw_order_count; i > 0; --i) {
+            const UI_DRAW_ITEM* item = &context->draw_order[i - 1];
+            const UI_BOX* box = &context->boxes[item->box];
+            if (item->box == context->root || box->id == UI_ID_NONE) continue;
+            if (!rect_contains(box->rect, input->pointer) || !rect_contains(item->clip, input->pointer)) continue;
+            if (box_is_opaque(box)) {
+                top = item->box;
+                break;
+            }
+        }
+    }
+
+    context->hot_id = UI_ID_NONE;
+    for (u32 b = top; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        if (box_is_clickable(&context->boxes[b])) {
+            context->hot_id = context->boxes[b].id;
+            break;
+        }
+    }
+
+    if (input->scroll.x != 0.0f || input->scroll.y != 0.0f) {
+        b8 scrolled_x = input->scroll.x == 0.0f, scrolled_y = input->scroll.y == 0.0f;
+        for (u32 b = top; b != UI_INDEX_NONE && !(scrolled_x && scrolled_y); b = context->boxes[b].parent) {
+            UI_BOX* box = &context->boxes[b];
+            if (!scrolled_y && (box->flags & UI_BOX_FLAG_SCROLL_Y)) {
+                box->scroll[UI_AXIS_Y] -= input->scroll.y * UI_SCROLL_STEP;  // layout clamps
+                scrolled_y = true;
+            }
+            if (!scrolled_x && (box->flags & UI_BOX_FLAG_SCROLL_X)) {
+                box->scroll[UI_AXIS_X] -= input->scroll.x * UI_SCROLL_STEP;
+                scrolled_x = true;
+            }
+        }
+    }
+
+    b8 down = input->pointer_present && input->pointer_down;
+    context->clicked_id = UI_ID_NONE;
+    if (down && !context->pointer_was_down) {
+        context->active_id = context->hot_id;
+    } else if (!down && context->pointer_was_down) {
+        if (context->active_id != UI_ID_NONE && context->active_id == context->hot_id) {
+            context->clicked_id = context->active_id;
+        }
+        context->active_id = UI_ID_NONE;
+    }
+    context->pointer_was_down = down;
+    context->wants_pointer = top != UI_INDEX_NONE || context->active_id != UI_ID_NONE;
+
+    // Hover and press animations.
+    f32 step = input->delta_time * UI_ANIMATION_RATE;
+    step = step > 1.0f ? 1.0f : step;
+    for (u32 i = 1; i < context->box_capacity; ++i) {
+        UI_BOX* box = &context->boxes[i];
+        if (box->id == UI_ID_NONE || !(box->flags & UI_BOX_FLAG_CLICKABLE)) continue;
+        f32 hot = box->id == context->hot_id ? 1.0f : 0.0f;
+        f32 active = box->id == context->active_id ? 1.0f : 0.0f;
+        box->hot_t += (hot - box->hot_t) * step;
+        box->active_t += (active - box->active_t) * step;
+    }
+}
+
+// The clip rectangle for a box's children: overflow is clipped at the inside of the border.
+static UI_RECT child_clip(const UI_BOX* box, UI_RECT clip) {
+    if (!(box->flags & (UI_BOX_FLAG_CLIP | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y))) return clip;
+    f32 border = box->style.border_width;
+    UI_RECT inner = {box->rect.x + border, box->rect.y + border, box->rect.w - border * 2.0f, box->rect.h - border * 2.0f};
+    return rect_intersect(clip, inner);
+}
+
+// Appends a box and its non-floating descendants in tree order.
+static void draw_order_visit(UI_CONTEXT* context, u32 index, UI_RECT clip) {
+    UI_BOX* box = &context->boxes[index];
+    context->draw_order[context->draw_order_count++] = (UI_DRAW_ITEM){index, clip};
+    clip = child_clip(box, clip);
+    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+        if (!(context->boxes[c].flags & UI_BOX_FLAG_FLOATING)) draw_order_visit(context, c, clip);
+    }
+}
+
+// Tree order with floating boxes after everything else (like popups), each keeping the clip of
+// its ancestors. Floating boxes inside floating boxes come after those.
+static void draw_order_build(UI_CONTEXT* context) {
+    context->draw_order_count = 0;
+    if (!context->root) return;
+    draw_order_visit(context, context->root, context->boxes[context->root].rect);
+    for (u32 i = 0; i < context->draw_order_count; ++i) {
+        const UI_DRAW_ITEM item = context->draw_order[i];
+        const UI_BOX* parent = &context->boxes[item.box];
+        UI_RECT clip = child_clip(parent, item.clip);
+        for (u32 c = parent->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+            if (context->boxes[c].flags & UI_BOX_FLAG_FLOATING) draw_order_visit(context, c, clip);
+        }
+    }
+}
+
+void ui_input_set(const UI_INPUT* input) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !input) return;
+    context->input = *input;
+}
+
+UI_SIGNAL ui_box_signal(const UI_BOX* box) {
+    UI_SIGNAL signal = {0};
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE) return signal;
+    signal.hovered = box->id == context->hot_id;
+    signal.pressed = box->id == context->active_id;
+    signal.clicked = box->id == context->clicked_id;
+    return signal;
+}
+
+b8 ui_wants_pointer(void) {
+    UI_CONTEXT* context = g_ui_context;
+    return context ? context->wants_pointer : false;
+}
+
+const UI_DRAW_ITEM* ui_draw_order_get(u32* out_count) {
+    UI_CONTEXT* context = g_ui_context;
+    if (out_count) *out_count = context ? context->draw_order_count : 0;
+    return context ? context->draw_order : 0;
+}
+//END Interaction
+
 //START Frame
 void ui_begin_frame(f32 width, f32 height) {
     UI_CONTEXT* context = g_ui_context;
@@ -310,6 +482,9 @@ void ui_begin_frame(f32 width, f32 height) {
     context->parent_depth = 0;
     context->id_depth = 0;
     context->duplicate_id_count = 0;
+
+    // Before any box is rebuilt: hit-test what was drawn last frame.
+    interaction_update(context);
 
     u32 index;
     UI_BOX* root = box_touch(context, "##ui_root", 0, &index);
@@ -344,6 +519,7 @@ void ui_end_frame(void) {
     if (context->root) {
         ui_layout_compute(context->boxes, context->root, context->config.measure_text, context->config.measure_user_data);
     }
+    draw_order_build(context);
 }
 //END Frame
 

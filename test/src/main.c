@@ -3,6 +3,7 @@
 #include "memory/linear_allocator_tests.h"
 #include "variants/hashtable_tests.h"
 #include "ui/ui_layout_tests.h"
+#include "ui/ui_text_layout_tests.h"
 
 #include <core/logger.h>
 #include <core/ymemory.h>
@@ -22,6 +23,7 @@ int main() {
 
     hashtable_register_tests();
     ui_layout_register_tests();
+    ui_text_layout_register_tests();
 
 
     PRINT_DEBUG("Starting tests...");

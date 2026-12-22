@@ -585,12 +585,30 @@ b8 create_default_material(MATERIAL_SYSTEM_STATE* state) {
 
     state->default_material.diffuse_map.use = TEXTURE_USE_MAP_DIFFUSE;
     state->default_material.diffuse_map.texture = texture_system_get_default_texture();
+    state->default_material.diffuse_map.filter_minify = state->default_material.diffuse_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+    state->default_material.diffuse_map.repeat_u = state->default_material.diffuse_map.repeat_v = state->default_material.diffuse_map.repeat_w = TEXTURE_REPEAT_REPEAT;
+    if (!renderer_texture_map_resources_acquire(&state->default_material.diffuse_map)) {
+        PRINT_ERROR("Unable to acquire resources for default diffuse texture map.");
+        return false;
+    }
 
     state->default_material.specular_map.use = TEXTURE_USE_MAP_SPECULAR;
     state->default_material.specular_map.texture = texture_system_get_default_specular_texture();
+    state->default_material.specular_map.filter_minify = state->default_material.specular_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+    state->default_material.specular_map.repeat_u = state->default_material.specular_map.repeat_v = state->default_material.specular_map.repeat_w = TEXTURE_REPEAT_REPEAT;
+    if (!renderer_texture_map_resources_acquire(&state->default_material.specular_map)) {
+        PRINT_ERROR("Unable to acquire resources for default specular texture map.");
+        return false;
+    }
 
     state->default_material.normal_map.use = TEXTURE_USE_MAP_NORMAL;
     state->default_material.normal_map.texture = texture_system_get_default_normal_texture();
+    state->default_material.normal_map.filter_minify = state->default_material.normal_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+    state->default_material.normal_map.repeat_u = state->default_material.normal_map.repeat_v = state->default_material.normal_map.repeat_w = TEXTURE_REPEAT_REPEAT;
+    if (!renderer_texture_map_resources_acquire(&state->default_material.normal_map)) {
+        PRINT_ERROR("Unable to acquire resources for default normal texture map.");
+        return false;
+    }
 
     TEXTURE_MAP* maps[3] = {&state->default_material.diffuse_map, &state->default_material.specular_map, &state->default_material.normal_map};
 

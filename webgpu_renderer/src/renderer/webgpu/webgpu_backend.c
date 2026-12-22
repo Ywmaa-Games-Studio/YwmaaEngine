@@ -1277,6 +1277,7 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
         //START Check whether the textures bind group must be built or rebuilt.
         b8 rebuild_textures = (object_state->instance_bind_state.textures_bind_group == 0);
         WGPUBindGroupEntry binding[WEBGPU_SHADER_MAX_INSTANCE_TEXTURES];
+        yzero_memory(binding, sizeof(binding));
         u32 resolved_ids[WEBGPU_SHADER_MAX_BINDINGS];
         u8 resolved_gens[WEBGPU_SHADER_MAX_BINDINGS];
         u32 texture_count = 0;
@@ -1293,6 +1294,10 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
             for (u32 i = 0; i < (sampler_count * 2); i += 2) {
                 u32 texture_index = i / 2;
                 TEXTURE_MAP* map = object_state->instance_texture_maps[texture_index];
+                if (!map || !map->internal_data) {
+                    PRINT_ERROR("webgpu_renderer_shader_apply_instance: texture map %u (or its sampler) is NULL for shader '%s'.", texture_index, s->name);
+                    return false;
+                }
                 TEXTURE* t = map->texture;
 
                 // Ensure the texture is valid.
@@ -1312,6 +1317,11 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
                             t = texture_system_get_default_texture();
                             break;
                     }
+                }
+
+                if (!t || !t->internal_data) {
+                    PRINT_ERROR("webgpu_renderer_shader_apply_instance: texture %u (or its internal data) is NULL for shader '%s'.", texture_index, s->name);
+                    return false;
                 }
 
                 u32 tex_id = t->id;

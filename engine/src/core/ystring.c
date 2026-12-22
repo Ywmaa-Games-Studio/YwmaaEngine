@@ -205,6 +205,7 @@ char* string_trim(char* str) {
 
 void string_mid(char* dest, const char* source, i32 start, i32 length) {
     if (length == 0) {
+        dest[0] = 0;
         return;
     }
     i32 src_length = (i32)string_length(source);
@@ -213,17 +214,18 @@ void string_mid(char* dest, const char* source, i32 start, i32 length) {
         return;
     }
     if (length > 0) {
-        for (i32 i = start, j = 0; j < length && source[i]; ++i, ++j) {
+        i32 j = 0;
+        for (i32 i = start; j < length && source[i]; ++i, ++j) {
             dest[j] = source[i];
         }
-        dest[start + length] = 0;
+        dest[j] = 0;
     } else {
         // If a negative value is passed, proceed to the end of the string.
         u64 j = 0;
         for (u64 i = start; source[i]; ++i, ++j) {
             dest[j] = source[i];
         }
-        dest[start + j] = 0;
+        dest[j] = 0;
     }
 }
 
@@ -538,9 +540,11 @@ void string_directory_from_path(char* dest, const char* path) {
         char c = path[i];
         if (c == '/' || c == '\\') {
             strncpy(dest, path, i + 1);
+            dest[i + 1] = 0;
             return;
         }
     }
+    dest[0] = 0;
 }
 
 void string_filename_from_path(char* dest, const char* path) {
@@ -552,6 +556,7 @@ void string_filename_from_path(char* dest, const char* path) {
             return;
         }
     }
+    strcpy(dest, path);
 }
 
 void string_filename_no_extension_from_path(char* dest, const char* path) {
@@ -567,6 +572,9 @@ void string_filename_no_extension_from_path(char* dest, const char* path) {
             start = i + 1;
             break;
         }
+    }
+    if (end <= start) {
+        end = length;
     }
 
     string_mid(dest, path, start, end - start);

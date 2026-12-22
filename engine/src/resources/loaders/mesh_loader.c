@@ -1352,7 +1352,7 @@ static b8 extract_gltf_texture(const cgltf_image* image, const char* base_path, 
         if (is_relative) {
             char gltf_dir[512];
             string_directory_from_path(gltf_dir, base_path);
-            string_format(source_path, "%s/%s", gltf_dir, image->uri);
+            string_format(source_path, "%s%s", gltf_dir, image->uri);
         }
 
         // Copy the file

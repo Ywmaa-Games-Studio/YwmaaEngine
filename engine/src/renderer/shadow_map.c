@@ -10,9 +10,9 @@ static f32 shadow_floorf(f32 x) {
 SHADOW_MAP_CONFIG shadow_map_config_default(void) {
     SHADOW_MAP_CONFIG config;
     config.resolution = 2048;
-    config.ortho_half_extent = 65.0f;
-    config.near_clip = 0.1f;
-    config.far_clip = 250.0f;
+    config.ortho_half_extent = 110.0f;
+    config.near_clip = 0.5f;
+    config.far_clip = 400.0f;
     config.depth_bias = 0.002f;
     return config;
 }

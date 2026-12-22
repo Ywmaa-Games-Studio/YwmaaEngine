@@ -384,7 +384,9 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         Vector3 light_dir = dir_light
             ? (Vector3){{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}}
             : (Vector3){{{-0.5f, -1.0f, -0.5f}}};
-        Matrice4 light_space = shadow_map_compute_light_space(light_dir, packet->view_position, &data->shadow_config);
+        Vector3 cam_forward = Matrice4_forward(packet->view_matrix);
+        Vector3 shadow_focus = Vector3_add(packet->view_position, Vector3_multiply_scalar(cam_forward, data->shadow_config.ortho_half_extent * 0.55f));
+        Matrice4 light_space = shadow_map_compute_light_space(light_dir, shadow_focus, &data->shadow_config);
         f32 res = (f32)data->shadow_config.resolution;
 
         if (renderer_renderpass_begin(&data->shadow_pass, &data->shadow_pass.targets[target_idx])) {

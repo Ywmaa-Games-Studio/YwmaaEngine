@@ -91,7 +91,7 @@ float calculate_shadow(vec4 light_space_pos, vec3 normal, vec3 light_dir) {
         return 0.0;
     }
 
-    float bias = max(0.004 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0015);
+    float bias = max(0.0025 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0008);
     float current_depth = proj.z;
     vec2 texel_size = 1.0 / vec2(textureSize(shadow_map, 0));
     float shadow = 0.0;
@@ -101,7 +101,9 @@ float calculate_shadow(vec4 light_space_pos, vec3 normal, vec3 light_dir) {
             shadow += (current_depth - bias > pcf_depth) ? 1.0 : 0.0;
         }
     }
-    return shadow / 9.0;
+    float xy_edge = 1.0 - smoothstep(0.88, 1.0, max(abs(proj.x), abs(proj.y)));
+    float z_edge = smoothstep(0.0, 0.05, proj.z) * (1.0 - smoothstep(0.92, 1.0, proj.z));
+    return (shadow / 9.0) * (xy_edge * z_edge);
 }
 
 vec4 calculate_directional_light(directional_light light, vec3 normal, vec3 view_direction) {

@@ -80,7 +80,7 @@ fn calculate_shadow(light_space_pos: vec4f, normal: vec3f, light_dir: vec3f) -> 
         return 0.0;
     }
 
-    let bias = max(0.004 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0015);
+    let bias = max(0.0025 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0008);
     let current_depth = proj.z;
     let dims = vec2i(textureDimensions(shadow_map));
     let base_coord = vec2i(uv * vec2f(dims));
@@ -96,7 +96,9 @@ fn calculate_shadow(light_space_pos: vec4f, normal: vec3f, light_dir: vec3f) -> 
             }
         }
     }
-    return shadow / 9.0;
+    let xy_edge = 1.0 - smoothstep(0.88, 1.0, max(abs(proj.x), abs(proj.y)));
+    let z_edge = smoothstep(0.0, 0.05, proj.z) * (1.0 - smoothstep(0.92, 1.0, proj.z));
+    return (shadow / 9.0) * (xy_edge * z_edge);
 }
 
 fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, view_direction: vec3f, light_space_pos: vec4f) -> vec4f {

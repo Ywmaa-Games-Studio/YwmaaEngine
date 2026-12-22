@@ -23,7 +23,7 @@
  * @brief Expects expected to be actual given a tolerance of K_FLOAT_EPSILON.
  */
 #define expect_float_to_be(expected, actual)                                                        \
-    if (kabs(expected - actual) > 0.001f) {                                                         \
+    if (yabs(expected - actual) > 0.001f) {                                                         \
         PRINT_ERROR("--> Expected %f, but got: %f. File: %s:%d.", expected, actual, __FILE__, __LINE__); \
         return false;                                                                               \
     }

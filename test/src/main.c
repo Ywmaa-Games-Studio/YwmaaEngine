@@ -1,12 +1,19 @@
 #include "test_manager.h"
 
 #include "memory/linear_allocator_tests.h"
-#include "data_structures/hashtable_tests.h"
+#include "variants/hashtable_tests.h"
 
 #include <core/logger.h>
+#include <core/ymemory.h>
 
 int main() {
-    // Always initalize the test manager first.
+    // The memory system must be up before anything allocates, test manager included.
+    MEMORY_SYSTEM_CONFIG memory_config = {.total_alloc_size = MEBIBYTES(64)};
+    if (!memory_system_init(memory_config)) {
+        PRINT_ERROR("Failed to initialize the memory system.");
+        return 1;
+    }
+
     test_manager_init();
 
     // TODO: add test registrations here.
@@ -18,7 +25,7 @@ int main() {
     PRINT_DEBUG("Starting tests...");
 
     // Execute tests
-    test_manager_run_tests();
+    u32 failed = test_manager_run_tests();
 
-    return 0;
+    return failed ? 1 : 0;
 }

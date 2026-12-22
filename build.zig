@@ -803,47 +803,38 @@ pub fn build(b: *std.Build) !void {
         run_step.dependOn(&run_cmd.step);
     }
 
-    //const unit_tests = b.addExecutable(.{
-    //    .name = "test",
-    //    .target = target,
-    //    .optimize = optimize,
-    //});
-    //
-    //unit_tests.addIncludePath(.{ .cwd_relative = "engine/src" });
-    //unit_tests.addIncludePath(.{ .cwd_relative = "test/src" });
-    //// Search for all C/C++ files in `src` and add them
-    //{
-    //    var dir = try std.Io.Dir.cwd().openDir(io, "test/src", .{ .iterate = true });
-    //
-    //    var walker = try dir.walk(b.allocator);
-    //    defer walker.deinit();
-    //
-    //    const allowed_exts = [_][]const u8{".c"};
-    //    while (try walker.next(io)) |entry| {
-    //        const ext = std.fs.path.extension(entry.basename);
-    //        const include_file = for (allowed_exts) |e| {
-    //            if (std.mem.eql(u8, ext, e))
-    //                break true;
-    //        } else false;
-    //        if (include_file) {
-    //            std.debug.print("test: Found C file to compile: '{s}'. path: '{s}'\n", .{ entry.basename, entry.path });
-    //            unit_tests.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "test/src", entry.path })), .flags = &flags });
-    //        }
-    //    }
-    //}
-    //unit_tests.linkLibrary(libengine); //just compile specific files
-    //unit_tests.linkLibC();
-    //unit_tests.addCSourceFile(.{ .file = b.path("engine/src/core/logger.c"), .flags = &flags });
-    //unit_tests.addCSourceFile(.{ .file = b.path("engine/src/core/ystring.c"), .flags = &flags });
-    //unit_tests.addCSourceFile(.{ .file = b.path("engine/src/core/ymemory.c"), .flags = &flags });
-    //unit_tests.addCSourceFile(.{ .file = b.path("engine/src/math/ymath.c"), .flags = &flags });
-    //unit_tests.addCSourceFile(.{ .file = b.path("engine/src/data_structures/darray.c"), .flags = &flags });
-    //unit_tests.addCSourceFile(.{ .file = b.path("engine/src/memory/linear_allocator.c"), .flags = &flags });
+    // Unit tests: `zig build test`. Native desktop only; they link against the engine library.
+    if (!is_web and !is_android) {
+        const unit_tests = b.addExecutable(.{
+            .name = "test",
+            .root_module = b.createModule(.{
+                .target = target,
+                .optimize = optimize,
+                .link_libc = true,
+            }),
+        });
+        unit_tests.root_module.addIncludePath(wf.getDirectory());
+        unit_tests.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
+        unit_tests.root_module.addIncludePath(.{ .cwd_relative = "test/src" });
+        {
+            const cwd = std.Io.Dir.cwd();
+            var dir = try cwd.openDir(io, "test/src", .{ .iterate = true });
+            defer dir.close(io);
+            var walker = try dir.walk(b.allocator);
+            defer walker.deinit();
 
-    //const run_unit_tests = b.addRunArtifact(unit_tests)//;
+            while (try walker.next(io)) |entry| {
+                if (std.mem.eql(u8, std.fs.path.extension(entry.basename), ".c")) {
+                    unit_tests.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "test/src", entry.path })), .flags = &testbed_flags });
+                }
+            }
+        }
+        unit_tests.root_module.linkLibrary(libengine);
 
-    //const test_step = b.step("test", "Run unit tests");
-    //test_step.dependOn(&run_unit_tests.step);
+        const run_unit_tests = b.addRunArtifact(unit_tests);
+        const test_step = b.step("test", "Run unit tests");
+        test_step.dependOn(&run_unit_tests.step);
+    }
 }
 
 /// Finds the NDK's static libunwind for the target, ie.

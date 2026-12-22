@@ -24,18 +24,18 @@ void test_manager_register_test(u8 (*PFN_test)(), char* desc) {
     darray_push(tests, e);
 }
 
-void test_manager_run_tests() {
+u32 test_manager_run_tests() {
     u32 passed = 0;
     u32 failed = 0;
     u32 skipped = 0;
 
     u32 count = darray_length(tests);
 
-    clock total_time;
+    native_clock total_time;
     clock_start(&total_time);
 
     for (u32 i = 0; i < count; ++i) {
-        clock test_time;
+        native_clock test_time;
         clock_start(&test_time);
         u8 result = tests[i].func();
         clock_update(&test_time);
@@ -58,4 +58,5 @@ void test_manager_run_tests() {
     clock_stop(&total_time);
 
     PRINT_INFO("Results: %d passed, %d failed, %d skipped.", passed, failed, skipped);
+    return failed;
 }

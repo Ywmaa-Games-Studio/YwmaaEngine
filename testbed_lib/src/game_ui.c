@@ -3,6 +3,7 @@
 #include "game_state.h"
 
 #include <core/ystring.h>
+#include <renderer/renderer_frontend.h>
 #include <systems/ui_system.h>
 #include <ui/ui_draw.h>
 #include <ui/ui_widgets.h>
@@ -51,8 +52,8 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
     UI_BOX* title = ui_label("Settings");
     title->style.font_size = 26.0f;
 
-    const char* tabs[3] = {"General", "Widgets", "Tree"};
-    ui_tabs("settings_tabs", &state->ui_tab, tabs, 3);
+    const char* tabs[4] = {"General", "Graphics", "Widgets", "Tree"};
+    ui_tabs("settings_tabs", &state->ui_tab, tabs, 4);
 
     if (state->ui_tab == 0) {
         ui_paragraph("This panel is laid out by the engine's UI system: boxes, rows and columns, "
@@ -100,6 +101,57 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         }
         ui_row_end();
     } else if (state->ui_tab == 1) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        b8 changed = false;
+
+        if (ui_checkbox("Directional shadows", &gfx.shadows_enabled)) {
+            changed = true;
+        }
+        ui_tooltip("Toggle 2048x2048 PCF shadow map pass");
+
+        if (ui_checkbox("HDR bloom", &gfx.bloom_enabled)) {
+            changed = true;
+        }
+        ui_tooltip("Toggle half-res bright-pass and Gaussian bloom passes");
+
+        ui_label("Tone mapping");
+        const char* tm_modes[3] = {"ACES Filmic", "Reinhard", "Off (Passthrough)"};
+        i32 tm_idx = gfx.tonemap_mode <= 2 ? (i32)gfx.tonemap_mode : 0;
+        if (ui_dropdown("tonemap_mode", &tm_idx, tm_modes, 3)) {
+            gfx.tonemap_mode = (u32)(tm_idx >= 0 ? tm_idx : 0);
+            changed = true;
+        }
+
+        char exp_label[64];
+        string_format(exp_label, "Exposure: %.2f", gfx.tonemap_exposure);
+        ui_label(exp_label);
+        if (ui_slider("gfx_exposure", &gfx.tonemap_exposure, 0.2f, 3.0f)) {
+            changed = true;
+        }
+
+        char bi_label[64];
+        string_format(bi_label, "Bloom intensity: %.2f", gfx.bloom_intensity);
+        ui_label(bi_label);
+        if (ui_slider("gfx_bloom_intensity", &gfx.bloom_intensity, 0.0f, 1.5f)) {
+            changed = true;
+        }
+
+        char bt_label[64];
+        string_format(bt_label, "Bloom threshold: %.2f", gfx.bloom_threshold);
+        ui_label(bt_label);
+        if (ui_slider("gfx_bloom_threshold", &gfx.bloom_threshold, 0.2f, 2.5f)) {
+            changed = true;
+        }
+
+        if (ui_button("Reset defaults##gfx_reset")) {
+            gfx = renderer_graphics_settings_default();
+            changed = true;
+        }
+
+        if (changed) {
+            renderer_graphics_settings_set(&gfx);
+        }
+    } else if (state->ui_tab == 2) {
         ui_checkbox("Enable feature", &state->ui_checkbox_val);
         ui_tooltip("Toggle this option on or off");
 

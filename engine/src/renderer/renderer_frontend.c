@@ -75,9 +75,7 @@ typedef struct RENDERER_SYSTEM_STATE {
     RENDER_BUFFER tonemap_vertex_buffer;
     u32 tonemap_target_widths[RENDERER_MAX_HDR_TARGETS];
     u32 tonemap_target_heights[RENDERER_MAX_HDR_TARGETS];
-    f32 tonemap_exposure;
-    f32 tonemap_gamma;
-    u32 tonemap_mode;
+    RENDERER_GRAPHICS_SETTINGS graphics_settings;
     u8 tonemap_target_count;
     b8 tonemap_initialized;
     b8 tonemap_failed;
@@ -101,9 +99,6 @@ typedef struct RENDERER_SYSTEM_STATE {
     u32 bloom_extract_instance_ids[RENDERER_MAX_HDR_TARGETS];
     u32 bloom_blur_h_instance_ids[RENDERER_MAX_HDR_TARGETS];
     u32 bloom_blur_v_instance_ids[RENDERER_MAX_HDR_TARGETS];
-    f32 bloom_threshold;
-    f32 bloom_knee;
-    f32 bloom_intensity;
     b8 bloom_initialized;
     b8 bloom_failed;
     //END Half-resolution ping-pong HDR Bloom pass state.
@@ -178,9 +173,7 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
         state_ptr->bloom_heights[i] = 0;
     }
     yzero_memory(&state_ptr->tonemap_vertex_buffer, sizeof(state_ptr->tonemap_vertex_buffer));
-    state_ptr->tonemap_exposure = 1.15f;
-    state_ptr->tonemap_gamma = 1.0f;
-    state_ptr->tonemap_mode = 0;
+    state_ptr->graphics_settings = renderer_graphics_settings_default();
     state_ptr->tonemap_target_count = 0;
     state_ptr->tonemap_initialized = false;
     state_ptr->tonemap_failed = false;
@@ -198,9 +191,6 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->bloom_settings_location = INVALID_ID_U16;
     state_ptr->bloom_pass_params_location = INVALID_ID_U16;
     state_ptr->bloom_source_texture_location = INVALID_ID_U16;
-    state_ptr->bloom_threshold = 0.85f;
-    state_ptr->bloom_knee = 0.45f;
-    state_ptr->bloom_intensity = 0.28f;
     state_ptr->bloom_initialized = false;
     state_ptr->bloom_failed = false;
     state_ptr->in_renderpass = false;
@@ -368,6 +358,44 @@ RENDER_GRAPH* renderer_frame_graph_get(void) {
         return 0;
     }
     return &state_ptr->frame_graph;
+}
+
+RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
+    RENDERER_GRAPHICS_SETTINGS settings;
+    settings.shadows_enabled = true;
+    settings.bloom_enabled = true;
+    settings.tonemap_mode = 0;
+    settings.tonemap_exposure = 1.15f;
+    settings.tonemap_gamma = 1.0f;
+    settings.bloom_threshold = 0.85f;
+    settings.bloom_knee = 0.45f;
+    settings.bloom_intensity = 0.28f;
+    return settings;
+}
+
+RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_get(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr) {
+        return renderer_graphics_settings_default();
+    }
+    return state_ptr->graphics_settings;
+}
+
+void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !settings) {
+        return;
+    }
+    RENDERER_GRAPHICS_SETTINGS clamped = *settings;
+    if (clamped.tonemap_mode > 2) {
+        clamped.tonemap_mode = 0;
+    }
+    clamped.tonemap_exposure = YCLAMP(clamped.tonemap_exposure, 0.05f, 10.0f);
+    clamped.tonemap_gamma = YCLAMP(clamped.tonemap_gamma, 0.2f, 4.0f);
+    clamped.bloom_threshold = YCLAMP(clamped.bloom_threshold, 0.0f, 10.0f);
+    clamped.bloom_knee = YCLAMP(clamped.bloom_knee, 0.0f, 4.0f);
+    clamped.bloom_intensity = YCLAMP(clamped.bloom_intensity, 0.0f, 4.0f);
+    state_ptr->graphics_settings = clamped;
 }
 
 E_RENDERER_BACKEND_API renderer_get_backend_api(void) {
@@ -710,7 +738,7 @@ static b8 renderer_bloom_pass_execute(const RENDER_GRAPH* graph, u32 pass_index,
         // Ensure the pipeline is bound for this new render pass even when the previous pass used the same shader.
         renderer_shader_use(state_ptr->bloom_shader);
         renderer_shader_bind_globals(state_ptr->bloom_shader);
-        Vector4 settings = {{{state_ptr->bloom_threshold, state_ptr->bloom_knee, 0.0f, 0.0f}}};
+        Vector4 settings = {{{state_ptr->graphics_settings.bloom_threshold, state_ptr->graphics_settings.bloom_knee, 0.0f, 0.0f}}};
         shader_system_uniform_set_by_index(state_ptr->bloom_settings_location, &settings);
         shader_system_apply_global();
 
@@ -887,8 +915,9 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     if (shader_system_use_by_id(state_ptr->tonemap_shader->id)) {
         renderer_shader_use(state_ptr->tonemap_shader);
         renderer_shader_bind_globals(state_ptr->tonemap_shader);
-        f32 bloom_amount = state_ptr->bloom_initialized ? state_ptr->bloom_intensity : 0.0f;
-        Vector4 params = {{{state_ptr->tonemap_exposure, state_ptr->tonemap_gamma, (f32)state_ptr->tonemap_mode, bloom_amount}}};
+        b8 use_bloom = state_ptr->bloom_initialized && state_ptr->graphics_settings.bloom_enabled;
+        f32 bloom_amount = use_bloom ? state_ptr->graphics_settings.bloom_intensity : 0.0f;
+        Vector4 params = {{{state_ptr->graphics_settings.tonemap_exposure, state_ptr->graphics_settings.tonemap_gamma, (f32)state_ptr->graphics_settings.tonemap_mode, bloom_amount}}};
         shader_system_uniform_set_by_index(state_ptr->tonemap_params_location, &params);
         shader_system_apply_global();
 
@@ -896,7 +925,7 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
         shader_system_uniform_set_by_index(state_ptr->tonemap_texture_location, &state_ptr->hdr_color_maps[idx]);
         shader_system_uniform_set_by_index(
             state_ptr->tonemap_bloom_texture_location,
-            state_ptr->bloom_initialized ? &state_ptr->bloom_a_maps[idx] : &state_ptr->hdr_color_maps[idx]);
+            use_bloom ? &state_ptr->bloom_a_maps[idx] : &state_ptr->hdr_color_maps[idx]);
         shader_system_apply_instance(true);
 
         renderer_renderbuffer_draw(&state_ptr->tonemap_vertex_buffer, 0, 3, false);
@@ -979,7 +1008,7 @@ static b8 renderer_execute_views_via_graph(
                 hdr_color,
                 RHI_RESOURCE_STATE_UNDEFINED,
                 RHI_RESOURCE_STATE_UNDEFINED);
-            if (state_ptr->bloom_initialized) {
+            if (state_ptr->bloom_initialized && state_ptr->graphics_settings.bloom_enabled) {
                 u8 b_idx = (attachment_index < state_ptr->tonemap_target_count) ? attachment_index : 0;
                 renderer_bloom_ensure_targets_for_index(state_ptr, b_idx, hdr_color->width, hdr_color->height);
                 bloom_a_res = render_graph_import_texture(

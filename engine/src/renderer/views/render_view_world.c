@@ -33,6 +33,7 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     RENDERPASS shadow_pass;
     TEXTURE shadow_depth_textures[WORLD_MAX_SHADOW_TARGETS];
     TEXTURE_MAP shadow_maps[WORLD_MAX_SHADOW_TARGETS];
+    b8 shadow_layout_ready[WORLD_MAX_SHADOW_TARGETS];
     u8 shadow_target_count;
     SHADER* shadow_shader;
     u16 shadow_light_space_location;
@@ -147,6 +148,7 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
 
         //START Directional shadow map setup.
         data->shadow_ready = false;
+        yzero_memory(data->shadow_layout_ready, sizeof(data->shadow_layout_ready));
         data->shadow_config = shadow_map_config_default();
         u32 shadow_res = data->shadow_config.resolution;
         u8 attachment_count = renderer_window_attachment_count_get();
@@ -376,10 +378,11 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     u32 shader_id = data->shader->id;
 
     //START Directional shadow depth pass.
+    RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
     GEOMETRY_RENDER_DATA* shadow_geoms = packet->shadow_geometries ? packet->shadow_geometries : packet->geometries;
     u32 shadow_count = packet->shadow_geometries ? packet->shadow_geometry_count : packet->geometry_count;
-    if (data->shadow_ready && shadow_count > 0) {
-        u32 target_idx = (render_target_index < data->shadow_target_count) ? (u32)render_target_index : 0;
+    u32 target_idx = (render_target_index < data->shadow_target_count) ? (u32)render_target_index : 0;
+    if (gfx.shadows_enabled && data->shadow_ready && shadow_count > 0) {
         DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
         Vector3 light_dir = dir_light
             ? (Vector3){{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}}
@@ -405,8 +408,19 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
 
             renderer_renderpass_end(&data->shadow_pass);
             renderer_texture_transition(&data->shadow_depth_textures[target_idx], RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
+            data->shadow_layout_ready[target_idx] = true;
             material_system_shadow_state_set(&light_space, &data->shadow_maps[target_idx]);
         }
+    } else if (data->shadow_ready) {
+        if (!data->shadow_layout_ready[target_idx]) {
+            renderer_texture_transition(&data->shadow_depth_textures[target_idx], RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_SHADER_READ);
+            data->shadow_layout_ready[target_idx] = true;
+        }
+        // proj.z = -1.0 <= 0.0 causes calculate_shadow() to return 0.0 immediately in GLSL & WGSL.
+        Matrice4 disabled_light_space = Matrice4_identity();
+        disabled_light_space.data[14] = -1.0f;
+        disabled_light_space.data[15] = 1.0f;
+        material_system_shadow_state_set(&disabled_light_space, &data->shadow_maps[target_idx]);
     }
     //END Directional shadow depth pass.
 

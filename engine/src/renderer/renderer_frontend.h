@@ -487,3 +487,19 @@ YAPI b8 renderer_renderbuffer_copy_range(RENDER_BUFFER* source, u64 source_offse
  * @return True on success; otherwise false.
  */
 YAPI b8 renderer_renderbuffer_draw(RENDER_BUFFER* buffer, u64 offset, u32 element_count, b8 bind_only);
+
+/** @brief Runtime graphics feature toggles and post-processing tuning parameters. */
+typedef struct RENDERER_GRAPHICS_SETTINGS {
+    b8 shadows_enabled;
+    b8 bloom_enabled;
+    u32 tonemap_mode;       // 0 = ACES Filmic, 1 = Reinhard, 2 = Off (Passthrough)
+    f32 tonemap_exposure;
+    f32 tonemap_gamma;
+    f32 bloom_threshold;
+    f32 bloom_knee;
+    f32 bloom_intensity;
+} RENDERER_GRAPHICS_SETTINGS;
+
+YAPI RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void);
+YAPI RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_get(void);
+YAPI void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings);

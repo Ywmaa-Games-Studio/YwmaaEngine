@@ -1,5 +1,3 @@
-#pragma clang optimize off // Disable optimizations here because sometimes they cause damage by removing important zeroed variables
-
 #include "webgpu_types.inl"
 
 #include "webgpu_backend.h"
@@ -469,11 +467,34 @@ b8 webgpu_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
 }
 
 void webgpu_renderer_viewport_set(RENDERER_PLUGIN* plugin, Vector4 rect) {
-
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context->current_renderpass) {
+        PRINT_WARNING("webgpu_renderer_viewport_set called outside of a render pass, ignoring.");
+        return;
+    }
+    f32 x = rect.x;
+    f32 y = rect.y;
+    f32 w = rect.z;
+    f32 h = rect.w;
+    if (h < 0.0f) {
+        y += h;
+        h = -h;
+    }
+    f32 max_w = (f32)context->current_target_width;
+    f32 max_h = (f32)context->current_target_height;
+    f32 x0 = YCLAMP(x, 0.0f, max_w);
+    f32 y0 = YCLAMP(y, 0.0f, max_h);
+    f32 x1 = YCLAMP(x + w, x0, max_w);
+    f32 y1 = YCLAMP(y + h, y0, max_h);
+    wgpuRenderPassEncoderSetViewport(context->current_renderpass, x0, y0, x1 - x0, y1 - y0, 0.0f, 1.0f);
 }
 
 void webgpu_renderer_viewport_reset(RENDERER_PLUGIN* plugin) {
-
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context->current_renderpass) {
+        return;
+    }
+    wgpuRenderPassEncoderSetViewport(context->current_renderpass, 0.0f, 0.0f, (f32)context->current_target_width, (f32)context->current_target_height, 0.0f, 1.0f);
 }
 
 void webgpu_renderer_scissor_set(RENDERER_PLUGIN* plugin, Vector4 rect) {
@@ -513,29 +534,23 @@ b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
         attachment_views[i] = ((WEBGPU_IMAGE*)target->attachments[i].texture->internal_data)->view;
     }
 
+    u32 color_idx = 0;
     for (u32 i = 0; i < target->attachment_count; ++i) {
         if (target->attachments[i].type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR) {
             WGPURenderPassColorAttachment* color_attachment = (WGPURenderPassColorAttachment*)(internal_data->descriptor.colorAttachments);
-            color_attachment[i].view = attachment_views[i];
+            color_attachment[color_idx++].view = attachment_views[i];
         }
-
     }
 
-
-    b8 do_clear_depth = (pass->clear_flags & RENDERPASS_CLEAR_DEPTH_BUFFER_FLAG) != 0;
-    if (do_clear_depth) {
+    if (internal_data->descriptor.depthStencilAttachment != NULL) {
         WGPURenderPassDepthStencilAttachment* depth_stencil_attachment = (WGPURenderPassDepthStencilAttachment*)(internal_data->descriptor.depthStencilAttachment);
-
         for (u32 i = 0; i < target->attachment_count; ++i) {
             if (target->attachments[i].type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH) {
-                if (depth_stencil_attachment) {
-                    depth_stencil_attachment->view = attachment_views[i];
-                    // depth attachment is only one anyway, so we can break.
-                    break;
-                }
+                depth_stencil_attachment->view = attachment_views[i];
+                // depth attachment is only one anyway, so we can break.
+                break;
             }
         }
-
     }
 
     internal_data->handle = wgpuCommandEncoderBeginRenderPass(context->encoder, &internal_data->descriptor);
@@ -604,7 +619,7 @@ b8 webgpu_renderer_geometry_create(RENDERER_PLUGIN* plugin, GEOMETRY* geometry, 
     // Vertex data.
     //PRINT_DEBUG("webgpu_renderer_geometry_create: vertex_size=%d, vertex_count=%d, vertices=%p ", vertex_size, vertex_count, vertices);
     internal_data->vertex_count = vertex_count;
-    internal_data->vertex_element_size = sizeof(Vertex3D);
+    internal_data->vertex_element_size = vertex_size;
     u32 total_size = vertex_count * vertex_size;
 
     // Allocate space in the buffer.
@@ -622,7 +637,7 @@ b8 webgpu_renderer_geometry_create(RENDERER_PLUGIN* plugin, GEOMETRY* geometry, 
     // Index data, if applicable
     if (index_count && indices) {
         internal_data->index_count = index_count;
-        internal_data->index_element_size = sizeof(u32);
+        internal_data->index_element_size = index_size;
         total_size = index_count * index_size;
         if (!renderer_renderbuffer_allocate(&context->object_index_buffer, total_size, &internal_data->index_buffer_offset)) {
             PRINT_ERROR("webgpu_renderer_geometry_create failed to allocate from the index buffer!");
@@ -877,7 +892,7 @@ b8 webgpu_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER *shader,
     if (internal_shader->global_uniform_sampler_count > 0 || internal_shader->instance_uniform_sampler_count > 0) {
         WGPUBindGroupLayoutDescriptor textures_bind_group_layout_desc = {0};
         textures_bind_group_layout_desc.nextInChain = NULL;
-        textures_bind_group_layout_desc.label = (WGPUStringView){"Textures object shader bind group descriptor", sizeof("Textures object shader bind group descriptor")};
+        textures_bind_group_layout_desc.label = (WGPUStringView){"Textures object shader bind group descriptor", sizeof("Textures object shader bind group descriptor") - 1};
 
         textures_bind_group_layout_desc.entries = internal_shader->config.textures_bind_group_entries;
         textures_bind_group_layout_desc.entryCount = 0;
@@ -1009,7 +1024,7 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     u32 offset = 0;
     for (u32 i = 0; i < attribute_count; ++i) {
         // Setup the new attribute.
-        WGPUVertexAttribute attribute;
+        WGPUVertexAttribute attribute = {0};
         attribute.shaderLocation = i;
         attribute.offset = offset;
         attribute.format = types[shader->attributes[i].type];
@@ -1020,7 +1035,7 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
         offset += shader->attributes[i].size;
     }
 
-    WGPUVertexBufferLayout vertex_buffer_layout;
+    WGPUVertexBufferLayout vertex_buffer_layout = {0};
     vertex_buffer_layout.attributeCount = attribute_count;
     vertex_buffer_layout.attributes = shader_internal_data->config.attributes;
     vertex_buffer_layout.arrayStride = shader->attribute_stride;
@@ -1764,7 +1779,7 @@ b8 webgpu_buffer_create_internal(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer)
         return false;
     }
 
-    WEBGPU_BUFFER internal_buffer;
+    WEBGPU_BUFFER internal_buffer = {0};
     WGPUBufferDescriptor buffer_desc = {0};
     buffer_desc.nextInChain = NULL;
     buffer_desc.usage = 0;
@@ -1797,7 +1812,7 @@ b8 webgpu_buffer_create_internal(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer)
     char buffer_label[128];
     yzero_memory(buffer_label, sizeof(buffer_label));
     string_format(buffer_label, "Buffer size: %llu, type: %i", buffer->total_size, buffer->type);
-    buffer_desc.label = (WGPUStringView){buffer_label, sizeof(buffer_label)};
+    buffer_desc.label = (WGPUStringView){buffer_label, string_length(buffer_label)};
     internal_buffer.handle = wgpuDeviceCreateBuffer(context->device, &buffer_desc);
     // Report memory as in-use.
     yallocate_report(wgpuBufferGetSize(internal_buffer.handle), MEMORY_TAG_GPU_LOCAL);
@@ -2104,10 +2119,10 @@ static WGPUFilterMode webgpu_convert_filter_type(const char* op, E_TEXTURE_FILTE
 b8 webgpu_renderer_texture_map_resources_acquire(RENDERER_PLUGIN* plugin, TEXTURE_MAP* map){
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     // Create a sampler
-    WGPUSamplerDescriptor sampler_desc;
+    WGPUSamplerDescriptor sampler_desc = {0};
     // TODO: These filters should be configurable.
     sampler_desc.nextInChain = NULL;
-    sampler_desc.label = (WGPUStringView){"Texture sampler", sizeof("Texture sampler")};
+    sampler_desc.label = (WGPUStringView){"Texture sampler", sizeof("Texture sampler") - 1};
     sampler_desc.magFilter = webgpu_convert_filter_type("mag", map->filter_magnify);
     sampler_desc.minFilter = webgpu_convert_filter_type("min", map->filter_minify);
     sampler_desc.addressModeU = webgpu_convert_repeat_type("U", map->repeat_u);
@@ -2250,9 +2265,9 @@ WGPUTextureView get_next_surface_texture_view(WEBGPU_CONTEXT* context) {
     }
 
     //Create surface texture view
-    WGPUTextureViewDescriptor view_descriptor;
+    WGPUTextureViewDescriptor view_descriptor = {0};
     view_descriptor.nextInChain = NULL;
-    view_descriptor.label = (WGPUStringView){"Surface texture view", sizeof("Surface texture view")};
+    view_descriptor.label = (WGPUStringView){"Surface texture view", sizeof("Surface texture view") - 1};
     view_descriptor.format = wgpuTextureGetFormat(context->current_surface_texture.texture);
     view_descriptor.dimension = WGPUTextureViewDimension_2D;
     view_descriptor.baseMipLevel = 0;
@@ -2478,4 +2493,3 @@ void webgpu_bind_layout_set_default(WGPUBindGroupLayoutEntry *bindingLayout) {
     bindingLayout->texture.sampleType = WGPUTextureSampleType_BindingNotUsed;
     bindingLayout->texture.viewDimension = WGPUTextureViewDimension_Undefined;
 }
-#pragma clang optimize on

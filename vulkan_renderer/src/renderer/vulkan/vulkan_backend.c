@@ -1,5 +1,3 @@
-#pragma clang optimize off // Disable optimizations here because sometimes they cause damage by removing important zeroed variables
-
 #include "vulkan_backend.h"
 #include "vulkan_types.inl"
 #include "platform/vulkan_platform.h"
@@ -1340,7 +1338,7 @@ b8 vulkan_renderer_geometry_create(RENDERER_PLUGIN* plugin, GEOMETRY* geometry, 
 
     // Vertex data.
     internal_data->vertex_count = vertex_count;
-    internal_data->vertex_element_size = sizeof(Vertex3D);
+    internal_data->vertex_element_size = vertex_size;
     u32 total_size = vertex_count * vertex_size;
 
     // Allocate space in the buffer.
@@ -1358,7 +1356,7 @@ b8 vulkan_renderer_geometry_create(RENDERER_PLUGIN* plugin, GEOMETRY* geometry, 
     // Index data, if applicable
     if (index_count && indices) {
         internal_data->index_count = index_count;
-        internal_data->index_element_size = sizeof(u32);
+        internal_data->index_element_size = index_size;
         total_size = index_count * index_size;
         if (!renderer_renderbuffer_allocate(&context->object_index_buffer, total_size, &internal_data->index_buffer_offset)) {
             PRINT_ERROR("vulkan_renderer_geometry_create failed to allocate from the index buffer!");
@@ -1749,7 +1747,7 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
     }
 
     // Create descriptor set layouts.
-    yzero_memory(internal_shader->descriptor_set_layouts, internal_shader->config.descriptor_set_count);
+    yzero_memory(internal_shader->descriptor_set_layouts, sizeof(VkDescriptorSetLayout) * 2);
     for (u32 i = 0; i < internal_shader->config.descriptor_set_count; ++i) {
         VkDescriptorSetLayoutCreateInfo layout_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         layout_info.bindingCount = internal_shader->config.descriptor_sets[i].binding_count;
@@ -1901,7 +1899,7 @@ b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
     VkDescriptorSet global_descriptor = internal->global_descriptor_sets[image_index];
 
     // Apply UBO first
-    VkDescriptorBufferInfo bufferInfo;
+    VkDescriptorBufferInfo bufferInfo = {0};
     bufferInfo.buffer = ((VULKAN_BUFFER*)internal->uniform_buffer.internal_data)->handle;
     bufferInfo.offset = internal->global_ubo_offsets[image_index];
     bufferInfo.range = s->global_ubo_stride;
@@ -1957,7 +1955,7 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
         u32 descriptor_count = 0;
         u32 descriptor_index = 0;
 
-        VkDescriptorBufferInfo buffer_info;
+        VkDescriptorBufferInfo buffer_info = {0};
 
         // Descriptor 0 - Uniform buffer
         if (internal->instance_uniform_count > 0) {
@@ -2104,7 +2102,7 @@ b8 vulkan_renderer_texture_map_resources_acquire(RENDERER_PLUGIN* plugin, TEXTUR
     sampler_info.maxLod = 0.0f;
 
     VkResult result = vkCreateSampler(context->device.logical_device, &sampler_info, context->allocator, (VkSampler*)&map->internal_data);
-    if (!vulkan_result_is_success(VK_SUCCESS)) {
+    if (!vulkan_result_is_success(result)) {
         PRINT_ERROR("Error creating texture sampler: %s", vulkan_result_string(result, true));
         return false;
     }
@@ -2452,7 +2450,7 @@ b8 vulkan_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
     subpass.pPreserveAttachments = 0;
 
     // Render pass dependencies. TODO: make this configurable.
-    VkSubpassDependency dependency;
+    VkSubpassDependency dependency = {0};
     dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
     dependency.dstSubpass = 0;
     dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -2623,7 +2621,7 @@ b8 vulkan_buffer_create_internal(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer)
         return false;
     }
 
-    VULKAN_BUFFER internal_buffer;
+    VULKAN_BUFFER internal_buffer = {0};
 
     switch (buffer->type) {
         case RENDERBUFFER_TYPE_VERTEX:
@@ -2955,7 +2953,7 @@ static b8 vulkan_buffer_copy_range_internal(VULKAN_CONTEXT* context, VkBuffer so
     vulkan_command_buffer_allocate_and_begin_single_use(context, context->device.graphics_command_pool, &temp_command_buffer);
 
     // Prepare the copy command and add it to the command buffer.
-    VkBufferCopy copy_region;
+    VkBufferCopy copy_region = {0};
     copy_region.srcOffset = source_offset;
     copy_region.dstOffset = dest_offset;
     copy_region.size = size;
@@ -3071,4 +3069,3 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, VULKAN_SHADER* sh
 
     return true;
 }
-#pragma clang optimize on

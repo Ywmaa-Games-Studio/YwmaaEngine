@@ -1,4 +1,3 @@
-#pragma clang optimize off
 #include "render_view_skybox.h"
 
 #include "core/logger.h"

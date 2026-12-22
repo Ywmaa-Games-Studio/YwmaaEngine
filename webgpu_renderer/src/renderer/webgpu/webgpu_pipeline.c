@@ -1,4 +1,3 @@
-#pragma clang optimize off // Disable optimizations here because sometimes they cause damage by removing important zeroed variables
 #include "webgpu_pipeline.h"
 #include "core/logger.h"
 #include "io/filesystem.h"
@@ -34,7 +33,7 @@ b8 webgpu_pipeline_create(
     {
 #ifndef YPLATFORM_WEB
     // Push constants
-    WGPUPipelineLayoutExtras pipeline_extras;
+    WGPUPipelineLayoutExtras pipeline_extras = {0};
     pipeline_extras.chain.next = NULL;
     pipeline_extras.chain.sType = (WGPUSType)WGPUSType_PipelineLayoutExtras;
     if (config->push_constant_range_count > 0) {
@@ -60,7 +59,7 @@ b8 webgpu_pipeline_create(
 #endif
     // Create the pipeline layout
     WGPUPipelineLayoutDescriptor layout_desc = {0};
-    layout_desc.label = (WGPUStringView){"Object shader pipeline layout", sizeof("Object shader pipeline layout")};
+    layout_desc.label = (WGPUStringView){"Object shader pipeline layout", sizeof("Object shader pipeline layout") - 1};
 #ifndef YPLATFORM_WEB
     layout_desc.nextInChain = &pipeline_extras.chain;
 #else
@@ -73,7 +72,7 @@ b8 webgpu_pipeline_create(
     WGPURenderPipelineDescriptor pipeline_desc = {0};
     pipeline_desc.nextInChain = NULL;
     // [...] Describe vertex pipeline state
-    pipeline_desc.label = (WGPUStringView){"shader pipeline", sizeof("shader pipeline")};
+    pipeline_desc.label = (WGPUStringView){"shader pipeline", sizeof("shader pipeline") - 1};
     pipeline_desc.vertex = *config->vertex_stage;
     pipeline_desc.fragment = config->fragment_stage;
     // [...] Describe primitive pipeline state
@@ -106,7 +105,7 @@ b8 webgpu_pipeline_create(
     }
     if (config->shader_flags & SHADER_FLAG_DEPTH_TEST){
         // [...] Describe stencil/depth pipeline state
-        WGPUDepthStencilState depthStencilState;
+        WGPUDepthStencilState depthStencilState = {0};
         depth_set_default(&depthStencilState);
         depthStencilState.nextInChain = NULL;
         depthStencilState.depthCompare = WGPUCompareFunction_Less;
@@ -141,4 +140,3 @@ void webgpu_pipeline_destroy(WEBGPU_CONTEXT* context, WEBGPU_PIPELINE* pipeline)
     wgpuRenderPipelineRelease(pipeline->handle);
     wgpuPipelineLayoutRelease(pipeline->layout);
 }
-#pragma clang optimize on

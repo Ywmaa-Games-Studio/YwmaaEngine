@@ -79,5 +79,5 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
 }
 
 void plugin_destroy(RENDERER_PLUGIN* renderer_backend) {
-    yzero_memory(renderer_backend, sizeof(renderer_backend));
+    yzero_memory(renderer_backend, sizeof(RENDERER_PLUGIN));
 }

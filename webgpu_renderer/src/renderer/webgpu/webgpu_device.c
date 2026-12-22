@@ -95,22 +95,25 @@ b8 post_adapter_request(WEBGPU_CONTEXT* context){
     PRINT_INFO(" - Vendor ID: %i", properties.vendorID);
 #endif
     if (properties.vendor.data) {
-        PRINT_INFO(" - Vendor Name: %s", properties.vendor.data);
+        PRINT_INFO(" - Vendor Name: %.*s", WGPU_SV_ARGS(properties.vendor));
     }
     if (properties.architecture.data) {
-        PRINT_INFO(" - Architecture: %s", properties.architecture.data);
+        PRINT_INFO(" - Architecture: %.*s", WGPU_SV_ARGS(properties.architecture));
     }
 #ifdef _DEBUG
     PRINT_INFO(" - Device ID: %i", properties.deviceID);
 #endif
     if (properties.device.data) {
-        PRINT_INFO(" - Name: %s", properties.device.data);
+        PRINT_INFO(" - Name: %.*s", WGPU_SV_ARGS(properties.device));
     }
     if (properties.description.data) {
-        PRINT_INFO(" - Driver Description: %s", properties.description.data);
+        PRINT_INFO(" - Driver Description: %.*s", WGPU_SV_ARGS(properties.description));
     }
     PRINT_INFO(" - Adapter Type: %s", adapter_type_to_string(properties.adapterType) );
     PRINT_INFO(" - Backend Type: %s",  backend_type_to_string(properties.backendType) );
+    if (context->tried_fallback_adapter || properties.adapterType == WGPUAdapterType_CPU) {
+        PRINT_WARNING("WebGPU is using a CPU/fallback adapter; rendering performance will be severely degraded.");
+    }
 
 /*     WGPUNativeLimits required_limits_extras = get_required_limits(context);
     required_limits_extras.chain.sType = WGPUSType_NativeLimits; */

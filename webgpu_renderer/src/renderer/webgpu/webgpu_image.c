@@ -22,7 +22,7 @@ void webgpu_image_create(
     // Creation info.
     WGPUTextureDescriptor texture_desc = {0};
     texture_desc.nextInChain = NULL;
-    texture_desc.label = (WGPUStringView){name, sizeof(name)};
+    texture_desc.label = (WGPUStringView){name, name ? string_length(name) : 0};
     texture_desc.size.width = width;
     texture_desc.size.height = height;
     texture_desc.format = format;
@@ -39,7 +39,7 @@ void webgpu_image_create(
             break;
     }
     
-    texture_desc.mipLevelCount = 4;
+    texture_desc.mipLevelCount = 1;
     texture_desc.sampleCount = 1;
     texture_desc.viewFormatCount = 1;
     texture_desc.viewFormats = &format;
@@ -63,7 +63,7 @@ void webgpu_image_view_create(
 
     WGPUTextureViewDescriptor texture_view_desc = {0};
     texture_view_desc.aspect = aspect_flags;
-    texture_view_desc.label = (WGPUStringView){name, sizeof(name)};
+    texture_view_desc.label = (WGPUStringView){name, name ? string_length(name) : 0};
     // TODO: Make configurable
     texture_view_desc.baseArrayLayer = 0;
     texture_view_desc.baseMipLevel = 0;

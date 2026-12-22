@@ -159,12 +159,20 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
     if (box->layout.direction == UI_DIRECTION_RTL) css_text(&w, "direction:rtl;");
 
     if (box->flags & UI_BOX_FLAG_FLOATING) {
-        // position:absolute from the parent's top-left corner; sizes other than FIXED fit.
-        css_text(&w, "z-index:100;");
+        // position:absolute from the parent's top-left corner; sizes other than FIXED fit or grow to 100%.
+        if (box->role == UI_ROLE_CUSTOM && !(box->flags & UI_BOX_FLAG_CLICKABLE)) {
+            css_text(&w, "z-index:1;pointer-events:none;");
+        } else {
+            css_text(&w, "z-index:100;");
+        }
         css_px(&w, "position:absolute;left", box->layout.float_offset.x);
         css_px(&w, "top", box->layout.float_offset.y);
         for (u32 axis = 0; axis < 2; ++axis) {
-            if (box->size[axis].kind == UI_SIZE_FIXED) css_px(&w, axis == UI_AXIS_X ? "width" : "height", box->size[axis].value);
+            if (box->size[axis].kind == UI_SIZE_FIXED) {
+                css_px(&w, axis == UI_AXIS_X ? "width" : "height", box->size[axis].value);
+            } else if (box->size[axis].kind == UI_SIZE_GROW) {
+                css_text(&w, axis == UI_AXIS_X ? "width:100%;" : "height:100%;");
+            }
             css_min_max(&w, &box->size[axis], (E_UI_AXIS)axis);
         }
     } else {
@@ -191,10 +199,16 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
 
         const UI_SIZE* cross_size = &box->size[cross];
         if (cross_size->kind == UI_SIZE_FIXED) css_px(&w, cross == UI_AXIS_X ? "width" : "height", cross_size->value);
-        if (cross_size->kind == UI_SIZE_GROW) css_text(&w, "align-self:stretch;");
+        if (cross_size->kind == UI_SIZE_GROW) {
+            css_text(&w, "align-self:stretch;");
+            if (cross_size->min <= 0.0f) css_text(&w, cross == UI_AXIS_X ? "min-width:0;" : "min-height:0;");
+        }
         css_min_max(&w, cross_size, cross);
     }
 
+    if (box->flags & (UI_BOX_FLAG_CLIP | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y)) {
+        css_text(&w, "min-width:0;min-height:0;");
+    }
     if (box->flags & UI_BOX_FLAG_CLIP) css_text(&w, "overflow:hidden;");
     if (box->flags & UI_BOX_FLAG_SCROLL_X) css_text(&w, "overflow-x:auto;");
     if (box->flags & UI_BOX_FLAG_SCROLL_Y) css_text(&w, "overflow-y:auto;");

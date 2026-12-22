@@ -180,6 +180,8 @@ static void box_reset_for_frame(UI_BOX* box) {
     yzero_memory(box, sizeof(UI_BOX));
     box->id = retained.id;
     box->rect = retained.rect;
+    box->content_size[0] = retained.content_size[0];
+    box->content_size[1] = retained.content_size[1];
     box->scroll[0] = retained.scroll[0];
     box->scroll[1] = retained.scroll[1];
     box->hot_t = retained.hot_t;

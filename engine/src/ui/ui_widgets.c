@@ -365,6 +365,7 @@ b8 ui_checkbox(const char* label, b8* value) {
     }
 
     box->role = UI_ROLE_CHECKBOX;
+    box->size[UI_AXIS_X] = UI_GROW(1);
     box->layout.padding = (UI_EDGES){0.0f, 2.0f, 0.0f, 2.0f};
     box->style.background = g_theme.checkbox_bg;
     box->style.border_color = *value ? g_theme.checkbox_check : g_theme.input_border;
@@ -439,6 +440,9 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
     return changed;
 }
 
+static UI_ID g_scrollbar_drag_id = UI_ID_NONE;
+static f32 g_scrollbar_grab_offset = 0.0f;
+
 UI_BOX* ui_scroll_begin(const char* label, f32 height) {
     theme_ensure();
     UI_CONTEXT* context = ui_context_get_current();
@@ -446,20 +450,52 @@ UI_BOX* ui_scroll_begin(const char* label, f32 height) {
     if (!box) return 0;
     box->layout.axis = UI_AXIS_Y;
     box->layout.gap = g_theme.gap * 0.5f;
-    box->layout.padding = (UI_EDGES){4.0f, 4.0f, 12.0f, 4.0f};
+    box->layout.padding = (UI_EDGES){4.0f, 4.0f, 14.0f, 4.0f};
     box->size[UI_AXIS_X] = UI_GROW(1);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
 
-    // Dragging the right scrollbar strip scrolls directly on RENDERED.
-    if (context && context->input.pointer_present && context->input.pointer_down) {
-        f32 inner_h = box->rect.h - box->style.border_width * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
-        f32 bar_left = box->rect.x + box->rect.w - 12.0f;
-        if (box->content_size[UI_AXIS_Y] > inner_h && context->input.pointer.x >= bar_left &&
-            context->input.pointer.x <= box->rect.x + box->rect.w &&
-            context->input.pointer.y >= box->rect.y && context->input.pointer.y <= box->rect.y + box->rect.h) {
-            f32 t = (context->input.pointer.y - box->rect.y) / (box->rect.h > 0.0f ? box->rect.h : 1.0f);
-            t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-            box->scroll[UI_AXIS_Y] = t * (box->content_size[UI_AXIS_Y] - inner_h);
+    // Retained scrollbar drag with pointer capture so dragging stays locked even if the cursor
+    // drifts horizontally outside the scrollbar strip.
+    if (context) {
+        f32 border = box->style.border_width;
+        f32 inner_h = box->rect.h - border * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
+        f32 max_scroll = box->content_size[UI_AXIS_Y] > inner_h ? box->content_size[UI_AXIS_Y] - inner_h : 0.0f;
+        f32 track_y0 = box->rect.y + border + 2.0f;
+        f32 track_y1 = box->rect.y + box->rect.h - border - 2.0f;
+        f32 track_h = track_y1 - track_y0;
+        if (!context->input.pointer_down) {
+            if (g_scrollbar_drag_id == box->id) g_scrollbar_drag_id = UI_ID_NONE;
+        } else if (max_scroll > 0.0f && track_h > 0.0f && inner_h > 0.0f) {
+            f32 thumb_h = track_h * (inner_h / box->content_size[UI_AXIS_Y]);
+            if (thumb_h < 24.0f) thumb_h = 24.0f;
+            if (thumb_h > track_h) thumb_h = track_h;
+            f32 travel = track_h - thumb_h;
+
+            if (g_scrollbar_drag_id == UI_ID_NONE && context->press_started) {
+                f32 bar_left = box->rect.x + box->rect.w - 14.0f;
+                if (context->input.pointer.x >= bar_left &&
+                    context->input.pointer.x <= box->rect.x + box->rect.w &&
+                    context->input.pointer.y >= box->rect.y &&
+                    context->input.pointer.y <= box->rect.y + box->rect.h) {
+                    f32 cur_t = box->scroll[UI_AXIS_Y] / max_scroll;
+                    cur_t = cur_t < 0.0f ? 0.0f : (cur_t > 1.0f ? 1.0f : cur_t);
+                    f32 thumb_y0 = track_y0 + travel * cur_t;
+                    g_scrollbar_drag_id = box->id;
+                    ui_capture_set(box->id);
+                    if (context->input.pointer.y >= thumb_y0 && context->input.pointer.y <= thumb_y0 + thumb_h) {
+                        g_scrollbar_grab_offset = context->input.pointer.y - thumb_y0;
+                    } else {
+                        g_scrollbar_grab_offset = thumb_h * 0.5f;
+                    }
+                }
+            }
+
+            if (g_scrollbar_drag_id == box->id) {
+                ui_capture_set(box->id);
+                f32 t = travel > 0.0f ? (context->input.pointer.y - track_y0 - g_scrollbar_grab_offset) / travel : 0.0f;
+                t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+                box->scroll[UI_AXIS_Y] = t * max_scroll;
+            }
         }
     }
     return box;

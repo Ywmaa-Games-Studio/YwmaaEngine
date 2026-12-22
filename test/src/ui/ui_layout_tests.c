@@ -8,6 +8,7 @@
 #include <ui/ui_core.h>
 #include <ui/ui_dock.h>
 #include <ui/ui_graph.h>
+#include <ui/ui_widgets.h>
 
 //START Helpers
 // Monospace text: 10 units per byte, 20 per line, greedy wrapping at spaces.
@@ -690,6 +691,51 @@ u8 ui_graph_culling_test() {
     expect_to_be_true(visible_count > 0 && visible_count < 20);
     return true;
 }
+
+static UI_BOX* build_draggable_scroll_box(const UI_INPUT* input) {
+    ui_input_set(input);
+    ui_begin_frame(400, 300);
+    UI_BOX* sc = ui_scroll_begin("drag_scroll", 100.0f);
+    for (u32 i = 0; i < 20; ++i) {
+        ui_push_id_u64(i);
+        UI_BOX* row = ui_box_make("r", 0);
+        row->size[UI_AXIS_X] = UI_GROW(1);
+        row->size[UI_AXIS_Y] = UI_FIXED(20.0f);
+        ui_pop_id();
+    }
+    ui_scroll_end();
+    ui_end_frame();
+    return sc;
+}
+
+u8 ui_scrollbar_drag_holds_outside_strip() {
+    test_ui_begin(0);
+    UI_INPUT input = {0};
+    input.pointer_present = true;
+    input.pointer = (Vector2){{{395.0f, 10.0f}}};  // inside right 14px scrollbar strip
+
+    // Frame 1: initial layout (width=400, height=100, content>400)
+    UI_BOX* sc = build_draggable_scroll_box(&input);
+    expect_float_to_be(0.0f, sc->scroll[UI_AXIS_Y]);
+
+    // Press on scrollbar thumb
+    input.pointer_down = true;
+    sc = build_draggable_scroll_box(&input);
+
+    // Drag down AND drift horizontally far outside the scrollbar strip (x = 150)
+    input.pointer = (Vector2){{{150.0f, 95.0f}}};
+    sc = build_draggable_scroll_box(&input);
+    expect_to_be_true(sc->scroll[UI_AXIS_Y] > 200.0f);
+
+    // Release
+    input.pointer_down = false;
+    f32 held_scroll = sc->scroll[UI_AXIS_Y];
+    sc = build_draggable_scroll_box(&input);
+    expect_float_to_be(held_scroll, sc->scroll[UI_AXIS_Y]);
+
+    test_ui_end();
+    return true;
+}
 //END Interaction
 
 void ui_layout_register_tests() {
@@ -711,4 +757,5 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_dock_split_and_serialize, "UI dock: split, clamp and serialize round-trip");
     test_manager_register_test(input_pen_ring_buffer_test, "Input: coalesced pen sample buffer");
     test_manager_register_test(ui_graph_culling_test, "UI graph: off-screen node culling");
+    test_manager_register_test(ui_scrollbar_drag_holds_outside_strip, "UI scrollbar: holds drag outside strip");
 }

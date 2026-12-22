@@ -576,6 +576,16 @@ u8 ui_paint_and_html_canvas() {
     ui_draw_build(&rctx, &dcfg, &draw_list);
     expect_should_be(25, draw_list.quad_count);
     expect_should_be(2, draw_list.batch_count);  // 1 bg box + 1 clipped custom paint batch
+
+    // Verify horizontal UI_PAINT_LINE quad has the exact same triangle winding sign as UI_PAINT_RECT
+    // (otherwise Vulkan/WebGPU backface-cull lines and bezier curves).
+    const UI_VERTEX* rv = &draw_list.vertices[1 * 4];  // quad 1: rect
+    const UI_VERTEX* lv = &draw_list.vertices[3 * 4];  // quad 3: line (quad 0=bg, 1=rect, 2=circle, 3=line)
+    f32 rect_area = (rv[1].position.x - rv[2].position.x) * (rv[0].position.y - rv[2].position.y) -
+                    (rv[1].position.y - rv[2].position.y) * (rv[0].position.x - rv[2].position.x);
+    f32 line_area = (lv[1].position.x - lv[2].position.x) * (lv[0].position.y - lv[2].position.y) -
+                    (lv[1].position.y - lv[2].position.y) * (lv[0].position.x - lv[2].position.x);
+    expect_to_be_true(rect_area < 0.0f && line_area < 0.0f);
     ui_draw_list_destroy(&draw_list);
     ui_context_destroy(&rctx);
     return true;

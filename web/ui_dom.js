@@ -249,12 +249,14 @@ Module['uiDom'] = (function () {
         return `rgba(${r},${g},${b},${a.toFixed(3)})`;
     }
 
-    function replayPaint(el, cmdWordOffset, cmdCount, textBytes) {
+    function replayPaintData(el, cmdBufferU32, cmdCount, textRaw) {
         if (!el || el.tagName !== 'CANVAS') return;
         const rect = el.getBoundingClientRect();
         const dpr = window.devicePixelRatio || 1;
-        const w = Math.max(1, Math.round((rect.width || parseFloat(el.style.width) || 200) * dpr));
-        const h = Math.max(1, Math.round((rect.height || parseFloat(el.style.height) || 150) * dpr));
+        const cssW = rect.width || parseFloat(el.style.width) || 200;
+        const cssH = rect.height || parseFloat(el.style.height) || 150;
+        const w = Math.max(1, Math.round(cssW * dpr));
+        const h = Math.max(1, Math.round(cssH * dpr));
         if (el.width !== w || el.height !== h) {
             el.width = w;
             el.height = h;
@@ -262,15 +264,12 @@ Module['uiDom'] = (function () {
         const ctx = el.getContext('2d');
         if (!ctx) return;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.clearRect(0, 0, w / dpr, h / dpr);
+        ctx.clearRect(0, 0, cssW, cssH);
 
-        const u = HEAPU32, f = HEAPF32;
-        const textStartByte = (cmdWordOffset + cmdCount * 32) * 4;
-        const textStr = textBytes > 0 ? readString(textStartByte, textBytes) : '';
-        const textRaw = textBytes > 0 ? HEAPU8.slice(textStartByte, textStartByte + textBytes) : null;
-
+        const u = cmdBufferU32;
+        const f = new Float32Array(u.buffer, u.byteOffset, u.length);
         for (let k = 0; k < cmdCount; k++) {
-            const w0 = cmdWordOffset + k * 32;  // 128 bytes = 32 u32 words
+            const w0 = k * 32;  // 128 bytes = 32 u32 words
             const op = u[w0];
             const tOff = u[w0 + 1], tLen = u[w0 + 2];
             const p0 = f[w0 + 4], p1 = f[w0 + 5], p2 = f[w0 + 6], p3 = f[w0 + 7];
@@ -318,10 +317,19 @@ Module['uiDom'] = (function () {
                 ctx.fillStyle = c1;
                 ctx.font = `${thickness || 14}px var(--ui-font)`;
                 ctx.textBaseline = 'top';
-                const label = decoder.decode(textRaw.subarray(tOff, tOff + tLen));
-                ctx.fillText(label || textStr, p0, p1);
+                ctx.fillText(decoder.decode(textRaw.subarray(tOff, tOff + tLen)), p0, p1);
             }
         }
+    }
+
+    function replayPaint(el, cmdWordOffset, cmdCount, textBytes) {
+        if (!el || el.tagName !== 'CANVAS') return;
+        const cmdWords = cmdCount * 32;
+        const cmdCopy = new Uint32Array(HEAPU32.subarray(cmdWordOffset, cmdWordOffset + cmdWords));
+        const textStartByte = (cmdWordOffset + cmdWords) * 4;
+        const textRaw = textBytes > 0 ? new Uint8Array(HEAPU8.subarray(textStartByte, textStartByte + textBytes)) : null;
+        el._uiLastPaint = { cmdCopy, cmdCount, textRaw };
+        replayPaintData(el, cmdCopy, cmdCount, textRaw);
     }
 
     function bindCanvasPointer(el, handle) {
@@ -349,6 +357,9 @@ Module['uiDom'] = (function () {
                 view.setFloat32(8, r.width, true);
                 view.setFloat32(12, r.height, true);
                 pushEventBytes(EVENT_RECT, el._uiHandle, new Uint8Array(buf));
+                if (el._uiLastPaint) {
+                    replayPaintData(el, el._uiLastPaint.cmdCopy, el._uiLastPaint.cmdCount, el._uiLastPaint.textRaw);
+                }
             }
         });
         return resizeObserver;
@@ -395,6 +406,8 @@ Module['uiDom'] = (function () {
             el.className = 'ui-box ui-custom';
             el.tabIndex = 0;
             bindCanvasPointer(el, handle);
+            const ro = ensureResizeObserver();
+            if (ro) ro.observe(el);
         } else if (role === ROLE_VIEWPORT) {
             el = document.createElement('div');
             el.className = 'ui-box ui-viewport';
@@ -413,7 +426,8 @@ Module['uiDom'] = (function () {
     function remove(handle) {
         const el = nodes[handle];
         if (el) {
-            if (resizeObserver && el.classList && el.classList.contains('ui-viewport')) resizeObserver.unobserve(el);
+            if (resizeObserver && el._uiObserved) resizeObserver.unobserve(el);
+            if (resizeObserver && el.classList && (el.classList.contains('ui-viewport') || el.classList.contains('ui-custom'))) resizeObserver.unobserve(el);
             el.remove();
         }
         nodes[handle] = undefined;
@@ -516,7 +530,17 @@ Module['uiDom'] = (function () {
                         if (el) {
                             if (text) el.src = text; else el.removeAttribute('src');
                         }
-                    } else if (nodes[handle]) nodes[handle].style.cssText = text;
+                    } else if (nodes[handle]) {
+                        const el = nodes[handle];
+                        el.style.cssText = text;
+                        if (!el._uiObserved && text.includes('overflow')) {
+                            const ro = ensureResizeObserver();
+                            if (ro) {
+                                ro.observe(el);
+                                el._uiObserved = true;
+                            }
+                        }
+                    }
                     i += 3 + ((length + 3) >> 2);
                     break;
                 }

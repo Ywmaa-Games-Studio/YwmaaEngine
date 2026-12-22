@@ -83,6 +83,9 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         if (ui_button(state->ui_stress_test ? "Hide stress test##stress" : "Stress test##stress")) {
             state->ui_stress_test = !state->ui_stress_test;
         }
+        ui_row_end();
+
+        ui_row_begin("buttons_tools");
         if (ui_button(state->ui_window_open ? "Hide window##win" : "Window##win")) {
             state->ui_window_open = !state->ui_window_open;
         }

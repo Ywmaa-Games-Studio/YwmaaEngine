@@ -251,11 +251,22 @@ static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI
     f32 content_y = (box->rect.y + border + pad->top) * scale;
     f32 content_w = (box->rect.w - border * 2.0f - pad->left - pad->right) * scale;
 
+    // Keep button text inside the button box so narrow buttons never bleed outside.
+    UI_RECT clip = scissor;
+    if (box->role == UI_ROLE_BUTTON) {
+        UI_RECT br = rect_scale(box->rect, scale);
+        f32 cx0 = br.x > scissor.x ? br.x : scissor.x, cy0 = br.y > scissor.y ? br.y : scissor.y;
+        f32 cx1 = br.x + br.w < scissor.x + scissor.w ? br.x + br.w : scissor.x + scissor.w;
+        f32 cy1 = br.y + br.h < scissor.y + scissor.h ? br.y + br.h : scissor.y + scissor.h;
+        if (cx1 <= cx0 || cy1 <= cy0) return;
+        clip = (UI_RECT){floor_f(cx0), floor_f(cy0), ceil_f(cx1) - floor_f(cx0), ceil_f(cy1) - floor_f(cy0)};
+    }
+
     LINEAR_ALLOCATOR* arena = config->text_arena;
     u64 mark = arena->allocated;
     UI_TEXT_LAYOUT layout;
     if (ui_text_layout_compute(font, box->text, box->text_length, content_w > 0.0f ? content_w : 0.001f, arena, &layout)) {
-        draw_layout_glyphs(list, arena, &layout, content_w, content_x, content_y, text_color(box), scissor);
+        draw_layout_glyphs(list, arena, &layout, content_w, content_x, content_y, text_color(box), clip);
     }
     arena->allocated = mark;
 }
@@ -399,12 +410,18 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
             f32 gap = 8.0f * scale;
             f32 tx = x0 + indicator + gap;
             f32 tw = (box->rect.x + box->rect.w - box->style.border_width - box->layout.padding.right) * scale - tx;
+            if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) tw += 4.0f * scale;
+            UI_RECT br = rect_scale(box->rect, scale);
+            f32 cx0 = br.x > scissor.x ? br.x : scissor.x, cy0 = br.y > scissor.y ? br.y : scissor.y;
+            f32 cx1 = br.x + br.w < scissor.x + scissor.w ? br.x + br.w : scissor.x + scissor.w;
+            f32 cy1 = br.y + br.h < scissor.y + scissor.h ? br.y + br.h : scissor.y + scissor.h;
+            UI_RECT clip = {floor_f(cx0), floor_f(cy0), ceil_f(cx1) - floor_f(cx0), ceil_f(cy1) - floor_f(cy0)};
             LINEAR_ALLOCATOR* arena = config->text_arena;
             u64 mark = arena->allocated;
             UI_TEXT_LAYOUT layout;
-            if (ui_text_layout_compute(font, box->text, box->text_length, tw > 0.0f ? tw : 0.001f, arena, &layout)) {
+            if (cx1 > cx0 && cy1 > cy0 && ui_text_layout_compute(font, box->text, box->text_length, tw > 0.0f ? tw : 0.001f, arena, &layout)) {
                 f32 ty = box->rect.y * scale + border + pad_t + (content_h - layout.height) * 0.5f;
-                draw_layout_glyphs(list, arena, &layout, tw, tx, ty, text_color(box), scissor);
+                draw_layout_glyphs(list, arena, &layout, tw, tx, ty, text_color(box), clip);
             }
             arena->allocated = mark;
         }
@@ -454,12 +471,12 @@ static void draw_slider(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_REC
     }
 }
 
-static void draw_scrollbar(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+static void draw_scrollbar(UI_DRAW_LIST* list, const UI_CONTEXT* context, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     if (!(box->flags & UI_BOX_FLAG_SCROLL_Y)) return;
     f32 border = box->style.border_width;
     f32 inner_h = box->rect.h - border * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
     if (inner_h <= 0.0f || box->content_size[UI_AXIS_Y] <= inner_h + 0.5f) return;
-    f32 bar_w = 6.0f * scale;
+    f32 bar_w = 8.0f * scale;
     f32 pad = 2.0f * scale;
     f32 track_x1 = (box->rect.x + box->rect.w - border) * scale - pad;
     f32 track_x0 = track_x1 - bar_w;
@@ -470,7 +487,7 @@ static void draw_scrollbar(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_
 
     f32 ratio = inner_h / box->content_size[UI_AXIS_Y];
     f32 thumb_h = track_h * ratio;
-    f32 min_thumb = 20.0f * scale;
+    f32 min_thumb = 24.0f * scale;
     if (thumb_h < min_thumb) thumb_h = min_thumb;
     if (thumb_h > track_h) thumb_h = track_h;
     f32 max_scroll = box->content_size[UI_AXIS_Y] - inner_h;
@@ -478,16 +495,22 @@ static void draw_scrollbar(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_
     t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
     f32 thumb_y0 = track_y0 + (track_h - thumb_h) * t;
 
+    b8 active = context && context->active_id == box->id;
+    Vector2 ptr = context ? (Vector2){{{context->input.pointer.x * scale, context->input.pointer.y * scale}}} : (Vector2){{{0, 0}}};
+    b8 hovered = context && context->input.pointer_present && ptr.x >= track_x0 - 4.0f * scale && ptr.x <= track_x1 + pad &&
+                 ptr.y >= track_y0 && ptr.y <= track_y1;
+
     Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
     UI_VERTEX* tr = quad_push(list, 0, scissor);
     if (tr) {
-        Vector4 col = {{{1.0f, 1.0f, 1.0f, 0.06f}}};
+        Vector4 col = {{{1.0f, 1.0f, 1.0f, 0.08f}}};
         Vector4 params = {{{bar_w * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
         quad_write(tr, track_x0, track_y0, track_x1, track_y1, 0.0f, 0.0f, 0.0f, 0.0f, col, params, none);
     }
     UI_VERTEX* th = quad_push(list, 0, scissor);
     if (th) {
-        Vector4 col = {{{1.0f, 1.0f, 1.0f, 0.28f}}};
+        f32 alpha = active ? 0.65f : (hovered ? 0.48f : 0.32f);
+        Vector4 col = {{{1.0f, 1.0f, 1.0f, alpha}}};
         Vector4 params = {{{bar_w * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
         quad_write(th, track_x0, thumb_y0, track_x1, thumb_y0 + thumb_h, 0.0f, 0.0f, 0.0f, 0.0f, col, params, none);
     }
@@ -502,8 +525,8 @@ static void draw_line_quad(UI_DRAW_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, f
     UI_RECT bounds = {min_x - thickness, min_y - thickness, (max_x - min_x) + thickness * 2.0f, (max_y - min_y) + thickness * 2.0f};
     if (!rects_overlap(bounds, scissor)) return;
 
-    f32 nx = (-dy / len) * thickness * 0.5f;
-    f32 ny = (dx / len) * thickness * 0.5f;
+    f32 nx = (dy / len) * thickness * 0.5f;
+    f32 ny = (-dx / len) * thickness * 0.5f;
     UI_VERTEX* v = quad_push(list, 0, scissor);
     if (!v) return;
     Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
@@ -657,7 +680,7 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
                 draw_text(list, config, box, scale, scissor);
             }
         }
-        draw_scrollbar(list, box, scale, scissor);
+        draw_scrollbar(list, context, box, scale, scissor);
         draw_focus_ring(list, box, scale, config->focus_ring_color, scissor);
     }
 }

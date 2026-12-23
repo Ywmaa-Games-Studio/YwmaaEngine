@@ -3476,7 +3476,65 @@ b8 vulkan_renderer_draw_indexed_indirect(RENDERER_PLUGIN* plugin, RENDER_BUFFER*
 }
 
 #include "vulkan_shader_compiler.h"
+// True for precompiled SPIR-V stages, which skip the GLSL compiler.
+static b8 vulkan_is_spirv_file(const char* file_name) {
+    u64 length = string_length(file_name);
+    return length > 4 && strings_equal(file_name + length - 4, ".spv");
+}
+
+static b8 vulkan_create_shader_module_from_spirv(VULKAN_CONTEXT* context, const char* file_name, VULKAN_SHADER_STAGE* shader_stage) {
+    RESOURCE binary_resource;
+    if (!resource_system_load(file_name, RESOURCE_TYPE_BINARY, 0, &binary_resource)) {
+        PRINT_ERROR("Unable to read shader module: %s.", file_name);
+        return false;
+    }
+    // Vulkan needs 4-byte aligned code, which the resource loader does not guarantee.
+    u64 size = binary_resource.data_size;
+    u32* code = 0;
+    if (size >= 20 && size % 4 == 0) {
+        code = yallocate_aligned(size, 4, MEMORY_TAG_RENDERER);
+        ycopy_memory(code, binary_resource.data, size);
+    }
+    resource_system_unload(&binary_resource);
+    if (!code || code[0] != 0x07230203u) {
+        PRINT_ERROR("Not a valid SPIR-V file: %s.", file_name);
+        if (code) {
+            yfree(code);
+        }
+        return false;
+    }
+
+    yzero_memory(&shader_stage->create_info, sizeof(VkShaderModuleCreateInfo));
+    shader_stage->create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    shader_stage->create_info.codeSize = size;
+    shader_stage->create_info.pCode = code;
+    VkResult result = vkCreateShaderModule(context->device.logical_device, &shader_stage->create_info, context->allocator, &shader_stage->handle);
+    shader_stage->create_info.pCode = 0;
+    yfree(code);
+    if (result != VK_SUCCESS) {
+        PRINT_ERROR("Failed to create shader module from: %s.", file_name);
+        return false;
+    }
+    return true;
+}
+
+static void vulkan_shader_stage_info_set(VULKAN_SHADER_STAGE* shader_stage, VkShaderStageFlagBits stage) {
+    yzero_memory(&shader_stage->shader_stage_create_info, sizeof(VkPipelineShaderStageCreateInfo));
+    shader_stage->shader_stage_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    shader_stage->shader_stage_create_info.stage = stage;
+    shader_stage->shader_stage_create_info.module = shader_stage->handle;
+    shader_stage->shader_stage_create_info.pName = "main";
+}
+
 static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, VULKAN_SHADER* shader, VULKAN_SHADER_STAGE_CONFIG config, VULKAN_SHADER_STAGE* shader_stage) {
+    if (vulkan_is_spirv_file(config.file_name)) {
+        if (!vulkan_create_shader_module_from_spirv(context, config.file_name, shader_stage)) {
+            return false;
+        }
+        vulkan_shader_stage_info_set(shader_stage, config.stage);
+        return true;
+    }
+
     // Read the resource.
     RESOURCE text_resource;
     if (!resource_system_load(config.file_name, RESOURCE_TYPE_TEXT, 0, &text_resource)) {
@@ -3528,12 +3586,7 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, VULKAN_SHADER* sh
         &shader_stage->handle));
 
     spirv_binary_free(&spirv_resource);
-    // Shader stage info
-    yzero_memory(&shader_stage->shader_stage_create_info, sizeof(VkPipelineShaderStageCreateInfo));
-    shader_stage->shader_stage_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    shader_stage->shader_stage_create_info.stage = config.stage;
-    shader_stage->shader_stage_create_info.module = shader_stage->handle;
-    shader_stage->shader_stage_create_info.pName = "main";
+    vulkan_shader_stage_info_set(shader_stage, config.stage);
 
     return true;
 }

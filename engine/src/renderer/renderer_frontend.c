@@ -267,7 +267,11 @@ b8 renderer_post_device_init(void) {
     //END Query and cache backend capabilities.
 
     //START Initialize shared geometry vertex/index buffers.
+#ifdef YPLATFORM_WEB
+    const u64 vertex_buffer_size = sizeof(Vertex3D) * 1024 * 1024;
+#else
     const u64 vertex_buffer_size = sizeof(Vertex3D) * 2 * 1024 * 1024;
+#endif
     if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX, vertex_buffer_size, true, &state_ptr->object_vertex_buffer)) {
         PRINT_ERROR("Error creating shared renderer vertex buffer.");
         return false;

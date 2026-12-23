@@ -68,7 +68,11 @@ static u32 pending_stress_rebuild_count = 0;
 static u32 pending_stress_swap_count = 0;
 static b8 pending_gpu_cull_enabled = false;
 static b8 force_vulkan_legacy = false;
+#ifdef YPLATFORM_WEB
+static E_RHI_GPU_PREFERENCE preferred_gpu_power = RHI_GPU_PREFERENCE_LOW_POWER;
+#else
 static E_RHI_GPU_PREFERENCE preferred_gpu_power = RHI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+#endif
 static u32 pending_cube_stress_count = 0;
 #ifndef YPLATFORM_WEB
 static DYNAMIC_LIBRARY cached_renderer_libs[2];

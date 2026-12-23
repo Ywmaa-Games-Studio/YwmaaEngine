@@ -16,7 +16,11 @@ struct object_uniform_object {
 };
 
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
+#ifdef VULKAN
+var<immediate> object_ubo: object_uniform_object;  // Push constants.
+#else
 @group(1) @binding(0) var<uniform> object_ubo: object_uniform_object;
+#endif
 
 @vertex
 fn vs_main(in: VertexInput) -> @builtin(position) vec4f {

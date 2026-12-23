@@ -4,6 +4,7 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 
+#include "renderer/shader_preprocessor.h"
 #include "systems/resource_system.h"
 
 b8 webgpu_create_shader_module(WEBGPU_CONTEXT* context, WGPUShaderModule* shader_module, const char* name) {
@@ -22,6 +23,12 @@ b8 webgpu_create_shader_module(WEBGPU_CONTEXT* context, WGPUShaderModule* shader
     RESOURCE text_resource;
     if (!resource_system_load(file_name, RESOURCE_TYPE_TEXT, 0, &text_resource)) {
         PRINT_ERROR("Unable to read shader module: %s.", file_name);
+        return false;
+    }
+
+    if (!shader_preprocess(text_resource.data, text_resource.data_size, "WEBGPU")) {
+        PRINT_ERROR("Unable to preprocess shader module: %s.", file_name);
+        resource_system_unload(&text_resource);
         return false;
     }
 

@@ -82,7 +82,8 @@ static i32 find_memory_index(VULKAN_CONTEXT* context, u32 type_filter, u32 prope
 
 static void create_command_buffers(VULKAN_CONTEXT* context);
 static b8 recreate_swapchain(VULKAN_CONTEXT* context);
-static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, VULKAN_SHADER* shader, VULKAN_SHADER_STAGE_CONFIG config, VULKAN_SHADER_STAGE* shader_stage);
+static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, VULKAN_SHADER_STAGE_CONFIG config, VULKAN_SHADER_STAGE* shader_stage);
+static b8 vulkan_is_wgsl_file(const char* file_name);
 static b8 vulkan_buffer_copy_range_internal(VULKAN_CONTEXT* context, VkBuffer source, u64 source_offset, VkBuffer dest, u64 dest_offset, u64 size);
 
 #if YVULKAN_USE_CUSTOM_ALLOCATOR == 1
@@ -1837,13 +1838,22 @@ b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER* shader,
 
         // Add a binding for Samplers if used.
         if (internal_shader->instance_uniform_sampler_count > 0) {
-            u8 binding_index = set_config->binding_count;
-            set_config->bindings[binding_index].binding = binding_index;
-            set_config->bindings[binding_index].descriptorCount = internal_shader->instance_uniform_sampler_count;  // One descriptor per sampler.
-            set_config->bindings[binding_index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            set_config->bindings[binding_index].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-            set_config->sampler_binding_index = binding_index;
-            set_config->binding_count++;
+            // GLSL shaders read one array binding, WGSL ones have a variable, so a binding, per texture.
+            b8 is_wgsl = internal_shader->config.stage_count > 0 && vulkan_is_wgsl_file(internal_shader->config.stages[0].file_name);
+            u8 sampler_binding_count = is_wgsl ? internal_shader->instance_uniform_sampler_count : 1;
+            if (set_config->binding_count + sampler_binding_count > VULKAN_SHADER_MAX_BINDINGS) {
+                PRINT_ERROR("vulkan_renderer_shader_create: instance descriptor bindings (%u) exceed max %u.", set_config->binding_count + sampler_binding_count, VULKAN_SHADER_MAX_BINDINGS);
+                return false;
+            }
+            set_config->sampler_binding_index = set_config->binding_count;
+            for (u8 s = 0; s < sampler_binding_count; ++s) {
+                u8 binding_index = set_config->binding_count;
+                set_config->bindings[binding_index].binding = binding_index;
+                set_config->bindings[binding_index].descriptorCount = is_wgsl ? 1 : internal_shader->instance_uniform_sampler_count;
+                set_config->bindings[binding_index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                set_config->bindings[binding_index].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+                set_config->binding_count++;
+            }
         }
 
         // Increment the set counter.
@@ -1936,7 +1946,7 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
     // Create a module for each stage.
     yzero_memory(internal_shader->stages, sizeof(VULKAN_SHADER_STAGE) * VULKAN_SHADER_MAX_STAGES);
     for (u32 i = 0; i < internal_shader->config.stage_count; ++i) {
-        if (!vulkan_create_shader_module(context, internal_shader, internal_shader->config.stages[i], &internal_shader->stages[i])) {
+        if (!vulkan_create_shader_module(context, shader, internal_shader->config.stages[i], &internal_shader->stages[i])) {
             PRINT_ERROR("Unable to create %s shader module for '%s'. Shader will be destroyed.", internal_shader->config.stages[i].file_name, shader->name);
             return false;
         }
@@ -2333,8 +2343,7 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
 
         // Iterate samplers.
         if (internal->instance_uniform_sampler_count > 0) {
-            u8 sampler_binding_index = internal->config.descriptor_sets[DESC_SET_INDEX_INSTANCE].sampler_binding_index;
-            u32 total_sampler_count = internal->config.descriptor_sets[DESC_SET_INDEX_INSTANCE].bindings[sampler_binding_index].descriptorCount;
+            u32 total_sampler_count = internal->instance_uniform_sampler_count;
             b8 samplers_dirty = false;
             for (u32 i = 0; i < total_sampler_count; ++i) {
                 TEXTURE_MAP* map = internal->instance_states[s->bound_instance_id].instance_texture_maps[i];
@@ -2382,6 +2391,7 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
             }
 
             if (samplers_dirty) {
+                // With one binding per texture (WGSL), Vulkan continues the write into the following bindings.
                 VkWriteDescriptorSet sampler_descriptor = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
                 sampler_descriptor.dstSet = object_descriptor_set;
                 sampler_descriptor.dstBinding = descriptor_index;
@@ -2515,8 +2525,7 @@ b8 vulkan_renderer_shader_instance_resources_acquire(RENDERER_PLUGIN* plugin, SH
     VULKAN_SHADER_INSTANCE_STATE* instance_state = &internal->instance_states[*out_instance_id];
     // Only setup if the shader actually requires it.
     if (s->instance_texture_count > 0) {
-        u8 sampler_binding_index = internal->config.descriptor_sets[DESC_SET_INDEX_INSTANCE].sampler_binding_index;
-        u32 instance_texture_count = internal->config.descriptor_sets[DESC_SET_INDEX_INSTANCE].bindings[sampler_binding_index].descriptorCount;
+        u32 instance_texture_count = internal->instance_uniform_sampler_count;
         // Wipe out the memory for the entire array, even if it isn't all used.
         instance_state->instance_texture_maps = yallocate_aligned(sizeof(TEXTURE_MAP*) * s->instance_texture_count, 8, MEMORY_TAG_ARRAY);
         TEXTURE* default_texture = texture_system_get_default_texture();
@@ -3476,10 +3485,58 @@ b8 vulkan_renderer_draw_indexed_indirect(RENDERER_PLUGIN* plugin, RENDER_BUFFER*
 }
 
 #include "vulkan_shader_compiler.h"
-// True for precompiled SPIR-V stages, which skip the GLSL compiler.
-static b8 vulkan_is_spirv_file(const char* file_name) {
+#include "renderer/shader_preprocessor.h"
+
+static b8 vulkan_file_has_extension(const char* file_name, const char* extension) {
     u64 length = string_length(file_name);
-    return length > 4 && strings_equal(file_name + length - 4, ".spv");
+    u64 extension_length = string_length(extension);
+    return length > extension_length && strings_equal(file_name + length - extension_length, extension);
+}
+
+// True for precompiled SPIR-V stages, which skip the shader compilers.
+static b8 vulkan_is_spirv_file(const char* file_name) {
+    return vulkan_file_has_extension(file_name, ".spv");
+}
+
+static b8 vulkan_is_wgsl_file(const char* file_name) {
+    return vulkan_file_has_extension(file_name, ".wgsl");
+}
+
+/**
+ * Finds where the resources of a WGSL shader go in Vulkan. WGSL shaders use the WebGPU backend's order:
+ * a group for global uniforms, one for instance/local uniforms, then one with a sampler + texture pair per
+ * sampler uniform, in declaration order. A pair shares one combined image sampler descriptor.
+ */
+static u32 vulkan_wgsl_bindings_get(SHADER* shader, YNAGA_BINDING* out_bindings, u32 max_bindings) {
+    VULKAN_SHADER* internal = (VULKAN_SHADER*)shader->internal_data;
+    u32 count = 0;
+    u32 group = 0;
+    if (internal->global_uniform_count > 0) {
+        out_bindings[count++] = (YNAGA_BINDING){group++, 0, DESC_SET_INDEX_GLOBAL, 0};
+    }
+    if (internal->instance_uniform_count > 0 || internal->local_uniform_count > 0) {
+        out_bindings[count++] = (YNAGA_BINDING){group++, 0, DESC_SET_INDEX_INSTANCE, 0};
+    }
+
+    u32 pair = 0;
+    u32 set_sampler_count[2] = {0, 0};
+    u32 uniform_count = darray_length(shader->uniforms);
+    for (u32 i = 0; i < uniform_count; ++i) {
+        SHADER_UNIFORM* uniform = &shader->uniforms[i];
+        if (uniform->type != SHADER_UNIFORM_TYPE_SAMPLER && uniform->type != SHADER_UNIFORM_TYPE_CUBE_SAMPLER && uniform->type != SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+            continue;
+        }
+        if (count + 2 > max_bindings) {
+            PRINT_ERROR("Shader '%s' has too many samplers for WGSL.", shader->name);
+            break;
+        }
+        u32 set = uniform->scope == SHADER_SCOPE_GLOBAL ? DESC_SET_INDEX_GLOBAL : DESC_SET_INDEX_INSTANCE;
+        u32 vulkan_binding = internal->config.descriptor_sets[set].sampler_binding_index + set_sampler_count[set]++;
+        out_bindings[count++] = (YNAGA_BINDING){group, pair * 2, set, vulkan_binding};
+        out_bindings[count++] = (YNAGA_BINDING){group, pair * 2 + 1, set, vulkan_binding};
+        ++pair;
+    }
+    return count;
 }
 
 static b8 vulkan_create_shader_module_from_spirv(VULKAN_CONTEXT* context, const char* file_name, VULKAN_SHADER_STAGE* shader_stage) {
@@ -3518,20 +3575,20 @@ static b8 vulkan_create_shader_module_from_spirv(VULKAN_CONTEXT* context, const 
     return true;
 }
 
-static void vulkan_shader_stage_info_set(VULKAN_SHADER_STAGE* shader_stage, VkShaderStageFlagBits stage) {
+static void vulkan_shader_stage_info_set(VULKAN_SHADER_STAGE* shader_stage, VkShaderStageFlagBits stage, const char* entry_point) {
     yzero_memory(&shader_stage->shader_stage_create_info, sizeof(VkPipelineShaderStageCreateInfo));
     shader_stage->shader_stage_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     shader_stage->shader_stage_create_info.stage = stage;
     shader_stage->shader_stage_create_info.module = shader_stage->handle;
-    shader_stage->shader_stage_create_info.pName = "main";
+    shader_stage->shader_stage_create_info.pName = entry_point;
 }
 
-static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, VULKAN_SHADER* shader, VULKAN_SHADER_STAGE_CONFIG config, VULKAN_SHADER_STAGE* shader_stage) {
+static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, VULKAN_SHADER_STAGE_CONFIG config, VULKAN_SHADER_STAGE* shader_stage) {
     if (vulkan_is_spirv_file(config.file_name)) {
         if (!vulkan_create_shader_module_from_spirv(context, config.file_name, shader_stage)) {
             return false;
         }
-        vulkan_shader_stage_info_set(shader_stage, config.stage);
+        vulkan_shader_stage_info_set(shader_stage, config.stage, "main");
         return true;
     }
 
@@ -3562,11 +3619,30 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, VULKAN_SHADER* sh
             return false;
     }
     // Compile the shader to SPIR-V binary.
-    SpirVBinary spirv_resource = compileShaderToSPIRV_Vulkan(
-        glslang_stage,
-        text_resource.data,
-        config.file_name,
-        context->api_version_minor);
+    SpirVBinary spirv_resource = {0};
+    const char* entry_point = "main";
+    if (vulkan_is_wgsl_file(config.file_name)) {
+        b8 is_vertex = config.stage == VK_SHADER_STAGE_VERTEX_BIT;
+        entry_point = is_vertex ? "vs_main" : "fs_main";
+        YNAGA_BINDING bindings[2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES];
+        u32 binding_count = vulkan_wgsl_bindings_get(shader, bindings, 2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES);
+        if (shader_preprocess(text_resource.data, text_resource.data_size, "VULKAN")) {
+            spirv_resource = compileWGSLToSPIRV_Vulkan(
+                is_vertex ? YNAGA_STAGE_VERTEX : YNAGA_STAGE_FRAGMENT,
+                text_resource.data,
+                entry_point,
+                config.file_name,
+                bindings,
+                binding_count,
+                context->api_version_minor);
+        }
+    } else {
+        spirv_resource = compileShaderToSPIRV_Vulkan(
+            glslang_stage,
+            text_resource.data,
+            config.file_name,
+            context->api_version_minor);
+    }
     // Release the resource.
     resource_system_unload(&text_resource);
     if (spirv_resource.size == 0 || spirv_resource.words == 0) {
@@ -3586,7 +3662,7 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, VULKAN_SHADER* sh
         &shader_stage->handle));
 
     spirv_binary_free(&spirv_resource);
-    vulkan_shader_stage_info_set(shader_stage, config.stage);
+    vulkan_shader_stage_info_set(shader_stage, config.stage, entry_point);
 
     return true;
 }

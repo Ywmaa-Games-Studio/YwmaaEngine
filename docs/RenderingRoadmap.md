@@ -240,8 +240,25 @@ Run via Android Intent extras (`--es no_vsync 1 --es benchmark 60`, `present_mod
 - **Android dynamic swapchain count fix (`761fe7e`):** Mali creates 12 swapchain images initially and 13 on recreate — fixed across `vulkan_swapchain.c`, `vulkan_backend.c`, `render_view_system.c`, and `renderer_frontend.c`.
 - **Open mobile investigation items:** Vulkan's `post` pass reads `2.4–4.5 ms` at `2608×1220` (worth profiling half-res bloom bandwidth on tile-based GPUs), and `wgpu-native` timestamp period scaling on Mali/RADV needs investigation.
 
+### Meta Quest 3S Standalone OpenXR Benchmarks (`Adreno (TM) 740`, stereo 2 × 1680×1760, `ReleaseFast`)
+
+Run from `zig-out/bin/YwmaaEngineXR.apk` via Intent extras (`--es cubes N [--es gpu_cull 1] [--es hiz 1] --es benchmark 60`) on **Quest 3S** (`340YC10GCT01XX`, Vulkan `1.2`, `dynamic_rendering=1, sync2=1, bindless=1, mdi=1, indirect_count=1, timestamps=1`, HDR Bloom + ACES). The OpenXR frame loop is paced by the headset compositor (~72 Hz), so FPS tops out around 72–74.
+
+| Cubes | Cull | Hi-Z | FPS | Frame avg / p50 / p95 (ms) | CPU `views` (ms) | GPU total (ms, both eyes) |
+| ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 100k | CPU | Off | 74.0 | 13.52 / 13.52 / 23.71 | 4.916 | 4.969 |
+| 100k | **GPU** | Off | 73.0 | 13.58 / 13.69 / 18.66 | **0.526** | 5.459 |
+| 1M | GPU | Off | 53.0 | 20.98 / 22.72 / 31.12 | 0.398 | 20.037 |
+| 1M | **GPU** | **On** | **71.0** | **13.93 / 13.48 / 18.97** | 0.466 | **6.628** |
+
+**Key Quest 3S Takeaways:**
+- **At 100k cubes,** compute frustum culling cuts CPU `views` recording by **9.3×** (`4.916 → 0.526 ms`). FPS is capped by the compositor either way, but the GPU path leaves much more CPU headroom per frame.
+- **At 1M cubes,** Hi-Z occlusion culling brings the headset back to its display rate: **53.0 → 71.0 FPS (+34%)**, with GPU frame time down **3.0×** (`20.04 → 6.63 ms`) and p50 frame time down from `22.72` to `13.48 ms`. Without Hi-Z, 1M cubes misses the 13.9 ms VR frame budget.
+- **Recommended Quest default:** GPU culling + Hi-Z on, matching the Mali recommendation.
+- **Known gaps:** In stereo, only the total GPU frame timestamp is reported; the per-pass `world`/`post`/`ui` timestamps read `0.000`. One cold launch shut down right after init (session only reached `IDLE`, no frames); an immediate relaunch worked. Worth investigating as an OpenXR launch race.
+
 ### Next Recommended Milestones
 - **Track 3 P5:** Single-source shaders with Slang (`slangc` offline `.spv` + `.wgsl` pilot → migration).
 - **Modern Lighting & AA:** Clustered / Forward+ lighting, SSAO/GTAO, and FXAA/TAA.
-- **Standalone Quest OpenXR Test:** Run `zig-out/bin/YwmaaEngineXR.apk` once a headset is connected.
+- **Quest OpenXR Follow-ups:** Per-pass stereo GPU timestamps, the cold-launch `IDLE` shutdown race, and the `yvar 'vsync'` lookup error on XR boot.
 - **Memory & Mobile Polish:** Dynamic/on-demand geometry buffers, `wgpu-native` timestamp period investigation, and bottom HUD padding on `2608×1220` displays.

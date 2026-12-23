@@ -464,6 +464,8 @@ typedef struct VULKAN_CONTEXT {
 
     /** @brief Pool of compute pipelines indexed by RHI_COMPUTE_PIPELINE.id - 1. */
     VULKAN_COMPUTE_PIPELINE compute_pipelines[VULKAN_MAX_COMPUTE_PIPELINES];
+    /** @brief Lazy nearest/clamp sampler used when compute shaders sample depth textures. */
+    VkSampler compute_point_sampler;
 
     /** @brief Optional bindless Multi-Draw Indirect world rendering state (VULKAN_MDI_STATE*). */
     void* mdi_state;

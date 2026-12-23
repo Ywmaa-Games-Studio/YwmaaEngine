@@ -22,6 +22,11 @@ void gpu_driven_frustum_pack(
     out_uniform->bucket_count = bucket_count;
     out_uniform->pad0 = 0;
     out_uniform->pad1 = 0;
+    out_uniform->prev_view_proj = Matrice4_identity();
+    out_uniform->hiz_enabled = 0;
+    out_uniform->hiz_slot_offset_floats = 0;
+    out_uniform->hiz_width = GPU_HIZ_BASE_WIDTH;
+    out_uniform->hiz_height = GPU_HIZ_BASE_HEIGHT;
 }
 
 b8 gpu_driven_aabb_in_frustum(
@@ -122,7 +127,7 @@ b8 gpu_driven_culler_create(GPU_DRIVEN_CULLER* out_culler) {
     desc.name = "gpu_driven_cull";
     desc.shader_path_base = "shaders/builtin.cull.compute";
     desc.entry_point = "main";
-    desc.binding_count = 5;
+    desc.binding_count = 6;
     desc.bindings[0].binding = 0;
     desc.bindings[0].type = RHI_COMPUTE_BINDING_UNIFORM_BUFFER;
     desc.bindings[1].binding = 1;
@@ -133,6 +138,8 @@ b8 gpu_driven_culler_create(GPU_DRIVEN_CULLER* out_culler) {
     desc.bindings[3].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
     desc.bindings[4].binding = 4;
     desc.bindings[4].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
+    desc.bindings[5].binding = 5;
+    desc.bindings[5].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ;
 
     out_culler->pipeline = renderer_compute_pipeline_create(&desc);
     if (!RHI_HANDLE_IS_VALID(out_culler->pipeline)) {
@@ -170,26 +177,28 @@ b8 gpu_driven_culler_dispatch_slice(
     RENDER_BUFFER* visible_indices_ssbo,
     u64 visible_offset,
     u64 visible_size,
+    RENDER_BUFFER* hiz_ssbo,
     u32 instance_count) {
     if (!culler || !culler->initialized || !RHI_HANDLE_IS_VALID(culler->pipeline)) {
         return false;
     }
-    if (!frustum_ubo || !instances_ssbo || !buckets_ssbo || !indirect_buf || !visible_indices_ssbo) {
+    if (!frustum_ubo || !instances_ssbo || !buckets_ssbo || !indirect_buf || !visible_indices_ssbo || !hiz_ssbo) {
         return false;
     }
     if (instance_count == 0) {
         return true;
     }
 
-    RHI_COMPUTE_BINDING bindings[5] = {
-        {0, frustum_ubo, frustum_offset, frustum_size},
-        {1, instances_ssbo, instances_offset, instances_size},
-        {2, buckets_ssbo, buckets_offset, buckets_size},
-        {3, indirect_buf, indirect_offset, indirect_size},
-        {4, visible_indices_ssbo, visible_offset, visible_size},
+    RHI_COMPUTE_BINDING bindings[6] = {
+        {0, frustum_ubo, frustum_offset, frustum_size, 0},
+        {1, instances_ssbo, instances_offset, instances_size, 0},
+        {2, buckets_ssbo, buckets_offset, buckets_size, 0},
+        {3, indirect_buf, indirect_offset, indirect_size, 0},
+        {4, visible_indices_ssbo, visible_offset, visible_size, 0},
+        {5, hiz_ssbo, 0, 0, 0},
     };
     u32 groups_x = (instance_count + GPU_DRIVEN_CULL_WORKGROUP_SIZE - 1u) / GPU_DRIVEN_CULL_WORKGROUP_SIZE;
-    return renderer_compute_dispatch(culler->pipeline, bindings, 5, groups_x, 1, 1);
+    return renderer_compute_dispatch(culler->pipeline, bindings, 6, groups_x, 1, 1);
 }
 
 b8 gpu_driven_culler_dispatch(
@@ -207,7 +216,94 @@ b8 gpu_driven_culler_dispatch(
         buckets_ssbo, 0, 0,
         indirect_buf, 0, 0,
         visible_indices_ssbo, 0, 0,
+        visible_indices_ssbo,
         instance_count);
+}
+
+b8 gpu_hiz_builder_create(GPU_HIZ_BUILDER* out_builder) {
+    if (!out_builder) {
+        return false;
+    }
+    out_builder->build_pipeline.id = RHI_HANDLE_INVALID_ID;
+    out_builder->reduce_pipeline.id = RHI_HANDLE_INVALID_ID;
+    out_builder->initialized = false;
+
+    RHI_COMPUTE_PIPELINE_DESC build_desc = {0};
+    build_desc.name = "gpu_hiz_build";
+    build_desc.shader_path_base = "shaders/builtin.hiz_build.compute";
+    build_desc.entry_point = "main";
+    build_desc.binding_count = 3;
+    build_desc.bindings[0].binding = 0;
+    build_desc.bindings[0].type = RHI_COMPUTE_BINDING_UNIFORM_BUFFER;
+    build_desc.bindings[1].binding = 1;
+    build_desc.bindings[1].type = RHI_COMPUTE_BINDING_SAMPLED_DEPTH_TEXTURE;
+    build_desc.bindings[2].binding = 2;
+    build_desc.bindings[2].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
+
+    out_builder->build_pipeline = renderer_compute_pipeline_create(&build_desc);
+    if (!RHI_HANDLE_IS_VALID(out_builder->build_pipeline)) {
+        return false;
+    }
+
+    RHI_COMPUTE_PIPELINE_DESC reduce_desc = {0};
+    reduce_desc.name = "gpu_hiz_reduce";
+    reduce_desc.shader_path_base = "shaders/builtin.hiz_reduce.compute";
+    reduce_desc.entry_point = "main";
+    reduce_desc.binding_count = 2;
+    reduce_desc.bindings[0].binding = 0;
+    reduce_desc.bindings[0].type = RHI_COMPUTE_BINDING_UNIFORM_BUFFER;
+    reduce_desc.bindings[1].binding = 1;
+    reduce_desc.bindings[1].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
+
+    out_builder->reduce_pipeline = renderer_compute_pipeline_create(&reduce_desc);
+    if (!RHI_HANDLE_IS_VALID(out_builder->reduce_pipeline)) {
+        renderer_compute_pipeline_destroy(out_builder->build_pipeline);
+        out_builder->build_pipeline.id = RHI_HANDLE_INVALID_ID;
+        return false;
+    }
+
+    out_builder->initialized = true;
+    return true;
+}
+
+void gpu_hiz_builder_destroy(GPU_HIZ_BUILDER* builder) {
+    if (!builder) {
+        return;
+    }
+    if (RHI_HANDLE_IS_VALID(builder->reduce_pipeline)) {
+        renderer_compute_pipeline_destroy(builder->reduce_pipeline);
+    }
+    if (RHI_HANDLE_IS_VALID(builder->build_pipeline)) {
+        renderer_compute_pipeline_destroy(builder->build_pipeline);
+    }
+    builder->build_pipeline.id = RHI_HANDLE_INVALID_ID;
+    builder->reduce_pipeline.id = RHI_HANDLE_INVALID_ID;
+    builder->initialized = false;
+}
+
+b8 gpu_hiz_builder_dispatch(
+    GPU_HIZ_BUILDER* builder,
+    RENDER_BUFFER* build_ubo,
+    u64 ubo_offset,
+    u64 ubo_size,
+    TEXTURE* depth_texture,
+    RENDER_BUFFER* hiz_ssbo) {
+    if (!builder || !builder->initialized || !build_ubo || !depth_texture || !hiz_ssbo) {
+        return false;
+    }
+    RHI_COMPUTE_BINDING build_bindings[3] = {
+        {0, build_ubo, ubo_offset, ubo_size, 0},
+        {1, 0, 0, 0, depth_texture},
+        {2, hiz_ssbo, 0, 0, 0},
+    };
+    if (!renderer_compute_dispatch(builder->build_pipeline, build_bindings, 3, 16u, 8u, 1u)) {
+        return false;
+    }
+    RHI_COMPUTE_BINDING reduce_bindings[2] = {
+        {0, build_ubo, ubo_offset, ubo_size, 0},
+        {1, hiz_ssbo, 0, 0, 0},
+    };
+    return renderer_compute_dispatch(builder->reduce_pipeline, reduce_bindings, 2, 1u, 1u, 1u);
 }
 
 b8 gpu_cube_culler_create(GPU_CUBE_CULLER* out_culler) {
@@ -221,7 +317,7 @@ b8 gpu_cube_culler_create(GPU_CUBE_CULLER* out_culler) {
     desc.name = "gpu_cube_cull";
     desc.shader_path_base = "shaders/builtin.cube_cull.compute";
     desc.entry_point = "main";
-    desc.binding_count = 4;
+    desc.binding_count = 5;
     desc.bindings[0].binding = 0;
     desc.bindings[0].type = RHI_COMPUTE_BINDING_UNIFORM_BUFFER;
     desc.bindings[1].binding = 1;
@@ -230,6 +326,8 @@ b8 gpu_cube_culler_create(GPU_CUBE_CULLER* out_culler) {
     desc.bindings[2].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
     desc.bindings[3].binding = 3;
     desc.bindings[3].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
+    desc.bindings[4].binding = 4;
+    desc.bindings[4].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ;
 
     out_culler->pipeline = renderer_compute_pipeline_create(&desc);
     if (!RHI_HANDLE_IS_VALID(out_culler->pipeline)) {
@@ -260,25 +358,27 @@ b8 gpu_cube_culler_dispatch_slice(
     u64 indirect_offset,
     u64 indirect_size,
     RENDER_BUFFER* visible_indices_ssbo,
+    RENDER_BUFFER* hiz_ssbo,
     u32 cube_count) {
     if (!culler || !culler->initialized || !RHI_HANDLE_IS_VALID(culler->pipeline)) {
         return false;
     }
-    if (!cull_ubo || !instances_ssbo || !indirect_buf || !visible_indices_ssbo) {
+    if (!cull_ubo || !instances_ssbo || !indirect_buf || !visible_indices_ssbo || !hiz_ssbo) {
         return false;
     }
     if (cube_count == 0) {
         return true;
     }
 
-    RHI_COMPUTE_BINDING bindings[4] = {
-        {0, cull_ubo, cull_offset, cull_size},
-        {1, instances_ssbo, 0, 0},
-        {2, indirect_buf, indirect_offset, indirect_size},
-        {3, visible_indices_ssbo, 0, 0},
+    RHI_COMPUTE_BINDING bindings[5] = {
+        {0, cull_ubo, cull_offset, cull_size, 0},
+        {1, instances_ssbo, 0, 0, 0},
+        {2, indirect_buf, indirect_offset, indirect_size, 0},
+        {3, visible_indices_ssbo, 0, 0, 0},
+        {4, hiz_ssbo, 0, 0, 0},
     };
     u32 groups_x = (cube_count + GPU_DRIVEN_CULL_WORKGROUP_SIZE - 1u) / GPU_DRIVEN_CULL_WORKGROUP_SIZE;
-    return renderer_compute_dispatch(culler->pipeline, bindings, 4, groups_x, 1, 1);
+    return renderer_compute_dispatch(culler->pipeline, bindings, 5, groups_x, 1, 1);
 }
 
 void gpu_cube_unit_mesh_get(

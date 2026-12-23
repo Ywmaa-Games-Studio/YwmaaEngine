@@ -253,6 +253,14 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         }
         ui_tooltip("Cull world meshes in a compute shader and draw via indirect commands");
 
+        if (ui_checkbox("Hi-Z occlusion culling (compute)", &gfx.hiz_occlusion_enabled)) {
+            if (gfx.hiz_occlusion_enabled) {
+                gfx.gpu_culling_enabled = true;
+            }
+            changed = true;
+        }
+        ui_tooltip("Build 256x128 Hi-Z depth pyramid from previous frame and cull occluded meshes/cubes (requires GPU culling)");
+
         if (ui_checkbox("Bindless Multi-Draw Indirect (Vulkan)", &gfx.bindless_mdi_enabled)) {
             changed = true;
         }

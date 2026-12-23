@@ -344,7 +344,7 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
             swapchain_extent.height,
             context->device.depth_format,
             VK_IMAGE_TILING_OPTIMAL,
-            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
             true,
             VK_IMAGE_ASPECT_DEPTH_BIT,
@@ -361,6 +361,7 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
             false,
             image,
             &context->swapchain.depth_textures[i]);
+        context->swapchain.depth_textures[i].flags |= TEXTURE_FLAG_DEPTH;
     }
 
     PRINT_INFO("Swapchain created successfully.");

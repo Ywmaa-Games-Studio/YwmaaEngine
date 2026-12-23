@@ -8,6 +8,7 @@ extern fn platform_xr_request() void;
 extern fn engine_stress_rebuild_set(count: u32) void;
 extern fn engine_stress_swap_set(count: u32) void;
 extern fn engine_gpu_cull_set(enabled: bool) void;
+extern fn engine_hiz_occlusion_set(enabled: bool) void;
 extern fn engine_vulkan_legacy_set(enabled: bool) void;
 extern fn engine_gpu_preference_set(preference: u32) void;
 extern fn engine_cube_stress_set(count: u32) void;
@@ -101,6 +102,8 @@ pub fn main(init: std.process.Init) !void {
             engine_stress_swap_set(count);
         } else if (std.mem.eql(u8, arg, "--gpu-cull")) {
             engine_gpu_cull_set(true);
+        } else if (std.mem.eql(u8, arg, "--hiz")) {
+            engine_hiz_occlusion_set(true);
         } else if (std.mem.eql(u8, arg, "--vulkan-legacy")) {
             engine_vulkan_legacy_set(true);
         } else if (std.mem.startsWith(u8, arg, "--gpu=")) {

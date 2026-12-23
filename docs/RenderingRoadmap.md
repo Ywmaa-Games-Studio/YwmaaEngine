@@ -147,7 +147,25 @@ RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
 
 ### Out of Scope / Deferred
 - **OpenXR on WebGPU:** Not supported natively by OpenXR; XR remains Vulkan-only.
-- **Hi-Z Occlusion Culling:** Deferred until post-P7 (skip occlusion culling for 1 frame after any renderer rebuild).
+
+### Hi-Z Occlusion Culling (Post-P7) *(done)*
+- **Present-Mode Fix (`3df27f9`):** Vulkan uncapped mode (`!VSYNC`) now falls back `IMMEDIATE → MAILBOX → FIFO` (matching WebGPU), dropping RTX 3070 100k-cube `p50` from `6.86 ms` to `4.55 ms` (`145.8 → 166.3 FPS`).
+- **2-Dispatch Compute Hi-Z Pyramid (`256×128`, 9 mips, 2 ping-pong slots):** `builtin.hiz_build.compute` (Mips 0..4 in shared memory) + `builtin.hiz_reduce.compute` (Mips 5..8 in a single workgroup) across both **Vulkan** (1.3 dynamic rendering & 1.1/1.2 legacy) and **WebGPU** (native & Web).
+- **Conservative Previous-Frame Reprojection:** Added to both `builtin.cull.compute` (world meshes/MDI) and `builtin.cube_cull.compute` (1M-cube stress scene) with automatic 1-frame skip after boot, resize, rebuild, or backend swap.
+- **Controls:** **Settings → Graphics → Hi-Z occlusion culling (compute)** toggle and `--hiz` CLI flag.
+
+#### Measured `ReleaseFast` Hi-Z Impact on 1,000,000 Cubes (`--no-vsync --benchmark=60`, 1280×720)
+
+| Backend | GPU | Hi-Z | FPS | Frame avg / p50 (ms) | GPU total / `world` (ms) | Speedup |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| Vulkan | RTX 3070 (Discrete) | Off | 143.1 | 6.99 / 6.50 | 2.296 / 2.041 | — |
+| Vulkan | RTX 3070 (Discrete) | **On** | **178.5** | **5.60 / 4.35** | **0.421 / 0.344** | **5.9× `world` GPU** |
+| Vulkan | RADV Renoir (Integrated) | Off | 113.1 | 8.84 / 10.87 | 9.748 / 8.578 | — |
+| Vulkan | RADV Renoir (Integrated) | **On** | **185.3** | **5.40 / 5.62** | **4.670 / 3.532** | **2.4× `world` GPU (+64% FPS)** |
+| WebGPU | RTX 3070 (Discrete) | Off | 188.6 | 5.30 / 5.58 | 2.372 / 2.057 | — |
+| WebGPU | RTX 3070 (Discrete) | **On** | **265.0** | **3.77 / 3.41** | **0.464 / 0.314** | **6.6× `world` GPU (+40% FPS)** |
+| WebGPU | RADV Renoir (Integrated) | Off | 153.2 | 6.53 / 7.13 | 0.732 / 0.652 | — |
+| WebGPU | RADV Renoir (Integrated) | **On** | **204.3** | **4.90 / 4.25** | **0.340 / 0.249** | **2.6× `world` GPU (+33% FPS)** |
 
 ### Architectural Spinoffs (Embedded/Robotics & Networked Games)
 - **Embedded & Robotics:**

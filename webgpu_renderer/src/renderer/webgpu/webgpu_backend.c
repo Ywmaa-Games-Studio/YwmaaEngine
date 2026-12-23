@@ -2431,9 +2431,15 @@ RHI_COMPUTE_PIPELINE webgpu_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
         yzero_memory(&layout_entries[i], sizeof(WGPUBindGroupLayoutEntry));
         layout_entries[i].binding = desc->bindings[i].binding;
         layout_entries[i].visibility = WGPUShaderStage_Compute;
-        layout_entries[i].buffer.type = webgpu_compute_binding_type(desc->bindings[i].type);
-        layout_entries[i].buffer.hasDynamicOffset = false;
-        layout_entries[i].buffer.minBindingSize = 0;
+        if (desc->bindings[i].type == RHI_COMPUTE_BINDING_SAMPLED_DEPTH_TEXTURE) {
+            layout_entries[i].texture.sampleType = WGPUTextureSampleType_Depth;
+            layout_entries[i].texture.viewDimension = WGPUTextureViewDimension_2D;
+            layout_entries[i].texture.multisampled = false;
+        } else {
+            layout_entries[i].buffer.type = webgpu_compute_binding_type(desc->bindings[i].type);
+            layout_entries[i].buffer.hasDynamicOffset = false;
+            layout_entries[i].buffer.minBindingSize = 0;
+        }
     }
 
     const char* label = (desc->name && desc->name[0]) ? desc->name : file_name;
@@ -2531,16 +2537,37 @@ b8 webgpu_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELIN
         WGPUBindGroupEntry entries[RHI_COMPUTE_MAX_BINDINGS];
         for (u32 i = 0; i < binding_count; ++i) {
             const RHI_COMPUTE_BINDING* b = &bindings[i];
-            if (!b->buffer || !b->buffer->internal_data) {
-                PRINT_ERROR("webgpu_renderer_compute_dispatch: binding %u has invalid buffer.", b->binding);
+            E_RHI_COMPUTE_BINDING_TYPE binding_type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ;
+            b8 found_layout = false;
+            for (u32 j = 0; j < slot->binding_count; ++j) {
+                if (slot->bindings[j].binding == b->binding) {
+                    binding_type = slot->bindings[j].type;
+                    found_layout = true;
+                    break;
+                }
+            }
+            if (!found_layout) {
+                PRINT_ERROR("webgpu_renderer_compute_dispatch: binding %u not declared in pipeline layout.", b->binding);
                 return false;
             }
-            WEBGPU_BUFFER* wgpu_buf = (WEBGPU_BUFFER*)b->buffer->internal_data;
             yzero_memory(&entries[i], sizeof(WGPUBindGroupEntry));
             entries[i].binding = b->binding;
-            entries[i].buffer = wgpu_buf->handle;
-            entries[i].offset = b->offset;
-            entries[i].size = (b->size == 0) ? (b->buffer->total_size - b->offset) : b->size;
+            if (binding_type == RHI_COMPUTE_BINDING_SAMPLED_DEPTH_TEXTURE) {
+                if (!b->texture || !b->texture->internal_data) {
+                    PRINT_ERROR("webgpu_renderer_compute_dispatch: binding %u has invalid texture.", b->binding);
+                    return false;
+                }
+                entries[i].textureView = ((WEBGPU_IMAGE*)b->texture->internal_data)->view;
+            } else {
+                if (!b->buffer || !b->buffer->internal_data) {
+                    PRINT_ERROR("webgpu_renderer_compute_dispatch: binding %u has invalid buffer.", b->binding);
+                    return false;
+                }
+                WEBGPU_BUFFER* wgpu_buf = (WEBGPU_BUFFER*)b->buffer->internal_data;
+                entries[i].buffer = wgpu_buf->handle;
+                entries[i].offset = b->offset;
+                entries[i].size = (b->size == 0) ? (b->buffer->total_size - b->offset) : b->size;
+            }
         }
         WGPUBindGroupDescriptor bg_desc = {0};
         bg_desc.label = (WGPUStringView){"Compute dispatch bind group", sizeof("Compute dispatch bind group") - 1};
@@ -2974,7 +3001,7 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
         context->framebuffer_width,
         context->framebuffer_height,
         context->depth_format,
-        WGPUTextureUsage_RenderAttachment,
+        WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding,
         true,
         WGPUTextureAspect_DepthOnly,
         depth_image);
@@ -2990,6 +3017,7 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
         false,
         depth_image,
         context->depth_texture);
+    context->depth_texture->flags |= TEXTURE_FLAG_DEPTH;
 
     if (!context->depth_texture) {
         PRINT_ERROR("Failed to create depth texture view.");

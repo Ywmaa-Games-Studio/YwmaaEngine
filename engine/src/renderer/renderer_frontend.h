@@ -575,6 +575,7 @@ typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 pbr_enabled;
     b8 ibl_enabled;
     b8 gpu_culling_enabled;
+    b8 hiz_occlusion_enabled;
     b8 bindless_mdi_enabled;
     f32 ibl_intensity;
     u32 tonemap_mode;       // 0 = ACES Filmic, 1 = Reinhard, 2 = Off (Passthrough)

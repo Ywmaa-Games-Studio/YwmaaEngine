@@ -436,6 +436,10 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
             vulkan_renderer_compute_pipeline_destroy(plugin, (RHI_COMPUTE_PIPELINE){i + 1});
         }
     }
+    if (context->compute_point_sampler) {
+        vkDestroySampler(context->device.logical_device, context->compute_point_sampler, context->allocator);
+        context->compute_point_sampler = 0;
+    }
     //END Destroy any remaining compute pipelines.
 
     // Bindless MDI world pipeline & descriptor resources
@@ -3532,6 +3536,8 @@ static VkDescriptorType vulkan_compute_binding_type(E_RHI_COMPUTE_BINDING_TYPE t
         case RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ:
         case RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE:
             return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        case RHI_COMPUTE_BINDING_SAMPLED_DEPTH_TEXTURE:
+            return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         default:
             return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     }
@@ -3600,6 +3606,7 @@ RHI_COMPUTE_PIPELINE vulkan_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
     VkDescriptorSetLayoutBinding layout_bindings[RHI_COMPUTE_MAX_BINDINGS];
     u32 ubo_count = 0;
     u32 ssbo_count = 0;
+    u32 sampler_count = 0;
     for (u32 i = 0; i < desc->binding_count; ++i) {
         slot->bindings[i] = desc->bindings[i];
         yzero_memory(&layout_bindings[i], sizeof(VkDescriptorSetLayoutBinding));
@@ -3609,6 +3616,8 @@ RHI_COMPUTE_PIPELINE vulkan_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
         layout_bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         if (layout_bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
             ubo_count++;
+        } else if (layout_bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+            sampler_count++;
         } else {
             ssbo_count++;
         }
@@ -3659,7 +3668,7 @@ RHI_COMPUTE_PIPELINE vulkan_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
     }
 
     if (desc->binding_count > 0) {
-        VkDescriptorPoolSize pool_sizes[2];
+        VkDescriptorPoolSize pool_sizes[3];
         u32 pool_size_count = 0;
         if (ubo_count > 0) {
             pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -3669,6 +3678,11 @@ RHI_COMPUTE_PIPELINE vulkan_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
         if (ssbo_count > 0) {
             pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             pool_sizes[pool_size_count].descriptorCount = ssbo_count * VULKAN_MAX_SWAPCHAIN_IMAGES;
+            pool_size_count++;
+        }
+        if (sampler_count > 0) {
+            pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            pool_sizes[pool_size_count].descriptorCount = sampler_count * VULKAN_MAX_SWAPCHAIN_IMAGES;
             pool_size_count++;
         }
 
@@ -3763,15 +3777,12 @@ b8 vulkan_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELIN
 
     if (binding_count > 0) {
         VkDescriptorBufferInfo buffer_infos[RHI_COMPUTE_MAX_BINDINGS];
+        VkDescriptorImageInfo image_infos[RHI_COMPUTE_MAX_BINDINGS];
         VkWriteDescriptorSet writes[RHI_COMPUTE_MAX_BINDINGS];
         u32 write_count = 0;
 
         for (u32 i = 0; i < binding_count; ++i) {
             const RHI_COMPUTE_BINDING* b = &bindings[i];
-            if (!b->buffer || !b->buffer->internal_data) {
-                PRINT_ERROR("vulkan_renderer_compute_dispatch: binding %u has invalid buffer.", b->binding);
-                return false;
-            }
             VkDescriptorType desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             b8 found_layout = false;
             for (u32 j = 0; j < slot->binding_count; ++j) {
@@ -3786,18 +3797,50 @@ b8 vulkan_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELIN
                 return false;
             }
 
-            VULKAN_BUFFER* vk_buf = (VULKAN_BUFFER*)b->buffer->internal_data;
-            buffer_infos[write_count].buffer = vk_buf->handle;
-            buffer_infos[write_count].offset = b->offset;
-            buffer_infos[write_count].range = (b->size == 0) ? (b->buffer->total_size - b->offset) : b->size;
-
             yzero_memory(&writes[write_count], sizeof(VkWriteDescriptorSet));
             writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[write_count].dstSet = dst_set;
             writes[write_count].dstBinding = b->binding;
             writes[write_count].descriptorCount = 1;
             writes[write_count].descriptorType = desc_type;
-            writes[write_count].pBufferInfo = &buffer_infos[write_count];
+
+            if (desc_type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+                if (!b->texture || !b->texture->internal_data) {
+                    PRINT_ERROR("vulkan_renderer_compute_dispatch: binding %u has invalid texture.", b->binding);
+                    return false;
+                }
+                if (!context->compute_point_sampler) {
+                    VkSamplerCreateInfo samp_info = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+                    samp_info.magFilter = VK_FILTER_NEAREST;
+                    samp_info.minFilter = VK_FILTER_NEAREST;
+                    samp_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+                    samp_info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+                    samp_info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+                    samp_info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+                    samp_info.anisotropyEnable = VK_FALSE;
+                    samp_info.maxAnisotropy = 1.0f;
+                    samp_info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+                    if (!vulkan_result_is_success(vkCreateSampler(context->device.logical_device, &samp_info, context->allocator, &context->compute_point_sampler))) {
+                        PRINT_ERROR("vulkan_renderer_compute_dispatch: failed to create compute point sampler.");
+                        return false;
+                    }
+                }
+                VULKAN_IMAGE* vk_img = (VULKAN_IMAGE*)b->texture->internal_data;
+                image_infos[write_count].sampler = context->compute_point_sampler;
+                image_infos[write_count].imageView = vk_img->view;
+                image_infos[write_count].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                writes[write_count].pImageInfo = &image_infos[write_count];
+            } else {
+                if (!b->buffer || !b->buffer->internal_data) {
+                    PRINT_ERROR("vulkan_renderer_compute_dispatch: binding %u has invalid buffer.", b->binding);
+                    return false;
+                }
+                VULKAN_BUFFER* vk_buf = (VULKAN_BUFFER*)b->buffer->internal_data;
+                buffer_infos[write_count].buffer = vk_buf->handle;
+                buffer_infos[write_count].offset = b->offset;
+                buffer_infos[write_count].range = (b->size == 0) ? (b->buffer->total_size - b->offset) : b->size;
+                writes[write_count].pBufferInfo = &buffer_infos[write_count];
+            }
             write_count++;
         }
 

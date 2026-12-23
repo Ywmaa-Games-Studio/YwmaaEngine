@@ -10,8 +10,12 @@ static u8 test_gpu_driven_struct_alignment(void) {
     expect_should_be(20, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
     expect_should_be(112, sizeof(GPU_INSTANCE_DATA));
     expect_should_be(0, sizeof(GPU_INSTANCE_DATA) % 16);
-    expect_should_be(112, sizeof(GPU_FRUSTUM_UNIFORM));
+    expect_should_be(192, sizeof(GPU_FRUSTUM_UNIFORM));
     expect_should_be(0, sizeof(GPU_FRUSTUM_UNIFORM) % 16);
+    expect_should_be(192, sizeof(GPU_CUBE_CULL_UNIFORM));
+    expect_should_be(0, sizeof(GPU_CUBE_CULL_UNIFORM) % 16);
+    expect_should_be(16, sizeof(GPU_HIZ_BUILD_UNIFORM));
+    expect_should_be(0, (GPU_HIZ_SLOT_FLOATS * sizeof(f32)) % 256);
     return true;
 }
 

@@ -120,6 +120,8 @@ YAPI void engine_vsync_default_set(b8 enabled);
 YAPI b8 engine_vsync_default_get(void);
 /** @brief Overrides bindless MDI enablement (used by --no-mdi). */
 YAPI void engine_bindless_mdi_set(b8 enabled);
+/** @brief Enables or disables Hi-Z occlusion culling (used by --hiz). */
+YAPI void engine_hiz_occlusion_set(b8 enabled);
 /** @brief Retrieves the outcome of the most recent rebuild/swap run, if any. */
 YAPI b8 engine_renderer_last_rebuild_status(u32* out_count, u32* out_failures, u64* out_max_leaked);
 #ifdef YPLATFORM_WEB

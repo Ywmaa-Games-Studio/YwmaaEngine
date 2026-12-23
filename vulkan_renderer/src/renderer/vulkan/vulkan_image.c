@@ -133,7 +133,7 @@ static void vulkan_rhi_state_to_sync2(
             break;
         case RHI_RESOURCE_STATE_SHADER_READ:
             *out_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            *out_stage = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            *out_stage = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             *out_access = VK_ACCESS_2_SHADER_READ_BIT;
             break;
         case RHI_RESOURCE_STATE_COLOR_ATTACHMENT:

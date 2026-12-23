@@ -238,6 +238,7 @@ typedef struct RHI_COMPUTE_BINDING {
     RENDER_BUFFER* buffer;
     u64 offset;
     u64 size;
+    TEXTURE* texture;
 } RHI_COMPUTE_BINDING;
 
 #define RHI_MDI_MAX_POINT_LIGHTS 10

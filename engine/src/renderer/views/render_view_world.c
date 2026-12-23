@@ -75,7 +75,37 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     u32 cube_slot_count;
     b8 cube_ready;
     //END Lazy 1M-cube GPU-driven stress scene state.
+
+    //START Hi-Z depth pyramid occlusion culling state (2 ping-pong slots).
+    GPU_HIZ_BUILDER hiz_builder;
+    RENDER_BUFFER hiz_pyramid_ssbo;
+    RENDER_BUFFER hiz_build_ubo;
+    Matrice4 hiz_prev_view_proj;
+    u32 hiz_last_slot;
+    u32 hiz_next_slot;
+    b8 hiz_ready;
+    b8 hiz_history_valid;
+    //END Hi-Z depth pyramid occlusion culling state.
 } RENDER_VIEW_WORLD_INTERNAL_DATA;
+
+static void world_hiz_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
+    if (!data) {
+        return;
+    }
+    gpu_hiz_builder_destroy(&data->hiz_builder);
+    if (data->hiz_pyramid_ssbo.internal_data) {
+        renderer_renderbuffer_unbind(&data->hiz_pyramid_ssbo);
+        renderer_renderbuffer_destroy(&data->hiz_pyramid_ssbo);
+    }
+    if (data->hiz_build_ubo.internal_data) {
+        renderer_renderbuffer_unbind(&data->hiz_build_ubo);
+        renderer_renderbuffer_destroy(&data->hiz_build_ubo);
+    }
+    data->hiz_ready = false;
+    data->hiz_history_valid = false;
+    data->hiz_last_slot = 0;
+    data->hiz_next_slot = 0;
+}
 
 static void world_cube_stress_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
     if (!data) {
@@ -533,7 +563,7 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         } else {
             PRINT_WARNING("render_view_world_on_create: GPU-driven culler setup failed; falling back to CPU culling.");
             world_gpu_cull_destroy(data);
-        world_cube_stress_destroy(data);
+            world_cube_stress_destroy(data);
         }
         if (data->gpu_cull_ready) {
             const u64 shadow_ind_total = (u64)data->cull_slot_count * SHADOW_MAP_CASCADE_COUNT * (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND);
@@ -562,6 +592,34 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         }
         //END GPU-driven compute frustum culling setup.
 
+        //START Hi-Z depth pyramid occlusion culling setup.
+        yzero_memory(&data->hiz_builder, sizeof(GPU_HIZ_BUILDER));
+        yzero_memory(&data->hiz_pyramid_ssbo, sizeof(RENDER_BUFFER));
+        yzero_memory(&data->hiz_build_ubo, sizeof(RENDER_BUFFER));
+        data->hiz_prev_view_proj = Matrice4_identity();
+        data->hiz_last_slot = 0;
+        data->hiz_next_slot = 0;
+        data->hiz_ready = false;
+        data->hiz_history_valid = false;
+
+        if (data->gpu_cull_ready) {
+            const u64 hiz_total_bytes = (u64)2u * (u64)GPU_HIZ_SLOT_FLOATS * sizeof(f32);
+            const u64 hiz_ubo_bytes = (u64)2u * 256u;
+            if (gpu_hiz_builder_create(&data->hiz_builder) &&
+                renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, hiz_total_bytes, false, &data->hiz_pyramid_ssbo) &&
+                renderer_renderbuffer_bind(&data->hiz_pyramid_ssbo, 0) &&
+                renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, hiz_ubo_bytes, false, &data->hiz_build_ubo) &&
+                renderer_renderbuffer_bind(&data->hiz_build_ubo, 0)) {
+                data->hiz_ready = true;
+                PRINT_INFO("Hi-Z depth pyramid occlusion culling ready (%ux%u, %u mips, 2 slots).",
+                           GPU_HIZ_BASE_WIDTH, GPU_HIZ_BASE_HEIGHT, GPU_HIZ_MIP_COUNT);
+            } else {
+                PRINT_WARNING("render_view_world_on_create: Hi-Z setup failed; occlusion culling disabled.");
+                world_hiz_destroy(data);
+            }
+        }
+        //END Hi-Z depth pyramid occlusion culling setup.
+
         return true;
     }
 
@@ -574,6 +632,7 @@ void render_view_world_on_destroy(struct RENDER_VIEW* self) {
         RENDER_VIEW_WORLD_INTERNAL_DATA* data = (RENDER_VIEW_WORLD_INTERNAL_DATA*)self->internal_data;
         world_gpu_cull_destroy(data);
         world_cube_stress_destroy(data);
+        world_hiz_destroy(data);
         if (data->shadow_ready) {
             material_system_shadow_state_set(0, 0, 0);
             for (u32 i = 0; i < data->shadow_target_count; ++i) {
@@ -604,6 +663,7 @@ void render_view_world_on_resize(struct RENDER_VIEW* self, u32 width, u32 height
         self->height = height;
         f32 aspect = (f32)self->width / self->height;
         data->projection_matrix = Matrice4_perspective(data->fov, aspect, data->near_clip, data->far_clip);
+        data->hiz_history_valid = false;
 
         for (u32 i = 0; i < self->renderpass_count; ++i) {
             self->passes[i].render_area.x = 0;
@@ -924,6 +984,13 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                 Frustum frustum = frustum_create(&data->world_camera->position, &forward, &right, &up, aspect, data->fov, data->near_clip, data->far_clip);
                 GPU_FRUSTUM_UNIFORM frustum_ubo;
                 gpu_driven_frustum_pack(&frustum, opaque_mdi_count, opaque_mdi_count, &frustum_ubo);
+                if (gfx.hiz_occlusion_enabled && data->hiz_ready && data->hiz_history_valid) {
+                    frustum_ubo.prev_view_proj = data->hiz_prev_view_proj;
+                    frustum_ubo.hiz_enabled = 1u;
+                    frustum_ubo.hiz_slot_offset_floats = data->hiz_last_slot * GPU_HIZ_SLOT_FLOATS;
+                    frustum_ubo.hiz_width = GPU_HIZ_BASE_WIDTH;
+                    frustum_ubo.hiz_height = GPU_HIZ_BASE_HEIGHT;
+                }
 
                 for (u32 i = 0; i < opaque_mdi_count; ++i) {
                     GEOMETRY* g = packet->geometries[i].geometry;
@@ -954,6 +1021,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                                renderer_renderbuffer_load_range(&data->cull_buckets_ssbo, buckets_offset, (u64)opaque_mdi_count * sizeof(GPU_DRAW_BUCKET), data->cull_buckets_cpu) &&
                                renderer_renderbuffer_load_range(&data->cull_indirect_buf, indirect_slot_offset, (u64)opaque_mdi_count * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), data->cull_commands_cpu);
                 if (upload_ok) {
+                    RENDER_BUFFER* hiz_buf = data->hiz_ready ? &data->hiz_pyramid_ssbo : &data->cull_visible_indices_ssbo;
                     mdi_commands_ready = gpu_driven_culler_dispatch_slice(
                         &data->gpu_culler,
                         &data->cull_frustum_ubo, frustum_offset, frustum_slot_size,
@@ -961,6 +1029,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                         &data->cull_buckets_ssbo, buckets_offset, buckets_slot_size,
                         &data->cull_indirect_buf, indirect_slot_offset, indirect_slot_size,
                         &data->cull_visible_indices_ssbo, visible_offset, visible_slot_size,
+                        hiz_buf,
                         opaque_mdi_count);
                 }
             } else {
@@ -979,6 +1048,13 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             Frustum frustum = frustum_create(&data->world_camera->position, &forward, &right, &up, aspect, data->fov, data->near_clip, data->far_clip);
             GPU_FRUSTUM_UNIFORM frustum_ubo;
             gpu_driven_frustum_pack(&frustum, gpu_cull_count, gpu_cull_count, &frustum_ubo);
+            if (gfx.hiz_occlusion_enabled && data->hiz_ready && data->hiz_history_valid) {
+                frustum_ubo.prev_view_proj = data->hiz_prev_view_proj;
+                frustum_ubo.hiz_enabled = 1u;
+                frustum_ubo.hiz_slot_offset_floats = data->hiz_last_slot * GPU_HIZ_SLOT_FLOATS;
+                frustum_ubo.hiz_width = GPU_HIZ_BASE_WIDTH;
+                frustum_ubo.hiz_height = GPU_HIZ_BASE_HEIGHT;
+            }
 
             for (u32 i = 0; i < gpu_cull_count; ++i) {
                 GEOMETRY* g = packet->geometries[i].geometry;
@@ -1019,6 +1095,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                            renderer_renderbuffer_load_range(&data->cull_buckets_ssbo, buckets_offset, (u64)gpu_cull_count * sizeof(GPU_DRAW_BUCKET), data->cull_buckets_cpu) &&
                            renderer_renderbuffer_load_range(&data->cull_indirect_buf, indirect_slot_offset, (u64)gpu_cull_count * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), data->cull_commands_cpu);
             if (upload_ok) {
+                RENDER_BUFFER* hiz_buf = data->hiz_ready ? &data->hiz_pyramid_ssbo : &data->cull_visible_indices_ssbo;
                 gpu_cull_active = gpu_driven_culler_dispatch_slice(
                     &data->gpu_culler,
                     &data->cull_frustum_ubo, frustum_offset, frustum_slot_size,
@@ -1026,6 +1103,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                     &data->cull_buckets_ssbo, buckets_offset, buckets_slot_size,
                     &data->cull_indirect_buf, indirect_slot_offset, indirect_slot_size,
                     &data->cull_visible_indices_ssbo, visible_offset, visible_slot_size,
+                    hiz_buf,
                     gpu_cull_count);
             }
         }
@@ -1056,17 +1134,32 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         cull_u.pad0 = 0;
         cull_u.pad1 = 0;
         cull_u.pad2 = 0;
+        if (gfx.hiz_occlusion_enabled && data->hiz_ready && data->hiz_history_valid) {
+            cull_u.prev_view_proj = data->hiz_prev_view_proj;
+            cull_u.hiz_enabled = 1u;
+            cull_u.hiz_slot_offset_floats = data->hiz_last_slot * GPU_HIZ_SLOT_FLOATS;
+            cull_u.hiz_width = GPU_HIZ_BASE_WIDTH;
+            cull_u.hiz_height = GPU_HIZ_BASE_HEIGHT;
+        } else {
+            cull_u.prev_view_proj = Matrice4_identity();
+            cull_u.hiz_enabled = 0u;
+            cull_u.hiz_slot_offset_floats = 0u;
+            cull_u.hiz_width = GPU_HIZ_BASE_WIDTH;
+            cull_u.hiz_height = GPU_HIZ_BASE_HEIGHT;
+        }
 
         if (gfx.gpu_culling_enabled && data->cube_culler.initialized) {
             RHI_DRAW_INDEXED_INDIRECT_COMMAND reset_cmd = {36u, 0u, 0u, 0, 0u};
             if (renderer_renderbuffer_load_range(&data->cube_cull_ubo, cube_ubo_offset, sizeof(GPU_CUBE_CULL_UNIFORM), &cull_u) &&
                 renderer_renderbuffer_load_range(&data->cube_indirect_buf, cube_indirect_offset, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), &reset_cmd)) {
+                RENDER_BUFFER* hiz_buf = data->hiz_ready ? &data->hiz_pyramid_ssbo : &data->cube_visible_indices_ssbo;
                 cubes_active = gpu_cube_culler_dispatch_slice(
                     &data->cube_culler,
                     &data->cube_cull_ubo, cube_ubo_offset, 256u,
                     &data->cube_instances_ssbo,
                     &data->cube_indirect_buf, cube_indirect_offset, 256u,
                     &data->cube_visible_indices_ssbo,
+                    hiz_buf,
                     data->cube_allocated_count);
             } else {
                 cubes_active = false;
@@ -1202,6 +1295,45 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             return false;
         }
     }
+
+    //START Build Hi-Z depth pyramid from this frame's depth buffer for next frame's occlusion culling.
+    if (gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled && data->hiz_ready && self->renderpass_count > 0) {
+        RENDERPASS* last_pass = &self->passes[self->renderpass_count - 1];
+        RENDER_TARGET* rt = &last_pass->targets[render_target_index];
+        TEXTURE* depth_tex = 0;
+        for (u32 a = 0; a < rt->attachment_count; ++a) {
+            if (rt->attachments[a].type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH && rt->attachments[a].texture) {
+                depth_tex = rt->attachments[a].texture;
+                break;
+            }
+        }
+        if (depth_tex && (depth_tex->flags & TEXTURE_FLAG_DEPTH) != 0 && depth_tex->width > 0 && depth_tex->height > 0) {
+            u32 write_slot = data->hiz_next_slot;
+            u64 ubo_offset = (u64)write_slot * 256u;
+            GPU_HIZ_BUILD_UNIFORM hiz_u;
+            hiz_u.src_width = depth_tex->width;
+            hiz_u.src_height = depth_tex->height;
+            hiz_u.slot_offset_floats = write_slot * GPU_HIZ_SLOT_FLOATS;
+            hiz_u.pad0 = 0;
+
+            renderer_texture_transition(depth_tex, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
+            if (renderer_renderbuffer_load_range(&data->hiz_build_ubo, ubo_offset, sizeof(GPU_HIZ_BUILD_UNIFORM), &hiz_u) &&
+                gpu_hiz_builder_dispatch(&data->hiz_builder, &data->hiz_build_ubo, ubo_offset, 256u, depth_tex, &data->hiz_pyramid_ssbo)) {
+                data->hiz_last_slot = write_slot;
+                data->hiz_next_slot = (write_slot + 1u) % 2u;
+                data->hiz_prev_view_proj = Matrice4_multiply(packet->view_matrix, packet->projection_matrix);
+                data->hiz_history_valid = true;
+            } else {
+                data->hiz_history_valid = false;
+            }
+            renderer_texture_transition(depth_tex, RHI_RESOURCE_STATE_SHADER_READ, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
+        } else {
+            data->hiz_history_valid = false;
+        }
+    } else {
+        data->hiz_history_valid = false;
+    }
+    //END Build Hi-Z depth pyramid.
 
     renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
     return true;

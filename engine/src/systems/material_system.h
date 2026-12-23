@@ -33,9 +33,9 @@ YAPI MATERIAL* material_system_get_default(void);
 YAPI b8 material_system_apply_global(u32 shader_id, u64 renderer_frame_number, const Matrice4* projection, const Matrice4* view, const Vector4* ambient_color, const Vector3* view_position, u32 render_mode);
 
 /**
- * @brief Updates the active directional shadow map state used by material_system_apply_global().
+ * @brief Updates the active directional cascaded shadow map state used by material_system_apply_global().
  */
-YAPI void material_system_shadow_state_set(const Matrice4* light_space, TEXTURE_MAP* shadow_map);
+YAPI void material_system_shadow_state_set(const Matrice4* light_spaces, const Vector4* cascade_splits, TEXTURE_MAP* shadow_map);
 
 /**
  * @brief Updates the active skybox environment cubemap used for IBL in material_system_apply_global().

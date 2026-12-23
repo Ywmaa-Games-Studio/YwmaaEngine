@@ -16,7 +16,11 @@
 typedef struct MATERIAL_SHADER_UNIFORM_LOCATIONS {
     u16 projection;
     u16 view;
-    u16 light_space;
+    u16 light_space_0;
+    u16 light_space_1;
+    u16 light_space_2;
+    u16 light_space_3;
+    u16 cascade_splits;
     u16 shadow_map;
     u16 env_cubemap;
     u16 pbr_params;
@@ -61,8 +65,9 @@ typedef struct MATERIAL_SYSTEM_STATE {
     UI_SHADER_UNIFORM_LOCATIONS ui_locations;
     u32 ui_shader_id;
 
-    // Active directional shadow map state.
-    Matrice4 shadow_light_space;
+    // Active directional cascaded shadow map state.
+    Matrice4 shadow_light_spaces[4];
+    Vector4 shadow_cascade_splits;
     TEXTURE_MAP* shadow_map;
 
     // Active environment cubemap for skybox-driven IBL.
@@ -105,11 +110,18 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_shader_id = INVALID_ID;
     state_ptr->material_locations.view = INVALID_ID_U16;
     state_ptr->material_locations.projection = INVALID_ID_U16;
-    state_ptr->material_locations.light_space = INVALID_ID_U16;
+    state_ptr->material_locations.light_space_0 = INVALID_ID_U16;
+    state_ptr->material_locations.light_space_1 = INVALID_ID_U16;
+    state_ptr->material_locations.light_space_2 = INVALID_ID_U16;
+    state_ptr->material_locations.light_space_3 = INVALID_ID_U16;
+    state_ptr->material_locations.cascade_splits = INVALID_ID_U16;
     state_ptr->material_locations.shadow_map = INVALID_ID_U16;
     state_ptr->material_locations.env_cubemap = INVALID_ID_U16;
     state_ptr->material_locations.pbr_params = INVALID_ID_U16;
-    state_ptr->shadow_light_space = Matrice4_identity();
+    for (u32 c = 0; c < 4; ++c) {
+        state_ptr->shadow_light_spaces[c] = Matrice4_identity();
+    }
+    state_ptr->shadow_cascade_splits = Vector4_zero();
     state_ptr->shadow_map = 0;
     state_ptr->env_cubemap = 0;
     yzero_memory(&state_ptr->default_env_cubemap, sizeof(TEXTURE_MAP));
@@ -175,7 +187,11 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_shader_id = s->id;
     state_ptr->material_locations.projection = shader_system_uniform_index(s, "projection");
     state_ptr->material_locations.view = shader_system_uniform_index(s, "view");
-    state_ptr->material_locations.light_space = shader_system_uniform_index(s, "light_space");
+    state_ptr->material_locations.light_space_0 = shader_system_uniform_index(s, "light_space_0");
+    state_ptr->material_locations.light_space_1 = shader_system_uniform_index(s, "light_space_1");
+    state_ptr->material_locations.light_space_2 = shader_system_uniform_index(s, "light_space_2");
+    state_ptr->material_locations.light_space_3 = shader_system_uniform_index(s, "light_space_3");
+    state_ptr->material_locations.cascade_splits = shader_system_uniform_index(s, "cascade_splits");
     state_ptr->material_locations.shadow_map = shader_system_uniform_index(s, "shadow_map");
     state_ptr->material_locations.env_cubemap = shader_system_uniform_index(s, "env_cubemap");
     state_ptr->material_locations.pbr_params = shader_system_uniform_index(s, "pbr_params");
@@ -370,12 +386,17 @@ MATERIAL* material_system_get_default(void) {
         return false;                                 \
     }
 
-void material_system_shadow_state_set(const Matrice4* light_space, TEXTURE_MAP* shadow_map) {
+void material_system_shadow_state_set(const Matrice4* light_spaces, const Vector4* cascade_splits, TEXTURE_MAP* shadow_map) {
     if (!state_ptr) {
         return;
     }
-    if (light_space) {
-        state_ptr->shadow_light_space = *light_space;
+    if (light_spaces) {
+        for (u32 c = 0; c < 4; ++c) {
+            state_ptr->shadow_light_spaces[c] = light_spaces[c];
+        }
+    }
+    if (cascade_splits) {
+        state_ptr->shadow_cascade_splits = *cascade_splits;
     }
     state_ptr->shadow_map = shadow_map;
 }
@@ -404,7 +425,11 @@ b8 material_system_apply_global(u32 shader_id,\
     if (shader_id == state_ptr->material_shader_id) {
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.projection, projection));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view, view));
-        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space, &state_ptr->shadow_light_space));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space_0, &state_ptr->shadow_light_spaces[0]));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space_1, &state_ptr->shadow_light_spaces[1]));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space_2, &state_ptr->shadow_light_spaces[2]));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space_3, &state_ptr->shadow_light_spaces[3]));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.cascade_splits, &state_ptr->shadow_cascade_splits));
         if (state_ptr->shadow_map) {
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.shadow_map, state_ptr->shadow_map));
         }
@@ -413,7 +438,7 @@ b8 material_system_apply_global(u32 shader_id,\
             : &state_ptr->default_env_cubemap;
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.env_cubemap, env_map));
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-        Vector4 pbr_params = {{{gfx.pbr_enabled ? 1.0f : 0.0f, gfx.ibl_enabled ? 1.0f : 0.0f, gfx.ibl_intensity, 0.0f}}};
+        Vector4 pbr_params = {{{gfx.pbr_enabled ? 1.0f : 0.0f, gfx.ibl_enabled ? 1.0f : 0.0f, gfx.ibl_intensity, gfx.debug_shadow_cascades ? 1.0f : 0.0f}}};
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.pbr_params, &pbr_params));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.ambient_color, ambient_color));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view_position, view_position));

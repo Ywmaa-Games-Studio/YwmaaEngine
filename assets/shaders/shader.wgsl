@@ -16,17 +16,21 @@ struct VertexOutput {
     @location(4) frag_position: vec3f,
     @location(5) color: vec4f,
     @location(6) tangent: vec3f,
-    @location(7) light_space_pos: vec4f,
+    @location(7) view_depth: f32,
 };
 
 struct global_uniform_object {
     projection: mat4x4<f32>,
     view: mat4x4<f32>,
-    light_space: mat4x4<f32>,
+    light_space_0: mat4x4<f32>,
+    light_space_1: mat4x4<f32>,
+    light_space_2: mat4x4<f32>,
+    light_space_3: mat4x4<f32>,
+    cascade_splits: vec4f,
     ambient_color: vec4f,
     view_position: vec3f,
     mode: u32,
-    // x = pbr_enabled, y = ibl_enabled, z = ibl_intensity, w = reserved
+    // x = pbr_enabled, y = ibl_enabled, z = ibl_intensity, w = debug_shadow_cascades
     pbr_params: vec4f,
 };
 //struct model_uniform_object {
@@ -78,35 +82,94 @@ struct object_uniform_object {
 //var<push_constant> push_constants: model_uniform_object;
 
 
-fn calculate_shadow(light_space_pos: vec4f, normal: vec3f, light_dir: vec3f) -> f32 {
+fn select_shadow_cascade(view_depth: f32) -> i32 {
+    if (view_depth < global_ubo.cascade_splits.x) {
+        return 0;
+    } else if (view_depth < global_ubo.cascade_splits.y) {
+        return 1;
+    } else if (view_depth < global_ubo.cascade_splits.z) {
+        return 2;
+    }
+    return 3;
+}
+
+fn sample_cascade_shadow(cascade_idx: i32, frag_position: vec3f, normal: vec3f, light_dir: vec3f) -> f32 {
+    var ls = global_ubo.light_space_0;
+    var bias_scale: f32 = 0.55;
+    if (cascade_idx == 1) {
+        ls = global_ubo.light_space_1;
+        bias_scale = 1.0;
+    } else if (cascade_idx == 2) {
+        ls = global_ubo.light_space_2;
+        bias_scale = 1.65;
+    } else if (cascade_idx == 3) {
+        ls = global_ubo.light_space_3;
+        bias_scale = 2.5;
+    }
+
+    let light_space_pos = ls * vec4f(frag_position, 1.0);
     let proj = light_space_pos.xyz / light_space_pos.w;
-    let uv = vec2f(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
-    if (proj.z <= 0.0 || proj.z >= 1.0 || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    let local_uv = vec2f(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
+    if (proj.z <= 0.0 || proj.z >= 1.0 || local_uv.x < 0.0 || local_uv.x > 1.0 || local_uv.y < 0.0 || local_uv.y > 1.0) {
         return 0.0;
     }
 
-    let bias = max(0.0025 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0008);
-    let current_depth = proj.z;
     let dims = vec2i(textureDimensions(shadow_map));
-    let base_coord = vec2i(uv * vec2f(dims));
-    let max_coord = dims - vec2i(1, 1);
+    let tile_dims = dims / vec2i(2, 2);
+    let col = cascade_idx % 2;
+    let row = cascade_idx / 2;
+    let tile_min_px = vec2i(col, row) * tile_dims;
+    let tile_max_px = tile_min_px + tile_dims - vec2i(1, 1);
+    let base_coord = tile_min_px + vec2i(local_uv * vec2f(tile_dims));
+
+    let bias = max(0.0022 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0006) * bias_scale;
+    let current_depth = proj.z;
 
     var shadow: f32 = 0.0;
     for (var x: i32 = -1; x <= 1; x++) {
         for (var y: i32 = -1; y <= 1; y++) {
-            let coord = clamp(base_coord + vec2i(x, y), vec2i(0, 0), max_coord);
+            let coord = clamp(base_coord + vec2i(x, y), tile_min_px, tile_max_px);
             let pcf_depth = textureLoad(shadow_map, coord, 0);
             if (current_depth - bias > pcf_depth) {
                 shadow += 1.0;
             }
         }
     }
-    let xy_edge = 1.0 - smoothstep(0.88, 1.0, max(abs(proj.x), abs(proj.y)));
-    let z_edge = smoothstep(0.0, 0.05, proj.z) * (1.0 - smoothstep(0.92, 1.0, proj.z));
-    return (shadow / 9.0) * (xy_edge * z_edge);
+    shadow = shadow / 9.0;
+
+    if (cascade_idx == 3) {
+        let xy_edge = 1.0 - smoothstep(0.88, 1.0, max(abs(proj.x), abs(proj.y)));
+        let z_edge = smoothstep(0.0, 0.05, proj.z) * (1.0 - smoothstep(0.92, 1.0, proj.z));
+        shadow = shadow * (xy_edge * z_edge);
+    }
+    return shadow;
 }
 
-fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, view_direction: vec3f, light_space_pos: vec4f) -> vec4f {
+fn calculate_shadow(frag_position: vec3f, view_depth: f32, normal: vec3f, light_dir: vec3f) -> f32 {
+    if (global_ubo.cascade_splits.w <= 0.0) {
+        return 0.0;
+    }
+    let c = select_shadow_cascade(view_depth);
+    let s0 = sample_cascade_shadow(c, frag_position, normal, light_dir);
+
+    if (c < 3) {
+        var split_far = global_ubo.cascade_splits.z;
+        if (c == 0) {
+            split_far = global_ubo.cascade_splits.x;
+        } else if (c == 1) {
+            split_far = global_ubo.cascade_splits.y;
+        }
+        let blend_band = max(split_far * 0.12, 0.001);
+        if (view_depth > split_far - blend_band) {
+            let s1 = sample_cascade_shadow(c + 1, frag_position, normal, light_dir);
+            let t = smoothstep(split_far - blend_band, split_far, view_depth);
+            return mix(s0, s1, t);
+        }
+    }
+    return s0;
+}
+
+fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, view_direction: vec3f, frag_position: vec3f, view_depth: f32) -> vec4f {
     let diffuse_factor: f32 = max(dot(normal, -light.direction.xyz), 0.0);
 
     let half_raw: vec3f = view_direction - light.direction.xyz;
@@ -124,7 +187,7 @@ fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_
         specular *= spec_samp.rgb;
     }
 
-    let shadow = calculate_shadow(light_space_pos, normal, light.direction.xyz);
+    let shadow = calculate_shadow(frag_position, view_depth, normal, light.direction.xyz);
     return vec4f(max(ambient + (diffuse + specular) * (1.0 - shadow), vec3f(0.0)), clamp(diff_samp.a, 0.0, 1.0));
 }
 
@@ -233,7 +296,7 @@ fn evaluate_pbr_light(radiance: vec3f, l: vec3f, n: vec3f, v: vec3f, albedo: vec
     return (kd * albedo / PI + specular) * radiance * ndotl;
 }
 
-fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec3f, frag_position: vec3f, light_space_pos: vec4f) -> vec3f {
+fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec3f, frag_position: vec3f, view_depth: f32) -> vec3f {
     let base_srgb = select(vec3f(0.8), diff_samp.rgb * object_ubo.diffuse_color.rgb, global_ubo.mode == 0);
     let albedo = pow(max(base_srgb, vec3f(0.0)), vec3f(2.2));
 
@@ -261,7 +324,7 @@ fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, dif
     }
 
     let f0 = mix(vec3f(0.04), albedo, metallic);
-    let shadow = calculate_shadow(light_space_pos, normal, object_ubo.dir_light.direction.xyz);
+    let shadow = calculate_shadow(frag_position, view_depth, normal, object_ubo.dir_light.direction.xyz);
 
     var lo = vec3f(0.0);
     // Directional light
@@ -344,7 +407,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 	out.ambient = global_ubo.ambient_color;
     out.view_position = global_ubo.view_position;
-    out.light_space_pos = global_ubo.light_space * vec4f(out.frag_position, 1.0);
+    out.view_depth = -(global_ubo.view * vec4f(out.frag_position, 1.0)).z;
 	return out;
 }
 
@@ -377,11 +440,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         let view_direction: vec3f = select(vec3f(0.0, 0.0, 1.0), normalize(view_dir_raw), dot(view_dir_raw, view_dir_raw) > 1e-6);
 
         if (global_ubo.pbr_params.x >= 0.5) {
-            let pbr_rgb = calculate_pbr(normal, view_direction, in.ambient, diff_samp, spec_samp.rgb, in.frag_position, in.light_space_pos);
+            let pbr_rgb = calculate_pbr(normal, view_direction, in.ambient, diff_samp, spec_samp.rgb, in.frag_position, in.view_depth);
             color = vec4f(clamp(pbr_rgb, vec3f(0.0), vec3f(65000.0)), clamp(diff_samp.a, 0.0, 1.0));
         } else {
             // Directional lighting calculation (preserves clamped diffuse alpha).
-            let dir_result = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.light_space_pos);
+            let dir_result = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.frag_position, in.view_depth);
             var total_rgb = dir_result.rgb;
 
             // Point lights add RGB radiance only so HDR alpha stays in [0, 1] for blending.
@@ -390,6 +453,19 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             }
 
             color = vec4f(max(total_rgb, vec3f(0.0)), clamp(dir_result.a, 0.0, 1.0));
+        }
+
+        if (global_ubo.pbr_params.w >= 0.5) {
+            let dbg_c = select_shadow_cascade(in.view_depth);
+            var tint = vec3f(1.0, 0.25, 0.25);
+            if (dbg_c == 0) {
+                tint = vec3f(0.2, 1.0, 0.35);
+            } else if (dbg_c == 1) {
+                tint = vec3f(0.2, 0.75, 1.0);
+            } else if (dbg_c == 2) {
+                tint = vec3f(1.0, 0.9, 0.2);
+            }
+            color = vec4f(mix(color.rgb, tint, 0.28), color.a);
         }
     } else if (global_ubo.mode == 2) {
         color = vec4f(abs(normal), 1.0);

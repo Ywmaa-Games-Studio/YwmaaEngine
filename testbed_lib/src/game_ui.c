@@ -107,7 +107,12 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         if (ui_checkbox("Directional shadows", &gfx.shadows_enabled)) {
             changed = true;
         }
-        ui_tooltip("Toggle 2048x2048 PCF shadow map pass");
+        ui_tooltip("Toggle 4-cascade 2048x2048 PCF shadow atlas pass");
+
+        if (ui_checkbox("Debug shadow cascades", &gfx.debug_shadow_cascades)) {
+            changed = true;
+        }
+        ui_tooltip("Tint shadow cascades (green, blue, yellow, red)");
 
         if (ui_checkbox("HDR bloom", &gfx.bloom_enabled)) {
             changed = true;

@@ -17,13 +17,17 @@ layout(location = 1) out struct dto {
 	vec3 frag_position;
 	vec4 color;
 	vec3 tangent;
-	vec4 light_space_pos;
+	float view_depth;
 } out_dto;
 
 layout(set = 0, binding = 0) uniform global_uniform_object {
     mat4 projection;
 	mat4 view;
-	mat4 light_space;
+	mat4 light_space_0;
+	mat4 light_space_1;
+	mat4 light_space_2;
+	mat4 light_space_3;
+	vec4 cascade_splits;
 	vec4 ambient_color;
 	vec3 view_position;
 	int mode;
@@ -48,7 +52,7 @@ void main() {
 	
 	out_dto.ambient = global_ubo.ambient_color;
 	out_dto.view_position = global_ubo.view_position;
-	out_dto.light_space_pos = global_ubo.light_space * vec4(out_dto.frag_position, 1.0);
+	out_dto.view_depth = -(global_ubo.view * vec4(out_dto.frag_position, 1.0)).z;
 	gl_Position = global_ubo.projection * global_ubo.view * u_push_constants.model * vec4(in_position, 1.0);
 	out_mode = global_ubo.mode;
 }

@@ -25,11 +25,15 @@ const float PI = 3.14159265359;
 layout(set = 0, binding = 0) uniform global_uniform_object {
     mat4 projection;
     mat4 view;
-    mat4 light_space;
+    mat4 light_space_0;
+    mat4 light_space_1;
+    mat4 light_space_2;
+    mat4 light_space_3;
+    vec4 cascade_splits;
     vec4 ambient_color;
     vec3 view_position;
     int mode;
-    // x = pbr_enabled, y = ibl_enabled, z = ibl_intensity, w = reserved
+    // x = pbr_enabled, y = ibl_enabled, z = ibl_intensity, w = debug_shadow_cascades
     vec4 pbr_params;
 } global_ubo;
 
@@ -60,12 +64,13 @@ layout(location = 1) in struct dto {
 	vec3 frag_position;
     vec4 color;
 	vec3 tangent;
-	vec4 light_space_pos;
+	float view_depth;
 } in_dto;
 
 mat3 TBN;
 
-float calculate_shadow(vec4 light_space_pos, vec3 normal, vec3 light_dir);
+int select_shadow_cascade(float view_depth);
+float calculate_shadow(vec3 frag_position, float view_depth, vec3 normal, vec3 light_dir);
 vec4 calculate_directional_light(directional_light light, vec3 normal, vec3 view_direction);
 vec4 calculate_point_light(point_light light, vec3 normal, vec3 frag_position, vec3 view_direction);
 
@@ -170,7 +175,7 @@ vec3 calculate_pbr(vec3 normal, vec3 view_direction, vec4 diff_samp, vec3 spec_s
     }
 
     vec3 f0 = mix(vec3(0.04), albedo, metallic);
-    float shadow = calculate_shadow(in_dto.light_space_pos, normal, object_ubo.dir_light.direction.xyz);
+    float shadow = calculate_shadow(in_dto.frag_position, in_dto.view_depth, normal, object_ubo.dir_light.direction.xyz);
 
     vec3 lo = vec3(0.0);
     // Directional light
@@ -273,31 +278,103 @@ void main() {
 
             out_color = vec4(max(total_rgb, vec3(0.0)), clamp(dir_result.a, 0.0, 1.0));
         }
+
+        if (global_ubo.pbr_params.w >= 0.5) {
+            int dbg_c = select_shadow_cascade(in_dto.view_depth);
+            vec3 tint = vec3(1.0, 0.25, 0.25);
+            if (dbg_c == 0) {
+                tint = vec3(0.2, 1.0, 0.35);
+            } else if (dbg_c == 1) {
+                tint = vec3(0.2, 0.75, 1.0);
+            } else if (dbg_c == 2) {
+                tint = vec3(1.0, 0.9, 0.2);
+            }
+            out_color.rgb = mix(out_color.rgb, tint, 0.28);
+        }
     } else if(in_mode == 2) { // normal maps debugging view
         out_color = vec4(abs(normal), 1.0);
     }
 }
 
-float calculate_shadow(vec4 light_space_pos, vec3 normal, vec3 light_dir) {
+int select_shadow_cascade(float view_depth) {
+    if (view_depth < global_ubo.cascade_splits.x) {
+        return 0;
+    } else if (view_depth < global_ubo.cascade_splits.y) {
+        return 1;
+    } else if (view_depth < global_ubo.cascade_splits.z) {
+        return 2;
+    }
+    return 3;
+}
+
+float sample_cascade_shadow(int cascade_idx, vec3 frag_position, vec3 normal, vec3 light_dir) {
+    mat4 ls = global_ubo.light_space_0;
+    float bias_scale = 0.55;
+    if (cascade_idx == 1) {
+        ls = global_ubo.light_space_1;
+        bias_scale = 1.0;
+    } else if (cascade_idx == 2) {
+        ls = global_ubo.light_space_2;
+        bias_scale = 1.65;
+    } else if (cascade_idx == 3) {
+        ls = global_ubo.light_space_3;
+        bias_scale = 2.5;
+    }
+
+    vec4 light_space_pos = ls * vec4(frag_position, 1.0);
     vec3 proj = light_space_pos.xyz / light_space_pos.w;
-    vec2 uv = vec2(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
-    if (proj.z <= 0.0 || proj.z >= 1.0 || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    vec2 local_uv = vec2(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
+    if (proj.z <= 0.0 || proj.z >= 1.0 || local_uv.x < 0.0 || local_uv.x > 1.0 || local_uv.y < 0.0 || local_uv.y > 1.0) {
         return 0.0;
     }
 
-    float bias = max(0.0025 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0008);
-    float current_depth = proj.z;
     vec2 texel_size = 1.0 / vec2(textureSize(shadow_map, 0));
+    float col = float(cascade_idx % 2);
+    float row = float(cascade_idx / 2);
+    vec2 tile_min = vec2(col, row) * 0.5;
+    vec2 tile_max = tile_min + vec2(0.5);
+    vec2 atlas_uv = tile_min + local_uv * 0.5;
+
+    float bias = max(0.0022 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0006) * bias_scale;
+    float current_depth = proj.z;
+    vec2 clamp_min = tile_min + texel_size;
+    vec2 clamp_max = tile_max - texel_size;
+
     float shadow = 0.0;
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
-            float pcf_depth = texture(shadow_map, uv + vec2(x, y) * texel_size).r;
+            vec2 sample_uv = clamp(atlas_uv + vec2(x, y) * texel_size, clamp_min, clamp_max);
+            float pcf_depth = texture(shadow_map, sample_uv).r;
             shadow += (current_depth - bias > pcf_depth) ? 1.0 : 0.0;
         }
     }
-    float xy_edge = 1.0 - smoothstep(0.88, 1.0, max(abs(proj.x), abs(proj.y)));
-    float z_edge = smoothstep(0.0, 0.05, proj.z) * (1.0 - smoothstep(0.92, 1.0, proj.z));
-    return (shadow / 9.0) * (xy_edge * z_edge);
+    shadow /= 9.0;
+
+    if (cascade_idx == 3) {
+        float xy_edge = 1.0 - smoothstep(0.88, 1.0, max(abs(proj.x), abs(proj.y)));
+        float z_edge = smoothstep(0.0, 0.05, proj.z) * (1.0 - smoothstep(0.92, 1.0, proj.z));
+        shadow *= (xy_edge * z_edge);
+    }
+    return shadow;
+}
+
+float calculate_shadow(vec3 frag_position, float view_depth, vec3 normal, vec3 light_dir) {
+    if (global_ubo.cascade_splits.w <= 0.0) {
+        return 0.0;
+    }
+    int c = select_shadow_cascade(view_depth);
+    float s0 = sample_cascade_shadow(c, frag_position, normal, light_dir);
+
+    if (c < 3) {
+        float split_far = (c == 0) ? global_ubo.cascade_splits.x : ((c == 1) ? global_ubo.cascade_splits.y : global_ubo.cascade_splits.z);
+        float blend_band = max(split_far * 0.12, 0.001);
+        if (view_depth > split_far - blend_band) {
+            float s1 = sample_cascade_shadow(c + 1, frag_position, normal, light_dir);
+            float t = smoothstep(split_far - blend_band, split_far, view_depth);
+            return mix(s0, s1, t);
+        }
+    }
+    return s0;
 }
 
 vec4 calculate_directional_light(directional_light light, vec3 normal, vec3 view_direction) {
@@ -319,7 +396,7 @@ vec4 calculate_directional_light(directional_light light, vec3 normal, vec3 view
         specular *= texture(samplers[SAMP_SPECULAR], in_dto.tex_coord).rgb;
     }
 
-    float shadow = calculate_shadow(in_dto.light_space_pos, normal, light.direction.xyz);
+    float shadow = calculate_shadow(in_dto.frag_position, in_dto.view_depth, normal, light.direction.xyz);
     return vec4(max(ambient + (diffuse + specular) * (1.0 - shadow), vec3(0.0)), clamp(diff_samp.a, 0.0, 1.0));
 }
 

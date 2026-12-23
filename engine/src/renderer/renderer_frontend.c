@@ -363,6 +363,7 @@ RENDER_GRAPH* renderer_frame_graph_get(void) {
 RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     RENDERER_GRAPHICS_SETTINGS settings;
     settings.shadows_enabled = true;
+    settings.debug_shadow_cascades = false;
     settings.bloom_enabled = true;
     settings.pbr_enabled = true;
     settings.ibl_enabled = true;

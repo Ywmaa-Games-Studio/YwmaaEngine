@@ -491,6 +491,7 @@ YAPI b8 renderer_renderbuffer_draw(RENDER_BUFFER* buffer, u64 offset, u32 elemen
 /** @brief Runtime graphics feature toggles and post-processing tuning parameters. */
 typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 shadows_enabled;
+    b8 debug_shadow_cascades;
     b8 bloom_enabled;
     b8 pbr_enabled;
     b8 ibl_enabled;

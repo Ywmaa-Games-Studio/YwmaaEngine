@@ -1,0 +1,73 @@
+#pragma once
+
+#include "defines.h"
+#include "math/math_types.h"
+#include "renderer/renderer_types.inl"
+
+//START GPU-driven instance flags
+#define GPU_INSTANCE_FLAG_ACTIVE  0x1u
+#define GPU_INSTANCE_FLAG_VISIBLE 0x2u
+//END GPU-driven instance flags
+
+//START std430 / WGSL 16-byte-aligned structs
+/** @brief Per-instance GPU record (112 bytes, 16-byte aligned for std430/WGSL storage buffers). */
+typedef struct GPU_INSTANCE_DATA {
+    Matrice4 model;
+    Vector4 bounds_center_radius;  // xyz = world center, w = bounding sphere radius
+    Vector4 bounds_extents_pad;    // xyz = world AABB half-extents, w = reserved
+    u32 bucket_index;
+    u32 unique_id;
+    u32 flags;
+    u32 pad;
+} GPU_INSTANCE_DATA;
+
+/** @brief Frustum culling uniform payload (112 bytes, 16-byte aligned). */
+typedef struct GPU_FRUSTUM_UNIFORM {
+    Vector4 planes[6];  // xyz = inward unit normal, w = plane distance (dot(n, p) - w >= 0 inside)
+    u32 instance_count;
+    u32 bucket_count;
+    u32 pad0;
+    u32 pad1;
+} GPU_FRUSTUM_UNIFORM;
+
+/** @brief CPU/GPU draw bucket description mapping a mesh/material group to its indirect slot. */
+typedef struct GPU_DRAW_BUCKET {
+    u32 index_count;
+    u32 first_index;
+    i32 vertex_offset;
+    u32 first_instance;
+    u32 max_instances;
+} GPU_DRAW_BUCKET;
+//END std430 / WGSL 16-byte-aligned structs
+
+//START GPU-driven culling API
+/** @brief Packs a CPU Frustum into a 16-byte-aligned GPU_FRUSTUM_UNIFORM. */
+YAPI void gpu_driven_frustum_pack(
+    const Frustum* frustum,
+    u32 instance_count,
+    u32 bucket_count,
+    GPU_FRUSTUM_UNIFORM* out_uniform);
+
+/** @brief Tests a world-space AABB against a packed GPU_FRUSTUM_UNIFORM (matches frustum_intersects_aabb). */
+YAPI b8 gpu_driven_aabb_in_frustum(
+    const GPU_FRUSTUM_UNIFORM* frustum,
+    Vector3 center,
+    Vector3 half_extents);
+
+/**
+ * @brief CPU reference implementation matching the future compute-culling shader.
+ * Populates per-bucket RHI_DRAW_INDEXED_INDIRECT_COMMAND entries and writes visible
+ * instance indices into out_visible_indices[bucket.first_instance + local_slot].
+ *
+ * @return Total number of visible instances written across all buckets.
+ */
+YAPI u32 gpu_driven_cull_cpu(
+    const GPU_FRUSTUM_UNIFORM* frustum,
+    const GPU_INSTANCE_DATA* instances,
+    u32 instance_count,
+    const GPU_DRAW_BUCKET* buckets,
+    u32 bucket_count,
+    RHI_DRAW_INDEXED_INDIRECT_COMMAND* out_commands,
+    u32* out_visible_indices,
+    u32 max_visible_indices);
+//END GPU-driven culling API

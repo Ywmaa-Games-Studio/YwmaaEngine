@@ -80,3 +80,4 @@ b8 vulkan_buffer_read(RENDERER_PLUGIN* backend, RENDER_BUFFER* buffer, u64 offse
 b8 vulkan_buffer_load_range(RENDERER_PLUGIN* backend, RENDER_BUFFER* buffer, u64 offset, u64 size, const void* data);
 b8 vulkan_buffer_copy_range(RENDERER_PLUGIN* backend, RENDER_BUFFER* source, u64 source_offset, RENDER_BUFFER* dest, u64 dest_offset, u64 size);
 b8 vulkan_buffer_draw(RENDERER_PLUGIN* backend, RENDER_BUFFER* buffer, u64 offset, u32 element_count, b8 bind_only);
+b8 vulkan_renderer_draw_indexed_indirect(RENDERER_PLUGIN* plugin, RENDER_BUFFER* indirect_buffer, u64 offset, u32 draw_count, u32 stride);

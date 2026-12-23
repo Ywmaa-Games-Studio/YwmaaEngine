@@ -2888,8 +2888,13 @@ b8 vulkan_buffer_create_internal(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer)
             internal_buffer.memory_property_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             break;
         case RENDERBUFFER_TYPE_STORAGE:
-            PRINT_ERROR("Storage buffer not yet supported.");
-            return false;
+            internal_buffer.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            internal_buffer.memory_property_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            break;
+        case RENDERBUFFER_TYPE_INDIRECT:
+            internal_buffer.usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            internal_buffer.memory_property_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            break;
         default:
             PRINT_ERROR("Unsupported buffer type: %i", buffer->type);
             return false;
@@ -3249,6 +3254,26 @@ b8 vulkan_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset
         PRINT_ERROR("Cannot draw buffer of type: %i", buffer->type);
         return false;
     }
+}
+
+b8 vulkan_renderer_draw_indexed_indirect(RENDERER_PLUGIN* plugin, RENDER_BUFFER* indirect_buffer, u64 offset, u32 draw_count, u32 stride) {
+    if (!plugin || !indirect_buffer || !indirect_buffer->internal_data) {
+        return false;
+    }
+    if (draw_count == 0) {
+        return true;
+    }
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
+    VkBuffer handle = ((VULKAN_BUFFER*)indirect_buffer->internal_data)->handle;
+    if (context->device.features.multiDrawIndirect || draw_count == 1) {
+        vkCmdDrawIndexedIndirect(command_buffer->handle, handle, offset, draw_count, stride);
+    } else {
+        for (u32 i = 0; i < draw_count; ++i) {
+            vkCmdDrawIndexedIndirect(command_buffer->handle, handle, offset + (u64)i * stride, 1, stride);
+        }
+    }
+    return true;
 }
 
 #include "vulkan_shader_compiler.h"

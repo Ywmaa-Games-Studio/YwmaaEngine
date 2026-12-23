@@ -75,6 +75,7 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->renderbuffer_load_range = vulkan_buffer_load_range;
     out_renderer_backend->renderbuffer_copy_range = vulkan_buffer_copy_range;
     out_renderer_backend->renderbuffer_draw = vulkan_buffer_draw;
+    out_renderer_backend->draw_indexed_indirect = vulkan_renderer_draw_indexed_indirect;
 
     return true;
 }

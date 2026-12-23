@@ -11,6 +11,7 @@
 #include "renderer/ibl_baker_tests.h"
 #include "renderer/renderer_boundary_tests.h"
 #include "renderer/render_scene_tests.h"
+#include "renderer/gpu_driven_tests.h"
 
 #include <core/logger.h>
 #include <core/ymemory.h>
@@ -38,6 +39,7 @@ int main() {
     ibl_baker_register_tests();
     renderer_boundary_register_tests();
     render_scene_register_tests();
+    gpu_driven_register_tests();
 
 
     PRINT_DEBUG("Starting tests...");

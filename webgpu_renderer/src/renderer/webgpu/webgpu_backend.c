@@ -1810,8 +1810,11 @@ b8 webgpu_buffer_create_internal(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer)
             buffer_desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
             break;
         case RENDERBUFFER_TYPE_STORAGE:
-            PRINT_ERROR("Storage buffer not yet supported.");
-            return false;
+            buffer_desc.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc;
+            break;
+        case RENDERBUFFER_TYPE_INDIRECT:
+            buffer_desc.usage = WGPUBufferUsage_Indirect | WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc;
+            break;
         default:
             PRINT_ERROR("Unsupported buffer type: %i", buffer->type);
             return false;
@@ -2101,6 +2104,26 @@ b8 webgpu_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset
         PRINT_ERROR("Cannot draw buffer of type: %i", buffer->type);
         return false;
     }
+}
+
+b8 webgpu_renderer_draw_indexed_indirect(RENDERER_PLUGIN* plugin, RENDER_BUFFER* indirect_buffer, u64 offset, u32 draw_count, u32 stride) {
+    if (!plugin || !indirect_buffer || !indirect_buffer->internal_data) {
+        return false;
+    }
+    if (draw_count == 0) {
+        return true;
+    }
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context || !context->current_renderpass) {
+        PRINT_ERROR("webgpu_renderer_draw_indexed_indirect requires an active renderpass.");
+        return false;
+    }
+    WGPUBuffer handle = ((WEBGPU_BUFFER*)indirect_buffer->internal_data)->handle;
+    webgpu_shader_commit_instance_ubo(context, context->current_shader);
+    for (u32 i = 0; i < draw_count; ++i) {
+        wgpuRenderPassEncoderDrawIndexedIndirect(context->current_renderpass, handle, offset + (u64)i * stride);
+    }
+    return true;
 }
 
 static WGPUAddressMode webgpu_convert_repeat_type(const char* axis, E_TEXTURE_REPEAT repeat) {

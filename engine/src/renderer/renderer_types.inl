@@ -202,9 +202,20 @@ typedef enum E_RENDERBUFFER_TYPE {
     RENDERBUFFER_TYPE_READ,
     /** @brief Buffer is used for data storage. */
     RENDERBUFFER_TYPE_STORAGE,
+    /** @brief Buffer holds indirect draw/dispatch commands. */
+    RENDERBUFFER_TYPE_INDIRECT,
     /** @brief Vertex data rewritten every frame: host-visible, so loads skip the staging copy. Keep a region per frame in flight. */
     RENDERBUFFER_TYPE_VERTEX_DYNAMIC
 } E_RENDERBUFFER_TYPE;
+
+/** @brief Portable 20-byte indexed indirect draw command matching VkDrawIndexedIndirectCommand and WebGPU. */
+typedef struct RHI_DRAW_INDEXED_INDIRECT_COMMAND {
+    u32 index_count;
+    u32 instance_count;
+    u32 first_index;
+    i32 vertex_offset;
+    u32 first_instance;
+} RHI_DRAW_INDEXED_INDIRECT_COMMAND;
 
 typedef struct RENDER_BUFFER {
     /** @brief The type of buffer, which typically determines its use. */
@@ -738,6 +749,18 @@ typedef struct RENDERER_PLUGIN {
      * @return True on success; otherwise false.
      */
     b8 (*renderbuffer_draw)(struct RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset, u32 element_count, b8 bind_only);
+
+    /**
+     * @brief Issues one or more indexed indirect draws sourced from an indirect command buffer.
+     *
+     * @param plugin A pointer to the renderer plugin interface.
+     * @param indirect_buffer Buffer created with RENDERBUFFER_TYPE_INDIRECT.
+     * @param offset Byte offset to the first RHI_DRAW_INDEXED_INDIRECT_COMMAND.
+     * @param draw_count Number of commands to execute.
+     * @param stride Byte stride between consecutive commands (typically sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND)).
+     * @return True on success; otherwise false.
+     */
+    b8 (*draw_indexed_indirect)(struct RENDERER_PLUGIN* plugin, RENDER_BUFFER* indirect_buffer, u64 offset, u32 draw_count, u32 stride);
 } RENDERER_PLUGIN;
 
 /** @brief Known render view types, which have logic associated with them. */

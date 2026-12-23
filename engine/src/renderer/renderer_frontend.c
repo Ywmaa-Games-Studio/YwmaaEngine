@@ -1994,3 +1994,16 @@ b8 renderer_renderbuffer_draw(RENDER_BUFFER* buffer, u64 offset, u32 element_cou
     }
     return state_ptr->plugin.renderbuffer_draw(&state_ptr->plugin, buffer, offset, element_count, bind_only);
 }
+
+b8 renderer_draw_indexed_indirect(RENDER_BUFFER* indirect_buffer, u64 offset, u32 draw_count, u32 stride) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->plugin.draw_indexed_indirect || !indirect_buffer) {
+        return false;
+    }
+    if (draw_count == 0) {
+        return true;
+    }
+    state_ptr->current_frame_stats.draw_calls += draw_count;
+    state_ptr->current_frame_stats.indexed_draw_calls += draw_count;
+    return state_ptr->plugin.draw_indexed_indirect(&state_ptr->plugin, indirect_buffer, offset, draw_count, stride);
+}

@@ -966,6 +966,9 @@ fn generateAssetManifest(b: *std.Build, io: std.Io, dir_path: []const u8, versio
             if (component.ptr != entry.basename.ptr and (component[0] == '_' or component[0] == '.')) continue :walk;
         }
 
+        // Edited assets need a new version line too, otherwise the app keeps its previously extracted copies.
+        b.dependOnFileContents(.{ .cwd_relative = b.pathJoin(&.{ dir_path, entry.path }) });
+
         const start = manifest.items.len;
         try manifest.appendSlice(entry.path);
         std.mem.replaceScalar(u8, manifest.items[start..], '\\', '/');

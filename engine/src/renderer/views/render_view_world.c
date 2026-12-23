@@ -65,18 +65,23 @@ static void world_gpu_cull_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
     }
     gpu_driven_culler_destroy(&data->gpu_culler);
     if (data->cull_frustum_ubo.internal_data) {
+        renderer_renderbuffer_unbind(&data->cull_frustum_ubo);
         renderer_renderbuffer_destroy(&data->cull_frustum_ubo);
     }
     if (data->cull_instances_ssbo.internal_data) {
+        renderer_renderbuffer_unbind(&data->cull_instances_ssbo);
         renderer_renderbuffer_destroy(&data->cull_instances_ssbo);
     }
     if (data->cull_buckets_ssbo.internal_data) {
+        renderer_renderbuffer_unbind(&data->cull_buckets_ssbo);
         renderer_renderbuffer_destroy(&data->cull_buckets_ssbo);
     }
     if (data->cull_indirect_buf.internal_data) {
+        renderer_renderbuffer_unbind(&data->cull_indirect_buf);
         renderer_renderbuffer_destroy(&data->cull_indirect_buf);
     }
     if (data->cull_visible_indices_ssbo.internal_data) {
+        renderer_renderbuffer_unbind(&data->cull_visible_indices_ssbo);
         renderer_renderbuffer_destroy(&data->cull_visible_indices_ssbo);
     }
     if (data->cull_instances_cpu) {
@@ -317,6 +322,13 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
                       renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, buckets_slot_size * slots, false, &data->cull_buckets_ssbo) &&
                       renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDIRECT, indirect_slot_size * slots, false, &data->cull_indirect_buf) &&
                       renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, visible_slot_size * slots, false, &data->cull_visible_indices_ssbo);
+        }
+        if (cull_ok) {
+            cull_ok = renderer_renderbuffer_bind(&data->cull_frustum_ubo, 0) &&
+                      renderer_renderbuffer_bind(&data->cull_instances_ssbo, 0) &&
+                      renderer_renderbuffer_bind(&data->cull_buckets_ssbo, 0) &&
+                      renderer_renderbuffer_bind(&data->cull_indirect_buf, 0) &&
+                      renderer_renderbuffer_bind(&data->cull_visible_indices_ssbo, 0);
         }
         if (cull_ok) {
             data->cull_instances_cpu = yallocate_aligned(instances_slot_size, 16, MEMORY_TAG_RENDERER);

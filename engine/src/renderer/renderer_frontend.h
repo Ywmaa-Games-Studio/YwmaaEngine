@@ -152,6 +152,17 @@ YAPI b8 renderer_mdi_world_draw(
     u64 indirect_offset);
 
 /**
+ * @brief Issues one Multi-Draw Indirect call per shadow cascade (optional fast path).
+ */
+YAPI b8 renderer_mdi_shadow_draw(
+    RENDERPASS* pass,
+    const Matrice4* models,
+    u32 model_count,
+    RENDER_BUFFER* indirect_buffer,
+    const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
+    u32 cascade_count);
+
+/**
  * @brief Begins the given renderpass.
  *
  * @param pass A pointer to the renderpass to begin.

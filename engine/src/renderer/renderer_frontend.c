@@ -1624,6 +1624,39 @@ b8 renderer_mdi_world_draw(
     return ok;
 }
 
+b8 renderer_mdi_shadow_draw(
+    RENDERPASS* pass,
+    const Matrice4* models,
+    u32 model_count,
+    RENDER_BUFFER* indirect_buffer,
+    const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
+    u32 cascade_count) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !pass || !models || model_count == 0 || !indirect_buffer || !cascades || cascade_count == 0) {
+        return false;
+    }
+    if (!state_ptr->plugin.mdi_shadow_draw) {
+        return false;
+    }
+    const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
+    if (!caps || !caps->supports_multi_draw_indirect) {
+        return false;
+    }
+    if (!renderer_geometry_bind_shared_buffers()) {
+        return false;
+    }
+    b8 ok = state_ptr->plugin.mdi_shadow_draw(&state_ptr->plugin, pass, models, model_count, indirect_buffer, cascades, cascade_count);
+    if (ok) {
+        for (u32 c = 0; c < cascade_count; ++c) {
+            if (cascades[c].draw_count > 0) {
+                state_ptr->current_frame_stats.draw_calls += 1;
+                state_ptr->current_frame_stats.indexed_draw_calls += 1;
+            }
+        }
+    }
+    return ok;
+}
+
 b8 renderer_renderpass_begin(RENDERPASS* pass, RENDER_TARGET* target) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->current_frame_stats.render_passes++;

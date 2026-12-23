@@ -67,6 +67,7 @@ static ENGINE_STATE_T* engine_state;
 static u32 pending_stress_rebuild_count = 0;
 static u32 pending_stress_swap_count = 0;
 static b8 pending_gpu_cull_enabled = false;
+static b8 force_vulkan_legacy = false;
 #ifndef YPLATFORM_WEB
 static DYNAMIC_LIBRARY cached_renderer_libs[2];
 static b8 cached_renderer_libs_loaded[2];
@@ -556,6 +557,14 @@ void engine_gpu_cull_set(b8 enabled) {
         gfx.gpu_culling_enabled = enabled;
         renderer_graphics_settings_set(&gfx);
     }
+}
+
+void engine_vulkan_legacy_set(b8 enabled) {
+    force_vulkan_legacy = enabled;
+}
+
+b8 engine_vulkan_legacy_get(void) {
+    return force_vulkan_legacy;
 }
 
 void engine_renderer_rebuild_test_request(u32 count) {

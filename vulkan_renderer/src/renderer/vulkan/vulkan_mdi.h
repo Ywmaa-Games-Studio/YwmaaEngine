@@ -15,3 +15,12 @@ b8 vulkan_renderer_mdi_world_draw(
     u32 item_count,
     RENDER_BUFFER* indirect_buffer,
     u64 indirect_offset);
+
+b8 vulkan_renderer_mdi_shadow_draw(
+    RENDERER_PLUGIN* plugin,
+    RENDERPASS* pass,
+    const Matrice4* models,
+    u32 model_count,
+    RENDER_BUFFER* indirect_buffer,
+    const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
+    u32 cascade_count);

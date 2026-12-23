@@ -55,8 +55,12 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     GPU_DRAW_BUCKET* cull_buckets_cpu;
     RHI_DRAW_INDEXED_INDIRECT_COMMAND* cull_commands_cpu;
     RHI_MDI_WORLD_DRAW_ITEM* mdi_items_cpu;
+    RENDER_BUFFER shadow_indirect_buf;
+    Matrice4* shadow_models_cpu;
+    RHI_DRAW_INDEXED_INDIRECT_COMMAND* shadow_commands_cpu;
     u32 cull_slot_count;
     b8 gpu_cull_ready;
+    b8 shadow_mdi_ready;
     //END GPU-driven compute frustum culling state.
 } RENDER_VIEW_WORLD_INTERNAL_DATA;
 
@@ -101,8 +105,21 @@ static void world_gpu_cull_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
         yfree(data->mdi_items_cpu);
         data->mdi_items_cpu = 0;
     }
+    if (data->shadow_indirect_buf.internal_data) {
+        renderer_renderbuffer_unbind(&data->shadow_indirect_buf);
+        renderer_renderbuffer_destroy(&data->shadow_indirect_buf);
+    }
+    if (data->shadow_models_cpu) {
+        yfree(data->shadow_models_cpu);
+        data->shadow_models_cpu = 0;
+    }
+    if (data->shadow_commands_cpu) {
+        yfree(data->shadow_commands_cpu);
+        data->shadow_commands_cpu = 0;
+    }
     data->cull_slot_count = 0;
     data->gpu_cull_ready = false;
+    data->shadow_mdi_ready = false;
 }
 
 /** @brief A private structure used to sort geometry by distance from the camera. */
@@ -313,6 +330,10 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         data->cull_buckets_cpu = 0;
         data->cull_commands_cpu = 0;
         data->mdi_items_cpu = 0;
+        yzero_memory(&data->shadow_indirect_buf, sizeof(RENDER_BUFFER));
+        data->shadow_models_cpu = 0;
+        data->shadow_commands_cpu = 0;
+        data->shadow_mdi_ready = false;
 
         const u64 frustum_slot_size = WORLD_GPU_CULL_FRUSTUM_STRIDE;
         const u64 instances_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(GPU_INSTANCE_DATA);
@@ -349,6 +370,31 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         } else {
             PRINT_WARNING("render_view_world_on_create: GPU-driven culler setup failed; falling back to CPU culling.");
             world_gpu_cull_destroy(data);
+        }
+        if (data->gpu_cull_ready) {
+            const u64 shadow_ind_total = (u64)data->cull_slot_count * SHADOW_MAP_CASCADE_COUNT * (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND);
+            if (renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDIRECT, shadow_ind_total, false, &data->shadow_indirect_buf) &&
+                renderer_renderbuffer_bind(&data->shadow_indirect_buf, 0)) {
+                data->shadow_models_cpu = yallocate_aligned((u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(Matrice4), 16, MEMORY_TAG_RENDERER);
+                data->shadow_commands_cpu = yallocate_aligned(SHADOW_MAP_CASCADE_COUNT * (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), 8, MEMORY_TAG_RENDERER);
+                if (data->shadow_models_cpu && data->shadow_commands_cpu) {
+                    data->shadow_mdi_ready = true;
+                }
+            }
+            if (!data->shadow_mdi_ready) {
+                if (data->shadow_indirect_buf.internal_data) {
+                    renderer_renderbuffer_unbind(&data->shadow_indirect_buf);
+                    renderer_renderbuffer_destroy(&data->shadow_indirect_buf);
+                }
+                if (data->shadow_models_cpu) {
+                    yfree(data->shadow_models_cpu);
+                    data->shadow_models_cpu = 0;
+                }
+                if (data->shadow_commands_cpu) {
+                    yfree(data->shadow_commands_cpu);
+                    data->shadow_commands_cpu = 0;
+                }
+            }
         }
         //END GPU-driven compute frustum culling setup.
 
@@ -512,8 +558,87 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         shadow_map_compute_cascades(light_dir, packet->view_position, cam_forward, &data->shadow_config, &cascades);
         f32 half_res = (f32)(data->shadow_config.resolution / 2);
 
+        const RHI_CAPABILITIES* shadow_caps = renderer_device_capabilities_get();
+        b8 use_shadow_mdi = gfx.bindless_mdi_enabled && shadow_caps &&
+                            shadow_caps->supports_multi_draw_indirect &&
+                            data->shadow_mdi_ready && shadow_count <= WORLD_GPU_CULL_MAX_INSTANCES;
+        u32 shadow_caster_count = 0;
+        u32 shadow_total_cmds = 0;
+        RHI_MDI_SHADOW_CASCADE_BATCH shadow_batches[SHADOW_MAP_CASCADE_COUNT];
+        u64 shadow_slot_offset = 0;
+        if (use_shadow_mdi) {
+            for (u32 i = 0; i < shadow_count; ++i) {
+                if (!shadow_geoms[i].geometry) {
+                    use_shadow_mdi = false;
+                    break;
+                }
+                u32 idx_count = 0, first_index = 0;
+                i32 vertex_offset = 0;
+                if (!renderer_geometry_mdi_info_get(shadow_geoms[i].geometry, &idx_count, &first_index, &vertex_offset)) {
+                    use_shadow_mdi = false;
+                    break;
+                }
+                data->shadow_models_cpu[shadow_caster_count++] = shadow_geoms[i].model;
+            }
+        }
+        if (use_shadow_mdi && shadow_caster_count > 0) {
+            u32 shadow_slot = (target_idx < data->cull_slot_count) ? target_idx : 0;
+            u64 shadow_slot_size = (u64)SHADOW_MAP_CASCADE_COUNT * (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND);
+            shadow_slot_offset = (u64)shadow_slot * shadow_slot_size;
+
+            for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
+                f32 tile_x = (f32)(c % 2) * half_res;
+                f32 tile_y = (f32)(c / 2) * half_res;
+                shadow_batches[c].light_space = cascades.light_spaces[c];
+                shadow_batches[c].viewport = (Vector4){{{tile_x, tile_y + half_res, half_res, -half_res}}};
+                shadow_batches[c].scissor = (Vector4){{{tile_x, tile_y, half_res, half_res}}};
+                shadow_batches[c].indirect_offset = shadow_slot_offset + (u64)shadow_total_cmds * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND);
+                u32 c_draws = 0;
+                for (u32 i = 0; i < shadow_caster_count; ++i) {
+                    Matrice4 light_mvp = Matrice4_multiply(data->shadow_models_cpu[i], cascades.light_spaces[c]);
+                    if (!shadow_map_aabb_intersects_light_space(
+                            &light_mvp,
+                            shadow_geoms[i].geometry->extents.min,
+                            shadow_geoms[i].geometry->extents.max)) {
+                        continue;
+                    }
+                    u32 idx_count = 0, first_index = 0;
+                    i32 vertex_offset = 0;
+                    renderer_geometry_mdi_info_get(shadow_geoms[i].geometry, &idx_count, &first_index, &vertex_offset);
+                    RHI_DRAW_INDEXED_INDIRECT_COMMAND* cmd = &data->shadow_commands_cpu[shadow_total_cmds++];
+                    cmd->index_count = idx_count;
+                    cmd->instance_count = 1;
+                    cmd->first_index = first_index;
+                    cmd->vertex_offset = vertex_offset;
+                    cmd->first_instance = i;
+                    c_draws++;
+                }
+                shadow_batches[c].draw_count = c_draws;
+            }
+            if (shadow_total_cmds > 0) {
+                use_shadow_mdi = renderer_renderbuffer_load_range(
+                    &data->shadow_indirect_buf,
+                    shadow_slot_offset,
+                    (u64)shadow_total_cmds * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
+                    data->shadow_commands_cpu);
+            }
+        }
+
         if (renderer_renderpass_begin(&data->shadow_pass, &data->shadow_pass.targets[target_idx])) {
-            if (shader_system_use_by_id(data->shadow_shader->id)) {
+            b8 shadow_mdi_drawn = false;
+            if (use_shadow_mdi && shadow_total_cmds > 0) {
+                shadow_mdi_drawn = renderer_mdi_shadow_draw(
+                    &data->shadow_pass,
+                    data->shadow_models_cpu,
+                    shadow_caster_count,
+                    &data->shadow_indirect_buf,
+                    shadow_batches,
+                    SHADOW_MAP_CASCADE_COUNT);
+            } else if (use_shadow_mdi && shadow_total_cmds == 0) {
+                shadow_mdi_drawn = true;
+            }
+
+            if (!shadow_mdi_drawn && shader_system_use_by_id(data->shadow_shader->id)) {
                 // Upload identity once so Vulkan's static global UBO is never overwritten mid-pass;
                 // each draw multiplies model * light_spaces[c] into its per-draw local uniform / push constant.
                 Matrice4 identity = Matrice4_identity();

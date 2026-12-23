@@ -1,5 +1,6 @@
 #include "vulkan_device.h"
 #include "vulkan_xr.h"
+#include "core/engine.h"
 #include "core/logger.h"
 #include "math/ymath.h"
 #include "core/ystring.h"
@@ -528,9 +529,10 @@ void create_logical_device(VULKAN_CONTEXT* context){
 
     // Request device features.
     // TODO: should be config driven
+    b8 force_legacy = engine_vulkan_legacy_get();
     VkPhysicalDeviceFeatures device_features = {0};
     device_features.samplerAnisotropy = VK_TRUE;  // Request anistrophy
-    device_features.multiDrawIndirect = context->device.features.multiDrawIndirect ? VK_TRUE : VK_FALSE;
+    device_features.multiDrawIndirect = (!force_legacy && context->device.features.multiDrawIndirect) ? VK_TRUE : VK_FALSE;
     context->device.supports_multi_draw_indirect = (device_features.multiDrawIndirect == VK_TRUE);
 
     b8 portability_required = false;
@@ -581,104 +583,108 @@ void create_logical_device(VULKAN_CONTEXT* context){
     void* pnext_head = 0;
 
     u32 effective_minor = YMIN(context->api_version_minor, VK_API_VERSION_MINOR(context->device.properties.apiVersion));
-    if (effective_minor >= 2) {
-        VkPhysicalDeviceVulkan12Features supported_12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-        VkPhysicalDeviceFeatures2 features2_12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-        features2_12.pNext = &supported_12;
-        vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2_12);
+    if (!force_legacy) {
+        if (effective_minor >= 2) {
+            VkPhysicalDeviceVulkan12Features supported_12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+            VkPhysicalDeviceFeatures2 features2_12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            features2_12.pNext = &supported_12;
+            vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2_12);
 
-        b8 any_12 = false;
-        if (supported_12.runtimeDescriptorArray &&
-            supported_12.descriptorBindingPartiallyBound &&
-            supported_12.descriptorBindingSampledImageUpdateAfterBind &&
-            supported_12.shaderSampledImageArrayNonUniformIndexing) {
-            enabled_12.runtimeDescriptorArray = VK_TRUE;
-            enabled_12.descriptorBindingPartiallyBound = VK_TRUE;
-            enabled_12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
-            enabled_12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
-            context->device.supports_bindless = true;
-            any_12 = true;
-        }
-        if (supported_12.drawIndirectCount) {
-            enabled_12.drawIndirectCount = VK_TRUE;
-            context->device.supports_draw_indirect_count = true;
-            any_12 = true;
-        }
-        if (any_12) {
-            enabled_12.pNext = pnext_head;
-            pnext_head = &enabled_12;
-        }
-    } else if (effective_minor == 1) {
-        if (has_descriptor_indexing_ext && vkGetPhysicalDeviceFeatures2) {
-            VkPhysicalDeviceDescriptorIndexingFeaturesEXT supported_di = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
-            VkPhysicalDeviceFeatures2 features2_di = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-            features2_di.pNext = &supported_di;
-            vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2_di);
-            if (supported_di.runtimeDescriptorArray &&
-                supported_di.descriptorBindingPartiallyBound &&
-                supported_di.descriptorBindingSampledImageUpdateAfterBind &&
-                supported_di.shaderSampledImageArrayNonUniformIndexing) {
-                extension_names[extension_count++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
-                enabled_di_ext.runtimeDescriptorArray = VK_TRUE;
-                enabled_di_ext.descriptorBindingPartiallyBound = VK_TRUE;
-                enabled_di_ext.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
-                enabled_di_ext.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
-                enabled_di_ext.pNext = pnext_head;
-                pnext_head = &enabled_di_ext;
+            b8 any_12 = false;
+            if (supported_12.runtimeDescriptorArray &&
+                supported_12.descriptorBindingPartiallyBound &&
+                supported_12.descriptorBindingSampledImageUpdateAfterBind &&
+                supported_12.shaderSampledImageArrayNonUniformIndexing) {
+                enabled_12.runtimeDescriptorArray = VK_TRUE;
+                enabled_12.descriptorBindingPartiallyBound = VK_TRUE;
+                enabled_12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+                enabled_12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
                 context->device.supports_bindless = true;
+                any_12 = true;
+            }
+            if (supported_12.drawIndirectCount) {
+                enabled_12.drawIndirectCount = VK_TRUE;
+                context->device.supports_draw_indirect_count = true;
+                any_12 = true;
+            }
+            if (any_12) {
+                enabled_12.pNext = pnext_head;
+                pnext_head = &enabled_12;
+            }
+        } else if (effective_minor == 1) {
+            if (has_descriptor_indexing_ext && vkGetPhysicalDeviceFeatures2) {
+                VkPhysicalDeviceDescriptorIndexingFeaturesEXT supported_di = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
+                VkPhysicalDeviceFeatures2 features2_di = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                features2_di.pNext = &supported_di;
+                vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2_di);
+                if (supported_di.runtimeDescriptorArray &&
+                    supported_di.descriptorBindingPartiallyBound &&
+                    supported_di.descriptorBindingSampledImageUpdateAfterBind &&
+                    supported_di.shaderSampledImageArrayNonUniformIndexing) {
+                    extension_names[extension_count++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
+                    enabled_di_ext.runtimeDescriptorArray = VK_TRUE;
+                    enabled_di_ext.descriptorBindingPartiallyBound = VK_TRUE;
+                    enabled_di_ext.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+                    enabled_di_ext.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+                    enabled_di_ext.pNext = pnext_head;
+                    pnext_head = &enabled_di_ext;
+                    context->device.supports_bindless = true;
+                }
+            }
+            if (has_draw_indirect_count_ext) {
+                extension_names[extension_count++] = VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME;
+                context->device.supports_draw_indirect_count = true;
             }
         }
-        if (has_draw_indirect_count_ext) {
-            extension_names[extension_count++] = VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME;
-            context->device.supports_draw_indirect_count = true;
-        }
-    }
 
-    if (effective_minor >= 3) {
-        VkPhysicalDeviceVulkan13Features supported_13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-        VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-        features2.pNext = &supported_13;
-        vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2);
-
-        if (supported_13.dynamicRendering) {
-            enabled_13.dynamicRendering = VK_TRUE;
-            context->device.supports_dynamic_rendering = true;
-        }
-        if (supported_13.synchronization2) {
-            enabled_13.synchronization2 = VK_TRUE;
-            context->device.supports_sync2 = true;
-        }
-        if (context->device.supports_dynamic_rendering || context->device.supports_sync2) {
-            enabled_13.pNext = pnext_head;
-            pnext_head = &enabled_13;
-        }
-    } else {
-        if (has_dynamic_rendering_ext && vkGetPhysicalDeviceFeatures2) {
-            VkPhysicalDeviceDynamicRenderingFeaturesKHR supported_dyn = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+        if (effective_minor >= 3) {
+            VkPhysicalDeviceVulkan13Features supported_13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
             VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-            features2.pNext = &supported_dyn;
+            features2.pNext = &supported_13;
             vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2);
-            if (supported_dyn.dynamicRendering) {
-                extension_names[extension_count++] = VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME;
-                enabled_dyn_khr.dynamicRendering = VK_TRUE;
-                enabled_dyn_khr.pNext = pnext_head;
-                pnext_head = &enabled_dyn_khr;
+
+            if (supported_13.dynamicRendering) {
+                enabled_13.dynamicRendering = VK_TRUE;
                 context->device.supports_dynamic_rendering = true;
             }
-        }
-        if (has_sync2_ext && vkGetPhysicalDeviceFeatures2) {
-            VkPhysicalDeviceSynchronization2FeaturesKHR supported_sync2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
-            VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-            features2.pNext = &supported_sync2;
-            vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2);
-            if (supported_sync2.synchronization2) {
-                extension_names[extension_count++] = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
-                enabled_sync2_khr.synchronization2 = VK_TRUE;
-                enabled_sync2_khr.pNext = pnext_head;
-                pnext_head = &enabled_sync2_khr;
+            if (supported_13.synchronization2) {
+                enabled_13.synchronization2 = VK_TRUE;
                 context->device.supports_sync2 = true;
             }
+            if (context->device.supports_dynamic_rendering || context->device.supports_sync2) {
+                enabled_13.pNext = pnext_head;
+                pnext_head = &enabled_13;
+            }
+        } else {
+            if (has_dynamic_rendering_ext && vkGetPhysicalDeviceFeatures2) {
+                VkPhysicalDeviceDynamicRenderingFeaturesKHR supported_dyn = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
+                VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                features2.pNext = &supported_dyn;
+                vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2);
+                if (supported_dyn.dynamicRendering) {
+                    extension_names[extension_count++] = VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME;
+                    enabled_dyn_khr.dynamicRendering = VK_TRUE;
+                    enabled_dyn_khr.pNext = pnext_head;
+                    pnext_head = &enabled_dyn_khr;
+                    context->device.supports_dynamic_rendering = true;
+                }
+            }
+            if (has_sync2_ext && vkGetPhysicalDeviceFeatures2) {
+                VkPhysicalDeviceSynchronization2FeaturesKHR supported_sync2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+                VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+                features2.pNext = &supported_sync2;
+                vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2);
+                if (supported_sync2.synchronization2) {
+                    extension_names[extension_count++] = VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME;
+                    enabled_sync2_khr.synchronization2 = VK_TRUE;
+                    enabled_sync2_khr.pNext = pnext_head;
+                    pnext_head = &enabled_sync2_khr;
+                    context->device.supports_sync2 = true;
+                }
+            }
         }
+    } else {
+        PRINT_INFO("Vulkan legacy fallback forced via --vulkan-legacy.");
     }
 
     VkDeviceCreateInfo device_create_info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};

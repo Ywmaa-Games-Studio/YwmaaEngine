@@ -275,6 +275,15 @@ typedef struct RHI_MDI_WORLD_GLOBALS {
     struct TEXTURE_MAP* brdf_lut;
 } RHI_MDI_WORLD_GLOBALS;
 
+/** @brief Per-cascade indirect batch for a Multi-Draw Indirect shadow atlas pass. */
+typedef struct RHI_MDI_SHADOW_CASCADE_BATCH {
+    Matrice4 light_space;
+    Vector4 viewport;
+    Vector4 scissor;
+    u64 indirect_offset;
+    u32 draw_count;
+} RHI_MDI_SHADOW_CASCADE_BATCH;
+
 typedef enum E_RENDERER_CONFIG_FLAG_BITS {
     /** @brief Indicates that vsync should be enabled. */
     RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT = 0x1,
@@ -811,6 +820,9 @@ typedef struct RENDERER_PLUGIN {
 
     /** @brief Optional bindless Multi-Draw Indirect opaque world draw (Vulkan fast path). */
     b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, const RHI_MDI_WORLD_DRAW_ITEM* items, u32 item_count, RENDER_BUFFER* indirect_buffer, u64 indirect_offset);
+
+    /** @brief Optional Multi-Draw Indirect 4-cascade shadow atlas pass (Vulkan fast path). */
+    b8 (*mdi_shadow_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const Matrice4* models, u32 model_count, RENDER_BUFFER* indirect_buffer, const RHI_MDI_SHADOW_CASCADE_BATCH* cascades, u32 cascade_count);
 } RENDERER_PLUGIN;
 
 /** @brief Known render view types, which have logic associated with them. */

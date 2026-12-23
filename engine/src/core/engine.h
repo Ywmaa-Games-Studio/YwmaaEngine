@@ -102,6 +102,10 @@ YAPI void engine_stress_rebuild_set(u32 count);
 YAPI void engine_stress_swap_set(u32 count);
 /** @brief Enables or disables GPU-driven compute frustum culling (can be called before engine_create for CLI flags). */
 YAPI void engine_gpu_cull_set(b8 enabled);
+/** @brief Forces Vulkan to skip 1.2/1.3 modern extensions/features to verify the legacy fallback path. */
+YAPI void engine_vulkan_legacy_set(b8 enabled);
+/** @brief Returns true if --vulkan-legacy fallback mode is active. */
+YAPI b8 engine_vulkan_legacy_get(void);
 /** @brief Retrieves the outcome of the most recent rebuild/swap run, if any. */
 YAPI b8 engine_renderer_last_rebuild_status(u32* out_count, u32* out_failures, u64* out_max_leaked);
 #ifdef YPLATFORM_WEB

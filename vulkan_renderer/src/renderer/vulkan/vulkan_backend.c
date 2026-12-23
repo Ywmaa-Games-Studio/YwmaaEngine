@@ -465,11 +465,6 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
         context->surface = 0;
     }
 
-    if (plugin->internal_context) {
-        yfree(plugin->internal_context);
-        plugin->internal_context_size = 0;
-    }
-
 #if defined(_DEBUG)
     PRINT_DEBUG("Destroying Vulkan debugger...");
     if (context->debug_messenger) {
@@ -486,6 +481,12 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     if (context->allocator) {
         yfree(context->allocator);
         context->allocator = 0;
+    }
+
+    if (plugin->internal_context) {
+        yfree(plugin->internal_context);
+        plugin->internal_context = 0;
+        plugin->internal_context_size = 0;
     }
 }
 

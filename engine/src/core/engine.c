@@ -17,6 +17,10 @@
 #include "data_structures/darray.h"
 
 #include "renderer/renderer_frontend.h"
+#include "renderer/render_scene.h"
+#include "resources/ui_text.h"
+#include "systems/font_system.h"
+#include "systems/job_system.h"
 #include "memory/linear_allocator.h"
 
 // systems
@@ -37,9 +41,15 @@ typedef struct ENGINE_STATE_T {
     FRAME_DATA p_frame_data;
     b8 idle_rendering;
     u32 redraw_frames;
+    b8 rebuild_requested;
+    u32 frame_count;
+    u32 stress_rebuild_target;
+    u32 stress_rebuild_post_frames;
+    b8 stress_rebuild_done;
 } ENGINE_STATE_T;
 
 static ENGINE_STATE_T* engine_state;
+static u32 pending_stress_rebuild_count = 0;
 
 // Event handlers
 static b8 engine_on_event(u16 code, void* sender, void* listener_instance, EVENT_CONTEXT context);
@@ -80,6 +90,11 @@ b8 engine_create(APPLICATION* game_instance) {
     engine_state->is_suspended = false;
     engine_state->idle_rendering = false;
     engine_state->redraw_frames = 4;
+    engine_state->rebuild_requested = false;
+    engine_state->frame_count = 0;
+    engine_state->stress_rebuild_target = pending_stress_rebuild_count;
+    engine_state->stress_rebuild_post_frames = 0;
+    engine_state->stress_rebuild_done = false;
 
     game_instance->app_config.renderer_plugin = game_instance->render_plugin;
 
@@ -235,6 +250,44 @@ b8 render_loop(void) {
 
         // Update last time
         engine_state->last_time = current_time;
+        engine_state->frame_count++;
+
+        // Handle deferred mid-game renderer rebuild request.
+        if (engine_state->rebuild_requested) {
+            engine_state->rebuild_requested = false;
+            u64 leaked = 0;
+            if (!engine_renderer_rebuild_now(&leaked)) {
+                PRINT_ERROR("Mid-game renderer rebuild failed.");
+            } else {
+                PRINT_INFO("Mid-game renderer rebuild completed (renderer bytes remaining at teardown: %llu).", (unsigned long long)leaked);
+            }
+        }
+
+        // Handle automated --stress-rebuild=<N> benchmark/verification run.
+        if (engine_state->stress_rebuild_target > 0) {
+            if (!engine_state->stress_rebuild_done && engine_state->frame_count >= 2) {
+                u32 count = engine_state->stress_rebuild_target;
+                u32 failures = 0;
+                u64 max_leaked = 0;
+                for (u32 i = 0; i < count; ++i) {
+                    u64 leaked = 0;
+                    if (!engine_renderer_rebuild_now(&leaked)) {
+                        failures++;
+                    }
+                    if (leaked > max_leaked) {
+                        max_leaked = leaked;
+                    }
+                }
+                engine_state->stress_rebuild_done = true;
+                engine_state->stress_rebuild_post_frames = 0;
+                PRINT_INFO("STRESS_REBUILD_RESULT count=%u failures=%u max_leaked=%llu", count, failures, (unsigned long long)max_leaked);
+            } else if (engine_state->stress_rebuild_done) {
+                engine_state->stress_rebuild_post_frames++;
+                if (engine_state->stress_rebuild_post_frames >= 2) {
+                    engine_state->is_running = false;
+                }
+            }
+        }
     }
     return true;
 }
@@ -346,6 +399,101 @@ void engine_request_redraw(void) {
     if (engine_state && engine_state->redraw_frames < 2) {
         engine_state->redraw_frames = 2;
     }
+}
+
+void engine_renderer_rebuild_request(void) {
+    if (engine_state) {
+        engine_state->rebuild_requested = true;
+        engine_request_redraw();
+    }
+}
+
+void engine_stress_rebuild_set(u32 count) {
+    pending_stress_rebuild_count = count;
+    if (engine_state) {
+        engine_state->stress_rebuild_target = count;
+    }
+}
+
+b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
+    if (out_leaked_bytes) {
+        *out_leaked_bytes = 0;
+    }
+#ifdef YPLATFORM_WEB
+    PRINT_WARNING("engine_renderer_rebuild_now: unsupported on Web (async WebGPU device init).");
+    return false;
+#else
+    if (!engine_state) {
+        return false;
+    }
+
+    // 1. Quiesce GPU and drain async resource/GPU jobs.
+    renderer_device_wait_idle();
+    job_system_drain();
+
+    // 2. Snapshot runtime graphics settings & vsync flag.
+    RENDERER_GRAPHICS_SETTINGS saved_gfx = renderer_graphics_settings_get();
+    b8 saved_vsync = renderer_flag_enabled_get(RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT);
+
+    // 3. Release GPU resources held by CPU-persistent owners (preserving handles & recipes).
+    render_scene_gpu_release_all();
+    ui_text_gpu_release_all();
+    font_system_gpu_release();
+
+    // 4. Shut down GPU-lifetime systems and reset gpu_systems_allocator.
+    if (!systems_manager_shutdown_gpu_systems(&engine_state->sys_manager_state)) {
+        PRINT_ERROR("engine_renderer_rebuild_now: failed to shut down GPU systems.");
+        return false;
+    }
+
+    // 5. Measure leaked renderer-tagged bytes after full GPU teardown.
+    u64 leaked = ymemory_get_renderer_usage();
+    if (out_leaked_bytes) {
+        *out_leaked_bytes = leaked;
+    }
+    if (leaked > 0) {
+        PRINT_WARNING(
+            "engine_renderer_rebuild_now: %llu renderer-tagged bytes remaining (REN=%llu VK=%llu WGPU=%llu TEX=%llu MAT=%llu)!",
+            (unsigned long long)leaked,
+            (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_RENDERER),
+            (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_VULKAN),
+            (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_WEBGPU),
+            (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_TEXTURE),
+            (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_MATERIAL_INSTANCE));
+    }
+
+    // 6. Re-initialize GPU-lifetime systems on the active backend.
+    if (!systems_manager_init_gpu_systems(
+            &engine_state->sys_manager_state,
+            &engine_state->game_instance->app_config,
+            (u32)engine_state->width,
+            (u32)engine_state->height)) {
+        PRINT_ERROR("engine_renderer_rebuild_now: failed to re-initialize GPU systems.");
+        return false;
+    }
+
+    // 7. Restore graphics settings, vsync, and framebuffer size.
+    renderer_graphics_settings_set(&saved_gfx);
+    renderer_flag_enabled_set(RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT, saved_vsync);
+    renderer_on_resized((u16)engine_state->width, (u16)engine_state->height);
+
+    // 8. Re-hydrate CPU-persistent resource owners and drain newly queued GPU jobs.
+    b8 ok = true;
+    if (!font_system_gpu_rebuild()) {
+        ok = false;
+    }
+    if (!ui_text_gpu_rebuild_all()) {
+        ok = false;
+    }
+    if (!render_scene_gpu_rebuild_all()) {
+        ok = false;
+    }
+    job_system_drain();
+
+    // 9. Request redraw.
+    engine_request_redraw();
+    return ok;
+#endif
 }
 
 void engine_on_event_system_initialized(void) {

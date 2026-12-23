@@ -3,6 +3,7 @@
 #include "game_state.h"
 
 #include <core/ystring.h>
+#include <core/engine.h>
 #include <math/ymath.h>
 #include <renderer/renderer_frontend.h>
 #include <renderer/render_scene.h>
@@ -211,6 +212,12 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
             state->sun_auto_rotate = false;
             changed = true;
         }
+#ifndef YPLATFORM_WEB
+        if (ui_button("Rebuild renderer##gfx_rebuild")) {
+            engine_renderer_rebuild_request();
+        }
+        ui_tooltip("Tear down and rebuild the active renderer backend mid-game");
+#endif
 
         ui_scroll_end();
 

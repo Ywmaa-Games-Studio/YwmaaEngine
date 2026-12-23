@@ -138,3 +138,15 @@ b8 font_system_release(struct UI_TEXT* text);
  * @return True on success; otherwise false.
  */
 b8 font_system_verify_atlas(FONT_DATA* font, const char* text);
+
+/**
+ * @brief Releases all GPU texture and sampler map resources held by loaded fonts
+ * while preserving CPU font binaries, codepoints, and glyph metadata.
+ */
+YAPI void font_system_gpu_release(void);
+
+/**
+ * @brief Recreates GPU texture atlases and sampler maps for all loaded fonts
+ * after a renderer rebuild.
+ */
+YAPI b8 font_system_gpu_rebuild(void);

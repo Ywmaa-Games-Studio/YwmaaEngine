@@ -16,6 +16,28 @@
 
 static void regenerate_geometry(UI_TEXT* text);
 
+#define UI_TEXT_MAX_ACTIVE 256
+static UI_TEXT* active_texts[UI_TEXT_MAX_ACTIVE];
+
+static void ui_text_register_active(UI_TEXT* text) {
+    for (u32 i = 0; i < UI_TEXT_MAX_ACTIVE; ++i) {
+        if (!active_texts[i]) {
+            active_texts[i] = text;
+            return;
+        }
+    }
+    PRINT_WARNING("ui_text: active tracking table full (%u); text may not rebuild on renderer reset.", UI_TEXT_MAX_ACTIVE);
+}
+
+static void ui_text_unregister_active(UI_TEXT* text) {
+    for (u32 i = 0; i < UI_TEXT_MAX_ACTIVE; ++i) {
+        if (active_texts[i] == text) {
+            active_texts[i] = 0;
+            return;
+        }
+    }
+}
+
 b8 ui_text_create(E_UI_TEXT_TYPE type, const char* font_name, u16 font_size, const char* text_content, UI_TEXT* out_text) {
     if (!font_name || !text_content || !out_text) {
         PRINT_ERROR("ui_text_create requires a valid pointer to font_name, text_content and out_text");
@@ -88,12 +110,14 @@ b8 ui_text_create(E_UI_TEXT_TYPE type, const char* font_name, u16 font_size, con
 
     // Get a unique identifier for the text object.
     out_text->unique_id = identifier_aquire_new_id(out_text);
+    ui_text_register_active(out_text);
 
     return true;
 }
 
 void ui_text_destroy(UI_TEXT* text) {
     if (text) {
+        ui_text_unregister_active(text);
         // Release the unique identifier.
         identifier_release_id(text->unique_id);
 
@@ -152,6 +176,70 @@ void ui_text_draw(UI_TEXT* u_text) {
             PRINT_ERROR("Failed to draw ui font index buffer.");
         }
     }
+}
+
+void ui_text_gpu_release_all(void) {
+    SHADER* ui_shader = shader_system_get("shader.builtin.ui");
+    for (u32 i = 0; i < UI_TEXT_MAX_ACTIVE; ++i) {
+        UI_TEXT* t = active_texts[i];
+        if (!t) {
+            continue;
+        }
+        renderer_renderbuffer_destroy(&t->vertex_buffer);
+        renderer_renderbuffer_destroy(&t->index_buffer);
+        yzero_memory(&t->vertex_buffer, sizeof(RENDER_BUFFER));
+        yzero_memory(&t->index_buffer, sizeof(RENDER_BUFFER));
+        if (ui_shader && t->instance_id != INVALID_ID) {
+            renderer_shader_instance_resources_release(ui_shader, t->instance_id);
+        }
+        t->instance_id = INVALID_ID;
+        t->render_frame_number = INVALID_ID_U64;
+    }
+}
+
+b8 ui_text_gpu_rebuild_all(void) {
+    SHADER* ui_shader = shader_system_get("shader.builtin.ui");
+    if (!ui_shader) {
+        PRINT_ERROR("ui_text_gpu_rebuild_all: 'shader.builtin.ui' not found.");
+        return false;
+    }
+    static const u64 quad_size = (sizeof(Vertex2D) * 4);
+    static const u8 quad_index_size = sizeof(u32) * 6;
+    b8 ok = true;
+
+    for (u32 i = 0; i < UI_TEXT_MAX_ACTIVE; ++i) {
+        UI_TEXT* t = active_texts[i];
+        if (!t || !t->data) {
+            continue;
+        }
+        t->instance_id = INVALID_ID;
+        t->render_frame_number = INVALID_ID_U64;
+        TEXTURE_MAP* font_maps[1] = {&t->data->atlas};
+        if (!renderer_shader_instance_resources_acquire(ui_shader, font_maps, &t->instance_id)) {
+            PRINT_ERROR("ui_text_gpu_rebuild_all: failed to re-acquire shader instance resources.");
+            ok = false;
+            continue;
+        }
+        u32 text_length = t->text ? string_length(t->text) : 1;
+        if (text_length < 1) {
+            text_length = 1;
+        }
+        if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX, text_length * quad_size, false, &t->vertex_buffer)) {
+            PRINT_ERROR("ui_text_gpu_rebuild_all: failed to recreate vertex buffer.");
+            ok = false;
+            continue;
+        }
+        renderer_renderbuffer_bind(&t->vertex_buffer, 0);
+        if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDEX, text_length * quad_index_size, false, &t->index_buffer)) {
+            PRINT_ERROR("ui_text_gpu_rebuild_all: failed to recreate index buffer.");
+            ok = false;
+            continue;
+        }
+        renderer_renderbuffer_bind(&t->index_buffer, 0);
+        regenerate_geometry(t);
+    }
+
+    return ok;
 }
 // for debugging
 /* i32 utf8_encode(u32 codepoint, char *out) {

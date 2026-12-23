@@ -6,6 +6,7 @@
 #include "core/logger.h"
 #include "core/frame_data.h"
 #include "data_structures/ring_queue.h"
+#include "platform/platform.h"
 
 typedef struct JOB_THREAD {
     u8 index;
@@ -324,6 +325,53 @@ b8 job_system_update(void* state, const struct FRAME_DATA* p_frame_data) {
     }
 
     return true;
+}
+
+void job_system_drain(void) {
+    if (!state_ptr || !state_ptr->running) {
+        return;
+    }
+
+    while (true) {
+        job_system_update(state_ptr, 0);
+
+        b8 busy = false;
+        if (state_ptr->high_priority_queue.length > 0 ||
+            state_ptr->normal_priority_queue.length > 0 ||
+            state_ptr->low_priority_queue.length > 0) {
+            busy = true;
+        }
+
+        if (!busy) {
+            for (u8 i = 0; i < state_ptr->thread_count; ++i) {
+                JOB_THREAD* thread = &state_ptr->job_threads[i];
+                ymutex_lock(&thread->info_mutex);
+                if (thread->info.entry_point) {
+                    busy = true;
+                }
+                ymutex_unlock(&thread->info_mutex);
+                if (busy) {
+                    break;
+                }
+            }
+        }
+
+        if (!busy) {
+            ymutex_lock(&state_ptr->result_mutex);
+            for (u16 i = 0; i < MAX_JOB_RESULTS; ++i) {
+                if (state_ptr->pending_results[i].id != INVALID_ID_U16) {
+                    busy = true;
+                    break;
+                }
+            }
+            ymutex_unlock(&state_ptr->result_mutex);
+        }
+
+        if (!busy) {
+            break;
+        }
+        platform_sleep(1);
+    }
 }
 
 void job_system_submit(JOB_INFO info) {

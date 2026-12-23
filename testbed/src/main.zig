@@ -5,6 +5,7 @@ const build_options = @import("build_options");
 pub extern fn engine_main(backend: RendererBackend) i32;
 // Asks the engine to render in VR through OpenXR (Vulkan only), see engine/src/platform/xr/platform_xr.h
 extern fn platform_xr_request() void;
+extern fn engine_stress_rebuild_set(count: u32) void;
 
 // The main entry point of the application.
 
@@ -76,6 +77,13 @@ pub fn main(init: std.process.Init) !void {
             // Render in VR through OpenXR when a runtime and headset are available (Vulkan only).
             platform_xr_request();
             backend = .VULKAN;
+        } else if (std.mem.startsWith(u8, arg, "--stress-rebuild=")) {
+            const value = arg["--stress-rebuild=".len..];
+            const count = std.fmt.parseInt(u32, value, 10) catch {
+                std.debug.print("Invalid --stress-rebuild value: '{s}'.\n", .{value});
+                continue;
+            };
+            engine_stress_rebuild_set(count);
         }
     }
 

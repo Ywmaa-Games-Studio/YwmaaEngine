@@ -84,6 +84,12 @@ YAPI const struct FRAME_DATA* engine_frame_data_get(struct APPLICATION* game_ins
 YAPI void engine_idle_rendering_set(b8 enabled);
 /** @brief Requests redraw frames when idle rendering is enabled. */
 YAPI void engine_request_redraw(void);
+/** @brief Schedules a mid-game same-backend renderer rebuild at the end of the current frame. */
+YAPI void engine_renderer_rebuild_request(void);
+/** @brief Synchronously tears down and rebuilds GPU systems on the active backend. */
+YAPI b8 engine_renderer_rebuild_now(u64* out_leaked_bytes);
+/** @brief Configures an automated N-rebuild stress test run that logs results and exits cleanly. */
+YAPI void engine_stress_rebuild_set(u32 count);
 #ifdef YPLATFORM_WEB
 YAPI struct APPLICATION* get_application_instance(void);
 #endif

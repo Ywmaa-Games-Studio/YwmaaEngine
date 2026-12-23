@@ -24,6 +24,28 @@
 #define RENDER_SCENE_MAX_POINT_LIGHTS 16
 #define RENDER_SCENE_MAX_UI_QUADS 64
 #define RENDER_SCENE_NAME_MAX_LENGTH 256
+#define RENDER_SCENE_MAX_ACTIVE_GPU_SCENES 16
+
+static struct RENDER_SCENE* active_gpu_scenes[RENDER_SCENE_MAX_ACTIVE_GPU_SCENES];
+
+static void register_active_gpu_scene(struct RENDER_SCENE* scene) {
+    for (u32 i = 0; i < RENDER_SCENE_MAX_ACTIVE_GPU_SCENES; ++i) {
+        if (!active_gpu_scenes[i]) {
+            active_gpu_scenes[i] = scene;
+            return;
+        }
+    }
+    PRINT_WARNING("render_scene: active GPU scene registry full (%u).", RENDER_SCENE_MAX_ACTIVE_GPU_SCENES);
+}
+
+static void unregister_active_gpu_scene(struct RENDER_SCENE* scene) {
+    for (u32 i = 0; i < RENDER_SCENE_MAX_ACTIVE_GPU_SCENES; ++i) {
+        if (active_gpu_scenes[i] == scene) {
+            active_gpu_scenes[i] = 0;
+            return;
+        }
+    }
+}
 
 typedef struct RENDER_SCENE_INSTANCE_SLOT {
     u32 generation;
@@ -460,12 +482,19 @@ struct RENDER_SCENE* render_scene_create(b8 attach_gpu) {
         scene->ui_quads[i].gpu_mesh.generation = INVALID_ID_U8;
     }
 
+    if (attach_gpu) {
+        register_active_gpu_scene(scene);
+    }
+
     return scene;
 }
 
 void render_scene_destroy(struct RENDER_SCENE* scene) {
     if (!scene) {
         return;
+    }
+    if (scene->attach_gpu) {
+        unregister_active_gpu_scene(scene);
     }
     render_scene_gpu_release(scene);
     if (scene->instances) {
@@ -1037,6 +1066,26 @@ b8 render_scene_gpu_rebuild(struct RENDER_SCENE* scene) {
     for (u32 i = 0; i < RENDER_SCENE_MAX_UI_QUADS; ++i) {
         if (scene->ui_quads[i].active) {
             if (!ui_quad_gpu_hydrate(&scene->ui_quads[i])) {
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
+void render_scene_gpu_release_all(void) {
+    for (u32 i = 0; i < RENDER_SCENE_MAX_ACTIVE_GPU_SCENES; ++i) {
+        if (active_gpu_scenes[i]) {
+            render_scene_gpu_release(active_gpu_scenes[i]);
+        }
+    }
+}
+
+b8 render_scene_gpu_rebuild_all(void) {
+    b8 ok = true;
+    for (u32 i = 0; i < RENDER_SCENE_MAX_ACTIVE_GPU_SCENES; ++i) {
+        if (active_gpu_scenes[i]) {
+            if (!render_scene_gpu_rebuild(active_gpu_scenes[i])) {
                 ok = false;
             }
         }

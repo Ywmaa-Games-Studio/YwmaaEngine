@@ -342,6 +342,25 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
 
     webgpu_swapchain_destroy(context);
 
+    if (context->depth_texture) {
+        if (context->depth_texture->internal_data) {
+            webgpu_image_destroy((WEBGPU_IMAGE*)context->depth_texture->internal_data, context->depth_texture->channel_count, context->depth_texture->type);
+            yfree(context->depth_texture->internal_data);
+            context->depth_texture->internal_data = 0;
+        }
+        yfree(context->depth_texture);
+        context->depth_texture = 0;
+    }
+
+    if (context->render_texture) {
+        if (context->render_texture->internal_data) {
+            yfree(context->render_texture->internal_data);
+            context->render_texture->internal_data = 0;
+        }
+        yfree(context->render_texture);
+        context->render_texture = 0;
+    }
+
     webgpu_device_destroy(context);
 
     PRINT_DEBUG("Destroying WebGPU Surface...");
@@ -351,6 +370,11 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     // We clean up the WebGPU instance
     wgpuInstanceRelease(context->instance);
 
+    if (plugin->internal_context) {
+        yfree(plugin->internal_context);
+        plugin->internal_context = 0;
+        plugin->internal_context_size = 0;
+    }
 }
 
 void webgpu_renderer_wait_idle(RENDERER_PLUGIN* plugin) {
@@ -674,6 +698,7 @@ b8 webgpu_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
     context->current_renderpass = 0;
     wgpuRenderPassEncoderEnd(internal_data->handle);
     wgpuRenderPassEncoderRelease(internal_data->handle);
+    internal_data->handle = 0;
 
     return true;
 }
@@ -1668,7 +1693,10 @@ void webgpu_renderpass_destroy(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
         if (depth_stencil_attachment){
             darray_destroy(depth_stencil_attachment);
         }
-        wgpuRenderPassEncoderRelease(internal_data->handle);
+        if (internal_data->handle) {
+            wgpuRenderPassEncoderRelease(internal_data->handle);
+            internal_data->handle = 0;
+        }
         yfree(internal_data);
         pass->internal_data = 0;
     }

@@ -67,6 +67,143 @@ void systems_manager_shutdown(SYSTEMS_MANAGER_STATE* state) {
     shutdown_known_systems(state);
 }
 
+b8 systems_manager_shutdown_gpu_systems(SYSTEMS_MANAGER_STATE* state) {
+    if (!state) {
+        return false;
+    }
+
+    if (state->systems[Y_SYSTEM_TYPE_RENDER_VIEW].shutdown) {
+        state->systems[Y_SYSTEM_TYPE_RENDER_VIEW].shutdown(state->systems[Y_SYSTEM_TYPE_RENDER_VIEW].state);
+    }
+    if (state->systems[Y_SYSTEM_TYPE_GEOMETRY].shutdown) {
+        state->systems[Y_SYSTEM_TYPE_GEOMETRY].shutdown(state->systems[Y_SYSTEM_TYPE_GEOMETRY].state);
+    }
+    if (state->systems[Y_SYSTEM_TYPE_MATERIAL].shutdown) {
+        state->systems[Y_SYSTEM_TYPE_MATERIAL].shutdown(state->systems[Y_SYSTEM_TYPE_MATERIAL].state);
+    }
+    if (state->systems[Y_SYSTEM_TYPE_TEXTURE].shutdown) {
+        state->systems[Y_SYSTEM_TYPE_TEXTURE].shutdown(state->systems[Y_SYSTEM_TYPE_TEXTURE].state);
+    }
+    if (state->systems[Y_SYSTEM_TYPE_SHADER].shutdown) {
+        state->systems[Y_SYSTEM_TYPE_SHADER].shutdown(state->systems[Y_SYSTEM_TYPE_SHADER].state);
+    }
+    if (state->systems[Y_SYSTEM_TYPE_RENDERER].shutdown) {
+        state->systems[Y_SYSTEM_TYPE_RENDERER].shutdown(state->systems[Y_SYSTEM_TYPE_RENDERER].state);
+    }
+    if (state->systems[Y_SYSTEM_TYPE_XR].shutdown) {
+        state->systems[Y_SYSTEM_TYPE_XR].shutdown(state->systems[Y_SYSTEM_TYPE_XR].state);
+    }
+
+    yzero_memory(&state->systems[Y_SYSTEM_TYPE_RENDER_VIEW], sizeof(Y_SYSTEM));
+    yzero_memory(&state->systems[Y_SYSTEM_TYPE_GEOMETRY], sizeof(Y_SYSTEM));
+    yzero_memory(&state->systems[Y_SYSTEM_TYPE_MATERIAL], sizeof(Y_SYSTEM));
+    yzero_memory(&state->systems[Y_SYSTEM_TYPE_TEXTURE], sizeof(Y_SYSTEM));
+    yzero_memory(&state->systems[Y_SYSTEM_TYPE_SHADER], sizeof(Y_SYSTEM));
+    yzero_memory(&state->systems[Y_SYSTEM_TYPE_RENDERER], sizeof(Y_SYSTEM));
+    yzero_memory(&state->systems[Y_SYSTEM_TYPE_XR], sizeof(Y_SYSTEM));
+
+    linear_allocator_free_all(&state->gpu_systems_allocator);
+    return true;
+}
+
+b8 systems_manager_init_gpu_systems(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_config, u32 width, u32 height) {
+    if (!state || !app_config) {
+        return false;
+    }
+
+    // Shader system
+    SHADER_SYSTEM_CONFIG shader_sys_config;
+    shader_sys_config.max_shader_count = 1024;
+    shader_sys_config.max_uniform_count = 128;
+    shader_sys_config.max_global_textures = 31;
+    shader_sys_config.max_instance_textures = 31;
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_SHADER, shader_system_init, shader_system_shutdown, 0, &shader_sys_config)) {
+        PRINT_ERROR("systems_manager_init_gpu_systems: failed to register shader system.");
+        return false;
+    }
+
+    // XR system (Vulkan only)
+    if (platform_xr_requested()) {
+        if (!systems_manager_register(state, Y_SYSTEM_TYPE_XR, platform_xr_system_startup, platform_xr_system_shutdown, platform_xr_system_update, (void*)app_config->name)) {
+            PRINT_ERROR("systems_manager_init_gpu_systems: failed to register XR system.");
+            return false;
+        }
+    }
+
+    // Renderer system
+    RENDERER_SYSTEM_CONFIG renderer_sys_config = {0};
+    renderer_sys_config.application_name = app_config->name;
+    renderer_sys_config.plugin = app_config->renderer_plugin;
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_RENDERER, renderer_system_init, renderer_system_shutdown, 0, &renderer_sys_config)) {
+        PRINT_ERROR("systems_manager_init_gpu_systems: failed to register renderer system.");
+        return false;
+    }
+
+    if (!renderer_post_device_init()) {
+        PRINT_ERROR("systems_manager_init_gpu_systems: renderer post-device init failed.");
+        return false;
+    }
+
+    // Texture system
+    TEXTURE_SYSTEM_CONFIG texture_sys_config;
+    texture_sys_config.max_texture_count = 65536;
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_TEXTURE, texture_system_init, texture_system_shutdown, 0, &texture_sys_config)) {
+        PRINT_ERROR("systems_manager_init_gpu_systems: failed to register texture system.");
+        return false;
+    }
+
+    // Render view system
+    RENDER_VIEW_SYSTEM_CONFIG render_view_sys_config = {0};
+    render_view_sys_config.max_view_count = 256;
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_RENDER_VIEW, render_view_system_init, render_view_system_shutdown, 0, &render_view_sys_config)) {
+        PRINT_ERROR("systems_manager_init_gpu_systems: failed to register render view system.");
+        return false;
+    }
+
+    RENDER_VIEW_CONFIG* views_to_create = app_config->render_views;
+    b8 owns_default_views = false;
+    if (!views_to_create) {
+        if (!render_view_system_default_views_configure(width, height, &views_to_create)) {
+            PRINT_ERROR("systems_manager_init_gpu_systems: failed to configure default render views.");
+            return false;
+        }
+        owns_default_views = true;
+    }
+
+    u32 view_count = darray_length(views_to_create);
+    for (u32 v = 0; v < view_count; ++v) {
+        RENDER_VIEW_CONFIG* view = &views_to_create[v];
+        if (!render_view_system_create(view)) {
+            PRINT_ERROR("systems_manager_init_gpu_systems: failed to create view '%s'.", view->name);
+            if (owns_default_views) {
+                render_view_system_configs_destroy(views_to_create);
+            }
+            return false;
+        }
+    }
+    if (owns_default_views) {
+        render_view_system_configs_destroy(views_to_create);
+    }
+
+    // Material system
+    MATERIAL_SYSTEM_CONFIG material_sys_config;
+    material_sys_config.max_material_count = 4096;
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_MATERIAL, material_system_init, material_system_shutdown, 0, &material_sys_config)) {
+        PRINT_ERROR("systems_manager_init_gpu_systems: failed to register material system.");
+        return false;
+    }
+
+    // Geometry system
+    GEOMETRY_SYSTEM_CONFIG geometry_sys_config;
+    geometry_sys_config.max_geometry_count = 4096;
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_GEOMETRY, geometry_system_init, geometry_system_shutdown, 0, &geometry_sys_config)) {
+        PRINT_ERROR("systems_manager_init_gpu_systems: failed to register geometry system.");
+        return false;
+    }
+
+    return true;
+}
+
 b8 systems_manager_update(SYSTEMS_MANAGER_STATE* state, const struct FRAME_DATA* p_frame_data) {
     for (u32 i = 0; i < Y_SYSTEM_TYPE_MAX_COUNT; ++i) {
         Y_SYSTEM* s = &state->systems[i];

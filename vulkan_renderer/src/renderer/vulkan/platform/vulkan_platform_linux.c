@@ -46,6 +46,7 @@ b8 platform_x11_create_vulkan_surface(VULKAN_CONTEXT* context) {
     
     xcb_connection_t* connection = handle->connection;
     xcb_window_t window = handle->window;
+    yfree(block);
     
     if (!connection) {
         PRINT_ERROR("Invalid X11 connection for Vulkan surface creation");
@@ -87,6 +88,7 @@ b8 platform_wayland_create_vulkan_surface(VULKAN_CONTEXT* context) {
     VkWaylandSurfaceCreateInfoKHR create_info = {VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR};
     create_info.display = handle->display;
     create_info.surface = handle->surface;
+    yfree(block);
     
     VkResult result = vkCreateWaylandSurfaceKHR(
         context->instance,

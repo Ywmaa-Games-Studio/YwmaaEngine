@@ -31,6 +31,7 @@ b8 platform_x11_create_webgpu_surface(WEBGPU_CONTEXT* context) {
     xcbDesc.chain.next = NULL;
     xcbDesc.connection = handle->connection;
     xcbDesc.window = handle->window;
+    yfree(block);
     
     WGPUSurfaceDescriptor descriptor = {0};
     descriptor.nextInChain = (const WGPUChainedStruct*)&xcbDesc;
@@ -61,6 +62,7 @@ b8 platform_wayland_create_webgpu_surface(WEBGPU_CONTEXT* context) {
     waylandDesc.chain.next = NULL;
     waylandDesc.display = handle->display;
     waylandDesc.surface = handle->surface;
+    yfree(block);
     
     WGPUSurfaceDescriptor descriptor = {0};
     descriptor.nextInChain = (const WGPUChainedStruct*)&waylandDesc;

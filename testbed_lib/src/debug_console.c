@@ -30,7 +30,7 @@ static Color line_color(E_LOG_LEVEL level, const UI_THEME* theme) {
 
 b8 debug_console_consumer_write(void* inst, E_LOG_LEVEL level, const char* message) {
     DEBUG_CONSOLE_STATE* state = (DEBUG_CONSOLE_STATE*)inst;
-    if (!state || !message) return true;
+    if (!state || !state->lines || !message) return true;
 
     char** split_message = darray_create(char*);
     u32 count = string_split(message, '\n', &split_message, true, false);

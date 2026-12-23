@@ -716,3 +716,89 @@ static b8 verify_system_font_size_variant(SYSTEM_FONT_LOOKUP* lookup, FONT_DATA*
     // Otherwise, proceed as normal.
     return true;
 }
+
+void font_system_gpu_release(void) {
+    if (!state_ptr) {
+        return;
+    }
+
+    for (u16 i = 0; i < state_ptr->config.max_bitmap_font_count; ++i) {
+        if (state_ptr->bitmap_fonts[i].id != INVALID_ID_U16 && state_ptr->bitmap_fonts[i].font.resource_data) {
+            FONT_DATA* data = &state_ptr->bitmap_fonts[i].font.resource_data->data;
+            renderer_texture_map_resources_release(&data->atlas);
+            if (data->atlas.texture) {
+                texture_system_release(data->atlas.texture->name);
+                data->atlas.texture = 0;
+            }
+        }
+    }
+
+    for (u16 i = 0; i < state_ptr->config.max_system_font_count; ++i) {
+        if (state_ptr->system_fonts[i].id != INVALID_ID_U16 && state_ptr->system_fonts[i].size_variants) {
+            u32 variant_count = darray_length(state_ptr->system_fonts[i].size_variants);
+            for (u32 j = 0; j < variant_count; ++j) {
+                FONT_DATA* variant = state_ptr->system_fonts[i].size_variants[j];
+                if (!variant) {
+                    continue;
+                }
+                renderer_texture_map_resources_release(&variant->atlas);
+                if (variant->atlas.texture) {
+                    texture_system_release(variant->atlas.texture->name);
+                    variant->atlas.texture = 0;
+                }
+            }
+        }
+    }
+}
+
+b8 font_system_gpu_rebuild(void) {
+    if (!state_ptr) {
+        return false;
+    }
+
+    b8 ok = true;
+
+    for (u16 i = 0; i < state_ptr->config.max_bitmap_font_count; ++i) {
+        if (state_ptr->bitmap_fonts[i].id != INVALID_ID_U16 && state_ptr->bitmap_fonts[i].font.resource_data) {
+            BITMAP_FONT_RESOURCE_DATA* res_data = state_ptr->bitmap_fonts[i].font.resource_data;
+            FONT_DATA* data = &res_data->data;
+            data->atlas.texture = texture_system_acquire(res_data->pages[0].file, true);
+            data->atlas.filter_magnify = data->atlas.filter_minify = TEXTURE_FILTER_MODE_LINEAR;
+            data->atlas.repeat_u = data->atlas.repeat_v = data->atlas.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+            data->atlas.use = TEXTURE_USE_MAP_DIFFUSE;
+            if (!renderer_texture_map_resources_acquire(&data->atlas)) {
+                PRINT_ERROR("font_system_gpu_rebuild: failed to acquire atlas map for bitmap font.");
+                ok = false;
+            }
+        }
+    }
+
+    for (u16 i = 0; i < state_ptr->config.max_system_font_count; ++i) {
+        SYSTEM_FONT_LOOKUP* lookup = &state_ptr->system_fonts[i];
+        if (lookup->id != INVALID_ID_U16 && lookup->size_variants) {
+            u32 variant_count = darray_length(lookup->size_variants);
+            for (u32 j = 0; j < variant_count; ++j) {
+                FONT_DATA* variant = lookup->size_variants[j];
+                if (!variant) {
+                    continue;
+                }
+                char font_tex_name[255];
+                string_format(font_tex_name, "__system_text_atlas_%s_i%i_sz%i__", lookup->face, lookup->index, variant->size);
+                variant->atlas.texture = texture_system_aquire_writeable(font_tex_name, variant->atlas_size_x, variant->atlas_size_y, 4, true);
+                if (!rebuild_system_font_variant_atlas(lookup, variant)) {
+                    PRINT_ERROR("font_system_gpu_rebuild: failed to rebuild atlas for system font '%s' size %u.", lookup->face, variant->size);
+                    ok = false;
+                }
+                variant->atlas.filter_magnify = variant->atlas.filter_minify = TEXTURE_FILTER_MODE_LINEAR;
+                variant->atlas.repeat_u = variant->atlas.repeat_v = variant->atlas.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+                variant->atlas.use = TEXTURE_USE_MAP_DIFFUSE;
+                if (!renderer_texture_map_resources_acquire(&variant->atlas)) {
+                    PRINT_ERROR("font_system_gpu_rebuild: failed to acquire atlas map for system font '%s' size %u.", lookup->face, variant->size);
+                    ok = false;
+                }
+            }
+        }
+    }
+
+    return ok;
+}

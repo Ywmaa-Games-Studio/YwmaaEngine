@@ -57,3 +57,9 @@ YAPI void ui_text_text_set(UI_TEXT* u_text, const char* text);
  * @param u_text A pointer to the text to be drawn.
  */
 YAPI void ui_text_draw(UI_TEXT* u_text);
+
+/** @brief Releases GPU buffers and shader instance resources for all live UI_TEXT objects. */
+YAPI void ui_text_gpu_release_all(void);
+
+/** @brief Recreates GPU buffers and shader instance resources for all live UI_TEXT objects. */
+YAPI b8 ui_text_gpu_rebuild_all(void);

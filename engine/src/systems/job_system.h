@@ -111,6 +111,12 @@ void job_system_shutdown(void* state);
 b8 job_system_update(void* state, const struct FRAME_DATA* p_frame_data);
 
 /**
+ * @brief Blocks until all queued jobs, running worker threads, and pending
+ * main-thread completion callbacks have finished.
+ */
+YAPI void job_system_drain(void);
+
+/**
  * @brief Submits the provided job to be queued for execution.
  * @param info The description of the job to be executed.
  */

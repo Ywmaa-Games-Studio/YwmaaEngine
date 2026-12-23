@@ -201,8 +201,12 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     // TODO: expose this to the application to configure.
     renderer_config.flags = RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT | RENDERER_CONFIG_FLAG_POWER_SAVING_BIT;
 
-    // Create the vsync kvar
-    yvar_int_create("vsync", (renderer_config.flags & RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT) ? 1 : 0);
+    // Create the vsync kvar once (avoid firing EVENT_CODE_YVAR_CHANGED before backend init on rebuild).
+    i32 existing_vsync = 0;
+    i32 vsync_val = (renderer_config.flags & RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT) ? 1 : 0;
+    if (!yvar_int_get("vsync", &existing_vsync)) {
+        yvar_int_create("vsync", vsync_val);
+    }
 
     // Initialize the backend.
     if (!state_ptr->plugin.init(&state_ptr->plugin, &renderer_config, &state_ptr->window_render_target_count)) {

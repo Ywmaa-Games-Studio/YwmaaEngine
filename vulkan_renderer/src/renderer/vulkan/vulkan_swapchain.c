@@ -34,6 +34,28 @@ void vulkan_swapchain_destroy(
     VULKAN_CONTEXT* context,
     VULKAN_SWAPCHAIN* swapchain) {
     destroy(context, swapchain);
+
+    if (swapchain->depth_textures) {
+        for (u32 i = 0; i < swapchain->image_count; ++i) {
+            if (swapchain->depth_textures[i].internal_data) {
+                yfree(swapchain->depth_textures[i].internal_data);
+                swapchain->depth_textures[i].internal_data = 0;
+            }
+        }
+        yfree(swapchain->depth_textures);
+        swapchain->depth_textures = 0;
+    }
+
+    if (swapchain->render_textures) {
+        for (u32 i = 0; i < swapchain->image_count; ++i) {
+            if (swapchain->render_textures[i].internal_data) {
+                yfree(swapchain->render_textures[i].internal_data);
+                swapchain->render_textures[i].internal_data = 0;
+            }
+        }
+        yfree(swapchain->render_textures);
+        swapchain->render_textures = 0;
+    }
 }
 
 b8 vulkan_swapchain_acquire_next_image_index(
@@ -339,8 +361,11 @@ static void destroy(VULKAN_CONTEXT* context, VULKAN_SWAPCHAIN* swapchain) {
     vkDeviceWaitIdle(context->device.logical_device);
 
     for (u32 i = 0; i < context->swapchain.image_count; ++i) {
-        vulkan_image_destroy(context, (VULKAN_IMAGE*)swapchain->depth_textures[i].internal_data);
-        swapchain->depth_textures[i].internal_data = 0;
+        if (swapchain->depth_textures[i].internal_data) {
+            vulkan_image_destroy(context, (VULKAN_IMAGE*)swapchain->depth_textures[i].internal_data);
+            yfree(swapchain->depth_textures[i].internal_data);
+            swapchain->depth_textures[i].internal_data = 0;
+        }
     }
 
     // Only destroy the views, not the images, since those are owned by the swapchain and are thus

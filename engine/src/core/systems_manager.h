@@ -131,6 +131,16 @@ b8 systems_manager_post_boot_init(SYSTEMS_MANAGER_STATE* state, struct APPLICATI
 void systems_manager_shutdown(SYSTEMS_MANAGER_STATE* state);
 
 /**
+ * @brief Shuts down only GPU/renderer-lifetime systems and resets gpu_systems_allocator.
+ */
+b8 systems_manager_shutdown_gpu_systems(SYSTEMS_MANAGER_STATE* state);
+
+/**
+ * @brief Re-initializes GPU/renderer-lifetime systems and recreates engine/app render views.
+ */
+b8 systems_manager_init_gpu_systems(SYSTEMS_MANAGER_STATE* state, struct APPLICATION_CONFIG* app_config, u32 width, u32 height);
+
+/**
  * @brief Calls update routines on all systems that opt in to the update.
  * Performed during the main engine loop.
  * 

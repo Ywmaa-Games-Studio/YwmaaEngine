@@ -118,6 +118,8 @@ YAPI b8 render_scene_ui_quad_remove(struct RENDER_SCENE* scene, RENDER_UI_QUAD_H
 //START GPU teardown / re-hydration
 YAPI void render_scene_gpu_release(struct RENDER_SCENE* scene);
 YAPI b8 render_scene_gpu_rebuild(struct RENDER_SCENE* scene);
+YAPI void render_scene_gpu_release_all(void);
+YAPI b8 render_scene_gpu_rebuild_all(void);
 //END GPU teardown / re-hydration
 
 //START One-way frame packet submission

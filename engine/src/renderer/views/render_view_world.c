@@ -789,6 +789,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             }
         }
 
+        renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_SHADOW);
         if (renderer_renderpass_begin(&data->shadow_pass, &data->shadow_pass.targets[target_idx])) {
             b8 shadow_mdi_drawn = false;
             if (use_shadow_mdi && shadow_total_cmds > 0) {
@@ -832,9 +833,12 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             }
 
             renderer_renderpass_end(&data->shadow_pass);
+            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_SHADOW);
             renderer_texture_transition(&data->shadow_depth_textures[target_idx], RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
             data->shadow_layout_ready[target_idx] = true;
             material_system_shadow_state_set(cascades.light_spaces, &cascades.split_depths, &data->shadow_maps[target_idx]);
+        } else {
+            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_SHADOW);
         }
     } else if (data->shadow_ready) {
         if (!data->shadow_layout_ready[target_idx]) {
@@ -853,6 +857,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     //END Directional 4-cascade shadow atlas pass (2x2 tiles).
 
     //START GPU-driven compute frustum culling & bindless MDI preparation (outside any active renderpass).
+    renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_WORLD);
     const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
     b8 use_bindless_mdi = gfx.bindless_mdi_enabled && caps &&
                           caps->supports_bindless && caps->supports_multi_draw_indirect &&
@@ -1093,6 +1098,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     for (u32 p = 0; p < self->renderpass_count; ++p) {
         RENDERPASS* pass = &self->passes[p];
         if (!renderer_renderpass_begin(pass, &pass->targets[render_target_index])) {
+            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
             PRINT_ERROR("render_view_world_on_render pass index %u failed to start.", p);
             return false;
         }
@@ -1119,6 +1125,8 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
 
         if (!mdi_drawn || start_idx < count) {
             if (!shader_system_use_by_id(shader_id)) {
+                renderer_renderpass_end(pass);
+                renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
                 PRINT_ERROR("Failed to use material shader. Render frame failed.");
                 return false;
             }
@@ -1127,6 +1135,8 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             // TODO: Find a generic way to request data such as ambient color (which should be from a scene),
             // and mode (from the renderer)
             if (!material_system_apply_global(shader_id, frame_number, &packet->projection_matrix, &packet->view_matrix, &packet->ambient_color, &packet->view_position, data->render_mode)) {
+                renderer_renderpass_end(pass);
+                renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
                 PRINT_ERROR("Failed to use apply globals for material shader. Render frame failed.");
                 return false;
             }
@@ -1181,16 +1191,19 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         }
 
         if (!renderer_renderpass_end(pass)) {
+            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
             PRINT_ERROR("render_view_world_on_render pass index %u failed to end.", p);
             return false;
         }
 
         if (!shader_system_after_renderpass(shader_id)) {
+            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
             PRINT_ERROR("shader_system_after_renderpass -> BUILTIN_RENDERPASS_WORLD failed. Render frame failed");
             return false;
         }
     }
 
+    renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
     return true;
 }
 

@@ -245,6 +245,8 @@ typedef struct WEBGPU_ADAPTER_REQUEST_DATA {
 } WEBGPU_ADAPTER_REQUEST_DATA;
 
 #define WEBGPU_MAX_COMPUTE_PIPELINES 16
+#define WEBGPU_TIMESTAMP_MAX_PASSES 16
+#define WEBGPU_TIMESTAMP_MAX_QUERIES (WEBGPU_TIMESTAMP_MAX_PASSES * 2)
 
 typedef struct WEBGPU_COMPUTE_PIPELINE {
     WGPUComputePipeline pipeline;
@@ -326,6 +328,21 @@ typedef struct WEBGPU_CONTEXT {
 
     /** @brief Optional lazy instanced-cube stress state (WEBGPU_INSTANCED_CUBES_STATE*). */
     void* instanced_cubes_state;
+
+    //START GPU timestamp query set & async non-blocking readback.
+    b8 supports_timestamp_queries;
+    WGPUQuerySet timestamp_query_set;
+    WGPUBuffer timestamp_resolve_buffer;
+    WGPUBuffer timestamp_readback_buffer;
+    u32 timestamp_pass_count;
+    E_RHI_GPU_TIMING_SCOPE active_timing_scope;
+    E_RHI_GPU_TIMING_SCOPE timestamp_pass_scopes[WEBGPU_TIMESTAMP_MAX_PASSES];
+    u32 timestamp_readback_pass_count;
+    E_RHI_GPU_TIMING_SCOPE timestamp_readback_scopes[WEBGPU_TIMESTAMP_MAX_PASSES];
+    b8 timestamp_readback_pending;
+    b8 shutting_down;
+    RHI_GPU_FRAME_TIMINGS last_gpu_timings;
+    //END GPU timestamp query set.
 
     // Per-renderpass state cache (reset at renderpass begin/end).
     WGPURenderPipeline bound_pipeline;

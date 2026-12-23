@@ -11,6 +11,9 @@ extern fn engine_gpu_cull_set(enabled: bool) void;
 extern fn engine_vulkan_legacy_set(enabled: bool) void;
 extern fn engine_gpu_preference_set(preference: u32) void;
 extern fn engine_cube_stress_set(count: u32) void;
+extern fn engine_benchmark_frames_set(frames: u32) void;
+extern fn engine_vsync_default_set(enabled: bool) void;
+extern fn engine_bindless_mdi_set(enabled: bool) void;
 
 // The main entry point of the application.
 
@@ -116,6 +119,17 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             };
             engine_cube_stress_set(count);
+        } else if (std.mem.startsWith(u8, arg, "--benchmark=")) {
+            const value = arg["--benchmark=".len..];
+            const frames = std.fmt.parseInt(u32, value, 10) catch {
+                std.debug.print("Invalid --benchmark value: '{s}'.\n", .{value});
+                continue;
+            };
+            engine_benchmark_frames_set(frames);
+        } else if (std.mem.eql(u8, arg, "--no-vsync")) {
+            engine_vsync_default_set(false);
+        } else if (std.mem.eql(u8, arg, "--no-mdi")) {
+            engine_bindless_mdi_set(false);
         }
     }
 

@@ -94,3 +94,7 @@ b8 webgpu_renderer_instanced_cubes_draw(
     RENDER_BUFFER* visible_indices_ssbo,
     RENDER_BUFFER* indirect_buffer,
     u64 indirect_offset);
+
+void webgpu_renderer_gpu_timing_scope_begin(RENDERER_PLUGIN* plugin, E_RHI_GPU_TIMING_SCOPE scope);
+void webgpu_renderer_gpu_timing_scope_end(RENDERER_PLUGIN* plugin, E_RHI_GPU_TIMING_SCOPE scope);
+b8 webgpu_renderer_gpu_timings_get(RENDERER_PLUGIN* plugin, RHI_GPU_FRAME_TIMINGS* out_timings);

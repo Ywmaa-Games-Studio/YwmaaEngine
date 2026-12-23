@@ -311,6 +311,61 @@ b8 webgpu_renderer_backend_init(RENDERER_PLUGIN* plugin, const  RENDERER_BACKEND
 
 }
 
+static void on_timestamp_readback_mapped(WGPUMapAsyncStatus status, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2) {
+    (void)message;
+    (void)userdata2;
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)userdata1;
+    if (!context) {
+        return;
+    }
+    context->timestamp_readback_pending = false;
+    if (status != WGPUMapAsyncStatus_Success) {
+        return;
+    }
+    if (context->shutting_down || !context->timestamp_readback_buffer) {
+        if (context->timestamp_readback_buffer) {
+            wgpuBufferUnmap(context->timestamp_readback_buffer);
+        }
+        return;
+    }
+    u32 pass_count = context->timestamp_readback_pass_count;
+    u64 byte_size = (u64)pass_count * 2u * sizeof(u64);
+    if (pass_count > 0) {
+        const u64* ts = (const u64*)wgpuBufferGetConstMappedRange(context->timestamp_readback_buffer, 0, byte_size);
+        if (ts) {
+            RHI_GPU_FRAME_TIMINGS out = {0};
+            u64 min_t0 = UINT64_MAX;
+            u64 max_t1 = 0;
+            f64 sum_ms = 0.0;
+            for (u32 i = 0; i < pass_count; ++i) {
+                u64 t0 = ts[i * 2 + 0];
+                u64 t1 = ts[i * 2 + 1];
+                if (t1 >= t0) {
+                    f64 dur_ms = (f64)(t1 - t0) * 1e-6;
+                    sum_ms += dur_ms;
+                    if (t0 < min_t0) {
+                        min_t0 = t0;
+                    }
+                    if (t1 > max_t1) {
+                        max_t1 = t1;
+                    }
+                    switch (context->timestamp_readback_scopes[i]) {
+                        case RHI_GPU_TIMING_SCOPE_SHADOW: out.shadow_ms += dur_ms; break;
+                        case RHI_GPU_TIMING_SCOPE_WORLD:  out.world_ms += dur_ms; break;
+                        case RHI_GPU_TIMING_SCOPE_POST:   out.post_ms += dur_ms; break;
+                        case RHI_GPU_TIMING_SCOPE_UI:     out.ui_ms += dur_ms; break;
+                        default: break;
+                    }
+                }
+            }
+            out.frame_ms = (max_t1 >= min_t0 && min_t0 != UINT64_MAX) ? ((f64)(max_t1 - min_t0) * 1e-6) : sum_ms;
+            out.valid = (pass_count > 0);
+            context->last_gpu_timings = out;
+        }
+    }
+    wgpuBufferUnmap(context->timestamp_readback_buffer);
+}
+
 b8 webgpu_renderer_backend_post_device_init(struct WEBGPU_CONTEXT* context){
     if (!webgpu_swapchain_create(context, context->framebuffer_width, context->framebuffer_height)){
         return false;
@@ -321,6 +376,36 @@ b8 webgpu_renderer_backend_post_device_init(struct WEBGPU_CONTEXT* context){
         return false;
     }
 
+    //START Optional GPU timestamp query resources.
+    if (context->supports_timestamp_queries) {
+        WGPUQuerySetDescriptor qs_desc = {0};
+        qs_desc.label = (WGPUStringView){"frame_timestamps", sizeof("frame_timestamps") - 1};
+        qs_desc.type = WGPUQueryType_Timestamp;
+        qs_desc.count = WEBGPU_TIMESTAMP_MAX_QUERIES;
+        context->timestamp_query_set = wgpuDeviceCreateQuerySet(context->device, &qs_desc);
+
+        u64 buf_size = (u64)WEBGPU_TIMESTAMP_MAX_QUERIES * sizeof(u64);
+        WGPUBufferDescriptor res_desc = {0};
+        res_desc.label = (WGPUStringView){"timestamp_resolve", sizeof("timestamp_resolve") - 1};
+        res_desc.size = buf_size;
+        res_desc.usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc;
+        context->timestamp_resolve_buffer = wgpuDeviceCreateBuffer(context->device, &res_desc);
+
+        WGPUBufferDescriptor rb_desc = {0};
+        rb_desc.label = (WGPUStringView){"timestamp_readback", sizeof("timestamp_readback") - 1};
+        rb_desc.size = buf_size;
+        rb_desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+        context->timestamp_readback_buffer = wgpuDeviceCreateBuffer(context->device, &rb_desc);
+
+        if (!context->timestamp_query_set || !context->timestamp_resolve_buffer || !context->timestamp_readback_buffer) {
+            if (context->timestamp_readback_buffer) { wgpuBufferRelease(context->timestamp_readback_buffer); context->timestamp_readback_buffer = 0; }
+            if (context->timestamp_resolve_buffer) { wgpuBufferRelease(context->timestamp_resolve_buffer); context->timestamp_resolve_buffer = 0; }
+            if (context->timestamp_query_set) { wgpuQuerySetRelease(context->timestamp_query_set); context->timestamp_query_set = 0; }
+            context->supports_timestamp_queries = false;
+        }
+    }
+    //END Optional GPU timestamp query resources.
+
     PRINT_INFO("WebGPU renderer initialized successfully.");
     return true;
 }
@@ -328,10 +413,28 @@ b8 webgpu_renderer_backend_post_device_init(struct WEBGPU_CONTEXT* context){
 void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     // Destroy in the opposite order of creation.
+    context->shutting_down = true;
 
     if (context->device) {
         webgpu_device_poll(context);
     }
+    if (context->instance) {
+        wgpuInstanceProcessEvents(context->instance);
+    }
+
+    if (context->timestamp_readback_buffer) {
+        wgpuBufferRelease(context->timestamp_readback_buffer);
+        context->timestamp_readback_buffer = 0;
+    }
+    if (context->timestamp_resolve_buffer) {
+        wgpuBufferRelease(context->timestamp_resolve_buffer);
+        context->timestamp_resolve_buffer = 0;
+    }
+    if (context->timestamp_query_set) {
+        wgpuQuerySetRelease(context->timestamp_query_set);
+        context->timestamp_query_set = 0;
+    }
+    context->timestamp_readback_pending = false;
 
     if (context->pick_readback_buffer.internal_data) {
         renderer_renderbuffer_destroy(&context->pick_readback_buffer);
@@ -466,6 +569,7 @@ void webgpu_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->supports_sync2 = false;
     out_caps->supports_bindless = false;
     out_caps->supports_multi_draw_indirect = false;
+    out_caps->supports_timestamp_queries = (context->timestamp_query_set != 0);
     if (context->adapter_name[0]) {
         string_ncopy(out_caps->device_name, context->adapter_name, sizeof(out_caps->device_name) - 1);
     } else {
@@ -474,6 +578,40 @@ void webgpu_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->device_name[sizeof(out_caps->device_name) - 1] = '\0';
     out_caps->device_type = context->adapter_type;
     out_caps->hardware_gpu_count = 0;
+}
+
+void webgpu_renderer_gpu_timing_scope_begin(RENDERER_PLUGIN* plugin, E_RHI_GPU_TIMING_SCOPE scope) {
+    if (!plugin || scope >= RHI_GPU_TIMING_SCOPE_COUNT) {
+        return;
+    }
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (context) {
+        context->active_timing_scope = scope;
+    }
+}
+
+void webgpu_renderer_gpu_timing_scope_end(RENDERER_PLUGIN* plugin, E_RHI_GPU_TIMING_SCOPE scope) {
+    (void)scope;
+    if (!plugin) {
+        return;
+    }
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (context) {
+        context->active_timing_scope = RHI_GPU_TIMING_SCOPE_FRAME;
+    }
+}
+
+b8 webgpu_renderer_gpu_timings_get(RENDERER_PLUGIN* plugin, RHI_GPU_FRAME_TIMINGS* out_timings) {
+    if (!plugin || !out_timings) {
+        return false;
+    }
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context) {
+        yzero_memory(out_timings, sizeof(RHI_GPU_FRAME_TIMINGS));
+        return false;
+    }
+    *out_timings = context->last_gpu_timings;
+    return out_timings->valid;
 }
 
 void webgpu_renderer_backend_on_resized(RENDERER_PLUGIN* plugin, u16 width, u16 height) {
@@ -558,6 +696,9 @@ b8 webgpu_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
     }
     //END Prepare dynamic uniform rings for this frame.
 
+    context->timestamp_pass_count = 0;
+    context->active_timing_scope = RHI_GPU_TIMING_SCOPE_FRAME;
+
     WGPUCommandEncoderDescriptor encoder_desc = {0};
     encoder_desc.nextInChain = NULL;
     encoder_desc.label = (WGPUStringView){"command encoder", sizeof("command encoder") - 1};
@@ -588,6 +729,30 @@ b8 webgpu_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
     }
     //END Upload active uniform ring slices before submitting commands.
 
+    b8 kick_ts_map = false;
+    u32 ts_pass_count = 0;
+    if (context->timestamp_query_set && !context->timestamp_readback_pending && context->timestamp_pass_count > 0) {
+        ts_pass_count = context->timestamp_pass_count;
+        u32 query_count = ts_pass_count * 2u;
+        wgpuCommandEncoderResolveQuerySet(
+            context->encoder,
+            context->timestamp_query_set,
+            0,
+            query_count,
+            context->timestamp_resolve_buffer,
+            0);
+        wgpuCommandEncoderCopyBufferToBuffer(
+            context->encoder,
+            context->timestamp_resolve_buffer,
+            0,
+            context->timestamp_readback_buffer,
+            0,
+            (u64)query_count * sizeof(u64));
+        context->timestamp_readback_pass_count = ts_pass_count;
+        ycopy_memory(context->timestamp_readback_scopes, context->timestamp_pass_scopes, sizeof(E_RHI_GPU_TIMING_SCOPE) * ts_pass_count);
+        kick_ts_map = true;
+    }
+
     WGPUCommandBufferDescriptor cmd_buffer_descriptor = {0};
     cmd_buffer_descriptor.nextInChain = NULL;
     cmd_buffer_descriptor.label = (WGPUStringView){"Command buffer", sizeof("Command buffer") - 1};
@@ -595,6 +760,20 @@ b8 webgpu_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
 
     // Finally submit the command queue
     wgpuQueueSubmit(context->queue, 1, &command);
+
+    if (kick_ts_map) {
+        context->timestamp_readback_pending = true;
+        WGPUBufferMapCallbackInfo cb_info = {0};
+        cb_info.mode = WGPUCallbackMode_AllowProcessEvents;
+        cb_info.callback = on_timestamp_readback_mapped;
+        cb_info.userdata1 = context;
+        wgpuBufferMapAsync(
+            context->timestamp_readback_buffer,
+            WGPUMapMode_Read,
+            0,
+            (u64)ts_pass_count * 2u * sizeof(u64),
+            cb_info);
+    }
 
     wgpuCommandEncoderRelease(context->encoder);
     wgpuCommandBufferRelease(command);
@@ -737,7 +916,24 @@ b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
         }
     }
 
+#ifdef YPLATFORM_WEB
+    WGPUPassTimestampWrites ts_writes = {0};
+#else
+    WGPURenderPassTimestampWrites ts_writes = {0};
+#endif
+    if (context->timestamp_query_set && !context->timestamp_readback_pending && context->timestamp_pass_count < WEBGPU_TIMESTAMP_MAX_PASSES) {
+        u32 slot = context->timestamp_pass_count++;
+        context->timestamp_pass_scopes[slot] = context->active_timing_scope;
+        ts_writes.querySet = context->timestamp_query_set;
+        ts_writes.beginningOfPassWriteIndex = slot * 2u;
+        ts_writes.endOfPassWriteIndex = slot * 2u + 1u;
+        internal_data->descriptor.timestampWrites = &ts_writes;
+    } else {
+        internal_data->descriptor.timestampWrites = NULL;
+    }
     internal_data->handle = wgpuCommandEncoderBeginRenderPass(context->encoder, &internal_data->descriptor);
+    // Clear stack pointer immediately so the cached descriptor never retains a dangling address.
+    internal_data->descriptor.timestampWrites = NULL;
 
     // A new pass starts with a full-target scissor; remember the size for clamping.
     context->current_renderpass = internal_data->handle;
@@ -2360,6 +2556,19 @@ b8 webgpu_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELIN
 
     WGPUComputePassDescriptor pass_desc = {0};
     pass_desc.label = (WGPUStringView){"Compute pass", sizeof("Compute pass") - 1};
+#ifdef YPLATFORM_WEB
+    WGPUPassTimestampWrites ts_writes = {0};
+#else
+    WGPUComputePassTimestampWrites ts_writes = {0};
+#endif
+    if (context->timestamp_query_set && !context->timestamp_readback_pending && context->timestamp_pass_count < WEBGPU_TIMESTAMP_MAX_PASSES) {
+        u32 slot = context->timestamp_pass_count++;
+        context->timestamp_pass_scopes[slot] = context->active_timing_scope;
+        ts_writes.querySet = context->timestamp_query_set;
+        ts_writes.beginningOfPassWriteIndex = slot * 2u;
+        ts_writes.endOfPassWriteIndex = slot * 2u + 1u;
+        pass_desc.timestampWrites = &ts_writes;
+    }
     WGPUComputePassEncoder compute_pass = wgpuCommandEncoderBeginComputePass(context->encoder, &pass_desc);
     if (!compute_pass) {
         if (bind_group) {

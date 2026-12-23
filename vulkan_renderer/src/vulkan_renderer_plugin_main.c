@@ -83,6 +83,9 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->mdi_world_draw = vulkan_renderer_mdi_world_draw;
     out_renderer_backend->mdi_shadow_draw = vulkan_renderer_mdi_shadow_draw;
     out_renderer_backend->instanced_cubes_draw = vulkan_renderer_instanced_cubes_draw;
+    out_renderer_backend->gpu_timing_scope_begin = vulkan_renderer_gpu_timing_scope_begin;
+    out_renderer_backend->gpu_timing_scope_end = vulkan_renderer_gpu_timing_scope_end;
+    out_renderer_backend->gpu_timings_get = vulkan_renderer_gpu_timings_get;
 
     return true;
 }

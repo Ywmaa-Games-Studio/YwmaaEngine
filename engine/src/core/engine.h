@@ -112,6 +112,14 @@ YAPI void engine_gpu_preference_set(E_RHI_GPU_PREFERENCE preference);
 YAPI E_RHI_GPU_PREFERENCE engine_gpu_preference_get(void);
 /** @brief Configures the lazy 1M-cube GPU-driven stress scene count (0 = off). */
 YAPI void engine_cube_stress_set(u32 count);
+/** @brief Runs for N drawn frames, logs [PERF] summary including GPU timestamps, and exits cleanly. */
+YAPI void engine_benchmark_frames_set(u32 frames);
+/** @brief Overrides the initial vsync default before engine_create (used by --no-vsync). */
+YAPI void engine_vsync_default_set(b8 enabled);
+/** @brief Returns the initial vsync default. */
+YAPI b8 engine_vsync_default_get(void);
+/** @brief Overrides bindless MDI enablement (used by --no-mdi). */
+YAPI void engine_bindless_mdi_set(b8 enabled);
 /** @brief Retrieves the outcome of the most recent rebuild/swap run, if any. */
 YAPI b8 engine_renderer_last_rebuild_status(u32* out_count, u32* out_failures, u64* out_max_leaked);
 #ifdef YPLATFORM_WEB

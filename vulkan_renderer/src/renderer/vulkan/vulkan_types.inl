@@ -61,6 +61,7 @@ typedef struct VULKAN_DEVICE {
     b8 supports_multi_draw_indirect;
     b8 supports_draw_indirect_count;
     b8 supports_bindless;
+    b8 supports_timestamps;
     u32 hardware_gpu_count;
 
     VkFormat depth_format;
@@ -395,6 +396,8 @@ typedef struct VULKAN_COMPUTE_PIPELINE {
     b8 in_use;
 } VULKAN_COMPUTE_PIPELINE;
 
+#define VULKAN_TIMESTAMP_QUERIES_PER_FRAME (RHI_GPU_TIMING_SCOPE_COUNT * 2)
+
 typedef struct VULKAN_CONTEXT {
     // The framebuffer's current width.
     u32 framebuffer_width;
@@ -478,6 +481,13 @@ typedef struct VULKAN_CONTEXT {
     /** @brief Persistent 4-byte staging buffer reused for pick pixel readback. */
     RENDER_BUFFER pick_readback_buffer;
     b8 pick_readback_buffer_created;
+
+    //START GPU timestamp query pool (zero-stall readback after fence wait).
+    VkQueryPool timestamp_query_pool;
+    u32 timestamp_started_mask[VULKAN_MAX_FRAMES_IN_FLIGHT];
+    u32 timestamp_written_mask[VULKAN_MAX_FRAMES_IN_FLIGHT];
+    RHI_GPU_FRAME_TIMINGS last_gpu_timings;
+    //END GPU timestamp query pool.
 
     i32 (*find_memory_index)(struct VULKAN_CONTEXT* context, u32 type_filter, u32 property_flags);
 

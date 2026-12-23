@@ -826,6 +826,11 @@ typedef struct RENDERER_PLUGIN {
 
     /** @brief Optional GPU-driven instanced cube stress draw (Vulkan & WebGPU). */
     b8 (*instanced_cubes_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const void* draw_ubo_data, u64 draw_ubo_size, RENDER_BUFFER* instances_ssbo, RENDER_BUFFER* visible_indices_ssbo, RENDER_BUFFER* indirect_buffer, u64 indirect_offset);
+
+    /** @brief Optional GPU timestamp profiling hooks (Vulkan & WebGPU). */
+    void (*gpu_timing_scope_begin)(struct RENDERER_PLUGIN* plugin, E_RHI_GPU_TIMING_SCOPE scope);
+    void (*gpu_timing_scope_end)(struct RENDERER_PLUGIN* plugin, E_RHI_GPU_TIMING_SCOPE scope);
+    b8 (*gpu_timings_get)(struct RENDERER_PLUGIN* plugin, RHI_GPU_FRAME_TIMINGS* out_timings);
 } RENDERER_PLUGIN;
 
 /** @brief Known render view types, which have logic associated with them. */

@@ -107,6 +107,7 @@ typedef struct RENDERER_SYSTEM_STATE {
     //END HDR offscreen color targets & ACES tone-mapping pass.
     // Per-pass state cache (reset on renderpass begin/end).
     b8 in_renderpass;
+    b8 post_timing_open;
     SHADER* bound_shader;
     b8 viewport_valid;
     Vector4 bound_viewport;
@@ -200,7 +201,7 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
 
     RENDERER_BACKEND_CONFIG renderer_config = {0};
     renderer_config.application_name = typed_config->application_name;
-    renderer_config.flags = RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT;
+    renderer_config.flags = engine_vsync_default_get() ? RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT : 0;
     if (engine_gpu_preference_get() == RHI_GPU_PREFERENCE_LOW_POWER) {
         renderer_config.flags |= RENDERER_CONFIG_FLAG_POWER_SAVING_BIT;
     }
@@ -252,7 +253,7 @@ b8 renderer_post_device_init(void) {
             engine_gpu_preference_get() == RHI_GPU_PREFERENCE_LOW_POWER ? "Low Power" : "High Performance",
             state_ptr->capabilities.hardware_gpu_count);
         PRINT_INFO(
-            "Renderer device capabilities: push_constants=%u (%uB), min_ubo_align=%u, dynamic_rendering=%u, sync2=%u, anisotropy=%u (%.0fx), bindless=%u, mdi=%u, indirect_count=%u",
+            "Renderer device capabilities: push_constants=%u (%uB), min_ubo_align=%u, dynamic_rendering=%u, sync2=%u, anisotropy=%u (%.0fx), bindless=%u, mdi=%u, indirect_count=%u, timestamps=%u",
             (u32)state_ptr->capabilities.supports_push_constants,
             state_ptr->capabilities.max_push_constant_size,
             state_ptr->capabilities.min_uniform_buffer_offset_alignment,
@@ -262,7 +263,8 @@ b8 renderer_post_device_init(void) {
             state_ptr->capabilities.max_sampler_anisotropy,
             (u32)state_ptr->capabilities.supports_bindless,
             (u32)state_ptr->capabilities.supports_multi_draw_indirect,
-            (u32)state_ptr->capabilities.supports_draw_indirect_count);
+            (u32)state_ptr->capabilities.supports_draw_indirect_count,
+            (u32)state_ptr->capabilities.supports_timestamp_queries);
     }
     //END Query and cache backend capabilities.
 
@@ -532,7 +534,16 @@ static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_i
     (void)graph;
     (void)pass_index;
     RENDERER_VIEW_GRAPH_EXEC_DATA* exec = (RENDERER_VIEW_GRAPH_EXEC_DATA*)user_data;
-    if (!render_view_system_on_render(exec->view_packet->view, exec->view_packet, exec->frame_number, exec->attachment_index)) {
+    b8 time_ui = exec->view_packet && exec->view_packet->view &&
+                 exec->view_packet->view->type == RENDERER_VIEW_KNOWN_TYPE_UI;
+    if (time_ui) {
+        renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_UI);
+    }
+    b8 ok = render_view_system_on_render(exec->view_packet->view, exec->view_packet, exec->frame_number, exec->attachment_index);
+    if (time_ui) {
+        renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_UI);
+    }
+    if (!ok) {
         PRINT_ERROR("Error rendering view index %u through render graph.", exec->view_index);
         return false;
     }
@@ -765,6 +776,11 @@ static b8 renderer_bloom_pass_execute(const RENDER_GRAPH* graph, u32 pass_index,
         pass_params = (Vector4){{{1.0f, 0.0f, 1.0f / (f32)bh, 0.0f}}};
     }
 
+    if (exec->subpass == 0 && !state_ptr->post_timing_open) {
+        renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_POST);
+        state_ptr->post_timing_open = true;
+    }
+
     state_ptr->bloom_pass.render_area = (Vector4){{{0.0f, 0.0f, (f32)bw, (f32)bh}}};
     if (!renderer_renderpass_begin(&state_ptr->bloom_pass, target)) {
         PRINT_ERROR("renderer_bloom_pass_execute: failed to begin bloom pass (subpass %u).", exec->subpass);
@@ -947,7 +963,16 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     }
     state_ptr->tonemap_pass.render_area = (Vector4){{{0.0f, 0.0f, (f32)window_color->width, (f32)window_color->height}}};
 
+    if (!state_ptr->post_timing_open) {
+        renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_POST);
+        state_ptr->post_timing_open = true;
+    }
+
     if (!renderer_renderpass_begin(&state_ptr->tonemap_pass, target)) {
+        if (state_ptr->post_timing_open) {
+            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_POST);
+            state_ptr->post_timing_open = false;
+        }
         PRINT_ERROR("renderer_tonemap_pass_execute: failed to begin tonemap renderpass.");
         return false;
     }
@@ -974,8 +999,16 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     }
 
     if (!renderer_renderpass_end(&state_ptr->tonemap_pass)) {
+        if (state_ptr->post_timing_open) {
+            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_POST);
+            state_ptr->post_timing_open = false;
+        }
         PRINT_ERROR("renderer_tonemap_pass_execute: failed to end tonemap renderpass.");
         return false;
+    }
+    if (state_ptr->post_timing_open) {
+        renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_POST);
+        state_ptr->post_timing_open = false;
     }
     return true;
 }
@@ -1260,6 +1293,7 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
 
     // If the begin frame returned successfully, mid-frame operations may continue.
     yzero_memory(&state_ptr->current_frame_stats, sizeof(RENDERER_FRAME_STATS));
+    state_ptr->post_timing_open = false;
     f64 t_total_start = platform_get_absolute_time();
     if (state_ptr->plugin.frame_begin(&state_ptr->plugin, p_frame_data)) {
         f64 t_after_begin = platform_get_absolute_time();
@@ -1290,6 +1324,17 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
             PRINT_ERROR("renderer_end_frame failed. Application shutting down...");
             return false;
         }
+        if (state_ptr->plugin.gpu_timings_get) {
+            RHI_GPU_FRAME_TIMINGS gpu_timings = {0};
+            if (state_ptr->plugin.gpu_timings_get(&state_ptr->plugin, &gpu_timings)) {
+                state_ptr->current_frame_stats.gpu_frame_ms = gpu_timings.frame_ms;
+                state_ptr->current_frame_stats.gpu_shadow_ms = gpu_timings.shadow_ms;
+                state_ptr->current_frame_stats.gpu_world_ms = gpu_timings.world_ms;
+                state_ptr->current_frame_stats.gpu_post_ms = gpu_timings.post_ms;
+                state_ptr->current_frame_stats.gpu_ui_ms = gpu_timings.ui_ms;
+                state_ptr->current_frame_stats.gpu_timing_valid = gpu_timings.valid;
+            }
+        }
         state_ptr->presented_frames++;
         state_ptr->last_frame_stats = state_ptr->current_frame_stats;
     }
@@ -1314,6 +1359,20 @@ void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats) {
     *out_stats = state_ptr->last_frame_stats;
 }
 
+void renderer_gpu_timing_scope_begin(E_RHI_GPU_TIMING_SCOPE scope) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr && state_ptr->device_initialized && state_ptr->plugin.gpu_timing_scope_begin) {
+        state_ptr->plugin.gpu_timing_scope_begin(&state_ptr->plugin, scope);
+    }
+}
+
+void renderer_gpu_timing_scope_end(E_RHI_GPU_TIMING_SCOPE scope) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr && state_ptr->device_initialized && state_ptr->plugin.gpu_timing_scope_end) {
+        state_ptr->plugin.gpu_timing_scope_end(&state_ptr->plugin, scope);
+    }
+}
+
 void renderer_frame_stats_log(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr) {
@@ -1322,14 +1381,39 @@ void renderer_frame_stats_log(void) {
     METRICS_FRAME_STATS ms;
     metrics_frame_stats(&ms);
     const RENDERER_FRAME_STATS* rs = &state_ptr->last_frame_stats;
+    const RHI_CAPABILITIES* caps = &state_ptr->capabilities;
     const char* api_name = state_ptr->plugin.backend_api == RENDERER_BACKEND_API_VULKAN ? "vulkan"
         : (state_ptr->plugin.backend_api == RENDERER_BACKEND_API_WEBGPU ? "webgpu" : "unknown");
+    const char* gpu_name = caps->device_name[0] ? caps->device_name : "Unknown";
+    const char* gpu_type = "Unknown";
+    switch (caps->device_type) {
+        case RHI_GPU_TYPE_INTEGRATED: gpu_type = "Integrated"; break;
+        case RHI_GPU_TYPE_DISCRETE: gpu_type = "Discrete"; break;
+        case RHI_GPU_TYPE_VIRTUAL: gpu_type = "Virtual"; break;
+        case RHI_GPU_TYPE_CPU: gpu_type = "CPU"; break;
+        default: break;
+    }
+    char gpu_time_str[128];
+    if (rs->gpu_timing_valid) {
+        string_format(
+            gpu_time_str,
+            "gpu_ms(total=%.3f shadow=%.3f world=%.3f post=%.3f ui=%.3f)",
+            rs->gpu_frame_ms, rs->gpu_shadow_ms, rs->gpu_world_ms, rs->gpu_post_ms, rs->gpu_ui_ms);
+    } else {
+        string_format(gpu_time_str, "gpu_ms=n/a");
+    }
     PRINT_INFO(
-        "[PERF] api=%s fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u",
+        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s mdi=%u cubes=%u fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u",
         api_name,
+        gpu_name,
+        gpu_type,
+        state_ptr->graphics_settings.gpu_culling_enabled ? "gpu" : "cpu",
+        (u32)state_ptr->graphics_settings.bindless_mdi_enabled,
+        state_ptr->graphics_settings.cube_stress_count,
         ms.fps,
         ms.avg_ms, ms.p50_ms, ms.p95_ms, ms.p99_ms,
         rs->cpu_total_render_ms, rs->cpu_frame_begin_ms, rs->cpu_render_views_ms, rs->cpu_frame_end_ms,
+        gpu_time_str,
         rs->render_passes,
         rs->draw_calls, rs->indexed_draw_calls,
         (unsigned long long)rs->triangles,

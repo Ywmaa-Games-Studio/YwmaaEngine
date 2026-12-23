@@ -166,5 +166,36 @@ RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
 - The same scene renders equivalently on both Vulkan and WebGPU.
 - GPU-driven and CPU-driven paths are benchmarked on PC and phone/Quest, and the faster one is selected as default per device.
 
+---
+
+## GPU Timestamp Profiling & Per-Device Benchmarks
+
+Zero-stall per-frame GPU timing (`RHI_GPU_FRAME_TIMINGS`: `frame`, `shadow`, `world`, `post`, `ui`) is implemented across both backends:
+- **Vulkan:** `VkQueryPool` (`VK_QUERY_TYPE_TIMESTAMP`, 10 queries per frame-in-flight slot), non-blocking `vkGetQueryPoolResults` with `VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT` after `vkWaitForFences`.
+- **WebGPU:** Standard `WGPUFeatureName_TimestampQuery` with `WGPURenderPassTimestampWrites` / `WGPUComputePassTimestampWrites` and non-blocking async `wgpuBufferMapAsync` readback.
+- **UI & CLI:** Bottom debug HUD displays `GPU: X.XXms (sh: w: p: ui:)`, `perf` console command logs full GPU/CPU breakdown, and `--benchmark=<N>`, `--no-vsync`, `--no-mdi`, `--gpu=high|low`, `--cubes=<N>`, `--gpu-cull` automate repeatable runs.
+
+### Measured `ReleaseFast` Results (`--no-vsync --benchmark=60`, 1280×720)
+
+| Backend | GPU | Cubes | Cull | FPS | Frame avg / p50 (ms) | CPU `views` (ms) | GPU total / `world` / `post` / `ui` (ms) |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Vulkan | RTX 3070 (Discrete) | 100k | CPU | 135.3 | 7.39 / 6.90 | 2.596 | 0.333 / 0.259 / 0.049 / 0.015 |
+| Vulkan | RTX 3070 (Discrete) | 100k | GPU | 145.8 | 6.86 / 6.86 | 0.108 | 0.394 / 0.318 / 0.051 / 0.016 |
+| Vulkan | RTX 3070 (Discrete) | 1M | GPU | 134.6 | 7.43 / 6.90 | 0.098 | 2.297 / 2.050 / 0.055 / 0.014 |
+| Vulkan | RADV Renoir (Integrated) | 100k | CPU | 142.7 | 7.01 / 7.11 | 2.623 | 4.366 / 3.123 / 0.812 / 0.353 |
+| Vulkan | RADV Renoir (Integrated) | 100k | GPU | 169.6 | 5.90 / 6.84 | 0.183 | 2.926 / 1.754 / 0.775 / 0.349 |
+| Vulkan | RADV Renoir (Integrated) | 1M | GPU | 120.3 | 8.31 / 6.93 | 0.274 | 8.528 / 7.508 / 0.780 / 0.350 |
+| WebGPU | RTX 3070 (Discrete) | 100k | CPU | 190.8 | 5.24 / 5.82 | 2.979 | 0.425 / 0.284 / 0.052 / 0.014 |
+| WebGPU | RTX 3070 (Discrete) | 100k | GPU | 279.9 | 3.57 / 3.36 | 0.149 | 0.416 / 0.301 / 0.050 / 0.014 |
+| WebGPU | RTX 3070 (Discrete) | 1M | GPU | 190.6 | 5.25 / 5.45 | 0.229 | 2.375 / 2.060 / 0.051 / 0.013 |
+| WebGPU | RADV Renoir (Integrated) | 100k | CPU | 195.2 | 5.12 / 5.62 | 2.694 | 0.253 / 0.121 / 0.114 / 0.007 |
+| WebGPU | RADV Renoir (Integrated) | 100k | GPU | 259.4 | 3.86 / 3.40 | 0.137 | 0.267 / 0.110 / 0.138 / 0.014 |
+| WebGPU | RADV Renoir (Integrated) | 1M | GPU | 154.3 | 6.48 / 7.07 | 0.441 | 0.708 / 0.629 / 0.066 / 0.008 |
+
+**Key Takeaways:**
+- Compute frustum culling cuts CPU `views` recording time by **14×–26×** across every backend/GPU (`2.6–3.0 ms` → `0.10–0.18 ms`).
+- On RTX 3070, Vulkan (`2.297 ms` total / `2.050 ms` world) and WebGPU (`2.375 ms` total / `2.060 ms` world) execute 1M cubes in nearly identical GPU time.
+- Next opportunities revealed by the profiler: investigate Vulkan's `frame_end` pacing overhead (`end=3.1 ms` vs WebGPU's `0.16–1.36 ms`) and add Hi-Z occlusion culling to slash the `2.05 ms` 1M-cube world pass.
+
 ### Recommended First Step
 Start with **P1 (GPU-lifetime split + moving `RENDERPASS_CONFIG` out of `testbed_lib`)**, then immediately follow with **P2 (`RENDER_SCENE` opaque handles)**.

@@ -116,6 +116,9 @@ static b8 select_xr_physical_device(VULKAN_CONTEXT* context) {
     }
     device->present_queue_index = device->graphics_queue_index;
     device->transfer_queue_index = device->graphics_queue_index;
+    device->supports_timestamps =
+        (device->properties.limits.timestampPeriod > 0.0f &&
+         queue_families[device->graphics_queue_index].timestampValidBits > 0);
 
     if (!device->features.samplerAnisotropy) {
         PRINT_ERROR("The XR device does not support samplerAnisotropy.");
@@ -386,6 +389,17 @@ static b8 select_physical_device(VULKAN_CONTEXT* context) {
         context->device.memory = best_memory;
         context->device.supports_device_local_host_visible = best_supports_device_local_host_visible;
         context->device.hardware_gpu_count = hardware_gpu_count;
+
+        u32 best_qf_count = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(best_device, &best_qf_count, 0);
+        VkQueueFamilyProperties best_qf[32];
+        best_qf_count = YMIN(best_qf_count, 32u);
+        vkGetPhysicalDeviceQueueFamilyProperties(best_device, &best_qf_count, best_qf);
+        context->device.supports_timestamps =
+            (best_properties.limits.timestampPeriod > 0.0f &&
+             best_queue_info.graphics_family_index >= 0 &&
+             (u32)best_queue_info.graphics_family_index < best_qf_count &&
+             best_qf[best_queue_info.graphics_family_index].timestampValidBits > 0);
     }
 
     // Clean up requirements.

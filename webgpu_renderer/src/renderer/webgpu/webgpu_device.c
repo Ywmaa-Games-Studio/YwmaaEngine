@@ -169,11 +169,15 @@ b8 post_adapter_request(WEBGPU_CONTEXT* context){
     };
     required_limits_extras.chain.next = NULL;
     required_limits_extras.chain.sType = (WGPUSType)WGPUSType_NativeLimits;
-
-    WGPUNativeFeature required_features[] = {
-        WGPUNativeFeature_PushConstants
-    };
 #endif
+    WGPUFeatureName required_features[4];
+    u32 required_feature_count = 0;
+#if !defined(YPLATFORM_WEB) && defined(YWEBGPU_USE_PUSH_CONSTANTS)
+    required_features[required_feature_count++] = (WGPUFeatureName)WGPUNativeFeature_PushConstants;
+#endif
+    if (wgpuAdapterHasFeature(context->adapter, WGPUFeatureName_TimestampQuery)) {
+        required_features[required_feature_count++] = WGPUFeatureName_TimestampQuery;
+    }
     WGPULimits required_limits = {0};
     wgpuAdapterGetLimits(context->adapter, &required_limits);
 #if !defined(YPLATFORM_WEB) && defined(YWEBGPU_USE_PUSH_CONSTANTS)
@@ -186,12 +190,8 @@ b8 post_adapter_request(WEBGPU_CONTEXT* context){
     WGPUDeviceDescriptor device_desc = {0};
     const char* device_name = "WebGPU Device";
     device_desc.label = (WGPUStringView){device_name, string_length(device_name)};
-#if !defined(YPLATFORM_WEB) && defined(YWEBGPU_USE_PUSH_CONSTANTS)
-    device_desc.requiredFeatureCount = 1;
-    device_desc.requiredFeatures = (WGPUFeatureName*)required_features;
-#else
-    device_desc.requiredFeatureCount = 0;
-#endif
+    device_desc.requiredFeatureCount = required_feature_count;
+    device_desc.requiredFeatures = required_feature_count > 0 ? required_features : NULL;
     device_desc.requiredLimits = &required_limits;
     device_desc.defaultQueue.nextInChain = NULL;
     device_desc.defaultQueue.label = (WGPUStringView){"The default queue", sizeof("The default queue")-1};
@@ -204,7 +204,8 @@ b8 post_adapter_request(WEBGPU_CONTEXT* context){
 }
 b8 post_device_request(WEBGPU_CONTEXT* context){
     wgpuDeviceGetLimits(context->device, &context->device_supported_limits);
-    PRINT_INFO("Got device: %i", context->device);
+    context->supports_timestamp_queries = wgpuDeviceHasFeature(context->device, WGPUFeatureName_TimestampQuery) ? true : false;
+    PRINT_INFO("Got device: %i (timestamp_query=%u)", context->device, (u32)context->supports_timestamp_queries);
 #ifdef _DEBUG
     PRINT_TRACE("device.maxVertexAttributes: %i", context->device_supported_limits.maxVertexAttributes);
     PRINT_TRACE("device.minUniformBufferOffsetAlignment: %i", context->device_supported_limits.minUniformBufferOffsetAlignment);

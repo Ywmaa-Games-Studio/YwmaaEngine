@@ -374,6 +374,20 @@ b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_fr
     }
     const char* gpu_name = (caps && caps->device_name[0]) ? caps->device_name : "Unknown";
 
+    char gpu_time_buf[96];
+    if (rstats.gpu_timing_valid) {
+        string_format(
+            gpu_time_buf,
+            "GPU: %.2fms (sh:%.2f w:%.2f p:%.2f ui:%.2f)",
+            rstats.gpu_frame_ms,
+            rstats.gpu_shadow_ms,
+            rstats.gpu_world_ms,
+            rstats.gpu_post_ms,
+            rstats.gpu_ui_ms);
+    } else {
+        string_format(gpu_time_buf, "GPU: n/a");
+    }
+
     char* vsync_text = renderer_flag_enabled_get(RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT) ? "YES" : " NO";
     char text_buffer[2048];
     string_format(
@@ -382,7 +396,7 @@ b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_fr
 FPS: %5.1f(%4.1fms)        Pos=[%7.3f %7.3f %7.3f] Rot=[%7.3f, %7.3f, %7.3f]\n\
 Upd: %8.3fus, Rend: %8.3fus Mouse: X=%-5d Y=%-5d   L=%s R=%s   NDC: X=%.6f, Y=%.6f\n\
 VSync: %s Drawn: %-5u Hovered: %s%u  API: %s  GPU: %s (%s)\n\
-p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: %u Unif: %u  RendCPU: %.2fms (b:%.2f v:%.2f e:%.2f)",
+p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: %u Unif: %u  RendCPU: %.2fms (b:%.2f v:%.2f e:%.2f)  %s",
         mstats.fps,
         mstats.avg_ms,
         pos.x, pos.y, pos.z,
@@ -404,7 +418,8 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
         mstats.p50_ms, mstats.p95_ms, mstats.p99_ms,
         rstats.render_passes, rstats.draw_calls, (unsigned long long)rstats.triangles,
         rstats.shader_binds, rstats.shader_instance_applies, rstats.uniform_sets,
-        rstats.cpu_total_render_ms, rstats.cpu_frame_begin_ms, rstats.cpu_render_views_ms, rstats.cpu_frame_end_ms);
+        rstats.cpu_total_render_ms, rstats.cpu_frame_begin_ms, rstats.cpu_render_views_ms, rstats.cpu_frame_end_ms,
+        gpu_time_buf);
     ui_text_text_set(&state->test_text, text_buffer);
 
     debug_console_update(&((TESTBED_GAME_STATE*)application_instance->state)->debug_console);

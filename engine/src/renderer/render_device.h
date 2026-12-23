@@ -146,6 +146,24 @@ typedef enum E_RHI_GPU_PREFERENCE {
     RHI_GPU_PREFERENCE_HIGH_PERFORMANCE = 0,
     RHI_GPU_PREFERENCE_LOW_POWER = 1,
 } E_RHI_GPU_PREFERENCE;
+
+typedef enum E_RHI_GPU_TIMING_SCOPE {
+    RHI_GPU_TIMING_SCOPE_FRAME = 0,
+    RHI_GPU_TIMING_SCOPE_SHADOW,
+    RHI_GPU_TIMING_SCOPE_WORLD,
+    RHI_GPU_TIMING_SCOPE_POST,
+    RHI_GPU_TIMING_SCOPE_UI,
+    RHI_GPU_TIMING_SCOPE_COUNT,
+} E_RHI_GPU_TIMING_SCOPE;
+
+typedef struct RHI_GPU_FRAME_TIMINGS {
+    f64 frame_ms;
+    f64 shadow_ms;
+    f64 world_ms;
+    f64 post_ms;
+    f64 ui_ms;
+    b8 valid;
+} RHI_GPU_FRAME_TIMINGS;
 //END Portable GPU enums.
 
 //START Backend capabilities and descriptors.
@@ -161,6 +179,7 @@ typedef struct RHI_CAPABILITIES {
     b8 supports_bindless;
     b8 supports_multi_draw_indirect;
     b8 supports_draw_indirect_count;
+    b8 supports_timestamp_queries;
     char device_name[128];
     E_RHI_GPU_TYPE device_type;
     u32 hardware_gpu_count;
@@ -234,5 +253,11 @@ typedef struct RENDERER_FRAME_STATS {
     f64 cpu_render_views_ms;
     f64 cpu_frame_end_ms;
     f64 cpu_total_render_ms;
+    f64 gpu_frame_ms;
+    f64 gpu_shadow_ms;
+    f64 gpu_world_ms;
+    f64 gpu_post_ms;
+    f64 gpu_ui_ms;
+    b8 gpu_timing_valid;
 } RENDERER_FRAME_STATS;
 //END Backend capabilities and descriptors.

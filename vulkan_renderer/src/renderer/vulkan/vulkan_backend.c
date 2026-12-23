@@ -396,6 +396,22 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
         context->images_in_flight[i] = 0;
     }
 
+    //START Create GPU timestamp query pool (one slice per frame in flight).
+    context->timestamp_query_pool = 0;
+    yzero_memory(context->timestamp_started_mask, sizeof(context->timestamp_started_mask));
+    yzero_memory(context->timestamp_written_mask, sizeof(context->timestamp_written_mask));
+    yzero_memory(&context->last_gpu_timings, sizeof(context->last_gpu_timings));
+    if (context->device.supports_timestamps) {
+        VkQueryPoolCreateInfo qp_info = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qp_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qp_info.queryCount = VULKAN_MAX_FRAMES_IN_FLIGHT * VULKAN_TIMESTAMP_QUERIES_PER_FRAME;
+        if (vkCreateQueryPool(context->device.logical_device, &qp_info, context->allocator, &context->timestamp_query_pool) != VK_SUCCESS) {
+            PRINT_WARNING("Failed to create Vulkan timestamp query pool; GPU timing disabled.");
+            context->timestamp_query_pool = 0;
+        }
+    }
+    //END Create GPU timestamp query pool.
+
     PRINT_INFO("Vulkan renderer initialized successfully.");
     return true;
 }
@@ -424,6 +440,12 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
 
     // Bindless MDI world pipeline & descriptor resources
     vulkan_mdi_shutdown(context);
+
+    // GPU timestamp query pool
+    if (context->timestamp_query_pool) {
+        vkDestroyQueryPool(context->device.logical_device, context->timestamp_query_pool, context->allocator);
+        context->timestamp_query_pool = 0;
+    }
 
     // Sync objects
     for (u8 i = 0; i < context->swapchain.max_frames_in_flight; ++i) {
@@ -530,6 +552,7 @@ void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->supports_bindless = context->device.supports_bindless;
     out_caps->supports_multi_draw_indirect = context->device.supports_multi_draw_indirect;
     out_caps->supports_draw_indirect_count = context->device.supports_draw_indirect_count;
+    out_caps->supports_timestamp_queries = (context->timestamp_query_pool != 0);
     string_ncopy(out_caps->device_name, context->device.properties.deviceName, sizeof(out_caps->device_name) - 1);
     out_caps->device_name[sizeof(out_caps->device_name) - 1] = '\0';
     switch (context->device.properties.deviceType) {
@@ -550,6 +573,58 @@ void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
             break;
     }
     out_caps->hardware_gpu_count = context->device.hardware_gpu_count;
+}
+
+void vulkan_renderer_gpu_timing_scope_begin(RENDERER_PLUGIN* plugin, E_RHI_GPU_TIMING_SCOPE scope) {
+    if (!plugin || scope <= RHI_GPU_TIMING_SCOPE_FRAME || scope >= RHI_GPU_TIMING_SCOPE_COUNT || vulkan_xr_enabled()) {
+        return;
+    }
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context || !context->timestamp_query_pool) {
+        return;
+    }
+    VULKAN_COMMAND_BUFFER* cmd = vulkan_command_buffer_current(context);
+    if (!cmd || !cmd->handle || cmd->state != COMMAND_BUFFER_STATE_RECORDING) {
+        return;
+    }
+    u32 ts_slot = context->current_frame % VULKAN_MAX_FRAMES_IN_FLIGHT;
+    u32 base = ts_slot * VULKAN_TIMESTAMP_QUERIES_PER_FRAME;
+    vkCmdWriteTimestamp(cmd->handle, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, context->timestamp_query_pool, base + (u32)scope * 2);
+    context->timestamp_started_mask[ts_slot] |= (1u << (u32)scope);
+}
+
+void vulkan_renderer_gpu_timing_scope_end(RENDERER_PLUGIN* plugin, E_RHI_GPU_TIMING_SCOPE scope) {
+    if (!plugin || scope <= RHI_GPU_TIMING_SCOPE_FRAME || scope >= RHI_GPU_TIMING_SCOPE_COUNT || vulkan_xr_enabled()) {
+        return;
+    }
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context || !context->timestamp_query_pool) {
+        return;
+    }
+    VULKAN_COMMAND_BUFFER* cmd = vulkan_command_buffer_current(context);
+    if (!cmd || !cmd->handle || cmd->state != COMMAND_BUFFER_STATE_RECORDING) {
+        return;
+    }
+    u32 ts_slot = context->current_frame % VULKAN_MAX_FRAMES_IN_FLIGHT;
+    if ((context->timestamp_started_mask[ts_slot] & (1u << (u32)scope)) == 0) {
+        return;
+    }
+    u32 base = ts_slot * VULKAN_TIMESTAMP_QUERIES_PER_FRAME;
+    vkCmdWriteTimestamp(cmd->handle, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, context->timestamp_query_pool, base + (u32)scope * 2 + 1);
+    context->timestamp_written_mask[ts_slot] |= (1u << (u32)scope);
+}
+
+b8 vulkan_renderer_gpu_timings_get(RENDERER_PLUGIN* plugin, RHI_GPU_FRAME_TIMINGS* out_timings) {
+    if (!plugin || !out_timings) {
+        return false;
+    }
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context) {
+        yzero_memory(out_timings, sizeof(RHI_GPU_FRAME_TIMINGS));
+        return false;
+    }
+    *out_timings = context->last_gpu_timings;
+    return out_timings->valid;
 }
 
 void vulkan_renderer_backend_on_resized(RENDERER_PLUGIN* plugin, u16 width, u16 height) {
@@ -618,6 +693,54 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
         return false;
     }
 
+    //START Harvest completed GPU timestamps for this frame-in-flight slot (zero stall).
+    u32 ts_slot = context->current_frame % VULKAN_MAX_FRAMES_IN_FLIGHT;
+    if (context->timestamp_query_pool && context->timestamp_written_mask[ts_slot] != 0) {
+        u64 results[VULKAN_TIMESTAMP_QUERIES_PER_FRAME * 2];
+        yzero_memory(results, sizeof(results));
+        VkResult qres = vkGetQueryPoolResults(
+            context->device.logical_device,
+            context->timestamp_query_pool,
+            ts_slot * VULKAN_TIMESTAMP_QUERIES_PER_FRAME,
+            VULKAN_TIMESTAMP_QUERIES_PER_FRAME,
+            sizeof(results),
+            results,
+            sizeof(u64) * 2,
+            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+        if (qres == VK_SUCCESS || qres == VK_NOT_READY) {
+            f64 ns_to_ms = (f64)context->device.properties.limits.timestampPeriod * 1e-6;
+            f64 scope_ms[RHI_GPU_TIMING_SCOPE_COUNT] = {0};
+            b8 frame_ok = false;
+            u32 wmask = context->timestamp_written_mask[ts_slot];
+            for (u32 s = 0; s < (u32)RHI_GPU_TIMING_SCOPE_COUNT; ++s) {
+                if ((wmask & (1u << s)) == 0) {
+                    continue;
+                }
+                u64 t0 = results[s * 4 + 0];
+                u64 a0 = results[s * 4 + 1];
+                u64 t1 = results[s * 4 + 2];
+                u64 a1 = results[s * 4 + 3];
+                if (a0 != 0 && a1 != 0 && t1 >= t0) {
+                    scope_ms[s] = (f64)(t1 - t0) * ns_to_ms;
+                    if (s == (u32)RHI_GPU_TIMING_SCOPE_FRAME) {
+                        frame_ok = true;
+                    }
+                }
+            }
+            if (frame_ok) {
+                context->last_gpu_timings.frame_ms = scope_ms[RHI_GPU_TIMING_SCOPE_FRAME];
+                context->last_gpu_timings.shadow_ms = scope_ms[RHI_GPU_TIMING_SCOPE_SHADOW];
+                context->last_gpu_timings.world_ms = scope_ms[RHI_GPU_TIMING_SCOPE_WORLD];
+                context->last_gpu_timings.post_ms = scope_ms[RHI_GPU_TIMING_SCOPE_POST];
+                context->last_gpu_timings.ui_ms = scope_ms[RHI_GPU_TIMING_SCOPE_UI];
+                context->last_gpu_timings.valid = true;
+            }
+        }
+    }
+    context->timestamp_started_mask[ts_slot] = 0;
+    context->timestamp_written_mask[ts_slot] = 0;
+    //END Harvest completed GPU timestamps.
+
     // Acquire the next image from the swap chain. Pass along the semaphore that should signaled when this completes.
     // This same semaphore will later be waited on by the queue submission to ensure this image is available.
     if (!vulkan_swapchain_acquire_next_image_index(
@@ -637,6 +760,17 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
     vulkan_command_buffer_reset(command_buffer);
     vulkan_command_buffer_begin(command_buffer, false, false, false);
 
+    if (context->timestamp_query_pool) {
+        u32 base = ts_slot * VULKAN_TIMESTAMP_QUERIES_PER_FRAME;
+        vkCmdResetQueryPool(command_buffer->handle, context->timestamp_query_pool, base, VULKAN_TIMESTAMP_QUERIES_PER_FRAME);
+        vkCmdWriteTimestamp(
+            command_buffer->handle,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            context->timestamp_query_pool,
+            base + (u32)RHI_GPU_TIMING_SCOPE_FRAME * 2);
+        context->timestamp_started_mask[ts_slot] |= (1u << (u32)RHI_GPU_TIMING_SCOPE_FRAME);
+    }
+
     // Dynamic state
     context->viewport_rect = (Vector4){0.0f, (f32)context->framebuffer_height, (f32)context->framebuffer_width, -(f32)context->framebuffer_height};
     vulkan_renderer_viewport_set(plugin, context->viewport_rect);
@@ -654,6 +788,19 @@ b8 vulkan_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
         return vulkan_xr_frame_end(context);
     }
     VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
+
+    if (context->timestamp_query_pool) {
+        u32 ts_slot = context->current_frame % VULKAN_MAX_FRAMES_IN_FLIGHT;
+        if ((context->timestamp_started_mask[ts_slot] & (1u << (u32)RHI_GPU_TIMING_SCOPE_FRAME)) != 0) {
+            u32 base = ts_slot * VULKAN_TIMESTAMP_QUERIES_PER_FRAME;
+            vkCmdWriteTimestamp(
+                command_buffer->handle,
+                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                context->timestamp_query_pool,
+                base + (u32)RHI_GPU_TIMING_SCOPE_FRAME * 2 + 1);
+            context->timestamp_written_mask[ts_slot] |= (1u << (u32)RHI_GPU_TIMING_SCOPE_FRAME);
+        }
+    }
 
     vulkan_command_buffer_end(command_buffer);
 
@@ -1013,6 +1160,9 @@ static b8 recreate_swapchain(VULKAN_CONTEXT* context) {
 
     // Wait for any operations to complete.
     vkDeviceWaitIdle(context->device.logical_device);
+
+    yzero_memory(context->timestamp_started_mask, sizeof(context->timestamp_started_mask));
+    yzero_memory(context->timestamp_written_mask, sizeof(context->timestamp_written_mask));
 
     // Clear these out just in case.
     for (u32 i = 0; i < context->swapchain.image_count; ++i) {

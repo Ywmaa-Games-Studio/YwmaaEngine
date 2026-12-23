@@ -23,6 +23,9 @@ YAPI void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats);
 /** @brief Returns the number of frames actually rendered and presented (excludes skipped resize frames). */
 YAPI u64 renderer_frames_presented_get(void);
 YAPI void renderer_frame_stats_log(void);
+/** @brief Opens/closes a GPU timestamp profiling scope (must be called outside any active renderpass). */
+YAPI void renderer_gpu_timing_scope_begin(E_RHI_GPU_TIMING_SCOPE scope);
+YAPI void renderer_gpu_timing_scope_end(E_RHI_GPU_TIMING_SCOPE scope);
 
 YAPI E_RENDERER_BACKEND_API renderer_get_backend_api(void);
 

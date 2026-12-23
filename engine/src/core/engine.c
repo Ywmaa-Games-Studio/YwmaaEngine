@@ -74,6 +74,10 @@ static E_RHI_GPU_PREFERENCE preferred_gpu_power = RHI_GPU_PREFERENCE_LOW_POWER;
 static E_RHI_GPU_PREFERENCE preferred_gpu_power = RHI_GPU_PREFERENCE_HIGH_PERFORMANCE;
 #endif
 static u32 pending_cube_stress_count = 0;
+static u32 benchmark_target_frames = 0;
+static b8 default_vsync_enabled = true;
+static b8 has_bindless_mdi_override = false;
+static b8 pending_bindless_mdi_enabled = true;
 #ifndef YPLATFORM_WEB
 static DYNAMIC_LIBRARY cached_renderer_libs[2];
 static b8 cached_renderer_libs_loaded[2];
@@ -173,13 +177,16 @@ b8 engine_post_boot(void) {
         return false;
     }
 
-    if (pending_gpu_cull_enabled || pending_cube_stress_count > 0) {
+    if (pending_gpu_cull_enabled || pending_cube_stress_count > 0 || has_bindless_mdi_override) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         if (pending_gpu_cull_enabled) {
             gfx.gpu_culling_enabled = true;
         }
         if (pending_cube_stress_count > 0) {
             gfx.cube_stress_count = pending_cube_stress_count;
+        }
+        if (has_bindless_mdi_override) {
+            gfx.bindless_mdi_enabled = pending_bindless_mdi_enabled;
         }
         renderer_graphics_settings_set(&gfx);
     }
@@ -429,6 +436,12 @@ b8 render_loop(void) {
                 engine_state->is_running = false;
             }
         }
+
+        // Handle automated --benchmark=<N> run (logs [PERF] summary and exits).
+        if (benchmark_target_frames > 0 && engine_state->drawn_frames >= benchmark_target_frames) {
+            renderer_frame_stats_log();
+            engine_state->is_running = false;
+        }
     }
     return true;
 }
@@ -595,6 +608,28 @@ void engine_cube_stress_set(u32 count) {
     if (engine_state) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         gfx.cube_stress_count = count;
+        renderer_graphics_settings_set(&gfx);
+    }
+}
+
+void engine_benchmark_frames_set(u32 frames) {
+    benchmark_target_frames = frames;
+}
+
+void engine_vsync_default_set(b8 enabled) {
+    default_vsync_enabled = enabled;
+}
+
+b8 engine_vsync_default_get(void) {
+    return default_vsync_enabled;
+}
+
+void engine_bindless_mdi_set(b8 enabled) {
+    has_bindless_mdi_override = true;
+    pending_bindless_mdi_enabled = enabled;
+    if (engine_state) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        gfx.bindless_mdi_enabled = enabled;
         renderer_graphics_settings_set(&gfx);
     }
 }

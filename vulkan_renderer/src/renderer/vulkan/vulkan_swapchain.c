@@ -154,15 +154,24 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
             }
         }
     } else {
-        // FIFO is the only mode guaranteed to exist (Android usually lacks IMMEDIATE).
+        // Prefer IMMEDIATE, then MAILBOX, falling back to FIFO (Android usually lacks IMMEDIATE).
         present_mode = VK_PRESENT_MODE_FIFO_KHR;
+        b8 has_mailbox = false;
         for (u32 i = 0; i < context->device.swapchain_support.present_mode_count; ++i) {
-            if (context->device.swapchain_support.present_modes[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+            VkPresentModeKHR mode = context->device.swapchain_support.present_modes[i];
+            if (mode == VK_PRESENT_MODE_IMMEDIATE_KHR) {
                 present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
                 break;
             }
+            if (mode == VK_PRESENT_MODE_MAILBOX_KHR) {
+                has_mailbox = true;
+            }
+        }
+        if (present_mode == VK_PRESENT_MODE_FIFO_KHR && has_mailbox) {
+            present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
         }
     }
+    PRINT_INFO("Vulkan swapchain present_mode=%d", (int)present_mode);
 
     // Requery swapchain support.
     vulkan_device_query_swapchain_support(

@@ -8,6 +8,7 @@
 #include "vulkan_utils.h"
 #include "vulkan_image.h"
 #include "vulkan_pipeline.h"
+#include "vulkan_mdi.h"
 #include "vulkan_xr.h"
 
 #include "core/logger.h"
@@ -420,6 +421,9 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
         }
     }
     //END Destroy any remaining compute pipelines.
+
+    // Bindless MDI world pipeline & descriptor resources
+    vulkan_mdi_shutdown(context);
 
     // Sync objects
     for (u8 i = 0; i < context->swapchain.max_frames_in_flight; ++i) {

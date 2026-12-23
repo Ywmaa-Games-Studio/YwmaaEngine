@@ -54,6 +54,7 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     GPU_INSTANCE_DATA* cull_instances_cpu;
     GPU_DRAW_BUCKET* cull_buckets_cpu;
     RHI_DRAW_INDEXED_INDIRECT_COMMAND* cull_commands_cpu;
+    RHI_MDI_WORLD_DRAW_ITEM* mdi_items_cpu;
     u32 cull_slot_count;
     b8 gpu_cull_ready;
     //END GPU-driven compute frustum culling state.
@@ -95,6 +96,10 @@ static void world_gpu_cull_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
     if (data->cull_commands_cpu) {
         yfree(data->cull_commands_cpu);
         data->cull_commands_cpu = 0;
+    }
+    if (data->mdi_items_cpu) {
+        yfree(data->mdi_items_cpu);
+        data->mdi_items_cpu = 0;
     }
     data->cull_slot_count = 0;
     data->gpu_cull_ready = false;
@@ -307,6 +312,7 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         data->cull_instances_cpu = 0;
         data->cull_buckets_cpu = 0;
         data->cull_commands_cpu = 0;
+        data->mdi_items_cpu = 0;
 
         const u64 frustum_slot_size = WORLD_GPU_CULL_FRUSTUM_STRIDE;
         const u64 instances_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(GPU_INSTANCE_DATA);
@@ -334,7 +340,8 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
             data->cull_instances_cpu = yallocate_aligned(instances_slot_size, 16, MEMORY_TAG_RENDERER);
             data->cull_buckets_cpu = yallocate_aligned(buckets_slot_size, 8, MEMORY_TAG_RENDERER);
             data->cull_commands_cpu = yallocate_aligned(indirect_slot_size, 8, MEMORY_TAG_RENDERER);
-            cull_ok = data->cull_instances_cpu && data->cull_buckets_cpu && data->cull_commands_cpu;
+            data->mdi_items_cpu = yallocate_aligned((u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(RHI_MDI_WORLD_DRAW_ITEM), 8, MEMORY_TAG_RENDERER);
+            cull_ok = data->cull_instances_cpu && data->cull_buckets_cpu && data->cull_commands_cpu && data->mdi_items_cpu;
         }
         if (cull_ok) {
             data->gpu_cull_ready = true;
@@ -555,11 +562,18 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     }
     //END Directional 4-cascade shadow atlas pass (2x2 tiles).
 
-    //START GPU-driven compute frustum culling pass (outside any active renderpass).
+    //START GPU-driven compute frustum culling & bindless MDI preparation (outside any active renderpass).
+    const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
+    b8 use_bindless_mdi = gfx.bindless_mdi_enabled && caps &&
+                          caps->supports_bindless && caps->supports_multi_draw_indirect &&
+                          data->gpu_cull_ready && data->mdi_items_cpu && packet->geometry_count > 0;
+    u32 opaque_mdi_count = 0;
+    b8 mdi_commands_ready = false;
     b8 gpu_cull_active = false;
     u32 gpu_cull_count = 0;
     u64 indirect_slot_offset = 0;
-    if (gfx.gpu_culling_enabled && data->gpu_cull_ready && packet->geometry_count > 0 && data->world_camera) {
+
+    if (data->gpu_cull_ready && packet->geometry_count > 0) {
         const u64 frustum_slot_size = WORLD_GPU_CULL_FRUSTUM_STRIDE;
         const u64 instances_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(GPU_INSTANCE_DATA);
         const u64 buckets_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(GPU_DRAW_BUCKET);
@@ -573,65 +587,155 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         indirect_slot_offset = (u64)cull_slot * indirect_slot_size;
         u64 visible_offset = (u64)cull_slot * visible_slot_size;
 
-        gpu_cull_count = packet->geometry_count < WORLD_GPU_CULL_MAX_INSTANCES ? packet->geometry_count : WORLD_GPU_CULL_MAX_INSTANCES;
-        f32 aspect = (self->width > 0 && self->height > 0) ? (f32)self->width / (f32)self->height : (1280.0f / 720.0f);
-        Vector3 forward = camera_forward(data->world_camera);
-        Vector3 right = camera_right(data->world_camera);
-        Vector3 up = camera_up(data->world_camera);
-        Frustum frustum = frustum_create(&data->world_camera->position, &forward, &right, &up, aspect, data->fov, data->near_clip, data->far_clip);
-        GPU_FRUSTUM_UNIFORM frustum_ubo;
-        gpu_driven_frustum_pack(&frustum, gpu_cull_count, gpu_cull_count, &frustum_ubo);
+        u32 max_count = packet->geometry_count < WORLD_GPU_CULL_MAX_INSTANCES ? packet->geometry_count : WORLD_GPU_CULL_MAX_INSTANCES;
+        if (use_bindless_mdi) {
+            for (u32 i = 0; i < max_count; ++i) {
+                GEOMETRY* g = packet->geometries[i].geometry;
+                if (!g) {
+                    break;
+                }
+                MATERIAL* m = g->material ? g->material : material_system_get_default();
+                if (!m || !m->diffuse_map.texture || (m->diffuse_map.texture->flags & TEXTURE_FLAG_HAS_TRANSPARENCY) != 0) {
+                    break;
+                }
+                u32 idx_count = 0;
+                u32 first_index = 0;
+                i32 vertex_offset = 0;
+                if (!renderer_geometry_mdi_info_get(g, &idx_count, &first_index, &vertex_offset)) {
+                    break;
+                }
+                data->mdi_items_cpu[opaque_mdi_count].model = packet->geometries[i].model;
+                data->mdi_items_cpu[opaque_mdi_count].diffuse_color = m->diffuse_color;
+                data->mdi_items_cpu[opaque_mdi_count].shininess = m->shiness;
+                data->mdi_items_cpu[opaque_mdi_count].diffuse_map = &m->diffuse_map;
+                data->mdi_items_cpu[opaque_mdi_count].specular_map = &m->specular_map;
+                data->mdi_items_cpu[opaque_mdi_count].normal_map = &m->normal_map;
 
-        for (u32 i = 0; i < gpu_cull_count; ++i) {
-            GEOMETRY* g = packet->geometries[i].geometry;
-            if (g) {
-                Vector3 extents_max = Vector3_multiply_Matrice4(g->extents.max, packet->geometries[i].model);
-                Vector3 center = Vector3_multiply_Matrice4(g->center, packet->geometries[i].model);
-                Vector3 half_extents = {
-                    yabs(extents_max.x - center.x),
-                    yabs(extents_max.y - center.y),
-                    yabs(extents_max.z - center.z),
-                };
-                data->cull_instances_cpu[i].model = packet->geometries[i].model;
-                data->cull_instances_cpu[i].bounds_center_radius = (Vector4){{{center.x, center.y, center.z, 0.0f}}};
-                data->cull_instances_cpu[i].bounds_extents_pad = (Vector4){{{half_extents.x, half_extents.y, half_extents.z, 0.0f}}};
-                data->cull_instances_cpu[i].bucket_index = i;
-                data->cull_instances_cpu[i].unique_id = packet->geometries[i].unique_id;
-                data->cull_instances_cpu[i].flags = GPU_INSTANCE_FLAG_ACTIVE | GPU_INSTANCE_FLAG_VISIBLE;
-                data->cull_instances_cpu[i].pad = 0;
-            } else {
-                yzero_memory(&data->cull_instances_cpu[i], sizeof(GPU_INSTANCE_DATA));
+                data->cull_commands_cpu[opaque_mdi_count].index_count = idx_count;
+                data->cull_commands_cpu[opaque_mdi_count].instance_count = gfx.gpu_culling_enabled ? 0u : 1u;
+                data->cull_commands_cpu[opaque_mdi_count].first_index = first_index;
+                data->cull_commands_cpu[opaque_mdi_count].vertex_offset = vertex_offset;
+                data->cull_commands_cpu[opaque_mdi_count].first_instance = opaque_mdi_count;
+                opaque_mdi_count++;
             }
-            u32 idx_count = g ? renderer_geometry_index_count_get(g) : 0;
-            data->cull_buckets_cpu[i].index_count = idx_count;
-            data->cull_buckets_cpu[i].first_index = 0;
-            data->cull_buckets_cpu[i].vertex_offset = 0;
-            data->cull_buckets_cpu[i].first_instance = i;
-            data->cull_buckets_cpu[i].max_instances = 1;
-
-            data->cull_commands_cpu[i].index_count = idx_count;
-            data->cull_commands_cpu[i].instance_count = 0;
-            data->cull_commands_cpu[i].first_index = 0;
-            data->cull_commands_cpu[i].vertex_offset = 0;
-            data->cull_commands_cpu[i].first_instance = 0;
         }
 
-        b8 upload_ok = renderer_renderbuffer_load_range(&data->cull_frustum_ubo, frustum_offset, sizeof(GPU_FRUSTUM_UNIFORM), &frustum_ubo) &&
-                       renderer_renderbuffer_load_range(&data->cull_instances_ssbo, instances_offset, (u64)gpu_cull_count * sizeof(GPU_INSTANCE_DATA), data->cull_instances_cpu) &&
-                       renderer_renderbuffer_load_range(&data->cull_buckets_ssbo, buckets_offset, (u64)gpu_cull_count * sizeof(GPU_DRAW_BUCKET), data->cull_buckets_cpu) &&
-                       renderer_renderbuffer_load_range(&data->cull_indirect_buf, indirect_slot_offset, (u64)gpu_cull_count * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), data->cull_commands_cpu);
-        if (upload_ok) {
-            gpu_cull_active = gpu_driven_culler_dispatch_slice(
-                &data->gpu_culler,
-                &data->cull_frustum_ubo, frustum_offset, frustum_slot_size,
-                &data->cull_instances_ssbo, instances_offset, instances_slot_size,
-                &data->cull_buckets_ssbo, buckets_offset, buckets_slot_size,
-                &data->cull_indirect_buf, indirect_slot_offset, indirect_slot_size,
-                &data->cull_visible_indices_ssbo, visible_offset, visible_slot_size,
-                gpu_cull_count);
+        if (use_bindless_mdi && opaque_mdi_count > 0) {
+            if (gfx.gpu_culling_enabled && data->world_camera) {
+                f32 aspect = (self->width > 0 && self->height > 0) ? (f32)self->width / (f32)self->height : (1280.0f / 720.0f);
+                Vector3 forward = camera_forward(data->world_camera);
+                Vector3 right = camera_right(data->world_camera);
+                Vector3 up = camera_up(data->world_camera);
+                Frustum frustum = frustum_create(&data->world_camera->position, &forward, &right, &up, aspect, data->fov, data->near_clip, data->far_clip);
+                GPU_FRUSTUM_UNIFORM frustum_ubo;
+                gpu_driven_frustum_pack(&frustum, opaque_mdi_count, opaque_mdi_count, &frustum_ubo);
+
+                for (u32 i = 0; i < opaque_mdi_count; ++i) {
+                    GEOMETRY* g = packet->geometries[i].geometry;
+                    Vector3 extents_max = Vector3_multiply_Matrice4(g->extents.max, packet->geometries[i].model);
+                    Vector3 center = Vector3_multiply_Matrice4(g->center, packet->geometries[i].model);
+                    Vector3 half_extents = {
+                        yabs(extents_max.x - center.x),
+                        yabs(extents_max.y - center.y),
+                        yabs(extents_max.z - center.z),
+                    };
+                    data->cull_instances_cpu[i].model = packet->geometries[i].model;
+                    data->cull_instances_cpu[i].bounds_center_radius = (Vector4){{{center.x, center.y, center.z, 0.0f}}};
+                    data->cull_instances_cpu[i].bounds_extents_pad = (Vector4){{{half_extents.x, half_extents.y, half_extents.z, 0.0f}}};
+                    data->cull_instances_cpu[i].bucket_index = i;
+                    data->cull_instances_cpu[i].unique_id = packet->geometries[i].unique_id;
+                    data->cull_instances_cpu[i].flags = GPU_INSTANCE_FLAG_ACTIVE | GPU_INSTANCE_FLAG_VISIBLE;
+                    data->cull_instances_cpu[i].pad = 0;
+
+                    data->cull_buckets_cpu[i].index_count = data->cull_commands_cpu[i].index_count;
+                    data->cull_buckets_cpu[i].first_index = data->cull_commands_cpu[i].first_index;
+                    data->cull_buckets_cpu[i].vertex_offset = data->cull_commands_cpu[i].vertex_offset;
+                    data->cull_buckets_cpu[i].first_instance = i;
+                    data->cull_buckets_cpu[i].max_instances = 1;
+                }
+
+                b8 upload_ok = renderer_renderbuffer_load_range(&data->cull_frustum_ubo, frustum_offset, sizeof(GPU_FRUSTUM_UNIFORM), &frustum_ubo) &&
+                               renderer_renderbuffer_load_range(&data->cull_instances_ssbo, instances_offset, (u64)opaque_mdi_count * sizeof(GPU_INSTANCE_DATA), data->cull_instances_cpu) &&
+                               renderer_renderbuffer_load_range(&data->cull_buckets_ssbo, buckets_offset, (u64)opaque_mdi_count * sizeof(GPU_DRAW_BUCKET), data->cull_buckets_cpu) &&
+                               renderer_renderbuffer_load_range(&data->cull_indirect_buf, indirect_slot_offset, (u64)opaque_mdi_count * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), data->cull_commands_cpu);
+                if (upload_ok) {
+                    mdi_commands_ready = gpu_driven_culler_dispatch_slice(
+                        &data->gpu_culler,
+                        &data->cull_frustum_ubo, frustum_offset, frustum_slot_size,
+                        &data->cull_instances_ssbo, instances_offset, instances_slot_size,
+                        &data->cull_buckets_ssbo, buckets_offset, buckets_slot_size,
+                        &data->cull_indirect_buf, indirect_slot_offset, indirect_slot_size,
+                        &data->cull_visible_indices_ssbo, visible_offset, visible_slot_size,
+                        opaque_mdi_count);
+                }
+            } else {
+                mdi_commands_ready = renderer_renderbuffer_load_range(
+                    &data->cull_indirect_buf,
+                    indirect_slot_offset,
+                    (u64)opaque_mdi_count * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
+                    data->cull_commands_cpu);
+            }
+        } else if (gfx.gpu_culling_enabled && data->world_camera) {
+            gpu_cull_count = max_count;
+            f32 aspect = (self->width > 0 && self->height > 0) ? (f32)self->width / (f32)self->height : (1280.0f / 720.0f);
+            Vector3 forward = camera_forward(data->world_camera);
+            Vector3 right = camera_right(data->world_camera);
+            Vector3 up = camera_up(data->world_camera);
+            Frustum frustum = frustum_create(&data->world_camera->position, &forward, &right, &up, aspect, data->fov, data->near_clip, data->far_clip);
+            GPU_FRUSTUM_UNIFORM frustum_ubo;
+            gpu_driven_frustum_pack(&frustum, gpu_cull_count, gpu_cull_count, &frustum_ubo);
+
+            for (u32 i = 0; i < gpu_cull_count; ++i) {
+                GEOMETRY* g = packet->geometries[i].geometry;
+                if (g) {
+                    Vector3 extents_max = Vector3_multiply_Matrice4(g->extents.max, packet->geometries[i].model);
+                    Vector3 center = Vector3_multiply_Matrice4(g->center, packet->geometries[i].model);
+                    Vector3 half_extents = {
+                        yabs(extents_max.x - center.x),
+                        yabs(extents_max.y - center.y),
+                        yabs(extents_max.z - center.z),
+                    };
+                    data->cull_instances_cpu[i].model = packet->geometries[i].model;
+                    data->cull_instances_cpu[i].bounds_center_radius = (Vector4){{{center.x, center.y, center.z, 0.0f}}};
+                    data->cull_instances_cpu[i].bounds_extents_pad = (Vector4){{{half_extents.x, half_extents.y, half_extents.z, 0.0f}}};
+                    data->cull_instances_cpu[i].bucket_index = i;
+                    data->cull_instances_cpu[i].unique_id = packet->geometries[i].unique_id;
+                    data->cull_instances_cpu[i].flags = GPU_INSTANCE_FLAG_ACTIVE | GPU_INSTANCE_FLAG_VISIBLE;
+                    data->cull_instances_cpu[i].pad = 0;
+                } else {
+                    yzero_memory(&data->cull_instances_cpu[i], sizeof(GPU_INSTANCE_DATA));
+                }
+                u32 idx_count = g ? renderer_geometry_index_count_get(g) : 0;
+                data->cull_buckets_cpu[i].index_count = idx_count;
+                data->cull_buckets_cpu[i].first_index = 0;
+                data->cull_buckets_cpu[i].vertex_offset = 0;
+                data->cull_buckets_cpu[i].first_instance = i;
+                data->cull_buckets_cpu[i].max_instances = 1;
+
+                data->cull_commands_cpu[i].index_count = idx_count;
+                data->cull_commands_cpu[i].instance_count = 0;
+                data->cull_commands_cpu[i].first_index = 0;
+                data->cull_commands_cpu[i].vertex_offset = 0;
+                data->cull_commands_cpu[i].first_instance = 0;
+            }
+
+            b8 upload_ok = renderer_renderbuffer_load_range(&data->cull_frustum_ubo, frustum_offset, sizeof(GPU_FRUSTUM_UNIFORM), &frustum_ubo) &&
+                           renderer_renderbuffer_load_range(&data->cull_instances_ssbo, instances_offset, (u64)gpu_cull_count * sizeof(GPU_INSTANCE_DATA), data->cull_instances_cpu) &&
+                           renderer_renderbuffer_load_range(&data->cull_buckets_ssbo, buckets_offset, (u64)gpu_cull_count * sizeof(GPU_DRAW_BUCKET), data->cull_buckets_cpu) &&
+                           renderer_renderbuffer_load_range(&data->cull_indirect_buf, indirect_slot_offset, (u64)gpu_cull_count * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), data->cull_commands_cpu);
+            if (upload_ok) {
+                gpu_cull_active = gpu_driven_culler_dispatch_slice(
+                    &data->gpu_culler,
+                    &data->cull_frustum_ubo, frustum_offset, frustum_slot_size,
+                    &data->cull_instances_ssbo, instances_offset, instances_slot_size,
+                    &data->cull_buckets_ssbo, buckets_offset, buckets_slot_size,
+                    &data->cull_indirect_buf, indirect_slot_offset, indirect_slot_size,
+                    &data->cull_visible_indices_ssbo, visible_offset, visible_slot_size,
+                    gpu_cull_count);
+            }
         }
     }
-    //END GPU-driven compute frustum culling pass.
+    //END GPU-driven compute frustum culling & bindless MDI preparation.
 
     for (u32 p = 0; p < self->renderpass_count; ++p) {
         RENDERPASS* pass = &self->passes[p];
@@ -642,53 +746,65 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         renderer_viewport_reset();
         renderer_scissor_reset();
 
-        if (!shader_system_use_by_id(shader_id)) {
-            PRINT_ERROR("Failed to use material shader. Render frame failed.");
-            return false;
-        }
-
-        // Apply globals
-        // TODO: Find a generic way to request data such as ambient color (which should be from a scene),
-        // and mode (from the renderer)
-        if (!material_system_apply_global(shader_id, frame_number, &packet->projection_matrix, &packet->view_matrix, &packet->ambient_color, &packet->view_position, data->render_mode)) {
-            PRINT_ERROR("Failed to use apply globals for material shader. Render frame failed.");
-            return false;
-        }
-
-        // Draw geometries.
         u32 count = packet->geometry_count;
-        for (u32 i = 0; i < count; ++i) {
-            MATERIAL* m = 0;
-            if (packet->geometries[i].geometry->material) {
-                m = packet->geometries[i].geometry->material;
-            } else {
-                m = material_system_get_default();
+        u32 start_idx = 0;
+        b8 mdi_drawn = false;
+        if (mdi_commands_ready && opaque_mdi_count > 0) {
+            RHI_MDI_WORLD_GLOBALS mdi_globals;
+            material_system_world_globals_get(
+                &packet->projection_matrix,
+                &packet->view_matrix,
+                &packet->ambient_color,
+                &packet->view_position,
+                data->render_mode,
+                &mdi_globals);
+            if (renderer_mdi_world_draw(pass, &mdi_globals, data->mdi_items_cpu, opaque_mdi_count, &data->cull_indirect_buf, indirect_slot_offset)) {
+                mdi_drawn = true;
+                start_idx = opaque_mdi_count;
+            }
+        }
+
+        if (!mdi_drawn || start_idx < count) {
+            if (!shader_system_use_by_id(shader_id)) {
+                PRINT_ERROR("Failed to use material shader. Render frame failed.");
+                return false;
             }
 
-            // Update the material if it hasn't already been this frame. This keeps the
-            // same material from being updated multiple times. It still needs to be bound
-            // either way, so this check result gets passed to the backend which either
-            // updates the internal shader bindings and binds them, or only binds them.
-            b8 needs_update = m->render_frame_number != frame_number;
-            if (!material_system_apply_instance(m, needs_update)) {
-                PRINT_WARNING("Failed to apply material '%s'. Skipping draw.", m->name);
-                continue;
-            } else {
-                // Sync the frame number.
-                m->render_frame_number = frame_number;
+            // Apply globals
+            // TODO: Find a generic way to request data such as ambient color (which should be from a scene),
+            // and mode (from the renderer)
+            if (!material_system_apply_global(shader_id, frame_number, &packet->projection_matrix, &packet->view_matrix, &packet->ambient_color, &packet->view_position, data->render_mode)) {
+                PRINT_ERROR("Failed to use apply globals for material shader. Render frame failed.");
+                return false;
             }
 
-            // Apply the locals
-            material_system_apply_local(m, &packet->geometries[i].model);
+            // Draw remaining (transparent or fallback) geometries.
+            for (u32 i = start_idx; i < count; ++i) {
+                MATERIAL* m = 0;
+                if (packet->geometries[i].geometry->material) {
+                    m = packet->geometries[i].geometry->material;
+                } else {
+                    m = material_system_get_default();
+                }
 
-            // Draw it.
-            if (gpu_cull_active && i < gpu_cull_count && data->cull_buckets_cpu[i].index_count > 0) {
-                renderer_geometry_draw_indirect(
-                    &packet->geometries[i],
-                    &data->cull_indirect_buf,
-                    indirect_slot_offset + (u64)i * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
-            } else {
-                renderer_geometry_draw(&packet->geometries[i]);
+                b8 needs_update = m->render_frame_number != frame_number;
+                if (!material_system_apply_instance(m, needs_update)) {
+                    PRINT_WARNING("Failed to apply material '%s'. Skipping draw.", m->name);
+                    continue;
+                } else {
+                    m->render_frame_number = frame_number;
+                }
+
+                material_system_apply_local(m, &packet->geometries[i].model);
+
+                if (gpu_cull_active && i < gpu_cull_count && data->cull_buckets_cpu[i].index_count > 0) {
+                    renderer_geometry_draw_indirect(
+                        &packet->geometries[i],
+                        &data->cull_indirect_buf,
+                        indirect_slot_offset + (u64)i * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
+                } else {
+                    renderer_geometry_draw(&packet->geometries[i]);
+                }
             }
         }
 

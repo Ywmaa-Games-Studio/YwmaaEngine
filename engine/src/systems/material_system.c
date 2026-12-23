@@ -582,6 +582,86 @@ b8 material_system_apply_local(MATERIAL* m, const Matrice4* model) {
     return false;
 }
 
+void material_system_world_globals_get(
+    const Matrice4* projection,
+    const Matrice4* view,
+    const Vector4* ambient_color,
+    const Vector3* view_position,
+    u32 render_mode,
+    RHI_MDI_WORLD_GLOBALS* out_globals) {
+    if (!out_globals) {
+        return;
+    }
+    yzero_memory(out_globals, sizeof(RHI_MDI_WORLD_GLOBALS));
+    if (!state_ptr) {
+        return;
+    }
+    if (projection) {
+        out_globals->projection = *projection;
+    }
+    if (view) {
+        out_globals->view = *view;
+    }
+    for (u32 i = 0; i < 4; ++i) {
+        out_globals->light_spaces[i] = state_ptr->shadow_light_spaces[i];
+    }
+    out_globals->cascade_splits = state_ptr->shadow_cascade_splits;
+    if (ambient_color) {
+        out_globals->ambient_color = *ambient_color;
+    }
+    if (view_position) {
+        out_globals->view_position = *view_position;
+    }
+    out_globals->mode = (i32)render_mode;
+
+    RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+    out_globals->pbr_params = (Vector4){{{
+        gfx.pbr_enabled ? 1.0f : 0.0f,
+        gfx.ibl_enabled ? 1.0f : 0.0f,
+        gfx.ibl_intensity,
+        gfx.debug_shadow_cascades ? 1.0f : 0.0f}}};
+
+    DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
+    if (dir_light) {
+        out_globals->dir_light_color = dir_light->data.color;
+        out_globals->dir_light_direction = dir_light->data.direction;
+    }
+
+    u32 p_light_count = light_system_point_light_count();
+    if (p_light_count > RHI_MDI_MAX_POINT_LIGHTS) {
+        p_light_count = RHI_MDI_MAX_POINT_LIGHTS;
+    }
+    if (p_light_count > 0) {
+        POINT_LIGHT p_lights[RHI_MDI_MAX_POINT_LIGHTS];
+        light_system_point_lights_get(p_lights);
+        for (u32 i = 0; i < p_light_count; ++i) {
+            out_globals->point_light_colors[i] = p_lights[i].data.color;
+            out_globals->point_light_positions[i] = p_lights[i].data.position;
+            out_globals->point_light_params[i] = (Vector4){{{
+                p_lights[i].data.constant_f,
+                p_lights[i].data.linear,
+                p_lights[i].data.quadratic,
+                p_lights[i].data.padding}}};
+        }
+    }
+    out_globals->num_point_lights = (i32)p_light_count;
+
+    out_globals->shadow_map = state_ptr->shadow_map;
+    TEXTURE_MAP* env_map = (state_ptr->env_cubemap && state_ptr->env_cubemap->texture && state_ptr->env_cubemap->internal_data)
+        ? state_ptr->env_cubemap
+        : &state_ptr->default_env_cubemap;
+    TEXTURE_MAP* irr_map = (state_ptr->irradiance_map && state_ptr->irradiance_map->texture && state_ptr->irradiance_map->internal_data)
+        ? state_ptr->irradiance_map
+        : env_map;
+    TEXTURE_MAP* pref_map = (state_ptr->prefilter_map && state_ptr->prefilter_map->texture && state_ptr->prefilter_map->internal_data)
+        ? state_ptr->prefilter_map
+        : env_map;
+    out_globals->env_cubemap = env_map;
+    out_globals->irradiance_map = irr_map;
+    out_globals->prefilter_map = pref_map;
+    out_globals->brdf_lut = &state_ptr->brdf_lut_map;
+}
+
 void material_system_dump(void) {
     MATERIAL_REFERENCE* refs = (MATERIAL_REFERENCE*)state_ptr->registered_material_table.memory;
     for (u32 i = 0; i < state_ptr->registered_material_table.element_count; ++i) {

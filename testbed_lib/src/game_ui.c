@@ -215,6 +215,11 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         }
         ui_tooltip("Cull world meshes in a compute shader and draw via indirect commands");
 
+        if (ui_checkbox("Bindless Multi-Draw Indirect (Vulkan)", &gfx.bindless_mdi_enabled)) {
+            changed = true;
+        }
+        ui_tooltip("Render all opaque world meshes in a single indirect draw call using bindless textures");
+
         char ibl_label[64];
         string_format(ibl_label, "IBL intensity: %.2f", gfx.ibl_intensity);
         ui_label(ibl_label);

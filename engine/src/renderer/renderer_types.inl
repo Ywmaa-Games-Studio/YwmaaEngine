@@ -240,6 +240,41 @@ typedef struct RHI_COMPUTE_BINDING {
     u64 size;
 } RHI_COMPUTE_BINDING;
 
+#define RHI_MDI_MAX_POINT_LIGHTS 10
+
+/** @brief Per-draw world item submitted to a bindless Multi-Draw Indirect backend. */
+typedef struct RHI_MDI_WORLD_DRAW_ITEM {
+    Matrice4 model;
+    Vector4 diffuse_color;
+    f32 shininess;
+    struct TEXTURE_MAP* diffuse_map;
+    struct TEXTURE_MAP* specular_map;
+    struct TEXTURE_MAP* normal_map;
+} RHI_MDI_WORLD_DRAW_ITEM;
+
+/** @brief Per-frame world globals and lights for a bindless Multi-Draw Indirect pass. */
+typedef struct RHI_MDI_WORLD_GLOBALS {
+    Matrice4 projection;
+    Matrice4 view;
+    Matrice4 light_spaces[4];
+    Vector4 cascade_splits;
+    Vector4 ambient_color;
+    Vector3 view_position;
+    i32 mode;
+    Vector4 pbr_params;
+    Vector4 dir_light_color;
+    Vector4 dir_light_direction;
+    Vector4 point_light_colors[RHI_MDI_MAX_POINT_LIGHTS];
+    Vector4 point_light_positions[RHI_MDI_MAX_POINT_LIGHTS];
+    Vector4 point_light_params[RHI_MDI_MAX_POINT_LIGHTS];
+    i32 num_point_lights;
+    struct TEXTURE_MAP* shadow_map;
+    struct TEXTURE_MAP* env_cubemap;
+    struct TEXTURE_MAP* irradiance_map;
+    struct TEXTURE_MAP* prefilter_map;
+    struct TEXTURE_MAP* brdf_lut;
+} RHI_MDI_WORLD_GLOBALS;
+
 typedef enum E_RENDERER_CONFIG_FLAG_BITS {
     /** @brief Indicates that vsync should be enabled. */
     RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT = 0x1,
@@ -773,6 +808,9 @@ typedef struct RENDERER_PLUGIN {
     RHI_COMPUTE_PIPELINE (*compute_pipeline_create)(struct RENDERER_PLUGIN* plugin, const RHI_COMPUTE_PIPELINE_DESC* desc);
     void (*compute_pipeline_destroy)(struct RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline);
     b8 (*compute_dispatch)(struct RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z);
+
+    /** @brief Optional bindless Multi-Draw Indirect opaque world draw (Vulkan fast path). */
+    b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, const RHI_MDI_WORLD_DRAW_ITEM* items, u32 item_count, RENDER_BUFFER* indirect_buffer, u64 indirect_offset);
 } RENDERER_PLUGIN;
 
 /** @brief Known render view types, which have logic associated with them. */

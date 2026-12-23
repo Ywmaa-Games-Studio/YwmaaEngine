@@ -461,6 +461,9 @@ typedef struct VULKAN_CONTEXT {
     /** @brief Pool of compute pipelines indexed by RHI_COMPUTE_PIPELINE.id - 1. */
     VULKAN_COMPUTE_PIPELINE compute_pipelines[VULKAN_MAX_COMPUTE_PIPELINES];
 
+    /** @brief Optional bindless Multi-Draw Indirect world rendering state (VULKAN_MDI_STATE*). */
+    void* mdi_state;
+
     //START Per-pass bound state cache.
     VkPipeline bound_pipeline;
     VkPipelineLayout bound_pipeline_layout;

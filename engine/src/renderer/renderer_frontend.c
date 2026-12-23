@@ -375,6 +375,7 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     settings.pbr_enabled = true;
     settings.ibl_enabled = true;
     settings.gpu_culling_enabled = false;
+    settings.bindless_mdi_enabled = true;
     settings.ibl_intensity = 0.45f;
     settings.tonemap_mode = 0;
     settings.tonemap_exposure = 1.15f;
@@ -1592,6 +1593,35 @@ b8 renderer_geometry_bind_shared_buffers(void) {
     }
     return renderer_renderbuffer_draw(&state_ptr->object_vertex_buffer, 0, 0, true) &&
            renderer_renderbuffer_draw(&state_ptr->object_index_buffer, 0, 0, true);
+}
+
+b8 renderer_mdi_world_draw(
+    RENDERPASS* pass,
+    const RHI_MDI_WORLD_GLOBALS* globals,
+    const RHI_MDI_WORLD_DRAW_ITEM* items,
+    u32 item_count,
+    RENDER_BUFFER* indirect_buffer,
+    u64 indirect_offset) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !pass || !globals || !items || item_count == 0 || !indirect_buffer) {
+        return false;
+    }
+    if (!state_ptr->plugin.mdi_world_draw) {
+        return false;
+    }
+    const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
+    if (!caps || !caps->supports_bindless || !caps->supports_multi_draw_indirect) {
+        return false;
+    }
+    if (!renderer_geometry_bind_shared_buffers()) {
+        return false;
+    }
+    b8 ok = state_ptr->plugin.mdi_world_draw(&state_ptr->plugin, pass, globals, items, item_count, indirect_buffer, indirect_offset);
+    if (ok) {
+        state_ptr->current_frame_stats.draw_calls += 1;
+        state_ptr->current_frame_stats.indexed_draw_calls += 1;
+    }
+    return ok;
 }
 
 b8 renderer_renderpass_begin(RENDERPASS* pass, RENDER_TARGET* target) {

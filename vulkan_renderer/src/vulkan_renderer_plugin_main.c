@@ -1,6 +1,7 @@
 #include "vulkan_renderer_plugin_main.h"
 
 #include "renderer/vulkan/vulkan_backend.h"
+#include "renderer/vulkan/vulkan_mdi.h"
 #include <core/ymemory.h>
 
 b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
@@ -79,6 +80,7 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->compute_pipeline_create = vulkan_renderer_compute_pipeline_create;
     out_renderer_backend->compute_pipeline_destroy = vulkan_renderer_compute_pipeline_destroy;
     out_renderer_backend->compute_dispatch = vulkan_renderer_compute_dispatch;
+    out_renderer_backend->mdi_world_draw = vulkan_renderer_mdi_world_draw;
 
     return true;
 }

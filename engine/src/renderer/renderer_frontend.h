@@ -141,6 +141,17 @@ YAPI b8 renderer_geometry_mdi_info_get(GEOMETRY* geometry, u32* out_index_count,
 YAPI b8 renderer_geometry_bind_shared_buffers(void);
 
 /**
+ * @brief Issues a single bindless Multi-Draw Indirect call for opaque world items (optional fast path).
+ */
+YAPI b8 renderer_mdi_world_draw(
+    RENDERPASS* pass,
+    const RHI_MDI_WORLD_GLOBALS* globals,
+    const RHI_MDI_WORLD_DRAW_ITEM* items,
+    u32 item_count,
+    RENDER_BUFFER* indirect_buffer,
+    u64 indirect_offset);
+
+/**
  * @brief Begins the given renderpass.
  *
  * @param pass A pointer to the renderpass to begin.
@@ -536,6 +547,7 @@ typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 pbr_enabled;
     b8 ibl_enabled;
     b8 gpu_culling_enabled;
+    b8 bindless_mdi_enabled;
     f32 ibl_intensity;
     u32 tonemap_mode;       // 0 = ACES Filmic, 1 = Reinhard, 2 = Off (Passthrough)
     f32 tonemap_exposure;

@@ -60,6 +60,19 @@ YAPI b8 material_system_apply_instance(MATERIAL* m, b8 needs_update);
  */
 YAPI b8 material_system_apply_local(MATERIAL* m, const Matrice4* model);
 
+struct RHI_MDI_WORLD_GLOBALS;
+
+/**
+ * @brief Populates per-frame global lighting, shadow, and IBL state for bindless Multi-Draw Indirect.
+ */
+YAPI void material_system_world_globals_get(
+    const Matrice4* projection,
+    const Matrice4* view,
+    const Vector4* ambient_color,
+    const Vector3* view_position,
+    u32 render_mode,
+    struct RHI_MDI_WORLD_GLOBALS* out_globals);
+
 /**
  * @brief Dumps all of the registered materials and their reference counts/handles.
  */

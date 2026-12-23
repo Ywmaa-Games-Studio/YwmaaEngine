@@ -344,13 +344,14 @@ fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, dif
         let diffuse_ibl = irradiance * albedo;
 
         let refl = reflect(-view_direction, normal);
-        let sharp_s = sample_cube_linear(env_cubemap, env_sampler, refl);
+        // Branch instead of select(): select() evaluates both sides, so it would always sample all three cubemaps.
+        var prefiltered: vec3f;
         let mid_s = sample_cube_linear(prefilter_map, prefilter_sampler, refl);
-        let rough_s = sample_cube_linear(irradiance_map, irradiance_sampler, refl);
-        let prefiltered = select(
-            mix(mid_s, rough_s, (roughness - 0.45) / 0.55),
-            mix(sharp_s, mid_s, roughness / 0.45),
-            roughness < 0.45);
+        if (roughness < 0.45) {
+            prefiltered = mix(sample_cube_linear(env_cubemap, env_sampler, refl), mid_s, roughness / 0.45);
+        } else {
+            prefiltered = mix(mid_s, sample_cube_linear(irradiance_map, irradiance_sampler, refl), (roughness - 0.45) / 0.55);
+        }
         let lut_uv = vec2f(clamp(ndotv, 0.01, 0.99), clamp(roughness, 0.01, 0.99));
         let env_brdf = textureSampleLevel(brdf_lut, brdf_lut_sampler, lut_uv, 0.0).rg;
         let specular_ibl = prefiltered * max(f0 * env_brdf.x + vec3f(env_brdf.y), vec3f(0.0));

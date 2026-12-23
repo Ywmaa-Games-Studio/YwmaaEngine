@@ -1,5 +1,6 @@
 #include "render_view_system.h"
 
+#include "data_structures/darray.h"
 #include "data_structures/hashtable.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -272,4 +273,194 @@ void render_view_system_render_targets_regenerate(RENDER_VIEW* view) {
                 &pass->targets[i]);
         }
     }
+}
+
+b8 render_view_system_default_views_configure(u32 width, u32 height, RENDER_VIEW_CONFIG** out_views_darray) {
+    if (!out_views_darray) {
+        return false;
+    }
+
+    RENDER_VIEW_CONFIG* views = darray_create(RENDER_VIEW_CONFIG);
+    u8 target_count = renderer_window_attachment_count_get();
+
+    // Skybox view.
+    RENDER_VIEW_CONFIG skybox_config = {0};
+    skybox_config.type = RENDERER_VIEW_KNOWN_TYPE_SKYBOX;
+    skybox_config.name = "skybox";
+    skybox_config.view_matrix_source = RENDER_VIEW_VIEW_MATRIX_SOURCE_SCENE_CAMERA;
+    skybox_config.passes = darray_create(RENDERPASS_CONFIG);
+
+    RENDERPASS_CONFIG skybox_pass = {0};
+    skybox_pass.name = "renderpass.builtin.skybox";
+    skybox_pass.render_area = (Vector4){{{0, 0, (f32)width, (f32)height}}};
+    skybox_pass.clear_color = (Vector4){{{0.0f, 0.0f, 0.2f, 1.0f}}};
+    skybox_pass.clear_flags = RENDERPASS_CLEAR_COLOR_BUFFER_FLAG;
+    skybox_pass.depth = 1.0f;
+    skybox_pass.stencil = 0;
+    skybox_pass.target.attachments = darray_create(RENDER_TARGET_ATTACHMENT_CONFIG);
+
+    RENDER_TARGET_ATTACHMENT_CONFIG skybox_target_color = {0};
+    skybox_target_color.type = RENDER_TARGET_ATTACHMENT_TYPE_COLOR;
+    skybox_target_color.source = RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT;
+    skybox_target_color.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+    skybox_target_color.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    skybox_target_color.present_after = false;
+    skybox_target_color.is_hdr = true;
+    darray_push(skybox_pass.target.attachments, skybox_target_color);
+    skybox_pass.target.attachment_count = darray_length(skybox_pass.target.attachments);
+    skybox_pass.render_target_count = target_count;
+
+    darray_push(skybox_config.passes, skybox_pass);
+    skybox_config.pass_count = darray_length(skybox_config.passes);
+    darray_push(views, skybox_config);
+
+    // World view.
+    RENDER_VIEW_CONFIG world_config = {0};
+    world_config.type = RENDERER_VIEW_KNOWN_TYPE_WORLD;
+    world_config.name = "world";
+    world_config.view_matrix_source = RENDER_VIEW_VIEW_MATRIX_SOURCE_SCENE_CAMERA;
+    world_config.passes = darray_create(RENDERPASS_CONFIG);
+
+    RENDERPASS_CONFIG world_pass = {0};
+    world_pass.name = "renderpass.builtin.world";
+    world_pass.render_area = (Vector4){{{0, 0, (f32)width, (f32)height}}};
+    world_pass.clear_color = (Vector4){{{0.0f, 0.0f, 0.2f, 1.0f}}};
+    world_pass.clear_flags = RENDERPASS_CLEAR_DEPTH_BUFFER_FLAG | RENDERPASS_CLEAR_STENCIL_BUFFER_FLAG;
+    world_pass.depth = 1.0f;
+    world_pass.stencil = 0;
+    world_pass.target.attachments = darray_create(RENDER_TARGET_ATTACHMENT_CONFIG);
+
+    RENDER_TARGET_ATTACHMENT_CONFIG world_target_color = {0};
+    world_target_color.type = RENDER_TARGET_ATTACHMENT_TYPE_COLOR;
+    world_target_color.source = RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT;
+    world_target_color.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_LOAD;
+    world_target_color.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    world_target_color.present_after = false;
+    world_target_color.is_hdr = true;
+    darray_push(world_pass.target.attachments, world_target_color);
+
+    RENDER_TARGET_ATTACHMENT_CONFIG world_target_depth = {0};
+    world_target_depth.type = RENDER_TARGET_ATTACHMENT_TYPE_DEPTH;
+    world_target_depth.source = RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT;
+    world_target_depth.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+    world_target_depth.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    world_target_depth.present_after = false;
+    darray_push(world_pass.target.attachments, world_target_depth);
+    world_pass.target.attachment_count = darray_length(world_pass.target.attachments);
+    world_pass.render_target_count = target_count;
+
+    darray_push(world_config.passes, world_pass);
+    world_config.pass_count = darray_length(world_config.passes);
+    darray_push(views, world_config);
+
+    // UI view.
+    RENDER_VIEW_CONFIG ui_view_config = {0};
+    ui_view_config.type = RENDERER_VIEW_KNOWN_TYPE_UI;
+    ui_view_config.name = "ui";
+    ui_view_config.view_matrix_source = RENDER_VIEW_VIEW_MATRIX_SOURCE_SCENE_CAMERA;
+    ui_view_config.passes = darray_create(RENDERPASS_CONFIG);
+
+    RENDERPASS_CONFIG ui_pass = {0};
+    ui_pass.name = "renderpass.builtin.ui";
+    ui_pass.render_area = (Vector4){{{0, 0, (f32)width, (f32)height}}};
+    ui_pass.clear_color = (Vector4){{{0.0f, 0.0f, 0.2f, 1.0f}}};
+    ui_pass.clear_flags = RENDERPASS_CLEAR_NONE_FLAG;
+    ui_pass.depth = 1.0f;
+    ui_pass.stencil = 0;
+    ui_pass.target.attachments = darray_create(RENDER_TARGET_ATTACHMENT_CONFIG);
+
+    RENDER_TARGET_ATTACHMENT_CONFIG ui_target_attachment = {0};
+    ui_target_attachment.type = RENDER_TARGET_ATTACHMENT_TYPE_COLOR;
+    ui_target_attachment.source = RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT;
+    ui_target_attachment.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_LOAD;
+    ui_target_attachment.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    ui_target_attachment.present_after = true;
+    darray_push(ui_pass.target.attachments, ui_target_attachment);
+    ui_pass.target.attachment_count = darray_length(ui_pass.target.attachments);
+    ui_pass.render_target_count = target_count;
+
+    darray_push(ui_view_config.passes, ui_pass);
+    ui_view_config.pass_count = darray_length(ui_view_config.passes);
+    darray_push(views, ui_view_config);
+
+    // Pick view (world + UI offscreen pick passes).
+    RENDER_VIEW_CONFIG pick_view_config = {0};
+    pick_view_config.type = RENDERER_VIEW_KNOWN_TYPE_PICK;
+    pick_view_config.name = "pick";
+    pick_view_config.view_matrix_source = RENDER_VIEW_VIEW_MATRIX_SOURCE_SCENE_CAMERA;
+    pick_view_config.passes = darray_create(RENDERPASS_CONFIG);
+
+    RENDERPASS_CONFIG world_pick_pass = {0};
+    world_pick_pass.name = "renderpass.builtin.worldpick";
+    world_pick_pass.render_area = (Vector4){{{0, 0, (f32)width, (f32)height}}};
+    world_pick_pass.clear_color = (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
+    world_pick_pass.clear_flags = RENDERPASS_CLEAR_COLOR_BUFFER_FLAG | RENDERPASS_CLEAR_DEPTH_BUFFER_FLAG;
+    world_pick_pass.depth = 1.0f;
+    world_pick_pass.stencil = 0;
+    world_pick_pass.target.attachments = darray_create(RENDER_TARGET_ATTACHMENT_CONFIG);
+
+    RENDER_TARGET_ATTACHMENT_CONFIG world_pick_color = {0};
+    world_pick_color.type = RENDER_TARGET_ATTACHMENT_TYPE_COLOR;
+    world_pick_color.source = RENDER_TARGET_ATTACHMENT_SOURCE_VIEW;
+    world_pick_color.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+    world_pick_color.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    world_pick_color.present_after = false;
+    darray_push(world_pick_pass.target.attachments, world_pick_color);
+
+    RENDER_TARGET_ATTACHMENT_CONFIG world_pick_depth = {0};
+    world_pick_depth.type = RENDER_TARGET_ATTACHMENT_TYPE_DEPTH;
+    world_pick_depth.source = RENDER_TARGET_ATTACHMENT_SOURCE_VIEW;
+    world_pick_depth.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+    world_pick_depth.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    world_pick_depth.present_after = false;
+    darray_push(world_pick_pass.target.attachments, world_pick_depth);
+    world_pick_pass.target.attachment_count = darray_length(world_pick_pass.target.attachments);
+    world_pick_pass.render_target_count = 1;
+    darray_push(pick_view_config.passes, world_pick_pass);
+
+    RENDERPASS_CONFIG ui_pick_pass = {0};
+    ui_pick_pass.name = "renderpass.builtin.uipick";
+    ui_pick_pass.render_area = (Vector4){{{0, 0, (f32)width, (f32)height}}};
+    ui_pick_pass.clear_color = (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
+    ui_pick_pass.clear_flags = RENDERPASS_CLEAR_NONE_FLAG;
+    ui_pick_pass.depth = 1.0f;
+    ui_pick_pass.stencil = 0;
+    ui_pick_pass.target.attachments = darray_create(RENDER_TARGET_ATTACHMENT_CONFIG);
+
+    RENDER_TARGET_ATTACHMENT_CONFIG ui_pick_color = {0};
+    ui_pick_color.type = RENDER_TARGET_ATTACHMENT_TYPE_COLOR;
+    ui_pick_color.source = RENDER_TARGET_ATTACHMENT_SOURCE_VIEW;
+    ui_pick_color.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_LOAD;
+    ui_pick_color.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    ui_pick_color.present_after = false;
+    darray_push(ui_pick_pass.target.attachments, ui_pick_color);
+    ui_pick_pass.target.attachment_count = darray_length(ui_pick_pass.target.attachments);
+    ui_pick_pass.render_target_count = 1;
+    darray_push(pick_view_config.passes, ui_pick_pass);
+
+    pick_view_config.pass_count = darray_length(pick_view_config.passes);
+    darray_push(views, pick_view_config);
+
+    *out_views_darray = views;
+    return true;
+}
+
+void render_view_system_configs_destroy(RENDER_VIEW_CONFIG* views_darray) {
+    if (!views_darray) {
+        return;
+    }
+    u32 view_count = darray_length(views_darray);
+    for (u32 v = 0; v < view_count; ++v) {
+        RENDER_VIEW_CONFIG* view = &views_darray[v];
+        if (view->passes) {
+            u32 pass_count = darray_length(view->passes);
+            for (u32 p = 0; p < pass_count; ++p) {
+                if (view->passes[p].target.attachments) {
+                    darray_destroy(view->passes[p].target.attachments);
+                }
+            }
+            darray_destroy(view->passes);
+        }
+    }
+    darray_destroy(views_darray);
 }

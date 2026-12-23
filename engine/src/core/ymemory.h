@@ -87,3 +87,7 @@ YAPI void* yset_memory(void* dest, i32 value, u64 size);
 YAPI char* get_memory_usage_str(void);
 
 YAPI u64 get_memory_alloc_count(void);
+
+YAPI u64 ymemory_get_tag_usage(E_MEMORY_TAG tag);
+
+YAPI u64 ymemory_get_renderer_usage(void);

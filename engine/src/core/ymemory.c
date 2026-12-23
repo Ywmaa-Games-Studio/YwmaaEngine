@@ -432,3 +432,21 @@ u64 get_memory_alloc_count(void) {
     }
     return 0;
 }
+
+u64 ymemory_get_tag_usage(E_MEMORY_TAG tag) {
+    if (state_ptr && tag < MEMORY_TAG_MAX_TAGS) {
+        return state_ptr->stats.tagged_allocations[tag];
+    }
+    return 0;
+}
+
+u64 ymemory_get_renderer_usage(void) {
+    if (!state_ptr) {
+        return 0;
+    }
+    return state_ptr->stats.tagged_allocations[MEMORY_TAG_RENDERER] +
+           state_ptr->stats.tagged_allocations[MEMORY_TAG_VULKAN] +
+           state_ptr->stats.tagged_allocations[MEMORY_TAG_WEBGPU] +
+           state_ptr->stats.tagged_allocations[MEMORY_TAG_TEXTURE] +
+           state_ptr->stats.tagged_allocations[MEMORY_TAG_MATERIAL_INSTANCE];
+}

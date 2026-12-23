@@ -32,9 +32,26 @@ static void shutdown_known_systems(SYSTEMS_MANAGER_STATE* state);
 // TODO: Find a way to have this not be static.
 static SYSTEMS_MANAGER_STATE* g_state;
 
+b8 systems_manager_is_gpu_system(u16 type) {
+    switch (type) {
+        case Y_SYSTEM_TYPE_SHADER:
+        case Y_SYSTEM_TYPE_RENDERER:
+        case Y_SYSTEM_TYPE_TEXTURE:
+        case Y_SYSTEM_TYPE_RENDER_VIEW:
+        case Y_SYSTEM_TYPE_MATERIAL:
+        case Y_SYSTEM_TYPE_GEOMETRY:
+        case Y_SYSTEM_TYPE_XR:
+            return true;
+        default:
+            return false;
+    }
+}
+
 b8 systems_manager_init(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_config) {
-    // Create a linear allocator for all systems (except memory) to use.
-    linear_allocator_create(MEBIBYTES(64), 0, &state->systems_allocator);
+    // Split state arenas so GPU/renderer systems can be torn down and rebuilt independently later.
+    // texture_system alone reserves ~37 MiB for 65536 slots, so size the GPU arena to 64 MiB.
+    linear_allocator_create(MEBIBYTES(32), 0, &state->systems_allocator);
+    linear_allocator_create(MEBIBYTES(64), 0, &state->gpu_systems_allocator);
 
     g_state = state;
 
@@ -71,6 +88,9 @@ b8 systems_manager_register(
     void* config) {
     Y_SYSTEM* sys = &state->systems[type];
 
+    b8 is_gpu = systems_manager_is_gpu_system(type);
+    sys->lifetime = is_gpu ? Y_SYSTEM_LIFETIME_GPU_RENDERER : Y_SYSTEM_LIFETIME_CPU_PERSISTENT;
+
     // Call initialize, alloc memory, call initialize again w/ allocated block.
     if (initialize) {
         sys->initialize = initialize;
@@ -79,7 +99,8 @@ b8 systems_manager_register(
             return false;
         }
 
-        sys->state = linear_allocator_allocate(&state->systems_allocator, sys->state_size);
+        LINEAR_ALLOCATOR* target_allocator = is_gpu ? &state->gpu_systems_allocator : &state->systems_allocator;
+        sys->state = linear_allocator_allocate(target_allocator, sys->state_size);
 
         if (!sys->initialize(&sys->state_size, sys->state, config)) {
             PRINT_ERROR("Failed to register system - initialize call failed.");
@@ -271,6 +292,14 @@ static void shutdown_known_systems(SYSTEMS_MANAGER_STATE* state) {
     state->systems[Y_SYSTEM_TYPE_YVAR].shutdown(state->systems[Y_SYSTEM_TYPE_YVAR].state);
     state->systems[Y_SYSTEM_TYPE_CONSOLE].shutdown(state->systems[Y_SYSTEM_TYPE_CONSOLE].state);
 
+    u64 renderer_remaining = ymemory_get_renderer_usage();
+    if (renderer_remaining > 0) {
+        PRINT_DEBUG("Renderer tagged memory remaining after subsystem shutdown: %llu bytes.", (unsigned long long)renderer_remaining);
+    }
+
+    linear_allocator_destroy(&state->gpu_systems_allocator);
+    linear_allocator_destroy(&state->systems_allocator);
+
     state->systems[Y_SYSTEM_TYPE_MEMORY].shutdown(state->systems[Y_SYSTEM_TYPE_MEMORY].state);
 }
 
@@ -310,14 +339,30 @@ static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICA
         return false;
     }
 
-    // Load render views from app config.
-    u32 view_count = darray_length(app_config->render_views);
-    for (u32 v = 0; v < view_count; ++v) {
-        RENDER_VIEW_CONFIG* view = &app_config->render_views[v];
-        if (!render_view_system_create(view)) {
-            PRINT_ERROR("Failed to create view '%s'. Aborting application.", view->name);
+    // Load render views from app config, or fall back to the engine's default views.
+    RENDER_VIEW_CONFIG* views_to_create = app_config->render_views;
+    b8 owns_default_views = false;
+    if (!views_to_create) {
+        if (!render_view_system_default_views_configure(app_config->start_width, app_config->start_height, &views_to_create)) {
+            PRINT_ERROR("Failed to configure default engine render views. Aborting application.");
             return false;
         }
+        owns_default_views = true;
+    }
+
+    u32 view_count = darray_length(views_to_create);
+    for (u32 v = 0; v < view_count; ++v) {
+        RENDER_VIEW_CONFIG* view = &views_to_create[v];
+        if (!render_view_system_create(view)) {
+            PRINT_ERROR("Failed to create view '%s'. Aborting application.", view->name);
+            if (owns_default_views) {
+                render_view_system_configs_destroy(views_to_create);
+            }
+            return false;
+        }
+    }
+    if (owns_default_views) {
+        render_view_system_configs_destroy(views_to_create);
     }
 
     // Material system.

@@ -19,6 +19,12 @@ typedef void (*PFN_system_shutdown)(void* state);
 /** @brief Typedef for a update initialize function pointer. */
 typedef b8 (*PFN_system_update)(void* state, const struct FRAME_DATA* p_frame_data);
 
+/** @brief Lifetime group for an engine system: persistent across renderer rebuilds vs cycled with the GPU backend. */
+typedef enum E_Y_SYSTEM_LIFETIME {
+    Y_SYSTEM_LIFETIME_CPU_PERSISTENT = 0,
+    Y_SYSTEM_LIFETIME_GPU_RENDERER = 1,
+} E_Y_SYSTEM_LIFETIME;
+
 /**
  * @brief Represents a registered system. Function pointers 
  * for init, shutdown and (optionally) update are held here,
@@ -29,6 +35,8 @@ typedef struct Y_SYSTEM {
     u64 state_size;
     /** @brief The state for the system. */
     void* state;
+    /** @brief Lifetime group determining whether this system rebuilds with the renderer. */
+    E_Y_SYSTEM_LIFETIME lifetime;
     /** @brief A function pointer for the initialization routine. Required. */
     PFN_system_init initialize;
     /** @brief A function pointer for the shutdown routine. Required. */
@@ -84,11 +92,16 @@ typedef enum E_Y_SYSTEM_TYPE {
  * and states of the registered systems themselves.
  */
 typedef struct SYSTEMS_MANAGER_STATE {
-    /** @brief The allocator used to obtain state memory for registered systems.*/
+    /** @brief Allocator for CPU-persistent engine systems (kept across renderer rebuilds). */
     LINEAR_ALLOCATOR systems_allocator;
+    /** @brief Allocator for GPU/renderer-lifetime systems (can be reset as a whole on rebuild). */
+    LINEAR_ALLOCATOR gpu_systems_allocator;
     /** @brief The registered systems array. */
     Y_SYSTEM systems[Y_SYSTEM_TYPE_MAX_COUNT];
 } SYSTEMS_MANAGER_STATE;
+
+/** @brief Returns true if the given system type belongs to the GPU/renderer lifetime group. */
+YAPI b8 systems_manager_is_gpu_system(u16 type);
 
 struct APPLICATION_CONFIG;
 

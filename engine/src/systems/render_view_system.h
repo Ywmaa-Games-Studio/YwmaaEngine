@@ -76,3 +76,13 @@ YAPI b8 render_view_system_packet_build(const RENDER_VIEW* view, struct LINEAR_A
 YAPI b8 render_view_system_on_render(const RENDER_VIEW* view, const RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index);
 
 YAPI void render_view_system_render_targets_regenerate(RENDER_VIEW* view);
+
+/**
+ * @brief Populates a darray of default engine render view configs (skybox, world, ui, pick).
+ */
+YAPI b8 render_view_system_default_views_configure(u32 width, u32 height, RENDER_VIEW_CONFIG** out_views_darray);
+
+/**
+ * @brief Frees a darray of RENDER_VIEW_CONFIG produced by render_view_system_default_views_configure().
+ */
+YAPI void render_view_system_configs_destroy(RENDER_VIEW_CONFIG* views_darray);

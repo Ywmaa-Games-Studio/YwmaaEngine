@@ -6,12 +6,10 @@
 #include <systems/camera_system.h>
 
 // TODO: temp
-#include <resources/skybox.h>
 #include <resources/ui_text.h>
 #include <core/clock.h>
 #include <input/keymap.h>
-#include <systems/light_system.h>
-#include <resources/simple_scene.h>
+#include <renderer/render_scene.h>
 
 #include "debug_console.h"
 #include "game_editor_mockup.h"
@@ -31,14 +29,11 @@ typedef struct TESTBED_GAME_STATE {
     f64 last_update_elapsed;
 
     // TODO: temp
-    SIMPLE_SCENE main_scene;
-    b8 main_scene_unload_triggered;
+    struct RENDER_SCENE* scene;
 
-    Mesh meshes[10];
+    RENDER_LIGHT_HANDLE p_light_1;
 
-    POINT_LIGHT* p_light_1;
-
-    Mesh ui_meshes[10];
+    RENDER_UI_QUAD_HANDLE logo_quad;
     UI_TEXT test_text;
     UI_TEXT test_sys_text;
 

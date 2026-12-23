@@ -14,21 +14,12 @@
 #include <memory/linear_allocator.h>
 
 #include <math/ymath.h>
-#include <renderer/renderer_types.inl>
 #include <renderer/renderer_frontend.h>
+#include <renderer/render_scene.h>
 
 // TODO: temp
-#include <core/identifier.h>
 #include <math/transform.h>
-#include <resources/skybox.h>
 #include <resources/ui_text.h>
-#include <resources/mesh.h>
-#include <systems/geometry_system.h>
-#include <systems/material_system.h>
-#include <systems/render_view_system.h>
-#include <systems/light_system.h>
-#include <resources/simple_scene.h>
-#include <systems/resource_system.h>
 #include <systems/layers_system.h>
 #include "debug_console.h"
 #include "game_commands.h"
@@ -67,28 +58,17 @@ b8 application_on_debug_event(u16 code, void* sender, void* listener_inst, EVENT
             "paving2"};
         static i8 choice = 2;
 
-        // Save off the old names.
-        const char* old_name = names[choice];
-
         choice++;
         choice %= 3;
 
-        // Just swap out the material on the first mesh if it exists.
-        GEOMETRY* g = state->meshes[0].geometries[0];
-        if (g) {
-            // Acquire the new material.
-            g->material = material_system_acquire(names[choice]);
-            if (!g->material) {
-                PRINT_WARNING("event_on_debug_event no material found! Using default material.");
-                g->material = material_system_get_default();
-            }
-
-            // Release the old diffuse material.
-            material_system_release(old_name);
+        // Swap out the material override on the first world instance if it exists.
+        RENDER_INSTANCE_HANDLE first = render_scene_instance_first(state->scene);
+        if (render_instance_handle_is_valid(first)) {
+            render_scene_instance_material_override_set(state->scene, first, names[choice]);
         }
         return true;
     } else if (code == EVENT_CODE_DEBUG1) {
-        if (state->main_scene.state < SIMPLE_SCENE_STATE_LOADING) {
+        if (!render_scene_is_world_loaded(state->scene)) {
             PRINT_DEBUG("Loading main scene...");
             if (!load_main_scene(application_instance)) {
                 PRINT_ERROR("Error loading main scene");
@@ -96,10 +76,11 @@ b8 application_on_debug_event(u16 code, void* sender, void* listener_inst, EVENT
         }
         return true;
     } else if (code == EVENT_CODE_DEBUG2) {
-        if (state->main_scene.state == SIMPLE_SCENE_STATE_LOADED) {
+        if (render_scene_is_world_loaded(state->scene)) {
             PRINT_DEBUG("Unloading scene...");
 
-            simple_scene_unload(&state->main_scene, false);
+            render_scene_unload_world_deferred(state->scene);
+            state->p_light_1 = RENDER_LIGHT_HANDLE_INVALID;
 
             PRINT_DEBUG("Done.");
         }
@@ -258,12 +239,10 @@ b8 application_init(APPLICATION* application_instance) {
 
     TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)application_instance->state;
 
-    // World meshes
-    // Invalidate all meshes.
-    for (u32 i = 0; i < 10; ++i) {
-        state->meshes[i].generation = INVALID_ID_U8;
-        state->ui_meshes[i].generation = INVALID_ID_U8;
-    }
+    // Create the decoupled render scene.
+    state->scene = render_scene_create(true);
+    state->p_light_1 = RENDER_LIGHT_HANDLE_INVALID;
+    state->logo_quad = RENDER_UI_QUAD_HANDLE_INVALID;
 
     // Create test ui text objects
     if (!ui_text_create(UI_TEXT_TYPE_BITMAP, "Ubuntu Mono 21px", 21, "Some test text 123,\n\tyo!", &state->test_text)) {
@@ -283,55 +262,10 @@ b8 application_init(APPLICATION* application_instance) {
         return false;
     }
 
-    // Load up some test UI geometry.
-    GEOMETRY_CONFIG ui_config;
-    ui_config.vertex_size = sizeof(Vertex2D);
-    ui_config.vertex_count = 4;
-    ui_config.index_size = sizeof(u32);
-    ui_config.index_count = 6;
-    string_ncopy(ui_config.material_name, "test_ui_material", MATERIAL_NAME_MAX_LENGTH);
-    string_ncopy(ui_config.name, "test_ui_geometry", GEOMETRY_NAME_MAX_LENGTH);
-
-    const f32 w = 128.0f;
-    const f32 h = 32.0f;
-    Vertex2D uiverts[4];
-    uiverts[0].position.x = 0.0f;  // 0    3
-    uiverts[0].position.y = 0.0f;  //
-    uiverts[0].texcoord.x = 0.0f;  //
-    uiverts[0].texcoord.y = 0.0f;  // 2    1
-
-    uiverts[1].position.y = h;
-    uiverts[1].position.x = w;
-    uiverts[1].texcoord.x = 1.0f;
-    uiverts[1].texcoord.y = 1.0f;
-
-    uiverts[2].position.x = 0.0f;
-    uiverts[2].position.y = h;
-    uiverts[2].texcoord.x = 0.0f;
-    uiverts[2].texcoord.y = 1.0f;
-
-    uiverts[3].position.x = w;
-    uiverts[3].position.y = 0.0;
-    uiverts[3].texcoord.x = 1.0f;
-    uiverts[3].texcoord.y = 0.0f;
-    ui_config.vertices = uiverts;
-
-    // Indices - counter-clockwise
-    u32 uiindices[6] = {2, 1, 0, 3, 0, 1};
-    ui_config.indices = uiindices;
-
-    // Get UI geometry from config.
-    state->ui_meshes[0].unique_id = identifier_aquire_new_id(&state->ui_meshes[0]);
-    state->ui_meshes[0].geometry_count = 1;
-    state->ui_meshes[0].geometries = yallocate_aligned(sizeof(GEOMETRY*), 8, MEMORY_TAG_ARRAY);
-    state->ui_meshes[0].geometries[0] = geometry_system_acquire_from_config(ui_config, true);
-    state->ui_meshes[0].transform = transform_create();
-    state->ui_meshes[0].generation = 0;
-
-    // Move and rotate it some.
-    // Quaternion rotation = Quaternion_from_axis_angle((Vector3){0, 0, 1}, deg_to_rad(-45.0f), false);
-    // transform_translate_rotate(&state->ui_meshes[0].transform, (Vector3){5, 5, 0}, rotation);
-    transform_translate(&state->ui_meshes[0].transform, (Vector3){650, 5, 0});
+    // Load up some test UI geometry via opaque scene handle.
+    Transform logo_transform = transform_create();
+    transform_translate(&logo_transform, (Vector3){650, 5, 0});
+    state->logo_quad = render_scene_ui_quad_add(state->scene, "test_ui_geometry", "test_ui_material", 128.0f, 32.0f, logo_transform);
 
     // TODO: end temp load/prepare stuff
 
@@ -359,11 +293,10 @@ b8 application_init(APPLICATION* application_instance) {
 void application_shutdown(APPLICATION* application_instance) {
     TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)application_instance->state;
 
-    if (state->main_scene.state == SIMPLE_SCENE_STATE_LOADED) {
-        PRINT_DEBUG("Unloading scene...");
-
-        simple_scene_unload(&state->main_scene, true);
-
+    if (state->scene) {
+        PRINT_DEBUG("Destroying render scene...");
+        render_scene_destroy(state->scene);
+        state->scene = 0;
         PRINT_DEBUG("Done.");
     }
 
@@ -388,28 +321,18 @@ b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_fr
 
     clock_start(&state->update_clock);
 
-    if (state->main_scene.state >= SIMPLE_SCENE_STATE_LOADED) {
-        if (!simple_scene_update(&state->main_scene, p_frame_data)) {
-            PRINT_WARNING("Failed to update main scene.");
-        }
+    render_scene_update(state->scene);
 
-/*         // Perform a small rotation on the first mesh.
-        Quaternion rotation = Quaternion_from_axis_angle((Vector3){0, 1, 0}, -0.5f * p_frame_data->delta_time, false);
-        transform_rotate(&state->meshes[0].transform, rotation);
-
-        // Perform a similar rotation on the second mesh, if it exists.
-        transform_rotate(&state->meshes[1].transform, rotation);
-
-        // Perform a similar rotation on the third mesh, if it exists.
-        transform_rotate(&state->meshes[2].transform, rotation); */
-
-        if (state->p_light_1) {
-            state->p_light_1->data.color = (Vector4){
+    if (render_scene_is_world_loaded(state->scene) && render_light_handle_is_valid(state->p_light_1)) {
+        RENDER_POINT_LIGHT_DESC desc = {0};
+        if (render_scene_point_light_get(state->scene, state->p_light_1, &desc)) {
+            desc.color = (Vector4){
                 (ysin(p_frame_data->total_time + 0.0f) + 1.0f) * 0.5f,
                 (ysin(p_frame_data->total_time + 0.3f) + 1.0f) * 0.5f,
                 (ysin(p_frame_data->total_time + 0.6f) + 1.0f) * 0.5f,
                 1.0f};
-            state->p_light_1->data.position.x = ysin(p_frame_data->total_time);
+            desc.position.x = ysin(p_frame_data->total_time);
+            render_scene_point_light_update(state->scene, state->p_light_1, desc);
         }
     }
 
@@ -498,64 +421,16 @@ b8 application_render(APPLICATION* application_instance, struct RENDER_PACKET* p
     clock_start(&state->render_clock);
 
     // TODO: temp
-
-    // TODO: Read from frame config.
-    packet->view_count = 4;
-    packet->views = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(RENDER_VIEW_PACKET) * packet->view_count);
-
-    // FIXME: Read this from config
-    packet->views[0].view = render_view_system_get("skybox");
-    packet->views[1].view = render_view_system_get("world");
-    packet->views[2].view = render_view_system_get("ui");
-    packet->views[3].view = render_view_system_get("pick");
-
-    // Tell our scene to generate relevant packet data.
-    if (state->main_scene.state == SIMPLE_SCENE_STATE_LOADED) {
-        if (!simple_scene_populate_render_packet(&state->main_scene, state->world_camera, (f32)state->width / state->height, p_frame_data, packet)) {
-            PRINT_ERROR("Failed populare render packet for main scene.");
-            return false;
-        }
-
-    }
-
-    // ui
-    UI_PACKET_DATA ui_packet = {0};
-
-    u32 ui_mesh_count = 0;
-    u32 max_ui_meshes = 10;
-    Mesh** ui_meshes = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(Mesh*) * max_ui_meshes);
-
-    for (u32 i = 0; i < max_ui_meshes; ++i) {
-        if (state->ui_meshes[i].generation != INVALID_ID_U8) {
-            ui_meshes[ui_mesh_count] = &state->ui_meshes[i];
-            ui_mesh_count++;
-        }
-    }
-
-    ui_packet.mesh_data.mesh_count = ui_mesh_count;
-    ui_packet.mesh_data.meshes = ui_meshes;
-    ui_packet.text_count = 2;
+    u32 text_count = 2;
     // Room for the touch controls' texts.
-    UI_TEXT** texts = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(UI_TEXT*) * (ui_packet.text_count + 2));
+    UI_TEXT** texts = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(UI_TEXT*) * (text_count + 2));
     texts[0] = &state->test_text;
     texts[1] = &state->test_sys_text;
-    ui_packet.text_count += game_touch_controls_texts_get(application_instance, &texts[ui_packet.text_count]);
-    ui_packet.texts = texts;
-    ui_packet.draw_list = ui_system_draw_list_get();
-    if (!render_view_system_packet_build(render_view_system_get("ui"), p_frame_data->frame_allocator, &ui_packet, &packet->views[2])) {
-        PRINT_ERROR("Failed to build packet for view 'ui'.");
-        return false;
-    }
+    text_count += game_touch_controls_texts_get(application_instance, &texts[text_count]);
 
-    // Pick uses both world and ui packet data.
-    PICK_PACKET_DATA pick_packet = {0};
-    pick_packet.ui_mesh_data = ui_packet.mesh_data;
-    pick_packet.world_mesh_data = packet->views[1].geometries;  // TODO: non-hardcoded index?
-    pick_packet.texts = ui_packet.texts;
-    pick_packet.text_count = ui_packet.text_count;
-
-    if (!render_view_system_packet_build(render_view_system_get("pick"), p_frame_data->frame_allocator, &pick_packet, &packet->views[3])) {
-        PRINT_ERROR("Failed to build packet for view 'ui'.");
+    f32 aspect = state->height > 0 ? (f32)state->width / (f32)state->height : 1.0f;
+    if (!render_scene_build_packet(state->scene, state->world_camera, aspect, texts, text_count, ui_system_draw_list_get(), p_frame_data, packet)) {
+        PRINT_ERROR("Failed to build render packet from scene.");
         return false;
     }
     // TODO: end temp
@@ -650,87 +525,11 @@ void application_unregister_events(struct APPLICATION* application_instance) {
 static b8 load_main_scene(struct APPLICATION* application_instance) {
     TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)application_instance->state;
 
-    // Load up config file
-    // TODO: clean up resource.
-    RESOURCE simple_scene_resource;
-    if (!resource_system_load("test_scene", RESOURCE_TYPE_SIMPLE_SCENE, 0, &simple_scene_resource)) {
+    if (!render_scene_load_from_resource(state->scene, "test_scene")) {
         PRINT_ERROR("Failed to load scene file, check above logs.");
         return false;
     }
 
-    SIMPLE_SCENE_CONFIG* scene_config = (SIMPLE_SCENE_CONFIG*)simple_scene_resource.data;
-
-    // TODO: temp load/prepare stuff
-    if (!simple_scene_create(scene_config, &state->main_scene)) {
-        PRINT_ERROR("Failed to create main scene");
-        return false;
-    }
-
-    // Add objects to scene
-
-/*     // Load up a cube configuration, and load geometry from it.
-    MESH_CONFIG cube_0_config = {0};
-    cube_0_config.geometry_count = 1;
-    cube_0_config.g_configs = yallocate(sizeof(GEOMETRY_CONFIG), MEMORY_TAG_ARRAY);
-    cube_0_config.g_configs[0] = geometry_system_generate_cube_config(10.0f, 10.0f, 10.0f, 1.0f, 1.0f, "test_cube_0", "test_material");
-
-    cube_0_config.name = string_duplicate("test_cube_0");
-    cube_0_config.resource_name = string_duplicate("test_cube_0");
-    cube_0_config.parent_name = NULL;
-
-    if (!mesh_create(cube_0_config, &state->meshes[0])) {
-        PRINT_ERROR("Failed to create mesh for cube 0");
-        return false;
-    }
-    state->meshes[0].transform = transform_create();
-    simple_scene_mesh_add(&state->main_scene, "test_cube_0", &state->meshes[0]);
-
-    // Second cube
-    MESH_CONFIG cube_1_config = {0};
-    cube_1_config.geometry_count = 1;
-    cube_1_config.g_configs = yallocate(sizeof(GEOMETRY_CONFIG), MEMORY_TAG_ARRAY);
-    cube_1_config.g_configs[0] = geometry_system_generate_cube_config(5.0f, 5.0f, 5.0f, 1.0f, 1.0f, "test_cube_1", "test_material");
-
-    cube_1_config.name = string_duplicate("test_cube_1");
-    cube_1_config.resource_name = string_duplicate("test_cube_1");
-    cube_1_config.parent_name = NULL;
-
-    if (!mesh_create(cube_1_config, &state->meshes[1])) {
-        PRINT_ERROR("Failed to create mesh for cube 1");
-        return false;
-    }
-    state->meshes[1].transform = transform_from_position((Vector3){10.0f, 0.0f, 1.0f});
-    transform_parent_set(&state->meshes[1].transform, &state->meshes[1].transform);
-
-    simple_scene_mesh_add(&state->main_scene, "test_cube_1", &state->meshes[1]);
-
-    // Third cube!
-    MESH_CONFIG cube_2_config = {0};
-    cube_2_config.geometry_count = 1;
-    cube_2_config.g_configs = yallocate(sizeof(GEOMETRY_CONFIG), MEMORY_TAG_ARRAY);
-    cube_2_config.g_configs[0] = geometry_system_generate_cube_config(2.0f, 2.0f, 2.0f, 1.0f, 1.0f, "test_cube_2", "test_material");
-
-    cube_2_config.name = string_duplicate("test_cube_2");
-    cube_2_config.resource_name = string_duplicate("test_cube_2");
-    cube_2_config.parent_name = NULL;
-
-    if (!mesh_create(cube_2_config, &state->meshes[2])) {
-        PRINT_ERROR("Failed to create mesh for cube 2");
-        return false;
-    }
-    state->meshes[2].transform = transform_from_position((Vector3){5.0f, 0.0f, 1.0f});
-    transform_parent_set(&state->meshes[2].transform, &state->meshes[2].transform);
-
-    simple_scene_mesh_add(&state->main_scene, "test_cube_2", &state->meshes[2]); */
-
-    // Initialize
-    if (!simple_scene_init(&state->main_scene)) {
-        PRINT_ERROR("Failed init main scene, aborting game.");
-        return false;
-    }
-
-    state->p_light_1 = simple_scene_point_light_get(&state->main_scene, "point_light_1");
-
-    // Actually load the scene.
-    return simple_scene_load(&state->main_scene);
+    state->p_light_1 = render_scene_point_light_find(state->scene, "point_light_1");
+    return true;
 }

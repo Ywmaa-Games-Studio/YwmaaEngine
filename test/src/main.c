@@ -10,6 +10,7 @@
 #include "renderer/shadow_map_tests.h"
 #include "renderer/ibl_baker_tests.h"
 #include "renderer/renderer_boundary_tests.h"
+#include "renderer/render_scene_tests.h"
 
 #include <core/logger.h>
 #include <core/ymemory.h>
@@ -36,6 +37,7 @@ int main() {
     shadow_map_register_tests();
     ibl_baker_register_tests();
     renderer_boundary_register_tests();
+    render_scene_register_tests();
 
 
     PRINT_DEBUG("Starting tests...");

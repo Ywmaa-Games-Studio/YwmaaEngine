@@ -5,7 +5,7 @@
 #include <core/ystring.h>
 #include <math/ymath.h>
 #include <renderer/renderer_frontend.h>
-#include <systems/light_system.h>
+#include <renderer/render_scene.h>
 #include <systems/ui_system.h>
 #include <ui/ui_draw.h>
 #include <ui/ui_widgets.h>
@@ -55,17 +55,17 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
             state->sun_azimuth_deg -= 360.0f;
         }
     }
-    DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
-    if (dir_light) {
+    if (state->scene) {
         f32 az = deg_to_rad(state->sun_azimuth_deg);
         f32 el = deg_to_rad(state->sun_elevation_deg);
         f32 cos_el = ycos(el);
-        dir_light->data.direction = (Vector4){{{
+        Vector4 dir = (Vector4){{{
             -cos_el * ycos(az),
             -ysin(el),
             -cos_el * ysin(az),
             0.0f
         }}};
+        render_scene_directional_light_direction_set(state->scene, dir);
     }
 
     UI_BOX* panel = ui_panel_begin("settings", 0);

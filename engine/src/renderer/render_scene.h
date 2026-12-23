@@ -1,0 +1,133 @@
+#pragma once
+
+#include "defines.h"
+#include "math/math_types.h"
+
+struct Camera;
+struct UI_TEXT;
+struct UI_DRAW_LIST;
+struct FRAME_DATA;
+struct RENDER_PACKET;
+struct RENDER_SCENE;
+
+//START Opaque generational handles
+typedef struct RENDER_INSTANCE_HANDLE {
+    u32 index;
+    u32 generation;
+} RENDER_INSTANCE_HANDLE;
+
+typedef struct RENDER_SKYBOX_HANDLE {
+    u32 index;
+    u32 generation;
+} RENDER_SKYBOX_HANDLE;
+
+typedef struct RENDER_LIGHT_HANDLE {
+    u32 index;
+    u32 generation;
+} RENDER_LIGHT_HANDLE;
+
+typedef struct RENDER_UI_QUAD_HANDLE {
+    u32 index;
+    u32 generation;
+} RENDER_UI_QUAD_HANDLE;
+
+#define RENDER_INSTANCE_HANDLE_INVALID ((RENDER_INSTANCE_HANDLE){0, 0})
+#define RENDER_SKYBOX_HANDLE_INVALID ((RENDER_SKYBOX_HANDLE){0, 0})
+#define RENDER_LIGHT_HANDLE_INVALID ((RENDER_LIGHT_HANDLE){0, 0})
+#define RENDER_UI_QUAD_HANDLE_INVALID ((RENDER_UI_QUAD_HANDLE){0, 0})
+
+static inline b8 render_instance_handle_is_valid(RENDER_INSTANCE_HANDLE handle) {
+    return handle.generation != 0;
+}
+
+static inline b8 render_skybox_handle_is_valid(RENDER_SKYBOX_HANDLE handle) {
+    return handle.generation != 0;
+}
+
+static inline b8 render_light_handle_is_valid(RENDER_LIGHT_HANDLE handle) {
+    return handle.generation != 0;
+}
+
+static inline b8 render_ui_quad_handle_is_valid(RENDER_UI_QUAD_HANDLE handle) {
+    return handle.generation != 0;
+}
+//END Opaque generational handles
+
+typedef struct RENDER_POINT_LIGHT_DESC {
+    Vector4 color;
+    Vector4 position;
+    f32 constant_f;
+    f32 linear;
+    f32 quadratic;
+} RENDER_POINT_LIGHT_DESC;
+
+//START Lifecycle
+YAPI struct RENDER_SCENE* render_scene_create(b8 attach_gpu);
+YAPI void render_scene_destroy(struct RENDER_SCENE* scene);
+YAPI void render_scene_update(struct RENDER_SCENE* scene);
+YAPI b8 render_scene_load_from_resource(struct RENDER_SCENE* scene, const char* resource_name);
+YAPI void render_scene_unload_world(struct RENDER_SCENE* scene);
+YAPI void render_scene_unload_world_deferred(struct RENDER_SCENE* scene);
+YAPI b8 render_scene_is_world_loaded(const struct RENDER_SCENE* scene);
+//END Lifecycle
+
+//START World instances
+YAPI RENDER_INSTANCE_HANDLE render_scene_instance_add(
+    struct RENDER_SCENE* scene,
+    const char* name,
+    const char* resource_name,
+    const char* parent_name,
+    Transform transform);
+YAPI b8 render_scene_instance_remove(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle);
+YAPI b8 render_scene_instance_transform_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Transform transform);
+YAPI b8 render_scene_instance_transform_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Transform* out_transform);
+YAPI b8 render_scene_instance_visible_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, b8 visible);
+YAPI b8 render_scene_instance_material_override_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const char* material_name);
+YAPI RENDER_INSTANCE_HANDLE render_scene_instance_find(const struct RENDER_SCENE* scene, const char* name);
+YAPI RENDER_INSTANCE_HANDLE render_scene_instance_first(const struct RENDER_SCENE* scene);
+//END World instances
+
+//START Skybox
+YAPI RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const char* name, const char* cubemap_name);
+YAPI void render_scene_skybox_clear(struct RENDER_SCENE* scene);
+//END Skybox
+
+//START Lights
+YAPI RENDER_LIGHT_HANDLE render_scene_directional_light_set(struct RENDER_SCENE* scene, const char* name, Vector4 color, Vector4 direction);
+YAPI b8 render_scene_directional_light_direction_set(struct RENDER_SCENE* scene, Vector4 direction);
+YAPI b8 render_scene_directional_light_color_set(struct RENDER_SCENE* scene, Vector4 color);
+YAPI RENDER_LIGHT_HANDLE render_scene_point_light_add(struct RENDER_SCENE* scene, const char* name, RENDER_POINT_LIGHT_DESC desc);
+YAPI b8 render_scene_point_light_update(struct RENDER_SCENE* scene, RENDER_LIGHT_HANDLE handle, RENDER_POINT_LIGHT_DESC desc);
+YAPI b8 render_scene_point_light_get(const struct RENDER_SCENE* scene, RENDER_LIGHT_HANDLE handle, RENDER_POINT_LIGHT_DESC* out_desc);
+YAPI b8 render_scene_point_light_remove(struct RENDER_SCENE* scene, RENDER_LIGHT_HANDLE handle);
+YAPI RENDER_LIGHT_HANDLE render_scene_point_light_find(const struct RENDER_SCENE* scene, const char* name);
+//END Lights
+
+//START UI quads
+YAPI RENDER_UI_QUAD_HANDLE render_scene_ui_quad_add(
+    struct RENDER_SCENE* scene,
+    const char* name,
+    const char* material_name,
+    f32 width,
+    f32 height,
+    Transform transform);
+YAPI b8 render_scene_ui_quad_transform_set(struct RENDER_SCENE* scene, RENDER_UI_QUAD_HANDLE handle, Transform transform);
+YAPI b8 render_scene_ui_quad_remove(struct RENDER_SCENE* scene, RENDER_UI_QUAD_HANDLE handle);
+//END UI quads
+
+//START GPU teardown / re-hydration
+YAPI void render_scene_gpu_release(struct RENDER_SCENE* scene);
+YAPI b8 render_scene_gpu_rebuild(struct RENDER_SCENE* scene);
+//END GPU teardown / re-hydration
+
+//START One-way frame packet submission
+YAPI b8 render_scene_build_packet(
+    struct RENDER_SCENE* scene,
+    struct Camera* camera,
+    f32 aspect,
+    struct UI_TEXT** ui_texts,
+    u32 ui_text_count,
+    const struct UI_DRAW_LIST* ui_draw_list,
+    struct FRAME_DATA* p_frame_data,
+    struct RENDER_PACKET* out_packet);
+//END One-way frame packet submission

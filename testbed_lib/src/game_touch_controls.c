@@ -70,7 +70,7 @@ static b8 game_touch_controls_on_event(u16 code, void* sender, void* listener_in
 
         if (scene_button_hit(touch, x, y)) {
             // Same as the L/U keys.
-            if (state->main_scene.state == SIMPLE_SCENE_STATE_LOADED) {
+            if (render_scene_is_world_loaded(state->scene)) {
                 event_fire(EVENT_CODE_DEBUG2, game_instance, (EVENT_CONTEXT){0});
             } else {
                 event_fire(EVENT_CODE_DEBUG1, game_instance, (EVENT_CONTEXT){0});
@@ -138,10 +138,8 @@ void game_touch_controls_update(APPLICATION* game_instance, f32 delta_time) {
 
     // Keep the button label in sync with the scene.
     const char* label = "[ Load scene ]";
-    if (state->main_scene.state == SIMPLE_SCENE_STATE_LOADED) {
+    if (render_scene_is_world_loaded(state->scene)) {
         label = "[ Unload scene ]";
-    } else if (state->main_scene.state == SIMPLE_SCENE_STATE_LOADING) {
-        label = "[ Loading... ]";
     }
     if (label != touch->scene_button_label) {
         touch->scene_button_label = label;

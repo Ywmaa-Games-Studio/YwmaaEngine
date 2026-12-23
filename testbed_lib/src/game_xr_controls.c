@@ -67,9 +67,9 @@ void game_xr_controls_update(APPLICATION* game_instance, f32 delta_time) {
     b8 trigger_pressed = right.trigger > trigger_threshold && previous_right.trigger <= trigger_threshold;
     b8 a_pressed = right.primary_button && !previous_right.primary_button;
     if (trigger_pressed || a_pressed) {
-        if (state->main_scene.state == SIMPLE_SCENE_STATE_LOADED) {
+        if (render_scene_is_world_loaded(state->scene)) {
             event_fire(EVENT_CODE_DEBUG2, game_instance, (EVENT_CONTEXT){0});
-        } else if (state->main_scene.state < SIMPLE_SCENE_STATE_LOADING) {
+        } else {
             event_fire(EVENT_CODE_DEBUG1, game_instance, (EVENT_CONTEXT){0});
         }
     }

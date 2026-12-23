@@ -103,9 +103,9 @@ RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
 | **5c-2** | `70c23ce`, `0c7f0dc` | Half-res ping-pong HDR Bloom pipeline (`shader.builtin.bloom`): soft-knee bright-pass + 4-tap downsample, separable 9-tap H/V Gaussian blur, additive composite into ACES tone mapping, and runtime **Settings → Graphics** panel toggles |
 | **5c-3** | `d09069d` | Metallic-Roughness Cook-Torrance PBR & skybox-driven IBL in GLSL & WGSL (`env_cubemap` global sampler with per-binding Vulkan descriptors, default cubemap fallback, GGX/Smith/Schlick BRDF, 5-tap hemisphere diffuse irradiance + roughness-cone specular reflections + analytical BRDF approximation, and live PBR/IBL toggles in **Settings → Graphics**) |
 | **5b+** | `0e8dfd0` | 4-Cascade Shadow Maps (CSM) using a `2048×2048` 2×2 depth atlas (four `1024×1024` tiles): per-cascade floor texel-snapping, `model * light_spaces[c]` push-constant projection, tile-clamped 3×3 PCF, smooth cascade blending, and live **Debug shadow cascades** tint toggle in **Settings → Graphics** |
-| **5b++** | *(current)* | Per-cascade orthographic light-space AABB culling (`shadow_map_aabb_intersects_light_space()` using Arvo's projected half-extents) skipping off-frustum casters per cascade, plus unit tests for cascade ordering, texel snapping, and culling |
+| **5b++** | `0fc6192` | Per-cascade orthographic light-space AABB culling (`shadow_map_aabb_intersects_light_space()` using Arvo's projected half-extents) skipping off-frustum casters per cascade, plus unit tests for cascade ordering, texel snapping, and culling |
+| **5c-3+** | *(current)* | Precomputed split-sum IBL (`ibl_baker.h/.c`): CPU-baked `16×16×6` diffuse irradiance cubemap, `32×32×6` GGX prefiltered specular cubemap (baked on skybox load), and `64×64` 2D GGX BRDF integration LUT (baked once at startup), replacing 10-tap shader loops across GLSL & WGSL |
 
 ## Upcoming
 
-- **5c-3+ — Prefiltered IBL & BRDF LUT:** Optional offline/startup irradiance cubemap, mip-filtered specular environment map, and 2D BRDF integration LUT.
 - **5d — GPU-Driven & Bindless Paths (Vulkan):** Leverage `RHI_CAPABILITIES` (`supports_multi_draw_indirect`, `supports_bindless`) for indirect draw submission and bindless texture arrays while keeping WebGPU and legacy Vulkan fallbacks functional.

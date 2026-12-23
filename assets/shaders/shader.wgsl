@@ -78,6 +78,12 @@ struct object_uniform_object {
 @group(2) @binding(7) var shadow_map: texture_depth_2d;
 @group(2) @binding(8) var env_sampler: sampler;
 @group(2) @binding(9) var env_cubemap: texture_cube<f32>;
+@group(2) @binding(10) var irradiance_sampler: sampler;
+@group(2) @binding(11) var irradiance_map: texture_cube<f32>;
+@group(2) @binding(12) var prefilter_sampler: sampler;
+@group(2) @binding(13) var prefilter_map: texture_cube<f32>;
+@group(2) @binding(14) var brdf_lut_sampler: sampler;
+@group(2) @binding(15) var brdf_lut: texture_2d<f32>;
 
 //var<push_constant> push_constants: model_uniform_object;
 
@@ -249,31 +255,10 @@ fn fresnel_schlick_roughness(cos_theta: f32, f0: vec3f, roughness: f32) -> vec3f
     return f0 + (max(vec3f(1.0 - roughness), f0) - f0) * pow(c, 5.0);
 }
 
-fn env_brdf_approx(f0: vec3f, roughness: f32, ndotv: f32) -> vec3f {
-    let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022);
-    let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);
-    let r = roughness * c0 + c1;
-    let a004 = min(r.x * r.x, exp2(-9.28 * ndotv)) * r.x + r.y;
-    let ab = vec2f(-1.04, 1.04) * a004 + r.zw;
-    return max(f0 * ab.x + vec3f(ab.y), vec3f(0.0));
-}
-
-fn sample_env_linear(dir: vec3f) -> vec3f {
+fn sample_cube_linear(cube_tex: texture_cube<f32>, cube_samp: sampler, dir: vec3f) -> vec3f {
     let safe_dir = select(vec3f(0.0, 1.0, 0.0), normalize(dir), dot(dir, dir) > 1e-6);
-    let s = clamp(textureSampleLevel(env_cubemap, env_sampler, safe_dir, 0.0).rgb, vec3f(0.0), vec3f(16.0));
+    let s = clamp(textureSampleLevel(cube_tex, cube_samp, safe_dir, 0.0).rgb, vec3f(0.0), vec3f(16.0));
     return pow(max(s, vec3f(0.0)), vec3f(2.2));
-}
-
-struct Basis {
-    tangent: vec3f,
-    bitangent: vec3f,
-};
-
-fn build_basis(n: vec3f) -> Basis {
-    let up = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.y) < 0.999);
-    let t = normalize(cross(up, n));
-    let b = cross(n, t);
-    return Basis(t, b);
 }
 
 fn evaluate_pbr_light(radiance: vec3f, l: vec3f, n: vec3f, v: vec3f, albedo: vec3f, metallic: f32, roughness: f32, f0: vec3f) -> vec3f {
@@ -347,7 +332,7 @@ fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, dif
         lo += evaluate_pbr_light(radiance, l, normal, view_direction, albedo, metallic, roughness, f0);
     }
 
-    // Ambient / skybox-driven IBL
+    // Ambient / precomputed split-sum IBL (irradiance cubemap + prefiltered specular + 2D BRDF LUT).
     var ambient = vec3f(0.0);
     if (global_ubo.pbr_params.y >= 0.5) {
         let ndotv = max(dot(normal, view_direction), 0.0);
@@ -355,26 +340,20 @@ fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, dif
         let ks_ibl = f_ibl;
         let kd_ibl = (vec3f(1.0) - ks_ibl) * (1.0 - metallic);
 
-        // 5-tap hemisphere diffuse irradiance approximation.
-        let nb_basis = build_basis(normal);
-        var irradiance = sample_env_linear(normal) * 0.36;
-        irradiance += sample_env_linear(normal + nb_basis.tangent * 0.65) * 0.16;
-        irradiance += sample_env_linear(normal - nb_basis.tangent * 0.65) * 0.16;
-        irradiance += sample_env_linear(normal + nb_basis.bitangent * 0.65) * 0.16;
-        irradiance += sample_env_linear(normal - nb_basis.bitangent * 0.65) * 0.16;
+        let irradiance = sample_cube_linear(irradiance_map, irradiance_sampler, normal);
         let diffuse_ibl = irradiance * albedo;
 
-        // 5-tap roughness-cone specular reflection approximation.
         let refl = reflect(-view_direction, normal);
-        let rb_basis = build_basis(refl);
-        let spread = roughness * roughness * 0.55;
-        var prefiltered = sample_env_linear(refl) * 0.36;
-        prefiltered += sample_env_linear(refl + rb_basis.tangent * spread) * 0.16;
-        prefiltered += sample_env_linear(refl - rb_basis.tangent * spread) * 0.16;
-        prefiltered += sample_env_linear(refl + rb_basis.bitangent * spread) * 0.16;
-        prefiltered += sample_env_linear(refl - rb_basis.bitangent * spread) * 0.16;
-        let brdf = env_brdf_approx(f0, roughness, ndotv);
-        let specular_ibl = prefiltered * brdf;
+        let sharp_s = sample_cube_linear(env_cubemap, env_sampler, refl);
+        let mid_s = sample_cube_linear(prefilter_map, prefilter_sampler, refl);
+        let rough_s = sample_cube_linear(irradiance_map, irradiance_sampler, refl);
+        let prefiltered = select(
+            mix(mid_s, rough_s, (roughness - 0.45) / 0.55),
+            mix(sharp_s, mid_s, roughness / 0.45),
+            roughness < 0.45);
+        let lut_uv = vec2f(clamp(ndotv, 0.01, 0.99), clamp(roughness, 0.01, 0.99));
+        let env_brdf = textureSampleLevel(brdf_lut, brdf_lut_sampler, lut_uv, 0.0).rg;
+        let specular_ibl = prefiltered * max(f0 * env_brdf.x + vec3f(env_brdf.y), vec3f(0.0));
 
         ambient = (kd_ibl * diffuse_ibl + specular_ibl) * global_ubo.pbr_params.z * ao;
     } else {

@@ -13,6 +13,11 @@ typedef struct SKYBOX_CONFIG {
 typedef struct Skybox {
     SKYBOX_CONFIG config;
     TEXTURE_MAP cubemap;
+    TEXTURE irradiance_texture;
+    TEXTURE_MAP irradiance_map;
+    TEXTURE prefilter_texture;
+    TEXTURE_MAP prefilter_map;
+    b8 ibl_baked;
     GEOMETRY* g;
     u32 instance_id;
     /** @brief Synced to the renderer's current frame number when the material has been applied that frame. */

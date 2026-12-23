@@ -5,6 +5,7 @@
 #include "data_structures/hashtable.h"
 #include "math/ymath.h"
 #include "renderer/renderer_frontend.h"
+#include "renderer/ibl_baker.h"
 
 #include "systems/texture_system.h"
 #include "systems/resource_system.h"
@@ -23,6 +24,9 @@ typedef struct MATERIAL_SHADER_UNIFORM_LOCATIONS {
     u16 cascade_splits;
     u16 shadow_map;
     u16 env_cubemap;
+    u16 irradiance_map;
+    u16 prefilter_map;
+    u16 brdf_lut;
     u16 pbr_params;
     u16 ambient_color;
     u16 view_position;
@@ -70,9 +74,14 @@ typedef struct MATERIAL_SYSTEM_STATE {
     Vector4 shadow_cascade_splits;
     TEXTURE_MAP* shadow_map;
 
-    // Active environment cubemap for skybox-driven IBL.
+    // Active environment cubemaps and precomputed BRDF LUT for split-sum IBL.
     TEXTURE_MAP* env_cubemap;
+    TEXTURE_MAP* irradiance_map;
+    TEXTURE_MAP* prefilter_map;
     TEXTURE_MAP default_env_cubemap;
+    TEXTURE brdf_lut_texture;
+    TEXTURE_MAP brdf_lut_map;
+    b8 brdf_lut_created;
 } MATERIAL_SYSTEM_STATE;
 
 typedef struct MATERIAL_REFERENCE {
@@ -117,6 +126,9 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.cascade_splits = INVALID_ID_U16;
     state_ptr->material_locations.shadow_map = INVALID_ID_U16;
     state_ptr->material_locations.env_cubemap = INVALID_ID_U16;
+    state_ptr->material_locations.irradiance_map = INVALID_ID_U16;
+    state_ptr->material_locations.prefilter_map = INVALID_ID_U16;
+    state_ptr->material_locations.brdf_lut = INVALID_ID_U16;
     state_ptr->material_locations.pbr_params = INVALID_ID_U16;
     for (u32 c = 0; c < 4; ++c) {
         state_ptr->shadow_light_spaces[c] = Matrice4_identity();
@@ -124,7 +136,12 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->shadow_cascade_splits = Vector4_zero();
     state_ptr->shadow_map = 0;
     state_ptr->env_cubemap = 0;
+    state_ptr->irradiance_map = 0;
+    state_ptr->prefilter_map = 0;
     yzero_memory(&state_ptr->default_env_cubemap, sizeof(TEXTURE_MAP));
+    yzero_memory(&state_ptr->brdf_lut_texture, sizeof(TEXTURE));
+    yzero_memory(&state_ptr->brdf_lut_map, sizeof(TEXTURE_MAP));
+    state_ptr->brdf_lut_created = false;
     state_ptr->material_locations.diffuse_color = INVALID_ID_U16;
     state_ptr->material_locations.diffuse_texture = INVALID_ID_U16;
     state_ptr->material_locations.specular_texture = INVALID_ID_U16;
@@ -181,6 +198,36 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
         return false;
     }
 
+    // Bake 64x64 split-sum GGX BRDF integration LUT once at startup.
+    const u32 brdf_size = 64;
+    u8* brdf_pixels = (u8*)yallocate((u64)brdf_size * brdf_size * 4, MEMORY_TAG_ARRAY);
+    if (!brdf_pixels) {
+        PRINT_ERROR("Failed to allocate buffer for BRDF LUT.");
+        return false;
+    }
+    ibl_bake_brdf_lut(brdf_size, 64, brdf_pixels);
+    state_ptr->brdf_lut_texture.id = 0x7E000001u;
+    state_ptr->brdf_lut_texture.type = TEXTURE_TYPE_2D;
+    state_ptr->brdf_lut_texture.width = brdf_size;
+    state_ptr->brdf_lut_texture.height = brdf_size;
+    state_ptr->brdf_lut_texture.channel_count = 4;
+    state_ptr->brdf_lut_texture.generation = 1;
+    string_ncopy(state_ptr->brdf_lut_texture.name, "__ibl_brdf_lut__", TEXTURE_NAME_MAX_LENGTH);
+    renderer_texture_create(brdf_pixels, &state_ptr->brdf_lut_texture);
+    yfree(brdf_pixels);
+
+    state_ptr->brdf_lut_map.use = TEXTURE_USE_UNKNOWN;
+    state_ptr->brdf_lut_map.filter_minify = state_ptr->brdf_lut_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+    state_ptr->brdf_lut_map.repeat_u = state_ptr->brdf_lut_map.repeat_v = state_ptr->brdf_lut_map.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+    state_ptr->brdf_lut_map.texture = &state_ptr->brdf_lut_texture;
+    if (!renderer_texture_map_resources_acquire(&state_ptr->brdf_lut_map)) {
+        renderer_texture_destroy(&state_ptr->brdf_lut_texture);
+        PRINT_ERROR("Unable to acquire resources for IBL BRDF LUT.");
+        return false;
+    }
+    state_ptr->brdf_lut_created = true;
+    PRINT_INFO("IBL BRDF integration LUT baked (%ux%u).", brdf_size, brdf_size);
+
     // Get the uniform indices.
     // Save off the locations for known types for quick lookups.
     SHADER* s = shader_system_get("shader.builtin.material");
@@ -194,6 +241,9 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.cascade_splits = shader_system_uniform_index(s, "cascade_splits");
     state_ptr->material_locations.shadow_map = shader_system_uniform_index(s, "shadow_map");
     state_ptr->material_locations.env_cubemap = shader_system_uniform_index(s, "env_cubemap");
+    state_ptr->material_locations.irradiance_map = shader_system_uniform_index(s, "irradiance_map");
+    state_ptr->material_locations.prefilter_map = shader_system_uniform_index(s, "prefilter_map");
+    state_ptr->material_locations.brdf_lut = shader_system_uniform_index(s, "brdf_lut");
     state_ptr->material_locations.pbr_params = shader_system_uniform_index(s, "pbr_params");
     state_ptr->material_locations.ambient_color = shader_system_uniform_index(s, "ambient_color");
     state_ptr->material_locations.view_position = shader_system_uniform_index(s, "view_position");
@@ -234,6 +284,11 @@ void material_system_shutdown(void* state) {
         destroy_material(&s->default_material);
 
         renderer_texture_map_resources_release(&s->default_env_cubemap);
+        if (s->brdf_lut_created) {
+            renderer_texture_map_resources_release(&s->brdf_lut_map);
+            renderer_texture_destroy(&s->brdf_lut_texture);
+            s->brdf_lut_created = false;
+        }
     }
 
     state_ptr = 0;
@@ -401,11 +456,13 @@ void material_system_shadow_state_set(const Matrice4* light_spaces, const Vector
     state_ptr->shadow_map = shadow_map;
 }
 
-void material_system_env_cubemap_set(TEXTURE_MAP* env_cubemap) {
+void material_system_ibl_maps_set(TEXTURE_MAP* env_cubemap, TEXTURE_MAP* irradiance_map, TEXTURE_MAP* prefilter_map) {
     if (!state_ptr) {
         return;
     }
     state_ptr->env_cubemap = env_cubemap;
+    state_ptr->irradiance_map = irradiance_map;
+    state_ptr->prefilter_map = prefilter_map;
 }
 
 b8 material_system_apply_global(u32 shader_id,\
@@ -436,7 +493,16 @@ b8 material_system_apply_global(u32 shader_id,\
         TEXTURE_MAP* env_map = (state_ptr->env_cubemap && state_ptr->env_cubemap->texture && state_ptr->env_cubemap->internal_data)
             ? state_ptr->env_cubemap
             : &state_ptr->default_env_cubemap;
+        TEXTURE_MAP* irr_map = (state_ptr->irradiance_map && state_ptr->irradiance_map->texture && state_ptr->irradiance_map->internal_data)
+            ? state_ptr->irradiance_map
+            : env_map;
+        TEXTURE_MAP* pref_map = (state_ptr->prefilter_map && state_ptr->prefilter_map->texture && state_ptr->prefilter_map->internal_data)
+            ? state_ptr->prefilter_map
+            : env_map;
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.env_cubemap, env_map));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.irradiance_map, irr_map));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.prefilter_map, pref_map));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.brdf_lut, &state_ptr->brdf_lut_map));
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         Vector4 pbr_params = {{{gfx.pbr_enabled ? 1.0f : 0.0f, gfx.ibl_enabled ? 1.0f : 0.0f, gfx.ibl_intensity, gfx.debug_shadow_cascades ? 1.0f : 0.0f}}};
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.pbr_params, &pbr_params));

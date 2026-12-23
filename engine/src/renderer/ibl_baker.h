@@ -1,0 +1,40 @@
+#pragma once
+
+#include "defines.h"
+
+//START Precomputed IBL baking helpers (CPU-portable across Vulkan and WebGPU).
+/**
+ * @brief Bakes a 2D GGX split-sum BRDF integration LUT into RGBA8 (R = scale, G = bias, B = 0, A = 255).
+ *
+ * @param size Texture width and height in pixels (e.g. 64).
+ * @param sample_count Number of Hammersley GGX samples per texel (e.g. 64).
+ * @param out_rgba8 Output buffer of size (size * size * 4) bytes.
+ */
+YAPI void ibl_bake_brdf_lut(u32 size, u32 sample_count, u8* out_rgba8);
+
+/**
+ * @brief Bakes a diffuse irradiance cubemap and a prefiltered specular cubemap from 6 skybox face images.
+ * Face order matches texture_system_acquire_cube(): +X(right), -X(left), +Y(up), -Y(down), +Z(front), -Z(back).
+ *
+ * @param faces_rgba8 Array of 6 pointers to source face pixel buffers.
+ * @param src_w Source face width in pixels.
+ * @param src_h Source face height in pixels.
+ * @param src_channels Channel count per source pixel (3 or 4).
+ * @param irr_size Resolution per face of the output irradiance cubemap (e.g. 16).
+ * @param pref_size Resolution per face of the output prefiltered specular cubemap (e.g. 32).
+ * @param pref_roughness Roughness level baked into the prefiltered cubemap (e.g. 0.45f).
+ * @param out_irr_rgba8 Output buffer of size (irr_size * irr_size * 4 * 6) bytes.
+ * @param out_pref_rgba8 Output buffer of size (pref_size * pref_size * 4 * 6) bytes.
+ * @return True on success; otherwise false.
+ */
+YAPI b8 ibl_bake_cubemaps_from_faces(
+    const u8* const faces_rgba8[6],
+    u32 src_w,
+    u32 src_h,
+    u8 src_channels,
+    u32 irr_size,
+    u32 pref_size,
+    f32 pref_roughness,
+    u8* out_irr_rgba8,
+    u8* out_pref_rgba8);
+//END Precomputed IBL baking helpers (CPU-portable across Vulkan and WebGPU).

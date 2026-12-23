@@ -52,6 +52,9 @@ const int SAMP_SPECULAR = 1;
 const int SAMP_NORMAL = 2;
 layout(set = 0, binding = 1) uniform sampler2D shadow_map;
 layout(set = 0, binding = 2) uniform samplerCube env_cubemap;
+layout(set = 0, binding = 3) uniform samplerCube irradiance_map;
+layout(set = 0, binding = 4) uniform samplerCube prefilter_map;
+layout(set = 0, binding = 5) uniform sampler2D brdf_lut;
 layout(set = 1, binding = 1) uniform sampler2D samplers[3];
 
 layout(location = 0) flat in int in_mode;
@@ -106,25 +109,10 @@ vec3 fresnel_schlick_roughness(float cos_theta, vec3 f0, float roughness) {
     return f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(c, 5.0);
 }
 
-vec3 env_brdf_approx(vec3 f0, float roughness, float ndotv) {
-    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
-    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
-    vec4 r = roughness * c0 + c1;
-    float a004 = min(r.x * r.x, exp2(-9.28 * ndotv)) * r.x + r.y;
-    vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
-    return max(f0 * ab.x + vec3(ab.y), vec3(0.0));
-}
-
-vec3 sample_env_linear(vec3 dir) {
+vec3 sample_cube_linear(samplerCube cube_tex, vec3 dir) {
     vec3 safe_dir = (dot(dir, dir) > 1e-6) ? normalize(dir) : vec3(0.0, 1.0, 0.0);
-    vec3 s = clamp(texture(env_cubemap, safe_dir).rgb, vec3(0.0), vec3(16.0));
+    vec3 s = clamp(texture(cube_tex, safe_dir).rgb, vec3(0.0), vec3(16.0));
     return pow(max(s, vec3(0.0)), vec3(2.2));
-}
-
-void build_basis(vec3 n, out vec3 tangent, out vec3 bitangent) {
-    vec3 up = (abs(n.y) < 0.999) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    tangent = normalize(cross(up, n));
-    bitangent = cross(n, tangent);
 }
 
 vec3 evaluate_pbr_light(vec3 radiance, vec3 l, vec3 n, vec3 v, vec3 albedo, float metallic, float roughness, vec3 f0) {
@@ -198,7 +186,7 @@ vec3 calculate_pbr(vec3 normal, vec3 view_direction, vec4 diff_samp, vec3 spec_s
         lo += evaluate_pbr_light(radiance, l, normal, view_direction, albedo, metallic, roughness, f0);
     }
 
-    // Ambient / skybox-driven IBL
+    // Ambient / precomputed split-sum IBL (irradiance cubemap + prefiltered specular + 2D BRDF LUT).
     vec3 ambient = vec3(0.0);
     if (global_ubo.pbr_params.y >= 0.5) {
         float ndotv = max(dot(normal, view_direction), 0.0);
@@ -206,30 +194,15 @@ vec3 calculate_pbr(vec3 normal, vec3 view_direction, vec4 diff_samp, vec3 spec_s
         vec3 ks_ibl = f_ibl;
         vec3 kd_ibl = (vec3(1.0) - ks_ibl) * (1.0 - metallic);
 
-        // 5-tap hemisphere diffuse irradiance approximation.
-        vec3 nt;
-        vec3 nb;
-        build_basis(normal, nt, nb);
-        vec3 irradiance = sample_env_linear(normal) * 0.36;
-        irradiance += sample_env_linear(normal + nt * 0.65) * 0.16;
-        irradiance += sample_env_linear(normal - nt * 0.65) * 0.16;
-        irradiance += sample_env_linear(normal + nb * 0.65) * 0.16;
-        irradiance += sample_env_linear(normal - nb * 0.65) * 0.16;
+        vec3 irradiance = sample_cube_linear(irradiance_map, normal);
         vec3 diffuse_ibl = irradiance * albedo;
 
-        // 5-tap roughness-cone specular reflection approximation.
         vec3 refl = reflect(-view_direction, normal);
-        vec3 rt;
-        vec3 rb;
-        build_basis(refl, rt, rb);
-        float spread = roughness * roughness * 0.55;
-        vec3 prefiltered = sample_env_linear(refl) * 0.36;
-        prefiltered += sample_env_linear(refl + rt * spread) * 0.16;
-        prefiltered += sample_env_linear(refl - rt * spread) * 0.16;
-        prefiltered += sample_env_linear(refl + rb * spread) * 0.16;
-        prefiltered += sample_env_linear(refl - rb * spread) * 0.16;
-        vec3 brdf = env_brdf_approx(f0, roughness, ndotv);
-        vec3 specular_ibl = prefiltered * brdf;
+        vec3 prefiltered = (roughness < 0.45)
+            ? mix(sample_cube_linear(env_cubemap, refl), sample_cube_linear(prefilter_map, refl), roughness / 0.45)
+            : mix(sample_cube_linear(prefilter_map, refl), sample_cube_linear(irradiance_map, refl), (roughness - 0.45) / 0.55);
+        vec2 env_brdf = texture(brdf_lut, vec2(clamp(ndotv, 0.01, 0.99), clamp(roughness, 0.01, 0.99))).rg;
+        vec3 specular_ibl = prefiltered * max(f0 * env_brdf.x + vec3(env_brdf.y), vec3(0.0));
 
         ambient = (kd_ibl * diffuse_ibl + specular_ibl) * global_ubo.pbr_params.z * ao;
     } else {

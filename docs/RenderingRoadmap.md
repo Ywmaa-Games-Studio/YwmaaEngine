@@ -104,8 +104,55 @@ RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
 | **5c-3** | `d09069d` | Metallic-Roughness Cook-Torrance PBR & skybox-driven IBL in GLSL & WGSL (`env_cubemap` global sampler with per-binding Vulkan descriptors, default cubemap fallback, GGX/Smith/Schlick BRDF, 5-tap hemisphere diffuse irradiance + roughness-cone specular reflections + analytical BRDF approximation, and live PBR/IBL toggles in **Settings → Graphics**) |
 | **5b+** | `0e8dfd0` | 4-Cascade Shadow Maps (CSM) using a `2048×2048` 2×2 depth atlas (four `1024×1024` tiles): per-cascade floor texel-snapping, `model * light_spaces[c]` push-constant projection, tile-clamped 3×3 PCF, smooth cascade blending, and live **Debug shadow cascades** tint toggle in **Settings → Graphics** |
 | **5b++** | `0fc6192` | Per-cascade orthographic light-space AABB culling (`shadow_map_aabb_intersects_light_space()` using Arvo's projected half-extents) skipping off-frustum casters per cascade, plus unit tests for cascade ordering, texel snapping, and culling |
-| **5c-3+** | *(current)* | Precomputed split-sum IBL (`ibl_baker.h/.c`): CPU-baked `16×16×6` diffuse irradiance cubemap, `32×32×6` GGX prefiltered specular cubemap (baked on skybox load), and `64×64` 2D GGX BRDF integration LUT (baked once at startup), replacing 10-tap shader loops across GLSL & WGSL |
+| **5c-3+** | `9a34d25` | Precomputed split-sum IBL (`ibl_baker.h/.c`): CPU-baked `16×16×6` diffuse irradiance cubemap, `32×32×6` GGX prefiltered specular cubemap (baked on skybox load), and `64×64` 2D GGX BRDF integration LUT (baked once at startup), replacing 10-tap shader loops across GLSL & WGSL (`40.4 → 60.2 FPS` WebGPU) |
+| **Sun UI** | `8b76b55` | Live **Sun azimuth**, **Sun elevation**, and **Auto-rotate sun** controls inside a scrollable **Settings → Graphics** tab |
 
-## Upcoming
+---
 
-- **5d — GPU-Driven & Bindless Paths (Vulkan):** Leverage `RHI_CAPABILITIES` (`supports_multi_draw_indirect`, `supports_bindless`) for indirect draw submission and bindless texture arrays while keeping WebGPU and legacy Vulkan fallbacks functional.
+## Track 3 — Swappable Render Backends & GPU-Driven Rendering (Planned)
+
+### Goal
+- Fully decouple the renderer from game code so it can be **destroyed and rebuilt mid-game** while the engine loop keeps running.
+- Swap between **Vulkan** and **WebGPU** at runtime where the platform allows it (same-backend rebuild on Web).
+- Add a **GPU-driven rendering path** that scales from budget phones / Quest to high-end PCs while keeping a plain CPU-driven fallback.
+- Keep DirectX out of scope without blocking it in the design.
+
+### Architecture Principles & Platform Constraints
+1. **CPU-persistent vs GPU-lifetime systems:** Split `systems_manager.c` into engine-lifetime systems (`MEMORY`, `EVENT`, `INPUT`, `PLATFORM`, `RESOURCE`, `JOB`, `CAMERA`, `LIGHT`, `UI_CORE`) and renderer-lifetime systems (`RENDERER`, `SHADER`, `TEXTURE_GPU`, `MATERIAL_GPU`, `GEOMETRY_GPU`, `RENDER_VIEWS`, `FONT_ATLAS_GPU`). Rebuilding cycles only the GPU group.
+2. **One-way scene API & opaque handles:** Game code submits add/remove/update changes and per-frame camera/settings via opaque handles (`RENDER_MESH_HANDLE`, `RENDER_MATERIAL_HANDLE`, `RENDER_TEXTURE_HANDLE`, `RENDER_INSTANCE_HANDLE`, `RENDER_SKYBOX_HANDLE`) — never raw `GEOMETRY*`, `MATERIAL*`, `RENDERPASS_CONFIG`, or GPU pointers.
+3. **Creation recipes for rebuilds:** Store a tiny recipe per handle: asset-backed resources reload from disk by name, while runtime-generated resources (`font_system` glyph atlases, `ibl_baker` BRDF LUT & irradiance/prefilter cubemaps, default textures, procedural meshes) regenerate automatically.
+4. **Renderer memory arena:** Allocate renderer/backend memory from a dedicated free-all arena (`MEMORY_TAG_RENDERER`, `MEMORY_TAG_VULKAN`, `MEMORY_TAG_WEBGPU`) so teardown proves `used == 0` with zero leaks.
+5. **Evolve existing `RENDERER_PLUGIN` + `RHI_CAPABILITIES`:** Keep the C vtable boundary at resources, pipelines, passes, and scene buckets; keep barriers, layouts, and descriptors inside each backend.
+6. **Window / surface swap constraint:** On desktop (especially Linux/Wayland), reusing one `wl_surface` across `VkSurfaceKHR` and `WGPUSurface` is fragile across drivers/compositors — recreate the OS window surface on backend swap. On Web, keep the same `<canvas>` (same-backend rebuild only).
+7. **OpenXR constraint:** OpenXR has no native WebGPU graphics binding (`vulkan_xr.c` uses `XrGraphicsBindingVulkanKHR`). Keep `--xr` locked to Vulkan (same-backend rebuild destroys/recreates `XrSession` and swapchains).
+8. **Shader compilation strategy (Build-time `slangc` vs Runtime `glslang` / `libslang`):**
+   - **Pre-built engine/game shaders:** Compile **offline in `build.zig`** using `slangc` → `.spv` + `.wgsl` (+ reflection metadata) for faster boot, smaller binaries, and single-source compute/bindless shaders.
+   - **Runtime / editor / hot-reload shaders:** Compiling shaders at runtime is still possible if needed:
+     - **Option A (recommended if runtime authoring is needed):** Keep `glslang` behind a build flag (e.g., `-Druntime-shader-compiler=true`) for desktop editor builds, while shipping shipped/mobile/Web builds with precompiled `.spv`/`.wgsl` only.
+     - **Option B:** Embed `libslang` at runtime (supports compiling `.slang` → `.spv` and `.wgsl` dynamically, but significantly heavier binary than `glslang`).
+   - **Note:** On **WebGPU (browser)**, WGSL shaders are always compiled by the browser at runtime from WGSL text — precompiling Slang → `.wgsl` just avoids hand-maintaining two shader languages.
+9. **Mobile culling caution:** Compute culling + indirect draw can be slower than CPU AABB culling on tile-based mobile/Quest GPUs for `< 1,000` draw calls. Always keep the CPU path and choose the faster default per device after benchmarking.
+
+### Phased Roadmap (P1–P7)
+
+| Phase | Scope & Key Files | Effort | Risks | Verification Test |
+| --- | --- | --- | --- | --- |
+| **P1 — Boundary Split & Arena** | Split `systems_manager.c` into CPU vs GPU lifetimes; move `RENDERPASS_CONFIG` out of `testbed_lib/src/testbed_main.c` into `engine/src/systems/render_view_system.c`; add renderer memory arena (`MEMORY_TAG_RENDERER`). | **Small–Medium** (2–3 days) | Subtle shutdown ordering (`shader_system` vs `renderer_system`). | Engine boots & shuts down with `0` bytes left in renderer arena and `0` Vulkan/WebGPU validation errors. |
+| **P2 — Opaque Handles & `RENDER_SCENE`** | New `engine/src/renderer/render_scene.h/.c` with opaque handles, one-way add/remove/update API, CPU mirror tables, and reload/regenerate recipes. Migrate `testbed_lib`. | **Medium–Large** (4–6 days) | Keeping `UI_TEXT`, `font_system`, `skybox`, and GPU picking IDs stable across indirection. | `testbed_lib` has zero `RENDERPASS_CONFIG`, zero `renderer_types.inl`, zero raw `GEOMETRY*`/`MATERIAL*` pointers; 72+ tests pass. |
+| **P3 — Same-Backend Mid-Game Rebuild** | Add `renderer_rebuild()` in `engine.c` + `renderer_frontend.c`; drain `job_system` GPU jobs, destroy GPU systems & arena, re-init backend, re-hydrate all live handles (disk reload + procedural re-bake). Reset temporal/GPU-only state. | **Medium** (3–4 days) | In-flight async texture jobs, dangling `TEXTURE_MAP*` in UI draw lists, backend teardown leaks. | **100 consecutive rebuilds** on Vulkan and WebGPU with `0` validation errors, `0` leaked arena bytes, and intact game state. |
+| **P4 — Runtime Backend Swap (Vulkan ↔ WebGPU)** | Add `platform_window_recreate_surface()` (`platform_linux.c`, `platform_win32.c`, `platform_macos.m`); swap plugin in `renderer_frontend.c` / `entry.c`; add backend switcher in **Settings → Graphics** (disabled on Web and `--xr`). | **Small–Medium** (2–3 days) | Wayland `wl_surface` re-attach, `dlclose` / static plugin state. | Live swap Vulkan → WebGPU → Vulkan **20×** mid-game in Sponza; visual parity + `0` validation errors. |
+| **P5 — Single-Source Shaders (Slang Pilot → Migration)** | Add optional offline `slangc` step in `build.zig` emitting `.spv` + `.wgsl`; pilot on `tonemap` + `shadow`, then migrate `material` and new compute shaders. Gate runtime `glslang` behind a build flag if needed for editor/hot-reload. | **Medium** (3–4 days) | Slang WGSL quirks (`texture_depth_2d`, uniformity, no push constants on WebGPU). | Both Vulkan & WebGPU load Slang-generated `.spv`/`.wgsl` with `0` SPIR-V / WGSL validation errors. |
+| **P6 — Baseline GPU-Driven Path (Compute Culling + Buckets)** | Add `compute_pipeline`, `storage_buffer`, `dispatch`, and `draw_indexed_indirect` to `RENDERER_PLUGIN` (`vulkan_backend.c`, `webgpu_backend.c`). Compute shader culls persistent instance/bounds SSBOs and writes per-bucket indirect draw counts. Keep CPU path toggleable. | **Large** (5–7 days) | `std430`/WGSL struct alignment, atomic contention, `INDIRECT_COMMAND_READ` barriers on Vulkan. | Toggle CPU vs GPU-driven in **Settings → Graphics**: pixel-identical output + benchmark comparison on PC and phone/Quest. |
+| **P7 — Vulkan Fast Path (MDI + Bindless)** | Enable `VK_EXT_descriptor_indexing` (`runtimeDescriptorArray`, `partiallyBound`, `updateAfterBind`), `multiDrawIndirect`, and `drawIndirectCount` gated by `RHI_CAPABILITIES`; single bindless texture array + `vkCmdDrawIndexedIndirectCount` per pipeline. | **Medium–Large** (4–6 days) | Legacy Vulkan 1.1/1.2 fallback must stay unbroken when extensions are absent. | Verify on RTX 3070 (`supports_bindless=1`, `supports_multi_draw_indirect=1`) AND forced legacy fallback; benchmark CPU draw cost reduction. |
+
+### Out of Scope / Deferred
+- **OpenXR on WebGPU:** Not supported natively by OpenXR; XR remains Vulkan-only.
+- **Hi-Z Occlusion Culling:** Deferred until post-P7 (skip occlusion culling for 1 frame after any renderer rebuild).
+
+### Done When
+- **100 consecutive renderer rebuilds** cause zero leaks, zero validation errors, and zero lost game state.
+- The same scene renders equivalently on both Vulkan and WebGPU.
+- GPU-driven and CPU-driven paths are benchmarked on PC and phone/Quest, and the faster one is selected as default per device.
+
+### Recommended First Step
+Start with **P1 (GPU-lifetime split + moving `RENDERPASS_CONFIG` out of `testbed_lib`)**, then immediately follow with **P2 (`RENDER_SCENE` opaque handles)**.

@@ -47,6 +47,7 @@ typedef struct ENGINE_STATE_T {
     b8 swap_requested;
     E_RENDERER_BACKEND_API swap_target_api;
     u32 frame_count;
+    u32 drawn_frames;
     u32 stress_rebuild_target;
     u32 stress_rebuild_post_frames;
     b8 stress_rebuild_done;
@@ -107,6 +108,7 @@ b8 engine_create(APPLICATION* game_instance) {
     engine_state->swap_requested = false;
     engine_state->swap_target_api = RENDERER_BACKEND_API_UNKNOWN;
     engine_state->frame_count = 0;
+    engine_state->drawn_frames = 0;
     engine_state->stress_rebuild_target = pending_stress_rebuild_count;
     engine_state->stress_rebuild_post_frames = 0;
     engine_state->stress_rebuild_done = false;
@@ -233,7 +235,9 @@ b8 render_loop(void) {
             return false;
         }
 
-        renderer_draw_frame(&packet, &engine_state->p_frame_data);
+        if (renderer_draw_frame(&packet, &engine_state->p_frame_data)) {
+            engine_state->drawn_frames++;
+        }
 
         // Cleanup the packet.
         for (u32 i = 0; i < packet.view_count; ++i) {
@@ -331,7 +335,7 @@ b8 render_loop(void) {
 
         // Handle automated --stress-rebuild=<N> benchmark/verification run.
         if (engine_state->stress_rebuild_target > 0) {
-            if (!engine_state->stress_rebuild_done && engine_state->frame_count >= 2) {
+            if (!engine_state->stress_rebuild_done && engine_state->drawn_frames >= 3) {
                 u32 count = engine_state->stress_rebuild_target;
                 u32 failures = 0;
                 u64 max_leaked = 0;
@@ -361,7 +365,7 @@ b8 render_loop(void) {
 
         // Handle automated --stress-swap=<N> Vulkan<->WebGPU verification run.
         if (engine_state->stress_swap_target > 0) {
-            if (!engine_state->stress_swap_done && engine_state->frame_count >= 2) {
+            if (!engine_state->stress_swap_done && engine_state->drawn_frames >= 3) {
                 u32 count = engine_state->stress_swap_target;
                 u32 failures = 0;
                 u64 max_leaked = 0;

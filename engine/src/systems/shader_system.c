@@ -125,6 +125,7 @@ b8 shader_system_create(RENDERPASS* pass, const SHADER_CONFIG* config, E_RENDERE
 
     // Setup arrays
     out_shader->global_texture_maps = darray_create(TEXTURE_MAP*);
+    out_shader->owned_global_texture_maps = darray_create(TEXTURE_MAP*);
     out_shader->uniforms = darray_create(SHADER_UNIFORM);
     out_shader->attributes = darray_create(SHADER_ATTRIBUTE);
 
@@ -244,11 +245,21 @@ void shader_destroy(SHADER* s) {
     // Set it to be unusable right away.
     s->state = SHADER_STATE_NOT_CREATED;
 
-    u32 sampler_count = darray_length(s->global_texture_maps);
-    for (u32 i = 0; i < sampler_count; ++i) {
-        yfree(s->global_texture_maps[i]);
+    if (s->owned_global_texture_maps) {
+        u32 owned_count = darray_length(s->owned_global_texture_maps);
+        for (u32 i = 0; i < owned_count; ++i) {
+            if (s->owned_global_texture_maps[i]) {
+                renderer_texture_map_resources_release(s->owned_global_texture_maps[i]);
+                yfree(s->owned_global_texture_maps[i]);
+            }
+        }
+        darray_destroy(s->owned_global_texture_maps);
+        s->owned_global_texture_maps = 0;
     }
-    darray_destroy(s->global_texture_maps);
+    if (s->global_texture_maps) {
+        darray_destroy(s->global_texture_maps);
+        s->global_texture_maps = 0;
+    }
 
     // Free the name.
     if (s->name) {
@@ -463,6 +474,7 @@ b8 add_sampler(SHADER* shader, SHADER_UNIFORM_CONFIG* config) {
         }
 
         darray_push(shader->global_texture_maps, map);
+        darray_push(shader->owned_global_texture_maps, map);
     } else {
         // Otherwise, it's instance-level, so keep count of how many need to be added during the resource acquisition.
         if (shader->instance_texture_count + 1 > state_ptr->config.max_instance_textures) {

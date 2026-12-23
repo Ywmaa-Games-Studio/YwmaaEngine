@@ -106,6 +106,10 @@ YAPI void engine_gpu_cull_set(b8 enabled);
 YAPI void engine_vulkan_legacy_set(b8 enabled);
 /** @brief Returns true if --vulkan-legacy fallback mode is active. */
 YAPI b8 engine_vulkan_legacy_get(void);
+/** @brief Sets preferred GPU power mode (High Performance vs Low Power) for Vulkan and WebGPU. */
+YAPI void engine_gpu_preference_set(E_RHI_GPU_PREFERENCE preference);
+/** @brief Returns the preferred GPU power mode. */
+YAPI E_RHI_GPU_PREFERENCE engine_gpu_preference_get(void);
 /** @brief Configures the lazy 1M-cube GPU-driven stress scene count (0 = off). */
 YAPI void engine_cube_stress_set(u32 count);
 /** @brief Retrieves the outcome of the most recent rebuild/swap run, if any. */

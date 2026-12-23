@@ -61,6 +61,7 @@ typedef struct VULKAN_DEVICE {
     b8 supports_multi_draw_indirect;
     b8 supports_draw_indirect_count;
     b8 supports_bindless;
+    u32 hardware_gpu_count;
 
     VkFormat depth_format;
     /** @brief The chosen depth format's number of channels.*/

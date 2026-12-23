@@ -530,6 +530,26 @@ void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->supports_bindless = context->device.supports_bindless;
     out_caps->supports_multi_draw_indirect = context->device.supports_multi_draw_indirect;
     out_caps->supports_draw_indirect_count = context->device.supports_draw_indirect_count;
+    string_ncopy(out_caps->device_name, context->device.properties.deviceName, sizeof(out_caps->device_name) - 1);
+    out_caps->device_name[sizeof(out_caps->device_name) - 1] = '\0';
+    switch (context->device.properties.deviceType) {
+        case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
+            out_caps->device_type = RHI_GPU_TYPE_INTEGRATED;
+            break;
+        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
+            out_caps->device_type = RHI_GPU_TYPE_DISCRETE;
+            break;
+        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
+            out_caps->device_type = RHI_GPU_TYPE_VIRTUAL;
+            break;
+        case VK_PHYSICAL_DEVICE_TYPE_CPU:
+            out_caps->device_type = RHI_GPU_TYPE_CPU;
+            break;
+        default:
+            out_caps->device_type = RHI_GPU_TYPE_UNKNOWN;
+            break;
+    }
+    out_caps->hardware_gpu_count = context->device.hardware_gpu_count;
 }
 
 void vulkan_renderer_backend_on_resized(RENDERER_PLUGIN* plugin, u16 width, u16 height) {

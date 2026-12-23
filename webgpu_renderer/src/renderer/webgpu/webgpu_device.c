@@ -1,6 +1,8 @@
 #include "webgpu_device.h"
 #include "core/logger.h"
 #include "core/asserts.h"
+#include "core/ymemory.h"
+#include "core/ystring.h"
 
 #ifdef YPLATFORM_WEB
 #include "webgpu_backend.h"
@@ -53,18 +55,40 @@ static const char* adapter_type_to_string(WGPUAdapterType adapter_type) {
 }
 
 
+static b8 copy_wgpu_string_view(WGPUStringView view, char* dst, u64 dst_size) {
+    if (!dst || dst_size == 0) {
+        return false;
+    }
+    dst[0] = '\0';
+    if (!view.data) {
+        return false;
+    }
+    u64 len = (view.length == WGPU_STRLEN) ? string_length(view.data) : (u64)view.length;
+    if (len == 0) {
+        return false;
+    }
+    if (len >= dst_size) {
+        len = dst_size - 1;
+    }
+    ycopy_memory(dst, view.data, len);
+    dst[len] = '\0';
+    return true;
+}
+
 b8 webgpu_device_create(WEBGPU_CONTEXT* context){
 
     //START Device creation
     //Adapter
-    PRINT_DEBUG("Requesting adapter...");
-
     context->tried_fallback_adapter = false;
+    context->adapter_name[0] = '\0';
+    context->adapter_type = RHI_GPU_TYPE_UNKNOWN;
 
     WGPURequestAdapterOptions adapter_opts = {0};
     //adapter_opts.backendType = WGPUBackendType_OpenGL;
     adapter_opts.forceFallbackAdapter = false;
     adapter_opts.powerPreference = (context->flags & RENDERER_CONFIG_FLAG_POWER_SAVING_BIT) != 0 ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance;
+    PRINT_INFO("Requesting WebGPU adapter (powerPreference=%s)...",
+               adapter_opts.powerPreference == WGPUPowerPreference_LowPower ? "LowPower" : "HighPerformance");
     adapter_opts.featureLevel = WGPUFeatureLevel_Core;
     adapter_opts.nextInChain = NULL;
     adapter_opts.compatibleSurface = context->surface;
@@ -111,9 +135,31 @@ b8 post_adapter_request(WEBGPU_CONTEXT* context){
     }
     PRINT_INFO(" - Adapter Type: %s", adapter_type_to_string(properties.adapterType) );
     PRINT_INFO(" - Backend Type: %s",  backend_type_to_string(properties.backendType) );
+    if (!copy_wgpu_string_view(properties.device, context->adapter_name, sizeof(context->adapter_name)) &&
+        !copy_wgpu_string_view(properties.description, context->adapter_name, sizeof(context->adapter_name)) &&
+        !copy_wgpu_string_view(properties.architecture, context->adapter_name, sizeof(context->adapter_name)) &&
+        !copy_wgpu_string_view(properties.vendor, context->adapter_name, sizeof(context->adapter_name))) {
+        string_ncopy(context->adapter_name, "WebGPU Adapter", sizeof(context->adapter_name) - 1);
+        context->adapter_name[sizeof(context->adapter_name) - 1] = '\0';
+    }
+    switch (properties.adapterType) {
+        case WGPUAdapterType_DiscreteGPU:
+            context->adapter_type = RHI_GPU_TYPE_DISCRETE;
+            break;
+        case WGPUAdapterType_IntegratedGPU:
+            context->adapter_type = RHI_GPU_TYPE_INTEGRATED;
+            break;
+        case WGPUAdapterType_CPU:
+            context->adapter_type = RHI_GPU_TYPE_CPU;
+            break;
+        default:
+            context->adapter_type = RHI_GPU_TYPE_UNKNOWN;
+            break;
+    }
     if (context->tried_fallback_adapter || properties.adapterType == WGPUAdapterType_CPU) {
         PRINT_WARNING("WebGPU is using a CPU/fallback adapter; rendering performance will be severely degraded.");
     }
+    wgpuAdapterInfoFreeMembers(properties);
 
 /*     WGPUNativeLimits required_limits_extras = get_required_limits(context);
     required_limits_extras.chain.sType = WGPUSType_NativeLimits; */

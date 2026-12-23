@@ -289,6 +289,8 @@ typedef struct WEBGPU_CONTEXT {
     WEBGPU_ADAPTER_REQUEST_DATA adapter_request;
     WEBGPU_DEVICE_REQUEST_DATA device_request;
     b8 tried_fallback_adapter;
+    char adapter_name[128];
+    E_RHI_GPU_TYPE adapter_type;
     b8 supports_present_immediate;
     b8 supports_present_mailbox;
     WGPULimits device_supported_limits;

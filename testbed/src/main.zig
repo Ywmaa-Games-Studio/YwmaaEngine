@@ -9,6 +9,7 @@ extern fn engine_stress_rebuild_set(count: u32) void;
 extern fn engine_stress_swap_set(count: u32) void;
 extern fn engine_gpu_cull_set(enabled: bool) void;
 extern fn engine_vulkan_legacy_set(enabled: bool) void;
+extern fn engine_gpu_preference_set(preference: u32) void;
 extern fn engine_cube_stress_set(count: u32) void;
 
 // The main entry point of the application.
@@ -99,6 +100,15 @@ pub fn main(init: std.process.Init) !void {
             engine_gpu_cull_set(true);
         } else if (std.mem.eql(u8, arg, "--vulkan-legacy")) {
             engine_vulkan_legacy_set(true);
+        } else if (std.mem.startsWith(u8, arg, "--gpu=")) {
+            const value = arg["--gpu=".len..];
+            if (std.mem.eql(u8, value, "low")) {
+                engine_gpu_preference_set(1);
+            } else if (std.mem.eql(u8, value, "high")) {
+                engine_gpu_preference_set(0);
+            } else {
+                std.debug.print("Invalid --gpu value: '{s}' (expected high|low).\n", .{value});
+            }
         } else if (std.mem.startsWith(u8, arg, "--cubes=")) {
             const value = arg["--cubes=".len..];
             const count = std.fmt.parseInt(u32, value, 10) catch {

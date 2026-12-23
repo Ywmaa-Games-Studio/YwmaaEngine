@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "core/logger.h"
+#include "core/engine.h"
 #include "core/ymemory.h"
 #include "core/yvar.h"
 #include "core/metrics.h"
@@ -199,14 +200,18 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
 
     RENDERER_BACKEND_CONFIG renderer_config = {0};
     renderer_config.application_name = typed_config->application_name;
-    // TODO: expose this to the application to configure.
-    renderer_config.flags = RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT | RENDERER_CONFIG_FLAG_POWER_SAVING_BIT;
+    renderer_config.flags = RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT;
+    if (engine_gpu_preference_get() == RHI_GPU_PREFERENCE_LOW_POWER) {
+        renderer_config.flags |= RENDERER_CONFIG_FLAG_POWER_SAVING_BIT;
+    }
 
     // Create the vsync kvar once (avoid firing EVENT_CODE_YVAR_CHANGED before backend init on rebuild).
     i32 existing_vsync = 0;
     i32 vsync_val = (renderer_config.flags & RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT) ? 1 : 0;
     if (!yvar_int_get("vsync", &existing_vsync)) {
         yvar_int_create("vsync", vsync_val);
+    } else if (!existing_vsync) {
+        renderer_config.flags &= ~RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT;
     }
 
     // Initialize the backend.
@@ -232,6 +237,20 @@ b8 renderer_post_device_init(void) {
     if (state_ptr->plugin.capabilities_get) {
         state_ptr->plugin.capabilities_get(&state_ptr->plugin, &state_ptr->capabilities);
         state_ptr->capabilities_cached = true;
+        const char* gpu_type_str = "Unknown";
+        switch (state_ptr->capabilities.device_type) {
+            case RHI_GPU_TYPE_INTEGRATED: gpu_type_str = "Integrated"; break;
+            case RHI_GPU_TYPE_DISCRETE: gpu_type_str = "Discrete"; break;
+            case RHI_GPU_TYPE_VIRTUAL: gpu_type_str = "Virtual"; break;
+            case RHI_GPU_TYPE_CPU: gpu_type_str = "CPU"; break;
+            default: break;
+        }
+        PRINT_INFO(
+            "Active GPU: %s (%s), pref=%s, hw_gpus=%u",
+            state_ptr->capabilities.device_name[0] ? state_ptr->capabilities.device_name : "Unknown",
+            gpu_type_str,
+            engine_gpu_preference_get() == RHI_GPU_PREFERENCE_LOW_POWER ? "Low Power" : "High Performance",
+            state_ptr->capabilities.hardware_gpu_count);
         PRINT_INFO(
             "Renderer device capabilities: push_constants=%u (%uB), min_ubo_align=%u, dynamic_rendering=%u, sync2=%u, anisotropy=%u (%.0fx), bindless=%u, mdi=%u, indirect_count=%u",
             (u32)state_ptr->capabilities.supports_push_constants,

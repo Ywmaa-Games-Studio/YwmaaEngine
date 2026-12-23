@@ -11,6 +11,16 @@
 #include <ui/ui_draw.h>
 #include <ui/ui_widgets.h>
 
+static const char* gpu_type_short_label(E_RHI_GPU_TYPE type) {
+    switch (type) {
+        case RHI_GPU_TYPE_INTEGRATED: return "Integrated";
+        case RHI_GPU_TYPE_DISCRETE: return "Discrete";
+        case RHI_GPU_TYPE_VIRTUAL: return "Virtual";
+        case RHI_GPU_TYPE_CPU: return "CPU";
+        default: return "Unknown";
+    }
+}
+
 // 1,000 solid boxes in one floating panel: they should draw in a handful of batches.
 static void stress_test_build(void) {
     // Always engine-drawn, also on web, next to the HTML settings panel.
@@ -147,6 +157,34 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
             }
         } else {
             ui_label("Backend: Vulkan (locked for XR)");
+        }
+#endif
+        const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
+        char gpu_label[192];
+        string_format(
+            gpu_label,
+            "GPU: %s (%s)",
+            (caps && caps->device_name[0]) ? caps->device_name : "Unknown",
+            gpu_type_short_label(caps ? caps->device_type : RHI_GPU_TYPE_UNKNOWN));
+        ui_label(gpu_label);
+#ifndef YPLATFORM_WEB
+        if (engine_renderer_backend_swap_supported()) {
+            ui_label((caps && caps->hardware_gpu_count == 1)
+                ? "GPU power preference (1 GPU detected)"
+                : "GPU power preference");
+            const char* gpu_pref_names[2] = {"High Performance", "Low Power"};
+            E_RHI_GPU_PREFERENCE cur_pref = engine_gpu_preference_get();
+            i32 pref_idx = (cur_pref == RHI_GPU_PREFERENCE_LOW_POWER) ? 1 : 0;
+            if (ui_dropdown("gfx_gpu_pref", &pref_idx, gpu_pref_names, 2)) {
+                E_RHI_GPU_PREFERENCE target_pref = (pref_idx == 1)
+                    ? RHI_GPU_PREFERENCE_LOW_POWER
+                    : RHI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+                if (target_pref != cur_pref) {
+                    engine_gpu_preference_set(target_pref);
+                    engine_renderer_rebuild_request();
+                }
+            }
+            ui_tooltip("Switch between High Performance (discrete GPU) and Low Power (integrated GPU) on Vulkan/WebGPU and rebuild renderer");
         }
         ui_row_begin("gfx_rebuild_row");
         if (ui_button("Rebuild (R)##gfx_rebuild")) {

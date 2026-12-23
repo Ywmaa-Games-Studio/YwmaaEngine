@@ -37,6 +37,43 @@ static b8 physical_device_meets_requirements(
     VULKAN_PHYSICAL_DEVICE_QUEUE_FAMILY_INFO* out_queue_family_info,
     VULKAN_SWAPCHAIN_SUPPORT_INFO* out_swapchain_support);
 
+static void free_swapchain_support(VULKAN_SWAPCHAIN_SUPPORT_INFO* info) {
+    if (!info) {
+        return;
+    }
+    if (info->formats) {
+        yfree(info->formats);
+        info->formats = 0;
+    }
+    if (info->present_modes) {
+        yfree(info->present_modes);
+        info->present_modes = 0;
+    }
+    info->format_count = 0;
+    info->present_mode_count = 0;
+}
+
+static u32 score_physical_device(VkPhysicalDeviceType type, E_RHI_GPU_PREFERENCE pref) {
+    if (pref == RHI_GPU_PREFERENCE_LOW_POWER) {
+        switch (type) {
+            case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 1000u;
+            case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:   return 500u;
+            case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:    return 200u;
+            case VK_PHYSICAL_DEVICE_TYPE_OTHER:          return 100u;
+            case VK_PHYSICAL_DEVICE_TYPE_CPU:            return 10u;
+            default:                                     return 0u;
+        }
+    }
+    switch (type) {
+        case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:   return 1000u;
+        case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 500u;
+        case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:    return 200u;
+        case VK_PHYSICAL_DEVICE_TYPE_OTHER:          return 100u;
+        case VK_PHYSICAL_DEVICE_TYPE_CPU:            return 10u;
+        default:                                     return 0u;
+    }
+}
+
 // With XR, the runtime decides the GPU (the one the headset is connected to), and there is no window surface.
 static b8 select_xr_physical_device(VULKAN_CONTEXT* context) {
     VkPhysicalDevice physical_device = 0;
@@ -84,6 +121,7 @@ static b8 select_xr_physical_device(VULKAN_CONTEXT* context) {
         PRINT_ERROR("The XR device does not support samplerAnisotropy.");
         return false;
     }
+    device->hardware_gpu_count = 1;
     return true;
 }
 
@@ -192,27 +230,38 @@ static b8 select_physical_device(VULKAN_CONTEXT* context) {
     }
 
     // Setup requirements
-    // TODO: These requirements should probably be driven by engine
-    // configuration.
     VULKAN_PHYSICAL_DEVICE_REQUIREMENTS requirements = {0};
     requirements.graphics = true;
     requirements.present = true;
     requirements.transfer = true;
-    // NOTE: Enable this if compute will be required.
-    // requirements.compute = true;
     requirements.sampler_anisotropy = true;
-#if YPLATFORM_APPLE || YPLATFORM_ANDROID
-    // Mobile and Apple Silicon GPUs are integrated.
+    // Scoring handles discrete vs integrated preference with graceful fallback when only one GPU exists.
     requirements.discrete_gpu = false;
-#else
-    requirements.discrete_gpu = true;
-#endif
     requirements.device_extension_names = darray_create(const char*);
     darray_push(requirements.device_extension_names, &VK_KHR_SWAPCHAIN_EXTENSION_NAME);
 
-    // Iterate physical devices to find one that fits the bill.
+    E_RHI_GPU_PREFERENCE gpu_pref = engine_gpu_preference_get();
+    PRINT_INFO("Selecting Vulkan physical device (preference: %s)...",
+               gpu_pref == RHI_GPU_PREFERENCE_LOW_POWER ? "Low Power" : "High Performance");
+
+    // Iterate physical devices to score eligible candidates.
+    if (physical_device_count > 32) {
+        physical_device_count = 32;
+    }
     VkPhysicalDevice physical_devices[32];
     VK_CHECK(vkEnumeratePhysicalDevices(context->instance, &physical_device_count, physical_devices));
+
+    b8 has_best = false;
+    u32 best_score = 0;
+    u32 hardware_gpu_count = 0;
+    VkPhysicalDevice best_device = 0;
+    VULKAN_PHYSICAL_DEVICE_QUEUE_FAMILY_INFO best_queue_info = {0};
+    VULKAN_SWAPCHAIN_SUPPORT_INFO best_swapchain = {0};
+    VkPhysicalDeviceProperties best_properties = {0};
+    VkPhysicalDeviceFeatures best_features = {0};
+    VkPhysicalDeviceMemoryProperties best_memory = {0};
+    b8 best_supports_device_local_host_visible = false;
+
     for (u32 i = 0; i < physical_device_count; ++i) {
         VkPhysicalDeviceProperties properties;
         vkGetPhysicalDeviceProperties(physical_devices[i], &properties);
@@ -227,17 +276,18 @@ static b8 select_physical_device(VULKAN_CONTEXT* context) {
 
         // Check if device supports local/host visible combo
         b8 supports_device_local_host_visible = false;
-        for (u32 i = 0; i < memory.memoryTypeCount; ++i) {
+        for (u32 m = 0; m < memory.memoryTypeCount; ++m) {
             // Check each memory type to see if its bit is set to 1.
             if (
-                ((memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) &&
-                ((memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0)) {
+                ((memory.memoryTypes[m].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) &&
+                ((memory.memoryTypes[m].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0)) {
                 supports_device_local_host_visible = true;
                 break;
             }
         }
 
         VULKAN_PHYSICAL_DEVICE_QUEUE_FAMILY_INFO queue_info = {0};
+        VULKAN_SWAPCHAIN_SUPPORT_INFO candidate_swapchain = {0};
         b8 result = physical_device_meets_requirements(
             physical_devices[i],
             context->surface,
@@ -245,66 +295,97 @@ static b8 select_physical_device(VULKAN_CONTEXT* context) {
             &features,
             &requirements,
             &queue_info,
-            &context->device.swapchain_support);
+            &candidate_swapchain);
 
         if (result) {
-            PRINT_INFO("Selected device: '%s'.", properties.deviceName);
-            // GPU type, etc.
-            switch (properties.deviceType) {
-                default:
-                case VK_PHYSICAL_DEVICE_TYPE_OTHER:
-                    PRINT_INFO("GPU type is Unknown.");
-                    break;
-                case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
-                    PRINT_INFO("GPU type is Integrated.");
-                    break;
-                case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
-                    PRINT_INFO("GPU type is Descrete.");
-                    break;
-                case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
-                    PRINT_INFO("GPU type is Virtual.");
-                    break;
-                case VK_PHYSICAL_DEVICE_TYPE_CPU:
-                    PRINT_INFO("GPU type is CPU.");
-                    break;
+            if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) {
+                hardware_gpu_count++;
             }
-
-            PRINT_INFO(
-                "GPU Driver version: %d.%d.%d",
-                VK_VERSION_MAJOR(properties.driverVersion),
-                VK_VERSION_MINOR(properties.driverVersion),
-                VK_VERSION_PATCH(properties.driverVersion));
-
-            // Vulkan API version.
-            PRINT_INFO(
-                "Vulkan API version: %d.%d.%d",
-                VK_VERSION_MAJOR(properties.apiVersion),
-                VK_VERSION_MINOR(properties.apiVersion),
-                VK_VERSION_PATCH(properties.apiVersion));
-
-            // Memory information
-            for (u32 j = 0; j < memory.memoryHeapCount; ++j) {
-                f32 memory_size_gib = (((f32)memory.memoryHeaps[j].size) / 1024.0f / 1024.0f / 1024.0f);
-                if (memory.memoryHeaps[j].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
-                    PRINT_INFO("Local GPU memory: %.2f GiB", memory_size_gib);
-                } else {
-                    PRINT_INFO("Shared System memory: %.2f GiB", memory_size_gib);
+            u32 score = score_physical_device(properties.deviceType, gpu_pref);
+            PRINT_INFO("Candidate device '%s' score=%u.", properties.deviceName, score);
+            if (!has_best || score > best_score) {
+                if (has_best) {
+                    free_swapchain_support(&best_swapchain);
                 }
+                has_best = true;
+                best_score = score;
+                best_device = physical_devices[i];
+                best_queue_info = queue_info;
+                best_swapchain = candidate_swapchain;
+                best_properties = properties;
+                best_features = features;
+                best_memory = memory;
+                best_supports_device_local_host_visible = supports_device_local_host_visible;
+            } else {
+                free_swapchain_support(&candidate_swapchain);
             }
-
-            context->device.physical_device = physical_devices[i];
-            context->device.graphics_queue_index = queue_info.graphics_family_index;
-            context->device.present_queue_index = queue_info.present_family_index;
-            context->device.transfer_queue_index = queue_info.transfer_family_index;
-            // NOTE: set compute index here if needed.
-
-            // Keep a copy of properties, features and memory info for later use.
-            context->device.properties = properties;
-            context->device.features = features;
-            context->device.memory = memory;
-            context->device.supports_device_local_host_visible = supports_device_local_host_visible;
-            break;
+        } else {
+            free_swapchain_support(&candidate_swapchain);
         }
+    }
+
+    if (has_best) {
+        PRINT_INFO("Selected device: '%s' (preference: %s, score=%u, hw_gpus=%u).",
+                   best_properties.deviceName,
+                   gpu_pref == RHI_GPU_PREFERENCE_LOW_POWER ? "Low Power" : "High Performance",
+                   best_score,
+                   hardware_gpu_count);
+        // GPU type, etc.
+        switch (best_properties.deviceType) {
+            default:
+            case VK_PHYSICAL_DEVICE_TYPE_OTHER:
+                PRINT_INFO("GPU type is Unknown.");
+                break;
+            case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
+                PRINT_INFO("GPU type is Integrated.");
+                break;
+            case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
+                PRINT_INFO("GPU type is Discrete.");
+                break;
+            case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
+                PRINT_INFO("GPU type is Virtual.");
+                break;
+            case VK_PHYSICAL_DEVICE_TYPE_CPU:
+                PRINT_INFO("GPU type is CPU.");
+                break;
+        }
+
+        PRINT_INFO(
+            "GPU Driver version: %d.%d.%d",
+            VK_VERSION_MAJOR(best_properties.driverVersion),
+            VK_VERSION_MINOR(best_properties.driverVersion),
+            VK_VERSION_PATCH(best_properties.driverVersion));
+
+        // Vulkan API version.
+        PRINT_INFO(
+            "Vulkan API version: %d.%d.%d",
+            VK_VERSION_MAJOR(best_properties.apiVersion),
+            VK_VERSION_MINOR(best_properties.apiVersion),
+            VK_VERSION_PATCH(best_properties.apiVersion));
+
+        // Memory information
+        for (u32 j = 0; j < best_memory.memoryHeapCount; ++j) {
+            f32 memory_size_gib = (((f32)best_memory.memoryHeaps[j].size) / 1024.0f / 1024.0f / 1024.0f);
+            if (best_memory.memoryHeaps[j].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+                PRINT_INFO("Local GPU memory: %.2f GiB", memory_size_gib);
+            } else {
+                PRINT_INFO("Shared System memory: %.2f GiB", memory_size_gib);
+            }
+        }
+
+        context->device.physical_device = best_device;
+        context->device.graphics_queue_index = best_queue_info.graphics_family_index;
+        context->device.present_queue_index = best_queue_info.present_family_index;
+        context->device.transfer_queue_index = best_queue_info.transfer_family_index;
+        // NOTE: set compute index here if needed.
+
+        // Keep a copy of properties, features and memory info for later use.
+        context->device.swapchain_support = best_swapchain;
+        context->device.properties = best_properties;
+        context->device.features = best_features;
+        context->device.memory = best_memory;
+        context->device.supports_device_local_host_visible = best_supports_device_local_host_visible;
+        context->device.hardware_gpu_count = hardware_gpu_count;
     }
 
     // Clean up requirements.
@@ -430,12 +511,7 @@ static b8 physical_device_meets_requirements(
             out_swapchain_support);
 
         if (out_swapchain_support->format_count < 1 || out_swapchain_support->present_mode_count < 1) {
-            if (out_swapchain_support->formats) {
-                yfree(out_swapchain_support->formats);
-            }
-            if (out_swapchain_support->present_modes) {
-                yfree(out_swapchain_support->present_modes);
-            }
+            free_swapchain_support(out_swapchain_support);
             PRINT_INFO("Required swapchain support not present, skipping device.");
             return false;
         }
@@ -470,6 +546,7 @@ static b8 physical_device_meets_requirements(
                     if (!found) {
                         PRINT_INFO("Required extension not found: '%s', skipping device.", requirements->device_extension_names[i]);
                         yfree(available_extensions);
+                        free_swapchain_support(out_swapchain_support);
                         return false;
                     }
                 }
@@ -480,6 +557,7 @@ static b8 physical_device_meets_requirements(
         // Sampler anisotropy
         if (requirements->sampler_anisotropy && !features->samplerAnisotropy) {
             PRINT_INFO("Device does not support samplerAnisotropy, skipping.");
+            free_swapchain_support(out_swapchain_support);
             return false;
         }
 

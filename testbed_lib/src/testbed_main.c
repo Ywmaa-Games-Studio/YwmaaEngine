@@ -360,6 +360,20 @@ b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_fr
     RENDERER_FRAME_STATS rstats;
     renderer_frame_stats_get(&rstats);
 
+    const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
+    const char* api_name = renderer_get_backend_api() == RENDERER_BACKEND_API_WEBGPU ? "WebGPU" : "Vulkan";
+    const char* gpu_type_name = "Unknown";
+    if (caps) {
+        switch (caps->device_type) {
+            case RHI_GPU_TYPE_INTEGRATED: gpu_type_name = "Integrated"; break;
+            case RHI_GPU_TYPE_DISCRETE: gpu_type_name = "Discrete"; break;
+            case RHI_GPU_TYPE_VIRTUAL: gpu_type_name = "Virtual"; break;
+            case RHI_GPU_TYPE_CPU: gpu_type_name = "CPU"; break;
+            default: break;
+        }
+    }
+    const char* gpu_name = (caps && caps->device_name[0]) ? caps->device_name : "Unknown";
+
     char* vsync_text = renderer_flag_enabled_get(RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT) ? "YES" : " NO";
     char text_buffer[2048];
     string_format(
@@ -367,7 +381,7 @@ b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_fr
         "\
 FPS: %5.1f(%4.1fms)        Pos=[%7.3f %7.3f %7.3f] Rot=[%7.3f, %7.3f, %7.3f]\n\
 Upd: %8.3fus, Rend: %8.3fus Mouse: X=%-5d Y=%-5d   L=%s R=%s   NDC: X=%.6f, Y=%.6f\n\
-VSync: %s Drawn: %-5u Hovered: %s%u\n\
+VSync: %s Drawn: %-5u Hovered: %s%u  API: %s  GPU: %s (%s)\n\
 p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: %u Unif: %u  RendCPU: %.2fms (b:%.2f v:%.2f e:%.2f)",
         mstats.fps,
         mstats.avg_ms,
@@ -384,6 +398,9 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
         p_frame_data->drawn_mesh_count,
         state->hovered_object_id == INVALID_ID ? "none" : "",
         state->hovered_object_id == INVALID_ID ? 0 : state->hovered_object_id,
+        api_name,
+        gpu_name,
+        gpu_type_name,
         mstats.p50_ms, mstats.p95_ms, mstats.p99_ms,
         rstats.render_passes, rstats.draw_calls, (unsigned long long)rstats.triangles,
         rstats.shader_binds, rstats.shader_instance_applies, rstats.uniform_sets,

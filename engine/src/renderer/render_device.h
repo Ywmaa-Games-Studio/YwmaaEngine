@@ -133,6 +133,19 @@ typedef struct RHI_COMPUTE_PIPELINE_DESC {
     u32 binding_count;
     RHI_COMPUTE_BINDING_LAYOUT bindings[RHI_COMPUTE_MAX_BINDINGS];
 } RHI_COMPUTE_PIPELINE_DESC;
+
+typedef enum E_RHI_GPU_TYPE {
+    RHI_GPU_TYPE_UNKNOWN = 0,
+    RHI_GPU_TYPE_INTEGRATED,
+    RHI_GPU_TYPE_DISCRETE,
+    RHI_GPU_TYPE_VIRTUAL,
+    RHI_GPU_TYPE_CPU,
+} E_RHI_GPU_TYPE;
+
+typedef enum E_RHI_GPU_PREFERENCE {
+    RHI_GPU_PREFERENCE_HIGH_PERFORMANCE = 0,
+    RHI_GPU_PREFERENCE_LOW_POWER = 1,
+} E_RHI_GPU_PREFERENCE;
 //END Portable GPU enums.
 
 //START Backend capabilities and descriptors.
@@ -148,6 +161,9 @@ typedef struct RHI_CAPABILITIES {
     b8 supports_bindless;
     b8 supports_multi_draw_indirect;
     b8 supports_draw_indirect_count;
+    char device_name[128];
+    E_RHI_GPU_TYPE device_type;
+    u32 hardware_gpu_count;
 } RHI_CAPABILITIES;
 
 typedef struct RHI_SAMPLER_DESC {

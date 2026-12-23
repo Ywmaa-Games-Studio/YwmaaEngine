@@ -68,6 +68,7 @@ static u32 pending_stress_rebuild_count = 0;
 static u32 pending_stress_swap_count = 0;
 static b8 pending_gpu_cull_enabled = false;
 static b8 force_vulkan_legacy = false;
+static E_RHI_GPU_PREFERENCE preferred_gpu_power = RHI_GPU_PREFERENCE_HIGH_PERFORMANCE;
 static u32 pending_cube_stress_count = 0;
 #ifndef YPLATFORM_WEB
 static DYNAMIC_LIBRARY cached_renderer_libs[2];
@@ -573,6 +574,16 @@ void engine_vulkan_legacy_set(b8 enabled) {
 
 b8 engine_vulkan_legacy_get(void) {
     return force_vulkan_legacy;
+}
+
+void engine_gpu_preference_set(E_RHI_GPU_PREFERENCE preference) {
+    preferred_gpu_power = (preference == RHI_GPU_PREFERENCE_LOW_POWER)
+        ? RHI_GPU_PREFERENCE_LOW_POWER
+        : RHI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+}
+
+E_RHI_GPU_PREFERENCE engine_gpu_preference_get(void) {
+    return preferred_gpu_power;
 }
 
 void engine_cube_stress_set(u32 count) {

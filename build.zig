@@ -591,6 +591,22 @@ pub fn build(b: *std.Build) !void {
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/glslang" });
         vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/SPIRV" });
         vulkan_plugin.root_module.linkLibrary(glslang_lib);
+
+        // naga: compiles WGSL shaders to SPIR-V. Prebuilt, see vulkan_renderer/thirdparty/naga/README.md
+        const naga_dir = nagaLibDir(target) orelse @panic("No prebuilt naga library for this target, see vulkan_renderer/thirdparty/naga/README.md");
+        vulkan_plugin.root_module.addObjectFile(b.path(b.fmt("vulkan_renderer/thirdparty/naga/bin/{s}/libynaga.a", .{naga_dir})));
+        // naga is Rust, its standard library needs the unwinder (_Unwind_*).
+        if (android_apk) |apk| {
+            vulkan_plugin.root_module.addObjectFile(.{ .cwd_relative = try findNdkLibUnwind(b, io, apk.ndk.sysroot_path, target) });
+        } else {
+            vulkan_plugin.root_module.linkSystemLibrary("unwind", .{});
+        }
+        if (target.result.os.tag == .windows) {
+            for ([_][]const u8{ "ntdll", "userenv", "ws2_32", "bcrypt" }) |name| {
+                vulkan_plugin.root_module.linkSystemLibrary(name, .{});
+            }
+        }
+
         vulkan_plugin.root_module.addRPathSpecial("$ORIGIN/Engine");
         vulkan_plugin.root_module.addRPathSpecial("$ORIGIN/../lib");
         vulkan_plugin.root_module.addRPathSpecial("$ORIGIN");
@@ -873,6 +889,30 @@ pub fn build(b: *std.Build) !void {
         const test_step = b.step("test", "Run unit tests");
         test_step.dependOn(&run_unit_tests.step);
     }
+}
+
+/// Folder of the prebuilt naga library for the target, in vulkan_renderer/thirdparty/naga/bin.
+fn nagaLibDir(target: std.Build.ResolvedTarget) ?[]const u8 {
+    const arch = target.result.cpu.arch;
+    if (target.result.abi.isAndroid()) return switch (arch) {
+        .aarch64 => "android-aarch64",
+        .arm => "android-armv7",
+        else => null,
+    };
+    return switch (target.result.os.tag) {
+        .linux => switch (arch) {
+            .x86_64 => "linux-x86_64",
+            .aarch64 => "linux-aarch64",
+            else => null,
+        },
+        .windows => if (arch == .x86_64) "windows-x86_64" else null,
+        .macos => switch (arch) {
+            .x86_64 => "macos-x86_64",
+            .aarch64 => "macos-aarch64",
+            else => null,
+        },
+        else => null,
+    };
 }
 
 /// Finds the NDK's static libunwind for the target, ie.

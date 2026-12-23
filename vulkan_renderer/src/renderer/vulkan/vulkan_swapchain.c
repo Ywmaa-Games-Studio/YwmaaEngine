@@ -2,6 +2,7 @@
 
 #include "core/logger.h"
 #include "core/ymemory.h"
+#include "core/ystring.h"
 #include "vulkan_device.h"
 #include "vulkan_image.h"
 
@@ -36,7 +37,7 @@ void vulkan_swapchain_destroy(
     destroy(context, swapchain);
 
     if (swapchain->depth_textures) {
-        for (u32 i = 0; i < swapchain->image_count; ++i) {
+        for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
             if (swapchain->depth_textures[i].internal_data) {
                 yfree(swapchain->depth_textures[i].internal_data);
                 swapchain->depth_textures[i].internal_data = 0;
@@ -47,7 +48,7 @@ void vulkan_swapchain_destroy(
     }
 
     if (swapchain->render_textures) {
-        for (u32 i = 0; i < swapchain->image_count; ++i) {
+        for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
             if (swapchain->render_textures[i].internal_data) {
                 yfree(swapchain->render_textures[i].internal_data);
                 swapchain->render_textures[i].internal_data = 0;
@@ -269,13 +270,16 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
                swapchain->image_count);
     YASSERT_MSG(swapchain->image_count <= VULKAN_MAX_SWAPCHAIN_IMAGES, "Driver created more swapchain images than VULKAN_MAX_SWAPCHAIN_IMAGES.");
     if (!swapchain->render_textures) {
-        swapchain->render_textures = (TEXTURE*)yallocate_aligned(sizeof(TEXTURE) * swapchain->image_count, 8, MEMORY_TAG_RENDERER);
-        // If creating the array, then the internal texture objects aren't created yet either.
-        for (u32 i = 0; i < swapchain->image_count; ++i) {
+        swapchain->render_textures = (TEXTURE*)yallocate_aligned(sizeof(TEXTURE) * VULKAN_MAX_SWAPCHAIN_IMAGES, 8, MEMORY_TAG_RENDERER);
+        yzero_memory(swapchain->render_textures, sizeof(TEXTURE) * VULKAN_MAX_SWAPCHAIN_IMAGES);
+    }
+    for (u32 i = 0; i < swapchain->image_count; ++i) {
+        if (!swapchain->render_textures[i].internal_data) {
             void* internal_data = yallocate_aligned(sizeof(VULKAN_IMAGE), 8, MEMORY_TAG_TEXTURE);
+            yzero_memory(internal_data, sizeof(VULKAN_IMAGE));
 
-            char tex_name[38] = "__internal_vulkan_swapchain_image_0__";
-            tex_name[34] = '0' + (char)i;
+            char tex_name[48];
+            string_format(tex_name, "__internal_vulkan_swapchain_image_%u__", i);
 
             texture_system_wrap_internal(
                 tex_name,
@@ -291,9 +295,7 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
                 PRINT_ERROR("Failed to generate new swapchain image texture!");
                 return;
             }
-        }
-    } else {
-        for (u32 i = 0; i < swapchain->image_count; ++i) {
+        } else {
             // Just update the dimensions.
             texture_system_resize(&swapchain->render_textures[i], swapchain_extent.width, swapchain_extent.height, false);
         }
@@ -331,7 +333,8 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
     }
 
     if (!swapchain->depth_textures) {
-        swapchain->depth_textures = (TEXTURE*)yallocate_aligned(sizeof(TEXTURE) * swapchain->image_count, 8, MEMORY_TAG_RENDERER);
+        swapchain->depth_textures = (TEXTURE*)yallocate_aligned(sizeof(TEXTURE) * VULKAN_MAX_SWAPCHAIN_IMAGES, 8, MEMORY_TAG_RENDERER);
+        yzero_memory(swapchain->depth_textures, sizeof(TEXTURE) * VULKAN_MAX_SWAPCHAIN_IMAGES);
     }
 
     for (u32 i = 0; i < context->swapchain.image_count; ++i) {
@@ -370,8 +373,8 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
 static void destroy(VULKAN_CONTEXT* context, VULKAN_SWAPCHAIN* swapchain) {
     vkDeviceWaitIdle(context->device.logical_device);
 
-    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
-        if (swapchain->depth_textures[i].internal_data) {
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+        if (swapchain->depth_textures && swapchain->depth_textures[i].internal_data) {
             vulkan_image_destroy(context, (VULKAN_IMAGE*)swapchain->depth_textures[i].internal_data);
             yfree(swapchain->depth_textures[i].internal_data);
             swapchain->depth_textures[i].internal_data = 0;
@@ -380,9 +383,15 @@ static void destroy(VULKAN_CONTEXT* context, VULKAN_SWAPCHAIN* swapchain) {
 
     // Only destroy the views, not the images, since those are owned by the swapchain and are thus
     // destroyed when it is.
-    for (u32 i = 0; i < swapchain->image_count; ++i) {
-        VULKAN_IMAGE* image = (VULKAN_IMAGE*)swapchain->render_textures[i].internal_data;
-        vkDestroyImageView(context->device.logical_device, image->view, context->allocator);
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+        if (swapchain->render_textures && swapchain->render_textures[i].internal_data) {
+            VULKAN_IMAGE* image = (VULKAN_IMAGE*)swapchain->render_textures[i].internal_data;
+            if (image->view != VK_NULL_HANDLE) {
+                vkDestroyImageView(context->device.logical_device, image->view, context->allocator);
+                image->view = VK_NULL_HANDLE;
+            }
+            image->handle = VK_NULL_HANDLE;
+        }
     }
 
     vkDestroySwapchainKHR(context->device.logical_device, swapchain->handle, context->allocator);

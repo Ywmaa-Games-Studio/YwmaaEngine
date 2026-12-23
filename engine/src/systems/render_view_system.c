@@ -233,6 +233,48 @@ void render_view_system_render_targets_regenerate(RENDER_VIEW* view) {
     for (u64 r = 0; r < view->renderpass_count; ++r) {
         RENDERPASS* pass = &view->passes[r];
 
+        // If this pass references default swapchain attachments, resize pass->targets
+        // when the backend changes swapchain image count across a recreate.
+        b8 uses_default_attachment = false;
+        if (pass->render_target_count > 0 && pass->targets && pass->targets[0].attachment_count > 0) {
+            for (u32 a = 0; a < pass->targets[0].attachment_count; ++a) {
+                if (pass->targets[0].attachments[a].source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT) {
+                    uses_default_attachment = true;
+                    break;
+                }
+            }
+        }
+        if (uses_default_attachment) {
+            u8 new_count = renderer_window_attachment_count_get();
+            if (new_count > 0 && new_count != pass->render_target_count) {
+                u32 att_count = pass->targets[0].attachment_count;
+                RENDER_TARGET_ATTACHMENT* template_atts = (RENDER_TARGET_ATTACHMENT*)yallocate_aligned(
+                    sizeof(RENDER_TARGET_ATTACHMENT) * att_count, 8, MEMORY_TAG_ARRAY);
+                ycopy_memory(template_atts, pass->targets[0].attachments, sizeof(RENDER_TARGET_ATTACHMENT) * att_count);
+
+                for (u8 i = 0; i < pass->render_target_count; ++i) {
+                    renderer_render_target_destroy(&pass->targets[i], true);
+                }
+                yfree(pass->targets);
+
+                pass->render_target_count = new_count;
+                pass->targets = (RENDER_TARGET*)yallocate_aligned(
+                    sizeof(RENDER_TARGET) * new_count, 8, MEMORY_TAG_ARRAY);
+                yzero_memory(pass->targets, sizeof(RENDER_TARGET) * new_count);
+                for (u8 i = 0; i < new_count; ++i) {
+                    RENDER_TARGET* t = &pass->targets[i];
+                    t->attachment_count = att_count;
+                    t->attachments = (RENDER_TARGET_ATTACHMENT*)yallocate_aligned(
+                        sizeof(RENDER_TARGET_ATTACHMENT) * att_count, 8, MEMORY_TAG_ARRAY);
+                    ycopy_memory(t->attachments, template_atts, sizeof(RENDER_TARGET_ATTACHMENT) * att_count);
+                    for (u32 a = 0; a < att_count; ++a) {
+                        t->attachments[a].texture = 0;
+                    }
+                }
+                yfree(template_atts);
+            }
+        }
+
         for (u8 i = 0; i < pass->render_target_count; ++i) {
             RENDER_TARGET* target = &pass->targets[i];
             // Destroy the old first if it exists.

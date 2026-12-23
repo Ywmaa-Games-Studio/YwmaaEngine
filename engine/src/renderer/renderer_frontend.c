@@ -2085,6 +2085,11 @@ void renderer_renderpass_destroy(RENDERPASS* pass) {
     for (u32 i = 0; i < pass->render_target_count; ++i) {
         renderer_render_target_destroy(&pass->targets[i], true);
     }
+    if (pass->targets) {
+        yfree(pass->targets);
+        pass->targets = 0;
+    }
+    pass->render_target_count = 0;
 
     if (pass->name) {
         yfree(pass->name);

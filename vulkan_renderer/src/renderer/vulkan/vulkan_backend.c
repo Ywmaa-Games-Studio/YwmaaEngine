@@ -392,7 +392,7 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
     // In flight fences should not yet exist at this point, so clear the list. These are stored in pointers
     // because the initial state should be 0, and will be 0 when not in use. Acutal fences are not owned
     // by this list.
-    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
         context->images_in_flight[i] = 0;
     }
 
@@ -476,17 +476,19 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     context->queue_complete_semaphores = 0;
 
     // Command buffers
-    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
-        if (context->graphics_command_buffers[i].handle) {
-            vulkan_command_buffer_free(
-                context,
-                context->device.graphics_command_pool,
-                &context->graphics_command_buffers[i]);
-            context->graphics_command_buffers[i].handle = 0;
+    if (context->graphics_command_buffers) {
+        for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+            if (context->graphics_command_buffers[i].handle) {
+                vulkan_command_buffer_free(
+                    context,
+                    context->device.graphics_command_pool,
+                    &context->graphics_command_buffers[i]);
+                context->graphics_command_buffers[i].handle = 0;
+            }
         }
+        darray_destroy(context->graphics_command_buffers);
+        context->graphics_command_buffers = 0;
     }
-    darray_destroy(context->graphics_command_buffers);
-    context->graphics_command_buffers = 0;
 
     // Swapchain
     if (vulkan_xr_enabled()) {
@@ -1122,19 +1124,23 @@ static i32 find_memory_index(VULKAN_CONTEXT* context, u32 type_filter, u32 prope
 
 static void create_command_buffers(VULKAN_CONTEXT* context) {
     if (!context->graphics_command_buffers) {
-        context->graphics_command_buffers = darray_reserve(VULKAN_COMMAND_BUFFER, context->swapchain.image_count);
-        for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+        context->graphics_command_buffers = darray_reserve(VULKAN_COMMAND_BUFFER, VULKAN_MAX_SWAPCHAIN_IMAGES);
+        for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
             yzero_memory(&context->graphics_command_buffers[i], sizeof(VULKAN_COMMAND_BUFFER));
         }
     }
 
-    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
         if (context->graphics_command_buffers[i].handle) {
             vulkan_command_buffer_free(
                 context,
                 context->device.graphics_command_pool,
                 &context->graphics_command_buffers[i]);
+            yzero_memory(&context->graphics_command_buffers[i], sizeof(VULKAN_COMMAND_BUFFER));
         }
+    }
+
+    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
         yzero_memory(&context->graphics_command_buffers[i], sizeof(VULKAN_COMMAND_BUFFER));
         vulkan_command_buffer_allocate(
             context,
@@ -1169,7 +1175,7 @@ static b8 recreate_swapchain(VULKAN_CONTEXT* context) {
     yzero_memory(context->timestamp_written_mask, sizeof(context->timestamp_written_mask));
 
     // Clear these out just in case.
-    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
         context->images_in_flight[i] = 0;
     }
 
@@ -1190,8 +1196,11 @@ static b8 recreate_swapchain(VULKAN_CONTEXT* context) {
     context->framebuffer_size_last_generation = context->framebuffer_size_generation;
 
     // cleanup swapchain
-    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
-        vulkan_command_buffer_free(context, context->device.graphics_command_pool, &context->graphics_command_buffers[i]);
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+        if (context->graphics_command_buffers[i].handle) {
+            vulkan_command_buffer_free(context, context->device.graphics_command_pool, &context->graphics_command_buffers[i]);
+            context->graphics_command_buffers[i].handle = 0;
+        }
     }
 
     // Indicate to listeners that a render target refresh is required.
@@ -1967,9 +1976,9 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
         offset += shader->attributes[i].size;
     }
 
-    // Descriptor pool. Sets are allocated per swapchain image, and the configured sizes assume 3 images,
-    // so scale them for drivers that create more (e.g. 11 on some Android devices).
-    u32 image_count = YMAX(context->swapchain.image_count, 3u);
+    // Descriptor pool. Size for VULKAN_MAX_SWAPCHAIN_IMAGES so shaders remain valid even if a driver
+    // increases swapchain image count across a recreate (e.g. Android Mali creating 12 then 13 images).
+    u32 image_count = VULKAN_MAX_SWAPCHAIN_IMAGES;
     VkDescriptorPoolSize pool_sizes[2];
     for (u32 i = 0; i < 2; ++i) {
         pool_sizes[i] = internal_shader->config.pool_sizes[i];
@@ -2057,8 +2066,9 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
 
     // Uniform  buffer.
     // TODO: max count should be configurable, or perhaps long term support of buffer resizing.
-    // One global region per swapchain image (or XR eye image), so a frame (or the other eye) never overwrites globals still in use.
-    u64 total_buffer_size = shader->global_ubo_stride * context->swapchain.image_count + (shader->ubo_stride * VULKAN_MAX_MATERIAL_COUNT);  // globals + (locals)
+    // One global region per possible swapchain image (or XR eye image), so a frame (or the other eye)
+    // never overwrites globals still in use and swapchain recreation growth stays valid.
+    u64 total_buffer_size = shader->global_ubo_stride * VULKAN_MAX_SWAPCHAIN_IMAGES + (shader->ubo_stride * VULKAN_MAX_MATERIAL_COUNT);  // globals + (locals)
     if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, total_buffer_size, true, &internal_shader->uniform_buffer)) {
         PRINT_ERROR("Vulkan buffer creation failed for object shader.");
         return false;
@@ -2066,7 +2076,7 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
     renderer_renderbuffer_bind(&internal_shader->uniform_buffer, 0);
 
     // Allocate space for the global UBOs, which should occupy the _stride_ space, _not_ the actual size used.
-    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
         if (!renderer_renderbuffer_allocate(&internal_shader->uniform_buffer, shader->global_ubo_stride, &internal_shader->global_ubo_offsets[i])) {
             PRINT_ERROR("Failed to allocate space for the uniform buffer!");
             return false;
@@ -2077,15 +2087,15 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
     // Map the entire buffer'internal_shader memory.
     internal_shader->mapped_uniform_buffer_block = vulkan_buffer_map_memory(plugin, &internal_shader->uniform_buffer, 0, VK_WHOLE_SIZE);
 
-    // Allocate global descriptor sets, one per swapchain image. Global is always the first set.
+    // Allocate global descriptor sets, one per possible swapchain image. Global is always the first set.
     VkDescriptorSetLayout global_layouts[VULKAN_MAX_SWAPCHAIN_IMAGES];
-    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
         global_layouts[i] = internal_shader->descriptor_set_layouts[DESC_SET_INDEX_GLOBAL];
     }
 
     VkDescriptorSetAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     alloc_info.descriptorPool = internal_shader->descriptor_pool;
-    alloc_info.descriptorSetCount = context->swapchain.image_count;
+    alloc_info.descriptorSetCount = VULKAN_MAX_SWAPCHAIN_IMAGES;
     alloc_info.pSetLayouts = global_layouts;
     VK_CHECK(vkAllocateDescriptorSets(context->device.logical_device, &alloc_info, internal_shader->global_descriptor_sets));
 
@@ -2106,11 +2116,11 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
         internal_shader->global_sampler_states = 0;
     }
 
-    // Write static global UBO descriptors once per swapchain image.
+    // Write static global UBO descriptors once per possible swapchain image.
     if (internal_shader->global_uniform_count > 0) {
         VkDescriptorBufferInfo global_buffer_infos[VULKAN_MAX_SWAPCHAIN_IMAGES];
         VkWriteDescriptorSet global_writes[VULKAN_MAX_SWAPCHAIN_IMAGES];
-        for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+        for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
             global_buffer_infos[i] = (VkDescriptorBufferInfo){0};
             global_buffer_infos[i].buffer = ((VULKAN_BUFFER*)internal_shader->uniform_buffer.internal_data)->handle;
             global_buffer_infos[i].offset = internal_shader->global_ubo_offsets[i];
@@ -2124,7 +2134,7 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
             global_writes[i].descriptorCount = 1;
             global_writes[i].pBufferInfo = &global_buffer_infos[i];
         }
-        vkUpdateDescriptorSets(context->device.logical_device, context->swapchain.image_count, global_writes, 0, 0);
+        vkUpdateDescriptorSets(context->device.logical_device, VULKAN_MAX_SWAPCHAIN_IMAGES, global_writes, 0, 0);
     }
 
     return true;
@@ -2549,15 +2559,15 @@ b8 vulkan_renderer_shader_instance_resources_acquire(RENDERER_PLUGIN* plugin, SH
         }
     }
 
-    // Allocate one descriptor set per swapchain image.
+    // Allocate one descriptor set per possible swapchain image.
     VkDescriptorSetLayout layouts[VULKAN_MAX_SWAPCHAIN_IMAGES];
-    for (u32 i = 0; i < context->swapchain.image_count; ++i) {
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
         layouts[i] = internal->descriptor_set_layouts[DESC_SET_INDEX_INSTANCE];
     }
 
     VkDescriptorSetAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     alloc_info.descriptorPool = internal->descriptor_pool;
-    alloc_info.descriptorSetCount = context->swapchain.image_count;
+    alloc_info.descriptorSetCount = VULKAN_MAX_SWAPCHAIN_IMAGES;
     alloc_info.pSetLayouts = layouts;
     VkResult result = vkAllocateDescriptorSets(
         context->device.logical_device,
@@ -2579,11 +2589,11 @@ b8 vulkan_renderer_shader_instance_resources_release(RENDERER_PLUGIN* plugin, SH
     // Wait for any pending operations using the descriptor set to finish.
     vkDeviceWaitIdle(context->device.logical_device);
 
-    // Free the descriptor sets (one per swapchain image)
+    // Free the descriptor sets (one per possible swapchain image)
     VkResult result = vkFreeDescriptorSets(
         context->device.logical_device,
         internal->descriptor_pool,
-        context->swapchain.image_count,
+        VULKAN_MAX_SWAPCHAIN_IMAGES,
         instance_state->descriptor_set_state.descriptor_sets);
     if (result != VK_SUCCESS) {
         PRINT_ERROR("Error freeing object shader descriptor sets!");

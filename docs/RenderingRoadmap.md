@@ -210,10 +210,38 @@ Zero-stall per-frame GPU timing (`RHI_GPU_FRAME_TIMINGS`: `frame`, `shadow`, `wo
 | WebGPU | RADV Renoir (Integrated) | 100k | GPU | 259.4 | 3.86 / 3.40 | 0.137 | 0.267 / 0.110 / 0.138 / 0.014 |
 | WebGPU | RADV Renoir (Integrated) | 1M | GPU | 154.3 | 6.48 / 7.07 | 0.441 | 0.708 / 0.629 / 0.066 / 0.008 |
 
-**Key Takeaways:**
+**Key Takeaways (PC):**
 - Compute frustum culling cuts CPU `views` recording time by **14×–26×** across every backend/GPU (`2.6–3.0 ms` → `0.10–0.18 ms`).
 - On RTX 3070, Vulkan (`2.297 ms` total / `2.050 ms` world) and WebGPU (`2.375 ms` total / `2.060 ms` world) execute 1M cubes in nearly identical GPU time.
-- Next opportunities revealed by the profiler: investigate Vulkan's `frame_end` pacing overhead (`end=3.1 ms` vs WebGPU's `0.16–1.36 ms`) and add Hi-Z occlusion culling to slash the `2.05 ms` 1M-cube world pass.
+- Hi-Z occlusion culling (added post-profiler) slashed the 1M-cube `world` GPU pass by **2.4×–6.6×** across all 4 PC GPU/backend pairs (see Hi-Z table above).
 
-### Recommended First Step
-Start with **P1 (GPU-lifetime split + moving `RENDERPASS_CONFIG` out of `testbed_lib`)**, then immediately follow with **P2 (`RENDER_SCENE` opaque handles)**.
+### Android Mobile Benchmarks (`Mali-G610 MC4`, 2608×1220, Android 14, `ReleaseFast`)
+
+Run via Android Intent extras (`--es no_vsync 1 --es benchmark 60`, `present_mode=MAILBOX`) on **Redmi `23090RA98G`** (`Mali-G610 MC4` Integrated, Vulkan `1.3.219`, driver `38.1.0`, `dynamic_rendering=1, sync2=1, bindless=1, mdi=1, indirect_count=1`, WebGPU Dawn Vulkan `v1.r38p1-01eac0`):
+
+| Backend | Cubes | Cull | Hi-Z | FPS | Frame avg / p50 (ms) | CPU `views` (ms) | GPU total / `world` / `post` / `ui` (ms) |
+| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| Vulkan | 100k | CPU | Off | 51.0 | 19.40 / 18.65 | 3.113 | 14.563 / 9.735 / 4.082 / 0.504 |
+| Vulkan | 100k | **GPU** | Off | **68.0** | **15.12 / 16.31** | **0.164** | 14.877 / 9.422 / 4.472 / 0.535 |
+| Vulkan | 1M | GPU | Off | 20.0 | 40.99 / 48.32 | 0.261 | 45.618 / 42.508 / 2.404 / 0.354 |
+| Vulkan | 1M | **GPU** | **On** | **53.0** | **18.57 / 16.53** | **0.254** | **14.623 / 10.973 / 2.914 / 0.390** |
+| WebGPU | 100k | CPU | Off | 80.0 | 12.77 / 15.02 | 2.562 | 0.171\* / 0.113\* / 0.043\* / 0.004\* |
+| WebGPU | 100k | GPU | Off | 80.0 | 12.69 / 15.00 | 0.387 | 0.174\* / 0.113\* / 0.044\* / 0.004\* |
+| WebGPU | 1M | GPU | Off | 19.0 | 37.38 / 51.34 | 0.667 | 0.646\* / 0.599\* / 0.029\* / 0.003\* |
+| WebGPU | 1M | **GPU** | **On** | **70.0** | **14.39 / 14.89** | **0.627** | 0.176\* / 0.118\* / 0.038\* / 0.004\* |
+
+*\*WebGPU timestamp note: on Mali (`wgpu-native` Vulkan backend), `gpu_ms` timestamps read ~70× smaller than wall-clock frame time (similar scaling discrepancy observed on Linux RADV Renoir). Wall-clock `FPS` and `frame_ms` are accurate; relative `gpu_ms` ratios still match (`0.599 → 0.118` = 5.1× faster `world` with Hi-Z).*
+
+**Key Mobile Takeaways (`Mali-G610 MC4`):**
+- **GPU-driven culling + Hi-Z should be enabled by default on Mali for dense scenes:**
+  - At **100k cubes**, compute frustum culling cut CPU `views` recording by **19×** on Vulkan (`3.113 → 0.164 ms`, **51.0 → 68.0 FPS / +33%**) and **6.6×** on WebGPU (`2.562 → 0.387 ms`).
+  - At **1M cubes**, Hi-Z occlusion culling delivered a **2.65× FPS jump on Vulkan** (`20.0 → 53.0 FPS`, `world` GPU `42.508 → 10.973 ms` = **3.9×**) and a **3.7× FPS jump on WebGPU** (`19.0 → 70.0 FPS`, `frame avg 37.38 → 14.39 ms`).
+- **Real-world 1M-cube parity:** Without Hi-Z, Vulkan (`20.0 FPS / p50 48.32 ms`) and WebGPU (`19.0 FPS / p50 51.34 ms`) run at nearly identical speed. With Hi-Z on, both run smoothly above 50–70 FPS at `2608×1220`.
+- **Android dynamic swapchain count fix (`761fe7e`):** Mali creates 12 swapchain images initially and 13 on recreate — fixed across `vulkan_swapchain.c`, `vulkan_backend.c`, `render_view_system.c`, and `renderer_frontend.c`.
+- **Open mobile investigation items:** Vulkan's `post` pass reads `2.4–4.5 ms` at `2608×1220` (worth profiling half-res bloom bandwidth on tile-based GPUs), and `wgpu-native` timestamp period scaling on Mali/RADV needs investigation.
+
+### Next Recommended Milestones
+- **Track 3 P5:** Single-source shaders with Slang (`slangc` offline `.spv` + `.wgsl` pilot → migration).
+- **Modern Lighting & AA:** Clustered / Forward+ lighting, SSAO/GTAO, and FXAA/TAA.
+- **Standalone Quest OpenXR Test:** Run `zig-out/bin/YwmaaEngineXR.apk` once a headset is connected.
+- **Memory & Mobile Polish:** Dynamic/on-demand geometry buffers, `wgpu-native` timestamp period investigation, and bottom HUD padding on `2608×1220` displays.

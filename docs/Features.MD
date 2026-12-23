@@ -20,8 +20,10 @@ A complete overview of the features currently implemented in **YwmaaEngine** (AM
 ## 2. Rendering & XR
 
 - **Dual runtime-selectable renderer plugins:**
-  - **Vulkan** (`vulkan_renderer`, `--renderer=VULKAN`): primary high-performance backend using Vulkan 1.3 dynamic rendering (`vkCmdBeginRendering`) and Synchronization2 (`vkCmdPipelineBarrier2`) with automatic legacy Vulkan 1.1/1.2 `VkRenderPass` + Sync1 fallback, push constants, per-pass state caching, per-sampler dirty tracking, 16x anisotropic filtering, and persistent pick readback buffers.
-  - **WebGPU** (`webgpu_renderer`, `--renderer=WEBGPU`): cross-platform compatibility & web backend (native `wgpu-native` and browser WebGPU) with hardware adapter selection, dynamic UBO ring buffers, per-pass state caching, sampler deduplication, 4x anisotropic filtering, and 60 FPS hardware WebGPU rendering.
+  - **Vulkan** (`vulkan_renderer`, `--renderer=VULKAN`): primary high-performance backend using Vulkan 1.3 dynamic rendering (`vkCmdBeginRendering`) and Synchronization2 (`vkCmdPipelineBarrier2`) with automatic legacy Vulkan 1.1/1.2 `VkRenderPass` + Sync1 fallback (`--vulkan-legacy`), Vulkan 1.2+ Bindless Multi-Draw Indirect (`vkCmdDrawIndexedIndirectCount` + `VK_EXT_descriptor_indexing`) for opaque world and 4-cascade shadows, uncapped `IMMEDIATE → MAILBOX → FIFO` fallback, dynamic swapchain image count handling across recreate, push constants, per-pass state caching, per-sampler dirty tracking, 16x anisotropic filtering, and persistent pick readback buffers.
+  - **WebGPU** (`webgpu_renderer`, `--renderer=WEBGPU`): cross-platform compatibility & web backend (native `wgpu-native`, Android `Mali-G610 MC4`, and browser WebGPU) with hardware adapter & GPU info reporting (`WGPUAdapterInfo`), power-preference selection (`--gpu=high|low`, defaulting to `low-power` on Web), compute pipelines + indirect draw, dynamic UBO ring buffers, per-pass state caching, sampler deduplication, 4x anisotropic filtering, and 60 FPS hardware WebGPU rendering.
+- **Decoupled & swappable renderer architecture:** CPU-persistent vs. GPU-lifetime system split (`systems_manager.c`), opaque generational handles & one-way `RENDER_SCENE` (`render_scene.h/.c`), zero-leak mid-game renderer rebuild (`R`, `--stress-rebuild=<N>`, verified 100×), runtime Vulkan ↔ WebGPU swap (`B`, `--stress-swap=<N>`, **Settings → Graphics** dropdown), and active GPU readout + High Performance / Low Power switcher (`--gpu=high|low`).
+- **GPU-driven rendering & Hi-Z occlusion culling:** Compute pipeline & dispatch RHI (`RHI_COMPUTE_PIPELINE`), `STORAGE`/`INDIRECT` buffers, compute frustum culling (`builtin.cull.compute.*`, `--gpu-cull`) with CPU fallback, 2-dispatch `256×128` 9-mip compute Hi-Z depth pyramid (`builtin.hiz_build.compute.*` + `builtin.hiz_reduce.compute.*`, `--hiz`, 2 ping-pong slots, 1-frame skip on resize/rebuild/swap), Vulkan Bindless MDI (`builtin.mdi.*`, `builtin.shadow.mdi.vertex.glsl`, `--no-mdi`), and a lazy 1,000,000-cube GPU-driven instanced stress scene (`--cubes=<N>`, CPU vs. compute & Hi-Z toggles).
 - **Hybrid RHI (`render_device.h`):** Thin `RENDER_DEVICE` boundary with typed opaque `u32` handles, `RHI_CAPABILITIES`, shared frontend geometry pool (vertex/index buffers), shared sampler cache, and unified frontend per-pass state caching.
 - **Declarative Render Graph (`render_graph.h/.c`):** Zero-heap-allocation frame graph with RAW/WAW/WAR dependency edges, Kahn's topological sort, cycle detection, dead-pass culling, automatic layout transitions/barriers, and a transient render-target pool with frame-lifetime aliasing and idle TTL eviction. Executes both desktop and OpenXR per-eye views.
 - **Render views:** Modular views for `skybox`, `world`, `ui`, and GPU `pick` (`render_view_system`).
@@ -30,9 +32,9 @@ A complete overview of the features currently implemented in **YwmaaEngine** (AM
 - **Materials & lighting:**
   - Cook-Torrance metallic-roughness PBR shader (GGX NDF, Smith Schlick-GGX, Schlick Fresnel) with **precomputed split-sum IBL** (`ibl_baker.h/.c`: baked `16×16×6` irradiance cubemap, `32×32×6` GGX prefiltered specular cubemap, and `64×64` 2D BRDF integration LUT) and live toggle back to Blinn-Phong in **Settings → Graphics** — supporting both glTF packed ORM/metallic-roughness maps and legacy specular/shininess maps across GLSL and WGSL with HDR alpha & NaN/Inf safety.
   - Per-binding Vulkan global descriptors allowing mixed global sampler types (`sampler2D shadow_map` + `samplerCube env_cubemap` / `irradiance_map` / `prefilter_map` + `sampler2D brdf_lut`) and default 1×1×6 cubemap fallback.
-  - Directional and point lights (`light_system`).
+  - Directional and point lights (`light_system`) with live **Sun azimuth**, **Sun elevation**, and **Auto-rotate sun** controls in **Settings → Graphics**.
   - Cubemap skybox rendering.
-- **Performance instrumentation:** Rolling 120-frame percentiles (`avg`/`p50`/`p95`/`p99`), `RENDERER_FRAME_STATS` (CPU phase timings, passes, draws, tris, shader/uniform/state/barrier counts), HUD stats line, and `perf` console command.
+- **Performance instrumentation:** Zero-stall per-frame GPU timestamp profiling (`VkQueryPool` on Vulkan, `WGPUFeatureName_TimestampQuery` on WebGPU, `frame`/`shadow`/`world`/`post`/`ui` breakdown), rolling 120-frame percentiles (`avg`/`p50`/`p95`/`p99`), `RENDERER_FRAME_STATS` (CPU phase timings, passes, draws, tris, shader/uniform/state/barrier counts), HUD stats line, `perf` console command, and automated CLI/Android Intent benchmarking (`--benchmark=<N>`, `--no-vsync`, `--no-mdi`).
 - **GPU picking:** World object picking (`shader.builtin.worldpick`) and UI element picking (`shader.builtin.uipick`) in GLSL and WGSL.
 - **UI rendering:** Batched orthographic UI pass with an SDF rounded-box, glyph, and image shader (`shader.builtin.uibox` in GLSL and WGSL), plus legacy UI shader support (`shader.builtin.ui`).
 - **OpenXR support:**
@@ -124,14 +126,15 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with 68 passing tests covering memory (`linear_allocator`), data structures (`hashtable`), UI layout, UI text layout, UI text editing, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, and directional shadow map math/texel snapping.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **80 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, and GPU-driven struct alignment/Hi-Z/culling.
 - **Testbed application (`testbed_lib/`):**
-  - 3D Sponza scene with cubemap skybox and interactive camera.
+  - 3D Sponza scene with cubemap skybox, interactive camera, and a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`).
+  - Live **Settings → Graphics** controls (backend switcher, GPU power preference, rebuild/stress buttons, PBR/IBL/Bloom/ACES/shadow cascades/sun rotation, compute culling, Hi-Z occlusion, Bindless MDI, cube stress selector).
   - On-screen touch controls (`game_touch_controls.c`) and XR controls (`game_xr_controls.c`).
   - Rebuilt Debug Console (`debug_console.c`) using the new UI system.
   - Tabbed UI widget showcase (`game_ui.c`).
   - 4-pane Editor Mock-Up (`game_editor_mockup.c`) featuring a 1,000-layer tree, curve editor, paint canvas with Color Picker Window, and 200-node Blender-style shader graph.
-- **Web automated verification:** Supports headless Chromium/Brave verification over CDP against the WebGPU + HTML DOM build.
+- **Cross-platform verification:** Runtime-verified on Linux (Vulkan 1.3, Vulkan legacy 1.1/1.2 fallback, WebGPU native), Web (WebGPU + HTML DOM via Chromium/Brave), and Android (`Mali-G610 MC4`, Vulkan 1.3 + WebGPU, including 100k & 1M-cube Hi-Z benchmarks).
 
 ---
 
@@ -140,6 +143,6 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
 - **3D / XR diegetic UI panels:** Not yet implemented (planned UI milestone).
 - **Native pen / tablet backends:** Coalesced pen sample buffering is implemented on web; native OS pen/stylus APIs (Windows Ink, Linux XInput2/libinput/Wayland tablet, Android MotionEvent stylus) are on the input roadmap.
 - **GPU stencil clipping:** Arbitrary non-rectangular clipping via stencil buffer is deferred.
-- **Upcoming rendering features:** See [Rendering Roadmap](RenderingRoadmap.md) for upcoming Bloom, Metallic-Roughness PBR / IBL, Cascaded Shadow Maps (CSM), and GPU-driven/bindless Vulkan paths.
+- **Upcoming rendering features:** See [Rendering Roadmap](RenderingRoadmap.md) for upcoming single-source shaders with Slang (`P5`), Clustered / Forward+ lighting, SSAO/GTAO + FXAA/TAA, and dynamic/on-demand geometry buffers.
 - **X11 clipboard INCR:** Very large pastes using the X11 `INCR` protocol are not yet handled.
-- **Unverified runtime targets:** Windows, Android, and macOS runtime paths have not yet been fully verified with the latest UI changes (build checks pass for Linux, Windows, Android, and Web).
+- **Unverified runtime targets:** Linux, Web, and Android (Vulkan 1.3 + WebGPU) are runtime-verified; Windows, macOS, and standalone Quest OpenXR (`YwmaaEngineXR.apk`) await hardware verification (build checks pass for Linux, Windows, Android, Android XR, and Web).

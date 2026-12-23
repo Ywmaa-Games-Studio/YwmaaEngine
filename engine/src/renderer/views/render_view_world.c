@@ -412,6 +412,13 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
 
                     for (u32 i = 0; i < shadow_count; ++i) {
                         Matrice4 light_mvp = Matrice4_multiply(shadow_geoms[i].model, cascades.light_spaces[c]);
+                        if (shadow_geoms[i].geometry &&
+                            !shadow_map_aabb_intersects_light_space(
+                                &light_mvp,
+                                shadow_geoms[i].geometry->extents.min,
+                                shadow_geoms[i].geometry->extents.max)) {
+                            continue;
+                        }
                         shader_system_uniform_set_by_index(data->shadow_model_location, &light_mvp);
                         renderer_geometry_draw(&shadow_geoms[i]);
                     }

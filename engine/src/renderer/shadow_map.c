@@ -93,3 +93,44 @@ void shadow_map_compute_cascades(Vector3 light_direction, Vector3 camera_pos, Ve
         out_cascades->light_spaces[c] = shadow_map_compute_light_space(light_direction, focus, &cascade_cfg);
     }
 }
+
+b8 shadow_map_aabb_intersects_light_space(const Matrice4* light_mvp, Vector3 local_min, Vector3 local_max) {
+    if (!light_mvp) {
+        return true;
+    }
+
+    // Never cull invalid or uninitialized zero-extent meshes (e.g. procedural geometry without bounds).
+    if (local_max.x < local_min.x || local_max.y < local_min.y || local_max.z < local_min.z) {
+        return true;
+    }
+    b8 all_zero =
+        yabs(local_min.x) < 1e-6f && yabs(local_min.y) < 1e-6f && yabs(local_min.z) < 1e-6f &&
+        yabs(local_max.x) < 1e-6f && yabs(local_max.y) < 1e-6f && yabs(local_max.z) < 1e-6f;
+    if (all_zero) {
+        return true;
+    }
+
+    Vector3 center = (Vector3){{{
+        (local_min.x + local_max.x) * 0.5f,
+        (local_min.y + local_max.y) * 0.5f,
+        (local_min.z + local_max.z) * 0.5f}}};
+    Vector3 half = (Vector3){{{
+        (local_max.x - local_min.x) * 0.5f,
+        (local_max.y - local_min.y) * 0.5f,
+        (local_max.z - local_min.z) * 0.5f}}};
+
+    const f32* m = light_mvp->data;
+    // Row-vector convention matching Matrice4_multiply(): p' = p * M.
+    f32 cx = center.x * m[0] + center.y * m[4] + center.z * m[8] + m[12];
+    f32 cy = center.x * m[1] + center.y * m[5] + center.z * m[9] + m[13];
+    f32 cz = center.x * m[2] + center.y * m[6] + center.z * m[10] + m[14];
+
+    // Arvo's absolute-column sum gives exact projected clip-space half-extents for an orthographic MVP.
+    f32 hx = yabs(m[0]) * half.x + yabs(m[4]) * half.y + yabs(m[8]) * half.z;
+    f32 hy = yabs(m[1]) * half.x + yabs(m[5]) * half.y + yabs(m[9]) * half.z;
+    f32 hz = yabs(m[2]) * half.x + yabs(m[6]) * half.y + yabs(m[10]) * half.z;
+
+    return (cx + hx >= -1.0f && cx - hx <= 1.0f) &&
+           (cy + hy >= -1.0f && cy - hy <= 1.0f) &&
+           (cz + hz >= 0.0f && cz - hz <= 1.0f);
+}

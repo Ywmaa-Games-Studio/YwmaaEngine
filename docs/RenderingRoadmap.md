@@ -102,7 +102,8 @@ RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
 | **5c-1** | `9902b08`, `be55138` | HDR offscreen `RGBA16F` color targets for skybox/world and Render Graph-scheduled ACES filmic tone-mapping pass (`shader.builtin.tonemap`) before SDR UI on both Vulkan (dynamic rendering + legacy fallback) and WebGPU, with HDR alpha/NaN/Inf safety |
 | **5c-2** | `70c23ce`, `0c7f0dc` | Half-res ping-pong HDR Bloom pipeline (`shader.builtin.bloom`): soft-knee bright-pass + 4-tap downsample, separable 9-tap H/V Gaussian blur, additive composite into ACES tone mapping, and runtime **Settings → Graphics** panel toggles |
 | **5c-3** | `d09069d` | Metallic-Roughness Cook-Torrance PBR & skybox-driven IBL in GLSL & WGSL (`env_cubemap` global sampler with per-binding Vulkan descriptors, default cubemap fallback, GGX/Smith/Schlick BRDF, 5-tap hemisphere diffuse irradiance + roughness-cone specular reflections + analytical BRDF approximation, and live PBR/IBL toggles in **Settings → Graphics**) |
-| **5b+** | *(current)* | 4-Cascade Shadow Maps (CSM) using a `2048×2048` 2×2 depth atlas (four `1024×1024` tiles): per-cascade floor texel-snapping, `model * light_spaces[c]` push-constant projection, tile-clamped 3×3 PCF, smooth cascade blending, and live **Debug shadow cascades** tint toggle in **Settings → Graphics** |
+| **5b+** | `0e8dfd0` | 4-Cascade Shadow Maps (CSM) using a `2048×2048` 2×2 depth atlas (four `1024×1024` tiles): per-cascade floor texel-snapping, `model * light_spaces[c]` push-constant projection, tile-clamped 3×3 PCF, smooth cascade blending, and live **Debug shadow cascades** tint toggle in **Settings → Graphics** |
+| **5b++** | *(current)* | Per-cascade orthographic light-space AABB culling (`shadow_map_aabb_intersects_light_space()` using Arvo's projected half-extents) skipping off-frustum casters per cascade, plus unit tests for cascade ordering, texel snapping, and culling |
 
 ## Upcoming
 

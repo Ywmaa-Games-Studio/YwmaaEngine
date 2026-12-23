@@ -126,7 +126,7 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **80 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, and GPU-driven struct alignment/Hi-Z/culling.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **83 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, and the shader preprocessor.
 - **Testbed application (`testbed_lib/`):**
   - 3D Sponza scene with cubemap skybox, interactive camera, and a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`).
   - Live **Settings → Graphics** controls (backend switcher, GPU power preference, rebuild/stress buttons, PBR/IBL/Bloom/ACES/shadow cascades/sun rotation, compute culling, Hi-Z occlusion, Bindless MDI, cube stress selector).
@@ -143,6 +143,6 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
 - **3D / XR diegetic UI panels:** Not yet implemented (planned UI milestone).
 - **Native pen / tablet backends:** Coalesced pen sample buffering is implemented on web; native OS pen/stylus APIs (Windows Ink, Linux XInput2/libinput/Wayland tablet, Android MotionEvent stylus) are on the input roadmap.
 - **GPU stencil clipping:** Arbitrary non-rectangular clipping via stencil buffer is deferred.
-- **Upcoming rendering features:** See [Rendering Roadmap](RenderingRoadmap.md) for upcoming single-source shaders with Slang (`P5`), Clustered / Forward+ lighting, SSAO/GTAO + FXAA/TAA, and dynamic/on-demand geometry buffers.
+- **Upcoming rendering features:** See [Rendering Roadmap](RenderingRoadmap.md) for single-source WGSL shaders with naga (`P5`, in progress), Clustered / Forward+ lighting, SSAO/GTAO + FXAA/TAA, and dynamic/on-demand geometry buffers.
 - **X11 clipboard INCR:** Very large pastes using the X11 `INCR` protocol are not yet handled.
 - **Unverified runtime targets:** Linux, Web, and Android (Vulkan 1.3 + WebGPU) are runtime-verified; Windows, macOS, and standalone Quest OpenXR (`YwmaaEngineXR.apk`) await hardware verification (build checks pass for Linux, Windows, Android, Android XR, and Web).

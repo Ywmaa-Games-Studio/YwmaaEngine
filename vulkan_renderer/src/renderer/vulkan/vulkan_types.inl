@@ -58,6 +58,9 @@ typedef struct VULKAN_DEVICE {
     b8 supports_device_local_host_visible;
     b8 supports_dynamic_rendering;
     b8 supports_sync2;
+    b8 supports_multi_draw_indirect;
+    b8 supports_draw_indirect_count;
+    b8 supports_bindless;
 
     VkFormat depth_format;
     /** @brief The chosen depth format's number of channels.*/

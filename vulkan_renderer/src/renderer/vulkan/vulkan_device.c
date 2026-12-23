@@ -530,10 +530,14 @@ void create_logical_device(VULKAN_CONTEXT* context){
     // TODO: should be config driven
     VkPhysicalDeviceFeatures device_features = {0};
     device_features.samplerAnisotropy = VK_TRUE;  // Request anistrophy
+    device_features.multiDrawIndirect = context->device.features.multiDrawIndirect ? VK_TRUE : VK_FALSE;
+    context->device.supports_multi_draw_indirect = (device_features.multiDrawIndirect == VK_TRUE);
 
     b8 portability_required = false;
     b8 has_dynamic_rendering_ext = false;
     b8 has_sync2_ext = false;
+    b8 has_descriptor_indexing_ext = false;
+    b8 has_draw_indirect_count_ext = false;
     u32 available_extension_count = 0;
     VkExtensionProperties* available_extensions = 0;
     VK_CHECK(vkEnumerateDeviceExtensionProperties(context->device.physical_device, 0, &available_extension_count, 0));
@@ -548,12 +552,16 @@ void create_logical_device(VULKAN_CONTEXT* context){
                 has_dynamic_rendering_ext = true;
             } else if (strings_equal(available_extensions[i].extensionName, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
                 has_sync2_ext = true;
+            } else if (strings_equal(available_extensions[i].extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME)) {
+                has_descriptor_indexing_ext = true;
+            } else if (strings_equal(available_extensions[i].extensionName, VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)) {
+                has_draw_indirect_count_ext = true;
             }
         }
     }
     yfree(available_extensions);
 
-    const char* extension_names[8];
+    const char* extension_names[12];
     u32 extension_count = 0;
     extension_names[extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     if (portability_required) {
@@ -563,12 +571,69 @@ void create_logical_device(VULKAN_CONTEXT* context){
     // Keep feature structs at function scope so pointers chained into pNext stay valid for vkCreateDevice.
     context->device.supports_dynamic_rendering = false;
     context->device.supports_sync2 = false;
+    context->device.supports_draw_indirect_count = false;
+    context->device.supports_bindless = false;
+    VkPhysicalDeviceVulkan12Features enabled_12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceVulkan13Features enabled_13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceDescriptorIndexingFeaturesEXT enabled_di_ext = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
     VkPhysicalDeviceDynamicRenderingFeaturesKHR enabled_dyn_khr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR};
     VkPhysicalDeviceSynchronization2FeaturesKHR enabled_sync2_khr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
     void* pnext_head = 0;
 
     u32 effective_minor = YMIN(context->api_version_minor, VK_API_VERSION_MINOR(context->device.properties.apiVersion));
+    if (effective_minor >= 2) {
+        VkPhysicalDeviceVulkan12Features supported_12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceFeatures2 features2_12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features2_12.pNext = &supported_12;
+        vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2_12);
+
+        b8 any_12 = false;
+        if (supported_12.runtimeDescriptorArray &&
+            supported_12.descriptorBindingPartiallyBound &&
+            supported_12.descriptorBindingSampledImageUpdateAfterBind &&
+            supported_12.shaderSampledImageArrayNonUniformIndexing) {
+            enabled_12.runtimeDescriptorArray = VK_TRUE;
+            enabled_12.descriptorBindingPartiallyBound = VK_TRUE;
+            enabled_12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+            enabled_12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+            context->device.supports_bindless = true;
+            any_12 = true;
+        }
+        if (supported_12.drawIndirectCount) {
+            enabled_12.drawIndirectCount = VK_TRUE;
+            context->device.supports_draw_indirect_count = true;
+            any_12 = true;
+        }
+        if (any_12) {
+            enabled_12.pNext = pnext_head;
+            pnext_head = &enabled_12;
+        }
+    } else if (effective_minor == 1) {
+        if (has_descriptor_indexing_ext && vkGetPhysicalDeviceFeatures2) {
+            VkPhysicalDeviceDescriptorIndexingFeaturesEXT supported_di = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT};
+            VkPhysicalDeviceFeatures2 features2_di = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            features2_di.pNext = &supported_di;
+            vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2_di);
+            if (supported_di.runtimeDescriptorArray &&
+                supported_di.descriptorBindingPartiallyBound &&
+                supported_di.descriptorBindingSampledImageUpdateAfterBind &&
+                supported_di.shaderSampledImageArrayNonUniformIndexing) {
+                extension_names[extension_count++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME;
+                enabled_di_ext.runtimeDescriptorArray = VK_TRUE;
+                enabled_di_ext.descriptorBindingPartiallyBound = VK_TRUE;
+                enabled_di_ext.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+                enabled_di_ext.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+                enabled_di_ext.pNext = pnext_head;
+                pnext_head = &enabled_di_ext;
+                context->device.supports_bindless = true;
+            }
+        }
+        if (has_draw_indirect_count_ext) {
+            extension_names[extension_count++] = VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME;
+            context->device.supports_draw_indirect_count = true;
+        }
+    }
+
     if (effective_minor >= 3) {
         VkPhysicalDeviceVulkan13Features supported_13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
@@ -642,10 +707,13 @@ void create_logical_device(VULKAN_CONTEXT* context){
 
     volkLoadDevice(context->device.logical_device);
     PRINT_INFO(
-        "Vulkan 1.%u logical device created (dynamic_rendering=%u, sync2=%u).",
+        "Vulkan 1.%u logical device created (dynamic_rendering=%u, sync2=%u, bindless=%u, mdi=%u, indirect_count=%u).",
         effective_minor,
         (u32)context->device.supports_dynamic_rendering,
-        (u32)context->device.supports_sync2);
+        (u32)context->device.supports_sync2,
+        (u32)context->device.supports_bindless,
+        (u32)context->device.supports_multi_draw_indirect,
+        (u32)context->device.supports_draw_indirect_count);
 
     // Get queues.
     vkGetDeviceQueue(

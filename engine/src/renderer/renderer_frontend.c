@@ -232,14 +232,17 @@ b8 renderer_post_device_init(void) {
         state_ptr->plugin.capabilities_get(&state_ptr->plugin, &state_ptr->capabilities);
         state_ptr->capabilities_cached = true;
         PRINT_INFO(
-            "Renderer device capabilities: push_constants=%u (%uB), min_ubo_align=%u, dynamic_rendering=%u, sync2=%u, anisotropy=%u (%.0fx)",
+            "Renderer device capabilities: push_constants=%u (%uB), min_ubo_align=%u, dynamic_rendering=%u, sync2=%u, anisotropy=%u (%.0fx), bindless=%u, mdi=%u, indirect_count=%u",
             (u32)state_ptr->capabilities.supports_push_constants,
             state_ptr->capabilities.max_push_constant_size,
             state_ptr->capabilities.min_uniform_buffer_offset_alignment,
             (u32)state_ptr->capabilities.supports_dynamic_rendering,
             (u32)state_ptr->capabilities.supports_sync2,
             (u32)state_ptr->capabilities.supports_anisotropy,
-            state_ptr->capabilities.max_sampler_anisotropy);
+            state_ptr->capabilities.max_sampler_anisotropy,
+            (u32)state_ptr->capabilities.supports_bindless,
+            (u32)state_ptr->capabilities.supports_multi_draw_indirect,
+            (u32)state_ptr->capabilities.supports_draw_indirect_count);
     }
     //END Query and cache backend capabilities.
 
@@ -1427,12 +1430,13 @@ b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_coun
         return false;
     }
 
-    // Vertex data.
+    // Vertex data (padded to sizeof(Vertex3D) so every allocation offset works with single-bind MDI vertexOffset).
     internal_data->vertex_count = vertex_count;
     internal_data->vertex_element_size = vertex_size;
     u64 total_size = (u64)vertex_count * vertex_size;
+    u64 aligned_vertex_alloc = ((total_size + sizeof(Vertex3D) - 1) / sizeof(Vertex3D)) * sizeof(Vertex3D);
 
-    if (!renderer_renderbuffer_allocate(&state_ptr->object_vertex_buffer, total_size, &internal_data->vertex_buffer_offset)) {
+    if (!renderer_renderbuffer_allocate(&state_ptr->object_vertex_buffer, aligned_vertex_alloc, &internal_data->vertex_buffer_offset)) {
         PRINT_ERROR("renderer_geometry_create failed to allocate from the vertex buffer!");
         return false;
     }
@@ -1465,7 +1469,9 @@ b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_coun
     }
 
     if (is_reupload) {
-        if (!renderer_renderbuffer_free(&state_ptr->object_vertex_buffer, (u64)old_range.vertex_element_size * old_range.vertex_count, old_range.vertex_buffer_offset)) {
+        u64 old_vertex_bytes = (u64)old_range.vertex_element_size * old_range.vertex_count;
+        u64 old_aligned_vertex_alloc = ((old_vertex_bytes + sizeof(Vertex3D) - 1) / sizeof(Vertex3D)) * sizeof(Vertex3D);
+        if (!renderer_renderbuffer_free(&state_ptr->object_vertex_buffer, old_aligned_vertex_alloc, old_range.vertex_buffer_offset)) {
             PRINT_ERROR("renderer_geometry_create free operation failed during reupload of vertex data.");
             return false;
         }
@@ -1489,7 +1495,9 @@ void renderer_geometry_destroy(GEOMETRY* geometry) {
         renderer_device_wait_idle();
         RENDERER_GEOMETRY_DATA* internal_data = &state_ptr->geometries[geometry->internal_id];
 
-        if (!renderer_renderbuffer_free(&state_ptr->object_vertex_buffer, (u64)internal_data->vertex_element_size * internal_data->vertex_count, internal_data->vertex_buffer_offset)) {
+        u64 vertex_bytes = (u64)internal_data->vertex_element_size * internal_data->vertex_count;
+        u64 aligned_vertex_alloc = ((vertex_bytes + sizeof(Vertex3D) - 1) / sizeof(Vertex3D)) * sizeof(Vertex3D);
+        if (!renderer_renderbuffer_free(&state_ptr->object_vertex_buffer, aligned_vertex_alloc, internal_data->vertex_buffer_offset)) {
             PRINT_ERROR("renderer_geometry_destroy failed to free vertex buffer range.");
         }
 
@@ -1555,6 +1563,35 @@ b8 renderer_geometry_draw_indirect(GEOMETRY_RENDER_DATA* data, RENDER_BUFFER* in
         return false;
     }
     return renderer_draw_indexed_indirect(indirect_buffer, indirect_offset, 1, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
+}
+
+b8 renderer_geometry_mdi_info_get(GEOMETRY* geometry, u32* out_index_count, u32* out_first_index, i32* out_vertex_offset) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !geometry || geometry->internal_id == INVALID_ID ||
+        !out_index_count || !out_first_index || !out_vertex_offset) {
+        return false;
+    }
+    RENDERER_GEOMETRY_DATA* buffer_data = &state_ptr->geometries[geometry->internal_id];
+    if (buffer_data->index_count == 0 ||
+        buffer_data->vertex_element_size != sizeof(Vertex3D) ||
+        buffer_data->index_element_size != sizeof(u32) ||
+        (buffer_data->vertex_buffer_offset % sizeof(Vertex3D)) != 0 ||
+        (buffer_data->index_buffer_offset % sizeof(u32)) != 0) {
+        return false;
+    }
+    *out_index_count = buffer_data->index_count;
+    *out_first_index = (u32)(buffer_data->index_buffer_offset / sizeof(u32));
+    *out_vertex_offset = (i32)(buffer_data->vertex_buffer_offset / sizeof(Vertex3D));
+    return true;
+}
+
+b8 renderer_geometry_bind_shared_buffers(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized) {
+        return false;
+    }
+    return renderer_renderbuffer_draw(&state_ptr->object_vertex_buffer, 0, 0, true) &&
+           renderer_renderbuffer_draw(&state_ptr->object_index_buffer, 0, 0, true);
 }
 
 b8 renderer_renderpass_begin(RENDERPASS* pass, RENDER_TARGET* target) {

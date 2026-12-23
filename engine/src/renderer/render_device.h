@@ -147,6 +147,7 @@ typedef struct RHI_CAPABILITIES {
     b8 supports_anisotropy;
     b8 supports_bindless;
     b8 supports_multi_draw_indirect;
+    b8 supports_draw_indirect_count;
 } RHI_CAPABILITIES;
 
 typedef struct RHI_SAMPLER_DESC {

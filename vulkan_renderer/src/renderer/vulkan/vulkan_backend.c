@@ -523,8 +523,9 @@ void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->supports_dynamic_rendering = context->device.supports_dynamic_rendering;
     out_caps->supports_sync2 = context->device.supports_sync2;
     out_caps->supports_anisotropy = context->device.features.samplerAnisotropy ? true : false;
-    out_caps->supports_bindless = false;
-    out_caps->supports_multi_draw_indirect = context->device.features.multiDrawIndirect ? true : false;
+    out_caps->supports_bindless = context->device.supports_bindless;
+    out_caps->supports_multi_draw_indirect = context->device.supports_multi_draw_indirect;
+    out_caps->supports_draw_indirect_count = context->device.supports_draw_indirect_count;
 }
 
 void vulkan_renderer_backend_on_resized(RENDERER_PLUGIN* plugin, u16 width, u16 height) {
@@ -3276,7 +3277,7 @@ b8 vulkan_renderer_draw_indexed_indirect(RENDERER_PLUGIN* plugin, RENDER_BUFFER*
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
     VkBuffer handle = ((VULKAN_BUFFER*)indirect_buffer->internal_data)->handle;
-    if (context->device.features.multiDrawIndirect || draw_count == 1) {
+    if (context->device.supports_multi_draw_indirect || draw_count == 1) {
         vkCmdDrawIndexedIndirect(command_buffer->handle, handle, offset, draw_count, stride);
     } else {
         for (u32 i = 0; i < draw_count; ++i) {

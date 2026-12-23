@@ -131,6 +131,16 @@ YAPI u32 renderer_geometry_index_count_get(GEOMETRY* geometry);
 YAPI b8 renderer_geometry_draw_indirect(GEOMETRY_RENDER_DATA* data, RENDER_BUFFER* indirect_buffer, u64 indirect_offset);
 
 /**
+ * @brief Returns Multi-Draw Indirect offset parameters within the shared vertex/index buffers.
+ */
+YAPI b8 renderer_geometry_mdi_info_get(GEOMETRY* geometry, u32* out_index_count, u32* out_first_index, i32* out_vertex_offset);
+
+/**
+ * @brief Binds the shared object vertex and index buffers at offset 0 for Multi-Draw Indirect.
+ */
+YAPI b8 renderer_geometry_bind_shared_buffers(void);
+
+/**
  * @brief Begins the given renderpass.
  *
  * @param pass A pointer to the renderpass to begin.

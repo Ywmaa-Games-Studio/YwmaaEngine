@@ -159,6 +159,7 @@ b8 render_view_skybox_on_render(const struct RENDER_VIEW* self, const struct REN
         }
 
         if (skybox_data && skybox_data->sb) {
+            material_system_env_cubemap_set(&skybox_data->sb->cubemap);
             if (!shader_system_use_by_id(shader_id)) {
                 PRINT_ERROR("Failed to use skybox shader. Render frame failed.");
                 return false;
@@ -200,6 +201,8 @@ b8 render_view_skybox_on_render(const struct RENDER_VIEW* self, const struct REN
             GEOMETRY_RENDER_DATA render_data = {0};
             render_data.geometry = skybox_data->sb->g;
             renderer_geometry_draw(&render_data);
+        } else {
+            material_system_env_cubemap_set(0);
         }
 
         if (!renderer_renderpass_end(pass)) {

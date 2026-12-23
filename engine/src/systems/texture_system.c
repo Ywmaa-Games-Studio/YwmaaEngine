@@ -18,6 +18,7 @@ typedef struct TEXTURE_SYSTEM_STATE {
     TEXTURE default_diffuse_texture;
     TEXTURE default_specular_texture;
     TEXTURE default_normal_texture;
+    TEXTURE default_cube_texture;
 
     // Array of registered textures.
     TEXTURE* registered_textures;
@@ -286,6 +287,10 @@ TEXTURE* texture_system_get_default_normal_texture(void) {
     RETURN_TEXT_PTR_OR_NULL(state_ptr->default_normal_texture, "texture_system_get_default_normal_texture");
 }
 
+TEXTURE* texture_system_get_default_cube_texture(void) {
+    RETURN_TEXT_PTR_OR_NULL(state_ptr->default_cube_texture, "texture_system_get_default_cube_texture");
+}
+
 static b8 create_default_textures(TEXTURE_SYSTEM_STATE* state) {
     if (!state) {
         PRINT_ERROR("Texture system state is NULL!");
@@ -395,6 +400,29 @@ static b8 create_default_textures(TEXTURE_SYSTEM_STATE* state) {
     // Manually set the texture generation to invalid since this is a default texture.
     state->default_normal_texture.generation = INVALID_ID;
 
+    // Default cubemap texture (1x1x6 RGBA8 neutral sky/ground tone).
+#ifdef DEBUG_LOG
+    PRINT_TRACE("Creating default cubemap texture...");
+#endif
+    const u8 cube_pixels[6 * 4] = {
+        128, 136, 148, 255, // +X right
+        128, 136, 148, 255, // -X left
+        160, 185, 220, 255, // +Y up (sky)
+        70,  65,  60,  255, // -Y down (ground)
+        128, 136, 148, 255, // +Z front
+        128, 136, 148, 255  // -Z back
+    };
+    string_ncopy(state->default_cube_texture.name, DEFAULT_CUBE_TEXTURE_NAME, TEXTURE_NAME_MAX_LENGTH);
+    state->default_cube_texture.width = 1;
+    state->default_cube_texture.height = 1;
+    state->default_cube_texture.channel_count = 4;
+    state->default_cube_texture.generation = INVALID_ID;
+    state->default_cube_texture.flags = 0;
+    state->default_cube_texture.type = TEXTURE_TYPE_CUBE;
+    renderer_texture_create(cube_pixels, &state->default_cube_texture);
+    // Manually set the texture generation to invalid since this is a default texture.
+    state->default_cube_texture.generation = INVALID_ID;
+
     return true;
 }
 
@@ -404,6 +432,7 @@ static void destroy_default_textures(TEXTURE_SYSTEM_STATE* state) {
         destroy_texture(&state->default_diffuse_texture);
         destroy_texture(&state->default_specular_texture);
         destroy_texture(&state->default_normal_texture);
+        destroy_texture(&state->default_cube_texture);
     }
 }
 

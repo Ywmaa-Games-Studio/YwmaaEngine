@@ -35,7 +35,14 @@ void vulkan_image_create(
     image_create_info.extent.width = width;
     image_create_info.extent.height = height;
     image_create_info.extent.depth = 1;                                 // TODO: Support configurable depth.
-    image_create_info.mipLevels = 4;                                    // TODO: Support mip mapping
+    // Clamp mip levels to the image dimensions so small textures (e.g. 1x1 default cubemap) stay valid.
+    u32 max_dim = width > height ? width : height;
+    u32 mip_levels = 1;
+    while (max_dim > 1 && mip_levels < 4) {
+        max_dim >>= 1;
+        mip_levels++;
+    }
+    image_create_info.mipLevels = mip_levels;                           // TODO: Support mip mapping
     image_create_info.arrayLayers = type == TEXTURE_TYPE_CUBE ? 6 : 1;  // TODO: Support number of layers in the image.
     image_create_info.format = format;
     image_create_info.tiling = tiling;

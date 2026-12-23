@@ -18,6 +18,8 @@ typedef struct MATERIAL_SHADER_UNIFORM_LOCATIONS {
     u16 view;
     u16 light_space;
     u16 shadow_map;
+    u16 env_cubemap;
+    u16 pbr_params;
     u16 ambient_color;
     u16 view_position;
     u16 shiness;
@@ -62,6 +64,10 @@ typedef struct MATERIAL_SYSTEM_STATE {
     // Active directional shadow map state.
     Matrice4 shadow_light_space;
     TEXTURE_MAP* shadow_map;
+
+    // Active environment cubemap for skybox-driven IBL.
+    TEXTURE_MAP* env_cubemap;
+    TEXTURE_MAP default_env_cubemap;
 } MATERIAL_SYSTEM_STATE;
 
 typedef struct MATERIAL_REFERENCE {
@@ -101,8 +107,12 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.projection = INVALID_ID_U16;
     state_ptr->material_locations.light_space = INVALID_ID_U16;
     state_ptr->material_locations.shadow_map = INVALID_ID_U16;
+    state_ptr->material_locations.env_cubemap = INVALID_ID_U16;
+    state_ptr->material_locations.pbr_params = INVALID_ID_U16;
     state_ptr->shadow_light_space = Matrice4_identity();
     state_ptr->shadow_map = 0;
+    state_ptr->env_cubemap = 0;
+    yzero_memory(&state_ptr->default_env_cubemap, sizeof(TEXTURE_MAP));
     state_ptr->material_locations.diffuse_color = INVALID_ID_U16;
     state_ptr->material_locations.diffuse_texture = INVALID_ID_U16;
     state_ptr->material_locations.specular_texture = INVALID_ID_U16;
@@ -150,6 +160,15 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
         return false;
     }
 
+    state_ptr->default_env_cubemap.use = TEXTURE_USE_MAP_CUBEMAP;
+    state_ptr->default_env_cubemap.filter_minify = state_ptr->default_env_cubemap.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+    state_ptr->default_env_cubemap.repeat_u = state_ptr->default_env_cubemap.repeat_v = state_ptr->default_env_cubemap.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+    state_ptr->default_env_cubemap.texture = texture_system_get_default_cube_texture();
+    if (!renderer_texture_map_resources_acquire(&state_ptr->default_env_cubemap)) {
+        PRINT_ERROR("Unable to acquire resources for default environment cubemap.");
+        return false;
+    }
+
     // Get the uniform indices.
     // Save off the locations for known types for quick lookups.
     SHADER* s = shader_system_get("shader.builtin.material");
@@ -158,6 +177,8 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.view = shader_system_uniform_index(s, "view");
     state_ptr->material_locations.light_space = shader_system_uniform_index(s, "light_space");
     state_ptr->material_locations.shadow_map = shader_system_uniform_index(s, "shadow_map");
+    state_ptr->material_locations.env_cubemap = shader_system_uniform_index(s, "env_cubemap");
+    state_ptr->material_locations.pbr_params = shader_system_uniform_index(s, "pbr_params");
     state_ptr->material_locations.ambient_color = shader_system_uniform_index(s, "ambient_color");
     state_ptr->material_locations.view_position = shader_system_uniform_index(s, "view_position");
     state_ptr->material_locations.diffuse_color = shader_system_uniform_index(s, "diffuse_color");
@@ -195,6 +216,8 @@ void material_system_shutdown(void* state) {
 
         // Destroy the default material.
         destroy_material(&s->default_material);
+
+        renderer_texture_map_resources_release(&s->default_env_cubemap);
     }
 
     state_ptr = 0;
@@ -357,6 +380,13 @@ void material_system_shadow_state_set(const Matrice4* light_space, TEXTURE_MAP* 
     state_ptr->shadow_map = shadow_map;
 }
 
+void material_system_env_cubemap_set(TEXTURE_MAP* env_cubemap) {
+    if (!state_ptr) {
+        return;
+    }
+    state_ptr->env_cubemap = env_cubemap;
+}
+
 b8 material_system_apply_global(u32 shader_id,\
                     u64 renderer_frame_number,\
                     const Matrice4* projection,\
@@ -378,6 +408,13 @@ b8 material_system_apply_global(u32 shader_id,\
         if (state_ptr->shadow_map) {
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.shadow_map, state_ptr->shadow_map));
         }
+        TEXTURE_MAP* env_map = (state_ptr->env_cubemap && state_ptr->env_cubemap->texture && state_ptr->env_cubemap->internal_data)
+            ? state_ptr->env_cubemap
+            : &state_ptr->default_env_cubemap;
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.env_cubemap, env_map));
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        Vector4 pbr_params = {{{gfx.pbr_enabled ? 1.0f : 0.0f, gfx.ibl_enabled ? 1.0f : 0.0f, gfx.ibl_intensity, 0.0f}}};
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.pbr_params, &pbr_params));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.ambient_color, ambient_color));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view_position, view_position));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.render_mode, &render_mode));

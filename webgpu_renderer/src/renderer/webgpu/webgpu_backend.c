@@ -1296,6 +1296,9 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
                         case TEXTURE_USE_MAP_NORMAL:
                             t = texture_system_get_default_normal_texture();
                             break;
+                        case TEXTURE_USE_MAP_CUBEMAP:
+                            t = texture_system_get_default_cube_texture();
+                            break;
                         default:
                             PRINT_WARNING("Undefined texture use %d", map->use);
                             t = texture_system_get_default_texture();

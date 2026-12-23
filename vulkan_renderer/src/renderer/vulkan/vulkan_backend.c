@@ -1602,15 +1602,21 @@ b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER* shader,
             set_config->binding_count++;
         }
 
-        // Add a binding for Samplers if used.
+        // Add one binding per global sampler so mixed sampler types (e.g. sampler2D + samplerCube) work cleanly.
         if (internal_shader->global_uniform_sampler_count > 0) {
-            u8 binding_index = set_config->binding_count;
-            set_config->bindings[binding_index].binding = binding_index;
-            set_config->bindings[binding_index].descriptorCount = internal_shader->global_uniform_sampler_count;  // One descriptor per sampler.
-            set_config->bindings[binding_index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            set_config->bindings[binding_index].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-            set_config->sampler_binding_index = binding_index;
-            set_config->binding_count++;
+            if (set_config->binding_count + internal_shader->global_uniform_sampler_count > VULKAN_SHADER_MAX_BINDINGS) {
+                PRINT_ERROR("vulkan_renderer_shader_create: global descriptor bindings (%u) exceed max %u.", set_config->binding_count + internal_shader->global_uniform_sampler_count, VULKAN_SHADER_MAX_BINDINGS);
+                return false;
+            }
+            set_config->sampler_binding_index = set_config->binding_count;
+            for (u32 s = 0; s < internal_shader->global_uniform_sampler_count; ++s) {
+                u8 binding_index = set_config->binding_count;
+                set_config->bindings[binding_index].binding = binding_index;
+                set_config->bindings[binding_index].descriptorCount = 1;
+                set_config->bindings[binding_index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                set_config->bindings[binding_index].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+                set_config->binding_count++;
+            }
         }
 
         // Increment the set counter.
@@ -1994,7 +2000,7 @@ b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
     // Update global image samplers when their texture/generation/sampler changed for this swapchain image.
     if (internal->global_uniform_sampler_count > 0) {
         u8 sampler_binding_index = internal->config.descriptor_sets[DESC_SET_INDEX_GLOBAL].sampler_binding_index;
-        u32 total_sampler_count = internal->config.descriptor_sets[DESC_SET_INDEX_GLOBAL].bindings[sampler_binding_index].descriptorCount;
+        u32 total_sampler_count = internal->global_uniform_sampler_count;
         if (total_sampler_count > VULKAN_SHADER_MAX_GLOBAL_TEXTURES) {
             PRINT_ERROR("vulkan_renderer_shader_apply_globals: global sampler count %u exceeds max %u.", total_sampler_count, VULKAN_SHADER_MAX_GLOBAL_TEXTURES);
             return false;
@@ -2017,6 +2023,9 @@ b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
                             break;
                         case TEXTURE_USE_MAP_NORMAL:
                             t = texture_system_get_default_normal_texture();
+                            break;
+                        case TEXTURE_USE_MAP_CUBEMAP:
+                            t = texture_system_get_default_cube_texture();
                             break;
                         default:
                             t = texture_system_get_default_texture();
@@ -2050,13 +2059,17 @@ b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
         }
 
         if (samplers_dirty) {
-            VkWriteDescriptorSet sampler_write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            sampler_write.dstSet = global_descriptor;
-            sampler_write.dstBinding = sampler_binding_index;
-            sampler_write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            sampler_write.descriptorCount = total_sampler_count;
-            sampler_write.pImageInfo = image_infos;
-            vkUpdateDescriptorSets(context->device.logical_device, 1, &sampler_write, 0, 0);
+            VkWriteDescriptorSet writes[VULKAN_SHADER_MAX_GLOBAL_TEXTURES];
+            for (u32 i = 0; i < total_sampler_count; ++i) {
+                writes[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                writes[i].dstSet = global_descriptor;
+                writes[i].dstBinding = sampler_binding_index + i;
+                writes[i].dstArrayElement = 0;
+                writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[i].descriptorCount = 1;
+                writes[i].pImageInfo = &image_infos[i];
+            }
+            vkUpdateDescriptorSets(context->device.logical_device, total_sampler_count, writes, 0, 0);
         }
     }
 

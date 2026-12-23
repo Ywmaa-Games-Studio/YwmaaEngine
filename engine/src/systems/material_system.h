@@ -38,6 +38,11 @@ YAPI b8 material_system_apply_global(u32 shader_id, u64 renderer_frame_number, c
 YAPI void material_system_shadow_state_set(const Matrice4* light_space, TEXTURE_MAP* shadow_map);
 
 /**
+ * @brief Updates the active skybox environment cubemap used for IBL in material_system_apply_global().
+ */
+YAPI void material_system_env_cubemap_set(TEXTURE_MAP* env_cubemap);
+
+/**
  * @brief Applies instance-level material data for the given material.
  *
  * @param m A pointer to the material to be applied.

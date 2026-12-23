@@ -100,10 +100,11 @@ RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
 | **5a** | `28f5338` | Vulkan global shader samplers (with per-image dirty tracking), sampled depth writeable textures (`VK_IMAGE_USAGE_SAMPLED_BIT`), and depth-only graphics pipelines (`attachmentCount = 0` when no color attachments) |
 | **5b** | `7994531`, `553fb10`, `d1a2436`, `0fbd2ab`, `a8b2404` | Directional shadow mapping (`shadow_map.h/.c`, `depth_samp` uniform type, depth-only `shader.builtin.shadow`, live `2048×2048` shadow pass with unculled two-sided casters, forward-biased texel-snapped `110`-unit frustum, smooth edge fade, and 3×3 PCF filtering in GLSL & WGSL; verified on Vulkan and WebGPU) |
 | **5c-1** | `9902b08`, `be55138` | HDR offscreen `RGBA16F` color targets for skybox/world and Render Graph-scheduled ACES filmic tone-mapping pass (`shader.builtin.tonemap`) before SDR UI on both Vulkan (dynamic rendering + legacy fallback) and WebGPU, with HDR alpha/NaN/Inf safety |
-| **5c-2** | *(current)* | Half-res ping-pong HDR Bloom pipeline (`shader.builtin.bloom`): soft-knee bright-pass + 4-tap downsample, separable 9-tap H/V Gaussian blur, and additive composite into ACES tone mapping scheduled through the Render Graph |
+| **5c-2** | `70c23ce`, `0c7f0dc` | Half-res ping-pong HDR Bloom pipeline (`shader.builtin.bloom`): soft-knee bright-pass + 4-tap downsample, separable 9-tap H/V Gaussian blur, additive composite into ACES tone mapping, and runtime **Settings → Graphics** panel toggles |
+| **5c-3** | *(current)* | Metallic-Roughness Cook-Torrance PBR & skybox-driven IBL in GLSL & WGSL (`env_cubemap` global sampler with per-binding Vulkan descriptors, default cubemap fallback, GGX/Smith/Schlick BRDF, 5-tap hemisphere diffuse irradiance + roughness-cone specular reflections + analytical BRDF approximation, and live PBR/IBL toggles in **Settings → Graphics**) |
 
 ## Upcoming
 
-- **5c-3 — Metallic-Roughness PBR & IBL:** Energy-conserving Cook-Torrance BRDF, irradiance cubemap, prefiltered specular env map, and BRDF LUT.
 - **5b+ — Cascaded Shadow Maps (CSM):** Split directional shadow map into 3–4 cascades for sharper close-up shadows on large scenes.
+- **5c-3+ — Prefiltered IBL & BRDF LUT:** Optional offline/startup irradiance cubemap, mip-filtered specular environment map, and 2D BRDF integration LUT.
 - **5d — GPU-Driven & Bindless Paths (Vulkan):** Leverage `RHI_CAPABILITIES` (`supports_multi_draw_indirect`, `supports_bindless`) for indirect draw submission and bindless texture arrays while keeping WebGPU and legacy Vulkan fallbacks functional.

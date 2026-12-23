@@ -114,6 +114,23 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         }
         ui_tooltip("Toggle half-res bright-pass and Gaussian bloom passes");
 
+        if (ui_checkbox("PBR shading (Cook-Torrance)", &gfx.pbr_enabled)) {
+            changed = true;
+        }
+        ui_tooltip("Toggle metallic-roughness Cook-Torrance PBR vs Blinn-Phong");
+
+        if (ui_checkbox("Image-based lighting (IBL)", &gfx.ibl_enabled)) {
+            changed = true;
+        }
+        ui_tooltip("Toggle skybox-driven diffuse irradiance and specular reflections");
+
+        char ibl_label[64];
+        string_format(ibl_label, "IBL intensity: %.2f", gfx.ibl_intensity);
+        ui_label(ibl_label);
+        if (ui_slider("gfx_ibl_intensity", &gfx.ibl_intensity, 0.0f, 2.0f)) {
+            changed = true;
+        }
+
         ui_label("Tone mapping");
         const char* tm_modes[3] = {"ACES Filmic", "Reinhard", "Off (Passthrough)"};
         i32 tm_idx = gfx.tonemap_mode <= 2 ? (i32)gfx.tonemap_mode : 0;

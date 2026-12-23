@@ -27,6 +27,7 @@ layout(set = 0, binding = 0) uniform global_uniform_object {
 	vec4 ambient_color;
 	vec3 view_position;
 	int mode;
+	vec4 pbr_params;
 } global_ubo;
 
 layout(push_constant) uniform push_constants {

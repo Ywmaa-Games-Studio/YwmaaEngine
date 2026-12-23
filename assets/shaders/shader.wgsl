@@ -26,12 +26,15 @@ struct global_uniform_object {
     ambient_color: vec4f,
     view_position: vec3f,
     mode: u32,
+    // x = pbr_enabled, y = ibl_enabled, z = ibl_intensity, w = reserved
+    pbr_params: vec4f,
 };
 //struct model_uniform_object {
 //    model: mat4x4<f32>,
 //};
 
 const MAX_POINT_LIGHTS = 10;
+const PI: f32 = 3.14159265359;
 
 struct directional_light {
     color: vec4f,
@@ -69,6 +72,8 @@ struct object_uniform_object {
 @group(2) @binding(5) var normal_texture: texture_2d<f32>;
 @group(2) @binding(6) var shadow_sampler: sampler;
 @group(2) @binding(7) var shadow_map: texture_depth_2d;
+@group(2) @binding(8) var env_sampler: sampler;
+@group(2) @binding(9) var env_cubemap: texture_cube<f32>;
 
 //var<push_constant> push_constants: model_uniform_object;
 
@@ -149,6 +154,174 @@ fn calculate_point_light(light: point_light, normal: vec3f, ambient_color: vec4f
     return vec4f(max((ambient + diffuse + specular) * attenuation, vec3f(0.0)), 0.0);
 }
 
+fn distribution_ggx(n: vec3f, h: vec3f, roughness: f32) -> f32 {
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let ndoth = max(dot(n, h), 0.0);
+    let ndoth2 = ndoth * ndoth;
+    var denom = (ndoth2 * (a2 - 1.0) + 1.0);
+    denom = PI * denom * denom;
+    return a2 / max(denom, 1e-5);
+}
+
+fn geometry_schlick_ggx(ndotv: f32, roughness: f32) -> f32 {
+    let r = roughness + 1.0;
+    let k = (r * r) / 8.0;
+    return ndotv / max(ndotv * (1.0 - k) + k, 1e-5);
+}
+
+fn geometry_smith(n: vec3f, v: vec3f, l: vec3f, roughness: f32) -> f32 {
+    let ndotv = max(dot(n, v), 0.0);
+    let ndotl = max(dot(n, l), 0.0);
+    return geometry_schlick_ggx(ndotv, roughness) * geometry_schlick_ggx(ndotl, roughness);
+}
+
+fn fresnel_schlick(cos_theta: f32, f0: vec3f) -> vec3f {
+    let c = clamp(1.0 - cos_theta, 0.0, 1.0);
+    return f0 + (vec3f(1.0) - f0) * pow(c, 5.0);
+}
+
+fn fresnel_schlick_roughness(cos_theta: f32, f0: vec3f, roughness: f32) -> vec3f {
+    let c = clamp(1.0 - cos_theta, 0.0, 1.0);
+    return f0 + (max(vec3f(1.0 - roughness), f0) - f0) * pow(c, 5.0);
+}
+
+fn env_brdf_approx(f0: vec3f, roughness: f32, ndotv: f32) -> vec3f {
+    let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);
+    let r = roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * ndotv)) * r.x + r.y;
+    let ab = vec2f(-1.04, 1.04) * a004 + r.zw;
+    return max(f0 * ab.x + vec3f(ab.y), vec3f(0.0));
+}
+
+fn sample_env_linear(dir: vec3f) -> vec3f {
+    let safe_dir = select(vec3f(0.0, 1.0, 0.0), normalize(dir), dot(dir, dir) > 1e-6);
+    let s = clamp(textureSampleLevel(env_cubemap, env_sampler, safe_dir, 0.0).rgb, vec3f(0.0), vec3f(16.0));
+    return pow(max(s, vec3f(0.0)), vec3f(2.2));
+}
+
+struct Basis {
+    tangent: vec3f,
+    bitangent: vec3f,
+};
+
+fn build_basis(n: vec3f) -> Basis {
+    let up = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.y) < 0.999);
+    let t = normalize(cross(up, n));
+    let b = cross(n, t);
+    return Basis(t, b);
+}
+
+fn evaluate_pbr_light(radiance: vec3f, l: vec3f, n: vec3f, v: vec3f, albedo: vec3f, metallic: f32, roughness: f32, f0: vec3f) -> vec3f {
+    let ndotl = max(dot(n, l), 0.0);
+    if (ndotl <= 0.0) {
+        return vec3f(0.0);
+    }
+    let h_raw = v + l;
+    let h = select(n, normalize(h_raw), dot(h_raw, h_raw) > 1e-6);
+    let ndf = distribution_ggx(n, h, roughness);
+    let g = geometry_smith(n, v, l, roughness);
+    let f = fresnel_schlick(max(dot(h, v), 0.0), f0);
+
+    let numerator = ndf * g * f;
+    let denom = 4.0 * max(dot(n, v), 0.0) * ndotl + 1e-4;
+    let specular = numerator / denom;
+
+    let ks = f;
+    let kd = (vec3f(1.0) - ks) * (1.0 - metallic);
+    return (kd * albedo / PI + specular) * radiance * ndotl;
+}
+
+fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec3f, frag_position: vec3f, light_space_pos: vec4f) -> vec3f {
+    let base_srgb = select(vec3f(0.8), diff_samp.rgb * object_ubo.diffuse_color.rgb, global_ubo.mode == 0);
+    let albedo = pow(max(base_srgb, vec3f(0.0)), vec3f(2.2));
+
+    var roughness: f32 = 0.65;
+    var metallic: f32 = 0.0;
+    var ao: f32 = 1.0;
+
+    let is_packed_orm = (abs(spec_samp.g - spec_samp.b) > 0.02 || abs(spec_samp.r - spec_samp.g) > 0.02);
+    if (global_ubo.mode == 0) {
+        if (is_packed_orm) {
+            roughness = clamp(spec_samp.g, 0.05, 1.0);
+            metallic = clamp(spec_samp.b, 0.0, 1.0);
+            ao = select(1.0, clamp(spec_samp.r, 0.05, 1.0), spec_samp.r > 0.01);
+        } else {
+            metallic = 0.0;
+            ao = 1.0;
+            let spec_max = max(spec_samp.r, max(spec_samp.g, spec_samp.b));
+            if (spec_max < 0.01) {
+                let s = max(object_ubo.shiness, 0.0);
+                roughness = select(clamp(sqrt(2.0 / (s + 2.0)), 0.15, 0.92), clamp(1.0 - s, 0.08, 0.95), s <= 1.0);
+            } else {
+                roughness = clamp(1.0 - spec_samp.g * 0.75, 0.12, 0.92);
+            }
+        }
+    }
+
+    let f0 = mix(vec3f(0.04), albedo, metallic);
+    let shadow = calculate_shadow(light_space_pos, normal, object_ubo.dir_light.direction.xyz);
+
+    var lo = vec3f(0.0);
+    // Directional light
+    let dir_l_raw = -object_ubo.dir_light.direction.xyz;
+    let dir_l = select(vec3f(0.0, 1.0, 0.0), normalize(dir_l_raw), dot(dir_l_raw, dir_l_raw) > 1e-6);
+    let dir_radiance = max(object_ubo.dir_light.color.rgb, vec3f(0.0)) * 2.5;
+    lo += evaluate_pbr_light(dir_radiance, dir_l, normal, view_direction, albedo, metallic, roughness, f0) * (1.0 - shadow);
+
+    // Point lights
+    for (var i = 0; i < object_ubo.num_p_lights; i++) {
+        let light_vec = object_ubo.p_lights[i].position.xyz - frag_position;
+        let dist = length(light_vec);
+        let l = select(vec3f(0.0, 1.0, 0.0), light_vec / dist, dist > 1e-4);
+        let attenuation = 1.0 / max(
+            object_ubo.p_lights[i].constant +
+            object_ubo.p_lights[i].linear * dist +
+            object_ubo.p_lights[i].quadratic * (dist * dist),
+            1e-4);
+        let radiance = max(object_ubo.p_lights[i].color.rgb, vec3f(0.0)) * 2.5 * attenuation;
+        lo += evaluate_pbr_light(radiance, l, normal, view_direction, albedo, metallic, roughness, f0);
+    }
+
+    // Ambient / skybox-driven IBL
+    var ambient = vec3f(0.0);
+    if (global_ubo.pbr_params.y >= 0.5) {
+        let ndotv = max(dot(normal, view_direction), 0.0);
+        let f_ibl = fresnel_schlick_roughness(ndotv, f0, roughness);
+        let ks_ibl = f_ibl;
+        let kd_ibl = (vec3f(1.0) - ks_ibl) * (1.0 - metallic);
+
+        // 5-tap hemisphere diffuse irradiance approximation.
+        let nb_basis = build_basis(normal);
+        var irradiance = sample_env_linear(normal) * 0.36;
+        irradiance += sample_env_linear(normal + nb_basis.tangent * 0.65) * 0.16;
+        irradiance += sample_env_linear(normal - nb_basis.tangent * 0.65) * 0.16;
+        irradiance += sample_env_linear(normal + nb_basis.bitangent * 0.65) * 0.16;
+        irradiance += sample_env_linear(normal - nb_basis.bitangent * 0.65) * 0.16;
+        let diffuse_ibl = irradiance * albedo;
+
+        // 5-tap roughness-cone specular reflection approximation.
+        let refl = reflect(-view_direction, normal);
+        let rb_basis = build_basis(refl);
+        let spread = roughness * roughness * 0.55;
+        var prefiltered = sample_env_linear(refl) * 0.36;
+        prefiltered += sample_env_linear(refl + rb_basis.tangent * spread) * 0.16;
+        prefiltered += sample_env_linear(refl - rb_basis.tangent * spread) * 0.16;
+        prefiltered += sample_env_linear(refl + rb_basis.bitangent * spread) * 0.16;
+        prefiltered += sample_env_linear(refl - rb_basis.bitangent * spread) * 0.16;
+        let brdf = env_brdf_approx(f0, roughness, ndotv);
+        let specular_ibl = prefiltered * brdf;
+
+        ambient = (kd_ibl * diffuse_ibl + specular_ibl) * global_ubo.pbr_params.z * ao;
+    } else {
+        ambient = pow(max(ambient_color.rgb, vec3f(0.0)), vec3f(2.2)) * albedo * ao;
+    }
+
+    let linear_hdr = clamp(ambient + lo, vec3f(0.0), vec3f(65000.0));
+    return pow(max(linear_hdr, vec3f(0.0)), vec3f(1.0 / 2.2));
+}
+
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
 	var out: VertexOutput; // create the output struct
@@ -203,16 +376,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         let view_dir_raw: vec3f = in.view_position - in.frag_position;
         let view_direction: vec3f = select(vec3f(0.0, 0.0, 1.0), normalize(view_dir_raw), dot(view_dir_raw, view_dir_raw) > 1e-6);
 
-        // Directional lighting calculation (preserves clamped diffuse alpha).
-        let dir_result = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.light_space_pos);
-        var total_rgb = dir_result.rgb;
+        if (global_ubo.pbr_params.x >= 0.5) {
+            let pbr_rgb = calculate_pbr(normal, view_direction, in.ambient, diff_samp, spec_samp.rgb, in.frag_position, in.light_space_pos);
+            color = vec4f(clamp(pbr_rgb, vec3f(0.0), vec3f(65000.0)), clamp(diff_samp.a, 0.0, 1.0));
+        } else {
+            // Directional lighting calculation (preserves clamped diffuse alpha).
+            let dir_result = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.light_space_pos);
+            var total_rgb = dir_result.rgb;
 
-        // Point lights add RGB radiance only so HDR alpha stays in [0, 1] for blending.
-        for (var i = 0; i < object_ubo.num_p_lights; i++) {
-            total_rgb += calculate_point_light(object_ubo.p_lights[i], normal, in.ambient, diff_samp, spec_samp, in.frag_position, view_direction).rgb;
+            // Point lights add RGB radiance only so HDR alpha stays in [0, 1] for blending.
+            for (var i = 0; i < object_ubo.num_p_lights; i++) {
+                total_rgb += calculate_point_light(object_ubo.p_lights[i], normal, in.ambient, diff_samp, spec_samp, in.frag_position, view_direction).rgb;
+            }
+
+            color = vec4f(max(total_rgb, vec3f(0.0)), clamp(dir_result.a, 0.0, 1.0));
         }
-
-        color = vec4f(max(total_rgb, vec3f(0.0)), clamp(dir_result.a, 0.0, 1.0));
     } else if (global_ubo.mode == 2) {
         color = vec4f(abs(normal), 1.0);
     }

@@ -364,6 +364,9 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     RENDERER_GRAPHICS_SETTINGS settings;
     settings.shadows_enabled = true;
     settings.bloom_enabled = true;
+    settings.pbr_enabled = true;
+    settings.ibl_enabled = true;
+    settings.ibl_intensity = 0.45f;
     settings.tonemap_mode = 0;
     settings.tonemap_exposure = 1.15f;
     settings.tonemap_gamma = 1.0f;
@@ -390,6 +393,7 @@ void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings) 
     if (clamped.tonemap_mode > 2) {
         clamped.tonemap_mode = 0;
     }
+    clamped.ibl_intensity = YCLAMP(clamped.ibl_intensity, 0.0f, 2.0f);
     clamped.tonemap_exposure = YCLAMP(clamped.tonemap_exposure, 0.05f, 10.0f);
     clamped.tonemap_gamma = YCLAMP(clamped.tonemap_gamma, 0.2f, 4.0f);
     clamped.bloom_threshold = YCLAMP(clamped.bloom_threshold, 0.0f, 10.0f);

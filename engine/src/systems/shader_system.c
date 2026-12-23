@@ -436,18 +436,26 @@ b8 add_sampler(SHADER* shader, SHADER_UNIFORM_CONFIG* config) {
             default_map.filter_magnify = TEXTURE_FILTER_MODE_NEAREST;
             default_map.filter_minify = TEXTURE_FILTER_MODE_NEAREST;
             default_map.repeat_u = default_map.repeat_v = default_map.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+            default_map.use = TEXTURE_USE_UNKNOWN;
+        } else if (config->type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER) {
+            default_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+            default_map.filter_minify = TEXTURE_FILTER_MODE_LINEAR;
+            default_map.repeat_u = default_map.repeat_v = default_map.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+            default_map.use = TEXTURE_USE_MAP_CUBEMAP;
         } else {
             default_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
             default_map.filter_minify = TEXTURE_FILTER_MODE_LINEAR;
             default_map.repeat_u = default_map.repeat_v = default_map.repeat_w = TEXTURE_REPEAT_REPEAT;
+            default_map.use = TEXTURE_USE_UNKNOWN;
         }
-        default_map.use = TEXTURE_USE_UNKNOWN;
 
         // Allocate a pointer assign the texture, and push into global texture maps.
         // NOTE: This allocation is only done for global texture maps.
         TEXTURE_MAP* map = yallocate_aligned(sizeof(TEXTURE_MAP), 8, MEMORY_TAG_RENDERER);
         *map = default_map;
-        map->texture = texture_system_get_default_texture();
+        map->texture = (config->type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER)
+            ? texture_system_get_default_cube_texture()
+            : texture_system_get_default_texture();
 
         if (!renderer_texture_map_resources_acquire(map)) {
             PRINT_ERROR("Failed to acquire resources for global texture map during shader creation.");

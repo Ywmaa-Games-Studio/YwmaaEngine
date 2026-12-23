@@ -492,6 +492,9 @@ YAPI b8 renderer_renderbuffer_draw(RENDER_BUFFER* buffer, u64 offset, u32 elemen
 typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 shadows_enabled;
     b8 bloom_enabled;
+    b8 pbr_enabled;
+    b8 ibl_enabled;
+    f32 ibl_intensity;
     u32 tonemap_mode;       // 0 = ACES Filmic, 1 = Reinhard, 2 = Off (Passthrough)
     f32 tonemap_exposure;
     f32 tonemap_gamma;

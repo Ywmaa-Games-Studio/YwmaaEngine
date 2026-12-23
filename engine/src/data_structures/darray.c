@@ -2,6 +2,7 @@
 
 #include "core/ymemory.h"
 #include "core/logger.h"
+#include <string.h>
 
 void* _darray_create(u64 length, u64 stride) {
     u64 header_size = DARRAY_FIELD_LENGTH * sizeof(u64);
@@ -80,12 +81,12 @@ void* _darray_pop_at(void* array, u64 index, void* dest) {
     u64 addr = (u64)array;
     ycopy_memory(dest, (void*)(addr + (index * stride)), stride);
 
-    // If not on the last element, snip out the entry and copy the rest inward.
+    // If not on the last element, snip out the entry and shift the rest inward.
     if (index != length - 1) {
-        ycopy_memory(
+        memmove(
             (void*)(addr + (index * stride)),
             (void*)(addr + ((index + 1) * stride)),
-            stride * (length - index));
+            stride * (length - index - 1));
     }
 
     _darray_field_set(array, DARRAY_LENGTH, length - 1);
@@ -105,9 +106,9 @@ void* _darray_insert_at(void* array, u64 index, void* value_ptr) {
 
     u64 addr = (u64)array;
 
-    // If not on the last element, copy the rest outward.
+    // If not on the last element, shift the rest outward.
     if (index != length - 1) {
-        ycopy_memory(
+        memmove(
             (void*)(addr + ((index + 1) * stride)),
             (void*)(addr + (index * stride)),
             stride * (length - index));

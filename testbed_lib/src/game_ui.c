@@ -131,6 +131,47 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
 
         ui_scroll_begin("gfx_scroll", 540.0f);
 
+#ifndef YPLATFORM_WEB
+        ui_label("Renderer backend (B: swap, R: rebuild)");
+        if (engine_renderer_backend_swap_supported()) {
+            const char* backend_names[2] = {"Vulkan", "WebGPU"};
+            E_RENDERER_BACKEND_API cur_api = renderer_get_backend_api();
+            i32 backend_idx = (cur_api == RENDERER_BACKEND_API_WEBGPU) ? 1 : 0;
+            if (ui_dropdown("gfx_backend", &backend_idx, backend_names, 2)) {
+                E_RENDERER_BACKEND_API target_api = (backend_idx == 1)
+                    ? RENDERER_BACKEND_API_WEBGPU
+                    : RENDERER_BACKEND_API_VULKAN;
+                if (target_api != cur_api) {
+                    engine_renderer_backend_swap_request(target_api);
+                }
+            }
+        } else {
+            ui_label("Backend: Vulkan (locked for XR)");
+        }
+        ui_row_begin("gfx_rebuild_row");
+        if (ui_button("Rebuild (R)##gfx_rebuild")) {
+            engine_renderer_rebuild_request();
+        }
+        ui_tooltip("Tear down and rebuild the active renderer backend mid-game");
+        if (ui_button("Test rebuild 10x##gfx_rebuild_10")) {
+            engine_renderer_rebuild_test_request(10);
+        }
+        ui_tooltip("Run 10 consecutive mid-game renderer rebuilds and report leaks");
+        ui_row_end();
+        u32 rb_count = 0, rb_fail = 0;
+        u64 rb_leaked = 0;
+        if (engine_renderer_last_rebuild_status(&rb_count, &rb_fail, &rb_leaked)) {
+            char rb_label[96];
+            string_format(
+                rb_label,
+                "Last rebuild: %ux %s (%llu B leaked)",
+                rb_count,
+                rb_fail == 0 ? "OK" : "FAIL",
+                (unsigned long long)rb_leaked);
+            ui_label(rb_label);
+        }
+#endif
+
         if (ui_checkbox("Directional shadows", &gfx.shadows_enabled)) {
             changed = true;
         }
@@ -212,12 +253,6 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
             state->sun_auto_rotate = false;
             changed = true;
         }
-#ifndef YPLATFORM_WEB
-        if (ui_button("Rebuild renderer##gfx_rebuild")) {
-            engine_renderer_rebuild_request();
-        }
-        ui_tooltip("Tear down and rebuild the active renderer backend mid-game");
-#endif
 
         ui_scroll_end();
 

@@ -88,8 +88,20 @@ YAPI void engine_request_redraw(void);
 YAPI void engine_renderer_rebuild_request(void);
 /** @brief Synchronously tears down and rebuilds GPU systems on the active backend. */
 YAPI b8 engine_renderer_rebuild_now(u64* out_leaked_bytes);
+/** @brief Schedules an N-rebuild interactive test at the end of the current frame (does not exit). */
+YAPI void engine_renderer_rebuild_test_request(u32 count);
+/** @brief Returns true if swapping renderer backends at runtime is supported on this platform/session. */
+YAPI b8 engine_renderer_backend_swap_supported(void);
+/** @brief Schedules a runtime renderer backend swap at the end of the current frame. */
+YAPI void engine_renderer_backend_swap_request(E_RENDERER_BACKEND_API target_api);
+/** @brief Synchronously swaps the active renderer backend (or rebuilds if target matches current). */
+YAPI b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_leaked_bytes);
 /** @brief Configures an automated N-rebuild stress test run that logs results and exits cleanly. */
 YAPI void engine_stress_rebuild_set(u32 count);
+/** @brief Configures an automated N-swap Vulkan<->WebGPU stress test run that logs results and exits cleanly. */
+YAPI void engine_stress_swap_set(u32 count);
+/** @brief Retrieves the outcome of the most recent rebuild/swap run, if any. */
+YAPI b8 engine_renderer_last_rebuild_status(u32* out_count, u32* out_failures, u64* out_max_leaked);
 #ifdef YPLATFORM_WEB
 YAPI struct APPLICATION* get_application_instance(void);
 #endif

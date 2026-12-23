@@ -4,6 +4,7 @@
 #include "version.h"
 
 #include "platform/platform.h"
+#include "platform/xr/platform_xr.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/event.h"
@@ -42,14 +43,25 @@ typedef struct ENGINE_STATE_T {
     b8 idle_rendering;
     u32 redraw_frames;
     b8 rebuild_requested;
+    u32 rebuild_test_requested_count;
+    b8 swap_requested;
+    E_RENDERER_BACKEND_API swap_target_api;
     u32 frame_count;
     u32 stress_rebuild_target;
     u32 stress_rebuild_post_frames;
     b8 stress_rebuild_done;
+    u32 stress_swap_target;
+    u32 stress_swap_post_frames;
+    b8 stress_swap_done;
+    b8 has_rebuild_status;
+    u32 last_rebuild_count;
+    u32 last_rebuild_failures;
+    u64 last_rebuild_max_leaked;
 } ENGINE_STATE_T;
 
 static ENGINE_STATE_T* engine_state;
 static u32 pending_stress_rebuild_count = 0;
+static u32 pending_stress_swap_count = 0;
 
 // Event handlers
 static b8 engine_on_event(u16 code, void* sender, void* listener_instance, EVENT_CONTEXT context);
@@ -91,10 +103,20 @@ b8 engine_create(APPLICATION* game_instance) {
     engine_state->idle_rendering = false;
     engine_state->redraw_frames = 4;
     engine_state->rebuild_requested = false;
+    engine_state->rebuild_test_requested_count = 0;
+    engine_state->swap_requested = false;
+    engine_state->swap_target_api = RENDERER_BACKEND_API_UNKNOWN;
     engine_state->frame_count = 0;
     engine_state->stress_rebuild_target = pending_stress_rebuild_count;
     engine_state->stress_rebuild_post_frames = 0;
     engine_state->stress_rebuild_done = false;
+    engine_state->stress_swap_target = pending_stress_swap_count;
+    engine_state->stress_swap_post_frames = 0;
+    engine_state->stress_swap_done = false;
+    engine_state->has_rebuild_status = false;
+    engine_state->last_rebuild_count = 0;
+    engine_state->last_rebuild_failures = 0;
+    engine_state->last_rebuild_max_leaked = 0;
 
     game_instance->app_config.renderer_plugin = game_instance->render_plugin;
 
@@ -256,10 +278,54 @@ b8 render_loop(void) {
         if (engine_state->rebuild_requested) {
             engine_state->rebuild_requested = false;
             u64 leaked = 0;
-            if (!engine_renderer_rebuild_now(&leaked)) {
+            b8 ok = engine_renderer_rebuild_now(&leaked);
+            engine_state->has_rebuild_status = true;
+            engine_state->last_rebuild_count = 1;
+            engine_state->last_rebuild_failures = ok ? 0 : 1;
+            engine_state->last_rebuild_max_leaked = leaked;
+            if (!ok) {
                 PRINT_ERROR("Mid-game renderer rebuild failed.");
             } else {
                 PRINT_INFO("Mid-game renderer rebuild completed (renderer bytes remaining at teardown: %llu).", (unsigned long long)leaked);
+            }
+        }
+
+        // Handle deferred interactive N-rebuild test request (stays running).
+        if (engine_state->rebuild_test_requested_count > 0) {
+            u32 count = engine_state->rebuild_test_requested_count;
+            engine_state->rebuild_test_requested_count = 0;
+            u32 failures = 0;
+            u64 max_leaked = 0;
+            for (u32 i = 0; i < count; ++i) {
+                u64 leaked = 0;
+                if (!engine_renderer_rebuild_now(&leaked)) {
+                    failures++;
+                }
+                if (leaked > max_leaked) {
+                    max_leaked = leaked;
+                }
+            }
+            engine_state->has_rebuild_status = true;
+            engine_state->last_rebuild_count = count;
+            engine_state->last_rebuild_failures = failures;
+            engine_state->last_rebuild_max_leaked = max_leaked;
+            PRINT_INFO("REBUILD_TEST_RESULT count=%u failures=%u max_leaked=%llu", count, failures, (unsigned long long)max_leaked);
+        }
+
+        // Handle deferred runtime renderer backend swap request.
+        if (engine_state->swap_requested) {
+            E_RENDERER_BACKEND_API target = engine_state->swap_target_api;
+            engine_state->swap_requested = false;
+            u64 leaked = 0;
+            b8 ok = engine_renderer_backend_swap_now(target, &leaked);
+            engine_state->has_rebuild_status = true;
+            engine_state->last_rebuild_count = 1;
+            engine_state->last_rebuild_failures = ok ? 0 : 1;
+            engine_state->last_rebuild_max_leaked = leaked;
+            if (!ok) {
+                PRINT_ERROR("Runtime renderer backend swap failed.");
+            } else {
+                PRINT_INFO("Runtime renderer backend swap completed (renderer bytes remaining at teardown: %llu).", (unsigned long long)leaked);
             }
         }
 
@@ -280,10 +346,48 @@ b8 render_loop(void) {
                 }
                 engine_state->stress_rebuild_done = true;
                 engine_state->stress_rebuild_post_frames = 0;
+                engine_state->has_rebuild_status = true;
+                engine_state->last_rebuild_count = count;
+                engine_state->last_rebuild_failures = failures;
+                engine_state->last_rebuild_max_leaked = max_leaked;
                 PRINT_INFO("STRESS_REBUILD_RESULT count=%u failures=%u max_leaked=%llu", count, failures, (unsigned long long)max_leaked);
             } else if (engine_state->stress_rebuild_done) {
                 engine_state->stress_rebuild_post_frames++;
                 if (engine_state->stress_rebuild_post_frames >= 2) {
+                    engine_state->is_running = false;
+                }
+            }
+        }
+
+        // Handle automated --stress-swap=<N> Vulkan<->WebGPU verification run.
+        if (engine_state->stress_swap_target > 0) {
+            if (!engine_state->stress_swap_done && engine_state->frame_count >= 2) {
+                u32 count = engine_state->stress_swap_target;
+                u32 failures = 0;
+                u64 max_leaked = 0;
+                for (u32 i = 0; i < count; ++i) {
+                    E_RENDERER_BACKEND_API current = renderer_get_backend_api();
+                    E_RENDERER_BACKEND_API next = (current == RENDERER_BACKEND_API_VULKAN)
+                        ? RENDERER_BACKEND_API_WEBGPU
+                        : RENDERER_BACKEND_API_VULKAN;
+                    u64 leaked = 0;
+                    if (!engine_renderer_backend_swap_now(next, &leaked)) {
+                        failures++;
+                    }
+                    if (leaked > max_leaked) {
+                        max_leaked = leaked;
+                    }
+                }
+                engine_state->stress_swap_done = true;
+                engine_state->stress_swap_post_frames = 0;
+                engine_state->has_rebuild_status = true;
+                engine_state->last_rebuild_count = count;
+                engine_state->last_rebuild_failures = failures;
+                engine_state->last_rebuild_max_leaked = max_leaked;
+                PRINT_INFO("STRESS_SWAP_RESULT count=%u failures=%u max_leaked=%llu", count, failures, (unsigned long long)max_leaked);
+            } else if (engine_state->stress_swap_done) {
+                engine_state->stress_swap_post_frames++;
+                if (engine_state->stress_swap_post_frames >= 2) {
                     engine_state->is_running = false;
                 }
             }
@@ -413,6 +517,175 @@ void engine_stress_rebuild_set(u32 count) {
     if (engine_state) {
         engine_state->stress_rebuild_target = count;
     }
+}
+
+void engine_stress_swap_set(u32 count) {
+    pending_stress_swap_count = count;
+    if (engine_state) {
+        engine_state->stress_swap_target = count;
+    }
+}
+
+void engine_renderer_rebuild_test_request(u32 count) {
+    if (engine_state && count > 0) {
+        engine_state->rebuild_test_requested_count = count;
+        engine_request_redraw();
+    }
+}
+
+b8 engine_renderer_backend_swap_supported(void) {
+#ifdef YPLATFORM_WEB
+    return false;
+#else
+    if (platform_xr_requested()) {
+        return false;
+    }
+    return true;
+#endif
+}
+
+void engine_renderer_backend_swap_request(E_RENDERER_BACKEND_API target_api) {
+    if (!engine_state) {
+        return;
+    }
+    engine_state->swap_target_api = target_api;
+    engine_state->swap_requested = true;
+    engine_request_redraw();
+}
+
+b8 engine_renderer_last_rebuild_status(u32* out_count, u32* out_failures, u64* out_max_leaked) {
+    if (!engine_state || !engine_state->has_rebuild_status) {
+        return false;
+    }
+    if (out_count) *out_count = engine_state->last_rebuild_count;
+    if (out_failures) *out_failures = engine_state->last_rebuild_failures;
+    if (out_max_leaked) *out_max_leaked = engine_state->last_rebuild_max_leaked;
+    return true;
+}
+
+typedef b8 (*PFN_renderer_plugin_create)(RENDERER_PLUGIN* out_plugin);
+
+b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_leaked_bytes) {
+    if (out_leaked_bytes) {
+        *out_leaked_bytes = 0;
+    }
+#ifdef YPLATFORM_WEB
+    (void)target_api;
+    PRINT_WARNING("engine_renderer_backend_swap_now: unsupported on Web.");
+    return false;
+#else
+    if (!engine_state) {
+        return false;
+    }
+    E_RENDERER_BACKEND_API current_api = renderer_get_backend_api();
+    if (target_api == current_api) {
+        return engine_renderer_rebuild_now(out_leaked_bytes);
+    }
+    if (platform_xr_requested()) {
+        PRINT_WARNING("engine_renderer_backend_swap_now: backend swap disabled while OpenXR is active (Vulkan only).");
+        return false;
+    }
+
+    const char* lib_name = 0;
+    if (target_api == RENDERER_BACKEND_API_VULKAN) {
+        lib_name = "vulkan_renderer";
+    } else if (target_api == RENDERER_BACKEND_API_WEBGPU) {
+        lib_name = "webgpu_renderer";
+    } else {
+        PRINT_ERROR("engine_renderer_backend_swap_now: unsupported target backend API (%d).", (int)target_api);
+        return false;
+    }
+
+    APPLICATION* app = engine_state->game_instance;
+
+    // 1. Quiesce GPU and drain async jobs.
+    renderer_device_wait_idle();
+    job_system_drain();
+
+    // 2. Snapshot runtime graphics settings & vsync flag.
+    RENDERER_GRAPHICS_SETTINGS saved_gfx = renderer_graphics_settings_get();
+    b8 saved_vsync = renderer_flag_enabled_get(RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT);
+
+    // 3. Release GPU resources held by CPU-persistent owners.
+    render_scene_gpu_release_all();
+    ui_text_gpu_release_all();
+    font_system_gpu_release();
+
+    // 4. Shut down GPU-lifetime systems and reset gpu_systems_allocator.
+    if (!systems_manager_shutdown_gpu_systems(&engine_state->sys_manager_state)) {
+        PRINT_ERROR("engine_renderer_backend_swap_now: failed to shut down GPU systems.");
+        return false;
+    }
+
+    // 5. Measure leaked renderer-tagged bytes after full GPU teardown.
+    u64 leaked = ymemory_get_renderer_usage();
+    if (out_leaked_bytes) {
+        *out_leaked_bytes = leaked;
+    }
+    if (leaked > 0) {
+        PRINT_WARNING(
+            "engine_renderer_backend_swap_now: %llu renderer-tagged bytes remaining (REN=%llu VK=%llu WGPU=%llu TEX=%llu MAT=%llu)!",
+            (unsigned long long)leaked,
+            (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_RENDERER),
+            (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_VULKAN),
+            (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_WEBGPU),
+            (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_TEXTURE),
+            (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_MATERIAL_INSTANCE));
+    }
+
+    // 6. Unload old renderer plugin library and load the target backend plugin.
+    platform_dynamic_library_unload(&app->renderer_library);
+    yzero_memory(&app->renderer_library, sizeof(DYNAMIC_LIBRARY));
+    yzero_memory(&app->render_plugin, sizeof(RENDERER_PLUGIN));
+
+    if (!platform_dynamic_library_load(lib_name, &app->renderer_library)) {
+        PRINT_ERROR("engine_renderer_backend_swap_now: failed to load '%s'.", lib_name);
+        return false;
+    }
+    if (!platform_dynamic_library_load_function("plugin_create", &app->renderer_library)) {
+        PRINT_ERROR("engine_renderer_backend_swap_now: failed to load plugin_create from '%s'.", lib_name);
+        return false;
+    }
+    PFN_renderer_plugin_create create_fn = (PFN_renderer_plugin_create)app->renderer_library.functions[0].pfn;
+    if (!create_fn(&app->render_plugin)) {
+        PRINT_ERROR("engine_renderer_backend_swap_now: plugin_create failed for '%s'.", lib_name);
+        return false;
+    }
+    app->app_config.renderer_plugin = app->render_plugin;
+    app->app_config.renderer_backend_api = target_api;
+
+    // 7. Re-initialize GPU-lifetime systems on the new backend.
+    if (!systems_manager_init_gpu_systems(
+            &engine_state->sys_manager_state,
+            &app->app_config,
+            (u32)engine_state->width,
+            (u32)engine_state->height)) {
+        PRINT_ERROR("engine_renderer_backend_swap_now: failed to re-initialize GPU systems on '%s'.", lib_name);
+        return false;
+    }
+
+    // 8. Restore graphics settings, vsync, and framebuffer size.
+    renderer_graphics_settings_set(&saved_gfx);
+    renderer_flag_enabled_set(RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT, saved_vsync);
+    renderer_on_resized((u16)engine_state->width, (u16)engine_state->height);
+
+    // 9. Re-hydrate CPU-persistent resource owners and drain newly queued GPU jobs.
+    b8 ok = true;
+    if (!font_system_gpu_rebuild()) {
+        ok = false;
+    }
+    if (!ui_text_gpu_rebuild_all()) {
+        ok = false;
+    }
+    if (!render_scene_gpu_rebuild_all()) {
+        ok = false;
+    }
+    job_system_drain();
+
+    engine_request_redraw();
+    PRINT_INFO("Swapped renderer backend to '%s'.", lib_name);
+    return ok;
+#endif
 }
 
 b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {

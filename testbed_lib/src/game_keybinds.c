@@ -209,6 +209,28 @@ void game_on_debug_vsync_toggle(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMA
     console_command_execute(cmd);
 }
 
+#ifndef YPLATFORM_WEB
+void game_on_renderer_rebuild(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
+    (void)key; (void)type; (void)modifiers; (void)user_data;
+    PRINT_INFO("Requesting mid-game renderer rebuild (R)...");
+    engine_renderer_rebuild_request();
+}
+
+void game_on_renderer_backend_swap(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
+    (void)key; (void)type; (void)modifiers; (void)user_data;
+    if (!engine_renderer_backend_swap_supported()) {
+        PRINT_WARNING("Runtime renderer backend swap is not supported in this session.");
+        return;
+    }
+    E_RENDERER_BACKEND_API current = renderer_get_backend_api();
+    E_RENDERER_BACKEND_API target = (current == RENDERER_BACKEND_API_VULKAN)
+        ? RENDERER_BACKEND_API_WEBGPU
+        : RENDERER_BACKEND_API_VULKAN;
+    PRINT_INFO("Requesting renderer backend swap (B) -> %s...", target == RENDERER_BACKEND_API_WEBGPU ? "WebGPU" : "Vulkan");
+    engine_renderer_backend_swap_request(target);
+}
+#endif
+
 void game_print_memory_metrics(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
     APPLICATION* game_instance = (APPLICATION*)user_data;
     TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
@@ -266,6 +288,10 @@ void game_setup_keymaps(APPLICATION* game_instance) {
     keymap_binding_add(&testbed_keymap, KEY_P, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_cam_position);
     keymap_binding_add(&testbed_keymap, KEY_V, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_vsync_toggle);
     keymap_binding_add(&testbed_keymap, KEY_M, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_print_memory_metrics);
+#ifndef YPLATFORM_WEB
+    keymap_binding_add(&testbed_keymap, KEY_R, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_renderer_rebuild);
+    keymap_binding_add(&testbed_keymap, KEY_B, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_renderer_backend_swap);
+#endif
 
     input_keymap_push(&testbed_keymap);
 

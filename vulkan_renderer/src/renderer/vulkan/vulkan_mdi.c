@@ -26,7 +26,7 @@ typedef struct VULKAN_MDI_POINT_LIGHT {
     Vector4 params;
 } VULKAN_MDI_POINT_LIGHT;
 
-/** @brief Exact std140 match with mdi_global_uniform_object in builtin.mdi.*.glsl (976 bytes). */
+/** @brief Exact std140 match with global_uniform_object in shader.wgsl (MDI) (976 bytes). */
 typedef struct VULKAN_MDI_GLOBAL_UBO {
     Matrice4 projection;
     Matrice4 view;
@@ -45,7 +45,7 @@ typedef struct VULKAN_MDI_GLOBAL_UBO {
     f32 pad2;
 } VULKAN_MDI_GLOBAL_UBO;
 
-/** @brief Exact std430 match with mdi_draw_data in builtin.mdi.*.glsl (96 bytes). */
+/** @brief Exact std430 match with draw_data in shader.wgsl (MDI) (96 bytes). */
 typedef struct VULKAN_MDI_DRAW_DATA {
     Matrice4 model;
     Vector4 diffuse_color;
@@ -162,36 +162,16 @@ static u32 vulkan_mdi_register_texture(VULKAN_CONTEXT* context, VULKAN_MDI_STATE
     return slot;
 }
 
-static VkShaderModule vulkan_mdi_compile_stage(VULKAN_CONTEXT* context, const char* file_name, glslang_stage_t stage) {
-    RESOURCE text_resource;
-    if (!resource_system_load(file_name, RESOURCE_TYPE_TEXT, 0, &text_resource)) {
-        PRINT_ERROR("vulkan_mdi: unable to read shader '%s'.", file_name);
-        return VK_NULL_HANDLE;
-    }
-    SpirVBinary spirv = compileShaderToSPIRV_Vulkan(
-        stage,
-        (const char*)text_resource.data,
-        file_name,
-        context->api_version_minor);
-    resource_system_unload(&text_resource);
-    if (spirv.size == 0 || !spirv.words) {
-        PRINT_ERROR("vulkan_mdi: failed to compile shader '%s'.", file_name);
-        return VK_NULL_HANDLE;
-    }
-
-    VkShaderModuleCreateInfo module_info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    module_info.codeSize = (size_t)spirv.size;
-    module_info.pCode = spirv.words;
-
-    VkShaderModule module = VK_NULL_HANDLE;
-    VkResult res = vkCreateShaderModule(context->device.logical_device, &module_info, context->allocator, &module);
-    spirv_binary_free(&spirv);
-    if (!vulkan_result_is_success(res)) {
-        PRINT_ERROR("vulkan_mdi: vkCreateShaderModule failed for '%s': %s", file_name, vulkan_result_string(res, true));
-        return VK_NULL_HANDLE;
-    }
-    return module;
-}
+// Where the MDI variant of shader.wgsl finds its resources, see the set layouts in vulkan_mdi_init.
+static const YNAGA_BINDING vulkan_mdi_world_bindings[] = {
+    // {group, binding, set, vulkan_binding}: a sampler and its texture share one descriptor.
+    {2, 6, 0, 1}, {2, 7, 0, 1},    // shadow_map
+    {2, 8, 0, 2}, {2, 9, 0, 2},    // env_cubemap
+    {2, 10, 0, 3}, {2, 11, 0, 3},  // irradiance_map
+    {2, 12, 0, 4}, {2, 13, 0, 4},  // prefilter_map
+    {2, 14, 0, 5}, {2, 15, 0, 5},  // brdf_lut
+    {1, 0, 1, 0}, {1, 1, 1, 0},    // bindless textures
+};
 
 static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
     if (!context->mdi_state) {
@@ -322,8 +302,9 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
     }
 
     // Compile shaders & build graphics pipeline.
-    VkShaderModule vert_mod = vulkan_mdi_compile_stage(context, "shaders/builtin.mdi.vertex.glsl", GLSLANG_STAGE_VERTEX);
-    VkShaderModule frag_mod = vulkan_mdi_compile_stage(context, "shaders/builtin.mdi.fragment.glsl", GLSLANG_STAGE_FRAGMENT);
+    u32 binding_count = sizeof(vulkan_mdi_world_bindings) / sizeof(vulkan_mdi_world_bindings[0]);
+    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/shader.wgsl", YNAGA_STAGE_VERTEX, "vs_main", "VULKAN MDI", vulkan_mdi_world_bindings, binding_count);
+    VkShaderModule frag_mod = vulkan_wgsl_module_create(context, "shaders/shader.wgsl", YNAGA_STAGE_FRAGMENT, "fs_main", "VULKAN MDI", vulkan_mdi_world_bindings, binding_count);
     if (!vert_mod || !frag_mod) {
         if (vert_mod) {
             vkDestroyShaderModule(device, vert_mod, alloc);
@@ -339,11 +320,11 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = vert_mod;
-    stages[0].pName = "main";
+    stages[0].pName = "vs_main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = frag_mod;
-    stages[1].pName = "main";
+    stages[1].pName = "fs_main";
 
     VkVertexInputAttributeDescription attrs[5];
     yzero_memory(attrs, sizeof(attrs));
@@ -699,7 +680,7 @@ static b8 vulkan_mdi_shadow_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pas
         goto fail;
     }
 
-    VkShaderModule vert_mod = vulkan_mdi_compile_stage(context, "shaders/builtin.shadow.mdi.vertex.glsl", GLSLANG_STAGE_VERTEX);
+    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/shadow.wgsl", YNAGA_STAGE_VERTEX, "vs_main", "VULKAN MDI", 0, 0);
     if (!vert_mod) {
         goto fail;
     }
@@ -707,7 +688,7 @@ static b8 vulkan_mdi_shadow_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pas
     VkPipelineShaderStageCreateInfo stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
     stage.module = vert_mod;
-    stage.pName = "main";
+    stage.pName = "vs_main";
 
     VkVertexInputAttributeDescription attrs[5];
     yzero_memory(attrs, sizeof(attrs));
@@ -919,8 +900,8 @@ static b8 vulkan_instanced_cubes_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS
         goto fail;
     }
 
-    VkShaderModule vert_mod = vulkan_mdi_compile_stage(context, "shaders/builtin.cube_instanced.vertex.glsl", GLSLANG_STAGE_VERTEX);
-    VkShaderModule frag_mod = vulkan_mdi_compile_stage(context, "shaders/builtin.cube_instanced.fragment.glsl", GLSLANG_STAGE_FRAGMENT);
+    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/builtin.cube_instanced.wgsl", YNAGA_STAGE_VERTEX, "vs_main", "VULKAN", 0, 0);
+    VkShaderModule frag_mod = vulkan_wgsl_module_create(context, "shaders/builtin.cube_instanced.wgsl", YNAGA_STAGE_FRAGMENT, "fs_main", "VULKAN", 0, 0);
     if (!vert_mod || !frag_mod) {
         if (vert_mod) vkDestroyShaderModule(device, vert_mod, alloc);
         if (frag_mod) vkDestroyShaderModule(device, frag_mod, alloc);
@@ -932,11 +913,11 @@ static b8 vulkan_instanced_cubes_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = vert_mod;
-    stages[0].pName = "main";
+    stages[0].pName = "vs_main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = frag_mod;
-    stages[1].pName = "main";
+    stages[1].pName = "fs_main";
 
     VkVertexInputAttributeDescription attrs[2];
     yzero_memory(attrs, sizeof(attrs));

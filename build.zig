@@ -504,94 +504,6 @@ pub fn build(b: *std.Build) !void {
             }
         }
 
-        const glslang_lib = b.addLibrary(.{
-            .name = "glslang_compiler",
-            .linkage = .dynamic, // make it a shared library
-            .root_module = b.createModule(.{
-                .target = target,
-                .optimize = optimize,
-                .link_libc = true,
-                .link_libcpp = true,
-            }),
-        });
-
-        glslang_lib.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang" });
-        glslang_lib.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/glslang" });
-        glslang_lib.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/SPIRV" });
-        glslang_lib.root_module.addCSourceFiles(.{
-            .files = &[_][]const u8{
-                //"thirdparty/glslang/glslang/Include/glslang_c_interface.h"
-                //cinterface
-                "vulkan_renderer/thirdparty/glslang/glslang/CInterface/glslang_c_interface.cpp",
-
-                //Codegen
-                "vulkan_renderer/thirdparty/glslang/glslang/GenericCodeGen/Link.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/GenericCodeGen/CodeGen.cpp",
-
-                //Preprocessor
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/preprocessor/Pp.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/preprocessor/PpAtom.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/preprocessor/PpContext.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/preprocessor/PpScanner.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/preprocessor/PpTokens.cpp",
-
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/limits.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/linkValidate.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/parseConst.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/ParseContextBase.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/ParseHelper.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/PoolAlloc.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/reflection.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/RemoveTree.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/Scan.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/ShaderLang.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/SpirvIntrinsics.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/SymbolTable.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/Versions.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/Intermediate.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/Constant.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/attribute.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/glslang_tab.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/InfoSink.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/Initialize.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/intermOut.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/IntermTraverse.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/propagateNoContraction.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/MachineIndependent/iomapper.cpp",
-
-                //OsDependent
-                switch (target.result.os.tag) {
-                    .linux => "vulkan_renderer/thirdparty/glslang/glslang/OSDependent/Unix/ossource.cpp",
-                    .macos => "vulkan_renderer/thirdparty/glslang/glslang/OSDependent/Unix/ossource.cpp",
-                    .windows => "vulkan_renderer/thirdparty/glslang/glslang/OSDependent/Windows/ossource.cpp",
-                    else => return error.UnsupportedOs,
-                },
-
-                "vulkan_renderer/thirdparty/glslang/glslang/ResourceLimits/resource_limits_c.cpp",
-                "vulkan_renderer/thirdparty/glslang/glslang/ResourceLimits/ResourceLimits.cpp",
-
-                //SPIRV backend
-                "vulkan_renderer/thirdparty/glslang/SPIRV/CInterface/spirv_c_interface.cpp",
-                "vulkan_renderer/thirdparty/glslang/SPIRV/GlslangToSpv.cpp",
-                "vulkan_renderer/thirdparty/glslang/SPIRV/SpvPostProcess.cpp",
-                "vulkan_renderer/thirdparty/glslang/SPIRV/SPVRemapper.cpp",
-                "vulkan_renderer/thirdparty/glslang/SPIRV/SpvTools.cpp",
-                "vulkan_renderer/thirdparty/glslang/SPIRV/SpvBuilder.cpp",
-                "vulkan_renderer/thirdparty/glslang/SPIRV/Logger.cpp",
-                "vulkan_renderer/thirdparty/glslang/SPIRV/InReadableOrder.cpp",
-                "vulkan_renderer/thirdparty/glslang/SPIRV/doc.cpp",
-            },
-            .flags = &[_][]const u8{},
-        });
-        if (is_android) {
-            // zig-android-sdk swaps Zig's libc++ for the NDK's libc++abi, so the rest of libc++ comes from the NDK too.
-            glslang_lib.root_module.linkSystemLibrary("c++_static", .{ .preferred_link_mode = .static });
-        }
-        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang" });
-        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/glslang" });
-        vulkan_plugin.root_module.addIncludePath(.{ .cwd_relative = "vulkan_renderer/thirdparty/glslang/SPIRV" });
-        vulkan_plugin.root_module.linkLibrary(glslang_lib);
-
         // naga: compiles WGSL shaders to SPIR-V. Prebuilt, see vulkan_renderer/thirdparty/naga/README.md
         const naga_dir = nagaLibDir(target) orelse @panic("No prebuilt naga library for this target, see vulkan_renderer/thirdparty/naga/README.md");
         vulkan_plugin.root_module.addObjectFile(b.path(b.fmt("vulkan_renderer/thirdparty/naga/bin/{s}/libynaga.a", .{naga_dir})));
@@ -620,14 +532,13 @@ pub fn build(b: *std.Build) !void {
         exe.root_module.linkLibrary(libengine);
 
         if (android_apk) |apk| {
-            // Linked libraries (engine, glslang) are packaged automatically,
+            // Linked libraries (engine) are packaged automatically,
             // the dynamically loaded ones are added explicitly.
             apk.addArtifact(exe);
             apk.addArtifact(vulkan_plugin);
             apk.addArtifact(webgpu_plugin);
             apk.addArtifact(testbed_lib);
         } else {
-            b.installArtifact(glslang_lib); //use this when the glslang_lib is compiled as a shared library
             b.installArtifact(vulkan_plugin); //use this when the vulkan_plugin is compiled as a shared library
             b.installArtifact(libengine); //use this when the engine is compiled as a shared library
             b.installArtifact(exe);

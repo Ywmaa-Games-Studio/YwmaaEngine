@@ -1,4 +1,4 @@
-// UI boxes, glyphs and images. Keep in step with builtin.uiboxshader.*.glsl.
+// UI boxes, glyphs and images.
 
 struct VertexInput {
     @location(0) position: vec2f,
@@ -22,20 +22,33 @@ struct global_uniform_object {
     projection: mat4x4<f32>,
     view: mat4x4<f32>,
 };
-// Local (model) and instance (diffuse_color) uniforms share one buffer on WebGPU.
+// model is a push constant on Vulkan. WebGPU keeps it in the same buffer as the instance uniforms.
 struct object_uniform_object {
+#ifdef WEBGPU
     model: mat4x4<f32>,
+#endif
     diffuse_color: vec4f,
 };
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
 @group(1) @binding(0) var<uniform> object_ubo: object_uniform_object;
+#ifdef VULKAN
+struct push_constants {
+    model: mat4x4<f32>,
+};
+var<immediate> model_ubo: push_constants;  // Push constants.
+#endif
 @group(2) @binding(0) var diffuse_sampler: sampler;
 @group(2) @binding(1) var diffuse_texture: texture_2d<f32>;
 
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
-    out.position = global_ubo.projection * global_ubo.view * object_ubo.model * vec4f(in.position, 0.0, 1.0);
+#ifdef VULKAN
+    let model = model_ubo.model;
+#else
+    let model = object_ubo.model;
+#endif
+    out.position = global_ubo.projection * global_ubo.view * model * vec4f(in.position, 0.0, 1.0);
     out.tex_coord = in.texcoord;
     out.color = in.color;
     out.rect = in.rect;

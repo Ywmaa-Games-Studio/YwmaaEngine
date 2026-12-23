@@ -1,3 +1,6 @@
+// World material: PBR and Blinn-Phong lighting, cascaded shadows and image based lighting.
+// Used by WebGPU, by Vulkan's per-object path (VULKAN) and by Vulkan's bindless multi-draw path (VULKAN MDI).
+
 struct VertexInput {
     @builtin(vertex_index) vertex_index: u32,
     @location(0) position: vec3f,
@@ -17,6 +20,9 @@ struct VertexOutput {
     @location(5) color: vec4f,
     @location(6) tangent: vec3f,
     @location(7) view_depth: f32,
+#ifdef MDI
+    @location(8) @interpolate(flat) draw_id: u32,
+#endif
 };
 
 struct global_uniform_object {
@@ -32,10 +38,13 @@ struct global_uniform_object {
     mode: u32,
     // x = pbr_enabled, y = ibl_enabled, z = ibl_intensity, w = debug_shadow_cascades
     pbr_params: vec4f,
+#ifdef MDI
+    // Lights are the same for every draw, so they live here instead of in object_ubo.
+    dir_light: directional_light,
+    p_lights: array<point_light, MAX_POINT_LIGHTS>,
+    num_p_lights: i32,
+#endif
 };
-//struct model_uniform_object {
-//    model: mat4x4<f32>,
-//};
 
 const MAX_POINT_LIGHTS = 10;
 const PI: f32 = 3.14159265359;
@@ -57,23 +66,50 @@ struct point_light {
     padding: f32,
 };
 
-struct object_uniform_object {
+#ifdef MDI
+struct draw_data {
     model: mat4x4<f32>,
+    diffuse_color: vec4f,
+    // Indices into the bindless textures.
+    diffuse_tex: u32,
+    specular_tex: u32,
+    normal_tex: u32,
+    shiness: f32,
+};
+#else
+// model is a push constant on Vulkan. WebGPU keeps it in the same buffer as the instance uniforms.
+struct object_uniform_object {
+#ifdef WEBGPU
+    model: mat4x4<f32>,
+#endif
     diffuse_color: vec4f,
     dir_light: directional_light,
     p_lights: array<point_light, MAX_POINT_LIGHTS>,
     num_p_lights: i32,
     shiness: f32,
 };
+#endif
 
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
+#ifdef MDI
+@group(0) @binding(6) var<storage, read> draws: array<draw_data>;
+@group(1) @binding(0) var bindless_samplers: binding_array<sampler, 2048>;
+@group(1) @binding(1) var bindless_textures: binding_array<texture_2d<f32>, 2048>;
+#else
 @group(1) @binding(0) var<uniform> object_ubo: object_uniform_object;
+#ifdef VULKAN
+struct push_constants {
+    model: mat4x4<f32>,
+};
+var<immediate> model_ubo: push_constants;  // Push constants.
+#endif
 @group(2) @binding(0) var diffuse_sampler: sampler;
 @group(2) @binding(1) var diffuse_texture: texture_2d<f32>;
 @group(2) @binding(2) var specular_sampler: sampler;
 @group(2) @binding(3) var specular_texture: texture_2d<f32>;
 @group(2) @binding(4) var normal_sampler: sampler;
 @group(2) @binding(5) var normal_texture: texture_2d<f32>;
+#endif
 @group(2) @binding(6) var shadow_sampler: sampler;
 @group(2) @binding(7) var shadow_map: texture_depth_2d;
 @group(2) @binding(8) var env_sampler: sampler;
@@ -84,8 +120,6 @@ struct object_uniform_object {
 @group(2) @binding(13) var prefilter_map: texture_cube<f32>;
 @group(2) @binding(14) var brdf_lut_sampler: sampler;
 @group(2) @binding(15) var brdf_lut: texture_2d<f32>;
-
-//var<push_constant> push_constants: model_uniform_object;
 
 
 fn select_shadow_cascade(view_depth: f32) -> i32 {
@@ -175,15 +209,15 @@ fn calculate_shadow(frag_position: vec3f, view_depth: f32, normal: vec3f, light_
     return s0;
 }
 
-fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, view_direction: vec3f, frag_position: vec3f, view_depth: f32) -> vec4f {
+fn calculate_directional_light(diffuse_color: vec4f, material_shiness: f32, light: directional_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, view_direction: vec3f, frag_position: vec3f, view_depth: f32) -> vec4f {
     let diffuse_factor: f32 = max(dot(normal, -light.direction.xyz), 0.0);
 
     let half_raw: vec3f = view_direction - light.direction.xyz;
     let half_direction: vec3f = select(normal, normalize(half_raw), dot(half_raw, half_raw) > 1e-6);
-    let shiness: f32 = max(object_ubo.shiness, 1.0);
+    let shiness: f32 = max(material_shiness, 1.0);
     let specular_factor: f32 = pow(max(dot(half_direction, normal), 0.0), shiness);
 
-    var ambient: vec3f = ambient_color.rgb * object_ubo.diffuse_color.rgb;
+    var ambient: vec3f = ambient_color.rgb * diffuse_color.rgb;
     var diffuse: vec3f = light.color.rgb * diffuse_factor;
     var specular: vec3f = light.color.rgb * specular_factor;
     
@@ -197,14 +231,14 @@ fn calculate_directional_light(light: directional_light, normal: vec3f, ambient_
     return vec4f(max(ambient + (diffuse + specular) * (1.0 - shadow), vec3f(0.0)), clamp(diff_samp.a, 0.0, 1.0));
 }
 
-fn calculate_point_light(light: point_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, frag_position: vec3f, view_direction: vec3f) -> vec4f {
+fn calculate_point_light(material_shiness: f32, light: point_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, frag_position: vec3f, view_direction: vec3f) -> vec4f {
     let light_vec: vec3f = light.position.xyz - frag_position;
     let distance: f32 = length(light_vec);
     let light_direction: vec3f = select(vec3f(0.0, 1.0, 0.0), light_vec / distance, distance > 1e-4);
     let diff: f32 = max(dot(normal, light_direction), 0.0);
 
     let reflect_direction: vec3f = reflect(-light_direction, normal);
-    let shiness: f32 = max(object_ubo.shiness, 1.0);
+    let shiness: f32 = max(material_shiness, 1.0);
     let spec: f32 = pow(max(dot(view_direction, reflect_direction), 0.0), shiness);
 
     // Calculate attenuation, or light falloff over distance.
@@ -281,8 +315,8 @@ fn evaluate_pbr_light(radiance: vec3f, l: vec3f, n: vec3f, v: vec3f, albedo: vec
     return (kd * albedo / PI + specular) * radiance * ndotl;
 }
 
-fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec3f, frag_position: vec3f, view_depth: f32) -> vec3f {
-    let base_srgb = select(vec3f(0.8), diff_samp.rgb * object_ubo.diffuse_color.rgb, global_ubo.mode == 0);
+fn calculate_pbr(diffuse_color: vec4f, material_shiness: f32, normal: vec3f, view_direction: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec3f, frag_position: vec3f, view_depth: f32) -> vec3f {
+    let base_srgb = select(vec3f(0.8), diff_samp.rgb * diffuse_color.rgb, global_ubo.mode == 0);
     let albedo = pow(max(base_srgb, vec3f(0.0)), vec3f(2.2));
 
     var roughness: f32 = 0.65;
@@ -300,7 +334,7 @@ fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, dif
             ao = 1.0;
             let spec_max = max(spec_samp.r, max(spec_samp.g, spec_samp.b));
             if (spec_max < 0.01) {
-                let s = max(object_ubo.shiness, 0.0);
+                let s = max(material_shiness, 0.0);
                 roughness = select(clamp(sqrt(2.0 / (s + 2.0)), 0.15, 0.92), clamp(1.0 - s, 0.08, 0.95), s <= 1.0);
             } else {
                 roughness = clamp(1.0 - spec_samp.g * 0.75, 0.12, 0.92);
@@ -308,27 +342,32 @@ fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, dif
         }
     }
 
+#ifdef MDI
+    let lights = &global_ubo;
+#else
+    let lights = &object_ubo;
+#endif
     let f0 = mix(vec3f(0.04), albedo, metallic);
-    let shadow = calculate_shadow(frag_position, view_depth, normal, object_ubo.dir_light.direction.xyz);
+    let shadow = calculate_shadow(frag_position, view_depth, normal, (*lights).dir_light.direction.xyz);
 
     var lo = vec3f(0.0);
     // Directional light
-    let dir_l_raw = -object_ubo.dir_light.direction.xyz;
+    let dir_l_raw = -(*lights).dir_light.direction.xyz;
     let dir_l = select(vec3f(0.0, 1.0, 0.0), normalize(dir_l_raw), dot(dir_l_raw, dir_l_raw) > 1e-6);
-    let dir_radiance = max(object_ubo.dir_light.color.rgb, vec3f(0.0)) * 2.5;
+    let dir_radiance = max((*lights).dir_light.color.rgb, vec3f(0.0)) * 2.5;
     lo += evaluate_pbr_light(dir_radiance, dir_l, normal, view_direction, albedo, metallic, roughness, f0) * (1.0 - shadow);
 
     // Point lights
-    for (var i = 0; i < object_ubo.num_p_lights; i++) {
-        let light_vec = object_ubo.p_lights[i].position.xyz - frag_position;
+    for (var i = 0; i < (*lights).num_p_lights; i++) {
+        let light_vec = (*lights).p_lights[i].position.xyz - frag_position;
         let dist = length(light_vec);
         let l = select(vec3f(0.0, 1.0, 0.0), light_vec / dist, dist > 1e-4);
         let attenuation = 1.0 / max(
-            object_ubo.p_lights[i].constant +
-            object_ubo.p_lights[i].linear * dist +
-            object_ubo.p_lights[i].quadratic * (dist * dist),
+            (*lights).p_lights[i].constant +
+            (*lights).p_lights[i].linear * dist +
+            (*lights).p_lights[i].quadratic * (dist * dist),
             1e-4);
-        let radiance = max(object_ubo.p_lights[i].color.rgb, vec3f(0.0)) * 2.5 * attenuation;
+        let radiance = max((*lights).p_lights[i].color.rgb, vec3f(0.0)) * 2.5 * attenuation;
         lo += evaluate_pbr_light(radiance, l, normal, view_direction, albedo, metallic, roughness, f0);
     }
 
@@ -366,21 +405,34 @@ fn calculate_pbr(normal: vec3f, view_direction: vec3f, ambient_color: vec4f, dif
 }
 
 @vertex
+#ifdef MDI
+fn vs_main(in: VertexInput, @builtin(instance_index) draw_id: u32) -> VertexOutput {
+    let model = draws[draw_id].model;
+#else
 fn vs_main(in: VertexInput) -> VertexOutput {
-	var out: VertexOutput; // create the output struct
+#ifdef VULKAN
+    let model = model_ubo.model;
+#else
+    let model = object_ubo.model;
+#endif
+#endif
+    var out: VertexOutput;
+#ifdef MDI
+    out.draw_id = draw_id;
+#endif
 
-	out.position = global_ubo.projection * global_ubo.view * object_ubo.model * vec4f(in.position, 1.0); // same as what we used to directly return
+	out.position = global_ubo.projection * global_ubo.view * model * vec4f(in.position, 1.0);
 
     out.tex_coord = in.texcoord;
     out.color = in.color;
 
 	// Fragment position in world space.
-	out.frag_position = (object_ubo.model * vec4f(in.position, 1.0)).rgb;
+	out.frag_position = (model * vec4f(in.position, 1.0)).rgb;
 	// Copy the normal over.
     let m3_model = mat3x3<f32>(
-        object_ubo.model[0].xyz,
-        object_ubo.model[1].xyz,
-        object_ubo.model[2].xyz,
+        model[0].xyz,
+        model[1].xyz,
+        model[2].xyz,
     );
     out.normal = normalize(m3_model * in.normal);
 	out.tangent = normalize(m3_model * in.tangent);
@@ -393,6 +445,16 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+#ifdef MDI
+    let draw = draws[in.draw_id];
+    let diffuse_color = draw.diffuse_color;
+    let shiness = draw.shiness;
+    let lights = &global_ubo;
+#else
+    let diffuse_color = object_ubo.diffuse_color;
+    let shiness = object_ubo.shiness;
+    let lights = &object_ubo;
+#endif
     var TBN : mat3x3<f32>;
 
     var normal : vec3f = in.normal;
@@ -402,9 +464,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     TBN = mat3x3<f32>(tangent, bitangent, normal);
 
     // Sample maps once in uniform control flow before lighting calculations.
-    var local_normal : vec3f = 2.0 * textureSample(normal_texture, normal_sampler, in.tex_coord).rgb - 1.0;
-    var diff_samp : vec4f = textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
-    var spec_samp : vec4f = textureSample(specular_texture, specular_sampler, in.tex_coord);
+#ifdef MDI
+    let normal_samp = textureSample(bindless_textures[draw.normal_tex], bindless_samplers[draw.normal_tex], in.tex_coord);
+    let diff_samp = textureSample(bindless_textures[draw.diffuse_tex], bindless_samplers[draw.diffuse_tex], in.tex_coord);
+    let spec_samp = textureSample(bindless_textures[draw.specular_tex], bindless_samplers[draw.specular_tex], in.tex_coord);
+#else
+    let normal_samp = textureSample(normal_texture, normal_sampler, in.tex_coord);
+    let diff_samp = textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
+    let spec_samp = textureSample(specular_texture, specular_sampler, in.tex_coord);
+#endif
+    let local_normal = 2.0 * normal_samp.rgb - 1.0;
     let mapped_normal : vec3f = TBN * local_normal;
     if (dot(mapped_normal, mapped_normal) > 1e-6) {
         normal = normalize(mapped_normal);
@@ -420,16 +489,16 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         let view_direction: vec3f = select(vec3f(0.0, 0.0, 1.0), normalize(view_dir_raw), dot(view_dir_raw, view_dir_raw) > 1e-6);
 
         if (global_ubo.pbr_params.x >= 0.5) {
-            let pbr_rgb = calculate_pbr(normal, view_direction, in.ambient, diff_samp, spec_samp.rgb, in.frag_position, in.view_depth);
+            let pbr_rgb = calculate_pbr(diffuse_color, shiness, normal, view_direction, in.ambient, diff_samp, spec_samp.rgb, in.frag_position, in.view_depth);
             color = vec4f(clamp(pbr_rgb, vec3f(0.0), vec3f(65000.0)), clamp(diff_samp.a, 0.0, 1.0));
         } else {
             // Directional lighting calculation (preserves clamped diffuse alpha).
-            let dir_result = calculate_directional_light(object_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.frag_position, in.view_depth);
+            let dir_result = calculate_directional_light(diffuse_color, shiness, (*lights).dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.frag_position, in.view_depth);
             var total_rgb = dir_result.rgb;
 
             // Point lights add RGB radiance only so HDR alpha stays in [0, 1] for blending.
-            for (var i = 0; i < object_ubo.num_p_lights; i++) {
-                total_rgb += calculate_point_light(object_ubo.p_lights[i], normal, in.ambient, diff_samp, spec_samp, in.frag_position, view_direction).rgb;
+            for (var i = 0; i < (*lights).num_p_lights; i++) {
+                total_rgb += calculate_point_light(shiness, (*lights).p_lights[i], normal, in.ambient, diff_samp, spec_samp, in.frag_position, view_direction).rgb;
             }
 
             color = vec4f(max(total_rgb, vec3f(0.0)), clamp(dir_result.a, 0.0, 1.0));

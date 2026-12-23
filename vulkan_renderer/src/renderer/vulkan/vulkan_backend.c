@@ -83,7 +83,6 @@ static i32 find_memory_index(VULKAN_CONTEXT* context, u32 type_filter, u32 prope
 static void create_command_buffers(VULKAN_CONTEXT* context);
 static b8 recreate_swapchain(VULKAN_CONTEXT* context);
 static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, VULKAN_SHADER_STAGE_CONFIG config, VULKAN_SHADER_STAGE* shader_stage);
-static b8 vulkan_is_wgsl_file(const char* file_name);
 static b8 vulkan_buffer_copy_range_internal(VULKAN_CONTEXT* context, VkBuffer source, u64 source_offset, VkBuffer dest, u64 dest_offset, u64 size);
 
 #if YVULKAN_USE_CUSTOM_ALLOCATOR == 1
@@ -1838,9 +1837,8 @@ b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER* shader,
 
         // Add a binding for Samplers if used.
         if (internal_shader->instance_uniform_sampler_count > 0) {
-            // GLSL shaders read one array binding, WGSL ones have a variable, so a binding, per texture.
-            b8 is_wgsl = internal_shader->config.stage_count > 0 && vulkan_is_wgsl_file(internal_shader->config.stages[0].file_name);
-            u8 sampler_binding_count = is_wgsl ? internal_shader->instance_uniform_sampler_count : 1;
+            // One binding per texture.
+            u8 sampler_binding_count = internal_shader->instance_uniform_sampler_count;
             if (set_config->binding_count + sampler_binding_count > VULKAN_SHADER_MAX_BINDINGS) {
                 PRINT_ERROR("vulkan_renderer_shader_create: instance descriptor bindings (%u) exceed max %u.", set_config->binding_count + sampler_binding_count, VULKAN_SHADER_MAX_BINDINGS);
                 return false;
@@ -1849,7 +1847,7 @@ b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER* shader,
             for (u8 s = 0; s < sampler_binding_count; ++s) {
                 u8 binding_index = set_config->binding_count;
                 set_config->bindings[binding_index].binding = binding_index;
-                set_config->bindings[binding_index].descriptorCount = is_wgsl ? 1 : internal_shader->instance_uniform_sampler_count;
+                set_config->bindings[binding_index].descriptorCount = 1;
                 set_config->bindings[binding_index].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 set_config->bindings[binding_index].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
                 set_config->binding_count++;
@@ -3485,7 +3483,6 @@ b8 vulkan_renderer_draw_indexed_indirect(RENDERER_PLUGIN* plugin, RENDER_BUFFER*
 }
 
 #include "vulkan_shader_compiler.h"
-#include "renderer/shader_preprocessor.h"
 
 static b8 vulkan_file_has_extension(const char* file_name, const char* extension) {
     u64 length = string_length(file_name);
@@ -3496,10 +3493,6 @@ static b8 vulkan_file_has_extension(const char* file_name, const char* extension
 // True for precompiled SPIR-V stages, which skip the shader compilers.
 static b8 vulkan_is_spirv_file(const char* file_name) {
     return vulkan_file_has_extension(file_name, ".spv");
-}
-
-static b8 vulkan_is_wgsl_file(const char* file_name) {
-    return vulkan_file_has_extension(file_name, ".wgsl");
 }
 
 /**
@@ -3592,78 +3585,23 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, V
         return true;
     }
 
-    // Read the resource.
-    RESOURCE text_resource;
-    if (!resource_system_load(config.file_name, RESOURCE_TYPE_TEXT, 0, &text_resource)) {
-        PRINT_ERROR("Unable to read shader module: %s.", config.file_name);
+    if (!vulkan_file_has_extension(config.file_name, ".wgsl")) {
+        PRINT_ERROR("Unsupported Vulkan shader file '%s', expected .wgsl or .spv.", config.file_name);
         return false;
     }
-    glslang_stage_t glslang_stage = GLSLANG_STAGE_VERTEX;
-    switch (config.stage) {
-        case VK_SHADER_STAGE_VERTEX_BIT:
-            glslang_stage = GLSLANG_STAGE_VERTEX;
-            break;
-        case VK_SHADER_STAGE_FRAGMENT_BIT:
-            glslang_stage = GLSLANG_STAGE_FRAGMENT;
-            break;
-        case VK_SHADER_STAGE_GEOMETRY_BIT:
-            PRINT_WARNING("vulkan_renderer_shader_create: VK_SHADER_STAGE_GEOMETRY_BIT is set but not yet supported.");
-            glslang_stage = GLSLANG_STAGE_GEOMETRY;
-            break;
-        case VK_SHADER_STAGE_COMPUTE_BIT:
-            PRINT_WARNING("vulkan_renderer_shader_create: SHADER_STAGE_COMPUTE is set but not yet supported.");
-            glslang_stage = GLSLANG_STAGE_COMPUTE;
-            break;
-        default:
-            PRINT_ERROR("Unsupported stage type: %d", config.stage);
-            return false;
-    }
-    // Compile the shader to SPIR-V binary.
-    SpirVBinary spirv_resource = {0};
-    const char* entry_point = "main";
-    if (vulkan_is_wgsl_file(config.file_name)) {
-        b8 is_vertex = config.stage == VK_SHADER_STAGE_VERTEX_BIT;
-        entry_point = is_vertex ? "vs_main" : "fs_main";
-        YNAGA_BINDING bindings[2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES];
-        u32 binding_count = vulkan_wgsl_bindings_get(shader, bindings, 2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES);
-        if (shader_preprocess(text_resource.data, text_resource.data_size, "VULKAN")) {
-            spirv_resource = compileWGSLToSPIRV_Vulkan(
-                is_vertex ? YNAGA_STAGE_VERTEX : YNAGA_STAGE_FRAGMENT,
-                text_resource.data,
-                entry_point,
-                config.file_name,
-                bindings,
-                binding_count,
-                context->api_version_minor);
-        }
-    } else {
-        spirv_resource = compileShaderToSPIRV_Vulkan(
-            glslang_stage,
-            text_resource.data,
-            config.file_name,
-            context->api_version_minor);
-    }
-    // Release the resource.
-    resource_system_unload(&text_resource);
-    if (spirv_resource.size == 0 || spirv_resource.words == 0) {
-        PRINT_ERROR("Failed to compile shader: %s", config.file_name);
+    b8 is_vertex = config.stage == VK_SHADER_STAGE_VERTEX_BIT;
+    if (!is_vertex && config.stage != VK_SHADER_STAGE_FRAGMENT_BIT) {
+        PRINT_ERROR("Unsupported stage type: %d", config.stage);
         return false;
     }
-    yzero_memory(&shader_stage->create_info, sizeof(VkShaderModuleCreateInfo));
-    shader_stage->create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    // Use the resource's size and data directly.
-    shader_stage->create_info.codeSize = spirv_resource.size;
-    shader_stage->create_info.pCode = (u32*)spirv_resource.words;
-
-    VK_CHECK(vkCreateShaderModule(
-        context->device.logical_device,
-        &shader_stage->create_info,
-        context->allocator,
-        &shader_stage->handle));
-
-    spirv_binary_free(&spirv_resource);
+    const char* entry_point = is_vertex ? "vs_main" : "fs_main";
+    YNAGA_BINDING bindings[2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES];
+    u32 binding_count = vulkan_wgsl_bindings_get(shader, bindings, 2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES);
+    shader_stage->handle = vulkan_wgsl_module_create(context, config.file_name, is_vertex ? YNAGA_STAGE_VERTEX : YNAGA_STAGE_FRAGMENT, entry_point, "VULKAN", bindings, binding_count);
+    if (!shader_stage->handle) {
+        return false;
+    }
     vulkan_shader_stage_info_set(shader_stage, config.stage, entry_point);
-
     return true;
 }
 
@@ -3706,35 +3644,11 @@ RHI_COMPUTE_PIPELINE vulkan_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
 
     char file_name[512];
     yzero_memory(file_name, sizeof(file_name));
-    string_format(file_name, "%s.glsl", desc->shader_path_base);
+    string_format(file_name, "%s.wgsl", desc->shader_path_base);
 
-    RESOURCE text_resource;
-    if (!resource_system_load(file_name, RESOURCE_TYPE_TEXT, 0, &text_resource)) {
-        PRINT_ERROR("Unable to read compute shader: %s.", file_name);
-        return invalid;
-    }
-
-    SpirVBinary spirv = compileShaderToSPIRV_Vulkan(
-        GLSLANG_STAGE_COMPUTE,
-        (const char*)text_resource.data,
-        file_name,
-        context->api_version_minor);
-    resource_system_unload(&text_resource);
-
-    if (spirv.size == 0 || !spirv.words) {
-        PRINT_ERROR("Failed to compile compute shader: %s", file_name);
-        return invalid;
-    }
-
-    VkShaderModuleCreateInfo module_info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    module_info.codeSize = (size_t)spirv.size;
-    module_info.pCode = spirv.words;
-
-    VkShaderModule shader_module = VK_NULL_HANDLE;
-    VkResult result = vkCreateShaderModule(context->device.logical_device, &module_info, context->allocator, &shader_module);
-    spirv_binary_free(&spirv);
-    if (!vulkan_result_is_success(result)) {
-        PRINT_ERROR("Failed to create Vulkan compute shader module '%s': %s", file_name, vulkan_result_string(result, true));
+    const char* entry_point = (desc->entry_point && desc->entry_point[0]) ? desc->entry_point : "main";
+    VkShaderModule shader_module = vulkan_wgsl_module_create(context, file_name, YNAGA_STAGE_COMPUTE, entry_point, "VULKAN", 0, 0);
+    if (!shader_module) {
         return invalid;
     }
 
@@ -3742,6 +3656,7 @@ RHI_COMPUTE_PIPELINE vulkan_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
     yzero_memory(slot, sizeof(VULKAN_COMPUTE_PIPELINE));
     slot->binding_count = desc->binding_count;
 
+    VkResult result = VK_SUCCESS;
     VkDescriptorSetLayoutBinding layout_bindings[RHI_COMPUTE_MAX_BINDINGS];
     u32 ubo_count = 0;
     u32 ssbo_count = 0;
@@ -3790,7 +3705,7 @@ RHI_COMPUTE_PIPELINE vulkan_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
     VkPipelineShaderStageCreateInfo stage_info = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage_info.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     stage_info.module = shader_module;
-    stage_info.pName = (desc->entry_point && desc->entry_point[0]) ? desc->entry_point : "main";
+    stage_info.pName = entry_point;
 
     VkComputePipelineCreateInfo pipeline_info = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     pipeline_info.stage = stage_info;

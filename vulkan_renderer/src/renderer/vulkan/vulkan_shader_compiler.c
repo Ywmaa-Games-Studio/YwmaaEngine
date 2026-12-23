@@ -1,93 +1,9 @@
-// compiler glsl to spirv
 #include "vulkan_shader_compiler.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
-
-SpirVBinary compileShaderToSPIRV_Vulkan(glslang_stage_t stage, const char* shaderSource, const char* fileName, u32 vulkan_minor_version) {
-    PRINT_DEBUG("Compiling shader '%s' stage %i to SPIR-V...", fileName, stage);
-
-    // Newer SPIR-V is rejected by older Vulkan versions (e.g. XR runtimes limiting the device to 1.1).
-    glslang_target_client_version_t client_version = GLSLANG_TARGET_VULKAN_1_3;
-    glslang_target_language_version_t spirv_version = GLSLANG_TARGET_SPV_1_6;
-    if (vulkan_minor_version == 0) {
-        client_version = GLSLANG_TARGET_VULKAN_1_0;
-        spirv_version = GLSLANG_TARGET_SPV_1_0;
-    } else if (vulkan_minor_version == 1) {
-        client_version = GLSLANG_TARGET_VULKAN_1_1;
-        spirv_version = GLSLANG_TARGET_SPV_1_3;
-    } else if (vulkan_minor_version == 2) {
-        client_version = GLSLANG_TARGET_VULKAN_1_2;
-        spirv_version = GLSLANG_TARGET_SPV_1_5;
-    }
-
-    const glslang_input_t input = {
-        .language = GLSLANG_SOURCE_GLSL,
-        .stage = stage,
-        .client = GLSLANG_CLIENT_VULKAN,
-        .client_version = client_version,
-        .target_language = GLSLANG_TARGET_SPV,
-        .target_language_version = spirv_version,
-        .code = shaderSource,
-        .default_version = 450,
-        .default_profile = GLSLANG_NO_PROFILE,
-        .force_default_version_and_profile = false,
-        .forward_compatible = true,
-        .messages = GLSLANG_MSG_DEFAULT_BIT,
-        .resource = glslang_default_resource(),
-    };
-
-    glslang_shader_t* shader = glslang_shader_create(&input);
-
-    SpirVBinary bin = {
-        .words = NULL,
-        .size = 0,
-    };
-    if (!glslang_shader_preprocess(shader, &input))	{
-        PRINT_ERROR("GLSL preprocessing failed %s\n", fileName);
-        PRINT_ERROR("%s\n", glslang_shader_get_info_log(shader));
-        PRINT_ERROR("%s\n", glslang_shader_get_info_debug_log(shader));
-        PRINT_ERROR("%s\n", input.code);
-        glslang_shader_delete(shader);
-        return bin;
-    }
-
-    if (!glslang_shader_parse(shader, &input)) {
-        PRINT_ERROR("GLSL parsing failed %s\n", fileName);
-        PRINT_ERROR("%s\n", glslang_shader_get_info_log(shader));
-        PRINT_ERROR("%s\n", glslang_shader_get_info_debug_log(shader));
-        PRINT_ERROR("%s\n", glslang_shader_get_preprocessed_code(shader));
-        glslang_shader_delete(shader);
-        return bin;
-    }
-
-    glslang_program_t* program = glslang_program_create();
-    glslang_program_add_shader(program, shader);
-
-    if (!glslang_program_link(program, GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT)) {
-        PRINT_ERROR("GLSL linking failed %s\n", fileName);
-        PRINT_ERROR("%s\n", glslang_program_get_info_log(program));
-        PRINT_ERROR("%s\n", glslang_program_get_info_debug_log(program));
-        glslang_program_delete(program);
-        glslang_shader_delete(shader);
-        return bin;
-    }
-
-    glslang_program_SPIRV_generate(program, stage);
-
-    bin.size = glslang_program_SPIRV_get_size(program) * sizeof(u32);
-    bin.words = yallocate(bin.size, MEMORY_TAG_ARRAY);
-    glslang_program_SPIRV_get(program, bin.words);
-
-    const char* spirv_messages = glslang_program_SPIRV_get_messages(program);
-    if (spirv_messages)
-        PRINT_DEBUG("(%s) %s\b", fileName, spirv_messages);
-
-    glslang_program_delete(program);
-    glslang_shader_delete(shader);
-
-    PRINT_DEBUG("Shader '%s' compiled successfully to SPIR-V with %d words.", fileName, bin.size / sizeof(u32));
-    return bin;
-}
+#include "renderer/shader_preprocessor.h"
+#include "systems/resource_system.h"
+#include "vulkan_utils.h"
 
 SpirVBinary compileWGSLToSPIRV_Vulkan(YNAGA_STAGE stage, const char* source, const char* entry_point, const char* fileName, const YNAGA_BINDING* bindings, u32 binding_count, u32 vulkan_minor_version) {
     static const u32 spirv_minor_versions[] = {0, 3, 5, 6};  // Newest SPIR-V each Vulkan version accepts.
@@ -114,4 +30,33 @@ void spirv_binary_free(SpirVBinary* bin) {
         bin->words = NULL;
         bin->size = 0;
     }
+}
+
+VkShaderModule vulkan_wgsl_module_create(VULKAN_CONTEXT* context, const char* file_name, YNAGA_STAGE stage, const char* entry_point, const char* defined_names, const YNAGA_BINDING* bindings, u32 binding_count) {
+    RESOURCE text_resource;
+    if (!resource_system_load(file_name, RESOURCE_TYPE_TEXT, 0, &text_resource)) {
+        PRINT_ERROR("Unable to read shader: %s.", file_name);
+        return VK_NULL_HANDLE;
+    }
+    SpirVBinary spirv = {0};
+    if (shader_preprocess(text_resource.data, text_resource.data_size, defined_names)) {
+        spirv = compileWGSLToSPIRV_Vulkan(stage, text_resource.data, entry_point, file_name, bindings, binding_count, context->api_version_minor);
+    }
+    resource_system_unload(&text_resource);
+    if (spirv.size == 0 || !spirv.words) {
+        PRINT_ERROR("Failed to compile shader: %s (%s)", file_name, entry_point);
+        return VK_NULL_HANDLE;
+    }
+
+    VkShaderModuleCreateInfo module_info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    module_info.codeSize = (size_t)spirv.size;
+    module_info.pCode = spirv.words;
+    VkShaderModule module = VK_NULL_HANDLE;
+    VkResult result = vkCreateShaderModule(context->device.logical_device, &module_info, context->allocator, &module);
+    spirv_binary_free(&spirv);
+    if (!vulkan_result_is_success(result)) {
+        PRINT_ERROR("Failed to create shader module '%s' (%s): %s", file_name, entry_point, vulkan_result_string(result, true));
+        return VK_NULL_HANDLE;
+    }
+    return module;
 }

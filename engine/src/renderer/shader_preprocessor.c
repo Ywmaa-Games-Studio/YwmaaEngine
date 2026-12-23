@@ -19,7 +19,30 @@ static const char* match_word(const char* text, const char* end, const char* wor
     return (text == end || is_space(*text) || *text == '/') ? text : 0;
 }
 
-b8 shader_preprocess(char* source, u64 size, const char* defined_name) {
+// True if the name at [name, end) is one of the space separated `defined_names`.
+static b8 is_defined(const char* name, const char* end, const char* defined_names) {
+    u64 length = 0;
+    while (name + length < end && !is_space(name[length]) && name[length] != '/') {
+        ++length;
+    }
+    const char* defined = defined_names;
+    while (length > 0 && *defined) {
+        u64 defined_length = 0;
+        while (defined[defined_length] && defined[defined_length] != ' ') {
+            ++defined_length;
+        }
+        if (defined_length == length && strings_nequal(name, defined, length)) {
+            return true;
+        }
+        defined += defined_length;
+        while (*defined == ' ') {
+            ++defined;
+        }
+    }
+    return false;
+}
+
+b8 shader_preprocess(char* source, u64 size, const char* defined_names) {
     b8 active[SHADER_PREPROCESSOR_MAX_DEPTH + 1] = {true};
     b8 has_else[SHADER_PREPROCESSOR_MAX_DEPTH + 1] = {false};
     u32 depth = 0;
@@ -49,7 +72,7 @@ b8 shader_preprocess(char* source, u64 size, const char* defined_name) {
                     PRINT_ERROR("Shader line %u: #ifdef nested too deep.", line_number);
                     return false;
                 }
-                b8 defined = match_word(rest, end, defined_name) != 0;
+                b8 defined = is_defined(rest, end, defined_names);
                 ++depth;
                 active[depth] = active[depth - 1] && defined;
                 has_else[depth] = false;

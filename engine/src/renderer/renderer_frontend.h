@@ -553,7 +553,7 @@ YAPI b8 renderer_renderbuffer_draw(RENDER_BUFFER* buffer, u64 offset, u32 elemen
 YAPI b8 renderer_draw_indexed_indirect(RENDER_BUFFER* indirect_buffer, u64 offset, u32 draw_count, u32 stride);
 
 /**
- * @brief Creates a portable compute pipeline from a backend-specific shader file (<base>.glsl / <base>.wgsl).
+ * @brief Creates a portable compute pipeline from a shader file (<base>.wgsl), shared by all backends.
  */
 YAPI RHI_COMPUTE_PIPELINE renderer_compute_pipeline_create(const RHI_COMPUTE_PIPELINE_DESC* desc);
 

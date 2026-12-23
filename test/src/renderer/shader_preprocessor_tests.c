@@ -26,6 +26,16 @@ static u8 test_shader_preprocessor_selects_branch(void) {
     expect_to_be_true(string_index_of(nested, 'b') == -1);
     expect_to_be_true(string_index_of(nested, 'c') == -1);
     expect_to_be_true(string_index_of(nested, 'd') != -1);
+
+    // Several names can be defined at once.
+    char several[] = "#ifdef MDI\na\n#endif\n#ifdef VULKAN // comment\nb\n#endif\n#ifdef VUL\nc\n#endif";
+    char empty[] = "#ifdef VULKAN\na\n#endif";
+    expect_to_be_true(preprocess(several, "VULKAN MDI"));
+    expect_to_be_true(string_index_of(several, 'a') != -1);
+    expect_to_be_true(string_index_of(several, 'b') != -1);
+    expect_to_be_true(string_index_of(several, 'c') == -1);
+    expect_to_be_true(preprocess(empty, ""));
+    expect_to_be_true(string_index_of(empty, 'a') == -1);
     return true;
 }
 

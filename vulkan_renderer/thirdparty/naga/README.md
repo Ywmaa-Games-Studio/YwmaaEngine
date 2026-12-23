@@ -18,5 +18,5 @@ nix-shell -p rustup gcc --run ./build.sh   # or ./build.sh with rustup and a C c
 
 - Entry points are `vs_main` and `fs_main`.
 - Bind groups follow the shader's `.shadercfg`: global uniforms, then instance/local uniforms, then one `sampler` + `texture` pair per sampler uniform, in declaration order. The Vulkan renderer maps them to its descriptor sets by itself.
-- Local uniforms (`model`) are push constants on Vulkan. Use `#ifdef VULKAN` / `#else` / `#endif`, as in `assets/shaders/shadow.wgsl`. These are the only directives supported (`engine/src/renderer/shader_preprocessor.h`).
+- Local uniforms (`model`) are push constants on Vulkan. Use `#ifdef VULKAN` / `#else` / `#endif`, as in `assets/shaders/shadow.wgsl`. Defined names are `WEBGPU`, `VULKAN`, and `VULKAN` + `MDI` for Vulkan's bindless multi-draw pipelines. These are the only directives supported (`engine/src/renderer/shader_preprocessor.h`).
 - `select()` evaluates both values. Use `if` when they sample textures.

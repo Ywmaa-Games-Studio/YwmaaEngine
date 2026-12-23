@@ -73,6 +73,9 @@ typedef struct TESTBED_GAME_STATE {
     UI_COLOR_PICKER_STATE ui_color_picker;
     b8 ui_dark_theme;
     b8 ui_state_initialized;
+    f32 sun_azimuth_deg;
+    f32 sun_elevation_deg;
+    b8 sun_auto_rotate;
     EDITOR_MOCKUP_STATE editor_mockup;
     // TODO: end temp
 } TESTBED_GAME_STATE;

@@ -3,7 +3,9 @@
 #include "game_state.h"
 
 #include <core/ystring.h>
+#include <math/ymath.h>
 #include <renderer/renderer_frontend.h>
+#include <systems/light_system.h>
 #include <systems/ui_system.h>
 #include <ui/ui_draw.h>
 #include <ui/ui_widgets.h>
@@ -41,7 +43,29 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         state->ui_color_picker_pos = (Vector2){{{520.0f, 100.0f}}};
         state->ui_demo_color = (Color){{{0.36f, 0.68f, 1.0f, 1.0f}}};
         ui_color_picker_init(&state->ui_color_picker, state->ui_demo_color);
+        state->sun_azimuth_deg = 45.0f;
+        state->sun_elevation_deg = 35.264f;
+        state->sun_auto_rotate = false;
         state->ui_state_initialized = true;
+    }
+
+    if (state->sun_auto_rotate) {
+        state->sun_azimuth_deg += state->delta_time * 15.0f;
+        while (state->sun_azimuth_deg >= 360.0f) {
+            state->sun_azimuth_deg -= 360.0f;
+        }
+    }
+    DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
+    if (dir_light) {
+        f32 az = deg_to_rad(state->sun_azimuth_deg);
+        f32 el = deg_to_rad(state->sun_elevation_deg);
+        f32 cos_el = ycos(el);
+        dir_light->data.direction = (Vector4){{{
+            -cos_el * ycos(az),
+            -ysin(el),
+            -cos_el * ysin(az),
+            0.0f
+        }}};
     }
 
     UI_BOX* panel = ui_panel_begin("settings", 0);
@@ -104,6 +128,8 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         b8 changed = false;
 
+        ui_scroll_begin("gfx_scroll", 540.0f);
+
         if (ui_checkbox("Directional shadows", &gfx.shadows_enabled)) {
             changed = true;
         }
@@ -113,6 +139,19 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
             changed = true;
         }
         ui_tooltip("Tint shadow cascades (green, blue, yellow, red)");
+
+        char sun_az_label[64];
+        string_format(sun_az_label, "Sun azimuth: %.0f deg", state->sun_azimuth_deg);
+        ui_label(sun_az_label);
+        ui_slider("gfx_sun_azimuth", &state->sun_azimuth_deg, 0.0f, 360.0f);
+
+        char sun_el_label[64];
+        string_format(sun_el_label, "Sun elevation: %.0f deg", state->sun_elevation_deg);
+        ui_label(sun_el_label);
+        ui_slider("gfx_sun_elevation", &state->sun_elevation_deg, 5.0f, 88.0f);
+
+        ui_checkbox("Auto-rotate sun", &state->sun_auto_rotate);
+        ui_tooltip("Continuously orbit the directional sun light");
 
         if (ui_checkbox("HDR bloom", &gfx.bloom_enabled)) {
             changed = true;
@@ -167,8 +206,13 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
 
         if (ui_button("Reset defaults##gfx_reset")) {
             gfx = renderer_graphics_settings_default();
+            state->sun_azimuth_deg = 45.0f;
+            state->sun_elevation_deg = 35.264f;
+            state->sun_auto_rotate = false;
             changed = true;
         }
+
+        ui_scroll_end();
 
         if (changed) {
             renderer_graphics_settings_set(&gfx);

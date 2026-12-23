@@ -80,3 +80,7 @@ b8 webgpu_buffer_load_range(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 
 b8 webgpu_buffer_copy_range(RENDERER_PLUGIN* plugin, RENDER_BUFFER* source, u64 source_offset, RENDER_BUFFER* dest, u64 dest_offset, u64 size);
 b8 webgpu_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset, u32 element_count, b8 bind_only);
 b8 webgpu_renderer_draw_indexed_indirect(RENDERER_PLUGIN* plugin, RENDER_BUFFER* indirect_buffer, u64 offset, u32 draw_count, u32 stride);
+
+RHI_COMPUTE_PIPELINE webgpu_renderer_compute_pipeline_create(RENDERER_PLUGIN* plugin, const RHI_COMPUTE_PIPELINE_DESC* desc);
+void webgpu_renderer_compute_pipeline_destroy(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline);
+b8 webgpu_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z);

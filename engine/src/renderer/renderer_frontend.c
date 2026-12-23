@@ -2007,3 +2007,34 @@ b8 renderer_draw_indexed_indirect(RENDER_BUFFER* indirect_buffer, u64 offset, u3
     state_ptr->current_frame_stats.indexed_draw_calls += draw_count;
     return state_ptr->plugin.draw_indexed_indirect(&state_ptr->plugin, indirect_buffer, offset, draw_count, stride);
 }
+
+RHI_COMPUTE_PIPELINE renderer_compute_pipeline_create(const RHI_COMPUTE_PIPELINE_DESC* desc) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    RHI_COMPUTE_PIPELINE invalid = {RHI_HANDLE_INVALID_ID};
+    if (!state_ptr || !desc || !desc->shader_path_base || !state_ptr->plugin.compute_pipeline_create) {
+        return invalid;
+    }
+    return state_ptr->plugin.compute_pipeline_create(&state_ptr->plugin, desc);
+}
+
+void renderer_compute_pipeline_destroy(RHI_COMPUTE_PIPELINE pipeline) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !RHI_HANDLE_IS_VALID(pipeline) || !state_ptr->plugin.compute_pipeline_destroy) {
+        return;
+    }
+    state_ptr->plugin.compute_pipeline_destroy(&state_ptr->plugin, pipeline);
+}
+
+b8 renderer_compute_dispatch(RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !RHI_HANDLE_IS_VALID(pipeline) || !state_ptr->plugin.compute_dispatch) {
+        return false;
+    }
+    if (binding_count > RHI_COMPUTE_MAX_BINDINGS || (binding_count > 0 && !bindings)) {
+        return false;
+    }
+    if (group_count_x == 0 || group_count_y == 0 || group_count_z == 0) {
+        return true;
+    }
+    return state_ptr->plugin.compute_dispatch(&state_ptr->plugin, pipeline, bindings, binding_count, group_count_x, group_count_y, group_count_z);
+}

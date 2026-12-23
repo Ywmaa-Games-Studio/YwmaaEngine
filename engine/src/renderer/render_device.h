@@ -35,6 +35,10 @@ typedef struct RHI_SHADER_MODULE {
 typedef struct RHI_PIPELINE {
     u32 id;
 } RHI_PIPELINE;
+
+typedef struct RHI_COMPUTE_PIPELINE {
+    u32 id;
+} RHI_COMPUTE_PIPELINE;
 //END Typed opaque generational handles.
 
 //START Portable GPU enums.
@@ -108,6 +112,27 @@ typedef enum E_RHI_BINDING_TYPE {
     RHI_BINDING_TYPE_TEXTURE_CUBE,
     RHI_BINDING_TYPE_COMBINED_IMAGE_SAMPLER,
 } E_RHI_BINDING_TYPE;
+
+#define RHI_COMPUTE_MAX_BINDINGS 8
+
+typedef enum E_RHI_COMPUTE_BINDING_TYPE {
+    RHI_COMPUTE_BINDING_UNIFORM_BUFFER = 0,
+    RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ,
+    RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE,
+} E_RHI_COMPUTE_BINDING_TYPE;
+
+typedef struct RHI_COMPUTE_BINDING_LAYOUT {
+    u32 binding;
+    E_RHI_COMPUTE_BINDING_TYPE type;
+} RHI_COMPUTE_BINDING_LAYOUT;
+
+typedef struct RHI_COMPUTE_PIPELINE_DESC {
+    const char* name;
+    const char* shader_path_base;
+    const char* entry_point;
+    u32 binding_count;
+    RHI_COMPUTE_BINDING_LAYOUT bindings[RHI_COMPUTE_MAX_BINDINGS];
+} RHI_COMPUTE_PIPELINE_DESC;
 //END Portable GPU enums.
 
 //START Backend capabilities and descriptors.

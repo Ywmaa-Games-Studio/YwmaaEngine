@@ -378,6 +378,18 @@ typedef struct VULKAN_SHADER {
 } VULKAN_SHADER;
 
 #define VULKAN_MAX_SAMPLERS 64
+#define VULKAN_MAX_COMPUTE_PIPELINES 16
+
+typedef struct VULKAN_COMPUTE_PIPELINE {
+    VkPipeline pipeline;
+    VkPipelineLayout pipeline_layout;
+    VkDescriptorSetLayout descriptor_set_layout;
+    VkDescriptorPool descriptor_pool;
+    VkDescriptorSet descriptor_sets[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    u32 binding_count;
+    RHI_COMPUTE_BINDING_LAYOUT bindings[RHI_COMPUTE_MAX_BINDINGS];
+    b8 in_use;
+} VULKAN_COMPUTE_PIPELINE;
 
 typedef struct VULKAN_CONTEXT {
     // The framebuffer's current width.
@@ -442,6 +454,9 @@ typedef struct VULKAN_CONTEXT {
 
     /** @brief Pool of GPU samplers indexed by RHI_SAMPLER.id - 1. */
     VkSampler samplers[VULKAN_MAX_SAMPLERS];
+
+    /** @brief Pool of compute pipelines indexed by RHI_COMPUTE_PIPELINE.id - 1. */
+    VULKAN_COMPUTE_PIPELINE compute_pipelines[VULKAN_MAX_COMPUTE_PIPELINES];
 
     //START Per-pass bound state cache.
     VkPipeline bound_pipeline;

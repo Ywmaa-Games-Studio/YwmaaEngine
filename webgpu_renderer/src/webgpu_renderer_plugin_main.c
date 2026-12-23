@@ -74,6 +74,9 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->renderbuffer_copy_range = webgpu_buffer_copy_range;
     out_renderer_backend->renderbuffer_draw = webgpu_buffer_draw;
     out_renderer_backend->draw_indexed_indirect = webgpu_renderer_draw_indexed_indirect;
+    out_renderer_backend->compute_pipeline_create = webgpu_renderer_compute_pipeline_create;
+    out_renderer_backend->compute_pipeline_destroy = webgpu_renderer_compute_pipeline_destroy;
+    out_renderer_backend->compute_dispatch = webgpu_renderer_compute_dispatch;
 
     return true;
 }

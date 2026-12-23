@@ -332,6 +332,14 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
         renderer_renderbuffer_destroy(&context->pick_readback_buffer);
     }
 
+    //START Release any remaining compute pipelines.
+    for (u32 i = 0; i < WEBGPU_MAX_COMPUTE_PIPELINES; ++i) {
+        if (context->compute_pipelines[i].in_use) {
+            webgpu_renderer_compute_pipeline_destroy(plugin, (RHI_COMPUTE_PIPELINE){i + 1});
+        }
+    }
+    //END Release any remaining compute pipelines.
+
     //START Release any remaining pooled samplers.
     for (u32 i = 0; i < WEBGPU_MAX_SAMPLERS; ++i) {
         if (context->samplers[i]) {
@@ -2125,6 +2133,210 @@ b8 webgpu_renderer_draw_indexed_indirect(RENDERER_PLUGIN* plugin, RENDER_BUFFER*
     }
     return true;
 }
+
+//START Compute pipeline & dispatch
+static WGPUBufferBindingType webgpu_compute_binding_type(E_RHI_COMPUTE_BINDING_TYPE type) {
+    switch (type) {
+        case RHI_COMPUTE_BINDING_UNIFORM_BUFFER:
+            return WGPUBufferBindingType_Uniform;
+        case RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ:
+            return WGPUBufferBindingType_ReadOnlyStorage;
+        case RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE:
+            return WGPUBufferBindingType_Storage;
+        default:
+            return WGPUBufferBindingType_Storage;
+    }
+}
+
+RHI_COMPUTE_PIPELINE webgpu_renderer_compute_pipeline_create(RENDERER_PLUGIN* plugin, const RHI_COMPUTE_PIPELINE_DESC* desc) {
+    RHI_COMPUTE_PIPELINE invalid = {RHI_HANDLE_INVALID_ID};
+    if (!plugin || !desc || !desc->shader_path_base || desc->binding_count > RHI_COMPUTE_MAX_BINDINGS) {
+        return invalid;
+    }
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context || !context->device) {
+        return invalid;
+    }
+
+    u32 slot_index = WEBGPU_MAX_COMPUTE_PIPELINES;
+    for (u32 i = 0; i < WEBGPU_MAX_COMPUTE_PIPELINES; ++i) {
+        if (!context->compute_pipelines[i].in_use) {
+            slot_index = i;
+            break;
+        }
+    }
+    if (slot_index == WEBGPU_MAX_COMPUTE_PIPELINES) {
+        PRINT_ERROR("WebGPU compute pipeline pool exhausted (%u entries).", WEBGPU_MAX_COMPUTE_PIPELINES);
+        return invalid;
+    }
+
+    char file_name[512];
+    yzero_memory(file_name, sizeof(file_name));
+    string_format(file_name, "%s.wgsl", desc->shader_path_base);
+
+    WGPUShaderModule shader_module = 0;
+    if (!webgpu_create_shader_module(context, &shader_module, file_name) || !shader_module) {
+        PRINT_ERROR("Failed to create WebGPU compute shader module: %s.", file_name);
+        return invalid;
+    }
+
+    WEBGPU_COMPUTE_PIPELINE* slot = &context->compute_pipelines[slot_index];
+    yzero_memory(slot, sizeof(WEBGPU_COMPUTE_PIPELINE));
+    slot->binding_count = desc->binding_count;
+
+    WGPUBindGroupLayoutEntry layout_entries[RHI_COMPUTE_MAX_BINDINGS];
+    for (u32 i = 0; i < desc->binding_count; ++i) {
+        slot->bindings[i] = desc->bindings[i];
+        yzero_memory(&layout_entries[i], sizeof(WGPUBindGroupLayoutEntry));
+        layout_entries[i].binding = desc->bindings[i].binding;
+        layout_entries[i].visibility = WGPUShaderStage_Compute;
+        layout_entries[i].buffer.type = webgpu_compute_binding_type(desc->bindings[i].type);
+        layout_entries[i].buffer.hasDynamicOffset = false;
+        layout_entries[i].buffer.minBindingSize = 0;
+    }
+
+    const char* label = (desc->name && desc->name[0]) ? desc->name : file_name;
+    size_t label_len = string_length(label);
+
+    WGPUBindGroupLayoutDescriptor bgl_desc = {0};
+    bgl_desc.label = (WGPUStringView){label, label_len};
+    bgl_desc.entryCount = desc->binding_count;
+    bgl_desc.entries = desc->binding_count > 0 ? layout_entries : 0;
+    slot->bind_group_layout = wgpuDeviceCreateBindGroupLayout(context->device, &bgl_desc);
+    if (!slot->bind_group_layout) {
+        PRINT_ERROR("Failed to create WebGPU compute bind group layout: %s.", label);
+        wgpuShaderModuleRelease(shader_module);
+        yzero_memory(slot, sizeof(WEBGPU_COMPUTE_PIPELINE));
+        return invalid;
+    }
+
+    WGPUPipelineLayoutDescriptor pl_desc = {0};
+    pl_desc.label = (WGPUStringView){label, label_len};
+    pl_desc.bindGroupLayoutCount = 1;
+    pl_desc.bindGroupLayouts = &slot->bind_group_layout;
+    slot->pipeline_layout = wgpuDeviceCreatePipelineLayout(context->device, &pl_desc);
+    if (!slot->pipeline_layout) {
+        PRINT_ERROR("Failed to create WebGPU compute pipeline layout: %s.", label);
+        wgpuBindGroupLayoutRelease(slot->bind_group_layout);
+        wgpuShaderModuleRelease(shader_module);
+        yzero_memory(slot, sizeof(WEBGPU_COMPUTE_PIPELINE));
+        return invalid;
+    }
+
+    const char* entry = (desc->entry_point && desc->entry_point[0]) ? desc->entry_point : "main";
+    WGPUComputePipelineDescriptor cp_desc = {0};
+    cp_desc.label = (WGPUStringView){label, label_len};
+    cp_desc.layout = slot->pipeline_layout;
+    cp_desc.compute.module = shader_module;
+    cp_desc.compute.entryPoint = (WGPUStringView){entry, string_length(entry)};
+
+    slot->pipeline = wgpuDeviceCreateComputePipeline(context->device, &cp_desc);
+    wgpuShaderModuleRelease(shader_module);
+    if (!slot->pipeline) {
+        PRINT_ERROR("Failed to create WebGPU compute pipeline: %s.", label);
+        wgpuPipelineLayoutRelease(slot->pipeline_layout);
+        wgpuBindGroupLayoutRelease(slot->bind_group_layout);
+        yzero_memory(slot, sizeof(WEBGPU_COMPUTE_PIPELINE));
+        return invalid;
+    }
+
+    slot->in_use = true;
+    return (RHI_COMPUTE_PIPELINE){slot_index + 1};
+}
+
+void webgpu_renderer_compute_pipeline_destroy(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline) {
+    if (!plugin || pipeline.id == RHI_HANDLE_INVALID_ID || pipeline.id > WEBGPU_MAX_COMPUTE_PIPELINES) {
+        return;
+    }
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context) {
+        return;
+    }
+    WEBGPU_COMPUTE_PIPELINE* slot = &context->compute_pipelines[pipeline.id - 1];
+    if (!slot->in_use) {
+        return;
+    }
+    if (slot->pipeline) {
+        wgpuComputePipelineRelease(slot->pipeline);
+    }
+    if (slot->pipeline_layout) {
+        wgpuPipelineLayoutRelease(slot->pipeline_layout);
+    }
+    if (slot->bind_group_layout) {
+        wgpuBindGroupLayoutRelease(slot->bind_group_layout);
+    }
+    yzero_memory(slot, sizeof(WEBGPU_COMPUTE_PIPELINE));
+}
+
+b8 webgpu_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z) {
+    if (!plugin || pipeline.id == RHI_HANDLE_INVALID_ID || pipeline.id > WEBGPU_MAX_COMPUTE_PIPELINES) {
+        return false;
+    }
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context || !context->device) {
+        return false;
+    }
+    WEBGPU_COMPUTE_PIPELINE* slot = &context->compute_pipelines[pipeline.id - 1];
+    if (!slot->in_use) {
+        return false;
+    }
+    if (!context->encoder || context->current_renderpass) {
+        PRINT_ERROR("webgpu_renderer_compute_dispatch must be called with an active encoder outside any renderpass.");
+        return false;
+    }
+
+    WGPUBindGroup bind_group = 0;
+    if (binding_count > 0) {
+        WGPUBindGroupEntry entries[RHI_COMPUTE_MAX_BINDINGS];
+        for (u32 i = 0; i < binding_count; ++i) {
+            const RHI_COMPUTE_BINDING* b = &bindings[i];
+            if (!b->buffer || !b->buffer->internal_data) {
+                PRINT_ERROR("webgpu_renderer_compute_dispatch: binding %u has invalid buffer.", b->binding);
+                return false;
+            }
+            WEBGPU_BUFFER* wgpu_buf = (WEBGPU_BUFFER*)b->buffer->internal_data;
+            yzero_memory(&entries[i], sizeof(WGPUBindGroupEntry));
+            entries[i].binding = b->binding;
+            entries[i].buffer = wgpu_buf->handle;
+            entries[i].offset = b->offset;
+            entries[i].size = (b->size == 0) ? (b->buffer->total_size - b->offset) : b->size;
+        }
+        WGPUBindGroupDescriptor bg_desc = {0};
+        bg_desc.label = (WGPUStringView){"Compute dispatch bind group", sizeof("Compute dispatch bind group") - 1};
+        bg_desc.layout = slot->bind_group_layout;
+        bg_desc.entryCount = binding_count;
+        bg_desc.entries = entries;
+        bind_group = wgpuDeviceCreateBindGroup(context->device, &bg_desc);
+        if (!bind_group) {
+            PRINT_ERROR("webgpu_renderer_compute_dispatch: failed to create bind group.");
+            return false;
+        }
+    }
+
+    WGPUComputePassDescriptor pass_desc = {0};
+    pass_desc.label = (WGPUStringView){"Compute pass", sizeof("Compute pass") - 1};
+    WGPUComputePassEncoder compute_pass = wgpuCommandEncoderBeginComputePass(context->encoder, &pass_desc);
+    if (!compute_pass) {
+        if (bind_group) {
+            wgpuBindGroupRelease(bind_group);
+        }
+        PRINT_ERROR("webgpu_renderer_compute_dispatch: failed to begin compute pass.");
+        return false;
+    }
+
+    wgpuComputePassEncoderSetPipeline(compute_pass, slot->pipeline);
+    if (bind_group) {
+        wgpuComputePassEncoderSetBindGroup(compute_pass, 0, bind_group, 0, 0);
+    }
+    wgpuComputePassEncoderDispatchWorkgroups(compute_pass, group_count_x, group_count_y, group_count_z);
+    wgpuComputePassEncoderEnd(compute_pass);
+    wgpuComputePassEncoderRelease(compute_pass);
+    if (bind_group) {
+        wgpuBindGroupRelease(bind_group);
+    }
+    return true;
+}
+//END Compute pipeline & dispatch
 
 static WGPUAddressMode webgpu_convert_repeat_type(const char* axis, E_TEXTURE_REPEAT repeat) {
     switch (repeat) {

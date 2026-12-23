@@ -1,6 +1,7 @@
 #include "gpu_driven.h"
 
 #include "math/ymath.h"
+#include "renderer/renderer_frontend.h"
 
 //START GPU-driven culling API
 void gpu_driven_frustum_pack(
@@ -106,5 +107,78 @@ u32 gpu_driven_cull_cpu(
     }
 
     return total_visible;
+}
+
+#define GPU_DRIVEN_CULL_WORKGROUP_SIZE 64u
+
+b8 gpu_driven_culler_create(GPU_DRIVEN_CULLER* out_culler) {
+    if (!out_culler) {
+        return false;
+    }
+    out_culler->pipeline.id = RHI_HANDLE_INVALID_ID;
+    out_culler->initialized = false;
+
+    RHI_COMPUTE_PIPELINE_DESC desc = {0};
+    desc.name = "gpu_driven_cull";
+    desc.shader_path_base = "shaders/builtin.cull.compute";
+    desc.entry_point = "main";
+    desc.binding_count = 5;
+    desc.bindings[0].binding = 0;
+    desc.bindings[0].type = RHI_COMPUTE_BINDING_UNIFORM_BUFFER;
+    desc.bindings[1].binding = 1;
+    desc.bindings[1].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ;
+    desc.bindings[2].binding = 2;
+    desc.bindings[2].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ;
+    desc.bindings[3].binding = 3;
+    desc.bindings[3].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
+    desc.bindings[4].binding = 4;
+    desc.bindings[4].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
+
+    out_culler->pipeline = renderer_compute_pipeline_create(&desc);
+    if (!RHI_HANDLE_IS_VALID(out_culler->pipeline)) {
+        return false;
+    }
+    out_culler->initialized = true;
+    return true;
+}
+
+void gpu_driven_culler_destroy(GPU_DRIVEN_CULLER* culler) {
+    if (!culler) {
+        return;
+    }
+    if (culler->initialized && RHI_HANDLE_IS_VALID(culler->pipeline)) {
+        renderer_compute_pipeline_destroy(culler->pipeline);
+    }
+    culler->pipeline.id = RHI_HANDLE_INVALID_ID;
+    culler->initialized = false;
+}
+
+b8 gpu_driven_culler_dispatch(
+    GPU_DRIVEN_CULLER* culler,
+    RENDER_BUFFER* frustum_ubo,
+    RENDER_BUFFER* instances_ssbo,
+    RENDER_BUFFER* buckets_ssbo,
+    RENDER_BUFFER* indirect_buf,
+    RENDER_BUFFER* visible_indices_ssbo,
+    u32 instance_count) {
+    if (!culler || !culler->initialized || !RHI_HANDLE_IS_VALID(culler->pipeline)) {
+        return false;
+    }
+    if (!frustum_ubo || !instances_ssbo || !buckets_ssbo || !indirect_buf || !visible_indices_ssbo) {
+        return false;
+    }
+    if (instance_count == 0) {
+        return true;
+    }
+
+    RHI_COMPUTE_BINDING bindings[5] = {
+        {0, frustum_ubo, 0, 0},
+        {1, instances_ssbo, 0, 0},
+        {2, buckets_ssbo, 0, 0},
+        {3, indirect_buf, 0, 0},
+        {4, visible_indices_ssbo, 0, 0},
+    };
+    u32 groups_x = (instance_count + GPU_DRIVEN_CULL_WORKGROUP_SIZE - 1u) / GPU_DRIVEN_CULL_WORKGROUP_SIZE;
+    return renderer_compute_dispatch(culler->pipeline, bindings, 5, groups_x, 1, 1);
 }
 //END GPU-driven culling API

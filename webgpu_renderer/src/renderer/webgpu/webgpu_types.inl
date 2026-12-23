@@ -244,6 +244,17 @@ typedef struct WEBGPU_ADAPTER_REQUEST_DATA {
     b8 request_ended;
 } WEBGPU_ADAPTER_REQUEST_DATA;
 
+#define WEBGPU_MAX_COMPUTE_PIPELINES 16
+
+typedef struct WEBGPU_COMPUTE_PIPELINE {
+    WGPUComputePipeline pipeline;
+    WGPUPipelineLayout pipeline_layout;
+    WGPUBindGroupLayout bind_group_layout;
+    u32 binding_count;
+    RHI_COMPUTE_BINDING_LAYOUT bindings[RHI_COMPUTE_MAX_BINDINGS];
+    b8 in_use;
+} WEBGPU_COMPUTE_PIPELINE;
+
 typedef struct WEBGPU_DEVICE_REQUEST_DATA {
     WGPUDevice device;
     b8 request_ended;
@@ -307,6 +318,9 @@ typedef struct WEBGPU_CONTEXT {
 
     /** @brief Pool of GPU samplers indexed by RHI_SAMPLER.id - 1. */
     WGPUSampler samplers[WEBGPU_MAX_SAMPLERS];
+
+    /** @brief Pool of compute pipelines indexed by RHI_COMPUTE_PIPELINE.id - 1. */
+    WEBGPU_COMPUTE_PIPELINE compute_pipelines[WEBGPU_MAX_COMPUTE_PIPELINES];
 
     // Per-renderpass state cache (reset at renderpass begin/end).
     WGPURenderPipeline bound_pipeline;

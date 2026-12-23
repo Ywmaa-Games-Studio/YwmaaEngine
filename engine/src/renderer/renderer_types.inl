@@ -232,6 +232,14 @@ typedef struct RENDER_BUFFER {
     void* internal_data;
 } RENDER_BUFFER;
 
+/** @brief Buffer binding entry for a compute dispatch (size == 0 means buffer->total_size - offset). */
+typedef struct RHI_COMPUTE_BINDING {
+    u32 binding;
+    RENDER_BUFFER* buffer;
+    u64 offset;
+    u64 size;
+} RHI_COMPUTE_BINDING;
+
 typedef enum E_RENDERER_CONFIG_FLAG_BITS {
     /** @brief Indicates that vsync should be enabled. */
     RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT = 0x1,
@@ -761,6 +769,10 @@ typedef struct RENDERER_PLUGIN {
      * @return True on success; otherwise false.
      */
     b8 (*draw_indexed_indirect)(struct RENDERER_PLUGIN* plugin, RENDER_BUFFER* indirect_buffer, u64 offset, u32 draw_count, u32 stride);
+
+    RHI_COMPUTE_PIPELINE (*compute_pipeline_create)(struct RENDERER_PLUGIN* plugin, const RHI_COMPUTE_PIPELINE_DESC* desc);
+    void (*compute_pipeline_destroy)(struct RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline);
+    b8 (*compute_dispatch)(struct RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z);
 } RENDERER_PLUGIN;
 
 /** @brief Known render view types, which have logic associated with them. */

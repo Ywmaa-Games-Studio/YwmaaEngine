@@ -413,6 +413,14 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
         context->pick_readback_buffer_created = false;
     }
 
+    //START Destroy any remaining compute pipelines.
+    for (u32 i = 0; i < VULKAN_MAX_COMPUTE_PIPELINES; ++i) {
+        if (context->compute_pipelines[i].in_use) {
+            vulkan_renderer_compute_pipeline_destroy(plugin, (RHI_COMPUTE_PIPELINE){i + 1});
+        }
+    }
+    //END Destroy any remaining compute pipelines.
+
     // Sync objects
     for (u8 i = 0; i < context->swapchain.max_frames_in_flight; ++i) {
         if (context->image_available_semaphores[i]) {
@@ -3338,3 +3346,308 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, VULKAN_SHADER* sh
 
     return true;
 }
+
+//START Compute pipeline & dispatch
+static VkDescriptorType vulkan_compute_binding_type(E_RHI_COMPUTE_BINDING_TYPE type) {
+    switch (type) {
+        case RHI_COMPUTE_BINDING_UNIFORM_BUFFER:
+            return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        case RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ:
+        case RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE:
+            return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        default:
+            return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    }
+}
+
+RHI_COMPUTE_PIPELINE vulkan_renderer_compute_pipeline_create(RENDERER_PLUGIN* plugin, const RHI_COMPUTE_PIPELINE_DESC* desc) {
+    RHI_COMPUTE_PIPELINE invalid = {RHI_HANDLE_INVALID_ID};
+    if (!plugin || !desc || !desc->shader_path_base || desc->binding_count > RHI_COMPUTE_MAX_BINDINGS) {
+        return invalid;
+    }
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context || !context->device.logical_device) {
+        return invalid;
+    }
+
+    u32 slot_index = VULKAN_MAX_COMPUTE_PIPELINES;
+    for (u32 i = 0; i < VULKAN_MAX_COMPUTE_PIPELINES; ++i) {
+        if (!context->compute_pipelines[i].in_use) {
+            slot_index = i;
+            break;
+        }
+    }
+    if (slot_index == VULKAN_MAX_COMPUTE_PIPELINES) {
+        PRINT_ERROR("Vulkan compute pipeline pool exhausted (%u entries).", VULKAN_MAX_COMPUTE_PIPELINES);
+        return invalid;
+    }
+
+    char file_name[512];
+    yzero_memory(file_name, sizeof(file_name));
+    string_format(file_name, "%s.glsl", desc->shader_path_base);
+
+    RESOURCE text_resource;
+    if (!resource_system_load(file_name, RESOURCE_TYPE_TEXT, 0, &text_resource)) {
+        PRINT_ERROR("Unable to read compute shader: %s.", file_name);
+        return invalid;
+    }
+
+    SpirVBinary spirv = compileShaderToSPIRV_Vulkan(
+        GLSLANG_STAGE_COMPUTE,
+        (const char*)text_resource.data,
+        file_name,
+        context->api_version_minor);
+    resource_system_unload(&text_resource);
+
+    if (spirv.size == 0 || !spirv.words) {
+        PRINT_ERROR("Failed to compile compute shader: %s", file_name);
+        return invalid;
+    }
+
+    VkShaderModuleCreateInfo module_info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    module_info.codeSize = (size_t)spirv.size;
+    module_info.pCode = spirv.words;
+
+    VkShaderModule shader_module = VK_NULL_HANDLE;
+    VkResult result = vkCreateShaderModule(context->device.logical_device, &module_info, context->allocator, &shader_module);
+    spirv_binary_free(&spirv);
+    if (!vulkan_result_is_success(result)) {
+        PRINT_ERROR("Failed to create Vulkan compute shader module '%s': %s", file_name, vulkan_result_string(result, true));
+        return invalid;
+    }
+
+    VULKAN_COMPUTE_PIPELINE* slot = &context->compute_pipelines[slot_index];
+    yzero_memory(slot, sizeof(VULKAN_COMPUTE_PIPELINE));
+    slot->binding_count = desc->binding_count;
+
+    VkDescriptorSetLayoutBinding layout_bindings[RHI_COMPUTE_MAX_BINDINGS];
+    u32 ubo_count = 0;
+    u32 ssbo_count = 0;
+    for (u32 i = 0; i < desc->binding_count; ++i) {
+        slot->bindings[i] = desc->bindings[i];
+        yzero_memory(&layout_bindings[i], sizeof(VkDescriptorSetLayoutBinding));
+        layout_bindings[i].binding = desc->bindings[i].binding;
+        layout_bindings[i].descriptorType = vulkan_compute_binding_type(desc->bindings[i].type);
+        layout_bindings[i].descriptorCount = 1;
+        layout_bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        if (layout_bindings[i].descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+            ubo_count++;
+        } else {
+            ssbo_count++;
+        }
+    }
+
+    VkDescriptorSetLayoutCreateInfo set_layout_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    set_layout_info.bindingCount = desc->binding_count;
+    set_layout_info.pBindings = desc->binding_count > 0 ? layout_bindings : 0;
+
+    result = vkCreateDescriptorSetLayout(context->device.logical_device, &set_layout_info, context->allocator, &slot->descriptor_set_layout);
+    if (!vulkan_result_is_success(result)) {
+        PRINT_ERROR("Failed to create Vulkan compute descriptor set layout: %s", vulkan_result_string(result, true));
+        vkDestroyShaderModule(context->device.logical_device, shader_module, context->allocator);
+        yzero_memory(slot, sizeof(VULKAN_COMPUTE_PIPELINE));
+        return invalid;
+    }
+
+    VkPipelineLayoutCreateInfo pipeline_layout_info = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pipeline_layout_info.setLayoutCount = 1;
+    pipeline_layout_info.pSetLayouts = &slot->descriptor_set_layout;
+
+    result = vkCreatePipelineLayout(context->device.logical_device, &pipeline_layout_info, context->allocator, &slot->pipeline_layout);
+    if (!vulkan_result_is_success(result)) {
+        PRINT_ERROR("Failed to create Vulkan compute pipeline layout: %s", vulkan_result_string(result, true));
+        vkDestroyDescriptorSetLayout(context->device.logical_device, slot->descriptor_set_layout, context->allocator);
+        vkDestroyShaderModule(context->device.logical_device, shader_module, context->allocator);
+        yzero_memory(slot, sizeof(VULKAN_COMPUTE_PIPELINE));
+        return invalid;
+    }
+
+    VkPipelineShaderStageCreateInfo stage_info = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stage_info.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    stage_info.module = shader_module;
+    stage_info.pName = (desc->entry_point && desc->entry_point[0]) ? desc->entry_point : "main";
+
+    VkComputePipelineCreateInfo pipeline_info = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    pipeline_info.stage = stage_info;
+    pipeline_info.layout = slot->pipeline_layout;
+
+    result = vkCreateComputePipelines(context->device.logical_device, VK_NULL_HANDLE, 1, &pipeline_info, context->allocator, &slot->pipeline);
+    vkDestroyShaderModule(context->device.logical_device, shader_module, context->allocator);
+    if (!vulkan_result_is_success(result)) {
+        PRINT_ERROR("Failed to create Vulkan compute pipeline '%s': %s", file_name, vulkan_result_string(result, true));
+        vkDestroyPipelineLayout(context->device.logical_device, slot->pipeline_layout, context->allocator);
+        vkDestroyDescriptorSetLayout(context->device.logical_device, slot->descriptor_set_layout, context->allocator);
+        yzero_memory(slot, sizeof(VULKAN_COMPUTE_PIPELINE));
+        return invalid;
+    }
+
+    if (desc->binding_count > 0) {
+        VkDescriptorPoolSize pool_sizes[2];
+        u32 pool_size_count = 0;
+        if (ubo_count > 0) {
+            pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            pool_sizes[pool_size_count].descriptorCount = ubo_count * VULKAN_MAX_SWAPCHAIN_IMAGES;
+            pool_size_count++;
+        }
+        if (ssbo_count > 0) {
+            pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            pool_sizes[pool_size_count].descriptorCount = ssbo_count * VULKAN_MAX_SWAPCHAIN_IMAGES;
+            pool_size_count++;
+        }
+
+        VkDescriptorPoolCreateInfo pool_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        pool_info.poolSizeCount = pool_size_count;
+        pool_info.pPoolSizes = pool_sizes;
+        pool_info.maxSets = VULKAN_MAX_SWAPCHAIN_IMAGES;
+
+        result = vkCreateDescriptorPool(context->device.logical_device, &pool_info, context->allocator, &slot->descriptor_pool);
+        if (!vulkan_result_is_success(result)) {
+            PRINT_ERROR("Failed to create Vulkan compute descriptor pool: %s", vulkan_result_string(result, true));
+            vkDestroyPipeline(context->device.logical_device, slot->pipeline, context->allocator);
+            vkDestroyPipelineLayout(context->device.logical_device, slot->pipeline_layout, context->allocator);
+            vkDestroyDescriptorSetLayout(context->device.logical_device, slot->descriptor_set_layout, context->allocator);
+            yzero_memory(slot, sizeof(VULKAN_COMPUTE_PIPELINE));
+            return invalid;
+        }
+
+        VkDescriptorSetLayout set_layouts[VULKAN_MAX_SWAPCHAIN_IMAGES];
+        for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+            set_layouts[i] = slot->descriptor_set_layout;
+        }
+
+        VkDescriptorSetAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        alloc_info.descriptorPool = slot->descriptor_pool;
+        alloc_info.descriptorSetCount = VULKAN_MAX_SWAPCHAIN_IMAGES;
+        alloc_info.pSetLayouts = set_layouts;
+
+        result = vkAllocateDescriptorSets(context->device.logical_device, &alloc_info, slot->descriptor_sets);
+        if (!vulkan_result_is_success(result)) {
+            PRINT_ERROR("Failed to allocate Vulkan compute descriptor sets: %s", vulkan_result_string(result, true));
+            vkDestroyDescriptorPool(context->device.logical_device, slot->descriptor_pool, context->allocator);
+            vkDestroyPipeline(context->device.logical_device, slot->pipeline, context->allocator);
+            vkDestroyPipelineLayout(context->device.logical_device, slot->pipeline_layout, context->allocator);
+            vkDestroyDescriptorSetLayout(context->device.logical_device, slot->descriptor_set_layout, context->allocator);
+            yzero_memory(slot, sizeof(VULKAN_COMPUTE_PIPELINE));
+            return invalid;
+        }
+    }
+
+    slot->in_use = true;
+    return (RHI_COMPUTE_PIPELINE){slot_index + 1};
+}
+
+void vulkan_renderer_compute_pipeline_destroy(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline) {
+    if (!plugin || pipeline.id == RHI_HANDLE_INVALID_ID || pipeline.id > VULKAN_MAX_COMPUTE_PIPELINES) {
+        return;
+    }
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context || !context->device.logical_device) {
+        return;
+    }
+    VULKAN_COMPUTE_PIPELINE* slot = &context->compute_pipelines[pipeline.id - 1];
+    if (!slot->in_use) {
+        return;
+    }
+    if (slot->pipeline) {
+        vkDestroyPipeline(context->device.logical_device, slot->pipeline, context->allocator);
+    }
+    if (slot->pipeline_layout) {
+        vkDestroyPipelineLayout(context->device.logical_device, slot->pipeline_layout, context->allocator);
+    }
+    if (slot->descriptor_set_layout) {
+        vkDestroyDescriptorSetLayout(context->device.logical_device, slot->descriptor_set_layout, context->allocator);
+    }
+    if (slot->descriptor_pool) {
+        vkDestroyDescriptorPool(context->device.logical_device, slot->descriptor_pool, context->allocator);
+    }
+    yzero_memory(slot, sizeof(VULKAN_COMPUTE_PIPELINE));
+}
+
+b8 vulkan_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z) {
+    if (!plugin || pipeline.id == RHI_HANDLE_INVALID_ID || pipeline.id > VULKAN_MAX_COMPUTE_PIPELINES) {
+        return false;
+    }
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context || !context->device.logical_device) {
+        return false;
+    }
+    VULKAN_COMPUTE_PIPELINE* slot = &context->compute_pipelines[pipeline.id - 1];
+    if (!slot->in_use) {
+        return false;
+    }
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
+    if (!command_buffer || command_buffer->state != COMMAND_BUFFER_STATE_RECORDING) {
+        PRINT_ERROR("vulkan_renderer_compute_dispatch must be called outside an active renderpass while recording.");
+        return false;
+    }
+
+    u32 set_index = context->command_buffer_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->command_buffer_index : 0;
+    VkDescriptorSet dst_set = slot->descriptor_sets[set_index];
+
+    if (binding_count > 0) {
+        VkDescriptorBufferInfo buffer_infos[RHI_COMPUTE_MAX_BINDINGS];
+        VkWriteDescriptorSet writes[RHI_COMPUTE_MAX_BINDINGS];
+        u32 write_count = 0;
+
+        for (u32 i = 0; i < binding_count; ++i) {
+            const RHI_COMPUTE_BINDING* b = &bindings[i];
+            if (!b->buffer || !b->buffer->internal_data) {
+                PRINT_ERROR("vulkan_renderer_compute_dispatch: binding %u has invalid buffer.", b->binding);
+                return false;
+            }
+            VkDescriptorType desc_type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            b8 found_layout = false;
+            for (u32 j = 0; j < slot->binding_count; ++j) {
+                if (slot->bindings[j].binding == b->binding) {
+                    desc_type = vulkan_compute_binding_type(slot->bindings[j].type);
+                    found_layout = true;
+                    break;
+                }
+            }
+            if (!found_layout) {
+                PRINT_ERROR("vulkan_renderer_compute_dispatch: binding %u not declared in pipeline layout.", b->binding);
+                return false;
+            }
+
+            VULKAN_BUFFER* vk_buf = (VULKAN_BUFFER*)b->buffer->internal_data;
+            buffer_infos[write_count].buffer = vk_buf->handle;
+            buffer_infos[write_count].offset = b->offset;
+            buffer_infos[write_count].range = (b->size == 0) ? (b->buffer->total_size - b->offset) : b->size;
+
+            yzero_memory(&writes[write_count], sizeof(VkWriteDescriptorSet));
+            writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[write_count].dstSet = dst_set;
+            writes[write_count].dstBinding = b->binding;
+            writes[write_count].descriptorCount = 1;
+            writes[write_count].descriptorType = desc_type;
+            writes[write_count].pBufferInfo = &buffer_infos[write_count];
+            write_count++;
+        }
+
+        vkUpdateDescriptorSets(context->device.logical_device, write_count, writes, 0, 0);
+    }
+
+    vkCmdBindPipeline(command_buffer->handle, VK_PIPELINE_BIND_POINT_COMPUTE, slot->pipeline);
+    if (slot->binding_count > 0) {
+        vkCmdBindDescriptorSets(command_buffer->handle, VK_PIPELINE_BIND_POINT_COMPUTE, slot->pipeline_layout, 0, 1, &dst_set, 0, 0);
+    }
+    vkCmdDispatch(command_buffer->handle, group_count_x, group_count_y, group_count_z);
+
+    VkMemoryBarrier barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(
+        command_buffer->handle,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,
+        1,
+        &barrier,
+        0,
+        0,
+        0,
+        0);
+
+    return true;
+}
+//END Compute pipeline & dispatch

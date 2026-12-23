@@ -493,6 +493,21 @@ YAPI b8 renderer_renderbuffer_draw(RENDER_BUFFER* buffer, u64 offset, u32 elemen
  */
 YAPI b8 renderer_draw_indexed_indirect(RENDER_BUFFER* indirect_buffer, u64 offset, u32 draw_count, u32 stride);
 
+/**
+ * @brief Creates a portable compute pipeline from a backend-specific shader file (<base>.glsl / <base>.wgsl).
+ */
+YAPI RHI_COMPUTE_PIPELINE renderer_compute_pipeline_create(const RHI_COMPUTE_PIPELINE_DESC* desc);
+
+/**
+ * @brief Destroys a compute pipeline handle created by renderer_compute_pipeline_create.
+ */
+YAPI void renderer_compute_pipeline_destroy(RHI_COMPUTE_PIPELINE pipeline);
+
+/**
+ * @brief Records a compute dispatch outside of any active renderpass.
+ */
+YAPI b8 renderer_compute_dispatch(RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z);
+
 /** @brief Runtime graphics feature toggles and post-processing tuning parameters. */
 typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 shadows_enabled;

@@ -70,4 +70,29 @@ YAPI u32 gpu_driven_cull_cpu(
     RHI_DRAW_INDEXED_INDIRECT_COMMAND* out_commands,
     u32* out_visible_indices,
     u32 max_visible_indices);
+
+/** @brief GPU compute frustum culler holding the compiled backend compute pipeline. */
+typedef struct GPU_DRIVEN_CULLER {
+    RHI_COMPUTE_PIPELINE pipeline;
+    b8 initialized;
+} GPU_DRIVEN_CULLER;
+
+/** @brief Creates the GPU-driven compute frustum culling pipeline for the active backend. */
+YAPI b8 gpu_driven_culler_create(GPU_DRIVEN_CULLER* out_culler);
+
+/** @brief Destroys the GPU-driven compute frustum culling pipeline. */
+YAPI void gpu_driven_culler_destroy(GPU_DRIVEN_CULLER* culler);
+
+/**
+ * @brief Dispatches the compute frustum culling shader (workgroup size 64).
+ * Caller must ensure indirect_buf command headers are reset (instance_count = 0) prior to dispatch.
+ */
+YAPI b8 gpu_driven_culler_dispatch(
+    GPU_DRIVEN_CULLER* culler,
+    RENDER_BUFFER* frustum_ubo,
+    RENDER_BUFFER* instances_ssbo,
+    RENDER_BUFFER* buckets_ssbo,
+    RENDER_BUFFER* indirect_buf,
+    RENDER_BUFFER* visible_indices_ssbo,
+    u32 instance_count);
 //END GPU-driven culling API

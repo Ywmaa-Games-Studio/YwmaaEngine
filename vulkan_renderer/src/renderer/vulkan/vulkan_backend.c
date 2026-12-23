@@ -258,6 +258,7 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
 
     plugin->internal_context_size = sizeof(VULKAN_CONTEXT);
     plugin->internal_context = yallocate_aligned(plugin->internal_context_size, 8, MEMORY_TAG_RENDERER);
+    yzero_memory(plugin->internal_context, plugin->internal_context_size);
     // Cold-cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
 

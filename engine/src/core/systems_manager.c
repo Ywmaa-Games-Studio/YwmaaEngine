@@ -238,6 +238,7 @@ b8 systems_manager_register(
 
         LINEAR_ALLOCATOR* target_allocator = is_gpu ? &state->gpu_systems_allocator : &state->systems_allocator;
         sys->state = linear_allocator_allocate(target_allocator, sys->state_size);
+        yzero_memory(sys->state, sys->state_size);
 
         if (!sys->initialize(&sys->state_size, sys->state, config)) {
             PRINT_ERROR("Failed to register system - initialize call failed.");

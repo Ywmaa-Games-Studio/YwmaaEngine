@@ -259,6 +259,7 @@ b8 webgpu_device_poll(WEBGPU_CONTEXT* context){
 b8 webgpu_renderer_backend_init(RENDERER_PLUGIN* plugin, const  RENDERER_BACKEND_CONFIG* config, u8* out_window_render_target_count) {
     plugin->internal_context_size = sizeof(WEBGPU_CONTEXT);
     plugin->internal_context = yallocate_aligned(plugin->internal_context_size, 8, MEMORY_TAG_RENDERER);
+    yzero_memory(plugin->internal_context, plugin->internal_context_size);
     // Cold-cast the context
 
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
@@ -339,6 +340,10 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
         }
     }
     //END Release any remaining pooled samplers.
+
+    if (context->device) {
+        webgpu_device_poll(context);
+    }
 
     webgpu_swapchain_destroy(context);
 
@@ -2337,6 +2342,7 @@ void webgpu_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
     // TODO: Use an allocator for this.
     texture->internal_data = (WEBGPU_IMAGE*)yallocate_aligned(sizeof(WEBGPU_IMAGE), 8, MEMORY_TAG_TEXTURE);
     WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)texture->internal_data;
+    yzero_memory(image, sizeof(WEBGPU_IMAGE));
     u32 size = texture->width * texture->height * texture->channel_count * (texture->type == TEXTURE_TYPE_CUBE ? 6 : 1);
 
     // NOTE: Lots of assumptions here, different texture types will require
@@ -2403,6 +2409,7 @@ void webgpu_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
     // Internal data creation.
     t->internal_data = (WEBGPU_IMAGE*)yallocate_aligned(sizeof(WEBGPU_IMAGE), 8, MEMORY_TAG_TEXTURE);
     WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
+    yzero_memory(image, sizeof(WEBGPU_IMAGE));
 
     WGPUTextureUsage image_usage;
     WGPUTextureAspect image_aspect;

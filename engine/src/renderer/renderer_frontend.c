@@ -76,6 +76,7 @@ typedef struct RENDERER_SYSTEM_STATE {
     u32 tonemap_target_widths[RENDERER_MAX_HDR_TARGETS];
     u32 tonemap_target_heights[RENDERER_MAX_HDR_TARGETS];
     RENDERER_GRAPHICS_SETTINGS graphics_settings;
+    u64 presented_frames;
     u8 tonemap_target_count;
     b8 tonemap_initialized;
     b8 tonemap_failed;
@@ -378,6 +379,7 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     settings.bindless_mdi_enabled = true;
     settings.ibl_intensity = 0.45f;
     settings.tonemap_mode = 0;
+    settings.cube_stress_count = 0;
     settings.tonemap_exposure = 1.15f;
     settings.tonemap_gamma = 1.0f;
     settings.bloom_threshold = 0.85f;
@@ -402,6 +404,9 @@ void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings) 
     RENDERER_GRAPHICS_SETTINGS clamped = *settings;
     if (clamped.tonemap_mode > 2) {
         clamped.tonemap_mode = 0;
+    }
+    if (clamped.cube_stress_count > 1000000u) {
+        clamped.cube_stress_count = 1000000u;
     }
     clamped.ibl_intensity = YCLAMP(clamped.ibl_intensity, 0.0f, 2.0f);
     clamped.tonemap_exposure = YCLAMP(clamped.tonemap_exposure, 0.05f, 10.0f);
@@ -1262,10 +1267,16 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
             PRINT_ERROR("renderer_end_frame failed. Application shutting down...");
             return false;
         }
+        state_ptr->presented_frames++;
         state_ptr->last_frame_stats = state_ptr->current_frame_stats;
     }
 
     return true;
+}
+
+u64 renderer_frames_presented_get(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr ? state_ptr->presented_frames : 0;
 }
 
 void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats) {
@@ -1653,6 +1664,31 @@ b8 renderer_mdi_shadow_draw(
                 state_ptr->current_frame_stats.indexed_draw_calls += 1;
             }
         }
+    }
+    return ok;
+}
+
+b8 renderer_instanced_cubes_draw(
+    RENDERPASS* pass,
+    const void* draw_ubo_data,
+    u64 draw_ubo_size,
+    RENDER_BUFFER* instances_ssbo,
+    RENDER_BUFFER* visible_indices_ssbo,
+    RENDER_BUFFER* indirect_buffer,
+    u64 indirect_offset) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !pass || !draw_ubo_data || draw_ubo_size == 0 ||
+        !instances_ssbo || !visible_indices_ssbo || !indirect_buffer) {
+        return false;
+    }
+    if (!state_ptr->plugin.instanced_cubes_draw) {
+        return false;
+    }
+    b8 ok = state_ptr->plugin.instanced_cubes_draw(
+        &state_ptr->plugin, pass, draw_ubo_data, draw_ubo_size, instances_ssbo, visible_indices_ssbo, indirect_buffer, indirect_offset);
+    if (ok) {
+        state_ptr->current_frame_stats.draw_calls += 1;
+        state_ptr->current_frame_stats.indexed_draw_calls += 1;
     }
     return ok;
 }

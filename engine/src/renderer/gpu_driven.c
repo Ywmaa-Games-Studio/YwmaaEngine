@@ -209,4 +209,126 @@ b8 gpu_driven_culler_dispatch(
         visible_indices_ssbo, 0, 0,
         instance_count);
 }
+
+b8 gpu_cube_culler_create(GPU_CUBE_CULLER* out_culler) {
+    if (!out_culler) {
+        return false;
+    }
+    out_culler->pipeline.id = RHI_HANDLE_INVALID_ID;
+    out_culler->initialized = false;
+
+    RHI_COMPUTE_PIPELINE_DESC desc = {0};
+    desc.name = "gpu_cube_cull";
+    desc.shader_path_base = "shaders/builtin.cube_cull.compute";
+    desc.entry_point = "main";
+    desc.binding_count = 4;
+    desc.bindings[0].binding = 0;
+    desc.bindings[0].type = RHI_COMPUTE_BINDING_UNIFORM_BUFFER;
+    desc.bindings[1].binding = 1;
+    desc.bindings[1].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ;
+    desc.bindings[2].binding = 2;
+    desc.bindings[2].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
+    desc.bindings[3].binding = 3;
+    desc.bindings[3].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
+
+    out_culler->pipeline = renderer_compute_pipeline_create(&desc);
+    if (!RHI_HANDLE_IS_VALID(out_culler->pipeline)) {
+        return false;
+    }
+    out_culler->initialized = true;
+    return true;
+}
+
+void gpu_cube_culler_destroy(GPU_CUBE_CULLER* culler) {
+    if (!culler) {
+        return;
+    }
+    if (culler->initialized && RHI_HANDLE_IS_VALID(culler->pipeline)) {
+        renderer_compute_pipeline_destroy(culler->pipeline);
+    }
+    culler->pipeline.id = RHI_HANDLE_INVALID_ID;
+    culler->initialized = false;
+}
+
+b8 gpu_cube_culler_dispatch_slice(
+    GPU_CUBE_CULLER* culler,
+    RENDER_BUFFER* cull_ubo,
+    u64 cull_offset,
+    u64 cull_size,
+    RENDER_BUFFER* instances_ssbo,
+    RENDER_BUFFER* indirect_buf,
+    u64 indirect_offset,
+    u64 indirect_size,
+    RENDER_BUFFER* visible_indices_ssbo,
+    u32 cube_count) {
+    if (!culler || !culler->initialized || !RHI_HANDLE_IS_VALID(culler->pipeline)) {
+        return false;
+    }
+    if (!cull_ubo || !instances_ssbo || !indirect_buf || !visible_indices_ssbo) {
+        return false;
+    }
+    if (cube_count == 0) {
+        return true;
+    }
+
+    RHI_COMPUTE_BINDING bindings[4] = {
+        {0, cull_ubo, cull_offset, cull_size},
+        {1, instances_ssbo, 0, 0},
+        {2, indirect_buf, indirect_offset, indirect_size},
+        {3, visible_indices_ssbo, 0, 0},
+    };
+    u32 groups_x = (cube_count + GPU_DRIVEN_CULL_WORKGROUP_SIZE - 1u) / GPU_DRIVEN_CULL_WORKGROUP_SIZE;
+    return renderer_compute_dispatch(culler->pipeline, bindings, 4, groups_x, 1, 1);
+}
+
+void gpu_cube_unit_mesh_get(
+    const f32** out_vertices,
+    u32* out_vertex_bytes,
+    const u32** out_indices,
+    u32* out_index_bytes) {
+    static const f32 unit_cube_verts[24 * 6] = {
+        // +Z front
+        -0.5f, -0.5f,  0.5f,  0.0f,  0.0f,  1.0f,
+         0.5f, -0.5f,  0.5f,  0.0f,  0.0f,  1.0f,
+         0.5f,  0.5f,  0.5f,  0.0f,  0.0f,  1.0f,
+        -0.5f,  0.5f,  0.5f,  0.0f,  0.0f,  1.0f,
+        // -Z back
+         0.5f, -0.5f, -0.5f,  0.0f,  0.0f, -1.0f,
+        -0.5f, -0.5f, -0.5f,  0.0f,  0.0f, -1.0f,
+        -0.5f,  0.5f, -0.5f,  0.0f,  0.0f, -1.0f,
+         0.5f,  0.5f, -0.5f,  0.0f,  0.0f, -1.0f,
+        // +X right
+         0.5f, -0.5f,  0.5f,  1.0f,  0.0f,  0.0f,
+         0.5f, -0.5f, -0.5f,  1.0f,  0.0f,  0.0f,
+         0.5f,  0.5f, -0.5f,  1.0f,  0.0f,  0.0f,
+         0.5f,  0.5f,  0.5f,  1.0f,  0.0f,  0.0f,
+        // -X left
+        -0.5f, -0.5f, -0.5f, -1.0f,  0.0f,  0.0f,
+        -0.5f, -0.5f,  0.5f, -1.0f,  0.0f,  0.0f,
+        -0.5f,  0.5f,  0.5f, -1.0f,  0.0f,  0.0f,
+        -0.5f,  0.5f, -0.5f, -1.0f,  0.0f,  0.0f,
+        // +Y top
+        -0.5f,  0.5f,  0.5f,  0.0f,  1.0f,  0.0f,
+         0.5f,  0.5f,  0.5f,  0.0f,  1.0f,  0.0f,
+         0.5f,  0.5f, -0.5f,  0.0f,  1.0f,  0.0f,
+        -0.5f,  0.5f, -0.5f,  0.0f,  1.0f,  0.0f,
+        // -Y bottom
+        -0.5f, -0.5f, -0.5f,  0.0f, -1.0f,  0.0f,
+         0.5f, -0.5f, -0.5f,  0.0f, -1.0f,  0.0f,
+         0.5f, -0.5f,  0.5f,  0.0f, -1.0f,  0.0f,
+        -0.5f, -0.5f,  0.5f,  0.0f, -1.0f,  0.0f,
+    };
+    static const u32 unit_cube_indices[36] = {
+         0,  1,  2,   0,  2,  3,
+         4,  5,  6,   4,  6,  7,
+         8,  9, 10,   8, 10, 11,
+        12, 13, 14,  12, 14, 15,
+        16, 17, 18,  16, 18, 19,
+        20, 21, 22,  20, 22, 23,
+    };
+    if (out_vertices) *out_vertices = unit_cube_verts;
+    if (out_vertex_bytes) *out_vertex_bytes = (u32)sizeof(unit_cube_verts);
+    if (out_indices) *out_indices = unit_cube_indices;
+    if (out_index_bytes) *out_index_bytes = (u32)sizeof(unit_cube_indices);
+}
 //END GPU-driven culling API

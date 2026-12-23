@@ -62,7 +62,170 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     b8 gpu_cull_ready;
     b8 shadow_mdi_ready;
     //END GPU-driven compute frustum culling state.
+
+    //START Lazy 1M-cube GPU-driven stress scene state.
+    GPU_CUBE_CULLER cube_culler;
+    RENDER_BUFFER cube_instances_ssbo;
+    RENDER_BUFFER cube_visible_indices_ssbo;
+    RENDER_BUFFER cube_cull_ubo;
+    RENDER_BUFFER cube_indirect_buf;
+    Vector4* cube_cpu_pos_scale;
+    u32* cube_cpu_visible_indices;
+    u32 cube_allocated_count;
+    u32 cube_slot_count;
+    b8 cube_ready;
+    //END Lazy 1M-cube GPU-driven stress scene state.
 } RENDER_VIEW_WORLD_INTERNAL_DATA;
+
+static void world_cube_stress_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
+    if (!data) {
+        return;
+    }
+    gpu_cube_culler_destroy(&data->cube_culler);
+    if (data->cube_instances_ssbo.internal_data) {
+        renderer_renderbuffer_unbind(&data->cube_instances_ssbo);
+        renderer_renderbuffer_destroy(&data->cube_instances_ssbo);
+    }
+    if (data->cube_visible_indices_ssbo.internal_data) {
+        renderer_renderbuffer_unbind(&data->cube_visible_indices_ssbo);
+        renderer_renderbuffer_destroy(&data->cube_visible_indices_ssbo);
+    }
+    if (data->cube_cull_ubo.internal_data) {
+        renderer_renderbuffer_unbind(&data->cube_cull_ubo);
+        renderer_renderbuffer_destroy(&data->cube_cull_ubo);
+    }
+    if (data->cube_indirect_buf.internal_data) {
+        renderer_renderbuffer_unbind(&data->cube_indirect_buf);
+        renderer_renderbuffer_destroy(&data->cube_indirect_buf);
+    }
+    if (data->cube_cpu_pos_scale) {
+        yfree(data->cube_cpu_pos_scale);
+        data->cube_cpu_pos_scale = 0;
+    }
+    if (data->cube_cpu_visible_indices) {
+        yfree(data->cube_cpu_visible_indices);
+        data->cube_cpu_visible_indices = 0;
+    }
+    data->cube_allocated_count = 0;
+    data->cube_ready = false;
+}
+
+static b8 world_cube_stress_ensure(RENDER_VIEW_WORLD_INTERNAL_DATA* data, u32 requested_count) {
+    if (!data) {
+        return false;
+    }
+    if (requested_count == 0) {
+        if (data->cube_allocated_count > 0 || data->cube_ready) {
+            renderer_device_wait_idle();
+            world_cube_stress_destroy(data);
+        }
+        return false;
+    }
+    if (requested_count > 1000000u) {
+        requested_count = 1000000u;
+    }
+    if (data->cube_ready && data->cube_allocated_count == requested_count) {
+        return true;
+    }
+
+    renderer_device_wait_idle();
+    world_cube_stress_destroy(data);
+
+    u32 slots = data->cull_slot_count > 0 ? data->cull_slot_count : 1;
+    data->cube_slot_count = slots;
+    if (!gpu_cube_culler_create(&data->cube_culler)) {
+        PRINT_WARNING("world_cube_stress: failed to create GPU cube culler; continuing with CPU culling.");
+    }
+
+    u64 inst_bytes = (u64)requested_count * sizeof(GPU_CUBE_INSTANCE);
+    u64 vis_bytes = (u64)requested_count * sizeof(u32);
+    u64 ubo_bytes = (u64)slots * 256u;
+    u64 ind_bytes = (u64)slots * 256u;
+
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, inst_bytes, false, &data->cube_instances_ssbo) ||
+        !renderer_renderbuffer_bind(&data->cube_instances_ssbo, 0) ||
+        !renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, vis_bytes, false, &data->cube_visible_indices_ssbo) ||
+        !renderer_renderbuffer_bind(&data->cube_visible_indices_ssbo, 0) ||
+        !renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, ubo_bytes, false, &data->cube_cull_ubo) ||
+        !renderer_renderbuffer_bind(&data->cube_cull_ubo, 0) ||
+        !renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDIRECT, ind_bytes, false, &data->cube_indirect_buf) ||
+        !renderer_renderbuffer_bind(&data->cube_indirect_buf, 0)) {
+        PRINT_ERROR("world_cube_stress: failed to create/bind GPU buffers for %u cubes.", requested_count);
+        world_cube_stress_destroy(data);
+        return false;
+    }
+
+    data->cube_cpu_pos_scale = yallocate_aligned((u64)requested_count * sizeof(Vector4), 16, MEMORY_TAG_RENDERER);
+    data->cube_cpu_visible_indices = yallocate_aligned(vis_bytes, 8, MEMORY_TAG_RENDERER);
+    if (!data->cube_cpu_pos_scale || !data->cube_cpu_visible_indices) {
+        PRINT_ERROR("world_cube_stress: failed to allocate CPU scratch for %u cubes.", requested_count);
+        world_cube_stress_destroy(data);
+        return false;
+    }
+
+    const u32 chunk_cap = 65536u;
+    GPU_CUBE_INSTANCE* chunk = yallocate_aligned((u64)chunk_cap * sizeof(GPU_CUBE_INSTANCE), 16, MEMORY_TAG_RENDERER);
+    if (!chunk) {
+        world_cube_stress_destroy(data);
+        return false;
+    }
+
+    u32 dim = 1;
+    while ((u64)dim * (u64)dim * (u64)dim < (u64)requested_count) {
+        dim++;
+    }
+    const f32 spacing = 3.2f;
+    const f32 half_ext = 0.65f;
+    const f32 offset_xy = (f32)(dim - 1) * 0.5f * spacing;
+    const f32 center_z = -(f32)dim * 1.6f - 10.0f;
+    const f32 inv_dim = (dim > 1) ? (1.0f / (f32)(dim - 1)) : 1.0f;
+
+    b8 upload_ok = true;
+    u32 generated = 0;
+    while (generated < requested_count) {
+        u32 batch = requested_count - generated;
+        if (batch > chunk_cap) {
+            batch = chunk_cap;
+        }
+        for (u32 k = 0; k < batch; ++k) {
+            u32 idx = generated + k;
+            u32 ix = idx % dim;
+            u32 iy = (idx / dim) % dim;
+            u32 iz = idx / (dim * dim);
+
+            f32 px = (f32)ix * spacing - offset_xy;
+            f32 py = (f32)iy * spacing - offset_xy;
+            f32 pz = center_z - ((f32)iz - (f32)(dim - 1) * 0.5f) * spacing;
+            Vector4 ps = {{{px, py, pz, half_ext}}};
+            Vector4 col = {{{
+                0.20f + 0.80f * ((f32)ix * inv_dim),
+                0.20f + 0.80f * ((f32)iy * inv_dim),
+                0.20f + 0.80f * ((f32)iz * inv_dim),
+                (f32)(idx & 255u) * (1.0f / 255.0f)}}};
+
+            chunk[k].pos_scale = ps;
+            chunk[k].color_phase = col;
+            data->cube_cpu_pos_scale[idx] = ps;
+        }
+        if (!renderer_renderbuffer_load_range(&data->cube_instances_ssbo, (u64)generated * sizeof(GPU_CUBE_INSTANCE), (u64)batch * sizeof(GPU_CUBE_INSTANCE), chunk)) {
+            upload_ok = false;
+            break;
+        }
+        generated += batch;
+    }
+    yfree(chunk);
+
+    if (!upload_ok) {
+        PRINT_ERROR("world_cube_stress: failed to upload cube instances.");
+        world_cube_stress_destroy(data);
+        return false;
+    }
+
+    data->cube_allocated_count = requested_count;
+    data->cube_ready = true;
+    PRINT_INFO("Cube stress scene ready: %u cubes (%ux%ux%u lattice, %.1f MiB SSBO).", requested_count, dim, dim, dim, (f64)inst_bytes / (1024.0 * 1024.0));
+    return true;
+}
 
 static void world_gpu_cull_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
     if (!data) {
@@ -370,6 +533,7 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         } else {
             PRINT_WARNING("render_view_world_on_create: GPU-driven culler setup failed; falling back to CPU culling.");
             world_gpu_cull_destroy(data);
+        world_cube_stress_destroy(data);
         }
         if (data->gpu_cull_ready) {
             const u64 shadow_ind_total = (u64)data->cull_slot_count * SHADOW_MAP_CASCADE_COUNT * (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND);
@@ -409,6 +573,7 @@ void render_view_world_on_destroy(struct RENDER_VIEW* self) {
     if (self && self->internal_data) {
         RENDER_VIEW_WORLD_INTERNAL_DATA* data = (RENDER_VIEW_WORLD_INTERNAL_DATA*)self->internal_data;
         world_gpu_cull_destroy(data);
+        world_cube_stress_destroy(data);
         if (data->shadow_ready) {
             material_system_shadow_state_set(0, 0, 0);
             for (u32 i = 0; i < data->shadow_target_count; ++i) {
@@ -862,6 +1027,69 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     }
     //END GPU-driven compute frustum culling & bindless MDI preparation.
 
+    //START Lazy 1M-cube stress scene update & culling pass (outside any active renderpass).
+    b8 cubes_active = world_cube_stress_ensure(data, gfx.cube_stress_count);
+    u64 cube_indirect_offset = 0;
+    if (cubes_active && data->world_camera) {
+        u32 cube_slot = (target_idx < data->cube_slot_count) ? target_idx : 0;
+        u64 cube_ubo_offset = (u64)cube_slot * 256u;
+        cube_indirect_offset = (u64)cube_slot * 256u;
+
+        f32 aspect = (self->width > 0 && self->height > 0) ? (f32)self->width / (f32)self->height : (1280.0f / 720.0f);
+        Vector3 forward = camera_forward(data->world_camera);
+        Vector3 right = camera_right(data->world_camera);
+        Vector3 up = camera_up(data->world_camera);
+        Frustum frustum = frustum_create(&data->world_camera->position, &forward, &right, &up, aspect, data->fov, data->near_clip, data->far_clip);
+        GPU_CUBE_CULL_UNIFORM cull_u;
+        for (u32 i = 0; i < 6; ++i) {
+            cull_u.planes[i].x = frustum.sides[i].normal.x;
+            cull_u.planes[i].y = frustum.sides[i].normal.y;
+            cull_u.planes[i].z = frustum.sides[i].normal.z;
+            cull_u.planes[i].w = frustum.sides[i].distance;
+        }
+        cull_u.cube_count = data->cube_allocated_count;
+        cull_u.pad0 = 0;
+        cull_u.pad1 = 0;
+        cull_u.pad2 = 0;
+
+        if (gfx.gpu_culling_enabled && data->cube_culler.initialized) {
+            RHI_DRAW_INDEXED_INDIRECT_COMMAND reset_cmd = {36u, 0u, 0u, 0, 0u};
+            if (renderer_renderbuffer_load_range(&data->cube_cull_ubo, cube_ubo_offset, sizeof(GPU_CUBE_CULL_UNIFORM), &cull_u) &&
+                renderer_renderbuffer_load_range(&data->cube_indirect_buf, cube_indirect_offset, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), &reset_cmd)) {
+                cubes_active = gpu_cube_culler_dispatch_slice(
+                    &data->cube_culler,
+                    &data->cube_cull_ubo, cube_ubo_offset, 256u,
+                    &data->cube_instances_ssbo,
+                    &data->cube_indirect_buf, cube_indirect_offset, 256u,
+                    &data->cube_visible_indices_ssbo,
+                    data->cube_allocated_count);
+            } else {
+                cubes_active = false;
+            }
+        } else {
+            GPU_FRUSTUM_UNIFORM cpu_frustum;
+            gpu_driven_frustum_pack(&frustum, data->cube_allocated_count, 1, &cpu_frustum);
+            u32 visible_count = 0;
+            for (u32 i = 0; i < data->cube_allocated_count; ++i) {
+                Vector4 ps = data->cube_cpu_pos_scale[i];
+                Vector3 c = {{{ps.x, ps.y, ps.z}}};
+                Vector3 e = {{{ps.w, ps.w, ps.w}}};
+                if (gpu_driven_aabb_in_frustum(&cpu_frustum, c, e)) {
+                    data->cube_cpu_visible_indices[visible_count++] = i;
+                }
+            }
+            RHI_DRAW_INDEXED_INDIRECT_COMMAND cmd = {36u, visible_count, 0u, 0, 0u};
+            b8 ok = renderer_renderbuffer_load_range(&data->cube_indirect_buf, cube_indirect_offset, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), &cmd);
+            if (ok && visible_count > 0) {
+                ok = renderer_renderbuffer_load_range(&data->cube_visible_indices_ssbo, 0, (u64)visible_count * sizeof(u32), data->cube_cpu_visible_indices);
+            }
+            cubes_active = ok;
+        }
+    } else {
+        cubes_active = false;
+    }
+    //END Lazy 1M-cube stress scene update & culling pass.
+
     for (u32 p = 0; p < self->renderpass_count; ++p) {
         RENDERPASS* pass = &self->passes[p];
         if (!renderer_renderpass_begin(pass, &pass->targets[render_target_index])) {
@@ -931,6 +1159,25 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                     renderer_geometry_draw(&packet->geometries[i]);
                 }
             }
+        }
+
+        if (cubes_active) {
+            DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
+            GPU_CUBE_DRAW_UNIFORM cube_draw_u;
+            yzero_memory(&cube_draw_u, sizeof(cube_draw_u));
+            cube_draw_u.view_proj = Matrice4_multiply(packet->view_matrix, packet->projection_matrix);
+            cube_draw_u.light_dir = dir_light ? dir_light->data.direction : (Vector4){{{-0.5f, -1.0f, -0.5f, 0.0f}}};
+            cube_draw_u.light_color = dir_light ? dir_light->data.color : (Vector4){{{1.0f, 0.96f, 0.90f, 1.0f}}};
+            cube_draw_u.ambient_color = (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
+            cube_draw_u.camera_pos_time = (Vector4){{{packet->view_position.x, packet->view_position.y, packet->view_position.z, 0.0f}}};
+            renderer_instanced_cubes_draw(
+                pass,
+                &cube_draw_u,
+                sizeof(GPU_CUBE_DRAW_UNIFORM),
+                &data->cube_instances_ssbo,
+                &data->cube_visible_indices_ssbo,
+                &data->cube_indirect_buf,
+                cube_indirect_offset);
         }
 
         if (!renderer_renderpass_end(pass)) {

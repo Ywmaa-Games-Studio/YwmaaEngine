@@ -106,6 +106,8 @@ YAPI void engine_gpu_cull_set(b8 enabled);
 YAPI void engine_vulkan_legacy_set(b8 enabled);
 /** @brief Returns true if --vulkan-legacy fallback mode is active. */
 YAPI b8 engine_vulkan_legacy_get(void);
+/** @brief Configures the lazy 1M-cube GPU-driven stress scene count (0 = off). */
+YAPI void engine_cube_stress_set(u32 count);
 /** @brief Retrieves the outcome of the most recent rebuild/swap run, if any. */
 YAPI b8 engine_renderer_last_rebuild_status(u32* out_count, u32* out_failures, u64* out_max_leaked);
 #ifdef YPLATFORM_WEB

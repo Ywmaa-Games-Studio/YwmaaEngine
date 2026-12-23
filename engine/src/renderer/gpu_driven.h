@@ -117,4 +117,57 @@ YAPI b8 gpu_driven_culler_dispatch_slice(
     u64 visible_offset,
     u64 visible_size,
     u32 instance_count);
+
+//START 1M-cube GPU-driven stress test structs & culler
+/** @brief Compact per-cube instance record (32 bytes, 16-byte aligned for std430/WGSL). */
+typedef struct GPU_CUBE_INSTANCE {
+    Vector4 pos_scale;    // xyz = world center, w = half-extent
+    Vector4 color_phase;  // rgb = base color, w = seed/phase
+} GPU_CUBE_INSTANCE;
+
+/** @brief Frustum culling uniform payload for instanced cubes (112 bytes, 16-byte aligned). */
+typedef struct GPU_CUBE_CULL_UNIFORM {
+    Vector4 planes[6];
+    u32 cube_count;
+    u32 pad0;
+    u32 pad1;
+    u32 pad2;
+} GPU_CUBE_CULL_UNIFORM;
+
+/** @brief Per-frame draw uniform payload for instanced cubes (144 bytes, 16-byte aligned). */
+typedef struct GPU_CUBE_DRAW_UNIFORM {
+    Matrice4 view_proj;
+    Vector4 light_dir;
+    Vector4 light_color;
+    Vector4 ambient_color;
+    Vector4 camera_pos_time;
+} GPU_CUBE_DRAW_UNIFORM;
+
+/** @brief GPU compute frustum culler for instanced cubes. */
+typedef struct GPU_CUBE_CULLER {
+    RHI_COMPUTE_PIPELINE pipeline;
+    b8 initialized;
+} GPU_CUBE_CULLER;
+
+YAPI b8 gpu_cube_culler_create(GPU_CUBE_CULLER* out_culler);
+YAPI void gpu_cube_culler_destroy(GPU_CUBE_CULLER* culler);
+YAPI b8 gpu_cube_culler_dispatch_slice(
+    GPU_CUBE_CULLER* culler,
+    RENDER_BUFFER* cull_ubo,
+    u64 cull_offset,
+    u64 cull_size,
+    RENDER_BUFFER* instances_ssbo,
+    RENDER_BUFFER* indirect_buf,
+    u64 indirect_offset,
+    u64 indirect_size,
+    RENDER_BUFFER* visible_indices_ssbo,
+    u32 cube_count);
+
+/** @brief Returns static CCW unit cube vertices (24x vec3 pos + vec3 normal) and indices (36x u32). */
+YAPI void gpu_cube_unit_mesh_get(
+    const f32** out_vertices,
+    u32* out_vertex_bytes,
+    const u32** out_indices,
+    u32* out_index_bytes);
+//END 1M-cube GPU-driven stress test structs & culler
 //END GPU-driven culling API

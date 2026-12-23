@@ -17,6 +17,7 @@
 #include "core/asserts.h"
 
 #include "renderer/renderer_frontend.h"
+#include "renderer/gpu_driven.h"
 
 #include "data_structures/darray.h"
 
@@ -328,6 +329,10 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     // Destroy in the opposite order of creation.
 
+    if (context->device) {
+        webgpu_device_poll(context);
+    }
+
     if (context->pick_readback_buffer.internal_data) {
         renderer_renderbuffer_destroy(&context->pick_readback_buffer);
     }
@@ -339,6 +344,42 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
         }
     }
     //END Release any remaining compute pipelines.
+
+    //START Release instanced cubes state.
+    if (context->instanced_cubes_state) {
+        typedef struct WEBGPU_INSTANCED_CUBES_STATE_HDR {
+            WGPURenderPipeline pipeline;
+            WGPUPipelineLayout pipeline_layout;
+            WGPUBindGroupLayout bind_group_layout;
+            RENDER_BUFFER vertex_buffer;
+            RENDER_BUFFER index_buffer;
+            RENDER_BUFFER draw_ubo;
+            b8 initialized;
+            b8 failed;
+        } WEBGPU_INSTANCED_CUBES_STATE_HDR;
+        WEBGPU_INSTANCED_CUBES_STATE_HDR* cs = (WEBGPU_INSTANCED_CUBES_STATE_HDR*)context->instanced_cubes_state;
+        if (cs->vertex_buffer.internal_data) {
+            renderer_renderbuffer_destroy(&cs->vertex_buffer);
+        }
+        if (cs->index_buffer.internal_data) {
+            renderer_renderbuffer_destroy(&cs->index_buffer);
+        }
+        if (cs->draw_ubo.internal_data) {
+            renderer_renderbuffer_destroy(&cs->draw_ubo);
+        }
+        if (cs->pipeline) {
+            wgpuRenderPipelineRelease(cs->pipeline);
+        }
+        if (cs->pipeline_layout) {
+            wgpuPipelineLayoutRelease(cs->pipeline_layout);
+        }
+        if (cs->bind_group_layout) {
+            wgpuBindGroupLayoutRelease(cs->bind_group_layout);
+        }
+        yfree(cs);
+        context->instanced_cubes_state = 0;
+    }
+    //END Release instanced cubes state.
 
     //START Release any remaining pooled samplers.
     for (u32 i = 0; i < WEBGPU_MAX_SAMPLERS; ++i) {
@@ -1723,18 +1764,14 @@ b8 webgpu_renderer_render_target_create(RENDERER_PLUGIN* plugin, u8 attachment_c
     return true;
 }
 void webgpu_renderer_render_target_destroy(RENDERER_PLUGIN* plugin, RENDER_TARGET* target, b8 free_internal_memory) {
+    (void)plugin;
     if (target) {
         target->internal_framebuffer = 0;
         if (free_internal_memory) {
-            for (u8 i=0; i < target->attachment_count; ++i) {
-                if (target->attachments[i].texture) {
-                    // Release the texture view.
-                    WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)target->attachments[i].texture->internal_data;
-                    webgpu_image_destroy(image, target->attachments[i].texture->channel_count, target->attachments[i].texture->type);
-                }
+            if (target->attachments) {
+                yfree(target->attachments);
+                target->attachments = 0;
             }
-            yfree(target->attachments);
-            target->attachments = 0;
             target->attachment_count = 0;
         }
     }
@@ -2338,6 +2375,228 @@ b8 webgpu_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELIN
 }
 //END Compute pipeline & dispatch
 
+//START Instanced cube stress draw
+typedef struct WEBGPU_INSTANCED_CUBES_STATE {
+    WGPURenderPipeline pipeline;
+    WGPUPipelineLayout pipeline_layout;
+    WGPUBindGroupLayout bind_group_layout;
+    RENDER_BUFFER vertex_buffer;
+    RENDER_BUFFER index_buffer;
+    RENDER_BUFFER draw_ubo;
+    b8 initialized;
+    b8 failed;
+} WEBGPU_INSTANCED_CUBES_STATE;
+
+static b8 webgpu_instanced_cubes_init(WEBGPU_CONTEXT* context, WEBGPU_RENDERPASS* wgpu_pass) {
+    if (!context->instanced_cubes_state) {
+        context->instanced_cubes_state = yallocate_aligned(sizeof(WEBGPU_INSTANCED_CUBES_STATE), 8, MEMORY_TAG_WEBGPU);
+        yzero_memory(context->instanced_cubes_state, sizeof(WEBGPU_INSTANCED_CUBES_STATE));
+    }
+    WEBGPU_INSTANCED_CUBES_STATE* cs = (WEBGPU_INSTANCED_CUBES_STATE*)context->instanced_cubes_state;
+    if (cs->initialized) {
+        return true;
+    }
+    if (cs->failed) {
+        return false;
+    }
+
+    WGPUShaderModule module = 0;
+    if (!webgpu_create_shader_module(context, &module, "shaders/builtin.cube_instanced.wgsl") || !module) {
+        PRINT_ERROR("webgpu_cubes: failed to create shader module.");
+        goto fail;
+    }
+
+    WGPUBindGroupLayoutEntry layout_entries[3];
+    yzero_memory(layout_entries, sizeof(layout_entries));
+    layout_entries[0].binding = 0;
+    layout_entries[0].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
+    layout_entries[0].buffer.type = WGPUBufferBindingType_Uniform;
+    layout_entries[1].binding = 1;
+    layout_entries[1].visibility = WGPUShaderStage_Vertex;
+    layout_entries[1].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+    layout_entries[2].binding = 2;
+    layout_entries[2].visibility = WGPUShaderStage_Vertex;
+    layout_entries[2].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+
+    WGPUBindGroupLayoutDescriptor bgl_desc = {0};
+    bgl_desc.label = (WGPUStringView){"cube_bgl", sizeof("cube_bgl") - 1};
+    bgl_desc.entryCount = 3;
+    bgl_desc.entries = layout_entries;
+    cs->bind_group_layout = wgpuDeviceCreateBindGroupLayout(context->device, &bgl_desc);
+    if (!cs->bind_group_layout) {
+        wgpuShaderModuleRelease(module);
+        goto fail;
+    }
+
+    WGPUPipelineLayoutDescriptor pl_desc = {0};
+    pl_desc.label = (WGPUStringView){"cube_pl", sizeof("cube_pl") - 1};
+    pl_desc.bindGroupLayoutCount = 1;
+    pl_desc.bindGroupLayouts = &cs->bind_group_layout;
+    cs->pipeline_layout = wgpuDeviceCreatePipelineLayout(context->device, &pl_desc);
+    if (!cs->pipeline_layout) {
+        wgpuShaderModuleRelease(module);
+        goto fail;
+    }
+
+    WGPUVertexAttribute attrs[2] = {0};
+    attrs[0].format = WGPUVertexFormat_Float32x3;
+    attrs[0].offset = 0;
+    attrs[0].shaderLocation = 0;
+    attrs[1].format = WGPUVertexFormat_Float32x3;
+    attrs[1].offset = sizeof(f32) * 3;
+    attrs[1].shaderLocation = 1;
+
+    WGPUVertexBufferLayout vb_layout = {0};
+    vb_layout.arrayStride = sizeof(f32) * 6;
+    vb_layout.stepMode = WGPUVertexStepMode_Vertex;
+    vb_layout.attributeCount = 2;
+    vb_layout.attributes = attrs;
+
+    WGPUColorTargetState color_target = {0};
+    color_target.format = (wgpu_pass && wgpu_pass->color_format != WGPUTextureFormat_Undefined)
+        ? wgpu_pass->color_format
+        : context->swapchain_format;
+    color_target.blend = 0;
+    color_target.writeMask = WGPUColorWriteMask_All;
+
+    WGPUFragmentState frag = {0};
+    frag.module = module;
+    frag.entryPoint = (WGPUStringView){"fs_main", sizeof("fs_main") - 1};
+    frag.targetCount = 1;
+    frag.targets = &color_target;
+
+    WGPUDepthStencilState depth = {0};
+    depth.format = context->depth_format;
+    depth.depthWriteEnabled = true;
+    depth.depthCompare = WGPUCompareFunction_Less;
+    depth.stencilFront.compare = WGPUCompareFunction_Always;
+    depth.stencilFront.failOp = WGPUStencilOperation_Keep;
+    depth.stencilFront.depthFailOp = WGPUStencilOperation_Keep;
+    depth.stencilFront.passOp = WGPUStencilOperation_Keep;
+    depth.stencilBack = depth.stencilFront;
+
+    WGPURenderPipelineDescriptor pipe_desc = {0};
+    pipe_desc.label = (WGPUStringView){"cube_pipeline", sizeof("cube_pipeline") - 1};
+    pipe_desc.layout = cs->pipeline_layout;
+    pipe_desc.vertex.module = module;
+    pipe_desc.vertex.entryPoint = (WGPUStringView){"vs_main", sizeof("vs_main") - 1};
+    pipe_desc.vertex.bufferCount = 1;
+    pipe_desc.vertex.buffers = &vb_layout;
+    pipe_desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+    pipe_desc.primitive.frontFace = WGPUFrontFace_CCW;
+    pipe_desc.primitive.cullMode = WGPUCullMode_Back;
+    pipe_desc.depthStencil = &depth;
+    pipe_desc.multisample.count = 1;
+    pipe_desc.multisample.mask = 0xFFFFFFFF;
+    pipe_desc.fragment = &frag;
+
+    cs->pipeline = wgpuDeviceCreateRenderPipeline(context->device, &pipe_desc);
+    wgpuShaderModuleRelease(module);
+    if (!cs->pipeline) {
+        PRINT_ERROR("webgpu_cubes: failed to create render pipeline.");
+        goto fail;
+    }
+
+    const f32* verts = 0;
+    u32 vert_bytes = 0;
+    const u32* indices = 0;
+    u32 idx_bytes = 0;
+    gpu_cube_unit_mesh_get(&verts, &vert_bytes, &indices, &idx_bytes);
+
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, 256u, false, &cs->draw_ubo) ||
+        !renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX, vert_bytes, false, &cs->vertex_buffer) ||
+        !renderer_renderbuffer_load_range(&cs->vertex_buffer, 0, vert_bytes, verts) ||
+        !renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDEX, idx_bytes, false, &cs->index_buffer) ||
+        !renderer_renderbuffer_load_range(&cs->index_buffer, 0, idx_bytes, indices)) {
+        PRINT_ERROR("webgpu_cubes: failed to create cube buffers.");
+        goto fail;
+    }
+
+    cs->initialized = true;
+    PRINT_INFO("WebGPU instanced cube stress pipeline ready.");
+    return true;
+
+fail:
+    cs->failed = true;
+    return false;
+}
+
+b8 webgpu_renderer_instanced_cubes_draw(
+    RENDERER_PLUGIN* plugin,
+    RENDERPASS* pass,
+    const void* draw_ubo_data,
+    u64 draw_ubo_size,
+    RENDER_BUFFER* instances_ssbo,
+    RENDER_BUFFER* visible_indices_ssbo,
+    RENDER_BUFFER* indirect_buffer,
+    u64 indirect_offset) {
+    if (!plugin || !pass || !draw_ubo_data || draw_ubo_size == 0 || draw_ubo_size > 256u ||
+        !instances_ssbo || !instances_ssbo->internal_data ||
+        !visible_indices_ssbo || !visible_indices_ssbo->internal_data ||
+        !indirect_buffer || !indirect_buffer->internal_data) {
+        return false;
+    }
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (!context || !context->current_renderpass) {
+        return false;
+    }
+    if (!webgpu_instanced_cubes_init(context, (WEBGPU_RENDERPASS*)pass->internal_data)) {
+        return false;
+    }
+    WEBGPU_INSTANCED_CUBES_STATE* cs = (WEBGPU_INSTANCED_CUBES_STATE*)context->instanced_cubes_state;
+
+    WGPUBuffer ubo_handle = ((WEBGPU_BUFFER*)cs->draw_ubo.internal_data)->handle;
+    wgpuQueueWriteBuffer(context->queue, ubo_handle, 0, draw_ubo_data, draw_ubo_size);
+
+    WGPUBindGroupEntry entries[3];
+    yzero_memory(entries, sizeof(entries));
+    entries[0].binding = 0;
+    entries[0].buffer = ubo_handle;
+    entries[0].offset = 0;
+    entries[0].size = draw_ubo_size;
+    entries[1].binding = 1;
+    entries[1].buffer = ((WEBGPU_BUFFER*)instances_ssbo->internal_data)->handle;
+    entries[1].offset = 0;
+    entries[1].size = instances_ssbo->total_size;
+    entries[2].binding = 2;
+    entries[2].buffer = ((WEBGPU_BUFFER*)visible_indices_ssbo->internal_data)->handle;
+    entries[2].offset = 0;
+    entries[2].size = visible_indices_ssbo->total_size;
+
+    WGPUBindGroupDescriptor bg_desc = {0};
+    bg_desc.label = (WGPUStringView){"cube_bg", sizeof("cube_bg") - 1};
+    bg_desc.layout = cs->bind_group_layout;
+    bg_desc.entryCount = 3;
+    bg_desc.entries = entries;
+    WGPUBindGroup bind_group = wgpuDeviceCreateBindGroup(context->device, &bg_desc);
+    if (!bind_group) {
+        return false;
+    }
+
+    WGPUBuffer vb_handle = ((WEBGPU_BUFFER*)cs->vertex_buffer.internal_data)->handle;
+    WGPUBuffer ib_handle = ((WEBGPU_BUFFER*)cs->index_buffer.internal_data)->handle;
+    WGPUBuffer indirect_handle = ((WEBGPU_BUFFER*)indirect_buffer->internal_data)->handle;
+
+    wgpuRenderPassEncoderSetPipeline(context->current_renderpass, cs->pipeline);
+    wgpuRenderPassEncoderSetBindGroup(context->current_renderpass, 0, bind_group, 0, 0);
+    wgpuRenderPassEncoderSetVertexBuffer(context->current_renderpass, 0, vb_handle, 0, WGPU_WHOLE_SIZE);
+    wgpuRenderPassEncoderSetIndexBuffer(context->current_renderpass, ib_handle, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
+    wgpuRenderPassEncoderDrawIndexedIndirect(context->current_renderpass, indirect_handle, indirect_offset);
+    wgpuBindGroupRelease(bind_group);
+
+    context->bound_pipeline = 0;
+    for (u32 i = 0; i < WEBGPU_SHADER_BIND_GROUPS; ++i) {
+        context->bound_bind_groups[i] = 0;
+        context->bound_has_dynamic[i] = false;
+    }
+    context->bound_vertex_buffer = 0;
+    context->bound_vertex_offset = 0;
+    context->bound_index_buffer = 0;
+    context->bound_index_offset = 0;
+    return true;
+}
+//END Instanced cube stress draw
+
 static WGPUAddressMode webgpu_convert_repeat_type(const char* axis, E_TEXTURE_REPEAT repeat) {
     switch (repeat) {
         case TEXTURE_REPEAT_REPEAT:
@@ -2453,7 +2712,9 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
     // Image
     if (!context->render_texture) {
         context->render_texture = yallocate_aligned(sizeof(TEXTURE), 8, MEMORY_TAG_RENDERER);
+        yzero_memory(context->render_texture, sizeof(TEXTURE));
         void* internal_data = yallocate_aligned(sizeof(WEBGPU_IMAGE), 8, MEMORY_TAG_TEXTURE);
+        yzero_memory(internal_data, sizeof(WEBGPU_IMAGE));
 
         texture_system_wrap_internal(
             "__ywmaaengine_default_render_texture__",
@@ -2482,7 +2743,9 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
 
     if (!context->depth_texture) {
         context->depth_texture = yallocate_aligned(sizeof(TEXTURE), 8, MEMORY_TAG_RENDERER);
+        yzero_memory(context->depth_texture, sizeof(TEXTURE));
         context->depth_texture->internal_data = yallocate_aligned(sizeof(WEBGPU_IMAGE), 8, MEMORY_TAG_TEXTURE);
+        yzero_memory(context->depth_texture->internal_data, sizeof(WEBGPU_IMAGE));
     } else {
         webgpu_image_destroy((WEBGPU_IMAGE*)context->depth_texture->internal_data, context->depth_texture->channel_count, context->depth_texture->type);
     }

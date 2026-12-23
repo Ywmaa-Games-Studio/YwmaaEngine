@@ -20,6 +20,8 @@ YAPI void renderer_device_wait_idle(void);
 YAPI const RHI_CAPABILITIES* renderer_device_capabilities_get(void);
 YAPI struct RENDER_GRAPH* renderer_frame_graph_get(void);
 YAPI void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats);
+/** @brief Returns the number of frames actually rendered and presented (excludes skipped resize frames). */
+YAPI u64 renderer_frames_presented_get(void);
 YAPI void renderer_frame_stats_log(void);
 
 YAPI E_RENDERER_BACKEND_API renderer_get_backend_api(void);
@@ -161,6 +163,18 @@ YAPI b8 renderer_mdi_shadow_draw(
     RENDER_BUFFER* indirect_buffer,
     const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
     u32 cascade_count);
+
+/**
+ * @brief Draws instanced cubes driven by a GPU indirect command buffer (works on Vulkan and WebGPU).
+ */
+YAPI b8 renderer_instanced_cubes_draw(
+    RENDERPASS* pass,
+    const void* draw_ubo_data,
+    u64 draw_ubo_size,
+    RENDER_BUFFER* instances_ssbo,
+    RENDER_BUFFER* visible_indices_ssbo,
+    RENDER_BUFFER* indirect_buffer,
+    u64 indirect_offset);
 
 /**
  * @brief Begins the given renderpass.
@@ -561,6 +575,7 @@ typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 bindless_mdi_enabled;
     f32 ibl_intensity;
     u32 tonemap_mode;       // 0 = ACES Filmic, 1 = Reinhard, 2 = Off (Passthrough)
+    u32 cube_stress_count;  // 0 = off, up to 1,000,000 instanced cubes
     f32 tonemap_exposure;
     f32 tonemap_gamma;
     f32 bloom_threshold;

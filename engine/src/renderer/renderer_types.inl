@@ -823,6 +823,9 @@ typedef struct RENDERER_PLUGIN {
 
     /** @brief Optional Multi-Draw Indirect 4-cascade shadow atlas pass (Vulkan fast path). */
     b8 (*mdi_shadow_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const Matrice4* models, u32 model_count, RENDER_BUFFER* indirect_buffer, const RHI_MDI_SHADOW_CASCADE_BATCH* cascades, u32 cascade_count);
+
+    /** @brief Optional GPU-driven instanced cube stress draw (Vulkan & WebGPU). */
+    b8 (*instanced_cubes_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const void* draw_ubo_data, u64 draw_ubo_size, RENDER_BUFFER* instances_ssbo, RENDER_BUFFER* visible_indices_ssbo, RENDER_BUFFER* indirect_buffer, u64 indirect_offset);
 } RENDERER_PLUGIN;
 
 /** @brief Known render view types, which have logic associated with them. */

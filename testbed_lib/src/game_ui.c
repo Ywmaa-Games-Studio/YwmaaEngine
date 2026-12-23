@@ -220,6 +220,22 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         }
         ui_tooltip("Render all opaque world meshes in a single indirect draw call using bindless textures");
 
+        ui_label("Cube stress scene (1 draw)");
+        const char* cube_labels[5] = {"Off", "10,000", "100,000", "500,000", "1,000,000"};
+        const u32 cube_counts[5] = {0u, 10000u, 100000u, 500000u, 1000000u};
+        i32 cube_idx = 0;
+        for (i32 k = 0; k < 5; ++k) {
+            if (gfx.cube_stress_count == cube_counts[k]) {
+                cube_idx = k;
+                break;
+            }
+        }
+        if (ui_dropdown("gfx_cube_stress", &cube_idx, cube_labels, 5)) {
+            gfx.cube_stress_count = cube_counts[(cube_idx >= 0 && cube_idx < 5) ? cube_idx : 0];
+            changed = true;
+        }
+        ui_tooltip("GPU-driven instanced 3D cube lattice — toggle GPU frustum culling to benchmark CPU vs Compute");
+
         char ibl_label[64];
         string_format(ibl_label, "IBL intensity: %.2f", gfx.ibl_intensity);
         ui_label(ibl_label);

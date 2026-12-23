@@ -10,6 +10,7 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "math/math_types.h"
+#include "renderer/gpu_driven.h"
 #include "renderer/renderer_frontend.h"
 #include "systems/resource_system.h"
 #include "systems/shader_system.h"
@@ -89,6 +90,17 @@ typedef struct VULKAN_MDI_STATE {
     RENDER_BUFFER shadow_model_ssbo;
     b8 shadow_initialized;
     b8 shadow_failed;
+
+    // Instanced cubes pipeline & geometry state (works on both modern & legacy Vulkan).
+    VULKAN_PIPELINE cube_pipeline;
+    VkDescriptorSetLayout cube_set_layout;
+    VkDescriptorPool cube_pool;
+    VkDescriptorSet cube_sets[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    RENDER_BUFFER cube_draw_ubo;
+    RENDER_BUFFER cube_vb;
+    RENDER_BUFFER cube_ib;
+    b8 cube_initialized;
+    b8 cube_failed;
 } VULKAN_MDI_STATE;
 
 static VkSampler vulkan_mdi_resolve_sampler(VULKAN_CONTEXT* context, VULKAN_MDI_STATE* state, const TEXTURE_MAP* map) {
@@ -467,6 +479,28 @@ void vulkan_mdi_shutdown(VULKAN_CONTEXT* context) {
         vkDestroyDescriptorSetLayout(device, state->shadow_set_layout, alloc);
     }
 
+    if (state->cube_vb.internal_data) {
+        renderer_renderbuffer_unbind(&state->cube_vb);
+        renderer_renderbuffer_destroy(&state->cube_vb);
+    }
+    if (state->cube_ib.internal_data) {
+        renderer_renderbuffer_unbind(&state->cube_ib);
+        renderer_renderbuffer_destroy(&state->cube_ib);
+    }
+    if (state->cube_draw_ubo.internal_data) {
+        renderer_renderbuffer_unbind(&state->cube_draw_ubo);
+        renderer_renderbuffer_destroy(&state->cube_draw_ubo);
+    }
+    if (state->cube_pipeline.handle || state->cube_pipeline.pipeline_layout) {
+        vulkan_pipeline_destroy(context, &state->cube_pipeline);
+    }
+    if (state->cube_pool) {
+        vkDestroyDescriptorPool(device, state->cube_pool, alloc);
+    }
+    if (state->cube_set_layout) {
+        vkDestroyDescriptorSetLayout(device, state->cube_set_layout, alloc);
+    }
+
     yfree(state);
     context->mdi_state = 0;
 }
@@ -817,5 +851,232 @@ b8 vulkan_renderer_mdi_shadow_draw(
     context->bound_pipeline_layout = VK_NULL_HANDLE;
     context->bound_descriptor_sets[0] = VK_NULL_HANDLE;
     context->bound_descriptor_sets[1] = VK_NULL_HANDLE;
+    return true;
+}
+
+static b8 vulkan_instanced_cubes_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
+    if (!context->mdi_state) {
+        context->mdi_state = yallocate_aligned(sizeof(VULKAN_MDI_STATE), 8, MEMORY_TAG_VULKAN);
+        yzero_memory(context->mdi_state, sizeof(VULKAN_MDI_STATE));
+    }
+    VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
+    if (state->cube_initialized) {
+        return true;
+    }
+    if (state->cube_failed) {
+        return false;
+    }
+
+    VkDevice device = context->device.logical_device;
+    VkAllocationCallbacks* alloc = context->allocator;
+
+    VkDescriptorSetLayoutBinding bindings[3];
+    yzero_memory(bindings, sizeof(bindings));
+    bindings[0].binding = 0;
+    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bindings[0].descriptorCount = 1;
+    bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[1].binding = 1;
+    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[1].descriptorCount = 1;
+    bindings[1].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    bindings[2].binding = 2;
+    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[2].descriptorCount = 1;
+    bindings[2].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+
+    VkDescriptorSetLayoutCreateInfo layout_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layout_info.bindingCount = 3;
+    layout_info.pBindings = bindings;
+    if (!vulkan_result_is_success(vkCreateDescriptorSetLayout(device, &layout_info, alloc, &state->cube_set_layout))) {
+        PRINT_ERROR("vulkan_cubes: failed to create descriptor set layout.");
+        goto fail;
+    }
+
+    VkDescriptorPoolSize pool_sizes[2] = {
+        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VULKAN_MAX_SWAPCHAIN_IMAGES},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * VULKAN_MAX_SWAPCHAIN_IMAGES},
+    };
+    VkDescriptorPoolCreateInfo pool_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pool_info.poolSizeCount = 2;
+    pool_info.pPoolSizes = pool_sizes;
+    pool_info.maxSets = VULKAN_MAX_SWAPCHAIN_IMAGES;
+    if (!vulkan_result_is_success(vkCreateDescriptorPool(device, &pool_info, alloc, &state->cube_pool))) {
+        PRINT_ERROR("vulkan_cubes: failed to create descriptor pool.");
+        goto fail;
+    }
+
+    VkDescriptorSetLayout layouts[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+        layouts[i] = state->cube_set_layout;
+    }
+    VkDescriptorSetAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    alloc_info.descriptorPool = state->cube_pool;
+    alloc_info.descriptorSetCount = VULKAN_MAX_SWAPCHAIN_IMAGES;
+    alloc_info.pSetLayouts = layouts;
+    if (!vulkan_result_is_success(vkAllocateDescriptorSets(device, &alloc_info, state->cube_sets))) {
+        PRINT_ERROR("vulkan_cubes: failed to allocate descriptor sets.");
+        goto fail;
+    }
+
+    VkShaderModule vert_mod = vulkan_mdi_compile_stage(context, "shaders/builtin.cube_instanced.vertex.glsl", GLSLANG_STAGE_VERTEX);
+    VkShaderModule frag_mod = vulkan_mdi_compile_stage(context, "shaders/builtin.cube_instanced.fragment.glsl", GLSLANG_STAGE_FRAGMENT);
+    if (!vert_mod || !frag_mod) {
+        if (vert_mod) vkDestroyShaderModule(device, vert_mod, alloc);
+        if (frag_mod) vkDestroyShaderModule(device, frag_mod, alloc);
+        goto fail;
+    }
+
+    VkPipelineShaderStageCreateInfo stages[2];
+    yzero_memory(stages, sizeof(stages));
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vert_mod;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = frag_mod;
+    stages[1].pName = "main";
+
+    VkVertexInputAttributeDescription attrs[2];
+    yzero_memory(attrs, sizeof(attrs));
+    attrs[0].location = 0;
+    attrs[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+    attrs[0].offset = 0;
+    attrs[1].location = 1;
+    attrs[1].format = VK_FORMAT_R32G32B32_SFLOAT;
+    attrs[1].offset = sizeof(f32) * 3;
+
+    VkViewport viewport = {0};
+    viewport.width = (f32)(context->framebuffer_width > 0 ? context->framebuffer_width : 1280);
+    viewport.height = (f32)(context->framebuffer_height > 0 ? context->framebuffer_height : 720);
+    viewport.maxDepth = 1.0f;
+    VkRect2D scissor = {{0, 0}, {(u32)viewport.width, (u32)viewport.height}};
+
+    VULKAN_PIPELINE_CONFIG pipe_cfg = {0};
+    pipe_cfg.renderpass = pass;
+    pipe_cfg.stride = sizeof(f32) * 6;
+    pipe_cfg.attribute_count = 2;
+    pipe_cfg.attributes = attrs;
+    pipe_cfg.descriptor_set_layout_count = 1;
+    pipe_cfg.descriptor_set_layouts = &state->cube_set_layout;
+    pipe_cfg.stage_count = 2;
+    pipe_cfg.stages = stages;
+    pipe_cfg.viewport = viewport;
+    pipe_cfg.scissor = scissor;
+    pipe_cfg.cull_mode = FACE_CULL_MODE_BACK;
+    pipe_cfg.is_wireframe = false;
+    pipe_cfg.shader_flags = SHADER_FLAG_DEPTH_TEST | SHADER_FLAG_DEPTH_WRITE;
+
+    b8 pipe_ok = vulkan_graphics_pipeline_create(context, &pipe_cfg, &state->cube_pipeline);
+    vkDestroyShaderModule(device, vert_mod, alloc);
+    vkDestroyShaderModule(device, frag_mod, alloc);
+    if (!pipe_ok) {
+        PRINT_ERROR("vulkan_cubes: failed to create graphics pipeline.");
+        goto fail;
+    }
+
+    const f32* verts = 0;
+    u32 vert_bytes = 0;
+    const u32* indices = 0;
+    u32 idx_bytes = 0;
+    gpu_cube_unit_mesh_get(&verts, &vert_bytes, &indices, &idx_bytes);
+
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, (u64)VULKAN_MAX_SWAPCHAIN_IMAGES * 256u, false, &state->cube_draw_ubo) ||
+        !renderer_renderbuffer_bind(&state->cube_draw_ubo, 0) ||
+        !renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX, vert_bytes, false, &state->cube_vb) ||
+        !renderer_renderbuffer_bind(&state->cube_vb, 0) ||
+        !renderer_renderbuffer_load_range(&state->cube_vb, 0, vert_bytes, verts) ||
+        !renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDEX, idx_bytes, false, &state->cube_ib) ||
+        !renderer_renderbuffer_bind(&state->cube_ib, 0) ||
+        !renderer_renderbuffer_load_range(&state->cube_ib, 0, idx_bytes, indices)) {
+        PRINT_ERROR("vulkan_cubes: failed to create/upload cube buffers.");
+        goto fail;
+    }
+
+    state->cube_initialized = true;
+    PRINT_INFO("Vulkan instanced cube stress pipeline ready.");
+    return true;
+
+fail:
+    state->cube_failed = true;
+    return false;
+}
+
+b8 vulkan_renderer_instanced_cubes_draw(
+    RENDERER_PLUGIN* plugin,
+    RENDERPASS* pass,
+    const void* draw_ubo_data,
+    u64 draw_ubo_size,
+    RENDER_BUFFER* instances_ssbo,
+    RENDER_BUFFER* visible_indices_ssbo,
+    RENDER_BUFFER* indirect_buffer,
+    u64 indirect_offset) {
+    if (!plugin || !pass || !pass->internal_data || !draw_ubo_data || draw_ubo_size == 0 || draw_ubo_size > 256u ||
+        !instances_ssbo || !instances_ssbo->internal_data ||
+        !visible_indices_ssbo || !visible_indices_ssbo->internal_data ||
+        !indirect_buffer || !indirect_buffer->internal_data) {
+        return false;
+    }
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context || !vulkan_instanced_cubes_init(context, (VULKAN_RENDERPASS*)pass->internal_data)) {
+        return false;
+    }
+    VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
+
+    u32 set_index = context->command_buffer_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->command_buffer_index : 0;
+    u64 ubo_offset = (u64)set_index * 256u;
+    if (!renderer_renderbuffer_load_range(&state->cube_draw_ubo, ubo_offset, draw_ubo_size, draw_ubo_data)) {
+        return false;
+    }
+
+    VkDescriptorBufferInfo ubo_info = {((VULKAN_BUFFER*)state->cube_draw_ubo.internal_data)->handle, ubo_offset, draw_ubo_size};
+    VkDescriptorBufferInfo inst_info = {((VULKAN_BUFFER*)instances_ssbo->internal_data)->handle, 0, instances_ssbo->total_size};
+    VkDescriptorBufferInfo vis_info = {((VULKAN_BUFFER*)visible_indices_ssbo->internal_data)->handle, 0, visible_indices_ssbo->total_size};
+
+    VkDescriptorSet dst_set = state->cube_sets[set_index];
+    VkWriteDescriptorSet writes[3];
+    yzero_memory(writes, sizeof(writes));
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = dst_set;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    writes[0].pBufferInfo = &ubo_info;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = dst_set;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[1].pBufferInfo = &inst_info;
+    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[2].dstSet = dst_set;
+    writes[2].dstBinding = 2;
+    writes[2].descriptorCount = 1;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[2].pBufferInfo = &vis_info;
+    vkUpdateDescriptorSets(context->device.logical_device, 3, writes, 0, 0);
+
+    VULKAN_COMMAND_BUFFER* cmd = &context->graphics_command_buffers[context->command_buffer_index];
+    vkCmdBindPipeline(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->cube_pipeline.handle);
+    vkCmdBindDescriptorSets(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->cube_pipeline.pipeline_layout, 0, 1, &dst_set, 0, 0);
+
+    VkBuffer vb = ((VULKAN_BUFFER*)state->cube_vb.internal_data)->handle;
+    VkDeviceSize zero_off = 0;
+    vkCmdBindVertexBuffers(cmd->handle, 0, 1, &vb, &zero_off);
+    VkBuffer ib = ((VULKAN_BUFFER*)state->cube_ib.internal_data)->handle;
+    vkCmdBindIndexBuffer(cmd->handle, ib, 0, VK_INDEX_TYPE_UINT32);
+
+    VkBuffer indirect_vk = ((VULKAN_BUFFER*)indirect_buffer->internal_data)->handle;
+    vkCmdDrawIndexedIndirect(cmd->handle, indirect_vk, indirect_offset, 1, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
+
+    context->bound_pipeline = VK_NULL_HANDLE;
+    context->bound_pipeline_layout = VK_NULL_HANDLE;
+    context->bound_descriptor_sets[0] = VK_NULL_HANDLE;
+    context->bound_descriptor_sets[1] = VK_NULL_HANDLE;
+    context->bound_vertex_buffer = VK_NULL_HANDLE;
+    context->bound_vertex_offset = 0;
+    context->bound_index_buffer = VK_NULL_HANDLE;
+    context->bound_index_offset = 0;
     return true;
 }

@@ -77,6 +77,7 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->compute_pipeline_create = webgpu_renderer_compute_pipeline_create;
     out_renderer_backend->compute_pipeline_destroy = webgpu_renderer_compute_pipeline_destroy;
     out_renderer_backend->compute_dispatch = webgpu_renderer_compute_dispatch;
+    out_renderer_backend->instanced_cubes_draw = webgpu_renderer_instanced_cubes_draw;
 
     return true;
 }

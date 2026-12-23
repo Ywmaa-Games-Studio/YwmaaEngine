@@ -322,6 +322,9 @@ typedef struct WEBGPU_CONTEXT {
     /** @brief Pool of compute pipelines indexed by RHI_COMPUTE_PIPELINE.id - 1. */
     WEBGPU_COMPUTE_PIPELINE compute_pipelines[WEBGPU_MAX_COMPUTE_PIPELINES];
 
+    /** @brief Optional lazy instanced-cube stress state (WEBGPU_INSTANCED_CUBES_STATE*). */
+    void* instanced_cubes_state;
+
     // Per-renderpass state cache (reset at renderpass begin/end).
     WGPURenderPipeline bound_pipeline;
     WGPUBindGroup bound_bind_groups[WEBGPU_SHADER_BIND_GROUPS];

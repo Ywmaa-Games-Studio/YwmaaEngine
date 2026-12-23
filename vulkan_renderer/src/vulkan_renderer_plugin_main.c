@@ -82,6 +82,7 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->compute_dispatch = vulkan_renderer_compute_dispatch;
     out_renderer_backend->mdi_world_draw = vulkan_renderer_mdi_world_draw;
     out_renderer_backend->mdi_shadow_draw = vulkan_renderer_mdi_shadow_draw;
+    out_renderer_backend->instanced_cubes_draw = vulkan_renderer_instanced_cubes_draw;
 
     return true;
 }

@@ -84,3 +84,13 @@ b8 webgpu_renderer_draw_indexed_indirect(RENDERER_PLUGIN* plugin, RENDER_BUFFER*
 RHI_COMPUTE_PIPELINE webgpu_renderer_compute_pipeline_create(RENDERER_PLUGIN* plugin, const RHI_COMPUTE_PIPELINE_DESC* desc);
 void webgpu_renderer_compute_pipeline_destroy(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline);
 b8 webgpu_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z);
+
+b8 webgpu_renderer_instanced_cubes_draw(
+    RENDERER_PLUGIN* plugin,
+    RENDERPASS* pass,
+    const void* draw_ubo_data,
+    u64 draw_ubo_size,
+    RENDER_BUFFER* instances_ssbo,
+    RENDER_BUFFER* visible_indices_ssbo,
+    RENDER_BUFFER* indirect_buffer,
+    u64 indirect_offset);

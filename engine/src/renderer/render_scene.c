@@ -1131,14 +1131,14 @@ b8 render_scene_build_packet(
         }
     }
 
-    // World view
-    if (scene->world_loaded && camera) {
+    // World view (also active when the 1M-cube stress scene is enabled without a loaded world file).
+    RENDERER_GRAPHICS_SETTINGS world_gfx = renderer_graphics_settings_get();
+    if ((scene->world_loaded || world_gfx.cube_stress_count > 0) && camera) {
         Vector3 forward = camera_forward(camera);
         Vector3 right = camera_right(camera);
         Vector3 up = camera_up(camera);
         Frustum f = frustum_create(&camera->position, &forward, &right, &up, aspect, deg_to_rad(45.0f), 0.1f, 1000.0f);
-        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-        b8 skip_cpu_cull = gfx.gpu_culling_enabled;
+        b8 skip_cpu_cull = world_gfx.gpu_culling_enabled;
 
         GEOMETRY_RENDER_DATA* world_geometries = darray_reserve(GEOMETRY_RENDER_DATA, 512);
         GEOMETRY_RENDER_DATA* shadow_geometries = darray_reserve(GEOMETRY_RENDER_DATA, 512);

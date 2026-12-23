@@ -68,6 +68,7 @@ static u32 pending_stress_rebuild_count = 0;
 static u32 pending_stress_swap_count = 0;
 static b8 pending_gpu_cull_enabled = false;
 static b8 force_vulkan_legacy = false;
+static u32 pending_cube_stress_count = 0;
 #ifndef YPLATFORM_WEB
 static DYNAMIC_LIBRARY cached_renderer_libs[2];
 static b8 cached_renderer_libs_loaded[2];
@@ -139,12 +140,6 @@ b8 engine_create(APPLICATION* game_instance) {
         return false;
     }
 
-    if (pending_gpu_cull_enabled) {
-        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-        gfx.gpu_culling_enabled = true;
-        renderer_graphics_settings_set(&gfx);
-    }
-
     // Perform the game's boot sequence.
     game_instance->stage = APPLICATION_STAGE_BOOTING;
     if (!game_instance->boot(game_instance)) {
@@ -171,6 +166,17 @@ b8 engine_post_boot(void) {
     if (!systems_manager_post_boot_init(&engine_state->sys_manager_state, &engine_state->game_instance->app_config)) {
         PRINT_ERROR("Post-boot system manager initialization failed!");
         return false;
+    }
+
+    if (pending_gpu_cull_enabled || pending_cube_stress_count > 0) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        if (pending_gpu_cull_enabled) {
+            gfx.gpu_culling_enabled = true;
+        }
+        if (pending_cube_stress_count > 0) {
+            gfx.cube_stress_count = pending_cube_stress_count;
+        }
+        renderer_graphics_settings_set(&gfx);
     }
 
     // Report engine version
@@ -253,7 +259,9 @@ b8 render_loop(void) {
             return false;
         }
 
-        if (renderer_draw_frame(&packet, &engine_state->p_frame_data)) {
+        u64 before_presented = renderer_frames_presented_get();
+        if (renderer_draw_frame(&packet, &engine_state->p_frame_data) &&
+            renderer_frames_presented_get() > before_presented) {
             engine_state->drawn_frames++;
         }
 
@@ -565,6 +573,15 @@ void engine_vulkan_legacy_set(b8 enabled) {
 
 b8 engine_vulkan_legacy_get(void) {
     return force_vulkan_legacy;
+}
+
+void engine_cube_stress_set(u32 count) {
+    pending_cube_stress_count = count;
+    if (engine_state) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        gfx.cube_stress_count = count;
+        renderer_graphics_settings_set(&gfx);
+    }
 }
 
 void engine_renderer_rebuild_test_request(u32 count) {

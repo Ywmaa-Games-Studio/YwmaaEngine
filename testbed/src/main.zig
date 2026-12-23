@@ -34,6 +34,24 @@ pub export fn start_web() void {
 // Android entry point, called by android_native_app_glue on its own thread.
 extern fn platform_android_set_app(app: *anyopaque) void;
 extern fn platform_android_get_launch_extra(name: [*:0]const u8, out_value: [*]u8, out_size: u32) bool;
+fn android_extra_bool(name: [*:0]const u8) bool {
+    var buf: [16]u8 = undefined;
+    if (platform_android_get_launch_extra(name, &buf, buf.len)) {
+        const val = std.mem.sliceTo(&buf, 0);
+        return std.mem.eql(u8, val, "1") or std.mem.eql(u8, val, "true");
+    }
+    return false;
+}
+
+fn android_extra_u32(name: [*:0]const u8) ?u32 {
+    var buf: [32]u8 = undefined;
+    if (platform_android_get_launch_extra(name, &buf, buf.len)) {
+        const val = std.mem.sliceTo(&buf, 0);
+        return std.fmt.parseInt(u32, val, 10) catch null;
+    }
+    return null;
+}
+
 fn android_main(app: *anyopaque) callconv(.c) void {
     platform_android_set_app(app);
 
@@ -43,6 +61,41 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     if (platform_android_get_launch_extra("renderer", &value_buffer, value_buffer.len)) {
         const value = std.mem.sliceTo(&value_buffer, 0);
         backend = std.meta.stringToEnum(RendererBackend, value) orelse .VULKAN;
+    }
+    if (android_extra_u32("cubes")) |count| {
+        engine_cube_stress_set(count);
+    }
+    if (android_extra_u32("benchmark")) |frames| {
+        engine_benchmark_frames_set(frames);
+    }
+    if (android_extra_bool("gpu_cull")) {
+        engine_gpu_cull_set(true);
+    }
+    if (android_extra_bool("hiz")) {
+        engine_hiz_occlusion_set(true);
+    }
+    if (android_extra_bool("no_vsync")) {
+        engine_vsync_default_set(false);
+    }
+    if (android_extra_bool("no_mdi")) {
+        engine_bindless_mdi_set(false);
+    }
+    if (android_extra_bool("vulkan_legacy")) {
+        engine_vulkan_legacy_set(true);
+    }
+    if (platform_android_get_launch_extra("gpu", &value_buffer, value_buffer.len)) {
+        const value = std.mem.sliceTo(&value_buffer, 0);
+        if (std.mem.eql(u8, value, "low")) {
+            engine_gpu_preference_set(1);
+        } else if (std.mem.eql(u8, value, "high")) {
+            engine_gpu_preference_set(0);
+        }
+    }
+    if (android_extra_u32("stress_rebuild")) |count| {
+        engine_stress_rebuild_set(count);
+    }
+    if (android_extra_u32("stress_swap")) |count| {
+        engine_stress_swap_set(count);
     }
     // Headset builds (-Dopenxr=true) always run in VR, which needs Vulkan.
     if (build_options.openxr) {

@@ -5,6 +5,7 @@
 #include <defines.h>
 #include <math/ymath.h>
 #include <renderer/gpu_driven.h>
+#include <renderer/renderer_frontend.h>
 
 static u8 test_gpu_driven_struct_alignment(void) {
     expect_should_be(20, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
@@ -107,7 +108,36 @@ static u8 test_gpu_driven_bucket_overflow_clamp(void) {
     return true;
 }
 
+static u8 test_culling_auto_resolution(void) {
+    RENDERER_GRAPHICS_SETTINGS s = renderer_graphics_settings_default();
+    expect_to_be_true(s.culling_auto);
+    expect_to_be_false(s.gpu_culling_enabled);
+
+    s.cube_stress_count = RENDERER_AUTO_GPU_CULL_MIN_INSTANCES;
+    renderer_graphics_settings_resolve_culling(&s);
+    expect_to_be_true(s.gpu_culling_enabled);
+    expect_to_be_true(s.hiz_occlusion_enabled);
+
+    s.cube_stress_count = RENDERER_AUTO_GPU_CULL_MIN_INSTANCES - 1u;
+    renderer_graphics_settings_resolve_culling(&s);
+    expect_to_be_false(s.gpu_culling_enabled);
+    expect_to_be_false(s.hiz_occlusion_enabled);
+
+    // Manual choices are never overridden.
+    s.culling_auto = false;
+    s.cube_stress_count = 1000000u;
+    renderer_graphics_settings_resolve_culling(&s);
+    expect_to_be_false(s.gpu_culling_enabled);
+    s.gpu_culling_enabled = true;
+    s.cube_stress_count = 0;
+    renderer_graphics_settings_resolve_culling(&s);
+    expect_to_be_true(s.gpu_culling_enabled);
+    expect_to_be_false(s.hiz_occlusion_enabled);
+    return true;
+}
+
 void gpu_driven_register_tests(void) {
+    test_manager_register_test(test_culling_auto_resolution, "GPU-driven: automatic culling follows the workload and respects manual choices");
     test_manager_register_test(test_gpu_driven_struct_alignment, "GPU-driven: indirect command and std430/WGSL struct alignment");
     test_manager_register_test(test_gpu_driven_cull_cpu_buckets, "GPU-driven: CPU bucket culling compacts visible indices");
     test_manager_register_test(test_gpu_driven_bucket_overflow_clamp, "GPU-driven: bucket max_instances clamp prevents overflow");

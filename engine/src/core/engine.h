@@ -100,7 +100,7 @@ YAPI b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64*
 YAPI void engine_stress_rebuild_set(u32 count);
 /** @brief Configures an automated N-swap Vulkan<->WebGPU stress test run that logs results and exits cleanly. */
 YAPI void engine_stress_swap_set(u32 count);
-/** @brief Enables or disables GPU-driven compute frustum culling (can be called before engine_create for CLI flags). */
+/** @brief Forces GPU (true) or CPU (false) frustum culling, turning automatic culling off (can be called before engine_create for CLI flags). */
 YAPI void engine_gpu_cull_set(b8 enabled);
 /** @brief Forces Vulkan to skip 1.2/1.3 modern extensions/features to verify the legacy fallback path. */
 YAPI void engine_vulkan_legacy_set(b8 enabled);
@@ -118,9 +118,13 @@ YAPI void engine_benchmark_frames_set(u32 frames);
 YAPI void engine_vsync_default_set(b8 enabled);
 /** @brief Returns the initial vsync default. */
 YAPI b8 engine_vsync_default_get(void);
+/** @brief Asks the application to load its main scene at startup (used by --load-scene for repeatable benchmarks). */
+YAPI void engine_autoload_scene_set(b8 enabled);
+/** @brief Returns true if the application should load its main scene at startup. */
+YAPI b8 engine_autoload_scene_get(void);
 /** @brief Overrides bindless MDI enablement (used by --no-mdi). */
 YAPI void engine_bindless_mdi_set(b8 enabled);
-/** @brief Enables or disables Hi-Z occlusion culling (used by --hiz). */
+/** @brief Enables or disables Hi-Z occlusion culling, turning automatic culling off (used by --hiz). */
 YAPI void engine_hiz_occlusion_set(b8 enabled);
 /** @brief Retrieves the outcome of the most recent rebuild/swap run, if any. */
 YAPI b8 engine_renderer_last_rebuild_status(u32* out_count, u32* out_failures, u64* out_max_leaked);

@@ -400,6 +400,7 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     settings.bloom_enabled = true;
     settings.pbr_enabled = true;
     settings.ibl_enabled = true;
+    settings.culling_auto = true;
     settings.gpu_culling_enabled = false;
     settings.hiz_occlusion_enabled = false;
     settings.bindless_mdi_enabled = true;
@@ -412,6 +413,15 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     settings.bloom_knee = 0.45f;
     settings.bloom_intensity = 0.28f;
     return settings;
+}
+
+void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings) {
+    if (!settings || !settings->culling_auto) {
+        return;
+    }
+    b8 dense = settings->cube_stress_count >= RENDERER_AUTO_GPU_CULL_MIN_INSTANCES;
+    settings->gpu_culling_enabled = dense;
+    settings->hiz_occlusion_enabled = dense;
 }
 
 RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_get(void) {
@@ -440,6 +450,7 @@ void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings) 
     clamped.bloom_threshold = YCLAMP(clamped.bloom_threshold, 0.0f, 10.0f);
     clamped.bloom_knee = YCLAMP(clamped.bloom_knee, 0.0f, 4.0f);
     clamped.bloom_intensity = YCLAMP(clamped.bloom_intensity, 0.0f, 4.0f);
+    renderer_graphics_settings_resolve_culling(&clamped);
     state_ptr->graphics_settings = clamped;
 }
 
@@ -1404,11 +1415,12 @@ void renderer_frame_stats_log(void) {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
     PRINT_INFO(
-        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s hiz=%u mdi=%u cubes=%u fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u",
+        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u cubes=%u fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u",
         api_name,
         gpu_name,
         gpu_type,
         state_ptr->graphics_settings.gpu_culling_enabled ? "gpu" : "cpu",
+        (u32)state_ptr->graphics_settings.culling_auto,
         (u32)state_ptr->graphics_settings.hiz_occlusion_enabled,
         (u32)state_ptr->graphics_settings.bindless_mdi_enabled,
         state_ptr->graphics_settings.cube_stress_count,

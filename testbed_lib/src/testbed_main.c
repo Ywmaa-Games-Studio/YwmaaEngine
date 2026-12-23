@@ -5,6 +5,7 @@
 #include <core/ystring.h>
 #include <input/input.h>
 #include <core/event.h>
+#include <core/engine.h>
 #include <core/metrics.h>
 #include <core/clock.h>
 #include <core/console.h>
@@ -286,6 +287,10 @@ b8 application_init(APPLICATION* application_instance) {
     layer2.destroy = layer2_destroy;
     layers_system_push(&layer2);
     layers_system_push(&layer1);
+
+    if (engine_autoload_scene_get()) {
+        event_fire(EVENT_CODE_DEBUG1, application_instance, (EVENT_CONTEXT){0});
+    }
 
     return true;
 }

@@ -66,6 +66,7 @@ typedef struct ENGINE_STATE_T {
 static ENGINE_STATE_T* engine_state;
 static u32 pending_stress_rebuild_count = 0;
 static u32 pending_stress_swap_count = 0;
+static b8 has_culling_override = false;
 static b8 pending_gpu_cull_enabled = false;
 static b8 pending_hiz_occlusion_enabled = false;
 static b8 force_vulkan_legacy = false;
@@ -77,6 +78,7 @@ static E_RHI_GPU_PREFERENCE preferred_gpu_power = RHI_GPU_PREFERENCE_HIGH_PERFOR
 static u32 pending_cube_stress_count = 0;
 static u32 benchmark_target_frames = 0;
 static b8 default_vsync_enabled = true;
+static b8 autoload_scene_enabled = false;
 static b8 has_bindless_mdi_override = false;
 static b8 pending_bindless_mdi_enabled = true;
 #ifndef YPLATFORM_WEB
@@ -178,14 +180,12 @@ b8 engine_post_boot(void) {
         return false;
     }
 
-    if (pending_gpu_cull_enabled || pending_hiz_occlusion_enabled || pending_cube_stress_count > 0 || has_bindless_mdi_override) {
+    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-        if (pending_gpu_cull_enabled) {
-            gfx.gpu_culling_enabled = true;
-        }
-        if (pending_hiz_occlusion_enabled) {
-            gfx.gpu_culling_enabled = true;
-            gfx.hiz_occlusion_enabled = true;
+        if (has_culling_override) {
+            gfx.culling_auto = false;
+            gfx.gpu_culling_enabled = pending_gpu_cull_enabled;
+            gfx.hiz_occlusion_enabled = pending_hiz_occlusion_enabled;
         }
         if (pending_cube_stress_count > 0) {
             gfx.cube_stress_count = pending_cube_stress_count;
@@ -581,13 +581,23 @@ void engine_stress_swap_set(u32 count) {
     }
 }
 
-void engine_gpu_cull_set(b8 enabled) {
-    pending_gpu_cull_enabled = enabled;
+static void engine_culling_override_apply(void) {
+    has_culling_override = true;
     if (engine_state) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-        gfx.gpu_culling_enabled = enabled;
+        gfx.culling_auto = false;
+        gfx.gpu_culling_enabled = pending_gpu_cull_enabled;
+        gfx.hiz_occlusion_enabled = pending_hiz_occlusion_enabled;
         renderer_graphics_settings_set(&gfx);
     }
+}
+
+void engine_gpu_cull_set(b8 enabled) {
+    pending_gpu_cull_enabled = enabled;
+    if (!enabled) {
+        pending_hiz_occlusion_enabled = false;  // Hi-Z needs GPU culling.
+    }
+    engine_culling_override_apply();
 }
 
 void engine_vulkan_legacy_set(b8 enabled) {
@@ -629,6 +639,14 @@ b8 engine_vsync_default_get(void) {
     return default_vsync_enabled;
 }
 
+void engine_autoload_scene_set(b8 enabled) {
+    autoload_scene_enabled = enabled;
+}
+
+b8 engine_autoload_scene_get(void) {
+    return autoload_scene_enabled;
+}
+
 void engine_bindless_mdi_set(b8 enabled) {
     has_bindless_mdi_override = true;
     pending_bindless_mdi_enabled = enabled;
@@ -644,14 +662,7 @@ void engine_hiz_occlusion_set(b8 enabled) {
     if (enabled) {
         pending_gpu_cull_enabled = true;
     }
-    if (engine_state) {
-        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-        gfx.hiz_occlusion_enabled = enabled;
-        if (enabled) {
-            gfx.gpu_culling_enabled = true;
-        }
-        renderer_graphics_settings_set(&gfx);
-    }
+    engine_culling_override_apply();
 }
 
 void engine_renderer_rebuild_test_request(u32 count) {

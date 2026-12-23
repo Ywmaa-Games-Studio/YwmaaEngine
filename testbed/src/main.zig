@@ -14,6 +14,7 @@ extern fn engine_gpu_preference_set(preference: u32) void;
 extern fn engine_cube_stress_set(count: u32) void;
 extern fn engine_benchmark_frames_set(frames: u32) void;
 extern fn engine_vsync_default_set(enabled: bool) void;
+extern fn engine_autoload_scene_set(enabled: bool) void;
 extern fn engine_bindless_mdi_set(enabled: bool) void;
 
 // The main entry point of the application.
@@ -68,6 +69,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     if (android_extra_u32("benchmark")) |frames| {
         engine_benchmark_frames_set(frames);
     }
+    if (android_extra_bool("cpu_cull")) {
+        engine_gpu_cull_set(false);
+    }
     if (android_extra_bool("gpu_cull")) {
         engine_gpu_cull_set(true);
     }
@@ -76,6 +80,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("no_vsync")) {
         engine_vsync_default_set(false);
+    }
+    if (android_extra_bool("load_scene")) {
+        engine_autoload_scene_set(true);
     }
     if (android_extra_bool("no_mdi")) {
         engine_bindless_mdi_set(false);
@@ -153,6 +160,8 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             };
             engine_stress_swap_set(count);
+        } else if (std.mem.eql(u8, arg, "--cpu-cull")) {
+            engine_gpu_cull_set(false);
         } else if (std.mem.eql(u8, arg, "--gpu-cull")) {
             engine_gpu_cull_set(true);
         } else if (std.mem.eql(u8, arg, "--hiz")) {
@@ -184,6 +193,8 @@ pub fn main(init: std.process.Init) !void {
             engine_benchmark_frames_set(frames);
         } else if (std.mem.eql(u8, arg, "--no-vsync")) {
             engine_vsync_default_set(false);
+        } else if (std.mem.eql(u8, arg, "--load-scene")) {
+            engine_autoload_scene_set(true);
         } else if (std.mem.eql(u8, arg, "--no-mdi")) {
             engine_bindless_mdi_set(false);
         }

@@ -233,7 +233,7 @@ Run via Android Intent extras (`--es no_vsync 1 --es benchmark 60`, `present_mod
 *\*WebGPU timestamp note: on Mali (`wgpu-native` Vulkan backend), `gpu_ms` timestamps read ~70× smaller than wall-clock frame time (similar scaling discrepancy observed on Linux RADV Renoir). Wall-clock `FPS` and `frame_ms` are accurate; relative `gpu_ms` ratios still match (`0.599 → 0.118` = 5.1× faster `world` with Hi-Z).*
 
 **Key Mobile Takeaways (`Mali-G610 MC4`):**
-- **GPU-driven culling + Hi-Z should be enabled by default on Mali for dense scenes:**
+- **GPU-driven culling + Hi-Z is the default for dense scenes (see Automatic Culling Default):**
   - At **100k cubes**, compute frustum culling cut CPU `views` recording by **19×** on Vulkan (`3.113 → 0.164 ms`, **51.0 → 68.0 FPS / +33%**) and **6.6×** on WebGPU (`2.562 → 0.387 ms`).
   - At **1M cubes**, Hi-Z occlusion culling delivered a **2.65× FPS jump on Vulkan** (`20.0 → 53.0 FPS`, `world` GPU `42.508 → 10.973 ms` = **3.9×**) and a **3.7× FPS jump on WebGPU** (`19.0 → 70.0 FPS`, `frame avg 37.38 → 14.39 ms`).
 - **Real-world 1M-cube parity:** Without Hi-Z, Vulkan (`20.0 FPS / p50 48.32 ms`) and WebGPU (`19.0 FPS / p50 51.34 ms`) run at nearly identical speed. With Hi-Z on, both run smoothly above 50–70 FPS at `2608×1220`.
@@ -254,11 +254,38 @@ Run from `zig-out/bin/YwmaaEngineXR.apk` via Intent extras (`--es cubes N [--es 
 **Key Quest 3S Takeaways:**
 - **At 100k cubes,** compute frustum culling cuts CPU `views` recording by **9.3×** (`4.916 → 0.526 ms`). FPS is capped by the compositor either way, but the GPU path leaves much more CPU headroom per frame.
 - **At 1M cubes,** Hi-Z occlusion culling brings the headset back to its display rate: **53.0 → 71.0 FPS (+34%)**, with GPU frame time down **3.0×** (`20.04 → 6.63 ms`) and p50 frame time down from `22.72` to `13.48 ms`. Without Hi-Z, 1M cubes misses the 13.9 ms VR frame budget.
-- **Recommended Quest default:** GPU culling + Hi-Z on, matching the Mali recommendation.
+- **Quest default:** GPU culling + Hi-Z for dense scenes, matching Mali (see Automatic Culling Default).
 - **Known gaps:** In stereo, only the total GPU frame timestamp is reported; the per-pass `world`/`post`/`ui` timestamps read `0.000`. One cold launch shut down right after init (session only reached `IDLE`, no frames); an immediate relaunch worked. Worth investigating as an OpenXR launch race.
+
+### Automatic Culling Default
+
+Culling is now chosen from the **workload**, not the device: CPU frustum culling for normal scenes, compute + Hi-Z once an instanced scene reaches `RENDERER_AUTO_GPU_CULL_MIN_INSTANCES` (`25,000`). `--cpu-cull`, `--gpu-cull`, `--hiz` or the culling checkboxes in **Settings → Graphics** turn automatic mode off. `--load-scene` loads Sponza at startup for repeatable benchmarks. Android extras: `cpu_cull`, `load_scene`.
+
+Sponza (`ReleaseFast`, `--no-vsync --load-scene`, 1280×720, single runs), frame avg in ms:
+
+| Backend | GPU | CPU cull | GPU cull | GPU cull + Hi-Z |
+| --- | --- | ---: | ---: | ---: |
+| Vulkan | RTX 3070 | **5.19** | 5.24 | 5.29 |
+| WebGPU | RTX 3070 | **4.65** | 5.12 | 5.22 |
+| Vulkan | RADV Renoir | **14.69** | 14.83 | 15.22 |
+| WebGPU | RADV Renoir | **10.87** | 11.08 | 11.16 |
+
+Cube scene, frame avg in ms (25k: mean of two runs):
+
+| Backend | GPU | Cubes | CPU cull | GPU cull + Hi-Z |
+| --- | --- | ---: | ---: | ---: |
+| Vulkan | RTX 3070 | 10k | 4.42 | **4.16** |
+| WebGPU | RTX 3070 | 10k | 3.43 | **3.21** |
+| Vulkan | RADV Renoir | 10k | 4.60 | 4.58 |
+| WebGPU | RADV Renoir | 10k | **3.47** | 3.83 |
+| Vulkan | RADV Renoir | 25k | 5.32 | **4.62** |
+| WebGPU | RADV Renoir | 25k | 3.94 | **3.58** |
+
+On WebGPU, GPU culling still records one draw per mesh, so skipping CPU culling raises the draw count (Sponza: `1319 → 1685`). **Not yet measured:** Sponza on Mali and Quest 3S.
 
 ### Next Recommended Milestones
 - **Track 3 P5:** Single-source shaders with Slang (`slangc` offline `.spv` + `.wgsl` pilot → migration).
 - **Modern Lighting & AA:** Clustered / Forward+ lighting, SSAO/GTAO, and FXAA/TAA.
 - **Quest OpenXR Follow-ups:** Per-pass stereo GPU timestamps, the cold-launch `IDLE` shutdown race, and the `yvar 'vsync'` lookup error on XR boot.
+- **Mobile Culling Check:** Benchmark Sponza with `load_scene` on Mali and Quest 3S (`cpu_cull` vs `hiz`) to confirm the automatic default.
 - **Memory & Mobile Polish:** Dynamic/on-demand geometry buffers, `wgpu-native` timestamp period investigation, and bottom HUD padding on `2608×1220` displays.

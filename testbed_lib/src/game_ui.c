@@ -248,12 +248,19 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         }
         ui_tooltip("Toggle skybox-driven diffuse irradiance and specular reflections");
 
+        if (ui_checkbox("Automatic culling", &gfx.culling_auto)) {
+            changed = true;
+        }
+        ui_tooltip("CPU culling for normal scenes, compute + Hi-Z culling for dense instanced scenes");
+
         if (ui_checkbox("GPU-driven frustum culling (compute)", &gfx.gpu_culling_enabled)) {
+            gfx.culling_auto = false;
             changed = true;
         }
         ui_tooltip("Cull world meshes in a compute shader and draw via indirect commands");
 
         if (ui_checkbox("Hi-Z occlusion culling (compute)", &gfx.hiz_occlusion_enabled)) {
+            gfx.culling_auto = false;
             if (gfx.hiz_occlusion_enabled) {
                 gfx.gpu_culling_enabled = true;
             }

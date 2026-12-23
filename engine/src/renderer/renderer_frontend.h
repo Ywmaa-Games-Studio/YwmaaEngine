@@ -567,6 +567,13 @@ YAPI void renderer_compute_pipeline_destroy(RHI_COMPUTE_PIPELINE pipeline);
  */
 YAPI b8 renderer_compute_dispatch(RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z);
 
+/**
+ * @brief Instance count at which automatic culling switches from CPU to compute + Hi-Z.
+ * Normal scenes (Sponza, ~400 meshes) are as fast or faster with CPU culling on every measured GPU.
+ * 10k instances is break-even; 25k is a clear win even on an integrated GPU.
+ */
+#define RENDERER_AUTO_GPU_CULL_MIN_INSTANCES 25000u
+
 /** @brief Runtime graphics feature toggles and post-processing tuning parameters. */
 typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 shadows_enabled;
@@ -574,6 +581,7 @@ typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 bloom_enabled;
     b8 pbr_enabled;
     b8 ibl_enabled;
+    b8 culling_auto;  // true = gpu_culling_enabled and hiz_occlusion_enabled are chosen from the workload
     b8 gpu_culling_enabled;
     b8 hiz_occlusion_enabled;
     b8 bindless_mdi_enabled;
@@ -588,5 +596,7 @@ typedef struct RENDERER_GRAPHICS_SETTINGS {
 } RENDERER_GRAPHICS_SETTINGS;
 
 YAPI RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void);
+/** @brief If culling_auto is set, picks CPU culling or compute + Hi-Z culling from the workload. Manual choices are kept. */
+YAPI void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings);
 YAPI RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_get(void);
 YAPI void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings);

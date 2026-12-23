@@ -95,4 +95,26 @@ YAPI b8 gpu_driven_culler_dispatch(
     RENDER_BUFFER* indirect_buf,
     RENDER_BUFFER* visible_indices_ssbo,
     u32 instance_count);
+
+/**
+ * @brief Dispatches the compute frustum culling shader using explicit byte offset/size slices per buffer.
+ */
+YAPI b8 gpu_driven_culler_dispatch_slice(
+    GPU_DRIVEN_CULLER* culler,
+    RENDER_BUFFER* frustum_ubo,
+    u64 frustum_offset,
+    u64 frustum_size,
+    RENDER_BUFFER* instances_ssbo,
+    u64 instances_offset,
+    u64 instances_size,
+    RENDER_BUFFER* buckets_ssbo,
+    u64 buckets_offset,
+    u64 buckets_size,
+    RENDER_BUFFER* indirect_buf,
+    u64 indirect_offset,
+    u64 indirect_size,
+    RENDER_BUFFER* visible_indices_ssbo,
+    u64 visible_offset,
+    u64 visible_size,
+    u32 instance_count);
 //END GPU-driven culling API

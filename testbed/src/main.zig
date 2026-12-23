@@ -7,6 +7,7 @@ pub extern fn engine_main(backend: RendererBackend) i32;
 extern fn platform_xr_request() void;
 extern fn engine_stress_rebuild_set(count: u32) void;
 extern fn engine_stress_swap_set(count: u32) void;
+extern fn engine_gpu_cull_set(enabled: bool) void;
 
 // The main entry point of the application.
 
@@ -92,6 +93,8 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             };
             engine_stress_swap_set(count);
+        } else if (std.mem.eql(u8, arg, "--gpu-cull")) {
+            engine_gpu_cull_set(true);
         }
     }
 

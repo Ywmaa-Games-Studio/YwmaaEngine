@@ -100,6 +100,8 @@ YAPI b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64*
 YAPI void engine_stress_rebuild_set(u32 count);
 /** @brief Configures an automated N-swap Vulkan<->WebGPU stress test run that logs results and exits cleanly. */
 YAPI void engine_stress_swap_set(u32 count);
+/** @brief Enables or disables GPU-driven compute frustum culling (can be called before engine_create for CLI flags). */
+YAPI void engine_gpu_cull_set(b8 enabled);
 /** @brief Retrieves the outcome of the most recent rebuild/swap run, if any. */
 YAPI b8 engine_renderer_last_rebuild_status(u32* out_count, u32* out_failures, u64* out_max_leaked);
 #ifdef YPLATFORM_WEB

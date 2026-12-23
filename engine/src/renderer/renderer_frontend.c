@@ -371,6 +371,7 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     settings.bloom_enabled = true;
     settings.pbr_enabled = true;
     settings.ibl_enabled = true;
+    settings.gpu_culling_enabled = false;
     settings.ibl_intensity = 0.45f;
     settings.tonemap_mode = 0;
     settings.tonemap_exposure = 1.15f;
@@ -1523,6 +1524,37 @@ void renderer_geometry_draw(GEOMETRY_RENDER_DATA* data) {
             return;
         }
     }
+}
+
+u32 renderer_geometry_index_count_get(GEOMETRY* geometry) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !geometry || geometry->internal_id == INVALID_ID) {
+        return 0;
+    }
+    return state_ptr->geometries[geometry->internal_id].index_count;
+}
+
+b8 renderer_geometry_draw_indirect(GEOMETRY_RENDER_DATA* data, RENDER_BUFFER* indirect_buffer, u64 indirect_offset) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !data || !data->geometry || data->geometry->internal_id == INVALID_ID || !indirect_buffer) {
+        return false;
+    }
+
+    RENDERER_GEOMETRY_DATA* buffer_data = &state_ptr->geometries[data->geometry->internal_id];
+    if (buffer_data->index_count == 0) {
+        renderer_geometry_draw(data);
+        return true;
+    }
+
+    if (!renderer_renderbuffer_draw(&state_ptr->object_vertex_buffer, buffer_data->vertex_buffer_offset, buffer_data->vertex_count, true)) {
+        PRINT_ERROR("renderer_geometry_draw_indirect failed to bind vertex buffer.");
+        return false;
+    }
+    if (!renderer_renderbuffer_draw(&state_ptr->object_index_buffer, buffer_data->index_buffer_offset, buffer_data->index_count, true)) {
+        PRINT_ERROR("renderer_geometry_draw_indirect failed to bind index buffer.");
+        return false;
+    }
+    return renderer_draw_indexed_indirect(indirect_buffer, indirect_offset, 1, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
 }
 
 b8 renderer_renderpass_begin(RENDERPASS* pass, RENDER_TARGET* target) {

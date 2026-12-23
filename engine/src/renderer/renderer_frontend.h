@@ -121,6 +121,16 @@ YAPI void renderer_geometry_destroy(GEOMETRY* geometry);
 YAPI void renderer_geometry_draw(GEOMETRY_RENDER_DATA* data);
 
 /**
+ * @brief Returns the uploaded index count for a geometry (0 if invalid or non-indexed).
+ */
+YAPI u32 renderer_geometry_index_count_get(GEOMETRY* geometry);
+
+/**
+ * @brief Binds geometry vertex/index buffers and executes one indexed indirect draw from indirect_buffer at indirect_offset.
+ */
+YAPI b8 renderer_geometry_draw_indirect(GEOMETRY_RENDER_DATA* data, RENDER_BUFFER* indirect_buffer, u64 indirect_offset);
+
+/**
  * @brief Begins the given renderpass.
  *
  * @param pass A pointer to the renderpass to begin.
@@ -515,6 +525,7 @@ typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 bloom_enabled;
     b8 pbr_enabled;
     b8 ibl_enabled;
+    b8 gpu_culling_enabled;
     f32 ibl_intensity;
     u32 tonemap_mode;       // 0 = ACES Filmic, 1 = Reinhard, 2 = Off (Passthrough)
     f32 tonemap_exposure;

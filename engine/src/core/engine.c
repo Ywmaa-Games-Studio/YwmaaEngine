@@ -66,6 +66,7 @@ typedef struct ENGINE_STATE_T {
 static ENGINE_STATE_T* engine_state;
 static u32 pending_stress_rebuild_count = 0;
 static u32 pending_stress_swap_count = 0;
+static b8 pending_gpu_cull_enabled = false;
 #ifndef YPLATFORM_WEB
 static DYNAMIC_LIBRARY cached_renderer_libs[2];
 static b8 cached_renderer_libs_loaded[2];
@@ -135,6 +136,12 @@ b8 engine_create(APPLICATION* game_instance) {
     if (!systems_manager_init(&engine_state->sys_manager_state, &game_instance->app_config)) {
         PRINT_ERROR("Systems manager failed to initialize. Aborting process.");
         return false;
+    }
+
+    if (pending_gpu_cull_enabled) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        gfx.gpu_culling_enabled = true;
+        renderer_graphics_settings_set(&gfx);
     }
 
     // Perform the game's boot sequence.
@@ -539,6 +546,15 @@ void engine_stress_swap_set(u32 count) {
     pending_stress_swap_count = count;
     if (engine_state) {
         engine_state->stress_swap_target = count;
+    }
+}
+
+void engine_gpu_cull_set(b8 enabled) {
+    pending_gpu_cull_enabled = enabled;
+    if (engine_state) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        gfx.gpu_culling_enabled = enabled;
+        renderer_graphics_settings_set(&gfx);
     }
 }
 

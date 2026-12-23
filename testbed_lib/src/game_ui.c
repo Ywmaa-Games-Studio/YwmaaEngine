@@ -210,6 +210,11 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         }
         ui_tooltip("Toggle skybox-driven diffuse irradiance and specular reflections");
 
+        if (ui_checkbox("GPU-driven frustum culling (compute)", &gfx.gpu_culling_enabled)) {
+            changed = true;
+        }
+        ui_tooltip("Cull world meshes in a compute shader and draw via indirect commands");
+
         char ibl_label[64];
         string_format(ibl_label, "IBL intensity: %.2f", gfx.ibl_intensity);
         ui_label(ibl_label);

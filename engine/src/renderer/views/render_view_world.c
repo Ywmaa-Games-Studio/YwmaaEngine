@@ -15,8 +15,11 @@
 #include "systems/light_system.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/shadow_map.h"
+#include "renderer/gpu_driven.h"
 
 #define WORLD_MAX_SHADOW_TARGETS 16
+#define WORLD_GPU_CULL_MAX_INSTANCES 2048u
+#define WORLD_GPU_CULL_FRUSTUM_STRIDE 256u
 
 typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     SHADER* shader;
@@ -40,7 +43,57 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     u16 shadow_model_location;
     b8 shadow_ready;
     //END Directional shadow map pass state.
+
+    //START GPU-driven compute frustum culling state.
+    GPU_DRIVEN_CULLER gpu_culler;
+    RENDER_BUFFER cull_frustum_ubo;
+    RENDER_BUFFER cull_instances_ssbo;
+    RENDER_BUFFER cull_buckets_ssbo;
+    RENDER_BUFFER cull_indirect_buf;
+    RENDER_BUFFER cull_visible_indices_ssbo;
+    GPU_INSTANCE_DATA* cull_instances_cpu;
+    GPU_DRAW_BUCKET* cull_buckets_cpu;
+    RHI_DRAW_INDEXED_INDIRECT_COMMAND* cull_commands_cpu;
+    u32 cull_slot_count;
+    b8 gpu_cull_ready;
+    //END GPU-driven compute frustum culling state.
 } RENDER_VIEW_WORLD_INTERNAL_DATA;
+
+static void world_gpu_cull_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
+    if (!data) {
+        return;
+    }
+    gpu_driven_culler_destroy(&data->gpu_culler);
+    if (data->cull_frustum_ubo.internal_data) {
+        renderer_renderbuffer_destroy(&data->cull_frustum_ubo);
+    }
+    if (data->cull_instances_ssbo.internal_data) {
+        renderer_renderbuffer_destroy(&data->cull_instances_ssbo);
+    }
+    if (data->cull_buckets_ssbo.internal_data) {
+        renderer_renderbuffer_destroy(&data->cull_buckets_ssbo);
+    }
+    if (data->cull_indirect_buf.internal_data) {
+        renderer_renderbuffer_destroy(&data->cull_indirect_buf);
+    }
+    if (data->cull_visible_indices_ssbo.internal_data) {
+        renderer_renderbuffer_destroy(&data->cull_visible_indices_ssbo);
+    }
+    if (data->cull_instances_cpu) {
+        yfree(data->cull_instances_cpu);
+        data->cull_instances_cpu = 0;
+    }
+    if (data->cull_buckets_cpu) {
+        yfree(data->cull_buckets_cpu);
+        data->cull_buckets_cpu = 0;
+    }
+    if (data->cull_commands_cpu) {
+        yfree(data->cull_commands_cpu);
+        data->cull_commands_cpu = 0;
+    }
+    data->cull_slot_count = 0;
+    data->gpu_cull_ready = false;
+}
 
 /** @brief A private structure used to sort geometry by distance from the camera. */
 typedef struct GEOMETRY_DISTANCE {
@@ -237,6 +290,49 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         }
         //END Directional shadow map setup.
 
+        //START GPU-driven compute frustum culling setup.
+        data->gpu_cull_ready = false;
+        data->cull_slot_count = data->shadow_target_count > 0 ? data->shadow_target_count : 1;
+        yzero_memory(&data->gpu_culler, sizeof(GPU_DRIVEN_CULLER));
+        yzero_memory(&data->cull_frustum_ubo, sizeof(RENDER_BUFFER));
+        yzero_memory(&data->cull_instances_ssbo, sizeof(RENDER_BUFFER));
+        yzero_memory(&data->cull_buckets_ssbo, sizeof(RENDER_BUFFER));
+        yzero_memory(&data->cull_indirect_buf, sizeof(RENDER_BUFFER));
+        yzero_memory(&data->cull_visible_indices_ssbo, sizeof(RENDER_BUFFER));
+        data->cull_instances_cpu = 0;
+        data->cull_buckets_cpu = 0;
+        data->cull_commands_cpu = 0;
+
+        const u64 frustum_slot_size = WORLD_GPU_CULL_FRUSTUM_STRIDE;
+        const u64 instances_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(GPU_INSTANCE_DATA);
+        const u64 buckets_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(GPU_DRAW_BUCKET);
+        const u64 indirect_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND);
+        const u64 visible_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(u32);
+        const u64 slots = (u64)data->cull_slot_count;
+
+        b8 cull_ok = gpu_driven_culler_create(&data->gpu_culler);
+        if (cull_ok) {
+            cull_ok = renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, frustum_slot_size * slots, false, &data->cull_frustum_ubo) &&
+                      renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, instances_slot_size * slots, false, &data->cull_instances_ssbo) &&
+                      renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, buckets_slot_size * slots, false, &data->cull_buckets_ssbo) &&
+                      renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDIRECT, indirect_slot_size * slots, false, &data->cull_indirect_buf) &&
+                      renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, visible_slot_size * slots, false, &data->cull_visible_indices_ssbo);
+        }
+        if (cull_ok) {
+            data->cull_instances_cpu = yallocate_aligned(instances_slot_size, 16, MEMORY_TAG_RENDERER);
+            data->cull_buckets_cpu = yallocate_aligned(buckets_slot_size, 8, MEMORY_TAG_RENDERER);
+            data->cull_commands_cpu = yallocate_aligned(indirect_slot_size, 8, MEMORY_TAG_RENDERER);
+            cull_ok = data->cull_instances_cpu && data->cull_buckets_cpu && data->cull_commands_cpu;
+        }
+        if (cull_ok) {
+            data->gpu_cull_ready = true;
+            PRINT_INFO("GPU-driven compute frustum culler ready (%u slots, max %u instances).", data->cull_slot_count, WORLD_GPU_CULL_MAX_INSTANCES);
+        } else {
+            PRINT_WARNING("render_view_world_on_create: GPU-driven culler setup failed; falling back to CPU culling.");
+            world_gpu_cull_destroy(data);
+        }
+        //END GPU-driven compute frustum culling setup.
+
         return true;
     }
 
@@ -247,6 +343,7 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
 void render_view_world_on_destroy(struct RENDER_VIEW* self) {
     if (self && self->internal_data) {
         RENDER_VIEW_WORLD_INTERNAL_DATA* data = (RENDER_VIEW_WORLD_INTERNAL_DATA*)self->internal_data;
+        world_gpu_cull_destroy(data);
         if (data->shadow_ready) {
             material_system_shadow_state_set(0, 0, 0);
             for (u32 i = 0; i < data->shadow_target_count; ++i) {
@@ -446,6 +543,84 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     }
     //END Directional 4-cascade shadow atlas pass (2x2 tiles).
 
+    //START GPU-driven compute frustum culling pass (outside any active renderpass).
+    b8 gpu_cull_active = false;
+    u32 gpu_cull_count = 0;
+    u64 indirect_slot_offset = 0;
+    if (gfx.gpu_culling_enabled && data->gpu_cull_ready && packet->geometry_count > 0 && data->world_camera) {
+        const u64 frustum_slot_size = WORLD_GPU_CULL_FRUSTUM_STRIDE;
+        const u64 instances_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(GPU_INSTANCE_DATA);
+        const u64 buckets_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(GPU_DRAW_BUCKET);
+        const u64 indirect_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND);
+        const u64 visible_slot_size = (u64)WORLD_GPU_CULL_MAX_INSTANCES * sizeof(u32);
+
+        u32 cull_slot = (target_idx < data->cull_slot_count) ? target_idx : 0;
+        u64 frustum_offset = (u64)cull_slot * frustum_slot_size;
+        u64 instances_offset = (u64)cull_slot * instances_slot_size;
+        u64 buckets_offset = (u64)cull_slot * buckets_slot_size;
+        indirect_slot_offset = (u64)cull_slot * indirect_slot_size;
+        u64 visible_offset = (u64)cull_slot * visible_slot_size;
+
+        gpu_cull_count = packet->geometry_count < WORLD_GPU_CULL_MAX_INSTANCES ? packet->geometry_count : WORLD_GPU_CULL_MAX_INSTANCES;
+        f32 aspect = (self->width > 0 && self->height > 0) ? (f32)self->width / (f32)self->height : (1280.0f / 720.0f);
+        Vector3 forward = camera_forward(data->world_camera);
+        Vector3 right = camera_right(data->world_camera);
+        Vector3 up = camera_up(data->world_camera);
+        Frustum frustum = frustum_create(&data->world_camera->position, &forward, &right, &up, aspect, data->fov, data->near_clip, data->far_clip);
+        GPU_FRUSTUM_UNIFORM frustum_ubo;
+        gpu_driven_frustum_pack(&frustum, gpu_cull_count, gpu_cull_count, &frustum_ubo);
+
+        for (u32 i = 0; i < gpu_cull_count; ++i) {
+            GEOMETRY* g = packet->geometries[i].geometry;
+            if (g) {
+                Vector3 extents_max = Vector3_multiply_Matrice4(g->extents.max, packet->geometries[i].model);
+                Vector3 center = Vector3_multiply_Matrice4(g->center, packet->geometries[i].model);
+                Vector3 half_extents = {
+                    yabs(extents_max.x - center.x),
+                    yabs(extents_max.y - center.y),
+                    yabs(extents_max.z - center.z),
+                };
+                data->cull_instances_cpu[i].model = packet->geometries[i].model;
+                data->cull_instances_cpu[i].bounds_center_radius = (Vector4){{{center.x, center.y, center.z, 0.0f}}};
+                data->cull_instances_cpu[i].bounds_extents_pad = (Vector4){{{half_extents.x, half_extents.y, half_extents.z, 0.0f}}};
+                data->cull_instances_cpu[i].bucket_index = i;
+                data->cull_instances_cpu[i].unique_id = packet->geometries[i].unique_id;
+                data->cull_instances_cpu[i].flags = GPU_INSTANCE_FLAG_ACTIVE | GPU_INSTANCE_FLAG_VISIBLE;
+                data->cull_instances_cpu[i].pad = 0;
+            } else {
+                yzero_memory(&data->cull_instances_cpu[i], sizeof(GPU_INSTANCE_DATA));
+            }
+            u32 idx_count = g ? renderer_geometry_index_count_get(g) : 0;
+            data->cull_buckets_cpu[i].index_count = idx_count;
+            data->cull_buckets_cpu[i].first_index = 0;
+            data->cull_buckets_cpu[i].vertex_offset = 0;
+            data->cull_buckets_cpu[i].first_instance = i;
+            data->cull_buckets_cpu[i].max_instances = 1;
+
+            data->cull_commands_cpu[i].index_count = idx_count;
+            data->cull_commands_cpu[i].instance_count = 0;
+            data->cull_commands_cpu[i].first_index = 0;
+            data->cull_commands_cpu[i].vertex_offset = 0;
+            data->cull_commands_cpu[i].first_instance = 0;
+        }
+
+        b8 upload_ok = renderer_renderbuffer_load_range(&data->cull_frustum_ubo, frustum_offset, sizeof(GPU_FRUSTUM_UNIFORM), &frustum_ubo) &&
+                       renderer_renderbuffer_load_range(&data->cull_instances_ssbo, instances_offset, (u64)gpu_cull_count * sizeof(GPU_INSTANCE_DATA), data->cull_instances_cpu) &&
+                       renderer_renderbuffer_load_range(&data->cull_buckets_ssbo, buckets_offset, (u64)gpu_cull_count * sizeof(GPU_DRAW_BUCKET), data->cull_buckets_cpu) &&
+                       renderer_renderbuffer_load_range(&data->cull_indirect_buf, indirect_slot_offset, (u64)gpu_cull_count * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), data->cull_commands_cpu);
+        if (upload_ok) {
+            gpu_cull_active = gpu_driven_culler_dispatch_slice(
+                &data->gpu_culler,
+                &data->cull_frustum_ubo, frustum_offset, frustum_slot_size,
+                &data->cull_instances_ssbo, instances_offset, instances_slot_size,
+                &data->cull_buckets_ssbo, buckets_offset, buckets_slot_size,
+                &data->cull_indirect_buf, indirect_slot_offset, indirect_slot_size,
+                &data->cull_visible_indices_ssbo, visible_offset, visible_slot_size,
+                gpu_cull_count);
+        }
+    }
+    //END GPU-driven compute frustum culling pass.
+
     for (u32 p = 0; p < self->renderpass_count; ++p) {
         RENDERPASS* pass = &self->passes[p];
         if (!renderer_renderpass_begin(pass, &pass->targets[render_target_index])) {
@@ -495,7 +670,14 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             material_system_apply_local(m, &packet->geometries[i].model);
 
             // Draw it.
-            renderer_geometry_draw(&packet->geometries[i]);
+            if (gpu_cull_active && i < gpu_cull_count && data->cull_buckets_cpu[i].index_count > 0) {
+                renderer_geometry_draw_indirect(
+                    &packet->geometries[i],
+                    &data->cull_indirect_buf,
+                    indirect_slot_offset + (u64)i * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
+            } else {
+                renderer_geometry_draw(&packet->geometries[i]);
+            }
         }
 
         if (!renderer_renderpass_end(pass)) {

@@ -260,6 +260,13 @@ YAPI void input_key_repeats_enable(b8 enabled);
  */
 YAPI void input_keymaps_suspend(b8 suspended);
 YAPI b8 input_keymaps_suspended(void);
+/**
+ * @brief The same for the pointer: while suspended, mouse buttons and the wheel don't trigger
+ * actions (see input_action.h). Mouse state and events still update. For the UI, while the
+ * pointer is over it.
+ */
+YAPI void input_pointer_suspend(b8 suspended);
+YAPI b8 input_pointer_suspended(void);
 
 // mouse input
 /** @brief Like the key versions, these also catch a click that starts and ends within one frame. */
@@ -271,6 +278,8 @@ YAPI b8 input_was_button_pressed(E_BUTTONS button);
 YAPI b8 input_was_button_released(E_BUTTONS button);
 YAPI void input_get_mouse_position(i32* x, i32* y);
 YAPI void input_get_previous_mouse_position(i32* x, i32* y);
+/** @brief Wheel steps since the previous frame, up is positive. */
+YAPI f32 input_get_mouse_wheel(void);
 
 YAPI void input_process_button(E_BUTTONS button, b8 pressed);
 YAPI void input_process_mouse_move(i16 x, i16 y);

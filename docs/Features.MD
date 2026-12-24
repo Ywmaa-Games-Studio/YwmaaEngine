@@ -85,6 +85,9 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
 ## 4. Input System
 
 - **Keyboard (`input.h`):** Press/release state polling (`is`/`was`), engine-timed key repeat, and Unicode `EVENT_CODE_KEY_CHAR` events.
+- **Actions (`input_action.h`):** Named button, axis and vector2 actions with rebindable, saveable bindings to keys, mouse and XR controllers, stackable action sets, and plain-data per-tick snapshots that a network, replay or AI can fill too.
+- **Record and replay (`input_record.h`):** Exact tick-by-tick playback of all input, saved to a file.
+- **Separate input states:** Independent, per-thread input states for servers, simulations and tests, fed from code.
 - **Keymaps (`keymap.h`):** Stackable keymaps with modifier support and suspend/resume behavior.
 - **Mouse:** Button state polling, current and previous cursor position, and scroll wheel deltas.
 - **Multi-touch:** Up to 10 tracked touch points with previous positions and events.

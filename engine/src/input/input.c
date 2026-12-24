@@ -53,6 +53,8 @@ struct INPUT_STATE {
     STACK keymap_stack;
     // KEYMAP active_keymap;
     b8 keymaps_suspended;
+    b8 pointer_suspended;
+    f32 mouse_wheel;  // steps this frame
 
     // Key repeat, timed here so every platform repeats the same way.
     f32 repeat_delay;
@@ -207,6 +209,16 @@ b8 input_keymaps_suspended(void) {
     return state_ptr ? state_ptr->keymaps_suspended : false;
 }
 
+void input_pointer_suspend(b8 suspended) {
+    INPUT_STATE* state_ptr = state_get();
+    if (state_ptr) state_ptr->pointer_suspended = suspended;
+}
+
+b8 input_pointer_suspended(void) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr ? state_ptr->pointer_suspended : false;
+}
+
 static void char_fire(u32 codepoint) {
     INPUT_STATE* state_ptr = state_get();
     EVENT_CONTEXT context = {0};
@@ -336,6 +348,7 @@ static void state_commit(INPUT_STATE* state) {
     ycopy_memory(&state->xr_previous, &state->xr_current, sizeof(XR_STATE));
     yzero_memory(state->key_edges, sizeof(state->key_edges));
     yzero_memory(state->button_edges, sizeof(state->button_edges));
+    state->mouse_wheel = 0.0f;
     state->pen_sample_this_frame = false;
     state->mouse_sample_count = 0;
 }
@@ -638,7 +651,6 @@ u32 input_pen_samples_get(INPUT_PEN_SAMPLE* out_samples, u32 max_count) {
 
 void input_process_mouse_wheel(i8 z_delta) {
     INPUT_STATE* state_ptr = state_for_input();
-    // NOTE: no internal state to update.
     // PRINT_DEBUG(z_delta > 0.0 ? "scroll up" : "scroll down");
 
     if (!state_ptr) return;
@@ -646,6 +658,7 @@ void input_process_mouse_wheel(i8 z_delta) {
         input_stream_write_u8(&state_ptr->record, INPUT_RECORD_MOUSE_WHEEL);
         input_stream_write(&state_ptr->record, &z_delta, sizeof(z_delta));
     }
+    state_ptr->mouse_wheel += (f32)z_delta;
 
     // Fire the event.
     EVENT_CONTEXT context;
@@ -1191,6 +1204,11 @@ void input_get_previous_mouse_position(i32* x, i32* y) {
     }
     *x = state_ptr->mouse_previous.x;
     *y = state_ptr->mouse_previous.y;
+}
+
+f32 input_get_mouse_wheel(void) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr ? state_ptr->mouse_wheel : 0.0f;
 }
 
 const char* input_keycode_str(E_KEYS key) {

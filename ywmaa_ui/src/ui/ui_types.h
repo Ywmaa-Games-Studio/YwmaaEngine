@@ -5,6 +5,7 @@
 #include "defines.h"
 #include "math/math_types.h"
 #include "ui/ui_plugin.h"
+#include "ui_capacities.h"
 
 // A box's identity: the hash of its parent's ID (or pushed ID) and its label or key.
 typedef u64 UI_ID;
@@ -183,8 +184,6 @@ typedef struct UI_EDGES {
 #define UI_EDGES_ALL(n) ((UI_EDGES){(f32)(n), (f32)(n), (f32)(n), (f32)(n)})
 
 //START Grid
-#define UI_GRID_MAX_COLUMNS 16          // that can be listed
-#define UI_GRID_MAX_REPEATED_COLUMNS 64  // that a repeated list can reach
 #define UI_COLUMN_SPAN_ALL 0xFFFFFFFFu   // a row of its own
 //END Grid
 
@@ -486,7 +485,6 @@ typedef struct UI_DRAG_PAYLOAD {
     char preview[64];
 } UI_DRAG_PAYLOAD;
 
-#define UI_VLIST_MAX_DEPTH 16
 
 typedef struct UI_VLIST_STATE {
     u32 item_count;

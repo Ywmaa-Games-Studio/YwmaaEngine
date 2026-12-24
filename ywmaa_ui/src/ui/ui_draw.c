@@ -10,20 +10,28 @@
 #include "memory/linear_allocator.h"
 
 b8 ui_draw_list_create(u32 max_quads, UI_DRAW_LIST* out_list) {
+    return ui_draw_list_create_in(0, max_quads, out_list);
+}
+
+b8 ui_draw_list_create_in(UI_MEMORY* memory, u32 max_quads, UI_DRAW_LIST* out_list) {
     if (!out_list || max_quads == 0) return false;
     yzero_memory(out_list, sizeof(UI_DRAW_LIST));
+    out_list->memory = memory;
     out_list->quad_capacity = max_quads;
-    out_list->vertices = yallocate_aligned(sizeof(UI_VERTEX) * 4 * max_quads, 16, MEMORY_TAG_UI);
+    out_list->vertices = ui_memory_allocate(memory, (u64)sizeof(UI_VERTEX) * 4 * max_quads);
     // Worst case every quad starts a batch.
     out_list->batch_capacity = max_quads;
-    out_list->batches = yallocate_aligned(sizeof(UI_DRAW_BATCH) * max_quads, 16, MEMORY_TAG_UI);
-    return true;
+    out_list->batches = ui_memory_allocate(memory, (u64)sizeof(UI_DRAW_BATCH) * max_quads);
+    if (out_list->vertices && out_list->batches) return true;
+    PRINT_ERROR("UI: not enough memory for a draw list of %u quads.", max_quads);
+    ui_draw_list_destroy(out_list);
+    return false;
 }
 
 void ui_draw_list_destroy(UI_DRAW_LIST* list) {
     if (!list) return;
-    if (list->vertices) yfree(list->vertices);
-    if (list->batches) yfree(list->batches);
+    ui_memory_free(list->memory, list->vertices);
+    ui_memory_free(list->memory, list->batches);
     yzero_memory(list, sizeof(UI_DRAW_LIST));
 }
 
@@ -53,8 +61,35 @@ static UI_RECT scissor_from_clip(UI_RECT clip, f32 viewport_w, f32 viewport_h) {
     return (UI_RECT){x0, y0, x1 > x0 ? x1 - x0 : 0.0f, y1 > y0 ? y1 - y0 : 0.0f};
 }
 
+// Everything the current box has drawn so far.
+static void box_fade(UI_DRAW_LIST* list) {
+    f32 opacity = list->box_opacity;
+    if (opacity >= 1.0f) return;
+    for (u32 i = list->box_first_quad * 4; i < list->quad_count * 4; ++i) {
+        UI_VERTEX* v = &list->vertices[i];
+        if (v->params.w > 0.5f) {  // alpha is multiplied in
+            v->color.r *= opacity;
+            v->color.g *= opacity;
+            v->color.b *= opacity;
+        }
+        v->color.a *= opacity;
+        if (v->params.z != (f32)UI_VERTEX_MODE_SHADOW) v->border_color.a *= opacity;  // a shadow keeps its box there
+    }
+}
+
+// Gives the program what the list holds, and empties it.
+static void list_flush(UI_DRAW_LIST* list) {
+    box_fade(list);
+    ui_fonts_upload(list->fonts);
+    if (list->batch_count) list->flush(list->flush_user_data, list);
+    list->quad_count = 0;
+    list->batch_count = 0;
+    list->box_first_quad = 0;
+}
+
 // Starts a new batch if the scissor changes or the texture conflicts. Returns the quad's vertices.
 static UI_VERTEX* quad_push(UI_DRAW_LIST* list, UI_TEXTURE texture, UI_RECT scissor) {
+    if (list->quad_count >= list->quad_capacity && list->flush && list->quad_count) list_flush(list);
     if (list->quad_count >= list->quad_capacity) {
         if (!list->overflowed) {
             PRINT_WARNING("UI: more than %u quads this frame; the rest are not drawn.", list->quad_capacity);
@@ -739,26 +774,13 @@ static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const 
     }
 }
 
-// Everything a box has drawn, from this quad on.
-static void quads_fade(UI_DRAW_LIST* list, u32 first_quad, f32 opacity) {
-    for (u32 i = first_quad * 4; i < list->quad_count * 4; ++i) {
-        UI_VERTEX* v = &list->vertices[i];
-        if (v->params.w > 0.5f) {  // alpha is multiplied in
-            v->color.r *= opacity;
-            v->color.g *= opacity;
-            v->color.b *= opacity;
-        }
-        v->color.a *= opacity;
-        if (v->params.z != (f32)UI_VERTEX_MODE_SHADOW) v->border_color.a *= opacity;  // a shadow keeps its box there
-    }
-}
-
 void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LIST* list) {
     if (!list) return;
     list->quad_count = 0;
     list->batch_count = 0;
     list->overflowed = false;
     if (!context || !config) return;
+    list->fonts = config->fonts;
     f32 scale = config->scale > 0.0f ? config->scale : 1.0f;
     const UI_THEME default_theme = config->theme ? *config->theme : ui_theme_default_dark();
 
@@ -768,10 +790,11 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
         UI_RECT scissor = scissor_from_clip(rect_scale(item->clip, scale), config->viewport_width, config->viewport_height);
         if (scissor.w <= 0.0f || scissor.h <= 0.0f) continue;
         const UI_THEME* theme = box->theme ? box->theme : &default_theme;
-        const u32 first_quad = list->quad_count;
+        list->box_first_quad = list->quad_count;
+        list->box_opacity = box->opacity;
         draw_shadow(list, box, scale, scissor);  // also of a box that is itself out of view
         if (!rects_overlap(rect_scale(box->rect, scale), scissor)) {
-            if (box->opacity < 1.0f) quads_fade(list, first_quad, box->opacity);
+            box_fade(list);
             continue;
         }
         if (box->role == UI_ROLE_CHECKBOX) {
@@ -799,6 +822,8 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
         draw_scrollbar(list, context, box, theme, UI_AXIS_Y, scale, scissor);
         draw_scrollbar(list, context, box, theme, UI_AXIS_X, scale, scissor);
         draw_focus_ring(list, box, scale, theme->focus_ring, scissor);
-        if (box->opacity < 1.0f) quads_fade(list, first_quad, box->opacity);
+        box_fade(list);
     }
+    list->box_opacity = 1.0f;
+    if (list->flush) list_flush(list);
 }

@@ -75,6 +75,8 @@ typedef struct UI_SYSTEM_SHARED {
     UI_SYSTEM_IMAGE images[UI_SYSTEM_MAX_IMAGES];
     u32 image_count;
     LINEAR_ALLOCATOR text_arena;  // scratch for one text layout at a time
+    b8 has_memory;     // false: everything comes from the engine
+    UI_MEMORY memory;
 } UI_SYSTEM_SHARED;
 
 typedef struct UI_SYSTEM_STATE {
@@ -95,6 +97,10 @@ typedef struct UI_SYSTEM_STATE {
 
 static UI_SYSTEM_SHARED shared;
 static UI_SYSTEM_STATE* current = 0;  // the instance the ui_* functions build into
+
+UI_MEMORY* ui_system_memory_get(void) {
+    return shared.has_memory ? &shared.memory : 0;
+}
 
 // Makes an instance the current one. Returns the one before.
 static UI_SYSTEM_STATE* instance_enter(UI_SYSTEM_STATE* state) {
@@ -282,8 +288,9 @@ const struct UI_DRAW_LIST* ui_system_draw_list_get(void) {
 static void shared_release(void) {
     if (--shared.instance_count) return;
     ui_draw_list_destroy(&shared.draw_list);
-    if (shared.text_arena.memory) linear_allocator_destroy(&shared.text_arena);
-    shared.host->free(shared.commands);
+    if (shared.text_arena.owns_memory) linear_allocator_destroy(&shared.text_arena);
+    else ui_memory_free(ui_system_memory_get(), shared.text_arena.memory);
+    ui_memory_free(ui_system_memory_get(), shared.commands);
     images_release();
     ui_fonts_destroy(shared.fonts);
     yzero_memory(&shared, sizeof(shared));
@@ -293,16 +300,19 @@ static void shared_release(void) {
 static b8 shared_quads_reserve(u32 max_quads) {
     if (max_quads <= shared.draw_list.quad_capacity) return true;
     ui_draw_list_destroy(&shared.draw_list);
-    shared.host->free(shared.commands);
+    ui_memory_free(ui_system_memory_get(), shared.commands);
     shared.commands = 0;
-    if (!ui_draw_list_create(max_quads, &shared.draw_list)) return false;
-    shared.commands = shared.host->allocate(sizeof(UI_DRAW_COMMAND) * shared.draw_list.batch_capacity);
+    if (!ui_draw_list_create_in(ui_system_memory_get(), max_quads, &shared.draw_list)) return false;
+    shared.commands = ui_memory_allocate(ui_system_memory_get(), sizeof(UI_DRAW_COMMAND) * shared.draw_list.batch_capacity);
     return shared.commands != 0;
 }
 
 // With the first instance. The config's strings are only used here.
 static void shared_fonts_create(const UI_SYSTEM_CONFIG* config) {
-    shared.fonts = ui_fonts_create(shared.host);
+    UI_FONTS_CONFIG fonts_config = config->fonts;
+    fonts_config.memory = ui_system_memory_get();
+    fonts_config.alpha_textures = false;  // the engine's textures are RGBA
+    shared.fonts = ui_fonts_create(shared.host, &fonts_config);
     UI_FONT_CONFIG default_font = config->default_font;
     if (!default_font.name) default_font.name = config->font;
     b8 has_font = default_font.name && ui_fonts_family_add(shared.fonts, &default_font) != INVALID_ID;
@@ -319,7 +329,15 @@ static b8 shared_acquire(const UI_HOST_API* host, const UI_SYSTEM_CONFIG* config
     }
     shared.host = host;
     if (!shared.instance_count++) {
-        linear_allocator_create(UI_SYSTEM_TEXT_ARENA_SIZE, 0, &shared.text_arena);
+        shared.has_memory = config->memory.block || config->memory.allocate;
+        if (shared.has_memory && !ui_memory_create(&config->memory, &shared.memory)) {
+            shared.instance_count = 0;
+            shared.has_memory = false;
+            return false;
+        }
+        u64 scratch_size = config->text_scratch_size ? config->text_scratch_size : UI_SYSTEM_TEXT_ARENA_SIZE;
+        if (shared.has_memory) ui_memory_arena_create(&shared.memory, scratch_size, &shared.text_arena);
+        else linear_allocator_create(scratch_size, 0, &shared.text_arena);
         shared_fonts_create(config);
     }
     if (shared.text_arena.memory && shared_quads_reserve(max_quads)) return true;
@@ -363,6 +381,11 @@ static b8 state_create(UI_SYSTEM_STATE* state) {
         ui_config.frame_memory_size = (u64)ui_config.max_boxes * UI_SYSTEM_PANEL_BYTES_PER_BOX;
         ui_config.paste_capacity = UI_SYSTEM_PANEL_PASTE_CAPACITY;
     }
+    if (state->config.frame_memory_size) ui_config.frame_memory_size = state->config.frame_memory_size;
+    if (state->config.paste_capacity) ui_config.paste_capacity = state->config.paste_capacity;
+    ui_config.undo_capacity = state->config.undo_capacity;
+    ui_config.undo_changes = state->config.undo_changes;
+    ui_config.memory = ui_system_memory_get();
     ui_config.measure_user_data = ui_config.platform_user_data = state;
     ui_config.measure_text = measure_text;
     ui_config.text_query = text_query;
@@ -464,6 +487,7 @@ static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame) {
 static void accessibility_update(UI_SYSTEM_STATE* state) {
     if (state->is_panel || !shared.host->accessibility_wanted()) return;
     if (!state->access_nodes) state->access_nodes = shared.host->allocate(sizeof(UI_ACCESS_NODE) * state->context.box_capacity);
+    if (!state->access_nodes) return;
     shared.host->accessibility_set(state->access_nodes, ui_access_nodes_build(state->scale, state->access_nodes, state->context.box_capacity));
 }
 

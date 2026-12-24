@@ -111,7 +111,7 @@ static const UI_HOST_API g_host = {
     .file_load = host_file_load, .image_load = host_image_load};
 
 static struct UI_FONTS* fonts_make(void) {
-    struct UI_FONTS* fonts = ui_fonts_create(&g_host);
+    struct UI_FONTS* fonts = ui_fonts_create(&g_host, 0);
     ui_fonts_family_add(fonts, &(UI_FONT_CONFIG){.name = "NotoSansArabic-Regular.ttf"});
     ui_fonts_fallback_add(fonts, &(UI_FONT_CONFIG){.name = "NotoSansCJK-Regular.ttc", .face_index = 2});
     return fonts;
@@ -265,7 +265,8 @@ static u8 ui_text_history_changes(void) {
     char memory[64] = "one";
     UI_TEXT_EDIT_BUFFER buffer = {.text = memory, .length = 3, .capacity = sizeof(memory)};
     UI_TEXT_EDIT_STATE state = {3, 3};
-    UI_TEXT_HISTORY history = {0};
+    UI_TEXT_HISTORY history;
+    ui_text_history_create(0, UI_TEXT_HISTORY_MAX_BYTES, UI_TEXT_HISTORY_MAX_CHANGES, &history);
     ui_text_history_sync(&history, &buffer);
     const char* typed = " two six";
     for (u32 i = 0; typed[i]; ++i) {
@@ -325,7 +326,8 @@ static u8 ui_text_history_random(void) {
     char memory[200] = "", copies[301][200];
     UI_TEXT_EDIT_BUFFER buffer = {.text = memory, .length = 0, .capacity = sizeof(memory), .is_multiline = true};
     UI_TEXT_EDIT_STATE state = {0};
-    UI_TEXT_HISTORY history = {0};
+    UI_TEXT_HISTORY history;
+    ui_text_history_create(0, UI_TEXT_HISTORY_MAX_BYTES, UI_TEXT_HISTORY_MAX_CHANGES, &history);
     ui_text_history_sync(&history, &buffer);
     u32 random = 12345;
     string_ncopy(copies[0], memory, 199);

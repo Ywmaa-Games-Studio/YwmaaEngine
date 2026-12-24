@@ -11,6 +11,7 @@
 
 #include "defines.h"
 #include "ui/ui_font.h"
+#include "ui/ui_memory.h"
 #include "ui/ui_plugin.h"
 
 struct UI_DRAW_LIST;
@@ -31,6 +32,18 @@ typedef struct UI_SYSTEM_CONFIG {
     // Framebuffer pixels per UI unit. 0: the platform's (devicePixelRatio on web, 1 elsewhere).
     // UI sizes, font sizes and positions are in UI units; on web they match CSS pixels.
     f32 scale;
+    //START Memory; 0: the values of a desktop, or of a panel. See UI_CONFIG
+    u64 frame_memory_size;
+    u32 paste_capacity;  // UI_CAPACITY_NONE: nothing can be pasted
+    u32 undo_capacity;   // UI_CAPACITY_NONE: no undo
+    u32 undo_changes;
+    // The rest is shared by all instances: those of the first one to start count.
+    u64 text_scratch_size;  // for laying out one text: about 85 bytes per character. 0: 1 MiB, which grows
+    UI_FONTS_CONFIG fonts;  // its memory isn't used
+    // Where the memory of all instances comes from: 0 is the engine, otherwise a block or functions of the program.
+    // Still from the engine: UI_CONTEXT itself, what a screen reader gets, and everything for HTML.
+    UI_MEMORY_CONFIG memory;
+    //END Memory
 } UI_SYSTEM_CONFIG;
 
 // The plugin's entry point; out_interface is a UI_PLUGIN.
@@ -46,5 +59,7 @@ YAPI const struct UI_FONTS* ui_system_fonts_get(void);
 YAPI UI_TEXTURE ui_system_image_get(const char* name, f32 max_size);
 // Framebuffer pixels per UI unit.
 YAPI f32 ui_system_scale_get(void);
+// How much memory is used, and for ui_memory_lock. 0 when it comes from the engine.
+YAPI UI_MEMORY* ui_system_memory_get(void);
 // The draw list of the last frame, for statistics, or 0.
 YAPI const struct UI_DRAW_LIST* ui_system_draw_list_get(void);

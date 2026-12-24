@@ -5,9 +5,6 @@
 
 #include "ui_types.h"
 
-#define UI_DOCK_MAX_NODES 64
-#define UI_DOCK_MAX_TABS 8
-#define UI_DOCK_MAX_FLOATS 8
 #define UI_DOCK_NONE 0xFFFFFFFFu
 
 typedef enum E_UI_DOCK_NODE_TYPE {

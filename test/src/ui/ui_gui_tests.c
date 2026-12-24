@@ -236,6 +236,59 @@ static const UI_SYSTEM_CONFIG ywmaa_config = {.font = "test"};
 static u8 gui_on_ywmaa_ui(void) {
     return widgets_work(ywmaa_ui_create, "ywmaa_ui", &ywmaa_config);
 }
+
+static u32 app_allocations, app_allocations_total;
+
+static void* app_allocate(void* user_data, u64 size) {
+    (void)user_data;
+    app_allocations++;
+    app_allocations_total++;
+    return yallocate_aligned(size, 16, MEMORY_TAG_UI);
+}
+
+static void app_free(void* user_data, void* memory) {
+    (void)user_data;
+    app_allocations--;
+    yfree(memory);
+}
+
+static u8 gui_on_ywmaa_ui_memory(void) {
+    // Everything in one block, with a smaller atlas. It is full of garbage, as a block may be.
+    const u64 block_size = 16 * 1024 * 1024;
+    void* block = yallocate_aligned(block_size, 16, MEMORY_TAG_UI);
+    memset(block, 0xCD, block_size);
+    UI_SYSTEM_CONFIG config = {.font = "test", .fonts = {.page_size = 512}, .memory = {.block = block, .block_size = block_size}};
+    u8 result = widgets_work(ywmaa_ui_create, "ywmaa_ui", &config);
+
+    // While it is locked, the frames work and nothing is refused.
+    host_begin();
+    UI_PLUGIN plugin = {0};
+    ywmaa_ui_create(&plugin);
+    expect_to_be_true(ui_host_plugin_add(&plugin, 0, &config));
+    GUI_VALUES v = {.amount = 2.0f, .tree_open = true};
+    for (u32 i = 0; i < 4; ++i) frame(&v, 700, 590, false);
+    UI_MEMORY* memory = ui_system_memory_get();
+    expect_to_be_true(memory && memory->used > 0 && memory->peak <= block_size);
+    const u32 count = memory->allocation_count;
+    ui_memory_lock(memory, true);
+    for (u32 i = 0; i < 20; ++i) frame(&v, 100.0f + (f32)i * 10.0f, 200, (i & 4) != 0);
+    expect_should_be(0, memory->refused_count);
+    expect_should_be(count, memory->allocation_count);
+    ui_memory_lock(memory, false);
+    ui_host_destroy(&host);
+    ui_host_set_current(0);
+    expect_should_be(0, allocations);
+    yfree(block);
+    if (result != true) return result;
+
+    // From the program's functions, which get everything back.
+    app_allocations = app_allocations_total = 0;
+    config.memory = (UI_MEMORY_CONFIG){.allocate = app_allocate, .free = app_free};
+    result = widgets_work(ywmaa_ui_create, "ywmaa_ui", &config);
+    expect_to_be_true(app_allocations_total > 0);
+    expect_should_be(0, app_allocations);
+    return result;
+}
 #endif
 
 #ifdef YUI_IMGUI
@@ -427,6 +480,7 @@ void ui_gui_register_tests() {
     test_manager_register_test(gui_without_ui, "Common widgets: without a UI they do nothing");
 #ifdef YUI_YWMAA
     test_manager_register_test(gui_on_ywmaa_ui, "Common widgets: ywmaa_ui");
+    test_manager_register_test(gui_on_ywmaa_ui_memory, "Common widgets: ywmaa_ui in the program's memory");
     test_manager_register_test(panels_of_ywmaa_ui, "World panels: several of ywmaa_ui");
 #endif
 #ifdef YUI_IMGUI

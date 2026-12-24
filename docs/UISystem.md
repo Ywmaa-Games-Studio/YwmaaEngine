@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, has begun: next is step 14.2.** Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, has begun: next is step 14.3.** Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -89,6 +89,8 @@ ywmaa_ui/src/ui/
   ui_dock.{h,c}       binary split docking tree, resizable splitters, tabs, serialization
   ui_graph.{h,c}      pan/zoom node graph, off-screen culling, bezier wires
   ui_color_picker.{h,c} RGB/HSV picker, inline or in a window
+  ui_memory.{h,c}     where the memory comes from: the engine, a block, or functions
+  ui_capacities.h     how long every fixed list is; ui_capacities_small.h is for microcontrollers
   ui_font.{h,c}       TrueType and bitmap glyphs in atlas pages, through UI_HOST_API
   ui_access.{h,c}     names, and the list of nodes for screen readers on the desktop
   ui_common.{h,c}     fills the common widgets table with ui_* widgets
@@ -105,16 +107,47 @@ Follow the naming rules in `Readme.MD`: `STRUCT_NAMES`, `E_ENUM_NAMES`, `snake_c
 `zig build ui-library` makes `libywmaa_ui_standalone.a`: everything in `ywmaa_ui/src/ui`, plus `ywmaa_ui/standalone/ui_standalone.c` in place of the engine. The plugin (`ywmaa_ui_plugin_main.c`) isn't in it.
 
 - **What the UI needs from the engine** is 17 functions: logging, memory, strings, `ysin`, `ycos`, `ysqrt`, `yabs` and the linear allocator. The headers are the engine's own. If the UI needs another function, `zig build test` fails until it is in `ui_standalone.c` too, so add one only if it's worth it.
-- **From the C library** it needs `malloc`, `printf` with floats, and a few functions for strings and math. `ui_dock.c` also uses `sscanf`.
+- **From the C library** it needs `malloc` (unless the program gives it memory, see below), `printf` with floats, and a few functions for strings and math. `ui_dock.c` also uses `sscanf`.
 - **Program size:** a program only contains the files it uses, so docking or the HTML backend cost nothing until they are called.
 - **Tests:** `zig build test` runs the UI's tests twice, with the engine and with this library (`test/ui_standalone/main.c`). Only with the engine: `ui_host_tests.c`, `ui_gui_tests.c` and the gamepad parts of `ui_nav_tests.c`, which test the engine's side, and `ui_browser_page_tests.c`, because two programs would write the same page. Leave out other engine parts of a test with `#ifndef YUI_STANDALONE`.
+- **Log:** it goes to `printf`, or to the function given to `ui_standalone_log_set` (`ui_standalone.h`), such as one that writes to a serial port.
 - **Microcontrollers:** Zig has no C library for them, so give the folder with its headers, such as newlib's:
 
 ```sh
 zig build ui-library -Dtarget=thumb-freestanding-eabihf -Dcpu=cortex_m7 -Doptimize=ReleaseSmall -Dc-headers=<folder>
 ```
 
-- **ARM's GCC makes enums smaller than Zig does.** A program built with `arm-none-eabi-gcc` needs `-fno-short-enums`, or its structs don't match the library's. The linker only warns about it.
+- **ARM's GCC makes enums smaller than Zig does.** A program built with `arm-none-eabi-gcc` needs `-fno-short-enums`, or its structs don't match the library's. The linker only warns about it, but `ui_context_create` notices it and fails.
+
+### Sizes and memory
+A desktop's sizes take about 11 MB on a 32-bit chip. The settings panel of the tests runs in 57.6 KB, without an allocation after its start.
+
+**Lists of fixed length** are set when compiling, in `ui_capacities.h`. A small program uses `ui_capacities_small.h` or its own copy of it, with another `UI_CAPACITIES_NAME`. Library and program need the same header, or they don't link:
+
+```sh
+zig build ui-library -Dui-capacities=ui/ui_capacities_small.h
+<compiler> -DUI_CAPACITIES='"ui/ui_capacities_small.h"' ...
+```
+
+**Everything else** is in the configs, where 0 is the desktop's value:
+
+| Config | Sizes |
+| --- | --- |
+| `UI_CONFIG` | boxes, texts of a frame, paste, undo |
+| `UI_FONTS_CONFIG` | atlas page and how many, kerning pairs, glyphs per size |
+| `ui_draw_list_create_in` | quads |
+| `ui_memory_arena_create` | scratch for laying out one text, about 85 bytes per character |
+| `UI_SYSTEM_CONFIG` | all of them, for the plugin |
+
+**The memory** comes from one of three places, chosen in `UI_MEMORY_CONFIG`: the engine (or `malloc` without it), one block, or the program's functions. `ui_memory.h` has an example. `used` and `peak` say how much it is, so make the block generous first and then as big as `peak`.
+
+- **No allocation after the start:** build the screens once, call `ui_text_box_prepare` for the letters that come later, then `ui_memory_lock`. From then on every allocation fails and is logged. The plugin needs memory for a moment to send new glyphs to the GPU, so lock it only if no new letters come.
+- **When memory runs out,** the UI logs it (the 1st, 2nd, 4th, 8th time and so on) and leaves out what has no room: a box, a glyph, a text, or undo. It must never crash. The test stops the memory after each allocation in turn, so new code has to check every pointer it gets.
+- **Drawing in parts:** with `UI_DRAW_LIST.flush` a list of 32 quads draws any UI. Each part comes in order.
+- **The atlas without a copy:** `UI_FONTS_CONFIG.alpha_textures` gives one byte per pixel instead of RGBA, and the pixels stay where they are.
+- **Still from the engine in the plugin:** `UI_CONTEXT` itself, the nodes for screen readers, and HTML.
+- **Not covered yet:** a TrueType file (190 KB for the test's font, which can stay in flash) and `stb_truetype`, which takes about 4 KB for a moment for each glyph. Step 14.3 removes the need for both. `engine/src/vendor/stb_truetype.h` has small changes for this, marked "YwmaaEngine": keep them when updating it.
+- **Test:** `test/ui_standalone/memory.c`, as a 64-bit and a 32-bit program. It replaces `malloc` to see every call, and fails above 64 KB on 32-bit. x86 needs `-malign-double` so that its structs are as big as those of ARM and RISC-V.
 
 ### Core data
 
@@ -622,11 +655,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### M14: Embedded
 **Milestone done when:** the M2 settings panel runs from the static library in a small window without a GPU, with its memory use reported, and then on a real board.
 
-#### 14.2 Sizes and memory from the caller
-- **Scope:** every capacity set at compile time or in the config, in memory the caller provides. The defaults are far too big for a microcontroller: the draw list alone is 5 MiB (16,384 quads of four 80-byte vertices), plus 1 MiB of text scratch. A panel's 374 KB is the best so far. `UI_CONTEXT` alone is 50 KB on a 32-bit chip. `ui_standalone.c` still takes memory from `malloc`, and `ui_font.c` through `stb_truetype` too.
-- **Files:** `ui_core.{h,c}`, `ui_draw.{h,c}`, `ui_text_history.h`, `ywmaa_ui_plugin_main.c`.
-- **Done when:** the M2 panel is built, laid out and drawn without any allocation after the start, and its memory use is printed and tested against a limit.
-
 #### 14.3 Bitmap fonts in the program
 - **Scope:** a tool that turns a `.fnt` or a TTF at one size into a C file; `ui_font` reads it without files.
 - **Files:** `ui_font.{h,c}`, a tool in `build.zig`.
@@ -751,6 +779,7 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 6. **Screen readers on desktop: decided (2026-12-24).** AccessKit, with its libraries for x86_64 Linux and Windows in the repository, so that a build downloads nothing.
 7. **Opacity: decided (2026-12-24).** The engine fades every color. A picture per faded box would look like HTML, but needs a render pass and memory for each, and a change to the plugin interface.
 8. **Line height: decided (2026-12-24).** 1.5 em in the engine too, as in HTML.
+9. **Sizes and memory on small devices: decided (2026-12-24).** Fixed lists are set when compiling, everything else in the config. The program chooses where the memory comes from. The settings panel has to fit in 64 KB, without the font file and the display's buffer.
 
 Separate from this work: web builds request 1.5 GB of initial memory, which is likely to fail on many phones. It's worth lowering before promoting web tools.
 

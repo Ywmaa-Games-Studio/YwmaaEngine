@@ -3,8 +3,10 @@
 // what a change did by comparing, so it doesn't matter how the text was edited. Typing in a row is
 // undone a word at a time.
 
+#include "ui_memory.h"
 #include "ui_text_edit.h"
 
+// If nothing else was asked for.
 #define UI_TEXT_HISTORY_MAX_CHANGES 256
 #define UI_TEXT_HISTORY_MAX_BYTES (128 * 1024)  // of removed and inserted text; the oldest changes go first
 
@@ -25,8 +27,13 @@ typedef struct UI_TEXT_HISTORY {
     UI_TEXT_CHANGE* changes;
     u32 count;     // changes kept
     u32 position;  // changes applied: those from here on can be redone
+    UI_MEMORY* memory;
+    u32 max_bytes, max_changes;  // max_changes 0: no undo
 } UI_TEXT_HISTORY;
 
+// With a memory, everything is allocated here, and a text longer than max_bytes has no undo. Without one (0), when it
+// is first needed. False if there is no room. max_bytes 0: no undo.
+YAPI b8 ui_text_history_create(UI_MEMORY* memory, u32 max_bytes, u32 max_changes, UI_TEXT_HISTORY* out_history);
 YAPI void ui_text_history_destroy(UI_TEXT_HISTORY* history);
 // Forgets everything, for when another field gets focus.
 YAPI void ui_text_history_reset(UI_TEXT_HISTORY* history);

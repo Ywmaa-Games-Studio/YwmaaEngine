@@ -196,7 +196,8 @@ pub fn build(b: *std.Build) !void {
 
     // The UI as a static library that doesn't need the engine (docs/UISystem.md, section 3).
     const ui_library_step = b.step("ui-library", "Build the UI as a static library that doesn't need the engine");
-    const ui_library = try addUiLibrary(b, io, .static, target, optimize, engine_flags.items);
+    const ui_capacities = b.option([]const u8, "ui-capacities", "Only for ui-library: a header with shorter lists, such as ui/ui_capacities_small.h");
+    const ui_library = try addUiLibrary(b, io, .static, target, optimize, engine_flags.items, ui_capacities);
     ui_library_step.dependOn(&b.addInstallArtifact(ui_library, .{}).step);
     if (target.result.os.tag == .freestanding) {
         // Zig has no C library for microcontrollers.
@@ -947,11 +948,17 @@ pub fn build(b: *std.Build) !void {
             for ([_][]const u8{ "access", "html", "layout", "nav", "text", "text_edit", "text_layout", "theme", "widget" }) |name| {
                 ui_tests.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/src/ui/ui_{s}_tests.c", .{name})), .flags = ui_test_flags });
             }
-            ui_tests.root_module.linkLibrary(ui_library);
+            const ui_test_library = if (ui_capacities == null) ui_library else try addUiLibrary(b, io, .static, target, optimize, engine_flags.items, null);
+            ui_tests.root_module.linkLibrary(ui_test_library);
             test_step.dependOn(&b.addRunArtifact(ui_tests).step);
             // Fails if the library needs something of the engine. A static library is never linked, so nothing else would notice.
-            const ui_library_check = try addUiLibrary(b, io, .dynamic, target, optimize, engine_flags.items);
+            const ui_library_check = try addUiLibrary(b, io, .dynamic, target, optimize, engine_flags.items, null);
             test_step.dependOn(&ui_library_check.step);
+            try addUiMemoryTest(b, io, test_step, target, optimize);
+            // Again as a 32-bit program, with the memory use of a microcontroller.
+            if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
+                try addUiMemoryTest(b, io, test_step, b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl }), optimize);
+            }
         }
 
         // Picture tests: `zig build pictures -Doptimize=ReleaseFast`, see test/pictures/main.zig.
@@ -997,7 +1004,11 @@ fn addUiPlugin(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget
 }
 
 /// The UI without the engine: ywmaa_ui/src/ui, and ywmaa_ui/standalone in place of the engine.
-fn addUiLibrary(b: *std.Build, io: std.Io, linkage: std.builtin.LinkMode, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, flags: []const []const u8) !*std.Build.Step.Compile {
+fn addUiLibrary(b: *std.Build, io: std.Io, linkage: std.builtin.LinkMode, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, base_flags: []const []const u8, capacities: ?[]const u8) !*std.Build.Step.Compile {
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    try flags_list.appendSlice(b.allocator, base_flags);
+    if (capacities) |header| try flags_list.append(b.allocator, b.fmt("-DUI_CAPACITIES=\"{s}\"", .{header}));
+    const flags = flags_list.items;
     const library = b.addLibrary(.{
         .linkage = linkage,
         .name = "ywmaa_ui_standalone",
@@ -1013,6 +1024,27 @@ fn addUiLibrary(b: *std.Build, io: std.Io, linkage: std.builtin.LinkMode, target
     try addCSources(b, io, library.root_module, "ywmaa_ui/src/ui", flags);
     try addCSources(b, io, library.root_module, "ywmaa_ui/standalone", flags);
     return library;
+}
+
+/// The UI in little memory (test/ui_standalone/memory.c), with its library for small programs.
+fn addUiMemoryTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) !void {
+    const small = "ui/ui_capacities_small.h";
+    // 32-bit ARM and RISC-V align 8-byte numbers to 8 bytes, x86 only to 4.
+    const flags: []const []const u8 = if (target.result.cpu.arch == .x86) &.{ "-DYEXPORT", "-malign-double" } else &.{"-DYEXPORT"};
+    const library = try addUiLibrary(b, io, .static, target, optimize, flags, small);
+    const memory_test = b.addExecutable(.{
+        .name = b.fmt("ui_memory_test_{s}", .{@tagName(target.result.cpu.arch)}),
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "ywmaa_ui/standalone" }) |path| memory_test.root_module.addIncludePath(b.path(path));
+    var test_flags: std.ArrayList([]const u8) = .empty;
+    try test_flags.appendSlice(b.allocator, flags[1..]);
+    try test_flags.appendSlice(b.allocator, &.{ "-DYIMPORT", "-DUI_CAPACITIES=\"" ++ small ++ "\"" });
+    memory_test.root_module.addCSourceFile(.{ .file = b.path("test/ui_standalone/memory.c"), .flags = test_flags.items });
+    memory_test.root_module.linkLibrary(library);
+    const run = b.addRunArtifact(memory_test);
+    run.addFileArg(b.path("assets/fonts/NotoSansArabic-Regular.ttf"));
+    test_step.dependOn(&run.step);
 }
 
 /// Adds every .c file under `dir_path`.

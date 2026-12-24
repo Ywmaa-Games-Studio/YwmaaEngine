@@ -20,20 +20,18 @@
 // stable item ID with ui_push_id_u64 so state follows the item when rows move.
 
 #include "ui_types.h"
+#include "ui_memory.h"
 #include "ui_text_edit.h"
 #include "ui_text_history.h"
 #include "memory/linear_allocator.h"
 
-#define UI_MAX_DEPTH 64
-#define UI_MAX_ID_STACK 128
-#define UI_MAX_THEMES 16  // pushed inside each other
 
 #define UI_CARET_BLINK_PERIOD 1.0f  // seconds: shown for the first half
 #define UI_FRAME_DELAY_NONE 1.0e30f
 
 typedef struct UI_CONFIG {
     u32 max_boxes;          // live boxes at once; 0 = 4096
-    u64 frame_memory_size;  // per-frame bytes for strings; 0 = 256 KiB
+    u64 frame_memory_size;  // per-frame bytes for strings; 0 = 1 MiB
     PFN_ui_measure_text measure_text;
     void* measure_user_data;
     // What UI_BACKEND_AUTO means. AUTO here means RENDERED.
@@ -43,11 +41,16 @@ typedef struct UI_CONFIG {
     PFN_ui_clipboard_set clipboard_set;
     PFN_ui_clipboard_request clipboard_request;
     void* platform_user_data;  // for text_query and the clipboard
-    u32 paste_capacity;        // bytes of pasted text per frame; 0 = 64 KiB
+    u32 paste_capacity;        // bytes of pasted text per frame; 0 = 64 KiB, UI_CAPACITY_NONE = nothing can be pasted
+    // Of the text field with focus: bytes of removed and inserted text, and how many changes. The oldest go first.
+    u32 undo_capacity;         // 0 = 128 KiB, UI_CAPACITY_NONE = no undo
+    u32 undo_changes;          // 0 = 256
+    // Where the context's memory comes from; 0: the engine. With one, the memory for undo is taken at the start and not
+    // when it is first needed, and a text longer than undo_capacity has no undo.
+    UI_MEMORY* memory;
 } UI_CONFIG;
+#define UI_CAPACITY_NONE 0xFFFFFFFFu
 
-#define UI_MAX_EXTERNAL_CLICKS 16
-#define UI_MAX_EXTERNAL_VALUES 32
 
 typedef enum E_UI_EXTRA_CLICK {
     UI_EXTRA_CLICK_RIGHT = 0,
@@ -59,15 +62,6 @@ typedef struct UI_EXTERNAL_EXTRA_CLICK {
     UI_ID id;
     E_UI_EXTRA_CLICK kind;
 } UI_EXTERNAL_EXTRA_CLICK;
-#define UI_MAX_KEY_EVENTS 1024
-#define UI_MAX_NAV_ACTIONS 16
-#define UI_MAX_POPUPS 8
-#define UI_MAX_WINDOWS 32
-#define UI_MAX_MENU_LEVELS 8
-#define UI_MAX_MENU_BAR 24
-#define UI_COMBO_FILTER 64  // bytes
-#define UI_MAX_TOASTS 6
-#define UI_MAX_TOAST_TEXT 256  // bytes
 
 typedef struct UI_POPUP_ENTRY {
     UI_ID id;
@@ -105,7 +99,6 @@ typedef struct UI_ID_MAP {
     u32 capacity;  // power of two
 } UI_ID_MAP;
 
-#define UI_MAX_COMPOSITION 512  // bytes
 #define UI_NUMBER_TEXT_CAPACITY 48
 
 // Composed text of a field that lost focus: it is inserted when the field is built.
@@ -148,7 +141,6 @@ typedef struct UI_NUMBER_EDIT {
 } UI_NUMBER_EDIT;
 
 // Where a window of gui_window_begin is: ui_window_begin leaves that to its caller.
-#define UI_MAX_COMMON_WINDOWS 32
 typedef struct UI_COMMON_WINDOW {
     UI_ID id;
     Vector2 position;
@@ -383,7 +375,18 @@ typedef struct UI_CONTEXT {
 } UI_CONTEXT;
 
 //START Context
-YAPI b8 ui_context_create(const UI_CONFIG* config, UI_CONTEXT* out_context);
+// The sizes show whether the library was compiled with other capacities or smaller enums than the program. Capacities
+// with another name don't even link.
+#ifdef UI_CAPACITIES_NAME
+#define UI_NAME_JOIN(a, b) a##_##b
+#define UI_NAME_WITH(a, b) UI_NAME_JOIN(a, b)
+#define ui_context_create_checked UI_NAME_WITH(ui_context_create_checked, UI_CAPACITIES_NAME)
+#endif
+YAPI b8 ui_context_create_checked(const UI_CONFIG* config, UI_CONTEXT* out_context, u64 context_size, u64 box_size);
+// False if there isn't enough memory; what was allocated is freed again.
+static inline b8 ui_context_create(const UI_CONFIG* config, UI_CONTEXT* out_context) {
+    return ui_context_create_checked(config, out_context, sizeof(UI_CONTEXT), sizeof(UI_BOX));
+}
 YAPI void ui_context_destroy(UI_CONTEXT* context);
 // The context the ui_* building functions work on.
 YAPI void ui_context_set_current(UI_CONTEXT* context);

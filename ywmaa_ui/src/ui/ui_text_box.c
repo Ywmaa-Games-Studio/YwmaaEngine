@@ -7,7 +7,7 @@
 static f32 size_or(f32 size, f32 fallback) { return size > 0.0f ? size : fallback; }
 
 static void arena_reserve(LINEAR_ALLOCATOR* arena, u64 bytes) {
-    if (arena->allocated || bytes <= arena->total_size) return;
+    if (arena->allocated || bytes <= arena->total_size || !arena->owns_memory) return;
     linear_allocator_destroy(arena);
     linear_allocator_create(bytes + bytes / 2, 0, arena);
 }
@@ -42,6 +42,18 @@ Vector2 ui_text_box_measure(struct UI_FONTS* fonts, const UI_TEXT_DESC* text, f3
     }
     arena->allocated = mark;
     return size;
+}
+
+b8 ui_text_box_prepare(struct UI_FONTS* fonts, const UI_TEXT_DESC* text, f32 scale, LINEAR_ALLOCATOR* arena) {
+    u64 mark = arena->allocated;
+    UI_TEXT_LAYOUT layout;
+    b8 ok = ui_text_box_layout(fonts, text, UI_TEXT_ALIGN_START, scale, 0.0f, arena, &layout);
+    for (u32 i = 0; ok && i < layout.glyph_count; ++i) {
+        const UI_GLYPH* glyph = layout.glyphs[i].glyph;
+        if (glyph && glyph->width > 0.0f) ok = ui_font_glyph_prepare(layout.glyphs[i].font, glyph);
+    }
+    arena->allocated = mark;
+    return ok;
 }
 
 static f32 query_caret_x(const UI_TEXT_LAYOUT* layout, f32 container, u32 offset) {

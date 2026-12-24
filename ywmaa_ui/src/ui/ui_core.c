@@ -94,57 +94,65 @@ static void map_remove(UI_ID_MAP* map, UI_ID id) {
 //END ID map
 
 //START Context
-b8 ui_context_create(const UI_CONFIG* config, UI_CONTEXT* out_context) {
+static u32 capacity_or(u32 capacity, u32 fallback) {
+    return capacity == 0 ? fallback : capacity == UI_CAPACITY_NONE ? 0 : capacity;
+}
+
+b8 ui_context_create_checked(const UI_CONFIG* config, UI_CONTEXT* out_context, u64 context_size, u64 box_size) {
     if (!out_context) return false;
+    if (context_size != sizeof(UI_CONTEXT) || box_size != sizeof(UI_BOX)) {
+        PRINT_ERROR("UI: the program was compiled with other capacities or enum sizes than the UI library (UI_CONTEXT has %u bytes, not %u).",
+                    (u32)context_size, (u32)sizeof(UI_CONTEXT));
+        return false;
+    }
     yzero_memory(out_context, sizeof(UI_CONTEXT));
     if (config) out_context->config = *config;
-    if (out_context->config.max_boxes == 0) out_context->config.max_boxes = UI_DEFAULT_MAX_BOXES;
-    if (out_context->config.frame_memory_size == 0) out_context->config.frame_memory_size = UI_DEFAULT_FRAME_MEMORY;
+    UI_CONFIG* own = &out_context->config;
+    if (own->max_boxes == 0) own->max_boxes = UI_DEFAULT_MAX_BOXES;
+    if (own->frame_memory_size == 0) own->frame_memory_size = UI_DEFAULT_FRAME_MEMORY;
+    own->paste_capacity = capacity_or(own->paste_capacity, UI_DEFAULT_PASTE_CAPACITY);
+    UI_MEMORY* memory = own->memory;
 
-    out_context->box_capacity = out_context->config.max_boxes + 1;
-    u64 boxes_size = sizeof(UI_BOX) * out_context->box_capacity;
-    out_context->boxes = yallocate_aligned(boxes_size, 16, MEMORY_TAG_UI);
-    yzero_memory(out_context->boxes, boxes_size);
+    out_context->box_capacity = own->max_boxes + 1;
+    out_context->boxes = ui_memory_allocate(memory, sizeof(UI_BOX) * out_context->box_capacity);
+    u32 map_capacity = 16;
+    while (map_capacity < own->max_boxes * 2) map_capacity <<= 1;
+    out_context->map.capacity = map_capacity;
+    out_context->map.keys = ui_memory_allocate(memory, sizeof(UI_ID) * map_capacity);
+    out_context->map.values = ui_memory_allocate(memory, sizeof(u32) * map_capacity);
+    b8 ok = out_context->boxes && out_context->map.keys && out_context->map.values;
+    ok = ok && ui_memory_arena_create(memory, own->frame_memory_size, &out_context->frame_memory);
+    out_context->draw_order = ok ? ui_memory_allocate(memory, sizeof(UI_DRAW_ITEM) * out_context->box_capacity) : 0;
+    ok = ok && out_context->draw_order;
+    for (u32 i = 0; i < 2 && ok && own->paste_capacity; ++i) {
+        out_context->key_queues[i].text = ui_memory_allocate(memory, own->paste_capacity);
+        ok = out_context->key_queues[i].text != 0;
+    }
+    ok = ok && ui_text_history_create(memory, capacity_or(own->undo_capacity, UI_TEXT_HISTORY_MAX_BYTES), capacity_or(own->undo_changes, UI_TEXT_HISTORY_MAX_CHANGES), &out_context->history);
+    if (!ok) {
+        PRINT_ERROR("UI: not enough memory for a context with %u boxes.", own->max_boxes);
+        ui_context_destroy(out_context);
+        return false;
+    }
     // Free list in ascending order, so the first box made is index 1.
     for (u32 i = 1; i < out_context->box_capacity; ++i) {
         out_context->boxes[i].next_sibling = i + 1 < out_context->box_capacity ? i + 1 : UI_INDEX_NONE;
     }
     out_context->free_head = 1;
-
-    u32 map_capacity = 16;
-    while (map_capacity < out_context->config.max_boxes * 2) map_capacity <<= 1;
-    out_context->map.capacity = map_capacity;
-    out_context->map.keys = yallocate_aligned(sizeof(UI_ID) * map_capacity, 16, MEMORY_TAG_UI);
-    out_context->map.values = yallocate_aligned(sizeof(u32) * map_capacity, 16, MEMORY_TAG_UI);
-    yzero_memory(out_context->map.keys, sizeof(UI_ID) * map_capacity);
-    yzero_memory(out_context->map.values, sizeof(u32) * map_capacity);
-
-    void* frame_block = yallocate_aligned(out_context->config.frame_memory_size, 16, MEMORY_TAG_UI);
-    linear_allocator_create(out_context->config.frame_memory_size, frame_block, &out_context->frame_memory);
-
-    out_context->draw_order = yallocate_aligned(sizeof(UI_DRAW_ITEM) * out_context->box_capacity, 16, MEMORY_TAG_UI);
-
-    if (out_context->config.paste_capacity == 0) out_context->config.paste_capacity = UI_DEFAULT_PASTE_CAPACITY;
-    for (u32 i = 0; i < 2; ++i) {
-        out_context->key_queues[i].text = yallocate_aligned(out_context->config.paste_capacity, 16, MEMORY_TAG_UI);
-    }
     return true;
 }
 
 void ui_context_destroy(UI_CONTEXT* context) {
     if (!context) return;
     if (g_ui_context == context) g_ui_context = 0;
-    void* frame_block = context->frame_memory.memory;
-    linear_allocator_destroy(&context->frame_memory);
-    if (frame_block) yfree(frame_block);
-    if (context->map.keys) yfree(context->map.keys);
-    if (context->map.values) yfree(context->map.values);
-    if (context->boxes) yfree(context->boxes);
-    if (context->draw_order) yfree(context->draw_order);
+    UI_MEMORY* memory = context->config.memory;
+    ui_memory_free(memory, context->frame_memory.memory);
+    ui_memory_free(memory, context->map.keys);
+    ui_memory_free(memory, context->map.values);
+    ui_memory_free(memory, context->boxes);
+    ui_memory_free(memory, context->draw_order);
     ui_text_history_destroy(&context->history);
-    for (u32 i = 0; i < 2; ++i) {
-        if (context->key_queues[i].text) yfree(context->key_queues[i].text);
-    }
+    for (u32 i = 0; i < 2; ++i) ui_memory_free(memory, context->key_queues[i].text);
     yzero_memory(context, sizeof(UI_CONTEXT));
 }
 
@@ -437,8 +445,8 @@ const char* ui_icon(const char* icon, const char* letters) {
 
 UI_BOX* ui_box_parent(void) {
     UI_CONTEXT* context = g_ui_context;
-    u32 parent = context ? current_parent(context) : UI_INDEX_NONE;
-    return parent ? &context->boxes[parent] : 0;
+    // Out of boxes, it is the scratch box, like the one ui_box_begin returned.
+    return context && context->parent_depth ? &context->boxes[current_parent(context)] : 0;
 }
 
 UI_BOX* ui_box_from_id(UI_ID id) {
@@ -1454,7 +1462,7 @@ static void key_event_push_text(E_UI_KEY_EVENT_TYPE type, const char* text, u32 
         while (length > 0 && (((const u8*)text)[length] & 0xC0) == 0x80) length--;
     }
     u32 offset = queue->text_length;
-    ycopy_memory(queue->text + offset, text, length);
+    if (length) ycopy_memory(queue->text + offset, text, length);
     queue->text_length += length;
     key_event_push((UI_KEY_EVENT){.type = (u8)type, .text_offset = offset, .text_length = length});
 }

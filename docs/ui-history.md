@@ -192,6 +192,23 @@ Checked on a Quest 3S, by the owner:
   - **Size of a program:** a window with a label, slider, button and paragraph, linked with ARM's newlib for Cortex-M7, has 113 KB of code, and 163 KB with `ui_draw_build`. At least 42 and 77 KB of that are the UI's own functions. Most of the rest is the C library, with `printf` for floats. Fixed memory is 52 KB, nearly all of it `UI_CONTEXT`. What it allocates while running wasn't measured; that is step 14.2.
   - **Found on the way:** ARM's GCC uses smaller enums than Zig, so the structs didn't match until `-fno-short-enums`.
   - **Checked:** all builds pass. The testbed looks as before on Vulkan, after a rebuild and a swap to WebGPU, and in HTML (Brave). No code of the UI itself changed, and neither did the plugin interface.
+- [x] **14.2 Sizes and memory from the caller.** How it works: UISystem.md, "Sizes and memory".
+  - **Decided by the owner:** fixed lists when compiling and pools in the config; memory from the engine, a block, or the program's functions; the panel's limit is 64 KB.
+  - **Where the memory went** (32-bit, a desktop's sizes, about 11 MB and 15 MB at the peak): draw list 5,568 KB, boxes and ID table 2,224 KB, atlas 1,024 KB and 4,096 KB for a moment to send it as RGBA, frame memory 1,024 KB, text scratch 1,024 KB, paste 128 KB, font tables and glyphs 89 KB, `stb_truetype` 57 KB for a moment, `UI_CONTEXT` 49 KB, of which 32 KB were the keyboard's queue.
+  - **The panel now** (label, wrapped paragraph, slider, button at 320x240) takes 57,604 bytes:
+
+    | Part | Bytes |
+    | --- | --- |
+    | Fonts with a 128x128 atlas | 22,728 |
+    | Quads (a list of 32; the panel has 84) | 11,152 |
+    | Boxes and frame memory | 10,496 |
+    | Text scratch | 8,200 |
+    | `UI_CONTEXT` | 4,856 |
+
+  - **Size compared with 14.1:** the library's code went from 169.1 to 172.0 KB for Cortex-M7 and from 224.8 to 228.3 KB for RISC-V; with the small sizes 170.9 and 226.6 KB. The linked panel for Cortex-M7 has 161.2 KB of code instead of 159.0. It needs 59.6 KB of memory with everything in it, instead of 51.6 KB and about 11 MB from `malloc`. It hasn't run on a board or in an emulator.
+  - **Found on the way:** `stb_truetype` stopped the program with an assert when it got no memory, and a table without a parent box crashed when the boxes ran out. Both fixed.
+  - **Tests:** the panel with 1,000 locked frames, a list of 32 quads against a whole one, memory that stops after each allocation, blocks of every size, every list running out, undo in fixed memory, and the plugin with a block and with functions. Tried with an allocation added on purpose, once through `ui_memory` and once through `yallocate`: the test fails both times.
+  - **Checked:** all builds pass. The testbed's UI has the same pixels as before on Vulkan, after a rebuild and a swap to WebGPU, and looks right in HTML (Brave). Building a frame with 300 widgets takes 0.51 ms, about 1% more than before. The plugin interface didn't change.
 
 ## The original problem list
 

@@ -2,7 +2,8 @@
 // engine's own; a program links either this file or the engine, never both.
 // Only the functions the UI calls are here. Building the UI's library checks that none is missing.
 
-#include "core/logger.h"
+#include "ui_standalone.h"
+
 #include "core/ymemory.h"
 #include "core/ystring.h"
 #include "math/ymath.h"
@@ -17,10 +18,23 @@
 #include <string.h>
 
 //START Logging
+static void (*log_write)(E_LOG_LEVEL level, const char* line) = 0;
+
+void ui_standalone_log_set(void (*write)(E_LOG_LEVEL level, const char* line)) {
+    log_write = write;
+}
+
 void log_output(E_LOG_LEVEL level, const char* message, ...) {
     static const char* const names[] = {"ERROR", "WARNING", "INFO", "DEBUG", "TRACE"};
     va_list arguments;
     va_start(arguments, message);
+    if (log_write) {
+        char line[256];
+        vsnprintf(line, sizeof(line), message, arguments);
+        va_end(arguments);
+        log_write(level, line);
+        return;
+    }
     fprintf(stderr, "[%s]: ", names[level]);
     vfprintf(stderr, message, arguments);
     fputc('\n', stderr);

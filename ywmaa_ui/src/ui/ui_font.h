@@ -9,11 +9,11 @@
 
 #include "defines.h"
 #include "ui/ui_plugin.h"
+#include "ui_capacities.h"
+#include "ui_memory.h"
 
 // Sizes in pixels, from ascent to descent, drawn from distance fields.
 #define UI_FONT_SDF_SIZE 48
-#define UI_FONT_MAX_FAMILIES 16
-#define UI_FONT_MAX_FALLBACKS 8
 #define UI_FONT_UNKNOWN_CODEPOINT (-1)
 // Times the em, like line-height in web/ui_dom.js. Not the font file's own height: that is 2.1 for one with Arabic, and
 // lines would be higher than in HTML.
@@ -32,6 +32,19 @@ typedef struct UI_FONT_CONFIG {
     b8 keeps_colors;
     const char* web_family;  // CSS font-family for HTML panels; 0: the page's font
 } UI_FONT_CONFIG;
+
+// What is 0 has the value for a desktop.
+typedef struct UI_FONTS_CONFIG {
+    UI_MEMORY* memory;     // 0: the engine's
+    u32 page_size;         // pixels along each side of an atlas page. 0: 1024
+    u32 max_pages;         // 0: UI_FONT_MAX_PAGES, which is also the most
+    u32 kerning_capacity;  // pairs that are remembered, 16 bytes each. 0: 4096
+    u32 glyph_capacity;    // glyphs per size there is room for at once; the lists grow when there are more. 0: 128
+    // texture_create and texture_update get one byte per pixel, how opaque it is, instead of RGBA; only fonts with
+    // keeps_colors still give RGBA. The pixels stay where they are and up to date until ui_fonts_destroy, so a program
+    // that draws by itself doesn't need a copy.
+    b8 alpha_textures;
+} UI_FONTS_CONFIG;
 
 // A character at one size. Positions are pixels, relative to the pen on the baseline.
 typedef struct UI_GLYPH {
@@ -71,7 +84,8 @@ typedef struct UI_FONT {
     u32 slot_capacity;
 } UI_FONT;
 
-YAPI struct UI_FONTS* ui_fonts_create(const UI_HOST_API* host);
+// config may be 0. 0 if there is no memory.
+YAPI struct UI_FONTS* ui_fonts_create(const UI_HOST_API* host, const UI_FONTS_CONFIG* config);
 YAPI void ui_fonts_destroy(struct UI_FONTS* fonts);
 // The first family is the default one, number 0. Returns the family's number, or INVALID_ID.
 YAPI u32 ui_fonts_family_add(struct UI_FONTS* fonts, const UI_FONT_CONFIG* config);
@@ -94,6 +108,8 @@ YAPI void ui_fonts_frame_begin(struct UI_FONTS* fonts);
 // After a frame's last text: sends new glyphs to the GPU. Returns true if glyphs are missing from
 // this frame, so another one should follow.
 YAPI b8 ui_fonts_frame_end(struct UI_FONTS* fonts);
+// Sends new glyphs already now, for drawing before the frame is complete. ui_fonts_frame_end does it too.
+YAPI void ui_fonts_upload(struct UI_FONTS* fonts);
 
 // Around a renderer rebuild: the textures are lost, everything else stays.
 YAPI void ui_fonts_gpu_release(struct UI_FONTS* fonts);

@@ -4,7 +4,6 @@
 #include "core/ystring.h"
 
 #define UI_PAINT_HASH_START 0xCBF29CE484222325ull
-#define UI_PAINT_DEFAULT_TEXT_CAP 1024
 
 static u64 hash_bytes(u64 hash, const void* data, u64 size) {
     const u8* bytes = (const u8*)data;
@@ -36,11 +35,11 @@ UI_PAINT_LIST* ui_paint_list_begin(u32 max_cmds) {
     context->frame_memory.allocated = (context->frame_memory.allocated + 7) & ~(u64)7;
     list->cmds = linear_allocator_allocate(&context->frame_memory, sizeof(UI_PAINT_CMD) * max_cmds);
     if (!list->cmds) return 0;
-    list->text = linear_allocator_allocate(&context->frame_memory, UI_PAINT_DEFAULT_TEXT_CAP);
+    list->text = linear_allocator_allocate(&context->frame_memory, UI_PAINT_TEXT_CAPACITY);
     list->count = 0;
     list->capacity = max_cmds;
     list->text_length = 0;
-    list->text_capacity = list->text ? UI_PAINT_DEFAULT_TEXT_CAP : 0;
+    list->text_capacity = list->text ? UI_PAINT_TEXT_CAPACITY : 0;
     list->hash = UI_PAINT_HASH_START;
     return list;
 }

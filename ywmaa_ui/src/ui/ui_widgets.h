@@ -177,7 +177,6 @@ YAPI UI_BOX* ui_list_row_begin(u32 row);
 YAPI void ui_list_row_end(void);
 YAPI void ui_list_end(void);
 
-#define UI_TABLE_MAX_COLUMNS 32
 typedef struct UI_TABLE_COLUMN {
     const char* title;
     f32 width;        // at first

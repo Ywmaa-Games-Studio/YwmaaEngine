@@ -182,4 +182,4 @@ A virtual device sends the right events, but can't show how a real gamepad is ma
 
 - Quest: hand tracking.
 - Windows: Nintendo gamepads. They have a protocol of their own and are ignored now.
-- Several windows: input per window, once the engine has them.
+- Several windows: input per window, part 3 of [Several windows](roadmap-engine.md#several-windows).

@@ -185,6 +185,7 @@ Textures are uploaded uncompressed (4 bytes per pixel).
 - **Done when:** Sponza's shadow triangles drop clearly without a visible difference.
 
 ### Smaller items
+- **Several windows:** a surface and swapchain per window, part 2 of [Several windows](roadmap-engine.md#several-windows).
 - **Keep the sky's baked light across a renderer rebuild:** the CPU bakes the same light again each time. On Quest that was about 13 of the 34 s a rebuild took (Debug build, from the log of one run); most of the rest is loading textures. Keep the baked pixels in memory and only upload them again; the same goes for a backend swap. Done when a rebuild on Quest doesn't bake, the picture is the same, and the extra memory is noted. Files: `skybox.c`, `ibl_baker.c`, `material_system.c` (the BRDF table is baked there).
 - **4,000 meshes, WebGPU against Vulkan on the phone:** the last numbers (43.5 against 46 ms) are from before the swapchain fix, so measure again before looking into it.
 - **Positions-only vertex data for the shadow pass:** it reads whole 60-byte vertices today. Measure how much this saves before building it.

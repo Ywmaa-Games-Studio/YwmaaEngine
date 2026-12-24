@@ -735,8 +735,8 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **Done when:** a deliberately changed colour or corner fails the test and shows the difference as a picture.
 
 #### 15.7 Several OS windows
-- **Scope:** a floating tool window becomes a window of the system. First agree on the interface with whoever works on the platform layer, renderer (a swapchain per window) and input (events per window). Split it again then: it is more than one session.
-- **Files:** `platform.h`, one platform first (Linux), both renderers, `ui_host.{h,c}`, `ui_dock.c`.
+- **Scope:** a floating tool window becomes a window of the system. This is the UI's part (4) of [Several windows](roadmap-engine.md#several-windows), which needs the platform layer, renderers and input first.
+- **Files:** `ui_host.{h,c}`, `ui_host_system.c`, `ui_dock.c`.
 - **Done when:** a docked tab dragged out of the main window becomes its own window, works, and goes back.
 
 ### Smaller, any time

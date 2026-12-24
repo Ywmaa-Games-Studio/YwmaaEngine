@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md) and [input](roadmap-input.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md) and [input](roadmap-input.md) have. The UI system has its own documents too.
 
 **Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
 
@@ -78,8 +78,41 @@ None of these exist yet unless noted. For each one, plan first: what the first v
 
 ### Windows and system
 
-- Several windows, file dialogs, notifications, tray icon **(G)**
+- Several windows **(G)**: planned [below](#several-windows)
+- File dialogs, notifications, tray icon **(G)**
 - iOS, consoles, and shop features such as purchases and achievements
+
+#### Several windows
+
+A program opens more windows of the system: tool windows of an editor on a second screen, or a settings window of an app. It is here because it goes through the platform layer, both renderers, input and the UI.
+
+**Today** there is exactly one of everything: `platform_system_startup` makes the window, `platform.h` has no other function for windows, each renderer has one surface, the engine one size, and events and input don't say which window they are for.
+
+**First version:** more windows show only UI, which may contain pictures of the 3D world (`ui_viewport`). One GPU device, one thread, one frame for all windows. Linux first, then Windows, then macOS (needs a Mac). On the web, on phones, in VR and without a window, asking for one fails, and the UI keeps the panel floating inside the main window.
+
+Each part fits about one session and leaves everything working with one window:
+
+1. **The interface and platform layer.** Create, close, title, size, position, and the display scale of each window, by a handle that goes stale when the window closes. The main window is one of them.
+   - **Files:** `platform.h`, `platform_linux.c`; the other platforms say that they can't.
+   - **Done when:** the testbed opens and closes a second, empty window on Wayland and X11, and closing it doesn't end the program.
+2. **Renderers.** A surface and swapchain per window, each with its own size, resizing and loss.
+   - **Files:** `renderer_types.inl`, `renderer_frontend.c`, `vulkan_swapchain.c`, `vulkan_backend.c`, `webgpu_backend.c`.
+   - **Done when:** both windows show UI on Vulkan and WebGPU, also after resizing, minimizing and swapping the renderer while running, without validation errors, and one window costs as much as before.
+3. **Input and events.** Every event names its window; the mouse, touches, focus, text input, cursor shape, clipboard and dropped files belong to one.
+   - **Files:** `event.h`, `input.c`, `platform_linux.c`.
+   - **Done when:** typing and clicking reach only the window they are in, a drag that leaves a window still ends, and a key held while the focus changes isn't stuck.
+4. **UI and docking.** A UI for each window, and tabs that move between them.
+   - **Files:** `ui_host.{h,c}`, `ui_host_system.c`, `ui_dock.c`.
+   - **Done when:** see step 15.7 in [UISystem.md](UISystem.md).
+5. **Windows**, then macOS: part 1 and 3 for `platform_win32.c` and `platform_macos.m`.
+
+**Watch out for:**
+- **Wayland** doesn't tell a program where its windows are and doesn't let it place them, so saved positions and finding the window under a dragged tab need another way (`xdg_toplevel_drag_v1`, where the compositor has it).
+- **Waiting for the screen:** a window that is hidden may never get its next image, which would stop all the others. Screens may also have different refresh rates.
+- **Idle rendering:** only windows that changed should be drawn.
+- **Several UIs in one frame:** `draw_data_get` is only valid until another one begins its frame. Panels in the world already live with that.
+
+**To decide first:** whether each window gets its own UI instance (as panels in the world do), or one instance draws into all windows. With one, dragging tabs and popups between windows is simpler; with several, `ui_core` stays as it is.
 
 ### Tools for developers
 

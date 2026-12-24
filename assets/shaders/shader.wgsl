@@ -198,17 +198,16 @@ fn sample_cascade_shadow(cascade_idx: i32, frag_position: vec3f, normal: vec3f, 
     let bias = max(0.0022 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0006) * bias_scale;
     let current_depth = position.drawn.z;
 
-    var shadow: f32 = 0.0;
-    for (var x: i32 = -1; x <= 1; x++) {
-        for (var y: i32 = -1; y <= 1; y++) {
-            let coord = clamp(base_coord + vec2i(x, y), vec2i(0), dims - vec2i(1));
-            let pcf_depth = textureLoad(shadow_map, coord, position.cascade, 0);
-            if (current_depth - bias > pcf_depth) {
-                shadow += 1.0;
-            }
-        }
-    }
-    shadow = shadow / 9.0;
+    // The 3x3 texels around the position. Each gather reads the four around a corner of the middle one.
+    let texel = 1.0 / vec2f(dims);
+    let corner = vec2f(base_coord) * texel;
+    let depth = vec4f(current_depth - bias);
+    let g00 = vec4f(depth > textureGather(shadow_map, shadow_sampler, corner, position.cascade));
+    let g10 = vec4f(depth > textureGather(shadow_map, shadow_sampler, corner + vec2f(texel.x, 0.0), position.cascade));
+    let g01 = vec4f(depth > textureGather(shadow_map, shadow_sampler, corner + vec2f(0.0, texel.y), position.cascade));
+    let g11 = vec4f(depth > textureGather(shadow_map, shadow_sampler, corner + texel, position.cascade));
+    // A gather has the texels at (0, 1), (1, 1), (1, 0) and (0, 0).
+    var shadow = (dot(g00, vec4f(1.0)) + g10.y + g10.z + g01.x + g01.y + g11.y) / 9.0;
 
     if (position.cascade == 3) {
         let needed = position.needed;

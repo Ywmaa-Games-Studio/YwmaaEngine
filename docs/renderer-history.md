@@ -587,18 +587,21 @@ Phone (Mali-G610, 2712×1220, CPU culling, 600 frames), old and new builds in tu
 | Vulkan, `characters 100` | 1 / 1 | 21.8 / 22.0 | 6.0 / 5.9 |
 | WebGPU, `characters 100` | 1 / 1 | 22.3 / 22.6 | 6.2 / 5.8 |
 
-- **A still camera costs about 0.5 ms more** on the phone, all of it in the world pass. Searching for the right cascade with fewer branches didn't help, so the cause may be the larger shadow maps rather than the search. Not looked into further.
+- **A still camera cost about 0.5 ms more** on the phone at first. Grouped reads made up for it, see below.
 - Everything moving is not slower, although each cascade covers more.
 
-Quest 3S (both eyes, CPU culling, 1,800 frames, headset lying still on a table), two runs each in the order old, new, new, old. Times in ms:
+Quest 3S (both eyes, CPU culling, 1,800 frames, headset lying still on a table), builds in turn. Frame p50 in ms:
 
-| Test | Frame p50 before / now | Cascades drawn per frame before / now |
-| --- | ---: | ---: |
-| Moving camera | 25.99, 26.05 / **25.45, 25.47** | 4 / 0.18 |
-| Still camera | 22.28, 22.19 / **24.68, 24.61** (slower) | 0–0.5 / 0 |
+| Test | Before | Cascades kept | Also with grouped reads |
+| --- | ---: | ---: | ---: |
+| Moving camera | 25.99, 26.05, 26.19 | 25.45, 25.47 | **22.01, 21.71** |
+| Still camera | 22.28, 22.19, 22.48 | 24.68, 24.61 | **21.66, 21.90** |
 
-- **A still camera is 2.4 ms slower on the Quest**, and that uses up most of the gain with a moving one: redrawing all four cascades cost 3.8 ms before. The cause isn't known. The world shader reads the shadows differently now (a search for the cascade, an array texture, larger maps), as on the phone. GPU times per pass don't work in VR yet, so it isn't proven that the time is lost there.
-- `--vulkan-legacy` with a still camera: 23.5 ms, against 24.6–24.8 with multi-draw (one run).
+- **Grouped reads fixed a slowdown:** keeping the cascades first made a still camera 2.4 ms slower on the Quest. The shader now reads the 3×3 texels of the shadow map with four `textureGather` calls instead of nine `textureLoad` calls. The pictures are the same to the last bit.
+- **What it wasn't** (one run each, still camera): 1024×1024 maps (24.8 ms), a search for the cascade without a loop (24.9) or without indexing the uniforms (25.0), and leaving out the shadows that places beside a cascade got (25.0). Without shadows both versions took 19.5–19.7 ms. Only leaving out the search completely helped (22.9). So the shader may have grown past a limit of the GPU, such as its registers. Not proven.
+- **Phone, all builds with the same UI, still camera:** 24.58, 24.52 before, 24.74 twice with cascades kept, 23.99, 24.40 with grouped reads. The slowest frames were less even with grouped reads (p95 26.1 and 28.1 instead of 25.4–25.9). Not looked into; the phone was getting warmer.
+- **PC:** no difference, 0.42 ms for the world on the GPU.
+- `--vulkan-legacy` on the Quest with a still camera, before the grouped reads: 23.5 ms, against 24.6–24.8 with multi-draw (one run).
 - **Two earlier rounds didn't count:** in the first the headset was worn and looked elsewhere in each run, in the second the old build had an older UI.
 
 **Picture tests with a moving camera:** it moves and turns for 60 frames, then the picture has to match one with all shadows drawn anew. To be sure those are new, the sun also turns for a frame. Before that, a copy of the engine that never redrew for the camera passed, because its pictures to compare with were just as old. Now it fails 12 of 450 comparisons. A copy that redraws too late (at 3 times the margin) still passes, so the unit tests check that limit.

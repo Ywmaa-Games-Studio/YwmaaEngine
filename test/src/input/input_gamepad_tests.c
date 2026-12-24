@@ -121,6 +121,7 @@ static u8 test_gamepad_actions(void) {
 
 #if defined(YPLATFORM_LINUX)
 #include <linux/input.h>
+#include <platform/gamepad_xinput.h>
 #include <platform/linux/gamepad_evdev.h>
 
 static void caps_key(EVDEV_CAPS* caps, u32 code) {
@@ -282,6 +283,35 @@ static u8 test_android_layouts(void) {
     expect_should_be(BIT(GAMEPAD_BUTTON_DPAD_UP), pad.buttons);
     return true;
 }
+
+static u8 test_xinput_layout(void) {
+    u32 buttons;
+    f32 axes[GAMEPAD_AXIS_COUNT];
+    // By XInput's bit. Bit 11 has no meaning.
+    const i32 expected[16] = {
+        GAMEPAD_BUTTON_DPAD_UP, GAMEPAD_BUTTON_DPAD_DOWN, GAMEPAD_BUTTON_DPAD_LEFT, GAMEPAD_BUTTON_DPAD_RIGHT,
+        GAMEPAD_BUTTON_START, GAMEPAD_BUTTON_BACK, GAMEPAD_BUTTON_LEFT_STICK, GAMEPAD_BUTTON_RIGHT_STICK,
+        GAMEPAD_BUTTON_LEFT_SHOULDER, GAMEPAD_BUTTON_RIGHT_SHOULDER, GAMEPAD_BUTTON_GUIDE, -1,
+        GAMEPAD_BUTTON_SOUTH, GAMEPAD_BUTTON_EAST, GAMEPAD_BUTTON_WEST, GAMEPAD_BUTTON_NORTH,
+    };
+    for (u32 i = 0; i < 16; ++i) {
+        const XINPUT_PAD_STATE pad = {.buttons = (u16)BIT(i)};
+        xinput_gamepad_translate(&pad, &buttons, axes);
+        expect_should_be((expected[i] < 0 ? 0u : BIT(expected[i])), buttons);
+    }
+    const XINPUT_PAD_STATE pad = {.left_trigger = 255, .right_trigger = 51, .left_x = -32768, .left_y = 32767, .right_x = -32767, .right_y = 0};
+    xinput_gamepad_translate(&pad, &buttons, axes);
+    expect_float_to_be(-1.0f, axes[GAMEPAD_AXIS_LEFT_X]);
+    expect_float_to_be(1.0f, axes[GAMEPAD_AXIS_LEFT_Y]);  // up is positive
+    expect_float_to_be(-1.0f, axes[GAMEPAD_AXIS_RIGHT_X]);
+    expect_float_to_be(0.0f, axes[GAMEPAD_AXIS_RIGHT_Y]);
+    expect_float_to_be(1.0f, axes[GAMEPAD_AXIS_LEFT_TRIGGER]);
+    expect_float_to_be(0.2f, axes[GAMEPAD_AXIS_RIGHT_TRIGGER]);
+    expect_should_be(0, xinput_motor_speed(0.0f));
+    expect_should_be(32767, xinput_motor_speed(0.5f));
+    expect_should_be(65535, xinput_motor_speed(1.0f));
+    return true;
+}
 #endif
 
 void input_gamepad_register_tests(void) {
@@ -291,5 +321,6 @@ void input_gamepad_register_tests(void) {
 #if defined(YPLATFORM_LINUX)
     test_manager_register_test(test_evdev_layouts, "Gamepad: Xbox, PlayStation and Nintendo layouts on Linux");
     test_manager_register_test(test_android_layouts, "Gamepad: layouts on Android");
+    test_manager_register_test(test_xinput_layout, "Gamepad: XInput's layout and motor speeds");
 #endif
 }

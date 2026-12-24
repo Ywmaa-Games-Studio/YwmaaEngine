@@ -21,6 +21,7 @@
 #include "platform/platform_access.h"
 #include "platform/platform_clipboard.h"
 #include "platform/platform_file_drop.h"
+#include "platform/platform_gamepad.h"
 #include "platform/platform_pinch.h"
 #include "platform/platform_touch.h"
 
@@ -753,6 +754,9 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
         case WM_INPUT:
             if (state_ptr && state_ptr->mouse_locked) raw_mouse_moved((HRAWINPUT)l_param);
             break;  // the default handler cleans up
+        case WM_DEVICECHANGE:
+            platform_gamepads_devices_changed();
+            break;
         case WM_ERASEBKGND:
             // Notify the OS that erasing will be handled by the application to prevent flicker.
             return 1;

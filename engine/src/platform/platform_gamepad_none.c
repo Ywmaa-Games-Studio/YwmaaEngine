@@ -1,7 +1,7 @@
 #include "platform/platform_gamepad.h"
 
-// TODO: gamepads on Windows and macOS.
-#if !defined(YPLATFORM_WEB) && !defined(YPLATFORM_LINUX)
+// TODO: gamepads on macOS.
+#if !defined(YPLATFORM_WEB) && !defined(YPLATFORM_LINUX) && !YPLATFORM_WINDOWS
 
 void platform_gamepads_update(void) {}
 void platform_gamepads_shutdown(void) {}

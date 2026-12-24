@@ -185,7 +185,7 @@ if (input_mouse_locked()) {
 
 ## Gamepads
 
-Up to four, on Linux, Android and the web. Actions are the easiest way to use them. To read one directly:
+Up to four, on Linux, Windows, Android and the web. Actions are the easiest way to use them. To read one directly:
 
 ```c
 if (input_is_gamepad_button_just_pressed(0, GAMEPAD_BUTTON_SOUTH)) { /* ... */ }
@@ -198,6 +198,7 @@ input_gamepad_rumble(0, 0.5f, 0.2f, 0.3f);  // heavy motor, light motor, seconds
 - `EVENT_CODE_GAMEPAD_CONNECTED` and `EVENT_CODE_GAMEPAD_DISCONNECTED` tell when one comes or goes. Unplugging releases its buttons.
 - `input_gamepads_suspend(true)` keeps gamepad bindings from triggering actions. The UI host uses it while a player works a UI with the gamepad (see [UISystem.md](UISystem.md), section 7). Direct reads still work.
 - **Linux:** read from `/dev/input`, so the user needs access to the device. Desktops normally grant it.
+- **Windows:** Xbox gamepads and others that speak XInput. PlayStation gamepads don't, without a program that translates. A new one is found within a second, rarely up to four. All of them are named "XInput gamepad".
 - **Android:** its directional pad and Back button don't also press keyboard keys. One it has no layout for can have X and Y swapped.
 - **Web:** a gamepad shows up only after one of its buttons is pressed on the page. Ones the browser has no standard layout for are ignored.
 
@@ -256,4 +257,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads on Windows and macOS, pens on Windows, macOS and X11, and input methods on Windows and macOS. The plan is in [roadmap-input.md](roadmap-input.md).
+Gamepads on macOS, pens on Windows, macOS and X11, and input methods on Windows and macOS. The plan is in [roadmap-input.md](roadmap-input.md).

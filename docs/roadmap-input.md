@@ -12,7 +12,7 @@ After each step: update this file and commit.
 | Mouse lock | yes | yes | yes | yes | no | yes |
 | Touch | yes | as mouse only | yes | no | yes | yes |
 | Touchpad pinch | yes | no | zoom only | yes | no | yes |
-| Gamepads | yes | yes | **step 5** | **step 8** | yes | yes |
+| Gamepads | yes | yes | yes, XInput | **step 8** | yes | yes |
 | Input methods | yes | yes | **step 6** | **step 9** | yes | in HTML text fields |
 | Pen pressure, tilt | yes | no | **step 7** | **step 10** | yes | yes |
 | File drops | yes | yes | yes | yes | no | yes |
@@ -25,8 +25,8 @@ Actions, gestures, separate input states, recording and replay are the same code
 | Files | What they do |
 |---|---|
 | [engine/src/input](../engine/src/input) | The system itself; knows no platform |
-| [platform_gamepad.h](../engine/src/platform/platform_gamepad.h) | What a gamepad backend implements. Linux, Android and web have one, the rest use `platform_gamepad_none.c` |
-| [gamepad_evdev.c](../engine/src/platform/linux/gamepad_evdev.c), [gamepad_android.c](../engine/src/platform/android/gamepad_android.c) | Device events to the engine's layout, apart from reading devices, so tests can run them |
+| [platform_gamepad.h](../engine/src/platform/platform_gamepad.h) | What a gamepad backend implements. macOS has none yet and uses `platform_gamepad_none.c` |
+| [gamepad_evdev.c](../engine/src/platform/linux/gamepad_evdev.c), [gamepad_android.c](../engine/src/platform/android/gamepad_android.c), [gamepad_xinput.c](../engine/src/platform/gamepad_xinput.c) | Device events to the engine's layout, apart from reading devices, so tests can run them |
 | [Gamepads.java](../android/src/Gamepads.java) | Which gamepads Android has, and their rumble |
 | [platform_text_input.h](../engine/src/platform/platform_text_input.h) | Text fields: caret position, on-screen keyboard, input methods |
 | [x11_input_method.c](../engine/src/platform/linux/x11_input_method.c), [x11_preedit.c](../engine/src/platform/linux/x11_preedit.c) | Input methods and dead keys on X11, through XIM. The second is the text being composed, apart from Xlib, so tests can run it |
@@ -71,6 +71,11 @@ Actions, gestures, separate input states, recording and replay are the same code
 - niri sends no pressure when the pen touches down, only with the next change. The first sample of a stroke has the pressure from before.
 - When a tablet is unplugged in the middle of a stroke, niri sends the same as for a pen that lifts and leaves, so the engine can't tell: it may count as a click.
 - A virtual tablet on niri covers all screens together, a virtual touchscreen only the first one. The tablet needs a resolution on `ABS_X` and `ABS_Y` for libinput to take it. It moves the real cursor, so check that the right window has the focus before each press.
+- XInput: asking for a gamepad that isn't there can be slow on Windows. One missing slot is asked per second, and ten per second for 3 seconds after `WM_DEVICECHANGE`.
+- XInput rumbles until told to stop. A timer stops it too, because no frames run while the user drags the window.
+- XInput knows neither names nor, before `xinput1_4.dll`, USB ids. The logo button and the ids come from functions without a name (100 and 108).
+- Wine: the testbed runs in Xvfb with `WAYLAND_DISPLAY` unset and a `WINEPREFIX` of its own, and sees gamepads from `/dev/uinput`. Close it with `wine taskkill /im testbed.exe`: `console.log` is complete only after a normal end. Don't build meanwhile, or short presses are missed.
+- In the testbed, gamepads steer the camera until Back is pressed; then they work the UI.
 - `bytes_to_codepoint` reads past the end of cut-off UTF-8; check the length first.
 - `nix-shell input_method.nix` starts Fcitx on the current desktop, also with `--run`.
 - Install on the phone with `adb install --no-incremental -r`. Clearing `.zig-cache` makes a new signing key, and the phone then refuses the update.
@@ -80,7 +85,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 Tests or builds pass, but nobody has used these on the real thing:
 
 - **Gamepads:** any real one. Virtual ones work on Linux and Android 14, with rumble requests reaching them; on the web, a virtual one works in Brave on Linux. Older Android versions use other rumble calls.
-- **Windows:** every input feature since separate states. It builds; it was never run.
+- **Windows:** everything; it was never run there. In Wine the testbed starts, and gamepads work: four virtual ones, all buttons, sticks, triggers, rumble requests that end by themselves, unplugging with a button held, plugging in again. Each of the three XInput DLLs works, and without any there are no gamepads. Looking for missing gamepads takes 2 µs once a second there, and the whole update about 4 µs per frame, mostly for reading the clock. Not tried: a real gamepad, wireless ones, and what the search costs on Windows, where it may be slower. Other input features weren't tried in Wine either.
 - **macOS:** the same, and it can't even be built here.
 - **Web:** Safari (pinch), Firefox (pinch), vibration in a phone's browser. A pinch over an HTML panel doesn't reach the engine.
 - **Android:** password fields, Chinese typing, versions before 11, Quest.
@@ -90,11 +95,10 @@ Tests or builds pass, but nobody has used these on the real thing:
 
 ## Next steps
 
-In the suggested order; steps 1 to 4, gamepads and pens on Android, input methods on X11 and pens on Wayland, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 to 5, gamepads and pens on Android, input methods on X11, pens on Wayland and gamepads on Windows, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
-| 5. Gamepads on Windows | Partly, perhaps in Wine. **Needs Windows** |
 | 6. Input methods on Windows | Partly, perhaps in Wine. **Needs Windows** |
 | 7. Pen on Windows | **Needs Windows and a pen** |
 | 8. Gamepads on macOS | **Needs a Mac**, also to build |
@@ -102,12 +106,6 @@ In the suggested order; steps 1 to 4, gamepads and pens on Android, input method
 | 10. Pen on macOS | **Needs a Mac and a tablet**, also to build |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
-
-### 5. Gamepads on Windows
-
-- **Scope:** XInput, loaded while running, so no new library to link: four gamepads, rumble, coming and going. PlayStation and other gamepads don't speak XInput; they need raw input and are a later step.
-- **Files:** new `platform_gamepad_win32.c`; `platform_gamepad_none.c`.
-- **Done when:** an Xbox gamepad works in the testbed as on Linux, and looking for missing gamepads costs no frame time.
 
 ### 6. Input methods on Windows
 
@@ -144,4 +142,5 @@ A virtual device sends the right events, but can't show how a real gamepad is ma
 - X11: pens, touch, pinch and fine scrolling, all through XInput 2.
 - Web: pinches over HTML panels (`web/ui_dom.js`, part of the UI).
 - Quest: hand tracking.
+- Windows: gamepads that don't speak XInput, such as PlayStation ones, through raw input.
 - Several windows: input per window, once the engine has them.

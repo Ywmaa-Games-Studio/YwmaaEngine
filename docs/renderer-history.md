@@ -467,4 +467,4 @@ The glTF importer reads joints, weights and animations, `.y_mesh` stores them, a
 - **Not supported:** more than one skin per file, more than 4 joints per vertex, morph targets and animations of single nodes without a skin.
 - **Old `.y_mesh` files** of skinned models have no skeleton. Delete them, so the glTF file is imported again.
 
-**Checked:** 217 unit tests. One builds a two-joint glTF model, imports it, loads the `.y_mesh` it wrote, and compares vertex positions and poses with values worked out by hand. No model from another tool was tried, and the Windows, web and Android builds were not made.
+**Checked:** 217 unit tests. One builds a two-joint glTF model, imports it, loads the `.y_mesh` it wrote, and compares vertex positions and poses with values worked out by hand. Four Khronos sample models (CesiumMan, Fox, BrainStem, RiggedFigure) were posed in the middle of their first clip and every skinned vertex compared with a separate implementation: the same up to rounding, also after reloading the `.y_mesh`. None of them has cubic keys, so only the unit test covers those. The Windows, web and Android builds work.

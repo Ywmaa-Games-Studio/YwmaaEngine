@@ -15,8 +15,8 @@ struct global_uniform_object {
 };
 
 struct object_uniform_object {
-    // x = mode (0 = bright-pass + downsample, 1 = 9-tap separable Gaussian blur)
-    // y = dir_x (source texel offset X), z = dir_y (source texel offset Y)
+    // x = mode (0 = bright-pass + downsample, 1 = blur)
+    // y, z = distance of the four samples from the center
     pass_params: vec4f,
 };
 
@@ -48,28 +48,17 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-    let mode = i32(object_ubo.pass_params.x + 0.5);
+    let bright_only = object_ubo.pass_params.x < 0.5;
     let step_uv = object_ubo.pass_params.yz;
+    var offsets = array<vec2f, 4>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(1.0, 1.0));
 
     var result = vec3f(0.0);
-    if (mode == 0) {
-        let s0 = sample_hdr(in.texcoord + vec2f(-step_uv.x, -step_uv.y));
-        let s1 = sample_hdr(in.texcoord + vec2f( step_uv.x, -step_uv.y));
-        let s2 = sample_hdr(in.texcoord + vec2f(-step_uv.x,  step_uv.y));
-        let s3 = sample_hdr(in.texcoord + vec2f( step_uv.x,  step_uv.y));
-        let avg = 0.25 * (s0 + s1 + s2 + s3);
-        result = bright_pass_soft(avg, global_ubo.bloom_settings.x, global_ubo.bloom_settings.y);
-    } else {
-        let w0: f32 = 0.2270270;
-        let w1: f32 = 0.1945946;
-        let w2: f32 = 0.1216216;
-        let w3: f32 = 0.0540540;
-        let w4: f32 = 0.0162160;
-        result += sample_hdr(in.texcoord) * w0;
-        result += (sample_hdr(in.texcoord + step_uv * 1.0) + sample_hdr(in.texcoord - step_uv * 1.0)) * w1;
-        result += (sample_hdr(in.texcoord + step_uv * 2.0) + sample_hdr(in.texcoord - step_uv * 2.0)) * w2;
-        result += (sample_hdr(in.texcoord + step_uv * 3.0) + sample_hdr(in.texcoord - step_uv * 3.0)) * w3;
-        result += (sample_hdr(in.texcoord + step_uv * 4.0) + sample_hdr(in.texcoord - step_uv * 4.0)) * w4;
+    for (var i = 0; i < 4; i++) {
+        var color = sample_hdr(in.texcoord + offsets[i] * step_uv);
+        if (bright_only) {
+            color = bright_pass_soft(color, global_ubo.bloom_settings.x, global_ubo.bloom_settings.y);
+        }
+        result += 0.25 * color;
     }
 
     return vec4f(clamp(result, vec3f(0.0), vec3f(65000.0)), 1.0);

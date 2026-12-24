@@ -135,7 +135,7 @@ static void graphics_settings_build(TESTBED_GAME_STATE* state) {
     if (gui_checkbox("HDR bloom", &gfx.bloom_enabled)) {
         changed = true;
     }
-    gui_tooltip("Toggle half-res bright-pass and Gaussian bloom passes");
+    gui_tooltip("Toggle the glow around bright parts of the picture");
 
     if (gui_checkbox("PBR shading (Cook-Torrance)", &gfx.pbr_enabled)) {
         changed = true;

@@ -17,6 +17,7 @@
 #include "platform/platform_touch.h"
 #include "../platform_clipboard.h"
 #include "../platform_file_drop.h"
+#include "../platform_text_input.h"
 #include "math/ymath.h"
 
 // Linux platform layer - coordinator for Wayland/X11 fallback
@@ -126,6 +127,21 @@ b8 platform_pump_messages(void) {
     }
     return false;
 }
+
+//START Text input
+// TODO: input methods on X11.
+void platform_text_input_set(const PLATFORM_TEXT_INPUT* request) {
+#ifdef WAYLAND_ENABLED
+    if (active_backend == PLATFORM_BACKEND_WAYLAND) platform_wayland_text_input_set(request);
+#endif
+}
+
+void platform_text_input_cancel(void) {
+#ifdef WAYLAND_ENABLED
+    if (active_backend == PLATFORM_BACKEND_WAYLAND) platform_wayland_text_input_cancel();
+#endif
+}
+//END Text input
 
 void platform_clipboard_set_text(const char* text, u32 length) {
     clipboard_own_set(text, length);
@@ -1701,6 +1717,7 @@ static E_KEYS translate_keycode(u32 x_keycode) {
 #include "wayland/xdg-shell.h"
 #include "wayland/pointer_lock_protocol.h"
 #include "wayland/pointer_gestures_protocol.h"
+#include "wayland/text_input_protocol.h"
 #include "wayland/fractional_scale_protocol.h"
 #include "wayland/xkb_loader.h"
 #include <sys/mman.h>
@@ -1754,6 +1771,20 @@ typedef struct WAYLAND_PLATFORM_STATE {
     // Scrolling since the last pointer frame, by wl_pointer_axis. Down and right are positive.
     f32 scroll_pixels[2];
     i32 scroll_120[2];  // from wheels: 120 is one step
+
+    // Typing through an input method
+    struct zwp_text_input_manager_v3* text_input_manager;
+    struct zwp_text_input_v3* text_input;
+    b8 text_input_entered;       // requests count only while the window has text focus
+    b8 text_input_wanted;        // a text field has focus
+    b8 text_input_enabled;       // the compositor was told so
+    PLATFORM_TEXT_INPUT text_field;
+    i32 text_caret_sent[4];      // in Wayland's units
+    u32 text_commits;            // sent so far
+    u32 text_reset_commits;      // up to the last start or cancel: what was composed before is dropped
+    char* text_committed;        // pending until done, 0: nothing
+    char* text_preedit;
+    i32 text_preedit_cursor[2];
 
     i32 width;  // in Wayland's units, not pixels: see display_scale
     i32 height;
@@ -2241,6 +2272,135 @@ static const struct wl_pointer_listener pointer_listener = {
     .axis_value120 = pointer_handle_axis_value120,
 };
 
+//START Wayland input method
+static void text_input_commit(WAYLAND_PLATFORM_STATE* state) {
+    zwp_text_input_v3_send(state->text_input, ZWP_TEXT_INPUT_V3_COMMIT);
+    state->text_commits++;
+}
+
+// Where the input method's window belongs. False if it is the same as before.
+static b8 text_input_caret_send(WAYLAND_PLATFORM_STATE* state) {
+    const PLATFORM_TEXT_INPUT* field = &state->text_field;
+    const i32 caret[4] = {(i32)(field->caret_x / display_scale), (i32)(field->caret_y / display_scale),
+                          (i32)(field->caret_width / display_scale + 0.999f), (i32)(field->caret_height / display_scale + 0.999f)};
+    if (memcmp(caret, state->text_caret_sent, sizeof(caret)) == 0) return false;
+    memcpy(state->text_caret_sent, caret, sizeof(caret));
+    zwp_text_input_v3_set_cursor_rectangle(state->text_input, caret[0], caret[1], caret[2], caret[3]);
+    return true;
+}
+
+static void text_input_stop(WAYLAND_PLATFORM_STATE* state) {
+    input_process_composition(0, 0, 0, 0);
+    if (!state->text_input_entered || !state->text_input_enabled) return;
+    state->text_input_enabled = false;
+    zwp_text_input_v3_send(state->text_input, ZWP_TEXT_INPUT_V3_DISABLE);
+    text_input_commit(state);
+    state->text_reset_commits = state->text_commits;
+}
+
+// Starts a text field, or starts it over: that also drops what was being composed.
+static void text_input_start(WAYLAND_PLATFORM_STATE* state) {
+    // Enabling it again isn't enough: input methods would go on with the old word in the new field.
+    text_input_stop(state);
+    if (!state->text_input_entered) return;
+    state->text_input_enabled = true;
+    static const u32 purposes[] = {ZWP_TEXT_INPUT_V3_PURPOSE_NORMAL, ZWP_TEXT_INPUT_V3_PURPOSE_NUMBER, ZWP_TEXT_INPUT_V3_PURPOSE_PASSWORD,
+                                   ZWP_TEXT_INPUT_V3_PURPOSE_EMAIL, ZWP_TEXT_INPUT_V3_PURPOSE_URL};
+    u32 hints = state->text_field.is_multiline ? ZWP_TEXT_INPUT_V3_HINT_MULTILINE : 0;
+    if (state->text_field.type == PLATFORM_TEXT_INPUT_TYPE_PASSWORD) hints |= ZWP_TEXT_INPUT_V3_HINT_HIDDEN_TEXT | ZWP_TEXT_INPUT_V3_HINT_SENSITIVE_DATA;
+    zwp_text_input_v3_send(state->text_input, ZWP_TEXT_INPUT_V3_ENABLE);
+    zwp_text_input_v3_set_content_type(state->text_input, hints, purposes[state->text_field.type]);
+    state->text_caret_sent[3] = -1;
+    text_input_caret_send(state);
+    text_input_commit(state);
+    state->text_reset_commits = state->text_commits;
+}
+
+static void text_input_pending_clear(WAYLAND_PLATFORM_STATE* state) {
+    free(state->text_committed);
+    free(state->text_preedit);
+    state->text_committed = state->text_preedit = 0;
+}
+
+static void text_input_handle_enter(void* data, struct zwp_text_input_v3* text_input, struct wl_surface* surface) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    state->text_input_entered = true;
+    if (state->text_input_wanted) text_input_start(state);
+}
+static void text_input_handle_leave(void* data, struct zwp_text_input_v3* text_input, struct wl_surface* surface) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    // Tidy, though some compositors ignore it after leaving.
+    text_input_stop(state);
+    state->text_input_entered = false;
+    text_input_pending_clear(state);
+}
+static void text_input_handle_preedit(void* data, struct zwp_text_input_v3* text_input, const char* text, int32_t cursor_begin, int32_t cursor_end) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    free(state->text_preedit);
+    state->text_preedit = text ? strdup(text) : 0;
+    state->text_preedit_cursor[0] = cursor_begin;
+    state->text_preedit_cursor[1] = cursor_end;
+}
+static void text_input_handle_commit(void* data, struct zwp_text_input_v3* text_input, const char* text) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    free(state->text_committed);
+    state->text_committed = text ? strdup(text) : 0;
+}
+// Never comes: that needs the text around the caret, which isn't sent.
+static void text_input_handle_delete(void* data, struct zwp_text_input_v3* text_input, uint32_t before_length, uint32_t after_length) {}
+static void text_input_handle_done(void* data, struct zwp_text_input_v3* text_input, uint32_t serial) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    // Accepted text, first without the composition it came from.
+    if (state->text_committed) {
+        input_process_composition(0, 0, 0, 0);
+        platform_text_type(state->text_committed);
+    }
+    // One from before the text field changed must not appear in the new one.
+    const b8 is_current = state->text_input_wanted && (i32)(serial - state->text_reset_commits) >= 0;
+    const char* preedit = is_current && state->text_preedit ? state->text_preedit : "";
+    const u32 length = (u32)strlen(preedit);
+    const i32* cursor = state->text_preedit_cursor;
+    input_process_composition(preedit, length, cursor[0] < 0 ? length : (u32)cursor[0], cursor[1] < 0 ? length : (u32)cursor[1]);
+    text_input_pending_clear(state);
+}
+static const struct zwp_text_input_v3_listener text_input_listener = {
+    .enter = text_input_handle_enter,
+    .leave = text_input_handle_leave,
+    .preedit_string = text_input_handle_preedit,
+    .commit_string = text_input_handle_commit,
+    .delete_surrounding_text = text_input_handle_delete,
+    .done = text_input_handle_done,
+};
+
+void platform_wayland_text_input_set(const PLATFORM_TEXT_INPUT* request) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    if (!state || !state->text_input) return;
+    const b8 was_wanted = state->text_input_wanted;
+    const PLATFORM_TEXT_INPUT old = state->text_field;
+    state->text_input_wanted = request != 0;
+    if (request) state->text_field = *request;
+    if (!request) {
+        if (was_wanted) text_input_stop(state);
+    } else if (!was_wanted || old.type != request->type || old.is_multiline != request->is_multiline) {
+        text_input_start(state);
+    } else if (state->text_input_entered && text_input_caret_send(state)) {
+        text_input_commit(state);
+    }
+}
+
+void platform_wayland_text_input_cancel(void) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    if (state && state->text_input && state->text_input_wanted) text_input_start(state);
+}
+
+// Needs the seat and the protocol, which can come in any order.
+static void wayland_text_input_create(WAYLAND_PLATFORM_STATE* state) {
+    if (state->text_input || !state->seat || !state->text_input_manager) return;
+    state->text_input = zwp_text_input_manager_v3_get_text_input(state->text_input_manager, state->seat);
+    zwp_text_input_v3_add_listener(state->text_input, &text_input_listener, state);
+}
+//END Wayland input method
+
 //START Wayland touchpad pinch
 static void pinch_handle_begin(void* data, struct zwp_pointer_gesture_pinch_v1* pinch, uint32_t serial, uint32_t time, struct wl_surface* surface,
                                uint32_t fingers) {
@@ -2580,6 +2740,10 @@ static void registry_handle_global(void* data, struct wl_registry* registry, uin
         if ((u32)wl_seat_interface.version < seat_version) seat_version = (u32)wl_seat_interface.version;
         state->seat = wl_registry_bind(registry, id, &wl_seat_interface, seat_version);
         wl_seat_add_listener(state->seat, &seat_listener, state);
+        wayland_text_input_create(state);
+    } else if (strcmp(interface, zwp_text_input_manager_v3_interface.name) == 0) {
+        state->text_input_manager = wl_registry_bind(registry, id, &zwp_text_input_manager_v3_interface, 1);
+        wayland_text_input_create(state);
     } else if (strcmp(interface, wl_shm_interface.name) == 0) {
         state->shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
     } else if (strcmp(interface, zwp_pointer_constraints_v1_interface.name) == 0) {
@@ -2755,6 +2919,9 @@ void platform_wayland_system_shutdown(void* platform_state) {
     pointer_lock_object_destroy(state->pointer_constraints);
     pointer_lock_object_destroy(state->relative_pointer_manager);
     wayland_pinch_destroy(state);
+    text_input_object_destroy(state->text_input);
+    text_input_object_destroy(state->text_input_manager);
+    text_input_pending_clear(state);
     if (state->pointer_gestures) wl_proxy_destroy((struct wl_proxy*)state->pointer_gestures);
 
     if (state->pointer) {

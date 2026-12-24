@@ -7,6 +7,7 @@
 #include "core/logger.h"
 #include "core/event.h"
 #include "input/input.h"
+#include "platform/platform.h"
 #include "core/ythread.h"
 #include "core/ymutex.h"
 #include "data_structures/darray.h"
@@ -67,6 +68,8 @@ void platform_wayland_clipboard_set(void);
 void platform_wayland_clipboard_request(void);
 void platform_wayland_cursor_apply(void);
 b8 platform_wayland_mouse_lock(b8 lock);
+void platform_wayland_text_input_set(const PLATFORM_TEXT_INPUT* request);
+void platform_wayland_text_input_cancel(void);
 
 
 void platform_wayland_get_handle_info(u64 *out_size, void *memory);

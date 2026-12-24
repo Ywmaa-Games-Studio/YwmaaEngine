@@ -7,16 +7,22 @@
 #include "core/ymemory.h"
 #include "core/ystring.h"
 #include "input/input.h"
+#include "math/ymath.h"
 #include "platform/platform.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/views/render_view_ui.h"
+#include "renderer/views/render_view_ui_panels.h"
 #include "systems/resource_system.h"
+#include "ui/ui_world_panel.h"
 
 #include <stdint.h>
 
 #define PASTE_CAPACITY (64 * 1024)
 #define POINTER_ID_MOUSE 0
 #define POINTER_ID_TOUCH_FIRST 1  // + the touch's own ID
+#define POINTER_ID_XR_FIRST 0xFFFFFF00u  // + the hand
+#define XR_SCROLL_SPEED 12.0f  // wheel steps per second with the thumbstick held all the way
+#define XR_STICK_DEAD_ZONE 0.25f
 
 // A finger, from landing until the frame that shows it lifted.
 typedef struct UI_HOST_TOUCH {
@@ -36,10 +42,12 @@ typedef struct UI_HOST_SYSTEM_STATE {
     u32 touch_count;
     UI_FRAME_EVENT events[UI_HOST_MAX_EVENTS];
     u32 event_count;
+    u32 shown_event_count, shown_paste_length;  // in the current frame, whose UIs still read them
     char* paste;  // [PASTE_CAPACITY], made by the first paste
     u32 paste_length;
     UI_TEXT_INPUT_REQUEST text_input;  // of this frame
     b8 has_text_input, text_input_cancelled;
+    b8 xr_trigger_down[XR_HAND_COUNT];
 } UI_HOST_SYSTEM_STATE;
 
 static UI_HOST_SYSTEM_STATE* state_ptr = 0;
@@ -191,9 +199,32 @@ static void api_cursor_set(E_UI_CURSOR cursor) {
     if ((u32)cursor < UI_CURSOR_COUNT) platform_cursor_set(shapes[cursor]);
 }
 
+// Around where a rectangle of a panel is on the screen.
+static UI_RECT panel_rect_to_screen(const UI_HOST_SYSTEM_STATE* state, const UI_WORLD_PANEL* panel, UI_RECT rect) {
+    Matrice4 view, projection;
+    if (!renderer_camera_matrices_get(&view, &projection)) return (UI_RECT){0};
+    Matrice4 view_projection = Matrice4_multiply(view, projection);
+    f32 left = 0.0f, right = 0.0f, top = 0.0f, bottom = 0.0f;
+    for (u32 i = 0; i < 4; ++i) {
+        Vector2 corner = {{{rect.x + (i & 1 ? rect.w : 0.0f), rect.y + (i & 2 ? rect.h : 0.0f)}}};
+        Vector3 point = ui_world_panel_point(panel, corner);
+        Vector4 clip = Vector4_multiply_Matrice4((Vector4){{{point.x, point.y, point.z, 1.0f}}}, view_projection);
+        if (clip.w <= 0.0001f) return (UI_RECT){0};
+        f32 x = (clip.x / clip.w * 0.5f + 0.5f) * state->width;
+        f32 y = (0.5f - clip.y / clip.w * 0.5f) * state->height;
+        left = i ? YMIN(left, x) : x;
+        right = i ? YMAX(right, x) : x;
+        top = i ? YMIN(top, y) : y;
+        bottom = i ? YMAX(bottom, y) : y;
+    }
+    return (UI_RECT){left, top, right - left, bottom - top};
+}
+
 static void api_text_input_set(const UI_TEXT_INPUT_REQUEST* request) {
     if (!state_ptr || !request) return;
     state_ptr->text_input = *request;
+    const UI_WORLD_PANEL* panel = state_ptr->host.building_panel;
+    if (panel) state_ptr->text_input.caret = panel_rect_to_screen(state_ptr, panel, request->caret);
     state_ptr->has_text_input = true;
 }
 
@@ -251,7 +282,7 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
         size_set(state, context.data.u16[0], context.data.u16[1]);
         return false;
     }
-    if (!state->host.plugin_count) return false;
+    if (!state->host.plugin_count && !state->host.panel_count) return false;
     UI_FRAME_EVENT* event;
     switch (code) {
         case EVENT_CODE_MOUSE_WHEEL:
@@ -306,6 +337,80 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     return false;  // others may use these too
 }
 //END Events
+
+//START Panels
+static b8 ray_from_point(Vector2 point, UI_RAY* out_ray) {
+    Matrice4 view, projection;
+    if (!state_ptr || input_xr_active() || state_ptr->width <= 0.0f || state_ptr->height <= 0.0f || !renderer_camera_matrices_get(&view, &projection)) return false;
+    Matrice4 inverse = Matrice4_inverse(Matrice4_multiply(view, projection));
+    Vector3 ends[2];  // where the point is on the near and the far plane
+    for (u32 i = 0; i < 2; ++i) {
+        Vector4 end = {{{point.x / state_ptr->width * 2.0f - 1.0f, 1.0f - point.y / state_ptr->height * 2.0f, i ? 1.0f : -1.0f, 1.0f}}};
+        end = Vector4_multiply_Matrice4(end, inverse);
+        if (yabs(end.w) < 1.0e-12f) return false;
+        ends[i] = (Vector3){{{end.x / end.w, end.y / end.w, end.z / end.w}}};
+    }
+    *out_ray = (UI_RAY){ends[0], Vector3_normalized(Vector3_sub(ends[1], ends[0]))};
+    return true;
+}
+
+static Vector3 rotated(Quaternion q, Vector3 v) {
+    Vector3 u = {{{q.x, q.y, q.z}}};
+    Vector3 t = Vector3_multiply_scalar(Vector3_cross(u, v), 2.0f);
+    return Vector3_add(Vector3_add(v, Vector3_multiply_scalar(t, q.w)), Vector3_cross(u, t));
+}
+
+static f32 stick_scroll(f32 value) {
+    f32 amount = yabs(value) - XR_STICK_DEAD_ZONE;
+    if (amount <= 0.0f) return 0.0f;
+    amount /= 1.0f - XR_STICK_DEAD_ZONE;
+    return value < 0.0f ? -amount * amount : amount * amount;
+}
+
+// The XR controllers' rays.
+static void rays_collect(UI_HOST_SYSTEM_STATE* state, f32 delta_time) {
+    UI_HOST_RAY rays[XR_HAND_COUNT] = {0};
+    u32 count = 0;
+    Matrice4 view, projection;
+    if (state->host.panel_count && input_xr_active() && renderer_camera_matrices_get(&view, &projection)) {
+        Matrice4 to_world = Matrice4_inverse(view);  // the tracking space's origin is at the camera
+        for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) {
+            INPUT_XR_CONTROLLER controller;
+            input_get_xr_controller((E_XR_HAND)hand, &controller);
+            if (!controller.aim_active) {
+                state->xr_trigger_down[hand] = false;
+                continue;
+            }
+            // Pressed further than released, so that it doesn't flicker in between.
+            state->xr_trigger_down[hand] = controller.trigger > (state->xr_trigger_down[hand] ? 0.35f : 0.6f);
+            Vector3 forward = rotated(controller.aim_orientation, (Vector3){{{0.0f, 0.0f, -1.0f}}});
+            Vector4 origin = Vector4_multiply_Matrice4((Vector4){{{controller.aim_position.x, controller.aim_position.y, controller.aim_position.z, 1.0f}}}, to_world);
+            Vector4 direction = Vector4_multiply_Matrice4((Vector4){{{forward.x, forward.y, forward.z, 0.0f}}}, to_world);
+            UI_HOST_RAY* ray = &rays[count++];
+            ray->ray.origin = (Vector3){{{origin.x, origin.y, origin.z}}};
+            ray->ray.direction = Vector3_normalized((Vector3){{{direction.x, direction.y, direction.z}}});
+            ray->pointer.id = POINTER_ID_XR_FIRST + hand;
+            ray->pointer.type = UI_POINTER_TYPE_RAY;
+            ray->pointer.buttons = state->xr_trigger_down[hand] ? UI_POINTER_BUTTON_LEFT : 0;
+            // Like a wheel: pushing the stick right moves the content left.
+            ray->pointer.scroll = (Vector2){{{-stick_scroll(controller.thumbstick.x) * XR_SCROLL_SPEED * delta_time,
+                                              stick_scroll(controller.thumbstick.y) * XR_SCROLL_SPEED * delta_time}}};
+        }
+    }
+    ui_host_rays_set(rays, count);
+}
+
+struct UI_WORLD_PANEL* ui_host_panel_load(const char* name, const UI_WORLD_PANEL_CONFIG* config, const void* plugin_config) {
+    UI_PLUGIN plugin;
+    if (!plugin_create_interface(name, &plugin, sizeof(UI_PLUGIN))) return 0;
+    return ui_world_panel_create(&plugin, config, plugin_config);
+}
+
+b8 ui_host_xr_hand_on_panel(u32 hand) {
+    const UI_HOST_RAY* ray = state_ptr ? ui_host_ray_get(POINTER_ID_XR_FIRST + hand) : 0;
+    return ray && ray->panel;
+}
+//END Panels
 
 //START System
 b8 ui_host_plugin_load(const char* name, i32 layer, const void* config) {
@@ -362,6 +467,8 @@ b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config) {
         .text_input_cancel = api_text_input_cancel,
     };
     if (!ui_host_create(&api, &state->host)) return false;
+    state->host.ray_from_point = ray_from_point;
+    state->host.panel_picture_destroy = render_view_ui_panel_picture_destroy;
     ui_host_set_current(&state->host);
     state_ptr = state;
 
@@ -436,10 +543,26 @@ static u32 pointers_collect(UI_HOST_SYSTEM_STATE* state, UI_POINTER* out_pointer
     return count;
 }
 
+// Drops the events that the last frame showed, and keeps those that came in since it began.
+static void shown_events_drop(UI_HOST_SYSTEM_STATE* state) {
+    if (!state->shown_event_count) return;
+    u32 kept = 0;
+    for (u32 i = state->shown_event_count; i < state->event_count; ++i) {
+        UI_FRAME_EVENT event = state->events[i];
+        if (event.type == UI_FRAME_EVENT_PASTE) event.text -= state->shown_paste_length;
+        state->events[kept++] = event;
+    }
+    state->event_count = kept;
+    state->paste_length -= state->shown_paste_length;
+    for (u32 i = 0; i < state->paste_length; ++i) state->paste[i] = state->paste[state->shown_paste_length + i];
+    state->shown_event_count = state->shown_paste_length = 0;
+}
+
 b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     UI_HOST_SYSTEM_STATE* state = memory;
     if (!state) return false;
-    if (!state->host.plugin_count) return true;
+    if (!state->host.plugin_count && !state->host.panel_count) return true;
+    shown_events_drop(state);
 
     UI_POINTER pointers[INPUT_MAX_TOUCHES + 1];
     UI_FRAME_INPUT input = {0};
@@ -461,11 +584,12 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     }
     input.delta_time = p_frame_data ? p_frame_data->delta_time : 0.0f;
     ui_host_set_current(&state->host);
+    rays_collect(state, input.delta_time);
+    state->shown_event_count = state->event_count;
+    state->shown_paste_length = state->paste_length;
     ui_host_frame_begin(&input);
 
     state->wheel = (Vector2){0};
-    state->event_count = 0;
-    state->paste_length = 0;
     state->cancelled = false;
     yzero_memory(state->buttons_latched, sizeof(state->buttons_latched));
     return true;
@@ -476,6 +600,7 @@ void ui_host_system_end_frame(void) {
     ui_host_set_current(&state_ptr->host);
     state_ptr->has_text_input = state_ptr->text_input_cancelled = false;
     ui_host_frame_end(platform_get_absolute_time());
+    shown_events_drop(state_ptr);
     const UI_TEXT_INPUT_REQUEST* request = &state_ptr->text_input;
     PLATFORM_TEXT_INPUT text_input = {
         .caret_x = request->caret.x, .caret_y = request->caret.y, .caret_width = request->caret.w, .caret_height = request->caret.h,

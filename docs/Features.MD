@@ -59,6 +59,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **UI host with plugins (`ui/ui_host.h`, `ui/ui_plugin.h`):** Runs any number of UIs side by side in layers, or none. Each pointer goes to one UI, one UI has the keyboard, and all of them are drawn in layer order. The engine's own UI is the plugin `ywmaa_ui`.
 - **UI libraries chosen per project:** `-Dui=ywmaa` (default), `imgui`, `ywmaa,imgui` or `none` decides what is built, and `--ui=` what is loaded at launch. With `none`, no UI code, shaders or fonts are included.
 - **Dear ImGui plugin (`imgui_ui`):** Dear ImGui 1.92.9b through `cimgui`, drawn by the engine on Vulkan, WebGPU and web, alone or on top of the engine's own UI. ImGui functions can be called directly.
+- **Panels in the world (`ui/ui_world_panel.h`):** A panel in the 3D scene is one more instance of any UI library, so the engine's own UI and Dear ImGui both work. Used with the rays of XR controllers (trigger and thumbstick), the mouse or a finger. Instances share fonts and working memory, a panel's picture is only drawn again when it changes, and things in front of a panel hide it. On Vulkan, WebGPU and web.
 - **Common widgets (`gui_*`, `ui/gui.h`):** Windows, rows, text, buttons, checkboxes, sliders, text inputs, dropdowns, tabs and more, written once and built by whichever UI is loaded. They do nothing when there is none.
 - **Input gating:** `ui_host_wants_pointer()` and `ui_host_wants_keyboard()` to prevent UI interactions from leaking into gameplay controls.
 - **Pointer capture:** Consistent mouse/touch capture across widgets (e.g., sliders, scrollbar thumbs, splitters, custom canvases).
@@ -109,7 +110,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Pen / stylus:** Coalesced sample buffer (`INPUT_PEN_SAMPLE`) recording pressure, tilt, eraser state, and timestamps — populated via Web Pointer Events `getCoalescedEvents()` on web, with a mouse fallback on native platforms.
 - **Vibration:** Short ticks that answer touches, and longer vibration with strength for games, on Android and in its browsers.
 - **Gamepads:** Up to four on Linux (evdev) and web (Gamepad API), with hotplug, buttons named by position, sticks, triggers and rumble.
-- **OpenXR input:** Head pose and per-hand controller state (pose, thumbstick, trigger, grip, buttons).
+- **OpenXR input:** Head pose and per-hand controller state (grip and aim pose, thumbstick, trigger, grip, buttons). Bindings for Touch, Index, Vive and Windows Mixed Reality controllers, and the generic one.
 
 ---
 
@@ -145,7 +146,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **194 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, and the shader preprocessor.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **202 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, and the shader preprocessor.
 - **Testbed application (`testbed_lib/`):**
   - 3D Sponza scene with cubemap skybox, interactive camera, and a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`).
   - Live **Settings → Graphics** controls (backend switcher, GPU power preference, rebuild/stress buttons, PBR/IBL/Bloom/ACES/shadow cascades/sun rotation, culling mode (Automatic, CPU, GPU, GPU + Hi-Z), Bindless MDI, cube stress selector).
@@ -160,7 +161,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ## Known Limits & Planned Next
 
-- **3D / XR diegetic UI panels:** Not yet implemented (planned UI milestone).
+- **UI panels in the world:** Transparent objects in front of a panel are drawn behind it, and rays go through walls. Tried in an XR simulator, not yet in a headset. OpenXR quad layers are planned.
 - **Native pen / tablet backends:** Coalesced pen sample buffering is implemented on web; native OS pen/stylus APIs (Windows Ink, Linux XInput2/libinput/Wayland tablet, Android MotionEvent stylus) are on the input roadmap.
 - **GPU stencil clipping:** Arbitrary non-rectangular clipping via stencil buffer is deferred.
 - **Upcoming rendering features:** See [Renderer Roadmap](roadmap-renderer.md) for Clustered / Forward+ lighting, SSAO/GTAO + FXAA/TAA, and dynamic/on-demand geometry buffers.

@@ -144,6 +144,14 @@ typedef struct UI_NUMBER_EDIT {
     char text[UI_NUMBER_TEXT_CAPACITY];
 } UI_NUMBER_EDIT;
 
+// Where a window of gui_window_begin is: ui_window_begin leaves that to its caller.
+#define UI_MAX_COMMON_WINDOWS 32
+typedef struct UI_COMMON_WINDOW {
+    UI_ID id;
+    Vector2 position;
+    Vector2 size;
+} UI_COMMON_WINDOW;
+
 typedef struct UI_CONTEXT {
     UI_CONFIG config;
 
@@ -280,6 +288,8 @@ typedef struct UI_CONTEXT {
     Vector2 dock_drag_point;
     UI_ID window_order[UI_MAX_WINDOWS];  // from the back to the front
     u32 window_count;
+    UI_COMMON_WINDOW common_windows[UI_MAX_COMMON_WINDOWS];
+    u32 common_window_count;
     UI_MENU_LEVEL menu_levels[UI_MAX_MENU_LEVELS];
     u32 menu_depth;
     UI_ID menu_hover_id;    // the item the pointer rests on

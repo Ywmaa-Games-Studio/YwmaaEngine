@@ -5,6 +5,9 @@
 //
 // Between the host's frame_begin and frame_end, the game builds its UI with ui_widgets.h and ui_core.h,
 // from its update or a layer.
+//
+// It can run several times: once on the screen, and in panels in the world (ui/ui_world_panel.h). The functions build
+// into the current one. All share their fonts and images: the font settings of the first one to start count.
 
 #include "defines.h"
 #include "ui/ui_font.h"
@@ -23,8 +26,8 @@ typedef struct UI_SYSTEM_CONFIG {
     UI_FONT_CONFIG fallback_fonts[UI_FONT_MAX_FALLBACKS];
     // The font of ui_icons.h: {.name = "Lucide"}. Without it, widgets show letters for arrows and the like.
     UI_FONT_CONFIG icon_font;
-    u32 max_boxes;  // 0: 4096
-    u32 max_quads;  // 0: 16384
+    u32 max_boxes;  // 0: 4096, in a panel 512
+    u32 max_quads;  // 0: 16384, in a panel 4096
     // Framebuffer pixels per UI unit. 0: the platform's (devicePixelRatio on web, 1 elsewhere).
     // UI sizes, font sizes and positions are in UI units; on web they match CSS pixels.
     f32 scale;

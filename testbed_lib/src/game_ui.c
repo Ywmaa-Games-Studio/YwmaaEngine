@@ -36,7 +36,7 @@ static const char* gpu_type_short_label(E_RHI_GPU_TYPE type) {
 }
 
 // Built with the common widgets only, so it works in any UI.
-static void graphics_settings_build(TESTBED_GAME_STATE* state) {
+void game_graphics_settings_build(TESTBED_GAME_STATE* state) {
     RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
     b8 changed = false;
 
@@ -317,11 +317,14 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
     // Same as the L/U keys. Loading runs in the background, so the scene counts as loaded right away.
     b8 scene_loaded = render_scene_is_world_loaded(state->scene);
     b8 scene_loading = scene_loaded && !job_system_is_idle();
+    ui_row_begin("scene_row");
     if (scene_loading) {
         ui_label("Loading scene...");
     } else if (ui_button(scene_loaded ? "Unload scene##scene" : "Load scene##scene")) {
         event_fire(scene_loaded ? EVENT_CODE_DEBUG2 : EVENT_CODE_DEBUG1, 0, (EVENT_CONTEXT){0});
     }
+    if (ui_button(state->panels.open ? "Hide world panels##panels" : "World panels##panels")) state->panels.open = !state->panels.open;
+    ui_row_end();
 
     const char* tabs[4] = {"General", "Graphics", "Widgets", "Tree"};
     ui_tabs("settings_tabs", &state->ui_tab, tabs, 4);
@@ -385,7 +388,7 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
         ui_row_end();
     } else if (state->ui_tab == 1) {
         gui_target_push("ywmaa_ui");
-        graphics_settings_build(state);
+        game_graphics_settings_build(state);
         gui_target_pop();
     } else if (state->ui_tab == 2) {
         if (ui_button(state->widgets.open ? "Hide more widgets##widgets" : "More widgets##widgets")) state->widgets.open = !state->widgets.open;
@@ -469,7 +472,7 @@ static void imgui_window_build(TESTBED_GAME_STATE* state) {
     if (gui_window_begin("Graphics (Dear ImGui)", &window, 0)) {
         gui_checkbox("Dear ImGui demo window", &state->imgui_demo_open);
         igSeparatorText("Graphics");
-        graphics_settings_build(state);
+        game_graphics_settings_build(state);
     }
     gui_window_end();
     if (state->imgui_demo_open) igShowDemoWindow(&state->imgui_demo_open);
@@ -514,17 +517,22 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         render_scene_directional_light_direction_set(state->scene, dir);
     }
 
+#if defined(YUI_YWMAA) || defined(YUI_IMGUI)
+    // In a headset the windows of the screen would cover the panels in the world.
+    b8 windows_shown = !(input_xr_active() && state->panels.open);
+#endif
 #ifdef YUI_YWMAA
     // Built in, but --ui= may have left it out.
-    if (ui_host_plugin_get("ywmaa_ui")) {
+    if (windows_shown && ui_host_plugin_get("ywmaa_ui")) {
         hud_build(state);
         settings_panel_build(state);
     }
 #endif
 #ifdef YUI_IMGUI
-    if (imgui_ui_running()) imgui_window_build(state);
+    if (windows_shown && imgui_ui_running()) imgui_window_build(state);
 #endif
+    game_panels_build(state);
 #if !defined(YUI_YWMAA) && !defined(YUI_IMGUI)
-    graphics_settings_build(state);  // builds nothing, and shows that gui_* needs no UI
+    game_graphics_settings_build(state);  // builds nothing, and shows that gui_* needs no UI
 #endif
 }

@@ -1,27 +1,17 @@
 #include "ui_common.h"
 #include "ui_widgets.h"
 
-// Where the windows are: ui_window_begin leaves that to its caller, gui_window_begin doesn't.
-typedef struct COMMON_WINDOW {
-    UI_ID id;
-    Vector2 position;
-    Vector2 size;
-} COMMON_WINDOW;
-
-#define MAX_WINDOWS 32
-static COMMON_WINDOW g_windows[MAX_WINDOWS];
-static u32 g_window_count = 0;
-
-static COMMON_WINDOW* window_get(const char* title, Vector2 position, Vector2 size) {
+static UI_COMMON_WINDOW* window_get(const char* title, Vector2 position, Vector2 size) {
+    UI_CONTEXT* context = ui_context_get_current();
     UI_ID id = ui_id_from_label(title);
-    for (u32 i = 0; i < g_window_count; ++i) {
-        if (g_windows[i].id == id) return &g_windows[i];
+    for (u32 i = 0; i < context->common_window_count; ++i) {
+        if (context->common_windows[i].id == id) return &context->common_windows[i];
     }
-    u32 index = g_window_count < MAX_WINDOWS ? g_window_count++ : MAX_WINDOWS - 1;
+    u32 index = context->common_window_count < UI_MAX_COMMON_WINDOWS ? context->common_window_count++ : UI_MAX_COMMON_WINDOWS - 1;
     if (position.x == 0.0f && position.y == 0.0f) position = (Vector2){{{60.0f + 24.0f * (index % 8), 60.0f + 24.0f * (index % 8)}}};
     if (size.x <= 0.0f) size.x = 360.0f;
-    g_windows[index] = (COMMON_WINDOW){id, position, size};
-    return &g_windows[index];
+    context->common_windows[index] = (UI_COMMON_WINDOW){id, position, size};
+    return &context->common_windows[index];
 }
 
 // Shown above widgets that don't show their label themselves.
@@ -35,7 +25,7 @@ static void label_above(const char* label) {
 //START Containers
 static b8 window_begin(UI_PLUGIN* self, const char* title, Vector2 position, Vector2 size, b8* open) {
     (void)self;
-    COMMON_WINDOW* window = window_get(title, position, size);
+    UI_COMMON_WINDOW* window = window_get(title, position, size);
     return ui_window_begin_ex(title, &(UI_WINDOW_CONFIG){.position = &window->position, .size = &window->size, .open = open, .is_resizable = true});
 }
 

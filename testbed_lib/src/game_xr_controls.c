@@ -5,6 +5,7 @@
 #include <input/input.h>
 #include <math/ymath.h>
 #include <renderer/camera.h>
+#include <systems/ui_host_system.h>
 
 // Slower than the WASD keys (50), smooth locomotion that fast is uncomfortable in a headset.
 static const f32 move_speed = 15.0f;
@@ -43,6 +44,12 @@ void game_xr_controls_update(APPLICATION* game_instance, f32 delta_time) {
     input_get_xr_controller(XR_HAND_RIGHT, &right);
     input_get_previous_xr_controller(XR_HAND_RIGHT, &previous_right);
 
+    // A hand that points at a UI panel uses the panel.
+    b8 left_free = !ui_host_xr_hand_on_panel(XR_HAND_LEFT);
+    b8 right_free = !ui_host_xr_hand_on_panel(XR_HAND_RIGHT);
+    if (!left_free) left.thumbstick = (Vector2){0};
+    if (!right_free) right.thumbstick = (Vector2){0};
+
     // Move where the head looks: turn the camera with the head, move, then turn it back.
     f32 move_x = deadzone_apply(left.thumbstick.x);
     f32 move_y = deadzone_apply(left.thumbstick.y);
@@ -66,7 +73,7 @@ void game_xr_controls_update(APPLICATION* game_instance, f32 delta_time) {
     // Same as the L/U keys.
     b8 trigger_pressed = right.trigger > trigger_threshold && previous_right.trigger <= trigger_threshold;
     b8 a_pressed = right.primary_button && !previous_right.primary_button;
-    if (trigger_pressed || a_pressed) {
+    if (right_free && (trigger_pressed || a_pressed)) {
         if (render_scene_is_world_loaded(state->scene)) {
             event_fire(EVENT_CODE_DEBUG2, game_instance, (EVENT_CONTEXT){0});
         } else {

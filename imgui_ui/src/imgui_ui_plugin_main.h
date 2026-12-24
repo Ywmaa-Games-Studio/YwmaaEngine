@@ -6,6 +6,9 @@
 //     #include <cimgui.h>
 //     if (imgui_ui_running() && igBegin("Debug", 0, 0)) { ... }
 //
+// It can run several times: once on the screen, and in panels in the world (ui/ui_world_panel.h). The ig* functions
+// build into the current one. All share the font of the first one to start.
+//
 // Don't call them when it isn't running: Dear ImGui has no context then, and crashes.
 
 #include "defines.h"

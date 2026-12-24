@@ -1418,8 +1418,9 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
         blend_state.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
         blend_state.color.operation = WGPUBlendOperation_Add;
         // Configure alpha blending equation
-        blend_state.alpha.srcFactor = WGPUBlendFactor_Zero;
-        blend_state.alpha.dstFactor = WGPUBlendFactor_One;
+        // So that what is drawn into a transparent picture keeps its opacity, for drawing that somewhere else.
+        blend_state.alpha.srcFactor = WGPUBlendFactor_One;
+        blend_state.alpha.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
         blend_state.alpha.operation = WGPUBlendOperation_Add;
         color_target.format = (shader_internal_data->renderpass && shader_internal_data->renderpass->color_format != WGPUTextureFormat_Undefined)
             ? shader_internal_data->renderpass->color_format

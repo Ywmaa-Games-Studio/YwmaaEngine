@@ -9,6 +9,7 @@
 #include <string.h>
 #include <ui/gui.h>
 #include <ui/ui_host.h>
+#include <ui/ui_world_panel.h>
 #ifdef YUI_YWMAA
 #include <ywmaa_ui_plugin_main.h>
 #endif
@@ -297,6 +298,98 @@ static u8 gui_targets(void) {
 }
 #endif
 
+//START Panels
+#if defined(YUI_YWMAA) || defined(YUI_IMGUI)
+// The UI on the screen and three panels, all of one plugin, built inside each other's frames.
+static u8 panels_work(b8 (*create)(void*), const char* name, const void* config, u64 max_bytes) {
+    host_begin();
+    UI_PLUGIN plugin = {0};
+    expect_to_be_true(create(&plugin));
+    expect_to_be_true(ui_host_plugin_add(&plugin, 0, config));
+    GUI_VALUES on_screen = {0}, in_panels[3] = {0};
+    UI_WORLD_PANEL* panels[3];
+    u64 before = 0, after = 0;
+    for (u32 i = 0; i < 3; ++i) {
+        for (u32 n = 0; n < 2; ++n) frame(&on_screen, 700, 590, false);
+        before = ymemory_get_tag_usage(MEMORY_TAG_UI);
+        expect_to_be_true(create(&plugin));
+        UI_WORLD_PANEL_CONFIG panel_config = {.width = 500, .height = 600, .world_width = 5.0f, .position = {{{i * 10.0f, 0.0f, 0.0f}}}};
+        panels[i] = ui_world_panel_create(&plugin, &panel_config, 0);
+        expect_to_be_true(panels[i] != 0);
+        after = ymemory_get_tag_usage(MEMORY_TAG_UI);
+        expect_to_be_true((after - before <= max_bytes));
+    }
+    u32 textures_before = textures;
+    u32 redraws[3] = {0};
+    // The second panel is clicked with a ray, down the whole window.
+    for (u32 f = 0; f < 420; ++f) {
+        f32 y = 76.0f + (f32)(f / 6) * 6.0f;
+        u32 step = f % 6;
+        UI_HOST_RAY ray = {.pointer = {.id = 50, .type = UI_POINTER_TYPE_RAY, .buttons = (step == 2 || step == 3) && f < 400 ? UI_POINTER_BUTTON_LEFT : 0},
+                           .ray = {.origin = {{{10.0f + (125.0f - 250.0f) / 100.0f, (300.0f - y) / 100.0f, 2.0f}}}, .direction = {{{0.0f, 0.0f, -1.0f}}}}};
+        ui_host_rays_set(&ray, 1);
+        frame_begin((Vector2){{{700, 590}}}, 0, 0, 0);
+        for (u32 i = 0; i < 3; ++i) {
+            if (i == 1) window_build(&on_screen);  // before, between and after others
+            expect_to_be_true(ui_world_panel_begin(panels[i]));
+            expect_to_be_true(gui_is(name));
+            window_build(&in_panels[i]);
+            ui_world_panel_end(panels[i]);
+            if (panels[i]->dirty) {
+                redraws[i]++;
+                expect_to_be_true(panels[i]->drawing.vertex_count > 100);
+            }
+            ui_world_panel_drawn(panels[i]);
+        }
+        ui_host_frame_end(0.0);
+    }
+    expect_to_be_true(in_panels[1].clicks > 0);
+    expect_to_be_true(in_panels[1].checked);
+    expect_should_be(0, in_panels[0].clicks + in_panels[2].clicks + on_screen.clicks);
+    expect_to_be_false((in_panels[0].checked || in_panels[2].checked || on_screen.checked));
+    expect_to_be_true(redraws[1] > 5);
+    expect_to_be_true((redraws[0] < 5 && redraws[2] < 5));
+    expect_to_be_true(textures <= textures_before + 1);  // one atlas for all; it may have grown
+    expect_should_be(1, ui_host_draw_layers_get()->count);
+    expect_to_be_true(ui_host_draw_layers_get()->layers[0]->vertex_count > 100);
+
+    ui_host_gpu_release();
+    expect_should_be(0, textures);
+    expect_to_be_true(ui_host_gpu_rebuild());
+    ui_world_panel_destroy(panels[0]);
+    frame(&on_screen, 700, 590, false);
+    expect_to_be_true(textures > 0);
+    // The panels go on without the UI on the screen, which was the first to start.
+    expect_to_be_true(ui_host_plugin_remove(name));
+    for (u32 n = 0; n < 3; ++n) {
+        frame_begin((Vector2){{{700, 590}}}, 0, 0, 0);
+        expect_to_be_true(ui_world_panel_begin(panels[2]));
+        window_build(&in_panels[2]);
+        ui_world_panel_end(panels[2]);
+        ui_host_frame_end(0.0);
+    }
+    expect_to_be_true(panels[2]->dirty);
+    ui_host_destroy(&host);
+    ui_host_set_current(0);
+    expect_should_be(0, textures);
+    expect_should_be(0, allocations);
+    return true;
+}
+#endif
+
+#ifdef YUI_YWMAA
+static u8 panels_of_ywmaa_ui(void) {
+    return panels_work(ywmaa_ui_create, "ywmaa_ui", &ywmaa_config, 512 * 1024);
+}
+#endif
+
+#ifdef YUI_IMGUI
+static u8 panels_of_imgui_ui(void) {
+    return panels_work(imgui_ui_create, "imgui_ui", 0, 512 * 1024);
+}
+#endif
+//END Panels
+
 static u8 gui_without_ui(void) {
     b8 open = true, value = false;
     f32 amount = 3.0f;
@@ -334,9 +427,11 @@ void ui_gui_register_tests() {
     test_manager_register_test(gui_without_ui, "Common widgets: without a UI they do nothing");
 #ifdef YUI_YWMAA
     test_manager_register_test(gui_on_ywmaa_ui, "Common widgets: ywmaa_ui");
+    test_manager_register_test(panels_of_ywmaa_ui, "World panels: several of ywmaa_ui");
 #endif
 #ifdef YUI_IMGUI
     test_manager_register_test(gui_on_imgui_ui, "Common widgets: imgui_ui");
+    test_manager_register_test(panels_of_imgui_ui, "World panels: several of imgui_ui");
 #endif
 #if defined(YUI_YWMAA) && defined(YUI_IMGUI)
     test_manager_register_test(gui_targets, "Common widgets: choosing between two UIs");

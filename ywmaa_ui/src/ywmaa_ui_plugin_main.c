@@ -35,59 +35,82 @@ EM_JS(int, ui_dom_wants_pointer, (void), {
 #define UI_SYSTEM_TEXT_ARENA_SIZE (1024 * 1024)
 #define UI_SYSTEM_HTML_EVENT_WORDS (16 * 1024)  // 64 KiB: room for a long <input> value
 
+// A panel in the world starts small.
+#define UI_SYSTEM_PANEL_BOXES 512
+#define UI_SYSTEM_PANEL_BYTES_PER_BOX 128  // for the texts of a frame
+#define UI_SYSTEM_PANEL_QUADS 4096
+#define UI_SYSTEM_PANEL_PASTE_CAPACITY (4 * 1024)
+
 #define UI_SYSTEM_MAX_IMAGES 64
 #define UI_SYSTEM_MAX_IMAGE_NAME 128
 
 typedef struct UI_SYSTEM_IMAGE {
     char name[UI_SYSTEM_MAX_IMAGE_NAME];
-    f32 max_size;
+    f32 max_size;  // pixels
     UI_TEXTURE texture;  // 0: not loaded, or the renderer was rebuilt
     b8 failed;           // don't try every frame
 } UI_SYSTEM_IMAGE;
 
-typedef struct UI_SYSTEM_STATE {
+// What all instances use together: the one on the screen, and the panels in the world. An instance's draw
+// data is used before the next instance's is built, so one draw list is enough.
+typedef struct UI_SYSTEM_SHARED {
     const UI_HOST_API* host;
-    UI_SYSTEM_CONFIG config;
+    u32 instance_count;
     struct UI_FONTS* fonts;  // 0: text takes no space and isn't drawn
-    UI_CONTEXT context;
+    b8 has_icons;
+    u64 frame_index;         // of the last frame the fonts have started
     UI_DRAW_LIST draw_list;
     UI_DRAW_COMMAND* commands;  // [draw_list.batch_capacity]
-    UI_DRAW_DATA draw_data;
     UI_SYSTEM_IMAGE images[UI_SYSTEM_MAX_IMAGES];
     u32 image_count;
     LINEAR_ALLOCATOR text_arena;  // scratch for one text layout at a time
+} UI_SYSTEM_SHARED;
+
+typedef struct UI_SYSTEM_STATE {
+    UI_SYSTEM_CONFIG config;
+    b8 is_panel;
+    UI_CONTEXT context;
+    UI_DRAW_DATA draw_data;
     f32 width, height;  // framebuffer pixels
     f32 scale;          // framebuffer pixels per UI unit
     b8 frame_open;
+    struct UI_SYSTEM_STATE* outer;  // while a panel is built: the instance that was current before
     b8 html_enabled;
     UI_HTML_STATE html;
-    // Written by web/ui_dom.js; layout in ui_html.h.
-    u32 html_events[UI_HTML_EVENT_HEADER_WORDS + UI_SYSTEM_HTML_EVENT_WORDS];
+    // [UI_HTML_EVENT_HEADER_WORDS + UI_SYSTEM_HTML_EVENT_WORDS], written by web/ui_dom.js; layout in ui_html.h.
+    u32* html_events;
 } UI_SYSTEM_STATE;
 
-static UI_SYSTEM_STATE* state_ptr = 0;
+static UI_SYSTEM_SHARED shared;
+static UI_SYSTEM_STATE* current = 0;  // the instance the ui_* functions build into
+
+// Makes an instance the current one. Returns the one before.
+static UI_SYSTEM_STATE* instance_enter(UI_SYSTEM_STATE* state) {
+    UI_SYSTEM_STATE* before = current;
+    current = state;
+    ui_context_set_current(state ? &state->context : 0);
+    return before;
+}
 
 //START Fonts and measuring
 static Vector2 measure_text(void* user_data, const UI_TEXT_DESC* text, f32 max_width) {
-    (void)user_data;
-    return ui_text_box_measure(state_ptr->fonts, text, state_ptr->scale, max_width, &state_ptr->text_arena);
+    return ui_text_box_measure(shared.fonts, text, ((UI_SYSTEM_STATE*)user_data)->scale, max_width, &shared.text_arena);
 }
 
 static void text_query(void* user_data, UI_TEXT_QUERY* query) {
-    (void)user_data;
-    ui_text_box_query(state_ptr->fonts, query, state_ptr->scale, &state_ptr->text_arena);
+    ui_text_box_query(shared.fonts, query, ((UI_SYSTEM_STATE*)user_data)->scale, &shared.text_arena);
 }
 //END Fonts and measuring
 
 //START Clipboard
 static void clipboard_set(void* user_data, const char* text, u32 length) {
     (void)user_data;
-    state_ptr->host->clipboard_set(text, length);
+    shared.host->clipboard_set(text, length);
 }
 
 static void clipboard_request(void* user_data) {
     (void)user_data;
-    state_ptr->host->clipboard_request();  // answered by a UI_FRAME_EVENT_PASTE
+    shared.host->clipboard_request();  // answered by a UI_FRAME_EVENT_PASTE
 }
 //END Clipboard
 
@@ -154,11 +177,11 @@ static void events_apply(const UI_FRAME_INPUT* input) {
 //END Keyboard
 
 u32 ui_system_font_add(const UI_FONT_CONFIG* config) {
-    return state_ptr ? ui_fonts_family_add(state_ptr->fonts, config) : INVALID_ID;
+    return ui_fonts_family_add(shared.fonts, config);
 }
 
 const struct UI_FONTS* ui_system_fonts_get(void) {
-    return state_ptr ? state_ptr->fonts : 0;
+    return shared.fonts;
 }
 
 //START Images
@@ -184,103 +207,151 @@ static void image_halve(u8* pixels, u32* width, u32* height) {
 }
 
 UI_TEXTURE ui_system_image_get(const char* name, f32 max_size) {
-    UI_SYSTEM_STATE* state = state_ptr;
-    if (!state || !name || !state->host->image_load) return 0;
+    if (!current || !name || !shared.host->image_load) return 0;
+    max_size *= current->scale;
     UI_SYSTEM_IMAGE* image = 0;
-    for (u32 i = 0; i < state->image_count && !image; ++i) {
-        if (state->images[i].max_size == max_size && strings_equal(state->images[i].name, name)) image = &state->images[i];
+    for (u32 i = 0; i < shared.image_count && !image; ++i) {
+        if (shared.images[i].max_size == max_size && strings_equal(shared.images[i].name, name)) image = &shared.images[i];
     }
     if (!image) {
-        if (state->image_count == UI_SYSTEM_MAX_IMAGES || string_length(name) >= UI_SYSTEM_MAX_IMAGE_NAME) return 0;
-        image = &state->images[state->image_count++];
+        if (shared.image_count == UI_SYSTEM_MAX_IMAGES || string_length(name) >= UI_SYSTEM_MAX_IMAGE_NAME) return 0;
+        image = &shared.images[shared.image_count++];
         string_ncopy(image->name, name, UI_SYSTEM_MAX_IMAGE_NAME - 1);
         image->max_size = max_size;
     }
     if (image->texture || image->failed) return image->texture;
     u32 width = 0, height = 0;
-    u8* pixels = state->host->image_load(name, &width, &height);
+    u8* pixels = shared.host->image_load(name, &width, &height);
     if (pixels) {
-        f32 most = max_size * state->scale;
-        while (most > 0.0f && width >= 2 && height >= 2 && (f32)(width > height ? width : height) * 0.5f >= most) image_halve(pixels, &width, &height);
-        image->texture = state->host->texture_create(width, height, pixels);
-        state->host->free(pixels);
+        while (max_size > 0.0f && width >= 2 && height >= 2 && (f32)(width > height ? width : height) * 0.5f >= max_size) image_halve(pixels, &width, &height);
+        image->texture = shared.host->texture_create(width, height, pixels);
+        shared.host->free(pixels);
     }
     image->failed = !image->texture;
     if (image->failed) PRINT_WARNING("ywmaa_ui: couldn't load the image '%s'.", name);
     return image->texture;
 }
 
-static void images_release(UI_SYSTEM_STATE* state) {
-    for (u32 i = 0; i < state->image_count; ++i) {
-        if (state->images[i].texture) state->host->texture_destroy(state->images[i].texture);
-        state->images[i].texture = 0;
+static void images_release(void) {
+    for (u32 i = 0; i < shared.image_count; ++i) {
+        if (shared.images[i].texture) shared.host->texture_destroy(shared.images[i].texture);
+        shared.images[i].texture = 0;
     }
 }
 //END Images
 
 f32 ui_system_scale_get(void) {
-    return state_ptr ? state_ptr->scale : 1.0f;
+    return current ? current->scale : 1.0f;
 }
 
 const struct UI_DRAW_LIST* ui_system_draw_list_get(void) {
-    return state_ptr ? &state_ptr->draw_list : 0;
+    return shared.instance_count ? &shared.draw_list : 0;
 }
+
+//START Shared
+static void shared_release(void) {
+    if (--shared.instance_count) return;
+    ui_draw_list_destroy(&shared.draw_list);
+    if (shared.text_arena.memory) linear_allocator_destroy(&shared.text_arena);
+    shared.host->free(shared.commands);
+    images_release();
+    ui_fonts_destroy(shared.fonts);
+    yzero_memory(&shared, sizeof(shared));
+}
+
+// The draw list has room for the instance that needs the most.
+static b8 shared_quads_reserve(u32 max_quads) {
+    if (max_quads <= shared.draw_list.quad_capacity) return true;
+    ui_draw_list_destroy(&shared.draw_list);
+    shared.host->free(shared.commands);
+    shared.commands = 0;
+    if (!ui_draw_list_create(max_quads, &shared.draw_list)) return false;
+    shared.commands = shared.host->allocate(sizeof(UI_DRAW_COMMAND) * shared.draw_list.batch_capacity);
+    return shared.commands != 0;
+}
+
+// With the first instance. The config's strings are only used here.
+static void shared_fonts_create(const UI_SYSTEM_CONFIG* config) {
+    shared.fonts = ui_fonts_create(shared.host);
+    UI_FONT_CONFIG default_font = config->default_font;
+    if (!default_font.name) default_font.name = config->font;
+    b8 has_font = default_font.name && ui_fonts_family_add(shared.fonts, &default_font) != INVALID_ID;
+    // First, so that looking for an icon doesn't load the big ones.
+    shared.has_icons = config->icon_font.name && ui_fonts_fallback_add(shared.fonts, &config->icon_font);
+    for (u32 i = 0; i < UI_FONT_MAX_FALLBACKS && config->fallback_fonts[i].name; ++i) ui_fonts_fallback_add(shared.fonts, &config->fallback_fonts[i]);
+    if (!has_font) PRINT_WARNING("ywmaa_ui: no font, so the engine-drawn UI shows no text.");
+}
+
+static b8 shared_acquire(const UI_HOST_API* host, const UI_SYSTEM_CONFIG* config, u32 max_quads) {
+    if (shared.instance_count && shared.host != host) {
+        PRINT_ERROR("ywmaa_ui: it already runs in another UI host.");
+        return false;
+    }
+    shared.host = host;
+    if (!shared.instance_count++) {
+        linear_allocator_create(UI_SYSTEM_TEXT_ARENA_SIZE, 0, &shared.text_arena);
+        shared_fonts_create(config);
+    }
+    if (shared.text_arena.memory && shared_quads_reserve(max_quads)) return true;
+    PRINT_ERROR("ywmaa_ui: failed to create the draw list.");
+    shared_release();
+    return false;
+}
+//END Shared
 
 //START Plugin
 static void plugin_shutdown(UI_PLUGIN* self) {
     UI_SYSTEM_STATE* state = self->state;
     if (!state) return;
-    ui_draw_list_destroy(&state->draw_list);
     ui_html_destroy(&state->html);
     ui_context_destroy(&state->context);
-    if (state->text_arena.memory) linear_allocator_destroy(&state->text_arena);
-    state->host->free(state->commands);
-    images_release(state);
-    ui_fonts_destroy(state->fonts);
-    state_ptr = 0;
+    if (current == state) current = 0;
     self->state = 0;
-    state->host->free(state);
+    const UI_HOST_API* host = shared.host;
+    host->free(state->html_events);
+    host->free(state);
+    shared_release();
 }
 
 // HTML panels get the icon font from the program's files, like everything the engine draws itself.
-static void html_icon_font_load(UI_SYSTEM_STATE* state) {
 #ifdef YPLATFORM_WEB
+static void html_icon_font_load(UI_SYSTEM_STATE* state) {
     u64 size = 0;
-    void* file = state->html_enabled ? state->host->font_file_load(state->config.icon_font.name, &size) : 0;
+    void* file = state->html_enabled ? shared.host->font_file_load(state->config.icon_font.name, &size) : 0;
     if (!file) return;
     ui_dom_icon_font(file, (u32)size);
-    state->host->font_file_free(file);
-#else
-    (void)state;
-#endif
+    shared.host->font_file_free(file);
 }
+#endif
 
 static b8 state_create(UI_SYSTEM_STATE* state) {
     UI_CONFIG ui_config = {0};
     ui_config.max_boxes = state->config.max_boxes;
+    if (state->is_panel) {
+        if (!ui_config.max_boxes) ui_config.max_boxes = UI_SYSTEM_PANEL_BOXES;
+        ui_config.frame_memory_size = (u64)ui_config.max_boxes * UI_SYSTEM_PANEL_BYTES_PER_BOX;
+        ui_config.paste_capacity = UI_SYSTEM_PANEL_PASTE_CAPACITY;
+    }
+    ui_config.measure_user_data = ui_config.platform_user_data = state;
     ui_config.measure_text = measure_text;
     ui_config.text_query = text_query;
     ui_config.clipboard_set = clipboard_set;
     ui_config.clipboard_request = clipboard_request;
-#ifdef YPLATFORM_WEB
-    ui_config.default_backend = UI_BACKEND_HTML;
-#else
     ui_config.default_backend = UI_BACKEND_RENDERED;
+#ifdef YPLATFORM_WEB
+    if (!state->is_panel) ui_config.default_backend = UI_BACKEND_HTML;  // the page can't be drawn into the scene
 #endif
     if (!ui_context_create(&ui_config, &state->context)) {
         PRINT_ERROR("ywmaa_ui: failed to create the UI context.");
         return false;
     }
     ui_context_set_current(&state->context);
-
-    if (!ui_draw_list_create(state->config.max_quads ? state->config.max_quads : 16384, &state->draw_list)) {
-        PRINT_ERROR("ywmaa_ui: failed to create the draw list.");
-        return false;
-    }
-    state->config.max_quads = state->draw_list.quad_capacity;
-    state->commands = state->host->allocate(sizeof(UI_DRAW_COMMAND) * state->draw_list.batch_capacity);
+    if (shared.has_icons) ui_icons_enable(true);
 
 #ifdef YPLATFORM_WEB
+    if (state->is_panel) return true;
+    state->html_events = shared.host->allocate(sizeof(u32) * (UI_HTML_EVENT_HEADER_WORDS + UI_SYSTEM_HTML_EVENT_WORDS));
+    if (!state->html_events) return false;
     if (!ui_html_create(state->context.box_capacity, &state->html)) {
         PRINT_ERROR("ywmaa_ui: failed to create the HTML backend.");
         return false;
@@ -288,46 +359,41 @@ static b8 state_create(UI_SYSTEM_STATE* state) {
     state->html_events[0] = 0;
     state->html_events[1] = UI_SYSTEM_HTML_EVENT_WORDS;
     ui_dom_init(state->html_events);
+    state->html.fonts = shared.fonts;
     state->html_enabled = true;
+    if (shared.has_icons) html_icon_font_load(state);
 #endif
-
-    // The caller's strings are only used here.
-    state->fonts = ui_fonts_create(state->host);
-    state->html.fonts = state->fonts;
-    UI_FONT_CONFIG default_font = state->config.default_font;
-    if (!default_font.name) default_font.name = state->config.font;
-    b8 has_font = default_font.name && ui_fonts_family_add(state->fonts, &default_font) != INVALID_ID;
-    // First, so that looking for an icon doesn't load the big ones.
-    if (state->config.icon_font.name && ui_fonts_fallback_add(state->fonts, &state->config.icon_font)) {
-        ui_icons_enable(true);
-        html_icon_font_load(state);
-    }
-    for (u32 i = 0; i < UI_FONT_MAX_FALLBACKS && state->config.fallback_fonts[i].name; ++i) ui_fonts_fallback_add(state->fonts, &state->config.fallback_fonts[i]);
-    if (!has_font) PRINT_WARNING("ywmaa_ui: no font, so the engine-drawn UI shows no text.");
-
-    linear_allocator_create(UI_SYSTEM_TEXT_ARENA_SIZE, 0, &state->text_arena);
-    return state->commands && state->text_arena.memory;
+    return true;
 }
 
 static b8 plugin_init(UI_PLUGIN* self, const UI_HOST_API* host, const void* config) {
     UI_SYSTEM_STATE* state = host->allocate(sizeof(UI_SYSTEM_STATE));
     if (!state) return false;
-    state->host = host;
     state->scale = 1.0f;
+    state->is_panel = self->is_panel;
     if (config) state->config = *(const UI_SYSTEM_CONFIG*)config;
-    self->state = state;
-    state_ptr = state;
-    if (!state_create(state)) {
-        plugin_shutdown(self);
+    u32 max_quads = state->config.max_quads ? state->config.max_quads : state->is_panel ? UI_SYSTEM_PANEL_QUADS : 16384;
+    if (!shared_acquire(host, &state->config, max_quads)) {
+        host->free(state);
         return false;
     }
-    return true;
+    self->state = state;
+    UI_SYSTEM_STATE* before = instance_enter(state);
+    b8 created = state_create(state);
+    if (!created) plugin_shutdown(self);
+    if (before || !created) instance_enter(before);
+    // The caller's strings may be gone from here on.
+    state = self->state;
+    if (state) yzero_memory(&state->config.default_font, sizeof(state->config.default_font));
+    return created;
 }
 
 static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame) {
     UI_SYSTEM_STATE* state = self->state;
-    ui_context_set_current(&state->context);
-    ui_fonts_frame_begin(state->fonts);
+    state->outer = instance_enter(state);
+    // Once per frame, because it may empty the atlas, which other instances have drawn with.
+    if (frame->frame_index != shared.frame_index || !frame->frame_index) ui_fonts_frame_begin(shared.fonts);
+    shared.frame_index = frame->frame_index;
     state->width = frame->width;
     state->height = frame->height;
     f32 scale = state->config.scale > 0.0f ? state->config.scale : frame->scale;
@@ -363,40 +429,40 @@ static void plugin_frame_end(UI_PLUGIN* self) {
     UI_SYSTEM_STATE* state = self->state;
     if (!state->frame_open) return;
     state->frame_open = false;
-    ui_context_set_current(&state->context);
+    instance_enter(state);
     ui_toasts_build();
     ui_drag_preview();
     ui_end_frame();
-    state->host->cursor_set(ui_cursor_get());
+    shared.host->cursor_set(ui_cursor_get());
     f32 delay = ui_next_frame_delay();
-    if (delay < UI_FRAME_DELAY_NONE) state->host->redraw_request(delay);
+    if (delay < UI_FRAME_DELAY_NONE) shared.host->redraw_request(delay);
 
     UI_DRAW_CONFIG draw_config = {0};
-    draw_config.fonts = state->fonts;
-    draw_config.text_arena = &state->text_arena;
+    draw_config.fonts = shared.fonts;
+    draw_config.text_arena = &shared.text_arena;
     draw_config.viewport_width = state->width;
     draw_config.viewport_height = state->height;
     draw_config.scale = state->scale;
     draw_config.focus_ring_color = ui_theme_get()->focus_ring;
-    ui_draw_build(&state->context, &draw_config, &state->draw_list);
-    if (ui_fonts_frame_end(state->fonts)) state->host->redraw_request(0.0f);
+    ui_draw_build(&state->context, &draw_config, &shared.draw_list);
+    if (ui_fonts_frame_end(shared.fonts)) shared.host->redraw_request(0.0f);
 
     UI_TEXT_INPUT_REQUEST text_input;
     if (ui_text_input_request_get(&text_input)) {
         UI_RECT* caret = &text_input.caret;
         *caret = (UI_RECT){caret->x * state->scale, caret->y * state->scale, caret->w * state->scale, caret->h * state->scale};
-        state->host->text_input_set(&text_input);
+        shared.host->text_input_set(&text_input);
     }
-    if (ui_text_input_cancelled()) state->host->text_input_cancel();
+    if (ui_text_input_cancelled()) shared.host->text_input_cancel();
 
-    const UI_DRAW_LIST* list = &state->draw_list;
+    const UI_DRAW_LIST* list = &shared.draw_list;
     for (u32 i = 0; i < list->batch_count; ++i) {
         const UI_DRAW_BATCH* batch = &list->batches[i];
-        state->commands[i] = (UI_DRAW_COMMAND){
+        shared.commands[i] = (UI_DRAW_COMMAND){
             .texture = batch->texture, .scissor = batch->scissor, .vertex_offset = batch->first_quad * 4, .index_count = batch->quad_count * 6};
     }
     state->draw_data = (UI_DRAW_DATA){
-        .format = UI_VERTEX_FORMAT_BOX, .vertices = list->vertices, .vertex_count = list->quad_count * 4, .commands = state->commands, .command_count = list->batch_count};
+        .format = UI_VERTEX_FORMAT_BOX, .vertices = list->vertices, .vertex_count = list->quad_count * 4, .commands = shared.commands, .command_count = list->batch_count};
 
 #ifdef YPLATFORM_WEB
     if (state->html_enabled) {
@@ -404,6 +470,8 @@ static void plugin_frame_end(UI_PLUGIN* self) {
         if (size) ui_dom_flush(state->html.commands, size);  // nothing changed: no call
     }
 #endif
+    // The game goes on building the UI around the panel.
+    if (state->is_panel) instance_enter(state->outer);
 }
 
 static const UI_DRAW_DATA* plugin_draw_data_get(UI_PLUGIN* self) {
@@ -411,42 +479,48 @@ static const UI_DRAW_DATA* plugin_draw_data_get(UI_PLUGIN* self) {
 }
 
 static u32 plugin_wants(UI_PLUGIN* self) {
-    ui_context_set_current(&((UI_SYSTEM_STATE*)self->state)->context);
+    UI_SYSTEM_STATE* before = instance_enter(self->state);
     u32 wants = 0;
     if (ui_wants_pointer()) wants |= UI_WANT_POINTER;
     if (ui_wants_keyboard()) wants |= UI_WANT_KEYBOARD;
     else if (ui_has_focusable()) wants |= UI_WANT_TAB;
+    instance_enter(before);
     return wants;
 }
 
 static b8 plugin_contains_point(UI_PLUGIN* self, Vector2 point) {
     UI_SYSTEM_STATE* state = self->state;
-    ui_context_set_current(&state->context);
 #ifdef YPLATFORM_WEB
     // The browser hit-tests the HTML panels.
-    if (ui_dom_wants_pointer()) return true;
+    if (state->html_enabled && ui_dom_wants_pointer()) return true;
 #endif
-    if (ui_modal_is_active()) return true;  // it covers the whole window
-    return ui_contains_point((Vector2){{{point.x / state->scale, point.y / state->scale}}});
+    UI_SYSTEM_STATE* before = instance_enter(state);
+    // A modal covers the whole window.
+    b8 contains = ui_modal_is_active() || ui_contains_point((Vector2){{{point.x / state->scale, point.y / state->scale}}});
+    instance_enter(before);
+    return contains;
 }
 
 static void plugin_keyboard_release(UI_PLUGIN* self) {
-    ui_context_set_current(&((UI_SYSTEM_STATE*)self->state)->context);
+    UI_SYSTEM_STATE* before = instance_enter(self->state);
     ui_keyboard_release();
+    instance_enter(before);
 }
 
+// These two do nothing when another instance has already done it.
 static void plugin_gpu_release(UI_PLUGIN* self) {
-    images_release(self->state);  // loaded again when asked for
-    ui_fonts_gpu_release(((UI_SYSTEM_STATE*)self->state)->fonts);
+    (void)self;
+    images_release();  // loaded again when asked for
+    ui_fonts_gpu_release(shared.fonts);
 }
 
 static b8 plugin_gpu_rebuild(UI_PLUGIN* self) {
-    return ui_fonts_gpu_rebuild(((UI_SYSTEM_STATE*)self->state)->fonts);
+    (void)self;
+    return ui_fonts_gpu_rebuild(shared.fonts);
 }
 
 b8 ywmaa_ui_create(void* out_interface) {
-    // It has one set of global widget functions, so it can only run once.
-    if (!out_interface || state_ptr) return false;
+    if (!out_interface) return false;
     *(UI_PLUGIN*)out_interface = (UI_PLUGIN){
         .api_version = UI_PLUGIN_API_VERSION,
         .name = "ywmaa_ui",

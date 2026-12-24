@@ -483,6 +483,8 @@ static void random_input(u32* seed) {
                 controller.active = true;
                 controller.trigger = (f32)(value % 100) / 100.0f;
                 controller.primary_button = (value & 64) != 0;
+                controller.aim_active = (value & 16) != 0;
+                if (controller.aim_active) controller.aim_position.y = controller.aim_orientation.w = (f32)(value % 7);
                 input_process_xr_active((value & 32) != 0);
                 input_process_xr_controller((E_XR_HAND)(value % 2), &controller);
             } break;
@@ -530,6 +532,9 @@ static u64 input_hash(const BINDING_CALLS* calls) {
         input_get_xr_controller((E_XR_HAND)hand, &controller);
         hash_bytes(&hash, &controller.trigger, sizeof(f32));
         hash_bytes(&hash, &controller.primary_button, sizeof(b8));
+        hash_bytes(&hash, &controller.aim_active, sizeof(b8));
+        hash_bytes(&hash, &controller.aim_position, sizeof(Vector3));
+        hash_bytes(&hash, &controller.aim_orientation, sizeof(Quaternion));
     }
     for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
         INPUT_GAMEPAD_INFO info = {0};

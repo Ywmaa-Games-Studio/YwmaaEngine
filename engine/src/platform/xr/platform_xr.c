@@ -78,6 +78,7 @@ XR_INSTANCE_FUNCTIONS(XR_DECLARE_FUNCTION)
 
 typedef enum E_XR_ACTION {
     XR_ACTION_GRIP_POSE,
+    XR_ACTION_AIM_POSE,
     XR_ACTION_THUMBSTICK,
     XR_ACTION_TRIGGER,
     XR_ACTION_GRIP,
@@ -96,6 +97,7 @@ typedef struct XR_ACTION_INFO {
 
 static const XR_ACTION_INFO action_infos[XR_ACTION_COUNT] = {
     {"grip_pose", "Grip Pose", XR_ACTION_TYPE_POSE_INPUT},
+    {"aim_pose", "Aim Pose", XR_ACTION_TYPE_POSE_INPUT},
     {"thumbstick", "Thumbstick", XR_ACTION_TYPE_VECTOR2F_INPUT},
     {"trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT},
     {"grip", "Grip", XR_ACTION_TYPE_FLOAT_INPUT},
@@ -127,6 +129,7 @@ typedef struct PLATFORM_XR_STATE {
     XrAction actions[XR_ACTION_COUNT];
     XrPath hand_paths[XR_HAND_COUNT];
     XrSpace hand_spaces[XR_HAND_COUNT];
+    XrSpace aim_spaces[XR_HAND_COUNT];
 
     // Current frame.
     b8 frame_begun;
@@ -348,6 +351,8 @@ static b8 create_actions(void) {
     const XR_BINDING oculus_touch[] = {
         {XR_ACTION_GRIP_POSE, "/user/hand/left/input/grip/pose"},
         {XR_ACTION_GRIP_POSE, "/user/hand/right/input/grip/pose"},
+        {XR_ACTION_AIM_POSE, "/user/hand/left/input/aim/pose"},
+        {XR_ACTION_AIM_POSE, "/user/hand/right/input/aim/pose"},
         {XR_ACTION_THUMBSTICK, "/user/hand/left/input/thumbstick"},
         {XR_ACTION_THUMBSTICK, "/user/hand/right/input/thumbstick"},
         {XR_ACTION_TRIGGER, "/user/hand/left/input/trigger/value"},
@@ -368,6 +373,8 @@ static b8 create_actions(void) {
     const XR_BINDING valve_index[] = {
         {XR_ACTION_GRIP_POSE, "/user/hand/left/input/grip/pose"},
         {XR_ACTION_GRIP_POSE, "/user/hand/right/input/grip/pose"},
+        {XR_ACTION_AIM_POSE, "/user/hand/left/input/aim/pose"},
+        {XR_ACTION_AIM_POSE, "/user/hand/right/input/aim/pose"},
         {XR_ACTION_THUMBSTICK, "/user/hand/left/input/thumbstick"},
         {XR_ACTION_THUMBSTICK, "/user/hand/right/input/thumbstick"},
         {XR_ACTION_TRIGGER, "/user/hand/left/input/trigger/value"},
@@ -387,6 +394,8 @@ static b8 create_actions(void) {
     const XR_BINDING htc_vive[] = {
         {XR_ACTION_GRIP_POSE, "/user/hand/left/input/grip/pose"},
         {XR_ACTION_GRIP_POSE, "/user/hand/right/input/grip/pose"},
+        {XR_ACTION_AIM_POSE, "/user/hand/left/input/aim/pose"},
+        {XR_ACTION_AIM_POSE, "/user/hand/right/input/aim/pose"},
         {XR_ACTION_THUMBSTICK, "/user/hand/left/input/trackpad"},
         {XR_ACTION_THUMBSTICK, "/user/hand/right/input/trackpad"},
         {XR_ACTION_TRIGGER, "/user/hand/left/input/trigger/value"},
@@ -400,10 +409,31 @@ static b8 create_actions(void) {
     };
     suggest_bindings("/interaction_profiles/htc/vive_controller", htc_vive, sizeof(htc_vive) / sizeof(htc_vive[0]));
 
+    // Windows Mixed Reality, also what Monado's simulator pretends to be. No buttons besides the menu.
+    const XR_BINDING mixed_reality[] = {
+        {XR_ACTION_GRIP_POSE, "/user/hand/left/input/grip/pose"},
+        {XR_ACTION_GRIP_POSE, "/user/hand/right/input/grip/pose"},
+        {XR_ACTION_AIM_POSE, "/user/hand/left/input/aim/pose"},
+        {XR_ACTION_AIM_POSE, "/user/hand/right/input/aim/pose"},
+        {XR_ACTION_THUMBSTICK, "/user/hand/left/input/thumbstick"},
+        {XR_ACTION_THUMBSTICK, "/user/hand/right/input/thumbstick"},
+        {XR_ACTION_TRIGGER, "/user/hand/left/input/trigger/value"},
+        {XR_ACTION_TRIGGER, "/user/hand/right/input/trigger/value"},
+        {XR_ACTION_GRIP, "/user/hand/left/input/squeeze/click"},
+        {XR_ACTION_GRIP, "/user/hand/right/input/squeeze/click"},
+        {XR_ACTION_THUMBSTICK_CLICK, "/user/hand/left/input/thumbstick/click"},
+        {XR_ACTION_THUMBSTICK_CLICK, "/user/hand/right/input/thumbstick/click"},
+        {XR_ACTION_MENU, "/user/hand/left/input/menu/click"},
+        {XR_ACTION_MENU, "/user/hand/right/input/menu/click"},
+    };
+    suggest_bindings("/interaction_profiles/microsoft/motion_controller", mixed_reality, sizeof(mixed_reality) / sizeof(mixed_reality[0]));
+
     // Generic fallback every runtime supports.
     const XR_BINDING simple_controller[] = {
         {XR_ACTION_GRIP_POSE, "/user/hand/left/input/grip/pose"},
         {XR_ACTION_GRIP_POSE, "/user/hand/right/input/grip/pose"},
+        {XR_ACTION_AIM_POSE, "/user/hand/left/input/aim/pose"},
+        {XR_ACTION_AIM_POSE, "/user/hand/right/input/aim/pose"},
         {XR_ACTION_TRIGGER, "/user/hand/left/input/select/click"},
         {XR_ACTION_TRIGGER, "/user/hand/right/input/select/click"},
         {XR_ACTION_MENU, "/user/hand/left/input/menu/click"},
@@ -513,6 +543,10 @@ b8 platform_xr_session_create(const void* graphics_binding) {
         if (!xr_check(xrCreateActionSpace(state_ptr->session, &action_space_info, &state_ptr->hand_spaces[hand]), "xrCreateActionSpace")) {
             return false;
         }
+        action_space_info.action = state_ptr->actions[XR_ACTION_AIM_POSE];
+        if (!xr_check(xrCreateActionSpace(state_ptr->session, &action_space_info, &state_ptr->aim_spaces[hand]), "xrCreateActionSpace")) {
+            return false;
+        }
     }
 
     XrSessionActionSetsAttachInfo attach_info = {XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
@@ -538,6 +572,10 @@ void platform_xr_session_destroy(void) {
         if (state_ptr->hand_spaces[hand]) {
             xrDestroySpace(state_ptr->hand_spaces[hand]);
             state_ptr->hand_spaces[hand] = XR_NULL_HANDLE;
+        }
+        if (state_ptr->aim_spaces[hand]) {
+            xrDestroySpace(state_ptr->aim_spaces[hand]);
+            state_ptr->aim_spaces[hand] = XR_NULL_HANDLE;
         }
     }
     if (state_ptr->view_space) {
@@ -669,6 +707,7 @@ static void update_input(void) {
     for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) {
         INPUT_XR_CONTROLLER controller = {0};
         controller.active = locate(state_ptr->hand_spaces[hand], &controller.position, &controller.orientation);
+        controller.aim_active = locate(state_ptr->aim_spaces[hand], &controller.aim_position, &controller.aim_orientation);
         controller.thumbstick = action_vector2_get(XR_ACTION_THUMBSTICK, hand);
         controller.trigger = action_float_get(XR_ACTION_TRIGGER, hand);
         controller.grip = action_float_get(XR_ACTION_GRIP, hand);

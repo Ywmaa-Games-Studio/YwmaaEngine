@@ -8,7 +8,7 @@
 //   3. ui_host_system_end_frame (engine render loop, after the game's update): layout, draw data.
 //   4. The UI view draws ui_host_draw_layers_get().
 //
-// With no plugins, none of this does anything.
+// With no plugins and no panels, none of this does anything.
 
 #include "defines.h"
 #include "ui/ui_host.h"
@@ -45,6 +45,13 @@ YAPI void engine_ui_set(const char* names);
 
 // Loads and starts a UI plugin while the program runs.
 YAPI b8 ui_host_plugin_load(const char* name, i32 layer, const void* config);
+
+struct UI_WORLD_PANEL;
+struct UI_WORLD_PANEL_CONFIG;
+// Makes a panel in the 3D world with one more instance of a UI plugin, also of one that isn't on the screen: see ui/ui_world_panel.h.
+YAPI struct UI_WORLD_PANEL* ui_host_panel_load(const char* name, const struct UI_WORLD_PANEL_CONFIG* config, const void* plugin_config);
+// True while this XR hand (E_XR_HAND) points at a panel: its trigger and thumbstick belong to the UI, and the game should ignore them.
+YAPI b8 ui_host_xr_hand_on_panel(u32 hand);
 
 // Lets a plugin draw with a texture of the engine, such as a font atlas. The map must have its
 // resources acquired, and outlive its use.

@@ -1,4 +1,5 @@
 #include "ui_host.h"
+#include "ui_world_panel.h"
 
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -56,6 +57,8 @@ void ui_host_destroy(UI_HOST* host) {
     if (!host) return;
     UI_HOST* previous = g_host;
     g_host = host;
+    if (host->building_panel) ui_world_panel_end(host->building_panel);
+    while (host->panel_count) ui_world_panel_destroy(host->panels[host->panel_count - 1]);
     while (host->plugin_count) {
         u32 last = 0;
         for (u32 i = 1; i < host->plugin_count; ++i) {
@@ -75,9 +78,8 @@ UI_HOST* ui_host_get_current(void) {
     return g_host;
 }
 
-b8 ui_host_plugin_add(const UI_PLUGIN* plugin, i32 layer, const void* config) {
-    UI_HOST* host = g_host;
-    if (!host || !plugin || !plugin->name) return false;
+b8 ui_host_plugin_check(const UI_PLUGIN* plugin) {
+    if (!plugin || !plugin->name) return false;
     if (plugin->api_version != UI_PLUGIN_API_VERSION) {
         PRINT_ERROR("UI plugin '%s' was built for version %u of the plugin API; this is version %u.", plugin->name, plugin->api_version, UI_PLUGIN_API_VERSION);
         return false;
@@ -86,6 +88,12 @@ b8 ui_host_plugin_add(const UI_PLUGIN* plugin, i32 layer, const void* config) {
         PRINT_ERROR("UI plugin '%s' lacks a function that isn't optional.", plugin->name);
         return false;
     }
+    return true;
+}
+
+b8 ui_host_plugin_add(const UI_PLUGIN* plugin, i32 layer, const void* config) {
+    UI_HOST* host = g_host;
+    if (!host || !ui_host_plugin_check(plugin)) return false;
     if (host->in_frame || host->plugin_count >= UI_HOST_MAX_PLUGINS || ui_host_plugin_get(plugin->name)) {
         PRINT_ERROR("UI plugin '%s' can't be added: %s.", plugin->name,
                     host->in_frame ? "a UI frame is being built" : host->plugin_count >= UI_HOST_MAX_PLUGINS ? "there are too many" : "it already runs");
@@ -144,20 +152,29 @@ static void keyboard_release(UI_HOST_PLUGIN* entry) {
     entry->wanted_keyboard = (plugin_wants(entry) & UI_WANT_KEYBOARD) != 0;
 }
 
+// All UIs from the bottom up: the panels, then the plugins on the screen.
+static u32 entry_count(const UI_HOST* host) {
+    return host->panel_count + host->plugin_count;
+}
+
+static UI_HOST_PLUGIN* entry_get(UI_HOST* host, u32 index) {
+    return index < host->panel_count ? &host->panels[index]->entry : host->plugins[index - host->panel_count];
+}
+
 // Gives the keyboard to the plugin that started wanting it since the last call, the topmost if several
 // did, and has the others let go.
 static void keyboard_update(UI_HOST* host) {
     u32 owner = 0, taker = 0;
-    for (u32 i = host->plugin_count; i > 0; --i) {
-        UI_HOST_PLUGIN* entry = host->plugins[i - 1];
+    for (u32 i = entry_count(host); i > 0; --i) {
+        UI_HOST_PLUGIN* entry = entry_get(host, i - 1);
         b8 wants = (plugin_wants(entry) & UI_WANT_KEYBOARD) != 0;
         if (wants && !entry->wanted_keyboard && !taker) taker = entry->id;
         if (wants && (!owner || entry->id == host->keyboard_owner)) owner = entry->id;
         entry->wanted_keyboard = wants;
     }
     host->keyboard_owner = taker ? taker : owner;
-    for (u32 i = 0; i < host->plugin_count; ++i) {
-        UI_HOST_PLUGIN* entry = host->plugins[i];
+    for (u32 i = 0; i < entry_count(host); ++i) {
+        UI_HOST_PLUGIN* entry = entry_get(host, i);
         if (entry->wanted_keyboard && entry->id != host->keyboard_owner) keyboard_release(entry);
     }
 }
@@ -179,21 +196,89 @@ static UI_HOST_PRESS* press_find(UI_HOST* host, u32 pointer_id) {
 
 // The plugin with the keyboard doesn't see presses elsewhere, so it is told here.
 static void press_takes_keyboard(UI_HOST* host, u32 press_owner) {
-    for (u32 i = 0; i < host->plugin_count; ++i) {
-        UI_HOST_PLUGIN* entry = host->plugins[i];
+    for (u32 i = 0; i < entry_count(host); ++i) {
+        UI_HOST_PLUGIN* entry = entry_get(host, i);
         if (entry->id == host->keyboard_owner && entry->id != press_owner) keyboard_release(entry);
     }
 }
 
-// Which plugins get this pointer, as a bit per index. Starts and ends presses.
+// The nearest panel a ray hits, and where.
+static UI_WORLD_PANEL* panel_at(UI_HOST* host, const UI_RAY* ray, Vector2* out_point, f32* out_distance) {
+    UI_WORLD_PANEL* nearest = 0;
+    for (u32 i = 0; i < host->panel_count; ++i) {
+        UI_WORLD_PANEL* panel = host->panels[i];
+        Vector2 point;
+        f32 distance;
+        if (panel->hidden || !panel->shown || !ui_world_panel_ray_point(panel, ray, &point, &distance) || (nearest && distance >= *out_distance)) continue;
+        if (point.x < 0.0f || point.y < 0.0f || point.x >= (f32)panel->config.width || point.y >= (f32)panel->config.height) continue;
+        // Rays go through where the panel is empty.
+        if (!panel->entry.plugin.contains_point(&panel->entry.plugin, point)) continue;
+        nearest = panel;
+        *out_point = point;
+        *out_distance = distance;
+    }
+    return nearest;
+}
+
+// Which panel a pointer's ray is for: the one it was pressed on, or the one it is on. out_distance: 0 if the ray left
+// the plane of the panel it was pressed on, and then out_point is outside.
+static UI_WORLD_PANEL* panel_route(UI_HOST* host, const UI_HOST_PRESS* press, const UI_RAY* ray, Vector2* out_point, f32* out_distance) {
+    if (!press) return ray ? panel_at(host, ray, out_point, out_distance) : 0;
+    for (u32 i = 0; press->owner && i < host->panel_count; ++i) {
+        UI_WORLD_PANEL* panel = host->panels[i];
+        if (panel->entry.id != press->owner) continue;
+        if (!ray || !ui_world_panel_ray_point(panel, ray, out_point, out_distance)) {
+            *out_point = (Vector2){{{-1.0f, -1.0f}}};
+            *out_distance = 0.0f;
+        }
+        return panel;
+    }
+    return 0;
+}
+
+static void panel_pointer_add(UI_WORLD_PANEL* panel, const UI_POINTER* pointer, Vector2 point) {
+    if (panel->pointer_count >= UI_MAX_POINTERS) return;
+    UI_POINTER* own = &panel->pointers[panel->pointer_count++];
+    *own = *pointer;
+    own->position = point;
+}
+
+static void press_begin(UI_HOST* host, const UI_POINTER* pointer, u32 owner, b8 cancelled) {
+    if (host->press_count >= UI_MAX_POINTERS) return;
+    // After a cancel, the button is still held from a press that is over: it belongs to nobody.
+    if (cancelled) owner = 0;
+    host->presses[host->press_count++] = (UI_HOST_PRESS){.pointer_id = pointer->id, .owner = owner, .seen = true};
+    if (!cancelled) press_takes_keyboard(host, owner);
+}
+
+// A ray of a controller: only panels get it.
+static void ray_route(UI_HOST* host, UI_HOST_RAY* ray, b8 cancelled) {
+    UI_HOST_PRESS* press = press_find(host, ray->pointer.id);
+    ray->panel = panel_route(host, press, &ray->ray, &ray->point, &ray->distance);
+    if (press) press->seen = ray->pointer.buttons != 0;
+    else if (ray->pointer.buttons) press_begin(host, &ray->pointer, ray->panel ? ray->panel->entry.id : 0, cancelled);
+    if (ray->panel) panel_pointer_add(ray->panel, &ray->pointer, ray->point);
+}
+
+// Which plugins on the screen get this pointer, as a bit per index. Starts and ends presses.
 static u32 pointer_route(UI_HOST* host, const UI_POINTER* pointer, b8 cancelled) {
     UI_HOST_PRESS* press = press_find(host, pointer->id);
     i32 hit = press ? -1 : plugin_at(host, pointer->position);
-    if (!press && pointer->buttons && host->press_count < UI_MAX_POINTERS) {
-        press = &host->presses[host->press_count++];
-        // After a cancel, the button is still held from a press that is over: it belongs to nobody.
-        *press = (UI_HOST_PRESS){.pointer_id = pointer->id, .owner = hit >= 0 && !cancelled ? host->plugins[hit]->id : 0};
-        if (!cancelled) press_takes_keyboard(host, press->owner);
+    UI_WORLD_PANEL* panel = 0;
+    if (host->panel_count && hit < 0) {
+        UI_RAY ray;
+        Vector2 point;
+        f32 distance;
+        b8 has_ray = host->ray_from_point && host->ray_from_point(pointer->position, &ray);
+        panel = panel_route(host, press, has_ray ? &ray : 0, &point, &distance);
+        if (panel) {
+            panel_pointer_add(panel, pointer, point);
+            host->pointer_on_panel = true;
+        }
+    }
+    if (!press && pointer->buttons) {
+        press_begin(host, pointer, hit >= 0 ? host->plugins[hit]->id : panel ? panel->entry.id : 0, cancelled);
+        press = press_find(host, pointer->id);
     }
     if (press) {
         press->seen = pointer->buttons != 0;  // released: it ends after this frame
@@ -207,9 +292,34 @@ static u32 pointer_route(UI_HOST* host, const UI_POINTER* pointer, b8 cancelled)
     return hit < 0 ? all : all & ~((1u << hit) - 1);
 }
 
+u32 ui_host_events_for(UI_HOST* host, const UI_HOST_PLUGIN* entry, u32 tab_target) {
+    u32 count = 0;
+    for (u32 e = 0; e < host->frame.event_count && count < UI_HOST_MAX_EVENTS; ++e) {
+        const UI_FRAME_EVENT* event = &host->frame.events[e];
+        b8 gets_it = entry->id == host->keyboard_owner ||
+                     event->type == UI_FRAME_EVENT_KEY_UP ||  // it may have seen the press before losing the keyboard
+                     (entry->id == tab_target && event->type == UI_FRAME_EVENT_KEY_DOWN && event->key == KEY_TAB);
+        if (gets_it) host->events[count++] = *event;
+    }
+    return count;
+}
+
+void ui_host_rays_set(const UI_HOST_RAY* rays, u32 count) {
+    if (!g_host) return;
+    g_host->ray_count = count < UI_MAX_POINTERS ? count : UI_MAX_POINTERS;
+    for (u32 i = 0; i < g_host->ray_count; ++i) g_host->rays[i] = rays[i];
+}
+
+const UI_HOST_RAY* ui_host_ray_get(u32 pointer_id) {
+    for (u32 i = 0; g_host && i < g_host->ray_count; ++i) {
+        if (g_host->rays[i].pointer.id == pointer_id) return &g_host->rays[i];
+    }
+    return 0;
+}
+
 void ui_host_frame_begin(const UI_FRAME_INPUT* input) {
     UI_HOST* host = g_host;
-    if (!host || !input || !host->plugin_count) return;
+    if (!host || !input || !entry_count(host)) return;
     if (host->in_frame) {
         PRINT_ERROR("ui_host_frame_begin called twice without ui_host_frame_end.");
         return;
@@ -217,12 +327,21 @@ void ui_host_frame_begin(const UI_FRAME_INPUT* input) {
     host->in_frame = true;
     host->redraw_delay = UI_HOST_DELAY_NONE;
     host->cursor = UI_CURSOR_DEFAULT;
+    host->frame = *input;
+    host->frame.frame_index = ++host->frame_count;
+    input = &host->frame;
+    host->pointer_on_panel = false;
+    for (u32 i = 0; i < host->panel_count; ++i) {
+        host->panels[i]->pointer_count = 0;
+        host->panels[i]->built = false;
+    }
 
     u32 pointer_count = input->pointer_count < UI_MAX_POINTERS ? input->pointer_count : UI_MAX_POINTERS;
     u32 targets[UI_MAX_POINTERS];
     if (input->pointers_cancelled) host->press_count = 0;
     for (u32 i = 0; i < host->press_count; ++i) host->presses[i].seen = false;
     for (u32 p = 0; p < pointer_count; ++p) targets[p] = pointer_route(host, &input->pointers[p], input->pointers_cancelled);
+    for (u32 r = 0; r < host->ray_count; ++r) ray_route(host, &host->rays[r], input->pointers_cancelled);
     u32 held = 0;
     for (u32 i = 0; i < host->press_count; ++i) {
         if (host->presses[i].seen) host->presses[held++] = host->presses[i];
@@ -244,15 +363,8 @@ void ui_host_frame_begin(const UI_FRAME_INPUT* input) {
             if (targets[p] & (1u << i)) host->pointers[own.pointer_count++] = input->pointers[p];
         }
         own.events = host->events;
-        own.event_count = 0;
+        own.event_count = ui_host_events_for(host, entry, tab_target);
         if (entry->id != host->keyboard_owner) own.composition_length = own.composition_cursor = 0;
-        for (u32 e = 0; e < input->event_count && own.event_count < UI_HOST_MAX_EVENTS; ++e) {
-            const UI_FRAME_EVENT* event = &input->events[e];
-            b8 gets_it = entry->id == host->keyboard_owner ||
-                         event->type == UI_FRAME_EVENT_KEY_UP ||  // it may have seen the press before losing the keyboard
-                         (entry->id == tab_target && event->type == UI_FRAME_EVENT_KEY_DOWN && event->key == KEY_TAB);
-            if (gets_it) host->events[own.event_count++] = *event;
-        }
         entry->plugin.frame_begin(&entry->plugin, &own);
     }
     keyboard_update(host);
@@ -263,6 +375,16 @@ void ui_host_frame_end(f64 time) {
     UI_HOST* host = g_host;
     if (!host || !host->in_frame) return;
     host->draw.count = 0;
+    if (host->building_panel) {
+        PRINT_ERROR("UI: a ui_world_panel_begin without ui_world_panel_end.");
+        ui_world_panel_end(host->building_panel);
+    }
+    for (u32 i = 0; i < host->panel_count; ++i) {
+        UI_WORLD_PANEL* panel = host->panels[i];
+        if (panel->built) continue;
+        panel->waiting_time += host->frame.delta_time;
+        if (panel->entry.wanted_keyboard) keyboard_release(&panel->entry);  // nothing it is typed into is there
+    }
     if (host->gui_target_depth || host->gui_window_depth) {
         PRINT_ERROR("UI: %u gui_target_push without a pop and %u gui_window_begin without an end this frame.", host->gui_target_depth, host->gui_window_depth);
         host->gui_target_depth = host->gui_window_depth = 0;
@@ -299,28 +421,43 @@ static b8 any_wants(u32 want) {
 }
 
 b8 ui_host_wants_pointer(void) {
-    return any_wants(UI_WANT_POINTER);
+    return any_wants(UI_WANT_POINTER) || (g_host && g_host->pointer_on_panel);
 }
 
 b8 ui_host_wants_keyboard(void) {
-    return any_wants(UI_WANT_KEYBOARD);
+    if (any_wants(UI_WANT_KEYBOARD)) return true;
+    for (u32 i = 0; g_host && i < g_host->panel_count; ++i) {
+        if (plugin_wants(&g_host->panels[i]->entry) & UI_WANT_KEYBOARD) return true;
+    }
+    return false;
 }
 
 b8 ui_host_contains_point(f32 x, f32 y) {
-    return g_host && plugin_at(g_host, (Vector2){{{x, y}}}) >= 0;
+    if (!g_host) return false;
+    Vector2 point = {{{x, y}}};
+    if (plugin_at(g_host, point) >= 0) return true;
+    UI_RAY ray;
+    f32 distance;
+    return g_host->panel_count && g_host->ray_from_point && g_host->ray_from_point(point, &ray) && panel_at(g_host, &ray, &point, &distance);
 }
 
 b8 ui_host_needs_frame(f64 time) {
     UI_HOST* host = g_host;
-    if (!host || !host->plugin_count) return false;
+    if (!host || !entry_count(host)) return false;
     return host->redraw_delay < UI_HOST_DELAY_NONE && time - host->last_frame_time >= host->redraw_delay;
 }
 //END Queries
 
 void ui_host_gpu_release(void) {
-    for (u32 i = 0; g_host && i < g_host->plugin_count; ++i) {
-        UI_PLUGIN* plugin = &g_host->plugins[i]->plugin;
+    for (u32 i = 0; g_host && i < entry_count(g_host); ++i) {
+        UI_PLUGIN* plugin = &entry_get(g_host, i)->plugin;
         if (plugin->gpu_release) plugin->gpu_release(plugin);
+    }
+    for (u32 i = 0; g_host && i < g_host->panel_count; ++i) {
+        UI_WORLD_PANEL* panel = g_host->panels[i];
+        if (g_host->panel_picture_destroy) g_host->panel_picture_destroy(panel);
+        ui_world_panel_drawn(panel);  // it names textures that are gone, too
+        panel->shown = false;
     }
     // The draw data may still name textures that are gone.
     if (g_host) g_host->draw.count = 0;
@@ -328,8 +465,8 @@ void ui_host_gpu_release(void) {
 
 b8 ui_host_gpu_rebuild(void) {
     b8 ok = true;
-    for (u32 i = 0; g_host && i < g_host->plugin_count; ++i) {
-        UI_PLUGIN* plugin = &g_host->plugins[i]->plugin;
+    for (u32 i = 0; g_host && i < entry_count(g_host); ++i) {
+        UI_PLUGIN* plugin = &entry_get(g_host, i)->plugin;
         if (plugin->gpu_rebuild && !plugin->gpu_rebuild(plugin)) {
             PRINT_ERROR("UI plugin '%s' failed to rebuild its GPU resources.", plugin->name);
             ok = false;

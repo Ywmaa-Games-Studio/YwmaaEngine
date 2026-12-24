@@ -382,6 +382,20 @@ YAPI TEXTURE* renderer_window_attachment_get(u8 index);
 YAPI TEXTURE* renderer_depth_attachment_get(u8 index);
 
 /**
+ * @brief Gets the matrices of the world view in the picture that is being drawn, which in a headset is one of an eye.
+ *
+ * @return True if the frame shows a world.
+ */
+b8 renderer_world_matrices_get(Matrice4* out_view, Matrice4* out_projection);
+
+/**
+ * @brief Gets the matrices that the camera of the world had in the last frame. In a headset, the tracking space's origin is there.
+ *
+ * @return True if the frame showed a world.
+ */
+YAPI b8 renderer_camera_matrices_get(Matrice4* out_view, Matrice4* out_projection);
+
+/**
  * @brief Returns a pointer to the HDR floating-point color render target for the given attachment index.
  *
  * @param index The index of the attachment to get. Must be within the range of window render target count.

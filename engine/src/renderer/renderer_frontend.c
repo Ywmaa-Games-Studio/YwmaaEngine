@@ -1,5 +1,6 @@
 #include "renderer_frontend.h"
 #include "renderer/render_graph.h"
+#include "renderer/views/render_view_ui_panels.h"
 #include <stdint.h>
 
 #include "core/logger.h"
@@ -112,6 +113,10 @@ typedef struct RENDERER_SYSTEM_STATE {
     RENDERPASS* open_pass;
     RENDER_TARGET* current_target;
     b8 post_timing_open;
+    // Of the world view in the picture that is being drawn, and as the camera of the last frame had them (without a headset's eyes).
+    b8 has_world_matrices, has_camera_matrices;
+    Matrice4 world_view, world_projection;
+    Matrice4 camera_view, camera_projection;
     SHADER* bound_shader;
     b8 viewport_valid;
     Vector4 bound_viewport;
@@ -572,7 +577,7 @@ static void renderer_post_timing_end(RENDERER_SYSTEM_STATE* state_ptr) {
     }
 }
 
-// The world's depth buffer is only needed after its pass to build the Hi-Z pyramid.
+// The world's depth buffer is only needed after its pass to build the Hi-Z pyramid, and for UI panels in the world.
 static void renderer_view_depth_store_set(const RENDER_VIEW* view, u8 attachment_index, b8 store) {
     for (u32 p = 0; p < view->renderpass_count; ++p) {
         if (attachment_index >= view->passes[p].render_target_count) {
@@ -621,7 +626,8 @@ static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_i
 
     if (exec->view_packet->view->type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-        b8 store_depth = gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled;
+        b8 store_depth = (gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled) ||
+                         render_view_ui_panels_visible(&exec->view_packet->view_matrix, &exec->view_packet->projection_matrix);
         renderer_view_depth_store_set(exec->view_packet->view, exec->attachment_index, store_depth);
         if (exec->first_packet) {
             renderer_view_depth_store_set(exec->first_packet->view, exec->attachment_index, store_depth);
@@ -1128,6 +1134,31 @@ static b8 renderer_bloom_passes_add(RENDER_GRAPH* graph, RENDERER_BLOOM_GRAPH_EX
     return true;
 }
 
+static const RENDER_VIEW_PACKET* world_packet_find(const RENDER_PACKET* packet) {
+    for (u32 i = 0; i < packet->view_count; ++i) {
+        const RENDER_VIEW_PACKET* view_packet = &packet->views[i];
+        if (!view_packet->view || view_packet->view->type != RENDERER_VIEW_KNOWN_TYPE_WORLD) continue;
+        return view_packet->projection_matrix.data[0] != 0.0f ? view_packet : 0;  // all 0: there is no world in this frame
+    }
+    return 0;
+}
+
+b8 renderer_world_matrices_get(Matrice4* out_view, Matrice4* out_projection) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->has_world_matrices) return false;
+    *out_view = state_ptr->world_view;
+    *out_projection = state_ptr->world_projection;
+    return true;
+}
+
+b8 renderer_camera_matrices_get(Matrice4* out_view, Matrice4* out_projection) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->has_camera_matrices) return false;
+    *out_view = state_ptr->camera_view;
+    *out_projection = state_ptr->camera_projection;
+    return true;
+}
+
 static b8 renderer_execute_views_via_graph(
     RENDERER_SYSTEM_STATE* state_ptr,
     RENDER_PACKET* packet,
@@ -1169,6 +1200,12 @@ static b8 renderer_execute_views_via_graph(
         {.state_ptr = state_ptr, .attachment_index = attachment_index, .subpass = 1},
     };
     u32 clamped_count = YMIN(view_count, RENDER_GRAPH_MAX_PASSES);
+    const RENDER_VIEW_PACKET* world = world_packet_find(packet);
+    state_ptr->has_world_matrices = world != 0;
+    if (world) {
+        state_ptr->world_view = world->view_matrix;
+        state_ptr->world_projection = world->projection_matrix;
+    }
 
     b8 hdr_active = false;
     for (u32 i = 0; i < clamped_count; ++i) {
@@ -1395,6 +1432,13 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
             // Skip rendering the frame and try again next time.
             return true;
         }
+    }
+
+    const RENDER_VIEW_PACKET* world = world_packet_find(packet);
+    state_ptr->has_camera_matrices = world != 0;
+    if (world) {
+        state_ptr->camera_view = world->view_matrix;
+        state_ptr->camera_projection = world->projection_matrix;
     }
 
     // call layers render before executing the frame

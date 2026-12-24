@@ -865,7 +865,9 @@ void ui_fonts_gpu_release(UI_FONTS* fonts) {
 
 b8 ui_fonts_gpu_rebuild(UI_FONTS* fonts) {
     b8 ok = true;
-    for (u32 i = 0; fonts && i < fonts->page_count; ++i) ok &= page_upload(fonts, fonts->pages[i]);
+    for (u32 i = 0; fonts && i < fonts->page_count; ++i) {
+        if (!fonts->pages[i]->texture) ok &= page_upload(fonts, fonts->pages[i]);
+    }
     return ok;
 }
 

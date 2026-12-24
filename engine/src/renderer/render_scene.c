@@ -16,6 +16,7 @@
 #include "resources/mesh.h"
 #include "resources/resource_types.h"
 #include "resources/skybox.h"
+#include "ui/ui_host.h"
 #include "systems/geometry_system.h"
 #include "systems/job_system.h"
 #include "systems/light_system.h"
@@ -1246,9 +1247,11 @@ b8 render_scene_build_packet(
         }
     }
 
-    // World view (also active when the 1M-cube stress scene is enabled without a loaded world file).
+    // World view (also active without a loaded world file for the 1M-cube stress scene and for UI panels).
     RENDERER_GRAPHICS_SETTINGS world_gfx = renderer_graphics_settings_get();
-    if ((scene->world_loaded || world_gfx.cube_stress_count > 0) && camera) {
+    const UI_HOST* ui_host = ui_host_get_current();
+    b8 has_panels = ui_host && ui_host->panel_count > 0;
+    if ((scene->world_loaded || world_gfx.cube_stress_count > 0 || has_panels) && camera) {
         scene_objects_refresh(scene);
         // Automatic culling uses this from the next frame on.
         renderer_scene_analysis_set(&scene->analysis);

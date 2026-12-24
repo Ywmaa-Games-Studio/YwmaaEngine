@@ -5,12 +5,15 @@
 //
 // Each frame the host calls frame_begin on every plugin, the game builds its UI by calling the UIs'
 // own functions, then the host calls frame_end and collects draw_data_get.
+//
+// A plugin can run several times: once on the screen, and in any number of panels in the world. Its functions
+// build into the current instance: the last one whose frame_begin was called.
 
 #include "defines.h"
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 3
+#define UI_PLUGIN_API_VERSION 4
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -77,6 +80,9 @@ typedef struct UI_FRAME_INPUT {
     const char* composition;  // UTF-8, valid during frame_begin
     u32 composition_length, composition_cursor;  // bytes
     f32 delta_time;     // seconds
+    // The same for all UIs of one frame, and never 0 from the host. Several instances of a plugin that share
+    // something, such as a glyph atlas, may only throw it away when this changes.
+    u64 frame_index;
 } UI_FRAME_INPUT;
 //END Input
 
@@ -264,6 +270,10 @@ typedef struct UI_PLUGIN {
     u32 api_version;  // UI_PLUGIN_API_VERSION
     const char* name;
     void* state;
+    // Set by the host before init: this instance is a panel in the world (ui_world_panel.h). There can be many, so
+    // it should start with little memory. Its frame is inside that of the instance on the screen, which must be the
+    // current one again after frame_end.
+    b8 is_panel;
 
     // host stays valid until shutdown. config is the plugin's own struct, or 0; it must be copied.
     b8 (*init)(struct UI_PLUGIN* self, const UI_HOST_API* host, const void* config);
@@ -271,8 +281,8 @@ typedef struct UI_PLUGIN {
 
     void (*frame_begin)(struct UI_PLUGIN* self, const UI_FRAME_INPUT* input);
     void (*frame_end)(struct UI_PLUGIN* self);
-    // What to draw after frame_end, or 0. Valid until the next frame_begin. Optional: a UI that shows
-    // itself (HTML) has nothing to draw.
+    // What to draw after frame_end, or 0. Valid until any instance of the plugin begins or ends a frame.
+    // Optional: a UI that shows itself (HTML) has nothing to draw.
     const UI_DRAW_DATA* (*draw_data_get)(struct UI_PLUGIN* self);
 
     u32 (*wants)(struct UI_PLUGIN* self);  // E_UI_WANT

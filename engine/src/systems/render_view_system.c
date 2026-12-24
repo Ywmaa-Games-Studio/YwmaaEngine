@@ -152,6 +152,7 @@ b8 render_view_system_create(const RENDER_VIEW_CONFIG* config) {
     } else if (config->type == RENDERER_VIEW_KNOWN_TYPE_UI) {
         view->on_packet_build = render_view_ui_on_packet_build;      // For building the packet
         view->on_packet_destroy = render_view_ui_on_packet_destroy;  // For destroying the packet.
+        view->on_prepare = render_view_ui_on_prepare;                // For work before the renderpass
         view->on_render = render_view_ui_on_render;                  // For rendering the packet
         view->on_create = render_view_ui_on_create;
         view->on_destroy = render_view_ui_on_destroy;

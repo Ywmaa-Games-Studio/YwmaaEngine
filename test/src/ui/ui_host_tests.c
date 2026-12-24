@@ -6,7 +6,9 @@
 #include <core/ymemory.h>
 #include <defines.h>
 #include <input/input.h>
+#include <math/ymath.h>
 #include <ui/ui_host.h>
+#include <ui/ui_world_panel.h>
 #ifdef YUI_YWMAA
 #include <ui/ui_core.h>
 #endif
@@ -449,6 +451,209 @@ static u8 core_several_pointers(void) {
 //END Several pointers in one UI
 #endif
 
+//START Panels in the world
+static u32 pictures_destroyed;
+
+static void test_picture_destroy(UI_WORLD_PANEL* panel) {
+    (void)panel;
+    pictures_destroyed++;
+}
+
+// The screen looks along -Z, straight on: pixel (400, 300) is x = 0, y = 0, and 100 pixels are one unit.
+static b8 test_ray(Vector2 point, UI_RAY* out_ray) {
+    *out_ray = (UI_RAY){.origin = {{{(point.x - 400.0f) / 100.0f, (300.0f - point.y) / 100.0f, 10.0f}}}, .direction = {{{0.0f, 0.0f, -1.0f}}}};
+    return true;
+}
+
+static void frame_panels(f32 x, f32 y, b8 down, const UI_FRAME_EVENT* event, UI_WORLD_PANEL* a, UI_WORLD_PANEL* b) {
+    UI_POINTER pointer = {.position = (Vector2){{{x, y}}}, .buttons = down ? UI_POINTER_BUTTON_LEFT : 0};
+    UI_FRAME_INPUT input = {.pointers = &pointer, .pointer_count = 1, .events = event, .event_count = event ? 1 : 0, .width = 800, .height = 600, .scale = 1.0f, .delta_time = 0.016f};
+    ui_host_frame_begin(&input);
+    UI_WORLD_PANEL* panels[2] = {a, b};
+    for (u32 i = 0; i < 2; ++i) {
+        if (panels[i] && ui_world_panel_begin(panels[i])) ui_world_panel_end(panels[i]);
+    }
+    ui_host_frame_end(1.0);
+}
+
+static u8 world_panel_placement(void) {
+    UI_WORLD_PANEL panel = {.config = {.width = 200, .height = 100, .world_width = 2.0f, .position = {{{5.0f, 1.0f, -3.0f}}}, .orientation = Quaternion_identity()}};
+    Vector2 point;
+    f32 distance;
+    UI_RAY ray = {.origin = {{{4.5f, 1.25f, 0.0f}}}, .direction = {{{0.0f, 0.0f, -1.0f}}}};
+    expect_to_be_true(ui_world_panel_ray_point(&panel, &ray, &point, &distance));
+    expect_float_to_be(50.0f, point.x);
+    expect_float_to_be(25.0f, point.y);
+    expect_float_to_be(3.0f, distance);
+    ray.direction = (Vector3){{{0.0f, 0.0f, 1.0f}}};
+    expect_to_be_false(ui_world_panel_ray_point(&panel, &ray, &point, &distance));  // away from it
+    ray.origin.z = -6.0f;
+    expect_to_be_false(ui_world_panel_ray_point(&panel, &ray, &point, &distance));  // from behind
+
+    // A quarter turn to the left, seen from above: the front looks along +X, and the picture's right is at -Z.
+    f32 half = Y_PI * 0.25f;
+    ui_world_panel_place(&panel, (Vector3){{{0.0f, 0.0f, 0.0f}}}, (Quaternion){{{0.0f, ysin(half), 0.0f, ycos(half)}}});
+    ray = (UI_RAY){.origin = {{{4.0f, 0.0f, -0.5f}}}, .direction = {{{-1.0f, 0.0f, 0.0f}}}};
+    expect_to_be_true(ui_world_panel_ray_point(&panel, &ray, &point, &distance));
+    expect_float_to_be(150.0f, point.x);
+    expect_float_to_be(50.0f, point.y);
+    Vector3 world = ui_world_panel_point(&panel, point);
+    expect_float_to_be(0.0f, world.x);
+    expect_float_to_be(-0.5f, world.z);
+    expect_float_to_be(1.0f, ui_world_panel_height(&panel));
+    return true;
+}
+
+static u8 world_panel_input(void) {
+    host_begin();
+    host.ray_from_point = test_ray;
+    host.panel_picture_destroy = test_picture_destroy;
+    pictures_destroyed = 0;
+    // A UI on the screen at 0..100, a panel in the middle, one behind it that is wider, both 200 pixels per unit.
+    const UI_RECT screen_rect = {0, 0, 100, 600}, all = {0, 0, 1000, 400};
+    static FAKE_UI near_ui, far_ui;
+    near_ui = far_ui = (FAKE_UI){.redraw_delay = -1.0f, .cursor = UI_CURSOR_HAND};
+    UI_PLUGIN screen_plugin = fake_plugin("lower", &lower), near_plugin = fake_plugin("panel", &near_ui), far_plugin = fake_plugin("panel", &far_ui);
+    expect_to_be_true(ui_host_plugin_add(&screen_plugin, 0, &screen_rect));
+    UI_WORLD_PANEL_CONFIG config = {.width = 400, .height = 400, .world_width = 2.0f, .scale = 1.5f};
+    UI_WORLD_PANEL* front = ui_world_panel_create(&near_plugin, &config, &all);
+    config = (UI_WORLD_PANEL_CONFIG){.width = 1000, .height = 400, .world_width = 5.0f, .position = {{{0.0f, 0.0f, -2.0f}}}};
+    UI_WORLD_PANEL* back = ui_world_panel_create(&far_plugin, &config, &all);
+    expect_to_be_true((front && back));
+    expect_to_be_true(front->entry.plugin.is_panel);
+
+    frame_panels(400, 300, false, 0, front, back);  // they have no picture yet, so nothing hits them
+    expect_should_be(0, near_ui.input.pointer_count);
+    expect_should_be(400, (u32)near_ui.input.width);
+    expect_float_to_be(1.5f, near_ui.input.scale);
+    expect_to_be_true((front->dirty && back->dirty));
+    frame_panels(400, 300, false, 0, front, back);
+    expect_should_be(1, near_ui.input.pointer_count);
+    expect_should_be(0, far_ui.input.pointer_count);  // the front one covers it
+    expect_float_to_be(200.0f, near_ui.pointers[0].position.x);
+    expect_to_be_true(ui_host_wants_pointer());
+    expect_to_be_true(ui_host_contains_point(400, 300));
+    expect_should_be(UI_CURSOR_HAND, applied_cursor);
+    frame_panels(600, 300, false, 0, front, back);
+    expect_should_be(0, near_ui.input.pointer_count);
+    expect_should_be(1, far_ui.input.pointer_count);
+    expect_float_to_be(900.0f, far_ui.pointers[0].position.x);
+    frame_panels(400, 550, false, 0, front, back);
+    expect_to_be_false(ui_host_wants_pointer());
+
+    // A press stays with its panel, also outside of it and over the screen's UI, and brings it the keyboard.
+    frame_panels(400, 300, true, 0, front, back);
+    frame_panels(50, 300, true, 0, front, back);
+    expect_should_be(1, near_ui.input.pointer_count);
+    expect_should_be(0, lower.input.pointer_count);
+    expect_float_to_be(-500.0f, near_ui.pointers[0].position.x);
+    frame_panels(400, 300, true, 0, front, back);
+    frame_panels(400, 300, false, 0, front, back);
+    expect_should_be(1, near_ui.clicks);
+    expect_to_be_true(ui_host_wants_keyboard());
+    UI_FRAME_EVENT typed = {.type = UI_FRAME_EVENT_CHAR, .codepoint = 'x'};
+    frame_panels(400, 550, false, &typed, front, back);
+    expect_should_be(1, near_ui.input.event_count);
+    expect_should_be(0, far_ui.input.event_count);
+    expect_should_be(0, lower.input.event_count);
+
+    // A press on the screen's UI takes it away. So does not building the panel.
+    frame_panels(50, 300, true, 0, front, back);
+    expect_should_be(1, near_ui.releases);
+    frame_panels(50, 300, false, 0, front, back);
+    frame_panels(400, 300, true, 0, front, back);
+    frame_panels(400, 300, false, 0, 0, back);
+    expect_should_be(2, near_ui.releases);
+    expect_to_be_false(ui_host_wants_keyboard());
+
+    // Time adds up while it isn't built.
+    frame_panels(400, 550, false, 0, front, back);
+    expect_float_to_be(0.032f, near_ui.input.delta_time);
+    ui_world_panel_show(front, false);
+    u32 frames = near_ui.frames;
+    frame_panels(400, 300, false, 0, front, back);
+    expect_should_be(frames, near_ui.frames);
+    expect_should_be(1, far_ui.input.pointer_count);
+
+    ui_world_panel_destroy(back);
+    expect_should_be(1, far_ui.shutdowns);
+    host_end();
+    expect_should_be(1, near_ui.shutdowns);
+    expect_should_be(2, pictures_destroyed);
+    return true;
+}
+
+// Two controllers, each on a panel of its own at the same time.
+static u8 world_panel_rays(void) {
+    host_begin();
+    const UI_RECT all = {0, 0, 400, 400};
+    static FAKE_UI uis[2];
+    UI_WORLD_PANEL* panels[2];
+    for (u32 i = 0; i < 2; ++i) {
+        uis[i] = (FAKE_UI){.redraw_delay = -1.0f};
+        UI_PLUGIN plugin = fake_plugin("panel", &uis[i]);
+        UI_WORLD_PANEL_CONFIG config = {.width = 400, .height = 400, .world_width = 1.0f, .position = {{{i * 2.0f, 0.0f, -1.0f}}}};
+        panels[i] = ui_world_panel_create(&plugin, &config, &all);
+    }
+    for (u32 f = 0; f < 4; ++f) {
+        UI_HOST_RAY rays[2] = {0};
+        for (u32 i = 0; i < 2; ++i) {
+            rays[i].pointer = (UI_POINTER){.id = 100 + i, .type = UI_POINTER_TYPE_RAY, .buttons = f == 2 ? UI_POINTER_BUTTON_LEFT : 0, .scroll = {{{0.0f, 0.5f * i}}}};
+            rays[i].ray = (UI_RAY){.origin = {{{i * 2.0f, 0.0f, 1.0f}}}, .direction = {{{0.0f, 0.0f, -1.0f}}}};
+        }
+        ui_host_rays_set(rays, 2);
+        frame_panels(0, 0, false, 0, panels[0], panels[1]);
+    }
+    for (u32 i = 0; i < 2; ++i) {
+        expect_should_be(1, uis[i].clicks);
+        expect_should_be(1, uis[i].input.pointer_count);
+        expect_should_be(100 + i, uis[i].pointers[0].id);
+        expect_float_to_be(200.0f, uis[i].pointers[0].position.x);
+        expect_float_to_be(0.5f * i, uis[i].pointers[0].scroll.y);
+        const UI_HOST_RAY* ray = ui_host_ray_get(100 + i);
+        expect_to_be_true((ray && ray->panel == panels[i]));
+        expect_float_to_be(2.0f, ray->distance);
+    }
+    expect_to_be_true(ui_host_ray_get(7) == 0);
+    expect_to_be_false(ui_host_wants_pointer());  // the mouse is somewhere else
+    host_end();
+    return true;
+}
+
+static u8 world_panel_redraw(void) {
+    host_begin();
+    const UI_RECT all = {0, 0, 400, 400};
+    static FAKE_UI ui;
+    ui = (FAKE_UI){.redraw_delay = -1.0f};
+    UI_PLUGIN plugin = fake_plugin("panel", &ui);
+    UI_WORLD_PANEL_CONFIG config = {.width = 400, .height = 400, .world_width = 1.0f};
+    UI_WORLD_PANEL* panel = ui_world_panel_create(&plugin, &config, &all);
+    frame_panels(0, 0, false, 0, panel, 0);
+    expect_to_be_true(panel->dirty);
+    expect_should_be(1, panel->drawing.command_count);
+    ui_world_panel_drawn(panel);
+    expect_to_be_true(panel->drawing_memory == 0);
+    frame_panels(0, 0, false, 0, panel, 0);
+    expect_to_be_false(panel->dirty);
+    ui.command.scissor.w = 7.0f;
+    frame_panels(0, 0, false, 0, panel, 0);
+    expect_to_be_true(panel->dirty);
+    expect_float_to_be(7.0f, panel->drawing.commands[0].scissor.w);
+    ui_world_panel_drawn(panel);
+    ui_world_panel_redraw(panel);
+    frame_panels(0, 0, false, 0, panel, 0);
+    expect_to_be_true(panel->dirty);
+    ui_world_panel_drawn(panel);
+    ui_host_gpu_release();
+    expect_should_be(1, ui.gpu_releases);
+    expect_to_be_true(ui_host_gpu_rebuild());
+    frame_panels(0, 0, false, 0, panel, 0);
+    expect_to_be_true(panel->dirty);
+    host_end();
+    return true;
+}
+//END Panels in the world
+
 static b8 test_builtin_create(void* out_interface) {
     expect_should_be(0, *(u32*)out_interface);  // cleared before it is filled
     *(u32*)out_interface = 42;
@@ -476,5 +681,9 @@ void ui_host_register_tests() {
 #ifdef YUI_YWMAA
     test_manager_register_test(core_several_pointers, "UI: several pointers, one at a time");
 #endif
+    test_manager_register_test(world_panel_placement, "World panel: where a ray hits it");
+    test_manager_register_test(world_panel_input, "World panel: mouse, keyboard, hiding and time");
+    test_manager_register_test(world_panel_rays, "World panel: two controllers on two panels");
+    test_manager_register_test(world_panel_redraw, "World panel: drawn only when it changes");
     test_manager_register_test(plugin_loader_builtin, "Plugin loader: compiled-in plugins");
 }

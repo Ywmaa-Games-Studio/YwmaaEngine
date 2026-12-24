@@ -14,37 +14,56 @@
 
 _Static_assert(sizeof(UI_MESH_VERTEX) == sizeof(ImDrawVert), "Dear ImGui's vertices are drawn as UI_MESH_VERTEX");
 
-typedef struct IMGUI_UI_STATE {
+// What all instances use together: the one on the screen, and the panels in the world. An instance's draw
+// data is used before the next instance's is built, so one set of arrays is enough.
+typedef struct IMGUI_UI_SHARED {
     const UI_HOST_API* host;
-    IMGUI_UI_CONFIG config;
-    ImGuiContext* context;
+    u32 instance_count;
+    ImFontAtlas* atlas;
+    i32 atlas_frame;
+    u64 frame_index;  // of the last frame the atlas has started
     void* font_file;
-    f32 scale;
-    b8 in_frame;
-    u32 frames_wanted;  // to draw without new input
-    b8 paste_wanted;    // Ctrl+V was pressed; its text arrives in a later frame
-    char* clipboard;    // the text Dear ImGui pastes from
-    // The one pointer Dear ImGui sees: the one that pressed first, until it is released.
-    u32 pointer_id;
-    b8 pointer_held;
-    UI_POINTER pointer;
-    // Draw data
-    UI_DRAW_DATA draw_data;
+    char* clipboard;  // the text Dear ImGui pastes from
     UI_MESH_VERTEX* vertices;
     u32 vertex_capacity;
     u32* indices;
     u32 index_capacity;
     UI_DRAW_COMMAND* commands;
     u32 command_capacity;
+} IMGUI_UI_SHARED;
+
+typedef struct IMGUI_UI_STATE {
+    IMGUI_UI_CONFIG config;
+    ImGuiContext* context;
+    b8 is_panel;
+    struct IMGUI_UI_STATE* outer;  // while a panel is built: the instance that was current before
+    f32 scale;
+    b8 in_frame;
+    u32 frames_wanted;  // to draw without new input
+    b8 paste_wanted;    // Ctrl+V was pressed; its text arrives in a later frame
+    // The one pointer Dear ImGui sees: the one that pressed first, until it is released.
+    u32 pointer_id;
+    b8 pointer_held;
+    UI_POINTER pointer;
+    UI_DRAW_DATA draw_data;
     // Common widgets: in a row, every widget but the first follows on the same line.
     b8 row_started[MAX_ROW_DEPTH];
     u32 row_depth;
 } IMGUI_UI_STATE;
 
-static IMGUI_UI_STATE* state_ptr = 0;
+static IMGUI_UI_SHARED shared;
+static IMGUI_UI_STATE* current = 0;  // the instance the ig* functions build into
+
+// Makes an instance the current one. Returns the one before.
+static IMGUI_UI_STATE* instance_enter(IMGUI_UI_STATE* state) {
+    IMGUI_UI_STATE* before = current;
+    current = state;
+    igSetCurrentContext(state ? state->context : 0);
+    return before;
+}
 
 b8 imgui_ui_running(void) {
-    return state_ptr && state_ptr->in_frame;
+    return current && current->in_frame;
 }
 
 //START Memory and clipboard
@@ -58,20 +77,20 @@ static void memory_free(void* memory, void* user_data) {
 
 static const char* clipboard_get(ImGuiContext* context) {
     (void)context;
-    return state_ptr->clipboard ? state_ptr->clipboard : "";
+    return shared.clipboard ? shared.clipboard : "";
 }
 
 static void clipboard_store(const char* text, u32 length) {
-    state_ptr->host->free(state_ptr->clipboard);
-    state_ptr->clipboard = state_ptr->host->allocate(length + 1);
-    if (!state_ptr->clipboard) return;
-    memcpy(state_ptr->clipboard, text, length);
-    state_ptr->clipboard[length] = 0;
+    shared.host->free(shared.clipboard);
+    shared.clipboard = shared.host->allocate(length + 1);
+    if (!shared.clipboard) return;
+    memcpy(shared.clipboard, text, length);
+    shared.clipboard[length] = 0;
 }
 
 static void clipboard_set(ImGuiContext* context, const char* text) {
     (void)context;
-    state_ptr->host->clipboard_set(text, (u32)strlen(text));
+    shared.host->clipboard_set(text, (u32)strlen(text));
 }
 //END Memory and clipboard
 
@@ -154,7 +173,7 @@ static void events_send(IMGUI_UI_STATE* state, ImGuiIO* io, const UI_FRAME_INPUT
                     // It wants the text at once, but the host's answer takes a while: press V when it is here.
                     if (io->WantTextInput) {
                         state->paste_wanted = true;
-                        state->host->clipboard_request();
+                        shared.host->clipboard_request();
                     }
                     break;
                 }
@@ -219,7 +238,7 @@ static b8 reserve(const UI_HOST_API* host, void** memory, u32* capacity, u32 cou
 }
 
 static void textures_update(const UI_HOST_API* host) {
-    ImVector_ImTextureDataPtr* textures = &igGetPlatformIO_Nil()->Textures;
+    ImVector_ImTextureDataPtr* textures = &shared.atlas->TexList;
     for (i32 i = 0; i < textures->Size; ++i) {
         ImTextureData* texture = textures->Data[i];
         UI_TEXTURE handle = (UI_TEXTURE)(uintptr_t)texture->TexID;
@@ -250,57 +269,57 @@ static f32 clamp(f32 value, f32 min, f32 max) {
 }
 
 static void draw_data_build(IMGUI_UI_STATE* state, const ImDrawData* source) {
-    const UI_HOST_API* host = state->host;
+    const UI_HOST_API* host = shared.host;
     UI_DRAW_DATA* out = &state->draw_data;
     *out = (UI_DRAW_DATA){.format = UI_VERTEX_FORMAT_MESH};
     if (!source || !source->Valid || source->TotalIdxCount <= 0) return;
     u32 command_count = 0;
     for (i32 i = 0; i < source->CmdLists.Size; ++i) command_count += (u32)source->CmdLists.Data[i]->CmdBuffer.Size;
-    if (!reserve(host, (void**)&state->vertices, &state->vertex_capacity, (u32)source->TotalVtxCount, sizeof(UI_MESH_VERTEX)) ||
-        !reserve(host, (void**)&state->indices, &state->index_capacity, (u32)source->TotalIdxCount, sizeof(u32)) ||
-        !reserve(host, (void**)&state->commands, &state->command_capacity, command_count, sizeof(UI_DRAW_COMMAND))) {
+    if (!reserve(host, (void**)&shared.vertices, &shared.vertex_capacity, (u32)source->TotalVtxCount, sizeof(UI_MESH_VERTEX)) ||
+        !reserve(host, (void**)&shared.indices, &shared.index_capacity, (u32)source->TotalIdxCount, sizeof(u32)) ||
+        !reserve(host, (void**)&shared.commands, &shared.command_capacity, command_count, sizeof(UI_DRAW_COMMAND))) {
         return;
     }
     for (i32 i = 0; i < source->CmdLists.Size; ++i) {
         const ImDrawList* list = source->CmdLists.Data[i];
-        memcpy(state->vertices + out->vertex_count, list->VtxBuffer.Data, sizeof(ImDrawVert) * (size_t)list->VtxBuffer.Size);
-        for (i32 k = 0; k < list->IdxBuffer.Size; ++k) state->indices[out->index_count + (u32)k] = list->IdxBuffer.Data[k];
+        memcpy(shared.vertices + out->vertex_count, list->VtxBuffer.Data, sizeof(ImDrawVert) * (size_t)list->VtxBuffer.Size);
+        for (i32 k = 0; k < list->IdxBuffer.Size; ++k) shared.indices[out->index_count + (u32)k] = list->IdxBuffer.Data[k];
         for (i32 c = 0; c < list->CmdBuffer.Size; ++c) {
             ImDrawCmd* command = &list->CmdBuffer.Data[c];
             if (command->UserCallback || !command->ElemCount) continue;  // callbacks would need the renderer
             f32 x0 = clamp((f32)(i32)command->ClipRect.x, 0.0f, source->DisplaySize.x), y0 = clamp((f32)(i32)command->ClipRect.y, 0.0f, source->DisplaySize.y);
             f32 x1 = clamp((f32)(i32)command->ClipRect.z, 0.0f, source->DisplaySize.x), y1 = clamp((f32)(i32)command->ClipRect.w, 0.0f, source->DisplaySize.y);
             if (x1 <= x0 || y1 <= y0) continue;
-            state->commands[out->command_count++] = (UI_DRAW_COMMAND){
+            shared.commands[out->command_count++] = (UI_DRAW_COMMAND){
                 .texture = (UI_TEXTURE)(uintptr_t)ImDrawCmd_GetTexID(command), .scissor = {x0, y0, x1 - x0, y1 - y0},
                 .vertex_offset = out->vertex_count + command->VtxOffset, .first_index = out->index_count + command->IdxOffset, .index_count = command->ElemCount};
         }
         out->vertex_count += (u32)list->VtxBuffer.Size;
         out->index_count += (u32)list->IdxBuffer.Size;
     }
-    out->vertices = state->vertices;
-    out->indices = state->indices;
-    out->commands = state->commands;
+    out->vertices = shared.vertices;
+    out->indices = shared.indices;
+    out->commands = shared.commands;
 }
 //END Drawing
 
 //START Common widgets
 // Call before each widget: puts it next to the last one inside a row.
 static void row_next(void) {
-    if (!state_ptr->row_depth || state_ptr->row_depth > MAX_ROW_DEPTH) return;
-    b8* started = &state_ptr->row_started[state_ptr->row_depth - 1];
+    if (!current->row_depth || current->row_depth > MAX_ROW_DEPTH) return;
+    b8* started = &current->row_started[current->row_depth - 1];
     if (*started) igSameLine(0.0f, -1.0f);
     *started = true;
 }
 
 // A widget with a hidden label takes the whole width; in a row it keeps the default one.
 static void width_next(const char* label) {
-    if (label[0] == '#' && label[1] == '#' && !state_ptr->row_depth) igSetNextItemWidth(-FLT_MIN);
+    if (label[0] == '#' && label[1] == '#' && !current->row_depth) igSetNextItemWidth(-FLT_MIN);
 }
 
 static b8 common_window_begin(UI_PLUGIN* self, const char* title, Vector2 position, Vector2 size, b8* open) {
     (void)self;
-    f32 scale = state_ptr->scale;
+    f32 scale = current->scale;
     if (position.x != 0.0f || position.y != 0.0f) igSetNextWindowPos((ImVec2_c){position.x * scale, position.y * scale}, ImGuiCond_FirstUseEver, (ImVec2_c){0.0f, 0.0f});
     igSetNextWindowSize((ImVec2_c){(size.x > 0.0f ? size.x : 360.0f) * scale, size.y > 0.0f ? size.y * scale : 0.0f}, ImGuiCond_FirstUseEver);
     if (igBegin(title, open, 0)) return true;
@@ -315,19 +334,19 @@ static void common_window_end(UI_PLUGIN* self) {
 
 static void common_row_begin(UI_PLUGIN* self) {
     (void)self;
-    if (state_ptr->row_depth < MAX_ROW_DEPTH) state_ptr->row_started[state_ptr->row_depth] = false;
-    state_ptr->row_depth++;
+    if (current->row_depth < MAX_ROW_DEPTH) current->row_started[current->row_depth] = false;
+    current->row_depth++;
 }
 
 static void common_row_end(UI_PLUGIN* self) {
     (void)self;
-    if (state_ptr->row_depth) state_ptr->row_depth--;
+    if (current->row_depth) current->row_depth--;
 }
 
 static void common_scroll_begin(UI_PLUGIN* self, const char* label, f32 height) {
     (void)self;
     row_next();
-    igBeginChild_Str(label, (ImVec2_c){0.0f, height * state_ptr->scale}, 0, 0);
+    igBeginChild_Str(label, (ImVec2_c){0.0f, height * current->scale}, 0, 0);
 }
 
 static void common_scroll_end(UI_PLUGIN* self) {
@@ -377,7 +396,7 @@ static void common_image(UI_PLUGIN* self, const char* label, UI_TEXTURE texture,
     (void)self;
     (void)label;
     row_next();
-    igImage((ImTextureRef_c){0, (ImTextureID)(uintptr_t)texture}, (ImVec2_c){width * state_ptr->scale, height * state_ptr->scale}, (ImVec2_c){0.0f, 0.0f}, (ImVec2_c){1.0f, 1.0f});
+    igImage((ImTextureRef_c){0, (ImTextureID)(uintptr_t)texture}, (ImVec2_c){width * current->scale, height * current->scale}, (ImVec2_c){0.0f, 0.0f}, (ImVec2_c){1.0f, 1.0f});
 }
 
 static void common_tooltip(UI_PLUGIN* self, const char* text) {
@@ -456,52 +475,95 @@ static void scale_apply(IMGUI_UI_STATE* state, f32 scale) {
     style->FontScaleDpi = scale;
 }
 
-static void plugin_gpu_release(UI_PLUGIN* self) {
-    IMGUI_UI_STATE* state = self->state;
-    igSetCurrentContext(state->context);
-    ImVector_ImTextureDataPtr* textures = &igGetPlatformIO_Nil()->Textures;
+static void textures_release(void) {
+    ImVector_ImTextureDataPtr* textures = &shared.atlas->TexList;
     for (i32 i = 0; i < textures->Size; ++i) {
         ImTextureData* texture = textures->Data[i];
         if (!texture->TexID) continue;
-        state->host->texture_destroy((UI_TEXTURE)(uintptr_t)texture->TexID);
+        shared.host->texture_destroy((UI_TEXTURE)(uintptr_t)texture->TexID);
         ImTextureData_SetTexID(texture, 0);
         // Dear ImGui asks for it again in the next frame, and has kept the pixels.
         ImTextureData_SetStatus(texture, ImTextureStatus_Destroyed);
     }
-    state->draw_data = (UI_DRAW_DATA){.format = UI_VERTEX_FORMAT_MESH};
+}
+
+static void plugin_gpu_release(UI_PLUGIN* self) {
+    textures_release();  // does nothing when another instance has already done it
+    ((IMGUI_UI_STATE*)self->state)->draw_data = (UI_DRAW_DATA){.format = UI_VERTEX_FORMAT_MESH};
+}
+
+static void shared_release(void) {
+    if (--shared.instance_count) return;
+    const UI_HOST_API* host = shared.host;
+    if (shared.atlas) {
+        textures_release();
+        ImFontAtlas_destroy(shared.atlas);
+    }
+    if (shared.font_file) host->font_file_free(shared.font_file);
+    host->free(shared.clipboard);
+    host->free(shared.vertices);
+    host->free(shared.indices);
+    host->free(shared.commands);
+    memset(&shared, 0, sizeof(shared));
+}
+
+// The first instance chooses the font.
+static b8 shared_acquire(const UI_HOST_API* host, const IMGUI_UI_CONFIG* config) {
+    if (shared.instance_count && shared.host != host) {
+        host->log(UI_LOG_ERROR, "imgui_ui: it already runs in another UI host.");
+        return false;
+    }
+    if (shared.instance_count++) return true;
+    shared.host = host;
+    igSetAllocatorFunctions(memory_allocate, memory_free, (void*)host);
+    shared.atlas = ImFontAtlas_ImFontAtlas();
+    if (!shared.atlas) {
+        shared_release();
+        return false;
+    }
+    if (config->font) {
+        u64 size = 0;
+        shared.font_file = host->font_file_load(config->font, &size);
+        if (shared.font_file) {
+            ImFontConfig* font_config = ImFontConfig_ImFontConfig();
+            font_config->FontDataOwnedByAtlas = false;
+            ImFontAtlas_AddFontFromMemoryTTF(shared.atlas, shared.font_file, (i32)size, config->font_size > 0.0f ? config->font_size : 16.0f, font_config, 0);
+            ImFontConfig_destroy(font_config);
+        } else {
+            host->log(UI_LOG_WARNING, "imgui_ui: its font could not be loaded, using the built-in one.");
+        }
+    }
+    if (!shared.font_file) ImFontAtlas_AddFontDefault(shared.atlas, 0);
+    return true;
 }
 
 static void plugin_shutdown(UI_PLUGIN* self) {
     IMGUI_UI_STATE* state = self->state;
     if (!state) return;
-    const UI_HOST_API* host = state->host;
-    if (state->context) {
-        plugin_gpu_release(self);
-        igDestroyContext(state->context);
-    }
-    if (state->font_file) host->font_file_free(state->font_file);
-    host->free(state->clipboard);
-    host->free(state->vertices);
-    host->free(state->indices);
-    host->free(state->commands);
-    state_ptr = 0;
+    if (state->context) igDestroyContext(state->context);  // the one that was current stays so, unless it is this one
+    if (current == state) current = 0;
     self->state = 0;
-    host->free(state);
+    shared.host->free(state);
+    shared_release();
 }
 
 static b8 plugin_init(UI_PLUGIN* self, const UI_HOST_API* host, const void* config) {
     IMGUI_UI_STATE* state = host->allocate(sizeof(IMGUI_UI_STATE));
     if (!state) return false;
-    state->host = host;
     if (config) state->config = *(const IMGUI_UI_CONFIG*)config;
+    state->is_panel = self->is_panel;
+    if (!shared_acquire(host, &state->config)) {
+        host->free(state);
+        return false;
+    }
+    state->config.font = 0;  // the caller's string
     self->state = state;
-    state_ptr = state;
-    igSetAllocatorFunctions(memory_allocate, memory_free, (void*)host);
-    state->context = igCreateContext(0);
+    state->context = igCreateContext(shared.atlas);
     if (!state->context) {
         plugin_shutdown(self);
         return false;
     }
+    IMGUI_UI_STATE* before = instance_enter(state);
     ImGuiIO* io = igGetIO_Nil();
     io->IniFilename = 0;  // it would write a file next to the program
     io->LogFilename = 0;
@@ -513,28 +575,16 @@ static b8 plugin_init(UI_PLUGIN* self, const UI_HOST_API* host, const void* conf
     platform->Platform_SetClipboardTextFn = clipboard_set;
     platform->Platform_OpenInShellFn = 0;
 
-    f32 font_size = state->config.font_size;
-    if (state->config.font) {
-        u64 size = 0;
-        state->font_file = host->font_file_load(state->config.font, &size);
-        if (state->font_file) {
-            ImFontConfig* font_config = ImFontConfig_ImFontConfig();
-            font_config->FontDataOwnedByAtlas = false;
-            ImFontAtlas_AddFontFromMemoryTTF(io->Fonts, state->font_file, (i32)size, font_size > 0.0f ? font_size : 16.0f, font_config, 0);
-            ImFontConfig_destroy(font_config);
-        } else {
-            host->log(UI_LOG_WARNING, "imgui_ui: its font could not be loaded, using the built-in one.");
-        }
-    }
-    state->config.font = 0;  // the caller's string
-    if (!state->font_file) ImFontAtlas_AddFontDefault(io->Fonts, 0);
-    if (font_size > 0.0f) igGetStyle()->FontSizeBase = font_size;
+    if (state->config.font_size > 0.0f) igGetStyle()->FontSizeBase = state->config.font_size;
+    if (before) instance_enter(before);
     return true;
 }
 
 static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* input) {
     IMGUI_UI_STATE* state = self->state;
-    igSetCurrentContext(state->context);
+    state->outer = instance_enter(state);
+    if (input->frame_index != shared.frame_index || !input->frame_index) igImFontAtlasUpdateNewFrame(shared.atlas, ++shared.atlas_frame, true);
+    shared.frame_index = input->frame_index;
     f32 scale = state->config.scale > 0.0f ? state->config.scale : input->scale;
     scale_apply(state, scale > 0.0f ? scale : 1.0f);
     ImGuiIO* io = igGetIO_Nil();
@@ -566,23 +616,25 @@ static void plugin_frame_end(UI_PLUGIN* self) {
     IMGUI_UI_STATE* state = self->state;
     if (!state->in_frame) return;
     state->in_frame = false;
-    igSetCurrentContext(state->context);
+    instance_enter(state);
     igRender();
-    textures_update(state->host);
+    textures_update(shared.host);
     draw_data_build(state, igGetDrawData());
 
     ImGuiIO* io = igGetIO_Nil();
-    state->host->cursor_set(io->WantCaptureMouse ? cursor_from(igGetMouseCursor()) : UI_CURSOR_DEFAULT);
+    shared.host->cursor_set(io->WantCaptureMouse ? cursor_from(igGetMouseCursor()) : UI_CURSOR_DEFAULT);
     const ImGuiPlatformImeData* ime = &state->context->PlatformImeData;
     if (io->WantTextInput) {
-        state->host->text_input_set(&(UI_TEXT_INPUT_REQUEST){.caret = {ime->InputPos.x, ime->InputPos.y, state->scale, ime->InputLineHeight}});
+        shared.host->text_input_set(&(UI_TEXT_INPUT_REQUEST){.caret = {ime->InputPos.x, ime->InputPos.y, state->scale, ime->InputLineHeight}});
     }
     if (state->frames_wanted) {
         state->frames_wanted--;
-        state->host->redraw_request(0.0f);
+        shared.host->redraw_request(0.0f);
     } else if (io->WantTextInput) {
-        state->host->redraw_request(0.1f);  // the caret blinks
+        shared.host->redraw_request(0.1f);  // the caret blinks
     }
+    // The game goes on building the UI around the panel.
+    if (state->is_panel) instance_enter(state->outer);
 }
 
 static const UI_DRAW_DATA* plugin_draw_data_get(UI_PLUGIN* self) {
@@ -590,30 +642,30 @@ static const UI_DRAW_DATA* plugin_draw_data_get(UI_PLUGIN* self) {
 }
 
 static u32 plugin_wants(UI_PLUGIN* self) {
-    igSetCurrentContext(((IMGUI_UI_STATE*)self->state)->context);
-    const ImGuiIO* io = igGetIO_Nil();
+    const ImGuiIO* io = &((IMGUI_UI_STATE*)self->state)->context->IO;
     return (io->WantCaptureMouse ? UI_WANT_POINTER : 0) | (io->WantCaptureKeyboard || io->WantTextInput ? UI_WANT_KEYBOARD : 0);
 }
 
 static b8 plugin_contains_point(UI_PLUGIN* self, Vector2 point) {
-    igSetCurrentContext(((IMGUI_UI_STATE*)self->state)->context);
-    if (igGetTopMostPopupModal()) return true;  // it covers the whole window
-    ImGuiWindow *window = 0, *under_moving = 0;
-    igFindHoveredWindowEx((ImVec2_c){point.x, point.y}, false, &window, &under_moving);
+    IMGUI_UI_STATE* before = instance_enter(self->state);
+    ImGuiWindow *window = igGetTopMostPopupModal(), *under_moving = 0;  // a modal covers the whole window
+    if (!window) igFindHoveredWindowEx((ImVec2_c){point.x, point.y}, false, &window, &under_moving);
+    instance_enter(before);
     return window != 0;
 }
 
 static void plugin_keyboard_release(UI_PLUGIN* self) {
-    igSetCurrentContext(((IMGUI_UI_STATE*)self->state)->context);
+    IMGUI_UI_STATE* before = instance_enter(self->state);
     igClearActiveID();
     igClosePopupsExceptModals();
     ImGuiIO* io = igGetIO_Nil();
     ImGuiIO_ClearInputKeys(io);
     io->WantCaptureKeyboard = io->WantTextInput = false;  // otherwise true until the next frame
+    instance_enter(before);
 }
 
 b8 imgui_ui_create(void* out_interface) {
-    if (!out_interface || state_ptr) return false;  // Dear ImGui has one current context
+    if (!out_interface) return false;
     *(UI_PLUGIN*)out_interface = (UI_PLUGIN){
         .api_version = UI_PLUGIN_API_VERSION,
         .name = "imgui_ui",

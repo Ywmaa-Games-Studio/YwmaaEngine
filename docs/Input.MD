@@ -112,6 +112,10 @@ if (gestures.tap_count == 2) { /* double tap at gestures.position */ }
 
 The Settings window's "Gestures" button opens a window to try them in, and vibration.
 
+## XR controllers
+
+`input_get_xr_controller(hand, &controller)` gives a hand's grip pose, buttons, trigger, grip and thumbstick. `aim_position` and `aim_orientation` say where the hand points (along -Z), and are valid while `aim_active`. A hand that points at a UI panel in the world belongs to the panel: check `ui_host_xr_hand_on_panel(hand)` before using its trigger or thumbstick.
+
 ## Vibration
 
 ```c

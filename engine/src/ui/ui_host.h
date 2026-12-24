@@ -11,10 +11,14 @@
 //     while another taps a button.
 //   - One plugin at a time has the keyboard. It is told to let go when another takes it, or when a press
 //     lands anywhere else.
+//
+// The host also has panels: UIs in the 3D world (ui_world_panel.h). They are below everything on the screen. A pointer
+// that is on no UI of the screen points into the world with a ray.
 
 #include "ui_plugin.h"
 
 #define UI_HOST_MAX_PLUGINS 8
+#define UI_HOST_MAX_PANELS 64
 #define UI_HOST_MAX_EVENTS 1024  // on-screen keyboards correct a word with many keys at once
 #define UI_HOST_DELAY_NONE 1.0e30f
 #define UI_HOST_MAX_GUI_DEPTH 16
@@ -33,6 +37,23 @@ typedef struct UI_HOST_PRESS {
     b8 seen;    // in this frame's input
 } UI_HOST_PRESS;
 
+// A line into the world.
+typedef struct UI_RAY {
+    Vector3 origin;
+    Vector3 direction;  // length 1
+} UI_RAY;
+
+// An XR controller that points at panels, and what it points at.
+typedef struct UI_HOST_RAY {
+    UI_POINTER pointer;  // its position isn't used; its ID must not be that of a pointer on the screen
+    UI_RAY ray;
+    //START Set by ui_host_frame_begin
+    struct UI_WORLD_PANEL* panel;  // it is on, or was pressed on, or 0
+    Vector2 point;           // on the panel, in pixels of its picture
+    f32 distance;
+    //END Set by ui_host_frame_begin
+} UI_HOST_RAY;
+
 // What to draw, from bottom to top.
 typedef struct UI_DRAW_LAYERS {
     const UI_DRAW_DATA* layers[UI_HOST_MAX_PLUGINS];
@@ -49,6 +70,7 @@ typedef struct UI_HOST {
     u32 press_count;
     u32 keyboard_owner;  // UI_HOST_PLUGIN.id, or 0
     b8 in_frame;
+    u64 frame_count;
     E_UI_CURSOR cursor;  // asked for this frame
     b8 cursor_applied;   // the cursor's shape is a UI's choice
     f32 redraw_delay;
@@ -63,6 +85,19 @@ typedef struct UI_HOST {
     // Input for one plugin at a time.
     UI_POINTER pointers[UI_MAX_POINTERS];
     UI_FRAME_EVENT events[UI_HOST_MAX_EVENTS];
+    //START Panels
+    struct UI_WORLD_PANEL* panels[UI_HOST_MAX_PANELS];
+    u32 panel_count;
+    struct UI_WORLD_PANEL* building_panel;
+    UI_FRAME_INPUT frame;  // as given to ui_host_frame_begin
+    UI_HOST_RAY rays[UI_MAX_POINTERS];
+    u32 ray_count;
+    b8 pointer_on_panel;   // one of the screen
+    // Set these after ui_host_create if there are panels. The ray from a point on the screen into the world; false if
+    // there is no world. Without it, only ui_host_rays_set reaches panels.
+    b8 (*ray_from_point)(Vector2 point, UI_RAY* out_ray);
+    void (*panel_picture_destroy)(struct UI_WORLD_PANEL* panel);  // frees UI_WORLD_PANEL.picture; may be 0
+    //END Panels
 } UI_HOST;
 
 // allocate and free must be set. cursor_set and redraw_request are wrapped, so that several plugins can
@@ -80,7 +115,12 @@ YAPI b8 ui_host_plugin_remove(const char* name);
 YAPI UI_PLUGIN* ui_host_plugin_get(const char* name);
 YAPI u32 ui_host_plugin_count(void);
 
+// input's arrays must stay as they are until ui_host_frame_end.
 YAPI void ui_host_frame_begin(const UI_FRAME_INPUT* input);
+// The XR controllers that point into the world, from the next ui_host_frame_begin on.
+YAPI void ui_host_rays_set(const UI_HOST_RAY* rays, u32 count);
+// This frame's ray with this pointer ID, or 0. If it is on a panel, the game should ignore the controller's trigger and stick.
+YAPI const UI_HOST_RAY* ui_host_ray_get(u32 pointer_id);
 // time: seconds, on the clock ui_host_needs_frame gets.
 YAPI void ui_host_frame_end(f64 time);
 // From the last ui_host_frame_end; 0 when there is nothing to draw.
@@ -90,11 +130,17 @@ YAPI const UI_DRAW_LAYERS* ui_host_draw_layers_get(void);
 YAPI b8 ui_host_wants_pointer(void);
 // A UI has keyboard focus: typing belongs to it.
 YAPI b8 ui_host_wants_keyboard(void);
-// True if a UI is at this framebuffer pixel, as last drawn. Use it when a finger lands, which
+// True if a UI, or a panel in the world, is at this framebuffer pixel, as last drawn. Use it when a finger lands, which
 // ui_host_wants_pointer doesn't know about yet.
 YAPI b8 ui_host_contains_point(f32 x, f32 y);
 // True when a UI needs a frame with no new input, such as for an animation.
 YAPI b8 ui_host_needs_frame(f64 time);
+
+//START For ui_world_panel.c
+b8 ui_host_plugin_check(const UI_PLUGIN* plugin);
+// Fills host->events with those of the frame that are for this UI, and returns how many.
+u32 ui_host_events_for(UI_HOST* host, const UI_HOST_PLUGIN* entry, u32 tab_target);
+//END For ui_world_panel.c
 
 // Around a renderer rebuild or backend swap.
 YAPI void ui_host_gpu_release(void);

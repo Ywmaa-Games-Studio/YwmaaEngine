@@ -16,6 +16,7 @@
 #endif
 #include "game_touch_controls.h"
 #include "game_actions.h"
+#include "game_panels.h"
 #ifdef YUI_YWMAA
 #include <ui/ui_color_picker.h>
 #include "game_gestures.h"
@@ -78,6 +79,7 @@ typedef struct TESTBED_GAME_STATE {
     GAME_GESTURES_STATE gestures;
     EDITOR_MOCKUP_STATE editor_mockup;
 #endif
+    GAME_PANELS_STATE panels;
     b8 imgui_demo_open;
     b8 ui_dark_theme;
     b8 ui_state_initialized;

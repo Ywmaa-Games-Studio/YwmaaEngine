@@ -549,6 +549,10 @@ typedef struct INPUT_XR_CONTROLLER {
     /** @brief Grip pose in the XR tracking space (meters), same space as the head pose. */
     Vector3 position;
     Quaternion orientation;
+    /** @brief Where the controller points: along -Z of this pose. Same space; aim_active while it is tracked. */
+    b8 aim_active;
+    Vector3 aim_position;
+    Quaternion aim_orientation;
     /** @brief Thumbstick (or trackpad), -1..1 with +y forward/up. */
     Vector2 thumbstick;
     /** @brief Analog trigger and grip, 0..1. */

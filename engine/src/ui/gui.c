@@ -1,5 +1,6 @@
 #include "gui.h"
 #include "ui_host.h"
+#include "ui_world_panel.h"
 
 #include "core/ystring.h"
 
@@ -21,6 +22,9 @@ b8 gui_target_push(const char* plugin_name) {
     UI_HOST* host = ui_host_get_current();
     if (!host || !host->in_frame) return false;
     UI_PLUGIN* plugin = ui_host_plugin_get(plugin_name);
+    // Inside a panel its own plugin means the panel.
+    UI_PLUGIN* panel = host->building_panel ? &host->building_panel->entry.plugin : 0;
+    if (panel && plugin_name && strings_equal(panel->name, plugin_name)) plugin = panel;
     if (plugin && !plugin->common) plugin = 0;
     if (host->gui_target_depth < UI_HOST_MAX_GUI_DEPTH) host->gui_targets[host->gui_target_depth] = plugin;
     else plugin = 0;

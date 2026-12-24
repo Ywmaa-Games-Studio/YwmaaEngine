@@ -218,8 +218,13 @@ static void record_xr_controller(INPUT_WRITER* writer, E_XR_HAND hand, const INP
     input_stream_write_u8(writer, INPUT_RECORD_XR_CONTROLLER);
     input_stream_write_u8(writer, (u8)hand);
     input_stream_write_u8(writer, (c->active ? 1 : 0) | (c->primary_button ? 2 : 0) | (c->secondary_button ? 4 : 0) |
-                                      (c->thumbstick_click ? 8 : 0) | (c->menu_button ? 16 : 0));
+                                      (c->thumbstick_click ? 8 : 0) | (c->menu_button ? 16 : 0) | (c->aim_active ? 32 : 0));
     input_stream_write(writer, values, sizeof(values));
+    if (c->aim_active) {
+        const f32 aim[7] = {c->aim_position.x, c->aim_position.y, c->aim_position.z,
+                            c->aim_orientation.x, c->aim_orientation.y, c->aim_orientation.z, c->aim_orientation.w};
+        input_stream_write(writer, aim, sizeof(aim));
+    }
 }
 
 static void record_gamepad_connected(INPUT_WRITER* writer, u32 index, const INPUT_GAMEPAD_INFO* info) {
@@ -1420,6 +1425,13 @@ static b8 replay_feed(f32* out_delta_time) {
                 controller.thumbstick = (Vector2){{{v[7], v[8]}}};
                 controller.trigger = v[9];
                 controller.grip = v[10];
+                controller.aim_active = (flags & 32) != 0;
+                if (controller.aim_active) {
+                    f32 aim[7];
+                    input_stream_read(reader, aim, sizeof(aim));
+                    controller.aim_position = (Vector3){{{aim[0], aim[1], aim[2]}}};
+                    controller.aim_orientation = (Quaternion){{{aim[3], aim[4], aim[5], aim[6]}}};
+                }
                 if (!reader->failed) input_process_xr_controller((E_XR_HAND)hand, &controller);
             } break;
             case INPUT_RECORD_GAMEPAD_CONNECTED: {

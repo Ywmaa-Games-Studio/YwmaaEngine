@@ -590,6 +590,17 @@ Phone (Mali-G610, 2712×1220, CPU culling, 600 frames), old and new builds in tu
 - **A still camera costs about 0.5 ms more** on the phone, all of it in the world pass. Searching for the right cascade with fewer branches didn't help, so the cause may be the larger shadow maps rather than the search. Not looked into further.
 - Everything moving is not slower, although each cascade covers more.
 
+Quest 3S (both eyes, CPU culling, 1,800 frames, headset lying still on a table), two runs each in the order old, new, new, old. Times in ms:
+
+| Test | Frame p50 before / now | Cascades drawn per frame before / now |
+| --- | ---: | ---: |
+| Moving camera | 25.99, 26.05 / **25.45, 25.47** | 4 / 0.18 |
+| Still camera | 22.28, 22.19 / **24.68, 24.61** (slower) | 0–0.5 / 0 |
+
+- **A still camera is 2.4 ms slower on the Quest**, and that uses up most of the gain with a moving one: redrawing all four cascades cost 3.8 ms before. The cause isn't known. The world shader reads the shadows differently now (a search for the cascade, an array texture, larger maps), as on the phone. GPU times per pass don't work in VR yet, so it isn't proven that the time is lost there.
+- `--vulkan-legacy` with a still camera: 23.5 ms, against 24.6–24.8 with multi-draw (one run).
+- **Two earlier rounds didn't count:** in the first the headset was worn and looked elsewhere in each run, in the second the old build had an older UI.
+
 **Picture tests with a moving camera:** it moves and turns for 60 frames, then the picture has to match one with all shadows drawn anew. To be sure those are new, the sun also turns for a frame. Before that, a copy of the engine that never redrew for the camera passed, because its pictures to compare with were just as old. Now it fails 12 of 450 comparisons. A copy that redraws too late (at 3 times the margin) still passes, so the unit tests check that limit.
 
-**Checked:** 248 unit tests; the still pictures in a window are the same to the last bit, in VR 0.8% of a picture differs because of the fixed shadow; validation in all modes, also in VR; two backend swaps and two rebuilds without leaks; Windows, web and Android builds. Not run on the Quest.
+**Checked:** 248 unit tests; the still pictures in a window are the same to the last bit, in VR 0.8% of a picture differs because of the fixed shadow; validation in all modes, also in VR; two backend swaps and two rebuilds without leaks; Windows, web and Android builds. On the Quest both eyes show the scene.

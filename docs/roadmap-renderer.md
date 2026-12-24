@@ -99,7 +99,7 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 
 **Where it stands** (Sponza, Mali-G610 phone, 2712×1220, frame p50): 24.8 ms on Vulkan and WebGPU while nothing moves, 25.3 ms with a moving camera, which redraws a cascade in about every fifth frame, and about 35.5 ms when all shadows are redrawn (`shadow_draws=4` in the `[PERF]` line). Of Vulkan's GPU time, redrawing shadows takes 11 ms, the world 21 ms, bloom, tonemapping and UI 2.8 ms. That was with the smaller settings panel from before `6aac595`. The new one covers most of the phone's screen, and with it bloom, tonemapping and UI take 5.2 ms and the frame about 27 ms. So measure old and new builds with the same panel.
 
-Quest 3S (both eyes, frame p50): 29.7 ms with CPU culling, which the automatic mode picks, and 32.1 ms with GPU + Hi-Z. Shadows took about 10 ms of it when each eye drew its own; not measured since both share them and a cascade is kept while the head moves a little. 72 FPS needs 13.9 ms. Older, faster numbers don't count, because one eye was missing most of the scene ([history](renderer-history.md#culling-choice-on-quest-and-the-missing-eye)).
+Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks): 24.6 ms with a still camera and 25.5 ms with a moving one. Before cascades were kept for a moving camera it was 22.2 and 26.0 ms, so the still camera got slower (see step 1). Measured with the headset on a table, so don't compare with the older 29.7 ms (CPU culling) and 32.1 ms (GPU + Hi-Z). 72 FPS needs 13.9 ms. Older, faster numbers don't count, because one eye was missing most of the scene ([history](renderer-history.md#culling-choice-on-quest-and-the-missing-eye)).
 
 ## Next Steps, by Priority
 
@@ -107,16 +107,17 @@ Each step should fit in one session.
 
 ### 1. Shadow cache: objects move
 Cascades are kept while the camera moves ([history](renderer-history.md#shadow-cache-the-camera-moves)), but any changed object still redraws all four.
+- **First, a still camera got slower:** 22.2 → 24.6 ms on the Quest and about 0.5 ms on the phone ([measurements](renderer-history.md#shadow-cache-the-camera-moves)). Find out which part of reading the shadows costs it, by changing one at a time: the search for the cascade (`find_shadow_position()` in `shader.wgsl`), the array texture, or 1280×1280 instead of 1024×1024. On the phone, a search with fewer branches didn't help.
 - **Scope:** redraw only cascades that contain a changed object, both where it was and where it is now. Near cascades update every frame.
 - **Decision needed:** may distant shadows of moving objects lag by a few frames by default, with a setting to turn that off? Suggested: yes.
 - **Files:** `shadow_map.c` (`shadow_cache_outdated_cascades()`), `render_view_world.c`, `render_objects.c` and the Graphics settings in `testbed_lib/src/game_ui.c`.
-- **Done when:** one moving object in Sponza costs clearly less than redrawing everything; a scene where everything moves is not slower than before; no shadows stay behind when an object moves or disappears.
+- **Done when:** a still camera on the Quest is as fast as before (22.2 ms, same view); one moving object in Sponza costs clearly less than redrawing everything; a scene where everything moves is not slower than before; no shadows stay behind when an object moves or disappears.
 
 ### 2. VR bugs and follow-ups
 Do this before the other VR steps.
 - **Colors are too bright** (seen in Monado's simulator on PC): the headset's images use an sRGB format, which brightens what is written, but the shaders already write values ready for display (the desktop window uses a format without that). Write through a view without sRGB, or leave out one of the two conversions. Then save new pictures for the picture tests.
 - **Shine is slightly off** (known from the code, not seen): the shaders get the position of the camera instead of the position of each eye.
-- **Multi-draw is slower than one draw per object** in Sponza on Quest: 29.7 ms against 27.7 with `--no-mdi` and 26.2 with `--vulkan-legacy`, one run each for the last two. Find out why. Measure `--vulkan-legacy` again first: its shadow map was wrong then (nothing was drawn into it), which may have made it faster.
+- **Multi-draw is slower than one draw per object** in Sponza on Quest: 29.7 ms against 27.7 with `--no-mdi`, one run. Find out why. `--vulkan-legacy` is still faster now that its shadows are right: 23.5 ms against 24.6–24.8, one run with a still camera.
 - **Also:** GPU times per pass in stereo (only the total works today); the harmless `yvar 'vsync'` error at start; the launch that once ended right after `IDLE` (seen once, never again).
 - **Files:** `vulkan_xr.c`, `vulkan_backend.c`, `platform_xr.c`, `renderer_frontend.c`.
 - **Done when:** VR and desktop show the same colors, validation is clean in VR with Sponza, the `[PERF]` line shows shadow, world and post times on Quest, and ten launches in a row work.
@@ -319,7 +320,7 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 - **`apksigner`:** two at the same time can crash.
 - **Meshes imported before 2026-12-24 from glTF** have upside down textures, and wrong light if the file has no normals. Delete their `.y_mesh` files, so they are imported again.
 - **WGSL:** `select()` evaluates both sides, so branch around texture samples. Browsers are stricter than `naga`, so check new shaders in one.
-- **Testing on Quest:** the headset pauses the app or goes to sleep when it is taken off, so it has to be worn. Connecting the phone at the same time makes `adb` fail with "more than one device", so use `adb -s`.
+- **Testing on Quest:** the headset pauses the app or goes to sleep when it is taken off. To compare builds, don't wear it, because each run then looks elsewhere. Put it on a table, keep it awake with `adb shell am broadcast -a com.oculus.vrpowermanager.prox_close`, and afterwards go back to normal with `... -a com.oculus.vrpowermanager.automation_disable`. Compare a screenshot of each run. Connecting the phone at the same time makes `adb` fail with "more than one device", so use `adb -s`.
 
 ## Known Bugs
 

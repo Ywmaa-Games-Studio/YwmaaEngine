@@ -74,6 +74,19 @@ input_get_mouse_wheel_steps(&steps_x, &steps_y);  // whole steps only
 - Use whole steps for what goes one by one, such as switching weapons. The `mouse:wheel` binding does this by itself on button actions; `mouse:wheel_horizontal` is the other direction.
 - X11 gives whole steps only.
 
+## Touch
+
+```c
+INPUT_TOUCH touch;
+for (u32 i = 0; input_get_touch(i, &touch); ++i) { /* touch.id, touch.x, touch.y */ }
+```
+
+- Up to ten fingers on Android, the web, Windows and Wayland. A finger keeps its id until it lifts.
+- `EVENT_CODE_TOUCH_PRESSED`, `_MOVED` and `_RELEASED` also catch taps shorter than a frame.
+- The first finger also acts as the left mouse button, so what is made for a mouse works by touch.
+- When the system takes a touch over for a gesture of its own, `EVENT_CODE_INPUT_CANCELLED` comes before the release.
+- X11 turns the first finger into mouse input itself, and shows no touches.
+
 ## Mouse look
 
 ```c
@@ -161,4 +174,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads on Windows, macOS and Android, touch outside Android, typed text on Android, native pen tablets and IME.
+Gamepads on Windows, macOS and Android, typed text on Android, native pen tablets and IME.

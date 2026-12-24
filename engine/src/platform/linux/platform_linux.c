@@ -14,6 +14,7 @@
 
 #include "../platform.h"
 #include "platform_linux.h"
+#include "platform/platform_touch.h"
 #include "../platform_clipboard.h"
 
 // Linux platform layer - coordinator for Wayland/X11 fallback
@@ -1560,6 +1561,7 @@ typedef struct WAYLAND_PLATFORM_STATE {
     struct wl_seat* seat;
     struct wl_pointer* pointer;
     struct wl_keyboard* keyboard;
+    struct wl_touch* touch;
     struct wl_shm* shm;
     struct wl_cursor_theme* cursor_theme;
     struct wl_cursor* cursors[PLATFORM_CURSOR_COUNT];  // 0: not in the theme
@@ -2035,6 +2037,40 @@ static const struct wl_pointer_listener pointer_listener = {
     .axis_value120 = pointer_handle_axis_value120,
 };
 
+//START Wayland touch
+static void touch_handle_down(void* data, struct wl_touch* touch, uint32_t serial, uint32_t time, struct wl_surface* surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+    ((WAYLAND_PLATFORM_STATE*)data)->last_input_serial = serial;
+    platform_touch_pressed((u32)id, (i16)wl_fixed_to_int(x), (i16)wl_fixed_to_int(y));
+}
+static void touch_handle_up(void* data, struct wl_touch* touch, uint32_t serial, uint32_t time, int32_t id) {
+    ((WAYLAND_PLATFORM_STATE*)data)->last_input_serial = serial;
+    platform_touch_released((u32)id);
+}
+static void touch_handle_motion(void* data, struct wl_touch* touch, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y) {
+    platform_touch_moved((u32)id, (i16)wl_fixed_to_int(x), (i16)wl_fixed_to_int(y));
+}
+static void touch_handle_frame(void* data, struct wl_touch* touch) {}
+// For all fingers at once.
+static void touch_handle_cancel(void* data, struct wl_touch* wl_touch) {
+    INPUT_TOUCH touch;
+    // From the last: releasing one moves those after it. During a replay they aren't ours.
+    for (u32 i = input_get_touch_count(); i > 0; --i) {
+        if (input_get_touch(i - 1, &touch)) platform_touch_cancelled(touch.id);
+    }
+}
+static void touch_handle_shape(void* data, struct wl_touch* touch, int32_t id, wl_fixed_t major, wl_fixed_t minor) {}
+static void touch_handle_orientation(void* data, struct wl_touch* touch, int32_t id, wl_fixed_t orientation) {}
+static const struct wl_touch_listener touch_listener = {
+    .down = touch_handle_down,
+    .up = touch_handle_up,
+    .motion = touch_handle_motion,
+    .frame = touch_handle_frame,
+    .cancel = touch_handle_cancel,
+    .shape = touch_handle_shape,
+    .orientation = touch_handle_orientation,
+};
+//END Wayland touch
+
 // Seat capability handling
 static void seat_handle_capabilities(void* data, struct wl_seat* seat, uint32_t capabilities) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
@@ -2062,6 +2098,18 @@ static void seat_handle_capabilities(void* data, struct wl_seat* seat, uint32_t 
         wayland_mouse_unlock(state);
         wl_pointer_destroy(state->pointer);
         state->pointer = NULL;
+    }
+
+    // Handle touch capability
+    if (capabilities & WL_SEAT_CAPABILITY_TOUCH) {
+        if (!state->touch) {
+            state->touch = wl_seat_get_touch(seat);
+            wl_touch_add_listener(state->touch, &touch_listener, state);
+        }
+    } else if (state->touch) {
+        touch_handle_cancel(state, state->touch);
+        wl_touch_destroy(state->touch);
+        state->touch = NULL;
     }
 }
 
@@ -2398,6 +2446,10 @@ void platform_wayland_system_shutdown(void* platform_state) {
 
     if (state->pointer) {
         wl_pointer_destroy(state->pointer);
+    }
+
+    if (state->touch) {
+        wl_touch_destroy(state->touch);
     }
 
     if (state->seat) {

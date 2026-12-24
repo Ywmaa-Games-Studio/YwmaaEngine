@@ -477,7 +477,7 @@ void input_actions_held_set(void) {
 b8 input_needs_frame(void) {
     INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) return false;
-    if (state_ptr->xr_current.active || state_ptr->replaying || state_ptr->actions_held) return true;
+    if (state_ptr->xr_current.active || state_ptr->replaying || state_ptr->actions_held || state_ptr->touch_current.count) return true;
     if (state_ptr->mouse_locked && (state_ptr->mouse_motion.x != 0.0f || state_ptr->mouse_motion.y != 0.0f)) return true;
     for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
         if (gamepad_in_use(&state_ptr->gamepads_current[i], &state_ptr->gamepads_previous[i])) return true;
@@ -496,11 +496,17 @@ b8 input_needs_frame(void) {
     return false;
 }
 
-static void held_release(void) {
+void input_process_cancelled(void) {
     INPUT_STATE* state_ptr = state_for_input();
     if (!state_ptr) return;
     if (state_ptr->recording) input_stream_write_u8(&state_ptr->record, INPUT_RECORD_CANCELLED);
     state_event_fire(state_ptr, EVENT_CODE_INPUT_CANCELLED, (EVENT_CONTEXT){0});
+}
+
+static void held_release(void) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr) return;
+    input_process_cancelled();
     // Modifiers last, so release bindings such as Ctrl+S still see their modifier.
     for (u32 pass = 0; pass < 2; ++pass) {
         for (u32 key = 0; key < KEYS_MAX_KEYS; ++key) {

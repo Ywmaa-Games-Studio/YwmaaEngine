@@ -214,7 +214,7 @@ YAPI void input_tick_set(u64 tick);
 /**
  * @brief True when input needs the next frame to run even though nothing new arrived: an XR
  * session is running, a held key is due to repeat, a held key has a hold binding, an action is
- * held, a gamepad is in use, or the locked mouse moved. Idle
+ * held, a gamepad is in use, the locked mouse moved, or a finger is on the screen. Idle
  * rendering checks this before it skips a frame.
  */
 YAPI b8 input_needs_frame(void);
@@ -229,6 +229,8 @@ void input_actions_held_set(void);
  */
 YAPI void input_process_focus_lost(void);
 YAPI void input_process_focus_gained(void);
+/** @brief Sends EVENT_CODE_INPUT_CANCELLED: the releases that follow aren't clicks. */
+YAPI void input_process_cancelled(void);
 
 // keyboard input
 /**

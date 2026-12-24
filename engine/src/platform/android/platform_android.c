@@ -18,6 +18,7 @@
 #include "core/ymemory.h"
 #include "core/ystring.h"
 #include "platform/platform_clipboard.h"
+#include "platform/platform_touch.h"
 
 #include <android_native_app_glue.h>
 #include <jni.h>
@@ -68,8 +69,6 @@ typedef struct PLATFORM_STATE {
     i32 height;
     // Mouse buttons held during the last mouse motion event, to detect press/release changes.
     i32 mouse_button_state;
-    // The finger that also drives the emulated mouse, INVALID_ID when none.
-    u32 primary_touch_id;
     b8 quit_flagged;
 
     // Android input is read on its own thread and acknowledged right away, so a long frame
@@ -319,7 +318,6 @@ b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
     state_ptr = (PLATFORM_STATE*)state;
     yzero_memory(state_ptr, sizeof(PLATFORM_STATE));
     state_ptr->app = android_app_ptr;
-    state_ptr->primary_touch_id = INVALID_ID;
     state_ptr->app->userData = state_ptr;
     state_ptr->app->onAppCmd = handle_app_cmd;
 
@@ -556,62 +554,24 @@ static void process_mouse_buttons(i32 button_state) {
     }
 }
 
-// Moves the emulated mouse along with the primary (first) finger.
-static void process_primary_touch_as_mouse(const BUFFERED_INPUT_EVENT* event, u32 pointer_index, b8 is_release) {
-    input_process_mouse_move(event->pointers[pointer_index].x, event->pointers[pointer_index].y);
-    if (is_release) {
-        input_process_button(BUTTON_LEFT, false);
-        state_ptr->primary_touch_id = INVALID_ID;
-    }
-}
-
 static void process_touch_event(const BUFFERED_INPUT_EVENT* event, i32 action) {
+    // Every event carries all fingers on the screen.
+    for (u32 i = 0; i < event->pointer_count; ++i) {
+        platform_touch_moved(event->pointers[i].id, event->pointers[i].x, event->pointers[i].y);
+    }
+    // Only the finger at the action index went down or up.
+    u32 index = (event->action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
     switch (action) {
         case AMOTION_EVENT_ACTION_DOWN:
         case AMOTION_EVENT_ACTION_POINTER_DOWN:
+            if (index < event->pointer_count) platform_touch_pressed(event->pointers[index].id, event->pointers[index].x, event->pointers[index].y);
+            break;
         case AMOTION_EVENT_ACTION_UP:
-        case AMOTION_EVENT_ACTION_POINTER_UP: {
-            // Only the finger at the action index changed.
-            u32 index = (event->action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
-            if (index >= event->pointer_count) {
-                break;
-            }
-            u32 id = event->pointers[index].id;
-            i16 x = event->pointers[index].x;
-            i16 y = event->pointers[index].y;
-            b8 pressed = action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_POINTER_DOWN;
-
-            if (pressed) {
-                input_process_touch_pressed(id, x, y);
-                // The first finger also acts as the left mouse button.
-                if (action == AMOTION_EVENT_ACTION_DOWN) {
-                    state_ptr->primary_touch_id = id;
-                    process_primary_touch_as_mouse(event, index, false);
-                    input_process_button(BUTTON_LEFT, true);
-                }
-            } else {
-                input_process_touch_released(id, x, y);
-                if (id == state_ptr->primary_touch_id) {
-                    process_primary_touch_as_mouse(event, index, true);
-                }
-            }
-        } break;
-        case AMOTION_EVENT_ACTION_MOVE:
-            // Move events carry every finger on the screen.
-            for (u32 i = 0; i < event->pointer_count; ++i) {
-                input_process_touch_moved(event->pointers[i].id, event->pointers[i].x, event->pointers[i].y);
-                if (event->pointers[i].id == state_ptr->primary_touch_id) {
-                    process_primary_touch_as_mouse(event, i, false);
-                }
-            }
+        case AMOTION_EVENT_ACTION_POINTER_UP:
+            if (index < event->pointer_count) platform_touch_released(event->pointers[index].id);
             break;
         case AMOTION_EVENT_ACTION_CANCEL:
-            for (u32 i = 0; i < event->pointer_count; ++i) {
-                input_process_touch_released(event->pointers[i].id, event->pointers[i].x, event->pointers[i].y);
-                if (event->pointers[i].id == state_ptr->primary_touch_id) {
-                    process_primary_touch_as_mouse(event, i, true);
-                }
-            }
+            for (u32 i = 0; i < event->pointer_count; ++i) platform_touch_cancelled(event->pointers[i].id);
             break;
         default:
             break;

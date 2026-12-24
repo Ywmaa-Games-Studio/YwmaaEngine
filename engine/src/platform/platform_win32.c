@@ -17,6 +17,7 @@
 #include <windowsx.h>
 #include <stdlib.h>
 #include "platform/platform_clipboard.h"
+#include "platform/platform_touch.h"
 
 typedef struct WIN32_HANDLE_INFO {
     HINSTANCE h_instance;
@@ -758,6 +759,25 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             return 0;
 
         } break;
+        case WM_POINTERDOWN:
+        case WM_POINTERUPDATE:
+        case WM_POINTERUP:
+        case WM_POINTERCAPTURECHANGED: {
+            // Touch only. Handled here, Windows makes no mouse messages from it; pens and mice go on as before.
+            const u32 id = GET_POINTERID_WPARAM(w_param);
+            POINTER_INPUT_TYPE type;
+            if (!GetPointerType(id, &type) || type != PT_TOUCH) break;
+            if (msg == WM_POINTERCAPTURECHANGED || (msg == WM_POINTERUP && IS_POINTER_CANCELED_WPARAM(w_param))) {
+                platform_touch_cancelled(id);
+                return 0;
+            }
+            POINT point = {GET_X_LPARAM(l_param), GET_Y_LPARAM(l_param)};
+            ScreenToClient(hwnd, &point);
+            if (msg == WM_POINTERDOWN) platform_touch_pressed(id, (i16)point.x, (i16)point.y);
+            else platform_touch_moved(id, (i16)point.x, (i16)point.y);
+            if (msg == WM_POINTERUP) platform_touch_released(id);
+            return 0;
+        }
         case WM_SETFOCUS:
             input_process_focus_gained();
             return 0;

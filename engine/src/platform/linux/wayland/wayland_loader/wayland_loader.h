@@ -148,6 +148,7 @@ extern void WAYLAND_UnloadSymbols(void);
 #define wl_region_interface              (*WAYLAND_wl_region_interface)
 #define wl_pointer_interface             (*WAYLAND_wl_pointer_interface)
 #define wl_keyboard_interface            (*WAYLAND_wl_keyboard_interface)
+#define wl_touch_interface            (*WAYLAND_wl_touch_interface)
 #define wl_compositor_interface          (*WAYLAND_wl_compositor_interface)
 #define wl_output_interface              (*WAYLAND_wl_output_interface)
 #define wl_shm_interface                 (*WAYLAND_wl_shm_interface)

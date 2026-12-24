@@ -33,6 +33,7 @@
 #include "core/ythread.h"
 #include "core/ymutex.h"
 #include "platform/platform_clipboard.h"
+#include "platform/platform_touch.h"
 
 // Look the canvas up by this id: the page starts the module without a Module["canvas"].
 const char* web_canvas_name = "#RenderingSurface";
@@ -357,6 +358,25 @@ static EM_BOOL emscripten_mouse_button_callback(int eventType,const EmscriptenMo
     return pressed ? EM_TRUE : EM_FALSE;
 }
 
+// On the canvas. A finger keeps sending there until it lifts, wherever it goes.
+static bool touch_callback(int eventType, const EmscriptenTouchEvent* e, void* userData) {
+    for (int i = 0; i < e->numTouches; ++i) {
+        const EmscriptenTouchPoint* point = &e->touches[i];
+        if (!point->isChanged) continue;
+        const u32 id = (u32)point->identifier;
+        const i16 x = (i16)((point->clientX - state_ptr->canvas_left) * state_ptr->pixel_ratio);
+        const i16 y = (i16)((point->clientY - state_ptr->canvas_top) * state_ptr->pixel_ratio);
+        switch (eventType) {
+            case EMSCRIPTEN_EVENT_TOUCHSTART: platform_touch_pressed(id, x, y); break;
+            case EMSCRIPTEN_EVENT_TOUCHMOVE: platform_touch_moved(id, x, y); break;
+            case EMSCRIPTEN_EVENT_TOUCHEND: platform_touch_released(id); break;
+            case EMSCRIPTEN_EVENT_TOUCHCANCEL: platform_touch_cancelled(id); break;
+        }
+    }
+    // Handled: no scrolling or zooming of the page, and no mouse events made from it.
+    return true;
+}
+
 static EM_BOOL wheel_callback(int eventType, const EmscriptenWheelEvent *e, void *userData) {
     // Browsers don't tell a wheel from a touchpad. A wheel's step is about 100 pixels or 3 lines.
     f64 step = e->deltaMode == DOM_DELTA_PIXEL ? 100.0 : e->deltaMode == DOM_DELTA_LINE ? 3.0 : 0.125;
@@ -470,6 +490,10 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     // Presses and the wheel on the canvas only: over an HTML UI panel they belong to the panel
     // (clicks, text selection, scrolling).
     emscripten_set_wheel_callback(web_canvas_name, 0, EM_TRUE, wheel_callback);
+    emscripten_set_touchstart_callback(web_canvas_name, NULL, true, touch_callback);
+    emscripten_set_touchmove_callback(web_canvas_name, NULL, true, touch_callback);
+    emscripten_set_touchend_callback(web_canvas_name, NULL, true, touch_callback);
+    emscripten_set_touchcancel_callback(web_canvas_name, NULL, true, touch_callback);
     emscripten_set_mousedown_callback(web_canvas_name, NULL, EM_TRUE, emscripten_mouse_button_callback);
     web_pen_init();
 

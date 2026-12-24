@@ -8,6 +8,7 @@
 #include <core/ymemory.h>
 #include <core/ythread.h>
 #include <input/input.h>
+#include <platform/platform_touch.h>
 #include <input/input_record.h>
 #include <input/keymap.h>
 #include <platform/platform.h>
@@ -295,6 +296,50 @@ static u8 test_mouse_wheel(void) {
     return true;
 }
 
+static u8 test_touch_as_mouse(void) {
+    INPUT_STATE* state = input_state_create();
+    input_state_set_current(state);
+    i32 x, y;
+    platform_touch_pressed(5, 10, 20);
+    platform_touch_pressed(6, 100, 200);
+    expect_should_be(2, input_get_touch_count());
+    expect_to_be_true(input_is_button_pressed(BUTTON_LEFT));
+    expect_to_be_true(input_needs_frame());
+    // Only the first finger moves the mouse.
+    platform_touch_moved(6, 110, 210);
+    platform_touch_moved(5, 12, 22);
+    input_get_mouse_position(&x, &y);
+    expect_should_be(12, x);
+    expect_should_be(22, y);
+    platform_touch_released(5);
+    expect_should_be(1, input_get_touch_count());
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+    // The second doesn't take over, nor does a new one while it is down.
+    platform_touch_moved(6, 120, 220);
+    platform_touch_pressed(7, 1, 1);
+    input_get_mouse_position(&x, &y);
+    expect_should_be(12, x);
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+    platform_touch_released(7);
+    platform_touch_cancelled(6);
+    platform_touch_released(6);  // unknown by now
+    expect_should_be(0, input_get_touch_count());
+
+    platform_touch_pressed(8, 30, 40);
+    expect_to_be_true(input_is_button_pressed(BUTTON_LEFT));
+    platform_touch_cancelled(8);
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+    expect_to_be_false(input_needs_frame());
+
+    // Not while the mouse is locked.
+    input_process_mouse_locked(true);
+    platform_touch_pressed(9, 50, 60);
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+    platform_touch_released(9);
+    input_state_destroy(state);
+    return true;
+}
+
 static u8 test_separate_states(void) {
     input_begin();
     INPUT_STATE* own = input_state_get_current();
@@ -389,7 +434,7 @@ static void random_input(u32* seed) {
     for (u32 i = 0; i < count; ++i) {
         u32 value = random_next(seed);
         i16 x = (i16)(random_next(seed) % 2000), y = (i16)(random_next(seed) % 1000);
-        switch (random_next(seed) % 16) {
+        switch (random_next(seed) % 17) {
             case 0: case 1: input_process_key((E_KEYS)(KEY_A + value % 4), (value & 64) != 0); break;
             case 2: input_process_key(KEY_LSHIFT, (value & 64) != 0); break;
             case 3: input_process_button((E_BUTTONS)(value % 3), (value & 64) != 0); break;
@@ -401,6 +446,7 @@ static void random_input(u32* seed) {
             case 11: input_process_focus_gained(); break;
             case 13: input_process_mouse_motion((f32)x / 16.0f, (f32)y / -16.0f); break;
             case 15: input_process_mouse_wheel((f32)(value % 9) / 10.0f - 0.4f, (f32)(value % 13) / 5.0f - 1.2f); break;
+            case 16: input_process_cancelled(); break;
             case 14: input_process_mouse_locked((value & 64) != 0); break;
             case 12: {
                 INPUT_GAMEPAD_INFO info = {.vendor = INPUT_VENDOR_SONY};
@@ -691,6 +737,7 @@ void input_register_tests(void) {
     test_manager_register_test(test_needs_frame, "Input: held input keeps idle rendering awake");
     test_manager_register_test(test_pen_replaces_mouse, "Input: pen samples replace mouse samples");
     test_manager_register_test(test_mouse_wheel, "Input: fine and sideways scrolling");
+    test_manager_register_test(test_touch_as_mouse, "Input: the first finger also acts as the mouse");
     test_manager_register_test(test_mouse_motion, "Input: mouse movement, also while locked");
     test_manager_register_test(test_separate_states, "Input: separate states don't affect each other");
     test_manager_register_test(test_states_on_threads, "Input: each thread can use its own state");

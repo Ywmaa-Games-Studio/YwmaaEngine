@@ -60,7 +60,7 @@ The sections below are kept as they were written at the time. Keep in mind when 
 
 | Sub-phase | Commit | Summary |
 | --- | --- | --- |
-| **4a** | `21fc170` | Added [`render_graph.h`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.h) / [`render_graph.c`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_graph.c) (zero heap allocations, RAW/WAW/WAR edges, Kahn's topological sort, cycle detection, dead-pass culling, automatic pre-pass/epilogue barrier planning) and 4 unit tests (63/63 passing) |
+| **4a** | `21fc170` | Added [`render_graph.h`](../engine/src/renderer/render_graph.h) / [`render_graph.c`](../engine/src/renderer/render_graph.c) (zero heap allocations, RAW/WAW/WAR edges, Kahn's topological sort, cycle detection, dead-pass culling, automatic pre-pass/epilogue barrier planning) and 4 unit tests (63/63 passing) |
 | **4b** | `fb357ed` | Migrated `renderer_draw_frame()` (desktop and OpenXR per-eye) to execute `skybox`, `world`, `ui`, and `pick` views through `RENDER_GRAPH` via `renderer_execute_views_via_graph()` and exposed `renderer_frame_graph_get()` |
 | **4c** | `1581b16` | Added transient render-target pool (`RENDER_GRAPH_MAX_POOLED_TEXTURES`) keyed by `RHI_TEXTURE_DESC` with frame-lifetime aliasing, idle TTL eviction, resize/shutdown cleanup, and 3 new unit tests (66/66 passing) |
 

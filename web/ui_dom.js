@@ -332,6 +332,75 @@ Module['uiDom'] = (function () {
         sendToGame(Object.assign(new Event(e.type, { cancelable: true }), { scale, rotation, clientX, clientY }));
         if (e.type === 'gestureend') gestureTarget = null;
     }
+
+    // Two fingers on a box that zooms. The first two that land on it go to the canvas until one of them lifts.
+    let fingers = null;
+
+    function sendFingers(type) {
+        const canvas = document.getElementById('RenderingSurface');
+        if (!canvas) return;
+        const touches = fingers.list.map((f) => new Touch({ identifier: f.id, target: canvas, clientX: f.x, clientY: f.y }));
+        const remaining = type === 'touchstart' || type === 'touchmove' ? touches : [];
+        canvas.dispatchEvent(new TouchEvent(type, { touches: remaining, targetTouches: remaining, changedTouches: touches, cancelable: true }));
+    }
+
+    function onFingersStart(e) {
+        if (fingers) {
+            if (e.cancelable) e.preventDefault();
+            return;
+        }
+        // Not cancelable: the browser scrolls with the first one already.
+        if (e.touches.length !== 2 || !e.cancelable) return;
+        const list = [...e.touches].map((t) => ({ id: t.identifier, x: t.clientX, y: t.clientY, target: t.target }));
+        // By place, because what the first one landed on may be gone.
+        const boxes = list.map((f) => {
+            const target = document.elementFromPoint(f.x, f.y);
+            return target && root.contains(target) ? zoomTarget({ target, clientX: f.x, clientY: f.y }) : null;
+        });
+        if (!boxes[0] || boxes[0] !== boxes[1]) return;
+        e.preventDefault();
+        if (dragHandle) onPointerUp({ type: 'pointercancel' });  // what the first one dragged stays where it is
+        fingers = { list, box: boxes[0], last: null };
+        // On what they landed on: it still gets their events after it was removed, like a node that leaves the graph.
+        for (const f of list) {
+            f.target.addEventListener('touchmove', onFingersMove, { passive: false });
+            f.target.addEventListener('touchend', onFingersMove);
+            f.target.addEventListener('touchcancel', onFingersMove);
+        }
+        pushZoomOver(fingers.box);
+        sendFingers('touchstart');
+    }
+
+    function onFingersMove(e) {
+        if (!fingers || e === fingers.last) return;  // one can be inside the other
+        fingers.last = e;
+        if (e.cancelable) e.preventDefault();
+        let isMine = false;
+        for (const t of e.changedTouches) {
+            const f = fingers.list.find((finger) => finger.id === t.identifier);
+            if (!f) continue;
+            isMine = true;
+            f.x = t.clientX;
+            f.y = t.clientY;
+        }
+        if (!isMine) return;
+        pushZoomOver(fingers.box);
+        sendFingers(e.type);
+        if (e.type === 'touchmove') return;
+        for (const f of fingers.list) {
+            for (const type of ['touchmove', 'touchend', 'touchcancel']) f.target.removeEventListener(type, onFingersMove);
+        }
+        fingers = null;
+    }
+
+    // Only with something to zoom: the browser waits for this listener before it scrolls.
+    let fingersListened = false;
+
+    function fingersListen() {
+        if (fingersListened) return;
+        fingersListened = true;
+        root.addEventListener('touchstart', onFingersStart, { passive: false });
+    }
     //END Zoom
 
     function onWheel(e) {
@@ -1311,7 +1380,12 @@ Module['uiDom'] = (function () {
         if (flags & FLAG_MODAL) el.dataset.uiModal = '1'; else delete el.dataset.uiModal;
         if (flags & FLAG_POPUP) el.dataset.uiPopup = '1'; else delete el.dataset.uiPopup;
         if (flags & FLAG_TABS) el.dataset.uiTabs = '1'; else delete el.dataset.uiTabs;
-        if (flags & FLAG_ZOOM) el.dataset.uiZoom = '1'; else delete el.dataset.uiZoom;
+        if (flags & FLAG_ZOOM) {
+            el.dataset.uiZoom = '1';
+            fingersListen();
+        } else {
+            delete el.dataset.uiZoom;
+        }
         if (flags & FLAG_WINDOW) {
             el.dataset.uiWindow = '1';
             observeRect(el);  // resizing starts from its size

@@ -92,7 +92,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Viewport widget (`UI_ROLE_VIEWPORT`):** Embeddable scene viewport with `ResizeObserver` rect synchronization on HTML.
 - **Drag and drop:** Core-owned typed drag payloads and drop targets.
 - **Docking (`ui_dock.c`):** Panes in tabs and resizable splits. Tabs are dragged to other panes, to the sides of panes, or out into a window, and can be closed. Layouts are saved as text.
-- **Node graph (`ui_graph.c`):** Blender-style canvas, panned by dragging and zoomed around the pointer by wheel or touchpad pinch, with minor/major grid, zoom limits and pan clamping, off-screen node culling, draggable/collapsible nodes with colored headers, color-coded typed sockets, and interactive single-layer bezier wire connections (drag-to-connect and click-to-connect).
+- **Node graph (`ui_graph.c`):** Blender-style canvas, panned by dragging and zoomed around the pointer by wheel, touchpad pinch or two fingers, with minor/major grid, zoom limits and pan clamping, off-screen node culling, draggable/collapsible nodes with colored headers, color-coded typed sockets, and interactive single-layer bezier wire connections (drag-to-connect and click-to-connect).
 - **Color picker (`ui_color_picker.c`):** Inline widget and floating window with RGB/HSV conversion, hex formatting/parsing, layered SV square, Hue bar, optional checkerboard Alpha bar, preview swatch, RGB/HSV slider tabs, and preset swatches.
 
 ### Styling, Transitions & Navigation

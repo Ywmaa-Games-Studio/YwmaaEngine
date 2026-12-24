@@ -110,6 +110,7 @@ if (gestures.tap_count == 2) { /* double tap at gestures.position */ }
 - **Touchpad pinches** arrive as gestures too, at the mouse pointer: `touchpad` is true, and `finger_accept` is asked with where the mouse is. Two-finger scrolling stays the mouse wheel. `input_get_touchpad_pinch` has just the pinch.
   - Wayland and X11 (from XInput 2.4 on) give zoom, turn and movement; macOS and Safari zoom and turn. Windows and the other browsers give only zoom, and their pinch ends a quarter second after the last movement.
   - In HTML panels only widgets with `UI_BOX_FLAG_ZOOM` pass pinches on: the node graph, viewports, and canvases that set it. Over other panels nothing happens, and the page never zooms.
+  - Two fingers on a screen do the same there, but over other panels they zoom the page.
   - The UI gets pinches as well, for its own widgets: see "Zooming" in [UISystem.md](UISystem.md).
 - `input_get_touch_change` has just the fingers that landed and lifted this frame.
 

@@ -57,6 +57,11 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
         if (state->viewport_rect.w <= 0.0f) state->viewport_rect.w = 600.0f;
         if (state->viewport_rect.h <= 0.0f) state->viewport_rect.h = 300.0f;
         state->graph_screen_origin = (Vector2){{{box->rect.x, box->rect.y}}};
+        // A wire that the first of two zooming fingers began is dropped, not connected or cut.
+        if (context->fingers_ignored) {
+            if (state->prev_pointer_down) state->linking = false;
+            state->prev_pointer_down = false;
+        }
         // Previous frame ended a drag release without hitting a target socket: disconnect or cancel.
         if (state->linking && state->link_just_released && state->link_pointer_moved && !state->link_handled_this_frame) {
             if (state->link_from_was_linked && !state->link_from_is_output) {
@@ -116,14 +121,14 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
             state->panning = false;
         }
 
-        f32 factor;
-        if (ui_box_zoom(box, &factor)) {
-            f32 next_zoom = state->zoom * factor;
+        UI_ZOOM zoom;
+        if (ui_box_zoom(box, &zoom)) {
+            f32 next_zoom = state->zoom * zoom.factor;
             if (next_zoom < UI_GRAPH_MIN_ZOOM) next_zoom = UI_GRAPH_MIN_ZOOM;
             if (next_zoom > UI_GRAPH_MAX_ZOOM) next_zoom = UI_GRAPH_MAX_ZOOM;
-            Vector2 local = ui_box_local_pointer(box);  // what is under the pointer stays there
-            state->pan.x = local.x - (local.x - state->pan.x) * (next_zoom / state->zoom);
-            state->pan.y = local.y - (local.y - state->pan.y) * (next_zoom / state->zoom);
+            // What is under the pointer, or between the fingers, stays there.
+            state->pan.x = zoom.point.x - (zoom.point.x - zoom.pan.x - state->pan.x) * (next_zoom / state->zoom);
+            state->pan.y = zoom.point.y - (zoom.point.y - zoom.pan.y - state->pan.y) * (next_zoom / state->zoom);
             state->zoom = next_zoom;
         }
     }

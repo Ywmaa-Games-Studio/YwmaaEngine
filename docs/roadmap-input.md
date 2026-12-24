@@ -66,6 +66,8 @@ Actions, gestures, separate input states, recording and replay are the same code
 - Web: `web/ui_dom.js` sends pinches over a widget that zooms to the canvas as new events, so there is one way into the engine. Newer Safari versions may send a pinch as Ctrl+wheel, too; those are ignored while its own gesture goes on.
 - Web: the engine doesn't get Ctrl while an HTML element has focus, so `platform_web.c` keeps track of the key itself. Otherwise Ctrl+wheel would count as a pinch and zoom almost three times per step.
 - Headless Brave zooms the page by a touchpad pinch (`Input.synthesizePinchGesture` with `mouse`), seen in `visualViewport.scale`, but not by Ctrl+wheel. For that, check that the event was cancelled. For fingers, use `Input.dispatchTouchEvent`; the synthetic pinch does nothing there.
+- `Input.dispatchTouchEvent`: `touchEnd` takes the fingers that lift, not those that stay. Without any, all lift.
+- Web: an element that is removed keeps the events of the fingers on it, but they no longer reach its parents. Listen on what the finger landed on.
 - Browsers on computers also offer `navigator.vibrate`, which does nothing there.
 - Android calls Java through the helpers in `platform_android.h`. Input events arrive on their own thread and are copied to the game's.
 - Android sends nothing for what a gamepad does while the app has no focus, so its state is forgotten then.
@@ -122,11 +124,12 @@ Tests or builds pass, but nobody has used these on the real thing:
 - **Wayland input methods:** KDE and GNOME, IBus, Japanese, use with an Arabic layout. Fcitx 5 with Pinyin works on niri.
 - **X11 input methods:** IBus, Japanese. Fcitx 5 with Pinyin works in Xvfb with Openbox, also when it starts late, stops in the middle of a word and comes back.
 - **X11:** any real touchscreen, touchpad or tablet, a server with XInput older than 2.2 or without gestures, and window managers that take touches for themselves. Virtual ones work on Xorg: fine and whole wheel steps, two fingers, pinches, a pen and an eraser with pressure and tilt, unplugging in the middle of a stroke. Mouse lock, key repeat, input methods and file drops still work next to them, and without libXi the mouse works as before. In Xwayland only a real mouse was tried.
+- **Two fingers on the node graph and viewports:** a real phone, in a browser and in the Android app, and Safari on an iPhone, where the page might zoom along.
 - **Pens:** any real one. A virtual one works on Android 14 and on niri. On Wayland, KDE and GNOME weren't tried, nor a tablet with buttons of its own.
 
 ## Next steps
 
-In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, gamepads, input methods and pens on Windows, and steps 11 and 12 are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, gamepads, input methods and pens on Windows, and steps 11 to 13 are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
@@ -135,6 +138,7 @@ In the suggested order; steps 1 to 7, gamepads and pens on Android, input method
 | 10. Pen on macOS | **Needs a Mac and a tablet**, also to build |
 | 11. Gamepads without XInput on Windows | **Done**, in Wine with virtual ones |
 | 12. Web: pinches over HTML panels | **Done**, in Brave; Safari only with made-up events |
+| 13. Two fingers zoom graphs and viewports | **Done**, in Brave with simulated fingers |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
 
@@ -164,13 +168,18 @@ A virtual device sends the right events, but can't show how a real gamepad is ma
 
 ### 12. Web: pinches over HTML panels (done)
 
-- **Scope:** a touchpad pinch or Ctrl+wheel over the UI never zooms the page. The node graph and what a viewport shows zoom with it, around the pointer; over anything else nothing happens. The graph takes pinches on every platform. The browser's zoom by keyboard, normal scrolling, and fingers on a phone stay as they were.
+- **Scope:** a touchpad pinch or Ctrl+wheel over the UI never zooms the page. The node graph and what a viewport shows zoom with it, around the pointer; over anything else nothing happens. The graph takes pinches on every platform. The browser's zoom by keyboard and normal scrolling stay as they were.
 - **Files:** `web/ui_dom.js`, `platform_web.c`; `UI_POINTER.zoom` in `ui_plugin.h`, `ui_pointers.c` and `ui_host_system.c`; `UI_BOX_FLAG_ZOOM` and `ui_box_zoom` in `ywmaa_ui`, `ui_graph.c`; `ui_layout_tests.c`, `ui_html_tests.c`, `pen_tests.c`.
 - **Done when:** in Brave, pinches and Ctrl+wheel over the canvas, a panel, a list, the graph and a viewport leave the page's size alone, and the graph zooms by as much as the fingers do.
 
+### 13. Two fingers zoom graphs and viewports (done)
+
+- **Scope:** two fingers zoom and move the node graph on every platform, around the point between them; one finger moves it as before. What the first finger began is dropped: a node stays where it is, a wire is neither connected nor cut. In HTML panels, two fingers on a viewport reach the engine as on the canvas. Over other panels they still zoom the page, for those who need it larger.
+- **Files:** `ui_core.c` (`finger_zoom_update`), `ui_graph.c`, `web/ui_dom.js`; `ui_layout_tests.c`, `ui_html_tests.c`.
+- **Done when:** in Brave with simulated fingers, the graph zooms by as much as the fingers do and the page keeps its size, also when a node leaves the graph under a finger.
+
 ### Smaller, any time
 
-- Web on phones: two fingers should zoom the node graph and what a viewport shows. Now they only move the graph, and over a viewport they zoom the page.
 - Quest: hand tracking.
 - Windows: Nintendo gamepads. They have a protocol of their own and are ignored now.
 - Several windows: input per window, once the engine has them.

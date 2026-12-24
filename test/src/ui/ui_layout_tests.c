@@ -1392,6 +1392,101 @@ u8 ui_graph_zoom_input() {
     return true;
 }
 
+// A graph at 100, 50 with a node at 20, 20 in it, whose input is linked. Fingers with a negative x aren't there.
+static b8 graph_fingers_frame(UI_GRAPH_STATE* graph, Vector2* node, Vector2 a, Vector2 b) {
+    UI_INPUT input = {.delta_time = 0.016f};
+    const Vector2 at[2] = {a, b};
+    for (u32 i = 0; i < 2; ++i) {
+        if (at[i].x < 0.0f) continue;
+        input.pointers[input.pointer_count++] = (UI_POINTER){.id = 5 + i, .type = UI_POINTER_TYPE_TOUCH, .position = at[i], .buttons = UI_POINTER_BUTTON_LEFT};
+    }
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    UI_BOX* box = ui_graph_begin("graph", graph, 400.0f, 300.0f);
+    box->flags |= UI_BOX_FLAG_FLOATING;
+    box->layout.float_offset = (Vector2){{{100.0f, 50.0f}}};
+    b8 clicked = false;
+    if (ui_graph_node_begin(graph, 1, "Node", box->style.background, node, 120.0f, 0, false, &clicked)) {
+        ui_graph_socket(graph, 1, 1, false, UI_SOCKET_FLOAT, box->style.background, "In", true, 0);
+        ui_graph_node_end();
+    }
+    ui_graph_end();
+    ui_end_frame();
+    return clicked;
+}
+
+static Vector2 at_point(f32 x, f32 y) {
+    return (Vector2){{{x, y}}};
+}
+
+u8 ui_graph_two_fingers() {
+    test_ui_begin(64);
+    UI_GRAPH_STATE graph;
+    ui_graph_init(&graph);
+    Vector2 node = at_point(20.0f, 20.0f);
+    const Vector2 none = at_point(-1.0f, 0.0f);
+    graph_fingers_frame(&graph, &node, none, none);
+    graph_fingers_frame(&graph, &node, none, none);
+
+    // Landing changes nothing. Then apart and to the right: the middle goes from 200, 50 in the graph to 210, 50.
+    graph_fingers_frame(&graph, &node, at_point(250, 100), at_point(350, 100));
+    expect_float_to_be(1.0f, graph.zoom);
+    graph_fingers_frame(&graph, &node, at_point(250, 100), at_point(370, 100));
+    expect_float_to_be(1.2f, graph.zoom);
+    expect_float_to_be(210.0f, 200.0f * graph.zoom + graph.pan.x);
+    expect_float_to_be(50.0f, 50.0f * graph.zoom + graph.pan.y);
+    // Both the same way: it only moves.
+    const f32 pan = graph.pan.y;
+    graph_fingers_frame(&graph, &node, at_point(250, 130), at_point(370, 130));
+    expect_float_to_be(1.2f, graph.zoom);
+    expect_float_to_be(pan + 30.0f, graph.pan.y);
+    // The finger that stays doesn't drag, until all have lifted.
+    const f32 pan_x = graph.pan.x;
+    graph_fingers_frame(&graph, &node, none, at_point(370, 130));
+    graph_fingers_frame(&graph, &node, none, at_point(420, 180));
+    expect_float_to_be(pan_x, graph.pan.x);
+    graph_fingers_frame(&graph, &node, none, none);
+    graph_fingers_frame(&graph, &node, at_point(420, 250), none);
+    graph_fingers_frame(&graph, &node, at_point(430, 250), none);
+    expect_float_to_be(pan_x + 10.0f, graph.pan.x);
+    graph_fingers_frame(&graph, &node, none, none);
+
+    // The first finger dragged a node: it stays there, and isn't clicked.
+    ui_graph_init(&graph);
+    graph_fingers_frame(&graph, &node, none, none);
+    graph_fingers_frame(&graph, &node, at_point(180, 80), none);
+    graph_fingers_frame(&graph, &node, at_point(190, 80), none);
+    expect_float_to_be(30.0f, node.x);
+    graph_fingers_frame(&graph, &node, at_point(190, 80), at_point(290, 80));
+    expect_to_be_false(graph_fingers_frame(&graph, &node, at_point(170, 80), at_point(310, 80)));
+    expect_float_to_be(30.0f, node.x);
+    expect_float_to_be(1.4f, graph.zoom);
+    expect_to_be_false(graph.dragging_node);
+    expect_to_be_false(graph_fingers_frame(&graph, &node, none, none));
+    expect_to_be_false(graph_fingers_frame(&graph, &node, none, none));
+
+    // The first finger pulled a wire off its input: it isn't cut.
+    ui_graph_init(&graph);
+    node = at_point(20.0f, 20.0f);
+    graph_fingers_frame(&graph, &node, none, none);
+    const Vector2 socket = at_point(100 + 20 + 6 + 5, 50 + 20 + 26 + 4 + 11);
+    graph_fingers_frame(&graph, &node, socket, none);
+    expect_to_be_true(graph.linking);
+    graph_fingers_frame(&graph, &node, at_point(socket.x, 200), none);
+    graph_fingers_frame(&graph, &node, at_point(socket.x, 200), at_point(300, 200));
+    expect_to_be_false(graph.linking);
+    for (u32 i = 0; i < 3; ++i) graph_fingers_frame(&graph, &node, none, none);
+    UI_GRAPH_LINK link;
+    expect_to_be_false(ui_graph_link_poll(&graph, &link));
+
+    // One finger beside it: no zoom.
+    graph_fingers_frame(&graph, &node, at_point(300, 200), at_point(600, 200));
+    graph_fingers_frame(&graph, &node, at_point(300, 200), at_point(700, 200));
+    expect_float_to_be(1.0f, graph.zoom);
+    test_ui_end();
+    return true;
+}
+
 u8 ui_graph_sockets_and_grid() {
     Color c_float = ui_socket_type_color(UI_SOCKET_FLOAT);
     Color c_vec = ui_socket_type_color(UI_SOCKET_VECTOR);
@@ -2186,6 +2281,7 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_multi_context_isolation, "UI core: widget state isolated per context");
     test_manager_register_test(ui_color_rgb_hsv_and_hex, "UI color picker: RGB/HSV and hex round-trip");
     test_manager_register_test(ui_graph_zoom_input, "UI graph: pinches and the wheel zoom around the pointer");
+    test_manager_register_test(ui_graph_two_fingers, "UI graph: two fingers zoom and move, and drop what one began");
     test_manager_register_test(ui_graph_sockets_and_grid, "UI graph: socket colors, transforms and grid");
 }
 #endif  // YUI_YWMAA

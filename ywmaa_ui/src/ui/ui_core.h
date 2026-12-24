@@ -147,6 +147,13 @@ typedef struct UI_COMMON_WINDOW {
     Vector2 size;
 } UI_COMMON_WINDOW;
 
+// What the user zooms and moves in a box this frame. What was at point - pan goes to point.
+typedef struct UI_ZOOM {
+    f32 factor;     // 2 is twice as large
+    Vector2 point;  // the pointer, or the middle between two fingers; from the box's corner
+    Vector2 pan;    // how far that middle moved
+} UI_ZOOM;
+
 typedef struct UI_CONTEXT {
     UI_CONFIG config;
 
@@ -212,6 +219,11 @@ typedef struct UI_CONTEXT {
     UI_ID hot_id;      // topmost clickable box under the pointer
     UI_ID zoom_id;     // the UI_BOX_FLAG_ZOOM box under the pointer
     UI_ID pending_zoom_id;  // the same for HTML, reported with each zoom
+    UI_ID finger_zoom_id;   // the one that two fingers zoom, until one of them lifts
+    u32 finger_zoom_pointers[2];
+    Vector2 finger_zoom_last[2];
+    b8 fingers_ignored;     // a finger of that zoom is still down: it does nothing until all have lifted
+    UI_ZOOM zoom;           // of the zoom_id box this frame, the point in window coordinates
     UI_ID active_id;   // pressed on, until the pointer is released
     UI_ID clicked_id;  // released over the box it was pressed on, this frame
     b8 press_started;  // the pointer went down this frame
@@ -620,9 +632,8 @@ YAPI b8 ui_scrollbar_get(const UI_BOX* box, E_UI_AXIS axis, UI_SCROLLBAR* out_sc
 YAPI UI_ID ui_capture_get(void);
 YAPI void ui_capture_set(UI_ID id);
 YAPI Vector2 ui_box_local_pointer(const UI_BOX* box);
-// Whether the user zooms this UI_BOX_FLAG_ZOOM box this frame, by touchpad pinch or wheel, around
-// ui_box_local_pointer. out_factor: 2 is twice as large.
-YAPI b8 ui_box_zoom(const UI_BOX* box, f32* out_factor);
+// Whether the user zooms this UI_BOX_FLAG_ZOOM box this frame, by touchpad pinch, wheel or two fingers.
+YAPI b8 ui_box_zoom(const UI_BOX* box, UI_ZOOM* out_zoom);
 // Undo edit lifecycle (one slider drag or text edit session = one undo step).
 YAPI void ui_edit_begin(UI_ID id);
 YAPI void ui_edit_commit(UI_ID id);

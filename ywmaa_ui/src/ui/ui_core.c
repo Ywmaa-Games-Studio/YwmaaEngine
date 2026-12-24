@@ -11,6 +11,7 @@
 #define UI_DEFAULT_PASTE_CAPACITY (64 * 1024)
 #define UI_ZOOM_STEP 1.12f     // per wheel step
 #define UI_ZOOM_MAX_STEPS 8.0f  // per frame
+#define UI_ZOOM_MIN_DISTANCE 16.0f  // UI units between two fingers; closer ones would give wild values
 #define UI_SCROLL_STEP 48.0f    // UI units per wheel step
 #define UI_NAV_SCROLL_SPEED 900.0f  // UI units per second, with the stick all the way
 #define UI_TOUCH_SCROLL_START 10.0f  // UI units a finger moves before a press becomes a scroll
@@ -886,11 +887,89 @@ static E_UI_CURSOR cursor_find(const UI_CONTEXT* context, u32 top) {
     return top != UI_INDEX_NONE ? UI_CURSOR_ARROW : UI_CURSOR_DEFAULT;
 }
 
+//START Zoom
+static f32 wheel_zoom_factor(f32 scroll) {
+    f32 steps = yabs(scroll);
+    if (steps > UI_ZOOM_MAX_STEPS) steps = UI_ZOOM_MAX_STEPS;
+    f32 factor = 1.0f;
+    for (; steps >= 1.0f; steps -= 1.0f) factor *= UI_ZOOM_STEP;
+    factor *= 1.0f + (UI_ZOOM_STEP - 1.0f) * steps;  // touchpads scroll by parts of a step
+    return scroll < 0.0f ? 1.0f / factor : factor;
+}
+
+// The UI_BOX_FLAG_ZOOM box at or above index.
+static UI_ID zoom_box_find(const UI_CONTEXT* context, u32 index) {
+    for (u32 b = index; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        if (context->boxes[b].flags & UI_BOX_FLAG_ZOOM) return context->boxes[b].id;
+        if (context->boxes[b].flags & UI_BOX_FLAG_POPUP) break;
+    }
+    return UI_ID_NONE;
+}
+
+static f32 finger_distance(Vector2 a, Vector2 b) {
+    const f32 x = b.x - a.x, y = b.y - a.y;
+    const f32 distance = ysqrt(x * x + y * y);
+    return distance > UI_ZOOM_MIN_DISTANCE ? distance : UI_ZOOM_MIN_DISTANCE;
+}
+
+// Two fingers on the same UI_BOX_FLAG_ZOOM box zoom it. What the first one pressed is let go without a click.
+static void finger_zoom_update(UI_CONTEXT* context) {
+    const UI_INPUT* input = &context->input;
+    const UI_POINTER* fingers[2] = {0};
+    const UI_POINTER* zooming[2] = {0};
+    u32 count = 0;
+    for (u32 i = 0; i < input->pointer_count; ++i) {
+        const UI_POINTER* pointer = &input->pointers[i];
+        if (pointer->type != UI_POINTER_TYPE_TOUCH || !(pointer->buttons & UI_POINTER_BUTTON_LEFT)) continue;
+        if (count < 2) fingers[count] = pointer;
+        count++;
+        for (u32 f = 0; f < 2; ++f) {
+            if (context->finger_zoom_id != UI_ID_NONE && pointer->id == context->finger_zoom_pointers[f]) zooming[f] = pointer;
+        }
+    }
+    context->zoom = (UI_ZOOM){.factor = context->pointer.zoom > 0.0f ? context->pointer.zoom : 1.0f, .point = context->pointer.position};
+    if (context->finger_zoom_id != UI_ID_NONE && !(zooming[0] && zooming[1])) context->finger_zoom_id = UI_ID_NONE;
+    if (context->finger_zoom_id == UI_ID_NONE && count == 2) {
+        // The page tells it for HTML, which isn't laid out here.
+        UI_ID box = context->pending_zoom_id;
+        if (box == UI_ID_NONE) {
+            box = zoom_box_find(context, box_at_point(context, fingers[0]->position));
+            if (box != zoom_box_find(context, box_at_point(context, fingers[1]->position))) box = UI_ID_NONE;
+        }
+        if (box != UI_ID_NONE) {
+            context->finger_zoom_id = box;
+            context->pointer_cancelled = true;
+            context->fingers_ignored = true;
+            for (u32 f = 0; f < 2; ++f) {
+                zooming[f] = fingers[f];
+                context->finger_zoom_pointers[f] = fingers[f]->id;
+                context->finger_zoom_last[f] = fingers[f]->position;
+            }
+        }
+    }
+    if (context->finger_zoom_id != UI_ID_NONE) {
+        const Vector2 *last = context->finger_zoom_last, a = zooming[0]->position, b = zooming[1]->position;
+        const Vector2 middle = {{{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f}}};
+        context->zoom = (UI_ZOOM){.factor = finger_distance(a, b) / finger_distance(last[0], last[1]),
+                                  .point = middle,
+                                  .pan = {{{middle.x - (last[0].x + last[1].x) * 0.5f, middle.y - (last[0].y + last[1].y) * 0.5f}}}};
+        context->finger_zoom_last[0] = a;
+        context->finger_zoom_last[1] = b;
+    }
+    if (!count) context->fingers_ignored = false;
+    if (context->fingers_ignored) {
+        context->pointer_down = false;
+        context->pointer.buttons = 0;
+    }
+}
+//END Zoom
+
 // Hit-tests the boxes as last drawn. The topmost opaque box under the pointer decides: the
 // nearest clickable box at or above it in the tree becomes hot, and the nearest scrollable one
 // takes the wheel.
 static void interaction_update(UI_CONTEXT* context) {
     const UI_INPUT* input = &context->input;
+    finger_zoom_update(context);
     u32 top = context->pointer_present ? box_at_point(context, context->pointer.position) : UI_INDEX_NONE;
 
     context->hot_id = UI_ID_NONE;
@@ -901,12 +980,9 @@ static void interaction_update(UI_CONTEXT* context) {
         }
         if (context->boxes[b].flags & UI_BOX_FLAG_POPUP) break;
     }
-    context->zoom_id = context->pending_zoom_id;
+    context->zoom_id = context->finger_zoom_id != UI_ID_NONE ? context->finger_zoom_id : context->pending_zoom_id;
     context->pending_zoom_id = UI_ID_NONE;
-    for (u32 b = top; b != UI_INDEX_NONE && context->zoom_id == UI_ID_NONE; b = context->boxes[b].parent) {
-        if (context->boxes[b].flags & UI_BOX_FLAG_ZOOM) context->zoom_id = context->boxes[b].id;
-        if (context->boxes[b].flags & UI_BOX_FLAG_POPUP) break;
-    }
+    if (context->zoom_id == UI_ID_NONE) context->zoom_id = zoom_box_find(context, top);
 
     if (context->pointer.scroll.x != 0.0f || context->pointer.scroll.y != 0.0f) {
         b8 scrolled_x = context->pointer.scroll.x == 0.0f, scrolled_y = context->pointer.scroll.y == 0.0f;
@@ -1385,20 +1461,16 @@ void ui_event_zoom_over(UI_ID id) {
     if (context) context->pending_zoom_id = id;
 }
 
-b8 ui_box_zoom(const UI_BOX* box, f32* out_factor) {
+b8 ui_box_zoom(const UI_BOX* box, UI_ZOOM* out_zoom) {
     const UI_CONTEXT* context = g_ui_context;
-    if (out_factor) *out_factor = 1.0f;
     if (!context || !box || box->id == UI_ID_NONE || box->id != context->zoom_id) return false;
-    f32 factor = context->pointer.zoom > 0.0f ? context->pointer.zoom : 1.0f;
-    const f32 scroll = context->pointer.scroll.y;
-    f32 steps = scroll < 0.0f ? -scroll : scroll;
-    if (steps > UI_ZOOM_MAX_STEPS) steps = UI_ZOOM_MAX_STEPS;
-    f32 wheel = 1.0f;
-    for (; steps >= 1.0f; steps -= 1.0f) wheel *= UI_ZOOM_STEP;
-    wheel *= 1.0f + (UI_ZOOM_STEP - 1.0f) * steps;  // touchpads scroll by parts of a step
-    factor = scroll < 0.0f ? factor / wheel : factor * wheel;
-    if (out_factor) *out_factor = factor;
-    return factor != 1.0f;
+    UI_ZOOM zoom = context->zoom;
+    // The page's wheel steps are added after the hit test.
+    if (context->finger_zoom_id == UI_ID_NONE) zoom.factor *= wheel_zoom_factor(context->pointer.scroll.y);
+    zoom.point.x -= box->rect.x;
+    zoom.point.y -= box->rect.y;
+    if (out_zoom) *out_zoom = zoom;
+    return zoom.factor != 1.0f || zoom.pan.x != 0.0f || zoom.pan.y != 0.0f;
 }
 
 b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label) {

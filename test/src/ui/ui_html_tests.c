@@ -684,9 +684,15 @@ u8 ui_html_viewport_rect_sync() {
 }
 
 // Two graphs, and what the engine sees of the mouse.
+static void html_graphs_build(UI_GRAPH_STATE graphs[2], UI_BOX* boxes[2]);
+
 static void html_graphs_frame(UI_GRAPH_STATE graphs[2], UI_BOX* boxes[2], f32 zoom) {
     TEST_POINTER pointer = {.pointer_present = true, .pointer = {{{110.0f, 70.0f}}}, .zoom = zoom};
     test_pointer_set(&pointer);
+    html_graphs_build(graphs, boxes);
+}
+
+static void html_graphs_build(UI_GRAPH_STATE graphs[2], UI_BOX* boxes[2]) {
     ui_begin_frame(800, 600);
     ui_panel_begin("p", 0);
     boxes[0] = ui_graph_begin("first", &graphs[0], 320, 200);
@@ -730,6 +736,23 @@ u8 ui_html_zoom() {
     // It counts for one frame.
     html_graphs_frame(graphs, boxes, 1.25f);
     expect_float_to_be(1.25f, graphs[1].zoom);
+
+    // Two fingers, which the page passes on for one of them.
+    ui_graph_init(&graphs[0]);
+    for (u32 step = 0; step < 3; ++step) {
+        UI_INPUT input = {.pointer_count = 2};
+        for (u32 i = 0; i < 2; ++i) {
+            input.pointers[i] = (UI_POINTER){.id = 5 + i, .type = UI_POINTER_TYPE_TOUCH, .buttons = UI_POINTER_BUTTON_LEFT, .position = {{{60.0f + 100.0f * i + 10.0f * i * step, 70.0f}}}};
+        }
+        ui_input_set(&input);
+        event_write_floats(events, UI_HTML_EVENT_RECT, handles[0], rect, 4);
+        event_write(events, UI_HTML_EVENT_ZOOM_OVER, handles[0], 0);
+        ui_html_events_apply(&g_html, events);
+        html_graphs_build(graphs, boxes);
+    }
+    expect_float_to_be(1.2f, graphs[0].zoom);
+    expect_float_to_be(1.25f, graphs[1].zoom);
+    expect_float_to_be(110.0f, 100.0f * graphs[0].zoom + graphs[0].pan.x);
     html_end();
     return true;
 }

@@ -430,7 +430,7 @@ For both:
 
 - Mousedown and wheel callbacks are on the canvas, not on the window, so HTML panels keep their own.
 - **Pinches and Ctrl+wheel:** `web/ui_dom.js` cancels them over the whole UI, so the page never zooms. Over a widget with `UI_BOX_FLAG_ZOOM` it tells C which one it is (`UI_HTML_EVENT_ZOOM_OVER`) and sends the event on to the canvas, where `platform_web.c` handles it like its own. Viewports let the pointer through, so they are found by their rectangle.
-- **The page's own zoom** stays for those who need it: by keyboard (Ctrl and +, -, 0), and on phones with two fingers on panels and lists. On the canvas, two fingers belong to the game. On the graph they only move it, and on a viewport they zoom the page; both should zoom the content instead (not done).
+- **The page's own zoom** stays for those who need it: by keyboard (Ctrl and +, -, 0), and on phones with two fingers on panels and lists. On the canvas, two fingers belong to the game. On a widget with `UI_BOX_FLAG_ZOOM` they zoom that: the page passes both on to the canvas until one lifts. If the browser already scrolls with the first finger, it keeps them.
 - Mousemove and mouseup are on the window, so drags can finish outside the canvas. Coordinates are relative to the canvas.
 - Key-down events are ignored while an HTML text input has focus. Key-up events are still passed, so keys don't get stuck.
 
@@ -450,7 +450,7 @@ typedef struct UI_POINTER {
 ```
 
 - A frame can have several. The host sends each to one UI, so two fingers can use two UIs, or one the UI and one the game.
-- Inside this UI, one pointer works the widgets at a time: the one that pressed first, until it is released. Dragging two sliders with two fingers is not supported.
+- Inside this UI, one pointer works the widgets at a time: the one that pressed first, until it is released. Dragging two sliders with two fingers is not supported. Two fingers only work together to zoom.
 - Pen pressure, tilt and eraser are not in it yet: pen data still goes around the UI through `INPUT_PEN_SAMPLE`.
 
 - UI units are CSS pixels on web, and logical pixels times a scale factor on native.
@@ -516,7 +516,7 @@ Panels are UIs in the 3D world. They also work without a headset: on a PC or pho
 
 ### Large content
 - Virtualise long lists and trees: build only the visible rows.
-- **Zooming:** a box with `UI_BOX_FLAG_ZOOM` asks `ui_box_zoom` each frame how much a touchpad pinch or the wheel zooms it, and zooms around `ui_box_local_pointer`. The topmost such box under the pointer gets it. `ui_viewport` has the flag, so that pinches over it reach the game (`INPUT_GESTURES`) in HTML panels, too. A custom canvas can set it: `canvas->flags |= UI_BOX_FLAG_ZOOM`.
+- **Zooming:** a box with `UI_BOX_FLAG_ZOOM` asks `ui_box_zoom` each frame how much a touchpad pinch, the wheel or two fingers zoom and move it (`UI_ZOOM`), and around which point. The topmost such box under the pointer gets it. When a second finger lands on it, what the first one pressed is let go without a click, and the fingers do nothing else until both have lifted. `ui_viewport` has the flag, so that pinches over it reach the game (`INPUT_GESTURES`) in HTML panels, too. A custom canvas can set it: `canvas->flags |= UI_BOX_FLAG_ZOOM`.
 - The node graph is a pan/zoom container. Skip off-screen nodes, and draw all wires in one custom layer.
 
 ### Pen input
@@ -699,7 +699,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **Done when:** a docked tab dragged out of the main window becomes its own window, works, and goes back.
 
 ### Smaller, any time
-- **Two fingers on web:** they should zoom the node graph and viewports, see [roadmap-input.md](roadmap-input.md).
 - Vibration for long presses and drops (`input_haptic`).
 - Files dropped on a widget.
 - Drag previews for HTML drag sources.

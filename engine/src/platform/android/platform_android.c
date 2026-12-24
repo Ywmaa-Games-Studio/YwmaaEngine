@@ -152,9 +152,8 @@ b8 platform_android_get_launch_extra(const char* name, char* out_value, u32 out_
     return found;
 }
 
-//START Android clipboard
-// The calling thread's JNI env. *out_attached says whether it had to be attached (detach after).
-static JNIEnv* android_jni_env(b8* out_attached) {
+//START Android JNI
+void* platform_android_env_get(b8* out_attached) {
     *out_attached = false;
     if (!android_app_ptr) return 0;
     JavaVM* vm = android_app_ptr->activity->vm;
@@ -165,13 +164,30 @@ static JNIEnv* android_jni_env(b8* out_attached) {
     return env;
 }
 
-static void android_jni_done(JNIEnv* env, b8 attached) {
+void platform_android_env_done(void* jni_env, b8 attached) {
+    JNIEnv* env = jni_env;
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (attached) {
         JavaVM* vm = android_app_ptr->activity->vm;
         (*vm)->DetachCurrentThread(vm);
     }
 }
+
+void* platform_android_class_load(void* jni_env, const char* name) {
+    JNIEnv* env = jni_env;
+    jobject activity = android_app_ptr->activity->clazz;
+    jclass activity_class = (*env)->GetObjectClass(env, activity);
+    jmethodID get_loader = (*env)->GetMethodID(env, activity_class, "getClassLoader", "()Ljava/lang/ClassLoader;");
+    jobject loader = get_loader ? (*env)->CallObjectMethod(env, activity, get_loader) : 0;
+    jclass loader_class = loader ? (*env)->GetObjectClass(env, loader) : 0;
+    jmethodID load = loader_class ? (*env)->GetMethodID(env, loader_class, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : 0;
+    jstring class_name = load ? (*env)->NewStringUTF(env, name) : 0;
+    jobject class = class_name ? (*env)->CallObjectMethod(env, loader, load, class_name) : 0;
+    return (*env)->ExceptionCheck(env) ? 0 : class;
+}
+//END Android JNI
+
+//START Android clipboard
 
 // activity.getSystemService("clipboard")
 static jobject android_clipboard_manager(JNIEnv* env) {
@@ -213,7 +229,7 @@ b8 platform_mouse_lock(b8 lock) {
 void platform_clipboard_set_text(const char* text, u32 length) {
     clipboard_own_set(text, length);
     b8 attached;
-    JNIEnv* env = android_jni_env(&attached);
+    JNIEnv* env = platform_android_env_get(&attached);
     if (!env) return;
     jobject manager = android_clipboard_manager(env);
     jstring value = manager ? android_string_from_utf8(env, text ? text : "", text ? length : 0) : 0;
@@ -236,12 +252,12 @@ void platform_clipboard_set_text(const char* text, u32 length) {
         (*env)->DeleteLocalRef(env, value);
     }
     if (manager) (*env)->DeleteLocalRef(env, manager);
-    android_jni_done(env, attached);
+    platform_android_env_done(env, attached);
 }
 
 void platform_clipboard_request_text(void) {
     b8 attached;
-    JNIEnv* env = android_jni_env(&attached);
+    JNIEnv* env = platform_android_env_get(&attached);
     if (!env) {
         clipboard_deliver_own();
         return;
@@ -300,7 +316,7 @@ void platform_clipboard_request_text(void) {
         (*env)->DeleteLocalRef(env, manager_class);
         (*env)->DeleteLocalRef(env, manager);
     }
-    android_jni_done(env, attached);
+    platform_android_env_done(env, attached);
     if (!delivered) clipboard_deliver("", 0);
 }
 //END Android clipboard

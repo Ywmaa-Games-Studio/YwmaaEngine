@@ -109,7 +109,20 @@ if (gestures.tap_count == 2) { /* double tap at gestures.position */ }
   - Wayland gives zoom, turn and movement; macOS and Safari zoom and turn. Windows and the other browsers give only zoom, and their pinch ends a quarter second after the last movement. X11 gives none.
 - `input_get_touch_change` has just the fingers that landed and lifted this frame.
 
-The Settings window's "Gestures" button opens a window to try them in.
+The Settings window's "Gestures" button opens a window to try them in, and vibration.
+
+## Vibration
+
+```c
+input_haptic(INPUT_HAPTIC_LONG_PRESS);  // answers a touch; also _TICK and _PRESS
+input_vibrate(0.8f, 0.3f);              // for games: strength, seconds
+```
+
+- On Android, and in Android's browsers except Firefox. Elsewhere both return false and do nothing.
+- Android's settings decide what the user feels: touch vibration for `input_haptic`, media vibration for `input_vibrate`. Both still return true when that is off.
+- Browsers and some phones have only one strength, and browsers allow it only after the first touch on the page.
+- Call them when something happens, not every frame. For gamepads, see `input_gamepad_rumble`.
+- An Android app needs `android.permission.VIBRATE` in its manifest; the testbed has it.
 
 ## Dropped files
 

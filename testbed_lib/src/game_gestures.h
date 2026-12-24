@@ -1,5 +1,5 @@
 #pragma once
-// A window to try touch gestures in: a square that is dragged, pinched and turned with the fingers, on the screen or a touchpad.
+// A window to try touch gestures in: a square that is dragged, pinched and turned with the fingers, on the screen or a touchpad. Also tries vibration.
 #include <defines.h>
 
 #ifdef YUI_YWMAA

@@ -9,6 +9,7 @@
 #include "input/input_record.h"
 #include "input/input_stream.h"
 #include "platform/platform_gamepad.h"
+#include "platform/platform_vibration.h"
 
 #include <string.h>
 
@@ -1190,6 +1191,18 @@ b8 input_gamepad_rumble(u32 index, f32 low, f32 high, f32 seconds) {
     return platform_gamepad_rumble(index, clamp_range(low, 1.0f), clamp_range(high, 1.0f), clamp_range(seconds, 5.0f));
 }
 //END Gamepads
+
+b8 input_haptic(E_INPUT_HAPTIC haptic) {
+    INPUT_STATE* state_ptr = state_get();
+    if (!state_ptr || state_ptr != default_state || (u32)haptic >= INPUT_HAPTIC_COUNT) return false;
+    return platform_haptic(haptic);
+}
+
+b8 input_vibrate(f32 strength, f32 seconds) {
+    INPUT_STATE* state_ptr = state_get();
+    if (!state_ptr || state_ptr != default_state) return false;
+    return platform_vibrate(clamp_range(strength, 1.0f), clamp_range(seconds, 5.0f));
+}
 
 //START Record and replay
 // Ends the recorded tick, or begins a recording that was asked for during it.

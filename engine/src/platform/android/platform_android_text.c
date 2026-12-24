@@ -106,17 +106,10 @@ static void JNICALL native_inset(JNIEnv* env, jclass class, jint pixels) {
 }
 //END Android's main thread
 
-// Loads the Java class through the activity: FindClass on this thread sees only Android's own classes.
 static void start(JNIEnv* env, jobject activity) {
     is_started = true;
-    jclass activity_class = (*env)->GetObjectClass(env, activity);
-    jmethodID get_loader = (*env)->GetMethodID(env, activity_class, "getClassLoader", "()Ljava/lang/ClassLoader;");
-    jobject loader = get_loader ? (*env)->CallObjectMethod(env, activity, get_loader) : 0;
-    jclass loader_class = loader ? (*env)->GetObjectClass(env, loader) : 0;
-    jmethodID load = loader_class ? (*env)->GetMethodID(env, loader_class, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : 0;
-    jstring name = load ? (*env)->NewStringUTF(env, "com.ywmaa.ywmaaengine.TextInput") : 0;
-    jclass class = name ? (jclass)(*env)->CallObjectMethod(env, loader, load, name) : 0;
-    if (class && !(*env)->ExceptionCheck(env)) {
+    jclass class = platform_android_class_load(env, "com.ywmaa.ywmaaengine.TextInput");
+    if (class) {
         const JNINativeMethod natives[] = {
             {"nativeEdit", "(III[BI[BII)V", (void*)native_edit},
             {"nativeKey", "(II)V", (void*)native_key},

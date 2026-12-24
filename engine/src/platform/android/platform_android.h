@@ -14,6 +14,20 @@
  */
 void platform_android_jni_get(void** out_vm, void** out_activity);
 
+/**
+ * @brief The calling thread's JNIEnv*, or 0.
+ * @param out_attached Whether the thread had to be attached: pass it to platform_android_env_done.
+ */
+void* platform_android_env_get(b8* out_attached);
+/** @brief Also drops a Java exception, if there is one. */
+void platform_android_env_done(void* jni_env, b8 attached);
+/**
+ * @brief Loads one of the app's own classes: FindClass on the engine's threads sees only Android's.
+ * @param name With dots, such as com.ywmaa.ywmaaengine.TextInput.
+ * @return A local reference to the jclass, or 0. Then there can be a Java exception.
+ */
+void* platform_android_class_load(void* jni_env, const char* name);
+
 /** @brief The engine's key for an AKEYCODE, KEYS_MAX_KEYS if it has none. */
 E_KEYS platform_android_translate_keycode(i32 key_code);
 

@@ -106,6 +106,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **File drops (`platform_file_drop.h`):** Files dragged from a file manager onto the window, on Wayland, X11, Windows, macOS and web.
 - **Gestures (`input_gesture.h`):** Taps and double taps with any number of fingers, long press, press and drag, pan, pinch, turn and glide speed, separately for each view. Also pinches and turns on a touchpad (Wayland, web, Windows, macOS).
 - **Pen / stylus:** Coalesced sample buffer (`INPUT_PEN_SAMPLE`) recording pressure, tilt, eraser state, and timestamps — populated via Web Pointer Events `getCoalescedEvents()` on web, with a mouse fallback on native platforms.
+- **Vibration:** Short ticks that answer touches, and longer vibration with strength for games, on Android and in its browsers.
 - **Gamepads:** Up to four on Linux (evdev) and web (Gamepad API), with hotplug, buttons named by position, sticks, triggers and rumble.
 - **OpenXR input:** Head pose and per-hand controller state (pose, thumbstick, trigger, grip, buttons).
 

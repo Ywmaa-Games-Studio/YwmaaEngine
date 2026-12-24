@@ -2,6 +2,7 @@
 
 #ifdef YUI_YWMAA
 #include <core/ystring.h>
+#include <input/input.h>
 #include <math/ymath.h>
 #include <platform/platform.h>
 #include <ui/ui_core.h>
@@ -30,8 +31,12 @@ static void gestures_apply(GAME_GESTURES_STATE* state, f32 delta_time) {
     if (gestures->tap_count) {
         string_format(state->last, "Tap %u, %u finger%s", gestures->tap_count, gestures->most_fingers, gestures->most_fingers == 1 ? "" : "s");
         if (gestures->tap_count == 2) square_reset(state);
+        input_haptic(INPUT_HAPTIC_PRESS);
     }
-    if (gestures->long_pressed) string_format(state->last, "Long press");
+    if (gestures->long_pressed) {
+        string_format(state->last, "Long press");
+        input_haptic(INPUT_HAPTIC_LONG_PRESS);
+    }
     if (gestures->finger_count) state->glide = (Vector2){0};
     if (gestures->active || gestures->ended) {
         Vector2 on_screen = {{{state->canvas_x + state->position.x, state->canvas_y + state->position.y}}};
@@ -66,6 +71,24 @@ static void square_paint(UI_PAINT_LIST* paint, const GAME_GESTURES_STATE* state,
     ui_paint_circle(paint, x, y, 5.0f, edge);
 }
 
+static void vibration_build(GAME_GESTURES_STATE* state) {
+    static const char* const names[] = {"Tick", "Press", "Long press", "Weak", "Strong", "Stop"};
+    ui_label("Vibration:");
+    ui_row_begin("haptics");
+    for (u32 i = 0; i < 6; ++i) {
+        if (i == INPUT_HAPTIC_COUNT) {
+            ui_row_end();
+            ui_row_begin("vibration");
+        }
+        if (!ui_button(names[i])) continue;
+        b8 done;
+        if (i < INPUT_HAPTIC_COUNT) done = input_haptic((E_INPUT_HAPTIC)i);
+        else done = input_vibrate(i == 3 ? 0.25f : 1.0f, i == 5 ? 0.0f : 1.0f);
+        string_format(state->last, "%s: %s", names[i], done ? "sent" : "this device can't vibrate");
+    }
+    ui_row_end();
+}
+
 void game_gestures_build(GAME_GESTURES_STATE* state, f32 delta_time) {
     if (!state->open) return;
     const f32 display_scale = platform_display_scale_get();
@@ -98,6 +121,7 @@ void game_gestures_build(GAME_GESTURES_STATE* state, f32 delta_time) {
         state->canvas_width = canvas->rect.w * display_scale;
         state->canvas_height = canvas->rect.h * display_scale;
     }
+    vibration_build(state);
     ui_window_end();
 }
 #endif  // YUI_YWMAA

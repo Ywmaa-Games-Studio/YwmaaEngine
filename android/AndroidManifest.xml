@@ -6,6 +6,7 @@
     <!-- Vulkan 1.0 is the minimum, Vulkan is available from Android 7 (API 24). -->
     <uses-sdk android:minSdkVersion="24" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400000" android:required="true" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:icon="@mipmap/ic_launcher"

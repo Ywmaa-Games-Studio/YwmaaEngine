@@ -129,6 +129,8 @@ pub fn build(b: *std.Build) !void {
         apk.addResourceDirectory(b.path("android/res"));
         // The on-screen keyboard, see platform_android_text.c.
         apk.addJavaSourceFile(.{ .file = b.path("android/src/TextInput.java") });
+        // See platform_android_vibration.c.
+        apk.addJavaSourceFile(.{ .file = b.path("android/src/Vibration.java") });
         if (android_validation_layer) |layer_path| {
             switch (target.result.cpu.arch) {
                 .aarch64 => apk.addLibraryFile(.arm64_v8a, .{ .cwd_relative = layer_path }),

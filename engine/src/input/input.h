@@ -508,6 +508,34 @@ YAPI void input_process_gamepad_disconnected(u32 index);
  */
 YAPI void input_process_gamepad(u32 index, u32 buttons, const f32* axes);
 
+// vibration of the device itself, such as a phone
+
+/** @brief Short vibrations that answer a touch. */
+typedef enum E_INPUT_HAPTIC {
+    /** @brief The lightest: a value passes a step, such as a slider or a wheel of numbers. */
+    INPUT_HAPTIC_TICK,
+    /** @brief A button or key was pressed. */
+    INPUT_HAPTIC_PRESS,
+    /** @brief The strongest: a long press was recognized, or something was picked up. */
+    INPUT_HAPTIC_LONG_PRESS,
+    INPUT_HAPTIC_COUNT
+} E_INPUT_HAPTIC;
+
+/**
+ * @brief Answers a touch with a short vibration. Android only does it if the user has touch
+ * vibration turned on.
+ * @return False if the device can't, or if the current input state isn't the engine's own.
+ */
+YAPI b8 input_haptic(E_INPUT_HAPTIC haptic);
+/**
+ * @brief Makes the device vibrate, for games. Replaces any vibration still going on. For gamepads,
+ * see input_gamepad_rumble.
+ * @param strength 0..1. Browsers and some phones have only one strength.
+ * @param seconds At most 5. Zero stops it.
+ * @return Like input_haptic.
+ */
+YAPI b8 input_vibrate(f32 strength, f32 seconds);
+
 // XR (VR) input
 typedef enum E_XR_HAND {
     XR_HAND_LEFT = 0,

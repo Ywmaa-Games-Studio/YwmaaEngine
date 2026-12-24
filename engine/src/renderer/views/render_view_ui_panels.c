@@ -14,6 +14,9 @@
 #define PICTURE_ID_FIRST 0x7C000000u  // the renderer's own textures have IDs that the texture system never gives
 #define DEPTH_ID_FIRST 0x7B000000u
 #define PICTURE_MAX_SIZE 8192
+#define POINTER_CELL 64  // of the pointers' picture, in pixels
+#define POINTER_RIM 1.35f  // as in uipanel_shader.wgsl
+#define BEAM_WIDTH 0.004f
 
 // UI_WORLD_PANEL.picture
 typedef struct PANEL_PICTURE {
@@ -24,6 +27,12 @@ typedef struct PANEL_PICTURE {
     u32 instance_id;   // of the shader that shows it
     u64 frame_number;  // last frame its instance was applied
     b8 drawn;
+    //START Its copy in a layer of the headset's compositor
+    b8 has_layer, layer_refused;
+    b8 layer_outdated;
+    u32 layer;
+    u64 layer_frame;  // UI_HOST.frame_count when it was last shown in it
+    //END Its copy in a layer of the headset's compositor
 } PANEL_PICTURE;
 
 // A rectangle in the world, as in uipanel_shader.wgsl.
@@ -85,13 +94,19 @@ static b8 panel_visible(const UI_WORLD_PANEL* panel, Vector3 eye, const Matrice4
     return Vector3_dot(front, Vector3_sub(eye, points[0])) > 0.0f;
 }
 
+// If it was in a layer in the last frame, or already is in this one, it will be: then the eyes don't show it.
+static b8 panel_layer_expected(const UI_HOST* host, const UI_WORLD_PANEL* panel) {
+    const PANEL_PICTURE* picture = panel->picture;
+    return panel->config.xr_layer && picture && picture->has_layer && picture->layer_frame != INVALID_ID_U64 && picture->layer_frame + 1 >= host->frame_count;
+}
+
 b8 render_view_ui_panels_visible(const Matrice4* view, const Matrice4* projection) {
     const UI_HOST* host = ui_host_get_current();
     if (!host || !host->panel_count) return false;
     Matrice4 view_projection = Matrice4_multiply(*view, *projection);
     Vector3 eye = eye_position(view);
     for (u32 i = 0; i < host->panel_count; ++i) {
-        if (panel_visible(host->panels[i], eye, &view_projection)) return true;
+        if (!panel_layer_expected(host, host->panels[i]) && panel_visible(host->panels[i], eye, &view_projection)) return true;
     }
     return false;
 }
@@ -105,6 +120,7 @@ void render_view_ui_panel_picture_destroy(UI_WORLD_PANEL* panel) {
     for (u32 i = 0; i < picture->owner->visible_count; ++i) {
         if (picture->owner->visible[i] == panel) picture->owner->visible_count = 0;
     }
+    if (picture->has_layer) renderer_xr_layer_destroy(picture->layer);
     renderer_shader_instance_resources_release(picture->owner->shader, picture->instance_id);
     renderer_texture_map_resources_release(&picture->map);
     renderer_render_target_destroy(&picture->target, true);
@@ -118,7 +134,7 @@ static PANEL_PICTURE* picture_create(RENDER_VIEW_UI_PANELS* panels, UI_WORLD_PAN
     PANEL_PICTURE* picture = yallocate_aligned(sizeof(PANEL_PICTURE), 16, MEMORY_TAG_RENDERER);
     yzero_memory(picture, sizeof(PANEL_PICTURE));
     picture->owner = panels;
-    picture->frame_number = INVALID_ID_U64;
+    picture->frame_number = picture->layer_frame = INVALID_ID_U64;
 
     TEXTURE* texture = &picture->texture;
     string_ncopy(texture->name, "__ui_panel_picture__", TEXTURE_NAME_MAX_LENGTH);
@@ -178,10 +194,125 @@ static void picture_draw(RENDER_VIEW_UI_PANELS* panels, UI_WORLD_PANEL* panel, u
     renderer_renderpass_end(&panels->picture_pass);
     ui_drawer_pass_ended(&panels->drawer);
     renderer_texture_transition(&picture->texture, RHI_RESOURCE_STATE_COLOR_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
-    picture->drawn = true;
+    picture->drawn = picture->layer_outdated = true;
     ui_world_panel_drawn(panel);
 }
 //END Pictures
+
+//START Layers of the headset's compositor
+// A dot, a pressed dot and a beam next to each other, as uipanel_shader.wgsl draws them.
+static b8 pointer_layer_create(RENDER_VIEW_UI_PANELS* panels) {
+    if (panels->has_pointer_layer || panels->pointer_layer_failed) return panels->has_pointer_layer;
+    panels->pointer_layer_failed = true;
+    if (!renderer_xr_layer_create(3 * POINTER_CELL, POINTER_CELL, &panels->pointer_layer)) return false;
+
+    static u8 pixels[POINTER_CELL][3 * POINTER_CELL][4];
+    f32 rim = POINTER_CELL * 0.5f - 1.0f, radius = rim / POINTER_RIM;
+    for (u32 y = 0; y < POINTER_CELL; ++y) {
+        for (u32 x = 0; x < 3 * POINTER_CELL; ++x) {
+            u32 cell = x / POINTER_CELL;
+            f32 from_left = ((f32)(x % POINTER_CELL) + 0.5f) / POINTER_CELL, from_top = ((f32)y + 0.5f) / POINTER_CELL;
+            f32 color[4] = {pointer_color.x, pointer_color.y, pointer_color.z, 0.0f};
+            if (cell == 2) {
+                color[3] = 0.7f * (1.0f - yabs(from_left * 2.0f - 1.0f)) * YMIN((1.0f - from_top) * 2.0f, 1.0f);
+            } else {
+                f32 across = (from_left - 0.5f) * POINTER_CELL, down = (from_top - 0.5f) * POINTER_CELL;
+                f32 distance = ysqrt(across * across + down * down);
+                f32 dot = YMIN(YMAX(radius - distance + 0.5f, 0.0f), 1.0f);
+                f32 dark = 0.6f * YMIN(YMAX(rim - distance + 0.5f, 0.0f), 1.0f);
+                color[3] = dot + dark * (1.0f - dot);
+                for (u32 i = 0; i < 3; ++i) color[i] = color[3] > 0.0f ? (cell == 0 ? 1.0f : color[i]) * dot / color[3] : 0.0f;
+            }
+            for (u32 i = 0; i < 4; ++i) pixels[y][x][i] = (u8)(color[i] * 255.0f + 0.5f);
+        }
+    }
+    TEXTURE* texture = &panels->pointer_picture;
+    string_ncopy(texture->name, "__ui_panel_pointers__", TEXTURE_NAME_MAX_LENGTH);
+    texture->id = PICTURE_ID_FIRST + panels->next_picture_id++;
+    texture->type = TEXTURE_TYPE_2D;
+    texture->width = 3 * POINTER_CELL;
+    texture->height = POINTER_CELL;
+    texture->channel_count = 4;
+    texture->flags = TEXTURE_FLAG_HAS_TRANSPARENCY;
+    renderer_texture_create(&pixels[0][0][0], texture);
+    if (!renderer_xr_layer_copy(panels->pointer_layer, texture)) {
+        renderer_xr_layer_destroy(panels->pointer_layer);
+        return false;
+    }
+    panels->has_pointer_layer = true;
+    return true;
+}
+
+static void pointer_layer_show(RENDER_VIEW_UI_PANELS* panels, u32 cell, Vector3 centre, Vector3 right, Vector3 up, Vector2 size, const Matrice4* to_tracking) {
+    RENDERER_XR_LAYER layer = {.x = cell * POINTER_CELL, .width = POINTER_CELL, .height = POINTER_CELL, .size = size, .on_top = true, .straight_alpha = true};
+    ui_world_rectangle_pose(centre, right, up, to_tracking, &layer.position, &layer.orientation);
+    renderer_xr_layer_show(panels->pointer_layer, &layer);
+}
+
+// The controllers' beams and dots on a panel in a layer. eye: about where the head is.
+static void layer_pointers_show(RENDER_VIEW_UI_PANELS* panels, const UI_HOST* host, const UI_WORLD_PANEL* panel, Vector3 eye, const Matrice4* to_tracking) {
+    f32 width = (f32)panel->config.width, height = (f32)panel->config.height;
+    for (u32 r = 0; r < host->ray_count; ++r) {
+        const UI_HOST_RAY* ray = &host->rays[r];
+        if (ray->panel != panel || !pointer_layer_create(panels)) continue;
+        Vector3 along = Vector3_multiply_scalar(ray->ray.direction, ray->distance);
+        Vector3 centre = Vector3_add(ray->ray.origin, Vector3_multiply_scalar(along, 0.5f));
+        Vector3 side = Vector3_cross(ray->ray.direction, Vector3_sub(eye, centre));
+        if (Vector3_dot(side, side) > 0.000001f && ray->distance > 0.0f) {
+            pointer_layer_show(panels, 2, centre, side, along, (Vector2){{{BEAM_WIDTH, ray->distance}}}, to_tracking);
+        }
+        if (ray->point.x < 0.0f || ray->point.y < 0.0f || ray->point.x > width || ray->point.y > height) continue;
+        b8 pressed = ray->pointer.buttons != 0;
+        // The rim touches the cell's border but for a pixel.
+        f32 size = 2.0f * YMAX(ray->distance, 0.2f) * 0.006f * (pressed ? 0.7f : 1.0f) * POINTER_RIM * POINTER_CELL / (POINTER_CELL - 2.0f);
+        Vector3 corner = ui_world_panel_point(panel, (Vector2){{{0.0f, 0.0f}}});
+        Vector3 right = Vector3_sub(ui_world_panel_point(panel, (Vector2){{{width, 0.0f}}}), corner);
+        Vector3 up = Vector3_sub(corner, ui_world_panel_point(panel, (Vector2){{{0.0f, height}}}));
+        pointer_layer_show(panels, pressed ? 1 : 0, ui_world_panel_point(panel, ray->point), right, up, (Vector2){{{size, size}}}, to_tracking);
+    }
+}
+
+// Hands a panel with a drawn picture to the compositor. False: draw it into the eyes.
+static b8 layer_show(RENDER_VIEW_UI_PANELS* panels, const UI_HOST* host, UI_WORLD_PANEL* panel) {
+    PANEL_PICTURE* picture = panel->picture;
+    if (!panel->config.xr_layer) {
+        if (picture->has_layer) renderer_xr_layer_destroy(picture->layer);
+        picture->has_layer = picture->layer_refused = false;
+        return false;
+    }
+    if (picture->layer_frame == host->frame_count) return true;  // by the first eye, for both
+    Matrice4 to_tracking, projection;  // the tracking space's origin is at the camera
+    if (picture->layer_refused || !renderer_camera_matrices_get(&to_tracking, &projection)) return false;
+    if (!picture->has_layer) {
+        picture->has_layer = renderer_xr_layer_create(panel->config.width, panel->config.height, &picture->layer);
+        picture->layer_refused = !picture->has_layer;
+        picture->layer_outdated = true;
+        if (!picture->has_layer) return false;
+    }
+    if (picture->layer_outdated) {
+        if (!renderer_xr_layer_copy(picture->layer, &picture->texture)) {
+            renderer_xr_layer_destroy(picture->layer);
+            picture->has_layer = false;
+            picture->layer_refused = true;
+            return false;
+        }
+        picture->layer_outdated = false;
+    }
+
+    RENDERER_XR_LAYER layer = {.width = panel->config.width, .height = panel->config.height};
+    Vector3 corner = ui_world_panel_point(panel, (Vector2){{{0.0f, 0.0f}}});
+    Vector3 right = Vector3_sub(ui_world_panel_point(panel, (Vector2){{{(f32)panel->config.width, 0.0f}}}), corner);
+    Vector3 up = Vector3_sub(corner, ui_world_panel_point(panel, (Vector2){{{0.0f, (f32)panel->config.height}}}));
+    ui_world_rectangle_pose(panel->config.position, right, up, &to_tracking, &layer.position, &layer.orientation);
+    layer.size = (Vector2){{{panel->config.world_width, ui_world_panel_height(panel)}}};
+    Vector3 offset = Vector3_sub(panel->config.position, panels->eye);
+    layer.distance = ysqrt(Vector3_dot(offset, offset));
+    if (!renderer_xr_layer_show(picture->layer, &layer)) return false;
+    picture->layer_frame = host->frame_count;
+    layer_pointers_show(panels, host, panel, panels->eye, &to_tracking);
+    return true;
+}
+//END Layers of the headset's compositor
 
 //START Life
 static b8 resources_create(RENDER_VIEW_UI_PANELS* panels) {
@@ -243,6 +374,8 @@ void render_view_ui_panels_create(RENDERPASS* screen_pass, RENDER_VIEW_UI_PANELS
 void render_view_ui_panels_destroy(RENDER_VIEW_UI_PANELS* panels) {
     UI_HOST* host = ui_host_get_current();
     for (u32 i = 0; host && i < host->panel_count; ++i) render_view_ui_panel_picture_destroy(host->panels[i]);
+    if (panels->has_pointer_layer) renderer_xr_layer_destroy(panels->pointer_layer);
+    if (panels->pointer_picture.internal_data) renderer_texture_destroy(&panels->pointer_picture);
     if (panels->created) {
         renderer_shader_instance_resources_release(panels->shader, panels->white_instance);
         renderer_texture_map_resources_release(&panels->white_map);
@@ -301,6 +434,7 @@ void render_view_ui_panels_prepare(RENDER_VIEW_UI_PANELS* panels, u64 frame_numb
         if (!panel->picture) continue;
         if (panel->dirty) picture_draw(panels, panel, frame_number);
         if (!((PANEL_PICTURE*)panel->picture)->drawn) continue;
+        if (layer_show(panels, host, panel)) continue;
 
         Vector3 offset = Vector3_sub(panel->config.position, panels->eye);
         f32 distance = Vector3_dot(offset, offset);
@@ -357,11 +491,13 @@ void render_view_ui_panels_draw(RENDER_VIEW_UI_PANELS* panels, u64 frame_number,
     for (u32 r = 0; r < host->ray_count; ++r) {
         const UI_HOST_RAY* ray = &host->rays[r];
         if (!ray->panel || ray->panel->hidden) continue;
+        const PANEL_PICTURE* picture = ray->panel->picture;
+        if (picture && picture->layer_frame == host->frame_count) continue;  // its beam is a layer, too
         Vector3 along = Vector3_multiply_scalar(ray->ray.direction, ray->distance);
         Vector3 centre = Vector3_add(ray->ray.origin, Vector3_multiply_scalar(along, 0.5f));
         Vector3 side = Vector3_cross(ray->ray.direction, Vector3_sub(panels->eye, centre));
         if (Vector3_dot(side, side) < 0.000001f) continue;  // looking along it
-        side = Vector3_multiply_scalar(Vector3_normalized(side), 0.004f);
+        side = Vector3_multiply_scalar(Vector3_normalized(side), BEAM_WIDTH);
         PANEL_UNIFORM uniform = {.model = rectangle_matrix(centre, side, along), .size = {{{0.0f, 0.0f, 1.0f, 0.0f}}}, .color = pointer_color};
         rectangle_draw(panels, &panels->white_map, panels->white_instance, true, &uniform);
     }

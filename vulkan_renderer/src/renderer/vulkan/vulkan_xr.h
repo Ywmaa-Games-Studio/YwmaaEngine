@@ -50,3 +50,9 @@ u8 vulkan_xr_eye_count(void);
  */
 u8 vulkan_xr_eye_begin(VULKAN_CONTEXT* context, u8 eye);
 b8 vulkan_xr_eye_size_get(u32* out_width, u32* out_height);
+
+// Pictures shown by the compositor, see xr_layer_* in RENDERER_PLUGIN.
+b8 vulkan_xr_layer_create(VULKAN_CONTEXT* context, u32 width, u32 height, u32* out_layer);
+void vulkan_xr_layer_destroy(VULKAN_CONTEXT* context, u32 layer);
+b8 vulkan_xr_layer_copy(VULKAN_CONTEXT* context, u32 layer, TEXTURE* source);
+b8 vulkan_xr_layer_show(u32 layer, const RENDERER_XR_LAYER* placement);

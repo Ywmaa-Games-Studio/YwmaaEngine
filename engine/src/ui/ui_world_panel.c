@@ -46,6 +46,31 @@ Vector3 ui_world_panel_point(const UI_WORLD_PANEL* panel, Vector2 point) {
     return Vector3_add(config->position, rotated(config->orientation, local));
 }
 
+static Vector3 direction_in(Vector3 v, const Matrice4* space) {
+    Vector4 turned = Vector4_multiply_Matrice4((Vector4){{{v.x, v.y, v.z, 0.0f}}}, *space);
+    return Vector3_normalized((Vector3){{{turned.x, turned.y, turned.z}}});
+}
+
+void ui_world_rectangle_pose(Vector3 centre, Vector3 right, Vector3 up, const Matrice4* to_space, Vector3* out_position, Quaternion* out_orientation) {
+    Vector4 position = Vector4_multiply_Matrice4((Vector4){{{centre.x, centre.y, centre.z, 1.0f}}}, *to_space);
+    *out_position = (Vector3){{{position.x, position.y, position.z}}};
+    Vector3 x = direction_in(right, to_space);
+    Vector3 z = Vector3_normalized(Vector3_cross(x, direction_in(up, to_space)));
+    Vector3 y = Vector3_cross(z, x);
+    // From the largest component, so that nothing is divided by almost 0.
+    Quaternion q;
+    if (x.x + y.y + z.z > 0.0f) {
+        q = (Quaternion){{{y.z - z.y, z.x - x.z, x.y - y.x, 1.0f + x.x + y.y + z.z}}};
+    } else if (x.x > y.y && x.x > z.z) {
+        q = (Quaternion){{{1.0f + x.x - y.y - z.z, y.x + x.y, z.x + x.z, y.z - z.y}}};
+    } else if (y.y > z.z) {
+        q = (Quaternion){{{y.x + x.y, 1.0f + y.y - x.x - z.z, z.y + y.z, z.x - x.z}}};
+    } else {
+        q = (Quaternion){{{z.x + x.z, z.y + y.z, 1.0f + z.z - x.x - y.y, x.y - y.x}}};
+    }
+    *out_orientation = Quaternion_normalize(q);
+}
+
 void ui_world_panel_place(UI_WORLD_PANEL* panel, Vector3 position, Quaternion orientation) {
     if (!panel) return;
     panel->config.position = position;
@@ -110,6 +135,10 @@ void ui_world_panel_destroy(UI_WORLD_PANEL* panel) {
 
 void ui_world_panel_show(UI_WORLD_PANEL* panel, b8 show) {
     if (panel) panel->hidden = !show;
+}
+
+void ui_world_panel_xr_layer_set(UI_WORLD_PANEL* panel, b8 xr_layer) {
+    if (panel) panel->config.xr_layer = xr_layer;
 }
 
 void ui_world_panel_redraw(UI_WORLD_PANEL* panel) {

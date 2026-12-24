@@ -124,6 +124,25 @@ YAPI void renderer_texture_read_pixel(TEXTURE* t, u32 x, u32 y, u8** out_rgba);
  */
 YAPI void renderer_texture_transition(TEXTURE* t, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state);
 
+/**
+ * @brief Makes a picture that a headset's compositor draws over the eyes, which is sharper than drawing it into them.
+ *
+ * @return False when not rendering in XR, or if the runtime can't.
+ */
+YAPI b8 renderer_xr_layer_create(u32 width, u32 height, u32* out_layer);
+YAPI void renderer_xr_layer_destroy(u32 layer);
+/**
+ * @brief Copies a texture that shaders can read to the layer's picture, which stays until the next copy. Only within a frame,
+ * outside of renderpasses, and once per frame. The texture has the layer's size, 4 channels, and colours that are ready for the display.
+ */
+YAPI b8 renderer_xr_layer_copy(u32 layer, TEXTURE* source);
+/**
+ * @brief Shows the layer in the current frame, in both eyes. It can be called several times, for several places.
+ *
+ * @return False if it can't be shown, such as when there are too many.
+ */
+YAPI b8 renderer_xr_layer_show(u32 layer, const RENDERER_XR_LAYER* placement);
+
 YAPI b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices);
 YAPI void renderer_geometry_destroy(GEOMETRY* geometry);
 

@@ -117,6 +117,7 @@ typedef struct PLATFORM_XR_STATE {
     XrInstance instance;
     XrSystemId system_id;
     XrEnvironmentBlendMode blend_mode;
+    u32 max_layers;
 
     XrSession session;
     XrSessionState session_state;
@@ -134,6 +135,7 @@ typedef struct PLATFORM_XR_STATE {
     // Current frame.
     b8 frame_begun;
     b8 first_frame_submitted;
+    b8 quads_refused;  // in this session
     XrTime predicted_display_time;
     u32 eye_count;
     XrView eyes[PLATFORM_XR_MAX_EYES];
@@ -285,9 +287,11 @@ static b8 get_system(void) {
         return false;
     }
 
+    state_ptr->max_layers = XR_MIN_COMPOSITION_LAYERS_SUPPORTED;
     XrSystemProperties properties = {XR_TYPE_SYSTEM_PROPERTIES};
     if (XR_SUCCEEDED(xrGetSystemProperties(state_ptr->instance, state_ptr->system_id, &properties))) {
         PRINT_INFO("OpenXR headset: %s", properties.systemName);
+        state_ptr->max_layers = YMIN(properties.graphicsProperties.maxLayerCount, PLATFORM_XR_MAX_LAYERS);
     }
 
     // Use the runtime's preferred blend mode (opaque for VR headsets).
@@ -516,6 +520,7 @@ b8 platform_xr_session_create(const void* graphics_binding) {
         return false;
     }
 
+    state_ptr->quads_refused = false;
     XrSessionCreateInfo session_info = {XR_TYPE_SESSION_CREATE_INFO};
     session_info.next = graphics_binding;
     session_info.systemId = state_ptr->system_id;
@@ -776,7 +781,11 @@ E_PLATFORM_XR_FRAME_RESULT platform_xr_frame_begin(void) {
     return PLATFORM_XR_FRAME_RENDER;
 }
 
-b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height) {
+u32 platform_xr_max_quad_layers_get(void) {
+    return state_ptr && !state_ptr->quads_refused && state_ptr->max_layers ? state_ptr->max_layers - 1 : 0;
+}
+
+b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height, const PLATFORM_XR_QUAD_LAYER* quads, u32 quad_count) {
     if (!state_ptr || !state_ptr->frame_begun) {
         return true;
     }
@@ -784,7 +793,8 @@ b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height) {
 
     XrCompositionLayerProjectionView projection_views[PLATFORM_XR_MAX_EYES];
     XrCompositionLayerProjection projection_layer = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-    const XrCompositionLayerBaseHeader* layers[1] = {(const XrCompositionLayerBaseHeader*)&projection_layer};
+    XrCompositionLayerQuad quad_layers[PLATFORM_XR_MAX_LAYERS];
+    const XrCompositionLayerBaseHeader* layers[PLATFORM_XR_MAX_LAYERS] = {(const XrCompositionLayerBaseHeader*)&projection_layer};
 
     XrFrameEndInfo end_info = {XR_TYPE_FRAME_END_INFO};
     end_info.displayTime = state_ptr->predicted_display_time;
@@ -804,9 +814,38 @@ b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height) {
         projection_layer.views = projection_views;
         end_info.layerCount = 1;
         end_info.layers = layers;
+
+        for (u32 i = 0; i < quad_count && i < platform_xr_max_quad_layers_get(); ++i) {
+            const PLATFORM_XR_QUAD_LAYER* quad = &quads[i];
+            XrCompositionLayerQuad* layer = &quad_layers[i];
+            *layer = (XrCompositionLayerQuad){XR_TYPE_COMPOSITION_LAYER_QUAD};
+            layer->layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+            if (quad->straight_alpha) {
+                layer->layerFlags |= XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
+            }
+            layer->space = state_ptr->app_space;
+            layer->eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+            layer->subImage.swapchain = quad->swapchain;
+            layer->subImage.imageRect = (XrRect2Di){{quad->x, quad->y}, {quad->width, quad->height}};
+            layer->pose.position = (XrVector3f){quad->position.x, quad->position.y, quad->position.z};
+            layer->pose.orientation = (XrQuaternionf){quad->orientation.x, quad->orientation.y, quad->orientation.z, quad->orientation.w};
+            layer->size = (XrExtent2Df){quad->size.x, quad->size.y};
+            layers[end_info.layerCount++] = (const XrCompositionLayerBaseHeader*)layer;
+        }
     }
 
-    if (!xr_check(xrEndFrame(state_ptr->session, &end_info), "xrEndFrame")) {
+    XrResult result = xrEndFrame(state_ptr->session, &end_info);
+    if (!XR_SUCCEEDED(result) && end_info.layerCount > 1) {
+        // Go on without quad layers. The frame may count as ended, then a second try is out of order.
+        xr_check(result, "xrEndFrame with quad layers");
+        state_ptr->quads_refused = true;
+        end_info.layerCount = 1;
+        result = xrEndFrame(state_ptr->session, &end_info);
+        if (result == XR_ERROR_CALL_ORDER_INVALID) {
+            return true;
+        }
+    }
+    if (!xr_check(result, "xrEndFrame")) {
         return false;
     }
     if (end_info.layerCount > 0 && !state_ptr->first_frame_submitted) {
@@ -856,7 +895,8 @@ PFN_xrGetInstanceProcAddr platform_xr_get_instance_proc_addr(void) { return 0; }
 b8 platform_xr_session_create(const void* graphics_binding) { return false; }
 void platform_xr_session_destroy(void) {}
 E_PLATFORM_XR_FRAME_RESULT platform_xr_frame_begin(void) { return PLATFORM_XR_FRAME_SKIPPED; }
-b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height) { return true; }
+b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height, const PLATFORM_XR_QUAD_LAYER* quads, u32 quad_count) { return true; }
+u32 platform_xr_max_quad_layers_get(void) { return 0; }
 u32 platform_xr_eye_count(void) { return 0; }
 b8 platform_xr_eye_get(u32 eye, PLATFORM_XR_EYE* out_eye) { return false; }
 

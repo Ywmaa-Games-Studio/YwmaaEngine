@@ -17,6 +17,7 @@ typedef struct GAME_PANELS_STATE {
     char text[256];
     f32 amount;
     b8 option;
+    b8 xr_layer;  // UI_WORLD_PANEL_CONFIG.xr_layer of both
     u32 clicks;
 } GAME_PANELS_STATE;
 

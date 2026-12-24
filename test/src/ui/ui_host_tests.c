@@ -465,6 +465,29 @@ static b8 test_ray(Vector2 point, UI_RAY* out_ray) {
     return true;
 }
 
+// A pose has to turn the axes to where the matrix takes the rectangle's sides, also for half turns.
+static u8 world_rectangle_pose(void) {
+    const Quaternion turns[6] = {{{{0.0f, 0.0f, 0.0f, 1.0f}}}, {{{0.0f, 1.0f, 0.0f, 0.0f}}}, {{{1.0f, 0.0f, 0.0f, 0.0f}}},
+                                 {{{0.0f, 0.0f, 1.0f, 0.0f}}}, {{{0.5f, -0.5f, 0.5f, 0.5f}}}, {{{0.1f, 0.7f, -0.3f, -0.2f}}}};
+    Matrice4 view = Matrice4_multiply(Matrice4_translation((Vector3){{{1.0f, -2.0f, 3.0f}}}), Matrice4_euler_y(0.7f));
+    for (u32 i = 0; i < 6; ++i) {
+        UI_WORLD_PANEL panel = {.config = {.width = 200, .height = 100, .world_width = 2.0f}};
+        ui_world_panel_place(&panel, (Vector3){{{4.0f, 5.0f, 6.0f}}}, turns[i]);
+        Vector2 middles[2] = {{{{200.0f, 50.0f}}}, {{{100.0f, 0.0f}}}};  // of its right and upper side
+        Vector3 sides[2];
+        for (u32 s = 0; s < 2; ++s) sides[s] = Vector3_sub(ui_world_panel_point(&panel, middles[s]), panel.config.position);
+        UI_WORLD_PANEL seen = panel;  // the same, in the view's space
+        ui_world_rectangle_pose(panel.config.position, sides[0], sides[1], &view, &seen.config.position, &seen.config.orientation);
+        for (u32 s = 0; s < 2; ++s) {
+            Vector3 world = ui_world_panel_point(&panel, middles[s]);
+            Vector4 expected = Vector4_multiply_Matrice4((Vector4){{{world.x, world.y, world.z, 1.0f}}}, view);
+            Vector3 point = ui_world_panel_point(&seen, middles[s]);
+            for (u32 axis = 0; axis < 3; ++axis) expect_to_be_true(yabs(expected.elements[axis] - point.elements[axis]) < 0.001f);
+        }
+    }
+    return true;
+}
+
 static void frame_panels(f32 x, f32 y, b8 down, const UI_FRAME_EVENT* event, UI_WORLD_PANEL* a, UI_WORLD_PANEL* b) {
     UI_POINTER pointer = {.position = (Vector2){{{x, y}}}, .buttons = down ? UI_POINTER_BUTTON_LEFT : 0};
     UI_FRAME_INPUT input = {.pointers = &pointer, .pointer_count = 1, .events = event, .event_count = event ? 1 : 0, .width = 800, .height = 600, .scale = 1.0f, .delta_time = 0.016f};
@@ -682,6 +705,7 @@ void ui_host_register_tests() {
     test_manager_register_test(core_several_pointers, "UI: several pointers, one at a time");
 #endif
     test_manager_register_test(world_panel_placement, "World panel: where a ray hits it");
+    test_manager_register_test(world_rectangle_pose, "World panel: its pose in another space");
     test_manager_register_test(world_panel_input, "World panel: mouse, keyboard, hiding and time");
     test_manager_register_test(world_panel_rays, "World panel: two controllers on two panels");
     test_manager_register_test(world_panel_redraw, "World panel: drawn only when it changes");

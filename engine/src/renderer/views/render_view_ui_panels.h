@@ -3,6 +3,8 @@
 // drawn before the renderpass when the panel has changed. The pictures are shown on rectangles in the UI's pass,
 // after tonemapping, so their colours are exactly the UI's. What the world has in front of them is found by
 // comparing with its depth buffer.
+// In a headset, a panel with xr_layer is shown by the compositor instead: its picture is copied to a layer when it
+// has changed. Such a panel is over all the others, so the beam and the dot of a controller are layers, too.
 
 #include "defines.h"
 #include "renderer/render_ui_draw.h"
@@ -31,6 +33,11 @@ typedef struct RENDER_VIEW_UI_PANELS {
     u32 visible_count;
     Vector3 eye;
     //END Showing them
+    //START Layers of the headset's compositor
+    TEXTURE pointer_picture;  // dots and a beam, see pointer_layer_create
+    u32 pointer_layer;
+    b8 has_pointer_layer, pointer_layer_failed;
+    //END Layers of the headset's compositor
 } RENDER_VIEW_UI_PANELS;
 
 void render_view_ui_panels_create(RENDERPASS* screen_pass, RENDER_VIEW_UI_PANELS* out_panels);

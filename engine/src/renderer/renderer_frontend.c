@@ -1685,6 +1685,28 @@ void renderer_texture_transition(TEXTURE* t, E_RHI_RESOURCE_STATE old_state, E_R
     }
 }
 
+b8 renderer_xr_layer_create(u32 width, u32 height, u32* out_layer) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr && state_ptr->plugin.xr_layer_create && state_ptr->plugin.xr_layer_create(&state_ptr->plugin, width, height, out_layer);
+}
+
+void renderer_xr_layer_destroy(u32 layer) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr && state_ptr->plugin.xr_layer_destroy) {
+        state_ptr->plugin.xr_layer_destroy(&state_ptr->plugin, layer);
+    }
+}
+
+b8 renderer_xr_layer_copy(u32 layer, TEXTURE* source) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr && state_ptr->plugin.xr_layer_copy && state_ptr->plugin.xr_layer_copy(&state_ptr->plugin, layer, source);
+}
+
+b8 renderer_xr_layer_show(u32 layer, const RENDERER_XR_LAYER* placement) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr && state_ptr->plugin.xr_layer_show && state_ptr->plugin.xr_layer_show(&state_ptr->plugin, layer, placement);
+}
+
 void renderer_texture_resize(TEXTURE* t, u32 new_width, u32 new_height) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     resources_revision++;

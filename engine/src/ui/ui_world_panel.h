@@ -26,8 +26,8 @@ typedef struct UI_WORLD_PANEL_CONFIG {
     Vector3 position;     // of the centre, in the world
     // Its front looks along +Z turned by this, and up is +Y, as in OpenXR. All 0: not turned.
     Quaternion orientation;
-    // In a headset, hand the picture to the system as a layer of its own: sharper, but always in front of the scene.
-    // Not built yet (UISystem.md, step 6.4): does nothing.
+    // In a headset, hand the picture to the system as a layer of its own: sharper, but always in front of the scene and
+    // of panels without a layer. It is drawn like the others where that isn't possible. See ui_world_panel_xr_layer_set.
     b8 xr_layer;
 } UI_WORLD_PANEL_CONFIG;
 
@@ -64,6 +64,8 @@ YAPI void ui_world_panel_end(UI_WORLD_PANEL* panel);
 YAPI void ui_world_panel_place(UI_WORLD_PANEL* panel, Vector3 position, Quaternion orientation);
 // A hidden panel isn't built, drawn or hit.
 YAPI void ui_world_panel_show(UI_WORLD_PANEL* panel, b8 show);
+// UI_WORLD_PANEL_CONFIG.xr_layer, at any time.
+YAPI void ui_world_panel_xr_layer_set(UI_WORLD_PANEL* panel, b8 xr_layer);
 // Draws the picture again at the next ui_world_panel_end although nothing seems to have changed, such as when an image in
 // the panel has other pixels.
 YAPI void ui_world_panel_redraw(UI_WORLD_PANEL* panel);
@@ -75,5 +77,8 @@ YAPI b8 ui_world_panel_ray_point(const UI_WORLD_PANEL* panel, const UI_RAY* ray,
 // The world position of a point of the picture.
 YAPI Vector3 ui_world_panel_point(const UI_WORLD_PANEL* panel, Vector2 point);
 
+// For the renderer: a rectangle in the world, given by its centre and the directions of its right and up, as a pose in
+// the space that to_space leads to. Its front looks along +Z of the orientation.
+YAPI void ui_world_rectangle_pose(Vector3 centre, Vector3 right, Vector3 up, const Matrice4* to_space, Vector3* out_position, Quaternion* out_orientation);
 // For the renderer: call it once the copy in drawing is in the picture.
 YAPI void ui_world_panel_drawn(UI_WORLD_PANEL* panel);

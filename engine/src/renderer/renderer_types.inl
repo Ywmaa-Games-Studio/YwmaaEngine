@@ -307,6 +307,17 @@ typedef struct RENDERER_BACKEND_CONFIG {
     RENDERER_CONFIG_FLAGS flags;
 } RENDERER_BACKEND_CONFIG;
 
+// Where and how a picture is shown by a headset's compositor, for one frame.
+typedef struct RENDERER_XR_LAYER {
+    u32 x, y, width, height;  // the part of the picture to show, in pixels from its top left
+    Vector3 position;         // of the centre, in the tracking space
+    Quaternion orientation;   // its front looks along +Z turned by this, the only side it is seen from
+    Vector2 size;             // in metres
+    f32 distance;             // from the eyes: nearer layers are drawn over the others
+    b8 on_top;                // over all that aren't
+    b8 straight_alpha;        // false: the colours have their alpha multiplied in
+} RENDERER_XR_LAYER;
+
 typedef struct RENDERER_PLUGIN {
     struct PLATFORM_STATE* platform_state;
     E_RENDERER_BACKEND_API backend_api;
@@ -650,6 +661,12 @@ typedef struct RENDERER_PLUGIN {
      * @return True when rendering in XR; otherwise false.
      */
     b8 (*xr_eye_size_get)(struct RENDERER_PLUGIN* plugin, u32* out_width, u32* out_height);
+
+    // Pictures that the headset's compositor draws over the eyes. All optional, see renderer_xr_layer_*.
+    b8 (*xr_layer_create)(struct RENDERER_PLUGIN* plugin, u32 width, u32 height, u32* out_layer);
+    void (*xr_layer_destroy)(struct RENDERER_PLUGIN* plugin, u32 layer);
+    b8 (*xr_layer_copy)(struct RENDERER_PLUGIN* plugin, u32 layer, TEXTURE* source);
+    b8 (*xr_layer_show)(struct RENDERER_PLUGIN* plugin, u32 layer, const RENDERER_XR_LAYER* placement);
 
     /**
      * @brief Indicates if the renderer is capable of multi-threading.

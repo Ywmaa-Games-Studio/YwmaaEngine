@@ -11,6 +11,8 @@
     <!-- Without this, Quest refuses to launch the app unless controllers are on (input comes from controllers). -->
     <uses-feature android:name="oculus.software.handtracking" android:required="false" />
     <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
+    <!-- Without this, Quest doesn't show its keyboard for text fields. -->
+    <uses-feature android:name="oculus.software.overlay_keyboard" android:required="false" />
 
     <!-- Lets the OpenXR loader find the headset's runtime. -->
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />

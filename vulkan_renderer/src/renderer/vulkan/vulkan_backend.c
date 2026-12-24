@@ -3048,6 +3048,22 @@ b8 vulkan_renderer_xr_eye_size_get(RENDERER_PLUGIN* plugin, u32* out_width, u32*
     return vulkan_xr_eye_size_get(out_width, out_height);
 }
 
+b8 vulkan_renderer_xr_layer_create(RENDERER_PLUGIN* plugin, u32 width, u32 height, u32* out_layer) {
+    return vulkan_xr_layer_create((VULKAN_CONTEXT*)plugin->internal_context, width, height, out_layer);
+}
+
+void vulkan_renderer_xr_layer_destroy(RENDERER_PLUGIN* plugin, u32 layer) {
+    vulkan_xr_layer_destroy((VULKAN_CONTEXT*)plugin->internal_context, layer);
+}
+
+b8 vulkan_renderer_xr_layer_copy(RENDERER_PLUGIN* plugin, u32 layer, TEXTURE* source) {
+    return vulkan_xr_layer_copy((VULKAN_CONTEXT*)plugin->internal_context, layer, source);
+}
+
+b8 vulkan_renderer_xr_layer_show(RENDERER_PLUGIN* plugin, u32 layer, const RENDERER_XR_LAYER* placement) {
+    return vulkan_xr_layer_show(layer, placement);
+}
+
 b8 vulkan_renderer_is_multithreaded(RENDERER_PLUGIN* plugin) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     return context->multithreading_enabled;

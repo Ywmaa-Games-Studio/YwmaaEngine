@@ -52,6 +52,7 @@ static void ywmaa_panel_build(TESTBED_GAME_STATE* state) {
         ui_label(label);
         ui_slider("panel_amount", &panels->amount, 0.0f, 1.0f);
         ui_switch("An option", &panels->option);
+        if (input_xr_active()) ui_switch("OpenXR layers", &panels->xr_layer);
         ui_text_input("panel_text", panels->text, sizeof(panels->text));
         ui_row_begin("panel_buttons");
         if (ui_button("Click")) panels->clicks++;
@@ -86,6 +87,7 @@ static void imgui_panel_build(TESTBED_GAME_STATE* state) {
     if (igBegin("Dear ImGui in the world", 0, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse)) {
         gui_slider("Amount", &panels->amount, 0.0f, 1.0f);
         gui_checkbox("An option", &panels->option);
+        if (input_xr_active()) gui_checkbox("OpenXR layers", &panels->xr_layer);
         igColorEdit4("Color", state->ui_demo_color.elements, 0);
         igSeparatorText("Graphics");
         game_graphics_settings_build(state);
@@ -129,6 +131,8 @@ void game_panels_build(TESTBED_GAME_STATE* state) {
         panel_place(panels->imgui, state->world_camera, xr ? 0.38f : 0.51f, xr ? 1.6f : 2.6f);
         panels->place = false;
     }
+    ui_world_panel_xr_layer_set(panels->ywmaa, panels->xr_layer);
+    ui_world_panel_xr_layer_set(panels->imgui, panels->xr_layer);
 #ifdef YUI_YWMAA
     if (ui_world_panel_begin(panels->ywmaa)) {
         ywmaa_panel_build(state);

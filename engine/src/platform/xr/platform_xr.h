@@ -22,6 +22,8 @@
 #include <openxr/openxr.h>
 
 #define PLATFORM_XR_MAX_EYES 2
+// The eyes, and quad layers over them.
+#define PLATFORM_XR_MAX_LAYERS 32
 
 struct FRAME_DATA;
 
@@ -35,6 +37,20 @@ typedef struct PLATFORM_XR_EYE {
     f32 angle_up;
     f32 angle_down;
 } PLATFORM_XR_EYE;
+
+/** @brief A picture on a rectangle in the tracking space, which the compositor draws over the eyes. Shown only from its front, +Z. */
+typedef struct PLATFORM_XR_QUAD_LAYER {
+    XrSwapchain swapchain;
+    /** @brief The part of the swapchain's image to show, in pixels from its top left. */
+    i32 x, y, width, height;
+    /** @brief The centre, in meters. */
+    Vector3 position;
+    Quaternion orientation;
+    /** @brief In meters. */
+    Vector2 size;
+    /** @brief False: the colours have their alpha multiplied in. */
+    b8 straight_alpha;
+} PLATFORM_XR_QUAD_LAYER;
 
 typedef enum E_PLATFORM_XR_FRAME_RESULT {
     /** @brief No frame was started (session not running). Don't render and don't end the frame. */
@@ -87,8 +103,13 @@ YAPI E_PLATFORM_XR_FRAME_RESULT platform_xr_frame_begin(void);
  * @param swapchains One swapchain per eye that was rendered into, or 0 to submit no layers.
  * @param width The width of the rendered eye images.
  * @param height The height of the rendered eye images.
+ * @param quads Drawn over the eyes, the first one at the bottom. Can be 0.
+ * @param quad_count At most platform_xr_max_quad_layers_get().
  */
-YAPI b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height);
+YAPI b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height, const PLATFORM_XR_QUAD_LAYER* quads, u32 quad_count);
+
+/** @brief How many quad layers a frame can have. 0 if the runtime refused some in this session. */
+YAPI u32 platform_xr_max_quad_layers_get(void);
 
 /** @brief The number of eyes located for the current frame. */
 YAPI u32 platform_xr_eye_count(void);

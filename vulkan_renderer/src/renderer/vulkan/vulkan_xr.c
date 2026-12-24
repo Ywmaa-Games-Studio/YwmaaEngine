@@ -35,6 +35,25 @@
 XR_FUNCTIONS(XR_DECLARE_FUNCTION)
 #undef XR_DECLARE_FUNCTION
 
+#define MAX_LAYER_IMAGES 8
+// Kept free for layers that are on top of the others, such as pointers.
+#define TOP_LAYERS_RESERVED 4
+
+// A picture shown by the compositor.
+typedef struct VULKAN_XR_LAYER {
+    XrSwapchain swapchain;  // null: unused slot
+    u32 width, height;
+    u32 image_count;
+    VkImage images[MAX_LAYER_IMAGES];
+    b8 acquired;  // copied to in this frame, released once that is submitted
+    b8 has_picture;
+} VULKAN_XR_LAYER;
+
+typedef struct VULKAN_XR_SHOWN_LAYER {
+    u32 layer;
+    RENDERER_XR_LAYER placement;
+} VULKAN_XR_SHOWN_LAYER;
+
 typedef struct VULKAN_XR_STATE {
     b8 enabled;
     XrGraphicsRequirementsVulkan2KHR requirements;
@@ -48,6 +67,11 @@ typedef struct VULKAN_XR_STATE {
     u32 acquired_images[PLATFORM_XR_MAX_EYES];
     // Eyes being rendered this frame, 0 when not rendering.
     u32 frame_eye_count;
+
+    VULKAN_XR_LAYER layers[PLATFORM_XR_MAX_LAYERS];
+    // This frame's, from the bottom up.
+    VULKAN_XR_SHOWN_LAYER shown[PLATFORM_XR_MAX_LAYERS];
+    u32 shown_count;
 } VULKAN_XR_STATE;
 
 static VULKAN_XR_STATE xr = {0};
@@ -147,6 +171,22 @@ b8 vulkan_xr_device_create(VULKAN_CONTEXT* context, const VkDeviceCreateInfo* cr
         return false;
     }
     return true;
+}
+
+static b8 swapchain_format_supported(XrSession session, int64_t format) {
+    u32 format_count = 0;
+    if (!XR_SUCCEEDED(xrEnumerateSwapchainFormats(session, 0, &format_count, 0)) || format_count == 0) {
+        return false;
+    }
+    int64_t* formats = yallocate_aligned(sizeof(int64_t) * format_count, 8, MEMORY_TAG_ARRAY);
+    b8 found = false;
+    if (XR_SUCCEEDED(xrEnumerateSwapchainFormats(session, format_count, &format_count, formats))) {
+        for (u32 i = 0; i < format_count && !found; ++i) {
+            found = formats[i] == format;
+        }
+    }
+    yfree(formats);
+    return found;
 }
 
 static int64_t swapchain_format_choose(XrSession session) {
@@ -319,6 +359,9 @@ void vulkan_xr_swapchains_destroy(VULKAN_CONTEXT* context) {
         swapchain->render_textures = 0;
     }
 
+    for (u32 i = 0; i < PLATFORM_XR_MAX_LAYERS; ++i) {
+        vulkan_xr_layer_destroy(context, i);
+    }
     for (u32 eye = 0; eye < xr.eye_count; ++eye) {
         if (xr.swapchains[eye]) {
             xrDestroySwapchain(xr.swapchains[eye]);
@@ -330,6 +373,7 @@ void vulkan_xr_swapchains_destroy(VULKAN_CONTEXT* context) {
 
 b8 vulkan_xr_frame_begin(VULKAN_CONTEXT* context) {
     xr.frame_eye_count = 0;
+    xr.shown_count = 0;
 
     E_PLATFORM_XR_FRAME_RESULT result = platform_xr_frame_begin();
     if (result == PLATFORM_XR_FRAME_SKIPPED) {
@@ -338,7 +382,7 @@ b8 vulkan_xr_frame_begin(VULKAN_CONTEXT* context) {
         return false;
     }
     if (result == PLATFORM_XR_FRAME_NO_RENDER) {
-        platform_xr_frame_end(0, 0, 0);
+        platform_xr_frame_end(0, 0, 0, 0, 0);
         return false;
     }
 
@@ -346,7 +390,7 @@ b8 vulkan_xr_frame_begin(VULKAN_CONTEXT* context) {
     VkResult wait_result = vkWaitForFences(context->device.logical_device, 1, &context->in_flight_fences[context->current_frame], true, UINT64_MAX);
     if (!vulkan_result_is_success(wait_result)) {
         PRINT_ERROR("In-flight fence wait failure! error: %s", vulkan_result_string(wait_result, true));
-        platform_xr_frame_end(0, 0, 0);
+        platform_xr_frame_end(0, 0, 0, 0, 0);
         return false;
     }
 
@@ -385,7 +429,7 @@ b8 vulkan_xr_frame_begin(VULKAN_CONTEXT* context) {
                 XrSwapchainImageReleaseInfo release_info = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                 xrReleaseSwapchainImage(xr.swapchains[i], &release_info);
             }
-            platform_xr_frame_end(0, 0, 0);
+            platform_xr_frame_end(0, 0, 0, 0, 0);
             return false;
         }
     }
@@ -461,14 +505,35 @@ b8 vulkan_xr_frame_end(VULKAN_CONTEXT* context) {
         XrSwapchainImageReleaseInfo release_info = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         xrReleaseSwapchainImage(xr.swapchains[eye], &release_info);
     }
+    for (u32 i = 0; i < PLATFORM_XR_MAX_LAYERS; ++i) {
+        if (xr.layers[i].acquired) {
+            XrSwapchainImageReleaseInfo release_info = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            xrReleaseSwapchainImage(xr.layers[i].swapchain, &release_info);
+            xr.layers[i].acquired = false;
+        }
+    }
 
     if (result != VK_SUCCESS) {
         PRINT_ERROR("vkQueueSubmit failed with result: %s", vulkan_result_string(result, true));
-        platform_xr_frame_end(0, 0, 0);
+        platform_xr_frame_end(0, 0, 0, 0, 0);
         return false;
     }
 
-    b8 ended = platform_xr_frame_end(xr.swapchains, xr.eye_width, xr.eye_height);
+    PLATFORM_XR_QUAD_LAYER quads[PLATFORM_XR_MAX_LAYERS];
+    for (u32 i = 0; i < xr.shown_count; ++i) {
+        const RENDERER_XR_LAYER* placement = &xr.shown[i].placement;
+        quads[i] = (PLATFORM_XR_QUAD_LAYER){
+            .swapchain = xr.layers[xr.shown[i].layer].swapchain,
+            .x = (i32)placement->x,
+            .y = (i32)placement->y,
+            .width = (i32)placement->width,
+            .height = (i32)placement->height,
+            .position = placement->position,
+            .orientation = placement->orientation,
+            .size = placement->size,
+            .straight_alpha = placement->straight_alpha};
+    }
+    b8 ended = platform_xr_frame_end(xr.swapchains, xr.eye_width, xr.eye_height, quads, xr.shown_count);
     context->current_frame = (context->current_frame + 1) % context->swapchain.max_frames_in_flight;
     xr.frame_eye_count = 0;
     return ended;
@@ -486,3 +551,132 @@ b8 vulkan_xr_eye_size_get(u32* out_width, u32* out_height) {
     *out_height = xr.eye_height;
     return true;
 }
+
+//START Layers
+b8 vulkan_xr_layer_create(VULKAN_CONTEXT* context, u32 width, u32 height, u32* out_layer) {
+    if (!xr.enabled || !width || !height || !platform_xr_max_quad_layers_get()) {
+        return false;
+    }
+    u32 slot = 0;
+    while (slot < PLATFORM_XR_MAX_LAYERS && xr.layers[slot].swapchain) {
+        slot++;
+    }
+    // The pictures hold colours that are ready for the display. Their bytes are copied, so the image has to be
+    // sRGB with the same order of channels; the compositor would take the values of any other for linear light.
+    XrSession session = platform_xr_session_get();
+    if (slot == PLATFORM_XR_MAX_LAYERS || !swapchain_format_supported(session, VK_FORMAT_R8G8B8A8_SRGB)) {
+        PRINT_WARNING("OpenXR: no layer for a picture, %s.", slot == PLATFORM_XR_MAX_LAYERS ? "there are too many" : "the runtime has no RGBA sRGB images");
+        return false;
+    }
+
+    VULKAN_XR_LAYER layer = {.width = width, .height = height};
+    XrSwapchainCreateInfo swapchain_info = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    // Colour attachment: it decides the layout that images are acquired and released in.
+    swapchain_info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+    swapchain_info.format = VK_FORMAT_R8G8B8A8_SRGB;
+    swapchain_info.sampleCount = 1;
+    swapchain_info.width = width;
+    swapchain_info.height = height;
+    swapchain_info.faceCount = 1;
+    swapchain_info.arraySize = 1;
+    swapchain_info.mipCount = 1;
+    if (!xr_check(xrCreateSwapchain(session, &swapchain_info, &layer.swapchain), "xrCreateSwapchain for a layer")) {
+        return false;
+    }
+    XrSwapchainImageVulkan2KHR images[MAX_LAYER_IMAGES];
+    for (u32 i = 0; i < MAX_LAYER_IMAGES; ++i) {
+        images[i] = (XrSwapchainImageVulkan2KHR){XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR};
+    }
+    if (!xr_check(xrEnumerateSwapchainImages(layer.swapchain, MAX_LAYER_IMAGES, &layer.image_count, (XrSwapchainImageBaseHeader*)images), "xrEnumerateSwapchainImages for a layer")) {
+        xrDestroySwapchain(layer.swapchain);
+        return false;
+    }
+    for (u32 i = 0; i < layer.image_count; ++i) {
+        layer.images[i] = images[i].image;
+    }
+    xr.layers[slot] = layer;
+    *out_layer = slot;
+    return true;
+}
+
+void vulkan_xr_layer_destroy(VULKAN_CONTEXT* context, u32 layer) {
+    if (layer >= PLATFORM_XR_MAX_LAYERS || !xr.layers[layer].swapchain) {
+        return;
+    }
+    u32 kept = 0;
+    for (u32 i = 0; i < xr.shown_count; ++i) {
+        if (xr.shown[i].layer != layer) {
+            xr.shown[kept++] = xr.shown[i];
+        }
+    }
+    xr.shown_count = kept;
+    vkDeviceWaitIdle(context->device.logical_device);
+    xrDestroySwapchain(xr.layers[layer].swapchain);
+    xr.layers[layer] = (VULKAN_XR_LAYER){0};
+}
+
+b8 vulkan_xr_layer_copy(VULKAN_CONTEXT* context, u32 layer, TEXTURE* source) {
+    if (!xr.frame_eye_count || layer >= PLATFORM_XR_MAX_LAYERS || !xr.layers[layer].swapchain || !source || !source->internal_data) {
+        return false;
+    }
+    VULKAN_XR_LAYER* to = &xr.layers[layer];
+    if (to->acquired || source->width != to->width || source->height != to->height || source->channel_count != 4) {
+        PRINT_ERROR("OpenXR layer: %s.", to->acquired ? "copied to twice in a frame" : "the picture has another size or format");
+        return false;
+    }
+
+    XrSwapchainImageAcquireInfo acquire_info = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    u32 image_index = 0;
+    if (!xr_check(xrAcquireSwapchainImage(to->swapchain, &acquire_info, &image_index), "xrAcquireSwapchainImage for a layer")) {
+        return false;
+    }
+    // Waits until the compositor doesn't read it any more.
+    XrSwapchainImageWaitInfo wait_info = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait_info.timeout = XR_INFINITE_DURATION;
+    if (!xr_check(xrWaitSwapchainImage(to->swapchain, &wait_info), "xrWaitSwapchainImage for a layer")) {
+        return false;
+    }
+    to->acquired = true;
+
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
+    VULKAN_IMAGE* from_image = (VULKAN_IMAGE*)source->internal_data;
+    VULKAN_IMAGE to_image = {.handle = to->images[image_index], .width = to->width, .height = to->height};
+    vulkan_image_transition_state(context, TEXTURE_TYPE_2D, command_buffer, from_image, false, RHI_RESOURCE_STATE_SHADER_READ, RHI_RESOURCE_STATE_COPY_SRC);
+    vulkan_image_transition_state(context, TEXTURE_TYPE_2D, command_buffer, &to_image, false, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_COPY_DST);
+    VkImageCopy region = {0};
+    region.srcSubresource.aspectMask = region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    region.srcSubresource.layerCount = region.dstSubresource.layerCount = 1;
+    region.extent = (VkExtent3D){to->width, to->height, 1};
+    vkCmdCopyImage(command_buffer->handle, from_image->handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to_image.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    vulkan_image_transition_state(context, TEXTURE_TYPE_2D, command_buffer, &to_image, false, RHI_RESOURCE_STATE_COPY_DST, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+    vulkan_image_transition_state(context, TEXTURE_TYPE_2D, command_buffer, from_image, false, RHI_RESOURCE_STATE_COPY_SRC, RHI_RESOURCE_STATE_SHADER_READ);
+    to->has_picture = true;
+    return true;
+}
+
+static b8 shown_above(const RENDERER_XR_LAYER* a, const RENDERER_XR_LAYER* b) {
+    if (a->on_top != b->on_top) {
+        return a->on_top;
+    }
+    return a->distance < b->distance;
+}
+
+b8 vulkan_xr_layer_show(u32 layer, const RENDERER_XR_LAYER* placement) {
+    if (!xr.frame_eye_count || layer >= PLATFORM_XR_MAX_LAYERS || !xr.layers[layer].has_picture) {
+        return false;
+    }
+    u32 room = platform_xr_max_quad_layers_get();
+    if (!placement->on_top) {
+        room = room > TOP_LAYERS_RESERVED ? room - TOP_LAYERS_RESERVED : 0;
+    }
+    if (xr.shown_count >= room) {
+        return false;
+    }
+    u32 at = xr.shown_count++;
+    for (; at > 0 && shown_above(&xr.shown[at - 1].placement, placement); --at) {
+        xr.shown[at] = xr.shown[at - 1];
+    }
+    xr.shown[at] = (VULKAN_XR_SHOWN_LAYER){layer, *placement};
+    return true;
+}
+//END Layers

@@ -54,6 +54,7 @@ b8 webgpu_renderer_create(void* out_interface) {
     out_renderer_backend->render_target_destroy = webgpu_renderer_render_target_destroy;
 
     out_renderer_backend->window_attachment_get = webgpu_renderer_window_attachment_get;
+    out_renderer_backend->window_picture_copy = webgpu_renderer_window_picture_copy;
     out_renderer_backend->depth_attachment_get = webgpu_renderer_depth_attachment_get;
     out_renderer_backend->window_attachment_index_get = webgpu_renderer_window_attachment_index_get;
     out_renderer_backend->window_attachment_count_get = webgpu_renderer_window_attachment_count_get;

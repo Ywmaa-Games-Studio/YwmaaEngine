@@ -24,6 +24,7 @@
 #include "debug_console.h"
 #include "game_commands.h"
 #include "game_keybinds.h"
+#include "game_pictures.h"
 #include "game_xr_controls.h"
 #include "game_ui.h"
 #include <systems/ui_host_system.h>
@@ -280,13 +281,14 @@ b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_fr
 
     if (render_scene_is_world_loaded(state->scene) && render_light_handle_is_valid(state->p_light_1)) {
         RENDER_POINT_LIGHT_DESC desc = {0};
+        f32 time = game_pictures_active() ? 0.0f : p_frame_data->total_time;
         if (render_scene_point_light_get(state->scene, state->p_light_1, &desc)) {
             desc.color = (Vector4){
-                (ysin(p_frame_data->total_time + 0.0f) + 1.0f) * 0.5f,
-                (ysin(p_frame_data->total_time + 0.3f) + 1.0f) * 0.5f,
-                (ysin(p_frame_data->total_time + 0.6f) + 1.0f) * 0.5f,
+                (ysin(time + 0.0f) + 1.0f) * 0.5f,
+                (ysin(time + 0.3f) + 1.0f) * 0.5f,
+                (ysin(time + 0.6f) + 1.0f) * 0.5f,
                 1.0f};
-            desc.position.x = ysin(p_frame_data->total_time);
+            desc.position.x = ysin(time);
             render_scene_point_light_update(state->scene, state->p_light_1, desc);
         }
     }
@@ -394,6 +396,7 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
     game_actions_update(application_instance, p_frame_data->delta_time);
     game_touch_controls_update(application_instance, p_frame_data->delta_time);
     game_xr_controls_update(application_instance, p_frame_data->delta_time);
+    game_pictures_update(application_instance);
 
     clock_update(&state->update_clock);
     state->last_update_elapsed = state->update_clock.elapsed;

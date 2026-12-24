@@ -82,6 +82,8 @@ static b8 default_vsync_enabled = true;
 static b8 autoload_scene_enabled = false;
 static u32 mesh_stress_count = 0;
 static b8 pending_shadows_enabled = true;
+static b8 pending_sky_enabled = true;
+static char pictures_folder[256] = {0};
 static b8 has_bindless_mdi_override = false;
 static b8 pending_bindless_mdi_enabled = true;
 
@@ -179,7 +181,7 @@ b8 engine_post_boot(void) {
         return false;
     }
 
-    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override || !pending_shadows_enabled) {
+    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override || !pending_shadows_enabled || !pending_sky_enabled) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         if (has_culling_override) {
             gfx.culling_auto = false;
@@ -193,6 +195,7 @@ b8 engine_post_boot(void) {
             gfx.bindless_mdi_enabled = pending_bindless_mdi_enabled;
         }
         gfx.shadows_enabled = gfx.shadows_enabled && pending_shadows_enabled;
+        gfx.sky_enabled = gfx.sky_enabled && pending_sky_enabled;
         renderer_graphics_settings_set(&gfx);
     }
 
@@ -675,6 +678,27 @@ void engine_shadows_set(b8 enabled) {
     }
 }
 
+void engine_sky_set(b8 enabled) {
+    pending_sky_enabled = enabled;
+    if (engine_state) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        gfx.sky_enabled = enabled;
+        renderer_graphics_settings_set(&gfx);
+    }
+}
+
+void engine_pictures_set(const char* folder) {
+    if (string_length(folder) >= sizeof(pictures_folder)) {
+        PRINT_ERROR("The path of the folder for the pictures is too long: '%s'.", folder);
+        return;
+    }
+    string_ncopy(pictures_folder, folder, sizeof(pictures_folder));
+}
+
+const char* engine_pictures_get(void) {
+    return pictures_folder[0] ? pictures_folder : 0;
+}
+
 void engine_bindless_mdi_set(b8 enabled) {
     has_bindless_mdi_override = true;
     pending_bindless_mdi_enabled = enabled;
@@ -952,6 +976,12 @@ static b8 engine_on_resized(u16 code, void* sender, void* listener_inst, EVENT_C
     if (code == EVENT_CODE_RESIZED) {
         u16 width = context.data.u16[0];
         u16 height = context.data.u16[1];
+
+        // Pictures are compared pixel by pixel, so they need the same size on every screen.
+        if (pictures_folder[0] && width != 0 && height != 0) {
+            width = (u16)engine_state->game_instance->app_config.start_width;
+            height = (u16)engine_state->game_instance->app_config.start_height;
+        }
 
         // Check if different. If so, trigger a resize event.
         if (width != engine_state->width || height != engine_state->height) {

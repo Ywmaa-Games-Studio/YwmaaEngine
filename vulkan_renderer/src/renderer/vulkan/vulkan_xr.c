@@ -6,6 +6,7 @@
 #include "vulkan_upload.h"
 #include "vulkan_utils.h"
 
+#include <core/engine.h>
 #include <core/logger.h>
 #include <core/ymemory.h>
 #include <core/ystring.h>
@@ -236,6 +237,10 @@ b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
     for (u32 eye = 0; eye < xr.eye_count; ++eye) {
         XrSwapchainCreateInfo swapchain_info = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
         swapchain_info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        context->can_copy_pictures = engine_pictures_get() != 0;
+        if (context->can_copy_pictures) {
+            swapchain_info.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
+        }
         swapchain_info.format = format;
         swapchain_info.sampleCount = 1;
         swapchain_info.width = xr.eye_width;

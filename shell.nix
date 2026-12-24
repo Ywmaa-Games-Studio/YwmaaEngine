@@ -27,6 +27,7 @@ with pkgs;
 
     #OpenXR (VR, run with --xr). The runtime comes from your system (SteamVR, Monado, ...).
     openxr-loader
+    monado # simulates a headset, for `zig build pictures`
     gdb # Debugger for vs code
 
     clang-tools

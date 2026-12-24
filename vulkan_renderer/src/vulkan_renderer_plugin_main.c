@@ -54,6 +54,7 @@ b8 vulkan_renderer_create(void* out_interface) {
     out_renderer_backend->renderpass_create = vulkan_renderpass_create;
     out_renderer_backend->renderpass_destroy = vulkan_renderpass_destroy;
     out_renderer_backend->window_attachment_get = vulkan_renderer_window_attachment_get;
+    out_renderer_backend->window_picture_copy = vulkan_renderer_window_picture_copy;
     out_renderer_backend->depth_attachment_get = vulkan_renderer_depth_attachment_get;
     out_renderer_backend->window_attachment_index_get = vulkan_renderer_window_attachment_index_get;
     out_renderer_backend->window_attachment_count_get = vulkan_renderer_window_attachment_count_get;

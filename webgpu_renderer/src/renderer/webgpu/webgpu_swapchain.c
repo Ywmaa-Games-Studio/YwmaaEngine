@@ -9,6 +9,9 @@ b8 webgpu_swapchain_create(WEBGPU_CONTEXT* context,
     config.width = width;
     config.height = height;
     config.usage = WGPUTextureUsage_RenderAttachment;
+    if (context->can_copy_pictures) {
+        config.usage |= WGPUTextureUsage_CopySrc;
+    }
     config.format = context->swapchain_format;
     // And we do not need any particular view format:
     config.viewFormatCount = 0;

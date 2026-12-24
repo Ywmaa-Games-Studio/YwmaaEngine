@@ -445,6 +445,9 @@ typedef struct VULKAN_CONTEXT {
     // The framebuffer's current height.
     u32 framebuffer_height;
 
+    // Whether the images of the window or headset can be copied, for renderer_picture_save().
+    b8 can_copy_pictures;
+
     // Current generation of framebuffer size. If it does not match framebuffer_size_last_generation,
     // a new one should be generated.
     u64 framebuffer_size_generation;

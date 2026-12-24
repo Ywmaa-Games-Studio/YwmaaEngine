@@ -1,5 +1,6 @@
 #include "vulkan_swapchain.h"
 
+#include "core/engine.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
@@ -215,6 +216,10 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
     swapchain_create_info.imageExtent = swapchain_extent;
     swapchain_create_info.imageArrayLayers = 1;
     swapchain_create_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    context->can_copy_pictures = engine_pictures_get() && (context->device.swapchain_support.capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (context->can_copy_pictures) {
+        swapchain_create_info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    }
 
     // Setup the queue family indices
     if (context->device.graphics_queue_index != context->device.present_queue_index) {

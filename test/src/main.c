@@ -28,6 +28,7 @@
 #include "renderer/shader_preprocessor_tests.h"
 #include "resources/image_mips_tests.h"
 #include "resources/animation_tests.h"
+#include "resources/image_png_tests.h"
 
 #include <core/logger.h>
 #include <core/ymemory.h>
@@ -74,6 +75,7 @@ int main() {
     shader_preprocessor_register_tests();
     image_mips_register_tests();
     animation_register_tests();
+    image_png_register_tests();
 
 
     PRINT_DEBUG("Starting tests...");

@@ -1,5 +1,6 @@
 #include "renderer_frontend.h"
 #include "renderer/render_graph.h"
+#include "renderer/renderer_picture.h"
 #include "renderer/views/render_view_ui_panels.h"
 #include "renderer/views/render_view_world.h"
 #include <stdint.h>
@@ -404,6 +405,7 @@ RENDER_GRAPH* renderer_frame_graph_get(void) {
 
 RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     RENDERER_GRAPHICS_SETTINGS settings;
+    settings.sky_enabled = true;
     settings.shadows_enabled = true;
     settings.debug_shadow_cascades = false;
     settings.bloom_enabled = true;
@@ -1401,6 +1403,7 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
             PRINT_ERROR("Error rendering views for eye %u.", eye);
             return false;
         }
+        renderer_picture_on_drawn(&state_ptr->plugin, attachment_index, eye, eye_count);
     }
     return true;
 }
@@ -1465,6 +1468,7 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
                 PRINT_ERROR("Error executing frame render graph.");
                 return false;
             }
+            renderer_picture_on_drawn(&state_ptr->plugin, attachment_index, 0, 0);
         } else if (!render_xr_eyes(state_ptr, packet, eye_count)) {
             return false;
         }
@@ -1483,6 +1487,7 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
             PRINT_ERROR("renderer_end_frame failed. Application shutting down...");
             return false;
         }
+        renderer_picture_on_submitted(&state_ptr->plugin);
         if (state_ptr->plugin.gpu_timings_get) {
             RHI_GPU_FRAME_TIMINGS gpu_timings = {0};
             if (state_ptr->plugin.gpu_timings_get(&state_ptr->plugin, &gpu_timings)) {

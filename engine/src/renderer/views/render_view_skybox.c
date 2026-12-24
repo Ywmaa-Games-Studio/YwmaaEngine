@@ -203,9 +203,11 @@ b8 render_view_skybox_on_render(const struct RENDER_VIEW* self, const struct REN
             skybox_data->sb->render_frame_number = frame_number;
 
             // Draw it.
-            GEOMETRY_RENDER_DATA render_data = {0};
-            render_data.geometry = skybox_data->sb->g;
-            renderer_geometry_draw(&render_data);
+            if (renderer_graphics_settings_get().sky_enabled) {
+                GEOMETRY_RENDER_DATA render_data = {0};
+                render_data.geometry = skybox_data->sb->g;
+                renderer_geometry_draw(&render_data);
+            }
         } else {
             material_system_ibl_maps_set(0, 0, 0);
         }

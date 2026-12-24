@@ -318,6 +318,11 @@ typedef struct RENDERER_XR_LAYER {
     b8 straight_alpha;        // false: the colours have their alpha multiplied in
 } RENDERER_XR_LAYER;
 
+/** @brief The bytes of a row when a picture is copied to a buffer: 4 per pixel, padded to 256 as WebGPU asks for. */
+YINLINE u32 renderer_picture_row_size(u32 width) {
+    return (width * 4u + 255u) & ~255u;
+}
+
 typedef struct RENDERER_PLUGIN {
     struct PLATFORM_STATE* platform_state;
     E_RENDERER_BACKEND_API backend_api;
@@ -623,6 +628,18 @@ typedef struct RENDERER_PLUGIN {
      * @param plugin A pointer to the renderer plugin interface.
      */
     TEXTURE* (*depth_attachment_get)(struct RENDERER_PLUGIN* plugin, u8 index);
+
+    /**
+     * @brief Records a copy of the finished picture of a window (or XR eye) attachment into a buffer, to be read after
+     * the frame is submitted. Only works if engine_pictures_get() returned a folder when the swapchain was created.
+     *
+     * @param plugin A pointer to the renderer plugin interface.
+     * @param index The index of the attachment.
+     * @param buffer Of type RENDERBUFFER_TYPE_READ. Rows are renderer_picture_row_size() bytes long.
+     * @param out_is_bgra Whether blue comes first in a pixel.
+     * @return True if the copy was recorded.
+     */
+    b8 (*window_picture_copy)(struct RENDERER_PLUGIN* plugin, u8 index, struct RENDER_BUFFER* buffer, b8* out_is_bgra);
 
     /**
      * @brief Returns the current window attachment index.

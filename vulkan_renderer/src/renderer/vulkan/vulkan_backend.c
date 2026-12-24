@@ -2997,6 +2997,59 @@ TEXTURE* vulkan_renderer_window_attachment_get(RENDERER_PLUGIN* plugin, u8 index
     return &context->swapchain.render_textures[index];
 }
 
+b8 vulkan_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, struct RENDER_BUFFER* buffer, b8* out_is_bgra) {
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    TEXTURE* texture = vulkan_renderer_window_attachment_get(plugin, index);
+    if (!context->can_copy_pictures || !texture) {
+        PRINT_ERROR("The window's pictures can't be copied.");
+        return false;
+    }
+    VULKAN_IMAGE* image = (VULKAN_IMAGE*)texture->internal_data;
+    VkCommandBuffer commands = vulkan_command_buffer_current(context)->handle;
+    VkBuffer target = ((VULKAN_BUFFER*)buffer->internal_data)->handle;
+    VkFormat format = context->swapchain.image_format.format;
+    *out_is_bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
+
+    // What the last render pass left it in, and has to be in at the end of the frame.
+    VkImageLayout final_layout = vulkan_xr_enabled() ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    VkImageMemoryBarrier to_copy = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    to_copy.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    to_copy.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    to_copy.oldLayout = final_layout;
+    to_copy.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    to_copy.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_copy.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_copy.image = image->handle;
+    to_copy.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    // The last pass's own barrier ends at the bottom of the pipe, so wait for everything before.
+    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, &to_copy);
+
+    VkBufferImageCopy region = {0};
+    region.bufferRowLength = renderer_picture_row_size(image->width) / 4;
+    region.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageExtent = (VkExtent3D){image->width, image->height, 1};
+    vkCmdCopyImageToBuffer(commands, image->handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, 1, &region);
+
+    VkImageMemoryBarrier back = to_copy;
+    back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    back.dstAccessMask = vulkan_xr_enabled() ? VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0;
+    back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    back.newLayout = final_layout;
+    VkBufferMemoryBarrier to_host = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    to_host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    to_host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    to_host.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_host.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    to_host.buffer = target;
+    to_host.size = VK_WHOLE_SIZE;
+    vkCmdPipelineBarrier(
+        commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+        0, 0, 0, 1, &to_host, 1, &back);
+    return true;
+}
+
 TEXTURE* vulkan_renderer_depth_attachment_get(RENDERER_PLUGIN* plugin, u8 index) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     if (index >= context->swapchain.image_count) {

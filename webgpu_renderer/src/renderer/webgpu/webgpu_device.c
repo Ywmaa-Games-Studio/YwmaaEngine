@@ -1,4 +1,5 @@
 #include "webgpu_device.h"
+#include "core/engine.h"
 #include "core/logger.h"
 #include "core/asserts.h"
 #include "core/ymemory.h"
@@ -219,6 +220,7 @@ b8 post_device_request(WEBGPU_CONTEXT* context){
     //START Surface capabilities query
     WGPUSurfaceCapabilities capabilities = {0};
     wgpuSurfaceGetCapabilities(context->surface, context->adapter, &capabilities);
+    context->can_copy_pictures = engine_pictures_get() && (capabilities.usages & WGPUTextureUsage_CopySrc);
 
     // Choose the first supported non-sRGB 8-bit format to match the engine's current linear/unorm pipeline.
     context->swapchain_format = capabilities.formatCount > 0 ? capabilities.formats[0] : WGPUTextureFormat_RGBA8Unorm;

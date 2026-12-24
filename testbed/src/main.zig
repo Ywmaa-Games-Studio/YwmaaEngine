@@ -18,6 +18,8 @@ extern fn engine_autoload_scene_set(enabled: bool) void;
 extern fn engine_bindless_mdi_set(enabled: bool) void;
 extern fn engine_mesh_stress_set(count: u32) void;
 extern fn engine_shadows_set(enabled: bool) void;
+extern fn engine_sky_set(enabled: bool) void;
+extern fn engine_pictures_set(folder: [*:0]const u8) void;
 extern fn engine_ui_set(names: [*:0]const u8) void;
 
 // The main entry point of the application.
@@ -220,6 +222,14 @@ pub fn main(init: std.process.Init) !void {
             engine_mesh_stress_set(count);
         } else if (std.mem.eql(u8, arg, "--no-shadows")) {
             engine_shadows_set(false);
+        } else if (std.mem.eql(u8, arg, "--no-sky")) {
+            engine_sky_set(false);
+        } else if (std.mem.startsWith(u8, arg, "--pictures=")) {
+            // Saves pictures of the main scene to a folder and quits, for `zig build pictures`.
+            engine_pictures_set(arg["--pictures=".len..]);
+            engine_autoload_scene_set(true);
+            engine_vsync_default_set(false);
+            engine_ui_set("none");
         } else if (std.mem.eql(u8, arg, "--no-mdi")) {
             engine_bindless_mdi_set(false);
         }

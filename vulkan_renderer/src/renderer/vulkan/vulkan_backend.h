@@ -57,6 +57,7 @@ b8 vulkan_renderer_render_target_create(RENDERER_PLUGIN* backend, u8 attachment_
 void vulkan_renderer_render_target_destroy(RENDERER_PLUGIN* backend, RENDER_TARGET* target, b8 free_internal_memory);
 
 TEXTURE* vulkan_renderer_window_attachment_get(RENDERER_PLUGIN* backend, u8 index);
+b8 vulkan_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, struct RENDER_BUFFER* buffer, b8* out_is_bgra);
 TEXTURE* vulkan_renderer_depth_attachment_get(RENDERER_PLUGIN* backend, u8 index);
 u8 vulkan_renderer_window_attachment_index_get(RENDERER_PLUGIN* backend);
 u8 vulkan_renderer_window_attachment_count_get(RENDERER_PLUGIN* backend);

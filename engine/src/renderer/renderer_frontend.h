@@ -644,6 +644,7 @@ YAPI b8 renderer_compute_dispatch(RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPU
 
 /** @brief Runtime graphics feature toggles and post-processing tuning parameters. */
 typedef struct RENDERER_GRAPHICS_SETTINGS {
+    b8 sky_enabled;  // false = not drawn, but the scene keeps its light
     b8 shadows_enabled;
     b8 debug_shadow_cascades;
     b8 bloom_enabled;

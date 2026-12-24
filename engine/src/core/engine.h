@@ -123,6 +123,16 @@ YAPI void engine_mesh_stress_set(u32 count);
 YAPI u32 engine_mesh_stress_get(void);
 /** @brief Starts with shadows on or off (used by --no-shadows). */
 YAPI void engine_shadows_set(b8 enabled);
+/** @brief Starts with the sky drawn or not (used by --no-sky, to check that the picture tests notice). */
+YAPI void engine_sky_set(b8 enabled);
+/**
+ * @brief Asks the application to save pictures for the picture tests to a folder, and then to quit (used by --pictures).
+ * Call it before engine_create. The engine then always draws at the size the application starts with, whatever size
+ * the window gets, and the renderer lets its pictures be read back.
+ */
+YAPI void engine_pictures_set(const char* folder);
+/** @brief Returns the folder for the pictures, or 0. */
+YAPI const char* engine_pictures_get(void);
 /** @brief Overrides bindless MDI enablement (used by --no-mdi). */
 YAPI void engine_bindless_mdi_set(b8 enabled);
 /** @brief Enables or disables Hi-Z occlusion culling, turning automatic culling off (used by --hiz). */

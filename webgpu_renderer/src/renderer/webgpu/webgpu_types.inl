@@ -299,6 +299,7 @@ typedef struct WEBGPU_CONTEXT {
     E_RHI_GPU_TYPE adapter_type;
     b8 supports_present_immediate;
     b8 supports_present_mailbox;
+    b8 can_copy_pictures;  // the window's, for renderer_picture_save()
     WGPULimits device_supported_limits;
     WGPUTextureFormat depth_format;
     /** @brief The chosen depth format's number of channels.*/

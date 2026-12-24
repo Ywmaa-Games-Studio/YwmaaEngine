@@ -2031,6 +2031,27 @@ TEXTURE* webgpu_renderer_window_attachment_get(RENDERER_PLUGIN* plugin, u8 index
     // we only have one attachment.
     return context->render_texture;
 }
+b8 webgpu_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, struct RENDER_BUFFER* buffer, b8* out_is_bgra) {
+    (void)index;
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    WGPUTexture texture = context->current_surface_texture.texture;
+    if (!context->can_copy_pictures || !texture) {
+        PRINT_ERROR("The window's pictures can't be copied.");
+        return false;
+    }
+    u32 width = wgpuTextureGetWidth(texture);
+    u32 height = wgpuTextureGetHeight(texture);
+    *out_is_bgra = context->swapchain_format == WGPUTextureFormat_BGRA8Unorm || context->swapchain_format == WGPUTextureFormat_BGRA8UnormSrgb;
+
+    WGPUTexelCopyTextureInfo source = {.texture = texture, .aspect = WGPUTextureAspect_All};
+    WGPUTexelCopyBufferInfo destination = {
+        .layout = {.bytesPerRow = renderer_picture_row_size(width), .rowsPerImage = height},
+        .buffer = ((WEBGPU_BUFFER*)buffer->internal_data)->handle};
+    WGPUExtent3D size = {width, height, 1};
+    wgpuCommandEncoderCopyTextureToBuffer(context->encoder, &source, &destination, &size);
+    return true;
+}
+
 TEXTURE* webgpu_renderer_depth_attachment_get(RENDERER_PLUGIN* plugin, u8 index) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     return context->depth_texture;

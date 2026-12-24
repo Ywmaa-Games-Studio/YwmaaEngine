@@ -916,6 +916,28 @@ pub fn build(b: *std.Build) !void {
         const run_unit_tests = b.addRunArtifact(unit_tests);
         const test_step = b.step("test", "Run unit tests");
         test_step.dependOn(&run_unit_tests.step);
+
+        // Picture tests: `zig build pictures -Doptimize=ReleaseFast`, see test/pictures/main.zig.
+        const pictures = b.addExecutable(.{
+            .name = "pictures",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("test/pictures/main.zig"),
+                .target = target,
+                .optimize = .ReleaseSafe,
+                .link_libc = true,
+            }),
+        });
+        pictures.root_module.addIncludePath(b.path("engine/src"));
+        pictures.root_module.addCSourceFile(.{ .file = b.path("test/pictures/stb_image.c") });
+        const run_pictures = b.addRunArtifact(pictures);
+        run_pictures.addDirectoryArg(b.graph.path(.install_bin, ""));
+        run_pictures.addDirectoryArg(b.path("test/pictures/saved"));
+        run_pictures.addDirectoryArg(b.graph.path(.install_prefix, "pictures"));
+        run_pictures.addPassthruArgs();
+        run_pictures.has_side_effects = true; // always run it again, and show what it prints
+        run_pictures.step.dependOn(b.getInstallStep());
+        const pictures_step = b.step("pictures", "Check that all render modes show the same picture");
+        pictures_step.dependOn(&run_pictures.step);
     }
 }
 

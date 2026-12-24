@@ -25,17 +25,6 @@ void ui_draw_list_destroy(UI_DRAW_LIST* list) {
     yzero_memory(list, sizeof(UI_DRAW_LIST));
 }
 
-void ui_draw_quad_indices(u32 quad, u32* out_indices) {
-    // Vertices are top-left, bottom-right, bottom-left, top-right; same winding as UI text.
-    u32 base = quad * 4;
-    out_indices[0] = base + 2;
-    out_indices[1] = base + 1;
-    out_indices[2] = base + 0;
-    out_indices[3] = base + 3;
-    out_indices[4] = base + 0;
-    out_indices[5] = base + 1;
-}
-
 //START Quads
 static f32 floor_f(f32 v) {
     f32 t = (f32)(i32)v;
@@ -495,8 +484,8 @@ static void draw_scrollbar(UI_DRAW_LIST* list, const UI_CONTEXT* context, const 
     f32 thumb_y0 = track_y0 + (track_h - thumb_h) * t;
 
     b8 active = context && context->active_id == box->id;
-    Vector2 ptr = context ? (Vector2){{{context->input.pointer.x * scale, context->input.pointer.y * scale}}} : (Vector2){{{0, 0}}};
-    b8 hovered = context && context->input.pointer_present && ptr.x >= track_x0 - 4.0f * scale && ptr.x <= track_x1 + pad &&
+    Vector2 ptr = context ? (Vector2){{{context->pointer.position.x * scale, context->pointer.position.y * scale}}} : (Vector2){{{0, 0}}};
+    b8 hovered = context && context->pointer_present && ptr.x >= track_x0 - 4.0f * scale && ptr.x <= track_x1 + pad &&
                  ptr.y >= track_y0 && ptr.y <= track_y1;
 
     Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
@@ -531,7 +520,7 @@ static void draw_line_quad(UI_DRAW_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, f
     Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
     Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
     Vector4 solid_rect = {{{0.0f, 0.0f, 1.0f, 1.0f}}};
-    // Order matches ui_draw_quad_indices: TL, BR, BL, TR.
+    // Order matches ui_quad_indices: TL, BR, BL, TR.
     Vector2 pts[4] = {
         {{{x0 + nx, y0 + ny}}},
         {{{x1 - nx, y1 - ny}}},

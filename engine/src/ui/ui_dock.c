@@ -108,11 +108,11 @@ static void dock_render_node(UI_DOCK_SPACE* dock, u32 node_idx, const char* cons
                     if (sig.press_started) {
                         ui_capture_set(bar->id);
                     }
-                    if (sig.pressed || (ui_capture_get() == bar->id && context->input.pointer_down)) {
+                    if (sig.pressed || (ui_capture_get() == bar->id && context->pointer_down)) {
                         f32 origin = axis == UI_AXIS_X ? split->rect.x : split->rect.y;
-                        f32 ptr = axis == UI_AXIS_X ? context->input.pointer.x : context->input.pointer.y;
+                        f32 ptr = axis == UI_AXIS_X ? context->pointer.position.x : context->pointer.position.y;
                         node->ratio = clamp_ratio((ptr - origin) / extent);
-                    } else if (!context->input.pointer_down && ui_capture_get() == bar->id) {
+                    } else if (!context->pointer_down && ui_capture_get() == bar->id) {
                         ui_capture_set(UI_ID_NONE);
                     }
                 }

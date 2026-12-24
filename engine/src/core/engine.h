@@ -2,7 +2,7 @@
 
 #include "defines.h"
 #include "systems/font_system.h"
-#include "systems/ui_system.h"
+#include "systems/ui_host_system.h"
 #include "renderer/renderer_types.inl"
 
 struct APPLICATION;
@@ -34,8 +34,8 @@ typedef struct APPLICATION_CONFIG {
     /** @brief Configuration for the font system. */
     FONT_SYSTEM_CONFIG font_config;
 
-    /** @brief Configuration for the UI system: its font must be one of font_config's. */
-    UI_SYSTEM_CONFIG ui_config;
+    /** @brief The UIs to run, by plugin name. None by default. */
+    UI_HOST_SYSTEM_CONFIG ui_config;
 
     /** @brief A darray of render view configurations. */
     RENDER_VIEW_CONFIG* render_views;    

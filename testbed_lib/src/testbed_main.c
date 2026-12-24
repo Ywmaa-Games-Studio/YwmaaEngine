@@ -27,6 +27,7 @@
 #include "game_keybinds.h"
 #include "game_xr_controls.h"
 #include "game_ui.h"
+#include <systems/ui_host_system.h>
 #include <systems/ui_system.h>
 // TODO: end temp
 
@@ -160,8 +161,9 @@ b8 application_boot(struct APPLICATION* application_instance) {
     config->font_config.system_font_configs[0] = sys_font_config;
     config->font_config.system_font_configs[1] = ui_font_config;
 
-    config->ui_config.font_name = "Noto Sans Arabic";
-    config->ui_config.font_type = FONT_TYPE_SYSTEM;
+    static const UI_SYSTEM_CONFIG ui_config = {.font_name = "Noto Sans Arabic", .font_type = FONT_TYPE_SYSTEM};
+    config->ui_config.plugins[0] = (UI_PLUGIN_CONFIG){.name = "ywmaa_ui", .config = &ui_config};
+    config->ui_config.plugin_count = 1;
 
     config->font_config.max_bitmap_font_count = 64;
     config->font_config.max_system_font_count = 64;
@@ -463,7 +465,7 @@ b8 application_render(APPLICATION* application_instance, struct RENDER_PACKET* p
     texts[1] = &state->test_sys_text;
 
     f32 aspect = state->height > 0 ? (f32)state->width / (f32)state->height : 1.0f;
-    if (!render_scene_build_packet(state->scene, state->world_camera, aspect, texts, text_count, ui_system_draw_list_get(), p_frame_data, packet)) {
+    if (!render_scene_build_packet(state->scene, state->world_camera, aspect, texts, text_count, ui_host_draw_layers_get(), p_frame_data, packet)) {
         PRINT_ERROR("Failed to build render packet from scene.");
         return false;
     }

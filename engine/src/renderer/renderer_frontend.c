@@ -472,6 +472,14 @@ SCENE_ANALYSIS renderer_scene_analysis_get(void) {
     return state_ptr ? state_ptr->scene_analysis : (SCENE_ANALYSIS){0};
 }
 
+const char* renderer_plugin_name_get(E_RENDERER_BACKEND_API api) {
+    switch (api) {
+        case RENDERER_BACKEND_API_VULKAN: return "vulkan_renderer";
+        case RENDERER_BACKEND_API_WEBGPU: return "webgpu_renderer";
+        default: return 0;
+    }
+}
+
 E_RENDERER_BACKEND_API renderer_get_backend_api(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (state_ptr) {
@@ -2333,7 +2341,7 @@ b8 renderer_renderbuffer_draw(RENDER_BUFFER* buffer, u64 offset, u32 element_cou
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!bind_only) {
         state_ptr->current_frame_stats.draw_calls++;
-        if (buffer->type == RENDERBUFFER_TYPE_INDEX) {
+        if (buffer->type == RENDERBUFFER_TYPE_INDEX || buffer->type == RENDERBUFFER_TYPE_INDEX_DYNAMIC) {
             state_ptr->current_frame_stats.indexed_draw_calls++;
         }
         state_ptr->current_frame_stats.triangles += element_count / 3;

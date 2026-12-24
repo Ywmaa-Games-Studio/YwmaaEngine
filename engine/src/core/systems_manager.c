@@ -23,7 +23,7 @@
 #include "systems/geometry_system.h"
 #include "systems/light_system.h"
 #include "systems/layers_system.h"
-#include "systems/ui_system.h"
+#include "systems/ui_host_system.h"
 
 static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_config);
 static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_config);
@@ -525,12 +525,12 @@ static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICA
         return false;
     }
 
-    // UI system.
-    UI_SYSTEM_CONFIG ui_sys_config = app_config->ui_config;
+    // UI host, with the UIs the application asked for.
+    UI_HOST_SYSTEM_CONFIG ui_sys_config = app_config->ui_config;
     if (!ui_sys_config.start_width) ui_sys_config.start_width = (u16)app_config->start_width;
     if (!ui_sys_config.start_height) ui_sys_config.start_height = (u16)app_config->start_height;
-    if (!systems_manager_register(state, Y_SYSTEM_TYPE_UI, ui_system_init, ui_system_shutdown, ui_system_update, &ui_sys_config)) {
-        PRINT_ERROR("Failed to register UI system.");
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_UI, ui_host_system_init, ui_host_system_shutdown, ui_host_system_update, &ui_sys_config)) {
+        PRINT_ERROR("Failed to register the UI host.");
         return false;
     }
 

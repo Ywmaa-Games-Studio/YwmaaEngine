@@ -35,6 +35,8 @@ YAPI void renderer_gpu_timing_scope_begin(E_RHI_GPU_TIMING_SCOPE scope);
 YAPI void renderer_gpu_timing_scope_end(E_RHI_GPU_TIMING_SCOPE scope);
 
 YAPI E_RENDERER_BACKEND_API renderer_get_backend_api(void);
+/** @brief The name of the plugin with this backend (core/plugin_loader.h), or 0. */
+YAPI const char* renderer_plugin_name_get(E_RENDERER_BACKEND_API api);
 
 YAPI void renderer_on_resized(u16 width, u16 height);
 

@@ -95,7 +95,6 @@ typedef struct APPLICATION {
     void* engine_state;
 
     // TODO: Move this to somewhere better...
-    DYNAMIC_LIBRARY renderer_library;
     RENDERER_PLUGIN render_plugin;
 
     DYNAMIC_LIBRARY game_library;

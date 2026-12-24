@@ -66,15 +66,15 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
             state->linking = false;
         }
 
-        state->link_just_released = state->prev_pointer_down && !context->input.pointer_down;
-        state->prev_pointer_down = context->input.pointer_down;
+        state->link_just_released = state->prev_pointer_down && !context->pointer_down;
+        state->prev_pointer_down = context->pointer_down;
         state->link_started_this_frame = false;
         state->link_handled_this_frame = false;
 
         // Track if user moved pointer while linking (distinguishes drag-to-connect from click-to-connect).
         if (state->linking) {
-            f32 dx = context->input.pointer.x - state->link_start_pointer.x;
-            f32 dy = context->input.pointer.y - state->link_start_pointer.y;
+            f32 dx = context->pointer.position.x - state->link_start_pointer.x;
+            f32 dy = context->pointer.position.y - state->link_start_pointer.y;
             if (abs_f32(dx) + abs_f32(dy) > 5.0f) {
                 state->link_pointer_moved = true;
             }
@@ -104,27 +104,27 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
                 state->pan.y += dy;
             } else if (sig.press_started) {
                 state->panning = true;
-                state->pan_last = context->input.pointer;
+                state->pan_last = context->pointer.position;
             } else if (sig.pressed && state->panning) {
-                state->pan.x += context->input.pointer.x - state->pan_last.x;
-                state->pan.y += context->input.pointer.y - state->pan_last.y;
-                state->pan_last = context->input.pointer;
+                state->pan.x += context->pointer.position.x - state->pan_last.x;
+                state->pan.y += context->pointer.position.y - state->pan_last.y;
+                state->pan_last = context->pointer.position;
             } else if (!sig.pressed) {
                 state->panning = false;
             }
-        } else if (!context->input.pointer_down) {
+        } else if (!context->pointer_down) {
             state->panning = false;
         }
 
         // Zoom via wheel when pointer is inside the graph (works on both RENDERED and HTML).
-        if (context->input.scroll.y != 0.0f) {
-            b8 over_graph = context->input.pointer.x >= box->rect.x &&
-                            context->input.pointer.x <= box->rect.x + box->rect.w &&
-                            context->input.pointer.y >= box->rect.y &&
-                            context->input.pointer.y <= box->rect.y + box->rect.h;
+        if (context->pointer.scroll.y != 0.0f) {
+            b8 over_graph = context->pointer.position.x >= box->rect.x &&
+                            context->pointer.position.x <= box->rect.x + box->rect.w &&
+                            context->pointer.position.y >= box->rect.y &&
+                            context->pointer.position.y <= box->rect.y + box->rect.h;
             if (over_graph) {
                 f32 old_zoom = state->zoom;
-                f32 steps = context->input.scroll.y;
+                f32 steps = context->pointer.scroll.y;
                 f32 abs_steps = abs_f32(steps);
                 if (abs_steps > 8.0f) abs_steps = 8.0f;
                 f32 step_mul = steps > 0.0f ? 1.12f : (1.0f / 1.12f);
@@ -254,8 +254,8 @@ void ui_graph_link_draw_preview(UI_PAINT_LIST* paint, const UI_GRAPH_STATE* stat
     if (!context) return;
     f32 z = state->zoom > 0.0f ? state->zoom : 1.0f;
     Vector2 cursor_local = {{{
-        context->input.pointer.x - state->graph_screen_origin.x,
-        context->input.pointer.y - state->graph_screen_origin.y
+        context->pointer.position.x - state->graph_screen_origin.x,
+        context->pointer.position.y - state->graph_screen_origin.y
     }}};
     Vector2 cursor_world = {{{
         (cursor_local.x - state->pan.x) / z,
@@ -351,18 +351,18 @@ b8 ui_graph_node_begin(UI_GRAPH_STATE* state, u32 node_id, const char* title, Co
             if (hsig.press_started) {
                 state->dragging_node = true;
                 state->drag_node_id = node_id;
-                state->node_drag_last = context->input.pointer;
+                state->node_drag_last = context->pointer.position;
                 ui_capture_set(header->id);
                 ui_edit_begin(header->id);
                 if (out_clicked) *out_clicked = true;
             } else if (hsig.pressed && state->dragging_node && state->drag_node_id == node_id) {
-                f32 mdx = context->input.pointer.x - state->node_drag_last.x;
-                f32 mdy = context->input.pointer.y - state->node_drag_last.y;
+                f32 mdx = context->pointer.position.x - state->node_drag_last.x;
+                f32 mdy = context->pointer.position.y - state->node_drag_last.y;
                 world_pos->x += mdx / z;
                 world_pos->y += mdy / z;
-                state->node_drag_last = context->input.pointer;
+                state->node_drag_last = context->pointer.position;
                 node->layout.float_offset = (Vector2){{{world_pos->x * z + state->pan.x, world_pos->y * z + state->pan.y}}};
-            } else if (!context->input.pointer_down && state->dragging_node && state->drag_node_id == node_id) {
+            } else if (!context->pointer_down && state->dragging_node && state->drag_node_id == node_id) {
                 state->dragging_node = false;
                 ui_capture_set(UI_ID_NONE);
                 ui_edit_commit(header->id);
@@ -452,7 +452,7 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
             dot->style.border_color = sig.hovered ? (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}} : (Color){{{0.08f, 0.08f, 0.09f, 1.0f}}};
             dot->style.border_width = sig.hovered ? 2.0f : 1.0f;
 
-            b8 pointer_down = context ? context->input.pointer_down : false;
+            b8 pointer_down = context ? context->pointer_down : false;
             (void)pointer_down;
 
             // Start linking on press_started (RENDERED drag-to-connect).
@@ -463,7 +463,7 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
                 state->link_from_is_output = is_output;
                 state->link_from_was_linked = is_linked;
                 state->link_from_world = anchor_world;
-                state->link_start_pointer = context ? context->input.pointer : (Vector2){{{0.0f, 0.0f}}};
+                state->link_start_pointer = context ? context->pointer.position : (Vector2){{{0.0f, 0.0f}}};
                 state->link_color = col;
                 state->link_pointer_moved = false;
                 state->link_started_this_frame = true;
@@ -503,7 +503,7 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
                     state->link_from_is_output = is_output;
                     state->link_from_was_linked = is_linked;
                     state->link_from_world = anchor_world;
-                    state->link_start_pointer = context ? context->input.pointer : (Vector2){{{0.0f, 0.0f}}};
+                    state->link_start_pointer = context ? context->pointer.position : (Vector2){{{0.0f, 0.0f}}};
                     state->link_color = col;
                     state->link_pointer_moved = false;
                     state->link_started_this_frame = true;

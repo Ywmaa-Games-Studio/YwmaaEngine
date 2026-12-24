@@ -1,0 +1,54 @@
+// Textured triangles from UI plugins, such as Dear ImGui.
+
+struct VertexInput {
+    @location(0) position: vec2f,
+    @location(1) texcoord: vec2f,
+    @location(2) color: u32,  // RGBA, 8 bits each, red in the lowest byte
+};
+
+struct VertexOutput {
+    @builtin(position) position: vec4f,
+    @location(0) tex_coord: vec2f,
+    @location(1) color: vec4f,
+};
+
+struct global_uniform_object {
+    projection: mat4x4<f32>,
+    view: mat4x4<f32>,
+};
+// model is a push constant on Vulkan. WebGPU keeps it in the same buffer as the instance uniforms.
+struct object_uniform_object {
+#ifdef WEBGPU
+    model: mat4x4<f32>,
+#endif
+    diffuse_color: vec4f,
+};
+@group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
+@group(1) @binding(0) var<uniform> object_ubo: object_uniform_object;
+#ifdef VULKAN
+struct push_constants {
+    model: mat4x4<f32>,
+};
+var<immediate> model_ubo: push_constants;  // Push constants.
+#endif
+@group(2) @binding(0) var diffuse_sampler: sampler;
+@group(2) @binding(1) var diffuse_texture: texture_2d<f32>;
+
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+#ifdef VULKAN
+    let model = model_ubo.model;
+#else
+    let model = object_ubo.model;
+#endif
+    out.position = global_ubo.projection * global_ubo.view * model * vec4f(in.position, 0.0, 1.0);
+    out.tex_coord = in.texcoord;
+    out.color = unpack4x8unorm(in.color);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    return in.color * object_ubo.diffuse_color * textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
+}

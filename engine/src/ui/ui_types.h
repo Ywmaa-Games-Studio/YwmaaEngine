@@ -4,6 +4,7 @@
 
 #include "defines.h"
 #include "math/math_types.h"
+#include "ui_plugin.h"
 
 // A box's identity: the hash of its parent's ID (or pushed ID) and its label or key.
 typedef u64 UI_ID;
@@ -88,19 +89,6 @@ typedef enum E_UI_FLOAT_ANCHOR {
     UI_FLOAT_WINDOW       // float_offset from the window's top-left corner
 } E_UI_FLOAT_ANCHOR;
 
-// The mouse cursor over a box. DEFAULT follows the box's role and flags, then its parent.
-typedef enum E_UI_CURSOR {
-    UI_CURSOR_DEFAULT = 0,
-    UI_CURSOR_ARROW,
-    UI_CURSOR_TEXT,
-    UI_CURSOR_HAND,
-    UI_CURSOR_RESIZE_HORIZONTAL,
-    UI_CURSOR_RESIZE_VERTICAL,
-    UI_CURSOR_MOVE,
-    UI_CURSOR_CROSSHAIR,
-    UI_CURSOR_NOT_ALLOWED
-} E_UI_CURSOR;
-
 // Physical edges, like CSS padding-left/top/right/bottom.
 typedef struct UI_EDGES {
     f32 left, top, right, bottom;
@@ -119,10 +107,6 @@ typedef struct UI_LAYOUT {
     E_UI_FLOAT_ANCHOR float_anchor;
     Vector2 float_offset;
 } UI_LAYOUT;
-
-typedef struct UI_RECT {
-    f32 x, y, w, h;
-} UI_RECT;
 
 typedef struct UI_STYLE {
     Color background;
@@ -193,16 +177,12 @@ typedef struct UI_BOX {
     //END Retained between frames
 } UI_BOX;
 
-// Pointer state for one frame, in UI units. Filled by the platform side (ui_system).
+// The pointers of one frame, positions in UI units. One pointer at a time works the UI: the one that
+// pressed first, until it is released; otherwise the one that worked it last.
 typedef struct UI_INPUT {
-    Vector2 pointer;
-    b8 pointer_present;  // a mouse, or a touch that is down (or lifting this frame)
-    b8 pointer_down;
-    b8 right_down;
-    b8 middle_down;
-    b8 pointer_is_touch;  // a finger: dragging inside a scroll box scrolls it
-    Vector2 scroll;      // wheel steps this frame; positive y scrolls content up
-    f32 delta_time;      // seconds, for hover/press animations
+    UI_POINTER pointers[UI_MAX_POINTERS];
+    u32 pointer_count;
+    f32 delta_time;  // seconds, for hover/press animations
 } UI_INPUT;
 
 // What happened to a box this frame, from hit-testing last frame's layout.

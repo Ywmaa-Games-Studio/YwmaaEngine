@@ -212,7 +212,7 @@ static u32 text_input_hit(UI_CONTEXT* context, const UI_BOX* box, const UI_TEXT_
     f32 content_left = box->rect.x + border + box->layout.padding.left;
     f32 content_width = box->rect.w - border * 2.0f - box->layout.padding.left - box->layout.padding.right;
     return context->config.text_hit(context->config.platform_user_data, edit->text, edit->length, box->style.font_size,
-                                     content_width, scroll, context->input.pointer.x - content_left);
+                                     content_width, scroll, context->pointer.position.x - content_left);
 }
 
 static void text_input_copy(UI_CONTEXT* context, const UI_TEXT_EDIT_BUFFER* edit, const UI_TEXT_EDIT_STATE* state) {
@@ -402,7 +402,7 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
         f32 x0 = box->rect.x + box->style.border_width + box->layout.padding.left + thumb_r;
         f32 usable = box->rect.w - box->style.border_width * 2.0f - box->layout.padding.left - box->layout.padding.right - thumb_r * 2.0f;
         if (usable > 0.0f) {
-            f32 t = (context->input.pointer.x - x0) / usable;
+            f32 t = (context->pointer.position.x - x0) / usable;
             t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
             v = min + t * (max - min);
             changed = v != before;
@@ -460,7 +460,7 @@ UI_BOX* ui_scroll_begin(const char* label, f32 height) {
         f32 track_y0 = box->rect.y + border + 2.0f;
         f32 track_y1 = box->rect.y + box->rect.h - border - 2.0f;
         f32 track_h = track_y1 - track_y0;
-        if (!context->input.pointer_down) {
+        if (!context->pointer_down) {
             if (context->scrollbar_drag_id == box->id) context->scrollbar_drag_id = UI_ID_NONE;
         } else if (max_scroll > 0.0f && track_h > 0.0f && inner_h > 0.0f) {
             f32 thumb_h = track_h * (inner_h / box->content_size[UI_AXIS_Y]);
@@ -470,17 +470,17 @@ UI_BOX* ui_scroll_begin(const char* label, f32 height) {
 
             if (context->scrollbar_drag_id == UI_ID_NONE && context->press_started) {
                 f32 bar_left = box->rect.x + box->rect.w - 14.0f;
-                if (context->input.pointer.x >= bar_left &&
-                    context->input.pointer.x <= box->rect.x + box->rect.w &&
-                    context->input.pointer.y >= box->rect.y &&
-                    context->input.pointer.y <= box->rect.y + box->rect.h) {
+                if (context->pointer.position.x >= bar_left &&
+                    context->pointer.position.x <= box->rect.x + box->rect.w &&
+                    context->pointer.position.y >= box->rect.y &&
+                    context->pointer.position.y <= box->rect.y + box->rect.h) {
                     f32 cur_t = box->scroll[UI_AXIS_Y] / max_scroll;
                     cur_t = cur_t < 0.0f ? 0.0f : (cur_t > 1.0f ? 1.0f : cur_t);
                     f32 thumb_y0 = track_y0 + travel * cur_t;
                     context->scrollbar_drag_id = box->id;
                     ui_capture_set(box->id);
-                    if (context->input.pointer.y >= thumb_y0 && context->input.pointer.y <= thumb_y0 + thumb_h) {
-                        context->scrollbar_grab_offset = context->input.pointer.y - thumb_y0;
+                    if (context->pointer.position.y >= thumb_y0 && context->pointer.position.y <= thumb_y0 + thumb_h) {
+                        context->scrollbar_grab_offset = context->pointer.position.y - thumb_y0;
                     } else {
                         context->scrollbar_grab_offset = thumb_h * 0.5f;
                     }
@@ -489,7 +489,7 @@ UI_BOX* ui_scroll_begin(const char* label, f32 height) {
 
             if (context->scrollbar_drag_id == box->id) {
                 ui_capture_set(box->id);
-                f32 t = travel > 0.0f ? (context->input.pointer.y - track_y0 - context->scrollbar_grab_offset) / travel : 0.0f;
+                f32 t = travel > 0.0f ? (context->pointer.position.y - track_y0 - context->scrollbar_grab_offset) / travel : 0.0f;
                 t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
                 box->scroll[UI_AXIS_Y] = t * max_scroll;
             }
@@ -666,7 +666,7 @@ static void pointer_text(const char* label, const char* text) {
     const f32 max_width = 320.0f, pad_x = 8.0f, pad_y = 5.0f;
     f32 font_size = g_theme.font_size * 0.88f;
     f32 inset_x = (pad_x + g_theme.border_width) * 2.0f, inset_y = (pad_y + g_theme.border_width) * 2.0f;
-    Vector2 pointer = context->input.pointer;
+    Vector2 pointer = context->pointer.position;
     f32 x = pointer.x + 12.0f, y = pointer.y + 16.0f;
     UI_BOX* root = ui_box_root();
     if (root && context->config.measure_text) {
@@ -917,11 +917,11 @@ b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open
         } else {
             if (bar_sig.press_started) {
                 context->window_drag_id = bar->id;
-                context->window_drag_last_pointer = context->input.pointer;
+                context->window_drag_last_pointer = context->pointer.position;
             } else if (bar_sig.pressed && context->window_drag_id == bar->id) {
-                position->x += context->input.pointer.x - context->window_drag_last_pointer.x;
-                position->y += context->input.pointer.y - context->window_drag_last_pointer.y;
-                context->window_drag_last_pointer = context->input.pointer;
+                position->x += context->pointer.position.x - context->window_drag_last_pointer.x;
+                position->y += context->pointer.position.y - context->window_drag_last_pointer.y;
+                context->window_drag_last_pointer = context->pointer.position;
                 win->layout.float_offset = *position;
             } else if (!bar_sig.pressed && context->window_drag_id == bar->id) {
                 context->window_drag_id = UI_ID_NONE;

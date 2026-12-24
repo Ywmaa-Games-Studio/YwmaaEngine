@@ -1,6 +1,7 @@
 #include "ui_layout_tests.h"
 #include "../test_manager.h"
 #include "../expect.h"
+#include "ui_test_pointer.h"
 
 #include <defines.h>
 #include <core/ymemory.h>
@@ -369,8 +370,8 @@ u8 ui_core_out_of_boxes() {
 }
 
 //START Interaction
-static UI_BOX* build_button_panel(const UI_INPUT* input, UI_SIGNAL* out_signal) {
-    ui_input_set(input);
+static UI_BOX* build_button_panel(const TEST_POINTER* input, UI_SIGNAL* out_signal) {
+    test_pointer_set(input);
     ui_begin_frame(800, 600);
     UI_BOX* panel = ui_box_begin("panel", UI_BOX_FLAG_FLOATING);
     panel->layout.float_offset = (Vector2){{{20.0f, 20.0f}}};
@@ -389,7 +390,7 @@ static UI_BOX* build_button_panel(const UI_INPUT* input, UI_SIGNAL* out_signal) 
 u8 ui_core_click() {
     test_ui_begin(0);
     UI_SIGNAL signal;
-    UI_INPUT input = {0};
+    TEST_POINTER input = {0};
     input.pointer_present = true;
     input.pointer = (Vector2){{{70.0f, 50.0f}}};  // inside the button (30..130, 30..70)
 
@@ -428,14 +429,14 @@ u8 ui_core_click() {
 
 u8 ui_core_wheel_scrolls() {
     test_ui_begin(0);
-    UI_INPUT input = {0};
+    TEST_POINTER input = {0};
     input.pointer_present = true;
     input.pointer = (Vector2){{{50.0f, 50.0f}}};
-    ui_input_set(&input);
+    test_pointer_set(&input);
     UI_BOX* list = build_scroll_list();
     list = build_scroll_list();
     input.scroll.y = -1.0f;  // wheel towards the user: content moves up
-    ui_input_set(&input);
+    test_pointer_set(&input);
     list = build_scroll_list();
     expect_float_to_be(48.0f, list->scroll[UI_AXIS_Y]);
     test_ui_end();
@@ -443,9 +444,9 @@ u8 ui_core_wheel_scrolls() {
 }
 
 static void build_focus_panel(UI_ID* out_ids, UI_SIGNAL* out_signals, f32 dt) {
-    UI_INPUT input = {0};
+    TEST_POINTER input = {0};
     input.delta_time = dt;
-    ui_input_set(&input);
+    test_pointer_set(&input);
     ui_begin_frame(800, 600);
     UI_BOX* row = ui_box_begin("row", 0);
     row->layout.axis = UI_AXIS_X;
@@ -571,12 +572,12 @@ u8 ui_core_capture_modal_edit() {
 
 u8 ui_core_drag_and_drop() {
     test_ui_begin(0);
-    UI_INPUT input = {0};
+    TEST_POINTER input = {0};
     input.pointer_present = true;
     input.pointer = (Vector2){{{40.0f, 20.0f}}};
 
     // Frame 1: lay out source (0..100, 0..40) and target (0..100, 50..90).
-    ui_input_set(&input);
+    test_pointer_set(&input);
     ui_begin_frame(800, 600);
     UI_BOX* src = ui_box_make("src", UI_BOX_FLAG_CLICKABLE);
     src->size[UI_AXIS_X] = UI_FIXED(100); src->size[UI_AXIS_Y] = UI_FIXED(40);
@@ -586,7 +587,7 @@ u8 ui_core_drag_and_drop() {
 
     // Press on src.
     input.pointer_down = true;
-    ui_input_set(&input);
+    test_pointer_set(&input);
     ui_begin_frame(800, 600);
     src = ui_box_make("src", UI_BOX_FLAG_CLICKABLE);
     src->size[UI_AXIS_X] = UI_FIXED(100); src->size[UI_AXIS_Y] = UI_FIXED(40);
@@ -598,7 +599,7 @@ u8 ui_core_drag_and_drop() {
 
     // Move past 4px threshold -> drag starts.
     input.pointer = (Vector2){{{40.0f, 65.0f}}};
-    ui_input_set(&input);
+    test_pointer_set(&input);
     ui_begin_frame(800, 600);
     src = ui_box_make("src", UI_BOX_FLAG_CLICKABLE);
     src->size[UI_AXIS_X] = UI_FIXED(100); src->size[UI_AXIS_Y] = UI_FIXED(40);
@@ -611,7 +612,7 @@ u8 ui_core_drag_and_drop() {
 
     // Release over dst -> mismatched type rejected, matching type accepted.
     input.pointer_down = false;
-    ui_input_set(&input);
+    test_pointer_set(&input);
     ui_begin_frame(800, 600);
     src = ui_box_make("src", UI_BOX_FLAG_CLICKABLE);
     src->size[UI_AXIS_X] = UI_FIXED(100); src->size[UI_AXIS_Y] = UI_FIXED(40);
@@ -694,8 +695,8 @@ u8 ui_graph_culling_test() {
     return true;
 }
 
-static UI_BOX* build_draggable_scroll_box(const UI_INPUT* input) {
-    ui_input_set(input);
+static UI_BOX* build_draggable_scroll_box(const TEST_POINTER* input) {
+    test_pointer_set(input);
     ui_begin_frame(400, 300);
     UI_BOX* sc = ui_scroll_begin("drag_scroll", 100.0f);
     for (u32 i = 0; i < 20; ++i) {
@@ -712,7 +713,7 @@ static UI_BOX* build_draggable_scroll_box(const UI_INPUT* input) {
 
 u8 ui_scrollbar_drag_holds_outside_strip() {
     test_ui_begin(0);
-    UI_INPUT input = {0};
+    TEST_POINTER input = {0};
     input.pointer_present = true;
     input.pointer = (Vector2){{{395.0f, 10.0f}}};  // inside right 14px scrollbar strip
 
@@ -740,8 +741,8 @@ u8 ui_scrollbar_drag_holds_outside_strip() {
 }
 
 // A scroll box full of buttons, for finger input. Returns the box and whether any button was clicked.
-static UI_BOX* build_touch_scroll_box(const UI_INPUT* input, b8* out_clicked) {
-    ui_input_set(input);
+static UI_BOX* build_touch_scroll_box(const TEST_POINTER* input, b8* out_clicked) {
+    test_pointer_set(input);
     ui_begin_frame(400.0f, 300.0f);
     UI_BOX* sc = ui_scroll_begin("touch_scroll", 100.0f);
     for (u32 i = 0; i < 20; ++i) {
@@ -757,7 +758,7 @@ static UI_BOX* build_touch_scroll_box(const UI_INPUT* input, b8* out_clicked) {
 u8 ui_touch_drag_scrolls() {
     test_ui_begin(0);
     b8 clicked = false;
-    UI_INPUT input = {0};
+    TEST_POINTER input = {0};
     build_touch_scroll_box(&input, &clicked);
     expect_to_be_true(ui_contains_point((Vector2){{{20.0f, 50.0f}}}));
     expect_to_be_false(ui_contains_point((Vector2){{{20.0f, 250.0f}}}));
@@ -809,7 +810,7 @@ u8 ui_multi_context_isolation() {
     ui_context_create(&cfg, &ctx_a);
     ui_context_create(&cfg, &ctx_b);
 
-    UI_INPUT input = {0};
+    TEST_POINTER input = {0};
     input.pointer_present = true;
     input.pointer = (Vector2){{{395.0f, 10.0f}}};
 
@@ -955,8 +956,8 @@ u8 ui_graph_sockets_and_grid() {
 
 // A button with a tooltip, in a panel at an offset with a scrolled, clipping area inside.
 static const UI_BOX* build_tooltip_panel(Vector2 pointer, const char* text) {
-    UI_INPUT input = {.pointer = pointer, .pointer_present = true};
-    ui_input_set(&input);
+    TEST_POINTER input = {.pointer = pointer, .pointer_present = true};
+    test_pointer_set(&input);
     ui_begin_frame(800, 600);
     UI_BOX* panel = ui_box_begin("panel", UI_BOX_FLAG_FLOATING);
     panel->layout.axis = UI_AXIS_Y;
@@ -1024,8 +1025,8 @@ static i32 g_dropdown_selected;
 static UI_ID g_dropdown_id;
 static const UI_BOX* build_dropdown_panel(Vector2 pointer, b8 down, f32 panel_y, b8 with_dropdown) {
     static const char* const items[3] = {"one", "two", "three"};
-    UI_INPUT input = {.pointer = pointer, .pointer_present = true, .pointer_down = down, .delta_time = 0.016f};
-    ui_input_set(&input);
+    TEST_POINTER input = {.pointer = pointer, .pointer_present = true, .pointer_down = down, .delta_time = 0.016f};
+    test_pointer_set(&input);
     ui_begin_frame(800, 600);
     UI_BOX* panel = ui_box_begin("panel", UI_BOX_FLAG_FLOATING);
     panel->layout.axis = UI_AXIS_Y;
@@ -1156,10 +1157,10 @@ u8 ui_menu_placement() {
 // The pointer goes through an overlay to the button under it.
 u8 ui_overlay_ignores_pointer() {
     test_ui_begin(0);
-    UI_INPUT input = {.pointer = (Vector2){{{50.0f, 20.0f}}}, .pointer_present = true};
+    TEST_POINTER input = {.pointer = (Vector2){{{50.0f, 20.0f}}}, .pointer_present = true};
     b8 hovered = false;
     for (u32 i = 0; i < 2; ++i) {
-        ui_input_set(&input);
+        test_pointer_set(&input);
         ui_begin_frame(800, 600);
         UI_BOX* button = ui_box_make("button", UI_BOX_FLAG_CLICKABLE);
         button->size[UI_AXIS_X] = UI_FIXED(100);
@@ -1183,9 +1184,9 @@ u8 ui_popup_input() {
     test_ui_begin(0);
     UI_ID area_id = UI_ID_NONE, menu_id = UI_ID_NONE, behind_id = UI_ID_NONE;
     for (u32 frame = 0; frame < 2; ++frame) {
-        UI_INPUT input = {.pointer = (Vector2){{{60.0f, 60.0f}}}, .pointer_present = true, .delta_time = 0.016f};
+        TEST_POINTER input = {.pointer = (Vector2){{{60.0f, 60.0f}}}, .pointer_present = true, .delta_time = 0.016f};
         if (frame == 1) input.scroll.y = -1.0f;
-        ui_input_set(&input);
+        test_pointer_set(&input);
         ui_begin_frame(800, 600);
         UI_BOX* area = ui_box_begin("area", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
         area_id = area->id;
@@ -1212,8 +1213,8 @@ u8 ui_popup_input() {
     // The app closes a modal by not building it: the button behind it works again.
     b8 open = true, hovered = false;
     for (u32 frame = 0; frame < 5; ++frame) {
-        UI_INPUT input = {.pointer = (Vector2){{{20.0f, 20.0f}}}, .pointer_present = true, .delta_time = 0.016f};
-        ui_input_set(&input);
+        TEST_POINTER input = {.pointer = (Vector2){{{20.0f, 20.0f}}}, .pointer_present = true, .delta_time = 0.016f};
+        test_pointer_set(&input);
         ui_begin_frame(800, 600);
         UI_BOX* button = ui_box_make("behind", UI_BOX_FLAG_CLICKABLE);
         behind_id = button->id;
@@ -1243,8 +1244,8 @@ static const UI_BOX* long_dropdown_frame(E_UI_KEY key) {
     static const char* items[30];
     for (u32 i = 0; i < 30; ++i) items[i] = "item";
     if (key != UI_KEY_NONE) ui_event_key(key, 0);
-    UI_INPUT input = {.delta_time = 0.016f};
-    ui_input_set(&input);
+    TEST_POINTER input = {.delta_time = 0.016f};
+    test_pointer_set(&input);
     ui_begin_frame(400, 200);
     ui_dropdown("dropdown", &g_long_selected, items, 30);
     ui_end_frame();
@@ -1345,8 +1346,8 @@ u8 ui_focus_scrolls_into_view() {
 
 static f32 delay_frame(Vector2 pointer, f32 delta_time, b8 input_box) {
     static char text[16] = "abc";
-    UI_INPUT input = {.pointer = pointer, .pointer_present = true, .delta_time = delta_time};
-    ui_input_set(&input);
+    TEST_POINTER input = {.pointer = pointer, .pointer_present = true, .delta_time = delta_time};
+    test_pointer_set(&input);
     ui_begin_frame(400, 300);
     if (input_box) {
         ui_text_input("input", text, sizeof(text));
@@ -1383,8 +1384,8 @@ u8 ui_drag_preview_follows_pointer() {
     test_ui_begin(0);
     static const f32 xs[4] = {20.0f, 20.0f, 200.0f, 200.0f};
     for (u32 frame = 0; frame < 4; ++frame) {
-        UI_INPUT input = {.pointer = (Vector2){{{xs[frame], 20.0f}}}, .pointer_present = true, .pointer_down = frame == 1 || frame == 2};
-        ui_input_set(&input);
+        TEST_POINTER input = {.pointer = (Vector2){{{xs[frame], 20.0f}}}, .pointer_present = true, .pointer_down = frame == 1 || frame == 2};
+        test_pointer_set(&input);
         ui_begin_frame(800, 600);
         UI_BOX* source = ui_box_make("source", UI_BOX_FLAG_CLICKABLE);
         source->size[UI_AXIS_X] = UI_FIXED(100);
@@ -1416,8 +1417,8 @@ u8 ui_pointer_cancelled() {
         b8 clicked = false, dropped = false;
         for (u32 frame = 0; frame < 5; ++frame) {
             if (cancel && frame == 3) ui_pointer_cancel();
-            UI_INPUT input = {.pointer = (Vector2){{{frame < 2 ? 20.0f : 40.0f, 20.0f}}}, .pointer_present = true, .pointer_down = frame == 1 || frame == 2};
-            ui_input_set(&input);
+            TEST_POINTER input = {.pointer = (Vector2){{{frame < 2 ? 20.0f : 40.0f, 20.0f}}}, .pointer_present = true, .pointer_down = frame == 1 || frame == 2};
+            test_pointer_set(&input);
             ui_begin_frame(800, 600);
             UI_BOX* box = ui_box_make("box", UI_BOX_FLAG_CLICKABLE);
             box->size[UI_AXIS_X] = UI_FIXED(100);
@@ -1441,8 +1442,8 @@ u8 ui_pointer_cancelled() {
 static UI_SIGNAL g_click_signal;
 static b8 g_menu_open;
 static UI_RECT g_menu_rect;
-static void click_frame(UI_INPUT input) {
-    ui_input_set(&input);
+static void click_frame(TEST_POINTER input) {
+    test_pointer_set(&input);
     ui_begin_frame(800, 600);
     UI_BOX* panel = ui_box_begin("panel", 0);
     panel->layout.axis = UI_AXIS_Y;
@@ -1465,12 +1466,12 @@ static void click_frame(UI_INPUT input) {
     if (menu) g_menu_rect = menu->rect;
 }
 
-static UI_INPUT pointer_at(f32 x, f32 y) {
-    return (UI_INPUT){.pointer = (Vector2){{{x, y}}}, .pointer_present = true, .delta_time = 0.016f};
+static TEST_POINTER pointer_at(f32 x, f32 y) {
+    return (TEST_POINTER){.pointer = (Vector2){{{x, y}}}, .pointer_present = true, .delta_time = 0.016f};
 }
 
 static void click_at(f32 x, f32 y, f32 pause) {
-    UI_INPUT input = pointer_at(x, y);
+    TEST_POINTER input = pointer_at(x, y);
     input.delta_time = pause;
     input.pointer_down = true;
     click_frame(input);
@@ -1494,7 +1495,7 @@ u8 ui_double_right_middle_click() {
     expect_to_be_true(g_click_signal.clicked);
     expect_to_be_false(g_click_signal.double_clicked);
 
-    UI_INPUT input = pointer_at(20, 20);
+    TEST_POINTER input = pointer_at(20, 20);
     input.middle_down = true;
     click_frame(input);
     expect_to_be_false(g_click_signal.middle_clicked);
@@ -1510,7 +1511,7 @@ u8 ui_context_menu_opens() {
     test_ui_begin(0);
     click_frame(pointer_at(20, 20));
     // Right click on a button in the panel: its signal, and the panel's menu at the pointer.
-    UI_INPUT right = pointer_at(20, 20);
+    TEST_POINTER right = pointer_at(20, 20);
     right.right_down = true;
     click_frame(right);
     expect_to_be_false(g_menu_open);
@@ -1558,7 +1559,7 @@ u8 ui_long_press() {
     test_ui_begin(0);
     click_frame(pointer_at(20, 20));
     // A mouse held down doesn't do it.
-    UI_INPUT hold = pointer_at(20, 20);
+    TEST_POINTER hold = pointer_at(20, 20);
     hold.pointer_down = true;
     for (u32 i = 0; i < 60; ++i) click_frame(hold);
     expect_to_be_false(g_menu_open);
@@ -1600,8 +1601,8 @@ u8 ui_cursor_shapes() {
     };
     for (u32 i = 0; i < 5; ++i) {
         for (u32 frame = 0; frame < 2; ++frame) {
-            UI_INPUT input = pointer_at(10.0f, cases[i].y);
-            ui_input_set(&input);
+            TEST_POINTER input = pointer_at(10.0f, cases[i].y);
+            test_pointer_set(&input);
             ui_begin_frame(800, 600);
             for (u32 row = 0; row < 4; ++row) {
                 UI_BOX* holder = ui_box_begin(row == 0 ? "a" : row == 1 ? "b" : row == 2 ? "c" : "d", 0);

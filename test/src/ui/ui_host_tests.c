@@ -1,0 +1,474 @@
+#include "ui_host_tests.h"
+#include "../test_manager.h"
+#include "../expect.h"
+
+#include <core/plugin_loader.h>
+#include <core/ymemory.h>
+#include <defines.h>
+#include <input/input.h>
+#include <ui/ui_core.h>
+#include <ui/ui_host.h>
+
+//START A fake UI: one rectangle that wants the pointer when it is over it, and the keyboard once pressed
+typedef struct FAKE_UI {
+    UI_RECT rect;
+    b8 focused;
+    b8 can_tab;
+    b8 pressed;  // on the rectangle
+    b8 was_down;
+    E_UI_CURSOR cursor;  // while the pointer is on it
+    f32 redraw_delay;    // < 0: none
+    // What the host did
+    UI_FRAME_INPUT input;
+    UI_POINTER pointers[UI_MAX_POINTERS];
+    UI_FRAME_EVENT events[8];
+    u32 frames, clicks, releases, inits, shutdowns, gpu_releases, gpu_rebuilds;
+    u32 end_order, shutdown_order;
+    UI_DRAW_COMMAND command;
+    UI_DRAW_DATA draw;
+    const UI_HOST_API* host;
+} FAKE_UI;
+
+static u32 fake_order;
+static E_UI_CURSOR applied_cursor;
+static u32 applied_cursor_count;
+
+static b8 fake_contains(UI_PLUGIN* self, Vector2 p) {
+    const UI_RECT r = ((FAKE_UI*)self->state)->rect;
+    return p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
+}
+
+static b8 fake_init(UI_PLUGIN* self, const UI_HOST_API* host, const void* config) {
+    FAKE_UI* ui = self->state;
+    ui->host = host;
+    ui->inits++;
+    if (config) ui->rect = *(const UI_RECT*)config;
+    return true;
+}
+
+static void fake_shutdown(UI_PLUGIN* self) {
+    FAKE_UI* ui = self->state;
+    ui->shutdowns++;
+    ui->shutdown_order = ++fake_order;
+}
+
+static void fake_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* input) {
+    FAKE_UI* ui = self->state;
+    ui->frames++;
+    ui->input = *input;
+    for (u32 i = 0; i < input->pointer_count; ++i) ui->pointers[i] = input->pointers[i];
+    for (u32 i = 0; i < input->event_count && i < 8; ++i) {
+        ui->events[i] = input->events[i];
+        if (input->events[i].type == UI_FRAME_EVENT_KEY_DOWN && input->events[i].key == KEY_TAB && ui->can_tab) ui->focused = true;
+    }
+    b8 down = input->pointer_count && input->pointers[0].buttons;
+    b8 over = input->pointer_count && fake_contains(self, input->pointers[0].position);
+    if (down && !ui->was_down) {
+        ui->pressed = over;
+        ui->focused = over;
+    } else if (!down && ui->was_down) {
+        if (ui->pressed && over) ui->clicks++;
+        ui->pressed = false;
+    }
+    ui->was_down = down;
+}
+
+static void fake_frame_end(UI_PLUGIN* self) {
+    FAKE_UI* ui = self->state;
+    ui->end_order = ++fake_order;
+    b8 over = ui->input.pointer_count && fake_contains(self, ui->pointers[0].position);
+    ui->host->cursor_set(over ? ui->cursor : UI_CURSOR_DEFAULT);
+    if (ui->redraw_delay >= 0.0f) ui->host->redraw_request(ui->redraw_delay);
+    ui->draw = (UI_DRAW_DATA){.format = UI_VERTEX_FORMAT_MESH, .commands = &ui->command, .command_count = ui->rect.w > 0.0f ? 1 : 0};
+}
+
+static const UI_DRAW_DATA* fake_draw(UI_PLUGIN* self) {
+    return &((FAKE_UI*)self->state)->draw;
+}
+
+static u32 fake_wants(UI_PLUGIN* self) {
+    FAKE_UI* ui = self->state;
+    b8 over = ui->input.pointer_count && fake_contains(self, ui->pointers[0].position);
+    return (over || ui->pressed ? UI_WANT_POINTER : 0) | (ui->focused ? UI_WANT_KEYBOARD : 0) | (ui->can_tab && !ui->focused ? UI_WANT_TAB : 0);
+}
+
+static void fake_keyboard_release(UI_PLUGIN* self) {
+    FAKE_UI* ui = self->state;
+    ui->focused = false;
+    ui->releases++;
+}
+
+static void fake_gpu_release(UI_PLUGIN* self) {
+    ((FAKE_UI*)self->state)->gpu_releases++;
+}
+
+static b8 fake_gpu_rebuild(UI_PLUGIN* self) {
+    ((FAKE_UI*)self->state)->gpu_rebuilds++;
+    return true;
+}
+
+static UI_PLUGIN fake_plugin(const char* name, FAKE_UI* ui) {
+    return (UI_PLUGIN){.api_version = UI_PLUGIN_API_VERSION, .name = name, .state = ui, .init = fake_init, .shutdown = fake_shutdown,
+                       .frame_begin = fake_frame_begin, .frame_end = fake_frame_end, .draw_data_get = fake_draw, .wants = fake_wants,
+                       .contains_point = fake_contains, .keyboard_release = fake_keyboard_release, .gpu_release = fake_gpu_release,
+                       .gpu_rebuild = fake_gpu_rebuild};
+}
+//END A fake UI
+
+//START Host with a lower UI at 0..100 and an upper one at 50..150, both 100 high
+static UI_HOST host;
+static FAKE_UI lower, upper;
+
+static void* test_allocate(u64 size) {
+    void* memory = yallocate_aligned(size, 16, MEMORY_TAG_UI);
+    yzero_memory(memory, size);
+    return memory;
+}
+
+static void test_cursor(E_UI_CURSOR cursor) {
+    applied_cursor = cursor;
+    applied_cursor_count++;
+}
+
+static void host_begin(void) {
+    const UI_HOST_API api = {.allocate = test_allocate, .free = yfree, .cursor_set = test_cursor};
+    fake_order = 0;
+    applied_cursor = UI_CURSOR_DEFAULT;
+    applied_cursor_count = 0;
+    lower = (FAKE_UI){.redraw_delay = -1.0f, .cursor = UI_CURSOR_HAND};
+    upper = (FAKE_UI){.redraw_delay = -1.0f, .cursor = UI_CURSOR_TEXT};
+    ui_host_create(&api, &host);
+    ui_host_set_current(&host);
+}
+
+static b8 add_both(void) {
+    UI_PLUGIN a = fake_plugin("lower", &lower), b = fake_plugin("upper", &upper);
+    const UI_RECT lower_rect = {0, 0, 100, 100}, upper_rect = {50, 0, 100, 100};
+    // Added in the other order: the layer decides.
+    return ui_host_plugin_add(&b, 5, &upper_rect) && ui_host_plugin_add(&a, 1, &lower_rect);
+}
+
+static void host_end(void) {
+    ui_host_destroy(&host);
+}
+
+static void frame_with(const UI_POINTER* pointers, u32 pointer_count, const UI_FRAME_EVENT* events, u32 event_count, b8 cancelled) {
+    UI_FRAME_INPUT input = {.pointers = pointers, .pointer_count = pointer_count, .events = events, .event_count = event_count,
+                            .pointers_cancelled = cancelled, .width = 800, .height = 600, .scale = 1.0f, .delta_time = 0.016f};
+    ui_host_frame_begin(&input);
+    ui_host_frame_end(1.0);
+}
+
+static void frame(f32 x, b8 down) {
+    UI_POINTER pointer = {.position = (Vector2){{{x, 50.0f}}}, .buttons = down ? UI_POINTER_BUTTON_LEFT : 0};
+    frame_with(&pointer, 1, 0, 0, false);
+}
+//END Host
+
+static u8 host_layer_order(void) {
+    host_begin();
+    expect_to_be_true(add_both());
+    frame(10.0f, false);
+    const UI_DRAW_LAYERS* layers = ui_host_draw_layers_get();
+    expect_should_be(2, layers->count);
+    expect_to_be_true(layers->layers[0] == &lower.draw);
+    expect_to_be_true(layers->layers[1] == &upper.draw);
+    // Over the lower one only: both see the pointer, the lower one's cursor counts.
+    expect_should_be(1, upper.input.pointer_count);
+    expect_should_be(1, lower.input.pointer_count);
+    expect_should_be(UI_CURSOR_HAND, applied_cursor);
+    // Where they overlap, the lower one doesn't know about the pointer.
+    frame(75.0f, false);
+    expect_should_be(1, upper.input.pointer_count);
+    expect_should_be(0, lower.input.pointer_count);
+    expect_should_be(UI_CURSOR_TEXT, applied_cursor);
+    expect_to_be_true(ui_host_wants_pointer());
+    expect_to_be_true(ui_host_contains_point(10.0f, 10.0f));
+    expect_to_be_false(ui_host_contains_point(200.0f, 10.0f));
+    // Off both: the cursor goes back once, then it is the game's.
+    frame(300.0f, false);
+    expect_should_be(UI_CURSOR_DEFAULT, applied_cursor);
+    u32 count = applied_cursor_count;
+    frame(300.0f, false);
+    expect_should_be(count, applied_cursor_count);
+    expect_to_be_false(ui_host_wants_pointer());
+    // One that draws nothing isn't a layer.
+    lower.rect.w = 0.0f;
+    frame(300.0f, false);
+    expect_should_be(1, ui_host_draw_layers_get()->count);
+    host_end();
+    return true;
+}
+
+static u8 host_pointer_capture(void) {
+    host_begin();
+    add_both();
+    // A drag from the lower one stays there while it passes under the upper one.
+    frame(10.0f, true);
+    frame(75.0f, true);
+    expect_should_be(1, lower.input.pointer_count);
+    expect_should_be(0, upper.input.pointer_count);
+    frame(20.0f, false);
+    expect_should_be(1, lower.clicks);
+    frame(75.0f, false);
+    expect_should_be(0, lower.input.pointer_count);
+    expect_should_be(1, upper.input.pointer_count);
+
+    // A drag from the upper one, let go over the lower one.
+    frame(75.0f, true);
+    frame(10.0f, true);
+    expect_should_be(0, lower.input.pointer_count);
+    frame(10.0f, false);
+    expect_should_be(0, lower.input.pointer_count);
+    expect_should_be(1, lower.clicks);
+    expect_should_be(0, upper.clicks);
+
+    // One from the game stays the game's while it moves over a UI.
+    frame(300.0f, true);
+    expect_should_be(0, upper.input.pointer_count);
+    frame(10.0f, true);
+    expect_should_be(0, lower.input.pointer_count);
+    expect_to_be_false(ui_host_wants_pointer());
+    frame(10.0f, false);
+    expect_should_be(1, lower.clicks);
+
+    // Losing the window ends the drag; the button still held afterwards belongs to nobody.
+    frame(75.0f, true);
+    UI_POINTER held = {.position = (Vector2){{{10.0f, 50.0f}}}, .buttons = UI_POINTER_BUTTON_LEFT};
+    frame_with(&held, 1, 0, 0, true);
+    expect_to_be_true(lower.input.pointers_cancelled);
+    expect_to_be_true(upper.input.pointers_cancelled);
+    expect_should_be(0, host.presses[0].owner);
+    frame(300.0f, false);
+    expect_should_be(0, host.press_count);
+    host_end();
+    return true;
+}
+
+static u8 host_two_fingers(void) {
+    host_begin();
+    add_both();
+    UI_POINTER fingers[2] = {
+        {.id = 1, .type = UI_POINTER_TYPE_TOUCH, .position = (Vector2){{{10.0f, 50.0f}}}, .buttons = UI_POINTER_BUTTON_LEFT},
+        {.id = 2, .type = UI_POINTER_TYPE_TOUCH, .position = (Vector2){{{120.0f, 50.0f}}}, .buttons = UI_POINTER_BUTTON_LEFT}};
+    frame_with(fingers, 2, 0, 0, false);
+    frame_with(fingers, 2, 0, 0, false);
+    expect_should_be(1, lower.input.pointer_count);
+    expect_should_be(1, lower.pointers[0].id);
+    expect_should_be(1, upper.input.pointer_count);
+    expect_should_be(2, upper.pointers[0].id);
+    fingers[0].buttons = fingers[1].buttons = 0;
+    frame_with(fingers, 2, 0, 0, false);
+    expect_should_be(1, lower.clicks);
+    expect_should_be(1, upper.clicks);
+    // A finger steering the game doesn't get in the way of one on a UI.
+    fingers[0].position.x = 400.0f;
+    fingers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    frame_with(fingers, 2, 0, 0, false);
+    fingers[1].buttons = UI_POINTER_BUTTON_LEFT;
+    frame_with(fingers, 2, 0, 0, false);
+    expect_should_be(1, upper.input.pointer_count);
+    fingers[1].buttons = 0;
+    frame_with(fingers, 2, 0, 0, false);
+    expect_should_be(2, upper.clicks);
+    fingers[0].buttons = 0;
+    frame_with(fingers, 2, 0, 0, false);
+    // Fingers that disappear without a release leave nothing behind.
+    fingers[0].buttons = UI_POINTER_BUTTON_LEFT;
+    frame_with(fingers, 1, 0, 0, false);
+    expect_should_be(1, host.press_count);
+    frame_with(0, 0, 0, 0, false);
+    expect_should_be(0, host.press_count);
+    host_end();
+    return true;
+}
+
+static u8 host_keyboard_focus(void) {
+    host_begin();
+    add_both();
+    const UI_FRAME_EVENT letter = {.type = UI_FRAME_EVENT_CHAR, .codepoint = 'a'};
+    const UI_FRAME_EVENT tab = {.type = UI_FRAME_EVENT_KEY_DOWN, .key = KEY_TAB};
+    const UI_FRAME_EVENT key_up = {.type = UI_FRAME_EVENT_KEY_UP, .key = KEY_A};
+    // Nobody has it: typing is the game's.
+    frame_with(0, 0, &letter, 1, false);
+    expect_should_be(0, lower.input.event_count + upper.input.event_count);
+    expect_to_be_false(ui_host_wants_keyboard());
+
+    frame(10.0f, true);
+    frame(10.0f, false);
+    expect_to_be_true(ui_host_wants_keyboard());
+    frame_with(0, 0, &letter, 1, false);
+    expect_should_be(1, lower.input.event_count);
+    expect_should_be('a', lower.events[0].codepoint);
+    expect_should_be(0, upper.input.event_count);
+
+    // A press on the upper one takes it. The lower one never saw that press, so the host tells it.
+    frame(75.0f, true);
+    frame(75.0f, false);
+    expect_to_be_true(upper.focused);
+    expect_to_be_false(lower.focused);
+    expect_should_be(1, lower.releases);
+    frame_with(0, 0, &letter, 1, false);
+    expect_should_be(0, lower.input.event_count);
+    expect_should_be(1, upper.input.event_count);
+
+    // Taken by code, with no press.
+    lower.focused = true;
+    frame_with(0, 0, 0, 0, false);
+    expect_to_be_true(lower.focused);
+    expect_to_be_false(upper.focused);
+    expect_should_be(1, upper.releases);
+
+    // A press on neither: the one that has it lets go.
+    frame(300.0f, true);
+    expect_should_be(2, lower.releases);
+    expect_to_be_false(ui_host_wants_keyboard());
+    frame(300.0f, false);
+
+    // Tab goes to the topmost that can use it, key releases to all.
+    lower.can_tab = true;
+    const UI_FRAME_EVENT both[2] = {tab, key_up};
+    frame_with(0, 0, both, 2, false);
+    expect_should_be(1, upper.input.event_count);
+    expect_should_be(2, lower.input.event_count);
+    expect_to_be_true(lower.focused);
+    host_end();
+    return true;
+}
+
+static u8 host_plugins_and_redraw(void) {
+    host_begin();
+    // Without plugins there are no frames.
+    frame(10.0f, false);
+    expect_to_be_false(host.in_frame);
+    expect_to_be_true(ui_host_draw_layers_get() == 0);
+    expect_to_be_false(ui_host_needs_frame(100.0));
+
+    UI_PLUGIN old = fake_plugin("old", &lower);
+    old.api_version++;
+    expect_to_be_false(ui_host_plugin_add(&old, 0, 0));
+    expect_should_be(0, lower.inits);
+    add_both();
+    UI_PLUGIN again = fake_plugin("lower", &lower);
+    expect_to_be_false(ui_host_plugin_add(&again, 0, 0));
+    expect_should_be(1, lower.inits);
+
+    // The earliest request counts, and lasts for one frame.
+    lower.redraw_delay = 0.5f;
+    upper.redraw_delay = 2.0f;
+    frame(300.0f, false);
+    expect_to_be_false(ui_host_needs_frame(1.4));
+    expect_to_be_true(ui_host_needs_frame(1.6));
+    lower.redraw_delay = upper.redraw_delay = -1.0f;
+    frame(300.0f, false);
+    expect_to_be_false(ui_host_needs_frame(100.0));
+
+    ui_host_gpu_release();
+    expect_to_be_true(ui_host_draw_layers_get() == 0);
+    expect_to_be_true(ui_host_gpu_rebuild());
+    expect_should_be(1, lower.gpu_releases);
+    expect_should_be(1, upper.gpu_rebuilds);
+
+    // Removed in the middle of its press: the rest of the press goes to nobody.
+    frame(75.0f, true);
+    expect_to_be_true(ui_host_plugin_remove("upper"));
+    expect_should_be(1, upper.shutdowns);
+    expect_should_be(1, ui_host_plugin_count());
+    frame(10.0f, true);
+    expect_should_be(0, lower.input.pointer_count);
+    frame(10.0f, false);
+    frame(10.0f, false);
+    expect_should_be(1, lower.input.pointer_count);
+    expect_should_be(0, lower.clicks);
+    host_end();
+    expect_should_be(1, lower.shutdowns);
+    return true;
+}
+
+//START Several pointers in one UI
+static UI_SIGNAL core_signals[2];
+
+// Buttons at x 0..100 and 100..200.
+static void core_frame(const UI_POINTER* pointers, u32 count) {
+    UI_INPUT input = {.pointer_count = count, .delta_time = 0.016f};
+    for (u32 i = 0; i < count; ++i) input.pointers[i] = pointers[i];
+    ui_input_set(&input);
+    ui_begin_frame(400, 300);
+    ui_box_root()->layout.axis = UI_AXIS_X;
+    for (u32 i = 0; i < 2; ++i) {
+        UI_BOX* box = ui_box_make(i ? "b" : "a", UI_BOX_FLAG_CLICKABLE);
+        box->size[UI_AXIS_X] = box->size[UI_AXIS_Y] = UI_FIXED(100);
+        core_signals[i] = ui_box_signal(box);
+    }
+    ui_end_frame();
+}
+
+static u8 core_several_pointers(void) {
+    UI_CONTEXT context;
+    UI_CONFIG config = {.max_boxes = 32};
+    expect_to_be_true(ui_context_create(&config, &context));
+    ui_context_set_current(&context);
+    // Two XR controllers, each over a button.
+    UI_POINTER rays[2] = {{.id = 7, .type = UI_POINTER_TYPE_RAY, .position = (Vector2){{{50, 50}}}},
+                          {.id = 8, .type = UI_POINTER_TYPE_RAY, .position = (Vector2){{{150, 50}}}}};
+    core_frame(rays, 2);
+    core_frame(rays, 2);
+    expect_to_be_true(core_signals[0].hovered);
+    // The second one presses, so it takes over. The first can't get in between until it lets go.
+    rays[1].buttons = UI_POINTER_BUTTON_LEFT;
+    core_frame(rays, 2);
+    expect_to_be_true(core_signals[1].press_started);
+    rays[0].buttons = UI_POINTER_BUTTON_LEFT;
+    core_frame(rays, 2);
+    expect_to_be_true(core_signals[1].pressed);
+    expect_to_be_false(core_signals[0].pressed);
+    rays[1].buttons = 0;
+    core_frame(rays, 2);
+    expect_to_be_true(core_signals[1].clicked);
+    // The first is still held from before: not a press now, nor a click when released.
+    core_frame(rays, 2);
+    expect_to_be_false(core_signals[0].press_started);
+    rays[0].buttons = 0;
+    core_frame(rays, 2);
+    expect_to_be_false(core_signals[0].clicked);
+    rays[0].buttons = UI_POINTER_BUTTON_LEFT;
+    core_frame(rays, 2);
+    expect_to_be_true(core_signals[0].press_started);
+    // It disappears while held: no click, and the other works right away.
+    core_frame(&rays[1], 1);
+    expect_to_be_false(core_signals[0].clicked);
+    rays[1].buttons = UI_POINTER_BUTTON_LEFT;
+    core_frame(&rays[1], 1);
+    expect_to_be_true(core_signals[1].press_started);
+    ui_context_destroy(&context);
+    return true;
+}
+//END Several pointers in one UI
+
+static b8 test_builtin_create(void* out_interface) {
+    expect_should_be(0, *(u32*)out_interface);  // cleared before it is filled
+    *(u32*)out_interface = 42;
+    return true;
+}
+
+static u8 plugin_loader_builtin(void) {
+    u32 value = 7;
+    expect_to_be_true(plugin_builtin_register("test_builtin", test_builtin_create));
+    expect_to_be_true(plugin_load("test_builtin"));
+    expect_to_be_true(plugin_create_interface("test_builtin", &value, sizeof(value)));
+    expect_should_be(42, value);
+    expect_to_be_false(plugin_builtin_register("", test_builtin_create));
+    expect_to_be_false(plugin_load("no_such_plugin"));
+    expect_to_be_false(plugin_load("no_such_plugin"));
+    return true;
+}
+
+void ui_host_register_tests() {
+    test_manager_register_test(host_layer_order, "UI host: drawing, pointer and cursor by layer");
+    test_manager_register_test(host_pointer_capture, "UI host: a press stays with the UI it started in");
+    test_manager_register_test(host_two_fingers, "UI host: two fingers on two UIs");
+    test_manager_register_test(host_keyboard_focus, "UI host: one UI has the keyboard");
+    test_manager_register_test(host_plugins_and_redraw, "UI host: adding, removing, redraws and GPU rebuilds");
+    test_manager_register_test(core_several_pointers, "UI: several pointers, one at a time");
+    test_manager_register_test(plugin_loader_builtin, "Plugin loader: compiled-in plugins");
+}

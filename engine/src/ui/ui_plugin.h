@@ -1,0 +1,225 @@
+#pragma once
+// What the engine's UI host and a UI plugin agree on (UISystem.md, section 9): the plugin interface, the
+// services the host offers, one frame of input, and what to draw. Everything is in framebuffer pixels
+// from the top-left corner. No engine systems are needed here, so a UI can also run in another program.
+//
+// Each frame the host calls frame_begin on every plugin, the game builds its UI by calling the UIs'
+// own functions, then the host calls frame_end and collects draw_data_get.
+
+#include "defines.h"
+#include "math/math_types.h"
+
+// Raised whenever a struct in this file changes. The host refuses plugins built for another version.
+#define UI_PLUGIN_API_VERSION 1
+
+//START Input
+#define UI_MAX_POINTERS 16
+
+typedef enum E_UI_POINTER_TYPE {
+    UI_POINTER_TYPE_MOUSE = 0,
+    UI_POINTER_TYPE_TOUCH,  // only there while the finger is down, and in the frame it lifts
+    UI_POINTER_TYPE_RAY     // an XR controller
+} E_UI_POINTER_TYPE;
+
+typedef enum E_UI_POINTER_BUTTON {
+    UI_POINTER_BUTTON_LEFT = 0x01,  // also a finger touching the screen
+    UI_POINTER_BUTTON_RIGHT = 0x02,
+    UI_POINTER_BUTTON_MIDDLE = 0x04
+} E_UI_POINTER_BUTTON;
+
+typedef struct UI_POINTER {
+    u32 id;  // stays the same while the pointer exists; no two pointers of a frame share one
+    E_UI_POINTER_TYPE type;
+    Vector2 position;
+    u32 buttons;     // held down: E_UI_POINTER_BUTTON
+    Vector2 scroll;  // wheel steps this frame; positive y scrolls content up
+} UI_POINTER;
+
+typedef enum E_UI_FRAME_MODIFIER {
+    UI_FRAME_MODIFIER_SHIFT = 0x01,
+    UI_FRAME_MODIFIER_CONTROL = 0x02,
+    UI_FRAME_MODIFIER_ALT = 0x04,
+    UI_FRAME_MODIFIER_SUPER = 0x08
+} E_UI_FRAME_MODIFIER;
+
+typedef enum E_UI_FRAME_EVENT_TYPE {
+    UI_FRAME_EVENT_KEY_DOWN,  // key, modifiers; repeats come as more of these
+    UI_FRAME_EVENT_KEY_UP,    // key, modifiers
+    UI_FRAME_EVENT_CHAR,      // codepoint
+    UI_FRAME_EVENT_PASTE      // text, text_length: the answer to clipboard_request
+} E_UI_FRAME_EVENT_TYPE;
+
+typedef struct UI_FRAME_EVENT {
+    E_UI_FRAME_EVENT_TYPE type;
+    u16 key;        // E_KEYS (input/input.h)
+    b8 repeat;
+    u32 modifiers;  // E_UI_FRAME_MODIFIER
+    u32 codepoint;
+    const char* text;  // UTF-8, valid during frame_begin
+    u32 text_length;   // bytes
+} UI_FRAME_EVENT;
+
+// The host gives each plugin its own copy: only the pointers and events meant for it.
+typedef struct UI_FRAME_INPUT {
+    const UI_POINTER* pointers;
+    u32 pointer_count;
+    const UI_FRAME_EVENT* events;  // in the order they happened
+    u32 event_count;
+    // The window lost focus or similar: a press or drag in progress ends, but isn't a click or a drop.
+    b8 pointers_cancelled;
+    f32 width, height;  // framebuffer pixels
+    f32 scale;          // framebuffer pixels per logical pixel, as the platform reports it
+    f32 delta_time;     // seconds
+} UI_FRAME_INPUT;
+//END Input
+
+//START Drawing
+typedef struct UI_RECT {
+    f32 x, y, w, h;
+} UI_RECT;
+
+// A texture made with UI_HOST_API.texture_create. 0 means none.
+typedef struct UI_TEXTURE_T* UI_TEXTURE;
+
+typedef enum E_UI_VERTEX_FORMAT {
+    UI_VERTEX_FORMAT_BOX = 0,  // UI_VERTEX, shader.builtin.uibox: rounded boxes, glyphs and images
+    UI_VERTEX_FORMAT_MESH = 1  // UI_MESH_VERTEX, shader.builtin.uimesh: textured triangles (Dear ImGui)
+} E_UI_VERTEX_FORMAT;
+
+typedef enum E_UI_VERTEX_MODE {
+    UI_VERTEX_MODE_BOX = 0,    // rounded rectangle from a distance function, with border
+    UI_VERTEX_MODE_GLYPH = 1,  // color * texture alpha
+    UI_VERTEX_MODE_IMAGE = 2   // color * texture
+} E_UI_VERTEX_MODE;
+
+// Matches the attributes of shader.builtin.uibox.
+typedef struct UI_VERTEX {
+    Vector2 position;
+    Vector2 texcoord;
+    Vector4 color;        // fill
+    Vector4 rect;         // xy: position relative to the box centre; zw: half size
+    Vector4 params;       // x: corner radius, y: border width, z: E_UI_VERTEX_MODE
+    Vector4 border_color;
+} UI_VERTEX;
+
+// Matches the attributes of shader.builtin.uimesh, and ImDrawVert.
+typedef struct UI_MESH_VERTEX {
+    Vector2 position;
+    Vector2 texcoord;
+    u32 color;  // RGBA, 8 bits each, red in the lowest byte; multiplied with the texture
+} UI_MESH_VERTEX;
+
+// One draw call.
+typedef struct UI_DRAW_COMMAND {
+    UI_TEXTURE texture;  // 0: white
+    UI_RECT scissor;     // whole pixels, inside the window
+    u32 vertex_offset;   // added to every index of this command
+    u32 first_index;
+    u32 index_count;
+} UI_DRAW_COMMAND;
+
+typedef struct UI_DRAW_DATA {
+    E_UI_VERTEX_FORMAT format;
+    const void* vertices;
+    u32 vertex_count;
+    // 0: every 4 vertices are a quad, 6 indices each (ui_quad_indices). Then first_index must be 0, and
+    // vertex_offset chooses the first quad.
+    const u32* indices;
+    u32 index_count;
+    const UI_DRAW_COMMAND* commands;
+    u32 command_count;
+} UI_DRAW_DATA;
+
+// The indices of a quad whose vertices are top-left, bottom-right, bottom-left, top-right.
+static inline void ui_quad_indices(u32 quad, u32* out_indices) {
+    u32 base = quad * 4;
+    out_indices[0] = base + 2;
+    out_indices[1] = base + 1;
+    out_indices[2] = base + 0;
+    out_indices[3] = base + 3;
+    out_indices[4] = base + 0;
+    out_indices[5] = base + 1;
+}
+//END Drawing
+
+//START Host services
+typedef enum E_UI_CURSOR {
+    UI_CURSOR_DEFAULT = 0,  // in a style: decided by the box's role. From a plugin: the pointer isn't over it
+    UI_CURSOR_ARROW,
+    UI_CURSOR_TEXT,
+    UI_CURSOR_HAND,
+    UI_CURSOR_RESIZE_HORIZONTAL,
+    UI_CURSOR_RESIZE_VERTICAL,
+    UI_CURSOR_MOVE,
+    UI_CURSOR_CROSSHAIR,
+    UI_CURSOR_NOT_ALLOWED,
+    UI_CURSOR_COUNT
+} E_UI_CURSOR;
+
+typedef enum E_UI_LOG_LEVEL {
+    UI_LOG_ERROR = 0,
+    UI_LOG_WARNING,
+    UI_LOG_INFO
+} E_UI_LOG_LEVEL;
+
+// What a UI may ask of the program it runs in. Call these from the main thread.
+typedef struct UI_HOST_API {
+    void* (*allocate)(u64 size);  // zeroed, aligned to 16 bytes
+    void (*free)(void* memory);
+    void (*log)(E_UI_LOG_LEVEL level, const char* message);
+
+    void (*clipboard_set)(const char* text, u32 length);
+    void (*clipboard_request)(void);  // answered with a UI_FRAME_EVENT_PASTE
+
+    // 8-bit RGBA pixels, row by row. Textures are lost when the renderer is rebuilt: see gpu_release.
+    UI_TEXTURE (*texture_create)(u32 width, u32 height, const u8* pixels);
+    void (*texture_update)(UI_TEXTURE texture, const u8* pixels);  // all of it
+    void (*texture_destroy)(UI_TEXTURE texture);
+
+    // A font file (TTF or OTF) of the program, by resource name. Give it back with font_file_free.
+    void* (*font_file_load)(const char* name, u64* out_size);
+    void (*font_file_free)(void* file);
+
+    // The mouse cursor over this UI. Call it in frame_end, every frame. The topmost UI under the pointer decides.
+    void (*cursor_set)(E_UI_CURSOR cursor);
+    // Asks for a frame at most this many seconds after the current one, even with no input. Lasts for one frame.
+    void (*redraw_request)(f32 delay);
+} UI_HOST_API;
+//END Host services
+
+//START Plugin
+typedef enum E_UI_WANT {
+    UI_WANT_POINTER = 0x01,   // the pointer is over this UI, or dragging from it: the game should ignore it
+    UI_WANT_KEYBOARD = 0x02,  // something here has keyboard focus: typing belongs to it
+    UI_WANT_TAB = 0x04        // nothing has focus, but Tab can give it to something here
+} E_UI_WANT;
+
+// Filled by the plugin's entry point: <name>_create(UI_PLUGIN*). Functions marked optional may be 0.
+typedef struct UI_PLUGIN {
+    u32 api_version;  // UI_PLUGIN_API_VERSION
+    const char* name;
+    void* state;
+
+    // host stays valid until shutdown. config is the plugin's own struct, or 0; it must be copied.
+    b8 (*init)(struct UI_PLUGIN* self, const UI_HOST_API* host, const void* config);
+    void (*shutdown)(struct UI_PLUGIN* self);
+
+    void (*frame_begin)(struct UI_PLUGIN* self, const UI_FRAME_INPUT* input);
+    void (*frame_end)(struct UI_PLUGIN* self);
+    // What to draw after frame_end, or 0. Valid until the next frame_begin. Optional: a UI that shows
+    // itself (HTML) has nothing to draw.
+    const UI_DRAW_DATA* (*draw_data_get)(struct UI_PLUGIN* self);
+
+    u32 (*wants)(struct UI_PLUGIN* self);  // E_UI_WANT
+    // Is this UI at this point, as last drawn? Decides who a new press belongs to.
+    b8 (*contains_point)(struct UI_PLUGIN* self, Vector2 point);
+    // Another UI took the keyboard, or a press landed outside this UI, which it doesn't get to see: drop
+    // keyboard focus and close menus. Optional.
+    void (*keyboard_release)(struct UI_PLUGIN* self);
+
+    // Around a renderer rebuild or a Vulkan/WebGPU swap: destroy, then recreate, what was made with
+    // texture_create. Optional.
+    void (*gpu_release)(struct UI_PLUGIN* self);
+    b8 (*gpu_rebuild)(struct UI_PLUGIN* self);
+} UI_PLUGIN;
+//END Plugin

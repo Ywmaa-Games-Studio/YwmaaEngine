@@ -28,6 +28,9 @@
 // systems
 #include "core/systems_manager.h"
 #include "core/console.h"
+#include "core/plugin_loader.h"
+#include "systems/ui_host_system.h"
+#include "systems/ui_system.h"
 
 typedef struct ENGINE_STATE_T {
     APPLICATION* game_instance;
@@ -82,10 +85,6 @@ static b8 default_vsync_enabled = true;
 static b8 autoload_scene_enabled = false;
 static b8 has_bindless_mdi_override = false;
 static b8 pending_bindless_mdi_enabled = true;
-#ifndef YPLATFORM_WEB
-static DYNAMIC_LIBRARY cached_renderer_libs[2];
-static b8 cached_renderer_libs_loaded[2];
-#endif
 
 // Event handlers
 static b8 engine_on_event(u16 code, void* sender, void* listener_instance, EVENT_CONTEXT context);
@@ -147,6 +146,8 @@ b8 engine_create(APPLICATION* game_instance) {
     engine_state->last_rebuild_max_leaked = 0;
 
     game_instance->app_config.renderer_plugin = game_instance->render_plugin;
+    // Compiled into the engine for now, but started only if the application asks for it.
+    plugin_builtin_register("ywmaa_ui", ywmaa_ui_create);
 
     if (!systems_manager_init(&engine_state->sys_manager_state, &game_instance->app_config)) {
         PRINT_ERROR("Systems manager failed to initialize. Aborting process.");
@@ -210,7 +211,7 @@ b8 engine_post_boot(void) {
 
     // Call resize once to ensure the proper size has been set.
     renderer_on_resized(engine_state->width, engine_state->height);
-    ui_system_on_resized(engine_state->width, engine_state->height);
+    ui_host_system_on_resized(engine_state->width, engine_state->height);
     engine_state->game_instance->on_resize(engine_state->game_instance, engine_state->width, engine_state->height);
 
     return true;
@@ -234,7 +235,7 @@ b8 render_loop(void) {
     platform_gamepads_update();
 
     if(!engine_state->is_suspended) {
-        if (engine_state->idle_rendering && engine_state->redraw_frames == 0 && !input_needs_frame() && !ui_system_needs_frame()) {
+        if (engine_state->idle_rendering && engine_state->redraw_frames == 0 && !input_needs_frame() && !ui_host_system_needs_frame()) {
             #ifndef YPLATFORM_WEB
             platform_sleep(8);
             #endif
@@ -270,7 +271,7 @@ b8 render_loop(void) {
         }
 
         // The UI built during update is laid out here, before the game's render reads it.
-        ui_system_end_frame();
+        ui_host_system_end_frame();
 
         // TODO: refactor packet creation
         RENDER_PACKET packet = {0};
@@ -713,8 +714,6 @@ b8 engine_renderer_last_rebuild_status(u32* out_count, u32* out_failures, u64* o
     return true;
 }
 
-typedef b8 (*PFN_renderer_plugin_create)(RENDERER_PLUGIN* out_plugin);
-
 b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_leaked_bytes) {
     if (out_leaked_bytes) {
         *out_leaked_bytes = 0;
@@ -736,12 +735,9 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
         return false;
     }
 
-    const char* lib_name = 0;
-    if (target_api == RENDERER_BACKEND_API_VULKAN) {
-        lib_name = "vulkan_renderer";
-    } else if (target_api == RENDERER_BACKEND_API_WEBGPU) {
-        lib_name = "webgpu_renderer";
-    } else {
+    // Loaded before anything is torn down, so that a missing library changes nothing.
+    const char* plugin_name = renderer_plugin_name_get(target_api);
+    if (!plugin_name || !plugin_load(plugin_name)) {
         PRINT_ERROR("engine_renderer_backend_swap_now: unsupported target backend API (%d).", (int)target_api);
         return false;
     }
@@ -759,6 +755,7 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
     // 3. Release GPU resources held by CPU-persistent owners.
     render_scene_gpu_release_all();
     ui_text_gpu_release_all();
+    ui_host_gpu_release();
     font_system_gpu_release();
 
     // 4. Shut down GPU-lifetime systems and reset gpu_systems_allocator.
@@ -783,33 +780,9 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
             (unsigned long long)ymemory_get_tag_usage(MEMORY_TAG_MATERIAL_INSTANCE));
     }
 
-    // 6. Keep loaded renderer plugin libraries resident (avoid dlclose tcache corruption with Rust wgpu-native / ICDs).
-    u32 cur_slot = (current_api == RENDERER_BACKEND_API_WEBGPU) ? 1u : 0u;
-    u32 target_slot = (target_api == RENDERER_BACKEND_API_WEBGPU) ? 1u : 0u;
-    if (!cached_renderer_libs_loaded[cur_slot]) {
-        cached_renderer_libs[cur_slot] = app->renderer_library;
-        cached_renderer_libs_loaded[cur_slot] = true;
-    }
-
-    if (!cached_renderer_libs_loaded[target_slot]) {
-        DYNAMIC_LIBRARY new_lib = {0};
-        if (!platform_dynamic_library_load(lib_name, &new_lib)) {
-            PRINT_ERROR("engine_renderer_backend_swap_now: failed to load '%s'.", lib_name);
-            return false;
-        }
-        if (!platform_dynamic_library_load_function("plugin_create", &new_lib)) {
-            PRINT_ERROR("engine_renderer_backend_swap_now: failed to load plugin_create from '%s'.", lib_name);
-            return false;
-        }
-        cached_renderer_libs[target_slot] = new_lib;
-        cached_renderer_libs_loaded[target_slot] = true;
-    }
-
-    app->renderer_library = cached_renderer_libs[target_slot];
-    yzero_memory(&app->render_plugin, sizeof(RENDERER_PLUGIN));
-    PFN_renderer_plugin_create create_fn = (PFN_renderer_plugin_create)app->renderer_library.functions[0].pfn;
-    if (!create_fn(&app->render_plugin)) {
-        PRINT_ERROR("engine_renderer_backend_swap_now: plugin_create failed for '%s'.", lib_name);
+    // 6. Create the other renderer. The plugin loader keeps the old one's library loaded.
+    if (!plugin_create_interface(plugin_name, &app->render_plugin, sizeof(RENDERER_PLUGIN))) {
+        PRINT_ERROR("engine_renderer_backend_swap_now: failed to create '%s'.", plugin_name);
         return false;
     }
     app->app_config.renderer_plugin = app->render_plugin;
@@ -821,7 +794,7 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
             &app->app_config,
             (u32)engine_state->width,
             (u32)engine_state->height)) {
-        PRINT_ERROR("engine_renderer_backend_swap_now: failed to re-initialize GPU systems on '%s'.", lib_name);
+        PRINT_ERROR("engine_renderer_backend_swap_now: failed to re-initialize GPU systems on '%s'.", plugin_name);
         return false;
     }
 
@@ -835,6 +808,9 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
     if (!font_system_gpu_rebuild()) {
         ok = false;
     }
+    if (!ui_host_gpu_rebuild()) {
+        ok = false;
+    }
     if (!ui_text_gpu_rebuild_all()) {
         ok = false;
     }
@@ -844,7 +820,7 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
     job_system_drain();
 
     engine_request_redraw();
-    PRINT_INFO("Swapped renderer backend to '%s'.", lib_name);
+    PRINT_INFO("Swapped renderer backend to '%s'.", plugin_name);
     return ok;
 #endif
 }
@@ -872,6 +848,7 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
     // 3. Release GPU resources held by CPU-persistent owners (preserving handles & recipes).
     render_scene_gpu_release_all();
     ui_text_gpu_release_all();
+    ui_host_gpu_release();
     font_system_gpu_release();
 
     // 4. Shut down GPU-lifetime systems and reset gpu_systems_allocator.
@@ -914,6 +891,9 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
     // 8. Re-hydrate CPU-persistent resource owners and drain newly queued GPU jobs.
     b8 ok = true;
     if (!font_system_gpu_rebuild()) {
+        ok = false;
+    }
+    if (!ui_host_gpu_rebuild()) {
         ok = false;
     }
     if (!ui_text_gpu_rebuild_all()) {

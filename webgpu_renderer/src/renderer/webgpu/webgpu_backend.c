@@ -2047,6 +2047,7 @@ b8 webgpu_buffer_create_internal(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer)
             buffer_desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc | WGPUBufferUsage_Vertex;
             break;
         case RENDERBUFFER_TYPE_INDEX:
+        case RENDERBUFFER_TYPE_INDEX_DYNAMIC:
             buffer_desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc | WGPUBufferUsage_Index;
             break;
         case RENDERBUFFER_TYPE_UNIFORM: {
@@ -2337,7 +2338,7 @@ b8 webgpu_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset
             wgpuRenderPassEncoderDraw(internal->renderpass->handle, element_count, 1, 0, 0);
         }
         return true;
-    } else if (buffer->type == RENDERBUFFER_TYPE_INDEX) {
+    } else if (buffer->type == RENDERBUFFER_TYPE_INDEX || buffer->type == RENDERBUFFER_TYPE_INDEX_DYNAMIC) {
         // Bind index buffer at offset using WGPU_WHOLE_SIZE so cached bindings remain valid for any index count.
         if (context->bound_index_buffer != buffer_handle || context->bound_index_offset != offset) {
             wgpuRenderPassEncoderSetIndexBuffer(internal->renderpass->handle, buffer_handle, WGPUIndexFormat_Uint32, offset, WGPU_WHOLE_SIZE);

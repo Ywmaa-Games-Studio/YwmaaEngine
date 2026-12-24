@@ -205,7 +205,9 @@ typedef enum E_RENDERBUFFER_TYPE {
     /** @brief Buffer holds indirect draw/dispatch commands. */
     RENDERBUFFER_TYPE_INDIRECT,
     /** @brief Vertex data rewritten every frame: host-visible, so loads skip the staging copy. Keep a region per frame in flight. */
-    RENDERBUFFER_TYPE_VERTEX_DYNAMIC
+    RENDERBUFFER_TYPE_VERTEX_DYNAMIC,
+    /** @brief The same for index data. */
+    RENDERBUFFER_TYPE_INDEX_DYNAMIC
 } E_RENDERBUFFER_TYPE;
 
 /** @brief Portable 20-byte indexed indirect draw command matching VkDrawIndexedIndirectCommand and WebGPU. */
@@ -1037,8 +1039,8 @@ typedef struct UI_PACKET_DATA {
     // TODO: temp
     u32 text_count;
     struct UI_TEXT** texts;
-    // Boxes from the UI system (ui_system_draw_list_get), drawn after the meshes and texts. Optional.
-    const struct UI_DRAW_LIST* draw_list;
+    // What the UI plugins draw (ui_host_draw_layers_get), after the meshes and texts. Optional.
+    const struct UI_DRAW_LAYERS* ui_layers;
 } UI_PACKET_DATA;
 
 typedef struct PICK_PACKET_DATA {

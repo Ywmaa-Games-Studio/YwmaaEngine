@@ -4,7 +4,9 @@
 #include "core/ymemory.h"
 #include <core/ystring.h>
 #include <data_structures/darray.h>
+#include <core/plugin_loader.h>
 #include <platform/platform.h>
+#include <renderer/renderer_frontend.h>
 
 #ifdef YPLATFORM_WEB
 #include "../../testbed_lib/src/testbed_main.h"
@@ -18,7 +20,6 @@
 #define GAME_LIB_LOAD_NAME "testbed_lib_loaded"
 #endif
 
-typedef b8 (*PFN_plugin_create)(RENDERER_PLUGIN* out_plugin);
 typedef u64 (*PFN_application_state_size)();
 
 b8 load_game_lib(APPLICATION* app) {
@@ -191,42 +192,6 @@ b8 create_application(APPLICATION* out_application) {
     out_application->engine_state = 0;
     out_application->state = 0;
 
-    switch (out_application->app_config.renderer_backend_api)
-    {
-        case RENDERER_BACKEND_API_VULKAN:
-            if (!platform_dynamic_library_load("vulkan_renderer", &out_application->renderer_library)) {
-                PRINT_ERROR("Failed to load vulkan_renderer dynamic_library");
-                return false;
-            }
-
-            if (!platform_dynamic_library_load_function("plugin_create", &out_application->renderer_library)) {
-                PRINT_ERROR("Failed to load vulkan_renderer dynamic_library");
-                return false;
-            }
-            break;
-        case RENDERER_BACKEND_API_WEBGPU:
-            if (!platform_dynamic_library_load("webgpu_renderer", &out_application->renderer_library)) {
-                PRINT_ERROR("Failed to load webgpu_renderer dynamic_library");
-                return false;
-            }
-
-            if (!platform_dynamic_library_load_function("plugin_create", &out_application->renderer_library)) {
-                PRINT_ERROR("Failed to load webgpu_renderer dynamic_library");
-                return false;
-            }
-            break;
-        
-        default:
-            return false;
-            break;
-    }
-
-    // Create the renderer plugin.
-    PFN_plugin_create plugin_create = out_application->renderer_library.functions[0].pfn;
-    if (!plugin_create(&out_application->render_plugin)) {
-        return false;
-    }
-
 #else
     // assign function pointers
     out_application->boot = application_boot;
@@ -241,12 +206,16 @@ b8 create_application(APPLICATION* out_application) {
     // Invoke the onload.
     application_lib_on_load(out_application);
 
-    // Create the renderer plugin. //WEBGPU
-    if (!plugin_create(&out_application->render_plugin)) {
+    // Everything is one program on web, so the renderer is registered instead of loaded.
+    plugin_builtin_register("webgpu_renderer", webgpu_renderer_create);
+#endif
+
+    // Create the renderer plugin.
+    const char* renderer = renderer_plugin_name_get(out_application->app_config.renderer_backend_api);
+    if (!renderer || !plugin_create_interface(renderer, &out_application->render_plugin, sizeof(RENDERER_PLUGIN))) {
+        PRINT_ERROR("Failed to create the renderer plugin.");
         return false;
     }
-
-#endif
     return true;
 }
 

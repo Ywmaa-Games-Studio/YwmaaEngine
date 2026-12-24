@@ -16,7 +16,7 @@
 #include "renderer/render_objects.h"
 #include "renderer/renderer_frontend.h"
 #include "resources/ui_text.h"
-#include "ui/ui_core.h"
+#include "ui/ui_host.h"
 
 // Each thing drawn needs its own shader instance, and the renderers have this many per shader.
 #define PICK_MAX_INSTANCES 1024
@@ -56,7 +56,7 @@ typedef struct RENDER_VIEW_PICK_INTERNAL_DATA {
 
 b8 on_mouse_moved(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT event_data) {
     if (code == EVENT_CODE_MOUSE_MOVED) {
-        if (ui_wants_pointer()) {
+        if (ui_host_wants_pointer()) {
             return false;
         }
         RENDER_VIEW* self = (RENDER_VIEW*)listener_inst;

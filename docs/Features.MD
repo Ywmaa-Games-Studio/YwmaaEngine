@@ -19,6 +19,7 @@ A complete overview of the features currently implemented in **YwmaaEngine** (AM
 
 ## 2. Rendering & XR
 
+- **Plugin loader (`core/plugin_loader.h`):** Finds renderers and UIs by name, compiled in or in a dynamic library.
 - **Dual runtime-selectable renderer plugins:**
   - **Vulkan** (`vulkan_renderer`, `--renderer=VULKAN`): primary high-performance backend using Vulkan 1.3 dynamic rendering (`vkCmdBeginRendering`) and Synchronization2 (`vkCmdPipelineBarrier2`) with automatic legacy Vulkan 1.1/1.2 `VkRenderPass` + Sync1 fallback (`--vulkan-legacy`), Vulkan 1.2+ Bindless Multi-Draw Indirect (`vkCmdDrawIndexedIndirectCount` + `VK_EXT_descriptor_indexing`) for opaque world and 4-cascade shadows, uncapped `IMMEDIATE → MAILBOX → FIFO` fallback, dynamic swapchain image count handling across recreate, push constants, per-pass state caching, per-sampler dirty tracking, 16x anisotropic filtering, and persistent pick readback buffers.
   - **WebGPU** (`webgpu_renderer`, `--renderer=WEBGPU`): cross-platform compatibility & web backend (native `wgpu-native`, Android `Mali-G610 MC4`, and browser WebGPU) with hardware adapter & GPU info reporting (`WGPUAdapterInfo`), power-preference selection (`--gpu=high|low`, defaulting to `low-power` on Web), compute pipelines + indirect draw, dynamic UBO ring buffers, per-pass state caching, sampler deduplication, 4x anisotropic filtering, and 60 FPS hardware WebGPU rendering.
@@ -55,7 +56,8 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
   - `RENDERED`: Engine-drawn batched GPU quads rendered through the active Vulkan or WebGPU backend.
   - `HTML`: Web DOM backend driven by a diffed command buffer (`ui_html.c` + `web/ui_dom.js`) with zero-flush idle frames.
 - **6-pass flexbox-subset layout (`ui_layout.c`):** `FIXED`, `FIT`, and `GROW` sizing, weights, min/max constraints, wrapping, scrolling, floating overlays, explicit popup layering (`UI_BOX_FLAG_POPUP` with z-index tiers), and RTL mirroring.
-- **Input gating:** `ui_wants_pointer()` and `ui_wants_keyboard()` to prevent UI interactions from leaking into gameplay controls.
+- **UI host with plugins (`ui/ui_host.h`, `ui/ui_plugin.h`):** Runs any number of UIs side by side in layers, or none. Each pointer goes to one UI, one UI has the keyboard, and all of them are drawn in layer order. The engine's own UI is the plugin `ywmaa_ui`.
+- **Input gating:** `ui_host_wants_pointer()` and `ui_host_wants_keyboard()` to prevent UI interactions from leaking into gameplay controls.
 - **Pointer capture:** Consistent mouse/touch capture across widgets (e.g., sliders, scrollbar thumbs, splitters, custom canvases).
 - **Undo edit hooks:** Lifecycle hooks (`edit_started` / `edit_committed`) for integrating editor undo/redo stacks.
 
@@ -124,7 +126,7 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
   - Bitmap fonts (`bitmap_font_loader`, `.ybf`).
   - System/TrueType fonts (`system_font_loader`, powered by `stb_truetype`).
   - Simple scenes (`simple_scene_loader`, `.y_simple_scene`).
-- **Managed resource systems (`engine/src/systems/`):** Reference-counted `texture_system` (with async texture loading via the job system), `material_system`, `geometry_system`, `shader_system`, `font_system`, `light_system`, `camera_system`, `render_view_system`, and `ui_system`.
+- **Managed resource systems (`engine/src/systems/`):** Reference-counted `texture_system` (with async texture loading via the job system), `material_system`, `geometry_system`, `shader_system`, `font_system`, `light_system`, `camera_system`, `render_view_system`, and `ui_host_system`.
 
 ---
 

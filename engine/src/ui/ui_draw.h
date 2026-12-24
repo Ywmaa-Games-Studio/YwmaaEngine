@@ -9,22 +9,6 @@
 
 struct LINEAR_ALLOCATOR;
 
-typedef enum E_UI_VERTEX_MODE {
-    UI_VERTEX_MODE_BOX = 0,    // rounded rectangle from a distance function, with border
-    UI_VERTEX_MODE_GLYPH = 1,  // color * texture alpha
-    UI_VERTEX_MODE_IMAGE = 2   // color * texture
-} E_UI_VERTEX_MODE;
-
-// Matches the attributes of shader.builtin.uibox.
-typedef struct UI_VERTEX {
-    Vector2 position;     // framebuffer pixels, top-left origin
-    Vector2 texcoord;
-    Vector4 color;        // fill
-    Vector4 rect;         // xy: position relative to the box centre; zw: half size
-    Vector4 params;       // x: corner radius, y: border width, z: E_UI_VERTEX_MODE
-    Vector4 border_color;
-} UI_VERTEX;
-
 typedef struct UI_DRAW_BATCH {
     u32 first_quad;
     u32 quad_count;
@@ -60,6 +44,3 @@ YAPI b8 ui_draw_list_create(u32 max_quads, UI_DRAW_LIST* out_list);
 YAPI void ui_draw_list_destroy(UI_DRAW_LIST* list);
 // Rebuilds the list from the context's draw order (set by ui_end_frame).
 YAPI void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LIST* list);
-
-// The index pattern for quad i of a UI_DRAW_LIST: 6 indices, relative to the batch's first vertex.
-YAPI void ui_draw_quad_indices(u32 quad, u32* out_indices);

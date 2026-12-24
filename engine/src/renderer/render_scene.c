@@ -1222,7 +1222,7 @@ b8 render_scene_build_packet(
     f32 aspect,
     struct UI_TEXT** ui_texts,
     u32 ui_text_count,
-    const struct UI_DRAW_LIST* ui_draw_list,
+    const struct UI_DRAW_LAYERS* ui_layers,
     struct FRAME_DATA* p_frame_data,
     struct RENDER_PACKET* out_packet) {
     (void)aspect;  // The world view culls with its own.
@@ -1285,7 +1285,7 @@ b8 render_scene_build_packet(
     ui_packet.mesh_data.meshes = ui_meshes;
     ui_packet.text_count = ui_text_count;
     ui_packet.texts = ui_texts;
-    ui_packet.draw_list = ui_draw_list;
+    ui_packet.ui_layers = ui_layers;
     if (!render_view_system_packet_build(out_packet->views[2].view, p_frame_data->frame_allocator, &ui_packet, &out_packet->views[2])) {
         PRINT_ERROR("render_scene_build_packet: failed to build packet for view 'ui'.");
         return false;

@@ -129,6 +129,11 @@ typedef struct UI_CONTEXT {
 
     //START Interaction, from hit-testing last frame's layout in ui_begin_frame
     UI_INPUT input;
+    UI_POINTER pointer;    // the one of input.pointers that works the UI
+    b8 pointer_present;    // false: there is no such pointer this frame, and nothing is under it
+    b8 pointer_down;       // its left button, or finger
+    u32 pointers_held[UI_MAX_POINTERS];  // IDs of the ones with a button down last frame
+    u32 pointers_held_count;
     b8 pointer_was_down;
     f64 time;              // seconds of frames so far
     f64 press_time;        // the current press began
@@ -289,7 +294,7 @@ YAPI void ui_html_scope_end(void);
 //END Backends
 
 //START Interaction
-// Pointer state for the next ui_begin_frame.
+// The pointers for the next ui_begin_frame. Call it once per frame.
 YAPI void ui_input_set(const UI_INPUT* input);
 // Drops the press or drag in progress at the next ui_begin_frame: its release is then neither a click
 // nor a drop. For when the window loses focus.
@@ -356,6 +361,9 @@ YAPI void ui_scroll_into_view(UI_ID id);
 YAPI UI_ID ui_focus_get(void);
 // True when a UI box has keyboard focus or a popup is open: typing belongs to it, not to game keybinds.
 YAPI b8 ui_wants_keyboard(void);
+// Lets go of the keyboard: drops focus and closes popups that aren't modal. For when something outside
+// this UI takes it.
+YAPI void ui_keyboard_release(void);
 // True when there is at least one enabled focusable box in the last frame's draw order.
 YAPI b8 ui_has_focusable(void);
 // Queues a focus navigation action (gamepad/keyboard) for the next frame.

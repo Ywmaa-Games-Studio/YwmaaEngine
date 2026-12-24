@@ -444,8 +444,8 @@ static b8 box_uses_drag(const UI_BOX* box) {
 // Turns a press into a scroll once a finger moves up or down far enough. What was pressed is then
 // released without a click.
 static void touch_scroll_update(UI_CONTEXT* context, u32 top, b8 down) {
-    Vector2 pointer = context->input.pointer;
-    if (!down || !context->input.pointer_is_touch) {
+    Vector2 pointer = context->pointer.position;
+    if (!down || context->pointer.type != UI_POINTER_TYPE_TOUCH) {
         context->touch_scroll_id = UI_ID_NONE;
         return;
     }
@@ -519,8 +519,7 @@ static void popups_dismiss(UI_CONTEXT* context, u32 top) {
 }
 
 static void extra_buttons_update(UI_CONTEXT* context, u32 top) {
-    const UI_INPUT* input = &context->input;
-    const b8 down[2] = {input->pointer_present && input->right_down, input->pointer_present && input->middle_down};
+    const b8 down[2] = {context->pointer_present && (context->pointer.buttons & UI_POINTER_BUTTON_RIGHT), context->pointer_present && (context->pointer.buttons & UI_POINTER_BUTTON_MIDDLE)};
     for (u32 i = 0; i < 2; ++i) {
         context->extra_clicked_id[i] = UI_ID_NONE;
         if (down[i] && !context->extra_was_down[i]) {
@@ -533,7 +532,7 @@ static void extra_buttons_update(UI_CONTEXT* context, u32 top) {
             if (i == UI_EXTRA_CLICK_RIGHT) {
                 if (context->right_menu_id != UI_ID_NONE && context->right_menu_id == context_menu_owner(context, top)) {
                     context->context_menu_id = context->right_menu_id;
-                    context->context_menu_point = input->pointer;
+                    context->context_menu_point = context->pointer.position;
                 }
                 context->right_menu_id = UI_ID_NONE;
             }
@@ -547,11 +546,11 @@ static void long_press_update(UI_CONTEXT* context, u32 top, b8 down) {
     context->long_pressed_id = UI_ID_NONE;
     if (context->press_started) {
         context->press_time = context->time;
-        context->press_point = context->input.pointer;
+        context->press_point = context->pointer.position;
         context->press_menu_id = context_menu_owner(context, top);
-        context->long_press_waiting = context->input.pointer_is_touch && (context->active_id != UI_ID_NONE || context->press_menu_id != UI_ID_NONE);
+        context->long_press_waiting = context->pointer.type == UI_POINTER_TYPE_TOUCH && (context->active_id != UI_ID_NONE || context->press_menu_id != UI_ID_NONE);
     }
-    if (!down || context->touch_scrolling || context->dragging || !is_near(context->input.pointer, context->press_point, UI_TOUCH_SCROLL_START)) {
+    if (!down || context->touch_scrolling || context->dragging || !is_near(context->pointer.position, context->press_point, UI_TOUCH_SCROLL_START)) {
         context->long_press_waiting = false;
     }
     if (!context->long_press_waiting || context->time - context->press_time < UI_LONG_PRESS_TIME) return;
@@ -559,7 +558,7 @@ static void long_press_update(UI_CONTEXT* context, u32 top, b8 down) {
     context->long_pressed_id = context->active_id;
     if (context->press_menu_id != UI_ID_NONE) {
         context->context_menu_id = context->press_menu_id;
-        context->context_menu_point = context->input.pointer;
+        context->context_menu_point = context->pointer.position;
         context->active_id = UI_ID_NONE;
         context->drag_candidate_id = UI_ID_NONE;
         context->touch_scroll_id = UI_ID_NONE;
@@ -587,7 +586,7 @@ static E_UI_CURSOR cursor_find(const UI_CONTEXT* context, u32 top) {
 // takes the wheel.
 static void interaction_update(UI_CONTEXT* context) {
     const UI_INPUT* input = &context->input;
-    u32 top = input->pointer_present ? box_at_point(context, input->pointer) : UI_INDEX_NONE;
+    u32 top = context->pointer_present ? box_at_point(context, context->pointer.position) : UI_INDEX_NONE;
 
     context->hot_id = UI_ID_NONE;
     for (u32 b = top; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
@@ -598,23 +597,23 @@ static void interaction_update(UI_CONTEXT* context) {
         if (context->boxes[b].flags & UI_BOX_FLAG_POPUP) break;
     }
 
-    if (input->scroll.x != 0.0f || input->scroll.y != 0.0f) {
-        b8 scrolled_x = input->scroll.x == 0.0f, scrolled_y = input->scroll.y == 0.0f;
+    if (context->pointer.scroll.x != 0.0f || context->pointer.scroll.y != 0.0f) {
+        b8 scrolled_x = context->pointer.scroll.x == 0.0f, scrolled_y = context->pointer.scroll.y == 0.0f;
         for (u32 b = top; b != UI_INDEX_NONE && !(scrolled_x && scrolled_y); b = context->boxes[b].parent) {
             UI_BOX* box = &context->boxes[b];
             if (!scrolled_y && (box->flags & UI_BOX_FLAG_SCROLL_Y)) {
-                box->scroll[UI_AXIS_Y] -= input->scroll.y * UI_SCROLL_STEP;  // layout clamps
+                box->scroll[UI_AXIS_Y] -= context->pointer.scroll.y * UI_SCROLL_STEP;  // layout clamps
                 scrolled_y = true;
             }
             if (!scrolled_x && (box->flags & UI_BOX_FLAG_SCROLL_X)) {
-                box->scroll[UI_AXIS_X] -= input->scroll.x * UI_SCROLL_STEP;
+                box->scroll[UI_AXIS_X] -= context->pointer.scroll.x * UI_SCROLL_STEP;
                 scrolled_x = true;
             }
             if (box->flags & UI_BOX_FLAG_POPUP) break;  // don't scroll what is behind it
         }
     }
 
-    b8 down = input->pointer_present && input->pointer_down;
+    b8 down = context->pointer_present && context->pointer_down;
     context->clicked_id = UI_ID_NONE;
     context->double_clicked_id = UI_ID_NONE;
     context->time += input->delta_time;
@@ -627,8 +626,8 @@ static void interaction_update(UI_CONTEXT* context) {
         context->touch_scroll_id = UI_ID_NONE;
         context->pointer_was_down = down;  // neither a press nor a release
         context->long_press_waiting = false;
-        context->extra_was_down[UI_EXTRA_CLICK_RIGHT] = input->pointer_present && input->right_down;
-        context->extra_was_down[UI_EXTRA_CLICK_MIDDLE] = input->pointer_present && input->middle_down;
+        context->extra_was_down[UI_EXTRA_CLICK_RIGHT] = context->pointer_present && (context->pointer.buttons & UI_POINTER_BUTTON_RIGHT);
+        context->extra_was_down[UI_EXTRA_CLICK_MIDDLE] = context->pointer_present && (context->pointer.buttons & UI_POINTER_BUTTON_MIDDLE);
         context->extra_active_id[UI_EXTRA_CLICK_RIGHT] = UI_ID_NONE;
         context->extra_active_id[UI_EXTRA_CLICK_MIDDLE] = UI_ID_NONE;
         context->right_menu_id = UI_ID_NONE;
@@ -654,13 +653,13 @@ static void interaction_update(UI_CONTEXT* context) {
         if (context->active_id != UI_ID_NONE && context->active_id == context->hot_id) {
             context->clicked_id = context->active_id;
             if (context->clicked_id == context->last_click_id && context->time - context->last_click_time <= UI_DOUBLE_CLICK_TIME &&
-                is_near(input->pointer, context->last_click_point, UI_DOUBLE_CLICK_DISTANCE)) {
+                is_near(context->pointer.position, context->last_click_point, UI_DOUBLE_CLICK_DISTANCE)) {
                 context->double_clicked_id = context->clicked_id;
                 context->last_click_id = UI_ID_NONE;  // a third click starts over
             } else {
                 context->last_click_id = context->clicked_id;
                 context->last_click_time = context->time;
-                context->last_click_point = input->pointer;
+                context->last_click_point = context->pointer.position;
             }
         }
         context->active_id = UI_ID_NONE;
@@ -747,10 +746,49 @@ static void draw_order_build(UI_CONTEXT* context) {
     }
 }
 
+static b8 pointer_was_held(const UI_CONTEXT* context, u32 id) {
+    for (u32 i = 0; i < context->pointers_held_count; ++i) {
+        if (context->pointers_held[i] == id) return true;
+    }
+    return false;
+}
+
+// Picks the pointer that works the UI this frame. One that was already held down while another was
+// working the UI doesn't take over: it would look like a press.
+static void pointer_choose(UI_CONTEXT* context) {
+    const UI_INPUT* input = &context->input;
+    b8 was_present = context->pointer_present;
+    b8 was_held = was_present && context->pointer.buttons;
+    const UI_POINTER *current = 0, *pressed = 0, *idle = 0;
+    for (u32 i = 0; i < input->pointer_count; ++i) {
+        const UI_POINTER* pointer = &input->pointers[i];
+        b8 held_before = pointer_was_held(context, pointer->id);
+        if (was_present && pointer->id == context->pointer.id) current = pointer;
+        if (pointer->buttons && !held_before && !pressed) pressed = pointer;
+        if (!pointer->buttons && !held_before && !idle) idle = pointer;
+    }
+    // A held one stays, also for the frame of its release. If it is gone, that press ends first.
+    const UI_POINTER* chosen = was_held ? current : pressed ? pressed : current ? current : idle;
+    context->pointer_present = chosen != 0;
+    if (chosen) {
+        context->pointer = *chosen;
+    } else {
+        context->pointer.buttons = 0;
+        context->pointer.scroll = (Vector2){{{0.0f, 0.0f}}};
+    }
+    context->pointer_down = (context->pointer.buttons & UI_POINTER_BUTTON_LEFT) != 0;
+    context->pointers_held_count = 0;
+    for (u32 i = 0; i < input->pointer_count; ++i) {
+        if (input->pointers[i].buttons) context->pointers_held[context->pointers_held_count++] = input->pointers[i].id;
+    }
+}
+
 void ui_input_set(const UI_INPUT* input) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || !input) return;
     context->input = *input;
+    if (context->input.pointer_count > UI_MAX_POINTERS) context->input.pointer_count = UI_MAX_POINTERS;
+    pointer_choose(context);
 }
 
 void ui_pointer_cancel(void) {
@@ -944,11 +982,11 @@ b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* 
     UI_SIGNAL sig = ui_box_signal(box);
     if (sig.press_started) {
         context->drag_candidate_id = box->id;
-        context->drag_start_pos = context->input.pointer;
+        context->drag_start_pos = context->pointer.position;
     }
     if (!context->dragging && context->drag_candidate_id == box->id && sig.pressed) {
-        f32 dx = context->input.pointer.x - context->drag_start_pos.x;
-        f32 dy = context->input.pointer.y - context->drag_start_pos.y;
+        f32 dx = context->pointer.position.x - context->drag_start_pos.x;
+        f32 dy = context->pointer.position.y - context->drag_start_pos.y;
         if (dx < 0.0f) dx = -dx;
         if (dy < 0.0f) dy = -dy;
         if (dx + dy >= 4.0f) {
@@ -972,7 +1010,7 @@ b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* 
 b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || !box) return false;
-    if (context->drop_occurred && context->dropped_type == accepted_type && rect_contains(box->rect, context->input.pointer)) {
+    if (context->drop_occurred && context->dropped_type == accepted_type && rect_contains(box->rect, context->pointer.position)) {
         if (out_dropped_id) *out_dropped_id = context->dropped_id;
         context->drop_occurred = false;
         return true;
@@ -1157,6 +1195,13 @@ void ui_popup_close(void) {
     }
 }
 
+void ui_keyboard_release(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    while (context->popup_depth > 0 && !context->popup_stack[context->popup_depth - 1].modal) ui_popup_close();
+    ui_focus_set(UI_ID_NONE);
+}
+
 UI_ID ui_popup_top(void) {
     UI_CONTEXT* context = g_ui_context;
     return context && context->popup_depth ? context->popup_stack[context->popup_depth - 1].id : UI_ID_NONE;
@@ -1192,7 +1237,7 @@ void ui_capture_set(UI_ID id) {
 Vector2 ui_box_local_pointer(const UI_BOX* box) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || !box) return (Vector2){{{0.0f, 0.0f}}};
-    return (Vector2){{{context->input.pointer.x - box->rect.x, context->input.pointer.y - box->rect.y}}};
+    return (Vector2){{{context->pointer.position.x - box->rect.x, context->pointer.position.y - box->rect.y}}};
 }
 
 void ui_edit_begin(UI_ID id) {
@@ -1537,7 +1582,7 @@ void ui_begin_frame(f32 width, f32 height) {
     }
     context->pending_rect_count = 0;
     if (context->pending_wheel != 0.0f) {
-        context->input.scroll.y += context->pending_wheel;
+        context->pointer.scroll.y += context->pending_wheel;
         context->pending_wheel = 0.0f;
     }
     // Keys and nav actions queued since the last frame belong to this one.

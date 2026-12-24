@@ -5,8 +5,7 @@
 #include <input/input.h>
 #include <math/ymath.h>
 #include <renderer/camera.h>
-#include <systems/ui_system.h>
-#include <ui/ui_core.h>
+#include <ui/ui_host.h>
 
 // Units per second at full stick, same as the WASD keys.
 static const f32 move_speed = 50.0f;
@@ -26,16 +25,10 @@ static b8 game_touch_controls_on_event(u16 code, void* sender, void* listener_in
 
     if (code == EVENT_CODE_TOUCH_PRESSED) {
         touch->visible = true;
-        // ui_wants_pointer() only knows about last frame, and this finger just landed.
-        if (ui_system_contains_pixel(x, y)) {
+        // ui_host_wants_pointer() only knows about last frame, and this finger just landed.
+        if (ui_host_contains_point(x, y)) {
             return false;
         }
-#if defined(YPLATFORM_WEB)
-        // On the web the UI is HTML, which does its own hit-testing.
-        if (ui_wants_pointer()) {
-            return false;
-        }
-#endif
 
         if (x < state->width / 2 && touch->move_touch_id == INVALID_ID) {
             touch->move_touch_id = id;

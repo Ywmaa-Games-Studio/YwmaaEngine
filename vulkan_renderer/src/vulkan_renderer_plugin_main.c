@@ -2,9 +2,9 @@
 
 #include "renderer/vulkan/vulkan_backend.h"
 #include "renderer/vulkan/vulkan_mdi.h"
-#include <core/ymemory.h>
 
-b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
+b8 vulkan_renderer_create(void* out_interface) {
+    RENDERER_PLUGIN* out_renderer_backend = out_interface;
     out_renderer_backend->backend_api = RENDERER_BACKEND_API_VULKAN;
 
     out_renderer_backend->init = vulkan_renderer_backend_init;
@@ -89,8 +89,4 @@ b8 plugin_create(RENDERER_PLUGIN* out_renderer_backend) {
     out_renderer_backend->gpu_timings_get = vulkan_renderer_gpu_timings_get;
 
     return true;
-}
-
-void plugin_destroy(RENDERER_PLUGIN* renderer_backend) {
-    yzero_memory(renderer_backend, sizeof(RENDERER_PLUGIN));
 }

@@ -1,0 +1,48 @@
+#pragma once
+// Connects the UI host (ui/ui_host.h) to the engine: collects the frame's input for it, gives plugins the
+// engine's services, and keeps clicks and typing meant for a UI away from the game.
+//
+// Frame order:
+//   1. ui_host_system_update (systems manager, before the game's update): input, frame_begin.
+//   2. The game and layers build their UI.
+//   3. ui_host_system_end_frame (engine render loop, after the game's update): layout, draw data.
+//   4. The UI view draws ui_host_draw_layers_get().
+//
+// With no plugins, none of this does anything.
+
+#include "defines.h"
+#include "ui/ui_host.h"
+
+struct FRAME_DATA;
+struct TEXTURE_MAP;
+
+// One UI to run. Later entries of a list are on top of earlier ones with the same layer.
+typedef struct UI_PLUGIN_CONFIG {
+    const char* name;    // of the plugin: see core/plugin_loader.h
+    i32 layer;           // higher is on top
+    const void* config;  // the plugin's own config struct, or 0. Read once, when it starts.
+} UI_PLUGIN_CONFIG;
+
+typedef struct UI_HOST_SYSTEM_CONFIG {
+    UI_PLUGIN_CONFIG plugins[UI_HOST_MAX_PLUGINS];
+    u32 plugin_count;  // 0: no UI
+    u16 start_width;
+    u16 start_height;
+} UI_HOST_SYSTEM_CONFIG;
+
+b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config);
+void ui_host_system_shutdown(void* state);
+b8 ui_host_system_update(void* state, const struct FRAME_DATA* p_frame_data);
+void ui_host_system_end_frame(void);
+// The engine calls it after boot, since the first resize event fires before this system exists.
+void ui_host_system_on_resized(u16 width, u16 height);
+// Idle rendering checks this before it skips a frame.
+b8 ui_host_system_needs_frame(void);
+
+// Loads and starts a UI plugin while the program runs.
+YAPI b8 ui_host_plugin_load(const char* name, i32 layer, const void* config);
+
+// Lets a plugin draw with a texture of the engine, such as a font atlas. The map must have its
+// resources acquired, and outlive its use.
+YAPI UI_TEXTURE ui_texture_from_map(struct TEXTURE_MAP* map);
+YAPI struct TEXTURE_MAP* ui_texture_map_get(UI_TEXTURE texture);

@@ -3,16 +3,9 @@
 #include <renderer/renderer_types.inl>
 
 /**
- * @brief Creates a new renderer plugin of the given type.
- * 
- * @param out_renderer_backend A pointer to hold the newly-created renderer plugin.
-
+ * @brief The plugin's entry point (core/plugin_loader.h): fills in the renderer's functions.
+ *
+ * @param out_interface The RENDERER_PLUGIN to fill.
  * @return True if successful; otherwise false.
  */
-YAPI b8 plugin_create(RENDERER_PLUGIN* out_plugin);
-/**
- * @brief Destroys the given renderer backend.
- * 
- * @param renderer_backend A pointer to the plugin to be destroyed.
- */
-YAPI void plugin_destroy(RENDERER_PLUGIN* plugin);
+YAPI b8 vulkan_renderer_create(void* out_interface);

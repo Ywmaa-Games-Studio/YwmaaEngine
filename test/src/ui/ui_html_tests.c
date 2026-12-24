@@ -1,6 +1,7 @@
 #include "ui_html_tests.h"
 #include "../test_manager.h"
 #include "../expect.h"
+#include "ui_test_pointer.h"
 
 #include <defines.h>
 #include <string.h>
@@ -685,8 +686,8 @@ u8 ui_html_popup_anchor_and_dismiss() {
     u32 anchor = 0;
     b8 open_after_press = false, open_after_outside = true;
     for (u32 frame = 0; frame < 4; ++frame) {
-        UI_INPUT input = {.pointer = (Vector2){{{700.0f, 500.0f}}}, .pointer_present = true, .pointer_down = frame == 1};
-        ui_input_set(&input);
+        TEST_POINTER input = {.pointer = (Vector2){{{700.0f, 500.0f}}}, .pointer_present = true, .pointer_down = frame == 1};
+        test_pointer_set(&input);
         if (frame == 3) ui_event_outside_click();
         ui_begin_frame(800, 600);
         ui_panel_begin("p", 0);

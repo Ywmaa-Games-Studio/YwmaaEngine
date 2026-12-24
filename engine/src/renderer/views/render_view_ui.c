@@ -14,20 +14,43 @@
 #include "renderer/renderer_frontend.h"
 #include "resources/ui_text.h"
 #include "systems/texture_system.h"
-#include "ui/ui_draw.h"
+#include "systems/ui_host_system.h"
+#include "ui/ui_host.h"
 
-// Quads the UI box buffers hold; the draw list is clamped to it.
+// What all layers of one vertex format can draw in a frame; more is dropped.
 #define UI_BOX_MAX_QUADS 16384
-// The box vertex buffer has a region per frame in flight (at most 2 in Vulkan) plus one spare,
-// so the CPU never writes vertices the GPU may still be reading.
-#define UI_BOX_BUFFER_REGIONS 3
-#define UI_BOX_MAX_TEXTURES 32
+#define UI_MESH_MAX_VERTICES (128 * 1024)
+#define UI_MESH_MAX_INDICES (384 * 1024)
+// Buffers written every frame have a region per frame in flight (at most 2 in Vulkan) plus one spare, so
+// the CPU never writes what the GPU may still be reading.
+#define UI_BUFFER_REGIONS 3
+#define UI_MAX_TEXTURES 64
 
-typedef struct UI_BOX_TEXTURE_INSTANCE {
-    TEXTURE_MAP* map;
+typedef struct UI_TEXTURE_INSTANCE {
+    const TEXTURE_MAP* map;  // 0: forgotten
     u32 instance_id;
     u64 frame_number;  // last frame its instance uniforms were applied
-} UI_BOX_TEXTURE_INSTANCE;
+} UI_TEXTURE_INSTANCE;
+
+// Draws one E_UI_VERTEX_FORMAT. Created when a UI first draws with it.
+typedef struct UI_PIPELINE {
+    b8 created;
+    b8 failed;  // don't try again every frame
+    SHADER* shader;
+    u16 projection_location;
+    u16 view_location;
+    u16 diffuse_map_location;
+    u16 diffuse_color_location;
+    u16 model_location;
+    u32 vertex_size;
+    u32 max_vertices;           // per region
+    u32 max_indices;            // per region; 0: only quads, without indices
+    RENDER_BUFFER vertex_buffer;  // UI_BUFFER_REGIONS regions
+    RENDER_BUFFER index_buffer;   // the same, or the quad pattern when max_indices is 0
+    TEXTURE_MAP white_map;        // for commands without a texture
+    UI_TEXTURE_INSTANCE textures[UI_MAX_TEXTURES];
+    u32 texture_count;
+} UI_PIPELINE;
 
 typedef struct RENDER_VIEW_UI_INTERNAL_DATA {
     SHADER* shader;
@@ -40,138 +63,201 @@ typedef struct RENDER_VIEW_UI_INTERNAL_DATA {
     u16 model_location;
     // u32 render_mode;
 
-    //START UI boxes (shader.builtin.uibox)
-    SHADER* box_shader;
-    u16 box_projection_location;
-    u16 box_view_location;
-    u16 box_diffuse_map_location;
-    u16 box_diffuse_color_location;
-    u16 box_model_location;
-    RENDER_BUFFER box_vertex_buffer;  // RENDERBUFFER_TYPE_VERTEX_DYNAMIC, UI_BOX_BUFFER_REGIONS regions
-    RENDER_BUFFER box_index_buffer;   // static quad pattern
-    u64 box_region_size;
-    TEXTURE_MAP box_default_map;      // for batches with no textured quads
-    UI_BOX_TEXTURE_INSTANCE box_textures[UI_BOX_MAX_TEXTURES];
-    u32 box_texture_count;
-    //END UI boxes
+    UI_PIPELINE pipelines[2];  // by E_UI_VERTEX_FORMAT
 } RENDER_VIEW_UI_INTERNAL_DATA;
 
-static b8 box_resources_create(RENDER_VIEW_UI_INTERNAL_DATA* data) {
-    data->box_region_size = sizeof(UI_VERTEX) * 4 * UI_BOX_MAX_QUADS;
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX_DYNAMIC, data->box_region_size * UI_BOX_BUFFER_REGIONS, false, &data->box_vertex_buffer) ||
-        !renderer_renderbuffer_bind(&data->box_vertex_buffer, 0)) {
-        PRINT_ERROR("render_view_ui: failed to create the UI box vertex buffer.");
-        return false;
-    }
+// The view whose shader instances sample the UIs' textures.
+static RENDER_VIEW_UI_INTERNAL_DATA* active_data = 0;
 
-    u64 index_size = sizeof(u32) * 6 * UI_BOX_MAX_QUADS;
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDEX, index_size, false, &data->box_index_buffer) ||
-        !renderer_renderbuffer_bind(&data->box_index_buffer, 0)) {
-        PRINT_ERROR("render_view_ui: failed to create the UI box index buffer.");
+//START UI plugins' draw data
+static b8 pipeline_buffers_create(UI_PIPELINE* pipeline) {
+    u64 vertex_bytes = (u64)pipeline->vertex_size * pipeline->max_vertices * UI_BUFFER_REGIONS;
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX_DYNAMIC, vertex_bytes, false, &pipeline->vertex_buffer) ||
+        !renderer_renderbuffer_bind(&pipeline->vertex_buffer, 0)) {
         return false;
     }
-    u32* indices = yallocate_aligned(index_size, 4, MEMORY_TAG_RENDERER);
-    for (u32 q = 0; q < UI_BOX_MAX_QUADS; ++q) {
-        ui_draw_quad_indices(q, &indices[q * 6]);
+    if (pipeline->max_indices) {
+        return renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDEX_DYNAMIC, sizeof(u32) * (u64)pipeline->max_indices * UI_BUFFER_REGIONS, false, &pipeline->index_buffer) &&
+               renderer_renderbuffer_bind(&pipeline->index_buffer, 0);
     }
-    b8 loaded = renderer_renderbuffer_load_range(&data->box_index_buffer, 0, index_size, indices);
+    u32 quad_count = pipeline->max_vertices / 4;
+    u64 index_bytes = sizeof(u32) * 6 * (u64)quad_count;
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDEX, index_bytes, false, &pipeline->index_buffer) ||
+        !renderer_renderbuffer_bind(&pipeline->index_buffer, 0)) {
+        return false;
+    }
+    u32* indices = yallocate_aligned(index_bytes, 4, MEMORY_TAG_RENDERER);
+    for (u32 q = 0; q < quad_count; ++q) ui_quad_indices(q, &indices[q * 6]);
+    b8 loaded = renderer_renderbuffer_load_range(&pipeline->index_buffer, 0, index_bytes, indices);
     yfree(indices);
-    if (!loaded) {
-        PRINT_ERROR("render_view_ui: failed to load the UI box index buffer.");
+    return loaded;
+}
+
+static b8 pipeline_create(RENDERPASS* pass, E_UI_VERTEX_FORMAT format, UI_PIPELINE* pipeline) {
+    const char* shader_name = format == UI_VERTEX_FORMAT_BOX ? "shader.builtin.uibox" : "shader.builtin.uimesh";
+    pipeline->vertex_size = format == UI_VERTEX_FORMAT_BOX ? sizeof(UI_VERTEX) : sizeof(UI_MESH_VERTEX);
+    pipeline->max_vertices = format == UI_VERTEX_FORMAT_BOX ? UI_BOX_MAX_QUADS * 4 : UI_MESH_MAX_VERTICES;
+    pipeline->max_indices = format == UI_VERTEX_FORMAT_BOX ? 0 : UI_MESH_MAX_INDICES;
+
+    RESOURCE config_resource;
+    if (!resource_system_load(shader_name, RESOURCE_TYPE_SHADER, 0, &config_resource)) {
+        PRINT_ERROR("render_view_ui: failed to load shader '%s'.", shader_name);
         return false;
     }
+    b8 created = shader_system_create(pass, (SHADER_CONFIG*)config_resource.data, renderer_get_backend_api());
+    resource_system_unload(&config_resource);
+    if (!created) {
+        PRINT_ERROR("render_view_ui: failed to create shader '%s'.", shader_name);
+        return false;
+    }
+    pipeline->shader = shader_system_get(shader_name);
+    pipeline->projection_location = shader_system_uniform_index(pipeline->shader, "projection");
+    pipeline->view_location = shader_system_uniform_index(pipeline->shader, "view");
+    pipeline->diffuse_map_location = shader_system_uniform_index(pipeline->shader, "diffuse_texture");
+    pipeline->diffuse_color_location = shader_system_uniform_index(pipeline->shader, "diffuse_color");
+    pipeline->model_location = shader_system_uniform_index(pipeline->shader, "model");
 
-    data->box_default_map.texture = texture_system_get_default_texture();
-    data->box_default_map.use = TEXTURE_USE_MAP_DIFFUSE;
-    data->box_default_map.filter_minify = data->box_default_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-    data->box_default_map.repeat_u = data->box_default_map.repeat_v = data->box_default_map.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-    if (!renderer_texture_map_resources_acquire(&data->box_default_map)) {
-        PRINT_ERROR("render_view_ui: failed to acquire the default UI box texture map.");
+    TEXTURE_MAP* white = &pipeline->white_map;
+    white->texture = texture_system_get_default_diffuse_texture();
+    white->use = TEXTURE_USE_MAP_DIFFUSE;
+    white->filter_minify = white->filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+    white->repeat_u = white->repeat_v = white->repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+    if (!renderer_texture_map_resources_acquire(white)) {
+        PRINT_ERROR("render_view_ui: failed to acquire a texture map.");
+        return false;
+    }
+    if (!pipeline_buffers_create(pipeline)) {
+        PRINT_ERROR("render_view_ui: failed to create the buffers for '%s'.", shader_name);
         return false;
     }
     return true;
 }
 
-static void box_resources_destroy(RENDER_VIEW_UI_INTERNAL_DATA* data) {
-    for (u32 i = 0; i < data->box_texture_count; ++i) {
-        renderer_shader_instance_resources_release(data->box_shader, data->box_textures[i].instance_id);
+static void pipeline_destroy(UI_PIPELINE* pipeline) {
+    if (!pipeline->created) return;
+    for (u32 i = 0; i < pipeline->texture_count; ++i) {
+        if (pipeline->textures[i].map) renderer_shader_instance_resources_release(pipeline->shader, pipeline->textures[i].instance_id);
     }
-    data->box_texture_count = 0;
-    renderer_texture_map_resources_release(&data->box_default_map);
-    renderer_renderbuffer_destroy(&data->box_vertex_buffer);
-    renderer_renderbuffer_destroy(&data->box_index_buffer);
+    renderer_texture_map_resources_release(&pipeline->white_map);
+    renderer_renderbuffer_destroy(&pipeline->vertex_buffer);
+    renderer_renderbuffer_destroy(&pipeline->index_buffer);
+    yzero_memory(pipeline, sizeof(UI_PIPELINE));
 }
 
 // The shader instance that samples this texture, made on first use.
-static UI_BOX_TEXTURE_INSTANCE* box_texture_instance_get(RENDER_VIEW_UI_INTERNAL_DATA* data, TEXTURE_MAP* map) {
-    for (u32 i = 0; i < data->box_texture_count; ++i) {
-        if (data->box_textures[i].map == map) return &data->box_textures[i];
+static UI_TEXTURE_INSTANCE* texture_instance_get(UI_PIPELINE* pipeline, TEXTURE_MAP* map) {
+    UI_TEXTURE_INSTANCE* instance = 0;
+    for (u32 i = 0; i < pipeline->texture_count; ++i) {
+        if (pipeline->textures[i].map == map) return &pipeline->textures[i];
+        if (!pipeline->textures[i].map) instance = &pipeline->textures[i];
     }
-    if (data->box_texture_count >= UI_BOX_MAX_TEXTURES) {
-        PRINT_ERROR("render_view_ui: more than %u UI textures; increase UI_BOX_MAX_TEXTURES.", UI_BOX_MAX_TEXTURES);
-        return 0;
+    if (!instance) {
+        if (pipeline->texture_count >= UI_MAX_TEXTURES) {
+            PRINT_ERROR("render_view_ui: more than %u UI textures; increase UI_MAX_TEXTURES.", UI_MAX_TEXTURES);
+            return 0;
+        }
+        instance = &pipeline->textures[pipeline->texture_count++];
+        yzero_memory(instance, sizeof(UI_TEXTURE_INSTANCE));
     }
-    UI_BOX_TEXTURE_INSTANCE* instance = &data->box_textures[data->box_texture_count];
     TEXTURE_MAP* maps[1] = {map};
-    if (!renderer_shader_instance_resources_acquire(data->box_shader, maps, &instance->instance_id)) {
+    if (!renderer_shader_instance_resources_acquire(pipeline->shader, maps, &instance->instance_id)) {
         PRINT_ERROR("render_view_ui: unable to acquire shader resources for a UI texture.");
         return 0;
     }
     instance->map = map;
     instance->frame_number = INVALID_ID_U64;
-    data->box_texture_count++;
     return instance;
 }
 
-// Draws the UI system's batches: one draw per batch, from this frame's region of the vertex buffer.
-static b8 box_batches_draw(RENDER_VIEW_UI_INTERNAL_DATA* data, const UI_DRAW_LIST* list, const Matrice4* projection, const Matrice4* view, u64 frame_number) {
-    u32 quad_count = list->quad_count < UI_BOX_MAX_QUADS ? list->quad_count : UI_BOX_MAX_QUADS;
-    if (quad_count == 0) return true;
+void render_view_ui_texture_forget(const TEXTURE_MAP* map) {
+    if (!active_data || !map) return;
+    for (u32 p = 0; p < 2; ++p) {
+        UI_PIPELINE* pipeline = &active_data->pipelines[p];
+        for (u32 i = 0; i < pipeline->texture_count; ++i) {
+            if (pipeline->textures[i].map != map) continue;
+            renderer_shader_instance_resources_release(pipeline->shader, pipeline->textures[i].instance_id);
+            pipeline->textures[i].map = 0;
+        }
+    }
+}
 
-    u64 region_offset = (frame_number % UI_BOX_BUFFER_REGIONS) * data->box_region_size;
-    if (!renderer_renderbuffer_load_range(&data->box_vertex_buffer, region_offset, sizeof(UI_VERTEX) * 4 * quad_count, list->vertices)) {
-        PRINT_ERROR("render_view_ui: failed to upload UI box vertices.");
+// Draws one plugin's commands. used: vertices and indices of earlier layers in this frame's region.
+static b8 layer_draw(UI_PIPELINE* pipeline, const UI_DRAW_DATA* layer, u32* used_vertices, u32* used_indices, const Matrice4* projection, const Matrice4* view, u64 frame_number) {
+    u32 vertex_count = layer->vertex_count;
+    b8 quads = !layer->indices;
+    if (quads != !pipeline->max_indices) {
+        PRINT_ERROR("render_view_ui: UI_VERTEX_FORMAT_BOX draws quads without indices, UI_VERTEX_FORMAT_MESH needs indices.");
         return false;
     }
+    // Too much of it: quads are cut off at the end, but an indexed mesh would lose random triangles.
+    if (vertex_count > pipeline->max_vertices - *used_vertices) {
+        if (!quads) return false;
+        vertex_count = (pipeline->max_vertices - *used_vertices) / 4 * 4;
+    }
+    if (!quads && layer->index_count > pipeline->max_indices - *used_indices) return false;
+    if (!vertex_count) return true;
 
-    if (!shader_system_use_by_id(data->box_shader->id)) {
-        PRINT_ERROR("render_view_ui: failed to use the UI box shader.");
+    u64 region = frame_number % UI_BUFFER_REGIONS;
+    u64 vertex_start = (region * pipeline->max_vertices + *used_vertices) * pipeline->vertex_size;
+    u64 index_start = quads ? 0 : (region * pipeline->max_indices + *used_indices) * sizeof(u32);
+    if (!renderer_renderbuffer_load_range(&pipeline->vertex_buffer, vertex_start, (u64)pipeline->vertex_size * vertex_count, layer->vertices) ||
+        (!quads && !renderer_renderbuffer_load_range(&pipeline->index_buffer, index_start, sizeof(u32) * (u64)layer->index_count, layer->indices))) {
+        PRINT_ERROR("render_view_ui: failed to upload UI vertices.");
         return false;
     }
-    if (data->box_shader->render_frame_number != frame_number) {
-        shader_system_uniform_set_by_index(data->box_projection_location, projection);
-        shader_system_uniform_set_by_index(data->box_view_location, view);
+    *used_vertices += vertex_count;
+    if (!quads) *used_indices += layer->index_count;
+
+    if (!shader_system_use_by_id(pipeline->shader->id)) {
+        PRINT_ERROR("render_view_ui: failed to use the UI shader.");
+        return false;
+    }
+    if (pipeline->shader->render_frame_number != frame_number) {
+        shader_system_uniform_set_by_index(pipeline->projection_location, projection);
+        shader_system_uniform_set_by_index(pipeline->view_location, view);
         shader_system_apply_global();
-        data->box_shader->render_frame_number = frame_number;
+        pipeline->shader->render_frame_number = frame_number;
     }
 
     static const Vector4 white = {{{1.0f, 1.0f, 1.0f, 1.0f}}};
     Matrice4 identity = Matrice4_identity();
-    for (u32 b = 0; b < list->batch_count; ++b) {
-        const UI_DRAW_BATCH* batch = &list->batches[b];
-        if (batch->first_quad >= quad_count) break;
-        u32 batch_quads = batch->quad_count;
-        if (batch->first_quad + batch_quads > quad_count) batch_quads = quad_count - batch->first_quad;
+    for (u32 c = 0; c < layer->command_count; ++c) {
+        const UI_DRAW_COMMAND* command = &layer->commands[c];
+        if (command->vertex_offset >= vertex_count) continue;
+        u32 index_count = command->index_count;
+        if (quads && command->vertex_offset + index_count / 6 * 4 > vertex_count) index_count = (vertex_count - command->vertex_offset) / 4 * 6;
+        if (!index_count || (!quads && command->first_index + index_count > layer->index_count)) continue;
 
-        TEXTURE_MAP* map = batch->texture ? batch->texture : &data->box_default_map;
-        UI_BOX_TEXTURE_INSTANCE* instance = box_texture_instance_get(data, map);
+        TEXTURE_MAP* map = command->texture ? ui_texture_map_get(command->texture) : &pipeline->white_map;
+        UI_TEXTURE_INSTANCE* instance = texture_instance_get(pipeline, map);
         if (!instance) continue;
         shader_system_bind_instance(instance->instance_id);
-        shader_system_uniform_set_by_index(data->box_diffuse_map_location, map);
-        shader_system_uniform_set_by_index(data->box_diffuse_color_location, &white);
+        shader_system_uniform_set_by_index(pipeline->diffuse_map_location, map);
+        shader_system_uniform_set_by_index(pipeline->diffuse_color_location, &white);
         b8 needs_update = instance->frame_number != frame_number;
         shader_system_apply_instance(needs_update);
         instance->frame_number = frame_number;
-        shader_system_uniform_set_by_index(data->box_model_location, &identity);
+        shader_system_uniform_set_by_index(pipeline->model_location, &identity);
 
-        renderer_scissor_set((Vector4){{{batch->scissor.x, batch->scissor.y, batch->scissor.w, batch->scissor.h}}});
-        u64 vertex_offset = region_offset + (u64)batch->first_quad * 4 * sizeof(UI_VERTEX);
-        renderer_renderbuffer_draw(&data->box_vertex_buffer, vertex_offset, batch_quads * 4, true);
-        renderer_renderbuffer_draw(&data->box_index_buffer, 0, batch_quads * 6, false);
+        renderer_scissor_set((Vector4){{{command->scissor.x, command->scissor.y, command->scissor.w, command->scissor.h}}});
+        renderer_renderbuffer_draw(&pipeline->vertex_buffer, vertex_start + (u64)command->vertex_offset * pipeline->vertex_size, vertex_count - command->vertex_offset, true);
+        renderer_renderbuffer_draw(&pipeline->index_buffer, index_start + (quads ? 0 : command->first_index) * sizeof(u32), index_count, false);
     }
     renderer_scissor_reset();
     return true;
 }
+
+static void layers_draw(RENDER_VIEW_UI_INTERNAL_DATA* data, const UI_DRAW_LAYERS* layers, const Matrice4* projection, const Matrice4* view, u64 frame_number) {
+    u32 used_vertices[2] = {0}, used_indices[2] = {0};
+    for (u32 i = 0; i < layers->count; ++i) {
+        const UI_DRAW_DATA* layer = layers->layers[i];
+        if ((u32)layer->format >= 2 || !data->pipelines[layer->format].created) continue;
+        if (!layer_draw(&data->pipelines[layer->format], layer, &used_vertices[layer->format], &used_indices[layer->format], projection, view, frame_number)) {
+            PRINT_ERROR("render_view_ui: UI layer %u not drawn: %u vertices, %u indices.", i, layer->vertex_count, layer->index_count);
+        }
+    }
+}
+//END UI plugins' draw data
 
 static b8 render_view_on_event(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT context) {
     RENDER_VIEW* self = (RENDER_VIEW*)listener_inst;
@@ -193,6 +279,7 @@ b8 render_view_ui_on_create(struct RENDER_VIEW* self) {
     if (self) {
         self->internal_data = yallocate_aligned(sizeof(RENDER_VIEW_UI_INTERNAL_DATA), 8, MEMORY_TAG_RENDERER);
         RENDER_VIEW_UI_INTERNAL_DATA* data = self->internal_data;
+        yzero_memory(data, sizeof(RENDER_VIEW_UI_INTERNAL_DATA));
 
         // Get either the custom shader override or the defined default.
         const char* shader_name = "shader.builtin.ui";
@@ -215,28 +302,7 @@ b8 render_view_ui_on_create(struct RENDER_VIEW* self) {
         data->diffuse_color_location = shader_system_uniform_index(data->shader, "diffuse_color");
         data->model_location = shader_system_uniform_index(data->shader, "model");
 
-        // UI boxes from the UI system.
-        const char* box_shader_name = "shader.builtin.uibox";
-        RESOURCE box_config_resource;
-        if (!resource_system_load(box_shader_name, RESOURCE_TYPE_SHADER, 0, &box_config_resource)) {
-            PRINT_ERROR("Failed to load the UI box shader.");
-            return false;
-        }
-        if (!shader_system_create(&self->passes[0], (SHADER_CONFIG*)box_config_resource.data, renderer_get_backend_api())) {
-            PRINT_ERROR("Failed to create the UI box shader.");
-            return false;
-        }
-        resource_system_unload(&box_config_resource);
-        data->box_shader = shader_system_get(box_shader_name);
-        data->box_projection_location = shader_system_uniform_index(data->box_shader, "projection");
-        data->box_view_location = shader_system_uniform_index(data->box_shader, "view");
-        data->box_diffuse_map_location = shader_system_uniform_index(data->box_shader, "diffuse_texture");
-        data->box_diffuse_color_location = shader_system_uniform_index(data->box_shader, "diffuse_color");
-        data->box_model_location = shader_system_uniform_index(data->box_shader, "model");
-        data->box_texture_count = 0;
-        if (!box_resources_create(data)) {
-            return false;
-        }
+        active_data = data;
         // TODO: Set from configuration.
         data->near_clip = -100.0f;
         data->far_clip = 100.0f;
@@ -261,7 +327,9 @@ void render_view_ui_on_destroy(struct RENDER_VIEW* self) {
         // Unregister from the event.
         event_unregister(EVENT_CODE_DEFAULT_RENDERTARGET_REFRESH_REQUIRED, self, render_view_on_event);
 
-        box_resources_destroy(self->internal_data);
+        RENDER_VIEW_UI_INTERNAL_DATA* data = self->internal_data;
+        for (u32 i = 0; i < 2; ++i) pipeline_destroy(&data->pipelines[i]);
+        if (active_data == data) active_data = 0;
         yfree(self->internal_data);
         self->internal_data = 0;
     }
@@ -304,6 +372,16 @@ b8 render_view_ui_on_packet_build(const struct RENDER_VIEW* self, struct LINEAR_
     // TODO: temp set extended data to the test text objects for now.
     out_packet->extended_data = linear_allocator_allocate(frame_allocator, sizeof(UI_PACKET_DATA));
     ycopy_memory(out_packet->extended_data, packet_data, sizeof(UI_PACKET_DATA));
+
+    // Made here, before the frame's commands are recorded.
+    for (u32 i = 0; packet_data->ui_layers && i < packet_data->ui_layers->count; ++i) {
+        E_UI_VERTEX_FORMAT format = packet_data->ui_layers->layers[i]->format;
+        if ((u32)format >= 2) continue;
+        UI_PIPELINE* pipeline = &internal_data->pipelines[format];
+        if (pipeline->created || pipeline->failed) continue;
+        pipeline->created = pipeline_create(&self->passes[0], format, pipeline);
+        pipeline->failed = !pipeline->created;
+    }
 
     // Obtain all geometries from the current scene.
     // Iterate all meshes and add them to the packet's geometries collection
@@ -409,11 +487,9 @@ b8 render_view_ui_on_render(const struct RENDER_VIEW* self, const struct RENDER_
             ui_text_draw(text);
         }
 
-        // UI system boxes, on top.
-        if (packet_data->draw_list) {
-            if (!box_batches_draw(data, packet_data->draw_list, &packet->projection_matrix, &packet->view_matrix, frame_number)) {
-                PRINT_ERROR("Failed to draw UI boxes.");
-            }
+        // The UI plugins, on top.
+        if (packet_data->ui_layers) {
+            layers_draw(data, packet_data->ui_layers, &packet->projection_matrix, &packet->view_matrix, frame_number);
         }
 
         if (!renderer_renderpass_end(pass)) {
@@ -421,7 +497,11 @@ b8 render_view_ui_on_render(const struct RENDER_VIEW* self, const struct RENDER_
             return false;
         }
 
-        if (!shader_system_after_renderpass(shader_id) || !shader_system_after_renderpass(data->box_shader->id)) {
+        b8 ended = shader_system_after_renderpass(shader_id);
+        for (u32 i = 0; i < 2; ++i) {
+            if (data->pipelines[i].created) ended &= shader_system_after_renderpass(data->pipelines[i].shader->id);
+        }
+        if (!ended) {
             PRINT_ERROR("shader_system_after_renderpass -> BUILTIN_RENDERPASS_UI failed. Render frame failed");
             return false;
         }

@@ -61,6 +61,12 @@ typedef struct UI_EXTERNAL_EXTRA_CLICK {
 #define UI_MAX_KEY_EVENTS 1024
 #define UI_MAX_NAV_ACTIONS 16
 #define UI_MAX_POPUPS 8
+#define UI_MAX_WINDOWS 32
+#define UI_MAX_MENU_LEVELS 8
+#define UI_MAX_MENU_BAR 24
+#define UI_COMBO_FILTER 64  // bytes
+#define UI_MAX_TOASTS 6
+#define UI_MAX_TOAST_TEXT 256  // bytes
 
 typedef struct UI_POPUP_ENTRY {
     UI_ID id;
@@ -82,11 +88,6 @@ typedef struct UI_EXTERNAL_POINTER {
     u32 buttons;
     u32 phase;  // 0: move, 1: down, 2: up
 } UI_EXTERNAL_POINTER;
-
-typedef struct UI_EXTERNAL_RECT {
-    UI_ID id;
-    UI_RECT rect;
-} UI_EXTERNAL_RECT;
 
 // Queued keyboard input: filled between frames, handed to the frame that follows.
 typedef struct UI_KEY_QUEUE {
@@ -112,6 +113,29 @@ typedef struct UI_COMPOSITION_LEFT {
     u32 cursor, length;
     char text[UI_MAX_COMPOSITION];
 } UI_COMPOSITION_LEFT;
+
+// A menu, or a menu bar, that is being built.
+typedef struct UI_MENU_LEVEL {
+    UI_ID popup;    // what ui_popup_open got; the box of a menu bar
+    UI_ID trigger;  // the item it opens from, or UI_ID_NONE
+    b8 is_bar;
+} UI_MENU_LEVEL;
+
+// A message that goes away by itself; see ui_toast.
+typedef struct UI_TOAST {
+    u64 number;
+    u32 kind;  // E_UI_TOAST
+    f64 start, end;  // UI_CONTEXT.time
+    char text[UI_MAX_TOAST_TEXT];
+} UI_TOAST;
+
+// Where a scrollbar is, in UI units.
+typedef struct UI_SCROLLBAR {
+    UI_RECT track, thumb;
+    f32 travel;      // how far the thumb can move
+    f32 max_scroll;
+    b8 is_reversed;  // sideways in a right-to-left box: scrolling moves the thumb to the left
+} UI_SCROLLBAR;
 
 // What is being typed in a number input. It becomes the number once it is entered.
 typedef struct UI_NUMBER_EDIT {
@@ -184,6 +208,9 @@ typedef struct UI_CONTEXT {
     b8 press_started;  // the pointer went down this frame
     b8 wants_pointer;  // the pointer is over UI, or dragging from it
     b8 animating;      // a hover, press or focus transition is running
+    f32 animation_step;  // how far they go this frame, 0..1
+    f32 redraw_after;  // seconds; asked for with ui_redraw_after this frame
+    b8 has_icons;      // there is a font for ui_icons.h
     b8 external_wants_pointer;  // pointer is over a backend-owned UI surface (e.g., HTML)
     // Clicks reported by a backend that does its own hit-testing (HTML): queued by
     // ui_event_click, seen by ui_box_signal during the next frame.
@@ -201,14 +228,20 @@ typedef struct UI_CONTEXT {
     u32 external_value_count;
     UI_EXTERNAL_VALUE pending_drags[UI_MAX_EXTERNAL_VALUES];
     u32 pending_drag_count;
+    UI_ID pending_press_id;
+    UI_ID external_press_id;
+    Vector2 pending_press_point, external_press_point;
+    UI_ID pending_release_id, external_release_id;
+    UI_ID external_hover_id;  // the item of a menu that the pointer is on, as the page says
+    UI_ID pending_key_id, external_key_id;  // the element with focus, and a key pressed on it
+    E_UI_KEY pending_key, external_key;
+    UI_ID html_focus_id;      // the element that gets focus after this frame
     UI_EXTERNAL_VALUE external_drags[UI_MAX_EXTERNAL_VALUES];
     u32 external_drag_count;
     UI_EXTERNAL_POINTER pending_pointers[UI_MAX_EXTERNAL_VALUES];
     u32 pending_pointer_count;
     UI_EXTERNAL_POINTER external_pointers[UI_MAX_EXTERNAL_VALUES];
     u32 external_pointer_count;
-    UI_EXTERNAL_RECT pending_rects[UI_MAX_EXTERNAL_VALUES];
-    u32 pending_rect_count;
     f32 pending_wheel;
     // Drag and drop (core-owned, works without HTML5 DnD API)
     b8 dragging;
@@ -223,12 +256,49 @@ typedef struct UI_CONTEXT {
     // Scrolling by dragging with a finger.
     Vector2 touch_origin;   // where the finger landed
     Vector2 touch_last;     // where it was last frame
-    UI_ID touch_scroll_id;  // the scroll box the finger landed in
-    b8 touch_scrolling;     // the finger moved far enough to scroll it
+    UI_ID touch_scroll_ids[2];  // the scroll boxes the finger landed in, for each E_UI_AXIS
+    b8 touch_scrolling;     // the finger moved far enough to scroll the one of touch_scroll_axis
+    E_UI_AXIS touch_scroll_axis;
+    f32 touch_velocity;     // of the finger along that axis, UI units per second
+    UI_ID fling_id;         // still scrolls after the finger let go
+    E_UI_AXIS fling_axis;
+    f32 fling_velocity;
     UI_ID scrollbar_drag_id;
+    E_UI_AXIS scrollbar_drag_axis;
     f32 scrollbar_grab_offset;
     UI_ID window_drag_id;
     Vector2 window_drag_last_pointer;
+    // See ui_box_drag.
+    UI_ID drag_box_id;
+    b8 drag_is_external;    // its events come from the page
+    Vector2 drag_point;     // where it was pressed
+    Vector2 drag_moved;     // since then
+    UI_RECT drag_start;     // for the widget: what it was like then
+    // The tab of a dock that is being dragged.
+    const void* dock_drag;  // UI_DOCK_SPACE, 0: none
+    u32 dock_drag_pane;
+    Vector2 dock_drag_point;
+    UI_ID window_order[UI_MAX_WINDOWS];  // from the back to the front
+    u32 window_count;
+    UI_MENU_LEVEL menu_levels[UI_MAX_MENU_LEVELS];
+    u32 menu_depth;
+    UI_ID menu_hover_id;    // the item the pointer rests on
+    f64 menu_hover_start;
+    b8 menu_hover_done;     // it did what resting on it does
+    UI_ID menu_focus_id;    // the menu whose first item gets focus
+    i32 menu_bar_step;      // -1, 1: open the menu before or after the open one
+    UI_ID menu_bar_ids[UI_MAX_MENU_BAR];  // of the bar that is being built
+    u32 menu_bar_count;
+    UI_ID combo_id;         // the open one
+    char combo_filter[UI_COMBO_FILTER];
+    u32 combo_highlight;    // among the items that match
+    UI_TOAST toasts[UI_MAX_TOASTS];  // oldest first
+    u32 toast_count;
+    u64 toast_number;
+    // The table that is being built.
+    struct UI_TABLE_STATE* table;
+    const struct UI_TABLE_COLUMN* table_columns;
+    u32 table_column_count, table_cell;
     UI_VLIST_STATE vlist_stack[UI_VLIST_MAX_DEPTH];
     u32 vlist_depth;
     //END Interaction
@@ -280,6 +350,7 @@ typedef struct UI_CONTEXT {
     UI_ID edit_started_id;
     UI_ID edit_committed_id;
     b8 pending_outside_click;
+    b8 pending_popup_cancel;
     b8 outside_click;
 
     UI_DRAW_ITEM* draw_order;  // [box_capacity], rebuilt by ui_end_frame
@@ -317,13 +388,28 @@ YAPI void* ui_frame_allocate(u64 size);
 // Seconds until the UI looks different without any input: 0 while something animates, the time to the
 // next caret blink while an engine-drawn text input has focus, otherwise UI_FRAME_DELAY_NONE.
 YAPI f32 ui_next_frame_delay(void);
+// Asks for another frame this many seconds from now even without input, for something that moves by itself.
+YAPI void ui_redraw_after(f32 seconds);
+// Where the time is in a repeating period: 0..1.
+YAPI f32 ui_time_fraction(f32 period_seconds);
+// Moves a value kept with the box towards target, as fast as the hover transitions, and returns it. It starts at target.
+YAPI f32 ui_box_animate(UI_BOX* box, f32 target);
+// Says that there is a font with the icons of ui_icons.h.
+YAPI void ui_icons_enable(b8 enable);
+// An icon of ui_icons.h, or letters when there is no icon font.
+YAPI const char* ui_icon(const char* icon, const char* letters);
 // The live box with this ID, or 0.
 YAPI UI_BOX* ui_box_from_id(UI_ID id);
 YAPI UI_BOX* ui_box_root(void);
+// True for the ancestor itself too.
+YAPI b8 ui_box_is_inside(UI_ID id, UI_ID ancestor_id);
 // Starts a floating box in window coordinates (float_offset is from the window's top-left corner),
 // whatever box is being built now. It is drawn above everything, no ancestor clips it, and the
 // pointer ignores it and its children, so don't put interactive boxes inside. RENDERED only.
 YAPI UI_BOX* ui_overlay_begin(const char* label);
+// The next boxes are top-level ones, wherever this is called.
+YAPI void ui_root_scope_begin(void);
+YAPI void ui_root_scope_end(void);
 YAPI void ui_overlay_end(void);
 //END Boxes
 
@@ -344,6 +430,8 @@ YAPI void ui_input_set(const UI_INPUT* input);
 // Drops the press or drag in progress at the next ui_begin_frame: its release is then neither a click
 // nor a drop. For when the window loses focus.
 YAPI void ui_pointer_cancel(void);
+// Whether its rows go from right to left, itself or from a parent.
+YAPI b8 ui_box_is_rtl(const UI_BOX* box);
 YAPI UI_SIGNAL ui_box_signal(const UI_BOX* box);
 // A click a backend detected itself (a DOM click on an HTML panel). ui_box_signal reports it as
 // clicked during the next frame.
@@ -366,6 +454,22 @@ YAPI b8 ui_box_external_value(const UI_BOX* box, f32* out_value);
 // A drag delta reported by a backend (HTML draggable title bar).
 YAPI void ui_event_drag(UI_ID id, f32 dx, f32 dy);
 YAPI b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy);
+// A press on a box or something in it, reported by a backend. Brings its window to the front.
+YAPI void ui_event_press(UI_ID id, Vector2 point);
+// The pointer let go of a UI_BOX_FLAG_DRAGGABLE box, or the drag was cancelled.
+YAPI void ui_event_release(UI_ID id, b8 is_cancelled);
+typedef enum E_UI_DRAG {
+    UI_DRAG_STARTED = 0x01,  // pressed this frame
+    UI_DRAG_HELD = 0x02,
+    UI_DRAG_RELEASED = 0x04  // let go this frame
+} E_UI_DRAG;
+// How a UI_BOX_FLAG_DRAGGABLE box is being dragged: E_UI_DRAG flags, several at once when it was quick, or 0.
+// out_point is where the pointer pressed it, in UI units, and out_moved how far it is from there now. Either may be 0.
+YAPI u32 ui_box_drag(const UI_BOX* box, Vector2* out_point, Vector2* out_moved);
+// The pointer is on this element of a menu, or on none of them (UI_ID_NONE).
+YAPI void ui_event_hover(UI_ID id);
+// A key pressed while an element that isn't a text input has focus, or for up and down also a text input.
+YAPI void ui_event_box_key(UI_ID id, E_UI_KEY key);
 // Raw local pointer events reported by a backend (HTML custom <canvas>).
 YAPI void ui_event_pointer(UI_ID id, f32 x, f32 y, u32 buttons, u32 phase);
 YAPI b8 ui_box_external_pointer(const UI_BOX* box, UI_EXTERNAL_POINTER* out_pointer);
@@ -417,6 +521,10 @@ YAPI void ui_focus_set(UI_ID id);
 // the keyboard or a gamepad does this by itself.
 YAPI void ui_scroll_into_view(UI_ID id);
 YAPI UI_ID ui_focus_get(void);
+// Gives a box focus as if the keyboard had moved it there: in HTML panels too, and it is scrolled into view.
+YAPI void ui_focus_move(UI_ID id);
+// True when this key was pressed while the box has focus.
+YAPI b8 ui_box_key_pressed(const UI_BOX* box, E_UI_KEY key);
 // True when a UI box has keyboard focus or a popup is open: typing belongs to it, not to game keybinds.
 YAPI b8 ui_wants_keyboard(void);
 // Lets go of the keyboard: drops focus and closes popups that aren't modal. For when something outside
@@ -430,6 +538,10 @@ YAPI void ui_nav_action(E_UI_NAV_ACTION action);
 YAPI void ui_transition_rate_set(f32 rate);
 // Most recently created/touched box in this frame (for attaching tooltips).
 YAPI UI_BOX* ui_last_box(void);
+// For widgets made of several boxes: the one that a tooltip or a context menu goes on.
+YAPI void ui_last_box_set(const UI_BOX* box);
+// The box being filled, or 0.
+YAPI UI_BOX* ui_box_parent(void);
 // True when the current parent is inside the HTML tree (not RENDERED).
 YAPI b8 ui_in_html_scope(void);
 // Copies tooltip text into frame memory and attaches it to box.
@@ -444,7 +556,17 @@ YAPI UI_ID ui_popup_top(void);
 YAPI b8 ui_popup_is_open(UI_ID id);
 YAPI b8 ui_modal_is_active(void);
 YAPI void ui_event_outside_click(void);
+// Escape, from a backend: closes the top popup only.
+YAPI void ui_event_popup_cancel(void);
 YAPI b8 ui_outside_clicked(void);
+//START Windows
+// Makes a floating box a window: new ones are in front of the others, and a press on one brings it there.
+YAPI void ui_window_register(UI_BOX* box);
+// Brings the window that is this box, or that it is in, to the front.
+YAPI void ui_window_raise_id(UI_ID id);
+//END Windows
+// Where the scrollbar of a scrolling box is. False if there is nothing to scroll.
+YAPI b8 ui_scrollbar_get(const UI_BOX* box, E_UI_AXIS axis, UI_SCROLLBAR* out_scrollbar);
 // Pointer capture & box-local pointer coordinates.
 YAPI UI_ID ui_capture_get(void);
 YAPI void ui_capture_set(UI_ID id);
@@ -462,6 +584,8 @@ YAPI const UI_DRAW_ITEM* ui_draw_order_get(u32* out_count);
 
 //START IDs
 YAPI void ui_push_id_u64(u64 value);
+// What follows is keyed under this ID alone, whatever it is nested in, so it stays itself when it moves elsewhere.
+YAPI void ui_push_id_absolute(UI_ID id);
 YAPI void ui_push_id_str(const char* str);
 YAPI void ui_pop_id(void);
 // The ID a box with this label would get here and now.

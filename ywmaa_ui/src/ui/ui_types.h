@@ -47,7 +47,10 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_CONTEXT_MENU = 0x800,  // has a context menu; set by ui_context_menu_begin
     UI_BOX_FLAG_MULTILINE = 0x1000,    // UI_ROLE_TEXT_INPUT: several lines, scrolled up and down
     UI_BOX_FLAG_READ_ONLY = 0x2000,    // UI_ROLE_TEXT_INPUT: can be selected and copied, not changed
-    UI_BOX_FLAG_SELECTABLE = 0x4000    // UI_ROLE_TEXT: can be selected and copied
+    UI_BOX_FLAG_SELECTABLE = 0x4000,   // UI_ROLE_TEXT: can be selected and copied
+    UI_BOX_FLAG_WINDOW = 0x8000,       // a floating box that comes in front when it is pressed; set by ui_window_register
+    UI_BOX_FLAG_TOPMOST = 0x10000,     // a floating child of the root above windows and popups. Unlike OVERLAY, it gets the pointer
+    UI_BOX_FLAG_PASS_THROUGH = 0x20000 // the pointer goes through it, but not through its children
 } E_UI_BOX_FLAGS;
 
 typedef enum E_UI_AXIS {
@@ -85,11 +88,12 @@ typedef enum E_UI_DIRECTION {
     UI_DIRECTION_RTL  // CSS direction: rtl; also reverses rows
 } E_UI_DIRECTION;
 
-// Where a floating box goes. BELOW and WINDOW keep it inside the window.
+// Where a floating box goes. All but PARENT keep it inside the window.
 typedef enum E_UI_FLOAT_ANCHOR {
     UI_FLOAT_PARENT = 0,  // float_offset from the parent's top-left corner (CSS position:absolute)
     UI_FLOAT_BELOW,       // under the parent, float_offset.y away; above it when there is no room below
-    UI_FLOAT_WINDOW       // float_offset from the window's top-left corner
+    UI_FLOAT_WINDOW,      // float_offset from the window's top-left corner
+    UI_FLOAT_BESIDE       // at the end side of the parent, float_offset away; at the other side when there is no room
 } E_UI_FLOAT_ANCHOR;
 
 typedef enum E_UI_TEXT_ALIGN {
@@ -130,6 +134,7 @@ typedef struct UI_LAYOUT {
     // UI_BOX_FLAG_FLOATING
     E_UI_FLOAT_ANCHOR float_anchor;
     Vector2 float_offset;
+    u32 float_rank;  // UI_BOX_FLAG_WINDOW: 1 is the one at the back. Set by ui_end_frame
 } UI_LAYOUT;
 
 typedef struct UI_STYLE {
@@ -202,6 +207,8 @@ typedef struct UI_BOX {
     f32 scroll[2];  // clamped by layout to the scrollable range
     b8 scroll_set_by_app;  // tells HTML to write scroll[0..1] back to the DOM element
     f32 hot_t, active_t, focus_t;  // animation 0..1
+    f32 value_t;          // of ui_box_animate
+    b8 has_value_t;
     u64 property_hash;    // used by the HTML diff
     //END Retained between frames
 } UI_BOX;
@@ -354,6 +361,7 @@ typedef struct UI_VLIST_STATE {
     u32 item_count;
     u32 last;
     f32 item_height;
+    f32* heights;  // of every row, for ui_list_begin; otherwise 0
 } UI_VLIST_STATE;
 
 // The system clipboard. A paste comes back later through ui_event_paste.

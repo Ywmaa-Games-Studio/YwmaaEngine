@@ -525,48 +525,23 @@ static void draw_slider(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_REC
     }
 }
 
-static void draw_scrollbar(UI_DRAW_LIST* list, const UI_CONTEXT* context, const UI_BOX* box, f32 scale, UI_RECT scissor) {
-    if (!(box->flags & UI_BOX_FLAG_SCROLL_Y)) return;
-    f32 border = box->style.border_width;
-    f32 inner_h = box->rect.h - border * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
-    if (inner_h <= 0.0f || box->content_size[UI_AXIS_Y] <= inner_h + 0.5f) return;
-    f32 bar_w = 8.0f * scale;
-    f32 pad = 2.0f * scale;
-    f32 track_x1 = (box->rect.x + box->rect.w - border) * scale - pad;
-    f32 track_x0 = track_x1 - bar_w;
-    f32 track_y0 = (box->rect.y + border) * scale + pad;
-    f32 track_y1 = (box->rect.y + box->rect.h - border) * scale - pad;
-    f32 track_h = track_y1 - track_y0;
-    if (track_h <= 0.0f) return;
-
-    f32 ratio = inner_h / box->content_size[UI_AXIS_Y];
-    f32 thumb_h = track_h * ratio;
-    f32 min_thumb = 24.0f * scale;
-    if (thumb_h < min_thumb) thumb_h = min_thumb;
-    if (thumb_h > track_h) thumb_h = track_h;
-    f32 max_scroll = box->content_size[UI_AXIS_Y] - inner_h;
-    f32 t = max_scroll > 0.0f ? box->scroll[UI_AXIS_Y] / max_scroll : 0.0f;
-    t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-    f32 thumb_y0 = track_y0 + (track_h - thumb_h) * t;
-
-    b8 active = context && context->active_id == box->id;
-    Vector2 ptr = context ? (Vector2){{{context->pointer.position.x * scale, context->pointer.position.y * scale}}} : (Vector2){{{0, 0}}};
-    b8 hovered = context && context->pointer_present && ptr.x >= track_x0 - 4.0f * scale && ptr.x <= track_x1 + pad &&
-                 ptr.y >= track_y0 && ptr.y <= track_y1;
-
-    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
-    UI_VERTEX* tr = quad_push(list, 0, scissor);
-    if (tr) {
-        Vector4 col = {{{1.0f, 1.0f, 1.0f, 0.08f}}};
-        Vector4 params = {{{bar_w * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
-        quad_write(tr, track_x0, track_y0, track_x1, track_y1, 0.0f, 0.0f, 0.0f, 0.0f, col, params, none);
-    }
-    UI_VERTEX* th = quad_push(list, 0, scissor);
-    if (th) {
-        f32 alpha = active ? 0.65f : (hovered ? 0.48f : 0.32f);
-        Vector4 col = {{{1.0f, 1.0f, 1.0f, alpha}}};
-        Vector4 params = {{{bar_w * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
-        quad_write(th, track_x0, thumb_y0, track_x1, thumb_y0 + thumb_h, 0.0f, 0.0f, 0.0f, 0.0f, col, params, none);
+static void draw_scrollbar(UI_DRAW_LIST* list, const UI_CONTEXT* context, const UI_BOX* box, E_UI_AXIS axis, f32 scale, UI_RECT scissor) {
+    UI_SCROLLBAR bar;
+    if (!ui_scrollbar_get(box, axis, &bar)) return;
+    const UI_RECT* track = &bar.track;
+    Vector2 pointer = context->pointer.position;
+    b8 hovered = context->pointer_present && pointer.x >= track->x - 4.0f && pointer.x <= track->x + track->w + 2.0f &&
+                 pointer.y >= track->y - 4.0f && pointer.y <= track->y + track->h + 2.0f;
+    b8 dragged = context->scrollbar_drag_id == box->id && context->scrollbar_drag_axis == axis;
+    const f32 alphas[2] = {0.08f, dragged ? 0.65f : hovered ? 0.48f : 0.32f};
+    const UI_RECT rects[2] = {rect_scale(bar.track, scale), rect_scale(bar.thumb, scale)};
+    for (u32 i = 0; i < 2; ++i) {
+        UI_VERTEX* v = quad_push(list, 0, scissor);
+        if (!v) return;
+        const UI_RECT* r = &rects[i];
+        Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+        Vector4 params = {{{(axis == UI_AXIS_X ? r->h : r->w) * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+        quad_write(v, r->x, r->y, r->x + r->w, r->y + r->h, 0.0f, 0.0f, 0.0f, 0.0f, (Vector4){{{1.0f, 1.0f, 1.0f, alphas[i]}}}, params, none);
     }
 }
 
@@ -733,7 +708,8 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
                 draw_text(list, config, context, box, scale, scissor);
             }
         }
-        draw_scrollbar(list, context, box, scale, scissor);
+        draw_scrollbar(list, context, box, UI_AXIS_Y, scale, scissor);
+        draw_scrollbar(list, context, box, UI_AXIS_X, scale, scissor);
         draw_focus_ring(list, box, scale, config->focus_ring_color, scissor);
     }
 }

@@ -116,7 +116,7 @@ static void text_pointer_update(UI_CONTEXT* context, UI_BOX* box, const UI_SIGNA
             ui_focus_set(box->id);
             select_begin(context, edit, hit_offset(context, box, edit), 2);
             context->touch_selecting = true;
-            context->touch_scroll_id = UI_ID_NONE;
+            context->touch_scroll_ids[UI_AXIS_X] = context->touch_scroll_ids[UI_AXIS_Y] = UI_ID_NONE;
         } else if (context->focused_id == box->id && context->touch_selecting) {
             if (signal->pressed) select_drag(context, edit, hit_offset(context, box, edit));
             else context->touch_selecting = false;
@@ -417,7 +417,6 @@ u32 ui_text_area_ex(const char* label, char* buffer, u32 capacity, f32 height, u
     input_style(box);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
     if (box->layout.padding.right < TEXT_AREA_SCROLLBAR_WIDTH) box->layout.padding.right = TEXT_AREA_SCROLLBAR_WIDTH;
-    if (!ui_in_html_scope()) ui_scrollbar_update(box);
     buffer[capacity - 1] = 0;
     UI_TEXT_EDIT_BUFFER edit = {.text = buffer, .length = buffer_length(buffer, capacity), .capacity = capacity, .is_multiline = true};
     return input_update(context, box, &edit, true);

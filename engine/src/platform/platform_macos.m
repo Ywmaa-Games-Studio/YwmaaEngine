@@ -80,6 +80,9 @@ static NSCursor* cursor_current(void) {
         case PLATFORM_CURSOR_RESIZE_VERTICAL: return [NSCursor resizeUpDownCursor];
         case PLATFORM_CURSOR_MOVE: return [NSCursor openHandCursor];
         case PLATFORM_CURSOR_CROSSHAIR: return [NSCursor crosshairCursor];
+        // macOS has no public diagonal ones before version 15.
+        case PLATFORM_CURSOR_RESIZE_NWSE:
+        case PLATFORM_CURSOR_RESIZE_NESW: return [NSCursor resizeLeftRightCursor];
         case PLATFORM_CURSOR_NOT_ALLOWED: return [NSCursor operationNotAllowedCursor];
         default: return [NSCursor arrowCursor];
     }

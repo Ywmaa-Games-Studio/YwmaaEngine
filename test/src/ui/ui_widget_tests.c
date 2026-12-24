@@ -1,0 +1,1045 @@
+#ifdef YUI_YWMAA
+// Windows, messages, scrolling and the small controls, without a GPU or fonts.
+#include "ui_widget_tests.h"
+#include "../test_manager.h"
+#include "../expect.h"
+#include "ui_test_pointer.h"
+
+#include <string.h>
+#include <core/ystring.h>
+#include <math/ymath.h>
+#include <ui/ui_core.h>
+#include <ui/ui_dock.h>
+#include <ui/ui_html.h>
+#include <ui/ui_widgets.h>
+
+//START Helpers
+static UI_CONTEXT g_context;
+static TEST_POINTER g_pointer;
+static UI_HTML_STATE g_html;
+
+// 10 units per byte, 20 high, no wrapping.
+static Vector2 measure(void* user_data, const UI_TEXT_DESC* desc, f32 max_width) {
+    (void)user_data;
+    (void)max_width;
+    return (Vector2){{{(f32)desc->length * 10.0f, 20.0f}}};
+}
+
+static void widgets_begin(E_UI_BACKEND backend) {
+    ui_context_create(&(UI_CONFIG){.measure_text = measure, .default_backend = backend}, &g_context);
+    ui_context_set_current(&g_context);
+    if (backend == UI_BACKEND_HTML) ui_html_create(g_context.box_capacity, &g_html);
+    g_pointer = (TEST_POINTER){.delta_time = 0.016f};
+}
+
+static void widgets_end(void) {
+    if (g_html.nodes) ui_html_destroy(&g_html);
+    ui_context_destroy(&g_context);
+}
+
+typedef void (*PFN_build)(void);
+
+static void frame(PFN_build build) {
+    test_pointer_set(&g_pointer);
+    ui_begin_frame(800.0f, 600.0f);
+    build();
+    ui_toasts_build();
+    ui_end_frame();
+}
+
+static void point_at(f32 x, f32 y) {
+    g_pointer.pointer_present = true;
+    g_pointer.pointer = (Vector2){{{x, y}}};
+}
+
+static void press(PFN_build build, f32 x, f32 y) {
+    point_at(x, y);
+    g_pointer.pointer_down = true;
+    frame(build);
+}
+
+static void release(PFN_build build) {
+    g_pointer.pointer_down = false;
+    frame(build);
+}
+
+static void click(PFN_build build, const UI_BOX* box) {
+    press(build, box->rect.x + box->rect.w * 0.5f, box->rect.y + box->rect.h * 0.5f);
+    release(build);
+}
+
+// The place of a box in the drawing order, or 0xFFFFFFFF.
+static u32 order_of(const UI_BOX* box) {
+    u32 count;
+    const UI_DRAW_ITEM* items = ui_draw_order_get(&count);
+    for (u32 i = 0; i < count; ++i) {
+        if (&g_context.boxes[items[i].box] == box) return i;
+    }
+    return 0xFFFFFFFFu;
+}
+//END Helpers
+
+//START Controls
+static i32 g_option;
+static b8 g_switch, g_section_open, g_section_shown;
+static UI_BOX *g_low, *g_high, *g_switch_box, *g_header;
+
+static void build_controls(void) {
+    ui_radio("Low", &g_option, 0);
+    g_low = ui_last_box();
+    ui_radio("High", &g_option, 1);
+    g_high = ui_last_box();
+    ui_switch("Sounds", &g_switch);
+    g_switch_box = ui_last_box();
+    g_section_shown = ui_collapsible_begin("Section", &g_section_open);
+    if (g_section_shown) {
+        ui_label("Content");
+        ui_collapsible_end();
+    }
+}
+
+static u8 ui_small_controls(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_option = 0;
+    g_switch = g_section_open = false;
+    frame(build_controls);
+    click(build_controls, g_high);
+    expect_should_be(1, g_option);
+    click(build_controls, g_low);
+    expect_should_be(0, g_option);
+    click(build_controls, g_switch_box);
+    expect_to_be_true(g_switch);
+    click(build_controls, g_switch_box);
+    expect_to_be_false(g_switch);
+    expect_to_be_false(g_section_shown);
+    press(build_controls, g_switch_box->rect.x + 10.0f, g_switch_box->rect.y + g_switch_box->rect.h + 15.0f);
+    release(build_controls);
+    expect_to_be_true(g_section_open);
+    frame(build_controls);
+    expect_to_be_true(g_section_shown);
+    // Nothing moves by itself once the transitions are over.
+    for (u32 i = 0; i < 60; ++i) frame(build_controls);
+    expect_to_be_true(ui_next_frame_delay() == UI_FRAME_DELAY_NONE);
+    widgets_end();
+    return true;
+}
+
+static void build_busy(void) { ui_progress("busy", -1.0f); }
+
+static u8 ui_busy_controls_redraw(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    frame(build_busy);
+    expect_to_be_true(ui_next_frame_delay() < 0.2f);
+    widgets_end();
+    return true;
+}
+//END Controls
+
+//START Windows
+static Vector2 g_positions[2], g_sizes[2];
+static b8 g_second_shown;
+static UI_BOX* g_windows[2];
+static b8 g_resizable;
+
+static void build_windows(void) {
+    static const char* const titles[2] = {"First", "Second"};
+    for (u32 i = 0; i < (g_second_shown ? 2u : 1u); ++i) {
+        UI_WINDOW_CONFIG config = {.position = &g_positions[i], .size = &g_sizes[i], .is_resizable = g_resizable, .min_size = {{{100.0f, 90.0f}}}};
+        if (!ui_window_begin_ex(titles[i], &config)) continue;
+        g_windows[i] = &g_context.boxes[ui_box_parent()->parent];
+        ui_label("Text");
+        ui_window_end();
+    }
+}
+
+static void windows_begin(E_UI_BACKEND backend, b8 resizable) {
+    widgets_begin(backend);
+    g_positions[0] = (Vector2){{{100.0f, 100.0f}}};
+    g_positions[1] = (Vector2){{{200.0f, 150.0f}}};
+    g_sizes[0] = g_sizes[1] = (Vector2){{{200.0f, 150.0f}}};
+    g_second_shown = true;
+    g_resizable = resizable;
+    frame(build_windows);
+    frame(build_windows);
+}
+
+static u8 ui_window_order(void) {
+    windows_begin(UI_BACKEND_RENDERED, true);
+    // The newer one is in front, and gets the pointer where they overlap.
+    expect_to_be_true(order_of(g_windows[1]) > order_of(g_windows[0]));
+    press(build_windows, 250.0f, 200.0f);
+    release(build_windows);
+    expect_to_be_true(order_of(g_windows[1]) > order_of(g_windows[0]));
+    // A press on the other one, not on anything clickable, brings it to the front with all that is in it.
+    press(build_windows, 110.0f, 200.0f);
+    release(build_windows);
+    expect_to_be_true(order_of(g_windows[0]) > order_of(g_windows[1]));
+    u32 count;
+    ui_draw_order_get(&count);
+    expect_should_be(g_windows[0]->layout.float_rank, 2);
+    expect_should_be(g_windows[1]->layout.float_rank, 1);
+    // By name.
+    ui_begin_frame(800.0f, 600.0f);
+    ui_window_raise("Second");
+    build_windows();
+    ui_end_frame();
+    expect_to_be_true(order_of(g_windows[1]) > order_of(g_windows[0]));
+    // Closed ones are forgotten, and come back in front.
+    ui_window_raise_id(g_windows[0]->id);
+    g_second_shown = false;
+    frame(build_windows);
+    expect_should_be(1, g_context.window_count);
+    g_second_shown = true;
+    frame(build_windows);
+    expect_to_be_true(order_of(g_windows[1]) > order_of(g_windows[0]));
+    widgets_end();
+    return true;
+}
+
+static u8 ui_window_resize(void) {
+    windows_begin(UI_BACKEND_RENDERED, true);
+    // The right edge.
+    press(build_windows, 401.0f, 250.0f);
+    expect_should_be(UI_CURSOR_RESIZE_HORIZONTAL, ui_cursor_get());
+    press(build_windows, 441.0f, 270.0f);
+    expect_float_to_be(240.0f, g_sizes[1].x);
+    expect_float_to_be(150.0f, g_sizes[1].y);
+    // No smaller than its minimum, and still under the pointer after coming back.
+    press(build_windows, 210.0f, 270.0f);
+    expect_float_to_be(100.0f, g_sizes[1].x);
+    press(build_windows, 421.0f, 270.0f);
+    release(build_windows);
+    expect_float_to_be(220.0f, g_sizes[1].x);
+    // The top left corner moves the window, and the opposite corner stays.
+    press(build_windows, 200.0f, 150.0f);
+    expect_should_be(UI_CURSOR_RESIZE_NWSE, ui_cursor_get());
+    press(build_windows, 180.0f, 120.0f);
+    release(build_windows);
+    expect_float_to_be(180.0f, g_positions[1].x);
+    expect_float_to_be(120.0f, g_positions[1].y);
+    expect_float_to_be(240.0f, g_sizes[1].x);
+    expect_float_to_be(180.0f, g_sizes[1].y);
+    // A window that fits its content takes the height it has.
+    g_sizes[1].y = 0.0f;
+    frame(build_windows);
+    frame(build_windows);
+    f32 bottom = g_windows[1]->rect.y + g_windows[1]->rect.h, height = g_windows[1]->rect.h;
+    press(build_windows, 300.0f, bottom + 1.0f);
+    press(build_windows, 300.0f, bottom + 31.0f);
+    release(build_windows);
+    expect_to_be_true(yabs((height + 30.0f > 90.0f ? height + 30.0f : 90.0f) - g_sizes[1].y) < 0.1f);
+    // Not below the end of the screen.
+    press(build_windows, 300.0f, g_windows[1]->rect.y + g_windows[1]->rect.h + 1.0f);
+    press(build_windows, 300.0f, 2000.0f);
+    release(build_windows);
+    expect_to_be_true(g_windows[1]->rect.y + g_windows[1]->rect.h <= 600.0f);
+    // The title bar still moves it.
+    Vector2 before = g_positions[1];
+    press(build_windows, before.x + 80.0f, before.y + 15.0f);
+    press(build_windows, before.x + 90.0f, before.y + 25.0f);
+    release(build_windows);
+    expect_float_to_be(before.x + 10.0f, g_positions[1].x);
+    expect_float_to_be(before.y + 10.0f, g_positions[1].y);
+    widgets_end();
+    return true;
+}
+
+static UI_BOX* find_handle(UI_BOX* window, E_UI_CURSOR cursor, u32 number) {
+    for (u32 i = 1; i < g_context.box_capacity; ++i) {
+        UI_BOX* box = &g_context.boxes[i];
+        if (box->id != UI_ID_NONE && box->style.cursor == cursor && ui_box_is_inside(box->id, window->id) && number-- == 0) return box;
+    }
+    return 0;
+}
+
+static u8 ui_html_windows(void) {
+    windows_begin(UI_BACKEND_HTML, true);
+    char css[1024];
+    ui_html_css_build(g_windows[0], 0, css, sizeof(css));
+    expect_to_be_true(strstr(css, "z-index:51;") != 0);
+    ui_html_css_build(g_windows[1], 0, css, sizeof(css));
+    expect_to_be_true(strstr(css, "z-index:52;") != 0);
+    // The page reports presses.
+    ui_event_press(g_windows[0]->id, (Vector2){0});
+    frame(build_windows);
+    ui_html_css_build(g_windows[0], 0, css, sizeof(css));
+    expect_to_be_true(strstr(css, "z-index:52;") != 0);
+
+    // The size comes from the page: a drag starts from there.
+    ui_event_rect(g_windows[0]->id, (UI_RECT){100.0f, 100.0f, 200.0f, 150.0f});
+    frame(build_windows);
+    UI_BOX* corner = find_handle(g_windows[0], UI_CURSOR_RESIZE_NWSE, 1);
+    expect_should_not_be(0, corner);
+    // The cells around the handles let the pointer through, the handles don't.
+    const UI_BOX* cell = &g_context.boxes[corner->parent];
+    ui_html_css_build(cell, &g_context.boxes[cell->parent], css, sizeof(css));
+    expect_to_be_true(strstr(css, "pointer-events:none;") != 0);
+    ui_html_css_build(corner, cell, css, sizeof(css));
+    expect_to_be_true(strstr(css, "pointer-events:auto;") != 0);
+    expect_to_be_true(strstr(css, "cursor:nwse-resize;") != 0);
+    for (u32 drag = 0; drag < 2; ++drag) {
+        Vector2 before = g_sizes[0];
+        ui_event_rect(g_windows[0]->id, (UI_RECT){100.0f, 100.0f, before.x, before.y});
+        ui_event_press(corner->id, (Vector2){0});
+        ui_event_drag(corner->id, 10.0f, 5.0f);
+        frame(build_windows);
+        ui_event_drag(corner->id, 10.0f, 5.0f);
+        frame(build_windows);
+        expect_float_to_be(before.x + 20.0f, g_sizes[0].x);
+        expect_float_to_be(before.y + 10.0f, g_sizes[0].y);
+    }
+    widgets_end();
+    return true;
+}
+//END Windows
+
+//START Toasts
+static void build_nothing(void) {}
+
+static u32 toast_boxes(const UI_BOX** out_last) {
+    u32 count = 0;
+    for (u32 i = 1; i < g_context.box_capacity; ++i) {
+        const UI_BOX* box = &g_context.boxes[i];
+        if (box->id == UI_ID_NONE || !box->label || !strings_equal(box->label, "##toast")) continue;
+        count++;
+        if (out_last) *out_last = box;
+    }
+    return count;
+}
+
+static u8 ui_toasts(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    frame(build_nothing);
+    ui_toast(UI_TOAST_INFO, "One", 1.0f);
+    ui_toast(UI_TOAST_ERROR, "Two", 5.0f);
+    ui_toast(UI_TOAST_ERROR, "Two", 5.0f);  // the same again isn't shown twice
+    for (u32 i = 0; i < 20; ++i) frame(build_nothing);
+    const UI_BOX* last = 0;
+    expect_should_be(2, toast_boxes(&last));
+    // In the bottom right corner.
+    expect_to_be_true(last->rect.x + last->rect.w > 750.0f && last->rect.x + last->rect.w < 800.0f);
+    // The next frame is when the first one starts to fade.
+    f32 delay = ui_next_frame_delay();
+    expect_to_be_true(delay > 0.3f && delay < 1.0f);
+    for (u32 i = 0; i < 60; ++i) frame(build_nothing);
+    expect_should_be(1, toast_boxes(&last));
+    // The empty part of the corner doesn't take the pointer.
+    expect_to_be_false(ui_contains_point((Vector2){{{795.0f, 595.0f}}}));
+    click(build_nothing, last);
+    frame(build_nothing);
+    expect_should_be(0, toast_boxes(0));
+    // The oldest go when there are too many.
+    char text[16];
+    for (u32 i = 0; i < UI_MAX_TOASTS + 3; ++i) {
+        string_format(text, "Toast %u", i);
+        ui_toast(UI_TOAST_INFO, text, 5.0f);
+    }
+    expect_should_be(UI_MAX_TOASTS, g_context.toast_count);
+    expect_to_be_true(strings_equal(g_context.toasts[0].text, "Toast 3"));
+    widgets_end();
+    return true;
+}
+//END Toasts
+
+//START Scrolling
+static UI_BOX* g_area;
+static b8 g_rtl, g_row_clicked;
+
+static void build_area(void) {
+    g_area = ui_scroll_area_begin("area", 300.0f, 200.0f);
+    if (g_rtl) g_area->layout.direction = UI_DIRECTION_RTL;
+    for (u32 i = 0; i < 40; ++i) {
+        ui_push_id_u64(i);
+        ui_row_begin("row");
+        if (ui_button("Button")) g_row_clicked = true;
+        UI_BOX* wide = ui_label("wide");
+        wide->size[UI_AXIS_X] = UI_FIXED(900.0f);
+        ui_row_end();
+        ui_pop_id();
+    }
+    ui_scroll_end();
+}
+
+static u8 ui_scroll_both_ways(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    for (u32 rtl = 0; rtl < 2; ++rtl) {
+        g_rtl = rtl != 0;
+        frame(build_area);
+        frame(build_area);
+        expect_to_be_true(g_area->content_size[UI_AXIS_X] > 900.0f);
+        UI_SCROLLBAR bar, down;
+        expect_to_be_true(ui_scrollbar_get(g_area, UI_AXIS_X, &bar));
+        expect_to_be_true(ui_scrollbar_get(g_area, UI_AXIS_Y, &down));
+        // They don't cover each other.
+        expect_to_be_true(bar.track.x + bar.track.w <= down.track.x);
+        expect_to_be_true(down.track.y + down.track.h <= bar.track.y);
+        expect_should_be(g_rtl, bar.is_reversed);
+        // It starts where the text starts.
+        expect_to_be_true(yabs((g_rtl ? bar.track.x + bar.travel : bar.track.x) - bar.thumb.x) < 0.1f);
+        f32 y = bar.thumb.y + 4.0f, x = bar.thumb.x + bar.thumb.w * 0.5f, half = bar.travel * 0.5f;
+        press(build_area, x, y);
+        press(build_area, x + (g_rtl ? -half : half), y + 60.0f);
+        expect_to_be_true(yabs(g_area->scroll[UI_AXIS_X] - bar.max_scroll * 0.5f) < 1.0f);
+        expect_float_to_be(0.0f, g_area->scroll[UI_AXIS_Y]);
+        press(build_area, x + (g_rtl ? -2000.0f : 2000.0f), y);
+        expect_to_be_true(yabs(g_area->scroll[UI_AXIS_X] - bar.max_scroll) < 0.1f);
+        release(build_area);
+        g_area->scroll[UI_AXIS_X] = 0.0f;
+    }
+    g_rtl = false;
+    widgets_end();
+    return true;
+}
+
+// Moves a finger by steps of (dx, dy) and lifts it.
+static void flick(f32 x, f32 y, f32 dx, f32 dy, u32 steps) {
+    press(build_area, x, y);
+    for (u32 i = 1; i <= steps; ++i) press(build_area, x + dx * (f32)i, y + dy * (f32)i);
+    release(build_area);
+}
+
+static u8 ui_touch_fling(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_rtl = g_row_clicked = false;
+    g_pointer.pointer_is_touch = true;
+    frame(build_area);
+    frame(build_area);
+    // It goes on after the finger is gone, slower and slower, and stops.
+    flick(100.0f, 180.0f, 0.0f, -10.0f, 8);
+    f32 at_release = g_area->scroll[UI_AXIS_Y];
+    expect_to_be_true(at_release >= 80.0f);
+    expect_float_to_be(0.0f, g_area->scroll[UI_AXIS_X]);
+    expect_float_to_be(0.0f, ui_next_frame_delay());
+    g_pointer.pointer_present = false;
+    frame(build_area);
+    f32 first = g_area->scroll[UI_AXIS_Y] - at_release;
+    expect_to_be_true(first > 2.0f);
+    for (u32 i = 0; i < 400; ++i) frame(build_area);
+    f32 end = g_area->scroll[UI_AXIS_Y];
+    expect_to_be_true(end > at_release + 50.0f);
+    expect_should_be(UI_ID_NONE, g_context.fling_id);
+    frame(build_area);
+    expect_float_to_be(end, g_area->scroll[UI_AXIS_Y]);
+
+    // Sideways.
+    flick(250.0f, 100.0f, -10.0f, 1.0f, 8);
+    for (u32 i = 0; i < 10; ++i) frame(build_area);
+    expect_to_be_true(g_area->scroll[UI_AXIS_X] > 85.0f);
+    expect_float_to_be(end, g_area->scroll[UI_AXIS_Y]);
+    for (u32 i = 0; i < 400; ++i) frame(build_area);
+
+    // A tap while it moves stops it, and clicks nothing.
+    g_area->scroll[UI_AXIS_X] = 0.0f;
+    flick(40.0f, 180.0f, 0.0f, -10.0f, 8);
+    frame(build_area);
+    press(build_area, 40.0f, 100.0f);
+    f32 caught = g_area->scroll[UI_AXIS_Y];
+    release(build_area);
+    for (u32 i = 0; i < 5; ++i) frame(build_area);
+    expect_float_to_be(caught, g_area->scroll[UI_AXIS_Y]);
+    expect_to_be_false(g_row_clicked);
+
+    // A finger that rests before it is lifted leaves it where it is.
+    press(build_area, 100.0f, 180.0f);
+    for (u32 i = 1; i <= 8; ++i) press(build_area, 100.0f, 180.0f - 10.0f * (f32)i);
+    f32 rested = g_area->scroll[UI_AXIS_Y];
+    g_pointer.delta_time = 0.5f;
+    release(build_area);
+    g_pointer.delta_time = 0.016f;
+    frame(build_area);
+    expect_float_to_be(rested, g_area->scroll[UI_AXIS_Y]);
+    widgets_end();
+    return true;
+}
+//END Scrolling
+
+//START Menus
+static const char* g_chosen;
+static UI_ID g_file_id, g_open_item;
+static b8 g_file_shown, g_edit_shown, g_recent_shown;
+static UI_BOX *g_file, *g_edit, *g_new, *g_recent, *g_recent_first, *g_copy;
+
+static void build_menus(void) {
+    ui_menu_bar_begin("bar");
+    g_file_id = ui_id_from_label("File");
+    g_file_shown = ui_submenu_begin("File");
+    if (g_file_shown) {
+        if (ui_menu_item_ex("New", &(UI_MENU_ITEM_CONFIG){.shortcut = "Ctrl+N"})) g_chosen = "New";
+        g_new = ui_last_box();
+        g_recent_shown = ui_submenu_begin("Recent");
+        if (g_recent_shown) {
+            if (ui_menu_item("one.scene")) g_chosen = "one.scene";
+            g_recent_first = ui_last_box();
+            ui_submenu_end();
+        }
+        g_open_item = ui_id_from_label("Recent");
+        if (ui_menu_item_ex("Export", &(UI_MENU_ITEM_CONFIG){.is_disabled = true})) g_chosen = "Export";
+        ui_submenu_end();
+    } else {
+        g_recent_shown = false;
+    }
+    g_edit_shown = ui_submenu_begin("Edit");
+    if (g_edit_shown) {
+        if (ui_menu_item("Copy")) g_chosen = "Copy";
+        g_copy = ui_last_box();
+        ui_submenu_end();
+    }
+    ui_menu_bar_end();
+    UI_BOX* bar = ui_box_root();
+    bar = &g_context.boxes[bar->first_child];
+    g_file = &g_context.boxes[g_context.boxes[bar->first_child].first_child];
+    g_edit = &g_context.boxes[g_context.boxes[g_context.boxes[bar->first_child].next_sibling].first_child];
+    const UI_BOX* recent = ui_box_from_id(g_open_item);
+    g_recent = recent ? &g_context.boxes[recent->first_child] : 0;
+}
+
+static void rest_on(const UI_BOX* box, u32 frames) {
+    point_at(box->rect.x + box->rect.w * 0.5f, box->rect.y + box->rect.h * 0.5f);
+    for (u32 i = 0; i < frames; ++i) frame(build_menus);
+}
+
+static void key(E_UI_KEY code) {
+    ui_event_key(code, 0);
+    frame(build_menus);
+    frame(build_menus);
+}
+
+static u8 ui_menus_with_pointer(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_chosen = 0;
+    frame(build_menus);
+    // Pointing isn't enough until a menu is open.
+    rest_on(g_file, 30);
+    expect_to_be_false(g_file_shown);
+    click(build_menus, g_file);
+    frame(build_menus);
+    expect_to_be_true(g_file_shown);
+    expect_to_be_true(g_new->rect.y >= g_file->rect.y + g_file->rect.h);
+    rest_on(g_edit, 2);
+    expect_to_be_true(!g_file_shown && g_edit_shown);
+    rest_on(g_file, 2);
+    expect_to_be_true(g_file_shown && !g_edit_shown);
+    // A submenu opens beside its item after a moment, and stays while the pointer is in it.
+    rest_on(g_recent, 2);
+    expect_to_be_false(g_recent_shown);
+    expect_to_be_true(ui_next_frame_delay() < 0.3f);
+    rest_on(g_recent, 15);
+    expect_to_be_true(g_recent_shown);
+    expect_to_be_true(g_recent_first->rect.x >= g_recent->rect.x + g_recent->rect.w - 1.0f);
+    rest_on(g_new, 3);  // crossing another item on the way
+    expect_to_be_true(g_recent_shown);
+    rest_on(g_recent_first, 30);
+    expect_to_be_true(g_recent_shown);
+    click(build_menus, g_recent_first);
+    expect_to_be_true(g_chosen && strings_equal(g_chosen, "one.scene"));
+    frame(build_menus);
+    expect_to_be_false(g_file_shown);
+    expect_should_be(0, g_context.popup_depth);
+    // Resting on another item closes the submenu; a press outside closes everything.
+    click(build_menus, g_file);
+    frame(build_menus);
+    rest_on(g_recent, 15);
+    expect_to_be_true(g_recent_shown);
+    rest_on(g_new, 15);
+    expect_to_be_true(!g_recent_shown && g_file_shown);
+    rest_on(g_recent, 15);
+    press(build_menus, 700.0f, 500.0f);
+    release(build_menus);
+    expect_should_be(0, g_context.popup_depth);
+    // A second click on the bar closes the menu.
+    click(build_menus, g_file);
+    click(build_menus, g_file);
+    frame(build_menus);
+    expect_to_be_false(g_file_shown);
+    widgets_end();
+    return true;
+}
+
+static u8 ui_menus_with_keys(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_chosen = 0;
+    frame(build_menus);
+    key(UI_KEY_TAB);
+    expect_should_be(g_file->id, ui_focus_get());
+    key(UI_KEY_DOWN);
+    expect_to_be_true(g_file_shown);
+    expect_should_be(g_new->id, ui_focus_get());
+    // Down to the submenu, into it, and back out.
+    key(UI_KEY_DOWN);
+    expect_should_be(g_recent->id, ui_focus_get());
+    key(UI_KEY_RIGHT);
+    expect_to_be_true(g_recent_shown);
+    expect_should_be(g_recent_first->id, ui_focus_get());
+    key(UI_KEY_LEFT);
+    expect_to_be_true(!g_recent_shown && g_file_shown);
+    expect_should_be(g_recent->id, ui_focus_get());
+    // Around the bar.
+    key(UI_KEY_UP);
+    key(UI_KEY_RIGHT);
+    expect_to_be_true(g_edit_shown && !g_file_shown);
+    expect_should_be(g_copy->id, ui_focus_get());
+    key(UI_KEY_LEFT);
+    expect_to_be_true(g_file_shown && !g_edit_shown);
+    key(UI_KEY_LEFT);
+    expect_to_be_true(g_edit_shown);
+    ui_event_key(UI_KEY_ENTER, 0);
+    frame(build_menus);
+    expect_to_be_true(g_chosen && strings_equal(g_chosen, "Copy"));
+    expect_should_be(0, g_context.popup_depth);
+    widgets_end();
+    return true;
+}
+
+static u8 ui_html_menus(void) {
+    widgets_begin(UI_BACKEND_RENDERED);  // the events are the same, and here there is a layout
+    frame(build_menus);
+    ui_event_click(g_file->id);
+    frame(build_menus);
+    expect_to_be_true(g_file_shown);
+    ui_event_hover(g_edit->id);
+    frame(build_menus);
+    frame(build_menus);
+    expect_to_be_true(g_edit_shown && !g_file_shown);
+    ui_event_box_key(g_copy->id, UI_KEY_RIGHT);
+    frame(build_menus);
+    frame(build_menus);
+    expect_to_be_true(g_file_shown);
+    ui_event_hover(UI_ID_NONE);
+    ui_event_box_key(g_recent->id, UI_KEY_RIGHT);
+    frame(build_menus);
+    frame(build_menus);
+    expect_to_be_true(g_recent_shown);
+    ui_event_popup_cancel();
+    frame(build_menus);
+    expect_to_be_true(!g_recent_shown && g_file_shown);
+    ui_event_box_key(g_recent->id, UI_KEY_RIGHT);
+    frame(build_menus);
+    ui_event_outside_click();
+    frame(build_menus);
+    expect_to_be_false(g_file_shown);
+    widgets_end();
+    return true;
+}
+//END Menus
+
+//START Combo
+static i32 g_fruit;
+static UI_BOX* g_combo;
+
+static void build_combo(void) {
+    static const char* const fruits[] = {"Apple", "Banana", "Cherry", "Grape", "Orange", "Pineapple"};
+    ui_combo("fruit", &g_fruit, fruits, 6);
+    g_combo = ui_last_box();
+}
+
+static void type(const char* text) {
+    for (; *text; ++text) ui_event_char((u32)*text);
+    frame(build_combo);
+}
+
+static u8 ui_combo_filter(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_fruit = 1;
+    frame(build_combo);
+    click(build_combo, g_combo);
+    frame(build_combo);
+    expect_should_be(1, g_context.popup_depth);
+    type("APP");  // Apple, Pineapple
+    ui_event_key(UI_KEY_DOWN, 0);
+    ui_event_key(UI_KEY_ENTER, 0);
+    frame(build_combo);
+    frame(build_combo);
+    expect_should_be(5, g_fruit);
+    expect_should_be(0, g_context.popup_depth);
+    // Nothing matches: Enter does nothing. Escape leaves it as it was.
+    click(build_combo, g_combo);
+    frame(build_combo);
+    type("zzz");
+    ui_event_key(UI_KEY_ENTER, 0);
+    frame(build_combo);
+    expect_should_be(5, g_fruit);
+    ui_event_key(UI_KEY_ESCAPE, 0);
+    frame(build_combo);
+    frame(build_combo);
+    expect_should_be(0, g_context.popup_depth);
+    expect_should_be(5, g_fruit);
+    widgets_end();
+    return true;
+}
+//END Combo
+
+//START Table and list
+static UI_TABLE_STATE g_table;
+static UI_BOX *g_table_box, *g_table_row;
+static UI_VLIST_RANGE g_rows;
+static i32 g_table_clicked;
+
+static void build_table(void) {
+    static const UI_TABLE_COLUMN columns[] = {{"Name", 200.0f, true, 0}, {"Size", 100.0f, true, 0}, {"Note", 300.0f, false, 0}};
+    UI_BOX* column = ui_column_begin("column");
+    column->size[UI_AXIS_X] = UI_FIXED(400.0f);
+    g_rows = ui_table_begin("table", &g_table, columns, 3, 1000, 200.0f);
+    for (u32 i = g_rows.first; i < g_rows.last; ++i) {
+        if (ui_table_row_begin(i, false).clicked) g_table_clicked = (i32)i;
+        if (i == g_rows.first) g_table_row = ui_box_parent();
+        ui_table_cell("a");
+        ui_table_cell("b");
+        ui_table_cell("c");
+        ui_table_row_end();
+    }
+    ui_table_end();
+    ui_column_end();
+}
+
+// The box with a label, the number-th of them in the order of their place in memory.
+static UI_BOX* find_label(const char* label, u32 number) {
+    for (u32 i = 1; i < g_context.box_capacity; ++i) {
+        UI_BOX* box = &g_context.boxes[i];
+        if (box->id != UI_ID_NONE && box->label && strings_equal(box->label, label) && number-- == 0) return box;
+    }
+    return 0;
+}
+
+// The handle or title over a point.
+static UI_BOX* find_at(const char* label, f32 x) {
+    for (u32 i = 0;; ++i) {
+        UI_BOX* box = find_label(label, i);
+        if (!box || (x >= box->rect.x && x < box->rect.x + box->rect.w)) return box;
+    }
+}
+
+static u8 ui_table_sort_and_resize(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_table = (UI_TABLE_STATE){0};
+    g_table_clicked = -1;
+    frame(build_table);
+    frame(build_table);
+    expect_should_be(-1, g_table.sort_column);
+    expect_to_be_true(g_rows.last - g_rows.first < 20);
+    const f32 left = g_table_row->rect.x;
+    // A title sorts, the second time the other way round. One that can't sort doesn't.
+    click(build_table, find_at("##button", left + 50.0f));
+    expect_should_be(0, g_table.sort_column);
+    expect_to_be_false(g_table.is_descending);
+    click(build_table, find_at("##button", left + 50.0f));
+    expect_to_be_true(g_table.is_descending);
+    click(build_table, find_at("##button", left + 250.0f));
+    expect_should_be(1, g_table.sort_column);
+    expect_to_be_false(g_table.is_descending);
+    frame(build_table);
+    expect_to_be_false(g_table.sort_changed);
+
+    // The line between two titles resizes the first, from either side of the line, and doesn't sort.
+    const f32 y = find_at("##button", left + 50.0f)->rect.y + 5.0f;
+    for (i32 side = -1; side <= 1; side += 2) {
+        f32 width = g_table.widths[0];
+        press(build_table, left + width + 2.0f * (f32)side, y);
+        press(build_table, left + width + 2.0f * (f32)side + 30.0f, y);
+        release(build_table);
+        frame(build_table);
+        expect_float_to_be(width + 30.0f, g_table.widths[0]);
+        expect_float_to_be(100.0f, g_table.widths[1]);
+        expect_should_be(1, g_table.sort_column);
+    }
+    press(build_table, left + g_table.widths[0], y);
+    press(build_table, left - 500.0f, y);
+    release(build_table);
+    expect_to_be_true(g_table.widths[0] >= 20.0f && g_table.widths[0] < 60.0f);
+    g_table.widths[0] = 200.0f;
+
+    // The titles follow the rows sideways.
+    UI_BOX* rows = find_label("##rows", 0);
+    rows->scroll[UI_AXIS_X] = 80.0f;
+    frame(build_table);
+    frame(build_table);
+    expect_float_to_be(left - 80.0f, g_table_row->rect.x);
+    expect_float_to_be(g_table_row->rect.x, find_label("##titles", 0)->rect.x);
+    // Rows can be clicked, and scrolled to the last one.
+    click(build_table, g_table_row);
+    expect_should_be(0, g_table_clicked);
+    rows->scroll[UI_AXIS_Y] = 1000000.0f;
+    frame(build_table);
+    frame(build_table);
+    frame(build_table);
+    expect_should_be(1000, g_rows.last);
+    widgets_end();
+    return true;
+}
+
+static f32 g_heights[1000];
+static UI_VLIST_RANGE g_list;
+static f32 g_first_top;
+
+static f32 list_height(u32 row) { return 20.0f + (f32)(row % 5) * 17.0f; }
+
+static void build_list(void) {
+    g_list = ui_list_begin("list", g_heights, 1000, 30.0f, 200.0f);
+    for (u32 i = g_list.first; i < g_list.last; ++i) {
+        UI_BOX* row = ui_list_row_begin(i);
+        UI_BOX* inside = ui_box_make("inside", 0);
+        inside->size[UI_AXIS_X] = UI_GROW(1);
+        inside->size[UI_AXIS_Y] = UI_FIXED(list_height(i));
+        if (i == g_list.first) g_first_top = row->rect.y;
+        ui_list_row_end();
+    }
+    ui_list_end();
+}
+
+static const UI_BOX* list_box(void) { return find_label("list", 0); }
+
+static u8 ui_list_of_different_heights(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    for (u32 i = 0; i < 1000; ++i) g_heights[i] = 0.0f;
+    frame(build_list);
+    expect_float_to_be(0.0f, ui_next_frame_delay());  // measured in the next frame
+    for (u32 i = 0; i < 5; ++i) frame(build_list);
+    expect_to_be_false(ui_next_frame_delay() == 0.0f);
+    expect_float_to_be(list_height(3), g_heights[3]);
+    expect_float_to_be(0.0f, g_heights[900]);
+    // Go down in steps: every row that can be seen is built, one below the other.
+    for (u32 step = 0; step < 40; ++step) {
+        UI_BOX* box = (UI_BOX*)list_box();
+        box->scroll[UI_AXIS_Y] += 150.0f;
+        frame(build_list);
+        frame(build_list);
+        frame(build_list);
+        f32 top = 0.0f;
+        for (u32 i = 0; i < g_list.first; ++i) top += g_heights[i] > 0.0f ? g_heights[i] : 30.0f;
+        f32 bottom = top;
+        for (u32 i = g_list.first; i < g_list.last; ++i) bottom += g_heights[i];
+        expect_to_be_true(top <= box->scroll[UI_AXIS_Y]);
+        expect_to_be_true(bottom >= box->scroll[UI_AXIS_Y] + 180.0f);
+        expect_to_be_true(g_list.last - g_list.first < 20);
+    }
+    // To the end, which moves down while its rows are measured.
+    for (u32 i = 0; i < 12; ++i) {
+        if (i < 6) ((UI_BOX*)list_box())->scroll[UI_AXIS_Y] = 1000000.0f;
+        frame(build_list);
+    }
+    expect_should_be(1000, g_list.last);
+    widgets_end();
+    return true;
+}
+//END Table and list
+
+//START Docking
+static UI_DOCK_SPACE g_dock;
+static u32 g_drawn[8];  // how often each pane was drawn in the last frame
+static b8 g_dock_can_close;
+
+static void draw_pane(u32 pane, void* user_data) {
+    (void)user_data;
+    g_drawn[pane]++;
+    UI_BOX* box = ui_box_begin("content", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
+    box->size[UI_AXIS_X] = box->size[UI_AXIS_Y] = UI_GROW(1);
+    ui_box_make("tall", 0)->size[UI_AXIS_Y] = UI_FIXED(2000.0f);
+    ui_box_end();
+}
+
+static void build_dock(void) {
+    static const char* const titles[] = {"One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"};
+    for (u32 i = 0; i < 8; ++i) g_drawn[i] = 0;
+    b8 is_html = g_context.config.default_backend == UI_BACKEND_HTML && ui_html_scope_begin();
+    ui_dock_render_ex(&g_dock, "dock", &(UI_DOCK_CONFIG){.titles = titles, .draw_pane = draw_pane, .can_move = true, .can_close = g_dock_can_close});
+    if (is_html) ui_html_scope_end();
+}
+
+// 0 and 1 in tabs on the left, 2 on the right.
+static void dock_begin(E_UI_BACKEND backend) {
+    widgets_begin(backend);
+    g_dock_can_close = true;
+    u32 left, right;
+    ui_dock_init(&g_dock);
+    ui_dock_split(&g_dock, g_dock.root, UI_AXIS_X, 0.5f, &left, &right);
+    ui_dock_add_tab(&g_dock, left, 0);
+    ui_dock_add_tab(&g_dock, left, 1);
+    ui_dock_add_tab(&g_dock, right, 2);
+    frame(build_dock);
+    frame(build_dock);
+}
+
+static UI_BOX* dock_box(u64 key, const char* label) {
+    ui_push_id_absolute(find_label("dock", 0)->id);
+    ui_push_id_u64(key);
+    UI_BOX* box = ui_box_from_id(ui_id_from_label(label));
+    ui_pop_id();
+    ui_pop_id();
+    return box;
+}
+
+static UI_BOX* tab_box(u32 pane) { return dock_box(0x100000000ull | pane, "##tab"); }
+static UI_RECT pane_rect(u32 pane) { return dock_box(ui_dock_find(&g_dock, pane), "##pane")->rect; }
+
+static b8 drag_tab(u32 pane, f32 x, f32 y) {
+    UI_RECT tab = tab_box(pane)->rect;
+    press(build_dock, tab.x + 8.0f, tab.y + tab.h * 0.5f);
+    press(build_dock, tab.x + 30.0f, tab.y + 40.0f);
+    press(build_dock, x, y);
+    expect_should_not_be(0, find_label("##dock_tab", 0));
+    release(build_dock);
+    frame(build_dock);
+    frame(build_dock);
+    return true;
+}
+
+static u8 ui_dock_tree(void) {
+    UI_DOCK_SPACE dock;
+    ui_dock_init(&dock);
+    for (u32 i = 0; i < 3; ++i) expect_to_be_true(ui_dock_place(&dock, i, dock.root, UI_DOCK_CENTER, UI_DOCK_MAX_TABS));
+    // Next to the others, on each side.
+    const u32 middle = dock.root;
+    expect_to_be_true(ui_dock_place(&dock, 1, middle, UI_DOCK_LEFT, 0));
+    expect_should_be(UI_DOCK_SPLIT_X, dock.nodes[dock.root].type);
+    expect_should_be(middle, dock.nodes[dock.root].right);
+    expect_to_be_true(ui_dock_place(&dock, 2, middle, UI_DOCK_BOTTOM, 0));
+    expect_should_be(middle, ui_dock_find(&dock, 0));
+    expect_should_be(1, dock.nodes[middle].tab_count);
+    expect_to_be_false(ui_dock_place(&dock, 0, middle, UI_DOCK_TOP, 0));  // next to itself
+    // Closing one leaves its place to the other side.
+    ui_dock_close(&dock, 1);
+    expect_should_be(UI_DOCK_NONE, ui_dock_find(&dock, 1));
+    expect_should_be(UI_DOCK_SPLIT_Y, dock.nodes[dock.root].type);
+    ui_dock_close(&dock, 0);
+    expect_should_be(dock.root, ui_dock_find(&dock, 2));
+    ui_dock_close(&dock, 2);
+    expect_should_be(0, dock.nodes[dock.root].tab_count);
+    expect_to_be_true(ui_dock_show(&dock, 5));
+    expect_should_be(dock.root, ui_dock_find(&dock, 5));
+    // Nodes are used again: this would run out of 64.
+    for (u32 i = 0; i < 300; ++i) {
+        expect_to_be_true(ui_dock_place(&dock, 6, ui_dock_find(&dock, 5), (E_UI_DOCK_SIDE)(UI_DOCK_LEFT + i % 4), 0));
+        if (i % 3 == 0) expect_to_be_true(ui_dock_float(&dock, 6, (Vector2){{{10.0f, 20.0f}}}, (Vector2){{{300.0f, 200.0f}}}));
+        ui_dock_close(&dock, 6);
+        expect_should_be(0, dock.float_count);
+    }
+    expect_to_be_true(dock.node_count < 8);
+
+    // Windows are saved, and a layout without them can still be read. One with a loop can't.
+    expect_to_be_true(ui_dock_float(&dock, 7, (Vector2){{{10.0f, 20.0f}}}, (Vector2){{{300.0f, 200.0f}}}));
+    char text[1024];
+    ui_dock_serialize(&dock, text, sizeof(text));
+    UI_DOCK_SPACE copy;
+    expect_to_be_true(ui_dock_deserialize(&copy, text));
+    expect_should_be(1, copy.float_count);
+    expect_float_to_be(300.0f, copy.floats[0].size.x);
+    expect_should_be(copy.floats[0].root, ui_dock_find(&copy, 7));
+    expect_to_be_true(ui_dock_deserialize(&copy, "3 0\n1 0.5 0 1 2 0\n3 0.5 0 4294967295 4294967295 1 4\n3 0.5 0 4294967295 4294967295 0\n"));
+    expect_should_be(0, copy.float_count);
+    expect_should_be(1, ui_dock_find(&copy, 4));
+    expect_to_be_false(ui_dock_deserialize(&copy, "2 0\n1 0.5 0 1 1 0\n3 0.5 0 0 0 0\n"));
+    expect_to_be_false(ui_dock_deserialize(&copy, "2 0\n1 0.5 0 0 1 0\n3 0.5 0 0 0 0\n"));
+    return true;
+}
+
+static u8 ui_dock_dragging(void) {
+    dock_begin(UI_BACKEND_RENDERED);
+    expect_should_be(1, g_drawn[0]);
+    expect_should_be(0, g_drawn[1]);
+    // A click only selects.
+    click(build_dock, tab_box(1));
+    frame(build_dock);
+    expect_should_be(1, g_drawn[1]);
+    expect_should_be(1, g_dock.nodes[ui_dock_find(&g_dock, 1)].active_tab);
+
+    // Into the middle of the other pane, which keeps its place in the scrolled content.
+    UI_BOX* content = find_label("content", 0);
+    content->scroll[UI_AXIS_Y] = 300.0f;
+    frame(build_dock);
+    UI_RECT to = pane_rect(2);
+    expect_to_be_true(drag_tab(0, to.x + to.w * 0.5f, to.y + to.h * 0.5f));
+    expect_should_be(ui_dock_find(&g_dock, 2), ui_dock_find(&g_dock, 0));
+    expect_should_be(1, g_drawn[0]);
+    // To the lower side of the first one.
+    to = pane_rect(1);
+    expect_to_be_true(drag_tab(0, to.x + to.w * 0.5f, to.y + to.h * 0.95f));
+    expect_to_be_true(pane_rect(0).y > pane_rect(1).y + 100.0f);
+    expect_float_to_be(pane_rect(1).x, pane_rect(0).x);
+    // Before the only tab of another.
+    UI_RECT tab = tab_box(2)->rect;
+    expect_to_be_true(drag_tab(0, tab.x + 3.0f, tab.y + 5.0f));
+    expect_should_be(0, g_dock.nodes[ui_dock_find(&g_dock, 2)].tab_ids[0]);
+    // The order of the tabs.
+    tab = tab_box(2)->rect;
+    expect_to_be_true(drag_tab(0, tab.x + tab.w - 3.0f, tab.y + 5.0f));
+    expect_should_be(2, g_dock.nodes[ui_dock_find(&g_dock, 2)].tab_ids[0]);
+    expect_should_be(0, g_dock.nodes[ui_dock_find(&g_dock, 2)].tab_ids[1]);
+
+    // Out of the dock: a window. Its pane can be docked again.
+    expect_to_be_true(drag_tab(0, 400.0f, 598.0f + 50.0f));
+    expect_should_be(1, g_dock.float_count);
+    expect_to_be_true(g_dock.floats[0].position.y + g_dock.floats[0].size.y <= 600.0f);
+    expect_should_be(1, g_drawn[0]);
+    g_dock.floats[0].position = (Vector2){{{200.0f, 100.0f}}};
+    frame(build_dock);
+    frame(build_dock);
+    // What is in front counts: a pane in the window, not the one below it.
+    to = pane_rect(0);
+    expect_to_be_true(drag_tab(1, to.x + to.w * 0.5f, to.y + to.h * 0.5f));
+    expect_should_be(g_dock.floats[0].root, ui_dock_find(&g_dock, 1));
+    expect_should_be(g_dock.root, ui_dock_find(&g_dock, 2));
+    to = pane_rect(2);
+    expect_to_be_true(drag_tab(0, to.x + to.w * 0.98f, to.y + to.h * 0.5f));
+    expect_to_be_true(drag_tab(1, to.x + to.w * 0.01f, to.y + to.h * 0.5f));
+    expect_should_be(0, g_dock.float_count);
+    expect_to_be_true(pane_rect(1).x < pane_rect(2).x && pane_rect(2).x < pane_rect(0).x);
+
+    // Closing.
+    UI_BOX* close = 0;
+    for (u32 i = 0; (close = find_label("##close", i)) != 0; ++i) {
+        if (ui_box_is_inside(close->id, tab_box(2)->id)) break;
+    }
+    click(build_dock, close);
+    expect_should_be(UI_DOCK_NONE, ui_dock_find(&g_dock, 2));
+    widgets_end();
+    return true;
+}
+
+static u8 ui_html_dock(void) {
+    dock_begin(UI_BACKEND_HTML);
+    // The page reports where things are.
+    ui_event_rect(dock_box(ui_dock_find(&g_dock, 0), "##pane")->id, (UI_RECT){0.0f, 0.0f, 400.0f, 600.0f});
+    ui_event_rect(dock_box(ui_dock_find(&g_dock, 2), "##pane")->id, (UI_RECT){406.0f, 0.0f, 400.0f, 600.0f});
+    ui_event_rect(tab_box(0)->id, (UI_RECT){6.0f, 6.0f, 60.0f, 24.0f});
+    ui_event_rect(tab_box(1)->id, (UI_RECT){70.0f, 6.0f, 60.0f, 24.0f});
+    ui_event_rect(tab_box(2)->id, (UI_RECT){412.0f, 6.0f, 60.0f, 24.0f});
+    const UI_ID handle = g_context.boxes[tab_box(0)->first_child].id;
+    for (u32 cancelled = 2; cancelled-- > 0;) {
+        ui_event_press(handle, (Vector2){{{20.0f, 20.0f}}});
+        frame(build_dock);
+        expect_should_be(0, find_label("##dock_tab", 0));
+        ui_event_drag(handle, 500.0f, 200.0f);
+        frame(build_dock);
+        expect_should_not_be(0, find_label("##dock_tab", 0));
+        expect_float_to_be(406.0f, find_label("##dock_target", 0)->layout.float_offset.x);
+        ui_event_drag(handle, 60.0f, 100.0f);
+        ui_event_release(handle, cancelled != 0);
+        frame(build_dock);
+        expect_to_be_true((ui_dock_find(&g_dock, 0) == ui_dock_find(&g_dock, 1)) == (cancelled != 0));
+        frame(build_dock);
+        expect_should_be(0, find_label("##dock_tab", 0));
+    }
+    widgets_end();
+    return true;
+}
+//END Docking
+
+void ui_widget_register_tests() {
+    test_manager_register_test(ui_table_sort_and_resize, "UI table: sorting, column widths, scrolling");
+    test_manager_register_test(ui_list_of_different_heights, "UI list: rows of different heights");
+    test_manager_register_test(ui_dock_tree, "UI docking: moving and closing panes, saving windows");
+    test_manager_register_test(ui_dock_dragging, "UI docking: dragging tabs");
+    test_manager_register_test(ui_html_dock, "UI docking: dragging tabs on HTML");
+    test_manager_register_test(ui_menus_with_pointer, "UI menus: bar and submenus with the pointer");
+    test_manager_register_test(ui_menus_with_keys, "UI menus: with the keyboard");
+    test_manager_register_test(ui_html_menus, "UI menus: events from the page");
+    test_manager_register_test(ui_combo_filter, "UI dropdown with a filter");
+    test_manager_register_test(ui_small_controls, "UI widgets: radio, switch, section");
+    test_manager_register_test(ui_busy_controls_redraw, "UI widgets: something busy asks for frames");
+    test_manager_register_test(ui_window_order, "UI windows: the pressed one is in front");
+    test_manager_register_test(ui_window_resize, "UI windows: resizing by edges and corners");
+    test_manager_register_test(ui_html_windows, "UI windows: order and resizing on HTML");
+    test_manager_register_test(ui_toasts, "UI toasts: shown, faded, clicked");
+    test_manager_register_test(ui_scroll_both_ways, "UI scrolling: both ways, also right to left");
+    test_manager_register_test(ui_touch_fling, "UI touch: goes on scrolling, and is caught");
+}
+#endif  // YUI_YWMAA

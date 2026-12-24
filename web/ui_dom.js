@@ -21,19 +21,22 @@ Module['uiDom'] = (function () {
 
     // E_UI_HTML_OP
     const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6, OP_SET_THEME = 7,
-          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13, OP_SET_RUNS = 14;
+          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13, OP_SET_RUNS = 14, OP_FOCUS = 15;
     // UI_HTML_CREATE_* bits, next to the role
     const CREATE_MULTILINE = 0x100, CREATE_NUMBER = 0x200;
     // E_UI_HTML_EVENT
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
           EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11, EVENT_WHEEL = 12,
-          EVENT_EXTRA_CLICK = 13, EVENT_CONTEXT_MENU = 14, EVENT_STEP = 15;
+          EVENT_EXTRA_CLICK = 13, EVENT_CONTEXT_MENU = 14, EVENT_STEP = 15, EVENT_PRESS = 16, EVENT_HOVER = 17, EVENT_KEY = 18,
+          EVENT_POPUP_CANCEL = 19, EVENT_RELEASE = 20;
+    // E_UI_KEY
+    const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 3, ArrowDown: 4 }, KEY_ENTER = 9;
     // E_UI_EXTRA_CLICK
     const EXTRA_RIGHT = 0, EXTRA_MIDDLE = 1, EXTRA_DOUBLE = 2;
     // E_UI_BOX_FLAGS
-    const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200, FLAG_CONTEXT_MENU = 0x800, FLAG_READ_ONLY = 0x2000;
+    const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200, FLAG_CONTEXT_MENU = 0x800, FLAG_READ_ONLY = 0x2000, FLAG_WINDOW = 0x8000;
     // E_UI_FLOAT_ANCHOR, in the flags from this bit up (UI_HTML_FLAGS_ANCHOR_SHIFT)
-    const ANCHOR_SHIFT = 16, ANCHOR_BELOW = 1;
+    const ANCHOR_SHIFT = 16, ANCHOR_BELOW = 1, ANCHOR_WINDOW = 2, ANCHOR_BESIDE = 3;
     // E_UI_ROLE
     const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6, ROLE_CUSTOM = 7, ROLE_VIEWPORT = 8;
 
@@ -47,7 +50,7 @@ Module['uiDom'] = (function () {
 
     const css = `
 #ui-root {
-    --ui-font: system-ui, "Noto Sans", "Noto Sans Arabic", "Segoe UI", sans-serif;
+    --ui-font: "ui-icons", system-ui, "Noto Sans", "Noto Sans Arabic", "Segoe UI", sans-serif;
     --ui-focus-ring: #6ea8fe;
     --ui-accent: #4c8ff5;
     --ui-tooltip-bg: rgba(13, 15, 20, 0.96);
@@ -59,8 +62,10 @@ Module['uiDom'] = (function () {
 #ui-root > * { pointer-events: auto; }
 .ui-box { all: unset; box-sizing: border-box; position: relative; display: flex; flex-direction: column; font: inherit; color: inherit; }
 .ui-box[popover] { margin: 0; right: auto; bottom: auto; pointer-events: auto; }
+[data-ui-draggable] { touch-action: none; }
 .ui-text { user-select: text; -webkit-user-select: text; unicode-bidi: plaintext; }
 .ui-button { cursor: pointer; user-select: none; -webkit-user-select: none; unicode-bidi: plaintext; text-align: start; transition: background-color 120ms ease, border-color 120ms ease, filter 120ms ease, opacity 120ms ease; }
+.ui-button .ui-text { user-select: none; -webkit-user-select: none; pointer-events: none; }
 .ui-button:hover { filter: brightness(1.25); }
 .ui-button:active { filter: brightness(0.85); }
 .ui-button:disabled { opacity: 0.5; cursor: default; filter: none; }
@@ -74,6 +79,7 @@ Module['uiDom'] = (function () {
 .ui-checkbox input[type="checkbox"] { all: revert; margin: 0; width: 16px; height: 16px; accent-color: var(--ui-accent); cursor: pointer; }
 .ui-slider { all: revert; margin: 0; accent-color: var(--ui-accent); cursor: pointer; height: 22px; }
 .ui-box::-webkit-scrollbar { width: 8px; height: 8px; }
+.ui-box::-webkit-scrollbar-corner { background: transparent; }
 .ui-box::-webkit-scrollbar-track { background: var(--ui-scrollbar-track, rgba(255,255,255,0.05)); border-radius: 4px; }
 .ui-box::-webkit-scrollbar-thumb { background: var(--ui-scrollbar-thumb, rgba(255,255,255,0.25)); border-radius: 4px; }
 .ui-image { object-fit: contain; user-select: none; -webkit-user-drag: none; }
@@ -108,6 +114,7 @@ Module['uiDom'] = (function () {
         document.addEventListener('pointermove', onPointerTrack, { passive: true });
         document.addEventListener('pointerdown', onPointerDown, { passive: true });
         document.addEventListener('pointerup', onPointerUp, { passive: true });
+        document.addEventListener('pointercancel', onPointerUp, { passive: true });
         document.addEventListener('pointerleave', onPointerLeave, { passive: true });
         root.addEventListener('scroll', placePopups, { capture: true, passive: true });
         window.addEventListener('blur', onPointerUp);
@@ -119,12 +126,28 @@ Module['uiDom'] = (function () {
 
     function onPointerTrack(e) {
         pointerOver = !!root && e.target !== root && root.contains(e.target);
+        hoverUpdate(e);
         if (dragHandle) {
             const dx = e.clientX - dragLastX, dy = e.clientY - dragLastY;
             dragLastX = e.clientX;
             dragLastY = e.clientY;
             if (dx || dy) pushFloatEvent(EVENT_DRAG, dragHandle, dx, dy);
         }
+    }
+
+    // Menus open and close as the pointer moves over their items.
+    let hoverHandle = 0;
+
+    function hoverUpdate(e) {
+        const button = placed.size && e.pointerType !== 'touch' && e.target.closest ? e.target.closest('.ui-button') : null;
+        const handle = button && root.contains(button) ? button._uiHandle : 0;
+        if (handle === hoverHandle) return;
+        hoverHandle = handle;
+        pushEvent(EVENT_HOVER, handle);
+    }
+
+    function pushKey(el, key) {
+        pushEventBytes(EVENT_KEY, el._uiHandle, new Uint8Array([key, 0, 0, 0]));
     }
 
     function onPointerDown(e) {
@@ -134,23 +157,33 @@ Module['uiDom'] = (function () {
         // doesn't take focus from the UI element itself.
         if (root && !pointerOver && root.contains(document.activeElement)) document.activeElement.blur();
         const dragEl = e.target && e.target.closest ? e.target.closest('[data-ui-draggable="1"]') : null;
-        if (dragEl && root && root.contains(dragEl) && !e.target.closest('.ui-button')) {
+        const pressedButton = dragEl ? e.target.closest('.ui-button') : null;
+        if (dragEl && root && root.contains(dragEl) && (!pressedButton || pressedButton === dragEl)) {
+            // Where things are is only reported when their size changes, and a drag may be over any of them.
+            for (const el of observed) pushRect(el);
             dragHandle = dragEl._uiHandle || 0;
             dragLastX = e.clientX;
             dragLastY = e.clientY;
         }
+        pushPress(e.target, e.clientX, e.clientY);
         // Dismiss open popups/dropdowns when clicking outside explicit [data-ui-popup] elements.
         if (root && root.querySelector('[data-ui-popup="1"]')) {
             const inPopup = e.target && e.target.closest && e.target.closest('[data-ui-popup="1"]');
-            // The parent of a popup placed below it holds the button that toggles it.
+            // The parent of a popup placed next to it holds the button that toggles it.
             let inOwner = false;
             for (const el of placed) {
-                if (el._uiAnchor === ANCHOR_BELOW && el.parentElement && el.parentElement.contains(e.target)) inOwner = true;
+                if (el._uiAnchor !== ANCHOR_WINDOW && el.parentElement && el.parentElement.contains(e.target)) inOwner = true;
             }
             if (!inOwner && !inPopup) {
                 pushEvent(EVENT_OUTSIDE_CLICK, 0);
             }
         }
+    }
+
+    // Brings the window to the front. A drag also starts with it.
+    function pushPress(target, x, y) {
+        const el = target && target.closest && root ? target.closest('[data-ui-draggable="1"],[data-ui-window="1"]') : null;
+        if (el && root.contains(el)) pushFloatEvent(EVENT_PRESS, el._uiHandle, x, y);
     }
 
     // Popups anchored to their parent or the window. They go in the browser's top layer, which no
@@ -175,6 +208,8 @@ Module['uiDom'] = (function () {
                 continue;
             }
             if (el.showPopover && !el.matches(':popover-open')) el.showPopover();
+            // As wide as the button it belongs to, at least. C doesn't know that width.
+            if (el._uiAnchor === ANCHOR_BELOW) el.style.minWidth = Math.min(parent.offsetWidth, innerWidth) + 'px';
             const w = el.offsetWidth, h = el.offsetHeight;
             const offset = el._uiOffset || [0, 0];
             let x = offset[0], y = offset[1];
@@ -185,12 +220,22 @@ Module['uiDom'] = (function () {
                 const above = r.top - offset[1] - h;
                 if (y + h > innerHeight && above >= 0) y = above;
             }
+            if (el._uiAnchor === ANCHOR_BESIDE) {
+                const r = parent.getBoundingClientRect();
+                const right = r.right + offset[0], left = r.left - offset[0] - w;
+                const fitsRight = right + w <= innerWidth, fitsLeft = left >= 0;
+                const rtl = getComputedStyle(parent).direction === 'rtl';
+                x = rtl ? (fitsLeft || !fitsRight ? left : right) : (fitsRight || !fitsLeft ? right : left);
+                y = r.top + offset[1];
+            }
             el.style.left = Math.max(0, Math.min(x, innerWidth - w)) + 'px';
             el.style.top = Math.max(0, Math.min(y, innerHeight - h)) + 'px';
         }
     }
 
-    function onPointerUp() {
+    function onPointerUp(e) {
+        // Also when the window loses focus: then what was dragged stays where it was.
+        if (dragHandle) pushEventBytes(EVENT_RELEASE, dragHandle, new Uint8Array([e.type === 'pointerup' ? 0 : 1, 0, 0, 0]));
         dragHandle = 0;
     }
 
@@ -214,7 +259,7 @@ Module['uiDom'] = (function () {
     }
 
     function pushEventBytes(type, handle, bytes) {
-        if (!eventsPointer || (!handle && type !== EVENT_OUTSIDE_CLICK && type !== EVENT_WHEEL)) return;
+        if (!eventsPointer || (!handle && type !== EVENT_OUTSIDE_CLICK && type !== EVENT_WHEEL && type !== EVENT_HOVER && type !== EVENT_POPUP_CANCEL)) return;
         const length = bytes ? bytes.length : 0;
         const words = 3 + ((length + 3) >> 2);
         const heap = HEAPU32, base = eventsPointer >> 2;
@@ -302,7 +347,8 @@ Module['uiDom'] = (function () {
     function onScroll(e) {
         const el = e.target;
         if (el && el._uiHandle && root.contains(el)) {
-            pushFloatEvent(EVENT_SCROLL, el._uiHandle, el.scrollLeft || 0, el.scrollTop || 0);
+            el._uiScroll = [el.scrollLeft || 0, el.scrollTop || 0];
+            pushFloatEvent(EVENT_SCROLL, el._uiHandle, el._uiScroll[0], el._uiScroll[1]);
         }
     }
 
@@ -331,6 +377,8 @@ Module['uiDom'] = (function () {
     }
 
     function onFocus(e) {
+        const win = e.target.closest('[data-ui-window="1"]');
+        if (win) pushFloatEvent(EVENT_PRESS, win._uiHandle, 0, 0);
         const el = inputOf(e);
         if (!el) return;
         el._uiValueAtFocus = el.value;
@@ -346,6 +394,17 @@ Module['uiDom'] = (function () {
     let focusBeforePopup = null;
 
     function onPopupKey(e) {
+        const key = KEYS[e.key], target = e.target;
+        if (key && target.closest && root.contains(target)) {
+            const isUpOrDown = e.key === 'ArrowUp' || e.key === 'ArrowDown';
+            const button = target.closest('.ui-button');
+            if (button && (!isUpOrDown || !placed.size)) pushKey(button, key);
+            // The text field of a dropdown with a filter.
+            if (target.tagName === 'INPUT' && target.type === 'text' && isUpOrDown && target.closest('[data-ui-popup="1"]')) {
+                e.preventDefault();
+                pushKey(target, key);
+            }
+        }
         const step = { ArrowDown: 1, ArrowUp: -1, Home: 0, End: 0 }[e.key];
         if (step === undefined || !placed.size || (e.target.matches && e.target.matches('input[type="text"],textarea'))) return;
         const popup = [...placed].pop();
@@ -370,7 +429,7 @@ Module['uiDom'] = (function () {
     function onKeyDown(e) {
         // The engine gets no keys while a UI element has focus, so Escape closes a popup from here.
         if (e.key === 'Escape' && !e.isComposing && root.querySelector('[data-ui-popup="1"]')) {
-            pushEvent(EVENT_OUTSIDE_CLICK, 0);
+            pushEvent(EVENT_POPUP_CANCEL, 0);
             return;
         }
         const link = e.key === 'Enter' && e.target.closest ? e.target.closest('.ui-link') : null;
@@ -406,7 +465,10 @@ Module['uiDom'] = (function () {
             return;
         }
         const button = e.target.closest('.ui-button');
-        if (button && root.contains(button) && !button.disabled) pushEvent(EVENT_CLICK, button._uiHandle);
+        if (button && root.contains(button) && !button.disabled) {
+            if (e.detail === 0) pushKey(button, KEY_ENTER);  // from the keyboard
+            pushEvent(EVENT_CLICK, button._uiHandle);
+        }
     }
 
     function pushExtraClick(e, kind) {
@@ -550,7 +612,7 @@ Module['uiDom'] = (function () {
                 drawBilinearGradient(ctx, p0, p1, p2, p3, f, w0);
             } else if (op === 7 && textRaw && tLen > 0) {  // TEXT
                 ctx.fillStyle = c1;
-                ctx.font = `${thickness || 14}px var(--ui-font)`;
+                ctx.font = `${thickness || 14}px ${getComputedStyle(root).fontFamily}`;
                 ctx.textBaseline = 'top';
                 ctx.fillText(decoder.decode(textRaw.subarray(tOff, tOff + tLen)), p0, p1);
             }
@@ -584,20 +646,35 @@ Module['uiDom'] = (function () {
             for (const entry of entries) {
                 const el = entry.target;
                 if (!el || !el._uiHandle) continue;
-                const r = el.getBoundingClientRect();
-                const buf = new ArrayBuffer(16);
-                const view = new DataView(buf);
-                view.setFloat32(0, r.left, true);
-                view.setFloat32(4, r.top, true);
-                view.setFloat32(8, r.width, true);
-                view.setFloat32(12, r.height, true);
-                pushEventBytes(EVENT_RECT, el._uiHandle, new Uint8Array(buf));
+                pushRect(el);
                 if (el._uiLastPaint) {
                     replayPaintData(el, el._uiLastPaint.cmdCopy, el._uiLastPaint.cmdCount, el._uiLastPaint.textRaw);
                 }
             }
         });
         return resizeObserver;
+    }
+
+    const observed = new Set();
+
+    function pushRect(el) {
+        const r = el.getBoundingClientRect();
+        const buf = new ArrayBuffer(16);
+        const view = new DataView(buf);
+        view.setFloat32(0, r.left, true);
+        view.setFloat32(4, r.top, true);
+        view.setFloat32(8, r.width, true);
+        view.setFloat32(12, r.height, true);
+        pushEventBytes(EVENT_RECT, el._uiHandle, new Uint8Array(buf));
+    }
+
+    // C gets the element's rectangle whenever its size changes.
+    function observeRect(el) {
+        const observer = el._uiObserved ? null : ensureResizeObserver();
+        if (!observer) return;
+        observer.observe(el);
+        observed.add(el);
+        el._uiObserved = true;
     }
 
     function create(handle, kind) {
@@ -668,6 +745,7 @@ Module['uiDom'] = (function () {
         const el = nodes[handle];
         if (el) {
             if (resizeObserver && el._uiObserved) resizeObserver.unobserve(el);
+            observed.delete(el);
             if (resizeObserver && el.classList && (el.classList.contains('ui-viewport') || el.classList.contains('ui-custom'))) resizeObserver.unobserve(el);
             el.remove();
         }
@@ -686,7 +764,16 @@ Module['uiDom'] = (function () {
         if (!el || !parent) return;
         // Already in place: don't touch it, a move would drop focus and selection.
         if (el.parentNode === parent && el.previousSibling === (previous || parent._uiText || null)) return;
+        const focused = el.isConnected && el.contains(document.activeElement) ? document.activeElement : null;
         parent.insertBefore(el, previous ? previous.nextSibling : firstChildSlot(parent));
+        // An element that moves loses its scroll position and the focus.
+        if (el._uiPlaced) {
+            for (const inner of observed) {
+                if (inner._uiScroll && el.contains(inner)) inner.scrollTo({ left: inner._uiScroll[0], top: inner._uiScroll[1], behavior: 'instant' });
+            }
+            if (focused && document.activeElement !== focused) focused.focus({ preventScroll: true });
+        }
+        el._uiPlaced = true;
     }
 
     function setText(handle, text) {
@@ -755,6 +842,10 @@ Module['uiDom'] = (function () {
         if (flags & FLAG_DRAGGABLE) el.dataset.uiDraggable = '1'; else delete el.dataset.uiDraggable;
         if (flags & FLAG_MODAL) el.dataset.uiModal = '1'; else delete el.dataset.uiModal;
         if (flags & FLAG_POPUP) el.dataset.uiPopup = '1'; else delete el.dataset.uiPopup;
+        if (flags & FLAG_WINDOW) {
+            el.dataset.uiWindow = '1';
+            observeRect(el);  // resizing starts from its size
+        }
         el._uiContextMenu = (flags & FLAG_CONTEXT_MENU) !== 0;
         setAnchor(el, flags >>> ANCHOR_SHIFT);
         const target = el._uiInput || el;
@@ -804,6 +895,7 @@ Module['uiDom'] = (function () {
     function flush(pointer, size) {
         ensureRoot();
         flushCount++;
+        let focusNext = null;
         const words = HEAPU32;
         let i = pointer >> 2;
         const end = (pointer + size) >> 2;
@@ -836,17 +928,12 @@ Module['uiDom'] = (function () {
                         const el = nodes[handle];
                         el.style.cssText = text;
                         el._uiOffset = [parseFloat(el.style.left) || 0, parseFloat(el.style.top) || 0];
-                        if (!el._uiObserved && text.includes('overflow')) {
-                            const ro = ensureResizeObserver();
-                            if (ro) {
-                                ro.observe(el);
-                                el._uiObserved = true;
-                            }
-                        }
+                        if (text.includes('overflow')) observeRect(el);
                     }
                     i += 3 + ((length + 3) >> 2);
                     break;
                 }
+                case OP_FOCUS: focusNext = nodes[handle]; i += 2; break;
                 case OP_SET_FLAGS: setFlags(handle, words[i + 2]); i += 3; break;
                 case OP_SET_CHECKED: {
                     const el = nodes[handle];
@@ -901,12 +988,23 @@ Module['uiDom'] = (function () {
             }
         }
         placePopups();
+        if (focusNext) {  // now that its popup is shown
+            const active = document.activeElement;
+            if (placed.size && !focusBeforePopup && root.contains(active)) focusBeforePopup = active;
+            focusNext.focus();
+        }
         restoreFocus();
     }
 
     const api = {
         init(pointer) { eventsPointer = pointer; ensureRoot(); },
         flush,
+        // The font of ui_icons.h, as the bytes of its file. Used for those characters only.
+        iconFont(pointer, size) {
+            const face = new FontFace('ui-icons', HEAPU8.slice(pointer, pointer + size), { unicodeRange: 'U+E000-F8FF' });
+            document.fonts.add(face);
+            face.load().catch((error) => console.warn('ui_dom: the icon font could not be read: ' + error));
+        },
         // Keyboard focus is on a UI element: the engine should leave keys to the browser.
         hasFocus() { return !!root && root.contains(document.activeElement); },
         wantsPointer() { return pointerOver; },

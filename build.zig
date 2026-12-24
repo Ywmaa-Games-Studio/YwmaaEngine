@@ -241,6 +241,7 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.linkFramework("Cocoa", .{});
         libengine.root_module.linkFramework("QuartzCore", .{});
     }
+    if (target.result.os.tag == .windows) libengine.root_module.linkSystemLibrary("gdi32", .{});  // GetDeviceCaps
     // The NDK's android_native_app_glue, compiled into the testbed below and used by the engine's platform layer.
     const native_app_glue_dir: ?std.Build.LazyPath = if (android_apk) |apk|
         .{ .cwd_relative = b.pathJoin(&.{ apk.ndk.path, "sources", "android", "native_app_glue" }) }
@@ -341,10 +342,12 @@ pub fn build(b: *std.Build) !void {
         module.addSystemIncludePath(b.path("imgui_ui/thirdparty/cimgui"));
         try addCSources(b, io, module, "imgui_ui/src", engine_flags.items);
         // Built without exceptions, RTTI and guarded statics, it needs no C++ standard library.
+        // On Windows a library exports everything, but only if nothing in it is marked for export: CIMGUI_NO_EXPORT.
+        // Without destructors for statics it needs no atexit, which would clash with the one engine.dll exports.
         for ([_][]const u8{ "cimgui.cpp", "imgui/imgui.cpp", "imgui/imgui_draw.cpp", "imgui/imgui_tables.cpp", "imgui/imgui_widgets.cpp", "imgui/imgui_demo.cpp" }) |name| {
             module.addCSourceFile(.{
                 .file = b.path(b.pathJoin(&.{ "imgui_ui/thirdparty/cimgui", name })),
-                .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-fno-sanitize=undefined", "-DIMGUI_DISABLE_OBSOLETE_FUNCTIONS" },
+                .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-fno-c++-static-destructors", "-fno-sanitize=undefined", "-DCIMGUI_NO_EXPORT", "-DIMGUI_DISABLE_OBSOLETE_FUNCTIONS" },
             });
         }
     }

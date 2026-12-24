@@ -551,9 +551,9 @@ static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* input) {
 static E_UI_CURSOR cursor_from(ImGuiMouseCursor cursor) {
     switch (cursor) {
         case ImGuiMouseCursor_TextInput: return UI_CURSOR_TEXT;
-        case ImGuiMouseCursor_ResizeAll:
-        case ImGuiMouseCursor_ResizeNESW:
-        case ImGuiMouseCursor_ResizeNWSE: return UI_CURSOR_MOVE;
+        case ImGuiMouseCursor_ResizeAll: return UI_CURSOR_MOVE;
+        case ImGuiMouseCursor_ResizeNESW: return UI_CURSOR_RESIZE_NESW;
+        case ImGuiMouseCursor_ResizeNWSE: return UI_CURSOR_RESIZE_NWSE;
         case ImGuiMouseCursor_ResizeNS: return UI_CURSOR_RESIZE_VERTICAL;
         case ImGuiMouseCursor_ResizeEW: return UI_CURSOR_RESIZE_HORIZONTAL;
         case ImGuiMouseCursor_Hand: return UI_CURSOR_HAND;

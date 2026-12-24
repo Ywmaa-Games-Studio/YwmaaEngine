@@ -24,6 +24,9 @@ EM_JS(void, ui_dom_init, (void* events), {
 EM_JS(void, ui_dom_flush, (const void* commands, u32 size), {
     if (Module.uiDom) Module.uiDom.flush(commands, size);
 })
+EM_JS(void, ui_dom_icon_font, (const void* file, u32 size), {
+    if (Module.uiDom) Module.uiDom.iconFont(file, size);
+})
 EM_JS(int, ui_dom_wants_pointer, (void), {
     return Module.uiDom ? (Module.uiDom.wantsPointer() ? 1 : 0) : 0;
 })
@@ -239,6 +242,19 @@ static void plugin_shutdown(UI_PLUGIN* self) {
     state->host->free(state);
 }
 
+// HTML panels get the icon font from the program's files, like everything the engine draws itself.
+static void html_icon_font_load(UI_SYSTEM_STATE* state) {
+#ifdef YPLATFORM_WEB
+    u64 size = 0;
+    void* file = state->html_enabled ? state->host->font_file_load(state->config.icon_font.name, &size) : 0;
+    if (!file) return;
+    ui_dom_icon_font(file, (u32)size);
+    state->host->font_file_free(file);
+#else
+    (void)state;
+#endif
+}
+
 static b8 state_create(UI_SYSTEM_STATE* state) {
     UI_CONFIG ui_config = {0};
     ui_config.max_boxes = state->config.max_boxes;
@@ -281,6 +297,11 @@ static b8 state_create(UI_SYSTEM_STATE* state) {
     UI_FONT_CONFIG default_font = state->config.default_font;
     if (!default_font.name) default_font.name = state->config.font;
     b8 has_font = default_font.name && ui_fonts_family_add(state->fonts, &default_font) != INVALID_ID;
+    // First, so that looking for an icon doesn't load the big ones.
+    if (state->config.icon_font.name && ui_fonts_fallback_add(state->fonts, &state->config.icon_font)) {
+        ui_icons_enable(true);
+        html_icon_font_load(state);
+    }
     for (u32 i = 0; i < UI_FONT_MAX_FALLBACKS && state->config.fallback_fonts[i].name; ++i) ui_fonts_fallback_add(state->fonts, &state->config.fallback_fonts[i]);
     if (!has_font) PRINT_WARNING("ywmaa_ui: no font, so the engine-drawn UI shows no text.");
 
@@ -343,6 +364,7 @@ static void plugin_frame_end(UI_PLUGIN* self) {
     if (!state->frame_open) return;
     state->frame_open = false;
     ui_context_set_current(&state->context);
+    ui_toasts_build();
     ui_drag_preview();
     ui_end_frame();
     state->host->cursor_set(ui_cursor_get());

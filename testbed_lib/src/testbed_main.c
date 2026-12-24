@@ -133,7 +133,7 @@ b8 application_boot(struct APPLICATION* application_instance) {
     // The UIs this build has (-Dui=), all of them unless --ui= says otherwise.
 #ifdef YUI_YWMAA
     // Latin, Arabic and the presentation forms in one face, and Chinese, Japanese and Korean when needed.
-    static const UI_SYSTEM_CONFIG ywmaa_ui_config = {.font = "NotoSansArabic", .fallback_fonts = {{.name = "NotoSansCJK", .face_index = 2}}};
+    static const UI_SYSTEM_CONFIG ywmaa_ui_config = {.font = "NotoSansArabic", .icon_font = {.name = "Lucide"}, .fallback_fonts = {{.name = "NotoSansCJK", .face_index = 2}}};
     config->ui_config.plugins[config->ui_config.plugin_count++] = (UI_PLUGIN_CONFIG){.name = "ywmaa_ui", .config = &ywmaa_ui_config};
 #endif
 #ifdef YUI_IMGUI

@@ -270,7 +270,10 @@ static void grow_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
             }
             switch (child->size[axis].kind) {
                 case UI_SIZE_GROW: child->size_final[axis] = clamp_size(content, &child->size[axis]); break;
-                case UI_SIZE_FIT: child->size_final[axis] = clamp_size(min_f(child->natural[axis], content), &child->size[axis]); break;
+                case UI_SIZE_FIT:
+                    // Scrolling sideways shows what is wider.
+                    child->size_final[axis] = clamp_size(is_scrolling(box, axis) ? child->natural[axis] : min_f(child->natural[axis], content), &child->size[axis]);
+                    break;
                 default: child->size_final[axis] = child->natural[axis]; break;
             }
         }
@@ -342,6 +345,12 @@ static void float_position(UI_LAYOUT_PASS* pass, const UI_BOX* parent, UI_BOX* c
         y = parent->rect.y + parent->rect.h + offset.y;
         f32 above = parent->rect.y - offset.y - h;
         if (y + h > window->size_final[UI_AXIS_Y] - safe->bottom && above >= safe->top) y = above;
+    }
+    if (child->layout.float_anchor == UI_FLOAT_BESIDE) {
+        f32 right = parent->rect.x + parent->rect.w + offset.x, left = parent->rect.x - offset.x - w;
+        b8 fits_right = right + w <= window->size_final[UI_AXIS_X] - safe->right, fits_left = left >= safe->left;
+        x = rtl ? (fits_left || !fits_right ? left : right) : (fits_right || !fits_left ? right : left);
+        y = parent->rect.y + offset.y;
     }
     child->rect.x = max_f(safe->left, min_f(x, window->size_final[UI_AXIS_X] - safe->right - w));
     child->rect.y = max_f(safe->top, min_f(y, window->size_final[UI_AXIS_Y] - safe->bottom - h));

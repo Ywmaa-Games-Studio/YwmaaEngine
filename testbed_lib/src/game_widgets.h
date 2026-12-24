@@ -1,0 +1,34 @@
+#pragma once
+// A window with the widgets of ywmaa_ui that Settings doesn't show.
+
+#include <defines.h>
+#include <math/math_types.h>
+#include "game_assets_table.h"
+
+#ifdef YUI_YWMAA
+typedef struct GAME_WIDGETS_STATE {
+    b8 open, initialized;
+    Vector2 position, size;
+    i32 tab;
+    //START Controls
+    i32 quality;
+    b8 sounds, notifications;
+    b8 section_open, details_open;
+    f32 progress;
+    //END Controls
+    //START Windows
+    b8 second_open;
+    Vector2 second_position, second_size;
+    //END Windows
+    //START Menus
+    b8 show_grid;
+    i32 country;
+    //END Menus
+    //START Lists
+    GAME_ASSETS_TABLE_STATE assets;
+    f32 message_heights[500];
+    //END Lists
+} GAME_WIDGETS_STATE;
+
+void game_widgets_build(GAME_WIDGETS_STATE* state);
+#endif  // YUI_YWMAA

@@ -36,7 +36,7 @@ static void label_above(const char* label) {
 static b8 window_begin(UI_PLUGIN* self, const char* title, Vector2 position, Vector2 size, b8* open) {
     (void)self;
     COMMON_WINDOW* window = window_get(title, position, size);
-    return ui_window_begin(title, &window->position, &window->size, open);
+    return ui_window_begin_ex(title, &(UI_WINDOW_CONFIG){.position = &window->position, .size = &window->size, .open = open, .is_resizable = true});
 }
 
 static void window_end(UI_PLUGIN* self) {

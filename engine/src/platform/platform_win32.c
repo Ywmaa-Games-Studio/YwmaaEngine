@@ -649,7 +649,7 @@ static void cursor_apply(void) {
         return;
     }
     // System cursors are shared: loading one again is cheap, and they aren't freed.
-    LPCTSTR names[PLATFORM_CURSOR_COUNT] = {IDC_ARROW, IDC_IBEAM, IDC_HAND, IDC_SIZEWE, IDC_SIZENS, IDC_SIZEALL, IDC_CROSS, IDC_NO};
+    LPCTSTR names[PLATFORM_CURSOR_COUNT] = {IDC_ARROW, IDC_IBEAM, IDC_HAND, IDC_SIZEWE, IDC_SIZENS, IDC_SIZEALL, IDC_CROSS, IDC_NO, IDC_SIZENWSE, IDC_SIZENESW};
     SetCursor(LoadCursor(NULL, names[cursor_shape]));
 }
 

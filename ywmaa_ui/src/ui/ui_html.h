@@ -29,7 +29,8 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_SET_TOOLTIP, // handle, string
     UI_HTML_OP_SET_IMAGE,   // handle, string (img src URL)
     UI_HTML_OP_SET_PAINT,   // handle, u32 cmd_count, u32 text_bytes, raw cmds, padded text
-    UI_HTML_OP_SET_RUNS     // handle, u32 run_count, then for each {u32 start, u32 end, u32 link, string: CSS}
+    UI_HTML_OP_FOCUS = 15,  // handle: gets keyboard focus
+    UI_HTML_OP_SET_RUNS = 14 // handle, u32 run_count, then for each {u32 start, u32 end, u32 link, string: CSS}
 } E_UI_HTML_OP;
 
 // Events from the DOM, written by web/ui_dom.js into a u32 buffer C owns: [0] words of records
@@ -50,7 +51,12 @@ typedef enum E_UI_HTML_EVENT {
     UI_HTML_EVENT_WHEEL,          // 4-byte f32 payload (+1 scroll up / -1 scroll down)
     UI_HTML_EVENT_EXTRA_CLICK,    // 4-byte u32 E_UI_EXTRA_CLICK payload
     UI_HTML_EVENT_CONTEXT_MENU,   // 8-byte {f32 x, f32 y} payload, in window coordinates
-    UI_HTML_EVENT_STEP            // 4-byte f32 payload: +1 or -1, the up and down keys in a number input
+    UI_HTML_EVENT_STEP,           // 4-byte f32 payload: +1 or -1, the up and down keys in a number input
+    UI_HTML_EVENT_HOVER = 17,     // while a popup is open: the button under the pointer. Handle 0: none
+    UI_HTML_EVENT_KEY = 18,       // 4-byte u32 E_UI_KEY payload: an arrow key or Enter on the element with focus
+    UI_HTML_EVENT_POPUP_CANCEL = 19,  // Escape
+    UI_HTML_EVENT_RELEASE = 20,   // 4-byte u32 payload, 1: cancelled. The end of a drag
+    UI_HTML_EVENT_PRESS = 16      // 8-byte {f32 x, f32 y} payload in window coordinates: the pointer went down in a window or on a draggable element, or focus went into a window
 } E_UI_HTML_EVENT;
 
 #define UI_HTML_EVENT_HEADER_WORDS 2

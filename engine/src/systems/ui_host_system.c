@@ -185,6 +185,8 @@ static void api_cursor_set(E_UI_CURSOR cursor) {
         [UI_CURSOR_MOVE] = PLATFORM_CURSOR_MOVE,
         [UI_CURSOR_CROSSHAIR] = PLATFORM_CURSOR_CROSSHAIR,
         [UI_CURSOR_NOT_ALLOWED] = PLATFORM_CURSOR_NOT_ALLOWED,
+        [UI_CURSOR_RESIZE_NWSE] = PLATFORM_CURSOR_RESIZE_NWSE,
+        [UI_CURSOR_RESIZE_NESW] = PLATFORM_CURSOR_RESIZE_NESW,
     };
     if ((u32)cursor < UI_CURSOR_COUNT) platform_cursor_set(shapes[cursor]);
 }

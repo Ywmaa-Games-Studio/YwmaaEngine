@@ -388,6 +388,7 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
         graphics_settings_build(state);
         gui_target_pop();
     } else if (state->ui_tab == 2) {
+        if (ui_button(state->widgets.open ? "Hide more widgets##widgets" : "More widgets##widgets")) state->widgets.open = !state->widgets.open;
         ui_checkbox("Enable feature", &state->ui_checkbox_val);
         ui_tooltip("Toggle this option on or off");
 
@@ -443,6 +444,7 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
     }
 
     game_notes_build(&state->notes);
+    game_widgets_build(&state->widgets);
     game_gestures_build(&state->gestures, state->delta_time);
 
     if (state->ui_color_picker_open) {

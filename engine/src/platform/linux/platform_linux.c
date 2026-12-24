@@ -743,6 +743,7 @@ void platform_x11_cursor_apply(void) {
     // Xlib uses the desktop's cursor theme for these when it can.
     static const unsigned int glyphs[PLATFORM_CURSOR_COUNT] = {
         XC_left_ptr, XC_xterm, XC_hand2, XC_sb_h_double_arrow, XC_sb_v_double_arrow, XC_fleur, XC_crosshair, XC_X_cursor,
+        XC_bottom_right_corner, XC_bottom_left_corner,
     };
     Cursor* cursor = &state->cursors[cursor_shape];
     if (state->mouse_locked && loader_XCreateBitmapFromData && loader_XCreatePixmapCursor && loader_XFreePixmap) {
@@ -2126,6 +2127,7 @@ static void wayland_cursors_load(WAYLAND_PLATFORM_STATE* state) {
     static const char* const names[PLATFORM_CURSOR_COUNT][2] = {
         {"default", "left_ptr"}, {"text", "xterm"}, {"pointer", "hand2"}, {"ew-resize", "sb_h_double_arrow"},
         {"ns-resize", "sb_v_double_arrow"}, {"move", "fleur"}, {"crosshair", "cross"}, {"not-allowed", "crossed_circle"},
+        {"nwse-resize", "bottom_right_corner"}, {"nesw-resize", "bottom_left_corner"},
     };
     for (u32 i = 0; i < PLATFORM_CURSOR_COUNT; ++i) {
         for (u32 n = 0; n < 2 && !state->cursors[i]; ++n) {

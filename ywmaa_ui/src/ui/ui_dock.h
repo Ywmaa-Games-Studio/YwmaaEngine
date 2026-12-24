@@ -1,12 +1,13 @@
 #pragma once
 // Application-owned docking layout tree built from standard UI boxes (UISystem.md, section 8).
-// Supports horizontal/vertical splits with draggable splitters, tabbed panes, and text
-// serialization. Works identically on both RENDERED and HTML backends.
+// Horizontal and vertical splits with draggable splitters, panes in tabs that can be dragged to another place or out
+// into a window of their own, and a text form to save. Works the same on both backends.
 
 #include "ui_types.h"
 
 #define UI_DOCK_MAX_NODES 64
 #define UI_DOCK_MAX_TABS 8
+#define UI_DOCK_MAX_FLOATS 8
 #define UI_DOCK_NONE 0xFFFFFFFFu
 
 typedef enum E_UI_DOCK_NODE_TYPE {
@@ -25,17 +26,55 @@ typedef struct UI_DOCK_NODE {
     u32 tab_count;
 } UI_DOCK_NODE;
 
+// Panes in a window of their own.
+typedef struct UI_DOCK_FLOAT {
+    u32 number;  // tells the windows apart
+    u32 root;
+    Vector2 position, size;
+} UI_DOCK_FLOAT;
+
 typedef struct UI_DOCK_SPACE {
     UI_DOCK_NODE nodes[UI_DOCK_MAX_NODES];
-    u32 node_count;
+    u32 node_count;  // with the ones that aren't used now
     u32 root;
+    UI_DOCK_FLOAT floats[UI_DOCK_MAX_FLOATS];
+    u32 float_count;
 } UI_DOCK_SPACE;
+
+// Where a pane goes in a node: with its tabs, or next to it.
+typedef enum E_UI_DOCK_SIDE {
+    UI_DOCK_CENTER = 0,
+    UI_DOCK_LEFT,
+    UI_DOCK_RIGHT,
+    UI_DOCK_TOP,
+    UI_DOCK_BOTTOM
+} E_UI_DOCK_SIDE;
 
 typedef void (*PFN_ui_dock_draw_pane)(u32 pane_id, void* user_data);
 
 YAPI void ui_dock_init(UI_DOCK_SPACE* dock);
 YAPI u32 ui_dock_split(UI_DOCK_SPACE* dock, u32 node, E_UI_AXIS axis, f32 ratio, u32* out_first, u32* out_second);
 YAPI void ui_dock_add_tab(UI_DOCK_SPACE* dock, u32 node, u32 pane_id);
+// The node a pane is in, or UI_DOCK_NONE.
+YAPI u32 ui_dock_find(const UI_DOCK_SPACE* dock, u32 pane_id);
+// Moves a pane, or adds it. index is its place among the tabs, for UI_DOCK_CENTER. Nodes that get empty go away; the
+// others keep their number. False when there is no room, and then nothing changed.
+YAPI b8 ui_dock_place(UI_DOCK_SPACE* dock, u32 pane_id, u32 node, E_UI_DOCK_SIDE side, u32 index);
+// Puts a pane in a window of its own.
+YAPI b8 ui_dock_float(UI_DOCK_SPACE* dock, u32 pane_id, Vector2 position, Vector2 size);
+YAPI void ui_dock_close(UI_DOCK_SPACE* dock, u32 pane_id);
+// Selects the tab of a pane, and adds the pane where there is room when it was closed.
+YAPI b8 ui_dock_show(UI_DOCK_SPACE* dock, u32 pane_id);
+
+typedef struct UI_DOCK_CONFIG {
+    const char* const* titles;  // by pane id
+    PFN_ui_dock_draw_pane draw_pane;
+    void* user_data;
+    b8 can_move;   // drag tabs to other panes, to the sides of panes, or out into a window
+    b8 can_close;
+} UI_DOCK_CONFIG;
+YAPI void ui_dock_render_ex(UI_DOCK_SPACE* dock, const char* label, const UI_DOCK_CONFIG* config);
+// Without moving or closing tabs.
 YAPI void ui_dock_render(UI_DOCK_SPACE* dock, const char* label, const char* const* pane_titles,
                          PFN_ui_dock_draw_pane draw_pane, void* user_data);
 YAPI u32 ui_dock_serialize(const UI_DOCK_SPACE* dock, char* out, u32 capacity);

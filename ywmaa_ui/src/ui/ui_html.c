@@ -29,7 +29,8 @@ static u64 style_inputs_hash(const UI_BOX* box, const UI_BOX* parent) {
         (u32)box->role,
         box->flags,
         parent ? (u32)parent->layout.axis : (u32)UI_AXIS_Y,
-        (box->first_child != UI_INDEX_NONE ? 1u : 0u) | (box->text_length ? 2u : 0u),
+        (box->first_child != UI_INDEX_NONE ? 1u : 0u) | (box->text_length ? 2u : 0u) |
+            (parent && (parent->flags & UI_BOX_FLAG_PASS_THROUGH) ? 4u : 0u) | (parent && (parent->flags & UI_BOX_FLAG_SCROLL_X) ? 8u : 0u),
     };
     hash = hash_bytes(hash, header, sizeof(header));
     hash = hash_bytes(hash, box->size, sizeof(box->size));
@@ -165,8 +166,11 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
 
     if (box->flags & UI_BOX_FLAG_FLOATING) {
         // position:absolute from the parent's top-left corner with explicit z-index tiers:
-        // non-clickable custom layer (1) < floating nodes (10) < windows/panels (50) < popups (200) < modals (300).
-        if (box->flags & UI_BOX_FLAG_MODAL) {
+        // non-clickable custom layer (1) < floating nodes (10) < panels (50) < windows (51 and up, by rank)
+        // < popups (200) < modals (300) < topmost (400).
+        if (box->flags & UI_BOX_FLAG_TOPMOST) {
+            css_text(&w, "z-index:400;");
+        } else if (box->flags & UI_BOX_FLAG_MODAL) {
             css_text(&w, "z-index:300;");
         } else if (box->flags & UI_BOX_FLAG_POPUP) {
             css_text(&w, "z-index:200;");
@@ -175,7 +179,9 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         } else if (box->role == UI_ROLE_TEXT) {
             css_text(&w, "z-index:10;");
         } else {
-            css_text(&w, "z-index:50;");
+            css_text(&w, "z-index:");
+            css_number(&w, 50.0f + (f32)box->layout.float_rank);
+            css_text(&w, ";");
         }
         // For BELOW and WINDOW, ui_dom.js turns the offset into a place inside the window.
         css_text(&w, box->layout.float_anchor == UI_FLOAT_PARENT ? "position:absolute;" : "position:fixed;");
@@ -217,8 +223,11 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
             css_text(&w, "align-self:stretch;");
             if (cross_size->min <= 0.0f) css_text(&w, cross == UI_AXIS_X ? "min-width:0;" : "min-height:0;");
         }
+        if (cross_size->kind == UI_SIZE_FIT && cross == UI_AXIS_X && parent && (parent->flags & UI_BOX_FLAG_SCROLL_X)) css_text(&w, "width:max-content;");
         css_min_max(&w, cross_size, cross);
     }
+    if (box->flags & UI_BOX_FLAG_PASS_THROUGH) css_text(&w, "pointer-events:none;");
+    else if (parent && (parent->flags & UI_BOX_FLAG_PASS_THROUGH)) css_text(&w, "pointer-events:auto;");
 
     if (box->flags & (UI_BOX_FLAG_CLIP | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y)) {
         css_text(&w, "min-width:0;min-height:0;");
@@ -229,8 +238,8 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
 
     const UI_STYLE* s = &box->style;
     if (box->flags & UI_BOX_FLAG_DRAGGABLE) css_text(&w, "cursor:move;user-select:none;-webkit-user-select:none;");
-    static const char* const cursors[] = {0, "default", "text", "pointer", "ew-resize", "ns-resize", "move", "crosshair", "not-allowed"};
-    if (s->cursor > UI_CURSOR_DEFAULT && s->cursor <= UI_CURSOR_NOT_ALLOWED) {
+    static const char* const cursors[] = {0, "default", "text", "pointer", "ew-resize", "ns-resize", "move", "crosshair", "not-allowed", "nwse-resize", "nesw-resize"};
+    if (s->cursor > UI_CURSOR_DEFAULT && s->cursor < UI_CURSOR_COUNT) {
         css_text(&w, "cursor:");
         css_text(&w, cursors[s->cursor]);
         css_text(&w, ";");
@@ -260,7 +269,9 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
     if (s->font_size > 0.0f) css_px(&w, "font-size", s->font_size);
     if (s->text_align == UI_TEXT_ALIGN_CENTER) css_text(&w, "text-align:center;");
     if (s->text_align == UI_TEXT_ALIGN_END) css_text(&w, "text-align:end;");
-    if (s->text_max_lines > 0 && !text_input) {
+    if (s->text_max_lines == 1 && !text_input) {
+        css_text(&w, "display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;");  // a clamped line would end at a word
+    } else if (s->text_max_lines > 0 && !text_input) {
         css_text(&w, "display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;-webkit-line-clamp:");
         css_number(&w, (f32)s->text_max_lines);
         css_text(&w, ";");
@@ -464,7 +475,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         }
     }
 
-    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_POPUP | UI_BOX_FLAG_CONTEXT_MENU | UI_BOX_FLAG_READ_ONLY);
+    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_POPUP | UI_BOX_FLAG_CONTEXT_MENU | UI_BOX_FLAG_READ_ONLY | UI_BOX_FLAG_WINDOW);
     if (box->flags & UI_BOX_FLAG_FLOATING) flags |= (u32)box->layout.float_anchor << UI_HTML_FLAGS_ANCHOR_SHIFT;
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
@@ -549,6 +560,12 @@ u32 ui_html_diff(UI_HTML_STATE* state, const UI_CONTEXT* context) {
         }
     }
 
+    u32 focus = context->html_focus_id != UI_ID_NONE ? (u32)(ui_box_from_id(context->html_focus_id) - context->boxes) : 0;
+    if (ui_box_from_id(context->html_focus_id) && focus < count && state->nodes[focus].live) {
+        u32 words[2] = {UI_HTML_OP_FOCUS, focus};
+        command_words(state, words, 2);
+    }
+
     // Elements whose boxes were pruned or left the HTML tree.
     for (u32 i = 1; i < count; ++i) {
         if (state->nodes[i].live && state->nodes[i].seen_frame != state->frame) node_remove(state, i);
@@ -577,6 +594,12 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
             i += words;
             continue;
         }
+        if (type == UI_HTML_EVENT_HOVER || type == UI_HTML_EVENT_POPUP_CANCEL) {
+            if (type == UI_HTML_EVENT_HOVER) ui_event_hover(ui_html_handle_id(state, handle));
+            else ui_event_popup_cancel();
+            i += words;
+            continue;
+        }
         if (type == UI_HTML_EVENT_WHEEL) {
             if (length >= 4) {
                 f32 delta = 0.0f;
@@ -591,6 +614,17 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
             switch (type) {
                 case UI_HTML_EVENT_CLICK: ui_event_click(id); break;
                 case UI_HTML_EVENT_FOCUS: ui_focus_set(id); break;
+                case UI_HTML_EVENT_PRESS:
+                    if (length >= 8) {
+                        Vector2 point = {0};
+                        ycopy_memory(&point, text, 8);
+                        ui_event_press(id, point);
+                    }
+                    break;
+                case UI_HTML_EVENT_RELEASE: ui_event_release(id, length >= 4 && records[i + 3] != 0); break;
+                case UI_HTML_EVENT_KEY:
+                    if (length >= 4) ui_event_box_key(id, (E_UI_KEY)records[i + 3]);
+                    break;
                 case UI_HTML_EVENT_EXTRA_CLICK:
                     if (length >= 4 && records[i + 3] <= UI_EXTRA_CLICK_DOUBLE) ui_event_extra_click(id, (E_UI_EXTRA_CLICK)records[i + 3]);
                     break;

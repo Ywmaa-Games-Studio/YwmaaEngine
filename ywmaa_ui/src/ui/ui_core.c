@@ -11,6 +11,9 @@
 #define UI_DEFAULT_PASTE_CAPACITY (64 * 1024)
 #define UI_SCROLL_STEP 48.0f    // UI units per wheel step
 #define UI_TOUCH_SCROLL_START 10.0f  // UI units a finger moves before a press becomes a scroll
+#define UI_FLING_START_SPEED 80.0f  // UI units per second of a finger that lets go
+#define UI_FLING_MIN_SPEED 15.0f
+#define UI_FLING_FRICTION 3.0f     // the part of the speed lost per second
 #define UI_ANIMATION_RATE 15.0f  // hot_t/active_t approach speed, per second
 #define UI_ANIMATION_MAX_DELTA 0.05f  // seconds
 #define UI_DOUBLE_CLICK_TIME 0.4  // seconds
@@ -148,6 +151,14 @@ void ui_context_set_current(UI_CONTEXT* context) { g_ui_context = context; }
 UI_CONTEXT* ui_context_get_current(void) { return g_ui_context; }
 //END Context
 
+// Moves value towards target. False once it is there.
+static b8 animate(f32* value, f32 target, f32 step) {
+    if (*value == target) return false;
+    *value += (target - *value) * step;
+    if (yabs(target - *value) < 0.01f) *value = target;  // it would never quite arrive
+    return *value != target;
+}
+
 //START Boxes
 static UI_ID current_seed(const UI_CONTEXT* context) {
     return context->id_depth ? context->id_stack[context->id_depth - 1] : 0;
@@ -203,6 +214,8 @@ static void box_reset_for_frame(UI_BOX* box) {
     box->hot_t = retained.hot_t;
     box->active_t = retained.active_t;
     box->focus_t = retained.focus_t;
+    box->value_t = retained.value_t;
+    box->has_value_t = retained.has_value_t;
     box->scroll_set_by_app = false;
     box->property_hash = retained.property_hash;
 }
@@ -332,6 +345,41 @@ void ui_box_text_set_n(UI_BOX* box, const char* text, u32 length) {
     box->text = frame_string_copy_n(context, text, length, &box->text_length);
 }
 
+void ui_redraw_after(f32 seconds) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context && seconds < context->redraw_after) context->redraw_after = seconds > 0.0f ? seconds : 0.0f;
+}
+
+f32 ui_time_fraction(f32 period_seconds) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || period_seconds <= 0.0f) return 0.0f;
+    f64 periods = context->time / period_seconds;
+    return (f32)(periods - (f64)(i64)periods);
+}
+
+f32 ui_box_animate(UI_BOX* box, f32 target) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box) return target;
+    if (!box->has_value_t) box->value_t = target;
+    box->has_value_t = true;
+    context->animating |= animate(&box->value_t, target, context->animation_step);
+    return box->value_t;
+}
+
+void ui_icons_enable(b8 enable) {
+    if (g_ui_context) g_ui_context->has_icons = enable;
+}
+
+const char* ui_icon(const char* icon, const char* letters) {
+    return g_ui_context && g_ui_context->has_icons ? icon : letters;
+}
+
+UI_BOX* ui_box_parent(void) {
+    UI_CONTEXT* context = g_ui_context;
+    u32 parent = context ? current_parent(context) : UI_INDEX_NONE;
+    return parent ? &context->boxes[parent] : 0;
+}
+
 UI_BOX* ui_box_from_id(UI_ID id) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || id == UI_ID_NONE) return 0;
@@ -351,6 +399,13 @@ UI_BOX* ui_overlay_begin(const char* label) {
     parent_push(context, context->root, context->boxes[context->root].id);
     return ui_box_begin(label, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_OVERLAY);
 }
+
+void ui_root_scope_begin(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context && context->in_frame && context->root) parent_push(context, context->root, context->boxes[context->root].id);
+}
+
+void ui_root_scope_end(void) { ui_box_end(); }
 
 void ui_overlay_end(void) {
     ui_box_end();  // the overlay box
@@ -419,12 +474,99 @@ static b8 is_in_subtree(const UI_CONTEXT* context, u32 box_index, UI_ID ancestor
     return false;
 }
 
+b8 ui_box_is_inside(UI_ID id, UI_ID ancestor_id) {
+    UI_CONTEXT* context = g_ui_context;
+    u32 index = context ? map_find(&context->map, id) : UI_INDEX_NONE;
+    return index != UI_INDEX_NONE && is_in_subtree(context, index, ancestor_id);
+}
+
 static b8 box_is_rtl(const UI_CONTEXT* context, u32 index) {
     for (u32 b = index; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
         if (context->boxes[b].layout.direction != UI_DIRECTION_INHERIT) return context->boxes[b].layout.direction == UI_DIRECTION_RTL;
     }
     return false;
 }
+
+b8 ui_box_is_rtl(const UI_BOX* box) {
+    return g_ui_context && box && box_is_rtl(g_ui_context, (u32)(box - g_ui_context->boxes));
+}
+
+static f32 ui_clamp_f(f32 value, f32 min, f32 max) {
+    return value < min ? min : value > max ? max : value;
+}
+
+b8 ui_scrollbar_get(const UI_BOX* box, E_UI_AXIS axis, UI_SCROLLBAR* out_scrollbar) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || !box_can_scroll(box, axis)) return false;
+    const f32 width = 8.0f, pad = 2.0f, min_thumb = 24.0f;
+    const f32 border = box->style.border_width;
+    const UI_EDGES* p = &box->layout.padding;
+    UI_RECT inner = {box->rect.x + border + pad, box->rect.y + border + pad, box->rect.w - (border + pad) * 2.0f, box->rect.h - (border + pad) * 2.0f};
+    // Where both meet, neither covers the other.
+    f32 corner = box_can_scroll(box, axis == UI_AXIS_X ? UI_AXIS_Y : UI_AXIS_X) ? width + pad : 0.0f;
+    UI_RECT track = axis == UI_AXIS_X ? (UI_RECT){inner.x, inner.y + inner.h - width, inner.w - corner, width} : (UI_RECT){inner.x + inner.w - width, inner.y, width, inner.h - corner};
+    f32 length = axis == UI_AXIS_X ? track.w : track.h;
+    f32 view = (axis == UI_AXIS_X ? box->rect.w - p->left - p->right : box->rect.h - p->top - p->bottom) - border * 2.0f;
+    if (length <= 0.0f || view <= 0.0f) return false;
+    f32 size = ui_clamp_f(length * view / box->content_size[axis], min_thumb < length ? min_thumb : length, length);
+    out_scrollbar->track = out_scrollbar->thumb = track;
+    out_scrollbar->travel = length - size;
+    out_scrollbar->max_scroll = box->content_size[axis] - view;
+    out_scrollbar->is_reversed = axis == UI_AXIS_X && box_is_rtl(context, (u32)(box - context->boxes));
+    f32 t = ui_clamp_f(box->scroll[axis] / out_scrollbar->max_scroll, 0.0f, 1.0f);
+    f32 start = (out_scrollbar->is_reversed ? 1.0f - t : t) * out_scrollbar->travel;
+    if (axis == UI_AXIS_X) {
+        out_scrollbar->thumb.x += start;
+        out_scrollbar->thumb.w = size;
+    } else {
+        out_scrollbar->thumb.y += start;
+        out_scrollbar->thumb.h = size;
+    }
+    return true;
+}
+
+//START Windows
+void ui_window_register(UI_BOX* box) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE) return;
+    box->flags |= UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_WINDOW;
+    for (u32 i = 0; i < context->window_count; ++i) {
+        if (context->window_order[i] == box->id) return;
+    }
+    if (context->window_count < UI_MAX_WINDOWS) context->window_order[context->window_count++] = box->id;
+}
+
+static void window_raise(UI_CONTEXT* context, UI_ID id) {
+    u32 at = 0;
+    while (at < context->window_count && context->window_order[at] != id) at++;
+    if (at >= context->window_count) return;
+    for (; at + 1 < context->window_count; ++at) context->window_order[at] = context->window_order[at + 1];
+    context->window_order[at] = id;
+}
+
+static void window_raise_at(UI_CONTEXT* context, u32 index) {
+    for (u32 b = index; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        if (context->boxes[b].flags & UI_BOX_FLAG_WINDOW) window_raise(context, context->boxes[b].id);
+    }
+}
+
+void ui_window_raise_id(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) window_raise_at(context, map_find(&context->map, id));
+}
+
+// Forgets the windows that are gone and tells the others which is in front.
+static void window_order_update(UI_CONTEXT* context) {
+    u32 count = 0;
+    for (u32 i = 0; i < context->window_count; ++i) {
+        u32 index = map_find(&context->map, context->window_order[i]);
+        if (!index) continue;
+        context->window_order[count++] = context->window_order[i];
+        context->boxes[index].layout.float_rank = count;
+    }
+    context->window_count = count;
+}
+//END Windows
 
 static UI_ID active_modal_id(const UI_CONTEXT* context) {
     for (i32 i = (i32)context->popup_depth - 1; i >= 0; --i) {
@@ -457,56 +599,128 @@ static b8 box_uses_drag(const UI_BOX* box) {
     return (box->flags & UI_BOX_FLAG_DRAGGABLE) || box->role == UI_ROLE_SLIDER || box->role == UI_ROLE_CUSTOM;
 }
 
-// Turns a press into a scroll once a finger moves up or down far enough. What was pressed is then
-// released without a click.
+// Which way scroll goes when a finger moves right or down.
+static f32 scroll_drag_direction(const UI_CONTEXT* context, u32 index, E_UI_AXIS axis) {
+    return axis == UI_AXIS_X && box_is_rtl(context, index) ? 1.0f : -1.0f;
+}
+
+// The finger let go while it was moving: the content goes on, slower and slower.
+static void fling_update(UI_CONTEXT* context) {
+    if (context->fling_id == UI_ID_NONE) return;
+    u32 index = map_find(&context->map, context->fling_id);
+    E_UI_AXIS axis = context->fling_axis;
+    f32 dt = context->input.delta_time < UI_ANIMATION_MAX_DELTA ? context->input.delta_time : UI_ANIMATION_MAX_DELTA;
+    UI_SCROLLBAR bar;
+    b8 stopped = !index || context->pointer.scroll.x != 0.0f || context->pointer.scroll.y != 0.0f || !ui_scrollbar_get(&context->boxes[index], axis, &bar);
+    if (!stopped) {
+        UI_BOX* box = &context->boxes[index];
+        f32 speed = context->fling_velocity * scroll_drag_direction(context, index, axis);
+        box->scroll[axis] = ui_clamp_f(box->scroll[axis] + speed * dt, 0.0f, bar.max_scroll);
+        context->fling_velocity -= context->fling_velocity * UI_FLING_FRICTION * dt;
+        b8 at_end = speed < 0.0f ? box->scroll[axis] <= 0.0f : box->scroll[axis] >= bar.max_scroll;
+        stopped = at_end || yabs(context->fling_velocity) < UI_FLING_MIN_SPEED;
+    }
+    if (stopped) context->fling_id = UI_ID_NONE;
+}
+
+// Turns a press into a scroll once a finger moves far enough. What was pressed is then released without a click.
 static void touch_scroll_update(UI_CONTEXT* context, u32 top, b8 down) {
     Vector2 pointer = context->pointer.position;
     if (context->press_started) context->touch_scrolling = false;
     if (!down || context->pointer.type != UI_POINTER_TYPE_TOUCH) {
-        context->touch_scroll_id = UI_ID_NONE;
+        if (down) context->fling_id = UI_ID_NONE;
+        UI_ID scrolled = context->touch_scroll_ids[context->touch_scroll_axis];
+        // Without input there are no frames: a long one means that the finger rested before it was lifted.
+        if (!down && scrolled != UI_ID_NONE && context->touch_scrolling && context->input.delta_time < 0.1f && yabs(context->touch_velocity) > UI_FLING_START_SPEED) {
+            context->fling_id = scrolled;
+            context->fling_axis = context->touch_scroll_axis;
+            context->fling_velocity = context->touch_velocity;
+        }
+        context->touch_scroll_ids[UI_AXIS_X] = context->touch_scroll_ids[UI_AXIS_Y] = UI_ID_NONE;
+        fling_update(context);
         return;
     }
     if (context->press_started) {
         context->touch_origin = pointer;
         context->touch_last = pointer;
-        context->touch_scroll_id = UI_ID_NONE;
+        context->touch_velocity = 0.0f;
         // Decided by what is under the finger when it lands.
-        for (u32 b = top; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
-            const UI_BOX* box = &context->boxes[b];
-            if (box_uses_drag(box)) break;
-            if (box_can_scroll(box, UI_AXIS_Y)) {
-                context->touch_scroll_id = box->id;
-                break;
+        for (u32 axis = 0; axis < 2; ++axis) {
+            context->touch_scroll_ids[axis] = UI_ID_NONE;
+            for (u32 b = top; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+                const UI_BOX* box = &context->boxes[b];
+                if (box_uses_drag(box)) break;
+                if (box_can_scroll(box, (E_UI_AXIS)axis)) {
+                    context->touch_scroll_ids[axis] = box->id;
+                    break;
+                }
+                if (box->flags & UI_BOX_FLAG_POPUP) break;  // don't scroll what is behind it
             }
-            if (box->flags & UI_BOX_FLAG_POPUP) break;  // don't scroll what is behind it
         }
+        // Catching what still moves isn't a click.
+        if (context->fling_id != UI_ID_NONE && context->fling_id == context->touch_scroll_ids[context->fling_axis]) {
+            context->touch_scrolling = true;
+            context->touch_scroll_axis = context->fling_axis;
+        }
+        context->fling_id = UI_ID_NONE;
         return;
     }
-    if (context->touch_scroll_id == UI_ID_NONE || context->scrollbar_drag_id != UI_ID_NONE) return;
+    if (context->scrollbar_drag_id != UI_ID_NONE) return;
     if (!context->touch_scrolling) {
-        f32 dx = pointer.x - context->touch_origin.x, dy = pointer.y - context->touch_origin.y;
-        if (yabs(dy) < UI_TOUCH_SCROLL_START || yabs(dy) < yabs(dx)) {
+        f32 dx = yabs(pointer.x - context->touch_origin.x), dy = yabs(pointer.y - context->touch_origin.y);
+        E_UI_AXIS axis = dx > dy ? UI_AXIS_X : UI_AXIS_Y;
+        if ((axis == UI_AXIS_X ? dx : dy) < UI_TOUCH_SCROLL_START || context->touch_scroll_ids[axis] == UI_ID_NONE) {
             context->touch_last = pointer;
             return;
         }
         context->touch_scrolling = true;
+        context->touch_scroll_axis = axis;
     }
-    u32 index = map_find(&context->map, context->touch_scroll_id);
+    E_UI_AXIS axis = context->touch_scroll_axis;
+    u32 index = map_find(&context->map, context->touch_scroll_ids[axis]);
     if (index != UI_INDEX_NONE) {
-        context->boxes[index].scroll[UI_AXIS_Y] -= pointer.y - context->touch_last.y;  // layout clamps
+        f32 moved = axis == UI_AXIS_X ? pointer.x - context->touch_last.x : pointer.y - context->touch_last.y;
+        context->boxes[index].scroll[axis] += moved * scroll_drag_direction(context, index, axis);  // layout clamps
+        f32 dt = context->input.delta_time;
+        if (dt > 0.0f) context->touch_velocity += (moved / dt - context->touch_velocity) * (dt / (dt + 0.03f));
         // Holding the box itself keeps the pointer with the UI and cancels the click.
-        context->active_id = context->touch_scroll_id;
+        context->active_id = context->touch_scroll_ids[axis];
         context->hot_id = UI_ID_NONE;
     }
     context->touch_last = pointer;
 }
 
-// Moves value towards target. False once it is there.
-static b8 animate(f32* value, f32 target, f32 step) {
-    if (*value == target) return false;
-    *value += (target - *value) * step;
-    if (yabs(target - *value) < 0.01f) *value = target;  // it would never quite arrive
-    return *value != target;
+// Starts dragging a scrollbar when it was pressed, and moves its box while it is held.
+static void scrollbar_drag_update(UI_CONTEXT* context, u32 top, b8 down) {
+    if (!down) {
+        if (!context->pointer_was_down) context->scrollbar_drag_id = UI_ID_NONE;  // still set when it is let go: that isn't a click
+        return;
+    }
+    Vector2 pointer = context->pointer.position;
+    UI_SCROLLBAR bar;
+    for (u32 b = context->press_started ? top : UI_INDEX_NONE; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        const UI_BOX* box = &context->boxes[b];
+        for (u32 axis = 0; axis < 2; ++axis) {
+            if (!ui_scrollbar_get(box, (E_UI_AXIS)axis, &bar)) continue;
+            const UI_RECT around = {bar.track.x - 4.0f, bar.track.y - 4.0f, bar.track.w + 7.0f, bar.track.h + 7.0f};
+            if (!rect_contains(around, pointer)) continue;
+            f32 past_start = axis == UI_AXIS_X ? pointer.x - bar.thumb.x : pointer.y - bar.thumb.y;
+            f32 size = axis == UI_AXIS_X ? bar.thumb.w : bar.thumb.h;
+            context->scrollbar_drag_id = box->id;
+            context->scrollbar_drag_axis = (E_UI_AXIS)axis;
+            context->scrollbar_grab_offset = past_start >= 0.0f && past_start <= size ? past_start : size * 0.5f;
+            break;
+        }
+        if (context->scrollbar_drag_id != UI_ID_NONE || (box->flags & UI_BOX_FLAG_POPUP)) break;
+    }
+    u32 index = map_find(&context->map, context->scrollbar_drag_id);
+    E_UI_AXIS axis = context->scrollbar_drag_axis;
+    if (!index || !ui_scrollbar_get(&context->boxes[index], axis, &bar)) return;
+    // Holding the box keeps the drag going when the pointer leaves the bar.
+    context->active_id = context->scrollbar_drag_id;
+    f32 start = axis == UI_AXIS_X ? pointer.x - bar.track.x : pointer.y - bar.track.y;
+    f32 t = bar.travel > 0.0f ? ui_clamp_f((start - context->scrollbar_grab_offset) / bar.travel, 0.0f, 1.0f) : 0.0f;
+    context->boxes[index].scroll[axis] = (bar.is_reversed ? 1.0f - t : t) * bar.max_scroll;
 }
 
 static b8 is_near(Vector2 a, Vector2 b, f32 distance) {
@@ -539,6 +753,7 @@ static void extra_buttons_update(UI_CONTEXT* context, u32 top) {
     for (u32 i = 0; i < 2; ++i) {
         context->extra_clicked_id[i] = UI_ID_NONE;
         if (down[i] && !context->extra_was_down[i]) {
+            window_raise_at(context, top);
             popups_dismiss(context, top);
             context->extra_active_id[i] = context->hot_id;
             if (i == UI_EXTRA_CLICK_RIGHT) context->right_menu_id = context_menu_owner(context, top);
@@ -577,7 +792,7 @@ static void long_press_update(UI_CONTEXT* context, u32 top, b8 down) {
         context->context_menu_point = context->pointer.position;
         context->active_id = UI_ID_NONE;
         context->drag_candidate_id = UI_ID_NONE;
-        context->touch_scroll_id = UI_ID_NONE;
+        context->touch_scroll_ids[UI_AXIS_X] = context->touch_scroll_ids[UI_AXIS_Y] = UI_ID_NONE;
     }
 }
 
@@ -635,11 +850,12 @@ static void interaction_update(UI_CONTEXT* context) {
     context->time += input->delta_time;
     if (context->pointer_cancelled) {
         context->pointer_cancelled = false;
+        if (!context->drag_is_external) context->drag_box_id = UI_ID_NONE;
         context->active_id = UI_ID_NONE;
         context->dragging = false;
         context->drag_source_id = UI_ID_NONE;
         context->drag_candidate_id = UI_ID_NONE;
-        context->touch_scroll_id = UI_ID_NONE;
+        context->touch_scroll_ids[UI_AXIS_X] = context->touch_scroll_ids[UI_AXIS_Y] = UI_ID_NONE;
         context->pointer_was_down = down;  // neither a press nor a release
         context->long_press_waiting = false;
         context->extra_was_down[UI_EXTRA_CLICK_RIGHT] = context->pointer_present && (context->pointer.buttons & UI_POINTER_BUTTON_RIGHT);
@@ -651,6 +867,7 @@ static void interaction_update(UI_CONTEXT* context) {
     context->press_started = down && !context->pointer_was_down;
     touch_scroll_update(context, top, down);
     if (context->press_started) {
+        window_raise_at(context, top);
         popups_dismiss(context, top);
         context->active_id = context->hot_id;
         b8 is_again = context->press_id == context->hot_id && context->time - context->press_time <= UI_DOUBLE_CLICK_TIME &&
@@ -670,7 +887,7 @@ static void interaction_update(UI_CONTEXT* context) {
             context->drag_source_id = UI_ID_NONE;
         }
         context->drag_candidate_id = UI_ID_NONE;
-        if (context->active_id != UI_ID_NONE && context->active_id == context->hot_id && !context->touch_scrolling) {
+        if (context->active_id != UI_ID_NONE && context->active_id == context->hot_id && !context->touch_scrolling && context->scrollbar_drag_id == UI_ID_NONE) {
             context->clicked_id = context->active_id;
             if (context->clicked_id == context->last_click_id && context->time - context->last_click_time <= UI_DOUBLE_CLICK_TIME &&
                 is_near(context->pointer.position, context->last_click_point, UI_DOUBLE_CLICK_DISTANCE)) {
@@ -684,6 +901,7 @@ static void interaction_update(UI_CONTEXT* context) {
         }
         context->active_id = UI_ID_NONE;
     }
+    scrollbar_drag_update(context, top, down);
     long_press_update(context, top, down);
     extra_buttons_update(context, top);
     context->cursor = cursor_find(context, top);
@@ -695,7 +913,9 @@ static void interaction_update(UI_CONTEXT* context) {
     // The first frame after idle rendering slept has a long delta: don't jump to the end.
     f32 step = (input->delta_time < UI_ANIMATION_MAX_DELTA ? input->delta_time : UI_ANIMATION_MAX_DELTA) * rate;
     step = step > 1.0f ? 1.0f : step;
-    context->animating = false;
+    context->animating = context->fling_id != UI_ID_NONE;
+    context->animation_step = step;
+    context->redraw_after = UI_FRAME_DELAY_NONE;
     for (u32 i = 1; i < context->box_capacity; ++i) {
         UI_BOX* box = &context->boxes[i];
         if (box->id == UI_ID_NONE) continue;
@@ -730,9 +950,31 @@ static void draw_order_visit(UI_CONTEXT* context, u32 index, UI_RECT clip) {
     }
 }
 
+// A window and the boxes that float in it. A window in another one is drawn with that.
+static void draw_order_window(UI_CONTEXT* context, u32 window) {
+    if (!window) return;
+    for (u32 b = context->boxes[window].parent; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        if (context->boxes[b].flags & UI_BOX_FLAG_WINDOW) return;
+    }
+    u32 parent = 0;
+    while (parent < context->draw_order_count && context->draw_order[parent].box != context->boxes[window].parent) parent++;
+    if (parent >= context->draw_order_count) return;  // in a popup, or in the page's HTML
+    const UI_DRAW_ITEM item = context->draw_order[parent];
+    u32 first = context->draw_order_count;
+    draw_order_visit(context, window, child_clip(&context->boxes[item.box], item.clip));
+    for (u32 i = first; i < context->draw_order_count; ++i) {
+        const UI_DRAW_ITEM inside = context->draw_order[i];
+        const UI_BOX* box = &context->boxes[inside.box];
+        for (u32 c = box->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+            u32 flags = context->boxes[c].flags;
+            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & UI_BOX_FLAG_POPUP)) draw_order_visit(context, c, child_clip(box, inside.clip));
+        }
+    }
+}
+
 // Tree order with floating boxes after everything else (like popups), each keeping the clip of
-// its ancestors. Floating boxes inside floating boxes come after those. Popups come next, clipped only
-// by the window, and overlays come last.
+// its ancestors. Floating boxes inside floating boxes come after those, and then the windows from the back to
+// the front. Popups come next, clipped only by the window, and topmost boxes and overlays come last.
 static void draw_order_build(UI_CONTEXT* context) {
     context->draw_order_count = 0;
     if (!context->root) return;
@@ -743,9 +985,11 @@ static void draw_order_build(UI_CONTEXT* context) {
         UI_RECT clip = child_clip(parent, item.clip);
         for (u32 c = parent->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
             u32 flags = context->boxes[c].flags;
-            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_OVERLAY))) draw_order_visit(context, c, clip);
+            if (context->boxes[c].layout.float_rank) continue;  // windows come next
+            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_OVERLAY | UI_BOX_FLAG_TOPMOST))) draw_order_visit(context, c, clip);
         }
     }
+    for (u32 i = 0; i < context->window_count; ++i) draw_order_window(context, map_find(&context->map, context->window_order[i]));
     const UI_BOX* root = &context->boxes[context->root];
     u32 below_popups = context->draw_order_count;
     for (u32 i = 0; i < context->draw_order_count; ++i) {
@@ -753,13 +997,16 @@ static void draw_order_build(UI_CONTEXT* context) {
         const UI_BOX* parent = &context->boxes[item.box];
         for (u32 c = parent->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
             u32 flags = context->boxes[c].flags;
-            if (!(flags & UI_BOX_FLAG_FLOATING) || (flags & UI_BOX_FLAG_OVERLAY)) continue;
+            if (!(flags & UI_BOX_FLAG_FLOATING) || (flags & (UI_BOX_FLAG_OVERLAY | UI_BOX_FLAG_TOPMOST))) continue;
             if (flags & UI_BOX_FLAG_POPUP) {
                 draw_order_visit(context, c, root->rect);
             } else if (i >= below_popups) {
                 draw_order_visit(context, c, child_clip(parent, item.clip));  // inside a popup
             }
         }
+    }
+    for (u32 c = root->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+        if (context->boxes[c].flags & UI_BOX_FLAG_TOPMOST) draw_order_visit(context, c, root->rect);
     }
     for (u32 c = root->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
         if (context->boxes[c].flags & UI_BOX_FLAG_OVERLAY) draw_order_visit(context, c, root->rect);
@@ -948,6 +1195,65 @@ b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy) {
     return false;
 }
 
+void ui_event_press(UI_ID id, Vector2 point) {
+    UI_CONTEXT* context = g_ui_context;
+    const UI_BOX* box = ui_box_from_id(id);
+    if (!box) return;
+    ui_window_raise_id(id);
+    if (!(box->flags & UI_BOX_FLAG_DRAGGABLE)) return;
+    context->pending_press_id = id;
+    context->pending_press_point = point;
+}
+
+void ui_event_release(UI_ID id, b8 is_cancelled) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    if (is_cancelled) context->drag_box_id = context->pending_press_id = UI_ID_NONE;
+    else context->pending_release_id = id;
+}
+
+u32 ui_box_drag(const UI_BOX* box, Vector2* out_point, Vector2* out_moved) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE) return 0;
+    u32 result = 0;
+    UI_SIGNAL signal = ui_box_signal(box);
+    b8 is_external = context->external_press_id == box->id;
+    if (signal.press_started || is_external) {
+        context->drag_box_id = box->id;
+        context->drag_is_external = is_external;
+        context->drag_point = is_external ? context->external_press_point : context->pointer.position;
+        context->drag_moved = (Vector2){{{0.0f, 0.0f}}};
+        result |= UI_DRAG_STARTED;
+    }
+    if (context->drag_box_id != box->id) return 0;
+    b8 is_held = signal.pressed;
+    if (context->drag_is_external) {
+        f32 dx = 0.0f, dy = 0.0f;
+        ui_box_external_drag(box, &dx, &dy);
+        context->drag_moved.x += dx;
+        context->drag_moved.y += dy;
+        is_held = context->external_release_id != box->id;
+    } else {
+        context->drag_moved = (Vector2){{{context->pointer.position.x - context->drag_point.x, context->pointer.position.y - context->drag_point.y}}};
+    }
+    if (!is_held) context->drag_box_id = UI_ID_NONE;
+    if (out_point) *out_point = context->drag_point;
+    if (out_moved) *out_moved = context->drag_moved;
+    return result | (is_held ? UI_DRAG_HELD : UI_DRAG_RELEASED);
+}
+
+void ui_event_hover(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->external_hover_id = id;
+}
+
+void ui_event_box_key(UI_ID id, E_UI_KEY key) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    context->pending_key_id = id;
+    context->pending_key = key;
+}
+
 void ui_event_pointer(UI_ID id, f32 x, f32 y, u32 buttons, u32 phase) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || id == UI_ID_NONE) return;
@@ -978,16 +1284,8 @@ b8 ui_box_external_pointer(const UI_BOX* box, UI_EXTERNAL_POINTER* out_pointer) 
 }
 
 void ui_event_rect(UI_ID id, UI_RECT rect) {
-    UI_CONTEXT* context = g_ui_context;
-    if (!context || id == UI_ID_NONE) return;
-    for (u32 i = 0; i < context->pending_rect_count; ++i) {
-        if (context->pending_rects[i].id == id) {
-            context->pending_rects[i].rect = rect;
-            return;
-        }
-    }
-    if (context->pending_rect_count >= UI_MAX_EXTERNAL_VALUES) return;
-    context->pending_rects[context->pending_rect_count++] = (UI_EXTERNAL_RECT){id, rect};
+    UI_BOX* box = ui_box_from_id(id);
+    if (box) box->rect = rect;
 }
 
 void ui_event_wheel(f32 delta) {
@@ -1239,6 +1537,11 @@ void ui_transition_rate_set(f32 rate) {
     if (context) context->transition_rate = rate;
 }
 
+void ui_last_box_set(const UI_BOX* box) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context && box) context->last_box = (u32)(box - context->boxes);
+}
+
 UI_BOX* ui_last_box(void) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || !context->last_box) return 0;
@@ -1361,6 +1664,11 @@ b8 ui_edit_is_active(UI_ID id) {
     return context && id != UI_ID_NONE && context->editing_id == id;
 }
 
+void ui_event_popup_cancel(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->pending_popup_cancel = true;
+}
+
 void ui_event_outside_click(void) {
     UI_CONTEXT* context = g_ui_context;
     if (context) context->pending_outside_click = true;
@@ -1378,6 +1686,7 @@ void ui_scroll_into_view(UI_ID id) {
 
 static void focus_move_to(UI_CONTEXT* context, UI_ID id) {
     ui_focus_set(id);
+    window_raise_at(context, map_find(&context->map, id));
     context->reveal_id = id;
 }
 
@@ -1415,6 +1724,27 @@ static b8 reveal_update(UI_CONTEXT* context) {
         }
     }
     return moved;
+}
+
+void ui_focus_move(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    // Where the box is may not be known yet, but it is made where the caller is.
+    if (ui_in_html_scope()) context->html_focus_id = id;
+    else focus_move_to(context, id);
+}
+
+b8 ui_box_key_pressed(const UI_BOX* box, E_UI_KEY key) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE) return false;
+    if (context->external_key_id == box->id && context->external_key == key) return true;
+    if (context->focused_id != box->id) return false;
+    u32 count;
+    const UI_KEY_EVENT* events = ui_key_events_get(&count);
+    for (u32 i = 0; i < count; ++i) {
+        if (events[i].type == UI_KEY_EVENT_KEY && events[i].key == key) return true;
+    }
+    return false;
 }
 
 static void focus_move_order(UI_CONTEXT* context, i32 delta) {
@@ -1584,15 +1914,18 @@ f32 ui_next_frame_delay(void) {
     UI_CONTEXT* context = g_ui_context;
     if (!context) return UI_FRAME_DELAY_NONE;
     if (context->animating) return 0.0f;
+    f32 delay = context->redraw_after;
     if (context->long_press_waiting) {
-        f64 left = UI_LONG_PRESS_TIME - (context->time - context->press_time);
-        return left > 0.0 ? (f32)left : 0.0f;
+        f32 left = (f32)(UI_LONG_PRESS_TIME - (context->time - context->press_time));
+        if (left < 0.0f) left = 0.0f;
+        return left < delay ? left : delay;
     }
     u32 focused = map_find(&context->map, context->focused_id);
-    if (!focused || context->boxes[focused].role != UI_ROLE_TEXT_INPUT) return UI_FRAME_DELAY_NONE;
-    if (context->html_root && is_in_subtree(context, focused, context->boxes[context->html_root].id)) return UI_FRAME_DELAY_NONE;
+    if (!focused || context->boxes[focused].role != UI_ROLE_TEXT_INPUT) return delay;
+    if (context->html_root && is_in_subtree(context, focused, context->boxes[context->html_root].id)) return delay;
     const f32 half = UI_CARET_BLINK_PERIOD * 0.5f;
-    return half - (context->caret_time - (f32)(i32)(context->caret_time / half) * half);
+    f32 blink = half - (context->caret_time - (f32)(i32)(context->caret_time / half) * half);
+    return blink < delay ? blink : delay;
 }
 
 b8 ui_wants_pointer(void) {
@@ -1645,9 +1978,15 @@ void ui_begin_frame(f32 width, f32 height) {
     context->pending_click_count = 0;
     context->outside_click = context->pending_outside_click;
     context->pending_outside_click = false;
-    if (context->outside_click && context->popup_depth > 0 && !context->popup_stack[context->popup_depth - 1].modal) {
-        ui_popup_close();
-    }
+    while (context->outside_click && context->popup_depth > 0 && !context->popup_stack[context->popup_depth - 1].modal) ui_popup_close();
+    if (context->pending_popup_cancel && context->popup_depth > 0 && !context->popup_stack[context->popup_depth - 1].modal) ui_popup_close();
+    context->pending_popup_cancel = false;
+    if (context->popup_depth == 0) context->external_hover_id = UI_ID_NONE;
+    context->external_key_id = context->pending_key_id;
+    context->external_key = context->pending_key;
+    context->pending_key_id = UI_ID_NONE;
+    context->html_focus_id = UI_ID_NONE;
+    context->menu_depth = 0;
     // Value and scroll events queued since the last frame belong to this one.
     context->external_value_count = context->pending_value_count;
     for (u32 i = 0; i < context->pending_value_count; ++i) {
@@ -1666,16 +2005,16 @@ void ui_begin_frame(f32 width, f32 height) {
         context->external_drags[i] = context->pending_drags[i];
     }
     context->pending_drag_count = 0;
+    context->external_press_id = context->pending_press_id;
+    context->external_press_point = context->pending_press_point;
+    context->pending_press_id = UI_ID_NONE;
+    context->external_release_id = context->pending_release_id;
+    context->pending_release_id = UI_ID_NONE;
     context->external_pointer_count = context->pending_pointer_count;
     for (u32 i = 0; i < context->pending_pointer_count; ++i) {
         context->external_pointers[i] = context->pending_pointers[i];
     }
     context->pending_pointer_count = 0;
-    for (u32 i = 0; i < context->pending_rect_count; ++i) {
-        UI_BOX* target = ui_box_from_id(context->pending_rects[i].id);
-        if (target) target->rect = context->pending_rects[i].rect;
-    }
-    context->pending_rect_count = 0;
     if (context->pending_wheel != 0.0f) {
         context->pointer.scroll.y += context->pending_wheel;
         context->pending_wheel = 0.0f;
@@ -1736,6 +2075,7 @@ void ui_end_frame(void) {
         while (context->popup_depth > i) ui_popup_close();
     }
 
+    window_order_update(context);
     if (context->root) {
         ui_layout_compute(context->boxes, context->root, context->config.measure_text, context->config.measure_user_data);
         // Scrolled here, so that a box made this frame, like an item of a menu just opened, shows now.
@@ -1757,6 +2097,14 @@ void ui_push_id_u64(u64 value) {
     }
     context->id_stack[context->id_depth] = hash_combine(current_seed(context), value);
     context->id_depth++;
+}
+
+void ui_push_id_absolute(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    u32 depth = context->id_depth;
+    ui_push_id_u64(0);
+    if (context->id_depth > depth) context->id_stack[depth] = id;
 }
 
 void ui_push_id_str(const char* str) {

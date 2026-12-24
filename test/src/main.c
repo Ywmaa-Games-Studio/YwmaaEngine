@@ -14,6 +14,7 @@
 #include "ui/ui_host_tests.h"
 #include "ui/ui_gui_tests.h"
 #include "ui/ui_text_edit_tests.h"
+#include "ui/ui_widget_tests.h"
 #include "renderer/render_graph_tests.h"
 #include "renderer/shadow_map_tests.h"
 #include "renderer/ibl_baker_tests.h"
@@ -51,6 +52,7 @@ int main() {
     ui_text_register_tests();
     ui_html_register_tests();
     ui_text_edit_register_tests();
+    ui_widget_register_tests();
 #endif
     ui_host_register_tests();
     ui_gui_register_tests();

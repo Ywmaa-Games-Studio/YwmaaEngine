@@ -544,7 +544,7 @@ static u8 ui_text_touch(void) {
         area_frame();
     }
     g_pointer.pointer_down = false;
-    area_frame();
+    for (u32 i = 0; i < 60; ++i) area_frame();  // until it has stopped
     box = area_frame();
     expect_to_be_true(box->scroll[UI_AXIS_Y] > 20.0f);
     expect_should_be(UI_ID_NONE, ui_focus_get());

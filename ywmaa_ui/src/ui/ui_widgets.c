@@ -1,11 +1,6 @@
-#include "ui_widgets.h"
+#include "ui_widgets_internal.h"
 #include "ui_text_edit.h"
 #include "core/ystring.h"
-
-// Windows and panels that fit themselves to the space below them stay at least this high.
-#define UI_FIT_MIN_HEIGHT 120.0f
-// Keeps content clear of the scrollbar.
-#define UI_SCROLLBAR_PADDING 16.0f
 
 UI_THEME ui_theme_default_dark(void) {
     return (UI_THEME){
@@ -109,10 +104,6 @@ u32 ui_theme_version_get(void) {
     return g_theme_version;
 }
 
-static Color color_lerp(Color a, Color b, f32 t) {
-    return (Color){{{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t}}};
-}
-
 //START Containers
 UI_BOX* ui_panel_begin(const char* label, const UI_PANEL_CONFIG* config) {
     theme_ensure();
@@ -193,8 +184,8 @@ b8 ui_button(const char* label) {
     UI_SIGNAL signal = ui_box_signal(box);
     box->role = UI_ROLE_BUTTON;
     box->layout.padding = (UI_EDGES){g_theme.padding, g_theme.padding * 0.5f, g_theme.padding, g_theme.padding * 0.5f};
-    Color background = color_lerp(g_theme.button, g_theme.button_hot, box->hot_t);
-    box->style.background = color_lerp(background, g_theme.button_active, box->active_t);
+    Color background = ui_color_lerp(g_theme.button, g_theme.button_hot, box->hot_t);
+    box->style.background = ui_color_lerp(background, g_theme.button_active, box->active_t);
     box->style.border_color = g_theme.button_border;
     box->style.border_width = g_theme.border_width;
     box->style.corner_radius = g_theme.corner_radius;
@@ -298,55 +289,8 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
     return changed;
 }
 
-void ui_scrollbar_update(UI_BOX* box) {
-    UI_CONTEXT* context = ui_context_get_current();
-    if (!context) return;
-    // Retained scrollbar drag with pointer capture so dragging stays locked even if the cursor
-    // drifts horizontally outside the scrollbar strip. Stored per UI_CONTEXT.
-    f32 border = box->style.border_width;
-    f32 inner_h = box->rect.h - border * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
-    f32 max_scroll = box->content_size[UI_AXIS_Y] > inner_h ? box->content_size[UI_AXIS_Y] - inner_h : 0.0f;
-    f32 track_y0 = box->rect.y + border + 2.0f;
-    f32 track_y1 = box->rect.y + box->rect.h - border - 2.0f;
-    f32 track_h = track_y1 - track_y0;
-    if (!context->pointer_down) {
-        if (context->scrollbar_drag_id == box->id) context->scrollbar_drag_id = UI_ID_NONE;
-    } else if (max_scroll > 0.0f && track_h > 0.0f && inner_h > 0.0f) {
-        f32 thumb_h = track_h * (inner_h / box->content_size[UI_AXIS_Y]);
-        if (thumb_h < 24.0f) thumb_h = 24.0f;
-        if (thumb_h > track_h) thumb_h = track_h;
-        f32 travel = track_h - thumb_h;
-
-        if (context->scrollbar_drag_id == UI_ID_NONE && context->press_started) {
-            f32 bar_left = box->rect.x + box->rect.w - 14.0f;
-            if (context->pointer.position.x >= bar_left &&
-                context->pointer.position.x <= box->rect.x + box->rect.w &&
-                context->pointer.position.y >= box->rect.y &&
-                context->pointer.position.y <= box->rect.y + box->rect.h) {
-                f32 cur_t = box->scroll[UI_AXIS_Y] / max_scroll;
-                cur_t = cur_t < 0.0f ? 0.0f : (cur_t > 1.0f ? 1.0f : cur_t);
-                f32 thumb_y0 = track_y0 + travel * cur_t;
-                context->scrollbar_drag_id = box->id;
-                ui_capture_set(box->id);
-                if (context->pointer.position.y >= thumb_y0 && context->pointer.position.y <= thumb_y0 + thumb_h) {
-                    context->scrollbar_grab_offset = context->pointer.position.y - thumb_y0;
-                } else {
-                    context->scrollbar_grab_offset = thumb_h * 0.5f;
-                }
-            }
-        }
-
-        if (context->scrollbar_drag_id == box->id) {
-            ui_capture_set(box->id);
-            f32 t = travel > 0.0f ? (context->pointer.position.y - track_y0 - context->scrollbar_grab_offset) / travel : 0.0f;
-            t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-            box->scroll[UI_AXIS_Y] = t * max_scroll;
-        }
-    }
-}
-
 // The height between top and the bottom of the window, without the safe area.
-static f32 height_below(f32 top) {
+f32 ui_height_below(f32 top) {
     const UI_BOX* root = ui_box_root();
     if (!root) return 0.0f;
     f32 height = root->size[UI_AXIS_Y].value - root->layout.padding.top - root->layout.padding.bottom - (top > 0.0f ? top : 0.0f) - g_theme.gap;
@@ -356,9 +300,19 @@ static f32 height_below(f32 top) {
 void ui_scroll_to_fit(UI_BOX* box) {
     if (!box) return;
     box->flags |= UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP;
-    box->size[UI_AXIS_Y].max = height_below(box->layout.float_offset.y);
+    box->size[UI_AXIS_Y].max = ui_height_below(box->layout.float_offset.y);
     if (box->layout.padding.right < UI_SCROLLBAR_PADDING) box->layout.padding.right = UI_SCROLLBAR_PADDING;
-    if (!ui_in_html_scope()) ui_scrollbar_update(box);
+}
+
+UI_BOX* ui_scroll_area_begin(const char* label, f32 width, f32 height) {
+    UI_BOX* box = ui_box_begin(label, UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
+    if (!box) return 0;
+    box->layout.axis = UI_AXIS_Y;
+    box->layout.gap = ui_theme_get()->gap * 0.5f;
+    box->layout.padding = (UI_EDGES){4.0f, 4.0f, UI_SCROLLBAR_PADDING, UI_SCROLLBAR_PADDING};
+    box->size[UI_AXIS_X] = width > 0.0f ? UI_FIXED(width) : UI_GROW(1);
+    box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
+    return box;
 }
 
 UI_BOX* ui_scroll_begin(const char* label, f32 height) {
@@ -370,8 +324,6 @@ UI_BOX* ui_scroll_begin(const char* label, f32 height) {
     box->layout.padding = (UI_EDGES){4.0f, 4.0f, 14.0f, 4.0f};
     box->size[UI_AXIS_X] = UI_GROW(1);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
-
-    ui_scrollbar_update(box);
     return box;
 }
 
@@ -395,6 +347,32 @@ void ui_scroll_to_bottom(UI_BOX* box) {
 }
 
 //START Dropdown, tabs, tooltip, virtualised list
+UI_BOX* ui_dropdown_trigger(const char* shown, b8 is_open) {
+    theme_ensure();
+    UI_BOX* trigger = ui_box_begin("##trigger", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    if (!trigger) return 0;
+    trigger->role = UI_ROLE_BUTTON;
+    trigger->size[UI_AXIS_X] = UI_GROW(1);
+    trigger->layout.axis = UI_AXIS_X;
+    trigger->layout.cross_align = UI_ALIGN_CENTER;
+    trigger->layout.gap = 6.0f;
+    trigger->layout.padding = (UI_EDGES){g_theme.padding * 0.75f, g_theme.padding * 0.45f, g_theme.padding * 0.75f, g_theme.padding * 0.45f};
+    Color bg = ui_color_lerp(g_theme.button, g_theme.button_hot, trigger->hot_t);
+    trigger->style.background = ui_color_lerp(bg, g_theme.button_active, trigger->active_t);
+    trigger->style.border_color = is_open ? g_theme.accent : g_theme.button_border;
+    trigger->style.border_width = g_theme.border_width;
+    trigger->style.corner_radius = g_theme.corner_radius;
+    UI_BOX* text = ui_part_text(shown, (u32)string_length(shown), g_theme.button_text, g_theme.font_size);
+    if (text) {
+        text->size[UI_AXIS_X] = UI_GROW(1);
+        text->style.text_max_lines = 1;
+    }
+    if (is_open) ui_part_icon(UI_ICON_CHEVRON_UP, "^", g_theme.text_muted, g_theme.font_size);
+    else ui_part_icon(UI_ICON_CHEVRON_DOWN, "v", g_theme.text_muted, g_theme.font_size);
+    ui_box_end();
+    return trigger;
+}
+
 b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 item_count) {
     theme_ensure();
     UI_CONTEXT* context = ui_context_get_current();
@@ -411,21 +389,8 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
     UI_ID popup_id = container->id;
     b8 is_open = ui_popup_is_open(popup_id);
 
-    char display[256];
-    string_format(display, "%s  %s", items[*selected] ? items[*selected] : "", is_open ? "^" : "v");
-    UI_BOX* trigger = ui_box_make("##trigger", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    UI_BOX* trigger = ui_dropdown_trigger(items[*selected] ? items[*selected] : "", is_open);
     UI_SIGNAL trig_sig = ui_box_signal(trigger);
-    trigger->role = UI_ROLE_BUTTON;
-    trigger->size[UI_AXIS_X] = UI_GROW(1);
-    trigger->layout.padding = (UI_EDGES){g_theme.padding * 0.75f, g_theme.padding * 0.45f, g_theme.padding * 0.75f, g_theme.padding * 0.45f};
-    Color bg = color_lerp(g_theme.button, g_theme.button_hot, trigger->hot_t);
-    trigger->style.background = color_lerp(bg, g_theme.button_active, trigger->active_t);
-    trigger->style.border_color = is_open ? g_theme.accent : g_theme.button_border;
-    trigger->style.border_width = g_theme.border_width;
-    trigger->style.corner_radius = g_theme.corner_radius;
-    trigger->style.text_color = g_theme.button_text;
-    trigger->style.font_size = g_theme.font_size;
-    ui_box_text_set(trigger, display);
 
     if (trig_sig.clicked) {
         if (is_open) ui_popup_close();
@@ -443,10 +408,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
         menu->layout.float_offset.y = 2.0f;
         menu->size[UI_AXIS_Y].max = root && root->rect.h > 0.0f && root->rect.h < 320.0f ? root->rect.h : 320.0f;
         menu->size[UI_AXIS_X] = UI_FIXED(trigger->rect.w > 120.0f ? trigger->rect.w : 180.0f);
-        menu->style.background = g_theme.tooltip_bg;
-        menu->style.border_color = g_theme.panel_border;
-        menu->style.border_width = g_theme.border_width;
-        menu->style.corner_radius = g_theme.corner_radius;
+        ui_popup_style(menu);
 
         for (u32 i = 0; i < item_count; ++i) {
             ui_push_id_u64(i);
@@ -455,7 +417,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
             item->role = UI_ROLE_BUTTON;
             item->size[UI_AXIS_X] = UI_GROW(1);
             item->layout.padding = (UI_EDGES){8.0f, 5.0f, 8.0f, 5.0f};
-            Color ibg = (i32)i == *selected ? g_theme.accent : color_lerp((Color){{{0, 0, 0, 0}}}, g_theme.button_hot, item->hot_t);
+            Color ibg = (i32)i == *selected ? g_theme.accent : ui_color_lerp((Color){{{0, 0, 0, 0}}}, g_theme.button_hot, item->hot_t);
             item->style.background = ibg;
             item->style.corner_radius = g_theme.corner_radius * 0.6f;
             item->style.text_color = g_theme.button_text;
@@ -479,7 +441,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
     }
 
     ui_box_end();
-    context->last_box = (u32)(trigger - context->boxes);  // ui_tooltip goes on the trigger, not a menu item
+    ui_last_box_set(trigger);  // ui_tooltip goes on the trigger, not a menu item
     return changed;
 }
 
@@ -504,7 +466,7 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
         tab->role = UI_ROLE_BUTTON;
         tab->layout.padding = (UI_EDGES){g_theme.padding, g_theme.padding * 0.45f, g_theme.padding, g_theme.padding * 0.45f};
         Color base = is_active ? g_theme.tab_active : g_theme.button;
-        tab->style.background = color_lerp(color_lerp(base, g_theme.button_hot, tab->hot_t), g_theme.button_active, tab->active_t);
+        tab->style.background = ui_color_lerp(ui_color_lerp(base, g_theme.button_hot, tab->hot_t), g_theme.button_active, tab->active_t);
         tab->style.border_color = is_active ? g_theme.accent : g_theme.button_border;
         tab->style.border_width = is_active ? 2.0f : g_theme.border_width;
         tab->style.corner_radius = g_theme.corner_radius;
@@ -515,19 +477,10 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
             *active_tab = (i32)i;
             changed = true;
         }
-        if (sig.focused) {
-            u32 kcount = 0;
-            const UI_KEY_EVENT* events = ui_key_events_get(&kcount);
-            for (u32 k = 0; k < kcount; ++k) {
-                if (events[k].type != UI_KEY_EVENT_KEY) continue;
-                if (events[k].key == UI_KEY_RIGHT && i + 1 < count) {
-                    *active_tab = (i32)(i + 1);
-                    changed = true;
-                } else if (events[k].key == UI_KEY_LEFT && i > 0) {
-                    *active_tab = (i32)(i - 1);
-                    changed = true;
-                }
-            }
+        i32 step = (ui_box_key_pressed(tab, UI_KEY_RIGHT) && i + 1 < count) - (ui_box_key_pressed(tab, UI_KEY_LEFT) && i > 0);
+        if (step) {
+            *active_tab = (i32)i + step;
+            changed = true;
         }
         ui_pop_id();
     }
@@ -618,7 +571,7 @@ UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height
     if (last < first) last = first;
 
     if (context->vlist_depth < UI_VLIST_MAX_DEPTH) {
-        context->vlist_stack[context->vlist_depth++] = (UI_VLIST_STATE){item_count, last, item_height};
+        context->vlist_stack[context->vlist_depth++] = (UI_VLIST_STATE){item_count, last, item_height, 0};
     }
 
     UI_BOX* top_spacer = ui_box_make("##vlist_top", 0);
@@ -631,18 +584,100 @@ UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height
     return range;
 }
 
+static f32 list_row_height(const f32* heights, u32 row, f32 estimate) { return heights[row] > 0.0f ? heights[row] : estimate; }
+
 void ui_vlist_end(void) {
     UI_CONTEXT* context = ui_context_get_current();
     if (context && context->vlist_depth > 0) {
         UI_VLIST_STATE s = context->vlist_stack[--context->vlist_depth];
-        u32 remaining = s.item_count > s.last ? s.item_count - s.last : 0;
+        f32 rest = s.item_count > s.last && !s.heights ? (f32)(s.item_count - s.last) * s.item_height : 0.0f;
+        for (u32 i = s.last; s.heights && i < s.item_count; ++i) rest += list_row_height(s.heights, i, s.item_height);
         UI_BOX* bot_spacer = ui_box_make("##vlist_bot", 0);
         if (bot_spacer) {
             bot_spacer->size[UI_AXIS_X] = UI_GROW(1);
-            bot_spacer->size[UI_AXIS_Y] = UI_FIXED((f32)remaining * s.item_height);
+            bot_spacer->size[UI_AXIS_Y] = UI_FIXED(rest);
         }
     }
     ui_scroll_end();
+}
+UI_VLIST_RANGE ui_list_begin(const char* label, f32* heights, u32 row_count, f32 estimate, f32 viewport_height) {
+    UI_VLIST_RANGE range = {0, 0};
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!context || (!heights && row_count)) return range;
+    if (estimate <= 0.0f) estimate = 40.0f;
+    UI_BOX* box = ui_scroll_begin(label, viewport_height);
+    if (!box) return range;
+    box->layout.gap = 0.0f;
+
+    f32 scroll = box->scroll[UI_AXIS_Y], view = box->rect.h > 0.0f ? box->rect.h : viewport_height > 0.0f ? viewport_height : 200.0f;
+    // Heights measured since the last frame. What is above the view must not push the rest down; browsers see to that themselves.
+    f32 top = 0.0f, pushed = 0.0f;
+    ui_push_id_str("##row");
+    for (u32 i = 0; i < row_count && top < scroll + view + estimate * 4.0f; ++i) {
+        ui_push_id_u64(i);
+        const UI_BOX* row = ui_box_from_id(ui_id_from_label("##row"));
+        ui_pop_id();
+        f32 height = list_row_height(heights, i, estimate);
+        if (row && row->rect.h > 0.0f && row->rect.h != height) {
+            if (top + height <= scroll) pushed += row->rect.h - height;
+            heights[i] = row->rect.h;
+        }
+        top += height;
+    }
+    ui_pop_id();
+    if (pushed != 0.0f && !ui_in_html_scope()) scroll = box->scroll[UI_AXIS_Y] = scroll + pushed;
+
+    f32 first_top = 0.0f;
+    while (range.first < row_count) {
+        f32 height = list_row_height(heights, range.first, estimate);
+        if (first_top + height > scroll - estimate) break;
+        first_top += height;
+        range.first++;
+    }
+    if (range.first == row_count) {
+        // Scrolled past the end: the last rows.
+        f32 below = 0.0f;
+        while (range.first > 0 && below < view + estimate) {
+            f32 height = list_row_height(heights, --range.first, estimate);
+            below += height;
+            first_top -= height;
+        }
+        scroll = first_top + below - view;
+    }
+    f32 bottom = first_top;
+    range.last = range.first;
+    while (range.last < row_count && bottom < scroll + view + estimate) bottom += list_row_height(heights, range.last++, estimate);
+
+    if (context->vlist_depth < UI_VLIST_MAX_DEPTH) context->vlist_stack[context->vlist_depth++] = (UI_VLIST_STATE){row_count, range.last, estimate, heights};
+    UI_BOX* spacer = ui_box_make("##vlist_top", 0);
+    if (spacer) {
+        spacer->size[UI_AXIS_X] = UI_GROW(1);
+        spacer->size[UI_AXIS_Y] = UI_FIXED(first_top);
+    }
+    return range;
+}
+
+UI_BOX* ui_list_row_begin(u32 row) {
+    ui_push_id_str("##row");
+    ui_push_id_u64(row);
+    UI_ID id = ui_id_from_label("##row");
+    const UI_BOX* before = ui_box_from_id(id);
+    if (!before || before->rect.h <= 0.0f) ui_redraw_after(0.0f);  // its height is known after this frame
+    UI_BOX* box = ui_box_begin("##row", UI_BOX_FLAG_CLIP);
+    if (!box) return 0;
+    box->layout.axis = UI_AXIS_Y;
+    box->size[UI_AXIS_X] = UI_GROW(1);
+    return box;
+}
+
+void ui_list_row_end(void) {
+    ui_box_end();
+    ui_pop_id();
+    ui_pop_id();
+}
+
+void ui_list_end(void) {
+    ui_vlist_end();
 }
 //END Dropdown, tabs, tooltip, virtualised list
 
@@ -671,8 +706,8 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
     b8 open = !is_leaf && expanded && *expanded;
     u32 display_len = ui_label_display_length(label);
     char row_text[256];
-    const char* prefix = is_leaf ? "   " : (open ? "v  " : ">  ");
-    u32 plen = 3;
+    const char* prefix = is_leaf ? "" : open ? ui_icon(UI_ICON_CHEVRON_DOWN " ", "v  ") : ui_icon(UI_ICON_CHEVRON_RIGHT " ", ">  ");
+    u32 plen = (u32)string_length(prefix);
     for (u32 i = 0; i < plen; ++i) row_text[i] = prefix[i];
     u32 copy_len = display_len < sizeof(row_text) - plen - 1 ? display_len : (u32)sizeof(row_text) - plen - 1;
     for (u32 i = 0; i < copy_len; ++i) row_text[plen + i] = label[i];
@@ -683,8 +718,9 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
     header->role = UI_ROLE_BUTTON;
     header->size[UI_AXIS_X] = UI_GROW(1);
     header->layout.padding = (UI_EDGES){6.0f, 3.0f, 6.0f, 3.0f};
-    Color hbg = color_lerp((Color){{{0.0f, 0.0f, 0.0f, 0.0f}}}, g_theme.button_hot, header->hot_t);
-    header->style.background = color_lerp(hbg, g_theme.button_active, header->active_t);
+    if (is_leaf) header->layout.padding.left += g_theme.font_size * 1.27f;  // where the text after an arrow starts
+    Color hbg = ui_color_lerp((Color){{{0.0f, 0.0f, 0.0f, 0.0f}}}, g_theme.button_hot, header->hot_t);
+    header->style.background = ui_color_lerp(hbg, g_theme.button_active, header->active_t);
     header->style.corner_radius = g_theme.corner_radius * 0.5f;
     header->style.text_color = g_theme.text;
     header->style.font_size = g_theme.font_size;
@@ -695,20 +731,8 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
             *expanded = !*expanded;
             open = *expanded;
         }
-        if (sig.focused) {
-            u32 kcount = 0;
-            const UI_KEY_EVENT* events = ui_key_events_get(&kcount);
-            for (u32 k = 0; k < kcount; ++k) {
-                if (events[k].type != UI_KEY_EVENT_KEY) continue;
-                if (events[k].key == UI_KEY_RIGHT) {
-                    *expanded = true;
-                    open = true;
-                } else if (events[k].key == UI_KEY_LEFT) {
-                    *expanded = false;
-                    open = false;
-                }
-            }
-        }
+        if (ui_box_key_pressed(header, UI_KEY_RIGHT)) *expanded = open = true;
+        if (ui_box_key_pressed(header, UI_KEY_LEFT)) *expanded = open = false;
     }
 
     if (open) {
@@ -731,162 +755,7 @@ void ui_tree_item_end(void) {
     ui_box_end();  // container
 }
 
-b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open) {
-    theme_ensure();
-    if (open && !*open) return false;
-    if (ui_backend_resolve(UI_BACKEND_AUTO) == UI_BACKEND_HTML) {
-        ui_html_scope_begin();
-    }
-    UI_CONTEXT* context = ui_context_get_current();
-    UI_BOX* win = ui_box_begin(title, UI_BOX_FLAG_FLOATING);
-    if (!win) {
-        ui_html_scope_end();
-        return false;
-    }
-    win->layout.axis = UI_AXIS_Y;
-    win->layout.float_offset = position ? *position : (Vector2){{{100.0f, 100.0f}}};
-    if (size && size->x > 0.0f) win->size[UI_AXIS_X] = UI_FIXED(size->x);
-    if (size && size->y > 0.0f) win->size[UI_AXIS_Y] = UI_FIXED(size->y);
-    win->style.background = g_theme.panel_background;
-    win->style.border_color = g_theme.panel_border;
-    win->style.border_width = g_theme.border_width;
-    win->style.corner_radius = g_theme.corner_radius * 1.25f;
-
-    // Title bar (draggable on both RENDERED and HTML).
-    UI_BOX* bar = ui_box_begin("##titlebar", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
-    UI_SIGNAL bar_sig = ui_box_signal(bar);
-    bar->layout.axis = UI_AXIS_X;
-    bar->layout.cross_align = UI_ALIGN_CENTER;
-    bar->layout.gap = g_theme.gap;
-    bar->layout.padding = (UI_EDGES){g_theme.padding, 6.0f, 6.0f, 6.0f};
-    bar->size[UI_AXIS_X] = UI_GROW(1);
-    bar->style.background = g_theme.window_title_bg;
-    bar->style.corner_radius = g_theme.corner_radius;
-
-    UI_BOX* title_box = ui_box_make(0, 0);
-    title_box->role = UI_ROLE_TEXT;
-    title_box->size[UI_AXIS_X] = UI_GROW(1);
-    title_box->style.text_color = g_theme.text;
-    title_box->style.font_size = g_theme.font_size;
-    ui_box_text_set_n(title_box, title, ui_label_display_length(title));
-
-    if (open) {
-        UI_BOX* close_btn = ui_box_make("##close", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
-        UI_SIGNAL csig = ui_box_signal(close_btn);
-        close_btn->role = UI_ROLE_BUTTON;
-        close_btn->layout.padding = (UI_EDGES){8.0f, 2.0f, 8.0f, 2.0f};
-        close_btn->style.background = color_lerp(g_theme.button, g_theme.button_hot, close_btn->hot_t);
-        close_btn->style.corner_radius = g_theme.corner_radius * 0.6f;
-        close_btn->style.text_color = g_theme.button_text;
-        close_btn->style.font_size = g_theme.font_size * 0.9f;
-        ui_box_text_set(close_btn, "x");
-        if (csig.clicked) {
-            *open = false;
-        }
-    }
-    ui_box_end();  // titlebar
-
-    if (position && context) {
-        f32 dx = 0.0f, dy = 0.0f;
-        if (ui_box_external_drag(bar, &dx, &dy)) {
-            position->x += dx;
-            position->y += dy;
-            win->layout.float_offset = *position;
-        } else {
-            if (bar_sig.press_started) {
-                context->window_drag_id = bar->id;
-                context->window_drag_last_pointer = context->pointer.position;
-            } else if (bar_sig.pressed && context->window_drag_id == bar->id) {
-                position->x += context->pointer.position.x - context->window_drag_last_pointer.x;
-                position->y += context->pointer.position.y - context->window_drag_last_pointer.y;
-                context->window_drag_last_pointer = context->pointer.position;
-                win->layout.float_offset = *position;
-            } else if (!bar_sig.pressed && context->window_drag_id == bar->id) {
-                context->window_drag_id = UI_ID_NONE;
-            }
-        }
-    }
-
-    win->size[UI_AXIS_Y].max = height_below(win->layout.float_offset.y);
-
-    // Scrolls when the window has no room for it.
-    UI_BOX* body = ui_box_begin("##body", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
-    if (body) {
-        body->layout.axis = UI_AXIS_Y;
-        body->layout.gap = g_theme.gap;
-        body->layout.padding = UI_EDGES_ALL(g_theme.padding);
-        if (body->layout.padding.right < UI_SCROLLBAR_PADDING) body->layout.padding.right = UI_SCROLLBAR_PADDING;
-        body->size[UI_AXIS_X] = UI_GROW(1);
-        if (size && size->y > 0.0f) body->size[UI_AXIS_Y] = UI_GROW(1);
-        if (!ui_in_html_scope()) ui_scrollbar_update(body);
-    }
-    return true;
-}
-
-void ui_window_end(void) {
-    ui_box_end();  // body
-    ui_box_end();  // win
-    ui_html_scope_end();
-}
-
-//START Menus and modals
-b8 ui_menu_begin(const char* label, Vector2 anchor) {
-    theme_ensure();
-    UI_ID id = ui_id_from_label(label);
-    if (!ui_popup_is_open(id)) return false;
-    UI_BOX* menu = ui_box_begin(label, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP | UI_BOX_FLAG_POPUP);
-    if (!menu) return false;
-    menu->layout.axis = UI_AXIS_Y;
-    menu->layout.gap = 2.0f;
-    menu->layout.padding = UI_EDGES_ALL(4.0f);
-    menu->layout.float_anchor = UI_FLOAT_WINDOW;
-    menu->layout.float_offset = anchor;
-    menu->size[UI_AXIS_X].min = 160.0f;
-    menu->style.background = g_theme.tooltip_bg;
-    menu->style.border_color = g_theme.panel_border;
-    menu->style.border_width = g_theme.border_width;
-    menu->style.corner_radius = g_theme.corner_radius;
-    return true;
-}
-
-b8 ui_context_menu_begin(const char* label, UI_BOX* target) {
-    UI_CONTEXT* context = ui_context_get_current();
-    if (!target) target = ui_last_box();
-    if (!context || !target) return false;
-    target->flags |= UI_BOX_FLAG_CONTEXT_MENU;
-    UI_ID id = ui_id_from_label(label);
-    Vector2 point;
-    if (ui_context_menu_requested(target, &point)) {
-        ui_popup_open(id);
-        context->context_menu_open_point = point;
-    }
-    return ui_menu_begin(label, context->context_menu_open_point);
-}
-
-b8 ui_menu_item(const char* label) {
-    theme_ensure();
-    UI_BOX* item = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
-    if (!item) return false;
-    UI_SIGNAL sig = ui_box_signal(item);
-    item->role = UI_ROLE_BUTTON;
-    item->size[UI_AXIS_X] = UI_GROW(1);
-    item->layout.padding = (UI_EDGES){10.0f, 5.0f, 10.0f, 5.0f};
-    item->style.background = color_lerp((Color){{{0, 0, 0, 0}}}, g_theme.button_hot, item->hot_t);
-    item->style.corner_radius = g_theme.corner_radius * 0.5f;
-    item->style.text_color = g_theme.text;
-    item->style.font_size = g_theme.font_size;
-    ui_box_text_set_n(item, label, ui_label_display_length(label));
-    if (sig.clicked) {
-        ui_popup_close();
-        return true;
-    }
-    return false;
-}
-
-void ui_menu_end(void) {
-    ui_box_end();
-}
-
+//START Modals
 b8 ui_modal_begin(const char* title, b8* open) {
     theme_ensure();
     if (!open || !*open) {
@@ -935,11 +804,11 @@ b8 ui_modal_begin(const char* title, b8* open) {
     UI_SIGNAL csig = ui_box_signal(close_btn);
     close_btn->role = UI_ROLE_BUTTON;
     close_btn->layout.padding = (UI_EDGES){8.0f, 2.0f, 8.0f, 2.0f};
-    close_btn->style.background = color_lerp(g_theme.button, g_theme.button_hot, close_btn->hot_t);
+    close_btn->style.background = ui_color_lerp(g_theme.button, g_theme.button_hot, close_btn->hot_t);
     close_btn->style.corner_radius = g_theme.corner_radius * 0.6f;
     close_btn->style.text_color = g_theme.button_text;
     close_btn->style.font_size = g_theme.font_size * 0.9f;
-    ui_box_text_set(close_btn, "x");
+    ui_box_text_set(close_btn, ui_icon(UI_ICON_X, "x"));
     ui_box_end();  // header
 
     if (csig.clicked) {
@@ -954,7 +823,7 @@ void ui_modal_end(void) {
     ui_box_end();  // backdrop
     ui_html_scope_end();
 }
-//END Menus and modals
+//END Modals
 
 //START Custom canvas
 UI_BOX* ui_custom_canvas(const char* label, const char* accessible_label, f32 width, f32 height, const UI_PAINT_LIST* paint) {

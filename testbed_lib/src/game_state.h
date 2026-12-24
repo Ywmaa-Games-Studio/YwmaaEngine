@@ -20,6 +20,7 @@
 #include <ui/ui_color_picker.h>
 #include "game_gestures.h"
 #include "game_notes.h"
+#include "game_widgets.h"
 #endif
 
 typedef struct TESTBED_GAME_STATE {
@@ -73,6 +74,7 @@ typedef struct TESTBED_GAME_STATE {
 #ifdef YUI_YWMAA
     UI_COLOR_PICKER_STATE ui_color_picker;
     GAME_NOTES_STATE notes;
+    GAME_WIDGETS_STATE widgets;
     GAME_GESTURES_STATE gestures;
     EDITOR_MOCKUP_STATE editor_mockup;
 #endif

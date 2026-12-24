@@ -1,0 +1,200 @@
+#include "game_widgets.h"
+
+#ifdef YUI_YWMAA
+#include <core/ystring.h>
+#include <ui/ui_core.h>
+#include <ui/ui_icons.h>
+#include <ui/ui_widgets.h>
+
+#define WINDOW_TITLE UI_ICON_BLOCKS " Widgets"
+
+static void widgets_init(GAME_WIDGETS_STATE* state) {
+    state->position = (Vector2){{{480.0f, 40.0f}}};
+    state->size = (Vector2){{{460.0f, 0.0f}}};
+    state->second_position = (Vector2){{{620.0f, 200.0f}}};
+    state->second_size = (Vector2){{{320.0f, 0.0f}}};
+    state->country = 12;
+    state->sounds = true;
+    state->section_open = true;
+    state->progress = 0.35f;
+    state->initialized = true;
+}
+
+static void controls_tab(GAME_WIDGETS_STATE* state) {
+    ui_separator("Radio buttons and switches");
+    UI_BOX* row = ui_row_begin("quality");
+    row->layout.gap = 16.0f;
+    ui_radio("Low", &state->quality, 0);
+    ui_radio("Medium", &state->quality, 1);
+    ui_radio("High", &state->quality, 2);
+    ui_row_end();
+    ui_switch("Sounds", &state->sounds);
+    ui_switch("إشعارات", &state->notifications);
+
+    ui_separator("Progress");
+    ui_slider("progress_value", &state->progress, 0.0f, 1.0f);
+    ui_progress("progress", state->progress);
+    if (state->sounds) ui_progress("busy", -1.0f);
+    row = ui_row_begin("working");
+    row->layout.cross_align = UI_ALIGN_CENTER;
+    if (state->sounds) ui_spinner("spinner", 0.0f);
+    ui_label(state->sounds ? "Working..." : "Turn on Sounds to see things move.");
+    ui_row_end();
+
+    ui_separator("Sections and icons");
+    if (ui_collapsible_begin("Section", &state->section_open)) {
+        ui_paragraph(UI_ICON_INFO " Icons are characters: they go in any text. " UI_ICON_HEART UI_ICON_STAR UI_ICON_MOON);
+        if (ui_collapsible_begin("Details", &state->details_open)) {
+            ui_paragraph("A section in a section.");
+            ui_collapsible_end();
+        }
+        ui_collapsible_end();
+    }
+    row = ui_row_begin("tools");
+    row->layout.cross_align = UI_ALIGN_CENTER;
+    ui_button(UI_ICON_SAVE " Save");
+    ui_button(UI_ICON_FOLDER_OPEN " Open");
+    ui_separator(0);
+    ui_button(UI_ICON_TRASH_2 "##delete");
+    ui_tooltip("Delete");
+    ui_row_end();
+}
+
+static void windows_tab(GAME_WIDGETS_STATE* state) {
+    ui_paragraph("Drag the edges or corners of this window. A press on a window brings it to the front.");
+    if (ui_button(state->second_open ? "Close the second window##second" : "Open a second window##second")) state->second_open = !state->second_open;
+
+    ui_separator("Messages");
+    UI_BOX* row = ui_row_begin("toasts");
+    row->layout.gap = 6.0f;
+    if (ui_button("Info")) ui_toast(UI_TOAST_INFO, "The lighting is being baked.", 0.0f);
+    if (ui_button("Success")) ui_toast(UI_TOAST_SUCCESS, "The scene was saved.", 0.0f);
+    if (ui_button("Warning")) ui_toast(UI_TOAST_WARNING, "3 textures are bigger than 4096 pixels. They are made smaller on phones.", 0.0f);
+    if (ui_button("Error")) ui_toast(UI_TOAST_ERROR, "The shader has an error in line 12.", 8.0f);
+    ui_row_end();
+
+    ui_separator("Scrolling both ways");
+    ui_scroll_area_begin("both_ways", 0.0f, 170.0f);
+    for (u32 y = 0; y < 12; ++y) {
+        ui_push_id_u64(y);
+        ui_row_begin("cells");
+        for (u32 x = 0; x < 12; ++x) {
+            char text[32];
+            string_format(text, "%c%u", (char)('A' + x), y + 1);
+            UI_BOX* cell = ui_label(text);
+            cell->size[UI_AXIS_X] = UI_FIXED(56.0f);
+        }
+        ui_row_end();
+        ui_pop_id();
+    }
+    ui_scroll_end();
+}
+
+static void theme_set(UI_THEME theme) { ui_theme_set(&theme); }
+
+static void view_menu(GAME_WIDGETS_STATE* state) {
+    if (ui_menu_item_ex("Grid", &(UI_MENU_ITEM_CONFIG){.shortcut = "G", .is_checked = state->show_grid, .keeps_open = true})) state->show_grid = !state->show_grid;
+    if (ui_submenu_begin("Theme")) {
+        if (ui_menu_item("Dark")) theme_set(ui_theme_default_dark());
+        if (ui_menu_item("Light")) theme_set(ui_theme_default_light());
+        ui_submenu_end();
+    }
+    if (ui_submenu_begin("Panels")) {
+        ui_menu_item("Scene");
+        ui_menu_item("Assets");
+        if (ui_submenu_begin("More")) {
+            ui_menu_item("Console");
+            ui_menu_item("Profiler");
+            ui_submenu_end();
+        }
+        ui_submenu_end();
+    }
+}
+
+static void menus_tab(GAME_WIDGETS_STATE* state) {
+    const char* chosen = 0;
+    ui_menu_bar_begin("menu_bar");
+    if (ui_submenu_begin("File")) {
+        if (ui_menu_item_ex("New", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FILE_PLUS, .shortcut = "Ctrl+N"})) chosen = "New";
+        if (ui_menu_item_ex("Open...", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_OPEN, .shortcut = "Ctrl+O"})) chosen = "Open";
+        if (ui_menu_item_ex("Save", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SAVE, .shortcut = "Ctrl+S"})) chosen = "Save";
+        ui_separator(0);
+        ui_menu_item_ex("Export", &(UI_MENU_ITEM_CONFIG){.is_disabled = true});
+        ui_submenu_end();
+    }
+    if (ui_submenu_begin("Edit")) {
+        if (ui_menu_item_ex("Undo", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_UNDO_2, .shortcut = "Ctrl+Z"})) chosen = "Undo";
+        if (ui_menu_item_ex("Redo", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_REDO_2, .shortcut = "Ctrl+Y"})) chosen = "Redo";
+        ui_submenu_end();
+    }
+    if (ui_submenu_begin("View")) {
+        view_menu(state);
+        ui_submenu_end();
+    }
+    ui_menu_bar_end();
+    if (chosen) ui_toast(UI_TOAST_INFO, chosen, 2.0f);
+    ui_paragraph("Arrow keys, Enter and Escape work in the menus too. A right click here opens the View menu.");
+    if (ui_context_menu_begin("view_context", 0)) {
+        view_menu(state);
+        ui_menu_end();
+    }
+
+    ui_separator("A dropdown with a filter");
+    static const char* const countries[] = {
+        "Algeria", "Argentina", "Australia", "Austria", "Bahrain", "Belgium", "Brazil", "Canada", "Chile", "China", "Colombia", "Denmark", "Egypt", "Finland",
+        "France", "Germany", "Greece", "India", "Indonesia", "Iraq", "Ireland", "Italy", "Japan", "Jordan", "Kenya", "Kuwait", "Lebanon", "Libya", "Malaysia", "Mexico",
+        "Morocco", "Netherlands", "New Zealand", "Nigeria", "Norway", "Oman", "Pakistan", "Palestine", "Peru", "Philippines", "Poland", "Portugal", "Qatar",
+        "Saudi Arabia", "Senegal", "South Africa", "South Korea", "Spain", "Sudan", "Sweden", "Switzerland", "Syria", "Tunisia", "Turkey",
+        "United Arab Emirates", "United Kingdom", "United States", "Vietnam", "Yemen"};
+    ui_combo("country", &state->country, countries, sizeof(countries) / sizeof(countries[0]));
+}
+
+static void lists_tab(GAME_WIDGETS_STATE* state) {
+    ui_separator("A table: click a title to sort, drag between two to resize");
+    game_assets_table_build(&state->assets, 220.0f);
+
+    ui_separator("500 rows, each as high as its text");
+    static const char* const texts[] = {
+        "Hello!",
+        "The build is ready. It has the new lighting, and the river level starts twice as fast as before because its textures are streamed.",
+        "Thanks, I will try it on my phone.",
+        "هذه رسالة طويلة بالعربية لنرى كيف يلتف النص على عدة أسطر داخل القائمة، وكيف يتغير ارتفاع الصف مع عرض النافذة.",
+        "On the phone the text of the second menu is cut off when the font is large. Can the menu scroll there? Everything else looks right, also in the dark."};
+    UI_VLIST_RANGE rows = ui_list_begin("messages", state->message_heights, 500, 40.0f, 200.0f);
+    for (u32 i = rows.first; i < rows.last; ++i) {
+        UI_BOX* row = ui_list_row_begin(i);
+        row->layout.padding = (UI_EDGES){0.0f, 3.0f, 0.0f, 3.0f};
+        char number[32];
+        string_format(number, "Message %u", i + 1);
+        UI_BOX* title = ui_label(number);
+        title->style.text_color = ui_theme_get()->text_muted;
+        title->style.font_size = ui_theme_get()->font_size * 0.8f;
+        ui_paragraph(texts[(i * 7 + i / 5) % 5]);
+        ui_list_row_end();
+    }
+    ui_list_end();
+}
+
+static void second_window(GAME_WIDGETS_STATE* state) {
+    UI_WINDOW_CONFIG config = {.position = &state->second_position, .size = &state->second_size, .open = &state->second_open, .is_resizable = true, .min_size = {{{220.0f, 120.0f}}}};
+    if (!ui_window_begin_ex("Second window", &config)) return;
+    ui_paragraph("This text wraps to the width of the window, and scrolls when the window is lower than the text. Make it narrow and low to see both.");
+    if (ui_button("Bring Widgets to the front")) ui_window_raise(WINDOW_TITLE);
+    ui_window_end();
+}
+
+void game_widgets_build(GAME_WIDGETS_STATE* state) {
+    if (!state->open) return;
+    if (!state->initialized) widgets_init(state);
+    second_window(state);
+    UI_WINDOW_CONFIG config = {.position = &state->position, .size = &state->size, .open = &state->open, .is_resizable = true, .min_size = {{{300.0f, 160.0f}}}};
+    if (!ui_window_begin_ex(WINDOW_TITLE, &config)) return;
+    const char* tabs[] = {"Controls", "Windows", "Menus", "Lists"};
+    ui_tabs("widgets_tabs", &state->tab, tabs, sizeof(tabs) / sizeof(tabs[0]));
+    if (state->tab == 0) controls_tab(state);
+    if (state->tab == 1) windows_tab(state);
+    if (state->tab == 2) menus_tab(state);
+    if (state->tab == 3) lists_tab(state);
+    ui_window_end();
+}
+#endif  // YUI_YWMAA

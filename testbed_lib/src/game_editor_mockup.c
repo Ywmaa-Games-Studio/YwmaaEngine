@@ -5,8 +5,19 @@
 #include <core/ystring.h>
 #include <input/input.h>
 #include <ui/ui_core.h>
+#include <ui/ui_icons.h>
 #include <ui/ui_paint.h>
 #include <ui/ui_widgets.h>
+
+typedef enum MOCKUP_PANE {
+    PANE_LAYERS,
+    PANE_CURVE,
+    PANE_PAINT,
+    PANE_GRAPH,
+    PANE_ASSETS,
+    PANE_COUNT
+} MOCKUP_PANE;
+static const char* const g_pane_titles[PANE_COUNT] = {"Layers", "Curve Editor", "Paint Canvas", "Node Graph", "Assets"};
 
 #define DRAG_TYPE_LAYER 0x4C415952u
 
@@ -142,17 +153,21 @@ static void link_remove_input(EDITOR_MOCKUP_STATE* state, u32 to_node, u32 to_so
     }
 }
 
-static void mockup_init(EDITOR_MOCKUP_STATE* state) {
+static void layout_reset(EDITOR_MOCKUP_STATE* state) {
     ui_dock_init(&state->dock);
     u32 left = 0, right = 0, left_top = 0, left_bot = 0, right_top = 0, right_bot = 0;
     ui_dock_split(&state->dock, state->dock.root, UI_AXIS_X, 0.28f, &left, &right);
     ui_dock_split(&state->dock, left, UI_AXIS_Y, 0.55f, &left_top, &left_bot);
     ui_dock_split(&state->dock, right, UI_AXIS_Y, 0.42f, &right_top, &right_bot);
-    ui_dock_add_tab(&state->dock, left_top, 0);   // Layers
-    ui_dock_add_tab(&state->dock, left_bot, 1);   // Curve Editor
-    ui_dock_add_tab(&state->dock, right_top, 2);  // Paint Canvas
-    ui_dock_add_tab(&state->dock, right_bot, 3);  // Node Graph
+    ui_dock_add_tab(&state->dock, left_top, PANE_LAYERS);
+    ui_dock_add_tab(&state->dock, left_bot, PANE_CURVE);
+    ui_dock_add_tab(&state->dock, right_top, PANE_PAINT);
+    ui_dock_add_tab(&state->dock, right_bot, PANE_GRAPH);
+    ui_dock_add_tab(&state->dock, right_bot, PANE_ASSETS);
+}
 
+static void mockup_init(EDITOR_MOCKUP_STATE* state) {
+    layout_reset(state);
     for (u32 i = 0; i < MOCKUP_LAYER_COUNT; ++i) state->layer_order[i] = i;
     state->curve_pts[0] = (Vector2){{{0.08f, 0.85f}}};
     state->curve_pts[1] = (Vector2){{{0.35f, 0.15f}}};
@@ -467,12 +482,42 @@ static void draw_graph_pane(EDITOR_MOCKUP_STATE* state) {
 static void draw_dock_pane(u32 pane_id, void* user_data) {
     EDITOR_MOCKUP_STATE* state = (EDITOR_MOCKUP_STATE*)user_data;
     switch (pane_id) {
-        case 0: draw_layers_pane(state); break;
-        case 1: draw_curve_pane(state); break;
-        case 2: draw_paint_pane(state); break;
-        case 3: draw_graph_pane(state); break;
+        case PANE_LAYERS: draw_layers_pane(state); break;
+        case PANE_CURVE: draw_curve_pane(state); break;
+        case PANE_PAINT: draw_paint_pane(state); break;
+        case PANE_GRAPH: draw_graph_pane(state); break;
+        case PANE_ASSETS: game_assets_table_build(&state->assets, 0.0f); break;
         default: break;
     }
+}
+
+static void menu_bar_build(EDITOR_MOCKUP_STATE* state) {
+    UI_BOX* bar = ui_menu_bar_begin("editor_menu");
+    if (bar) bar->size[UI_AXIS_X] = (UI_SIZE){.kind = UI_SIZE_FIT};
+    if (ui_submenu_begin("File")) {
+        if (ui_menu_item_ex("Clear painting", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_TRASH_2, .is_disabled = state->stroke_count == 0})) state->stroke_count = 0;
+        ui_separator(0);
+        if (ui_menu_item_ex("Close editor", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_X})) state->open = false;
+        ui_submenu_end();
+    }
+    if (ui_submenu_begin("View")) {
+        for (u32 i = 0; i < PANE_COUNT; ++i) {
+            b8 is_shown = ui_dock_find(&state->dock, i) != UI_DOCK_NONE;
+            if (!ui_menu_item_ex(g_pane_titles[i], &(UI_MENU_ITEM_CONFIG){.is_checked = is_shown, .keeps_open = true})) continue;
+            if (is_shown) ui_dock_close(&state->dock, i);
+            else ui_dock_show(&state->dock, i);
+        }
+        if (ui_menu_item_ex("Color Picker", &(UI_MENU_ITEM_CONFIG){.is_checked = state->color_picker_open})) state->color_picker_open = !state->color_picker_open;
+        ui_submenu_end();
+    }
+    if (ui_submenu_begin("Layout")) {
+        if (ui_menu_item_ex("Save", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_SAVE})) ui_dock_serialize(&state->dock, state->saved_layout, sizeof(state->saved_layout));
+        if (ui_menu_item_ex("Load", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_FOLDER_OPEN, .is_disabled = !state->saved_layout[0]})) ui_dock_deserialize(&state->dock, state->saved_layout);
+        ui_separator(0);
+        if (ui_menu_item_ex("Reset", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_UNDO_2})) layout_reset(state);
+        ui_submenu_end();
+    }
+    ui_menu_bar_end();
 }
 
 void game_editor_mockup_build(EDITOR_MOCKUP_STATE* state) {
@@ -490,11 +535,18 @@ void game_editor_mockup_build(EDITOR_MOCKUP_STATE* state) {
     panel->size[UI_AXIS_X] = UI_FIXED(w);
     panel->size[UI_AXIS_Y] = UI_FIXED(h);
 
-    ui_row_begin("editor_header");
-    UI_BOX* title = ui_label("Editor Mock-Up (1000 layers, Curve, Paint, 200-node Graph)");
+    UI_BOX* header = ui_row_begin("editor_header");
+    if (header) {
+        header->size[UI_AXIS_X] = UI_GROW(1);
+        header->layout.cross_align = UI_ALIGN_CENTER;
+    }
+    menu_bar_build(state);
+    UI_BOX* title = ui_label("Editor mock-up: drag the tabs");
     if (title) {
         title->size[UI_AXIS_X] = UI_GROW(1);
-        title->style.font_size = 18.0f;
+        title->style.text_color = ui_theme_get()->text_muted;
+        title->style.text_align = UI_TEXT_ALIGN_CENTER;
+        title->style.text_max_lines = 1;
     }
     if (ui_button(state->color_picker_open ? "Hide Color Picker##hdr_cp" : "Color Picker##hdr_cp")) {
         state->color_picker_open = !state->color_picker_open;
@@ -502,8 +554,7 @@ void game_editor_mockup_build(EDITOR_MOCKUP_STATE* state) {
     if (ui_button("Close editor##close_editor")) state->open = false;
     ui_row_end();
 
-    const char* titles[4] = {"Layers (1000)", "Curve Editor", "Paint Canvas", "Node Graph (200)"};
-    ui_dock_render(&state->dock, "editor_dock", titles, draw_dock_pane, state);
+    ui_dock_render_ex(&state->dock, "editor_dock", &(UI_DOCK_CONFIG){.titles = g_pane_titles, .draw_pane = draw_dock_pane, .user_data = state, .can_move = true, .can_close = true});
     ui_panel_end();
 
     if (state->color_picker_open) {

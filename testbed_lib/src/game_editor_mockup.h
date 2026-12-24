@@ -5,6 +5,7 @@
 #include <ui/ui_color_picker.h>
 #include <ui/ui_dock.h>
 #include <ui/ui_graph.h>
+#include "game_assets_table.h"
 
 #define MOCKUP_LAYER_COUNT 1000
 #define MOCKUP_NODE_COUNT 200
@@ -29,6 +30,8 @@ typedef struct EDITOR_MOCKUP_STATE {
     b8 initialized;
     b8 open;
     UI_DOCK_SPACE dock;
+    char saved_layout[2048];  // View > Save layout
+    GAME_ASSETS_TABLE_STATE assets;
     // 1,000 virtualised layers, reorderable by drag-and-drop.
     u32 layer_order[MOCKUP_LAYER_COUNT];
     b8 layer_hidden[MOCKUP_LAYER_COUNT];  // by layer, not by row

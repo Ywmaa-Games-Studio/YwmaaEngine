@@ -73,13 +73,16 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Web IME:** Real `<input>` elements in HTML panels for native browser IME and clipboard integration.
 
 ### Widgets & Tooling Components
-- **Layout & containers:** Panel, row, column, scroll area (mouse wheel + draggable scrollbar thumb), draggable window that stays inside the screen and scrolls the rest, tabs, virtualised list (`ui_vlist`), and nine-slice styled boxes.
-- **Basic controls:** Label, paragraph, button, checkbox, slider, dropdown, tooltip, image box, tree item, text input, text area, and number input (type or drag).
-- **Overlays:** Popup menu and modal dialog with backdrop, focus trap, and focus restoration.
+- **Layout & containers:** Panel, row, column, scroll area in both directions (mouse wheel, draggable scrollbars, touch with momentum), windows that stay inside the screen, are resized by their edges and come to the front when pressed, tabs, collapsible section, virtualised lists with rows of the same height (`ui_vlist`) or of different ones (`ui_list`), and nine-slice styled boxes.
+- **Basic controls:** Label, paragraph, button, checkbox, radio button, switch, slider, dropdown, dropdown with a filter, progress bar, spinner, separator, tooltip, image box, tree item, text input, text area, and number input (type or drag).
+- **Table (`ui_table.c`):** Virtualised rows under a header that stays, with sortable and resizable columns.
+- **Menus (`ui_menu.c`):** Menu bar, submenus and context menus with icons, shortcuts and check marks, used with the pointer or the keyboard.
+- **Icons:** The Lucide icon font; icons are characters that go in any text (`ui_icons.h`).
+- **Overlays:** Popup menu, short messages (toasts), and modal dialog with backdrop, focus trap, and focus restoration.
 - **Custom canvas (`UI_ROLE_CUSTOM` + `UI_PAINT`):** Immediate-mode vector/primitive paint lists drawn on both `RENDERED` quads and HTML `<canvas>`, including lines, curves, and exact 4-corner bilinear gradients on both backends.
 - **Viewport widget (`UI_ROLE_VIEWPORT`):** Embeddable scene viewport with `ResizeObserver` rect synchronization on HTML.
 - **Drag and drop:** Core-owned typed drag payloads and drop targets.
-- **Docking (`ui_dock.c`):** Binary split docking layout with tabs, resizable splitters, and text serialization/deserialization.
+- **Docking (`ui_dock.c`):** Panes in tabs and resizable splits. Tabs are dragged to other panes, to the sides of panes, or out into a window, and can be closed. Layouts are saved as text.
 - **Node graph (`ui_graph.c`):** Blender-style pan/zoom canvas with minor/major grid, zoom limits and pan clamping, off-screen node culling, draggable/collapsible nodes with colored headers, color-coded typed sockets, and interactive single-layer bezier wire connections (drag-to-connect and click-to-connect).
 - **Color picker (`ui_color_picker.c`):** Inline widget and floating window with RGB/HSV conversion, hex formatting/parsing, layered SV square, Hue bar, optional checkerboard Alpha bar, preview swatch, RGB/HSV slider tabs, and preset swatches.
 
@@ -140,14 +143,15 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **162 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, and the shader preprocessor.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **191 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, and the shader preprocessor.
 - **Testbed application (`testbed_lib/`):**
   - 3D Sponza scene with cubemap skybox, interactive camera, and a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`).
   - Live **Settings → Graphics** controls (backend switcher, GPU power preference, rebuild/stress buttons, PBR/IBL/Bloom/ACES/shadow cascades/sun rotation, culling mode (Automatic, CPU, GPU, GPU + Hi-Z), Bindless MDI, cube stress selector).
   - On-screen touch controls (`game_touch_controls.c`) and XR controls (`game_xr_controls.c`).
   - Rebuilt Debug Console (`debug_console.c`) using the new UI system.
   - Tabbed UI widget showcase (`game_ui.c`), with the Graphics settings shown in both UIs from the same `gui_*` code.
-  - 4-pane Editor Mock-Up (`game_editor_mockup.c`) featuring a 1,000-layer tree, curve editor, paint canvas with Color Picker Window, and 200-node Blender-style shader graph.
+  - Window with the newer widgets (`game_widgets.c`): controls, windows, menus, lists.
+  - Editor Mock-Up (`game_editor_mockup.c`) with a menu bar and panes that can be rearranged by dragging: a 1,000-layer list, a sortable table of 2,000 assets, curve editor, paint canvas with Color Picker Window, and 200-node Blender-style shader graph.
 - **Cross-platform verification:** Runtime-verified on Linux (Vulkan 1.3, Vulkan legacy 1.1/1.2 fallback, WebGPU native), Web (WebGPU + HTML DOM via Chromium/Brave), and Android (`Mali-G610 MC4`, Vulkan 1.3 + WebGPU, including 100k & 1M-cube Hi-Z benchmarks).
 
 ---

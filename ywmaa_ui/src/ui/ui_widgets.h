@@ -126,14 +126,29 @@ YAPI u32 ui_rich_text(const char* label, const UI_TEXT_SPAN* spans, u32 span_cou
 // Checkbox bound to *value. Returns true on the frame the value changed.
 YAPI b8 ui_checkbox(const char* label, b8* value);
 
+// One of several options: *value is the number of the chosen one. Returns true on the frame the value changed.
+YAPI b8 ui_radio(const char* label, i32* value, i32 option);
+// A checkbox that looks like a switch, for settings that work right away.
+YAPI b8 ui_switch(const char* label, b8* value);
+
+// A bar filled up to fraction (0..1). Below 0: something is going on, but not how far it is.
+YAPI UI_BOX* ui_progress(const char* label, f32 fraction);
+// Something is going on. size 0: a bit higher than a line of text.
+YAPI UI_BOX* ui_spinner(const char* label, f32 size);
+// A line across a column, with text in front of it unless it is 0, or an upright line in a row.
+YAPI void ui_separator(const char* text);
+// A section with a header that opens and closes it. If it returns true, build the content and call ui_collapsible_end().
+YAPI b8 ui_collapsible_begin(const char* label, b8* open);
+YAPI void ui_collapsible_end(void);
+
 // Horizontal slider bound to *value in [min, max]. Returns true on the frame the value changed.
 YAPI b8 ui_slider(const char* label, f32* value, f32 min, f32 max);
 
 // Scrollable, clipped vertical container. height > 0 fixes the height; 0 grows to fill parent.
 YAPI UI_BOX* ui_scroll_begin(const char* label, f32 height);
+// The same, also sideways. Its content keeps its own width. width 0 grows too. End it with ui_scroll_end.
+YAPI UI_BOX* ui_scroll_area_begin(const char* label, f32 width, f32 height);
 YAPI void ui_scroll_end(void);
-// For widgets that scroll by themselves: lets the pointer drag the scrollbar of a UI_BOX_FLAG_SCROLL_Y box.
-YAPI void ui_scrollbar_update(UI_BOX* box);
 // Keeps a floating panel inside the window: it gets no higher than the space below its float_offset, and scrolls
 // the rest. Call it after setting float_offset, before adding the content. Windows do this by themselves.
 YAPI void ui_scroll_to_fit(UI_BOX* box);
@@ -143,6 +158,9 @@ YAPI void ui_scroll_to_bottom(UI_BOX* box);
 
 // Dropdown selector over items[0..item_count-1]. Returns true when *selected changes.
 YAPI b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 item_count);
+
+// The same for long lists: typing filters the items, the arrow keys and Enter choose one. *selected may be -1.
+YAPI b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item_count);
 
 // Horizontal tab bar over labels[0..count-1]. Returns true when *active_tab changes.
 YAPI b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 count);
@@ -161,6 +179,49 @@ typedef struct UI_VLIST_RANGE {
 // Virtualised vertical list: creates only the visible rows plus top/bottom spacers.
 YAPI UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height, f32 viewport_height);
 YAPI void ui_vlist_end(void);
+// The same for rows of different heights. heights[row_count] is yours to keep: 0 is not measured yet, and counts as
+// estimate. Set all to 0 when the rows change. Build the rows of the range, each in ui_list_row_begin and
+// ui_list_row_end.
+YAPI UI_VLIST_RANGE ui_list_begin(const char* label, f32* heights, u32 row_count, f32 estimate, f32 viewport_height);
+YAPI UI_BOX* ui_list_row_begin(u32 row);
+YAPI void ui_list_row_end(void);
+YAPI void ui_list_end(void);
+
+#define UI_TABLE_MAX_COLUMNS 32
+typedef struct UI_TABLE_COLUMN {
+    const char* title;
+    f32 width;        // at first
+    b8 can_sort;      // by a click on its title
+    u32 text_align;   // E_UI_TEXT_ALIGN, of its cells
+} UI_TABLE_COLUMN;
+// Keep it with your data, zeroed at first.
+typedef struct UI_TABLE_STATE {
+    f32 widths[UI_TABLE_MAX_COLUMNS];
+    i32 sort_column;    // -1: none. Sort the rows by it yourself
+    b8 is_descending;
+    b8 sort_changed;    // this frame
+    b8 is_initialized;
+} UI_TABLE_STATE;
+// A table with a header that stays, columns that can be resized and sorted, and rows that are only built while they
+// show. Build the rows of the returned range, then call ui_table_end. height 0 grows to fill the parent.
+//
+//     UI_VLIST_RANGE rows = ui_table_begin("files", &state->table, columns, 3, file_count, 300.0f);
+//     if (state->table.sort_changed) files_sort(state->table.sort_column, state->table.is_descending);
+//     for (u32 i = rows.first; i < rows.last; ++i) {
+//         if (ui_table_row_begin(i, i == selected).clicked) selected = i;
+//         ui_table_cell(files[i].name);
+//         ...
+//         ui_table_row_end();
+//     }
+//     ui_table_end();
+YAPI UI_VLIST_RANGE ui_table_begin(const char* label, UI_TABLE_STATE* state, const UI_TABLE_COLUMN* columns, u32 column_count, u32 row_count, f32 height);
+YAPI void ui_table_end(void);
+YAPI UI_SIGNAL ui_table_row_begin(u64 key, b8 is_selected);
+YAPI void ui_table_row_end(void);
+YAPI void ui_table_cell(const char* text);
+// A cell with other widgets: a row. Interactive ones get the click instead of the table's row.
+YAPI UI_BOX* ui_table_cell_begin(void);
+YAPI void ui_table_cell_end(void);
 
 // Image box: uses texture (from the host or ui_texture_from_map) on RENDERED and image_source URL on HTML.
 YAPI UI_BOX* ui_image(const char* label, UI_TEXTURE texture, const char* image_source, f32 width, f32 height);
@@ -171,9 +232,32 @@ YAPI b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf);
 YAPI void ui_tree_item_end(void);
 
 // Floating draggable window with title bar and optional close button. If it returns true,
-// build contents and call ui_window_end(). position and size may be modified by dragging.
+// build contents and call ui_window_end(). Dragging changes position. New windows are in front, and so is one that
+// is pressed.
 YAPI b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open);
+typedef struct UI_WINDOW_CONFIG {
+    Vector2* position;  // changed by dragging, so keep it. 0: stays where it is
+    Vector2* size;      // x or y 0: as big as the content
+    b8* open;           // 0: no close button
+    b8 is_resizable;    // by its edges and corners. Changes size and position, so keep both
+    Vector2 min_size;   // 0: 160 x 80
+} UI_WINDOW_CONFIG;
+YAPI b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config);
 YAPI void ui_window_end(void);
+// Brings a window to the front. Call it where the window is built.
+YAPI void ui_window_raise(const char* title);
+
+typedef enum E_UI_TOAST {
+    UI_TOAST_INFO = 0,
+    UI_TOAST_SUCCESS,
+    UI_TOAST_WARNING,
+    UI_TOAST_ERROR,
+    UI_TOAST_COUNT
+} E_UI_TOAST;
+// Shows a message in the bottom right corner for some seconds (0: 4), or until it is clicked.
+YAPI void ui_toast(E_UI_TOAST kind, const char* text, f32 seconds);
+// Builds them. ui_system calls it at the end of each frame, like ui_drag_preview.
+YAPI void ui_toasts_build(void);
 
 // Popup menu at anchor, in window coordinates (UI units), moved to stay inside the window. Shown while
 // ui_popup_open(ui_id_from_label(label)) is in effect, called where ui_menu_begin is.
@@ -183,6 +267,20 @@ YAPI b8 ui_menu_begin(const char* label, Vector2 anchor);
 YAPI b8 ui_context_menu_begin(const char* label, UI_BOX* target);
 YAPI b8 ui_menu_item(const char* label);
 YAPI void ui_menu_end(void);
+typedef struct UI_MENU_ITEM_CONFIG {
+    const char* icon;      // of ui_icons.h, or 0
+    const char* shortcut;  // only shown, like "Ctrl+S": the program handles the key
+    b8 is_checked;         // shows a check mark instead of the icon
+    b8 is_disabled;
+    b8 keeps_open;         // a click doesn't close the menu
+} UI_MENU_ITEM_CONFIG;
+YAPI b8 ui_menu_item_ex(const char* label, const UI_MENU_ITEM_CONFIG* config);
+// A row of menus. Each is a ui_submenu_begin in it.
+YAPI UI_BOX* ui_menu_bar_begin(const char* label);
+YAPI void ui_menu_bar_end(void);
+// A menu in a menu bar or in another menu. If it returns true, build its items and call ui_submenu_end().
+YAPI b8 ui_submenu_begin(const char* label);
+YAPI void ui_submenu_end(void);
 
 // Centered modal dialog with dimmed backdrop, focus trap, and focus restore on close.
 YAPI b8 ui_modal_begin(const char* title, b8* open);

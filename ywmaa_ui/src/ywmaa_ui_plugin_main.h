@@ -21,6 +21,8 @@ typedef struct UI_SYSTEM_CONFIG {
     // For characters the other fonts don't have, in order, up to the first without a name. Loaded only when a
     // text needs one, so a big font such as "NotoSansCJK" costs nothing until then.
     UI_FONT_CONFIG fallback_fonts[UI_FONT_MAX_FALLBACKS];
+    // The font of ui_icons.h: {.name = "Lucide"}. Without it, widgets show letters for arrows and the like.
+    UI_FONT_CONFIG icon_font;
     u32 max_boxes;  // 0: 4096
     u32 max_quads;  // 0: 16384
     // Framebuffer pixels per UI unit. 0: the platform's (devicePixelRatio on web, 1 elsewhere).

@@ -225,7 +225,7 @@ static E_PLATFORM_CURSOR cursor_shape = PLATFORM_CURSOR_ARROW;  // as last asked
 void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
     if (cursor == cursor_shape || (u32)cursor >= PLATFORM_CURSOR_COUNT) return;
     cursor_shape = cursor;
-    static const char* const names[PLATFORM_CURSOR_COUNT] = {"default", "text", "pointer", "ew-resize", "ns-resize", "move", "crosshair", "not-allowed"};
+    static const char* const names[PLATFORM_CURSOR_COUNT] = {"default", "text", "pointer", "ew-resize", "ns-resize", "move", "crosshair", "not-allowed", "nwse-resize", "nesw-resize"};
     web_cursor_apply(names[cursor]);
 }
 

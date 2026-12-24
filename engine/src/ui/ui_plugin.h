@@ -161,6 +161,8 @@ typedef enum E_UI_CURSOR {
     UI_CURSOR_MOVE,
     UI_CURSOR_CROSSHAIR,
     UI_CURSOR_NOT_ALLOWED,
+    UI_CURSOR_RESIZE_NWSE,  // from the top left to the bottom right
+    UI_CURSOR_RESIZE_NESW,
     UI_CURSOR_COUNT
 } E_UI_CURSOR;
 

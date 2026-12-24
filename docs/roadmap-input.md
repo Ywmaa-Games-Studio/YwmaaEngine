@@ -8,15 +8,17 @@ After each step: update this file and commit.
 
 | | Linux Wayland | Linux X11 | Windows | macOS | Android | Web |
 |---|---|---|---|---|---|---|
-| Keyboard, mouse, wheel | yes | yes, whole wheel steps | yes | yes | yes | yes |
+| Keyboard, mouse, wheel | yes | yes | yes | yes | yes | yes |
 | Mouse lock | yes | yes | yes | yes | no | yes |
-| Touch | yes | as mouse only | yes | no | yes | yes |
-| Touchpad pinch | yes | no | zoom only | yes | no | yes |
+| Touch | yes | yes | yes | no | yes | yes |
+| Touchpad pinch | yes | yes | zoom only | yes | no | yes |
 | Gamepads | yes | yes | yes, XInput | **step 8** | yes | yes |
 | Input methods | yes | yes | yes | **step 9** | yes | in HTML text fields |
-| Pen pressure, tilt | yes | no | yes | **step 10** | yes | yes |
+| Pen pressure, tilt | yes | yes | yes | **step 10** | yes | yes |
 | File drops | yes | yes | yes | yes | no | yes |
 | Vibration | no | no | no | no | yes | on phones |
+
+On X11, touch, pinch, pens and parts of a wheel step need libXi and XInput 2.2, pinch 2.4.
 
 Actions, gestures, separate input states, recording and replay are the same code everywhere. XR controllers work through OpenXR.
 
@@ -33,7 +35,8 @@ Actions, gestures, separate input states, recording and replay are the same code
 | [win32_input_method.c](../engine/src/platform/win32_input_method.c), [ime_composition.c](../engine/src/platform/ime_composition.c) | Input methods on Windows, through IMM (`WM_IME_*`). The second turns what is composed into the engine's form, apart from Windows, so tests can run it |
 | [platform_touch.c](../engine/src/platform/platform_touch.c), [platform_pinch.c](../engine/src/platform/platform_pinch.c) | Shared by the platforms: finger ids and the first finger as mouse; Ctrl+wheel pinches |
 | [platform_pen.c](../engine/src/platform/platform_pen.c) | Shared by the platforms: a pen's samples, and the pen as mouse. A new pen backend only calls these functions |
-| [tablet_tool.c](../engine/src/platform/linux/tablet_tool.c), [tablet_protocol.h](../engine/src/platform/linux/wayland/tablet_protocol.h) | Pens on Wayland. The first makes samples from a pen's events, apart from Wayland, so tests can run it |
+| [tablet_tool.c](../engine/src/platform/linux/tablet_tool.c), [tablet_protocol.h](../engine/src/platform/linux/wayland/tablet_protocol.h) | Pens on Wayland. The first makes samples from a pen's events, on X11 too, apart from both, so tests can run it |
+| [x11_xinput.c](../engine/src/platform/linux/x11_xinput.c), [x11_pointers.c](../engine/src/platform/linux/x11_pointers.c) | Pens, fingers, pinches and scrolling on X11, through XInput 2. The second is the translation, apart from Xlib, so tests can run it; pens go on to `tablet_tool.c` |
 | [pen_pointer.c](../engine/src/platform/pen_pointer.c) | Pens on Windows: samples from the pointer messages, apart from Windows, so tests can run it |
 | [ui_pointers.c](../engine/src/ui/ui_pointers.c) | What UIs see of the mouse, a pen and fingers |
 | `platform_linux.c`, `platform_win32.c`, `platform_macos.m`, `android/`, `web/` in [engine/src/platform](../engine/src/platform) | Event loops that call `input_process_*` |
@@ -71,6 +74,14 @@ Actions, gestures, separate input states, recording and replay are the same code
 - Wayland pens: the compositor also creates objects for the buttons on a tablet. `tablet_protocol.h` has to describe them all, though nothing uses them, or libwayland loses count of the objects and ends the connection.
 - Wayland pens: each pen, and each eraser, needs a cursor surface of its own. Sharing one is a protocol error.
 - niri sends no pressure when the pen touches down, only with the next change. The first sample of a stroke has the pressure from before.
+- XInput 2: a window that asks for its mouse events no longer gets the older ones. While a button it reported is held, `xcb_grab_pointer` fails, so locking the mouse needs `XIGrabDevice`.
+- XInput 2: fingers that land during such a grab must be accepted (`XIAllowTouchEvents`), or they come a second time when it ends.
+- XInput 2: a warp comes back as movement of the last device, even a pen, with values. `x11_pointers_warped` tells it apart.
+- XInput 2: one wheel step comes as a value and as buttons 4 to 7. The buttons are marked as emulated only if the wheel sent the value; if it sent the button, the value is marked. So the buttons are ignored on devices with such values.
+- XInput 2 doesn't tell when a pen leaves. Pens and erasers are devices of their own, known by a pressure axis and the last word of their name.
+- XInput 2: a pen's lower side button is 2, the upper one 3. They are the right and the middle mouse button, as on the other platforms, though other X11 programs take 2 as the middle one.
+- X11 without hardware: Xorg runs as a normal user, invisible, with `xf86-video-dummy` and its own `inputtest` driver, which takes events from a socket (`xf86-input-inputtest-protocol.h`): keyboard, touchpad with pinches, touchscreen, pen with pressure but no tilt. Socket paths must be short, and each takes one connection until the server ends. Xvfb has only a mouse and a keyboard.
+- Wayland without the real desktop: `niri --config <file>` runs in that Xorg, with a `DISPLAY` and no `WAYLAND_DISPLAY`, and passes on mouse, wheel, keys and fingers, but no pens, and the mouse doesn't lock. It needs Mesa (`LIBGL_ALWAYS_SOFTWARE=1`) and the focus (`xdotool windowfocus`).
 - Windows gives a pen's samples since the last message newest first (`GetPointerPenInfoHistory`), and knows one side button.
 - Wine has no pens: `GetPointerPenInfoHistory` is missing and synthetic pointers are stubs. There and with drivers that don't use Windows Ink, a pen is a mouse.
 - When a tablet is unplugged in the middle of a stroke, niri sends the same as for a pen that lifts and leaves, so the engine can't tell: it may count as a click.
@@ -97,11 +108,12 @@ Tests or builds pass, but nobody has used these on the real thing:
 - **Android:** password fields, Chinese typing, versions before 11, Quest.
 - **Wayland input methods:** KDE and GNOME, IBus, Japanese, use with an Arabic layout. Fcitx 5 with Pinyin works on niri.
 - **X11 input methods:** IBus, Japanese. Fcitx 5 with Pinyin works in Xvfb with Openbox, also when it starts late, stops in the middle of a word and comes back.
+- **X11:** any real touchscreen, touchpad or tablet, a server with XInput older than 2.2 or without gestures, and window managers that take touches for themselves. Virtual ones work on Xorg: fine and whole wheel steps, two fingers, pinches, a pen and an eraser with pressure and tilt, unplugging in the middle of a stroke. Mouse lock, key repeat, input methods and file drops still work next to them, and without libXi the mouse works as before. In Xwayland only a real mouse was tried.
 - **Pens:** any real one. A virtual one works on Android 14 and on niri. On Wayland, KDE and GNOME weren't tried, nor a tablet with buttons of its own.
 
 ## Next steps
 
-In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, and gamepads, input methods and pens on Windows, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, and gamepads, input methods and pens on Windows, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
@@ -131,7 +143,6 @@ A virtual device sends the right events, but can't show how a real gamepad is ma
 
 ### Smaller, any time
 
-- X11: pens, touch, pinch and fine scrolling, all through XInput 2.
 - Web: pinches over HTML panels (`web/ui_dom.js`, part of the UI).
 - Quest: hand tracking.
 - Windows: gamepads that don't speak XInput, such as PlayStation ones, through raw input.

@@ -715,8 +715,18 @@ b8 ymutex_unlock(YMUTEX* mutex) {
 #include "../../../thirdparty/x11_loader/X11_loader.h"
 #include "keysym_unicode.h"
 #include "x11_input_method.h"
+#include "x11_xinput.h"
 #include <X11/cursorfont.h>
 
+
+f64 platform_linux_event_time(u32 milliseconds) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const u64 now_ms = (u64)now.tv_sec * 1000 + (u64)now.tv_nsec / 1000000;
+    f64 age = (f64)(i32)((u32)now_ms - milliseconds) * 0.001 + (f64)(now.tv_nsec % 1000000) * 0.000000001;
+    if (age < 0.0 || age > 1.0) age = 0.0;  // the server uses some other clock
+    return platform_get_absolute_time() - age;
+}
 
 typedef struct X11_HANDLE_INFO {
     xcb_connection_t* connection;
@@ -757,6 +767,7 @@ typedef struct PLATFORM_STATE {
     i16 warp_x, warp_y;
 
     X11_INPUT_METHOD input_method;
+    X11_XINPUT xinput;
     Time key_released[256];  // by key code
 } PLATFORM_STATE;
 
@@ -788,9 +799,22 @@ void platform_x11_cursor_apply(void) {
 //START X11 mouse lock
 static void x11_warp(PLATFORM_STATE* state, i16 x, i16 y) {
     state->warp_sequence = loader_xcb_warp_pointer(state->handle.connection, XCB_NONE, state->handle.window, 0, 0, 0, 0, x, y).sequence;
+    x11_pointers_warped(&state->xinput.pointers, state->warp_sequence, x, y);
     state->warp_pending = true;
     state->warp_x = x;
     state->warp_y = y;
+}
+
+static b8 x11_pointer_grab(PLATFORM_STATE* state) {
+    if (state->xinput.opcode) return x11_xinput_grab(&state->xinput);
+    xcb_connection_t* connection = state->handle.connection;
+    xcb_grab_pointer_cookie_t cookie = loader_xcb_grab_pointer(
+        connection, 1, state->handle.window, XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION,
+        XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, state->handle.window, XCB_NONE, XCB_CURRENT_TIME);
+    xcb_grab_pointer_reply_t* reply = loader_xcb_grab_pointer_reply(connection, cookie, NULL);
+    const b8 grabbed = reply && reply->status == XCB_GRAB_STATUS_SUCCESS;
+    free(reply);
+    return grabbed;
 }
 
 b8 platform_x11_mouse_lock(b8 lock) {
@@ -801,20 +825,15 @@ b8 platform_x11_mouse_lock(b8 lock) {
     if (lock) {
         // Keeps a fast movement from leaving the window. Fails while another program or a window
         // manager's shortcut has the pointer; the next frame tries again.
-        xcb_grab_pointer_cookie_t cookie = loader_xcb_grab_pointer(
-            connection, 1, state->handle.window, XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION,
-            XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, state->handle.window, XCB_NONE, XCB_CURRENT_TIME);
-        xcb_grab_pointer_reply_t* reply = loader_xcb_grab_pointer_reply(connection, cookie, NULL);
-        b8 grabbed = reply && reply->status == XCB_GRAB_STATUS_SUCCESS;
-        free(reply);
-        if (!grabbed) return false;
+        if (!x11_pointer_grab(state)) return false;
         state->unlocked_x = state->pointer_x;
         state->unlocked_y = state->pointer_y;
         state->mouse_locked = true;
         x11_warp(state, state->width / 2, state->height / 2);
     } else {
         state->mouse_locked = false;
-        loader_xcb_ungrab_pointer(connection, XCB_CURRENT_TIME);
+        if (state->xinput.opcode) x11_xinput_ungrab(&state->xinput);
+        else loader_xcb_ungrab_pointer(connection, XCB_CURRENT_TIME);
         x11_warp(state, state->unlocked_x, state->unlocked_y);
     }
     platform_x11_cursor_apply();
@@ -822,17 +841,19 @@ b8 platform_x11_mouse_lock(b8 lock) {
     return lock;
 }
 
+// False for events from before the unlock.
+static b8 x11_warp_follow(PLATFORM_STATE* state, u32 sequence) {
+    if (!state->warp_pending) return true;
+    if ((i32)(sequence - state->warp_sequence) < 0) return state->mouse_locked;
+    // The first event since the warp: movement counts from where that put the pointer.
+    state->warp_pending = false;
+    state->pointer_x = state->warp_x;
+    state->pointer_y = state->warp_y;
+    return true;
+}
+
 static void x11_pointer_moved(PLATFORM_STATE* state, u32 sequence, i16 x, i16 y) {
-    if (state->warp_pending) {
-        if ((i32)(sequence - state->warp_sequence) >= 0) {
-            // The first event since the warp: movement counts from where that put the pointer.
-            state->warp_pending = false;
-            state->pointer_x = state->warp_x;
-            state->pointer_y = state->warp_y;
-        } else if (!state->mouse_locked) {
-            return;  // from before the unlock
-        }
-    }
+    if (!x11_warp_follow(state, sequence)) return;
     const i16 moved_x = x - state->pointer_x, moved_y = y - state->pointer_y;
     state->pointer_x = x;
     state->pointer_y = y;
@@ -848,7 +869,28 @@ static void x11_pointer_moved(PLATFORM_STATE* state, u32 sequence, i16 x, i16 y)
         loader_xcb_flush(state->handle.connection);
     }
 }
+
+// A pen moved the cursor, which is no movement of the mouse.
+static void x11_pointer_placed(PLATFORM_STATE* state, u32 sequence, i16 x, i16 y) {
+    if (!x11_warp_follow(state, sequence)) return;
+    state->pointer_x = x;
+    state->pointer_y = y;
+}
 //END X11 mouse lock
+
+static void x11_mouse_button(u32 button, b8 pressed) {
+    switch (button) {
+        case Button1: input_process_button(BUTTON_LEFT, pressed); break;
+        case Button2: input_process_button(BUTTON_MIDDLE, pressed); break;
+        case Button3: input_process_button(BUTTON_RIGHT, pressed); break;
+        // A wheel without fine steps is buttons 4 (up) and 5 (down): a press and a release per step.
+        case Button4: if (pressed) input_process_mouse_wheel(0.0f, 1.0f); break;
+        case Button5: if (pressed) input_process_mouse_wheel(0.0f, -1.0f); break;
+        // Sideways: 6 is left, 7 is right.
+        case 6: if (pressed) input_process_mouse_wheel(-1.0f, 0.0f); break;
+        case 7: if (pressed) input_process_mouse_wheel(1.0f, 0.0f); break;
+    }
+}
 
 static xcb_atom_t x11_atom(xcb_connection_t* connection, const char* name) {
     xcb_intern_atom_cookie_t cookie = loader_xcb_intern_atom(connection, 0, (u16)strlen(name), name);
@@ -1071,6 +1113,8 @@ b8 platform_x11_system_startup(
     const u32 drag_version = 5;
     loader_xcb_change_property(platform_state->handle.connection, XCB_PROP_MODE_REPLACE, platform_state->handle.window,
                                x11_atom(platform_state->handle.connection, "XdndAware"), XCB_ATOM_ATOM, 32, 1, &drag_version);
+
+    x11_xinput_start(&platform_state->xinput, platform_state->display, platform_state->screen->root, platform_state->handle.window);
 
     // Map the window to the screen
     loader_xcb_map_window(platform_state->handle.connection, platform_state->handle.window);
@@ -1326,42 +1370,18 @@ b8 platform_x11_pump_messages(void) {
                 } break;
                 case ButtonPress:
                 case ButtonRelease: {
-                    b8 pressed = event.type == ButtonPress;
-                    E_BUTTONS mouse_button = BUTTON_MAX_BUTTONS;
-                    switch (event.xbutton.button) {
-                        case Button1:
-                            mouse_button = BUTTON_LEFT;
-                            break;
-                        case Button2:
-                            mouse_button = BUTTON_MIDDLE;
-                            break;
-                        case Button3:
-                            mouse_button = BUTTON_RIGHT;
-                            break;
-                        // The wheel is buttons 4 (up) and 5 (down): a press and a release per step.
-                        case Button4:
-                            if (pressed) input_process_mouse_wheel(0.0f, 1.0f);
-                            break;
-                        case Button5:
-                            if (pressed) input_process_mouse_wheel(0.0f, -1.0f);
-                            break;
-                        // Sideways: 6 is left, 7 is right.
-                        case 6:
-                            if (pressed) input_process_mouse_wheel(-1.0f, 0.0f);
-                            break;
-                        case 7:
-                            if (pressed) input_process_mouse_wheel(1.0f, 0.0f);
-                            break;
-                    }
-
-                    // Pass over to the input subsystem.
-                    if (mouse_button != BUTTON_MAX_BUTTONS) {
-                        input_process_button(mouse_button, pressed);
-                    }
+                    x11_mouse_button(event.xbutton.button, event.type == ButtonPress);
                 } break;
                 case MotionNotify: {
                     // Mouse move
                     x11_pointer_moved(state, (u32)event.xmotion.serial, (i16)event.xmotion.x, (i16)event.xmotion.y);
+                } break;
+                // Instead of the two above, with XInput 2.
+                case GenericEvent: {
+                    const X11_MOUSE_EVENT mouse = x11_xinput_event(&state->xinput, &event);
+                    if (mouse.type == X11_MOUSE_MOVED) x11_pointer_moved(state, mouse.serial, mouse.x, mouse.y);
+                    else if (mouse.type == X11_MOUSE_BUTTON) x11_mouse_button(mouse.button, mouse.pressed);
+                    else if (mouse.type == X11_MOUSE_PLACED) x11_pointer_placed(state, mouse.serial, mouse.x, mouse.y);
                 } break;
                 case FocusIn: {
                     x11_input_method_window_focus(&state->input_method, true);
@@ -2616,13 +2636,7 @@ static void pen_handle_button(void* data, struct zwp_tablet_tool_v2* tool, uint3
     tablet_tool_button(&pen->tool, button, state != 0);
 }
 static void pen_handle_frame(void* data, struct zwp_tablet_tool_v2* tool, uint32_t time) {
-    // Milliseconds of another clock than the engine's, cut to 32 bits: only how long ago it was counts.
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    const u64 now_ms = (u64)now.tv_sec * 1000 + (u64)now.tv_nsec / 1000000;
-    f64 age = (f64)(i32)((u32)now_ms - time) * 0.001 + (f64)(now.tv_nsec % 1000000) * 0.000000001;
-    if (age < 0.0 || age > 1.0) age = 0.0;  // the compositor uses some other clock
-    tablet_tool_frame(&((WAYLAND_PEN*)data)->tool, platform_get_absolute_time() - age);
+    tablet_tool_frame(&((WAYLAND_PEN*)data)->tool, platform_linux_event_time(time));
 }
 static const struct zwp_tablet_tool_v2_listener pen_listener = {
     .type = pen_handle_type,

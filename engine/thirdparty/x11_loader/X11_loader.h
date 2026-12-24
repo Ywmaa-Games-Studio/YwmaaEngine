@@ -5,6 +5,8 @@
 #include <X11/keysym.h>
 // The Xkb extension provides improved keyboard support
 #include <X11/XKBlib.h>
+// Pens, touch, touchpad gestures and fine scrolling
+#include <X11/extensions/XInput2.h>
 /* #include <xkbcommon/xkbcommon.h> */
 #include <xcb/xcb.h>
 
@@ -212,6 +214,21 @@ typedef int (* PFN_xcb_flush) (xcb_connection_t*);
 // Keyboard: report held keys once, not as release/press pairs.
 typedef Bool (* PFN_XkbSetDetectableAutoRepeat_live)(Display*, Bool, Bool*);
 
+// XInput 2. The functions from libXi are 0 without it, and XIGrabPinchGestureBegin before its version 1.8.
+typedef Bool (* PFN_XQueryExtension_live)(Display*, const char*, int*, int*, int*);
+typedef Bool (* PFN_XGetEventData_live)(Display*, XGenericEventCookie*);
+typedef void (* PFN_XFreeEventData_live)(Display*, XGenericEventCookie*);
+typedef Atom (* PFN_XInternAtom_live)(Display*, const char*, Bool);
+typedef Status (* PFN_XIQueryVersion_live)(Display*, int*, int*);
+typedef int (* PFN_XISelectEvents_live)(Display*, Window, XIEventMask*, int);
+typedef XIDeviceInfo* (* PFN_XIQueryDevice_live)(Display*, int, int*);
+typedef void (* PFN_XIFreeDeviceInfo_live)(XIDeviceInfo*);
+typedef Status (* PFN_XIGetClientPointer_live)(Display*, Window, int*);
+typedef Status (* PFN_XIGrabDevice_live)(Display*, int, Window, Time, Cursor, int, int, Bool, XIEventMask*);
+typedef Status (* PFN_XIUngrabDevice_live)(Display*, int, Time);
+typedef Status (* PFN_XIAllowTouchEvents_live)(Display*, int, unsigned int, Window, int);
+typedef int (* PFN_XIGrabPinchGestureBegin_live)(Display*, int, Window, int, int, Bool, XIEventMask*, int, XIGrabModifiers*);
+
 // Clipboard (selections)
 typedef xcb_void_cookie_t (* PFN_xcb_set_selection_owner)(xcb_connection_t*, xcb_window_t, xcb_atom_t, xcb_timestamp_t);
 typedef xcb_void_cookie_t (* PFN_xcb_convert_selection)(xcb_connection_t*, xcb_window_t, xcb_atom_t, xcb_atom_t, xcb_atom_t, xcb_timestamp_t);
@@ -318,6 +335,20 @@ extern PFN_Xutf8LookupString_live loader_Xutf8LookupString;
 extern PFN_XVaCreateNestedList_live loader_XVaCreateNestedList;
 extern PFN_XRegisterIMInstantiateCallback_live loader_XRegisterIMInstantiateCallback;
 extern PFN_XUnregisterIMInstantiateCallback_live loader_XUnregisterIMInstantiateCallback;
+
+extern PFN_XQueryExtension_live loader_XQueryExtension;
+extern PFN_XGetEventData_live loader_XGetEventData;
+extern PFN_XFreeEventData_live loader_XFreeEventData;
+extern PFN_XInternAtom_live loader_XInternAtom;
+extern PFN_XIQueryVersion_live loader_XIQueryVersion;
+extern PFN_XISelectEvents_live loader_XISelectEvents;
+extern PFN_XIQueryDevice_live loader_XIQueryDevice;
+extern PFN_XIFreeDeviceInfo_live loader_XIFreeDeviceInfo;
+extern PFN_XIGetClientPointer_live loader_XIGetClientPointer;
+extern PFN_XIGrabDevice_live loader_XIGrabDevice;
+extern PFN_XIUngrabDevice_live loader_XIUngrabDevice;
+extern PFN_XIAllowTouchEvents_live loader_XIAllowTouchEvents;
+extern PFN_XIGrabPinchGestureBegin_live loader_XIGrabPinchGestureBegin;
 
 extern PFN_XkbKeycodeToKeysym loader_XkbKeycodeToKeysym;
 extern PFN_XkbLookupKeySym loader_XkbLookupKeySym;

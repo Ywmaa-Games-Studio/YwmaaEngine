@@ -113,10 +113,10 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Mouse:** Button state polling, current and previous cursor position, smooth and horizontal scrolling, and cursor lock with relative motion for mouse look (Linux, Windows, macOS, web).
 - **Input methods:** Chinese, Japanese and others on Linux (Wayland and X11) and Windows, with the text being composed shown at the caret and the suggestions next to it.
 - **Android typing:** On-screen keyboard (also the Quest's, for panels in the world) with swipe typing, suggestions and any language, real keyboards, and how much of the window the keyboard covers.
-- **Multi-touch:** Up to 10 tracked touch points with previous positions and events on Android, web, Windows and Wayland. The first finger also acts as the mouse.
+- **Multi-touch:** Up to 10 tracked touch points with previous positions and events on Android, web, Windows, Wayland and X11. The first finger also acts as the mouse.
 - **File drops (`platform_file_drop.h`):** Files dragged from a file manager onto the window, on Wayland, X11, Windows, macOS and web.
-- **Gestures (`input_gesture.h`):** Taps and double taps with any number of fingers, long press, press and drag, pan, pinch, turn and glide speed, separately for each view. Also pinches and turns on a touchpad (Wayland, web, Windows, macOS).
-- **Pen / stylus:** Coalesced sample buffer (`INPUT_PEN_SAMPLE`) recording pressure, tilt, eraser state, and timestamps — populated via Web Pointer Events `getCoalescedEvents()` on web, `AMotionEvent` stylus history on Android and tablet-v2 on Linux Wayland and pointer messages on Windows (all three with hover, side buttons and palm rejection), with a mouse fallback on the other native platforms.
+- **Gestures (`input_gesture.h`):** Taps and double taps with any number of fingers, long press, press and drag, pan, pinch, turn and glide speed, separately for each view. Also pinches and turns on a touchpad (Wayland, X11, web, Windows, macOS).
+- **Pen / stylus:** Coalesced sample buffer (`INPUT_PEN_SAMPLE`) recording pressure, tilt, eraser state, and timestamps — populated via Web Pointer Events `getCoalescedEvents()` on web, `AMotionEvent` stylus history on Android and tablet-v2 on Linux Wayland, XInput 2 on X11 and pointer messages on Windows (all four with hover, side buttons and palm rejection), with a mouse fallback on macOS.
 - **Vibration:** Short ticks that answer touches, and longer vibration with strength for games, on Android and in its browsers.
 - **Gamepads:** Up to four on Linux (evdev), Windows (XInput), Android and web (Gamepad API), with hotplug, buttons named by position, sticks, triggers and rumble.
 - **OpenXR input:** Head pose and per-hand controller state (grip and aim pose, thumbstick, trigger, grip, buttons). Bindings for Touch, Index, Vive and Windows Mixed Reality controllers, and the generic one.
@@ -172,7 +172,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 ## Known Limits & Planned Next
 
 - **UI panels in the world:** Transparent objects in front of a panel are drawn behind it, and rays go through walls. Tried on a Quest 3S.
-- **Native pen / tablet backends:** Coalesced pen sample buffering is implemented on web, Android and Linux Wayland; the other native pen/stylus APIs (Windows Ink, macOS tablet events, X11 XInput2) are on the input roadmap.
+- **Native pen / tablet backends:** Coalesced pen sample buffering is implemented on web, Android, Linux and Windows; macOS tablet events are on the input roadmap.
 - **GPU stencil clipping:** Arbitrary non-rectangular clipping via stencil buffer is deferred.
 - **Upcoming rendering features:** See [Renderer Roadmap](roadmap-renderer.md) for Clustered / Forward+ lighting, SSAO/GTAO + FXAA/TAA, and dynamic/on-demand geometry buffers.
 - **X11 clipboard INCR:** Very large pastes using the X11 `INCR` protocol are not yet handled.

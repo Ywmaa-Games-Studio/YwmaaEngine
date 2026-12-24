@@ -11,6 +11,7 @@ typedef enum X11_LOADER_RESULT {
 static void* x11_loaded_module = NULL;
 static void* libxcb_loaded_module = NULL;
 static void* libx11xcb_loaded_module = NULL;
+static void* libxi_loaded_module = NULL;
 int x11_initialize(void)
 {
 	void* x11_module = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
@@ -51,6 +52,10 @@ int x11_initialize(void)
 	loader_XkbKeycodeToKeysym = (PFN_XkbKeycodeToKeysym)dlsym(x11_module, "XkbKeycodeToKeysym");
 	loader_XkbLookupKeySym = (PFN_XkbLookupKeySym)dlsym(x11_module, "XkbLookupKeySym");
 	loader_XkbSetDetectableAutoRepeat = (PFN_XkbSetDetectableAutoRepeat_live)dlsym(x11_module, "XkbSetDetectableAutoRepeat");
+	loader_XQueryExtension = (PFN_XQueryExtension_live)dlsym(x11_module, "XQueryExtension");
+	loader_XGetEventData = (PFN_XGetEventData_live)dlsym(x11_module, "XGetEventData");
+	loader_XFreeEventData = (PFN_XFreeEventData_live)dlsym(x11_module, "XFreeEventData");
+	loader_XInternAtom = (PFN_XInternAtom_live)dlsym(x11_module, "XInternAtom");
 
 	void* libxcb_module = dlopen("libxcb.so.1", RTLD_LAZY | RTLD_LOCAL);
 	if (!libxcb_module)
@@ -94,9 +99,26 @@ int x11_initialize(void)
 		return X11_LOADER_LIBX11XCB_ERROR;
 	loader_XGetXCBConnection = (PFN_XGetXCBConnection)dlsym(libx11xcb_module, "XGetXCBConnection");
 
+	// Not needed: without it there are no pens, touch and fine scrolling.
+	void* libxi_module = dlopen("libXi.so.6", RTLD_LAZY | RTLD_LOCAL);
+	if (!libxi_module)
+		libxi_module = dlopen("libXi.so", RTLD_LAZY | RTLD_LOCAL);
+	if (libxi_module) {
+		loader_XIQueryVersion = (PFN_XIQueryVersion_live)dlsym(libxi_module, "XIQueryVersion");
+		loader_XISelectEvents = (PFN_XISelectEvents_live)dlsym(libxi_module, "XISelectEvents");
+		loader_XIQueryDevice = (PFN_XIQueryDevice_live)dlsym(libxi_module, "XIQueryDevice");
+		loader_XIFreeDeviceInfo = (PFN_XIFreeDeviceInfo_live)dlsym(libxi_module, "XIFreeDeviceInfo");
+		loader_XIGetClientPointer = (PFN_XIGetClientPointer_live)dlsym(libxi_module, "XIGetClientPointer");
+		loader_XIGrabDevice = (PFN_XIGrabDevice_live)dlsym(libxi_module, "XIGrabDevice");
+		loader_XIUngrabDevice = (PFN_XIUngrabDevice_live)dlsym(libxi_module, "XIUngrabDevice");
+		loader_XIAllowTouchEvents = (PFN_XIAllowTouchEvents_live)dlsym(libxi_module, "XIAllowTouchEvents");
+		loader_XIGrabPinchGestureBegin = (PFN_XIGrabPinchGestureBegin_live)dlsym(libxi_module, "XIGrabPinchGestureBegin");
+	}
+
 	x11_loaded_module = x11_module;
 	libxcb_loaded_module = libxcb_module;
 	libx11xcb_loaded_module = libx11xcb_module;
+	libxi_loaded_module = libxi_module;
 
 	return X11_LOADER_SUCCESS;
 }
@@ -109,10 +131,13 @@ void x11_finalize(void)
 		dlclose(libxcb_loaded_module);
 	if (libx11xcb_loaded_module)
 		dlclose(libx11xcb_loaded_module);
+	if (libxi_loaded_module)
+		dlclose(libxi_loaded_module);
 
 	x11_loaded_module = NULL;
 	libxcb_loaded_module = NULL;
 	libx11xcb_loaded_module = NULL;
+	libxi_loaded_module = NULL;
 }
 
 
@@ -153,6 +178,20 @@ PFN_Xutf8LookupString_live loader_Xutf8LookupString;
 PFN_XVaCreateNestedList_live loader_XVaCreateNestedList;
 PFN_XRegisterIMInstantiateCallback_live loader_XRegisterIMInstantiateCallback;
 PFN_XUnregisterIMInstantiateCallback_live loader_XUnregisterIMInstantiateCallback;
+
+PFN_XQueryExtension_live loader_XQueryExtension;
+PFN_XGetEventData_live loader_XGetEventData;
+PFN_XFreeEventData_live loader_XFreeEventData;
+PFN_XInternAtom_live loader_XInternAtom;
+PFN_XIQueryVersion_live loader_XIQueryVersion;
+PFN_XISelectEvents_live loader_XISelectEvents;
+PFN_XIQueryDevice_live loader_XIQueryDevice;
+PFN_XIFreeDeviceInfo_live loader_XIFreeDeviceInfo;
+PFN_XIGetClientPointer_live loader_XIGetClientPointer;
+PFN_XIGrabDevice_live loader_XIGrabDevice;
+PFN_XIUngrabDevice_live loader_XIUngrabDevice;
+PFN_XIAllowTouchEvents_live loader_XIAllowTouchEvents;
+PFN_XIGrabPinchGestureBegin_live loader_XIGrabPinchGestureBegin;
 
 PFN_XkbKeycodeToKeysym loader_XkbKeycodeToKeysym;
 PFN_XkbLookupKeySym loader_XkbLookupKeySym;

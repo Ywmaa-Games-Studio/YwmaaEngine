@@ -1,7 +1,7 @@
 /**
  * @file tablet_tool.h
- * @brief A pen's Wayland events collected into samples, apart from Wayland, so tests can run it. Internal to the platform
- * layer.
+ * @brief A pen's events from Wayland or X11 collected into samples, apart from both, so tests can run it. Internal to the
+ * platform layer.
  */
 #pragma once
 

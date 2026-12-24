@@ -73,7 +73,7 @@ input_get_mouse_wheel_steps(&steps_x, &steps_y);  // whole steps only
 
 - 1 is one step of a normal wheel. Touchpads and finer wheels give fractions, so views scroll smoothly.
 - Use whole steps for what goes one by one, such as switching weapons. The `mouse:wheel` binding does this by itself on button actions; `mouse:wheel_horizontal` is the other direction.
-- X11 gives whole steps only.
+- X11 gives fractions through XInput 2. Without libXi it gives whole steps only.
 
 ## Touch
 
@@ -82,12 +82,12 @@ INPUT_TOUCH touch;
 for (u32 i = 0; input_get_touch(i, &touch); ++i) { /* touch.id, touch.x, touch.y */ }
 ```
 
-- Up to ten fingers on Android, the web, Windows and Wayland. A finger keeps its id until it lifts.
+- Up to ten fingers on Android, the web, Windows, Wayland and X11. A finger keeps its id until it lifts.
 - `EVENT_CODE_TOUCH_PRESSED`, `_MOVED` and `_RELEASED` also catch taps shorter than a frame.
 - The first finger also acts as the left mouse button, so what is made for a mouse works by touch.
 - When the system takes a touch over for a gesture of its own, `EVENT_CODE_INPUT_CANCELLED` comes before the release.
-- X11 turns the first finger into mouse input itself, and shows no touches.
-- A pen on Android, Wayland and Windows is not a touch, but the mouse: it hovers, touching the screen is the left button, and its side buttons are the right and middle ones (Windows knows only the first). Until it lifts, fingers and the palm press nothing.
+- On X11 this needs libXi and a server with XInput 2.2 (2012). Without them, the server turns the first finger into mouse input itself, and there are no touches or pens.
+- A pen on Android, Wayland, X11 and Windows is not a touch, but the mouse: it hovers, touching the screen is the left button, and its side buttons are the right and middle ones (Windows knows only the first). Until it lifts, fingers and the palm press nothing.
 
 ## Gestures
 
@@ -108,7 +108,7 @@ if (gestures.tap_count == 2) { /* double tap at gestures.position */ }
 - Leave out fingers on the UI: return false from `finger_accept` when `ui_host_contains_point` is true.
 - It is plain data and reads the current input state, so replays give the same gestures.
 - **Touchpad pinches** arrive as gestures too, at the mouse pointer: `touchpad` is true, and `finger_accept` is asked with where the mouse is. Two-finger scrolling stays the mouse wheel. `input_get_touchpad_pinch` has just the pinch.
-  - Wayland gives zoom, turn and movement; macOS and Safari zoom and turn. Windows and the other browsers give only zoom, and their pinch ends a quarter second after the last movement. X11 gives none.
+  - Wayland and X11 (from XInput 2.4 on) give zoom, turn and movement; macOS and Safari zoom and turn. Windows and the other browsers give only zoom, and their pinch ends a quarter second after the last movement.
 - `input_get_touch_change` has just the fingers that landed and lifted this frame.
 
 The Settings window's "Gestures" button opens a window to try them in, and vibration.
@@ -257,4 +257,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads on macOS, pens on macOS and X11, and input methods on macOS. The plan is in [roadmap-input.md](roadmap-input.md).
+Gamepads on macOS, pens on macOS, and input methods on macOS. The plan is in [roadmap-input.md](roadmap-input.md).

@@ -248,25 +248,26 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         }
         ui_tooltip("Toggle skybox-driven diffuse irradiance and specular reflections");
 
-        if (ui_checkbox("Automatic culling", &gfx.culling_auto)) {
+        ui_label("Culling");
+        const char* cull_modes[4] = {"Automatic", "CPU", "GPU", "GPU + Hi-Z"};
+        i32 cull_idx = gfx.culling_auto ? 0 : (!gfx.gpu_culling_enabled ? 1 : (gfx.hiz_occlusion_enabled ? 3 : 2));
+        if (ui_dropdown("gfx_culling", &cull_idx, cull_modes, 4)) {
+            gfx.culling_auto = cull_idx <= 0;
+            gfx.gpu_culling_enabled = cull_idx >= 2;
+            gfx.hiz_occlusion_enabled = cull_idx == 3;
             changed = true;
         }
-        ui_tooltip("CPU culling for normal scenes, compute + Hi-Z culling for dense instanced scenes");
-
-        if (ui_checkbox("GPU-driven frustum culling (compute)", &gfx.gpu_culling_enabled)) {
-            gfx.culling_auto = false;
-            changed = true;
+        ui_tooltip("Automatic picks from the loaded scene. GPU culls in a compute shader. Hi-Z also skips objects hidden behind others");
+        if (gfx.culling_auto) {
+            SCENE_ANALYSIS scene = renderer_scene_analysis_get();
+            char cull_label[96];
+            string_format(
+                cull_label,
+                "Using %s for %u objects",
+                gfx.gpu_culling_enabled ? "GPU + Hi-Z" : "CPU",
+                scene.geometry_count + gfx.cube_stress_count);
+            ui_label(cull_label);
         }
-        ui_tooltip("Cull world meshes in a compute shader and draw via indirect commands");
-
-        if (ui_checkbox("Hi-Z occlusion culling (compute)", &gfx.hiz_occlusion_enabled)) {
-            gfx.culling_auto = false;
-            if (gfx.hiz_occlusion_enabled) {
-                gfx.gpu_culling_enabled = true;
-            }
-            changed = true;
-        }
-        ui_tooltip("Build 256x128 Hi-Z depth pyramid from previous frame and cull occluded meshes/cubes (requires GPU culling)");
 
         if (ui_checkbox("Bindless Multi-Draw Indirect (Vulkan)", &gfx.bindless_mdi_enabled)) {
             changed = true;

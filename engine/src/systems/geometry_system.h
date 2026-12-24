@@ -22,6 +22,8 @@ typedef struct GEOMETRY_CONFIG {
     Vector3 max_extents;
     char name[GEOMETRY_NAME_MAX_LENGTH];
     char material_name[MATERIAL_NAME_MAX_LENGTH];
+    /** @brief Filled by the mesh loader, or by the geometry system for geometry made in code. */
+    GEOMETRY_ANALYSIS analysis;
 } GEOMETRY_CONFIG;
 
 #define DEFAULT_GEOMETRY_NAME "default"
@@ -52,6 +54,16 @@ YAPI GEOMETRY* geometry_system_acquire_from_config(GEOMETRY_CONFIG config, b8 au
  * @param config A pointer to the configuration to be disposed.
  */
 YAPI void geometry_system_config_dispose(GEOMETRY_CONFIG* config);
+
+/**
+ * @brief Fills config->analysis from its vertices and indices. Safe to call from a job thread.
+ */
+YAPI void geometry_config_analyze(GEOMETRY_CONFIG* config);
+
+/**
+ * @brief Adds one visible geometry to a scene's totals.
+ */
+YAPI void scene_analysis_add_geometry(SCENE_ANALYSIS* scene, const GEOMETRY_ANALYSIS* geometry);
 
 /**
  * @brief Releases a reference to the provided geometry.

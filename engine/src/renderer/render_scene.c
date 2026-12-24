@@ -1143,6 +1143,7 @@ b8 render_scene_build_packet(
         GEOMETRY_RENDER_DATA* world_geometries = darray_reserve(GEOMETRY_RENDER_DATA, 512);
         GEOMETRY_RENDER_DATA* shadow_geometries = darray_reserve(GEOMETRY_RENDER_DATA, 512);
         p_frame_data->drawn_mesh_count = 0;
+        SCENE_ANALYSIS scene_analysis = {0};
 
         for (u32 i = 0; i < RENDER_SCENE_MAX_INSTANCES; ++i) {
             RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[i];
@@ -1157,11 +1158,14 @@ b8 render_scene_build_packet(
             }
 
             Matrice4 model = transform_world_get(&slot->transform);
+            scene_analysis.mesh_count++;
             for (u32 j = 0; j < slot->gpu_mesh.geometry_count; ++j) {
                 GEOMETRY* g = slot->gpu_mesh.geometries[j];
                 if (!g) {
                     continue;
                 }
+
+                scene_analysis_add_geometry(&scene_analysis, &g->analysis);
 
                 // All visible scene geometries cast shadows regardless of camera frustum.
                 GEOMETRY_RENDER_DATA shadow_data = {0};
@@ -1190,6 +1194,9 @@ b8 render_scene_build_packet(
             }
         }
 
+        // Automatic culling uses this from the next frame on.
+        renderer_scene_analysis_set(&scene_analysis);
+
         WORLD_PACKET_DATA world_data = {0};
         world_data.world_geometries = world_geometries;
         world_data.shadow_geometries = shadow_geometries;
@@ -1200,6 +1207,9 @@ b8 render_scene_build_packet(
             PRINT_ERROR("render_scene_build_packet: failed to build packet for view 'world'.");
             return false;
         }
+    } else {
+        SCENE_ANALYSIS empty = {0};
+        renderer_scene_analysis_set(&empty);
     }
 
     // UI view

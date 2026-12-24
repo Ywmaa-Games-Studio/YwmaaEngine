@@ -77,6 +77,7 @@ typedef struct RENDERER_SYSTEM_STATE {
     u32 tonemap_target_widths[RENDERER_MAX_HDR_TARGETS];
     u32 tonemap_target_heights[RENDERER_MAX_HDR_TARGETS];
     RENDERER_GRAPHICS_SETTINGS graphics_settings;
+    SCENE_ANALYSIS scene_analysis;
     u64 presented_frames;
     u8 tonemap_target_count;
     b8 tonemap_initialized;
@@ -415,11 +416,12 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     return settings;
 }
 
-void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings) {
+void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings, const SCENE_ANALYSIS* scene) {
     if (!settings || !settings->culling_auto) {
         return;
     }
-    b8 dense = settings->cube_stress_count >= RENDERER_AUTO_GPU_CULL_MIN_INSTANCES;
+    u32 object_count = settings->cube_stress_count + (scene ? scene->geometry_count : 0);
+    b8 dense = object_count >= RENDERER_AUTO_GPU_CULL_MIN_INSTANCES;
     settings->gpu_culling_enabled = dense;
     settings->hiz_occlusion_enabled = dense;
 }
@@ -450,8 +452,22 @@ void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings) 
     clamped.bloom_threshold = YCLAMP(clamped.bloom_threshold, 0.0f, 10.0f);
     clamped.bloom_knee = YCLAMP(clamped.bloom_knee, 0.0f, 4.0f);
     clamped.bloom_intensity = YCLAMP(clamped.bloom_intensity, 0.0f, 4.0f);
-    renderer_graphics_settings_resolve_culling(&clamped);
+    renderer_graphics_settings_resolve_culling(&clamped, &state_ptr->scene_analysis);
     state_ptr->graphics_settings = clamped;
+}
+
+void renderer_scene_analysis_set(const SCENE_ANALYSIS* scene) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !scene) {
+        return;
+    }
+    state_ptr->scene_analysis = *scene;
+    renderer_graphics_settings_resolve_culling(&state_ptr->graphics_settings, scene);
+}
+
+SCENE_ANALYSIS renderer_scene_analysis_get(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr ? state_ptr->scene_analysis : (SCENE_ANALYSIS){0};
 }
 
 E_RENDERER_BACKEND_API renderer_get_backend_api(void) {
@@ -1415,7 +1431,7 @@ void renderer_frame_stats_log(void) {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
     PRINT_INFO(
-        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u cubes=%u fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u",
+        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u",
         api_name,
         gpu_name,
         gpu_type,
@@ -1424,6 +1440,10 @@ void renderer_frame_stats_log(void) {
         (u32)state_ptr->graphics_settings.hiz_occlusion_enabled,
         (u32)state_ptr->graphics_settings.bindless_mdi_enabled,
         state_ptr->graphics_settings.cube_stress_count,
+        state_ptr->scene_analysis.mesh_count,
+        state_ptr->scene_analysis.geometry_count,
+        (unsigned long long)state_ptr->scene_analysis.triangle_count,
+        state_ptr->scene_analysis.max_geometry_triangles,
         ms.fps,
         ms.avg_ms, ms.p50_ms, ms.p95_ms, ms.p99_ms,
         rs->cpu_total_render_ms, rs->cpu_frame_begin_ms, rs->cpu_render_views_ms, rs->cpu_frame_end_ms,

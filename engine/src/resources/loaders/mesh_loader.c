@@ -162,6 +162,12 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
         return false;
     }
 
+    // Every mesh format ends up here, so this is where the engine learns about the mesh.
+    u32 geometry_count = darray_length(resource_data);
+    for (u32 i = 0; i < geometry_count; ++i) {
+        geometry_config_analyze(&resource_data[i]);
+    }
+
     out_resource->data = resource_data;
     // Use the data size as a count.
     out_resource->data_size = darray_length(resource_data);

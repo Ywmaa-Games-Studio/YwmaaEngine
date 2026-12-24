@@ -254,6 +254,23 @@ typedef struct MATERIAL {
  * @brief Represents actual geometry in the world.
  * Typically (but not always, depending on use) paired with a material.
  */
+/**
+ * @brief Facts about a geometry, gathered once when it is loaded (see geometry_config_analyze()).
+ * Automatic systems read these to pick a rendering path: culling today, meshlets later.
+ */
+typedef struct GEOMETRY_ANALYSIS {
+    u32 vertex_count;
+    u32 triangle_count;
+} GEOMETRY_ANALYSIS;
+
+/** @brief Sum of the GEOMETRY_ANALYSIS of everything visible in a scene, before frustum culling. */
+typedef struct SCENE_ANALYSIS {
+    u32 mesh_count;
+    u32 geometry_count;  // One mesh can hold many geometries. Each is culled and drawn on its own.
+    u32 max_geometry_triangles;
+    u64 triangle_count;
+} SCENE_ANALYSIS;
+
 typedef struct GEOMETRY {
     u32 id;
     u32 internal_id;
@@ -264,6 +281,7 @@ typedef struct GEOMETRY {
     Extents3D extents;
     char name[GEOMETRY_NAME_MAX_LENGTH];
     MATERIAL* material;
+    GEOMETRY_ANALYSIS analysis;
 } GEOMETRY;
 
 struct GEOMETRY_CONFIG;

@@ -568,9 +568,11 @@ YAPI void renderer_compute_pipeline_destroy(RHI_COMPUTE_PIPELINE pipeline);
 YAPI b8 renderer_compute_dispatch(RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z);
 
 /**
- * @brief Instance count at which automatic culling switches from CPU to compute + Hi-Z.
+ * @brief Object count (instanced cubes + scene geometries) at which automatic culling switches from CPU to compute + Hi-Z.
  * Normal scenes (Sponza, ~400 meshes) are as fast or faster with CPU culling on every measured GPU.
  * 10k instances is break-even; 25k is a clear win even on an integrated GPU.
+ * Scene geometries alone stay below this for now: the CPU still prepares each of them every frame, so culling them
+ * on the GPU saves no CPU time.
  */
 #define RENDERER_AUTO_GPU_CULL_MIN_INSTANCES 25000u
 
@@ -596,7 +598,13 @@ typedef struct RENDERER_GRAPHICS_SETTINGS {
 } RENDERER_GRAPHICS_SETTINGS;
 
 YAPI RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void);
-/** @brief If culling_auto is set, picks CPU culling or compute + Hi-Z culling from the workload. Manual choices are kept. */
-YAPI void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings);
+/**
+ * @brief If culling_auto is set, picks CPU culling or compute + Hi-Z culling from the workload. Manual choices are kept.
+ * @param scene Totals of the visible scene. Can be null if no scene is loaded.
+ */
+YAPI void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings, const SCENE_ANALYSIS* scene);
+/** @brief Tells the renderer what the current scene contains, and updates the automatic choices. Called every frame by the render scene. */
+YAPI void renderer_scene_analysis_set(const SCENE_ANALYSIS* scene);
+YAPI SCENE_ANALYSIS renderer_scene_analysis_get(void);
 YAPI RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_get(void);
 YAPI void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings);

@@ -6,6 +6,7 @@
 #include <math/ymath.h>
 #include <renderer/gpu_driven.h>
 #include <renderer/renderer_frontend.h>
+#include <systems/geometry_system.h>
 
 static u8 test_gpu_driven_struct_alignment(void) {
     expect_should_be(20, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
@@ -114,29 +115,61 @@ static u8 test_culling_auto_resolution(void) {
     expect_to_be_false(s.gpu_culling_enabled);
 
     s.cube_stress_count = RENDERER_AUTO_GPU_CULL_MIN_INSTANCES;
-    renderer_graphics_settings_resolve_culling(&s);
+    renderer_graphics_settings_resolve_culling(&s, 0);
     expect_to_be_true(s.gpu_culling_enabled);
     expect_to_be_true(s.hiz_occlusion_enabled);
 
     s.cube_stress_count = RENDERER_AUTO_GPU_CULL_MIN_INSTANCES - 1u;
-    renderer_graphics_settings_resolve_culling(&s);
+    renderer_graphics_settings_resolve_culling(&s, 0);
     expect_to_be_false(s.gpu_culling_enabled);
     expect_to_be_false(s.hiz_occlusion_enabled);
+
+    // Scene geometries count together with the cubes.
+    SCENE_ANALYSIS scene = {0};
+    scene.geometry_count = 1u;
+    renderer_graphics_settings_resolve_culling(&s, &scene);
+    expect_to_be_true(s.gpu_culling_enabled);
+    s.cube_stress_count = 0;
+    scene.geometry_count = 400u;
+    renderer_graphics_settings_resolve_culling(&s, &scene);
+    expect_to_be_false(s.gpu_culling_enabled);
 
     // Manual choices are never overridden.
     s.culling_auto = false;
     s.cube_stress_count = 1000000u;
-    renderer_graphics_settings_resolve_culling(&s);
+    renderer_graphics_settings_resolve_culling(&s, 0);
     expect_to_be_false(s.gpu_culling_enabled);
     s.gpu_culling_enabled = true;
     s.cube_stress_count = 0;
-    renderer_graphics_settings_resolve_culling(&s);
+    renderer_graphics_settings_resolve_culling(&s, 0);
     expect_to_be_true(s.gpu_culling_enabled);
     expect_to_be_false(s.hiz_occlusion_enabled);
     return true;
 }
 
+static u8 test_scene_analysis(void) {
+    GEOMETRY_CONFIG small = {0};
+    small.vertex_count = 4;
+    small.index_count = 6;
+    GEOMETRY_CONFIG large = {0};
+    large.vertex_count = 500;
+    large.index_count = 3000;
+    geometry_config_analyze(&small);
+    geometry_config_analyze(&large);
+    expect_should_be(4, small.analysis.vertex_count);
+    expect_should_be(2, small.analysis.triangle_count);
+
+    SCENE_ANALYSIS scene = {0};
+    scene_analysis_add_geometry(&scene, &large.analysis);
+    scene_analysis_add_geometry(&scene, &small.analysis);
+    expect_should_be(2, scene.geometry_count);
+    expect_should_be(1002, scene.triangle_count);
+    expect_should_be(1000, scene.max_geometry_triangles);
+    return true;
+}
+
 void gpu_driven_register_tests(void) {
+    test_manager_register_test(test_scene_analysis, "Scene analysis: geometry facts are gathered and summed");
     test_manager_register_test(test_culling_auto_resolution, "GPU-driven: automatic culling follows the workload and respects manual choices");
     test_manager_register_test(test_gpu_driven_struct_alignment, "GPU-driven: indirect command and std430/WGSL struct alignment");
     test_manager_register_test(test_gpu_driven_cull_cpu_buckets, "GPU-driven: CPU bucket culling compacts visible indices");

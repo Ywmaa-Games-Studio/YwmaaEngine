@@ -122,6 +122,22 @@ void geometry_system_config_dispose(GEOMETRY_CONFIG* config) {
     }
 }
 
+void geometry_config_analyze(GEOMETRY_CONFIG* config) {
+    if (!config) {
+        return;
+    }
+    config->analysis.vertex_count = config->vertex_count;
+    config->analysis.triangle_count = config->index_count / 3;
+}
+
+void scene_analysis_add_geometry(SCENE_ANALYSIS* scene, const GEOMETRY_ANALYSIS* geometry) {
+    scene->geometry_count++;
+    scene->triangle_count += geometry->triangle_count;
+    if (geometry->triangle_count > scene->max_geometry_triangles) {
+        scene->max_geometry_triangles = geometry->triangle_count;
+    }
+}
+
 void geometry_system_release(GEOMETRY* geometry) {
     if (geometry && geometry->id != INVALID_ID) {
         GEOMETRY_REFERENCE* ref = &state_ptr->registered_geometries[geometry->id];
@@ -183,6 +199,11 @@ static b8 create_geometry(GEOMETRY_SYSTEM_STATE* state, GEOMETRY_CONFIG config, 
     g->center = config.center;
     g->extents.min = config.min_extents;
     g->extents.max = config.max_extents;
+    if (config.analysis.triangle_count == 0) {
+        // Made in code, so it did not go through the mesh loader.
+        geometry_config_analyze(&config);
+    }
+    g->analysis = config.analysis;
     g->generation++;
 
     // Acquire the material

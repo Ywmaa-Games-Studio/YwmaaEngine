@@ -129,17 +129,18 @@ b8 platform_pump_messages(void) {
 }
 
 //START Text input
-// TODO: input methods on X11.
 void platform_text_input_set(const PLATFORM_TEXT_INPUT* request) {
 #ifdef WAYLAND_ENABLED
     if (active_backend == PLATFORM_BACKEND_WAYLAND) platform_wayland_text_input_set(request);
 #endif
+    if (active_backend == PLATFORM_BACKEND_X11) platform_x11_text_input_set(request);
 }
 
 void platform_text_input_cancel(void) {
 #ifdef WAYLAND_ENABLED
     if (active_backend == PLATFORM_BACKEND_WAYLAND) platform_wayland_text_input_cancel();
 #endif
+    if (active_backend == PLATFORM_BACKEND_X11) platform_x11_text_input_cancel();
 }
 //END Text input
 
@@ -712,6 +713,7 @@ b8 ymutex_unlock(YMUTEX* mutex) {
 #define X11_DYNAMIC_LOAD_IMPLEMENTATION
 #include "../../../thirdparty/x11_loader/X11_loader.h"
 #include "keysym_unicode.h"
+#include "x11_input_method.h"
 #include <X11/cursorfont.h>
 
 
@@ -752,6 +754,9 @@ typedef struct PLATFORM_STATE {
     b8 warp_pending;             // events sent before the last warp still come in
     u32 warp_sequence;
     i16 warp_x, warp_y;
+
+    X11_INPUT_METHOD input_method;
+    Time key_released[256];  // by key code
 } PLATFORM_STATE;
 
 void platform_x11_cursor_apply(void) {
@@ -879,6 +884,11 @@ static f32 x11_scale_read(PLATFORM_STATE* state) {
     return dpi >= 48.0 && dpi <= 960.0 ? (f32)(dpi / 96.0) : 1.0f;
 }
 
+static int x11_error(Display* display, XErrorEvent* error) {
+    PRINT_WARNING("X11: error %u from request %u.%u.", error->error_code, error->request_code, error->minor_code);
+    return 0;
+}
+
 b8 platform_x11_system_startup(
     u64* memory_requirement,
     void* state,
@@ -921,9 +931,8 @@ b8 platform_x11_system_startup(
         return false;
     }
 
-    // The event loop reads with xcb. Otherwise Xlib would keep the events that arrive while one of its own calls waits
-    // for the server, such as loading the keyboard map at the first key press: the keys right after it were lost.
-    if (loader_XSetEventQueueOwner) loader_XSetEventQueueOwner(platform_state->display, 1 /* XCBOwnsEventQueue */);
+    // Xlib ends the program at the first error otherwise, such as an answer to a window that has just closed.
+    if (loader_XSetErrorHandler) loader_XSetErrorHandler(x11_error);
 
     // Retrieve the connection from the display.
     platform_state->handle.connection = loader_XGetXCBConnection(platform_state->display);
@@ -1065,6 +1074,8 @@ b8 platform_x11_system_startup(
     // Map the window to the screen
     loader_xcb_map_window(platform_state->handle.connection, platform_state->handle.window);
 
+    x11_input_method_start(&platform_state->input_method, platform_state->display, platform_state->handle.window);
+
     // Fire initial resize event
     EVENT_CONTEXT context;
     context.data.u16[0] = width;
@@ -1084,6 +1095,7 @@ b8 platform_x11_system_startup(
 void platform_x11_system_shutdown(void* platform_state) {
     if (platform_state) {
         PLATFORM_STATE* state = (PLATFORM_STATE*)platform_state;
+        x11_input_method_stop(&state->input_method);
         loader_xcb_destroy_window(state->handle.connection, state->handle.window);
     }
 }
@@ -1253,24 +1265,37 @@ void platform_x11_clipboard_request(void) {
     else clipboard_deliver_own();
 }
 
+void platform_x11_text_input_set(const PLATFORM_TEXT_INPUT* request) {
+    if (state_ptr) x11_input_method_set(&((PLATFORM_STATE*)state_ptr)->input_method, request);
+}
+
+void platform_x11_text_input_cancel(void) {
+    if (state_ptr) x11_input_method_cancel(&((PLATFORM_STATE*)state_ptr)->input_method);
+}
+
 b8 platform_x11_pump_messages(void) {
     if (state_ptr) {
         PLATFORM_STATE* state = (PLATFORM_STATE*)state_ptr;
-        xcb_generic_event_t* event;
-        xcb_client_message_event_t* cm;
 
         b8 quit_flagged = false;
 
-        // Poll for events until null is returned.
-        while ((event = loader_xcb_poll_for_event(state->handle.connection))) {
+        // Read with Xlib, not xcb: input methods need its queue (x11_input_method.h).
+        while (loader_XPending(state->display)) {
+            XEvent event;
+            loader_XNextEvent(state->display, &event);
+            if (x11_input_method_filter(&state->input_method, &event)) continue;
             // Input events
-            switch (event->response_type & ~0x80) {
-                case XCB_KEY_PRESS:
-                case XCB_KEY_RELEASE: {
-                    // Key press event - xcb_key_press_event_t and xcb_key_release_event_t are the same
-                    xcb_key_press_event_t* kb_event = (xcb_key_press_event_t*)event;
-                    b8 pressed = event->response_type == XCB_KEY_PRESS;
-                    xcb_keycode_t code = kb_event->detail;
+            switch (event.type) {
+                case KeyPress:
+                case KeyRelease: {
+                    XKeyEvent* kb_event = &event.xkey;
+                    b8 pressed = event.type == KeyPress;
+                    const u8 code = (u8)kb_event->keycode;
+                    // Not a key, but text from the input method.
+                    if (!code) {
+                        if (pressed) x11_input_method_type(&state->input_method, kb_event);
+                        break;
+                    }
                     KeySym key_sym = loader_XkbKeycodeToKeysym(
                         state->display,
                         (KeyCode)code,  //event.xkey.keycode,
@@ -1286,7 +1311,7 @@ b8 platform_x11_pump_messages(void) {
 
                     // Typed text: the keysym for the layout group, shift level and caps lock
                     // in the event's state. Ctrl shortcuts don't type; AltGr is Mod5, not Ctrl.
-                    if (pressed && loader_XkbLookupKeySym && !(kb_event->state & XCB_MOD_MASK_CONTROL)) {
+                    if (pressed && loader_XkbLookupKeySym && !(kb_event->state & ControlMask)) {
                         unsigned int consumed = 0;
                         KeySym typed = 0;
                         if (loader_XkbLookupKeySym(state->display, (KeyCode)code, kb_event->state, &consumed, &typed)) {
@@ -1294,27 +1319,29 @@ b8 platform_x11_pump_messages(void) {
                             if (codepoint) input_process_char(codepoint);
                         }
                     }
+                    // A press that the input method gave back can come after its release.
+                    if (!pressed) state->key_released[code] = kb_event->time;
+                    else if (state->key_released[code] && (i32)((u32)kb_event->time - (u32)state->key_released[code]) < 0) input_process_key(key, false);
                 } break;
-                case XCB_BUTTON_PRESS:
-                case XCB_BUTTON_RELEASE: {
-                    xcb_button_press_event_t* mouse_event = (xcb_button_press_event_t*)event;
-                    b8 pressed = event->response_type == XCB_BUTTON_PRESS;
+                case ButtonPress:
+                case ButtonRelease: {
+                    b8 pressed = event.type == ButtonPress;
                     E_BUTTONS mouse_button = BUTTON_MAX_BUTTONS;
-                    switch (mouse_event->detail) {
-                        case XCB_BUTTON_INDEX_1:
+                    switch (event.xbutton.button) {
+                        case Button1:
                             mouse_button = BUTTON_LEFT;
                             break;
-                        case XCB_BUTTON_INDEX_2:
+                        case Button2:
                             mouse_button = BUTTON_MIDDLE;
                             break;
-                        case XCB_BUTTON_INDEX_3:
+                        case Button3:
                             mouse_button = BUTTON_RIGHT;
                             break;
                         // The wheel is buttons 4 (up) and 5 (down): a press and a release per step.
-                        case XCB_BUTTON_INDEX_4:
+                        case Button4:
                             if (pressed) input_process_mouse_wheel(0.0f, 1.0f);
                             break;
-                        case XCB_BUTTON_INDEX_5:
+                        case Button5:
                             if (pressed) input_process_mouse_wheel(0.0f, -1.0f);
                             break;
                         // Sideways: 6 is left, 7 is right.
@@ -1331,28 +1358,26 @@ b8 platform_x11_pump_messages(void) {
                         input_process_button(mouse_button, pressed);
                     }
                 } break;
-                case XCB_MOTION_NOTIFY: {
+                case MotionNotify: {
                     // Mouse move
-                    xcb_motion_notify_event_t* move_event = (xcb_motion_notify_event_t*)event;
-
-                    // Pass over to the input subsystem.
-                    x11_pointer_moved(state, event->full_sequence, move_event->event_x, move_event->event_y);
+                    x11_pointer_moved(state, (u32)event.xmotion.serial, (i16)event.xmotion.x, (i16)event.xmotion.y);
                 } break;
-                case XCB_FOCUS_IN: {
+                case FocusIn: {
+                    x11_input_method_window_focus(&state->input_method, true);
                     input_process_focus_gained();
                 } break;
-                case XCB_FOCUS_OUT: {
+                case FocusOut: {
                     // A window manager shortcut grabs the keyboard for a moment without taking the focus.
-                    xcb_focus_out_event_t* focus_event = (xcb_focus_out_event_t*)event;
-                    if (focus_event->mode != XCB_NOTIFY_MODE_GRAB && focus_event->mode != XCB_NOTIFY_MODE_UNGRAB) {
+                    if (event.xfocus.mode != NotifyGrab && event.xfocus.mode != NotifyUngrab) {
+                        x11_input_method_window_focus(&state->input_method, false);
                         input_process_focus_lost();
                     }
                 } break;
-                case XCB_CONFIGURE_NOTIFY: {
+                case ConfigureNotify: {
                     // Resizing - note that this is also triggered by moving the window, but should be
                     // passed anyway since a change in the x/y could mean an upper-left resize.
                     // The application layer can decide what to do with this.
-                    xcb_configure_notify_event_t* configure_event = (xcb_configure_notify_event_t*)event;
+                    const XConfigureEvent* configure_event = &event.xconfigure;
                     state->width = (i16)configure_event->width;
                     state->height = (i16)configure_event->height;
 
@@ -1365,36 +1390,42 @@ b8 platform_x11_pump_messages(void) {
 
                 } break;
 
-                case XCB_CLIENT_MESSAGE: {
-                    cm = (xcb_client_message_event_t*)event;
+                case ClientMessage: {
+                    const XClientMessageEvent* message = &event.xclient;
+                    xcb_client_message_event_t cm = {.format = (u8)message->format, .window = (u32)message->window, .type = (u32)message->message_type};
+                    if (cm.format != 32) break;
+                    for (u32 i = 0; i < 5; ++i) cm.data.data32[i] = (u32)message->data.l[i];
 
-                    if (x11_drag_message(state, cm)) break;
+                    if (x11_drag_message(state, &cm)) break;
 
                     // Window close
-                    if (cm->type == state->wm_protocols && cm->data.data32[0] == state->wm_delete_win) {
+                    if (cm.type == state->wm_protocols && cm.data.data32[0] == state->wm_delete_win) {
                         quit_flagged = true;
                     }
                 } break;
 
                 // Clipboard: another program wants our text, or our paste request was answered.
-                case XCB_SELECTION_CLEAR: {
+                case SelectionClear: {
                     state->owns_clipboard = false;
                 } break;
-                case XCB_SELECTION_REQUEST: {
-                    x11_clipboard_answer(state, (xcb_selection_request_event_t*)event);
+                case SelectionRequest: {
+                    const XSelectionRequestEvent* from = &event.xselectionrequest;
+                    x11_clipboard_answer(state, &(xcb_selection_request_event_t){.time = (u32)from->time, .owner = (u32)from->owner, .requestor = (u32)from->requestor,
+                                                                                .selection = (u32)from->selection, .target = (u32)from->target, .property = (u32)from->property});
                 } break;
-                case XCB_SELECTION_NOTIFY: {
-                    xcb_selection_notify_event_t* notify = (xcb_selection_notify_event_t*)event;
-                    if (notify->selection == state->atom_drag_selection) x11_drop_receive(state, notify);
-                    else x11_clipboard_receive(state, notify);
+                case SelectionNotify: {
+                    const XSelectionEvent* from = &event.xselection;
+                    const xcb_selection_notify_event_t notify = {.time = (u32)from->time, .requestor = (u32)from->requestor, .selection = (u32)from->selection,
+                                                                 .target = (u32)from->target, .property = (u32)from->property};
+                    if (notify.selection == state->atom_drag_selection) x11_drop_receive(state, &notify);
+                    else x11_clipboard_receive(state, &notify);
                 } break;
                 default:
                     // Something else
                     break;
             }
-
-            free(event);
         }
+        x11_input_method_update(&state->input_method);
 
         return !quit_flagged;
     }

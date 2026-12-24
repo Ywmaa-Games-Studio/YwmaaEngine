@@ -104,7 +104,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Separate input states:** Independent, per-thread input states for servers, simulations and tests, fed from code.
 - **Keymaps (`keymap.h`):** Stackable keymaps with modifier support and suspend/resume behavior.
 - **Mouse:** Button state polling, current and previous cursor position, smooth and horizontal scrolling, and cursor lock with relative motion for mouse look (Linux, Windows, macOS, web).
-- **Input methods:** Chinese, Japanese and others on Linux with Wayland, with the text being composed shown at the caret and the suggestions next to it.
+- **Input methods:** Chinese, Japanese and others on Linux (Wayland and X11), with the text being composed shown at the caret and the suggestions next to it.
 - **Android typing:** On-screen keyboard (also the Quest's, for panels in the world) with swipe typing, suggestions and any language, real keyboards, and how much of the window the keyboard covers.
 - **Multi-touch:** Up to 10 tracked touch points with previous positions and events on Android, web, Windows and Wayland. The first finger also acts as the mouse.
 - **File drops (`platform_file_drop.h`):** Files dragged from a file manager onto the window, on Wayland, X11, Windows, macOS and web.

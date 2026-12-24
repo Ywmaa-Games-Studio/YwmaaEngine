@@ -28,6 +28,26 @@ int x11_initialize(void)
 	loader_XCreateBitmapFromData = (PFN_XCreateBitmapFromData)dlsym(x11_module, "XCreateBitmapFromData");
 	loader_XCreatePixmapCursor = (PFN_XCreatePixmapCursor)dlsym(x11_module, "XCreatePixmapCursor");
 	loader_XFreePixmap = (PFN_XFreePixmap)dlsym(x11_module, "XFreePixmap");
+	loader_XPending = (PFN_XPending_live)dlsym(x11_module, "XPending");
+	loader_XNextEvent = (PFN_XNextEvent_live)dlsym(x11_module, "XNextEvent");
+	loader_XFilterEvent = (PFN_XFilterEvent_live)dlsym(x11_module, "XFilterEvent");
+	loader_XSetErrorHandler = (PFN_XSetErrorHandler_live)dlsym(x11_module, "XSetErrorHandler");
+	loader_XFree = (PFN_XFree_live)dlsym(x11_module, "XFree");
+	loader_XSetLocaleModifiers = (PFN_XSetLocaleModifiers_live)dlsym(x11_module, "XSetLocaleModifiers");
+	loader_XOpenIM = (PFN_XOpenIM_live)dlsym(x11_module, "XOpenIM");
+	loader_XCloseIM = (PFN_XCloseIM_live)dlsym(x11_module, "XCloseIM");
+	loader_XGetIMValues = (PFN_XGetIMValues_live)dlsym(x11_module, "XGetIMValues");
+	loader_XSetIMValues = (PFN_XSetIMValues_live)dlsym(x11_module, "XSetIMValues");
+	loader_XCreateIC = (PFN_XCreateIC_live)dlsym(x11_module, "XCreateIC");
+	loader_XDestroyIC = (PFN_XDestroyIC_live)dlsym(x11_module, "XDestroyIC");
+	loader_XSetICValues = (PFN_XSetICValues_live)dlsym(x11_module, "XSetICValues");
+	loader_XSetICFocus = (PFN_XSetICFocus_live)dlsym(x11_module, "XSetICFocus");
+	loader_XUnsetICFocus = (PFN_XUnsetICFocus_live)dlsym(x11_module, "XUnsetICFocus");
+	loader_Xutf8ResetIC = (PFN_Xutf8ResetIC_live)dlsym(x11_module, "Xutf8ResetIC");
+	loader_Xutf8LookupString = (PFN_Xutf8LookupString_live)dlsym(x11_module, "Xutf8LookupString");
+	loader_XVaCreateNestedList = (PFN_XVaCreateNestedList_live)dlsym(x11_module, "XVaCreateNestedList");
+	loader_XRegisterIMInstantiateCallback = (PFN_XRegisterIMInstantiateCallback_live)dlsym(x11_module, "XRegisterIMInstantiateCallback");
+	loader_XUnregisterIMInstantiateCallback = (PFN_XUnregisterIMInstantiateCallback_live)dlsym(x11_module, "XUnregisterIMInstantiateCallback");
 	loader_XkbKeycodeToKeysym = (PFN_XkbKeycodeToKeysym)dlsym(x11_module, "XkbKeycodeToKeysym");
 	loader_XkbLookupKeySym = (PFN_XkbLookupKeySym)dlsym(x11_module, "XkbLookupKeySym");
 	loader_XkbSetDetectableAutoRepeat = (PFN_XkbSetDetectableAutoRepeat_live)dlsym(x11_module, "XkbSetDetectableAutoRepeat");
@@ -51,7 +71,6 @@ int x11_initialize(void)
 	loader_xcb_map_window = (PFN_xcb_map_window)dlsym(libxcb_module, "xcb_map_window");	
 	loader_xcb_flush = (PFN_xcb_flush)dlsym(libxcb_module, "xcb_flush");
 	loader_xcb_destroy_window = (PFN_xcb_destroy_window)dlsym(libxcb_module, "xcb_destroy_window");	
-	loader_xcb_poll_for_event = (PFN_xcb_poll_for_event)dlsym(libxcb_module, "xcb_poll_for_event");	
 	loader_xcb_set_selection_owner = (PFN_xcb_set_selection_owner)dlsym(libxcb_module, "xcb_set_selection_owner");
 	loader_xcb_convert_selection = (PFN_xcb_convert_selection)dlsym(libxcb_module, "xcb_convert_selection");
 	loader_xcb_send_event = (PFN_xcb_send_event)dlsym(libxcb_module, "xcb_send_event");
@@ -74,7 +93,6 @@ int x11_initialize(void)
 	if (!libx11xcb_module)
 		return X11_LOADER_LIBX11XCB_ERROR;
 	loader_XGetXCBConnection = (PFN_XGetXCBConnection)dlsym(libx11xcb_module, "XGetXCBConnection");
-	loader_XSetEventQueueOwner = (PFN_XSetEventQueueOwner)dlsym(libx11xcb_module, "XSetEventQueueOwner");
 
 	x11_loaded_module = x11_module;
 	libxcb_loaded_module = libxcb_module;
@@ -115,11 +133,31 @@ PFN_XCreateBitmapFromData loader_XCreateBitmapFromData;
 PFN_XCreatePixmapCursor loader_XCreatePixmapCursor;
 PFN_XFreePixmap loader_XFreePixmap;
 
+PFN_XPending_live loader_XPending;
+PFN_XNextEvent_live loader_XNextEvent;
+PFN_XFilterEvent_live loader_XFilterEvent;
+PFN_XSetErrorHandler_live loader_XSetErrorHandler;
+PFN_XFree_live loader_XFree;
+PFN_XSetLocaleModifiers_live loader_XSetLocaleModifiers;
+PFN_XOpenIM_live loader_XOpenIM;
+PFN_XCloseIM_live loader_XCloseIM;
+PFN_XGetIMValues_live loader_XGetIMValues;
+PFN_XSetIMValues_live loader_XSetIMValues;
+PFN_XCreateIC_live loader_XCreateIC;
+PFN_XDestroyIC_live loader_XDestroyIC;
+PFN_XSetICValues_live loader_XSetICValues;
+PFN_XSetICFocus_live loader_XSetICFocus;
+PFN_XUnsetICFocus_live loader_XUnsetICFocus;
+PFN_Xutf8ResetIC_live loader_Xutf8ResetIC;
+PFN_Xutf8LookupString_live loader_Xutf8LookupString;
+PFN_XVaCreateNestedList_live loader_XVaCreateNestedList;
+PFN_XRegisterIMInstantiateCallback_live loader_XRegisterIMInstantiateCallback;
+PFN_XUnregisterIMInstantiateCallback_live loader_XUnregisterIMInstantiateCallback;
+
 PFN_XkbKeycodeToKeysym loader_XkbKeycodeToKeysym;
 PFN_XkbLookupKeySym loader_XkbLookupKeySym;
 
 PFN_XGetXCBConnection loader_XGetXCBConnection;
-PFN_XSetEventQueueOwner loader_XSetEventQueueOwner;
 
 PFN_xcb_connection_has_error loader_xcb_connection_has_error;
 PFN_xcb_get_setup loader_xcb_get_setup;
@@ -133,7 +171,6 @@ PFN_xcb_intern_atom_reply loader_xcb_intern_atom_reply;
 PFN_xcb_map_window loader_xcb_map_window;
 PFN_xcb_flush loader_xcb_flush;
 PFN_xcb_destroy_window loader_xcb_destroy_window;
-PFN_xcb_poll_for_event loader_xcb_poll_for_event;
 
 PFN_XkbSetDetectableAutoRepeat_live loader_XkbSetDetectableAutoRepeat;
 PFN_xcb_set_selection_owner loader_xcb_set_selection_owner;

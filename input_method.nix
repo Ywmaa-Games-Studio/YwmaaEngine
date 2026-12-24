@@ -1,6 +1,6 @@
 # To try typing Chinese without installing an input method: `nix-shell input_method.nix` runs Fcitx 5
 # with Pinyin until Ctrl+C. It works for the whole Wayland desktop meanwhile, and its settings are in
-# a temporary folder. Ctrl+Space switches between English and Pinyin.
+# a temporary folder. Ctrl+Space switches between English and Pinyin. X11 programs need XMODIFIERS=@im=fcitx.
 { pkgs ? (import <nixpkgs> {}) }:
 pkgs.mkShell {
   packages = [ (pkgs.qt6Packages.fcitx5-with-addons.override { addons = [ pkgs.qt6Packages.fcitx5-chinese-addons ]; }) ];

@@ -155,11 +155,11 @@ PLATFORM_TEXT_INPUT request = {.caret_x = x, .caret_y = y, .caret_width = 1, .ca
 platform_text_input_set(&request);
 ```
 
-- On Android it shows and hides the on-screen keyboard. `type` (number, password, email, URL) picks fitting keys. On Linux with Wayland it turns the input method on and off. Elsewhere it does nothing yet.
+- On Android it shows and hides the on-screen keyboard. `type` (number, password, email, URL) picks fitting keys. On Linux it turns the input method on and off. Elsewhere it does nothing yet.
 - Typed text arrives as `EVENT_CODE_KEY_CHAR` on every platform.
 - `input_get_composition` gives the text still being composed. Draw it at the caret, it isn't typed yet. `EVENT_CODE_TEXT_COMPOSITION` says when it changes.
 - When a click moves the caret or the focus changes, insert the composition if it should stay, then call `platform_text_input_cancel`.
-- **Input methods**, for Chinese, Japanese and others, work on Android and on Linux with Wayland. The desktop's input method shows its suggestions at the caret given to `platform_text_input_set`. X11, Windows and macOS don't have them yet: there, characters come from the keys only.
+- **Input methods**, for Chinese, Japanese and others, work on Android and on Linux. The desktop's input method shows its suggestions at the caret given to `platform_text_input_set`. On X11 they are found by the `XMODIFIERS` variable, such as `@im=fcitx`, password fields go without them, and dead keys and Compose work in text fields too. Windows and macOS don't have them yet: there, characters come from the keys only.
 - To try one on Linux without installing it, run `nix-shell input_method.nix` and press Ctrl+Space in a text field: `nihao` and Space gives 你好.
 - Android's keyboard corrects earlier words with presses of the arrow keys and Backspace, so the field must handle those.
 - `platform_keyboard_inset_get` is how much of the window's bottom the keyboard covers, and `EVENT_CODE_KEYBOARD_INSET` says when it changes.
@@ -255,4 +255,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads on Windows and macOS, pens outside the web, and input methods on X11, Windows and macOS. The plan is in [roadmap-input.md](roadmap-input.md).
+Gamepads on Windows and macOS, pens outside the web, and input methods on Windows and macOS. The plan is in [roadmap-input.md](roadmap-input.md).

@@ -13,7 +13,7 @@ After each step: update this file and commit.
 | Touch | yes | as mouse only | yes | no | yes | yes |
 | Touchpad pinch | yes | no | zoom only | yes | no | yes |
 | Gamepads | yes | yes | **step 5** | **step 8** | yes | yes |
-| Input methods | yes | **step 2** | **step 6** | **step 9** | yes | in HTML text fields |
+| Input methods | yes | yes | **step 6** | **step 9** | yes | in HTML text fields |
 | Pen pressure, tilt | **step 4** | no | **step 7** | **step 10** | **step 3** | yes |
 | File drops | yes | yes | yes | yes | no | yes |
 | Vibration | no | no | no | no | yes | on phones |
@@ -29,6 +29,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 | [gamepad_evdev.c](../engine/src/platform/linux/gamepad_evdev.c), [gamepad_android.c](../engine/src/platform/android/gamepad_android.c) | Device events to the engine's layout, apart from reading devices, so tests can run them |
 | [Gamepads.java](../android/src/Gamepads.java) | Which gamepads Android has, and their rumble |
 | [platform_text_input.h](../engine/src/platform/platform_text_input.h) | Text fields: caret position, on-screen keyboard, input methods |
+| [x11_input_method.c](../engine/src/platform/linux/x11_input_method.c), [x11_preedit.c](../engine/src/platform/linux/x11_preedit.c) | Input methods and dead keys on X11, through XIM. The second is the text being composed, apart from Xlib, so tests can run it |
 | [platform_touch.c](../engine/src/platform/platform_touch.c), [platform_pinch.c](../engine/src/platform/platform_pinch.c) | Shared by the platforms: finger ids and the first finger as mouse; Ctrl+wheel pinches |
 | `platform_linux.c`, `platform_win32.c`, `platform_macos.m`, `android/`, `web/` in [engine/src/platform](../engine/src/platform) | Event loops that call `input_process_*` |
 | [test/src/input](../test/src/input), [test/src/platform](../test/src/platform) | Tests |
@@ -46,6 +47,12 @@ Actions, gestures, separate input states, recording and replay are the same code
 
 - `E_INPUT_RECORD`: only add types at the end. Any other change to the stream needs a higher `INPUT_RECORDING_VERSION`.
 - Wayland text input: enabling again isn't enough when the text field changes. Disable and commit, then enable and commit, or the unfinished word is copied into the next field.
+- X11 events are read with Xlib, not xcb. `XOpenIM` and other XIM calls wait for their answer in Xlib's queue, and never return while xcb owns it.
+- XIM: don't call `XSetICValues` while a word is composed. What the input method draws while the call waits, Xlib shows only with the next change, so the last letter is missing.
+- XIM: Xlib has no timeout. If an input method hangs or dies in the middle of a call, the program waits with it. Dying between calls is fine.
+- XIM: `XIMPreeditPosition` needs a font set. Input methods take the caret with `XIMPreeditNothing`, too.
+- Fcitx 5 composes in its own window at the caret on X11. `UseOnTheSpot=True` in `fcitx5/conf/xim.conf` moves it into the text field. Programs find it by `XMODIFIERS=@im=fcitx`.
+- Don't start two testbeds from one folder: the second overwrites `libtestbed_lib_loaded.so`, and the first one crashes.
 - Windows and most browsers send a touchpad pinch as Ctrl+wheel, without an end. `platform_pinch_is_wheel` tells it from the real Ctrl key.
 - Browsers on computers also offer `navigator.vibrate`, which does nothing there.
 - Android calls Java through the helpers in `platform_android.h`. Input events arrive on their own thread and are copied to the game's.
@@ -67,15 +74,15 @@ Tests or builds pass, but nobody has used these on the real thing:
 - **Web:** Safari (pinch), Firefox (pinch), vibration in a phone's browser. A pinch over an HTML panel doesn't reach the engine.
 - **Android:** password fields, Chinese typing, versions before 11, Quest.
 - **Wayland input methods:** KDE and GNOME, IBus, Japanese, use with an Arabic layout. Fcitx 5 with Pinyin works on niri.
+- **X11 input methods:** IBus, Japanese. Fcitx 5 with Pinyin works in Xvfb with Openbox, also when it starts late, stops in the middle of a word and comes back.
 - **Pens:** a real one on the web.
 
 ## Next steps
 
-In the suggested order; step 1, gamepads on Android, is done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 and 2, gamepads on Android and input methods on X11, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
-| 2. Input methods on X11 | Yes |
 | 3. Pen on Android | Probably, with a virtual pen on the phone |
 | 4. Pen on Wayland | Probably, with a virtual tablet |
 | 5. Gamepads on Windows | Partly, perhaps in Wine. **Needs Windows** |
@@ -86,12 +93,6 @@ In the suggested order; step 1, gamepads on Android, is done. First what can be 
 | 10. Pen on macOS | **Needs a Mac and a tablet**, also to build |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
-
-### 2. Input methods on X11
-
-- **Scope:** composition, finished text, and suggestions at the caret, as on Wayland. Through XIM; events come from xcb, so they have to be handed to `XFilterEvent` as Xlib events.
-- **Files:** `platform_linux.c`, `engine/thirdparty/x11_loader` (new functions), `input_method.nix`.
-- **Done when:** in an X11 desktop with Fcitx 5, `nihao` and Space gives 你好 at the caret, changing fields mid-word is clean, typing works without an input method, and stopping Fcitx doesn't block typing.
 
 ### 3. Pen on Android
 

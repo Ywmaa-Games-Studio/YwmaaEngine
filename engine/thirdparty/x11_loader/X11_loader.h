@@ -1,4 +1,5 @@
 /* clang-format off */
+#pragma once
 
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
@@ -30,6 +31,28 @@ typedef int (* PFN_XFlush)(Display*);
 typedef Pixmap (* PFN_XCreateBitmapFromData)(Display*,Drawable,const char*,unsigned int,unsigned int);
 typedef Cursor (* PFN_XCreatePixmapCursor)(Display*,Pixmap,Pixmap,XColor*,XColor*,unsigned int,unsigned int);
 typedef int (* PFN_XFreePixmap)(Display*,Pixmap);
+
+// Events and input methods
+typedef int (* PFN_XPending_live)(Display*);
+typedef int (* PFN_XNextEvent_live)(Display*, XEvent*);
+typedef Bool (* PFN_XFilterEvent_live)(XEvent*, Window);
+typedef XErrorHandler (* PFN_XSetErrorHandler_live)(XErrorHandler);
+typedef int (* PFN_XFree_live)(void*);
+typedef char* (* PFN_XSetLocaleModifiers_live)(const char*);
+typedef XIM (* PFN_XOpenIM_live)(Display*, struct _XrmHashBucketRec*, char*, char*);
+typedef Status (* PFN_XCloseIM_live)(XIM);
+typedef char* (* PFN_XGetIMValues_live)(XIM, ...);
+typedef char* (* PFN_XSetIMValues_live)(XIM, ...);
+typedef XIC (* PFN_XCreateIC_live)(XIM, ...);
+typedef void (* PFN_XDestroyIC_live)(XIC);
+typedef char* (* PFN_XSetICValues_live)(XIC, ...);
+typedef void (* PFN_XSetICFocus_live)(XIC);
+typedef void (* PFN_XUnsetICFocus_live)(XIC);
+typedef char* (* PFN_Xutf8ResetIC_live)(XIC);
+typedef int (* PFN_Xutf8LookupString_live)(XIC, XKeyPressedEvent*, char*, int, KeySym*, Status*);
+typedef XVaNestedList (* PFN_XVaCreateNestedList_live)(int, ...);
+typedef Bool (* PFN_XRegisterIMInstantiateCallback_live)(Display*, struct _XrmHashBucketRec*, char*, char*, XIDProc, XPointer);
+typedef Bool (* PFN_XUnregisterIMInstantiateCallback_live)(Display*, struct _XrmHashBucketRec*, char*, char*, XIDProc, XPointer);
 
 /* typedef XID GLXWindow;
 typedef XID GLXDrawable;
@@ -172,8 +195,6 @@ typedef	Bool (* PFN_XkbLookupKeySym)(Display*, KeyCode, unsigned int, unsigned i
 
 //xcb_connection_t *XGetXCBConnection(Display *dpy);
 typedef xcb_connection_t* (* PFN_XGetXCBConnection)(Display*);
-// The second argument is enum XEventQueueOwner of <X11/Xlib-xcb.h>.
-typedef void (* PFN_XSetEventQueueOwner)(Display*, int);
 //int xcb_connection_has_error(xcb_connection_t *c);
 typedef int (* PFN_xcb_connection_has_error)(xcb_connection_t*);
 typedef void (* PFN_xcb_screen_next)(xcb_screen_iterator_t*);
@@ -187,7 +208,6 @@ typedef xcb_intern_atom_reply_t* (* PFN_xcb_intern_atom_reply) (xcb_connection_t
 typedef xcb_void_cookie_t (* PFN_xcb_map_window) (xcb_connection_t*, xcb_window_t);
 typedef xcb_void_cookie_t (* PFN_xcb_destroy_window) (xcb_connection_t*, xcb_window_t);
 typedef int (* PFN_xcb_flush) (xcb_connection_t*);
-typedef xcb_generic_event_t* (* PFN_xcb_poll_for_event) (xcb_connection_t*);
 
 // Keyboard: report held keys once, not as release/press pairs.
 typedef Bool (* PFN_XkbSetDetectableAutoRepeat_live)(Display*, Bool, Bool*);
@@ -278,11 +298,31 @@ extern PFN_XCreateBitmapFromData loader_XCreateBitmapFromData;
 extern PFN_XCreatePixmapCursor loader_XCreatePixmapCursor;
 extern PFN_XFreePixmap loader_XFreePixmap;
 
+extern PFN_XPending_live loader_XPending;
+extern PFN_XNextEvent_live loader_XNextEvent;
+extern PFN_XFilterEvent_live loader_XFilterEvent;
+extern PFN_XSetErrorHandler_live loader_XSetErrorHandler;
+extern PFN_XFree_live loader_XFree;
+extern PFN_XSetLocaleModifiers_live loader_XSetLocaleModifiers;
+extern PFN_XOpenIM_live loader_XOpenIM;
+extern PFN_XCloseIM_live loader_XCloseIM;
+extern PFN_XGetIMValues_live loader_XGetIMValues;
+extern PFN_XSetIMValues_live loader_XSetIMValues;
+extern PFN_XCreateIC_live loader_XCreateIC;
+extern PFN_XDestroyIC_live loader_XDestroyIC;
+extern PFN_XSetICValues_live loader_XSetICValues;
+extern PFN_XSetICFocus_live loader_XSetICFocus;
+extern PFN_XUnsetICFocus_live loader_XUnsetICFocus;
+extern PFN_Xutf8ResetIC_live loader_Xutf8ResetIC;
+extern PFN_Xutf8LookupString_live loader_Xutf8LookupString;
+extern PFN_XVaCreateNestedList_live loader_XVaCreateNestedList;
+extern PFN_XRegisterIMInstantiateCallback_live loader_XRegisterIMInstantiateCallback;
+extern PFN_XUnregisterIMInstantiateCallback_live loader_XUnregisterIMInstantiateCallback;
+
 extern PFN_XkbKeycodeToKeysym loader_XkbKeycodeToKeysym;
 extern PFN_XkbLookupKeySym loader_XkbLookupKeySym;
 
 extern PFN_XGetXCBConnection loader_XGetXCBConnection;
-extern PFN_XSetEventQueueOwner loader_XSetEventQueueOwner;
 
 extern PFN_xcb_connection_has_error loader_xcb_connection_has_error;
 extern PFN_xcb_get_setup loader_xcb_get_setup;
@@ -296,7 +336,6 @@ extern PFN_xcb_intern_atom_reply loader_xcb_intern_atom_reply;
 extern PFN_xcb_map_window loader_xcb_map_window;
 extern PFN_xcb_flush loader_xcb_flush;
 extern PFN_xcb_destroy_window loader_xcb_destroy_window;
-extern PFN_xcb_poll_for_event loader_xcb_poll_for_event;
 
 extern PFN_XkbSetDetectableAutoRepeat_live loader_XkbSetDetectableAutoRepeat;
 extern PFN_xcb_set_selection_owner loader_xcb_set_selection_owner;

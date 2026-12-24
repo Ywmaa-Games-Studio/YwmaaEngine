@@ -44,6 +44,8 @@ void platform_x11_clipboard_set(void);
 void platform_x11_clipboard_request(void);
 void platform_x11_cursor_apply(void);
 b8 platform_x11_mouse_lock(b8 lock);
+void platform_x11_text_input_set(const PLATFORM_TEXT_INPUT* request);
+void platform_x11_text_input_cancel(void);
 
 void platform_x11_get_handle_info(u64 *out_size, void *memory);
 

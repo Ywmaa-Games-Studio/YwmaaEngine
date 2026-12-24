@@ -17,6 +17,8 @@ typedef struct GEOMETRY_CONFIG {
     u32 index_size;
     u32 index_count;
     void* indices;
+    /** @brief One per vertex for geometry moved by a skeleton, otherwise 0. */
+    SKIN_VERTEX* skin_vertices;
     Vector3 center;
     Vector3 min_extents;
     Vector3 max_extents;

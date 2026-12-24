@@ -1,0 +1,76 @@
+#pragma once
+
+#include "resources/resource_types.h"
+
+/**
+ * @brief Plays and blends skeletal animations on the CPU. It keeps no state of its own: the caller
+ * owns the players and the pose arrays (SKELETON.joint_count long), so nothing is allocated per frame.
+ *
+ * A frame: animation_player_update(), animation_player_pose(), animation_pose_matrices().
+ * Matrices are laid out like the engine's others: a point is moved with Vector3_multiply_Matrice4().
+ */
+
+/** @brief Where one joint is, relative to its parent. */
+typedef struct JOINT_POSE {
+    Vector3 translation;
+    Quaternion rotation;
+    Vector3 scale;
+} JOINT_POSE;
+
+/** @brief A clip and the time in it. */
+typedef struct ANIMATION_LAYER {
+    /** @brief Index into SKELETON.clips, or -1 for the rest pose. */
+    i32 clip;
+    f32 time;
+    b8 loop;
+} ANIMATION_LAYER;
+
+typedef struct ANIMATION_PLAYER {
+    ANIMATION_LAYER current;
+    /** @brief What is faded out, while fade_time < fade_duration. */
+    ANIMATION_LAYER previous;
+    /** @brief 1 is normal, negative plays backwards. */
+    f32 speed;
+    f32 fade_time;
+    f32 fade_duration;
+} ANIMATION_PLAYER;
+
+YAPI void skeleton_destroy(SKELETON* skeleton);
+
+YAPI void animation_pose_rest(const SKELETON* skeleton, JOINT_POSE* out_pose);
+
+/**
+ * @brief The pose of a clip at a time. Joints and values the clip doesn't move stay at rest.
+ * Before a channel's first key and after its last one, that key holds.
+ */
+YAPI void animation_clip_sample(const SKELETON* skeleton, const ANIMATION_CLIP* clip, f32 time, JOINT_POSE* out_pose);
+
+/** @brief Mixes two poses: weight 0 gives from, 1 gives to. out_pose may be one of them. */
+YAPI void animation_pose_blend(u32 joint_count, const JOINT_POSE* from, const JOINT_POSE* to, f32 weight, JOINT_POSE* out_pose);
+
+/**
+ * @brief Turns a pose into matrices.
+ *
+ * @param out_joint_matrices Where each joint is, in the mesh's space.
+ * @param out_skin_matrices Optional: what moves a vertex from where it was bound to where the joint is now.
+ */
+YAPI void animation_pose_matrices(const SKELETON* skeleton, const JOINT_POSE* pose, Matrice4* out_joint_matrices, Matrice4* out_skin_matrices);
+
+/** @brief A player showing the rest pose, at normal speed. */
+YAPI void animation_player_init(ANIMATION_PLAYER* player);
+
+/**
+ * @brief Starts a clip from its beginning.
+ *
+ * @param clip Index into skeleton->clips, or -1 for the rest pose.
+ * @param fade_seconds How long to blend from what was playing, 0 to switch at once. Only two clips are
+ * blended: starting another one during a fade drops the oldest.
+ * @return False if there is no such clip.
+ */
+YAPI b8 animation_player_play(ANIMATION_PLAYER* player, const SKELETON* skeleton, i32 clip, b8 loop, f32 fade_seconds);
+
+/** @brief Moves the clips forward. The fade takes real time, whatever the speed. */
+YAPI void animation_player_update(ANIMATION_PLAYER* player, const SKELETON* skeleton, f32 delta_seconds);
+
+/** @brief The pose to show now. scratch and out_pose are two different arrays. */
+YAPI void animation_player_pose(const ANIMATION_PLAYER* player, const SKELETON* skeleton, JOINT_POSE* scratch, JOINT_POSE* out_pose);

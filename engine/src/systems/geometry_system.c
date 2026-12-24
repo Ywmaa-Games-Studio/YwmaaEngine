@@ -118,6 +118,9 @@ void geometry_system_config_dispose(GEOMETRY_CONFIG* config) {
         if (config->vertices) {
             yfree(config->indices);
         }
+        if (config->skin_vertices) {
+            yfree(config->skin_vertices);
+        }
         yzero_memory(config, sizeof(GEOMETRY_CONFIG));
     }
 }

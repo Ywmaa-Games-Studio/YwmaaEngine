@@ -7,6 +7,7 @@
 #include "resources/resource_types.h"
 #include "systems/resource_system.h"
 #include "systems/geometry_system.h"
+#include "systems/animation_system.h"
 #include "math/ymath.h"
 #include "math/geometry_utils.h"
 #include "loader_utils.h"
@@ -59,14 +60,14 @@ const char* cgltf_error_messages[] = {
     "Unknown error"
 };
 
-static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char* out_y_mesh_filename, GEOMETRY_CONFIG** out_geometries_darray, b8 is_binary);
+static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char* out_y_mesh_filename, GEOMETRY_CONFIG** out_geometries_darray, b8 is_binary, SKELETON** out_skeleton);
 static b8 import_obj_file(FILE_HANDLE* obj_file, const char* out_y_mesh_filename, GEOMETRY_CONFIG** out_geometries_darray);
 static void process_subobject(Vector3* positions, Vector3* normals, Vector2* tex_coords, MESH_FACE_DATA* faces, GEOMETRY_CONFIG* out_data);
 static b8 import_obj_material_library_file(const char* mtl_file_path);
 static b8 extract_gltf_texture(const cgltf_image* image, const char* base_path, char* out_filename);
 
-static b8 load_y_mesh_file(FILE_HANDLE* y_mesh_file, GEOMETRY_CONFIG** out_geometries_darray);
-static b8 write_y_mesh_file(const char* path, const char* name, u32 geometry_count, GEOMETRY_CONFIG* geometries);
+static b8 load_y_mesh_file(FILE_HANDLE* y_mesh_file, GEOMETRY_CONFIG** out_geometries_darray, SKELETON** out_skeleton);
+static b8 write_y_mesh_file(const char* path, const char* name, u32 geometry_count, GEOMETRY_CONFIG* geometries, const SKELETON* skeleton);
 static b8 write_y_material_file(const char* directory, MATERIAL_CONFIG* config);
 
 static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void* params, RESOURCE* out_resource) {
@@ -110,6 +111,12 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
 
     out_resource->full_path = string_duplicate(full_file_path);
 
+    MESH_RESOURCE_PARAMS* mesh_params = (MESH_RESOURCE_PARAMS*)params;
+    if (mesh_params) {
+        mesh_params->out_skeleton = 0;
+    }
+    SKELETON* skeleton = 0;
+
     // The resource data is just an array of configs.
     GEOMETRY_CONFIG* resource_data = darray_create(GEOMETRY_CONFIG);
 
@@ -130,7 +137,7 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
             char gltf_file_path[512];
             string_format(gltf_file_path, "%s/%s/%s%s", resource_system_base_path(), self->type_path, name, ".glb");
             // If the gltf file
-            result = import_gltf_file(&f, gltf_file_path, y_glb_file_name, &resource_data, true);
+            result = import_gltf_file(&f, gltf_file_path, y_glb_file_name, &resource_data, true, &skeleton);
             break;
         }
         case MESH_FILE_TYPE_GLTF: {
@@ -140,11 +147,11 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
             // gltf path
             char glb_file_path[512];
             string_format(glb_file_path, "%s/%s/%s%s", resource_system_base_path(), self->type_path, name, ".gltf");
-            result = import_gltf_file(&f, glb_file_path, y_gltf_file_name, &resource_data, false);
+            result = import_gltf_file(&f, glb_file_path, y_gltf_file_name, &resource_data, false, &skeleton);
             break;
         }
         case MESH_FILE_TYPE_YMESH:
-            result = load_y_mesh_file(&f, &resource_data);
+            result = load_y_mesh_file(&f, &resource_data, &skeleton);
             break;
         case MESH_FILE_TYPE_NOT_FOUND:
             PRINT_ERROR("Unable to find mesh of supported type called '%s'.", name);
@@ -157,6 +164,7 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
     if (!result) {
         PRINT_ERROR("Failed to process mesh file '%s'.", full_file_path);
         darray_destroy(resource_data);
+        skeleton_destroy(skeleton);
         out_resource->data = 0;
         out_resource->data_size = 0;
         return false;
@@ -166,6 +174,12 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
     u32 geometry_count = darray_length(resource_data);
     for (u32 i = 0; i < geometry_count; ++i) {
         geometry_config_analyze(&resource_data[i]);
+    }
+
+    if (mesh_params) {
+        mesh_params->out_skeleton = skeleton;
+    } else {
+        skeleton_destroy(skeleton);
     }
 
     out_resource->data = resource_data;
@@ -186,7 +200,102 @@ static void mesh_loader_unload(struct RESOURCE_LOADER* self, RESOURCE* resource)
     resource->data_size = 0;
 }
 
-static b8 load_y_mesh_file(FILE_HANDLE* y_mesh_file, GEOMETRY_CONFIG** out_geometries_darray) {
+// .y_mesh versions: 2 is a static mesh, 3 adds skin vertices and a skeleton.
+#define Y_MESH_VERSION_STATIC 0x0002U
+#define Y_MESH_VERSION_SKINNED 0x0003U
+
+// More keys than any real channel has, to reject broken files before allocating for them.
+#define Y_MESH_MAX_KEYS (1U << 24)
+
+static b8 read_exact(FILE_HANDLE* f, u64 size, void* out_data) {
+    u64 bytes_read = 0;
+    return filesystem_read(f, size, out_data, &bytes_read);
+}
+
+static u64 channel_value_count(const ANIMATION_CHANNEL* channel) {
+    u64 components = channel->path == ANIMATION_PATH_ROTATION ? 4 : 3;
+    u64 groups = channel->interpolation == ANIMATION_INTERPOLATION_CUBIC ? 3 : 1;
+    return channel->key_count * components * groups;
+}
+
+static void write_skeleton(FILE_HANDLE* f, const SKELETON* skeleton) {
+    u64 written = 0;
+    filesystem_write(f, sizeof(u32), &skeleton->joint_count, &written);
+    filesystem_write(f, sizeof(SKELETON_JOINT) * skeleton->joint_count, skeleton->joints, &written);
+    filesystem_write(f, sizeof(u32), &skeleton->clip_count, &written);
+    for (u32 c = 0; c < skeleton->clip_count; ++c) {
+        const ANIMATION_CLIP* clip = &skeleton->clips[c];
+        filesystem_write(f, sizeof(clip->name), clip->name, &written);
+        filesystem_write(f, sizeof(f32), &clip->duration, &written);
+        filesystem_write(f, sizeof(u32), &clip->channel_count, &written);
+        for (u32 i = 0; i < clip->channel_count; ++i) {
+            const ANIMATION_CHANNEL* channel = &clip->channels[i];
+            filesystem_write(f, sizeof(u32), &channel->joint, &written);
+            filesystem_write(f, sizeof(u32), &channel->path, &written);
+            filesystem_write(f, sizeof(u32), &channel->interpolation, &written);
+            filesystem_write(f, sizeof(u32), &channel->key_count, &written);
+            filesystem_write(f, sizeof(f32) * channel->key_count, channel->times, &written);
+            filesystem_write(f, sizeof(f32) * channel_value_count(channel), channel->values, &written);
+        }
+    }
+}
+
+// On failure the skeleton is left partly filled, for the caller to destroy.
+static b8 read_skeleton(FILE_HANDLE* f, SKELETON* skeleton) {
+    u32 joint_count = 0;
+    if (!read_exact(f, sizeof(u32), &joint_count) || joint_count == 0 || joint_count > 0xFFFF) {
+        return false;
+    }
+    skeleton->joints = yallocate_aligned(sizeof(SKELETON_JOINT) * joint_count, 8, MEMORY_TAG_ARRAY);
+    skeleton->joint_count = joint_count;
+    if (!read_exact(f, sizeof(SKELETON_JOINT) * joint_count, skeleton->joints)) {
+        return false;
+    }
+    for (u32 i = 0; i < joint_count; ++i) {
+        if (skeleton->joints[i].parent < -1 || skeleton->joints[i].parent >= (i32)i) {
+            return false;
+        }
+    }
+
+    u32 clip_count = 0;
+    if (!read_exact(f, sizeof(u32), &clip_count) || clip_count > 0xFFFF) {
+        return false;
+    }
+    if (clip_count) {
+        skeleton->clips = yallocate_aligned(sizeof(ANIMATION_CLIP) * clip_count, 8, MEMORY_TAG_ARRAY);
+        skeleton->clip_count = clip_count;
+    }
+    for (u32 c = 0; c < clip_count; ++c) {
+        ANIMATION_CLIP* clip = &skeleton->clips[c];
+        u32 channel_count = 0;
+        if (!read_exact(f, sizeof(clip->name), clip->name) || !read_exact(f, sizeof(f32), &clip->duration) ||
+            !read_exact(f, sizeof(u32), &channel_count) || channel_count == 0 || channel_count > 3 * 0xFFFF) {
+            return false;
+        }
+        clip->channels = yallocate_aligned(sizeof(ANIMATION_CHANNEL) * channel_count, 8, MEMORY_TAG_ARRAY);
+        clip->channel_count = channel_count;
+        for (u32 i = 0; i < channel_count; ++i) {
+            ANIMATION_CHANNEL* channel = &clip->channels[i];
+            if (!read_exact(f, sizeof(u32), &channel->joint) || !read_exact(f, sizeof(u32), &channel->path) ||
+                !read_exact(f, sizeof(u32), &channel->interpolation) || !read_exact(f, sizeof(u32), &channel->key_count)) {
+                return false;
+            }
+            if (channel->joint >= joint_count || channel->path > ANIMATION_PATH_SCALE ||
+                channel->interpolation > ANIMATION_INTERPOLATION_CUBIC || channel->key_count == 0 || channel->key_count > Y_MESH_MAX_KEYS) {
+                return false;
+            }
+            channel->times = yallocate_aligned(sizeof(f32) * channel->key_count, 4, MEMORY_TAG_ARRAY);
+            channel->values = yallocate_aligned(sizeof(f32) * channel_value_count(channel), 4, MEMORY_TAG_ARRAY);
+            if (!read_exact(f, sizeof(f32) * channel->key_count, channel->times) ||
+                !read_exact(f, sizeof(f32) * channel_value_count(channel), channel->values)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static b8 load_y_mesh_file(FILE_HANDLE* y_mesh_file, GEOMETRY_CONFIG** out_geometries_darray, SKELETON** out_skeleton) {
     // Version
     u64 bytes_read = 0;
     u16 version = 0;
@@ -247,8 +356,47 @@ static b8 load_y_mesh_file(FILE_HANDLE* y_mesh_file, GEOMETRY_CONFIG** out_geome
         filesystem_read(y_mesh_file, extent_size, &g.min_extents, &bytes_read);
         filesystem_read(y_mesh_file, extent_size, &g.max_extents, &bytes_read);
 
+        // Skin vertices, one per vertex or none.
+        if (version >= Y_MESH_VERSION_SKINNED) {
+            u32 skin_vertex_count = 0;
+            if (!read_exact(y_mesh_file, sizeof(u32), &skin_vertex_count) || (skin_vertex_count && skin_vertex_count != g.vertex_count)) {
+                PRINT_ERROR("Invalid skin vertex count for geometry %u in mesh file '%s'.", i, name);
+                geometry_system_config_dispose(&g);
+                return false;
+            }
+            if (skin_vertex_count) {
+                g.skin_vertices = yallocate_aligned(sizeof(SKIN_VERTEX) * skin_vertex_count, 4, MEMORY_TAG_ARRAY);
+                if (!read_exact(y_mesh_file, sizeof(SKIN_VERTEX) * skin_vertex_count, g.skin_vertices)) {
+                    PRINT_ERROR("Mesh file '%s' ends inside the skin vertices of geometry %u.", name, i);
+                    geometry_system_config_dispose(&g);
+                    return false;
+                }
+            }
+        }
+
         // Add to the output array.
         darray_push(*out_geometries_darray, g);
+    }
+
+    if (version >= Y_MESH_VERSION_SKINNED) {
+        *out_skeleton = yallocate_aligned(sizeof(SKELETON), 8, MEMORY_TAG_ARRAY);
+        if (!read_skeleton(y_mesh_file, *out_skeleton)) {
+            PRINT_ERROR("Invalid skeleton in mesh file '%s'.", name);
+            return false;
+        }
+        // The skin vertices index into the skeleton, which is only known now.
+        u32 loaded_count = darray_length(*out_geometries_darray);
+        for (u32 i = 0; i < loaded_count; ++i) {
+            const GEOMETRY_CONFIG* g = &(*out_geometries_darray)[i];
+            for (u32 v = 0; g->skin_vertices && v < g->vertex_count; ++v) {
+                for (u32 j = 0; j < SKIN_JOINTS_PER_VERTEX; ++j) {
+                    if (g->skin_vertices[v].joints[j] >= (*out_skeleton)->joint_count) {
+                        PRINT_ERROR("A vertex in mesh file '%s' has a joint that isn't in the skeleton.", name);
+                        return false;
+                    }
+                }
+            }
+        }
     }
 
     filesystem_close(y_mesh_file);
@@ -256,7 +404,7 @@ static b8 load_y_mesh_file(FILE_HANDLE* y_mesh_file, GEOMETRY_CONFIG** out_geome
     return true;
 }
 
-static b8 write_y_mesh_file(const char* path, const char* name, u32 geometry_count, GEOMETRY_CONFIG* geometries) {
+static b8 write_y_mesh_file(const char* path, const char* name, u32 geometry_count, GEOMETRY_CONFIG* geometries, const SKELETON* skeleton) {
     if (filesystem_exists(path)) {
         PRINT_INFO("File '%s' already exists and will be overwritten.", path);
     }
@@ -269,7 +417,7 @@ static b8 write_y_mesh_file(const char* path, const char* name, u32 geometry_cou
 
     // Version
     u64 written = 0;
-    u16 version = 0x0002U;
+    u16 version = skeleton ? Y_MESH_VERSION_SKINNED : Y_MESH_VERSION_STATIC;
     filesystem_write(&f, sizeof(u16), &version, &written);
 
     // Name length
@@ -311,6 +459,18 @@ static b8 write_y_mesh_file(const char* path, const char* name, u32 geometry_cou
         // Extents (min/max)
         filesystem_write(&f, sizeof(Vector3), &g->min_extents, &written);
         filesystem_write(&f, sizeof(Vector3), &g->max_extents, &written);
+
+        if (skeleton) {
+            u32 skin_vertex_count = g->skin_vertices ? g->vertex_count : 0;
+            filesystem_write(&f, sizeof(u32), &skin_vertex_count, &written);
+            if (skin_vertex_count) {
+                filesystem_write(&f, sizeof(SKIN_VERTEX) * skin_vertex_count, g->skin_vertices, &written);
+            }
+        }
+    }
+
+    if (skeleton) {
+        write_skeleton(&f, skeleton);
     }
 
     filesystem_close(&f);
@@ -581,7 +741,7 @@ static b8 import_obj_file(FILE_HANDLE* obj_file, const char* out_y_mesh_filename
 
         u32 new_vert_count = 0;
         Vertex3D* unique_verts = 0;
-        geometry_deduplicate_vertices(g->vertex_count, g->vertices, g->index_count, g->indices, &new_vert_count, &unique_verts);
+        geometry_deduplicate_vertices(g->vertex_count, g->vertices, g->index_count, g->indices, &new_vert_count, &unique_verts, 0, 0);
 
         // Destroy the old, large array...
         darray_destroy(g->vertices);
@@ -605,10 +765,246 @@ static b8 import_obj_file(FILE_HANDLE* obj_file, const char* out_y_mesh_filename
     }
 
     // Output a y_mesh file, which will be loaded in the future.
-    return write_y_mesh_file(out_y_mesh_filename, name, count, *out_geometries_darray);
+    return write_y_mesh_file(out_y_mesh_filename, name, count, *out_geometries_darray, 0);
 }
 
-static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char* out_y_mesh_filename, GEOMETRY_CONFIG** out_geometries_darray, b8 is_binary) {
+static u32 gltf_skin_joint_of_node(const cgltf_skin* skin, const cgltf_node* node) {
+    for (u32 i = 0; i < skin->joints_count; ++i) {
+        if (skin->joints[i] == node) {
+            return i;
+        }
+    }
+    return INVALID_ID;
+}
+
+/**
+ * @brief Reads the joints of a skin and every animation that moves them.
+ *
+ * @param out_joint_remap One per joint of the skin: its index in the skeleton, where parents come first.
+ */
+static SKELETON* import_gltf_skeleton(const cgltf_data* data, const cgltf_skin* skin, u32* out_joint_remap) {
+    u32 joint_count = skin->joints_count;
+    SKELETON* skeleton = yallocate_aligned(sizeof(SKELETON), 8, MEMORY_TAG_ARRAY);
+    skeleton->joint_count = joint_count;
+    skeleton->joints = yallocate_aligned(sizeof(SKELETON_JOINT) * joint_count, 8, MEMORY_TAG_ARRAY);
+
+    for (u32 i = 0; i < joint_count; ++i) {
+        out_joint_remap[i] = INVALID_ID;
+    }
+
+    // Place every joint after its parent.
+    u32 placed = 0;
+    while (placed < joint_count) {
+        u32 placed_before = placed;
+        for (u32 i = 0; i < joint_count; ++i) {
+            if (out_joint_remap[i] != INVALID_ID) {
+                continue;
+            }
+            const cgltf_node* node = skin->joints[i];
+
+            // The nearest ancestor that is a joint too, and what the nodes in between do.
+            Matrice4 offset = Matrice4_identity();
+            u32 parent = INVALID_ID;
+            for (const cgltf_node* n = node->parent; n; n = n->parent) {
+                parent = gltf_skin_joint_of_node(skin, n);
+                if (parent != INVALID_ID) {
+                    break;
+                }
+                Matrice4 local;
+                cgltf_node_transform_local(n, local.data);
+                offset = Matrice4_multiply(offset, local);
+            }
+            if (parent != INVALID_ID && out_joint_remap[parent] == INVALID_ID) {
+                continue;
+            }
+
+            SKELETON_JOINT* joint = &skeleton->joints[placed];
+            string_ncopy(joint->name, node->name ? node->name : "joint", SKELETON_NAME_MAX_LENGTH - 1);
+            joint->parent = parent == INVALID_ID ? -1 : (i32)out_joint_remap[parent];
+            joint->parent_offset = offset;
+            joint->translation = Vector3_zero();
+            joint->rotation = Quaternion_identity();
+            joint->scale = Vector3_one();
+            if (node->has_matrix) {
+                // Such a node can't be animated, so the matrix can be part of the offset.
+                Matrice4 local;
+                cgltf_node_transform_local(node, local.data);
+                joint->parent_offset = Matrice4_multiply(local, offset);
+            } else {
+                if (node->has_translation) {
+                    joint->translation = Vector3_create(node->translation[0], node->translation[1], node->translation[2]);
+                }
+                if (node->has_rotation) {
+                    joint->rotation = (Quaternion){{{node->rotation[0], node->rotation[1], node->rotation[2], node->rotation[3]}}};
+                }
+                if (node->has_scale) {
+                    joint->scale = Vector3_create(node->scale[0], node->scale[1], node->scale[2]);
+                }
+            }
+
+            joint->inverse_bind = Matrice4_identity();
+            if (skin->inverse_bind_matrices) {
+                cgltf_accessor_read_float(skin->inverse_bind_matrices, i, joint->inverse_bind.data, 16);
+            }
+
+            out_joint_remap[i] = placed++;
+        }
+        if (placed == placed_before) {
+            PRINT_ERROR("The joints of a glTF skin don't form a tree.");
+            skeleton_destroy(skeleton);
+            return 0;
+        }
+    }
+
+    if (data->animations_count == 0) {
+        return skeleton;
+    }
+    skeleton->clips = yallocate_aligned(sizeof(ANIMATION_CLIP) * data->animations_count, 8, MEMORY_TAG_ARRAY);
+    for (u32 a = 0; a < data->animations_count; ++a) {
+        const cgltf_animation* animation = &data->animations[a];
+        ANIMATION_CLIP* clip = &skeleton->clips[skeleton->clip_count];
+        if (animation->channels_count == 0) {
+            continue;
+        }
+        clip->channels = yallocate_aligned(sizeof(ANIMATION_CHANNEL) * animation->channels_count, 8, MEMORY_TAG_ARRAY);
+        clip->channel_count = 0;
+        clip->duration = 0.0f;
+        if (animation->name) {
+            string_ncopy(clip->name, animation->name, SKELETON_NAME_MAX_LENGTH - 1);
+        } else {
+            string_format(clip->name, "animation_%u", a);
+        }
+
+        for (u32 i = 0; i < animation->channels_count; ++i) {
+            const cgltf_animation_channel* source = &animation->channels[i];
+            const cgltf_animation_sampler* sampler = source->sampler;
+            u32 joint = source->target_node ? gltf_skin_joint_of_node(skin, source->target_node) : INVALID_ID;
+
+            u32 path;
+            if (source->target_path == cgltf_animation_path_type_translation) {
+                path = ANIMATION_PATH_TRANSLATION;
+            } else if (source->target_path == cgltf_animation_path_type_rotation) {
+                path = ANIMATION_PATH_ROTATION;
+            } else if (source->target_path == cgltf_animation_path_type_scale) {
+                path = ANIMATION_PATH_SCALE;
+            } else {
+                joint = INVALID_ID;  // Morph target weights.
+                path = 0;
+            }
+            if (joint == INVALID_ID) {
+                PRINT_WARNING("Animation '%s': skipping a channel that doesn't move a joint.", clip->name);
+                continue;
+            }
+
+            ANIMATION_CHANNEL* channel = &clip->channels[clip->channel_count];
+            channel->joint = out_joint_remap[joint];
+            channel->path = path;
+            channel->interpolation = sampler->interpolation == cgltf_interpolation_type_step           ? ANIMATION_INTERPOLATION_STEP
+                                     : sampler->interpolation == cgltf_interpolation_type_cubic_spline ? ANIMATION_INTERPOLATION_CUBIC
+                                                                                                      : ANIMATION_INTERPOLATION_LINEAR;
+            channel->key_count = sampler->input->count;
+
+            u32 components = path == ANIMATION_PATH_ROTATION ? 4 : 3;
+            u64 value_count = channel_value_count(channel);
+            if (channel->key_count == 0 || channel->key_count > Y_MESH_MAX_KEYS || sampler->output->count * components != value_count) {
+                PRINT_WARNING("Animation '%s': skipping a channel with a wrong number of keys.", clip->name);
+                continue;
+            }
+            channel->times = yallocate_aligned(sizeof(f32) * channel->key_count, 4, MEMORY_TAG_ARRAY);
+            channel->values = yallocate_aligned(sizeof(f32) * value_count, 4, MEMORY_TAG_ARRAY);
+            b8 read = cgltf_accessor_unpack_floats(sampler->input, channel->times, channel->key_count) == channel->key_count &&
+                      cgltf_accessor_unpack_floats(sampler->output, channel->values, value_count) == value_count;
+            if (!read) {
+                PRINT_WARNING("Animation '%s': skipping a channel that can't be read.", clip->name);
+                yfree(channel->times);
+                yfree(channel->values);
+                channel->times = 0;
+                channel->values = 0;
+                continue;
+            }
+            if (channel->times[channel->key_count - 1] > clip->duration) {
+                clip->duration = channel->times[channel->key_count - 1];
+            }
+            clip->channel_count++;
+        }
+
+        if (clip->channel_count == 0) {
+            yfree(clip->channels);
+            clip->channels = 0;
+            continue;
+        }
+        skeleton->clip_count++;
+    }
+    return skeleton;
+}
+
+/** @brief True if a node draws the mesh with this skin. */
+static b8 gltf_mesh_uses_skin(const cgltf_data* data, const cgltf_mesh* mesh, const cgltf_skin* skin) {
+    for (u32 i = 0; i < data->nodes_count; ++i) {
+        if (data->nodes[i].mesh == mesh && data->nodes[i].skin == skin) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief Reads JOINTS_0 and WEIGHTS_0 of a primitive, one entry per glTF vertex.
+ *
+ * @return 0 if the primitive has none, or they are broken.
+ */
+static SKIN_VERTEX* import_gltf_skin_vertices(const cgltf_primitive* primitive, u32 vertex_count, const u32* joint_remap, u32 joint_count) {
+    const cgltf_accessor* joints = 0;
+    const cgltf_accessor* weights = 0;
+    for (u32 i = 0; i < primitive->attributes_count; ++i) {
+        const cgltf_attribute* attribute = &primitive->attributes[i];
+        if (attribute->type == cgltf_attribute_type_joints) {
+            if (attribute->index == 0) {
+                joints = attribute->data;
+            } else {
+                PRINT_WARNING("Only %d joints per vertex are supported, ignoring the others.", SKIN_JOINTS_PER_VERTEX);
+            }
+        } else if (attribute->type == cgltf_attribute_type_weights && attribute->index == 0) {
+            weights = attribute->data;
+        }
+    }
+    if (!joints || !weights || vertex_count == 0 || joints->count != vertex_count || weights->count != vertex_count) {
+        return 0;
+    }
+
+    SKIN_VERTEX* skin_vertices = yallocate_aligned(sizeof(SKIN_VERTEX) * vertex_count, 4, MEMORY_TAG_ARRAY);
+    for (u32 v = 0; v < vertex_count; ++v) {
+        cgltf_uint joint[SKIN_JOINTS_PER_VERTEX] = {0};
+        cgltf_float weight[SKIN_JOINTS_PER_VERTEX] = {0};
+        b8 valid = cgltf_accessor_read_uint(joints, v, joint, SKIN_JOINTS_PER_VERTEX) &&
+                   cgltf_accessor_read_float(weights, v, weight, SKIN_JOINTS_PER_VERTEX);
+        f32 sum = 0.0f;
+        for (u32 i = 0; i < SKIN_JOINTS_PER_VERTEX; ++i) {
+            if (weight[i] > 0.0f) {
+                valid = valid && joint[i] < joint_count;
+                sum += weight[i];
+            }
+        }
+        if (!valid) {
+            PRINT_WARNING("A glTF vertex has a joint that isn't in the skin.");
+            yfree(skin_vertices);
+            return 0;
+        }
+        for (u32 i = 0; i < SKIN_JOINTS_PER_VERTEX; ++i) {
+            if (weight[i] > 0.0f) {
+                skin_vertices[v].joints[i] = joint_remap[joint[i]];
+                skin_vertices[v].weights[i] = weight[i] / sum;
+            }
+        }
+        // A vertex no joint holds would collapse into the origin.
+        if (sum <= 0.0f) {
+            skin_vertices[v].weights[0] = 1.0f;
+        }
+    }
+    return skin_vertices;
+}
+
+static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char* out_y_mesh_filename, GEOMETRY_CONFIG** out_geometries_darray, b8 is_binary, SKELETON** out_skeleton) {
     // read the file and parse it.
     if (!gltf_file || !out_y_mesh_filename || !out_geometries_darray) {
         PRINT_ERROR("Invalid parameters passed to import_gltf_file.");
@@ -672,6 +1068,19 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
         cgltf_free(data);
         yfree(file_data);
         return false;
+    }
+
+    // One skeleton per mesh file: the first skin's.
+    const cgltf_skin* skin = data->skins_count && data->skins[0].joints_count && data->skins[0].joints_count <= 0xFFFF ? &data->skins[0] : 0;
+    SKELETON* skeleton = 0;
+    u32* joint_remap = 0;
+    b8 has_skin_vertices = false;
+    if (data->skins_count > 1) {
+        PRINT_WARNING("glTF file '%s' has several skins, only the first one is used.", path);
+    }
+    if (skin) {
+        joint_remap = yallocate_aligned(sizeof(u32) * skin->joints_count, 4, MEMORY_TAG_ARRAY);
+        skeleton = import_gltf_skeleton(data, skin, joint_remap);
     }
 
     // Process the data and create geometry configs.
@@ -791,6 +1200,24 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
             new_data.vertex_size = sizeof(Vertex3D);
             new_data.index_count = darray_length(new_data.indices);
             new_data.index_size = sizeof(u32);
+            new_data.skin_vertices = 0;
+            if (skeleton && gltf_mesh_uses_skin(data, mesh, skin)) {
+                u32 position_count = darray_length(positions);
+                SKIN_VERTEX* source = import_gltf_skin_vertices(primitive, position_count, joint_remap, skeleton->joint_count);
+                if (source && new_data.vertex_count) {
+                    // The same order as the vertices: three per face.
+                    new_data.skin_vertices = yallocate_aligned(sizeof(SKIN_VERTEX) * new_data.vertex_count, 4, MEMORY_TAG_ARRAY);
+                    for (u32 v = 0; v < new_data.vertex_count; ++v) {
+                        new_data.skin_vertices[v] = source[faces[v / 3].vertices[v % 3].position_index - 1];
+                    }
+                    has_skin_vertices = true;
+                } else {
+                    PRINT_WARNING("A primitive of skinned mesh '%s' has no usable joints and weights.", new_data.name);
+                }
+                if (source) {
+                    yfree(source);
+                }
+            }
             // Set the material name if available
             if (primitive->material && primitive->material->name) {
                 string_ncopy(new_data.material_name, primitive->material->name, 255);
@@ -806,6 +1233,16 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
             darray_destroy(faces);
         }
     }
+    if (joint_remap) {
+        yfree(joint_remap);
+    }
+    // A skeleton that moves nothing is of no use.
+    if (!has_skin_vertices) {
+        skeleton_destroy(skeleton);
+        skeleton = 0;
+    }
+    *out_skeleton = skeleton;
+
     // If there are no geometries, return false.
     if (darray_length(*out_geometries_darray) == 0) {
         PRINT_ERROR("No geometries found in glTF file '%s'.", path);
@@ -822,12 +1259,18 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
 
         u32 new_vert_count = 0;
         Vertex3D* unique_verts = 0;
-        geometry_deduplicate_vertices(g->vertex_count, g->vertices, g->index_count, g->indices, &new_vert_count, &unique_verts);
+        SKIN_VERTEX* unique_skin = 0;
+        geometry_deduplicate_vertices(g->vertex_count, g->vertices, g->index_count, g->indices, &new_vert_count, &unique_verts,
+                                      g->skin_vertices, &unique_skin);
 
         // Destroy the old, large array...
         darray_destroy(g->vertices);
+        if (g->skin_vertices) {
+            yfree(g->skin_vertices);
+        }
 
         // And replace with the de-duplicated one.
+        g->skin_vertices = unique_skin;
         g->vertices = unique_verts;
         g->vertex_count = new_vert_count;
 
@@ -931,7 +1374,7 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
     char name[512];
     string_filename_from_path(name, out_y_mesh_filename);
     // Write the y_mesh file.
-    if (!write_y_mesh_file(out_y_mesh_filename, name, darray_length(*out_geometries_darray), *out_geometries_darray)) {
+    if (!write_y_mesh_file(out_y_mesh_filename, name, darray_length(*out_geometries_darray), *out_geometries_darray, skeleton)) {
         PRINT_ERROR("Failed to write y_mesh file '%s'.", out_y_mesh_filename);
         cgltf_free(data);
         yfree(file_data);
@@ -976,7 +1419,8 @@ static void process_subobject(Vector3* positions, Vector3* normals, Vector2* tex
             MESH_VERTEX_INDEX_DATA index_data = face.vertices[i];
             darray_push(out_data->indices, (u32)(i + (f * 3)));
 
-            Vertex3D vert;
+            // Zeroed, so the tangent (generated later) doesn't keep vertices apart when de-duplicating.
+            Vertex3D vert = {0};
 
             Vector3 pos = positions[index_data.position_index - 1];
             vert.position = pos;

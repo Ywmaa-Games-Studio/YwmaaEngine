@@ -43,6 +43,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
 | `engine/src/renderer/views/render_view_world.c` | World and shadow drawing, object uploads, GPU culling |
 | `engine/src/renderer/shadow_map.c` | Cascade sizes, matrices and culling planes |
 | `engine/src/renderer/gpu_driven.c` | Compute culling |
+| `engine/src/systems/animation_system.c` | Skeletal animation: sampling, blending and joint matrices on the CPU |
 | `engine/src/renderer/views/render_view_pick.c` | Object under the pointer |
 | `vulkan_renderer/src/renderer/vulkan/` | `vulkan_backend.c`, `vulkan_mdi.c` (multi-draw), `vulkan_upload.c`, `vulkan_xr.c` (VR) |
 | `webgpu_renderer/src/renderer/webgpu/webgpu_backend.c` | WebGPU backend |
@@ -154,44 +155,40 @@ Materials have color, specular and normal maps, a color and shininess. Metallic 
 - **Watch out:** cutout makes shadows slower on phones, so only draw those objects that way.
 - **Done when:** the glTF sample models for these features look right on both backends, and Sponza is not slower.
 
-### 11. Skeletal animation: loading and poses
-- **Scope:** read bones, weights and animations from glTF, save them in `.y_mesh`, play and blend them on the CPU. No drawing yet.
-- **Files:** `mesh_loader.c`, `resource_types.h`, a new animation system, tests.
-- **Watch out:** keep bone weights in their own vertex data, so normal meshes don't grow.
-- **Done when:** unit tests compare poses of a sample model with known values.
-
-### 12. Skeletal animation: drawing
+### 11. Skeletal animation: drawing
+Loading and posing work ([history](renderer-history.md#skeletal-animation-loading-and-poses)), but skinned meshes are still drawn as they were bound.
 - **Decision needed first:** bend the vertices in a compute shader (once per frame, then shadows, picking and multi-draw work unchanged) or in each vertex shader. Suggested: compute.
+- **Input:** `GEOMETRY_CONFIG.skin_vertices`, the `SKELETON` from `MESH_RESOURCE_PARAMS` (`mesh.c` frees it today) and the matrices of `animation_pose_matrices()`.
 - **Files:** a new compute shader, `render_scene.c`, `render_objects.c`, `render_view_world.c`, both backends.
 - **Watch out:** the bounding boxes change with the pose, for culling and shadows.
 - **Done when:** 100 animated characters with shadows run on both backends and on the phone.
 
-### 13. Compressed textures
+### 12. Compressed textures
 Textures are uploaded uncompressed (4 bytes per pixel).
 - **Decision needed first:** which encoder, as it is a new dependency or our own code, and whether textures are compressed at import or shipped in both formats.
 - **Scope:** BC7 for PC, ASTC for phones and Quest, with mipmaps stored in the file. Uncompressed as the fallback.
 - **Files:** `image_loader.c`, `texture_system.c`, `vulkan_image.c`, `webgpu_image.c`, `RHI_CAPABILITIES`.
 - **Done when:** Sponza looks the same, and its texture memory, loading and frame time are measured on PC, phone and Quest.
 
-### 14. Anti-aliasing (FXAA)
+### 13. Anti-aliasing (FXAA)
 - **Scope:** FXAA after tonemapping and before the UI, with a setting. TAA is a separate, later step because it needs motion vectors.
 - **VR needs it most:** edges flicker visibly on the Quest when the head moves. Compare with MSAA there before choosing.
 - **Files:** a new `.wgsl` and `.shadercfg`, `renderer_frontend.c`, `game_ui.c`.
 - **Watch out:** tonemapping and UI share a pass today, and FXAA has to read the tonemapped picture, so this splits it. Measure that on the phone.
 - **Done when:** edges are smoother on both backends, text stays sharp, and the cost on the phone is known. Off by default there if it is over 1 ms.
 
-### 15. Many lights
+### 14. Many lights
 - **Decision needed first:** clustered (3D grid) or tiled lights, and whether culling runs on the CPU or in compute. Bring a proposal.
 - **Scope of the first session:** lights in a storage buffer instead of 16 uniforms, clusters, the world shader reads only its cluster's lights. Shadows for point lights and spot lights are not included, but leave room for spot lights.
 - **Files:** `render_scene.c`, `render_view_world.c`, `shader.wgsl`, a new compute shader, both backends.
 - **Done when:** 256 moving lights in Sponza run on both backends, and 16 lights are not slower than today.
 
-### 16. Ambient occlusion (GTAO)
+### 15. Ambient occlusion (GTAO)
 - **Scope:** half size, from the depth buffer, with a setting. It needs the depth to be stored, which costs memory bandwidth on phones.
 - **Files:** a new shader, `renderer_frontend.c`, `render_view_world.c`.
 - **Done when:** it works on both backends and its cost is measured on PC and phone.
 
-### 17. Simpler meshes for distant objects (LOD)
+### 16. Simpler meshes for distant objects (LOD)
 - **Decision needed first:** write the mesh simplifier ourselves or bundle one.
 - **Scope:** the loader creates them and saves them in `.y_mesh`; culling picks one by size on screen; far shadow cascades use the simpler ones.
 - **Files:** `mesh_loader.c`, `render_scene.c`, `gpu_driven.c`, `builtin.cull.compute.wgsl`.
@@ -221,7 +218,7 @@ Ideas without a place in the order above. **(G)** means Godot 4 has it. Most com
 
 The plan is one system of light probes that different sources can fill. The world shader only asks how much light arrives at a point, so games don't need to know which source is active. In this order:
 1. **Baked probes (G):** works on every device, also phones, Quest and the web. Needs a path tracer in compute shaders to bake them, with its own search tree over the triangles (BVH). Watch out for light leaking through thin walls.
-2. **SSIL (G):** small-scale detail from the screen, and it reacts to moving objects. Build it together with ambient occlusion (step 16), as both read depth and normals.
+2. **SSIL (G):** small-scale detail from the screen, and it reacts to moving objects. Build it together with ambient occlusion (step 15), as both read depth and normals.
 3. **Live probe updates on PC:** for scenes and lights that change. Trace the light through distance fields, which is the useful part of SDFGI **(G)**, or with ray tracing hardware.
 4. **Neural Irradiance Volume (NIV):** a small neural network (1–5 MB) that stores the baked light of a mostly static scene, from [this paper](https://arxiv.org/html/2602.12949v1). It can be trained with the path tracer from 1 and would suit the AI layer in the [engine roadmap](roadmap-engine.md#directions) as a first project.
    - **For:** about 10 times less error than probes with the same memory, no noise, lights moving objects, and can learn one or two changing values such as the time of day.
@@ -307,6 +304,8 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 - **CPU culling for normal scenes, GPU + Hi-Z for large ones:** on the phone, CPU culling is slightly faster in Sponza. The GPU wins from about 1,000 meshes with multi-draw, or 25,000 objects without. Quest follows the same rule. Below 1,000 it depends on how much is hidden behind other things, which the scene analysis doesn't know: 400 boxes are faster with Hi-Z on phone and Quest, Sponza's 401 meshes are not.
 - **Swapchain images:** `max(surface minimum, frames in flight + 1)`. One more made Mali 9% slower; why is unknown.
 - **Bloom at a quarter of the size:** 0.8 instead of 1.9 ms on the phone, and it looks the same.
+- **Skin data beside the vertices, not in them:** 24 bytes per vertex that static meshes, the large majority, don't pay. A `.y_mesh` without a skeleton is written as before (version 2), one with a skeleton is version 3.
+- **One skeleton per mesh file, 4 joints per vertex:** the first glTF skin and `JOINTS_0`. This covers a character per file without a way to name and share skeletons.
 
 ## Tried, Little or No Gain
 

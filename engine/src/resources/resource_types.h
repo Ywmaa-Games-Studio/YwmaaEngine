@@ -196,6 +196,87 @@ typedef struct MATERIAL {
 } MATERIAL;
 
 
+/** @brief How many joints can move one vertex. */
+#define SKIN_JOINTS_PER_VERTEX 4
+#define SKELETON_NAME_MAX_LENGTH 64
+
+/**
+ * @brief Which joints move a vertex, and how much. Kept in its own array next to the vertices, so
+ * meshes without a skeleton don't grow.
+ */
+typedef struct SKIN_VERTEX {
+    /** @brief Indices into SKELETON.joints. */
+    u16 joints[SKIN_JOINTS_PER_VERTEX];
+    /** @brief One per joint, together they are 1. */
+    f32 weights[SKIN_JOINTS_PER_VERTEX];
+} SKIN_VERTEX;
+
+typedef struct SKELETON_JOINT {
+    char name[SKELETON_NAME_MAX_LENGTH];
+    /** @brief Index of the parent joint, or -1. Parents always come before their children. */
+    i32 parent;
+    /** @brief What lies between this joint and its parent (nodes that aren't joints). Never animated. */
+    Matrice4 parent_offset;
+    /** @brief From the mesh's space to the joint's space, as the mesh was bound. */
+    Matrice4 inverse_bind;
+    // The rest pose, relative to the parent.
+    Vector3 translation;
+    Quaternion rotation;
+    Vector3 scale;
+} SKELETON_JOINT;
+
+typedef enum E_ANIMATION_PATH {
+    ANIMATION_PATH_TRANSLATION,
+    ANIMATION_PATH_ROTATION,
+    ANIMATION_PATH_SCALE,
+} E_ANIMATION_PATH;
+
+typedef enum E_ANIMATION_INTERPOLATION {
+    ANIMATION_INTERPOLATION_LINEAR,
+    ANIMATION_INTERPOLATION_STEP,
+    ANIMATION_INTERPOLATION_CUBIC,
+} E_ANIMATION_INTERPOLATION;
+
+/** @brief The keys of one value (translation, rotation or scale) of one joint. */
+typedef struct ANIMATION_CHANNEL {
+    u32 joint;
+    u32 path;           // E_ANIMATION_PATH
+    u32 interpolation;  // E_ANIMATION_INTERPOLATION
+    u32 key_count;
+    /** @brief Seconds, rising, one per key. */
+    f32* times;
+    /**
+     * @brief Per key: 3 numbers, or 4 for rotations (x, y, z, w). Cubic keys hold three such groups:
+     * the tangent coming in, the value and the tangent going out.
+     */
+    f32* values;
+} ANIMATION_CHANNEL;
+
+typedef struct ANIMATION_CLIP {
+    char name[SKELETON_NAME_MAX_LENGTH];
+    /** @brief Time of the last key, in seconds. */
+    f32 duration;
+    u32 channel_count;
+    ANIMATION_CHANNEL* channels;
+} ANIMATION_CLIP;
+
+/** @brief The joints of a skinned mesh and the animations that move them. See animation_system.h. */
+typedef struct SKELETON {
+    u32 joint_count;
+    SKELETON_JOINT* joints;
+    u32 clip_count;
+    ANIMATION_CLIP* clips;
+} SKELETON;
+
+/** @brief Optional parameters used when loading a mesh. */
+typedef struct MESH_RESOURCE_PARAMS {
+    /**
+     * @brief Set by the loader: the mesh's skeleton, or 0 if it has none. The caller owns it and
+     * frees it with skeleton_destroy().
+     */
+    SKELETON* out_skeleton;
+} MESH_RESOURCE_PARAMS;
+
 #define GEOMETRY_NAME_MAX_LENGTH 256
 
 /**

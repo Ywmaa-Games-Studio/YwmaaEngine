@@ -17,8 +17,8 @@ typedef struct RESOURCE_LOADER {
     void (*unload)(struct RESOURCE_LOADER* self, RESOURCE* resource);
 } RESOURCE_LOADER;
 
-b8 resource_system_init(u64* memory_requirement, void* state, void* config);
-void resource_system_shutdown(void* state);
+YAPI b8 resource_system_init(u64* memory_requirement, void* state, void* config);
+YAPI void resource_system_shutdown(void* state);
 
 YAPI b8 resource_system_loader_register(RESOURCE_LOADER loader);
 

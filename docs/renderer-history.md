@@ -454,3 +454,17 @@ VR takes longer now, because both eyes draw everything they should.
 - The boxes come from `--meshes=N`: a grid around the camera, one mesh per box. They are not the cubes from the older tables, so compare only within this table.
 
 **Checked:** 212 unit tests; validation on desktop in all modes and in VR with Monado; rebuild and backend swap without leaks; pictures of both eyes on the Quest with Hi-Z. With the headset on and GPU + Hi-Z, nothing appears or disappears while turning the head, also at the edges. Edges do flicker a little, probably because there is no anti-aliasing yet.
+
+### Skeletal animation: loading and poses
+
+The glTF importer reads joints, weights and animations, `.y_mesh` stores them, and [animation_system.c](../engine/src/systems/animation_system.c) plays and blends them on the CPU. Nothing is drawn with them yet.
+
+- **Data:** `SKIN_VERTEX` is its own array next to the vertices. A `SKELETON` holds the joints (parents first) and the clips. Loading a mesh with `MESH_RESOURCE_PARAMS` hands it to the caller, otherwise it is freed.
+- **Nodes between joints,** such as an armature above the root, are kept as a fixed offset of the joint below, so the pose is the one glTF describes. Their animations are skipped with a warning.
+- **Interpolation:** step, linear (slerp for rotations) and cubic spline.
+- **Blending:** a player fades from one clip to the next. Only two are mixed, so starting a third one during a fade drops the oldest.
+- **De-duplication** keeps vertices apart when only their joints or weights differ.
+- **Not supported:** more than one skin per file, more than 4 joints per vertex, morph targets and animations of single nodes without a skin.
+- **Old `.y_mesh` files** of skinned models have no skeleton. Delete them, so the glTF file is imported again.
+
+**Checked:** 217 unit tests. One builds a two-joint glTF model, imports it, loads the `.y_mesh` it wrote, and compares vertex positions and poses with values worked out by hand. No model from another tool was tried, and the Windows, web and Android builds were not made.

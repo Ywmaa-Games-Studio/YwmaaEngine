@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). **Next: M13, layout and style, from step 13.4** (13.1 to 13.3 are done). Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). **Next: M13, layout and style, from step 13.5** (13.1 to 13.4 are done). Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -218,6 +218,7 @@ Every feature must work in both backends. **Don't add a native layout feature th
 | ... at `UI_FLOAT_START` or `UI_FLOAT_END` | `inset-inline-start` or `inset-inline-end` |
 | Floating with another anchor | `position:fixed` in the browser's top layer, placed by `web/ui_dom.js` |
 | Right-to-left | `direction: rtl`, which also reverses rows |
+| `UI_STYLE.shadow`, `ui_box_gradient_set` (no layout) | `box-shadow`, `linear-gradient` |
 
 All boxes use `box-sizing: border-box`, and borders take up layout space.
 
@@ -264,6 +265,20 @@ Native passes:
 - Write it once in WGSL. Both renderers use the same file: WebGPU loads it directly and Vulkan converts it to SPIR-V with naga at runtime. Use the `WEBGPU` and `VULKAN` preprocessor names where the two must differ.
 - Don't create GPU geometries, materials or buffers per box or per frame.
 - Give each frame in flight its own region of the dynamic buffer, so the CPU never overwrites data the GPU is reading.
+
+### Shadows and gradients
+
+`UI_STYLE.shadow` is CSS's `box-shadow`, and `ui_box_gradient_set` a `linear-gradient` of two colours as background. Both are looks only: they take no space and get no input.
+
+- **Shadow:** one more quad in the same draw call. The blur is a Gaussian with half of `blur` as its standard deviation, as in CSS. The parents clip it like the box, but the box's own `CLIP` doesn't.
+- **Not under the box:** a translucent box doesn't show its own shadow through it, as in CSS.
+- **Order:** a shadow falls on everything drawn before its box, so a window's falls on the windows behind it.
+- **Theme:** `window_shadow` for windows and modals, `popup_shadow` for menus, dropdowns, tooltips and toasts. Panels have none.
+- **Gradient:** covers the box with its border, and colours are mixed with their alpha multiplied in, so a gradient to nothing doesn't turn grey. `RIGHT` stays right in right-to-left layouts, as in CSS.
+- **Gradient on a button:** the theme's hover and press colours are for one colour, so a gradient replaces them: both its colours get 1.25 times brighter under the pointer and 0.85 times when pressed. HTML does the same with a CSS filter, which also changes the text, border and shadow. Call `ui_box_gradient_set` after `ui_button`, every frame.
+- **Borders** are drawn over the background, so it shows through a translucent one, as in CSS.
+- **Without either:** checkboxes and sliders, which use their colours for their parts. Images have shadows, but no gradient.
+- **Panels in the world:** shadows end at the edge of the panel's picture.
 
 ### Text
 
@@ -564,11 +579,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 
 ### M13: Layout and style
 **Milestone done when:** a settings screen adapts from a phone to a desktop window without code for each size, and looks the same on both backends.
-
-#### 13.4 Shadows and gradients
-- **Scope:** a box shadow and a two-colour gradient as background, in `UI_STYLE`. Popups and windows get a shadow.
-- **Files:** `ui_types.h`, `ui_draw.c`, `uibox_shader.wgsl`, `ui_html.c`, `web/ui_dom.js`. `UI_VERTEX` is part of the plugin interface: raise `UI_PLUGIN_API_VERSION` if it changes.
-- **Done when:** both backends look alike side by side, and the stress test needs no more draw calls than before.
 
 #### 13.5 Styles and opacity for a subtree
 - **Scope:** `ui_theme_push` / `ui_theme_pop` instead of one global theme, and opacity for a box with everything in it. Engine-drawn, opacity multiplies every colour, so overlapping boxes show through each other; CSS doesn't do that. Say so, or draw such a box to a texture.

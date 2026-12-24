@@ -50,6 +50,8 @@ typedef struct UI_THEME {
     f32 gap;
     f32 corner_radius;
     f32 border_width;
+    UI_SHADOW popup_shadow;    // menus, dropdowns, tooltips and toasts
+    UI_SHADOW window_shadow;   // windows and modals
     f32 transition_rate;       // hover/press/focus animation speed per second
 } UI_THEME;
 

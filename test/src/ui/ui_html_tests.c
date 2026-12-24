@@ -966,7 +966,121 @@ u8 ui_html_scroll_after_children() {
     return true;
 }
 
+//START Shadows and gradients
+u8 ui_html_shadow_and_gradient() {
+    const Color red = {{{1.0f, 0.0f, 0.0f, 1.0f}}}, none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+    const UI_SHADOW shadow = {.color = {{{0.0f, 0.0f, 0.0f, 0.5f}}}, .offset = {{{0.0f, -4.0f}}}, .blur = 12.0f, .spread = 2.5f};
+    char css[512];
+    UI_BOX parent = {0};
+    UI_BOX box = {.style = {.shadow = shadow}};
+    ui_box_gradient_set(&box, UI_GRADIENT_DOWN_RIGHT, red, none);
+    ui_html_css_build(&box, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "box-shadow:0px -4px 12px 2.5px rgba(0,0,0,0.5);") != 0);
+    expect_to_be_true(strstr(css, "background-origin:border-box;background-image:linear-gradient(to bottom right,rgba(255,0,0,1),rgba(0,0,0,0));") != 0);
+    expect_to_be_true(strstr(css, "background-color") == 0);
+    box.role = UI_ROLE_SLIDER;  // uses its colors for its parts
+    ui_html_css_build(&box, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "shadow") == 0 && strstr(css, "gradient") == 0);
+
+    // A change is sent once.
+    html_begin();
+    for (u32 frame = 0; frame < 5; ++frame) {
+        ui_begin_frame(800, 600);
+        ui_panel_begin("panel", 0);
+        UI_BOX* card = ui_box_make("card", 0);
+        if (frame >= 1) card->style.shadow = shadow;
+        if (frame >= 3) ui_box_gradient_set(card, UI_GRADIENT_DOWN, red, none);
+        ui_panel_end();
+        ui_end_frame();
+        COMMAND_COUNTS sent = commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+        if (frame > 0) expect_should_be(frame & 1, sent.ops[UI_HTML_OP_SET_STYLE]);
+    }
+    html_end();
+    return true;
+}
+
+u8 ui_draw_shadow_and_gradient() {
+    const Color red = {{{1.0f, 0.0f, 0.0f, 1.0f}}}, clear_blue = {{{0.0f, 0.0f, 1.0f, 0.5f}}};
+    UI_CONTEXT context;
+    ui_context_create(&(UI_CONFIG){.default_backend = UI_BACKEND_RENDERED}, &context);
+    ui_context_set_current(&context);
+    UI_DRAW_LIST list;
+    ui_draw_list_create(64, &list);
+    UI_DRAW_CONFIG config = {.viewport_width = 1600, .viewport_height = 1200, .scale = 2};
+
+    UI_RECT rects[2][2];
+    for (u32 pass = 0; pass < 2; ++pass) {
+        ui_begin_frame(800, 600);
+        UI_BOX* boxes[2];
+        for (u32 i = 0; i < 2; ++i) {
+            boxes[i] = ui_box_make(i ? "b" : "a", UI_BOX_FLAG_CLICKABLE);
+            boxes[i]->size[UI_AXIS_X] = UI_FIXED(100);
+            boxes[i]->size[UI_AXIS_Y] = UI_FIXED(40);
+            boxes[i]->style.background = red;
+            boxes[i]->style.corner_radius = 6.0f;
+            if (pass) boxes[i]->style.shadow = (UI_SHADOW){.color = {{{0.0f, 0.0f, 0.0f, 0.5f}}}, .offset = {{{3.0f, 5.0f}}}, .blur = 8.0f, .spread = 1.0f};
+        }
+        if (pass) ui_box_gradient_set(boxes[1], UI_GRADIENT_RIGHT, red, clear_blue);
+        ui_end_frame();
+        for (u32 i = 0; i < 2; ++i) rects[pass][i] = boxes[i]->rect;
+        ui_draw_build(&context, &config, &list);
+        expect_should_be(pass ? 4 : 2, list.quad_count);
+        expect_should_be(1, list.batch_count);  // shadows cost no draw call
+    }
+    for (u32 i = 0; i < 2; ++i) {
+        expect_float_to_be(rects[0][i].x, rects[1][i].x);
+        expect_float_to_be(rects[0][i].y, rects[1][i].y);
+        expect_float_to_be(rects[0][i].w, rects[1][i].w);
+        expect_float_to_be(rects[0][i].h, rects[1][i].h);
+    }
+
+    // In pixels: around the box moved by the offset, three standard deviations (half the blur) and a pixel further.
+    const UI_VERTEX* v = &list.vertices[0];
+    expect_float_to_be((f32)UI_VERTEX_MODE_SHADOW, v[0].params.z);
+    expect_float_to_be(8.0f, v[0].params.y);
+    expect_float_to_be(rects[1][0].x * 2.0f + 6.0f - 2.0f - 25.0f, v[0].position.x);
+    expect_float_to_be((rects[1][0].y + 40.0f) * 2.0f + 10.0f + 2.0f + 25.0f, v[1].position.y);
+    expect_float_to_be(102.0f, v[0].rect.z);
+    expect_float_to_be(42.0f, v[0].rect.w);
+    expect_float_to_be(12.0f, v[0].border_color.w);
+
+    // The second box: its colors at the corners, with alpha multiplied in.
+    v = &list.vertices[3 * 4];
+    expect_float_to_be(1.0f, v[0].params.w);
+    expect_float_to_be(1.0f, v[2].color.r);  // bottom-left
+    expect_float_to_be(0.5f, v[1].color.b);  // bottom-right
+    expect_float_to_be(0.5f, v[3].color.a);  // top-right
+
+    // The pointer goes through a shadow.
+    f32 right = rects[1][1].x + rects[1][1].w, middle = rects[1][1].y + 20.0f;
+    expect_to_be_true(!ui_contains_point((Vector2){{{right + 3.0f, middle}}}));
+    expect_to_be_true(ui_contains_point((Vector2){{{right - 3.0f, middle}}}));
+
+    // A box out of view still throws its shadow into it, and a parent that clips its children clips their shadows.
+    ui_begin_frame(800, 600);
+    UI_BOX* view = ui_box_begin("view", UI_BOX_FLAG_CLIP);
+    view->size[UI_AXIS_X] = view->size[UI_AXIS_Y] = UI_FIXED(100);
+    UI_BOX* below = ui_box_make("below", UI_BOX_FLAG_FLOATING);
+    below->size[UI_AXIS_X] = below->size[UI_AXIS_Y] = UI_FIXED(50);
+    below->layout.float_offset = (Vector2){{{0.0f, 102.0f}}};
+    below->style.background = red;
+    below->style.shadow = (UI_SHADOW){.color = {{{0.0f, 0.0f, 0.0f, 1.0f}}}, .blur = 10.0f};
+    ui_box_end();
+    ui_end_frame();
+    ui_draw_build(&context, &config, &list);
+    expect_should_be(1, list.quad_count);
+    expect_float_to_be((f32)UI_VERTEX_MODE_SHADOW, list.vertices[0].params.z);
+    expect_float_to_be((view->rect.y + 100.0f) * 2.0f, list.batches[0].scissor.y + list.batches[0].scissor.h);
+
+    ui_draw_list_destroy(&list);
+    ui_context_destroy(&context);
+    return true;
+}
+//END Shadows and gradients
+
 void ui_html_register_tests() {
+    test_manager_register_test(ui_html_shadow_and_gradient, "UI HTML: shadows and gradients");
+    test_manager_register_test(ui_draw_shadow_and_gradient, "UI draw: shadows and gradients");
     test_manager_register_test(ui_html_float_sides, "UI HTML: sides of floating boxes");
     test_manager_register_test(ui_html_scroll_after_children, "UI HTML: a scroll position is sent after the rows");
     test_manager_register_test(ui_html_accessibility, "UI HTML: roles, states and names for screen readers");

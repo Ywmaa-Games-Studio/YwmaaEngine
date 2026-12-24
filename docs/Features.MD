@@ -58,6 +58,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
   - `RENDERED`: Engine-drawn batched GPU quads rendered through the active Vulkan or WebGPU backend.
   - `HTML`: Web DOM backend driven by a diffed command buffer (`ui_html.c` + `web/ui_dom.js`) with zero-flush idle frames.
 - **6-pass flexbox-subset layout (`ui_layout.c`):** `FIXED`, `FIT`, and `GROW` sizing, weights, min/max constraints, wrapping, scrolling, floating boxes at any side or in the middle of their parent or the window, explicit popup layering (`UI_BOX_FLAG_POPUP` with z-index tiers), and RTL mirroring.
+- **Shadows and gradients:** Soft shadows on windows, popups or any box, and backgrounds that go from one color to another. The same in HTML, and no extra draw calls.
 - **Grids:** Columns that are fixed, fit their content or share the space by weight, repeated as often as they fit, and children over several columns. Also right to left and in HTML.
 - **UI host with plugins (`ui/ui_host.h`, `ui/ui_plugin.h`):** Runs any number of UIs side by side in layers, or none. Each pointer goes to one UI, one UI has the keyboard, and all of them are drawn in layer order. The engine's own UI is the plugin `ywmaa_ui`.
 - **UI libraries chosen per project:** `-Dui=ywmaa` (default), `imgui`, `ywmaa,imgui` or `none` decides what is built, and `--ui=` what is loaded at launch. With `none`, no UI code, shaders or fonts are included.

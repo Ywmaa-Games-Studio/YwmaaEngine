@@ -10,7 +10,7 @@
 
 static void widgets_init(GAME_WIDGETS_STATE* state) {
     state->position = (Vector2){{{480.0f, 40.0f}}};
-    state->size = (Vector2){{{490.0f, 0.0f}}};  // room for the tabs
+    state->size = (Vector2){{{570.0f, 0.0f}}};  // room for the tabs
     state->second_position = (Vector2){{{620.0f, 200.0f}}};
     state->second_size = (Vector2){{{320.0f, 0.0f}}};
     state->country = 12;
@@ -274,6 +274,70 @@ static void dialog_build(GAME_WIDGETS_STATE* state) {
     ui_window_end();
 }
 
+static UI_BOX* style_card(const char* text, UI_SHADOW shadow, Color text_color) {
+    UI_BOX* card = ui_box_begin(text, 0);
+    card->size[UI_AXIS_X] = UI_GROW(1);
+    card->layout.padding = UI_EDGES_ALL(12);
+    card->style.background = ui_theme_get()->button;
+    card->style.corner_radius = ui_theme_get()->corner_radius;
+    card->style.shadow = shadow;
+    ui_label(text)->style.text_color = text_color;
+    ui_box_end();
+    return card;
+}
+
+static void style_tab(GAME_WIDGETS_STATE* state) {
+    const UI_THEME* theme = ui_theme_get();
+    UI_SIZE column = UI_GROW(1);
+    column.min = 130.0f;
+
+    ui_separator("Shadows");
+    UI_BOX* grid = ui_grid_begin("shadows", &column, 1);
+    grid->layout.columns_repeat = true;
+    grid->layout.gap = 24.0f;
+    grid->layout.padding = UI_EDGES_ALL(16);
+    style_card("Popup", theme->popup_shadow, theme->text);
+    style_card("Window", theme->window_shadow, theme->text);
+    style_card("Sharp", (UI_SHADOW){.color = theme->accent, .offset = {{{4.0f, 4.0f}}}}, theme->text);
+    style_card("Glow", (UI_SHADOW){.color = theme->accent, .blur = 16.0f, .spread = 3.0f}, theme->text);
+    // Its shadow doesn't show through it.
+    UI_BOX* clear = style_card("Translucent", (UI_SHADOW){.color = {{{0.0f, 0.0f, 0.0f, 0.8f}}}, .offset = {{{6.0f, 6.0f}}}, .blur = 8.0f}, theme->text);
+    clear->style.background.a = 0.3f;
+    clear->style.border_width = 4.0f;
+    clear->style.border_color = theme->accent;
+    clear->style.border_color.a = 0.4f;
+    UI_BOX* corners = style_card("No corners", theme->window_shadow, theme->text);
+    corners->style.corner_radius = 0.0f;
+    ui_grid_end();
+
+    ui_separator("Gradients");
+    const Color blue = {{{0.16f, 0.38f, 0.85f, 1.0f}}}, purple = {{{0.55f, 0.22f, 0.75f, 1.0f}}}, white = {{{1.0f, 1.0f, 1.0f, 1.0f}}};
+    grid = ui_grid_begin("gradients", &column, 1);
+    grid->layout.columns_repeat = true;
+    const char* names[] = {"Down", "Right", "Corner", "To nothing"};
+    for (u32 i = 0; i < 4; ++i) {
+        UI_BOX* card = style_card(names[i], (UI_SHADOW){0}, i < 3 ? white : theme->text);
+        const Color none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+        ui_box_gradient_set(card, i < 3 ? (E_UI_GRADIENT)(UI_GRADIENT_DOWN + i) : UI_GRADIENT_RIGHT, blue, i < 3 ? purple : none);
+        card->style.border_width = 3.0f;
+        card->style.border_color = white;
+        card->style.border_color.a = 0.3f;
+    }
+    ui_grid_end();
+
+    UI_BOX* row = ui_row_begin("gradient_buttons");
+    row->layout.gap = 16.0f;
+    row->layout.wrap = true;
+    row->layout.padding = UI_EDGES_ALL(8);
+    if (ui_button("Play")) state->messages++;
+    UI_BOX* play = ui_last_box();
+    ui_box_gradient_set(play, UI_GRADIENT_DOWN, blue, purple);
+    play->style.text_color = white;
+    play->style.shadow = theme->popup_shadow;
+    ui_button("A normal button");
+    ui_row_end();
+}
+
 static void layout_tab(GAME_WIDGETS_STATE* state) {
     ui_separator("A badge and a dialog");
     floating_build(state);
@@ -298,13 +362,14 @@ void game_widgets_build(GAME_WIDGETS_STATE* state) {
     dialog_build(state);
     UI_WINDOW_CONFIG config = {.position = &state->position, .size = &state->size, .open = &state->open, .is_resizable = true, .min_size = {{{300.0f, 160.0f}}}};
     if (!ui_window_begin_ex(WINDOW_TITLE, &config)) return;
-    const char* tabs[] = {"Controls", "Windows", "Menus", "Lists", "Layout"};
+    const char* tabs[] = {"Controls", "Windows", "Menus", "Lists", "Layout", "Style"};
     ui_tabs("widgets_tabs", &state->tab, tabs, sizeof(tabs) / sizeof(tabs[0]));
     if (state->tab == 0) controls_tab(state);
     if (state->tab == 1) windows_tab(state);
     if (state->tab == 2) menus_tab(state);
     if (state->tab == 3) lists_tab(state);
     if (state->tab == 4) layout_tab(state);
+    if (state->tab == 5) style_tab(state);
     ui_window_end();
 }
 #endif  // YUI_YWMAA

@@ -401,6 +401,12 @@ YAPI void ui_box_text_set(UI_BOX* box, const char* text);
 YAPI void ui_box_text_set_n(UI_BOX* box, const char* text, u32 length);
 // Makes the box a grid with these columns, at most UI_GRID_MAX_COLUMNS. They are copied.
 YAPI void ui_box_columns_set(UI_BOX* box, const UI_SIZE* columns, u32 count);
+// A background that goes from one color to the other. On a button it replaces the theme's hover and press colors: both
+// colors get brighter and darker instead, like browsers do with HTML buttons. Call it after ui_button.
+YAPI void ui_box_gradient_set(UI_BOX* box, E_UI_GRADIENT gradient, Color from, Color to);
+// Whether the backends draw what the style says. Checkboxes and sliders use their colors for their parts.
+YAPI b8 ui_box_has_gradient(const UI_BOX* box);
+YAPI b8 ui_box_has_shadow(const UI_BOX* box);
 // Zeroed memory for this frame, aligned for any type. 0 if there is no room.
 YAPI void* ui_frame_allocate(u64 size);
 // Seconds until the UI looks different without any input: 0 while something animates, the time to the

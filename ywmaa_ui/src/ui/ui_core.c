@@ -358,6 +358,39 @@ void ui_box_columns_set(UI_BOX* box, const UI_SIZE* columns, u32 count) {
     box->column_count = copy ? count : 0;
 }
 
+static Color color_brighten(Color color, f32 brightness) {
+    for (u32 i = 0; i < 3; ++i) {
+        color.elements[i] *= brightness;
+        if (color.elements[i] > 1.0f) color.elements[i] = 1.0f;
+    }
+    return color;
+}
+
+void ui_box_gradient_set(UI_BOX* box, E_UI_GRADIENT gradient, Color from, Color to) {
+    if (!box) return;
+    if (box->role == UI_ROLE_BUTTON && !ui_in_html_scope()) {
+        // The same as .ui-button:hover and :active in web/ui_dom.js, where the browser does it.
+        f32 brightness = 1.0f + 0.25f * box->hot_t;
+        brightness += (0.85f - brightness) * box->active_t;
+        from = color_brighten(from, brightness);
+        to = color_brighten(to, brightness);
+    }
+    box->style.background = from;
+    box->style.background_end = to;
+    box->style.gradient = (u32)gradient;
+}
+
+b8 ui_box_has_gradient(const UI_BOX* box) {
+    const UI_STYLE* style = &box->style;
+    if (style->gradient == UI_GRADIENT_NONE || style->gradient > UI_GRADIENT_DOWN_RIGHT) return false;
+    if (style->background.a <= 0.0f && style->background_end.a <= 0.0f) return false;
+    return box->role != UI_ROLE_IMAGE && box->role != UI_ROLE_CHECKBOX && box->role != UI_ROLE_SLIDER;
+}
+
+b8 ui_box_has_shadow(const UI_BOX* box) {
+    return box->style.shadow.color.a > 0.0f && box->role != UI_ROLE_CHECKBOX && box->role != UI_ROLE_SLIDER;
+}
+
 void ui_redraw_after(f32 seconds) {
     UI_CONTEXT* context = g_ui_context;
     if (context && seconds < context->redraw_after) context->redraw_after = seconds > 0.0f ? seconds : 0.0f;

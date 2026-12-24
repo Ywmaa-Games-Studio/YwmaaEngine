@@ -35,6 +35,8 @@ UI_THEME ui_theme_default_dark(void) {
         .gap = 8.0f,
         .corner_radius = 6.0f,
         .border_width = 1.0f,
+        .popup_shadow = {.color = {{{0.0f, 0.0f, 0.0f, 0.45f}}}, .offset = {{{0.0f, 4.0f}}}, .blur = 14.0f},
+        .window_shadow = {.color = {{{0.0f, 0.0f, 0.0f, 0.50f}}}, .offset = {{{0.0f, 8.0f}}}, .blur = 28.0f},
         .transition_rate = 15.0f,
     };
 }
@@ -64,7 +66,7 @@ UI_THEME ui_theme_default_light(void) {
         .scrollbar_track = {{{0.0f, 0.0f, 0.0f, 0.05f}}},
         .scrollbar_thumb = {{{0.0f, 0.0f, 0.0f, 0.24f}}},
         .tab_active = {{{0.82f, 0.86f, 0.93f, 1.0f}}},
-        .tooltip_bg = {{{0.14f, 0.16f, 0.20f, 0.96f}}},
+        .tooltip_bg = {{{0.99f, 0.99f, 1.0f, 0.98f}}},
         .window_title_bg = {{{0.88f, 0.90f, 0.94f, 1.0f}}},
         .focus_ring = {{{0.18f, 0.46f, 0.90f, 1.0f}}},
         .font_size = 18.0f,
@@ -72,6 +74,8 @@ UI_THEME ui_theme_default_light(void) {
         .gap = 8.0f,
         .corner_radius = 6.0f,
         .border_width = 1.0f,
+        .popup_shadow = {.color = {{{0.08f, 0.10f, 0.16f, 0.24f}}}, .offset = {{{0.0f, 4.0f}}}, .blur = 14.0f},
+        .window_shadow = {.color = {{{0.08f, 0.10f, 0.16f, 0.28f}}}, .offset = {{{0.0f, 8.0f}}}, .blur = 28.0f},
         .transition_rate = 15.0f,
     };
 }
@@ -551,6 +555,7 @@ static void pointer_text(const char* label, const char* text) {
     tip->style.border_color = g_theme.panel_border;
     tip->style.border_width = g_theme.border_width;
     tip->style.corner_radius = g_theme.corner_radius * 0.7f;
+    tip->style.shadow = g_theme.popup_shadow;
     UI_BOX* tip_text = ui_box_make(0, 0);
     tip_text->role = UI_ROLE_TEXT;
     tip_text->style.text_color = g_theme.text;
@@ -850,6 +855,7 @@ b8 ui_modal_begin(const char* title, b8* open) {
     dialog->style.border_color = g_theme.panel_border;
     dialog->style.border_width = g_theme.border_width;
     dialog->style.corner_radius = g_theme.corner_radius * 1.5f;
+    dialog->style.shadow = g_theme.window_shadow;
 
     UI_BOX* header = ui_box_begin("##modal_header", 0);
     header->layout.axis = UI_AXIS_X;

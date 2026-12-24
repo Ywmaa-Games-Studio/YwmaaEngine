@@ -125,6 +125,9 @@ static void random_container(u32 depth, b8 can_grow_x, u32 wrap, b8 in_grid) {
     box->layout.direction = (E_UI_DIRECTION)random_below(3);
     if (random_below(2)) box->layout.padding = (UI_EDGES){4, 6, 8, 10};
     if (random_below(3) == 0) box->style.border_width = 2.0f;
+    // Neither may change the layout.
+    box->style.shadow = (UI_SHADOW){.color = {{{0.0f, 0.0f, 0.0f, 0.3f}}}, .offset = {{{2.0f, 3.0f}}}, .blur = 9.0f, .spread = 4.0f};
+    ui_box_gradient_set(box, UI_GRADIENT_DOWN, (Color){{{0.9f, 0.9f, 1.0f, 1.0f}}}, (Color){{{0.7f, 0.8f, 1.0f, 1.0f}}});
     u32 width = random_below(3);
     if (width == 0 || depth == 0) box->size[UI_AXIS_X] = UI_FIXED(100 + random_below(40) * 10);
     if (width == 1 && depth > 0 && can_grow_x) box->size[UI_AXIS_X] = random_grow();

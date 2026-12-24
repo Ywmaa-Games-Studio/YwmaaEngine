@@ -140,6 +140,7 @@ b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config) {
     window->style.border_color = theme->panel_border;
     window->style.border_width = theme->border_width;
     window->style.corner_radius = theme->corner_radius * 1.25f;
+    window->style.shadow = theme->window_shadow;
 
     title_bar_build(context, window, title, config);
     if (config->is_resizable && config->size && config->position) resize_handles_build(context, config, window);
@@ -243,6 +244,8 @@ static b8 toast_build(const UI_TOAST* toast, f32 alpha, f32 width) {
     box->style.border_color = ui_color_fade(colors[kind], alpha);
     box->style.border_width = theme->border_width;
     box->style.corner_radius = theme->corner_radius;
+    box->style.shadow = theme->popup_shadow;
+    box->style.shadow.color = ui_color_fade(theme->popup_shadow.color, alpha);
     ui_part_icon(icons[kind], letters[kind], ui_color_fade(colors[kind], alpha), theme->font_size * 1.1f);
     UI_BOX* text = ui_part_text(toast->text, (u32)string_length(toast->text), ui_color_fade(theme->button_text, alpha), theme->font_size * 0.95f);
     if (text) text->size[UI_AXIS_X] = UI_GROW(1);

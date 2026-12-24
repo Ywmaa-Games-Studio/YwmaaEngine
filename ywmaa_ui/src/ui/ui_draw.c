@@ -145,22 +145,77 @@ static void draw_nine_slice(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI
     }
 }
 
+// The box's corner radius in pixels. It can't exceed half the shorter side.
+static f32 corner_radius_get(const UI_BOX* box, UI_RECT rect, f32 scale) {
+    f32 radius = box->style.corner_radius * scale;
+    f32 max_radius = (rect.w < rect.h ? rect.w : rect.h) * 0.5f;
+    return radius > max_radius ? max_radius : (radius < 0.0f ? 0.0f : radius);
+}
+
+// One quad without a texture, so it doesn't end a batch.
+static void draw_shadow(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+    if (!ui_box_has_shadow(box)) return;
+    const UI_SHADOW* shadow = &box->style.shadow;
+    UI_RECT rect = rect_scale(box->rect, scale);
+    f32 spread = shadow->spread * scale;
+    f32 half_w = rect.w * 0.5f + spread, half_h = rect.h * 0.5f + spread;
+    if (half_w <= 0.0f || half_h <= 0.0f) return;
+    f32 sigma = shadow->blur > 0.0f ? shadow->blur * 0.5f * scale : 0.0f;  // what CSS says
+    f32 margin = sigma * 3.0f + 1.0f;
+    f32 center_x = rect.x + rect.w * 0.5f + shadow->offset.x * scale, center_y = rect.y + rect.h * 0.5f + shadow->offset.y * scale;
+    UI_RECT quad = {center_x - half_w - margin, center_y - half_h - margin, (half_w + margin) * 2.0f, (half_h + margin) * 2.0f};
+    if (!rects_overlap(quad, scissor)) return;
+
+    // The corners grow with the shadow, but sharp ones stay sharp. CSS's rule for small radii is in between.
+    f32 box_radius = corner_radius_get(box, rect, scale), radius = box_radius + spread;
+    if (spread > 0.0f && box_radius < spread) {
+        f32 k = box_radius / spread - 1.0f;
+        radius = box_radius + spread * (1.0f + k * k * k);
+    }
+    f32 max_radius = half_w < half_h ? half_w : half_h;
+    radius = radius > max_radius ? max_radius : (radius < 0.0f ? 0.0f : radius);
+
+    UI_VERTEX* v = quad_push(list, 0, scissor);
+    if (!v) return;
+    Vector4 params = {{{radius, sigma, (f32)UI_VERTEX_MODE_SHADOW, 0.0f}}};
+    Vector4 from_box = {{{shadow->offset.x * scale, shadow->offset.y * scale, spread, box_radius}}};
+    quad_write(v, quad.x, quad.y, quad.x + quad.w, quad.y + quad.h, 0.0f, 0.0f, 0.0f, 0.0f, shadow->color, params, from_box);
+    for (u32 i = 0; i < 4; ++i) {
+        v[i].rect.z = half_w;
+        v[i].rect.w = half_h;
+    }
+}
+
+// A gradient is linear, so the corners' colors are enough. Browsers mix colors with their alpha multiplied in.
+static void gradient_write(UI_VERTEX* v, const UI_STYLE* style) {
+    static const f32 amounts[][4] = {  // top-left, bottom-right, bottom-left, top-right
+        [UI_GRADIENT_DOWN] = {0.0f, 1.0f, 1.0f, 0.0f},
+        [UI_GRADIENT_RIGHT] = {0.0f, 1.0f, 0.0f, 1.0f},
+        [UI_GRADIENT_DOWN_RIGHT] = {0.0f, 1.0f, 0.5f, 0.5f},
+    };
+    const Color a = style->background, b = style->background_end;
+    for (u32 i = 0; i < 4; ++i) {
+        f32 t = amounts[style->gradient][i], wa = a.a * (1.0f - t), wb = b.a * t;
+        v[i].color = (Vector4){{{a.r * wa + b.r * wb, a.g * wa + b.g * wb, a.b * wa + b.b * wb, wa + wb}}};
+        v[i].params.w = 1.0f;
+    }
+}
+
 static void draw_box(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     if (has_nine_slice(&box->style)) {
         draw_nine_slice(list, box, scale, scissor);
         return;
     }
     b8 has_border = box->style.border_width > 0.0f && box->style.border_color.a > 0.0f;
-    if (box->style.background.a <= 0.0f && !has_border) return;
+    b8 has_gradient = ui_box_has_gradient(box);
+    if (box->style.background.a <= 0.0f && !has_border && !has_gradient) return;
     UI_VERTEX* v = quad_push(list, 0, scissor);
     if (!v) return;
     UI_RECT rect = rect_scale(box->rect, scale);
-    // A corner radius can't exceed half the shorter side.
-    f32 radius = box->style.corner_radius * scale;
-    f32 max_radius = (rect.w < rect.h ? rect.w : rect.h) * 0.5f;
-    radius = radius > max_radius ? max_radius : (radius < 0.0f ? 0.0f : radius);
+    f32 radius = corner_radius_get(box, rect, scale);
     Vector4 params = {{{radius, has_border ? box->style.border_width * scale : 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
     quad_write(v, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, 0.0f, 0.0f, 0.0f, 0.0f, box->style.background, params, box->style.border_color);
+    if (has_gradient) gradient_write(v, &box->style);
 }
 
 static void draw_image(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
@@ -685,7 +740,9 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
         const UI_DRAW_ITEM* item = &context->draw_order[i];
         const UI_BOX* box = &context->boxes[item->box];
         UI_RECT scissor = scissor_from_clip(rect_scale(item->clip, scale), config->viewport_width, config->viewport_height);
-        if (scissor.w <= 0.0f || scissor.h <= 0.0f || !rects_overlap(rect_scale(box->rect, scale), scissor)) continue;
+        if (scissor.w <= 0.0f || scissor.h <= 0.0f) continue;
+        draw_shadow(list, box, scale, scissor);  // also of a box that is itself out of view
+        if (!rects_overlap(rect_scale(box->rect, scale), scissor)) continue;
         if (box->role == UI_ROLE_CHECKBOX) {
             draw_checkbox(list, config, box, scale, scissor);
         } else if (box->role == UI_ROLE_SLIDER) {

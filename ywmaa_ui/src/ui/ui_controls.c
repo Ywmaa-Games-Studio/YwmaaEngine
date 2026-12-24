@@ -35,6 +35,7 @@ void ui_popup_style(UI_BOX* box) {
     box->style.border_color = theme->panel_border;
     box->style.border_width = theme->border_width;
     box->style.corner_radius = theme->corner_radius;
+    box->style.shadow = theme->popup_shadow;
 }
 
 Color ui_quiet_background(const UI_BOX* box) {

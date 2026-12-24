@@ -159,6 +159,12 @@ Checked on a Quest 3S, by the owner:
   - **Fixed on the way:** in HTML, a floating `GROW` box was too big by its parent's padding, a `FIT` one got narrower near its parent's side, and a toast counted as an open menu for the arrow keys, Escape and gamepads. In the engine, a floating box moved the wrong way when its right-to-left parent scrolled sideways, and boxes anchored to the window were clipped by the box they are in.
   - Toasts use the bottom right corner instead of a huge offset.
   - Unit tests: `ui_layout_float_sides`, `ui_layout_float_window_sides`, `ui_layout_float_scrolls_rtl` and `ui_window_centered` in `ui_layout_tests.c`, and `ui_html_float_sides`.
+- [x] **13.4 Shadows and gradients:** `UI_STYLE.shadow` and `ui_box_gradient_set`, with shadows on popups and windows from the theme. How they work: UISystem.md, section 5. The Widgets window has a Style tab. `UI_PLUGIN_API_VERSION` is 7: `UI_VERTEX` keeps its size, but has a new mode and uses `params.w`.
+  - **Checked:** the Style tab, overlapping windows and dropdowns look alike on Vulkan, WebGPU and in HTML (Brave), in the dark and the light theme. Along the edge of a glow, the engine's colours are within 2 of 255 of the browser's. Tooltips on a panel in the world, a rebuild and a swap work. All builds pass. Not run on a phone or in XR.
+  - **Draw calls:** the stress test needs 1560 quads in 27 draws, as before.
+  - **Against a browser:** shadows and gradients on the containers of the 1200 random layouts change nothing: the same 19 differ.
+  - **Fixed on the way:** the engine's translucent borders replaced the background instead of being drawn over it. In the light theme, popups, tooltips and toasts had dark text on a dark background; they are light now.
+  - Unit tests: `ui_html_shadow_and_gradient` and `ui_draw_shadow_and_gradient` in `ui_html_tests.c`.
 
 ## The original problem list
 

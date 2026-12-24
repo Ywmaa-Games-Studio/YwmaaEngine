@@ -98,9 +98,8 @@ static void css_px(CSS_WRITER* w, const char* property, f32 value) {
     css_text(w, "px;");
 }
 
-static void css_color(CSS_WRITER* w, const char* property, Color c) {
-    css_text(w, property);
-    css_text(w, ":rgba(");
+static void css_rgba(CSS_WRITER* w, Color c) {
+    css_text(w, "rgba(");
     css_number(w, (f32)(u32)(c.r * 255.0f + 0.5f));
     css_text(w, ",");
     css_number(w, (f32)(u32)(c.g * 255.0f + 0.5f));
@@ -108,7 +107,37 @@ static void css_color(CSS_WRITER* w, const char* property, Color c) {
     css_number(w, (f32)(u32)(c.b * 255.0f + 0.5f));
     css_text(w, ",");
     css_number(w, c.a);
+    css_text(w, ")");
+}
+
+static void css_color(CSS_WRITER* w, const char* property, Color c) {
+    css_text(w, property);
+    css_text(w, ":");
+    css_rgba(w, c);
+    css_text(w, ";");
+}
+
+static void css_gradient(CSS_WRITER* w, const UI_STYLE* s) {
+    static const char* const directions[] = {[UI_GRADIENT_DOWN] = "bottom", [UI_GRADIENT_RIGHT] = "right", [UI_GRADIENT_DOWN_RIGHT] = "bottom right"};
+    // Without the origin, the gradient would start inside the border and repeat under it.
+    css_text(w, "background-origin:border-box;background-image:linear-gradient(to ");
+    css_text(w, directions[s->gradient]);
+    css_text(w, ",");
+    css_rgba(w, s->background);
+    css_text(w, ",");
+    css_rgba(w, s->background_end);
     css_text(w, ");");
+}
+
+static void css_shadow(CSS_WRITER* w, const UI_SHADOW* shadow) {
+    const f32 lengths[4] = {shadow->offset.x, shadow->offset.y, shadow->blur > 0.0f ? shadow->blur : 0.0f, shadow->spread};
+    css_text(w, "box-shadow:");
+    for (u32 i = 0; i < 4; ++i) {
+        css_number(w, lengths[i]);
+        css_text(w, "px ");
+    }
+    css_rgba(w, shadow->color);
+    css_text(w, ";");
 }
 
 static const char* css_align(E_UI_ALIGN align) {
@@ -373,7 +402,9 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         css_text(&w, ";");
     }
     b8 checkbox = box->role == UI_ROLE_CHECKBOX;  // its colors are for the tick square, which ui_dom.js draws
-    if (s->background.a > 0.0f && !checkbox) css_color(&w, "background-color", s->background);
+    if (ui_box_has_gradient(box)) css_gradient(&w, s);
+    else if (s->background.a > 0.0f && !checkbox) css_color(&w, "background-color", s->background);
+    if (ui_box_has_shadow(box)) css_shadow(&w, &s->shadow);
     if (s->image_source && s->image_source[0] &&
         (s->nine_slice.left > 0.0f || s->nine_slice.top > 0.0f || s->nine_slice.right > 0.0f || s->nine_slice.bottom > 0.0f)) {
         css_text(&w, "border-style:solid;border-image-source:url(\"");

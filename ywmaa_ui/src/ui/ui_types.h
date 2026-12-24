@@ -208,10 +208,30 @@ typedef struct UI_LAYOUT {
     u32 float_rank;  // UI_BOX_FLAG_WINDOW: 1 is the one at the back. Set by ui_end_frame
 } UI_LAYOUT;
 
+// Like CSS box-shadow, UI units. Drawn around the box and not under it, so a translucent box stays clean. It takes no
+// space and no input, and is clipped like the box itself. Not for checkboxes and sliders.
+typedef struct UI_SHADOW {
+    Color color;  // alpha 0: no shadow
+    Vector2 offset;
+    f32 blur;    // how wide the soft edge is, half of it outside. 0: sharp
+    f32 spread;  // how much bigger than the box on each side; may be negative
+} UI_SHADOW;
+
+// From background to background_end, over the whole box with its border. RIGHT stays right in RTL layouts, as in CSS.
+typedef enum E_UI_GRADIENT {
+    UI_GRADIENT_NONE = 0,
+    UI_GRADIENT_DOWN,
+    UI_GRADIENT_RIGHT,
+    UI_GRADIENT_DOWN_RIGHT  // from corner to corner; the other two corners are halfway
+} E_UI_GRADIENT;
+
 typedef struct UI_STYLE {
     Color background;
+    Color background_end;  // with a gradient; see ui_box_gradient_set
     Color border_color;
     Color text_color;
+    UI_SHADOW shadow;
+    u32 gradient;      // E_UI_GRADIENT. Not for images, checkboxes and sliders
     f32 border_width;  // all sides; takes layout space (box-sizing: border-box)
     f32 corner_radius;
     f32 font_size;

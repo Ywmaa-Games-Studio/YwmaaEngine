@@ -12,8 +12,8 @@
 #include "defines.h"
 #include "math/math_types.h"
 
-// Raised whenever a struct in this file changes. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 6
+// Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
+#define UI_PLUGIN_API_VERSION 7
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -142,7 +142,8 @@ typedef enum E_UI_VERTEX_MODE {
     UI_VERTEX_MODE_BOX = 0,    // rounded rectangle from a distance function, with border
     UI_VERTEX_MODE_GLYPH = 1,  // color * texture alpha
     UI_VERTEX_MODE_IMAGE = 2,  // color * texture
-    UI_VERTEX_MODE_GLYPH_SDF = 3  // color, inside the outline of a distance field in the texture's alpha (0.5: the outline)
+    UI_VERTEX_MODE_GLYPH_SDF = 3, // color, inside the outline of a distance field in the texture's alpha (0.5: the outline)
+    UI_VERTEX_MODE_SHADOW = 4  // color, a blurred rounded rectangle, but not where its box is
 } E_UI_VERTEX_MODE;
 
 // Matches the attributes of shader.builtin.uibox.
@@ -151,8 +152,10 @@ typedef struct UI_VERTEX {
     Vector2 texcoord;
     Vector4 color;        // fill
     Vector4 rect;         // xy: position relative to the box centre; zw: half size
-    Vector4 params;       // x: corner radius, y: border width, z: E_UI_VERTEX_MODE
-    Vector4 border_color;
+    // x: corner radius, y: border width, z: E_UI_VERTEX_MODE, w: 1 if the color of a BOX is multiplied by its alpha.
+    // SHADOW: rect and x are the shadow's, y is the standard deviation of the blur.
+    Vector4 params;
+    Vector4 border_color;  // SHADOW: xy: offset from the box, z: spread, w: corner radius of the box
 } UI_VERTEX;
 
 // Matches the attributes of shader.builtin.uimesh, and ImDrawVert.

@@ -1,0 +1,163 @@
+# UI System: History
+
+Finished milestones and older comparisons of the UI system. The design, rules and next steps are in [UISystem.md](UISystem.md). "Section" means a section of that file. The texts are as they were when the work was done, so some details have changed since.
+
+## Finished milestones
+
+### M0: Foundations — **Done**
+- Restore the `zig build test` step.
+- Implement WebGPU scissor. Fix problems 5 and 8, and check 7.
+- Bring over the `FONT_DATA` pointer fix from `android_platform_ai`.
+- **Done when:** tests run, existing text still draws correctly on both renderers, and scissor visibly clips on both.
+
+### M1: Core and layout, no drawing — **Done**
+- Box pool, IDs, tree building, pruning, layout.
+- **Done when:** unit tests cover fixed/fit/grow, weights, min/max, nested wrapping text, RTL rows, scrolling, duplicate IDs, and state surviving a reorder.
+
+### M2: RENDERED slice — **Done**
+- Batched quads, box shader, labels, buttons, hit-testing, `ui_wants_pointer`.
+- **Done when:** a settings panel with a label, button and wrapped paragraph (English, Arabic, and mixed) works on Vulkan and WebGPU, and 1,000 simple boxes with one texture draw in a handful of draw calls.
+
+### M3: HTML slice — **Done**
+- Command buffer, `ui_dom.js`, event queue, `platform_web.c` changes.
+- **Done when:** the *same* panel code from M2 runs as real DOM elements, the button works, Tab reaches it, the text can be selected, the canvas still receives input outside the panel, and an idle panel sends no commands.
+
+### M4: Text input on both backends — **Done** (native typing & clipboard confirmed on Wayland/X11)
+- New character event per platform, caret, selection and clipboard for RENDERED. `<input>` for HTML.
+- **Done when:** English and Arabic can be typed on both, IME works on web, and typing doesn't trigger game keybinds.
+
+### M5: Usable widget set — **Done**
+- Checkbox, slider, scroll area, dropdown, tabs, tooltip, virtualised list, theming, transitions, keyboard/gamepad-ready focus (`E_UI_NAV_ACTION`), plus KUI checklist widgets (image box, nine-slice styles, tree item, draggable window), `ui_wants_pointer()` input gating, and rebuilt debug console (`testbed_lib/src/debug_console.c`).
+- **Done when:** the debug console can be rebuilt with the new system.
+
+### M7: Tool-grade UI — **Done** (native runtime checks of lines, curves, clipping, and scrollbars confirmed)
+- Everything in section 8, built in this order: capture and popups/modals with focus trap and undo edit hooks, custom drawing (`UI_PAINT` + exact 4-corner bilinear gradients on HTML `<canvas>`), viewport (`ResizeObserver` rect sync), core-owned drag and drop, docking with serialization, pen input (`INPUT_PEN_SAMPLE`), node graph with culling, and on-demand idle rendering.
+- **Done when:** a small editor mock-up runs natively and on web, with a docked layer tree (1,000 layers, reorderable), a curve editor, a painting viewport with pen pressure, and a node graph of 200 nodes, without visible lag.
+
+### M8: Defects and basics — **Done**
+- [x] Tooltips appear near the pointer, aren't clipped, and stay inside the window.
+- [x] **Popup layer:** dropdowns and menus are placed in window coordinates (`E_UI_FLOAT_ANCHOR`), drawn above all windows, and not cut off by scroll areas. They stay inside the window, and dropdowns open upwards when there is no room below. A press outside, Escape, or no longer building the popup closes it. On the web they use the browser's top layer (Popover API).
+- [x] Drag previews: the label given to `ui_drag_source` follows the pointer (engine-drawn UI only; HTML drag sources are not supported yet).
+- [x] Idle rendering keeps going while a transition runs, and wakes up for each caret blink (`ui_next_frame_delay`, `ui_system_needs_frame`).
+- [x] Right and middle click (`UI_SIGNAL`), and context menus (`ui_context_menu_begin`) opened by a right click, a long press, the Menu key or Shift+F10. On web the browser decides what a long press is; iOS has none.
+- [x] Double-click and long-press (`double_clicked`, `long_pressed`). Long press is for fingers only, so holding a mouse button still clicks.
+- [x] Mouse cursor shapes: chosen by the box under the pointer (`style.cursor`, or its role), set with `platform_cursor_set` on Linux, Windows, macOS and web.
+- [x] The focused widget is scrolled into view (`ui_scroll_into_view`).
+- [x] Arrow keys, Home and End in menus and dropdowns. Closing one gives focus back to what opened it.
+- **Done when:** a dropdown at the bottom of a scroll area opens fully, a right-click menu works with mouse and keyboard on both backends, and hover animations finish in idle mode.
+
+### M9: UI host — **Done** (`d98c0e4`; touch on a device not tested yet)
+- [x] A general plugin loader, `core/plugin_loader.{h,c}`: finds a plugin by name, compiled in or in a library, and calls its `<name>_create`. Both renderers use it, also when swapping at runtime.
+- [x] `ui_host.{h,c}` with `UI_PLUGIN`, `UI_HOST_API`, `UI_FRAME_INPUT` and `UI_DRAW_DATA` (section 9). This UI is its first plugin, `ywmaa_ui`, still compiled into the engine.
+- [x] Several pointers in the input, replacing the single `UI_INPUT` pointer in `ui_core`.
+- [x] The engine loop, picking and the game ask the host, not `ui_system`.
+- [x] The UI view draws `UI_DRAW_DATA` in layer order, in both vertex formats. Each format's shader and buffers are made when a UI first draws with it.
+- [x] A small fake plugin for tests (`test/src/ui/ui_host_tests.c`).
+- **Done when:** the testbed looks and behaves the same through the host on Vulkan, WebGPU and web, and unit tests cover layer order, pointer capture and keyboard focus between two plugins.
+
+### M10: UI as a plugin, or none — **Done** (`527d19f`; not run on an Android device, or built on Windows and macOS)
+- [x] Move this UI into its own library, `ywmaa_ui`, next to `vulkan_renderer` and `webgpu_renderer`. It is compiled in on web.
+- [x] Fonts and textures through `UI_HOST_API`; no engine system includes left in the UI.
+- [x] Move the users of `ui_text` to UI labels, and remove it.
+- [x] `-Dui=` build option and `--ui=` flag, including `none`.
+- [x] A Dear ImGui plugin with the `cimgui` bindings, in its own optional library (approved, section 11).
+- [x] Common widgets (`gui_*`), filled in by this UI and by ImGui, with a do-nothing version for no UI.
+- [x] Move the testbed's Graphics settings to `gui_*` as the real test.
+- **Done when:** a build with `-Dui=none` contains no UI code, shaders or fonts and runs a scene; the testbed runs with this UI, with ImGui, and with both at once, with input going to the right one; the Graphics settings work in both UIs from one source, and compile with `-Dui=none`; and 100 renderer rebuilds with both loaded leak nothing.
+
+### M11: Text — **Done** (`9a29be8`; open: IME on X11, Windows and macOS)
+- [x] Multi-line text input (`ui_text_area`), with vertical caret movement and scrolling.
+- [x] Undo and redo inside a text input, and double-click to select a word, triple-click a paragraph.
+- [x] Numeric input (`ui_number_input`): type a value or drag to change it, with limits and a step.
+- [x] Text entry on Android with the soft keyboard: the field asks for it through the host, shows text that is still being composed, and moves up when the keyboard covers it.
+- [ ] IME on native platforms. **Since then:** it works on Wayland (`f42513e`, Chinese typed with Fcitx 5 and approved by the owner). X11, Windows and macOS are steps in [roadmap-input.md](roadmap-input.md). The text from before: The UI's side is done and used by Android. Windows, Linux and macOS don't send compositions yet, so Chinese can be shown, pasted and edited there, but not typed. Typing Chinese is untested everywhere, also on Android: postponed by the owner (2026-12-24).
+- [x] Exact glyphs at normal sizes and SDF glyphs from 48 pixels up. Glyphs are added when first used, to as many atlas pages as needed.
+- [x] Font fallback, so a character missing from one font comes from another (Chinese, Japanese, Korean, Arabic).
+- [x] Automatic display scale on every platform, and safe-area margins on Android and web. The scale is 1 in XR.
+- [x] Ellipsis for text that doesn't fit, text alignment as a style, and selectable labels.
+- [x] Rich text (`ui_rich_text`): several colours, sizes or links in one paragraph.
+- [x] A font per text: a style names its font, and the UI holds several at once.
+- [x] Bitmap fonts (`.fnt` and its image) as a fixed-glyph font. Sizes scale in whole steps with sharp pixels. TTF stays the default.
+- [x] The engine's `font_system`, its bitmap font loader and the `.ybf` files are gone.
+- [x] Windows, and panels that call `ui_scroll_to_fit`, stay inside the screen and scroll what doesn't fit, so a phone reaches everything. In layout: a FIT box that scrolls gives up the space its parent doesn't have (`flex: 0 1 auto` in CSS).
+- **Done when:** a notes screen with a multi-line editor works in English, Arabic and Chinese on desktop, web and a phone, and stays sharp at any scale.
+
+### M12: Widgets — **Done** (`b9b4f14`)
+- [x] Radio buttons, switch, progress bar, spinner, separator, collapsible section.
+- [x] Windows: resize by the edges, and bring the clicked one to the front.
+- [x] Icons, from an atlas or a font. They come from the Lucide icon font, as characters in `ui_icons.h`.
+- [x] Searchable dropdown (combo box).
+- [x] Table with sortable, resizable columns.
+- [x] Menu bar and submenus, with shortcuts shown.
+- [x] Toasts.
+- [x] Horizontal scrollbar, and touch scrolling with momentum.
+- [x] Virtualised lists with rows of different heights.
+- [x] Docking: drag tabs between panes, close tabs, float a pane.
+- **Done when:** the editor mock-up has a menu bar, a sortable table and a dock layout that can be rearranged by dragging, on both backends.
+
+### M6: XR panels, steps 6.1 to 6.3 — **Done** (`2a88702`)
+Step 6.4 (quad layers) and the design of panels are in UISystem.md.
+
+- [x] **6.1 Instances and host input:** several instances of a plugin share fonts, glyph atlas, images, geometry and text scratch. The host gives panels their pointers and the keyboard, and compares what they draw with the last time. An instance costs 374 KB for this UI (512 boxes) and 19 KB for Dear ImGui, without its picture (4 MB for 1024×1024).
+- [x] **6.2 Pictures and quads in the scene:** drawing of UI geometry is a reusable part (`render_ui_draw.c`), used for the screen and for the pictures (`render_view_ui_panels.c`). The world's depth picture is stored only while a panel is visible.
+- [x] **6.3 Rays and demo:** the controllers' aim pose (also recorded and replayed), mouse and fingers, beams and dots, bindings for Windows Mixed Reality controllers. The testbed has a panel of each UI ("World panels"; they open by themselves in XR).
+
+Checked:
+- 202 unit tests; builds for Linux, web, Windows and Android (also headset), and without a UI.
+- With the mouse on Vulkan, `--vulkan-legacy` and WebGPU: clicks, sliders, typing, Tab, scrolling, dropdowns. In a browser: tabs, checkboxes and tooltips.
+- An object in front of a panel hides it; 12 renderer rebuilds, two backend swaps and a resize with both panels open.
+- In Monado's simulator, both eyes: hovering with both hands, dragging a slider with the left, pressing and scrolling with the right. The trigger loads the scene only when the hand is not on a panel.
+- **Not checked:** a real headset, and fingers on panels.
+
+## The original problem list
+
+| # | Problem | Now |
+|---|---|---|
+| 1 | WebGPU scissor did nothing | Fixed |
+| 2 | Web mouse handlers blocked HTML UI | Fixed: mousedown and wheel are on the canvas |
+| 3 | Keyboard events always reached the game | Fixed: keymaps are suspended while the UI has keyboard focus |
+| 4 | No text input event | Fixed: `EVENT_CODE_KEY_CHAR`, on Android since M11 |
+| 5 | Text draw count used bytes, not glyphs | Fixed in M0 |
+| 6 | RTL was only partial | Fixed by `ui_text_layout.c`; the older `ui_text.c` is gone (M10) |
+| 7 | Kerning was looked up by glyph index | Fixed: indices are mapped to codepoints |
+| 8 | WebGPU vertex binding size too small | Fixed: binds the whole buffer |
+| 9 | No instanced drawing in `renderer_renderbuffer_draw` | Still so, by choice: batched quads are enough |
+| 10 | Glyph lookup was linear | Fixed for UI text: `ui_text_layout.c` has a glyph table |
+| 11 | Vulkan uploads might be slow | Avoided: the box buffer is `RENDERBUFFER_TYPE_VERTEX_DYNAMIC`, with a region per frame in flight |
+| 12 | The test build step was commented out | Fixed: `zig build test` |
+
+## What tied the engine to this UI
+
+All of it is gone (M9, M10).
+
+| Coupling | Where | Change |
+|---|---|---|
+| The UI is always registered | `systems_manager.c` | Register the UI host; it loads the plugins asked for |
+| The frame loop calls `ui_system_*` directly | `engine.c` | Call the host |
+| `UI_SYSTEM_CONFIG` is in `APPLICATION_CONFIG` | `engine.h` | A list of plugin names, each with its own config pointer |
+| The game passes `UI_DRAW_LIST` into the render packet | `render_scene.h`, `testbed_main.c` | The host gives the draw data to the UI view |
+| The UI view knows this UI's vertex format and shader | `render_view_ui.c` | Draw neutral `UI_DRAW_DATA` |
+| Picking calls `ui_wants_pointer` | `render_view_pick.c` | Call `ui_host_wants_pointer` |
+| The old `ui_text` is used by the font system, the engine loop, picking and the HUD | `ui_text.c` | Move its users to UI labels, then remove it. Without this, "no UI" still contains UI code |
+| Text layout and drawing use engine font types | `ui_text_layout.c`, `ui_draw.c` | Get fonts through the host's services |
+
+`ui_core`, `ui_layout` and the widgets already need only the engine's basics (memory, logging, strings, math), so most of the UI code can move without changes.
+
+## Compared with Kohi
+
+Read from Kohi's GitHub mirror at `0f24557` (2026-12-17). Kohi's UI (KUI) is already a plugin, loaded by a general plugin system that also loads its renderer and audio.
+
+| | Kohi | This plan |
+|---|---|---|
+| Loading | By name from the app's config; the game also links the library | The same |
+| Widget API | The game calls KUI directly | The same, plus optional common widgets that work with any UI |
+| Interface | One generic lifecycle for every kind of plugin | The same lifecycle, plus what a UI needs: input, draw data, GPU release and rebuild |
+| Drawing | The plugin has its own renderer and calls the engine's renderer; the game creates it and calls it every frame | The plugin returns neutral draw data, and the engine draws it |
+| Input | The plugin registers for engine events itself | The host hands out input by layer, so several UIs can share it |
+| Engine independence | KUI includes the renderer, font, shader, texture and asset systems, and `frame_data` in the runtime has a KUI field | Only `UI_HOST_API`, so it can be left out or used on a microcontroller |
+
+Borrowed from Kohi:
+- **One plugin loader for everything.** The renderer, UIs and later audio share the same loading, configuration and lifecycle code. `UI_PLUGIN` is what a UI plugin provides on top.
+- **Entry points named after the plugin**, such as `ywmaa_ui_create`, instead of `plugin_create` in every library. Web builds link everything into one program, where two functions called `plugin_create` would clash.
+- **Optional hooks.** Only create and destroy are required.
+- **Each plugin owns its assets.** Shaders and fonts live with the UI plugin, so leaving it out leaves them out too.

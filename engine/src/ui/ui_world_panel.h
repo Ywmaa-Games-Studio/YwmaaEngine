@@ -27,6 +27,7 @@ typedef struct UI_WORLD_PANEL_CONFIG {
     // Its front looks along +Z turned by this, and up is +Y, as in OpenXR. All 0: not turned.
     Quaternion orientation;
     // In a headset, hand the picture to the system as a layer of its own: sharper, but always in front of the scene.
+    // Not built yet (UISystem.md, step 6.4): does nothing.
     b8 xr_layer;
 } UI_WORLD_PANEL_CONFIG;
 

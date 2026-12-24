@@ -1,0 +1,685 @@
+# YwmaaEngine UI System: Design
+
+Status (2026-12-24): milestones M0-M5, M7-M12 and the first three steps of M6 are done, see [ui-history.md](ui-history.md). **Next: step 6.4, OpenXR quad layers.** Section 10 has the remaining steps.
+Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
+
+**After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
+
+## 1. Summary
+
+Build an in-house UI system for the engine, in C, without Clay or any other layout library.
+
+- **Write UI once.** Game and tool code calls an immediate-style API (`ui_button("Play")`) every frame.
+- **Retained underneath.** The engine keeps boxes between frames, keyed by hashed ID, so it can track focus, animation and changes.
+- **Composition, not inheritance.** There is one `UI_BOX` struct. Widgets are functions that configure boxes.
+- **Two backends, chosen per panel:**
+  - `RENDERED`: engine layout, then batched quads through Vulkan or WebGPU. Works everywhere, including XR and in-world panels.
+  - `HTML`: web builds only. Boxes become real DOM elements and the browser does layout, text, scrolling and text input.
+
+The backends split **before layout**:
+
+```
+UI code -> box tree -+- RENDERED: layout -> draw list -> batched quads
+                     +- HTML:     diff -> command buffer -> DOM + CSS flexbox
+```
+
+Reason: browser text measurement differs from the engine's. Absolutely positioned elements from engine layout would overflow or wrap wrongly.
+
+### Goals
+
+1. The same UI code gives a native panel, a real HTML panel, and an XR panel.
+2. Low dependency count, matching the engine's stated goal.
+3. Arabic and right-to-left text are supported from the start.
+4. An idle HTML panel does no DOM work.
+5. The UI is optional and replaceable, like the renderer: a build can have no UI, this one, another one such as Dear ImGui, or several at once (section 9).
+
+### Non-goals for now
+
+- Pixel-identical output between backends. Close is enough.
+- A visual UI editor, a CSS parser, or rich text.
+- HTML in immersive WebXR. Normal DOM isn't shown there, so use `RENDERED`.
+
+## 2. Current state
+
+### In place
+
+This UI is the library `ywmaa_ui`. Its files are in `ywmaa_ui/src/ui/`, and are still included as `<ui/...>`.
+
+| What | Where |
+|---|---|
+| Box pool, IDs, hit-testing, focus, popups, drag and drop | `ui_core.{h,c}` |
+| Flexbox-subset layout | `ui_layout.{h,c}` |
+| Widgets and theme; menus, tables, windows | `ui_widgets.{h,c}`; `ui_menu.c`, `ui_table.c`, `ui_window.c`, `ui_controls.c` |
+| Text shaping, bidi, wrapping; editing | `ui_text_layout.{h,c}`; `ui_text_edit.{h,c}`, `ui_text_input.c`, `ui_text_history.{h,c}` |
+| Custom painting, docking, node graph, colour picker | `ui_paint`, `ui_dock`, `ui_graph`, `ui_color_picker` |
+| RENDERED: one batched vertex stream per frame | `ui_draw.{h,c}`, `uibox_shader.wgsl` |
+| HTML: diff, command buffer, DOM | `ui_html.{h,c}`, `web/ui_dom.js` |
+| Fonts: glyphs, distance fields, atlas pages, fallback | `ui_font.{h,c}` |
+| The plugin: lifecycle, input, config | `ywmaa_ui/src/ywmaa_ui_plugin_main.{h,c}` |
+| UI host, plugin interface, common widgets | `engine/src/ui/ui_host.{h,c}`, `ui_plugin.h`, `gui.{h,c}` |
+| Panels in the world | `engine/src/ui/ui_world_panel.{h,c}`, `render_view_ui_panels.{h,c}`, `uipanel_shader.wgsl` |
+| Drawing any UI's geometry, on the screen or to a picture | `engine/src/renderer/render_ui_draw.{h,c}` |
+| Dear ImGui plugin | `imgui_ui/` |
+| Unit tests | `test/src/ui/` |
+
+## 3. Architecture
+
+### Files
+
+```
+engine/src/ui/          always in the engine
+  ui_plugin.h         what a UI plugin provides, and what the host offers it
+  ui_host.{h,c}       runs the plugins in layers, hands out input
+  gui.{h,c}           common widgets, built by any plugin
+  ui_world_panel.{h,c} panels in the 3D world
+engine/src/systems/ui_host_system.{h,c}   connects the host to the engine
+imgui_ui/               Dear ImGui as a plugin, with cimgui in thirdparty/
+ywmaa_ui/src/ywmaa_ui_plugin_main.{h,c}   this UI as a plugin
+ywmaa_ui/src/ui/
+  ui_types.h          UI_BOX, sizes, styles, events
+  ui_core.{h,c}       IDs, box pool, tree building, pruning, interaction
+  ui_layout.{h,c}     flexbox-subset layout; no renderer or platform includes
+  ui_widgets.{h,c}    ui_button, ui_label, ui_checkbox, ...
+  ui_text_layout.{h,c} shaping, measuring, line breaking
+  ui_text_edit.{h,c}  UTF-8 editing, selection, word movement
+  ui_paint.{h,c}      backend-independent 2D paint command list (UI_ROLE_CUSTOM)
+  ui_dock.{h,c}       binary split docking tree, resizable splitters, tabs, serialization
+  ui_graph.{h,c}      pan/zoom node graph, off-screen culling, bezier wires
+  ui_color_picker.{h,c} RGB/HSV picker, inline or in a window
+  ui_font.{h,c}       TrueType and bitmap glyphs in atlas pages, through UI_HOST_API
+  ui_common.{h,c}     fills the common widgets table with ui_* widgets
+  ui_draw.{h,c}       box tree -> batched quads (RENDERED)
+  ui_html.{h,c}       diff -> command buffer (HTML, YPLATFORM_WEB only)
+web/ui_dom.js         reads the command buffer, owns DOM nodes
+```
+
+Follow the naming rules in `Readme.MD`: `STRUCT_NAMES`, `E_ENUM_NAMES`, `snake_case` functions, `YAPI` on public functions, and `//START` / `//END` blocks. Only the UI host is registered in `systems_manager`.
+
+### Core data
+
+This is the original sketch. The current definitions are in `ui_types.h`.
+
+```c
+typedef u64 UI_ID;
+
+typedef enum E_UI_ROLE {        // meaning: drives the HTML tag and accessibility
+    UI_ROLE_NONE,               // <div>
+    UI_ROLE_TEXT,               // <span>
+    UI_ROLE_BUTTON,             // <button>
+    UI_ROLE_CHECKBOX,           // <input type="checkbox">
+    UI_ROLE_SLIDER,             // <input type="range">
+    UI_ROLE_TEXT_INPUT,         // <input type="text">
+    UI_ROLE_IMAGE,              // <img>
+    UI_ROLE_CUSTOM,             // <canvas>, painted from a UI_PAINT list
+    UI_ROLE_VIEWPORT            // transparent hole showing the engine canvas
+} E_UI_ROLE;
+
+typedef enum E_UI_BOX_FLAGS {   // behaviour and drawing
+    UI_BOX_FLAG_CLICKABLE  = 0x01,
+    UI_BOX_FLAG_FOCUSABLE  = 0x02,
+    UI_BOX_FLAG_SCROLL_X   = 0x04,
+    UI_BOX_FLAG_SCROLL_Y   = 0x08,
+    UI_BOX_FLAG_CLIP       = 0x10,
+    UI_BOX_FLAG_FLOATING   = 0x20,
+    UI_BOX_FLAG_DISABLED   = 0x40
+} E_UI_BOX_FLAGS;
+
+typedef enum E_UI_SIZE_KIND { UI_SIZE_FIXED, UI_SIZE_FIT, UI_SIZE_GROW } E_UI_SIZE_KIND;
+
+typedef struct UI_SIZE { E_UI_SIZE_KIND kind; f32 value; f32 min; f32 max; } UI_SIZE;
+
+typedef struct UI_BOX {
+    UI_ID id;
+    u32 parent, first_child, last_child, next_sibling;  // pool indices
+    u64 last_frame_touched;
+
+    E_UI_ROLE role;
+    u32 flags;
+    UI_SIZE size[2];            // x, y
+    UI_LAYOUT layout;           // axis, gap, padding, main/cross alignment, direction
+    UI_STYLE style;             // colours, border, radius, shadow, font, text align
+    const char* text;           // frame allocator; valid this frame only
+
+    // Retained between frames
+    f32 rect[4];                // from the last completed layout
+    f32 scroll[2];
+    f32 hot_t, active_t;        // animation 0..1
+    u64 property_hash;          // used by the HTML diff
+} UI_BOX;
+```
+
+Rules:
+
+- Boxes live in one fixed-capacity pool and refer to each other by index. Use a hashtable from `UI_ID` to index.
+- Strings and temporary data come from the frame allocator. Copy anything that must outlive the frame.
+- Boxes not touched in a frame are removed at the end of it.
+- `float_offset` is relative to the parent box, not the window. Anything placed from the pointer's position must not use it directly from inside a panel.
+- `ui_overlay_begin` / `ui_overlay_end` make a box in window coordinates that is drawn last, isn't clipped by any ancestor, and is ignored by the pointer. Tooltips use it. It is RENDERED-only: HTML panels use the browser's own tooltip.
+
+### IDs
+
+- An ID is the hash of the parent's ID plus the widget's label or explicit key.
+- `"Delete##row"` shows `Delete`, and hashes the whole string.
+- In loops, use `ui_push_id_u64(item_id)` / `ui_pop_id()`. Use a stable item ID, not the loop index, or state will jump when rows move.
+- A duplicate ID in one frame is an error, logged with the label.
+
+### API sketch
+
+```c
+ui_panel_begin("settings", &(UI_PANEL_CONFIG){ .backend = UI_BACKEND_AUTO });
+    ui_column_begin(&(UI_LAYOUT){ .gap = 8, .padding = 16 });
+        ui_label("Volume");
+        ui_slider("##volume", &settings->volume, 0.0f, 1.0f);
+        if (ui_button("Apply")) {
+            settings_apply(settings);
+        }
+    ui_column_end();
+ui_panel_end();
+```
+
+`UI_BACKEND_AUTO` means HTML for screen panels on web, and RENDERED everywhere else. XR and in-world panels must always be RENDERED.
+
+### Frame order
+
+1. `ui_host_system_update` calls each UI's `frame_begin`: read input and queued DOM events, then hit-test against **last frame's** rectangles.
+2. Application code builds the UI, from the game's `update` or a `LAYER` update.
+3. `ui_host_system_end_frame` calls each UI's `frame_end`: prune old boxes, run layout for RENDERED panels, and diff and flush HTML panels.
+4. The UI view draws the result.
+
+Step 3 must run after the game's `update` and before its `render`, so call it from `render_loop` in `engine.c`. `input_update` already runs at the end of the frame, which fits.
+
+Games and tools ask `ui_host_wants_pointer()` and `ui_host_wants_keyboard()` to ignore input that a UI has used.
+
+## 4. Layout: a strict subset of flexbox
+
+Every feature must work in both backends. **Don't add a native layout feature that has no direct CSS equivalent.**
+
+| Engine | CSS |
+|---|---|
+| Row / column | `display:flex; flex-direction:row` / `column` |
+| `FIXED(n)`, main axis | `flex: 0 0 <n>px` |
+| `FIT`, main axis | `flex: 0 0 auto` |
+| `GROW(w)`, main axis | `flex: <w> 1 0; min-width:0` (or `min-height:0`) |
+| `GROW`, cross axis | `align-self: stretch` |
+| `FIT`, cross axis | `align-self: flex-start` (or the parent's alignment) |
+| Gap, padding, min/max | the same properties |
+| Floating | `position:absolute`, with an anchor and offset |
+| Right-to-left | `direction: rtl`, which also reverses rows |
+
+All boxes use `box-sizing: border-box`, and borders take up layout space.
+
+Behaviour to match:
+
+- `FIT` on the main axis doesn't shrink. Text that should wrap inside a row must use `GROW`.
+- `FIT` on the cross axis is its natural size, limited to the available space.
+- `GROW` children share what remains after fixed and fit children and gaps, by weight, respecting min and max. The result is never below zero.
+- `GROW` inside a `FIT` parent on the main axis is ambiguous. Log a debug warning and treat it as `FIT` in **both** backends.
+
+Native passes:
+
+1. Fit widths, bottom-up.
+2. Grow widths, top-down.
+3. Wrap text at the final widths.
+4. Fit heights, bottom-up.
+5. Grow heights, top-down.
+6. Positions, top-down, including scroll offset and RTL mirroring.
+
+`ui_layout.c` takes text measurement as a function pointer, so tests can run it without a GPU or fonts.
+
+## 5. RENDERED backend
+
+- Produce one draw list per frame, in tree order, with floating boxes last.
+- Start with **batched quads in one dynamic vertex/index buffer**. This works with the existing `renderer_renderbuffer_draw`. Add instancing later, only if profiling justifies changing both renderers.
+- Break a batch only when the texture or scissor rectangle changes.
+- Use one shader for solid boxes, rounded corners, borders, shadows, images and glyphs. Compute box edges with a rounded-rectangle distance function in the fragment shader.
+- Add a new shader, such as `shader.builtin.uibox`, rather than changing `shader.builtin.ui`, which the debug console uses.
+- Write it once in WGSL. Both renderers use the same file: WebGPU loads it directly and Vulkan converts it to SPIR-V with naga at runtime. Use the `WEBGPU` and `VULKAN` preprocessor names where the two must differ.
+- Don't create GPU geometries, materials or buffers per box or per frame.
+- Give each frame in flight its own region of the dynamic buffer, so the CPU never overwrites data the GPU is reading.
+
+### Text
+
+- Put shaping behind one function: UTF-8 string and font in, positioned glyph run out. Measuring and drawing must use the same run.
+- First version: reuse `arabic_utils.h`, but resolve text into directional runs so mixed text and line breaks work.
+- Cache glyph runs by text, font, size and width. Replace the linear glyph search with a hashtable.
+- For scalable text, use `stbtt_GetCodepointSDF`, which needs no new dependency. **Done differently (M11):** normal sizes use exact glyphs, sizes from 48 pixels up use distance fields made in `ui_font.c`.
+- Known limit: presentation forms don't cover every Arabic font or mark position. If that becomes a problem, HarfBuzz plus SheenBidi can go behind the same function. That's the owner's decision, because it adds dependencies.
+
+## 6. HTML backend
+
+### Principles
+
+- **The engine owns state and the DOM mirrors it.** The browser temporarily owns hover, scroll position, selection, and text being edited.
+- **One JS call per frame at most.** C writes all changes to one command buffer, and JS reads it in one pass.
+- If nothing changed, make no call at all.
+
+### Commands and events
+
+```
+C -> JS:  CREATE(id, role)  REMOVE(id)  INSERT(id, parent, before)
+          SET_TEXT(id)  SET_LAYOUT(id)  SET_STYLE(id)  SET_VALUE(id)  SET_FLAGS(id)
+
+JS -> C:  CLICK(id)  VALUE_CHANGED(id, value)  TEXT_CHANGED(id, utf8)
+          FOCUS(id)  BLUR(id)  SUBMIT(id)
+```
+
+JS queues events, and C reads them in `frame_begin`. So `ui_button()` returns true on the frame after the DOM click.
+
+### Page structure
+
+- Keep the canvas. Add `<div id="ui-root">` above it, fixed to the viewport, with `pointer-events:none`. Interactive panels set `pointer-events:auto`.
+- Reset default browser styles in a base class, but keep a visible `:focus-visible` outline.
+- Expose theme values as CSS custom properties, so a page can restyle the UI without recompiling.
+- Give each element `data-ui-id`, and a debug label in debug builds.
+
+### Rules that prevent likely bugs
+
+- Set text with `textContent`, never `innerHTML`.
+- Don't write a value back to an input while it has focus or is composing (IME), unless the application changed the value itself.
+- Don't move a focused element in the DOM, because it loses focus.
+- `UI_ID` is 64-bit. Pass it to JS as two `u32` values or as a small integer handle, not as a JS number.
+- The build uses pthreads, so WASM memory is a `SharedArrayBuffer`. `TextDecoder` can't read shared memory, so copy the bytes first or use Emscripten's string helpers.
+- `ALLOW_MEMORY_GROWTH` is on, so don't cache typed-array views between frames.
+- Set `dir="auto"` on text unless a direction is given.
+- Don't read element sizes during a flush. If the application needs one, report it from a `ResizeObserver` for the next frame.
+- Use `transform` and `opacity` for animation.
+
+### Input on the page (`platform_web.c`)
+
+- Mousedown and wheel callbacks are on the canvas, not on the window, so HTML panels keep their own.
+- Mousemove and mouseup are on the window, so drags can finish outside the canvas. Coordinates are relative to the canvas.
+- Key-down events are ignored while an HTML text input has focus. Key-up events are still passed, so keys don't get stuck.
+
+## 7. Input and XR
+
+One pointer type, `UI_POINTER` in `ui_plugin.h`, serves mouse, touch and XR rays:
+
+```c
+typedef struct UI_POINTER {
+    u32 id;                     // stays the same while the pointer exists
+    E_UI_POINTER_TYPE type;     // mouse, touch, ray
+    Vector2 position;
+    u32 buttons;                // held down
+    Vector2 scroll;
+} UI_POINTER;
+```
+
+- A frame can have several. The host sends each to one UI, so two fingers can use two UIs, or one the UI and one the game.
+- Inside this UI, one pointer works the widgets at a time: the one that pressed first, until it is released. Dragging two sliders with two fingers is not supported.
+- Pen pressure, tilt and eraser are not in it yet: pen data still goes around the UI through `INPUT_PEN_SAMPLE`.
+
+- UI units are CSS pixels on web, and logical pixels times a scale factor on native.
+- Focus moves with Tab and arrow keys, and with a gamepad after step 15.1. RENDERED panels need this in the core; HTML panels get Tab from the browser.
+
+### Panels in the world
+
+Panels are UIs in the 3D world. They also work without a headset: on a PC or phone the mouse or a finger points at them.
+
+- **A panel is one more instance of a UI plugin**, so ours and Dear ImGui both work, next to a UI on the screen. `ui/ui_world_panel.h` is engine-free; `systems/ui_host_system` connects it to the camera, the controllers and the renderer.
+- **Building:** between `ui_world_panel_begin(panel)` and `ui_world_panel_end(panel)` the UI's own functions and `gui_*` build into the panel. A panel that isn't built this frame keeps its picture.
+- **Memory:** all instances of a plugin share fonts, glyph atlas, images, geometry and text scratch. A panel's geometry is used up before the next panel is built, so one buffer is enough. A panel's own part is its box tree (512 boxes unless its config says otherwise) and its picture.
+- **Drawn only when it changes:** the host compares the panel's draw data with the last one. Only a changed panel is copied and drawn to its picture again.
+- **In the scene:** the quads are drawn after tonemapping, in the UI's pass, so colours stay exact and white text doesn't glow. Their shader compares with the world's depth picture, so things in front hide a panel. The depth picture is only stored when a panel is visible. Limit: transparent things in front of a panel are drawn over by it.
+- **Pointers:** every controller is a pointer of its own (`UI_POINTER_TYPE_RAY`), and so are the mouse and fingers where no UI on the screen is. A press belongs to the panel it started on. The trigger presses, the thumbstick scrolls; while a ray is on a panel, the game shouldn't use them.
+- **Quad layers (step 6.4, not built):** a panel can be given to OpenXR as a layer of its own, which is sharper, but is drawn over everything. `UI_WORLD_PANEL_CONFIG.xr_layer` exists and does nothing yet.
+- **Limits:** a ray hits a panel also through a wall. Only a panel's front is shown and can be used. At most 64 panels.
+
+## 8. Complex tools (reference target: My-Touch)
+
+[My-Touch](https://github.com/ywmaa/My-Touch) is the stress test: a painting app with dockable panels, a layer tree, a node graph, curve and gradient editors, colour pickers, rulers and touch/pen support. The system should be able to hold a UI like that. This needs the following beyond basic widgets.
+
+### Custom-drawn widgets
+- `UI_ROLE_CUSTOM` takes a `UI_PAINT` list: lines, beziers, filled shapes, gradients, images and text. It receives raw pointer events in local coordinates.
+- RENDERED turns the list into geometry. HTML replays the same list on a `<canvas>` with the 2D API, only when its hash changes.
+- Curve editors, gradients, rulers, colour wheels and node wires use this.
+- Custom boxes need an accessible label and keyboard handling written by hand, even on HTML.
+
+### Viewports
+- `UI_ROLE_VIEWPORT` reserves a rectangle where the engine draws the document or a 3D preview.
+- RENDERED draws a render-target texture there. HTML leaves the box transparent, so the main canvas behind it shows through. Report its rectangle to C through `ResizeObserver`.
+- Small extra previews over HTML panels can't show through that hole. Copy those to a small `<canvas>` or make that panel RENDERED.
+
+### Interaction
+- Pointer capture: a pressed box keeps the pointer until release, even outside its rectangle.
+- Drag and drop with a typed payload, a preview and drop targets, owned by the core. Don't use the browser's HTML5 drag API.
+- Popups, menus and modals: layer order, outside-click dismissal, focus trap and restore, and flipping at screen edges.
+- Undo belongs to the application's command system. Widgets report edit begin, change and commit, so one slider drag is one undo step.
+
+### Docking
+- Split, tab, resize and float, with a serialisable layout. Tabs are dragged to other panes, to the sides of panes, or out into a window (`ui_dock_render_ex`). The tree of splits is data owned by the application and drawn with normal boxes.
+
+### Large content
+- Virtualise long lists and trees: build only the visible rows.
+- The node graph is a pan/zoom container. Skip off-screen nodes, and draw all wires in one custom layer.
+
+### Pen input
+- On web, Pointer Events bring pressure, tilt and `getCoalescedEvents()`, through a small JS listener. Native platforms only make samples from the mouse so far, see [roadmap-input.md](roadmap-input.md).
+- Send brush input directly to the tool, with every sample and its timestamp. Don't reduce it to one position per UI frame.
+
+### Idle rendering
+- `engine_idle_rendering_set` sleeps until there is input or an `engine_request_redraw`.
+- The UI asks for frames itself: all the time while a transition runs, and once for each caret blink (`ui_next_frame_delay`, `UI_HOST_API.redraw_request`, `ui_host_system_needs_frame`).
+
+## 9. Plugins: an optional, replaceable UI
+
+**Status: built (M9, M10).** The UI is a plugin, like the renderer, so a project can choose:
+
+| Setup | Example |
+|---|---|
+| No UI | Dedicated server, robot controller, headless AI training |
+| This UI only | Games, apps, web |
+| Another UI only | A tool written with Dear ImGui |
+| Several at once | Game UI made with this system, with an ImGui debug overlay on top |
+
+### How it differs from the renderer plugin
+
+There is one renderer, and the game never calls it directly. UIs differ on both counts: several can be active, and each has its own widget API. So a plugin has two parts:
+
+- **Required:** what every UI needs from an engine: lifecycle, input, drawing and a few services.
+- **Optional:** a table of common widgets, so the same code can build its UI with any plugin (see "Common widgets" below).
+
+The game can always call `ui_button` or `ImGui::Button` directly as well. A common API alone would reduce every UI to what they all share.
+
+```
+            game / tools
+     ui_button()     ImGui::Button()
+          |                |
+     [ywmaa_ui]       [imgui_ui]          optional plugins, zero or more
+          |                |
+          +--- UI_PLUGIN --+              lifecycle, input in, draw data out
+                  |
+              UI host                     always in the engine, very small
+           /      |       \
+       input   services   render view "ui" -> Vulkan / WebGPU
+```
+
+### Interface
+
+Defined in `engine/src/ui/ui_plugin.h`; the host is `engine/src/ui/ui_host.{h,c}`, and `systems/ui_host_system.{h,c}` connects it to the engine.
+
+```c
+typedef struct UI_PLUGIN {
+    u32 api_version;            // the host refuses a plugin built for another version
+    const char* name;
+    void* state;
+    b8 is_panel;                // set by the host: this instance is a panel in the world
+
+    b8 (*init)(struct UI_PLUGIN* self, const UI_HOST_API* host, const void* config);
+    void (*shutdown)(struct UI_PLUGIN* self);
+    void (*frame_begin)(struct UI_PLUGIN* self, const UI_FRAME_INPUT* input);
+    void (*frame_end)(struct UI_PLUGIN* self);
+    // What to draw this frame, or 0. A UI that shows itself (HTML) has nothing to draw.
+    const UI_DRAW_DATA* (*draw_data_get)(struct UI_PLUGIN* self);
+    u32 (*wants)(struct UI_PLUGIN* self);       // pointer, keyboard, Tab
+    b8 (*contains_point)(struct UI_PLUGIN* self, Vector2 point);  // who a new press belongs to
+    void (*keyboard_release)(struct UI_PLUGIN* self);
+    // Around a renderer rebuild or a Vulkan/WebGPU swap. UI state survives; GPU resources don't.
+    void (*gpu_release)(struct UI_PLUGIN* self);
+    b8 (*gpu_rebuild)(struct UI_PLUGIN* self);
+
+    const UI_COMMON_WIDGETS* common;  // 0: gui_* does nothing with this plugin
+} UI_PLUGIN;
+```
+
+- **`UI_HOST_API`** holds the services a UI may use: allocate, log, clipboard, create/update/destroy a texture, load font files, mouse cursor shape, request a redraw, and the on-screen keyboard or input method. A plugin uses these instead of including engine systems, so it can also run outside this engine.
+- **`UI_FRAME_INPUT`** is one frame's pointers (`UI_POINTER`, section 7), key and character events, size, scale and delta time. It must have several pointers from the start, because XR and multi-touch need them.
+- **`UI_DRAW_DATA`** is vertices, indices and a list of commands (texture handle, scissor, index range). It supports two vertex formats: `UI_VERTEX` for this UI's rounded boxes, and position + texture coordinate + colour, which is what ImGui produces. Textures are opaque handles, never `TEXTURE_MAP*`.
+
+### Common widgets
+
+There are two ways to build UI, and one screen can mix them:
+
+| | Common API (`gui_*`) | Direct API (`ui_*`, `ImGui::*`) |
+|---|---|---|
+| Works with | Any plugin that fills the table, or no UI | That one UI |
+| Offers | Basic widgets | Everything: exact layout, styling, docking, node graph, HTML output |
+| The game links | Only the engine | That UI's library |
+| Best for | Settings, debug panels, simple tools, engine code | Game UI, apps, the editor |
+
+```c
+if (gui_window_begin("Settings", &open)) {   // built by the plugin chosen for this code
+    gui_label("Volume");
+    gui_slider("##volume", &settings->volume, 0.0f, 1.0f);
+    if (gui_button("Apply")) settings_apply(settings);
+
+    if (gui_is("imgui")) {                   // direct calls in the middle of a common window
+        igPlotLines_FloatPtr(...);
+    }
+}
+gui_window_end();
+```
+
+- **How it works:** each `gui_*` function calls the current plugin's `UI_COMMON_WIDGETS` table. `gui_target_push("imgui")` / `gui_target_pop()` choose the plugin; the default comes from the config.
+- **Why the two fit together:** both UIs build every frame, leave values with the caller, and use `##` for hidden IDs.
+- **First set:** window, row, label, wrapped text, button, checkbox, slider, text input, dropdown, tabs, scroll area, tree item, tooltip, separator, image, push/pop ID.
+- **What gets in:** only widgets that every plugin can build with its own normal widgets. Sizes are hints. Anything more belongs in the direct API.
+- **Same content, not the same look.** ImGui has no flexbox, no Arabic shaping or right-to-left layout, and no HTML output. Text that needs those must use this UI.
+- **No UI:** with no plugin, `gui_window_begin` and every widget return false and change nothing. So a dedicated server can use the same game code with `-Dui=none`.
+
+### Rules
+
+- **Loading:** the engine loads plugins by name from the application's config, or from `--ui=ywmaa,imgui` / `--ui=none`, and keeps them loaded while the game library hot-reloads. The game links the UI libraries whose widgets it calls. On web and on targets without dynamic libraries, plugins are compiled in and listed in a table. A library that is already loaded is used again, never loaded a second time from another folder: the game and the engine must share one instance.
+- **Leaving it out:** a build option (`-Dui=ywmaa`, `imgui`, `ywmaa,imgui` or `none`; default `ywmaa`) leaves out the other plugins, and their shaders and fonts. It defines `YUI_YWMAA` and `YUI_IMGUI`. Code that uses only `gui_*` still builds and does nothing. Code that calls `ui_*` or ImGui directly needs those switches.
+- **No UI costs nothing:** with no plugins, the host does no work per frame. The "ui" render view still exists, because it also draws the game's own quads, such as a logo.
+- **Order:** plugins have a layer order. Drawing goes from bottom to top, and input from top to bottom. When the pointer is over a UI, the ones below it get none. A press stays with the UI it started in until release, and no other UI sees it. A press on no UI is the game's, and no UI sees it.
+- **Keyboard:** only one UI has keyboard focus at a time. Taking it in one clears it in the others, and so does a press anywhere else.
+- **Game input:** the game and keymaps ask the host (`ui_host_wants_pointer`, `ui_host_wants_keyboard`), never one particular UI.
+- **Several instances:** a plugin can run once on the screen and in any number of panels. Its functions build into the instance whose `frame_begin` was called last. Entry points are named after the plugin (`ywmaa_ui_create`), because web builds link everything into one program.
+- **HTML stays inside this UI's plugin.** It is one of its two backends, not a separate UI system.
+
+### Who benefits
+
+These are the use cases from [renderer-history.md](renderer-history.md), "Architectural Spinoffs".
+
+| Use case | Benefit |
+|---|---|
+| **Dedicated servers, headless simulation, AI training** | No UI code, fonts or memory at all. It completes `RENDER_SCENE`'s `attach_gpu = false`: no GPU and no UI. |
+| **Raspberry Pi / Jetson robots** | Headless in normal use. The same program can load a UI for a control screen or for debugging. |
+| **Microcontrollers (ESP32, Arduino)** | `ui_core` and `ui_layout` can be used as a library without the engine, with small fixed capacities and a software painter for small displays (M14). A UI made for microcontrollers, such as LVGL, can be used instead. |
+| **Networked games** | Client and server are built from the same game library, and only the client loads a UI. UI code written with `gui_*` does nothing on the server. |
+| **Apps (Telegram / Flutter class)** | An app can use only the UI and a 2D view, without the 3D passes. Native, GPU and HTML output stay behind one API. |
+| **Renderer rebuild and swap** | `gpu_release` / `gpu_rebuild` give every UI the same rule for surviving a rebuild, a backend swap or a lost device. |
+| **XR** | Panels use the same `UI_DRAW_DATA`, drawn to a texture, so an ImGui window can be an XR panel too. |
+| **Engine tools and AI tooling** | ImGui and its add-ons (plots, profilers) can be used for quick internal tools without entering the shipped game. |
+
+## 10. Plan
+
+Each step fits in one session. Finish and check it before starting the next, and finish a whole milestone before asking the owner to try it. Finished milestones are in [ui-history.md](ui-history.md).
+
+**Order:** 6.4, then M13, M14, M15.
+
+**Every step is also checked with:** the unit tests, the builds listed in "Building and checking" below, and both backends (engine-drawn and HTML), unless it says otherwise.
+
+### M6: Panels in the world
+| Step | |
+|---|---|
+| 6.1 Instances and host input | Done |
+| 6.2 Pictures and quads in the scene | Done |
+| 6.3 Rays and demo | Done, in a simulator |
+| **6.4 OpenXR quad layers** | **Next** |
+
+**Milestone done when:** the testbed's panels can be used in the owner's Quest 3S with a controller ray.
+
+#### 6.4 OpenXR quad layers
+- **Scope:** a panel with `xr_layer` is handed to OpenXR as a layer of its own. It gets a swapchain; its picture is copied there when it changed; its quad in the eyes is left out. A rebuild destroys and makes it again. If the runtime refuses, the panel is drawn in the eyes as now. Compare the colours of the two: the eyes look too bright now (see the notes).
+- **Files:** `platform_xr.{h,c}` (`platform_xr_frame_end` takes more layers), `vulkan_xr.{h,c}`, `render_device.h` or `renderer_types.inl` for the way there, `render_view_ui_panels.c`, `ui_world_panel.h`; a switch in `game_panels.c`.
+- **Done when:** in Monado, a panel with `xr_layer` is at the same place and size as without, is used the same way, isn't copied while nothing changes, and there are no validation messages from it.
+- **Along the way:** typing in a headset. Find out whether the Quest shows its keyboard for a panel's text field; it may need `oculus.software.overlay_keyboard` in `AndroidManifest.openxr.xml`.
+
+### M13: Layout and style
+**Milestone done when:** a settings screen adapts from a phone to a desktop window without code for each size, and looks the same on both backends.
+
+#### 13.1 Wrapping rows
+- **Scope:** rows whose children continue on the next line, with a gap between lines, right-to-left too (`flex-wrap`).
+- **Files:** `ui_types.h`, `ui_layout.c`, `ui_html.c`, `web/ui_dom.js`, `ui_layout_tests.c`.
+- **Done when:** tests cover fit, grow, min/max and wrapping text inside a wrapping row, and a row of buttons wraps at the same places on both backends for the same text widths.
+
+#### 13.2 Grid
+- **Scope:** columns of fixed, fit and weighted width, columns repeated as often as they fit (`repeat(auto-fill, minmax())`), and children over several columns. No named areas.
+- **Files:** as 13.1, plus `ui_widgets.{h,c}` for `ui_grid_begin`.
+- **Done when:** a form with labels and fields lines up on both backends, and a gallery changes its number of columns with the window.
+
+#### 13.3 Anchors for floating boxes
+- **Scope:** right, bottom and centre of the parent or window. Today there is an offset from the top left, plus `BELOW` and `BESIDE`.
+- **Files:** `ui_types.h` (`UI_LAYOUT`), `ui_layout.c`, `ui_html.c`, `web/ui_dom.js`, tests.
+- **Done when:** a badge stays at a button's top right corner and a dialog in the middle while the window is resized, on both backends.
+
+#### 13.4 Shadows and gradients
+- **Scope:** a box shadow and a two-colour gradient as background, in `UI_STYLE`. Popups and windows get a shadow.
+- **Files:** `ui_types.h`, `ui_draw.c`, `uibox_shader.wgsl`, `ui_html.c`, `web/ui_dom.js`. `UI_VERTEX` is part of the plugin interface: raise `UI_PLUGIN_API_VERSION` if it changes.
+- **Done when:** both backends look alike side by side, and the stress test needs no more draw calls than before.
+
+#### 13.5 Styles and opacity for a subtree
+- **Scope:** `ui_theme_push` / `ui_theme_pop` instead of one global theme, and opacity for a box with everything in it. Engine-drawn, opacity multiplies every colour, so overlapping boxes show through each other; CSS doesn't do that. Say so, or draw such a box to a texture.
+- **Files:** `ui_widgets.{h,c}`, `ui_core.{h,c}`, `ui_draw.c`, `ui_html.c` (theme colours are CSS variables on the root today).
+- **Done when:** a light panel inside a dark screen works on both backends, with popups opened from it.
+
+#### 13.6 A settings screen for every size
+- **Scope:** rebuild the testbed's settings with 13.1 to 13.5, and fix what that shows.
+- **Files:** `game_ui.c`.
+- **Done when:** the milestone's check holds at 360×740 and 1920×1080, on both backends.
+
+### M14: Embedded
+**Milestone done when:** the M2 settings panel runs from the static library in a small window without a GPU, with its memory use reported, and then on a real board.
+
+#### 14.1 The UI without the engine
+- **Scope:** build `ui_core`, `ui_layout`, the widgets and text as a static library. They use the engine's `logger`, `ymemory`, `ystring`, `ymath`, `linear_allocator` and `input.h` (key codes); a small replacement for those is enough.
+- **Files:** `build.zig`, a new folder for the replacement, `ui_core.c`, `ui_text_layout.c`, `ui_widgets.c`.
+- **Done when:** the UI's unit tests also pass linked to that library instead of the engine, and the library has no undefined symbols of the engine.
+
+#### 14.2 Sizes and memory from the caller
+- **Scope:** every capacity set at compile time or in the config, in memory the caller provides. The defaults are far too big for a microcontroller: the draw list alone is 5 MiB (16,384 quads of four 80-byte vertices), plus 1 MiB of text scratch. A panel's 374 KB is the best so far.
+- **Files:** `ui_core.{h,c}`, `ui_draw.{h,c}`, `ui_text_history.h`, `ywmaa_ui_plugin_main.c`.
+- **Done when:** the M2 panel is built, laid out and drawn without any allocation after the start, and its memory use is printed and tested against a limit.
+
+#### 14.3 Bitmap fonts in the program
+- **Scope:** a tool that turns a `.fnt` or a TTF at one size into a C file; `ui_font` reads it without files.
+- **Files:** `ui_font.{h,c}`, a tool in `build.zig`.
+- **Done when:** the library shows English and Arabic with no file access and without `stb_truetype`.
+
+#### 14.4 Software painter
+- **Scope:** draws `UI_DRAW_DATA`, or the box tree directly, into a small RGB565 buffer, strip by strip, and only the parts that changed.
+- **Files:** new `ui_paint_software.{h,c}`, a small window or picture output to try it, tests that compare pixels.
+- **Done when:** the M2 panel at 320×240 looks like the GPU's version, and hovering a button only redraws the button.
+
+#### 14.5 On a board
+- **Scope:** the M2 panel on a real board with touch. Needs the owner's choice of board (section 11).
+- **Files:** a new example folder.
+- **Done when:** it runs there, with frame time and memory use written down here.
+
+### M15: Reach
+**Milestone done when:** the testbed's settings can be used with only a gamepad, and with a screen reader on web.
+
+#### 15.1 Gamepad focus
+- **Scope:** directional pad and stick move the focus, a button activates, another goes back, triggers change values or tabs. `ui_nav_action` exists, but nothing calls it. Gamepads work on Linux and web (`input_is_gamepad_button_just_pressed`); other platforms come with [roadmap-input.md](roadmap-input.md). The plugin interface needs navigation events, so that ImGui gets them too, and the game must not see the buttons a UI used. In HTML the page's own focus has to move.
+- **Files:** `ui_plugin.h`, `ui_host.{h,c}`, `ui_host_system.c`, `ui_core.c`, `imgui_ui_plugin_main.c`, `web/ui_dom.js`.
+- **Done when:** the testbed's settings, with dropdown, slider, tabs and scroll area, can be used with only a gamepad, on both backends.
+
+#### 15.2 Screen readers on web
+- **Scope:** `aria_label` isn't sent to the page at all today. Send it, with roles and states for tabs, trees, tables, menus, switches and custom canvases, and announce toasts.
+- **Files:** `ui_html.{h,c}`, `web/ui_dom.js`, the widgets that lack a role.
+- **Done when:** a screen reader reads name, role and state of every widget in the testbed's settings, and an automatic accessibility check of the page finds nothing serious.
+
+#### 15.3 Screen readers on desktop
+- **Scope:** a tree of roles, names and rectangles taken from the boxes, given to one platform first. Needs a decision (section 11).
+- **Files:** new files in the UI for the tree and in the platform layer, a call in `UI_HOST_API`.
+- **Done when:** a screen reader on that platform reads the testbed's settings and can press a button.
+
+#### 15.4 Localisation
+- **Scope:** a string table per language with placeholders and plural rules, changed while running. Widget IDs come from the whole label, also the part before `##`, so labels first need a way to give an ID that doesn't change with the text.
+- **Files:** new files in `engine/src/core` or the UI, `game_ui.c`.
+- **Done when:** the testbed's settings switch between English and Arabic, with correct Arabic plurals, and nothing loses focus or state.
+
+#### 15.5 Inspector
+- **Scope:** shows bounds, ID, label, size rules and style of the box under the pointer, and the tree.
+- **Files:** new `ui_inspector.{h,c}`, a key in the testbed.
+- **Done when:** it works on the testbed's own windows and on a panel, and costs nothing while closed.
+
+#### 15.6 Screenshot tests
+- **Scope:** current tests cover logic, not pixels. Draw a set of screens without a window and compare them with stored pictures, with a small tolerance.
+- **Files:** `test/`, `build.zig`; the software painter (14.4) makes it independent of the GPU.
+- **Done when:** a deliberately changed colour or corner fails the test and shows the difference as a picture.
+
+#### 15.7 Several OS windows
+- **Scope:** a floating tool window becomes a window of the system. First agree on the interface with whoever works on the platform layer, renderer (a swapchain per window) and input (events per window). Split it again then: it is more than one session.
+- **Files:** `platform.h`, one platform first (Linux), both renderers, `ui_host.{h,c}`, `ui_dock.c`.
+- **Done when:** a docked tab dragged out of the main window becomes its own window, works, and goes back.
+
+### Smaller, any time
+- **Node graph on web:** ctrl+wheel and touchpad pinches should zoom the graph, not the page. `web/ui_dom.js` needs `preventDefault` over widgets that zoom, and `ui_graph` should take `EVENT_CODE_TOUCHPAD_PINCH`.
+- Vibration for long presses and drops (`input_haptic`).
+- Files dropped on a widget.
+- Drag previews for HTML drag sources.
+- A resizable Notes window in the testbed.
+- After a click, HTML buttons and sliders keep keyboard focus. Whether they should give it back is open.
+- Input methods on X11, Windows and macOS: the UI's side is done, the platforms are steps in [roadmap-input.md](roadmap-input.md). Wayland, Android and the browser work.
+
+### Notes on Current Implementation
+- **Multi-context safety:** Widget drag state (scrollbar, window) and the virtualised-list stack live inside `UI_CONTEXT` (no file-scope mutable statics).
+- **HTML z-index tiers & popups:** `UI_BOX_FLAG_POPUP` and `UI_BOX_FLAG_MODAL` are forwarded to `ui_dom.js` (`data-ui-popup`, `data-ui-modal`). Z-index order: non-clickable custom overlay `1`, floating nodes `10`, windows/panels `50`, popups `200`, modals `300`. Popups anchored to their parent or the window (`float_anchor`) go in the browser's top layer instead, above every tier.
+- **Native pen/tablet input roadmap:** `INPUT_PEN_SAMPLE` and `input_process_pen_sample()` are in place. Web uses Pointer Events with `getCoalescedEvents()`; native currently synthesizes full-pressure mouse samples. The platform backends are steps in [roadmap-input.md](roadmap-input.md).
+- **Stencil clipping (deferred):** Clipping currently uses axis-aligned scissor on both Vulkan and WebGPU because `renderpass.builtin.ui` has no depth/stencil attachment and neither backend exposes stencil state yet. M6 didn't need it: panels are cut to their rounded corners by alpha. It waits until something needs clips that aren't rectangles.
+- **Labels are IDs:** a button whose label changes ("Show" / "Hide") is another widget each time and loses its press and focus. `"text##key"` doesn't help, because the whole string is hashed. Use a fixed label, or a box with a fixed key and a text inside.
+- **Several instances:** what instances share, such as the glyph atlas, may only be thrown away when `UI_FRAME_INPUT.frame_index` changes. `draw_data_get` is valid until any instance of the plugin begins or ends a frame.
+
+#### Panels and the renderer
+- **Pass order:** world → bloom → tonemapping, UI and panels in one pass. No other pass may come between tonemapping and the UI, and the viewport and scissor are set again before the UI draws.
+- **Depth:** the panel shader compares with the world's depth picture (`textureLoad`). It is stored only while a panel is visible, because that costs time on phones and headsets. Without a scene, the world view still runs when there are panels.
+- **Alpha:** UI pipelines blend alpha with ONE / ONE_MINUS_SRC_ALPHA on both renderers. Otherwise a panel's picture would have wrong alpha.
+- **`shader_system_use_by_id` skips a shader it believes is current**, also after a new pass began. WebGPU then stops with "Render pipeline must be set". `render_ui_draw.c` calls `renderer_shader_use` itself.
+- **Texture IDs:** the renderer's own pictures use IDs from 0x7B000000 (depth copies) and 0x7C000000 (panels), which the texture system never gives out.
+- **Coordinates:** matrices multiply row vectors (`v * m`). A panel's front looks along +Z of its orientation. In XR the tracking space starts at the engine's camera: world = tracking × inverse(view).
+- **Pointers:** a controller's pointer ID is 0xFFFFFF00 + hand. The trigger presses at 0.6 and releases at 0.35. A pressed ray stays with its panel, also outside it.
+- **Budget:** Sponza on the Quest 3S takes 16.4 ms with GPU culling, and 72 FPS needs 13.9 ms. Panels must stay cheap: no passes while nothing changes.
+
+#### Known problems
+- **Colours in XR are too bright**, for the UI and the scene: the eye images are sRGB, but the shaders write colours that are ready for the display. It belongs to the renderer.
+- **Validation messages in XR when a scene is loaded** ("VkDescriptorSet was destroyed or updated"): the second eye updates a set that the first eye uses in the same command buffer. It also happens with `--ui=none`, so panels don't cause it. It belongs to the renderer.
+- In XR the UI of the screen is drawn flat into both eyes. The testbed hides its windows while the panels are open.
+
+### Building and checking
+Run these inside `nix-shell`. `-Dui=ywmaa,imgui` builds both UIs, `-Dui=none` none.
+
+```sh
+zig build test -Dui=ywmaa,imgui
+zig build test install -Dui=none
+zig build -Dui=ywmaa,imgui -Dtarget=wasm32-emscripten
+zig build -Dui=ywmaa,imgui -Dtarget=x86_64-windows -Doptimize=ReleaseFast
+zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # true: for headsets
+./testbed --renderer=VULKAN|WEBGPU [--vulkan-legacy] --ui=ywmaa,imgui [--stress-rebuild=50]
+```
+
+In the testbed, R rebuilds the renderer and B swaps it. Do both with the changed UI visible.
+
+**XR without a headset** (Vulkan only), with Monado from nixpkgs:
+
+```sh
+QWERTY_ENABLE=1 XRT_DEBUG_GUI=1 XRT_COMPOSITOR_FORCE_XCB=1 monado-service
+XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --renderer=VULKAN --ui=ywmaa,imgui
+```
+
+- Both need the same `XDG_RUNTIME_DIR`, with a short path: Monado aborts with a "buffer overflow" if its socket's path is over about 100 characters.
+- Keys go to the "Monado!" window. Hold Ctrl for the left controller or Alt for the right one. Arrow keys turn it, the left mouse button is the trigger, and T, F, G, H move the thumbstick.
+- It pretends to be a Windows Mixed Reality controller, so it has no A/B/X/Y buttons.
+- One validation message about `VkPhysicalDeviceTimelineSemaphoreFeatures` at the start comes from Monado.
+
+## 11. Decisions for the owner
+
+1. **Shaping libraries.** Stay with the in-house Arabic code, or add HarfBuzz and SheenBidi. Needed for scripts such as Devanagari and Thai, and for full emoji support.
+2. **Dear ImGui: approved (2026-12-24).** Added in M10 as an optional plugin with the `cimgui` bindings, because a second real UI is the best test of the interface. It brings C++ into the repository, so it must stay out of builds that do not ask for it.
+3. **Milestone order: decided (2026-12-24).** M12 (widgets) came before M6 (XR). Then M13, M14, M15.
+4. **XR panels: decided (2026-12-24).** A panel is a separate instance of any UI plugin, with fonts and working memory shared to save memory.
+5. **Open: the board for step 14.5**, and its display.
+6. **Open: screen readers on desktop (step 15.3).** One API per platform, or a library such as AccessKit, which is a new dependency.
+
+Separate from this work: web builds request 1.5 GB of initial memory, which is likely to fail on many phones. It's worth lowering before promoting web tools.
+
+## 12. Instructions for Claude Code
+
+- Read this file and `Readme.MD` first, then confirm a finding in the code before building on it.
+- Take one step of section 10 at a time, with a short plan and tests in `test/src/ui/`.
+- Don't add dependencies without asking.
+- Keep `ui_core` and `ui_layout` free of renderer, platform and Emscripten includes.
+- Every feature must work in both backends, or be clearly marked as RENDERED-only.
+- Don't add calls from the engine to one particular UI. Go through the host.
+- If the design turns out to be wrong, say so and propose a change to this file instead of working around it silently.

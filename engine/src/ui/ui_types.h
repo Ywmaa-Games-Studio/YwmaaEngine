@@ -41,7 +41,8 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_DISABLED = 0x40,
     UI_BOX_FLAG_DRAGGABLE = 0x80,
     UI_BOX_FLAG_MODAL = 0x100,
-    UI_BOX_FLAG_POPUP = 0x200
+    UI_BOX_FLAG_POPUP = 0x200,
+    UI_BOX_FLAG_OVERLAY = 0x400  // drawn above everything and ignored by the pointer; see ui_overlay_begin
 } E_UI_BOX_FLAGS;
 
 typedef enum E_UI_AXIS {
@@ -173,6 +174,7 @@ typedef struct UI_INPUT {
     Vector2 pointer;
     b8 pointer_present;  // a mouse, or a touch that is down (or lifting this frame)
     b8 pointer_down;
+    b8 pointer_is_touch;  // a finger: dragging inside a scroll box scrolls it
     Vector2 scroll;      // wheel steps this frame; positive y scrolls content up
     f32 delta_time;      // seconds, for hover/press animations
 } UI_INPUT;

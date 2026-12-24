@@ -621,6 +621,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
     }
 
     ui_box_end();
+    context->last_box = (u32)(trigger - context->boxes);  // ui_tooltip goes on the trigger, not a menu item
     return changed;
 }
 
@@ -685,28 +686,45 @@ void ui_tooltip(const char* text) {
     ui_box_tooltip_set(target, text);
     if (ui_in_html_scope()) return;  // HTML renders native/DOM tooltip via OP_SET_TOOLTIP
     if (!ui_box_signal(target).hovered) return;
+    if (ui_popup_is_open(context->boxes[target->parent].id)) return;  // an open dropdown's menu is there
 
+    // Measured now rather than read from last frame, so it is placed right on its first frame.
+    const f32 max_width = 320.0f, pad_x = 8.0f, pad_y = 5.0f;
+    f32 font_size = g_theme.font_size * 0.88f;
+    f32 inset_x = (pad_x + g_theme.border_width) * 2.0f, inset_y = (pad_y + g_theme.border_width) * 2.0f;
+    Vector2 pointer = context->input.pointer;
+    f32 x = pointer.x + 12.0f, y = pointer.y + 16.0f;
     UI_BOX* root = ui_box_root();
-    f32 x = context->input.pointer.x + 12.0f;
-    f32 y = context->input.pointer.y + 16.0f;
-    if (root) {
-        if (x + 220.0f > root->rect.w && root->rect.w > 220.0f) x = root->rect.w - 220.0f;
-        if (y + 36.0f > root->rect.h && root->rect.h > 36.0f) y = context->input.pointer.y - 36.0f;
+    if (root && context->config.measure_text) {
+        void* user_data = context->config.measure_user_data;
+        u32 length = (u32)string_length(text);
+        f32 w = context->config.measure_text(user_data, text, length, font_size, 0.0f).x + inset_x;
+        if (w > max_width) w = max_width;
+        f32 h = context->config.measure_text(user_data, text, length, font_size, w - inset_x).y + inset_y;
+        if (x + w > root->rect.w) x = root->rect.w - w;
+        if (y + h > root->rect.h) y = pointer.y - h - 4.0f;  // no room below: above the pointer
+        if (x < 0.0f) x = 0.0f;
+        if (y < 0.0f) y = 0.0f;
     }
-    UI_BOX* tip = ui_box_begin("##tooltip", UI_BOX_FLAG_FLOATING);
+
+    u32 last_box = context->last_box;
+    UI_BOX* tip = ui_overlay_begin("##tooltip");
+    if (!tip) return;
+    tip->layout.axis = UI_AXIS_Y;  // a column, so long text wraps at max_width
     tip->layout.float_offset = (Vector2){{{x, y}}};
-    tip->layout.padding = (UI_EDGES){8.0f, 5.0f, 8.0f, 5.0f};
+    tip->layout.padding = (UI_EDGES){pad_x, pad_y, pad_x, pad_y};
+    tip->size[UI_AXIS_X].max = max_width;
     tip->style.background = g_theme.tooltip_bg;
     tip->style.border_color = g_theme.panel_border;
     tip->style.border_width = g_theme.border_width;
     tip->style.corner_radius = g_theme.corner_radius * 0.7f;
-    tip->size[UI_AXIS_X].max = 320.0f;
     UI_BOX* tip_text = ui_box_make(0, 0);
     tip_text->role = UI_ROLE_TEXT;
     tip_text->style.text_color = g_theme.text;
-    tip_text->style.font_size = g_theme.font_size * 0.88f;
+    tip_text->style.font_size = font_size;
     ui_box_text_set(tip_text, text);
-    ui_box_end();
+    ui_overlay_end();
+    context->last_box = last_box;
 }
 
 UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height, f32 viewport_height) {

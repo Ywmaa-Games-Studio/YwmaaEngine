@@ -259,9 +259,7 @@ b8 application_init(APPLICATION* application_instance) {
     }
     ui_text_position_set(&state->test_sys_text, Vector3_create(500, 550, 0));
 
-    if (!game_touch_controls_create(application_instance)) {
-        return false;
-    }
+    game_touch_controls_create(application_instance);
 
     // Load up some test UI geometry via opaque scene handle.
     Transform logo_transform = transform_create();
@@ -310,7 +308,6 @@ void application_shutdown(APPLICATION* application_instance) {
     // Destroy ui texts
     ui_text_destroy(&state->test_text);
     ui_text_destroy(&state->test_sys_text);
-    game_touch_controls_destroy(application_instance);
 
     debug_console_unload(&state->debug_console);
 }
@@ -459,11 +456,9 @@ b8 application_render(APPLICATION* application_instance, struct RENDER_PACKET* p
 
     // TODO: temp
     u32 text_count = 2;
-    // Room for the touch controls' texts.
-    UI_TEXT** texts = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(UI_TEXT*) * (text_count + 2));
+    UI_TEXT** texts = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(UI_TEXT*) * text_count);
     texts[0] = &state->test_text;
     texts[1] = &state->test_sys_text;
-    text_count += game_touch_controls_texts_get(application_instance, &texts[text_count]);
 
     f32 aspect = state->height > 0 ? (f32)state->width / (f32)state->height : 1.0f;
     if (!render_scene_build_packet(state->scene, state->world_camera, aspect, texts, text_count, ui_system_draw_list_get(), p_frame_data, packet)) {
@@ -491,8 +486,6 @@ void application_on_resize(APPLICATION* application_instance, u32 width, u32 hei
     // Move debug text to new bottom of screen.
     ui_text_position_set(&state->test_text, Vector3_create(20, state->height - 75, 0));
     // TODO: end temp
-
-    game_touch_controls_on_resize(application_instance, width, height);
 }
 
 void application_lib_on_unload(struct APPLICATION* application_instance) {

@@ -4,6 +4,9 @@
 
 #include <core/ystring.h>
 #include <core/engine.h>
+#include <core/event.h>
+#include <input/input.h>
+#include <systems/job_system.h>
 #include <math/ymath.h>
 #include <renderer/renderer_frontend.h>
 #include <renderer/render_scene.h>
@@ -87,6 +90,15 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
     UI_BOX* title = ui_label("Settings");
     title->style.font_size = 26.0f;
 
+    // Same as the L/U keys. Loading runs in the background, so the scene counts as loaded right away.
+    b8 scene_loaded = render_scene_is_world_loaded(state->scene);
+    b8 scene_loading = scene_loaded && !job_system_is_idle();
+    if (scene_loading) {
+        ui_label("Loading scene...");
+    } else if (ui_button(scene_loaded ? "Unload scene##scene" : "Load scene##scene")) {
+        event_fire(scene_loaded ? EVENT_CODE_DEBUG2 : EVENT_CODE_DEBUG1, 0, (EVENT_CONTEXT){0});
+    }
+
     const char* tabs[4] = {"General", "Graphics", "Widgets", "Tree"};
     ui_tabs("settings_tabs", &state->ui_tab, tabs, 4);
 
@@ -98,6 +110,10 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
                      "\xD9\x88\xD9\x8A\xD8\xA8\xD8\xAF\xD8\xA3 \xD9\x85\xD9\x86 \xD8\xA7\xD9\x84\xD9\x8A\xD9\x85\xD9\x8A\xD9\x86.");
         ui_paragraph("Mixed: the UI \xD9\x8A\xD8\xAF\xD8\xB9\xD9\x85 \xD8\xA7\xD9\x84\xD8\xB9\xD8\xB1\xD8\xA8\xD9\x8A\xD8\xA9 "
                      "and English \xD9\x81\xD9\x8A \xD9\x86\xD9\x81\xD8\xB3 \xD8\xA7\xD9\x84\xD8\xB3\xD8\xB7\xD8\xB1 2026.");
+
+        if (state->touch_controls.visible && !input_xr_active()) {
+            ui_paragraph("Outside the panel, drag on the left half of the screen to move and on the right half to look.");
+        }
 
         ui_label("Name");
         if (ui_text_input("name", state->ui_name, sizeof(state->ui_name)) & UI_TEXT_INPUT_SUBMITTED) {

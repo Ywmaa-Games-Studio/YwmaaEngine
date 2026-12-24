@@ -39,6 +39,8 @@ void ui_system_on_resized(u16 width, u16 height);
 
 // Framebuffer pixels per UI unit.
 YAPI f32 ui_system_scale_get(void);
+// True if the UI is at this framebuffer pixel. Use it when a finger lands, to not also move the camera.
+YAPI b8 ui_system_contains_pixel(f32 x, f32 y);
 
 // Ends the UI frame: prunes, lays out and builds the draw list.
 YAPI void ui_system_end_frame(void);

@@ -4,11 +4,13 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
+#include "math/ymath.h"
 
 #define UI_DEFAULT_MAX_BOXES 4096
 #define UI_DEFAULT_FRAME_MEMORY (1024 * 1024)
 #define UI_DEFAULT_PASTE_CAPACITY (64 * 1024)
 #define UI_SCROLL_STEP 48.0f    // UI units per wheel step
+#define UI_TOUCH_SCROLL_START 10.0f  // UI units a finger moves before a press becomes a scroll
 #define UI_ANIMATION_RATE 15.0f  // hot_t/active_t approach speed, per second
 
 static UI_CONTEXT* g_ui_context = 0;
@@ -328,6 +330,18 @@ UI_BOX* ui_box_root(void) {
     if (!context || !context->root) return 0;
     return &context->boxes[context->root];
 }
+
+UI_BOX* ui_overlay_begin(const char* label) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !context->in_frame || !context->root) return 0;
+    parent_push(context, context->root, context->boxes[context->root].id);
+    return ui_box_begin(label, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_OVERLAY);
+}
+
+void ui_overlay_end(void) {
+    ui_box_end();  // the overlay box
+    ui_box_end();  // the root pushed by ui_overlay_begin
+}
 //END Boxes
 
 //START Backends
@@ -391,26 +405,80 @@ static UI_ID active_modal_id(const UI_CONTEXT* context) {
     return UI_ID_NONE;
 }
 
+// The topmost opaque box at a point, as last drawn.
+static u32 box_at_point(const UI_CONTEXT* context, Vector2 point) {
+    UI_ID modal_id = active_modal_id(context);
+    for (u32 i = context->draw_order_count; i > 0; --i) {
+        const UI_DRAW_ITEM* item = &context->draw_order[i - 1];
+        const UI_BOX* box = &context->boxes[item->box];
+        if (item->box == context->root || box->id == UI_ID_NONE) continue;
+        if (modal_id != UI_ID_NONE && !is_in_subtree(context, item->box, modal_id)) continue;
+        if (!rect_contains(box->rect, point) || !rect_contains(item->clip, point)) continue;
+        if (box_is_opaque(box)) return item->box;
+    }
+    return UI_INDEX_NONE;
+}
+
+b8 ui_contains_point(Vector2 point) {
+    UI_CONTEXT* context = g_ui_context;
+    return context && box_at_point(context, point) != UI_INDEX_NONE;
+}
+
+// Boxes that use dragging themselves: sliders, text inputs, canvases, splitters, title bars.
+static b8 box_uses_drag(const UI_BOX* box) {
+    return (box->flags & UI_BOX_FLAG_DRAGGABLE) || box->role == UI_ROLE_SLIDER || box->role == UI_ROLE_TEXT_INPUT ||
+           box->role == UI_ROLE_CUSTOM;
+}
+
+// Turns a press into a scroll once a finger moves up or down far enough. What was pressed is then
+// released without a click.
+static void touch_scroll_update(UI_CONTEXT* context, u32 top, b8 down) {
+    Vector2 pointer = context->input.pointer;
+    if (!down || !context->input.pointer_is_touch) {
+        context->touch_scroll_id = UI_ID_NONE;
+        return;
+    }
+    if (context->press_started) {
+        context->touch_origin = pointer;
+        context->touch_last = pointer;
+        context->touch_scroll_id = UI_ID_NONE;
+        // Decided by what is under the finger when it lands.
+        for (u32 b = top; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+            const UI_BOX* box = &context->boxes[b];
+            if (box_uses_drag(box)) break;
+            if (box->flags & UI_BOX_FLAG_SCROLL_Y) {
+                context->touch_scroll_id = box->id;
+                break;
+            }
+        }
+        context->touch_scrolling = false;
+        return;
+    }
+    if (context->touch_scroll_id == UI_ID_NONE || context->scrollbar_drag_id != UI_ID_NONE) return;
+    if (!context->touch_scrolling) {
+        f32 dx = pointer.x - context->touch_origin.x, dy = pointer.y - context->touch_origin.y;
+        if (yabs(dy) < UI_TOUCH_SCROLL_START || yabs(dy) < yabs(dx)) {
+            context->touch_last = pointer;
+            return;
+        }
+        context->touch_scrolling = true;
+    }
+    u32 index = map_find(&context->map, context->touch_scroll_id);
+    if (index != UI_INDEX_NONE) {
+        context->boxes[index].scroll[UI_AXIS_Y] -= pointer.y - context->touch_last.y;  // layout clamps
+        // Holding the box itself keeps the pointer with the UI and cancels the click.
+        context->active_id = context->touch_scroll_id;
+        context->hot_id = UI_ID_NONE;
+    }
+    context->touch_last = pointer;
+}
+
 // Hit-tests the boxes as last drawn. The topmost opaque box under the pointer decides: the
 // nearest clickable box at or above it in the tree becomes hot, and the nearest scrollable one
 // takes the wheel.
 static void interaction_update(UI_CONTEXT* context) {
     const UI_INPUT* input = &context->input;
-    UI_ID modal_id = active_modal_id(context);
-    u32 top = UI_INDEX_NONE;
-    if (input->pointer_present) {
-        for (u32 i = context->draw_order_count; i > 0; --i) {
-            const UI_DRAW_ITEM* item = &context->draw_order[i - 1];
-            const UI_BOX* box = &context->boxes[item->box];
-            if (item->box == context->root || box->id == UI_ID_NONE) continue;
-            if (modal_id != UI_ID_NONE && !is_in_subtree(context, item->box, modal_id)) continue;
-            if (!rect_contains(box->rect, input->pointer) || !rect_contains(item->clip, input->pointer)) continue;
-            if (box_is_opaque(box)) {
-                top = item->box;
-                break;
-            }
-        }
-    }
+    u32 top = input->pointer_present ? box_at_point(context, input->pointer) : UI_INDEX_NONE;
 
     context->hot_id = UI_ID_NONE;
     for (u32 b = top; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
@@ -438,6 +506,7 @@ static void interaction_update(UI_CONTEXT* context) {
     b8 down = input->pointer_present && input->pointer_down;
     context->clicked_id = UI_ID_NONE;
     context->press_started = down && !context->pointer_was_down;
+    touch_scroll_update(context, top, down);
     if (context->press_started) {
         context->active_id = context->hot_id;
         // A press anywhere else takes keyboard focus away; a text input pressed takes it back.
@@ -500,7 +569,7 @@ static void draw_order_visit(UI_CONTEXT* context, u32 index, UI_RECT clip) {
 }
 
 // Tree order with floating boxes after everything else (like popups), each keeping the clip of
-// its ancestors. Floating boxes inside floating boxes come after those.
+// its ancestors. Floating boxes inside floating boxes come after those, and overlays come last.
 static void draw_order_build(UI_CONTEXT* context) {
     context->draw_order_count = 0;
     if (!context->root) return;
@@ -510,8 +579,13 @@ static void draw_order_build(UI_CONTEXT* context) {
         const UI_BOX* parent = &context->boxes[item.box];
         UI_RECT clip = child_clip(parent, item.clip);
         for (u32 c = parent->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
-            if (context->boxes[c].flags & UI_BOX_FLAG_FLOATING) draw_order_visit(context, c, clip);
+            u32 flags = context->boxes[c].flags;
+            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & UI_BOX_FLAG_OVERLAY)) draw_order_visit(context, c, clip);
         }
+    }
+    const UI_BOX* root = &context->boxes[context->root];
+    for (u32 c = root->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+        if (context->boxes[c].flags & UI_BOX_FLAG_OVERLAY) draw_order_visit(context, c, root->rect);
     }
 }
 

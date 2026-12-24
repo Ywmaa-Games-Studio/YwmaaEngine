@@ -152,6 +152,11 @@ typedef struct UI_CONTEXT {
     u32 dropped_type;
     u64 dropped_id;
     // Per-context widget state (so multiple contexts / XR panels never collide)
+    // Scrolling by dragging with a finger.
+    Vector2 touch_origin;   // where the finger landed
+    Vector2 touch_last;     // where it was last frame
+    UI_ID touch_scroll_id;  // the scroll box the finger landed in
+    b8 touch_scrolling;     // the finger moved far enough to scroll it
     UI_ID scrollbar_drag_id;
     f32 scrollbar_grab_offset;
     UI_ID window_drag_id;
@@ -219,6 +224,11 @@ YAPI void ui_box_text_set_n(UI_BOX* box, const char* text, u32 length);
 // The live box with this ID, or 0.
 YAPI UI_BOX* ui_box_from_id(UI_ID id);
 YAPI UI_BOX* ui_box_root(void);
+// Starts a floating box in window coordinates (float_offset is from the window's top-left corner),
+// whatever box is being built now. It is drawn above everything, no ancestor clips it, and the
+// pointer ignores it and its children, so don't put interactive boxes inside. RENDERED only.
+YAPI UI_BOX* ui_overlay_begin(const char* label);
+YAPI void ui_overlay_end(void);
 //END Boxes
 
 //START Backends
@@ -261,6 +271,9 @@ YAPI b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id
 YAPI const UI_DRAG_PAYLOAD* ui_drag_active(void);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);
+// True if the UI is at this point (UI units), as last drawn. Unlike ui_wants_pointer, this works for a finger that
+// just landed.
+YAPI b8 ui_contains_point(Vector2 point);
 // Lets a backend that does its own hit-testing (HTML) report whether the pointer is over its UI.
 YAPI void ui_pointer_external_set(b8 wants_pointer);
 //END Interaction

@@ -57,6 +57,7 @@ typedef struct UI_SYSTEM_STATE {
     f32 wheel;           // steps since the last frame
     b8 touching;         // a finger was down last frame
     Vector2 last_touch;
+    b8 touch_press_latched; // the same for a finger
     b8 mouse_press_latched; // a left press arrived since the last frame, so a press and release inside one frame still clicks
     b8 frame_open;
     b8 html_enabled;
@@ -200,6 +201,12 @@ f32 ui_system_scale_get(void) {
     return state_ptr ? state_ptr->scale : 1.0f;
 }
 
+b8 ui_system_contains_pixel(f32 x, f32 y) {
+    if (!state_ptr) return false;
+    ui_context_set_current(&state_ptr->context);
+    return ui_contains_point((Vector2){{{x / state_ptr->scale, y / state_ptr->scale}}});
+}
+
 //START Events
 static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
     (void)sender;
@@ -208,6 +215,11 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
         state->wheel += (f32)context.data.i8[0];
     } else if (code == EVENT_CODE_BUTTON_PRESSED) {
         if (context.data.u16[0] == BUTTON_LEFT) state->mouse_press_latched = true;
+    } else if (code == EVENT_CODE_TOUCH_PRESSED) {
+        if (!state->touching && !state->touch_press_latched) {
+            state->touch_press_latched = true;
+            state->last_touch = (Vector2){{{(f32)context.data.i16[0] / state->scale, (f32)context.data.i16[1] / state->scale}}};
+        }
     } else if (code == EVENT_CODE_KEY_PRESSED || code == EVENT_CODE_KEY_REPEATED) {
         u16 key = context.data.u16[0];
         if (ui_wants_keyboard() || (key == KEY_TAB && ui_has_focusable())) {
@@ -283,6 +295,7 @@ b8 ui_system_init(u64* memory_requirement, void* memory, void* config) {
     event_register(EVENT_CODE_MOUSE_WHEEL, state, on_event);
     event_register(EVENT_CODE_RESIZED, state, on_event);
     event_register(EVENT_CODE_BUTTON_PRESSED, state, on_event);
+    event_register(EVENT_CODE_TOUCH_PRESSED, state, on_event);
     event_register(EVENT_CODE_KEY_PRESSED, state, on_event);
     event_register(EVENT_CODE_KEY_REPEATED, state, on_event);
     event_register(EVENT_CODE_KEY_CHAR, state, on_event);
@@ -298,6 +311,7 @@ void ui_system_shutdown(void* memory) {
     event_unregister(EVENT_CODE_MOUSE_WHEEL, state, on_event);
     event_unregister(EVENT_CODE_RESIZED, state, on_event);
     event_unregister(EVENT_CODE_BUTTON_PRESSED, state, on_event);
+    event_unregister(EVENT_CODE_TOUCH_PRESSED, state, on_event);
     event_unregister(EVENT_CODE_KEY_PRESSED, state, on_event);
     event_unregister(EVENT_CODE_KEY_REPEATED, state, on_event);
     event_unregister(EVENT_CODE_KEY_CHAR, state, on_event);
@@ -328,6 +342,14 @@ b8 ui_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
         input.pointer = state->last_touch;
         input.pointer_present = true;
         input.pointer_down = true;
+        input.pointer_is_touch = true;
+        state->touching = true;
+    } else if (state->touch_press_latched && !state->touching) {
+        // The finger landed and lifted since the last frame. Show the press now and the release next frame.
+        input.pointer = state->last_touch;
+        input.pointer_present = true;
+        input.pointer_down = true;
+        input.pointer_is_touch = true;
         state->touching = true;
     } else if (state->touching) {
         input.pointer = state->last_touch;
@@ -346,6 +368,7 @@ b8 ui_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     }
 
     state->mouse_press_latched = false;
+    state->touch_press_latched = false;
 
     ui_context_set_current(&state->context);
     ui_input_set(&input);

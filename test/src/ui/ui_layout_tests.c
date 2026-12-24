@@ -739,6 +739,70 @@ u8 ui_scrollbar_drag_holds_outside_strip() {
     return true;
 }
 
+// A scroll box full of buttons, for finger input. Returns the box and whether any button was clicked.
+static UI_BOX* build_touch_scroll_box(const UI_INPUT* input, b8* out_clicked) {
+    ui_input_set(input);
+    ui_begin_frame(400.0f, 300.0f);
+    UI_BOX* sc = ui_scroll_begin("touch_scroll", 100.0f);
+    for (u32 i = 0; i < 20; ++i) {
+        ui_push_id_u64(i);
+        if (ui_button("Row")) *out_clicked = true;
+        ui_pop_id();
+    }
+    ui_scroll_end();
+    ui_end_frame();
+    return sc;
+}
+
+u8 ui_touch_drag_scrolls() {
+    test_ui_begin(0);
+    b8 clicked = false;
+    UI_INPUT input = {0};
+    build_touch_scroll_box(&input, &clicked);
+    expect_to_be_true(ui_contains_point((Vector2){{{20.0f, 50.0f}}}));
+    expect_to_be_false(ui_contains_point((Vector2){{{20.0f, 250.0f}}}));
+
+    // Land on a button and drag up: the box scrolls with the finger and nothing is clicked.
+    input.pointer_present = true;
+    input.pointer_is_touch = true;
+    input.pointer_down = true;
+    input.pointer = (Vector2){{{20.0f, 80.0f}}};
+    build_touch_scroll_box(&input, &clicked);
+    input.pointer.y = 40.0f;
+    UI_BOX* sc = build_touch_scroll_box(&input, &clicked);
+    expect_float_to_be(40.0f, sc->scroll[UI_AXIS_Y]);
+    // Still scrolling, and still the UI's, after leaving the box.
+    input.pointer.y = 250.0f;
+    build_touch_scroll_box(&input, &clicked);
+    expect_to_be_true(ui_wants_pointer());
+    input.pointer_down = false;
+    sc = build_touch_scroll_box(&input, &clicked);
+    expect_float_to_be(0.0f, sc->scroll[UI_AXIS_Y]);
+    expect_to_be_false(clicked);
+
+    // A tap that barely moves is still a click.
+    input.pointer_down = true;
+    input.pointer = (Vector2){{{20.0f, 15.0f}}};
+    build_touch_scroll_box(&input, &clicked);
+    input.pointer.y = 18.0f;
+    build_touch_scroll_box(&input, &clicked);
+    input.pointer_down = false;
+    build_touch_scroll_box(&input, &clicked);
+    expect_to_be_true(clicked);
+
+    // A mouse drag does not scroll.
+    input.pointer_is_touch = false;
+    input.pointer_down = true;
+    input.pointer.y = 80.0f;
+    build_touch_scroll_box(&input, &clicked);
+    input.pointer.y = 20.0f;
+    sc = build_touch_scroll_box(&input, &clicked);
+    expect_float_to_be(0.0f, sc->scroll[UI_AXIS_Y]);
+
+    test_ui_end();
+    return true;
+}
+
 u8 ui_multi_context_isolation() {
     UI_CONFIG cfg = {.default_backend = UI_BACKEND_RENDERED};
     UI_CONTEXT ctx_a, ctx_b;
@@ -889,6 +953,72 @@ u8 ui_graph_sockets_and_grid() {
 }
 //END Interaction
 
+// A button with a tooltip, in a panel at an offset with a scrolled, clipping area inside.
+static const UI_BOX* build_tooltip_panel(Vector2 pointer, const char* text) {
+    UI_INPUT input = {.pointer = pointer, .pointer_present = true};
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    UI_BOX* panel = ui_box_begin("panel", UI_BOX_FLAG_FLOATING);
+    panel->layout.axis = UI_AXIS_Y;
+    panel->layout.float_offset = pointer.x > 400.0f ? (Vector2){{{600.0f, 500.0f}}} : (Vector2){{{100.0f, 80.0f}}};
+    UI_BOX* area = ui_box_begin("area", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
+    area->layout.axis = UI_AXIS_Y;
+    area->size[UI_AXIS_X] = UI_FIXED(200);
+    area->size[UI_AXIS_Y] = UI_FIXED(60);
+    area->scroll[UI_AXIS_Y] = 20.0f;
+    UI_BOX* button = ui_box_make("button", UI_BOX_FLAG_CLICKABLE);
+    button->size[UI_AXIS_X] = UI_FIXED(200);
+    button->size[UI_AXIS_Y] = UI_FIXED(200);
+    ui_tooltip(text);
+    expect_to_be_true(ui_last_box() == button);
+    ui_box_end();
+    ui_box_end();
+    // Made after the tooltip, but still drawn below it.
+    UI_BOX* later = ui_box_begin("later", UI_BOX_FLAG_FLOATING);
+    later->layout.float_offset = (Vector2){{{0.0f, 590.0f}}};
+    ui_box_end();
+    ui_end_frame();
+
+    u32 count = 0;
+    const UI_DRAW_ITEM* items = ui_draw_order_get(&count);
+    for (u32 i = 0; i < count; ++i) {
+        const UI_BOX* box = &g_test_context.boxes[items[i].box];
+        if (!(box->flags & UI_BOX_FLAG_OVERLAY)) continue;
+        expect_should_be(count - 2, i);  // last, with only its text after it
+        expect_float_to_be(800.0f, items[i].clip.w);  // not clipped by the scroll area
+        return box;
+    }
+    return 0;
+}
+
+u8 ui_tooltip_placement() {
+    test_ui_begin(0);
+    Vector2 pointer = {{{150.0f, 100.0f}}};
+    expect_to_be_true(build_tooltip_panel(pointer, "tip") == 0);  // nothing laid out yet
+    const UI_BOX* tip = build_tooltip_panel(pointer, "tip");
+    expect_to_be_true(tip != 0);
+    expect_float_to_be(162.0f, tip->rect.x);
+    expect_float_to_be(116.0f, tip->rect.y);
+
+    // Near the bottom-right corner, with text that wraps: inside the window, clear of the
+    // pointer, and still hovered on the next frames.
+    pointer = (Vector2){{{780.0f, 550.0f}}};
+    const char* text = "a long tooltip text that needs more than one line to fit";
+    build_tooltip_panel(pointer, text);
+    for (u32 i = 0; i < 3; ++i) {
+        tip = build_tooltip_panel(pointer, text);
+        expect_to_be_true(tip != 0);
+        const UI_BOX* tip_text = &g_test_context.boxes[tip->first_child];
+        expect_float_to_be(320.0f, tip->rect.w);
+        expect_to_be_true(tip_text->rect.w <= tip->rect.w);
+        expect_to_be_true(tip->rect.h > MOCK_LINE_HEIGHT * 2.0f);
+        expect_float_to_be(480.0f, tip->rect.x);
+        expect_float_to_be(546.0f, (tip->rect.y + tip->rect.h));
+    }
+    test_ui_end();
+    return true;
+}
+
 void ui_layout_register_tests() {
     test_manager_register_test(ui_layout_fixed_fit_grow, "UI layout: fixed, fit and grow");
     test_manager_register_test(ui_layout_grow_weights, "UI layout: grow weights");
@@ -904,10 +1034,12 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_core_wheel_scrolls, "UI core: wheel scrolls");
     test_manager_register_test(ui_core_focus_nav_and_animation, "UI core: focus nav and animation");
     test_manager_register_test(ui_core_capture_modal_edit, "UI core: capture, modal focus trap and edit hooks");
+    test_manager_register_test(ui_tooltip_placement, "UI tooltip: near the pointer, unclipped, inside the window");
     test_manager_register_test(ui_core_drag_and_drop, "UI core: drag and drop with typed payloads");
     test_manager_register_test(ui_dock_split_and_serialize, "UI dock: split, clamp and serialize round-trip");
     test_manager_register_test(input_pen_ring_buffer_test, "Input: coalesced pen sample buffer");
     test_manager_register_test(ui_graph_culling_test, "UI graph: off-screen node culling");
+    test_manager_register_test(ui_touch_drag_scrolls, "UI touch: dragging scrolls, tapping clicks, mouse is unchanged");
     test_manager_register_test(ui_scrollbar_drag_holds_outside_strip, "UI scrollbar: holds drag outside strip");
     test_manager_register_test(ui_multi_context_isolation, "UI core: widget state isolated per context");
     test_manager_register_test(ui_color_rgb_hsv_and_hex, "UI color picker: RGB/HSV and hex round-trip");

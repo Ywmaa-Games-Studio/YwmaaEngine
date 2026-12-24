@@ -87,6 +87,7 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     RENDER_BUFFER cube_indirect_buf;
     Vector4* cube_cpu_pos_scale;
     u32* cube_cpu_visible_indices;
+    u32 cube_cpu_list_count;
     u32 cube_allocated_count;
     u32 cube_slot_count;
     b8 cube_ready;
@@ -185,12 +186,15 @@ static b8 world_cube_stress_ensure(RENDER_VIEW_WORLD_INTERNAL_DATA* data, u32 re
 
     u64 inst_bytes = (u64)requested_count * sizeof(GPU_CUBE_INSTANCE);
     u64 vis_bytes = (u64)requested_count * sizeof(u32);
+    // With CPU culling, every window image needs its own list, because the GPU may still read the previous one.
+    // WebGPU orders buffer writes itself, and can't draw with a first instance other than 0.
+    data->cube_cpu_list_count = renderer_get_backend_api() == RENDERER_BACKEND_API_VULKAN ? slots : 1;
     u64 ubo_bytes = (u64)slots * 256u;
     u64 ind_bytes = (u64)slots * 256u;
 
     if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, inst_bytes, false, &data->cube_instances_ssbo) ||
         !renderer_renderbuffer_bind(&data->cube_instances_ssbo, 0) ||
-        !renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, vis_bytes, false, &data->cube_visible_indices_ssbo) ||
+        !renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, vis_bytes * data->cube_cpu_list_count, false, &data->cube_visible_indices_ssbo) ||
         !renderer_renderbuffer_bind(&data->cube_visible_indices_ssbo, 0) ||
         !renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, ubo_bytes, false, &data->cube_cull_ubo) ||
         !renderer_renderbuffer_bind(&data->cube_cull_ubo, 0) ||
@@ -1055,10 +1059,11 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                     data->cube_cpu_visible_indices[visible_count++] = i;
                 }
             }
-            RHI_DRAW_INDEXED_INDIRECT_COMMAND cmd = {36u, visible_count, 0u, 0, 0u};
+            u32 first_index = (cube_slot % data->cube_cpu_list_count) * data->cube_allocated_count;
+            RHI_DRAW_INDEXED_INDIRECT_COMMAND cmd = {36u, visible_count, 0u, 0, first_index};
             b8 ok = renderer_renderbuffer_load_range(&data->cube_indirect_buf, cube_indirect_offset, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND), &cmd);
             if (ok && visible_count > 0) {
-                ok = renderer_renderbuffer_load_range(&data->cube_visible_indices_ssbo, 0, (u64)visible_count * sizeof(u32), data->cube_cpu_visible_indices);
+                ok = renderer_renderbuffer_load_range(&data->cube_visible_indices_ssbo, (u64)first_index * sizeof(u32), (u64)visible_count * sizeof(u32), data->cube_cpu_visible_indices);
             }
             cubes_active = ok;
         }

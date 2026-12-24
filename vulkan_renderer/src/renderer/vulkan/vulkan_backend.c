@@ -10,6 +10,7 @@
 #include "vulkan_pipeline.h"
 #include "vulkan_mdi.h"
 #include "vulkan_xr.h"
+#include "vulkan_upload.h"
 
 #include "core/logger.h"
 #include "core/ystring.h"
@@ -374,12 +375,15 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
 
     // Create sync objects.
     context->image_available_semaphores = darray_reserve(VkSemaphore, context->swapchain.max_frames_in_flight);
-    context->queue_complete_semaphores = darray_reserve(VkSemaphore, context->swapchain.max_frames_in_flight);
+    context->queue_complete_semaphores = darray_reserve(VkSemaphore, VULKAN_MAX_SWAPCHAIN_IMAGES);
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+        VkSemaphoreCreateInfo semaphore_create_info = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        vkCreateSemaphore(context->device.logical_device, &semaphore_create_info, context->allocator, &context->queue_complete_semaphores[i]);
+    }
 
     for (u8 i = 0; i < context->swapchain.max_frames_in_flight; ++i) {
         VkSemaphoreCreateInfo semaphore_create_info = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         vkCreateSemaphore(context->device.logical_device, &semaphore_create_info, context->allocator, &context->image_available_semaphores[i]);
-        vkCreateSemaphore(context->device.logical_device, &semaphore_create_info, context->allocator, &context->queue_complete_semaphores[i]);
 
         // Create the fence in a signaled state, indicating that the first frame has already been "rendered".
         // This will prevent the application from waiting indefinitely for the first frame to render since it
@@ -420,6 +424,7 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     // Cold-cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     vkDeviceWaitIdle(context->device.logical_device);
+    vulkan_uploads_shutdown(context);
 
     // Destroy in the opposite order of creation.
 
@@ -460,14 +465,10 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
                 context->allocator);
             context->image_available_semaphores[i] = 0;
         }
-        if (context->queue_complete_semaphores[i]) {
-            vkDestroySemaphore(
-                context->device.logical_device,
-                context->queue_complete_semaphores[i],
-                context->allocator);
-            context->queue_complete_semaphores[i] = 0;
-        }
         vkDestroyFence(context->device.logical_device, context->in_flight_fences[i], context->allocator);
+    }
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+        vkDestroySemaphore(context->device.logical_device, context->queue_complete_semaphores[i], context->allocator);
     }
     darray_destroy(context->image_available_semaphores);
     context->image_available_semaphores = 0;
@@ -760,6 +761,15 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
         return false;
     }
 
+    // Everything stored per image (command buffer, uniforms, descriptors, object data) is written from here on,
+    // so the frame that used this image last has to be finished.
+    if (context->images_in_flight[context->image_index] != VK_NULL_HANDLE) {
+        result = vkWaitForFences(context->device.logical_device, 1, &context->images_in_flight[context->image_index], true, UINT64_MAX);
+        if (!vulkan_result_is_success(result)) {
+            PRINT_ERROR("vkWaitForFences error: %s", vulkan_result_string(result, true));
+        }
+    }
+
     // Begin recording commands.
     context->command_buffer_index = context->image_index;
     VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
@@ -810,13 +820,8 @@ b8 vulkan_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
 
     vulkan_command_buffer_end(command_buffer);
 
-    // Make sure the previous frame is not using this image (i.e. its fence is being waited on)
-    if (context->images_in_flight[context->image_index] != VK_NULL_HANDLE) {  // was frame
-        VkResult result = vkWaitForFences(context->device.logical_device, 1, &context->images_in_flight[context->image_index], true, UINT64_MAX);
-        if (!vulkan_result_is_success(result)) {
-            PRINT_ERROR("vkWaitForFences error: %s", vulkan_result_string(result, true));
-        }
-    }
+    // The frame's draws read what was uploaded while it was built.
+    vulkan_uploads_submit(context);
 
     // Mark the image fence as in-use by this frame.
     context->images_in_flight[context->image_index] = context->in_flight_fences[context->current_frame];
@@ -834,7 +839,7 @@ b8 vulkan_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
 
     // The semaphore(s) to be signaled when the queue is complete.
     submit_info.signalSemaphoreCount = 1;
-    submit_info.pSignalSemaphores = &context->queue_complete_semaphores[context->current_frame];
+    submit_info.pSignalSemaphores = &context->queue_complete_semaphores[context->image_index];
 
     // Wait semaphore ensures that the operation cannot begin until the image is available.
     submit_info.waitSemaphoreCount = 1;
@@ -864,7 +869,7 @@ b8 vulkan_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
         context,
         &context->swapchain,
         context->device.present_queue,
-        context->queue_complete_semaphores[context->current_frame],
+        context->queue_complete_semaphores[context->image_index],
         context->image_index);
 
 
@@ -1574,15 +1579,14 @@ void vulkan_renderer_texture_read_pixel(RENDERER_PLUGIN* plugin, TEXTURE* t, u32
     VkQueue queue = context->device.graphics_queue;
     vulkan_command_buffer_allocate_and_begin_single_use(context, pool, &temp_buffer);
 
-    // NOTE: transition to VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
-    // Transition the layout from whatever it is currently to optimal for handing out data.
+    // Render passes leave color targets in the attachment layout.
     vulkan_image_transition_layout(
         context,
         t->type,
         &temp_buffer,
         image,
         image_format,
-        VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
     // Copy the data to the buffer.
@@ -2884,10 +2888,14 @@ b8 vulkan_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
     VkSubpassDependency dependency = {0};
     dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
     dependency.dstSubpass = 0;
-    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dependency.srcAccessMask = 0;
-    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    // Attachments are shared by all frames: earlier frames have to be done writing and sampling them.
+    VkPipelineStageFlags attachment_stages =
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    dependency.srcStageMask = attachment_stages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    dependency.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dependency.dstStageMask = attachment_stages;
+    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     dependency.dependencyFlags = 0;
 
     // Render pass create.
@@ -3157,6 +3165,11 @@ void vulkan_buffer_destroy_internal(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buff
     if (buffer) {
         VULKAN_BUFFER* internal_buffer = (VULKAN_BUFFER*)buffer->internal_data;
         if (internal_buffer) {
+            // Frames in flight and uploads may still use it. Staging and read buffers were waited for by their user.
+            if (buffer->type != RENDERBUFFER_TYPE_STAGING && buffer->type != RENDERBUFFER_TYPE_READ) {
+                vulkan_uploads_submit(context);
+                vkDeviceWaitIdle(context->device.logical_device);
+            }
             if (internal_buffer->memory) {
                 vkFreeMemory(context->device.logical_device, internal_buffer->memory, context->allocator);
                 internal_buffer->memory = 0;
@@ -3365,8 +3378,13 @@ b8 vulkan_buffer_load_range(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 
 
     VULKAN_BUFFER* internal_buffer = (VULKAN_BUFFER*)buffer->internal_data;
     if (vulkan_buffer_is_device_local(plugin, internal_buffer) && !vulkan_buffer_is_host_visible(plugin, internal_buffer)) {
-        // NOTE: If a staging buffer is needed (i.e.) the target buffer's memory is not host visible but is device-local,
-        // create a staging buffer to load the data into first. Then copy from it to the target buffer.
+        // NOTE: If the target buffer's memory is not host visible but is device-local, the data goes through staging memory.
+        if ((buffer->type == RENDERBUFFER_TYPE_VERTEX || buffer->type == RENDERBUFFER_TYPE_INDEX) &&
+            vulkan_uploads_push(context, internal_buffer->handle, offset, size, data)) {
+            return true;
+        }
+
+        // Too large to batch: use a temporary staging buffer and wait for the copy.
 
         // Create a host-visible staging buffer to upload to. Mark it as the source of the transfer.
         RENDER_BUFFER staging;
@@ -3399,6 +3417,8 @@ b8 vulkan_buffer_load_range(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 
 static b8 vulkan_buffer_copy_range_internal(VULKAN_CONTEXT* context, VkBuffer source, u64 source_offset, VkBuffer dest, u64 dest_offset, u64 size) {
     // TODO: Assuming queue and pool usage here. Might want dedicated queue.
     VkQueue queue = context->device.graphics_queue;
+    // Earlier uploads may write the same buffers.
+    vulkan_uploads_submit(context);
     vkQueueWaitIdle(queue);
     // Create a one-time-use command buffer.
     VULKAN_COMMAND_BUFFER temp_command_buffer;
@@ -3905,6 +3925,19 @@ b8 vulkan_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELIN
 
         vkUpdateDescriptorSets(context->device.logical_device, write_count, writes, 0, 0);
     }
+
+    // Some buffers are shared by all frames: let earlier draws finish reading before they are written again.
+    vkCmdPipelineBarrier(
+        command_buffer->handle,
+        VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0);
 
     vkCmdBindPipeline(command_buffer->handle, VK_PIPELINE_BIND_POINT_COMPUTE, slot->pipeline);
     if (slot->binding_count > 0) {

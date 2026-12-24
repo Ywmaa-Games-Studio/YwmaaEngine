@@ -398,6 +398,39 @@ typedef struct VULKAN_COMPUTE_PIPELINE {
 
 #define VULKAN_TIMESTAMP_QUERIES_PER_FRAME (RHI_GPU_TIMING_SCOPE_COUNT * 2)
 
+// One per frame in flight, plus the one being recorded.
+#define VULKAN_UPLOAD_BATCH_COUNT (VULKAN_MAX_FRAMES_IN_FLIGHT + 1)
+#define VULKAN_UPLOAD_MAX_REGIONS 32
+
+/** @brief The bytes an upload writes. */
+typedef struct VULKAN_UPLOAD_REGION {
+    VkBuffer buffer;
+    u64 start;
+    u64 end;
+} VULKAN_UPLOAD_REGION;
+
+/** @brief Buffer copies that are submitted together, and the staging memory they read. */
+typedef struct VULKAN_UPLOAD_BATCH {
+    VkBuffer buffer;
+    VkDeviceMemory memory;
+    u64 memory_size;
+    u8* mapped;
+    u64 capacity;
+    u64 used;
+    VULKAN_COMMAND_BUFFER command_buffer;
+    VkFence fence;
+    b8 recording;
+    b8 submitted;
+    // Written since the last barrier.
+    u32 region_count;
+    VULKAN_UPLOAD_REGION regions[VULKAN_UPLOAD_MAX_REGIONS];
+} VULKAN_UPLOAD_BATCH;
+
+typedef struct VULKAN_UPLOADS {
+    VULKAN_UPLOAD_BATCH batches[VULKAN_UPLOAD_BATCH_COUNT];
+    u32 current;
+} VULKAN_UPLOADS;
+
 typedef struct VULKAN_CONTEXT {
     // The framebuffer's current width.
     u32 framebuffer_width;
@@ -432,7 +465,7 @@ typedef struct VULKAN_CONTEXT {
     // darray
     VkSemaphore* image_available_semaphores;
 
-    // darray
+    // darray, one per swapchain image, because presenting an image waits for it
     VkSemaphore* queue_complete_semaphores;
 
     u32 in_flight_fence_count;
@@ -458,6 +491,9 @@ typedef struct VULKAN_CONTEXT {
 
     /** @brief Indicates if multi-threading is supported by this device. */
     b8 multithreading_enabled;
+
+    /** @brief Uploads to device memory that are submitted together with the frame. */
+    VULKAN_UPLOADS uploads;
 
     /** @brief Pool of GPU samplers indexed by RHI_SAMPLER.id - 1. */
     VkSampler samplers[VULKAN_MAX_SAMPLERS];

@@ -3,6 +3,7 @@
 #include "vulkan_command_buffer.h"
 #include "vulkan_device.h"
 #include "vulkan_image.h"
+#include "vulkan_upload.h"
 #include "vulkan_utils.h"
 
 #include <core/logger.h>
@@ -442,6 +443,9 @@ b8 vulkan_xr_frame_end(VULKAN_CONTEXT* context) {
     }
 
     vulkan_command_buffer_end(command_buffer);
+
+    // The frame's draws read what was uploaded while it was built.
+    vulkan_uploads_submit(context);
 
     VK_CHECK(vkResetFences(context->device.logical_device, 1, &context->in_flight_fences[context->current_frame]));
 

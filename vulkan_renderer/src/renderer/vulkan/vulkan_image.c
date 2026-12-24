@@ -228,6 +228,25 @@ void vulkan_image_transition_state(
     vulkan_rhi_state_to_sync2(old_state, is_depth, &old_layout, &src_stage, &src_access);
     vulkan_rhi_state_to_sync2(new_state, is_depth, &new_layout, &dst_stage, &dst_access);
 
+    if (old_state == RHI_RESOURCE_STATE_UNDEFINED) {
+        // The old content is not needed, but the image is shared by all frames, so what earlier frames do with it has to end.
+        switch (new_state) {
+            case RHI_RESOURCE_STATE_COLOR_ATTACHMENT:
+                src_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                src_access = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+                break;
+            case RHI_RESOURCE_STATE_DEPTH_ATTACHMENT:
+                src_stage = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                src_access = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                break;
+            default:
+                src_stage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                src_access = VK_ACCESS_2_MEMORY_WRITE_BIT;
+                break;
+        }
+    }
+
     VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     if (is_depth) {
         aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -281,9 +300,9 @@ void vulkan_image_transition_layout(
 
     // Don't care about the old layout - transition to optimal layout (for the underlying implementation).
     if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
-        src_access2 = 0;
+        src_access2 = VK_ACCESS_2_MEMORY_WRITE_BIT;
         dst_access2 = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        src_stage2 = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+        src_stage2 = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;  // Earlier frames may still use the image.
         dst_stage2 = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     } else if (old_layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL && new_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
         src_access2 = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -295,10 +314,15 @@ void vulkan_image_transition_layout(
         dst_access2 = VK_ACCESS_2_SHADER_READ_BIT;
         src_stage2 = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
         dst_stage2 = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-    } else if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
-        src_access2 = 0;
+    } else if (old_layout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL && new_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+        src_access2 = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
         dst_access2 = VK_ACCESS_2_TRANSFER_READ_BIT;
-        src_stage2 = VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+        src_stage2 = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dst_stage2 = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    } else if (old_layout == VK_IMAGE_LAYOUT_UNDEFINED && new_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+        src_access2 = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        dst_access2 = VK_ACCESS_2_TRANSFER_READ_BIT;
+        src_stage2 = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;  // Earlier frames may still use the image.
         dst_stage2 = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     } else {
         PRINT_ERROR("unsupported layout transition!");

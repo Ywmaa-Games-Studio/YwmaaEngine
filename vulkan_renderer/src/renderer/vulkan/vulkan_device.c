@@ -624,7 +624,10 @@ void create_logical_device(VULKAN_CONTEXT* context){
     b8 force_legacy = engine_vulkan_legacy_get();
     VkPhysicalDeviceFeatures device_features = {0};
     device_features.samplerAnisotropy = VK_TRUE;  // Request anistrophy
-    device_features.multiDrawIndirect = (!force_legacy && context->device.features.multiDrawIndirect) ? VK_TRUE : VK_FALSE;
+    // Indirect draws store the object index in firstInstance.
+    device_features.drawIndirectFirstInstance = context->device.features.drawIndirectFirstInstance;
+    device_features.multiDrawIndirect =
+        (!force_legacy && context->device.features.multiDrawIndirect && device_features.drawIndirectFirstInstance) ? VK_TRUE : VK_FALSE;
     context->device.supports_multi_draw_indirect = (device_features.multiDrawIndirect == VK_TRUE);
 
     b8 portability_required = false;

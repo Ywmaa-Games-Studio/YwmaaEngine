@@ -109,6 +109,23 @@ if (gestures.tap_count == 2) { /* double tap at gestures.position */ }
 
 The Settings window's "Gestures" button opens a window to try them in.
 
+## Dropped files
+
+```c
+// In a listener for EVENT_CODE_FILES_DROPPED, or any time later:
+for (u32 i = 0; i < platform_dropped_file_count(); ++i) {
+    const char* path = platform_dropped_file_get(i);  // UTF-8, valid until the next drop
+}
+```
+
+- The event has the position and the number of files. Folders are paths too.
+- `EVENT_CODE_FILES_DRAGGED` comes while files are over the window, and when they leave it. `platform_file_drag_get` says where they are, to highlight what would take them.
+- On web, dropped files are copied into the page's own file system, and the next drop deletes them. Folders are left out there.
+- Windows reports only the drop, not the dragging. Android has no file drops.
+- Drops aren't part of recordings.
+
+The code is [platform_file_drop.h](../engine/src/platform/platform_file_drop.h).
+
 ## Text fields
 
 The engine's UI does this for its own text inputs. A text field made another way calls this every frame while it has keyboard focus, and passes 0 when no field has it:

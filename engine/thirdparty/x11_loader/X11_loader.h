@@ -205,6 +205,8 @@ typedef int (* PFN_xcb_get_property_value_length)(const xcb_get_property_reply_t
 typedef xcb_grab_pointer_cookie_t (* PFN_xcb_grab_pointer)(xcb_connection_t*, uint8_t, xcb_window_t, uint16_t, uint8_t, uint8_t, xcb_window_t, xcb_cursor_t, xcb_timestamp_t);
 typedef xcb_grab_pointer_reply_t* (* PFN_xcb_grab_pointer_reply)(xcb_connection_t*, xcb_grab_pointer_cookie_t, xcb_generic_error_t**);
 typedef xcb_void_cookie_t (* PFN_xcb_ungrab_pointer)(xcb_connection_t*, xcb_timestamp_t);
+typedef xcb_translate_coordinates_cookie_t (* PFN_xcb_translate_coordinates)(xcb_connection_t*, xcb_window_t, xcb_window_t, int16_t, int16_t);
+typedef xcb_translate_coordinates_reply_t* (* PFN_xcb_translate_coordinates_reply)(xcb_connection_t*, xcb_translate_coordinates_cookie_t, xcb_generic_error_t**);
 typedef xcb_void_cookie_t (* PFN_xcb_warp_pointer)(xcb_connection_t*, xcb_window_t, xcb_window_t, int16_t, int16_t, uint16_t, uint16_t, int16_t, int16_t);
 
 
@@ -307,6 +309,8 @@ extern PFN_xcb_get_property_value_length loader_xcb_get_property_value_length;
 extern PFN_xcb_grab_pointer loader_xcb_grab_pointer;
 extern PFN_xcb_grab_pointer_reply loader_xcb_grab_pointer_reply;
 extern PFN_xcb_ungrab_pointer loader_xcb_ungrab_pointer;
+extern PFN_xcb_translate_coordinates loader_xcb_translate_coordinates;
+extern PFN_xcb_translate_coordinates_reply loader_xcb_translate_coordinates_reply;
 extern PFN_xcb_warp_pointer loader_xcb_warp_pointer;
 
 #ifdef X11_DYNAMIC_LOAD_IMPLEMENTATION

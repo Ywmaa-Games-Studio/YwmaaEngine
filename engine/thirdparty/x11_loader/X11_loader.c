@@ -62,6 +62,8 @@ int x11_initialize(void)
 	loader_xcb_grab_pointer = (PFN_xcb_grab_pointer)dlsym(libxcb_module, "xcb_grab_pointer");
 	loader_xcb_grab_pointer_reply = (PFN_xcb_grab_pointer_reply)dlsym(libxcb_module, "xcb_grab_pointer_reply");
 	loader_xcb_ungrab_pointer = (PFN_xcb_ungrab_pointer)dlsym(libxcb_module, "xcb_ungrab_pointer");
+	loader_xcb_translate_coordinates = (PFN_xcb_translate_coordinates)dlsym(libxcb_module, "xcb_translate_coordinates");
+	loader_xcb_translate_coordinates_reply = (PFN_xcb_translate_coordinates_reply)dlsym(libxcb_module, "xcb_translate_coordinates_reply");
 	loader_xcb_warp_pointer = (PFN_xcb_warp_pointer)dlsym(libxcb_module, "xcb_warp_pointer");
 
 	void* libx11xcb_module = dlopen("libX11-xcb-1.so", RTLD_LAZY | RTLD_LOCAL);
@@ -144,6 +146,8 @@ PFN_xcb_get_property_value_length loader_xcb_get_property_value_length;
 PFN_xcb_grab_pointer loader_xcb_grab_pointer;
 PFN_xcb_grab_pointer_reply loader_xcb_grab_pointer_reply;
 PFN_xcb_ungrab_pointer loader_xcb_ungrab_pointer;
+PFN_xcb_translate_coordinates loader_xcb_translate_coordinates;
+PFN_xcb_translate_coordinates_reply loader_xcb_translate_coordinates_reply;
 PFN_xcb_warp_pointer loader_xcb_warp_pointer;
 
 #ifdef __GNUC__

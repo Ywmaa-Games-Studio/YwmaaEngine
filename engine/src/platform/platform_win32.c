@@ -15,8 +15,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <stdlib.h>
 #include "platform/platform_clipboard.h"
+#include "platform/platform_file_drop.h"
 #include "platform/platform_touch.h"
 
 typedef struct WIN32_HANDLE_INFO {
@@ -176,6 +178,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     } else {
         state_ptr->handle.hwnd = handle;
         display_scale = window_scale_get(handle);  // it may be on another screen than the main one
+        DragAcceptFiles(handle, TRUE);
     }
 
     // Show the window
@@ -718,6 +721,26 @@ static void raw_mouse_moved(HRAWINPUT handle) {
 }
 //END Mouse lock
 
+static void files_dropped(HDROP drop) {
+    POINT point = {0};
+    DragQueryPoint(drop, &point);
+    platform_files_drop_begin();
+    const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, 0, 0);
+    for (UINT i = 0; i < count; ++i) {
+        const UINT length = DragQueryFileW(drop, i, 0, 0);
+        wchar_t* wide = malloc(((size_t)length + 1) * sizeof(wchar_t));
+        char* path = malloc((size_t)length * 3 + 1);
+        if (wide && path && DragQueryFileW(drop, i, wide, length + 1)) {
+            const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, (int)length, path, (int)(length * 3), 0, 0);
+            platform_files_drop_add(path, (u32)bytes);
+        }
+        free(path);
+        free(wide);
+    }
+    DragFinish(drop);
+    platform_files_drop_finish((f32)point.x, (f32)point.y);
+}
+
 LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARAM l_param) {
     switch (msg) {
         case WM_INPUT:
@@ -823,6 +846,9 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             if (msg == WM_POINTERUP) platform_touch_released(id);
             return 0;
         }
+        case WM_DROPFILES:
+            files_dropped((HDROP)w_param);
+            return 0;
         case WM_SETFOCUS:
             input_process_focus_gained();
             return 0;

@@ -16,6 +16,7 @@
 #include "platform_linux.h"
 #include "platform/platform_touch.h"
 #include "../platform_clipboard.h"
+#include "../platform_file_drop.h"
 
 // Linux platform layer - coordinator for Wayland/X11 fallback
 #if defined(YPLATFORM_LINUX) && !defined(YPLATFORM_ANDROID)
@@ -714,6 +715,14 @@ typedef struct PLATFORM_STATE {
     xcb_atom_t atom_targets;
     xcb_atom_t atom_transfer;  // property on our window that pasted text arrives in
     b8 owns_clipboard;
+
+    // Files dragged onto the window (the Xdnd protocol)
+    xcb_atom_t atom_drag_enter, atom_drag_position, atom_drag_status, atom_drag_leave, atom_drag_drop, atom_drag_finished;
+    xcb_atom_t atom_drag_selection, atom_drag_copy, atom_drag_types, atom_uri_list;
+    xcb_atom_t atom_drop;  // property on our window that the list of files arrives in
+    xcb_window_t drag_source;  // the program they come from, 0: none
+    b8 drag_has_files;
+    f32 drag_x, drag_y;
     Cursor cursors[PLATFORM_CURSOR_COUNT];  // made on first use
     Cursor cursor_hidden;
 
@@ -1019,6 +1028,22 @@ b8 platform_x11_system_startup(
     platform_state->atom_targets = x11_atom(platform_state->handle.connection, "TARGETS");
     platform_state->atom_transfer = x11_atom(platform_state->handle.connection, "YWMAA_CLIPBOARD");
 
+    platform_state->atom_drag_enter = x11_atom(platform_state->handle.connection, "XdndEnter");
+    platform_state->atom_drag_position = x11_atom(platform_state->handle.connection, "XdndPosition");
+    platform_state->atom_drag_status = x11_atom(platform_state->handle.connection, "XdndStatus");
+    platform_state->atom_drag_leave = x11_atom(platform_state->handle.connection, "XdndLeave");
+    platform_state->atom_drag_drop = x11_atom(platform_state->handle.connection, "XdndDrop");
+    platform_state->atom_drag_finished = x11_atom(platform_state->handle.connection, "XdndFinished");
+    platform_state->atom_drag_selection = x11_atom(platform_state->handle.connection, "XdndSelection");
+    platform_state->atom_drag_copy = x11_atom(platform_state->handle.connection, "XdndActionCopy");
+    platform_state->atom_drag_types = x11_atom(platform_state->handle.connection, "XdndTypeList");
+    platform_state->atom_uri_list = x11_atom(platform_state->handle.connection, "text/uri-list");
+    platform_state->atom_drop = x11_atom(platform_state->handle.connection, "YWMAA_DROP");
+    // Tells other programs that files can be dropped here.
+    const u32 drag_version = 5;
+    loader_xcb_change_property(platform_state->handle.connection, XCB_PROP_MODE_REPLACE, platform_state->handle.window,
+                               x11_atom(platform_state->handle.connection, "XdndAware"), XCB_ATOM_ATOM, 32, 1, &drag_version);
+
     // Map the window to the screen
     loader_xcb_map_window(platform_state->handle.connection, platform_state->handle.window);
 
@@ -1111,6 +1136,95 @@ static void x11_clipboard_receive(PLATFORM_STATE* state, const xcb_selection_not
     free(reply);
 }
 //END X11 clipboard
+
+//START X11 files dragged onto the window
+static void x11_drag_answer(PLATFORM_STATE* state, xcb_atom_t type, u32 flags, xcb_atom_t action, b8 is_status) {
+    xcb_client_message_event_t message = {0};
+    message.response_type = XCB_CLIENT_MESSAGE;
+    message.format = 32;
+    message.window = state->drag_source;
+    message.type = type;
+    message.data.data32[0] = state->handle.window;
+    message.data.data32[1] = flags;
+    // A status has a rectangle here in which it needs no more positions; left empty, it gets them all.
+    message.data.data32[is_status ? 4 : 2] = action;
+    loader_xcb_send_event(state->handle.connection, 0, state->drag_source, XCB_EVENT_MASK_NO_EVENT, (const char*)&message);
+    loader_xcb_flush(state->handle.connection);
+}
+
+static void x11_drag_entered(PLATFORM_STATE* state, const u32* data) {
+    state->drag_source = data[0];
+    state->drag_has_files = false;
+    if (!(data[1] & 1)) {
+        for (u32 i = 2; i < 5; ++i) state->drag_has_files |= data[i] == state->atom_uri_list;
+        return;
+    }
+    // More than three types: the list is on the other window.
+    xcb_get_property_cookie_t cookie = loader_xcb_get_property(state->handle.connection, 0, state->drag_source, state->atom_drag_types, XCB_ATOM_ATOM, 0, 1024);
+    xcb_get_property_reply_t* reply = loader_xcb_get_property_reply(state->handle.connection, cookie, NULL);
+    if (!reply) return;
+    if (reply->format == 32) {
+        const xcb_atom_t* types = loader_xcb_get_property_value(reply);
+        const u32 count = (u32)loader_xcb_get_property_value_length(reply) / sizeof(xcb_atom_t);
+        for (u32 i = 0; i < count; ++i) state->drag_has_files |= types[i] == state->atom_uri_list;
+    }
+    free(reply);
+}
+
+// False when the message isn't about a drag.
+static b8 x11_drag_message(PLATFORM_STATE* state, const xcb_client_message_event_t* message) {
+    const u32* data = message->data.data32;
+    if (message->format != 32 || !message->type) return false;
+    if (message->type == state->atom_drag_enter) {
+        x11_drag_entered(state, data);
+        return true;
+    }
+    if (message->type != state->atom_drag_position && message->type != state->atom_drag_leave && message->type != state->atom_drag_drop) return false;
+    if (data[0] != state->drag_source || !state->drag_source) return true;
+
+    if (message->type == state->atom_drag_position) {
+        if (state->drag_has_files) {
+            // It comes in screen coordinates.
+            xcb_translate_coordinates_cookie_t cookie = loader_xcb_translate_coordinates(
+                state->handle.connection, state->screen->root, state->handle.window, (i16)(data[2] >> 16), (i16)(data[2] & 0xFFFF));
+            xcb_translate_coordinates_reply_t* reply = loader_xcb_translate_coordinates_reply(state->handle.connection, cookie, NULL);
+            if (reply) {
+                state->drag_x = (f32)reply->dst_x;
+                state->drag_y = (f32)reply->dst_y;
+                free(reply);
+            }
+            platform_files_dragged(state->drag_x, state->drag_y);
+        }
+        x11_drag_answer(state, state->atom_drag_status, state->drag_has_files ? 3 : 0, state->drag_has_files ? state->atom_drag_copy : XCB_ATOM_NONE, true);
+    } else if (message->type == state->atom_drag_drop && state->drag_has_files) {
+        // Answered by a SelectionNotify, handled in x11_drop_receive.
+        loader_xcb_convert_selection(state->handle.connection, state->handle.window, state->atom_drag_selection,
+                                     state->atom_uri_list, state->atom_drop, data[2]);
+        loader_xcb_flush(state->handle.connection);
+    } else {
+        if (message->type == state->atom_drag_drop) x11_drag_answer(state, state->atom_drag_finished, 0, XCB_ATOM_NONE, false);
+        platform_files_drag_ended();
+        state->drag_source = 0;
+    }
+    return true;
+}
+
+static void x11_drop_receive(PLATFORM_STATE* state, const xcb_selection_notify_event_t* notify) {
+    xcb_get_property_reply_t* reply = 0;
+    if (notify->property != XCB_ATOM_NONE) {
+        xcb_get_property_cookie_t cookie = loader_xcb_get_property(state->handle.connection, 1, state->handle.window, notify->property,
+                                                                   XCB_GET_PROPERTY_TYPE_ANY, 0, 0x1FFFFFFF);
+        reply = loader_xcb_get_property_reply(state->handle.connection, cookie, NULL);
+    }
+    const b8 received = reply && reply->format == 8;
+    if (state->drag_source) x11_drag_answer(state, state->atom_drag_finished, received ? 1 : 0, received ? state->atom_drag_copy : XCB_ATOM_NONE, false);
+    state->drag_source = 0;
+    platform_files_drop_begin();
+    if (received) platform_files_drop_add_uris(loader_xcb_get_property_value(reply), (u32)loader_xcb_get_property_value_length(reply));
+    platform_files_drop_finish(state->drag_x, state->drag_y);
+    free(reply);
+}
+//END X11 files dragged onto the window
 
 void platform_x11_clipboard_set(void) {
     if (state_ptr) x11_clipboard_set((PLATFORM_STATE*)state_ptr);
@@ -1236,8 +1350,10 @@ b8 platform_x11_pump_messages(void) {
                 case XCB_CLIENT_MESSAGE: {
                     cm = (xcb_client_message_event_t*)event;
 
+                    if (x11_drag_message(state, cm)) break;
+
                     // Window close
-                    if (cm->data.data32[0] == state->wm_delete_win) {
+                    if (cm->type == state->wm_protocols && cm->data.data32[0] == state->wm_delete_win) {
                         quit_flagged = true;
                     }
                 } break;
@@ -1250,7 +1366,9 @@ b8 platform_x11_pump_messages(void) {
                     x11_clipboard_answer(state, (xcb_selection_request_event_t*)event);
                 } break;
                 case XCB_SELECTION_NOTIFY: {
-                    x11_clipboard_receive(state, (xcb_selection_notify_event_t*)event);
+                    xcb_selection_notify_event_t* notify = (xcb_selection_notify_event_t*)event;
+                    if (notify->selection == state->atom_drag_selection) x11_drop_receive(state, notify);
+                    else x11_clipboard_receive(state, notify);
                 } break;
                 default:
                     // Something else
@@ -1647,9 +1765,15 @@ typedef struct WAYLAND_PLATFORM_STATE {
     struct wl_data_device* data_device;
     struct wl_data_offer* new_offer;  // the offer whose MIME types are being announced
     const char* new_offer_mime;
+    b8 new_offer_has_files;
     struct wl_data_offer* selection_offer;  // what the clipboard holds now (0: empty)
     const char* selection_mime;
     struct wl_data_source* own_source;      // set while this program owns the clipboard
+
+    // Files dragged onto the window
+    struct wl_data_offer* drag_offer;  // what is over the window, 0: nothing, or no files
+    u32 drag_action;                   // what the compositor settled on, 0: it can't be dropped
+    f32 drag_x, drag_y;
 } WAYLAND_PLATFORM_STATE;
 
 // Tells the engine the size in pixels, and the compositor how big that is shown.
@@ -2202,6 +2326,8 @@ static const struct wl_seat_listener seat_listener = {
 static const char* wayland_text_mimes[] = {"text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"};
 #define WAYLAND_TEXT_MIME_COUNT (sizeof(wayland_text_mimes) / sizeof(wayland_text_mimes[0]))
 
+#define WAYLAND_FILES_MIME "text/uri-list"
+
 static u32 wayland_mime_rank(const char* mime) {
     for (u32 i = 0; i < WAYLAND_TEXT_MIME_COUNT; ++i) {
         if (strcmp(mime, wayland_text_mimes[i]) == 0) return i;
@@ -2212,13 +2338,17 @@ static u32 wayland_mime_rank(const char* mime) {
 static void data_offer_handle_offer(void* data, struct wl_data_offer* offer, const char* mime) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     if (offer != state->new_offer) return;
+    if (strcmp(mime, WAYLAND_FILES_MIME) == 0) state->new_offer_has_files = true;
     u32 rank = wayland_mime_rank(mime);
     if (rank < WAYLAND_TEXT_MIME_COUNT && (!state->new_offer_mime || rank < wayland_mime_rank(state->new_offer_mime))) {
         state->new_offer_mime = wayland_text_mimes[rank];
     }
 }
 static void data_offer_handle_source_actions(void* data, struct wl_data_offer* offer, uint32_t actions) {}
-static void data_offer_handle_action(void* data, struct wl_data_offer* offer, uint32_t action) {}
+static void data_offer_handle_action(void* data, struct wl_data_offer* offer, uint32_t action) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (offer == state->drag_offer) state->drag_action = action;
+}
 static const struct wl_data_offer_listener data_offer_listener = {
     .offer = data_offer_handle_offer,
     .source_actions = data_offer_handle_source_actions,
@@ -2230,16 +2360,92 @@ static void data_device_handle_data_offer(void* data, struct wl_data_device* dev
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     state->new_offer = offer;
     state->new_offer_mime = 0;
+    state->new_offer_has_files = false;
     wl_data_offer_add_listener(offer, &data_offer_listener, state);
 }
-// Drag and drop isn't used: drop the offer.
+
+// What the other program writes. Free it. 0 when there is nothing.
+static char* wayland_offer_read(WAYLAND_PLATFORM_STATE* state, struct wl_data_offer* offer, const char* mime, u32* out_length) {
+    *out_length = 0;
+    int fds[2];
+    if (pipe(fds) != 0) return 0;
+    wl_data_offer_receive(offer, mime, fds[1]);
+    close(fds[1]);
+    WAYLAND_wl_display_flush(state->handle.display);
+
+    // The other program writes straight into the pipe. Wait up to a second at a time for it.
+    char* text = 0;
+    u32 length = 0, capacity = 0;
+    struct pollfd poll_fd = {fds[0], POLLIN, 0};
+    while (poll(&poll_fd, 1, 1000) > 0) {
+        if (length + 4096 > capacity) {
+            u32 grown_capacity = capacity ? capacity * 2 : 8192;
+            char* grown = realloc(text, (size_t)grown_capacity + 1);
+            if (!grown) break;
+            text = grown;
+            capacity = grown_capacity;
+        }
+        ssize_t got = read(fds[0], text + length, capacity - length);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) break;  // done (or failed)
+        length += (u32)got;
+    }
+    close(fds[0]);
+    if (text) text[length] = 0;
+    *out_length = length;
+    return text;
+}
+
+static void wayland_drag_end(WAYLAND_PLATFORM_STATE* state) {
+    if (state->drag_offer) wl_data_offer_destroy(state->drag_offer);
+    state->drag_offer = 0;
+    state->drag_action = 0;
+}
+static void wayland_drag_moved(WAYLAND_PLATFORM_STATE* state, wl_fixed_t x, wl_fixed_t y) {
+    if (!state->drag_offer) return;
+    state->drag_x = (f32)wl_fixed_to_double(x) * display_scale;
+    state->drag_y = (f32)wl_fixed_to_double(y) * display_scale;
+    platform_files_dragged(state->drag_x, state->drag_y);
+}
 static void data_device_handle_enter(void* data, struct wl_data_device* device, uint32_t serial, struct wl_surface* surface,
                                      wl_fixed_t x, wl_fixed_t y, struct wl_data_offer* offer) {
-    if (offer) wl_data_offer_destroy(offer);
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    wayland_drag_end(state);
+    if (!offer) return;
+    if (offer != state->new_offer || !state->new_offer_has_files) {
+        wl_data_offer_accept(offer, serial, NULL);
+        wl_data_offer_destroy(offer);
+        return;
+    }
+    state->drag_offer = offer;
+    wl_data_offer_accept(offer, serial, WAYLAND_FILES_MIME);
+    if (wl_data_offer_get_version(offer) >= WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION) {
+        wl_data_offer_set_actions(offer, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+    }
+    wayland_drag_moved(state, x, y);
 }
-static void data_device_handle_leave(void* data, struct wl_data_device* device) {}
-static void data_device_handle_motion(void* data, struct wl_data_device* device, uint32_t time, wl_fixed_t x, wl_fixed_t y) {}
-static void data_device_handle_drop(void* data, struct wl_data_device* device) {}
+static void data_device_handle_leave(void* data, struct wl_data_device* device) {
+    wayland_drag_end((WAYLAND_PLATFORM_STATE*)data);
+    platform_files_drag_ended();
+}
+static void data_device_handle_motion(void* data, struct wl_data_device* device, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    wayland_drag_moved((WAYLAND_PLATFORM_STATE*)data, x, y);
+}
+static void data_device_handle_drop(void* data, struct wl_data_device* device) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (!state->drag_offer) return;
+    u32 length;
+    char* text = wayland_offer_read(state, state->drag_offer, WAYLAND_FILES_MIME, &length);
+    // Finishing a drop that wasn't agreed on is a protocol error, which would close the program.
+    if (state->drag_action && wl_data_offer_get_version(state->drag_offer) >= WL_DATA_OFFER_FINISH_SINCE_VERSION) {
+        wl_data_offer_finish(state->drag_offer);
+    }
+    wayland_drag_end(state);
+    platform_files_drop_begin();
+    platform_files_drop_add_uris(text, length);
+    platform_files_drop_finish(state->drag_x, state->drag_y);
+    free(text);
+}
 static void data_device_handle_selection(void* data, struct wl_data_device* device, struct wl_data_offer* offer) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     if (state->selection_offer && state->selection_offer != offer) wl_data_offer_destroy(state->selection_offer);
@@ -2303,34 +2509,8 @@ void platform_wayland_clipboard_request(void) {
         clipboard_deliver_own();  // ours, or no system clipboard text
         return;
     }
-    int fds[2];
-    if (pipe(fds) != 0) {
-        clipboard_deliver("", 0);
-        return;
-    }
-    wl_data_offer_receive(state->selection_offer, state->selection_mime, fds[1]);
-    close(fds[1]);
-    WAYLAND_wl_display_flush(state->handle.display);
-
-    // The other program writes straight into the pipe. Wait up to a second at a time for it.
-    char* text = 0;
-    u32 length = 0, capacity = 0;
-    struct pollfd poll_fd = {fds[0], POLLIN, 0};
-    while (poll(&poll_fd, 1, 1000) > 0) {
-        if (length + 4096 > capacity) {
-            u32 grown_capacity = capacity ? capacity * 2 : 8192;
-            char* grown = realloc(text, (size_t)grown_capacity + 1);
-            if (!grown) break;
-            text = grown;
-            capacity = grown_capacity;
-        }
-        ssize_t got = read(fds[0], text + length, capacity - length);
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) break;  // done (or failed)
-        length += (u32)got;
-    }
-    close(fds[0]);
-    if (text) text[length] = 0;
+    u32 length;
+    char* text = wayland_offer_read(state, state->selection_offer, state->selection_mime, &length);
     clipboard_deliver(text ? text : "", length);
     free(text);
 }

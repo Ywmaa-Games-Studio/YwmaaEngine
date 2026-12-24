@@ -10,6 +10,7 @@
 #include "core/ymemory.h"
 #include "core/ystring.h"
 #include "platform/platform_clipboard.h"
+#include "platform/platform_file_drop.h"
 
 #include "data_structures/darray.h"
 
@@ -248,6 +249,42 @@ static void platform_update_watches(void);
     input_process_mouse_wheel((f32)-[event scrollingDeltaX] / step, (f32)[event scrollingDeltaY] / step);
 }
 
+//START Files dragged onto the window
+// In pixels from the top left, like the mouse.
+static NSPoint drag_position(id<NSDraggingInfo> sender) {
+    const NSPoint pos = [sender draggingLocation];
+    const CGFloat scale = state_ptr->handle.layer.contentsScale;
+    return NSMakePoint(pos.x * scale, state_ptr->handle.layer.drawableSize.height - pos.y * scale);
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return [self draggingUpdated:sender];
+}
+
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)sender {
+    const NSPoint pos = drag_position(sender);
+    platform_files_dragged((f32)pos.x, (f32)pos.y);
+    return NSDragOperationCopy;
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    platform_files_drag_ended();
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSArray<NSURL*>* urls = [[sender draggingPasteboard] readObjectsForClasses:@[[NSURL class]]
+                                                                       options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}];
+    platform_files_drop_begin();
+    for (NSURL* url in urls) {
+        const char* path = [url fileSystemRepresentation];
+        if (path) platform_files_drop_add(path, (u32)strlen(path));
+    }
+    const NSPoint pos = drag_position(sender);
+    platform_files_drop_finish((f32)pos.x, (f32)pos.y);
+    return [urls count] > 0;
+}
+//END Files dragged onto the window
+
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {}
 
 - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {}
@@ -444,6 +481,7 @@ b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
     // Setting window properties
     [state_ptr->window setLevel:NSNormalWindowLevel];
     [state_ptr->window setContentView:state_ptr->view];
+    [state_ptr->view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     [state_ptr->window makeFirstResponder:state_ptr->view];
     [state_ptr->window setTitle:@(typed_config->application_name)];
     [state_ptr->window setDelegate:state_ptr->wnd_delegate];

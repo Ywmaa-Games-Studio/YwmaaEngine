@@ -5,6 +5,8 @@
 #include <core/engine.h>
 #include <core/event.h>
 #include <input/input.h>
+#include <io/filesystem.h>
+#include <platform/platform_file_drop.h>
 #include <systems/job_system.h>
 #include <math/ymath.h>
 #include <renderer/renderer_frontend.h>
@@ -270,6 +272,34 @@ static void hud_build(TESTBED_GAME_STATE* state) {
     ui_box_end();
 }
 
+// Files dragged from a file manager onto the window.
+static void dropped_files_build(void) {
+    char text[512];
+    f32 x, y;
+    if (platform_file_drag_get(&x, &y)) {
+        string_format(text, "Files at %.0f, %.0f: let go to drop them", x, y);
+        ui_label(text);
+        return;
+    }
+    const u32 count = platform_dropped_file_count();
+    if (!count) return;
+    string_format(text, "%u dropped:", count);
+    ui_label(text);
+    for (u32 i = 0; i < count && i < 3; ++i) {
+        const char* path = platform_dropped_file_get(i);
+        FILE_HANDLE file;
+        u64 size = 0;
+        if (filesystem_open(path, FILE_MODE_READ, true, &file)) {
+            filesystem_size(&file, &size);
+            filesystem_close(&file);
+        }
+        string_format(text, "%.400s (%llu bytes)", path, (unsigned long long)size);
+        ui_push_id_u64(i);
+        ui_paragraph(text);
+        ui_pop_id();
+    }
+}
+
 static void settings_panel_build(TESTBED_GAME_STATE* state) {
     UI_BOX* panel = ui_panel_begin("settings", 0);
     panel->flags |= UI_BOX_FLAG_FLOATING;
@@ -318,6 +348,8 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
             string_format(greeting, "Hello, %s! (Enter pressed %u times)", state->ui_name, state->ui_name_submits);
             ui_paragraph(greeting);
         }
+
+        dropped_files_build();
 
         if (ui_checkbox("Dark theme", &state->ui_dark_theme)) {
             UI_THEME theme = state->ui_dark_theme ? ui_theme_default_dark() : ui_theme_default_light();

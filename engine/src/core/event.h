@@ -238,5 +238,22 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_KEYBOARD_INSET = 0x26,
 
+    /**
+     * @brief Files are being dragged over the window, or left it: platform_file_drag_get says which.
+     * Context usage:
+     * f32 x = context.data.f32[0];
+     * f32 y = context.data.f32[1];
+     */
+    EVENT_CODE_FILES_DRAGGED = 0x28,
+
+    /**
+     * @brief Files were dropped on the window. Read them with platform_dropped_file_get.
+     * Context usage:
+     * f32 x = context.data.f32[0];
+     * f32 y = context.data.f32[1];
+     * u32 count = context.data.u32[2];
+     */
+    EVENT_CODE_FILES_DROPPED = 0x29,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

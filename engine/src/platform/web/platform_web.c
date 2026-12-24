@@ -33,6 +33,7 @@
 #include "core/ythread.h"
 #include "core/ymutex.h"
 #include "platform/platform_clipboard.h"
+#include "platform/platform_file_drop.h"
 #include "platform/platform_touch.h"
 
 // Look the canvas up by this id: the page starts the module without a Module["canvas"].
@@ -273,6 +274,127 @@ void platform_clipboard_request_text(void) {
 }
 //END Web clipboard
 
+//START Web files dragged onto the page
+// The page gets the files' contents, not their paths: they are copied into its file system first.
+EM_JS(void, web_drop_init, (void), {
+    const drop = Module["ywDrop"] = { moved: false, inside: false, over_at: 0, x: 0, y: 0, ready: [], folder: 0 };
+    const has_files = (e) => e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+    // Without preventDefault the browser leaves the page and opens the file.
+    window.addEventListener("dragover", (e) => {
+        if (!has_files(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        drop.moved = true;
+        drop.inside = true;
+        drop.over_at = performance.now();
+        drop.x = e.clientX;
+        drop.y = e.clientY;
+    });
+    window.addEventListener("dragleave", (e) => {
+        // It also comes when moving from one element to another.
+        if (e.relatedTarget) return;
+        drop.moved = true;
+        drop.inside = false;
+    });
+    window.addEventListener("drop", async (e) => {
+        if (!has_files(e)) return;
+        e.preventDefault();
+        drop.moved = true;
+        drop.inside = false;
+        const x = e.clientX;
+        const y = e.clientY;
+        const items = Array.from(e.dataTransfer.items || []);
+        // Folders have no contents to read here.
+        const files = Array.from(e.dataTransfer.files).filter((file, i) => {
+            const entry = items.length === e.dataTransfer.files.length && items[i].webkitGetAsEntry ? items[i].webkitGetAsEntry() : null;
+            if (!entry || entry.isFile) return true;
+            console.warn("Dropped folders aren't supported on web: " + file.name);
+            return false;
+        });
+        const folder = "/dropped/" + (++drop.folder);
+        const paths = [];
+        for (const file of files) {
+            try {
+                const bytes = new Uint8Array(await file.arrayBuffer());
+                FS.mkdirTree(folder);
+                const path = folder + "/" + file.name;
+                FS.writeFile(path, bytes);
+                paths.push(path);
+            } catch (error) {
+                console.error("Can't read the dropped file " + file.name + ": " + error);
+            }
+        }
+        if (paths.length) drop.ready.push({ x: x, y: y, paths: paths, folder: folder });
+    });
+})
+
+// 1: moved, 2: left, 0: neither since the last call. In CSS pixels.
+EM_JS(int, web_drag_take, (f64* out_x, f64* out_y), {
+    const drop = Module["ywDrop"];
+    if (!drop) return 0;
+    // Browsers repeat dragover while files are held still, and may miss a cancelled drag's end.
+    if (drop.inside && performance.now() - drop.over_at > 1000) {
+        drop.inside = false;
+        drop.moved = true;
+    }
+    if (!drop.moved) return 0;
+    drop.moved = false;
+    HEAPF64[out_x >> 3] = drop.x;
+    HEAPF64[out_y >> 3] = drop.y;
+    return drop.inside ? 1 : 2;
+})
+
+// Bytes needed for the paths, each with its 0, or 0: nothing was dropped.
+EM_JS(int, web_drop_length, (void), {
+    const drop = Module["ywDrop"];
+    if (!drop || !drop.ready.length) return 0;
+    let length = 0;
+    for (const path of drop.ready[0].paths) length += lengthBytesUTF8(path) + 1;
+    return length;
+})
+
+// Also deletes the files of the drop before.
+EM_JS(void, web_drop_take, (char* out, u32 capacity, f64* out_x, f64* out_y), {
+    const drop = Module["ywDrop"];
+    const taken = drop.ready.shift();
+    for (const path of taken.paths) {
+        const written = stringToUTF8(path, out, capacity) + 1;
+        out += written;
+        capacity -= written;
+    }
+    HEAPF64[out_x >> 3] = taken.x;
+    HEAPF64[out_y >> 3] = taken.y;
+    if (drop.last) {
+        for (const path of drop.last.paths) {
+            try { FS.unlink(path); } catch (error) {}
+        }
+        try { FS.rmdir(drop.last.folder); } catch (error) {}
+    }
+    drop.last = taken;
+})
+
+static f32 web_pixels(f64 position, f64 canvas_start) {
+    return (f32)((position - canvas_start) * state_ptr->pixel_ratio);
+}
+
+static void web_drop_pump(void) {
+    f64 x, y;
+    const int moved = web_drag_take(&x, &y);
+    if (moved == 1) platform_files_dragged(web_pixels(x, state_ptr->canvas_left), web_pixels(y, state_ptr->canvas_top));
+    else if (moved == 2) platform_files_drag_ended();
+
+    const int length = web_drop_length();
+    if (length <= 0) return;
+    char* paths = malloc((size_t)length);
+    if (!paths) return;
+    web_drop_take(paths, (u32)length, &x, &y);
+    platform_files_drop_begin();
+    for (const char* path = paths; path < paths + length; path += strlen(path) + 1) platform_files_drop_add(path, (u32)strlen(path));
+    platform_files_drop_finish(web_pixels(x, state_ptr->canvas_left), web_pixels(y, state_ptr->canvas_top));
+    free(paths);
+}
+//END Web files dragged onto the page
+
 static E_KEYS translate_keycode(DOM_PK_CODE_TYPE keycode);
 typedef enum E_WEB_KEY_STATE {
     WEB_KEY_PRESSED = 0x02,
@@ -497,6 +619,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     // in web it is started already
     state_ptr = state;
     web_clipboard_init();
+    web_drop_init();
     // Get the canvas element
     PRINT_DEBUG("Web Platform system startup");
     canvas_fit(typed_config->width, typed_config->height);
@@ -540,6 +663,7 @@ void platform_system_shutdown(void* platform_state){
 
 b8 platform_pump_messages(void){
     web_clipboard_pump();
+    web_drop_pump();
     web_pen_pump();
     return true;
 }

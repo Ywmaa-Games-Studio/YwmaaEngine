@@ -453,6 +453,14 @@ static b8 import_obj_file(FILE_HANDLE* obj_file, const char* out_y_mesh_filename
                         &face.vertices[2].texcoord_index,
                         &face.vertices[2].normal_index);
                 }
+                // Faces before any usemtl go to a group without a material.
+                if (darray_length(groups) == 0) {
+                    MESH_GROUP_DATA new_group;
+                    new_group.faces = darray_reserve(MESH_FACE_DATA, 16384);
+                    darray_push(groups, new_group);
+                    material_names[0][0] = 0;
+                    current_mat_name_count = 1;
+                }
                 u64 group_index = darray_length(groups) - 1;
                 darray_push(groups[group_index].faces, face);
             } break;

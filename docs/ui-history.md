@@ -125,6 +125,12 @@ Checked in Monado's simulator, with both UIs:
   - **Tried with virtual gamepads:** Linux (Vulkan, and swapping to WebGPU and back from the gamepad), Brave, and an Android 14 phone with its on-screen keyboard. No real gamepad yet.
   - **Found on the way:** Enter opened a dropdown with a filter and chose an item at once; in HTML a dropdown opened by key started at its first item, not the chosen one; Gboard kept a gamepad's buttons while it was open, so on Android they no longer go to the input method first.
   - Unit tests: `test/src/ui/ui_nav_tests.c`, and `host_gamepad` in `ui_host_tests.c`.
+- [x] **15.2 Screen readers on web:** the page gets role, state and name of every widget, and toasts are announced. How it works: UISystem.md, section 6.
+  - **Checked** in headless Brave: the browser's accessibility tree has a name for every control in the testbed's settings and its other windows, and axe-core 4.10 finds nothing serious or critical, in the dark and the light theme. Left: a minor remark that a table row is a `<button>`, and the canvas is outside the page's landmarks.
+  - **Not checked:** a real screen reader (NVDA, Orca, TalkBack), the debug console, and text on translucent panels, whose contrast axe can't always work out.
+  - **Changed looks:** muted text has more contrast, and the chosen item of a list or table has a tinted background instead of the accent colour.
+  - **Found on the way:** in HTML a dropdown with a filter opened with blank rows, because the scroll position was sent before the rows.
+  - Unit tests: `ui_html_accessibility` and `ui_html_scroll_after_children` in `ui_html_tests.c`.
 
 ## The original problem list
 

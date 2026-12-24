@@ -36,6 +36,7 @@ void game_notes_build(GAME_NOTES_STATE* state) {
     ui_tabs("notes_tabs", &state->tab, tabs, GAME_NOTES_COUNT);
     ui_push_id_u64((u64)state->tab);  // every note keeps its own scroll position
     ui_text_area("note", state->notes[state->tab], GAME_NOTES_CAPACITY, 210.0f);
+    ui_accessible_name("Note");
     ui_pop_id();
 
     UI_BOX* numbers = ui_row_begin("numbers");

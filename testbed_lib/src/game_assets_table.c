@@ -61,7 +61,7 @@ void game_assets_table_build(GAME_ASSETS_TABLE_STATE* state, f32 height) {
         {"Size", 90.0f, true, UI_TEXT_ALIGN_END},
         {"Triangles", 100.0f, true, UI_TEXT_ALIGN_END},
         {"Path", 220.0f, false, UI_TEXT_ALIGN_START}};
-    UI_VLIST_RANGE rows = ui_table_begin("assets", &state->table, columns, 5, GAME_ASSET_COUNT, height);
+    UI_VLIST_RANGE rows = ui_table_begin("Assets##assets", &state->table, columns, 5, GAME_ASSET_COUNT, height);
     if (state->table.sort_changed) {
         g_sorting = &state->table;
         qsort(state->order, GAME_ASSET_COUNT, sizeof(u32), asset_compare);

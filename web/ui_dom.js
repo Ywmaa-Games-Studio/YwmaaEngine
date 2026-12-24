@@ -21,7 +21,7 @@ Module['uiDom'] = (function () {
 
     // E_UI_HTML_OP
     const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6, OP_SET_THEME = 7,
-          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13, OP_SET_RUNS = 14, OP_FOCUS = 15;
+          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13, OP_SET_RUNS = 14, OP_FOCUS = 15, OP_SET_ARIA = 16;
     // UI_HTML_CREATE_* bits, next to the role
     const CREATE_MULTILINE = 0x100, CREATE_NUMBER = 0x200;
     // E_UI_HTML_EVENT
@@ -43,6 +43,15 @@ Module['uiDom'] = (function () {
     const ANCHOR_SHIFT = 16, ANCHOR_BELOW = 1, ANCHOR_WINDOW = 2, ANCHOR_BESIDE = 3;
     // E_UI_ROLE
     const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6, ROLE_CUSTOM = 7, ROLE_VIEWPORT = 8;
+
+    // E_UI_ARIA -> the role. HIDDEN, STATUS and ALERT are not roles here: see setAria.
+    const ARIA_ROLES = ['', '', 'tablist', 'tab', 'combobox', 'listbox', 'option', 'menubar', 'menu', 'menuitem', 'tree', 'group', 'treeitem', 'grid', 'rowgroup',
+                        'row', 'columnheader', 'gridcell', 'radio', 'switch', 'progressbar', 'dialog', 'separator', '', ''];
+    const ARIA_HIDDEN = 1, ARIA_COMBO_BOX = 4, ARIA_MENU_ITEM = 9, ARIA_TREE_ITEM = 12, ARIA_GRID = 13, ARIA_ROW = 15, ARIA_COLUMN_HEADER = 16,
+          ARIA_PROGRESS = 20, ARIA_STATUS = 23, ARIA_ALERT = 24;
+    // E_UI_ARIA_STATE
+    const CAN_EXPAND = 0x01, EXPANDED = 0x02, CAN_SELECT = 0x04, SELECTED = 0x08, CAN_CHECK = 0x10, CHECKED = 0x20, MODAL = 0x40, SORTED_UP = 0x80,
+          SORTED_DOWN = 0x100, HAS_MENU = 0x200, HIGHLIGHTED = 0x400;
 
     const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]),input:not([disabled]):not([tabindex="-1"]),textarea:not([disabled]):not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])';
 
@@ -81,6 +90,7 @@ Module['uiDom'] = (function () {
 /* The browser doesn't count a gamepad as a keyboard. */
 #ui-root.ui-nav :focus { outline: 2px solid var(--ui-focus-ring); outline-offset: 2px; }
 .ui-link { cursor: pointer; }
+.ui-announcer { position: fixed; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ui-link:focus-visible { outline: 2px solid var(--ui-focus-ring); }
 .ui-number:not(:focus) { cursor: ew-resize; touch-action: pan-y; }
 .ui-checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; cursor: pointer; user-select: none; -webkit-user-select: none; }
@@ -102,7 +112,14 @@ Module['uiDom'] = (function () {
         document.head.appendChild(style);
         root = document.createElement('div');
         root.id = 'ui-root';
+        root.setAttribute('role', 'main');
         document.body.appendChild(root);
+        for (const role of ['status', 'alert']) {  // readers only notice what changes in one that was there before
+            announcers[role] = document.createElement('div');
+            announcers[role].className = 'ui-announcer';
+            announcers[role].setAttribute('role', role);
+            document.body.appendChild(announcers[role]);
+        }
         root.addEventListener('click', onClick);
         root.addEventListener('change', onChange);
         root.addEventListener('mousedown', onNumberMouseDown);
@@ -461,6 +478,107 @@ Module['uiDom'] = (function () {
         }
     }
 
+    //START Accessibility
+    const announcers = {};
+    let linksWanted = false, scrollStopsTimer = 0;
+
+    function setAttribute(el, name, value) {
+        if (value === null || value === '') el.removeAttribute(name);
+        else if (el.getAttribute(name) !== String(value)) el.setAttribute(name, value);
+    }
+
+    function announce(role, text) {
+        const line = document.createElement('div');
+        line.textContent = text;
+        announcers[role].appendChild(line);
+        setTimeout(() => line.remove(), 10000);
+    }
+
+    function setAria(handle, aria, state, index, count, name) {
+        const el = nodes[handle];
+        if (!el) return;
+        if (aria === ARIA_STATUS || aria === ARIA_ALERT) {
+            if (el._uiAnnounced !== name) announce(aria === ARIA_ALERT ? 'alert' : 'status', name);
+            el._uiAnnounced = name;
+            return;
+        }
+        const is = (can, on) => (state & can ? String((state & on) !== 0) : null);
+        let role = ARIA_ROLES[aria] || '';
+        if (aria === ARIA_MENU_ITEM && (state & CAN_CHECK)) role = 'menuitemcheckbox';
+        if (!role && name && (el.tagName === 'CANVAS' || el.classList.contains('ui-viewport'))) role = 'img';
+        if (el._uiNumber) role = 'spinbutton';
+        setAttribute(el, 'role', role);
+        setAttribute(el, 'aria-hidden', aria === ARIA_HIDDEN ? 'true' : null);
+        setAttribute(el, 'aria-expanded', is(CAN_EXPAND, EXPANDED));
+        setAttribute(el, 'aria-selected', is(CAN_SELECT, SELECTED));
+        setAttribute(el, 'aria-checked', is(CAN_CHECK, CHECKED));
+        setAttribute(el, 'aria-modal', state & MODAL ? 'true' : null);
+        setAttribute(el, 'aria-haspopup', state & HAS_MENU ? 'menu' : aria === ARIA_COMBO_BOX ? 'listbox' : null);
+        setAttribute(el, 'aria-sort', aria !== ARIA_COLUMN_HEADER ? null : state & SORTED_UP ? 'ascending' : state & SORTED_DOWN ? 'descending' : null);
+        setAttribute(el, 'aria-level', aria === ARIA_TREE_ITEM ? index : null);
+        setAttribute(el, 'aria-rowindex', aria === ARIA_ROW ? index : null);
+        setAttribute(el, 'aria-rowcount', aria === ARIA_GRID ? count : null);
+        if (aria === ARIA_PROGRESS) {
+            setAttribute(el, 'aria-valuemin', count ? 0 : null);
+            setAttribute(el, 'aria-valuemax', count || null);
+            setAttribute(el, 'aria-valuenow', count ? index : null);
+        }
+        el._uiHighlighted = (state & HIGHLIGHTED) !== 0;
+        el._uiName = name;
+        nameUpdate(el);
+        if (aria === ARIA_COMBO_BOX || (state & HIGHLIGHTED)) linksWanted = true;
+    }
+
+    // Icons are characters that a reader can't say.
+    const ICONS = /[\uE000-\uF8FF]/g;
+
+    function nameUpdate(el) {
+        const target = el._uiInput || el;
+        let name = (el._uiName || '').replace(ICONS, '').trim();
+        if (!name && el.tagName === 'BUTTON') {
+            const text = el._uiText ? el._uiText.data : '';
+            const spoken = text.replace(ICONS, '').trim();
+            if (spoken !== text) name = spoken || el.title;
+            else if (!text && !el.children.length) name = el.title;
+        }
+        if (el.tagName === 'IMG') el.alt = name;  // empty: decoration
+        else setAttribute(target, 'aria-label', name);
+    }
+
+    // Which list belongs to a dropdown, and which option its text field would choose.
+    function linksUpdate() {
+        linksWanted = false;
+        const idOf = (el) => (el ? el.id || (el.id = 'ui-' + el._uiHandle) : null);
+        for (const trigger of root.querySelectorAll('[role="combobox"]')) {
+            const list = trigger.parentElement && trigger.parentElement.querySelector('[role="listbox"]');
+            setAttribute(trigger, 'aria-controls', idOf(list));
+            const filter = list && list.parentElement.querySelector(':scope > input');
+            if (!filter) continue;
+            setAttribute(filter, 'aria-controls', idOf(list));
+            setAttribute(filter, 'aria-activedescendant', idOf([...list.children].find((item) => item._uiHighlighted)));
+        }
+    }
+
+    // What scrolls and has nothing to focus gets a tab stop, so that the arrow keys can scroll it.
+    function scrollStopsUpdate() {
+        scrollStopsTimer = 0;
+        for (const el of observed) {
+            const wanted = navShown(el) && !el.matches('input,textarea,button,canvas') && !hasFocusableInside(el) && (canScroll(el, false) || canScroll(el, true));
+            if (wanted === !!el._uiScrollStop) continue;
+            if (!wanted && el === document.activeElement) continue;
+            el._uiScrollStop = wanted;
+            if (wanted) el.tabIndex = 0; else el.removeAttribute('tabindex');
+        }
+    }
+
+    function hasFocusableInside(el) {
+        for (const inner of el.querySelectorAll(FOCUSABLE)) if (!inner._uiScrollStop) return true;
+        return false;
+    }
+
+    const roundedText = (value) => String(Number(Number(value).toFixed(2)));
+    //END Accessibility
+
     //START Gamepad: moves the page's own focus, by the same rules as ui_core.c does for what the engine draws
     const NAV_SCROLL_STEP = 48, NAV_SCROLL_SPEED = 900;  // pixels; pixels per second
     let navActive = false;
@@ -481,7 +599,7 @@ Module['uiDom'] = (function () {
 
     // Scrolls and holds nothing to focus, so it gets focus itself.
     function isScrollTarget(el) {
-        return !el.matches('input,textarea') && !el.querySelector(FOCUSABLE) && (canScroll(el, false) || canScroll(el, true));
+        return !el.matches('input,textarea') && !hasFocusableInside(el) && (canScroll(el, false) || canScroll(el, true));
     }
 
     // What focus can't leave: the open menu, or the modal.
@@ -565,7 +683,7 @@ Module['uiDom'] = (function () {
             navFocus(forward ? targets[0] : targets[targets.length - 1]);
             return;
         }
-        if (!from.matches(FOCUSABLE) && canScroll(from, sideways)) {
+        if ((from._uiScrollStop || !from.matches(FOCUSABLE)) && canScroll(from, sideways)) {
             const property = sideways ? 'scrollLeft' : 'scrollTop', before = from[property];
             from[property] += forward ? NAV_SCROLL_STEP : -NAV_SCROLL_STEP;
             if (Math.abs(from[property] - before) > 0.5) return;
@@ -1069,6 +1187,7 @@ Module['uiDom'] = (function () {
             el.insertBefore(el._uiText, el.firstChild);
         }
         if (el._uiText.data !== text) el._uiText.data = text;
+        if (el.tagName === 'BUTTON') nameUpdate(el);
     }
 
     // Rich text: a span for every run. Offsets are UTF-8 bytes.
@@ -1126,6 +1245,7 @@ Module['uiDom'] = (function () {
             target.tabIndex = 0;
         } else {
             target.removeAttribute('tabindex');
+            el._uiScrollStop = false;
         }
     }
 
@@ -1187,6 +1307,7 @@ Module['uiDom'] = (function () {
                         const el = nodes[handle];
                         if (el) {
                             if (text) el.title = text; else el.removeAttribute('title');
+                            nameUpdate(el);
                         }
                     } else if (op === OP_SET_IMAGE) {
                         const el = nodes[handle];
@@ -1200,6 +1321,12 @@ Module['uiDom'] = (function () {
                         if (text.includes('overflow')) observeRect(el);
                     }
                     i += 3 + ((length + 3) >> 2);
+                    break;
+                }
+                case OP_SET_ARIA: {
+                    const length = words[i + 6];
+                    setAria(handle, words[i + 2], words[i + 3], words[i + 4], words[i + 5], readString((i + 7) * 4, length));
+                    i += 7 + ((length + 3) >> 2);
                     break;
                 }
                 case OP_FOCUS: focusNext = nodes[handle]; i += 2; break;
@@ -1218,6 +1345,12 @@ Module['uiDom'] = (function () {
                         el.min = String(min);
                         el.max = String(max);
                         if (Math.abs((parseFloat(el.value) || 0) - val) > 1e-4) el.value = String(val);
+                        setAttribute(el, 'aria-valuetext', roundedText(val));
+                    } else if (el && el._uiNumber) {
+                        const f = HEAPF32, min = f[i + 3], max = f[i + 4], isLimited = max > min && max < 2147483000;
+                        setAttribute(el, 'aria-valuenow', roundedText(f[i + 2]));
+                        setAttribute(el, 'aria-valuemin', isLimited ? min : null);
+                        setAttribute(el, 'aria-valuemax', isLimited ? max : null);
                     }
                     i += 5;
                     break;
@@ -1257,6 +1390,8 @@ Module['uiDom'] = (function () {
             }
         }
         placePopups();
+        if (linksWanted) linksUpdate();
+        if (!scrollStopsTimer) scrollStopsTimer = setTimeout(scrollStopsUpdate, 200);
         if (focusNext) {  // now that its popup is shown
             const active = document.activeElement;
             if (placed.size && !focusBeforePopup && root.contains(active)) focusBeforePopup = active;

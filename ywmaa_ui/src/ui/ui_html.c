@@ -379,6 +379,72 @@ static void runs_diff(UI_HTML_STATE* state, const UI_BOX* box, UI_HTML_NODE* nod
     }
 }
 
+//START Accessibility
+static u32 text_length(const char* text) {
+    u32 length = 0;
+    while (text && text[length]) length++;
+    return length;
+}
+
+typedef struct ARIA_NAME {
+    const char* text;
+    u32 length;
+} ARIA_NAME;
+
+static b8 is_name_needed(const UI_BOX* box) {
+    switch (box->aria) {
+        case UI_ARIA_COMBO_BOX:
+        case UI_ARIA_LIST_BOX:
+        case UI_ARIA_GRID:
+        case UI_ARIA_PROGRESS:
+        case UI_ARIA_DIALOG: return true;
+        default: break;
+    }
+    return box->role == UI_ROLE_SLIDER || box->role == UI_ROLE_TEXT_INPUT || box->role == UI_ROLE_IMAGE || box->role == UI_ROLE_VIEWPORT;
+}
+
+// What nothing on the screen says: the text right before the widget, or its label.
+static ARIA_NAME aria_name_get(const UI_HTML_STATE* state, const UI_CONTEXT* context, u32 index) {
+    const UI_BOX* box = &context->boxes[index];
+    if (box->aria_label) return (ARIA_NAME){box->aria_label, text_length(box->aria_label)};
+    if (!is_name_needed(box)) return (ARIA_NAME){0};
+    // The parts of a dropdown are in a box that has its label.
+    if (box->aria == UI_ARIA_COMBO_BOX || box->aria == UI_ARIA_LIST_BOX) {
+        index = box->parent;
+        if (context->boxes[index].flags & UI_BOX_FLAG_POPUP) index = context->boxes[index].parent;
+        const UI_BOX* trigger = &context->boxes[context->boxes[index].first_child];
+        if (trigger->aria_label) return (ARIA_NAME){trigger->aria_label, text_length(trigger->aria_label)};
+        box = &context->boxes[index];
+    }
+    const UI_BOX* before = state->nodes[index].previous ? &context->boxes[state->nodes[index].previous] : 0;
+    if (before && box->role != UI_ROLE_IMAGE && before->role == UI_ROLE_TEXT && before->text_length && before->text_length <= 64) return (ARIA_NAME){before->text, before->text_length};
+    if (!box->label) return (ARIA_NAME){0};
+    u32 length = ui_label_display_length(box->label);
+    if (length || box->role == UI_ROLE_IMAGE) return (ARIA_NAME){box->label, length};
+    const char* key = box->label;
+    while (*key == '#') key++;
+    return (ARIA_NAME){key, text_length(key)};
+}
+
+static void aria_diff(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 index) {
+    const UI_BOX* box = &context->boxes[index];
+    UI_HTML_NODE* node = &state->nodes[index];
+    ARIA_NAME name = aria_name_get(state, context, index);
+    u32 words[6] = {UI_HTML_OP_SET_ARIA, index, (u32)box->aria, box->aria_state, box->aria_index, box->aria_count};
+    u64 hash = 0;
+    if (words[2] || words[3] || name.length) hash = hash_bytes(hash_bytes(HASH_START, &words[2], 4 * sizeof(u32)), name.text, name.length);
+    if (hash == node->aria_hash) return;
+    node->aria_hash = hash;
+    command_words(state, words, 6);
+    command_words(state, &name.length, 1);
+    u32 padded = (name.length + 3) & ~3u;
+    if (!padded || !commands_reserve(state, padded)) return;
+    yzero_memory(state->commands + state->command_size + padded - 4, 4);
+    ycopy_memory(state->commands + state->command_size, name.text, name.length);
+    state->command_size += padded;
+}
+//END Accessibility
+
 // Tree order, so a box's parent and previous sibling are in place before it is inserted.
 static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 index, u32 parent_handle, u32 previous_handle) {
     const UI_BOX* box = &context->boxes[index];
@@ -401,6 +467,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         node->paint_hash = 0;
         node->value_hash = 0;
         node->runs_hash = 0;
+        node->aria_hash = 0;
         node->flags = 0xFFFFFFFFu;
     }
     node->seen_frame = state->frame;
@@ -440,6 +507,8 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         command_string(state, UI_HTML_OP_SET_TOOLTIP, index, box->tooltip ? box->tooltip : "", tooltip_len);
         node->tooltip_hash = tooltip_hash;
     }
+
+    aria_diff(state, context, index);
 
     if (box->role == UI_ROLE_IMAGE) {
         u32 img_len = 0;
@@ -492,7 +561,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
             command_words(state, words, 3);
             node->value_hash = vh;
         }
-    } else if (box->value.kind == UI_VALUE_RANGE && box->role != UI_ROLE_TEXT_INPUT) {
+    } else if (box->value.kind == UI_VALUE_RANGE) {
         f32 range[3] = {box->value.value, box->value.min, box->value.max};
         u64 vh = hash_bytes(HASH_START, range, sizeof(range)) ^ 2u;
         if (vh != node->value_hash) {
@@ -505,6 +574,13 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         }
     }
 
+    u32 previous = 0;
+    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+        diff_visit(state, context, c, index, previous);
+        previous = c;
+    }
+
+    // After the children: an element that is still empty can't be scrolled.
     if (box->scroll_set_by_app) {
         f32 scroll[2] = {box->scroll[0], box->scroll[1]};
         u32 words[4];
@@ -512,12 +588,6 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         words[1] = index;
         ycopy_memory(&words[2], scroll, sizeof(scroll));
         command_words(state, words, 4);
-    }
-
-    u32 previous = 0;
-    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
-        diff_visit(state, context, c, index, previous);
-        previous = c;
     }
 }
 

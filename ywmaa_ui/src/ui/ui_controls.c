@@ -23,6 +23,7 @@ UI_BOX* ui_part_icon(const char* icon, const char* letter, Color color, f32 font
     while (text[length]) length++;
     UI_BOX* box = ui_part_text(text, length, color, font_size);
     if (!box) return 0;
+    box->aria = UI_ARIA_HIDDEN;
     box->size[UI_AXIS_X] = UI_FIXED(font_size);
     box->style.text_align = UI_TEXT_ALIGN_CENTER;
     return box;
@@ -43,11 +44,19 @@ Color ui_quiet_background(const UI_BOX* box) {
     return ui_color_lerp(ui_color_lerp(none, theme->button_hot, box->hot_t), theme->button_active, box->active_t);
 }
 
+Color ui_selected_background(void) {
+    const UI_THEME* theme = ui_theme_get();
+    Color color = ui_color_lerp(theme->panel_background, theme->accent, 0.35f);
+    color.a = 1.0f;
+    return color;
+}
+
 b8 ui_icon_button(const char* label, const char* icon, const char* letter) {
     const UI_THEME* theme = ui_theme_get();
-    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE);
     if (!box) return false;
     box->role = UI_ROLE_BUTTON;
+    box->aria = UI_ARIA_HIDDEN;
     box->layout.padding = (UI_EDGES){6.0f, 2.0f, 6.0f, 2.0f};
     box->style.background = ui_quiet_background(box);
     box->style.corner_radius = theme->corner_radius * 0.6f;
@@ -89,6 +98,8 @@ b8 ui_radio(const char* label, i32* value, i32 option) {
     b8 changed = signal.clicked && *value != option;
     if (changed) *value = option;
     f32 on = ui_box_animate(row, *value == option ? 1.0f : 0.0f);
+    row->aria = UI_ARIA_RADIO;
+    row->aria_state = UI_ARIA_CAN_CHECK | (*value == option ? UI_ARIA_CHECKED : 0);
 
     f32 size = (f32)(i32)(theme->font_size * 1.05f), dot = size * 0.5f * on;
     UI_BOX* circle = ui_box_begin("##circle", 0);
@@ -117,6 +128,8 @@ b8 ui_switch(const char* label, b8* value) {
     if (!row) return false;
     if (signal.clicked) *value = !*value;
     f32 on = ui_box_animate(row, *value ? 1.0f : 0.0f);
+    row->aria = UI_ARIA_SWITCH;
+    row->aria_state = UI_ARIA_CAN_CHECK | (*value ? UI_ARIA_CHECKED : 0);
 
     const f32 width = 34.0f, height = 20.0f, inset = 3.0f, knob_size = height - inset * 2.0f;
     UI_BOX* track = ui_box_begin("##track", 0);
@@ -150,6 +163,7 @@ UI_BOX* ui_progress(const char* label, f32 fraction) {
     const f32 height = 8.0f;
     UI_BOX* track = ui_box_begin(label, UI_BOX_FLAG_CLIP);
     if (!track) return 0;
+    track->aria = UI_ARIA_PROGRESS;
     track->layout.axis = UI_AXIS_X;
     track->size[UI_AXIS_X] = UI_GROW(1);
     track->size[UI_AXIS_X].min = 40.0f;
@@ -159,6 +173,8 @@ UI_BOX* ui_progress(const char* label, f32 fraction) {
     Color none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
     if (fraction >= 0.0f) {
         fraction = ui_clamp(fraction, 0.0f, 1.0f);
+        track->aria_index = (u32)(fraction * 100.0f + 0.5f);
+        track->aria_count = 100;
         progress_part("##done", fraction, theme->slider_fill, height * 0.5f);
         progress_part("##left", 1.0f - fraction, none, 0.0f);
     } else {
@@ -181,6 +197,7 @@ UI_BOX* ui_spinner(const char* label, f32 size) {
     if (size <= 0.0f) size = theme->font_size * 1.4f;
     UI_BOX* box = ui_box_begin(label, 0);
     if (!box) return 0;
+    box->aria = UI_ARIA_PROGRESS;
     box->size[UI_AXIS_X] = box->size[UI_AXIS_Y] = UI_FIXED(size);
     f32 dot = size * 0.2f, radius = (size - dot) * 0.5f;
     f32 turn = ui_time_fraction(SPINNER_DOTS / SPINNER_STEPS_PER_SECOND) * SPINNER_DOTS;
@@ -203,6 +220,7 @@ UI_BOX* ui_spinner(const char* label, f32 size) {
 static void separator_line(b8 upright) {
     const UI_THEME* theme = ui_theme_get();
     UI_BOX* line = ui_box_make(0, 0);
+    line->aria = UI_ARIA_SEPARATOR;
     line->size[UI_AXIS_X] = upright ? UI_FIXED(1.0f) : UI_GROW(1);
     line->size[UI_AXIS_Y] = upright ? UI_GROW(1) : UI_FIXED(1.0f);
     line->style.background = ui_color_fade(theme->text_muted, 0.4f);
@@ -244,6 +262,7 @@ b8 ui_collapsible_begin(const char* label, b8* open) {
     UI_SIGNAL signal = ui_box_signal(header);
     if (signal.clicked) *open = !*open;
     header->role = UI_ROLE_BUTTON;
+    header->aria_state = UI_ARIA_CAN_EXPAND | (*open ? UI_ARIA_EXPANDED : 0);
     header->layout.axis = UI_AXIS_X;
     header->layout.cross_align = UI_ALIGN_CENTER;
     header->layout.gap = 6.0f;

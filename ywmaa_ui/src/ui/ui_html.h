@@ -31,6 +31,7 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_SET_IMAGE,   // handle, string (img src URL)
     UI_HTML_OP_SET_PAINT,   // handle, u32 cmd_count, u32 text_bytes, raw cmds, padded text
     UI_HTML_OP_FOCUS = 15,  // handle: gets keyboard focus
+    UI_HTML_OP_SET_ARIA = 16, // handle, E_UI_ARIA, E_UI_ARIA_STATE, index, count, string: the name
     UI_HTML_OP_SET_RUNS = 14 // handle, u32 run_count, then for each {u32 start, u32 end, u32 link, string: CSS}
 } E_UI_HTML_OP;
 
@@ -77,6 +78,7 @@ typedef struct UI_HTML_NODE {
     u64 paint_hash;
     u64 value_hash;
     u64 runs_hash;
+    u64 aria_hash;
     u32 flags;
     u32 seen_frame;    // diff number this node was last visited in
     b8 live;           // the element exists

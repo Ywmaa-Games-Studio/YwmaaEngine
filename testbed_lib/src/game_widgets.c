@@ -33,11 +33,13 @@ static void controls_tab(GAME_WIDGETS_STATE* state) {
 
     ui_separator("Progress");
     ui_slider("progress_value", &state->progress, 0.0f, 1.0f);
+    ui_accessible_name("Progress");
     ui_progress("progress", state->progress);
-    if (state->sounds) ui_progress("busy", -1.0f);
+    ui_accessible_name("Progress");
+    if (state->sounds) ui_progress("busy", -1.0f), ui_accessible_name("Busy");
     row = ui_row_begin("working");
     row->layout.cross_align = UI_ALIGN_CENTER;
-    if (state->sounds) ui_spinner("spinner", 0.0f);
+    if (state->sounds) ui_spinner("spinner", 0.0f), ui_accessible_name("Working");
     ui_label(state->sounds ? "Working..." : "Turn on Sounds to see things move.");
     ui_row_end();
 
@@ -147,6 +149,7 @@ static void menus_tab(GAME_WIDGETS_STATE* state) {
         "Saudi Arabia", "Senegal", "South Africa", "South Korea", "Spain", "Sudan", "Sweden", "Switzerland", "Syria", "Tunisia", "Turkey",
         "United Arab Emirates", "United Kingdom", "United States", "Vietnam", "Yemen"};
     ui_combo("country", &state->country, countries, sizeof(countries) / sizeof(countries[0]));
+    ui_accessible_name("Country");
 }
 
 static void lists_tab(GAME_WIDGETS_STATE* state) {

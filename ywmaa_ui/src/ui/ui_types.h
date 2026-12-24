@@ -25,6 +25,49 @@ typedef enum E_UI_ROLE {  // meaning: drives the HTML tag and accessibility
     UI_ROLE_VIEWPORT      // transparent hole showing the engine canvas
 } E_UI_ROLE;
 
+// What a box is for a screen reader, where E_UI_ROLE doesn't say it. The widgets set it.
+typedef enum E_UI_ARIA {
+    UI_ARIA_NONE,
+    UI_ARIA_HIDDEN,         // only decoration, such as an icon next to text
+    UI_ARIA_TAB_LIST,
+    UI_ARIA_TAB,
+    UI_ARIA_COMBO_BOX,      // the closed part of a dropdown
+    UI_ARIA_LIST_BOX,
+    UI_ARIA_OPTION,
+    UI_ARIA_MENU_BAR,
+    UI_ARIA_MENU,
+    UI_ARIA_MENU_ITEM,
+    UI_ARIA_TREE,
+    UI_ARIA_TREE_GROUP,     // what is inside an open item
+    UI_ARIA_TREE_ITEM,
+    UI_ARIA_GRID,           // a table
+    UI_ARIA_ROW_GROUP,
+    UI_ARIA_ROW,
+    UI_ARIA_COLUMN_HEADER,
+    UI_ARIA_CELL,
+    UI_ARIA_RADIO,
+    UI_ARIA_SWITCH,
+    UI_ARIA_PROGRESS,       // aria_index of aria_count; aria_count 0: not known how far
+    UI_ARIA_DIALOG,         // windows and modals
+    UI_ARIA_SEPARATOR,
+    UI_ARIA_STATUS,         // read out when it appears
+    UI_ARIA_ALERT           // the same, interrupting
+} E_UI_ARIA;
+
+typedef enum E_UI_ARIA_STATE {
+    UI_ARIA_CAN_EXPAND = 0x01,
+    UI_ARIA_EXPANDED = 0x02,
+    UI_ARIA_CAN_SELECT = 0x04,
+    UI_ARIA_SELECTED = 0x08,
+    UI_ARIA_CAN_CHECK = 0x10,
+    UI_ARIA_CHECKED = 0x20,
+    UI_ARIA_MODAL = 0x40,
+    UI_ARIA_SORTED_UP = 0x80,
+    UI_ARIA_SORTED_DOWN = 0x100,
+    UI_ARIA_HAS_MENU = 0x200,
+    UI_ARIA_HIGHLIGHTED = 0x400  // the option that Enter in the text field above would choose
+} E_UI_ARIA_STATE;
+
 // Where a panel is shown. Chosen per top-level panel (UISystem.md, section 1).
 typedef enum E_UI_BACKEND {
     UI_BACKEND_AUTO = 0,  // the context's default: HTML for screen panels on web, RENDERED elsewhere
@@ -190,7 +233,11 @@ typedef struct UI_BOX {
     u32 run_count;
     const char* label;  // the full label the ID came from, frame memory (debug/logging)
     const char* tooltip;  // optional tooltip text, frame memory
-    const char* aria_label;  // accessible label for custom/icon boxes
+    const char* aria_label;  // what a screen reader calls it, if that isn't its text; valid this frame only
+    E_UI_ARIA aria;
+    u32 aria_state;   // E_UI_ARIA_STATE
+    u32 aria_index;   // row of a table from 1, level in a tree from 1, or how far progress is
+    u32 aria_count;   // rows of a table, or what progress ends at
     const struct UI_PAINT_LIST* paint;  // frame memory paint commands for UI_ROLE_CUSTOM
     UI_VALUE value;       // widget value state (checkbox/slider) for HTML diffing
     //END Set every frame by the code building the UI

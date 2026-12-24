@@ -195,6 +195,7 @@ void debug_console_build_ui(DEBUG_CONSOLE_STATE* state) {
     // Input row
     ui_row_begin("console_entry");
     u32 input_result = ui_text_input("##console_input", state->input_buffer, sizeof(state->input_buffer));
+    ui_accessible_name("Command");
     UI_BOX* input_box = ui_last_box();
     if (state->request_focus && input_box) {
         ui_focus_set(input_box->id);

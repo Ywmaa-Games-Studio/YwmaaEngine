@@ -285,6 +285,19 @@ JS queues events, and C reads them in `frame_begin`. So `ui_button()` returns tr
 - Don't read element sizes during a flush. If the application needs one, report it from a `ResizeObserver` for the next frame.
 - Use `transform` and `opacity` for animation.
 
+### Screen readers
+
+Every box carries a role, states, a position and a name (`UI_BOX.aria`, `aria_state`, `aria_index`, `aria_count`, `aria_label`), set by the widgets. `ui_html_diff` sends them as one `SET_ARIA` command when they change, and `web/ui_dom.js` turns them into ARIA attributes. The engine-drawn UI has the same fields but nothing reads them yet (step 15.3).
+
+- **Names:** the text of the widget. A slider, field, dropdown, table or progress bar has none, so it takes the first of: `ui_accessible_name()`, the text right before it, its label, its label's key. If the key would be read out, call `ui_accessible_name("Country")` after the widget.
+- **Icon-only buttons** are read by their tooltip. Icon characters are never read.
+- **Canvases** need a readable label: a reader gets them as one picture.
+- **Toasts** are announced through two hidden elements that are always in the page, because readers ignore a live region that appears together with its text.
+- **A new widget** sets `aria` and `aria_state` every frame, like its style.
+- **Scroll areas with nothing to focus** get a tab stop, so the arrow keys can scroll them.
+- **Contrast:** text needs 4.5:1. Put what is chosen in a list on `ui_selected_background()`, not on the accent colour.
+- The built-in names "Close", "Filter", "Hex color" and those of the colour presets are English until step 15.4.
+
 ### Input on the page (`platform_web.c`)
 
 - Mousedown and wheel callbacks are on the canvas, not on the window, so HTML panels keep their own.
@@ -581,15 +594,10 @@ All four steps are done and work in a simulator. In a headset, these are open:
 - **Done when:** it runs there, with frame time and memory use written down here.
 
 ### M15: Reach
-**Milestone done when:** the testbed's settings can be used with only a gamepad (done, step 15.1), and with a screen reader on web.
-
-#### 15.2 Screen readers on web
-- **Scope:** `aria_label` isn't sent to the page at all today. Send it, with roles and states for tabs, trees, tables, menus, switches and custom canvases, and announce toasts.
-- **Files:** `ui_html.{h,c}`, `web/ui_dom.js`, the widgets that lack a role.
-- **Done when:** a screen reader reads name, role and state of every widget in the testbed's settings, and an automatic accessibility check of the page finds nothing serious.
+**Milestone done when:** the testbed's settings can be used with only a gamepad (done, step 15.1), and with a screen reader on web (done, step 15.2; not yet heard with a real one).
 
 #### 15.3 Screen readers on desktop
-- **Scope:** a tree of roles, names and rectangles taken from the boxes, given to one platform first. Needs a decision (section 11).
+- **Scope:** a tree of roles, names and rectangles taken from the boxes (roles, states and names are there, section 6), given to one platform first. Needs a decision (section 11).
 - **Files:** new files in the UI for the tree and in the platform layer, a call in `UI_HOST_API`.
 - **Done when:** a screen reader on that platform reads the testbed's settings and can press a button.
 

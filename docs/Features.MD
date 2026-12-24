@@ -91,6 +91,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Theming:** Dark and light presets with theme tokens, mirrored as CSS custom properties on the HTML backend.
 - **Transitions:** Smooth hover, press, and focus visual transitions.
 - **Focus navigation:** Keyboard focus traversal (`Tab` / `Shift+Tab`, arrow keys, `Space`, `Enter`, `Escape`) and gamepads: directional pad or stick to move, buttons to press and go back, triggers for values and tabs. Works for engine-drawn and HTML panels and Dear ImGui.
+- **Screen readers on web:** HTML panels give names, roles and states of all widgets to the browser, and toasts are announced.
 
 ---
 

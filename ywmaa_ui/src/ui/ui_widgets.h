@@ -55,6 +55,8 @@ typedef struct UI_THEME {
 
 YAPI UI_THEME ui_theme_default_dark(void);
 YAPI UI_THEME ui_theme_default_light(void);
+// The background of what is chosen in a list. The theme's text colors can be read on it.
+YAPI Color ui_selected_background(void);
 YAPI const UI_THEME* ui_theme_get(void);
 YAPI void ui_theme_set(const UI_THEME* theme);
 YAPI u32 ui_theme_version_get(void);
@@ -167,6 +169,10 @@ YAPI b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u
 
 // Attaches a tooltip to the most recently created widget.
 YAPI void ui_tooltip(const char* text);
+// What a screen reader calls the most recently created widget. Needed where nothing readable is shown: a button with
+// only an icon or color (a tooltip does too), a canvas, a progress bar. Widgets that don't show their label themselves,
+// such as sliders, text fields and dropdowns, are called like the text right before them, otherwise by their label.
+YAPI void ui_accessible_name(const char* name);
 // Shows the preview_label of the running ui_drag_source next to the pointer. ui_system calls it at the
 // end of each frame; call it before ui_end_frame in a context of your own. RENDERED only.
 YAPI void ui_drag_preview(void);

@@ -308,7 +308,7 @@ typedef struct UI_CONTEXT {
     // The table that is being built.
     struct UI_TABLE_STATE* table;
     const struct UI_TABLE_COLUMN* table_columns;
-    u32 table_column_count, table_cell;
+    u32 table_column_count, table_cell, table_row;  // table_row: from 1, the titles
     UI_VLIST_STATE vlist_stack[UI_VLIST_MAX_DEPTH];
     u32 vlist_depth;
     //END Interaction

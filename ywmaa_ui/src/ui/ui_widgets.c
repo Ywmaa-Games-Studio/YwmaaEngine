@@ -7,7 +7,7 @@ UI_THEME ui_theme_default_dark(void) {
         .panel_background = {{{0.11f, 0.12f, 0.14f, 0.94f}}},
         .panel_border = {{{1.0f, 1.0f, 1.0f, 0.10f}}},
         .text = {{{0.92f, 0.93f, 0.95f, 1.0f}}},
-        .text_muted = {{{0.62f, 0.66f, 0.72f, 1.0f}}},
+        .text_muted = {{{0.69f, 0.73f, 0.79f, 1.0f}}},
         .accent = {{{0.30f, 0.56f, 0.96f, 1.0f}}},
         .accent_hot = {{{0.40f, 0.64f, 1.0f, 1.0f}}},
         .accent_active = {{{0.22f, 0.45f, 0.84f, 1.0f}}},
@@ -44,7 +44,7 @@ UI_THEME ui_theme_default_light(void) {
         .panel_background = {{{0.95f, 0.96f, 0.98f, 0.96f}}},
         .panel_border = {{{0.10f, 0.12f, 0.16f, 0.14f}}},
         .text = {{{0.11f, 0.13f, 0.16f, 1.0f}}},
-        .text_muted = {{{0.38f, 0.42f, 0.48f, 1.0f}}},
+        .text_muted = {{{0.34f, 0.38f, 0.44f, 1.0f}}},
         .accent = {{{0.18f, 0.46f, 0.90f, 1.0f}}},
         .accent_hot = {{{0.24f, 0.53f, 0.96f, 1.0f}}},
         .accent_active = {{{0.13f, 0.36f, 0.76f, 1.0f}}},
@@ -352,6 +352,8 @@ UI_BOX* ui_dropdown_trigger(const char* shown, b8 is_open) {
     UI_BOX* trigger = ui_box_begin("##trigger", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!trigger) return 0;
     trigger->role = UI_ROLE_BUTTON;
+    trigger->aria = UI_ARIA_COMBO_BOX;
+    trigger->aria_state = UI_ARIA_CAN_EXPAND | (is_open ? UI_ARIA_EXPANDED : 0);
     trigger->size[UI_AXIS_X] = UI_GROW(1);
     trigger->layout.axis = UI_AXIS_X;
     trigger->layout.cross_align = UI_ALIGN_CENTER;
@@ -403,6 +405,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
     if (is_open) {
         UI_BOX* root = ui_box_root();
         UI_BOX* menu = ui_box_begin("##menu", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP | UI_BOX_FLAG_POPUP | UI_BOX_FLAG_SCROLL_Y);
+        menu->aria = UI_ARIA_LIST_BOX;
         menu->layout.axis = UI_AXIS_Y;
         menu->layout.gap = 2.0f;
         menu->layout.padding = UI_EDGES_ALL(4.0f);
@@ -417,9 +420,11 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
             UI_BOX* item = ui_box_make("##opt", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
             UI_SIGNAL isig = ui_box_signal(item);
             item->role = UI_ROLE_BUTTON;
+            item->aria = UI_ARIA_OPTION;
+            item->aria_state = UI_ARIA_CAN_SELECT | ((i32)i == *selected ? UI_ARIA_SELECTED : 0);
             item->size[UI_AXIS_X] = UI_GROW(1);
             item->layout.padding = (UI_EDGES){8.0f, 5.0f, 8.0f, 5.0f};
-            Color ibg = (i32)i == *selected ? g_theme.accent : ui_color_lerp((Color){{{0, 0, 0, 0}}}, g_theme.button_hot, item->hot_t);
+            Color ibg = (i32)i == *selected ? ui_selected_background() : ui_color_lerp((Color){{{0, 0, 0, 0}}}, g_theme.button_hot, item->hot_t);
             item->style.background = ibg;
             item->style.corner_radius = g_theme.corner_radius * 0.6f;
             item->style.text_color = g_theme.button_text;
@@ -456,6 +461,7 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
     b8 changed = false;
     UI_BOX* row = ui_box_begin(label, UI_BOX_FLAG_TABS);
     if (!row) return false;
+    row->aria = UI_ARIA_TAB_LIST;
     row->layout.axis = UI_AXIS_X;
     row->layout.gap = 4.0f;
     row->size[UI_AXIS_X] = UI_GROW(1);
@@ -471,6 +477,8 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
         UI_BOX* tab = ui_box_make(labels[i], UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
         UI_SIGNAL sig = ui_box_signal(tab);
         tab->role = UI_ROLE_BUTTON;
+        tab->aria = UI_ARIA_TAB;
+        tab->aria_state = UI_ARIA_CAN_SELECT | (is_active ? UI_ARIA_SELECTED : 0);
         tab->layout.padding = (UI_EDGES){g_theme.padding, g_theme.padding * 0.45f, g_theme.padding, g_theme.padding * 0.45f};
         Color base = is_active ? g_theme.tab_active : g_theme.button;
         tab->style.background = ui_color_lerp(ui_color_lerp(base, g_theme.button_hot, tab->hot_t), g_theme.button_active, tab->active_t);
@@ -550,6 +558,16 @@ void ui_tooltip(const char* text) {
     if (!ui_box_signal(target).hovered || context->dragging) return;
     if (ui_popup_is_open(context->boxes[target->parent].id)) return;  // an open dropdown's menu is there
     pointer_text("##tooltip", text);
+}
+
+void ui_accessible_name(const char* name) {
+    UI_BOX* target = ui_last_box();
+    if (!target || !name || !name[0]) return;
+    u32 length = (u32)string_length(name);
+    char* copy = ui_frame_allocate(length + 1);
+    if (!copy) return;
+    for (u32 i = 0; i < length; ++i) copy[i] = name[i];
+    target->aria_label = copy;
 }
 
 void ui_drag_preview(void) {
@@ -703,10 +721,23 @@ UI_BOX* ui_image(const char* label, UI_TEXTURE texture, const char* image_source
     return box;
 }
 
+// How many items around this place are open; 0: it isn't in a tree.
+static u32 tree_level_get(void) {
+    const UI_CONTEXT* context = ui_context_get_current();
+    const UI_BOX* box = ui_box_parent();
+    while (box && box->parent != UI_INDEX_NONE) {
+        if (box->aria == UI_ARIA_TREE_GROUP) return box->aria_index;
+        box = &context->boxes[box->parent];
+    }
+    return 0;
+}
+
 b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
     theme_ensure();
+    const u32 level = tree_level_get();
     UI_BOX* container = ui_box_begin(label, 0);
     if (!container) return false;
+    if (!level) container->aria = UI_ARIA_TREE;  // each item outside of others is one
     container->layout.axis = UI_AXIS_Y;
     container->layout.gap = g_theme.gap * 0.25f;
     container->size[UI_AXIS_X] = UI_GROW(1);
@@ -724,6 +755,8 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
     UI_BOX* header = ui_box_make("##header", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     UI_SIGNAL sig = ui_box_signal(header);
     header->role = UI_ROLE_BUTTON;
+    header->aria = UI_ARIA_TREE_ITEM;
+    header->aria_index = level + 1;
     header->size[UI_AXIS_X] = UI_GROW(1);
     header->layout.padding = (UI_EDGES){6.0f, 3.0f, 6.0f, 3.0f};
     if (is_leaf) header->layout.padding.left += g_theme.font_size * 1.27f;  // where the text after an arrow starts
@@ -733,6 +766,8 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
     header->style.text_color = g_theme.text;
     header->style.font_size = g_theme.font_size;
     ui_box_text_set(header, row_text);
+    header->aria_label = header->text ? header->text + plen : 0;  // without the arrow
+    if (!level) container->aria_label = header->aria_label;
 
     if (!is_leaf && expanded) {
         if (sig.clicked) {
@@ -743,9 +778,13 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
         if (ui_box_key_pressed(header, UI_KEY_LEFT)) *expanded = open = false;
     }
 
+    if (!is_leaf) header->aria_state = UI_ARIA_CAN_EXPAND | (open ? UI_ARIA_EXPANDED : 0);
+
     if (open) {
         UI_BOX* children = ui_box_begin("##children", 0);
         if (children) {
+            children->aria = UI_ARIA_TREE_GROUP;
+            children->aria_index = level + 1;
             children->layout.axis = UI_AXIS_Y;
             children->layout.gap = g_theme.gap * 0.25f;
             children->layout.padding = (UI_EDGES){18.0f, 2.0f, 0.0f, 2.0f};
@@ -789,6 +828,8 @@ b8 ui_modal_begin(const char* title, b8* open) {
     backdrop->style.background = (Color){{{0.0f, 0.0f, 0.0f, 0.55f}}};
 
     UI_BOX* dialog = ui_box_begin("##dialog", UI_BOX_FLAG_CLICKABLE);
+    dialog->aria = UI_ARIA_DIALOG;
+    dialog->aria_state = UI_ARIA_MODAL;
     dialog->layout.axis = UI_AXIS_Y;
     dialog->layout.gap = g_theme.gap;
     dialog->layout.padding = UI_EDGES_ALL(g_theme.padding);
@@ -808,6 +849,7 @@ b8 ui_modal_begin(const char* title, b8* open) {
     tbox->style.text_color = g_theme.text;
     tbox->style.font_size = g_theme.font_size * 1.15f;
     ui_box_text_set_n(tbox, title, ui_label_display_length(title));
+    dialog->aria_label = tbox->text;
     UI_BOX* close_btn = ui_box_make("##modal_close", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     UI_SIGNAL csig = ui_box_signal(close_btn);
     close_btn->role = UI_ROLE_BUTTON;
@@ -817,6 +859,7 @@ b8 ui_modal_begin(const char* title, b8* open) {
     close_btn->style.text_color = g_theme.button_text;
     close_btn->style.font_size = g_theme.font_size * 0.9f;
     ui_box_text_set(close_btn, ui_icon(UI_ICON_X, "x"));
+    close_btn->aria_label = "Close";
     ui_box_end();  // header
 
     if (csig.clicked || ui_box_key_pressed(backdrop, UI_KEY_ESCAPE)) {

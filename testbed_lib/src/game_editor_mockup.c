@@ -79,9 +79,9 @@ static const MOCKUP_SOCKET_DEF g_generic_socks[] = {
 
 static const MOCKUP_NODE_DESC g_shader_nodes[6] = {
     {"Texture Coordinate", {{{0.56f, 0.21f, 0.26f, 1.0f}}}, 165.0f, 2, g_node0_socks},
-    {"Noise Texture",      {{{0.68f, 0.40f, 0.16f, 1.0f}}}, 155.0f, 4, g_node1_socks},
+    {"Noise Texture",      {{{0.60f, 0.34f, 0.12f, 1.0f}}}, 155.0f, 4, g_node1_socks},
     {"ColorRamp",          {{{0.18f, 0.36f, 0.56f, 1.0f}}}, 145.0f, 3, g_node2_socks},
-    {"Mix Color",          {{{0.58f, 0.49f, 0.16f, 1.0f}}}, 140.0f, 4, g_node3_socks},
+    {"Mix Color",          {{{0.48f, 0.40f, 0.12f, 1.0f}}}, 140.0f, 4, g_node3_socks},
     {"Principled BSDF",    {{{0.22f, 0.48f, 0.28f, 1.0f}}}, 175.0f, 4, g_node4_socks},
     {"Material Output",    {{{0.50f, 0.18f, 0.18f, 1.0f}}}, 150.0f, 2, g_node5_socks},
 };
@@ -235,7 +235,7 @@ static void draw_layers_pane(EDITOR_MOCKUP_STATE* state) {
             row->size[UI_AXIS_Y] = UI_FIXED(24.0f);
             row->layout.padding = (UI_EDGES){8.0f, 2.0f, 8.0f, 2.0f};
             const UI_THEME* t = ui_theme_get();
-            row->style.background = state->selected_layer == layer_id ? t->accent : (sig.hovered ? t->button_hot : t->button);
+            row->style.background = state->selected_layer == layer_id ? ui_selected_background() : (sig.hovered ? t->button_hot : t->button);
             row->style.text_color = t->button_text;
             row->style.font_size = 13.0f;
             ui_box_text_set(row, label);
@@ -312,6 +312,7 @@ static void draw_paint_pane(EDITOR_MOCKUP_STATE* state) {
     if (swatch) {
         UI_SIGNAL sig = ui_box_signal(swatch);
         swatch->role = UI_ROLE_BUTTON;
+        swatch->aria_label = "Brush color";
         swatch->size[UI_AXIS_X] = UI_FIXED(28.0f);
         swatch->size[UI_AXIS_Y] = UI_FIXED(22.0f);
         swatch->style.background = state->brush_color;
@@ -432,6 +433,7 @@ static void draw_graph_pane(EDITOR_MOCKUP_STATE* state) {
             if (swatch_btn) {
                 UI_SIGNAL sig = ui_box_signal(swatch_btn);
                 swatch_btn->role = UI_ROLE_BUTTON;
+                swatch_btn->aria_label = "Base color";
                 swatch_btn->size[UI_AXIS_X] = UI_GROW(1);
                 swatch_btn->size[UI_AXIS_Y] = UI_FIXED(18.0f * state->graph.zoom);
                 swatch_btn->style.background = state->brush_color;

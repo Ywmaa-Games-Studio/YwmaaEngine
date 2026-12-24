@@ -18,11 +18,13 @@ static void title_build(UI_TABLE_STATE* state, const UI_TABLE_COLUMN* column, u3
         ui_pop_id();
         return;
     }
+    cell->aria = UI_ARIA_COLUMN_HEADER;
     cell->layout.axis = UI_AXIS_X;
     cell->size[UI_AXIS_X] = UI_FIXED(state->widths[index]);
     cell->size[UI_AXIS_Y] = UI_FIXED(height);
 
     b8 is_sorted = state->sort_column == (i32)index;
+    if (is_sorted) cell->aria_state = state->is_descending ? UI_ARIA_SORTED_DOWN : UI_ARIA_SORTED_UP;
     UI_BOX* title = ui_box_begin("##button", column->can_sort ? UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE : 0);
     if (column->can_sort) title->role = UI_ROLE_BUTTON;
     title->layout.axis = UI_AXIS_X;
@@ -85,6 +87,8 @@ UI_VLIST_RANGE ui_table_begin(const char* label, UI_TABLE_STATE* state, const UI
 
     UI_BOX* table = ui_box_begin(label, UI_BOX_FLAG_CLIP);
     if (!table) return (UI_VLIST_RANGE){0, 0};
+    table->aria = UI_ARIA_GRID;
+    table->aria_count = row_count + 1;  // with the titles
     table->layout.axis = UI_AXIS_Y;
     table->size[UI_AXIS_X] = UI_GROW(1);
     table->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
@@ -97,10 +101,13 @@ UI_VLIST_RANGE ui_table_begin(const char* label, UI_TABLE_STATE* state, const UI
     const f32 row_height = (f32)(i32)(theme->font_size * TABLE_ROW_HEIGHT);
     const UI_BOX* rows = ui_box_from_id(ui_id_from_label("##rows"));
     UI_BOX* header = ui_box_begin("##header", UI_BOX_FLAG_CLIP);
+    header->aria = UI_ARIA_ROW_GROUP;
     header->size[UI_AXIS_X] = UI_GROW(1);
     header->size[UI_AXIS_Y] = UI_FIXED(row_height);
     header->style.background = theme->window_title_bg;
     UI_BOX* titles = ui_box_begin("##titles", UI_BOX_FLAG_FLOATING);
+    titles->aria = UI_ARIA_ROW;
+    titles->aria_index = 1;
     titles->layout.axis = UI_AXIS_X;
     titles->layout.float_offset.x = TABLE_PADDING - (rows ? rows->scroll[UI_AXIS_X] : 0.0f);
     for (u32 i = 0; i < column_count; ++i) title_build(state, &columns[i], i, row_height);
@@ -110,6 +117,8 @@ UI_VLIST_RANGE ui_table_begin(const char* label, UI_TABLE_STATE* state, const UI
     UI_VLIST_RANGE range = ui_vlist_begin("##rows", row_count, row_height, 0.0f);
     UI_BOX* body = ui_box_parent();
     body->flags |= UI_BOX_FLAG_SCROLL_X;
+    body->aria = UI_ARIA_ROW_GROUP;
+    context->table_row = range.first + 1;
     body->layout.padding.bottom = UI_SCROLLBAR_PADDING;
     return range;
 }
@@ -131,10 +140,13 @@ UI_SIGNAL ui_table_row_begin(u64 key, b8 is_selected) {
     f32 width = 0.0f;
     for (u32 i = 0; i < context->table_column_count; ++i) width += context->table->widths[i];
     row->role = UI_ROLE_BUTTON;
+    row->aria = UI_ARIA_ROW;
+    row->aria_state = UI_ARIA_CAN_SELECT | (is_selected ? UI_ARIA_SELECTED : 0);
+    row->aria_index = ++context->table_row;
     row->layout.axis = UI_AXIS_X;
     row->size[UI_AXIS_X] = UI_FIXED(width);
     row->size[UI_AXIS_Y] = UI_FIXED((f32)(i32)(theme->font_size * TABLE_ROW_HEIGHT));
-    row->style.background = is_selected ? theme->accent_active : ui_quiet_background(row);
+    row->style.background = is_selected ? ui_selected_background() : ui_quiet_background(row);
     row->style.corner_radius = theme->corner_radius * 0.5f;
     context->table_cell = 0;
     return ui_box_signal(row);
@@ -150,6 +162,7 @@ UI_BOX* ui_table_cell_begin(void) {
     if (!context || !context->table) return 0;
     u32 index = context->table_cell++;
     UI_BOX* cell = ui_box_begin(0, UI_BOX_FLAG_CLIP);
+    cell->aria = UI_ARIA_CELL;
     cell->layout.axis = UI_AXIS_X;
     cell->layout.cross_align = UI_ALIGN_CENTER;
     cell->layout.gap = 6.0f;

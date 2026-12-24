@@ -311,6 +311,8 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
     UI_BOX* button = ui_box_make("##button", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE | (can_move ? UI_BOX_FLAG_DRAGGABLE : 0));
     UI_SIGNAL signal = ui_box_signal(button);
     button->role = UI_ROLE_BUTTON;
+    button->aria = UI_ARIA_TAB;
+    button->aria_state = UI_ARIA_CAN_SELECT | (is_active ? UI_ARIA_SELECTED : 0);
     button->layout.padding = (UI_EDGES){8.0f, 3.0f, 8.0f, 3.0f};
     button->size[UI_AXIS_X] = UI_GROW(1);
     button->style.text_color = is_active ? theme->text : theme->text_muted;
@@ -380,6 +382,7 @@ static void tabs_node_build(DOCK_RENDER* r, u32 node_idx) {
 
     if (node->tab_count > 0) {
         UI_BOX* tabs = ui_box_begin("##tabs", 0);
+        tabs->aria = UI_ARIA_TAB_LIST;
         tabs->layout.axis = UI_AXIS_X;
         tabs->layout.gap = 4.0f;
         tabs->size[UI_AXIS_X] = UI_GROW(1);

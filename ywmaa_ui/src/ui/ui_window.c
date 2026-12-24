@@ -68,7 +68,7 @@ static void resize_handles_build(UI_CONTEXT* context, const UI_WINDOW_CONFIG* co
 //END Resizing
 
 //START Windows
-static void title_bar_build(UI_CONTEXT* context, const char* title, const UI_WINDOW_CONFIG* config) {
+static void title_bar_build(UI_CONTEXT* context, UI_BOX* window, const char* title, const UI_WINDOW_CONFIG* config) {
     const UI_THEME* theme = ui_theme_get();
     UI_BOX* bar = ui_box_begin("##titlebar", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
     UI_SIGNAL signal = ui_box_signal(bar);
@@ -87,6 +87,7 @@ static void title_bar_build(UI_CONTEXT* context, const char* title, const UI_WIN
     title_box->style.font_size = theme->font_size;
     title_box->style.text_max_lines = 1;
     ui_box_text_set_n(title_box, title, ui_label_display_length(title));
+    window->aria_label = title_box->text_length ? title_box->text : 0;
 
     if (config->open) {
         UI_BOX* close = ui_box_make("##close", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
@@ -97,6 +98,7 @@ static void title_bar_build(UI_CONTEXT* context, const char* title, const UI_WIN
         close->style.text_color = theme->button_text;
         close->style.font_size = theme->font_size * 0.9f;
         ui_box_text_set(close, ui_icon(UI_ICON_X, "x"));
+        close->aria_label = "Close";
         if (ui_box_signal(close).clicked) *config->open = false;
     }
     ui_box_end();
@@ -132,13 +134,14 @@ b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config) {
         return false;
     }
     ui_window_register(window);
+    window->aria = UI_ARIA_DIALOG;
     window->layout.axis = UI_AXIS_Y;
     window->style.background = theme->panel_background;
     window->style.border_color = theme->panel_border;
     window->style.border_width = theme->border_width;
     window->style.corner_radius = theme->corner_radius * 1.25f;
 
-    title_bar_build(context, title, config);
+    title_bar_build(context, window, title, config);
     if (config->is_resizable && config->size && config->position) resize_handles_build(context, config, window);
 
     window->layout.float_offset = config->position ? *config->position : (Vector2){{{100.0f, 100.0f}}};
@@ -222,6 +225,8 @@ static b8 toast_build(const UI_TOAST* toast, f32 alpha, f32 width) {
     UI_BOX* box = ui_box_begin("##toast", UI_BOX_FLAG_CLICKABLE);
     if (!box) return false;
     box->role = UI_ROLE_BUTTON;
+    box->aria = kind == UI_TOAST_ERROR ? UI_ARIA_ALERT : UI_ARIA_STATUS;
+    box->aria_label = toast->text;
     box->layout.axis = UI_AXIS_X;
     box->layout.gap = theme->gap;
     box->layout.cross_align = UI_ALIGN_CENTER;

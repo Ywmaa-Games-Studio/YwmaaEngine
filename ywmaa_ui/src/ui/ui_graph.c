@@ -317,6 +317,8 @@ b8 ui_graph_node_begin(UI_GRAPH_STATE* state, u32 node_id, const char* title, Co
             if (toggle) {
                 UI_SIGNAL tsig = ui_box_signal(toggle);
                 toggle->role = UI_ROLE_BUTTON;
+                toggle->aria_label = title ? title : "Node";
+                toggle->aria_state = UI_ARIA_CAN_EXPAND | (is_collapsed ? 0 : UI_ARIA_EXPANDED);
                 toggle->size[UI_AXIS_X] = UI_FIXED(16.0f * z);
                 toggle->size[UI_AXIS_Y] = UI_FIXED(18.0f * z);
                 toggle->style.background = (Color){{{0.0f, 0.0f, 0.0f, 0.18f}}};
@@ -445,6 +447,7 @@ b8 ui_graph_socket(UI_GRAPH_STATE* state, u32 node_id, u32 socket_id, b8 is_outp
             UI_SIGNAL sig = ui_box_signal(dot);
             f32 sz = UI_GRAPH_SOCKET_SIZE * z;
             dot->role = UI_ROLE_BUTTON;
+            dot->aria_label = label ? label : is_output ? "Out" : "In";
             dot->size[UI_AXIS_X] = UI_FIXED(sz);
             dot->size[UI_AXIS_Y] = UI_FIXED(sz);
             dot->style.corner_radius = sz * 0.5f;

@@ -14,7 +14,7 @@
 
 //START Helpers
 typedef struct COMMAND_COUNTS {
-    u32 ops[UI_HTML_OP_SET_PAINT + 1];
+    u32 ops[UI_HTML_OP_SET_ARIA + 1];
     u32 total;
     u32 last_text_handle;
     char last_text[128];
@@ -30,7 +30,7 @@ static COMMAND_COUNTS commands_read(const UI_HTML_STATE* html, u32 size) {
     u32 i = 0, end = size / 4;
     while (i < end) {
         u32 op = words[i], handle = words[i + 1];
-        if (op == 0 || op > UI_HTML_OP_SET_PAINT) {
+        if (op == 0 || op > UI_HTML_OP_SET_ARIA) {
             counts.valid = false;
             break;
         }
@@ -38,7 +38,9 @@ static COMMAND_COUNTS commands_read(const UI_HTML_STATE* html, u32 size) {
         counts.total++;
         switch (op) {
             case UI_HTML_OP_CREATE: i += 3; break;
+            case UI_HTML_OP_FOCUS:
             case UI_HTML_OP_REMOVE: i += 2; break;
+            case UI_HTML_OP_SET_ARIA: i += 7 + ((words[i + 6] + 3) / 4); break;
             case UI_HTML_OP_INSERT:
                 counts.last_insert[0] = handle;
                 counts.last_insert[1] = words[i + 2];
@@ -674,6 +676,7 @@ u8 ui_html_popup_and_modal_zindex() {
         switch (op) {
             case UI_HTML_OP_CREATE: i += 3; break;
             case UI_HTML_OP_REMOVE: i += 2; break;
+            case UI_HTML_OP_SET_ARIA: i += 7 + ((words[i + 6] + 3) / 4); break;
             case UI_HTML_OP_INSERT: i += 4; break;
             case UI_HTML_OP_SET_FLAGS:
                 if (words[i + 2] & UI_BOX_FLAG_POPUP) saw_popup_flag = true;
@@ -730,6 +733,8 @@ u8 ui_html_popup_anchor_and_dismiss() {
                 i += 3;
             } else if (op == UI_HTML_OP_CREATE || op == UI_HTML_OP_SET_CHECKED) {
                 i += 3;
+            } else if (op == UI_HTML_OP_SET_ARIA) {
+                i += 7 + ((words[i + 6] + 3) / 4);
             } else if (op == UI_HTML_OP_REMOVE) {
                 i += 2;
             } else if (op == UI_HTML_OP_INSERT || op == UI_HTML_OP_SET_SCROLL) {
@@ -799,7 +804,118 @@ u8 ui_html_context_menu_and_clicks() {
     return true;
 }
 
+//START Accessibility
+typedef struct ARIA_SENT {
+    u32 state, index, count;
+    char name[64];
+} ARIA_SENT;
+
+// What the last diff said about the n-th box with this E_UI_ARIA (or, for NONE, this name). False if nothing.
+static b8 aria_sent(u32 size, E_UI_ARIA aria, u32 n, ARIA_SENT* out) {
+    const u32* words = (const u32*)g_html.commands;
+    for (u32 i = 0; i < size / 4;) {
+        switch (words[i]) {
+            case UI_HTML_OP_CREATE:
+            case UI_HTML_OP_SET_FLAGS:
+            case UI_HTML_OP_SET_CHECKED: i += 3; break;
+            case UI_HTML_OP_FOCUS:
+            case UI_HTML_OP_REMOVE: i += 2; break;
+            case UI_HTML_OP_INSERT:
+            case UI_HTML_OP_SET_SCROLL: i += 4; break;
+            case UI_HTML_OP_SET_RANGE: i += 5; break;
+            case UI_HTML_OP_SET_ARIA:
+                if (words[i + 2] == (u32)aria && n-- == 0) {
+                    *out = (ARIA_SENT){words[i + 3], words[i + 4], words[i + 5], {0}};
+                    ycopy_memory(out->name, &words[i + 7], words[i + 6] < 63 ? words[i + 6] : 63);
+                    return true;
+                }
+                i += 7 + ((words[i + 6] + 3) / 4);
+                break;
+            default: i += 3 + ((words[i + 2] + 3) / 4); break;
+        }
+    }
+    return false;
+}
+
+u8 ui_html_accessibility() {
+    html_begin();
+    i32 tab = 1, quality = 0;
+    f32 volume = 0.5f, number = 3.0f;
+    b8 is_open = true, is_on = true;
+    const char* tabs[2] = {"One", "Two"};
+    const char* items[2] = {"Low", "High"};
+    ARIA_SENT sent;
+    for (u32 frame = 0; frame < 3; ++frame) {
+        if (frame == 2) is_on = false;
+        ui_begin_frame(800, 600);
+        ui_panel_begin("panel", 0);
+        ui_tabs("tabs", &tab, tabs, 2);
+        ui_label("Volume: 0.5");
+        ui_slider("volume", &volume, 0.0f, 1.0f);  // called like the text before it
+        ui_number_input("Amount", &number, 0.0f, 10.0f, 1.0f);  // nothing before it: its label
+        ui_button("Next");
+        ui_dropdown("Quality##q", &quality, items, 2);
+        ui_switch("Sounds", &is_on);
+        ui_progress("##bar", 0.25f);
+        ui_accessible_name("Loading");
+        if (ui_tree_item_begin("Root", &is_open, false)) {
+            ui_tree_item_begin("Leaf", 0, true);
+            ui_tree_item_end();
+        }
+        ui_panel_end();
+        ui_end_frame();
+        u32 size = ui_html_diff(&g_html, &g_html_context);
+        if (frame == 1) expect_should_be(0, commands_read(&g_html, size).ops[UI_HTML_OP_SET_ARIA]);
+        if (frame == 2) {
+            expect_should_be(1, commands_read(&g_html, size).ops[UI_HTML_OP_SET_ARIA]);
+            expect_to_be_true(aria_sent(size, UI_ARIA_SWITCH, 0, &sent) && sent.state == UI_ARIA_CAN_CHECK);
+        }
+        if (frame) continue;
+        expect_to_be_true(aria_sent(size, UI_ARIA_TAB_LIST, 0, &sent));
+        expect_to_be_true(aria_sent(size, UI_ARIA_TAB, 0, &sent) && sent.state == UI_ARIA_CAN_SELECT);
+        expect_to_be_true(aria_sent(size, UI_ARIA_TAB, 1, &sent) && sent.state == (UI_ARIA_CAN_SELECT | UI_ARIA_SELECTED));
+        expect_to_be_true(aria_sent(size, UI_ARIA_NONE, 0, &sent) && !strcmp(sent.name, "Volume: 0.5"));
+        expect_to_be_true(aria_sent(size, UI_ARIA_NONE, 1, &sent) && !strcmp(sent.name, "Amount"));
+        expect_to_be_true(aria_sent(size, UI_ARIA_COMBO_BOX, 0, &sent) && !strcmp(sent.name, "Quality") && sent.state == UI_ARIA_CAN_EXPAND);
+        expect_to_be_true(aria_sent(size, UI_ARIA_SWITCH, 0, &sent) && sent.state == (UI_ARIA_CAN_CHECK | UI_ARIA_CHECKED));
+        expect_to_be_true(aria_sent(size, UI_ARIA_PROGRESS, 0, &sent) && !strcmp(sent.name, "Loading") && sent.index == 25 && sent.count == 100);
+        expect_to_be_true(aria_sent(size, UI_ARIA_TREE, 0, &sent) && !aria_sent(size, UI_ARIA_TREE, 1, &sent));
+        expect_to_be_true(aria_sent(size, UI_ARIA_TREE_ITEM, 0, &sent) && !strcmp(sent.name, "Root") && sent.index == 1 && sent.state == (UI_ARIA_CAN_EXPAND | UI_ARIA_EXPANDED));
+        expect_to_be_true(aria_sent(size, UI_ARIA_TREE_ITEM, 1, &sent) && !strcmp(sent.name, "Leaf") && sent.index == 2 && sent.state == 0);
+    }
+    html_end();
+    return true;
+}
+//END Accessibility
+
+// A list that just opened is empty in the page until its rows are in it, and can't be scrolled before that.
+u8 ui_html_scroll_after_children() {
+    html_begin();
+    ui_begin_frame(800, 600);
+    ui_panel_begin("panel", 0);
+    UI_BOX* list = ui_box_begin("list", UI_BOX_FLAG_SCROLL_Y);
+    list->size[UI_AXIS_Y] = UI_FIXED(100);
+    UI_BOX* row = ui_box_make("row", 0);
+    row->size[UI_AXIS_Y] = UI_FIXED(1000);
+    ui_scroll_set(list, 0.0f, 300.0f);
+    ui_box_end();
+    ui_panel_end();
+    ui_end_frame();
+    u32 size = ui_html_diff(&g_html, &g_html_context);
+    expect_should_be(1, commands_read(&g_html, size).ops[UI_HTML_OP_SET_SCROLL]);
+    const u32* words = (const u32*)g_html.commands;
+    u32 at = size / 4 - 4;  // the panel itself isn't scrolled, so it is the last command
+    expect_should_be(UI_HTML_OP_SET_SCROLL, words[at]);
+    f32 y;
+    ycopy_memory(&y, &words[at + 3], sizeof(y));
+    expect_float_to_be(300.0f, y);
+    html_end();
+    return true;
+}
+
 void ui_html_register_tests() {
+    test_manager_register_test(ui_html_scroll_after_children, "UI HTML: a scroll position is sent after the rows");
+    test_manager_register_test(ui_html_accessibility, "UI HTML: roles, states and names for screen readers");
     test_manager_register_test(ui_html_context_menu_and_clicks, "UI HTML: context menu, right, middle and double click");
     test_manager_register_test(ui_html_first_frame_then_idle, "UI HTML: first frame builds the panel, idle frames send nothing");
     test_manager_register_test(ui_html_text_change_only, "UI HTML: a text change sends one command");

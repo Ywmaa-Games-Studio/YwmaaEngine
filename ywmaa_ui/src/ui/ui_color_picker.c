@@ -365,6 +365,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     }
 
     u32 hex_res = ui_text_input("##hex", state->hex_buf, sizeof(state->hex_buf));
+    ui_accessible_name("Hex color");
     if (hex_res & (UI_TEXT_INPUT_CHANGED | UI_TEXT_INPUT_SUBMITTED)) {
         Color parsed;
         if (ui_color_from_hex(state->hex_buf, &parsed)) {
@@ -461,6 +462,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
         {{{0.25f, 0.54f, 0.96f, 1.0f}}},  // blue
         {{{0.64f, 0.34f, 0.90f, 1.0f}}},  // purple
     };
+    static const char* const preset_names[10] = {"White", "Light gray", "Dark gray", "Black", "Red", "Orange", "Yellow", "Green", "Blue", "Purple"};
     UI_BOX* swatch_row = ui_box_begin("##cp_presets", 0);
     if (swatch_row) {
         swatch_row->layout.axis = UI_AXIS_X;
@@ -472,6 +474,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
             if (btn) {
                 UI_SIGNAL sig = ui_box_signal(btn);
                 btn->role = UI_ROLE_BUTTON;
+                btn->aria_label = preset_names[i];
                 btn->size[UI_AXIS_X] = UI_FIXED(18.0f);
                 btn->size[UI_AXIS_Y] = UI_FIXED(18.0f);
                 btn->style.background = presets[i];

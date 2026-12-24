@@ -61,6 +61,8 @@ static UI_BOX* item_build(const char* id, const char* label, u32 label_length, c
     if (!item) return 0;
     const Color color = config->is_disabled ? ui_color_fade(theme->text_muted, 0.6f) : theme->text;
     item->role = UI_ROLE_BUTTON;
+    item->aria = UI_ARIA_MENU_ITEM;
+    if (config->is_checked) item->aria_state = UI_ARIA_CAN_CHECK | UI_ARIA_CHECKED;
     item->size[UI_AXIS_X] = UI_GROW(1);
     item->layout.axis = UI_AXIS_X;
     item->layout.cross_align = UI_ALIGN_CENTER;
@@ -127,6 +129,7 @@ static UI_BOX* menu_box_begin(const char* label) {
     UI_BOX* menu = ui_box_begin(label, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP | UI_BOX_FLAG_POPUP | UI_BOX_FLAG_SCROLL_Y);
     if (!menu) return 0;
     const UI_BOX* root = ui_box_root();
+    menu->aria = UI_ARIA_MENU;
     menu->layout.axis = UI_AXIS_Y;
     menu->layout.gap = 2.0f;
     menu->layout.padding = UI_EDGES_ALL(4.0f);
@@ -172,6 +175,7 @@ UI_BOX* ui_menu_bar_begin(const char* label) {
     UI_CONTEXT* context = ui_context_get_current();
     UI_BOX* bar = ui_box_begin(label, 0);
     if (!context || !bar) return 0;
+    bar->aria = UI_ARIA_MENU_BAR;
     bar->layout.axis = UI_AXIS_X;
     bar->layout.gap = 2.0f;
     bar->size[UI_AXIS_X] = UI_GROW(1);
@@ -206,6 +210,7 @@ static UI_BOX* bar_item_build(const char* label, b8 is_open) {
     UI_BOX* item = ui_box_make("##item", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!item) return 0;
     item->role = UI_ROLE_BUTTON;
+    item->aria = UI_ARIA_MENU_ITEM;
     item->layout.padding = (UI_EDGES){10.0f, 3.0f, 10.0f, 3.0f};
     item->style.background = is_open ? theme->button_hot : ui_quiet_background(item);
     item->style.corner_radius = theme->corner_radius * 0.5f;
@@ -253,6 +258,7 @@ b8 ui_submenu_begin(const char* label) {
         if (by_key) context->menu_focus_id = id;
     }
     is_open = ui_popup_is_open(id);
+    item->aria_state = UI_ARIA_HAS_MENU | UI_ARIA_CAN_EXPAND | (is_open ? UI_ARIA_EXPANDED : 0);
 
     UI_BOX* menu = is_open ? menu_box_begin("##menu") : 0;
     if (!menu) {
@@ -328,6 +334,7 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
     const b8 is_new = !ui_box_from_id(input_id);  // just opened: the key that did it isn't for the items
     if (is_new) ui_focus_move(input_id);
     u32 typed = ui_text_input("##filter", context->combo_filter, UI_COMBO_FILTER);
+    ui_accessible_name("Filter");
     const UI_BOX* input = ui_box_from_id(input_id);
     u32 match_count = 0;
     for (u32 i = 0; i < item_count; ++i) {
@@ -347,6 +354,7 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
         const f32 row = (f32)(i32)(theme->font_size * 1.9f), height = row * (f32)match_count < 260.0f ? row * (f32)match_count + 8.0f : 260.0f;
         UI_VLIST_RANGE range = ui_vlist_begin("##items", match_count, row, height);
         UI_BOX* list = ui_box_parent();
+        if (list) list->aria = UI_ARIA_LIST_BOX;
         b8 is_first = list && list->rect.h <= 0.0f;
         f32 top = row * (f32)*highlight, scroll = list ? list->scroll[UI_AXIS_Y] : 0.0f;
         if (list && (moved || is_first)) {
@@ -360,10 +368,12 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
             UI_BOX* item = ui_box_make("##item", UI_BOX_FLAG_CLICKABLE);
             const char* text = items[matches[i]];
             item->role = UI_ROLE_BUTTON;
+            item->aria = UI_ARIA_OPTION;
+            item->aria_state = UI_ARIA_CAN_SELECT | ((i32)matches[i] == *selected ? UI_ARIA_SELECTED : 0) | (i == *highlight ? UI_ARIA_HIGHLIGHTED : 0);
             item->size[UI_AXIS_X] = UI_GROW(1);
             item->size[UI_AXIS_Y] = UI_FIXED(row);
             item->layout.padding = (UI_EDGES){8.0f, 1.0f, 8.0f, 1.0f};
-            item->style.background = (i32)matches[i] == *selected ? theme->accent : i == *highlight ? theme->button_hot : ui_quiet_background(item);
+            item->style.background = (i32)matches[i] == *selected ? ui_selected_background() : i == *highlight ? theme->button_hot : ui_quiet_background(item);
             item->style.corner_radius = theme->corner_radius * 0.6f;
             item->style.text_color = theme->button_text;
             item->style.font_size = theme->font_size;

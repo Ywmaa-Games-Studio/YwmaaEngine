@@ -34,5 +34,5 @@ void ui_popup_style(UI_BOX* box);
 Color ui_quiet_background(const UI_BOX* box);
 // The closed part of a dropdown.
 UI_BOX* ui_dropdown_trigger(const char* shown, b8 is_open);
-// A small button with only an icon.
+// A small button with only an icon. Hidden from screen readers: give them another way to do the same.
 b8 ui_icon_button(const char* label, const char* icon, const char* letter);

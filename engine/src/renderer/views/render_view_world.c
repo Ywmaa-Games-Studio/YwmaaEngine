@@ -17,6 +17,7 @@
 #include "renderer/shadow_map.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/render_objects.h"
+#include "platform/xr/platform_xr.h"
 
 #define WORLD_MAX_SHADOW_TARGETS 16
 // Uniform buffer ranges have to start at a multiple of 256 bytes.
@@ -32,6 +33,17 @@ STATIC_ASSERT(sizeof(GPU_CULL_UNIFORM) <= WORLD_CULL_UNIFORM_STRIDE, "WORLD_CULL
 STATIC_ASSERT(RENDER_OBJECT_MAX_COUNT <= GPU_CULL_MAX_OBJECTS, "The culling shaders can't take that many objects.");
 // Changed objects closer together than this are uploaded as one range.
 #define WORLD_UPLOAD_GAP 16u
+
+#define WORLD_MAX_EYES PLATFORM_XR_MAX_EYES
+// Two pyramids per eye: one to cull with, one to write.
+#define WORLD_HIZ_SLOT_COUNT (2u * WORLD_MAX_EYES)
+
+/** @brief The depth pyramid of an eye's previous frame. The other eye's would hide objects only this eye can see. */
+typedef struct WORLD_HIZ_HISTORY {
+    Matrice4 view_projection;
+    u32 last_slot;
+    b8 valid;
+} WORLD_HIZ_HISTORY;
 
 /** @brief What on_prepare worked out for on_render of the same frame. */
 typedef struct WORLD_FRAME {
@@ -109,15 +121,12 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     b8 cube_ready;
     //END Lazy 1M-cube GPU-driven stress scene state.
 
-    //START Hi-Z depth pyramid occlusion culling state (2 ping-pong slots).
+    //START Hi-Z depth pyramid occlusion culling state.
     GPU_HIZ_BUILDER hiz_builder;
     RENDER_BUFFER hiz_pyramid_ssbo;
     RENDER_BUFFER hiz_build_ubo;
-    Matrice4 hiz_prev_view_proj;
-    u32 hiz_last_slot;
-    u32 hiz_next_slot;
+    WORLD_HIZ_HISTORY hiz_history[WORLD_MAX_EYES];
     b8 hiz_ready;
-    b8 hiz_history_valid;
     //END Hi-Z depth pyramid occlusion culling state.
 } RENDER_VIEW_WORLD_INTERNAL_DATA;
 
@@ -135,9 +144,7 @@ static void world_hiz_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
         renderer_renderbuffer_destroy(&data->hiz_build_ubo);
     }
     data->hiz_ready = false;
-    data->hiz_history_valid = false;
-    data->hiz_last_slot = 0;
-    data->hiz_next_slot = 0;
+    yzero_memory(data->hiz_history, sizeof(data->hiz_history));
 }
 
 static void world_cube_stress_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
@@ -485,13 +492,10 @@ static u32 world_commands_upload(RENDER_VIEW_WORLD_INTERNAL_DATA* data, u64 offs
     return count;
 }
 
-static Frustum world_camera_frustum(const RENDER_VIEW* self) {
-    const RENDER_VIEW_WORLD_INTERNAL_DATA* data = self->internal_data;
-    f32 aspect = (self->width > 0 && self->height > 0) ? (f32)self->width / (f32)self->height : (1280.0f / 720.0f);
-    Vector3 forward = camera_forward(data->world_camera);
-    Vector3 right = camera_right(data->world_camera);
-    Vector3 up = camera_up(data->world_camera);
-    return frustum_create(&data->world_camera->position, &forward, &right, &up, aspect, data->fov, data->near_clip, data->far_clip);
+// What the packet's matrices see. In XR that is one eye, not the window's camera.
+static void world_packet_planes(const RENDER_VIEW_PACKET* packet, Vector4 out_planes[6]) {
+    Matrice4 view_projection = Matrice4_multiply(packet->view_matrix, packet->projection_matrix);
+    gpu_driven_view_planes(&view_projection, out_planes);
 }
 
 /** @brief A private structure used to sort transparent objects by distance from the camera. */
@@ -696,23 +700,20 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         yzero_memory(&data->hiz_builder, sizeof(GPU_HIZ_BUILDER));
         yzero_memory(&data->hiz_pyramid_ssbo, sizeof(RENDER_BUFFER));
         yzero_memory(&data->hiz_build_ubo, sizeof(RENDER_BUFFER));
-        data->hiz_prev_view_proj = Matrice4_identity();
-        data->hiz_last_slot = 0;
-        data->hiz_next_slot = 0;
         data->hiz_ready = false;
-        data->hiz_history_valid = false;
+        yzero_memory(data->hiz_history, sizeof(data->hiz_history));
 
         if (data->gpu_cull_ready) {
-            const u64 hiz_total_bytes = (u64)2u * (u64)GPU_HIZ_SLOT_FLOATS * sizeof(f32);
-            const u64 hiz_ubo_bytes = (u64)2u * 256u;
+            const u64 hiz_total_bytes = (u64)WORLD_HIZ_SLOT_COUNT * (u64)GPU_HIZ_SLOT_FLOATS * sizeof(f32);
+            const u64 hiz_ubo_bytes = (u64)WORLD_HIZ_SLOT_COUNT * 256u;
             if (gpu_hiz_builder_create(&data->hiz_builder) &&
                 renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, hiz_total_bytes, false, &data->hiz_pyramid_ssbo) &&
                 renderer_renderbuffer_bind(&data->hiz_pyramid_ssbo, 0) &&
                 renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, hiz_ubo_bytes, false, &data->hiz_build_ubo) &&
                 renderer_renderbuffer_bind(&data->hiz_build_ubo, 0)) {
                 data->hiz_ready = true;
-                PRINT_INFO("Hi-Z depth pyramid occlusion culling ready (%ux%u, %u mips, 2 slots).",
-                           GPU_HIZ_BASE_WIDTH, GPU_HIZ_BASE_HEIGHT, GPU_HIZ_MIP_COUNT);
+                PRINT_INFO("Hi-Z depth pyramid occlusion culling ready (%ux%u, %u mips, %u slots).",
+                           GPU_HIZ_BASE_WIDTH, GPU_HIZ_BASE_HEIGHT, GPU_HIZ_MIP_COUNT, WORLD_HIZ_SLOT_COUNT);
             } else {
                 PRINT_WARNING("render_view_world_on_create: Hi-Z setup failed; occlusion culling disabled.");
                 world_hiz_destroy(data);
@@ -763,7 +764,7 @@ void render_view_world_on_resize(struct RENDER_VIEW* self, u32 width, u32 height
         self->height = height;
         f32 aspect = (f32)self->width / self->height;
         data->projection_matrix = Matrice4_perspective(data->fov, aspect, data->near_clip, data->far_clip);
-        data->hiz_history_valid = false;
+        yzero_memory(data->hiz_history, sizeof(data->hiz_history));
 
         for (u32 i = 0; i < self->renderpass_count; ++i) {
             self->passes[i].render_area.x = 0;
@@ -795,49 +796,57 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
         return true;
     }
 
-    Frustum frustum = world_camera_frustum(self);
-    Vector4 planes[6];
-    gpu_driven_frustum_planes(&frustum, planes);
-
     // With GPU culling, the GPU picks the opaque objects.
     if (!renderer_graphics_settings_get().gpu_culling_enabled) {
         out_packet->opaque_indices = linear_allocator_allocate(frame_allocator, sizeof(u32) * list->count);
         if (!out_packet->opaque_indices) {
             return false;
         }
-        for (u32 i = 0; i < list->count; ++i) {
-            const RENDER_OBJECT* object = &list->objects[i];
-            if (!object->transparent && gpu_driven_aabb_in_planes(planes, object->center, object->half_extents)) {
-                out_packet->opaque_indices[out_packet->opaque_count++] = i;
-            }
+    }
+    if (list->transparent_count > 0) {
+        out_packet->transparent_indices = linear_allocator_allocate(frame_allocator, sizeof(u32) * list->transparent_count);
+        if (!out_packet->transparent_indices) {
+            return false;
+        }
+    }
+    render_view_world_packet_cull(out_packet);
+    return true;
+}
+
+void render_view_world_packet_cull(struct RENDER_VIEW_PACKET* packet) {
+    const RENDER_OBJECT_LIST* list = packet->objects;
+    packet->opaque_count = 0;
+    packet->transparent_count = 0;
+    if (!list || list->count == 0) {
+        return;
+    }
+    Vector4 planes[6];
+    world_packet_planes(packet, planes);
+
+    for (u32 i = 0; packet->opaque_indices && i < list->count; ++i) {
+        const RENDER_OBJECT* object = &list->objects[i];
+        if (!object->transparent && gpu_driven_aabb_in_planes(planes, object->center, object->half_extents)) {
+            packet->opaque_indices[packet->opaque_count++] = i;
         }
     }
 
     // Transparent objects are drawn after the others, furthest first.
     // NOTE: This isn't perfect for translucent meshes that intersect, but is enough for our purposes now.
-    if (list->transparent_count > 0) {
-        out_packet->transparent_indices = linear_allocator_allocate(frame_allocator, sizeof(u32) * list->transparent_count);
-        GEOMETRY_DISTANCE* distances = linear_allocator_allocate(frame_allocator, sizeof(GEOMETRY_DISTANCE) * list->transparent_count);
-        if (!out_packet->transparent_indices || !distances) {
-            return false;
+    static GEOMETRY_DISTANCE distances[RENDER_OBJECT_MAX_COUNT];
+    u32 count = 0;
+    for (u32 i = 0; packet->transparent_indices && i < list->transparent_count && count < RENDER_OBJECT_MAX_COUNT; ++i) {
+        const RENDER_OBJECT* object = &list->objects[list->transparent_indices[i]];
+        if (gpu_driven_aabb_in_planes(planes, object->center, object->half_extents)) {
+            distances[count].index = list->transparent_indices[i];
+            distances[count].distance = Vector3_distance(object->center, packet->view_position);
+            count++;
         }
-        u32 count = 0;
-        for (u32 i = 0; i < list->transparent_count; ++i) {
-            const RENDER_OBJECT* object = &list->objects[list->transparent_indices[i]];
-            if (gpu_driven_aabb_in_planes(planes, object->center, object->half_extents)) {
-                distances[count].index = list->transparent_indices[i];
-                distances[count].distance = Vector3_distance(object->center, out_packet->view_position);
-                count++;
-            }
-        }
-        quick_sort(distances, 0, (i32)count - 1, false);
-        for (u32 i = 0; i < count; ++i) {
-            out_packet->transparent_indices[i] = distances[i].index;
-        }
-        out_packet->transparent_count = count;
     }
-
-    return true;
+    quick_sort(distances, 0, (i32)count - 1, false);
+    for (u32 i = 0; i < count; ++i) {
+        packet->transparent_indices[i] = distances[i].index;
+    }
+    packet->transparent_count = count;
 }
 
 void render_view_world_on_packet_destroy(const struct RENDER_VIEW* self, struct RENDER_VIEW_PACKET* packet) {
@@ -872,6 +881,10 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         }
     }
 
+    Vector4 view_planes[6];
+    world_packet_planes(packet, view_planes);
+    const WORLD_HIZ_HISTORY* hiz_history = &data->hiz_history[packet->eye < WORLD_MAX_EYES ? packet->eye : 0];
+
     //START Bring the GPU's objects up to date and cull them (outside any active renderpass).
     // GPU time of the culling dispatch counts towards the first pass that uses it.
     E_RHI_GPU_TIMING_SCOPE first_scope = draw_shadows ? RHI_GPU_TIMING_SCOPE_SHADOW : RHI_GPU_TIMING_SCOPE_WORLD;
@@ -897,15 +910,14 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         uniform.view_count = gpu_cull_shadows ? WORLD_COMMAND_VIEWS : 1u;
         uniform.command_stride = RENDER_OBJECT_MAX_COUNT;
         uniform.pack_commands = world_mdi ? 1u : 0u;
-        if (gfx.hiz_occlusion_enabled && data->hiz_ready && data->hiz_history_valid) {
+        if (gfx.hiz_occlusion_enabled && data->hiz_ready && hiz_history->valid) {
             uniform.hiz_enabled = 1u;
-            uniform.hiz_slot_offset_floats = data->hiz_last_slot * GPU_HIZ_SLOT_FLOATS;
+            uniform.hiz_slot_offset_floats = hiz_history->last_slot * GPU_HIZ_SLOT_FLOATS;
             uniform.hiz_width = GPU_HIZ_BASE_WIDTH;
             uniform.hiz_height = GPU_HIZ_BASE_HEIGHT;
-            uniform.prev_view_proj = data->hiz_prev_view_proj;
+            uniform.prev_view_proj = hiz_history->view_projection;
         }
-        Frustum frustum = world_camera_frustum(self);
-        gpu_driven_frustum_planes(&frustum, uniform.planes);
+        ycopy_memory(uniform.planes, view_planes, sizeof(view_planes));
         if (gpu_cull_shadows) {
             ycopy_memory(&uniform.planes[6], cascade_planes, sizeof(cascade_planes));
         }
@@ -1039,17 +1051,16 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         u64 cube_ubo_offset = (u64)cube_slot * 256u;
         cube_indirect_offset = (u64)cube_slot * 256u;
 
-        Frustum frustum = world_camera_frustum(self);
         GPU_CUBE_CULL_UNIFORM cull_u;
-        gpu_driven_frustum_planes(&frustum, cull_u.planes);
+        ycopy_memory(cull_u.planes, view_planes, sizeof(view_planes));
         cull_u.cube_count = data->cube_allocated_count;
         cull_u.pad0 = 0;
         cull_u.pad1 = 0;
         cull_u.pad2 = 0;
-        if (gfx.hiz_occlusion_enabled && data->hiz_ready && data->hiz_history_valid) {
-            cull_u.prev_view_proj = data->hiz_prev_view_proj;
+        if (gfx.hiz_occlusion_enabled && data->hiz_ready && hiz_history->valid) {
+            cull_u.prev_view_proj = hiz_history->view_projection;
             cull_u.hiz_enabled = 1u;
-            cull_u.hiz_slot_offset_floats = data->hiz_last_slot * GPU_HIZ_SLOT_FLOATS;
+            cull_u.hiz_slot_offset_floats = hiz_history->last_slot * GPU_HIZ_SLOT_FLOATS;
             cull_u.hiz_width = GPU_HIZ_BASE_WIDTH;
             cull_u.hiz_height = GPU_HIZ_BASE_HEIGHT;
         } else {
@@ -1241,6 +1252,9 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     }
 
     //START Build Hi-Z depth pyramid from this frame's depth buffer for next frame's occlusion culling.
+    u32 eye = packet->eye < WORLD_MAX_EYES ? packet->eye : 0;
+    WORLD_HIZ_HISTORY* hiz_history = &data->hiz_history[eye];
+    b8 hiz_built = false;
     if (gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled && data->hiz_ready && self->renderpass_count > 0) {
         RENDERPASS* last_pass = &self->passes[self->renderpass_count - 1];
         RENDER_TARGET* rt = &last_pass->targets[render_target_index];
@@ -1252,7 +1266,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             }
         }
         if (depth_tex && (depth_tex->flags & TEXTURE_FLAG_DEPTH) != 0 && depth_tex->width > 0 && depth_tex->height > 0) {
-            u32 write_slot = data->hiz_next_slot;
+            u32 write_slot = eye * 2u + (hiz_history->last_slot + 1u) % 2u;
             u64 ubo_offset = (u64)write_slot * 256u;
             GPU_HIZ_BUILD_UNIFORM hiz_u;
             hiz_u.src_width = depth_tex->width;
@@ -1263,20 +1277,14 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             renderer_texture_transition(depth_tex, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
             if (renderer_renderbuffer_load_range(&data->hiz_build_ubo, ubo_offset, sizeof(GPU_HIZ_BUILD_UNIFORM), &hiz_u) &&
                 gpu_hiz_builder_dispatch(&data->hiz_builder, &data->hiz_build_ubo, ubo_offset, 256u, depth_tex, &data->hiz_pyramid_ssbo)) {
-                data->hiz_last_slot = write_slot;
-                data->hiz_next_slot = (write_slot + 1u) % 2u;
-                data->hiz_prev_view_proj = Matrice4_multiply(packet->view_matrix, packet->projection_matrix);
-                data->hiz_history_valid = true;
-            } else {
-                data->hiz_history_valid = false;
+                hiz_history->last_slot = write_slot;
+                hiz_history->view_projection = Matrice4_multiply(packet->view_matrix, packet->projection_matrix);
+                hiz_built = true;
             }
             renderer_texture_transition(depth_tex, RHI_RESOURCE_STATE_SHADER_READ, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
-        } else {
-            data->hiz_history_valid = false;
         }
-    } else {
-        data->hiz_history_valid = false;
     }
+    hiz_history->valid = hiz_built;
     //END Build Hi-Z depth pyramid.
 
     renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);

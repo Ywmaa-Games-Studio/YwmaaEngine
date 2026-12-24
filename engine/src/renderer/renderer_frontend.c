@@ -1,6 +1,7 @@
 #include "renderer_frontend.h"
 #include "renderer/render_graph.h"
 #include "renderer/views/render_view_ui_panels.h"
+#include "renderer/views/render_view_world.h"
 #include <stdint.h>
 
 #include "core/logger.h"
@@ -1388,6 +1389,11 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
             if (type == RENDERER_VIEW_KNOWN_TYPE_WORLD || type == RENDERER_VIEW_KNOWN_TYPE_SKYBOX) {
                 view_packet->projection_matrix = xr_eye_projection(&xr_eye, XR_NEAR_CLIP, XR_FAR_CLIP);
                 view_packet->view_matrix = xr_eye_view(camera_views[i], &xr_eye);
+                view_packet->eye = eye;
+                if (type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
+                    // The packet was culled for the window's camera, which sees less and doesn't turn with the head.
+                    render_view_world_packet_cull(view_packet);
+                }
             }
         }
 

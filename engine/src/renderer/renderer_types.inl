@@ -1041,6 +1041,8 @@ typedef struct RENDER_VIEW_PACKET {
     GEOMETRY_RENDER_DATA* geometries;
     /** @brief World views only: all objects of the scene. They all cast shadows. */
     const struct RENDER_OBJECT_LIST* objects;
+    /** @brief World views only: which XR eye the matrices are for. 0 outside XR. */
+    u8 eye;
     /** @brief World views only: the opaque objects to draw, or 0 if the GPU decides that. */
     u32* opaque_indices;
     u32 opaque_count;

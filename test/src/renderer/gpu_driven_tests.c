@@ -81,6 +81,49 @@ static u8 test_gpu_driven_cull_cpu(void) {
     return true;
 }
 
+static u8 test_view_planes_match_frustum(void) {
+    // The same camera both ways: turned to the left, away from the origin.
+    Vector3 position = {{{4.0f, 2.0f, -3.0f}}};
+    Vector3 forward = {{{-0.6f, 0.0f, -0.8f}}};
+    Vector3 right = {{{0.8f, 0.0f, -0.6f}}};
+    Vector3 up = {{{0.0f, 1.0f, 0.0f}}};
+    Frustum f = frustum_create(&position, &forward, &right, &up, 1.5f, deg_to_rad(60.0f), 0.1f, 40.0f);
+    Matrice4 view = Matrice4_look_at(position, Vector3_add(position, forward), up);
+    Matrice4 view_projection = Matrice4_multiply(view, Matrice4_perspective(deg_to_rad(60.0f), 1.5f, 0.1f, 40.0f));
+    Vector4 expected[6];
+    Vector4 planes[6];
+    gpu_driven_frustum_planes(&f, expected);
+    gpu_driven_view_planes(&view_projection, planes);
+    u32 inside = 0;
+    for (i32 x = -8; x <= 8; ++x) {
+        for (i32 y = -4; y <= 4; ++y) {
+            for (i32 z = -8; z <= 8; ++z) {
+                Vector3 center = {{{x * 6.1f, y * 5.3f, z * 6.7f}}};
+                Vector3 half = {{{1.0f, 2.0f, 0.5f}}};
+                b8 visible = gpu_driven_aabb_in_planes(expected, center, half);
+                expect_should_be(visible, gpu_driven_aabb_in_planes(planes, center, half));
+                inside += visible;
+            }
+        }
+    }
+    expect_to_be_true(inside > 20 && inside < 1000);
+
+    // An XR eye that sees 50 degrees to the left but only 40 to the right.
+    f32 tan_left = -ytan(deg_to_rad(50.0f));
+    f32 tan_right = ytan(deg_to_rad(40.0f));
+    Matrice4 eye = Matrice4_perspective(deg_to_rad(90.0f), 1.0f, 0.1f, 40.0f);
+    eye.data[0] = 2.0f / (tan_right - tan_left);
+    eye.data[8] = (tan_right + tan_left) / (tan_right - tan_left);
+    gpu_driven_view_planes(&eye, planes);
+    Vector3 dot = {{{0.01f, 0.01f, 0.01f}}};
+    expect_to_be_true(gpu_driven_aabb_in_planes(planes, (Vector3){{{-11.0f, 0.0f, -10.0f}}}, dot));
+    expect_to_be_false(gpu_driven_aabb_in_planes(planes, (Vector3){{{-12.5f, 0.0f, -10.0f}}}, dot));
+    expect_to_be_true(gpu_driven_aabb_in_planes(planes, (Vector3){{{8.0f, 0.0f, -10.0f}}}, dot));
+    expect_to_be_false(gpu_driven_aabb_in_planes(planes, (Vector3){{{9.0f, 0.0f, -10.0f}}}, dot));
+    expect_to_be_false(gpu_driven_aabb_in_planes(planes, (Vector3){{{0.0f, 0.0f, 10.0f}}}, dot));
+    return true;
+}
+
 static u8 test_shadow_planes_match_light_space(void) {
     SHADOW_CASCADE_DATA cascades;
     shadow_map_compute_cascades((Vector3){{{-0.5f, -1.0f, -0.3f}}}, (Vector3){{{3.0f, 2.0f, 5.0f}}}, (Vector3){{{0.6f, 0.0f, -0.8f}}}, 0, &cascades);
@@ -283,6 +326,7 @@ void gpu_driven_register_tests(void) {
     test_manager_register_test(test_culling_auto_resolution, "GPU-driven: automatic culling follows the workload and respects manual choices");
     test_manager_register_test(test_gpu_driven_struct_alignment, "GPU-driven: indirect command and std430/WGSL struct alignment");
     test_manager_register_test(test_gpu_driven_cull_cpu, "GPU-driven: culling switches each view's draw commands on and off");
+    test_manager_register_test(test_view_planes_match_frustum, "GPU-driven: planes from a view projection match the camera frustum, also for XR eyes");
     test_manager_register_test(test_shadow_planes_match_light_space, "GPU-driven: shadow cascade planes agree with the light-space test");
     test_manager_register_test(test_object_list_revisions, "World objects: only what changed gets a new revision");
     test_manager_register_test(test_object_bounds_and_ray, "World objects: rotated bounds and picking rays");

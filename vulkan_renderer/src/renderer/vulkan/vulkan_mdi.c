@@ -65,6 +65,8 @@ typedef struct VULKAN_MDI_BINDLESS_ENTRY {
     u32 tex_gen;
 } VULKAN_MDI_BINDLESS_ENTRY;
 
+// Descriptor sets and buffer slots go by image_index, not by command buffer: in XR both eyes are recorded into the same
+// command buffer, and the second one must not overwrite what the first one uses.
 typedef struct VULKAN_MDI_STATE {
     VULKAN_PIPELINE pipeline;
     VkDescriptorSetLayout global_set_layout;
@@ -516,7 +518,7 @@ b8 vulkan_renderer_mdi_objects_update(RENDERER_PLUGIN* plugin, RENDERPASS* pass,
     b8 has_textures = context->device.supports_bindless && vulkan_mdi_init(context, (VULKAN_RENDERPASS*)pass->internal_data);
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
 
-    u32 set_index = context->command_buffer_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->command_buffer_index : 0;
+    u32 set_index = context->image_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->image_index : 0;
     u64 slot_revision = state->draw_slot_revision[set_index];
     if (slot_revision == revision) {
         return true;
@@ -636,7 +638,7 @@ b8 vulkan_renderer_mdi_world_draw(
     }
     ubo.num_point_lights = globals->num_point_lights;
 
-    u32 set_index = context->command_buffer_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->command_buffer_index : 0;
+    u32 set_index = context->image_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->image_index : 0;
     u64 ubo_offset = (u64)set_index * VULKAN_MDI_GLOBAL_UBO_STRIDE;
     u64 ssbo_slot_size = (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
     u64 ssbo_offset = (u64)set_index * ssbo_slot_size;
@@ -849,7 +851,7 @@ b8 vulkan_renderer_mdi_shadow_draw(
     }
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
 
-    u32 set_index = context->command_buffer_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->command_buffer_index : 0;
+    u32 set_index = context->image_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->image_index : 0;
     u64 slot_size = (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
     u64 slot_offset = (u64)set_index * slot_size;
     if (!state->draw_cpu_scratch) {
@@ -1083,7 +1085,7 @@ b8 vulkan_renderer_instanced_cubes_draw(
     }
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
 
-    u32 set_index = context->command_buffer_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->command_buffer_index : 0;
+    u32 set_index = context->image_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->image_index : 0;
     u64 ubo_offset = (u64)set_index * 256u;
     if (!renderer_renderbuffer_load_range(&state->cube_draw_ubo, ubo_offset, draw_ubo_size, draw_ubo_data)) {
         return false;

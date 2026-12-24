@@ -13,6 +13,19 @@ void gpu_driven_frustum_planes(const Frustum* frustum, Vector4 out_planes[6]) {
     }
 }
 
+void gpu_driven_view_planes(const Matrice4* view_projection, Vector4 out_planes[6]) {
+    const f32* m = view_projection->data;
+    // Row vectors (p' = p * M): each column gives one clip coordinate, and -w <= x, y, z <= w is inside.
+    for (u32 i = 0; i < 6; ++i) {
+        u32 axis = i / 2;
+        f32 sign = (i % 2) == 0 ? 1.0f : -1.0f;
+        out_planes[i].x = m[3] + sign * m[axis];
+        out_planes[i].y = m[7] + sign * m[4 + axis];
+        out_planes[i].z = m[11] + sign * m[8 + axis];
+        out_planes[i].w = -(m[15] + sign * m[12 + axis]);
+    }
+}
+
 b8 gpu_driven_aabb_in_planes(const Vector4 planes[6], Vector3 center, Vector3 half_extents) {
     for (u32 i = 0; i < 6; ++i) {
         Vector4 p = planes[i];

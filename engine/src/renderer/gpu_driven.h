@@ -68,6 +68,12 @@ typedef struct GPU_CULL_UNIFORM {
 /** @brief Writes a frustum's planes in the layout the culling shaders use. */
 YAPI void gpu_driven_frustum_planes(const Frustum* frustum, Vector4 out_planes[6]);
 
+/**
+ * @brief The same planes from a view matrix times a projection matrix. Works for any perspective, also the lopsided ones
+ * of XR eyes. The planes' normals aren't unit length, which the box tests don't need.
+ */
+YAPI void gpu_driven_view_planes(const Matrice4* view_projection, Vector4 out_planes[6]);
+
 /** @brief Tests a world-space AABB against six inward planes (matches frustum_intersects_aabb). */
 YAPI b8 gpu_driven_aabb_in_planes(const Vector4 planes[6], Vector3 center, Vector3 half_extents);
 

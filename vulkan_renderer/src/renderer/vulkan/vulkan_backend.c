@@ -3886,7 +3886,8 @@ b8 vulkan_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELIN
         return false;
     }
 
-    u32 set_index = context->command_buffer_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->command_buffer_index : 0;
+    // Not by command buffer: in XR both eyes share one, and each needs its own set.
+    u32 set_index = context->image_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->image_index : 0;
     VkDescriptorSet dst_set = slot->descriptor_sets[set_index];
 
     if (binding_count > 0) {

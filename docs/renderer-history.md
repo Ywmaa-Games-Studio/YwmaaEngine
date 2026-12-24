@@ -4,8 +4,9 @@ Finished phases, their commits and all benchmark results of YwmaaEngine's render
 
 The sections below are kept as they were written at the time. Keep in mind when reading them:
 - Newer tables replace older ones. In particular, "WebGPU is about 10% faster than Vulkan in Sponza" on Mali-G610 is no longer true: since the swapchain fix both take about 35 ms.
+- All Quest 3S numbers before the last section are too good: one eye was missing most of the scene. The last section explains why and has new ones.
 - `gpu_ms` values marked with \* are too small. This was fixed later.
-- The Quest 3S checks that some sections call pending or "not yet run" were done on 2026-12-24, see the last section.
+- The Quest 3S checks that some sections call pending or "not yet run" were done on 2026-12-24, see "Quest 3S check of the changes from 2026-12-24".
 - "Next Recommended Milestones" and "Open mobile investigation items" refer to what is now in the roadmap.
 - "Architectural Spinoffs" moved to the [engine roadmap](roadmap-engine.md).
 - `RenderingRoadmap.md` is the old name of this file.
@@ -417,3 +418,39 @@ Sponza in VR (`Adreno (TM) 740`, both eyes, `--es load_scene 1 --es benchmark 18
 - With CPU culling, multi-draw is slower than one draw per object (23.4 against 21.8 ms), and the legacy path is the fastest. One run each.
 - 1 million cubes with GPU + Hi-Z run at 72 FPS before and after (GPU 8.2 and 8.3 ms).
 - No crashes, and the only error is the known `yvar 'vsync'` one. The picture is right in both eyes with CPU culling, in the default and legacy modes. No picture was taken with Hi-Z in Sponza, and no cubes were in view in the cube test.
+
+### Culling choice on Quest, and the missing eye
+
+**GPU culling + Hi-Z was never 30% faster on Quest. It drew less, because of bugs in VR.** A picture of both eyes showed it: with GPU + Hi-Z, the left eye had almost only the sky. All Quest numbers above were measured with these bugs, so don't compare them with the ones below.
+
+1. **The second eye overwrote the first.** Both eyes are recorded in one command buffer. Multi-draw and compute picked their descriptor sets and uniforms by command buffer, so both eyes were drawn and culled with the data of the second. Now each eye has its own. This also caused the validation errors in VR with a scene loaded.
+2. **Culling used the window's camera,** with a narrower view and without the turn of the head, so objects at the edges were missing. Now it uses the matrices each eye is drawn with (`gpu_driven_view_planes()`).
+3. **Hi-Z compared one eye with the depth picture of the other.** Now each eye keeps its own.
+
+VR takes longer now, because both eyes draw everything they should.
+
+**The automatic mode stays as it was, and it is right on all three devices.** It picks CPU culling in Sponza and GPU + Hi-Z from 1,000 meshes. Frame p50 in ms; two values are two runs. Quest with 1,800 frames, phone with 600, PC with 1,500:
+
+| Scene | Device | CPU | GPU | GPU + Hi-Z |
+| --- | --- | ---: | ---: | ---: |
+| Sponza | Quest 3S | **29.7 / 29.8** | 29.8 / 30.0 | 32.1 / 32.1 |
+| Sponza, no shadows | Quest 3S | 19.7 | **18.8** | 21.1 |
+| Sponza | Mali-G610 | **35.1 / 35.1** | 35.2 / 35.2 | 35.8 / 36.5 |
+| Sponza | RTX 3070 | 2.31 / 2.30 | 2.24 | 2.29 / 2.31 |
+| 400 boxes | Quest 3S | 31.4 | 31.2 | **29.9** |
+| 1,000 boxes | Quest 3S | 37.4 | 37.4 | **33.9** |
+| 2,000 boxes | Quest 3S | 44.4 | 44.7 | **38.6** |
+| 4,000 boxes | Quest 3S | 55.2 | 55.6 | **46.8** |
+| 400 boxes | Mali-G610 | 44.7 | | **40.4** |
+| 1,000 boxes | Mali-G610 | 60.9 | | **49.8** |
+| 2,000 boxes | Mali-G610 | 68.9 | | **53.8** |
+| 400 boxes | RTX 3070 | **2.32** | | 2.40 |
+| 1,000 boxes | RTX 3070 | 2.58 | | **2.46** |
+
+- **On Quest and the phone, Hi-Z helps by leaving out hidden objects.** GPU culling without it is about as fast as CPU culling there.
+- **Below 1,000 meshes, the count doesn't decide.** 400 boxes are 5–10% faster with Hi-Z on Quest and phone, but Sponza's 401 meshes are up to 8% slower, probably because little of it is hidden from the start position.
+- **Shadows cost about 10 ms on Quest,** a third of the frame.
+- **Multi-draw is slower than single draws on Quest** (CPU culling, Sponza, one run each): 27.7 ms with `--no-mdi`, 26.2 with `--vulkan-legacy`. The reason is not known.
+- The boxes come from `--meshes=N`: a grid around the camera, one mesh per box. They are not the cubes from the older tables, so compare only within this table.
+
+**Checked:** 212 unit tests; validation on desktop in all modes and in VR with Monado; rebuild and backend swap without leaks; pictures of both eyes on the Quest with Hi-Z. **Not checked yet:** turning the head with the headset on.

@@ -34,6 +34,10 @@ typedef struct PLATFORM_STATE {
     CONSOLE_SCREEN_BUFFER_INFO err_output_csbi;
     // darray
     WIN32_FILE_WATCH *watches;
+    b8 mouse_locked;
+    POINT mouse_lock_point;    // on the screen
+    POINT mouse_raw_absolute;  // the last one, from devices that send positions
+    b8 mouse_raw_absolute_known;
 } PLATFORM_STATE;
 
 static PLATFORM_STATE *state_ptr;
@@ -597,6 +601,10 @@ static void platform_update_watches(void) {
 }
 
 static void cursor_apply(void) {
+    if (state_ptr && state_ptr->mouse_locked) {
+        SetCursor(NULL);
+        return;
+    }
     // System cursors are shared: loading one again is cheap, and they aren't freed.
     LPCTSTR names[PLATFORM_CURSOR_COUNT] = {IDC_ARROW, IDC_IBEAM, IDC_HAND, IDC_SIZEWE, IDC_SIZENS, IDC_SIZEALL, IDC_CROSS, IDC_NO};
     SetCursor(LoadCursor(NULL, names[cursor_shape]));
@@ -610,8 +618,71 @@ void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
     if (state_ptr && GetCursorPos(&point) && WindowFromPoint(point) == state_ptr->handle.hwnd) cursor_apply();
 }
 
+//START Mouse lock
+b8 platform_mouse_lock(b8 lock) {
+    if (!state_ptr || !state_ptr->handle.hwnd) return false;
+    HWND hwnd = state_ptr->handle.hwnd;
+    lock = lock && GetFocus() == hwnd;
+    if (lock != state_ptr->mouse_locked) {
+        // Generic desktop, mouse. Buttons and the wheel still come as normal messages.
+        RAWINPUTDEVICE device = {0x01, 0x02, lock ? 0 : RIDEV_REMOVE, lock ? hwnd : NULL};
+        if (!RegisterRawInputDevices(&device, 1, sizeof(device)) && lock) return false;
+        state_ptr->mouse_locked = lock;
+        state_ptr->mouse_raw_absolute_known = false;
+        if (lock) {
+            RECT client;
+            GetClientRect(hwnd, &client);
+            MapWindowPoints(hwnd, NULL, (POINT*)&client, 2);
+            POINT* point = &state_ptr->mouse_lock_point;
+            GetCursorPos(point);
+            if (!PtInRect(&client, *point)) {
+                point->x = (client.left + client.right) / 2;
+                point->y = (client.top + client.bottom) / 2;
+            }
+            SetCursorPos(point->x, point->y);
+            SetCursor(NULL);
+        } else {
+            ClipCursor(NULL);
+            cursor_apply();
+        }
+    }
+    if (lock) {
+        // Every time: other programs and window changes undo it. Clicks still land in the window.
+        POINT point = state_ptr->mouse_lock_point;
+        RECT clip = {point.x, point.y, point.x + 1, point.y + 1};
+        ClipCursor(&clip);
+    }
+    return lock;
+}
+
+static void raw_mouse_moved(HRAWINPUT handle) {
+    RAWINPUT input;
+    UINT size = sizeof(input);
+    if (GetRawInputData(handle, RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) == (UINT)-1 || input.header.dwType != RIM_TYPEMOUSE) return;
+    const RAWMOUSE* mouse = &input.data.mouse;
+    if (!(mouse->usFlags & MOUSE_MOVE_ABSOLUTE)) {
+        input_process_mouse_motion((f32)mouse->lLastX, (f32)mouse->lLastY);
+        return;
+    }
+    // Remote desktops and virtual machines send positions, 0 to 65535 across the screen.
+    b8 all_screens = (mouse->usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+    POINT now = {
+        MulDiv(mouse->lLastX, GetSystemMetrics(all_screens ? SM_CXVIRTUALSCREEN : SM_CXSCREEN), 65535),
+        MulDiv(mouse->lLastY, GetSystemMetrics(all_screens ? SM_CYVIRTUALSCREEN : SM_CYSCREEN), 65535),
+    };
+    if (state_ptr->mouse_raw_absolute_known) {
+        input_process_mouse_motion((f32)(now.x - state_ptr->mouse_raw_absolute.x), (f32)(now.y - state_ptr->mouse_raw_absolute.y));
+    }
+    state_ptr->mouse_raw_absolute = now;
+    state_ptr->mouse_raw_absolute_known = true;
+}
+//END Mouse lock
+
 LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARAM l_param) {
     switch (msg) {
+        case WM_INPUT:
+            if (state_ptr && state_ptr->mouse_locked) raw_mouse_moved((HRAWINPUT)l_param);
+            break;  // the default handler cleans up
         case WM_ERASEBKGND:
             // Notify the OS that erasing will be handled by the application to prevent flicker.
             return 1;
@@ -687,10 +758,14 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             return 0;
 
         } break;
+        case WM_SETFOCUS:
+            input_process_focus_gained();
+            return 0;
         case WM_KILLFOCUS:
             input_process_focus_lost();
             return 0;
         case WM_MOUSEMOVE: {
+            if (state_ptr && state_ptr->mouse_locked) break;  // WM_INPUT has it
             // Mouse move
             i32 x_position = GET_X_LPARAM(l_param);
             i32 y_position = GET_Y_LPARAM(l_param);

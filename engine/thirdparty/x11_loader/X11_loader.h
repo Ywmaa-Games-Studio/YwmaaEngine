@@ -27,6 +27,9 @@ typedef Display* (* PFN_XOpenDisplay)(const char*);
 typedef Cursor (* PFN_XCreateFontCursor)(Display*,unsigned int);
 typedef int (* PFN_XDefineCursor)(Display*,Window,Cursor);
 typedef int (* PFN_XFlush)(Display*);
+typedef Pixmap (* PFN_XCreateBitmapFromData)(Display*,Drawable,const char*,unsigned int,unsigned int);
+typedef Cursor (* PFN_XCreatePixmapCursor)(Display*,Pixmap,Pixmap,XColor*,XColor*,unsigned int,unsigned int);
+typedef int (* PFN_XFreePixmap)(Display*,Pixmap);
 
 /* typedef XID GLXWindow;
 typedef XID GLXDrawable;
@@ -196,6 +199,12 @@ typedef xcb_get_property_reply_t* (* PFN_xcb_get_property_reply)(xcb_connection_
 typedef void* (* PFN_xcb_get_property_value)(const xcb_get_property_reply_t*);
 typedef int (* PFN_xcb_get_property_value_length)(const xcb_get_property_reply_t*);
 
+// Locking the mouse
+typedef xcb_grab_pointer_cookie_t (* PFN_xcb_grab_pointer)(xcb_connection_t*, uint8_t, xcb_window_t, uint16_t, uint8_t, uint8_t, xcb_window_t, xcb_cursor_t, xcb_timestamp_t);
+typedef xcb_grab_pointer_reply_t* (* PFN_xcb_grab_pointer_reply)(xcb_connection_t*, xcb_grab_pointer_cookie_t, xcb_generic_error_t**);
+typedef xcb_void_cookie_t (* PFN_xcb_ungrab_pointer)(xcb_connection_t*, xcb_timestamp_t);
+typedef xcb_void_cookie_t (* PFN_xcb_warp_pointer)(xcb_connection_t*, xcb_window_t, xcb_window_t, int16_t, int16_t, uint16_t, uint16_t, int16_t, int16_t);
+
 
 /* typedef Bool (* PFN_XF86VidModeQueryExtension)(Display*,int*,int*);
 typedef Bool (* PFN_XF86VidModeGetGammaRamp)(Display*,int,int,unsigned short*,unsigned short*,unsigned short*);
@@ -261,6 +270,9 @@ extern PFN_XOpenDisplay loader_XOpenDisplay;
 extern PFN_XCreateFontCursor loader_XCreateFontCursor;
 extern PFN_XDefineCursor loader_XDefineCursor;
 extern PFN_XFlush loader_XFlush;
+extern PFN_XCreateBitmapFromData loader_XCreateBitmapFromData;
+extern PFN_XCreatePixmapCursor loader_XCreatePixmapCursor;
+extern PFN_XFreePixmap loader_XFreePixmap;
 
 extern PFN_XkbKeycodeToKeysym loader_XkbKeycodeToKeysym;
 extern PFN_XkbLookupKeySym loader_XkbLookupKeySym;
@@ -289,6 +301,10 @@ extern PFN_xcb_get_property loader_xcb_get_property;
 extern PFN_xcb_get_property_reply loader_xcb_get_property_reply;
 extern PFN_xcb_get_property_value loader_xcb_get_property_value;
 extern PFN_xcb_get_property_value_length loader_xcb_get_property_value_length;
+extern PFN_xcb_grab_pointer loader_xcb_grab_pointer;
+extern PFN_xcb_grab_pointer_reply loader_xcb_grab_pointer_reply;
+extern PFN_xcb_ungrab_pointer loader_xcb_ungrab_pointer;
+extern PFN_xcb_warp_pointer loader_xcb_warp_pointer;
 
 #ifdef X11_DYNAMIC_LOAD_IMPLEMENTATION
 #undef X11_DYNAMIC_LOAD_IMPLEMENTATION

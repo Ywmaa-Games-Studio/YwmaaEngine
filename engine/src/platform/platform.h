@@ -171,6 +171,13 @@ typedef enum E_PLATFORM_CURSOR {
  */
 YAPI void platform_cursor_set(E_PLATFORM_CURSOR cursor);
 
+/**
+ * @brief For the input system, every frame; others use input_mouse_lock. While locked the cursor is
+ * hidden, and the platform sends input_process_mouse_motion instead of positions.
+ * @return Whether the mouse is locked now, which can come later than asked for, or never.
+ */
+b8 platform_mouse_lock(b8 lock);
+
 // Linux platform layer
 #if defined(YPLATFORM_LINUX) && !defined(YPLATFORM_ANDROID)
 // Track which platform backend is active

@@ -25,6 +25,9 @@ int x11_initialize(void)
 	loader_XCreateFontCursor = (PFN_XCreateFontCursor)dlsym(x11_module, "XCreateFontCursor");
 	loader_XDefineCursor = (PFN_XDefineCursor)dlsym(x11_module, "XDefineCursor");
 	loader_XFlush = (PFN_XFlush)dlsym(x11_module, "XFlush");
+	loader_XCreateBitmapFromData = (PFN_XCreateBitmapFromData)dlsym(x11_module, "XCreateBitmapFromData");
+	loader_XCreatePixmapCursor = (PFN_XCreatePixmapCursor)dlsym(x11_module, "XCreatePixmapCursor");
+	loader_XFreePixmap = (PFN_XFreePixmap)dlsym(x11_module, "XFreePixmap");
 	loader_XkbKeycodeToKeysym = (PFN_XkbKeycodeToKeysym)dlsym(x11_module, "XkbKeycodeToKeysym");
 	loader_XkbLookupKeySym = (PFN_XkbLookupKeySym)dlsym(x11_module, "XkbLookupKeySym");
 	loader_XkbSetDetectableAutoRepeat = (PFN_XkbSetDetectableAutoRepeat_live)dlsym(x11_module, "XkbSetDetectableAutoRepeat");
@@ -56,6 +59,10 @@ int x11_initialize(void)
 	loader_xcb_get_property_reply = (PFN_xcb_get_property_reply)dlsym(libxcb_module, "xcb_get_property_reply");
 	loader_xcb_get_property_value = (PFN_xcb_get_property_value)dlsym(libxcb_module, "xcb_get_property_value");
 	loader_xcb_get_property_value_length = (PFN_xcb_get_property_value_length)dlsym(libxcb_module, "xcb_get_property_value_length");
+	loader_xcb_grab_pointer = (PFN_xcb_grab_pointer)dlsym(libxcb_module, "xcb_grab_pointer");
+	loader_xcb_grab_pointer_reply = (PFN_xcb_grab_pointer_reply)dlsym(libxcb_module, "xcb_grab_pointer_reply");
+	loader_xcb_ungrab_pointer = (PFN_xcb_ungrab_pointer)dlsym(libxcb_module, "xcb_ungrab_pointer");
+	loader_xcb_warp_pointer = (PFN_xcb_warp_pointer)dlsym(libxcb_module, "xcb_warp_pointer");
 
 	void* libx11xcb_module = dlopen("libX11-xcb-1.so", RTLD_LAZY | RTLD_LOCAL);
 	if (!libx11xcb_module)
@@ -101,6 +108,9 @@ PFN_XOpenDisplay loader_XOpenDisplay;
 PFN_XCreateFontCursor loader_XCreateFontCursor;
 PFN_XDefineCursor loader_XDefineCursor;
 PFN_XFlush loader_XFlush;
+PFN_XCreateBitmapFromData loader_XCreateBitmapFromData;
+PFN_XCreatePixmapCursor loader_XCreatePixmapCursor;
+PFN_XFreePixmap loader_XFreePixmap;
 
 PFN_XkbKeycodeToKeysym loader_XkbKeycodeToKeysym;
 PFN_XkbLookupKeySym loader_XkbLookupKeySym;
@@ -129,6 +139,10 @@ PFN_xcb_get_property loader_xcb_get_property;
 PFN_xcb_get_property_reply loader_xcb_get_property_reply;
 PFN_xcb_get_property_value loader_xcb_get_property_value;
 PFN_xcb_get_property_value_length loader_xcb_get_property_value_length;
+PFN_xcb_grab_pointer loader_xcb_grab_pointer;
+PFN_xcb_grab_pointer_reply loader_xcb_grab_pointer_reply;
+PFN_xcb_ungrab_pointer loader_xcb_ungrab_pointer;
+PFN_xcb_warp_pointer loader_xcb_warp_pointer;
 
 #ifdef __GNUC__
 #	pragma GCC visibility pop

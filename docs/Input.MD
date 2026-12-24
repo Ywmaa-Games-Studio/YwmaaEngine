@@ -61,6 +61,22 @@ Vector2 direction = input_action_vector2(&actions, move);
 - **Without a map:** a server or an AI fills a snapshot with `input_action_snapshot_begin` and `input_action_set`.
 - **UI:** keys don't trigger actions while `input_keymaps_suspend` is on. Mouse buttons and the wheel don't while `input_pointer_suspend` is.
 
+## Mouse look
+
+```c
+input_mouse_lock(input_action_down(&actions, look));  // hides the cursor and keeps it in place
+if (input_mouse_locked()) {
+    f32 x, y;
+    input_get_mouse_motion(&x, &y);  // pixels this frame, right and down positive
+}
+```
+
+- The `mouse:move` binding reads the same movement, so looking around can be an action too.
+- Losing focus frees the mouse; it locks again when the window has focus.
+- The lock can come a moment later, so check `input_mouse_locked`. Browsers allow it only after a click and end it on Escape; the next click on the page locks it again.
+- Movement follows the system's pointer speed, except on Windows, where it comes unchanged from the mouse.
+- Locked movement sends no events; read it each frame.
+
 ## Gamepads
 
 Up to four, on Linux and the web. Actions are the easiest way to use them. To read one directly:
@@ -132,4 +148,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads on Windows, macOS and Android, mouse look (locked cursor), smooth and horizontal scrolling, touch outside Android, typed text on Android, native pen tablets and IME.
+Gamepads on Windows, macOS and Android, smooth and horizontal scrolling, touch outside Android, typed text on Android, native pen tablets and IME.

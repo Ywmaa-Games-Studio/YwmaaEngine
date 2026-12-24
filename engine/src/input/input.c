@@ -70,6 +70,9 @@ struct INPUT_STATE {
     b8 keymaps_suspended;
     b8 pointer_suspended;
     f32 mouse_wheel;  // steps this frame
+    Vector2 mouse_motion;  // this frame
+    b8 mouse_locked;
+    b8 mouse_lock_wanted;
 
     // Key repeat, timed here so every platform repeats the same way.
     f32 repeat_delay;
@@ -168,6 +171,11 @@ static void record_mouse_move(INPUT_WRITER* writer, i16 x, i16 y, f64 time) {
     input_stream_write_u8(writer, INPUT_RECORD_MOUSE_MOVE);
     input_stream_write(writer, position, sizeof(position));
     input_stream_write(writer, &time, sizeof(time));
+}
+
+static void record_mouse_locked(INPUT_WRITER* writer, b8 locked) {
+    input_stream_write_u8(writer, INPUT_RECORD_MOUSE_LOCKED);
+    input_stream_write_u8(writer, locked ? 1 : 0);
 }
 
 static void record_touch(INPUT_WRITER* writer, E_INPUT_RECORD type, u32 id, i16 x, i16 y) {
@@ -383,6 +391,7 @@ static void state_commit(INPUT_STATE* state) {
     yzero_memory(state->key_edges, sizeof(state->key_edges));
     yzero_memory(state->button_edges, sizeof(state->button_edges));
     state->mouse_wheel = 0.0f;
+    state->mouse_motion = (Vector2){0};
     state->pen_sample_this_frame = false;
     state->mouse_sample_count = 0;
 }
@@ -466,6 +475,7 @@ b8 input_needs_frame(void) {
     INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) return false;
     if (state_ptr->xr_current.active || state_ptr->replaying || state_ptr->actions_held) return true;
+    if (state_ptr->mouse_locked && (state_ptr->mouse_motion.x != 0.0f || state_ptr->mouse_motion.y != 0.0f)) return true;
     for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
         if (gamepad_in_use(&state_ptr->gamepads_current[i], &state_ptr->gamepads_previous[i])) return true;
     }
@@ -659,6 +669,8 @@ void input_process_mouse_move(i16 x, i16 y) {
         // PRINT_DEBUG("Mouse pos: %i, %i!", x, y);
 
         // Update internal state.
+        state_ptr->mouse_motion.x += (f32)(x - state_ptr->mouse_current.x);
+        state_ptr->mouse_motion.y += (f32)(y - state_ptr->mouse_current.y);
         state_ptr->mouse_current.x = x;
         state_ptr->mouse_current.y = y;
         f64 time = state_time(state_ptr);
@@ -682,6 +694,40 @@ void input_process_mouse_move(i16 x, i16 y) {
         context.data.i16[1] = y;
         state_event_fire(state_ptr, EVENT_CODE_MOUSE_MOVED, context);
     }
+}
+
+void input_process_mouse_motion(f32 x, f32 y) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr || (x == 0.0f && y == 0.0f)) return;
+    if (state_ptr->recording) {
+        const f32 motion[2] = {x, y};
+        input_stream_write_u8(&state_ptr->record, INPUT_RECORD_MOUSE_MOTION);
+        input_stream_write(&state_ptr->record, motion, sizeof(motion));
+    }
+    state_ptr->mouse_motion.x += x;
+    state_ptr->mouse_motion.y += y;
+}
+
+void input_process_mouse_locked(b8 locked) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr || state_ptr->mouse_locked == locked) return;
+    if (state_ptr->recording) record_mouse_locked(&state_ptr->record, locked);
+    state_ptr->mouse_locked = locked;
+}
+
+void input_mouse_lock_update(void) {
+    INPUT_STATE* state_ptr = state_get();
+    if (!state_ptr || state_ptr != default_state) return;
+    // Not during a replay: the user's mouse isn't what moves then.
+    b8 locked = platform_mouse_lock(state_ptr->mouse_lock_wanted && !state_ptr->unfocused && !state_ptr->replaying);
+    input_process_mouse_locked(locked);
+}
+
+void input_mouse_lock(b8 lock) {
+    INPUT_STATE* state_ptr = state_get();
+    if (!state_ptr || state_ptr->mouse_lock_wanted == lock) return;
+    state_ptr->mouse_lock_wanted = lock;
+    input_mouse_lock_update();
 }
 
 void input_process_pen_sample(const INPUT_PEN_SAMPLE* sample) {
@@ -991,12 +1037,12 @@ static void record_tick(f32 delta_time) {
         record_gamepad_connected(writer, i, &state_ptr->gamepad_infos[i]);
         record_gamepad(writer, i, gamepad->buttons, gamepad->axes);
     }
+    if (state_ptr->mouse_locked) record_mouse_locked(writer, true);
     const XR_STATE* xr = &state_ptr->xr_current;
-    if (xr->active) {
-        record_xr_active(writer, true);
-        record_xr_head(writer, xr->head_tracked, xr->head_position, xr->head_orientation);
-        for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) record_xr_controller(writer, (E_XR_HAND)hand, &xr->controllers[hand]);
-    }
+    if (xr->active) record_xr_active(writer, true);
+    // Also without a session: input from code can set these alone.
+    record_xr_head(writer, xr->head_tracked, xr->head_position, xr->head_orientation);
+    for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) record_xr_controller(writer, (E_XR_HAND)hand, &xr->controllers[hand]);
     f32 none = 0.0f;
     input_stream_write_u8(writer, INPUT_RECORD_TICK);
     input_stream_write(writer, &none, sizeof(none));
@@ -1045,6 +1091,7 @@ static void release_all(void) {
         input_process_touch_released(touch.id, touch.x, touch.y);
     }
     input_process_xr_active(false);
+    input_process_mouse_locked(false);
 }
 
 // Applies recorded input up to the end of a tick. False at the end of the recording.
@@ -1092,6 +1139,15 @@ static b8 replay_feed(f32* out_delta_time) {
                 i8 delta;
                 input_stream_read(reader, &delta, sizeof(delta));
                 if (!reader->failed) input_process_mouse_wheel(delta);
+            } break;
+            case INPUT_RECORD_MOUSE_MOTION: {
+                f32 motion[2];
+                input_stream_read(reader, motion, sizeof(motion));
+                if (!reader->failed) input_process_mouse_motion(motion[0], motion[1]);
+            } break;
+            case INPUT_RECORD_MOUSE_LOCKED: {
+                b8 locked = input_stream_read_u8(reader) != 0;
+                if (!reader->failed) input_process_mouse_locked(locked);
             } break;
             case INPUT_RECORD_PEN: {
                 f32 values[5];
@@ -1415,6 +1471,17 @@ void input_get_previous_mouse_position(i32* x, i32* y) {
     }
     *x = state_ptr->mouse_previous.x;
     *y = state_ptr->mouse_previous.y;
+}
+
+void input_get_mouse_motion(f32* x, f32* y) {
+    INPUT_STATE* state_ptr = state_get();
+    *x = state_ptr ? state_ptr->mouse_motion.x : 0.0f;
+    *y = state_ptr ? state_ptr->mouse_motion.y : 0.0f;
+}
+
+b8 input_mouse_locked(void) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr && state_ptr->mouse_locked;
 }
 
 f32 input_get_mouse_wheel(void) {

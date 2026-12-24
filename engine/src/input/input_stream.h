@@ -28,7 +28,9 @@ typedef enum E_INPUT_RECORD {
     INPUT_RECORD_CANCELLED,             // nothing; the releases follow as their own records
     INPUT_RECORD_GAMEPAD_CONNECTED,     // u8 index, u16 vendor, u16 product
     INPUT_RECORD_GAMEPAD_DISCONNECTED,  // u8 index
-    INPUT_RECORD_GAMEPAD                // u8 index, u32 buttons, f32 axes[6]
+    INPUT_RECORD_GAMEPAD,               // u8 index, u32 buttons, f32 axes[6]
+    INPUT_RECORD_MOUSE_MOTION,          // f32 x, y
+    INPUT_RECORD_MOUSE_LOCKED           // u8 locked
 } E_INPUT_RECORD;
 
 typedef struct INPUT_WRITER {

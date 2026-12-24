@@ -34,6 +34,7 @@
 #include "core/ymutex.h"
 #include "platform/platform_clipboard.h"
 
+// Look the canvas up by this id: the page starts the module without a Module["canvas"].
 const char* web_canvas_name = "#RenderingSurface";
 typedef struct PLATFORM_STATE {
     i32 width;
@@ -44,7 +45,8 @@ typedef struct PLATFORM_STATE {
 
 // The canvas's top-left corner in the viewport, for events listened to on the window.
 EM_JS(void, web_canvas_client_offset, (f64* out_left, f64* out_top), {
-    const rect = Module['canvas'] ? Module['canvas'].getBoundingClientRect() : { left: 0, top: 0 };
+    const canvas = document.getElementById("RenderingSurface");
+    const rect = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0 };
     HEAPF64[out_left >> 3] = rect.left;
     HEAPF64[out_top >> 3] = rect.top;
 })
@@ -198,7 +200,8 @@ static void web_pen_pump(void) {
 
 // The canvas only: HTML panels have their own CSS cursors.
 EM_JS(void, web_cursor_apply, (const char* css_name), {
-    if (Module["canvas"]) Module["canvas"].style.cursor = UTF8ToString(css_name);
+    const canvas = document.getElementById("RenderingSurface");
+    if (canvas) canvas.style.cursor = UTF8ToString(css_name);
 })
 
 static E_PLATFORM_CURSOR cursor_shape = PLATFORM_CURSOR_ARROW;  // as last asked for
@@ -209,6 +212,41 @@ void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
     static const char* const names[PLATFORM_CURSOR_COUNT] = {"default", "text", "pointer", "ew-resize", "ns-resize", "move", "crosshair", "not-allowed"};
     web_cursor_apply(names[cursor]);
 }
+
+//START Web mouse lock
+// Browsers lock the pointer only shortly after a click or key, and unlock it when the user presses
+// Escape. So the page asks when the lock is first wanted, and again on every press while it isn't
+// there. Returns whether it is locked.
+EM_JS(int, web_mouse_lock, (int lock), {
+    const canvas = document.getElementById("RenderingSurface");
+    if (!canvas || !canvas.requestPointerLock) return 0;
+    const request = () => {
+        const result = canvas.requestPointerLock();
+        if (result && result.catch) result.catch(() => {});
+    };
+    if (!Module.mouseLock) {
+        Module.mouseLock = { wanted: false };
+        canvas.addEventListener("mousedown", () => {
+            if (Module.mouseLock.wanted && document.pointerLockElement !== canvas) request();
+        });
+    }
+    const locked = document.pointerLockElement === canvas;
+    if (lock && !Module.mouseLock.wanted && !locked) request();
+    if (!lock && locked) document.exitPointerLock();
+    Module.mouseLock.wanted = !!lock;
+    return lock && locked ? 1 : 0;
+})
+
+static b8 mouse_locked = false;
+
+b8 platform_mouse_lock(b8 lock) {
+    static b8 used = false;
+    if (!used && !lock) return false;
+    used = true;
+    mouse_locked = web_mouse_lock(lock) != 0;
+    return mouse_locked;
+}
+//END Web mouse lock
 
 void platform_clipboard_set_text(const char* text, u32 length) {
     clipboard_own_set(text, length);
@@ -286,6 +324,10 @@ static void canvas_fit(i32 fallback_width, i32 fallback_height) {
 // Listened to on the window, so drags still track outside the canvas; positions are made
 // relative to the canvas. Returns EM_FALSE so HTML UI panels keep working normally.
 static EM_BOOL mouse_move_callback(int eventType, const EmscriptenMouseEvent *e, void *userData) {
+    if (mouse_locked) {
+        input_process_mouse_motion((f32)(e->movementX * state_ptr->pixel_ratio), (f32)(e->movementY * state_ptr->pixel_ratio));
+        return EM_FALSE;
+    }
     f64 x = (e->clientX - state_ptr->canvas_left) * state_ptr->pixel_ratio;
     f64 y = (e->clientY - state_ptr->canvas_top) * state_ptr->pixel_ratio;
     input_process_mouse_move((i32)x, (i32)y);

@@ -167,6 +167,16 @@ void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
     }
 }
 
+b8 platform_mouse_lock(b8 lock) {
+    switch (active_backend) {
+        #ifdef WAYLAND_ENABLED
+        case PLATFORM_BACKEND_WAYLAND: return platform_wayland_mouse_lock(lock);
+        #endif
+        case PLATFORM_BACKEND_X11: return platform_x11_mouse_lock(lock);
+        default: return false;
+    }
+}
+
 void* platform_allocate(u64 size, b8 aligned) {
     return malloc(size);
 }
@@ -694,6 +704,17 @@ typedef struct PLATFORM_STATE {
     xcb_atom_t atom_transfer;  // property on our window that pasted text arrives in
     b8 owns_clipboard;
     Cursor cursors[PLATFORM_CURSOR_COUNT];  // made on first use
+    Cursor cursor_hidden;
+
+    // Locking the mouse: the pointer is kept near the window's center, and how far it gets from
+    // there is the movement.
+    b8 mouse_locked;
+    i16 width, height;
+    i16 pointer_x, pointer_y;    // from the last motion event
+    i16 unlocked_x, unlocked_y;  // where it goes back to
+    b8 warp_pending;             // events sent before the last warp still come in
+    u32 warp_sequence;
+    i16 warp_x, warp_y;
 } PLATFORM_STATE;
 
 void platform_x11_cursor_apply(void) {
@@ -704,10 +725,86 @@ void platform_x11_cursor_apply(void) {
         XC_left_ptr, XC_xterm, XC_hand2, XC_sb_h_double_arrow, XC_sb_v_double_arrow, XC_fleur, XC_crosshair, XC_X_cursor,
     };
     Cursor* cursor = &state->cursors[cursor_shape];
-    if (!*cursor) *cursor = loader_XCreateFontCursor(state->display, glyphs[cursor_shape]);
+    if (state->mouse_locked && loader_XCreateBitmapFromData && loader_XCreatePixmapCursor && loader_XFreePixmap) {
+        cursor = &state->cursor_hidden;
+        if (!*cursor) {
+            const char empty[1] = {0};
+            XColor color = {0};
+            Pixmap pixmap = loader_XCreateBitmapFromData(state->display, state->handle.window, empty, 1, 1);
+            *cursor = loader_XCreatePixmapCursor(state->display, pixmap, pixmap, &color, &color, 0, 0);
+            loader_XFreePixmap(state->display, pixmap);
+        }
+    } else if (!*cursor) {
+        *cursor = loader_XCreateFontCursor(state->display, glyphs[cursor_shape]);
+    }
     loader_XDefineCursor(state->display, state->handle.window, *cursor);
     loader_XFlush(state->display);
 }
+
+//START X11 mouse lock
+static void x11_warp(PLATFORM_STATE* state, i16 x, i16 y) {
+    state->warp_sequence = loader_xcb_warp_pointer(state->handle.connection, XCB_NONE, state->handle.window, 0, 0, 0, 0, x, y).sequence;
+    state->warp_pending = true;
+    state->warp_x = x;
+    state->warp_y = y;
+}
+
+b8 platform_x11_mouse_lock(b8 lock) {
+    PLATFORM_STATE* state = (PLATFORM_STATE*)state_ptr;
+    if (!state || !loader_xcb_grab_pointer || !loader_xcb_grab_pointer_reply || !loader_xcb_ungrab_pointer || !loader_xcb_warp_pointer) return false;
+    if (lock == state->mouse_locked) return lock;
+    xcb_connection_t* connection = state->handle.connection;
+    if (lock) {
+        // Keeps a fast movement from leaving the window. Fails while another program or a window
+        // manager's shortcut has the pointer; the next frame tries again.
+        xcb_grab_pointer_cookie_t cookie = loader_xcb_grab_pointer(
+            connection, 1, state->handle.window, XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_POINTER_MOTION,
+            XCB_GRAB_MODE_ASYNC, XCB_GRAB_MODE_ASYNC, state->handle.window, XCB_NONE, XCB_CURRENT_TIME);
+        xcb_grab_pointer_reply_t* reply = loader_xcb_grab_pointer_reply(connection, cookie, NULL);
+        b8 grabbed = reply && reply->status == XCB_GRAB_STATUS_SUCCESS;
+        free(reply);
+        if (!grabbed) return false;
+        state->unlocked_x = state->pointer_x;
+        state->unlocked_y = state->pointer_y;
+        state->mouse_locked = true;
+        x11_warp(state, state->width / 2, state->height / 2);
+    } else {
+        state->mouse_locked = false;
+        loader_xcb_ungrab_pointer(connection, XCB_CURRENT_TIME);
+        x11_warp(state, state->unlocked_x, state->unlocked_y);
+    }
+    platform_x11_cursor_apply();
+    loader_xcb_flush(connection);
+    return lock;
+}
+
+static void x11_pointer_moved(PLATFORM_STATE* state, u32 sequence, i16 x, i16 y) {
+    if (state->warp_pending) {
+        if ((i32)(sequence - state->warp_sequence) >= 0) {
+            // The first event since the warp: movement counts from where that put the pointer.
+            state->warp_pending = false;
+            state->pointer_x = state->warp_x;
+            state->pointer_y = state->warp_y;
+        } else if (!state->mouse_locked) {
+            return;  // from before the unlock
+        }
+    }
+    const i16 moved_x = x - state->pointer_x, moved_y = y - state->pointer_y;
+    state->pointer_x = x;
+    state->pointer_y = y;
+    if (!state->mouse_locked) {
+        input_process_mouse_move(x, y);
+        return;
+    }
+    input_process_mouse_motion(moved_x, moved_y);
+    // Back soon, for the most room: movement past the window's edge between two frames is lost.
+    const i16 center_x = state->width / 2, center_y = state->height / 2;
+    if (!state->warp_pending && (abs(x - center_x) > 16 || abs(y - center_y) > 16)) {
+        x11_warp(state, center_x, center_y);
+        loader_xcb_flush(state->handle.connection);
+    }
+}
+//END X11 mouse lock
 
 static xcb_atom_t x11_atom(xcb_connection_t* connection, const char* name) {
     xcb_intern_atom_cookie_t cookie = loader_xcb_intern_atom(connection, 0, (u16)strlen(name), name);
@@ -780,6 +877,9 @@ b8 platform_x11_system_startup(
     if (loader_XkbSetDetectableAutoRepeat) {
         loader_XkbSetDetectableAutoRepeat(platform_state->display, True, 0);
     }
+
+    platform_state->width = (i16)width;
+    platform_state->height = (i16)height;
 
     // Get data from the X server
     const struct xcb_setup_t* setup = loader_xcb_get_setup(platform_state->handle.connection);
@@ -1054,7 +1154,7 @@ b8 platform_x11_pump_messages(void) {
                     xcb_motion_notify_event_t* move_event = (xcb_motion_notify_event_t*)event;
 
                     // Pass over to the input subsystem.
-                    input_process_mouse_move(move_event->event_x, move_event->event_y);
+                    x11_pointer_moved(state, event->full_sequence, move_event->event_x, move_event->event_y);
                 } break;
                 case XCB_FOCUS_IN: {
                     input_process_focus_gained();
@@ -1071,6 +1171,8 @@ b8 platform_x11_pump_messages(void) {
                     // passed anyway since a change in the x/y could mean an upper-left resize.
                     // The application layer can decide what to do with this.
                     xcb_configure_notify_event_t* configure_event = (xcb_configure_notify_event_t*)event;
+                    state->width = (i16)configure_event->width;
+                    state->height = (i16)configure_event->height;
 
                     // Fire the event. The application layer should pick this up, but not handle it
                     // as it shouldn be visible to other parts of the application.
@@ -1427,6 +1529,7 @@ static E_KEYS translate_keycode(u32 x_keycode) {
 #define WAYLAND_DYNAMIC_LOAD_IMPLEMENTATION
 #include "wayland/wayland_loader/wayland_loader.h"
 #include "wayland/xdg-shell.h"
+#include "wayland/pointer_lock_protocol.h"
 #include "wayland/xkb_loader.h"
 #include <sys/mman.h>
 #include <unistd.h>
@@ -1456,6 +1559,13 @@ typedef struct WAYLAND_PLATFORM_STATE {
     b8 pointer_inside;
     u32 pointer_enter_serial;  // setting the cursor needs it
     struct wl_surface* cursor_surface;
+
+    // Locking the mouse
+    struct zwp_pointer_constraints_v1* pointer_constraints;
+    struct zwp_relative_pointer_manager_v1* relative_pointer_manager;
+    struct zwp_locked_pointer_v1* locked_pointer;  // while a lock is asked for
+    struct zwp_relative_pointer_v1* relative_pointer;
+    b8 mouse_locked;  // the compositor agreed
 
     i32 width;
     i32 height;
@@ -1739,7 +1849,12 @@ static const struct wl_keyboard_listener keyboard_listener = {
 
 void platform_wayland_cursor_apply(void) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
-    if (!state || !state->pointer || !state->pointer_inside || !state->cursor_surface) return;
+    if (!state || !state->pointer || !state->pointer_inside) return;
+    if (state->mouse_locked) {
+        wl_pointer_set_cursor(state->pointer, state->pointer_enter_serial, NULL, 0, 0);
+        return;
+    }
+    if (!state->cursor_surface) return;
     struct wl_cursor* cursor = state->cursors[cursor_shape] ? state->cursors[cursor_shape] : state->cursors[PLATFORM_CURSOR_ARROW];
     if (!cursor) return;
     struct wl_cursor_image* image = cursor->images[0];
@@ -1748,6 +1863,55 @@ void platform_wayland_cursor_apply(void) {
     wl_surface_damage(state->cursor_surface, 0, 0, image->width, image->height);
     wl_surface_commit(state->cursor_surface);
 }
+
+//START Wayland mouse lock
+static void locked_pointer_handle_locked(void* data, struct zwp_locked_pointer_v1* locked_pointer) {
+    ((WAYLAND_PLATFORM_STATE*)data)->mouse_locked = true;
+    platform_wayland_cursor_apply();
+}
+static void locked_pointer_handle_unlocked(void* data, struct zwp_locked_pointer_v1* locked_pointer) {
+    ((WAYLAND_PLATFORM_STATE*)data)->mouse_locked = false;
+    platform_wayland_cursor_apply();
+}
+static const struct zwp_locked_pointer_v1_listener locked_pointer_listener = {
+    .locked = locked_pointer_handle_locked,
+    .unlocked = locked_pointer_handle_unlocked,
+};
+
+static void relative_pointer_handle_motion(void* data, struct zwp_relative_pointer_v1* relative_pointer, uint32_t utime_hi, uint32_t utime_lo,
+                                           wl_fixed_t dx, wl_fixed_t dy, wl_fixed_t dx_unaccel, wl_fixed_t dy_unaccel) {
+    // Unlocked, positions tell the movement.
+    if (((WAYLAND_PLATFORM_STATE*)data)->mouse_locked) input_process_mouse_motion((f32)wl_fixed_to_double(dx), (f32)wl_fixed_to_double(dy));
+}
+static const struct zwp_relative_pointer_v1_listener relative_pointer_listener = {
+    .relative_motion = relative_pointer_handle_motion,
+};
+
+static void wayland_mouse_unlock(WAYLAND_PLATFORM_STATE* state) {
+    pointer_lock_object_destroy(state->locked_pointer);
+    pointer_lock_object_destroy(state->relative_pointer);
+    state->locked_pointer = 0;
+    state->relative_pointer = 0;
+    state->mouse_locked = false;
+}
+
+b8 platform_wayland_mouse_lock(b8 lock) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    if (!state || !state->pointer || !state->pointer_constraints || !state->relative_pointer_manager) return false;
+    if (lock && !state->locked_pointer) {
+        state->relative_pointer = zwp_relative_pointer_manager_v1_get_relative_pointer(state->relative_pointer_manager, state->pointer);
+        zwp_relative_pointer_v1_add_listener(state->relative_pointer, &relative_pointer_listener, state);
+        state->locked_pointer = zwp_pointer_constraints_v1_lock_pointer(state->pointer_constraints, state->handle.surface, state->pointer);
+        zwp_locked_pointer_v1_add_listener(state->locked_pointer, &locked_pointer_listener, state);
+        WAYLAND_wl_display_flush(state->handle.display);
+    } else if (!lock && state->locked_pointer) {
+        wayland_mouse_unlock(state);
+        platform_wayland_cursor_apply();
+        WAYLAND_wl_display_flush(state->handle.display);
+    }
+    return state->mouse_locked;
+}
+//END Wayland mouse lock
 
 static void wayland_cursors_load(WAYLAND_PLATFORM_STATE* state) {
     // The CSS name, then the older X11 name: themes have one or both.
@@ -1878,6 +2042,7 @@ static void seat_handle_capabilities(void* data, struct wl_seat* seat, uint32_t 
             wl_pointer_add_listener(state->pointer, &pointer_listener, state);
         }
     } else if (state->pointer) {
+        wayland_mouse_unlock(state);
         wl_pointer_destroy(state->pointer);
         state->pointer = NULL;
     }
@@ -2048,6 +2213,10 @@ static void registry_handle_global(void* data, struct wl_registry* registry, uin
         wl_seat_add_listener(state->seat, &seat_listener, state);
     } else if (strcmp(interface, wl_shm_interface.name) == 0) {
         state->shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
+    } else if (strcmp(interface, zwp_pointer_constraints_v1_interface.name) == 0) {
+        state->pointer_constraints = wl_registry_bind(registry, id, &zwp_pointer_constraints_v1_interface, 1);
+    } else if (strcmp(interface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
+        state->relative_pointer_manager = wl_registry_bind(registry, id, &zwp_relative_pointer_manager_v1_interface, 1);
     } else if (strcmp(interface, wl_data_device_manager_interface.name) == 0) {
         state->data_device_manager = wl_registry_bind(registry, id, &wl_data_device_manager_interface, version < 3 ? version : 3);
     }
@@ -2202,6 +2371,10 @@ void platform_wayland_system_shutdown(void* platform_state) {
     if (state->xkb_keymap) state->xkb.keymap_unref(state->xkb_keymap);
     if (state->xkb_context) state->xkb.context_unref(state->xkb_context);
     xkb_loader_unload(&state->xkb);
+
+    wayland_mouse_unlock(state);
+    pointer_lock_object_destroy(state->pointer_constraints);
+    pointer_lock_object_destroy(state->relative_pointer_manager);
 
     if (state->pointer) {
         wl_pointer_destroy(state->pointer);

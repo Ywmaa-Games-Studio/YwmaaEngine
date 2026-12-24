@@ -225,6 +225,44 @@ static u8 test_pen_replaces_mouse(void) {
     return true;
 }
 
+static u8 test_mouse_motion(void) {
+    INPUT_STATE* state = input_state_create();
+    input_state_set_current(state);
+    f32 x, y;
+    input_process_mouse_move(10, 20);
+    input_process_mouse_move(4, 25);
+    input_get_mouse_motion(&x, &y);
+    expect_float_to_be(4.0f, x);
+    expect_float_to_be(25.0f, y);
+    input_update(0);
+    input_get_mouse_motion(&x, &y);
+    expect_float_to_be(0.0f, x);
+
+    // Locked: movement adds up, the position stays, and an idle app wakes up for it.
+    input_process_mouse_locked(true);
+    expect_to_be_true(input_mouse_locked());
+    expect_to_be_false(input_needs_frame());
+    input_process_mouse_motion(0.5f, -3.0f);
+    input_process_mouse_motion(0.25f, -3.0f);
+    expect_to_be_true(input_needs_frame());
+    input_get_mouse_motion(&x, &y);
+    expect_float_to_be(0.75f, x);
+    expect_float_to_be(-6.0f, y);
+    i32 position_x, position_y;
+    input_get_mouse_position(&position_x, &position_y);
+    expect_should_be(4, position_x);
+    expect_should_be(25, position_y);
+    input_update(0);
+    expect_to_be_false(input_needs_frame());
+
+    // Asking for a lock is only for the engine's own state.
+    input_process_mouse_locked(false);
+    input_mouse_lock(true);
+    expect_to_be_false(input_mouse_locked());
+    input_state_destroy(state);
+    return true;
+}
+
 static u8 test_separate_states(void) {
     input_begin();
     INPUT_STATE* own = input_state_get_current();
@@ -319,7 +357,7 @@ static void random_input(u32* seed) {
     for (u32 i = 0; i < count; ++i) {
         u32 value = random_next(seed);
         i16 x = (i16)(random_next(seed) % 2000), y = (i16)(random_next(seed) % 1000);
-        switch (random_next(seed) % 13) {
+        switch (random_next(seed) % 15) {
             case 0: case 1: input_process_key((E_KEYS)(KEY_A + value % 4), (value & 64) != 0); break;
             case 2: input_process_key(KEY_LSHIFT, (value & 64) != 0); break;
             case 3: input_process_button((E_BUTTONS)(value % 3), (value & 64) != 0); break;
@@ -329,6 +367,8 @@ static void random_input(u32* seed) {
             case 7: input_process_touch_released(value % 4, x, y); break;
             case 10: input_process_focus_lost(); break;
             case 11: input_process_focus_gained(); break;
+            case 13: input_process_mouse_motion((f32)x / 16.0f, (f32)y / -16.0f); break;
+            case 14: input_process_mouse_locked((value & 64) != 0); break;
             case 12: {
                 INPUT_GAMEPAD_INFO info = {.vendor = INPUT_VENDOR_SONY};
                 f32 axes[GAMEPAD_AXIS_COUNT] = {(f32)(value % 200) / 100.0f - 1.0f};
@@ -375,6 +415,11 @@ static u64 input_hash(const BINDING_CALLS* calls) {
     input_get_mouse_position(&mouse[0], &mouse[1]);
     input_get_previous_mouse_position(&mouse[2], &mouse[3]);
     hash_bytes(&hash, mouse, sizeof(mouse));
+    f32 motion[2];
+    input_get_mouse_motion(&motion[0], &motion[1]);
+    hash_bytes(&hash, motion, sizeof(motion));
+    b8 locked = input_mouse_locked();
+    hash_bytes(&hash, &locked, sizeof(locked));
     for (u32 i = 0; i < input_get_touch_count(); ++i) {
         INPUT_TOUCH touch;
         input_get_touch(i, &touch);
@@ -606,6 +651,7 @@ void input_register_tests(void) {
     test_manager_register_test(test_keymap_remove_and_clear, "Keymap: removing the first binding and clearing");
     test_manager_register_test(test_needs_frame, "Input: held input keeps idle rendering awake");
     test_manager_register_test(test_pen_replaces_mouse, "Input: pen samples replace mouse samples");
+    test_manager_register_test(test_mouse_motion, "Input: mouse movement, also while locked");
     test_manager_register_test(test_separate_states, "Input: separate states don't affect each other");
     test_manager_register_test(test_states_on_threads, "Input: each thread can use its own state");
     test_manager_register_test(test_record_replay, "Input: a recorded session replays exactly");

@@ -296,13 +296,10 @@ static SOURCE_READING source_read(const INPUT_BINDING* binding, u32 gamepads) {
             reading.just_released = input_is_button_just_released(button);
             reading.value.x = reading.held ? 1.0f : 0.0f;
         } break;
-        case INPUT_SOURCE_MOUSE_MOVE: {
-            i32 x, y, previous_x, previous_y;
-            input_get_mouse_position(&x, &y);
-            input_get_previous_mouse_position(&previous_x, &previous_y);
-            reading.value = (Vector2){{{(f32)(x - previous_x), (f32)(y - previous_y)}}};
+        case INPUT_SOURCE_MOUSE_MOVE:
+            input_get_mouse_motion(&reading.value.x, &reading.value.y);
             reading.is_distance = true;
-        } break;
+            break;
         case INPUT_SOURCE_MOUSE_WHEEL:
             reading.value.x = input_get_mouse_wheel();
             reading.is_distance = true;

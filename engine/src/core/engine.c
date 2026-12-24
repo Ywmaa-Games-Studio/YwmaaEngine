@@ -233,6 +233,7 @@ b8 render_loop(void) {
     }
 
     platform_gamepads_update();
+    input_mouse_lock_update();
 
     if(!engine_state->is_suspended) {
         if (engine_state->idle_rendering && engine_state->redraw_frames == 0 && !input_needs_frame() && !ui_host_system_needs_frame()) {

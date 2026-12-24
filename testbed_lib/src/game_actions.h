@@ -11,6 +11,8 @@ typedef struct GAME_ACTIONS {
     INPUT_ACTION move;  // x: right, y: forward
     INPUT_ACTION look;  // x: right, y: up
     INPUT_ACTION fly;   // up
+    INPUT_ACTION mouse_look;  // held: the mouse is locked and turns the camera
+    INPUT_ACTION mouse_turn;  // radians, x: right, y: up
     b8 console_open;    // the console's set is on top
 } GAME_ACTIONS;
 

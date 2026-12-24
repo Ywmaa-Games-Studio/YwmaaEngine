@@ -69,6 +69,8 @@ enum E_MACOS_MODIFIER_KEYS {
 static PLATFORM_STATE* state_ptr;
 static E_PLATFORM_CURSOR cursor_shape = PLATFORM_CURSOR_ARROW;  // as last asked for
 
+static b8 mouse_locked = false;
+
 static NSCursor* cursor_current(void) {
     switch (cursor_shape) {
         case PLATFORM_CURSOR_TEXT: return [NSCursor IBeamCursor];
@@ -153,6 +155,12 @@ static void platform_update_watches(void);
 }
 
 - (void)mouseMoved:(NSEvent *)event {
+    if (mouse_locked) {
+        // Down is positive here, unlike in window positions.
+        const f32 scale = state_ptr->handle.layer.contentsScale;
+        input_process_mouse_motion((f32)[event deltaX] * scale, (f32)[event deltaY] * scale);
+        return;
+    }
     const NSPoint pos = [event locationInWindow];
 
     // Need to invert Y on macOS, since origin is bottom-left.
@@ -328,6 +336,10 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     event_fire(EVENT_CODE_RESIZED, 0, context);
 }
 
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    input_process_focus_gained();
+}
+
 - (void)windowDidResignKey:(NSNotification *)notification {
     // Modifiers held now are reported again on the next flags change.
     state_ptr->modifier_key_states = 0;
@@ -490,6 +502,18 @@ void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
     if (cursor == cursor_shape || (u32)cursor >= PLATFORM_CURSOR_COUNT) return;
     cursor_shape = cursor;
     if (state_ptr && state_ptr->window && state_ptr->view) [state_ptr->window invalidateCursorRectsForView:state_ptr->view];
+}
+
+b8 platform_mouse_lock(b8 lock) {
+    lock = lock && state_ptr && state_ptr->window && [state_ptr->window isKeyWindow];
+    if (lock == mouse_locked) return lock;
+    mouse_locked = lock;
+    // Keeps the cursor in place; movement still arrives as deltas.
+    CGAssociateMouseAndMouseCursorPosition(!lock);
+    // These count their calls, so exactly one of each.
+    if (lock) [NSCursor hide];
+    else [NSCursor unhide];
+    return lock;
 }
 
 void platform_clipboard_set_text(const char* text, u32 length) {

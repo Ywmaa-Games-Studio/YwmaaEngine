@@ -214,7 +214,7 @@ YAPI void input_tick_set(u64 tick);
 /**
  * @brief True when input needs the next frame to run even though nothing new arrived: an XR
  * session is running, a held key is due to repeat, a held key has a hold binding, an action is
- * held, or a gamepad is in use. Idle
+ * held, a gamepad is in use, or the locked mouse moved. Idle
  * rendering checks this before it skips a frame.
  */
 YAPI b8 input_needs_frame(void);
@@ -283,11 +283,35 @@ YAPI b8 input_was_button_pressed(E_BUTTONS button);
 YAPI b8 input_was_button_released(E_BUTTONS button);
 YAPI void input_get_mouse_position(i32* x, i32* y);
 YAPI void input_get_previous_mouse_position(i32* x, i32* y);
+/**
+ * @brief How far the mouse moved this frame, in pixels, right and down positive. While the mouse
+ * is locked this keeps going, where the position stays the same.
+ */
+YAPI void input_get_mouse_motion(f32* x, f32* y);
+/**
+ * @brief Hides the cursor and keeps it in place, for looking around or for dragging without an
+ * edge. Read the movement with input_get_mouse_motion. Cheap to call every frame.
+ *
+ * Losing focus frees the mouse, and focus or a click on the page locks it again, until this is
+ * called with false. Only for the engine's own input state. Does nothing on Android.
+ */
+YAPI void input_mouse_lock(b8 lock);
+/**
+ * @brief Whether the mouse is locked now. It can take a moment, and may not happen at all:
+ * browsers allow it only after a click, and end it when the user presses Escape.
+ */
+YAPI b8 input_mouse_locked(void);
+/** @brief The engine calls this every frame, after the platform's messages. */
+void input_mouse_lock_update(void);
 /** @brief Wheel steps since the previous frame, up is positive. */
 YAPI f32 input_get_mouse_wheel(void);
 
 YAPI void input_process_button(E_BUTTONS button, b8 pressed);
 YAPI void input_process_mouse_move(i16 x, i16 y);
+/** @brief Movement that leaves the position alone, while the mouse is locked. */
+YAPI void input_process_mouse_motion(f32 x, f32 y);
+/** @brief Whether the mouse is locked now. */
+YAPI void input_process_mouse_locked(b8 locked);
 YAPI void input_process_mouse_wheel(i8 z_delta);
 
 // touch input

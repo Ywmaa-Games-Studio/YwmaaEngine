@@ -10,6 +10,8 @@ enum { ACTION_SET_GAME, ACTION_SET_CONSOLE };
 static const f32 move_speed = 50.0f;
 // Radians per second with the stick all the way. The arrow keys turn at half of it.
 static const f32 look_speed = 2.0f;
+// Radians per pixel the mouse moves.
+static const f32 mouse_look_speed = 0.0025f;
 
 void game_actions_setup(APPLICATION* game_instance) {
     GAME_ACTIONS* actions = &((TESTBED_GAME_STATE*)game_instance->state)->actions;
@@ -30,6 +32,11 @@ void game_actions_setup(APPLICATION* game_instance) {
     input_action_bind(map, actions->look, input_binding_key(KEY_LEFT, KEYMAP_MODIFIER_NONE_BIT, -0.5f, 0));
     input_action_bind(map, actions->look, input_binding_key(KEY_RIGHT, KEYMAP_MODIFIER_NONE_BIT, 0.5f, 0));
     input_action_bind(map, actions->look, input_binding_gamepad(INPUT_GAMEPAD_RIGHT_STICK, 1, 1));
+
+    actions->mouse_look = input_action_add(map, "mouse_look", INPUT_ACTION_BUTTON, ACTION_SET_GAME);
+    input_action_bind(map, actions->mouse_look, input_binding_mouse_button(BUTTON_RIGHT, 1, 0));
+    actions->mouse_turn = input_action_add(map, "mouse_turn", INPUT_ACTION_VECTOR2, ACTION_SET_GAME);
+    input_action_bind(map, actions->mouse_turn, input_binding_mouse_move(mouse_look_speed, -mouse_look_speed));
 
     actions->fly = input_action_add(map, "fly", INPUT_ACTION_AXIS, ACTION_SET_GAME);
     input_action_bind(map, actions->fly, input_binding_key(KEY_SPACE, KEYMAP_MODIFIER_NONE_BIT, 1, 0));
@@ -62,6 +69,12 @@ void game_actions_update(APPLICATION* game_instance, f32 delta_time) {
     Vector2 look = input_action_vector2(&actions->snapshot, actions->look);
     if (look.x != 0.0f) camera_yaw(camera, -look.x * look_speed * delta_time);
     if (look.y != 0.0f) camera_pitch(camera, look.y * look_speed * delta_time);
+    input_mouse_lock(input_action_down(&actions->snapshot, actions->mouse_look));
+    if (input_mouse_locked()) {
+        Vector2 turn = input_action_vector2(&actions->snapshot, actions->mouse_turn);
+        if (turn.x != 0.0f) camera_yaw(camera, -turn.x);
+        if (turn.y != 0.0f) camera_pitch(camera, turn.y);
+    }
     f32 fly = input_action_value(&actions->snapshot, actions->fly);
     if (fly != 0.0f) camera_move_up(camera, fly * move_speed * delta_time);
 }

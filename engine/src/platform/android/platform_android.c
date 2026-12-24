@@ -205,6 +205,11 @@ void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
     (void)cursor;
 }
 
+b8 platform_mouse_lock(b8 lock) {
+    (void)lock;
+    return false;
+}
+
 void platform_clipboard_set_text(const char* text, u32 length) {
     clipboard_own_set(text, length);
     b8 attached;

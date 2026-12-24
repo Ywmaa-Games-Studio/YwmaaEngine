@@ -219,9 +219,23 @@ Ideas without a place in the order above. **(G)** means Godot 4 has it. Most com
 - Lights and shadows that fade out with distance **(G)**
 - Layers that decide which lights affect which objects **(G)**
 
-**Indirect light and reflections**
-- Baked lightmaps, with probes for moving objects **(G)**
-- Real-time indirect light: voxels, distance fields or screen space **(G)**
+**Indirect light (global illumination)**
+
+The plan is one system of light probes that different sources can fill. The world shader only asks how much light arrives at a point, so games don't need to know which source is active. In this order:
+1. **Baked probes (G):** works on every device, also phones, Quest and the web. Needs a path tracer in compute shaders to bake them, with its own search tree over the triangles (BVH). Watch out for light leaking through thin walls.
+2. **SSIL (G):** small-scale detail from the screen, and it reacts to moving objects. Build it together with ambient occlusion (step 17), as both read depth and normals.
+3. **Live probe updates on PC:** for scenes and lights that change. Trace the light through distance fields, which is the useful part of SDFGI **(G)**, or with ray tracing hardware.
+4. **Neural Irradiance Volume (NIV):** a small neural network (1–5 MB) that stores the baked light of a mostly static scene, from [this paper](https://arxiv.org/html/2602.12949v1). It can be trained with the path tracer from 1 and would suit the AI layer in the [engine roadmap](roadmap-engine.md#directions) as a first project.
+   - **For:** about 10 times less error than probes with the same memory, no noise, lights moving objects, and can learn one or two changing values such as the time of day.
+   - **Against:** diffuse light only; moving objects don't change the light around them; large worlds must be split; Sponza bakes for about 30 minutes on an RTX 4090.
+   - **Speed at 1080p, largest version:** 1.35 ms on RTX 4090, 5.2 ms on RTX 2080 Ti (half resolution: 0.37 and 1.3 ms). It relies on the GPU's matrix units, which plain WGSL can't use. Too slow per pixel on phones (about 100 ms at half resolution, estimated from 0.19 TFLOPS on Mali-G610). There it could be unpacked into probes while loading.
+   - **Before shipping:** check for patents.
+
+Not planned: **voxel GI (G)**, which does much the same as 3 and would be a second system to maintain, and **radiance cascades in 3D**, which need a lot of memory. Radiance cascades do suit 2D lights (see 2D games), and their screen-space version is an alternative to SSIL.
+
+Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G)**.
+
+**Reflections**
 - Reflection probes with box correction **(G)**, and screen-space reflections **(G)**
 - Ray tracing for shadows, reflections and indirect light. Possible through `.spv` shaders on Vulkan; `naga` covers only part of it
 
@@ -276,7 +290,7 @@ Ideas without a place in the order above. **(G)** means Godot 4 has it. Most com
 
 **2D games**
 - Sprites, animated sprites, tile maps, 2D cameras, parallax layers **(G)**
-- 2D lights and shadows **(G)**
+- 2D lights and shadows **(G)**, with radiance cascades for bounced light
 - A mode without the 3D passes, also useful for apps
 
 **Safety and tools**

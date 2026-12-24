@@ -105,7 +105,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Keymaps (`keymap.h`):** Stackable keymaps with modifier support and suspend/resume behavior.
 - **Mouse:** Button state polling, current and previous cursor position, smooth and horizontal scrolling, and cursor lock with relative motion for mouse look (Linux, Windows, macOS, web).
 - **Input methods:** Chinese, Japanese and others on Linux with Wayland, with the text being composed shown at the caret and the suggestions next to it.
-- **Android typing:** On-screen keyboard with swipe typing, suggestions and any language, real keyboards, and how much of the window the keyboard covers.
+- **Android typing:** On-screen keyboard (also the Quest's, for panels in the world) with swipe typing, suggestions and any language, real keyboards, and how much of the window the keyboard covers.
 - **Multi-touch:** Up to 10 tracked touch points with previous positions and events on Android, web, Windows and Wayland. The first finger also acts as the mouse.
 - **File drops (`platform_file_drop.h`):** Files dragged from a file manager onto the window, on Wayland, X11, Windows, macOS and web.
 - **Gestures (`input_gesture.h`):** Taps and double taps with any number of fingers, long press, press and drag, pan, pinch, turn and glide speed, separately for each view. Also pinches and turns on a touchpad (Wayland, web, Windows, macOS).
@@ -163,7 +163,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ## Known Limits & Planned Next
 
-- **UI panels in the world:** Transparent objects in front of a panel are drawn behind it, and rays go through walls. Tried in an XR simulator, not yet in a headset. OpenXR quad layers are planned.
+- **UI panels in the world:** Transparent objects in front of a panel are drawn behind it, and rays go through walls. Tried on a Quest 3S.
 - **Native pen / tablet backends:** Coalesced pen sample buffering is implemented on web; native OS pen/stylus APIs (Windows Ink, Linux XInput2/libinput/Wayland tablet, Android MotionEvent stylus) are on the input roadmap.
 - **GPU stencil clipping:** Arbitrary non-rectangular clipping via stencil buffer is deferred.
 - **Upcoming rendering features:** See [Renderer Roadmap](roadmap-renderer.md) for Clustered / Forward+ lighting, SSAO/GTAO + FXAA/TAA, and dynamic/on-demand geometry buffers.

@@ -46,6 +46,8 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
             <!-- The native library (libtestbed.so) that NativeActivity loads. -->
             <meta-data android:name="android.app.lib_name" android:value="testbed" />
+            <!-- The app keeps running, without input, while the headset shows its keyboard or menu over it. -->
+            <meta-data android:name="com.oculus.vr.focusaware" android:value="true" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

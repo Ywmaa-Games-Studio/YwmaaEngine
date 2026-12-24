@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). M6 (panels in XR) still waits for a try in the owner's headset. **Next: M13, layout and style.** Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). **Next: M13, layout and style.** Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -538,13 +538,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 
 **Every step is also checked with:** the unit tests, the builds listed in "Building and checking" below, and both backends (engine-drawn and HTML), unless it says otherwise.
 
-### M6: Panels in the world
-All four steps are done and work in a simulator. In a headset, these are open:
-- Using the panels with a controller, with "OpenXR layers" on and off.
-- Whether the Quest shows its keyboard for a text field. The manifest now asks for it (`oculus.software.overlay_keyboard`).
-
-**Milestone done when:** the testbed's panels can be used in the owner's Quest 3S with a controller ray.
-
 ### M13: Layout and style
 **Milestone done when:** a settings screen adapts from a phone to a desktop window without code for each size, and looks the same on both backends.
 
@@ -654,6 +647,7 @@ All four steps are done and work in a simulator. In a headset, these are open:
 - **Texture IDs:** the renderer's own pictures use IDs from 0x7B000000 (depth copies) and 0x7C000000 (panels), which the texture system never gives out.
 - **Coordinates:** matrices multiply row vectors (`v * m`). A panel's front looks along +Z of its orientation. In XR the tracking space starts at the engine's camera: world = tracking × inverse(view).
 - **Pointers:** a controller's pointer ID is 0xFFFFFF00 + hand. The trigger presses at 0.6 and releases at 0.35. A pressed ray stays with its panel, also outside it.
+- **Keyboard:** panels ask for it while they are built, so the host system clears the request at the end of the frame, after using it. In XR it asks only when the trigger is up: the Quest takes a release right after its keyboard opened as a click beside it, and closes it. The manifest needs `oculus.software.overlay_keyboard` and `com.oculus.vr.focusaware`.
 - **Quad layers:** `renderer_xr_layer_*` in `renderer_frontend.h`, made in `vulkan_xr.c`. A panel's picture holds display-ready values, so its bytes are copied to an sRGB image (`vkCmdCopyImage`); drawing it there would convert it twice. An image may only be released after the copy is submitted, in `vulkan_xr_frame_end`. The first eye that sees a panel shows its layer for both. Poses are in the tracking space: world × the camera's view (`ui_world_rectangle_pose`). At most 11 panels with 16 layers, the least a runtime has to offer: one is the eyes', four are kept for beams and dots.
 - **Budget:** Sponza on the Quest 3S takes 16.4 ms with GPU culling, and 72 FPS needs 13.9 ms. Panels must stay cheap: no passes while nothing changes.
 

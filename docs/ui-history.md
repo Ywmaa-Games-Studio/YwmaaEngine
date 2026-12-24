@@ -96,7 +96,7 @@ Finished milestones and older comparisons of the UI system. The design, rules an
 - **Done when:** the editor mock-up has a menu bar, a sortable table and a dock layout that can be rearranged by dragging, on both backends.
 
 ### M6: XR panels — **Done** (`2a88702`, quad layers `9806f18`)
-The design of panels is in UISystem.md. A try in a real headset is still open.
+The design of panels is in UISystem.md.
 
 - [x] **6.1 Instances and host input:** several instances of a plugin share fonts, glyph atlas, images, geometry and text scratch. The host gives panels their pointers and the keyboard, and compares what they draw with the last time. An instance costs 374 KB for this UI (512 boxes) and 19 KB for Dear ImGui, without its picture (4 MB for 1024×1024).
 - [x] **6.2 Pictures and quads in the scene:** drawing of UI geometry is a reusable part (`render_ui_draw.c`), used for the screen and for the pictures (`render_view_ui_panels.c`). The world's depth picture is stored only while a panel is visible.
@@ -107,7 +107,7 @@ Checked:
 - With the mouse on Vulkan, `--vulkan-legacy` and WebGPU: clicks, sliders, typing, Tab, scrolling, dropdowns. In a browser: tabs, checkboxes and tooltips.
 - An object in front of a panel hides it; 12 renderer rebuilds, two backend swaps and a resize with both panels open.
 - In Monado's simulator, both eyes: hovering with both hands, dragging a slider with the left, pressing and scrolling with the right. The trigger loads the scene only when the hand is not on a panel.
-- **Not checked:** a real headset, and fingers on panels.
+- **Not checked:** fingers on panels.
 
 - [x] **6.4 OpenXR quad layers:** a panel with `xr_layer` is shown by the headset's compositor, with its beam and dot. The testbed's panels have the switch "OpenXR layers".
 
@@ -117,7 +117,10 @@ Checked in Monado's simulator, with both UIs:
 - 3 renderer rebuilds with layers, switching them off and on, and a loaded scene. No validation messages from the layers.
 - A runtime that has no layers, and one that rejects them at the end of a frame: the panels go on in the eyes.
 - 204 unit tests; builds for Linux, web, Windows and Android (also headset), and without a UI.
-- **Not checked:** a real headset, and typing with its keyboard.
+
+Checked on a Quest 3S, by the owner:
+- Both panels with a controller, with "OpenXR layers" on and off, and a renderer rebuild.
+- The headset's keyboard opens for a text field, types, and opens again after it was closed. Two problems were fixed for this: the request of a panel was cleared before it was read (on every platform), and the Quest closed the keyboard when the trigger was let go.
 
 ### M15: Reach — in progress
 

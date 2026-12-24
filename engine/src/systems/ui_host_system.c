@@ -636,7 +636,6 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
 void ui_host_system_end_frame(void) {
     if (!state_ptr || !state_ptr->host.in_frame) return;
     ui_host_set_current(&state_ptr->host);
-    state_ptr->has_text_input = state_ptr->text_input_cancelled = false;
     platform_access_begin(state_ptr->title, state_ptr->width, state_ptr->height, input_has_focus());
     ui_host_frame_end(platform_get_absolute_time());
     platform_access_end();
@@ -645,8 +644,16 @@ void ui_host_system_end_frame(void) {
     PLATFORM_TEXT_INPUT text_input = {
         .caret_x = request->caret.x, .caret_y = request->caret.y, .caret_width = request->caret.w, .caret_height = request->caret.h,
         .type = request->is_number ? PLATFORM_TEXT_INPUT_TYPE_NUMBER : PLATFORM_TEXT_INPUT_TYPE_TEXT, .is_multiline = request->is_multiline};
-    platform_text_input_set(state_ptr->has_text_input ? &text_input : 0);
-    if (state_ptr->text_input_cancelled) platform_text_input_cancel();
+    // The Quest closes its keyboard again when the trigger that opened it is let go, so that comes first.
+    b8 trigger_down = false;
+    for (u32 hand = 0; hand < XR_HAND_COUNT && input_xr_active(); ++hand) trigger_down |= state_ptr->xr_trigger_down[hand];
+    if (!trigger_down || !state_ptr->has_text_input) {
+        platform_text_input_set(state_ptr->has_text_input ? &text_input : 0);
+        if (state_ptr->text_input_cancelled) platform_text_input_cancel();
+        state_ptr->text_input_cancelled = false;
+    }
+    // Here and not at the start: panels ask while they are built, before this function.
+    state_ptr->has_text_input = false;
     // Typing into a focused text input doesn't trigger game keybinds.
     input_keymaps_suspend(ui_host_wants_keyboard());
     // Presses and the wheel over the UI don't trigger game actions.

@@ -1079,6 +1079,39 @@ u8 ui_draw_shadow_and_gradient() {
     expect_float_to_be((f32)UI_VERTEX_MODE_SHADOW, list.vertices[0].params.z);
     expect_float_to_be((view->rect.y + 100.0f) * 2.0f, list.batches[0].scissor.y + list.batches[0].scissor.h);
 
+    // Under a large box a shadow isn't drawn: four quads that touch but don't overlap, around a hole inside the box.
+    ui_begin_frame(800, 600);
+    UI_BOX* large = ui_box_make("large", 0);
+    large->size[UI_AXIS_X] = UI_FIXED(300);
+    large->size[UI_AXIS_Y] = UI_FIXED(200);
+    large->style.background = red;
+    large->style.corner_radius = 10.0f;
+    large->style.shadow = (UI_SHADOW){.color = {{{0.0f, 0.0f, 0.0f, 1.0f}}}, .offset = {{{0.0f, 4.0f}}}, .blur = 10.0f};
+    ui_end_frame();
+    ui_draw_build(&context, &config, &list);
+    expect_should_be(5, list.quad_count);
+    expect_should_be(1, list.batch_count);
+    f32 low[2] = {10000.0f, 10000.0f}, high[2] = {-10000.0f, -10000.0f}, area = 0.0f;
+    const f32 center_x = (large->rect.x + 150.0f) * 2.0f, center_y = (large->rect.y + 104.0f) * 2.0f;
+    for (u32 q = 0; q < 4; ++q) {
+        v = &list.vertices[q * 4];
+        expect_float_to_be((f32)UI_VERTEX_MODE_SHADOW, v[0].params.z);
+        for (u32 k = 0; k < 4; ++k) {  // the shader needs the place in the whole shadow
+            expect_float_to_be(v[k].position.x - center_x, v[k].rect.x);
+            expect_float_to_be(v[k].position.y - center_y, v[k].rect.y);
+            expect_float_to_be(300.0f, v[k].rect.z);
+        }
+        low[0] = v[0].position.x < low[0] ? v[0].position.x : low[0];
+        low[1] = v[0].position.y < low[1] ? v[0].position.y : low[1];
+        high[0] = v[1].position.x > high[0] ? v[1].position.x : high[0];
+        high[1] = v[1].position.y > high[1] ? v[1].position.y : high[1];
+        area += (v[1].position.x - v[0].position.x) * (v[1].position.y - v[0].position.y);
+    }
+    expect_float_to_be(600.0f + 62.0f, high[0] - low[0]);  // three standard deviations of 10 and a pixel, on both sides
+    expect_float_to_be(400.0f + 62.0f, high[1] - low[1]);
+    // The hole's corners are inside the box's arc: 8 pixels from both sides, with a radius of 20.
+    expect_float_to_be(662.0f * 462.0f - (600.0f - 16.0f) * (400.0f - 16.0f), area);
+
     ui_draw_list_destroy(&list);
     ui_context_destroy(&context);
     return true;

@@ -188,7 +188,11 @@ static f32 corner_radius_get(const UI_BOX* box, UI_RECT rect, f32 scale) {
     return radius > max_radius ? max_radius : (radius < 0.0f ? 0.0f : radius);
 }
 
-// One quad without a texture, so it doesn't end a batch.
+// A hole this big saves more than its three extra quads cost, in pixels.
+#define SHADOW_HOLE_MIN_AREA (128.0f * 128.0f)
+
+// Without a texture, so it doesn't end a batch. Nothing shows under the box itself, so a large box gets four quads
+// around that part: on a phone, each layer over most of the screen takes time.
 static void draw_shadow(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     if (!ui_box_has_shadow(box)) return;
     const UI_SHADOW* shadow = &box->style.shadow;
@@ -211,14 +215,31 @@ static void draw_shadow(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_REC
     f32 max_radius = half_w < half_h ? half_w : half_h;
     radius = radius > max_radius ? max_radius : (radius < 0.0f ? 0.0f : radius);
 
-    UI_VERTEX* v = quad_push(list, 0, scissor);
-    if (!v) return;
+    // What is inside the box also with its round corners: a corner's arc is 0.3 radii away from the corner.
+    f32 inset = box_radius * 0.3f + 2.0f;
+    f32 x[4] = {quad.x, rect.x + inset, rect.x + rect.w - inset, quad.x + quad.w};
+    f32 y[4] = {quad.y, rect.y + inset, rect.y + rect.h - inset, quad.y + quad.h};
+    UI_RECT parts[4] = {quad};
+    u32 part_count = 1;
+    // A shadow that is moved far away doesn't surround its box.
+    if (x[0] <= x[1] && x[1] < x[2] && x[2] <= x[3] && y[0] <= y[1] && y[1] < y[2] && y[2] <= y[3] && (x[2] - x[1]) * (y[2] - y[1]) >= SHADOW_HOLE_MIN_AREA) {
+        parts[0] = (UI_RECT){x[0], y[0], x[3] - x[0], y[1] - y[0]};
+        parts[1] = (UI_RECT){x[0], y[1], x[1] - x[0], y[2] - y[1]};
+        parts[2] = (UI_RECT){x[2], y[1], x[3] - x[2], y[2] - y[1]};
+        parts[3] = (UI_RECT){x[0], y[2], x[3] - x[0], y[3] - y[2]};
+        part_count = 4;
+    }
+
     Vector4 params = {{{radius, sigma, (f32)UI_VERTEX_MODE_SHADOW, 0.0f}}};
     Vector4 from_box = {{{shadow->offset.x * scale, shadow->offset.y * scale, spread, box_radius}}};
-    quad_write(v, quad.x, quad.y, quad.x + quad.w, quad.y + quad.h, 0.0f, 0.0f, 0.0f, 0.0f, shadow->color, params, from_box);
-    for (u32 i = 0; i < 4; ++i) {
-        v[i].rect.z = half_w;
-        v[i].rect.w = half_h;
+    for (u32 p = 0; p < part_count; ++p) {
+        if (!rects_overlap(parts[p], scissor)) continue;
+        UI_VERTEX* v = quad_push(list, 0, scissor);
+        if (!v) return;
+        quad_write(v, parts[p].x, parts[p].y, parts[p].x + parts[p].w, parts[p].y + parts[p].h, 0.0f, 0.0f, 0.0f, 0.0f, shadow->color, params, from_box);
+        for (u32 i = 0; i < 4; ++i) {
+            v[i].rect = (Vector4){{{v[i].position.x - center_x, v[i].position.y - center_y, half_w, half_h}}};
+        }
     }
 }
 

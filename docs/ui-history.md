@@ -142,7 +142,7 @@ Checked on a Quest 3S, by the owner:
   - **Found on the way:** `expect_to_be_true(a && b)` in the unit tests passed when `a` was false. The macros in `test/src/expect.h` are fixed, and all tests still pass.
   - Unit tests: `test/src/ui/ui_access_tests.c`, and `host_access` in `ui_host_tests.c`.
 
-### M13: Layout and style — **Done** (2026-12-24; not run on a phone)
+### M13: Layout and style — **Done** (2026-12-24)
 - [x] **13.1 Wrapping rows:** `UI_LAYOUT.wrap` and `line_gap`, right-to-left too. How it works: UISystem.md, section 4. The testbed's Widgets window uses it for its button rows.
   - **Checked:** in a narrow window the row of message buttons breaks before "Error" on Vulkan, WebGPU and in HTML (Brave), also after a rebuild and a swap. All builds pass. Not run on a phone or in XR.
   - **New check:** a page of 400 random layouts, 6,590 boxes, compares the engine's rectangles with a browser's (UISystem.md, "Building and checking"). 395 are the same, within 0.6 units.
@@ -181,6 +181,10 @@ Checked on a Quest 3S, by the owner:
   - **Against a browser:** `ui_html_css_build` changed, and the same 19 layouts differ.
   - **Fixed on the way:** a `GROW` box in a `FIT` parent collapsed in HTML. In the light theme, a switch that was on had no visible knob. The color picker's hex field ran out of its window. The engine's vertical scrollbar was at the right in right-to-left layouts. Popups in HTML could leave the window. Checkboxes and slider tracks were light in HTML's dark theme.
   - Unit tests: `ui_window_stays_on_screen`, `ui_controls_for_fingers` and `ui_scrollbar_right_to_left` in `ui_widget_tests.c`.
+- **On an Android phone** (2712×1220, checked 2026-12-25):
+  - **In the app:** the panel moves up for the on-screen keyboard, so the caret stays above it, in the Name field and in the text area of Notes, and it goes back afterwards. Dropdowns, Notes, Widgets and scrolling with a finger work.
+  - **In the phone's browser (Brave):** the same for the keyboard and the dropdowns, which open upwards where there is no room below. Notes and Widgets weren't opened there.
+  - **Bloom, tonemapping and UI took 5.2 instead of 2.9 ms** since `6aac595`, because of the new settings panel: it is wider, and each card adds a shadow and a background. `6e3c712` still has 2.9 ms, no UI at all 1.95 ms, and the panel collapsed 2.5 ms. A shadow was also drawn where its box hides it. Large boxes now get four quads around that part, which brings it to 4.2 ms with the same look: on the desktop, colours differ by at most 1 of 255. The rest is the price of large translucent layers.
 
 ### M14: Embedded — in progress
 - [x] **14.1 The UI without the engine:** `zig build ui-library`. How it works: UISystem.md, section 3.

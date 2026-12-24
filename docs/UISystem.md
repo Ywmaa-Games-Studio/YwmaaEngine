@@ -321,9 +321,10 @@ Native passes:
 
 `UI_STYLE.shadow` is CSS's `box-shadow`, and `ui_box_gradient_set` a `linear-gradient` of two colours as background. Both are looks only: they take no space and get no input.
 
-- **Shadow:** one more quad in the same draw call. The blur is a Gaussian with half of `blur` as its standard deviation, as in CSS. The parents clip it like the box, but the box's own `CLIP` doesn't.
+- **Shadow:** one more quad in the same draw call, or four around the hidden part under a large box. The blur is a Gaussian with half of `blur` as its standard deviation, as in CSS. The parents clip it like the box, but the box's own `CLIP` doesn't.
 - **Not under the box:** a translucent box doesn't show its own shadow through it, as in CSS.
 - **Order:** a shadow falls on everything drawn before its box, so a window's falls on the windows behind it.
+- **Large layers cost time on phones:** a panel over most of the screen, with cards on it, takes about 2 ms of GPU time on the Mali-G610. Each layer that covers the screen adds to it, also a translucent one or one that is hidden by the next.
 - **Theme:** `window_shadow` for windows and modals, `popup_shadow` for menus, dropdowns, tooltips and toasts. Panels have none.
 - **Gradient:** covers the box with its border, and colours are mixed with their alpha multiplied in, so a gradient to nothing doesn't turn grey. `RIGHT` stays right in right-to-left layouts, as in CSS.
 - **Gradient on a button:** the theme's hover and press colours are for one colour, so a gradient replaces them: both its colours get 1.25 times brighter under the pointer and 0.85 times when pressed. HTML does the same with a CSS filter, which also changes the text, border and shadow. Call `ui_box_gradient_set` after `ui_button`, every frame.

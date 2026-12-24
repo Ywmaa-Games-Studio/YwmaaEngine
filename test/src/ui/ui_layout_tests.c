@@ -1019,6 +1019,224 @@ u8 ui_tooltip_placement() {
     return true;
 }
 
+// A dropdown at the bottom of a scroll area, in a panel at the given height.
+static i32 g_dropdown_selected;
+static UI_ID g_dropdown_id;
+static const UI_BOX* build_dropdown_panel(Vector2 pointer, b8 down, f32 panel_y, b8 with_dropdown) {
+    static const char* const items[3] = {"one", "two", "three"};
+    UI_INPUT input = {.pointer = pointer, .pointer_present = true, .pointer_down = down, .delta_time = 0.016f};
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    UI_BOX* panel = ui_box_begin("panel", UI_BOX_FLAG_FLOATING);
+    panel->layout.axis = UI_AXIS_Y;
+    panel->layout.float_offset = (Vector2){{{100.0f, panel_y}}};
+    UI_BOX* area = ui_box_begin("area", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
+    area->layout.axis = UI_AXIS_Y;
+    area->size[UI_AXIS_X] = UI_FIXED(200);
+    area->size[UI_AXIS_Y] = UI_FIXED(100);
+    if (with_dropdown) {
+        g_dropdown_id = ui_id_from_label("dropdown");
+        ui_dropdown("dropdown", &g_dropdown_selected, items, 3);
+    }
+    ui_box_end();
+    ui_box_end();
+    // A window made later still goes below the popup.
+    UI_BOX* window = ui_box_begin("window", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLICKABLE);
+    window->layout.float_offset = (Vector2){{{100.0f, panel_y + 60.0f}}};
+    window->size[UI_AXIS_X] = UI_FIXED(300);
+    window->size[UI_AXIS_Y] = UI_FIXED(60);
+    ui_box_end();
+    ui_end_frame();
+
+    u32 count = 0;
+    const UI_DRAW_ITEM* items_drawn = ui_draw_order_get(&count);
+    for (u32 i = 0; i < count; ++i) {
+        const UI_BOX* box = &g_test_context.boxes[items_drawn[i].box];
+        if (!(box->flags & UI_BOX_FLAG_POPUP)) continue;
+        expect_float_to_be(800.0f, items_drawn[i].clip.w);
+        expect_float_to_be(600.0f, items_drawn[i].clip.h);
+        return box;
+    }
+    return 0;
+}
+
+static const UI_BOX* open_dropdown(f32 panel_y) {
+    Vector2 on_trigger = {{{150.0f, panel_y + 10.0f}}};
+    build_dropdown_panel(on_trigger, false, panel_y, true);
+    build_dropdown_panel(on_trigger, true, panel_y, true);
+    return build_dropdown_panel(on_trigger, false, panel_y, true);
+}
+
+u8 ui_popup_layer() {
+    test_ui_begin(0);
+    g_dropdown_selected = 0;
+
+    // Opens below the trigger, past the end of the scroll area.
+    const UI_BOX* menu = open_dropdown(50.0f);
+    expect_to_be_true(menu != 0);
+    expect_to_be_true(ui_wants_keyboard());
+    const UI_BOX* owner = &g_test_context.boxes[menu->parent];
+    expect_float_to_be((owner->rect.y + owner->rect.h + 2.0f), menu->rect.y);
+    expect_to_be_true(menu->rect.y + menu->rect.h > 150.0f);
+
+    // The last item is outside the scroll area and over the window, and takes the click.
+    const UI_BOX* last = &g_test_context.boxes[menu->last_child];
+    Vector2 on_last = {{{last->rect.x + 5.0f, last->rect.y + last->rect.h * 0.5f}}};
+    expect_to_be_true(on_last.y > 110.0f);
+    build_dropdown_panel(on_last, true, 50.0f, true);
+    build_dropdown_panel(on_last, false, 50.0f, true);
+    expect_should_be(2, g_dropdown_selected);
+    expect_to_be_false(ui_popup_is_open(g_dropdown_id));
+
+    // Near the bottom of the window it opens upwards.
+    menu = open_dropdown(560.0f);
+    expect_to_be_true(menu != 0);
+    owner = &g_test_context.boxes[menu->parent];
+    expect_float_to_be((owner->rect.y - 2.0f), (menu->rect.y + menu->rect.h));
+
+    // Escape closes it, although nothing has focus.
+    ui_event_key(UI_KEY_ESCAPE, 0);
+    build_dropdown_panel((Vector2){{{0.0f, 0.0f}}}, false, 560.0f, true);
+    expect_to_be_false(ui_popup_is_open(g_dropdown_id));
+    expect_to_be_false(ui_wants_keyboard());
+
+    // A press elsewhere closes it.
+    open_dropdown(50.0f);
+    expect_to_be_true(ui_popup_is_open(g_dropdown_id));
+    build_dropdown_panel((Vector2){{{700.0f, 500.0f}}}, true, 50.0f, true);
+    expect_to_be_false(ui_popup_is_open(g_dropdown_id));
+    build_dropdown_panel((Vector2){{{700.0f, 500.0f}}}, false, 50.0f, true);
+
+    // So does no longer building it.
+    open_dropdown(50.0f);
+    expect_to_be_true(ui_popup_is_open(g_dropdown_id));
+    build_dropdown_panel((Vector2){{{0.0f, 0.0f}}}, false, 50.0f, false);
+    expect_to_be_false(ui_popup_is_open(g_dropdown_id));
+    test_ui_end();
+    return true;
+}
+
+static const UI_BOX* build_menu_panel(Vector2 anchor, b8 open) {
+    ui_begin_frame(800, 600);
+    UI_BOX* panel = ui_box_begin("panel", UI_BOX_FLAG_FLOATING);
+    panel->layout.float_offset = (Vector2){{{100.0f, 80.0f}}};
+    if (open) ui_popup_open(ui_id_from_label("menu"));
+    if (ui_menu_begin("menu", anchor)) {
+        ui_menu_item("copy");
+        ui_menu_item("paste");
+        ui_menu_end();
+    }
+    ui_box_end();
+    ui_end_frame();
+    u32 count = 0;
+    const UI_DRAW_ITEM* items = ui_draw_order_get(&count);
+    for (u32 i = 0; i < count; ++i) {
+        const UI_BOX* box = &g_test_context.boxes[items[i].box];
+        if (box->flags & UI_BOX_FLAG_POPUP) return box;
+    }
+    return 0;
+}
+
+u8 ui_menu_placement() {
+    test_ui_begin(0);
+    // In window coordinates, although it is made inside a panel.
+    const UI_BOX* menu = build_menu_panel((Vector2){{{300.0f, 200.0f}}}, true);
+    expect_to_be_true(menu != 0);
+    expect_float_to_be(300.0f, menu->rect.x);
+    expect_float_to_be(200.0f, menu->rect.y);
+    // Moved to stay inside the window.
+    menu = build_menu_panel((Vector2){{{790.0f, 595.0f}}}, false);
+    expect_to_be_true(menu != 0);
+    expect_float_to_be(800.0f, (menu->rect.x + menu->rect.w));
+    expect_float_to_be(600.0f, (menu->rect.y + menu->rect.h));
+    test_ui_end();
+    return true;
+}
+
+// The pointer goes through an overlay to the button under it.
+u8 ui_overlay_ignores_pointer() {
+    test_ui_begin(0);
+    UI_INPUT input = {.pointer = (Vector2){{{50.0f, 20.0f}}}, .pointer_present = true};
+    b8 hovered = false;
+    for (u32 i = 0; i < 2; ++i) {
+        ui_input_set(&input);
+        ui_begin_frame(800, 600);
+        UI_BOX* button = ui_box_make("button", UI_BOX_FLAG_CLICKABLE);
+        button->size[UI_AXIS_X] = UI_FIXED(100);
+        button->size[UI_AXIS_Y] = UI_FIXED(40);
+        hovered = ui_box_signal(button).hovered;
+        UI_BOX* overlay = ui_overlay_begin("overlay");
+        overlay->size[UI_AXIS_X] = UI_FIXED(300);
+        overlay->size[UI_AXIS_Y] = UI_FIXED(300);
+        overlay->style.background.a = 1.0f;
+        ui_overlay_end();
+        ui_end_frame();
+    }
+    expect_to_be_true(hovered);
+    expect_to_be_false(ui_contains_point((Vector2){{{200.0f, 200.0f}}}));
+    test_ui_end();
+    return true;
+}
+
+// A popup over a scroll area, and a modal the app stops building.
+u8 ui_popup_input() {
+    test_ui_begin(0);
+    UI_ID area_id = UI_ID_NONE, menu_id = UI_ID_NONE, behind_id = UI_ID_NONE;
+    for (u32 frame = 0; frame < 2; ++frame) {
+        UI_INPUT input = {.pointer = (Vector2){{{60.0f, 60.0f}}}, .pointer_present = true, .delta_time = 0.016f};
+        if (frame == 1) input.scroll.y = -1.0f;
+        ui_input_set(&input);
+        ui_begin_frame(800, 600);
+        UI_BOX* area = ui_box_begin("area", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
+        area_id = area->id;
+        area->layout.axis = UI_AXIS_Y;
+        area->size[UI_AXIS_X] = UI_FIXED(300);
+        area->size[UI_AXIS_Y] = UI_FIXED(200);
+        UI_BOX* tall = ui_box_make("tall", 0);
+        tall->size[UI_AXIS_X] = UI_FIXED(100);
+        tall->size[UI_AXIS_Y] = UI_FIXED(1000);
+        if (frame == 0) ui_popup_open(ui_id_from_label("menu"));
+        if (ui_menu_begin("menu", (Vector2){{{50.0f, 50.0f}}})) {
+            menu_id = ui_id_from_label("menu");
+            ui_menu_item("copy");
+            ui_menu_end();
+        }
+        ui_box_end();
+        ui_end_frame();
+    }
+    // The pointer is over the menu: the wheel leaves the area behind it alone.
+    expect_to_be_true(menu_id != UI_ID_NONE);
+    expect_float_to_be(0.0f, ui_box_from_id(area_id)->scroll[UI_AXIS_Y]);
+    ui_popup_close();
+
+    // The app closes a modal by not building it: the button behind it works again.
+    b8 open = true, hovered = false;
+    for (u32 frame = 0; frame < 5; ++frame) {
+        UI_INPUT input = {.pointer = (Vector2){{{20.0f, 20.0f}}}, .pointer_present = true, .delta_time = 0.016f};
+        ui_input_set(&input);
+        ui_begin_frame(800, 600);
+        UI_BOX* button = ui_box_make("behind", UI_BOX_FLAG_CLICKABLE);
+        behind_id = button->id;
+        button->size[UI_AXIS_X] = UI_FIXED(100);
+        button->size[UI_AXIS_Y] = UI_FIXED(40);
+        hovered = ui_box_signal(button).hovered;
+        if (open && ui_modal_begin("modal", &open)) {
+            ui_label("sure?");
+            ui_modal_end();
+        }
+        ui_end_frame();
+        if (frame == 2) {
+            expect_to_be_false(hovered);
+            open = false;
+        }
+    }
+    expect_to_be_true(hovered);
+    expect_to_be_true(ui_box_from_id(behind_id) != 0);
+    expect_to_be_true(ui_popup_top() == UI_ID_NONE);
+    test_ui_end();
+    return true;
+}
+
 void ui_layout_register_tests() {
     test_manager_register_test(ui_layout_fixed_fit_grow, "UI layout: fixed, fit and grow");
     test_manager_register_test(ui_layout_grow_weights, "UI layout: grow weights");
@@ -1035,6 +1253,10 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_core_focus_nav_and_animation, "UI core: focus nav and animation");
     test_manager_register_test(ui_core_capture_modal_edit, "UI core: capture, modal focus trap and edit hooks");
     test_manager_register_test(ui_tooltip_placement, "UI tooltip: near the pointer, unclipped, inside the window");
+    test_manager_register_test(ui_popup_layer, "UI popup: unclipped, above windows, flips, and closes");
+    test_manager_register_test(ui_popup_input, "UI popup: wheel stays in it, dropped modals stop blocking");
+    test_manager_register_test(ui_menu_placement, "UI menu: window coordinates, inside the window");
+    test_manager_register_test(ui_overlay_ignores_pointer, "UI overlay: ignored by the pointer");
     test_manager_register_test(ui_core_drag_and_drop, "UI core: drag and drop with typed payloads");
     test_manager_register_test(ui_dock_split_and_serialize, "UI dock: split, clamp and serialize round-trip");
     test_manager_register_test(input_pen_ring_buffer_test, "Input: coalesced pen sample buffer");

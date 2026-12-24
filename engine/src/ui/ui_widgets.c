@@ -557,30 +557,24 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
     }
 
     if (is_open) {
-        f32 item_h = g_theme.font_size * 1.8f + g_theme.padding * 0.4f;
-        f32 est_h = item_h * (f32)item_count + g_theme.padding;
         UI_BOX* root = ui_box_root();
-        f32 float_y = trigger->rect.h + 2.0f;
-        if (root && trigger->rect.y + float_y + est_h > root->rect.h && trigger->rect.y > est_h) {
-            float_y = -est_h - 2.0f;
-        }
-        UI_BOX* menu = ui_box_begin("##menu", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP | UI_BOX_FLAG_POPUP);
+        UI_BOX* menu = ui_box_begin("##menu", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP | UI_BOX_FLAG_POPUP | UI_BOX_FLAG_SCROLL_Y);
         menu->layout.axis = UI_AXIS_Y;
         menu->layout.gap = 2.0f;
         menu->layout.padding = UI_EDGES_ALL(4.0f);
-        menu->layout.float_offset = (Vector2){{{0.0f, float_y}}};
+        menu->layout.float_anchor = UI_FLOAT_BELOW;
+        menu->layout.float_offset.y = 2.0f;
+        menu->size[UI_AXIS_Y].max = root && root->rect.h > 0.0f && root->rect.h < 320.0f ? root->rect.h : 320.0f;
         menu->size[UI_AXIS_X] = UI_FIXED(trigger->rect.w > 120.0f ? trigger->rect.w : 180.0f);
         menu->style.background = g_theme.tooltip_bg;
         menu->style.border_color = g_theme.panel_border;
         menu->style.border_width = g_theme.border_width;
         menu->style.corner_radius = g_theme.corner_radius;
 
-        b8 any_item_pressed = false;
         for (u32 i = 0; i < item_count; ++i) {
             ui_push_id_u64(i);
             UI_BOX* item = ui_box_make("##opt", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
             UI_SIGNAL isig = ui_box_signal(item);
-            if (isig.pressed || isig.press_started) any_item_pressed = true;
             item->role = UI_ROLE_BUTTON;
             item->size[UI_AXIS_X] = UI_GROW(1);
             item->layout.padding = (UI_EDGES){8.0f, 5.0f, 8.0f, 5.0f};
@@ -601,23 +595,6 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
         }
         ui_box_end();
 
-        // Dismiss on Escape or outside click.
-        u32 key_count = 0;
-        const UI_KEY_EVENT* events = ui_key_events_get(&key_count);
-        for (u32 k = 0; k < key_count; ++k) {
-            if (events[k].type == UI_KEY_EVENT_KEY && events[k].key == UI_KEY_ESCAPE) {
-                ui_popup_close();
-                break;
-            }
-        }
-        if (context->press_started && !trig_sig.press_started && !any_item_pressed && !changed) {
-            // Check whether pointer is inside the menu rect (for clicks on gaps inside menu).
-            UI_RECT mr = menu->rect;
-            Vector2 p = context->input.pointer;
-            if (!(p.x >= mr.x && p.x < mr.x + mr.w && p.y >= mr.y && p.y < mr.y + mr.h)) {
-                ui_popup_close();
-            }
-        }
     }
 
     ui_box_end();
@@ -959,18 +936,13 @@ b8 ui_menu_begin(const char* label, Vector2 anchor) {
     theme_ensure();
     UI_ID id = ui_id_from_label(label);
     if (!ui_popup_is_open(id)) return false;
-    UI_BOX* root = ui_box_root();
-    f32 x = anchor.x, y = anchor.y;
-    if (root) {
-        if (x + 180.0f > root->rect.w && root->rect.w > 180.0f) x = root->rect.w - 180.0f;
-        if (y + 180.0f > root->rect.h && y > 180.0f) y -= 180.0f;
-    }
     UI_BOX* menu = ui_box_begin(label, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLIP | UI_BOX_FLAG_POPUP);
     if (!menu) return false;
     menu->layout.axis = UI_AXIS_Y;
     menu->layout.gap = 2.0f;
     menu->layout.padding = UI_EDGES_ALL(4.0f);
-    menu->layout.float_offset = (Vector2){{{x, y}}};
+    menu->layout.float_anchor = UI_FLOAT_WINDOW;
+    menu->layout.float_offset = anchor;
     menu->size[UI_AXIS_X].min = 160.0f;
     menu->style.background = g_theme.tooltip_bg;
     menu->style.border_color = g_theme.panel_border;
@@ -1000,17 +972,6 @@ b8 ui_menu_item(const char* label) {
 }
 
 void ui_menu_end(void) {
-    UI_CONTEXT* context = ui_context_get_current();
-    if (context) {
-        u32 kcount = 0;
-        const UI_KEY_EVENT* events = ui_key_events_get(&kcount);
-        for (u32 k = 0; k < kcount; ++k) {
-            if (events[k].type == UI_KEY_EVENT_KEY && events[k].key == UI_KEY_ESCAPE) {
-                ui_popup_close();
-                break;
-            }
-        }
-    }
     ui_box_end();
 }
 
@@ -1019,11 +980,11 @@ b8 ui_modal_begin(const char* title, b8* open) {
     if (!open || !*open) {
         return false;
     }
-    UI_ID id = ui_id_from_label(title);
-    if (!ui_popup_is_open(id)) ui_popup_open_ex(id, true);
     if (ui_backend_resolve(UI_BACKEND_AUTO) == UI_BACKEND_HTML) {
         ui_html_scope_begin();
     }
+    UI_ID id = ui_id_from_label(title);  // the backdrop's, so in the same scope
+    if (!ui_popup_is_open(id)) ui_popup_open_ex(id, true);
     UI_BOX* root = ui_box_root();
     UI_BOX* backdrop = ui_box_begin(title, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_CLICKABLE);
     if (!backdrop) {

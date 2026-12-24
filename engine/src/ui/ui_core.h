@@ -51,6 +51,7 @@ typedef struct UI_POPUP_ENTRY {
     UI_ID id;
     UI_ID prev_focus;
     b8 modal;
+    u64 opened_frame;
 } UI_POPUP_ENTRY;
 
 typedef struct UI_EXTERNAL_VALUE {
@@ -293,7 +294,7 @@ YAPI const char* ui_key_event_text(const UI_KEY_EVENT* event);
 // Gives a box keyboard focus (UI_ID_NONE: none). A press anywhere else takes it away.
 YAPI void ui_focus_set(UI_ID id);
 YAPI UI_ID ui_focus_get(void);
-// True when a UI box has keyboard focus: typing belongs to it, not to game keybinds.
+// True when a UI box has keyboard focus or a popup is open: typing belongs to it, not to game keybinds.
 YAPI b8 ui_wants_keyboard(void);
 // True when there is at least one enabled focusable box in the last frame's draw order.
 YAPI b8 ui_has_focusable(void);
@@ -307,7 +308,9 @@ YAPI UI_BOX* ui_last_box(void);
 YAPI b8 ui_in_html_scope(void);
 // Copies tooltip text into frame memory and attaches it to box.
 YAPI void ui_box_tooltip_set(UI_BOX* box, const char* text);
-// Popup/modal stack state.
+// Popup/modal stack state. The ID is that of the popup's box, or of a box that holds both the popup
+// and what opens it. Popups that aren't modal close on Escape and on a press outside that box, and
+// every popup closes when the box is no longer built.
 YAPI void ui_popup_open(UI_ID id);
 YAPI void ui_popup_open_ex(UI_ID id, b8 modal);
 YAPI void ui_popup_close(void);

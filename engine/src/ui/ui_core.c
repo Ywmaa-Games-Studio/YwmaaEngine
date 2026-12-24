@@ -411,7 +411,7 @@ static u32 box_at_point(const UI_CONTEXT* context, Vector2 point) {
     for (u32 i = context->draw_order_count; i > 0; --i) {
         const UI_DRAW_ITEM* item = &context->draw_order[i - 1];
         const UI_BOX* box = &context->boxes[item->box];
-        if (item->box == context->root || box->id == UI_ID_NONE) continue;
+        if (item->box == context->root || box->id == UI_ID_NONE || (box->flags & UI_BOX_FLAG_OVERLAY)) continue;
         if (modal_id != UI_ID_NONE && !is_in_subtree(context, item->box, modal_id)) continue;
         if (!rect_contains(box->rect, point) || !rect_contains(item->clip, point)) continue;
         if (box_is_opaque(box)) return item->box;
@@ -450,6 +450,7 @@ static void touch_scroll_update(UI_CONTEXT* context, u32 top, b8 down) {
                 context->touch_scroll_id = box->id;
                 break;
             }
+            if (box->flags & UI_BOX_FLAG_POPUP) break;  // don't scroll what is behind it
         }
         context->touch_scrolling = false;
         return;
@@ -486,6 +487,7 @@ static void interaction_update(UI_CONTEXT* context) {
             context->hot_id = context->boxes[b].id;
             break;
         }
+        if (context->boxes[b].flags & UI_BOX_FLAG_POPUP) break;
     }
 
     if (input->scroll.x != 0.0f || input->scroll.y != 0.0f) {
@@ -500,6 +502,7 @@ static void interaction_update(UI_CONTEXT* context) {
                 box->scroll[UI_AXIS_X] -= input->scroll.x * UI_SCROLL_STEP;
                 scrolled_x = true;
             }
+            if (box->flags & UI_BOX_FLAG_POPUP) break;  // don't scroll what is behind it
         }
     }
 
@@ -508,6 +511,15 @@ static void interaction_update(UI_CONTEXT* context) {
     context->press_started = down && !context->pointer_was_down;
     touch_scroll_update(context, top, down);
     if (context->press_started) {
+        // A press outside a popup closes it, and any popups opened from it. HTML popups aren't laid
+        // out here: the page reports those presses (ui_event_outside_click).
+        while (context->popup_depth > 0) {
+            const UI_POPUP_ENTRY* popup = &context->popup_stack[context->popup_depth - 1];
+            if (popup->modal || is_in_subtree(context, top, popup->id)) break;
+            u32 box = map_find(&context->map, popup->id);
+            if (context->html_root && box && is_in_subtree(context, box, context->boxes[context->html_root].id)) break;
+            ui_popup_close();
+        }
         context->active_id = context->hot_id;
         // A press anywhere else takes keyboard focus away; a text input pressed takes it back.
         if (context->focused_id != UI_ID_NONE && context->hot_id != context->focused_id) {
@@ -569,7 +581,8 @@ static void draw_order_visit(UI_CONTEXT* context, u32 index, UI_RECT clip) {
 }
 
 // Tree order with floating boxes after everything else (like popups), each keeping the clip of
-// its ancestors. Floating boxes inside floating boxes come after those, and overlays come last.
+// its ancestors. Floating boxes inside floating boxes come after those. Popups come next, clipped only
+// by the window, and overlays come last.
 static void draw_order_build(UI_CONTEXT* context) {
     context->draw_order_count = 0;
     if (!context->root) return;
@@ -580,10 +593,24 @@ static void draw_order_build(UI_CONTEXT* context) {
         UI_RECT clip = child_clip(parent, item.clip);
         for (u32 c = parent->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
             u32 flags = context->boxes[c].flags;
-            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & UI_BOX_FLAG_OVERLAY)) draw_order_visit(context, c, clip);
+            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_OVERLAY))) draw_order_visit(context, c, clip);
         }
     }
     const UI_BOX* root = &context->boxes[context->root];
+    u32 below_popups = context->draw_order_count;
+    for (u32 i = 0; i < context->draw_order_count; ++i) {
+        const UI_DRAW_ITEM item = context->draw_order[i];
+        const UI_BOX* parent = &context->boxes[item.box];
+        for (u32 c = parent->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+            u32 flags = context->boxes[c].flags;
+            if (!(flags & UI_BOX_FLAG_FLOATING) || (flags & UI_BOX_FLAG_OVERLAY)) continue;
+            if (flags & UI_BOX_FLAG_POPUP) {
+                draw_order_visit(context, c, root->rect);
+            } else if (i >= below_popups) {
+                draw_order_visit(context, c, child_clip(parent, item.clip));  // inside a popup
+            }
+        }
+    }
     for (u32 c = root->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
         if (context->boxes[c].flags & UI_BOX_FLAG_OVERLAY) draw_order_visit(context, c, root->rect);
     }
@@ -792,10 +819,12 @@ static UI_KEY_QUEUE* key_queue_pending(UI_CONTEXT* context) {
 
 static void key_event_push(UI_KEY_EVENT event) {
     UI_CONTEXT* context = g_ui_context;
-    // Keys only matter to a focused box, except Tab which can enter focus navigation.
+    // Keys only matter to a focused box, except Tab, which can enter focus navigation, and Escape,
+    // which closes a popup.
     if (!context) return;
     b8 is_tab = event.type == UI_KEY_EVENT_KEY && event.key == UI_KEY_TAB;
-    if (context->focused_id == UI_ID_NONE && !is_tab) return;
+    b8 closes_popup = event.type == UI_KEY_EVENT_KEY && event.key == UI_KEY_ESCAPE && context->popup_depth > 0;
+    if (context->focused_id == UI_ID_NONE && !is_tab && !closes_popup) return;
     UI_KEY_QUEUE* queue = key_queue_pending(context);
     if (queue->count >= UI_MAX_KEY_EVENTS) {
         PRINT_WARNING("UI: more than %u key events in one frame; dropping one.", UI_MAX_KEY_EVENTS);
@@ -874,7 +903,7 @@ UI_ID ui_focus_get(void) {
 
 b8 ui_wants_keyboard(void) {
     UI_CONTEXT* context = g_ui_context;
-    return context && context->focused_id != UI_ID_NONE;
+    return context && (context->focused_id != UI_ID_NONE || context->popup_depth > 0);
 }
 
 static b8 box_is_focusable(const UI_BOX* box) {
@@ -934,7 +963,7 @@ void ui_popup_open_ex(UI_ID id, b8 modal) {
         if (context->popup_stack[i].id == id) return;
     }
     if (context->popup_depth >= UI_MAX_POPUPS) return;
-    context->popup_stack[context->popup_depth++] = (UI_POPUP_ENTRY){id, context->focused_id, modal};
+    context->popup_stack[context->popup_depth++] = (UI_POPUP_ENTRY){id, context->focused_id, modal, context->frame_index};
     context->open_popup_id = id;
     if (modal) ui_focus_set(UI_ID_NONE);
 }
@@ -1099,6 +1128,10 @@ static void focus_nav_update(UI_CONTEXT* context) {
             focus_move_order(context, (event->modifiers & UI_MODIFIER_SHIFT) ? -1 : 1);
             continue;
         }
+        if (event->key == UI_KEY_ESCAPE && context->popup_depth > 0 && !context->popup_stack[context->popup_depth - 1].modal) {
+            ui_popup_close();
+            continue;
+        }
         const UI_BOX* focused = ui_box_from_id(context->focused_id);
         if (!focused || focused->role == UI_ROLE_TEXT_INPUT) continue;
         if (event->key == UI_KEY_SPACE || event->key == UI_KEY_ENTER) {
@@ -1255,6 +1288,14 @@ void ui_end_frame(void) {
         box->next_sibling = context->free_head;
         context->free_head = i;
         context->live_count--;
+    }
+
+    // Close popups whose box is gone, such as a dropdown on a tab that was left. One opened this
+    // frame may not have its box yet.
+    for (u32 i = 0; i < context->popup_depth; ++i) {
+        const UI_POPUP_ENTRY* popup = &context->popup_stack[i];
+        if (popup->opened_frame == context->frame_index || map_find(&context->map, popup->id)) continue;
+        while (context->popup_depth > i) ui_popup_close();
     }
 
     if (context->root) {

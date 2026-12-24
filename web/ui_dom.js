@@ -27,6 +27,8 @@ Module['uiDom'] = (function () {
           EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11, EVENT_WHEEL = 12;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200;
+    // E_UI_FLOAT_ANCHOR, in the flags from this bit up (UI_HTML_FLAGS_ANCHOR_SHIFT)
+    const ANCHOR_SHIFT = 16, ANCHOR_BELOW = 1;
     // E_UI_ROLE
     const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6, ROLE_CUSTOM = 7, ROLE_VIEWPORT = 8;
 
@@ -50,6 +52,7 @@ Module['uiDom'] = (function () {
 }
 #ui-root > * { pointer-events: auto; }
 .ui-box { all: unset; box-sizing: border-box; position: relative; display: flex; flex-direction: column; font: inherit; color: inherit; }
+.ui-box[popover] { margin: 0; right: auto; bottom: auto; pointer-events: auto; }
 .ui-text { user-select: text; -webkit-user-select: text; unicode-bidi: plaintext; }
 .ui-button { cursor: pointer; user-select: none; -webkit-user-select: none; unicode-bidi: plaintext; text-align: start; transition: background-color 120ms ease, border-color 120ms ease, filter 120ms ease, opacity 120ms ease; }
 .ui-button:hover { filter: brightness(1.25); }
@@ -91,6 +94,8 @@ Module['uiDom'] = (function () {
         document.addEventListener('pointerdown', onPointerDown, { passive: true });
         document.addEventListener('pointerup', onPointerUp, { passive: true });
         document.addEventListener('pointerleave', onPointerLeave, { passive: true });
+        root.addEventListener('scroll', placePopups, { capture: true, passive: true });
+        window.addEventListener('resize', placePopups, { passive: true });
         return root;
     }
 
@@ -108,6 +113,9 @@ Module['uiDom'] = (function () {
 
     function onPointerDown(e) {
         pointerOver = !!root && e.target !== root && root.contains(e.target);
+        // A press on the game gives it the keyboard back. The canvas cancels mousedown, so the browser
+        // doesn't take focus from the UI element itself.
+        if (root && !pointerOver && root.contains(document.activeElement)) document.activeElement.blur();
         const dragEl = e.target && e.target.closest ? e.target.closest('[data-ui-draggable="1"]') : null;
         if (dragEl && root && root.contains(dragEl) && !e.target.closest('.ui-button')) {
             dragHandle = dragEl._uiHandle || 0;
@@ -116,11 +124,52 @@ Module['uiDom'] = (function () {
         }
         // Dismiss open popups/dropdowns when clicking outside explicit [data-ui-popup] elements.
         if (root && root.querySelector('[data-ui-popup="1"]')) {
-            const inButton = e.target && e.target.closest && e.target.closest('.ui-button');
             const inPopup = e.target && e.target.closest && e.target.closest('[data-ui-popup="1"]');
-            if (!inButton && !inPopup) {
+            // The parent of a popup placed below it holds the button that toggles it.
+            let inOwner = false;
+            for (const el of placed) {
+                if (el._uiAnchor === ANCHOR_BELOW && el.parentElement && el.parentElement.contains(e.target)) inOwner = true;
+            }
+            if (!inOwner && !inPopup) {
                 pushEvent(EVENT_OUTSIDE_CLICK, 0);
             }
+        }
+    }
+
+    // Popups anchored to their parent or the window. They go in the browser's top layer, which no
+    // ancestor clips and no panel covers, and are placed like float_position in ui_layout.c.
+    const placed = new Set();
+
+    function setAnchor(el, anchor) {
+        el._uiAnchor = anchor;
+        if (anchor) {
+            placed.add(el);
+            if (el.showPopover) el.setAttribute('popover', 'manual');
+        } else if (placed.delete(el)) {
+            el.removeAttribute('popover');
+        }
+    }
+
+    function placePopups() {
+        for (const el of placed) {
+            const parent = el.parentElement;
+            if (!el.isConnected || !parent) {
+                placed.delete(el);
+                continue;
+            }
+            if (el.showPopover && !el.matches(':popover-open')) el.showPopover();
+            const w = el.offsetWidth, h = el.offsetHeight;
+            const offset = el._uiOffset || [0, 0];
+            let x = offset[0], y = offset[1];
+            if (el._uiAnchor === ANCHOR_BELOW) {
+                const r = parent.getBoundingClientRect();
+                x = getComputedStyle(parent).direction === 'rtl' ? r.right - w - offset[0] : r.left + offset[0];
+                y = r.bottom + offset[1];
+                const above = r.top - offset[1] - h;
+                if (y + h > innerHeight && above >= 0) y = above;
+            }
+            el.style.left = Math.max(0, Math.min(x, innerWidth - w)) + 'px';
+            el.style.top = Math.max(0, Math.min(y, innerHeight - h)) + 'px';
         }
     }
 
@@ -236,6 +285,11 @@ Module['uiDom'] = (function () {
     }
 
     function onKeyDown(e) {
+        // The engine gets no keys while a UI element has focus, so Escape closes a popup from here.
+        if (e.key === 'Escape' && !e.isComposing && root.querySelector('[data-ui-popup="1"]')) {
+            pushEvent(EVENT_OUTSIDE_CLICK, 0);
+            return;
+        }
         const el = inputOf(e);
         if (!el || e.isComposing || el._uiComposing) return;  // Enter that ends a composition isn't a submit
         if (e.key === 'Enter') pushEvent(EVENT_SUBMIT, el._uiHandle);
@@ -515,6 +569,7 @@ Module['uiDom'] = (function () {
         if (flags & FLAG_DRAGGABLE) el.dataset.uiDraggable = '1'; else delete el.dataset.uiDraggable;
         if (flags & FLAG_MODAL) el.dataset.uiModal = '1'; else delete el.dataset.uiModal;
         if (flags & FLAG_POPUP) el.dataset.uiPopup = '1'; else delete el.dataset.uiPopup;
+        setAnchor(el, flags >>> ANCHOR_SHIFT);
         const target = el._uiInput || el;
         if (target.tagName === 'BUTTON' || target.tagName === 'INPUT') {
             target.disabled = (flags & FLAG_DISABLED) !== 0;
@@ -577,6 +632,7 @@ Module['uiDom'] = (function () {
                     } else if (nodes[handle]) {
                         const el = nodes[handle];
                         el.style.cssText = text;
+                        el._uiOffset = [parseFloat(el.style.left) || 0, parseFloat(el.style.top) || 0];
                         if (!el._uiObserved && text.includes('overflow')) {
                             const ro = ensureResizeObserver();
                             if (ro) {
@@ -630,6 +686,7 @@ Module['uiDom'] = (function () {
                     return;
             }
         }
+        placePopups();
     }
 
     const api = {

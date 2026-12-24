@@ -138,7 +138,8 @@ YAPI void ui_tree_item_end(void);
 YAPI b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open);
 YAPI void ui_window_end(void);
 
-// Popup context menu anchored at anchor (flipped to stay inside the viewport).
+// Popup menu at anchor, in window coordinates (UI units), moved to stay inside the window. Shown while
+// ui_popup_open(ui_id_from_label(label)) is in effect, called where ui_menu_begin is.
 YAPI b8 ui_menu_begin(const char* label, Vector2 anchor);
 YAPI b8 ui_menu_item(const char* label);
 YAPI void ui_menu_end(void);

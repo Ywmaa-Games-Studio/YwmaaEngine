@@ -18,6 +18,7 @@ typedef struct UI_LAYOUT_PASS {
     UI_BOX* boxes;
     PFN_ui_measure_text measure_text;
     void* measure_user_data;
+    u32 root;
 } UI_LAYOUT_PASS;
 
 static b8 g_warned_grow_in_fit = false;
@@ -279,6 +280,27 @@ static void wrap_pass(UI_LAYOUT_PASS* pass, u32 index) {
 //END Pass 3
 
 //START Pass 6: positions
+// Places a floating box by its anchor. web/ui_dom.js does the same for HTML popups.
+static void float_position(UI_LAYOUT_PASS* pass, const UI_BOX* parent, UI_BOX* child, b8 rtl) {
+    Vector2 offset = child->layout.float_offset;
+    f32 w = child->size_final[UI_AXIS_X], h = child->size_final[UI_AXIS_Y];
+    if (child->layout.float_anchor == UI_FLOAT_PARENT) {
+        child->rect.x = parent->rect.x + parent->style.border_width + offset.x - parent->scroll[UI_AXIS_X];
+        child->rect.y = parent->rect.y + parent->style.border_width + offset.y - parent->scroll[UI_AXIS_Y];
+        return;
+    }
+    const UI_BOX* window = &pass->boxes[pass->root];
+    f32 x = offset.x, y = offset.y;
+    if (child->layout.float_anchor == UI_FLOAT_BELOW) {
+        x = rtl ? parent->rect.x + parent->rect.w - w - offset.x : parent->rect.x + offset.x;
+        y = parent->rect.y + parent->rect.h + offset.y;
+        f32 above = parent->rect.y - offset.y - h;
+        if (y + h > window->size_final[UI_AXIS_Y] && above >= 0.0f) y = above;
+    }
+    child->rect.x = max_f(0.0f, min_f(x, window->size_final[UI_AXIS_X] - w));
+    child->rect.y = max_f(0.0f, min_f(y, window->size_final[UI_AXIS_Y] - h));
+}
+
 static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
     UI_BOX* box = &pass->boxes[index];
     b8 rtl = box->layout.direction == UI_DIRECTION_RTL || (box->layout.direction == UI_DIRECTION_INHERIT && parent_rtl);
@@ -331,8 +353,7 @@ static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
     for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
         UI_BOX* child = &pass->boxes[c];
         if (is_floating(child)) {
-            child->rect.x = box->rect.x + box->style.border_width + child->layout.float_offset.x - box->scroll[UI_AXIS_X];
-            child->rect.y = box->rect.y + box->style.border_width + child->layout.float_offset.y - box->scroll[UI_AXIS_Y];
+            float_position(pass, box, child, rtl);
             continue;
         }
         f32 logical[2];
@@ -358,7 +379,7 @@ void ui_layout_compute(UI_BOX* boxes, u32 root, PFN_ui_measure_text measure_text
     if (!boxes || root == UI_INDEX_NONE) {
         return;
     }
-    UI_LAYOUT_PASS pass = {boxes, measure_text, measure_user_data};
+    UI_LAYOUT_PASS pass = {boxes, measure_text, measure_user_data, root};
     UI_BOX* root_box = &boxes[root];
 
     //START Widths

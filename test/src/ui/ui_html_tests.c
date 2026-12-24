@@ -670,6 +670,63 @@ u8 ui_html_popup_and_modal_zindex() {
     return true;
 }
 
+// An open menu: a press seen by the engine leaves it to the page, which reports presses outside.
+u8 ui_html_popup_anchor_and_dismiss() {
+    UI_BOX menu = {0};
+    menu.flags = UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_POPUP;
+    char css[512];
+    ui_html_css_build(&menu, 0, css, sizeof(css));
+    expect_to_be_true(strstr(css, "position:absolute;") != 0);
+    menu.layout.float_anchor = UI_FLOAT_BELOW;
+    ui_html_css_build(&menu, 0, css, sizeof(css));
+    expect_to_be_true(strstr(css, "position:fixed;") != 0);
+
+    html_begin();
+    u32 anchor = 0;
+    b8 open_after_press = false, open_after_outside = true;
+    for (u32 frame = 0; frame < 4; ++frame) {
+        UI_INPUT input = {.pointer = (Vector2){{{700.0f, 500.0f}}}, .pointer_present = true, .pointer_down = frame == 1};
+        ui_input_set(&input);
+        if (frame == 3) ui_event_outside_click();
+        ui_begin_frame(800, 600);
+        ui_panel_begin("p", 0);
+        if (frame == 0) ui_popup_open(ui_id_from_label("menu"));
+        b8 open = ui_menu_begin("menu", (Vector2){{{30.0f, 40.0f}}});
+        if (open) {
+            ui_menu_item("copy");
+            ui_menu_end();
+        }
+        ui_panel_end();
+        ui_end_frame();
+        if (frame == 1) open_after_press = open;
+        if (frame == 3) open_after_outside = open;
+        u32 size = ui_html_diff(&g_html, &g_html_context);
+        const u32* words = (const u32*)g_html.commands;
+        for (u32 i = 0; frame == 0 && i < size / 4;) {
+            u32 op = words[i];
+            if (op == UI_HTML_OP_SET_FLAGS) {
+                if (words[i + 2] & UI_BOX_FLAG_POPUP) anchor = words[i + 2] >> UI_HTML_FLAGS_ANCHOR_SHIFT;
+                i += 3;
+            } else if (op == UI_HTML_OP_CREATE || op == UI_HTML_OP_SET_CHECKED) {
+                i += 3;
+            } else if (op == UI_HTML_OP_REMOVE) {
+                i += 2;
+            } else if (op == UI_HTML_OP_INSERT || op == UI_HTML_OP_SET_SCROLL) {
+                i += 4;
+            } else if (op == UI_HTML_OP_SET_RANGE) {
+                i += 5;
+            } else {
+                i += 3 + ((words[i + 2] + 3) / 4);
+            }
+        }
+    }
+    html_end();
+    expect_should_be(UI_FLOAT_WINDOW, anchor);
+    expect_to_be_true(open_after_press);
+    expect_to_be_false(open_after_outside);
+    return true;
+}
+
 void ui_html_register_tests() {
     test_manager_register_test(ui_html_first_frame_then_idle, "UI HTML: first frame builds the panel, idle frames send nothing");
     test_manager_register_test(ui_html_text_change_only, "UI HTML: a text change sends one command");
@@ -684,4 +741,5 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_paint_and_html_canvas, "UI paint: hashing, HTML idle and RENDERED quads");
     test_manager_register_test(ui_html_viewport_rect_sync, "UI HTML: viewport ResizeObserver rect sync");
     test_manager_register_test(ui_html_popup_and_modal_zindex, "UI HTML: popup/modal flags and z-index tiers");
+    test_manager_register_test(ui_html_popup_anchor_and_dismiss, "UI HTML: popup anchor, closed by presses the page reports");
 }

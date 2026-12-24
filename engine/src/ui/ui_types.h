@@ -41,7 +41,7 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_DISABLED = 0x40,
     UI_BOX_FLAG_DRAGGABLE = 0x80,
     UI_BOX_FLAG_MODAL = 0x100,
-    UI_BOX_FLAG_POPUP = 0x200,
+    UI_BOX_FLAG_POPUP = 0x200,    // a floating box above all others that its ancestors don't clip
     UI_BOX_FLAG_OVERLAY = 0x400  // drawn above everything and ignored by the pointer; see ui_overlay_begin
 } E_UI_BOX_FLAGS;
 
@@ -80,6 +80,13 @@ typedef enum E_UI_DIRECTION {
     UI_DIRECTION_RTL  // CSS direction: rtl; also reverses rows
 } E_UI_DIRECTION;
 
+// Where a floating box goes. BELOW and WINDOW keep it inside the window.
+typedef enum E_UI_FLOAT_ANCHOR {
+    UI_FLOAT_PARENT = 0,  // float_offset from the parent's top-left corner (CSS position:absolute)
+    UI_FLOAT_BELOW,       // under the parent, float_offset.y away; above it when there is no room below
+    UI_FLOAT_WINDOW       // float_offset from the window's top-left corner
+} E_UI_FLOAT_ANCHOR;
+
 // Physical edges, like CSS padding-left/top/right/bottom.
 typedef struct UI_EDGES {
     f32 left, top, right, bottom;
@@ -94,7 +101,8 @@ typedef struct UI_LAYOUT {
     E_UI_ALIGN main_align;   // justify-content
     E_UI_ALIGN cross_align;  // align-items, for children that are not GROW on the cross axis
     E_UI_DIRECTION direction;
-    // UI_BOX_FLAG_FLOATING: position from the parent's top-left corner (CSS position:absolute).
+    // UI_BOX_FLAG_FLOATING
+    E_UI_FLOAT_ANCHOR float_anchor;
     Vector2 float_offset;
 } UI_LAYOUT;
 

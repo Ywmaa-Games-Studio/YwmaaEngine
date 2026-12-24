@@ -172,7 +172,9 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         } else {
             css_text(&w, "z-index:50;");
         }
-        css_px(&w, "position:absolute;left", box->layout.float_offset.x);
+        // For BELOW and WINDOW, ui_dom.js turns the offset into a place inside the window.
+        css_text(&w, box->layout.float_anchor == UI_FLOAT_PARENT ? "position:absolute;" : "position:fixed;");
+        css_px(&w, "left", box->layout.float_offset.x);
         css_px(&w, "top", box->layout.float_offset.y);
         for (u32 axis = 0; axis < 2; ++axis) {
             if (box->size[axis].kind == UI_SIZE_FIXED) {
@@ -397,6 +399,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
     }
 
     u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_POPUP);
+    if (box->flags & UI_BOX_FLAG_FLOATING) flags |= (u32)box->layout.float_anchor << UI_HTML_FLAGS_ANCHOR_SHIFT;
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
         command_words(state, words, 3);

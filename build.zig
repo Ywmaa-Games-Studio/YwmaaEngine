@@ -1027,6 +1027,9 @@ fn runCommand(io: std.Io, argv: [3][]const u8) bool {
     var child = std.process.spawn(io, .{
         .argv = &argv,
         .stdin = .ignore,
+        // Since Zig 0.17 this script's stdout is the configuration file the build runner loads,
+        // a child printing there corrupts it ("failed to load configuration file: OutOfMemory").
+        .stdout = .{ .file = std.Io.File.stderr() },
     }) catch |err| {
         std.debug.print("Failed to spawn child process: {}\n", .{err});
         return false;

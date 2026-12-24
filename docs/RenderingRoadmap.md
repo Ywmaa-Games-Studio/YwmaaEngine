@@ -141,7 +141,7 @@ RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
 | **P2 — Opaque Handles & `RENDER_SCENE`** *(done)* | Added `engine/src/renderer/render_scene.h/.c` with typed generational handles (`RENDER_INSTANCE_HANDLE`, `RENDER_SKYBOX_HANDLE`, `RENDER_LIGHT_HANDLE`, `RENDER_UI_QUAD_HANDLE`), one-way add/remove/update and packet submission API, CPU mirror tables with reload/regenerate recipes, and `gpu_release`/`gpu_rebuild` hooks. Migrated `testbed_lib` (`game_state.h`, `testbed_main.c`, `game_ui.c`, `game_touch_controls.c`, `game_xr_controls.c`) off raw `GEOMETRY*`/`MATERIAL*`/`POINT_LIGHT*`/`SIMPLE_SCENE`/`Mesh`/`renderer_types.inl`; added 3 unit tests. | **Done** | Picking IDs preserved across rebuilds via CPU slot storage. | Zero GPU/scene type refs in `testbed_lib`; 77/77 unit tests pass; 0 Vulkan/WebGPU validation errors. |
 | **P3 — Same-Backend Mid-Game Rebuild** *(done)* | Added `job_system_drain()`, `font_system_gpu_release()`/`rebuild()`, `ui_text_gpu_release_all()`/`rebuild_all()`, `render_scene_gpu_release_all()`/`rebuild_all()`, `systems_manager_shutdown_gpu_systems()`/`init_gpu_systems()`, `engine_renderer_rebuild_now()`/`request()`, `--stress-rebuild=<N>` CLI flag, and **Settings → Graphics → Rebuild renderer** button. Fixed backend teardown bugs and leaks (Vulkan UAF + swapchain `render_textures`/`depth_textures`/`internal_data`, WebGPU `internal_context`/`render_texture`/`depth_texture`/double `wgpuRenderPassEncoderRelease`, Linux platform surface handle temp block, `yvar_int_get` re-init guard, `debug_console` shutdown guard). | **Done** | WebGPU async device init keeps Web rebuild disabled. | **100 consecutive rebuilds** passed on both Vulkan and WebGPU (`failures=0 max_leaked=0`, `0` validation errors); 77/77 unit tests pass. |
 | **P4 — Runtime Backend Swap (Vulkan ↔ WebGPU)** *(done)* | Added `engine_renderer_backend_swap_now()`/`request()`/`supported()`, `engine_renderer_rebuild_test_request()`, `engine_renderer_last_rebuild_status()`, and `--stress-swap=<N>` CLI flag (`engine.h/.c`, `testbed/src/main.zig`). Added **Settings → Graphics** backend dropdown (`Vulkan` / `WebGPU`, disabled on Web and `--xr`), **Rebuild (R)** / **Test rebuild 10x** buttons with last-rebuild status readout, and keyboard shortcuts (**`B`** to swap, **`R`** to rebuild). Fixed overlapping `memcpy`/OOB UB in `darray.c` (`_darray_pop_at`, `_darray_insert_at`). | **Done** | Same OS window reused cleanly across Wayland swaps (no surface recreation needed). | **20× Vulkan ↔ WebGPU** (`failures=0 max_leaked=0`) and **4× WebGPU ↔ Vulkan** (`failures=0 max_leaked=0`), `0` validation errors; 77/77 tests pass. |
-| **P5 — Single-Source Shaders (WGSL + naga)** *(done, Quest 3S and final Mali check pending)* | `naga` static library for Linux, Windows, macOS and Android with a C API (`ynaga.h`), `vulkan_wgsl_bindings_get()` binding map, `vulkan_wgsl_module_create()`, `shader_preprocessor.h/.c`, `.spv` loading. All 14 `.wgsl` files are shared by Vulkan and WebGPU: material (also the bindless MDI variant), shadow, skybox, bloom, tonemap, UI, picking, instanced cubes and compute (culling, Hi-Z). Removed 26 `.glsl` files and `glslang`. | **Done** | `naga` lacks subpass inputs (needs a SPIR-V fix-up) and full ray tracing pipelines. Reflections on Vulkan now read mip 0 like WebGPU, a change too small to see. | 83/83 unit tests; `0` Vulkan validation errors on RTX 3070 and RADV Renoir (MDI, `--no-mdi`, `--vulkan-legacy`, `--gpu-cull --hiz`, cubes); same speed as GLSL on both; all shaders also compile in a Chromium browser. |
+| **P5 — Single-Source Shaders (WGSL + naga)** *(done, Quest 3S check pending)* | `naga` static library for Linux, Windows, macOS and Android with a C API (`ynaga.h`), `vulkan_wgsl_bindings_get()` binding map, `vulkan_wgsl_module_create()`, `shader_preprocessor.h/.c`, `.spv` loading. All 14 `.wgsl` files are shared by Vulkan and WebGPU: material (also the bindless MDI variant), shadow, skybox, bloom, tonemap, UI, picking, instanced cubes and compute (culling, Hi-Z). Removed 26 `.glsl` files and `glslang`. | **Done** | `naga` lacks subpass inputs (needs a SPIR-V fix-up) and full ray tracing pipelines. Reflections on Vulkan now read mip 0 like WebGPU, a change too small to see. | 83/83 unit tests; `0` Vulkan validation errors on RTX 3070 and RADV Renoir (MDI, `--no-mdi`, `--vulkan-legacy`, `--gpu-cull --hiz`, cubes); same speed as GLSL on both; 10–12% faster than GLSL on Mali-G610; all shaders also compile in a Chromium browser. |
 | **P6 — Baseline GPU-Driven Path (Compute Culling + Buckets)** *(done)* | **P6-1:** `RENDERBUFFER_TYPE_STORAGE`/`INDIRECT`, `RHI_DRAW_INDEXED_INDIRECT_COMMAND` (20B), `draw_indexed_indirect` (Vulkan & WebGPU), `gpu_driven.h/.c` (`GPU_INSTANCE_DATA`, `GPU_FRUSTUM_UNIFORM`, `GPU_DRAW_BUCKET`, `gpu_driven_cull_cpu` + 3 unit tests). **P6-2:** `RHI_COMPUTE_PIPELINE` & compute dispatch RHI (`render_device.h`, `renderer_types.inl`, `renderer_frontend.h/.c`), Vulkan & WebGPU compute backends, `assets/shaders/builtin.cull.compute.wgsl`, and `GPU_DRIVEN_CULLER`. **P6-3:** Wired compute frustum culling & `renderer_geometry_draw_indirect` into `render_view_world.c` / `render_scene.c` with host-visible SSBO/indirect buffers on Vulkan, **Settings → Graphics → GPU-driven frustum culling (compute)** toggle, and `--gpu-cull` CLI flag. | **Done** | Keep CPU path toggleable; benchmark on PC and phone/Quest with heavy scenes (e.g. Sponza). | 80/80 unit tests pass; `--gpu-cull --stress-swap=2` passed on Vulkan & WebGPU (`failures=0 max_leaked=0`, `0` validation errors). |
 | **P7 — Vulkan Fast Path (MDI + Bindless)** *(done)* | **P7-1:** Enabled Vulkan 1.2+ `multiDrawIndirect`, `drawIndirectCount`, and `VK_EXT_descriptor_indexing` bindless features with Vulkan 1.1 fallback (`vulkan_device.c`), exposed `supports_bindless`/`supports_multi_draw_indirect`/`supports_draw_indirect_count` in `RHI_CAPABILITIES`, aligned `object_vertex_buffer` allocations to `sizeof(Vertex3D)`, and added `renderer_geometry_mdi_info_get()` + `renderer_geometry_bind_shared_buffers()`. **P7-2:** Added `vulkan_mdi.h/.c`, the MDI variant of `shader.wgsl`, `RHI_MDI_WORLD_GLOBALS`/`DRAW_ITEM`, `material_system_world_globals_get()`, single-draw opaque MDI pass in `render_view_world.c` (with automatic CPU/legacy/WebGPU fallback), and **Settings → Graphics → Bindless Multi-Draw Indirect (Vulkan)** toggle. **P7-3:** Added 4-draw MDI 4-cascade shadow atlas pass (the MDI variant of `shadow.wgsl`, `vulkan_renderer_mdi_shadow_draw`) and `--vulkan-legacy` CLI flag to verify legacy 1.1/1.2 fallback. **Cube Stress Scene:** Added lazy 1,000,000-cube GPU-driven instanced lattice (`builtin.cube_cull.compute.*`, `builtin.cube_instanced.*`, Vulkan + WebGPU) with CPU vs. Compute toggle and `--cubes=<N>` CLI flag. | **Done** | Legacy Vulkan 1.1/1.2 and WebGPU fallbacks stay unbroken. | 80/80 tests pass; RTX 3070 MDI+Bindless, `--vulkan-legacy`, and 1M-cube Vulkan↔WebGPU swap all verified with `0` validation errors and `0` leaks. |
 
@@ -260,7 +260,30 @@ Run via Android Intent extras (`--es no_vsync 1 --es benchmark 60`, `present_mod
 | WebGPU (1 run) | WGSL | 41.3 | timestamps not usable on this device |
 
 - WGSL through `naga` costs nothing on this phone; the differences are within run-to-run noise.
-- WebGPU is about 20% faster than Vulkan here. The cause is not known yet and is worth investigating.
+- WebGPU was about 20% faster than Vulkan here; the full WGSL port below halved that gap.
+
+**Sponza, all shaders in WGSL vs the older GLSL build (2026-12-24, `--es load_scene 1 --es benchmark 300`, average of 2 runs in new, old, old, new order):**
+
+| Path | Shaders | Frame avg (ms) | GPU total / `shadow` / `world` / `post` (ms) |
+| --- | --- | ---: | ---: |
+| Vulkan, no MDI | GLSL | 50.9 | 44.9 / 14.0 / 27.2 / 3.0 |
+| Vulkan, no MDI | WGSL | **45.7** | 39.3 / 14.4 / 21.0 / 3.3 |
+| Vulkan, MDI | GLSL | 51.5 | 51.3 / 15.5 / 31.4 / 3.7 |
+| Vulkan, MDI | WGSL | **45.4** | 40.7 / 14.4 / 22.2 / 3.5 |
+| WebGPU (1 run) | WGSL | 40.9 | timestamps not usable on this device |
+
+- Using the shared world shader made Vulkan 10–12% faster on this phone. The gain is all in the `world` pass. Which part of the shader causes it was not measured.
+- WebGPU is still about 10% faster than Vulkan, cause unknown.
+- `--vulkan-legacy`, Hi-Z and 100k cubes also run without new errors, and the picture looks the same as before.
+
+**Sponza culling, Vulkan MDI, all-WGSL (2 runs each, 300 frames):**
+
+| Cull | Frame avg (ms) | GPU total / `world` (ms) | Triangles |
+| --- | ---: | ---: | ---: |
+| CPU | **45.6** | 41.2 / 22.4 | 9,768 |
+| GPU + Hi-Z | 47.7 | 42.5 / 23.7 | 40,510 |
+
+CPU culling is about 5% faster here, so the automatic default (CPU for normal scenes) is right for Sponza on Mali.
 
 **Key Mobile Takeaways (`Mali-G610 MC4`):**
 - **GPU-driven culling + Hi-Z is the default for dense scenes (see Automatic Culling Default):**
@@ -311,13 +334,14 @@ Cube scene, frame avg in ms (25k: mean of two runs):
 | Vulkan | RADV Renoir | 25k | 5.32 | **4.62** |
 | WebGPU | RADV Renoir | 25k | 3.94 | **3.58** |
 
-On WebGPU, GPU culling still records one draw per mesh, so skipping CPU culling raises the draw count (Sponza: `1319 → 1685`). **Not yet measured:** Sponza on Mali and Quest 3S.
+On WebGPU, GPU culling still records one draw per mesh, so skipping CPU culling raises the draw count (Sponza: `1319 → 1685`). On Mali-G610, CPU culling is also about 5% faster in Sponza. **Not yet measured:** Sponza on Quest 3S.
 
 ### Next Recommended Milestones
-- **Finish P5 checks:** Run the all-WGSL build on Mali-G610 and Quest 3S.
+- **Finish P5 checks:** Run the all-WGSL build on Quest 3S (Mali-G610 is done).
+- **WebGPU vs Vulkan on Mali:** Find out why WebGPU is still about 10% faster in Sponza.
 - **Quit while loading:** Closing the engine while Sponza is still loading crashes, because mesh jobs keep running during shutdown.
 - **Mobile subpasses:** Merge tonemapping into one render pass with a subpass input. In a small test on Mali-G610 (`2608×1220`), it took about 25% less GPU time (`1.69 → 1.27 ms`) than two separate passes. Bloom reads neighboring pixels, so it needs its own pass.
 - **Modern Lighting & AA:** Clustered / Forward+ lighting, SSAO/GTAO, and FXAA/TAA.
 - **Quest OpenXR Follow-ups:** Per-pass stereo GPU timestamps, the cold-launch `IDLE` shutdown race, and the `yvar 'vsync'` lookup error on XR boot.
-- **Mobile Culling Check:** Benchmark Sponza with `load_scene` on Mali and Quest 3S (`cpu_cull` vs `hiz`) to confirm the automatic default.
+- **Mobile Culling Check:** Benchmark Sponza with `load_scene` on Quest 3S (`cpu_cull` vs `hiz`) to confirm the automatic default. Mali-G610 is confirmed.
 - **Memory & Mobile Polish:** Dynamic/on-demand geometry buffers, `wgpu-native` timestamp period investigation, and bottom HUD padding on `2608×1220` displays.

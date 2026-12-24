@@ -6,6 +6,7 @@
 #include <core/event.h>
 #include <input/input.h>
 #include <input/input_record.h>
+#include <platform/ime_composition.h>
 #include <platform/linux/x11_preedit.h>
 #include <platform/platform_text_input.h>
 
@@ -72,7 +73,51 @@ static u8 test_preedit(void) {
     return true;
 }
 
+static u8 test_ime_composition(void) {
+    char text[64];
+    u32 start, end;
+    // One to four bytes; the last character is two units. The caret is behind the third character.
+    const u16 all[] = {'a', 0xE9, 0x4F60, 0xD83D, 0xDC4B};
+    expect_should_be(10, ime_composition_convert(all, 5, 0, 0, 3, text, sizeof(text), &start, &end));
+    expect_to_be_true(strcmp(text, "a\xC3\xA9\xE4\xBD\xA0\xF0\x9F\x91\x8B") == 0);
+    expect_should_be(6, start);
+    expect_should_be(6, end);
+    ime_composition_convert(all, 5, 0, 0, 100, text, sizeof(text), &start, &end);
+    expect_should_be(10, start);
+    expect_should_be(10, end);
+    ime_composition_convert(all, 5, 0, 0, 4, text, sizeof(text), &start, &end);  // inside a pair
+    expect_should_be(6, start);
+
+    // Japanese: the part being converted is selected.
+    const u16 three[] = {0x3042, 0x3044, 0x3046};
+    const u8 middle[] = {2, 1, 0};
+    ime_composition_convert(three, 3, middle, 3, 0, text, sizeof(text), &start, &end);
+    expect_should_be(3, start);
+    expect_should_be(6, end);
+    // All of it, or none: only the caret.
+    const u8 whole[] = {1, 1, 1}, none[] = {0, 0, 0};
+    ime_composition_convert(three, 3, whole, 3, 3, text, sizeof(text), &start, &end);
+    expect_should_be(9, start);
+    expect_should_be(9, end);
+    ime_composition_convert(three, 3, none, 3, 1, text, sizeof(text), &start, &end);
+    expect_should_be(3, start);
+    expect_should_be(3, end);
+
+    // Half a pair is replaced, and what doesn't fit is left out as whole characters.
+    const u16 broken[] = {0xD83D, 'b', 0xDC4B};
+    expect_should_be(7, ime_composition_convert(broken, 3, 0, 0, 0, text, sizeof(text), &start, &end));
+    expect_to_be_true(strcmp(text, "\xEF\xBF\xBD" "b\xEF\xBF\xBD") == 0);
+    expect_should_be(6, ime_composition_convert(three, 3, 0, 0, 3, text, 9, &start, &end));
+    expect_should_be(6, end);
+    expect_should_be(0, text[6]);
+    expect_should_be(0, ime_composition_convert(0, 0, 0, 0, 0, text, sizeof(text), &start, &end));
+    expect_should_be(0, text[0]);
+    expect_should_be(0, end);
+    return true;
+}
+
 void text_input_register_tests(void) {
     test_manager_register_test(test_preedit, "Text input: changes to what is being composed on X11");
+    test_manager_register_test(test_ime_composition, "Text input: what is being composed on Windows");
     test_manager_register_test(test_type, "Text input: typing what an input method accepted");
 }

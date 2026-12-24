@@ -110,7 +110,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Separate input states:** Independent, per-thread input states for servers, simulations and tests, fed from code.
 - **Keymaps (`keymap.h`):** Stackable keymaps with modifier support and suspend/resume behavior.
 - **Mouse:** Button state polling, current and previous cursor position, smooth and horizontal scrolling, and cursor lock with relative motion for mouse look (Linux, Windows, macOS, web).
-- **Input methods:** Chinese, Japanese and others on Linux (Wayland and X11), with the text being composed shown at the caret and the suggestions next to it.
+- **Input methods:** Chinese, Japanese and others on Linux (Wayland and X11) and Windows, with the text being composed shown at the caret and the suggestions next to it.
 - **Android typing:** On-screen keyboard (also the Quest's, for panels in the world) with swipe typing, suggestions and any language, real keyboards, and how much of the window the keyboard covers.
 - **Multi-touch:** Up to 10 tracked touch points with previous positions and events on Android, web, Windows and Wayland. The first finger also acts as the mouse.
 - **File drops (`platform_file_drop.h`):** Files dragged from a file manager onto the window, on Wayland, X11, Windows, macOS and web.
@@ -154,7 +154,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **260 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, skeletal animation and skinning, and the shader preprocessor.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **261 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, skeletal animation and skinning, and the shader preprocessor.
 - **Picture tests (`test/pictures/`, `zig build pictures`):** Compare what all render modes show with each other and with saved pictures, on Vulkan, WebGPU and in both eyes of a simulated headset, also right after something changed.
 - **Testbed application (`testbed_lib/`):**
   - 3D Sponza scene with cubemap skybox, interactive camera, a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`), and a scene of animated characters (`--characters=<N>`, `--character-model=<name>`).

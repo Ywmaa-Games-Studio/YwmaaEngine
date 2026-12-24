@@ -13,7 +13,7 @@ After each step: update this file and commit.
 | Touch | yes | as mouse only | yes | no | yes | yes |
 | Touchpad pinch | yes | no | zoom only | yes | no | yes |
 | Gamepads | yes | yes | yes, XInput | **step 8** | yes | yes |
-| Input methods | yes | yes | **step 6** | **step 9** | yes | in HTML text fields |
+| Input methods | yes | yes | yes | **step 9** | yes | in HTML text fields |
 | Pen pressure, tilt | yes | no | **step 7** | **step 10** | yes | yes |
 | File drops | yes | yes | yes | yes | no | yes |
 | Vibration | no | no | no | no | yes | on phones |
@@ -30,6 +30,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 | [Gamepads.java](../android/src/Gamepads.java) | Which gamepads Android has, and their rumble |
 | [platform_text_input.h](../engine/src/platform/platform_text_input.h) | Text fields: caret position, on-screen keyboard, input methods |
 | [x11_input_method.c](../engine/src/platform/linux/x11_input_method.c), [x11_preedit.c](../engine/src/platform/linux/x11_preedit.c) | Input methods and dead keys on X11, through XIM. The second is the text being composed, apart from Xlib, so tests can run it |
+| [win32_input_method.c](../engine/src/platform/win32_input_method.c), [ime_composition.c](../engine/src/platform/ime_composition.c) | Input methods on Windows, through IMM (`WM_IME_*`). The second turns what is composed into the engine's form, apart from Windows, so tests can run it |
 | [platform_touch.c](../engine/src/platform/platform_touch.c), [platform_pinch.c](../engine/src/platform/platform_pinch.c) | Shared by the platforms: finger ids and the first finger as mouse; Ctrl+wheel pinches |
 | [platform_pen.c](../engine/src/platform/platform_pen.c) | Shared by the platforms: a pen's samples, and the pen as mouse. A new pen backend only calls these functions |
 | [tablet_tool.c](../engine/src/platform/linux/tablet_tool.c), [tablet_protocol.h](../engine/src/platform/linux/wayland/tablet_protocol.h) | Pens on Wayland. The first makes samples from a pen's events, apart from Wayland, so tests can run it |
@@ -77,6 +78,8 @@ Actions, gestures, separate input states, recording and replay are the same code
 - Wine: the testbed runs in Xvfb with `WAYLAND_DISPLAY` unset and a `WINEPREFIX` of its own, and sees gamepads from `/dev/uinput`. Close it with `wine taskkill /im testbed.exe`: `console.log` is complete only after a normal end. Don't build meanwhile, or short presses are missed.
 - In the testbed, gamepads steer the camera until Back is pressed; then they work the UI.
 - `bytes_to_codepoint` reads past the end of cut-off UTF-8; check the length first.
+- Windows: the window has no input context outside of text fields, so the game gets all keys. `WM_IME_COMPOSITION` must not reach `DefWindowProc`, or the finished text comes a second time as `WM_CHAR`. A key that the input method took arrives as `VK_PROCESSKEY`.
+- Input methods in Wine come from X11: `XMODIFIERS=@im=fcitx`, with a window manager such as Openbox. Wine ignores `CPS_CANCEL`, so a cancelled word comes back with the next letter, and gives the input method the keys outside of text fields, too. It reports the composition's caret always at the start. With `UseOnTheSpot=True` it doesn't say where the caret is, so the suggestions open at the window's corner; without it they open at the caret, but the text field doesn't show the word.
 - `nix-shell input_method.nix` starts Fcitx on the current desktop, also with `--run`.
 - Install on the phone with `adb install --no-incremental -r`. Clearing `.zig-cache` makes a new signing key, and the phone then refuses the update.
 
@@ -85,7 +88,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 Tests or builds pass, but nobody has used these on the real thing:
 
 - **Gamepads:** any real one. Virtual ones work on Linux and Android 14, with rumble requests reaching them; on the web, a virtual one works in Brave on Linux. Older Android versions use other rumble calls.
-- **Windows:** everything; it was never run there. In Wine the testbed starts, and gamepads work: four virtual ones, all buttons, sticks, triggers, rumble requests that end by themselves, unplugging with a button held, plugging in again. Each of the three XInput DLLs works, and without any there are no gamepads. Looking for missing gamepads takes 2 µs once a second there, and the whole update about 4 µs per frame, mostly for reading the clock. Not tried: a real gamepad, wireless ones, and what the search costs on Windows, where it may be slower. Other input features weren't tried in Wine either.
+- **Windows:** everything; it was never run there. In Wine the testbed starts, and gamepads work: four virtual ones, all buttons, sticks, triggers, rumble requests that end by themselves, unplugging with a button held, plugging in again. Each of the three XInput DLLs works, and without any there are no gamepads. Looking for missing gamepads takes 2 µs once a second there, and the whole update about 4 µs per frame, mostly for reading the clock. Not tried: a real gamepad, wireless ones, and what the search costs on Windows, where it may be slower. Input methods work in Wine with Fcitx 5 and Pinyin: composing, picking a suggestion, Enter, Escape, clicking away, suggestions at the caret. Not tried: Microsoft Pinyin, Japanese (the marked part is only tested with made-up input), Korean, the emoji panel, and two things that Wine doesn't do: dropping an unfinished word, and giving the game all keys outside of text fields while the input method is on. Other input features weren't tried in Wine either.
 - **macOS:** the same, and it can't even be built here.
 - **Web:** Safari (pinch), Firefox (pinch), vibration in a phone's browser. A pinch over an HTML panel doesn't reach the engine.
 - **Android:** password fields, Chinese typing, versions before 11, Quest.
@@ -95,23 +98,16 @@ Tests or builds pass, but nobody has used these on the real thing:
 
 ## Next steps
 
-In the suggested order; steps 1 to 5, gamepads and pens on Android, input methods on X11, pens on Wayland and gamepads on Windows, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 to 6, gamepads and pens on Android, input methods on X11, pens on Wayland, and gamepads and input methods on Windows, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
-| 6. Input methods on Windows | Partly, perhaps in Wine. **Needs Windows** |
 | 7. Pen on Windows | **Needs Windows and a pen** |
 | 8. Gamepads on macOS | **Needs a Mac**, also to build |
 | 9. Input methods on macOS | **Needs a Mac**, also to build |
 | 10. Pen on macOS | **Needs a Mac and a tablet**, also to build |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
-
-### 6. Input methods on Windows
-
-- **Scope:** `WM_IME_*` messages: composition, finished text, suggestions at the caret, cancel. Finished text must not arrive a second time as `WM_CHAR`.
-- **Files:** `platform_win32.c`, `build.zig` (imm32).
-- **Done when:** Microsoft Pinyin and Japanese type into the testbed's text fields as on Wayland, and shortcuts work while the input method is off.
 
 ### 7. Pen on Windows
 

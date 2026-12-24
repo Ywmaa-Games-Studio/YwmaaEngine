@@ -254,7 +254,10 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.linkFramework("Cocoa", .{});
         libengine.root_module.linkFramework("QuartzCore", .{});
     }
-    if (target.result.os.tag == .windows) libengine.root_module.linkSystemLibrary("gdi32", .{});  // GetDeviceCaps
+    if (target.result.os.tag == .windows) {
+        libengine.root_module.linkSystemLibrary("gdi32", .{});  // GetDeviceCaps
+        libengine.root_module.linkSystemLibrary("imm32", .{});  // input methods
+    }
     if (accesskit_file) |file| {
         libengine.root_module.addIncludePath(b.path("engine/thirdparty/accesskit/include"));
         libengine.root_module.addObjectFile(b.path(file));

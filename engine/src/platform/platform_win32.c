@@ -24,6 +24,7 @@
 #include "platform/platform_gamepad.h"
 #include "platform/platform_pinch.h"
 #include "platform/platform_touch.h"
+#include "platform/win32_input_method.h"
 
 typedef struct WIN32_HANDLE_INFO {
     HINSTANCE h_instance;
@@ -183,6 +184,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
         state_ptr->handle.hwnd = handle;
         display_scale = window_scale_get(handle);  // it may be on another screen than the main one
         DragAcceptFiles(handle, TRUE);
+        win32_input_method_start(handle);
     }
 
     platform_access_startup(state_ptr->handle.hwnd);  // screen readers ask as soon as it is shown
@@ -204,6 +206,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
 void platform_system_shutdown(void *plat_state) {
     if (state_ptr && state_ptr->handle.hwnd) {
         platform_access_shutdown();
+        win32_input_method_stop();
         DestroyWindow(state_ptr->handle.hwnd);
         state_ptr->handle.hwnd = 0;
     }
@@ -750,6 +753,8 @@ static void files_dropped(HDROP drop) {
 }
 
 LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARAM l_param) {
+    LRESULT input_method_result;
+    if (win32_input_method_message(hwnd, msg, w_param, l_param, &input_method_result)) return input_method_result;
     switch (msg) {
         case WM_INPUT:
             if (state_ptr && state_ptr->mouse_locked) raw_mouse_moved((HRAWINPUT)l_param);

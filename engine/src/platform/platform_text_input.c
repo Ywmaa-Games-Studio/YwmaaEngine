@@ -35,7 +35,7 @@ u32 platform_keyboard_inset_get(void) {
 #endif
 
 // Platforms without an input method of their own yet: their typed characters come with the keys.
-#if !defined(YPLATFORM_ANDROID) && !defined(YPLATFORM_LINUX)
+#if !defined(YPLATFORM_ANDROID) && !defined(YPLATFORM_LINUX) && !YPLATFORM_WINDOWS
 void platform_text_input_set(const PLATFORM_TEXT_INPUT* request) {
     (void)request;
 }

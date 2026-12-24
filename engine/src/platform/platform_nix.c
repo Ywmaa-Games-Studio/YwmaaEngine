@@ -26,7 +26,14 @@ b8 platform_dynamic_library_load(const char *name, DYNAMIC_LIBRARY *out_library)
 
     string_format(filename, "%s%s%s", prefix, name, extension);
 
-    void* library = dlopen(filename, RTLD_NOW);  // "libtestbed_lib_loaded.dylib"
+    // Another library may have brought it in already, such as the game a UI it calls. Opening a second copy
+    // from another folder would give that one its own, unused state. Found by its name alone, without a folder.
+    const char *base_name = filename;
+    for (const char *c = filename; *c; ++c) {
+        if (*c == '/') base_name = c + 1;
+    }
+    void* library = dlopen(base_name, RTLD_NOW | RTLD_NOLOAD);
+    if (!library) library = dlopen(filename, RTLD_NOW);  // "libtestbed_lib_loaded.dylib"
 
     // try ../lib/ path
     if (!library) {

@@ -12,7 +12,6 @@
 #include "systems/render_view_system.h"
 #include "systems/shader_system.h"
 #include "renderer/renderer_frontend.h"
-#include "resources/ui_text.h"
 #include "systems/texture_system.h"
 #include "systems/ui_host_system.h"
 #include "ui/ui_host.h"
@@ -58,11 +57,6 @@ typedef struct RENDER_VIEW_UI_INTERNAL_DATA {
     f32 far_clip;
     Matrice4 projection_matrix;
     Matrice4 view_matrix;
-    u16 diffuse_map_location;
-    u16 diffuse_color_location;
-    u16 model_location;
-    // u32 render_mode;
-
     UI_PIPELINE pipelines[2];  // by E_UI_VERTEX_FORMAT
 } RENDER_VIEW_UI_INTERNAL_DATA;
 
@@ -298,9 +292,6 @@ b8 render_view_ui_on_create(struct RENDER_VIEW* self) {
 
         // Get either the custom shader override or the defined default.
         data->shader = shader_system_get(self->custom_shader_name ? self->custom_shader_name : shader_name);
-        data->diffuse_map_location = shader_system_uniform_index(data->shader, "diffuse_texture");
-        data->diffuse_color_location = shader_system_uniform_index(data->shader, "diffuse_color");
-        data->model_location = shader_system_uniform_index(data->shader, "model");
 
         active_data = data;
         // TODO: Set from configuration.
@@ -369,7 +360,6 @@ b8 render_view_ui_on_packet_build(const struct RENDER_VIEW* self, struct LINEAR_
     out_packet->projection_matrix = internal_data->projection_matrix;
     out_packet->view_matrix = internal_data->view_matrix;
 
-    // TODO: temp set extended data to the test text objects for now.
     out_packet->extended_data = linear_allocator_allocate(frame_allocator, sizeof(UI_PACKET_DATA));
     ycopy_memory(out_packet->extended_data, packet_data, sizeof(UI_PACKET_DATA));
 
@@ -455,39 +445,8 @@ b8 render_view_ui_on_render(const struct RENDER_VIEW* self, const struct RENDER_
             renderer_geometry_draw(&packet->geometries[i]);
         }
 
- // Draw bitmap text
-        UI_PACKET_DATA* packet_data = (UI_PACKET_DATA*)packet->extended_data;  // array of texts
-        for (u32 i = 0; i < packet_data->text_count; ++i) {
-            UI_TEXT* text = packet_data->texts[i];
-            shader_system_bind_instance(text->instance_id);
-
-            if (!shader_system_uniform_set_by_index(data->diffuse_map_location, &text->data->atlas)) {
-                PRINT_ERROR("Failed to apply bitmap font diffuse map uniform.");
-                return false;
-            }
-
-            // TODO: font color.
-            static Vector4 white_color = (Vector4){1.0f, 1.0f, 1.0f, 1.0f};  // white
-            if (!shader_system_uniform_set_by_index(data->diffuse_color_location, &white_color)) {
-                PRINT_ERROR("Failed to apply bitmap font diffuse color uniform.");
-                return false;
-            }
-            b8 needs_update = text->render_frame_number != frame_number;
-            shader_system_apply_instance(needs_update);
-
-            // Sync the frame number.
-            text->render_frame_number = frame_number;
-
-            // Apply the locals
-            Matrice4 model = transform_world_get(&text->transform);
-            if(!shader_system_uniform_set_by_index(data->model_location, &model)) {
-                PRINT_ERROR("Failed to apply model matrix for text");
-            }
-
-            ui_text_draw(text);
-        }
-
         // The UI plugins, on top.
+        UI_PACKET_DATA* packet_data = (UI_PACKET_DATA*)packet->extended_data;
         if (packet_data->ui_layers) {
             layers_draw(data, packet_data->ui_layers, &packet->projection_matrix, &packet->view_matrix, frame_number);
         }

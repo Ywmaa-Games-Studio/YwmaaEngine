@@ -41,6 +41,7 @@ static void plugin_shutdown(UI_HOST* host, u32 index) {
     host->plugin_count--;
     host->draw.count = 0;  // may point into the plugin
     if (host->keyboard_owner == entry->id) host->keyboard_owner = 0;
+    if (host->gui_default == entry->id) host->gui_default = 0;
     // A press it had stays with it: owner IDs aren't reused, so nobody gets the rest of the press.
     host->api.free(entry);
 }
@@ -255,6 +256,10 @@ void ui_host_frame_end(f64 time) {
     UI_HOST* host = g_host;
     if (!host || !host->in_frame) return;
     host->draw.count = 0;
+    if (host->gui_target_depth || host->gui_window_depth) {
+        PRINT_ERROR("UI: %u gui_target_push without a pop and %u gui_window_begin without an end this frame.", host->gui_target_depth, host->gui_window_depth);
+        host->gui_target_depth = host->gui_window_depth = 0;
+    }
     for (u32 i = host->plugin_count; i > 0; --i) {
         UI_PLUGIN* plugin = &host->plugins[i - 1]->plugin;
         plugin->frame_end(plugin);

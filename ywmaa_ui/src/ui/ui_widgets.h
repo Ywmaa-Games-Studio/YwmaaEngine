@@ -128,8 +128,8 @@ typedef struct UI_VLIST_RANGE {
 YAPI UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height, f32 viewport_height);
 YAPI void ui_vlist_end(void);
 
-// Image box: uses texture_map (TEXTURE_MAP*) on RENDERED and image_source URL on HTML.
-YAPI UI_BOX* ui_image(const char* label, void* texture_map, const char* image_source, f32 width, f32 height);
+// Image box: uses texture (from the host or ui_texture_from_map) on RENDERED and image_source URL on HTML.
+YAPI UI_BOX* ui_image(const char* label, UI_TEXTURE texture, const char* image_source, f32 width, f32 height);
 
 // Tree node row. If it returns true (not leaf and *expanded is true), build children and call
 // ui_tree_item_end(). If it returns false, do not call ui_tree_item_end().
@@ -160,5 +160,5 @@ YAPI UI_BOX* ui_custom_canvas(const char* label, const char* accessible_label, f
 YAPI b8 ui_custom_pointer(const UI_BOX* box, Vector2* out_local_pos, b8* out_down, b8* out_pressed, b8* out_released);
 
 // Reserves a rectangle for engine rendering (texture on RENDERED; transparent hole + ResizeObserver on HTML).
-YAPI UI_RECT ui_viewport(const char* label, void* texture_map, f32 width, f32 height);
+YAPI UI_RECT ui_viewport(const char* label, UI_TEXTURE texture, f32 width, f32 height);
 //END Content

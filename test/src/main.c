@@ -9,6 +9,7 @@
 #include "ui/ui_text_layout_tests.h"
 #include "ui/ui_html_tests.h"
 #include "ui/ui_host_tests.h"
+#include "ui/ui_gui_tests.h"
 #include "ui/ui_text_edit_tests.h"
 #include "renderer/render_graph_tests.h"
 #include "renderer/shadow_map_tests.h"
@@ -38,11 +39,14 @@ int main() {
     input_register_tests();
     input_action_register_tests();
     input_gamepad_register_tests();
+#ifdef YUI_YWMAA
     ui_layout_register_tests();
     ui_text_layout_register_tests();
     ui_html_register_tests();
-    ui_host_register_tests();
     ui_text_edit_register_tests();
+#endif
+    ui_host_register_tests();
+    ui_gui_register_tests();
     render_graph_register_tests();
     shadow_map_register_tests();
     ibl_baker_register_tests();

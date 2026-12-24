@@ -769,14 +769,14 @@ void ui_vlist_end(void) {
 //END Dropdown, tabs, tooltip, virtualised list
 
 //START Image, tree item, window
-UI_BOX* ui_image(const char* label, void* texture_map, const char* image_source, f32 width, f32 height) {
+UI_BOX* ui_image(const char* label, UI_TEXTURE texture, const char* image_source, f32 width, f32 height) {
     theme_ensure();
     UI_BOX* box = ui_box_make(label, 0);
     if (!box) return 0;
     box->role = UI_ROLE_IMAGE;
     box->size[UI_AXIS_X] = UI_FIXED(width);
     box->size[UI_AXIS_Y] = UI_FIXED(height);
-    box->style.texture = texture_map;
+    box->style.texture = texture;
     box->style.image_source = image_source;
     box->style.image_uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
     return box;
@@ -1117,14 +1117,14 @@ b8 ui_custom_pointer(const UI_BOX* box, Vector2* out_local_pos, b8* out_down, b8
 //END Custom canvas
 
 //START Viewport
-UI_RECT ui_viewport(const char* label, void* texture_map, f32 width, f32 height) {
+UI_RECT ui_viewport(const char* label, UI_TEXTURE texture, f32 width, f32 height) {
     theme_ensure();
     UI_BOX* box = ui_box_make(label, 0);
     if (!box) return (UI_RECT){0};
     box->role = UI_ROLE_VIEWPORT;
     box->size[UI_AXIS_X] = width > 0.0f ? UI_FIXED(width) : UI_GROW(1);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
-    box->style.texture = texture_map;
+    box->style.texture = texture;
     box->style.image_uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
     box->style.border_width = g_theme.border_width;
     box->style.border_color = g_theme.panel_border;

@@ -6,7 +6,6 @@
 #include "data_structures/darray.h"
 #include "data_structures/hashtable.h"
 #include "resources/resource_types.h"
-#include "resources/ui_text.h"
 #include "renderer/renderer_frontend.h"
 #include "systems/texture_system.h"
 #include "systems/resource_system.h"
@@ -364,17 +363,6 @@ FONT_DATA* font_system_font_get(E_FONT_TYPE type, const char* font_name, u16 fon
 
     PRINT_ERROR("Unrecognized font type: %d", type);
     return 0;
-}
-
-b8 font_system_acquire(const char* font_name, u16 font_size, struct UI_TEXT* text) {
-    E_FONT_TYPE type = text->type == UI_TEXT_TYPE_BITMAP ? FONT_TYPE_BITMAP : FONT_TYPE_SYSTEM;
-    text->data = font_system_font_get(type, font_name, font_size);
-    return text->data != 0;
-}
-
-b8 font_system_release(struct UI_TEXT* text) {
-    // TODO: Lookup font by name in appropriate HASHTABLE.
-    return true;
 }
 
 b8 font_system_verify_atlas(FONT_DATA* font, const char* text) {
@@ -753,7 +741,7 @@ void font_system_gpu_release(void) {
 
 b8 font_system_gpu_rebuild(void) {
     if (!state_ptr) {
-        return false;
+        return true;  // not in use
     }
 
     b8 ok = true;

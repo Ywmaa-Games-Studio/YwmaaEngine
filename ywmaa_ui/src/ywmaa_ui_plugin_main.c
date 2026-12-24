@@ -1,14 +1,14 @@
-#include "ui_system.h"
+#include "ywmaa_ui_plugin_main.h"
 
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "input/input.h"  // key codes only
 #include "memory/linear_allocator.h"
 
-#include "systems/font_system.h"
-#include "systems/ui_host_system.h"
+#include "ui/ui_common.h"
 #include "ui/ui_core.h"
 #include "ui/ui_draw.h"
+#include "ui/ui_font.h"
 #include "ui/ui_html.h"
 #include "ui/ui_text_layout.h"
 #include "ui/ui_widgets.h"
@@ -28,29 +28,20 @@ EM_JS(int, ui_dom_wants_pointer, (void), {
 })
 #endif
 
-#define UI_SYSTEM_FONT_SIZE_MAX 16
 #define UI_SYSTEM_DEFAULT_FONT_SIZE 16.0f
 #define UI_SYSTEM_TEXT_ARENA_SIZE (1024 * 1024)
 #define UI_SYSTEM_HTML_EVENT_WORDS (16 * 1024)  // 64 KiB: room for a long <input> value
 
-typedef struct UI_SYSTEM_FONT_SIZE {
-    f32 font_size;  // as styles give it: the em size, like CSS
-    FONT_DATA* font;
-} UI_SYSTEM_FONT_SIZE;
-
 typedef struct UI_SYSTEM_STATE {
     const UI_HOST_API* host;
     UI_SYSTEM_CONFIG config;
-    char font_name[256];
+    struct UI_FONT_FACE* font_face;  // 0: text takes no space and isn't drawn
     UI_CONTEXT context;
     UI_DRAW_LIST draw_list;
     UI_DRAW_COMMAND* commands;  // [draw_list.batch_capacity]
     UI_DRAW_DATA draw_data;
     LINEAR_ALLOCATOR text_arena;  // scratch for one text layout at a time
     void* text_arena_block;
-    UI_SYSTEM_FONT_SIZE fonts[UI_SYSTEM_FONT_SIZE_MAX];
-    u32 font_count;
-    f32 em_to_size;  // from the font: CSS font-size to font system size
     f32 width, height;  // framebuffer pixels
     f32 scale;          // framebuffer pixels per UI unit
     b8 frame_open;
@@ -63,30 +54,9 @@ typedef struct UI_SYSTEM_STATE {
 static UI_SYSTEM_STATE* state_ptr = 0;
 
 //START Fonts and measuring
-FONT_DATA* ui_system_font_get(f32 font_size) {
-    if (!state_ptr || !state_ptr->font_name[0]) return 0;
-    if (font_size <= 0.0f) font_size = UI_SYSTEM_DEFAULT_FONT_SIZE;
-    if (state_ptr->config.font_type == FONT_TYPE_BITMAP) font_size = 0.0f;  // one size
-    for (u32 i = 0; i < state_ptr->font_count; ++i) {
-        if (state_ptr->fonts[i].font_size == font_size) return state_ptr->fonts[i].font;
-    }
-    if (state_ptr->em_to_size <= 0.0f) {
-        // Any size gives the face's ratio.
-        FONT_DATA* any = font_system_font_get(state_ptr->config.font_type, state_ptr->font_name, (u16)UI_SYSTEM_DEFAULT_FONT_SIZE);
-        if (!any) return 0;
-        state_ptr->em_to_size = any->em_to_size > 0.0f ? any->em_to_size : 1.0f;
-    }
-    u16 size = (u16)(font_size * state_ptr->em_to_size + 0.5f);
-    FONT_DATA* font = font_system_font_get(state_ptr->config.font_type, state_ptr->font_name, size);
-    if (!font) return 0;
-    u32 slot = state_ptr->font_count < UI_SYSTEM_FONT_SIZE_MAX ? state_ptr->font_count++ : UI_SYSTEM_FONT_SIZE_MAX - 1;
-    state_ptr->fonts[slot] = (UI_SYSTEM_FONT_SIZE){font_size, font};
-    return font;
-}
-
-static FONT_DATA* font_for_size(void* user_data, f32 font_size) {
+static UI_FONT* font_for_size(void* user_data, f32 font_size) {
     (void)user_data;
-    return ui_system_font_get(font_size);
+    return ui_font_get(state_ptr->font_face, font_size > 0.0f ? font_size : UI_SYSTEM_DEFAULT_FONT_SIZE);
 }
 
 // Measures with the font ui_draw will draw with (its size in pixels), then converts back to UI
@@ -95,7 +65,7 @@ static Vector2 measure_text(void* user_data, const char* text, u32 length, f32 f
     (void)user_data;
     Vector2 size = {{{0.0f, 0.0f}}};
     f32 scale = state_ptr->scale;
-    FONT_DATA* font = ui_system_font_get(font_size * scale);
+    UI_FONT* font = font_for_size(0, font_size * scale);
     if (!font) return size;
     LINEAR_ALLOCATOR* arena = &state_ptr->text_arena;
     u64 mark = arena->allocated;
@@ -110,7 +80,7 @@ static Vector2 measure_text(void* user_data, const char* text, u32 length, f32 f
 static u32 text_hit(void* user_data, const char* text, u32 length, f32 font_size, f32 content_width, f32 scroll, f32 x) {
     (void)user_data;
     f32 scale = state_ptr->scale;
-    FONT_DATA* font = ui_system_font_get(font_size * scale);
+    UI_FONT* font = font_for_size(0, font_size * scale);
     if (!font || !text) return length;
     LINEAR_ALLOCATOR* arena = &state_ptr->text_arena;
     u64 mark = arena->allocated;
@@ -217,6 +187,7 @@ static void plugin_shutdown(UI_PLUGIN* self) {
     state->host->free(state->text_arena_block);
     state->host->free(state->commands);
     ui_text_layout_shutdown();
+    ui_font_face_destroy(state->font_face);
     state_ptr = 0;
     self->state = 0;
     state->host->free(state);
@@ -258,6 +229,10 @@ static b8 state_create(UI_SYSTEM_STATE* state) {
     state->html_enabled = true;
 #endif
 
+    if (state->config.font) state->font_face = ui_font_face_create(state->host, state->config.font);
+    state->config.font = 0;  // the caller's string
+    if (!state->font_face) PRINT_WARNING("ywmaa_ui: no font, so the engine-drawn UI shows no text.");
+
     state->text_arena_block = state->host->allocate(UI_SYSTEM_TEXT_ARENA_SIZE);
     if (!state->commands || !state->text_arena_block) return false;
     linear_allocator_create(UI_SYSTEM_TEXT_ARENA_SIZE, state->text_arena_block, &state->text_arena);
@@ -270,12 +245,6 @@ static b8 plugin_init(UI_PLUGIN* self, const UI_HOST_API* host, const void* conf
     state->host = host;
     state->scale = 1.0f;
     if (config) state->config = *(const UI_SYSTEM_CONFIG*)config;
-    if (state->config.font_name) {
-        u32 i = 0;
-        for (; state->config.font_name[i] && i < sizeof(state->font_name) - 1; ++i) state->font_name[i] = state->config.font_name[i];
-        state->font_name[i] = 0;
-    }
-    state->config.font_name = state->font_name;
     self->state = state;
     state_ptr = state;
     if (!state_create(state)) {
@@ -338,7 +307,7 @@ static void plugin_frame_end(UI_PLUGIN* self) {
     for (u32 i = 0; i < list->batch_count; ++i) {
         const UI_DRAW_BATCH* batch = &list->batches[i];
         state->commands[i] = (UI_DRAW_COMMAND){
-            .texture = ui_texture_from_map(batch->texture), .scissor = batch->scissor, .vertex_offset = batch->first_quad * 4, .index_count = batch->quad_count * 6};
+            .texture = batch->texture, .scissor = batch->scissor, .vertex_offset = batch->first_quad * 4, .index_count = batch->quad_count * 6};
     }
     state->draw_data = (UI_DRAW_DATA){
         .format = UI_VERTEX_FORMAT_BOX, .vertices = list->vertices, .vertex_count = list->quad_count * 4, .commands = state->commands, .command_count = list->batch_count};
@@ -380,6 +349,14 @@ static void plugin_keyboard_release(UI_PLUGIN* self) {
     ui_keyboard_release();
 }
 
+static void plugin_gpu_release(UI_PLUGIN* self) {
+    ui_font_face_gpu_release(((UI_SYSTEM_STATE*)self->state)->font_face);
+}
+
+static b8 plugin_gpu_rebuild(UI_PLUGIN* self) {
+    return ui_font_face_gpu_rebuild(((UI_SYSTEM_STATE*)self->state)->font_face);
+}
+
 b8 ywmaa_ui_create(void* out_interface) {
     // It has one set of global widget functions, so it can only run once.
     if (!out_interface || state_ptr) return false;
@@ -394,6 +371,9 @@ b8 ywmaa_ui_create(void* out_interface) {
         .wants = plugin_wants,
         .contains_point = plugin_contains_point,
         .keyboard_release = plugin_keyboard_release,
+        .gpu_release = plugin_gpu_release,
+        .gpu_rebuild = plugin_gpu_rebuild,
+        .common = ui_common_widgets_get(),
     };
     return true;
 }

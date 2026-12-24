@@ -59,6 +59,26 @@ pub fn build(b: *std.Build) !void {
     const android_validation_layer = b.option([]const u8, "android-validation-layer", "Android: path to a libVkLayer_khronos_validation.so to package (enables Vulkan validation in Debug builds)");
     // Android only: renderer `zig build run` launches with (VULKAN/WEBGPU), passed as an Intent extra.
     const android_renderer = b.option([]const u8, "android-renderer", "Android: renderer to launch with on `zig build run` (VULKAN/WEBGPU)");
+    // Which UIs to build (docs/UISystem.md, section 9). A program built without one can't use its functions directly.
+    const ui_option = b.option([]const u8, "ui", "UIs to build, separated by commas: ywmaa (the engine's own), imgui (Dear ImGui), or none [default: ywmaa]") orelse "ywmaa";
+    var ui_ywmaa = false;
+    var ui_imgui = false;
+    var ui_names = std.mem.tokenizeScalar(u8, ui_option, ',');
+    while (ui_names.next()) |name| {
+        if (std.mem.eql(u8, name, "ywmaa")) {
+            ui_ywmaa = true;
+        } else if (std.mem.eql(u8, name, "imgui")) {
+            ui_imgui = true;
+        } else if (!std.mem.eql(u8, name, "none")) {
+            std.debug.panic("-Dui: unknown UI '{s}'. Use ywmaa, imgui, both separated by a comma, or none.", .{name});
+        }
+    }
+    // Files under assets/ that only the UIs left out would use, by the end of their names.
+    var unused_assets = std.array_list.Managed([]const u8).init(b.allocator);
+    if (!ui_ywmaa) try unused_assets.appendSlice(&.{ "shader.builtin.uibox.shadercfg", "uibox_shader.wgsl" });
+    if (!ui_imgui) try unused_assets.appendSlice(&.{ "shader.builtin.uimesh.shadercfg", "uimesh_shader.wgsl" });
+    if (!ui_ywmaa and !ui_imgui) try unused_assets.appendSlice(&.{ ".fontcfg", ".ttf", ".ttc", ".fnt", ".ybf" });
+
     if (is_android) {
         std.debug.print("Building for Android...\n", .{});
     }
@@ -118,9 +138,11 @@ pub fn build(b: *std.Build) !void {
 
         // Assets are packed into the APK, then extracted to internal storage on first launch.
         // The manifest lists them, since Android can't enumerate APK asset subdirectories.
-        apk.addAssetDirectory(b.path("assets"));
+        const apk_assets = b.addWriteFiles();
+        _ = apk_assets.addCopyDirectory(b.path("assets"), "", .{ .exclude_extensions = unused_assets.items });
+        apk.addAssetDirectory(apk_assets.getDirectory());
         const asset_manifest = b.addWriteFiles();
-        _ = asset_manifest.add("asset_manifest.txt", try generateAssetManifest(b, io, "assets", version_str));
+        _ = asset_manifest.add("asset_manifest.txt", try generateAssetManifest(b, io, "assets", version_str, unused_assets.items));
         apk.addAssetDirectory(asset_manifest.getDirectory());
 
         break :blk apk;
@@ -143,9 +165,17 @@ pub fn build(b: *std.Build) !void {
     if (is_web) {
         try engine_flags.append("-fno-sanitize=undefined");
     }
-    const testbed_flags = [_][]const u8{
-        "-DYIMPORT",
-    };
+    var testbed_flags = std.array_list.Managed([]const u8).init(b.allocator);
+    try testbed_flags.append("-DYIMPORT");
+    // Tells the program which UIs it may call directly.
+    if (ui_ywmaa) {
+        try engine_flags.append("-DYUI_YWMAA");
+        try testbed_flags.append("-DYUI_YWMAA");
+    }
+    if (ui_imgui) {
+        try engine_flags.append("-DYUI_IMGUI");
+        try testbed_flags.append("-DYUI_IMGUI");
+    }
     // Engine Flag -DYEXPORT
     // Testbed Flag -DYIMPORT
 
@@ -286,13 +316,37 @@ pub fn build(b: *std.Build) !void {
             if (include_file) {
                 std.debug.print("Testbed: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
                 if (is_web) {
-                    libengine.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed/src", entry.path })), .flags = &testbed_flags });
+                    libengine.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed/src", entry.path })), .flags = testbed_flags.items });
                 } else {
-                    exe.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed/src", entry.path })), .flags = &testbed_flags });
+                    exe.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "testbed/src", entry.path })), .flags = testbed_flags.items });
                 }
             }
         }
     }
+
+    //START ************ UI PLUGINS ************//
+    // On web they are compiled into the program, like the renderer.
+    const ywmaa_ui_plugin: ?*std.Build.Step.Compile = if (ui_ywmaa and !is_web) addUiPlugin(b, "ywmaa_ui", target, optimize, libengine) else null;
+    const imgui_ui_plugin: ?*std.Build.Step.Compile = if (ui_imgui and !is_web) addUiPlugin(b, "imgui_ui", target, optimize, libengine) else null;
+    if (ui_ywmaa) {
+        const module = if (ywmaa_ui_plugin) |plugin| plugin.root_module else libengine.root_module;
+        module.addIncludePath(b.path("ywmaa_ui/src"));
+        try addCSources(b, io, module, "ywmaa_ui/src", engine_flags.items);
+    }
+    if (ui_imgui) {
+        const module = if (imgui_ui_plugin) |plugin| plugin.root_module else libengine.root_module;
+        module.addIncludePath(b.path("imgui_ui/src"));
+        module.addSystemIncludePath(b.path("imgui_ui/thirdparty/cimgui"));
+        try addCSources(b, io, module, "imgui_ui/src", engine_flags.items);
+        // Built without exceptions, RTTI and guarded statics, it needs no C++ standard library.
+        for ([_][]const u8{ "cimgui.cpp", "imgui/imgui.cpp", "imgui/imgui_draw.cpp", "imgui/imgui_tables.cpp", "imgui/imgui_widgets.cpp", "imgui/imgui_demo.cpp" }) |name| {
+            module.addCSourceFile(.{
+                .file = b.path(b.pathJoin(&.{ "imgui_ui/thirdparty/cimgui", name })),
+                .flags = &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-fno-sanitize=undefined", "-DIMGUI_DISABLE_OBSOLETE_FUNCTIONS" },
+            });
+        }
+    }
+    //END ************ UI PLUGINS ************//
 
     //START ************ GAME LIB ************//
     const testbed_lib = b.addLibrary(.{ //addStaticLibrary/addSharedLibrary
@@ -312,6 +366,18 @@ pub fn build(b: *std.Build) !void {
         testbed_lib.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
         testbed_lib.root_module.addIncludePath(.{ .cwd_relative = "testbed_lib/src" });
         testbed_lib.root_module.linkLibrary(libengine);
+        // It calls the UIs' own functions. The engine loads the same files as plugins.
+        for ([_]?*std.Build.Step.Compile{ ywmaa_ui_plugin, imgui_ui_plugin }) |maybe_plugin| {
+            const plugin = maybe_plugin orelse continue;
+            testbed_lib.root_module.linkLibrary(plugin);
+        }
+        if (ui_ywmaa) testbed_lib.root_module.addIncludePath(b.path("ywmaa_ui/src"));
+        if (ui_imgui) {
+            testbed_lib.root_module.addIncludePath(b.path("imgui_ui/src"));
+            testbed_lib.root_module.addSystemIncludePath(b.path("imgui_ui/thirdparty/cimgui"));
+        }
+        testbed_lib.root_module.addRPathSpecial("$ORIGIN");
+        testbed_lib.root_module.addRPathSpecial("$ORIGIN/../lib");
     }
     {
         var dir = try std.Io.Dir.cwd().openDir(io, "testbed_lib/src", .{ .iterate = true });
@@ -537,12 +603,16 @@ pub fn build(b: *std.Build) !void {
             apk.addArtifact(exe);
             apk.addArtifact(vulkan_plugin);
             apk.addArtifact(webgpu_plugin);
+            if (ywmaa_ui_plugin) |plugin| apk.addArtifact(plugin);
+            if (imgui_ui_plugin) |plugin| apk.addArtifact(plugin);
             apk.addArtifact(testbed_lib);
         } else {
             b.installArtifact(vulkan_plugin); //use this when the vulkan_plugin is compiled as a shared library
             b.installArtifact(libengine); //use this when the engine is compiled as a shared library
             b.installArtifact(exe);
             b.installArtifact(webgpu_plugin); //use this when the webgpu_plugin is compiled as a shared library
+            if (ywmaa_ui_plugin) |plugin| b.installArtifact(plugin);
+            if (imgui_ui_plugin) |plugin| b.installArtifact(plugin);
             b.installArtifact(testbed_lib); //use this when the game is compiled as a shared library
         }
     }
@@ -631,8 +701,6 @@ pub fn build(b: *std.Build) !void {
         const emcc = b.addSystemCommand(&.{
             emcc_path,
             "--use-port=emdawnwebgpu",
-            "--preload-file",
-            "./assets",
             "-o",
             "zig-out/web/app.js",
             "-s FORCE_FILESYSTEM=1",
@@ -685,9 +753,20 @@ pub fn build(b: *std.Build) !void {
         emcc.setEnvironmentVariable("EMSDK", emsdk_dir);
         emcc.setEnvironmentVariable("EMSCRIPTEN_SYSROOT", emsdk_sysroot);
 
-        // The HTML UI backend's DOM side (UISystem.md, section 6); runs inside the module.
-        emcc.addArg("--pre-js");
-        emcc.addFileArg(b.path("web/ui_dom.js"));
+        emcc.addArg("--preload-file");
+        if (unused_assets.items.len == 0) {
+            emcc.addArg("./assets");
+        } else {
+            const web_assets = b.addWriteFiles();
+            _ = web_assets.addCopyDirectory(b.path("assets"), "", .{ .exclude_extensions = unused_assets.items });
+            emcc.addDecoratedDirectoryArg("", web_assets.getDirectory(), "@/assets");
+        }
+
+        if (ui_ywmaa) {
+            // The HTML UI backend's DOM side (UISystem.md, section 6); runs inside the module.
+            emcc.addArg("--pre-js");
+            emcc.addFileArg(b.path("web/ui_dom.js"));
+        }
 
         // Add the engine and testbed as inputs
         emcc.addFileArg(libengine.getEmittedBin());
@@ -730,6 +809,7 @@ pub fn build(b: *std.Build) !void {
             .source_dir = b.path("assets"),
             .install_dir = .prefix,
             .install_subdir = "bin/assets",
+            .exclude_extensions = unused_assets.items,
         });
 
         const run_cmd = b.addRunArtifact(exe);
@@ -790,15 +870,58 @@ pub fn build(b: *std.Build) !void {
 
                 if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ "test/src", entry.path }) });
                 if (std.mem.eql(u8, std.fs.path.extension(entry.basename), ".c")) {
-                    unit_tests.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "test/src", entry.path })), .flags = &testbed_flags });
+                    unit_tests.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "test/src", entry.path })), .flags = testbed_flags.items });
                 }
             }
         }
         unit_tests.root_module.linkLibrary(libengine);
+        if (ywmaa_ui_plugin) |plugin| {
+            unit_tests.root_module.addIncludePath(b.path("ywmaa_ui/src"));
+            unit_tests.root_module.linkLibrary(plugin);
+        }
+        if (imgui_ui_plugin) |plugin| {
+            unit_tests.root_module.addIncludePath(b.path("imgui_ui/src"));
+            unit_tests.root_module.addSystemIncludePath(b.path("imgui_ui/thirdparty/cimgui"));
+            unit_tests.root_module.linkLibrary(plugin);
+        }
 
         const run_unit_tests = b.addRunArtifact(unit_tests);
         const test_step = b.step("test", "Run unit tests");
         test_step.dependOn(&run_unit_tests.step);
+    }
+}
+
+/// The library of a UI, without its sources.
+fn addUiPlugin(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, engine: *std.Build.Step.Compile) *std.Build.Step.Compile {
+    const plugin = b.addLibrary(.{
+        .linkage = .dynamic,
+        .name = name,
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    plugin.root_module.addIncludePath(b.path("engine/src"));
+    plugin.root_module.linkLibrary(engine);
+    plugin.root_module.addRPathSpecial("$ORIGIN");
+    plugin.root_module.addRPathSpecial("$ORIGIN/../lib");
+    return plugin;
+}
+
+/// Adds every .c file under `dir_path`.
+fn addCSources(b: *std.Build, io: std.Io, module: *std.Build.Module, dir_path: []const u8, flags: []const []const u8) !void {
+    var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(b.allocator);
+    defer walker.deinit();
+    // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
+    b.dependOnDirectoryContents(.{ .cwd_relative = dir_path });
+    while (try walker.next(io)) |entry| {
+        const path = b.pathJoin(&.{ dir_path, entry.path });
+        if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = path });
+        if (entry.kind != .file or !std.mem.eql(u8, std.fs.path.extension(entry.basename), ".c")) continue;
+        module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     }
 }
 
@@ -851,8 +974,8 @@ fn findNdkLibUnwind(b: *std.Build, io: std.Io, ndk_sysroot_path: []const u8, tar
 }
 
 /// Lists every file under `dir_path` (relative to it, '/' separated), with `version` as the first line.
-/// Skips the names aapt2 leaves out of APKs by default (hidden files, '_' directories, '~' backups).
-fn generateAssetManifest(b: *std.Build, io: std.Io, dir_path: []const u8, version: []const u8) ![]const u8 {
+/// Skips names that end in one of `excluded_suffixes`, and the names aapt2 leaves out of APKs by default (hidden files, '_' directories, '~' backups).
+fn generateAssetManifest(b: *std.Build, io: std.Io, dir_path: []const u8, version: []const u8, excluded_suffixes: []const []const u8) ![]const u8 {
     var manifest = std.array_list.Managed(u8).init(b.allocator);
     try manifest.appendSlice(version);
     try manifest.append('\n');
@@ -871,6 +994,7 @@ fn generateAssetManifest(b: *std.Build, io: std.Io, dir_path: []const u8, versio
         if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = b.pathJoin(&.{ dir_path, entry.path }) });
         if (entry.kind != .file) continue;
         if (std.mem.startsWith(u8, entry.basename, ".") or std.mem.endsWith(u8, entry.basename, "~")) continue;
+        for (excluded_suffixes) |suffix| if (std.mem.endsWith(u8, entry.basename, suffix)) continue :walk;
 
         var components = std.mem.tokenizeAny(u8, entry.path, "/\\");
         while (components.next()) |component| {

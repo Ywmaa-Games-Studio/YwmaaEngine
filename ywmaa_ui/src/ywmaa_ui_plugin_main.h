@@ -7,15 +7,13 @@
 // from its update or a layer.
 
 #include "defines.h"
-#include "resources/resource_types.h"
 
 struct UI_DRAW_LIST;
 
 // The config for UI_PLUGIN_CONFIG.config.
 typedef struct UI_SYSTEM_CONFIG {
-    // The font for UI text: a loaded system font (any size) or bitmap font (its own size).
-    const char* font_name;
-    E_FONT_TYPE font_type;
+    // The font for UI text: a font resource of the program (assets/fonts), such as "NotoSansArabic".
+    const char* font;
     u32 max_boxes;  // 0: 4096
     u32 max_quads;  // 0: 16384
     // Framebuffer pixels per UI unit. 0: the platform's (devicePixelRatio on web, 1 elsewhere).
@@ -30,5 +28,3 @@ YAPI b8 ywmaa_ui_create(void* out_interface);
 YAPI f32 ui_system_scale_get(void);
 // The draw list of the last frame, for statistics, or 0.
 YAPI const struct UI_DRAW_LIST* ui_system_draw_list_get(void);
-// The font used for text of the given size.
-YAPI FONT_DATA* ui_system_font_get(f32 font_size);

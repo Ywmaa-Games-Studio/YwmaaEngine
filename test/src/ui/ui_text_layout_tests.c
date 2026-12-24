@@ -1,3 +1,4 @@
+#ifdef YUI_YWMAA
 #include "ui_text_layout_tests.h"
 #include "../test_manager.h"
 #include "../expect.h"
@@ -10,14 +11,14 @@
 //START Fake font
 // A bitmap font where every glyph is 10 wide (advance 10, quad 8x10), lines are 20 high.
 // It covers ASCII, the Arabic block and Arabic Presentation Forms-B.
-static FONT_DATA g_font;
-static FONT_GLYPH g_glyphs[96 + 256 + 144 + 1];
+static UI_FONT g_font;
+static UI_GLYPH g_glyphs[96 + 256 + 144 + 1];
 static u8 g_arena_memory[256 * 1024];
 static LINEAR_ALLOCATOR g_arena;
 
 static void add_glyph(u32* count, i32 codepoint) {
-    FONT_GLYPH* g = &g_glyphs[(*count)++];
-    yzero_memory(g, sizeof(FONT_GLYPH));
+    UI_GLYPH* g = &g_glyphs[(*count)++];
+    yzero_memory(g, sizeof(UI_GLYPH));
     g->codepoint = codepoint;
     g->width = 8;
     g->height = 10;
@@ -30,8 +31,7 @@ static void fake_font_setup(void) {
     for (i32 c = 32; c < 128; ++c) add_glyph(&count, c);
     for (i32 c = 0x0600; c < 0x0700; ++c) add_glyph(&count, c);
     for (i32 c = 0xFE70; c < 0xFF00; ++c) add_glyph(&count, c);
-    yzero_memory(&g_font, sizeof(FONT_DATA));
-    g_font.type = FONT_TYPE_BITMAP;
+    yzero_memory(&g_font, sizeof(UI_FONT));
     g_font.line_height = 20;
     g_font.glyphs = g_glyphs;
     g_font.glyph_count = count;
@@ -178,3 +178,4 @@ void ui_text_layout_register_tests() {
     test_manager_register_test(ui_text_layout_bidi, "UI text: bidi order");
     test_manager_register_test(ui_text_layout_placement, "UI text: placement");
 }
+#endif  // YUI_YWMAA

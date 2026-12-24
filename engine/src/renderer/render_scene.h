@@ -4,7 +4,6 @@
 #include "math/math_types.h"
 
 struct Camera;
-struct UI_TEXT;
 struct UI_DRAW_LAYERS;
 struct FRAME_DATA;
 struct RENDER_PACKET;
@@ -127,8 +126,6 @@ YAPI b8 render_scene_build_packet(
     struct RENDER_SCENE* scene,
     struct Camera* camera,
     f32 aspect,
-    struct UI_TEXT** ui_texts,
-    u32 ui_text_count,
     const struct UI_DRAW_LAYERS* ui_layers,
     struct FRAME_DATA* p_frame_data,
     struct RENDER_PACKET* out_packet);

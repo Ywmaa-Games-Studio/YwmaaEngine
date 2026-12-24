@@ -1,3 +1,4 @@
+#ifdef YUI_YWMAA
 #include "ui_text_edit_tests.h"
 #include "../test_manager.h"
 #include "../expect.h"
@@ -147,3 +148,4 @@ void ui_text_edit_register_tests() {
     test_manager_register_test(ui_text_edit_selection_replace, "UI text edit: selections");
     test_manager_register_test(ui_text_edit_capacity_and_filtering, "UI text edit: capacity and control characters");
 }
+#endif  // YUI_YWMAA

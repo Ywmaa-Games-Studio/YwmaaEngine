@@ -6,16 +6,19 @@
 #include <systems/camera_system.h>
 
 // TODO: temp
-#include <resources/ui_text.h>
 #include <core/clock.h>
 #include <input/keymap.h>
 #include <renderer/render_scene.h>
 
 #include "debug_console.h"
+#ifdef YUI_YWMAA
 #include "game_editor_mockup.h"
+#endif
 #include "game_touch_controls.h"
 #include "game_actions.h"
+#ifdef YUI_YWMAA
 #include <ui/ui_color_picker.h>
+#endif
 
 typedef struct TESTBED_GAME_STATE {
     f32 delta_time;
@@ -35,8 +38,7 @@ typedef struct TESTBED_GAME_STATE {
     RENDER_LIGHT_HANDLE p_light_1;
 
     RENDER_UI_QUAD_HANDLE logo_quad;
-    UI_TEXT test_text;
-    UI_TEXT test_sys_text;
+    char hud_text[2048];
 
     DEBUG_CONSOLE_STATE debug_console;
 
@@ -67,13 +69,16 @@ typedef struct TESTBED_GAME_STATE {
     b8 ui_color_picker_open;
     Vector2 ui_color_picker_pos;
     Color ui_demo_color;
+#ifdef YUI_YWMAA
     UI_COLOR_PICKER_STATE ui_color_picker;
+    EDITOR_MOCKUP_STATE editor_mockup;
+#endif
+    b8 imgui_demo_open;
     b8 ui_dark_theme;
     b8 ui_state_initialized;
     f32 sun_azimuth_deg;
     f32 sun_elevation_deg;
     b8 sun_auto_rotate;
-    EDITOR_MOCKUP_STATE editor_mockup;
     // TODO: end temp
 } TESTBED_GAME_STATE;
 

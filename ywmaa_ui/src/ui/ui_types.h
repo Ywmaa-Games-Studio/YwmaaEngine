@@ -4,7 +4,7 @@
 
 #include "defines.h"
 #include "math/math_types.h"
-#include "ui_plugin.h"
+#include "ui/ui_plugin.h"
 
 // A box's identity: the hash of its parent's ID (or pushed ID) and its label or key.
 typedef u64 UI_ID;
@@ -115,8 +115,8 @@ typedef struct UI_STYLE {
     f32 border_width;  // all sides; takes layout space (box-sizing: border-box)
     f32 corner_radius;
     f32 font_size;
-    // Image / nine-slice (texture is an opaque TEXTURE_MAP* on RENDERED; image_source is used on HTML).
-    void* texture;
+    // Image / nine-slice (texture is used on RENDERED; image_source is used on HTML).
+    UI_TEXTURE texture;
     const char* image_source;  // frame memory or string literal
     UI_RECT image_uv;          // zero w/h means (0, 0, 1, 1)
     UI_EDGES nine_slice;       // border insets in UI units

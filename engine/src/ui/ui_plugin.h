@@ -10,7 +10,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 1
+#define UI_PLUGIN_API_VERSION 2
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -32,7 +32,7 @@ typedef struct UI_POINTER {
     E_UI_POINTER_TYPE type;
     Vector2 position;
     u32 buttons;     // held down: E_UI_POINTER_BUTTON
-    Vector2 scroll;  // wheel steps this frame; positive y scrolls content up
+    Vector2 scroll;  // wheel steps this frame, with fractions; positive y moves the content down, positive x moves it right
 } UI_POINTER;
 
 typedef enum E_UI_FRAME_MODIFIER {
@@ -187,6 +187,43 @@ typedef struct UI_HOST_API {
 } UI_HOST_API;
 //END Host services
 
+//START Common widgets
+struct UI_PLUGIN;
+
+typedef enum E_UI_COMMON_TEXT_INPUT {
+    UI_COMMON_TEXT_INPUT_CHANGED = 0x01,   // the text in the buffer changed
+    UI_COMMON_TEXT_INPUT_SUBMITTED = 0x02  // Enter was pressed
+} E_UI_COMMON_TEXT_INPUT;
+
+// Basic widgets every UI can build with its own, behind the gui_* functions (ui/gui.h, which says what
+// each does). All must be set. In labels, "##" starts a part that isn't shown. A _begin that returns
+// false has cleaned up after itself: its _end isn't called.
+typedef struct UI_COMMON_WIDGETS {
+    // position and size: where it first opens, in UI units; 0 components: the UI decides. open may be 0.
+    b8 (*window_begin)(struct UI_PLUGIN* self, const char* title, Vector2 position, Vector2 size, b8* open);
+    void (*window_end)(struct UI_PLUGIN* self);
+    void (*row_begin)(struct UI_PLUGIN* self);
+    void (*row_end)(struct UI_PLUGIN* self);
+    void (*scroll_begin)(struct UI_PLUGIN* self, const char* label, f32 height);
+    void (*scroll_end)(struct UI_PLUGIN* self);
+    b8 (*tree_item_begin)(struct UI_PLUGIN* self, const char* label, b8* open);  // open 0: a leaf, returns false
+    void (*tree_item_end)(struct UI_PLUGIN* self);
+    void (*id_push)(struct UI_PLUGIN* self, u64 id);
+    void (*id_pop)(struct UI_PLUGIN* self);
+
+    void (*text)(struct UI_PLUGIN* self, const char* text, b8 wrap);
+    void (*separator)(struct UI_PLUGIN* self);
+    void (*image)(struct UI_PLUGIN* self, const char* label, UI_TEXTURE texture, f32 width, f32 height);
+    void (*tooltip)(struct UI_PLUGIN* self, const char* text);  // of the last widget
+    b8 (*button)(struct UI_PLUGIN* self, const char* label);
+    b8 (*checkbox)(struct UI_PLUGIN* self, const char* label, b8* value);
+    b8 (*slider)(struct UI_PLUGIN* self, const char* label, f32* value, f32 min, f32 max);
+    u32 (*text_input)(struct UI_PLUGIN* self, const char* label, char* buffer, u32 capacity);  // E_UI_COMMON_TEXT_INPUT
+    b8 (*dropdown)(struct UI_PLUGIN* self, const char* label, i32* selected, const char* const* items, u32 item_count);
+    b8 (*tabs)(struct UI_PLUGIN* self, const char* label, i32* active, const char* const* labels, u32 count);
+} UI_COMMON_WIDGETS;
+//END Common widgets
+
 //START Plugin
 typedef enum E_UI_WANT {
     UI_WANT_POINTER = 0x01,   // the pointer is over this UI, or dragging from it: the game should ignore it
@@ -221,5 +258,8 @@ typedef struct UI_PLUGIN {
     // texture_create. Optional.
     void (*gpu_release)(struct UI_PLUGIN* self);
     b8 (*gpu_rebuild)(struct UI_PLUGIN* self);
+
+    // Optional: without it, gui_* does nothing for this UI.
+    const UI_COMMON_WIDGETS* common;
 } UI_PLUGIN;
 //END Plugin

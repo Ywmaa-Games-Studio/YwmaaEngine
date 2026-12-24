@@ -20,7 +20,6 @@
 
 // TODO: temp
 #include <math/transform.h>
-#include <resources/ui_text.h>
 #include <systems/layers_system.h>
 #include "debug_console.h"
 #include "game_commands.h"
@@ -28,7 +27,12 @@
 #include "game_xr_controls.h"
 #include "game_ui.h"
 #include <systems/ui_host_system.h>
-#include <systems/ui_system.h>
+#ifdef YUI_YWMAA
+#include <ywmaa_ui_plugin_main.h>
+#endif
+#ifdef YUI_IMGUI
+#include <imgui_ui_plugin_main.h>
+#endif
 // TODO: end temp
 
 void application_register_events(struct APPLICATION* application_instance);
@@ -126,47 +130,16 @@ b8 application_boot(struct APPLICATION* application_instance) {
     config->frame_allocator_size = MEBIBYTES(64);
     config->app_frame_data_size = sizeof(TESTBED_APPLICATION_FRAME_DATA);
 
-    // Configure fonts.
-    config->font_config.auto_release = false;
-    config->font_config.default_bitmap_font_count = 3;
-
-    BITMAP_FONT_CONFIG* bmp_font_config = yallocate_aligned(sizeof(BITMAP_FONT_CONFIG) * 3, 8, MEMORY_TAG_ARRAY);
-    // UbuntuMono21px NotoSans21px
-    bmp_font_config[0].name = "Ubuntu Mono 21px";
-    bmp_font_config[0].resource_name = "UbuntuMono21px";
-    bmp_font_config[0].size = 21;
-
-    bmp_font_config[1].name = "JetBrainsMono";
-    bmp_font_config[1].resource_name = "JetBrainsMono";
-    bmp_font_config[1].size = 22;
-
-    bmp_font_config[2].name = "NotoSansArabic";
-    bmp_font_config[2].resource_name = "NotoSansArabic";
-    bmp_font_config[2].size = 40;
-    config->font_config.bitmap_font_configs = bmp_font_config;
-
-    SYSTEM_FONT_CONFIG sys_font_config;
-    sys_font_config.default_size = 20;
-    sys_font_config.name = "Noto Sans";
-    sys_font_config.resource_name = "NotoSansCJK";
-
-    // Latin, Arabic and the presentation forms in one face: the UI system's font.
-    SYSTEM_FONT_CONFIG ui_font_config;
-    ui_font_config.default_size = 18;
-    ui_font_config.name = "Noto Sans Arabic";
-    ui_font_config.resource_name = "NotoSansArabic";
-
-    config->font_config.default_system_font_count = 2;
-    config->font_config.system_font_configs = yallocate_aligned(sizeof(SYSTEM_FONT_CONFIG) * 2, 8, MEMORY_TAG_ARRAY);
-    config->font_config.system_font_configs[0] = sys_font_config;
-    config->font_config.system_font_configs[1] = ui_font_config;
-
-    static const UI_SYSTEM_CONFIG ui_config = {.font_name = "Noto Sans Arabic", .font_type = FONT_TYPE_SYSTEM};
-    config->ui_config.plugins[0] = (UI_PLUGIN_CONFIG){.name = "ywmaa_ui", .config = &ui_config};
-    config->ui_config.plugin_count = 1;
-
-    config->font_config.max_bitmap_font_count = 64;
-    config->font_config.max_system_font_count = 64;
+    // The UIs this build has (-Dui=), all of them unless --ui= says otherwise.
+#ifdef YUI_YWMAA
+    // Latin, Arabic and the presentation forms in one face.
+    static const UI_SYSTEM_CONFIG ywmaa_ui_config = {.font = "NotoSansArabic"};
+    config->ui_config.plugins[config->ui_config.plugin_count++] = (UI_PLUGIN_CONFIG){.name = "ywmaa_ui", .config = &ywmaa_ui_config};
+#endif
+#ifdef YUI_IMGUI
+    static const IMGUI_UI_CONFIG imgui_ui_config = {0};
+    config->ui_config.plugins[config->ui_config.plugin_count++] = (UI_PLUGIN_CONFIG){.name = "imgui_ui", .layer = 1, .config = &imgui_ui_config};
+#endif
 
     // Leave config->render_views = 0 so the engine creates its default skybox/world/ui/pick views.
     config->render_views = 0;
@@ -248,20 +221,6 @@ b8 application_init(APPLICATION* application_instance) {
     state->p_light_1 = RENDER_LIGHT_HANDLE_INVALID;
     state->logo_quad = RENDER_UI_QUAD_HANDLE_INVALID;
 
-    // Create test ui text objects
-    if (!ui_text_create(UI_TEXT_TYPE_BITMAP, "Ubuntu Mono 21px", 21, "Some test text 123,\n\tyo!", &state->test_text)) {
-        PRINT_ERROR("Failed to load basic ui bitmap text.");
-        return false;
-    }
-    // Move debug text to new bottom of screen.
-    ui_text_position_set(&state->test_text, Vector3_create(20, application_instance->app_config.start_height - 75, 0));
-
-    if(!ui_text_create(UI_TEXT_TYPE_BITMAP, "JetBrainsMono", 22, "و الشويه كلاااااام و كلام و الكلام العربى فى سطر لا جديد ههههه", &state->test_sys_text)) {
-        PRINT_ERROR("Failed to load basic ui system text.");
-        return false;
-    }
-    ui_text_position_set(&state->test_sys_text, Vector3_create(500, 550, 0));
-
     game_touch_controls_create(application_instance);
 
     // Load up some test UI geometry via opaque scene handle.
@@ -306,12 +265,6 @@ void application_shutdown(APPLICATION* application_instance) {
         PRINT_DEBUG("Done.");
     }
 
-    // TODO: Temp
-
-    // Destroy ui texts
-    ui_text_destroy(&state->test_text);
-    ui_text_destroy(&state->test_sys_text);
-
     debug_console_unload(&state->debug_console);
 }
 
@@ -345,7 +298,7 @@ b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_fr
     state->prev_alloc_count = state->alloc_count;
     state->alloc_count = get_memory_alloc_count();
 
-    // Update the bitmap text with camera position. NOTE: just using the default camera for now.
+    // The status text with the camera position. NOTE: just using the default camera for now.
     Camera* world_camera = camera_system_get_default();
     Vector3 pos = camera_position_get(world_camera);
     Vector3 rot = camera_rotation_euler_get(world_camera);
@@ -394,9 +347,8 @@ b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_fr
     }
 
     char* vsync_text = renderer_flag_enabled_get(RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT) ? "YES" : " NO";
-    char text_buffer[2048];
     string_format(
-        text_buffer,
+        state->hud_text,
         "\
 FPS: %5.1f(%4.1fms)        Pos=[%7.3f %7.3f %7.3f] Rot=[%7.3f, %7.3f, %7.3f]\n\
 Upd: %8.3fus, Rend: %8.3fus Mouse: X=%-5d Y=%-5d   L=%s R=%s   NDC: X=%.6f, Y=%.6f\n\
@@ -425,7 +377,6 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
         rstats.shader_binds, rstats.shader_instance_applies, rstats.uniform_sets,
         rstats.cpu_total_render_ms, rstats.cpu_frame_begin_ms, rstats.cpu_render_views_ms, rstats.cpu_frame_end_ms,
         gpu_time_buf);
-    ui_text_text_set(&state->test_text, text_buffer);
 
     debug_console_update(&((TESTBED_GAME_STATE*)application_instance->state)->debug_console);
 
@@ -458,18 +409,11 @@ b8 application_render(APPLICATION* application_instance, struct RENDER_PACKET* p
 
     clock_start(&state->render_clock);
 
-    // TODO: temp
-    u32 text_count = 2;
-    UI_TEXT** texts = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(UI_TEXT*) * text_count);
-    texts[0] = &state->test_text;
-    texts[1] = &state->test_sys_text;
-
     f32 aspect = state->height > 0 ? (f32)state->width / (f32)state->height : 1.0f;
-    if (!render_scene_build_packet(state->scene, state->world_camera, aspect, texts, text_count, ui_host_draw_layers_get(), p_frame_data, packet)) {
+    if (!render_scene_build_packet(state->scene, state->world_camera, aspect, ui_host_draw_layers_get(), p_frame_data, packet)) {
         PRINT_ERROR("Failed to build render packet from scene.");
         return false;
     }
-    // TODO: end temp
 
     clock_update(&state->render_clock);
 
@@ -485,11 +429,6 @@ void application_on_resize(APPLICATION* application_instance, u32 width, u32 hei
 
     state->width = width;
     state->height = height;
-
-    // TODO: temp
-    // Move debug text to new bottom of screen.
-    ui_text_position_set(&state->test_text, Vector3_create(20, state->height - 75, 0));
-    // TODO: end temp
 }
 
 void application_lib_on_unload(struct APPLICATION* application_instance) {

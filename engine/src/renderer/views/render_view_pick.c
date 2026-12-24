@@ -15,7 +15,6 @@
 #include "systems/render_view_system.h"
 #include "renderer/render_objects.h"
 #include "renderer/renderer_frontend.h"
-#include "resources/ui_text.h"
 #include "ui/ui_host.h"
 
 // Each thing drawn needs its own shader instance, and the renderers have this many per shader.
@@ -481,35 +480,6 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
 
         // Draw it.
         renderer_geometry_draw(&packet->geometries[i]);
-    }
-
-    // Draw bitmap text
-    for (u32 i = 0; i < packet_data->text_count; ++i) {
-        UI_TEXT* text = packet_data->texts[i];
-        if (!pick_instance_ensure(self, next_instance)) {
-            break;
-        }
-        shader_system_bind_instance(next_instance++);
-
-        // Get color based on id
-        Vector3 id_color;
-        u32 r, g, b;
-        u32_to_rgb(text->unique_id, &r, &g, &b);
-        rgb_u32_to_Vector3(r, g, b, &id_color);
-        if (!shader_system_uniform_set_by_index(data->ui_shader_info.id_color_location, &id_color)) {
-            PRINT_ERROR("Failed to apply id color uniform.");
-            return false;
-        }
-
-        shader_system_apply_instance(true);
-
-        // Apply the locals
-        Matrice4 model = transform_world_get(&text->transform);
-        if (!shader_system_uniform_set_by_index(data->ui_shader_info.model_location, &model)) {
-            PRINT_ERROR("Failed to apply model matrix for text");
-        }
-
-        ui_text_draw(text);
     }
 
     if (!renderer_renderpass_end(pass)) {

@@ -6,8 +6,10 @@
 #include <core/ymemory.h>
 #include <defines.h>
 #include <input/input.h>
-#include <ui/ui_core.h>
 #include <ui/ui_host.h>
+#ifdef YUI_YWMAA
+#include <ui/ui_core.h>
+#endif
 
 //START A fake UI: one rectangle that wants the pointer when it is over it, and the keyboard once pressed
 typedef struct FAKE_UI {
@@ -385,6 +387,7 @@ static u8 host_plugins_and_redraw(void) {
     return true;
 }
 
+#ifdef YUI_YWMAA
 //START Several pointers in one UI
 static UI_SIGNAL core_signals[2];
 
@@ -444,6 +447,7 @@ static u8 core_several_pointers(void) {
     return true;
 }
 //END Several pointers in one UI
+#endif
 
 static b8 test_builtin_create(void* out_interface) {
     expect_should_be(0, *(u32*)out_interface);  // cleared before it is filled
@@ -469,6 +473,8 @@ void ui_host_register_tests() {
     test_manager_register_test(host_two_fingers, "UI host: two fingers on two UIs");
     test_manager_register_test(host_keyboard_focus, "UI host: one UI has the keyboard");
     test_manager_register_test(host_plugins_and_redraw, "UI host: adding, removing, redraws and GPU rebuilds");
+#ifdef YUI_YWMAA
     test_manager_register_test(core_several_pointers, "UI: several pointers, one at a time");
+#endif
     test_manager_register_test(plugin_loader_builtin, "Plugin loader: compiled-in plugins");
 }

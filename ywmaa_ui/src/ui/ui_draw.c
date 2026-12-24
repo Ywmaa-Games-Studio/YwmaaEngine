@@ -52,7 +52,7 @@ static UI_RECT scissor_from_clip(UI_RECT clip, f32 viewport_w, f32 viewport_h) {
 }
 
 // Starts a new batch if the scissor changes or the texture conflicts. Returns the quad's vertices.
-static UI_VERTEX* quad_push(UI_DRAW_LIST* list, TEXTURE_MAP* texture, UI_RECT scissor) {
+static UI_VERTEX* quad_push(UI_DRAW_LIST* list, UI_TEXTURE texture, UI_RECT scissor) {
     if (list->quad_count >= list->quad_capacity) {
         if (!list->overflowed) {
             PRINT_WARNING("UI: more than %u quads this frame; the rest are not drawn.", list->quad_capacity);
@@ -137,7 +137,7 @@ static void draw_nine_slice(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI
         if (ys[gy + 1] <= ys[gy]) continue;
         for (u32 gx = 0; gx < 3; ++gx) {
             if (xs[gx + 1] <= xs[gx]) continue;
-            UI_VERTEX* v = quad_push(list, (TEXTURE_MAP*)s->texture, scissor);
+            UI_VERTEX* v = quad_push(list, s->texture, scissor);
             if (!v) return;
             quad_write(v, xs[gx], ys[gy], xs[gx + 1], ys[gy + 1], us[gx], vs[gy], us[gx + 1], vs[gy + 1], tint, params, none);
         }
@@ -168,7 +168,7 @@ static void draw_image(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT
         draw_box(list, box, scale, scissor);
         return;
     }
-    UI_VERTEX* v = quad_push(list, (TEXTURE_MAP*)s->texture, scissor);
+    UI_VERTEX* v = quad_push(list, s->texture, scissor);
     if (!v) return;
     UI_RECT r = rect_scale(box->rect, scale);
     UI_RECT uv = s->image_uv;
@@ -187,31 +187,26 @@ static Vector4 text_color(const UI_BOX* box) {
 static void draw_layout_glyphs(UI_DRAW_LIST* list, LINEAR_ALLOCATOR* arena, const UI_TEXT_LAYOUT* layout, f32 container_width,
                                f32 origin_x, f32 origin_y, Vector4 color, UI_RECT scissor) {
     if (!layout->glyph_count) return;
-    FONT_DATA* font = layout->font;
+    UI_FONT* font = layout->font;
     arena->allocated = (arena->allocated + 7) & ~(u64)7;
     UI_TEXT_PLACED_GLYPH* placed = linear_allocator_allocate(arena, sizeof(UI_TEXT_PLACED_GLYPH) * layout->glyph_count);
     if (!placed) return;
     u32 count = ui_text_layout_place(layout, container_width, placed, layout->glyph_count);
     Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_GLYPH, 0.0f}}};
     Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
-    f32 inv_w = 1.0f / (f32)font->atlas_size_x, inv_h = 1.0f / (f32)font->atlas_size_y;
-    b8 flip_v = font->type == FONT_TYPE_BITMAP;  // bitmap atlases are stored bottom-up
+    f32 inv_w = 1.0f / (f32)font->atlas_width, inv_h = 1.0f / (f32)font->atlas_height;
     // Whole-pixel origin keeps glyphs sharp.
     origin_x = floor_f(origin_x + 0.5f);
     origin_y = floor_f(origin_y + 0.5f);
     for (u32 i = 0; i < count; ++i) {
-        const FONT_GLYPH* g = placed[i].glyph;
+        const UI_GLYPH* g = placed[i].glyph;
         f32 x0 = origin_x + floor_f(placed[i].x + 0.5f), y0 = origin_y + floor_f(placed[i].y + 0.5f);
         f32 x1 = x0 + g->width, y1 = y0 + g->height;
         UI_RECT quad = {x0, y0, x1 - x0, y1 - y0};
         if (!rects_overlap(quad, scissor)) continue;
         f32 u0 = g->x * inv_w, u1 = (g->x + g->width) * inv_w;
         f32 v0 = g->y * inv_h, v1 = (g->y + g->height) * inv_h;
-        if (flip_v) {
-            v0 = 1.0f - v0;
-            v1 = 1.0f - v1;
-        }
-        UI_VERTEX* v = quad_push(list, &font->atlas, scissor);
+        UI_VERTEX* v = quad_push(list, font->atlas, scissor);
         if (!v) break;
         quad_write(v, x0, y0, x1, y1, u0, v0, u1, v1, color, params, none);
     }
@@ -231,7 +226,7 @@ static void draw_solid(UI_DRAW_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, Vecto
 static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     if (!box->text || box->text_length == 0 || !config->font_for_size || !config->text_arena) return;
     // The font at its size in pixels; the layout below is in pixels too.
-    FONT_DATA* font = config->font_for_size(config->font_user_data, box->style.font_size * scale);
+    UI_FONT* font = config->font_for_size(config->font_user_data, box->style.font_size * scale);
     if (!font) return;
 
     f32 border = box->style.border_width;
@@ -265,7 +260,7 @@ static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI
 // gets its selection and a blinking caret; its scroll is kept in the context for the next frame.
 static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI_CONTEXT* context, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     if (!config->font_for_size || !config->text_arena) return;
-    FONT_DATA* font = config->font_for_size(config->font_user_data, box->style.font_size * scale);
+    UI_FONT* font = config->font_for_size(config->font_user_data, box->style.font_size * scale);
     if (!font) return;
 
     f32 border = box->style.border_width;
@@ -393,7 +388,7 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
     }
     // Label text to the right of indicator
     if (box->text && box->text_length > 0 && config->font_for_size && config->text_arena) {
-        FONT_DATA* font = config->font_for_size(config->font_user_data, font_size * scale);
+        UI_FONT* font = config->font_for_size(config->font_user_data, font_size * scale);
         if (font) {
             f32 gap = 8.0f * scale;
             f32 tx = x0 + indicator + gap;
@@ -618,7 +613,7 @@ static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const 
             } break;
             case UI_PAINT_TEXT: {
                 if (!paint->text || c->text_length == 0 || !config->font_for_size || !config->text_arena) break;
-                FONT_DATA* font = config->font_for_size(config->font_user_data, c->thickness * scale);
+                UI_FONT* font = config->font_for_size(config->font_user_data, c->thickness * scale);
                 if (!font) break;
                 LINEAR_ALLOCATOR* arena = config->text_arena;
                 u64 mark = arena->allocated;

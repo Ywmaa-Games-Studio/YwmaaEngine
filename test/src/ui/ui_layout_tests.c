@@ -1,3 +1,4 @@
+#ifdef YUI_YWMAA
 #include "ui_layout_tests.h"
 #include "../test_manager.h"
 #include "../expect.h"
@@ -1661,3 +1662,4 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_color_rgb_hsv_and_hex, "UI color picker: RGB/HSV and hex round-trip");
     test_manager_register_test(ui_graph_sockets_and_grid, "UI graph: socket colors, transforms and grid");
 }
+#endif  // YUI_YWMAA

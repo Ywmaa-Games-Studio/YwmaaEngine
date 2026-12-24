@@ -20,7 +20,6 @@
 
 #include "renderer/renderer_frontend.h"
 #include "renderer/render_scene.h"
-#include "resources/ui_text.h"
 #include "systems/font_system.h"
 #include "systems/job_system.h"
 #include "memory/linear_allocator.h"
@@ -30,7 +29,6 @@
 #include "core/console.h"
 #include "core/plugin_loader.h"
 #include "systems/ui_host_system.h"
-#include "systems/ui_system.h"
 
 typedef struct ENGINE_STATE_T {
     APPLICATION* game_instance;
@@ -146,8 +144,6 @@ b8 engine_create(APPLICATION* game_instance) {
     engine_state->last_rebuild_max_leaked = 0;
 
     game_instance->app_config.renderer_plugin = game_instance->render_plugin;
-    // Compiled into the engine for now, but started only if the application asks for it.
-    plugin_builtin_register("ywmaa_ui", ywmaa_ui_create);
 
     if (!systems_manager_init(&engine_state->sys_manager_state, &game_instance->app_config)) {
         PRINT_ERROR("Systems manager failed to initialize. Aborting process.");
@@ -755,7 +751,6 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
 
     // 3. Release GPU resources held by CPU-persistent owners.
     render_scene_gpu_release_all();
-    ui_text_gpu_release_all();
     ui_host_gpu_release();
     font_system_gpu_release();
 
@@ -812,9 +807,6 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
     if (!ui_host_gpu_rebuild()) {
         ok = false;
     }
-    if (!ui_text_gpu_rebuild_all()) {
-        ok = false;
-    }
     if (!render_scene_gpu_rebuild_all()) {
         ok = false;
     }
@@ -848,7 +840,6 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
 
     // 3. Release GPU resources held by CPU-persistent owners (preserving handles & recipes).
     render_scene_gpu_release_all();
-    ui_text_gpu_release_all();
     ui_host_gpu_release();
     font_system_gpu_release();
 
@@ -895,9 +886,6 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
         ok = false;
     }
     if (!ui_host_gpu_rebuild()) {
-        ok = false;
-    }
-    if (!ui_text_gpu_rebuild_all()) {
         ok = false;
     }
     if (!render_scene_gpu_rebuild_all()) {

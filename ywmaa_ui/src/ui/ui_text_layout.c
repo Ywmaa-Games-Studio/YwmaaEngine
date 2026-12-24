@@ -3,8 +3,7 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "memory/linear_allocator.h"
-#include "resources/arabic_utils.h"
-#include "systems/font_system.h"
+#include "ui_arabic.h"
 
 // linear_allocator_allocate doesn't align; every array here needs 8 bytes at most.
 static void* arena_allocate(LINEAR_ALLOCATOR* arena, u64 size) {
@@ -14,19 +13,19 @@ static void* arena_allocate(LINEAR_ALLOCATOR* arena, u64 size) {
 
 //START Glyph tables
 // Per font: codepoint -> glyph index and (codepoint, codepoint) -> kerning, open addressing.
-// Rebuilt when the font's glyphs change (FONT_DATA.generation, or a new glyph array).
+// Rebuilt when the font's glyphs change (UI_FONT.generation, or a new glyph array).
 #define UI_FONT_TABLE_MAX 16
 
 typedef struct UI_FONT_TABLE {
-    const FONT_DATA* font;
+    const UI_FONT* font;
     u32 generation;
-    const FONT_GLYPH* glyphs;
+    const UI_GLYPH* glyphs;
     u32 glyph_count;
     u32 glyph_capacity;
     u32* glyph_slots;  // glyph index + 1; 0 is empty
     u32 kerning_capacity;
     u32* kerning_slots;  // kerning index + 1; 0 is empty
-    const FONT_GLYPH* unknown;
+    const UI_GLYPH* unknown;
 } UI_FONT_TABLE;
 
 static UI_FONT_TABLE g_font_tables[UI_FONT_TABLE_MAX];
@@ -56,7 +55,7 @@ static void font_table_free(UI_FONT_TABLE* table) {
     yzero_memory(table, sizeof(UI_FONT_TABLE));
 }
 
-static void font_table_build(UI_FONT_TABLE* table, const FONT_DATA* font) {
+static void font_table_build(UI_FONT_TABLE* table, const UI_FONT* font) {
     font_table_free(table);
     table->font = font;
     table->generation = font->generation;
@@ -83,10 +82,10 @@ static void font_table_build(UI_FONT_TABLE* table, const FONT_DATA* font) {
         yzero_memory(table->kerning_slots, sizeof(u32) * table->kerning_capacity);
         mask = table->kerning_capacity - 1;
         for (u32 i = 0; i < font->kerning_count; ++i) {
-            const FONT_KERNING* k = &font->kernings[i];
+            const UI_KERNING* k = &font->kernings[i];
             u32 slot = kerning_hash(k->codepoint_0, k->codepoint_1) & mask;
             while (table->kerning_slots[slot]) {
-                const FONT_KERNING* other = &font->kernings[table->kerning_slots[slot] - 1];
+                const UI_KERNING* other = &font->kernings[table->kerning_slots[slot] - 1];
                 if (other->codepoint_0 == k->codepoint_0 && other->codepoint_1 == k->codepoint_1) break;
                 slot = (slot + 1) & mask;
             }
@@ -95,7 +94,7 @@ static void font_table_build(UI_FONT_TABLE* table, const FONT_DATA* font) {
     }
 }
 
-static UI_FONT_TABLE* font_table_get(const FONT_DATA* font) {
+static UI_FONT_TABLE* font_table_get(const UI_FONT* font) {
     UI_FONT_TABLE* table = 0;
     for (u32 i = 0; i < UI_FONT_TABLE_MAX; ++i) {
         if (g_font_tables[i].font == font) {
@@ -119,24 +118,24 @@ static UI_FONT_TABLE* font_table_get(const FONT_DATA* font) {
     return table;
 }
 
-const FONT_GLYPH* ui_font_glyph_find(FONT_DATA* font, i32 codepoint) {
+const UI_GLYPH* ui_font_glyph_find(UI_FONT* font, i32 codepoint) {
     if (!font || !font->glyph_count) return 0;
     UI_FONT_TABLE* table = font_table_get(font);
     u32 mask = table->glyph_capacity - 1;
     for (u32 slot = hash_u32((u32)codepoint) & mask; table->glyph_slots[slot]; slot = (slot + 1) & mask) {
-        const FONT_GLYPH* glyph = &font->glyphs[table->glyph_slots[slot] - 1];
+        const UI_GLYPH* glyph = &font->glyphs[table->glyph_slots[slot] - 1];
         if (glyph->codepoint == codepoint) return glyph;
     }
     return table->unknown;
 }
 
-static i32 kerning_find(FONT_DATA* font, i32 a, i32 b) {
+static i32 kerning_find(UI_FONT* font, i32 a, i32 b) {
     if (!font->kerning_count) return 0;
     UI_FONT_TABLE* table = font_table_get(font);
     if (!table->kerning_slots) return 0;
     u32 mask = table->kerning_capacity - 1;
     for (u32 slot = kerning_hash(a, b) & mask; table->kerning_slots[slot]; slot = (slot + 1) & mask) {
-        const FONT_KERNING* k = &font->kernings[table->kerning_slots[slot] - 1];
+        const UI_KERNING* k = &font->kernings[table->kerning_slots[slot] - 1];
         if (k->codepoint_0 == a && k->codepoint_1 == b) return k->amount;
     }
     return 0;
@@ -223,7 +222,7 @@ static u32 utf8_decode(const char* text, u32 length, u32 offset, i32* out_codepo
 }
 
 // Decodes, picks Arabic presentation forms and attaches marks. Returns the glyph count.
-static u32 shape(FONT_DATA* font, const char* text, u32 length, UI_TEXT_GLYPH* glyphs, i32* source) {
+static u32 shape(UI_FONT* font, const char* text, u32 length, UI_TEXT_GLYPH* glyphs, i32* source) {
     // Decode first: joining looks at the neighbours.
     u32 count = 0;
     for (u32 offset = 0; offset < length;) {
@@ -275,7 +274,7 @@ static u32 shape(FONT_DATA* font, const char* text, u32 length, UI_TEXT_GLYPH* g
             g->base = glyphs[out - 1].base;
         } else {
             if (bidi == BIDI_WS) g->flags = UI_TEXT_GLYPH_FLAG_SPACE;
-            const FONT_GLYPH* fg = ui_font_glyph_find(font, shaped);
+            const UI_GLYPH* fg = ui_font_glyph_find(font, shaped);
             g->advance = fg ? (f32)fg->x_advance : 0.0f;
         }
         if (bidi != BIDI_NSM) prev_base = cp;
@@ -417,7 +416,7 @@ static void reorder_line(const UI_TEXT_GLYPH* g, UI_TEXT_LINE* line, u8 para_lev
 }
 //END Lines
 
-b8 ui_text_layout_compute(FONT_DATA* font, const char* text, u32 length, f32 max_width, LINEAR_ALLOCATOR* arena, UI_TEXT_LAYOUT* out_layout) {
+b8 ui_text_layout_compute(UI_FONT* font, const char* text, u32 length, f32 max_width, LINEAR_ALLOCATOR* arena, UI_TEXT_LAYOUT* out_layout) {
     if (!out_layout) return false;
     yzero_memory(out_layout, sizeof(UI_TEXT_LAYOUT));
     if (!font || !text || !arena) return false;
@@ -430,12 +429,12 @@ b8 ui_text_layout_compute(FONT_DATA* font, const char* text, u32 length, f32 max
     i32* source = arena_allocate(arena, sizeof(i32) * length);
     if (!glyphs || !source) return false;
 
-    // Make sure a system font's atlas has every glyph first: a rebuild replaces font->glyphs.
-    if (font->type == FONT_TYPE_SYSTEM) {
+    // Make sure the atlas has every glyph first: a rebuild replaces font->glyphs.
+    if (font->face) {
         u32 count = shape(font, text, length, glyphs, source);
         i32* codepoints = source;  // reuse: shape() is done with it
         for (u32 i = 0; i < count; ++i) codepoints[i] = glyphs[i].codepoint;
-        font_system_verify_codepoints(font, codepoints, count);
+        ui_font_codepoints_add(font, codepoints, count);
     }
     u32 count = shape(font, text, length, glyphs, source);
     out_layout->glyphs = glyphs;
@@ -513,9 +512,8 @@ b8 ui_text_layout_compute(FONT_DATA* font, const char* text, u32 length, f32 max
 
 u32 ui_text_layout_place(const UI_TEXT_LAYOUT* layout, f32 box_width, UI_TEXT_PLACED_GLYPH* out_glyphs, u32 max_count) {
     if (!layout || !layout->font || !out_glyphs) return 0;
-    FONT_DATA* font = layout->font;
-    // Bitmap font offsets are from the line top; system font offsets are from the baseline.
-    f32 baseline = font->type == FONT_TYPE_SYSTEM ? (f32)font->baseline : 0.0f;
+    UI_FONT* font = layout->font;
+    f32 baseline = (f32)font->baseline;
     f32 container = box_width > 0.0f ? box_width : layout->width;
     u32 written = 0;
 
@@ -531,7 +529,7 @@ u32 ui_text_layout_place(const UI_TEXT_LAYOUT* layout, f32 box_width, UI_TEXT_PL
             u32 index = layout->visual_order[line->first + v];
             const UI_TEXT_GLYPH* g = &layout->glyphs[index];
             if (g->flags & (UI_TEXT_GLYPH_FLAG_MARK | UI_TEXT_GLYPH_FLAG_NEWLINE)) continue;
-            const FONT_GLYPH* fg = ui_font_glyph_find(font, g->codepoint);
+            const UI_GLYPH* fg = ui_font_glyph_find(font, g->codepoint);
             if (fg && fg->width > 0 && fg->height > 0 && !(g->flags & UI_TEXT_GLYPH_FLAG_SPACE)) {
                 f32 left = pen + fg->x_offset;
                 out_glyphs[written++] = (UI_TEXT_PLACED_GLYPH){fg, left, top + fg->y_offset};
@@ -539,7 +537,7 @@ u32 ui_text_layout_place(const UI_TEXT_LAYOUT* layout, f32 box_width, UI_TEXT_PL
                 for (u32 m = index + 1; m < layout->glyph_count && written < max_count; ++m) {
                     const UI_TEXT_GLYPH* mark = &layout->glyphs[m];
                     if (!(mark->flags & UI_TEXT_GLYPH_FLAG_MARK) || mark->base != index) break;
-                    const FONT_GLYPH* mg = ui_font_glyph_find(font, mark->codepoint);
+                    const UI_GLYPH* mg = ui_font_glyph_find(font, mark->codepoint);
                     if (!mg || !mg->width || !mg->height) continue;
                     f32 center = left + (f32)fg->width * 0.5f;
                     out_glyphs[written++] = (UI_TEXT_PLACED_GLYPH){mg, center - (f32)mg->width * 0.5f, top + mg->y_offset};

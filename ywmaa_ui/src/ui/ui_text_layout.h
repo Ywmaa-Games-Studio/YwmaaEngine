@@ -2,14 +2,14 @@
 // UI text: shaping, bidi and line breaking behind one entry point (UISystem.md, section 5, Text).
 // Measuring and drawing use the same UI_TEXT_LAYOUT, so they always agree.
 //
-// Shaping: Arabic presentation forms and lam-alef from arabic_utils.h, marks attached to their base.
+// Shaping: Arabic presentation forms and lam-alef from ui_arabic.h, marks attached to their base.
 // Bidi: a subset of the Unicode bidi algorithm (UAX #9) with no explicit embeddings: weak types
 // W1-W7, neutrals N1-N2, levels I1-I2, trailing whitespace L1 and reordering L2. Each paragraph
 // ('\n'-separated) takes its direction from its first strong character, like dir="auto" with
 // unicode-bidi: plaintext in CSS. Wrapping is greedy at spaces (white-space: pre-wrap).
 
 #include "defines.h"
-#include "resources/resource_types.h"
+#include "ui_font.h"
 
 struct LINEAR_ALLOCATOR;
 
@@ -38,7 +38,7 @@ typedef struct UI_TEXT_LINE {
 } UI_TEXT_LINE;
 
 typedef struct UI_TEXT_LAYOUT {
-    FONT_DATA* font;
+    UI_FONT* font;
     UI_TEXT_GLYPH* glyphs;
     u32 glyph_count;
     UI_TEXT_LINE* lines;
@@ -53,13 +53,13 @@ typedef struct UI_TEXT_LAYOUT {
 
 // A glyph quad ready to draw, relative to the text's top-left corner.
 typedef struct UI_TEXT_PLACED_GLYPH {
-    const FONT_GLYPH* glyph;
+    const UI_GLYPH* glyph;
     f32 x, y;
 } UI_TEXT_PLACED_GLYPH;
 
 // Shapes and lays out UTF-8 text. max_width <= 0 means no wrapping. Arrays come from arena.
-// Missing glyphs of system fonts are added to the font's atlas first.
-YAPI b8 ui_text_layout_compute(FONT_DATA* font, const char* text, u32 length, f32 max_width, struct LINEAR_ALLOCATOR* arena, UI_TEXT_LAYOUT* out_layout);
+// Glyphs missing from the font.s atlas are added to it first.
+YAPI b8 ui_text_layout_compute(UI_FONT* font, const char* text, u32 length, f32 max_width, struct LINEAR_ALLOCATOR* arena, UI_TEXT_LAYOUT* out_layout);
 
 // Positions the glyphs of a layout inside a box of the given width; each line starts at the
 // edge of its paragraph's direction. Returns the number of glyphs written (at most max_count).
@@ -90,7 +90,7 @@ YAPI void ui_text_layout_scroll_to_caret(const UI_TEXT_LAYOUT* layout, f32 conte
 //END Carets
 
 // The glyph for a codepoint, or the font's unknown glyph (-1), or 0. Hashed, not a linear search.
-YAPI const FONT_GLYPH* ui_font_glyph_find(FONT_DATA* font, i32 codepoint);
+YAPI const UI_GLYPH* ui_font_glyph_find(UI_FONT* font, i32 codepoint);
 
 // Frees the glyph lookup tables. Call when fonts are unloaded.
 YAPI void ui_text_layout_shutdown(void);

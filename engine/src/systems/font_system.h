@@ -55,8 +55,6 @@ typedef struct FONT_SYSTEM_CONFIG {
     b8 auto_release;
 } FONT_SYSTEM_CONFIG;
 
-struct UI_TEXT;
-
 /**
  * @brief Initializes the font system. As with other systems, this should
  * be called twice; once to get the memory requirement (where memory = 0),
@@ -91,16 +89,6 @@ b8 font_system_system_font_load(SYSTEM_FONT_CONFIG* config);
 b8 font_system_bitmap_font_load(BITMAP_FONT_CONFIG* config);
 
 /**
- * @brief Attempts to acquire a font of the given name and assign it to the given UI_TEXT.
- *
- * @param font_name The name of the font to acquire. Must be an already loaded font.
- * @param font_size The font size. Ignored for bitmap fonts.
- * @param text A pointer to the text object for which to acquire the font.
- * @return True on success; otherwise false.
- */
-b8 font_system_acquire(const char* font_name, u16 font_size, struct UI_TEXT* text);
-
-/**
  * @brief Gets a loaded font by name, creating the size variant of a system font if needed.
  *
  * @param type The font type.
@@ -120,14 +108,6 @@ YAPI FONT_DATA* font_system_font_get(E_FONT_TYPE type, const char* font_name, u1
  * @return True on success; otherwise false.
  */
 YAPI b8 font_system_verify_codepoints(FONT_DATA* font, const i32* codepoints, u32 count);
-
-/**
- * @brief Releases references to the font held by the provided UI_TEXT.
- *
- * @param text A pointer to the text object to release the font from.
- * @return True on success; otherwise false.
- */
-b8 font_system_release(struct UI_TEXT* text);
 
 /**
  * @brief Verifies the atlas of the provided font contains

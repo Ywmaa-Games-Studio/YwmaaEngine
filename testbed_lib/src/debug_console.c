@@ -5,9 +5,13 @@
 #include <core/ystring.h>
 #include <data_structures/darray.h>
 #include <input/input.h>
+#ifdef YUI_YWMAA
 #include <ui/ui_core.h>
 #include <ui/ui_widgets.h>
+#endif
+#include <ui/ui_host.h>
 
+#ifdef YUI_YWMAA
 static b8 line_matches_filter(E_LOG_LEVEL level, i32 filter_level) {
     if (filter_level == 1) return level <= LOG_LEVEL_WARNING;
     if (filter_level == 2) return level <= LOG_LEVEL_ERROR;
@@ -27,6 +31,7 @@ static Color line_color(E_LOG_LEVEL level, const UI_THEME* theme) {
             return theme->text;
     }
 }
+#endif
 
 b8 debug_console_consumer_write(void* inst, E_LOG_LEVEL level, const char* message) {
     DEBUG_CONSOLE_STATE* state = (DEBUG_CONSOLE_STATE*)inst;
@@ -57,6 +62,7 @@ static void console_clear_lines(DEBUG_CONSOLE_STATE* state) {
     state->scroll_to_bottom = true;
 }
 
+#ifdef YUI_YWMAA
 static void console_execute_input(DEBUG_CONSOLE_STATE* state) {
     if (!state || state->input_buffer[0] == 0) return;
 
@@ -70,6 +76,7 @@ static void console_execute_input(DEBUG_CONSOLE_STATE* state) {
     state->scroll_to_bottom = true;
     state->request_focus = true;
 }
+#endif
 
 void debug_console_create(DEBUG_CONSOLE_STATE* out_console_state) {
     if (!out_console_state) return;
@@ -112,8 +119,14 @@ void debug_console_update(DEBUG_CONSOLE_STATE* state) {
     if (state) state->dirty = false;
 }
 
+// The console is made with this engine's own UI.
+static b8 console_ui_runs(void) {
+    return ui_host_plugin_get("ywmaa_ui") != 0;
+}
+
+#ifdef YUI_YWMAA
 void debug_console_build_ui(DEBUG_CONSOLE_STATE* state) {
-    if (!state || !state->visible) return;
+    if (!state || !state->visible || !console_ui_runs()) return;
 
     const UI_THEME* theme = ui_theme_get();
     UI_BOX* root = ui_box_root();
@@ -205,6 +218,11 @@ void debug_console_build_ui(DEBUG_CONSOLE_STATE* state) {
 
     ui_panel_end();
 }
+#else
+void debug_console_build_ui(DEBUG_CONSOLE_STATE* state) {
+    (void)state;
+}
+#endif
 
 void debug_console_on_lib_load(DEBUG_CONSOLE_STATE* state, b8 update_consumer) {
     if (update_consumer && state) {
@@ -221,14 +239,16 @@ b8 debug_console_visible(DEBUG_CONSOLE_STATE* state) {
 }
 
 void debug_console_visible_set(DEBUG_CONSOLE_STATE* state, b8 visible) {
-    if (!state) return;
+    if (!state || !console_ui_runs()) return;
     if (state->visible != visible) {
         state->visible = visible;
         if (visible) {
             state->scroll_to_bottom = true;
             state->request_focus = true;
+#ifdef YUI_YWMAA
         } else {
             ui_focus_set(UI_ID_NONE);
+#endif
         }
     }
 }

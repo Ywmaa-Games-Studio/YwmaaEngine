@@ -1,3 +1,5 @@
+#include <defines.h>
+#ifdef YUI_YWMAA
 #include "game_editor_mockup.h"
 
 #include <core/ystring.h>
@@ -508,3 +510,4 @@ void game_editor_mockup_build(EDITOR_MOCKUP_STATE* state) {
         ui_color_picker_window("Color Picker", &state->color_picker_pos, &state->color_picker_open, &state->brush_color, &state->color_picker, true);
     }
 }
+#endif  // YUI_YWMAA

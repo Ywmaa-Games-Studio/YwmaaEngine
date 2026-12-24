@@ -17,6 +17,7 @@
 #define UI_HOST_MAX_PLUGINS 8
 #define UI_HOST_MAX_EVENTS 256
 #define UI_HOST_DELAY_NONE 1.0e30f
+#define UI_HOST_MAX_GUI_DEPTH 16
 
 typedef struct UI_HOST_PLUGIN {
     UI_PLUGIN plugin;
@@ -53,6 +54,12 @@ typedef struct UI_HOST {
     f32 redraw_delay;
     f64 last_frame_time;
     UI_DRAW_LAYERS draw;
+    // Which plugin gui_* builds with (ui/gui.h): the last pushed one, or the default.
+    u32 gui_default;  // UI_HOST_PLUGIN.id, or 0: the topmost with common widgets
+    UI_PLUGIN* gui_targets[UI_HOST_MAX_GUI_DEPTH];
+    u32 gui_target_depth;
+    UI_PLUGIN* gui_windows[UI_HOST_MAX_GUI_DEPTH];  // being built; 0: closed
+    u32 gui_window_depth;
     // Input for one plugin at a time.
     UI_POINTER pointers[UI_MAX_POINTERS];
     UI_FRAME_EVENT events[UI_HOST_MAX_EVENTS];

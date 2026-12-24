@@ -1033,13 +1033,9 @@ typedef struct WORLD_PACKET_DATA {
     const struct RENDER_OBJECT_LIST* objects;
 } WORLD_PACKET_DATA;
 
-struct UI_TEXT;
 typedef struct UI_PACKET_DATA {
     MESH_PACKET_DATA mesh_data;
-    // TODO: temp
-    u32 text_count;
-    struct UI_TEXT** texts;
-    // What the UI plugins draw (ui_host_draw_layers_get), after the meshes and texts. Optional.
+    // What the UI plugins draw (ui_host_draw_layers_get), after the meshes. Optional.
     const struct UI_DRAW_LAYERS* ui_layers;
 } UI_PACKET_DATA;
 
@@ -1048,9 +1044,6 @@ typedef struct PICK_PACKET_DATA {
     const struct RENDER_OBJECT_LIST* objects;
     MESH_PACKET_DATA ui_mesh_data;
     u32 ui_geometry_count;
-    // TODO: temp
-    u32 text_count;
-    struct UI_TEXT** texts;
 } PICK_PACKET_DATA;
 
 struct Skybox;

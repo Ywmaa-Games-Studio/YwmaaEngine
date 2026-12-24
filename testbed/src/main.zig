@@ -16,6 +16,7 @@ extern fn engine_benchmark_frames_set(frames: u32) void;
 extern fn engine_vsync_default_set(enabled: bool) void;
 extern fn engine_autoload_scene_set(enabled: bool) void;
 extern fn engine_bindless_mdi_set(enabled: bool) void;
+extern fn engine_ui_set(names: [*:0]const u8) void;
 
 // The main entry point of the application.
 
@@ -89,6 +90,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("vulkan_legacy")) {
         engine_vulkan_legacy_set(true);
+    }
+    if (platform_android_get_launch_extra("ui", &value_buffer, value_buffer.len)) {
+        engine_ui_set(@ptrCast(&value_buffer));
     }
     if (platform_android_get_launch_extra("gpu", &value_buffer, value_buffer.len)) {
         const value = std.mem.sliceTo(&value_buffer, 0);
@@ -168,6 +172,9 @@ pub fn main(init: std.process.Init) !void {
             engine_hiz_occlusion_set(true);
         } else if (std.mem.eql(u8, arg, "--vulkan-legacy")) {
             engine_vulkan_legacy_set(true);
+        } else if (std.mem.startsWith(u8, arg, "--ui=")) {
+            // Which of the built UIs to run: ywmaa, imgui, both separated by a comma, or none.
+            engine_ui_set(arg["--ui=".len..]);
         } else if (std.mem.startsWith(u8, arg, "--gpu=")) {
             const value = arg["--gpu=".len..];
             if (std.mem.eql(u8, value, "low")) {

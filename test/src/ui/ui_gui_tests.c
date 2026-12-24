@@ -1,0 +1,344 @@
+#include "ui_gui_tests.h"
+#include "../test_manager.h"
+#include "../expect.h"
+
+#include <core/ymemory.h>
+#include <defines.h>
+#include <input/input.h>
+#include <stdio.h>
+#include <string.h>
+#include <ui/gui.h>
+#include <ui/ui_host.h>
+#ifdef YUI_YWMAA
+#include <ywmaa_ui_plugin_main.h>
+#endif
+#ifdef YUI_IMGUI
+#include <imgui_ui_plugin_main.h>
+#endif
+
+// The common widgets, on the real UIs, in a host without an engine.
+
+//START Host
+static UI_HOST host;
+static u32 allocations, textures;
+
+static void* test_allocate(u64 size) {
+    allocations++;
+    void* memory = yallocate_aligned(size, 16, MEMORY_TAG_UI);
+    yzero_memory(memory, size);
+    return memory;
+}
+
+static void test_free(void* memory) {
+    if (!memory) return;
+    allocations--;
+    yfree(memory);
+}
+
+static void test_log(E_UI_LOG_LEVEL level, const char* message) {
+    (void)level;
+    printf("%s\n", message);
+}
+
+static UI_TEXTURE test_texture_create(u32 width, u32 height, const u8* pixels) {
+    if (!width || !height || !pixels) return 0;
+    textures++;
+    return (UI_TEXTURE)test_allocate(16);
+}
+
+static void test_texture_update(UI_TEXTURE texture, const u8* pixels) {
+    (void)texture;
+    (void)pixels;
+}
+
+static void test_texture_destroy(UI_TEXTURE texture) {
+    textures--;
+    test_free(texture);
+}
+
+static void* test_font_load(const char* name, u64* out_size) {
+    (void)name;
+    FILE* file = fopen("assets/fonts/NotoSansArabic-Regular.ttf", "rb");
+    if (!file) return 0;
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    rewind(file);
+    void* data = test_allocate((u64)size);
+    *out_size = fread(data, 1, (size_t)size, file);
+    fclose(file);
+    return data;
+}
+
+static char clipboard[64];
+static b8 clipboard_requested;
+
+static void test_clipboard_set(const char* text, u32 length) {
+    u32 count = length < sizeof(clipboard) - 1 ? length : sizeof(clipboard) - 1;
+    memcpy(clipboard, text, count);
+    clipboard[count] = 0;
+}
+
+static void test_clipboard_request(void) {
+    clipboard_requested = true;
+}
+
+static void host_begin(void) {
+    allocations = textures = 0;
+    clipboard_requested = false;
+    const UI_HOST_API api = {
+        .allocate = test_allocate, .free = test_free, .log = test_log, .clipboard_set = test_clipboard_set, .clipboard_request = test_clipboard_request,
+        .texture_create = test_texture_create, .texture_update = test_texture_update, .texture_destroy = test_texture_destroy,
+        .font_file_load = test_font_load, .font_file_free = test_free};
+    ui_host_create(&api, &host);
+    ui_host_set_current(&host);
+}
+
+static void frame_begin(Vector2 pointer, u32 buttons, const UI_FRAME_EVENT* events, u32 event_count) {
+    UI_POINTER mouse = {.id = 0, .position = pointer, .buttons = buttons};
+    UI_FRAME_INPUT input = {.pointers = &mouse, .pointer_count = 1, .events = events, .event_count = event_count, .width = 800, .height = 600, .scale = 1.0f, .delta_time = 0.016f};
+    ui_host_frame_begin(&input);
+}
+//END Host
+
+//START The same window in any UI
+typedef struct GUI_VALUES {
+    u32 clicks;
+    b8 checked;
+    f32 amount;
+    i32 choice;
+    i32 tab;
+    b8 tree_open;
+    char name[32];
+} GUI_VALUES;
+
+static void window_build(GUI_VALUES* v) {
+    static const char* const items[3] = {"One", "Two", "Three"};
+    GUI_WINDOW_CONFIG config = {.position = {{{100, 50}}}, .size = {{{300, 500}}}};
+    if (gui_window_begin("Test window", &config, 0)) {
+        gui_label("A label");
+        gui_paragraph("A longer text that wraps when the window is too narrow for it.");
+        gui_separator();
+        if (gui_button("Press")) v->clicks++;
+        gui_tooltip("Counts");
+        gui_checkbox("Check", &v->checked);
+        gui_slider("##amount", &v->amount, 0.0f, 10.0f);
+        gui_text_input("##name", v->name, sizeof(v->name));
+        gui_row_begin();
+        gui_label("In a");
+        gui_label("row");
+        gui_row_end();
+        gui_dropdown("##choice", &v->choice, items, 3);
+        gui_tabs("tabs", &v->tab, items, 3);
+        gui_scroll_begin("scroll", 80.0f);
+        for (u32 i = 0; i < 10; ++i) {
+            gui_id_push(i);
+            gui_label("Item");
+            gui_id_pop();
+        }
+        gui_scroll_end();
+        if (gui_tree_item_begin("Tree", &v->tree_open)) {
+            gui_tree_leaf("Leaf");
+            gui_tree_item_end();
+        }
+    }
+    gui_window_end();
+}
+
+static void frame(GUI_VALUES* v, f32 x, f32 y, b8 down) {
+    frame_begin((Vector2){{{x, y}}}, down ? UI_POINTER_BUTTON_LEFT : 0, 0, 0);
+    window_build(v);
+    ui_host_frame_end(0.0);
+}
+
+static void click(GUI_VALUES* v, f32 x, f32 y) {
+    frame(v, x, y, false);
+    frame(v, x, y, false);
+    frame(v, x, y, true);
+    frame(v, x, y, true);
+    frame(v, x, y, false);
+    frame(v, x, y, false);
+}
+
+static u8 widgets_work(b8 (*create)(void*), const char* name, const void* config) {
+    host_begin();
+    UI_PLUGIN plugin = {0};
+    expect_to_be_true(create(&plugin));
+    expect_to_be_true(ui_host_plugin_add(&plugin, 0, config));
+    GUI_VALUES v = {0};
+    for (u32 i = 0; i < 3; ++i) frame(&v, 700, 590, false);
+    expect_to_be_true(ui_host_draw_layers_get() != 0);
+    expect_to_be_true(textures > 0);
+    expect_to_be_true(ui_host_contains_point(200, 100));
+    expect_to_be_false(ui_host_contains_point(700, 590));
+    expect_to_be_false(ui_host_wants_pointer());
+
+    // Where the widgets are differs between UIs: click down the window until each has reacted.
+    f32 button_y = 0.0f, check_y = 0.0f, slider_y = 0.0f, input_y = 0.0f;
+    for (f32 y = 76.0f; y < 420.0f && !input_y; y += 6.0f) {
+        GUI_VALUES before = v;
+        click(&v, 125, y);
+        if (v.clicks != before.clicks && !button_y) button_y = y;
+        if (v.checked != before.checked && !check_y) check_y = y;
+        if (v.amount != before.amount && !slider_y) slider_y = y;
+        if (slider_y && ui_host_wants_keyboard()) input_y = y;
+    }
+    expect_to_be_true(button_y > 0.0f);
+    expect_to_be_true(check_y > button_y);
+    expect_to_be_true(slider_y > check_y);
+    expect_to_be_true(input_y > slider_y);
+    expect_to_be_true(v.amount > 0.0f && v.amount < 5.0f);
+
+    // Type, then paste.
+    UI_FRAME_EVENT typed[2] = {{.type = UI_FRAME_EVENT_CHAR, .codepoint = 'h'}, {.type = UI_FRAME_EVENT_CHAR, .codepoint = 'i'}};
+    frame_begin((Vector2){{{125, input_y}}}, 0, typed, 2);
+    window_build(&v);
+    ui_host_frame_end(0.0);
+    for (u32 i = 0; i < 4; ++i) frame(&v, 125, input_y, false);
+    expect_to_be_true(strcmp(v.name, "hi") == 0);
+    UI_FRAME_EVENT paste_key = {.type = UI_FRAME_EVENT_KEY_DOWN, .key = KEY_V, .modifiers = UI_FRAME_MODIFIER_CONTROL};
+    frame_begin((Vector2){{{125, input_y}}}, 0, &paste_key, 1);
+    window_build(&v);
+    ui_host_frame_end(0.0);
+    frame(&v, 125, input_y, false);
+    expect_to_be_true(clipboard_requested);
+    UI_FRAME_EVENT paste = {.type = UI_FRAME_EVENT_PASTE, .text = " there", .text_length = 6};
+    frame_begin((Vector2){{{125, input_y}}}, 0, &paste, 1);
+    window_build(&v);
+    ui_host_frame_end(0.0);
+    for (u32 i = 0; i < 6; ++i) frame(&v, 125, input_y, false);
+    expect_to_be_true(strcmp(v.name, "hi there") == 0);
+
+    // A press on nothing gives the keyboard back.
+    click(&v, 700, 590);
+    expect_to_be_false(ui_host_wants_keyboard());
+
+    // Its textures don't survive a renderer rebuild, and come back.
+    ui_host_gpu_release();
+    expect_should_be(0, textures);
+    expect_to_be_true(ui_host_gpu_rebuild());
+    frame(&v, 700, 590, false);
+    frame(&v, 700, 590, false);
+    expect_to_be_true(textures > 0);
+
+    expect_to_be_true(host.plugin_count == 1 && strcmp(host.plugins[0]->plugin.name, name) == 0);
+    ui_host_destroy(&host);
+    ui_host_set_current(0);
+    expect_should_be(0, textures);
+    expect_should_be(0, allocations);
+    return true;
+}
+//END The same window in any UI
+
+#ifdef YUI_YWMAA
+static const UI_SYSTEM_CONFIG ywmaa_config = {.font = "test"};
+
+static u8 gui_on_ywmaa_ui(void) {
+    return widgets_work(ywmaa_ui_create, "ywmaa_ui", &ywmaa_config);
+}
+#endif
+
+#ifdef YUI_IMGUI
+static u8 gui_on_imgui_ui(void) {
+    return widgets_work(imgui_ui_create, "imgui_ui", 0);
+}
+#endif
+
+#if defined(YUI_YWMAA) && defined(YUI_IMGUI)
+static u8 gui_targets(void) {
+    host_begin();
+    UI_PLUGIN plugin = {0};
+    ywmaa_ui_create(&plugin);
+    expect_to_be_true(ui_host_plugin_add(&plugin, 0, &ywmaa_config));
+    imgui_ui_create(&plugin);
+    expect_to_be_true(ui_host_plugin_add(&plugin, 1, 0));
+
+    expect_to_be_true(gui_target_get() == 0);  // no frame yet
+    frame_begin((Vector2){{{700, 590}}}, 0, 0, 0);
+    expect_to_be_true(gui_is("imgui_ui"));  // the topmost
+    expect_to_be_true(gui_target_push("ywmaa_ui"));
+    expect_to_be_true(gui_is("ywmaa_ui"));
+    expect_to_be_false(gui_target_push("no_such_ui"));
+    expect_to_be_true(gui_target_get() == 0);
+    expect_to_be_false(gui_button("Not built"));
+    gui_target_pop();
+    expect_to_be_true(gui_is("ywmaa_ui"));
+    gui_target_pop();
+    expect_to_be_true(gui_is("imgui_ui"));
+    expect_to_be_true(gui_target_default_set("ywmaa_ui"));
+    expect_to_be_true(gui_is("ywmaa_ui"));
+    expect_to_be_false(gui_target_default_set("no_such_ui"));
+    expect_to_be_true(gui_is("imgui_ui"));
+    ui_host_frame_end(0.0);
+
+    // One window in each: two layers, and each has its own pointer.
+    GUI_VALUES lower = {0}, upper = {0};
+    static const GUI_WINDOW_CONFIG right = {.position = {{{500, 50}}}, .size = {{{200, 200}}}};
+    for (u32 i = 0; i < 4; ++i) {
+        frame_begin((Vector2){{{600, 150}}}, 0, 0, 0);
+        gui_target_push("ywmaa_ui");
+        window_build(&lower);
+        gui_target_pop();
+        if (gui_window_begin("Upper", &right, 0)) gui_checkbox("Check", &upper.checked);
+        gui_window_end();
+        ui_host_frame_end(0.0);
+    }
+    expect_should_be(2, ui_host_draw_layers_get()->count);
+    expect_should_be(UI_VERTEX_FORMAT_BOX, ui_host_draw_layers_get()->layers[0]->format);
+    expect_should_be(UI_VERTEX_FORMAT_MESH, ui_host_draw_layers_get()->layers[1]->format);
+    UI_PLUGIN* imgui = ui_host_plugin_get("imgui_ui");
+    UI_PLUGIN* ywmaa = ui_host_plugin_get("ywmaa_ui");
+    expect_to_be_true(imgui->wants(imgui) & UI_WANT_POINTER);
+    expect_to_be_false(ywmaa->wants(ywmaa) & UI_WANT_POINTER);
+    ui_host_destroy(&host);
+    ui_host_set_current(0);
+    expect_should_be(0, textures);
+    expect_should_be(0, allocations);
+    return true;
+}
+#endif
+
+static u8 gui_without_ui(void) {
+    b8 open = true, value = false;
+    f32 amount = 3.0f;
+    char text[8] = "same";
+    for (u32 with_host = 0; with_host < 2; ++with_host) {
+        ui_host_set_current(0);
+        if (with_host) {
+            host_begin();
+            frame_begin((Vector2){{{0, 0}}}, 0, 0, 0);
+        }
+        expect_to_be_true(gui_target_get() == 0);
+        expect_to_be_false(gui_target_push("ywmaa_ui"));
+        expect_to_be_false(gui_window_begin("Window", 0, &open));
+        gui_window_end();
+        gui_target_pop();
+        gui_label("text");
+        gui_row_begin();
+        gui_row_end();
+        expect_to_be_false(gui_button("Button"));
+        expect_to_be_false(gui_checkbox("Check", &value));
+        expect_to_be_false(gui_slider("Slider", &amount, 0.0f, 1.0f));
+        expect_should_be(0, gui_text_input("Text", text, sizeof(text)));
+        if (with_host) {
+            ui_host_frame_end(0.0);
+            expect_to_be_true(ui_host_draw_layers_get() == 0);
+            ui_host_destroy(&host);
+        }
+    }
+    expect_to_be_true(open && !value && amount == 3.0f && strcmp(text, "same") == 0);
+    ui_host_set_current(0);
+    return true;
+}
+
+void ui_gui_register_tests() {
+    test_manager_register_test(gui_without_ui, "Common widgets: without a UI they do nothing");
+#ifdef YUI_YWMAA
+    test_manager_register_test(gui_on_ywmaa_ui, "Common widgets: ywmaa_ui");
+#endif
+#ifdef YUI_IMGUI
+    test_manager_register_test(gui_on_imgui_ui, "Common widgets: imgui_ui");
+#endif
+#if defined(YUI_YWMAA) && defined(YUI_IMGUI)
+    test_manager_register_test(gui_targets, "Common widgets: choosing between two UIs");
+#endif
+}

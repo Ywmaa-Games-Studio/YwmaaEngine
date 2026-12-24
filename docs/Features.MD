@@ -37,7 +37,7 @@ A complete overview of the features currently implemented in **YwmaaEngine** (AM
   - Cubemap skybox rendering.
 - **Performance instrumentation:** Zero-stall per-frame GPU timestamp profiling (`VkQueryPool` on Vulkan, `WGPUFeatureName_TimestampQuery` on WebGPU, `frame`/`shadow`/`world`/`post`/`ui` breakdown), rolling 120-frame percentiles (`avg`/`p50`/`p95`/`p99`), `RENDERER_FRAME_STATS` (CPU phase timings, passes, draws, tris, shader/uniform/state/barrier counts), HUD stats line, `perf` console command, and automated CLI/Android Intent benchmarking (`--benchmark=<N>`, `--no-vsync`, `--no-mdi`).
 - **GPU picking:** World object picking (`shader.builtin.worldpick`) and UI element picking (`shader.builtin.uipick`).
-- **UI rendering:** Batched orthographic UI pass with an SDF rounded-box, glyph, and image shader (`shader.builtin.uibox`), plus legacy UI shader support (`shader.builtin.ui`).
+- **UI rendering:** Batched orthographic UI pass with an SDF rounded-box, glyph, and image shader (`shader.builtin.uibox`), indexed UI meshes such as Dear ImGui's (`shader.builtin.uimesh`), plus legacy UI shader support (`shader.builtin.ui`).
 - **OpenXR support:**
   - Desktop OpenXR via `--xr` runtime flag (`platform_xr.c`).
   - Standalone Android headset APKs (e.g., Meta Quest) via `-Dopenxr=true` with bundled Khronos `libopenxr_loader.so`.
@@ -48,7 +48,7 @@ A complete overview of the features currently implemented in **YwmaaEngine** (AM
 
 ## 3. UI System
 
-An immediate-style API backed by a retained box pool under `engine/src/ui/` (core and layout remain free of renderer, platform, and Emscripten dependencies).
+An immediate-style API backed by a retained box pool, in the optional library `ywmaa_ui` (core and layout remain free of renderer, platform, and Emscripten dependencies).
 
 ### Architecture & Backends
 - **Multi-context safe:** State lives in `UI_CONTEXT` (including drag-and-drop and virtualised list state).
@@ -57,12 +57,15 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
   - `HTML`: Web DOM backend driven by a diffed command buffer (`ui_html.c` + `web/ui_dom.js`) with zero-flush idle frames.
 - **6-pass flexbox-subset layout (`ui_layout.c`):** `FIXED`, `FIT`, and `GROW` sizing, weights, min/max constraints, wrapping, scrolling, floating overlays, explicit popup layering (`UI_BOX_FLAG_POPUP` with z-index tiers), and RTL mirroring.
 - **UI host with plugins (`ui/ui_host.h`, `ui/ui_plugin.h`):** Runs any number of UIs side by side in layers, or none. Each pointer goes to one UI, one UI has the keyboard, and all of them are drawn in layer order. The engine's own UI is the plugin `ywmaa_ui`.
+- **UI libraries chosen per project:** `-Dui=ywmaa` (default), `imgui`, `ywmaa,imgui` or `none` decides what is built, and `--ui=` what is loaded at launch. With `none`, no UI code, shaders or fonts are included.
+- **Dear ImGui plugin (`imgui_ui`):** Dear ImGui 1.92.9b through `cimgui`, drawn by the engine on Vulkan, WebGPU and web, alone or on top of the engine's own UI. ImGui functions can be called directly.
+- **Common widgets (`gui_*`, `ui/gui.h`):** Windows, rows, text, buttons, checkboxes, sliders, text inputs, dropdowns, tabs and more, written once and built by whichever UI is loaded. They do nothing when there is none.
 - **Input gating:** `ui_host_wants_pointer()` and `ui_host_wants_keyboard()` to prevent UI interactions from leaking into gameplay controls.
 - **Pointer capture:** Consistent mouse/touch capture across widgets (e.g., sliders, scrollbar thumbs, splitters, custom canvases).
 - **Undo edit hooks:** Lifecycle hooks (`edit_started` / `edit_committed`) for integrating editor undo/redo stacks.
 
 ### Text, Bidirectional Layout & Editing
-- **International text layout (`ui_text_layout.c`, `arabic_utils.h`):** Arabic contextual letter joining, lam-alef ligatures, combining marks, and a UAX #9 bidi subset with shared runs between layout and rendering.
+- **International text layout (`ui_text_layout.c`, `ui_arabic.h`):** Arabic contextual letter joining, lam-alef ligatures, combining marks, and a UAX #9 bidi subset with shared runs between layout and rendering.
 - **Full UTF-8 text editing (`ui_text_edit.c`):** Caret movement, selection, word navigation, delete/backspace, and multi-platform system clipboard (`platform_clipboard.h`: Linux X11/Wayland, Windows, Android, Web, macOS).
 - **Web IME:** Real `<input>` elements in HTML panels for native browser IME and clipboard integration.
 
@@ -138,7 +141,7 @@ An immediate-style API backed by a retained box pool under `engine/src/ui/` (cor
   - Live **Settings → Graphics** controls (backend switcher, GPU power preference, rebuild/stress buttons, PBR/IBL/Bloom/ACES/shadow cascades/sun rotation, culling mode (Automatic, CPU, GPU, GPU + Hi-Z), Bindless MDI, cube stress selector).
   - On-screen touch controls (`game_touch_controls.c`) and XR controls (`game_xr_controls.c`).
   - Rebuilt Debug Console (`debug_console.c`) using the new UI system.
-  - Tabbed UI widget showcase (`game_ui.c`).
+  - Tabbed UI widget showcase (`game_ui.c`), with the Graphics settings shown in both UIs from the same `gui_*` code.
   - 4-pane Editor Mock-Up (`game_editor_mockup.c`) featuring a 1,000-layer tree, curve editor, paint canvas with Color Picker Window, and 200-node Blender-style shader graph.
 - **Cross-platform verification:** Runtime-verified on Linux (Vulkan 1.3, Vulkan legacy 1.1/1.2 fallback, WebGPU native), Web (WebGPU + HTML DOM via Chromium/Brave), and Android (`Mali-G610 MC4`, Vulkan 1.3 + WebGPU, including 100k & 1M-cube Hi-Z benchmarks).
 

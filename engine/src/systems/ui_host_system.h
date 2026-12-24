@@ -39,6 +39,10 @@ void ui_host_system_on_resized(u16 width, u16 height);
 // Idle rendering checks this before it skips a frame.
 b8 ui_host_system_needs_frame(void);
 
+// Which of the configured UIs to run, from the command line (--ui=ywmaa,imgui or --ui=none). "ywmaa" is the
+// plugin "ywmaa_ui". Call it before the engine starts; without it, all of them run.
+YAPI void engine_ui_set(const char* names);
+
 // Loads and starts a UI plugin while the program runs.
 YAPI b8 ui_host_plugin_load(const char* name, i32 layer, const void* config);
 

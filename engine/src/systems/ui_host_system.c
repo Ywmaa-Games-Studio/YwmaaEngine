@@ -32,7 +32,7 @@ typedef struct UI_HOST_TOUCH {
 typedef struct UI_HOST_SYSTEM_STATE {
     UI_HOST host;
     f32 width, height, scale;
-    f32 wheel;  // steps since the last frame
+    Vector2 wheel;  // steps since the last frame, right and up positive
     b8 buttons_latched[BUTTON_MAX_BUTTONS];  // pressed since the last frame, so a press and release inside one frame still clicks
     b8 cancelled;
     UI_HOST_TOUCH touches[INPUT_MAX_TOUCHES];
@@ -209,7 +209,8 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     UI_FRAME_EVENT* event;
     switch (code) {
         case EVENT_CODE_MOUSE_WHEEL:
-            state->wheel += (f32)context.data.i8[0];
+            state->wheel.x += context.data.f32[1];
+            state->wheel.y += context.data.f32[2];
             break;
         case EVENT_CODE_BUTTON_PRESSED:
             if (context.data.u16[0] < BUTTON_MAX_BUTTONS) state->buttons_latched[context.data.u16[0]] = true;
@@ -267,6 +268,27 @@ b8 ui_host_plugin_load(const char* name, i32 layer, const void* config) {
     return ui_host_plugin_add(&plugin, layer, config);
 }
 
+// engine_ui_set: "" for no override.
+static char override_names[256];
+
+void engine_ui_set(const char* names) {
+    string_ncopy(override_names, names && names[0] ? names : "none", sizeof(override_names) - 1);
+}
+
+// Is the plugin "<name>_ui", or "<name>", in the comma-separated list?
+static b8 list_has(const char* list, const char* plugin_name) {
+    u32 name_length = string_length(plugin_name);
+    while (*list) {
+        u32 length = 0;
+        while (list[length] && list[length] != ',') ++length;
+        b8 matches = length > 0 && length <= name_length && strings_nequal(list, plugin_name, length) &&
+                     (length == name_length || strings_equal(plugin_name + length, "_ui"));
+        if (matches) return true;
+        list += length + (list[length] == ',');
+    }
+    return false;
+}
+
 b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config) {
     *memory_requirement = sizeof(UI_HOST_SYSTEM_STATE);
     if (!memory) return true;
@@ -297,10 +319,14 @@ b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config) {
 
     for (u32 i = 0; i < typed_config->plugin_count && i < UI_HOST_MAX_PLUGINS; ++i) {
         const UI_PLUGIN_CONFIG* plugin = &typed_config->plugins[i];
+        if (override_names[0] && (!plugin->name || !list_has(override_names, plugin->name))) continue;
         if (!ui_host_plugin_load(plugin->name, plugin->layer, plugin->config)) {
             PRINT_ERROR("UI plugin '%s' could not be started.", plugin->name ? plugin->name : "");
             return false;
         }
+    }
+    if (override_names[0] && !state->host.plugin_count && !strings_equal(override_names, "none")) {
+        PRINT_WARNING("--ui=%s names no UI this program has, so it runs without one.", override_names);
     }
     return true;
 }
@@ -344,12 +370,12 @@ static u32 pointers_collect(UI_HOST_SYSTEM_STATE* state, UI_POINTER* out_pointer
     state->touch_count = kept;
 
 #ifndef YPLATFORM_ANDROID
-    // Some platforms move the mouse along with a finger.
-    if (count == 0) {
+    // Some platforms move the mouse along with a finger. A locked mouse steers the game, and has no position.
+    if (count == 0 && !input_mouse_locked()) {
         i32 x, y;
         input_get_mouse_position(&x, &y);
         UI_POINTER mouse = {.id = POINTER_ID_MOUSE, .type = UI_POINTER_TYPE_MOUSE, .position = (Vector2){{{(f32)x, (f32)y}}}};
-        mouse.scroll.y = state->wheel;
+        mouse.scroll = (Vector2){{{-state->wheel.x, state->wheel.y}}};  // scrolling right moves the content left
         // A press that was already released is held for one frame; the release is seen in the next.
         if (input_is_button_pressed(BUTTON_LEFT) || state->buttons_latched[BUTTON_LEFT]) mouse.buttons |= UI_POINTER_BUTTON_LEFT;
         if (input_is_button_pressed(BUTTON_RIGHT) || state->buttons_latched[BUTTON_RIGHT]) mouse.buttons |= UI_POINTER_BUTTON_RIGHT;
@@ -379,7 +405,7 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     ui_host_set_current(&state->host);
     ui_host_frame_begin(&input);
 
-    state->wheel = 0.0f;
+    state->wheel = (Vector2){0};
     state->event_count = 0;
     state->paste_length = 0;
     state->cancelled = false;

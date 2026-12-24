@@ -5,14 +5,14 @@
 // The render view uploads the vertices and issues one draw per batch.
 
 #include "ui_core.h"
-#include "resources/resource_types.h"
+#include "ui_font.h"
 
 struct LINEAR_ALLOCATOR;
 
 typedef struct UI_DRAW_BATCH {
     u32 first_quad;
     u32 quad_count;
-    TEXTURE_MAP* texture;  // 0: no textured quads in this batch
+    UI_TEXTURE texture;  // 0: no textured quads in this batch
     UI_RECT scissor;       // whole pixels, inside the viewport
 } UI_DRAW_BATCH;
 
@@ -27,7 +27,7 @@ typedef struct UI_DRAW_LIST {
 } UI_DRAW_LIST;
 
 // The font to draw a box's text with, for its style.font_size.
-typedef FONT_DATA* (*PFN_ui_font_for_size)(void* user_data, f32 font_size);
+typedef UI_FONT* (*PFN_ui_font_for_size)(void* user_data, f32 font_size);
 
 typedef struct UI_DRAW_CONFIG {
     PFN_ui_font_for_size font_for_size;

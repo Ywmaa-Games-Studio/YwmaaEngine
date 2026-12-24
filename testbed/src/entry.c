@@ -11,6 +11,12 @@
 #ifdef YPLATFORM_WEB
 #include "../../testbed_lib/src/testbed_main.h"
 #include "../../webgpu_renderer/src/webgpu_renderer_plugin_main.h"
+#ifdef YUI_YWMAA
+#include <ywmaa_ui_plugin_main.h>
+#endif
+#ifdef YUI_IMGUI
+#include <imgui_ui_plugin_main.h>
+#endif
 #endif
 
 // Android can't write next to its native libraries, so it loads the game lib directly (no hot-reload).
@@ -206,8 +212,14 @@ b8 create_application(APPLICATION* out_application) {
     // Invoke the onload.
     application_lib_on_load(out_application);
 
-    // Everything is one program on web, so the renderer is registered instead of loaded.
+    // Everything is one program on web, so plugins are registered instead of loaded.
     plugin_builtin_register("webgpu_renderer", webgpu_renderer_create);
+#ifdef YUI_YWMAA
+    plugin_builtin_register("ywmaa_ui", ywmaa_ui_create);
+#endif
+#ifdef YUI_IMGUI
+    plugin_builtin_register("imgui_ui", imgui_ui_create);
+#endif
 #endif
 
     // Create the renderer plugin.

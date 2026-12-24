@@ -1,3 +1,4 @@
+#ifdef YUI_YWMAA
 #include "ui_html_tests.h"
 #include "../test_manager.h"
 #include "../expect.h"
@@ -504,8 +505,8 @@ u8 ui_html_image_tree_window_nineslice() {
     UI_BOX* box = ui_box_make("nineslice", 0);
     box->size[UI_AXIS_X] = UI_FIXED(120.0f);
     box->size[UI_AXIS_Y] = UI_FIXED(80.0f);
-    static TEXTURE_MAP dummy_map = {0};
-    box->style.texture = &dummy_map;
+    static i32 dummy_map = 0;
+    box->style.texture = (UI_TEXTURE)&dummy_map;
     box->style.nine_slice = UI_EDGES_ALL(8.0f);
     box->style.nine_slice_size = (Vector2){{{64.0f, 64.0f}}};
     ui_end_frame();
@@ -796,3 +797,4 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_html_popup_and_modal_zindex, "UI HTML: popup/modal flags and z-index tiers");
     test_manager_register_test(ui_html_popup_anchor_and_dismiss, "UI HTML: popup anchor, closed by presses the page reports");
 }
+#endif  // YUI_YWMAA

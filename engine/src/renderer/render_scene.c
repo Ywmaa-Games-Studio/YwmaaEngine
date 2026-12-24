@@ -16,6 +16,7 @@
 #include "resources/resource_types.h"
 #include "resources/skybox.h"
 #include "systems/geometry_system.h"
+#include "systems/job_system.h"
 #include "systems/light_system.h"
 #include "systems/material_system.h"
 #include "systems/render_view_system.h"
@@ -211,6 +212,8 @@ static void instance_gpu_release(RENDER_SCENE_INSTANCE_SLOT* slot) {
     if (!slot->gpu_loaded) {
         return;
     }
+    // Mesh and texture jobs write into what is freed here.
+    job_system_drain();
     if (slot->applied_material_override[0] != 0) {
         material_system_release(slot->applied_material_override);
         slot->applied_material_override[0] = 0;
@@ -517,7 +520,8 @@ void render_scene_update(struct RENDER_SCENE* scene) {
     if (!scene) {
         return;
     }
-    if (scene->deferred_world_unload) {
+    // Unloading has to wait for loading to finish. Doing it here, over several frames, keeps the app responsive.
+    if (scene->deferred_world_unload && job_system_is_idle()) {
         scene->deferred_world_unload = false;
         render_scene_unload_world(scene);
     }

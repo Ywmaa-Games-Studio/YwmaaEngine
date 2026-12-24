@@ -349,7 +349,6 @@ On WebGPU, GPU culling still records one draw per mesh, so skipping CPU culling 
 - **Finish P5 checks:** Run the all-WGSL build on Quest 3S (Mali-G610 is done).
 - **WebGPU vs Vulkan on Mali:** Find out why WebGPU is still about 10% faster in Sponza.
 - **Smarter automatic culling:** Keep scene instance data on the GPU so GPU culling saves CPU time for real scenes, then add a short live CPU vs GPU trial for unclear cases.
-- **Quit while loading:** Closing the engine while Sponza is still loading crashes, because mesh jobs keep running during shutdown.
 - **Mobile subpasses:** Merge tonemapping into one render pass with a subpass input. In a small test on Mali-G610 (`2608×1220`), it took about 25% less GPU time (`1.69 → 1.27 ms`) than two separate passes. Bloom reads neighboring pixels, so it needs its own pass.
 - **Modern Lighting & AA:** Clustered / Forward+ lighting, SSAO/GTAO, and FXAA/TAA.
 - **Quest OpenXR Follow-ups:** Per-pass stereo GPU timestamps, the cold-launch `IDLE` shutdown race, and the `yvar 'vsync'` lookup error on XR boot.

@@ -455,6 +455,9 @@ void post_render_shutdown(void) {
     engine_state->is_running = false;
     engine_state->game_instance->stage = APPLICATION_STAGE_SHUTTING_DOWN;
 
+    // Loading jobs write into the game's and the systems' memory, so they have to end first.
+    job_system_stop();
+
     // Shut down the game.
     engine_state->game_instance->shutdown(engine_state->game_instance);
 

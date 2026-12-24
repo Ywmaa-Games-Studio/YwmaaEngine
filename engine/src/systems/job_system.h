@@ -117,6 +117,17 @@ b8 job_system_update(void* state, const struct FRAME_DATA* p_frame_data);
 YAPI void job_system_drain(void);
 
 /**
+ * @brief True when nothing is queued, running or waiting for its main-thread callback, i.e. all loading is done.
+ */
+YAPI b8 job_system_is_idle(void);
+
+/**
+ * @brief Prepares for shutdown: drops jobs that have not started, waits for the running ones and delivers their
+ * results. Jobs submitted after this are dropped. Call it before freeing anything a job may write to.
+ */
+YAPI void job_system_stop(void);
+
+/**
  * @brief Submits the provided job to be queued for execution.
  * @param info The description of the job to be executed.
  */

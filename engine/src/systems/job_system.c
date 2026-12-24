@@ -17,6 +17,9 @@ typedef struct JOB_THREAD {
 
     // The types of jobs this thread can handle.
     u32 type_mask;
+
+    // Set by the thread as the last thing it does with the job system's memory.
+    volatile b8 exited;
 } JOB_THREAD;
 
 typedef struct JOB_RESULT_ENTRY {
@@ -30,7 +33,9 @@ typedef struct JOB_RESULT_ENTRY {
 #define MAX_JOB_RESULTS 512
 
 typedef struct JOB_SYSTEM_STATE {
-    b8 running;
+    volatile b8 running;
+    // Set by job_system_stop(). New jobs are dropped from then on.
+    b8 stopping;
     u8 thread_count;
     JOB_THREAD job_threads[32];
 
@@ -89,6 +94,7 @@ static u32 job_thread_run(void* params) {
     // A mutex to lock info for this thread.
     if (!ymutex_create(&thread->info_mutex)) {
         PRINT_ERROR("Failed to create job thread mutex! Aborting thread.");
+        thread->exited = true;
         return 0;
     }
 
@@ -148,6 +154,7 @@ static u32 job_thread_run(void* params) {
 
     // Destroy the mutex for this thread.
     ymutex_destroy(&thread->info_mutex);
+    thread->exited = true;
     return 1;
 }
 
@@ -214,8 +221,11 @@ void job_system_shutdown(void* state) {
 
         u64 thread_count = state_ptr->thread_count;
 
-        // Check for a free thread first.
+        // The threads use this state, so wait for them to leave before it is freed. They check every 10 ms.
         for (u8 i = 0; i < thread_count; ++i) {
+            while (!state_ptr->job_threads[i].exited) {
+                platform_sleep(1);
+            }
             ythread_destroy(&state_ptr->job_threads[i].thread);
         }
         ring_queue_destroy(&state_ptr->low_priority_queue);
@@ -327,54 +337,84 @@ b8 job_system_update(void* state, const struct FRAME_DATA* p_frame_data) {
     return true;
 }
 
+b8 job_system_is_idle(void) {
+    if (!state_ptr || !state_ptr->running) {
+        return true;
+    }
+    if (state_ptr->high_priority_queue.length > 0 ||
+        state_ptr->normal_priority_queue.length > 0 ||
+        state_ptr->low_priority_queue.length > 0) {
+        return false;
+    }
+
+    // Threads store their result before they become free, so checking them first can't miss one.
+    b8 busy = false;
+    for (u8 i = 0; i < state_ptr->thread_count && !busy; ++i) {
+        JOB_THREAD* thread = &state_ptr->job_threads[i];
+        ymutex_lock(&thread->info_mutex);
+        busy = thread->info.entry_point != 0;
+        ymutex_unlock(&thread->info_mutex);
+    }
+    if (busy) {
+        return false;
+    }
+
+    ymutex_lock(&state_ptr->result_mutex);
+    for (u16 i = 0; i < MAX_JOB_RESULTS && !busy; ++i) {
+        busy = state_ptr->pending_results[i].id != INVALID_ID_U16;
+    }
+    ymutex_unlock(&state_ptr->result_mutex);
+    return !busy;
+}
+
 void job_system_drain(void) {
     if (!state_ptr || !state_ptr->running) {
         return;
     }
-
     while (true) {
         job_system_update(state_ptr, 0);
-
-        b8 busy = false;
-        if (state_ptr->high_priority_queue.length > 0 ||
-            state_ptr->normal_priority_queue.length > 0 ||
-            state_ptr->low_priority_queue.length > 0) {
-            busy = true;
-        }
-
-        if (!busy) {
-            for (u8 i = 0; i < state_ptr->thread_count; ++i) {
-                JOB_THREAD* thread = &state_ptr->job_threads[i];
-                ymutex_lock(&thread->info_mutex);
-                if (thread->info.entry_point) {
-                    busy = true;
-                }
-                ymutex_unlock(&thread->info_mutex);
-                if (busy) {
-                    break;
-                }
-            }
-        }
-
-        if (!busy) {
-            ymutex_lock(&state_ptr->result_mutex);
-            for (u16 i = 0; i < MAX_JOB_RESULTS; ++i) {
-                if (state_ptr->pending_results[i].id != INVALID_ID_U16) {
-                    busy = true;
-                    break;
-                }
-            }
-            ymutex_unlock(&state_ptr->result_mutex);
-        }
-
-        if (!busy) {
+        if (job_system_is_idle()) {
             break;
         }
         platform_sleep(1);
     }
 }
 
+static void job_drop(JOB_INFO* info) {
+    if (info->param_data) {
+        yfree(info->param_data);
+    }
+    if (info->result_data) {
+        yfree(info->result_data);
+    }
+}
+
+static void queue_drop_all(RING_QUEUE* queue, YMUTEX* queue_mutex) {
+    ymutex_lock(queue_mutex);
+    JOB_INFO info;
+    while (queue->length > 0 && ring_queue_dequeue(queue, &info)) {
+        job_drop(&info);
+    }
+    ymutex_unlock(queue_mutex);
+}
+
+void job_system_stop(void) {
+    if (!state_ptr || !state_ptr->running) {
+        return;
+    }
+    state_ptr->stopping = true;
+    queue_drop_all(&state_ptr->high_priority_queue, &state_ptr->high_pri_queue_mutex);
+    queue_drop_all(&state_ptr->normal_priority_queue, &state_ptr->normal_pri_queue_mutex);
+    queue_drop_all(&state_ptr->low_priority_queue, &state_ptr->low_pri_queue_mutex);
+    job_system_drain();
+}
+
 void job_system_submit(JOB_INFO info) {
+    if (state_ptr->stopping) {
+        job_drop(&info);
+        return;
+    }
+
     u64 thread_count = state_ptr->thread_count;
     RING_QUEUE* queue = &state_ptr->normal_priority_queue;
     YMUTEX* queue_mutex = &state_ptr->normal_pri_queue_mutex;

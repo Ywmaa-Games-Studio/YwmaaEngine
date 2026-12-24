@@ -100,13 +100,11 @@ char* string_duplicate(const char* str) {
         return 0;
     }
     u64 length = string_length(str);
-    // ((length/64)*64) a way to round up to the next 64 byte boundary.
-    // This is a bit of a hack, but it works.
-    // The +1 is for the null terminator.
+    // Rounded up to the next multiple of 64, always with room for the null terminator.
     u64 length_rounded = ((length / 64) + 1) * 64;
     char* copy = yallocate(length_rounded, MEMORY_TAG_STRING);
     ycopy_memory(copy, str, length);
-    copy[length_rounded] = 0;
+    copy[length] = 0;
     return copy;
 }
 

@@ -97,7 +97,7 @@ b8 memory_system_init(MEMORY_SYSTEM_CONFIG config) {
     }
 
     // Call the platform allocator to get the memory for the whole system, including the state.
-    void* block = platform_allocate(alloc_requirement, true);
+    void* block = platform_allocate(state_memory_requirement + alloc_requirement, true);
     if (!block) {
         PRINT_ERROR("Memory system allocation failed and the system cannot continue.");
         return false;

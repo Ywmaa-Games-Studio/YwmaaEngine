@@ -92,54 +92,106 @@ In Sponza, GPU culling + Hi-Z is 30% faster than CPU culling on Quest 3S (16.4 a
 - **Watch out:** Hi-Z uses the last depth picture, which in VR may come from the other eye. Look for objects that disappear at the edges while turning the head.
 - **Done when:** the reason is written down, the automatic mode picks the faster option in Sponza on Quest, phone and PC, and nothing disappears in either eye.
 
-### 2. Shadow cache: nothing moves
+### 2. Automatic picture tests
+The tests check logic, not pictures. The missing sky was only found by chance.
+- **Scope:** a flag that draws a fixed scene, camera and time, saves a picture and exits. A script compares it with a saved one and allows small differences. Run it for Vulkan (default, `--vulkan-legacy`, `--no-mdi`), WebGPU, CPU culling and GPU + Hi-Z, from inside and outside Sponza.
+- **Files:** `renderer_frontend.c`, picture reading in both backends, `testbed/src/main.zig`, `test/`.
+- **Watch out:** GPUs differ slightly, so compare the modes with each other on one machine, and keep saved pictures small.
+- **Done when:** one command checks all modes in about a minute, and it fails if the sky is switched off.
+
+### 3. Shadow cache: nothing moves
 Today all four cascades are redrawn every frame: 1.34 million triangles against 9,000 for the camera, 11 ms on the phone.
 - **Scope:** one shadow atlas instead of one per swapchain image. Skip the whole shadow pass if the cascade matrices, the object list's revision, the atlas and the settings are the same as when it was last drawn. The cascades are remembered with the atlas and the shader gets those. In VR the second eye should reuse the first one's shadows, so compute the cascades once per frame instead of once per eye.
 - **Files:** `render_view_world.c`, `shadow_map.c`, `vulkan_mdi.c` (one descriptor set per swapchain image today), `renderer_frontend.c`.
 - **Watch out:** redraw after the sun turns, objects are added, removed, hidden or changed, a resize, a rebuild or a backend swap. The GPU may still be reading the atlas for the previous frame, so it needs a barrier before it is redrawn.
 - **Done when:** with a still camera, Sponza on the phone is close to the 24.6 ms measured without shadows; the picture is identical; all checks pass on both backends; VR draws shadows at most once per frame.
 
-### 3. Shadow cache: the camera moves
+### 4. Shadow cache: the camera moves
 - **Scope:** decide per cascade. Each covers a bit more than it needs and its center moves in larger steps, so it stays valid for a while. Far cascades take turns. WebGPU can't clear part of a depth image when a pass begins, so give each cascade its own image or array layer, or clear its tile by drawing over it.
-- **Files:** as in step 2, plus `shader.wgsl` and `shadow.wgsl`.
+- **Files:** as in the step before, plus `shader.wgsl` and `shadow.wgsl`.
 - **Watch out:** the shadows get slightly less sharp, because the same number of pixels covers more ground. In VR the head always moves, so this step matters most there.
 - **Done when:** a benchmark with a moving camera shows clearly less shadow time; no popping or missing shadows when turning or moving fast; unit tests cover when a cascade is out of date.
 
-### 4. Shadow cache: objects move
+### 5. Shadow cache: objects move
 - **Scope:** redraw only cascades that contain a changed object, both where it was and where it is now. Near cascades update every frame.
 - **Decision needed:** may distant shadows of moving objects lag by a few frames by default, with a setting to turn that off? Suggested: yes.
-- **Files:** as in step 3, plus `render_objects.c` and the Graphics settings in `testbed_lib/src/game_ui.c`.
+- **Files:** as in the step before, plus `render_objects.c` and the Graphics settings in `testbed_lib/src/game_ui.c`.
 - **Done when:** one moving object in Sponza costs clearly less than redrawing everything; a scene where everything moves is not slower than before; no shadows stay behind when an object moves or disappears.
 
-### 5. Picking without waiting
+### 6. VR: draw both eyes at once (multiview)
+Every draw is recorded twice today, once per eye.
+- **Scope:** draw into an image with two layers through Vulkan multiview, for sky, world, bloom, tonemapping and UI. Cull once for both eyes.
+- **Files:** `vulkan_xr.c`, `vulkan_pipeline.c`, `vulkan_mdi.c`, `renderer_frontend.c`, the shaders (`view_index`).
+- **Watch out:** first check that `naga` can translate `view_index`. Hi-Z and the culling uniforms have one view today. Desktop and non-VR phones must not change.
+- **Done when:** both eyes look the same as before, and the CPU and GPU times on Quest are measured against two passes.
+
+### 7. VR: less detail at the edge of view (foveated rendering)
+- **Scope:** use the headset's own support (`XR_FB_foveation` with a Vulkan density map), with a setting for its strength.
+- **Files:** `platform_xr.c`, `vulkan_xr.c`, `vulkan_device.c`.
+- **Watch out:** it works on the images the headset provides, but our world is drawn into an HDR image first. That one needs the density map.
+- **Done when:** Sponza is clearly faster on Quest, text in the middle stays sharp, and the setting can turn it off.
+
+### 8. Picking without waiting
 Each time the pointer moves, the CPU waits until the GPU has finished: `vkQueueWaitIdle` on Vulkan, a blocking device poll on WebGPU.
 - **Scope:** copy the pixel within the frame and read it one or two frames later.
 - **Files:** `render_view_pick.c`, `texture_read_pixel` in both backends, `renderer_types.inl`.
 - **Done when:** nothing waits while the pointer moves, hover still finds the right object, and a rebuild or swap with a read in progress is safe.
 
-### 6. VR follow-ups
+### 9. VR follow-ups
 - **Scope:** GPU times per pass in stereo (only the total works today); the harmless `yvar 'vsync'` error at start; the launch that once ended right after `IDLE` (seen once, never again).
 - **Files:** `vulkan_xr.c`, `platform_xr.c`, `renderer_frontend.c`.
 - **Done when:** the `[PERF]` line shows shadow, world and post times on Quest, starts are free of errors, and ten launches in a row work.
 
-### 7. Anti-aliasing (FXAA)
+### 10. Materials and custom shaders: the design
+- **Decision needed:** this session ends with a proposal, not with code. Plan materials, custom shaders and the later node editor together, so the work isn't done twice.
+- **Questions:** how a material lists its values and textures; how a custom shader plugs into the world shader (like Godot's `fragment()` functions, in WGSL); how multi-draw handles materials with different shaders; how shaders are cached; what works on the web.
+- **Files to read:** `material_system.c`, `shader_system.c`, `shader_preprocessor.c`, `vulkan_mdi.c`, `shader.wgsl`.
+- **Done when:** the design is agreed and split into steps here.
+
+### 11. Fuller materials
+Materials have color, specular and normal maps, a color and shininess. Metallic and roughness come from glTF textures or are guessed; their plain numbers and the transparency value are ignored.
+- **Scope:** metallic, roughness, glow (emissive) and baked occlusion as values and textures, and alpha cutout for leaves and fences, also in the shadow pass. Follow the design above.
+- **Files:** `resource_types.h`, `mesh_loader.c`, `material_loader.c`, `material_system.c`, `shader.wgsl`, `shadow.wgsl`, `vulkan_mdi.c`.
+- **Watch out:** cutout makes shadows slower on phones, so only draw those objects that way.
+- **Done when:** the glTF sample models for these features look right on both backends, and Sponza is not slower.
+
+### 12. Skeletal animation: loading and poses
+- **Scope:** read bones, weights and animations from glTF, save them in `.y_mesh`, play and blend them on the CPU. No drawing yet.
+- **Files:** `mesh_loader.c`, `resource_types.h`, a new animation system, tests.
+- **Watch out:** keep bone weights in their own vertex data, so normal meshes don't grow.
+- **Done when:** unit tests compare poses of a sample model with known values.
+
+### 13. Skeletal animation: drawing
+- **Decision needed first:** bend the vertices in a compute shader (once per frame, then shadows, picking and multi-draw work unchanged) or in each vertex shader. Suggested: compute.
+- **Files:** a new compute shader, `render_scene.c`, `render_objects.c`, `render_view_world.c`, both backends.
+- **Watch out:** the bounding boxes change with the pose, for culling and shadows.
+- **Done when:** 100 animated characters with shadows run on both backends and on the phone.
+
+### 14. Compressed textures
+Textures are uploaded uncompressed (4 bytes per pixel).
+- **Decision needed first:** which encoder, as it is a new dependency or our own code, and whether textures are compressed at import or shipped in both formats.
+- **Scope:** BC7 for PC, ASTC for phones and Quest, with mipmaps stored in the file. Uncompressed as the fallback.
+- **Files:** `image_loader.c`, `texture_system.c`, `vulkan_image.c`, `webgpu_image.c`, `RHI_CAPABILITIES`.
+- **Done when:** Sponza looks the same, and its texture memory, loading and frame time are measured on PC, phone and Quest.
+
+### 15. Anti-aliasing (FXAA)
 - **Scope:** FXAA after tonemapping and before the UI, with a setting. TAA is a separate, later step because it needs motion vectors.
 - **Files:** a new `.wgsl` and `.shadercfg`, `renderer_frontend.c`, `game_ui.c`.
 - **Watch out:** tonemapping and UI share a pass today, and FXAA has to read the tonemapped picture, so this splits it. Measure that on the phone.
 - **Done when:** edges are smoother on both backends, text stays sharp, and the cost on the phone is known. Off by default there if it is over 1 ms.
 
-### 8. Many lights
+### 16. Many lights
 - **Decision needed first:** clustered (3D grid) or tiled lights, and whether culling runs on the CPU or in compute. Bring a proposal.
-- **Scope of the first session:** lights in a storage buffer instead of 16 uniforms, clusters, the world shader reads only its cluster's lights. Shadows for point lights are not included.
+- **Scope of the first session:** lights in a storage buffer instead of 16 uniforms, clusters, the world shader reads only its cluster's lights. Shadows for point lights and spot lights are not included, but leave room for spot lights.
 - **Files:** `render_scene.c`, `render_view_world.c`, `shader.wgsl`, a new compute shader, both backends.
 - **Done when:** 256 moving lights in Sponza run on both backends, and 16 lights are not slower than today.
 
-### 9. Ambient occlusion (GTAO)
+### 17. Ambient occlusion (GTAO)
 - **Scope:** half size, from the depth buffer, with a setting. It needs the depth to be stored, which costs memory bandwidth on phones.
 - **Files:** a new shader, `renderer_frontend.c`, `render_view_world.c`.
 - **Done when:** it works on both backends and its cost is measured on PC and phone.
 
-### 10. Simpler meshes for distant objects (LOD)
+### 18. Simpler meshes for distant objects (LOD)
 - **Decision needed first:** write the mesh simplifier ourselves or bundle one.
 - **Scope:** the loader creates them and saves them in `.y_mesh`; culling picks one by size on screen; far shadow cascades use the simpler ones.
 - **Files:** `mesh_loader.c`, `render_scene.c`, `gpu_driven.c`, `builtin.cull.compute.wgsl`.
@@ -151,6 +203,86 @@ Each time the pointer moves, the CPU waits until the GPU has finished: `vkQueueW
 - **Vertex and index buffers that grow** instead of the fixed size.
 - **HUD at the bottom of the phone screen:** the padding was too small at 2608×1220. The HUD was rebuilt since, so check whether it still happens.
 - **Tonemapping as a subpass (low priority):** see "Tried" below.
+
+## Not Planned Yet
+
+Ideas without a place in the order above. **(G)** means Godot 4 has it. Most come from its [feature list](https://docs.godotengine.org/en/stable/about/list_of_features.html) (development version, read 2026-12-24); a few that the list leaves out, such as morph targets, billboards, saved pipelines and debug views, are from memory. Before starting one, turn it into a step with scope, files and "done when".
+
+**Lights and shadows**
+- Spot lights **(G)**, area lights **(G)**, and pictures projected by lights **(G)**
+- Shadows for point and spot lights **(G)**
+- Soft shadows that get blurrier with distance **(G)**; shadow edges use a fixed blur today
+- Contact shadows from the depth picture **(G)**
+- Lights and shadows that fade out with distance **(G)**
+- Layers that decide which lights affect which objects **(G)**
+
+**Indirect light and reflections**
+- Baked lightmaps, with probes for moving objects **(G)**
+- Real-time indirect light: voxels, distance fields or screen space **(G)**
+- Reflection probes with box correction **(G)**, and screen-space reflections **(G)**
+- Ray tracing for shadows, reflections and indirect light. Possible through `.spv` shaders on Vulkan; `naga` covers only part of it
+
+**Sky, fog and weather**
+- Sky from an HDR panorama **(G)**, and a calculated sky that follows the sun **(G)**. Only cubemap pictures work today
+- Updating the sky's light while the game runs **(G)**; it is baked on the CPU when a sky loads
+- Distance and height fog **(G)**, volumetric fog with light shafts **(G)**, clouds
+
+**Materials**
+- Node editor for shaders **(G)**; the UI already has a node graph widget
+- Depth from textures (parallax) **(G)**, detail textures **(G)**, projection from three sides (triplanar) **(G)**, vertex colors **(G)**
+- Clear coat, anisotropic highlights, skin (subsurface), glass with refraction **(G)**
+- Toon shading **(G)** and outlines
+- Fading objects by distance, with dithering **(G)**
+- Fewer sparkles on shiny bumpy surfaces (roughness limiter) **(G)**
+- Texture filter and repeat set per material **(G)**
+
+**Effects and objects**
+- Particles on the GPU **(G)**, with trails, collisions and forces **(G)**
+- Decals **(G)**
+- Many copies of any mesh in one draw, for grass and crowds **(G)**. Only the cube stress test does this today
+- Shapes that blend (morph targets), for faces **(G)**
+- Pictures that face the camera, and text in the 3D world **(G)**. UI panels in the world exist
+- Terrain, water, grass that bends in the wind
+- Transparent objects that overlap each other in the right order (they are sorted by object today)
+
+**Cameras and post-processing**
+- Orthographic world camera **(G)**, several cameras or split screen **(G)**, drawing a camera into a texture **(G)** for mirrors and monitors
+- Automatic exposure **(G)**
+- Depth of field **(G)**, motion blur, lens effects such as vignette and film grain
+- Color grading with a lookup texture **(G)**, brightness, contrast and saturation **(G)**
+- AgX tonemapping **(G)**, and dithering against visible color steps **(G)**
+- HDR displays **(G)**
+- Custom full-screen effects written by the game **(G)**
+
+**Smooth edges and resolution**
+- MSAA **(G)**, which is cheap on phones and usual in VR. Compare it with FXAA there
+- Motion vectors, then TAA **(G)** and upscaling such as FSR **(G)**
+- World at a lower resolution than the UI **(G)**, changing by itself to hold the frame rate
+
+**Speed**
+- Meshlets, chosen automatically from the scene analysis. Needs mesh shaders or a compute version
+- Drawing depth first to avoid shading hidden pixels **(G)**. Not expected to help on phones; measure
+- Variable shading rate outside VR **(G)**
+- Saved Vulkan pipelines and SPIR-V, for faster starts and fewer hitches **(G)**
+- Preparing shaders before they are first seen **(G)**
+- Loading textures and meshes when needed, and staying within the GPU's memory **(G for textures)**
+- Compute work next to drawing (async compute)
+- Recording draws on several threads, or a separate render thread **(G)**
+- Steady frame times on Android (frame pacing)
+- Hiding objects by distance **(G)**
+
+**2D games**
+- Sprites, animated sprites, tile maps, 2D cameras, parallax layers **(G)**
+- 2D lights and shadows **(G)**
+- A mode without the 3D passes, also useful for apps
+
+**Safety and tools**
+- Rebuilding the renderer by itself after the GPU is lost. Rebuilding works, but nothing starts it in that case
+- Lines, boxes and shapes for debugging **(G)**, and names for passes in RenderDoc
+- Views for wireframe, normals, overdraw, lights per pixel **(G)**
+- A list of GPU memory per texture, mesh and buffer **(G)**
+- Screenshots **(G)** and video recording frame by frame **(G)**
+- Checking on macOS, iOS, and on GPUs from Intel and Qualcomm phones
 
 **Long-term directions** (embedded, networked games, apps, AI training and LLMs) are described in the history under [Architectural Spinoffs](renderer-history.md#architectural-spinoffs-embeddedrobotics-networked-games-apps--ai).
 

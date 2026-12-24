@@ -27,6 +27,9 @@ STATIC_ASSERT(sizeof(GPU_CULL_UNIFORM) <= WORLD_CULL_UNIFORM_STRIDE, "WORLD_CULL
 #define WORLD_COMMAND_RANGE_SIZE ((u64)RENDER_OBJECT_MAX_COUNT * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND))
 #define WORLD_COMMAND_SLOT_SIZE (WORLD_COMMAND_VIEWS * WORLD_COMMAND_RANGE_SIZE)
 #define WORLD_OBJECT_SLOT_SIZE ((u64)RENDER_OBJECT_MAX_COUNT * sizeof(GPU_CULL_OBJECT))
+// Storage buffer ranges have to start at a multiple of 256 bytes.
+#define WORLD_VISIBILITY_SLOT_SIZE ((sizeof(GPU_CULL_VISIBILITY) + 255u) & ~(u64)255u)
+STATIC_ASSERT(RENDER_OBJECT_MAX_COUNT <= GPU_CULL_MAX_OBJECTS, "The culling shaders can't take that many objects.");
 // Changed objects closer together than this are uploaded as one range.
 #define WORLD_UPLOAD_GAP 16u
 
@@ -60,10 +63,10 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     RENDER_BUFFER cull_uniform_buf;
     RENDER_BUFFER cull_objects_ssbo;
     RENDER_BUFFER commands_buf;
+    RENDER_BUFFER visibility_buf;  // GPU_CULL_VISIBILITY per slot, written by the GPU
     u32 slot_count;
     u64 slot_objects_revision[WORLD_MAX_SHADOW_TARGETS];
-    u64 slot_commands_revision[WORLD_MAX_SHADOW_TARGETS];
-    b8 slot_commands_mdi[WORLD_MAX_SHADOW_TARGETS];
+    u64 slot_commands_revision[WORLD_MAX_SHADOW_TARGETS];  // of the solo commands; 0 when others have replaced them
 
     // CPU copies of what goes into the buffers, kept in step with the scene's object list.
     const RENDER_OBJECT_LIST* synced_list;
@@ -293,6 +296,7 @@ static void world_objects_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
     world_buffer_destroy(&data->cull_uniform_buf);
     world_buffer_destroy(&data->cull_objects_ssbo);
     world_buffer_destroy(&data->commands_buf);
+    world_buffer_destroy(&data->visibility_buf);
     void** arrays[] = {
         (void**)&data->mdi_objects,
         (void**)&data->cull_objects,
@@ -329,7 +333,8 @@ static void world_objects_create(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
 
     data->gpu_cull_ready = gpu_driven_culler_create(&data->gpu_culler) &&
                            world_buffer_create(RENDERBUFFER_TYPE_UNIFORM, (u64)WORLD_CULL_UNIFORM_STRIDE * data->slot_count, &data->cull_uniform_buf) &&
-                           world_buffer_create(RENDERBUFFER_TYPE_STORAGE, WORLD_OBJECT_SLOT_SIZE * data->slot_count, &data->cull_objects_ssbo);
+                           world_buffer_create(RENDERBUFFER_TYPE_STORAGE, WORLD_OBJECT_SLOT_SIZE * data->slot_count, &data->cull_objects_ssbo) &&
+                           world_buffer_create(RENDERBUFFER_TYPE_INDIRECT, WORLD_VISIBILITY_SLOT_SIZE * data->slot_count, &data->visibility_buf);
     if (data->gpu_cull_ready) {
         PRINT_INFO("GPU-driven compute culler ready (%u slots, max %u objects).", data->slot_count, RENDER_OBJECT_MAX_COUNT);
     } else {
@@ -372,7 +377,6 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
             cull->half_extents = object->half_extents;
             // Transparent objects are sorted and drawn by the CPU.
             cull->flags = GPU_CULL_OBJECT_FLAG_SHADOW | (object->transparent ? 0u : GPU_CULL_OBJECT_FLAG_CAMERA);
-            cull->pad = 0;
 
             RHI_DRAW_INDEXED_INDIRECT_COMMAND* solo = &data->solo_commands[i];
             yzero_memory(solo, sizeof(*solo));
@@ -384,6 +388,11 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
                 command->index_count = 0;
             }
             command->first_instance = i;
+            cull->index_count = command->index_count;
+            cull->first_index = command->first_index;
+            cull->vertex_offset = command->vertex_offset;
+            cull->pad0 = 0;
+            cull->pad1 = 0;
         }
         if (data->mdi_commands[i].index_count == 0) {
             data->all_support_mdi = false;
@@ -414,7 +423,8 @@ static b8 world_changed_range(const RENDER_VIEW_WORLD_INTERNAL_DATA* data, u32 c
     return true;
 }
 
-// Uploads what changed for GPU culling: bounding boxes, and draw commands with everything but the instance count.
+// Uploads what changed for GPU culling. For one draw call per object that includes the draw commands, with everything
+// but the instance count; with multi-draw, the GPU writes whole commands.
 static b8 world_objects_upload(RENDER_VIEW_WORLD_INTERNAL_DATA* data, u32 count, u32 slot, b8 use_mdi) {
     u32 start = 0, end = 0;
     if (data->slot_objects_revision[slot] != data->synced_revision) {
@@ -431,23 +441,17 @@ static b8 world_objects_upload(RENDER_VIEW_WORLD_INTERNAL_DATA* data, u32 count,
         data->slot_objects_revision[slot] = data->synced_revision;
     }
 
-    if (data->slot_commands_mdi[slot] != use_mdi) {
-        data->slot_commands_mdi[slot] = use_mdi;
+    if (use_mdi) {
         data->slot_commands_revision[slot] = 0;
-    }
-    if (data->slot_commands_revision[slot] != data->synced_revision) {
-        const RHI_DRAW_INDEXED_INDIRECT_COMMAND* commands = use_mdi ? data->mdi_commands : data->solo_commands;
-        u32 views = use_mdi ? WORLD_COMMAND_VIEWS : 1u;
+    } else if (data->slot_commands_revision[slot] != data->synced_revision) {
         start = 0;
         for (; world_changed_range(data, count, data->slot_commands_revision[slot], &start, &end); start = end) {
-            for (u32 v = 0; v < views; ++v) {
-                if (!renderer_renderbuffer_load_range(
-                        &data->commands_buf,
-                        slot * WORLD_COMMAND_SLOT_SIZE + v * WORLD_COMMAND_RANGE_SIZE + (u64)start * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
-                        (u64)(end - start) * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
-                        &commands[start])) {
-                    return false;
-                }
+            if (!renderer_renderbuffer_load_range(
+                    &data->commands_buf,
+                    slot * WORLD_COMMAND_SLOT_SIZE + (u64)start * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
+                    (u64)(end - start) * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
+                    &data->solo_commands[start])) {
+                return false;
             }
         }
         data->slot_commands_revision[slot] = data->synced_revision;
@@ -838,6 +842,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     u32 target_idx = (render_target_index < data->shadow_target_count) ? (u32)render_target_index : 0;
     u32 slot = (target_idx < data->slot_count) ? target_idx : 0;
     u64 commands_offset = slot * WORLD_COMMAND_SLOT_SIZE;
+    u64 visibility_offset = slot * WORLD_VISIBILITY_SLOT_SIZE;
 
     b8 draw_shadows = gfx.shadows_enabled && data->shadow_ready && object_count > 0;
     SHADOW_CASCADE_DATA cascades;
@@ -878,6 +883,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         uniform.object_count = object_count;
         uniform.view_count = gpu_cull_shadows ? WORLD_COMMAND_VIEWS : 1u;
         uniform.command_stride = RENDER_OBJECT_MAX_COUNT;
+        uniform.pack_commands = world_mdi ? 1u : 0u;
         if (gfx.hiz_occlusion_enabled && data->hiz_ready && data->hiz_history_valid) {
             uniform.hiz_enabled = 1u;
             uniform.hiz_slot_offset_floats = data->hiz_last_slot * GPU_HIZ_SLOT_FLOATS;
@@ -897,8 +903,10 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                        &data->cull_uniform_buf, uniform_offset,
                        &data->cull_objects_ssbo, slot * WORLD_OBJECT_SLOT_SIZE, WORLD_OBJECT_SLOT_SIZE,
                        &data->commands_buf, commands_offset, WORLD_COMMAND_SLOT_SIZE,
+                       &data->visibility_buf, visibility_offset,
                        data->hiz_ready ? &data->hiz_pyramid_ssbo : &data->cull_objects_ssbo,
-                       object_count);
+                       object_count,
+                       world_mdi);
     }
     gpu_cull_shadows = gpu_cull_shadows && gpu_cull;
 
@@ -907,7 +915,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         if (gpu_cull) {
             world_command_count = object_count;
         } else if (packet->opaque_indices) {
-            // These replace the GPU's commands in this slot, so it needs all of them again if GPU culling comes back.
+            // These replace the solo commands in this slot, so it needs all of them again if those come back.
             data->slot_commands_revision[slot] = 0;
             world_command_count = world_commands_upload(data, commands_offset, packet->opaque_indices, packet->opaque_count);
             world_mdi = world_command_count != INVALID_ID;
@@ -938,6 +946,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             batches[c].scissor = tile_scissors[c];
             batches[c].indirect_offset = commands_offset + (1u + c) * WORLD_COMMAND_RANGE_SIZE;
             batches[c].draw_count = object_count;
+            batches[c].count_offset = visibility_offset + (1u + c) * sizeof(u32);
             if (!gpu_cull_shadows) {
                 u32 casters = 0;
                 for (u32 i = 0; i < object_count; ++i) {
@@ -952,7 +961,12 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
 
         if (renderer_renderpass_begin(&data->shadow_pass, &data->shadow_pass.targets[target_idx])) {
             b8 shadow_mdi_drawn = shadow_mdi &&
-                                  renderer_mdi_shadow_draw(&data->shadow_pass, &data->commands_buf, batches, SHADOW_MAP_CASCADE_COUNT);
+                                  renderer_mdi_shadow_draw(
+                                      &data->shadow_pass,
+                                      &data->commands_buf,
+                                      gpu_cull_shadows ? &data->visibility_buf : 0,
+                                      batches,
+                                      SHADOW_MAP_CASCADE_COUNT);
 
             if (!shadow_mdi_drawn && shader_system_use_by_id(data->shadow_shader->id)) {
                 // Upload identity once so Vulkan's static global UBO is never overwritten mid-pass;
@@ -1092,7 +1106,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
                 &packet->view_position,
                 data->render_mode,
                 &mdi_globals);
-            mdi_drawn = renderer_mdi_world_draw(pass, &mdi_globals, &data->commands_buf, commands_offset, world_command_count);
+            mdi_drawn = renderer_mdi_world_draw(pass, &mdi_globals, &data->commands_buf, commands_offset, world_command_count, gpu_cull ? &data->visibility_buf : 0, visibility_offset);
         } else if (world_mdi) {
             mdi_drawn = true;  // Nothing opaque is in view.
         }

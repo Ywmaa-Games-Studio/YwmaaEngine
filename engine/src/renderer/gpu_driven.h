@@ -11,15 +11,28 @@
 
 // View 0 is the camera, the rest are shadow cascades.
 #define GPU_CULL_MAX_VIEWS 5u
+// The shaders have this number written in them as well.
+#define GPU_CULL_MAX_OBJECTS 4096u
 
 //START std430 / WGSL 16-byte-aligned structs
-/** @brief What the culling shader knows about an object (32 bytes). */
+/** @brief What the culling shaders know about an object (48 bytes). */
 typedef struct GPU_CULL_OBJECT {
     Vector3 center;  // world-space bounding box
     u32 flags;
     Vector3 half_extents;
-    u32 pad;
+    // Where the object's indices and vertices are in the shared buffers, for the commands the GPU writes.
+    u32 index_count;
+    u32 first_index;
+    i32 vertex_offset;
+    u32 pad0;
+    u32 pad1;
 } GPU_CULL_OBJECT;
+
+/** @brief What the culling shader leaves for the packing shader, and how many commands that one wrote (2592 bytes). */
+typedef struct GPU_CULL_VISIBILITY {
+    u32 draw_counts[8];                                           // per view; only GPU_CULL_MAX_VIEWS are used
+    u32 bits[GPU_CULL_MAX_VIEWS][GPU_CULL_MAX_OBJECTS / 32];  // one bit per object
+} GPU_CULL_VISIBILITY;
 
 /** @brief Hi-Z depth pyramid constants (256x128, 9 mips, 256-byte-aligned float slot). */
 #define GPU_HIZ_BASE_WIDTH  256u
@@ -40,7 +53,7 @@ typedef struct GPU_CULL_UNIFORM {
     u32 object_count;
     u32 view_count;
     u32 command_stride;  // commands from one view's range to the next
-    u32 pad0;
+    u32 pack_commands;   // 1: write only the visible commands, one after another; 0: set instance_count of existing ones
     // Occlusion culling, only for the camera view.
     u32 hiz_enabled;
     u32 hiz_slot_offset_floats;
@@ -60,15 +73,19 @@ YAPI b8 gpu_driven_aabb_in_planes(const Vector4 planes[6], Vector3 center, Vecto
 
 /**
  * @brief CPU reference for the culling shader, without occlusion culling.
- * Sets instance_count of out_commands[view * command_stride + object] to 1 if that view sees the object, otherwise 0.
+ * Each view's commands start at out_commands[view * command_stride].
+ * With pack_commands, the visible objects' commands come first, in object order, and the rest have no instances.
+ * Otherwise there is one command per object, and only instance_count is written: 1 if the view sees the object, else 0.
  *
- * @return How many commands were switched on.
+ * @param out_draw_counts Optional, how many objects each view sees (GPU_CULL_MAX_VIEWS values).
+ * @return How many objects are visible in all views together.
  */
-YAPI u32 gpu_driven_cull_cpu(const GPU_CULL_UNIFORM* uniform, const GPU_CULL_OBJECT* objects, RHI_DRAW_INDEXED_INDIRECT_COMMAND* out_commands);
+YAPI u32 gpu_driven_cull_cpu(const GPU_CULL_UNIFORM* uniform, const GPU_CULL_OBJECT* objects, RHI_DRAW_INDEXED_INDIRECT_COMMAND* out_commands, u32* out_draw_counts);
 
-/** @brief GPU compute culler holding the compiled backend compute pipeline. */
+/** @brief GPU compute culler holding the compiled backend compute pipelines. */
 typedef struct GPU_DRIVEN_CULLER {
     RHI_COMPUTE_PIPELINE pipeline;
+    RHI_COMPUTE_PIPELINE pack_pipeline;
     b8 initialized;
 } GPU_DRIVEN_CULLER;
 
@@ -76,7 +93,8 @@ YAPI b8 gpu_driven_culler_create(GPU_DRIVEN_CULLER* out_culler);
 YAPI void gpu_driven_culler_destroy(GPU_DRIVEN_CULLER* culler);
 
 /**
- * @brief Culls all objects for all views. Only writes instance_count, so the rest of the commands must already be there.
+ * @brief Culls all objects for all views, and writes their draw commands (see pack_commands in GPU_CULL_UNIFORM).
+ * With pack_commands, the number of commands per view is in GPU_CULL_VISIBILITY.draw_counts of visibility_buf.
  * Dispatch at most once per frame. hiz_ssbo must be a valid storage buffer even when occlusion culling is off.
  */
 YAPI b8 gpu_driven_culler_dispatch(
@@ -89,8 +107,11 @@ YAPI b8 gpu_driven_culler_dispatch(
     RENDER_BUFFER* indirect_buf,
     u64 indirect_offset,
     u64 indirect_size,
+    RENDER_BUFFER* visibility_buf,
+    u64 visibility_offset,
     RENDER_BUFFER* hiz_ssbo,
-    u32 object_count);
+    u32 object_count,
+    b8 pack_commands);
 
 /** @brief Two-dispatch compute Hi-Z depth pyramid builder (Mips 0..4 then Mips 5..8). */
 typedef struct GPU_HIZ_BUILDER {

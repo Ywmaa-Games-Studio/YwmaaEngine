@@ -1793,7 +1793,9 @@ b8 renderer_mdi_world_draw(
     const RHI_MDI_WORLD_GLOBALS* globals,
     RENDER_BUFFER* indirect_buffer,
     u64 indirect_offset,
-    u32 draw_count) {
+    u32 draw_count,
+    RENDER_BUFFER* count_buffer,
+    u64 count_offset) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr || !state_ptr->device_initialized || !pass || !globals || !indirect_buffer || draw_count == 0) {
         return false;
@@ -1808,7 +1810,7 @@ b8 renderer_mdi_world_draw(
     if (!renderer_geometry_bind_shared_buffers()) {
         return false;
     }
-    b8 ok = state_ptr->plugin.mdi_world_draw(&state_ptr->plugin, pass, globals, indirect_buffer, indirect_offset, draw_count);
+    b8 ok = state_ptr->plugin.mdi_world_draw(&state_ptr->plugin, pass, globals, indirect_buffer, indirect_offset, draw_count, count_buffer, count_offset);
     if (ok) {
         state_ptr->current_frame_stats.draw_calls += 1;
         state_ptr->current_frame_stats.indexed_draw_calls += 1;
@@ -1819,6 +1821,7 @@ b8 renderer_mdi_world_draw(
 b8 renderer_mdi_shadow_draw(
     RENDERPASS* pass,
     RENDER_BUFFER* indirect_buffer,
+    RENDER_BUFFER* count_buffer,
     const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
     u32 cascade_count) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
@@ -1835,7 +1838,7 @@ b8 renderer_mdi_shadow_draw(
     if (!renderer_geometry_bind_shared_buffers()) {
         return false;
     }
-    b8 ok = state_ptr->plugin.mdi_shadow_draw(&state_ptr->plugin, pass, indirect_buffer, cascades, cascade_count);
+    b8 ok = state_ptr->plugin.mdi_shadow_draw(&state_ptr->plugin, pass, indirect_buffer, count_buffer, cascades, cascade_count);
     if (ok) {
         for (u32 c = 0; c < cascade_count; ++c) {
             if (cascades[c].draw_count > 0) {

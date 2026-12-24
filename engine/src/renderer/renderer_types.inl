@@ -287,6 +287,7 @@ typedef struct RHI_MDI_SHADOW_CASCADE_BATCH {
     Vector4 scissor;
     u64 indirect_offset;
     u32 draw_count;
+    u64 count_offset;  // where the number of draws is, if the draw call gets a count buffer
 } RHI_MDI_SHADOW_CASCADE_BATCH;
 
 typedef enum E_RENDERER_CONFIG_FLAG_BITS {
@@ -829,11 +830,15 @@ typedef struct RENDERER_PLUGIN {
      */
     b8 (*mdi_objects_update)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision);
 
-    /** @brief Optional bindless Multi-Draw Indirect opaque world draw (Vulkan fast path). */
-    b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, RENDER_BUFFER* indirect_buffer, u64 indirect_offset, u32 draw_count);
+    /**
+     * @brief Optional bindless Multi-Draw Indirect opaque world draw (Vulkan fast path).
+     * With count_buffer, the GPU reads the number of draws from it, up to draw_count. Without device support for that,
+     * all draw_count commands run, so unused ones must have no instances.
+     */
+    b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, RENDER_BUFFER* indirect_buffer, u64 indirect_offset, u32 draw_count, RENDER_BUFFER* count_buffer, u64 count_offset);
 
-    /** @brief Optional Multi-Draw Indirect 4-cascade shadow atlas pass (Vulkan fast path). */
-    b8 (*mdi_shadow_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_BUFFER* indirect_buffer, const RHI_MDI_SHADOW_CASCADE_BATCH* cascades, u32 cascade_count);
+    /** @brief Optional Multi-Draw Indirect 4-cascade shadow atlas pass (Vulkan fast path). count_buffer as above. */
+    b8 (*mdi_shadow_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_BUFFER* indirect_buffer, RENDER_BUFFER* count_buffer, const RHI_MDI_SHADOW_CASCADE_BATCH* cascades, u32 cascade_count);
 
     /** @brief Optional GPU-driven instanced cube stress draw (Vulkan & WebGPU). */
     b8 (*instanced_cubes_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const void* draw_ubo_data, u64 draw_ubo_size, RENDER_BUFFER* instances_ssbo, RENDER_BUFFER* visible_indices_ssbo, RENDER_BUFFER* indirect_buffer, u64 indirect_offset);

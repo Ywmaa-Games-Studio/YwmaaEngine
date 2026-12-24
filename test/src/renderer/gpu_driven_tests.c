@@ -12,7 +12,8 @@
 
 static u8 test_gpu_driven_struct_alignment(void) {
     expect_should_be(20, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
-    expect_should_be(32, sizeof(GPU_CULL_OBJECT));
+    expect_should_be(48, sizeof(GPU_CULL_OBJECT));
+    expect_should_be(2592, sizeof(GPU_CULL_VISIBILITY));
     expect_should_be(576, sizeof(GPU_CULL_UNIFORM));
     expect_should_be(0, sizeof(GPU_CULL_UNIFORM) % 16);
     expect_should_be(192, sizeof(GPU_CUBE_CULL_UNIFORM));
@@ -32,10 +33,10 @@ static u8 test_gpu_driven_cull_cpu(void) {
     const Vector3 one = {{{1.0f, 1.0f, 1.0f}}};
     const u32 both = GPU_CULL_OBJECT_FLAG_CAMERA | GPU_CULL_OBJECT_FLAG_SHADOW;
     GPU_CULL_OBJECT objects[4] = {
-        {{{{0.0f, 0.0f, -10.0f}}}, both, one, 0},                         // in front
-        {{{{0.0f, 0.0f, 15.0f}}}, both, one, 0},                          // behind the camera
-        {{{{50.0f, 0.0f, -10.0f}}}, both, one, 0},                        // far to the right
-        {{{{2.0f, 1.0f, -20.0f}}}, GPU_CULL_OBJECT_FLAG_SHADOW, one, 0},  // in front, but only casts shadows
+        {{{{0.0f, 0.0f, -10.0f}}}, both, one, 30, 100, -5},                         // in front
+        {{{{0.0f, 0.0f, 15.0f}}}, both, one, 33, 200, 6},                          // behind the camera
+        {{{{50.0f, 0.0f, -10.0f}}}, both, one, 36, 300, 7},                        // far to the right
+        {{{{2.0f, 1.0f, -20.0f}}}, GPU_CULL_OBJECT_FLAG_SHADOW, one, 39, 400, 8},  // in front, but only casts shadows
     };
 
     GPU_CULL_UNIFORM uniform = {0};
@@ -54,12 +55,29 @@ static u8 test_gpu_driven_cull_cpu(void) {
         commands[i].index_count = 36;
         commands[i].instance_count = 7;
     }
-    expect_should_be(4, gpu_driven_cull_cpu(&uniform, objects, commands));
+    expect_should_be(4, gpu_driven_cull_cpu(&uniform, objects, commands, 0));
     const u32 expected[10] = {1, 0, 0, 0, 7, 1, 1, 0, 1, 7};  // 7: not a command of any object
     for (u32 i = 0; i < 10; ++i) {
         expect_should_be(expected[i], commands[i].instance_count);
         expect_should_be(36, commands[i].index_count);
     }
+
+    // Packed: only the visible objects, in order, then commands without instances.
+    u32 counts[GPU_CULL_MAX_VIEWS] = {9, 9, 9, 9, 9};
+    uniform.pack_commands = 1;
+    expect_should_be(4, gpu_driven_cull_cpu(&uniform, objects, commands, counts));
+    expect_should_be(1, counts[0]);
+    expect_should_be(3, counts[1]);
+    expect_should_be(9, counts[2]);
+    const u32 packed[10] = {1, 0, 0, 0, 7, 1, 1, 1, 0, 7};
+    for (u32 i = 0; i < 10; ++i) {
+        expect_should_be(packed[i], commands[i].instance_count);
+    }
+    expect_should_be(30, commands[0].index_count);
+    expect_should_be(3, commands[7].first_instance);
+    expect_should_be(39, commands[7].index_count);
+    expect_should_be(400, commands[7].first_index);
+    expect_should_be(8, commands[7].vertex_offset);
     return true;
 }
 

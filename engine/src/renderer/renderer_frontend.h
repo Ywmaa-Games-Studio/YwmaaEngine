@@ -162,20 +162,26 @@ YAPI b8 renderer_mdi_objects_update(RENDERPASS* pass, const RHI_MDI_OBJECT* obje
 
 /**
  * @brief Issues a single bindless Multi-Draw Indirect call for opaque world objects (optional fast path).
+ *
+ * @param count_buffer Optional: the GPU reads the number of draws from it, up to draw_count. Devices that can't do that
+ * run all draw_count commands, so the unused ones must have no instances.
  */
 YAPI b8 renderer_mdi_world_draw(
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,
     RENDER_BUFFER* indirect_buffer,
     u64 indirect_offset,
-    u32 draw_count);
+    u32 draw_count,
+    RENDER_BUFFER* count_buffer,
+    u64 count_offset);
 
 /**
- * @brief Issues one Multi-Draw Indirect call per shadow cascade (optional fast path).
+ * @brief Issues one Multi-Draw Indirect call per shadow cascade (optional fast path). count_buffer works as above.
  */
 YAPI b8 renderer_mdi_shadow_draw(
     RENDERPASS* pass,
     RENDER_BUFFER* indirect_buffer,
+    RENDER_BUFFER* count_buffer,
     const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
     u32 cascade_count);
 

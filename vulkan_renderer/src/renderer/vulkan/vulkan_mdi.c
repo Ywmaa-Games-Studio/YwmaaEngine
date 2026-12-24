@@ -557,13 +557,36 @@ b8 vulkan_renderer_mdi_objects_update(RENDERER_PLUGIN* plugin, RENDERPASS* pass,
     return true;
 }
 
+// With count_buffer, the GPU reads the number of draws from it, up to draw_count.
+static void vulkan_mdi_draw(
+    VULKAN_CONTEXT* context,
+    VkCommandBuffer cmd,
+    RENDER_BUFFER* indirect_buffer,
+    u64 indirect_offset,
+    u32 draw_count,
+    RENDER_BUFFER* count_buffer,
+    u64 count_offset) {
+    const u32 stride = sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND);
+    VkBuffer indirect_vk = ((VULKAN_BUFFER*)indirect_buffer->internal_data)->handle;
+    // The same function: part of Vulkan 1.2, an extension before that.
+    PFN_vkCmdDrawIndexedIndirectCount draw_with_count = vkCmdDrawIndexedIndirectCount ? vkCmdDrawIndexedIndirectCount : vkCmdDrawIndexedIndirectCountKHR;
+    if (count_buffer && count_buffer->internal_data && context->device.supports_draw_indirect_count && draw_with_count) {
+        VkBuffer count_vk = ((VULKAN_BUFFER*)count_buffer->internal_data)->handle;
+        draw_with_count(cmd, indirect_vk, indirect_offset, count_vk, count_offset, draw_count, stride);
+    } else {
+        vkCmdDrawIndexedIndirect(cmd, indirect_vk, indirect_offset, draw_count, stride);
+    }
+}
+
 b8 vulkan_renderer_mdi_world_draw(
     RENDERER_PLUGIN* plugin,
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,
     RENDER_BUFFER* indirect_buffer,
     u64 indirect_offset,
-    u32 draw_count) {
+    u32 draw_count,
+    RENDER_BUFFER* count_buffer,
+    u64 count_offset) {
     if (!plugin || !pass || !pass->internal_data || !globals || draw_count == 0 || !indirect_buffer || !indirect_buffer->internal_data) {
         return false;
     }
@@ -678,8 +701,7 @@ b8 vulkan_renderer_mdi_world_draw(
     VkDescriptorSet sets[2] = {global_set, state->bindless_set};
     vkCmdBindDescriptorSets(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->pipeline.pipeline_layout, 0, 2, sets, 0, 0);
 
-    VkBuffer indirect_vk = ((VULKAN_BUFFER*)indirect_buffer->internal_data)->handle;
-    vkCmdDrawIndexedIndirect(cmd->handle, indirect_vk, indirect_offset, draw_count, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
+    vulkan_mdi_draw(context, cmd->handle, indirect_buffer, indirect_offset, draw_count, count_buffer, count_offset);
 
     // Invalidate cached regular-shader state so subsequent transparent/fallback draws rebind cleanly.
     context->bound_pipeline = VK_NULL_HANDLE;
@@ -811,6 +833,7 @@ b8 vulkan_renderer_mdi_shadow_draw(
     RENDERER_PLUGIN* plugin,
     RENDERPASS* pass,
     RENDER_BUFFER* indirect_buffer,
+    RENDER_BUFFER* count_buffer,
     const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
     u32 cascade_count) {
     if (!plugin || !pass || !pass->internal_data || !indirect_buffer || !indirect_buffer->internal_data || !cascades || cascade_count == 0) {
@@ -849,7 +872,6 @@ b8 vulkan_renderer_mdi_shadow_draw(
     vkCmdBindPipeline(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->shadow_pipeline.handle);
     vkCmdBindDescriptorSets(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->shadow_pipeline.pipeline_layout, 0, 1, &dst_set, 0, 0);
 
-    VkBuffer indirect_vk = ((VULKAN_BUFFER*)indirect_buffer->internal_data)->handle;
     for (u32 c = 0; c < cascade_count; ++c) {
         if (cascades[c].draw_count == 0) {
             continue;
@@ -873,12 +895,14 @@ b8 vulkan_renderer_mdi_shadow_draw(
             0,
             sizeof(Matrice4),
             &cascades[c].light_space);
-        vkCmdDrawIndexedIndirect(
+        vulkan_mdi_draw(
+            context,
             cmd->handle,
-            indirect_vk,
+            indirect_buffer,
             cascades[c].indirect_offset,
             cascades[c].draw_count,
-            sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
+            count_buffer,
+            cascades[c].count_offset);
     }
 
     context->bound_pipeline = VK_NULL_HANDLE;

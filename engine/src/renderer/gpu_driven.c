@@ -27,19 +27,33 @@ b8 gpu_driven_aabb_in_planes(const Vector4 planes[6], Vector3 center, Vector3 ha
     return true;
 }
 
-u32 gpu_driven_cull_cpu(const GPU_CULL_UNIFORM* uniform, const GPU_CULL_OBJECT* objects, RHI_DRAW_INDEXED_INDIRECT_COMMAND* out_commands) {
+u32 gpu_driven_cull_cpu(const GPU_CULL_UNIFORM* uniform, const GPU_CULL_OBJECT* objects, RHI_DRAW_INDEXED_INDIRECT_COMMAND* out_commands, u32* out_draw_counts) {
     if (!uniform || !objects || !out_commands) {
         return 0;
     }
     u32 total_visible = 0;
     for (u32 view = 0; view < uniform->view_count && view < GPU_CULL_MAX_VIEWS; ++view) {
         u32 flag = view == 0 ? GPU_CULL_OBJECT_FLAG_CAMERA : GPU_CULL_OBJECT_FLAG_SHADOW;
+        RHI_DRAW_INDEXED_INDIRECT_COMMAND* commands = &out_commands[view * uniform->command_stride];
+        u32 view_visible = 0;
         for (u32 i = 0; i < uniform->object_count; ++i) {
             b8 visible = (objects[i].flags & flag) != 0 &&
                          gpu_driven_aabb_in_planes(&uniform->planes[view * 6], objects[i].center, objects[i].half_extents);
-            out_commands[view * uniform->command_stride + i].instance_count = visible ? 1u : 0u;
-            total_visible += visible ? 1u : 0u;
+            if (!uniform->pack_commands) {
+                commands[i].instance_count = visible ? 1u : 0u;
+            } else if (visible) {
+                commands[view_visible] = (RHI_DRAW_INDEXED_INDIRECT_COMMAND){
+                    objects[i].index_count, 1u, objects[i].first_index, objects[i].vertex_offset, i};
+            }
+            view_visible += visible ? 1u : 0u;
         }
+        for (u32 i = view_visible; uniform->pack_commands && i < uniform->object_count; ++i) {
+            commands[i].instance_count = 0;
+        }
+        if (out_draw_counts) {
+            out_draw_counts[view] = view_visible;
+        }
+        total_visible += view_visible;
     }
     return total_visible;
 }
@@ -51,13 +65,14 @@ b8 gpu_driven_culler_create(GPU_DRIVEN_CULLER* out_culler) {
         return false;
     }
     out_culler->pipeline.id = RHI_HANDLE_INVALID_ID;
+    out_culler->pack_pipeline.id = RHI_HANDLE_INVALID_ID;
     out_culler->initialized = false;
 
     RHI_COMPUTE_PIPELINE_DESC desc = {0};
     desc.name = "gpu_driven_cull";
     desc.shader_path_base = "shaders/builtin.cull.compute";
     desc.entry_point = "main";
-    desc.binding_count = 4;
+    desc.binding_count = 5;
     desc.bindings[0].binding = 0;
     desc.bindings[0].type = RHI_COMPUTE_BINDING_UNIFORM_BUFFER;
     desc.bindings[1].binding = 1;
@@ -66,9 +81,22 @@ b8 gpu_driven_culler_create(GPU_DRIVEN_CULLER* out_culler) {
     desc.bindings[2].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
     desc.bindings[3].binding = 3;
     desc.bindings[3].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ;
+    desc.bindings[4].binding = 4;
+    desc.bindings[4].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
 
     out_culler->pipeline = renderer_compute_pipeline_create(&desc);
     if (!RHI_HANDLE_IS_VALID(out_culler->pipeline)) {
+        return false;
+    }
+
+    desc.name = "gpu_driven_cull_pack";
+    desc.shader_path_base = "shaders/builtin.cull_pack.compute";
+    desc.binding_count = 4;
+    desc.bindings[3].type = RHI_COMPUTE_BINDING_STORAGE_BUFFER_READ_WRITE;
+    out_culler->pack_pipeline = renderer_compute_pipeline_create(&desc);
+    if (!RHI_HANDLE_IS_VALID(out_culler->pack_pipeline)) {
+        renderer_compute_pipeline_destroy(out_culler->pipeline);
+        out_culler->pipeline.id = RHI_HANDLE_INVALID_ID;
         return false;
     }
     out_culler->initialized = true;
@@ -79,10 +107,12 @@ void gpu_driven_culler_destroy(GPU_DRIVEN_CULLER* culler) {
     if (!culler) {
         return;
     }
-    if (culler->initialized && RHI_HANDLE_IS_VALID(culler->pipeline)) {
+    if (culler->initialized) {
         renderer_compute_pipeline_destroy(culler->pipeline);
+        renderer_compute_pipeline_destroy(culler->pack_pipeline);
     }
     culler->pipeline.id = RHI_HANDLE_INVALID_ID;
+    culler->pack_pipeline.id = RHI_HANDLE_INVALID_ID;
     culler->initialized = false;
 }
 
@@ -96,26 +126,38 @@ b8 gpu_driven_culler_dispatch(
     RENDER_BUFFER* indirect_buf,
     u64 indirect_offset,
     u64 indirect_size,
+    RENDER_BUFFER* visibility_buf,
+    u64 visibility_offset,
     RENDER_BUFFER* hiz_ssbo,
-    u32 object_count) {
-    if (!culler || !culler->initialized || !RHI_HANDLE_IS_VALID(culler->pipeline)) {
+    u32 object_count,
+    b8 pack_commands) {
+    if (!culler || !culler->initialized || object_count > GPU_CULL_MAX_OBJECTS) {
         return false;
     }
-    if (!uniform_buf || !objects_ssbo || !indirect_buf || !hiz_ssbo) {
+    if (!uniform_buf || !objects_ssbo || !indirect_buf || !visibility_buf || !hiz_ssbo) {
         return false;
     }
     if (object_count == 0) {
         return true;
     }
 
-    RHI_COMPUTE_BINDING bindings[4] = {
+    RHI_COMPUTE_BINDING bindings[5] = {
         {0, uniform_buf, uniform_offset, sizeof(GPU_CULL_UNIFORM), 0},
         {1, objects_ssbo, objects_offset, objects_size, 0},
         {2, indirect_buf, indirect_offset, indirect_size, 0},
         {3, hiz_ssbo, 0, 0, 0},
+        {4, visibility_buf, visibility_offset, sizeof(GPU_CULL_VISIBILITY), 0},
     };
     u32 groups_x = (object_count + GPU_DRIVEN_CULL_WORKGROUP_SIZE - 1u) / GPU_DRIVEN_CULL_WORKGROUP_SIZE;
-    return renderer_compute_dispatch(culler->pipeline, bindings, 4, groups_x, 1, 1);
+    if (!renderer_compute_dispatch(culler->pipeline, bindings, 5, groups_x, 1, 1)) {
+        return false;
+    }
+    if (!pack_commands) {
+        return true;
+    }
+    bindings[3] = bindings[4];
+    bindings[3].binding = 3;
+    return renderer_compute_dispatch(culler->pack_pipeline, bindings, 4, groups_x, 1, 1);
 }
 
 b8 gpu_hiz_builder_create(GPU_HIZ_BUILDER* out_builder) {

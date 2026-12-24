@@ -714,6 +714,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         flags |= (u32)box->layout.float_x << UI_HTML_FLAGS_FLOAT_X_SHIFT | (u32)box->layout.float_y << UI_HTML_FLAGS_FLOAT_Y_SHIFT;
     }
     if (box->flags & UI_BOX_FLAG_TABS) flags |= UI_HTML_FLAG_TABS;
+    if (box->flags & UI_BOX_FLAG_ZOOM) flags |= UI_HTML_FLAG_ZOOM;
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
         command_words(state, words, 3);
@@ -836,6 +837,7 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
             switch (type) {
                 case UI_HTML_EVENT_CLICK: ui_event_click(id); break;
                 case UI_HTML_EVENT_FOCUS: ui_focus_set(id); break;
+                case UI_HTML_EVENT_ZOOM_OVER: ui_event_zoom_over(id); break;
                 case UI_HTML_EVENT_PRESS:
                     if (length >= 8) {
                         Vector2 point = {0};

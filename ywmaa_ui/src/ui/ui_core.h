@@ -210,6 +210,8 @@ typedef struct UI_CONTEXT {
     E_UI_CURSOR cursor;
     b8 pointer_cancelled;  // by ui_pointer_cancel, until the next ui_begin_frame
     UI_ID hot_id;      // topmost clickable box under the pointer
+    UI_ID zoom_id;     // the UI_BOX_FLAG_ZOOM box under the pointer
+    UI_ID pending_zoom_id;  // the same for HTML, reported with each zoom
     UI_ID active_id;   // pressed on, until the pointer is released
     UI_ID clicked_id;  // released over the box it was pressed on, this frame
     b8 press_started;  // the pointer went down this frame
@@ -516,6 +518,8 @@ YAPI b8 ui_box_external_pointer(const UI_BOX* box, UI_EXTERNAL_POINTER* out_poin
 YAPI void ui_event_rect(UI_ID id, UI_RECT rect);
 // Mouse wheel delta reported by a backend (HTML wheel over draggable/zoomable widgets).
 YAPI void ui_event_wheel(f32 delta);
+// The UI_BOX_FLAG_ZOOM box that the next frame's wheel or pinch is over, reported by a backend.
+YAPI void ui_event_zoom_over(UI_ID id);
 // Core-owned drag and drop with typed payloads.
 YAPI b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label);
 YAPI b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id);
@@ -616,6 +620,9 @@ YAPI b8 ui_scrollbar_get(const UI_BOX* box, E_UI_AXIS axis, UI_SCROLLBAR* out_sc
 YAPI UI_ID ui_capture_get(void);
 YAPI void ui_capture_set(UI_ID id);
 YAPI Vector2 ui_box_local_pointer(const UI_BOX* box);
+// Whether the user zooms this UI_BOX_FLAG_ZOOM box this frame, by touchpad pinch or wheel, around
+// ui_box_local_pointer. out_factor: 2 is twice as large.
+YAPI b8 ui_box_zoom(const UI_BOX* box, f32* out_factor);
 // Undo edit lifecycle (one slider drag or text edit session = one undo step).
 YAPI void ui_edit_begin(UI_ID id);
 YAPI void ui_edit_commit(UI_ID id);

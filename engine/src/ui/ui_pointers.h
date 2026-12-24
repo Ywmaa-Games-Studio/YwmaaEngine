@@ -35,7 +35,8 @@ YAPI void ui_pointers_touch_pressed(UI_POINTERS* pointers, u32 id, Vector2 posit
 /**
  * @brief Reads the current input state (input/input.h), once per frame.
  * @param wheel steps since the last frame, right and up positive.
+ * @param zoom what touchpad pinches zoomed since the last frame, 0 for no pinch.
  * @param buttons_latched mouse buttons pressed since the last frame, so a press and release inside one frame still clicks.
  * @return how many of out_pointers were filled in.
  */
-YAPI u32 ui_pointers_collect(UI_POINTERS* pointers, Vector2 wheel, const b8 buttons_latched[BUTTON_MAX_BUTTONS], UI_POINTER out_pointers[UI_POINTERS_MAX]);
+YAPI u32 ui_pointers_collect(UI_POINTERS* pointers, Vector2 wheel, f32 zoom, const b8 buttons_latched[BUTTON_MAX_BUTTONS], UI_POINTER out_pointers[UI_POINTERS_MAX]);

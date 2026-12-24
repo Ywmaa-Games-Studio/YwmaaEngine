@@ -9,6 +9,8 @@
 #define UI_DEFAULT_MAX_BOXES 4096
 #define UI_DEFAULT_FRAME_MEMORY (1024 * 1024)
 #define UI_DEFAULT_PASTE_CAPACITY (64 * 1024)
+#define UI_ZOOM_STEP 1.12f     // per wheel step
+#define UI_ZOOM_MAX_STEPS 8.0f  // per frame
 #define UI_SCROLL_STEP 48.0f    // UI units per wheel step
 #define UI_NAV_SCROLL_SPEED 900.0f  // UI units per second, with the stick all the way
 #define UI_TOUCH_SCROLL_START 10.0f  // UI units a finger moves before a press becomes a scroll
@@ -899,6 +901,12 @@ static void interaction_update(UI_CONTEXT* context) {
         }
         if (context->boxes[b].flags & UI_BOX_FLAG_POPUP) break;
     }
+    context->zoom_id = context->pending_zoom_id;
+    context->pending_zoom_id = UI_ID_NONE;
+    for (u32 b = top; b != UI_INDEX_NONE && context->zoom_id == UI_ID_NONE; b = context->boxes[b].parent) {
+        if (context->boxes[b].flags & UI_BOX_FLAG_ZOOM) context->zoom_id = context->boxes[b].id;
+        if (context->boxes[b].flags & UI_BOX_FLAG_POPUP) break;
+    }
 
     if (context->pointer.scroll.x != 0.0f || context->pointer.scroll.y != 0.0f) {
         b8 scrolled_x = context->pointer.scroll.x == 0.0f, scrolled_y = context->pointer.scroll.y == 0.0f;
@@ -1119,6 +1127,7 @@ static void pointer_choose(UI_CONTEXT* context) {
     } else {
         context->pointer.buttons = 0;
         context->pointer.scroll = (Vector2){{{0.0f, 0.0f}}};
+        context->pointer.zoom = 0.0f;
     }
     context->pointer_down = (context->pointer.buttons & UI_POINTER_BUTTON_LEFT) != 0;
     context->pointers_held_count = 0;
@@ -1369,6 +1378,27 @@ void ui_event_wheel(f32 delta) {
     UI_CONTEXT* context = g_ui_context;
     if (!context) return;
     context->pending_wheel += delta;
+}
+
+void ui_event_zoom_over(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->pending_zoom_id = id;
+}
+
+b8 ui_box_zoom(const UI_BOX* box, f32* out_factor) {
+    const UI_CONTEXT* context = g_ui_context;
+    if (out_factor) *out_factor = 1.0f;
+    if (!context || !box || box->id == UI_ID_NONE || box->id != context->zoom_id) return false;
+    f32 factor = context->pointer.zoom > 0.0f ? context->pointer.zoom : 1.0f;
+    const f32 scroll = context->pointer.scroll.y;
+    f32 steps = scroll < 0.0f ? -scroll : scroll;
+    if (steps > UI_ZOOM_MAX_STEPS) steps = UI_ZOOM_MAX_STEPS;
+    f32 wheel = 1.0f;
+    for (; steps >= 1.0f; steps -= 1.0f) wheel *= UI_ZOOM_STEP;
+    wheel *= 1.0f + (UI_ZOOM_STEP - 1.0f) * steps;  // touchpads scroll by parts of a step
+    factor = scroll < 0.0f ? factor / wheel : factor * wheel;
+    if (out_factor) *out_factor = factor;
+    return factor != 1.0f;
 }
 
 b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label) {

@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 7
+#define UI_PLUGIN_API_VERSION 8
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -36,6 +36,7 @@ typedef struct UI_POINTER {
     Vector2 position;
     u32 buttons;     // held down: E_UI_POINTER_BUTTON
     Vector2 scroll;  // wheel steps this frame, with fractions; positive y moves the content down, positive x moves it right
+    f32 zoom;        // how much a touchpad pinch zooms this frame: 2 is twice as large. 0: no pinch
 } UI_POINTER;
 
 typedef enum E_UI_FRAME_MODIFIER {

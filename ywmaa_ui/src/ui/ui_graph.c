@@ -41,7 +41,7 @@ void ui_graph_init(UI_GRAPH_STATE* state) {
 
 UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 height) {
     UI_CONTEXT* context = ui_context_get_current();
-    UI_BOX* box = ui_box_begin(label, UI_BOX_FLAG_CLIP | UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
+    UI_BOX* box = ui_box_begin(label, UI_BOX_FLAG_CLIP | UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_ZOOM);
     if (!box) return 0;
     box->size[UI_AXIS_X] = width > 0.0f ? UI_FIXED(width) : UI_GROW(1);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
@@ -116,28 +116,15 @@ UI_BOX* ui_graph_begin(const char* label, UI_GRAPH_STATE* state, f32 width, f32 
             state->panning = false;
         }
 
-        // Zoom via wheel when pointer is inside the graph (works on both RENDERED and HTML).
-        if (context->pointer.scroll.y != 0.0f) {
-            b8 over_graph = context->pointer.position.x >= box->rect.x &&
-                            context->pointer.position.x <= box->rect.x + box->rect.w &&
-                            context->pointer.position.y >= box->rect.y &&
-                            context->pointer.position.y <= box->rect.y + box->rect.h;
-            if (over_graph) {
-                f32 old_zoom = state->zoom;
-                f32 steps = context->pointer.scroll.y;
-                f32 abs_steps = abs_f32(steps);
-                if (abs_steps > 8.0f) abs_steps = 8.0f;
-                f32 step_mul = steps > 0.0f ? 1.12f : (1.0f / 1.12f);
-                f32 factor = 1.0f;
-                for (f32 s = 0.0f; s < abs_steps; s += 1.0f) factor *= step_mul;
-                f32 next_zoom = old_zoom * factor;
-                if (next_zoom < UI_GRAPH_MIN_ZOOM) next_zoom = UI_GRAPH_MIN_ZOOM;
-                if (next_zoom > UI_GRAPH_MAX_ZOOM) next_zoom = UI_GRAPH_MAX_ZOOM;
-                Vector2 local = ui_box_local_pointer(box);
-                state->pan.x = local.x - (local.x - state->pan.x) * (next_zoom / old_zoom);
-                state->pan.y = local.y - (local.y - state->pan.y) * (next_zoom / old_zoom);
-                state->zoom = next_zoom;
-            }
+        f32 factor;
+        if (ui_box_zoom(box, &factor)) {
+            f32 next_zoom = state->zoom * factor;
+            if (next_zoom < UI_GRAPH_MIN_ZOOM) next_zoom = UI_GRAPH_MIN_ZOOM;
+            if (next_zoom > UI_GRAPH_MAX_ZOOM) next_zoom = UI_GRAPH_MAX_ZOOM;
+            Vector2 local = ui_box_local_pointer(box);  // what is under the pointer stays there
+            state->pan.x = local.x - (local.x - state->pan.x) * (next_zoom / state->zoom);
+            state->pan.y = local.y - (local.y - state->pan.y) * (next_zoom / state->zoom);
+            state->zoom = next_zoom;
         }
     }
     return box;

@@ -478,14 +478,17 @@ static void canvas_fit(i32 fallback_width, i32 fallback_height) {
 
 // Listened to on the window, so drags still track outside the canvas; positions are made
 // relative to the canvas. Returns EM_FALSE so HTML UI panels keep working normally.
+static void mouse_position_set(f64 client_x, f64 client_y) {
+    if (mouse_locked) return;
+    input_process_mouse_move((i32)((client_x - state_ptr->canvas_left) * state_ptr->pixel_ratio), (i32)((client_y - state_ptr->canvas_top) * state_ptr->pixel_ratio));
+}
+
 static EM_BOOL mouse_move_callback(int eventType, const EmscriptenMouseEvent *e, void *userData) {
     if (mouse_locked) {
         input_process_mouse_motion((f32)(e->movementX * state_ptr->pixel_ratio), (f32)(e->movementY * state_ptr->pixel_ratio));
         return EM_FALSE;
     }
-    f64 x = (e->clientX - state_ptr->canvas_left) * state_ptr->pixel_ratio;
-    f64 y = (e->clientY - state_ptr->canvas_top) * state_ptr->pixel_ratio;
-    input_process_mouse_move((i32)x, (i32)y);
+    mouse_position_set(e->clientX, e->clientY);
     return EM_FALSE;
 }
 
@@ -533,9 +536,10 @@ static bool touch_callback(int eventType, const EmscriptenTouchEvent* e, void* u
 
 //START Web touchpad pinch
 // Safari has its own events for it, which also tell the angle and the end. It sends them for
-// fingers on a screen too: those arrive as touches already.
+// fingers on a screen too: those arrive as touches already. Over HTML panels, web/ui_dom.js passes
+// on what is for a widget that zooms, by sending the same events to the canvas.
 EM_JS(void, web_pinch_init, (const char* selector), {
-    const pinch = Module["ywPinch"] = { queue: [], scale: 1, rotation: 0 };
+    const pinch = Module["ywPinch"] = { queue: [], scale: 1, rotation: 0, active: false };
     const canvas = document.querySelector(UTF8ToString(selector));
     if (!canvas || !("ongesturestart" in window)) return;
     const add = (type, e) => {
@@ -545,8 +549,9 @@ EM_JS(void, web_pinch_init, (const char* selector), {
             pinch.scale = 1;
             pinch.rotation = 0;
         }
+        pinch.active = type !== 2;
         const scale = e.scale > 0 ? e.scale : pinch.scale;
-        pinch.queue.push([type, scale / pinch.scale, e.rotation - pinch.rotation]);
+        pinch.queue.push([type, scale / pinch.scale, e.rotation - pinch.rotation, e.clientX, e.clientY]);
         pinch.scale = scale;
         pinch.rotation = e.rotation;
     };
@@ -556,19 +561,26 @@ EM_JS(void, web_pinch_init, (const char* selector), {
 })
 
 // The next event's type, or -1: none. The angle is in degrees, clockwise.
-EM_JS(int, web_pinch_take, (f64* out_scale, f64* out_rotation), {
+EM_JS(int, web_pinch_take, (f64* out_scale, f64* out_rotation, f64* out_x, f64* out_y), {
     const pinch = Module["ywPinch"];
     if (!pinch || !pinch.queue.length) return -1;
-    const [type, scale, rotation] = pinch.queue.shift();
+    const [type, scale, rotation, x, y] = pinch.queue.shift();
     HEAPF64[out_scale >> 3] = scale;
     HEAPF64[out_rotation >> 3] = rotation;
+    HEAPF64[out_x >> 3] = x;
+    HEAPF64[out_y >> 3] = y;
     return type;
 })
 
+EM_JS(int, web_pinch_is_active, (void), {
+    return Module["ywPinch"].active ? 1 : 0;
+})
+
 static void web_pinch_pump(void) {
-    f64 scale, rotation;
+    f64 scale, rotation, x, y;
     int type;
-    while ((type = web_pinch_take(&scale, &rotation)) >= 0) {
+    while ((type = web_pinch_take(&scale, &rotation, &x, &y)) >= 0) {
+        mouse_position_set(x, y);
         if (type == 0) input_process_touchpad_pinch_began();
         input_process_touchpad_pinch_moved(0.0f, 0.0f, (f32)scale, deg_to_rad((f32)rotation));
         if (type == 2) input_process_touchpad_pinch_ended(false);
@@ -577,9 +589,16 @@ static void web_pinch_pump(void) {
 }
 //END Web touchpad pinch
 
+// The real key. The engine doesn't hear of it while an HTML UI element has focus.
+static b8 control_held;
+
+// On the canvas. web/ui_dom.js also sends it what is for a widget that zooms in an HTML panel.
 static EM_BOOL wheel_callback(int eventType, const EmscriptenWheelEvent *e, void *userData) {
+    mouse_position_set(e->mouse.clientX, e->mouse.clientY);
     // Other browsers send a touchpad pinch as a wheel with Ctrl: 100 times the logarithm of the zoom.
-    if (e->deltaMode == DOM_DELTA_PIXEL && platform_pinch_is_wheel(e->mouse.ctrlKey)) {
+    if (e->deltaMode == DOM_DELTA_PIXEL && platform_pinch_is_wheel(e->mouse.ctrlKey && !control_held)) {
+        // Safari's own events come first, should it send both.
+        if (web_pinch_is_active()) return EM_TRUE;
         platform_pinch_zoomed(expf((f32)(-e->deltaY * 0.01)));
         return EM_TRUE;
     }
@@ -613,6 +632,7 @@ bool key_callback(int eventType, const EmscriptenKeyboardEvent *e, void *userDat
     int dom_pk_code = emscripten_compute_dom_pk_code(e->code);
     E_KEYS key = translate_keycode(dom_pk_code);
     b8 pressed = (eventType == EMSCRIPTEN_EVENT_KEYDOWN);
+    control_held = e->ctrlKey;
     // While an HTML UI element has focus, key presses are its (typing, Enter on a button).
     // Releases still go through, so no key stays held in the engine.
     if (pressed && web_ui_has_focus()) return 0;
@@ -637,6 +657,7 @@ bool key_callback(int eventType, const EmscriptenKeyboardEvent *e, void *userDat
 
 // The page lost focus (another window or tab): key releases won't reach it.
 static bool blur_callback(int eventType, const EmscriptenFocusEvent *e, void *userData) {
+    control_held = false;
     input_process_focus_lost();
     return false;
 }

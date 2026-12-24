@@ -8,6 +8,7 @@
 #include <string.h>
 #include <core/ymemory.h>
 #include <ui/ui_draw.h>
+#include <ui/ui_graph.h>
 #include <ui/ui_html.h>
 #include <ui/ui_paint.h>
 #include <ui/ui_widgets.h>
@@ -682,6 +683,57 @@ u8 ui_html_viewport_rect_sync() {
     return true;
 }
 
+// Two graphs, and what the engine sees of the mouse.
+static void html_graphs_frame(UI_GRAPH_STATE graphs[2], UI_BOX* boxes[2], f32 zoom) {
+    TEST_POINTER pointer = {.pointer_present = true, .pointer = {{{110.0f, 70.0f}}}, .zoom = zoom};
+    test_pointer_set(&pointer);
+    ui_begin_frame(800, 600);
+    ui_panel_begin("p", 0);
+    boxes[0] = ui_graph_begin("first", &graphs[0], 320, 200);
+    ui_graph_end();
+    boxes[1] = ui_graph_begin("second", &graphs[1], 320, 200);
+    ui_graph_end();
+    ui_panel_end();
+    ui_end_frame();
+}
+
+u8 ui_html_zoom() {
+    html_begin();
+    UI_GRAPH_STATE graphs[2];
+    UI_BOX* boxes[2];
+    ui_graph_init(&graphs[0]);
+    ui_graph_init(&graphs[1]);
+    html_graphs_frame(graphs, boxes, 0.0f);
+    commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+    const u32 handles[2] = {(u32)(boxes[0] - g_html_context.boxes), (u32)(boxes[1] - g_html_context.boxes)};
+    // The page needs to know which elements zoom.
+    expect_to_be_true((g_html.nodes[handles[0]].flags & UI_HTML_FLAG_ZOOM) != 0);
+    expect_to_be_false((g_html.nodes[boxes[0]->parent].flags & UI_HTML_FLAG_ZOOM) != 0);
+
+    // Over a panel nothing is reported, so nothing zooms.
+    html_graphs_frame(graphs, boxes, 1.25f);
+    expect_float_to_be(1.0f, graphs[0].zoom);
+    expect_float_to_be(1.0f, graphs[1].zoom);
+
+    // Both are under the pointer; the page knows which one is on top, and where it is now.
+    u32 events[32] = {0, 30};
+    f32 rect[4] = {10.0f, 20.0f, 320.0f, 200.0f};
+    event_write_floats(events, UI_HTML_EVENT_RECT, handles[0], rect, 4);
+    event_write_floats(events, UI_HTML_EVENT_RECT, handles[1], rect, 4);
+    event_write(events, UI_HTML_EVENT_ZOOM_OVER, handles[1], 0);
+    ui_html_events_apply(&g_html, events);
+    html_graphs_frame(graphs, boxes, 1.25f);
+    expect_float_to_be(1.0f, graphs[0].zoom);
+    expect_float_to_be(1.25f, graphs[1].zoom);
+    expect_float_to_be(100.0f, 100.0f * graphs[1].zoom + graphs[1].pan.x);
+    expect_float_to_be(50.0f, 50.0f * graphs[1].zoom + graphs[1].pan.y);
+    // It counts for one frame.
+    html_graphs_frame(graphs, boxes, 1.25f);
+    expect_float_to_be(1.25f, graphs[1].zoom);
+    html_end();
+    return true;
+}
+
 u8 ui_html_popup_and_modal_zindex() {
     UI_BOX popup = {0};
     popup.flags = UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_POPUP;
@@ -1137,6 +1189,7 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_html_image_tree_window_nineslice, "UI HTML: image, tree, window and nine-slice");
     test_manager_register_test(ui_paint_and_html_canvas, "UI paint: hashing, HTML idle and RENDERED quads");
     test_manager_register_test(ui_html_viewport_rect_sync, "UI HTML: viewport ResizeObserver rect sync");
+    test_manager_register_test(ui_html_zoom, "UI HTML: pinches zoom the element the page reports");
     test_manager_register_test(ui_html_popup_and_modal_zindex, "UI HTML: popup/modal flags and z-index tiers");
     test_manager_register_test(ui_html_popup_anchor_and_dismiss, "UI HTML: popup anchor, closed by presses the page reports");
 }

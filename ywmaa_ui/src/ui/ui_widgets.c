@@ -1012,7 +1012,7 @@ b8 ui_custom_pointer(const UI_BOX* box, Vector2* out_local_pos, b8* out_down, b8
 //START Viewport
 UI_RECT ui_viewport(const char* label, UI_TEXTURE texture, f32 width, f32 height) {
     const UI_THEME* theme = ui_theme_get();
-    UI_BOX* box = ui_box_make(label, 0);
+    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_ZOOM);
     if (!box) return (UI_RECT){0};
     box->role = UI_ROLE_VIEWPORT;
     box->size[UI_AXIS_X] = width > 0.0f ? UI_FIXED(width) : UI_GROW(1);

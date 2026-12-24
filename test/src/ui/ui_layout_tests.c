@@ -1312,6 +1312,86 @@ u8 ui_color_rgb_hsv_and_hex() {
     return true;
 }
 
+// A graph at 100, 50, and over its right half a window if wanted.
+static void graph_frame(UI_GRAPH_STATE* graph, const TEST_POINTER* pointer, b8 is_covered) {
+    test_pointer_set(pointer);
+    ui_begin_frame(800, 600);
+    UI_BOX* box = ui_graph_begin("graph", graph, 400.0f, 300.0f);
+    box->flags |= UI_BOX_FLAG_FLOATING;
+    box->layout.float_offset = (Vector2){{{100.0f, 50.0f}}};
+    ui_graph_end();
+    if (is_covered) {
+        UI_BOX* cover = ui_box_make("cover", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLICKABLE);
+        cover->layout.float_offset = (Vector2){{{300.0f, 50.0f}}};
+        cover->size[UI_AXIS_X] = UI_FIXED(200);
+        cover->size[UI_AXIS_Y] = UI_FIXED(300);
+        cover->style.background = (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}};
+    }
+    ui_end_frame();
+}
+
+u8 ui_graph_zoom_input() {
+    test_ui_begin(64);
+    UI_GRAPH_STATE graph;
+    ui_graph_init(&graph);
+    TEST_POINTER pointer = {.pointer_present = true, .pointer = {{{200.0f, 130.0f}}}};
+    graph_frame(&graph, &pointer, false);
+    graph_frame(&graph, &pointer, false);
+    expect_float_to_be(1.0f, graph.zoom);
+
+    // A pinch zooms by as much as the fingers do, and what is under the pointer (100, 80 in the graph) stays there.
+    pointer.zoom = 1.25f;
+    graph_frame(&graph, &pointer, false);
+    expect_float_to_be(1.25f, graph.zoom);
+    expect_float_to_be(100.0f, 100.0f * graph.zoom + graph.pan.x);
+    expect_float_to_be(80.0f, 80.0f * graph.zoom + graph.pan.y);
+    // Only in the frame it moved.
+    pointer.zoom = 0.0f;
+    graph_frame(&graph, &pointer, false);
+    expect_float_to_be(1.25f, graph.zoom);
+    pointer.zoom = 0.8f;
+    graph_frame(&graph, &pointer, false);
+    expect_float_to_be(1.0f, graph.zoom);
+    expect_float_to_be(0.0f, graph.pan.x);
+
+    // Within its limits, also there without moving.
+    pointer.zoom = 100.0f;
+    graph_frame(&graph, &pointer, false);
+    expect_float_to_be(UI_GRAPH_MAX_ZOOM, graph.zoom);
+    const f32 pan = graph.pan.x;
+    graph_frame(&graph, &pointer, false);
+    expect_float_to_be(pan, graph.pan.x);
+
+    // The wheel, by whole steps and by parts of one.
+    ui_graph_init(&graph);
+    pointer.zoom = 0.0f;
+    pointer.scroll.y = 1.0f;
+    graph_frame(&graph, &pointer, false);
+    expect_float_to_be(1.12f, graph.zoom);
+    pointer.scroll.y = -1.0f;
+    graph_frame(&graph, &pointer, false);
+    expect_float_to_be(1.0f, graph.zoom);
+    pointer.scroll.y = 0.25f;
+    graph_frame(&graph, &pointer, false);
+    expect_float_to_be(1.03f, graph.zoom);
+
+    // Not beside it, nor under another window.
+    ui_graph_init(&graph);
+    pointer.zoom = 1.25f;
+    pointer.scroll.y = 1.0f;
+    pointer.pointer.x = 600.0f;
+    graph_frame(&graph, &pointer, true);
+    pointer.pointer.x = 400.0f;
+    graph_frame(&graph, &pointer, true);
+    expect_float_to_be(1.0f, graph.zoom);
+    pointer.pointer.x = 200.0f;
+    pointer.scroll.y = 0.0f;
+    graph_frame(&graph, &pointer, true);
+    expect_float_to_be(1.25f, graph.zoom);
+    test_ui_end();
+    return true;
+}
+
 u8 ui_graph_sockets_and_grid() {
     Color c_float = ui_socket_type_color(UI_SOCKET_FLOAT);
     Color c_vec = ui_socket_type_color(UI_SOCKET_VECTOR);
@@ -2105,6 +2185,7 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_scrollbar_drag_holds_outside_strip, "UI scrollbar: holds drag outside strip");
     test_manager_register_test(ui_multi_context_isolation, "UI core: widget state isolated per context");
     test_manager_register_test(ui_color_rgb_hsv_and_hex, "UI color picker: RGB/HSV and hex round-trip");
+    test_manager_register_test(ui_graph_zoom_input, "UI graph: pinches and the wheel zoom around the pointer");
     test_manager_register_test(ui_graph_sockets_and_grid, "UI graph: socket colors, transforms and grid");
 }
 #endif  // YUI_YWMAA

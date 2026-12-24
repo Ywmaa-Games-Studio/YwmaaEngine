@@ -429,6 +429,8 @@ For both:
 ### Input on the page (`platform_web.c`)
 
 - Mousedown and wheel callbacks are on the canvas, not on the window, so HTML panels keep their own.
+- **Pinches and Ctrl+wheel:** `web/ui_dom.js` cancels them over the whole UI, so the page never zooms. Over a widget with `UI_BOX_FLAG_ZOOM` it tells C which one it is (`UI_HTML_EVENT_ZOOM_OVER`) and sends the event on to the canvas, where `platform_web.c` handles it like its own. Viewports let the pointer through, so they are found by their rectangle.
+- **The page's own zoom** stays for those who need it: by keyboard (Ctrl and +, -, 0), and on phones with two fingers on panels and lists. On the canvas, two fingers belong to the game. On the graph they only move it, and on a viewport they zoom the page; both should zoom the content instead (not done).
 - Mousemove and mouseup are on the window, so drags can finish outside the canvas. Coordinates are relative to the canvas.
 - Key-down events are ignored while an HTML text input has focus. Key-up events are still passed, so keys don't get stuck.
 
@@ -443,6 +445,7 @@ typedef struct UI_POINTER {
     Vector2 position;
     u32 buttons;                // held down
     Vector2 scroll;
+    f32 zoom;  // of a touchpad pinch this frame: 2 is twice as large, 0: no pinch
 } UI_POINTER;
 ```
 
@@ -513,6 +516,7 @@ Panels are UIs in the 3D world. They also work without a headset: on a PC or pho
 
 ### Large content
 - Virtualise long lists and trees: build only the visible rows.
+- **Zooming:** a box with `UI_BOX_FLAG_ZOOM` asks `ui_box_zoom` each frame how much a touchpad pinch or the wheel zooms it, and zooms around `ui_box_local_pointer`. The topmost such box under the pointer gets it. `ui_viewport` has the flag, so that pinches over it reach the game (`INPUT_GESTURES`) in HTML panels, too. A custom canvas can set it: `canvas->flags |= UI_BOX_FLAG_ZOOM`.
 - The node graph is a pan/zoom container. Skip off-screen nodes, and draw all wires in one custom layer.
 
 ### Pen input
@@ -695,7 +699,7 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **Done when:** a docked tab dragged out of the main window becomes its own window, works, and goes back.
 
 ### Smaller, any time
-- **Node graph on web:** ctrl+wheel and touchpad pinches should zoom the graph, not the page. `web/ui_dom.js` needs `preventDefault` over widgets that zoom, and `ui_graph` should take `EVENT_CODE_TOUCHPAD_PINCH`.
+- **Two fingers on web:** they should zoom the node graph and viewports, see [roadmap-input.md](roadmap-input.md).
 - Vibration for long presses and drops (`input_haptic`).
 - Files dropped on a widget.
 - Drag previews for HTML drag sources.

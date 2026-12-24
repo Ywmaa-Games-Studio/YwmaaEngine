@@ -29,6 +29,7 @@ typedef struct UI_HOST_SYSTEM_STATE {
     UI_HOST host;
     f32 width, height, scale;
     Vector2 wheel;  // steps since the last frame, right and up positive
+    f32 zoom;       // of touchpad pinches since the last frame, 0 for none
     b8 buttons_latched[BUTTON_MAX_BUTTONS];  // pressed since the last frame, so a press and release inside one frame still clicks
     b8 cancelled;
     UI_POINTERS pointers;
@@ -269,7 +270,7 @@ static void size_set(UI_HOST_SYSTEM_STATE* state, u16 width, u16 height) {
 static const u16 listened_events[] = {
     EVENT_CODE_MOUSE_WHEEL, EVENT_CODE_RESIZED, EVENT_CODE_BUTTON_PRESSED, EVENT_CODE_INPUT_CANCELLED,
     EVENT_CODE_TOUCH_PRESSED, EVENT_CODE_KEY_PRESSED, EVENT_CODE_KEY_REPEATED, EVENT_CODE_KEY_RELEASED,
-    EVENT_CODE_KEY_CHAR, EVENT_CODE_CLIPBOARD_TEXT};
+    EVENT_CODE_KEY_CHAR, EVENT_CODE_CLIPBOARD_TEXT, EVENT_CODE_TOUCHPAD_PINCH};
 
 static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
     (void)sender;
@@ -284,6 +285,9 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
         case EVENT_CODE_MOUSE_WHEEL:
             state->wheel.x += context.data.f32[1];
             state->wheel.y += context.data.f32[2];
+            break;
+        case EVENT_CODE_TOUCHPAD_PINCH:
+            state->zoom = (state->zoom > 0.0f ? state->zoom : 1.0f) * context.data.f32[2];
             break;
         case EVENT_CODE_BUTTON_PRESSED:
             if (context.data.u16[0] < BUTTON_MAX_BUTTONS) state->buttons_latched[context.data.u16[0]] = true;
@@ -540,7 +544,7 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
         event->access_value = action.value;
     }
     input.pointers = pointers;
-    input.pointer_count = ui_pointers_collect(&state->pointers, state->wheel, state->buttons_latched, pointers);
+    input.pointer_count = ui_pointers_collect(&state->pointers, state->wheel, state->zoom, state->buttons_latched, pointers);
     input.events = state->events;
     input.event_count = state->event_count;
     input.pointers_cancelled = state->cancelled;
@@ -562,6 +566,7 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     ui_host_frame_begin(&input);
 
     state->wheel = (Vector2){0};
+    state->zoom = 0.0f;
     state->cancelled = false;
     yzero_memory(state->buttons_latched, sizeof(state->buttons_latched));
     return true;

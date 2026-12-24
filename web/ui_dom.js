@@ -28,7 +28,7 @@ Module['uiDom'] = (function () {
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
           EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11, EVENT_WHEEL = 12,
           EVENT_EXTRA_CLICK = 13, EVENT_CONTEXT_MENU = 14, EVENT_STEP = 15, EVENT_PRESS = 16, EVENT_HOVER = 17, EVENT_KEY = 18,
-          EVENT_POPUP_CANCEL = 19, EVENT_RELEASE = 20;
+          EVENT_POPUP_CANCEL = 19, EVENT_RELEASE = 20, EVENT_ZOOM_OVER = 21;
     // E_UI_KEY
     const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 3, ArrowDown: 4 }, KEY_ENTER = 9, KEY_ESCAPE = 10, KEY_PAGE_UP = 13, KEY_PAGE_DOWN = 14;
     // E_UI_NAV_ACTION
@@ -38,7 +38,7 @@ Module['uiDom'] = (function () {
     const EXTRA_RIGHT = 0, EXTRA_MIDDLE = 1, EXTRA_DOUBLE = 2;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200, FLAG_CONTEXT_MENU = 0x800, FLAG_READ_ONLY = 0x2000, FLAG_WINDOW = 0x8000;
-    const FLAG_TABS = 0x01;  // UI_HTML_FLAG_TABS
+    const FLAG_TABS = 0x01, FLAG_ZOOM = 0x04;  // UI_HTML_FLAG_*
     // In the flags from these bits up (UI_HTML_FLAGS_*_SHIFT): E_UI_FLOAT_ANCHOR, and E_UI_FLOAT_SIDE for x and y
     const ANCHOR_SHIFT = 16, FLOAT_X_SHIFT = 18, FLOAT_Y_SHIFT = 21;
     const ANCHOR_BELOW = 1, ANCHOR_WINDOW = 2, ANCHOR_BESIDE = 3;
@@ -138,6 +138,10 @@ Module['uiDom'] = (function () {
         root.addEventListener('focusout', onBlur);
         root.addEventListener('keydown', onKeyDown);
         root.addEventListener('wheel', onWheel, { passive: false });
+        // Safari on a computer. With fingers on a screen it sends them too, and there the page may zoom.
+        if ('ongesturestart' in window && !(navigator.maxTouchPoints > 0)) {
+            for (const type of ['gesturestart', 'gesturechange', 'gestureend']) root.addEventListener(type, onGesture, { passive: false });
+        }
         document.addEventListener('keydown', onPopupKey);
         document.addEventListener('pointermove', onPointerTrack, { passive: true });
         document.addEventListener('pointerdown', onPointerDown, { passive: true });
@@ -286,7 +290,60 @@ Module['uiDom'] = (function () {
         dragHandle = 0;
     }
 
+    //START Zoom: touchpad pinches and Ctrl+wheel. Over the UI they never zoom the page
+    // The box with UI_BOX_FLAG_ZOOM that they are for, or null.
+    function zoomTarget(e) {
+        for (let el = e.target; el && el !== root; el = el.parentElement) {
+            if (el.dataset.uiZoom) return el;
+            if (el.dataset.uiPopup || el.dataset.uiModal) break;  // not what is behind it
+        }
+        // Viewports let the pointer through, so the event comes from the box around them.
+        const inside = (el) => {
+            const r = el.getBoundingClientRect();
+            return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+        };
+        for (const viewport of e.target.querySelectorAll('.ui-viewport[data-ui-zoom]')) {
+            let el = viewport;
+            while (el !== e.target && inside(el)) el = el.parentElement;  // it may be scrolled away
+            if (el === e.target) return viewport;
+        }
+        return null;
+    }
+
+    function pushZoomOver(el) {
+        pushRect(el);  // it may have moved since its size changed
+        pushEvent(EVENT_ZOOM_OVER, el._uiHandle);
+    }
+
+    // The engine's canvas takes it like its own (platform_web.c), and the widget gets it from the engine.
+    function sendToGame(e) {
+        const canvas = document.getElementById('RenderingSurface');
+        if (canvas) canvas.dispatchEvent(e);
+    }
+
+    let gestureTarget = null;
+
+    function onGesture(e) {
+        e.preventDefault();
+        if (e.type === 'gesturestart') gestureTarget = zoomTarget(e);
+        if (!gestureTarget) return;
+        pushZoomOver(gestureTarget);
+        const { scale, rotation, clientX, clientY } = e;
+        sendToGame(Object.assign(new Event(e.type, { cancelable: true }), { scale, rotation, clientX, clientY }));
+        if (e.type === 'gestureend') gestureTarget = null;
+    }
+    //END Zoom
+
     function onWheel(e) {
+        const zoomed = zoomTarget(e);
+        if (e.ctrlKey) {
+            e.preventDefault();
+            if (!zoomed) return;
+            pushZoomOver(zoomed);
+            const { deltaX, deltaY, deltaMode, clientX, clientY } = e;
+            sendToGame(new WheelEvent('wheel', { deltaX, deltaY, deltaMode, clientX, clientY, ctrlKey: true, cancelable: true }));
+            return;
+        }
         const dragEl = e.target && e.target.closest ? e.target.closest('[data-ui-draggable="1"]') : null;
         if (!dragEl || !root || !root.contains(dragEl)) return;
         // Let scrollable lists/containers inside UI scroll natively.
@@ -298,6 +355,7 @@ Module['uiDom'] = (function () {
         }
         e.preventDefault();
         const delta = e.deltaY < 0 ? 1.0 : (e.deltaY > 0 ? -1.0 : 0.0);
+        if (delta !== 0.0 && zoomed) pushZoomOver(zoomed);
         if (delta !== 0.0) pushFloatEvent(EVENT_WHEEL, dragEl._uiHandle || 0, delta);
     }
 
@@ -1253,6 +1311,7 @@ Module['uiDom'] = (function () {
         if (flags & FLAG_MODAL) el.dataset.uiModal = '1'; else delete el.dataset.uiModal;
         if (flags & FLAG_POPUP) el.dataset.uiPopup = '1'; else delete el.dataset.uiPopup;
         if (flags & FLAG_TABS) el.dataset.uiTabs = '1'; else delete el.dataset.uiTabs;
+        if (flags & FLAG_ZOOM) el.dataset.uiZoom = '1'; else delete el.dataset.uiZoom;
         if (flags & FLAG_WINDOW) {
             el.dataset.uiWindow = '1';
             observeRect(el);  // resizing starts from its size

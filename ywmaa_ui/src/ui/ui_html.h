@@ -17,6 +17,7 @@
 #define UI_HTML_FLAGS_FLOAT_X_SHIFT 18  // 3 bits
 #define UI_HTML_FLAGS_FLOAT_Y_SHIFT 21  // 3 bits
 #define UI_HTML_FLAG_TABS 0x01  // UI_BOX_FLAG_TABS, whose own bit is one of the anchor's
+#define UI_HTML_FLAG_ZOOM 0x04  // the same for UI_BOX_FLAG_ZOOM
 
 typedef enum E_UI_HTML_OP {
     UI_HTML_OP_CREATE = 1,  // handle, role (E_UI_ROLE) and UI_HTML_CREATE_* bits
@@ -24,7 +25,7 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_INSERT,      // handle, parent handle, previous sibling handle (0: first child)
     UI_HTML_OP_SET_TEXT,    // handle, string
     UI_HTML_OP_SET_STYLE,   // handle, string: CSS declarations for the element's style attribute
-    UI_HTML_OP_SET_FLAGS,   // handle, flags (E_UI_BOX_FLAGS and UI_HTML_FLAG_TABS), and a floating box's anchor and sides, see UI_HTML_FLAGS_ANCHOR_SHIFT
+    UI_HTML_OP_SET_FLAGS,   // handle, flags (E_UI_BOX_FLAGS and UI_HTML_FLAG_*), and a floating box's anchor and sides, see UI_HTML_FLAGS_ANCHOR_SHIFT
     UI_HTML_OP_SET_THEME,   // handle, string: CSS custom properties. 0 is #ui-root; others are for a box with its own theme, empty: no longer
     UI_HTML_OP_SET_CHECKED, // handle, u32 (0 or 1)
     UI_HTML_OP_SET_RANGE,   // handle, f32 value, f32 min, f32 max (bit-cast to u32)
@@ -60,6 +61,7 @@ typedef enum E_UI_HTML_EVENT {
     UI_HTML_EVENT_KEY = 18,       // 4-byte u32 E_UI_KEY payload: an arrow key or Enter on the element with focus
     UI_HTML_EVENT_POPUP_CANCEL = 19,  // Escape
     UI_HTML_EVENT_RELEASE = 20,   // 4-byte u32 payload, 1: cancelled. The end of a drag
+    UI_HTML_EVENT_ZOOM_OVER = 21, // the wheel or pinch of this frame is over this UI_BOX_FLAG_ZOOM box
     UI_HTML_EVENT_PRESS = 16      // 8-byte {f32 x, f32 y} payload in window coordinates: the pointer went down in a window or on a draggable element, or focus went into a window
 } E_UI_HTML_EVENT;
 

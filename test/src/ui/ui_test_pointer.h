@@ -10,6 +10,7 @@ typedef struct TEST_POINTER {
     b8 middle_down;
     b8 pointer_is_touch;
     Vector2 scroll;
+    f32 zoom;
     f32 delta_time;
 } TEST_POINTER;
 
@@ -19,6 +20,7 @@ static inline void test_pointer_set(const TEST_POINTER* test) {
     pointer->type = test->pointer_is_touch ? UI_POINTER_TYPE_TOUCH : UI_POINTER_TYPE_MOUSE;
     pointer->position = test->pointer;
     pointer->scroll = test->scroll;
+    pointer->zoom = test->zoom;
     if (test->pointer_down) pointer->buttons |= UI_POINTER_BUTTON_LEFT;
     if (test->right_down) pointer->buttons |= UI_POINTER_BUTTON_RIGHT;
     if (test->middle_down) pointer->buttons |= UI_POINTER_BUTTON_MIDDLE;

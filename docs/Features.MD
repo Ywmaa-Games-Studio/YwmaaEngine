@@ -92,7 +92,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Viewport widget (`UI_ROLE_VIEWPORT`):** Embeddable scene viewport with `ResizeObserver` rect synchronization on HTML.
 - **Drag and drop:** Core-owned typed drag payloads and drop targets.
 - **Docking (`ui_dock.c`):** Panes in tabs and resizable splits. Tabs are dragged to other panes, to the sides of panes, or out into a window, and can be closed. Layouts are saved as text.
-- **Node graph (`ui_graph.c`):** Blender-style pan/zoom canvas with minor/major grid, zoom limits and pan clamping, off-screen node culling, draggable/collapsible nodes with colored headers, color-coded typed sockets, and interactive single-layer bezier wire connections (drag-to-connect and click-to-connect).
+- **Node graph (`ui_graph.c`):** Blender-style canvas, panned by dragging and zoomed around the pointer by wheel or touchpad pinch, with minor/major grid, zoom limits and pan clamping, off-screen node culling, draggable/collapsible nodes with colored headers, color-coded typed sockets, and interactive single-layer bezier wire connections (drag-to-connect and click-to-connect).
 - **Color picker (`ui_color_picker.c`):** Inline widget and floating window with RGB/HSV conversion, hex formatting/parsing, layered SV square, Hue bar, optional checkerboard Alpha bar, preview swatch, RGB/HSV slider tabs, and preset swatches.
 
 ### Styling, Transitions & Navigation
@@ -116,7 +116,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Android typing:** On-screen keyboard (also the Quest's, for panels in the world) with swipe typing, suggestions and any language, real keyboards, and how much of the window the keyboard covers.
 - **Multi-touch:** Up to 10 tracked touch points with previous positions and events on Android, web, Windows, Wayland and X11. The first finger also acts as the mouse.
 - **File drops (`platform_file_drop.h`):** Files dragged from a file manager onto the window, on Wayland, X11, Windows, macOS and web.
-- **Gestures (`input_gesture.h`):** Taps and double taps with any number of fingers, long press, press and drag, pan, pinch, turn and glide speed, separately for each view. Also pinches and turns on a touchpad (Wayland, X11, web, Windows, macOS).
+- **Gestures (`input_gesture.h`):** Taps and double taps with any number of fingers, long press, press and drag, pan, pinch, turn and glide speed, separately for each view. Also pinches and turns on a touchpad (Wayland, X11, web, Windows, macOS), on web over HTML panels too, where they never zoom the page.
 - **Pen / stylus:** Coalesced sample buffer (`INPUT_PEN_SAMPLE`) recording pressure, tilt, eraser state, and timestamps — populated via Web Pointer Events `getCoalescedEvents()` on web, `AMotionEvent` stylus history on Android and tablet-v2 on Linux Wayland, XInput 2 on X11 and pointer messages on Windows (all four with hover, side buttons and palm rejection), with a mouse fallback on macOS.
 - **Vibration:** Short ticks that answer touches, and longer vibration with strength for games, on Android and in its browsers.
 - **Gamepads:** Up to four on Linux (evdev), Windows (XInput, and raw input for PlayStation and others), Android and web (Gamepad API), with hotplug, buttons named by position, sticks, triggers and rumble.

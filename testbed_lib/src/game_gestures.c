@@ -112,8 +112,9 @@ void game_gestures_build(GAME_GESTURES_STATE* state, f32 delta_time) {
     UI_PAINT_LIST* paint = ui_paint_list_begin(16);
     ui_paint_rect(paint, 0.0f, 0.0f, 2000.0f, CANVAS_HEIGHT, 4.0f, (Color){{{0.05f, 0.06f, 0.08f, 1.0f}}});
     if (state->scale > 0.0f) square_paint(paint, state, display_scale);
-    const UI_BOX* canvas = ui_custom_canvas("gesture_canvas", "Gesture test area", 0.0f, CANVAS_HEIGHT, paint);
+    UI_BOX* canvas = ui_custom_canvas("gesture_canvas", "Gesture test area", 0.0f, CANVAS_HEIGHT, paint);
     if (canvas) {
+        canvas->flags |= UI_BOX_FLAG_ZOOM;  // or an HTML panel keeps touchpad pinches from it
         state->canvas_x = canvas->rect.x * display_scale;
         state->canvas_y = canvas->rect.y * display_scale;
         state->canvas_width = canvas->rect.w * display_scale;

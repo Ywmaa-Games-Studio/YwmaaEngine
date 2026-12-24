@@ -104,7 +104,7 @@ static u8 test_pen_and_palm(void) {
 static UI_POINTER ui_pointer_next(UI_POINTERS* pointers) {
     const b8 latched[BUTTON_MAX_BUTTONS] = {0};
     UI_POINTER out[UI_POINTERS_MAX];
-    const u32 count = ui_pointers_collect(pointers, (Vector2){0}, latched, out);
+    const u32 count = ui_pointers_collect(pointers, (Vector2){0}, 0.0f, latched, out);
     return count == 1 ? out[0] : (UI_POINTER){.id = INVALID_ID, .buttons = count};
 }
 
@@ -153,6 +153,15 @@ static u8 test_ui_pointers(void) {
     expect_should_be(UI_POINTER_BUTTON_LEFT, ui_pointer_next(&pointers).buttons);
     pen_send(20, 20, 0, false);
     platform_touch_released(3);
+
+    // A touchpad pinch is the mouse's, also where a finger was last.
+    const b8 latched[BUTTON_MAX_BUTTONS] = {0};
+    UI_POINTER zoomed[UI_POINTERS_MAX];
+    pointers = (UI_POINTERS){.finger_mouse = {20, 20}};
+    expect_should_be(0, ui_pointers_collect(&pointers, (Vector2){0}, 0.0f, latched, zoomed));
+    expect_should_be(1, ui_pointers_collect(&pointers, (Vector2){0}, 1.5f, latched, zoomed));
+    expect_should_be(UI_POINTER_ID_MOUSE, zoomed[0].id);
+    expect_float_to_be(1.5f, zoomed[0].zoom);
     input_state_destroy(state);
     return true;
 }

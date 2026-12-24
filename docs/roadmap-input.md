@@ -63,6 +63,9 @@ Actions, gestures, separate input states, recording and replay are the same code
 - Fcitx 5 composes in its own window at the caret on X11. `UseOnTheSpot=True` in `fcitx5/conf/xim.conf` moves it into the text field. Programs find it by `XMODIFIERS=@im=fcitx`.
 - Don't start two testbeds from one folder: the second overwrites `libtestbed_lib_loaded.so`, and the first one crashes.
 - Windows and most browsers send a touchpad pinch as Ctrl+wheel, without an end. `platform_pinch_is_wheel` tells it from the real Ctrl key.
+- Web: `web/ui_dom.js` sends pinches over a widget that zooms to the canvas as new events, so there is one way into the engine. Newer Safari versions may send a pinch as Ctrl+wheel, too; those are ignored while its own gesture goes on.
+- Web: the engine doesn't get Ctrl while an HTML element has focus, so `platform_web.c` keeps track of the key itself. Otherwise Ctrl+wheel would count as a pinch and zoom almost three times per step.
+- Headless Brave zooms the page by a touchpad pinch (`Input.synthesizePinchGesture` with `mouse`), seen in `visualViewport.scale`, but not by Ctrl+wheel. For that, check that the event was cancelled. For fingers, use `Input.dispatchTouchEvent`; the synthetic pinch does nothing there.
 - Browsers on computers also offer `navigator.vibrate`, which does nothing there.
 - Android calls Java through the helpers in `platform_android.h`. Input events arrive on their own thread and are copied to the game's.
 - Android sends nothing for what a gamepad does while the app has no focus, so its state is forgotten then.
@@ -114,7 +117,7 @@ Tests or builds pass, but nobody has used these on the real thing:
 - **Gamepads:** any real one. Virtual ones work on Linux and Android 14, with rumble requests reaching them; on the web, a virtual one works in Brave on Linux. Older Android versions use other rumble calls.
 - **Windows:** everything; it was never run there. In Wine the testbed starts, and gamepads work: four virtual ones, all buttons, sticks, triggers, rumble requests that end by themselves, unplugging with a button held, plugging in again. Each of the three XInput DLLs works, and without any there are no gamepads. Looking for missing gamepads takes 2 µs once a second there, and the whole update about 4 µs per frame, mostly for reading the clock. Not tried: a real gamepad, wireless ones, and what the search costs on Windows, where it may be slower. Raw input works in Wine with virtual gamepads: a DualShock 4 and a DualSense by USB and Bluetooth, with short, full and damaged reports, four at once and a fifth that waits, next to one from XInput, unplugged with a button held and while rumbling, with the mouse locked, without focus, and without hid.dll. A report takes 6 µs, also at 1000 per second, a rumble request less than 0.5 ms. Not tried: whether rumble is felt, above all on a DualSense, whose newer firmware has another way that isn't used; real Bluetooth and its delays; the DualSense Edge's reports beyond being recognized and its rumble request; Sony's USB adapter; gamepads of other makers, whose buttons may be in another order; DS4Windows and Steam next to it; and dragging the window by hand, where Wine leaves the dragging to the window manager (tried only with messages and no frames). Input methods work in Wine with Fcitx 5 and Pinyin: composing, picking a suggestion, Enter, Escape, clicking away, suggestions at the caret. Not tried: Microsoft Pinyin, Japanese (the marked part is only tested with made-up input), Korean, the emoji panel, and two things that Wine doesn't do: dropping an unfinished word, and giving the game all keys outside of text fields while the input method is on. Pens never ran at all, not even in Wine, which has none: only the translation from Windows' values to samples is tested. Check there that the pen hovers, clicks the UI, drags the title bar, and that its position is exact on a second screen with another scale. Other input features weren't tried in Wine either.
 - **macOS:** the same, and it can't even be built here.
-- **Web:** Safari (pinch), Firefox (pinch), vibration in a phone's browser. A pinch over an HTML panel doesn't reach the engine.
+- **Web:** Safari: its gesture events were only made up in Brave, so whether it also sends Ctrl+wheel, and in which order, is open, and so is a touchpad on an iPad. Firefox: pinches, and Ctrl+wheel over disabled buttons. Any real touchpad. Whether the browser's zoom by Ctrl and +, -, 0 works in a window: the page doesn't cancel those keys. Vibration in a phone's browser.
 - **Android:** password fields, Chinese typing, versions before 11, Quest.
 - **Wayland input methods:** KDE and GNOME, IBus, Japanese, use with an Arabic layout. Fcitx 5 with Pinyin works on niri.
 - **X11 input methods:** IBus, Japanese. Fcitx 5 with Pinyin works in Xvfb with Openbox, also when it starts late, stops in the middle of a word and comes back.
@@ -123,7 +126,7 @@ Tests or builds pass, but nobody has used these on the real thing:
 
 ## Next steps
 
-In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, gamepads, input methods and pens on Windows, and step 11 are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, gamepads, input methods and pens on Windows, and steps 11 and 12 are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
@@ -131,6 +134,7 @@ In the suggested order; steps 1 to 7, gamepads and pens on Android, input method
 | 9. Input methods on macOS | **Needs a Mac**, also to build |
 | 10. Pen on macOS | **Needs a Mac and a tablet**, also to build |
 | 11. Gamepads without XInput on Windows | **Done**, in Wine with virtual ones |
+| 12. Web: pinches over HTML panels | **Done**, in Brave; Safari only with made-up events |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
 
@@ -158,9 +162,15 @@ A virtual device sends the right events, but can't show how a real gamepad is ma
 - **Files:** `platform_gamepad_win32.c`, new `win32_gamepad_raw.c` and `gamepad_hid.c`; `input_gamepad_tests.c`.
 - **Done when:** virtual ones work in Wine next to an XInput one, rumble ends by itself also without frames, and mouse lock still works.
 
+### 12. Web: pinches over HTML panels (done)
+
+- **Scope:** a touchpad pinch or Ctrl+wheel over the UI never zooms the page. The node graph and what a viewport shows zoom with it, around the pointer; over anything else nothing happens. The graph takes pinches on every platform. The browser's zoom by keyboard, normal scrolling, and fingers on a phone stay as they were.
+- **Files:** `web/ui_dom.js`, `platform_web.c`; `UI_POINTER.zoom` in `ui_plugin.h`, `ui_pointers.c` and `ui_host_system.c`; `UI_BOX_FLAG_ZOOM` and `ui_box_zoom` in `ywmaa_ui`, `ui_graph.c`; `ui_layout_tests.c`, `ui_html_tests.c`, `pen_tests.c`.
+- **Done when:** in Brave, pinches and Ctrl+wheel over the canvas, a panel, a list, the graph and a viewport leave the page's size alone, and the graph zooms by as much as the fingers do.
+
 ### Smaller, any time
 
-- Web: pinches over HTML panels (`web/ui_dom.js`, part of the UI).
+- Web on phones: two fingers should zoom the node graph and what a viewport shows. Now they only move the graph, and over a viewport they zoom the page.
 - Quest: hand tracking.
 - Windows: Nintendo gamepads. They have a protocol of their own and are ignored now.
 - Several windows: input per window, once the engine has them.

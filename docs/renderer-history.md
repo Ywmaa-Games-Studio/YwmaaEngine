@@ -7,6 +7,7 @@ The sections below are kept as they were written at the time. Keep in mind when 
 - `gpu_ms` values marked with \* are too small. This was fixed later.
 - The Quest 3S checks that some sections call pending or "not yet run" were done on 2026-12-24, see the last section.
 - "Next Recommended Milestones" and "Open mobile investigation items" refer to what is now in the roadmap.
+- "Architectural Spinoffs" moved to the [engine roadmap](roadmap-engine.md).
 - `RenderingRoadmap.md` is the old name of this file.
 
 ---
@@ -140,35 +141,6 @@ The sections below are kept as they were written at the time. Keep in mind when 
 | WebGPU | RTX 3070 (Discrete) | **On** | **265.0** | **3.77 / 3.41** | **0.464 / 0.314** | **6.6× `world` GPU (+40% FPS)** |
 | WebGPU | RADV Renoir (Integrated) | Off | 153.2 | 6.53 / 7.13 | 0.732 / 0.652 | — |
 | WebGPU | RADV Renoir (Integrated) | **On** | **204.3** | **4.90 / 4.25** | **0.340 / 0.249** | **2.6× `world` GPU (+33% FPS)** |
-
-### Architectural Spinoffs (Embedded/Robotics, Networked Games, Apps & AI)
-- **Embedded & Robotics:**
-  - **Linux SBCs (Raspberry Pi / Jetson):** The P1 CPU-vs-GPU lifetime split and P2 `render_scene_create(attach_gpu = false)` map directly to a headless simulation core (no window, no Vulkan/WebGPU, no VRAM). Because `ui_core`/`ui_layout` are already pure CPU layout, decoupling the UI renderer later is straightforward.
-  - **Microcontrollers (ESP32 / Arduino):** The full engine is too heavy as-is (e.g., `RENDER_SCENE`'s fixed 4,096-instance table takes several MiB, plus threads/OS assumptions). For MCUs, share a stripped "micro-core" (math, transforms, ring queues, fixed-size pools) with configurable capacities rather than porting the full runtime.
-- **Networked Games:**
-  - **Dedicated headless servers:** Run the same game library without GPU/display by skipping GPU systems and creating `RENDER_SCENE` with `attach_gpu = false`.
-  - **Recipe-based replication & delta updates:** Spawning remote objects transmits the small CPU recipe (`resource_name`, `transform`, `parent_name`, `material_override`, light `desc`); clients hydrate GPU resources locally. A future per-slot `dirty_flags` bitmask (`TRANSFORM`, `VISIBILITY`, `MATERIAL`, `LIGHT`) can drive both network delta compression and P6 GPU-driven SSBO uploads.
-  - **Stable handles across rollback / reconnect / map swaps:** Generational `(index, generation)` handles automatically reject stale packets for destroyed slots, and reconciliation mutates CPU slot state without touching GPU pointers.
-- **Cross-Platform App Development (Telegram / Flutter-class):**
-  - **Already in place:** Native C/Zig footprint with custom arenas (no Chromium/GC/JS bridge); one codebase across Linux (Wayland/X11), Windows, macOS, Android, and Web; hybrid Web DOM backend (`ui_html.c` + `ui_dom.js`) alongside GPU-rendered native UI; battery-friendly idle rendering (`engine_idle_rendering_set`); flexbox layout, virtualized lists, text editing/selection, clipboard, themes, docking, node graphs, color picker, early RTL/Arabic shaping; and crash-resilient rebuildable/swappable GPU backends (P1–P4) for TDR/surface-loss recovery.
-  - **Missing for consumer-grade apps:** OS integration (IME & mobile soft keyboard, iOS backend, screen-reader accessibility, multi-window/tray/menu/dialogs/OS drag-and-drop/notifications/fractional HiDPI), production text & media (HarfBuzz + FriBidi, font fallback, color emoji, rich-text spans, SDF/subpixel text, hardware video/audio/camera/mic), 2D-only app mode (skipping 3D shadow/HDR/bloom/IBL passes and 3D pools) plus spring/momentum touch feel, and async app services (HTTP/2 + WebSockets + TLS, encrypted local storage, push notifications).
-- **AI Training & Inference (Neural Networks without CUDA):**
-  - **Goal:** Train and run neural networks on the engine's own compute layer, using Vulkan or whichever backend fits, instead of requiring CUDA. The same code should then work on NVIDIA, AMD, Intel and mobile GPUs. Natural uses are in-game NPCs and robotics policies trained inside the engine's own simulation, LLMs and other large models, small on-device models in apps, and neural rendering (denoising, upscaling).
-  - **Already in place:** Portable compute pipelines and dispatches on Vulkan and WebGPU (`renderer_compute_pipeline_create()`, `renderer_compute_dispatch()`), storage buffers, buffer copy/read, and GPU timestamps. The headless core above (`attach_gpu = false`) suits running many simulations at once to generate training data.
-  - **Measured (4096×4096 matrix multiply, RTX 3070, in TFLOPS):** the speed comes from the GPU's matrix units, not from CUDA itself. Without them, plain WGSL is about 7× slower than CUDA at 16-bit.
-
-    | Path | 16-bit floats | 32-bit floats |
-    | --- | ---: | ---: |
-    | CUDA (cuBLAS) | 41–44 (32 with 32-bit accumulation) | 7.8 |
-    | Vulkan, GLSL + NVIDIA flexible cooperative matrix | 35–36 | — |
-    | Vulkan, GLSL + `VK_KHR_cooperative_matrix` | 27–31 | — |
-    | Vulkan, WGSL + `VK_KHR_cooperative_matrix` | 25–28 | — |
-    | Vulkan, plain WGSL compute | 5.5–6 | 4.3 |
-
-  - **Mobile:** Mali-G610 reached only about 0.19 TFLOPS, so phones suit running small models, not training.
-  - **LLMs & large models:** In scope for both running and training, from small on-device LLMs up to models that need several GPUs. Generating text is limited mostly by memory speed and size rather than raw TFLOPS, so these need 4/8-bit weights, KV-cache management, weights streamed from disk and split across several buffers (GPUs cap the size of one buffer binding, and WebGPU's default cap is only 128 MiB), and CPU offload when VRAM runs out. Training adds gradient checkpointing, mixed precision and resumable checkpoints.
-  - **Multi-GPU:** Design for it from the start, even if one GPU ships first: tensors and compute calls should name their device instead of assuming a single global one. Vulkan has no equivalent of CUDA's NCCL library, so the engine needs its own data exchange between GPUs: copies through system memory first (works across vendors), then direct sharing through Vulkan external memory where drivers allow it, then several machines over the network. Split work by data (each GPU trains on different samples) first, then by layers or tensors for models too big for one GPU.
-  - **Missing:** a compute-only GPU device (no window or swapchain), `.spv` compute shaders (compute loads only WGSL), 16-bit float and cooperative matrix support in `RHI_CAPABILITIES` with a plain-compute fallback, a small `naga` fix-up for cooperative matrix output (it omits the required extensions and memory model), and the AI layer itself: tensors, core operations (matmul, convolution, attention, normalization), automatic differentiation, optimizers, model import (e.g. safetensors/ONNX), and quantization. It also needs the large-model and multi-GPU pieces above. Suggested order: single-GPU inference, single-GPU training, then multi-GPU.
 
 ### Done When
 - **100 consecutive renderer rebuilds** cause zero leaks, zero validation errors, and zero lost game state.

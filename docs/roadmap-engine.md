@@ -1,0 +1,121 @@
+# Engine Roadmap
+
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md) and [input](roadmap-input.md) have. The UI system has its own documents too.
+
+**Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
+
+## Backlog
+
+**(G)** means Godot 4 has it. Most come from its [feature list](https://docs.godotengine.org/en/stable/about/list_of_features.html) (development version, read 2026-12-24), a few are from memory.
+
+None of these exist yet unless noted. For each one, plan first: what the first version must do, whether we write it ourselves or bundle a library (as few dependencies as possible), and how it works on the web, on phones, in VR and without a window.
+
+### Physics
+
+- Rigid bodies, joints, character movement and vehicles **(G)**; soft bodies and ragdolls **(G)**, which need skeletal animation
+- Collision shapes: box, sphere, capsule and shapes made from meshes **(G)**; rays, and areas that notice what enters them **(G)**
+- 2D physics **(G)**
+- *Plan around:* fixed time steps with smooth drawing in between, and the same result on every run. Robotics, AI training and networked games need that, and many simulations at once without a window
+
+### Audio
+
+- Playing sounds and music on every platform, with volume, pitch and many sounds at once **(G)**
+- Sounds in 3D space, which VR needs most **(G)**; mixing groups and effects **(G)**
+- Recording from a microphone, and text to speech **(G)**
+- *Plan around:* a mixer on its own thread that never waits or allocates, and the output of each platform (PipeWire/ALSA, WASAPI, CoreAudio, AAudio, Web Audio)
+
+### Animation
+
+- Animating any value with curves and timelines, sound and function calls included **(G)**
+- Mixing and switching between animations (state machine), and inverse kinematics for feet and hands **(G)**
+- Skeletal animation is steps 12 and 13 of the [renderer roadmap](roadmap-renderer.md)
+- *Plan around:* one system for UI, objects, cameras and bones
+
+### Networking
+
+- TCP, UDP, HTTP, WebSocket, WebRTC and encryption **(G)**
+- Multiplayer: copying objects and their changes to other players, remote calls **(G)**, prediction and rollback, servers without a window
+- *Plan around:* the ideas under [Directions](#directions) (recipes, stable handles, sending only changes). Browsers allow only HTTP, WebSocket and WebRTC
+
+### Scenes and game objects
+
+- How a game is built from objects: a tree of nodes (Godot), entities with components, or plain structs. **This decision comes before the editor, prefabs and saving**
+- Saving and loading scenes **(G)**, reusable object templates (prefabs) **(G)**, save games
+- Loading parts of a large world as needed
+
+### Editor
+
+- Scene view with move, rotate and scale handles, an object tree, a property panel and an asset browser **(G)**; undo for everything **(G)**
+- Running the game inside the editor, and changing it from outside while it runs **(G)**
+- Project creation and export for every platform **(G)**
+- *Already there:* docking, tables, menus, color picker, curve editor and node graph in the UI, a mock-up of the editor in the testbed, picking, and reloading of game code
+- *Needs first:* the scene format, debug lines, and drawing a camera into a texture
+
+### Scripting and plugins
+
+- A language for game logic besides C and Zig **(G)**, possibly WebAssembly so that any language works
+- Visual scripting with the node graph
+- Mods and plugins from others **(G)**. Renderers and UI libraries are plugins already
+- *Plan around:* whether game code reloading in C and Zig is already enough
+
+### Assets
+
+- An import step with settings per file, that runs again only for changed files **(G)**
+- Packing a game's files into one archive **(G)**, and downloading extra content
+- Swapping textures, meshes and shaders in the running game when the file changes **(G)**
+- Video playback **(G)**
+
+### Navigation and game AI
+
+- Finding paths on grids and on meshes, and avoiding others **(G)**
+- Behavior trees or state machines
+- Neural networks: see AI Training & Inference under [Directions](#directions)
+
+### Languages and accessibility
+
+- Translated texts with plurals **(G)**. Arabic text and right-to-left lines exist
+- Screen readers **(G)**, subtitles, settings for color blindness
+
+### Windows and system
+
+- Several windows, file dialogs, notifications, tray icon **(G)**
+- iOS, consoles, and shop features such as purchases and achievements
+
+### Tools for developers
+
+- A profiler that shows CPU, GPU and memory over time **(G)**. The `[PERF]` line and the HUD show the current numbers
+- Crash reports with the place in the code, and logs from players' machines
+- Automatic tests of whole games, using recorded input. Recording and replaying input exists
+- Documentation for the API, examples and a template for new games
+
+## Directions
+
+Uses for the engine beyond games on one machine, written down during the renderer work (first called "Architectural Spinoffs"). P1, P2 and P6 are phases in the [renderer history](renderer-history.md).
+
+- **Embedded & Robotics:**
+  - **Linux SBCs (Raspberry Pi / Jetson):** The P1 CPU-vs-GPU lifetime split and P2 `render_scene_create(attach_gpu = false)` map directly to a headless simulation core (no window, no Vulkan/WebGPU, no VRAM). Because `ui_core`/`ui_layout` are already pure CPU layout, decoupling the UI renderer later is straightforward.
+  - **Microcontrollers (ESP32 / Arduino):** The full engine is too heavy as-is (e.g., `RENDER_SCENE`'s fixed 4,096-instance table takes several MiB, plus threads/OS assumptions). For MCUs, share a stripped "micro-core" (math, transforms, ring queues, fixed-size pools) with configurable capacities rather than porting the full runtime.
+- **Networked Games:**
+  - **Dedicated headless servers:** Run the same game library without GPU/display by skipping GPU systems and creating `RENDER_SCENE` with `attach_gpu = false`.
+  - **Recipe-based replication & delta updates:** Spawning remote objects transmits the small CPU recipe (`resource_name`, `transform`, `parent_name`, `material_override`, light `desc`); clients hydrate GPU resources locally. A future per-slot `dirty_flags` bitmask (`TRANSFORM`, `VISIBILITY`, `MATERIAL`, `LIGHT`) can drive both network delta compression and P6 GPU-driven SSBO uploads.
+  - **Stable handles across rollback / reconnect / map swaps:** Generational `(index, generation)` handles automatically reject stale packets for destroyed slots, and reconciliation mutates CPU slot state without touching GPU pointers.
+- **Cross-Platform App Development (Telegram / Flutter-class):**
+  - **Already in place:** Native C/Zig footprint with custom arenas (no Chromium/GC/JS bridge); one codebase across Linux (Wayland/X11), Windows, macOS, Android, and Web; hybrid Web DOM backend (`ui_html.c` + `ui_dom.js`) alongside GPU-rendered native UI; battery-friendly idle rendering (`engine_idle_rendering_set`); flexbox layout, virtualized lists, text editing/selection, clipboard, themes, docking, node graphs, color picker, early RTL/Arabic shaping, typing in any language with on-screen keyboards, font fallback, rich text, files dropped onto the window; and crash-resilient rebuildable/swappable GPU backends (P1–P4) for TDR/surface-loss recovery.
+  - **Missing for consumer-grade apps:** OS integration (iOS backend, screen-reader accessibility, multi-window/tray/menu/dialogs/dragging things out to other apps/notifications/fractional HiDPI), production text & media (HarfBuzz + FriBidi, color emoji, SDF/subpixel text, hardware video/audio/camera/mic), 2D-only app mode (skipping 3D shadow/HDR/bloom/IBL passes and 3D pools) plus springy touch feel, and async app services (HTTP/2 + WebSockets + TLS, encrypted local storage, push notifications).
+- **AI Training & Inference (Neural Networks without CUDA):**
+  - **Goal:** Train and run neural networks on the engine's own compute layer, using Vulkan or whichever backend fits, instead of requiring CUDA. The same code should then work on NVIDIA, AMD, Intel and mobile GPUs. Natural uses are in-game NPCs and robotics policies trained inside the engine's own simulation, LLMs and other large models, small on-device models in apps, and neural rendering (denoising, upscaling).
+  - **Already in place:** Portable compute pipelines and dispatches on Vulkan and WebGPU (`renderer_compute_pipeline_create()`, `renderer_compute_dispatch()`), storage buffers, buffer copy/read, and GPU timestamps. The headless core above (`attach_gpu = false`) suits running many simulations at once to generate training data.
+  - **Measured (4096×4096 matrix multiply, RTX 3070, in TFLOPS):** the speed comes from the GPU's matrix units, not from CUDA itself. Without them, plain WGSL is about 7× slower than CUDA at 16-bit.
+
+    | Path | 16-bit floats | 32-bit floats |
+    | --- | ---: | ---: |
+    | CUDA (cuBLAS) | 41–44 (32 with 32-bit accumulation) | 7.8 |
+    | Vulkan, GLSL + NVIDIA flexible cooperative matrix | 35–36 | — |
+    | Vulkan, GLSL + `VK_KHR_cooperative_matrix` | 27–31 | — |
+    | Vulkan, WGSL + `VK_KHR_cooperative_matrix` | 25–28 | — |
+    | Vulkan, plain WGSL compute | 5.5–6 | 4.3 |
+
+  - **Mobile:** Mali-G610 reached only about 0.19 TFLOPS, so phones suit running small models, not training.
+  - **LLMs & large models:** In scope for both running and training, from small on-device LLMs up to models that need several GPUs. Generating text is limited mostly by memory speed and size rather than raw TFLOPS, so these need 4/8-bit weights, KV-cache management, weights streamed from disk and split across several buffers (GPUs cap the size of one buffer binding, and WebGPU's default cap is only 128 MiB), and CPU offload when VRAM runs out. Training adds gradient checkpointing, mixed precision and resumable checkpoints.
+  - **Multi-GPU:** Design for it from the start, even if one GPU ships first: tensors and compute calls should name their device instead of assuming a single global one. Vulkan has no equivalent of CUDA's NCCL library, so the engine needs its own data exchange between GPUs: copies through system memory first (works across vendors), then direct sharing through Vulkan external memory where drivers allow it, then several machines over the network. Split work by data (each GPU trains on different samples) first, then by layers or tensors for models too big for one GPU.
+  - **Missing:** a compute-only GPU device (no window or swapchain), `.spv` compute shaders (compute loads only WGSL), 16-bit float and cooperative matrix support in `RHI_CAPABILITIES` with a plain-compute fallback, a small `naga` fix-up for cooperative matrix output (it omits the required extensions and memory model), and the AI layer itself: tensors, core operations (matmul, convolution, attention, normalization), automatic differentiation, optimizers, model import (e.g. safetensors/ONNX), and quantization. It also needs the large-model and multi-GPU pieces above. Suggested order: single-GPU inference, single-GPU training, then multi-GPU.

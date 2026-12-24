@@ -194,6 +194,17 @@ pub fn build(b: *std.Build) !void {
     // Engine Flag -DYEXPORT
     // Testbed Flag -DYIMPORT
 
+    // The UI as a static library that doesn't need the engine (docs/UISystem.md, section 3).
+    const ui_library_step = b.step("ui-library", "Build the UI as a static library that doesn't need the engine");
+    const ui_library = try addUiLibrary(b, io, .static, target, optimize, engine_flags.items);
+    ui_library_step.dependOn(&b.addInstallArtifact(ui_library, .{}).step);
+    if (target.result.os.tag == .freestanding) {
+        // Zig has no C library for microcontrollers.
+        const c_headers = b.option([]const u8, "c-headers", "Without an operating system: folder with the C library's headers, such as newlib's");
+        if (c_headers) |path| ui_library.root_module.addSystemIncludePath(.{ .cwd_relative = path });
+        return; // the engine can't be built for it
+    }
+
     const libengine = if (is_web) blk: {
         var web_target = target.query;
         const wasm_features = std.Target.wasm.featureSet(&.{ .atomics, .bulk_memory });
@@ -920,6 +931,29 @@ pub fn build(b: *std.Build) !void {
         const test_step = b.step("test", "Run unit tests");
         test_step.dependOn(&run_unit_tests.step);
 
+        // The UI's tests again, with its library instead of the engine.
+        if (ui_ywmaa) {
+            const ui_tests = b.addExecutable(.{
+                .name = "ui_test",
+                .root_module = b.createModule(.{
+                    .target = target,
+                    .optimize = optimize,
+                    .link_libc = true,
+                }),
+            });
+            for ([_][]const u8{ "engine/src", "test/src", "ywmaa_ui/src" }) |path| ui_tests.root_module.addIncludePath(b.path(path));
+            const ui_test_flags = &.{ "-DYIMPORT", "-DYUI_YWMAA", "-DYUI_STANDALONE" };
+            ui_tests.root_module.addCSourceFile(.{ .file = b.path("test/ui_standalone/main.c"), .flags = ui_test_flags });
+            for ([_][]const u8{ "access", "html", "layout", "nav", "text", "text_edit", "text_layout", "theme", "widget" }) |name| {
+                ui_tests.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/src/ui/ui_{s}_tests.c", .{name})), .flags = ui_test_flags });
+            }
+            ui_tests.root_module.linkLibrary(ui_library);
+            test_step.dependOn(&b.addRunArtifact(ui_tests).step);
+            // Fails if the library needs something of the engine. A static library is never linked, so nothing else would notice.
+            const ui_library_check = try addUiLibrary(b, io, .dynamic, target, optimize, engine_flags.items);
+            test_step.dependOn(&ui_library_check.step);
+        }
+
         // Picture tests: `zig build pictures -Doptimize=ReleaseFast`, see test/pictures/main.zig.
         const pictures = b.addExecutable(.{
             .name = "pictures",
@@ -960,6 +994,25 @@ fn addUiPlugin(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget
     plugin.root_module.addRPathSpecial("$ORIGIN");
     plugin.root_module.addRPathSpecial("$ORIGIN/../lib");
     return plugin;
+}
+
+/// The UI without the engine: ywmaa_ui/src/ui, and ywmaa_ui/standalone in place of the engine.
+fn addUiLibrary(b: *std.Build, io: std.Io, linkage: std.builtin.LinkMode, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, flags: []const []const u8) !*std.Build.Step.Compile {
+    const library = b.addLibrary(.{
+        .linkage = linkage,
+        .name = "ywmaa_ui_standalone",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = target.result.os.tag != .freestanding,
+        }),
+    });
+    library.linker_allow_shlib_undefined = false;
+    library.root_module.addIncludePath(b.path("engine/src"));
+    library.root_module.addIncludePath(b.path("ywmaa_ui/src"));
+    try addCSources(b, io, library.root_module, "ywmaa_ui/src/ui", flags);
+    try addCSources(b, io, library.root_module, "ywmaa_ui/standalone", flags);
+    return library;
 }
 
 /// Adds every .c file under `dir_path`.

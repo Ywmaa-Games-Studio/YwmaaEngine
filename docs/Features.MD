@@ -57,6 +57,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Dual per-panel backends:**
   - `RENDERED`: Engine-drawn batched GPU quads rendered through the active Vulkan or WebGPU backend.
   - `HTML`: Web DOM backend driven by a diffed command buffer (`ui_html.c` + `web/ui_dom.js`) with zero-flush idle frames.
+- **Without the engine:** `zig build ui-library` builds the UI as a static library that also compiles for microcontrollers (Cortex-M7, RISC-V); it hasn't run on one yet.
 - **6-pass flexbox-subset layout (`ui_layout.c`):** `FIXED`, `FIT`, and `GROW` sizing, weights, min/max constraints, wrapping, scrolling, floating boxes at any side or in the middle of their parent or the window, explicit popup layering (`UI_BOX_FLAG_POPUP` with z-index tiers), and RTL mirroring.
 - **Shadows and gradients:** Soft shadows on windows, popups or any box, and backgrounds that go from one color to another. The same in HTML, and no extra draw calls.
 - **Themes and opacity for a part:** A light panel in a dark screen, with its popups, tooltips and toasts (`ui_theme_push`), and fading a box with everything in it (`ui_box_opacity_set`). In HTML too.
@@ -154,7 +155,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **262 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, skeletal animation and skinning, and the shader preprocessor.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **261 passing tests**, 125 of the UI's run a second time without the engine, covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, skeletal animation and skinning, and the shader preprocessor.
 - **Picture tests (`test/pictures/`, `zig build pictures`):** Compare what all render modes show with each other and with saved pictures, on Vulkan, WebGPU and in both eyes of a simulated headset, also right after something changed.
 - **Testbed application (`testbed_lib/`):**
   - 3D Sponza scene with cubemap skybox, interactive camera, a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`), and a scene of animated characters (`--characters=<N>`, `--character-model=<name>`).

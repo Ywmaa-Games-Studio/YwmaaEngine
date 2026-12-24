@@ -182,6 +182,17 @@ Checked on a Quest 3S, by the owner:
   - **Fixed on the way:** a `GROW` box in a `FIT` parent collapsed in HTML. In the light theme, a switch that was on had no visible knob. The color picker's hex field ran out of its window. The engine's vertical scrollbar was at the right in right-to-left layouts. Popups in HTML could leave the window. Checkboxes and slider tracks were light in HTML's dark theme.
   - Unit tests: `ui_window_stays_on_screen`, `ui_controls_for_fingers` and `ui_scrollbar_right_to_left` in `ui_widget_tests.c`.
 
+### M14: Embedded — in progress
+- [x] **14.1 The UI without the engine:** `zig build ui-library`. How it works: UISystem.md, section 3.
+  - **Decided by the owner:** the library has all of `ywmaa_ui/src/ui`, and the replacement for the engine is in `ywmaa_ui/standalone/`.
+  - **Tests:** 125 of the UI's tests pass with only the library, and also when built as a 32-bit program (x86, by hand). The engine's own run has 261. The check for missing functions links the library as a shared one, because a static library is never linked. Tried with a call to a function that doesn't exist: the link fails.
+  - **`input.h` isn't needed:** only the plugin uses key codes. The pen test in `ui_layout_tests.c` was the engine's and mostly a copy of one in `pen_tests.c`, so it is part of that one now.
+  - **Without an operating system** (Cortex-M7 and RV32IMAC, Zig, ReleaseSmall, newlib 4.5's headers): both compile. Two things stopped it: `defines.h` didn't know the platform, which is fixed, and Zig has no C headers for such targets, so `-Dc-headers` names a folder. `build.zig` also tried to set up the engine, and now stops before that. Nothing has run on a board or in an emulator yet.
+  - **Size:** the library has 169 KB of code for Cortex-M7 and 225 KB for RISC-V. The largest are `ui_core` (28 KB), `ui_font` with `stb_truetype` (24 KB), `ui_html` and `ui_draw` (15 KB each).
+  - **Size of a program:** a window with a label, slider, button and paragraph, linked with ARM's newlib for Cortex-M7, has 113 KB of code, and 163 KB with `ui_draw_build`. At least 42 and 77 KB of that are the UI's own functions. Most of the rest is the C library, with `printf` for floats. Fixed memory is 52 KB, nearly all of it `UI_CONTEXT`. What it allocates while running wasn't measured; that is step 14.2.
+  - **Found on the way:** ARM's GCC uses smaller enums than Zig, so the structs didn't match until `-fno-short-enums`.
+  - **Checked:** all builds pass. The testbed looks as before on Vulkan, after a rebuild and a swap to WebGPU, and in HTML (Brave). No code of the UI itself changed, and neither did the plugin interface.
+
 ## The original problem list
 
 | # | Problem | Now |

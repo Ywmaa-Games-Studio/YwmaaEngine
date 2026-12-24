@@ -3,11 +3,13 @@
 #include "../test_manager.h"
 #include "../expect.h"
 
+#include <core/ymemory.h>
+#include <string.h>
+
+#ifndef YUI_STANDALONE  // the engine reads the gamepad, so test/ui_standalone leaves this out
 #include <input/input.h>
 #include <input/input_action.h>
 #include <ui/ui_gamepad.h>
-#include <core/ymemory.h>
-#include <string.h>
 
 //START From buttons to actions
 #define BIT(button) (1u << (button))
@@ -103,6 +105,7 @@ static u8 nav_keeps_buttons_from_game() {
     return true;
 }
 //END From buttons to actions
+#endif  // YUI_STANDALONE
 
 #ifdef YUI_YWMAA
 #include <ui/ui_core.h>
@@ -451,8 +454,10 @@ static u8 nav_text_menu_modal() {
 #endif  // YUI_YWMAA
 
 void ui_nav_register_tests() {
+#ifndef YUI_STANDALONE
     test_manager_register_test(nav_from_gamepad, "UI gamepad: from buttons and sticks to actions");
     test_manager_register_test(nav_keeps_buttons_from_game, "UI gamepad: the game doesn't see what a UI used");
+#endif
 #ifdef YUI_YWMAA
     test_manager_register_test(nav_moves_focus, "UI gamepad: moving focus, going back");
     test_manager_register_test(nav_visits_every_row, "UI gamepad: down visits every row");

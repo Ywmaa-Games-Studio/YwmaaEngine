@@ -182,6 +182,7 @@ static u8 test_full_queue(void) {
     expect_should_be(INPUT_MAX_PEN_SAMPLES, input_pen_samples_get(samples, INPUT_MAX_PEN_SAMPLES));
     expect_float_to_be(10.0f, samples[0].position.x);
     expect_to_be_false(samples[INPUT_MAX_PEN_SAMPLES - 1].is_down);
+    expect_should_be(0, input_pen_samples_get(samples, INPUT_MAX_PEN_SAMPLES));
     input_state_destroy(state);
     return true;
 }

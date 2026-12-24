@@ -7,7 +7,6 @@
 #include <defines.h>
 #include <core/ymemory.h>
 #include <core/ystring.h>
-#include <input/input.h>
 #include <ui/ui_color_picker.h>
 #include <ui/ui_core.h>
 #include <ui/ui_dock.h>
@@ -1053,33 +1052,6 @@ u8 ui_dock_split_and_serialize() {
     expect_float_to_be(0.9f, copy.nodes[right].ratio);
     return true;
 }
-u8 input_pen_ring_buffer_test() {
-    u64 req = 0;
-    input_system_init(&req, 0, 0);
-    void* mem = yallocate_aligned(req, 8, MEMORY_TAG_ARRAY);
-    input_system_init(&req, mem, 0);
-
-    // Push more than capacity: no overflow, and the oldest make room.
-    for (u32 i = 0; i < INPUT_MAX_PEN_SAMPLES + 10; ++i) {
-        INPUT_PEN_SAMPLE s = {0};
-        s.position = (Vector2){{{(f32)i, (f32)i * 0.5f}}};
-        s.pressure = (f32)i / (f32)INPUT_MAX_PEN_SAMPLES;
-        s.is_down = true;
-        s.is_pen = true;
-        input_process_pen_sample(&s);
-    }
-
-    INPUT_PEN_SAMPLE out[INPUT_MAX_PEN_SAMPLES];
-    u32 count = input_pen_samples_get(out, INPUT_MAX_PEN_SAMPLES);
-    expect_should_be(INPUT_MAX_PEN_SAMPLES, count);
-    expect_float_to_be(10.0f, out[0].position.x);
-    expect_should_be(0, input_pen_samples_get(out, INPUT_MAX_PEN_SAMPLES));
-
-    input_system_shutdown(mem);
-    yfree(mem);
-    return true;
-}
-
 u8 ui_graph_culling_test() {
     UI_GRAPH_STATE g;
     ui_graph_init(&g);
@@ -2127,7 +2099,6 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_overlay_ignores_pointer, "UI overlay: ignored by the pointer");
     test_manager_register_test(ui_core_drag_and_drop, "UI core: drag and drop with typed payloads");
     test_manager_register_test(ui_dock_split_and_serialize, "UI dock: split, clamp and serialize round-trip");
-    test_manager_register_test(input_pen_ring_buffer_test, "Input: coalesced pen sample buffer");
     test_manager_register_test(ui_graph_culling_test, "UI graph: off-screen node culling");
     test_manager_register_test(ui_window_fits_screen, "UI window: ends inside the screen and scrolls the rest");
     test_manager_register_test(ui_touch_drag_scrolls, "UI touch: dragging scrolls, tapping clicks, mouse is unchanged");

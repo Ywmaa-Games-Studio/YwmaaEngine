@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **Next: M14, embedded, from step 14.1.** Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, has begun: next is step 14.2.** Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -94,10 +94,27 @@ ywmaa_ui/src/ui/
   ui_common.{h,c}     fills the common widgets table with ui_* widgets
   ui_draw.{h,c}       box tree -> batched quads (RENDERED)
   ui_html.{h,c}       diff -> command buffer (HTML, YPLATFORM_WEB only)
+ywmaa_ui/standalone/  what the UI needs from the engine, for programs without it
 web/ui_dom.js         reads the command buffer, owns DOM nodes
 ```
 
 Follow the naming rules in `Readme.MD`: `STRUCT_NAMES`, `E_ENUM_NAMES`, `snake_case` functions, `YAPI` on public functions, and `//START` / `//END` blocks. Only the UI host is registered in `systems_manager`.
+
+### Without the engine
+
+`zig build ui-library` makes `libywmaa_ui_standalone.a`: everything in `ywmaa_ui/src/ui`, plus `ywmaa_ui/standalone/ui_standalone.c` in place of the engine. The plugin (`ywmaa_ui_plugin_main.c`) isn't in it.
+
+- **What the UI needs from the engine** is 17 functions: logging, memory, strings, `ysin`, `ycos`, `ysqrt`, `yabs` and the linear allocator. The headers are the engine's own. If the UI needs another function, `zig build test` fails until it is in `ui_standalone.c` too, so add one only if it's worth it.
+- **From the C library** it needs `malloc`, `printf` with floats, and a few functions for strings and math. `ui_dock.c` also uses `sscanf`.
+- **Program size:** a program only contains the files it uses, so docking or the HTML backend cost nothing until they are called.
+- **Tests:** `zig build test` runs the UI's tests twice, with the engine and with this library (`test/ui_standalone/main.c`). Only with the engine: `ui_host_tests.c`, `ui_gui_tests.c` and the gamepad parts of `ui_nav_tests.c`, which test the engine's side, and `ui_browser_page_tests.c`, because two programs would write the same page. Leave out other engine parts of a test with `#ifndef YUI_STANDALONE`.
+- **Microcontrollers:** Zig has no C library for them, so give the folder with its headers, such as newlib's:
+
+```sh
+zig build ui-library -Dtarget=thumb-freestanding-eabihf -Dcpu=cortex_m7 -Doptimize=ReleaseSmall -Dc-headers=<folder>
+```
+
+- **ARM's GCC makes enums smaller than Zig does.** A program built with `arm-none-eabi-gcc` needs `-fno-short-enums`, or its structs don't match the library's. The linker only warns about it.
 
 ### Core data
 
@@ -605,13 +622,8 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### M14: Embedded
 **Milestone done when:** the M2 settings panel runs from the static library in a small window without a GPU, with its memory use reported, and then on a real board.
 
-#### 14.1 The UI without the engine
-- **Scope:** build `ui_core`, `ui_layout`, the widgets and text as a static library. They use the engine's `logger`, `ymemory`, `ystring`, `ymath`, `linear_allocator` and `input.h` (key codes); a small replacement for those is enough.
-- **Files:** `build.zig`, a new folder for the replacement, `ui_core.c`, `ui_text_layout.c`, `ui_widgets.c`.
-- **Done when:** the UI's unit tests also pass linked to that library instead of the engine, and the library has no undefined symbols of the engine.
-
 #### 14.2 Sizes and memory from the caller
-- **Scope:** every capacity set at compile time or in the config, in memory the caller provides. The defaults are far too big for a microcontroller: the draw list alone is 5 MiB (16,384 quads of four 80-byte vertices), plus 1 MiB of text scratch. A panel's 374 KB is the best so far.
+- **Scope:** every capacity set at compile time or in the config, in memory the caller provides. The defaults are far too big for a microcontroller: the draw list alone is 5 MiB (16,384 quads of four 80-byte vertices), plus 1 MiB of text scratch. A panel's 374 KB is the best so far. `UI_CONTEXT` alone is 50 KB on a 32-bit chip. `ui_standalone.c` still takes memory from `malloc`, and `ui_font.c` through `stb_truetype` too.
 - **Files:** `ui_core.{h,c}`, `ui_draw.{h,c}`, `ui_text_history.h`, `ywmaa_ui_plugin_main.c`.
 - **Done when:** the M2 panel is built, laid out and drawn without any allocation after the start, and its memory use is printed and tested against a limit.
 
@@ -692,7 +704,7 @@ Each step fits in one session. Finish and check it before starting the next, and
 Run these inside `nix-shell`. `-Dui=ywmaa,imgui` builds both UIs, `-Dui=none` none.
 
 ```sh
-zig build test -Dui=ywmaa,imgui
+zig build test -Dui=ywmaa,imgui      # also the UI's tests without the engine
 zig build test install -Dui=none
 zig build -Daccessibility=false
 zig build -Dui=ywmaa,imgui -Dtarget=wasm32-emscripten

@@ -112,6 +112,11 @@ STATIC_ASSERT(sizeof(f64) == 8, "Expected f64 to be 8 bytes.");
 #error "Unknown Apple platform"
 #endif
 
+#elif (defined(__STDC_HOSTED__) && !__STDC_HOSTED__) || defined(__arm__) || defined(__riscv) || defined(__XTENSA__) // Platform detection
+
+// No operating system: a microcontroller, whose own compiler may not say so. Only the UI's library is built for it.
+#define YPLATFORM_NONE 1
+
 #else // Platform detection
 
 #error "Unknown platform!"

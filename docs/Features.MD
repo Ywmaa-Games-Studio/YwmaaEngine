@@ -109,7 +109,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Gestures (`input_gesture.h`):** Taps and double taps with any number of fingers, long press, press and drag, pan, pinch, turn and glide speed, separately for each view. Also pinches and turns on a touchpad (Wayland, web, Windows, macOS).
 - **Pen / stylus:** Coalesced sample buffer (`INPUT_PEN_SAMPLE`) recording pressure, tilt, eraser state, and timestamps — populated via Web Pointer Events `getCoalescedEvents()` on web, with a mouse fallback on native platforms.
 - **Vibration:** Short ticks that answer touches, and longer vibration with strength for games, on Android and in its browsers.
-- **Gamepads:** Up to four on Linux (evdev) and web (Gamepad API), with hotplug, buttons named by position, sticks, triggers and rumble.
+- **Gamepads:** Up to four on Linux (evdev), Android and web (Gamepad API), with hotplug, buttons named by position, sticks, triggers and rumble.
 - **OpenXR input:** Head pose and per-hand controller state (grip and aim pose, thumbstick, trigger, grip, buttons). Bindings for Touch, Index, Vive and Windows Mixed Reality controllers, and the generic one.
 
 ---
@@ -146,7 +146,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **202 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, and the shader preprocessor.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **203 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, and the shader preprocessor.
 - **Testbed application (`testbed_lib/`):**
   - 3D Sponza scene with cubemap skybox, interactive camera, and a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`).
   - Live **Settings → Graphics** controls (backend switcher, GPU power preference, rebuild/stress buttons, PBR/IBL/Bloom/ACES/shadow cascades/sun rotation, culling mode (Automatic, CPU, GPU, GPU + Hi-Z), Bindless MDI, cube stress selector).

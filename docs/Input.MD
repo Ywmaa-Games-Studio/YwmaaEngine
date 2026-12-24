@@ -184,7 +184,7 @@ if (input_mouse_locked()) {
 
 ## Gamepads
 
-Up to four, on Linux and the web. Actions are the easiest way to use them. To read one directly:
+Up to four, on Linux, Android and the web. Actions are the easiest way to use them. To read one directly:
 
 ```c
 if (input_is_gamepad_button_just_pressed(0, GAMEPAD_BUTTON_SOUTH)) { /* ... */ }
@@ -196,6 +196,7 @@ input_gamepad_rumble(0, 0.5f, 0.2f, 0.3f);  // heavy motor, light motor, seconds
 - Sticks go from -1 to 1 with up positive, triggers from 0 to 1. Direct reads have no dead zone; bindings do.
 - `EVENT_CODE_GAMEPAD_CONNECTED` and `EVENT_CODE_GAMEPAD_DISCONNECTED` tell when one comes or goes. Unplugging releases its buttons.
 - **Linux:** read from `/dev/input`, so the user needs access to the device. Desktops normally grant it.
+- **Android:** its directional pad and Back button don't also press keyboard keys. One it has no layout for can have X and Y swapped.
 - **Web:** a gamepad shows up only after one of its buttons is pressed on the page. Ones the browser has no standard layout for are ignored.
 
 ## A frame
@@ -253,4 +254,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads on Windows, macOS and Android, pens outside the web, and input methods on X11, Windows and macOS. The plan is in [roadmap-input.md](roadmap-input.md).
+Gamepads on Windows and macOS, pens outside the web, and input methods on X11, Windows and macOS. The plan is in [roadmap-input.md](roadmap-input.md).

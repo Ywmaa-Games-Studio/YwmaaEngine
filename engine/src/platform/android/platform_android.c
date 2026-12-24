@@ -19,6 +19,7 @@
 #include "core/ystring.h"
 #include "platform/platform_clipboard.h"
 #include "platform/platform_touch.h"
+#include "platform/android/gamepad_android.h"
 
 #include <android_native_app_glue.h>
 #include <jni.h>
@@ -60,8 +61,12 @@ typedef struct BUFFERED_INPUT_EVENT {
     i32 meta_state;
     i32 button_state;
     f32 scroll_x, scroll_y;
+    b8 is_gamepad;
     u32 pointer_count;
-    INPUT_TOUCH pointers[INPUT_MAX_TOUCHES];
+    union {
+        INPUT_TOUCH pointers[INPUT_MAX_TOUCHES];
+        f32 gamepad_axes[ANDROID_GAMEPAD_AXIS_COUNT];
+    };
 } BUFFERED_INPUT_EVENT;
 
 typedef struct PLATFORM_STATE {
@@ -546,7 +551,11 @@ static void handle_app_cmd(struct android_app* app, int32_t cmd) {
             break;
         case APP_CMD_LOST_FOCUS:
             state_ptr->mouse_button_state = 0;
+            platform_android_gamepads_release();  // what happens to them now isn't sent here
             input_process_focus_lost();
+            break;
+        case APP_CMD_GAINED_FOCUS:
+            input_process_focus_gained();
             break;
         case APP_CMD_LOW_MEMORY:
             PRINT_WARNING("Android reported low memory.");
@@ -600,6 +609,11 @@ static void process_touch_event(const BUFFERED_INPUT_EVENT* event, i32 action) {
 
 // Runs on the game thread, feeds a buffered event to the input system.
 static void process_buffered_input_event(const BUFFERED_INPUT_EVENT* event) {
+    if (event->is_gamepad) {
+        if (event->type == AINPUT_EVENT_TYPE_KEY) platform_android_gamepad_key(event->device, event->key_code, event->action == AKEY_EVENT_ACTION_DOWN);
+        else platform_android_gamepad_motion(event->device, event->gamepad_axes);
+        return;
+    }
     if (event->type == AINPUT_EVENT_TYPE_KEY) {
         input_process_key(platform_android_translate_keycode(event->key_code), event->action == AKEY_EVENT_ACTION_DOWN);
         if (event->action == AKEY_EVENT_ACTION_DOWN) platform_android_text_key(event->device, event->key_code, event->meta_state);
@@ -634,6 +648,36 @@ static void process_buffered_input(void) {
     }
 }
 
+static void input_event_push(const BUFFERED_INPUT_EVENT* event) {
+    pthread_mutex_lock(&state_ptr->input_mutex);
+    const u32 count = state_ptr->input_event_count;
+    BUFFERED_INPUT_EVENT* last = count ? &state_ptr->input_events[count - 1] : 0;
+    // Sticks move many times a frame: keep the newest, so they can't fill the buffer while a scene
+    // loads. Not if the directional pad changed, or a tap would be lost.
+    if (last && last->is_gamepad && event->is_gamepad && last->type == AINPUT_EVENT_TYPE_MOTION && event->type == AINPUT_EVENT_TYPE_MOTION &&
+        last->device == event->device &&
+        last->gamepad_axes[AMOTION_EVENT_AXIS_HAT_X] == event->gamepad_axes[AMOTION_EVENT_AXIS_HAT_X] &&
+        last->gamepad_axes[AMOTION_EVENT_AXIS_HAT_Y] == event->gamepad_axes[AMOTION_EVENT_AXIS_HAT_Y]) {
+        *last = *event;
+    } else if (count < INPUT_EVENT_BUFFER_SIZE) {
+        state_ptr->input_events[state_ptr->input_event_count++] = *event;
+    }
+    pthread_mutex_unlock(&state_ptr->input_mutex);
+}
+
+// Android can put several movements in one event: the older ones come first, as its history.
+static void buffer_gamepad_motion(const AInputEvent* event) {
+    BUFFERED_INPUT_EVENT buffered = {.type = AINPUT_EVENT_TYPE_MOTION, .is_gamepad = true, .device = AInputEvent_getDeviceId(event)};
+    const size_t history = AMotionEvent_getHistorySize(event);
+    for (size_t h = 0; h <= history; ++h) {
+        for (i32 axis = 0; axis < ANDROID_GAMEPAD_AXIS_COUNT; ++axis) {
+            if (!((ANDROID_GAMEPAD_AXES >> axis) & 1u)) continue;
+            buffered.gamepad_axes[axis] = h < history ? AMotionEvent_getHistoricalAxisValue(event, axis, 0, h) : AMotionEvent_getAxisValue(event, axis, 0);
+        }
+        input_event_push(&buffered);
+    }
+}
+
 // Runs on the input thread: copies what the engine needs, the event itself is
 // finished right after. Returns whether the event is handled (unknown keys go to the system).
 static b8 buffer_input_event(const AInputEvent* event) {
@@ -646,14 +690,19 @@ static b8 buffer_input_event(const AInputEvent* event) {
         buffered.key_code = AKeyEvent_getKeyCode(event);
         buffered.device = AInputEvent_getDeviceId(event);
         buffered.meta_state = AKeyEvent_getMetaState(event);
+        buffered.is_gamepad = platform_android_gamepad_takes_key(buffered.device, buffered.key_code);
         // Let the system handle keys we don't know about (volume, etc).
-        if (buffered.action == AKEY_EVENT_ACTION_MULTIPLE || platform_android_translate_keycode(buffered.key_code) == KEYS_MAX_KEYS) {
+        if (buffered.action == AKEY_EVENT_ACTION_MULTIPLE ||
+            (!buffered.is_gamepad && platform_android_translate_keycode(buffered.key_code) == KEYS_MAX_KEYS)) {
             return false;
         }
         // The engine times repeats itself.
         if (buffered.action == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(event) > 0) {
             return true;
         }
+    } else if (buffered.type == AINPUT_EVENT_TYPE_MOTION && (buffered.source & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) {
+        buffer_gamepad_motion(event);
+        return true;
     } else if (buffered.type == AINPUT_EVENT_TYPE_MOTION) {
         buffered.action = AMotionEvent_getAction(event);
         buffered.button_state = AMotionEvent_getButtonState(event);
@@ -672,11 +721,7 @@ static b8 buffer_input_event(const AInputEvent* event) {
         return false;
     }
 
-    pthread_mutex_lock(&state_ptr->input_mutex);
-    if (state_ptr->input_event_count < INPUT_EVENT_BUFFER_SIZE) {
-        state_ptr->input_events[state_ptr->input_event_count++] = buffered;
-    }
-    pthread_mutex_unlock(&state_ptr->input_mutex);
+    input_event_push(&buffered);
     return true;
 }
 

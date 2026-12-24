@@ -36,6 +36,17 @@ void platform_android_text_update(void);
 /** @brief A key of a real keyboard went down: types its character, if it has one. */
 void platform_android_text_key(i32 device, i32 key_code, i32 meta_state);
 
+/**
+ * @brief Whether a key belongs to a gamepad, from a device that is one or that only gamepads have.
+ * Callable on the input thread. The rest below only on the engine's.
+ */
+b8 platform_android_gamepad_takes_key(i32 device, i32 key_code);
+void platform_android_gamepad_key(i32 device, i32 key_code, b8 pressed);
+/** @param values One for each AMOTION_EVENT_AXIS_* below ANDROID_GAMEPAD_AXIS_COUNT. */
+void platform_android_gamepad_motion(i32 device, const f32* values);
+/** @brief Forgets what is held, when the window loses focus. */
+void platform_android_gamepads_release(void);
+
 /** @brief Reads the screen's scale and safe area again. When the window changed. */
 void platform_android_display_update(void);
 

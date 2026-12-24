@@ -12,7 +12,7 @@ After each step: update this file and commit.
 | Mouse lock | yes | yes | yes | yes | no | yes |
 | Touch | yes | as mouse only | yes | no | yes | yes |
 | Touchpad pinch | yes | no | zoom only | yes | no | yes |
-| Gamepads | yes | yes | **step 5** | **step 8** | **step 1** | yes |
+| Gamepads | yes | yes | **step 5** | **step 8** | yes | yes |
 | Input methods | yes | **step 2** | **step 6** | **step 9** | yes | in HTML text fields |
 | Pen pressure, tilt | **step 4** | no | **step 7** | **step 10** | **step 3** | yes |
 | File drops | yes | yes | yes | yes | no | yes |
@@ -25,8 +25,9 @@ Actions, gestures, separate input states, recording and replay are the same code
 | Files | What they do |
 |---|---|
 | [engine/src/input](../engine/src/input) | The system itself; knows no platform |
-| [platform_gamepad.h](../engine/src/platform/platform_gamepad.h) | What a gamepad backend implements. Linux and web have one, the rest use `platform_gamepad_none.c` |
-| [gamepad_evdev.c](../engine/src/platform/linux/gamepad_evdev.c) | Linux device events to the engine's layout, apart from reading devices, so tests can run it |
+| [platform_gamepad.h](../engine/src/platform/platform_gamepad.h) | What a gamepad backend implements. Linux, Android and web have one, the rest use `platform_gamepad_none.c` |
+| [gamepad_evdev.c](../engine/src/platform/linux/gamepad_evdev.c), [gamepad_android.c](../engine/src/platform/android/gamepad_android.c) | Device events to the engine's layout, apart from reading devices, so tests can run them |
+| [Gamepads.java](../android/src/Gamepads.java) | Which gamepads Android has, and their rumble |
 | [platform_text_input.h](../engine/src/platform/platform_text_input.h) | Text fields: caret position, on-screen keyboard, input methods |
 | [platform_touch.c](../engine/src/platform/platform_touch.c), [platform_pinch.c](../engine/src/platform/platform_pinch.c) | Shared by the platforms: finger ids and the first finger as mouse; Ctrl+wheel pinches |
 | `platform_linux.c`, `platform_win32.c`, `platform_macos.m`, `android/`, `web/` in [engine/src/platform](../engine/src/platform) | Event loops that call `input_process_*` |
@@ -48,6 +49,8 @@ Actions, gestures, separate input states, recording and replay are the same code
 - Windows and most browsers send a touchpad pinch as Ctrl+wheel, without an end. `platform_pinch_is_wheel` tells it from the real Ctrl key.
 - Browsers on computers also offer `navigator.vibrate`, which does nothing there.
 - Android calls Java through the helpers in `platform_android.h`. Input events arrive on their own thread and are copied to the game's.
+- Android sends nothing for what a gamepad does while the app has no focus, so its state is forgotten then.
+- A gamepad without hardware: `adb shell uinput -` takes JSON commands (`register`, `inject`, `delay`) on the phone, `/dev/uinput` does the same on Linux. It is unplugged when the program ends. With a headset connected as well, name the device: `adb -s <serial>`.
 - `bytes_to_codepoint` reads past the end of cut-off UTF-8; check the length first.
 - `nix-shell input_method.nix` starts Fcitx on the current desktop, also with `--run`.
 - Install on the phone with `adb install --no-incremental -r`. Clearing `.zig-cache` makes a new signing key, and the phone then refuses the update.
@@ -56,7 +59,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 
 Tests or builds pass, but nobody has used these on the real thing:
 
-- **Gamepads:** any real one, on Linux and web, including rumble.
+- **Gamepads:** any real one. Virtual ones work on Linux and Android 14, with rumble requests reaching them; none was plugged in on the web. Older Android versions use other rumble calls.
 - **Windows:** every input feature since separate states. It builds; it was never run.
 - **macOS:** the same, and it can't even be built here.
 - **Web:** Safari (pinch), Firefox (pinch), vibration in a phone's browser. A pinch over an HTML panel doesn't reach the engine.
@@ -66,11 +69,10 @@ Tests or builds pass, but nobody has used these on the real thing:
 
 ## Next steps
 
-In the suggested order: first what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; step 1, gamepads on Android, is done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
-| 1. Gamepads on Android | Yes, with a virtual gamepad on the phone |
 | 2. Input methods on X11 | Yes |
 | 3. Pen on Android | Probably, with a virtual pen on the phone |
 | 4. Pen on Wayland | Probably, with a virtual tablet |
@@ -82,13 +84,6 @@ In the suggested order: first what can be tested here, then what matters most. "
 | 10. Pen on macOS | **Needs a Mac and a tablet**, also to build |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
-
-### 1. Gamepads on Android
-
-- **Scope:** buttons, sticks, triggers, directional pad, coming and going, up to four, rumble where the gamepad has it. Key events from a gamepad must not also press keyboard keys, such as the arrows, and stick events must not reach the touch code, where they go now.
-- **Files:** new `android/platform_gamepad_android.c`; `platform_android.c` (events by source and device); a Java class for the device list and rumble, listed in `build.zig`; `platform_gamepad_none.c`; tests for the mapping.
-- **Done when:** a gamepad made with `adb shell uinput -` moves the testbed's actions, unplugging it releases its buttons, and keyboard and touch still work. The phone accepts such a gamepad (tried).
-- **Along the way:** run the Linux backend with a virtual gamepad through `/dev/uinput`, which this laptop allows.
 
 ### 2. Input methods on X11
 

@@ -213,6 +213,75 @@ static u8 test_evdev_layouts(void) {
     evdev_gamepad_event(&pad, EV_KEY, 0xFFFF, 1);
     return true;
 }
+
+#include <platform/android/gamepad_android.h>
+
+// Numbers from <android/keycodes.h> and <android/input.h>, which aren't there on a desktop.
+static u8 test_android_layouts(void) {
+    ANDROID_GAMEPAD pad;
+    enum { X = 0, Y = 1, Z = 11, RX = 12, RY = 13, RZ = 14, HAT_X = 15, HAT_Y = 16, LTRIGGER = 17, RTRIGGER = 18, GAS = 22, BRAKE = 23 };
+    const i32 key_a = 96, key_x = 99, key_l2 = 104, key_up = 19, key_back = 4, key_volume_up = 24;
+    const u32 sticks = BIT(X) | BIT(Y) | BIT(Z) | BIT(RZ) | BIT(HAT_X) | BIT(HAT_Y);
+
+    // The arrows and Back are also on keyboards.
+    expect_to_be_true(android_gamepad_only_key(key_a));
+    expect_to_be_false(android_gamepad_only_key(key_up));
+    expect_to_be_true(android_gamepad_has_key(key_up));
+    expect_to_be_true(android_gamepad_has_key(key_back));
+    expect_to_be_false(android_gamepad_has_key(key_volume_up));
+
+    // One Android knows: named triggers, right stick on Z and RZ.
+    f32 values[ANDROID_GAMEPAD_AXIS_COUNT] = {0};
+    android_gamepad_init(sticks | BIT(LTRIGGER) | BIT(RTRIGGER), &pad);
+    android_gamepad_key(&pad, key_x, true);
+    expect_should_be(BIT(GAMEPAD_BUTTON_WEST), pad.buttons);
+    values[Y] = -1.0f;
+    values[Z] = 0.5f;
+    values[RZ] = 1.0f;
+    values[LTRIGGER] = 0.25f;
+    values[HAT_X] = 1.0f;
+    android_gamepad_motion(&pad, values);
+    android_gamepad_key(&pad, key_l2, true);  // the analog value counts
+    expect_float_to_be(1.0f, pad.axes[GAMEPAD_AXIS_LEFT_Y]);  // up is positive
+    expect_float_to_be(0.5f, pad.axes[GAMEPAD_AXIS_RIGHT_X]);
+    expect_float_to_be(-1.0f, pad.axes[GAMEPAD_AXIS_RIGHT_Y]);
+    expect_float_to_be(0.25f, pad.axes[GAMEPAD_AXIS_LEFT_TRIGGER]);
+    expect_should_be((BIT(GAMEPAD_BUTTON_WEST) | BIT(GAMEPAD_BUTTON_DPAD_RIGHT)), pad.buttons);
+    // Letting go of one leaves the other.
+    values[HAT_X] = 0.0f;
+    android_gamepad_motion(&pad, values);
+    expect_should_be(BIT(GAMEPAD_BUTTON_WEST), pad.buttons);
+
+    // Xbox pad over Bluetooth: triggers on BRAKE and GAS.
+    android_gamepad_init(sticks | BIT(BRAKE) | BIT(GAS), &pad);
+    f32 pedals[ANDROID_GAMEPAD_AXIS_COUNT] = {0};
+    pedals[GAS] = 1.0f;
+    android_gamepad_motion(&pad, pedals);
+    expect_float_to_be(1.0f, pad.axes[GAMEPAD_AXIS_RIGHT_TRIGGER]);
+    expect_float_to_be(0.0f, pad.axes[GAMEPAD_AXIS_LEFT_TRIGGER]);
+
+    // One it doesn't know: triggers on Z and RZ, taken for sticks and so at -1 when at rest.
+    android_gamepad_init(sticks | BIT(RX) | BIT(RY), &pad);
+    f32 unknown[ANDROID_GAMEPAD_AXIS_COUNT] = {0};
+    unknown[RX] = 1.0f;
+    unknown[Z] = -1.0f;
+    unknown[RZ] = 1.0f;
+    android_gamepad_motion(&pad, unknown);
+    expect_float_to_be(1.0f, pad.axes[GAMEPAD_AXIS_RIGHT_X]);
+    expect_float_to_be(0.0f, pad.axes[GAMEPAD_AXIS_LEFT_TRIGGER]);
+    expect_float_to_be(1.0f, pad.axes[GAMEPAD_AXIS_RIGHT_TRIGGER]);
+
+    // Switch Pro: no analog triggers, so their keys stand in, also after the sticks move.
+    android_gamepad_init(sticks, &pad);
+    android_gamepad_key(&pad, key_l2, true);
+    f32 rest[ANDROID_GAMEPAD_AXIS_COUNT] = {0};
+    android_gamepad_motion(&pad, rest);
+    expect_float_to_be(1.0f, pad.axes[GAMEPAD_AXIS_LEFT_TRIGGER]);
+    android_gamepad_key(&pad, key_up, true);
+    android_gamepad_motion(&pad, rest);
+    expect_should_be(BIT(GAMEPAD_BUTTON_DPAD_UP), pad.buttons);
+    return true;
+}
 #endif
 
 void input_gamepad_register_tests(void) {
@@ -221,5 +290,6 @@ void input_gamepad_register_tests(void) {
     test_manager_register_test(test_gamepad_actions, "Gamepad: actions, capture and one player's pad");
 #if defined(YPLATFORM_LINUX)
     test_manager_register_test(test_evdev_layouts, "Gamepad: Xbox, PlayStation and Nintendo layouts on Linux");
+    test_manager_register_test(test_android_layouts, "Gamepad: layouts on Android");
 #endif
 }

@@ -2,8 +2,8 @@
  * @file platform_gamepad.h
  * @brief Finds gamepads and feeds them to the input system. Read them with input.h.
  *
- * Implemented for Linux (platform_gamepad_linux.c) and web (platform_gamepad_web.c). It needs no
- * window, so it also works for a headless program that calls platform_gamepads_update itself.
+ * Implemented for Linux (platform_gamepad_linux.c), Android (platform_gamepad_android.c) and web
+ * (platform_gamepad_web.c). It needs no window, so on Linux it also works for a headless program that calls platform_gamepads_update itself.
  */
 #pragma once
 

@@ -327,13 +327,29 @@ CPU culling is about 5% faster here, so the automatic default (CPU for normal sc
 - Bloom costs about 0.8 ms instead of 1.9 ms on Vulkan.
 - The glow is as wide as before. Still pictures differ by 0.03% with the default settings and by 0.13% with bloom exaggerated (threshold 0.3, intensity 1.5). Small bright objects in motion were not compared.
 
+**Sponza, where the shadow time goes (2026-12-24, Vulkan, CPU culling, `--es load_scene 1 --es benchmark 600`):**
+
+| Test | Runs | Frame p50 (ms) | GPU `shadow` (ms) |
+| --- | ---: | ---: | ---: |
+| 4 cascades, `2048×2048` atlas (now) | 3 | 35.2 | 11.1 |
+| Without cascade 0 (nearest) | 1 | 33.1 | 9.2 |
+| Without cascade 1 | 1 | 32.2 | 8.3 |
+| Without cascade 2 | 1 | 32.5 | 8.3 |
+| Without cascade 3 (farthest) | 1 | 32.9 | 9.1 |
+| `1024×1024` atlas | 1 | 33.2 | 9.3 |
+| No shadow casters | 2 | 24.6 | 0.1 |
+
+- **Triangles are the main cost.** The cascades draw about 244k, 352k, 370k and 370k triangles, 1.34 million per frame. The camera view draws about 9,000. Cascades 2 and 3 cover (almost) the whole scene.
+- A quarter of the pixels saves only about 2 ms.
+- The idea for a fix is under Next Recommended Milestones ("Shadows kept between frames").
+
 **Key Mobile Takeaways (`Mali-G610 MC4`):**
 - **GPU-driven culling + Hi-Z is the default for dense scenes (see Automatic Culling Default):**
   - At **100k cubes**, compute frustum culling cut CPU `views` recording by **19×** on Vulkan (`3.113 → 0.164 ms`, **51.0 → 68.0 FPS / +33%**) and **6.6×** on WebGPU (`2.562 → 0.387 ms`).
   - At **1M cubes**, Hi-Z occlusion culling delivered a **2.65× FPS jump on Vulkan** (`20.0 → 53.0 FPS`, `world` GPU `42.508 → 10.973 ms` = **3.9×**) and a **3.7× FPS jump on WebGPU** (`19.0 → 70.0 FPS`, `frame avg 37.38 → 14.39 ms`).
 - **Real-world 1M-cube parity:** Without Hi-Z, Vulkan (`20.0 FPS / p50 48.32 ms`) and WebGPU (`19.0 FPS / p50 51.34 ms`) run at nearly identical speed. With Hi-Z on, both run smoothly above 50–70 FPS at `2608×1220`.
 - **Android dynamic swapchain count fix (`761fe7e`):** Mali creates 12 swapchain images initially and 13 on recreate — fixed across `vulkan_swapchain.c`, `vulkan_backend.c`, `render_view_system.c`, and `renderer_frontend.c`.
-- **Open mobile investigation items:** the `shadow` pass takes 11–12 ms in Sponza, a third of the GPU time, and has not been looked into yet.
+- **Open mobile investigation items:** the `shadow` pass takes about 11 ms in Sponza, a third of the GPU time. The cause is known (see the shadow table above), the fix is not started.
 
 ### Meta Quest 3S Standalone OpenXR Benchmarks (`Adreno (TM) 740`, stereo 2 × 1680×1760, `ReleaseFast`)
 
@@ -441,6 +457,13 @@ On WebGPU, GPU culling still records one draw per mesh, so skipping CPU culling 
 - **WebGPU vs Vulkan on Mali:** With 4,000 meshes they are now close (43.5 against about 46 ms), but in Sponza WebGPU is still about 10% faster. The rest is GPU time; compare the shadow and world passes of both.
 - **Quest check of the 1,000 mesh limit:** Compare CPU culling and GPU + Hi-Z with 400–4,000 meshes on Quest 3S.
 - **Quest check of the Vulkan uploads:** The upload fix also changed the XR frame path, which has not been run on a headset yet.
+- **Shadows kept between frames (idea, not started):** All four cascades are redrawn every frame, which takes about 11 ms of a 35 ms frame in Sponza on Mali-G610 (see the shadow table there). Keep the shadow atlas and redraw a cascade only when it is out of date:
+  - **Nothing moves:** no cascade is redrawn. The frame should get close to the 24.6 ms measured without shadow casters.
+  - **The camera moves:** each cascade covers a bit more than it needs and its center moves in larger steps, so it stays valid for a while. The far cascades take turns, so they are not all redrawn in the same frame.
+  - **Objects move:** the near cascades are redrawn every frame. The far ones may lag by a few frames. The proposal is to allow this by default, with a setting to turn it off. **Still to decide.** The object revision numbers in `RENDER_OBJECT_LIST` already tell what changed. A cascade also has to be redrawn when the light turns, or when objects are added, removed or hidden.
+  - **Costs:** slightly less sharp shadows, because the same texels cover a larger area. Little gain in scenes where many objects always move.
+  - **To solve:** there is one atlas per swapchain image today, and it would become a single one. Each cascade must be sampled with the matrix it was drawn with. WebGPU can't clear a part of a depth texture when a pass begins, so either give each cascade its own texture (or array layer), or clear a tile by drawing over it.
+  - **Other ideas, not measured:** a vertex stream with positions only for the shadow pass (it reads whole `Vertex3D` vertices now), simpler meshes (LOD) for far cascades once the scene loader provides them, and fewer cascades on phones.
 - **Mobile subpasses (low priority):** Tonemapping could join the world's render pass with a subpass input. In a small test on Mali-G610 (`2608×1220`), it took about 25% less GPU time (`1.69 → 1.27 ms`) than two separate passes. Bloom reads neighboring pixels, so it needs its own pass. That rules this out whenever bloom is on, which is the default. The merges that need no subpass input are done (see the merged render passes table), and this one would save about 0.4 ms of a 34 ms frame.
 - **Modern Lighting & AA:** Clustered / Forward+ lighting, SSAO/GTAO, and FXAA/TAA.
 - **Quest OpenXR Follow-ups:** Per-pass stereo GPU timestamps, the cold-launch `IDLE` shutdown race, and the `yvar 'vsync'` lookup error on XR boot.

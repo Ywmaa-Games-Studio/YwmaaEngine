@@ -31,6 +31,8 @@ typedef struct GAME_WIDGETS_STATE {
     //START Layout
     char player[64], server[64];
     f32 port, volume;
+    i32 messages;
+    b8 dialog_open;
     //END Layout
 } GAME_WIDGETS_STATE;
 

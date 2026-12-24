@@ -19,6 +19,7 @@ static void widgets_init(GAME_WIDGETS_STATE* state) {
     state->progress = 0.35f;
     state->port = 7777.0f;
     state->volume = 0.6f;
+    state->messages = 3;
     state->initialized = true;
 }
 
@@ -229,7 +230,53 @@ static void gallery_build(void) {
     ui_grid_end();
 }
 
+// A button with a number at its top right corner.
+static b8 badge_button(const char* label, i32 count) {
+    ui_push_id_str(label);
+    ui_box_begin("holder", 0);
+    b8 clicked = ui_button(label);
+    if (count > 0) {
+        UI_BOX* badge = ui_box_make("badge", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH);
+        char text[16];
+        string_format(text, "%d", count);
+        ui_box_text_set(badge, text);
+        badge->role = UI_ROLE_TEXT;
+        badge->layout.float_x = UI_FLOAT_RIGHT;
+        badge->layout.float_y = UI_FLOAT_TOP;
+        badge->layout.float_offset = (Vector2){{{-7.0f, -7.0f}}};
+        badge->layout.padding = (UI_EDGES){8.0f, 0.0f, 8.0f, 0.0f};
+        badge->style.background = (Color){{{0.78f, 0.16f, 0.18f, 1.0f}}};
+        badge->style.text_color = (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}};
+        badge->style.corner_radius = 14.0f;  // half the height, or more
+        badge->style.font_size = ui_theme_get()->font_size * 0.75f;
+    }
+    ui_box_end();
+    ui_pop_id();
+    return clicked;
+}
+
+static void floating_build(GAME_WIDGETS_STATE* state) {
+    UI_BOX* row = ui_row_begin("floating");
+    row->layout.gap = 16.0f;
+    row->layout.wrap = true;
+    row->layout.padding = (UI_EDGES){0.0f, 8.0f, 8.0f, 0.0f};  // for the badge
+    if (badge_button("Messages", state->messages)) state->messages++;
+    if (ui_button("Read all")) state->messages = 0;
+    if (ui_button("Open a dialog")) state->dialog_open = true;
+    ui_row_end();
+}
+
+static void dialog_build(GAME_WIDGETS_STATE* state) {
+    Vector2 size = {{{320.0f, 0.0f}}};
+    if (!ui_window_begin_ex("In the middle", &(UI_WINDOW_CONFIG){.size = &size, .open = &state->dialog_open, .is_centered = true})) return;
+    ui_paragraph("This dialog stays in the middle when the size of the window changes, and gets no wider than that.");
+    if (ui_button("Close")) state->dialog_open = false;
+    ui_window_end();
+}
+
 static void layout_tab(GAME_WIDGETS_STATE* state) {
+    ui_separator("A badge and a dialog");
+    floating_build(state);
     ui_separator("A form");
     form_build(state);
     ui_separator("A gallery: try other widths");
@@ -248,6 +295,7 @@ void game_widgets_build(GAME_WIDGETS_STATE* state) {
     if (!state->open) return;
     if (!state->initialized) widgets_init(state);
     second_window(state);
+    dialog_build(state);
     UI_WINDOW_CONFIG config = {.position = &state->position, .size = &state->size, .open = &state->open, .is_resizable = true, .min_size = {{{300.0f, 160.0f}}}};
     if (!ui_window_begin_ex(WINDOW_TITLE, &config)) return;
     const char* tabs[] = {"Controls", "Windows", "Menus", "Lists", "Layout"};

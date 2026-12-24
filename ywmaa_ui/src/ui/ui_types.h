@@ -134,11 +134,25 @@ typedef enum E_UI_DIRECTION {
 
 // Where a floating box goes. All but PARENT keep it inside the window.
 typedef enum E_UI_FLOAT_ANCHOR {
-    UI_FLOAT_PARENT = 0,  // float_offset from the parent's top-left corner (CSS position:absolute)
+    UI_FLOAT_PARENT = 0,  // in the parent, at float_x and float_y, inside its border (CSS position:absolute)
     UI_FLOAT_BELOW,       // under the parent, float_offset.y away; above it when there is no room below
-    UI_FLOAT_WINDOW,      // float_offset from the window's top-left corner
+    UI_FLOAT_WINDOW,      // in the window, at float_x and float_y; no ancestor clips it
     UI_FLOAT_BESIDE       // at the end side of the parent, float_offset away; at the other side when there is no room
 } E_UI_FLOAT_ANCHOR;
+
+// Which side of its parent (PARENT) or of the window (WINDOW) a floating box is at. float_offset is the distance
+// inwards from that side, so a negative one sticks out. From the center it goes right and down.
+// LEFT and RIGHT stay left and right in RTL layouts, as in CSS. START and END follow the direction of the floating box,
+// which is its parent's unless it sets one.
+typedef enum E_UI_FLOAT_SIDE {
+    UI_FLOAT_LEFT = 0,
+    UI_FLOAT_TOP = 0,
+    UI_FLOAT_CENTER = 1,
+    UI_FLOAT_RIGHT = 2,
+    UI_FLOAT_BOTTOM = 2,
+    UI_FLOAT_START = 3,  // float_x only
+    UI_FLOAT_END = 4     // float_x only
+} E_UI_FLOAT_SIDE;
 
 typedef enum E_UI_TEXT_ALIGN {
     UI_TEXT_ALIGN_START = 0,  // where the paragraph's direction starts: left, or right in Arabic
@@ -189,6 +203,7 @@ typedef struct UI_LAYOUT {
     E_UI_DIRECTION direction;
     // UI_BOX_FLAG_FLOATING
     E_UI_FLOAT_ANCHOR float_anchor;
+    E_UI_FLOAT_SIDE float_x, float_y;
     Vector2 float_offset;
     u32 float_rank;  // UI_BOX_FLAG_WINDOW: 1 is the one at the back. Set by ui_end_frame
 } UI_LAYOUT;

@@ -953,6 +953,11 @@ static UI_RECT child_clip(const UI_BOX* box, UI_RECT clip) {
     return rect_intersect(clip, inner);
 }
 
+// The clip of a floating box. The browser shows those that aren't anchored in their parent unclipped, too.
+static UI_RECT float_clip(const UI_CONTEXT* context, const UI_BOX* box, UI_RECT parent_clip) {
+    return box->layout.float_anchor == UI_FLOAT_PARENT ? parent_clip : context->boxes[context->root].rect;
+}
+
 // Appends a box and its non-floating descendants in tree order.
 static void draw_order_visit(UI_CONTEXT* context, u32 index, UI_RECT clip) {
     UI_BOX* box = &context->boxes[index];
@@ -980,7 +985,7 @@ static void draw_order_window(UI_CONTEXT* context, u32 window) {
         const UI_BOX* box = &context->boxes[inside.box];
         for (u32 c = box->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
             u32 flags = context->boxes[c].flags;
-            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & UI_BOX_FLAG_POPUP)) draw_order_visit(context, c, child_clip(box, inside.clip));
+            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & UI_BOX_FLAG_POPUP)) draw_order_visit(context, c, float_clip(context, &context->boxes[c], child_clip(box, inside.clip)));
         }
     }
 }
@@ -999,7 +1004,7 @@ static void draw_order_build(UI_CONTEXT* context) {
         for (u32 c = parent->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
             u32 flags = context->boxes[c].flags;
             if (context->boxes[c].layout.float_rank) continue;  // windows come next
-            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_OVERLAY | UI_BOX_FLAG_TOPMOST))) draw_order_visit(context, c, clip);
+            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_OVERLAY | UI_BOX_FLAG_TOPMOST))) draw_order_visit(context, c, float_clip(context, &context->boxes[c], clip));
         }
     }
     for (u32 i = 0; i < context->window_count; ++i) draw_order_window(context, map_find(&context->map, context->window_order[i]));
@@ -1014,7 +1019,7 @@ static void draw_order_build(UI_CONTEXT* context) {
             if (flags & UI_BOX_FLAG_POPUP) {
                 draw_order_visit(context, c, root->rect);
             } else if (i >= below_popups) {
-                draw_order_visit(context, c, child_clip(parent, item.clip));  // inside a popup
+                draw_order_visit(context, c, float_clip(context, &context->boxes[c], child_clip(parent, item.clip)));  // inside a popup
             }
         }
     }

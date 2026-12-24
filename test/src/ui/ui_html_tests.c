@@ -725,6 +725,28 @@ u8 ui_html_popup_and_modal_zindex() {
     return true;
 }
 
+// CSS places what floats in its parent; ui_dom.js gets the sides of the rest with the flags.
+u8 ui_html_float_sides() {
+    UI_BOX box = {0}, parent = {0};
+    box.flags = UI_BOX_FLAG_FLOATING;
+    box.layout.float_x = UI_FLOAT_RIGHT;
+    box.layout.float_y = UI_FLOAT_BOTTOM;
+    box.layout.float_offset = (Vector2){{{-6.0f, 4.0f}}};
+    parent.layout.padding = UI_EDGES_ALL(8);
+    box.size[UI_AXIS_Y] = UI_GROW(1);
+    char css[1024];
+    ui_html_css_build(&box, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "right:-6px;bottom:4px;width:max-content;height:calc(100% - 16px);") != 0);
+    box.layout.float_x = UI_FLOAT_END;
+    box.layout.float_y = UI_FLOAT_CENTER;
+    ui_html_css_build(&box, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "inset-inline-end:-6px;top:-9996px;bottom:-10004px;margin-top:auto;margin-bottom:auto;") != 0);
+    box.layout.float_anchor = UI_FLOAT_WINDOW;
+    ui_html_css_build(&box, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "position:fixed;left:-6px;top:4px;") != 0);
+    return true;
+}
+
 // An open menu: a press seen by the engine leaves it to the page, which reports presses outside.
 u8 ui_html_popup_anchor_and_dismiss() {
     UI_BOX menu = {0};
@@ -945,6 +967,7 @@ u8 ui_html_scroll_after_children() {
 }
 
 void ui_html_register_tests() {
+    test_manager_register_test(ui_html_float_sides, "UI HTML: sides of floating boxes");
     test_manager_register_test(ui_html_scroll_after_children, "UI HTML: a scroll position is sent after the rows");
     test_manager_register_test(ui_html_accessibility, "UI HTML: roles, states and names for screen readers");
     test_manager_register_test(ui_html_context_menu_and_clicks, "UI HTML: context menu, right, middle and double click");

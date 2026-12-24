@@ -144,9 +144,15 @@ b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config) {
     title_bar_build(context, window, title, config);
     if (config->is_resizable && config->size && config->position) resize_handles_build(context, config, window);
 
-    window->layout.float_offset = config->position ? *config->position : (Vector2){{{100.0f, 100.0f}}};
+    b8 is_centered = config->is_centered && !config->position;
+    window->layout.float_offset = config->position ? *config->position : (is_centered ? (Vector2){{{0.0f, 0.0f}}} : (Vector2){{{100.0f, 100.0f}}});
+    if (is_centered) window->layout.float_x = window->layout.float_y = UI_FLOAT_CENTER;
     b8 has_height = config->size && config->size->y > 0.0f;
     if (config->size && config->size->x > 0.0f) window->size[UI_AXIS_X] = UI_FIXED(config->size->x);
+    if (is_centered && config->size && config->size->x > 0.0f) {  // not wider than the screen
+        window->size[UI_AXIS_X] = UI_GROW(1);
+        window->size[UI_AXIS_X].max = config->size->x;
+    }
     if (has_height) window->size[UI_AXIS_Y] = UI_FIXED(config->size->y);
     window->size[UI_AXIS_Y].max = ui_height_below(window->layout.float_offset.y);
 
@@ -264,7 +270,8 @@ void ui_toasts_build(void) {
         column->layout.gap = ui_theme_get()->gap;
         column->layout.padding = UI_EDGES_ALL(16.0f);
         column->layout.float_anchor = UI_FLOAT_WINDOW;
-        column->layout.float_offset = (Vector2){{{100000.0f, 100000.0f}}};  // moved back into the bottom right corner
+        column->layout.float_x = UI_FLOAT_RIGHT;
+        column->layout.float_y = UI_FLOAT_BOTTOM;
         for (u32 i = 0; i < count; ++i) {
             UI_TOAST* toast = &context->toasts[i];
             f32 age = (f32)(context->time - toast->start), left = (f32)(toast->end - context->time);

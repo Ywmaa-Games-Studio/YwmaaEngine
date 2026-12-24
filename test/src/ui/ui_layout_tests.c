@@ -499,6 +499,130 @@ u8 ui_layout_grid_rtl_and_align() {
 }
 //END Grids
 
+//START Sides of floating boxes
+static UI_BOX* float_make(const char* label, E_UI_FLOAT_SIDE x, E_UI_FLOAT_SIDE y, f32 offset_x, f32 offset_y) {
+    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_FLOATING);
+    box->size[UI_AXIS_X] = UI_FIXED(20);
+    box->size[UI_AXIS_Y] = UI_FIXED(10);
+    box->layout.float_x = x;
+    box->layout.float_y = y;
+    box->layout.float_offset = (Vector2){{{offset_x, offset_y}}};
+    return box;
+}
+
+u8 ui_layout_float_sides() {
+    test_ui_begin(0);
+    for (u32 rtl = 0; rtl < 2; ++rtl) {
+        ui_begin_frame(800, 600);
+        UI_BOX* parent = row_begin("parent", 200, 100);  // from 2 to 198, and 2 to 98 inside its border
+        parent->style.border_width = 2.0f;
+        parent->layout.padding = UI_EDGES_ALL(8);
+        parent->layout.direction = rtl ? UI_DIRECTION_RTL : UI_DIRECTION_LTR;
+        UI_BOX* badge = float_make("badge", UI_FLOAT_RIGHT, UI_FLOAT_TOP, -6, -5);
+        UI_BOX* bottom = float_make("bottom", UI_FLOAT_LEFT, UI_FLOAT_BOTTOM, 3, 4);
+        UI_BOX* middle = float_make("middle", UI_FLOAT_CENTER, UI_FLOAT_CENTER, 1, 2);
+        UI_BOX* start = float_make("start", UI_FLOAT_START, UI_FLOAT_TOP, 3, 0);
+        UI_BOX* end = float_make("end", UI_FLOAT_END, UI_FLOAT_TOP, 3, 0);
+        UI_BOX* own = float_make("own", UI_FLOAT_START, UI_FLOAT_TOP, 0, 0);  // by its own direction
+        own->layout.direction = rtl ? UI_DIRECTION_LTR : UI_DIRECTION_RTL;
+        UI_BOX* wide = float_make("wide", UI_FLOAT_CENTER, UI_FLOAT_TOP, 0, 0);
+        wide->size[UI_AXIS_X] = UI_FIXED(300);
+        ui_box_end();
+        ui_end_frame();
+        expect_float_to_be(184.0f, badge->rect.x);
+        expect_float_to_be(-3.0f, badge->rect.y);
+        expect_float_to_be(5.0f, bottom->rect.x);
+        expect_float_to_be(84.0f, bottom->rect.y);
+        expect_float_to_be(91.0f, middle->rect.x);
+        expect_float_to_be(47.0f, middle->rect.y);
+        expect_float_to_be(rtl ? 175.0f : 5.0f, start->rect.x);
+        expect_float_to_be(rtl ? 5.0f : 175.0f, end->rect.x);
+        expect_float_to_be(rtl ? 2.0f : 178.0f, own->rect.x);
+        expect_float_to_be(-50.0f, wide->rect.x);
+    }
+    test_ui_end();
+    return true;
+}
+
+// It moves with the content, which goes right when an RTL box is scrolled to its end.
+u8 ui_layout_float_scrolls_rtl() {
+    test_ui_begin(0);
+    UI_BOX* badge = 0;
+    for (u32 frame = 0; frame < 2; ++frame) {
+        ui_begin_frame(800, 600);
+        UI_BOX* list = row_begin("list", 100, 50);
+        list->flags |= UI_BOX_FLAG_SCROLL_X;
+        list->layout.direction = UI_DIRECTION_RTL;
+        leaf("content", UI_FIXED(300));
+        badge = float_make("badge", UI_FLOAT_LEFT, UI_FLOAT_TOP, 0, 0);
+        ui_box_end();
+        list->scroll[UI_AXIS_X] = 30.0f;
+        ui_end_frame();
+    }
+    expect_float_to_be(30.0f, badge->rect.x);
+    test_ui_end();
+    return true;
+}
+
+// From inside a small clipped box: in the window, not clipped, and kept inside it.
+u8 ui_layout_float_window_sides() {
+    test_ui_begin(0);
+    const f32 sizes[2][2] = {{800, 600}, {400, 300}};
+    for (u32 i = 0; i < 2; ++i) {
+        f32 width = sizes[i][0], height = sizes[i][1];
+        ui_begin_frame(width, height);
+        UI_BOX* area = row_begin("area", 50, 50);
+        area->flags |= UI_BOX_FLAG_CLIP;
+        UI_BOX* middle = float_make("middle", UI_FLOAT_CENTER, UI_FLOAT_CENTER, 0, 0);
+        UI_BOX* corner = float_make("corner", UI_FLOAT_RIGHT, UI_FLOAT_BOTTOM, 10, 5);
+        UI_BOX* outside = float_make("outside", UI_FLOAT_RIGHT, UI_FLOAT_BOTTOM, -10, -5);
+        middle->layout.float_anchor = corner->layout.float_anchor = outside->layout.float_anchor = UI_FLOAT_WINDOW;
+        ui_box_end();
+        // In the root, the space is what the safe area leaves.
+        ui_box_root()->layout.padding = (UI_EDGES){0, 40, 0, 0};
+        UI_BOX* top_level = float_make("top_level", UI_FLOAT_CENTER, UI_FLOAT_CENTER, 0, 0);
+        ui_end_frame();
+        expect_float_to_be((width - 20.0f) * 0.5f, middle->rect.x);
+        expect_float_to_be((height - 10.0f) * 0.5f, middle->rect.y);
+        expect_float_to_be(width - 30.0f, corner->rect.x);
+        expect_float_to_be(height - 15.0f, corner->rect.y);
+        expect_float_to_be(width - 20.0f, outside->rect.x);
+        expect_float_to_be(height - 10.0f, outside->rect.y);
+        expect_float_to_be((height - 40.0f - 10.0f) * 0.5f + 40.0f, top_level->rect.y);
+        u32 count = 0, found = 0;
+        const UI_DRAW_ITEM* items = ui_draw_order_get(&count);
+        for (u32 k = 0; k < count; ++k) {
+            if (&g_test_context.boxes[items[k].box] != middle) continue;
+            found++;
+            expect_float_to_be(width, items[k].clip.w);
+        }
+        expect_should_be(1, found);
+    }
+    test_ui_end();
+    return true;
+}
+
+// A window without a position that stays in the middle, and gets no wider than the screen.
+u8 ui_window_centered() {
+    test_ui_begin(0);
+    const f32 widths[2] = {800, 200};
+    for (u32 i = 0; i < 2; ++i) {
+        Vector2 size = {{{300.0f, 100.0f}}};
+        ui_begin_frame(widths[i], 600);
+        expect_to_be_true(ui_window_begin_ex("Dialog", &(UI_WINDOW_CONFIG){.size = &size, .is_centered = true}));
+        const UI_BOX* window = &g_test_context.boxes[ui_box_parent()->parent];
+        ui_window_end();
+        ui_end_frame();
+        f32 width = i ? 200.0f : 300.0f;
+        expect_float_to_be(width, window->rect.w);
+        expect_float_to_be((widths[i] - width) * 0.5f, window->rect.x);
+        expect_float_to_be(250.0f, window->rect.y);
+    }
+    test_ui_end();
+    return true;
+}
+//END Sides of floating boxes
+
 static UI_BOX* build_scroll_list(void) {
     ui_begin_frame(800, 600);
     UI_BOX* list = ui_box_begin("list", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
@@ -1983,6 +2107,10 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_layout_grid_columns, "UI layout: grid column widths, and children over several");
     test_manager_register_test(ui_layout_grid_repeat, "UI layout: grid repeats columns as often as they fit");
     test_manager_register_test(ui_layout_grid_rtl_and_align, "UI layout: grid right to left, aligned, with a floating child");
+    test_manager_register_test(ui_layout_float_sides, "UI layout: floating boxes at the sides and in the middle of their parent");
+    test_manager_register_test(ui_layout_float_scrolls_rtl, "UI layout: a floating box scrolls with an RTL parent");
+    test_manager_register_test(ui_layout_float_window_sides, "UI layout: floating boxes at the sides and in the middle of the window");
+    test_manager_register_test(ui_window_centered, "UI window: stays in the middle");
     test_manager_register_test(ui_layout_scroll, "UI layout: scrolling");
     test_manager_register_test(ui_core_duplicate_ids, "UI core: duplicate IDs");
     test_manager_register_test(ui_core_state_survives_reorder, "UI core: state survives a reorder");

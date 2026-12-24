@@ -153,6 +153,12 @@ Checked on a Quest 3S, by the owner:
   - **Against a browser:** 400 more random layouts, with grids. 397 are the same, and the other three have a box narrower than its own padding, a known difference. It found one mistake: when a grid with a min or max width is measured inside a `FIT` parent, CSS repeats its columns to fill that width.
   - A separator in a grid takes a whole row.
   - Unit tests: `ui_layout_grid_form`, `ui_layout_grid_columns`, `ui_layout_grid_repeat` and `ui_layout_grid_rtl_and_align` in `ui_layout_tests.c`, and `ui_html_css`.
+- [x] **13.3 Anchors for floating boxes:** `float_x` and `float_y` put a floating box at any side or in the middle of its parent or the window, and `UI_WINDOW_CONFIG.is_centered` keeps a window in the middle. What left and right mean in right-to-left layouts: UISystem.md, section 4. The Layout tab has a button with a badge, and a dialog.
+  - **Checked:** the badge stays at the button's corner and the dialog in the middle, at window widths from 260 to 1280, on Vulkan, WebGPU and in HTML (Brave), natively also after a rebuild and a swap. All sides in the window, right to left too, in the web build. All builds pass. Not run on a phone or in XR.
+  - **Against a browser:** 400 more random layouts, with floating boxes. 389 are the same, and the other 11 are the known differences.
+  - **Fixed on the way:** in HTML, a floating `GROW` box was too big by its parent's padding, a `FIT` one got narrower near its parent's side, and a toast counted as an open menu for the arrow keys, Escape and gamepads. In the engine, a floating box moved the wrong way when its right-to-left parent scrolled sideways, and boxes anchored to the window were clipped by the box they are in.
+  - Toasts use the bottom right corner instead of a huge offset.
+  - Unit tests: `ui_layout_float_sides`, `ui_layout_float_window_sides`, `ui_layout_float_scrolls_rtl` and `ui_window_centered` in `ui_layout_tests.c`, and `ui_html_float_sides`.
 
 ## The original problem list
 

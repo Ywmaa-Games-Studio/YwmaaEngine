@@ -39,6 +39,7 @@ static u64 style_inputs_hash(const UI_BOX* box, const UI_BOX* parent) {
     hash = hash_bytes(hash, box->size, sizeof(box->size));
     hash = hash_bytes(hash, &box->layout, sizeof(box->layout));
     hash = hash_bytes(hash, &box->style, sizeof(box->style));
+    if (parent && (box->flags & UI_BOX_FLAG_FLOATING)) hash = hash_bytes(hash, &parent->layout.padding, sizeof(UI_EDGES));
     if (ui_layout_is_grid(box)) hash = hash_bytes(hash, box->columns, sizeof(UI_SIZE) * box->column_count);
     if (box->style.image_source) {
         u32 len = 0;
@@ -190,6 +191,63 @@ static void css_grid_child(CSS_WRITER* w, const UI_BOX* box, const UI_BOX* grid)
 }
 //END Grid
 
+//START Floating boxes
+#define FLOAT_CENTER_ROOM 10000.0f
+
+static void css_float_side(CSS_WRITER* w, E_UI_FLOAT_SIDE side, E_UI_AXIS axis, f32 offset) {
+    b8 is_x = axis == UI_AXIS_X;
+    if (side == UI_FLOAT_CENTER) {
+        // Equal margins center it. The room on both sides is for a box that is bigger than its parent.
+        css_px(w, is_x ? "left" : "top", offset - FLOAT_CENTER_ROOM);
+        css_px(w, is_x ? "right" : "bottom", -offset - FLOAT_CENTER_ROOM);
+        css_text(w, is_x ? "margin-left:auto;margin-right:auto;" : "margin-top:auto;margin-bottom:auto;");
+        return;
+    }
+    const char* property = is_x ? "left" : "top";
+    if (side == UI_FLOAT_RIGHT) property = is_x ? "right" : "bottom";
+    if (is_x && side == UI_FLOAT_START) property = "inset-inline-start";
+    if (is_x && side == UI_FLOAT_END) property = "inset-inline-end";
+    css_px(w, property, offset);
+}
+
+static void css_float(CSS_WRITER* w, const UI_BOX* box, const UI_BOX* parent) {
+    b8 in_parent = box->layout.float_anchor == UI_FLOAT_PARENT;
+    const E_UI_FLOAT_SIDE sides[2] = {box->layout.float_x, box->layout.float_y};
+    css_text(w, in_parent ? "position:absolute;" : "position:fixed;");
+    for (u32 a = 0; a < 2; ++a) {
+        E_UI_AXIS axis = (E_UI_AXIS)a;
+        // ui_dom.js places a box that isn't in its parent: it reads left and top as the offset, and gets the sides with the flags.
+        css_float_side(w, in_parent ? sides[a] : UI_FLOAT_LEFT, axis, box->layout.float_offset.elements[a]);
+    }
+    b8 has_own_width = box->role == UI_ROLE_TEXT_INPUT || box->role == UI_ROLE_SLIDER;
+    b8 in_window = !parent;
+    for (u32 a = 0; a < 2; ++a) {
+        b8 is_x = a == UI_AXIS_X;
+        const UI_SIZE* size = &box->size[a];
+        if (size->kind == UI_SIZE_FIXED) {
+            css_px(w, is_x ? "width" : "height", size->value);
+        } else if (size->kind == UI_SIZE_GROW) {
+            // 100% is with the parent's padding, which the box doesn't fill.
+            const UI_EDGES* p = parent ? &parent->layout.padding : 0;
+            f32 padding = !p || !in_parent ? 0.0f : (is_x ? p->left + p->right : p->top + p->bottom);
+            css_text(w, is_x ? "width:" : "height:");
+            if (padding > 0.0f) {
+                css_text(w, "calc(100% - ");
+                css_number(w, padding);
+                css_text(w, "px);");
+            } else {
+                css_text(w, "100%;");
+            }
+        } else if (is_x && !has_own_width && in_parent && (!in_window || sides[a] != UI_FLOAT_LEFT)) {
+            css_text(w, "width:max-content;");  // not narrower because it is near a side
+        } else if (!is_x && in_parent && sides[a] == UI_FLOAT_CENTER) {
+            css_text(w, "height:max-content;");  // or it fills the room
+        }
+        css_min_max(w, size, (E_UI_AXIS)a);
+    }
+}
+//END Floating boxes
+
 // The table in UISystem.md, section 4.
 u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 capacity) {
     if (!out || capacity == 0) return 0;
@@ -260,18 +318,7 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
             css_number(&w, 50.0f + (f32)box->layout.float_rank);
             css_text(&w, ";");
         }
-        // For BELOW and WINDOW, ui_dom.js turns the offset into a place inside the window.
-        css_text(&w, box->layout.float_anchor == UI_FLOAT_PARENT ? "position:absolute;" : "position:fixed;");
-        css_px(&w, "left", box->layout.float_offset.x);
-        css_px(&w, "top", box->layout.float_offset.y);
-        for (u32 axis = 0; axis < 2; ++axis) {
-            if (box->size[axis].kind == UI_SIZE_FIXED) {
-                css_px(&w, axis == UI_AXIS_X ? "width" : "height", box->size[axis].value);
-            } else if (box->size[axis].kind == UI_SIZE_GROW) {
-                css_text(&w, axis == UI_AXIS_X ? "width:100%;" : "height:100%;");
-            }
-            css_min_max(&w, &box->size[axis], (E_UI_AXIS)axis);
-        }
+        css_float(&w, box, parent);
     } else if (parent && ui_layout_is_grid(parent)) {
         css_grid_child(&w, box, parent);
     } else {
@@ -580,7 +627,10 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
     }
 
     u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_POPUP | UI_BOX_FLAG_CONTEXT_MENU | UI_BOX_FLAG_READ_ONLY | UI_BOX_FLAG_WINDOW);
-    if (box->flags & UI_BOX_FLAG_FLOATING) flags |= (u32)box->layout.float_anchor << UI_HTML_FLAGS_ANCHOR_SHIFT;
+    if (box->flags & UI_BOX_FLAG_FLOATING) {
+        flags |= (u32)box->layout.float_anchor << UI_HTML_FLAGS_ANCHOR_SHIFT;
+        flags |= (u32)box->layout.float_x << UI_HTML_FLAGS_FLOAT_X_SHIFT | (u32)box->layout.float_y << UI_HTML_FLAGS_FLOAT_Y_SHIFT;
+    }
     if (box->flags & UI_BOX_FLAG_TABS) flags |= UI_HTML_FLAG_TABS;
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};

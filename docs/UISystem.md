@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). **Next: M13, layout and style, from step 13.3** (13.1 and 13.2 are done). Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). **Next: M13, layout and style, from step 13.4** (13.1 to 13.3 are done). Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -157,7 +157,7 @@ Rules:
 - Boxes live in one fixed-capacity pool and refer to each other by index. Use a hashtable from `UI_ID` to index.
 - Strings and temporary data come from the frame allocator. Copy anything that must outlive the frame.
 - Boxes not touched in a frame are removed at the end of it.
-- `float_offset` is relative to the parent box, not the window. Anything placed from the pointer's position must not use it directly from inside a panel.
+- `float_offset` is relative to the parent box, not the window, unless `float_anchor` says otherwise (section 4). Anything placed from the pointer's position must not use it directly from inside a panel.
 - `ui_overlay_begin` / `ui_overlay_end` make a box in window coordinates that is drawn last, isn't clipped by any ancestor, and is ignored by the pointer. Tooltips use it. It is RENDERED-only: HTML panels use the browser's own tooltip.
 
 ### IDs
@@ -213,7 +213,10 @@ Every feature must work in both backends. **Don't add a native layout feature th
 | `column_span` | `grid-column: span <n>`, or `1 / -1` for `UI_COLUMN_SPAN_ALL` |
 | Child of a grid, `GROW` or `FIT` | `width: 100%`, or `max-width: 100%` |
 | Gap, padding, min/max | the same properties |
-| Floating | `position:absolute`, with an anchor and offset |
+| Floating in its parent | `position:absolute`, with `left`, `right`, `top` and `bottom` |
+| ... in the middle | the same distance on both sides, and `margin: auto` |
+| ... at `UI_FLOAT_START` or `UI_FLOAT_END` | `inset-inline-start` or `inset-inline-end` |
+| Floating with another anchor | `position:fixed` in the browser's top layer, placed by `web/ui_dom.js` |
 | Right-to-left | `direction: rtl`, which also reverses rows |
 
 All boxes use `box-sizing: border-box`, and borders take up layout space.
@@ -231,6 +234,13 @@ Behaviour to match:
   - `layout.columns_repeat` repeats the list as often as it fits, at least once. Every column has to be `FIXED`, or `GROW` with a min of at least 1, and the grid may not be `FIT` wide. Otherwise the list is used once. Empty columns at the end keep their place.
   - A span is limited to the columns listed, not to those after repeating, because CSS can't know that number. `UI_COLUMN_SPAN_ALL` always takes the whole row.
   - Limits: 16 columns in the list. The engine stops at 64 after repeating, the browser doesn't.
+- **Floating boxes** (`UI_BOX_FLAG_FLOATING`): `float_anchor` says what the box is placed in, `float_x` and `float_y` at which side of it, or in the middle.
+  - `UI_FLOAT_PARENT` is the space inside the parent's border, also over its padding. The box scrolls and is clipped with the parent. `UI_FLOAT_WINDOW` is the whole window: nothing clips the box, and it is kept inside. `BELOW` and `BESIDE` are for menus, and don't use the sides.
+  - `float_offset` is the distance inwards from the side, like CSS's `right: 10px`. A negative one sticks out: a badge at a button's corner has `UI_FLOAT_RIGHT`, `UI_FLOAT_TOP` and -7, -7. From the middle it goes right and down.
+  - **Right to left:** `LEFT` and `RIGHT` stay left and right, as in CSS and like `padding`, so the offsets of older code mean the same in every language. Use `UI_FLOAT_START` and `UI_FLOAT_END` for what should change sides. They follow the direction of the floating box, which is its parent's unless it sets one.
+  - A `FIT` box is as big as its content, also when the parent is smaller. A `GROW` box is as big as the parent without its padding. For a dialog use `GROW` with a max, so it shrinks with the window.
+  - A dialog is best a window with `UI_WINDOW_CONFIG.is_centered`. A box with `UI_FLOAT_WINDOW` is above all windows and modals in HTML, but drawn with the box it is in by the engine.
+  - A button can't hold a badge itself, because an HTML button with text has no children. Put both in a box, and give the badge `UI_BOX_FLAG_PASS_THROUGH`, so that a press on it reaches the button.
 - `GROW` inside a `FIT` parent on the main axis is ambiguous. Log a debug warning and treat it as `FIT` in **both** backends.
 
 Native passes:
@@ -555,11 +565,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### M13: Layout and style
 **Milestone done when:** a settings screen adapts from a phone to a desktop window without code for each size, and looks the same on both backends.
 
-#### 13.3 Anchors for floating boxes
-- **Scope:** right, bottom and centre of the parent or window. Today there is an offset from the top left, plus `BELOW` and `BESIDE`.
-- **Files:** `ui_types.h` (`UI_LAYOUT`), `ui_layout.c`, `ui_html.c`, `web/ui_dom.js`, tests.
-- **Done when:** a badge stays at a button's top right corner and a dialog in the middle while the window is resized, on both backends.
-
 #### 13.4 Shadows and gradients
 - **Scope:** a box shadow and a two-colour gradient as background, in `UI_STYLE`. Popups and windows get a shadow.
 - **Files:** `ui_types.h`, `ui_draw.c`, `uibox_shader.wgsl`, `ui_html.c`, `web/ui_dom.js`. `UI_VERTEX` is part of the plugin interface: raise `UI_PLUGIN_API_VERSION` if it changes.
@@ -676,15 +681,17 @@ zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # tr
 
 In the testbed, R rebuilds the renderer and B swaps it. Do both with the changed UI visible.
 
-**The same layout in a browser:** with `UI_LAYOUT_PAGE` set, the tests also write a page with 800 random layouts, the last 400 with grids, and the engine's rectangles. Open it in a browser: the top lists every layout the browser does differently. Do this after each change to `ui_layout.c` or `ui_html_css_build`, and add new features to `ui_browser_page_tests.c`.
+**The same layout in a browser:** with `UI_LAYOUT_PAGE` set, the tests also write a page with 1200 random layouts, grids from scene 400 and floating boxes from scene 800, and the engine's rectangles. Open it in a browser: the top lists every layout the browser does differently. Do this after each change to `ui_layout.c` or `ui_html_css_build`, and add new features to `ui_browser_page_tests.c`.
 
 ```sh
 UI_LAYOUT_PAGE=/tmp/layout.html zig build test
 ```
 
-8 of the 800 differ, known and rare:
-- Scenes 157, 235, 278 and 356 have boxes higher than the row around their row, which the engine limits and the browser doesn't.
-- Scenes 296, 536, 608 and 648 have a box narrower than its own padding and border, which the browser doesn't allow.
+The page doesn't run `web/ui_dom.js`, so check boxes with another anchor than `UI_FLOAT_PARENT` in the web build.
+
+19 of the 1200 differ, known and rare:
+- Scenes 157, 235, 278, 356, 888, 1006, 1084 and 1104 have boxes higher than the row around their row, which the engine limits and the browser doesn't.
+- Scenes 296, 536, 608, 648, 819, 835, 969, 993, 1135, 1161 and 1162 have a box narrower than its own padding and border, which the browser doesn't allow.
 
 **XR without a headset** (Vulkan only), with Monado from nixpkgs:
 

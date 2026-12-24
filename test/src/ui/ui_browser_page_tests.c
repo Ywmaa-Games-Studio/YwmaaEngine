@@ -12,8 +12,9 @@
 #include <ui/ui_core.h>
 #include <ui/ui_html.h>
 
-#define SCENE_COUNT 800
+#define SCENE_COUNT 1200
 #define FIRST_GRID_SCENE 400  // the scenes before it have no grids
+#define FIRST_FLOAT_SCENE 800  // and those before this one no floating boxes
 
 //START Text: 10 units per character, 20 per line. The page gives its font the same sizes.
 static Vector2 measure_text(void* user_data, const UI_TEXT_DESC* desc, f32 max_width) {
@@ -87,6 +88,28 @@ static void random_grid(UI_BOX* box) {
     box->layout.columns_repeat = repeats;
 }
 
+static b8 g_has_floats;
+
+// At any side of its parent, or in its middle.
+static void random_float(void) {
+    static const char* const texts[] = {"3", "New", "A floating box"};
+    UI_BOX* box = ui_box_make(0, UI_BOX_FLAG_FLOATING);
+    box->layout.float_x = (E_UI_FLOAT_SIDE)random_below(5);
+    box->layout.float_y = (E_UI_FLOAT_SIDE)random_below(3);
+    box->layout.float_offset = (Vector2){{{(f32)random_below(8) * 5.0f - 15.0f, (f32)random_below(8) * 5.0f - 15.0f}}};
+    if (random_below(4) == 0) box->layout.direction = (E_UI_DIRECTION)(1 + random_below(2));
+    if (random_below(2)) box->layout.padding = (UI_EDGES){5, 1, 7, 2};
+    u32 kind = random_below(3);
+    if (kind == 0) {
+        box->size[UI_AXIS_X] = UI_FIXED(20 + random_below(30) * 10);
+        box->size[UI_AXIS_Y] = UI_FIXED(10 + random_below(20) * 10);
+        return;
+    }
+    ui_box_text_set(box, texts[random_below(3)]);
+    if (kind == 2) box->size[UI_AXIS_X] = random_grow();
+    if (random_below(4) == 0) box->size[UI_AXIS_Y] = UI_GROW(1);
+}
+
 static void random_container(u32 depth, b8 can_grow_x, u32 wrap, b8 in_grid) {
     UI_BOX* box = ui_box_begin(0, 0);
     b8 is_row = depth == 0 || random_below(3) != 0;
@@ -116,6 +139,9 @@ static void random_container(u32 depth, b8 can_grow_x, u32 wrap, b8 in_grid) {
         } else {
             random_leaf(child_grows, is_row || is_grid, is_grid);
         }
+    }
+    if (g_has_floats) {
+        for (u32 i = 0; i < 2; ++i) random_float();
     }
     ui_box_end();
 }
@@ -173,7 +199,8 @@ u8 ui_browser_page() {
     for (u32 scene = 0; scene < SCENE_COUNT; ++scene) {
         g_random = scene * 7919u + 1u;
         ui_begin_frame(800, 600);
-        g_has_grids = scene >= FIRST_GRID_SCENE;
+        g_has_floats = scene >= FIRST_FLOAT_SCENE;
+        g_has_grids = g_has_floats ? scene % 2 : scene >= FIRST_GRID_SCENE;
         random_container(0, true, random_below(4) != 0, false);
         ui_end_frame();
         u32 root = context.boxes[context.root].first_child;

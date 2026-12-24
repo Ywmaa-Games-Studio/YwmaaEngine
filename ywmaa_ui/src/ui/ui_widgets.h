@@ -251,6 +251,7 @@ typedef struct UI_WINDOW_CONFIG {
     Vector2* size;      // x or y 0: as big as the content
     b8* open;           // 0: no close button
     b8 is_resizable;    // by its edges and corners. Changes size and position, so keep both
+    b8 is_centered;     // without a position: stays in the middle of the screen, and size.x is only its widest
     Vector2 min_size;   // 0: 160 x 80
 } UI_WINDOW_CONFIG;
 YAPI b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config);

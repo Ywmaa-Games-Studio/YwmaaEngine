@@ -421,7 +421,7 @@ YAPI UI_BOX* ui_box_from_id(UI_ID id);
 YAPI UI_BOX* ui_box_root(void);
 // True for the ancestor itself too.
 YAPI b8 ui_box_is_inside(UI_ID id, UI_ID ancestor_id);
-// Starts a floating box in window coordinates (float_offset is from the window's top-left corner),
+// Starts a floating box in window coordinates (float_offset is from the window's top-left corner, or from float_x and float_y),
 // whatever box is being built now. It is drawn above everything, no ancestor clips it, and the
 // pointer ignores it and its children, so don't put interactive boxes inside. RENDERED only.
 YAPI UI_BOX* ui_overlay_begin(const char* label);

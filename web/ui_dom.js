@@ -39,8 +39,10 @@ Module['uiDom'] = (function () {
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200, FLAG_CONTEXT_MENU = 0x800, FLAG_READ_ONLY = 0x2000, FLAG_WINDOW = 0x8000;
     const FLAG_TABS = 0x01;  // UI_HTML_FLAG_TABS
-    // E_UI_FLOAT_ANCHOR, in the flags from this bit up (UI_HTML_FLAGS_ANCHOR_SHIFT)
-    const ANCHOR_SHIFT = 16, ANCHOR_BELOW = 1, ANCHOR_WINDOW = 2, ANCHOR_BESIDE = 3;
+    // In the flags from these bits up (UI_HTML_FLAGS_*_SHIFT): E_UI_FLOAT_ANCHOR, and E_UI_FLOAT_SIDE for x and y
+    const ANCHOR_SHIFT = 16, FLOAT_X_SHIFT = 18, FLOAT_Y_SHIFT = 21;
+    const ANCHOR_BELOW = 1, ANCHOR_WINDOW = 2, ANCHOR_BESIDE = 3;
+    const SIDE_LEFT = 0, SIDE_CENTER = 1, SIDE_RIGHT = 2, SIDE_START = 3, SIDE_END = 4;
     // E_UI_ROLE
     const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6, ROLE_CUSTOM = 7, ROLE_VIEWPORT = 8;
 
@@ -164,7 +166,7 @@ Module['uiDom'] = (function () {
     let hoverHandle = 0;
 
     function hoverUpdate(e) {
-        const button = placed.size && e.pointerType !== 'touch' && e.target.closest ? e.target.closest('.ui-button') : null;
+        const button = openPopup() && e.pointerType !== 'touch' && e.target.closest ? e.target.closest('.ui-button') : null;
         const handle = button && root.contains(button) ? button._uiHandle : 0;
         if (handle === hoverHandle) return;
         hoverHandle = handle;
@@ -211,18 +213,33 @@ Module['uiDom'] = (function () {
         if (el && root.contains(el)) pushFloatEvent(EVENT_PRESS, el._uiHandle, x, y);
     }
 
-    // Popups anchored to their parent or the window. They go in the browser's top layer, which no
-    // ancestor clips and no panel covers, and are placed like float_position in ui_layout.c.
+    // Boxes placed next to their parent or in the window: popups, toasts, dialogs. They go in the browser's top layer,
+    // which no ancestor clips and no panel covers, and are placed like float_position in ui_layout.c.
     const placed = new Set();
 
-    function setAnchor(el, anchor) {
+    // The menu or dropdown opened last, or null.
+    function openPopup() {
+        let popup = null;
+        for (const el of placed) if (el.dataset.uiPopup) popup = el;
+        return popup;
+    }
+
+    function setAnchor(el, anchor, sideX, sideY) {
         el._uiAnchor = anchor;
+        el._uiSides = [sideX, sideY];
         if (anchor) {
             placed.add(el);
             if (el.showPopover) el.setAttribute('popover', 'manual');
         } else if (placed.delete(el)) {
             el.removeAttribute('popover');
         }
+    }
+
+    function sidePlace(side, space, size, offset, rtl) {
+        if (side === SIDE_START) side = rtl ? SIDE_RIGHT : SIDE_LEFT;
+        if (side === SIDE_END) side = rtl ? SIDE_LEFT : SIDE_RIGHT;
+        if (side === SIDE_CENTER) return (space - size) / 2 + offset;
+        return side === SIDE_RIGHT ? space - size - offset : offset;
     }
 
     function placePopups() {
@@ -235,9 +252,11 @@ Module['uiDom'] = (function () {
             if (el.showPopover && !el.matches(':popover-open')) el.showPopover();
             // As wide as the button it belongs to, at least. C doesn't know that width.
             if (el._uiAnchor === ANCHOR_BELOW) el.style.minWidth = Math.min(parent.offsetWidth, innerWidth) + 'px';
+            if (el._uiAnchor === ANCHOR_WINDOW) el.style.left = '0px';  // or it is measured with only the room right of its last place
             const w = el.offsetWidth, h = el.offsetHeight;
-            const offset = el._uiOffset || [0, 0];
-            let x = offset[0], y = offset[1];
+            const offset = el._uiOffset || [0, 0], sides = el._uiSides;
+            const rtlSelf = sides[0] >= SIDE_START && getComputedStyle(el).direction === 'rtl';
+            let x = sidePlace(sides[0], innerWidth, w, offset[0], rtlSelf), y = sidePlace(sides[1], innerHeight, h, offset[1], false);
             if (el._uiAnchor === ANCHOR_BELOW) {
                 const r = parent.getBoundingClientRect();
                 x = getComputedStyle(parent).direction === 'rtl' ? r.right - w - offset[0] : r.left + offset[0];
@@ -423,7 +442,7 @@ Module['uiDom'] = (function () {
         if (key && target.closest && root.contains(target)) {
             const isUpOrDown = e.key === 'ArrowUp' || e.key === 'ArrowDown';
             const button = target.closest('.ui-button');
-            if (button && (!isUpOrDown || !placed.size)) pushKey(button, key);
+            if (button && (!isUpOrDown || !openPopup())) pushKey(button, key);
             // The text field of a dropdown with a filter.
             if (target.tagName === 'INPUT' && target.type === 'text' && isUpOrDown && target.closest('[data-ui-popup="1"]')) {
                 e.preventDefault();
@@ -431,8 +450,8 @@ Module['uiDom'] = (function () {
             }
         }
         const step = { ArrowDown: 1, ArrowUp: -1, Home: 0, End: 0 }[e.key];
-        if (step === undefined || !placed.size || (e.target.matches && e.target.matches('input[type="text"],textarea'))) return;
-        const popup = [...placed].pop();
+        const popup = step === undefined ? null : openPopup();
+        if (!popup || (e.target.matches && e.target.matches('input[type="text"],textarea'))) return;
         const items = [...popup.querySelectorAll('button:not([disabled]):not([tabindex="-1"]),input:not([disabled]):not([tabindex="-1"])')];
         if (!items.length) return;
         e.preventDefault();  // no page or list scrolling
@@ -446,7 +465,7 @@ Module['uiDom'] = (function () {
 
     // The browser drops focus with the closed popup's items: give it back to what opened it.
     function restoreFocus() {
-        if (!focusBeforePopup || placed.size) return;
+        if (!focusBeforePopup || openPopup()) return;
         if (focusBeforePopup.isConnected && document.activeElement === document.body) focusBeforePopup.focus();
         focusBeforePopup = null;
     }
@@ -604,7 +623,8 @@ Module['uiDom'] = (function () {
 
     // What focus can't leave: the open menu, or the modal.
     function navScope() {
-        if (placed.size) return [...placed].pop();
+        const popup = openPopup();
+        if (popup) return popup;
         const modals = root.querySelectorAll('[data-ui-modal="1"]');
         return modals.length ? modals[modals.length - 1] : root;
     }
@@ -785,7 +805,7 @@ Module['uiDom'] = (function () {
             case NAV_RIGHT: {
                 const key = { [NAV_UP]: 'ArrowUp', [NAV_DOWN]: 'ArrowDown', [NAV_LEFT]: 'ArrowLeft', [NAV_RIGHT]: 'ArrowRight' }[action];
                 if (navTyping) navCaret(from, action);
-                else if (placed.size && from) navKey(from, key);  // moves between the items, opens and closes submenus
+                else if (openPopup() && from) navKey(from, key);  // moves between the items, opens and closes submenus
                 else if (sideways && isSlider) navSlider(from, forward);
                 else navMove(from, sideways, forward);
                 break;
@@ -794,16 +814,16 @@ Module['uiDom'] = (function () {
                 if (!from) break;
                 if (!isText) {
                     if (!isSlider) from.click();
-                } else if (placed.size || navTyping) {
+                } else if (openPopup() || navTyping) {
                     navTyping = null;
-                    if (placed.size || from.tagName !== 'TEXTAREA') navKey(from, 'Enter');
+                    if (openPopup() || from.tagName !== 'TEXTAREA') navKey(from, 'Enter');
                 } else {
                     navTyping = from;
                 }
                 break;
             case NAV_CANCEL:
                 if (navTyping) navTyping = null;
-                else if (placed.size) pushEvent(EVENT_POPUP_CANCEL, 0);
+                else if (openPopup()) pushEvent(EVENT_POPUP_CANCEL, 0);
                 else if (navScope() !== root) pushKey(navScope(), KEY_ESCAPE);  // the modal closes itself
                 else {
                     navEnd();
@@ -1235,7 +1255,7 @@ Module['uiDom'] = (function () {
             observeRect(el);  // resizing starts from its size
         }
         el._uiContextMenu = (flags & FLAG_CONTEXT_MENU) !== 0;
-        setAnchor(el, flags >>> ANCHOR_SHIFT);
+        setAnchor(el, (flags >>> ANCHOR_SHIFT) & 3, (flags >>> FLOAT_X_SHIFT) & 7, (flags >>> FLOAT_Y_SHIFT) & 7);
         const target = el._uiInput || el;
         if (target.tagName === 'BUTTON' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
             if (target.tagName !== 'BUTTON') target.readOnly = (flags & FLAG_READ_ONLY) !== 0;
@@ -1394,7 +1414,7 @@ Module['uiDom'] = (function () {
         if (!scrollStopsTimer) scrollStopsTimer = setTimeout(scrollStopsUpdate, 200);
         if (focusNext) {  // now that its popup is shown
             const active = document.activeElement;
-            if (placed.size && !focusBeforePopup && root.contains(active)) focusBeforePopup = active;
+            if (openPopup() && !focusBeforePopup && root.contains(active)) focusBeforePopup = active;
             focusNext.focus();
         }
         restoreFocus();

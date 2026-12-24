@@ -614,27 +614,44 @@ static void wrap_pass(UI_LAYOUT_PASS* pass, u32 index) {
 //END Pass 3
 
 //START Pass 6: positions
-// Places a floating box by its anchor. web/ui_dom.js does the same for HTML popups.
+// Where a box starts that is at a side of a space.
+static f32 float_side_place(E_UI_FLOAT_SIDE side, f32 space_start, f32 space, f32 size, f32 offset, b8 rtl) {
+    if (side == UI_FLOAT_START) side = rtl ? UI_FLOAT_RIGHT : UI_FLOAT_LEFT;
+    if (side == UI_FLOAT_END) side = rtl ? UI_FLOAT_LEFT : UI_FLOAT_RIGHT;
+    if (side == UI_FLOAT_CENTER) return space_start + (space - size) * 0.5f + offset;
+    if (side == UI_FLOAT_RIGHT) return space_start + space - size - offset;
+    return space_start + offset;
+}
+
+// Places a floating box by its anchor. web/ui_dom.js does the same for HTML boxes that aren't anchored in their parent.
 static void float_position(UI_LAYOUT_PASS* pass, const UI_BOX* parent, UI_BOX* child, b8 rtl) {
     Vector2 offset = child->layout.float_offset;
     f32 w = child->size_final[UI_AXIS_X], h = child->size_final[UI_AXIS_Y];
     const UI_BOX* window = &pass->boxes[pass->root];
     const UI_EDGES* safe = &window->layout.padding;
+    E_UI_FLOAT_SIDE side_x = child->layout.float_x, side_y = child->layout.float_y;
+    b8 child_rtl = child->layout.direction == UI_DIRECTION_INHERIT ? rtl : child->layout.direction == UI_DIRECTION_RTL;
+    f32 x = float_side_place(side_x, 0.0f, window->size_final[UI_AXIS_X], w, offset.x, child_rtl);
+    f32 y = float_side_place(side_y, 0.0f, window->size_final[UI_AXIS_Y], h, offset.y, child_rtl);
     if (child->flags & UI_BOX_FLAG_OVERLAY) {  // in window coordinates
-        child->rect.x = offset.x;
-        child->rect.y = offset.y;
+        child->rect.x = x;
+        child->rect.y = y;
         return;
     }
     if (child->layout.float_anchor == UI_FLOAT_PARENT) {
-        child->rect.x = parent->rect.x + parent->style.border_width + offset.x - parent->scroll[UI_AXIS_X];
-        child->rect.y = parent->rect.y + parent->style.border_width + offset.y - parent->scroll[UI_AXIS_Y];
+        f32 border = parent->style.border_width;
+        UI_RECT space = {parent->rect.x + border, parent->rect.y + border, parent->rect.w - border * 2.0f, parent->rect.h - border * 2.0f};
         if (parent == window && !(child->flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_MODAL))) {
-            child->rect.x += safe->left;
-            child->rect.y += safe->top;
+            space.x += safe->left;
+            space.y += safe->top;
+            space.w -= safe->left + safe->right;
+            space.h -= safe->top + safe->bottom;
         }
+        f32 scroll_x = rtl ? -parent->scroll[UI_AXIS_X] : parent->scroll[UI_AXIS_X];  // it moves with the content
+        child->rect.x = float_side_place(side_x, space.x, space.w, w, offset.x, child_rtl) - scroll_x;
+        child->rect.y = float_side_place(side_y, space.y, space.h, h, offset.y, child_rtl) - parent->scroll[UI_AXIS_Y];
         return;
     }
-    f32 x = offset.x, y = offset.y;
     if (child->layout.float_anchor == UI_FLOAT_BELOW) {
         x = rtl ? parent->rect.x + parent->rect.w - w - offset.x : parent->rect.x + offset.x;
         y = parent->rect.y + parent->rect.h + offset.y;

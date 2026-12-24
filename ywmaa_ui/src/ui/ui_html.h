@@ -13,7 +13,9 @@
 
 #include "ui_core.h"
 
-#define UI_HTML_FLAGS_ANCHOR_SHIFT 16
+#define UI_HTML_FLAGS_ANCHOR_SHIFT 16   // 2 bits
+#define UI_HTML_FLAGS_FLOAT_X_SHIFT 18  // 3 bits
+#define UI_HTML_FLAGS_FLOAT_Y_SHIFT 21  // 3 bits
 #define UI_HTML_FLAG_TABS 0x01  // UI_BOX_FLAG_TABS, whose own bit is one of the anchor's
 
 typedef enum E_UI_HTML_OP {
@@ -22,7 +24,7 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_INSERT,      // handle, parent handle, previous sibling handle (0: first child)
     UI_HTML_OP_SET_TEXT,    // handle, string
     UI_HTML_OP_SET_STYLE,   // handle, string: CSS declarations for the element's style attribute
-    UI_HTML_OP_SET_FLAGS,   // handle, flags (E_UI_BOX_FLAGS and UI_HTML_FLAG_TABS), and a floating box's E_UI_FLOAT_ANCHOR << UI_HTML_FLAGS_ANCHOR_SHIFT
+    UI_HTML_OP_SET_FLAGS,   // handle, flags (E_UI_BOX_FLAGS and UI_HTML_FLAG_TABS), and a floating box's anchor and sides, see UI_HTML_FLAGS_ANCHOR_SHIFT
     UI_HTML_OP_SET_THEME,   // handle (0), string: CSS custom properties for #ui-root
     UI_HTML_OP_SET_CHECKED, // handle, u32 (0 or 1)
     UI_HTML_OP_SET_RANGE,   // handle, f32 value, f32 min, f32 max (bit-cast to u32)

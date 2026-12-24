@@ -2,6 +2,7 @@
 
 #include "defines.h"
 #include "core/asserts.h"
+#include "core/logger.h"
 #include "renderer/renderer_types.inl"
 #include "memory/freelist.h"
 #include "data_structures/hashtable.h"
@@ -9,9 +10,13 @@
 #include "../thirdparty/volk/volk.h"
 
 // Checks the given expression's return value against VK_SUCCESS.
-#define VK_CHECK(expr)               \
-    {                                \
-        YASSERT(expr == VK_SUCCESS); \
+#define VK_CHECK(expr)                                                                        \
+    {                                                                                         \
+        VkResult vk_check_result = (expr);                                                    \
+        if (vk_check_result != VK_SUCCESS) {                                                  \
+            PRINT_ERROR("Vulkan call failed with result %d: %s", (int)vk_check_result, #expr); \
+        }                                                                                     \
+        YASSERT(vk_check_result == VK_SUCCESS);                                               \
     }
 
 // Max number of swapchain images, sizes the per-image arrays below.

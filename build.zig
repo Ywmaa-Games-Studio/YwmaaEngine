@@ -80,9 +80,10 @@ pub fn build(b: *std.Build) !void {
     if (!ui_ywmaa and !ui_imgui) try unused_assets.appendSlice(&.{ "shader.builtin.uipanel.shadercfg", "uipanel_shader.wgsl", ".fontcfg", ".ttf", ".ttc", ".fnt" });
 
     // Screen readers on desktop: prebuilt, see engine/thirdparty/accesskit/README.md. Other platforms build without it.
-    const wants_accessibility = b.option(bool, "accessibility", "Screen readers on Linux and Windows (x86_64), through AccessKit [default: true, false with -Dui=none]") orelse (ui_ywmaa or ui_imgui);
+    const wants_accessibility = b.option(bool, "accessibility", "Screen readers on Linux (glibc) and Windows (x86_64), through AccessKit [default: true, false with -Dui=none]") orelse (ui_ywmaa or ui_imgui);
     const accesskit_file: ?[]const u8 = if (!wants_accessibility or is_android or target.result.cpu.arch != .x86_64) null else switch (target.result.os.tag) {
-        .linux => "engine/thirdparty/accesskit/bin/linux-x86_64/accesskit.o",
+        // Built for glibc. Zig means musl by x86_64-linux when it cross-compiles, such as from Windows.
+        .linux => if (target.result.abi.isMusl()) null else "engine/thirdparty/accesskit/bin/linux-x86_64/accesskit.o",
         .windows => "engine/thirdparty/accesskit/bin/windows-x86_64/libaccesskit.a",
         else => null,
     };

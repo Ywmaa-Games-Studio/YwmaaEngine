@@ -100,7 +100,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Transitions:** Smooth hover, press, and focus visual transitions.
 - **Focus navigation:** Keyboard focus traversal (`Tab` / `Shift+Tab`, arrow keys, `Space`, `Enter`, `Escape`) and gamepads: directional pad or stick to move, buttons to press and go back, triggers for values and tabs. Works for engine-drawn and HTML panels and Dear ImGui.
 - **Screen readers on web:** HTML panels give names, roles and states of all widgets to the browser, and toasts are announced.
-- **Screen readers on Windows and Linux:** engine-drawn panels are read and operated through AccessKit, including typing in text fields. `-Daccessibility=false` leaves it out.
+- **Screen readers on Windows and Linux:** engine-drawn panels are read and operated through AccessKit, including typing in text fields. `-Daccessibility=false` leaves it out, and so do musl builds on Linux (`-Dtarget=x86_64-linux-gnu` has it).
 
 ---
 

@@ -22,6 +22,8 @@
 #include "platform/platform_clipboard.h"
 #include "platform/platform_file_drop.h"
 #include "platform/platform_gamepad.h"
+#include "platform/pen_pointer.h"
+#include "platform/platform_pen.h"
 #include "platform/platform_pinch.h"
 #include "platform/platform_touch.h"
 #include "platform/win32_input_method.h"
@@ -732,6 +734,53 @@ static void raw_mouse_moved(HRAWINPUT handle) {
 }
 //END Mouse lock
 
+//START Pen
+// Everything since the last message, which are several samples when the pen is faster than the frames.
+static b8 pen_moved(HWND hwnd, u32 id) {
+    // Loaded by hand: Wine doesn't have it.
+    typedef BOOL(WINAPI * PFN_PEN_HISTORY)(UINT32, UINT32*, POINTER_PEN_INFO*);
+    static PFN_PEN_HISTORY pen_history;
+    static b8 is_loaded;
+    if (!is_loaded) {
+        HMODULE user32 = GetModuleHandleA("user32.dll");
+        pen_history = user32 ? (PFN_PEN_HISTORY)(void*)GetProcAddress(user32, "GetPointerPenInfoHistory") : 0;
+        is_loaded = true;
+    }
+    static POINTER_PEN_INFO infos[INPUT_MAX_PEN_SAMPLES];
+    static PEN_POINTER pointers[INPUT_MAX_PEN_SAMPLES];
+    UINT32 count = INPUT_MAX_PEN_SAMPLES;
+    if (!pen_history || !pen_history(id, &count, infos) || !count) return false;
+    if (count > INPUT_MAX_PEN_SAMPLES) count = INPUT_MAX_PEN_SAMPLES;  // it says how many there were
+
+    // Pens are finer than pixels: their own units, spread over the screen they belong to.
+    RECT device = {0}, screen = {0};
+    const b8 has_fine = GetPointerDeviceRects(infos[0].pointerInfo.sourceDevice, &device, &screen) && device.right > device.left && device.bottom > device.top;
+    POINT origin = {0, 0};
+    ClientToScreen(hwnd, &origin);
+    for (UINT32 i = 0; i < count; ++i) {
+        const POINTER_INFO* info = &infos[i].pointerInfo;
+        f64 x = info->ptPixelLocationRaw.x, y = info->ptPixelLocationRaw.y;
+        if (has_fine) {
+            x = screen.left + (f64)(info->ptHimetricLocationRaw.x - device.left) * (screen.right - screen.left) / (device.right - device.left);
+            y = screen.top + (f64)(info->ptHimetricLocationRaw.y - device.top) * (screen.bottom - screen.top) / (device.bottom - device.top);
+        }
+        pointers[i] = (PEN_POINTER){
+            .x = (f32)(x - origin.x),
+            .y = (f32)(y - origin.y),
+            .pointer_flags = info->pointerFlags,
+            .pen_flags = infos[i].penFlags,
+            .pen_mask = infos[i].penMask,
+            .pressure = infos[i].pressure,
+            .tilt_x = infos[i].tiltX,
+            .tilt_y = infos[i].tiltY,
+            .timestamp = info->PerformanceCount ? (f64)info->PerformanceCount * clock_frequency : platform_get_absolute_time(),
+        };
+    }
+    pen_pointer_process(pointers, count);
+    return true;
+}
+//END Pen
+
 static void files_dropped(HDROP drop) {
     POINT point = {0};
     DragQueryPoint(drop, &point);
@@ -846,11 +895,18 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
         case WM_POINTERDOWN:
         case WM_POINTERUPDATE:
         case WM_POINTERUP:
+        case WM_POINTERLEAVE:
         case WM_POINTERCAPTURECHANGED: {
-            // Touch only. Handled here, Windows makes no mouse messages from it; pens and mice go on as before.
+            // Touch and pens. Handled here, Windows makes no mouse messages from them; mice go on as before.
             const u32 id = GET_POINTERID_WPARAM(w_param);
             POINTER_INPUT_TYPE type;
-            if (!GetPointerType(id, &type) || type != PT_TOUCH) break;
+            if (!GetPointerType(id, &type)) break;
+            if (type == PT_PEN) {
+                if (msg == WM_POINTERLEAVE || msg == WM_POINTERCAPTURECHANGED) platform_pen_cancelled();  // nothing, if it lifted before
+                else if (!pen_moved(hwnd, id)) break;  // then it is a mouse
+                return 0;
+            }
+            if (type != PT_TOUCH || msg == WM_POINTERLEAVE) break;
             if (msg == WM_POINTERCAPTURECHANGED || (msg == WM_POINTERUP && IS_POINTER_CANCELED_WPARAM(w_param))) {
                 platform_touch_cancelled(id);
                 return 0;

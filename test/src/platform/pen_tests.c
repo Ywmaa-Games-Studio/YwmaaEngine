@@ -4,6 +4,7 @@
 #include "../test_manager.h"
 
 #include <input/input.h>
+#include <platform/pen_pointer.h>
 #include <platform/platform_pen.h>
 #include <platform/platform_touch.h>
 #include <ui/ui_pointers.h>
@@ -185,6 +186,57 @@ static u8 test_full_queue(void) {
     return true;
 }
 
+static u8 test_pen_pointer(void) {
+    INPUT_STATE* state = pen_begin();
+    INPUT_PEN_SAMPLE samples[8];
+    enum { NEAR = 0x2, DOWN = 0x6, CANCELED = 0x8000, ALL = 0x1 | 0x4 | 0x8, BARREL = 0x1, INVERTED = 0x2, ERASER = 0x4 };
+
+    // One message with three samples, the newest first: above the screen, then a stroke.
+    const PEN_POINTER stroke[] = {
+        {.x = 12.0f, .y = 7.0f, .pointer_flags = DOWN, .pen_mask = ALL, .pressure = 1024, .tilt_x = 30, .tilt_y = -15, .timestamp = 3.0},
+        {.x = 11.5f, .y = 6.0f, .pointer_flags = DOWN, .pen_mask = ALL, .pressure = 256, .timestamp = 2.0},
+        {.x = 10.25f, .y = 5.0f, .pointer_flags = NEAR, .pen_mask = ALL, .timestamp = 1.0},
+    };
+    pen_pointer_process(stroke, 3);
+    expect_should_be(3, input_pen_samples_get(samples, 8));
+    expect_float_to_be(10.25f, samples[0].position.x);
+    expect_to_be_false(samples[0].is_down);
+    expect_to_be_true(samples[1].is_down);
+    expect_float_to_be(0.25f, samples[1].pressure);
+    expect_float_to_be(1.0f, samples[2].pressure);
+    expect_float_to_be(30.0f, samples[2].tilt.x);
+    expect_float_to_be(-15.0f, samples[2].tilt.y);
+    expect_to_be_true(samples[2].timestamp == 3.0);
+    expect_to_be_true(input_is_button_pressed(BUTTON_LEFT));
+    const PEN_POINTER up = {.x = 12.0f, .y = 7.0f, .pointer_flags = NEAR, .pen_flags = BARREL, .pen_mask = ALL};
+    pen_pointer_process(&up, 1);
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+    expect_to_be_true(input_is_button_pressed(BUTTON_RIGHT));
+    input_pen_samples_get(samples, 8);
+
+    // The eraser's end above the screen and on it, on a pen that can't tell pressure or tilt.
+    const PEN_POINTER eraser[] = {
+        {.pointer_flags = DOWN, .pen_flags = ERASER, .pressure = 5, .tilt_x = 5},
+        {.pointer_flags = NEAR, .pen_flags = INVERTED},
+    };
+    pen_pointer_process(eraser, 2);
+    expect_to_be_false(input_is_button_pressed(BUTTON_RIGHT));
+    expect_should_be(2, input_pen_samples_get(samples, 8));
+    expect_to_be_true(samples[0].is_eraser);
+    expect_to_be_true(samples[1].is_eraser);
+    expect_float_to_be(1.0f, samples[1].pressure);
+    expect_float_to_be(0.0f, samples[1].tilt.x);
+
+    // Taken over by the system.
+    const PEN_POINTER canceled = {.pointer_flags = CANCELED | NEAR};
+    pen_pointer_process(&canceled, 1);
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+    expect_should_be(1, input_pen_samples_get(samples, 8));
+    expect_to_be_false(samples[0].is_down);
+    input_state_destroy(state);
+    return true;
+}
+
 #if defined(YPLATFORM_LINUX)
 #include <linux/input-event-codes.h>
 #include <platform/linux/tablet_tool.h>
@@ -267,6 +319,7 @@ void pen_register_tests(void) {
 #if defined(YPLATFORM_LINUX)
     test_manager_register_test(test_tablet_tool, "Pen: Wayland's events become samples, also when it is unplugged");
 #endif
+    test_manager_register_test(test_pen_pointer, "Pen: Windows' pointer input becomes samples, the oldest first");
     test_manager_register_test(test_stroke, "Pen: a stroke moves and presses the mouse, with pressure, buttons and cancelling");
     test_manager_register_test(test_pen_and_palm, "Pen: takes the mouse from a finger until it lifts");
     test_manager_register_test(test_ui_pointers, "Pen: UIs see it as the mouse, and no palm");

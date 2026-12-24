@@ -14,7 +14,7 @@ After each step: update this file and commit.
 | Touchpad pinch | yes | no | zoom only | yes | no | yes |
 | Gamepads | yes | yes | yes, XInput | **step 8** | yes | yes |
 | Input methods | yes | yes | yes | **step 9** | yes | in HTML text fields |
-| Pen pressure, tilt | yes | no | **step 7** | **step 10** | yes | yes |
+| Pen pressure, tilt | yes | no | yes | **step 10** | yes | yes |
 | File drops | yes | yes | yes | yes | no | yes |
 | Vibration | no | no | no | no | yes | on phones |
 
@@ -34,6 +34,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 | [platform_touch.c](../engine/src/platform/platform_touch.c), [platform_pinch.c](../engine/src/platform/platform_pinch.c) | Shared by the platforms: finger ids and the first finger as mouse; Ctrl+wheel pinches |
 | [platform_pen.c](../engine/src/platform/platform_pen.c) | Shared by the platforms: a pen's samples, and the pen as mouse. A new pen backend only calls these functions |
 | [tablet_tool.c](../engine/src/platform/linux/tablet_tool.c), [tablet_protocol.h](../engine/src/platform/linux/wayland/tablet_protocol.h) | Pens on Wayland. The first makes samples from a pen's events, apart from Wayland, so tests can run it |
+| [pen_pointer.c](../engine/src/platform/pen_pointer.c) | Pens on Windows: samples from the pointer messages, apart from Windows, so tests can run it |
 | [ui_pointers.c](../engine/src/ui/ui_pointers.c) | What UIs see of the mouse, a pen and fingers |
 | `platform_linux.c`, `platform_win32.c`, `platform_macos.m`, `android/`, `web/` in [engine/src/platform](../engine/src/platform) | Event loops that call `input_process_*` |
 | [test/src/input](../test/src/input), [test/src/platform](../test/src/platform) | Tests |
@@ -70,6 +71,8 @@ Actions, gestures, separate input states, recording and replay are the same code
 - Wayland pens: the compositor also creates objects for the buttons on a tablet. `tablet_protocol.h` has to describe them all, though nothing uses them, or libwayland loses count of the objects and ends the connection.
 - Wayland pens: each pen, and each eraser, needs a cursor surface of its own. Sharing one is a protocol error.
 - niri sends no pressure when the pen touches down, only with the next change. The first sample of a stroke has the pressure from before.
+- Windows gives a pen's samples since the last message newest first (`GetPointerPenInfoHistory`), and knows one side button.
+- Wine has no pens: `GetPointerPenInfoHistory` is missing and synthetic pointers are stubs. There and with drivers that don't use Windows Ink, a pen is a mouse.
 - When a tablet is unplugged in the middle of a stroke, niri sends the same as for a pen that lifts and leaves, so the engine can't tell: it may count as a click.
 - A virtual tablet on niri covers all screens together, a virtual touchscreen only the first one. The tablet needs a resolution on `ABS_X` and `ABS_Y` for libinput to take it. It moves the real cursor, so check that the right window has the focus before each press.
 - XInput: asking for a gamepad that isn't there can be slow on Windows. One missing slot is asked per second, and ten per second for 3 seconds after `WM_DEVICECHANGE`.
@@ -88,7 +91,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 Tests or builds pass, but nobody has used these on the real thing:
 
 - **Gamepads:** any real one. Virtual ones work on Linux and Android 14, with rumble requests reaching them; on the web, a virtual one works in Brave on Linux. Older Android versions use other rumble calls.
-- **Windows:** everything; it was never run there. In Wine the testbed starts, and gamepads work: four virtual ones, all buttons, sticks, triggers, rumble requests that end by themselves, unplugging with a button held, plugging in again. Each of the three XInput DLLs works, and without any there are no gamepads. Looking for missing gamepads takes 2 µs once a second there, and the whole update about 4 µs per frame, mostly for reading the clock. Not tried: a real gamepad, wireless ones, and what the search costs on Windows, where it may be slower. Input methods work in Wine with Fcitx 5 and Pinyin: composing, picking a suggestion, Enter, Escape, clicking away, suggestions at the caret. Not tried: Microsoft Pinyin, Japanese (the marked part is only tested with made-up input), Korean, the emoji panel, and two things that Wine doesn't do: dropping an unfinished word, and giving the game all keys outside of text fields while the input method is on. Other input features weren't tried in Wine either.
+- **Windows:** everything; it was never run there. In Wine the testbed starts, and gamepads work: four virtual ones, all buttons, sticks, triggers, rumble requests that end by themselves, unplugging with a button held, plugging in again. Each of the three XInput DLLs works, and without any there are no gamepads. Looking for missing gamepads takes 2 µs once a second there, and the whole update about 4 µs per frame, mostly for reading the clock. Not tried: a real gamepad, wireless ones, and what the search costs on Windows, where it may be slower. Input methods work in Wine with Fcitx 5 and Pinyin: composing, picking a suggestion, Enter, Escape, clicking away, suggestions at the caret. Not tried: Microsoft Pinyin, Japanese (the marked part is only tested with made-up input), Korean, the emoji panel, and two things that Wine doesn't do: dropping an unfinished word, and giving the game all keys outside of text fields while the input method is on. Pens never ran at all, not even in Wine, which has none: only the translation from Windows' values to samples is tested. Check there that the pen hovers, clicks the UI, drags the title bar, and that its position is exact on a second screen with another scale. Other input features weren't tried in Wine either.
 - **macOS:** the same, and it can't even be built here.
 - **Web:** Safari (pinch), Firefox (pinch), vibration in a phone's browser. A pinch over an HTML panel doesn't reach the engine.
 - **Android:** password fields, Chinese typing, versions before 11, Quest.
@@ -98,22 +101,15 @@ Tests or builds pass, but nobody has used these on the real thing:
 
 ## Next steps
 
-In the suggested order; steps 1 to 6, gamepads and pens on Android, input methods on X11, pens on Wayland, and gamepads and input methods on Windows, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, and gamepads, input methods and pens on Windows, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
-| 7. Pen on Windows | **Needs Windows and a pen** |
 | 8. Gamepads on macOS | **Needs a Mac**, also to build |
 | 9. Input methods on macOS | **Needs a Mac**, also to build |
 | 10. Pen on macOS | **Needs a Mac and a tablet**, also to build |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
-
-### 7. Pen on Windows
-
-- **Scope:** pressure, tilt, eraser and hover from the pointer messages that already bring touch, with the samples between frames.
-- **Files:** `platform_win32.c`.
-- **Done when:** strokes change with pressure, and the pen still clicks the UI.
 
 ### 8. Gamepads on macOS
 

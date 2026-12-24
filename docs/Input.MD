@@ -87,7 +87,7 @@ for (u32 i = 0; input_get_touch(i, &touch); ++i) { /* touch.id, touch.x, touch.y
 - The first finger also acts as the left mouse button, so what is made for a mouse works by touch.
 - When the system takes a touch over for a gesture of its own, `EVENT_CODE_INPUT_CANCELLED` comes before the release.
 - X11 turns the first finger into mouse input itself, and shows no touches.
-- A pen on Android and Wayland is not a touch, but the mouse: it hovers, touching the screen is the left button, and its side buttons are the right and middle ones. Until it lifts, fingers and the palm press nothing.
+- A pen on Android, Wayland and Windows is not a touch, but the mouse: it hovers, touching the screen is the left button, and its side buttons are the right and middle ones (Windows knows only the first). Until it lifts, fingers and the palm press nothing.
 
 ## Gestures
 
@@ -257,4 +257,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads on macOS, pens on Windows, macOS and X11, and input methods on macOS. The plan is in [roadmap-input.md](roadmap-input.md).
+Gamepads on macOS, pens on macOS and X11, and input methods on macOS. The plan is in [roadmap-input.md](roadmap-input.md).

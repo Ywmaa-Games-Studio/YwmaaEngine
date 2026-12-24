@@ -839,10 +839,10 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
                 case UI_HTML_EVENT_FOCUS: ui_focus_set(id); break;
                 case UI_HTML_EVENT_ZOOM_OVER: ui_event_zoom_over(id); break;
                 case UI_HTML_EVENT_PRESS:
-                    if (length >= 8) {
+                    if (length >= 12) {
                         Vector2 point = {0};
                         ycopy_memory(&point, text, 8);
-                        ui_event_press(id, point);
+                        ui_event_press(id, point, records[i + 5] != 0);
                     }
                     break;
                 case UI_HTML_EVENT_RELEASE: ui_event_release(id, length >= 4 && records[i + 3] != 0); break;

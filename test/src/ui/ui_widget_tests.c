@@ -77,6 +77,21 @@ static u32 order_of(const UI_BOX* box) {
     }
     return 0xFFFFFFFFu;
 }
+static u32 g_vibrated[2];  // by E_UI_HAPTIC
+
+static void count_haptic(void* user_data, E_UI_HAPTIC haptic) {
+    (void)user_data;
+    g_vibrated[haptic]++;
+}
+
+// Since the last call.
+static b8 vibrated(u32 presses, u32 long_presses) {
+    const b8 is_right = g_vibrated[UI_HAPTIC_PRESS] == presses && g_vibrated[UI_HAPTIC_LONG_PRESS] == long_presses;
+    if (!is_right) PRINT_ERROR("Vibrated %u, %u times instead of %u, %u.", g_vibrated[0], g_vibrated[1], presses, long_presses);
+    g_vibrated[0] = g_vibrated[1] = 0;
+    return is_right;
+}
+
 //END Helpers
 
 //START Controls
@@ -260,7 +275,7 @@ static u8 ui_html_windows(void) {
     ui_html_css_build(g_windows[1], 0, css, sizeof(css));
     expect_to_be_true(strstr(css, "z-index:52;") != 0);
     // The page reports presses.
-    ui_event_press(g_windows[0]->id, (Vector2){0});
+    ui_event_press(g_windows[0]->id, (Vector2){0}, false);
     frame(build_windows);
     ui_html_css_build(g_windows[0], 0, css, sizeof(css));
     expect_to_be_true(strstr(css, "z-index:52;") != 0);
@@ -280,7 +295,7 @@ static u8 ui_html_windows(void) {
     for (u32 drag = 0; drag < 2; ++drag) {
         Vector2 before = g_sizes[0];
         ui_event_rect(g_windows[0]->id, (UI_RECT){100.0f, 100.0f, before.x, before.y});
-        ui_event_press(corner->id, (Vector2){0});
+        ui_event_press(corner->id, (Vector2){0}, false);
         ui_event_drag(corner->id, 10.0f, 5.0f);
         frame(build_windows);
         ui_event_drag(corner->id, 10.0f, 5.0f);
@@ -1003,8 +1018,16 @@ static u8 ui_html_dock(void) {
     ui_event_rect(tab_box(1)->id, (UI_RECT){70.0f, 6.0f, 60.0f, 24.0f});
     ui_event_rect(tab_box(2)->id, (UI_RECT){412.0f, 6.0f, 60.0f, 24.0f});
     const UI_ID handle = g_context.boxes[tab_box(0)->first_child].id;
-    for (u32 cancelled = 2; cancelled-- > 0;) {
-        ui_event_press(handle, (Vector2){{{20.0f, 20.0f}}});
+    g_context.config.haptic = count_haptic;
+    g_vibrated[0] = g_vibrated[1] = 0;
+    ui_html_diff(&g_html, &g_context);
+    for (u32 round = 0; round < 3; ++round) {
+        const b8 cancelled = round < 2, is_touch = round > 0;
+        // As web/ui_dom.js writes it.
+        u32 events[16] = {6, 14, UI_HTML_EVENT_PRESS, tab_box(0)->first_child, 12, 0, 0, is_touch};
+        const f32 point[2] = {20.0f, 20.0f};
+        ycopy_memory(&events[5], point, sizeof(point));
+        ui_html_events_apply(&g_html, events);
         frame(build_dock);
         expect_should_be(0, find_label("##dock_tab", 0));
         ui_event_drag(handle, 500.0f, 200.0f);
@@ -1012,16 +1035,284 @@ static u8 ui_html_dock(void) {
         expect_should_not_be(0, find_label("##dock_tab", 0));
         expect_float_to_be(406.0f, find_label("##dock_target", 0)->layout.float_offset.x);
         ui_event_drag(handle, 60.0f, 100.0f);
-        ui_event_release(handle, cancelled != 0);
+        ui_event_release(handle, cancelled);
         frame(build_dock);
-        expect_to_be_true((ui_dock_find(&g_dock, 0) == ui_dock_find(&g_dock, 1)) == (cancelled != 0));
+        expect_to_be_true((ui_dock_find(&g_dock, 0) == ui_dock_find(&g_dock, 1)) == cancelled);
         frame(build_dock);
         expect_should_be(0, find_label("##dock_tab", 0));
+        expect_to_be_true(vibrated(is_touch && !cancelled, is_touch));
     }
     widgets_end();
     return true;
 }
 //END Docking
+
+//START Vibration
+static u32 g_drops;
+static char g_word[32];
+
+static UI_BOX* placed_box(const char* label, f32 x, f32 y, u32 flags) {
+    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FLOATING | flags);
+    box->layout.float_offset = (Vector2){{{x, y}}};
+    box->size[UI_AXIS_X] = UI_FIXED(100.0f);
+    box->size[UI_AXIS_Y] = UI_FIXED(40.0f);
+    return box;
+}
+
+// At x = 0, 40 high each: with a menu at 0, a button at 50, a source at 100, two targets at 150 (another type) and
+// 200, something that zooms, with a menu, at 250. A text field at 400, 0. A list of sources that scrolls at 400, 200.
+static void build_haptics(void) {
+    UI_BOX* menu_boxes[2] = {placed_box("menu", 0, 0, 0), placed_box("zoom", 0, 250, UI_BOX_FLAG_ZOOM)};
+    placed_box("button", 0, 50, 0);
+    UI_BOX* source = placed_box("source", 0, 100, 0);
+    ui_drag_source(source, 1, 7, 0);
+    u64 id;
+    g_drops += ui_drop_target(source, 1, &id);
+    g_drops += ui_drop_target(placed_box("other", 0, 150, 0), 2, &id);
+    g_drops += ui_drop_target(placed_box("target", 0, 200, 0), 1, &id);
+    for (u32 i = 0; i < 2; ++i) {
+        if (!ui_context_menu_begin(i ? "zoom_menu" : "menu_menu", menu_boxes[i])) continue;
+        ui_menu_item("one");
+        ui_menu_end();
+    }
+    UI_BOX* field = ui_box_begin("field", UI_BOX_FLAG_FLOATING);
+    field->layout.float_offset = (Vector2){{{400.0f, 0.0f}}};
+    field->size[UI_AXIS_X] = UI_FIXED(200.0f);
+    ui_text_input("text", g_word, sizeof(g_word));
+    ui_box_end();
+    UI_BOX* list = ui_box_begin("list", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
+    list->layout.float_offset = (Vector2){{{400.0f, 200.0f}}};
+    list->layout.axis = UI_AXIS_Y;
+    list->size[UI_AXIS_X] = UI_FIXED(200.0f);
+    list->size[UI_AXIS_Y] = UI_FIXED(100.0f);
+    for (u32 i = 0; i < 10; ++i) {
+        ui_push_id_u64(i);
+        UI_BOX* row = ui_box_make("row", UI_BOX_FLAG_CLICKABLE);
+        row->size[UI_AXIS_X] = UI_GROW(1);
+        row->size[UI_AXIS_Y] = UI_FIXED(40.0f);
+        ui_drag_source(row, 1, i, 0);
+        ui_pop_id();
+    }
+    ui_box_end();
+}
+
+static void haptics_begin(b8 is_touch) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_context.config.haptic = count_haptic;
+    g_pointer.pointer_is_touch = is_touch;
+    g_vibrated[0] = g_vibrated[1] = g_drops = 0;
+    ycopy_memory(g_word, "hello world", 12);
+    frame(build_haptics);
+    frame(build_haptics);
+}
+
+// Holds the pointer still for a second.
+static void hold(f32 x, f32 y) {
+    for (u32 i = 0; i < 60; ++i) press(build_haptics, x, y);
+}
+
+static void drag_to(f32 x, f32 y) {
+    for (u32 i = 0; i < 5; ++i) press(build_haptics, x, y);
+}
+
+static u8 ui_haptic_long_press(void) {
+    for (u32 touch = 0; touch < 2; ++touch) {
+        haptics_begin(touch != 0);
+        hold(20, 20);  // opens the menu
+        release(build_haptics);
+        expect_to_be_true(ui_popup_is_open(ui_popup_top()) == (touch != 0));
+        ui_popup_close();
+        expect_to_be_true(vibrated(0, touch));
+
+        hold(20, 70);  // does nothing
+        release(build_haptics);
+        click(build_haptics, find_label("button", 0));
+        expect_to_be_true(vibrated(0, 0));
+
+        hold(420, 10);  // selects a word
+        expect_should_be(touch ? 5 : 0, yabs((f32)g_context.focus_edit.cursor - (f32)g_context.focus_edit.anchor));
+        release(build_haptics);
+        expect_to_be_true(vibrated(0, touch));
+        g_word[0] = 0;
+        hold(420, 10);  // there is none
+        release(build_haptics);
+        expect_to_be_true(vibrated(0, 0));
+        widgets_end();
+    }
+
+    // A right click opens it too.
+    haptics_begin(false);
+    point_at(20, 20);
+    g_pointer.right_down = true;
+    frame(build_haptics);
+    g_pointer.right_down = false;
+    frame(build_haptics);
+    expect_should_not_be(UI_ID_NONE, ui_popup_top());
+    expect_to_be_true(vibrated(0, 0));
+    widgets_end();
+    return true;
+}
+
+static u8 ui_haptic_drag_and_drop(void) {
+    for (u32 touch = 0; touch < 2; ++touch) {
+        haptics_begin(touch != 0);
+        press(build_haptics, 20, 120);
+        press(build_haptics, 25, 120);  // a trembling finger
+        expect_should_be(!touch, ui_drag_active() != 0);
+        drag_to(20, 220);
+        expect_to_be_true(ui_drag_active() != 0);
+        expect_to_be_true(vibrated(0, touch));
+        release(build_haptics);
+        frame(build_haptics);
+        expect_should_be(1, g_drops);
+        expect_to_be_true(vibrated(touch, 0));
+
+        // On a target for something else, on none, and back where it was.
+        static const f32 ys[3] = {170.0f, 500.0f, 120.0f};
+        for (u32 i = 0; i < 3; ++i) {
+            press(build_haptics, 20, 120);
+            drag_to(60, 220);
+            drag_to(20, ys[i]);
+            release(build_haptics);
+            expect_to_be_true(vibrated(0, touch));
+        }
+        expect_should_be(2, g_drops);
+
+        // Cancelled over a target.
+        press(build_haptics, 20, 120);
+        drag_to(20, 220);
+        ui_pointer_cancel();
+        press(build_haptics, 20, 220);
+        release(build_haptics);
+        expect_to_be_true(vibrated(0, touch));
+        expect_should_be(2, g_drops);
+        widgets_end();
+    }
+
+    // In a list, a finger scrolls: it picks up sideways, or after holding still.
+    haptics_begin(true);
+    const UI_BOX* list = find_label("list", 0);
+    press(build_haptics, 420, 280);
+    drag_to(420, 240);
+    expect_to_be_true(ui_drag_active() == 0);
+    expect_float_to_be(40.0f, list->scroll[UI_AXIS_Y]);
+    release(build_haptics);
+    for (u32 i = 0; i < 100; ++i) frame(build_haptics);
+    expect_to_be_true(vibrated(0, 0));
+    for (u32 held = 0; held < 2; ++held) {
+        const f32 before = list->scroll[UI_AXIS_Y];
+        if (held) hold(420, 280);
+        else press(build_haptics, 420, 280);
+        if (!held) drag_to(440, 280);
+        expect_to_be_true(ui_drag_active() != 0);
+        expect_to_be_true(vibrated(0, 1));
+        drag_to(440, 220);
+        expect_float_to_be(before, list->scroll[UI_AXIS_Y]);
+        drag_to(20, 220);
+        release(build_haptics);
+        expect_should_be(held + 1, g_drops);
+        expect_to_be_true(vibrated(1, 0));
+    }
+
+    // Without the function, and with a UI that has none.
+    g_context.config.haptic = 0;
+    press(build_haptics, 20, 120);
+    drag_to(20, 220);
+    release(build_haptics);
+    expect_should_be(3, g_drops);
+    expect_to_be_true(vibrated(0, 0));
+    widgets_end();
+    return true;
+}
+
+static void two_fingers_frame(u32 count, f32 distance) {
+    UI_INPUT input = {.delta_time = 0.016f, .pointer_count = count};
+    for (u32 i = 0; i < count; ++i) {
+        input.pointers[i] = (UI_POINTER){.id = 5 + i, .type = UI_POINTER_TYPE_TOUCH, .position = (Vector2){{{20.0f + (f32)i * distance, 270.0f}}}, .buttons = UI_POINTER_BUTTON_LEFT};
+    }
+    ui_input_set(&input);
+    ui_begin_frame(800.0f, 600.0f);
+    build_haptics();
+    ui_end_frame();
+}
+
+static u8 ui_haptic_two_fingers(void) {
+    haptics_begin(true);
+    for (u32 i = 0; i < 20; ++i) two_fingers_frame(1, 0.0f);
+    for (u32 i = 0; i < 60; ++i) two_fingers_frame(2, 40.0f + (f32)i * 0.5f);
+    for (u32 i = 0; i < 60; ++i) two_fingers_frame(1, 0.0f);  // the one that stays
+    two_fingers_frame(0, 0.0f);
+    expect_should_be(UI_ID_NONE, ui_popup_top());
+    expect_to_be_true(vibrated(0, 0));
+    for (u32 i = 0; i < 60; ++i) two_fingers_frame(1, 0.0f);  // one alone still does
+    expect_should_not_be(UI_ID_NONE, ui_popup_top());
+    expect_to_be_true(vibrated(0, 1));
+    widgets_end();
+    return true;
+}
+
+static u8 ui_haptic_dock(void) {
+    for (u32 touch = 0; touch < 2; ++touch) {
+        dock_begin(UI_BACKEND_RENDERED);
+        g_context.config.haptic = count_haptic;
+        g_pointer.pointer_is_touch = touch != 0;
+        g_vibrated[0] = g_vibrated[1] = 0;
+        drag_tab(0, 600, 300);  // into the other pane
+        expect_should_be(ui_dock_find(&g_dock, 2), ui_dock_find(&g_dock, 0));
+        expect_to_be_true(vibrated(touch, touch));
+        drag_tab(1, 200, 300);  // to where it is
+        expect_to_be_true(vibrated(0, touch));
+        drag_tab(1, 790, 599);
+        g_vibrated[0] = g_vibrated[1] = 0;
+
+        UI_RECT tab = tab_box(0)->rect;
+        press(build_dock, tab.x + 8.0f, tab.y + 8.0f);
+        press(build_dock, tab.x + 60.0f, tab.y + 80.0f);
+        ui_pointer_cancel();
+        press(build_dock, tab.x + 60.0f, tab.y + 80.0f);
+        release(build_dock);
+        expect_to_be_true(vibrated(0, touch));
+        widgets_end();
+    }
+    return true;
+}
+//END Vibration
+
+//START Order of floating boxes
+static u32 g_order_nested;  // 0: in the root's tree, 1: in a floating box, 2: in a popup
+
+static void order_build(void) {
+    static b8 value = true;
+    UI_BOX* back = ui_box_begin("back", g_order_nested ? UI_BOX_FLAG_FLOATING | (g_order_nested == 2 ? UI_BOX_FLAG_POPUP : 0) : 0);
+    ui_box_begin("inner", g_order_nested ? UI_BOX_FLAG_FLOATING : 0);
+    ui_switch("switch", &value);
+    ui_box_end();
+    ui_box_end();
+    back->style.background.a = 1.0f;
+    UI_BOX* front = ui_box_make("front", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLICKABLE | (g_order_nested == 2 ? UI_BOX_FLAG_POPUP : 0));
+    front->size[UI_AXIS_X] = front->size[UI_AXIS_Y] = UI_FIXED(200.0f);
+    front->style.background.a = 1.0f;
+}
+
+// What floats in a box is covered with it: the knob of a switch behind another box.
+static u8 ui_floating_order(void) {
+    for (g_order_nested = 0; g_order_nested < 3; ++g_order_nested) {
+        widgets_begin(UI_BACKEND_RENDERED);
+        frame(order_build);
+        frame(order_build);
+        const UI_BOX *front = find_label("front", 0), *knob = find_label("##knob", 0);
+        expect_should_not_be(0, knob);
+        expect_should_not_be(0xFFFFFFFF, order_of(knob));
+        expect_to_be_true(order_of(front) > order_of(knob));
+        expect_to_be_true(order_of(knob) > order_of(&g_context.boxes[knob->parent]));
+        point_at(knob->rect.x + 2.0f, knob->rect.y + 2.0f);
+        frame(order_build);
+        expect_to_be_true(ui_box_signal(find_label("front", 0)).hovered);
+        widgets_end();
+    }
+    return true;
+}
+//END Order of floating boxes
 
 //START Small screens
 static UI_THEME g_theme_before;
@@ -1146,6 +1437,11 @@ void ui_widget_register_tests() {
     test_manager_register_test(ui_table_sort_and_resize, "UI table: sorting, column widths, scrolling");
     test_manager_register_test(ui_list_of_different_heights, "UI list: rows of different heights");
     test_manager_register_test(ui_dock_tree, "UI docking: moving and closing panes, saving windows");
+    test_manager_register_test(ui_floating_order, "UI floating boxes: covered together with what floats in them");
+    test_manager_register_test(ui_haptic_long_press, "UI vibration: long presses, only with a finger");
+    test_manager_register_test(ui_haptic_drag_and_drop, "UI vibration: picking up, dropping, cancelling");
+    test_manager_register_test(ui_haptic_two_fingers, "UI vibration: none while two fingers zoom");
+    test_manager_register_test(ui_haptic_dock, "UI vibration: docking tabs");
     test_manager_register_test(ui_dock_dragging, "UI docking: dragging tabs");
     test_manager_register_test(ui_html_dock, "UI docking: dragging tabs on HTML");
     test_manager_register_test(ui_menus_with_pointer, "UI menus: bar and submenus with the pointer");

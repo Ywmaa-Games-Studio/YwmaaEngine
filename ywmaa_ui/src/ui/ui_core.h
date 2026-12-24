@@ -40,7 +40,8 @@ typedef struct UI_CONFIG {
     PFN_ui_text_query text_query;
     PFN_ui_clipboard_set clipboard_set;
     PFN_ui_clipboard_request clipboard_request;
-    void* platform_user_data;  // for text_query and the clipboard
+    PFN_ui_haptic haptic;      // see ui_haptic; 0: no vibration
+    void* platform_user_data;  // for text_query, the clipboard and haptic
     u32 paste_capacity;        // bytes of pasted text per frame; 0 = 64 KiB, UI_CAPACITY_NONE = nothing can be pasted
     // Of the text field with focus: bytes of removed and inserted text, and how many changes. The oldest go first.
     u32 undo_capacity;         // 0 = 128 KiB, UI_CAPACITY_NONE = no undo
@@ -195,6 +196,8 @@ typedef struct UI_CONTEXT {
     f64 time;              // seconds of frames so far
     f64 press_time;        // the current press began
     Vector2 press_point;
+    b8 press_is_touch;     // the last press was a finger's, here or on the page
+    u32 haptic_wanted;     // E_UI_HAPTIC + 1, for ui_end_frame; 0: none
     u32 press_count;       // 2 for the second press of a double click, 3 for a triple click
     UI_ID press_id;        // what it was on
     UI_ID press_menu_id;   // the box whose context menu a long press opens
@@ -273,6 +276,7 @@ typedef struct UI_CONTEXT {
     UI_THEME drag_theme;
     Vector2 drag_start_pos;
     b8 drop_occurred;
+    UI_ID dropped_source_id;
     u32 dropped_type;
     u64 dropped_id;
     // Per-context widget state (so multiple contexts / XR panels never collide)
@@ -508,7 +512,7 @@ YAPI b8 ui_box_external_value(const UI_BOX* box, f32* out_value);
 YAPI void ui_event_drag(UI_ID id, f32 dx, f32 dy);
 YAPI b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy);
 // A press on a box or something in it, reported by a backend. Brings its window to the front.
-YAPI void ui_event_press(UI_ID id, Vector2 point);
+YAPI void ui_event_press(UI_ID id, Vector2 point, b8 is_touch);
 // The pointer let go of a UI_BOX_FLAG_DRAGGABLE box, or the drag was cancelled.
 YAPI void ui_event_release(UI_ID id, b8 is_cancelled);
 typedef enum E_UI_DRAG {
@@ -533,9 +537,14 @@ YAPI void ui_event_wheel(f32 delta);
 // The UI_BOX_FLAG_ZOOM box that the next frame's wheel or pinch is over, reported by a backend.
 YAPI void ui_event_zoom_over(UI_ID id);
 // Core-owned drag and drop with typed payloads.
+// A finger picks it up by moving, or by holding still. Where it would scroll, moving scrolls instead.
 YAPI b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label);
 YAPI b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id);
 YAPI const UI_DRAG_PAYLOAD* ui_drag_active(void);
+// Answers what the pointer did with a short vibration, if it is a finger. For custom widgets: long presses that open a
+// context menu or select a word, ui_drag_source, ui_drop_target and docking tabs do it themselves. At most one per
+// frame, the strongest.
+YAPI void ui_haptic(E_UI_HAPTIC haptic);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);
 // True if the UI is at this point (UI units), as last drawn. Unlike ui_wants_pointer, this works for a finger that

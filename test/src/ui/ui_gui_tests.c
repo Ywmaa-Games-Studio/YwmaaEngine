@@ -11,6 +11,7 @@
 #include <ui/ui_host.h>
 #include <ui/ui_world_panel.h>
 #ifdef YUI_YWMAA
+#include <ui/ui_core.h>
 #include <ywmaa_ui_plugin_main.h>
 #endif
 #ifdef YUI_IMGUI
@@ -235,6 +236,46 @@ static const UI_SYSTEM_CONFIG ywmaa_config = {.font = "test"};
 
 static u8 gui_on_ywmaa_ui(void) {
     return widgets_work(ywmaa_ui_create, "ywmaa_ui", &ywmaa_config);
+}
+
+static u32 vibrations;
+static void count_haptic(E_UI_HAPTIC haptic) {
+    (void)haptic;
+    vibrations++;
+}
+
+// A finger drags something; the plugin asks the host, if it can and the program wants it.
+static void finger_drags(void) {
+    for (u32 i = 0; i < 5; ++i) {
+        const UI_POINTER finger = {.id = 9, .type = UI_POINTER_TYPE_TOUCH, .position = {{{i < 3 ? 20.0f : 60.0f, 20.0f}}}, .buttons = i == 2 || i == 3 ? UI_POINTER_BUTTON_LEFT : 0};
+        ui_host_frame_begin(&(UI_FRAME_INPUT){.pointers = &finger, .pointer_count = 1, .width = 800, .height = 600, .scale = 1.0f, .delta_time = 0.016f});
+        UI_BOX* box = ui_box_make("source", UI_BOX_FLAG_CLICKABLE);
+        box->size[UI_AXIS_X] = UI_FIXED(100.0f);
+        box->size[UI_AXIS_Y] = UI_FIXED(40.0f);
+        ui_drag_source(box, 1, 1, 0);
+        ui_host_frame_end(0.0);
+    }
+}
+
+static u8 ywmaa_ui_vibrates(void) {
+    for (u32 round = 0; round < 3; ++round) {
+        host_begin();
+        host.api.haptic = round ? count_haptic : 0;
+        vibrations = 0;
+        UI_PLUGIN plugin = {0};
+        ywmaa_ui_create(&plugin);
+        UI_SYSTEM_CONFIG config = {.font = "test", .no_haptics = round == 2};
+        expect_to_be_true(ui_host_plugin_add(&plugin, 0, &config));
+        expect_should_be(round != 2, ui_system_haptics_enabled());
+        finger_drags();
+        expect_should_be(round == 1, vibrations);
+        ui_system_haptics_enable(round == 2);  // the other way round while it runs
+        finger_drags();
+        expect_should_be(round > 0, vibrations);
+        ui_host_destroy(&host);
+        ui_host_set_current(0);
+    }
+    return true;
 }
 
 static u32 app_allocations, app_allocations_total;
@@ -480,6 +521,7 @@ void ui_gui_register_tests() {
     test_manager_register_test(gui_without_ui, "Common widgets: without a UI they do nothing");
 #ifdef YUI_YWMAA
     test_manager_register_test(gui_on_ywmaa_ui, "Common widgets: ywmaa_ui");
+    test_manager_register_test(ywmaa_ui_vibrates, "ywmaa_ui: vibration through the host, switched off, and without the function");
     test_manager_register_test(gui_on_ywmaa_ui_memory, "Common widgets: ywmaa_ui in the program's memory");
     test_manager_register_test(panels_of_ywmaa_ui, "World panels: several of ywmaa_ui");
 #endif

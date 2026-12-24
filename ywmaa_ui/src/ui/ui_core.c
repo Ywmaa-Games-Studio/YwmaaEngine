@@ -14,6 +14,7 @@
 #define UI_ZOOM_MIN_DISTANCE 16.0f  // UI units between two fingers; closer ones would give wild values
 #define UI_SCROLL_STEP 48.0f    // UI units per wheel step
 #define UI_NAV_SCROLL_SPEED 900.0f  // UI units per second, with the stick all the way
+#define UI_DRAG_START 4.0f           // UI units the mouse moves before ui_drag_source picks something up
 #define UI_TOUCH_SCROLL_START 10.0f  // UI units a finger moves before a press becomes a scroll
 #define UI_FLING_START_SPEED 80.0f  // UI units per second of a finger that lets go
 #define UI_FLING_MIN_SPEED 15.0f
@@ -863,6 +864,7 @@ static void long_press_update(UI_CONTEXT* context, u32 top, b8 down) {
     context->long_press_waiting = false;
     context->long_pressed_id = context->active_id;
     if (context->press_menu_id != UI_ID_NONE) {
+        ui_haptic(UI_HAPTIC_LONG_PRESS);
         context->context_menu_id = context->press_menu_id;
         context->context_menu_point = context->pointer.position;
         context->active_id = UI_ID_NONE;
@@ -1023,6 +1025,7 @@ static void interaction_update(UI_CONTEXT* context) {
     context->press_started = down && !context->pointer_was_down;
     touch_scroll_update(context, top, down);
     if (context->press_started) {
+        context->press_is_touch = context->pointer.type == UI_POINTER_TYPE_TOUCH;
         window_raise_at(context, top);
         popups_dismiss(context, top);
         context->active_id = context->hot_id;
@@ -1039,6 +1042,7 @@ static void interaction_update(UI_CONTEXT* context) {
             context->drop_occurred = true;
             context->dropped_type = context->drag_payload.type;
             context->dropped_id = context->drag_payload.id;
+            context->dropped_source_id = context->drag_source_id;
             context->dragging = false;
             context->drag_source_id = UI_ID_NONE;
         }
@@ -1111,7 +1115,30 @@ static void draw_order_visit(UI_CONTEXT* context, u32 index, UI_RECT clip) {
     }
 }
 
-// A window and the boxes that float in it. A window in another one is drawn with that.
+static void draw_order_float(UI_CONTEXT* context, u32 index, UI_RECT clip, b8 has_windows);
+
+// The boxes that float in a drawn one, popups excepted. Windows come later, except in another window or a popup.
+static void draw_order_floats(UI_CONTEXT* context, u32 item_index, b8 has_windows) {
+    const UI_DRAW_ITEM item = context->draw_order[item_index];
+    const UI_BOX* parent = &context->boxes[item.box];
+    const UI_RECT clip = child_clip(parent, item.clip);
+    for (u32 c = parent->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+        const UI_BOX* box = &context->boxes[c];
+        if (!(box->flags & UI_BOX_FLAG_FLOATING) || (box->flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_OVERLAY | UI_BOX_FLAG_TOPMOST))) continue;
+        if (box->layout.float_rank && !has_windows) continue;
+        draw_order_float(context, c, float_clip(context, box, clip), has_windows);
+    }
+}
+
+// A floating box with everything that floats in it, so that the next one covers all of it, as in a browser.
+static void draw_order_float(UI_CONTEXT* context, u32 index, UI_RECT clip, b8 has_windows) {
+    const u32 first = context->draw_order_count;
+    draw_order_visit(context, index, clip);
+    const u32 end = context->draw_order_count;
+    for (u32 i = first; i < end; ++i) draw_order_floats(context, i, has_windows);
+}
+
+// A window in another one is drawn with that.
 static void draw_order_window(UI_CONTEXT* context, u32 window) {
     if (!window) return;
     for (u32 b = context->boxes[window].parent; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
@@ -1121,49 +1148,25 @@ static void draw_order_window(UI_CONTEXT* context, u32 window) {
     while (parent < context->draw_order_count && context->draw_order[parent].box != context->boxes[window].parent) parent++;
     if (parent >= context->draw_order_count) return;  // in a popup, or in the page's HTML
     const UI_DRAW_ITEM item = context->draw_order[parent];
-    u32 first = context->draw_order_count;
-    draw_order_visit(context, window, child_clip(&context->boxes[item.box], item.clip));
-    for (u32 i = first; i < context->draw_order_count; ++i) {
-        const UI_DRAW_ITEM inside = context->draw_order[i];
-        const UI_BOX* box = &context->boxes[inside.box];
-        for (u32 c = box->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
-            u32 flags = context->boxes[c].flags;
-            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & UI_BOX_FLAG_POPUP)) draw_order_visit(context, c, float_clip(context, &context->boxes[c], child_clip(box, inside.clip)));
-        }
-    }
+    draw_order_float(context, window, child_clip(&context->boxes[item.box], item.clip), true);
 }
 
-// Tree order with floating boxes after everything else (like popups), each keeping the clip of
-// its ancestors. Floating boxes inside floating boxes come after those, and then the windows from the back to
-// the front. Popups come next, clipped only by the window, and topmost boxes and overlays come last.
+// Tree order, then what floats in it, then the boxes that float in the root, then the windows from the back to the
+// front. Each keeps the clip of its ancestors. Popups come next, clipped only by the window, and topmost boxes and
+// overlays come last.
 static void draw_order_build(UI_CONTEXT* context) {
     context->draw_order_count = 0;
     if (!context->root) return;
-    draw_order_visit(context, context->root, context->boxes[context->root].rect);
-    for (u32 i = 0; i < context->draw_order_count; ++i) {
-        const UI_DRAW_ITEM item = context->draw_order[i];
-        const UI_BOX* parent = &context->boxes[item.box];
-        UI_RECT clip = child_clip(parent, item.clip);
-        for (u32 c = parent->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
-            u32 flags = context->boxes[c].flags;
-            if (context->boxes[c].layout.float_rank) continue;  // windows come next
-            if ((flags & UI_BOX_FLAG_FLOATING) && !(flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_OVERLAY | UI_BOX_FLAG_TOPMOST))) draw_order_visit(context, c, float_clip(context, &context->boxes[c], clip));
-        }
-    }
-    for (u32 i = 0; i < context->window_count; ++i) draw_order_window(context, map_find(&context->map, context->window_order[i]));
     const UI_BOX* root = &context->boxes[context->root];
-    u32 below_popups = context->draw_order_count;
+    draw_order_visit(context, context->root, root->rect);
+    const u32 tree_end = context->draw_order_count;
+    for (u32 i = 1; i < tree_end; ++i) draw_order_floats(context, i, false);
+    draw_order_floats(context, 0, false);
+    for (u32 i = 0; i < context->window_count; ++i) draw_order_window(context, map_find(&context->map, context->window_order[i]));
     for (u32 i = 0; i < context->draw_order_count; ++i) {
-        const UI_DRAW_ITEM item = context->draw_order[i];
-        const UI_BOX* parent = &context->boxes[item.box];
-        for (u32 c = parent->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
-            u32 flags = context->boxes[c].flags;
-            if (!(flags & UI_BOX_FLAG_FLOATING) || (flags & (UI_BOX_FLAG_OVERLAY | UI_BOX_FLAG_TOPMOST))) continue;
-            if (flags & UI_BOX_FLAG_POPUP) {
-                draw_order_visit(context, c, root->rect);
-            } else if (i >= below_popups) {
-                draw_order_visit(context, c, float_clip(context, &context->boxes[c], child_clip(parent, item.clip)));  // inside a popup
-            }
+        for (u32 c = context->boxes[context->draw_order[i].box].first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+            const u32 flags = context->boxes[c].flags;
+            if ((flags & UI_BOX_FLAG_FLOATING) && (flags & UI_BOX_FLAG_POPUP) && !(flags & (UI_BOX_FLAG_OVERLAY | UI_BOX_FLAG_TOPMOST))) draw_order_float(context, c, root->rect, true);
         }
     }
     for (u32 c = root->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
@@ -1218,6 +1221,11 @@ void ui_input_set(const UI_INPUT* input) {
     context->input = *input;
     if (context->input.pointer_count > UI_MAX_POINTERS) context->input.pointer_count = UI_MAX_POINTERS;
     pointer_choose(context);
+}
+
+void ui_haptic(E_UI_HAPTIC haptic) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context && context->press_is_touch && (u32)haptic + 1 > context->haptic_wanted) context->haptic_wanted = (u32)haptic + 1;
 }
 
 void ui_pointer_cancel(void) {
@@ -1357,7 +1365,7 @@ b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy) {
     return false;
 }
 
-void ui_event_press(UI_ID id, Vector2 point) {
+void ui_event_press(UI_ID id, Vector2 point, b8 is_touch) {
     UI_CONTEXT* context = g_ui_context;
     const UI_BOX* box = ui_box_from_id(id);
     if (!box) return;
@@ -1365,6 +1373,7 @@ void ui_event_press(UI_ID id, Vector2 point) {
     if (!(box->flags & UI_BOX_FLAG_DRAGGABLE)) return;
     context->pending_press_id = id;
     context->pending_press_point = point;
+    context->press_is_touch = is_touch;
 }
 
 void ui_event_release(UI_ID id, b8 is_cancelled) {
@@ -1482,11 +1491,14 @@ b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* 
         context->drag_start_pos = context->pointer.position;
     }
     if (!context->dragging && context->drag_candidate_id == box->id && sig.pressed) {
-        f32 dx = context->pointer.position.x - context->drag_start_pos.x;
-        f32 dy = context->pointer.position.y - context->drag_start_pos.y;
-        if (dx < 0.0f) dx = -dx;
-        if (dy < 0.0f) dy = -dy;
-        if (dx + dy >= 4.0f) {
+        const f32 dx = yabs(context->pointer.position.x - context->drag_start_pos.x);
+        const f32 dy = yabs(context->pointer.position.y - context->drag_start_pos.y);
+        const b8 is_touch = context->pointer.type == UI_POINTER_TYPE_TOUCH;
+        b8 is_picked_up = dx + dy >= (is_touch ? UI_TOUCH_SCROLL_START : UI_DRAG_START);
+        if (is_touch && context->touch_scroll_ids[dx > dy ? UI_AXIS_X : UI_AXIS_Y] != UI_ID_NONE) is_picked_up = false;
+        if (is_picked_up || sig.long_pressed) {
+            ui_haptic(UI_HAPTIC_LONG_PRESS);
+            context->touch_scroll_ids[UI_AXIS_X] = context->touch_scroll_ids[UI_AXIS_Y] = UI_ID_NONE;
             context->dragging = true;
             context->drag_source_id = box->id;
             context->has_drag_theme = box->theme && box->last_frame_touched == context->frame_index;
@@ -1512,6 +1524,7 @@ b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id) {
     if (context->drop_occurred && context->dropped_type == accepted_type && rect_contains(box->rect, context->pointer.position)) {
         if (out_dropped_id) *out_dropped_id = context->dropped_id;
         context->drop_occurred = false;
+        if (box->id != context->dropped_source_id) ui_haptic(UI_HAPTIC_PRESS);  // not when it is back where it was
         return true;
     }
     return false;
@@ -2490,6 +2503,8 @@ void ui_end_frame(void) {
     context->parent_depth = 0;
     context->id_depth = 0;
     context->in_frame = false;
+    if (context->haptic_wanted && context->config.haptic) context->config.haptic(context->config.platform_user_data, (E_UI_HAPTIC)(context->haptic_wanted - 1));
+    context->haptic_wanted = 0;
 
     // Remove the boxes this frame did not touch.
     for (u32 i = 1; i < context->box_capacity; ++i) {

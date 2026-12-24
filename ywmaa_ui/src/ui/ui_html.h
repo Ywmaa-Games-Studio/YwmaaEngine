@@ -62,7 +62,7 @@ typedef enum E_UI_HTML_EVENT {
     UI_HTML_EVENT_POPUP_CANCEL = 19,  // Escape
     UI_HTML_EVENT_RELEASE = 20,   // 4-byte u32 payload, 1: cancelled. The end of a drag
     UI_HTML_EVENT_ZOOM_OVER = 21, // the wheel or pinch of this frame is over this UI_BOX_FLAG_ZOOM box
-    UI_HTML_EVENT_PRESS = 16      // 8-byte {f32 x, f32 y} payload in window coordinates: the pointer went down in a window or on a draggable element, or focus went into a window
+    UI_HTML_EVENT_PRESS = 16      // 12-byte {f32 x, f32 y, u32 is_touch} payload in window coordinates: the pointer went down in a window or on a draggable element, or focus went into a window
 } E_UI_HTML_EVENT;
 
 #define UI_HTML_EVENT_HEADER_WORDS 2

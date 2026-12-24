@@ -141,6 +141,12 @@ Checked on a Quest 3S, by the owner:
   - **Not checked:** Windows with a real reader (Narrator, NVDA), only that it builds. Orca on a Wayland session.
   - **Found on the way:** `expect_to_be_true(a && b)` in the unit tests passed when `a` was false. The macros in `test/src/expect.h` are fixed, and all tests still pass.
   - Unit tests: `test/src/ui/ui_access_tests.c`, and `host_access` in `ui_host_tests.c`.
+- [x] **15.8 Vibration for long presses and drops:** a finger feels context menus, selected words, picking up and dropping, once each. How it works: UISystem.md, section 5, "Vibration". `UI_PLUGIN_API_VERSION` is 9.
+  - **Checked** in headless Brave with simulated fingers, counting `navigator.vibrate`: docking tabs in HTML, and long presses, a list and two fingers with everything drawn by the engine. On a phone (Android 14), counting Android's own list of vibrations: the same in the app, and in Brave one from the browser for each held layer or tab. Tried by hand in both with silent mode off, also two fingers on the node graph: it feels right.
+  - **Found on the way:** a finger that scrolled a list of `ui_drag_source` rows also dragged the row, and dropped it somewhere else at the end. In HTML, a finger that opened a tab's menu and then moved also dragged the tab.
+  - **Fixed on the way:** with one floating panel over another, the switches of the lower one were drawn on top of the upper one. Floating boxes are now drawn together with what floats in them, as in HTML. Unit test: `ui_floating_order`.
+  - **Headless Brave** sends no `contextmenu` for a held finger, so the check sends that event itself.
+  - Unit tests: `ui_haptic_*` and `ui_html_dock` in `ui_widget_tests.c`, `ywmaa_ui_vibrates` in `ui_gui_tests.c`.
 
 ### M13: Layout and style — **Done** (2026-12-24)
 - [x] **13.1 Wrapping rows:** `UI_LAYOUT.wrap` and `line_gap`, right-to-left too. How it works: UISystem.md, section 4. The testbed's Widgets window uses it for its button rows.

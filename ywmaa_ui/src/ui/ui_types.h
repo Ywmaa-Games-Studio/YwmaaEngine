@@ -497,3 +497,4 @@ typedef struct UI_VLIST_STATE {
 // The system clipboard. A paste comes back later through ui_event_paste.
 typedef void (*PFN_ui_clipboard_set)(void* user_data, const char* text, u32 length);
 typedef void (*PFN_ui_clipboard_request)(void* user_data);
+typedef void (*PFN_ui_haptic)(void* user_data, E_UI_HAPTIC haptic);

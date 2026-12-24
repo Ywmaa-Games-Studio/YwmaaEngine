@@ -8,6 +8,7 @@
 #include <ui/ui_core.h>
 #include <ui/ui_paint.h>
 #include <ui/ui_widgets.h>
+#include <ywmaa_ui_plugin_main.h>
 
 static const f32 CANVAS_HEIGHT = 210.0f;
 static const f32 SQUARE_SIZE = 80.0f;
@@ -87,6 +88,8 @@ static void vibration_build(GAME_GESTURES_STATE* state) {
         string_format(state->last, "%s: %s", names[i], done ? "sent" : "this device can't vibrate");
     }
     ui_row_end();
+    b8 answers = ui_system_haptics_enabled();
+    if (ui_checkbox("Long presses and drops vibrate", &answers)) ui_system_haptics_enable(answers);
 }
 
 void game_gestures_build(GAME_GESTURES_STATE* state, f32 delta_time) {

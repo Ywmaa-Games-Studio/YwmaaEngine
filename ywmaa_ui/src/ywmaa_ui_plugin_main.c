@@ -69,6 +69,7 @@ typedef struct UI_SYSTEM_SHARED {
     u32 instance_count;
     struct UI_FONTS* fonts;  // 0: text takes no space and isn't drawn
     b8 has_icons;
+    b8 has_haptics;
     u64 frame_index;         // of the last frame the fonts have started
     UI_DRAW_LIST draw_list;
     UI_DRAW_COMMAND* commands;  // [draw_list.batch_capacity]
@@ -131,6 +132,21 @@ static void clipboard_request(void* user_data) {
     shared.host->clipboard_request();  // answered by a UI_FRAME_EVENT_PASTE
 }
 //END Clipboard
+
+//START Vibration
+static void haptic(void* user_data, E_UI_HAPTIC kind) {
+    (void)user_data;
+    if (shared.has_haptics && shared.host->haptic) shared.host->haptic(kind);
+}
+
+void ui_system_haptics_enable(b8 enable) {
+    shared.has_haptics = enable;
+}
+
+b8 ui_system_haptics_enabled(void) {
+    return shared.has_haptics;
+}
+//END Vibration
 
 //START Keyboard
 static E_UI_KEY ui_key_from(u16 key) {
@@ -338,6 +354,7 @@ static b8 shared_acquire(const UI_HOST_API* host, const UI_SYSTEM_CONFIG* config
         u64 scratch_size = config->text_scratch_size ? config->text_scratch_size : UI_SYSTEM_TEXT_ARENA_SIZE;
         if (shared.has_memory) ui_memory_arena_create(&shared.memory, scratch_size, &shared.text_arena);
         else linear_allocator_create(scratch_size, 0, &shared.text_arena);
+        shared.has_haptics = !config->no_haptics;
         shared_fonts_create(config);
     }
     if (shared.text_arena.memory && shared_quads_reserve(max_quads)) return true;
@@ -391,6 +408,7 @@ static b8 state_create(UI_SYSTEM_STATE* state) {
     ui_config.text_query = text_query;
     ui_config.clipboard_set = clipboard_set;
     ui_config.clipboard_request = clipboard_request;
+    ui_config.haptic = haptic;
     ui_config.default_backend = UI_BACKEND_RENDERED;
 #ifdef YPLATFORM_WEB
     if (!state->is_panel) ui_config.default_backend = UI_BACKEND_HTML;  // the page can't be drawn into the scene

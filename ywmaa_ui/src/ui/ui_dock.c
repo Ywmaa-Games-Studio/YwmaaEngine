@@ -244,6 +244,7 @@ b8 ui_dock_show(UI_DOCK_SPACE* dock, u32 pane_id) {
 //START Drawing
 #define DOCK_TAB_WIDTH 180.0f      // at most
 #define DOCK_DRAG_START 5.0f       // how far a tab is pulled before it moves
+#define DOCK_TOUCH_DRAG_START 10.0f  // the same for a finger, which trembles
 #define DOCK_SIDE 0.25f            // how much of a pane belongs to each side
 
 typedef struct DOCK_RENDER {
@@ -340,7 +341,11 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
             node->active_tab = (i32)index;
             is_mine = false;
         }
-        if (drag && moved.x * moved.x + moved.y * moved.y > DOCK_DRAG_START * DOCK_DRAG_START) is_mine = true;
+        const f32 start = context->press_is_touch ? DOCK_TOUCH_DRAG_START : DOCK_DRAG_START;
+        if (drag && !is_mine && moved.x * moved.x + moved.y * moved.y > start * start) {
+            is_mine = true;
+            ui_haptic(UI_HAPTIC_LONG_PRESS);
+        }
         if (drag && is_mine) {
             context->dock_drag = r->dock;
             context->dock_drag_pane = pane;
@@ -595,6 +600,15 @@ static void pane_float(const DOCK_RENDER* r, u32 pane_id, Vector2 position) {
     ui_dock_float(r->dock, pane_id, position, size);
 }
 
+// False if that is where it already is.
+static b8 target_is_new(const UI_DOCK_SPACE* dock, u32 pane_id, const DOCK_TARGET* target) {
+    if (target->side != UI_DOCK_CENTER || ui_dock_find(dock, pane_id) != target->node) return true;
+    const UI_DOCK_NODE* node = &dock->nodes[target->node];
+    u32 at = 0;
+    while (node->tab_ids[at] != pane_id) at++;
+    return target->index != at && target->index != at + 1;
+}
+
 static void changes_apply(DOCK_RENDER* r) {
     UI_DOCK_SPACE* dock = r->dock;
     UI_CONTEXT* context = ui_context_get_current();
@@ -605,8 +619,9 @@ static void changes_apply(DOCK_RENDER* r) {
         DOCK_TARGET target;
         b8 found = target_find(r, pane, point, &target);
         if (r->drop_pane != UI_DOCK_NONE) {
-            if (found) ui_dock_place(dock, pane, target.node, target.side, target.index);
-            else pane_float(r, pane, (Vector2){{{point.x - 40.0f, point.y - 12.0f}}});
+            const b8 is_new = found && target_is_new(dock, pane, &target);
+            if (found && ui_dock_place(dock, pane, target.node, target.side, target.index) && is_new) ui_haptic(UI_HAPTIC_PRESS);
+            if (!found) pane_float(r, pane, (Vector2){{{point.x - 40.0f, point.y - 12.0f}}});
             context->dock_drag = 0;
         } else {
             drag_preview_build(r, pane, point, found ? &target : 0);

@@ -115,6 +115,7 @@ static void text_pointer_update(UI_CONTEXT* context, UI_BOX* box, const UI_SIGNA
         if (signal->long_pressed) {
             ui_focus_set(box->id);
             select_begin(context, edit, hit_offset(context, box, edit), 2);
+            if (context->select_start != context->select_end) ui_haptic(UI_HAPTIC_LONG_PRESS);
             context->touch_selecting = true;
             context->touch_scroll_ids[UI_AXIS_X] = context->touch_scroll_ids[UI_AXIS_Y] = UI_ID_NONE;
         } else if (context->focused_id == box->id && context->touch_selecting) {

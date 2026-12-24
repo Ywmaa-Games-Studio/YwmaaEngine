@@ -337,7 +337,7 @@ Native passes:
 
 ## 5. RENDERED backend
 
-- Produce one draw list per frame, in tree order, with floating boxes last.
+- Produce one draw list per frame, in tree order, with floating boxes last. What floats in a floating box is drawn with it, so the next one covers all of it, as in a browser.
 - Start with **batched quads in one dynamic vertex/index buffer**. This works with the existing `renderer_renderbuffer_draw`. Add instancing later, only if profiling justifies changing both renderers.
 - Break a batch only when the texture or scissor rectangle changes.
 - Use one shader for solid boxes, rounded corners, borders, shadows, images and glyphs. Compute box edges with a rounded-rectangle distance function in the fragment shader.
@@ -383,6 +383,22 @@ What is built between `ui_theme_push` and `ui_theme_pop` has the pushed theme. `
 - **`ui_tabs`** and the rows of `gui_*` wrap. A row of `ui_row_begin` only does with `layout.wrap`.
 - **Scrollbars** are at the left in right-to-left layouts, as in browsers. Set the direction on a parent of the scroll box: the widgets leave room on the side that is right when they are built.
 - **Browsers' own controls:** `--ui-color-scheme` follows the theme's text color, so empty checkboxes and slider tracks are dark in a dark theme.
+
+#### Vibration
+
+What a finger did is answered once, never a mouse, pen, gamepad or XR ray (`ui_haptic`):
+
+| What | Vibration |
+|---|---|
+| A long press opens a context menu or selects a word | `UI_HAPTIC_LONG_PRESS` |
+| Something is picked up: `ui_drag_source`, a docking tab | `UI_HAPTIC_LONG_PRESS` |
+| It is dropped on something that takes it | `UI_HAPTIC_PRESS` |
+| It is dropped elsewhere, back where it was, or the drag is cancelled; a tab becomes a window; two fingers zoom | none |
+
+- **The way to the device:** `ui_core` keeps the strongest of a frame and gives it to `UI_CONFIG.haptic` in `ui_end_frame`, the plugin to `UI_HOST_API.haptic`, the engine to `input_haptic`. Either may be 0: then nothing vibrates.
+- **Switching it off:** `UI_SYSTEM_CONFIG.no_haptics`, or `ui_system_haptics_enable` while running, as in the testbed's Gestures window. Android's setting for touch vibration decides as well.
+- **HTML panels:** the page says whether a finger pressed a tab. Chrome on Android vibrates by itself when a page handles a long press, and when it selects a word, so the UI doesn't do it again there, and can't switch that off.
+- **Lists that scroll:** a finger that moves along the list scrolls it. It picks a `ui_drag_source` up by moving across, or after holding still if there is no context menu. It has to move 10 units, a mouse 4.
 
 ### Text
 
@@ -617,7 +633,7 @@ typedef struct UI_PLUGIN {
 } UI_PLUGIN;
 ```
 
-- **`UI_HOST_API`** holds the services a UI may use: allocate, log, clipboard, create/update/destroy a texture, load font files, mouse cursor shape, request a redraw, the on-screen keyboard or input method, and nodes for screen readers (`accessibility_wanted`, `accessibility_set`). A plugin uses these instead of including engine systems, so it can also run outside this engine.
+- **`UI_HOST_API`** holds the services a UI may use: allocate, log, clipboard, create/update/destroy a texture, load font files, mouse cursor shape, request a redraw, the on-screen keyboard or input method, nodes for screen readers (`accessibility_wanted`, `accessibility_set`), and vibration (`haptic`, optional). A plugin uses these instead of including engine systems, so it can also run outside this engine.
 - **`UI_FRAME_INPUT`** is one frame's pointers (`UI_POINTER`, section 7), key and character events, size, scale and delta time. It must have several pointers from the start, because XR and multi-touch need them.
 - **`UI_DRAW_DATA`** is vertices, indices and a list of commands (texture handle, scissor, index range). It supports two vertex formats: `UI_VERTEX` for this UI's rounded boxes, and position + texture coordinate + colour, which is what ImGui produces. Textures are opaque handles, never `TEXTURE_MAP*`.
 
@@ -724,7 +740,7 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **Done when:** a docked tab dragged out of the main window becomes its own window, works, and goes back.
 
 ### Smaller, any time
-- Vibration for long presses and drops (`input_haptic`).
+- Vibration (`TICK`) for each step of a slider or number field moved by a finger, only where there are real steps, never on smooth ones. At most once per frame, also when several steps pass, and off with the same switch as the rest (section 5, "Vibration").
 - Files dropped on a widget.
 - Drag previews for HTML drag sources.
 - A resizable Notes window in the testbed.

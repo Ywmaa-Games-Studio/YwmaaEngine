@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 8
+#define UI_PLUGIN_API_VERSION 9
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -304,6 +304,12 @@ typedef struct UI_TEXT_INPUT_REQUEST {
     b8 is_number;
 } UI_TEXT_INPUT_REQUEST;
 
+// Short vibrations that answer a finger.
+typedef enum E_UI_HAPTIC {
+    UI_HAPTIC_PRESS = 0,  // something was dropped where it is taken
+    UI_HAPTIC_LONG_PRESS  // the stronger one: a long press did something, or something was picked up
+} E_UI_HAPTIC;
+
 // What a UI may ask of the program it runs in. Call these from the main thread.
 typedef struct UI_HOST_API {
     void* (*allocate)(u64 size);  // zeroed, aligned to 16 bytes
@@ -344,6 +350,9 @@ typedef struct UI_HOST_API {
     // UI_FRAME_EVENT_ACCESS. The nodes and their texts must stay valid until the next frame_begin. False for panels in the world.
     b8 (*accessibility_wanted)(void);
     void (*accessibility_set)(const UI_ACCESS_NODE* nodes, u32 count);
+
+    // Vibrates once. Only for what a finger did, never for a mouse, pen, gamepad or XR ray. Optional.
+    void (*haptic)(E_UI_HAPTIC haptic);
 } UI_HOST_API;
 //END Host services
 

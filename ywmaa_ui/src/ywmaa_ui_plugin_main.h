@@ -32,6 +32,7 @@ typedef struct UI_SYSTEM_CONFIG {
     // Framebuffer pixels per UI unit. 0: the platform's (devicePixelRatio on web, 1 elsewhere).
     // UI sizes, font sizes and positions are in UI units; on web they match CSS pixels.
     f32 scale;
+    b8 no_haptics;  // no vibration for fingers, see ui_system_haptics_enable
     //START Memory; 0: the values of a desktop, or of a panel. See UI_CONFIG
     u64 frame_memory_size;
     u32 paste_capacity;  // UI_CAPACITY_NONE: nothing can be pasted
@@ -57,6 +58,9 @@ YAPI const struct UI_FONTS* ui_system_fonts_get(void);
 // and then kept. Ask every frame: the texture changes when the renderer is rebuilt. 0 if it can't be loaded.
 // max_size is the most UI units it is shown at: a bigger file is made smaller, so it doesn't flicker. 0: as it is.
 YAPI UI_TEXTURE ui_system_image_get(const char* name, f32 max_size);
+// Whether long presses and drops vibrate for a finger, for all instances. For a program's settings.
+YAPI void ui_system_haptics_enable(b8 enable);
+YAPI b8 ui_system_haptics_enabled(void);
 // Framebuffer pixels per UI unit.
 YAPI f32 ui_system_scale_get(void);
 // How much memory is used, and for ui_memory_lock. 0 when it comes from the engine.

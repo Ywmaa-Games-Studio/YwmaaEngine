@@ -197,7 +197,7 @@ Module['uiDom'] = (function () {
             dragLastX = e.clientX;
             dragLastY = e.clientY;
         }
-        pushPress(e.target, e.clientX, e.clientY);
+        pushPress(e.target, e.clientX, e.clientY, e.pointerType === 'touch');
         // Dismiss open popups/dropdowns when clicking outside explicit [data-ui-popup] elements.
         if (root && root.querySelector('[data-ui-popup="1"]')) {
             const inPopup = e.target && e.target.closest && e.target.closest('[data-ui-popup="1"]');
@@ -213,9 +213,17 @@ Module['uiDom'] = (function () {
     }
 
     // Brings the window to the front. A drag also starts with it.
-    function pushPress(target, x, y) {
+    function pushPress(target, x, y, isTouch) {
         const el = target && target.closest && root ? target.closest('[data-ui-draggable="1"],[data-ui-window="1"]') : null;
-        if (el && root.contains(el)) pushFloatEvent(EVENT_PRESS, el._uiHandle, x, y);
+        if (el && root.contains(el)) pushPressEvent(el, x, y, isTouch);
+    }
+
+    function pushPressEvent(el, x, y, isTouch) {
+        const view = new DataView(new ArrayBuffer(12));
+        view.setFloat32(0, x, true);
+        view.setFloat32(4, y, true);
+        view.setUint32(8, isTouch ? 1 : 0, true);
+        pushEventBytes(EVENT_PRESS, el._uiHandle, new Uint8Array(view.buffer));
     }
 
     // Boxes placed next to their parent or in the window: popups, toasts, dialogs. They go in the browser's top layer,
@@ -552,7 +560,7 @@ Module['uiDom'] = (function () {
 
     function onFocus(e) {
         const win = e.target.closest('[data-ui-window="1"]');
-        if (win) pushFloatEvent(EVENT_PRESS, win._uiHandle, 0, 0);
+        if (win) pushPressEvent(win, 0, 0, false);
         const el = inputOf(e);
         if (!el) return;
         el._uiValueAtFocus = el.value;
@@ -1026,7 +1034,9 @@ Module['uiDom'] = (function () {
         }
         for (let el = e.target; el && el !== root; el = el.parentElement) {
             if (!el._uiContextMenu || !root.contains(el)) continue;
+            // Chrome vibrates by itself for a long press that is handled here.
             e.preventDefault();
+            if (dragHandle && e.pointerType === 'touch') onPointerUp({ type: 'pointercancel' });  // the menu, not a drag
             let x = e.clientX, y = e.clientY;
             if (!x && !y) {  // from the keyboard, in some browsers
                 const r = e.target.getBoundingClientRect();

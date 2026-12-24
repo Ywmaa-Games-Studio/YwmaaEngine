@@ -236,6 +236,10 @@ static void api_accessibility_set(const UI_ACCESS_NODE* nodes, u32 count) {
     if (api_accessibility_wanted()) platform_access_add(nodes, count, state_ptr->host.access_salt);
 }
 
+static void api_haptic(E_UI_HAPTIC haptic) {
+    input_haptic(haptic == UI_HAPTIC_LONG_PRESS ? INPUT_HAPTIC_LONG_PRESS : INPUT_HAPTIC_PRESS);
+}
+
 UI_TEXTURE ui_texture_from_map(struct TEXTURE_MAP* map) {
     return (UI_TEXTURE)map;
 }
@@ -463,6 +467,7 @@ b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config) {
         .text_input_cancel = api_text_input_cancel,
         .accessibility_wanted = api_accessibility_wanted,
         .accessibility_set = api_accessibility_set,
+        .haptic = api_haptic,
     };
     if (!ui_host_create(&api, &state->host)) return false;
     state->host.ray_from_point = ray_from_point;

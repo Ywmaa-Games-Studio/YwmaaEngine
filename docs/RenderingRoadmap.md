@@ -299,6 +299,21 @@ CPU culling is about 5% faster here, so the automatic default (CPU for normal sc
 - Mipmaps made WebGPU about 1 ms faster (1 run each) and remove the grainy noise on distant curtains and floors on both backends. On the integrated Renoir GPU they halve the `world` time on Vulkan (4.8 → 2.4 ms).
 - One run stopped while loading because `vkQueueSubmit` failed. It had an experimental switch on that removed an upload barrier, and did not happen again in about 30 runs. Failed Vulkan calls now print their error code.
 
+**Sponza with merged render passes (2026-12-24, `--es load_scene 1 --es benchmark 600`, alternating order):**
+
+| Path | Runs | Passes | Frame avg / p50 (ms) | GPU total (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Vulkan, before | 3 | 8 | 36.9 / 36.8 | 36.9 |
+| Vulkan, merged | 3 | 6 | **36.4 / 36.4** | 36.3 |
+| WebGPU, before | 2 | 8 | 37.0 / 36.9 | 35.9 |
+| WebGPU, merged | 2 | 6 | **36.6 / 36.6** | 36.0 |
+| Vulkan, merged, bloom off | 2 | 3 | 34.2 / 34.2 | 34.3 |
+
+- The skybox and the world share a render pass, and so do tonemapping and the UI (`renderer_renderpass_keep_open()`). The picture is no longer stored and loaded again between them, and the depth buffer is only stored when Hi-Z needs it.
+- The gain is about 1%. Every merged run was faster than every run before, but it is far less than the size of the images suggests.
+- **Bloom costs about 2.2 ms**, more than all of the above, so it is the next thing to make cheaper on phones.
+- Mali can't time a part of a render pass, so `post` now includes the UI and `ui` is 0. `world` includes the skybox.
+
 **Key Mobile Takeaways (`Mali-G610 MC4`):**
 - **GPU-driven culling + Hi-Z is the default for dense scenes (see Automatic Culling Default):**
   - At **100k cubes**, compute frustum culling cut CPU `views` recording by **19×** on Vulkan (`3.113 → 0.164 ms`, **51.0 → 68.0 FPS / +33%**) and **6.6×** on WebGPU (`2.562 → 0.387 ms`).
@@ -413,7 +428,7 @@ On WebGPU, GPU culling still records one draw per mesh, so skipping CPU culling 
 - **WebGPU vs Vulkan on Mali:** With 4,000 meshes they are now close (43.5 against about 46 ms), but in Sponza WebGPU is still about 10% faster. The rest is GPU time; compare the shadow and world passes of both.
 - **Quest check of the 1,000 mesh limit:** Compare CPU culling and GPU + Hi-Z with 400–4,000 meshes on Quest 3S.
 - **Quest check of the Vulkan uploads:** The upload fix also changed the XR frame path, which has not been run on a headset yet.
-- **Mobile subpasses:** Merge tonemapping into one render pass with a subpass input. In a small test on Mali-G610 (`2608×1220`), it took about 25% less GPU time (`1.69 → 1.27 ms`) than two separate passes. Bloom reads neighboring pixels, so it needs its own pass.
+- **Mobile subpasses (low priority):** Tonemapping could join the world's render pass with a subpass input. In a small test on Mali-G610 (`2608×1220`), it took about 25% less GPU time (`1.69 → 1.27 ms`) than two separate passes. Bloom reads neighboring pixels, so it needs its own pass. That rules this out whenever bloom is on, which is the default. The merges that need no subpass input are done (see the merged render passes table), and this one would save about 0.4 ms of a 34 ms frame.
 - **Modern Lighting & AA:** Clustered / Forward+ lighting, SSAO/GTAO, and FXAA/TAA.
 - **Quest OpenXR Follow-ups:** Per-pass stereo GPU timestamps, the cold-launch `IDLE` shutdown race, and the `yvar 'vsync'` lookup error on XR boot.
 - **Mobile Culling Check:** Benchmark Sponza with `load_scene` on Quest 3S (`cpu_cull` vs `hiz`) to confirm the automatic default. Mali-G610 is confirmed.

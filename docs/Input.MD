@@ -87,6 +87,28 @@ for (u32 i = 0; input_get_touch(i, &touch); ++i) { /* touch.id, touch.x, touch.y
 - When the system takes a touch over for a gesture of its own, `EVENT_CODE_INPUT_CANCELLED` comes before the release.
 - X11 turns the first finger into mouse input itself, and shows no touches.
 
+## Gestures
+
+```c
+INPUT_GESTURES gestures;  // one for each view that is touched
+input_gestures_init(&gestures, platform_display_scale_get());
+
+// Every tick. finger_accept says whether a finger that lands belongs to this view.
+input_gestures_update(&gestures, delta_time, finger_accept, view);
+input_gestures_apply(&gestures, &position, &scale, &rotation);  // keeps it under the fingers
+if (gestures.tap_count == 2) { /* double tap at gestures.position */ }
+```
+
+- `tap_count` is 1 for a tap and 2 for a double tap, `most_fingers` with how many fingers. The first tap is reported right away, so a double tap comes after a tap.
+- `long_pressed` is true for one tick, `held` until the finger lifts.
+- `pan`, `scale` and `rotation` are this tick's change, for one finger or many. `velocity` when it `ended` is the speed to glide on with.
+- `cancelled` means the system took the fingers over: undo the gesture if you can.
+- Leave out fingers on the UI: return false from `finger_accept` when `ui_host_contains_point` is true.
+- It is plain data and reads the current input state, so replays give the same gestures.
+- `input_get_touch_change` has just the fingers that landed and lifted this frame.
+
+The Settings window's "Gestures" button opens a window to try them in.
+
 ## Text fields
 
 The engine's UI does this for its own text inputs. A text field made another way calls this every frame while it has keyboard focus, and passes 0 when no field has it:

@@ -372,6 +372,27 @@ YAPI b8 input_get_touch(u32 index, INPUT_TOUCH* out_touch);
  */
 YAPI b8 input_get_previous_touch(u32 id, INPUT_TOUCH* out_touch);
 
+/** @brief Past this many in one frame, fingers landing and lifting are left out of input_get_touch_change. */
+#define INPUT_MAX_TOUCH_CHANGES 64
+
+/** @brief A finger that landed or lifted. */
+typedef struct INPUT_TOUCH_CHANGE {
+    u32 id;
+    i16 x;
+    i16 y;
+    /** @brief It landed; otherwise it lifted. */
+    b8 pressed;
+    /** @brief It lifted because the system took it over, so it isn't a tap. */
+    b8 cancelled;
+} INPUT_TOUCH_CHANGE;
+
+/**
+ * @brief The fingers that landed and lifted this frame, in order. Also has taps that start and end
+ * within the frame. For whole gestures, see input_gesture.h.
+ * @return False once index is past the last.
+ */
+YAPI b8 input_get_touch_change(u32 index, INPUT_TOUCH_CHANGE* out_change);
+
 // gamepad input
 #define INPUT_MAX_GAMEPADS 4
 

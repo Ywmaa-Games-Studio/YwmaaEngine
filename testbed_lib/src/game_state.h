@@ -18,6 +18,7 @@
 #include "game_actions.h"
 #ifdef YUI_YWMAA
 #include <ui/ui_color_picker.h>
+#include "game_gestures.h"
 #include "game_notes.h"
 #endif
 
@@ -72,6 +73,7 @@ typedef struct TESTBED_GAME_STATE {
 #ifdef YUI_YWMAA
     UI_COLOR_PICKER_STATE ui_color_picker;
     GAME_NOTES_STATE notes;
+    GAME_GESTURES_STATE gestures;
     EDITOR_MOCKUP_STATE editor_mockup;
 #endif
     b8 imgui_demo_open;

@@ -57,6 +57,9 @@ struct INPUT_STATE {
     u8 button_edges[BUTTON_MAX_BUTTONS];
     TOUCH_STATE touch_current;
     TOUCH_STATE touch_previous;
+    INPUT_TOUCH_CHANGE touch_changes[INPUT_MAX_TOUCH_CHANGES];  // this frame
+    u32 touch_change_count;
+    b8 cancelled;  // input_process_cancelled was called this frame
     XR_STATE xr_current;
     XR_STATE xr_previous;
     GAMEPAD_STATE gamepads_current[INPUT_MAX_GAMEPADS];
@@ -463,6 +466,8 @@ static void state_commit(INPUT_STATE* state) {
     ycopy_memory(&state->keyboard_previous, &state->keyboard_current, sizeof(KEYBOARD_STATE));
     ycopy_memory(&state->mouse_previous, &state->mouse_current, sizeof(MOUSE_STATE));
     ycopy_memory(&state->touch_previous, &state->touch_current, sizeof(TOUCH_STATE));
+    state->touch_change_count = 0;
+    state->cancelled = false;
     ycopy_memory(&state->xr_previous, &state->xr_current, sizeof(XR_STATE));
     ycopy_memory(state->gamepads_previous, state->gamepads_current, sizeof(state->gamepads_current));
     yzero_memory(state->gamepad_pressed, sizeof(state->gamepad_pressed));
@@ -579,6 +584,7 @@ void input_process_cancelled(void) {
     INPUT_STATE* state_ptr = state_for_input();
     if (!state_ptr) return;
     if (state_ptr->recording) input_stream_write_u8(&state_ptr->record, INPUT_RECORD_CANCELLED);
+    state_ptr->cancelled = true;
     state_event_fire(state_ptr, EVENT_CODE_INPUT_CANCELLED, (EVENT_CONTEXT){0});
 }
 
@@ -913,6 +919,10 @@ static void touch_event_fire(u16 code, u32 id, i16 x, i16 y) {
                               : code == EVENT_CODE_TOUCH_MOVED ? INPUT_RECORD_TOUCH_MOVED
                                                                : INPUT_RECORD_TOUCH_RELEASED;
         record_touch(&state_ptr->record, type, id, x, y);
+    }
+    if (code != EVENT_CODE_TOUCH_MOVED && state_ptr->touch_change_count < INPUT_MAX_TOUCH_CHANGES) {
+        const b8 pressed = code == EVENT_CODE_TOUCH_PRESSED;
+        state_ptr->touch_changes[state_ptr->touch_change_count++] = (INPUT_TOUCH_CHANGE){id, x, y, pressed, !pressed && state_ptr->cancelled};
     }
     EVENT_CONTEXT context = {0};
     context.data.i16[0] = x;
@@ -1361,7 +1371,7 @@ static b8 replay_feed(f32* out_delta_time) {
                 if (!reader->failed) input_process_composition(text, length, cursor[0], cursor[1]);
             } break;
             case INPUT_RECORD_CANCELLED:
-                state_event_fire(state_ptr, EVENT_CODE_INPUT_CANCELLED, (EVENT_CONTEXT){0});
+                input_process_cancelled();
                 break;
             default:
                 PRINT_ERROR("Input replay: unknown record %u, stopping.", type);
@@ -1486,6 +1496,13 @@ b8 input_get_previous_touch(u32 id, INPUT_TOUCH* out_touch) {
         return false;
     }
     *out_touch = state_ptr->touch_previous.touches[index];
+    return true;
+}
+
+b8 input_get_touch_change(u32 index, INPUT_TOUCH_CHANGE* out_change) {
+    INPUT_STATE* state_ptr = state_get();
+    if (!state_ptr || !out_change || index >= state_ptr->touch_change_count) return false;
+    *out_change = state_ptr->touch_changes[index];
     return true;
 }
 

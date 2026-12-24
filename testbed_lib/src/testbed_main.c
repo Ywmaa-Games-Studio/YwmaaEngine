@@ -380,6 +380,7 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
         input_keymap_pop();
     }
 
+    state->delta_time = p_frame_data->delta_time;
     game_ui_build(state);
     b8 console_was_open = debug_console_visible(&state->debug_console);
     debug_console_build_ui(&state->debug_console);

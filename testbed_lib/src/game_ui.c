@@ -335,6 +335,9 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
         if (ui_button(state->notes.open ? "Hide notes##notes" : "Notes##notes")) {
             state->notes.open = !state->notes.open;
         }
+        if (ui_button(state->gestures.open ? "Hide gestures##gestures" : "Gestures##gestures")) {
+            state->gestures.open = !state->gestures.open;
+        }
         ui_row_end();
 
         ui_row_begin("buttons_tools");
@@ -408,6 +411,7 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
     }
 
     game_notes_build(&state->notes);
+    game_gestures_build(&state->gestures, state->delta_time);
 
     if (state->ui_color_picker_open) {
         ui_color_picker_window("Color Picker##settings_cp", &state->ui_color_picker_pos, &state->ui_color_picker_open, &state->ui_demo_color, &state->ui_color_picker, true);

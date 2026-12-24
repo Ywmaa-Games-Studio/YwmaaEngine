@@ -407,7 +407,6 @@ static void shutdown_known_systems(SYSTEMS_MANAGER_STATE* state) {
     state->systems[Y_SYSTEM_TYPE_UI].shutdown(state->systems[Y_SYSTEM_TYPE_UI].state);
 
     state->systems[Y_SYSTEM_TYPE_CAMERA].shutdown(state->systems[Y_SYSTEM_TYPE_CAMERA].state);
-    if (state->systems[Y_SYSTEM_TYPE_FONT].shutdown) state->systems[Y_SYSTEM_TYPE_FONT].shutdown(state->systems[Y_SYSTEM_TYPE_FONT].state);
 
     state->systems[Y_SYSTEM_TYPE_RENDER_VIEW].shutdown(state->systems[Y_SYSTEM_TYPE_RENDER_VIEW].state);
     state->systems[Y_SYSTEM_TYPE_GEOMETRY].shutdown(state->systems[Y_SYSTEM_TYPE_GEOMETRY].state);
@@ -453,13 +452,6 @@ static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICA
     texture_sys_config.max_texture_count = 65536;
     if (!systems_manager_register(state, Y_SYSTEM_TYPE_TEXTURE, texture_system_init, texture_system_shutdown, 0, &texture_sys_config)) {
         PRINT_ERROR("Failed to register texture system.");
-        return false;
-    }
-
-    // Font system. UIs have their own fonts, so most programs leave it out.
-    b8 uses_fonts = app_config->font_config.max_bitmap_font_count || app_config->font_config.max_system_font_count;
-    if (uses_fonts && !systems_manager_register(state, Y_SYSTEM_TYPE_FONT, font_system_init, font_system_shutdown, 0, &app_config->font_config)) {
-        PRINT_ERROR("Failed to register font system.");
         return false;
     }
 

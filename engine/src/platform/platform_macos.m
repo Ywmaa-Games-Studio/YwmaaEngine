@@ -338,6 +338,11 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     event_fire(EVENT_CODE_RESIZED, 0, context);
 }
 
+// Moved to a screen with another density.
+- (void)windowDidChangeBackingProperties:(NSNotification *)notification {
+    [self windowDidResize:notification];
+}
+
 - (void)windowDidBecomeKey:(NSNotification *)notification {
     input_process_focus_gained();
 }
@@ -373,6 +378,18 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 }
 
 @end // WindowDelegate
+
+//START Display
+f32 platform_display_scale_get(void) {
+    f32 scale = state_ptr && state_ptr->handle.layer ? (f32)state_ptr->handle.layer.contentsScale : 1.0f;
+    return scale > 0.0f ? scale : 1.0f;
+}
+
+// A window with a title bar stays below the notch.
+void platform_safe_area_get(f32* out_left, f32* out_top, f32* out_right, f32* out_bottom) {
+    *out_left = *out_top = *out_right = *out_bottom = 0.0f;
+}
+//END Display
 
 b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
     PLATFORM_SYSTEM_CONFIG* typed_config = (PLATFORM_SYSTEM_CONFIG*)config;

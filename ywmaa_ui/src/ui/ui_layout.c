@@ -10,7 +10,7 @@
 // Each pass is written once for an axis and run for X, then Y.
 //
 // Text inputs size like an HTML <input>: whatever they hold, their natural width is
-// UI_TEXT_INPUT_WIDTH_EM em and their content is one line high (the text scrolls inside).
+// UI_TEXT_INPUT_WIDTH_EM em (half that for numbers) and their content is one line high (the text scrolls inside).
 
 #define UI_TEXT_INPUT_WIDTH_EM 10.0f
 
@@ -22,6 +22,12 @@ typedef struct UI_LAYOUT_PASS {
 } UI_LAYOUT_PASS;
 
 static b8 g_warned_grow_in_fit = false;
+
+UI_TEXT_DESC ui_box_text_desc(const UI_BOX* box) {
+    return (UI_TEXT_DESC){
+        .text = box->text, .length = box->text_length, .font_size = box->style.font_size, .font = box->style.font, .max_lines = box->style.text_max_lines,
+        .is_editable = box->role == UI_ROLE_TEXT_INPUT, .runs = box->runs, .run_count = box->run_count};
+}
 
 //START Helpers
 static f32 max_f(f32 a, f32 b) { return a > b ? a : b; }
@@ -58,6 +64,14 @@ static b8 has_text(const UI_BOX* box) {
     return box->text && box->text_length > 0;  // any role: labels, buttons, inputs
 }
 
+static b8 is_scrolling(const UI_BOX* box, E_UI_AXIS axis) {
+    return (box->flags & (axis == UI_AXIS_X ? UI_BOX_FLAG_SCROLL_X : UI_BOX_FLAG_SCROLL_Y)) != 0;
+}
+
+b8 ui_layout_can_shrink(const UI_BOX* box, const UI_BOX* parent, E_UI_AXIS axis) {
+    return box->size[axis].kind == UI_SIZE_FIT && is_scrolling(box, axis) && box->role != UI_ROLE_TEXT_INPUT && !(parent && is_scrolling(parent, axis));
+}
+
 static f32 grow_weight(const UI_BOX* box, E_UI_AXIS axis) {
     return box->size[axis].value > 0.0f ? box->size[axis].value : 1.0f;
 }
@@ -74,7 +88,8 @@ static Vector2 measure(UI_LAYOUT_PASS* pass, const UI_BOX* box, f32 max_width) {
     if (!pass->measure_text) {
         return (Vector2){{{0.0f, 0.0f}}};
     }
-    return pass->measure_text(pass->measure_user_data, box->text, box->text_length, box->style.font_size, max_width);
+    UI_TEXT_DESC desc = ui_box_text_desc(box);
+    return pass->measure_text(pass->measure_user_data, &desc, max_width);
 }
 
 static b8 is_text_input(const UI_BOX* box) {
@@ -92,7 +107,7 @@ static b8 is_checkbox(const UI_BOX* box) {
 // The height of one line of the box's font.
 static f32 line_height(UI_LAYOUT_PASS* pass, const UI_BOX* box) {
     if (!pass->measure_text) return 0.0f;
-    return pass->measure_text(pass->measure_user_data, "M", 1, box->style.font_size, 0.0f).y;
+    return pass->measure_text(pass->measure_user_data, &(UI_TEXT_DESC){.text = "M", .length = 1, .font_size = box->style.font_size, .font = box->style.font}, 0.0f).y;
 }
 //END Helpers
 
@@ -118,7 +133,7 @@ static void natural_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
 
     if (is_text_input(box)) {
         f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
-        content = max_f(content, axis == UI_AXIS_X ? font_size * UI_TEXT_INPUT_WIDTH_EM : box->text_height);
+        content = max_f(content, axis == UI_AXIS_X ? font_size * UI_TEXT_INPUT_WIDTH_EM * (box->value.kind == UI_VALUE_RANGE ? 0.5f : 1.0f) : box->text_height);
     } else if (is_slider(box)) {
         content = max_f(content, axis == UI_AXIS_X ? 160.0f : 22.0f);
     } else if (is_checkbox(box)) {
@@ -194,6 +209,23 @@ static void distribute_grow(UI_LAYOUT_PASS* pass, UI_BOX* box, E_UI_AXIS axis, f
     }
 }
 
+// Takes what doesn't fit from the children that can scroll it, by content size (flex-shrink: 1).
+static void shrink_scrolling(UI_LAYOUT_PASS* pass, UI_BOX* box, E_UI_AXIS axis, f32 excess) {
+    f32 total = 0.0f;
+    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+        const UI_BOX* child = &pass->boxes[c];
+        if (!is_floating(child) && ui_layout_can_shrink(child, box, axis)) total += max_f(0.0f, child->natural[axis] - inset(child, axis));
+    }
+    if (total <= 0.0f) return;
+    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+        UI_BOX* child = &pass->boxes[c];
+        if (is_floating(child) || !ui_layout_can_shrink(child, box, axis)) continue;
+        f32 insets = inset(child, axis);
+        f32 inner = max_f(0.0f, child->natural[axis] - insets);
+        child->size_final[axis] = clamp_size(insets + max_f(0.0f, inner - excess * inner / total), &child->size[axis]);
+    }
+}
+
 static void grow_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
     UI_BOX* box = &pass->boxes[index];
     f32 content = max_f(0.0f, box->size_final[axis] - inset(box, axis));
@@ -218,7 +250,7 @@ static void grow_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
                 g_warned_grow_in_fit = true;
                 PRINT_DEBUG("UI: GROW box '%s' inside a FIT parent on its main axis is treated as FIT.", child->label ? child->label : "?");
             }
-            // FIXED and FIT don't shrink on the main axis (flex-shrink: 0).
+            // FIXED and FIT don't shrink on the main axis (flex-shrink: 0), except for FIT boxes that scroll (below).
             child->size_final[axis] = child->natural[axis];
             used += child->natural[axis];
         }
@@ -228,6 +260,7 @@ static void grow_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
         if (grow_count > 0) {
             distribute_grow(pass, box, axis, max_f(0.0f, content - used));
         }
+        if (used > content) shrink_scrolling(pass, box, axis, used - content);
     } else {
         // Cross axis: GROW stretches; FIT is its natural size, limited to the space available.
         for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
@@ -262,7 +295,10 @@ static void wrap_pass(UI_LAYOUT_PASS* pass, u32 index) {
     UI_BOX* box = &pass->boxes[index];
     box->text_height = 0.0f;
     if (is_text_input(box)) {
-        box->text_height = line_height(pass, box);  // one line, empty or not
+        // One line, empty or not; a multi-line one is as high as its text.
+        b8 multiline = (box->flags & UI_BOX_FLAG_MULTILINE) != 0;
+        f32 width = box->size_final[UI_AXIS_X] - inset(box, UI_AXIS_X);
+        box->text_height = multiline && box->text ? measure(pass, box, max_f(width, 0.001f)).y : line_height(pass, box);
     } else if (is_checkbox(box) && has_text(box)) {
         f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
         f32 indicator = font_size * 1.05f;
@@ -284,21 +320,31 @@ static void wrap_pass(UI_LAYOUT_PASS* pass, u32 index) {
 static void float_position(UI_LAYOUT_PASS* pass, const UI_BOX* parent, UI_BOX* child, b8 rtl) {
     Vector2 offset = child->layout.float_offset;
     f32 w = child->size_final[UI_AXIS_X], h = child->size_final[UI_AXIS_Y];
+    const UI_BOX* window = &pass->boxes[pass->root];
+    const UI_EDGES* safe = &window->layout.padding;
+    if (child->flags & UI_BOX_FLAG_OVERLAY) {  // in window coordinates
+        child->rect.x = offset.x;
+        child->rect.y = offset.y;
+        return;
+    }
     if (child->layout.float_anchor == UI_FLOAT_PARENT) {
         child->rect.x = parent->rect.x + parent->style.border_width + offset.x - parent->scroll[UI_AXIS_X];
         child->rect.y = parent->rect.y + parent->style.border_width + offset.y - parent->scroll[UI_AXIS_Y];
+        if (parent == window && !(child->flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_MODAL))) {
+            child->rect.x += safe->left;
+            child->rect.y += safe->top;
+        }
         return;
     }
-    const UI_BOX* window = &pass->boxes[pass->root];
     f32 x = offset.x, y = offset.y;
     if (child->layout.float_anchor == UI_FLOAT_BELOW) {
         x = rtl ? parent->rect.x + parent->rect.w - w - offset.x : parent->rect.x + offset.x;
         y = parent->rect.y + parent->rect.h + offset.y;
         f32 above = parent->rect.y - offset.y - h;
-        if (y + h > window->size_final[UI_AXIS_Y] && above >= 0.0f) y = above;
+        if (y + h > window->size_final[UI_AXIS_Y] - safe->bottom && above >= safe->top) y = above;
     }
-    child->rect.x = max_f(0.0f, min_f(x, window->size_final[UI_AXIS_X] - w));
-    child->rect.y = max_f(0.0f, min_f(y, window->size_final[UI_AXIS_Y] - h));
+    child->rect.x = max_f(safe->left, min_f(x, window->size_final[UI_AXIS_X] - safe->right - w));
+    child->rect.y = max_f(safe->top, min_f(y, window->size_final[UI_AXIS_Y] - safe->bottom - h));
 }
 
 static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
@@ -335,6 +381,7 @@ static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
     }
     box->content_size[main_axis] = total_main;
     box->content_size[cross_axis] = max_cross;
+    if (is_text_input(box) && (box->flags & UI_BOX_FLAG_MULTILINE)) box->content_size[UI_AXIS_Y] = box->text_height;
 
     const u32 scroll_flags[2] = {UI_BOX_FLAG_SCROLL_X, UI_BOX_FLAG_SCROLL_Y};
     for (u32 a = 0; a < 2; ++a) {
@@ -397,6 +444,6 @@ void ui_layout_compute(UI_BOX* boxes, u32 root, PFN_ui_measure_text measure_text
     //END Heights
 
     root_box->rect.x = 0.0f;
-    root_box->rect.y = 0.0f;
+    root_box->rect.y = root_box->layout.float_offset.y;  // moved up for an on-screen keyboard
     position_pass(&pass, root, false);
 }

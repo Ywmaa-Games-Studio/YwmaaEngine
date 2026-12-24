@@ -7,7 +7,7 @@
 // then {type, handle, byte length, UTF-8 bytes padded to 4} records}, see ui_html.h); C reads and
 // clears it at the start of each frame.
 //
-// Text inputs are real <input>s: typing, the caret, selection, the clipboard and IMEs are the
+// Text inputs are real <input>s and <textarea>s: typing, the caret, selection, the clipboard and IMEs are the
 // browser's. Each change sends the whole value to C. C sends its value back as text, which is set
 // only when it differs from what the element holds (so echoes do nothing) and never while an
 // IME is composing.
@@ -21,15 +21,17 @@ Module['uiDom'] = (function () {
 
     // E_UI_HTML_OP
     const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6, OP_SET_THEME = 7,
-          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13;
+          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13, OP_SET_RUNS = 14;
+    // UI_HTML_CREATE_* bits, next to the role
+    const CREATE_MULTILINE = 0x100, CREATE_NUMBER = 0x200;
     // E_UI_HTML_EVENT
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
           EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11, EVENT_WHEEL = 12,
-          EVENT_EXTRA_CLICK = 13, EVENT_CONTEXT_MENU = 14;
+          EVENT_EXTRA_CLICK = 13, EVENT_CONTEXT_MENU = 14, EVENT_STEP = 15;
     // E_UI_EXTRA_CLICK
     const EXTRA_RIGHT = 0, EXTRA_MIDDLE = 1, EXTRA_DOUBLE = 2;
     // E_UI_BOX_FLAGS
-    const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200, FLAG_CONTEXT_MENU = 0x800;
+    const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200, FLAG_CONTEXT_MENU = 0x800, FLAG_READ_ONLY = 0x2000;
     // E_UI_FLOAT_ANCHOR, in the flags from this bit up (UI_HTML_FLAGS_ANCHOR_SHIFT)
     const ANCHOR_SHIFT = 16, ANCHOR_BELOW = 1;
     // E_UI_ROLE
@@ -49,7 +51,8 @@ Module['uiDom'] = (function () {
     --ui-focus-ring: #6ea8fe;
     --ui-accent: #4c8ff5;
     --ui-tooltip-bg: rgba(13, 15, 20, 0.96);
-    position: fixed; inset: 0; display: flex; flex-direction: column; align-items: flex-start;
+    position: fixed; display: flex; flex-direction: column; align-items: flex-start;
+    inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
     pointer-events: none; font-family: var(--ui-font); font-size: 16px; line-height: 1.5;
     color: var(--ui-text, #ebedf2);
 }
@@ -64,12 +67,15 @@ Module['uiDom'] = (function () {
 .ui-box:focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: 2px; }
 .ui-input { cursor: text; user-select: text; -webkit-user-select: text; line-height: 1.5; transition: border-color 120ms ease, background-color 120ms ease; }
 .ui-input:focus-visible { outline: none; }
+.ui-link { cursor: pointer; }
+.ui-link:focus-visible { outline: 2px solid var(--ui-focus-ring); }
+.ui-number:not(:focus) { cursor: ew-resize; touch-action: pan-y; }
 .ui-checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; cursor: pointer; user-select: none; -webkit-user-select: none; }
 .ui-checkbox input[type="checkbox"] { all: revert; margin: 0; width: 16px; height: 16px; accent-color: var(--ui-accent); cursor: pointer; }
 .ui-slider { all: revert; margin: 0; accent-color: var(--ui-accent); cursor: pointer; height: 22px; }
-.ui-scroll::-webkit-scrollbar { width: 8px; height: 8px; }
-.ui-scroll::-webkit-scrollbar-track { background: var(--ui-scrollbar-track, rgba(255,255,255,0.05)); border-radius: 4px; }
-.ui-scroll::-webkit-scrollbar-thumb { background: var(--ui-scrollbar-thumb, rgba(255,255,255,0.25)); border-radius: 4px; }
+.ui-box::-webkit-scrollbar { width: 8px; height: 8px; }
+.ui-box::-webkit-scrollbar-track { background: var(--ui-scrollbar-track, rgba(255,255,255,0.05)); border-radius: 4px; }
+.ui-box::-webkit-scrollbar-thumb { background: var(--ui-scrollbar-thumb, rgba(255,255,255,0.25)); border-radius: 4px; }
 .ui-image { object-fit: contain; user-select: none; -webkit-user-drag: none; }
 .ui-custom { display: block; cursor: crosshair; touch-action: none; }
 .ui-viewport { background: transparent; pointer-events: none; }
@@ -85,6 +91,8 @@ Module['uiDom'] = (function () {
         document.body.appendChild(root);
         root.addEventListener('click', onClick);
         root.addEventListener('change', onChange);
+        root.addEventListener('mousedown', onNumberMouseDown);
+        root.addEventListener('touchmove', onNumberTouchMove, { passive: true });
         root.addEventListener('auxclick', onAuxClick);
         root.addEventListener('dblclick', (e) => pushExtraClick(e, EXTRA_DOUBLE));
         document.addEventListener('contextmenu', onContextMenu);
@@ -242,7 +250,46 @@ Module['uiDom'] = (function () {
 
     function inputOf(e) {
         const el = e.target;
-        return el && el.tagName === 'INPUT' && el.type === 'text' && el._uiHandle && root.contains(el) ? el : null;
+        return el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type === 'text')) && el._uiHandle && root.contains(el) ? el : null;
+    }
+
+    // Dragging a number sideways changes it, 4 pixels a step; a click without a drag starts typing.
+    let numberDrag = null;
+
+    function onNumberMouseDown(e) {
+        const el = inputOf(e);
+        if (!el || !el._uiNumber || e.button !== 0 || document.activeElement === el) return;
+        e.preventDefault();  // no focus yet
+        if (root.contains(document.activeElement)) document.activeElement.blur();
+        numberDrag = { el, x: e.clientX, steps: 0, moved: false };
+        const move = (m) => {
+            const dx = m.clientX - numberDrag.x;
+            if (Math.abs(dx) > 3) numberDrag.moved = true;
+            if (!numberDrag.moved) return;
+            const steps = Math.round(dx / 4);
+            if (steps !== numberDrag.steps) pushFloatEvent(EVENT_DRAG, el._uiHandle, steps - numberDrag.steps, 0);
+            numberDrag.steps = steps;
+        };
+        const up = () => {
+            window.removeEventListener('mousemove', move);
+            window.removeEventListener('mouseup', up);
+            if (!numberDrag.moved && el.isConnected) { el.focus(); el.select(); }
+            numberDrag = null;
+        };
+        window.addEventListener('mousemove', move);
+        window.addEventListener('mouseup', up);
+    }
+
+    let numberTouch = null;
+
+    function onNumberTouchMove(e) {
+        const el = inputOf(e), touch = e.touches[0];
+        if (!el || !el._uiNumber || !touch || document.activeElement === el) return;
+        if (!numberTouch || numberTouch.id !== touch.identifier || numberTouch.el !== el) numberTouch = { el, id: touch.identifier, x: touch.clientX };
+        const steps = Math.trunc((touch.clientX - numberTouch.x) / 8);
+        if (!steps) return;
+        numberTouch.x += steps * 8;
+        pushFloatEvent(EVENT_DRAG, el._uiHandle, steps, 0);
     }
 
     function onChange(e) {
@@ -285,7 +332,9 @@ Module['uiDom'] = (function () {
 
     function onFocus(e) {
         const el = inputOf(e);
-        if (el) pushEvent(EVENT_FOCUS, el._uiHandle);
+        if (!el) return;
+        el._uiValueAtFocus = el.value;
+        pushEvent(EVENT_FOCUS, el._uiHandle);
     }
 
     function onBlur(e) {
@@ -298,7 +347,7 @@ Module['uiDom'] = (function () {
 
     function onPopupKey(e) {
         const step = { ArrowDown: 1, ArrowUp: -1, Home: 0, End: 0 }[e.key];
-        if (step === undefined || !placed.size || (e.target.matches && e.target.matches('input[type="text"]'))) return;
+        if (step === undefined || !placed.size || (e.target.matches && e.target.matches('input[type="text"],textarea'))) return;
         const popup = [...placed].pop();
         const items = [...popup.querySelectorAll('button:not([disabled]):not([tabindex="-1"]),input:not([disabled]):not([tabindex="-1"])')];
         if (!items.length) return;
@@ -324,13 +373,38 @@ Module['uiDom'] = (function () {
             pushEvent(EVENT_OUTSIDE_CLICK, 0);
             return;
         }
+        const link = e.key === 'Enter' && e.target.closest ? e.target.closest('.ui-link') : null;
+        if (link) {
+            pushLink(link);
+            return;
+        }
         const el = inputOf(e);
         if (!el || e.isComposing || el._uiComposing) return;  // Enter that ends a composition isn't a submit
-        if (e.key === 'Enter') pushEvent(EVENT_SUBMIT, el._uiHandle);
-        else if (e.key === 'Escape') el.blur();
+        if (e.key === 'Enter') {
+            if (el.tagName !== 'TEXTAREA' || e.ctrlKey || e.metaKey) pushEvent(EVENT_SUBMIT, el._uiHandle);
+        } else if (e.key === 'Escape') {
+            if (el._uiNumber && el.value !== el._uiValueAtFocus) {  // what was typed doesn't count
+                el.value = el._uiValueAtFocus;
+                pushEvent(EVENT_TEXT_CHANGED, el._uiHandle, el.value);
+            }
+            el.blur();
+        } else if (el._uiNumber && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            e.preventDefault();
+            pushFloatEvent(EVENT_STEP, el._uiHandle, e.key === 'ArrowUp' ? 1 : -1);
+        }
+    }
+
+    function pushLink(link) {
+        const el = link.closest('.ui-text');
+        if (el && root.contains(el)) pushFloatEvent(EVENT_VALUE_CHANGED, el._uiHandle, link._uiLink);
     }
 
     function onClick(e) {
+        const link = e.target.closest('.ui-link');
+        if (link && !String(getSelection())) {
+            pushLink(link);
+            return;
+        }
         const button = e.target.closest('.ui-button');
         if (button && root.contains(button) && !button.disabled) pushEvent(EVENT_CLICK, button._uiHandle);
     }
@@ -526,7 +600,8 @@ Module['uiDom'] = (function () {
         return resizeObserver;
     }
 
-    function create(handle, role) {
+    function create(handle, kind) {
+        const role = kind & 0xff;
         let el;
         if (role === ROLE_BUTTON) {
             el = document.createElement('button');
@@ -553,9 +628,14 @@ Module['uiDom'] = (function () {
             el.step = 'any';
             el.className = 'ui-box ui-slider';
         } else if (role === ROLE_TEXT_INPUT) {
-            el = document.createElement('input');
-            el.type = 'text';
-            el.className = 'ui-box ui-input';
+            el = document.createElement(kind & CREATE_MULTILINE ? 'textarea' : 'input');
+            if (!(kind & CREATE_MULTILINE)) el.type = 'text';
+            el.className = 'ui-box ui-input ui-scroll';
+            if (kind & CREATE_NUMBER) {
+                el._uiNumber = true;
+                el.classList.add('ui-number');
+                el.inputMode = 'decimal';
+            }
             el.spellcheck = false;
             el.autocomplete = 'off';
         } else if (role === ROLE_IMAGE) {
@@ -612,6 +692,10 @@ Module['uiDom'] = (function () {
     function setText(handle, text) {
         const el = nodes[handle];
         if (!el) return;
+        if (el.tagName === 'TEXTAREA') {
+            if (!el._uiComposing && el.value !== text) el.value = text;
+            return;
+        }
         if (el.tagName === 'INPUT') {
             // Only what the app changed itself; setting the same value would move the caret.
             if (el.type === 'text' && !el._uiComposing && el.value !== text) el.value = text;
@@ -621,11 +705,48 @@ Module['uiDom'] = (function () {
             if (el._uiLabel.textContent !== text) el._uiLabel.textContent = text;
             return;
         }
+        if (el._uiRuns) {  // the runs are for this text: they come next
+            el._uiFullText = text;
+            return;
+        }
         if (!el._uiText) {
             el._uiText = document.createTextNode('');
             el.insertBefore(el._uiText, el.firstChild);
         }
         if (el._uiText.data !== text) el._uiText.data = text;
+    }
+
+    // Rich text: a span for every run. Offsets are UTF-8 bytes.
+    function setRuns(handle, runs) {
+        const el = nodes[handle];
+        if (!el) return;
+        const text = el._uiRuns ? el._uiFullText : (el._uiText ? el._uiText.data : '');
+        el.textContent = '';
+        el._uiText = null;
+        el._uiRuns = runs.length ? runs : null;
+        el._uiFullText = text;
+        if (!runs.length) {
+            setText(handle, text);
+            return;
+        }
+        const bytes = encoder.encode(text);
+        const slice = (start, end) => decoder.decode(bytes.subarray(start, end));
+        let at = 0;
+        for (const run of runs) {
+            if (run.start > at) el.appendChild(document.createTextNode(slice(at, run.start)));
+            const span = document.createElement('span');
+            span.style.cssText = run.css;
+            span.textContent = slice(run.start, run.end);
+            if (run.link) {
+                span.className = 'ui-link';
+                span.setAttribute('role', 'link');
+                span.tabIndex = 0;
+                span._uiLink = run.link;
+            }
+            el.appendChild(span);
+            at = run.end;
+        }
+        if (at < bytes.length) el.appendChild(document.createTextNode(slice(at, bytes.length)));
     }
 
     function setFlags(handle, flags) {
@@ -637,7 +758,8 @@ Module['uiDom'] = (function () {
         el._uiContextMenu = (flags & FLAG_CONTEXT_MENU) !== 0;
         setAnchor(el, flags >>> ANCHOR_SHIFT);
         const target = el._uiInput || el;
-        if (target.tagName === 'BUTTON' || target.tagName === 'INPUT') {
+        if (target.tagName === 'BUTTON' || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
+            if (target.tagName !== 'BUTTON') target.readOnly = (flags & FLAG_READ_ONLY) !== 0;
             target.disabled = (flags & FLAG_DISABLED) !== 0;
             if (flags & FLAG_FOCUSABLE) target.removeAttribute('tabindex'); else target.tabIndex = -1;
         } else if (flags & FLAG_FOCUSABLE) {
@@ -658,6 +780,21 @@ Module['uiDom'] = (function () {
                 if (name.startsWith('--')) root.style.setProperty(name, value);
             }
         }
+    }
+
+    // Files of the program are in its own file system, which the page can't load from.
+    const imageUrls = new Map();
+
+    function imageUrl(source) {
+        if (typeof FS === 'undefined' || /^(\w+:|\/\/)/.test(source)) return source;
+        if (imageUrls.has(source)) return imageUrls.get(source);
+        let url = source;
+        try {
+            const type = /\.jpe?g$/i.test(source) ? 'image/jpeg' : /\.webp$/i.test(source) ? 'image/webp' : 'image/png';
+            url = URL.createObjectURL(new Blob([FS.readFile(source)], { type }));
+        } catch (error) {}  // not one of them: next to the page, then
+        imageUrls.set(source, url);
+        return url;
     }
 
     function readString(byteOffset, length) {
@@ -693,7 +830,7 @@ Module['uiDom'] = (function () {
                     } else if (op === OP_SET_IMAGE) {
                         const el = nodes[handle];
                         if (el) {
-                            if (text) el.src = text; else el.removeAttribute('src');
+                            if (text) el.src = imageUrl(text); else el.removeAttribute('src');
                         }
                     } else if (nodes[handle]) {
                         const el = nodes[handle];
@@ -739,6 +876,17 @@ Module['uiDom'] = (function () {
                     i += 4;
                     break;
                 }
+                case OP_SET_RUNS: {
+                    const count = words[i + 2], runs = [];
+                    i += 3;
+                    for (let k = 0; k < count; k++) {
+                        const length = words[i + 3];
+                        runs.push({ start: words[i], end: words[i + 1], link: words[i + 2], css: readString((i + 4) * 4, length) });
+                        i += 4 + ((length + 3) >> 2);
+                    }
+                    setRuns(handle, runs);
+                    break;
+                }
                 case OP_SET_PAINT: {
                     const cmdCount = words[i + 2], textBytes = words[i + 3];
                     const cmdWords = cmdCount * 32;
@@ -764,7 +912,7 @@ Module['uiDom'] = (function () {
         wantsPointer() { return pointerOver; },
         // Something in the UI can take focus, so Tab should move it.
         hasFocusable() {
-            return !!root && root.querySelector('button:not([disabled]):not([tabindex="-1"]),input:not([disabled]):not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])') !== null;
+            return !!root && root.querySelector('button:not([disabled]):not([tabindex="-1"]),input:not([disabled]):not([tabindex="-1"]),textarea:not([disabled]):not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])') !== null;
         },
         stats() { return { flushes: flushCount, elements: nodes.filter(Boolean).length }; },
     };

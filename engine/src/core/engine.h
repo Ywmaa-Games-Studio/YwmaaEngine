@@ -1,7 +1,6 @@
 #pragma once
 
 #include "defines.h"
-#include "systems/font_system.h"
 #include "systems/ui_host_system.h"
 #include "renderer/renderer_types.inl"
 
@@ -30,9 +29,6 @@ typedef struct APPLICATION_CONFIG {
 
     // The engine name used in windowing, if applicable.
     char* name;
-
-    /** @brief Configuration for the font system. */
-    FONT_SYSTEM_CONFIG font_config;
 
     /** @brief The UIs to run, by plugin name. None by default. */
     UI_HOST_SYSTEM_CONFIG ui_config;

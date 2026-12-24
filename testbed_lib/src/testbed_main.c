@@ -132,8 +132,8 @@ b8 application_boot(struct APPLICATION* application_instance) {
 
     // The UIs this build has (-Dui=), all of them unless --ui= says otherwise.
 #ifdef YUI_YWMAA
-    // Latin, Arabic and the presentation forms in one face.
-    static const UI_SYSTEM_CONFIG ywmaa_ui_config = {.font = "NotoSansArabic"};
+    // Latin, Arabic and the presentation forms in one face, and Chinese, Japanese and Korean when needed.
+    static const UI_SYSTEM_CONFIG ywmaa_ui_config = {.font = "NotoSansArabic", .fallback_fonts = {{.name = "NotoSansCJK", .face_index = 2}}};
     config->ui_config.plugins[config->ui_config.plugin_count++] = (UI_PLUGIN_CONFIG){.name = "ywmaa_ui", .config = &ywmaa_ui_config};
 #endif
 #ifdef YUI_IMGUI
@@ -219,14 +219,8 @@ b8 application_init(APPLICATION* application_instance) {
     // Create the decoupled render scene.
     state->scene = render_scene_create(true);
     state->p_light_1 = RENDER_LIGHT_HANDLE_INVALID;
-    state->logo_quad = RENDER_UI_QUAD_HANDLE_INVALID;
 
     game_touch_controls_create(application_instance);
-
-    // Load up some test UI geometry via opaque scene handle.
-    Transform logo_transform = transform_create();
-    transform_translate(&logo_transform, (Vector3){650, 5, 0});
-    state->logo_quad = render_scene_ui_quad_add(state->scene, "test_ui_geometry", "test_ui_material", 128.0f, 32.0f, logo_transform);
 
     // TODO: end temp load/prepare stuff
 

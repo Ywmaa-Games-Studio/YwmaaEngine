@@ -18,6 +18,7 @@
 #include "game_actions.h"
 #ifdef YUI_YWMAA
 #include <ui/ui_color_picker.h>
+#include "game_notes.h"
 #endif
 
 typedef struct TESTBED_GAME_STATE {
@@ -37,7 +38,6 @@ typedef struct TESTBED_GAME_STATE {
 
     RENDER_LIGHT_HANDLE p_light_1;
 
-    RENDER_UI_QUAD_HANDLE logo_quad;
     char hud_text[2048];
 
     DEBUG_CONSOLE_STATE debug_console;
@@ -71,6 +71,7 @@ typedef struct TESTBED_GAME_STATE {
     Color ui_demo_color;
 #ifdef YUI_YWMAA
     UI_COLOR_PICKER_STATE ui_color_picker;
+    GAME_NOTES_STATE notes;
     EDITOR_MOCKUP_STATE editor_mockup;
 #endif
     b8 imgui_demo_open;

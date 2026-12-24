@@ -19,6 +19,10 @@ static void redraw_request(f32 delay) {
 //END Services shared by the plugins
 
 //START Host and plugins
+// For hosts without text input services, such as tests.
+static void text_input_set_nothing(const UI_TEXT_INPUT_REQUEST* request) { (void)request; }
+static void text_input_cancel_nothing(void) {}
+
 b8 ui_host_create(const UI_HOST_API* api, UI_HOST* out_host) {
     if (!api || !out_host || !api->allocate || !api->free) {
         PRINT_ERROR("ui_host_create needs an API with allocate and free, and a host to fill.");
@@ -29,6 +33,8 @@ b8 ui_host_create(const UI_HOST_API* api, UI_HOST* out_host) {
     out_host->cursor_apply = api->cursor_set;
     out_host->api.cursor_set = cursor_request;
     out_host->api.redraw_request = redraw_request;
+    if (!api->text_input_set) out_host->api.text_input_set = text_input_set_nothing;
+    if (!api->text_input_cancel) out_host->api.text_input_cancel = text_input_cancel_nothing;
     out_host->redraw_delay = UI_HOST_DELAY_NONE;
     out_host->next_id = 1;
     return true;
@@ -239,6 +245,7 @@ void ui_host_frame_begin(const UI_FRAME_INPUT* input) {
         }
         own.events = host->events;
         own.event_count = 0;
+        if (entry->id != host->keyboard_owner) own.composition_length = own.composition_cursor = 0;
         for (u32 e = 0; e < input->event_count && own.event_count < UI_HOST_MAX_EVENTS; ++e) {
             const UI_FRAME_EVENT* event = &input->events[e];
             b8 gets_it = entry->id == host->keyboard_owner ||

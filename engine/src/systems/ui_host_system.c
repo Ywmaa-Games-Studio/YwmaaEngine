@@ -13,9 +13,6 @@
 #include "systems/resource_system.h"
 
 #include <stdint.h>
-#ifdef YPLATFORM_WEB
-#include <emscripten/html5.h>
-#endif
 
 #define PASTE_CAPACITY (64 * 1024)
 #define POINTER_ID_MOUSE 0
@@ -41,6 +38,8 @@ typedef struct UI_HOST_SYSTEM_STATE {
     u32 event_count;
     char* paste;  // [PASTE_CAPACITY], made by the first paste
     u32 paste_length;
+    UI_TEXT_INPUT_REQUEST text_input;  // of this frame
+    b8 has_text_input, text_input_cancelled;
 } UI_HOST_SYSTEM_STATE;
 
 static UI_HOST_SYSTEM_STATE* state_ptr = 0;
@@ -136,6 +135,45 @@ static void* api_font_file_load(const char* name, u64* out_size) {
     return file;
 }
 
+static void* api_file_load(const char* path, u64* out_size) {
+    if (out_size) *out_size = 0;
+    RESOURCE resource;
+    if (!path || !resource_system_load(path, RESOURCE_TYPE_BINARY, 0, &resource)) return 0;
+    void* file = resource.data_size ? api_allocate(resource.data_size) : 0;
+    if (file) {
+        ycopy_memory(file, resource.data, resource.data_size);
+        if (out_size) *out_size = resource.data_size;
+    }
+    resource_system_unload(&resource);
+    return file;
+}
+
+static u8* api_image_load(const char* name, u32* out_width, u32* out_height) {
+    if (!name) return 0;
+    // The image loader looks for the extension itself.
+    char base_name[256];
+    string_ncopy(base_name, name, sizeof(base_name) - 1);
+    base_name[sizeof(base_name) - 1] = 0;
+    for (char* c = base_name + string_length(base_name); c > base_name && *c != '/'; --c) {
+        if (*c != '.') continue;
+        *c = 0;
+        break;
+    }
+    IMAGE_RESOURCE_PARAMS params = {.flip_y = false};
+    RESOURCE resource;
+    if (!resource_system_load(base_name, RESOURCE_TYPE_IMAGE, &params, &resource)) return 0;
+    const IMAGE_RESOURCE_DATA* image = resource.data;
+    u64 size = (u64)image->width * image->height * 4;
+    u8* pixels = api_allocate(size);
+    if (pixels) {
+        ycopy_memory(pixels, image->pixels, size);
+        *out_width = image->width;
+        *out_height = image->height;
+    }
+    resource_system_unload(&resource);
+    return pixels;
+}
+
 static void api_cursor_set(E_UI_CURSOR cursor) {
     static const E_PLATFORM_CURSOR shapes[UI_CURSOR_COUNT] = {
         [UI_CURSOR_DEFAULT] = PLATFORM_CURSOR_ARROW,
@@ -149,6 +187,16 @@ static void api_cursor_set(E_UI_CURSOR cursor) {
         [UI_CURSOR_NOT_ALLOWED] = PLATFORM_CURSOR_NOT_ALLOWED,
     };
     if ((u32)cursor < UI_CURSOR_COUNT) platform_cursor_set(shapes[cursor]);
+}
+
+static void api_text_input_set(const UI_TEXT_INPUT_REQUEST* request) {
+    if (!state_ptr || !request) return;
+    state_ptr->text_input = *request;
+    state_ptr->has_text_input = true;
+}
+
+static void api_text_input_cancel(void) {
+    if (state_ptr) state_ptr->text_input_cancelled = true;
 }
 
 UI_TEXTURE ui_texture_from_map(struct TEXTURE_MAP* map) {
@@ -187,10 +235,6 @@ static UI_HOST_TOUCH* touch_find(UI_HOST_SYSTEM_STATE* state, u32 id) {
 static void size_set(UI_HOST_SYSTEM_STATE* state, u16 width, u16 height) {
     state->width = (f32)width;
     state->height = (f32)height;
-    state->scale = 1.0f;
-#ifdef YPLATFORM_WEB
-    state->scale = (f32)emscripten_get_device_pixel_ratio();  // the window may have moved to another screen
-#endif
 }
 
 static const u16 listened_events[] = {
@@ -309,7 +353,11 @@ b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config) {
         .texture_destroy = api_texture_destroy,
         .font_file_load = api_font_file_load,
         .font_file_free = api_free,
+        .file_load = api_file_load,
+        .image_load = api_image_load,
         .cursor_set = api_cursor_set,
+        .text_input_set = api_text_input_set,
+        .text_input_cancel = api_text_input_cancel,
     };
     if (!ui_host_create(&api, &state->host)) return false;
     ui_host_set_current(&state->host);
@@ -400,7 +448,15 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     input.pointers_cancelled = state->cancelled;
     input.width = state->width;
     input.height = state->height;
-    input.scale = state->scale;
+    // In XR it is drawn into the eyes' pictures, not on the screen.
+    b8 on_screen = !input_xr_active();
+    input.scale = on_screen ? platform_display_scale_get() : 1.0f;
+    if (on_screen) platform_safe_area_get(&input.safe_left, &input.safe_top, &input.safe_right, &input.safe_bottom);
+    input.keyboard_inset = (f32)platform_keyboard_inset_get();
+    u32 selection_start;
+    if (!input_get_composition(&input.composition, &input.composition_length, &selection_start, &input.composition_cursor)) {
+        input.composition_length = input.composition_cursor = 0;
+    }
     input.delta_time = p_frame_data ? p_frame_data->delta_time : 0.0f;
     ui_host_set_current(&state->host);
     ui_host_frame_begin(&input);
@@ -416,7 +472,14 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
 void ui_host_system_end_frame(void) {
     if (!state_ptr || !state_ptr->host.in_frame) return;
     ui_host_set_current(&state_ptr->host);
+    state_ptr->has_text_input = state_ptr->text_input_cancelled = false;
     ui_host_frame_end(platform_get_absolute_time());
+    const UI_TEXT_INPUT_REQUEST* request = &state_ptr->text_input;
+    PLATFORM_TEXT_INPUT text_input = {
+        .caret_x = request->caret.x, .caret_y = request->caret.y, .caret_width = request->caret.w, .caret_height = request->caret.h,
+        .type = request->is_number ? PLATFORM_TEXT_INPUT_TYPE_NUMBER : PLATFORM_TEXT_INPUT_TYPE_TEXT, .is_multiline = request->is_multiline};
+    platform_text_input_set(state_ptr->has_text_input ? &text_input : 0);
+    if (state_ptr->text_input_cancelled) platform_text_input_cancel();
     // Typing into a focused text input doesn't trigger game keybinds.
     input_keymaps_suspend(ui_host_wants_keyboard());
     // Presses and the wheel over the UI don't trigger game actions.

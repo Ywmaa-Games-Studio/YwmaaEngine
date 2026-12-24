@@ -36,7 +36,6 @@ static void fake_font_setup(void) {
     g_font.glyphs = g_glyphs;
     g_font.glyph_count = count;
     g_font.tab_x_advance = 40;
-    g_font.generation = 1;
     linear_allocator_create(sizeof(g_arena_memory), g_arena_memory, &g_arena);
 }
 

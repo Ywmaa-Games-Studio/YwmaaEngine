@@ -57,6 +57,9 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     return out;
 }
 
+// 255 / (SDF_EDGE / SDF_RANGE) in ui_font.c: how many texels lie between alpha 0 and 1.
+const sdf_range: f32 = 15.9375;
+
 // Signed distance to a rounded rectangle centred on the origin: negative inside.
 fn rounded_box_distance(p: vec2f, half_size: vec2f, radius: f32) -> f32 {
     let q = abs(p) - half_size + vec2f(radius);
@@ -67,10 +70,17 @@ fn rounded_box_distance(p: vec2f, half_size: vec2f, radius: f32) -> f32 {
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // Sample in uniform control flow, then pick the output by mode.
     let texel = textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
+    let texture_size = vec2f(textureDimensions(diffuse_texture));
+    let uv_step = fwidth(in.tex_coord) * texture_size;
     let mode = i32(in.params.z + 0.5);
     if (mode == 1) {
         // Glyph: coverage in the atlas alpha.
         return vec4f(in.color.rgb, in.color.a * texel.a);
+    }
+    if (mode == 3) {
+        // Glyph from a distance field: the outline is at 0.5, and the field covers sdf_range texels.
+        let texels_per_pixel = max(length(uv_step) * 0.70710678, 0.0001);
+        return vec4f(in.color.rgb, in.color.a * clamp((texel.a - 0.50196) * sdf_range / texels_per_pixel + 0.5, 0.0, 1.0));
     }
     if (mode == 2) {
         // Image.

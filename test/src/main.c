@@ -7,6 +7,7 @@
 #include "input/input_gamepad_tests.h"
 #include "ui/ui_layout_tests.h"
 #include "ui/ui_text_layout_tests.h"
+#include "ui/ui_text_tests.h"
 #include "ui/ui_html_tests.h"
 #include "ui/ui_host_tests.h"
 #include "ui/ui_gui_tests.h"
@@ -42,6 +43,7 @@ int main() {
 #ifdef YUI_YWMAA
     ui_layout_register_tests();
     ui_text_layout_register_tests();
+    ui_text_register_tests();
     ui_html_register_tests();
     ui_text_edit_register_tests();
 #endif

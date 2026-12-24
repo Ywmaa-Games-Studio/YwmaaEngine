@@ -44,7 +44,10 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_MODAL = 0x100,
     UI_BOX_FLAG_POPUP = 0x200,    // a floating box above all others that its ancestors don't clip
     UI_BOX_FLAG_OVERLAY = 0x400,  // drawn above everything and ignored by the pointer; see ui_overlay_begin
-    UI_BOX_FLAG_CONTEXT_MENU = 0x800  // has a context menu; set by ui_context_menu_begin
+    UI_BOX_FLAG_CONTEXT_MENU = 0x800,  // has a context menu; set by ui_context_menu_begin
+    UI_BOX_FLAG_MULTILINE = 0x1000,    // UI_ROLE_TEXT_INPUT: several lines, scrolled up and down
+    UI_BOX_FLAG_READ_ONLY = 0x2000,    // UI_ROLE_TEXT_INPUT: can be selected and copied, not changed
+    UI_BOX_FLAG_SELECTABLE = 0x4000    // UI_ROLE_TEXT: can be selected and copied
 } E_UI_BOX_FLAGS;
 
 typedef enum E_UI_AXIS {
@@ -89,6 +92,27 @@ typedef enum E_UI_FLOAT_ANCHOR {
     UI_FLOAT_WINDOW       // float_offset from the window's top-left corner
 } E_UI_FLOAT_ANCHOR;
 
+typedef enum E_UI_TEXT_ALIGN {
+    UI_TEXT_ALIGN_START = 0,  // where the paragraph's direction starts: left, or right in Arabic
+    UI_TEXT_ALIGN_CENTER,
+    UI_TEXT_ALIGN_END
+} E_UI_TEXT_ALIGN;
+
+typedef enum E_UI_TEXT_RUN_FLAGS {
+    UI_TEXT_RUN_FLAG_UNDERLINE = 0x01,
+    UI_TEXT_RUN_FLAG_STRIKETHROUGH = 0x02
+} E_UI_TEXT_RUN_FLAGS;
+
+// Part of a box's text that looks different. Sorted by start, not overlapping.
+typedef struct UI_TEXT_RUN {
+    u32 start, end;  // bytes
+    Color color;     // alpha 0: the box's
+    f32 font_size;   // 0: the box's
+    u32 font;        // 0: the box's; see ui_system_font_add
+    u32 flags;       // E_UI_TEXT_RUN_FLAGS
+    u32 link;        // not 0: can be clicked, see ui_rich_text
+} UI_TEXT_RUN;
+
 // Physical edges, like CSS padding-left/top/right/bottom.
 typedef struct UI_EDGES {
     f32 left, top, right, bottom;
@@ -115,10 +139,13 @@ typedef struct UI_STYLE {
     f32 border_width;  // all sides; takes layout space (box-sizing: border-box)
     f32 corner_radius;
     f32 font_size;
+    u32 font;            // 0: the default font; see ui_system_font_add
+    u32 text_align;      // E_UI_TEXT_ALIGN
+    u32 text_max_lines;  // 0: all. What doesn't fit is replaced by an ellipsis
     // Image / nine-slice (texture is used on RENDERED; image_source is used on HTML).
     UI_TEXTURE texture;
     const char* image_source;  // frame memory or string literal
-    UI_RECT image_uv;          // zero w/h means (0, 0, 1, 1)
+    UI_RECT image_uv;          // zero w/h means (0, 0, 1, 1); negative mirrors
     UI_EDGES nine_slice;       // border insets in UI units
     Vector2 nine_slice_size;   // source texture size in pixels (for nine-slice UVs)
 
@@ -153,6 +180,8 @@ typedef struct UI_BOX {
     UI_STYLE style;
     const char* text;  // frame memory; valid this frame only
     u32 text_length;   // bytes
+    const UI_TEXT_RUN* runs;  // frame memory
+    u32 run_count;
     const char* label;  // the full label the ID came from, frame memory (debug/logging)
     const char* tooltip;  // optional tooltip text, frame memory
     const char* aria_label;  // accessible label for custom/icon boxes
@@ -230,6 +259,8 @@ typedef enum E_UI_KEY {
     UI_KEY_C,  // copy
     UI_KEY_V,  // paste
     UI_KEY_X,  // cut
+    UI_KEY_Z,  // undo; with Shift: redo
+    UI_KEY_Y,  // redo
     UI_KEY_MENU  // the Menu key or Shift+F10: opens the focused box's context menu
 } E_UI_KEY;
 
@@ -268,14 +299,47 @@ typedef struct UI_KEY_EVENT {
 } UI_KEY_EVENT;
 //END Keyboard
 
-// Measures UTF-8 text. max_width <= 0 means no wrapping. Returns the width of the widest line
-// and the total height. Layout calls it, so tests can run without a GPU or fonts.
-typedef Vector2 (*PFN_ui_measure_text)(void* user_data, const char* text, u32 length, f32 font_size, f32 max_width);
+// A text and what decides its size.
+typedef struct UI_TEXT_DESC {
+    const char* text;  // UTF-8
+    u32 length;        // bytes
+    f32 font_size;
+    u32 font;
+    u32 max_lines;
+    b8 is_editable;    // a text input: also has a line when it is empty, and after a newline at its end
+    const UI_TEXT_RUN* runs;
+    u32 run_count;
+} UI_TEXT_DESC;
 
-// The byte offset of the caret position nearest to x in a single line of text (a text input),
-// given in UI units from the left of a box content_width wide, scrolled by scroll from the
-// text's start edge. See ui_text_layout_scroll_window.
-typedef u32 (*PFN_ui_text_hit)(void* user_data, const char* text, u32 length, f32 font_size, f32 content_width, f32 scroll, f32 x);
+// max_width <= 0 means no wrapping. Returns the width of the widest line and the total height.
+// Layout calls it, so tests can run without a GPU or fonts.
+typedef Vector2 (*PFN_ui_measure_text)(void* user_data, const UI_TEXT_DESC* text, f32 max_width);
+
+typedef enum E_UI_TEXT_QUERY_KIND {
+    UI_TEXT_QUERY_HIT,         // x, y -> offset of the nearest caret position
+    UI_TEXT_QUERY_CARET,       // offset -> the caret: x, y (top), height
+    UI_TEXT_QUERY_LINE,        // offset, line_delta -> offset at x, that many lines further; or the text's start or end
+    UI_TEXT_QUERY_LINE_START,  // offset -> offset of the start of its line
+    UI_TEXT_QUERY_LINE_END,
+    UI_TEXT_QUERY_RUN          // x, y -> offset: number of the run there + 1, or 0
+} E_UI_TEXT_QUERY_KIND;
+
+// A question about where the characters of a text are, as it is drawn in a box content_width wide.
+typedef struct UI_TEXT_QUERY {
+    E_UI_TEXT_QUERY_KIND kind;
+    UI_TEXT_DESC text;
+    u32 align;          // E_UI_TEXT_ALIGN
+    f32 content_width;  // UI units
+    b8 is_single_line;  // a one-line text input: not wrapped, scrolled sideways by scroll from the text's start edge
+    f32 scroll;
+    f32 x, y;           // UI units from the content's top-left corner
+    u32 offset;         // bytes
+    i32 line_delta;
+    f32 height;
+} UI_TEXT_QUERY;
+
+typedef void (*PFN_ui_text_query)(void* user_data, UI_TEXT_QUERY* query);
+
 typedef struct UI_DRAG_PAYLOAD {
     u32 type;
     u64 id;

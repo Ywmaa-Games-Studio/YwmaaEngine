@@ -10,7 +10,6 @@ typedef enum E_RESOURCE_TYPE {
     RESOURCE_TYPE_MATERIAL,
     RESOURCE_TYPE_SHADER,
     RESOURCE_TYPE_MESH,
-    RESOURCE_TYPE_BITMAP_FONT,
     RESOURCE_TYPE_SYSTEM_FONT,
     /** @brief Simple scene resource type. */
     RESOURCE_TYPE_SIMPLE_SCENE,
@@ -147,63 +146,6 @@ typedef struct TEXTURE_MAP {
     /** @brief A pointer to internal, render API-specific data. Typically the internal sampler. */
     void* internal_data;
 } TEXTURE_MAP;
-
-typedef struct FONT_GLYPH {
-    i32 codepoint;
-    u16 x;
-    u16 y;
-    u16 width;
-    u16 height;
-    i16 x_offset;
-    i16 y_offset;
-    i16 x_advance;
-    u8 page_id;
-} FONT_GLYPH;
-
-typedef struct FONT_KERNING {
-    i32 codepoint_0;
-    i32 codepoint_1;
-    i16 amount;
-} FONT_KERNING;
-
-typedef enum E_FONT_TYPE {
-    FONT_TYPE_BITMAP,
-    FONT_TYPE_SYSTEM
-} E_FONT_TYPE;
-
-typedef struct FONT_DATA {
-    E_FONT_TYPE type;
-    char face[256];
-    u32 size;
-    i32 line_height;
-    i32 baseline;
-    i32 atlas_size_x;
-    i32 atlas_size_y;
-    TEXTURE_MAP atlas;
-    u32 glyph_count;
-    FONT_GLYPH* glyphs;
-    u32 kerning_count;
-    FONT_KERNING* kernings;
-    f32 tab_x_advance;
-    // Bumped whenever glyphs or the atlas are rebuilt, so caches keyed on this font know to refresh.
-    u32 generation;
-    // System fonts are sized by pixel height (ascent to descent); CSS sizes by the em square.
-    // A CSS font-size times this is the size to ask for. 1 for bitmap fonts (0 means 1).
-    f32 em_to_size;
-    u32 internal_data_size;
-    void* internal_data;
-} FONT_DATA;
-
-typedef struct BITMAP_FONT_PAGE {
-    i8 id;
-    char file[256];
-} BITMAP_FONT_PAGE;
-
-typedef struct BITMAP_FONT_RESOURCE_DATA {
-    FONT_DATA data;
-    u32 page_count;
-    BITMAP_FONT_PAGE* pages;
-} BITMAP_FONT_RESOURCE_DATA;
 
 typedef struct SYSTEM_FONT_FACE {
     char name[256];

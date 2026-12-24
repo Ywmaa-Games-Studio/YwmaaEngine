@@ -137,6 +137,7 @@ void ui_context_destroy(UI_CONTEXT* context) {
     if (context->map.values) yfree(context->map.values);
     if (context->boxes) yfree(context->boxes);
     if (context->draw_order) yfree(context->draw_order);
+    ui_text_history_destroy(&context->history);
     for (u32 i = 0; i < 2; ++i) {
         if (context->key_queues[i].text) yfree(context->key_queues[i].text);
     }
@@ -178,6 +179,15 @@ static const char* frame_string_copy_n(UI_CONTEXT* context, const char* str, u64
 
 static const char* frame_string_copy(UI_CONTEXT* context, const char* str, u32* out_length) {
     return frame_string_copy_n(context, str, string_length(str), out_length);
+}
+
+void* ui_frame_allocate(u64 size) {
+    UI_CONTEXT* context = g_ui_context;
+    u8* memory = context ? linear_allocator_allocate(&context->frame_memory, size + 15) : 0;
+    if (!memory) return 0;
+    memory += (16 - ((u64)memory & 15)) & 15;
+    yzero_memory(memory, size);
+    return memory;
 }
 
 // Starts a fresh frame for a box: links and per-frame properties are cleared, retained state kept.
@@ -390,6 +400,13 @@ static b8 box_is_opaque(const UI_BOX* box) {
            box->style.background.a > 0.0f || (box->style.border_width > 0.0f && box->style.border_color.a > 0.0f);
 }
 
+static b8 box_can_scroll(const UI_BOX* box, E_UI_AXIS axis) {
+    if (!(box->flags & (axis == UI_AXIS_X ? UI_BOX_FLAG_SCROLL_X : UI_BOX_FLAG_SCROLL_Y))) return false;
+    const UI_EDGES* p = &box->layout.padding;
+    f32 inner = (axis == UI_AXIS_X ? box->rect.w - p->left - p->right : box->rect.h - p->top - p->bottom) - box->style.border_width * 2.0f;
+    return box->content_size[axis] > inner + 0.5f;
+}
+
 static b8 box_is_clickable(const UI_BOX* box) {
     return (box->flags & UI_BOX_FLAG_CLICKABLE) && !(box->flags & UI_BOX_FLAG_DISABLED);
 }
@@ -437,14 +454,14 @@ b8 ui_contains_point(Vector2 point) {
 
 // Boxes that use dragging themselves: sliders, text inputs, canvases, splitters, title bars.
 static b8 box_uses_drag(const UI_BOX* box) {
-    return (box->flags & UI_BOX_FLAG_DRAGGABLE) || box->role == UI_ROLE_SLIDER || box->role == UI_ROLE_TEXT_INPUT ||
-           box->role == UI_ROLE_CUSTOM;
+    return (box->flags & UI_BOX_FLAG_DRAGGABLE) || box->role == UI_ROLE_SLIDER || box->role == UI_ROLE_CUSTOM;
 }
 
 // Turns a press into a scroll once a finger moves up or down far enough. What was pressed is then
 // released without a click.
 static void touch_scroll_update(UI_CONTEXT* context, u32 top, b8 down) {
     Vector2 pointer = context->pointer.position;
+    if (context->press_started) context->touch_scrolling = false;
     if (!down || context->pointer.type != UI_POINTER_TYPE_TOUCH) {
         context->touch_scroll_id = UI_ID_NONE;
         return;
@@ -457,13 +474,12 @@ static void touch_scroll_update(UI_CONTEXT* context, u32 top, b8 down) {
         for (u32 b = top; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
             const UI_BOX* box = &context->boxes[b];
             if (box_uses_drag(box)) break;
-            if (box->flags & UI_BOX_FLAG_SCROLL_Y) {
+            if (box_can_scroll(box, UI_AXIS_Y)) {
                 context->touch_scroll_id = box->id;
                 break;
             }
             if (box->flags & UI_BOX_FLAG_POPUP) break;  // don't scroll what is behind it
         }
-        context->touch_scrolling = false;
         return;
     }
     if (context->touch_scroll_id == UI_ID_NONE || context->scrollbar_drag_id != UI_ID_NONE) return;
@@ -573,7 +589,7 @@ static E_UI_CURSOR cursor_find(const UI_CONTEXT* context, u32 top) {
         if (box->style.cursor != UI_CURSOR_DEFAULT) return box->style.cursor;
         // The same as the web page's CSS (web/ui_dom.js).
         if (box->flags & UI_BOX_FLAG_DRAGGABLE) return UI_CURSOR_MOVE;
-        if (box->role == UI_ROLE_TEXT_INPUT) return UI_CURSOR_TEXT;
+        if (box->role == UI_ROLE_TEXT_INPUT || (box->flags & UI_BOX_FLAG_SELECTABLE)) return UI_CURSOR_TEXT;
         if (box->role == UI_ROLE_BUTTON || box->role == UI_ROLE_CHECKBOX || box->role == UI_ROLE_SLIDER) return UI_CURSOR_HAND;
         if (box->role == UI_ROLE_CUSTOM) return UI_CURSOR_CROSSHAIR;
         if (box->flags & UI_BOX_FLAG_POPUP) break;
@@ -601,11 +617,11 @@ static void interaction_update(UI_CONTEXT* context) {
         b8 scrolled_x = context->pointer.scroll.x == 0.0f, scrolled_y = context->pointer.scroll.y == 0.0f;
         for (u32 b = top; b != UI_INDEX_NONE && !(scrolled_x && scrolled_y); b = context->boxes[b].parent) {
             UI_BOX* box = &context->boxes[b];
-            if (!scrolled_y && (box->flags & UI_BOX_FLAG_SCROLL_Y)) {
+            if (!scrolled_y && box_can_scroll(box, UI_AXIS_Y)) {
                 box->scroll[UI_AXIS_Y] -= context->pointer.scroll.y * UI_SCROLL_STEP;  // layout clamps
                 scrolled_y = true;
             }
-            if (!scrolled_x && (box->flags & UI_BOX_FLAG_SCROLL_X)) {
+            if (!scrolled_x && box_can_scroll(box, UI_AXIS_X)) {
                 box->scroll[UI_AXIS_X] -= context->pointer.scroll.x * UI_SCROLL_STEP;
                 scrolled_x = true;
             }
@@ -637,6 +653,10 @@ static void interaction_update(UI_CONTEXT* context) {
     if (context->press_started) {
         popups_dismiss(context, top);
         context->active_id = context->hot_id;
+        b8 is_again = context->press_id == context->hot_id && context->time - context->press_time <= UI_DOUBLE_CLICK_TIME &&
+                      is_near(context->pointer.position, context->press_point, UI_DOUBLE_CLICK_DISTANCE);
+        context->press_count = is_again ? context->press_count + 1 : 1;
+        context->press_id = context->hot_id;
         // A press anywhere else takes keyboard focus away; a text input pressed takes it back.
         if (context->focused_id != UI_ID_NONE && context->hot_id != context->focused_id) {
             ui_focus_set(UI_ID_NONE);
@@ -650,7 +670,7 @@ static void interaction_update(UI_CONTEXT* context) {
             context->drag_source_id = UI_ID_NONE;
         }
         context->drag_candidate_id = UI_ID_NONE;
-        if (context->active_id != UI_ID_NONE && context->active_id == context->hot_id) {
+        if (context->active_id != UI_ID_NONE && context->active_id == context->hot_id && !context->touch_scrolling) {
             context->clicked_id = context->active_id;
             if (context->clicked_id == context->last_click_id && context->time - context->last_click_time <= UI_DOUBLE_CLICK_TIME &&
                 is_near(context->pointer.position, context->last_click_point, UI_DOUBLE_CLICK_DISTANCE)) {
@@ -1078,6 +1098,67 @@ void ui_event_text_replace(const char* text, u32 length) {
     key_event_push_text(UI_KEY_EVENT_REPLACE, text, length);
 }
 
+void ui_event_composition(const char* text, u32 length, u32 cursor) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    if (context->focused_id == UI_ID_NONE || !text) length = 0;
+    if (length > UI_MAX_COMPOSITION) {
+        length = UI_MAX_COMPOSITION;
+        while (length > 0 && (((const u8*)text)[length] & 0xC0) == 0x80) length--;
+    }
+    b8 same = length == context->composition_length && (!length || cursor == context->composition_cursor);
+    for (u32 i = 0; same && i < length; ++i) same = text[i] == context->composition[i];
+    if (same) return;
+    if (length) ycopy_memory(context->composition, text, length);
+    context->composition_length = length;
+    context->composition_cursor = cursor < length ? cursor : length;
+    context->caret_time = 0.0f;
+}
+
+b8 ui_text_input_cancelled(void) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !context->text_input_cancelled) return false;
+    context->text_input_cancelled = false;
+    return true;
+}
+
+void ui_keyboard_inset_set(f32 inset) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->keyboard_inset = inset > 0.0f ? inset : 0.0f;
+}
+
+void ui_safe_area_set(UI_EDGES edges) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->safe_area = edges;
+}
+
+// From where the caret was last drawn.
+static void view_shift_update(UI_CONTEXT* context, f32 height) {
+    UI_TEXT_INPUT_REQUEST request;
+    if (context->keyboard_inset <= 0.0f || !ui_text_input_request_get(&request)) {
+        context->view_shift = 0.0f;
+        return;
+    }
+    f32 bottom = request.caret.y + request.caret.h + context->view_shift;
+    f32 shift = bottom + 16.0f - (height - context->keyboard_inset);
+    shift = shift < 0.0f ? 0.0f : shift > context->keyboard_inset ? context->keyboard_inset : shift;
+    if (yabs(shift - context->view_shift) >= 1.0f) context->animating = true;  // draw it there without waiting for input
+    context->view_shift = shift;
+}
+
+b8 ui_text_input_request_get(UI_TEXT_INPUT_REQUEST* out_request) {
+    UI_CONTEXT* context = g_ui_context;
+    u32 focused = context ? map_find(&context->map, context->focused_id) : 0;
+    if (!focused) return false;
+    const UI_BOX* box = &context->boxes[focused];
+    if (box->role != UI_ROLE_TEXT_INPUT || (box->flags & UI_BOX_FLAG_READ_ONLY)) return false;
+    if (context->html_root && is_in_subtree(context, focused, context->boxes[context->html_root].id)) return false;
+    *out_request = (UI_TEXT_INPUT_REQUEST){
+        .caret = context->caret_rect.h > 0.0f ? context->caret_rect : box->rect, .is_multiline = (box->flags & UI_BOX_FLAG_MULTILINE) != 0,
+        .is_number = box->value.kind == UI_VALUE_RANGE};
+    return true;
+}
+
 const UI_KEY_EVENT* ui_key_events_get(u32* out_count) {
     UI_CONTEXT* context = g_ui_context;
     if (!context) {
@@ -1098,9 +1179,23 @@ const char* ui_key_event_text(const UI_KEY_EVENT* event) {
 void ui_focus_set(UI_ID id) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || context->focused_id == id) return;
+    if (context->composition_length) {
+        UI_COMPOSITION_LEFT* left = &context->composition_left;
+        left->id = context->focused_id;
+        left->cursor = context->focus_edit.cursor;
+        left->length = context->composition_length;
+        ycopy_memory(left->text, context->composition, left->length);
+    }
+    if (context->focused_id != UI_ID_NONE) context->text_input_cancelled = true;
     context->focused_id = id;
     context->focus_edit = (UI_TEXT_EDIT_STATE){0};
     context->focus_scroll = 0.0f;
+    context->caret_has_goal_x = false;
+    context->caret_rect = (UI_RECT){0};
+    context->composition_length = 0;
+    context->select_unit = 1;
+    context->touch_selecting = false;
+    ui_text_history_reset(&context->history);
     context->caret_time = 0.0f;
     // Keys typed for the box that had focus don't go to the next one.
     key_queue_pending(context)->count = 0;
@@ -1592,6 +1687,7 @@ void ui_begin_frame(f32 width, f32 height) {
     context->nav_queue_pending ^= 1;
     context->nav_counts[context->nav_queue_pending] = 0;
     focus_nav_update(context);
+    view_shift_update(context, height);
     context->caret_time += context->input.delta_time;
 
     u32 index;
@@ -1604,6 +1700,8 @@ void ui_begin_frame(f32 width, f32 height) {
     root->size[UI_AXIS_X] = UI_FIXED(width);
     root->size[UI_AXIS_Y] = UI_FIXED(height);
     root->layout.axis = UI_AXIS_Y;
+    root->layout.padding = context->safe_area;
+    root->layout.float_offset.y = -context->view_shift;
     context->root = index;
     parent_push(context, index, root->id);
 }

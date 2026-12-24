@@ -10,7 +10,6 @@
 #include "resources/loaders/material_loader.h"
 #include "resources/loaders/shader_loader.h"
 #include "resources/loaders/mesh_loader.h"
-#include "resources/loaders/bitmap_font_loader.h"
 #include "resources/loaders/system_font_loader.h"
 #include "resources/loaders/simple_scene_loader.h"
 
@@ -55,7 +54,6 @@ b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
     resource_system_loader_register(material_resource_loader_create());
     resource_system_loader_register(shader_resource_loader_create());
     resource_system_loader_register(mesh_resource_loader_create());
-    resource_system_loader_register(bitmap_font_resource_loader_create());
     resource_system_loader_register(system_font_resource_loader_create());
     resource_system_loader_register(simple_scene_resource_loader_create());
 

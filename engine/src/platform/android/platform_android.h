@@ -22,4 +22,7 @@ void platform_android_text_update(void);
 /** @brief A key of a real keyboard went down: types its character, if it has one. */
 void platform_android_text_key(i32 device, i32 key_code, i32 meta_state);
 
+/** @brief Reads the screen's scale and safe area again. When the window changed. */
+void platform_android_display_update(void);
+
 #endif // defined(YPLATFORM_ANDROID)

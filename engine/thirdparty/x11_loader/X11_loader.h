@@ -172,6 +172,8 @@ typedef	Bool (* PFN_XkbLookupKeySym)(Display*, KeyCode, unsigned int, unsigned i
 
 //xcb_connection_t *XGetXCBConnection(Display *dpy);
 typedef xcb_connection_t* (* PFN_XGetXCBConnection)(Display*);
+// The second argument is enum XEventQueueOwner of <X11/Xlib-xcb.h>.
+typedef void (* PFN_XSetEventQueueOwner)(Display*, int);
 //int xcb_connection_has_error(xcb_connection_t *c);
 typedef int (* PFN_xcb_connection_has_error)(xcb_connection_t*);
 typedef void (* PFN_xcb_screen_next)(xcb_screen_iterator_t*);
@@ -278,6 +280,7 @@ extern PFN_XkbKeycodeToKeysym loader_XkbKeycodeToKeysym;
 extern PFN_XkbLookupKeySym loader_XkbLookupKeySym;
 
 extern PFN_XGetXCBConnection loader_XGetXCBConnection;
+extern PFN_XSetEventQueueOwner loader_XSetEventQueueOwner;
 
 extern PFN_xcb_connection_has_error loader_xcb_connection_has_error;
 extern PFN_xcb_get_setup loader_xcb_get_setup;

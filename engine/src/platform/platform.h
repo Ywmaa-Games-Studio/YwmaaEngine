@@ -214,6 +214,19 @@ YAPI void platform_text_input_cancel(void);
 YAPI u32 platform_keyboard_inset_get(void);
 //END Text input
 
+//START Display
+/**
+ * @brief Framebuffer pixels per UI unit, as the user set it for the screen the window is on: 1 on an
+ * ordinary monitor, 2 on a dense one. Cheap. When it changes, EVENT_CODE_RESIZED follows.
+ */
+YAPI f32 platform_display_scale_get(void);
+/**
+ * @brief How much of the window's edges a notch, rounded corners or system bars cover, in
+ * framebuffer pixels. The window is drawn under them, but keep text and controls out. Cheap.
+ */
+YAPI void platform_safe_area_get(f32* out_left, f32* out_top, f32* out_right, f32* out_bottom);
+//END Display
+
 // Linux platform layer
 #if defined(YPLATFORM_LINUX) && !defined(YPLATFORM_ANDROID)
 // Track which platform backend is active

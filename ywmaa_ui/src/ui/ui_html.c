@@ -1,4 +1,6 @@
 #include "ui_html.h"
+#include "ui_font.h"
+#include "ui_layout.h"
 #include "ui_paint.h"
 #include "ui_widgets.h"
 
@@ -123,10 +125,13 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
     b8 text_leaf = box->first_child == UI_INDEX_NONE && box->text_length > 0;
     b8 text_input = box->role == UI_ROLE_TEXT_INPUT;
 
-    if (text_input) {
+    if (text_input && (box->flags & UI_BOX_FLAG_MULTILINE)) {
+        css_text(&w, "display:block;min-width:0;resize:none;white-space:pre-wrap;overflow-wrap:break-word;");
+        if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) css_text(&w, "width:10em;");
+    } else if (text_input) {
         // An <input>: as wide as 10em unless sized, like the RENDERED layout (ui_layout.c).
         css_text(&w, "display:block;min-width:0;");
-        if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) css_text(&w, "width:10em;");
+        if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) css_text(&w, box->value.kind == UI_VALUE_RANGE ? "width:5em;" : "width:10em;");
     } else if (box->role == UI_ROLE_SLIDER) {
         css_text(&w, "display:block;min-width:0;");
         if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) css_text(&w, "width:160px;");
@@ -201,7 +206,7 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
                 if (main_size->min <= 0.0f) css_text(&w, main == UI_AXIS_X ? "min-width:0;" : "min-height:0;");
                 break;
             default:
-                css_text(&w, "flex:0 0 auto;");
+                css_text(&w, ui_layout_can_shrink(box, parent, main) ? "flex:0 1 auto;" : "flex:0 0 auto;");
                 break;
         }
         css_min_max(&w, main_size, main);
@@ -230,7 +235,8 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         css_text(&w, cursors[s->cursor]);
         css_text(&w, ";");
     }
-    if (s->background.a > 0.0f) css_color(&w, "background-color", s->background);
+    b8 checkbox = box->role == UI_ROLE_CHECKBOX;  // its colors are for the tick square, which ui_dom.js draws
+    if (s->background.a > 0.0f && !checkbox) css_color(&w, "background-color", s->background);
     if (s->image_source && s->image_source[0] &&
         (s->nine_slice.left > 0.0f || s->nine_slice.top > 0.0f || s->nine_slice.right > 0.0f || s->nine_slice.bottom > 0.0f)) {
         css_text(&w, "border-style:solid;border-image-source:url(\"");
@@ -244,14 +250,21 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         css_number(&w, s->nine_slice.right); css_text(&w, "px ");
         css_number(&w, s->nine_slice.bottom); css_text(&w, "px ");
         css_number(&w, s->nine_slice.left); css_text(&w, "px;border-image-repeat:stretch;");
-    } else if (s->border_width > 0.0f) {
+    } else if (s->border_width > 0.0f && !checkbox) {
         css_px(&w, "border-width", s->border_width);
         css_text(&w, "border-style:solid;");
         css_color(&w, "border-color", s->border_color);
     }
-    if (s->corner_radius > 0.0f) css_px(&w, "border-radius", s->corner_radius);
+    if (s->corner_radius > 0.0f && !checkbox) css_px(&w, "border-radius", s->corner_radius);
     if (s->text_color.a > 0.0f) css_color(&w, "color", s->text_color);
     if (s->font_size > 0.0f) css_px(&w, "font-size", s->font_size);
+    if (s->text_align == UI_TEXT_ALIGN_CENTER) css_text(&w, "text-align:center;");
+    if (s->text_align == UI_TEXT_ALIGN_END) css_text(&w, "text-align:end;");
+    if (s->text_max_lines > 0 && !text_input) {
+        css_text(&w, "display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;-webkit-line-clamp:");
+        css_number(&w, (f32)s->text_max_lines);
+        css_text(&w, ";");
+    }
 
     out[w.length] = 0;
     return w.length;
@@ -316,6 +329,45 @@ static void node_remove(UI_HTML_STATE* state, u32 handle) {
     yzero_memory(&state->nodes[handle], sizeof(UI_HTML_NODE));
 }
 
+static void css_font_family(CSS_WRITER* w, const UI_HTML_STATE* state, u32 font) {
+    const char* family = font && state->fonts ? ui_fonts_web_family(state->fonts, font) : 0;
+    if (!family) return;
+    css_text(w, "font-family:");
+    css_text(w, family);
+    css_text(w, ",var(--ui-font);");
+}
+
+static void runs_diff(UI_HTML_STATE* state, const UI_BOX* box, UI_HTML_NODE* node, u32 index) {
+    u64 hash = box->run_count ? hash_bytes(node->text_hash, box->runs, sizeof(UI_TEXT_RUN) * box->run_count) : 0;
+    if (hash == node->runs_hash) return;
+    node->runs_hash = hash;
+    u32 header[3] = {UI_HTML_OP_SET_RUNS, index, box->run_count};
+    command_words(state, header, 3);
+    for (u32 i = 0; i < box->run_count; ++i) {
+        const UI_TEXT_RUN* run = &box->runs[i];
+        char css[256];
+        CSS_WRITER w = {css, 0, sizeof(css)};
+        if (run->color.a > 0.0f) css_color(&w, "color", run->color);
+        if (run->font_size > 0.0f) css_px(&w, "font-size", run->font_size);
+        css_font_family(&w, state, run->font);
+        b8 under = (run->flags & UI_TEXT_RUN_FLAG_UNDERLINE) != 0, through = (run->flags & UI_TEXT_RUN_FLAG_STRIKETHROUGH) != 0;
+        if (under || through) {
+            css_text(&w, "text-decoration:");
+            if (under) css_text(&w, "underline ");
+            if (through) css_text(&w, "line-through");
+            css_text(&w, ";");
+        }
+        u32 link = run->link;
+        u32 place[2] = {run->start, run->end};
+        command_words(state, place, 2);
+        command_words(state, &link, 1);
+        command_words(state, &w.length, 1);
+        u32 padded = (w.length + 3) & ~3u;
+        yzero_memory(css + w.length, padded - w.length);
+        command_words(state, (const u32*)css, padded / 4);
+    }
+}
+
 // Tree order, so a box's parent and previous sibling are in place before it is inserted.
 static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 index, u32 parent_handle, u32 previous_handle) {
     const UI_BOX* box = &context->boxes[index];
@@ -323,7 +375,10 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
 
     if (node->live && node->id != box->id) node_remove(state, index);  // the index was reused
     if (!node->live) {
-        u32 words[3] = {UI_HTML_OP_CREATE, index, (u32)box->role};
+        u32 kind = (u32)box->role;
+        if (box->role == UI_ROLE_TEXT_INPUT && (box->flags & UI_BOX_FLAG_MULTILINE)) kind |= UI_HTML_CREATE_MULTILINE;
+        if (box->role == UI_ROLE_TEXT_INPUT && box->value.kind == UI_VALUE_RANGE) kind |= UI_HTML_CREATE_NUMBER;
+        u32 words[3] = {UI_HTML_OP_CREATE, index, kind};
         command_words(state, words, 3);
         node->live = true;
         node->id = box->id;
@@ -334,6 +389,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         node->image_hash = HASH_START;
         node->paint_hash = 0;
         node->value_hash = 0;
+        node->runs_hash = 0;
         node->flags = 0xFFFFFFFFu;
     }
     node->seen_frame = state->frame;
@@ -349,7 +405,9 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
     u64 style_hash = style_inputs_hash(box, parent);
     if (style_hash != node->style_hash) {
         char css[UI_HTML_CSS_CAPACITY];
-        u32 length = ui_html_css_build(box, parent, css, sizeof(css));
+        CSS_WRITER w = {css, ui_html_css_build(box, parent, css, sizeof(css)), sizeof(css)};
+        css_font_family(&w, state, box->style.font);
+        u32 length = w.length;
         command_string(state, UI_HTML_OP_SET_STYLE, index, css, length);
         node->style_hash = style_hash;
     }
@@ -359,6 +417,8 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         command_string(state, UI_HTML_OP_SET_TEXT, index, box->text ? box->text : "", box->text_length);
         node->text_hash = text_hash;
     }
+
+    if (box->role == UI_ROLE_TEXT) runs_diff(state, box, node, index);
 
     u32 tooltip_len = 0;
     if (box->tooltip) {
@@ -404,7 +464,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         }
     }
 
-    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_POPUP | UI_BOX_FLAG_CONTEXT_MENU);
+    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_POPUP | UI_BOX_FLAG_CONTEXT_MENU | UI_BOX_FLAG_READ_ONLY);
     if (box->flags & UI_BOX_FLAG_FLOATING) flags |= (u32)box->layout.float_anchor << UI_HTML_FLAGS_ANCHOR_SHIFT;
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
@@ -420,7 +480,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
             command_words(state, words, 3);
             node->value_hash = vh;
         }
-    } else if (box->value.kind == UI_VALUE_RANGE) {
+    } else if (box->value.kind == UI_VALUE_RANGE && box->role != UI_ROLE_TEXT_INPUT) {
         f32 range[3] = {box->value.value, box->value.min, box->value.max};
         u64 vh = hash_bytes(HASH_START, range, sizeof(range)) ^ 2u;
         if (vh != node->value_hash) {
@@ -550,13 +610,20 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
                     ui_event_text_replace(text, length);
                     break;
                 case UI_HTML_EVENT_SUBMIT:
-                    if (ui_focus_get() == id) ui_event_key(UI_KEY_ENTER, 0);
+                    if (ui_focus_get() == id) ui_event_key(UI_KEY_ENTER, UI_MODIFIER_SHORTCUT);  // not a newline in a text area
                     break;
                 case UI_HTML_EVENT_VALUE_CHANGED:
                     if (length >= 4) {
                         f32 value = 0.0f;
                         ycopy_memory(&value, text, sizeof(f32));
                         ui_event_value(id, value);
+                    }
+                    break;
+                case UI_HTML_EVENT_STEP:
+                    if (length >= 4 && ui_focus_get() == id) {
+                        f32 step = 0.0f;
+                        ycopy_memory(&step, text, sizeof(f32));
+                        ui_event_key(step > 0.0f ? UI_KEY_UP : UI_KEY_DOWN, 0);
                     }
                     break;
                 case UI_HTML_EVENT_SCROLL:

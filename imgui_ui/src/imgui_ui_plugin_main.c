@@ -573,6 +573,10 @@ static void plugin_frame_end(UI_PLUGIN* self) {
 
     ImGuiIO* io = igGetIO_Nil();
     state->host->cursor_set(io->WantCaptureMouse ? cursor_from(igGetMouseCursor()) : UI_CURSOR_DEFAULT);
+    const ImGuiPlatformImeData* ime = &state->context->PlatformImeData;
+    if (io->WantTextInput) {
+        state->host->text_input_set(&(UI_TEXT_INPUT_REQUEST){.caret = {ime->InputPos.x, ime->InputPos.y, state->scale, ime->InputLineHeight}});
+    }
     if (state->frames_wanted) {
         state->frames_wanted--;
         state->host->redraw_request(0.0f);

@@ -19,9 +19,10 @@
 #define MOCK_CHAR_WIDTH 10.0f
 #define MOCK_LINE_HEIGHT 20.0f
 
-static Vector2 mock_measure_text(void* user_data, const char* text, u32 length, f32 font_size, f32 max_width) {
+static Vector2 mock_measure_text(void* user_data, const UI_TEXT_DESC* desc, f32 max_width) {
     (void)user_data;
-    (void)font_size;
+    const char* text = desc->text;
+    u32 length = desc->length;
     f32 widest = 0.0f;
     f32 line = 0.0f;
     u32 lines = 0;
@@ -754,6 +755,70 @@ static UI_BOX* build_touch_scroll_box(const TEST_POINTER* input, b8* out_clicked
     ui_scroll_end();
     ui_end_frame();
     return sc;
+}
+
+// A window with more rows than a low screen has room for, with a scroll box inside that has nothing to scroll.
+static UI_BOX* build_tall_window(const TEST_POINTER* input, u32 rows, UI_BOX** out_window, UI_BOX** out_inner) {
+    static Vector2 position = {{{10.0f, 20.0f}}};
+    Vector2 size = {{{200.0f, 0.0f}}};
+    test_pointer_set(input);
+    ui_begin_frame(400.0f, 300.0f);
+    UI_BOX* body = 0;
+    if (ui_window_begin("Tall", &position, &size, 0)) {
+        body = &g_test_context.boxes[g_test_context.parent_stack[g_test_context.parent_depth - 1]];
+        *out_window = &g_test_context.boxes[body->parent];
+        *out_inner = ui_scroll_begin("inner", 60.0f);
+        ui_label("Short");
+        ui_scroll_end();
+        for (u32 i = 0; i < rows; ++i) {
+            ui_push_id_u64(i);
+            ui_button("Row");
+            ui_pop_id();
+        }
+        ui_window_end();
+    }
+    ui_end_frame();
+    return body;
+}
+
+u8 ui_window_fits_screen() {
+    test_ui_begin(0);
+    TEST_POINTER input = {0};
+    UI_BOX *window = 0, *inner = 0;
+
+    // Room for everything: the window is as high as its content.
+    UI_BOX* body = build_tall_window(&input, 2, &window, &inner);
+    expect_float_to_be(body->natural[UI_AXIS_Y], body->rect.h);
+    f32 low = window->rect.h;
+
+    // Too much: it ends inside the screen, only the body shrinks, and the inner box keeps its height.
+    build_tall_window(&input, 30, &window, &inner);
+    body = build_tall_window(&input, 30, &window, &inner);
+    expect_to_be_true(window->rect.h > low);
+    expect_to_be_true(window->rect.y + window->rect.h <= 300.0f);
+    expect_to_be_true(body->rect.y + body->rect.h <= window->rect.y + window->rect.h);
+    expect_to_be_true(body->content_size[UI_AXIS_Y] > body->rect.h);
+    expect_float_to_be(60.0f, inner->rect.h);
+
+    // The wheel over a box with nothing to scroll goes to the one around it, and so does a finger.
+    input.pointer_present = true;
+    input.pointer = (Vector2){{{inner->rect.x + 20.0f, inner->rect.y + 40.0f}}};
+    input.scroll.y = -1.0f;
+    body = build_tall_window(&input, 30, &window, &inner);
+    f32 scrolled = body->scroll[UI_AXIS_Y];
+    expect_to_be_true(scrolled > 0.0f);
+    expect_float_to_be(0.0f, inner->scroll[UI_AXIS_Y]);
+    input.scroll.y = 0.0f;
+    input.pointer.y = body->rect.y + 100.0f;
+    input.pointer_is_touch = true;
+    input.pointer_down = true;
+    build_tall_window(&input, 30, &window, &inner);
+    input.pointer.y -= 40.0f;
+    body = build_tall_window(&input, 30, &window, &inner);
+    expect_float_to_be(scrolled + 40.0f, body->scroll[UI_AXIS_Y]);
+
+    test_ui_end();
+    return true;
 }
 
 u8 ui_touch_drag_scrolls() {
@@ -1656,6 +1721,7 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_dock_split_and_serialize, "UI dock: split, clamp and serialize round-trip");
     test_manager_register_test(input_pen_ring_buffer_test, "Input: coalesced pen sample buffer");
     test_manager_register_test(ui_graph_culling_test, "UI graph: off-screen node culling");
+    test_manager_register_test(ui_window_fits_screen, "UI window: ends inside the screen and scrolls the rest");
     test_manager_register_test(ui_touch_drag_scrolls, "UI touch: dragging scrolls, tapping clicks, mouse is unchanged");
     test_manager_register_test(ui_scrollbar_drag_holds_outside_strip, "UI scrollbar: holds drag outside strip");
     test_manager_register_test(ui_multi_context_isolation, "UI core: widget state isolated per context");

@@ -1,6 +1,7 @@
 #include "ui_draw.h"
+#include "ui_layout.h"
 #include "ui_paint.h"
-#include "ui_text_layout.h"
+#include "ui_text_box.h"
 #include "math/ymath.h"
 
 #include "core/logger.h"
@@ -125,7 +126,7 @@ static void draw_nine_slice(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI
     }
 
     UI_RECT uv = s->image_uv;
-    if (uv.w <= 0.0f || uv.h <= 0.0f) uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
+    if (uv.w == 0.0f || uv.h == 0.0f) uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
     f32 xs[4] = {r.x, r.x + sl, r.x + r.w - sr, r.x + r.w};
     f32 ys[4] = {r.y, r.y + st, r.y + r.h - sb, r.y + r.h};
     f32 us[4] = {uv.x, uv.x + uv.w * (s->nine_slice.left / s->nine_slice_size.x),
@@ -172,7 +173,7 @@ static void draw_image(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT
     if (!v) return;
     UI_RECT r = rect_scale(box->rect, scale);
     UI_RECT uv = s->image_uv;
-    if (uv.w <= 0.0f || uv.h <= 0.0f) uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
+    if (uv.w == 0.0f || uv.h == 0.0f) uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
     Vector4 tint = s->background.a > 0.0f ? s->background : (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
     Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_IMAGE, 0.0f}}};
     Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
@@ -183,36 +184,20 @@ static Vector4 text_color(const UI_BOX* box) {
     return box->style.text_color.a > 0.0f ? box->style.text_color : (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
 }
 
-// Places a layout's glyphs in a container container_width wide at (origin_x, origin_y), pixels.
-static void draw_layout_glyphs(UI_DRAW_LIST* list, LINEAR_ALLOCATOR* arena, const UI_TEXT_LAYOUT* layout, f32 container_width,
-                               f32 origin_x, f32 origin_y, Vector4 color, UI_RECT scissor) {
-    if (!layout->glyph_count) return;
-    UI_FONT* font = layout->font;
-    arena->allocated = (arena->allocated + 7) & ~(u64)7;
-    UI_TEXT_PLACED_GLYPH* placed = linear_allocator_allocate(arena, sizeof(UI_TEXT_PLACED_GLYPH) * layout->glyph_count);
-    if (!placed) return;
-    u32 count = ui_text_layout_place(layout, container_width, placed, layout->glyph_count);
-    Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_GLYPH, 0.0f}}};
-    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
-    f32 inv_w = 1.0f / (f32)font->atlas_width, inv_h = 1.0f / (f32)font->atlas_height;
-    // Whole-pixel origin keeps glyphs sharp.
-    origin_x = floor_f(origin_x + 0.5f);
-    origin_y = floor_f(origin_y + 0.5f);
-    for (u32 i = 0; i < count; ++i) {
-        const UI_GLYPH* g = placed[i].glyph;
-        f32 x0 = origin_x + floor_f(placed[i].x + 0.5f), y0 = origin_y + floor_f(placed[i].y + 0.5f);
-        f32 x1 = x0 + g->width, y1 = y0 + g->height;
-        UI_RECT quad = {x0, y0, x1 - x0, y1 - y0};
-        if (!rects_overlap(quad, scissor)) continue;
-        f32 u0 = g->x * inv_w, u1 = (g->x + g->width) * inv_w;
-        f32 v0 = g->y * inv_h, v1 = (g->y + g->height) * inv_h;
-        UI_VERTEX* v = quad_push(list, font->atlas, scissor);
-        if (!v) break;
-        quad_write(v, x0, y0, x1, y1, u0, v0, u1, v1, color, params, none);
-    }
+static UI_RECT rect_intersect(UI_RECT a, UI_RECT b) {
+    f32 x0 = a.x > b.x ? a.x : b.x, y0 = a.y > b.y ? a.y : b.y;
+    f32 x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w;
+    f32 y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
+    return (UI_RECT){x0, y0, x1 > x0 ? x1 - x0 : 0.0f, y1 > y0 ? y1 - y0 : 0.0f};
 }
 
-// A plain rectangle (selection, caret), pixels.
+// Grown to whole pixels.
+static UI_RECT rect_round_out(UI_RECT r) {
+    f32 x = floor_f(r.x), y = floor_f(r.y);
+    return (UI_RECT){x, y, ceil_f(r.x + r.w) - x, ceil_f(r.y + r.h) - y};
+}
+
+// A plain rectangle (selection, caret, underline), pixels.
 static void draw_solid(UI_DRAW_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, Vector4 color, UI_RECT scissor) {
     UI_RECT quad = {x0, y0, x1 - x0, y1 - y0};
     if (quad.w <= 0.0f || quad.h <= 0.0f || !rects_overlap(quad, scissor)) return;
@@ -223,12 +208,110 @@ static void draw_solid(UI_DRAW_LIST* list, f32 x0, f32 y0, f32 x1, f32 y1, Vecto
     quad_write(v, x0, y0, x1, y1, 0.0f, 0.0f, 0.0f, 0.0f, color, params, none);
 }
 
-static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
-    if (!box->text || box->text_length == 0 || !config->font_for_size || !config->text_arena) return;
-    // The font at its size in pixels; the layout below is in pixels too.
-    UI_FONT* font = config->font_for_size(config->font_user_data, box->style.font_size * scale);
-    if (!font) return;
+// The lines of a layout that show in clip, for a text whose top is at origin_y.
+static void visible_lines(const UI_TEXT_LAYOUT* layout, f32 origin_y, UI_RECT clip, u32* out_first, u32* out_count) {
+    u32 first = 0, end = layout->line_count;
+    while (first < end && origin_y + layout->lines[first].y + layout->lines[first].height < clip.y) first++;
+    while (end > first && origin_y + layout->lines[end - 1].y > clip.y + clip.h) end--;
+    *out_first = first;
+    *out_count = end - first;
+}
 
+// Draws a layout in a container container_width wide at (origin_x, origin_y), pixels. runs are the
+// box's, for their colours; 0 when the text has none.
+static void draw_layout_glyphs(UI_DRAW_LIST* list, LINEAR_ALLOCATOR* arena, const UI_TEXT_LAYOUT* layout, const UI_TEXT_RUN* runs,
+                               f32 container_width, f32 origin_x, f32 origin_y, Vector4 color, UI_RECT scissor) {
+    u32 first_line, line_count, capacity = 0;
+    visible_lines(layout, origin_y, scissor, &first_line, &line_count);
+    for (u32 l = first_line; l < first_line + line_count; ++l) capacity += layout->lines[l].count;
+    if (!capacity) return;
+    u64 mark = arena->allocated;
+    arena->allocated = (arena->allocated + 7) & ~(u64)7;
+    UI_TEXT_PLACED_GLYPH* placed = linear_allocator_allocate(arena, sizeof(UI_TEXT_PLACED_GLYPH) * capacity);
+    if (!placed) {
+        arena->allocated = mark;
+        return;
+    }
+    u32 count = ui_text_layout_place_lines(layout, container_width, first_line, line_count, placed, capacity);
+    Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
+    // Whole-pixel origin keeps glyphs sharp.
+    origin_x = floor_f(origin_x + 0.5f);
+    origin_y = floor_f(origin_y + 0.5f);
+    for (u32 i = 0; i < count; ++i) {
+        const UI_GLYPH* g = placed[i].glyph;
+        UI_RECT visible = {origin_x + placed[i].x + g->x_offset - 1.0f, origin_y + placed[i].y + g->y_offset - 1.0f, g->width + 2.0f, g->height + 2.0f};
+        if (!rects_overlap(visible, scissor)) continue;
+        if (!ui_font_glyph_prepare(placed[i].font, g)) continue;
+        f32 pen_x = origin_x + placed[i].x, pen_y = origin_y + placed[i].y;
+        if (g->mode != UI_VERTEX_MODE_GLYPH_SDF) {  // pixels on pixels
+            pen_x = floor_f(pen_x + 0.5f);
+            pen_y = floor_f(pen_y + 0.5f);
+        }
+        f32 x0 = pen_x + g->quad_x, y0 = pen_y + g->quad_y;
+        Vector4 glyph_color = color;
+        if (runs && placed[i].run && runs[placed[i].run - 1].color.a > 0.0f) glyph_color = runs[placed[i].run - 1].color;
+        if (g->mode == UI_VERTEX_MODE_IMAGE) glyph_color = (Vector4){{{1.0f, 1.0f, 1.0f, glyph_color.a}}};
+        UI_VERTEX* v = quad_push(list, g->texture, scissor);
+        if (!v) break;
+        Vector4 params = {{{0.0f, 0.0f, (f32)g->mode, 0.0f}}};
+        quad_write(v, x0, y0, x0 + g->quad_w, y0 + g->quad_h, g->u0, g->v0, g->u1, g->v1, glyph_color, params, none);
+    }
+    arena->allocated = mark;
+
+    // Underlines and strikethroughs.
+    for (u32 l = first_line; runs && l < first_line + line_count; ++l) {
+        const UI_TEXT_LINE* line = &layout->lines[l];
+        for (u32 i = line->first; i < line->first + line->count;) {
+            u32 run = layout->glyphs[i].run, end = i;
+            while (end < line->first + line->count && layout->glyphs[end].run == run) end++;
+            if (run && runs[run - 1].flags) {
+                u32 from = layout->glyphs[i].byte_offset, to = end < layout->glyph_count ? layout->glyphs[end].byte_offset : layout->text_length;
+                f32 spans[16];
+                u32 span_count = ui_text_layout_line_spans(layout, container_width, l, from, to, spans, 8);
+                const UI_FONT* font = layout->glyphs[i].font;
+                f32 thickness = floor_f(font->em / 14.0f + 0.5f);
+                if (thickness < 1.0f) thickness = 1.0f;
+                Vector4 run_color = runs[run - 1].color.a > 0.0f ? runs[run - 1].color : color;
+                f32 base = origin_y + floor_f(line->y + line->baseline + 0.5f);
+                for (u32 s = 0; s < span_count; ++s) {
+                    f32 x0 = origin_x + floor_f(spans[s * 2] + 0.5f), x1 = origin_x + floor_f(spans[s * 2 + 1] + 0.5f);
+                    f32 under = base + thickness, through = floor_f(base - font->em * 0.28f);
+                    if (runs[run - 1].flags & UI_TEXT_RUN_FLAG_UNDERLINE) draw_solid(list, x0, under, x1, under + thickness, run_color, scissor);
+                    if (runs[run - 1].flags & UI_TEXT_RUN_FLAG_STRIKETHROUGH) draw_solid(list, x0, through, x1, through + thickness, run_color, scissor);
+                }
+            }
+            i = end;
+        }
+    }
+}
+
+static void draw_selection(UI_DRAW_LIST* list, const UI_TEXT_LAYOUT* layout, const UI_TEXT_EDIT_STATE* edit, f32 container, f32 origin_x, f32 origin_y,
+                           Vector4 color, UI_RECT clip) {
+    u32 start, end, first_line, line_count;
+    if (!ui_text_edit_selection(edit, &start, &end)) return;
+    color.a *= 0.3f;
+    visible_lines(layout, origin_y, clip, &first_line, &line_count);
+    for (u32 l = first_line; l < first_line + line_count; ++l) {
+        const UI_TEXT_LINE* line = &layout->lines[l];
+        f32 spans[16];
+        u32 span_count = ui_text_layout_line_spans(layout, container, l, start, end, spans, 8);
+        f32 y0 = floor_f(origin_y + line->y + 0.5f), y1 = floor_f(origin_y + line->y + line->height + 0.5f);
+        for (u32 i = 0; i < span_count; ++i) {
+            draw_solid(list, floor_f(origin_x + spans[i * 2] + 0.5f), y0, floor_f(origin_x + spans[i * 2 + 1] + 0.5f), y1, color, clip);
+        }
+        // A selected empty line, or line end, shows as a small piece.
+        u32 line_start, line_end;
+        ui_text_layout_line_range(layout, l, &line_start, &line_end);
+        if (!line->is_wrapped && line_end >= start && line_end < end) {
+            f32 x = floor_f(origin_x + ui_text_layout_caret_x(layout, container, line_end) + 0.5f);
+            f32 w = floor_f(layout->font->em * 0.3f);
+            draw_solid(list, line->rtl ? x - w : x, y0, line->rtl ? x : x + w, y1, color, clip);
+        }
+    }
+}
+
+static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_CONTEXT* context, const UI_BOX* box, f32 scale, UI_RECT scissor) {
+    if (!box->text || box->text_length == 0 || !config->fonts || !config->text_arena) return;
     f32 border = box->style.border_width;
     const UI_EDGES* pad = &box->layout.padding;
     f32 content_x = (box->rect.x + border + pad->left) * scale;
@@ -238,31 +321,27 @@ static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI
     // Keep button text inside the button box so narrow buttons never bleed outside.
     UI_RECT clip = scissor;
     if (box->role == UI_ROLE_BUTTON) {
-        UI_RECT br = rect_scale(box->rect, scale);
-        f32 cx0 = br.x > scissor.x ? br.x : scissor.x, cy0 = br.y > scissor.y ? br.y : scissor.y;
-        f32 cx1 = br.x + br.w < scissor.x + scissor.w ? br.x + br.w : scissor.x + scissor.w;
-        f32 cy1 = br.y + br.h < scissor.y + scissor.h ? br.y + br.h : scissor.y + scissor.h;
-        if (cx1 <= cx0 || cy1 <= cy0) return;
-        clip = (UI_RECT){floor_f(cx0), floor_f(cy0), ceil_f(cx1) - floor_f(cx0), ceil_f(cy1) - floor_f(cy0)};
+        clip = rect_round_out(rect_intersect(rect_scale(box->rect, scale), scissor));
+        if (clip.w <= 0.0f || clip.h <= 0.0f) return;
     }
 
     LINEAR_ALLOCATOR* arena = config->text_arena;
     u64 mark = arena->allocated;
     UI_TEXT_LAYOUT layout;
-    if (ui_text_layout_compute(font, box->text, box->text_length, content_w > 0.0f ? content_w : 0.001f, arena, &layout)) {
-        draw_layout_glyphs(list, arena, &layout, content_w, content_x, content_y, text_color(box), clip);
+    UI_TEXT_DESC desc = ui_box_text_desc(box);
+    if (ui_text_box_layout(config->fonts, &desc, box->style.text_align, scale, content_w > 0.0f ? content_w : 0.001f, arena, &layout)) {
+        if ((box->flags & UI_BOX_FLAG_SELECTABLE) && box->id != UI_ID_NONE && context->focused_id == box->id) {
+            draw_selection(list, &layout, &context->focus_edit, content_w, content_x, content_y, text_color(box), clip);
+        }
+        draw_layout_glyphs(list, arena, &layout, box->runs, content_w, content_x, content_y, text_color(box), clip);
     }
     arena->allocated = mark;
 }
 
-
-// One line, scrolled inside the content box so the caret stays in view. The focused input also
-// gets its selection and a blinking caret; its scroll is kept in the context for the next frame.
+// One line scrolled sideways, or several scrolled up and down, so that the caret stays in view. The
+// focused input also gets its selection and a blinking caret.
 static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI_CONTEXT* context, const UI_BOX* box, f32 scale, UI_RECT scissor) {
-    if (!config->font_for_size || !config->text_arena) return;
-    UI_FONT* font = config->font_for_size(config->font_user_data, box->style.font_size * scale);
-    if (!font) return;
-
+    if (!config->fonts || !config->text_arena) return;
     f32 border = box->style.border_width;
     const UI_EDGES* pad = &box->layout.padding;
     f32 content_x = (box->rect.x + border + pad->left) * scale;
@@ -271,62 +350,58 @@ static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI
     f32 content_h = (box->rect.h - border * 2.0f - pad->top - pad->bottom) * scale;
     if (content_w <= 0.0f || content_h <= 0.0f) return;
     // Text doesn't spill into the padding: clip to the content box (whole pixels).
-    UI_RECT content = {floor_f(content_x), floor_f(content_y), 0.0f, 0.0f};
-    content.w = ceil_f(content_x + content_w) - content.x;
-    content.h = ceil_f(content_y + content_h) - content.y;
-    f32 cx0 = content.x > scissor.x ? content.x : scissor.x, cy0 = content.y > scissor.y ? content.y : scissor.y;
-    f32 cx1 = content.x + content.w < scissor.x + scissor.w ? content.x + content.w : scissor.x + scissor.w;
-    f32 cy1 = content.y + content.h < scissor.y + scissor.h ? content.y + content.h : scissor.y + scissor.h;
-    if (cx1 <= cx0 || cy1 <= cy0) return;
-    UI_RECT clip = {cx0, cy0, cx1 - cx0, cy1 - cy0};
+    UI_RECT content = rect_round_out((UI_RECT){content_x, content_y, content_w, content_h});
+    UI_RECT clip = rect_intersect(content, scissor);
+    if (clip.w <= 0.0f || clip.h <= 0.0f) return;
 
+    b8 multiline = (box->flags & UI_BOX_FLAG_MULTILINE) != 0;
+    b8 focused = box->id != UI_ID_NONE && box->id == context->focused_id;
     LINEAR_ALLOCATOR* arena = config->text_arena;
     u64 mark = arena->allocated;
     UI_TEXT_LAYOUT layout;
-    if (!ui_text_layout_compute(font, box->text ? box->text : "", box->text_length, 0.0f, arena, &layout)) {
+    UI_TEXT_DESC desc = ui_box_text_desc(box);
+    if (!ui_text_box_layout(config->fonts, &desc, multiline ? box->style.text_align : UI_TEXT_ALIGN_START, scale, multiline ? content_w : 0.0f, arena, &layout)) {
         arena->allocated = mark;
         return;
     }
 
-    b8 focused = box->id != UI_ID_NONE && box->id == context->focused_id;
-    f32 scroll = focused ? context->focus_scroll * scale : 0.0f;
-    f32 left;
-    f32 container = ui_text_layout_scroll_window(&layout, content_w, &scroll, &left);
-    f32 caret_x = 0.0f;
-    if (focused) {
-        caret_x = ui_text_layout_caret_x(&layout, container, context->focus_edit.cursor);
-        ui_text_layout_scroll_to_caret(&layout, content_w, caret_x, &scroll);
+    f32 left = 0.0f, container = content_w, caret_x = 0.0f;
+    u32 caret_line = 0;
+    // What an input method is composing is in the text here, after the caret.
+    u32 cursor = context->focus_edit.cursor;
+    b8 composing = focused && context->composition_length && box->run_count;
+    if (composing) cursor += context->composition_cursor;
+    if (focused) caret_line = ui_text_layout_line_at(&layout, cursor);
+    if (!multiline) {
+        f32 scroll = focused ? context->focus_scroll * scale : 0.0f;
         container = ui_text_layout_scroll_window(&layout, content_w, &scroll, &left);
-        context->focus_scroll = scroll / scale;
+        if (focused) {
+            caret_x = ui_text_layout_caret_x(&layout, container, cursor);
+            ui_text_layout_scroll_to_caret(&layout, content_w, caret_x, &scroll);
+            container = ui_text_layout_scroll_window(&layout, content_w, &scroll, &left);
+            context->focus_scroll = scroll / scale;
+        }
+    } else if (focused) {
+        caret_x = ui_text_layout_caret_x(&layout, container, cursor);
     }
     f32 origin_x = content_x - left;
-    // Centre the line in the content box.
-    f32 origin_y = content_y + (content_h - layout.line_height) * 0.5f;
+    f32 origin_y = multiline ? content_y - box->scroll[UI_AXIS_Y] * scale : content_y + (content_h - layout.height) * 0.5f;  // one line is centred
     Vector4 color = text_color(box);
 
-    if (focused) {
-        u32 start, end;
-        if (ui_text_edit_selection(&context->focus_edit, &start, &end)) {
-            f32 spans[16];
-            u32 span_count = ui_text_layout_selection_spans(&layout, container, start, end, spans, 8);
-            Vector4 selection = {{{color.r, color.g, color.b, color.a * 0.3f}}};
-            for (u32 i = 0; i < span_count; ++i) {
-                draw_solid(list, floor_f(origin_x + spans[i * 2] + 0.5f), floor_f(origin_y + 0.5f), floor_f(origin_x + spans[i * 2 + 1] + 0.5f),
-                           floor_f(origin_y + layout.line_height + 0.5f), selection, clip);
-            }
-        }
-    }
+    if (focused && !composing) draw_selection(list, &layout, &context->focus_edit, container, origin_x, origin_y, color, clip);
+    draw_layout_glyphs(list, arena, &layout, box->runs, container, origin_x, origin_y, color, clip);
 
-    draw_layout_glyphs(list, arena, &layout, container, origin_x, origin_y, color, clip);
-
-    f32 blink = context->caret_time - (f32)(i32)(context->caret_time / UI_CARET_BLINK_PERIOD) * UI_CARET_BLINK_PERIOD;
-    if (focused && blink < UI_CARET_BLINK_PERIOD * 0.5f) {
+    if (focused && layout.line_count) {
+        const UI_TEXT_LINE* line = &layout.lines[caret_line];
         f32 width = floor_f(scale + 0.5f);
         width = width < 1.0f ? 1.0f : width;
         f32 x = floor_f(origin_x + caret_x + 0.5f);
         // Keep a caret at the very end inside the box.
         if (x + width > content.x + content.w) x = content.x + content.w - width;
-        draw_solid(list, x, floor_f(origin_y + 0.5f), x + width, floor_f(origin_y + layout.line_height + 0.5f), color, clip);
+        f32 y0 = floor_f(origin_y + line->y + 0.5f), y1 = floor_f(origin_y + line->y + line->height + 0.5f);
+        context->caret_rect = (UI_RECT){x / scale, y0 / scale, width / scale, (y1 - y0) / scale};
+        f32 blink = context->caret_time - (f32)(i32)(context->caret_time / UI_CARET_BLINK_PERIOD) * UI_CARET_BLINK_PERIOD;
+        if (!(box->flags & UI_BOX_FLAG_READ_ONLY) && blink < UI_CARET_BLINK_PERIOD * 0.5f) draw_solid(list, x, y0, x + width, y1, color, clip);
     }
     arena->allocated = mark;
 }
@@ -387,24 +462,20 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
         }
     }
     // Label text to the right of indicator
-    if (box->text && box->text_length > 0 && config->font_for_size && config->text_arena) {
-        UI_FONT* font = config->font_for_size(config->font_user_data, font_size * scale);
-        if (font) {
+    if (box->text && box->text_length > 0 && config->fonts && config->text_arena) {
+        {
             f32 gap = 8.0f * scale;
             f32 tx = x0 + indicator + gap;
             f32 tw = (box->rect.x + box->rect.w - box->style.border_width - box->layout.padding.right) * scale - tx;
             if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) tw += 4.0f * scale;
-            UI_RECT br = rect_scale(box->rect, scale);
-            f32 cx0 = br.x > scissor.x ? br.x : scissor.x, cy0 = br.y > scissor.y ? br.y : scissor.y;
-            f32 cx1 = br.x + br.w < scissor.x + scissor.w ? br.x + br.w : scissor.x + scissor.w;
-            f32 cy1 = br.y + br.h < scissor.y + scissor.h ? br.y + br.h : scissor.y + scissor.h;
-            UI_RECT clip = {floor_f(cx0), floor_f(cy0), ceil_f(cx1) - floor_f(cx0), ceil_f(cy1) - floor_f(cy0)};
+            UI_RECT clip = rect_round_out(rect_intersect(rect_scale(box->rect, scale), scissor));
+            UI_TEXT_DESC desc = ui_box_text_desc(box);
             LINEAR_ALLOCATOR* arena = config->text_arena;
             u64 mark = arena->allocated;
             UI_TEXT_LAYOUT layout;
-            if (cx1 > cx0 && cy1 > cy0 && ui_text_layout_compute(font, box->text, box->text_length, tw > 0.0f ? tw : 0.001f, arena, &layout)) {
+            if (clip.w > 0.0f && clip.h > 0.0f && ui_text_box_layout(config->fonts, &desc, UI_TEXT_ALIGN_START, scale, tw > 0.0f ? tw : 0.001f, arena, &layout)) {
                 f32 ty = box->rect.y * scale + border + pad_t + (content_h - layout.height) * 0.5f;
-                draw_layout_glyphs(list, arena, &layout, tw, tx, ty, text_color(box), clip);
+                draw_layout_glyphs(list, arena, &layout, 0, tw, tx, ty, text_color(box), clip);
             }
             arena->allocated = mark;
         }
@@ -612,14 +683,13 @@ static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const 
                 v[3].color = c->color2;
             } break;
             case UI_PAINT_TEXT: {
-                if (!paint->text || c->text_length == 0 || !config->font_for_size || !config->text_arena) break;
-                UI_FONT* font = config->font_for_size(config->font_user_data, c->thickness * scale);
-                if (!font) break;
+                if (!paint->text || c->text_length == 0 || !config->fonts || !config->text_arena) break;
                 LINEAR_ALLOCATOR* arena = config->text_arena;
                 u64 mark = arena->allocated;
                 UI_TEXT_LAYOUT layout;
-                if (ui_text_layout_compute(font, paint->text + c->text_offset, c->text_length, 0.0f, arena, &layout)) {
-                    draw_layout_glyphs(list, arena, &layout, layout.width, ox + c->p[0] * scale, oy + c->p[1] * scale, c->color, clip);
+                UI_TEXT_DESC desc = {.text = paint->text + c->text_offset, .length = c->text_length, .font_size = c->thickness};
+                if (ui_text_box_layout(config->fonts, &desc, UI_TEXT_ALIGN_START, scale, 0.0f, arena, &layout)) {
+                    draw_layout_glyphs(list, arena, &layout, 0, layout.width, ox + c->p[0] * scale, oy + c->p[1] * scale, c->color, clip);
                 }
                 arena->allocated = mark;
             } break;
@@ -660,7 +730,7 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
             if (box->role == UI_ROLE_TEXT_INPUT) {
                 draw_text_input(list, config, context, box, scale, scissor);
             } else {
-                draw_text(list, config, box, scale, scissor);
+                draw_text(list, config, context, box, scale, scissor);
             }
         }
         draw_scrollbar(list, context, box, scale, scissor);

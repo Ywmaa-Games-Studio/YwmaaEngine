@@ -26,12 +26,8 @@ typedef struct UI_DRAW_LIST {
     b8 overflowed;  // more quads than capacity this frame; the rest were dropped
 } UI_DRAW_LIST;
 
-// The font to draw a box's text with, for its style.font_size.
-typedef UI_FONT* (*PFN_ui_font_for_size)(void* user_data, f32 font_size);
-
 typedef struct UI_DRAW_CONFIG {
-    PFN_ui_font_for_size font_for_size;
-    void* font_user_data;
+    struct UI_FONTS* fonts;  // 0: no text
     struct LINEAR_ALLOCATOR* text_arena;  // scratch for text layout; left as it was found
     f32 viewport_width, viewport_height;  // framebuffer pixels
     // Framebuffer pixels per UI unit (device pixel ratio). Layout is in UI units; vertices,

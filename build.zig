@@ -77,7 +77,7 @@ pub fn build(b: *std.Build) !void {
     var unused_assets = std.array_list.Managed([]const u8).init(b.allocator);
     if (!ui_ywmaa) try unused_assets.appendSlice(&.{ "shader.builtin.uibox.shadercfg", "uibox_shader.wgsl" });
     if (!ui_imgui) try unused_assets.appendSlice(&.{ "shader.builtin.uimesh.shadercfg", "uimesh_shader.wgsl" });
-    if (!ui_ywmaa and !ui_imgui) try unused_assets.appendSlice(&.{ ".fontcfg", ".ttf", ".ttc", ".fnt", ".ybf" });
+    if (!ui_ywmaa and !ui_imgui) try unused_assets.appendSlice(&.{ ".fontcfg", ".ttf", ".ttc", ".fnt" });
 
     if (is_android) {
         std.debug.print("Building for Android...\n", .{});

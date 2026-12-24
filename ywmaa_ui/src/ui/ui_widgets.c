@@ -2,6 +2,11 @@
 #include "ui_text_edit.h"
 #include "core/ystring.h"
 
+// Windows and panels that fit themselves to the space below them stay at least this high.
+#define UI_FIT_MIN_HEIGHT 120.0f
+// Keeps content clear of the scrollbar.
+#define UI_SCROLLBAR_PADDING 16.0f
+
 UI_THEME ui_theme_default_dark(void) {
     return (UI_THEME){
         .panel_background = {{{0.11f, 0.12f, 0.14f, 0.94f}}},
@@ -198,153 +203,6 @@ b8 ui_button(const char* label) {
     ui_box_text_set_n(box, label, ui_label_display_length(label));
     return signal.clicked;
 }
-//START Text input
-static u32 buffer_length(const char* buffer, u32 capacity) {
-    u32 length = 0;
-    while (length + 1 < capacity && buffer[length]) length++;
-    return length;
-}
-
-// Puts the caret at the pointer.
-static u32 text_input_hit(UI_CONTEXT* context, const UI_BOX* box, const UI_TEXT_EDIT_BUFFER* edit, f32 scroll) {
-    if (!context->config.text_hit) return edit->length;
-    f32 border = box->style.border_width;
-    f32 content_left = box->rect.x + border + box->layout.padding.left;
-    f32 content_width = box->rect.w - border * 2.0f - box->layout.padding.left - box->layout.padding.right;
-    return context->config.text_hit(context->config.platform_user_data, edit->text, edit->length, box->style.font_size,
-                                     content_width, scroll, context->pointer.position.x - content_left);
-}
-
-static void text_input_copy(UI_CONTEXT* context, const UI_TEXT_EDIT_BUFFER* edit, const UI_TEXT_EDIT_STATE* state) {
-    u32 start, end;
-    if (!ui_text_edit_selection(state, &start, &end) || !context->config.clipboard_set) return;
-    context->config.clipboard_set(context->config.platform_user_data, edit->text + start, end - start);
-}
-
-// Applies this frame's keys. Returns E_UI_TEXT_INPUT_RESULT flags.
-static u32 text_input_keys(UI_CONTEXT* context, UI_BOX* box, UI_TEXT_EDIT_BUFFER* edit, UI_TEXT_EDIT_STATE* state) {
-    u32 result = 0;
-    u32 count;
-    const UI_KEY_EVENT* events = ui_key_events_get(&count);
-    for (u32 i = 0; i < count && context->focused_id == box->id; ++i) {
-        const UI_KEY_EVENT* event = &events[i];
-        UI_TEXT_EDIT_STATE before = *state;
-        b8 changed = false;
-        if (event->type == UI_KEY_EVENT_CHAR) {
-            char bytes[4];
-            u32 cp = event->codepoint, n;
-            if (cp < 0x80) bytes[0] = (char)cp, n = 1;
-            else if (cp < 0x800) bytes[0] = (char)(0xC0 | (cp >> 6)), bytes[1] = (char)(0x80 | (cp & 0x3F)), n = 2;
-            else if (cp < 0x10000) bytes[0] = (char)(0xE0 | (cp >> 12)), bytes[1] = (char)(0x80 | ((cp >> 6) & 0x3F)), bytes[2] = (char)(0x80 | (cp & 0x3F)), n = 3;
-            else bytes[0] = (char)(0xF0 | (cp >> 18)), bytes[1] = (char)(0x80 | ((cp >> 12) & 0x3F)), bytes[2] = (char)(0x80 | ((cp >> 6) & 0x3F)), bytes[3] = (char)(0x80 | (cp & 0x3F)), n = 4;
-            changed = ui_text_edit_insert(edit, state, bytes, n);
-        } else if (event->type == UI_KEY_EVENT_PASTE) {
-            changed = ui_text_edit_insert(edit, state, ui_key_event_text(event), event->text_length);
-        } else if (event->type == UI_KEY_EVENT_REPLACE) {
-            const char* text = ui_key_event_text(event);
-            b8 same = event->text_length == edit->length;
-            for (u32 b = 0; same && b < edit->length; ++b) same = text[b] == edit->text[b];
-            if (!same) {
-                ui_text_edit_select_all(edit, state);
-                ui_text_edit_delete(edit, state, UI_TEXT_MOVE_PREVIOUS);
-                ui_text_edit_insert(edit, state, text, event->text_length);
-                changed = true;
-            }
-        } else if (event->type == UI_KEY_EVENT_KEY) {
-            b8 shift = (event->modifiers & UI_MODIFIER_SHIFT) != 0;
-            b8 word = (event->modifiers & UI_MODIFIER_WORD) != 0;
-            b8 shortcut = (event->modifiers & UI_MODIFIER_SHORTCUT) != 0;
-            switch (event->key) {
-                case UI_KEY_LEFT:
-                case UI_KEY_RIGHT: {
-                    // Arrows go the way they point: in a right-to-left field, Left moves forward.
-                    b8 forward = (event->key == UI_KEY_RIGHT) != ui_text_edit_is_rtl(edit);
-                    E_UI_TEXT_MOVE move = forward ? (word ? UI_TEXT_MOVE_WORD_NEXT : UI_TEXT_MOVE_NEXT)
-                                                  : (word ? UI_TEXT_MOVE_WORD_PREVIOUS : UI_TEXT_MOVE_PREVIOUS);
-                    ui_text_edit_move(edit, state, move, shift);
-                } break;
-                case UI_KEY_UP:
-                case UI_KEY_HOME: ui_text_edit_move(edit, state, UI_TEXT_MOVE_START, shift); break;
-                case UI_KEY_DOWN:
-                case UI_KEY_END: ui_text_edit_move(edit, state, UI_TEXT_MOVE_END, shift); break;
-                case UI_KEY_BACKSPACE: changed = ui_text_edit_delete(edit, state, word ? UI_TEXT_MOVE_WORD_PREVIOUS : UI_TEXT_MOVE_PREVIOUS); break;
-                case UI_KEY_DELETE: changed = ui_text_edit_delete(edit, state, word ? UI_TEXT_MOVE_WORD_NEXT : UI_TEXT_MOVE_NEXT); break;
-                case UI_KEY_ENTER: result |= UI_TEXT_INPUT_SUBMITTED; break;
-                case UI_KEY_ESCAPE: ui_focus_set(UI_ID_NONE); break;
-                case UI_KEY_A:
-                    if (shortcut) ui_text_edit_select_all(edit, state);
-                    break;
-                case UI_KEY_C:
-                    if (shortcut) text_input_copy(context, edit, state);
-                    break;
-                case UI_KEY_X:
-                    if (shortcut) {
-                        text_input_copy(context, edit, state);
-                        u32 start, end;
-                        if (ui_text_edit_selection(state, &start, &end)) changed = ui_text_edit_delete(edit, state, UI_TEXT_MOVE_PREVIOUS);
-                    }
-                    break;
-                case UI_KEY_V:
-                    if (shortcut && context->config.clipboard_request) context->config.clipboard_request(context->config.platform_user_data);
-                    break;
-                default: break;
-            }
-        }
-        if (changed) result |= UI_TEXT_INPUT_CHANGED;
-        if (changed || state->cursor != before.cursor || state->anchor != before.anchor) context->caret_time = 0.0f;
-    }
-    return result;
-}
-
-u32 ui_text_input(const char* label, char* buffer, u32 capacity) {
-    theme_ensure();
-    UI_CONTEXT* context = ui_context_get_current();
-    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
-    if (!context || !box || box->id == UI_ID_NONE || !buffer || capacity == 0) return 0;
-    UI_SIGNAL signal = ui_box_signal(box);
-
-    box->role = UI_ROLE_TEXT_INPUT;
-    box->size[UI_AXIS_X] = UI_GROW(1);
-    box->layout.padding = (UI_EDGES){g_theme.padding * 0.75f, g_theme.padding * 0.5f, g_theme.padding * 0.75f, g_theme.padding * 0.5f};
-    box->style.background = g_theme.input;
-    box->style.border_width = g_theme.border_width;
-    box->style.corner_radius = g_theme.corner_radius;
-    box->style.text_color = g_theme.text;
-    box->style.font_size = g_theme.font_size;
-
-    buffer[capacity - 1] = 0;
-    UI_TEXT_EDIT_BUFFER edit = {buffer, buffer_length(buffer, capacity), capacity};
-    u32 result = 0;
-
-    // A press focuses the field and puts the caret there; dragging selects.
-    if (signal.press_started) {
-        b8 was_focused = context->focused_id == box->id;
-        u32 offset = text_input_hit(context, box, &edit, was_focused ? context->focus_scroll : 0.0f);
-        ui_focus_set(box->id);
-        ui_text_edit_set_cursor(&edit, &context->focus_edit, offset, false);
-        context->caret_time = 0.0f;
-    } else if (signal.pressed && context->focused_id == box->id) {
-        u32 offset = text_input_hit(context, box, &edit, context->focus_scroll);
-        if (offset != context->focus_edit.cursor) {
-            ui_text_edit_set_cursor(&edit, &context->focus_edit, offset, true);
-            context->caret_time = 0.0f;
-        }
-    }
-
-    if (context->focused_id == box->id) {
-        ui_text_edit_clamp(&edit, &context->focus_edit);  // the app may have changed the text
-        result = text_input_keys(context, box, &edit, &context->focus_edit);
-        if (result & UI_TEXT_INPUT_CHANGED) ui_edit_begin(box->id);
-        if ((result & UI_TEXT_INPUT_SUBMITTED) && ui_edit_is_active(box->id)) ui_edit_commit(box->id);
-    } else if (ui_edit_is_active(box->id)) {
-        ui_edit_commit(box->id);
-    }
-    box->style.border_color = context->focused_id == box->id ? g_theme.input_border_focus : g_theme.input_border;
-    ui_box_text_set_n(box, buffer, edit.length);
-    return result;
-}
-//END Text input
-
 //START Controls
 b8 ui_checkbox(const char* label, b8* value) {
     theme_ensure();
@@ -440,9 +298,71 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
     return changed;
 }
 
+void ui_scrollbar_update(UI_BOX* box) {
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!context) return;
+    // Retained scrollbar drag with pointer capture so dragging stays locked even if the cursor
+    // drifts horizontally outside the scrollbar strip. Stored per UI_CONTEXT.
+    f32 border = box->style.border_width;
+    f32 inner_h = box->rect.h - border * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
+    f32 max_scroll = box->content_size[UI_AXIS_Y] > inner_h ? box->content_size[UI_AXIS_Y] - inner_h : 0.0f;
+    f32 track_y0 = box->rect.y + border + 2.0f;
+    f32 track_y1 = box->rect.y + box->rect.h - border - 2.0f;
+    f32 track_h = track_y1 - track_y0;
+    if (!context->pointer_down) {
+        if (context->scrollbar_drag_id == box->id) context->scrollbar_drag_id = UI_ID_NONE;
+    } else if (max_scroll > 0.0f && track_h > 0.0f && inner_h > 0.0f) {
+        f32 thumb_h = track_h * (inner_h / box->content_size[UI_AXIS_Y]);
+        if (thumb_h < 24.0f) thumb_h = 24.0f;
+        if (thumb_h > track_h) thumb_h = track_h;
+        f32 travel = track_h - thumb_h;
+
+        if (context->scrollbar_drag_id == UI_ID_NONE && context->press_started) {
+            f32 bar_left = box->rect.x + box->rect.w - 14.0f;
+            if (context->pointer.position.x >= bar_left &&
+                context->pointer.position.x <= box->rect.x + box->rect.w &&
+                context->pointer.position.y >= box->rect.y &&
+                context->pointer.position.y <= box->rect.y + box->rect.h) {
+                f32 cur_t = box->scroll[UI_AXIS_Y] / max_scroll;
+                cur_t = cur_t < 0.0f ? 0.0f : (cur_t > 1.0f ? 1.0f : cur_t);
+                f32 thumb_y0 = track_y0 + travel * cur_t;
+                context->scrollbar_drag_id = box->id;
+                ui_capture_set(box->id);
+                if (context->pointer.position.y >= thumb_y0 && context->pointer.position.y <= thumb_y0 + thumb_h) {
+                    context->scrollbar_grab_offset = context->pointer.position.y - thumb_y0;
+                } else {
+                    context->scrollbar_grab_offset = thumb_h * 0.5f;
+                }
+            }
+        }
+
+        if (context->scrollbar_drag_id == box->id) {
+            ui_capture_set(box->id);
+            f32 t = travel > 0.0f ? (context->pointer.position.y - track_y0 - context->scrollbar_grab_offset) / travel : 0.0f;
+            t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+            box->scroll[UI_AXIS_Y] = t * max_scroll;
+        }
+    }
+}
+
+// The height between top and the bottom of the window, without the safe area.
+static f32 height_below(f32 top) {
+    const UI_BOX* root = ui_box_root();
+    if (!root) return 0.0f;
+    f32 height = root->size[UI_AXIS_Y].value - root->layout.padding.top - root->layout.padding.bottom - (top > 0.0f ? top : 0.0f) - g_theme.gap;
+    return height > UI_FIT_MIN_HEIGHT ? height : UI_FIT_MIN_HEIGHT;
+}
+
+void ui_scroll_to_fit(UI_BOX* box) {
+    if (!box) return;
+    box->flags |= UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP;
+    box->size[UI_AXIS_Y].max = height_below(box->layout.float_offset.y);
+    if (box->layout.padding.right < UI_SCROLLBAR_PADDING) box->layout.padding.right = UI_SCROLLBAR_PADDING;
+    if (!ui_in_html_scope()) ui_scrollbar_update(box);
+}
+
 UI_BOX* ui_scroll_begin(const char* label, f32 height) {
     theme_ensure();
-    UI_CONTEXT* context = ui_context_get_current();
     UI_BOX* box = ui_box_begin(label, UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
     if (!box) return 0;
     box->layout.axis = UI_AXIS_Y;
@@ -451,50 +371,7 @@ UI_BOX* ui_scroll_begin(const char* label, f32 height) {
     box->size[UI_AXIS_X] = UI_GROW(1);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
 
-    // Retained scrollbar drag with pointer capture so dragging stays locked even if the cursor
-    // drifts horizontally outside the scrollbar strip. Stored per UI_CONTEXT.
-    if (context) {
-        f32 border = box->style.border_width;
-        f32 inner_h = box->rect.h - border * 2.0f - box->layout.padding.top - box->layout.padding.bottom;
-        f32 max_scroll = box->content_size[UI_AXIS_Y] > inner_h ? box->content_size[UI_AXIS_Y] - inner_h : 0.0f;
-        f32 track_y0 = box->rect.y + border + 2.0f;
-        f32 track_y1 = box->rect.y + box->rect.h - border - 2.0f;
-        f32 track_h = track_y1 - track_y0;
-        if (!context->pointer_down) {
-            if (context->scrollbar_drag_id == box->id) context->scrollbar_drag_id = UI_ID_NONE;
-        } else if (max_scroll > 0.0f && track_h > 0.0f && inner_h > 0.0f) {
-            f32 thumb_h = track_h * (inner_h / box->content_size[UI_AXIS_Y]);
-            if (thumb_h < 24.0f) thumb_h = 24.0f;
-            if (thumb_h > track_h) thumb_h = track_h;
-            f32 travel = track_h - thumb_h;
-
-            if (context->scrollbar_drag_id == UI_ID_NONE && context->press_started) {
-                f32 bar_left = box->rect.x + box->rect.w - 14.0f;
-                if (context->pointer.position.x >= bar_left &&
-                    context->pointer.position.x <= box->rect.x + box->rect.w &&
-                    context->pointer.position.y >= box->rect.y &&
-                    context->pointer.position.y <= box->rect.y + box->rect.h) {
-                    f32 cur_t = box->scroll[UI_AXIS_Y] / max_scroll;
-                    cur_t = cur_t < 0.0f ? 0.0f : (cur_t > 1.0f ? 1.0f : cur_t);
-                    f32 thumb_y0 = track_y0 + travel * cur_t;
-                    context->scrollbar_drag_id = box->id;
-                    ui_capture_set(box->id);
-                    if (context->pointer.position.y >= thumb_y0 && context->pointer.position.y <= thumb_y0 + thumb_h) {
-                        context->scrollbar_grab_offset = context->pointer.position.y - thumb_y0;
-                    } else {
-                        context->scrollbar_grab_offset = thumb_h * 0.5f;
-                    }
-                }
-            }
-
-            if (context->scrollbar_drag_id == box->id) {
-                ui_capture_set(box->id);
-                f32 t = travel > 0.0f ? (context->pointer.position.y - track_y0 - context->scrollbar_grab_offset) / travel : 0.0f;
-                t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-                box->scroll[UI_AXIS_Y] = t * max_scroll;
-            }
-        }
-    }
+    ui_scrollbar_update(box);
     return box;
 }
 
@@ -672,9 +549,10 @@ static void pointer_text(const char* label, const char* text) {
     if (root && context->config.measure_text) {
         void* user_data = context->config.measure_user_data;
         u32 length = (u32)string_length(text);
-        f32 w = context->config.measure_text(user_data, text, length, font_size, 0.0f).x + inset_x;
+        UI_TEXT_DESC desc = {.text = text, .length = length, .font_size = font_size};
+        f32 w = context->config.measure_text(user_data, &desc, 0.0f).x + inset_x;
         if (w > max_width) w = max_width;
-        f32 h = context->config.measure_text(user_data, text, length, font_size, w - inset_x).y + inset_y;
+        f32 h = context->config.measure_text(user_data, &desc, w - inset_x).y + inset_y;
         if (x + w > root->rect.w) x = root->rect.w - w;
         if (y + h > root->rect.h) y = pointer.y - h - 4.0f;  // no room below: above the pointer
         if (x < 0.0f) x = 0.0f;
@@ -929,13 +807,18 @@ b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open
         }
     }
 
-    UI_BOX* body = ui_box_begin("##body", 0);
+    win->size[UI_AXIS_Y].max = height_below(win->layout.float_offset.y);
+
+    // Scrolls when the window has no room for it.
+    UI_BOX* body = ui_box_begin("##body", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
     if (body) {
         body->layout.axis = UI_AXIS_Y;
         body->layout.gap = g_theme.gap;
         body->layout.padding = UI_EDGES_ALL(g_theme.padding);
+        if (body->layout.padding.right < UI_SCROLLBAR_PADDING) body->layout.padding.right = UI_SCROLLBAR_PADDING;
         body->size[UI_AXIS_X] = UI_GROW(1);
         if (size && size->y > 0.0f) body->size[UI_AXIS_Y] = UI_GROW(1);
+        if (!ui_in_html_scope()) ui_scrollbar_update(body);
     }
     return true;
 }

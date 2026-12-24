@@ -21,6 +21,7 @@
 
 #include "ui_types.h"
 #include "ui_text_edit.h"
+#include "ui_text_history.h"
 #include "memory/linear_allocator.h"
 
 #define UI_MAX_DEPTH 64
@@ -36,11 +37,11 @@ typedef struct UI_CONFIG {
     void* measure_user_data;
     // What UI_BACKEND_AUTO means. AUTO here means RENDERED.
     E_UI_BACKEND default_backend;
-    // Text inputs: caret placement from a click, and the clipboard. Any may be 0.
-    PFN_ui_text_hit text_hit;
+    // Text inputs: caret positions, and the clipboard. Any may be 0.
+    PFN_ui_text_query text_query;
     PFN_ui_clipboard_set clipboard_set;
     PFN_ui_clipboard_request clipboard_request;
-    void* platform_user_data;  // for text_hit and the clipboard
+    void* platform_user_data;  // for text_query and the clipboard
     u32 paste_capacity;        // bytes of pasted text per frame; 0 = 64 KiB
 } UI_CONFIG;
 
@@ -57,7 +58,7 @@ typedef struct UI_EXTERNAL_EXTRA_CLICK {
     UI_ID id;
     E_UI_EXTRA_CLICK kind;
 } UI_EXTERNAL_EXTRA_CLICK;
-#define UI_MAX_KEY_EVENTS 64
+#define UI_MAX_KEY_EVENTS 1024
 #define UI_MAX_NAV_ACTIONS 16
 #define UI_MAX_POPUPS 8
 
@@ -102,6 +103,23 @@ typedef struct UI_ID_MAP {
     u32 capacity;  // power of two
 } UI_ID_MAP;
 
+#define UI_MAX_COMPOSITION 512  // bytes
+#define UI_NUMBER_TEXT_CAPACITY 48
+
+// Composed text of a field that lost focus: it is inserted when the field is built.
+typedef struct UI_COMPOSITION_LEFT {
+    UI_ID id;
+    u32 cursor, length;
+    char text[UI_MAX_COMPOSITION];
+} UI_COMPOSITION_LEFT;
+
+// What is being typed in a number input. It becomes the number once it is entered.
+typedef struct UI_NUMBER_EDIT {
+    UI_ID id;
+    b8 is_cancelled;
+    char text[UI_NUMBER_TEXT_CAPACITY];
+} UI_NUMBER_EDIT;
+
 typedef struct UI_CONTEXT {
     UI_CONFIG config;
 
@@ -115,6 +133,7 @@ typedef struct UI_CONTEXT {
     u64 frame_index;
     b8 in_frame;
     u32 root;
+    UI_EDGES safe_area;
     // Parent of the HTML panels. Engine layout, drawing and hit-testing never see this tree;
     // the HTML backend (ui_html.h) mirrors it into the DOM.
     u32 html_root;
@@ -138,6 +157,8 @@ typedef struct UI_CONTEXT {
     f64 time;              // seconds of frames so far
     f64 press_time;        // the current press began
     Vector2 press_point;
+    u32 press_count;       // 2 for the second press of a double click, 3 for a triple click
+    UI_ID press_id;        // what it was on
     UI_ID press_menu_id;   // the box whose context menu a long press opens
     b8 long_press_waiting; // a finger is down and may still become a long press
     UI_ID last_click_id;   // for double clicks
@@ -226,7 +247,29 @@ typedef struct UI_CONTEXT {
     // The focused text input's editing state: only one box has it at a time.
     UI_TEXT_EDIT_STATE focus_edit;
     f32 focus_scroll;      // UI units from the text's start edge; kept by drawing
+    UI_RECT caret_rect;    // where the caret was last drawn, UI units
     f32 caret_time;        // seconds since the caret last moved, for blinking
+    b8 caret_has_goal_x;   // moving up and down keeps to this x
+    f32 caret_goal_x;
+    UI_TEXT_HISTORY history;
+    u32 select_unit;       // dragging selects: 1 characters, 2 words, 3 paragraphs
+    u32 select_start, select_end;  // the word or paragraph the selection began with
+    b8 touch_selecting;    // a long press selected a word, and the finger is still down
+    // What an input method (IME) is still composing: shown at the caret, not in the text yet.
+    char composition[UI_MAX_COMPOSITION];
+    u32 composition_length;
+    u32 composition_cursor;
+    UI_COMPOSITION_LEFT composition_left;
+    b8 text_input_cancelled;  // what the input method knows is out of date
+    f32 keyboard_inset;
+    f32 view_shift;        // everything is moved up this far, so that an on-screen keyboard doesn't cover the caret
+    UI_NUMBER_EDIT number_edit;
+    UI_NUMBER_EDIT number_done;  // the last one, if it lost focus to another number input
+    i32 number_steps;            // up and down keys this frame
+    UI_ID number_drag_id;
+    f32 number_drag_origin;
+    f64 number_drag_start;
+    b8 number_dragged;
     //END Keyboard focus
 
     u32 last_box;          // most recently touched box (for ui_tooltip)
@@ -269,6 +312,8 @@ YAPI UI_BOX* ui_box_make(const char* label, u32 flags);
 YAPI void ui_box_text_set(UI_BOX* box, const char* text);
 // The same for the first length bytes of text.
 YAPI void ui_box_text_set_n(UI_BOX* box, const char* text, u32 length);
+// Zeroed memory for this frame, aligned for any type. 0 if there is no room.
+YAPI void* ui_frame_allocate(u64 size);
 // Seconds until the UI looks different without any input: 0 while something animates, the time to the
 // next caret blink while an engine-drawn text input has focus, otherwise UI_FRAME_DELAY_NONE.
 YAPI f32 ui_next_frame_delay(void);
@@ -349,6 +394,19 @@ YAPI void ui_event_char(u32 codepoint);
 YAPI void ui_event_paste(const char* text, u32 length);
 // The focused box's whole text, as edited by a backend that edits it itself (an HTML <input>).
 YAPI void ui_event_text_replace(const char* text, u32 length);
+// What an input method (IME) is composing, for the focused text input: shown underlined at the caret until
+// the finished text comes as characters. cursor is in bytes. Empty: nothing.
+YAPI void ui_event_composition(const char* text, u32 length, u32 cursor);
+// The focused text input, in UI units, for input methods and on-screen keyboards. False if nothing that is
+// drawn by the engine takes text.
+YAPI b8 ui_text_input_request_get(UI_TEXT_INPUT_REQUEST* out_request);
+// True once after what the input method is composing was dropped: it must be told.
+YAPI b8 ui_text_input_cancelled(void);
+// How much of the bottom an on-screen keyboard covers, in UI units. The UI moves up to keep the caret visible.
+YAPI void ui_keyboard_inset_set(f32 inset);
+// Parts of the window's edges without widgets, such as a camera notch. Panels and windows start inside; call
+// it before ui_begin_frame.
+YAPI void ui_safe_area_set(UI_EDGES edges);
 // This frame's keyboard events, in the order they happened.
 YAPI const UI_KEY_EVENT* ui_key_events_get(u32* out_count);
 // The text of a UI_KEY_EVENT_PASTE or UI_KEY_EVENT_REPLACE event.

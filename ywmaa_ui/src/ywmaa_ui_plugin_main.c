@@ -2,6 +2,7 @@
 
 #include "core/logger.h"
 #include "core/ymemory.h"
+#include "core/ystring.h"
 #include "input/input.h"  // key codes only
 #include "memory/linear_allocator.h"
 
@@ -10,7 +11,7 @@
 #include "ui/ui_draw.h"
 #include "ui/ui_font.h"
 #include "ui/ui_html.h"
-#include "ui/ui_text_layout.h"
+#include "ui/ui_text_box.h"
 #include "ui/ui_widgets.h"
 
 #ifdef YPLATFORM_WEB
@@ -28,20 +29,30 @@ EM_JS(int, ui_dom_wants_pointer, (void), {
 })
 #endif
 
-#define UI_SYSTEM_DEFAULT_FONT_SIZE 16.0f
 #define UI_SYSTEM_TEXT_ARENA_SIZE (1024 * 1024)
 #define UI_SYSTEM_HTML_EVENT_WORDS (16 * 1024)  // 64 KiB: room for a long <input> value
+
+#define UI_SYSTEM_MAX_IMAGES 64
+#define UI_SYSTEM_MAX_IMAGE_NAME 128
+
+typedef struct UI_SYSTEM_IMAGE {
+    char name[UI_SYSTEM_MAX_IMAGE_NAME];
+    f32 max_size;
+    UI_TEXTURE texture;  // 0: not loaded, or the renderer was rebuilt
+    b8 failed;           // don't try every frame
+} UI_SYSTEM_IMAGE;
 
 typedef struct UI_SYSTEM_STATE {
     const UI_HOST_API* host;
     UI_SYSTEM_CONFIG config;
-    struct UI_FONT_FACE* font_face;  // 0: text takes no space and isn't drawn
+    struct UI_FONTS* fonts;  // 0: text takes no space and isn't drawn
     UI_CONTEXT context;
     UI_DRAW_LIST draw_list;
     UI_DRAW_COMMAND* commands;  // [draw_list.batch_capacity]
     UI_DRAW_DATA draw_data;
+    UI_SYSTEM_IMAGE images[UI_SYSTEM_MAX_IMAGES];
+    u32 image_count;
     LINEAR_ALLOCATOR text_arena;  // scratch for one text layout at a time
-    void* text_arena_block;
     f32 width, height;  // framebuffer pixels
     f32 scale;          // framebuffer pixels per UI unit
     b8 frame_open;
@@ -54,45 +65,14 @@ typedef struct UI_SYSTEM_STATE {
 static UI_SYSTEM_STATE* state_ptr = 0;
 
 //START Fonts and measuring
-static UI_FONT* font_for_size(void* user_data, f32 font_size) {
+static Vector2 measure_text(void* user_data, const UI_TEXT_DESC* text, f32 max_width) {
     (void)user_data;
-    return ui_font_get(state_ptr->font_face, font_size > 0.0f ? font_size : UI_SYSTEM_DEFAULT_FONT_SIZE);
+    return ui_text_box_measure(state_ptr->fonts, text, state_ptr->scale, max_width, &state_ptr->text_arena);
 }
 
-// Measures with the font ui_draw will draw with (its size in pixels), then converts back to UI
-// units, so layout and drawing agree on where lines break.
-static Vector2 measure_text(void* user_data, const char* text, u32 length, f32 font_size, f32 max_width) {
+static void text_query(void* user_data, UI_TEXT_QUERY* query) {
     (void)user_data;
-    Vector2 size = {{{0.0f, 0.0f}}};
-    f32 scale = state_ptr->scale;
-    UI_FONT* font = font_for_size(0, font_size * scale);
-    if (!font) return size;
-    LINEAR_ALLOCATOR* arena = &state_ptr->text_arena;
-    u64 mark = arena->allocated;
-    UI_TEXT_LAYOUT layout;
-    if (ui_text_layout_compute(font, text, length, max_width > 0.0f ? max_width * scale : max_width, arena, &layout)) {
-        size = (Vector2){{{layout.width / scale, layout.height / scale}}};
-    }
-    arena->allocated = mark;
-    return size;
-}
-// Text input clicks: the caret position under x, laid out as ui_draw lays the input out.
-static u32 text_hit(void* user_data, const char* text, u32 length, f32 font_size, f32 content_width, f32 scroll, f32 x) {
-    (void)user_data;
-    f32 scale = state_ptr->scale;
-    UI_FONT* font = font_for_size(0, font_size * scale);
-    if (!font || !text) return length;
-    LINEAR_ALLOCATOR* arena = &state_ptr->text_arena;
-    u64 mark = arena->allocated;
-    u32 offset = length;
-    UI_TEXT_LAYOUT layout;
-    if (ui_text_layout_compute(font, text, length, 0.0f, arena, &layout)) {
-        f32 s = scroll * scale, left;
-        f32 container = ui_text_layout_scroll_window(&layout, content_width * scale, &s, &left);
-        offset = ui_text_layout_hit(&layout, container, left + x * scale, 0.0f);
-    }
-    arena->allocated = mark;
-    return offset;
+    ui_text_box_query(state_ptr->fonts, query, state_ptr->scale, &state_ptr->text_arena);
 }
 //END Fonts and measuring
 
@@ -129,6 +109,8 @@ static E_UI_KEY ui_key_from(u16 key) {
         case KEY_C: return UI_KEY_C;
         case KEY_V: return UI_KEY_V;
         case KEY_X: return UI_KEY_X;
+        case KEY_Z: return UI_KEY_Z;
+        case KEY_Y: return UI_KEY_Y;
         case KEY_APPS: return UI_KEY_MENU;
         default: return UI_KEY_NONE;
     }
@@ -168,6 +150,71 @@ static void events_apply(const UI_FRAME_INPUT* input) {
 }
 //END Keyboard
 
+u32 ui_system_font_add(const UI_FONT_CONFIG* config) {
+    return state_ptr ? ui_fonts_family_add(state_ptr->fonts, config) : INVALID_ID;
+}
+
+const struct UI_FONTS* ui_system_fonts_get(void) {
+    return state_ptr ? state_ptr->fonts : 0;
+}
+
+//START Images
+// Halves an RGBA image in place. Colors count as much as they are opaque, or edges would get dark.
+static void image_halve(u8* pixels, u32* width, u32* height) {
+    u32 to_width = *width / 2, to_height = *height / 2;
+    for (u32 y = 0; y < to_height; ++y) {
+        for (u32 x = 0; x < to_width; ++x) {
+            const u8* top = pixels + (((u64)y * 2) * *width + x * 2) * 4;
+            const u8* from[4] = {top, top + 4, top + (u64)*width * 4, top + (u64)*width * 4 + 4};
+            u32 alpha = 0, color[3] = {0};
+            for (u32 i = 0; i < 4; ++i) {
+                alpha += from[i][3];
+                for (u32 c = 0; c < 3; ++c) color[c] += (u32)from[i][c] * from[i][3];
+            }
+            u8* to = pixels + ((u64)y * to_width + x) * 4;
+            for (u32 c = 0; c < 3; ++c) to[c] = alpha ? (u8)((color[c] + alpha / 2) / alpha) : 0;
+            to[3] = (u8)((alpha + 2) / 4);
+        }
+    }
+    *width = to_width;
+    *height = to_height;
+}
+
+UI_TEXTURE ui_system_image_get(const char* name, f32 max_size) {
+    UI_SYSTEM_STATE* state = state_ptr;
+    if (!state || !name || !state->host->image_load) return 0;
+    UI_SYSTEM_IMAGE* image = 0;
+    for (u32 i = 0; i < state->image_count && !image; ++i) {
+        if (state->images[i].max_size == max_size && strings_equal(state->images[i].name, name)) image = &state->images[i];
+    }
+    if (!image) {
+        if (state->image_count == UI_SYSTEM_MAX_IMAGES || string_length(name) >= UI_SYSTEM_MAX_IMAGE_NAME) return 0;
+        image = &state->images[state->image_count++];
+        string_ncopy(image->name, name, UI_SYSTEM_MAX_IMAGE_NAME - 1);
+        image->max_size = max_size;
+    }
+    if (image->texture || image->failed) return image->texture;
+    u32 width = 0, height = 0;
+    u8* pixels = state->host->image_load(name, &width, &height);
+    if (pixels) {
+        f32 most = max_size * state->scale;
+        while (most > 0.0f && width >= 2 && height >= 2 && (f32)(width > height ? width : height) * 0.5f >= most) image_halve(pixels, &width, &height);
+        image->texture = state->host->texture_create(width, height, pixels);
+        state->host->free(pixels);
+    }
+    image->failed = !image->texture;
+    if (image->failed) PRINT_WARNING("ywmaa_ui: couldn't load the image '%s'.", name);
+    return image->texture;
+}
+
+static void images_release(UI_SYSTEM_STATE* state) {
+    for (u32 i = 0; i < state->image_count; ++i) {
+        if (state->images[i].texture) state->host->texture_destroy(state->images[i].texture);
+        state->images[i].texture = 0;
+    }
+}
+//END Images
+
 f32 ui_system_scale_get(void) {
     return state_ptr ? state_ptr->scale : 1.0f;
 }
@@ -183,11 +230,10 @@ static void plugin_shutdown(UI_PLUGIN* self) {
     ui_draw_list_destroy(&state->draw_list);
     ui_html_destroy(&state->html);
     ui_context_destroy(&state->context);
-    if (state->text_arena_block) linear_allocator_destroy(&state->text_arena);
-    state->host->free(state->text_arena_block);
+    if (state->text_arena.memory) linear_allocator_destroy(&state->text_arena);
     state->host->free(state->commands);
-    ui_text_layout_shutdown();
-    ui_font_face_destroy(state->font_face);
+    images_release(state);
+    ui_fonts_destroy(state->fonts);
     state_ptr = 0;
     self->state = 0;
     state->host->free(state);
@@ -197,7 +243,7 @@ static b8 state_create(UI_SYSTEM_STATE* state) {
     UI_CONFIG ui_config = {0};
     ui_config.max_boxes = state->config.max_boxes;
     ui_config.measure_text = measure_text;
-    ui_config.text_hit = text_hit;
+    ui_config.text_query = text_query;
     ui_config.clipboard_set = clipboard_set;
     ui_config.clipboard_request = clipboard_request;
 #ifdef YPLATFORM_WEB
@@ -229,14 +275,17 @@ static b8 state_create(UI_SYSTEM_STATE* state) {
     state->html_enabled = true;
 #endif
 
-    if (state->config.font) state->font_face = ui_font_face_create(state->host, state->config.font);
-    state->config.font = 0;  // the caller's string
-    if (!state->font_face) PRINT_WARNING("ywmaa_ui: no font, so the engine-drawn UI shows no text.");
+    // The caller's strings are only used here.
+    state->fonts = ui_fonts_create(state->host);
+    state->html.fonts = state->fonts;
+    UI_FONT_CONFIG default_font = state->config.default_font;
+    if (!default_font.name) default_font.name = state->config.font;
+    b8 has_font = default_font.name && ui_fonts_family_add(state->fonts, &default_font) != INVALID_ID;
+    for (u32 i = 0; i < UI_FONT_MAX_FALLBACKS && state->config.fallback_fonts[i].name; ++i) ui_fonts_fallback_add(state->fonts, &state->config.fallback_fonts[i]);
+    if (!has_font) PRINT_WARNING("ywmaa_ui: no font, so the engine-drawn UI shows no text.");
 
-    state->text_arena_block = state->host->allocate(UI_SYSTEM_TEXT_ARENA_SIZE);
-    if (!state->commands || !state->text_arena_block) return false;
-    linear_allocator_create(UI_SYSTEM_TEXT_ARENA_SIZE, state->text_arena_block, &state->text_arena);
-    return true;
+    linear_allocator_create(UI_SYSTEM_TEXT_ARENA_SIZE, 0, &state->text_arena);
+    return state->commands && state->text_arena.memory;
 }
 
 static b8 plugin_init(UI_PLUGIN* self, const UI_HOST_API* host, const void* config) {
@@ -257,6 +306,7 @@ static b8 plugin_init(UI_PLUGIN* self, const UI_HOST_API* host, const void* conf
 static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame) {
     UI_SYSTEM_STATE* state = self->state;
     ui_context_set_current(&state->context);
+    ui_fonts_frame_begin(state->fonts);
     state->width = frame->width;
     state->height = frame->height;
     f32 scale = state->config.scale > 0.0f ? state->config.scale : frame->scale;
@@ -272,6 +322,11 @@ static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame) {
         input.pointer_count++;
     }
     ui_input_set(&input);
+    if (!state->html_enabled) {
+        ui_event_composition(frame->composition, frame->composition_length, frame->composition_cursor);
+        ui_keyboard_inset_set(frame->keyboard_inset / state->scale);
+    }
+    ui_safe_area_set((UI_EDGES){frame->safe_left / state->scale, frame->safe_top / state->scale, frame->safe_right / state->scale, frame->safe_bottom / state->scale});
     if (state->html_enabled) {
         // DOM events since the last frame: clicks, focus, what was typed into <input>s.
         ui_html_events_apply(&state->html, state->html_events);
@@ -295,13 +350,22 @@ static void plugin_frame_end(UI_PLUGIN* self) {
     if (delay < UI_FRAME_DELAY_NONE) state->host->redraw_request(delay);
 
     UI_DRAW_CONFIG draw_config = {0};
-    draw_config.font_for_size = font_for_size;
+    draw_config.fonts = state->fonts;
     draw_config.text_arena = &state->text_arena;
     draw_config.viewport_width = state->width;
     draw_config.viewport_height = state->height;
     draw_config.scale = state->scale;
     draw_config.focus_ring_color = ui_theme_get()->focus_ring;
     ui_draw_build(&state->context, &draw_config, &state->draw_list);
+    if (ui_fonts_frame_end(state->fonts)) state->host->redraw_request(0.0f);
+
+    UI_TEXT_INPUT_REQUEST text_input;
+    if (ui_text_input_request_get(&text_input)) {
+        UI_RECT* caret = &text_input.caret;
+        *caret = (UI_RECT){caret->x * state->scale, caret->y * state->scale, caret->w * state->scale, caret->h * state->scale};
+        state->host->text_input_set(&text_input);
+    }
+    if (ui_text_input_cancelled()) state->host->text_input_cancel();
 
     const UI_DRAW_LIST* list = &state->draw_list;
     for (u32 i = 0; i < list->batch_count; ++i) {
@@ -350,11 +414,12 @@ static void plugin_keyboard_release(UI_PLUGIN* self) {
 }
 
 static void plugin_gpu_release(UI_PLUGIN* self) {
-    ui_font_face_gpu_release(((UI_SYSTEM_STATE*)self->state)->font_face);
+    images_release(self->state);  // loaded again when asked for
+    ui_fonts_gpu_release(((UI_SYSTEM_STATE*)self->state)->fonts);
 }
 
 static b8 plugin_gpu_rebuild(UI_PLUGIN* self) {
-    return ui_font_face_gpu_rebuild(((UI_SYSTEM_STATE*)self->state)->font_face);
+    return ui_fonts_gpu_rebuild(((UI_SYSTEM_STATE*)self->state)->fonts);
 }
 
 b8 ywmaa_ui_create(void* out_interface) {

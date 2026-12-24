@@ -15,7 +15,7 @@
 #include "ui_plugin.h"
 
 #define UI_HOST_MAX_PLUGINS 8
-#define UI_HOST_MAX_EVENTS 256
+#define UI_HOST_MAX_EVENTS 1024  // on-screen keyboards correct a word with many keys at once
 #define UI_HOST_DELAY_NONE 1.0e30f
 #define UI_HOST_MAX_GUI_DEPTH 16
 

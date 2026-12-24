@@ -268,23 +268,21 @@ static void hud_build(TESTBED_GAME_STATE* state) {
     UI_BOX* status = ui_label(state->hud_text);
     status->style.text_color = (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}};
     ui_box_end();
-
-    UI_BOX* arabic = ui_box_begin("hud_arabic", UI_BOX_FLAG_FLOATING);
-    arabic->layout.float_offset = (Vector2){{{500.0f, 550.0f}}};
-    UI_BOX* line = ui_label("و الشويه كلاااااام و كلام و الكلام العربى فى سطر لا جديد ههههه");
-    line->style.font_size = 20.0f;
-    line->style.text_color = (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}};
-    ui_box_end();
 }
 
 static void settings_panel_build(TESTBED_GAME_STATE* state) {
     UI_BOX* panel = ui_panel_begin("settings", 0);
     panel->flags |= UI_BOX_FLAG_FLOATING;
     panel->layout.float_offset = (Vector2){{{24.0f, 24.0f}}};
-    panel->size[UI_AXIS_X] = UI_FIXED(420);
+    panel->size[UI_AXIS_X] = UI_FIXED(440);
+    ui_scroll_to_fit(panel);
 
+    UI_BOX* header = ui_row_begin("header");
+    header->layout.cross_align = UI_ALIGN_CENTER;
+    ui_image("logo", ui_system_image_get("ywmaastudioicon.png", 48.0f), "assets/textures/ywmaastudioicon.png", 48.0f, 48.0f);
     UI_BOX* title = ui_label("Settings");
     title->style.font_size = 26.0f;
+    ui_row_end();
 
     // Same as the L/U keys. Loading runs in the background, so the scene counts as loaded right away.
     b8 scene_loaded = render_scene_is_world_loaded(state->scene);
@@ -334,6 +332,9 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
         if (ui_button(state->ui_stress_test ? "Hide stress test##stress" : "Stress test##stress")) {
             state->ui_stress_test = !state->ui_stress_test;
         }
+        if (ui_button(state->notes.open ? "Hide notes##notes" : "Notes##notes")) {
+            state->notes.open = !state->notes.open;
+        }
         ui_row_end();
 
         ui_row_begin("buttons_tools");
@@ -348,11 +349,9 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
         }
         ui_row_end();
     } else if (state->ui_tab == 1) {
-        ui_scroll_begin("gfx_scroll", 540.0f);
         gui_target_push("ywmaa_ui");
         graphics_settings_build(state);
         gui_target_pop();
-        ui_scroll_end();
     } else if (state->ui_tab == 2) {
         ui_checkbox("Enable feature", &state->ui_checkbox_val);
         ui_tooltip("Toggle this option on or off");
@@ -407,6 +406,8 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
             ui_window_end();
         }
     }
+
+    game_notes_build(&state->notes);
 
     if (state->ui_color_picker_open) {
         ui_color_picker_window("Color Picker##settings_cp", &state->ui_color_picker_pos, &state->ui_color_picker_open, &state->ui_demo_color, &state->ui_color_picker, true);

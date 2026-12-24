@@ -93,6 +93,35 @@ typedef enum E_UI_TEXT_INPUT_RESULT {
 // has focus, game keybinds don't run (ui_wants_keyboard). Ctrl+A/C/X/V select all, copy, cut
 // and paste through the system clipboard. Returns E_UI_TEXT_INPUT_RESULT flags.
 YAPI u32 ui_text_input(const char* label, char* buffer, u32 capacity);
+// The same with several lines: Enter makes a new line and Ctrl+Enter submits. The text wraps, and scrolls
+// when it is higher than the field. height > 0 fixes the height; 0 grows to fill the parent.
+YAPI u32 ui_text_area(const char* label, char* buffer, u32 capacity, f32 height);
+// flags: UI_BOX_FLAG_READ_ONLY, or 0.
+YAPI u32 ui_text_area_ex(const char* label, char* buffer, u32 capacity, f32 height, u32 flags);
+
+// A number. Drag it sideways to change it by step, or click it and type; Up and Down change it by step
+// while typing. Enter or leaving the field takes what was typed, Escape doesn't. No limits if max <= min.
+// Returns true on the frame the value changed.
+YAPI b8 ui_number_input(const char* label, f32* value, f32 min, f32 max, f32 step);
+YAPI b8 ui_number_input_i32(const char* label, i32* value, i32 min, i32 max);
+// Reads a number with a point or a comma, in Latin or Arabic digits. False if text isn't one.
+YAPI b8 ui_number_parse(const char* text, f64* out_value);
+
+// Lets the text of a label or paragraph be selected with the mouse or a long press, and copied. Returns box.
+// Text in HTML panels always can.
+YAPI UI_BOX* ui_text_selectable(UI_BOX* box);
+
+// A part of a rich text. What is 0 is like the text around it.
+typedef struct UI_TEXT_SPAN {
+    const char* text;
+    Color color;
+    f32 font_size;
+    u32 font;   // see ui_system_font_add
+    u32 flags;  // E_UI_TEXT_RUN_FLAGS
+    u32 link;   // not 0: can be clicked; a number of your choice, below 16 million
+} UI_TEXT_SPAN;
+// A paragraph with several colours, sizes, fonts or links. Returns the link that was clicked, or 0.
+YAPI u32 ui_rich_text(const char* label, const UI_TEXT_SPAN* spans, u32 span_count);
 
 // Checkbox bound to *value. Returns true on the frame the value changed.
 YAPI b8 ui_checkbox(const char* label, b8* value);
@@ -103,6 +132,11 @@ YAPI b8 ui_slider(const char* label, f32* value, f32 min, f32 max);
 // Scrollable, clipped vertical container. height > 0 fixes the height; 0 grows to fill parent.
 YAPI UI_BOX* ui_scroll_begin(const char* label, f32 height);
 YAPI void ui_scroll_end(void);
+// For widgets that scroll by themselves: lets the pointer drag the scrollbar of a UI_BOX_FLAG_SCROLL_Y box.
+YAPI void ui_scrollbar_update(UI_BOX* box);
+// Keeps a floating panel inside the window: it gets no higher than the space below its float_offset, and scrolls
+// the rest. Call it after setting float_offset, before adding the content. Windows do this by themselves.
+YAPI void ui_scroll_to_fit(UI_BOX* box);
 // Programmatically moves a scroll box and notifies the HTML backend on web.
 YAPI void ui_scroll_set(UI_BOX* box, f32 x, f32 y);
 YAPI void ui_scroll_to_bottom(UI_BOX* box);

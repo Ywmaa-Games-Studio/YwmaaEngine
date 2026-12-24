@@ -20,7 +20,6 @@
 
 #include "renderer/renderer_frontend.h"
 #include "renderer/render_scene.h"
-#include "systems/font_system.h"
 #include "systems/job_system.h"
 #include "memory/linear_allocator.h"
 
@@ -752,7 +751,6 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
     // 3. Release GPU resources held by CPU-persistent owners.
     render_scene_gpu_release_all();
     ui_host_gpu_release();
-    font_system_gpu_release();
 
     // 4. Shut down GPU-lifetime systems and reset gpu_systems_allocator.
     if (!systems_manager_shutdown_gpu_systems(&engine_state->sys_manager_state)) {
@@ -801,9 +799,6 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
 
     // 9. Re-hydrate CPU-persistent resource owners and drain newly queued GPU jobs.
     b8 ok = true;
-    if (!font_system_gpu_rebuild()) {
-        ok = false;
-    }
     if (!ui_host_gpu_rebuild()) {
         ok = false;
     }
@@ -841,7 +836,6 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
     // 3. Release GPU resources held by CPU-persistent owners (preserving handles & recipes).
     render_scene_gpu_release_all();
     ui_host_gpu_release();
-    font_system_gpu_release();
 
     // 4. Shut down GPU-lifetime systems and reset gpu_systems_allocator.
     if (!systems_manager_shutdown_gpu_systems(&engine_state->sys_manager_state)) {
@@ -882,9 +876,6 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
 
     // 8. Re-hydrate CPU-persistent resource owners and drain newly queued GPU jobs.
     b8 ok = true;
-    if (!font_system_gpu_rebuild()) {
-        ok = false;
-    }
     if (!ui_host_gpu_rebuild()) {
         ok = false;
     }

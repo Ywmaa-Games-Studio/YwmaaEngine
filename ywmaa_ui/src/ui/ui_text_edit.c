@@ -209,6 +209,34 @@ void ui_text_edit_set_cursor(const UI_TEXT_EDIT_BUFFER* buffer, UI_TEXT_EDIT_STA
     ui_text_edit_clamp(buffer, state);
 }
 
+void ui_text_edit_word_at(const UI_TEXT_EDIT_BUFFER* buffer, u32 offset, u32* out_start, u32* out_end) {
+    if (offset > buffer->length) offset = buffer->length;
+    offset = utf8_boundary_at_or_before(buffer->text, offset);
+    b8 in_word = offset < buffer->length && is_word(codepoint_at(buffer, offset));
+    if (!in_word && offset > 0 && is_word(codepoint_at(buffer, utf8_previous(buffer->text, offset)))) in_word = true;
+    u32 start = offset, end = offset;
+    while (start > 0) {
+        u32 previous = utf8_previous(buffer->text, start), cp = codepoint_at(buffer, previous);
+        if (is_word(cp) != in_word || cp == '\n') break;
+        start = previous;
+    }
+    while (end < buffer->length) {
+        u32 cp, n = utf8_decode(buffer->text, buffer->length, end, &cp);
+        if (is_word(cp) != in_word || cp == '\n') break;
+        end += n;
+    }
+    *out_start = start;
+    *out_end = end;
+}
+
+void ui_text_edit_paragraph_at(const UI_TEXT_EDIT_BUFFER* buffer, u32 offset, u32* out_start, u32* out_end) {
+    u32 start = offset < buffer->length ? offset : buffer->length, end = start;
+    while (start > 0 && buffer->text[start - 1] != '\n') start--;
+    while (end < buffer->length && buffer->text[end] != '\n') end++;
+    *out_start = start;
+    *out_end = end;
+}
+
 void ui_text_edit_select_all(const UI_TEXT_EDIT_BUFFER* buffer, UI_TEXT_EDIT_STATE* state) {
     if (!buffer || !state) return;
     state->anchor = 0;
@@ -244,8 +272,9 @@ b8 ui_text_edit_insert(UI_TEXT_EDIT_BUFFER* buffer, UI_TEXT_EDIT_STATE* state, c
         u32 n = utf8_decode(text, length, offset, &cp);
         offset += n;
         if (cp == 0xFFFFFFFF) continue;
-        if (cp == '\r' && offset < length && text[offset] == '\n') continue;  // CRLF: one space
-        if (cp < 0x20 || cp == 0x7F) cp = ' ';
+        if (cp == '\r' && offset < length && text[offset] == '\n') continue;  // CRLF: one newline
+        if (cp == '\r') cp = '\n';
+        if (!(buffer->is_multiline && (cp == '\n' || cp == '\t')) && (cp < 0x20 || cp == 0x7F)) cp = ' ';
         char bytes[4];
         u32 size = utf8_encode(cp, bytes);
         if (buffer->length + size + 1 > buffer->capacity) break;  // doesn't fit: stop here

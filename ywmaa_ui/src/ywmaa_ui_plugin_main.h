@@ -7,6 +7,8 @@
 // from its update or a layer.
 
 #include "defines.h"
+#include "ui/ui_font.h"
+#include "ui/ui_plugin.h"
 
 struct UI_DRAW_LIST;
 
@@ -14,6 +16,11 @@ struct UI_DRAW_LIST;
 typedef struct UI_SYSTEM_CONFIG {
     // The font for UI text: a font resource of the program (assets/fonts), such as "NotoSansArabic".
     const char* font;
+    // The same with more options, such as a bitmap font; used instead of font if it has a name.
+    UI_FONT_CONFIG default_font;
+    // For characters the other fonts don't have, in order, up to the first without a name. Loaded only when a
+    // text needs one, so a big font such as "NotoSansCJK" costs nothing until then.
+    UI_FONT_CONFIG fallback_fonts[UI_FONT_MAX_FALLBACKS];
     u32 max_boxes;  // 0: 4096
     u32 max_quads;  // 0: 16384
     // Framebuffer pixels per UI unit. 0: the platform's (devicePixelRatio on web, 1 elsewhere).
@@ -24,6 +31,14 @@ typedef struct UI_SYSTEM_CONFIG {
 // The plugin's entry point; out_interface is a UI_PLUGIN.
 YAPI b8 ywmaa_ui_create(void* out_interface);
 
+// Loads another font. The result goes in UI_STYLE.font or UI_TEXT_RUN.font; INVALID_ID if it can't be
+// loaded. Fonts stay loaded as long as the UI.
+YAPI u32 ui_system_font_add(const UI_FONT_CONFIG* config);
+YAPI const struct UI_FONTS* ui_system_fonts_get(void);
+// An image of the program (assets/textures) for ui_image, such as "icon.png", loaded the first time it is asked for
+// and then kept. Ask every frame: the texture changes when the renderer is rebuilt. 0 if it can't be loaded.
+// max_size is the most UI units it is shown at: a bigger file is made smaller, so it doesn't flicker. 0: as it is.
+YAPI UI_TEXTURE ui_system_image_get(const char* name, f32 max_size);
 // Framebuffer pixels per UI unit.
 YAPI f32 ui_system_scale_get(void);
 // The draw list of the last frame, for statistics, or 0.

@@ -52,6 +52,20 @@ EM_JS(void, web_canvas_client_offset, (f64* out_left, f64* out_top), {
     HEAPF64[out_top >> 3] = rect.top;
 })
 
+// What a phone's notch and bars cover, in CSS pixels. Only CSS can read these, so an element does.
+EM_JS(void, web_safe_area_read, (f32* out_edges), {
+    let probe = Module["ywSafeArea"];
+    if (!probe) {
+        probe = Module["ywSafeArea"] = document.createElement("div");
+        probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;" +
+            "padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)";
+        document.body.appendChild(probe);
+    }
+    const style = getComputedStyle(probe);
+    const edges = [style.paddingLeft, style.paddingTop, style.paddingRight, style.paddingBottom];
+    for (let i = 0; i < 4; ++i) HEAPF32[(out_edges >> 2) + i] = parseFloat(edges[i]) || 0;
+})
+
 // Keyboard focus is in an HTML UI panel (web/ui_dom.js): keys belong to the browser there.
 EM_JS(int, web_ui_has_focus, (void), {
     return Module.uiDom && Module.uiDom.hasFocus() ? 1 : 0;
@@ -301,6 +315,19 @@ int emscripten_key_event_is_printable_character(const EmscriptenKeyboardEvent *k
   return number_of_characters_in_utf8_string(keyEvent->key) == 1;
 }
 
+static f32 safe_area[4];  // left, top, right, bottom, in framebuffer pixels
+
+f32 platform_display_scale_get(void) {
+    return state_ptr ? (f32)state_ptr->pixel_ratio : 1.0f;
+}
+
+void platform_safe_area_get(f32* out_left, f32* out_top, f32* out_right, f32* out_bottom) {
+    *out_left = safe_area[0];
+    *out_top = safe_area[1];
+    *out_right = safe_area[2];
+    *out_bottom = safe_area[3];
+}
+
 // Sizes the canvas's drawing buffer to its displayed size, so nothing is stretched and mouse
 // positions (CSS pixels, scaled by pixel_ratio) match framebuffer pixels.
 static void canvas_fit(i32 fallback_width, i32 fallback_height) {
@@ -320,6 +347,8 @@ static void canvas_fit(i32 fallback_width, i32 fallback_height) {
     web_canvas_client_offset(&left, &top);
     state_ptr->canvas_left = left;
     state_ptr->canvas_top = top;
+    web_safe_area_read(safe_area);
+    for (u32 i = 0; i < 4; ++i) safe_area[i] *= (f32)state_ptr->pixel_ratio;
 }
 
 // Listened to on the window, so drags still track outside the canvas; positions are made

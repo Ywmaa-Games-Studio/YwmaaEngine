@@ -16,7 +16,7 @@
 #define UI_HTML_FLAGS_ANCHOR_SHIFT 16
 
 typedef enum E_UI_HTML_OP {
-    UI_HTML_OP_CREATE = 1,  // handle, role (E_UI_ROLE)
+    UI_HTML_OP_CREATE = 1,  // handle, role (E_UI_ROLE) and UI_HTML_CREATE_* bits
     UI_HTML_OP_REMOVE,      // handle
     UI_HTML_OP_INSERT,      // handle, parent handle, previous sibling handle (0: first child)
     UI_HTML_OP_SET_TEXT,    // handle, string
@@ -28,7 +28,8 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_SET_SCROLL,  // handle, f32 x, f32 y (bit-cast to u32)
     UI_HTML_OP_SET_TOOLTIP, // handle, string
     UI_HTML_OP_SET_IMAGE,   // handle, string (img src URL)
-    UI_HTML_OP_SET_PAINT    // handle, u32 cmd_count, u32 text_bytes, raw cmds, padded text
+    UI_HTML_OP_SET_PAINT,   // handle, u32 cmd_count, u32 text_bytes, raw cmds, padded text
+    UI_HTML_OP_SET_RUNS     // handle, u32 run_count, then for each {u32 start, u32 end, u32 link, string: CSS}
 } E_UI_HTML_OP;
 
 // Events from the DOM, written by web/ui_dom.js into a u32 buffer C owns: [0] words of records
@@ -48,10 +49,14 @@ typedef enum E_UI_HTML_EVENT {
     UI_HTML_EVENT_RECT,           // 16-byte {f32 x, f32 y, f32 w, f32 h} payload (ResizeObserver)
     UI_HTML_EVENT_WHEEL,          // 4-byte f32 payload (+1 scroll up / -1 scroll down)
     UI_HTML_EVENT_EXTRA_CLICK,    // 4-byte u32 E_UI_EXTRA_CLICK payload
-    UI_HTML_EVENT_CONTEXT_MENU    // 8-byte {f32 x, f32 y} payload, in window coordinates
+    UI_HTML_EVENT_CONTEXT_MENU,   // 8-byte {f32 x, f32 y} payload, in window coordinates
+    UI_HTML_EVENT_STEP            // 4-byte f32 payload: +1 or -1, the up and down keys in a number input
 } E_UI_HTML_EVENT;
 
 #define UI_HTML_EVENT_HEADER_WORDS 2
+
+#define UI_HTML_CREATE_MULTILINE 0x100  // a text input that is a <textarea>
+#define UI_HTML_CREATE_NUMBER 0x200     // a text input for a number
 
 // What the DOM was last told about the box at the same pool index.
 typedef struct UI_HTML_NODE {
@@ -64,6 +69,7 @@ typedef struct UI_HTML_NODE {
     u64 image_hash;
     u64 paint_hash;
     u64 value_hash;
+    u64 runs_hash;
     u32 flags;
     u32 seen_frame;    // diff number this node was last visited in
     b8 live;           // the element exists
@@ -77,6 +83,7 @@ typedef struct UI_HTML_STATE {
     u32 command_capacity;
     u32 frame;
     u32 theme_version;
+    const struct UI_FONTS* fonts;  // for the CSS names of fonts; may be 0
 } UI_HTML_STATE;
 
 YAPI b8 ui_html_create(u32 box_capacity, UI_HTML_STATE* out_state);

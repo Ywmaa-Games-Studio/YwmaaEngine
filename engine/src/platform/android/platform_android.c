@@ -505,6 +505,7 @@ static void handle_app_cmd(struct android_app* app, int32_t cmd) {
         case APP_CMD_INIT_WINDOW:
             PRINT_INFO("Native window created.");
             state_ptr->handle.window = app->window;
+            platform_android_display_update();
             fire_resize_if_changed();
             break;
         case APP_CMD_TERM_WINDOW:
@@ -517,6 +518,7 @@ static void handle_app_cmd(struct android_app* app, int32_t cmd) {
         case APP_CMD_WINDOW_RESIZED:
         case APP_CMD_CONTENT_RECT_CHANGED:
         case APP_CMD_CONFIG_CHANGED:
+            platform_android_display_update();
             fire_resize_if_changed();
             break;
         case APP_CMD_INPUT_CHANGED:

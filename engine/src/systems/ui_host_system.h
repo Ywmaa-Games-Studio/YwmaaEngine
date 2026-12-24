@@ -48,5 +48,6 @@ YAPI b8 ui_host_plugin_load(const char* name, i32 layer, const void* config);
 
 // Lets a plugin draw with a texture of the engine, such as a font atlas. The map must have its
 // resources acquired, and outlive its use.
+// The texture system loads image files with their bottom row first: draw those with the image_uv (0, 1, 1, -1).
 YAPI UI_TEXTURE ui_texture_from_map(struct TEXTURE_MAP* map);
 YAPI struct TEXTURE_MAP* ui_texture_map_get(UI_TEXTURE texture);

@@ -248,6 +248,25 @@ u8 ui_html_css() {
     expect_to_be_true(strstr(css, "height:30px;") != 0);
     expect_to_be_true(strstr(css, "background-color:rgba(255,128,0,0.5);") != 0);
 
+    // A FIT box that scrolls shrinks when its parent has no room, but not inside a parent that scrolls.
+    UI_BOX column = {0};
+    column.layout.axis = UI_AXIS_Y;
+    UI_BOX body = {0};
+    body.flags = UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP;
+    ui_html_css_build(&body, &column, css, sizeof(css));
+    expect_to_be_true(strstr(css, "flex:0 1 auto;") != 0);
+    expect_to_be_true(strstr(css, "min-height:0;") != 0);
+    column.flags = UI_BOX_FLAG_SCROLL_Y;
+    ui_html_css_build(&body, &column, css, sizeof(css));
+    expect_to_be_true(strstr(css, "flex:0 0 auto;") != 0);
+
+    // A checkbox's colors are for its tick square, not for the row.
+    UI_BOX check = {.role = UI_ROLE_CHECKBOX};
+    check.style = (UI_STYLE){.background = box.style.background, .border_color = box.style.background, .border_width = 1.0f, .corner_radius = 4.0f};
+    ui_html_css_build(&check, &column, css, sizeof(css));
+    expect_to_be_true(strstr(css, "background-color") == 0);
+    expect_to_be_true(strstr(css, "border") == 0);
+
     // A tiny buffer is cut short but still terminated.
     char small[8];
     u32 length = ui_html_css_build(&box, &parent, small, sizeof(small));

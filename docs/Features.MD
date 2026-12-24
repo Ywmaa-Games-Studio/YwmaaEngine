@@ -66,12 +66,15 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ### Text, Bidirectional Layout & Editing
 - **International text layout (`ui_text_layout.c`, `ui_arabic.h`):** Arabic contextual letter joining, lam-alef ligatures, combining marks, and a UAX #9 bidi subset with shared runs between layout and rendering.
-- **Full UTF-8 text editing (`ui_text_edit.c`):** Caret movement, selection, word navigation, delete/backspace, and multi-platform system clipboard (`platform_clipboard.h`: Linux X11/Wayland, Windows, Android, Web, macOS).
+- **Fonts (`ui_font.c`):** Several fonts at once, with fallback for missing characters (Arabic, Chinese, Japanese, Korean). Exact glyphs at normal sizes, distance fields at large ones, and pixel fonts from `.fnt` files.
+- **Rich text:** Colors, sizes, underline, strikethrough and links in one paragraph, text alignment, ellipsis, and labels whose text can be selected.
+- **Full UTF-8 text editing (`ui_text_edit.c`):** One line or many, caret movement, selection by word and paragraph, undo and redo, and multi-platform system clipboard (`platform_clipboard.h`: Linux X11/Wayland, Windows, Android, Web, macOS).
+- **Sharp at any scale:** Follows the display's scale on every platform, and keeps clear of notches on Android and web.
 - **Web IME:** Real `<input>` elements in HTML panels for native browser IME and clipboard integration.
 
 ### Widgets & Tooling Components
-- **Layout & containers:** Panel, row, column, scroll area (mouse wheel + draggable scrollbar thumb), draggable window, tabs, virtualised list (`ui_vlist`), and nine-slice styled boxes.
-- **Basic controls:** Label, paragraph, button, checkbox, slider, dropdown, tooltip, image box, tree item, and text input.
+- **Layout & containers:** Panel, row, column, scroll area (mouse wheel + draggable scrollbar thumb), draggable window that stays inside the screen and scrolls the rest, tabs, virtualised list (`ui_vlist`), and nine-slice styled boxes.
+- **Basic controls:** Label, paragraph, button, checkbox, slider, dropdown, tooltip, image box, tree item, text input, text area, and number input (type or drag).
 - **Overlays:** Popup menu and modal dialog with backdrop, focus trap, and focus restoration.
 - **Custom canvas (`UI_ROLE_CUSTOM` + `UI_PAINT`):** Immediate-mode vector/primitive paint lists drawn on both `RENDERED` quads and HTML `<canvas>`, including lines, curves, and exact 4-corner bilinear gradients on both backends.
 - **Viewport widget (`UI_ROLE_VIEWPORT`):** Embeddable scene viewport with `ResizeObserver` rect synchronization on HTML.
@@ -127,16 +130,15 @@ An immediate-style API backed by a retained box pool, in the optional library `y
   - Materials (`material_loader`, `.y_material`).
   - Shaders (`shader_loader`, `.shadercfg`).
   - Meshes (`mesh_loader`, OBJ and glTF via `cgltf` imported to `.y_mesh`).
-  - Bitmap fonts (`bitmap_font_loader`, `.ybf`).
   - System/TrueType fonts (`system_font_loader`, powered by `stb_truetype`).
   - Simple scenes (`simple_scene_loader`, `.y_simple_scene`).
-- **Managed resource systems (`engine/src/systems/`):** Reference-counted `texture_system` (with async texture loading via the job system), `material_system`, `geometry_system`, `shader_system`, `font_system`, `light_system`, `camera_system`, `render_view_system`, and `ui_host_system`.
+- **Managed resource systems (`engine/src/systems/`):** Reference-counted `texture_system` (with async texture loading via the job system), `material_system`, `geometry_system`, `shader_system`, `light_system`, `camera_system`, `render_view_system`, and `ui_host_system`.
 
 ---
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **100 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, and the shader preprocessor.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **162 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, and the shader preprocessor.
 - **Testbed application (`testbed_lib/`):**
   - 3D Sponza scene with cubemap skybox, interactive camera, and a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`).
   - Live **Settings → Graphics** controls (backend switcher, GPU power preference, rebuild/stress buttons, PBR/IBL/Bloom/ACES/shadow cascades/sun rotation, culling mode (Automatic, CPU, GPU, GPU + Hi-Z), Bindless MDI, cube stress selector).

@@ -72,6 +72,7 @@ int x11_initialize(void)
 	if (!libx11xcb_module)
 		return X11_LOADER_LIBX11XCB_ERROR;
 	loader_XGetXCBConnection = (PFN_XGetXCBConnection)dlsym(libx11xcb_module, "XGetXCBConnection");
+	loader_XSetEventQueueOwner = (PFN_XSetEventQueueOwner)dlsym(libx11xcb_module, "XSetEventQueueOwner");
 
 	x11_loaded_module = x11_module;
 	libxcb_loaded_module = libxcb_module;
@@ -116,6 +117,7 @@ PFN_XkbKeycodeToKeysym loader_XkbKeycodeToKeysym;
 PFN_XkbLookupKeySym loader_XkbLookupKeySym;
 
 PFN_XGetXCBConnection loader_XGetXCBConnection;
+PFN_XSetEventQueueOwner loader_XSetEventQueueOwner;
 
 PFN_xcb_connection_has_error loader_xcb_connection_has_error;
 PFN_xcb_get_setup loader_xcb_get_setup;

@@ -57,7 +57,6 @@ static const char* memory_tag_strings[MEMORY_TAG_MAX_TAGS] = {
     "VULKAN_EXT ",
     "WEBGPU     ",
     "GPU_LOCAL  ",
-    "BITMAP_FONT",
     "SYSTEM_FONT",
     "KEYMAP     ",
     "HASHTABLE  ",

@@ -42,6 +42,7 @@ typedef struct PLATFORM_STATE {
 } PLATFORM_STATE;
 
 static PLATFORM_STATE *state_ptr;
+static f32 display_scale = 1.0f;
 static E_PLATFORM_CURSOR cursor_shape = PLATFORM_CURSOR_ARROW;  // as last asked for
 
 // Clock
@@ -51,6 +52,39 @@ static LARGE_INTEGER start_time;
 static void platform_update_watches(void);
 
 LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARAM l_param);
+
+//START Display
+f32 platform_display_scale_get(void) {
+    return display_scale;
+}
+
+void platform_safe_area_get(f32* out_left, f32* out_top, f32* out_right, f32* out_bottom) {
+    *out_left = *out_top = *out_right = *out_bottom = 0.0f;
+}
+
+// Asks Windows for real pixels, instead of having it enlarge the picture on a dense screen. Call before
+// making a window. Loaded by hand: Windows before 10 (1703) doesn't have it.
+static void dpi_awareness_set(void) {
+    typedef BOOL(WINAPI * PFN_AWARENESS_SET)(HANDLE);
+    HMODULE user32 = GetModuleHandleA("user32.dll");
+    PFN_AWARENESS_SET awareness_set = user32 ? (PFN_AWARENESS_SET)(void*)GetProcAddress(user32, "SetProcessDpiAwarenessContext") : 0;
+    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    if (!awareness_set || !awareness_set((HANDLE)(LONG_PTR)-4)) SetProcessDPIAware();
+}
+
+static f32 window_scale_get(HWND window) {
+    typedef UINT(WINAPI * PFN_WINDOW_DPI)(HWND);
+    HMODULE user32 = GetModuleHandleA("user32.dll");
+    PFN_WINDOW_DPI window_dpi = user32 ? (PFN_WINDOW_DPI)(void*)GetProcAddress(user32, "GetDpiForWindow") : 0;
+    UINT dpi = window && window_dpi ? window_dpi(window) : 0;
+    if (!dpi) {
+        HDC screen = GetDC(0);
+        dpi = screen ? (UINT)GetDeviceCaps(screen, LOGPIXELSX) : 96;
+        if (screen) ReleaseDC(0, screen);
+    }
+    return dpi ? (f32)dpi / 96.0f : 1.0f;
+}
+//END Display
 
 void clock_setup(void) {
     LARGE_INTEGER frequency;
@@ -70,6 +104,9 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
 
     GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &state_ptr->std_output_csbi);
     GetConsoleScreenBufferInfo(GetStdHandle(STD_ERROR_HANDLE), &state_ptr->err_output_csbi);
+
+    dpi_awareness_set();
+    display_scale = window_scale_get(0);
 
     // Setup and register window class.
     HICON icon = LoadIcon(state_ptr->handle.h_instance, IDI_APPLICATION);
@@ -94,8 +131,9 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     // Create window
     u32 client_x = typed_config->x;
     u32 client_y = typed_config->y;
-    u32 client_width = typed_config->width;
-    u32 client_height = typed_config->height;
+    // As big to the eye as on an ordinary screen.
+    u32 client_width = (u32)((f32)typed_config->width * display_scale + 0.5f);
+    u32 client_height = (u32)((f32)typed_config->height * display_scale + 0.5f);
 
     u32 window_x = client_x;
     u32 window_y = client_y;
@@ -137,6 +175,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
         return false;
     } else {
         state_ptr->handle.hwnd = handle;
+        display_scale = window_scale_get(handle);  // it may be on another screen than the main one
     }
 
     // Show the window
@@ -700,6 +739,12 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
+            return 0;
+        case 0x02E0: {  // WM_DPICHANGED: moved to another screen, or the setting changed
+            display_scale = (f32)HIWORD(w_param) / 96.0f;
+            const RECT* suggested = (const RECT*)l_param;
+            SetWindowPos(hwnd, 0, suggested->left, suggested->top, suggested->right - suggested->left, suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
             return 0;
         case WM_SIZE: {
             // Get the updated size.

@@ -42,6 +42,7 @@ E_PLATFORM_BACKEND platform_get_linux_active_display_protocol(void) {
 // Global state pointer that will be used by both backends
 static void* state_ptr = NULL;
 static E_PLATFORM_CURSOR cursor_shape = PLATFORM_CURSOR_ARROW;  // as last asked for
+static f32 display_scale = 1.0f;
 
 // Main implementation that tries Wayland first, then X11
 b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
@@ -166,6 +167,15 @@ void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
         case PLATFORM_BACKEND_X11: platform_x11_cursor_apply(); break;
         default: break;
     }
+}
+
+f32 platform_display_scale_get(void) {
+    return display_scale;
+}
+
+// Desktops keep notches and panels out of windows.
+void platform_safe_area_get(f32* out_left, f32* out_top, f32* out_right, f32* out_bottom) {
+    *out_left = *out_top = *out_right = *out_bottom = 0.0f;
 }
 
 b8 platform_mouse_lock(b8 lock) {
@@ -818,6 +828,30 @@ static xcb_atom_t x11_atom(xcb_connection_t* connection, const char* name) {
 // Key translation
 static E_KEYS translate_keycode(u32 x_keycode);
 
+// Desktops tell X11 programs the scale as a text setting, "Xft.dpi:\t144": 96 is a scale of 1.
+static f32 x11_scale_read(PLATFORM_STATE* state) {
+    xcb_get_property_cookie_t cookie = loader_xcb_get_property(state->handle.connection, 0, state->screen->root, XCB_ATOM_RESOURCE_MANAGER,
+                                                               XCB_ATOM_STRING, 0, 1 << 16);
+    xcb_get_property_reply_t* reply = loader_xcb_get_property_reply(state->handle.connection, cookie, NULL);
+    f64 dpi = 0.0;
+    i32 length = reply && reply->format == 8 ? loader_xcb_get_property_value_length(reply) : 0;
+    if (length > 0) {
+        const char* text = loader_xcb_get_property_value(reply);
+        const char name[] = "Xft.dpi:";
+        const i32 name_length = (i32)sizeof(name) - 1;
+        for (i32 i = 0; i + name_length < length; ++i) {
+            if ((i > 0 && text[i - 1] != '\n') || memcmp(text + i, name, (size_t)name_length) != 0) continue;
+            // The property doesn't end with a 0.
+            char number[32] = {0};
+            for (i32 k = 0; k < 31 && i + name_length + k < length && text[i + name_length + k] != '\n'; ++k) number[k] = text[i + name_length + k];
+            dpi = strtod(number, 0);
+            break;
+        }
+    }
+    free(reply);
+    return dpi >= 48.0 && dpi <= 960.0 ? (f32)(dpi / 96.0) : 1.0f;
+}
+
 b8 platform_x11_system_startup(
     u64* memory_requirement,
     void* state,
@@ -860,6 +894,10 @@ b8 platform_x11_system_startup(
         return false;
     }
 
+    // The event loop reads with xcb. Otherwise Xlib would keep the events that arrive while one of its own calls waits
+    // for the server, such as loading the keyboard map at the first key press: the keys right after it were lost.
+    if (loader_XSetEventQueueOwner) loader_XSetEventQueueOwner(platform_state->display, 1 /* XCBOwnsEventQueue */);
+
     // Retrieve the connection from the display.
     platform_state->handle.connection = loader_XGetXCBConnection(platform_state->display);
     if (!platform_state->handle.connection) {
@@ -879,9 +917,6 @@ b8 platform_x11_system_startup(
         loader_XkbSetDetectableAutoRepeat(platform_state->display, True, 0);
     }
 
-    platform_state->width = (i16)width;
-    platform_state->height = (i16)height;
-
     // Get data from the X server
     const struct xcb_setup_t* setup = loader_xcb_get_setup(platform_state->handle.connection);
 
@@ -894,6 +929,13 @@ b8 platform_x11_system_startup(
 
     // After screens have been looped through, assign it.
     platform_state->screen = it.data;
+
+    // The window is as big to the eye as on an ordinary screen.
+    display_scale = x11_scale_read(platform_state);
+    width = (i32)((f32)width * display_scale + 0.5f);
+    height = (i32)((f32)height * display_scale + 0.5f);
+    platform_state->width = (i16)width;
+    platform_state->height = (i16)height;
 
     // Allocate a XID for the window to be created.
     platform_state->handle.window = loader_xcb_generate_id(platform_state->handle.connection);
@@ -1538,6 +1580,7 @@ static E_KEYS translate_keycode(u32 x_keycode) {
 #include "wayland/wayland_loader/wayland_loader.h"
 #include "wayland/xdg-shell.h"
 #include "wayland/pointer_lock_protocol.h"
+#include "wayland/fractional_scale_protocol.h"
 #include "wayland/xkb_loader.h"
 #include <sys/mman.h>
 #include <unistd.h>
@@ -1569,6 +1612,12 @@ typedef struct WAYLAND_PLATFORM_STATE {
     u32 pointer_enter_serial;  // setting the cursor needs it
     struct wl_surface* cursor_surface;
 
+    // Drawing at the screen's own resolution
+    struct wp_viewporter* viewporter;
+    struct wp_viewport* viewport;
+    struct wp_fractional_scale_manager_v1* fractional_scale_manager;
+    struct wp_fractional_scale_v1* fractional_scale;
+
     // Locking the mouse
     struct zwp_pointer_constraints_v1* pointer_constraints;
     struct zwp_relative_pointer_manager_v1* relative_pointer_manager;
@@ -1580,7 +1629,7 @@ typedef struct WAYLAND_PLATFORM_STATE {
     f32 scroll_pixels[2];
     i32 scroll_120[2];  // from wheels: 120 is one step
 
-    i32 width;
+    i32 width;  // in Wayland's units, not pixels: see display_scale
     i32 height;
     b8 closed;
     b8 resized;
@@ -1603,16 +1652,38 @@ typedef struct WAYLAND_PLATFORM_STATE {
     struct wl_data_source* own_source;      // set while this program owns the clipboard
 } WAYLAND_PLATFORM_STATE;
 
+// Tells the engine the size in pixels, and the compositor how big that is shown.
+static void wayland_size_send(WAYLAND_PLATFORM_STATE* state) {
+    if (state->viewport) wp_viewport_set_destination(state->viewport, state->width, state->height);
+    EVENT_CONTEXT context;
+    context.data.u16[0] = (u16)((f32)state->width * display_scale + 0.5f);
+    context.data.u16[1] = (u16)((f32)state->height * display_scale + 0.5f);
+    event_fire(EVENT_CODE_RESIZED, 0, context);
+}
+
+// The window moved to another screen, or the user changed the setting.
+static void fractional_scale_handle_preferred(void* data, struct wp_fractional_scale_v1* fractional_scale, uint32_t scale_120) {
+    f32 scale = (f32)scale_120 / 120.0f;
+    if (scale_120 == 0 || scale == display_scale) return;
+    display_scale = scale;
+    wayland_size_send((WAYLAND_PLATFORM_STATE*)data);
+}
+static const struct wp_fractional_scale_v1_listener fractional_scale_listener = {
+    .preferred_scale = fractional_scale_handle_preferred,
+};
+
+// Positions come in Wayland's units.
+static i16 wayland_pixels(wl_fixed_t value) {
+    return (i16)(wl_fixed_to_double(value) * display_scale);
+}
+
 // Wayland protocol handlers
 static void xdg_surface_handle_configure(void* data, struct xdg_surface* xdg_surface, uint32_t serial) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     xdg_surface_ack_configure(xdg_surface, serial);
 
     if (state->resized) {
-        EVENT_CONTEXT context;
-        context.data.u16[0] = (u16)state->width;
-        context.data.u16[1] = (u16)state->height;
-        event_fire(EVENT_CODE_RESIZED, 0, context);
+        wayland_size_send(state);
         state->resized = false;
     }
 }
@@ -1894,7 +1965,7 @@ static const struct zwp_locked_pointer_v1_listener locked_pointer_listener = {
 static void relative_pointer_handle_motion(void* data, struct zwp_relative_pointer_v1* relative_pointer, uint32_t utime_hi, uint32_t utime_lo,
                                            wl_fixed_t dx, wl_fixed_t dy, wl_fixed_t dx_unaccel, wl_fixed_t dy_unaccel) {
     // Unlocked, positions tell the movement.
-    if (((WAYLAND_PLATFORM_STATE*)data)->mouse_locked) input_process_mouse_motion((f32)wl_fixed_to_double(dx), (f32)wl_fixed_to_double(dy));
+    if (((WAYLAND_PLATFORM_STATE*)data)->mouse_locked) input_process_mouse_motion((f32)wl_fixed_to_double(dx) * display_scale, (f32)wl_fixed_to_double(dy) * display_scale);
 }
 static const struct zwp_relative_pointer_v1_listener relative_pointer_listener = {
     .relative_motion = relative_pointer_handle_motion,
@@ -1951,7 +2022,7 @@ static void pointer_handle_enter(void* data, struct wl_pointer* pointer, uint32_
     platform_wayland_cursor_apply();
 
     // Process mouse position
-    input_process_mouse_move(wl_fixed_to_int(sx), wl_fixed_to_int(sy));
+    input_process_mouse_move(wayland_pixels(sx), wayland_pixels(sy));
 }
 
 static void pointer_handle_leave(void* data, struct wl_pointer* pointer, uint32_t serial, struct wl_surface* surface) {
@@ -1960,7 +2031,7 @@ static void pointer_handle_leave(void* data, struct wl_pointer* pointer, uint32_
 
 static void pointer_handle_motion(void* data, struct wl_pointer* pointer, uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
     // Process mouse position
-    input_process_mouse_move(wl_fixed_to_int(sx), wl_fixed_to_int(sy));
+    input_process_mouse_move(wayland_pixels(sx), wayland_pixels(sy));
 }
 
 static void pointer_handle_button(void* data, struct wl_pointer* pointer, uint32_t serial, uint32_t time, uint32_t button, uint32_t state) {
@@ -2040,14 +2111,14 @@ static const struct wl_pointer_listener pointer_listener = {
 //START Wayland touch
 static void touch_handle_down(void* data, struct wl_touch* touch, uint32_t serial, uint32_t time, struct wl_surface* surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
     ((WAYLAND_PLATFORM_STATE*)data)->last_input_serial = serial;
-    platform_touch_pressed((u32)id, (i16)wl_fixed_to_int(x), (i16)wl_fixed_to_int(y));
+    platform_touch_pressed((u32)id, wayland_pixels(x), wayland_pixels(y));
 }
 static void touch_handle_up(void* data, struct wl_touch* touch, uint32_t serial, uint32_t time, int32_t id) {
     ((WAYLAND_PLATFORM_STATE*)data)->last_input_serial = serial;
     platform_touch_released((u32)id);
 }
 static void touch_handle_motion(void* data, struct wl_touch* touch, uint32_t time, int32_t id, wl_fixed_t x, wl_fixed_t y) {
-    platform_touch_moved((u32)id, (i16)wl_fixed_to_int(x), (i16)wl_fixed_to_int(y));
+    platform_touch_moved((u32)id, wayland_pixels(x), wayland_pixels(y));
 }
 static void touch_handle_frame(void* data, struct wl_touch* touch) {}
 // For all fingers at once.
@@ -2285,6 +2356,10 @@ static void registry_handle_global(void* data, struct wl_registry* registry, uin
         state->pointer_constraints = wl_registry_bind(registry, id, &zwp_pointer_constraints_v1_interface, 1);
     } else if (strcmp(interface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
         state->relative_pointer_manager = wl_registry_bind(registry, id, &zwp_relative_pointer_manager_v1_interface, 1);
+    } else if (strcmp(interface, wp_viewporter_interface.name) == 0) {
+        state->viewporter = wl_registry_bind(registry, id, &wp_viewporter_interface, 1);
+    } else if (strcmp(interface, wp_fractional_scale_manager_v1_interface.name) == 0) {
+        state->fractional_scale_manager = wl_registry_bind(registry, id, &wp_fractional_scale_manager_v1_interface, 1);
     } else if (strcmp(interface, wl_data_device_manager_interface.name) == 0) {
         state->data_device_manager = wl_registry_bind(registry, id, &wl_data_device_manager_interface, version < 3 ? version : 3);
     }
@@ -2379,6 +2454,13 @@ b8 platform_wayland_system_startup(
         return false;
     }
 
+    // Without both, the compositor enlarges the picture on a dense screen.
+    if (platform_state->viewporter && platform_state->fractional_scale_manager) {
+        platform_state->viewport = wp_viewporter_get_viewport(platform_state->viewporter, platform_state->handle.surface);
+        platform_state->fractional_scale = wp_fractional_scale_manager_v1_get_fractional_scale(platform_state->fractional_scale_manager, platform_state->handle.surface);
+        wp_fractional_scale_v1_add_listener(platform_state->fractional_scale, &fractional_scale_listener, platform_state);
+    }
+
     // Create XDG surface
     platform_state->xdg_surface = xdg_wm_base_get_xdg_surface(platform_state->xdg_wm_base, platform_state->handle.surface);
     if (!platform_state->xdg_surface) {
@@ -2410,11 +2492,7 @@ b8 platform_wayland_system_startup(
     // Second roundtrip to get surface created
     WAYLAND_wl_display_roundtrip(platform_state->handle.display);
 
-    // Fire initial resize event
-    EVENT_CONTEXT context;
-    context.data.u16[0] = width;
-    context.data.u16[1] = height;
-    event_fire(EVENT_CODE_RESIZED, 0, context);
+    wayland_size_send(platform_state);
 
     PRINT_INFO("Wayland platform initialized successfully");
     return true;
@@ -2471,6 +2549,11 @@ void platform_wayland_system_shutdown(void* platform_state) {
     if (state->xdg_surface) {
         xdg_surface_destroy(state->xdg_surface);
     }
+
+    fractional_scale_object_destroy(state->fractional_scale);
+    fractional_scale_object_destroy(state->viewport);
+    fractional_scale_object_destroy(state->fractional_scale_manager);
+    fractional_scale_object_destroy(state->viewporter);
 
     if (state->handle.surface) {
         wl_surface_destroy(state->handle.surface);

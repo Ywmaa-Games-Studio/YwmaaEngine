@@ -10,7 +10,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 2
+#define UI_PLUGIN_API_VERSION 3
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -69,6 +69,13 @@ typedef struct UI_FRAME_INPUT {
     b8 pointers_cancelled;
     f32 width, height;  // framebuffer pixels
     f32 scale;          // framebuffer pixels per logical pixel, as the platform reports it
+    // Framebuffer pixels at the window's edges that aren't good for widgets: camera notches, rounded corners.
+    f32 safe_left, safe_top, safe_right, safe_bottom;
+    f32 keyboard_inset;  // framebuffer pixels at the bottom that an on-screen keyboard covers
+    // What an input method or on-screen keyboard is composing: to show at the caret. It isn't typed until it
+    // comes as UI_FRAME_EVENT_CHARs. Only for the UI that has the keyboard.
+    const char* composition;  // UTF-8, valid during frame_begin
+    u32 composition_length, composition_cursor;  // bytes
     f32 delta_time;     // seconds
 } UI_FRAME_INPUT;
 //END Input
@@ -89,7 +96,8 @@ typedef enum E_UI_VERTEX_FORMAT {
 typedef enum E_UI_VERTEX_MODE {
     UI_VERTEX_MODE_BOX = 0,    // rounded rectangle from a distance function, with border
     UI_VERTEX_MODE_GLYPH = 1,  // color * texture alpha
-    UI_VERTEX_MODE_IMAGE = 2   // color * texture
+    UI_VERTEX_MODE_IMAGE = 2,  // color * texture
+    UI_VERTEX_MODE_GLYPH_SDF = 3  // color, inside the outline of a distance field in the texture's alpha (0.5: the outline)
 } E_UI_VERTEX_MODE;
 
 // Matches the attributes of shader.builtin.uibox.
@@ -162,6 +170,13 @@ typedef enum E_UI_LOG_LEVEL {
     UI_LOG_INFO
 } E_UI_LOG_LEVEL;
 
+// The text field that has keyboard focus, for on-screen keyboards and input methods.
+typedef struct UI_TEXT_INPUT_REQUEST {
+    UI_RECT caret;  // framebuffer pixels
+    b8 is_multiline;
+    b8 is_number;
+} UI_TEXT_INPUT_REQUEST;
+
 // What a UI may ask of the program it runs in. Call these from the main thread.
 typedef struct UI_HOST_API {
     void* (*allocate)(u64 size);  // zeroed, aligned to 16 bytes
@@ -180,10 +195,21 @@ typedef struct UI_HOST_API {
     void* (*font_file_load)(const char* name, u64* out_size);
     void (*font_file_free)(void* file);
 
+    // Any file of the program, by its path in the assets folder ("fonts/pixel.fnt"). Give it back with free.
+    void* (*file_load)(const char* path, u64* out_size);
+    // The 8-bit RGBA pixels of an image of the program, by its file name, top row first. Give them back with free.
+    u8* (*image_load)(const char* name, u32* out_width, u32* out_height);
+
     // The mouse cursor over this UI. Call it in frame_end, every frame. The topmost UI under the pointer decides.
     void (*cursor_set)(E_UI_CURSOR cursor);
     // Asks for a frame at most this many seconds after the current one, even with no input. Lasts for one frame.
     void (*redraw_request)(f32 delay);
+
+    // Call it in frame_end, every frame a text field has focus: otherwise there is no on-screen keyboard.
+    void (*text_input_set)(const UI_TEXT_INPUT_REQUEST* request);
+    // Something other than typing moved the caret, changed the text or went to another field: drops what is being
+    // composed. To keep that, insert it first. Also brings back a keyboard that the user closed.
+    void (*text_input_cancel)(void);
 } UI_HOST_API;
 //END Host services
 

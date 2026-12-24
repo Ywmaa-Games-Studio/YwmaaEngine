@@ -11,143 +11,6 @@ static void* arena_allocate(LINEAR_ALLOCATOR* arena, u64 size) {
     return linear_allocator_allocate(arena, size);
 }
 
-//START Glyph tables
-// Per font: codepoint -> glyph index and (codepoint, codepoint) -> kerning, open addressing.
-// Rebuilt when the font's glyphs change (UI_FONT.generation, or a new glyph array).
-#define UI_FONT_TABLE_MAX 16
-
-typedef struct UI_FONT_TABLE {
-    const UI_FONT* font;
-    u32 generation;
-    const UI_GLYPH* glyphs;
-    u32 glyph_count;
-    u32 glyph_capacity;
-    u32* glyph_slots;  // glyph index + 1; 0 is empty
-    u32 kerning_capacity;
-    u32* kerning_slots;  // kerning index + 1; 0 is empty
-    const UI_GLYPH* unknown;
-} UI_FONT_TABLE;
-
-static UI_FONT_TABLE g_font_tables[UI_FONT_TABLE_MAX];
-static u32 g_font_table_next_evict = 0;
-
-static u32 hash_u32(u32 x) {
-    x ^= x >> 16;
-    x *= 0x7FEB352Du;
-    x ^= x >> 15;
-    x *= 0x846CA68Bu;
-    return x ^ (x >> 16);
-}
-
-static u32 kerning_hash(i32 a, i32 b) {
-    return hash_u32((u32)a * 0x9E3779B1u ^ hash_u32((u32)b));
-}
-
-static u32 capacity_for(u32 count) {
-    u32 capacity = 16;
-    while (capacity < count * 2) capacity <<= 1;
-    return capacity;
-}
-
-static void font_table_free(UI_FONT_TABLE* table) {
-    if (table->glyph_slots) yfree(table->glyph_slots);
-    if (table->kerning_slots) yfree(table->kerning_slots);
-    yzero_memory(table, sizeof(UI_FONT_TABLE));
-}
-
-static void font_table_build(UI_FONT_TABLE* table, const UI_FONT* font) {
-    font_table_free(table);
-    table->font = font;
-    table->generation = font->generation;
-    table->glyphs = font->glyphs;
-    table->glyph_count = font->glyph_count;
-
-    table->glyph_capacity = capacity_for(font->glyph_count);
-    table->glyph_slots = yallocate_aligned(sizeof(u32) * table->glyph_capacity, 4, MEMORY_TAG_UI);
-    yzero_memory(table->glyph_slots, sizeof(u32) * table->glyph_capacity);
-    u32 mask = table->glyph_capacity - 1;
-    for (u32 i = 0; i < font->glyph_count; ++i) {
-        i32 codepoint = font->glyphs[i].codepoint;
-        if (codepoint == -1) table->unknown = &font->glyphs[i];
-        u32 slot = hash_u32((u32)codepoint) & mask;
-        while (table->glyph_slots[slot] && font->glyphs[table->glyph_slots[slot] - 1].codepoint != codepoint) {
-            slot = (slot + 1) & mask;
-        }
-        if (!table->glyph_slots[slot]) table->glyph_slots[slot] = i + 1;  // first one wins
-    }
-
-    if (font->kerning_count) {
-        table->kerning_capacity = capacity_for(font->kerning_count);
-        table->kerning_slots = yallocate_aligned(sizeof(u32) * table->kerning_capacity, 4, MEMORY_TAG_UI);
-        yzero_memory(table->kerning_slots, sizeof(u32) * table->kerning_capacity);
-        mask = table->kerning_capacity - 1;
-        for (u32 i = 0; i < font->kerning_count; ++i) {
-            const UI_KERNING* k = &font->kernings[i];
-            u32 slot = kerning_hash(k->codepoint_0, k->codepoint_1) & mask;
-            while (table->kerning_slots[slot]) {
-                const UI_KERNING* other = &font->kernings[table->kerning_slots[slot] - 1];
-                if (other->codepoint_0 == k->codepoint_0 && other->codepoint_1 == k->codepoint_1) break;
-                slot = (slot + 1) & mask;
-            }
-            if (!table->kerning_slots[slot]) table->kerning_slots[slot] = i + 1;
-        }
-    }
-}
-
-static UI_FONT_TABLE* font_table_get(const UI_FONT* font) {
-    UI_FONT_TABLE* table = 0;
-    for (u32 i = 0; i < UI_FONT_TABLE_MAX; ++i) {
-        if (g_font_tables[i].font == font) {
-            table = &g_font_tables[i];
-            break;
-        }
-    }
-    if (!table) {
-        for (u32 i = 0; i < UI_FONT_TABLE_MAX && !table; ++i) {
-            if (!g_font_tables[i].font) table = &g_font_tables[i];
-        }
-        if (!table) {
-            table = &g_font_tables[g_font_table_next_evict];
-            g_font_table_next_evict = (g_font_table_next_evict + 1) % UI_FONT_TABLE_MAX;
-        }
-        table->font = 0;
-    }
-    if (table->font != font || table->generation != font->generation || table->glyphs != font->glyphs || table->glyph_count != font->glyph_count) {
-        font_table_build(table, font);
-    }
-    return table;
-}
-
-const UI_GLYPH* ui_font_glyph_find(UI_FONT* font, i32 codepoint) {
-    if (!font || !font->glyph_count) return 0;
-    UI_FONT_TABLE* table = font_table_get(font);
-    u32 mask = table->glyph_capacity - 1;
-    for (u32 slot = hash_u32((u32)codepoint) & mask; table->glyph_slots[slot]; slot = (slot + 1) & mask) {
-        const UI_GLYPH* glyph = &font->glyphs[table->glyph_slots[slot] - 1];
-        if (glyph->codepoint == codepoint) return glyph;
-    }
-    return table->unknown;
-}
-
-static i32 kerning_find(UI_FONT* font, i32 a, i32 b) {
-    if (!font->kerning_count) return 0;
-    UI_FONT_TABLE* table = font_table_get(font);
-    if (!table->kerning_slots) return 0;
-    u32 mask = table->kerning_capacity - 1;
-    for (u32 slot = kerning_hash(a, b) & mask; table->kerning_slots[slot]; slot = (slot + 1) & mask) {
-        const UI_KERNING* k = &font->kernings[table->kerning_slots[slot] - 1];
-        if (k->codepoint_0 == a && k->codepoint_1 == b) return k->amount;
-    }
-    return 0;
-}
-
-void ui_text_layout_shutdown(void) {
-    for (u32 i = 0; i < UI_FONT_TABLE_MAX; ++i) {
-        font_table_free(&g_font_tables[i]);
-    }
-}
-//END Glyph tables
-
 //START Bidi classes
 typedef enum E_BIDI {
     BIDI_L,    // left-to-right letter
@@ -199,6 +62,38 @@ static u8 bidi_class_of(i32 cp) {
 static b8 is_strong_r(u8 t) { return t == BIDI_R || t == BIDI_AL; }
 //END Bidi classes
 
+//START Line breaking without spaces
+// Chinese and Japanese: a line may break next to these, but not before closing punctuation or after
+// opening punctuation (the core of UAX #14 and kinsoku rules). Korean breaks at its spaces.
+static b8 is_ideographic(i32 cp) {
+    return (cp >= 0x2E80 && cp <= 0x30FF) || (cp >= 0x31F0 && cp <= 0x31FF) || (cp >= 0x3400 && cp <= 0x4DBF) ||
+           (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFF01 && cp <= 0xFF60) ||
+           (cp >= 0x20000 && cp <= 0x3FFFF);
+}
+
+static b8 is_opening(i32 cp) {
+    switch (cp) {
+        case '(': case '[': case '{': case 0x201C: case 0x2018: case 0x3008: case 0x300A: case 0x300C: case 0x300E:
+        case 0x3010: case 0x3014: case 0x3016: case 0xFF08: case 0xFF3B: case 0xFF5B: return true;
+        default: return false;
+    }
+}
+
+static b8 is_closing(i32 cp) {
+    switch (cp) {
+        case ')': case ']': case '}': case ',': case '.': case '!': case '?': case ':': case ';': case 0x201D: case 0x2019: case 0x2026:
+        case 0x3001: case 0x3002: case 0x3005: case 0x3009: case 0x300B: case 0x300D: case 0x300F: case 0x3011: case 0x3015: case 0x3017:
+        case 0x30FB: case 0x30FC: case 0xFF01: case 0xFF09: case 0xFF0C: case 0xFF0E: case 0xFF1A: case 0xFF1B: case 0xFF1F: case 0xFF3D: case 0xFF5D:
+            return true;
+        default: return false;
+    }
+}
+
+static b8 can_break_between(i32 before, i32 after) {
+    return (is_ideographic(before) || is_ideographic(after)) && !is_opening(before) && !is_closing(after);
+}
+//END Line breaking without spaces
+
 //START Shaping
 static u32 utf8_decode(const char* text, u32 length, u32 offset, i32* out_codepoint) {
     const u8* s = (const u8*)text + offset;
@@ -222,7 +117,9 @@ static u32 utf8_decode(const char* text, u32 length, u32 offset, i32* out_codepo
 }
 
 // Decodes, picks Arabic presentation forms and attaches marks. Returns the glyph count.
-static u32 shape(UI_FONT* font, const char* text, u32 length, UI_TEXT_GLYPH* glyphs, i32* source) {
+static u32 shape(const UI_TEXT_PARAMS* params, const char* text, u32 length, UI_TEXT_GLYPH* glyphs, i32* source) {
+    UI_FONT* font = params->font;
+    u32 run = 0;
     // Decode first: joining looks at the neighbours.
     u32 count = 0;
     for (u32 offset = 0; offset < length;) {
@@ -258,6 +155,12 @@ static u32 shape(UI_FONT* font, const char* text, u32 length, UI_TEXT_GLYPH* gly
 
         UI_TEXT_GLYPH* g = &glyphs[out];
         g->byte_offset = glyphs[i].byte_offset;
+        while (run < params->run_count && g->byte_offset >= params->runs[run].end) run++;
+        b8 in_run = run < params->run_count && g->byte_offset >= params->runs[run].start;
+        g->run = in_run ? run + 1 : 0;
+        font = in_run && params->runs[run].font ? params->runs[run].font : params->font;
+        g->font = font;
+        g->glyph = 0;
         g->codepoint = shaped;
         g->bidi_class = bidi;
         g->level = 0;
@@ -272,10 +175,11 @@ static u32 shape(UI_FONT* font, const char* text, u32 length, UI_TEXT_GLYPH* gly
         } else if (bidi == BIDI_NSM && out > 0) {
             g->flags = UI_TEXT_GLYPH_FLAG_MARK;
             g->base = glyphs[out - 1].base;
+            g->glyph = ui_font_glyph_find(font, shaped);
         } else {
             if (bidi == BIDI_WS) g->flags = UI_TEXT_GLYPH_FLAG_SPACE;
-            const UI_GLYPH* fg = ui_font_glyph_find(font, shaped);
-            g->advance = fg ? (f32)fg->x_advance : 0.0f;
+            g->glyph = ui_font_glyph_find(font, shaped);
+            g->advance = g->glyph ? g->glyph->x_advance : 0.0f;
         }
         if (bidi != BIDI_NSM) prev_base = cp;
         out++;
@@ -286,7 +190,7 @@ static u32 shape(UI_FONT* font, const char* text, u32 length, UI_TEXT_GLYPH* gly
         UI_TEXT_GLYPH* a = &glyphs[i];
         UI_TEXT_GLYPH* b = &glyphs[i + 1];
         if (a->flags || b->flags || is_strong_r(a->bidi_class) || is_strong_r(b->bidi_class)) continue;
-        a->advance += (f32)kerning_find(font, a->codepoint, b->codepoint);
+        if (a->font == b->font) a->advance += ui_font_kerning(a->font, a->glyph, b->glyph);
     }
     return out;
 }
@@ -367,7 +271,14 @@ static void resolve_paragraph(UI_TEXT_GLYPH* g, u32 start, u32 end, u8 para_leve
 //END Bidi resolution
 
 //START Lines
-#define UI_TEXT_NO_SPACE 0xFFFFFFFFu
+#define UI_TEXT_NO_BREAK 0xFFFFFFFFu
+#define UI_TEXT_FIT_SLACK 0.05f  // pixels
+
+static f32 floor_text(f32 v) {
+    f32 t = (f32)(i32)v;
+    return t > v ? t - 1.0f : t;
+}
+
 static f32 range_width(const UI_TEXT_GLYPH* g, u32 first, u32 end) {
     while (end > first && (g[end - 1].flags & (UI_TEXT_GLYPH_FLAG_SPACE | UI_TEXT_GLYPH_FLAG_NEWLINE))) end--;  // hanging spaces
     f32 width = 0.0f;
@@ -416,32 +327,67 @@ static void reorder_line(const UI_TEXT_GLYPH* g, UI_TEXT_LINE* line, u8 para_lev
 }
 //END Lines
 
+// Shortens the last line to fit max_width, and ends it with "...". The glyph array has room for one more.
+static void line_ellipsize(const UI_TEXT_PARAMS* params, UI_TEXT_LAYOUT* layout, UI_TEXT_LINE* line, u8 para_level) {
+    const UI_GLYPH* dots = ui_font_glyph_find(params->font, 0x2026);
+    f32 dots_width = dots ? dots->x_advance : 0.0f;
+    u32 end = line->first + line->count;
+    f32 width = 0.0f;
+    u32 keep = line->first;
+    for (u32 i = line->first; i < end; ++i) {
+        if (layout->glyphs[i].flags & UI_TEXT_GLYPH_FLAG_NEWLINE) break;
+        width += layout->glyphs[i].advance;
+        if (params->max_width > 0.0f && width + dots_width > params->max_width) break;
+        keep = i + 1;
+    }
+    // Not between a letter and its marks, and with no space before the dots.
+    while (keep > line->first && keep < end && (layout->glyphs[keep].flags & UI_TEXT_GLYPH_FLAG_MARK)) keep--;
+    while (keep > line->first && (layout->glyphs[keep - 1].flags & UI_TEXT_GLYPH_FLAG_SPACE)) keep--;
+    u32 offset = keep < layout->glyph_count ? layout->glyphs[keep].byte_offset : layout->text_length;
+    layout->glyphs[keep] = (UI_TEXT_GLYPH){
+        .codepoint = 0x2026, .advance = dots_width, .byte_offset = offset, .base = keep, .level = para_level,
+        .font = params->font, .glyph = dots, .run = keep > line->first ? layout->glyphs[keep - 1].run : 0};
+    line->count = keep + 1 - line->first;
+    layout->glyph_count = keep + 1;
+    layout->is_shortened = true;
+}
+
+u64 ui_text_layout_scratch_size(u32 length) {
+    // Everything ui_text_layout_compute_params and the drawing of the result take from the arena.
+    u64 count = (u64)length + 2;
+    return count * (sizeof(UI_TEXT_GLYPH) + sizeof(i32) + 2 + sizeof(UI_TEXT_LINE) + sizeof(u32) + sizeof(UI_TEXT_PLACED_GLYPH)) + 128;
+}
+
 b8 ui_text_layout_compute(UI_FONT* font, const char* text, u32 length, f32 max_width, LINEAR_ALLOCATOR* arena, UI_TEXT_LAYOUT* out_layout) {
+    return ui_text_layout_compute_params(&(UI_TEXT_PARAMS){.font = font, .max_width = max_width}, text, length, arena, out_layout);
+}
+
+b8 ui_text_layout_compute_params(const UI_TEXT_PARAMS* params, const char* text, u32 length, LINEAR_ALLOCATOR* arena, UI_TEXT_LAYOUT* out_layout) {
     if (!out_layout) return false;
     yzero_memory(out_layout, sizeof(UI_TEXT_LAYOUT));
-    if (!font || !text || !arena) return false;
+    if (!params || !params->font || !text || !arena) return false;
+    // A box made as wide as its text must hold it, though the width went through sums and scales in between.
+    UI_TEXT_PARAMS fitting = *params;
+    if (fitting.max_width > 0.0f) fitting.max_width += UI_TEXT_FIT_SLACK;
+    params = &fitting;
+    UI_FONT* font = params->font;
     out_layout->font = font;
-    out_layout->line_height = (f32)font->line_height;
+    out_layout->line_height = font->line_height;
     out_layout->text_length = length;
-    if (length == 0) return true;
+    out_layout->align = params->align;
+    if (length == 0 && !params->is_editable) return true;
 
-    UI_TEXT_GLYPH* glyphs = arena_allocate(arena, sizeof(UI_TEXT_GLYPH) * length);
-    i32* source = arena_allocate(arena, sizeof(i32) * length);
-    if (!glyphs || !source) return false;
+    UI_TEXT_GLYPH* glyphs = arena_allocate(arena, sizeof(UI_TEXT_GLYPH) * (length + 1));
+    i32* source = arena_allocate(arena, sizeof(i32) * (length + 1));
+    u8* para_levels = arena_allocate(arena, length + 1);
+    UI_TEXT_LINE* lines = arena_allocate(arena, sizeof(UI_TEXT_LINE) * (length + 2));
+    if (!glyphs || !source || !para_levels || !lines) return false;
 
-    // Make sure the atlas has every glyph first: a rebuild replaces font->glyphs.
-    if (font->face) {
-        u32 count = shape(font, text, length, glyphs, source);
-        i32* codepoints = source;  // reuse: shape() is done with it
-        for (u32 i = 0; i < count; ++i) codepoints[i] = glyphs[i].codepoint;
-        ui_font_codepoints_add(font, codepoints, count);
-    }
-    u32 count = shape(font, text, length, glyphs, source);
+    u32 count = length ? shape(params, text, length, glyphs, source) : 0;
     out_layout->glyphs = glyphs;
     out_layout->glyph_count = count;
 
     // Paragraphs: direction from the first strong character, then bidi resolution.
-    u8* para_levels = arena_allocate(arena, count ? count : 1);
     for (u32 start = 0; start < count;) {
         u32 end = start;
         while (end < count && !(glyphs[end].flags & UI_TEXT_GLYPH_FLAG_NEWLINE)) end++;
@@ -460,87 +406,129 @@ b8 ui_text_layout_compute(UI_FONT* font, const char* text, u32 length, f32 max_w
         start = end;
     }
 
-    // Greedy line breaking at spaces; a word wider than the line breaks between glyphs.
-    UI_TEXT_LINE* lines = arena_allocate(arena, sizeof(UI_TEXT_LINE) * (count + 1));
-    if (!lines) return false;
+    // Greedy line breaking at spaces and around ideographs; a word wider than the line breaks between glyphs.
     u32 line_count = 0;
     u32 line_start = 0;
-    u32 last_space = UI_TEXT_NO_SPACE;
+    u32 last_break = UI_TEXT_NO_BREAK;  // the glyph a new line could start with
     f32 width = 0.0f;
+    b8 ends_early = false;
     for (u32 i = 0; i <= count; ++i) {
-        b8 at_end = i == count;
-        if (!at_end && (glyphs[i].flags & UI_TEXT_GLYPH_FLAG_NEWLINE)) {
-            lines[line_count++] = (UI_TEXT_LINE){line_start, i + 1 - line_start, 0.0f, para_levels[i] & 1};
-            line_start = i + 1;
-            last_space = UI_TEXT_NO_SPACE;
-            width = 0.0f;
-            continue;
-        }
-        if (at_end) {
-            if (i > line_start) lines[line_count++] = (UI_TEXT_LINE){line_start, i - line_start, 0.0f, para_levels[i - 1] & 1};
+        if (i == count) {
+            if (i > line_start) lines[line_count++] = (UI_TEXT_LINE){.first = line_start, .count = i - line_start, .rtl = para_levels[i - 1] & 1};
             break;
         }
         const UI_TEXT_GLYPH* g = &glyphs[i];
-        if (g->flags & UI_TEXT_GLYPH_FLAG_SPACE) {
-            last_space = i;
-        } else if (max_width > 0.0f && i > line_start && width + g->advance > max_width && !(g->flags & UI_TEXT_GLYPH_FLAG_MARK)) {
-            u32 break_at = (last_space != UI_TEXT_NO_SPACE && last_space >= line_start) ? last_space + 1 : i;
-            lines[line_count++] = (UI_TEXT_LINE){line_start, break_at - line_start, 0.0f, para_levels[line_start] & 1};
-            line_start = break_at;
-            last_space = UI_TEXT_NO_SPACE;
+        b8 is_last_line = params->max_lines && line_count + 1 == params->max_lines;
+        if (g->flags & UI_TEXT_GLYPH_FLAG_NEWLINE) {
+            lines[line_count++] = (UI_TEXT_LINE){.first = line_start, .count = i + 1 - line_start, .rtl = para_levels[i] & 1};
+            line_start = i + 1;
+            last_break = UI_TEXT_NO_BREAK;
             width = 0.0f;
-            for (u32 k = line_start; k < i; ++k) width += glyphs[k].advance;
+            if (is_last_line) {
+                ends_early = i + 1 < count;
+                break;
+            }
+            continue;
+        }
+        b8 is_mark = (g->flags & UI_TEXT_GLYPH_FLAG_MARK) != 0;
+        if (i > line_start && !is_mark && !(g->flags & UI_TEXT_GLYPH_FLAG_SPACE)) {
+            u32 before = glyphs[i - 1].base;
+            if ((glyphs[i - 1].flags & UI_TEXT_GLYPH_FLAG_SPACE) || can_break_between(glyphs[before].codepoint, g->codepoint)) last_break = i;
+            // The last allowed line isn't broken, it is shortened.
+            if (params->max_width > 0.0f && !is_last_line && width + g->advance > params->max_width) {
+                u32 break_at = last_break != UI_TEXT_NO_BREAK && last_break > line_start ? last_break : i;
+                lines[line_count++] = (UI_TEXT_LINE){.first = line_start, .count = break_at - line_start, .rtl = para_levels[line_start] & 1, .is_wrapped = true};
+                line_start = break_at;
+                last_break = UI_TEXT_NO_BREAK;
+                width = 0.0f;
+                for (u32 k = line_start; k < i; ++k) width += glyphs[k].advance;
+            }
         }
         width += g->advance;
     }
+    if (params->is_editable && (count == 0 || (glyphs[count - 1].flags & UI_TEXT_GLYPH_FLAG_NEWLINE))) {
+        // The caret needs a line after the last newline.
+        lines[line_count++] = (UI_TEXT_LINE){.first = count, .rtl = count ? para_levels[count - 1] & 1 : false};
+    }
 
-    u32* visual = arena_allocate(arena, sizeof(u32) * (count ? count : 1));
-    u8* levels = arena_allocate(arena, count ? count : 1);
+    if (params->max_lines && line_count) {
+        UI_TEXT_LINE* last = &lines[line_count - 1];
+        b8 too_wide = params->max_width > 0.0f && range_width(glyphs, last->first, last->first + last->count) > params->max_width;
+        if (line_count == params->max_lines && (ends_early || too_wide)) line_ellipsize(params, out_layout, last, last->rtl ? 1 : 0);
+        else if (ends_early) out_layout->glyph_count = last->first + last->count;
+    }
+
+    u32* visual = arena_allocate(arena, sizeof(u32) * (length + 1));
+    u8* levels = arena_allocate(arena, length + 1);
     if (!visual || !levels) return false;
+    f32 y = 0.0f;
     for (u32 l = 0; l < line_count; ++l) {
         UI_TEXT_LINE* line = &lines[l];
         line->width = range_width(glyphs, line->first, line->first + line->count);
         if (line->width > out_layout->width) out_layout->width = line->width;
         reorder_line(glyphs, line, line->rtl ? 1 : 0, visual + line->first, levels);
+        // As high as its largest font, with all baselines on one level.
+        f32 above = font->baseline, below = font->line_height - font->baseline;
+        for (u32 i = line->first; i < line->first + line->count && params->run_count; ++i) {
+            const UI_FONT* f = glyphs[i].font;
+            if (f->baseline > above) above = f->baseline;
+            if (f->line_height - f->baseline > below) below = f->line_height - f->baseline;
+        }
+        line->y = y;
+        line->baseline = above;
+        line->height = above + below;
+        y += line->height;
     }
     out_layout->lines = lines;
     out_layout->line_count = line_count;
     out_layout->visual_order = visual;
-    out_layout->height = (f32)line_count * out_layout->line_height;
+    out_layout->height = y;
     return true;
 }
 
-u32 ui_text_layout_place(const UI_TEXT_LAYOUT* layout, f32 box_width, UI_TEXT_PLACED_GLYPH* out_glyphs, u32 max_count) {
-    if (!layout || !layout->font || !out_glyphs) return 0;
-    UI_FONT* font = layout->font;
-    f32 baseline = (f32)font->baseline;
-    f32 container = box_width > 0.0f ? box_width : layout->width;
-    u32 written = 0;
+static f32 line_total(const UI_TEXT_LAYOUT* layout, const UI_TEXT_LINE* line) {
+    f32 total = 0.0f;
+    for (u32 i = line->first; i < line->first + line->count; ++i) total += layout->glyphs[i].advance;
+    return total;
+}
 
-    for (u32 l = 0; l < layout->line_count; ++l) {
+// Where a line's first visual glyph starts.
+static f32 line_origin(const UI_TEXT_LAYOUT* layout, const UI_TEXT_LINE* line, f32 container_width) {
+    f32 container = container_width > 0.0f ? container_width : layout->width;
+    f32 left = line->rtl ? container - line->width : 0.0f;
+    if (layout->align == UI_TEXT_ALIGN_CENTER) left = floor_text((container - line->width) * 0.5f);
+    if (layout->align == UI_TEXT_ALIGN_END) left = line->rtl ? 0.0f : container - line->width;
+    // Hanging spaces aren't in line->width. In a right-to-left line they are reordered to the left end,
+    // so start that far further left to keep the visible glyphs in place.
+    return line->rtl ? left - (line_total(layout, line) - line->width) : left;
+}
+
+u32 ui_text_layout_place(const UI_TEXT_LAYOUT* layout, f32 box_width, UI_TEXT_PLACED_GLYPH* out_glyphs, u32 max_count) {
+    return ui_text_layout_place_lines(layout, box_width, 0, 0xFFFFFFFFu, out_glyphs, max_count);
+}
+
+u32 ui_text_layout_place_lines(const UI_TEXT_LAYOUT* layout, f32 box_width, u32 first_line, u32 line_count, UI_TEXT_PLACED_GLYPH* out_glyphs, u32 max_count) {
+    if (!layout || !layout->font || !out_glyphs) return 0;
+    u32 written = 0;
+    for (u32 l = first_line; l < layout->line_count && l - first_line < line_count; ++l) {
         const UI_TEXT_LINE* line = &layout->lines[l];
-        // Hanging spaces aren't in line->width. In a right-to-left line they are reordered to the
-        // left end, so start that far further left to keep the visible glyphs at the right edge.
-        f32 total = 0.0f;
-        for (u32 i = line->first; i < line->first + line->count; ++i) total += layout->glyphs[i].advance;
-        f32 pen = line->rtl ? container - total : 0.0f;
-        f32 top = (f32)l * layout->line_height + baseline;
+        f32 pen = line_origin(layout, line, box_width);
+        f32 baseline = line->y + line->baseline;
         for (u32 v = 0; v < line->count && written < max_count; ++v) {
             u32 index = layout->visual_order[line->first + v];
             const UI_TEXT_GLYPH* g = &layout->glyphs[index];
             if (g->flags & (UI_TEXT_GLYPH_FLAG_MARK | UI_TEXT_GLYPH_FLAG_NEWLINE)) continue;
-            const UI_GLYPH* fg = ui_font_glyph_find(font, g->codepoint);
-            if (fg && fg->width > 0 && fg->height > 0 && !(g->flags & UI_TEXT_GLYPH_FLAG_SPACE)) {
-                f32 left = pen + fg->x_offset;
-                out_glyphs[written++] = (UI_TEXT_PLACED_GLYPH){fg, left, top + fg->y_offset};
-                // Marks follow their base in logical order; centre them over the base's quad.
+            const UI_GLYPH* fg = g->glyph;
+            if (fg && fg->width > 0.0f && !(g->flags & UI_TEXT_GLYPH_FLAG_SPACE)) {
+                out_glyphs[written++] = (UI_TEXT_PLACED_GLYPH){fg, g->font, g->run, pen, baseline};
+                // Marks follow their base in logical order; centre them over the base.
                 for (u32 m = index + 1; m < layout->glyph_count && written < max_count; ++m) {
                     const UI_TEXT_GLYPH* mark = &layout->glyphs[m];
                     if (!(mark->flags & UI_TEXT_GLYPH_FLAG_MARK) || mark->base != index) break;
-                    const UI_GLYPH* mg = ui_font_glyph_find(font, mark->codepoint);
-                    if (!mg || !mg->width || !mg->height) continue;
-                    f32 center = left + (f32)fg->width * 0.5f;
-                    out_glyphs[written++] = (UI_TEXT_PLACED_GLYPH){mg, center - (f32)mg->width * 0.5f, top + mg->y_offset};
+                    const UI_GLYPH* mg = mark->glyph;
+                    if (!mg || mg->width <= 0.0f) continue;
+                    f32 center = pen + fg->x_offset + fg->width * 0.5f;
+                    out_glyphs[written++] = (UI_TEXT_PLACED_GLYPH){mg, mark->font, mark->run, center - mg->width * 0.5f - mg->x_offset, baseline};
                 }
             }
             pen += g->advance;
@@ -551,18 +539,6 @@ u32 ui_text_layout_place(const UI_TEXT_LAYOUT* layout, f32 box_width, UI_TEXT_PL
 
 //START Carets
 #define UI_TEXT_NO_GLYPH 0xFFFFFFFFu
-
-static f32 line_total(const UI_TEXT_LAYOUT* layout, const UI_TEXT_LINE* line) {
-    f32 total = 0.0f;
-    for (u32 i = line->first; i < line->first + line->count; ++i) total += layout->glyphs[i].advance;
-    return total;
-}
-
-// Where a line's first visual glyph starts, as in ui_text_layout_place.
-static f32 line_origin(const UI_TEXT_LAYOUT* layout, const UI_TEXT_LINE* line, f32 container_width) {
-    f32 container = container_width > 0.0f ? container_width : layout->width;
-    return line->rtl ? container - line_total(layout, line) : 0.0f;
-}
 
 static b8 glyph_is_caret_stop(const UI_TEXT_GLYPH* g) {
     return !(g->flags & (UI_TEXT_GLYPH_FLAG_MARK | UI_TEXT_GLYPH_FLAG_NEWLINE));
@@ -576,47 +552,62 @@ static u32 glyph_end_offset(const UI_TEXT_LAYOUT* layout, u32 i) {
     return layout->text_length;
 }
 
-static u32 line_of_glyph(const UI_TEXT_LAYOUT* layout, u32 index) {
-    for (u32 l = 0; l < layout->line_count; ++l) {
-        if (index < layout->lines[l].first + layout->lines[l].count) return l;
-    }
-    return layout->line_count ? layout->line_count - 1 : 0;
+static u32 line_start_offset(const UI_TEXT_LAYOUT* layout, u32 l) {
+    u32 first = layout->lines[l].first;
+    return first < layout->glyph_count ? layout->glyphs[first].byte_offset : layout->text_length;
 }
 
-// The pen position (left edge) of glyph index on its line.
-static f32 glyph_left(const UI_TEXT_LAYOUT* layout, f32 container_width, u32 index) {
-    const UI_TEXT_LINE* line = &layout->lines[line_of_glyph(layout, index)];
-    f32 pen = line_origin(layout, line, container_width);
-    for (u32 v = 0; v < line->count; ++v) {
-        u32 i = layout->visual_order[line->first + v];
-        if (i == index) break;
-        pen += layout->glyphs[i].advance;
-    }
-    return pen;
+// The last caret position on a line. The end of a wrapped line is the start of the next one, so the
+// caret stops before the space it was wrapped at.
+static u32 line_end_offset(const UI_TEXT_LAYOUT* layout, u32 l) {
+    const UI_TEXT_LINE* line = &layout->lines[l];
+    if (l + 1 >= layout->line_count && !(line->count && (layout->glyphs[line->first + line->count - 1].flags & UI_TEXT_GLYPH_FLAG_NEWLINE))) return layout->text_length;
+    if (!line->count) return line_start_offset(layout, l);
+    u32 last = line->first + line->count - 1;
+    return layout->glyphs[layout->glyphs[last].base].byte_offset;
+}
+
+u32 ui_text_layout_line_at(const UI_TEXT_LAYOUT* layout, u32 offset) {
+    u32 found = 0;
+    for (u32 l = 1; layout && l < layout->line_count && line_start_offset(layout, l) <= offset; ++l) found = l;
+    return found;
+}
+
+void ui_text_layout_line_range(const UI_TEXT_LAYOUT* layout, u32 line, u32* out_start, u32* out_end) {
+    b8 valid = layout && line < layout->line_count;
+    if (out_start) *out_start = valid ? line_start_offset(layout, line) : 0;
+    if (out_end) *out_end = valid ? line_end_offset(layout, line) : 0;
 }
 
 f32 ui_text_layout_caret_x(const UI_TEXT_LAYOUT* layout, f32 container_width, u32 offset) {
-    if (!layout || layout->line_count == 0 || layout->glyph_count == 0) {
-        return 0.0f;
-    }
-    // The last stop starting at or before offset (glyphs are in logical order).
-    u32 at = UI_TEXT_NO_GLYPH;
-    for (u32 i = 0; i < layout->glyph_count; ++i) {
+    if (!layout || layout->line_count == 0) return 0.0f;
+    const UI_TEXT_LINE* line = &layout->lines[ui_text_layout_line_at(layout, offset)];
+    // The last stop on the line starting at or before offset (glyphs are in logical order).
+    u32 at = UI_TEXT_NO_GLYPH, first = UI_TEXT_NO_GLYPH;
+    for (u32 i = line->first; i < line->first + line->count; ++i) {
         const UI_TEXT_GLYPH* g = &layout->glyphs[i];
+        if (!glyph_is_caret_stop(g)) continue;
+        if (first == UI_TEXT_NO_GLYPH) first = i;
         if (g->byte_offset > offset) break;
-        if (glyph_is_caret_stop(g)) at = i;
+        at = i;
     }
+    f32 origin = line_origin(layout, line, container_width);
     b8 leading = true, middle = false;
     if (at == UI_TEXT_NO_GLYPH) {
-        for (at = 0; at < layout->glyph_count && !glyph_is_caret_stop(&layout->glyphs[at]); ++at) {}
-        if (at == layout->glyph_count) return 0.0f;
+        if (first == UI_TEXT_NO_GLYPH) return origin;  // an empty line
+        at = first;
     } else if (layout->glyphs[at].byte_offset != offset) {
         // Past the glyph's own bytes: after it. Inside them (a lam-alef ligature): its middle.
         if (offset >= glyph_end_offset(layout, at)) leading = false;
         else middle = true;
     }
+    f32 left = origin;
+    for (u32 v = 0; v < line->count; ++v) {
+        u32 i = layout->visual_order[line->first + v];
+        if (i == at) break;
+        left += layout->glyphs[i].advance;
+    }
     const UI_TEXT_GLYPH* g = &layout->glyphs[at];
-    f32 left = glyph_left(layout, container_width, at);
     if (middle) return left + g->advance * 0.5f;
     b8 rtl = g->level & 1;
     return (leading != rtl) ? left : left + g->advance;
@@ -624,12 +615,16 @@ f32 ui_text_layout_caret_x(const UI_TEXT_LAYOUT* layout, f32 container_width, u3
 
 u32 ui_text_layout_hit(const UI_TEXT_LAYOUT* layout, f32 container_width, f32 x, f32 y) {
     if (!layout || layout->line_count == 0) return 0;
-    i32 l = layout->line_height > 0.0f ? (i32)(y / layout->line_height) : 0;
-    if (l < 0) l = 0;
-    if (l >= (i32)layout->line_count) l = (i32)layout->line_count - 1;
-    const UI_TEXT_LINE* line = &layout->lines[l];
+    u32 l = 0;
+    while (l + 1 < layout->line_count && y >= layout->lines[l].y + layout->lines[l].height) l++;
+    return ui_text_layout_hit_line(layout, container_width, l, x);
+}
 
-    u32 best = line->count ? layout->glyphs[line->first].byte_offset : 0;
+u32 ui_text_layout_hit_line(const UI_TEXT_LAYOUT* layout, f32 container_width, u32 l, f32 x) {
+    if (!layout || layout->line_count == 0) return 0;
+    if (l >= layout->line_count) l = layout->line_count - 1;
+    const UI_TEXT_LINE* line = &layout->lines[l];
+    u32 best = line_start_offset(layout, l);
     f32 best_distance = 3.402823e+38f;
     f32 pen = line_origin(layout, line, container_width);
     for (u32 v = 0; v < line->count; ++v) {
@@ -652,12 +647,33 @@ u32 ui_text_layout_hit(const UI_TEXT_LAYOUT* layout, f32 container_width, f32 x,
         }
         pen += g->advance;
     }
-    return best;
+    u32 end = line->is_wrapped ? line_end_offset(layout, l) : layout->text_length;
+    return best > end ? end : best;
+}
+
+u32 ui_text_layout_glyph_at(const UI_TEXT_LAYOUT* layout, f32 container_width, f32 x, f32 y) {
+    if (!layout || y < 0.0f) return INVALID_ID;
+    for (u32 l = 0; l < layout->line_count; ++l) {
+        const UI_TEXT_LINE* line = &layout->lines[l];
+        if (y >= line->y + line->height) continue;
+        f32 pen = line_origin(layout, line, container_width);
+        for (u32 v = 0; v < line->count; ++v) {
+            u32 i = layout->visual_order[line->first + v];
+            if (x >= pen && x < pen + layout->glyphs[i].advance) return i;
+            pen += layout->glyphs[i].advance;
+        }
+        break;
+    }
+    return INVALID_ID;
 }
 
 u32 ui_text_layout_selection_spans(const UI_TEXT_LAYOUT* layout, f32 container_width, u32 start, u32 end, f32* out_spans, u32 max_spans) {
-    if (!layout || layout->line_count == 0 || !out_spans || max_spans == 0 || start >= end) return 0;
-    const UI_TEXT_LINE* line = &layout->lines[0];
+    return ui_text_layout_line_spans(layout, container_width, 0, start, end, out_spans, max_spans);
+}
+
+u32 ui_text_layout_line_spans(const UI_TEXT_LAYOUT* layout, f32 container_width, u32 l, u32 start, u32 end, f32* out_spans, u32 max_spans) {
+    if (!layout || l >= layout->line_count || !out_spans || max_spans == 0 || start >= end) return 0;
+    const UI_TEXT_LINE* line = &layout->lines[l];
     u32 count = 0;
     b8 open = false;
     f32 pen = line_origin(layout, line, container_width);

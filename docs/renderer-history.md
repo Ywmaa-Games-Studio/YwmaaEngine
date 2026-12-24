@@ -576,6 +576,20 @@ PC (RTX 3070 laptop, Sponza, CPU culling, 1280×720, `--no-vsync --benchmark=150
 | Vulkan, still camera (1 run) | 2.00 / 1.99 | 0 / 0 |
 | Vulkan, `--characters=100` (1 run) | 2.60 / 2.55 | 0.145 / 0.160 |
 
+Phone (Mali-G610, 2712×1220, CPU culling, 600 frames), old and new builds in turn. Times in ms:
+
+| Test | Runs, old / new | Frame p50 before / now | GPU `shadow` average before / now |
+| --- | ---: | ---: | ---: |
+| Vulkan, moving camera | 2 / 2 | 35.3–35.7 / **25.1–25.4** | 10.7–11.0 / **0.9–1.0** |
+| WebGPU, moving camera | 1 / 1 | 35.7 / **24.4** | 11.0 / **1.0** |
+| Vulkan, still camera | 4 / 4 | 24.2–24.5 / 24.7–25.0 | 0 / 0 |
+| WebGPU, still camera | 2 / 2 | 24.1, 24.4 / 25.0, 24.6 | 0 / 0 |
+| Vulkan, `characters 100` | 1 / 1 | 21.8 / 22.0 | 6.0 / 5.9 |
+| WebGPU, `characters 100` | 1 / 1 | 22.3 / 22.6 | 6.2 / 5.8 |
+
+- **A still camera costs about 0.5 ms more** on the phone, all of it in the world pass. Searching for the right cascade with fewer branches didn't help, so the cause may be the larger shadow maps rather than the search. Not looked into further.
+- Everything moving is not slower, although each cascade covers more.
+
 **Picture tests with a moving camera:** it moves and turns for 60 frames, then the picture has to match one with all shadows drawn anew. To be sure those are new, the sun also turns for a frame. Before that, a copy of the engine that never redrew for the camera passed, because its pictures to compare with were just as old. Now it fails 12 of 450 comparisons. A copy that redraws too late (at 3 times the margin) still passes, so the unit tests check that limit.
 
-**Checked:** 248 unit tests; the still pictures in a window are the same to the last bit, in VR 0.8% of a picture differs because of the fixed shadow; validation in all modes, also in VR; two backend swaps and two rebuilds without leaks; Windows, web and Android builds. Not run on the phone or the Quest.
+**Checked:** 248 unit tests; the still pictures in a window are the same to the last bit, in VR 0.8% of a picture differs because of the fixed shadow; validation in all modes, also in VR; two backend swaps and two rebuilds without leaks; Windows, web and Android builds. Not run on the Quest.

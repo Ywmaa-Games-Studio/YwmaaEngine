@@ -33,14 +33,17 @@ void linear_allocator_destroy(LINEAR_ALLOCATOR* allocator) {
 
 void* linear_allocator_allocate(LINEAR_ALLOCATOR* allocator, u64 size) {
     if (allocator && allocator->memory) {
-        if (allocator->allocated + size > allocator->total_size) {
-            u64 remaining = allocator->total_size - allocator->allocated;
+        // Every block starts at a multiple of 8, whatever the sizes before it, so that it can hold pointers.
+        u64 start = (u64)allocator->memory;
+        u64 offset = get_aligned(start + allocator->allocated, 8) - start;
+        if (offset + size > allocator->total_size) {
+            u64 remaining = offset < allocator->total_size ? allocator->total_size - offset : 0;
             PRINT_ERROR("linear_allocator_allocate - Tried to allocate %lluB, only %lluB remaining.", size, remaining);
             return 0;
         }
 
-        void* block = ((u8*)allocator->memory) + allocator->allocated;
-        allocator->allocated += size;
+        void* block = ((u8*)allocator->memory) + offset;
+        allocator->allocated = offset + size;
         // Blocks are zeroed here, so freeing doesn't have to clear memory that was never used.
         platform_zero_memory(block, size);
         return block;

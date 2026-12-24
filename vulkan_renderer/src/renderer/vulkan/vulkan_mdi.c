@@ -204,6 +204,7 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
     samp_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     samp_info.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
     samp_info.maxAnisotropy = 1.0f;
+    samp_info.maxLod = VK_LOD_CLAMP_NONE;
     if (!vulkan_result_is_success(vkCreateSampler(device, &samp_info, alloc, &state->default_sampler))) {
         PRINT_ERROR("vulkan_mdi: failed to create default sampler.");
         goto fail;

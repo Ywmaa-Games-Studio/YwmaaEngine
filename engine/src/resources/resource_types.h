@@ -45,6 +45,8 @@ typedef struct IMAGE_RESOURCE_DATA {
     u8 channel_count;
     u32 width;
     u32 height;
+    /** @brief How many mip levels are in pixels, one after another (see image_mips.h). */
+    u32 mip_levels;
     u8* pixels;
 } IMAGE_RESOURCE_DATA;
 
@@ -52,6 +54,8 @@ typedef struct IMAGE_RESOURCE_DATA {
 typedef struct IMAGE_RESOURCE_PARAMS {
     /** @brief Indicates if the image should be flipped on the y-axis when loaded. */
     b8 flip_y;
+    /** @brief Indicates if smaller versions of the image should be made too. */
+    b8 generate_mips;
 } IMAGE_RESOURCE_PARAMS;
 
 /** @brief Determines face culling mode during rendering. */
@@ -102,6 +106,8 @@ typedef struct TEXTURE {
     u8 channel_count;
     /** @brief Holds various flags for this texture. */
     texture_flag_bits flags;
+    /** @brief How many mip levels the texture is created with. 0 means the same as 1: only the full size. */
+    u8 mip_levels;
     u32 generation;
     char name[TEXTURE_NAME_MAX_LENGTH];
     void* internal_data;

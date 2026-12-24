@@ -2,12 +2,15 @@
 
 #include "core/ymemory.h"
 #include "core/logger.h"
+#include "resources/image_mips.h"
+
 void webgpu_image_create(
     WEBGPU_CONTEXT* context,
     const char* name,
     E_TEXTURE_TYPE type,
     u32 width,
     u32 height,
+    u32 mip_levels,
     WGPUTextureFormat format,
     //VkImageTiling tiling,
     WGPUTextureUsage usage,
@@ -18,6 +21,7 @@ void webgpu_image_create(
     // Copy params
     out_image->width = width;
     out_image->height = height;
+    out_image->mip_levels = mip_levels > 0 ? mip_levels : 1;
     
     // Creation info.
     WGPUTextureDescriptor texture_desc = {0};
@@ -39,7 +43,7 @@ void webgpu_image_create(
             break;
     }
     
-    texture_desc.mipLevelCount = 1;
+    texture_desc.mipLevelCount = out_image->mip_levels;
     texture_desc.sampleCount = 1;
     texture_desc.viewFormatCount = 1;
     texture_desc.viewFormats = &format;
@@ -67,7 +71,7 @@ void webgpu_image_view_create(
     // TODO: Make configurable
     texture_view_desc.baseArrayLayer = 0;
     texture_view_desc.baseMipLevel = 0;
-    texture_view_desc.mipLevelCount = 1;
+    texture_view_desc.mipLevelCount = YMAX(image->mip_levels, 1);
     switch (type) {
         default:
         case TEXTURE_TYPE_2D:
@@ -106,7 +110,9 @@ void webgpu_image_copy_from_buffer(
     size.height = image->height;
     size.depthOrArrayLayers = 1;
 
-    const u32 required_buffer_size = image->width * image->height * bytes_per_pixel * (type == TEXTURE_TYPE_CUBE ? 6 : 1);
+    // Cube textures only have the full size.
+    const u32 mip_levels = type == TEXTURE_TYPE_CUBE ? 1 : YMAX(image->mip_levels, 1);
+    const u32 required_buffer_size = (u32)image_mip_chain_size(image->width, image->height, bytes_per_pixel, mip_levels) * (type == TEXTURE_TYPE_CUBE ? 6 : 1);
     
     // Arguments telling which part of the texture we upload to
     // (together with the last argument of writeTexture)
@@ -121,7 +127,16 @@ void webgpu_image_copy_from_buffer(
     {
         default:
         case TEXTURE_TYPE_2D:
-            wgpuQueueWriteTexture(context->queue, &destination, data, required_buffer_size, &source, &size);
+            // The mip levels are one after another in data.
+            for (u32 level = 0; level < mip_levels; ++level) {
+                size.width = image_mip_dimension(image->width, level);
+                size.height = image_mip_dimension(image->height, level);
+                source.bytesPerRow = bytes_per_pixel * size.width;
+                source.rowsPerImage = size.height;
+                destination.mipLevel = level;
+                wgpuQueueWriteTexture(context->queue, &destination, data, required_buffer_size, &source, &size);
+                source.offset += (u64)source.bytesPerRow * size.height;
+            }
             break;
         case TEXTURE_TYPE_CUBE:
             for (uint32_t layer = 0; layer < 6; ++layer) {
@@ -261,7 +276,7 @@ void webgpu_image_destroy(WEBGPU_IMAGE* image, u8 channel_count, E_TEXTURE_TYPE 
         image->view = 0;
     }
     if (image->handle) {
-        const u32 buffer_size = image->width * image->height * channel_count * (type == TEXTURE_TYPE_CUBE ? 6 : 1);
+        const u32 buffer_size = (u32)image_mip_chain_size(image->width, image->height, channel_count, YMAX(image->mip_levels, 1)) * (type == TEXTURE_TYPE_CUBE ? 6 : 1);
         yfree_report(buffer_size, MEMORY_TAG_GPU_LOCAL);
         wgpuTextureDestroy(image->handle);
         wgpuTextureRelease(image->handle);

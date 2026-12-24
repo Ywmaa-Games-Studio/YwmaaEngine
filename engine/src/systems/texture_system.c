@@ -442,6 +442,7 @@ static b8 load_cube_textures(const char* name, const char texture_names[6][TEXTU
     for (u8 i = 0; i < 6; ++i) {
         IMAGE_RESOURCE_PARAMS params;
         params.flip_y = false;
+        params.generate_mips = false;
 
         RESOURCE img_resource;
         if (!resource_system_load(texture_names[i], RESOURCE_TYPE_IMAGE, &params, &img_resource)) {
@@ -544,6 +545,7 @@ static b8 texture_load_job_start(void* params, void* result_data) {
 
     IMAGE_RESOURCE_PARAMS resource_params;
     resource_params.flip_y = true;
+    resource_params.generate_mips = true;
 
     b8 result = resource_system_load(load_params->resource_name, RESOURCE_TYPE_IMAGE, &resource_params, &load_params->image_resource);
 
@@ -557,7 +559,7 @@ static b8 texture_load_job_start(void* params, void* result_data) {
     load_params->temp_texture.width = resource_data->width;
     load_params->temp_texture.height = resource_data->height;
     load_params->temp_texture.channel_count = resource_data->channel_count;
-
+    load_params->temp_texture.mip_levels = (u8)resource_data->mip_levels;
 
     load_params->current_generation = load_params->out_texture->generation;
     load_params->out_texture->generation = INVALID_ID;

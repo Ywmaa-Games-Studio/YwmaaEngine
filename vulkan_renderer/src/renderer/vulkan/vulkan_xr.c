@@ -273,6 +273,7 @@ b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
             TEXTURE_TYPE_2D,
             xr.eye_width,
             xr.eye_height,
+            1,
             context->device.depth_format,
             VK_IMAGE_TILING_OPTIMAL,
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,

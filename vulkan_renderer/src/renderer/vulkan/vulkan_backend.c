@@ -22,6 +22,7 @@
 #include "math/math_types.h"
 
 #include "renderer/renderer_frontend.h"
+#include "resources/image_mips.h"
 
 #include "platform/platform.h"
 
@@ -1401,7 +1402,8 @@ void vulkan_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
     // TODO: Use an allocator for this.
     t->internal_data = (VULKAN_IMAGE*)yallocate_aligned(sizeof(VULKAN_IMAGE), 8, MEMORY_TAG_TEXTURE);
     VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
-    u32 size = t->width * t->height * t->channel_count * (t->type == TEXTURE_TYPE_CUBE ? 6 : 1);
+    u32 mip_levels = YMAX(t->mip_levels, 1);
+    u32 size = (u32)image_mip_chain_size(t->width, t->height, t->channel_count, mip_levels) * (t->type == TEXTURE_TYPE_CUBE ? 6 : 1);
 
     // NOTE: Assumes 8 bits per channel.
     VkFormat image_format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -1413,6 +1415,7 @@ void vulkan_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
         t->type,
         t->width,
         t->height,
+        mip_levels,
         image_format,
         VK_IMAGE_TILING_OPTIMAL,
         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
@@ -1502,7 +1505,7 @@ void vulkan_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
         image_format = vulkan_channel_count_to_format(t->channel_count, VK_FORMAT_R8G8B8A8_UNORM);
     }
 
-    vulkan_image_create(context, t->type, t->width, t->height, image_format, VK_IMAGE_TILING_OPTIMAL, usage,
+    vulkan_image_create(context, t->type, t->width, t->height, 1, image_format, VK_IMAGE_TILING_OPTIMAL, usage,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, aspect, image);
 }
 
@@ -1627,6 +1630,7 @@ void vulkan_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new
             t->type,
             new_width,
             new_height,
+            1,
             image_format,
             VK_IMAGE_TILING_OPTIMAL,
             VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
@@ -1635,6 +1639,7 @@ void vulkan_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new
             VK_IMAGE_ASPECT_COLOR_BIT,
             image);
 
+        t->mip_levels = 1;
         t->generation++;
     }
 }
@@ -2480,10 +2485,10 @@ RHI_SAMPLER vulkan_renderer_sampler_create(RENDERER_PLUGIN* plugin, const RHI_SA
     sampler_info.unnormalizedCoordinates = VK_FALSE;
     sampler_info.compareEnable = VK_FALSE;
     sampler_info.compareOp = VK_COMPARE_OP_ALWAYS;
-    sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    sampler_info.mipmapMode = desc->min_filter == TEXTURE_FILTER_MODE_LINEAR ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     sampler_info.mipLodBias = 0.0f;
     sampler_info.minLod = 0.0f;
-    sampler_info.maxLod = 0.0f;
+    sampler_info.maxLod = VK_LOD_CLAMP_NONE;
 
     VkResult result = vkCreateSampler(context->device.logical_device, &sampler_info, context->allocator, &context->samplers[slot]);
     if (!vulkan_result_is_success(result)) {

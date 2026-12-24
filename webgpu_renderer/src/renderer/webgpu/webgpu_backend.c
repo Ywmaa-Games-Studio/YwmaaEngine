@@ -18,6 +18,8 @@
 
 #include "renderer/renderer_frontend.h"
 #include "renderer/gpu_driven.h"
+#include "resources/image_mips.h"
+#include "platform/platform.h"
 
 #include "data_structures/darray.h"
 
@@ -311,6 +313,31 @@ b8 webgpu_renderer_backend_init(RENDERER_PLUGIN* plugin, const  RENDERER_BACKEND
 
 }
 
+// Timestamps come in the GPU's own unit, and wgpu-native doesn't say how long that is (1 ns on RTX 3070, about 77 ns on
+// Mali-G610). So compare them with the CPU's clock. Returns 0 until enough time has passed to be accurate.
+static f64 timestamp_unit_ns_get(WEBGPU_CONTEXT* context, u64 ticks) {
+#ifdef YPLATFORM_WEB
+    (void)context;
+    (void)ticks;
+    return 1.0;  // Browsers convert to nanoseconds.
+#else
+    if (context->timestamp_first_ticks == 0 || ticks <= context->timestamp_first_ticks) {
+        context->timestamp_first_ticks = ticks;
+        context->timestamp_first_time = context->timestamp_submit_time;
+        context->timestamp_unit_ns = 0.0;
+        return 0.0;
+    }
+    f64 seconds = context->timestamp_submit_time - context->timestamp_first_time;
+    if (seconds >= 2.0) {
+        // Gets more accurate the longer the app runs, up to a point where rounding doesn't matter anymore.
+        if (context->timestamp_unit_ns == 0.0 || seconds < 60.0) {
+            context->timestamp_unit_ns = seconds * 1e9 / (f64)(ticks - context->timestamp_first_ticks);
+        }
+    }
+    return context->timestamp_unit_ns;
+#endif
+}
+
 static void on_timestamp_readback_mapped(WGPUMapAsyncStatus status, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2) {
     (void)message;
     (void)userdata2;
@@ -332,7 +359,9 @@ static void on_timestamp_readback_mapped(WGPUMapAsyncStatus status, WGPUStringVi
     u64 byte_size = (u64)pass_count * 2u * sizeof(u64);
     if (pass_count > 0) {
         const u64* ts = (const u64*)wgpuBufferGetConstMappedRange(context->timestamp_readback_buffer, 0, byte_size);
-        if (ts) {
+        f64 unit_ns = ts && pass_count > 0 ? timestamp_unit_ns_get(context, ts[0]) : 0.0;
+        if (unit_ns > 0.0) {
+            const f64 to_ms = unit_ns * 1e-6;
             RHI_GPU_FRAME_TIMINGS out = {0};
             u64 min_t0 = UINT64_MAX;
             u64 max_t1 = 0;
@@ -341,7 +370,7 @@ static void on_timestamp_readback_mapped(WGPUMapAsyncStatus status, WGPUStringVi
                 u64 t0 = ts[i * 2 + 0];
                 u64 t1 = ts[i * 2 + 1];
                 if (t1 >= t0) {
-                    f64 dur_ms = (f64)(t1 - t0) * 1e-6;
+                    f64 dur_ms = (f64)(t1 - t0) * to_ms;
                     sum_ms += dur_ms;
                     if (t0 < min_t0) {
                         min_t0 = t0;
@@ -358,7 +387,7 @@ static void on_timestamp_readback_mapped(WGPUMapAsyncStatus status, WGPUStringVi
                     }
                 }
             }
-            out.frame_ms = (max_t1 >= min_t0 && min_t0 != UINT64_MAX) ? ((f64)(max_t1 - min_t0) * 1e-6) : sum_ms;
+            out.frame_ms = (max_t1 >= min_t0 && min_t0 != UINT64_MAX) ? ((f64)(max_t1 - min_t0) * to_ms) : sum_ms;
             out.valid = (pass_count > 0);
             context->last_gpu_timings = out;
         }
@@ -762,6 +791,7 @@ b8 webgpu_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
     wgpuQueueSubmit(context->queue, 1, &command);
 
     if (kick_ts_map) {
+        context->timestamp_submit_time = platform_get_absolute_time();
         context->timestamp_readback_pending = true;
         WGPUBufferMapCallbackInfo cb_info = {0};
         cb_info.mode = WGPUCallbackMode_AllowProcessEvents;
@@ -2908,7 +2938,7 @@ RHI_SAMPLER webgpu_renderer_sampler_create(RENDERER_PLUGIN* plugin, const RHI_SA
     sampler_desc.addressModeW = repeat_w;
     sampler_desc.mipmapFilter = (min_filter == WGPUFilterMode_Linear) ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest;
     sampler_desc.lodMinClamp = 0.0f;
-    sampler_desc.lodMaxClamp = 1.0f;
+    sampler_desc.lodMaxClamp = 32.0f;
     sampler_desc.compare = WGPUCompareFunction_Undefined;
     sampler_desc.maxAnisotropy = max_anisotropy;
 
@@ -3001,6 +3031,7 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
         TEXTURE_TYPE_2D,
         context->framebuffer_width,
         context->framebuffer_height,
+        1,
         context->depth_format,
         WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding,
         true,
@@ -3087,7 +3118,8 @@ void webgpu_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
     texture->internal_data = (WEBGPU_IMAGE*)yallocate_aligned(sizeof(WEBGPU_IMAGE), 8, MEMORY_TAG_TEXTURE);
     WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)texture->internal_data;
     yzero_memory(image, sizeof(WEBGPU_IMAGE));
-    u32 size = texture->width * texture->height * texture->channel_count * (texture->type == TEXTURE_TYPE_CUBE ? 6 : 1);
+    u32 mip_levels = YMAX(texture->mip_levels, 1);
+    u32 size = (u32)image_mip_chain_size(texture->width, texture->height, texture->channel_count, mip_levels) * (texture->type == TEXTURE_TYPE_CUBE ? 6 : 1);
 
     // NOTE: Lots of assumptions here, different texture types will require
     // different options here.
@@ -3097,6 +3129,7 @@ void webgpu_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
         texture->type,
         texture->width,
         texture->height,
+        mip_levels,
         WGPUTextureFormat_RGBA8Unorm,
         WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc | WGPUTextureUsage_RenderAttachment,
         true,
@@ -3138,12 +3171,14 @@ void webgpu_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new
             t->type,
             new_width,
             new_height,
+            1,
             image_format,
             WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc | WGPUTextureUsage_RenderAttachment,
             true,
             WGPUTextureAspect_All,
             image);
 
+        t->mip_levels = 1;
         t->generation++;
     }
 }
@@ -3179,6 +3214,7 @@ void webgpu_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
         t->type,
         t->width,
         t->height,
+        1,
         image_format,
         image_usage,
         true,

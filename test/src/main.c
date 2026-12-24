@@ -19,6 +19,7 @@
 #include "renderer/render_scene_tests.h"
 #include "renderer/gpu_driven_tests.h"
 #include "renderer/shader_preprocessor_tests.h"
+#include "resources/image_mips_tests.h"
 
 #include <core/logger.h>
 #include <core/ymemory.h>
@@ -56,6 +57,7 @@ int main() {
     render_scene_register_tests();
     gpu_driven_register_tests();
     shader_preprocessor_register_tests();
+    image_mips_register_tests();
 
 
     PRINT_DEBUG("Starting tests...");

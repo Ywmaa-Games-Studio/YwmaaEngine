@@ -79,6 +79,8 @@ typedef struct VULKAN_IMAGE {
     VkMemoryPropertyFlags memory_flags;
     u32 width;
     u32 height;
+    /** @brief 0 means the same as 1, as for images that belong to a swapchain. */
+    u32 mip_levels;
 } VULKAN_IMAGE;
 
 typedef enum VULKAN_RENDER_PASS_STATE {

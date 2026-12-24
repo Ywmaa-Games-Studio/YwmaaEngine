@@ -29,6 +29,8 @@ typedef struct WEBGPU_IMAGE {
     WGPUTextureView view;
     u32 width;
     u32 height;
+    /** @brief 0 means the same as 1. */
+    u32 mip_levels;
 } WEBGPU_IMAGE;
 
 typedef struct WEBGPU_PIPELINE {
@@ -340,6 +342,11 @@ typedef struct WEBGPU_CONTEXT {
     u32 timestamp_readback_pass_count;
     E_RHI_GPU_TIMING_SCOPE timestamp_readback_scopes[WEBGPU_TIMESTAMP_MAX_PASSES];
     b8 timestamp_readback_pending;
+    // To find out how long a timestamp's unit is: the first timestamp, and when it was submitted.
+    f64 timestamp_submit_time;
+    f64 timestamp_first_time;
+    u64 timestamp_first_ticks;
+    f64 timestamp_unit_ns;  // 0 while unknown
     b8 shutting_down;
     RHI_GPU_FRAME_TIMINGS last_gpu_timings;
     //END GPU timestamp query set.

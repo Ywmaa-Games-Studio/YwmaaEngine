@@ -7,6 +7,7 @@ void vulkan_image_create(
     E_TEXTURE_TYPE image_type,
     u32 width,
     u32 height,
+    u32 mip_levels,
     VkFormat format,
     VkImageTiling tiling,
     VkImageUsageFlags usage,

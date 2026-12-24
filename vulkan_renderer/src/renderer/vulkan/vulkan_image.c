@@ -4,12 +4,18 @@
 
 #include "core/ymemory.h"
 #include "core/logger.h"
+#include "resources/image_mips.h"
+
+static u32 mip_levels_get(const VULKAN_IMAGE* image) {
+    return image->mip_levels > 0 ? image->mip_levels : 1;
+}
 
 void vulkan_image_create(
     VULKAN_CONTEXT* context,
     E_TEXTURE_TYPE type,
     u32 width,
     u32 height,
+    u32 mip_levels,
     VkFormat format,
     VkImageTiling tiling,
     VkImageUsageFlags usage,
@@ -21,6 +27,7 @@ void vulkan_image_create(
     // Copy params
     out_image->width = width;
     out_image->height = height;
+    out_image->mip_levels = mip_levels > 0 ? mip_levels : 1;
     out_image->memory_flags = memory_flags;
     
     // Creation info.
@@ -35,14 +42,7 @@ void vulkan_image_create(
     image_create_info.extent.width = width;
     image_create_info.extent.height = height;
     image_create_info.extent.depth = 1;                                 // TODO: Support configurable depth.
-    // Clamp mip levels to the image dimensions so small textures (e.g. 1x1 default cubemap) stay valid.
-    u32 max_dim = width > height ? width : height;
-    u32 mip_levels = 1;
-    while (max_dim > 1 && mip_levels < 4) {
-        max_dim >>= 1;
-        mip_levels++;
-    }
-    image_create_info.mipLevels = mip_levels;                           // TODO: Support mip mapping
+    image_create_info.mipLevels = out_image->mip_levels;
     image_create_info.arrayLayers = type == TEXTURE_TYPE_CUBE ? 6 : 1;  // TODO: Support number of layers in the image.
     image_create_info.format = format;
     image_create_info.tiling = tiling;
@@ -107,7 +107,7 @@ void vulkan_image_view_create(
 
     // TODO: Make configurable
     view_create_info.subresourceRange.baseMipLevel = 0;
-    view_create_info.subresourceRange.levelCount = 1;
+    view_create_info.subresourceRange.levelCount = mip_levels_get(image);
     view_create_info.subresourceRange.baseArrayLayer = 0;
     view_create_info.subresourceRange.layerCount = type == TEXTURE_TYPE_CUBE ? 6 : 1;
 
@@ -174,7 +174,7 @@ static void vulkan_rhi_state_to_sync2(
 static void vulkan_emit_image_barrier_sync2(
     VULKAN_CONTEXT* context,
     VULKAN_COMMAND_BUFFER* command_buffer,
-    VkImage image,
+    const VULKAN_IMAGE* image,
     VkImageAspectFlags aspect,
     u32 layer_count,
     VkImageLayout old_layout,
@@ -192,10 +192,10 @@ static void vulkan_emit_image_barrier_sync2(
     barrier.newLayout = new_layout;
     barrier.srcQueueFamilyIndex = context->device.graphics_queue_index;
     barrier.dstQueueFamilyIndex = context->device.graphics_queue_index;
-    barrier.image = image;
+    barrier.image = image->handle;
     barrier.subresourceRange.aspectMask = aspect;
     barrier.subresourceRange.baseMipLevel = 0;
-    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.levelCount = mip_levels_get(image);
     barrier.subresourceRange.baseArrayLayer = 0;
     barrier.subresourceRange.layerCount = layer_count;
 
@@ -259,7 +259,7 @@ void vulkan_image_transition_state(
 
     if (context->device.supports_sync2 && (vkCmdPipelineBarrier2 || vkCmdPipelineBarrier2KHR)) {
         vulkan_emit_image_barrier_sync2(
-            context, command_buffer, image->handle, aspect, layer_count,
+            context, command_buffer, image, aspect, layer_count,
             old_layout, new_layout, src_stage, src_access, dst_stage, dst_access);
         return;
     }
@@ -273,7 +273,7 @@ void vulkan_image_transition_state(
     barrier.image = image->handle;
     barrier.subresourceRange.aspectMask = aspect;
     barrier.subresourceRange.baseMipLevel = 0;
-    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.levelCount = mip_levels_get(image);
     barrier.subresourceRange.baseArrayLayer = 0;
     barrier.subresourceRange.layerCount = layer_count;
     barrier.srcAccessMask = (VkAccessFlags)src_access;
@@ -332,7 +332,7 @@ void vulkan_image_transition_layout(
     u32 layer_count = type == TEXTURE_TYPE_CUBE ? 6 : 1;
     if (context->device.supports_sync2 && (vkCmdPipelineBarrier2 || vkCmdPipelineBarrier2KHR)) {
         vulkan_emit_image_barrier_sync2(
-            context, command_buffer, image->handle, VK_IMAGE_ASPECT_COLOR_BIT, layer_count,
+            context, command_buffer, image, VK_IMAGE_ASPECT_COLOR_BIT, layer_count,
             old_layout, new_layout, src_stage2, src_access2, dst_stage2, dst_access2);
         return;
     }
@@ -345,7 +345,7 @@ void vulkan_image_transition_layout(
     barrier.image = image->handle;
     barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     barrier.subresourceRange.baseMipLevel = 0;
-    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.levelCount = mip_levels_get(image);
     barrier.subresourceRange.baseArrayLayer = 0;
     barrier.subresourceRange.layerCount = layer_count;
     barrier.srcAccessMask = (VkAccessFlags)src_access2;
@@ -366,29 +366,31 @@ void vulkan_image_copy_from_buffer(
     VULKAN_IMAGE* image,
     VkBuffer buffer,
     VULKAN_COMMAND_BUFFER* command_buffer) {
-    // Region to copy
-    VkBufferImageCopy region;
-    yzero_memory(&region, sizeof(VkBufferImageCopy));
-    region.bufferOffset = 0;
-    region.bufferRowLength = 0;
-    region.bufferImageHeight = 0;
-
-    region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    region.imageSubresource.mipLevel = 0;
-    region.imageSubresource.baseArrayLayer = 0;
-    region.imageSubresource.layerCount = type == TEXTURE_TYPE_CUBE ? 6 : 1;
-
-    region.imageExtent.width = image->width;
-    region.imageExtent.height = image->height;
-    region.imageExtent.depth = 1;
+    // One region per mip level; the levels are one after another in the buffer.
+    VkBufferImageCopy regions[32];
+    yzero_memory(regions, sizeof(regions));
+    u32 layer_count = type == TEXTURE_TYPE_CUBE ? 6 : 1;
+    u32 level_count = YMIN(mip_levels_get(image), 32u);
+    u64 offset = 0;
+    for (u32 level = 0; level < level_count; ++level) {
+        VkBufferImageCopy* region = &regions[level];
+        region->bufferOffset = offset;
+        region->imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region->imageSubresource.mipLevel = level;
+        region->imageSubresource.layerCount = layer_count;
+        region->imageExtent.width = image_mip_dimension(image->width, level);
+        region->imageExtent.height = image_mip_dimension(image->height, level);
+        region->imageExtent.depth = 1;
+        offset += (u64)region->imageExtent.width * region->imageExtent.height * layer_count * 4;  // Always RGBA8 (see texture_create).
+    }
 
     vkCmdCopyBufferToImage(
         command_buffer->handle,
         buffer,
         image->handle,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        1,
-        &region);
+        level_count,
+        regions);
 }
 
 

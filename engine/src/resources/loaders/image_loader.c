@@ -3,6 +3,7 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
+#include "resources/image_mips.h"
 #include "resources/resource_types.h"
 #include "systems/resource_system.h"
 #include "io/filesystem.h"
@@ -95,12 +96,24 @@ static b8 image_loader_load(RESOURCE_LOADER* self, const char* name, void* param
 
     yfree(raw_data);
 
+    u32 mip_levels = 1;
+    if (typed_params->generate_mips) {
+        u32 count = image_mip_count((u32)width, (u32)height);
+        u8* chain = STBI_REALLOC(data, image_mip_chain_size((u32)width, (u32)height, required_channel_count, count));
+        if (chain) {
+            data = chain;
+            mip_levels = count;
+            image_mips_generate(data, (u32)width, (u32)height, mip_levels);
+        }
+    }
+
     // TODO: Should be using an allocator here.
     IMAGE_RESOURCE_DATA* resource_data = yallocate_aligned(sizeof(IMAGE_RESOURCE_DATA), 8, MEMORY_TAG_TEXTURE);
     resource_data->pixels = data;
     resource_data->width = width;
     resource_data->height = height;
     resource_data->channel_count = required_channel_count;
+    resource_data->mip_levels = mip_levels;
 
     out_resource->data = resource_data;
     out_resource->data_size = sizeof(IMAGE_RESOURCE_DATA);

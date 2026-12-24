@@ -56,6 +56,8 @@ typedef struct BUFFERED_INPUT_EVENT {
     i32 source;
     i32 action;
     i32 key_code;
+    i32 device;
+    i32 meta_state;
     i32 button_state;
     f32 scroll_x, scroll_y;
     u32 pointer_count;
@@ -93,7 +95,6 @@ static void input_thread_stop(void);
 static int input_queue_callback(int fd, int events, void* data);
 static void process_buffered_input(void);
 static b8 extract_assets(AAssetManager* asset_manager);
-static E_KEYS translate_keycode(i32 key_code);
 
 void platform_android_set_app(void* app) {
     android_app_ptr = (struct android_app*)app;
@@ -377,6 +378,7 @@ b8 platform_pump_messages(void) {
 
     pump_looper(0);
     process_buffered_input();
+    platform_android_text_update();
 
     return !state_ptr->quit_flagged && !state_ptr->app->destroyRequested;
 }
@@ -581,7 +583,8 @@ static void process_touch_event(const BUFFERED_INPUT_EVENT* event, i32 action) {
 // Runs on the game thread, feeds a buffered event to the input system.
 static void process_buffered_input_event(const BUFFERED_INPUT_EVENT* event) {
     if (event->type == AINPUT_EVENT_TYPE_KEY) {
-        input_process_key(translate_keycode(event->key_code), event->action == AKEY_EVENT_ACTION_DOWN);
+        input_process_key(platform_android_translate_keycode(event->key_code), event->action == AKEY_EVENT_ACTION_DOWN);
+        if (event->action == AKEY_EVENT_ACTION_DOWN) platform_android_text_key(event->device, event->key_code, event->meta_state);
         return;
     }
 
@@ -623,9 +626,15 @@ static b8 buffer_input_event(const AInputEvent* event) {
     if (buffered.type == AINPUT_EVENT_TYPE_KEY) {
         buffered.action = AKeyEvent_getAction(event);
         buffered.key_code = AKeyEvent_getKeyCode(event);
+        buffered.device = AInputEvent_getDeviceId(event);
+        buffered.meta_state = AKeyEvent_getMetaState(event);
         // Let the system handle keys we don't know about (volume, etc).
-        if (buffered.action == AKEY_EVENT_ACTION_MULTIPLE || translate_keycode(buffered.key_code) == KEYS_MAX_KEYS) {
+        if (buffered.action == AKEY_EVENT_ACTION_MULTIPLE || platform_android_translate_keycode(buffered.key_code) == KEYS_MAX_KEYS) {
             return false;
+        }
+        // The engine times repeats itself.
+        if (buffered.action == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(event) > 0) {
+            return true;
         }
     } else if (buffered.type == AINPUT_EVENT_TYPE_MOTION) {
         buffered.action = AMotionEvent_getAction(event);
@@ -848,7 +857,7 @@ static b8 extract_assets(AAssetManager* asset_manager) {
     return success;
 }
 
-static E_KEYS translate_keycode(i32 key_code) {
+E_KEYS platform_android_translate_keycode(i32 key_code) {
     if (key_code >= AKEYCODE_A && key_code <= AKEYCODE_Z) {
         return KEY_A + (key_code - AKEYCODE_A);
     }

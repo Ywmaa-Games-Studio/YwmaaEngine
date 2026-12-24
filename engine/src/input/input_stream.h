@@ -31,7 +31,8 @@ typedef enum E_INPUT_RECORD {
     INPUT_RECORD_GAMEPAD,               // u8 index, u32 buttons, f32 axes[6]
     INPUT_RECORD_MOUSE_MOTION,          // f32 x, y
     INPUT_RECORD_MOUSE_LOCKED,          // u8 locked
-    INPUT_RECORD_MOUSE_SCROLL           // f32 x, y
+    INPUT_RECORD_MOUSE_SCROLL,          // f32 x, y
+    INPUT_RECORD_COMPOSITION            // u32 length, u32 cursor start, u32 cursor end, the text
 } E_INPUT_RECORD;
 
 typedef struct INPUT_WRITER {

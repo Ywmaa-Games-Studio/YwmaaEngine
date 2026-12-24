@@ -95,6 +95,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Separate input states:** Independent, per-thread input states for servers, simulations and tests, fed from code.
 - **Keymaps (`keymap.h`):** Stackable keymaps with modifier support and suspend/resume behavior.
 - **Mouse:** Button state polling, current and previous cursor position, smooth and horizontal scrolling, and cursor lock with relative motion for mouse look (Linux, Windows, macOS, web).
+- **Android typing:** On-screen keyboard with swipe typing, suggestions and any language, real keyboards, and how much of the window the keyboard covers.
 - **Multi-touch:** Up to 10 tracked touch points with previous positions and events on Android, web, Windows and Wayland. The first finger also acts as the mouse.
 - **Pen / stylus:** Coalesced sample buffer (`INPUT_PEN_SAMPLE`) recording pressure, tilt, eraser state, and timestamps — populated via Web Pointer Events `getCoalescedEvents()` on web, with a mouse fallback on native platforms.
 - **Gamepads:** Up to four on Linux (evdev) and web (Gamepad API), with hotplug, buttons named by position, sticks, triggers and rumble.

@@ -907,6 +907,8 @@ void engine_on_event_system_initialized(void) {
     event_register(EVENT_CODE_KEY_RELEASED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_KEY_REPEATED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_KEY_CHAR, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_TEXT_COMPOSITION, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_KEYBOARD_INSET, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_BUTTON_PRESSED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_BUTTON_RELEASED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_MOUSE_MOVED, 0, engine_on_input_redraw);

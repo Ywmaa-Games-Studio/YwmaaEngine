@@ -10,6 +10,8 @@
 #include "input/input_stream.h"
 #include "platform/platform_gamepad.h"
 
+#include <string.h>
+
 typedef struct KEYBOARD_STATE {
     b8 keys[256];
 } KEYBOARD_STATE;
@@ -83,6 +85,11 @@ struct INPUT_STATE {
     E_KEYS repeat_key;       // the last non-modifier key pressed; KEYS_MAX_KEYS when none
     u32 repeat_codepoint;    // the character it typed, 0 if none
     f64 repeat_next_time;
+
+    // UTF-8 text being composed, not typed yet.
+    char composition[INPUT_MAX_COMPOSITION + 1];
+    u32 composition_length;
+    u32 composition_cursor[2];
 
     // Coalesced pen / stylus samples for painting tools.
     INPUT_PEN_SAMPLE pen_samples[INPUT_MAX_PEN_SAMPLES];
@@ -277,6 +284,78 @@ void input_process_char(u32 codepoint) {
     }
     char_fire(codepoint);
 }
+
+//START Composition
+b8 input_get_composition(const char** out_text, u32* out_length, u32* out_cursor_start, u32* out_cursor_end) {
+    const INPUT_STATE* state_ptr = state_get();
+    u32 length = state_ptr ? state_ptr->composition_length : 0;
+    if (out_text) *out_text = state_ptr ? state_ptr->composition : "";
+    if (out_length) *out_length = length;
+    if (out_cursor_start) *out_cursor_start = state_ptr ? state_ptr->composition_cursor[0] : 0;
+    if (out_cursor_end) *out_cursor_end = state_ptr ? state_ptr->composition_cursor[1] : 0;
+    return length > 0;
+}
+
+// The offset, moved back if it is past the end or inside a character.
+static u32 utf8_boundary(const char* text, u32 length, u32 offset) {
+    if (offset >= length) return length;
+    while (offset > 0 && ((u8)text[offset] & 0xC0) == 0x80) --offset;
+    return offset;
+}
+
+static void record_composition(INPUT_WRITER* writer, const INPUT_STATE* state) {
+    input_stream_write_u8(writer, INPUT_RECORD_COMPOSITION);
+    input_stream_write(writer, &state->composition_length, sizeof(u32));
+    input_stream_write(writer, state->composition_cursor, sizeof(state->composition_cursor));
+    input_stream_write(writer, state->composition, state->composition_length);
+}
+
+void input_process_composition(const char* text, u32 length, u32 cursor_start, u32 cursor_end) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr) return;
+    if (!text) length = 0;
+    if (length > INPUT_MAX_COMPOSITION) length = utf8_boundary(text, length, INPUT_MAX_COMPOSITION);
+    cursor_start = utf8_boundary(text, length, cursor_start);
+    cursor_end = utf8_boundary(text, length, cursor_end);
+    if (cursor_end < cursor_start) cursor_end = cursor_start;
+    if (length == state_ptr->composition_length && cursor_start == state_ptr->composition_cursor[0] &&
+        cursor_end == state_ptr->composition_cursor[1] && (!length || memcmp(text, state_ptr->composition, length) == 0)) {
+        return;
+    }
+    if (length) ycopy_memory(state_ptr->composition, text, length);
+    state_ptr->composition[length] = 0;
+    state_ptr->composition_length = length;
+    state_ptr->composition_cursor[0] = cursor_start;
+    state_ptr->composition_cursor[1] = cursor_end;
+    if (state_ptr->recording) record_composition(&state_ptr->record, state_ptr);
+    state_event_fire(state_ptr, EVENT_CODE_TEXT_COMPOSITION, (EVENT_CONTEXT){0});
+}
+
+void input_process_text(const char* text, u32 length) {
+    for (u32 i = 0; i < length;) {
+        u8 lead = (u8)text[i];
+        u32 size = lead < 0x80 ? 1 : (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : (lead & 0xF8) == 0xF0 ? 4 : 0;
+        u32 codepoint = size == 1 ? lead : size ? lead & (0x7Fu >> size) : 0;
+        b8 is_valid = size > 0 && i + size <= length;
+        for (u32 k = 1; is_valid && k < size; ++k) {
+            u8 next = (u8)text[i + k];
+            is_valid = (next & 0xC0) == 0x80;
+            codepoint = (codepoint << 6) | (next & 0x3F);
+        }
+        if (!is_valid) {
+            ++i;  // skip the broken byte
+            continue;
+        }
+        i += size;
+        if (codepoint == '\n') {
+            input_process_key(KEY_ENTER, true);
+            input_process_key(KEY_ENTER, false);
+        } else {
+            input_process_char(codepoint);
+        }
+    }
+}
+//END Composition
 
 static void repeat_fire(E_KEYS key, u32 codepoint) {
     INPUT_STATE* state_ptr = state_get();
@@ -705,8 +784,17 @@ void input_process_mouse_move(i16 x, i16 y) {
     }
 }
 
+// Damaged recordings can hold any value, and none of these must reach a conversion to an integer.
+static f32 amount_clean(f32 amount) {
+    const f32 most = 10000.0f;
+    if (amount != amount) return 0.0f;  // not a number
+    return amount > most ? most : amount < -most ? -most : amount;
+}
+
 void input_process_mouse_motion(f32 x, f32 y) {
     INPUT_STATE* state_ptr = state_for_input();
+    x = amount_clean(x);
+    y = amount_clean(y);
     if (!state_ptr || (x == 0.0f && y == 0.0f)) return;
     if (state_ptr->recording) {
         const f32 motion[2] = {x, y};
@@ -790,6 +878,8 @@ static void record_mouse_scroll(INPUT_WRITER* writer, f32 x, f32 y) {
 
 void input_process_mouse_wheel(f32 x, f32 y) {
     INPUT_STATE* state_ptr = state_for_input();
+    x = amount_clean(x);
+    y = amount_clean(y);
     if (!state_ptr || (x == 0.0f && y == 0.0f)) return;
     if (state_ptr->recording) record_mouse_scroll(&state_ptr->record, x, y);
     state_ptr->mouse_wheel.x += x;
@@ -1065,6 +1155,7 @@ static void record_tick(f32 delta_time) {
         record_gamepad(writer, i, gamepad->buttons, gamepad->axes);
     }
     if (state_ptr->mouse_locked) record_mouse_locked(writer, true);
+    if (state_ptr->composition_length) record_composition(writer, state_ptr);
     // Less than a step, so all it does is continue from here.
     record_mouse_scroll(writer, state_ptr->mouse_wheel_rest.x, state_ptr->mouse_wheel_rest.y);
     const XR_STATE* xr = &state_ptr->xr_current;
@@ -1121,6 +1212,7 @@ static void release_all(void) {
     }
     input_process_xr_active(false);
     input_process_mouse_locked(false);
+    input_process_composition(0, 0, 0, 0);
     state_ptr->mouse_wheel_rest = (Vector2){0};
 }
 
@@ -1258,6 +1350,15 @@ static b8 replay_feed(f32* out_delta_time) {
                 input_stream_read(reader, &buttons, sizeof(buttons));
                 input_stream_read(reader, axes, sizeof(axes));
                 if (!reader->failed) input_process_gamepad(index, buttons, axes);
+            } break;
+            case INPUT_RECORD_COMPOSITION: {
+                char text[INPUT_MAX_COMPOSITION];
+                u32 length, cursor[2];
+                input_stream_read(reader, &length, sizeof(length));
+                input_stream_read(reader, cursor, sizeof(cursor));
+                if (length > sizeof(text)) reader->failed = true;
+                else input_stream_read(reader, text, length);
+                if (!reader->failed) input_process_composition(text, length, cursor[0], cursor[1]);
             } break;
             case INPUT_RECORD_CANCELLED:
                 state_event_fire(state_ptr, EVENT_CODE_INPUT_CANCELLED, (EVENT_CONTEXT){0});

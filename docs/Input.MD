@@ -87,6 +87,24 @@ for (u32 i = 0; input_get_touch(i, &touch); ++i) { /* touch.id, touch.x, touch.y
 - When the system takes a touch over for a gesture of its own, `EVENT_CODE_INPUT_CANCELLED` comes before the release.
 - X11 turns the first finger into mouse input itself, and shows no touches.
 
+## Text fields
+
+The engine's UI does this for its own text inputs. A text field made another way calls this every frame while it has keyboard focus, and passes 0 when no field has it:
+
+```c
+PLATFORM_TEXT_INPUT request = {.caret_x = x, .caret_y = y, .caret_width = 1, .caret_height = line_height};
+platform_text_input_set(&request);
+```
+
+- On Android it shows and hides the on-screen keyboard. `type` (number, password, email, URL) picks fitting keys. On other platforms it does nothing yet.
+- Typed text arrives as `EVENT_CODE_KEY_CHAR` on every platform.
+- `input_get_composition` gives the text still being composed. Draw it at the caret, it isn't typed yet. `EVENT_CODE_TEXT_COMPOSITION` says when it changes.
+- When a click moves the caret or the focus changes, insert the composition if it should stay, then call `platform_text_input_cancel`.
+- The keyboard corrects earlier words with presses of the arrow keys and Backspace, so the field must handle those.
+- `platform_keyboard_inset_get` is how much of the window's bottom the keyboard covers, and `EVENT_CODE_KEYBOARD_INSET` says when it changes.
+
+The Android side is [TextInput.java](../android/src/TextInput.java) and [platform_android_text.c](../engine/src/platform/android/platform_android_text.c).
+
 ## Mouse look
 
 ```c
@@ -174,4 +192,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads on Windows, macOS and Android, typed text on Android, native pen tablets and IME.
+Gamepads on Windows, macOS and Android, native pen tablets, and IME on Windows, Linux and macOS.

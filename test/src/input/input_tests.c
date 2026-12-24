@@ -6,6 +6,7 @@
 #include <core/event.h>
 #include <core/frame_data.h>
 #include <core/ymemory.h>
+#include <core/ystring.h>
 #include <core/ythread.h>
 #include <input/input.h>
 #include <platform/platform_touch.h>
@@ -292,6 +293,20 @@ static u8 test_mouse_wheel(void) {
     input_get_mouse_wheel_steps(&steps_x, &steps_y);
     expect_should_be(-3, steps_x);
     expect_should_be(-1, steps_y);
+
+    // Values only a damaged recording holds.
+    input_update(0);
+    const f32 zero = 0.0f;
+    const f32 infinity = 1.0f / zero;
+    input_process_mouse_wheel(infinity - infinity, infinity);
+    input_process_mouse_wheel(0.0f, -1e30f);
+    input_process_mouse_motion(infinity - infinity, 1e30f);
+    input_get_mouse_wheel_steps(&steps_x, &steps_y);
+    expect_should_be(0, steps_x);
+    expect_should_be(0, steps_y);
+    input_get_mouse_motion(&x, &y);
+    expect_float_to_be(0.0f, x);
+    expect_to_be_true(y < 1e6f);
     input_state_destroy(state);
     return true;
 }
@@ -727,6 +742,93 @@ static u8 test_cancelled_event(void) {
     return true;
 }
 
+static u32 typed[16];
+static u32 typed_count;
+
+static b8 on_typed(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
+    (void)sender;
+    (void)listener;
+    u32 value = code == EVENT_CODE_KEY_CHAR ? context.data.u32[0] : code == EVENT_CODE_KEY_PRESSED ? 1 : 2;
+    if (typed_count < 16) typed[typed_count++] = value;
+    return false;
+}
+
+static u8 test_composition(void) {
+    input_begin();
+    u64 events_size = 0;
+    event_system_init(&events_size, 0, 0);
+    void* events = yallocate(events_size, MEMORY_TAG_ENGINE);
+    event_system_init(&events_size, events, 0);
+    event_register(EVENT_CODE_KEY_CHAR, 0, on_typed);
+    event_register(EVENT_CODE_KEY_PRESSED, 0, on_typed);
+    event_register(EVENT_CODE_TEXT_COMPOSITION, 0, on_typed);
+    typed_count = 0;
+
+    const char* text;
+    u32 length, start, end;
+    expect_to_be_false(input_get_composition(&text, &length, &start, &end));
+    expect_should_be(0, length);
+
+    // The cursor is moved out of the middle of a letter. Each of these three has two bytes.
+    const char* arabic = "\xD8\xB3\xD9\x84\xD8\xA7";
+    input_record_start();
+    input_update(0);
+    input_process_composition(arabic, 6, 3, 99);
+    expect_to_be_true(input_get_composition(&text, &length, &start, &end));
+    expect_should_be(6, length);
+    expect_should_be(2, start);
+    expect_should_be(6, end);
+    expect_to_be_true(strings_equal(arabic, text));
+    expect_should_be(1, typed_count);
+    // The same again is no change.
+    input_process_composition(arabic, 6, 3, 99);
+    expect_should_be(1, typed_count);
+    input_update(0);
+
+    // Accepted: it ends, then is typed. A line break is Enter, and broken bytes are skipped.
+    input_process_composition(0, 0, 0, 0);
+    input_process_text("\xD8\xB3\n\xFF" "a\xF0\x9F\x98\x80\xE2\x82", 11);
+    input_update(0);
+    expect_to_be_false(input_get_composition(0, 0, 0, 0));
+    const u32 expected[] = {2, 2, 0x633, 1, 'a', 0x1F600};
+    expect_should_be(6, typed_count);
+    for (u32 i = 0; i < 6; ++i) expect_should_be(expected[i], typed[i]);
+
+    // Too long: cut off between letters.
+    char many[INPUT_MAX_COMPOSITION + 3];
+    many[0] = 'a';
+    for (u32 i = 1; i + 1 < sizeof(many); i += 2) {
+        many[i] = (char)0xD8;
+        many[i + 1] = (char)0xB3;
+    }
+    input_process_composition(many, INPUT_MAX_COMPOSITION + 1, 0, 0);
+    input_get_composition(0, &length, 0, 0);
+    expect_should_be(INPUT_MAX_COMPOSITION - 1, length);
+    input_process_composition(0, 0, 0, 0);
+
+    // A replay composes and types the same.
+    INPUT_RECORDING recording;
+    input_record_stop(&recording);
+    typed_count = 0;
+    input_replay_start(&recording);
+    input_frame_begin(0);
+    expect_to_be_true(input_get_composition(&text, &length, &start, &end));
+    expect_should_be(6, length);
+    expect_should_be(2, start);
+    expect_to_be_true(strings_equal(arabic, text));
+    input_update(0);
+    input_frame_begin(0);
+    expect_should_be(6, typed_count);
+    for (u32 i = 0; i < 6; ++i) expect_should_be(expected[i], typed[i]);
+    input_replay_stop();
+
+    input_recording_destroy(&recording);
+    event_system_shutdown(events);
+    yfree(events);
+    input_end();
+    return true;
+}
+
 void input_register_tests(void) {
     test_manager_register_test(test_cancelled_event, "Input: cancelled presses are announced, in replays too");
     test_manager_register_test(test_key_edges, "Input: just pressed and just released last one frame");
@@ -738,6 +840,7 @@ void input_register_tests(void) {
     test_manager_register_test(test_pen_replaces_mouse, "Input: pen samples replace mouse samples");
     test_manager_register_test(test_mouse_wheel, "Input: fine and sideways scrolling");
     test_manager_register_test(test_touch_as_mouse, "Input: the first finger also acts as the mouse");
+    test_manager_register_test(test_composition, "Input: text being composed, and typed text");
     test_manager_register_test(test_mouse_motion, "Input: mouse movement, also while locked");
     test_manager_register_test(test_separate_states, "Input: separate states don't affect each other");
     test_manager_register_test(test_states_on_threads, "Input: each thread can use its own state");

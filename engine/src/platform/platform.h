@@ -178,6 +178,42 @@ YAPI void platform_cursor_set(E_PLATFORM_CURSOR cursor);
  */
 b8 platform_mouse_lock(b8 lock);
 
+//START Text input
+/** @brief What a text field takes, for the on-screen keyboard to show fitting keys. */
+typedef enum E_PLATFORM_TEXT_INPUT_TYPE {
+    PLATFORM_TEXT_INPUT_TYPE_TEXT = 0,
+    PLATFORM_TEXT_INPUT_TYPE_NUMBER,
+    PLATFORM_TEXT_INPUT_TYPE_PASSWORD,
+    PLATFORM_TEXT_INPUT_TYPE_EMAIL,
+    PLATFORM_TEXT_INPUT_TYPE_URL
+} E_PLATFORM_TEXT_INPUT_TYPE;
+
+typedef struct PLATFORM_TEXT_INPUT {
+    /** @brief The caret in the window, in pixels, for windows that belong next to it. */
+    f32 caret_x, caret_y, caret_width, caret_height;
+    E_PLATFORM_TEXT_INPUT_TYPE type;
+    b8 is_multiline;
+} PLATFORM_TEXT_INPUT;
+
+/**
+ * @brief Call every frame while a text field has keyboard focus, and with 0 when none has. Cheap
+ * when nothing changed. Shows and hides the on-screen keyboard.
+ *
+ * Typed text arrives as EVENT_CODE_KEY_CHAR, and what is still being composed with
+ * EVENT_CODE_TEXT_COMPOSITION. The keyboard also corrects words it typed before: that arrives as
+ * presses of the arrow keys and Backspace.
+ */
+YAPI void platform_text_input_set(const PLATFORM_TEXT_INPUT* request);
+/**
+ * @brief Call when something other than typing moved the caret, changed the text or moved the focus
+ * to another text field. Drops what is being composed: to keep it, insert it into the text first.
+ * Also brings back an on-screen keyboard that the user closed.
+ */
+YAPI void platform_text_input_cancel(void);
+/** @brief How much of the window's bottom the on-screen keyboard covers, in pixels. See EVENT_CODE_KEYBOARD_INSET. */
+YAPI u32 platform_keyboard_inset_get(void);
+//END Text input
+
 // Linux platform layer
 #if defined(YPLATFORM_LINUX) && !defined(YPLATFORM_ANDROID)
 // Track which platform backend is active

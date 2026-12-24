@@ -224,5 +224,19 @@ typedef enum E_SYSTEM_EVENT_CODE {
     EVENT_CODE_GAMEPAD_BUTTON_PRESSED = 0x23,
     EVENT_CODE_GAMEPAD_BUTTON_RELEASED = 0x24,
 
+    /**
+     * @brief The text being composed changed, or ended (it is empty then). It isn't typed yet: show it
+     * at the caret, and read it with input_get_composition. When it is accepted, it ends first and
+     * then arrives as EVENT_CODE_KEY_CHAR.
+     * No context.
+     */
+    EVENT_CODE_TEXT_COMPOSITION = 0x25,
+
+    /**
+     * @brief The on-screen keyboard now covers another part of the window. See platform_keyboard_inset_get.
+     * No context.
+     */
+    EVENT_CODE_KEYBOARD_INSET = 0x26,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

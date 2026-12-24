@@ -253,6 +253,25 @@ YAPI void input_process_key(E_KEYS key, b8 pressed);
  */
 YAPI void input_process_char(u32 codepoint);
 
+/** @brief Typed UTF-8 text without keys of its own: a character each, and a press of Enter for a line break. */
+YAPI void input_process_text(const char* text, u32 length);
+
+/** @brief Longer compositions are cut off. In bytes. */
+#define INPUT_MAX_COMPOSITION 512
+/**
+ * @brief The text being composed, by an input method or an on-screen keyboard: shown at the caret,
+ * but not typed yet (EVENT_CODE_TEXT_COMPOSITION).
+ *
+ * @param out_text UTF-8, valid until it changes. Also ends with a 0.
+ * @param out_length In bytes.
+ * @param out_cursor_start The cursor or selection inside the text, in bytes.
+ * @param out_cursor_end Equal to the start when nothing is selected.
+ * @return Whether anything is being composed.
+ */
+YAPI b8 input_get_composition(const char** out_text, u32* out_length, u32* out_cursor_start, u32* out_cursor_end);
+/** @brief Replaces the text being composed; a length of 0 ends it. Cheap when nothing changed. */
+YAPI void input_process_composition(const char* text, u32 length, u32 cursor_start, u32 cursor_end);
+
 /**
  * @brief Key repeat timing, for EVENT_CODE_KEY_REPEATED and repeated characters. Platforms that
  * know the user's setting (Wayland's repeat_info) set it; the default is 0.5 s, 30 per second.

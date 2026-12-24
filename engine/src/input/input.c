@@ -6,6 +6,8 @@
 #include "core/frame_data.h"
 #include "data_structures/stack.h"
 #include "platform/platform.h"
+#include "input/input_record.h"
+#include "input/input_stream.h"
 
 typedef struct KEYBOARD_STATE {
     b8 keys[256];
@@ -36,7 +38,7 @@ typedef struct XR_STATE {
     INPUT_XR_CONTROLLER controllers[XR_HAND_COUNT];
 } XR_STATE;
 
-typedef struct INPUT_STATE {
+struct INPUT_STATE {
     KEYBOARD_STATE keyboard_current;
     KEYBOARD_STATE keyboard_previous;
     MOUSE_STATE mouse_current;
@@ -67,10 +69,52 @@ typedef struct INPUT_STATE {
     // Samples made from the mouse this frame. A pen also moves the mouse, so they are dropped
     // when real pen samples follow.
     u32 mouse_sample_count;
-} INPUT_STATE;
 
-// Internal input state pointer
-static INPUT_STATE* state_ptr;
+    u64 tick;
+    // Only the engine's own state sends events: listeners such as the UI expect the real devices,
+    // and other states may be used from other threads.
+    b8 sends_events;
+    // Input is being applied without events or bindings: what was held when a recording began.
+    b8 silent;
+
+    // Recording. It begins at a tick boundary; tick_end is where the last complete tick ended.
+    b8 record_pending;
+    b8 recording;
+    INPUT_WRITER record;
+    u64 record_tick_end;
+    u64 record_tick_count;
+    u64 record_first_tick;
+
+    // Replay. Input is taken only while feeding, so devices can't disturb it.
+    b8 replaying;
+    b8 replay_started;
+    b8 feeding;
+    f64 replay_time;  // the recorded time of the event being fed
+    INPUT_READER replay;
+};
+
+// The engine's own state, fed by the platform.
+static INPUT_STATE* default_state;
+// Set by input_state_set_current, for this thread only. 0: the default state.
+static _Thread_local INPUT_STATE* current_state;
+
+static INPUT_STATE* state_get(void) {
+    return current_state ? current_state : default_state;
+}
+
+// The current state if it takes input now: during a replay, only the replay's.
+static INPUT_STATE* state_for_input(void) {
+    INPUT_STATE* state = state_get();
+    return state && (!state->replaying || state->feeding) ? state : 0;
+}
+
+static f64 state_time(const INPUT_STATE* state) {
+    return state->feeding ? state->replay_time : platform_get_absolute_time();
+}
+
+static void state_event_fire(const INPUT_STATE* state, u16 code, EVENT_CONTEXT context) {
+    if (state->sends_events && !state->silent) event_fire(code, 0, context);
+}
 
 static b8 check_modifiers(KEYMAP_MODIFIER modifiers);
 static void keymaps_run(E_KEYS key, b8 pressed);
@@ -87,41 +131,120 @@ static b8 key_is_modifier(E_KEYS key) {
     }
 }
 
+//START Record writers
+static void record_key(INPUT_WRITER* writer, E_KEYS key, b8 pressed) {
+    u16 code = (u16)key;
+    input_stream_write_u8(writer, INPUT_RECORD_KEY);
+    input_stream_write(writer, &code, sizeof(code));
+    input_stream_write_u8(writer, pressed ? 1 : 0);
+}
+
+static void record_button(INPUT_WRITER* writer, E_BUTTONS button, b8 pressed, f64 time) {
+    input_stream_write_u8(writer, INPUT_RECORD_BUTTON);
+    input_stream_write_u8(writer, (u8)button);
+    input_stream_write_u8(writer, pressed ? 1 : 0);
+    input_stream_write(writer, &time, sizeof(time));
+}
+
+static void record_mouse_move(INPUT_WRITER* writer, i16 x, i16 y, f64 time) {
+    const i16 position[2] = {x, y};
+    input_stream_write_u8(writer, INPUT_RECORD_MOUSE_MOVE);
+    input_stream_write(writer, position, sizeof(position));
+    input_stream_write(writer, &time, sizeof(time));
+}
+
+static void record_touch(INPUT_WRITER* writer, E_INPUT_RECORD type, u32 id, i16 x, i16 y) {
+    const i16 position[2] = {x, y};
+    input_stream_write_u8(writer, (u8)type);
+    input_stream_write(writer, &id, sizeof(id));
+    input_stream_write(writer, position, sizeof(position));
+}
+
+static void record_xr_active(INPUT_WRITER* writer, b8 active) {
+    input_stream_write_u8(writer, INPUT_RECORD_XR_ACTIVE);
+    input_stream_write_u8(writer, active ? 1 : 0);
+}
+
+static void record_xr_head(INPUT_WRITER* writer, b8 tracked, Vector3 p, Quaternion o) {
+    const f32 values[7] = {p.x, p.y, p.z, o.x, o.y, o.z, o.w};
+    input_stream_write_u8(writer, INPUT_RECORD_XR_HEAD);
+    input_stream_write_u8(writer, tracked ? 1 : 0);
+    input_stream_write(writer, values, sizeof(values));
+}
+
+static void record_xr_controller(INPUT_WRITER* writer, E_XR_HAND hand, const INPUT_XR_CONTROLLER* c) {
+    const f32 values[11] = {c->position.x, c->position.y, c->position.z,
+                            c->orientation.x, c->orientation.y, c->orientation.z, c->orientation.w,
+                            c->thumbstick.x, c->thumbstick.y, c->trigger, c->grip};
+    input_stream_write_u8(writer, INPUT_RECORD_XR_CONTROLLER);
+    input_stream_write_u8(writer, (u8)hand);
+    input_stream_write_u8(writer, (c->active ? 1 : 0) | (c->primary_button ? 2 : 0) | (c->secondary_button ? 4 : 0) |
+                                      (c->thumbstick_click ? 8 : 0) | (c->menu_button ? 16 : 0));
+    input_stream_write(writer, values, sizeof(values));
+}
+//END Record writers
+
 //START Repeat and characters
 void input_key_repeat_set(f32 delay_seconds, f32 rate_per_second) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) return;
     state_ptr->repeat_delay = delay_seconds > 0.0f ? delay_seconds : 0.0f;
     state_ptr->repeat_interval = rate_per_second > 0.0f ? 1.0f / rate_per_second : 0.0f;
 }
 
 void input_key_repeats_enable(b8 enabled) {
+    INPUT_STATE* state_ptr = state_get();
     if (state_ptr) state_ptr->repeats_run_keymaps = enabled;
 }
 
 void input_keymaps_suspend(b8 suspended) {
+    INPUT_STATE* state_ptr = state_get();
     if (state_ptr) state_ptr->keymaps_suspended = suspended;
 }
 
 b8 input_keymaps_suspended(void) {
+    INPUT_STATE* state_ptr = state_get();
     return state_ptr ? state_ptr->keymaps_suspended : false;
 }
 
 static void char_fire(u32 codepoint) {
+    INPUT_STATE* state_ptr = state_get();
     EVENT_CONTEXT context = {0};
     context.data.u32[0] = codepoint;
-    event_fire(EVENT_CODE_KEY_CHAR, 0, context);
+    state_event_fire(state_ptr, EVENT_CODE_KEY_CHAR, context);
 }
 
 void input_process_char(u32 codepoint) {
+    INPUT_STATE* state_ptr = state_for_input();
     if (!state_ptr) return;
     // No control characters (C0, DEL, C1); keys like Backspace and Enter arrive as keys.
     if (codepoint < 0x20 || (codepoint >= 0x7F && codepoint <= 0x9F) || codepoint > 0x10FFFF) return;
     if (state_ptr->repeat_key != KEYS_MAX_KEYS) state_ptr->repeat_codepoint = codepoint;
+    if (state_ptr->recording) {
+        input_stream_write_u8(&state_ptr->record, INPUT_RECORD_CHAR);
+        input_stream_write(&state_ptr->record, &codepoint, sizeof(codepoint));
+    }
     char_fire(codepoint);
+}
+
+static void repeat_fire(E_KEYS key, u32 codepoint) {
+    INPUT_STATE* state_ptr = state_get();
+    if (state_ptr->recording) {
+        u16 code = (u16)key;
+        input_stream_write_u8(&state_ptr->record, INPUT_RECORD_KEY_REPEAT);
+        input_stream_write(&state_ptr->record, &code, sizeof(code));
+        input_stream_write(&state_ptr->record, &codepoint, sizeof(codepoint));
+    }
+    EVENT_CONTEXT context = {0};
+    context.data.u16[0] = key;
+    state_event_fire(state_ptr, EVENT_CODE_KEY_REPEATED, context);
+    if (state_ptr->repeats_run_keymaps) keymaps_run(key, true);
+    if (codepoint) char_fire(codepoint);
 }
 
 // Fires the repeats that are due. Called every frame.
 static void repeat_update(void) {
+    INPUT_STATE* state_ptr = state_get();
     E_KEYS key = state_ptr->repeat_key;
     if (key == KEYS_MAX_KEYS || state_ptr->repeat_interval <= 0.0f) return;
     if (!state_ptr->keyboard_current.keys[key]) {
@@ -132,29 +255,35 @@ static void repeat_update(void) {
     // At most a few per frame, so a long frame doesn't type a burst.
     for (u32 i = 0; i < 4 && now >= state_ptr->repeat_next_time; ++i) {
         state_ptr->repeat_next_time += state_ptr->repeat_interval;
-        EVENT_CONTEXT context = {0};
-        context.data.u16[0] = key;
-        event_fire(EVENT_CODE_KEY_REPEATED, 0, context);
-        if (state_ptr->repeats_run_keymaps) keymaps_run(key, true);
-        if (state_ptr->repeat_codepoint) char_fire(state_ptr->repeat_codepoint);
+        repeat_fire(key, state_ptr->repeat_codepoint);
     }
     if (now >= state_ptr->repeat_next_time) state_ptr->repeat_next_time = now + state_ptr->repeat_interval;
 }
 //END Repeat and characters
+
+static void state_init(INPUT_STATE* state) {
+    yzero_memory(state, sizeof(INPUT_STATE));
+    // Create the keymap stack and an active keymap to apply to.
+    stack_create(&state->keymap_stack, sizeof(KEYMAP));
+    state->repeat_key = KEYS_MAX_KEYS;
+    state->repeat_delay = 0.5f;
+    state->repeat_interval = 1.0f / 30.0f;
+}
+
+static void state_release(INPUT_STATE* state) {
+    stack_destroy(&state->keymap_stack);
+    if (state->record.data) yfree(state->record.data);
+    state->record = (INPUT_WRITER){0};
+}
 
 b8 input_system_init(u64* memory_requirement, void* state, void* config) {
     *memory_requirement = sizeof(INPUT_STATE);
     if (state == 0) {
         return true;
     }
-    yzero_memory(state, sizeof(INPUT_STATE));
-    state_ptr = state;
-
-    // Create the keymap stack and an active keymap to apply to.
-    stack_create(&state_ptr->keymap_stack, sizeof(KEYMAP));
-    // state_ptr->active_keymap = keymap_create();
-    state_ptr->repeat_key = KEYS_MAX_KEYS;
-    input_key_repeat_set(0.5f, 30.0f);
+    state_init(state);
+    default_state = state;
+    default_state->sends_events = true;
 
     PRINT_INFO("Input subsystem initialized.");
 
@@ -162,18 +291,62 @@ b8 input_system_init(u64* memory_requirement, void* state, void* config) {
 }
 
 void input_system_shutdown(void* state) {
-    if (state_ptr) {
-        stack_destroy(&state_ptr->keymap_stack);
+    if (default_state) {
+        state_release(default_state);
     }
-    state_ptr = 0;
+    default_state = 0;
 }
 
+INPUT_STATE* input_state_create(void) {
+    INPUT_STATE* state = yallocate_aligned(sizeof(INPUT_STATE), 16, MEMORY_TAG_ENGINE);
+    if (state) state_init(state);
+    return state;
+}
+
+void input_state_destroy(INPUT_STATE* state) {
+    if (!state || state == default_state) return;
+    if (current_state == state) current_state = 0;
+    state_release(state);
+    yfree(state);
+}
+
+void input_state_set_current(INPUT_STATE* state) {
+    current_state = state == default_state ? 0 : state;
+}
+
+INPUT_STATE* input_state_get_current(void) {
+    return state_get();
+}
+
+u64 input_tick_get(void) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr ? state_ptr->tick : 0;
+}
+
+void input_tick_set(u64 tick) {
+    INPUT_STATE* state_ptr = state_get();
+    if (state_ptr) state_ptr->tick = tick;
+}
+
+// Ends a tick: what is current becomes previous.
+static void state_commit(INPUT_STATE* state) {
+    ycopy_memory(&state->keyboard_previous, &state->keyboard_current, sizeof(KEYBOARD_STATE));
+    ycopy_memory(&state->mouse_previous, &state->mouse_current, sizeof(MOUSE_STATE));
+    ycopy_memory(&state->touch_previous, &state->touch_current, sizeof(TOUCH_STATE));
+    ycopy_memory(&state->xr_previous, &state->xr_current, sizeof(XR_STATE));
+    yzero_memory(state->key_edges, sizeof(state->key_edges));
+    yzero_memory(state->button_edges, sizeof(state->button_edges));
+    state->pen_sample_this_frame = false;
+    state->mouse_sample_count = 0;
+}
+
+static void record_tick(f32 delta_time);
+
 void input_update(const struct FRAME_DATA* p_frame_data) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return;
     }
-
-    repeat_update();
 
     // Handle hold bindings.
     for (u32 k = 0; k < KEYS_MAX_KEYS && !state_ptr->keymaps_suspended; ++k) {
@@ -207,18 +380,14 @@ void input_update(const struct FRAME_DATA* p_frame_data) {
     }
 
     // Copy current states to previous states.
-    ycopy_memory(&state_ptr->keyboard_previous, &state_ptr->keyboard_current, sizeof(KEYBOARD_STATE));
-    ycopy_memory(&state_ptr->mouse_previous, &state_ptr->mouse_current, sizeof(MOUSE_STATE));
-    ycopy_memory(&state_ptr->touch_previous, &state_ptr->touch_current, sizeof(TOUCH_STATE));
-    ycopy_memory(&state_ptr->xr_previous, &state_ptr->xr_current, sizeof(XR_STATE));
-    yzero_memory(state_ptr->key_edges, sizeof(state_ptr->key_edges));
-    yzero_memory(state_ptr->button_edges, sizeof(state_ptr->button_edges));
-    state_ptr->pen_sample_this_frame = false;
-    state_ptr->mouse_sample_count = 0;
+    state_commit(state_ptr);
+    ++state_ptr->tick;
+    record_tick(p_frame_data ? p_frame_data->delta_time : 0.0f);
 }
 
 // True if holding the key runs a hold binding, following the same rules as input_update.
 static b8 key_has_hold_binding(E_KEYS key) {
+    INPUT_STATE* state_ptr = state_get();
     KEYMAP* maps = (KEYMAP*)state_ptr->keymap_stack.memory;
     for (i32 m = (i32)state_ptr->keymap_stack.element_count - 1; m >= 0; --m) {
         for (KEYMAP_BINDING* binding = maps[m].entries[key].bindings; binding; binding = binding->next) {
@@ -231,8 +400,9 @@ static b8 key_has_hold_binding(E_KEYS key) {
 }
 
 b8 input_needs_frame(void) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) return false;
-    if (state_ptr->xr_current.active) return true;
+    if (state_ptr->xr_current.active || state_ptr->replaying) return true;
 
     E_KEYS repeat_key = state_ptr->repeat_key;
     if (repeat_key != KEYS_MAX_KEYS && state_ptr->repeat_interval > 0.0f && state_ptr->keyboard_current.keys[repeat_key] &&
@@ -248,7 +418,10 @@ b8 input_needs_frame(void) {
 }
 
 void input_process_focus_lost(void) {
+    INPUT_STATE* state_ptr = state_for_input();
     if (!state_ptr) return;
+    if (state_ptr->recording) input_stream_write_u8(&state_ptr->record, INPUT_RECORD_CANCELLED);
+    state_event_fire(state_ptr, EVENT_CODE_INPUT_CANCELLED, (EVENT_CONTEXT){0});
     // Modifiers last, so release bindings such as Ctrl+S still see their modifier.
     for (u32 pass = 0; pass < 2; ++pass) {
         for (u32 key = 0; key < KEYS_MAX_KEYS; ++key) {
@@ -283,6 +456,7 @@ static b8 check_modifiers(KEYMAP_MODIFIER modifiers) {
 }
 
 void input_process_key(E_KEYS key, b8 pressed) {
+    INPUT_STATE* state_ptr = state_for_input();
 /*     if (key == KEY_LALT) {
         PRINT_INFO("Left alt %s.", pressed ? "pressed" : "released.");
     } else if (key == KEY_RALT) {
@@ -310,6 +484,7 @@ void input_process_key(E_KEYS key, b8 pressed) {
         // Update internal state.
         state_ptr->keyboard_current.keys[key] = pressed;
         state_ptr->key_edges[key] |= pressed ? INPUT_EDGE_PRESSED : INPUT_EDGE_RELEASED;
+        if (state_ptr->recording) record_key(&state_ptr->record, key, pressed);
 
         if (pressed && !key_is_modifier(key)) {
             state_ptr->repeat_key = key;
@@ -324,13 +499,14 @@ void input_process_key(E_KEYS key, b8 pressed) {
         // Fire off an event for immediate processing.
         EVENT_CONTEXT context;
         context.data.u16[0] = key;
-        event_fire(pressed ? EVENT_CODE_KEY_PRESSED : EVENT_CODE_KEY_RELEASED, 0, context);
+        state_event_fire(state_ptr, pressed ? EVENT_CODE_KEY_PRESSED : EVENT_CODE_KEY_RELEASED, context);
     }
 }
 
 // Press and release bindings, top of the keymap stack down.
 static void keymaps_run(E_KEYS key, b8 pressed) {
-    if (state_ptr->keymaps_suspended) return;
+    INPUT_STATE* state_ptr = state_get();
+    if (state_ptr->keymaps_suspended || state_ptr->silent) return;
     {
         // Check for key bindings
         // Iterate keymaps top-down on the stack.
@@ -366,17 +542,20 @@ static void keymaps_run(E_KEYS key, b8 pressed) {
 }
 
 void input_process_button(E_BUTTONS button, b8 pressed) {
+    INPUT_STATE* state_ptr = state_for_input();
     // PRINT_DEBUG("Button %i is pressed", button);
     if (!state_ptr || (u32)button >= BUTTON_MAX_BUTTONS) return;
     // If the state changed, fire an event.
     if (state_ptr->mouse_current.buttons[button] != pressed) {
         state_ptr->mouse_current.buttons[button] = pressed;
         state_ptr->button_edges[button] |= pressed ? INPUT_EDGE_PRESSED : INPUT_EDGE_RELEASED;
+        f64 time = state_time(state_ptr);
+        if (state_ptr->recording) record_button(&state_ptr->record, button, pressed, time);
         if (button == BUTTON_LEFT && !state_ptr->pen_sample_this_frame) {
             INPUT_PEN_SAMPLE sample = {0};
             sample.position = (Vector2){{{(f32)state_ptr->mouse_current.x, (f32)state_ptr->mouse_current.y}}};
             sample.pressure = pressed ? 1.0f : 0.0f;
-            sample.timestamp = platform_get_absolute_time();
+            sample.timestamp = time;
             sample.is_down = pressed;
             if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
                 state_ptr->pen_samples[state_ptr->pen_sample_count++] = sample;
@@ -386,11 +565,13 @@ void input_process_button(E_BUTTONS button, b8 pressed) {
         // Fire the event.
         EVENT_CONTEXT context;
         context.data.u16[0] = button;
-        event_fire(pressed ? EVENT_CODE_BUTTON_PRESSED : EVENT_CODE_BUTTON_RELEASED, 0, context);
+        state_event_fire(state_ptr, pressed ? EVENT_CODE_BUTTON_PRESSED : EVENT_CODE_BUTTON_RELEASED, context);
     }
 }
 
 void input_process_mouse_move(i16 x, i16 y) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr) return;
     // Only process if actually different
     if (state_ptr->mouse_current.x != x || state_ptr->mouse_current.y != y) {
         // NOTE: Enable this if debugging.
@@ -399,12 +580,14 @@ void input_process_mouse_move(i16 x, i16 y) {
         // Update internal state.
         state_ptr->mouse_current.x = x;
         state_ptr->mouse_current.y = y;
+        f64 time = state_time(state_ptr);
+        if (state_ptr->recording) record_mouse_move(&state_ptr->record, x, y, time);
 
         if (state_ptr->mouse_current.buttons[BUTTON_LEFT] && !state_ptr->pen_sample_this_frame) {
             INPUT_PEN_SAMPLE sample = {0};
             sample.position = (Vector2){{{(f32)x, (f32)y}}};
             sample.pressure = 1.0f;
-            sample.timestamp = platform_get_absolute_time();
+            sample.timestamp = time;
             sample.is_down = true;
             if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
                 state_ptr->pen_samples[state_ptr->pen_sample_count++] = sample;
@@ -416,13 +599,21 @@ void input_process_mouse_move(i16 x, i16 y) {
         EVENT_CONTEXT context;
         context.data.i16[0] = x;
         context.data.i16[1] = y;
-        event_fire(EVENT_CODE_MOUSE_MOVED, 0, context);
+        state_event_fire(state_ptr, EVENT_CODE_MOUSE_MOVED, context);
     }
 }
 
 void input_process_pen_sample(const INPUT_PEN_SAMPLE* sample) {
+    INPUT_STATE* state_ptr = state_for_input();
     if (!state_ptr || !sample) return;
     state_ptr->pen_sample_count -= state_ptr->mouse_sample_count;
+    if (state_ptr->recording) {
+        const f32 values[5] = {sample->position.x, sample->position.y, sample->pressure, sample->tilt.x, sample->tilt.y};
+        input_stream_write_u8(&state_ptr->record, INPUT_RECORD_PEN);
+        input_stream_write(&state_ptr->record, values, sizeof(values));
+        input_stream_write(&state_ptr->record, &sample->timestamp, sizeof(f64));
+        input_stream_write_u8(&state_ptr->record, (sample->is_down ? 1 : 0) | (sample->is_pen ? 2 : 0) | (sample->is_eraser ? 4 : 0));
+    }
     state_ptr->mouse_sample_count = 0;
     state_ptr->pen_sample_this_frame = true;
     if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
@@ -431,6 +622,7 @@ void input_process_pen_sample(const INPUT_PEN_SAMPLE* sample) {
 }
 
 u32 input_pen_samples_get(INPUT_PEN_SAMPLE* out_samples, u32 max_count) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) return 0;
     u32 count = state_ptr->pen_sample_count;
     if (out_samples && max_count > 0) {
@@ -445,13 +637,20 @@ u32 input_pen_samples_get(INPUT_PEN_SAMPLE* out_samples, u32 max_count) {
 }
 
 void input_process_mouse_wheel(i8 z_delta) {
+    INPUT_STATE* state_ptr = state_for_input();
     // NOTE: no internal state to update.
     // PRINT_DEBUG(z_delta > 0.0 ? "scroll up" : "scroll down");
+
+    if (!state_ptr) return;
+    if (state_ptr->recording) {
+        input_stream_write_u8(&state_ptr->record, INPUT_RECORD_MOUSE_WHEEL);
+        input_stream_write(&state_ptr->record, &z_delta, sizeof(z_delta));
+    }
 
     // Fire the event.
     EVENT_CONTEXT context;
     context.data.i8[0] = z_delta;
-    event_fire(EVENT_CODE_MOUSE_WHEEL, 0, context);
+    state_event_fire(state_ptr, EVENT_CODE_MOUSE_WHEEL, context);
 }
 
 static i32 touch_index_get(const TOUCH_STATE* touch_state, u32 id) {
@@ -464,14 +663,23 @@ static i32 touch_index_get(const TOUCH_STATE* touch_state, u32 id) {
 }
 
 static void touch_event_fire(u16 code, u32 id, i16 x, i16 y) {
+    INPUT_STATE* state_ptr = state_get();
+    if (state_ptr->recording) {
+        E_INPUT_RECORD type = code == EVENT_CODE_TOUCH_PRESSED ? INPUT_RECORD_TOUCH_PRESSED
+                              : code == EVENT_CODE_TOUCH_MOVED ? INPUT_RECORD_TOUCH_MOVED
+                                                               : INPUT_RECORD_TOUCH_RELEASED;
+        record_touch(&state_ptr->record, type, id, x, y);
+    }
     EVENT_CONTEXT context = {0};
     context.data.i16[0] = x;
     context.data.i16[1] = y;
     context.data.u32[1] = id;
-    event_fire(code, 0, context);
+    state_event_fire(state_ptr, code, context);
 }
 
 void input_process_touch_pressed(u32 id, i16 x, i16 y) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr) return;
     TOUCH_STATE* touch_state = &state_ptr->touch_current;
     if (touch_index_get(touch_state, id) != -1) {
         // Already known, treat it as a move.
@@ -487,6 +695,8 @@ void input_process_touch_pressed(u32 id, i16 x, i16 y) {
 }
 
 void input_process_touch_moved(u32 id, i16 x, i16 y) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr) return;
     i32 index = touch_index_get(&state_ptr->touch_current, id);
     if (index == -1) {
         return;
@@ -502,6 +712,8 @@ void input_process_touch_moved(u32 id, i16 x, i16 y) {
 }
 
 void input_process_touch_released(u32 id, i16 x, i16 y) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr) return;
     TOUCH_STATE* touch_state = &state_ptr->touch_current;
     i32 index = touch_index_get(touch_state, id);
     if (index == -1) {
@@ -517,6 +729,10 @@ void input_process_touch_released(u32 id, i16 x, i16 y) {
 }
 
 void input_process_xr_active(b8 active) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr) return;
+    // Turning it off clears everything, even when it was off already.
+    if (state_ptr->recording && (!active || !state_ptr->xr_current.active)) record_xr_active(&state_ptr->record, active);
     state_ptr->xr_current.active = active;
     if (!active) {
         // Nothing is tracked without a running session.
@@ -525,6 +741,9 @@ void input_process_xr_active(b8 active) {
 }
 
 void input_process_xr_head(b8 tracked, Vector3 position, Quaternion orientation) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr) return;
+    if (state_ptr->recording) record_xr_head(&state_ptr->record, tracked, position, orientation);
     state_ptr->xr_current.head_tracked = tracked;
     if (tracked) {
         state_ptr->xr_current.head_position = position;
@@ -533,16 +752,273 @@ void input_process_xr_head(b8 tracked, Vector3 position, Quaternion orientation)
 }
 
 void input_process_xr_controller(E_XR_HAND hand, const INPUT_XR_CONTROLLER* controller) {
-    if (hand < XR_HAND_COUNT) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (state_ptr && hand < XR_HAND_COUNT) {
+        if (state_ptr->recording) record_xr_controller(&state_ptr->record, hand, controller);
         state_ptr->xr_current.controllers[hand] = *controller;
     }
 }
 
+//START Record and replay
+// Ends the recorded tick, or begins a recording that was asked for during it.
+static void record_tick(f32 delta_time) {
+    INPUT_STATE* state_ptr = state_get();
+    INPUT_WRITER* writer = &state_ptr->record;
+    if (state_ptr->recording) {
+        input_stream_write_u8(writer, INPUT_RECORD_TICK);
+        input_stream_write(writer, &delta_time, sizeof(delta_time));
+        state_ptr->record_tick_end = writer->size;
+        state_ptr->record_tick_count++;
+        return;
+    }
+    if (!state_ptr->record_pending) return;
+
+    // What is held now.
+    state_ptr->record_pending = false;
+    state_ptr->recording = true;
+    state_ptr->record_first_tick = state_ptr->tick;
+    f64 time = platform_get_absolute_time();
+    record_mouse_move(writer, state_ptr->mouse_current.x, state_ptr->mouse_current.y, time);
+    for (u32 key = 0; key < KEYS_MAX_KEYS; ++key) {
+        if (state_ptr->keyboard_current.keys[key]) record_key(writer, (E_KEYS)key, true);
+    }
+    for (u32 button = 0; button < BUTTON_MAX_BUTTONS; ++button) {
+        if (state_ptr->mouse_current.buttons[button]) record_button(writer, (E_BUTTONS)button, true, time);
+    }
+    for (u32 i = 0; i < state_ptr->touch_current.count; ++i) {
+        const INPUT_TOUCH* touch = &state_ptr->touch_current.touches[i];
+        record_touch(writer, INPUT_RECORD_TOUCH_PRESSED, touch->id, touch->x, touch->y);
+    }
+    const XR_STATE* xr = &state_ptr->xr_current;
+    if (xr->active) {
+        record_xr_active(writer, true);
+        record_xr_head(writer, xr->head_tracked, xr->head_position, xr->head_orientation);
+        for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) record_xr_controller(writer, (E_XR_HAND)hand, &xr->controllers[hand]);
+    }
+    f32 none = 0.0f;
+    input_stream_write_u8(writer, INPUT_RECORD_TICK);
+    input_stream_write(writer, &none, sizeof(none));
+    state_ptr->record_tick_end = writer->size;
+}
+
+b8 input_record_start(void) {
+    INPUT_STATE* state_ptr = state_get();
+    if (!state_ptr || state_ptr->record_pending || state_ptr->recording || state_ptr->replaying) return false;
+    state_ptr->record_pending = true;
+    state_ptr->record_tick_end = 0;
+    state_ptr->record_tick_count = 0;
+    return true;
+}
+
+b8 input_record_active(void) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr && (state_ptr->record_pending || state_ptr->recording);
+}
+
+b8 input_record_stop(INPUT_RECORDING* out_recording) {
+    INPUT_STATE* state_ptr = state_get();
+    if (out_recording) yzero_memory(out_recording, sizeof(INPUT_RECORDING));
+    if (!input_record_active()) return false;
+    if (out_recording && state_ptr->record.data) {
+        out_recording->data = state_ptr->record.data;
+        out_recording->size = state_ptr->record_tick_end;
+        out_recording->tick_count = state_ptr->record_tick_count;
+        out_recording->first_tick = state_ptr->record_first_tick;
+    } else if (state_ptr->record.data) {
+        yfree(state_ptr->record.data);
+    }
+    state_ptr->record = (INPUT_WRITER){0};
+    state_ptr->record_pending = false;
+    state_ptr->recording = false;
+    return true;
+}
+
+// Releases everything held, touches and XR included. Only while input is accepted.
+static void release_all(void) {
+    INPUT_STATE* state_ptr = state_get();
+    input_process_focus_lost();
+    while (state_ptr->touch_current.count) {
+        INPUT_TOUCH touch = state_ptr->touch_current.touches[0];
+        input_process_touch_released(touch.id, touch.x, touch.y);
+    }
+    input_process_xr_active(false);
+}
+
+// Applies recorded input up to the end of a tick. False at the end of the recording.
+static b8 replay_feed(f32* out_delta_time) {
+    INPUT_STATE* state_ptr = state_get();
+    INPUT_READER* reader = &state_ptr->replay;
+    while (reader->offset < reader->size && !reader->failed) {
+        u8 type = input_stream_read_u8(reader);
+        switch (type) {
+            case INPUT_RECORD_TICK: {
+                input_stream_read(reader, out_delta_time, sizeof(f32));
+                return !reader->failed;
+            }
+            case INPUT_RECORD_KEY: {
+                u16 key;
+                input_stream_read(reader, &key, sizeof(key));
+                b8 pressed = input_stream_read_u8(reader) != 0;
+                if (!reader->failed) input_process_key((E_KEYS)key, pressed);
+            } break;
+            case INPUT_RECORD_KEY_REPEAT: {
+                u16 key;
+                u32 codepoint;
+                input_stream_read(reader, &key, sizeof(key));
+                input_stream_read(reader, &codepoint, sizeof(codepoint));
+                if (!reader->failed && key < KEYS_MAX_KEYS) repeat_fire((E_KEYS)key, codepoint);
+            } break;
+            case INPUT_RECORD_CHAR: {
+                u32 codepoint;
+                input_stream_read(reader, &codepoint, sizeof(codepoint));
+                if (!reader->failed) input_process_char(codepoint);
+            } break;
+            case INPUT_RECORD_BUTTON: {
+                u8 button = input_stream_read_u8(reader);
+                b8 pressed = input_stream_read_u8(reader) != 0;
+                input_stream_read(reader, &state_ptr->replay_time, sizeof(f64));
+                if (!reader->failed) input_process_button((E_BUTTONS)button, pressed);
+            } break;
+            case INPUT_RECORD_MOUSE_MOVE: {
+                i16 position[2];
+                input_stream_read(reader, position, sizeof(position));
+                input_stream_read(reader, &state_ptr->replay_time, sizeof(f64));
+                if (!reader->failed) input_process_mouse_move(position[0], position[1]);
+            } break;
+            case INPUT_RECORD_MOUSE_WHEEL: {
+                i8 delta;
+                input_stream_read(reader, &delta, sizeof(delta));
+                if (!reader->failed) input_process_mouse_wheel(delta);
+            } break;
+            case INPUT_RECORD_PEN: {
+                f32 values[5];
+                INPUT_PEN_SAMPLE sample = {0};
+                input_stream_read(reader, values, sizeof(values));
+                input_stream_read(reader, &sample.timestamp, sizeof(f64));
+                u8 flags = input_stream_read_u8(reader);
+                sample.position = (Vector2){{{values[0], values[1]}}};
+                sample.pressure = values[2];
+                sample.tilt = (Vector2){{{values[3], values[4]}}};
+                sample.is_down = (flags & 1) != 0;
+                sample.is_pen = (flags & 2) != 0;
+                sample.is_eraser = (flags & 4) != 0;
+                if (!reader->failed) input_process_pen_sample(&sample);
+            } break;
+            case INPUT_RECORD_TOUCH_PRESSED:
+            case INPUT_RECORD_TOUCH_MOVED:
+            case INPUT_RECORD_TOUCH_RELEASED: {
+                u32 id;
+                i16 position[2];
+                input_stream_read(reader, &id, sizeof(id));
+                input_stream_read(reader, position, sizeof(position));
+                if (reader->failed) break;
+                if (type == INPUT_RECORD_TOUCH_PRESSED) input_process_touch_pressed(id, position[0], position[1]);
+                else if (type == INPUT_RECORD_TOUCH_MOVED) input_process_touch_moved(id, position[0], position[1]);
+                else input_process_touch_released(id, position[0], position[1]);
+            } break;
+            case INPUT_RECORD_XR_ACTIVE: {
+                b8 active = input_stream_read_u8(reader) != 0;
+                if (!reader->failed) input_process_xr_active(active);
+            } break;
+            case INPUT_RECORD_XR_HEAD: {
+                f32 v[7];
+                b8 tracked = input_stream_read_u8(reader) != 0;
+                input_stream_read(reader, v, sizeof(v));
+                if (!reader->failed) input_process_xr_head(tracked, (Vector3){{{v[0], v[1], v[2]}}}, (Quaternion){{{v[3], v[4], v[5], v[6]}}});
+            } break;
+            case INPUT_RECORD_XR_CONTROLLER: {
+                f32 v[11];
+                u8 hand = input_stream_read_u8(reader);
+                u8 flags = input_stream_read_u8(reader);
+                input_stream_read(reader, v, sizeof(v));
+                INPUT_XR_CONTROLLER controller = {0};
+                controller.active = (flags & 1) != 0;
+                controller.primary_button = (flags & 2) != 0;
+                controller.secondary_button = (flags & 4) != 0;
+                controller.thumbstick_click = (flags & 8) != 0;
+                controller.menu_button = (flags & 16) != 0;
+                controller.position = (Vector3){{{v[0], v[1], v[2]}}};
+                controller.orientation = (Quaternion){{{v[3], v[4], v[5], v[6]}}};
+                controller.thumbstick = (Vector2){{{v[7], v[8]}}};
+                controller.trigger = v[9];
+                controller.grip = v[10];
+                if (!reader->failed) input_process_xr_controller((E_XR_HAND)hand, &controller);
+            } break;
+            case INPUT_RECORD_CANCELLED:
+                state_event_fire(state_ptr, EVENT_CODE_INPUT_CANCELLED, (EVENT_CONTEXT){0});
+                break;
+            default:
+                PRINT_ERROR("Input replay: unknown record %u, stopping.", type);
+                return false;
+        }
+    }
+    if (reader->failed) PRINT_ERROR("Input replay: the recording is cut off, stopping.");
+    return false;
+}
+
+b8 input_replay_start(const INPUT_RECORDING* recording) {
+    INPUT_STATE* state_ptr = state_get();
+    if (!state_ptr || !recording || !recording->data || !recording->size) return false;
+    if (state_ptr->replaying || input_record_active()) return false;
+    release_all();
+    state_ptr->replaying = true;
+    state_ptr->replay_started = false;
+    state_ptr->replay = (INPUT_READER){.data = recording->data, .size = recording->size};
+    return true;
+}
+
+b8 input_replay_active(void) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr && state_ptr->replaying;
+}
+
+void input_replay_stop(void) {
+    INPUT_STATE* state_ptr = state_get();
+    if (!state_ptr || !state_ptr->replaying) return;
+    state_ptr->replaying = false;
+    state_ptr->feeding = false;
+    state_ptr->silent = false;
+    state_ptr->replay = (INPUT_READER){0};
+    release_all();
+}
+
+void input_frame_begin(FRAME_DATA* p_frame_data) {
+    INPUT_STATE* state_ptr = state_get();
+    if (!state_ptr) return;
+    if (!state_ptr->replaying) {
+        repeat_update();
+        return;
+    }
+
+    f32 delta_time = 0.0f;
+    b8 more = true;
+    state_ptr->feeding = true;
+    if (!state_ptr->replay_started) {
+        // What was held when the recording began: held here too, but not as new presses.
+        state_ptr->replay_started = true;
+        state_ptr->silent = true;
+        more = replay_feed(&delta_time);
+        state_ptr->silent = false;
+        state_commit(state_ptr);
+        state_ptr->pen_sample_count = 0;
+    }
+    more = more && replay_feed(&delta_time);
+    state_ptr->feeding = false;
+    if (!more) {
+        input_replay_stop();
+        return;
+    }
+    if (p_frame_data) p_frame_data->delta_time = delta_time;
+}
+//END Record and replay
+
 b8 input_xr_active(void) {
+    INPUT_STATE* state_ptr = state_get();
     return state_ptr && state_ptr->xr_current.active;
 }
 
 b8 input_get_xr_head(Vector3* out_position, Quaternion* out_orientation) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr || !state_ptr->xr_current.head_tracked) {
         return false;
     }
@@ -552,6 +1028,7 @@ b8 input_get_xr_head(Vector3* out_position, Quaternion* out_orientation) {
 }
 
 void input_get_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller) {
+    INPUT_STATE* state_ptr = state_get();
     yzero_memory(out_controller, sizeof(INPUT_XR_CONTROLLER));
     if (state_ptr && hand < XR_HAND_COUNT) {
         *out_controller = state_ptr->xr_current.controllers[hand];
@@ -559,6 +1036,7 @@ void input_get_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller
 }
 
 void input_get_previous_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller) {
+    INPUT_STATE* state_ptr = state_get();
     yzero_memory(out_controller, sizeof(INPUT_XR_CONTROLLER));
     if (state_ptr && hand < XR_HAND_COUNT) {
         *out_controller = state_ptr->xr_previous.controllers[hand];
@@ -566,6 +1044,7 @@ void input_get_previous_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_c
 }
 
 u32 input_get_touch_count(void) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return 0;
     }
@@ -573,6 +1052,7 @@ u32 input_get_touch_count(void) {
 }
 
 b8 input_get_touch(u32 index, INPUT_TOUCH* out_touch) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr || index >= state_ptr->touch_current.count) {
         return false;
     }
@@ -581,6 +1061,7 @@ b8 input_get_touch(u32 index, INPUT_TOUCH* out_touch) {
 }
 
 b8 input_get_previous_touch(u32 id, INPUT_TOUCH* out_touch) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return false;
     }
@@ -593,6 +1074,7 @@ b8 input_get_previous_touch(u32 id, INPUT_TOUCH* out_touch) {
 }
 
 b8 input_is_key_just_pressed(E_KEYS key) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return false;
     }
@@ -600,6 +1082,7 @@ b8 input_is_key_just_pressed(E_KEYS key) {
 }
 
 b8 input_is_key_just_released(E_KEYS key) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return false;
     }
@@ -607,6 +1090,7 @@ b8 input_is_key_just_released(E_KEYS key) {
 }
 
 b8 input_is_key_pressed(E_KEYS key) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return false;
     }
@@ -614,6 +1098,7 @@ b8 input_is_key_pressed(E_KEYS key) {
 }
 
 b8 input_is_key_released(E_KEYS key) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return true;
     }
@@ -621,6 +1106,7 @@ b8 input_is_key_released(E_KEYS key) {
 }
 
 b8 input_was_key_pressed(E_KEYS key) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return false;
     }
@@ -628,6 +1114,7 @@ b8 input_was_key_pressed(E_KEYS key) {
 }
 
 b8 input_was_key_released(E_KEYS key) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return true;
     }
@@ -637,6 +1124,7 @@ b8 input_was_key_released(E_KEYS key) {
 // mouse input
 
 b8 input_is_button_just_pressed(E_BUTTONS button) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return false;
     }
@@ -644,6 +1132,7 @@ b8 input_is_button_just_pressed(E_BUTTONS button) {
 }
 
 b8 input_is_button_just_released(E_BUTTONS button) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return false;
     }
@@ -651,6 +1140,7 @@ b8 input_is_button_just_released(E_BUTTONS button) {
 }
 
 b8 input_is_button_pressed(E_BUTTONS button) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return false;
     }
@@ -658,6 +1148,7 @@ b8 input_is_button_pressed(E_BUTTONS button) {
 }
 
 b8 input_is_button_released(E_BUTTONS button) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return true;
     }
@@ -665,6 +1156,7 @@ b8 input_is_button_released(E_BUTTONS button) {
 }
 
 b8 input_was_button_pressed(E_BUTTONS button) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return false;
     }
@@ -672,6 +1164,7 @@ b8 input_was_button_pressed(E_BUTTONS button) {
 }
 
 b8 input_was_button_released(E_BUTTONS button) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         return true;
     }
@@ -679,6 +1172,7 @@ b8 input_was_button_released(E_BUTTONS button) {
 }
 
 void input_get_mouse_position(i32* x, i32* y) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         *x = 0;
         *y = 0;
@@ -689,6 +1183,7 @@ void input_get_mouse_position(i32* x, i32* y) {
 }
 
 void input_get_previous_mouse_position(i32* x, i32* y) {
+    INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) {
         *x = 0;
         *y = 0;
@@ -978,6 +1473,7 @@ const char* input_keycode_str(E_KEYS key) {
 }
 
 void input_keymap_push(const KEYMAP* map) {
+    INPUT_STATE* state_ptr = state_get();
     if (state_ptr && map) {
         // Add the KEYMAP to the stack, then apply it.
         if (!stack_push(&state_ptr->keymap_stack, (void*)map)) {
@@ -988,6 +1484,7 @@ void input_keymap_push(const KEYMAP* map) {
 }
 
 b8 input_keymap_pop(void) {
+    INPUT_STATE* state_ptr = state_get();
     if (state_ptr) {
         // Pop the KEYMAP from the stack, then re-apply the stack.
         KEYMAP popped = {0};

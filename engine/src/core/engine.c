@@ -224,6 +224,8 @@ f64 target_frame_seconds = 1.0f / 60;
 f64 frame_elapsed_time = 0;
 
 b8 render_loop(void) {
+    // The platform feeds the engine's own input state, whatever the game left current.
+    input_state_set_current(0);
     if(!platform_pump_messages()) {
         engine_state->is_running = false;
     }
@@ -245,6 +247,7 @@ b8 render_loop(void) {
     #endif
         engine_state->p_frame_data.total_time = current_time;
         engine_state->p_frame_data.delta_time = (f32)delta;
+        input_frame_begin(&engine_state->p_frame_data);
 
         // Reset the frame allocator
         linear_allocator_free_all(&engine_state->frame_allocator);
@@ -315,6 +318,7 @@ b8 render_loop(void) {
         // after any input should be recorded; I.E. before this line.
         // As a safety, input is the last thing to be updated before
         // this frame ends.
+        input_state_set_current(0);
         input_update(&engine_state->p_frame_data);
 
         // Update last time

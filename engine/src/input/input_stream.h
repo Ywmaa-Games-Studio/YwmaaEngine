@@ -1,0 +1,48 @@
+/**
+ * @file input_stream.h
+ * @brief The byte format of input recordings. Internal to the input system.
+ *
+ * A stream is a list of records: a type byte, then that type's fields, packed. An
+ * INPUT_RECORD_TICK ends each tick; the first one ends the list of what was already held.
+ */
+#pragma once
+
+#include "defines.h"
+
+// Saved in files: only add to the end, and raise INPUT_RECORDING_VERSION on other changes.
+typedef enum E_INPUT_RECORD {
+    INPUT_RECORD_TICK,            // f32 delta_time
+    INPUT_RECORD_KEY,             // u16 key, u8 pressed
+    INPUT_RECORD_KEY_REPEAT,      // u16 key, u32 codepoint
+    INPUT_RECORD_CHAR,            // u32 codepoint
+    INPUT_RECORD_BUTTON,          // u8 button, u8 pressed, f64 time
+    INPUT_RECORD_MOUSE_MOVE,      // i16 x, i16 y, f64 time
+    INPUT_RECORD_MOUSE_WHEEL,     // i8 delta
+    INPUT_RECORD_PEN,             // f32 x, y, pressure, tilt x, tilt y, f64 time, u8 flags
+    INPUT_RECORD_TOUCH_PRESSED,   // u32 id, i16 x, i16 y
+    INPUT_RECORD_TOUCH_MOVED,     // the same
+    INPUT_RECORD_TOUCH_RELEASED,  // the same
+    INPUT_RECORD_XR_ACTIVE,       // u8 active
+    INPUT_RECORD_XR_HEAD,         // u8 tracked, f32 position[3], f32 orientation[4]
+    INPUT_RECORD_XR_CONTROLLER,   // u8 hand, u8 flags, f32 position[3], orientation[4], thumbstick[2], trigger, grip
+    INPUT_RECORD_CANCELLED        // nothing; the releases follow as their own records
+} E_INPUT_RECORD;
+
+typedef struct INPUT_WRITER {
+    u8* data;
+    u64 size;
+    u64 capacity;
+} INPUT_WRITER;
+
+typedef struct INPUT_READER {
+    const u8* data;
+    u64 size;
+    u64 offset;
+    b8 failed;  // read past the end
+} INPUT_READER;
+
+void input_stream_write(INPUT_WRITER* writer, const void* bytes, u64 size);
+void input_stream_write_u8(INPUT_WRITER* writer, u8 value);
+/** @brief Leaves the value zeroed and sets failed when there isn't enough data. */
+void input_stream_read(INPUT_READER* reader, void* out_bytes, u64 size);
+u8 input_stream_read_u8(INPUT_READER* reader);

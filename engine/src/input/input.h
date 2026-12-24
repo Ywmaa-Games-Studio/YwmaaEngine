@@ -176,20 +176,54 @@ typedef enum E_KEYS {
  */
 b8 input_system_init(u64* memory_requirement, void* state, void* config);
 void input_system_shutdown(void* state);
-void input_update(const struct FRAME_DATA* p_frame_data);
+
+/**
+ * @brief Begins a frame, before the game's update: fires key repeats that are due, or plays the
+ * next tick of a replay (which also sets the frame's delta time to the recorded one).
+ */
+YAPI void input_frame_begin(struct FRAME_DATA* p_frame_data);
+/** @brief Ends a frame, and with it a tick: runs hold bindings, then current input becomes previous. */
+YAPI void input_update(const struct FRAME_DATA* p_frame_data);
+
+/**
+ * @brief One independent set of input: held keys, mouse, touches, XR, keymaps, tick. The engine
+ * has one, fed by the devices. Make more for input that comes from elsewhere: players on a
+ * server, simulations run in parallel, tests.
+ *
+ * Every input_* function works on the calling thread's current state, so code that reads input
+ * needs no change. Input goes in through input_process_*. States other than the engine's own
+ * don't send events; use the functions below or keymaps to read them.
+ */
+typedef struct INPUT_STATE INPUT_STATE;
+
+YAPI INPUT_STATE* input_state_create(void);
+/** @brief Does nothing for the engine's own state. Another thread must not have it current. */
+YAPI void input_state_destroy(INPUT_STATE* state);
+/**
+ * @brief Makes a state current on this thread. 0 is the engine's own, which is also the default;
+ * the engine goes back to it at the start of each frame. One state must not be used by two
+ * threads at once.
+ */
+YAPI void input_state_set_current(INPUT_STATE* state);
+YAPI INPUT_STATE* input_state_get_current(void);
+
+/** @brief Counts input_update calls. Set it to line up with another machine's ticks. */
+YAPI u64 input_tick_get(void);
+YAPI void input_tick_set(u64 tick);
 
 /**
  * @brief True when input needs the next frame to run even though nothing new arrived: an XR
  * session is running, a held key is due to repeat, or a held key has a hold binding. Idle
  * rendering checks this before it skips a frame.
  */
-b8 input_needs_frame(void);
+YAPI b8 input_needs_frame(void);
 /**
  * @brief Releases every held key and mouse button, with their events and release bindings.
+ * Sends EVENT_CODE_INPUT_CANCELLED first, so listeners can tell these from real releases.
  * Platforms call this when the window loses keyboard focus, because the real releases then go
  * to another window. Touches are left alone: platforms cancel those themselves.
  */
-void input_process_focus_lost(void);
+YAPI void input_process_focus_lost(void);
 
 // keyboard input
 /**
@@ -204,20 +238,20 @@ YAPI b8 input_was_key_released(E_KEYS key);
 YAPI b8 input_was_key_pressed(E_KEYS key);
 
 /** @brief Keys the engine has no code for (KEYS_MAX_KEYS) are treated as key 0, "unknown". */
-void input_process_key(E_KEYS key, b8 pressed);
+YAPI void input_process_key(E_KEYS key, b8 pressed);
 /**
  * @brief Text the platform typed (EVENT_CODE_KEY_CHAR). Call right after input_process_key for
  * the key that produced it, so the character repeats with that key. Platforms pass only the
  * first press: the engine times repeats itself, the same on every platform.
  */
-void input_process_char(u32 codepoint);
+YAPI void input_process_char(u32 codepoint);
 
 /**
  * @brief Key repeat timing, for EVENT_CODE_KEY_REPEATED and repeated characters. Platforms that
  * know the user's setting (Wayland's repeat_info) set it; the default is 0.5 s, 30 per second.
  * A rate of 0 turns repeat off.
  */
-void input_key_repeat_set(f32 delay_seconds, f32 rate_per_second);
+YAPI void input_key_repeat_set(f32 delay_seconds, f32 rate_per_second);
 /** @brief When enabled, repeats also trigger keymap press bindings. Off by default. */
 YAPI void input_key_repeats_enable(b8 enabled);
 /**
@@ -238,9 +272,9 @@ YAPI b8 input_was_button_released(E_BUTTONS button);
 YAPI void input_get_mouse_position(i32* x, i32* y);
 YAPI void input_get_previous_mouse_position(i32* x, i32* y);
 
-void input_process_button(E_BUTTONS button, b8 pressed);
-void input_process_mouse_move(i16 x, i16 y);
-void input_process_mouse_wheel(i8 z_delta);
+YAPI void input_process_button(E_BUTTONS button, b8 pressed);
+YAPI void input_process_mouse_move(i16 x, i16 y);
+YAPI void input_process_mouse_wheel(i8 z_delta);
 
 // touch input
 #define INPUT_MAX_TOUCHES 10
@@ -307,13 +341,13 @@ YAPI b8 input_get_xr_head(Vector3* out_position, Quaternion* out_orientation);
 YAPI void input_get_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller);
 YAPI void input_get_previous_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller);
 
-void input_process_xr_active(b8 active);
-void input_process_xr_head(b8 tracked, Vector3 position, Quaternion orientation);
-void input_process_xr_controller(E_XR_HAND hand, const INPUT_XR_CONTROLLER* controller);
+YAPI void input_process_xr_active(b8 active);
+YAPI void input_process_xr_head(b8 tracked, Vector3 position, Quaternion orientation);
+YAPI void input_process_xr_controller(E_XR_HAND hand, const INPUT_XR_CONTROLLER* controller);
 
-void input_process_touch_pressed(u32 id, i16 x, i16 y);
-void input_process_touch_moved(u32 id, i16 x, i16 y);
-void input_process_touch_released(u32 id, i16 x, i16 y);
+YAPI void input_process_touch_pressed(u32 id, i16 x, i16 y);
+YAPI void input_process_touch_moved(u32 id, i16 x, i16 y);
+YAPI void input_process_touch_released(u32 id, i16 x, i16 y);
 
 // High-frequency pen / stylus input (pressure, tilt, eraser, coalesced samples).
 #define INPUT_MAX_PEN_SAMPLES 256

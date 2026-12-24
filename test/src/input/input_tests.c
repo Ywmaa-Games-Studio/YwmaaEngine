@@ -3,10 +3,16 @@
 #include "../expect.h"
 #include "../test_manager.h"
 
+#include <core/event.h>
+#include <core/frame_data.h>
 #include <core/ymemory.h>
+#include <core/ythread.h>
 #include <input/input.h>
+#include <input/input_record.h>
 #include <input/keymap.h>
 #include <platform/platform.h>
+
+#include <stdio.h>
 
 static void* input_memory;
 
@@ -219,7 +225,360 @@ static u8 test_pen_replaces_mouse(void) {
     return true;
 }
 
+static u8 test_separate_states(void) {
+    input_begin();
+    INPUT_STATE* own = input_state_get_current();
+    INPUT_STATE* a = input_state_create();
+    INPUT_STATE* b = input_state_create();
+
+    input_state_set_current(a);
+    input_process_key(KEY_A, true);
+    input_update(0);
+    input_state_set_current(b);
+    input_process_key(KEY_B, true);
+    expect_to_be_false(input_is_key_pressed(KEY_A));
+    expect_to_be_true(input_is_key_pressed(KEY_B));
+    expect_should_be(0, input_tick_get());
+    input_tick_set(100);
+    input_update(0);
+    expect_should_be(101, input_tick_get());
+
+    input_state_set_current(a);
+    expect_to_be_true(input_is_key_pressed(KEY_A));
+    expect_to_be_false(input_is_key_pressed(KEY_B));
+    expect_should_be(1, input_tick_get());
+
+    // Destroying the current state falls back to the engine's.
+    input_state_destroy(a);
+    expect_to_be_true((input_state_get_current() == own));
+    expect_to_be_false(input_is_key_pressed(KEY_A));
+    input_state_destroy(own);  // does nothing
+    expect_to_be_true((input_state_get_current() == own));
+    input_state_destroy(b);
+    input_end();
+    return true;
+}
+
+typedef struct THREAD_CHECK {
+    E_KEYS key;
+    b8 ok;
+    _Atomic u32 done;
+} THREAD_CHECK;
+
+static u32 state_thread(void* params) {
+    THREAD_CHECK* check = params;
+    INPUT_STATE* state = input_state_create();
+    input_state_set_current(state);
+    check->ok = true;
+    for (u32 i = 0; i < 2000; ++i) {
+        input_process_key(check->key, true);
+        for (u32 key = KEY_A; key <= KEY_Z; ++key) {
+            if (input_is_key_just_pressed((E_KEYS)key) != ((E_KEYS)key == check->key)) check->ok = false;
+        }
+        input_update(0);
+        input_process_key(check->key, false);
+        input_update(0);
+    }
+    if (input_tick_get() != 4000) check->ok = false;
+    input_state_destroy(state);
+    check->done = 1;
+    return 0;
+}
+
+static u8 test_states_on_threads(void) {
+    input_begin();
+    YTHREAD threads[4];
+    static THREAD_CHECK checks[4];  // outlives this function if a thread hangs
+    for (u32 i = 0; i < 4; ++i) {
+        checks[i].key = (E_KEYS)(KEY_A + i);
+        checks[i].done = 0;
+        expect_to_be_true(ythread_create(state_thread, &checks[i], false, &threads[i]));
+    }
+    for (u32 i = 0; i < 4; ++i) {
+        for (u32 ms = 0; ms < 10000 && !checks[i].done; ++ms) platform_sleep(1);
+        expect_should_be(1, checks[i].done);
+        expect_to_be_true(checks[i].ok);
+        ythread_detach(&threads[i]);
+    }
+    expect_should_be(0, input_tick_get());
+    input_end();
+    return true;
+}
+
+//START Record and replay
+#define REPLAY_TICKS 600
+
+static u32 random_next(u32* seed) {
+    *seed = *seed * 1664525u + 1013904223u;
+    return *seed >> 8;
+}
+
+// Some of everything, taps within a tick included.
+static void random_input(u32* seed) {
+    u32 count = random_next(seed) % 6;
+    for (u32 i = 0; i < count; ++i) {
+        u32 value = random_next(seed);
+        i16 x = (i16)(random_next(seed) % 2000), y = (i16)(random_next(seed) % 1000);
+        switch (random_next(seed) % 11) {
+            case 0: case 1: input_process_key((E_KEYS)(KEY_A + value % 4), (value & 64) != 0); break;
+            case 2: input_process_key(KEY_LSHIFT, (value & 64) != 0); break;
+            case 3: input_process_button((E_BUTTONS)(value % 3), (value & 64) != 0); break;
+            case 4: input_process_mouse_move(x, y); break;
+            case 5: input_process_touch_pressed(value % 4, x, y); break;
+            case 6: input_process_touch_moved(value % 4, x, y); break;
+            case 7: input_process_touch_released(value % 4, x, y); break;
+            case 10: input_process_focus_lost(); break;
+            case 8: {
+                INPUT_PEN_SAMPLE pen = {0};
+                pen.position.x = x;
+                pen.pressure = 0.5f;
+                pen.timestamp = value;
+                pen.is_pen = true;
+                input_process_pen_sample(&pen);
+            } break;
+            default: {
+                INPUT_XR_CONTROLLER controller = {0};
+                controller.active = true;
+                controller.trigger = (f32)(value % 100) / 100.0f;
+                controller.primary_button = (value & 64) != 0;
+                input_process_xr_active((value & 32) != 0);
+                input_process_xr_controller((E_XR_HAND)(value % 2), &controller);
+            } break;
+        }
+    }
+}
+
+static void hash_bytes(u64* hash, const void* data, u64 size) {
+    for (u64 i = 0; i < size; ++i) *hash = (*hash ^ ((const u8*)data)[i]) * 1099511628211ull;
+}
+
+// Everything a game can read this tick.
+static u64 input_hash(const BINDING_CALLS* calls) {
+    u64 hash = 14695981039346656037ull;
+    for (u32 key = 0; key < KEYS_MAX_KEYS; ++key) {
+        b8 values[4] = {input_is_key_pressed((E_KEYS)key), input_was_key_pressed((E_KEYS)key), input_is_key_just_pressed((E_KEYS)key), input_is_key_just_released((E_KEYS)key)};
+        hash_bytes(&hash, values, sizeof(values));
+    }
+    for (u32 button = 0; button < BUTTON_MAX_BUTTONS; ++button) {
+        b8 values[4] = {input_is_button_pressed((E_BUTTONS)button), input_was_button_pressed((E_BUTTONS)button), input_is_button_just_pressed((E_BUTTONS)button), input_is_button_just_released((E_BUTTONS)button)};
+        hash_bytes(&hash, values, sizeof(values));
+    }
+    i32 mouse[4];
+    input_get_mouse_position(&mouse[0], &mouse[1]);
+    input_get_previous_mouse_position(&mouse[2], &mouse[3]);
+    hash_bytes(&hash, mouse, sizeof(mouse));
+    for (u32 i = 0; i < input_get_touch_count(); ++i) {
+        INPUT_TOUCH touch;
+        input_get_touch(i, &touch);
+        hash_bytes(&hash, &touch, sizeof(touch));
+    }
+    for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) {
+        INPUT_XR_CONTROLLER controller;
+        input_get_xr_controller((E_XR_HAND)hand, &controller);
+        hash_bytes(&hash, &controller.trigger, sizeof(f32));
+        hash_bytes(&hash, &controller.primary_button, sizeof(b8));
+    }
+    b8 xr = input_xr_active();
+    hash_bytes(&hash, &xr, sizeof(xr));
+    INPUT_PEN_SAMPLE samples[INPUT_MAX_PEN_SAMPLES];
+    u32 count = input_pen_samples_get(samples, INPUT_MAX_PEN_SAMPLES);
+    for (u32 i = 0; i < count; ++i) {
+        hash_bytes(&hash, &samples[i].position, sizeof(Vector2));
+        hash_bytes(&hash, &samples[i].pressure, sizeof(f32));
+        hash_bytes(&hash, &samples[i].timestamp, sizeof(f64));
+        hash_bytes(&hash, &samples[i].is_pen, sizeof(b8));
+    }
+    hash_bytes(&hash, &calls->count, sizeof(calls->count));
+    return hash;
+}
+
+static u8 test_record_replay(void) {
+    input_begin();
+    static u64 expected[REPLAY_TICKS];
+    BINDING_CALLS calls = {0};
+    KEYMAP map = keymap_create();
+    keymap_binding_add(&map, KEY_A, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_SHIFT_BIT, &calls, on_binding);
+    keymap_binding_add(&map, KEY_B, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, &calls, on_binding);
+    keymap_binding_add(&map, KEY_C, KEYMAP_BIND_TYPE_RELEASE, KEYMAP_MODIFIER_NONE_BIT, &calls, on_binding);
+
+    // Keys repeat on every tick here, and repeats run bindings, so those are covered as well.
+    INPUT_STATE* recorded = input_state_create();
+    input_state_set_current(recorded);
+    input_keymap_push(&map);
+    input_key_repeat_set(0.0f, 1000000.0f);
+    input_key_repeats_enable(true);
+
+    // Things are already held when the recording starts.
+    u32 seed = 1;
+    for (u32 i = 0; i < 20; ++i) random_input(&seed);
+    input_process_key(KEY_B, true);
+    input_process_touch_pressed(9, 3, 4);
+    expect_to_be_true(input_record_start());
+    expect_to_be_false(input_record_start());
+    input_update(0);
+    input_pen_samples_get(0, 0);
+
+    calls.count = 0;
+    FRAME_DATA frame = {0};
+    for (u32 i = 0; i < REPLAY_TICKS; ++i) {
+        random_input(&seed);
+        input_frame_begin(&frame);
+        expected[i] = input_hash(&calls);
+        frame.delta_time = (f32)i;
+        input_update(&frame);
+    }
+    input_process_key(KEY_D, true);  // in an unfinished tick: not recorded
+    INPUT_RECORDING recording;
+    expect_to_be_true(input_record_stop(&recording));
+    expect_should_be(REPLAY_TICKS, recording.tick_count);
+    expect_should_be(1, recording.first_tick);
+
+    // Through a file.
+    const char* path = "input_recording_test.tmp";
+    INPUT_RECORDING loaded;
+    expect_to_be_true(input_recording_save(&recording, path));
+    b8 load_ok = input_recording_load(path, &loaded);
+    remove(path);
+    expect_to_be_true(load_ok);
+    expect_should_be(recording.size, loaded.size);
+
+    INPUT_STATE* replayed = input_state_create();
+    input_state_set_current(replayed);
+    input_keymap_push(&map);
+    input_key_repeats_enable(true);
+    calls.count = 0;
+    expect_to_be_true(input_replay_start(&loaded));
+    for (u32 i = 0; i < REPLAY_TICKS; ++i) {
+        input_process_key(KEY_Z, true);  // devices are ignored meanwhile
+        input_frame_begin(&frame);
+        expect_to_be_true(input_replay_active());
+        expect_to_be_true(input_needs_frame());
+        if (input_hash(&calls) != expected[i]) {
+            PRINT_ERROR("--> The replay differs at tick %u.", i);
+            return false;
+        }
+        expect_float_to_be((f32)i, frame.delta_time);
+        input_update(&frame);
+    }
+    // The end releases what is held and lets devices back in.
+    input_frame_begin(&frame);
+    expect_to_be_false(input_replay_active());
+    for (u32 key = 0; key < KEYS_MAX_KEYS; ++key) {
+        expect_to_be_false(input_is_key_pressed((E_KEYS)key));
+    }
+    expect_should_be(0, input_get_touch_count());
+    input_process_key(KEY_Z, true);
+    expect_to_be_true(input_is_key_pressed(KEY_Z));
+
+    input_recording_destroy(&loaded);
+    input_recording_destroy(&recording);
+    input_state_destroy(recorded);
+    input_state_destroy(replayed);
+    keymap_clear(&map);
+    input_end();
+    return true;
+}
+
+static u8 test_damaged_recordings(void) {
+    input_begin();
+    input_record_start();
+    input_update(0);
+    u32 seed = 7;
+    for (u32 i = 0; i < 10; ++i) {
+        random_input(&seed);
+        input_update(0);
+    }
+    INPUT_RECORDING recording;
+    expect_to_be_true(input_record_stop(&recording));
+
+    PRINT_DEBUG("Note: The following replay errors are intentionally caused by this test.");
+    u64 size = recording.size;
+    for (u64 cut = 1; cut < size; cut += 37) {
+        recording.size = cut;
+        expect_to_be_true(input_replay_start(&recording));
+        for (u32 i = 0; i < 12; ++i) {
+            input_frame_begin(0);
+            input_update(0);
+        }
+        expect_to_be_false(input_replay_active());
+    }
+    recording.size = size;
+    for (u64 i = 0; i < size; ++i) recording.data[i] ^= (u8)(i * 31 + 5);
+    expect_to_be_true(input_replay_start(&recording));
+    for (u32 i = 0; i < size && input_replay_active(); ++i) {
+        input_frame_begin(0);
+        input_update(0);
+    }
+    expect_to_be_false(input_replay_active());
+    input_recording_destroy(&recording);
+    expect_to_be_false(input_replay_start(&recording));
+    input_end();
+    return true;
+}
+//END Record and replay
+
+static u32 event_order[8];
+static u32 event_count;
+
+static b8 on_order_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
+    (void)sender; (void)listener; (void)context;
+    if (event_count < 8) event_order[event_count++] = code;
+    return false;
+}
+
+static u8 test_cancelled_event(void) {
+    input_begin();
+    u64 size = 0;
+    event_system_init(&size, 0, 0);
+    void* events = yallocate_aligned(size, 16, MEMORY_TAG_ENGINE);
+    yzero_memory(events, size);
+    event_system_init(&size, events, 0);
+    event_register(EVENT_CODE_INPUT_CANCELLED, 0, on_order_event);
+    event_register(EVENT_CODE_BUTTON_PRESSED, 0, on_order_event);
+    event_register(EVENT_CODE_BUTTON_RELEASED, 0, on_order_event);
+
+    // Recorded: a cancelled press.
+    event_count = 0;
+    input_record_start();
+    input_update(0);
+    input_process_button(BUTTON_LEFT, true);
+    input_process_focus_lost();
+    input_update(0);
+    INPUT_RECORDING recording;
+    input_record_stop(&recording);
+    expect_should_be(3, event_count);
+    expect_should_be(EVENT_CODE_BUTTON_PRESSED, event_order[0]);
+    expect_should_be(EVENT_CODE_INPUT_CANCELLED, event_order[1]);
+    expect_should_be(EVENT_CODE_BUTTON_RELEASED, event_order[2]);
+
+    // The replay sends the same events, in the same order.
+    input_replay_start(&recording);
+    event_count = 0;
+    input_frame_begin(0);
+    expect_should_be(3, event_count);
+    expect_should_be(EVENT_CODE_BUTTON_PRESSED, event_order[0]);
+    expect_should_be(EVENT_CODE_INPUT_CANCELLED, event_order[1]);
+    expect_should_be(EVENT_CODE_BUTTON_RELEASED, event_order[2]);
+    input_replay_stop();
+
+    // Other states send none.
+    INPUT_STATE* other = input_state_create();
+    input_state_set_current(other);
+    event_count = 0;
+    input_process_button(BUTTON_LEFT, true);
+    input_process_focus_lost();
+    expect_should_be(0, event_count);
+    input_state_destroy(other);
+
+    input_recording_destroy(&recording);
+    event_system_shutdown(events);
+    yfree(events);
+    input_end();
+    return true;
+}
+
 void input_register_tests(void) {
+    test_manager_register_test(test_cancelled_event, "Input: cancelled presses are announced, in replays too");
     test_manager_register_test(test_key_edges, "Input: just pressed and just released last one frame");
     test_manager_register_test(test_quick_taps, "Input: taps within one frame are seen");
     test_manager_register_test(test_invalid_codes, "Input: unknown keys and buttons are safe");
@@ -227,4 +586,8 @@ void input_register_tests(void) {
     test_manager_register_test(test_keymap_remove_and_clear, "Keymap: removing the first binding and clearing");
     test_manager_register_test(test_needs_frame, "Input: held input keeps idle rendering awake");
     test_manager_register_test(test_pen_replaces_mouse, "Input: pen samples replace mouse samples");
+    test_manager_register_test(test_separate_states, "Input: separate states don't affect each other");
+    test_manager_register_test(test_states_on_threads, "Input: each thread can use its own state");
+    test_manager_register_test(test_record_replay, "Input: a recorded session replays exactly");
+    test_manager_register_test(test_damaged_recordings, "Input: damaged recordings stop safely");
 }

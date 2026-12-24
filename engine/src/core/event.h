@@ -197,5 +197,13 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_CLIPBOARD_TEXT = 0x1F,
 
+    /**
+     * @brief Everything held is about to be released by the engine, not by the user: the window
+     * lost focus, or a replay started or ended. The RELEASED events follow right after, so drop
+     * presses in progress here instead of finishing them (no click, no drop).
+     * No context.
+     */
+    EVENT_CODE_INPUT_CANCELLED = 0x20,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

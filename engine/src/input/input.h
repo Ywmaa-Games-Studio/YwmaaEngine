@@ -213,17 +213,22 @@ YAPI void input_tick_set(u64 tick);
 
 /**
  * @brief True when input needs the next frame to run even though nothing new arrived: an XR
- * session is running, a held key is due to repeat, or a held key has a hold binding. Idle
+ * session is running, a held key is due to repeat, a held key has a hold binding, an action is
+ * held, or a gamepad is in use. Idle
  * rendering checks this before it skips a frame.
  */
 YAPI b8 input_needs_frame(void);
+/** @brief For input_action_map_update: an action is held, so the next frame is needed. */
+void input_actions_held_set(void);
 /**
  * @brief Releases every held key and mouse button, with their events and release bindings.
  * Sends EVENT_CODE_INPUT_CANCELLED first, so listeners can tell these from real releases.
  * Platforms call this when the window loses keyboard focus, because the real releases then go
- * to another window. Touches are left alone: platforms cancel those themselves.
+ * to another window. Touches are left alone: platforms cancel those themselves. Gamepads read as
+ * at rest until input_process_focus_gained, since their input doesn't depend on the window.
  */
 YAPI void input_process_focus_lost(void);
+YAPI void input_process_focus_gained(void);
 
 // keyboard input
 /**
@@ -313,6 +318,87 @@ YAPI b8 input_get_touch(u32 index, INPUT_TOUCH* out_touch);
  * @return True if the finger was on the screen in the previous frame; otherwise false (it was just pressed).
  */
 YAPI b8 input_get_previous_touch(u32 id, INPUT_TOUCH* out_touch);
+
+// gamepad input
+#define INPUT_MAX_GAMEPADS 4
+
+#define INPUT_VENDOR_MICROSOFT 0x045E
+#define INPUT_VENDOR_SONY 0x054C
+#define INPUT_VENDOR_NINTENDO 0x057E
+#define INPUT_VENDOR_VALVE 0x28DE
+
+/** @brief Buttons by position, since what is printed on them differs: SOUTH is A on Xbox, Cross on PlayStation and B on Nintendo. */
+typedef enum E_GAMEPAD_BUTTONS {
+    GAMEPAD_BUTTON_SOUTH,
+    GAMEPAD_BUTTON_EAST,
+    GAMEPAD_BUTTON_WEST,
+    GAMEPAD_BUTTON_NORTH,
+    GAMEPAD_BUTTON_LEFT_SHOULDER,
+    GAMEPAD_BUTTON_RIGHT_SHOULDER,
+    /** @brief View, Share, Create or Minus. */
+    GAMEPAD_BUTTON_BACK,
+    /** @brief Menu, Options or Plus. */
+    GAMEPAD_BUTTON_START,
+    /** @brief The logo button. The system often keeps it for itself. */
+    GAMEPAD_BUTTON_GUIDE,
+    GAMEPAD_BUTTON_LEFT_STICK,
+    GAMEPAD_BUTTON_RIGHT_STICK,
+    GAMEPAD_BUTTON_DPAD_UP,
+    GAMEPAD_BUTTON_DPAD_DOWN,
+    GAMEPAD_BUTTON_DPAD_LEFT,
+    GAMEPAD_BUTTON_DPAD_RIGHT,
+    GAMEPAD_BUTTON_COUNT
+} E_GAMEPAD_BUTTONS;
+
+/** @brief Sticks are -1..1, with right and up positive. Triggers are 0..1. No dead zone is applied. */
+typedef enum E_GAMEPAD_AXES {
+    GAMEPAD_AXIS_LEFT_X,
+    GAMEPAD_AXIS_LEFT_Y,
+    GAMEPAD_AXIS_RIGHT_X,
+    GAMEPAD_AXIS_RIGHT_Y,
+    GAMEPAD_AXIS_LEFT_TRIGGER,
+    GAMEPAD_AXIS_RIGHT_TRIGGER,
+    GAMEPAD_AXIS_COUNT
+} E_GAMEPAD_AXES;
+
+typedef struct INPUT_GAMEPAD_INFO {
+    char name[64];
+    /** @brief USB ids, 0 if unknown. The vendor tells which button names to show. */
+    u16 vendor;
+    u16 product;
+} INPUT_GAMEPAD_INFO;
+
+/**
+ * @brief Whether a gamepad is connected. Indices are 0 to INPUT_MAX_GAMEPADS - 1, and stay the
+ * same while it is connected.
+ */
+YAPI b8 input_gamepad_connected(u32 index);
+/** @brief False if it isn't connected. During a replay the name is not known. */
+YAPI b8 input_gamepad_info(u32 index, INPUT_GAMEPAD_INFO* out_info);
+YAPI b8 input_is_gamepad_button_pressed(u32 index, E_GAMEPAD_BUTTONS button);
+/** @brief Like the key versions, these also catch a tap within one frame. */
+YAPI b8 input_is_gamepad_button_just_pressed(u32 index, E_GAMEPAD_BUTTONS button);
+YAPI b8 input_is_gamepad_button_just_released(u32 index, E_GAMEPAD_BUTTONS button);
+YAPI f32 input_get_gamepad_axis(u32 index, E_GAMEPAD_AXES axis);
+YAPI f32 input_get_previous_gamepad_axis(u32 index, E_GAMEPAD_AXES axis);
+/**
+ * @brief Makes a gamepad vibrate, replacing any vibration still going on.
+ * @param low The strength of the heavy motor, 0..1.
+ * @param high The strength of the light motor, 0..1.
+ * @param seconds At most 5. Zero stops it.
+ * @return False if the gamepad can't, or if the current input state isn't the engine's own.
+ */
+YAPI b8 input_gamepad_rumble(u32 index, f32 low, f32 high, f32 seconds);
+
+/** @brief Does nothing if it is connected already with the same ids. */
+YAPI void input_process_gamepad_connected(u32 index, const INPUT_GAMEPAD_INFO* info);
+YAPI void input_process_gamepad_disconnected(u32 index);
+/**
+ * @brief A connected gamepad's whole state. Cheap when nothing changed.
+ * @param buttons One bit per E_GAMEPAD_BUTTONS.
+ * @param axes GAMEPAD_AXIS_COUNT values.
+ */
+YAPI void input_process_gamepad(u32 index, u32 buttons, const f32* axes);
 
 // XR (VR) input
 typedef enum E_XR_HAND {

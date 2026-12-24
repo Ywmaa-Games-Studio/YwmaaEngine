@@ -17,88 +17,6 @@ void game_on_escape_callback(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_M
     event_fire(EVENT_CODE_APPLICATION_QUIT, 0, (EVENT_CONTEXT){0});
 }
 
-void game_on_yaw(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
-    APPLICATION* game_instance = (APPLICATION*)user_data;
-    TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
-
-    f32 f = 0.0f;
-    if (key == KEY_LEFT || key == KEY_A) {
-        f = 1.0f;
-    } else if (key == KEY_RIGHT || key == KEY_D) {
-        f = -1.0f;
-    }
-    const struct FRAME_DATA* p_frame_data = engine_frame_data_get(game_instance);
-    camera_yaw(state->world_camera, f * p_frame_data->delta_time);
-}
-
-void game_on_pitch(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
-    APPLICATION* game_instance = (APPLICATION*)user_data;
-    TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
-
-    f32 f = 0.0f;
-    if (key == KEY_UP) {
-        f = 1.0f;
-    } else if (key == KEY_DOWN) {
-        f = -1.0f;
-    }
-    const struct FRAME_DATA* p_frame_data = engine_frame_data_get(game_instance);
-    camera_pitch(state->world_camera, f * p_frame_data->delta_time);
-}
-
-void game_on_move_forward(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
-    APPLICATION* game_instance = (APPLICATION*)user_data;
-    TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
-    static const f32 temp_move_speed = 50.0f;
-
-    const struct FRAME_DATA* p_frame_data = engine_frame_data_get(game_instance);
-    camera_move_forward(state->world_camera, temp_move_speed * p_frame_data->delta_time);
-}
-
-void game_on_move_backward(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
-    APPLICATION* game_instance = (APPLICATION*)user_data;
-    TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
-    static const f32 temp_move_speed = 50.0f;
-
-    const struct FRAME_DATA* p_frame_data = engine_frame_data_get(game_instance);
-    camera_move_backward(state->world_camera, temp_move_speed * p_frame_data->delta_time);
-}
-
-void game_on_move_left(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
-    APPLICATION* game_instance = (APPLICATION*)user_data;
-    TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
-    static const f32 temp_move_speed = 50.0f;
-
-    const struct FRAME_DATA* p_frame_data = engine_frame_data_get(game_instance);
-    camera_move_left(state->world_camera, temp_move_speed * p_frame_data->delta_time);
-}
-
-void game_on_move_right(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
-    APPLICATION* game_instance = (APPLICATION*)user_data;
-    TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
-    static const f32 temp_move_speed = 50.0f;
-
-    const struct FRAME_DATA* p_frame_data = engine_frame_data_get(game_instance);
-    camera_move_right(state->world_camera, temp_move_speed * p_frame_data->delta_time);
-}
-
-void game_on_move_up(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
-    APPLICATION* game_instance = (APPLICATION*)user_data;
-    TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
-    static const f32 temp_move_speed = 50.0f;
-
-    const struct FRAME_DATA* p_frame_data = engine_frame_data_get(game_instance);
-    camera_move_up(state->world_camera, temp_move_speed * p_frame_data->delta_time);
-}
-
-void game_on_move_down(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
-    APPLICATION* game_instance = (APPLICATION*)user_data;
-    TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
-    static const f32 temp_move_speed = 50.0f;
-
-    const struct FRAME_DATA* p_frame_data = engine_frame_data_get(game_instance);
-    camera_move_down(state->world_camera, temp_move_speed * p_frame_data->delta_time);
-}
-
 void game_on_console_change_visibility(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
     APPLICATION* game_instance = (APPLICATION*)user_data;
     TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
@@ -259,23 +177,8 @@ void game_setup_keymaps(APPLICATION* game_instance) {
 
     // Testbed KEYMAP
     KEYMAP testbed_keymap = keymap_create();
-    //keymap_binding_add(&testbed_keymap, KEY_A, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_yaw);
-    keymap_binding_add(&testbed_keymap, KEY_LEFT, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_yaw);
-
-    //keymap_binding_add(&testbed_keymap, KEY_D, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_yaw);
-    keymap_binding_add(&testbed_keymap, KEY_RIGHT, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_yaw);
-
-    keymap_binding_add(&testbed_keymap, KEY_UP, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_pitch);
-    keymap_binding_add(&testbed_keymap, KEY_DOWN, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_pitch);
-
     keymap_binding_add(&testbed_keymap, KEY_GRAVE, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_console_change_visibility);
 
-    keymap_binding_add(&testbed_keymap, KEY_W, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_move_forward);
-    keymap_binding_add(&testbed_keymap, KEY_S, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_move_backward);
-    keymap_binding_add(&testbed_keymap, KEY_A, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_move_left);
-    keymap_binding_add(&testbed_keymap, KEY_D, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_move_right);
-    keymap_binding_add(&testbed_keymap, KEY_SPACE, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_move_up);
-    keymap_binding_add(&testbed_keymap, KEY_X, KEYMAP_BIND_TYPE_HOLD, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_move_down);
 
     keymap_binding_add(&testbed_keymap, KEY_0, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_set_render_mode_default);
     keymap_binding_add(&testbed_keymap, KEY_1, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_set_render_mode_lighting);

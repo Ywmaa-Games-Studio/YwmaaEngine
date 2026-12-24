@@ -171,6 +171,7 @@ b8 application_boot(struct APPLICATION* application_instance) {
 
     // Keymaps
     game_setup_keymaps(application_instance);
+    game_actions_setup(application_instance);
     // Console commands
     game_setup_commands(application_instance);
 
@@ -439,6 +440,7 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
         input_keymap_pop();
     }
 
+    game_actions_update(application_instance, p_frame_data->delta_time);
     game_touch_controls_update(application_instance, p_frame_data->delta_time);
     game_xr_controls_update(application_instance, p_frame_data->delta_time);
 
@@ -503,6 +505,7 @@ void application_lib_on_load(struct APPLICATION* application_instance) {
     if (application_instance->stage >= APPLICATION_STAGE_BOOT_COMPLETE) {
         game_setup_commands(application_instance);
         game_setup_keymaps(application_instance);
+        game_actions_setup(application_instance);
     }
 }
 

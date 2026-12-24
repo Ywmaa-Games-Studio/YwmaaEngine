@@ -381,6 +381,11 @@ static bool blur_callback(int eventType, const EmscriptenFocusEvent *e, void *us
     return false;
 }
 
+static bool focus_callback(int eventType, const EmscriptenFocusEvent *e, void *userData) {
+    input_process_focus_gained();
+    return false;
+}
+
 bool resize_callback(int eventType, const EmscriptenUiEvent *e, void *userData) {
     //printf("%s, detail: %d, document.body.client size: (%d,%d), window.inner size: (%d,%d), scrollPos: (%d, %d)\n",
     //emscripten_event_type_to_string(eventType), e->detail, e->documentBodyClientWidth, e->documentBodyClientHeight,
@@ -421,6 +426,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, EM_TRUE, key_callback);
     emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, EM_TRUE, key_callback);
     emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, false, blur_callback);
+    emscripten_set_focus_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, false, focus_callback);
     emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, false, resize_callback);
 
     // Moves and releases on the window, so drags that leave the canvas still track and end.

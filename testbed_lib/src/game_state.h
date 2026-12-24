@@ -14,6 +14,7 @@
 #include "debug_console.h"
 #include "game_editor_mockup.h"
 #include "game_touch_controls.h"
+#include "game_actions.h"
 #include <ui/ui_color_picker.h>
 
 typedef struct TESTBED_GAME_STATE {
@@ -45,6 +46,7 @@ typedef struct TESTBED_GAME_STATE {
     u32 hovered_object_id;
 
     KEYMAP console_keymap;
+    GAME_ACTIONS actions;
 
     u64 alloc_count;
     u64 prev_alloc_count;

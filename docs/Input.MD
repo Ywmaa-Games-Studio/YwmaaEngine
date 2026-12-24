@@ -1,6 +1,6 @@
 # Input
 
-Keyboard, text, mouse, touch, pen and XR controllers. The code is in [engine/src/input](../engine/src/input).
+Keyboard, text, mouse, touch, pen, gamepads and XR controllers. The code is in [engine/src/input](../engine/src/input).
 
 | Header | What it has |
 |---|---|
@@ -22,7 +22,7 @@ input_get_mouse_position(&x, &y);
 - `just_pressed` and `just_released` also catch a tap that starts and ends within one frame. `input_is_key_pressed` never becomes true for such a tap.
 - `input_was_*` gives the previous frame's state.
 - Every change also sends an event, such as `EVENT_CODE_KEY_PRESSED` or `EVENT_CODE_KEY_CHAR` (typed text). See [event.h](../engine/src/core/event.h).
-- When the window loses focus, held keys and mouse buttons are released. `EVENT_CODE_INPUT_CANCELLED` comes first, so a press in progress can be dropped instead of counting as a click.
+- When the window loses focus, held keys and mouse buttons are released, and gamepads read as untouched until it has focus again. `EVENT_CODE_INPUT_CANCELLED` comes first, so a press in progress can be dropped instead of counting as a click.
 
 ## Actions
 
@@ -39,9 +39,11 @@ INPUT_ACTION jump = input_action_add(&map, "jump", INPUT_ACTION_BUTTON, SET_GAME
 INPUT_ACTION move = input_action_add(&map, "move", INPUT_ACTION_VECTOR2, SET_GAME);
 
 input_action_bind(&map, jump, input_binding_key(KEY_SPACE, KEYMAP_MODIFIER_NONE_BIT, 1, 0));
+input_action_bind(&map, jump, input_binding_gamepad(GAMEPAD_BUTTON_SOUTH, 1, 0));
 input_action_bind(&map, jump, input_binding_xr(XR_HAND_RIGHT, INPUT_XR_PRIMARY, 1, 0));
 input_action_bind(&map, move, input_binding_key(KEY_W, KEYMAP_MODIFIER_NONE_BIT, 0, 1));
 input_action_bind(&map, move, input_binding_key(KEY_A, KEYMAP_MODIFIER_NONE_BIT, -1, 0));
+input_action_bind(&map, move, input_binding_gamepad(INPUT_GAMEPAD_LEFT_STICK, 1, 1));
 input_action_bind(&map, move, input_binding_xr(XR_HAND_LEFT, INPUT_XR_THUMBSTICK, 1, 1));
 
 input_action_map_load(&map, "bindings.txt");  // the player's changes, if any
@@ -55,9 +57,25 @@ Vector2 direction = input_action_vector2(&actions, move);
 - **Types:** a button is down or up, an axis is one value from -1 to 1, and a vector2 is a direction no longer than 1. Mouse movement and wheel steps are distances, so they can be larger; give them actions of their own.
 - **Sets:** `input_action_set_push(&map, SET_MENU, true)` turns the game's actions off while a menu is open. With `false`, the menu takes only the keys it uses. The key that closes a menu doesn't also trigger the game.
 - **Rebinding:** `input_binding_capture` waits for the next press and `input_action_rebind` applies it. `input_binding_to_text` names a binding for a settings screen.
-- **Several players:** give each their own map and snapshot.
+- **Several players:** give each their own map and snapshot. `map.gamepads` picks which gamepads a map listens to, one bit each; all by default.
 - **Without a map:** a server or an AI fills a snapshot with `input_action_snapshot_begin` and `input_action_set`.
 - **UI:** keys don't trigger actions while `input_keymaps_suspend` is on. Mouse buttons and the wheel don't while `input_pointer_suspend` is.
+
+## Gamepads
+
+Up to four, on Linux and the web. Actions are the easiest way to use them. To read one directly:
+
+```c
+if (input_is_gamepad_button_just_pressed(0, GAMEPAD_BUTTON_SOUTH)) { /* ... */ }
+f32 x = input_get_gamepad_axis(0, GAMEPAD_AXIS_LEFT_X);
+input_gamepad_rumble(0, 0.5f, 0.2f, 0.3f);  // heavy motor, light motor, seconds
+```
+
+- Buttons are named by position, because labels differ: south is A on Xbox, Cross on PlayStation and B on Nintendo. `input_gamepad_info` gives the vendor, to show the right label.
+- Sticks go from -1 to 1 with up positive, triggers from 0 to 1. Direct reads have no dead zone; bindings do.
+- `EVENT_CODE_GAMEPAD_CONNECTED` and `EVENT_CODE_GAMEPAD_DISCONNECTED` tell when one comes or goes. Unplugging releases its buttons.
+- **Linux:** read from `/dev/input`, so the user needs access to the device. Desktops normally grant it.
+- **Web:** a gamepad shows up only after one of its buttons is pressed on the page. Ones the browser has no standard layout for are ignored.
 
 ## A frame
 
@@ -114,4 +132,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads, mouse look (locked cursor), smooth and horizontal scrolling, touch outside Android, typed text on Android, native pen tablets and IME.
+Gamepads on Windows, macOS and Android, mouse look (locked cursor), smooth and horizontal scrolling, touch outside Android, typed text on Android, native pen tablets and IME.

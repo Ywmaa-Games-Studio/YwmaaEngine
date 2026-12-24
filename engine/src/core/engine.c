@@ -9,6 +9,7 @@
 #include "core/ymemory.h"
 #include "core/event.h"
 #include "input/input.h"
+#include "platform/platform_gamepad.h"
 #include "core/clock.h"
 #include "core/ystring.h"
 #include "core/uuid.h"
@@ -229,6 +230,8 @@ b8 render_loop(void) {
     if(!platform_pump_messages()) {
         engine_state->is_running = false;
     }
+
+    platform_gamepads_update();
 
     if(!engine_state->is_suspended) {
         if (engine_state->idle_rendering && engine_state->redraw_frames == 0 && !input_needs_frame() && !ui_system_needs_frame()) {
@@ -471,6 +474,7 @@ void post_render_shutdown(void) {
     engine_state->game_instance->stage = APPLICATION_STAGE_UNINITIALIZED;
 
     // Shut down all systems.
+    platform_gamepads_shutdown();
     systems_manager_shutdown(&engine_state->sys_manager_state);
 
 }

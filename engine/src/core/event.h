@@ -205,5 +205,22 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_INPUT_CANCELLED = 0x20,
 
+    /**
+     * @brief A gamepad was plugged in or removed. See input_gamepad_info.
+     * Context usage:
+     * u32 index = context.data.u32[0];
+     */
+    EVENT_CODE_GAMEPAD_CONNECTED = 0x21,
+    EVENT_CODE_GAMEPAD_DISCONNECTED = 0x22,
+
+    /**
+     * @brief A gamepad button was pressed or released.
+     * Context usage:
+     * u16 button = context.data.u16[0]; (E_GAMEPAD_BUTTONS)
+     * u16 index = context.data.u16[1];
+     */
+    EVENT_CODE_GAMEPAD_BUTTON_PRESSED = 0x23,
+    EVENT_CODE_GAMEPAD_BUTTON_RELEASED = 0x24,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

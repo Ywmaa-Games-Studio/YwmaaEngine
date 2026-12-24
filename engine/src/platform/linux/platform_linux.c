@@ -1056,6 +1056,9 @@ b8 platform_x11_pump_messages(void) {
                     // Pass over to the input subsystem.
                     input_process_mouse_move(move_event->event_x, move_event->event_y);
                 } break;
+                case XCB_FOCUS_IN: {
+                    input_process_focus_gained();
+                } break;
                 case XCB_FOCUS_OUT: {
                     // A window manager shortcut grabs the keyboard for a moment without taking the focus.
                     xcb_focus_out_event_t* focus_event = (xcb_focus_out_event_t*)event;
@@ -1681,6 +1684,7 @@ static void keyboard_handle_enter(void* data, struct wl_keyboard* keyboard, uint
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     state->has_focus = true;
     state->last_input_serial = serial;
+    input_process_focus_gained();
 }
 
 static void keyboard_handle_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface) {

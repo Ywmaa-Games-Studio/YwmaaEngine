@@ -8,6 +8,7 @@
 #include "platform/platform.h"
 #include "input/input_record.h"
 #include "input/input_stream.h"
+#include "platform/platform_gamepad.h"
 
 typedef struct KEYBOARD_STATE {
     b8 keys[256];
@@ -38,6 +39,12 @@ typedef struct XR_STATE {
     INPUT_XR_CONTROLLER controllers[XR_HAND_COUNT];
 } XR_STATE;
 
+typedef struct GAMEPAD_STATE {
+    b8 connected;
+    u32 buttons;
+    f32 axes[GAMEPAD_AXIS_COUNT];
+} GAMEPAD_STATE;
+
 struct INPUT_STATE {
     KEYBOARD_STATE keyboard_current;
     KEYBOARD_STATE keyboard_previous;
@@ -50,6 +57,14 @@ struct INPUT_STATE {
     TOUCH_STATE touch_previous;
     XR_STATE xr_current;
     XR_STATE xr_previous;
+    GAMEPAD_STATE gamepads_current[INPUT_MAX_GAMEPADS];
+    GAMEPAD_STATE gamepads_previous[INPUT_MAX_GAMEPADS];
+    u32 gamepad_pressed[INPUT_MAX_GAMEPADS];   // edges since the last input_update, one bit per button
+    u32 gamepad_released[INPUT_MAX_GAMEPADS];
+    INPUT_GAMEPAD_INFO gamepad_infos[INPUT_MAX_GAMEPADS];
+    b8 unfocused;  // the window has no focus: gamepads read as at rest
+    b8 actions_held;          // an action was held last tick
+    b8 actions_held_pending;  // or is this tick
     STACK keymap_stack;
     // KEYMAP active_keymap;
     b8 keymaps_suspended;
@@ -183,6 +198,20 @@ static void record_xr_controller(INPUT_WRITER* writer, E_XR_HAND hand, const INP
     input_stream_write_u8(writer, (c->active ? 1 : 0) | (c->primary_button ? 2 : 0) | (c->secondary_button ? 4 : 0) |
                                       (c->thumbstick_click ? 8 : 0) | (c->menu_button ? 16 : 0));
     input_stream_write(writer, values, sizeof(values));
+}
+
+static void record_gamepad_connected(INPUT_WRITER* writer, u32 index, const INPUT_GAMEPAD_INFO* info) {
+    const u16 ids[2] = {info->vendor, info->product};
+    input_stream_write_u8(writer, INPUT_RECORD_GAMEPAD_CONNECTED);
+    input_stream_write_u8(writer, (u8)index);
+    input_stream_write(writer, ids, sizeof(ids));
+}
+
+static void record_gamepad(INPUT_WRITER* writer, u32 index, u32 buttons, const f32* axes) {
+    input_stream_write_u8(writer, INPUT_RECORD_GAMEPAD);
+    input_stream_write_u8(writer, (u8)index);
+    input_stream_write(writer, &buttons, sizeof(buttons));
+    input_stream_write(writer, axes, sizeof(f32) * GAMEPAD_AXIS_COUNT);
 }
 //END Record writers
 
@@ -346,6 +375,11 @@ static void state_commit(INPUT_STATE* state) {
     ycopy_memory(&state->mouse_previous, &state->mouse_current, sizeof(MOUSE_STATE));
     ycopy_memory(&state->touch_previous, &state->touch_current, sizeof(TOUCH_STATE));
     ycopy_memory(&state->xr_previous, &state->xr_current, sizeof(XR_STATE));
+    ycopy_memory(state->gamepads_previous, state->gamepads_current, sizeof(state->gamepads_current));
+    yzero_memory(state->gamepad_pressed, sizeof(state->gamepad_pressed));
+    yzero_memory(state->gamepad_released, sizeof(state->gamepad_released));
+    state->actions_held = state->actions_held_pending;
+    state->actions_held_pending = false;
     yzero_memory(state->key_edges, sizeof(state->key_edges));
     yzero_memory(state->button_edges, sizeof(state->button_edges));
     state->mouse_wheel = 0.0f;
@@ -412,10 +446,29 @@ static b8 key_has_hold_binding(E_KEYS key) {
     return false;
 }
 
+// Changed since the last frame, or a stick or trigger is held. Worn sticks never rest quite at 0.
+static b8 gamepad_in_use(const GAMEPAD_STATE* current, const GAMEPAD_STATE* previous) {
+    if (current->connected != previous->connected || current->buttons != previous->buttons) return true;
+    for (u32 axis = 0; axis < GAMEPAD_AXIS_COUNT; ++axis) {
+        f32 value = current->axes[axis];
+        f32 change = value - previous->axes[axis];
+        if (value > 0.2f || value < -0.2f || change > 0.05f || change < -0.05f) return true;
+    }
+    return false;
+}
+
+void input_actions_held_set(void) {
+    INPUT_STATE* state_ptr = state_get();
+    if (state_ptr) state_ptr->actions_held_pending = true;
+}
+
 b8 input_needs_frame(void) {
     INPUT_STATE* state_ptr = state_get();
     if (!state_ptr) return false;
-    if (state_ptr->xr_current.active || state_ptr->replaying) return true;
+    if (state_ptr->xr_current.active || state_ptr->replaying || state_ptr->actions_held) return true;
+    for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
+        if (gamepad_in_use(&state_ptr->gamepads_current[i], &state_ptr->gamepads_previous[i])) return true;
+    }
 
     E_KEYS repeat_key = state_ptr->repeat_key;
     if (repeat_key != KEYS_MAX_KEYS && state_ptr->repeat_interval > 0.0f && state_ptr->keyboard_current.keys[repeat_key] &&
@@ -430,7 +483,7 @@ b8 input_needs_frame(void) {
     return false;
 }
 
-void input_process_focus_lost(void) {
+static void held_release(void) {
     INPUT_STATE* state_ptr = state_for_input();
     if (!state_ptr) return;
     if (state_ptr->recording) input_stream_write_u8(&state_ptr->record, INPUT_RECORD_CANCELLED);
@@ -446,6 +499,21 @@ void input_process_focus_lost(void) {
     for (u32 button = 0; button < BUTTON_MAX_BUTTONS; ++button) {
         input_process_button((E_BUTTONS)button, false);
     }
+    const f32 at_rest[GAMEPAD_AXIS_COUNT] = {0};
+    for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
+        input_process_gamepad(i, 0, at_rest);
+    }
+}
+
+void input_process_focus_lost(void) {
+    held_release();
+    INPUT_STATE* state_ptr = state_get();
+    if (state_ptr) state_ptr->unfocused = true;
+}
+
+void input_process_focus_gained(void) {
+    INPUT_STATE* state_ptr = state_get();
+    if (state_ptr) state_ptr->unfocused = false;
 }
 
 static b8 check_modifiers(KEYMAP_MODIFIER modifiers) {
@@ -772,6 +840,121 @@ void input_process_xr_controller(E_XR_HAND hand, const INPUT_XR_CONTROLLER* cont
     }
 }
 
+//START Gamepads
+static void gamepad_event_fire(u16 code, u32 index) {
+    INPUT_STATE* state_ptr = state_get();
+    EVENT_CONTEXT context = {0};
+    context.data.u32[0] = index;
+    state_event_fire(state_ptr, code, context);
+}
+
+void input_process_gamepad_connected(u32 index, const INPUT_GAMEPAD_INFO* info) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr || index >= INPUT_MAX_GAMEPADS || !info) return;
+    const INPUT_GAMEPAD_INFO* old = &state_ptr->gamepad_infos[index];
+    if (state_ptr->gamepads_current[index].connected) {
+        if (old->vendor == info->vendor && old->product == info->product) return;
+        input_process_gamepad_disconnected(index);
+    }
+    state_ptr->gamepad_infos[index] = *info;
+    state_ptr->gamepads_current[index].connected = true;
+    if (state_ptr->recording) record_gamepad_connected(&state_ptr->record, index, info);
+    gamepad_event_fire(EVENT_CODE_GAMEPAD_CONNECTED, index);
+}
+
+void input_process_gamepad_disconnected(u32 index) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr || index >= INPUT_MAX_GAMEPADS || !state_ptr->gamepads_current[index].connected) return;
+    const f32 at_rest[GAMEPAD_AXIS_COUNT] = {0};
+    input_process_gamepad(index, 0, at_rest);
+    state_ptr->gamepads_current[index].connected = false;
+    if (state_ptr->recording) {
+        input_stream_write_u8(&state_ptr->record, INPUT_RECORD_GAMEPAD_DISCONNECTED);
+        input_stream_write_u8(&state_ptr->record, (u8)index);
+    }
+    gamepad_event_fire(EVENT_CODE_GAMEPAD_DISCONNECTED, index);
+}
+
+void input_process_gamepad(u32 index, u32 buttons, const f32* axes) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr || index >= INPUT_MAX_GAMEPADS || !axes) return;
+    GAMEPAD_STATE* gamepad = &state_ptr->gamepads_current[index];
+    if (!gamepad->connected) return;
+
+    f32 values[GAMEPAD_AXIS_COUNT] = {0};
+    // Recorded input went through this already.
+    const b8 ignored = state_ptr->unfocused && !state_ptr->feeding;
+    buttons = ignored ? 0 : buttons & ((1u << GAMEPAD_BUTTON_COUNT) - 1);
+    b8 moved = false;
+    for (u32 axis = 0; axis < GAMEPAD_AXIS_COUNT; ++axis) {
+        if (!ignored) values[axis] = axes[axis];
+        if (values[axis] != gamepad->axes[axis]) moved = true;
+    }
+    const u32 changed = buttons ^ gamepad->buttons;
+    if (!changed && !moved) return;
+
+    if (state_ptr->recording) record_gamepad(&state_ptr->record, index, buttons, values);
+    gamepad->buttons = buttons;
+    ycopy_memory(gamepad->axes, values, sizeof(values));
+    state_ptr->gamepad_pressed[index] |= changed & buttons;
+    state_ptr->gamepad_released[index] |= changed & ~buttons;
+    for (u32 button = 0; button < GAMEPAD_BUTTON_COUNT; ++button) {
+        if (!((changed >> button) & 1)) continue;
+        EVENT_CONTEXT context = {0};
+        context.data.u16[0] = (u16)button;
+        context.data.u16[1] = (u16)index;
+        state_event_fire(state_ptr, ((buttons >> button) & 1) ? EVENT_CODE_GAMEPAD_BUTTON_PRESSED : EVENT_CODE_GAMEPAD_BUTTON_RELEASED, context);
+    }
+}
+
+b8 input_gamepad_connected(u32 index) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr && index < INPUT_MAX_GAMEPADS && state_ptr->gamepads_current[index].connected;
+}
+
+b8 input_gamepad_info(u32 index, INPUT_GAMEPAD_INFO* out_info) {
+    if (!out_info || !input_gamepad_connected(index)) return false;
+    INPUT_STATE* state_ptr = state_get();
+    *out_info = state_ptr->gamepad_infos[index];
+    return true;
+}
+
+b8 input_is_gamepad_button_pressed(u32 index, E_GAMEPAD_BUTTONS button) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr && index < INPUT_MAX_GAMEPADS && button < GAMEPAD_BUTTON_COUNT && ((state_ptr->gamepads_current[index].buttons >> button) & 1);
+}
+
+b8 input_is_gamepad_button_just_pressed(u32 index, E_GAMEPAD_BUTTONS button) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr && index < INPUT_MAX_GAMEPADS && button < GAMEPAD_BUTTON_COUNT && ((state_ptr->gamepad_pressed[index] >> button) & 1);
+}
+
+b8 input_is_gamepad_button_just_released(u32 index, E_GAMEPAD_BUTTONS button) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr && index < INPUT_MAX_GAMEPADS && button < GAMEPAD_BUTTON_COUNT && ((state_ptr->gamepad_released[index] >> button) & 1);
+}
+
+f32 input_get_gamepad_axis(u32 index, E_GAMEPAD_AXES axis) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr && index < INPUT_MAX_GAMEPADS && axis < GAMEPAD_AXIS_COUNT ? state_ptr->gamepads_current[index].axes[axis] : 0.0f;
+}
+
+f32 input_get_previous_gamepad_axis(u32 index, E_GAMEPAD_AXES axis) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr && index < INPUT_MAX_GAMEPADS && axis < GAMEPAD_AXIS_COUNT ? state_ptr->gamepads_previous[index].axes[axis] : 0.0f;
+}
+
+static f32 clamp_range(f32 value, f32 max) {
+    return value > 0.0f ? (value < max ? value : max) : 0.0f;
+}
+
+b8 input_gamepad_rumble(u32 index, f32 low, f32 high, f32 seconds) {
+    INPUT_STATE* state_ptr = state_get();
+    if (!state_ptr || state_ptr != default_state || !input_gamepad_connected(index)) return false;
+    return platform_gamepad_rumble(index, clamp_range(low, 1.0f), clamp_range(high, 1.0f), clamp_range(seconds, 5.0f));
+}
+//END Gamepads
+
 //START Record and replay
 // Ends the recorded tick, or begins a recording that was asked for during it.
 static void record_tick(f32 delta_time) {
@@ -801,6 +984,12 @@ static void record_tick(f32 delta_time) {
     for (u32 i = 0; i < state_ptr->touch_current.count; ++i) {
         const INPUT_TOUCH* touch = &state_ptr->touch_current.touches[i];
         record_touch(writer, INPUT_RECORD_TOUCH_PRESSED, touch->id, touch->x, touch->y);
+    }
+    for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
+        const GAMEPAD_STATE* gamepad = &state_ptr->gamepads_current[i];
+        if (!gamepad->connected) continue;
+        record_gamepad_connected(writer, i, &state_ptr->gamepad_infos[i]);
+        record_gamepad(writer, i, gamepad->buttons, gamepad->axes);
     }
     const XR_STATE* xr = &state_ptr->xr_current;
     if (xr->active) {
@@ -849,7 +1038,8 @@ b8 input_record_stop(INPUT_RECORDING* out_recording) {
 // Releases everything held, touches and XR included. Only while input is accepted.
 static void release_all(void) {
     INPUT_STATE* state_ptr = state_get();
-    input_process_focus_lost();
+    held_release();
+    for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) input_process_gamepad_disconnected(i);
     while (state_ptr->touch_current.count) {
         INPUT_TOUCH touch = state_ptr->touch_current.touches[0];
         input_process_touch_released(touch.id, touch.x, touch.y);
@@ -956,6 +1146,27 @@ static b8 replay_feed(f32* out_delta_time) {
                 controller.trigger = v[9];
                 controller.grip = v[10];
                 if (!reader->failed) input_process_xr_controller((E_XR_HAND)hand, &controller);
+            } break;
+            case INPUT_RECORD_GAMEPAD_CONNECTED: {
+                INPUT_GAMEPAD_INFO info = {0};
+                u16 ids[2];
+                u8 index = input_stream_read_u8(reader);
+                input_stream_read(reader, ids, sizeof(ids));
+                info.vendor = ids[0];
+                info.product = ids[1];
+                if (!reader->failed) input_process_gamepad_connected(index, &info);
+            } break;
+            case INPUT_RECORD_GAMEPAD_DISCONNECTED: {
+                u8 index = input_stream_read_u8(reader);
+                if (!reader->failed) input_process_gamepad_disconnected(index);
+            } break;
+            case INPUT_RECORD_GAMEPAD: {
+                u32 buttons;
+                f32 axes[GAMEPAD_AXIS_COUNT];
+                u8 index = input_stream_read_u8(reader);
+                input_stream_read(reader, &buttons, sizeof(buttons));
+                input_stream_read(reader, axes, sizeof(axes));
+                if (!reader->failed) input_process_gamepad(index, buttons, axes);
             } break;
             case INPUT_RECORD_CANCELLED:
                 state_event_fire(state_ptr, EVENT_CODE_INPUT_CANCELLED, (EVENT_CONTEXT){0});

@@ -25,7 +25,10 @@ typedef enum E_INPUT_RECORD {
     INPUT_RECORD_XR_ACTIVE,       // u8 active
     INPUT_RECORD_XR_HEAD,         // u8 tracked, f32 position[3], f32 orientation[4]
     INPUT_RECORD_XR_CONTROLLER,   // u8 hand, u8 flags, f32 position[3], orientation[4], thumbstick[2], trigger, grip
-    INPUT_RECORD_CANCELLED        // nothing; the releases follow as their own records
+    INPUT_RECORD_CANCELLED,             // nothing; the releases follow as their own records
+    INPUT_RECORD_GAMEPAD_CONNECTED,     // u8 index, u16 vendor, u16 product
+    INPUT_RECORD_GAMEPAD_DISCONNECTED,  // u8 index
+    INPUT_RECORD_GAMEPAD                // u8 index, u32 buttons, f32 axes[6]
 } E_INPUT_RECORD;
 
 typedef struct INPUT_WRITER {

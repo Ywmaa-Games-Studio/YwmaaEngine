@@ -43,7 +43,8 @@ typedef enum E_INPUT_SOURCE {
     INPUT_SOURCE_MOUSE_BUTTON,  // code: E_BUTTONS
     INPUT_SOURCE_MOUSE_MOVE,    // pixels moved this tick; not limited to 1
     INPUT_SOURCE_MOUSE_WHEEL,   // steps this tick, up is positive; not limited to 1
-    INPUT_SOURCE_XR             // code: E_INPUT_XR_CONTROL, on the binding's hand
+    INPUT_SOURCE_XR,            // code: E_INPUT_XR_CONTROL, on the binding's hand
+    INPUT_SOURCE_GAMEPAD        // code: E_INPUT_GAMEPAD_CONTROL, on any gamepad the map listens to
 } E_INPUT_SOURCE;
 
 typedef enum E_INPUT_XR_CONTROL {
@@ -56,6 +57,15 @@ typedef enum E_INPUT_XR_CONTROL {
     INPUT_XR_MENU,
     INPUT_XR_CONTROL_COUNT
 } E_INPUT_XR_CONTROL;
+
+/** @brief The buttons, then these. */
+typedef enum E_INPUT_GAMEPAD_CONTROL {
+    INPUT_GAMEPAD_LEFT_TRIGGER = GAMEPAD_BUTTON_COUNT,
+    INPUT_GAMEPAD_RIGHT_TRIGGER,
+    INPUT_GAMEPAD_LEFT_STICK,
+    INPUT_GAMEPAD_RIGHT_STICK,
+    INPUT_GAMEPAD_CONTROL_COUNT
+} E_INPUT_GAMEPAD_CONTROL;
 
 /** @brief One thing that triggers an action. Make them with the input_binding_* functions. */
 typedef struct INPUT_BINDING {
@@ -89,9 +99,14 @@ YAPI INPUT_BINDING input_binding_mouse_move(f32 x, f32 y);
 YAPI INPUT_BINDING input_binding_mouse_wheel(f32 x, f32 y);
 /** @brief Starts with a dead zone of 0.15 for the thumbstick. */
 YAPI INPUT_BINDING input_binding_xr(E_XR_HAND hand, E_INPUT_XR_CONTROL control, f32 x, f32 y);
+/**
+ * @brief An E_GAMEPAD_BUTTONS or an E_INPUT_GAMEPAD_CONTROL. Starts with a dead zone of 0.15 for
+ * sticks and 0.05 for triggers.
+ */
+YAPI INPUT_BINDING input_binding_gamepad(u32 control, f32 x, f32 y);
 
 /**
- * @brief The binding's source as text, such as "key:ctrl+s", "mouse:left" or "xr_left:trigger".
+ * @brief The binding's source as text, such as "key:ctrl+s", "mouse:left" or "gamepad:left_stick".
  * Used in saved files, and good enough for a settings screen.
  * @param out_text At least INPUT_BINDING_TEXT_LENGTH bytes.
  */
@@ -101,7 +116,7 @@ YAPI b8 input_binding_from_text(const char* text, INPUT_BINDING* out_binding);
 
 /**
  * @brief For "press a key to rebind": call every frame until it returns true. Takes the key
- * (with its modifiers), mouse button or XR button pressed this tick. A modifier on its own
+ * (with its modifiers), mouse button, gamepad button or trigger, or XR button pressed this tick. A modifier on its own
  * counts when it is released. The scale is (1, 0).
  */
 YAPI b8 input_binding_capture(INPUT_BINDING* out_binding);
@@ -166,6 +181,8 @@ typedef struct INPUT_ACTION_MAP {
     u8 set_stack[INPUT_MAX_ACTION_SETS];
     b8 set_blocks[INPUT_MAX_ACTION_SETS];
     u32 set_count;
+    /** @brief One bit per gamepad index it listens to; all by default. Change it directly, to give each player their own. */
+    u32 gamepads;
 } INPUT_ACTION_MAP;
 
 /** @brief Starts empty, with set 0 active. */

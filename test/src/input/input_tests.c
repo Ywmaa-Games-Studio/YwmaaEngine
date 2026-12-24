@@ -319,7 +319,7 @@ static void random_input(u32* seed) {
     for (u32 i = 0; i < count; ++i) {
         u32 value = random_next(seed);
         i16 x = (i16)(random_next(seed) % 2000), y = (i16)(random_next(seed) % 1000);
-        switch (random_next(seed) % 11) {
+        switch (random_next(seed) % 13) {
             case 0: case 1: input_process_key((E_KEYS)(KEY_A + value % 4), (value & 64) != 0); break;
             case 2: input_process_key(KEY_LSHIFT, (value & 64) != 0); break;
             case 3: input_process_button((E_BUTTONS)(value % 3), (value & 64) != 0); break;
@@ -328,6 +328,14 @@ static void random_input(u32* seed) {
             case 6: input_process_touch_moved(value % 4, x, y); break;
             case 7: input_process_touch_released(value % 4, x, y); break;
             case 10: input_process_focus_lost(); break;
+            case 11: input_process_focus_gained(); break;
+            case 12: {
+                INPUT_GAMEPAD_INFO info = {.vendor = INPUT_VENDOR_SONY};
+                f32 axes[GAMEPAD_AXIS_COUNT] = {(f32)(value % 200) / 100.0f - 1.0f};
+                if (value % 5) input_process_gamepad_connected(value % 4, &info);
+                else input_process_gamepad_disconnected(value % 4);
+                input_process_gamepad(value % 4, value >> 4, axes);
+            } break;
             case 8: {
                 INPUT_PEN_SAMPLE pen = {0};
                 pen.position.x = x;
@@ -377,6 +385,18 @@ static u64 input_hash(const BINDING_CALLS* calls) {
         input_get_xr_controller((E_XR_HAND)hand, &controller);
         hash_bytes(&hash, &controller.trigger, sizeof(f32));
         hash_bytes(&hash, &controller.primary_button, sizeof(b8));
+    }
+    for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
+        INPUT_GAMEPAD_INFO info = {0};
+        b8 connected = input_gamepad_info(i, &info);
+        f32 axes[2] = {input_get_gamepad_axis(i, GAMEPAD_AXIS_LEFT_X), input_get_previous_gamepad_axis(i, GAMEPAD_AXIS_LEFT_X)};
+        hash_bytes(&hash, &connected, sizeof(connected));
+        hash_bytes(&hash, &info.vendor, sizeof(info.vendor));
+        hash_bytes(&hash, axes, sizeof(axes));
+        for (u32 button = 0; button < GAMEPAD_BUTTON_COUNT; ++button) {
+            b8 values[3] = {input_is_gamepad_button_pressed(i, (E_GAMEPAD_BUTTONS)button), input_is_gamepad_button_just_pressed(i, (E_GAMEPAD_BUTTONS)button), input_is_gamepad_button_just_released(i, (E_GAMEPAD_BUTTONS)button)};
+            hash_bytes(&hash, values, sizeof(values));
+        }
     }
     b8 xr = input_xr_active();
     hash_bytes(&hash, &xr, sizeof(xr));

@@ -271,6 +271,14 @@ static u8 test_binding_text(void) {
         expect_should_be(KEYMAP_MODIFIER_ALT_BIT, read.modifiers);
     }
     expect_to_be_true((named > 90));
+    for (u32 control = 0; control < INPUT_GAMEPAD_CONTROL_COUNT; ++control) {
+        INPUT_BINDING read;
+        binding = input_binding_gamepad(control, 1, 0);
+        input_binding_to_text(&binding, text);
+        expect_to_be_true(input_binding_from_text(text, &read));
+        expect_should_be(control, read.code);
+        expect_should_be(INPUT_SOURCE_GAMEPAD, read.source);
+    }
     expect_to_be_false(input_binding_from_text("key:undefined", &binding));
     expect_to_be_false(input_binding_from_text("key:", &binding));
     expect_to_be_false(input_binding_from_text("mouse:nose", &binding));

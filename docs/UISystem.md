@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M5, M7-M12 and the first three steps of M6 are done, see [ui-history.md](ui-history.md). **Next: step 6.4, OpenXR quad layers.** Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). M6 (panels in XR) still waits for a try in the owner's headset. **Next: M13, layout and style.** Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -321,7 +321,7 @@ Panels are UIs in the 3D world. They also work without a headset: on a PC or pho
 - **Drawn only when it changes:** the host compares the panel's draw data with the last one. Only a changed panel is copied and drawn to its picture again.
 - **In the scene:** the quads are drawn after tonemapping, in the UI's pass, so colours stay exact and white text doesn't glow. Their shader compares with the world's depth picture, so things in front hide a panel. The depth picture is only stored when a panel is visible. Limit: transparent things in front of a panel are drawn over by it.
 - **Pointers:** every controller is a pointer of its own (`UI_POINTER_TYPE_RAY`), and so are the mouse and fingers where no UI on the screen is. A press belongs to the panel it started on. The trigger presses, the thumbstick scrolls; while a ray is on a panel, the game shouldn't use them.
-- **Quad layers (step 6.4, not built):** a panel can be given to OpenXR as a layer of its own, which is sharper, but is drawn over everything. `UI_WORLD_PANEL_CONFIG.xr_layer` exists and does nothing yet.
+- **OpenXR quad layers:** with `UI_WORLD_PANEL_CONFIG.xr_layer` (or `ui_world_panel_xr_layer_set`, at any time), the headset's compositor shows the panel itself. That is sharper, but the panel is over the whole scene and over panels without a layer. Its picture is copied to the layer only when it changed. The beam and dot of a controller on such a panel are layers, too, from one small picture that is never copied again, so pointing costs no copies. Without a headset, or if the runtime refuses, the panel is drawn like the others.
 - **Limits:** a ray hits a panel also through a wall. Only a panel's front is shown and can be used. At most 64 panels.
 
 ## 8. Complex tools (reference target: My-Touch)
@@ -486,26 +486,16 @@ These are the use cases from [roadmap-engine.md](roadmap-engine.md), "Directions
 
 Each step fits in one session. Finish and check it before starting the next, and finish a whole milestone before asking the owner to try it. Finished milestones are in [ui-history.md](ui-history.md).
 
-**Order:** 6.4, then M13, M14, M15.
+**Order:** M13, M14, M15.
 
 **Every step is also checked with:** the unit tests, the builds listed in "Building and checking" below, and both backends (engine-drawn and HTML), unless it says otherwise.
 
 ### M6: Panels in the world
-| Step | |
-|---|---|
-| 6.1 Instances and host input | Done |
-| 6.2 Pictures and quads in the scene | Done |
-| 6.3 Rays and demo | Done, in a simulator |
-| **6.4 OpenXR quad layers** | **Next** |
+All four steps are done and work in a simulator. In a headset, these are open:
+- Using the panels with a controller, with "OpenXR layers" on and off.
+- Whether the Quest shows its keyboard for a text field. The manifest now asks for it (`oculus.software.overlay_keyboard`).
 
 **Milestone done when:** the testbed's panels can be used in the owner's Quest 3S with a controller ray.
-
-#### 6.4 OpenXR quad layers
-- **Scope:** a panel with `xr_layer` is handed to OpenXR as a layer of its own. It gets a swapchain; its picture is copied there when it changed; its quad in the eyes is left out. A rebuild destroys and makes it again. If the runtime refuses, the panel is drawn in the eyes as now. Mind the format of its images: a panel's picture holds display-ready values, so an sRGB swapchain needs a plain copy of the bytes, not a draw that converts them. The eyes are too bright for that reason (step 6 of [roadmap-renderer.md](roadmap-renderer.md)), so the two will differ until that is fixed.
-- **Files:** `platform_xr.{h,c}` (`platform_xr_frame_end` takes more layers), `vulkan_xr.{h,c}`, `render_device.h` or `renderer_types.inl` for the way there, `render_view_ui_panels.c`, `ui_world_panel.h`; a switch in `game_panels.c`.
-- **Done when:** in Monado, a panel with `xr_layer` is at the same place and size as without, is used the same way, isn't copied while nothing changes, and there are no validation messages from it.
-- **Shared file:** step 1 of the renderer roadmap may also change `vulkan_xr.c`. Commit early, or tell that session.
-- **Along the way:** typing in a headset. Find out whether the Quest shows its keyboard for a panel's text field; it may need `oculus.software.overlay_keyboard` in `AndroidManifest.openxr.xml`.
 
 ### M13: Layout and style
 **Milestone done when:** a settings screen adapts from a phone to a desktop window without code for each size, and looks the same on both backends.
@@ -631,10 +621,12 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **Texture IDs:** the renderer's own pictures use IDs from 0x7B000000 (depth copies) and 0x7C000000 (panels), which the texture system never gives out.
 - **Coordinates:** matrices multiply row vectors (`v * m`). A panel's front looks along +Z of its orientation. In XR the tracking space starts at the engine's camera: world = tracking × inverse(view).
 - **Pointers:** a controller's pointer ID is 0xFFFFFF00 + hand. The trigger presses at 0.6 and releases at 0.35. A pressed ray stays with its panel, also outside it.
+- **Quad layers:** `renderer_xr_layer_*` in `renderer_frontend.h`, made in `vulkan_xr.c`. A panel's picture holds display-ready values, so its bytes are copied to an sRGB image (`vkCmdCopyImage`); drawing it there would convert it twice. An image may only be released after the copy is submitted, in `vulkan_xr_frame_end`. The first eye that sees a panel shows its layer for both. Poses are in the tracking space: world × the camera's view (`ui_world_rectangle_pose`). At most 11 panels with 16 layers, the least a runtime has to offer: one is the eyes', four are kept for beams and dots.
 - **Budget:** Sponza on the Quest 3S takes 16.4 ms with GPU culling, and 72 FPS needs 13.9 ms. Panels must stay cheap: no passes while nothing changes.
 
 #### Known problems
-- **Colours in XR are too bright**, for the UI and the scene: the eye images are sRGB, but the shaders write colours that are ready for the display. It belongs to the renderer.
+- **Colours in XR are too bright**, for the UI and the scene: the eye images are sRGB, but the shaders write colours that are ready for the display. It belongs to the renderer. Panels in a quad layer have the right colours, so they look darker than the same panel in the eyes.
+- **Translucent panels in a quad layer** show a little more of the scene than on the screen, and their half-transparent edges are a little darker, because the compositor blends linear light.
 - **Validation messages in XR when a scene is loaded** ("VkDescriptorSet was destroyed or updated"): the second eye updates a set that the first eye uses in the same command buffer. It also happens with `--ui=none`, so panels don't cause it. It belongs to the renderer.
 - In XR the UI of the screen is drawn flat into both eyes. The testbed hides its windows while the panels are open.
 
@@ -661,6 +653,8 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 
 - Both need the same `XDG_RUNTIME_DIR`, with a short path: Monado aborts with a "buffer overflow" if its socket's path is over about 100 characters.
 - Keys go to the "Monado!" window. Hold Ctrl for the left controller or Alt for the right one. Arrow keys turn it, the left mouse button is the trigger, and T, F, G, H move the thumbstick.
+- For small movements, drag with the right mouse button instead of using the arrow keys. R with Ctrl or Alt held puts that controller back.
+- Its input has to be a pipe or a terminal: with `/dev/null` it doesn't start. If it doesn't stop on a plain `kill`, a later start fails.
 - It pretends to be a Windows Mixed Reality controller, so it has no A/B/X/Y buttons.
 - One validation message about `VkPhysicalDeviceTimelineSemaphoreFeatures` at the start comes from Monado.
 

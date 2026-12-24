@@ -191,7 +191,9 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
     swapchain_extent.width = YCLAMP(swapchain_extent.width, min.width, max.width);
     swapchain_extent.height = YCLAMP(swapchain_extent.height, min.height, max.height);
 
-    u32 image_count = context->device.swapchain_support.capabilities.minImageCount + 1;
+    // One image more than frames in flight, or what the surface needs if that is more. Asking for further images
+    // made Sponza 3.5 ms per frame slower on a Mali-G610.
+    u32 image_count = YMAX(context->device.swapchain_support.capabilities.minImageCount, VULKAN_MAX_FRAMES_IN_FLIGHT + 1);
     if (context->device.swapchain_support.capabilities.maxImageCount > 0 && image_count > context->device.swapchain_support.capabilities.maxImageCount) {
         image_count = context->device.swapchain_support.capabilities.maxImageCount;
     }

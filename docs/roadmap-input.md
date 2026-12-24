@@ -12,7 +12,7 @@ After each step: update this file and commit.
 | Mouse lock | yes | yes | yes | yes | no | yes |
 | Touch | yes | yes | yes | no | yes | yes |
 | Touchpad pinch | yes | yes | zoom only | yes | no | yes |
-| Gamepads | yes | yes | yes, XInput | **step 8** | yes | yes |
+| Gamepads | yes | yes | yes | **step 8** | yes | yes |
 | Input methods | yes | yes | yes | **step 9** | yes | in HTML text fields |
 | Pen pressure, tilt | yes | yes | yes | **step 10** | yes | yes |
 | File drops | yes | yes | yes | yes | no | yes |
@@ -29,6 +29,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 | [engine/src/input](../engine/src/input) | The system itself; knows no platform |
 | [platform_gamepad.h](../engine/src/platform/platform_gamepad.h) | What a gamepad backend implements. macOS has none yet and uses `platform_gamepad_none.c` |
 | [gamepad_evdev.c](../engine/src/platform/linux/gamepad_evdev.c), [gamepad_android.c](../engine/src/platform/android/gamepad_android.c), [gamepad_xinput.c](../engine/src/platform/gamepad_xinput.c) | Device events to the engine's layout, apart from reading devices, so tests can run them |
+| [platform_gamepad_win32.c](../engine/src/platform/platform_gamepad_win32.c), [win32_gamepad_raw.c](../engine/src/platform/win32_gamepad_raw.c), [gamepad_hid.c](../engine/src/platform/gamepad_hid.c) | Gamepads on Windows: XInput and who gets which place, the others through raw input, and their reports to the engine's layout, apart from Windows, so tests can run it |
 | [Gamepads.java](../android/src/Gamepads.java) | Which gamepads Android has, and their rumble |
 | [platform_text_input.h](../engine/src/platform/platform_text_input.h) | Text fields: caret position, on-screen keyboard, input methods |
 | [x11_input_method.c](../engine/src/platform/linux/x11_input_method.c), [x11_preedit.c](../engine/src/platform/linux/x11_preedit.c) | Input methods and dead keys on X11, through XIM. The second is the text being composed, apart from Xlib, so tests can run it |
@@ -89,6 +90,15 @@ Actions, gestures, separate input states, recording and replay are the same code
 - XInput: asking for a gamepad that isn't there can be slow on Windows. One missing slot is asked per second, and ten per second for 3 seconds after `WM_DEVICECHANGE`.
 - XInput rumbles until told to stop. A timer stops it too, because no frames run while the user drags the window.
 - XInput knows neither names nor, before `xinput1_4.dll`, USB ids. The logo button and the ids come from functions without a name (100 and 108).
+- Raw input: Windows puts "IG_" into the device name of what XInput has, too. Those are skipped, so each gamepad shows up once.
+- Raw input goes to an invisible window of its own, also without focus. Many gamepads report only changes, so a stick let go meanwhile would stay pushed.
+- PlayStation reports: Linux's `drivers/hid/hid-playstation.c` has the formats and checksums, SDL's `SDL_hidapi_ps4.c` and `SDL_hidapi_ps5.c` the short Bluetooth ones. By cable a DualShock 4 has the buttons before the triggers, a DualSense after them.
+- PlayStation over Bluetooth: they send short reports until something is sent to them, then full ones until they are switched off. So the first rumble changes what other programs get from the gamepad, and those that use DirectInput may no longer understand it.
+- Windows takes output reports only in the longest length the device describes. The length of the input reports tells USB (64) from Bluetooth (78 or more).
+- The motors run until told to stop. A timer does it while the window is dragged, and a report that fails is only sent again if it stops them.
+- HID doesn't say what a button is for. The two usual orders in [gamepad_hid.c](../engine/src/platform/gamepad_hid.c) come from SDL's list, [gamecontrollerdb.txt](https://github.com/mdqinc/SDL_GameControllerDB); 15 buttons or more mean Android's.
+- HID gamepads without hardware need `/dev/uhid`, which only root may use here. A virtual machine has its own: NixOS' `qemu-vm.nix` with Wine and Xvfb, `hid_playstation` blocked, and `hid.ignore_special_drivers=1`, or no driver takes PlayStation ids. The descriptions are in hid-tools (`sony_gamepad.py`).
+- Wine passes PlayStation gamepads on through raw input, but makes short reports from the full Bluetooth ones. With a Bluetooth description on the USB bus it leaves them alone. Its own SDL also sends to them; `Enable SDL` = 0 under `winebus` in the registry stops that. For other HID gamepads, set `DisableInput` = 1 as well.
 - Wine: the testbed runs in Xvfb with `WAYLAND_DISPLAY` unset and a `WINEPREFIX` of its own, and sees gamepads from `/dev/uinput`. Close it with `wine taskkill /im testbed.exe`: `console.log` is complete only after a normal end. Don't build meanwhile, or short presses are missed.
 - In the testbed, gamepads steer the camera until Back is pressed; then they work the UI.
 - `bytes_to_codepoint` reads past the end of cut-off UTF-8; check the length first.
@@ -102,7 +112,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 Tests or builds pass, but nobody has used these on the real thing:
 
 - **Gamepads:** any real one. Virtual ones work on Linux and Android 14, with rumble requests reaching them; on the web, a virtual one works in Brave on Linux. Older Android versions use other rumble calls.
-- **Windows:** everything; it was never run there. In Wine the testbed starts, and gamepads work: four virtual ones, all buttons, sticks, triggers, rumble requests that end by themselves, unplugging with a button held, plugging in again. Each of the three XInput DLLs works, and without any there are no gamepads. Looking for missing gamepads takes 2 µs once a second there, and the whole update about 4 µs per frame, mostly for reading the clock. Not tried: a real gamepad, wireless ones, and what the search costs on Windows, where it may be slower. Input methods work in Wine with Fcitx 5 and Pinyin: composing, picking a suggestion, Enter, Escape, clicking away, suggestions at the caret. Not tried: Microsoft Pinyin, Japanese (the marked part is only tested with made-up input), Korean, the emoji panel, and two things that Wine doesn't do: dropping an unfinished word, and giving the game all keys outside of text fields while the input method is on. Pens never ran at all, not even in Wine, which has none: only the translation from Windows' values to samples is tested. Check there that the pen hovers, clicks the UI, drags the title bar, and that its position is exact on a second screen with another scale. Other input features weren't tried in Wine either.
+- **Windows:** everything; it was never run there. In Wine the testbed starts, and gamepads work: four virtual ones, all buttons, sticks, triggers, rumble requests that end by themselves, unplugging with a button held, plugging in again. Each of the three XInput DLLs works, and without any there are no gamepads. Looking for missing gamepads takes 2 µs once a second there, and the whole update about 4 µs per frame, mostly for reading the clock. Not tried: a real gamepad, wireless ones, and what the search costs on Windows, where it may be slower. Raw input works in Wine with virtual gamepads: a DualShock 4 and a DualSense by USB and Bluetooth, with short, full and damaged reports, four at once and a fifth that waits, next to one from XInput, unplugged with a button held and while rumbling, with the mouse locked, without focus, and without hid.dll. A report takes 6 µs, also at 1000 per second, a rumble request less than 0.5 ms. Not tried: whether rumble is felt, above all on a DualSense, whose newer firmware has another way that isn't used; real Bluetooth and its delays; the DualSense Edge's reports beyond being recognized and its rumble request; Sony's USB adapter; gamepads of other makers, whose buttons may be in another order; DS4Windows and Steam next to it; and dragging the window by hand, where Wine leaves the dragging to the window manager (tried only with messages and no frames). Input methods work in Wine with Fcitx 5 and Pinyin: composing, picking a suggestion, Enter, Escape, clicking away, suggestions at the caret. Not tried: Microsoft Pinyin, Japanese (the marked part is only tested with made-up input), Korean, the emoji panel, and two things that Wine doesn't do: dropping an unfinished word, and giving the game all keys outside of text fields while the input method is on. Pens never ran at all, not even in Wine, which has none: only the translation from Windows' values to samples is tested. Check there that the pen hovers, clicks the UI, drags the title bar, and that its position is exact on a second screen with another scale. Other input features weren't tried in Wine either.
 - **macOS:** the same, and it can't even be built here.
 - **Web:** Safari (pinch), Firefox (pinch), vibration in a phone's browser. A pinch over an HTML panel doesn't reach the engine.
 - **Android:** password fields, Chinese typing, versions before 11, Quest.
@@ -113,13 +123,14 @@ Tests or builds pass, but nobody has used these on the real thing:
 
 ## Next steps
 
-In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, and gamepads, input methods and pens on Windows, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, gamepads, input methods and pens on Windows, and step 11 are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
 | 8. Gamepads on macOS | **Needs a Mac**, also to build |
 | 9. Input methods on macOS | **Needs a Mac**, also to build |
 | 10. Pen on macOS | **Needs a Mac and a tablet**, also to build |
+| 11. Gamepads without XInput on Windows | **Done**, in Wine with virtual ones |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
 
@@ -141,9 +152,15 @@ A virtual device sends the right events, but can't show how a real gamepad is ma
 - **Files:** `platform_macos.m`.
 - **Done when:** strokes change with pressure, and a mouse still gives samples as before.
 
+### 11. Gamepads without XInput on Windows (done)
+
+- **Scope:** DualShock 4 and DualSense by USB and Bluetooth, with rumble, through raw input. Others by their HID description, if they have two sticks, a directional pad and a usual number of buttons. XInput stays as it is, each gamepad shows up once, and at most four work together. Without hid.dll everything is as before.
+- **Files:** `platform_gamepad_win32.c`, new `win32_gamepad_raw.c` and `gamepad_hid.c`; `input_gamepad_tests.c`.
+- **Done when:** virtual ones work in Wine next to an XInput one, rumble ends by itself also without frames, and mouse lock still works.
+
 ### Smaller, any time
 
 - Web: pinches over HTML panels (`web/ui_dom.js`, part of the UI).
 - Quest: hand tracking.
-- Windows: gamepads that don't speak XInput, such as PlayStation ones, through raw input.
+- Windows: Nintendo gamepads. They have a protocol of their own and are ignored now.
 - Several windows: input per window, once the engine has them.

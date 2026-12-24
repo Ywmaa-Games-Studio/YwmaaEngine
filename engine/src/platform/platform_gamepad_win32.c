@@ -6,6 +6,7 @@
 #include "input/input.h"
 #include "platform/gamepad_xinput.h"
 #include "platform/platform.h"
+#include "platform/win32_gamepad_raw.h"
 
 #include <stdio.h>
 
@@ -14,7 +15,7 @@
 #include <xinput.h>
 
 // XInput: Xbox gamepads and those that act like one, four at most. Loaded while running, so
-// Windows without it only has no gamepads.
+// Windows without it only doesn't have those. Others come from win32_gamepad_raw.c.
 
 // Asking for a gamepad that isn't there can take long, so at most one missing slot is asked per
 // frame, and rarely: a wireless receiver doesn't always tell when a gamepad joins it.
@@ -39,6 +40,7 @@ typedef DWORD(WINAPI* PFN_GET_CAPABILITIES_EX)(DWORD one, DWORD index, DWORD fla
 
 typedef struct GAMEPAD_DEVICE {
     b8 connected;
+    u32 slot;        // which of the engine's gamepads, INPUT_MAX_GAMEPADS while there are too many
     f64 rumble_end;  // 0: not rumbling
     u32 buttons;
     f32 axes[GAMEPAD_AXIS_COUNT];
@@ -55,7 +57,23 @@ static struct {
     u32 search_slot;
     f64 search_next;
     f64 search_changed_end;
+    b8 slots_taken[INPUT_MAX_GAMEPADS];
 } state;
+
+//START Slots
+u32 win32_gamepad_slot_take(u32 preferred) {
+    u32 slot = preferred;
+    if (slot >= INPUT_MAX_GAMEPADS || state.slots_taken[slot]) {
+        for (slot = 0; slot < INPUT_MAX_GAMEPADS && state.slots_taken[slot]; ++slot) {}
+    }
+    if (slot < INPUT_MAX_GAMEPADS) state.slots_taken[slot] = true;
+    return slot;
+}
+
+void win32_gamepad_slot_free(u32 slot) {
+    if (slot < INPUT_MAX_GAMEPADS) state.slots_taken[slot] = false;
+}
+//END Slots
 
 static b8 library_load(void) {
     const char* names[] = {"xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll"};
@@ -74,7 +92,7 @@ static b8 library_load(void) {
         }
         FreeLibrary(library);
     }
-    PRINT_WARNING("XInput isn't available: no gamepads.");
+    PRINT_WARNING("XInput isn't available: no Xbox gamepads.");
     return false;
 }
 
@@ -112,7 +130,14 @@ static void device_connect(u32 index) {
         device->info.product = capabilities.product;
     }
     snprintf(device->info.name, sizeof(device->info.name), "XInput gamepad");  // it doesn't tell the real name
-    PRINT_INFO("Gamepad %u connected: %s (%04x:%04x).", index, device->info.name, device->info.vendor, device->info.product);
+    device->slot = INPUT_MAX_GAMEPADS;
+}
+
+static void device_slot_take(u32 index) {
+    GAMEPAD_DEVICE* device = &state.devices[index];
+    device->slot = win32_gamepad_slot_take(index);
+    if (device->slot == INPUT_MAX_GAMEPADS) return;
+    PRINT_INFO("Gamepad %u connected: %s (%04x:%04x).", device->slot, device->info.name, device->info.vendor, device->info.product);
 }
 
 // False if there is none.
@@ -128,7 +153,10 @@ static b8 device_read(u32 index) {
         .right_x = now.Gamepad.sThumbRX,
         .right_y = now.Gamepad.sThumbRY,
     };
-    if (!state.devices[index].connected) device_connect(index);
+    if (!state.devices[index].connected) {
+        device_connect(index);
+        device_slot_take(index);
+    }
     xinput_gamepad_translate(&pad, &state.devices[index].buttons, state.devices[index].axes);
     return true;
 }
@@ -157,29 +185,40 @@ void platform_gamepads_update(void) {
         if (library_load()) {
             for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) device_read(i);
         }
+        win32_gamepad_raw_start();
     }
-    if (!state.library) return;
     const f64 now = platform_get_absolute_time();
-    rumbles_update(now);
-    for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
-        if (!state.devices[i].connected || device_read(i)) continue;
-        PRINT_INFO("Gamepad %u disconnected.", i);
-        state.devices[i] = (GAMEPAD_DEVICE){0};
-    }
-    missing_search(now);
-    for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
-        const GAMEPAD_DEVICE* device = &state.devices[i];
-        if (device->connected) {
-            // Every frame, for input that missed the changes (a replay, no focus).
-            input_process_gamepad_connected(i, &device->info);
-            input_process_gamepad(i, device->buttons, device->axes);
-        } else {
-            input_process_gamepad_disconnected(i);
+    if (state.library) {
+        rumbles_update(now);
+        for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
+            GAMEPAD_DEVICE* device = &state.devices[i];
+            if (!device->connected || device_read(i)) continue;
+            if (device->slot < INPUT_MAX_GAMEPADS) {
+                PRINT_INFO("Gamepad %u disconnected.", device->slot);
+                input_process_gamepad_disconnected(device->slot);
+                win32_gamepad_slot_free(device->slot);
+            }
+            *device = (GAMEPAD_DEVICE){0};
         }
+        missing_search(now);
+    }
+    for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
+        GAMEPAD_DEVICE* device = &state.devices[i];
+        if (!device->connected) continue;
+        if (device->slot == INPUT_MAX_GAMEPADS) device_slot_take(i);
+        if (device->slot == INPUT_MAX_GAMEPADS) continue;
+        // Every frame, for input that missed the changes (a replay, no focus).
+        input_process_gamepad_connected(device->slot, &device->info);
+        input_process_gamepad(device->slot, device->buttons, device->axes);
+    }
+    win32_gamepad_raw_update(now);
+    for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
+        if (!state.slots_taken[i]) input_process_gamepad_disconnected(i);
     }
 }
 
 void platform_gamepads_shutdown(void) {
+    win32_gamepad_raw_stop();
     if (state.library) {
         for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
             if (state.devices[i].rumble_end != 0.0) motors_set(i, 0.0f, 0.0f);
@@ -190,10 +229,13 @@ void platform_gamepads_shutdown(void) {
 }
 
 b8 platform_gamepad_rumble(u32 index, f32 low, f32 high, f32 seconds) {
-    if (index >= INPUT_MAX_GAMEPADS || !state.devices[index].connected) return false;
+    u32 device = 0;
+    while (device < INPUT_MAX_GAMEPADS && !(state.devices[device].connected && state.devices[device].slot == index)) ++device;
+    if (index >= INPUT_MAX_GAMEPADS) return false;
+    if (device == INPUT_MAX_GAMEPADS) return win32_gamepad_raw_rumble(index, low, high, seconds);
     const b8 on = (low > 0.0f || high > 0.0f) && seconds > 0.0f;
-    if (!motors_set(index, on ? low : 0.0f, on ? high : 0.0f)) return false;
-    state.devices[index].rumble_end = on ? platform_get_absolute_time() + seconds : 0.0;
+    if (!motors_set(device, on ? low : 0.0f, on ? high : 0.0f)) return false;
+    state.devices[device].rumble_end = on ? platform_get_absolute_time() + seconds : 0.0;
     if (on) SetTimer(0, 0, (UINT)(seconds * 1000.0f) + 1, rumble_timer);
     return true;
 }

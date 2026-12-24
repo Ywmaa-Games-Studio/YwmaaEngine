@@ -198,7 +198,10 @@ input_gamepad_rumble(0, 0.5f, 0.2f, 0.3f);  // heavy motor, light motor, seconds
 - `EVENT_CODE_GAMEPAD_CONNECTED` and `EVENT_CODE_GAMEPAD_DISCONNECTED` tell when one comes or goes. Unplugging releases its buttons.
 - `input_gamepads_suspend(true)` keeps gamepad bindings from triggering actions. The UI host uses it while a player works a UI with the gamepad (see [UISystem.md](UISystem.md), section 7). Direct reads still work.
 - **Linux:** read from `/dev/input`, so the user needs access to the device. Desktops normally grant it.
-- **Windows:** Xbox gamepads and others that speak XInput. PlayStation gamepads don't, without a program that translates. A new one is found within a second, rarely up to four. All of them are named "XInput gamepad".
+- **Windows:** Xbox gamepads and others that speak XInput; a new one is found within a second, rarely up to four, and all of them are named "XInput gamepad". DualShock 4, DualSense and others come through raw input, with their own names.
+  - Rumble works with XInput and PlayStation gamepads. Over Bluetooth, the first rumble switches a PlayStation gamepad to longer reports until it is turned off, which some older programs don't understand.
+  - Others are taken only if they look like a gamepad: two sticks, a directional pad and at least ten buttons. HID doesn't name the buttons, so on rare ones they may be swapped. Nintendo gamepads are ignored.
+  - **Programs that translate**, such as DS4Windows or Steam, add a virtual Xbox gamepad. If the real one stays visible, one gamepad shows up as two, both with the same presses. Actions that listen to all gamepads count them once, but it takes two of the four places, and with `map.gamepads` it can look like two players. Hide the real one in that program (DS4Windows: HidHide), or don't use the program: the engine doesn't need it.
 - **Android:** its directional pad and Back button don't also press keyboard keys. One it has no layout for can have X and Y swapped.
 - **Web:** a gamepad shows up only after one of its buttons is pressed on the page. Ones the browser has no standard layout for are ignored.
 

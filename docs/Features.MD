@@ -30,6 +30,8 @@ A complete overview of the features currently implemented in **YwmaaEngine** (AM
 - **Render views:** Modular views for `skybox`, `world`, `ui`, and GPU `pick` (`render_view_system`).
 - **HDR & post-processing:** Internal `RGBA16F` offscreen color targets for `skybox` and `world`, quarter-res HDR Bloom (`shader.builtin.bloom`), and a Render Graph-scheduled fullscreen ACES filmic tone-mapping pass (`shader.builtin.tonemap`, with Reinhard and passthrough modes, exposure, and optional gamma) before SDR UI across Vulkan, WebGPU native, and Web — with live toggles in **Settings → Graphics**.
 - **Directional cascaded shadow mapping (`shadow_map.h/.c`):** 4-cascade `2048×2048` 2×2 depth atlas (four `1024×1024` tiles, splits at `18/48/105/220`) with per-cascade floor texel-snapped orthographic frustums, per-cascade light-space AABB culling, two-sided casters, tile-clamped 3×3 PCF filtering, smooth cascade blending, edge fade, and a live **Debug shadow cascades** visualization toggle in **Settings → Graphics**.
+  - **Shadow cache:** the shadows are only drawn again when the sun, the camera or an object changes, and at most once per frame in VR.
+- **Skeletal animation (`skinning.h/.c`, `animation_system.h/.c`):** Characters from glTF files with up to 4 joints per vertex. Their clips are played, faded into each other, sped up and stopped through `render_scene_instance_animation_*`. A compute shader bends each character once per frame, so shadows, picking, multi-draw and VR work with them, on Vulkan, WebGPU and web. 100 characters with shadows run at about 45 FPS on a Mali-G610 phone (`--characters=<N>`).
 - **Materials & lighting:**
   - Cook-Torrance metallic-roughness PBR shader (GGX NDF, Smith Schlick-GGX, Schlick Fresnel) with **precomputed split-sum IBL** (`ibl_baker.h/.c`: baked `16×16×6` irradiance cubemap, `32×32×6` GGX prefiltered specular cubemap, and `64×64` 2D BRDF integration LUT) and live toggle back to Blinn-Phong in **Settings → Graphics** — supporting both glTF packed ORM/metallic-roughness maps and legacy specular/shininess maps with HDR alpha & NaN/Inf safety.
   - Per-binding Vulkan global descriptors allowing mixed global sampler types (`sampler2D shadow_map` + `samplerCube env_cubemap` / `irradiance_map` / `prefilter_map` + `sampler2D brdf_lut`) and default 1×1×6 cubemap fallback.
@@ -55,7 +57,8 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Dual per-panel backends:**
   - `RENDERED`: Engine-drawn batched GPU quads rendered through the active Vulkan or WebGPU backend.
   - `HTML`: Web DOM backend driven by a diffed command buffer (`ui_html.c` + `web/ui_dom.js`) with zero-flush idle frames.
-- **6-pass flexbox-subset layout (`ui_layout.c`):** `FIXED`, `FIT`, and `GROW` sizing, weights, min/max constraints, wrapping, scrolling, floating overlays, explicit popup layering (`UI_BOX_FLAG_POPUP` with z-index tiers), and RTL mirroring.
+- **6-pass flexbox-subset layout (`ui_layout.c`):** `FIXED`, `FIT`, and `GROW` sizing, weights, min/max constraints, wrapping, scrolling, floating boxes at any side or in the middle of their parent or the window, explicit popup layering (`UI_BOX_FLAG_POPUP` with z-index tiers), and RTL mirroring.
+- **Grids:** Columns that are fixed, fit their content or share the space by weight, repeated as often as they fit, and children over several columns. Also right to left and in HTML.
 - **UI host with plugins (`ui/ui_host.h`, `ui/ui_plugin.h`):** Runs any number of UIs side by side in layers, or none. Each pointer goes to one UI, one UI has the keyboard, and all of them are drawn in layer order. The engine's own UI is the plugin `ywmaa_ui`.
 - **UI libraries chosen per project:** `-Dui=ywmaa` (default), `imgui`, `ywmaa,imgui` or `none` decides what is built, and `--ui=` what is loaded at launch. With `none`, no UI code, shaders or fonts are included.
 - **Dear ImGui plugin (`imgui_ui`):** Dear ImGui 1.92.9b through `cimgui`, drawn by the engine on Vulkan, WebGPU and web, alone or on top of the engine's own UI. ImGui functions can be called directly.
@@ -139,7 +142,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
   - Images (`image_loader`, powered by `stb_image`).
   - Materials (`material_loader`, `.y_material`).
   - Shaders (`shader_loader`, `.shadercfg`).
-  - Meshes (`mesh_loader`, OBJ and glTF via `cgltf` imported to `.y_mesh`).
+  - Meshes (`mesh_loader`, OBJ and glTF via `cgltf` imported to `.y_mesh`, with skeletons and animations from glTF).
   - System/TrueType fonts (`system_font_loader`, powered by `stb_truetype`).
   - Simple scenes (`simple_scene_loader`, `.y_simple_scene`).
 - **Managed resource systems (`engine/src/systems/`):** Reference-counted `texture_system` (with async texture loading via the job system), `material_system`, `geometry_system`, `shader_system`, `light_system`, `camera_system`, `render_view_system`, and `ui_host_system`.
@@ -148,9 +151,10 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **203 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, and the shader preprocessor.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **242 passing tests** covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, skeletal animation and skinning, and the shader preprocessor.
+- **Picture tests (`test/pictures/`, `zig build pictures`):** Compare what all render modes show with each other and with saved pictures, on Vulkan, WebGPU and in both eyes of a simulated headset, also right after something changed.
 - **Testbed application (`testbed_lib/`):**
-  - 3D Sponza scene with cubemap skybox, interactive camera, and a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`).
+  - 3D Sponza scene with cubemap skybox, interactive camera, a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`), and a scene of animated characters (`--characters=<N>`, `--character-model=<name>`).
   - Live **Settings → Graphics** controls (backend switcher, GPU power preference, rebuild/stress buttons, PBR/IBL/Bloom/ACES/shadow cascades/sun rotation, culling mode (Automatic, CPU, GPU, GPU + Hi-Z), Bindless MDI, cube stress selector).
   - On-screen touch controls (`game_touch_controls.c`) and XR controls (`game_xr_controls.c`).
   - Rebuilt Debug Console (`debug_console.c`) using the new UI system.
@@ -168,4 +172,5 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **GPU stencil clipping:** Arbitrary non-rectangular clipping via stencil buffer is deferred.
 - **Upcoming rendering features:** See [Renderer Roadmap](roadmap-renderer.md) for Clustered / Forward+ lighting, SSAO/GTAO + FXAA/TAA, and dynamic/on-demand geometry buffers.
 - **X11 clipboard INCR:** Very large pastes using the X11 `INCR` protocol are not yet handled.
-- **Unverified runtime targets:** Linux, Web, and Android (Vulkan 1.3 + WebGPU) are runtime-verified; Windows, macOS, and standalone Quest OpenXR (`YwmaaEngineXR.apk`) await hardware verification (build checks pass for Linux, Windows, Android, Android XR, and Web).
+- **Skeletal animation:** No morph targets, one skeleton per file, and hidden characters stand still.
+- **Unverified runtime targets:** Linux, Web, Android (Vulkan 1.3 + WebGPU) and the Quest 3S are runtime-verified; animated characters haven't run on the Quest yet. Windows and macOS await verification (the Windows build works).

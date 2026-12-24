@@ -286,6 +286,80 @@ Ideas without a place in the order above. **(G)** means Godot 4 has it. Most com
 
 **Long-term directions** (embedded, networked games, apps, AI training and LLMs) are described in the history under [Architectural Spinoffs](renderer-history.md#architectural-spinoffs-embeddedrobotics-networked-games-apps--ai).
 
+## Engine Backlog: Outside Rendering
+
+Parts of the engine that still need a plan. They are collected here until each gets its own roadmap, like [input](roadmap-input.md) has. The UI also has its own documents and is not covered here. **(G)** means Godot 4 has it.
+
+None of these exist yet unless noted. For each one, plan first: what the first version must do, whether we write it ourselves or bundle a library (as few dependencies as possible), and how it works on the web, on phones, in VR and without a window.
+
+**Physics**
+- Rigid bodies, joints, character movement and vehicles **(G)**; soft bodies and ragdolls **(G)**, which need skeletal animation
+- Collision shapes: box, sphere, capsule and shapes made from meshes **(G)**; rays, and areas that notice what enters them **(G)**
+- 2D physics **(G)**
+- *Plan around:* fixed time steps with smooth drawing in between, and the same result on every run. Robotics, AI training and networked games need that, and many simulations at once without a window
+
+**Audio**
+- Playing sounds and music on every platform, with volume, pitch and many sounds at once **(G)**
+- Sounds in 3D space, which VR needs most **(G)**; mixing groups and effects **(G)**
+- Recording from a microphone, and text to speech **(G)**
+- *Plan around:* a mixer on its own thread that never waits or allocates, and the output of each platform (PipeWire/ALSA, WASAPI, CoreAudio, AAudio, Web Audio)
+
+**Animation**
+- Animating any value with curves and timelines, sound and function calls included **(G)**
+- Mixing and switching between animations (state machine), and inverse kinematics for feet and hands **(G)**
+- Skeletal animation is steps 12 and 13 above
+- *Plan around:* one system for UI, objects, cameras and bones
+
+**Networking**
+- TCP, UDP, HTTP, WebSocket, WebRTC and encryption **(G)**
+- Multiplayer: copying objects and their changes to other players, remote calls **(G)**, prediction and rollback, servers without a window
+- *Plan around:* the ideas under Architectural Spinoffs in the history (recipes, stable handles, sending only changes). Browsers allow only HTTP, WebSocket and WebRTC
+
+**Scenes and game objects**
+- How a game is built from objects: a tree of nodes (Godot), entities with components, or plain structs. **This decision comes before the editor, prefabs and saving**
+- Saving and loading scenes **(G)**, reusable object templates (prefabs) **(G)**, save games
+- Loading parts of a large world as needed
+
+**Editor**
+- Scene view with move, rotate and scale handles, an object tree, a property panel and an asset browser **(G)**; undo for everything **(G)**
+- Running the game inside the editor, and changing it from outside while it runs **(G)**
+- Project creation and export for every platform **(G)**
+- *Already there:* docking, tables, menus, color picker, curve editor and node graph in the UI, a mock-up of the editor in the testbed, picking, and reloading of game code
+- *Needs first:* the scene format, debug lines, and drawing a camera into a texture
+
+**Scripting and plugins**
+- A language for game logic besides C and Zig **(G)**, possibly WebAssembly so that any language works
+- Visual scripting with the node graph
+- Mods and plugins from others **(G)**. Renderers and UI libraries are plugins already
+- *Plan around:* whether game code reloading in C and Zig is already enough
+
+**Assets**
+- An import step with settings per file, that runs again only for changed files **(G)**
+- Packing a game's files into one archive **(G)**, and downloading extra content
+- Swapping textures, meshes and shaders in the running game when the file changes **(G)**
+- Video playback **(G)**
+
+**Navigation and game AI**
+- Finding paths on grids and on meshes, and avoiding others **(G)**
+- Behavior trees or state machines
+- Neural networks: see AI Training & Inference under Architectural Spinoffs in the history
+
+**Languages and accessibility**
+- Translated texts with plurals **(G)**. Arabic text and right-to-left lines exist
+- Screen readers **(G)**, subtitles, settings for color blindness
+
+**Windows and system**
+- Several windows, file dialogs, notifications, tray icon **(G)**
+- iOS, consoles, and shop features such as purchases and achievements
+
+**Tools for developers**
+- A profiler that shows CPU, GPU and memory over time **(G)**. The `[PERF]` line and the HUD show the current numbers
+- Crash reports with the place in the code, and logs from players' machines
+- Automatic tests of whole games, using recorded input. Recording and replaying input exists
+- Documentation for the API, examples and a template for new games
+
+**Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
+
 ## Decisions and Reasons
 
 - **WGSL + `naga` instead of Slang or GLSL:** one language for both backends, no tools to install, and shaders can change at runtime. Slang worked in a pilot but adds a large compiler for no gain in speed.

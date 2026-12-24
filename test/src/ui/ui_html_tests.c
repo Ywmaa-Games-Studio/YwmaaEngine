@@ -250,6 +250,14 @@ u8 ui_html_css() {
     expect_to_be_true(strstr(css, "height:30px;") != 0);
     expect_to_be_true(strstr(css, "background-color:rgba(255,128,0,0.5);") != 0);
 
+    // Only rows wrap.
+    UI_BOX wrapping = {.layout = {.axis = UI_AXIS_X, .gap = 8.0f, .wrap = true, .line_gap = 4.0f}};
+    ui_html_css_build(&wrapping, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "gap:8px;flex-wrap:wrap;align-content:flex-start;row-gap:4px;") != 0);
+    wrapping.layout.axis = UI_AXIS_Y;
+    ui_html_css_build(&wrapping, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "wrap") == 0);
+
     // A FIT box that scrolls shrinks when its parent has no room, but not inside a parent that scrolls.
     UI_BOX column = {0};
     column.layout.axis = UI_AXIS_Y;

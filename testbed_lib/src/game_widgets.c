@@ -24,6 +24,7 @@ static void controls_tab(GAME_WIDGETS_STATE* state) {
     ui_separator("Radio buttons and switches");
     UI_BOX* row = ui_row_begin("quality");
     row->layout.gap = 16.0f;
+    row->layout.wrap = true;
     ui_radio("Low", &state->quality, 0);
     ui_radio("Medium", &state->quality, 1);
     ui_radio("High", &state->quality, 2);
@@ -53,6 +54,7 @@ static void controls_tab(GAME_WIDGETS_STATE* state) {
         ui_collapsible_end();
     }
     row = ui_row_begin("tools");
+    row->layout.wrap = true;
     row->layout.cross_align = UI_ALIGN_CENTER;
     ui_button(UI_ICON_SAVE " Save");
     ui_button(UI_ICON_FOLDER_OPEN " Open");
@@ -69,6 +71,7 @@ static void windows_tab(GAME_WIDGETS_STATE* state) {
     ui_separator("Messages");
     UI_BOX* row = ui_row_begin("toasts");
     row->layout.gap = 6.0f;
+    row->layout.wrap = true;
     if (ui_button("Info")) ui_toast(UI_TOAST_INFO, "The lighting is being baked.", 0.0f);
     if (ui_button("Success")) ui_toast(UI_TOAST_SUCCESS, "The scene was saved.", 0.0f);
     if (ui_button("Warning")) ui_toast(UI_TOAST_WARNING, "3 textures are bigger than 4096 pixels. They are made smaller on phones.", 0.0f);

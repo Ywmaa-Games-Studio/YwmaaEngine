@@ -72,6 +72,14 @@ b8 ui_layout_can_shrink(const UI_BOX* box, const UI_BOX* parent, E_UI_AXIS axis)
     return box->size[axis].kind == UI_SIZE_FIT && is_scrolling(box, axis) && box->role != UI_ROLE_TEXT_INPUT && !(parent && is_scrolling(parent, axis));
 }
 
+b8 ui_layout_wraps(const UI_BOX* box) {
+    return box->layout.wrap && box->layout.axis == UI_AXIS_X;
+}
+
+b8 ui_layout_is_limited(const UI_BOX* box, const UI_BOX* parent, E_UI_AXIS cross_axis) {
+    return box->size[cross_axis].kind == UI_SIZE_FIT && !(parent && (is_scrolling(parent, cross_axis) || ui_layout_wraps(parent)));
+}
+
 static f32 grow_weight(const UI_BOX* box, E_UI_AXIS axis) {
     return box->size[axis].value > 0.0f ? box->size[axis].value : 1.0f;
 }
@@ -111,6 +119,53 @@ static f32 line_height(UI_LAYOUT_PASS* pass, const UI_BOX* box) {
 }
 //END Helpers
 
+//START Lines
+// The children from first up to end, without end. A box that doesn't wrap has one line with all of them.
+typedef struct LINE {
+    u32 first, end;
+    u32 flow_count;  // without floating children
+} LINE;
+
+// Where a line ends depends only on the width of the row, natural widths and minimums, so every pass
+// after the row's width is known finds the same lines.
+static LINE line_get(UI_LAYOUT_PASS* pass, const UI_BOX* box, u32 first) {
+    LINE line = {.first = first};
+    b8 wraps = ui_layout_wraps(box);
+    b8 grow_as_fit = box->size[UI_AXIS_X].kind == UI_SIZE_FIT;
+    f32 width = max_f(0.0f, box->size_final[UI_AXIS_X] - inset(box, UI_AXIS_X));
+    f32 used = 0.0f;
+    u32 c = first;
+    for (; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+        const UI_BOX* child = &pass->boxes[c];
+        if (is_floating(child)) continue;
+        if (wraps) {
+            // CSS breaks lines before anything grows: a GROW child counts with its minimum.
+            f32 child_width = child->size[UI_AXIS_X].kind == UI_SIZE_GROW && !grow_as_fit ? max_f(child->size[UI_AXIS_X].min, inset(child, UI_AXIS_X))
+                                                                                         : child->natural[UI_AXIS_X];
+            f32 needed = used + child_width + (line.flow_count ? box->layout.gap : 0.0f);
+            if (line.flow_count && needed > width + 0.01f) break;
+            used = needed;
+        }
+        line.flow_count++;
+    }
+    line.end = c;
+    return line;
+}
+
+static f32 line_gap(const UI_BOX* box) {
+    return box->layout.line_gap > 0.0f ? box->layout.line_gap : box->layout.gap;
+}
+
+// The height of a line of a wrapping row: its highest child.
+static f32 line_natural_height(UI_LAYOUT_PASS* pass, const LINE* line) {
+    f32 height = 0.0f;
+    for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
+        if (!is_floating(&pass->boxes[c])) height = max_f(height, pass->boxes[c].natural[UI_AXIS_Y]);
+    }
+    return height;
+}
+//END Lines
+
 //START Passes 1 and 4: natural sizes, bottom-up
 static void natural_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
     UI_BOX* box = &pass->boxes[index];
@@ -129,6 +184,12 @@ static void natural_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
     }
     if (is_main && flow_count > 1) {
         content += box->layout.gap * (f32)(flow_count - 1);
+    }
+    if (axis == UI_AXIS_Y && flow_count > 0 && ui_layout_wraps(box)) {
+        content = 0.0f;
+        for (LINE line = line_get(pass, box, box->first_child); line.flow_count; line = line_get(pass, box, line.end)) {
+            content += line_natural_height(pass, &line) + (line.first == box->first_child ? 0.0f : line_gap(box));
+        }
     }
 
     if (is_text_input(box)) {
@@ -157,33 +218,36 @@ static void natural_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
 //END Passes 1 and 4
 
 //START Passes 2 and 5: final sizes, top-down
-// Shares free_space among the GROW children by weight. Like CSS flexbox: when clamping to min/max
+// Shares free_space among a line's GROW children by weight. Like CSS flexbox: when clamping to min/max
 // changes the total, freeze the children that violated in the direction of the total, and repeat.
-static void distribute_grow(UI_LAYOUT_PASS* pass, UI_BOX* box, E_UI_AXIS axis, f32 free_space) {
-    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+static void distribute_grow(UI_LAYOUT_PASS* pass, const LINE* line, E_UI_AXIS axis, f32 free_space) {
+    for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
         pass->boxes[c].grow_frozen = false;
     }
 
     for (;;) {
         f32 total_weight = 0.0f;
-        for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+        f32 insets = 0.0f;  // padding and borders come first, then the weights share the rest
+        for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
             UI_BOX* child = &pass->boxes[c];
             if (!is_floating(child) && child->size[axis].kind == UI_SIZE_GROW && !child->grow_frozen) {
                 total_weight += grow_weight(child, axis);
+                insets += inset(child, axis);
             }
         }
         if (total_weight <= 0.0f) {
             return;
         }
 
+        f32 shared = max_f(0.0f, free_space - insets);
         f32 total_violation = 0.0f;
-        for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+        for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
             UI_BOX* child = &pass->boxes[c];
             if (is_floating(child) || child->size[axis].kind != UI_SIZE_GROW || child->grow_frozen) {
                 continue;
             }
-            f32 target = free_space * grow_weight(child, axis) / total_weight;
-            child->size_final[axis] = clamp_size(target, &child->size[axis]);
+            f32 target = inset(child, axis) + shared * grow_weight(child, axis) / total_weight;
+            child->size_final[axis] = max_f(clamp_size(target, &child->size[axis]), inset(child, axis));
             total_violation += child->size_final[axis] - target;
         }
         if (total_violation > -0.001f && total_violation < 0.001f) {
@@ -192,12 +256,12 @@ static void distribute_grow(UI_LAYOUT_PASS* pass, UI_BOX* box, E_UI_AXIS axis, f
 
         // Freeze the min violators if the total grew, the max violators if it shrank.
         f32 frozen_space = 0.0f;
-        for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+        for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
             UI_BOX* child = &pass->boxes[c];
             if (is_floating(child) || child->size[axis].kind != UI_SIZE_GROW || child->grow_frozen) {
                 continue;
             }
-            f32 target = free_space * grow_weight(child, axis) / total_weight;
+            f32 target = inset(child, axis) + shared * grow_weight(child, axis) / total_weight;
             b8 violated_min = child->size_final[axis] > target;
             b8 violated_max = child->size_final[axis] < target;
             if ((total_violation > 0.0f && violated_min) || (total_violation < 0.0f && violated_max)) {
@@ -210,14 +274,14 @@ static void distribute_grow(UI_LAYOUT_PASS* pass, UI_BOX* box, E_UI_AXIS axis, f
 }
 
 // Takes what doesn't fit from the children that can scroll it, by content size (flex-shrink: 1).
-static void shrink_scrolling(UI_LAYOUT_PASS* pass, UI_BOX* box, E_UI_AXIS axis, f32 excess) {
+static void shrink_scrolling(UI_LAYOUT_PASS* pass, UI_BOX* box, const LINE* line, E_UI_AXIS axis, f32 excess) {
     f32 total = 0.0f;
-    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+    for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
         const UI_BOX* child = &pass->boxes[c];
         if (!is_floating(child) && ui_layout_can_shrink(child, box, axis)) total += max_f(0.0f, child->natural[axis] - inset(child, axis));
     }
     if (total <= 0.0f) return;
-    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+    for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
         UI_BOX* child = &pass->boxes[c];
         if (is_floating(child) || !ui_layout_can_shrink(child, box, axis)) continue;
         f32 insets = inset(child, axis);
@@ -226,41 +290,50 @@ static void shrink_scrolling(UI_LAYOUT_PASS* pass, UI_BOX* box, E_UI_AXIS axis, 
     }
 }
 
+// Main axis of one line. GROW inside a FIT parent is ambiguous: grow_as_fit treats it as FIT (in both backends).
+static void grow_line(UI_LAYOUT_PASS* pass, UI_BOX* box, const LINE* line, E_UI_AXIS axis, f32 content, b8 grow_as_fit) {
+    f32 used = box->layout.gap * (f32)(line->flow_count - 1);
+    u32 grow_count = 0;
+    for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
+        UI_BOX* child = &pass->boxes[c];
+        if (is_floating(child)) {
+            continue;
+        }
+        if (child->size[axis].kind == UI_SIZE_GROW && !grow_as_fit) {
+            grow_count++;
+            continue;
+        }
+        if (child->size[axis].kind == UI_SIZE_GROW && !g_warned_grow_in_fit) {
+            g_warned_grow_in_fit = true;
+            PRINT_DEBUG("UI: GROW box '%s' inside a FIT parent on its main axis is treated as FIT.", child->label ? child->label : "?");
+        }
+        // FIXED and FIT don't shrink on the main axis (flex-shrink: 0), except for FIT boxes that scroll (below).
+        child->size_final[axis] = child->natural[axis];
+        used += child->natural[axis];
+    }
+    if (grow_count > 0) {
+        distribute_grow(pass, line, axis, max_f(0.0f, content - used));
+    }
+    if (used > content) shrink_scrolling(pass, box, line, axis, used - content);
+}
+
 static void grow_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
     UI_BOX* box = &pass->boxes[index];
     f32 content = max_f(0.0f, box->size_final[axis] - inset(box, axis));
 
     if (box->layout.axis == axis) {
-        // Main axis. GROW inside a FIT parent is ambiguous: treat it as FIT (in both backends).
         b8 grow_as_fit = box->size[axis].kind == UI_SIZE_FIT;
-        f32 used = 0.0f;
-        u32 flow_count = 0;
-        u32 grow_count = 0;
-        for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
-            UI_BOX* child = &pass->boxes[c];
-            if (is_floating(child)) {
-                continue;
+        LINE line = line_get(pass, box, box->first_child);
+        for (; line.flow_count; line = line_get(pass, box, line.end)) grow_line(pass, box, &line, axis, content, grow_as_fit);
+    } else if (ui_layout_wraps(box)) {
+        // Like CSS, each line is as high as its highest child, and nothing is limited to the row's height.
+        for (LINE line = line_get(pass, box, box->first_child); line.flow_count; line = line_get(pass, box, line.end)) {
+            f32 height = line_natural_height(pass, &line);
+            for (u32 c = line.first; c != line.end; c = pass->boxes[c].next_sibling) {
+                UI_BOX* child = &pass->boxes[c];
+                if (!is_floating(child)) child->size_final[axis] = child->size[axis].kind == UI_SIZE_GROW ? clamp_size(height, &child->size[axis]) : child->natural[axis];
             }
-            flow_count++;
-            if (child->size[axis].kind == UI_SIZE_GROW && !grow_as_fit) {
-                grow_count++;
-                continue;
-            }
-            if (child->size[axis].kind == UI_SIZE_GROW && !g_warned_grow_in_fit) {
-                g_warned_grow_in_fit = true;
-                PRINT_DEBUG("UI: GROW box '%s' inside a FIT parent on its main axis is treated as FIT.", child->label ? child->label : "?");
-            }
-            // FIXED and FIT don't shrink on the main axis (flex-shrink: 0), except for FIT boxes that scroll (below).
-            child->size_final[axis] = child->natural[axis];
-            used += child->natural[axis];
         }
-        if (flow_count > 1) {
-            used += box->layout.gap * (f32)(flow_count - 1);
-        }
-        if (grow_count > 0) {
-            distribute_grow(pass, box, axis, max_f(0.0f, content - used));
-        }
-        if (used > content) shrink_scrolling(pass, box, axis, used - content);
     } else {
         // Cross axis: GROW stretches; FIT is its natural size, limited to the space available.
         for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
@@ -272,7 +345,7 @@ static void grow_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
                 case UI_SIZE_GROW: child->size_final[axis] = clamp_size(content, &child->size[axis]); break;
                 case UI_SIZE_FIT:
                     // Scrolling sideways shows what is wider.
-                    child->size_final[axis] = clamp_size(is_scrolling(box, axis) ? child->natural[axis] : min_f(child->natural[axis], content), &child->size[axis]);
+                    child->size_final[axis] = clamp_size(ui_layout_is_limited(child, box, axis) ? min_f(child->natural[axis], content) : child->natural[axis], &child->size[axis]);
                     break;
                 default: child->size_final[axis] = child->natural[axis]; break;
             }
@@ -356,6 +429,23 @@ static void float_position(UI_LAYOUT_PASS* pass, const UI_BOX* parent, UI_BOX* c
     child->rect.y = max_f(safe->top, min_f(y, window->size_final[UI_AXIS_Y] - safe->bottom - h));
 }
 
+static f32 line_main_size(UI_LAYOUT_PASS* pass, const UI_BOX* box, const LINE* line) {
+    f32 size = box->layout.gap * (f32)(line->flow_count - 1);
+    for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
+        if (!is_floating(&pass->boxes[c])) size += pass->boxes[c].size_final[box->layout.axis];
+    }
+    return size;
+}
+
+static f32 line_cross_size(UI_LAYOUT_PASS* pass, const UI_BOX* box, const LINE* line) {
+    E_UI_AXIS cross = box->layout.axis == UI_AXIS_X ? UI_AXIS_Y : UI_AXIS_X;
+    f32 size = 0.0f;
+    for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
+        if (!is_floating(&pass->boxes[c])) size = max_f(size, pass->boxes[c].size_final[cross]);
+    }
+    return size;
+}
+
 static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
     UI_BOX* box = &pass->boxes[index];
     b8 rtl = box->layout.direction == UI_DIRECTION_RTL || (box->layout.direction == UI_DIRECTION_INHERIT && parent_rtl);
@@ -373,23 +463,15 @@ static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
     f32 content_top = box->rect.y + inset_start(box, UI_AXIS_Y);
 
     //START Content extent and scroll range
-    f32 total_main = 0.0f;
-    f32 max_cross = 0.0f;
-    u32 flow_count = 0;
-    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
-        UI_BOX* child = &pass->boxes[c];
-        if (is_floating(child)) {
-            continue;
-        }
-        total_main += child->size_final[main_axis];
-        max_cross = max_f(max_cross, child->size_final[cross_axis]);
-        flow_count++;
+    b8 wraps = ui_layout_wraps(box);
+    f32 widest_main = 0.0f;
+    f32 total_cross = 0.0f;
+    for (LINE line = line_get(pass, box, box->first_child); line.flow_count; line = line_get(pass, box, line.end)) {
+        widest_main = max_f(widest_main, line_main_size(pass, box, &line));
+        total_cross += line_cross_size(pass, box, &line) + (line.first == box->first_child ? 0.0f : line_gap(box));
     }
-    if (flow_count > 1) {
-        total_main += box->layout.gap * (f32)(flow_count - 1);
-    }
-    box->content_size[main_axis] = total_main;
-    box->content_size[cross_axis] = max_cross;
+    box->content_size[main_axis] = widest_main;
+    box->content_size[cross_axis] = total_cross;
     if (is_text_input(box) && (box->flags & UI_BOX_FLAG_MULTILINE)) box->content_size[UI_AXIS_Y] = box->text_height;
 
     const u32 scroll_flags[2] = {UI_BOX_FLAG_SCROLL_X, UI_BOX_FLAG_SCROLL_Y};
@@ -405,24 +487,34 @@ static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
 
     // Positions are computed in logical space (start = 0), then made physical.
     // In RTL the X axis is mirrored inside the content box, and scrolling X reveals the left side.
-    f32 cursor = align_offset(box->layout.main_align, available[main_axis] - total_main);
     for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
-        UI_BOX* child = &pass->boxes[c];
-        if (is_floating(child)) {
-            float_position(pass, box, child, rtl);
-            continue;
-        }
-        f32 logical[2];
-        logical[main_axis] = cursor;
-        logical[cross_axis] = align_offset(box->layout.cross_align, available[cross_axis] - child->size_final[cross_axis]);
-        cursor += child->size_final[main_axis] + box->layout.gap;
+        if (is_floating(&pass->boxes[c])) float_position(pass, box, &pass->boxes[c], rtl);
+    }
+    f32 line_start = 0.0f;
+    for (LINE line = line_get(pass, box, box->first_child); line.flow_count; line = line_get(pass, box, line.end)) {
+        f32 cursor = align_offset(box->layout.main_align, available[main_axis] - line_main_size(pass, box, &line));
+        // A box that doesn't wrap has one line, as high as the box.
+        f32 line_cross = wraps ? line_cross_size(pass, box, &line) : available[cross_axis];
+        for (u32 c = line.first; c != line.end; c = pass->boxes[c].next_sibling) {
+            UI_BOX* child = &pass->boxes[c];
+            if (is_floating(child)) {
+                continue;
+            }
+            f32 logical[2];
+            logical[main_axis] = cursor;
+            // Like in CSS, a GROW child that stops at its max height stays at the top.
+            E_UI_ALIGN align = cross_axis == UI_AXIS_Y && child->size[UI_AXIS_Y].kind == UI_SIZE_GROW ? UI_ALIGN_START : box->layout.cross_align;
+            logical[cross_axis] = line_start + align_offset(align, line_cross - child->size_final[cross_axis]);
+            cursor += child->size_final[main_axis] + box->layout.gap;
 
-        if (rtl) {
-            child->rect.x = content_right - logical[UI_AXIS_X] - child->size_final[UI_AXIS_X] + box->scroll[UI_AXIS_X];
-        } else {
-            child->rect.x = content_left + logical[UI_AXIS_X] - box->scroll[UI_AXIS_X];
+            if (rtl) {
+                child->rect.x = content_right - logical[UI_AXIS_X] - child->size_final[UI_AXIS_X] + box->scroll[UI_AXIS_X];
+            } else {
+                child->rect.x = content_left + logical[UI_AXIS_X] - box->scroll[UI_AXIS_X];
+            }
+            child->rect.y = content_top + logical[UI_AXIS_Y] - box->scroll[UI_AXIS_Y];
         }
-        child->rect.y = content_top + logical[UI_AXIS_Y] - box->scroll[UI_AXIS_Y];
+        line_start += line_cross + line_gap(box);
     }
 
     for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {

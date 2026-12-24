@@ -18,5 +18,11 @@ YAPI UI_TEXT_DESC ui_box_text_desc(const UI_BOX* box);
  */
 YAPI void ui_layout_compute(UI_BOX* boxes, u32 root, PFN_ui_measure_text measure_text, void* measure_user_data);
 
+// A FIT box gets no bigger than its parent on the parent's cross axis, unless the parent scrolls or wraps. parent may be 0: the window. Used by both backends.
+b8 ui_layout_is_limited(const UI_BOX* box, const UI_BOX* parent, E_UI_AXIS cross_axis);
+
+// A row that continues on the next line. Used by both backends.
+b8 ui_layout_wraps(const UI_BOX* box);
+
 // A FIT box that scrolls gives up the space its parent doesn't have, unless the parent scrolls too. Used by both backends.
 b8 ui_layout_can_shrink(const UI_BOX* box, const UI_BOX* parent, E_UI_AXIS axis);

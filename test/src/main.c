@@ -10,6 +10,7 @@
 #include "platform/text_input_tests.h"
 #include "ui/ui_access_tests.h"
 #include "ui/ui_layout_tests.h"
+#include "ui/ui_browser_page_tests.h"
 #include "ui/ui_text_layout_tests.h"
 #include "ui/ui_text_tests.h"
 #include "ui/ui_html_tests.h"
@@ -52,6 +53,7 @@ int main() {
     text_input_register_tests();
 #ifdef YUI_YWMAA
     ui_layout_register_tests();
+    ui_browser_page_register_tests();
     ui_text_layout_register_tests();
     ui_text_register_tests();
     ui_html_register_tests();

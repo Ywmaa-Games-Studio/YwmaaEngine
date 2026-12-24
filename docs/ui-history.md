@@ -142,6 +142,13 @@ Checked on a Quest 3S, by the owner:
   - **Found on the way:** `expect_to_be_true(a && b)` in the unit tests passed when `a` was false. The macros in `test/src/expect.h` are fixed, and all tests still pass.
   - Unit tests: `test/src/ui/ui_access_tests.c`, and `host_access` in `ui_host_tests.c`.
 
+### M13: Layout and style
+- [x] **13.1 Wrapping rows:** `UI_LAYOUT.wrap` and `line_gap`, right-to-left too. How it works: UISystem.md, section 4. The testbed's Widgets window uses it for its button rows.
+  - **Checked:** in a narrow window the row of message buttons breaks before "Error" on Vulkan, WebGPU and in HTML (Brave), also after a rebuild and a swap. All builds pass. Not run on a phone or in XR.
+  - **New check:** a page of 400 random layouts, 6,590 boxes, compares the engine's rectangles with a browser's (UISystem.md, "Building and checking"). 395 are the same, within 0.6 units.
+  - **Found with it, and fixed:** the two backends differed in 145 of the 400. In HTML, `FIXED` boxes grew with their content, `FIT` boxes weren't limited to the available space, and `GROW` boxes with a max width weren't aligned. In the engine, `GROW` boxes ignored their padding when sharing the space, so boxes with different padding now get slightly different widths.
+  - Unit tests: `ui_layout_wrap_row`, `ui_layout_wrap_grow` and `ui_layout_wrap_rtl_and_align` in `ui_layout_tests.c`, and `ui_html_css`.
+
 ## The original problem list
 
 | # | Problem | Now |

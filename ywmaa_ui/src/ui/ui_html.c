@@ -31,7 +31,8 @@ static u64 style_inputs_hash(const UI_BOX* box, const UI_BOX* parent) {
         box->flags,
         parent ? (u32)parent->layout.axis : (u32)UI_AXIS_Y,
         (box->first_child != UI_INDEX_NONE ? 1u : 0u) | (box->text_length ? 2u : 0u) |
-            (parent && (parent->flags & UI_BOX_FLAG_PASS_THROUGH) ? 4u : 0u) | (parent && (parent->flags & UI_BOX_FLAG_SCROLL_X) ? 8u : 0u),
+            (parent && (parent->flags & UI_BOX_FLAG_PASS_THROUGH) ? 4u : 0u) | (parent && (parent->flags & UI_BOX_FLAG_SCROLL_X) ? 8u : 0u) |
+            (parent && (parent->flags & UI_BOX_FLAG_SCROLL_Y) ? 16u : 0u) | (parent && ui_layout_wraps(parent) ? 32u : 0u),
     };
     hash = hash_bytes(hash, header, sizeof(header));
     hash = hash_bytes(hash, box->size, sizeof(box->size));
@@ -144,6 +145,10 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
     } else {
         css_text(&w, box->layout.axis == UI_AXIS_X ? "display:flex;flex-direction:row;" : "display:flex;flex-direction:column;");
         if (box->layout.gap > 0.0f) css_px(&w, "gap", box->layout.gap);
+        if (ui_layout_wraps(box)) {
+            css_text(&w, "flex-wrap:wrap;align-content:flex-start;");
+            if (box->layout.line_gap > 0.0f) css_px(&w, "row-gap", box->layout.line_gap);
+        }
         css_text(&w, "justify-content:");
         css_text(&w, css_align(box->layout.main_align));
         css_text(&w, ";align-items:");
@@ -202,9 +207,9 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         const UI_SIZE* main_size = &box->size[main];
         switch (main_size->kind) {
             case UI_SIZE_FIXED:
-                css_text(&w, "flex:0 0 ");
-                css_number(&w, main_size->value);
-                css_text(&w, "px;");
+                // Not as flex-basis: browsers ignore that when they measure a FIT parent.
+                css_text(&w, "flex:0 0 auto;");
+                css_px(&w, main == UI_AXIS_X ? "width" : "height", main_size->value);
                 break;
             case UI_SIZE_GROW:
                 css_text(&w, "flex:");
@@ -221,11 +226,22 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         const UI_SIZE* cross_size = &box->size[cross];
         if (cross_size->kind == UI_SIZE_FIXED) css_px(&w, cross == UI_AXIS_X ? "width" : "height", cross_size->value);
         if (cross_size->kind == UI_SIZE_GROW) {
-            css_text(&w, "align-self:stretch;");
+            // A stretched element that stops at its min or max width is always at the start; one with a width follows align-items.
+            css_text(&w, cross == UI_AXIS_X && (cross_size->min > 0.0f || cross_size->max > 0.0f) ? "width:100%;" : "align-self:stretch;");
             if (cross_size->min <= 0.0f) css_text(&w, cross == UI_AXIS_X ? "min-width:0;" : "min-height:0;");
         }
         if (cross_size->kind == UI_SIZE_FIT && cross == UI_AXIS_X && parent && (parent->flags & UI_BOX_FLAG_SCROLL_X)) css_text(&w, "width:max-content;");
         css_min_max(&w, cross_size, cross);
+        if (ui_layout_is_limited(box, parent, cross)) {
+            css_text(&w, cross == UI_AXIS_X ? "max-width:" : "max-height:");
+            if (cross_size->max > 0.0f) {
+                css_text(&w, "min(100%,");
+                css_number(&w, cross_size->max);
+                css_text(&w, "px);");
+            } else {
+                css_text(&w, "100%;");
+            }
+        }
     }
     if (box->flags & UI_BOX_FLAG_PASS_THROUGH) css_text(&w, "pointer-events:none;");
     else if (parent && (parent->flags & UI_BOX_FLAG_PASS_THROUGH)) css_text(&w, "pointer-events:auto;");

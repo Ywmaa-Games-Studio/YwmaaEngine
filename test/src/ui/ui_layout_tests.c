@@ -226,6 +226,140 @@ u8 ui_layout_rtl_row() {
     return true;
 }
 
+//START Wrapping rows
+static UI_BOX* wrap_row_begin(f32 width) {
+    UI_BOX* row = ui_box_begin("row", 0);
+    row->layout.axis = UI_AXIS_X;
+    row->layout.wrap = true;
+    row->size[UI_AXIS_X] = UI_FIXED(width);
+    return row;
+}
+
+u8 ui_layout_wrap_row() {
+    test_ui_begin(0);
+    ui_begin_frame(800, 600);
+    // Buttons of 60, 40 and 70: the first two fill 110 exactly.
+    UI_BOX* row = wrap_row_begin(110);
+    row->layout.gap = 10;
+    row->layout.line_gap = 6;
+    UI_BOX* a = leaf("a", UI_FIT());
+    ui_box_text_set(a, "Cancel");
+    UI_BOX* b = leaf("b", UI_FIT());
+    ui_box_text_set(b, "Save");
+    UI_BOX* c = leaf("c", UI_FIXED(70));
+    c->size[UI_AXIS_Y] = UI_FIXED(50);
+    UI_BOX* d = leaf("d", UI_FIXED(200));  // wider than the row: alone on its line
+    d->size[UI_AXIS_Y] = UI_FIXED(5);
+    ui_box_end();
+    UI_BOX* after = leaf("after", UI_FIXED(10));
+    ui_end_frame();
+
+    expect_float_to_be(0.0f, a->rect.y);
+    expect_float_to_be(70.0f, b->rect.x);
+    expect_float_to_be(0.0f, b->rect.y);
+    expect_float_to_be(0.0f, c->rect.x);
+    expect_float_to_be(26.0f, c->rect.y);
+    expect_float_to_be(0.0f, d->rect.x);
+    expect_float_to_be(82.0f, d->rect.y);
+    expect_float_to_be(200.0f, d->rect.w);
+    expect_float_to_be(87.0f, row->rect.h);
+    expect_float_to_be(87.0f, after->rect.y);
+
+    // A FIT row takes one line if there is room, and wraps where its column ends. line_gap 0 is like gap.
+    for (u32 narrow = 0; narrow < 2; ++narrow) {
+        ui_begin_frame(800, 600);
+        UI_BOX* column = ui_box_begin("column", 0);
+        column->layout.axis = UI_AXIS_Y;
+        column->size[UI_AXIS_X] = UI_FIXED(narrow ? 109 : 400);
+        row = wrap_row_begin(0);
+        row->size[UI_AXIS_X] = UI_FIT();
+        row->layout.gap = 10;
+        leaf("a", UI_FIXED(60))->size[UI_AXIS_Y] = UI_FIXED(20);
+        b = leaf("b", UI_FIXED(40));
+        b->size[UI_AXIS_Y] = UI_FIXED(20);
+        ui_box_end();
+        ui_box_end();
+        ui_end_frame();
+        expect_float_to_be(narrow ? 109.0f : 110.0f, row->rect.w);
+        expect_float_to_be(narrow ? 50.0f : 20.0f, row->rect.h);
+        expect_float_to_be(narrow ? 30.0f : 0.0f, b->rect.y);
+    }
+    test_ui_end();
+    return true;
+}
+
+u8 ui_layout_wrap_grow() {
+    test_ui_begin(0);
+    ui_begin_frame(800, 600);
+    // Two cards of at least 100 fit in 250. The third gets the whole next line, up to its max.
+    UI_BOX* row = wrap_row_begin(250);
+    row->layout.gap = 10;
+    UI_BOX* cards[3];
+    const char* names[3] = {"a", "b", "c"};
+    for (u32 i = 0; i < 3; ++i) {
+        cards[i] = leaf(names[i], UI_GROW(1));
+        cards[i]->size[UI_AXIS_X].min = 100;
+        cards[i]->size[UI_AXIS_X].max = 180;
+        ui_box_text_set(cards[i], i == 0 ? "aaaaa bbbbb ccccc" : "aaaaa");  // the first wraps into 2 lines
+    }
+    cards[1]->size[UI_AXIS_Y] = UI_GROW(1);  // as high as its line, not as the row
+    ui_box_end();
+    ui_end_frame();
+    expect_float_to_be(120.0f, cards[0]->rect.w);
+    expect_float_to_be(40.0f, cards[0]->rect.h);
+    expect_float_to_be(130.0f, cards[1]->rect.x);
+    expect_float_to_be(120.0f, cards[1]->rect.w);
+    expect_float_to_be(40.0f, cards[1]->rect.h);
+    expect_float_to_be(50.0f, cards[2]->rect.y);
+    expect_float_to_be(180.0f, cards[2]->rect.w);
+    expect_float_to_be(70.0f, row->rect.h);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_layout_wrap_rtl_and_align() {
+    test_ui_begin(0);
+    ui_begin_frame(800, 600);
+    UI_BOX* row = wrap_row_begin(100);
+    row->layout.direction = UI_DIRECTION_RTL;
+    row->layout.cross_align = UI_ALIGN_CENTER;
+    row->size[UI_AXIS_Y] = UI_FIXED(200);  // the lines stay at the top
+    UI_BOX* a = leaf("a", UI_FIXED(60));
+    a->size[UI_AXIS_Y] = UI_FIXED(40);
+    UI_BOX* b = leaf("b", UI_FIXED(30));
+    b->size[UI_AXIS_Y] = UI_FIXED(20);
+    UI_BOX* c = leaf("c", UI_FIXED(50));
+    c->size[UI_AXIS_Y] = UI_FIXED(20);
+    ui_box_end();
+    ui_end_frame();
+    expect_float_to_be(40.0f, a->rect.x);
+    expect_float_to_be(10.0f, b->rect.x);
+    expect_float_to_be(10.0f, b->rect.y);  // the middle of its line
+    expect_float_to_be(50.0f, c->rect.x);
+    expect_float_to_be(40.0f, c->rect.y);
+
+    // Lines that don't fit the height can be scrolled.
+    ui_begin_frame(800, 600);
+    row = wrap_row_begin(100);
+    row->flags |= UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP;
+    row->size[UI_AXIS_Y] = UI_FIXED(50);
+    row->scroll[UI_AXIS_Y] = 1000.0f;
+    for (u32 i = 0; i < 3; ++i) {
+        ui_push_id_u64(i);
+        c = leaf("item", UI_FIXED(60));
+        c->size[UI_AXIS_Y] = UI_FIXED(40);
+        ui_pop_id();
+    }
+    ui_box_end();
+    ui_end_frame();
+    expect_float_to_be(120.0f, row->content_size[UI_AXIS_Y]);
+    expect_float_to_be(70.0f, row->scroll[UI_AXIS_Y]);
+    expect_float_to_be(10.0f, c->rect.y);
+    test_ui_end();
+    return true;
+}
+//END Wrapping rows
+
 static UI_BOX* build_scroll_list(void) {
     ui_begin_frame(800, 600);
     UI_BOX* list = ui_box_begin("list", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
@@ -1703,6 +1837,9 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_layout_grow_min_max, "UI layout: grow with min/max");
     test_manager_register_test(ui_layout_nested_wrapping_text, "UI layout: nested wrapping text");
     test_manager_register_test(ui_layout_rtl_row, "UI layout: RTL rows");
+    test_manager_register_test(ui_layout_wrap_row, "UI layout: wrapping rows");
+    test_manager_register_test(ui_layout_wrap_grow, "UI layout: grow, min/max and text in wrapping rows");
+    test_manager_register_test(ui_layout_wrap_rtl_and_align, "UI layout: wrapping rows right to left, aligned and scrolled");
     test_manager_register_test(ui_layout_scroll, "UI layout: scrolling");
     test_manager_register_test(ui_core_duplicate_ids, "UI core: duplicate IDs");
     test_manager_register_test(ui_core_state_survives_reorder, "UI core: state survives a reorder");

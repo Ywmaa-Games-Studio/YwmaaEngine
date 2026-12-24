@@ -171,6 +171,8 @@ typedef struct UI_EDGES {
 typedef struct UI_LAYOUT {
     E_UI_AXIS axis;  // direction children flow in
     f32 gap;
+    u32 wrap;      // UI_AXIS_X, not 0: children that don't fit continue on the next line (flex-wrap)
+    f32 line_gap;  // between those lines. 0: like gap
     UI_EDGES padding;
     E_UI_ALIGN main_align;   // justify-content
     E_UI_ALIGN cross_align;  // align-items, for children that are not GROW on the cross axis

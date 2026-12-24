@@ -118,29 +118,32 @@ Today all four cascades are redrawn every frame: 1.34 million triangles against 
 - **Files:** as in the step before, plus `render_objects.c` and the Graphics settings in `testbed_lib/src/game_ui.c`.
 - **Done when:** one moving object in Sponza costs clearly less than redrawing everything; a scene where everything moves is not slower than before; no shadows stay behind when an object moves or disappears.
 
-### 6. VR: draw both eyes at once (multiview)
+### 6. VR bugs and follow-ups
+Do this before the other VR steps. Both bugs were seen in Monado's simulator on PC.
+- **Colors are too bright:** the headset's images use an sRGB format, which brightens what is written, but the shaders already write values ready for display (the desktop window uses a format without that). Write through a view without sRGB, or leave out one of the two conversions.
+- **Validation errors with a scene loaded:** a descriptor set is changed while it is in use, and after that the command buffer is reported as invalid. Probably the second eye updates a set that the first eye already used. Not confirmed yet.
+- **Also:** GPU times per pass in stereo (only the total works today); the harmless `yvar 'vsync'` error at start; the launch that once ended right after `IDLE` (seen once, never again).
+- **Files:** `vulkan_xr.c`, `vulkan_backend.c`, `platform_xr.c`, `renderer_frontend.c`.
+- **Done when:** VR and desktop show the same colors, validation is clean in VR with Sponza, the `[PERF]` line shows shadow, world and post times on Quest, and ten launches in a row work.
+
+### 7. VR: draw both eyes at once (multiview)
 Every draw is recorded twice today, once per eye.
 - **Scope:** draw into an image with two layers through Vulkan multiview, for sky, world, bloom, tonemapping and UI. Cull once for both eyes.
 - **Files:** `vulkan_xr.c`, `vulkan_pipeline.c`, `vulkan_mdi.c`, `renderer_frontend.c`, the shaders (`view_index`).
 - **Watch out:** first check that `naga` can translate `view_index`. Hi-Z and the culling uniforms have one view today. Desktop and non-VR phones must not change.
 - **Done when:** both eyes look the same as before, and the CPU and GPU times on Quest are measured against two passes.
 
-### 7. VR: less detail at the edge of view (foveated rendering)
+### 8. VR: less detail at the edge of view (foveated rendering)
 - **Scope:** use the headset's own support (`XR_FB_foveation` with a Vulkan density map), with a setting for its strength.
 - **Files:** `platform_xr.c`, `vulkan_xr.c`, `vulkan_device.c`.
 - **Watch out:** it works on the images the headset provides, but our world is drawn into an HDR image first. That one needs the density map.
 - **Done when:** Sponza is clearly faster on Quest, text in the middle stays sharp, and the setting can turn it off.
 
-### 8. Picking without waiting
+### 9. Picking without waiting
 Each time the pointer moves, the CPU waits until the GPU has finished: `vkQueueWaitIdle` on Vulkan, a blocking device poll on WebGPU.
 - **Scope:** copy the pixel within the frame and read it one or two frames later.
 - **Files:** `render_view_pick.c`, `texture_read_pixel` in both backends, `renderer_types.inl`.
 - **Done when:** nothing waits while the pointer moves, hover still finds the right object, and a rebuild or swap with a read in progress is safe.
-
-### 9. VR follow-ups
-- **Scope:** GPU times per pass in stereo (only the total works today); the harmless `yvar 'vsync'` error at start; the launch that once ended right after `IDLE` (seen once, never again).
-- **Files:** `vulkan_xr.c`, `platform_xr.c`, `renderer_frontend.c`.
-- **Done when:** the `[PERF]` line shows shadow, world and post times on Quest, starts are free of errors, and ten launches in a row work.
 
 ### 10. Materials and custom shaders: the design
 - **Decision needed:** this session ends with a proposal, not with code. Plan materials, custom shaders and the later node editor together, so the work isn't done twice.
@@ -388,5 +391,6 @@ None of these exist yet unless noted. For each one, plan first: what the first v
 
 ## Known Bugs
 
+- VR: colors are too bright, and there are validation errors with a scene loaded. See step 6.
 - `vkQueueSubmit` failed once while loading on the phone. An experiment that removed an upload barrier was on. Not seen again in about 50 runs; failed calls now print their error code.
 - One of six RTX 3070 runs took 4.5 instead of 1.4–1.7 ms per frame. The cause is unknown.

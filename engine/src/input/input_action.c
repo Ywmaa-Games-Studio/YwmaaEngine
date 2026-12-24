@@ -44,6 +44,10 @@ INPUT_BINDING input_binding_mouse_wheel(f32 x, f32 y) {
     return binding_make(INPUT_SOURCE_MOUSE_WHEEL, 0, x, y);
 }
 
+INPUT_BINDING input_binding_mouse_wheel_horizontal(f32 x, f32 y) {
+    return binding_make(INPUT_SOURCE_MOUSE_WHEEL, 1, x, y);
+}
+
 INPUT_BINDING input_binding_xr(E_XR_HAND hand, E_INPUT_XR_CONTROL control, f32 x, f32 y) {
     INPUT_BINDING binding = binding_make(INPUT_SOURCE_XR, control, x, y);
     binding.hand = (u8)hand;
@@ -67,8 +71,8 @@ static b8 binding_valid(const INPUT_BINDING* binding) {
     switch (binding->source) {
         case INPUT_SOURCE_KEY: return binding->code > 0 && binding->code < KEYS_MAX_KEYS;
         case INPUT_SOURCE_MOUSE_BUTTON: return binding->code < BUTTON_MAX_BUTTONS;
-        case INPUT_SOURCE_MOUSE_MOVE:
-        case INPUT_SOURCE_MOUSE_WHEEL: return true;
+        case INPUT_SOURCE_MOUSE_MOVE: return true;
+        case INPUT_SOURCE_MOUSE_WHEEL: return binding->code < 2;
         case INPUT_SOURCE_XR: return binding->hand < XR_HAND_COUNT && binding->code < INPUT_XR_CONTROL_COUNT;
         case INPUT_SOURCE_GAMEPAD: return binding->code < INPUT_GAMEPAD_CONTROL_COUNT;
         default: return false;
@@ -108,7 +112,7 @@ void input_binding_to_text(const INPUT_BINDING* binding, char* out_text) {
             snprintf(out_text, INPUT_BINDING_TEXT_LENGTH, "mouse:move");
             break;
         case INPUT_SOURCE_MOUSE_WHEEL:
-            snprintf(out_text, INPUT_BINDING_TEXT_LENGTH, "mouse:wheel");
+            snprintf(out_text, INPUT_BINDING_TEXT_LENGTH, binding->code ? "mouse:wheel_horizontal" : "mouse:wheel");
             break;
         case INPUT_SOURCE_XR:
             snprintf(out_text, INPUT_BINDING_TEXT_LENGTH, "%s%s", xr_hand_names[binding->hand], xr_control_names[binding->code]);
@@ -152,6 +156,10 @@ b8 input_binding_from_text(const char* text, INPUT_BINDING* out_binding) {
         }
         if (strcmp(text, "wheel") == 0) {
             *out_binding = input_binding_mouse_wheel(1.0f, 0.0f);
+            return true;
+        }
+        if (strcmp(text, "wheel_horizontal") == 0) {
+            *out_binding = input_binding_mouse_wheel_horizontal(1.0f, 0.0f);
             return true;
         }
         for (u32 i = 0; i < BUTTON_MAX_BUTTONS; ++i) {
@@ -300,10 +308,12 @@ static SOURCE_READING source_read(const INPUT_BINDING* binding, u32 gamepads) {
             input_get_mouse_motion(&reading.value.x, &reading.value.y);
             reading.is_distance = true;
             break;
-        case INPUT_SOURCE_MOUSE_WHEEL:
-            reading.value.x = input_get_mouse_wheel();
+        case INPUT_SOURCE_MOUSE_WHEEL: {
+            f32 x, y;
+            input_get_mouse_wheel(&x, &y);
+            reading.value.x = binding->code ? x : y;
             reading.is_distance = true;
-            break;
+        } break;
         case INPUT_SOURCE_XR: {
             INPUT_XR_CONTROLLER now, before;
             input_get_xr_controller((E_XR_HAND)binding->hand, &now);
@@ -566,6 +576,13 @@ void input_action_map_update(INPUT_ACTION_MAP* map, INPUT_ACTION_SNAPSHOT* snaps
         const INPUT_BINDING* binding = &entry->binding;
         const b8 is_button = map->actions[entry->action].type == INPUT_ACTION_BUTTON;
         SOURCE_READING reading = source_read(binding, map->gamepads);
+        if (is_button && binding->source == INPUT_SOURCE_MOUSE_WHEEL) {
+            // A press per step, also when one follows the other or a touchpad scrolls slowly.
+            i32 steps[2];
+            input_get_mouse_wheel_steps(&steps[0], &steps[1]);
+            reading.value.x = (f32)steps[binding->code ? 0 : 1];
+            reading.just_pressed = reading.held = reading.just_released = steps[binding->code ? 0 : 1] != 0;
+        }
 
         b8 available = binding_available(map, i, levels, held);
         if (pointer_suspended) {

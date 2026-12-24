@@ -110,8 +110,8 @@ static u8 test_values(void) {
     input_process_key(KEY_W, true);
     input_process_key(KEY_D, true);
     input_process_mouse_move(10, 20);
-    input_process_mouse_wheel(1);
-    input_process_mouse_wheel(1);
+    input_process_mouse_wheel(0, 1);
+    input_process_mouse_wheel(0, 1);
     tick();
     Vector2 move = input_action_vector2(&test.snapshot, test.move);
     expect_float_to_be(0.7071f, move.x);  // diagonals aren't faster
@@ -223,13 +223,51 @@ static u8 test_sets(void) {
     return true;
 }
 
+static u8 test_wheel(void) {
+    actions_begin();
+    input_action_bind(&test.map, test.jump, input_binding_mouse_wheel(1, 0));
+    input_action_bind(&test.map, test.zoom, input_binding_mouse_wheel_horizontal(1, 0));
+    tick();
+    // Slow scrolling moves an axis right away, and presses a button once per whole step.
+    u32 presses = 0;
+    f32 zoom = 0.0f;
+    for (u32 i = 0; i < 30; ++i) {
+        input_process_mouse_wheel(0, 0.1f);
+        tick();
+        presses += PRESSED(jump);
+        zoom += input_action_value(&test.snapshot, test.zoom);
+    }
+    expect_should_be(3, presses);
+    expect_to_be_true((zoom > 5.99f && zoom < 6.01f));
+    // Steps in frames that follow each other are separate presses.
+    for (u32 i = 0; i < 3; ++i) {
+        input_process_mouse_wheel(0, -1);
+        tick();
+        expect_to_be_true(PRESSED(jump));
+    }
+    tick();
+    expect_to_be_false(DOWN(jump));
+    input_process_mouse_wheel(-0.5f, 0);
+    tick();
+    expect_float_to_be(-0.5f, input_action_value(&test.snapshot, test.zoom));
+    expect_to_be_false(DOWN(jump));
+
+    INPUT_BINDING read, binding = input_binding_mouse_wheel_horizontal(1, 0);
+    char text[INPUT_BINDING_TEXT_LENGTH];
+    input_binding_to_text(&binding, text);
+    expect_to_be_true(input_binding_from_text(text, &read));
+    expect_should_be(1, read.code);
+    actions_end();
+    return true;
+}
+
 static u8 test_suspended(void) {
     actions_begin();
     input_keymaps_suspend(true);
     input_pointer_suspend(true);
     input_process_key(KEY_W, true);
     input_process_button(BUTTON_LEFT, true);
-    input_process_mouse_wheel(1);
+    input_process_mouse_wheel(0, 1);
     tick();
     expect_should_be(0, test.snapshot.down);
     input_keymaps_suspend(false);
@@ -395,7 +433,7 @@ static u8 test_actions_replay(void) {
             seed = seed * 1664525u + 1013904223u;
             input_process_key(keys[(seed >> 8) % 6], ((seed >> 16) & 1) != 0);
         }
-        input_process_mouse_wheel((i8)((seed >> 20) % 3) - 1);
+        input_process_mouse_wheel(0, (f32)((seed >> 20) % 3) - 1.0f);
         input_action_map_update(&test.map, &test.snapshot);
         pressed[i] = test.snapshot.pressed;
         down[i] = test.snapshot.down;
@@ -425,6 +463,7 @@ static u8 test_actions_replay(void) {
 void input_action_register_tests(void) {
     test_manager_register_test(test_button, "Actions: buttons with several sources, and taps");
     test_manager_register_test(test_values, "Actions: directions, mouse movement and the wheel");
+    test_manager_register_test(test_wheel, "Actions: slow, fast and sideways scrolling");
     test_manager_register_test(test_analog, "Actions: dead zones and triggers as buttons");
     test_manager_register_test(test_modifiers, "Actions: Ctrl+S doesn't trigger S");
     test_manager_register_test(test_sets, "Actions: sets stack, override and block");

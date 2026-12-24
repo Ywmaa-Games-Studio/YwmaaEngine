@@ -303,8 +303,15 @@ YAPI void input_mouse_lock(b8 lock);
 YAPI b8 input_mouse_locked(void);
 /** @brief The engine calls this every frame, after the platform's messages. */
 void input_mouse_lock_update(void);
-/** @brief Wheel steps since the previous frame, up is positive. */
-YAPI f32 input_get_mouse_wheel(void);
+/** @brief What a touchpad scrolls in pixels to count as one wheel step. */
+#define INPUT_WHEEL_STEP_PIXELS 48.0f
+/**
+ * @brief Scrolling since the previous frame, right and up positive. 1 is one step of a normal
+ * wheel; touchpads and finer wheels give fractions.
+ */
+YAPI void input_get_mouse_wheel(f32* x, f32* y);
+/** @brief The same in whole steps, for what can only go one by one, such as switching weapons. Fractions add up to steps. */
+YAPI void input_get_mouse_wheel_steps(i32* x, i32* y);
 
 YAPI void input_process_button(E_BUTTONS button, b8 pressed);
 YAPI void input_process_mouse_move(i16 x, i16 y);
@@ -312,7 +319,8 @@ YAPI void input_process_mouse_move(i16 x, i16 y);
 YAPI void input_process_mouse_motion(f32 x, f32 y);
 /** @brief Whether the mouse is locked now. */
 YAPI void input_process_mouse_locked(b8 locked);
-YAPI void input_process_mouse_wheel(i8 z_delta);
+/** @brief Scrolling in steps, right and up positive. */
+YAPI void input_process_mouse_wheel(f32 x, f32 y);
 
 // touch input
 #define INPUT_MAX_TOUCHES 10

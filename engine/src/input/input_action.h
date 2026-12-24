@@ -42,7 +42,7 @@ typedef enum E_INPUT_SOURCE {
     INPUT_SOURCE_KEY,           // code: E_KEYS
     INPUT_SOURCE_MOUSE_BUTTON,  // code: E_BUTTONS
     INPUT_SOURCE_MOUSE_MOVE,    // pixels moved this tick; not limited to 1
-    INPUT_SOURCE_MOUSE_WHEEL,   // steps this tick, up is positive; not limited to 1
+    INPUT_SOURCE_MOUSE_WHEEL,   // code: 0 vertical, 1 horizontal. Steps this tick, up and right positive; not limited to 1
     INPUT_SOURCE_XR,            // code: E_INPUT_XR_CONTROL, on the binding's hand
     INPUT_SOURCE_GAMEPAD        // code: E_INPUT_GAMEPAD_CONTROL, on any gamepad the map listens to
 } E_INPUT_SOURCE;
@@ -96,7 +96,10 @@ YAPI INPUT_BINDING input_binding_mouse_button(E_BUTTONS button, f32 x, f32 y);
  * time. Use separate actions for the two, such as "look_by" and "look".
  */
 YAPI INPUT_BINDING input_binding_mouse_move(f32 x, f32 y);
+/** @brief Up and down. On a button action, every whole step is a press. */
 YAPI INPUT_BINDING input_binding_mouse_wheel(f32 x, f32 y);
+/** @brief Left and right: touchpads, and wheels that tilt. */
+YAPI INPUT_BINDING input_binding_mouse_wheel_horizontal(f32 x, f32 y);
 /** @brief Starts with a dead zone of 0.15 for the thumbstick. */
 YAPI INPUT_BINDING input_binding_xr(E_XR_HAND hand, E_INPUT_XR_CONTROL control, f32 x, f32 y);
 /**

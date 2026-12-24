@@ -263,6 +263,38 @@ static u8 test_mouse_motion(void) {
     return true;
 }
 
+static u8 test_mouse_wheel(void) {
+    INPUT_STATE* state = input_state_create();
+    input_state_set_current(state);
+    f32 x, y;
+    i32 steps_x, steps_y;
+    // A fine wheel: four parts to a step.
+    for (u32 i = 0; i < 3; ++i) input_process_mouse_wheel(0.0f, 0.25f);
+    input_get_mouse_wheel(&x, &y);
+    input_get_mouse_wheel_steps(&steps_x, &steps_y);
+    expect_float_to_be(0.75f, y);
+    expect_should_be(0, steps_y);
+    input_update(0);
+    input_process_mouse_wheel(0.0f, 0.25f);
+    input_get_mouse_wheel_steps(&steps_x, &steps_y);
+    expect_should_be(1, steps_y);
+    input_update(0);
+    input_get_mouse_wheel(&x, &y);
+    expect_float_to_be(0.0f, y);
+
+    // Turning around starts a new step. Fast scrolling gives several at once.
+    input_process_mouse_wheel(0.0f, 0.75f);
+    input_process_mouse_wheel(0.0f, -0.75f);
+    input_get_mouse_wheel_steps(&steps_x, &steps_y);
+    expect_should_be(0, steps_y);
+    input_process_mouse_wheel(-3.0f, -0.25f);
+    input_get_mouse_wheel_steps(&steps_x, &steps_y);
+    expect_should_be(-3, steps_x);
+    expect_should_be(-1, steps_y);
+    input_state_destroy(state);
+    return true;
+}
+
 static u8 test_separate_states(void) {
     input_begin();
     INPUT_STATE* own = input_state_get_current();
@@ -357,7 +389,7 @@ static void random_input(u32* seed) {
     for (u32 i = 0; i < count; ++i) {
         u32 value = random_next(seed);
         i16 x = (i16)(random_next(seed) % 2000), y = (i16)(random_next(seed) % 1000);
-        switch (random_next(seed) % 15) {
+        switch (random_next(seed) % 16) {
             case 0: case 1: input_process_key((E_KEYS)(KEY_A + value % 4), (value & 64) != 0); break;
             case 2: input_process_key(KEY_LSHIFT, (value & 64) != 0); break;
             case 3: input_process_button((E_BUTTONS)(value % 3), (value & 64) != 0); break;
@@ -368,6 +400,7 @@ static void random_input(u32* seed) {
             case 10: input_process_focus_lost(); break;
             case 11: input_process_focus_gained(); break;
             case 13: input_process_mouse_motion((f32)x / 16.0f, (f32)y / -16.0f); break;
+            case 15: input_process_mouse_wheel((f32)(value % 9) / 10.0f - 0.4f, (f32)(value % 13) / 5.0f - 1.2f); break;
             case 14: input_process_mouse_locked((value & 64) != 0); break;
             case 12: {
                 INPUT_GAMEPAD_INFO info = {.vendor = INPUT_VENDOR_SONY};
@@ -418,6 +451,12 @@ static u64 input_hash(const BINDING_CALLS* calls) {
     f32 motion[2];
     input_get_mouse_motion(&motion[0], &motion[1]);
     hash_bytes(&hash, motion, sizeof(motion));
+    f32 wheel[2];
+    i32 steps[2];
+    input_get_mouse_wheel(&wheel[0], &wheel[1]);
+    input_get_mouse_wheel_steps(&steps[0], &steps[1]);
+    hash_bytes(&hash, wheel, sizeof(wheel));
+    hash_bytes(&hash, steps, sizeof(steps));
     b8 locked = input_mouse_locked();
     hash_bytes(&hash, &locked, sizeof(locked));
     for (u32 i = 0; i < input_get_touch_count(); ++i) {
@@ -651,6 +690,7 @@ void input_register_tests(void) {
     test_manager_register_test(test_keymap_remove_and_clear, "Keymap: removing the first binding and clearing");
     test_manager_register_test(test_needs_frame, "Input: held input keeps idle rendering awake");
     test_manager_register_test(test_pen_replaces_mouse, "Input: pen samples replace mouse samples");
+    test_manager_register_test(test_mouse_wheel, "Input: fine and sideways scrolling");
     test_manager_register_test(test_mouse_motion, "Input: mouse movement, also while locked");
     test_manager_register_test(test_separate_states, "Input: separate states don't affect each other");
     test_manager_register_test(test_states_on_threads, "Input: each thread can use its own state");

@@ -773,14 +773,12 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             // Pass over to the input subsystem.
             input_process_mouse_move(x_position, y_position);
         } break;
-        case WM_MOUSEWHEEL: {
-            i32 z_delta = GET_WHEEL_DELTA_WPARAM(w_param);
-            if (z_delta != 0) {
-                // Flatten the input to an OS-independent (-1, 1)
-                z_delta = (z_delta < 0) ? -1 : 1;
-                input_process_mouse_wheel(z_delta);
-            }
-        } break;
+        case WM_MOUSEWHEEL:  // finer wheels and touchpads send parts of a step
+            input_process_mouse_wheel(0.0f, (f32)GET_WHEEL_DELTA_WPARAM(w_param) / WHEEL_DELTA);
+            break;
+        case WM_MOUSEHWHEEL:
+            input_process_mouse_wheel((f32)GET_WHEEL_DELTA_WPARAM(w_param) / WHEEL_DELTA, 0.0f);
+            break;
         case WM_LBUTTONDOWN:
         case WM_MBUTTONDOWN:
         case WM_RBUTTONDOWN:

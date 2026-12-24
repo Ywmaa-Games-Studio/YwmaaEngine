@@ -95,9 +95,11 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_MOUSE_MOVED = 0x06,
 
-    // Mouse moved.
+    // Mouse wheel or touchpad scrolled. 1 is one step of a normal wheel.
     /* Context usage:
-     * ui z_delta = data.data.ui[0];
+     * i8 steps = data.data.i8[0]; whole vertical steps, up is positive; 0 when they aren't complete yet
+     * f32 x = data.data.f32[1]; fractions included, right is positive
+     * f32 y = data.data.f32[2]; up is positive
      */
     EVENT_CODE_MOUSE_WHEEL = 0x07,
 

@@ -69,7 +69,9 @@ struct INPUT_STATE {
     // KEYMAP active_keymap;
     b8 keymaps_suspended;
     b8 pointer_suspended;
-    f32 mouse_wheel;  // steps this frame
+    Vector2 mouse_wheel;        // steps this frame
+    Vector2 mouse_wheel_rest;   // scrolled, but not a whole step yet
+    i32 mouse_wheel_steps[2];   // whole steps this frame
     Vector2 mouse_motion;  // this frame
     b8 mouse_locked;
     b8 mouse_lock_wanted;
@@ -390,7 +392,8 @@ static void state_commit(INPUT_STATE* state) {
     state->actions_held_pending = false;
     yzero_memory(state->key_edges, sizeof(state->key_edges));
     yzero_memory(state->button_edges, sizeof(state->button_edges));
-    state->mouse_wheel = 0.0f;
+    state->mouse_wheel = (Vector2){0};
+    yzero_memory(state->mouse_wheel_steps, sizeof(state->mouse_wheel_steps));
     state->mouse_motion = (Vector2){0};
     state->pen_sample_this_frame = false;
     state->mouse_sample_count = 0;
@@ -763,20 +766,38 @@ u32 input_pen_samples_get(INPUT_PEN_SAMPLE* out_samples, u32 max_count) {
     return count;
 }
 
-void input_process_mouse_wheel(i8 z_delta) {
-    INPUT_STATE* state_ptr = state_for_input();
-    // PRINT_DEBUG(z_delta > 0.0 ? "scroll up" : "scroll down");
+// Adds to the scrolling that isn't a whole step yet, and takes the whole steps out.
+static i32 wheel_steps_take(f32* rest, f32 amount) {
+    if (*rest * amount < 0.0f) *rest = 0.0f;  // turned around
+    *rest += amount;
+    // Fractions such as 0.1 don't add up to exactly 1.
+    i32 steps = (i32)(*rest + (*rest < 0.0f ? -0.001f : 0.001f));
+    *rest -= (f32)steps;
+    return steps;
+}
 
-    if (!state_ptr) return;
-    if (state_ptr->recording) {
-        input_stream_write_u8(&state_ptr->record, INPUT_RECORD_MOUSE_WHEEL);
-        input_stream_write(&state_ptr->record, &z_delta, sizeof(z_delta));
-    }
-    state_ptr->mouse_wheel += (f32)z_delta;
+static void record_mouse_scroll(INPUT_WRITER* writer, f32 x, f32 y) {
+    const f32 scroll[2] = {x, y};
+    input_stream_write_u8(writer, INPUT_RECORD_MOUSE_SCROLL);
+    input_stream_write(writer, scroll, sizeof(scroll));
+}
+
+void input_process_mouse_wheel(f32 x, f32 y) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr || (x == 0.0f && y == 0.0f)) return;
+    if (state_ptr->recording) record_mouse_scroll(&state_ptr->record, x, y);
+    state_ptr->mouse_wheel.x += x;
+    state_ptr->mouse_wheel.y += y;
+    const i32 steps_x = wheel_steps_take(&state_ptr->mouse_wheel_rest.x, x);
+    const i32 steps_y = wheel_steps_take(&state_ptr->mouse_wheel_rest.y, y);
+    state_ptr->mouse_wheel_steps[0] += steps_x;
+    state_ptr->mouse_wheel_steps[1] += steps_y;
 
     // Fire the event.
-    EVENT_CONTEXT context;
-    context.data.i8[0] = z_delta;
+    EVENT_CONTEXT context = {0};
+    context.data.i8[0] = (i8)(steps_y > 127 ? 127 : steps_y < -127 ? -127 : steps_y);
+    context.data.f32[1] = x;
+    context.data.f32[2] = y;
     state_event_fire(state_ptr, EVENT_CODE_MOUSE_WHEEL, context);
 }
 
@@ -1038,6 +1059,8 @@ static void record_tick(f32 delta_time) {
         record_gamepad(writer, i, gamepad->buttons, gamepad->axes);
     }
     if (state_ptr->mouse_locked) record_mouse_locked(writer, true);
+    // Less than a step, so all it does is continue from here.
+    record_mouse_scroll(writer, state_ptr->mouse_wheel_rest.x, state_ptr->mouse_wheel_rest.y);
     const XR_STATE* xr = &state_ptr->xr_current;
     if (xr->active) record_xr_active(writer, true);
     // Also without a session: input from code can set these alone.
@@ -1092,6 +1115,7 @@ static void release_all(void) {
     }
     input_process_xr_active(false);
     input_process_mouse_locked(false);
+    state_ptr->mouse_wheel_rest = (Vector2){0};
 }
 
 // Applies recorded input up to the end of a tick. False at the end of the recording.
@@ -1138,7 +1162,12 @@ static b8 replay_feed(f32* out_delta_time) {
             case INPUT_RECORD_MOUSE_WHEEL: {
                 i8 delta;
                 input_stream_read(reader, &delta, sizeof(delta));
-                if (!reader->failed) input_process_mouse_wheel(delta);
+                if (!reader->failed) input_process_mouse_wheel(0.0f, (f32)delta);
+            } break;
+            case INPUT_RECORD_MOUSE_SCROLL: {
+                f32 scroll[2];
+                input_stream_read(reader, scroll, sizeof(scroll));
+                if (!reader->failed) input_process_mouse_wheel(scroll[0], scroll[1]);
             } break;
             case INPUT_RECORD_MOUSE_MOTION: {
                 f32 motion[2];
@@ -1484,9 +1513,16 @@ b8 input_mouse_locked(void) {
     return state_ptr && state_ptr->mouse_locked;
 }
 
-f32 input_get_mouse_wheel(void) {
+void input_get_mouse_wheel(f32* x, f32* y) {
     INPUT_STATE* state_ptr = state_get();
-    return state_ptr ? state_ptr->mouse_wheel : 0.0f;
+    *x = state_ptr ? state_ptr->mouse_wheel.x : 0.0f;
+    *y = state_ptr ? state_ptr->mouse_wheel.y : 0.0f;
+}
+
+void input_get_mouse_wheel_steps(i32* x, i32* y) {
+    INPUT_STATE* state_ptr = state_get();
+    *x = state_ptr ? state_ptr->mouse_wheel_steps[0] : 0;
+    *y = state_ptr ? state_ptr->mouse_wheel_steps[1] : 0;
 }
 
 const char* input_keycode_str(E_KEYS key) {

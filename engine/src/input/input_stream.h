@@ -17,7 +17,7 @@ typedef enum E_INPUT_RECORD {
     INPUT_RECORD_CHAR,            // u32 codepoint
     INPUT_RECORD_BUTTON,          // u8 button, u8 pressed, f64 time
     INPUT_RECORD_MOUSE_MOVE,      // i16 x, i16 y, f64 time
-    INPUT_RECORD_MOUSE_WHEEL,     // i8 delta
+    INPUT_RECORD_MOUSE_WHEEL,     // i8 vertical steps; from before INPUT_RECORD_MOUSE_SCROLL, still read
     INPUT_RECORD_PEN,             // f32 x, y, pressure, tilt x, tilt y, f64 time, u8 flags
     INPUT_RECORD_TOUCH_PRESSED,   // u32 id, i16 x, i16 y
     INPUT_RECORD_TOUCH_MOVED,     // the same
@@ -30,7 +30,8 @@ typedef enum E_INPUT_RECORD {
     INPUT_RECORD_GAMEPAD_DISCONNECTED,  // u8 index
     INPUT_RECORD_GAMEPAD,               // u8 index, u32 buttons, f32 axes[6]
     INPUT_RECORD_MOUSE_MOTION,          // f32 x, y
-    INPUT_RECORD_MOUSE_LOCKED           // u8 locked
+    INPUT_RECORD_MOUSE_LOCKED,          // u8 locked
+    INPUT_RECORD_MOUSE_SCROLL           // f32 x, y
 } E_INPUT_RECORD;
 
 typedef struct INPUT_WRITER {

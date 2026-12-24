@@ -243,7 +243,9 @@ static void platform_update_watches(void);
 }
 
 - (void)scrollWheel:(NSEvent *)event {
-    input_process_mouse_wheel((i8)[event scrollingDeltaY]);
+    // Touchpads give points, wheels give lines. Left is positive here.
+    const f32 step = [event hasPreciseScrollingDeltas] ? INPUT_WHEEL_STEP_PIXELS : 1.0f;
+    input_process_mouse_wheel((f32)-[event scrollingDeltaX] / step, (f32)[event scrollingDeltaY] / step);
 }
 
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {}

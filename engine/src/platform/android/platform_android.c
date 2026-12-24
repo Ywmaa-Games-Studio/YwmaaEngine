@@ -56,7 +56,7 @@ typedef struct BUFFERED_INPUT_EVENT {
     i32 action;
     i32 key_code;
     i32 button_state;
-    f32 scroll;
+    f32 scroll_x, scroll_y;
     u32 pointer_count;
     INPUT_TOUCH pointers[INPUT_MAX_TOUCHES];
 } BUFFERED_INPUT_EVENT;
@@ -627,10 +627,8 @@ static void process_buffered_input_event(const BUFFERED_INPUT_EVENT* event) {
 
     i32 action = event->action & AMOTION_EVENT_ACTION_MASK;
     if (action == AMOTION_EVENT_ACTION_SCROLL) {
-        if (event->scroll != 0) {
-            // Positive is scrolling up/away, same as the other platforms.
-            input_process_mouse_wheel(event->scroll > 0 ? 1 : -1);
-        }
+        // Right and up are positive, same as the other platforms.
+        input_process_mouse_wheel(event->scroll_x, event->scroll_y);
     } else if ((event->source & AINPUT_SOURCE_MOUSE) == AINPUT_SOURCE_MOUSE) {
         if (event->pointer_count > 0) {
             input_process_mouse_move(event->pointers[0].x, event->pointers[0].y);
@@ -672,7 +670,8 @@ static b8 buffer_input_event(const AInputEvent* event) {
     } else if (buffered.type == AINPUT_EVENT_TYPE_MOTION) {
         buffered.action = AMotionEvent_getAction(event);
         buffered.button_state = AMotionEvent_getButtonState(event);
-        buffered.scroll = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_VSCROLL, 0);
+        buffered.scroll_x = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HSCROLL, 0);
+        buffered.scroll_y = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_VSCROLL, 0);
         buffered.pointer_count = (u32)AMotionEvent_getPointerCount(event);
         if (buffered.pointer_count > INPUT_MAX_TOUCHES) {
             buffered.pointer_count = INPUT_MAX_TOUCHES;

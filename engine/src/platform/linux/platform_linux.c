@@ -1137,10 +1137,17 @@ b8 platform_x11_pump_messages(void) {
                             break;
                         // The wheel is buttons 4 (up) and 5 (down): a press and a release per step.
                         case XCB_BUTTON_INDEX_4:
-                            if (pressed) input_process_mouse_wheel(1);
+                            if (pressed) input_process_mouse_wheel(0.0f, 1.0f);
                             break;
                         case XCB_BUTTON_INDEX_5:
-                            if (pressed) input_process_mouse_wheel(-1);
+                            if (pressed) input_process_mouse_wheel(0.0f, -1.0f);
+                            break;
+                        // Sideways: 6 is left, 7 is right.
+                        case 6:
+                            if (pressed) input_process_mouse_wheel(-1.0f, 0.0f);
+                            break;
+                        case 7:
+                            if (pressed) input_process_mouse_wheel(1.0f, 0.0f);
                             break;
                     }
 
@@ -1567,6 +1574,10 @@ typedef struct WAYLAND_PLATFORM_STATE {
     struct zwp_relative_pointer_v1* relative_pointer;
     b8 mouse_locked;  // the compositor agreed
 
+    // Scrolling since the last pointer frame, by wl_pointer_axis. Down and right are positive.
+    f32 scroll_pixels[2];
+    i32 scroll_120[2];  // from wheels: 120 is one step
+
     i32 width;
     i32 height;
     b8 closed;
@@ -1975,21 +1986,20 @@ static void pointer_handle_button(void* data, struct wl_pointer* pointer, uint32
 
 static void pointer_handle_axis(void* data, struct wl_pointer* wl_pointer,
                           uint32_t time, uint32_t axis, wl_fixed_t value) {
-    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
-        i32 z_delta = value;
-        if (z_delta != 0) {
-            // Flatten the input to an OS-independent (-1, 1)
-            z_delta = (z_delta < 0) ? 1 : -1;
-            input_process_mouse_wheel(z_delta);
-        }
-    }
+    if (axis < 2) ((WAYLAND_PLATFORM_STATE*)data)->scroll_pixels[axis] += (f32)wl_fixed_to_double(value);
 }
 
-// Add this frame event handler
+// The end of events that belong together.
 static void pointer_handle_frame(void* data, struct wl_pointer* pointer) {
-    // Frame event marks the end of a pointer event sequence
-    // All events received since the previous frame event belong together logically
-    // You can use this to know when to update your UI
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    f32 steps[2];
+    for (u32 axis = 0; axis < 2; ++axis) {
+        // Wheels send both, but how many pixels a step is depends on the desktop.
+        steps[axis] = state->scroll_120[axis] ? (f32)state->scroll_120[axis] / 120.0f : state->scroll_pixels[axis] / INPUT_WHEEL_STEP_PIXELS;
+        state->scroll_120[axis] = 0;
+        state->scroll_pixels[axis] = 0.0f;
+    }
+    input_process_mouse_wheel(steps[WL_POINTER_AXIS_HORIZONTAL_SCROLL], -steps[WL_POINTER_AXIS_VERTICAL_SCROLL]);
 }
 
 // Add these handlers for newer Wayland versions (5+)
@@ -2001,8 +2011,14 @@ static void pointer_handle_axis_stop(void* data, struct wl_pointer* pointer, uin
     // Indicates that a scroll action has stopped
 }
 
+// Wheel steps, before version 8.
 static void pointer_handle_axis_discrete(void* data, struct wl_pointer* pointer, uint32_t axis, int32_t discrete) {
-    // Provides discrete step information for axis events
+    if (axis < 2) ((WAYLAND_PLATFORM_STATE*)data)->scroll_120[axis] += discrete * 120;
+}
+
+// Since version 8: also parts of a step, from finer wheels.
+static void pointer_handle_axis_value120(void* data, struct wl_pointer* pointer, uint32_t axis, int32_t value120) {
+    if (axis < 2) ((WAYLAND_PLATFORM_STATE*)data)->scroll_120[axis] += value120;
 }
 
 // Update your pointer listener with ALL required callbacks
@@ -2016,6 +2032,7 @@ static const struct wl_pointer_listener pointer_listener = {
     .axis_source = pointer_handle_axis_source,
     .axis_stop = pointer_handle_axis_stop,
     .axis_discrete = pointer_handle_axis_discrete,
+    .axis_value120 = pointer_handle_axis_value120,
 };
 
 // Seat capability handling
@@ -2209,7 +2226,10 @@ static void registry_handle_global(void* data, struct wl_registry* registry, uin
         state->xdg_wm_base = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(state->xdg_wm_base, &wm_base_listener, NULL);
     } else if (strcmp(interface, wl_seat_interface.name) == 0) {
-        state->seat = wl_registry_bind(registry, id, &wl_seat_interface, 5);
+        // 8 for finer wheels, if the compositor and libwayland both know it.
+        u32 seat_version = version < 8 ? version : 8;
+        if ((u32)wl_seat_interface.version < seat_version) seat_version = (u32)wl_seat_interface.version;
+        state->seat = wl_registry_bind(registry, id, &wl_seat_interface, seat_version);
         wl_seat_add_listener(state->seat, &seat_listener, state);
     } else if (strcmp(interface, wl_shm_interface.name) == 0) {
         state->shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);

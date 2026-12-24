@@ -358,18 +358,10 @@ static EM_BOOL emscripten_mouse_button_callback(int eventType,const EmscriptenMo
 }
 
 static EM_BOOL wheel_callback(int eventType, const EmscriptenWheelEvent *e, void *userData) {
-    // e->deltaY is the vertical scroll amount.
-    // Invert it to match typical Windows behavior (scroll up is positive)
-    i32 z_delta = 0;
-    if (e->deltaY > 0) {
-        z_delta = -1;
-    } else if (e->deltaY < 0) {
-        z_delta = 1;
-    }
-
-    if (z_delta != 0) {
-        input_process_mouse_wheel(z_delta);
-    }
+    // Browsers don't tell a wheel from a touchpad. A wheel's step is about 100 pixels or 3 lines.
+    f64 step = e->deltaMode == DOM_DELTA_PIXEL ? 100.0 : e->deltaMode == DOM_DELTA_LINE ? 3.0 : 0.125;
+    // Down is positive there.
+    input_process_mouse_wheel((f32)(e->deltaX / step), (f32)(-e->deltaY / step));
 
     // Return EM_TRUE to prevent the browser from scrolling the whole page
     return EM_TRUE;

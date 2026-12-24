@@ -61,6 +61,19 @@ Vector2 direction = input_action_vector2(&actions, move);
 - **Without a map:** a server or an AI fills a snapshot with `input_action_snapshot_begin` and `input_action_set`.
 - **UI:** keys don't trigger actions while `input_keymaps_suspend` is on. Mouse buttons and the wheel don't while `input_pointer_suspend` is.
 
+## Scrolling
+
+```c
+f32 x, y;
+input_get_mouse_wheel(&x, &y);        // this frame, right and up positive
+i32 steps_x, steps_y;
+input_get_mouse_wheel_steps(&steps_x, &steps_y);  // whole steps only
+```
+
+- 1 is one step of a normal wheel. Touchpads and finer wheels give fractions, so views scroll smoothly.
+- Use whole steps for what goes one by one, such as switching weapons. The `mouse:wheel` binding does this by itself on button actions; `mouse:wheel_horizontal` is the other direction.
+- X11 gives whole steps only.
+
 ## Mouse look
 
 ```c
@@ -148,4 +161,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads on Windows, macOS and Android, smooth and horizontal scrolling, touch outside Android, typed text on Android, native pen tablets and IME.
+Gamepads on Windows, macOS and Android, touch outside Android, typed text on Android, native pen tablets and IME.

@@ -45,6 +45,8 @@ typedef struct IMGUI_UI_STATE {
     u32 pointer_id;
     b8 pointer_held;
     UI_POINTER pointer;
+    b8 nav_active;      // a gamepad moves the focus
+    b8 nav_begins;      // in this frame
     UI_DRAW_DATA draw_data;
     // Common widgets: in a row, every widget but the first follows on the same line.
     b8 row_started[MAX_ROW_DEPTH];
@@ -160,6 +162,68 @@ static void modifiers_send(ImGuiIO* io, u32 modifiers) {
 #define SHORTCUT_MODIFIER UI_FRAME_MODIFIER_CONTROL
 #endif
 
+static void key_tap(ImGuiIO* io, ImGuiKey key) {
+    ImGuiIO_AddKeyEvent(io, key, true);
+    ImGuiIO_AddKeyEvent(io, key, false);
+}
+
+static b8 nav_can_go_back(const ImGuiContext* context) {
+    const ImGuiWindow* window = context->NavWindow;
+    return context->ActiveId || context->OpenPopupStack.Size || context->NavLayer != ImGuiNavLayer_Main ||
+           (window && (window->Flags & ImGuiWindowFlags_ChildWindow));
+}
+
+// Dear ImGui moves the focus itself, from the buttons of a gamepad.
+static void nav_send(IMGUI_UI_STATE* state, ImGuiIO* io, E_UI_NAV_ACTION action) {
+    switch (action) {
+        case UI_NAV_UP: key_tap(io, ImGuiKey_GamepadDpadUp); break;
+        case UI_NAV_DOWN: key_tap(io, ImGuiKey_GamepadDpadDown); break;
+        case UI_NAV_LEFT: key_tap(io, ImGuiKey_GamepadDpadLeft); break;
+        case UI_NAV_RIGHT: key_tap(io, ImGuiKey_GamepadDpadRight); break;
+        case UI_NAV_ACTIVATE: key_tap(io, ImGuiKey_GamepadFaceDown); break;
+        case UI_NAV_MENU: key_tap(io, ImGuiKey_Menu); break;
+        case UI_NAV_CANCEL:
+            if (nav_can_go_back(state->context)) key_tap(io, ImGuiKey_GamepadFaceRight);
+            else shared.host->nav_end();
+            break;
+        // A slider has to be activated first; otherwise these would move the focus.
+        case UI_NAV_DECREASE:
+        case UI_NAV_INCREASE:
+            if (state->context->ActiveId) key_tap(io, action == UI_NAV_INCREASE ? ImGuiKey_GamepadDpadRight : ImGuiKey_GamepadDpadLeft);
+            break;
+        // It has no key for tabs, but one for the next window.
+        case UI_NAV_TAB_PREV:
+        case UI_NAV_TAB_NEXT:
+            modifiers_send(io, UI_FRAME_MODIFIER_CONTROL | (action == UI_NAV_TAB_PREV ? UI_FRAME_MODIFIER_SHIFT : 0));
+            key_tap(io, ImGuiKey_Tab);
+            modifiers_send(io, 0);
+            break;
+        case UI_NAV_BEGIN:
+            state->nav_active = state->nav_begins = true;
+            io->ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+            io->BackendFlags |= ImGuiBackendFlags_HasGamepad;
+            break;
+        case UI_NAV_END:
+            state->nav_active = state->nav_begins = false;
+            io->ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+            io->BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+            igClearActiveID();
+            igClosePopupsExceptModals();
+            igSetNavCursorVisible(false);
+            break;
+        default: break;
+    }
+}
+
+static void nav_scroll_send(IMGUI_UI_STATE* state, ImGuiIO* io, Vector2 stick) {
+    if (!state->nav_active) stick = (Vector2){0};
+    ImGuiIO_AddKeyAnalogEvent(io, ImGuiKey_GamepadLStickUp, stick.y > 0.0f, stick.y > 0.0f ? stick.y : 0.0f);
+    ImGuiIO_AddKeyAnalogEvent(io, ImGuiKey_GamepadLStickDown, stick.y < 0.0f, stick.y < 0.0f ? -stick.y : 0.0f);
+    ImGuiIO_AddKeyAnalogEvent(io, ImGuiKey_GamepadLStickLeft, stick.x < 0.0f, stick.x < 0.0f ? -stick.x : 0.0f);
+    ImGuiIO_AddKeyAnalogEvent(io, ImGuiKey_GamepadLStickRight, stick.x > 0.0f, stick.x > 0.0f ? stick.x : 0.0f);
+    if (stick.x != 0.0f || stick.y != 0.0f) state->frames_wanted = FRAMES_AFTER_INPUT;
+}
+
 static void events_send(IMGUI_UI_STATE* state, ImGuiIO* io, const UI_FRAME_INPUT* input) {
     for (u32 i = 0; i < input->event_count; ++i) {
         const UI_FRAME_EVENT* event = &input->events[i];
@@ -182,6 +246,9 @@ static void events_send(IMGUI_UI_STATE* state, ImGuiIO* io, const UI_FRAME_INPUT
             } break;
             case UI_FRAME_EVENT_CHAR:
                 if (event->codepoint >= 32 && event->codepoint != 127) ImGuiIO_AddInputCharacter(io, event->codepoint);
+                break;
+            case UI_FRAME_EVENT_NAV:
+                nav_send(state, io, event->nav);
                 break;
             case UI_FRAME_EVENT_PASTE:
                 if (!state->paste_wanted) break;
@@ -593,7 +660,14 @@ static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* input) {
     if (input->pointers_cancelled) ImGuiIO_ClearInputKeys(io);
     pointer_send(state, io, input);
     events_send(state, io, input);
+    nav_scroll_send(state, io, input->nav_scroll);
     igNewFrame();
+    if (state->nav_begins) {
+        state->nav_begins = false;
+        if (!state->context->NavWindow) igFocusTopMostWindowUnderOne(0, 0, 0, 0);
+        if (state->context->NavWindow && !state->context->NavId) igNavInitWindow(state->context->NavWindow, true);
+        igSetNavCursorVisible(true);
+    }
     state->row_depth = 0;
     state->in_frame = true;
 }
@@ -641,9 +715,18 @@ static const UI_DRAW_DATA* plugin_draw_data_get(UI_PLUGIN* self) {
     return &((IMGUI_UI_STATE*)self->state)->draw_data;
 }
 
+static b8 has_window(const ImGuiContext* context) {
+    for (i32 i = 0; i < context->Windows.Size; ++i) {
+        const ImGuiWindow* window = context->Windows.Data[i];
+        if (window->WasActive && !window->Hidden && !window->IsFallbackWindow && !(window->Flags & (ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_NoNavInputs))) return true;
+    }
+    return false;
+}
+
 static u32 plugin_wants(UI_PLUGIN* self) {
-    const ImGuiIO* io = &((IMGUI_UI_STATE*)self->state)->context->IO;
-    return (io->WantCaptureMouse ? UI_WANT_POINTER : 0) | (io->WantCaptureKeyboard || io->WantTextInput ? UI_WANT_KEYBOARD : 0);
+    const ImGuiContext* context = ((IMGUI_UI_STATE*)self->state)->context;
+    const ImGuiIO* io = &context->IO;
+    return (has_window(context) ? UI_WANT_NAV : 0) | (io->WantCaptureMouse ? UI_WANT_POINTER : 0) | (io->WantCaptureKeyboard || io->WantTextInput ? UI_WANT_KEYBOARD : 0);
 }
 
 static b8 plugin_contains_point(UI_PLUGIN* self, Vector2 point) {

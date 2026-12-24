@@ -11,6 +11,8 @@
 //     while another taps a button.
 //   - One plugin at a time has the keyboard. It is told to let go when another takes it, or when a press
 //     lands anywhere else.
+//   - Gamepads belong to the game until it calls ui_host_nav_begin. Then one plugin on the screen has them, until the
+//     player goes back from it, a press lands anywhere else, or nothing in it can have focus.
 //
 // The host also has panels: UIs in the 3D world (ui_world_panel.h). They are below everything on the screen. A pointer
 // that is on no UI of the screen points into the world with a ray.
@@ -28,6 +30,7 @@ typedef struct UI_HOST_PLUGIN {
     u32 id;  // unique while the host lives; never 0
     i32 layer;
     b8 wanted_keyboard;  // when last asked
+    E_UI_NAV_ACTION nav_change;  // UI_NAV_BEGIN or UI_NAV_END: its next frame starts with it
 } UI_HOST_PLUGIN;
 
 // A pointer with a button down.
@@ -69,6 +72,7 @@ typedef struct UI_HOST {
     UI_HOST_PRESS presses[UI_MAX_POINTERS];
     u32 press_count;
     u32 keyboard_owner;  // UI_HOST_PLUGIN.id, or 0
+    u32 nav_owner;       // the one a gamepad navigates: UI_HOST_PLUGIN.id, or 0 for the game
     b8 in_frame;
     u64 frame_count;
     E_UI_CURSOR cursor;  // asked for this frame
@@ -130,6 +134,18 @@ YAPI const UI_DRAW_LAYERS* ui_host_draw_layers_get(void);
 YAPI b8 ui_host_wants_pointer(void);
 // A UI has keyboard focus: typing belongs to it.
 YAPI b8 ui_host_wants_keyboard(void);
+//START Gamepads
+// Gives gamepads to a UI on the screen: it shows what has focus, and the game's gamepad actions stop. name: a plugin's,
+// or 0 for the one with the keyboard, or else the topmost with something to focus. False if there is none. Until the
+// player goes back, or ui_host_nav_end.
+YAPI b8 ui_host_nav_begin(const char* name);
+// For a button that switches between the game and its UIs: from the game to the topmost UI, on to the one below it, and
+// from the last one back to the game.
+YAPI void ui_host_nav_next(void);
+YAPI void ui_host_nav_end(void);
+// A gamepad navigates a UI: the game should ignore it.
+YAPI b8 ui_host_wants_gamepad(void);
+//END Gamepads
 // True if a UI, or a panel in the world, is at this framebuffer pixel, as last drawn. Use it when a finger lands, which
 // ui_host_wants_pointer doesn't know about yet.
 YAPI b8 ui_host_contains_point(f32 x, f32 y);
@@ -139,7 +155,7 @@ YAPI b8 ui_host_needs_frame(f64 time);
 //START For ui_world_panel.c
 b8 ui_host_plugin_check(const UI_PLUGIN* plugin);
 // Fills host->events with those of the frame that are for this UI, and returns how many.
-u32 ui_host_events_for(UI_HOST* host, const UI_HOST_PLUGIN* entry, u32 tab_target);
+u32 ui_host_events_for(UI_HOST* host, UI_HOST_PLUGIN* entry, u32 tab_target);
 //END For ui_world_panel.c
 
 // Around a renderer rebuild or backend swap.

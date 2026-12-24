@@ -477,6 +477,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
 
     u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_POPUP | UI_BOX_FLAG_CONTEXT_MENU | UI_BOX_FLAG_READ_ONLY | UI_BOX_FLAG_WINDOW);
     if (box->flags & UI_BOX_FLAG_FLOATING) flags |= (u32)box->layout.float_anchor << UI_HTML_FLAGS_ANCHOR_SHIFT;
+    if (box->flags & UI_BOX_FLAG_TABS) flags |= UI_HTML_FLAG_TABS;
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
         command_words(state, words, 3);

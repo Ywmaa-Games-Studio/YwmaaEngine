@@ -75,6 +75,7 @@ struct INPUT_STATE {
     // KEYMAP active_keymap;
     b8 keymaps_suspended;
     b8 pointer_suspended;
+    b8 gamepads_suspended;
     Vector2 mouse_wheel;        // steps this frame
     Vector2 mouse_wheel_rest;   // scrolled, but not a whole step yet
     i32 mouse_wheel_steps[2];   // whole steps this frame
@@ -273,6 +274,16 @@ void input_pointer_suspend(b8 suspended) {
 b8 input_pointer_suspended(void) {
     INPUT_STATE* state_ptr = state_get();
     return state_ptr ? state_ptr->pointer_suspended : false;
+}
+
+void input_gamepads_suspend(b8 suspended) {
+    INPUT_STATE* state_ptr = state_get();
+    if (state_ptr) state_ptr->gamepads_suspended = suspended;
+}
+
+b8 input_gamepads_suspended(void) {
+    INPUT_STATE* state_ptr = state_get();
+    return state_ptr ? state_ptr->gamepads_suspended : false;
 }
 
 static void char_fire(u32 codepoint) {

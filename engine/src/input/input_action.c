@@ -536,6 +536,7 @@ static b8 binding_available(const INPUT_ACTION_MAP* map, u32 index, const u32* l
     u32 level = levels[map->actions[map->bindings[index].action].set];
     if (level == 0 || (binding->modifiers & ~held) != 0) return false;
     if (binding->source == INPUT_SOURCE_KEY && input_keymaps_suspended()) return false;
+    if (binding->source == INPUT_SOURCE_GAMEPAD && input_gamepads_suspended()) return false;
 
     for (u32 i = 0; i < map->binding_count; ++i) {
         const INPUT_BINDING* other = &map->bindings[i].binding;

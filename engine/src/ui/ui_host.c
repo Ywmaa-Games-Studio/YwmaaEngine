@@ -17,6 +17,10 @@ static void cursor_request(E_UI_CURSOR cursor) {
 static void redraw_request(f32 delay) {
     if (g_host && delay < g_host->redraw_delay) g_host->redraw_delay = delay > 0.0f ? delay : 0.0f;
 }
+
+static void nav_end_request(void) {
+    ui_host_nav_end();
+}
 //END Services shared by the plugins
 
 //START Host and plugins
@@ -34,6 +38,7 @@ b8 ui_host_create(const UI_HOST_API* api, UI_HOST* out_host) {
     out_host->cursor_apply = api->cursor_set;
     out_host->api.cursor_set = cursor_request;
     out_host->api.redraw_request = redraw_request;
+    out_host->api.nav_end = nav_end_request;
     if (!api->text_input_set) out_host->api.text_input_set = text_input_set_nothing;
     if (!api->text_input_cancel) out_host->api.text_input_cancel = text_input_cancel_nothing;
     out_host->redraw_delay = UI_HOST_DELAY_NONE;
@@ -48,6 +53,7 @@ static void plugin_shutdown(UI_HOST* host, u32 index) {
     host->plugin_count--;
     host->draw.count = 0;  // may point into the plugin
     if (host->keyboard_owner == entry->id) host->keyboard_owner = 0;
+    if (host->nav_owner == entry->id) host->nav_owner = 0;
     if (host->gui_default == entry->id) host->gui_default = 0;
     // A press it had stays with it: owner IDs aren't reused, so nobody gets the rest of the press.
     host->api.free(entry);
@@ -179,6 +185,66 @@ static void keyboard_update(UI_HOST* host) {
     }
 }
 
+//START Gamepads
+static UI_HOST_PLUGIN* plugin_from_id(UI_HOST* host, u32 id) {
+    for (u32 i = 0; i < host->plugin_count; ++i) {
+        if (host->plugins[i]->id == id) return host->plugins[i];
+    }
+    return 0;
+}
+
+// entry 0: the game. The UIs hear of it at the start of their next frame.
+static void nav_owner_set(UI_HOST* host, UI_HOST_PLUGIN* entry) {
+    UI_HOST_PLUGIN* before = plugin_from_id(host, host->nav_owner);
+    if (before == entry) return;
+    if (before) before->nav_change = UI_NAV_END;
+    if (entry) entry->nav_change = UI_NAV_BEGIN;
+    host->nav_owner = entry ? entry->id : 0;
+    redraw_request(0.0f);
+}
+
+// The topmost below this index that has something to focus.
+static UI_HOST_PLUGIN* nav_plugin_below(UI_HOST* host, u32 index) {
+    for (u32 i = index; i > 0; --i) {
+        if (plugin_wants(host->plugins[i - 1]) & UI_WANT_NAV) return host->plugins[i - 1];
+    }
+    return 0;
+}
+
+b8 ui_host_nav_begin(const char* name) {
+    UI_HOST* host = g_host;
+    if (!host) return false;
+    UI_HOST_PLUGIN* entry = 0;
+    for (u32 i = 0; i < host->plugin_count; ++i) {
+        UI_HOST_PLUGIN* plugin = host->plugins[i];
+        if (name ? strings_equal(plugin->plugin.name, name) : plugin->id == host->keyboard_owner) entry = plugin;
+    }
+    if (entry && !(plugin_wants(entry) & UI_WANT_NAV)) entry = 0;
+    if (!entry && !name) entry = nav_plugin_below(host, host->plugin_count);
+    if (!entry) return false;
+    nav_owner_set(host, entry);
+    return true;
+}
+
+void ui_host_nav_next(void) {
+    UI_HOST* host = g_host;
+    if (!host) return;
+    u32 index = host->plugin_count;
+    for (u32 i = 0; i < host->plugin_count; ++i) {
+        if (host->plugins[i]->id == host->nav_owner) index = i;
+    }
+    nav_owner_set(host, nav_plugin_below(host, index));
+}
+
+void ui_host_nav_end(void) {
+    if (g_host) nav_owner_set(g_host, 0);
+}
+
+b8 ui_host_wants_gamepad(void) {
+    return g_host && g_host->nav_owner;
+}
+//END Gamepads
+
 // The index of the topmost plugin at a point, or -1.
 static i32 plugin_at(UI_HOST* host, Vector2 point) {
     for (i32 i = (i32)host->plugin_count - 1; i >= 0; --i) {
@@ -200,6 +266,7 @@ static void press_takes_keyboard(UI_HOST* host, u32 press_owner) {
         UI_HOST_PLUGIN* entry = entry_get(host, i);
         if (entry->id == host->keyboard_owner && entry->id != press_owner) keyboard_release(entry);
     }
+    if (host->nav_owner != press_owner) nav_owner_set(host, 0);
 }
 
 // The nearest panel a ray hits, and where.
@@ -292,13 +359,18 @@ static u32 pointer_route(UI_HOST* host, const UI_POINTER* pointer, b8 cancelled)
     return hit < 0 ? all : all & ~((1u << hit) - 1);
 }
 
-u32 ui_host_events_for(UI_HOST* host, const UI_HOST_PLUGIN* entry, u32 tab_target) {
+u32 ui_host_events_for(UI_HOST* host, UI_HOST_PLUGIN* entry, u32 tab_target) {
     u32 count = 0;
+    if (entry->nav_change != UI_NAV_NONE) {
+        host->events[count++] = (UI_FRAME_EVENT){.type = UI_FRAME_EVENT_NAV, .nav = entry->nav_change};
+        entry->nav_change = UI_NAV_NONE;
+    }
     for (u32 e = 0; e < host->frame.event_count && count < UI_HOST_MAX_EVENTS; ++e) {
         const UI_FRAME_EVENT* event = &host->frame.events[e];
         b8 gets_it = entry->id == host->keyboard_owner ||
                      event->type == UI_FRAME_EVENT_KEY_UP ||  // it may have seen the press before losing the keyboard
                      (entry->id == tab_target && event->type == UI_FRAME_EVENT_KEY_DOWN && event->key == KEY_TAB);
+        if (event->type == UI_FRAME_EVENT_NAV) gets_it = entry->id == host->nav_owner;
         if (gets_it) host->events[count++] = *event;
     }
     return count;
@@ -329,6 +401,8 @@ void ui_host_frame_begin(const UI_FRAME_INPUT* input) {
     host->cursor = UI_CURSOR_DEFAULT;
     host->frame = *input;
     host->frame.frame_index = ++host->frame_count;
+    host->frame.nav_scroll = (Vector2){0};  // panels don't get it
+    const Vector2 nav_scroll = input->nav_scroll;
     input = &host->frame;
     host->pointer_on_panel = false;
     for (u32 i = 0; i < host->panel_count; ++i) {
@@ -365,6 +439,7 @@ void ui_host_frame_begin(const UI_FRAME_INPUT* input) {
         own.events = host->events;
         own.event_count = ui_host_events_for(host, entry, tab_target);
         if (entry->id != host->keyboard_owner) own.composition_length = own.composition_cursor = 0;
+        if (entry->id == host->nav_owner) own.nav_scroll = nav_scroll;
         entry->plugin.frame_begin(&entry->plugin, &own);
     }
     keyboard_update(host);
@@ -399,6 +474,8 @@ void ui_host_frame_end(f64 time) {
         if (data && data->command_count) host->draw.layers[host->draw.count++] = data;
     }
     keyboard_update(host);
+    UI_HOST_PLUGIN* nav_owner = plugin_from_id(host, host->nav_owner);
+    if (nav_owner && !(plugin_wants(nav_owner) & UI_WANT_NAV)) nav_owner_set(host, 0);  // it closed everything
     // Off the UI the shape is set back once, then left to the game.
     if (host->cursor != UI_CURSOR_DEFAULT || host->cursor_applied) {
         if (host->cursor_apply) host->cursor_apply(host->cursor);

@@ -10,6 +10,7 @@
 #define UI_DEFAULT_FRAME_MEMORY (1024 * 1024)
 #define UI_DEFAULT_PASTE_CAPACITY (64 * 1024)
 #define UI_SCROLL_STEP 48.0f    // UI units per wheel step
+#define UI_NAV_SCROLL_SPEED 900.0f  // UI units per second, with the stick all the way
 #define UI_TOUCH_SCROLL_START 10.0f  // UI units a finger moves before a press becomes a scroll
 #define UI_FLING_START_SPEED 80.0f  // UI units per second of a finger that lets go
 #define UI_FLING_MIN_SPEED 15.0f
@@ -925,7 +926,7 @@ static void interaction_update(UI_CONTEXT* context) {
             context->animating |= animate(&box->hot_t, hot, step);
             context->animating |= animate(&box->active_t, active, step);
         }
-        if (box->flags & UI_BOX_FLAG_FOCUSABLE) {
+        if (box->flags & (UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y)) {
             f32 focus = box->id == context->focused_id ? 1.0f : 0.0f;
             context->animating |= animate(&box->focus_t, focus, step);
         }
@@ -1450,6 +1451,7 @@ b8 ui_text_input_request_get(UI_TEXT_INPUT_REQUEST* out_request) {
     if (!focused) return false;
     const UI_BOX* box = &context->boxes[focused];
     if (box->role != UI_ROLE_TEXT_INPUT || (box->flags & UI_BOX_FLAG_READ_ONLY)) return false;
+    if (context->nav_active && context->nav_typing_id != box->id) return false;  // only moved over
     if (context->html_root && is_in_subtree(context, focused, context->boxes[context->html_root].id)) return false;
     *out_request = (UI_TEXT_INPUT_REQUEST){
         .caret = context->caret_rect.h > 0.0f ? context->caret_rect : box->rect, .is_multiline = (box->flags & UI_BOX_FLAG_MULTILINE) != 0,
@@ -1532,6 +1534,18 @@ void ui_nav_action(E_UI_NAV_ACTION action) {
     }
 }
 
+void ui_nav_scroll_set(Vector2 stick) {
+    UI_CONTEXT* context = g_ui_context;
+    if (context) context->nav_scroll = stick;
+}
+
+b8 ui_nav_ended(void) {
+    UI_CONTEXT* context = g_ui_context;
+    b8 ended = context && context->nav_ended;
+    if (ended) context->nav_ended = false;
+    return ended;
+}
+
 void ui_transition_rate_set(f32 rate) {
     UI_CONTEXT* context = g_ui_context;
     if (context) context->transition_rate = rate;
@@ -1597,6 +1611,8 @@ void ui_keyboard_release(void) {
     UI_CONTEXT* context = g_ui_context;
     if (!context) return;
     while (context->popup_depth > 0 && !context->popup_stack[context->popup_depth - 1].modal) ui_popup_close();
+    if (context->nav_active) context->nav_last_id = context->focused_id;
+    context->nav_active = false;
     ui_focus_set(UI_ID_NONE);
 }
 
@@ -1778,34 +1794,163 @@ static void focus_move_order(UI_CONTEXT* context, i32 delta) {
     }
 }
 
-static void focus_move_direction(UI_CONTEXT* context, f32 dir_x, f32 dir_y) {
-    const UI_BOX* current = ui_box_from_id(context->focused_id);
-    if (!current || !box_is_focusable(current)) {
-        focus_move_order(context, (dir_x + dir_y) >= 0.0f ? 1 : -1);
-        return;
+//START Moving focus by direction
+static b8 has_focusable_inside(const UI_CONTEXT* context, u32 index) {
+    for (u32 c = context->boxes[index].first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
+        if (box_is_focusable(&context->boxes[c]) || has_focusable_inside(context, c)) return true;
     }
-    f32 cx = current->rect.x + current->rect.w * 0.5f;
-    f32 cy = current->rect.y + current->rect.h * 0.5f;
-    UI_ID best_id = UI_ID_NONE;
+    return false;
+}
+
+// Something that scrolls and holds nothing to focus gets focus itself, or its content couldn't be reached.
+static b8 box_is_scroll_target(const UI_CONTEXT* context, u32 index) {
+    const UI_BOX* box = &context->boxes[index];
+    if (box->id == UI_ID_NONE || box->role == UI_ROLE_TEXT_INPUT || (box->flags & UI_BOX_FLAG_DISABLED)) return false;
+    return (box_can_scroll(box, UI_AXIS_Y) || box_can_scroll(box, UI_AXIS_X)) && !has_focusable_inside(context, index);
+}
+
+// What focus can't leave: the open menu, or the modal. UI_ID_NONE: nothing.
+static UI_ID focus_scope(const UI_CONTEXT* context) {
+    return context->popup_depth ? context->popup_stack[context->popup_depth - 1].id : UI_ID_NONE;
+}
+
+// Where a box is for someone outside the boxes it scrolls in: what is scrolled away counts as being at their edge.
+static UI_RECT rect_seen_from(const UI_CONTEXT* context, u32 index, u32 from) {
+    UI_RECT rect = context->boxes[index].rect;
+    for (u32 b = context->boxes[index].parent; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        const UI_BOX* box = &context->boxes[b];
+        if (from != UI_INDEX_NONE && is_in_subtree(context, from, box->id)) break;
+        if (!(box->flags & (UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y))) continue;
+        f32 x0 = ui_clamp_f(rect.x, box->rect.x, box->rect.x + box->rect.w), x1 = ui_clamp_f(rect.x + rect.w, box->rect.x, box->rect.x + box->rect.w);
+        f32 y0 = ui_clamp_f(rect.y, box->rect.y, box->rect.y + box->rect.h), y1 = ui_clamp_f(rect.y + rect.h, box->rect.y, box->rect.y + box->rect.h);
+        rect = (UI_RECT){x0, y0, x1 - x0, y1 - y0};
+    }
+    return rect;
+}
+
+// The space between two ranges; 0 if they overlap.
+static f32 range_gap(f32 a, f32 a_size, f32 b, f32 b_size) {
+    if (b > a + a_size) return b - (a + a_size);
+    if (a > b + b_size) return a - (b + b_size);
+    return 0.0f;
+}
+
+static f32 center_distance(f32 a, f32 a_size, f32 b, f32 b_size) {
+    f32 distance = (a + a_size * 0.5f) - (b + b_size * 0.5f);
+    return distance < 0.0f ? -distance : distance;
+}
+
+typedef enum E_FOCUS_SEARCH {
+    FOCUS_SEARCH_NEAR,     // that way. To the left and right only in the same row
+    FOCUS_SEARCH_ANYWHERE, // other panels also when they are higher or lower
+    FOCUS_SEARCH_OVERLAP   // what overlaps it, such as a widget in a window in front
+} E_FOCUS_SEARCH;
+
+// The top-level box that it is in.
+static u32 panel_of(const UI_CONTEXT* context, u32 index) {
+    while (context->boxes[index].parent != UI_INDEX_NONE && context->boxes[index].parent != context->root) index = context->boxes[index].parent;
+    return index;
+}
+
+// The nearest box that way inside ancestor (UI_ID_NONE: all of them).
+static UI_ID focus_find(const UI_CONTEXT* context, u32 from, E_UI_AXIS axis, b8 forward, UI_ID ancestor, E_FOCUS_SEARCH search) {
+    const UI_RECT a = context->boxes[from].rect;
+    UI_ID best = UI_ID_NONE;
     f32 best_score = 1.0e30f;
     for (u32 i = 0; i < context->draw_order_count; ++i) {
-        const UI_BOX* box = &context->boxes[context->draw_order[i].box];
-        if (!box_is_focusable(box) || box->id == current->id) continue;
-        f32 tx = box->rect.x + box->rect.w * 0.5f;
-        f32 ty = box->rect.y + box->rect.h * 0.5f;
-        f32 vx = tx - cx, vy = ty - cy;
-        f32 along = vx * dir_x + vy * dir_y;
-        if (along <= 0.5f) continue;
-        f32 perp = vx * (-dir_y) + vy * dir_x;
-        if (perp < 0.0f) perp = -perp;
-        f32 score = along + perp * 2.5f;
+        u32 index = context->draw_order[i].box;
+        const UI_BOX* box = &context->boxes[index];
+        if (index == from || !is_in_subtree(context, index, ancestor) || is_in_subtree(context, from, box->id)) continue;
+        if (!box_is_focusable(box) && !box_is_scroll_target(context, index)) continue;
+        const UI_RECT b = rect_seen_from(context, index, from);
+        f32 a_start = axis == UI_AXIS_X ? a.x : a.y, a_size = axis == UI_AXIS_X ? a.w : a.h;
+        f32 b_start = axis == UI_AXIS_X ? b.x : b.y, b_size = axis == UI_AXIS_X ? b.w : b.h;
+        f32 along;
+        if (search == FOCUS_SEARCH_OVERLAP) along = (b_start + b_size * 0.5f) - (a_start + a_size * 0.5f);
+        else along = forward ? b_start - (a_start + a_size) : -(a_start - (b_start + b_size));
+        if (search == FOCUS_SEARCH_OVERLAP ? (forward ? along : -along) <= 0.5f : (forward ? along : -along) < -1.0f) continue;
+        if (!forward) along = -along;
+        if (along < 0.0f) along = 0.0f;
+        f32 aside = axis == UI_AXIS_X ? range_gap(a.y, a.h, b.y, b.h) : range_gap(a.x, a.w, b.x, b.w);
+        if (axis == UI_AXIS_X && aside > 0.0f && (search == FOCUS_SEARCH_NEAR || panel_of(context, index) == panel_of(context, from))) continue;
+        if (search == FOCUS_SEARCH_OVERLAP && (range_gap(a.x, a.w, b.x, b.w) > 0.0f || range_gap(a.y, a.h, b.y, b.h) > 0.0f)) continue;
+        f32 off_center = axis == UI_AXIS_X ? center_distance(a.y, a.h, b.y, b.h) : center_distance(a.x, a.w, b.x, b.w);
+        f32 penalty = aside * 2.5f;
+        // Up and down go through every row, also one that is short and to the side of this box.
+        if (axis == UI_AXIS_Y && search == FOCUS_SEARCH_NEAR && penalty > 24.0f) penalty = 24.0f;
+        f32 score = along + penalty + off_center * 0.05f;
         if (score < best_score) {
             best_score = score;
-            best_id = box->id;
+            best = box->id;
         }
     }
-    if (best_id != UI_ID_NONE) focus_move_to(context, best_id);
+    return best;
 }
+
+// Scrolls a box that has focus itself. False at the end, or if it isn't one: the focus then moves on.
+static b8 focus_scroll_step(UI_CONTEXT* context, UI_BOX* box, E_UI_AXIS axis, b8 forward) {
+    UI_SCROLLBAR scrollbar;
+    if (box_is_focusable(box) || !ui_scrollbar_get(box, axis, &scrollbar)) return false;
+    f32 step = (forward != scrollbar.is_reversed) ? UI_SCROLL_STEP : -UI_SCROLL_STEP;
+    f32 scroll = ui_clamp_f(box->scroll[axis] + step, 0.0f, scrollbar.max_scroll);
+    f32 moved = scroll - box->scroll[axis];
+    if (moved > -0.5f && moved < 0.5f) return false;
+    box->scroll[axis] = scroll;
+    return true;
+}
+
+static void focus_move_direction(UI_CONTEXT* context, E_UI_AXIS axis, b8 forward) {
+    u32 from = map_find(&context->map, context->focused_id);
+    if (!from) {
+        focus_move_order(context, forward ? 1 : -1);
+        return;
+    }
+    if (focus_scroll_step(context, &context->boxes[from], axis, forward)) return;
+    // First in the box it scrolls in, then in the one around that, and so on: the next row of a list comes before what
+    // is next to the list.
+    const UI_ID scope = focus_scope(context);
+    UI_ID target = UI_ID_NONE;
+    for (u32 b = context->boxes[from].parent; b != UI_INDEX_NONE && target == UI_ID_NONE; b = context->boxes[b].parent) {
+        const UI_BOX* box = &context->boxes[b];
+        if (box->id == scope) break;
+        if ((box->flags & (UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_FLOATING)) || box->parent == context->root) {
+            target = focus_find(context, from, axis, forward, box->id, FOCUS_SEARCH_NEAR);
+        }
+    }
+    if (target == UI_ID_NONE) target = focus_find(context, from, axis, forward, scope, FOCUS_SEARCH_ANYWHERE);
+    if (target == UI_ID_NONE) target = focus_find(context, from, axis, forward, scope, FOCUS_SEARCH_OVERLAP);
+    if (target != UI_ID_NONE) focus_move_to(context, target);
+}
+
+// While a gamepad moves the focus, something always has it. When its box is gone, the nearest one takes over: a button
+// whose label changed is another box in the same place.
+static void nav_focus_keep(UI_CONTEXT* context) {
+    if (!context->nav_active) return;
+    u32 focused = map_find(&context->map, context->focused_id);
+    if (focused) {
+        context->nav_rect = context->boxes[focused].rect;
+        return;
+    }
+    const UI_ID scope = focus_scope(context);
+    const UI_RECT a = context->nav_rect;
+    UI_ID best = UI_ID_NONE;
+    f32 best_score = 1.0e30f;
+    for (u32 i = 0; i < context->draw_order_count; ++i) {
+        u32 index = context->draw_order[i].box;
+        const UI_BOX* box = &context->boxes[index];
+        if (!is_in_subtree(context, index, scope) || (!box_is_focusable(box) && !box_is_scroll_target(context, index))) continue;
+        const UI_RECT b = rect_seen_from(context, index, UI_INDEX_NONE);
+        f32 score = range_gap(a.x, a.w, b.x, b.w) + range_gap(a.y, a.h, b.y, b.h) + (center_distance(a.x, a.w, b.x, b.w) + center_distance(a.y, a.h, b.y, b.h)) * 0.05f;
+        if (score >= best_score) continue;
+        best_score = score;
+        best = box->id;
+    }
+    if (best == UI_ID_NONE) return;
+    focus_move_to(context, best);
+    context->nav_rect = ui_box_from_id(best)->rect;
+    ui_redraw_after(0.0f);
+}
+//END Moving focus by direction
 
 typedef enum E_POPUP_MOVE { POPUP_MOVE_PREV, POPUP_MOVE_NEXT, POPUP_MOVE_FIRST, POPUP_MOVE_LAST } E_POPUP_MOVE;
 
@@ -1844,6 +1989,140 @@ static b8 focus_move_in_popup(UI_CONTEXT* context, E_POPUP_MOVE move) {
     return true;
 }
 
+static b8 popup_can_close(const UI_CONTEXT* context) {
+    return context->popup_depth > 0 && !context->popup_stack[context->popup_depth - 1].modal;
+}
+
+static void context_menu_request(UI_CONTEXT* context, const UI_BOX* focused) {
+    context->context_menu_id = context_menu_owner(context, (u32)(focused - context->boxes));
+    context->context_menu_point = (Vector2){{{focused->rect.x, focused->rect.y + focused->rect.h}}};
+}
+
+//START Gamepad
+void ui_nav_tab_step(UI_ID id, b8 forward) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    for (u32 b = map_find(&context->map, id); b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        u32 tabs = context->boxes[b].flags & UI_BOX_FLAG_TABS ? b : UI_INDEX_NONE;
+        for (u32 c = context->boxes[b].first_child; c != UI_INDEX_NONE && !tabs; c = context->boxes[c].next_sibling) {
+            if (context->boxes[c].flags & UI_BOX_FLAG_TABS) tabs = c;
+        }
+        if (tabs) {
+            context->external_key_id = context->boxes[tabs].id;
+            context->external_key = forward ? UI_KEY_PAGE_DOWN : UI_KEY_PAGE_UP;
+            return;
+        }
+        if (context->boxes[b].flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_MODAL)) return;
+    }
+}
+
+// As if this key had been pressed in this frame, for what a widget does with keys itself.
+static void nav_key(UI_CONTEXT* context, E_UI_KEY key) {
+    UI_KEY_QUEUE* queue = &context->key_queues[context->key_queue_pending ^ 1];
+    if (queue->count < UI_MAX_KEY_EVENTS) queue->events[queue->count++] = (UI_KEY_EVENT){.type = UI_KEY_EVENT_KEY, .key = key};
+}
+
+static void nav_begin(UI_CONTEXT* context) {
+    if (context->nav_active) return;
+    context->nav_active = true;
+    context->nav_ended = false;
+    context->nav_typing_id = UI_ID_NONE;
+    if (map_find(&context->map, context->focused_id)) return;
+    u32 last = map_find(&context->map, context->nav_last_id);
+    if (last && is_in_subtree(context, last, focus_scope(context))) focus_move_to(context, context->nav_last_id);
+    else focus_move_order(context, 1);
+}
+
+static void nav_activate(UI_CONTEXT* context, const UI_BOX* focused) {
+    if (!focused) return;
+    if (focused->role != UI_ROLE_TEXT_INPUT) {
+        context->activated_id = focused->id;
+        if (box_is_clickable(focused)) context->clicked_id = focused->id;
+        nav_key(context, UI_KEY_ENTER);  // menus open differently for keys than for clicks
+    } else if (popup_can_close(context)) {
+        nav_key(context, UI_KEY_ENTER);  // the filter of a dropdown: takes the highlighted item
+    } else if (context->nav_typing_id != focused->id) {
+        context->nav_typing_id = focused->id;
+    } else if (!(focused->flags & UI_BOX_FLAG_MULTILINE)) {
+        context->nav_typing_id = UI_ID_NONE;  // done
+        nav_key(context, UI_KEY_ENTER);
+    }
+}
+
+static void nav_cancel(UI_CONTEXT* context) {
+    if (context->nav_active && context->nav_typing_id != UI_ID_NONE && context->nav_typing_id == context->focused_id) {
+        context->nav_typing_id = UI_ID_NONE;
+    } else if (popup_can_close(context)) {
+        ui_popup_close();
+    } else if (context->popup_depth > 0) {
+        context->external_key_id = context->popup_stack[context->popup_depth - 1].id;  // the modal closes itself
+        context->external_key = UI_KEY_ESCAPE;
+    } else {
+        context->nav_ended = context->nav_active;
+        ui_keyboard_release();
+    }
+}
+
+static void nav_move(UI_CONTEXT* context, const UI_BOX* focused, E_UI_NAV_ACTION action) {
+    static const E_UI_KEY keys[] = {[UI_NAV_UP] = UI_KEY_UP, [UI_NAV_DOWN] = UI_KEY_DOWN, [UI_NAV_LEFT] = UI_KEY_LEFT, [UI_NAV_RIGHT] = UI_KEY_RIGHT};
+    b8 is_sideways = action == UI_NAV_LEFT || action == UI_NAV_RIGHT, forward = action == UI_NAV_DOWN || action == UI_NAV_RIGHT;
+    b8 is_text = focused && focused->role == UI_ROLE_TEXT_INPUT;
+    if (!is_sideways && focus_move_in_popup(context, forward ? POPUP_MOVE_NEXT : POPUP_MOVE_PREV)) return;
+    // The caret while typing, the highlighted item of a dropdown with a filter, submenus, and sliders.
+    if ((is_text && context->nav_typing_id == focused->id) || (popup_can_close(context) && (is_sideways || is_text)) ||
+        (is_sideways && focused && focused->role == UI_ROLE_SLIDER)) {
+        nav_key(context, keys[action]);
+        return;
+    }
+    focus_move_direction(context, is_sideways ? UI_AXIS_X : UI_AXIS_Y, forward);
+}
+
+static void nav_value(UI_CONTEXT* context, const UI_BOX* focused, b8 forward) {
+    if (focused && focused->role == UI_ROLE_SLIDER) nav_key(context, forward ? UI_KEY_RIGHT : UI_KEY_LEFT);
+    else if (focused && focused->role == UI_ROLE_TEXT_INPUT && focused->value.kind == UI_VALUE_RANGE) nav_key(context, forward ? UI_KEY_UP : UI_KEY_DOWN);
+    else ui_nav_tab_step(context->focused_id, forward);
+}
+
+static void nav_update(UI_CONTEXT* context) {
+    const u32 queue = context->nav_queue_pending ^ 1;
+    for (u32 i = 0; i < context->nav_counts[queue]; ++i) {
+        const E_UI_NAV_ACTION action = context->nav_queues[queue][i];
+        const UI_BOX* focused = ui_box_from_id(context->focused_id);
+        switch (action) {
+            case UI_NAV_BEGIN: nav_begin(context); break;
+            case UI_NAV_END: if (context->nav_active) ui_keyboard_release(); break;
+            case UI_NAV_NEXT: focus_move_order(context, 1); break;
+            case UI_NAV_PREV: focus_move_order(context, -1); break;
+            case UI_NAV_UP:
+            case UI_NAV_DOWN:
+            case UI_NAV_LEFT:
+            case UI_NAV_RIGHT: nav_move(context, focused, action); break;
+            case UI_NAV_ACTIVATE: nav_activate(context, focused); break;
+            case UI_NAV_CANCEL: nav_cancel(context); break;
+            case UI_NAV_DECREASE: nav_value(context, focused, false); break;
+            case UI_NAV_INCREASE: nav_value(context, focused, true); break;
+            case UI_NAV_TAB_PREV: ui_nav_tab_step(context->focused_id, false); break;
+            case UI_NAV_TAB_NEXT: ui_nav_tab_step(context->focused_id, true); break;
+            case UI_NAV_MENU: if (focused) context_menu_request(context, focused); break;
+            case UI_NAV_NONE: break;
+        }
+    }
+    if (!context->nav_active) return;
+    // The stick scrolls the first box around the focus that can.
+    f32 step = UI_NAV_SCROLL_SPEED * (context->input.delta_time < UI_ANIMATION_MAX_DELTA ? context->input.delta_time : UI_ANIMATION_MAX_DELTA);
+    f32 moves[2] = {context->nav_scroll.x * step, -context->nav_scroll.y * step};
+    for (u32 b = map_find(&context->map, context->focused_id); b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        UI_BOX* box = &context->boxes[b];
+        for (u32 axis = 0; axis < 2; ++axis) {
+            if (moves[axis] == 0.0f || !box_can_scroll(box, (E_UI_AXIS)axis)) continue;
+            box->scroll[axis] += axis == UI_AXIS_X && box_is_rtl(context, b) ? -moves[axis] : moves[axis];  // layout clamps
+            moves[axis] = 0.0f;
+        }
+        if (box->flags & UI_BOX_FLAG_POPUP) break;
+    }
+}
+//END Gamepad
+
 static void focus_nav_update(UI_CONTEXT* context) {
     context->activated_id = UI_ID_NONE;
 
@@ -1856,7 +2135,7 @@ static void focus_nav_update(UI_CONTEXT* context) {
             focus_move_order(context, (event->modifiers & UI_MODIFIER_SHIFT) ? -1 : 1);
             continue;
         }
-        if (event->key == UI_KEY_ESCAPE && context->popup_depth > 0 && !context->popup_stack[context->popup_depth - 1].modal) {
+        if (event->key == UI_KEY_ESCAPE && popup_can_close(context)) {
             ui_popup_close();
             continue;
         }
@@ -1866,8 +2145,7 @@ static void focus_nav_update(UI_CONTEXT* context) {
         if (event->key == UI_KEY_END && focus_move_in_popup(context, POPUP_MOVE_LAST)) continue;
         const UI_BOX* focused = ui_box_from_id(context->focused_id);
         if (event->key == UI_KEY_MENU && focused) {
-            context->context_menu_id = context_menu_owner(context, (u32)(focused - context->boxes));
-            context->context_menu_point = (Vector2){{{focused->rect.x, focused->rect.y + focused->rect.h}}};
+            context_menu_request(context, focused);
             continue;
         }
         if (!focused || focused->role == UI_ROLE_TEXT_INPUT) continue;
@@ -1875,38 +2153,12 @@ static void focus_nav_update(UI_CONTEXT* context) {
             context->activated_id = focused->id;
             if (box_is_clickable(focused)) context->clicked_id = focused->id;
         } else if (event->key == UI_KEY_ESCAPE) {
-            ui_focus_set(UI_ID_NONE);
+            context->nav_ended = context->nav_active;
+            ui_keyboard_release();
         }
     }
 
-    // High-level nav actions (gamepad/keyboard).
-    u32 nq = context->nav_queue_pending ^ 1;
-    for (u32 i = 0; i < context->nav_counts[nq]; ++i) {
-        switch (context->nav_queues[nq][i]) {
-            case UI_NAV_NEXT: focus_move_order(context, 1); break;
-            case UI_NAV_PREV: focus_move_order(context, -1); break;
-            case UI_NAV_UP:
-                if (!focus_move_in_popup(context, POPUP_MOVE_PREV)) focus_move_direction(context, 0.0f, -1.0f);
-                break;
-            case UI_NAV_DOWN:
-                if (!focus_move_in_popup(context, POPUP_MOVE_NEXT)) focus_move_direction(context, 0.0f, 1.0f);
-                break;
-            case UI_NAV_LEFT: focus_move_direction(context, -1.0f, 0.0f); break;
-            case UI_NAV_RIGHT: focus_move_direction(context, 1.0f, 0.0f); break;
-            case UI_NAV_ACTIVATE: {
-                const UI_BOX* focused = ui_box_from_id(context->focused_id);
-                if (focused && focused->id != UI_ID_NONE) {
-                    context->activated_id = focused->id;
-                    if (box_is_clickable(focused)) context->clicked_id = focused->id;
-                }
-            } break;
-            case UI_NAV_CANCEL:
-                if (context->popup_depth > 0 && !context->popup_stack[context->popup_depth - 1].modal) ui_popup_close();
-                else ui_focus_set(UI_ID_NONE);
-                break;
-            default: break;
-        }
-    }
+    nav_update(context);
 }
 //END Keyboard
 
@@ -2084,6 +2336,7 @@ void ui_end_frame(void) {
         }
     }
     draw_order_build(context);
+    nav_focus_keep(context);
 }
 //END Frame
 

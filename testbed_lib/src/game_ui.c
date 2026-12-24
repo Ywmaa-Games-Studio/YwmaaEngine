@@ -480,7 +480,15 @@ static void imgui_window_build(TESTBED_GAME_STATE* state) {
 }
 #endif
 
+// The Back button (View, Create or Select) switches gamepads between the camera and the UIs.
+static void gamepad_focus_update(void) {
+    for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
+        if (input_is_gamepad_button_just_pressed(i, GAMEPAD_BUTTON_BACK)) ui_host_nav_next();
+    }
+}
+
 void game_ui_build(TESTBED_GAME_STATE* state) {
+    gamepad_focus_update();
     if (!state->ui_state_initialized) {
         state->ui_slider_val = 0.5f;
         state->ui_dropdown_idx = 1;

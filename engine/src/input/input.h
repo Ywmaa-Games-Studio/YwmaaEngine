@@ -293,6 +293,12 @@ YAPI b8 input_keymaps_suspended(void);
  */
 YAPI void input_pointer_suspend(b8 suspended);
 YAPI b8 input_pointer_suspended(void);
+/**
+ * @brief The same for gamepads: while suspended, they don't trigger actions. A button still held afterwards only
+ * counts once it is pressed again. Gamepad state and events still update. For the UI, while a gamepad moves its focus.
+ */
+YAPI void input_gamepads_suspend(b8 suspended);
+YAPI b8 input_gamepads_suspended(void);
 
 // mouse input
 /** @brief Like the key versions, these also catch a click that starts and ends within one frame. */

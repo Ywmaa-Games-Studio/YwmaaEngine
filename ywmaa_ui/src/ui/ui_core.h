@@ -323,6 +323,12 @@ typedef struct UI_CONTEXT {
     E_UI_NAV_ACTION nav_queues[2][UI_MAX_NAV_ACTIONS];
     u32 nav_counts[2];
     u32 nav_queue_pending;
+    b8 nav_active;         // a gamepad moves the focus, so something always has it
+    b8 nav_ended;          // there was nothing to go back from
+    UI_ID nav_last_id;     // what had focus when it was last active
+    UI_ID nav_typing_id;   // the text input that was activated: only then does it want an on-screen keyboard
+    UI_RECT nav_rect;      // where the focus was last: when the box is gone, the nearest one gets it
+    Vector2 nav_scroll;    // the stick, for this frame
     f32 transition_rate;   // hot_t/active_t/focus_t speed per second; 0 = default (15)
     // The focused text input's editing state: only one box has it at a time.
     UI_TEXT_EDIT_STATE focus_edit;
@@ -544,6 +550,12 @@ YAPI void ui_keyboard_release(void);
 YAPI b8 ui_has_focusable(void);
 // Queues a focus navigation action (gamepad/keyboard) for the next frame.
 YAPI void ui_nav_action(E_UI_NAV_ACTION action);
+// The stick that scrolls around the focus, for the next ui_begin_frame: -1..1, right and up positive.
+YAPI void ui_nav_scroll_set(Vector2 stick);
+// True once after UI_NAV_CANCEL found nothing to go back from: the gamepad is the game's again.
+YAPI b8 ui_nav_ended(void);
+// Changes the tab of the tabs around a box, backwards or forwards. For a backend that moves the focus itself.
+YAPI void ui_nav_tab_step(UI_ID id, b8 forward);
 // Sets the hover/press/focus animation rate (per second).
 YAPI void ui_transition_rate_set(f32 rate);
 // Most recently created/touched box in this frame (for attaching tooltips).

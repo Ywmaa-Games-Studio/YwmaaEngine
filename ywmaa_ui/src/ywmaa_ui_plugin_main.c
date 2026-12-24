@@ -30,6 +30,16 @@ EM_JS(void, ui_dom_icon_font, (const void* file, u32 size), {
 EM_JS(int, ui_dom_wants_pointer, (void), {
     return Module.uiDom ? (Module.uiDom.wantsPointer() ? 1 : 0) : 0;
 })
+EM_JS(int, ui_dom_has_focusable, (void), {
+    return Module.uiDom && Module.uiDom.hasFocusable() ? 1 : 0;
+})
+// An E_UI_NAV_ACTION. False: there was nothing to go back from.
+EM_JS(int, ui_dom_nav, (int action), {
+    return !Module.uiDom || Module.uiDom.nav(action) ? 1 : 0;
+})
+EM_JS(void, ui_dom_nav_scroll, (f32 x, f32 y), {
+    if (Module.uiDom) Module.uiDom.navScroll(x, y);
+})
 #endif
 
 #define UI_SYSTEM_TEXT_ARENA_SIZE (1024 * 1024)
@@ -155,7 +165,19 @@ static u32 ui_modifiers_from(u32 frame_modifiers) {
     return modifiers;
 }
 
-static void events_apply(const UI_FRAME_INPUT* input) {
+// On web the page moves its own focus. What the engine draws there itself is only reached when no HTML is in the way.
+static void nav_apply(const UI_SYSTEM_STATE* state, E_UI_NAV_ACTION action) {
+#ifdef YPLATFORM_WEB
+    if (state->html_enabled && (action == UI_NAV_END || ui_dom_has_focusable())) {
+        if (!ui_dom_nav((i32)action)) shared.host->nav_end();
+        return;
+    }
+#endif
+    (void)state;
+    ui_nav_action(action);
+}
+
+static void events_apply(const UI_SYSTEM_STATE* state, const UI_FRAME_INPUT* input) {
     for (u32 i = 0; i < input->event_count; ++i) {
         const UI_FRAME_EVENT* event = &input->events[i];
         switch (event->type) {
@@ -168,6 +190,9 @@ static void events_apply(const UI_FRAME_INPUT* input) {
                 break;
             case UI_FRAME_EVENT_PASTE:
                 ui_event_paste(event->text, event->text_length);
+                break;
+            case UI_FRAME_EVENT_NAV:
+                nav_apply(state, event->nav);
                 break;
             case UI_FRAME_EVENT_KEY_UP:
                 break;
@@ -400,7 +425,8 @@ static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame) {
     state->scale = scale > 0.0f ? scale : 1.0f;
 
     if (frame->pointers_cancelled) ui_pointer_cancel();
-    events_apply(frame);
+    events_apply(state, frame);
+    ui_nav_scroll_set(frame->nav_scroll);
     UI_INPUT input = {.delta_time = frame->delta_time};
     for (u32 i = 0; i < frame->pointer_count && i < UI_MAX_POINTERS; ++i) {
         input.pointers[i] = frame->pointers[i];
@@ -416,12 +442,16 @@ static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame) {
     ui_safe_area_set((UI_EDGES){frame->safe_left / state->scale, frame->safe_top / state->scale, frame->safe_right / state->scale, frame->safe_bottom / state->scale});
     if (state->html_enabled) {
         // DOM events since the last frame: clicks, focus, what was typed into <input>s.
+#ifdef YPLATFORM_WEB
+        if (frame->nav_scroll.x != 0.0f || frame->nav_scroll.y != 0.0f) ui_dom_nav_scroll(frame->nav_scroll.x * frame->delta_time, frame->nav_scroll.y * frame->delta_time);
+#endif
         ui_html_events_apply(&state->html, state->html_events);
 #ifdef YPLATFORM_WEB
         ui_pointer_external_set(ui_dom_wants_pointer() != 0);
 #endif
     }
     ui_begin_frame(state->width / state->scale, state->height / state->scale);
+    if (ui_nav_ended()) shared.host->nav_end();
     state->frame_open = true;
 }
 
@@ -484,6 +514,10 @@ static u32 plugin_wants(UI_PLUGIN* self) {
     if (ui_wants_pointer()) wants |= UI_WANT_POINTER;
     if (ui_wants_keyboard()) wants |= UI_WANT_KEYBOARD;
     else if (ui_has_focusable()) wants |= UI_WANT_TAB;
+    if (ui_has_focusable()) wants |= UI_WANT_NAV;
+#ifdef YPLATFORM_WEB
+    if (current->html_enabled && ui_dom_has_focusable()) wants |= UI_WANT_NAV;
+#endif
     instance_enter(before);
     return wants;
 }

@@ -392,6 +392,8 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
     UI_BOX* trigger = ui_dropdown_trigger(items[*selected] ? items[*selected] : "", is_open);
     UI_SIGNAL trig_sig = ui_box_signal(trigger);
 
+    // In HTML the click comes with the key that made it.
+    const b8 from_keyboard = trig_sig.clicked && (trig_sig.activated || ui_box_key_pressed(trigger, UI_KEY_ENTER));
     if (trig_sig.clicked) {
         if (is_open) ui_popup_close();
         else ui_popup_open(popup_id);
@@ -423,8 +425,8 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
             item->style.text_color = g_theme.button_text;
             item->style.font_size = g_theme.font_size;
             ui_box_text_set(item, items[i] ? items[i] : "");
-            if (trig_sig.activated && (i32)i == *selected) {  // opened with the keyboard
-                ui_focus_set(item->id);
+            if (from_keyboard && (i32)i == *selected) {
+                ui_focus_move(item->id);
                 ui_scroll_into_view(item->id);
             }
             if (isig.clicked) {
@@ -452,11 +454,16 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
     if ((u32)*active_tab >= count) *active_tab = (i32)count - 1;
 
     b8 changed = false;
-    UI_BOX* row = ui_box_begin(label, 0);
+    UI_BOX* row = ui_box_begin(label, UI_BOX_FLAG_TABS);
     if (!row) return false;
     row->layout.axis = UI_AXIS_X;
     row->layout.gap = 4.0f;
     row->size[UI_AXIS_X] = UI_GROW(1);
+    const i32 row_step = (ui_box_key_pressed(row, UI_KEY_PAGE_DOWN) && *active_tab + 1 < (i32)count) - (ui_box_key_pressed(row, UI_KEY_PAGE_UP) && *active_tab > 0);
+    if (row_step) {
+        *active_tab += row_step;
+        changed = true;
+    }
 
     for (u32 i = 0; i < count; ++i) {
         ui_push_id_u64(i);
@@ -473,6 +480,7 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
         tab->style.text_color = is_active ? g_theme.button_text : g_theme.text_muted;
         tab->style.font_size = g_theme.font_size;
         ui_box_text_set_n(tab, labels[i], ui_label_display_length(labels[i]));
+        if (row_step && is_active) ui_focus_move(tab->id);
         if (sig.clicked && !is_active) {
             *active_tab = (i32)i;
             changed = true;
@@ -811,7 +819,7 @@ b8 ui_modal_begin(const char* title, b8* open) {
     ui_box_text_set(close_btn, ui_icon(UI_ICON_X, "x"));
     ui_box_end();  // header
 
-    if (csig.clicked) {
+    if (csig.clicked || ui_box_key_pressed(backdrop, UI_KEY_ESCAPE)) {
         *open = false;
         ui_popup_close();
     }

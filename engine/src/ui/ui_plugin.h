@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 4
+#define UI_PLUGIN_API_VERSION 5
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -49,8 +49,29 @@ typedef enum E_UI_FRAME_EVENT_TYPE {
     UI_FRAME_EVENT_KEY_DOWN,  // key, modifiers; repeats come as more of these
     UI_FRAME_EVENT_KEY_UP,    // key, modifiers
     UI_FRAME_EVENT_CHAR,      // codepoint
-    UI_FRAME_EVENT_PASTE      // text, text_length: the answer to clipboard_request
+    UI_FRAME_EVENT_PASTE,     // text, text_length: the answer to clipboard_request
+    UI_FRAME_EVENT_NAV        // nav, repeat: only for the UI that a gamepad navigates
 } E_UI_FRAME_EVENT_TYPE;
+
+// Moving around in a UI without a pointer: with a gamepad, or a remote control.
+typedef enum E_UI_NAV_ACTION {
+    UI_NAV_NONE = 0,
+    UI_NAV_NEXT,
+    UI_NAV_PREV,
+    UI_NAV_UP,
+    UI_NAV_DOWN,
+    UI_NAV_LEFT,
+    UI_NAV_RIGHT,
+    UI_NAV_ACTIVATE,  // presses what has focus
+    UI_NAV_CANCEL,    // goes back: closes a menu, or gives the gamepad back to the game (UI_HOST_API.nav_end)
+    UI_NAV_DECREASE,  // the value of what has focus; the tab before if it has no value
+    UI_NAV_INCREASE,  // the same upwards, or the next tab
+    UI_NAV_TAB_PREV,  // of the tabs around the focus
+    UI_NAV_TAB_NEXT,
+    UI_NAV_MENU,      // the context menu of what has focus
+    UI_NAV_BEGIN,     // from the host: this UI has the gamepad now, so something in it should show focus
+    UI_NAV_END        // from the host: it no longer has it
+} E_UI_NAV_ACTION;
 
 typedef struct UI_FRAME_EVENT {
     E_UI_FRAME_EVENT_TYPE type;
@@ -58,6 +79,7 @@ typedef struct UI_FRAME_EVENT {
     b8 repeat;
     u32 modifiers;  // E_UI_FRAME_MODIFIER
     u32 codepoint;
+    E_UI_NAV_ACTION nav;
     const char* text;  // UTF-8, valid during frame_begin
     u32 text_length;   // bytes
 } UI_FRAME_EVENT;
@@ -79,6 +101,8 @@ typedef struct UI_FRAME_INPUT {
     // comes as UI_FRAME_EVENT_CHARs. Only for the UI that has the keyboard.
     const char* composition;  // UTF-8, valid during frame_begin
     u32 composition_length, composition_cursor;  // bytes
+    // The stick that scrolls around the focus, -1..1, right and up positive. Only for the UI that a gamepad navigates.
+    Vector2 nav_scroll;
     f32 delta_time;     // seconds
     // The same for all UIs of one frame, and never 0 from the host. Several instances of a plugin that share
     // something, such as a glyph atlas, may only throw it away when this changes.
@@ -218,6 +242,8 @@ typedef struct UI_HOST_API {
     // Something other than typing moved the caret, changed the text or went to another field: drops what is being
     // composed. To keep that, insert it first. Also brings back a keyboard that the user closed.
     void (*text_input_cancel)(void);
+    // UI_NAV_CANCEL came and there was nothing to go back from: the game gets the gamepad.
+    void (*nav_end)(void);
 } UI_HOST_API;
 //END Host services
 
@@ -262,7 +288,8 @@ typedef struct UI_COMMON_WIDGETS {
 typedef enum E_UI_WANT {
     UI_WANT_POINTER = 0x01,   // the pointer is over this UI, or dragging from it: the game should ignore it
     UI_WANT_KEYBOARD = 0x02,  // something here has keyboard focus: typing belongs to it
-    UI_WANT_TAB = 0x04        // nothing has focus, but Tab can give it to something here
+    UI_WANT_TAB = 0x04,       // nothing has focus, but Tab can give it to something here
+    UI_WANT_NAV = 0x08        // there is something a gamepad can move to, focused or not
 } E_UI_WANT;
 
 // Filled by the plugin's entry point: <name>_create(UI_PLUGIN*). Functions marked optional may be 0.

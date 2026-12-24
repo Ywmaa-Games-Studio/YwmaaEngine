@@ -408,7 +408,7 @@ static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI
 
 static void draw_focus_ring(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, Color color, UI_RECT scissor) {
     if (box->role == UI_ROLE_TEXT_INPUT || box->focus_t <= 0.01f) return;
-    if (!(box->flags & UI_BOX_FLAG_FOCUSABLE)) return;
+    if (!(box->flags & (UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y))) return;
     if (color.a <= 0.0f) color = (Color){{{0.43f, 0.66f, 1.0f, 1.0f}}};
     color.a *= box->focus_t;
     f32 outset = 2.0f * scale;

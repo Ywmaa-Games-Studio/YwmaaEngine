@@ -50,7 +50,8 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_SELECTABLE = 0x4000,   // UI_ROLE_TEXT: can be selected and copied
     UI_BOX_FLAG_WINDOW = 0x8000,       // a floating box that comes in front when it is pressed; set by ui_window_register
     UI_BOX_FLAG_TOPMOST = 0x10000,     // a floating child of the root above windows and popups. Unlike OVERLAY, it gets the pointer
-    UI_BOX_FLAG_PASS_THROUGH = 0x20000 // the pointer goes through it, but not through its children
+    UI_BOX_FLAG_PASS_THROUGH = 0x20000, // the pointer goes through it, but not through its children
+    UI_BOX_FLAG_TABS = 0x40000         // a row of tabs: gets UI_KEY_PAGE_UP and PAGE_DOWN when a gamepad changes the tab
 } E_UI_BOX_FLAGS;
 
 typedef enum E_UI_AXIS {
@@ -270,19 +271,6 @@ typedef enum E_UI_KEY {
     UI_KEY_Y,  // redo
     UI_KEY_MENU  // the Menu key or Shift+F10: opens the focused box's context menu
 } E_UI_KEY;
-
-// High-level focus navigation actions (keyboard, gamepad, or remote control).
-typedef enum E_UI_NAV_ACTION {
-    UI_NAV_NONE = 0,
-    UI_NAV_NEXT,
-    UI_NAV_PREV,
-    UI_NAV_UP,
-    UI_NAV_DOWN,
-    UI_NAV_LEFT,
-    UI_NAV_RIGHT,
-    UI_NAV_ACTIVATE,
-    UI_NAV_CANCEL
-} E_UI_NAV_ACTION;
 
 typedef enum E_UI_MODIFIERS {
     UI_MODIFIER_SHIFT = 0x01,

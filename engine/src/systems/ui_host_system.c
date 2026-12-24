@@ -13,6 +13,7 @@
 #include "renderer/views/render_view_ui.h"
 #include "renderer/views/render_view_ui_panels.h"
 #include "systems/resource_system.h"
+#include "ui/ui_gamepad.h"
 #include "ui/ui_world_panel.h"
 
 #include <stdint.h>
@@ -48,6 +49,7 @@ typedef struct UI_HOST_SYSTEM_STATE {
     UI_TEXT_INPUT_REQUEST text_input;  // of this frame
     b8 has_text_input, text_input_cancelled;
     b8 xr_trigger_down[XR_HAND_COUNT];
+    UI_GAMEPAD gamepad;
 } UI_HOST_SYSTEM_STATE;
 
 static UI_HOST_SYSTEM_STATE* state_ptr = 0;
@@ -494,6 +496,7 @@ void ui_host_system_shutdown(void* memory) {
     for (u32 i = 0; i < sizeof(listened_events) / sizeof(listened_events[0]); ++i) event_unregister(listened_events[i], state, on_event);
     input_keymaps_suspend(false);
     input_pointer_suspend(false);
+    input_gamepads_suspend(false);
     ui_host_destroy(&state->host);
     api_free(state->paste);
     state_ptr = 0;
@@ -566,6 +569,16 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
 
     UI_POINTER pointers[INPUT_MAX_TOUCHES + 1];
     UI_FRAME_INPUT input = {0};
+    input.delta_time = p_frame_data ? p_frame_data->delta_time : 0.0f;
+    // Also while the game has the gamepads, so that a button it was held for doesn't do something in a UI that opens.
+    UI_FRAME_EVENT nav_events[UI_GAMEPAD_MAX_EVENTS];
+    const u32 nav_count = ui_gamepad_update(&state->gamepad, input.delta_time, nav_events, &input.nav_scroll);
+    for (u32 i = 0; i < nav_count && ui_host_wants_gamepad(); ++i) {
+        UI_FRAME_EVENT* event = event_push(state, UI_FRAME_EVENT_NAV);
+        if (!event) break;
+        event->nav = nav_events[i].nav;
+        event->repeat = nav_events[i].repeat;
+    }
     input.pointers = pointers;
     input.pointer_count = pointers_collect(state, pointers);
     input.events = state->events;
@@ -582,7 +595,6 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     if (!input_get_composition(&input.composition, &input.composition_length, &selection_start, &input.composition_cursor)) {
         input.composition_length = input.composition_cursor = 0;
     }
-    input.delta_time = p_frame_data ? p_frame_data->delta_time : 0.0f;
     ui_host_set_current(&state->host);
     rays_collect(state, input.delta_time);
     state->shown_event_count = state->event_count;
@@ -611,6 +623,8 @@ void ui_host_system_end_frame(void) {
     input_keymaps_suspend(ui_host_wants_keyboard());
     // Presses and the wheel over the UI don't trigger game actions.
     input_pointer_suspend(ui_host_wants_pointer());
+    // The buttons that move around in a UI don't, either.
+    input_gamepads_suspend(ui_host_wants_gamepad());
 }
 
 void ui_host_system_on_resized(u16 width, u16 height) {

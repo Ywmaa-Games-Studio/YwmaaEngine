@@ -730,7 +730,10 @@ static int input_queue_callback(int fd, int events, void* data) {
     AInputQueue* queue = (AInputQueue*)data;
     AInputEvent* event = 0;
     while (AInputQueue_getEvent(queue, &event) >= 0) {
-        if (AInputQueue_preDispatchEvent(queue, event)) {
+        // Not a gamepad's buttons: some on-screen keyboards keep them while they are open.
+        b8 is_for_input_method = AInputEvent_getType(event) != AINPUT_EVENT_TYPE_KEY ||
+                                 !platform_android_gamepad_takes_key(AInputEvent_getDeviceId(event), AKeyEvent_getKeyCode(event));
+        if (is_for_input_method && AInputQueue_preDispatchEvent(queue, event)) {
             continue;
         }
         AInputQueue_finishEvent(queue, event, buffer_input_event(event));

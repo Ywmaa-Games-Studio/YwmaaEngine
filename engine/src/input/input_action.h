@@ -228,8 +228,8 @@ YAPI b8 input_action_set_pop(INPUT_ACTION_MAP* map);
  *
  * - Of two bindings with the same key, the one with more held modifiers wins: Ctrl+S doesn't
  *   also trigger S.
- * - Keys do nothing while input_keymaps_suspend is on, and mouse buttons and the wheel while
- *   input_pointer_suspend is.
+ * - Keys do nothing while input_keymaps_suspend is on, gamepads while input_gamepads_suspend is, and
+ *   mouse buttons and the wheel while input_pointer_suspend is.
  */
 YAPI void input_action_map_update(INPUT_ACTION_MAP* map, INPUT_ACTION_SNAPSHOT* snapshot);
 

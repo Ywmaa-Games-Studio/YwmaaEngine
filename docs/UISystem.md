@@ -70,6 +70,7 @@ This UI is the library `ywmaa_ui`. Its files are in `ywmaa_ui/src/ui/`, and are 
 engine/src/ui/          always in the engine
   ui_plugin.h         what a UI plugin provides, and what the host offers it
   ui_host.{h,c}       runs the plugins in layers, hands out input
+  ui_gamepad.{h,c}    gamepad buttons to navigation events
   gui.{h,c}           common widgets, built by any plugin
   ui_world_panel.{h,c} panels in the 3D world
 engine/src/systems/ui_host_system.{h,c}   connects the host to the engine
@@ -309,7 +310,28 @@ typedef struct UI_POINTER {
 - Pen pressure, tilt and eraser are not in it yet: pen data still goes around the UI through `INPUT_PEN_SAMPLE`.
 
 - UI units are CSS pixels on web, and logical pixels times a scale factor on native.
-- Focus moves with Tab and arrow keys, and with a gamepad after step 15.1. RENDERED panels need this in the core; HTML panels get Tab from the browser.
+- Focus moves with Tab, and with a gamepad. RENDERED panels do this in the core; HTML panels get Tab from the browser.
+
+### Gamepads
+
+A gamepad belongs to the game until the game hands it to a UI: `ui_host_nav_begin(name)`, or `ui_host_nav_next()`, which goes from the game to the topmost UI, then the next one, then back to the game. The testbed does that with the Back button.
+
+| Control | Does |
+|---|---|
+| Directional pad, left stick | moves the focus to the nearest widget that way; left and right change a slider |
+| South (A) | presses, opens, starts typing in a text field |
+| East (B) | goes back: ends typing, closes the menu or modal, then gives the gamepad back to the game |
+| North (Y) | context menu |
+| Triggers | change a slider or number, otherwise the tab |
+| Shoulders | previous and next tab |
+| Right stick | scrolls the area around the focus |
+
+- **Only one side gets it.** `engine/src/ui/ui_gamepad.c` turns buttons into `UI_FRAME_EVENT_NAV` events for one UI, and meanwhile `input_gamepads_suspend` keeps the game's actions from seeing them. The button that left the UI has to be released before it counts for the game. Direct reads (`input_is_gamepad_button_just_pressed`) still work, so ask `ui_host_wants_gamepad()` first.
+- **It also ends** when a press lands elsewhere, or when the UI has nothing that can have focus (`UI_WANT_NAV`).
+- **HTML:** `web/ui_dom.js` moves the page's own focus by the same rules as `ui_core.c`. Change both together.
+- **Dear ImGui** gets its own gamepad keys. Shoulders switch windows there, and triggers work only on a slider that was pressed first.
+- **Focus follows a place, not only an ID:** if the focused widget disappears, the nearest one takes over. Coming back starts where the player left.
+- **Not reached:** panels in the world, and on web the panels the engine draws while an HTML panel has something to focus. Shoulders don't switch docked tabs.
 
 ### Panels in the world
 
@@ -463,7 +485,7 @@ gui_window_end();
 - **No UI costs nothing:** with no plugins, the host does no work per frame. The "ui" render view still exists, because it also draws the game's own quads, such as a logo.
 - **Order:** plugins have a layer order. Drawing goes from bottom to top, and input from top to bottom. When the pointer is over a UI, the ones below it get none. A press stays with the UI it started in until release, and no other UI sees it. A press on no UI is the game's, and no UI sees it.
 - **Keyboard:** only one UI has keyboard focus at a time. Taking it in one clears it in the others, and so does a press anywhere else.
-- **Game input:** the game and keymaps ask the host (`ui_host_wants_pointer`, `ui_host_wants_keyboard`), never one particular UI.
+- **Game input:** the game and keymaps ask the host (`ui_host_wants_pointer`, `ui_host_wants_keyboard`, `ui_host_wants_gamepad`), never one particular UI.
 - **Several instances:** a plugin can run once on the screen and in any number of panels. Its functions build into the instance whose `frame_begin` was called last. Entry points are named after the plugin (`ywmaa_ui_create`), because web builds link everything into one program.
 - **HTML stays inside this UI's plugin.** It is one of its two backends, not a separate UI system.
 
@@ -559,12 +581,7 @@ All four steps are done and work in a simulator. In a headset, these are open:
 - **Done when:** it runs there, with frame time and memory use written down here.
 
 ### M15: Reach
-**Milestone done when:** the testbed's settings can be used with only a gamepad, and with a screen reader on web.
-
-#### 15.1 Gamepad focus
-- **Scope:** directional pad and stick move the focus, a button activates, another goes back, triggers change values or tabs. `ui_nav_action` exists, but nothing calls it. Gamepads work on Linux, web and Android (`input_is_gamepad_button_just_pressed`), and never arrive as arrow keys; other platforms come with [roadmap-input.md](roadmap-input.md). The plugin interface needs navigation events, so that ImGui gets them too, and the game must not see the buttons a UI used. In HTML the page's own focus has to move.
-- **Files:** `ui_plugin.h`, `ui_host.{h,c}`, `ui_host_system.c`, `ui_core.c`, `imgui_ui_plugin_main.c`, `web/ui_dom.js`.
-- **Done when:** the testbed's settings, with dropdown, slider, tabs and scroll area, can be used with only a gamepad, on both backends.
+**Milestone done when:** the testbed's settings can be used with only a gamepad (done, step 15.1), and with a screen reader on web.
 
 #### 15.2 Screen readers on web
 - **Scope:** `aria_label` isn't sent to the page at all today. Send it, with roles and states for tabs, trees, tables, menus, switches and custom canvases, and announce toasts.

@@ -195,6 +195,7 @@ input_gamepad_rumble(0, 0.5f, 0.2f, 0.3f);  // heavy motor, light motor, seconds
 - Buttons are named by position, because labels differ: south is A on Xbox, Cross on PlayStation and B on Nintendo. `input_gamepad_info` gives the vendor, to show the right label.
 - Sticks go from -1 to 1 with up positive, triggers from 0 to 1. Direct reads have no dead zone; bindings do.
 - `EVENT_CODE_GAMEPAD_CONNECTED` and `EVENT_CODE_GAMEPAD_DISCONNECTED` tell when one comes or goes. Unplugging releases its buttons.
+- `input_gamepads_suspend(true)` keeps gamepad bindings from triggering actions. The UI host uses it while a player works a UI with the gamepad (see [UISystem.md](UISystem.md), section 7). Direct reads still work.
 - **Linux:** read from `/dev/input`, so the user needs access to the device. Desktops normally grant it.
 - **Android:** its directional pad and Back button don't also press keyboard keys. One it has no layout for can have X and Y swapped.
 - **Web:** a gamepad shows up only after one of its buttons is pressed on the page. Ones the browser has no standard layout for are ignored.

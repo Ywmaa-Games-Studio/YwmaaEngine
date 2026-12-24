@@ -30,15 +30,21 @@ Module['uiDom'] = (function () {
           EVENT_EXTRA_CLICK = 13, EVENT_CONTEXT_MENU = 14, EVENT_STEP = 15, EVENT_PRESS = 16, EVENT_HOVER = 17, EVENT_KEY = 18,
           EVENT_POPUP_CANCEL = 19, EVENT_RELEASE = 20;
     // E_UI_KEY
-    const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 3, ArrowDown: 4 }, KEY_ENTER = 9;
+    const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 3, ArrowDown: 4 }, KEY_ENTER = 9, KEY_ESCAPE = 10, KEY_PAGE_UP = 13, KEY_PAGE_DOWN = 14;
+    // E_UI_NAV_ACTION
+    const NAV_NEXT = 1, NAV_PREV = 2, NAV_UP = 3, NAV_DOWN = 4, NAV_LEFT = 5, NAV_RIGHT = 6, NAV_ACTIVATE = 7, NAV_CANCEL = 8,
+          NAV_DECREASE = 9, NAV_INCREASE = 10, NAV_TAB_PREV = 11, NAV_TAB_NEXT = 12, NAV_MENU = 13, NAV_BEGIN = 14, NAV_END = 15;
     // E_UI_EXTRA_CLICK
     const EXTRA_RIGHT = 0, EXTRA_MIDDLE = 1, EXTRA_DOUBLE = 2;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200, FLAG_CONTEXT_MENU = 0x800, FLAG_READ_ONLY = 0x2000, FLAG_WINDOW = 0x8000;
+    const FLAG_TABS = 0x01;  // UI_HTML_FLAG_TABS
     // E_UI_FLOAT_ANCHOR, in the flags from this bit up (UI_HTML_FLAGS_ANCHOR_SHIFT)
     const ANCHOR_SHIFT = 16, ANCHOR_BELOW = 1, ANCHOR_WINDOW = 2, ANCHOR_BESIDE = 3;
     // E_UI_ROLE
     const ROLE_TEXT = 1, ROLE_BUTTON = 2, ROLE_CHECKBOX = 3, ROLE_SLIDER = 4, ROLE_TEXT_INPUT = 5, ROLE_IMAGE = 6, ROLE_CUSTOM = 7, ROLE_VIEWPORT = 8;
+
+    const FOCUSABLE = 'button:not([disabled]):not([tabindex="-1"]),input:not([disabled]):not([tabindex="-1"]),textarea:not([disabled]):not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])';
 
     const nodes = [];  // handle -> element
     const decoder = new TextDecoder();
@@ -72,6 +78,8 @@ Module['uiDom'] = (function () {
 .ui-box:focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: 2px; }
 .ui-input { cursor: text; user-select: text; -webkit-user-select: text; line-height: 1.5; transition: border-color 120ms ease, background-color 120ms ease; }
 .ui-input:focus-visible { outline: none; }
+/* The browser doesn't count a gamepad as a keyboard. */
+#ui-root.ui-nav :focus { outline: 2px solid var(--ui-focus-ring); outline-offset: 2px; }
 .ui-link { cursor: pointer; }
 .ui-link:focus-visible { outline: 2px solid var(--ui-focus-ring); }
 .ui-number:not(:focus) { cursor: ew-resize; touch-action: pan-y; }
@@ -452,6 +460,266 @@ Module['uiDom'] = (function () {
             pushFloatEvent(EVENT_STEP, el._uiHandle, e.key === 'ArrowUp' ? 1 : -1);
         }
     }
+
+    //START Gamepad: moves the page's own focus, by the same rules as ui_core.c does for what the engine draws
+    const NAV_SCROLL_STEP = 48, NAV_SCROLL_SPEED = 900;  // pixels; pixels per second
+    let navActive = false;
+    let navLast = null;          // what had focus when it was last active
+    let navTyping = null;        // the text input that was activated: the directional pad moves its caret
+    let navRect = null;          // where the focus was last
+
+    function navShown(el) {
+        if (!el.getClientRects().length) return false;
+        return getComputedStyle(el).visibility !== 'hidden';
+    }
+
+    function canScroll(el, sideways) {
+        const overflow = getComputedStyle(el)[sideways ? 'overflowX' : 'overflowY'];
+        if (overflow !== 'auto' && overflow !== 'scroll') return false;
+        return sideways ? el.scrollWidth > el.clientWidth + 1 : el.scrollHeight > el.clientHeight + 1;
+    }
+
+    // Scrolls and holds nothing to focus, so it gets focus itself.
+    function isScrollTarget(el) {
+        return !el.matches('input,textarea') && !el.querySelector(FOCUSABLE) && (canScroll(el, false) || canScroll(el, true));
+    }
+
+    // What focus can't leave: the open menu, or the modal.
+    function navScope() {
+        if (placed.size) return [...placed].pop();
+        const modals = root.querySelectorAll('[data-ui-modal="1"]');
+        return modals.length ? modals[modals.length - 1] : root;
+    }
+
+    function navTargets(scope) {
+        const targets = [...scope.querySelectorAll(FOCUSABLE)];
+        for (const el of observed) {  // everything that scrolls is among them
+            if (scope.contains(el) && !el.matches(FOCUSABLE) && isScrollTarget(el)) targets.push(el);
+        }
+        return targets.filter(navShown);
+    }
+
+    function navFocus(el) {
+        if (!el) return;
+        if (!el.matches(FOCUSABLE)) el.tabIndex = -1;  // or it can't have focus
+        el.focus({ preventScroll: true });
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        navRect = el.getBoundingClientRect();
+    }
+
+    // What is scrolled away counts as being at the edge of the box it scrolls in, seen from outside of that.
+    function navRectOf(el, from) {
+        let { left, top, right, bottom } = el.getBoundingClientRect();
+        const clamp = (v, min, max) => Math.max(min, Math.min(v, max));
+        for (let p = el.parentElement; p && p !== root && !(from && p.contains(from)); p = p.parentElement) {
+            if (!canScroll(p, false) && !canScroll(p, true)) continue;
+            const r = p.getBoundingClientRect();
+            left = clamp(left, r.left, r.right); right = clamp(right, r.left, r.right);
+            top = clamp(top, r.top, r.bottom); bottom = clamp(bottom, r.top, r.bottom);
+        }
+        return { left, top, right, bottom };
+    }
+
+    const rangeGap = (a0, a1, b0, b1) => Math.max(0, b0 - a1, a0 - b1);
+    const centerDistance = (a0, a1, b0, b1) => Math.abs((a0 + a1) - (b0 + b1)) / 2;
+    const SEARCH_NEAR = 0, SEARCH_ANYWHERE = 1, SEARCH_OVERLAP = 2;
+
+    function navPanel(el) {
+        while (el.parentElement && el.parentElement !== root) el = el.parentElement;
+        return el;
+    }
+
+    function navFind(from, targets, sideways, forward, search) {
+        const a = from.getBoundingClientRect();
+        let best = null, bestScore = Infinity;
+        for (const el of targets) {
+            if (el === from || el.contains(from)) continue;
+            const b = navRectOf(el, from);
+            const a0 = sideways ? a.left : a.top, a1 = sideways ? a.right : a.bottom;
+            const b0 = sideways ? b.left : b.top, b1 = sideways ? b.right : b.bottom;
+            let along;
+            if (search === SEARCH_OVERLAP) {
+                along = (b0 + b1 - a0 - a1) / 2 * (forward ? 1 : -1);
+                if (along <= 0.5) continue;
+            } else {
+                along = forward ? b0 - a1 : a0 - b1;
+                if (along < -1) continue;
+            }
+            const aside = sideways ? rangeGap(a.top, a.bottom, b.top, b.bottom) : rangeGap(a.left, a.right, b.left, b.right);
+            // To the left and right only in the same row, or to another panel.
+            if (sideways && aside > 0 && (search === SEARCH_NEAR || navPanel(el) === navPanel(from))) continue;
+            if (search === SEARCH_OVERLAP && (rangeGap(a.left, a.right, b.left, b.right) > 0 || rangeGap(a.top, a.bottom, b.top, b.bottom) > 0)) continue;
+            const offCenter = sideways ? centerDistance(a.top, a.bottom, b.top, b.bottom) : centerDistance(a.left, a.right, b.left, b.right);
+            // Up and down go through every row, also one that is short and to the side of this element.
+            const penalty = !sideways && search === SEARCH_NEAR ? Math.min(aside * 2.5, 24) : aside * 2.5;
+            const score = Math.max(0, along) + penalty + offCenter * 0.05;
+            if (score < bestScore) { bestScore = score; best = el; }
+        }
+        return best;
+    }
+
+    function navMove(from, sideways, forward) {
+        const scope = navScope(), targets = navTargets(scope);
+        if (!targets.length) return;
+        if (!from || !scope.contains(from)) {
+            navFocus(forward ? targets[0] : targets[targets.length - 1]);
+            return;
+        }
+        if (!from.matches(FOCUSABLE) && canScroll(from, sideways)) {
+            const property = sideways ? 'scrollLeft' : 'scrollTop', before = from[property];
+            from[property] += forward ? NAV_SCROLL_STEP : -NAV_SCROLL_STEP;
+            if (Math.abs(from[property] - before) > 0.5) return;
+        }
+        // First in the box it scrolls in, then in the one around that, and so on.
+        let next = null;
+        for (let p = from.parentElement; p && p !== scope && p !== root && !next; p = p.parentElement) {
+            if (p.parentElement !== root && !canScroll(p, false) && !canScroll(p, true)) continue;
+            next = navFind(from, targets.filter((el) => p.contains(el)), sideways, forward, SEARCH_NEAR);
+        }
+        navFocus(next || navFind(from, targets, sideways, forward, SEARCH_ANYWHERE) || navFind(from, targets, sideways, forward, SEARCH_OVERLAP));
+    }
+
+    // The nearest one takes over when what had focus is gone: a button whose label changed is another element.
+    function navFocusKeep() {
+        if (!navActive) return;
+        const active = document.activeElement, scope = navScope();
+        if (active !== document.body && root.contains(active)) {
+            navRect = active.getBoundingClientRect();
+            return;
+        }
+        if (active !== document.body && active !== document.documentElement && active !== Module['canvas']) return;  // the page's own
+        const a = navRect || { left: 0, top: 0, right: 0, bottom: 0 };
+        let best = null, bestScore = Infinity;
+        for (const el of navTargets(scope)) {
+            const b = navRectOf(el, null);
+            const score = rangeGap(a.left, a.right, b.left, b.right) + rangeGap(a.top, a.bottom, b.top, b.bottom) +
+                          (centerDistance(a.left, a.right, b.left, b.right) + centerDistance(a.top, a.bottom, b.top, b.bottom)) * 0.05;
+            if (score < bestScore) { bestScore = score; best = el; }
+        }
+        navFocus(best);
+    }
+
+    // For what the key handlers above, or the browser, do already.
+    function navKey(el, key) {
+        el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    }
+
+    function navSlider(el, forward) {
+        const min = parseFloat(el.min) || 0, max = parseFloat(el.max) || 0;
+        el.value = String(Math.max(min, Math.min(max, parseFloat(el.value) + (max - min) * (forward ? 0.05 : -0.05))));
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    function navTabs(from, forward) {
+        for (let p = from; p && p !== root; p = p.parentElement) {
+            const tabs = p.dataset.uiTabs ? p : [...p.children].find((child) => child.dataset.uiTabs);
+            if (tabs) {
+                pushKey(tabs, forward ? KEY_PAGE_DOWN : KEY_PAGE_UP);
+                return;
+            }
+            if (p.dataset.uiPopup || p.dataset.uiModal) return;
+        }
+    }
+
+    function navCaret(el, action) {
+        const at = el.selectionStart, end = el.value.length;
+        const next = action === NAV_LEFT ? at - 1 : action === NAV_RIGHT ? at + 1 : action === NAV_UP ? 0 : end;
+        el.setSelectionRange(Math.max(0, Math.min(next, end)), Math.max(0, Math.min(next, end)));
+    }
+
+    function navEnd() {
+        if (!navActive) return;
+        navActive = false;
+        navTyping = null;
+        root.classList.remove('ui-nav');
+        if (root.contains(document.activeElement)) {
+            navLast = document.activeElement;
+            navLast.blur();
+        }
+    }
+
+    // Returns false when there was nothing to go back from.
+    function nav(action) {
+        ensureRoot();
+        const from = root.contains(document.activeElement) ? document.activeElement : null;
+        const isText = !!from && (from.tagName === 'TEXTAREA' || (from.tagName === 'INPUT' && from.type === 'text'));
+        const isSlider = !!from && from.tagName === 'INPUT' && from.type === 'range';
+        const sideways = action === NAV_LEFT || action === NAV_RIGHT, forward = action === NAV_DOWN || action === NAV_RIGHT;
+        if (navTyping !== from) navTyping = null;
+        switch (action) {
+            case NAV_BEGIN:
+                navActive = true;
+                root.classList.add('ui-nav');
+                if (!from) navFocus(navLast && navLast.isConnected && navScope().contains(navLast) && navShown(navLast) ? navLast : navTargets(navScope())[0]);
+                break;
+            case NAV_END:
+                navEnd();
+                break;
+            case NAV_NEXT:
+            case NAV_PREV: {
+                const targets = navTargets(navScope()), step = action === NAV_NEXT ? 1 : -1, at = targets.indexOf(from);
+                if (targets.length) navFocus(targets[at < 0 ? 0 : (at + step + targets.length) % targets.length]);
+                break;
+            }
+            case NAV_UP:
+            case NAV_DOWN:
+            case NAV_LEFT:
+            case NAV_RIGHT: {
+                const key = { [NAV_UP]: 'ArrowUp', [NAV_DOWN]: 'ArrowDown', [NAV_LEFT]: 'ArrowLeft', [NAV_RIGHT]: 'ArrowRight' }[action];
+                if (navTyping) navCaret(from, action);
+                else if (placed.size && from) navKey(from, key);  // moves between the items, opens and closes submenus
+                else if (sideways && isSlider) navSlider(from, forward);
+                else navMove(from, sideways, forward);
+                break;
+            }
+            case NAV_ACTIVATE:
+                if (!from) break;
+                if (!isText) {
+                    if (!isSlider) from.click();
+                } else if (placed.size || navTyping) {
+                    navTyping = null;
+                    if (placed.size || from.tagName !== 'TEXTAREA') navKey(from, 'Enter');
+                } else {
+                    navTyping = from;
+                }
+                break;
+            case NAV_CANCEL:
+                if (navTyping) navTyping = null;
+                else if (placed.size) pushEvent(EVENT_POPUP_CANCEL, 0);
+                else if (navScope() !== root) pushKey(navScope(), KEY_ESCAPE);  // the modal closes itself
+                else {
+                    navEnd();
+                    return false;
+                }
+                break;
+            case NAV_DECREASE:
+            case NAV_INCREASE:
+                if (isSlider) navSlider(from, action === NAV_INCREASE);
+                else if (isText && from._uiNumber) navKey(from, action === NAV_INCREASE ? 'ArrowUp' : 'ArrowDown');
+                else navTabs(from, action === NAV_INCREASE);
+                break;
+            case NAV_TAB_PREV:
+            case NAV_TAB_NEXT:
+                navTabs(from, action === NAV_TAB_NEXT);
+                break;
+            case NAV_MENU:
+                if (from) from.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+                break;
+        }
+        return true;
+    }
+
+    // The stick, times the seconds of the frame. Scrolls the first box around the focus that can.
+    function navScroll(x, y) {
+        const from = root && root.contains(document.activeElement) ? document.activeElement : null;
+        let dx = x * NAV_SCROLL_SPEED, dy = -y * NAV_SCROLL_SPEED;
+        for (let p = from; navActive && p && p !== root && (dx || dy); p = p.parentElement) {
+            if (dy && canScroll(p, false)) { p.scrollTop += dy; dy = 0; }
+            if (dx && canScroll(p, true)) { p.scrollLeft += dx; dx = 0; }
+            if (p.dataset.uiPopup) break;
+        }
+    }
+    //END Gamepad
 
     function pushLink(link) {
         const el = link.closest('.ui-text');
@@ -842,6 +1110,7 @@ Module['uiDom'] = (function () {
         if (flags & FLAG_DRAGGABLE) el.dataset.uiDraggable = '1'; else delete el.dataset.uiDraggable;
         if (flags & FLAG_MODAL) el.dataset.uiModal = '1'; else delete el.dataset.uiModal;
         if (flags & FLAG_POPUP) el.dataset.uiPopup = '1'; else delete el.dataset.uiPopup;
+        if (flags & FLAG_TABS) el.dataset.uiTabs = '1'; else delete el.dataset.uiTabs;
         if (flags & FLAG_WINDOW) {
             el.dataset.uiWindow = '1';
             observeRect(el);  // resizing starts from its size
@@ -994,6 +1263,7 @@ Module['uiDom'] = (function () {
             focusNext.focus();
         }
         restoreFocus();
+        navFocusKeep();
     }
 
     const api = {
@@ -1008,9 +1278,11 @@ Module['uiDom'] = (function () {
         // Keyboard focus is on a UI element: the engine should leave keys to the browser.
         hasFocus() { return !!root && root.contains(document.activeElement); },
         wantsPointer() { return pointerOver; },
+        nav,
+        navScroll,
         // Something in the UI can take focus, so Tab should move it.
         hasFocusable() {
-            return !!root && root.querySelector('button:not([disabled]):not([tabindex="-1"]),input:not([disabled]):not([tabindex="-1"]),textarea:not([disabled]):not([tabindex="-1"]),[tabindex]:not([tabindex="-1"])') !== null;
+            return !!root && root.querySelector(FOCUSABLE) !== null;
         },
         stats() { return { flushes: flushCount, elements: nodes.filter(Boolean).length }; },
     };

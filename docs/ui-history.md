@@ -119,6 +119,13 @@ Checked in Monado's simulator, with both UIs:
 - 204 unit tests; builds for Linux, web, Windows and Android (also headset), and without a UI.
 - **Not checked:** a real headset, and typing with its keyboard.
 
+### M15: Reach — in progress
+
+- [x] **15.1 Gamepad focus:** the testbed's settings, with dropdown, slider, tabs and scroll area, work with only a gamepad, drawn by the engine, in HTML and in Dear ImGui. How it works: UISystem.md, section 7. `UI_PLUGIN_API_VERSION` is 5.
+  - **Tried with virtual gamepads:** Linux (Vulkan, and swapping to WebGPU and back from the gamepad), Brave, and an Android 14 phone with its on-screen keyboard. No real gamepad yet.
+  - **Found on the way:** Enter opened a dropdown with a filter and chose an item at once; in HTML a dropdown opened by key started at its first item, not the chosen one; Gboard kept a gamepad's buttons while it was open, so on Android they no longer go to the input method first.
+  - Unit tests: `test/src/ui/ui_nav_tests.c`, and `host_gamepad` in `ui_host_tests.c`.
+
 ## The original problem list
 
 | # | Problem | Now |

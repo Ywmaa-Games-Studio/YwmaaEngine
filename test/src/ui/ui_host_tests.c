@@ -18,6 +18,8 @@ typedef struct FAKE_UI {
     UI_RECT rect;
     b8 focused;
     b8 can_tab;
+    b8 can_nav;
+    b8 goes_back;  // UI_NAV_CANCEL ends it
     b8 pressed;  // on the rectangle
     b8 was_down;
     E_UI_CURSOR cursor;  // while the pointer is on it
@@ -64,6 +66,7 @@ static void fake_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* input) {
     for (u32 i = 0; i < input->event_count && i < 8; ++i) {
         ui->events[i] = input->events[i];
         if (input->events[i].type == UI_FRAME_EVENT_KEY_DOWN && input->events[i].key == KEY_TAB && ui->can_tab) ui->focused = true;
+        if (input->events[i].type == UI_FRAME_EVENT_NAV && input->events[i].nav == UI_NAV_CANCEL && ui->goes_back) ui->host->nav_end();
     }
     b8 down = input->pointer_count && input->pointers[0].buttons;
     b8 over = input->pointer_count && fake_contains(self, input->pointers[0].position);
@@ -93,7 +96,7 @@ static const UI_DRAW_DATA* fake_draw(UI_PLUGIN* self) {
 static u32 fake_wants(UI_PLUGIN* self) {
     FAKE_UI* ui = self->state;
     b8 over = ui->input.pointer_count && fake_contains(self, ui->pointers[0].position);
-    return (over || ui->pressed ? UI_WANT_POINTER : 0) | (ui->focused ? UI_WANT_KEYBOARD : 0) | (ui->can_tab && !ui->focused ? UI_WANT_TAB : 0);
+    return (over || ui->pressed ? UI_WANT_POINTER : 0) | (ui->focused ? UI_WANT_KEYBOARD : 0) | (ui->can_tab && !ui->focused ? UI_WANT_TAB : 0) | (ui->can_nav ? UI_WANT_NAV : 0);
 }
 
 static void fake_keyboard_release(UI_PLUGIN* self) {
@@ -336,6 +339,68 @@ static u8 host_keyboard_focus(void) {
     expect_should_be(1, upper.input.event_count);
     expect_should_be(2, lower.input.event_count);
     expect_to_be_true(lower.focused);
+    host_end();
+    return true;
+}
+
+static void nav_frame(E_UI_NAV_ACTION action) {
+    const UI_FRAME_EVENT event = {.type = UI_FRAME_EVENT_NAV, .nav = action};
+    UI_FRAME_INPUT input = {.events = &event, .event_count = action != UI_NAV_NONE, .nav_scroll = (Vector2){{{0.0f, 0.5f}}}, .width = 800, .height = 600, .scale = 1.0f, .delta_time = 0.016f};
+    ui_host_frame_begin(&input);
+    ui_host_frame_end(1.0);
+}
+
+static u8 host_gamepad(void) {
+    host_begin();
+    expect_to_be_true(add_both());
+    // The game has it until it says otherwise.
+    nav_frame(UI_NAV_DOWN);
+    expect_should_be(0, lower.input.event_count);
+    expect_should_be(0, upper.input.event_count);
+    expect_to_be_false(ui_host_nav_begin(0));  // nothing to focus anywhere
+    lower.can_nav = upper.can_nav = true;
+
+    // Through the UIs from the top, and back to the game.
+    ui_host_nav_next();
+    expect_to_be_true(ui_host_wants_gamepad());
+    nav_frame(UI_NAV_DOWN);
+    expect_should_be(2, upper.input.event_count);
+    expect_should_be(UI_NAV_BEGIN, upper.events[0].nav);
+    expect_should_be(UI_NAV_DOWN, upper.events[1].nav);
+    expect_float_to_be(0.5f, upper.input.nav_scroll.y);
+    expect_should_be(0, lower.input.event_count);
+    expect_float_to_be(0.0f, lower.input.nav_scroll.y);
+    ui_host_nav_next();
+    nav_frame(UI_NAV_UP);
+    expect_should_be(1, upper.input.event_count);
+    expect_should_be(UI_NAV_END, upper.events[0].nav);
+    expect_should_be(2, lower.input.event_count);
+    ui_host_nav_next();
+    expect_to_be_false(ui_host_wants_gamepad());
+
+    // The player goes back.
+    lower.goes_back = true;
+    expect_to_be_true(ui_host_nav_begin("lower"));
+    expect_to_be_true(ui_host_needs_frame(1.0));
+    nav_frame(UI_NAV_NONE);
+    nav_frame(UI_NAV_CANCEL);
+    expect_to_be_false(ui_host_wants_gamepad());
+
+    // A press in the UI keeps it, one elsewhere ends it.
+    expect_to_be_true(ui_host_nav_begin("lower"));
+    frame(10.0f, false);
+    frame(10.0f, true);
+    frame(10.0f, false);
+    expect_to_be_true(ui_host_wants_gamepad());
+    frame(500.0f, true);
+    expect_to_be_false(ui_host_wants_gamepad());
+    frame(500.0f, false);
+
+    // Its last widget is gone.
+    expect_to_be_true(ui_host_nav_begin("upper"));
+    upper.can_nav = false;
+    nav_frame(UI_NAV_NONE);
+    expect_to_be_false(ui_host_wants_gamepad());
     host_end();
     return true;
 }
@@ -700,6 +765,7 @@ void ui_host_register_tests() {
     test_manager_register_test(host_pointer_capture, "UI host: a press stays with the UI it started in");
     test_manager_register_test(host_two_fingers, "UI host: two fingers on two UIs");
     test_manager_register_test(host_keyboard_focus, "UI host: one UI has the keyboard");
+    test_manager_register_test(host_gamepad, "UI host: gamepads go to one UI, or the game");
     test_manager_register_test(host_plugins_and_redraw, "UI host: adding, removing, redraws and GPU rebuilds");
 #ifdef YUI_YWMAA
     test_manager_register_test(core_several_pointers, "UI: several pointers, one at a time");

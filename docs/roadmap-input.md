@@ -50,6 +50,8 @@ Actions, gestures, separate input states, recording and replay are the same code
 - Browsers on computers also offer `navigator.vibrate`, which does nothing there.
 - Android calls Java through the helpers in `platform_android.h`. Input events arrive on their own thread and are copied to the game's.
 - Android sends nothing for what a gamepad does while the app has no focus, so its state is forgotten then.
+- An on-screen keyboard may keep a gamepad's buttons while it is open (Gboard does), so they aren't offered to the input method.
+- Headless Brave sees a gamepad from `/dev/uinput`, but the page needs CDP's `Emulation.setFocusEmulationEnabled` to show its focus.
 - A gamepad without hardware: `adb shell uinput -` takes JSON commands (`register`, `inject`, `delay`) on the phone, `/dev/uinput` does the same on Linux. It is unplugged when the program ends. With a headset connected as well, name the device: `adb -s <serial>`.
 - `bytes_to_codepoint` reads past the end of cut-off UTF-8; check the length first.
 - `nix-shell input_method.nix` starts Fcitx on the current desktop, also with `--run`.
@@ -59,7 +61,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 
 Tests or builds pass, but nobody has used these on the real thing:
 
-- **Gamepads:** any real one. Virtual ones work on Linux and Android 14, with rumble requests reaching them; none was plugged in on the web. Older Android versions use other rumble calls.
+- **Gamepads:** any real one. Virtual ones work on Linux and Android 14, with rumble requests reaching them; on the web, a virtual one works in Brave on Linux. Older Android versions use other rumble calls.
 - **Windows:** every input feature since separate states. It builds; it was never run.
 - **macOS:** the same, and it can't even be built here.
 - **Web:** Safari (pinch), Firefox (pinch), vibration in a phone's browser. A pinch over an HTML panel doesn't reach the engine.

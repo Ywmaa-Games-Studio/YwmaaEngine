@@ -163,6 +163,7 @@ b8 ui_context_menu_begin(const char* label, UI_BOX* target) {
     if (ui_context_menu_requested(target, &point)) {
         ui_popup_open(id);
         context->context_menu_open_point = point;
+        if (context->nav_active) context->menu_focus_id = id;
     }
     return ui_menu_begin(label, context->context_menu_open_point);
 }
@@ -324,7 +325,8 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
     ui_popup_style(popup);
 
     const UI_ID input_id = ui_id_from_label("##filter");
-    if (!ui_box_from_id(input_id)) ui_focus_move(input_id);  // just opened
+    const b8 is_new = !ui_box_from_id(input_id);  // just opened: the key that did it isn't for the items
+    if (is_new) ui_focus_move(input_id);
     u32 typed = ui_text_input("##filter", context->combo_filter, UI_COMBO_FILTER);
     const UI_BOX* input = ui_box_from_id(input_id);
     u32 match_count = 0;
@@ -339,7 +341,7 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
     }
     if (ui_box_key_pressed(input, UI_KEY_DOWN) && *highlight + 1 < match_count) moved = true, ++*highlight;
     if (ui_box_key_pressed(input, UI_KEY_UP) && *highlight > 0) moved = true, --*highlight;
-    i32 chosen = (typed & UI_TEXT_INPUT_SUBMITTED) && *highlight < match_count ? (i32)matches[*highlight] : -1;
+    i32 chosen = !is_new && (typed & UI_TEXT_INPUT_SUBMITTED) && *highlight < match_count ? (i32)matches[*highlight] : -1;
 
     if (match_count) {
         const f32 row = (f32)(i32)(theme->font_size * 1.9f), height = row * (f32)match_count < 260.0f ? row * (f32)match_count + 8.0f : 260.0f;

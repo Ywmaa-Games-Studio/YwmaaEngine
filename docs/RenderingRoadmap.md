@@ -311,8 +311,21 @@ CPU culling is about 5% faster here, so the automatic default (CPU for normal sc
 
 - The skybox and the world share a render pass, and so do tonemapping and the UI (`renderer_renderpass_keep_open()`). The picture is no longer stored and loaded again between them, and the depth buffer is only stored when Hi-Z needs it.
 - The gain is about 1%. Every merged run was faster than every run before, but it is far less than the size of the images suggests.
-- **Bloom costs about 2.2 ms**, more than all of the above, so it is the next thing to make cheaper on phones.
+- **Bloom cost about 2.2 ms**, more than all of the above. It is cheaper now, see the next table.
 - Mali can't time a part of a render pass, so `post` now includes the UI and `ui` is 0. `world` includes the skybox.
+
+**Sponza with quarter-size bloom (2026-12-24, `--es load_scene 1 --es benchmark 600`, alternating order):**
+
+| Path | Runs | Passes | Frame avg / p50 (ms) | GPU total / `post` (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Vulkan, half size, two 9-sample blur passes (before) | 3 | 6 | 36.4 / 36.3 | 35.8 / 3.7 |
+| Vulkan, quarter size, one 4-sample blur pass (now) | 3 | 5 | **35.3 / 35.2** | 35.0 / 2.8 |
+| Vulkan, bloom off | 2 | 3 | 34.5 / 34.4 | 34.4 / 1.8 |
+| WebGPU, before | 2 | 6 | 37.4 / 37.0 | 35.1 / 3.5 |
+| WebGPU, now | 2 | 5 | **35.5 / 35.4** | 34.7 / 2.5 |
+
+- Bloom costs about 0.8 ms instead of 1.9 ms on Vulkan.
+- The glow is as wide as before. Still pictures differ by 0.03% with the default settings and by 0.13% with bloom exaggerated (threshold 0.3, intensity 1.5). Small bright objects in motion were not compared.
 
 **Key Mobile Takeaways (`Mali-G610 MC4`):**
 - **GPU-driven culling + Hi-Z is the default for dense scenes (see Automatic Culling Default):**
@@ -320,7 +333,7 @@ CPU culling is about 5% faster here, so the automatic default (CPU for normal sc
   - At **1M cubes**, Hi-Z occlusion culling delivered a **2.65× FPS jump on Vulkan** (`20.0 → 53.0 FPS`, `world` GPU `42.508 → 10.973 ms` = **3.9×**) and a **3.7× FPS jump on WebGPU** (`19.0 → 70.0 FPS`, `frame avg 37.38 → 14.39 ms`).
 - **Real-world 1M-cube parity:** Without Hi-Z, Vulkan (`20.0 FPS / p50 48.32 ms`) and WebGPU (`19.0 FPS / p50 51.34 ms`) run at nearly identical speed. With Hi-Z on, both run smoothly above 50–70 FPS at `2608×1220`.
 - **Android dynamic swapchain count fix (`761fe7e`):** Mali creates 12 swapchain images initially and 13 on recreate — fixed across `vulkan_swapchain.c`, `vulkan_backend.c`, `render_view_system.c`, and `renderer_frontend.c`.
-- **Open mobile investigation items:** Vulkan's `post` pass reads `2.4–4.5 ms` at `2608×1220` (worth profiling half-res bloom bandwidth on tile-based GPUs).
+- **Open mobile investigation items:** the `shadow` pass takes 11–12 ms in Sponza, a third of the GPU time, and has not been looked into yet.
 
 ### Meta Quest 3S Standalone OpenXR Benchmarks (`Adreno (TM) 740`, stereo 2 × 1680×1760, `ReleaseFast`)
 

@@ -58,6 +58,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
   - `RENDERED`: Engine-drawn batched GPU quads rendered through the active Vulkan or WebGPU backend.
   - `HTML`: Web DOM backend driven by a diffed command buffer (`ui_html.c` + `web/ui_dom.js`) with zero-flush idle frames.
 - **Without the engine:** `zig build ui-library` builds the UI as a static library that also compiles for microcontrollers (Cortex-M7, RISC-V); it hasn't run on one yet.
+- **Fonts inside a program (`zig build ui-font`):** Writes a TrueType or `.fnt` font at one size as a C file, with the characters chosen by sets, ranges or texts and all joined Arabic forms. It is drawn straight from flash, so the program needs no files, no atlas in memory and no `stb_truetype`: the settings panel takes 38 KB of memory instead of 57.
 - **Sizes and memory from the program:** Every size can be set, and all memory can come from one block or the program's own functions. A small settings panel runs in 58 KB without allocating anything after its start, and the UI goes on when memory runs out.
 - **6-pass flexbox-subset layout (`ui_layout.c`):** `FIXED`, `FIT`, and `GROW` sizing, weights, min/max constraints, wrapping, scrolling, floating boxes at any side or in the middle of their parent or the window, explicit popup layering (`UI_BOX_FLAG_POPUP` with z-index tiers), and RTL mirroring.
 - **Shadows and gradients:** Soft shadows on windows, popups or any box, and backgrounds that go from one color to another. The same in HTML, and no extra draw calls.
@@ -75,7 +76,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ### Text, Bidirectional Layout & Editing
 - **International text layout (`ui_text_layout.c`, `ui_arabic.h`):** Arabic contextual letter joining, lam-alef ligatures, combining marks, and a UAX #9 bidi subset with shared runs between layout and rendering.
-- **Fonts (`ui_font.c`):** Several fonts at once, with fallback for missing characters (Arabic, Chinese, Japanese, Korean). Exact glyphs at normal sizes, distance fields at large ones, and pixel fonts from `.fnt` files.
+- **Fonts (`ui_font.c`, `ui_font_files.c`):** Several fonts at once, with fallback for missing characters (Arabic, Chinese, Japanese, Korean). Exact glyphs at normal sizes, distance fields at large ones, and pixel fonts from `.fnt` files.
 - **Rich text:** Colors, sizes, underline, strikethrough and links in one paragraph, text alignment, ellipsis, and labels whose text can be selected.
 - **Full UTF-8 text editing (`ui_text_edit.c`):** One line or many, caret movement, selection by word and paragraph, undo and redo, and multi-platform system clipboard (`platform_clipboard.h`: Linux X11/Wayland, Windows, Android, Web, macOS).
 - **Sharp at any scale:** Follows the display's scale on every platform, and keeps clear of notches on Android and web.
@@ -156,7 +157,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **267 passing tests**, 125 of the UI's run a second time without the engine, covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, skeletal animation and skinning, and the shader preprocessor.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **275 passing tests**, 129 of the UI's run a second time without the engine, covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, skeletal animation and skinning, and the shader preprocessor.
 - **Picture tests (`test/pictures/`, `zig build pictures`):** Compare what all render modes show with each other and with saved pictures, on Vulkan, WebGPU and in both eyes of a simulated headset, also right after something changed.
 - **Testbed application (`testbed_lib/`):**
   - 3D Sponza scene with cubemap skybox, interactive camera, a 1,000,000-cube GPU-driven stress scene (`--cubes=<N>`), and a scene of animated characters (`--characters=<N>`, `--character-model=<name>`).

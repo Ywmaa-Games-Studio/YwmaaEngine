@@ -200,6 +200,13 @@ pub fn build(b: *std.Build) !void {
     const ui_capacities = b.option([]const u8, "ui-capacities", "Only for ui-library: a header with shorter lists, such as ui/ui_capacities_small.h");
     const ui_library = try addUiLibrary(b, io, .static, target, optimize, engine_flags.items, ui_capacities);
     ui_library_step.dependOn(&b.addInstallArtifact(ui_library, .{}).step);
+    // Fonts inside a program: zig build ui-font -- <font> --size 18 --characters latin,arabic --name my_font -o my_font.c
+    const ui_font_step = b.step("ui-font", "Write a font at one size as a C file, for programs without files (-- --help)");
+    const ui_font_run = b.addRunArtifact(try addUiFontTool(b, io));
+    ui_font_run.setCwd(b.path("."));
+    ui_font_run.addPassthruArgs();
+    ui_font_run.has_side_effects = true; // it writes where it is told to
+    ui_font_step.dependOn(&ui_font_run.step);
     if (target.result.os.tag == .freestanding) {
         // Zig has no C library for microcontrollers.
         const c_headers = b.option([]const u8, "c-headers", "Without an operating system: folder with the C library's headers, such as newlib's");
@@ -935,6 +942,8 @@ pub fn build(b: *std.Build) !void {
 
         // The UI's tests again, with its library instead of the engine.
         if (ui_ywmaa) {
+            const test_ui_step = b.step("test-ui", "Run only the UI's tests without the engine, which are part of test");
+            test_step.dependOn(test_ui_step);
             const ui_tests = b.addExecutable(.{
                 .name = "ui_test",
                 .root_module = b.createModule(.{
@@ -951,14 +960,19 @@ pub fn build(b: *std.Build) !void {
             }
             const ui_test_library = if (ui_capacities == null) ui_library else try addUiLibrary(b, io, .static, target, optimize, engine_flags.items, null);
             ui_tests.root_module.linkLibrary(ui_test_library);
-            test_step.dependOn(&b.addRunArtifact(ui_tests).step);
+            test_ui_step.dependOn(&b.addRunArtifact(ui_tests).step);
             // Fails if the library needs something of the engine. A static library is never linked, so nothing else would notice.
             const ui_library_check = try addUiLibrary(b, io, .dynamic, target, optimize, engine_flags.items, null);
-            test_step.dependOn(&ui_library_check.step);
-            try addUiMemoryTest(b, io, test_step, target, optimize);
-            // Again as a 32-bit program, with the memory use of a microcontroller.
-            if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
-                try addUiMemoryTest(b, io, test_step, b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl }), optimize);
+            test_ui_step.dependOn(&ui_library_check.step);
+            const ui_test_font = addUiTestFont(b, try addUiFontTool(b, io));
+            ui_tests.root_module.addCSourceFile(.{ .file = ui_test_font, .flags = ui_test_flags });
+            unit_tests.root_module.addCSourceFile(.{ .file = ui_test_font, .flags = testbed_flags.items });
+            for ([_]bool{ false, true }) |font_in_program| {
+                try addUiMemoryTest(b, io, test_ui_step, target, optimize, if (font_in_program) ui_test_font else null);
+                // Again as a 32-bit program, with the memory use of a microcontroller.
+                if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
+                    try addUiMemoryTest(b, io, test_ui_step, b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl }), optimize, if (font_in_program) ui_test_font else null);
+                }
             }
         }
 
@@ -1027,25 +1041,63 @@ fn addUiLibrary(b: *std.Build, io: std.Io, linkage: std.builtin.LinkMode, target
     return library;
 }
 
+/// Writes a font as a C file: ywmaa_ui/tools/ui_font_tool.c, for this computer.
+fn addUiFontTool(b: *std.Build, io: std.Io) !*std.Build.Step.Compile {
+    const target = b.graph.host;
+    const tool = b.addExecutable(.{
+        .name = "ui_font_tool",
+        .root_module = b.createModule(.{ .target = target, .optimize = .ReleaseSafe, .link_libc = true }),
+    });
+    for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "ywmaa_ui/standalone" }) |path| tool.root_module.addIncludePath(b.path(path));
+    tool.root_module.addCSourceFile(.{ .file = b.path("ywmaa_ui/tools/ui_font_tool.c"), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror" } });
+    tool.root_module.linkLibrary(try addUiLibrary(b, io, .static, target, .ReleaseSafe, &.{"-DYEXPORT"}, null));
+    return tool;
+}
+
+/// The font of the tests: 18 pixels, English and Arabic.
+fn addUiTestFont(b: *std.Build, tool: *std.Build.Step.Compile) std.Build.LazyPath {
+    const run = b.addRunArtifact(tool);
+    run.addFileArg(b.path("assets/fonts/NotoSansArabic-Regular.ttf"));
+    run.addArgs(&.{ "--size", "18", "--characters", "latin,arabic", "--name", "test_font", "-o" });
+    _ = run.captureStdOut(.{}); // only errors are worth reading
+    return run.addOutputFileArg("ui_test_font.c");
+}
+
 /// The UI in little memory (test/ui_standalone/memory.c), with its library for small programs.
-fn addUiMemoryTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) !void {
+/// Without a font it reads a font file. With one it must not contain anything for files.
+fn addUiMemoryTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, font: ?std.Build.LazyPath) !void {
     const small = "ui/ui_capacities_small.h";
     // 32-bit ARM and RISC-V align 8-byte numbers to 8 bytes, x86 only to 4.
     const flags: []const []const u8 = if (target.result.cpu.arch == .x86) &.{ "-DYEXPORT", "-malign-double" } else &.{"-DYEXPORT"};
     const library = try addUiLibrary(b, io, .static, target, optimize, flags, small);
     const memory_test = b.addExecutable(.{
-        .name = b.fmt("ui_memory_test_{s}", .{@tagName(target.result.cpu.arch)}),
-        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+        .name = b.fmt("ui_memory_test_{s}{s}", .{ if (font == null) "" else "font_", @tagName(target.result.cpu.arch) }),
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .strip = false }),
     });
     for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "ywmaa_ui/standalone" }) |path| memory_test.root_module.addIncludePath(b.path(path));
     var test_flags: std.ArrayList([]const u8) = .empty;
     try test_flags.appendSlice(b.allocator, flags[1..]);
     try test_flags.appendSlice(b.allocator, &.{ "-DYIMPORT", "-DUI_CAPACITIES=\"" ++ small ++ "\"" });
+    if (font) |file| {
+        try test_flags.append(b.allocator, "-DUI_TEST_FONT");
+        memory_test.root_module.addCSourceFile(.{ .file = file, .flags = test_flags.items });
+    }
     memory_test.root_module.addCSourceFile(.{ .file = b.path("test/ui_standalone/memory.c"), .flags = test_flags.items });
     memory_test.root_module.linkLibrary(library);
     const run = b.addRunArtifact(memory_test);
-    run.addFileArg(b.path("assets/fonts/NotoSansArabic-Regular.ttf"));
+    if (font == null) run.addFileArg(b.path("assets/fonts/NotoSansArabic-Regular.ttf"));
     test_step.dependOn(&run.step);
+    if (target.result.ofmt != .elf) return;
+    // What the linker took: the readers for font files only if the program adds one.
+    const symbols = b.addExecutable(.{
+        .name = "symbols",
+        .root_module = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true }),
+    });
+    symbols.root_module.addCSourceFile(.{ .file = b.path("test/ui_standalone/symbols.c") });
+    const check = b.addRunArtifact(symbols);
+    check.addArtifactArg(memory_test);
+    check.addArgs(if (font == null) &.{ "+stbtt_", "+ui_fonts_family_add", "+fopen" } else &.{ "+ui_fonts_data_family_add", "-stbtt_", "-ui_fonts_family_add", "-fopen" });
+    test_step.dependOn(&check.step);
 }
 
 /// Adds every .c file under `dir_path`.

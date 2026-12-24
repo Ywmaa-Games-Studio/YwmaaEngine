@@ -3,6 +3,11 @@
 // out. The library is compiled with ui_capacities_small.h.
 //
 //     ui_memory_test <font.ttf>
+//
+// With UI_TEST_FONT the same with a font inside the program (`zig build ui-font`): no files, no stb_truetype (symbols.c
+// checks that), and the panel also in Arabic.
+//
+//     ui_memory_test_font [--picture > panels.pgm]
 
 #include "ui_standalone.h"
 
@@ -71,7 +76,7 @@ static void log_write(E_LOG_LEVEL level, const char* line) {
     if (log_shown) printf("  %s\n", line);
 }
 
-static const char* font_path;
+#ifndef UI_TEST_FONT
 static u8 font_file[1024 * 1024];
 static u64 font_size;
 
@@ -83,6 +88,8 @@ static void* font_file_load(const char* name, u64* out_size) {
 static void font_file_free(void* file) {
     (void)file;
 }
+
+#endif
 
 static const u8* atlas;  // the UI's own pixels, one byte each
 static UI_TEXTURE texture_create(u32 width, u32 height, const u8* pixels) {
@@ -99,8 +106,23 @@ static void texture_destroy(UI_TEXTURE texture) {
     (void)texture;
 }
 
+#ifdef UI_TEST_FONT
+extern const UI_FONT_DATA test_font;
+static u32 pictures_live;
+static UI_TEXTURE data_texture_create(const UI_FONT_DATA* font) {
+    CHECK(font == &test_font);
+    pictures_live++;
+    return (UI_TEXTURE)(uintptr_t)font;
+}
+static void data_texture_destroy(UI_TEXTURE texture) {
+    CHECK(texture == (UI_TEXTURE)(uintptr_t)&test_font);
+    pictures_live--;
+}
+static const UI_HOST_API host = {.texture_create = texture_create, .texture_update = texture_update, .texture_destroy = data_texture_destroy};
+#else
 static const UI_HOST_API host = {
     .texture_create = texture_create, .texture_update = texture_update, .texture_destroy = texture_destroy, .font_file_load = font_file_load, .font_file_free = font_file_free};
+#endif
 //END The program: display, font file and log
 
 //START A UI with all it needs
@@ -123,6 +145,25 @@ static APP app;
 
 static u32 drawn_quads, drawn_glyphs;
 static UI_VERTEX drawn[4 * 4096];
+#ifdef UI_TEST_FONT
+static b8 drawn_character[0x10000];
+
+// A glyph is one of the font's, and its pixels are on whole pixels of the display.
+static void glyph_check(const UI_VERTEX* v) {
+    const f32 x = v[0].texcoord.x * test_font.width, y = v[0].texcoord.y * test_font.height;
+    const f32 w = v[1].texcoord.x * test_font.width - x, h = v[1].texcoord.y * test_font.height - y;
+    const f32 shown_w = v[1].position.x - v[0].position.x, shown_h = v[1].position.y - v[0].position.y;
+    CHECK(shown_w > w - 0.01f && shown_w < w + 0.01f && shown_h > h - 0.01f && shown_h < h + 0.01f);
+    CHECK(v[0].position.x == (f32)(i32)v[0].position.x && v[0].position.y == (f32)(i32)v[0].position.y);
+    for (u32 i = 0; i < test_font.glyph_count; ++i) {
+        const UI_FONT_DATA_GLYPH* g = &test_font.glyphs[i];
+        if (!g->width || g->x != (u32)(x + 0.5f) || g->y != (u32)(y + 0.5f)) continue;
+        drawn_character[g->codepoint] = true;
+        return;
+    }
+    CHECK(!"a glyph of the font");
+}
+#endif
 
 static void draw(void* user_data, const UI_DRAW_LIST* list) {
     (void)user_data;
@@ -135,6 +176,9 @@ static void draw(void* user_data, const UI_DRAW_LIST* list) {
             const UI_VERTEX* v = &list->vertices[(batch->first_quad + q) * 4];
             if (v->params.z != (f32)UI_VERTEX_MODE_GLYPH) continue;
             CHECK(batch->texture != 0);
+#ifdef UI_TEST_FONT
+            glyph_check(v);
+#endif
             drawn_glyphs++;
         }
     }
@@ -163,19 +207,30 @@ static void app_stop(void) {
     app.is_running = false;
 }
 
+// What the fonts have to be ready for before the memory is locked.
+static const char* const english[] = {"ABDGSTVabcdefghilmnoprstuvwy .", 0};
+static const char* const* texts_known = english;
+
 static u64 parts[5];  // bytes of the fonts, the scratch, the context's, the draw list, and the peak while loading
 
 static b8 app_start(const UI_MEMORY_CONFIG* memory, const SIZES* sizes) {
     memset(&app, 0, sizeof(app));
     if (!ui_memory_create(memory, &app.memory)) return false;
     // The font first: what loading it needs for a moment is free again for the rest.
-    app.fonts = ui_fonts_create(&host, &(UI_FONTS_CONFIG){.memory = &app.memory, .page_size = sizes->atlas, .max_pages = 1, .kerning_capacity = 64, .glyph_capacity = 32, .alpha_textures = true});
+    app.fonts = ui_fonts_create(&host, &(UI_FONTS_CONFIG){.memory = &app.memory, .page_size = sizes->atlas, .max_pages = 1, .kerning_capacity = 64, .glyph_capacity = 32, .alpha_textures = true,
+#ifdef UI_TEST_FONT
+                                                              .data_texture_create = data_texture_create});
+    ui_fonts_data_family_add(app.fonts, (const UI_FONT_DATA*[]){&test_font}, 1);
+#else
+                                                              });
     ui_fonts_family_add(app.fonts, &(UI_FONT_CONFIG){.name = "font"});
+#endif
     parts[0] = app.memory.used;
     ui_memory_arena_create(&app.memory, sizes->text_scratch, &app.scratch);
     parts[1] = app.memory.used - parts[0];
-    const char* characters = "ABDGSTVabcdefghilmnoprstuvwy .";
-    if (app.scratch.memory) ui_text_box_prepare(app.fonts, &(UI_TEXT_DESC){.text = characters, .length = (u32)strlen(characters), .font_size = ui_theme_get()->font_size}, 1.0f, &app.scratch);
+    for (const char* const* text = texts_known; app.scratch.memory && *text; ++text) {
+        ui_text_box_prepare(app.fonts, &(UI_TEXT_DESC){.text = *text, .length = (u32)strlen(*text), .font_size = ui_theme_get()->font_size}, 1.0f, &app.scratch);
+    }
     parts[0] = app.memory.used - parts[1];
     parts[4] = app.memory.peak;
 
@@ -230,7 +285,25 @@ static void frame(u32 number, void (*build)(void)) {
 static f32 volume = 0.5f;
 static u32 clicks;
 
+static b8 is_arabic;
+// The volume is only a name for screen readers, as in English.
+#define ARABIC_TITLE "الإعدادات"
+#define ARABIC_VOLUME "مستوى الصوت"
+#define ARABIC_APPLY "تطبيق"
+#define ARABIC_PARAGRAPH "هذه الفقرة طويلة بما يكفي لتمتد على عدة أسطر في شاشة صغيرة، وفيها كلمة English أيضًا."
+
 static void panel_build(void) {
+    if (is_arabic) {
+        UI_BOX* panel = ui_panel_begin("settings", 0);
+        panel->size[0] = UI_FIXED(WIDTH);
+        panel->layout.direction = UI_DIRECTION_RTL;
+        ui_label(ARABIC_TITLE);
+        ui_slider(ARABIC_VOLUME "##volume", &volume, 0.0f, 1.0f);
+        if (ui_button(ARABIC_APPLY)) clicks++;
+        ui_paragraph(ARABIC_PARAGRAPH);
+        ui_panel_end();
+        return;
+    }
     UI_BOX* panel = ui_panel_begin("settings", 0);
     panel->size[0] = UI_FIXED(WIDTH);
     ui_label("Settings");
@@ -246,12 +319,12 @@ static void other_text_build(void) {
 }
 
 // The panel, in one block, and nothing is allocated after the start.
-static void test_panel(void) {
+static void test_panel(const char* language, const SIZES* sizes) {
     static _Alignas(16) u8 block[PANEL_LIMIT * 2];
     const u64 fixed = sizeof(app.context) + sizeof(app.memory) + sizeof(app.scratch) + sizeof(app.list);
     b8 is_32_bit = sizeof(void*) == 4;
     log_count = 0;
-    CHECK(app_start(&(UI_MEMORY_CONFIG){.block = block, .block_size = is_32_bit ? PANEL_LIMIT - fixed : sizeof(block)}, &PANEL));
+    CHECK(app_start(&(UI_MEMORY_CONFIG){.block = block, .block_size = is_32_bit ? PANEL_LIMIT - fixed : sizeof(block)}, sizes));
     ui_memory_lock(&app.memory, true);
     u32 allocations = app.memory.allocation_count, mallocs = malloc_calls;
     f32 volume_before = volume;
@@ -267,8 +340,8 @@ static void test_panel(void) {
     CHECK(app.context.live_count <= PANEL.boxes);
     u64 total = fixed + app.memory.peak;
     if (is_32_bit) CHECK(total <= PANEL_LIMIT);
-    printf("Panel, %u-bit: %u bytes%s. UI_CONTEXT %u, boxes and frame %u, quads %u, text scratch %u, fonts with atlas %u; loading the font takes %u for a moment. %u quads, %u boxes.\n",
-           (u32)sizeof(void*) * 8, (u32)total, is_32_bit ? " of 65536" : "", (u32)sizeof(UI_CONTEXT), (u32)parts[2], (u32)parts[3], (u32)parts[1], (u32)parts[0], (u32)(parts[4] - parts[0] - parts[1]),
+    printf("%s panel, %u-bit: %u bytes%s. UI_CONTEXT %u, boxes and frame %u, quads %u, text scratch %u, fonts with atlas %u; loading the font takes %u for a moment. %u quads, %u boxes.\n",
+           language, (u32)sizeof(void*) * 8, (u32)total, is_32_bit ? " of 65536" : "", (u32)sizeof(UI_CONTEXT), (u32)parts[2], (u32)parts[3], (u32)parts[1], (u32)parts[0], (u32)(parts[4] - parts[0] - parts[1]),
            drawn_quads, app.context.live_count);
 
     // This test sees it when something is allocated: new characters need memory. They are missing, and the rest is there.
@@ -285,6 +358,99 @@ static void test_panel(void) {
     app_stop();
     CHECK(app.memory.used == 0);
 }
+
+#ifdef UI_TEST_FONT
+//START A font inside the program
+// Laying out a text takes memory for each of its bytes, and Arabic letters have two.
+static const SIZES ARABIC_PANEL = {.boxes = 16, .quads = 32, .frame_memory = 1024, .text_scratch = sizeof(void*) == 4 ? 14 * 1024 : 22 * 1024, .undo = 0, .atlas = 128};
+
+static u8 picture[HEIGHT][WIDTH];
+
+// Good enough to see the text: boxes without borders and round corners. Step 14.4 is the real one.
+static void picture_print(void) {
+    memset(picture, 0, sizeof(picture));
+    for (u32 q = 0; q < drawn_quads; ++q) {
+        const UI_VERTEX* v = &drawn[q * 4];
+        const b8 is_glyph = v->params.z == (f32)UI_VERTEX_MODE_GLYPH;
+        if (!is_glyph && v->params.z != (f32)UI_VERTEX_MODE_BOX) continue;
+        const f32 grey = (v->color.r + v->color.g + v->color.b) / 3.0f * 255.0f;
+        for (i32 y = (i32)v[0].position.y; y < (i32)v[1].position.y; ++y) {
+            for (i32 x = (i32)v[0].position.x; x < (i32)v[1].position.x; ++x) {
+                if (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT) continue;
+                f32 alpha = v->color.a;
+                if (is_glyph) alpha *= ui_font_data_pixel(&test_font, (u32)(v->texcoord.x * test_font.width + 0.5f) + (u32)(x - (i32)v->position.x), (u32)(v->texcoord.y * test_font.height + 0.5f) + (u32)(y - (i32)v->position.y)) / 255.0f;
+                picture[y][x] = (u8)(picture[y][x] + (grey - picture[y][x]) * alpha);
+            }
+        }
+    }
+    for (u32 y = 0; y < HEIGHT; ++y) {
+        for (u32 x = 0; x < WIDTH; ++x) printf("%u ", picture[y][x]);
+        printf("\n");
+    }
+}
+
+static void language_set(b8 arabic) {
+    // Whole texts, and not only letters: that gives the joined forms.
+    static const char* const arabic_texts[] = {ARABIC_TITLE, ARABIC_APPLY, ARABIC_PARAGRAPH, 0};
+    is_arabic = arabic;
+    texts_known = arabic ? arabic_texts : english;
+}
+
+static void pictures_print(void) {
+    printf("P2\n%u %u\n255\n", WIDTH, HEIGHT * 2);
+    for (u32 i = 0; i < 2; ++i) {
+        language_set(i == 1);
+        app_start(0, i ? &ARABIC_PANEL : &PANEL);
+        frame(0, panel_build);
+        frame(0, panel_build);
+        picture_print();
+        app_stop();
+    }
+}
+
+static void test_arabic(void) {
+    CHECK(drawn_character['S'] && drawn_character['w']);
+    memset(drawn_character, 0, sizeof(drawn_character));
+    language_set(true);
+    test_panel("Arabic", &ARABIC_PANEL);
+    // Joined: lam with alef hamza below, feh at a start and in a middle, teh marbuta at an end; the comma, a vowel sign and Latin.
+    CHECK(drawn_character[0xFEF9] || drawn_character[0xFEFA]);
+    CHECK(drawn_character[0xFED3] && drawn_character[0xFED4] && drawn_character[0xFE94]);
+    CHECK(drawn_character[0x60C] && drawn_character[0x64B] && drawn_character['E']);
+    for (u32 c = 0x621; c <= 0x64A; ++c) CHECK(!drawn_character[c]);
+    language_set(false);
+}
+
+static void missing_build(void) {
+    ui_label("A\xE6\x96\x87" "B\xE6\x96\x87\xE4\xB8\x80");  // two characters no font here has, one of them twice
+}
+
+// Shown as a sign, also when the memory is locked, and reported once for each character.
+static void test_missing(void) {
+    CHECK(app_start(0, &PANEL));
+    memset(drawn_character, 0, sizeof(drawn_character));
+    ui_memory_lock(&app.memory, true);
+    log_count = 0;
+    for (u32 i = 0; i < 20; ++i) frame(0, missing_build);
+    CHECK(log_count == 2 && app.memory.refused_count == 0);
+    CHECK(drawn_glyphs == 5 && drawn_character[0] && drawn_character['A']);
+    ui_memory_lock(&app.memory, false);
+    app_stop();
+
+    // More than it remembers.
+    CHECK(app_start(0, &PANEL));
+    log_count = 0;
+    UI_FONT* font = ui_fonts_get(app.fonts, 0, 18.0f);
+    const UI_GLYPH* unknown = ui_font_glyph_find(font, UI_FONT_UNKNOWN_CODEPOINT);
+    CHECK(unknown && unknown->width > 0.0f);
+    for (u32 i = 0; i < 200; ++i) CHECK(ui_font_glyph_find(font, 0x4E00 + (i32)i % 100) == unknown);
+    CHECK(log_count == 8);
+    CHECK(strstr(log_last, "U+4E07") != 0);
+    app_stop();
+    CHECK(pictures_live == 0);
+}
+//END A font inside the program
+#endif
 
 //START Every widget
 static char typed[48];
@@ -425,7 +591,7 @@ static void test_allocation_fails(void) {
         app_stop();
         CHECK(allocations_live == 0 && app.memory.used == 0);
     }
-    CHECK(n > 50 && n < 5000 && not_started > 5);
+    CHECK(n > 15 && n < 5000 && not_started > 5);
     printf("Memory stops after any of %u allocations: it goes on, and frees everything.\n", n - 1);
 }
 
@@ -540,17 +706,29 @@ static void test_block(void) {
 }
 
 int main(int argument_count, char** arguments) {
+    static char output[1024];
+    setvbuf(stdout, output, _IOLBF, sizeof(output));  // not from the heap, which the tests clear
+    ui_standalone_log_set(log_write);
+#ifdef UI_TEST_FONT
+    if (argument_count > 1 && !strcmp(arguments[1], "--picture")) {
+        pictures_print();
+        return 0;
+    }
+#else
     if (argument_count < 2) return 2;
-    font_path = arguments[1];
-    FILE* file = fopen(font_path, "rb");
+    FILE* file = fopen(arguments[1], "rb");
     if (!file) return 2;
     font_size = fread(font_file, 1, sizeof(font_file), file);
     fclose(file);
+#endif
     printf("\n");
-    ui_standalone_log_set(log_write);
 
     test_block();
-    test_panel();
+    test_panel("English", &PANEL);
+#ifdef UI_TEST_FONT
+    test_arabic();
+    test_missing();
+#endif
     test_flush();
     test_allocation_fails();
     test_block_sizes();

@@ -258,6 +258,93 @@ static u8 ui_font_bitmap(void) {
     fonts_done(fonts);
     return true;
 }
+
+extern const UI_FONT_DATA test_font;  // made by `zig build ui-font` from NotoSansArabic-Regular.ttf, 18 pixels
+
+// A font inside the program looks as it does from its file.
+static u8 ui_font_in_program(void) {
+    struct UI_FONTS* fonts = fonts_make();
+    u32 family = ui_fonts_data_family_add(fonts, (const UI_FONT_DATA*[]){&test_font}, 1);
+    expect_should_be(1u, family);
+    UI_FONT* file = ui_fonts_get(fonts, 0, 18.0f);
+    UI_FONT* data = ui_fonts_get(fonts, family, 18.0f);
+    expect_float_to_be(file->em, data->em);
+    expect_float_to_be(file->line_height, data->line_height);
+    expect_float_to_be(file->baseline, data->baseline);
+    expect_float_to_be(file->tab_x_advance, data->tab_x_advance);
+    u32 most = 0;
+    for (u32 i = 0; i < test_font.glyph_count; ++i) {
+        const UI_FONT_DATA_GLYPH* g = &test_font.glyphs[i];
+        const i32 codepoint = g->codepoint ? (i32)g->codepoint : UI_FONT_UNKNOWN_CODEPOINT;
+        const UI_GLYPH* a = ui_font_glyph_find(file, codepoint);
+        const UI_GLYPH* b = ui_font_glyph_find(data, codepoint);
+        expect_to_be_true(a->source != b->source);
+        expect_float_to_be(a->x_advance, b->x_advance);
+        expect_float_to_be(a->width, b->width);
+        expect_float_to_be(a->height, b->height);
+        expect_should_be(ui_font_glyph_prepare(file, a), ui_font_glyph_prepare(data, b));
+        if (!b->texture) continue;
+        ui_fonts_frame_end(fonts);
+        expect_should_be(a->mode, b->mode);
+        expect_float_to_be(a->quad_x, b->quad_x);
+        expect_float_to_be(a->quad_y, b->quad_y);
+        expect_float_to_be((f32)g->x / test_font.width, b->u0);
+        const u8* unpacked = g_textures[(u64)b->texture - 1];
+        const u32 atlas_x = (u32)(a->u0 * ATLAS_SIZE), atlas_y = (u32)(a->v0 * ATLAS_SIZE);
+        for (u32 y = 0; y < g->height; ++y) {
+            for (u32 x = 0; x < g->width; ++x) {
+                i32 exact = g_textures[(u64)a->texture - 1][((atlas_y + y) * ATLAS_SIZE + atlas_x + x) * 4 + 3];
+                i32 packed = ui_font_data_pixel(&test_font, g->x + x, g->y + y);
+                u32 difference = (u32)(exact > packed ? exact - packed : packed - exact);
+                if (difference > most) most = difference;
+                expect_should_be(packed, (i32)unpacked[((g->y + y) * test_font.width + g->x + x) * 4 + 3]);
+            }
+        }
+    }
+    expect_to_be_true(most > 0 && most <= 9);  // half a step of 16 levels
+    // The same kerning.
+    static const char pairs[] = "AVATaToLTyVeP.WAr,";
+    f32 kerned = 0.0f;
+    for (u32 i = 0; i + 1 < sizeof(pairs) - 1; ++i) {
+        f32 amount = ui_font_kerning(data, ui_font_glyph_find(data, pairs[i]), ui_font_glyph_find(data, pairs[i + 1]));
+        expect_float_to_be(ui_font_kerning(file, ui_font_glyph_find(file, pairs[i]), ui_font_glyph_find(file, pairs[i + 1])), amount);
+        kerned += amount;
+    }
+    expect_to_be_true(kerned < 0.0f);
+
+    // Near sizes share the font, others are whole steps bigger.
+    expect_to_be_true(ui_fonts_get(fonts, family, 15.84f) == data);
+    UI_FONT* twice = ui_fonts_get(fonts, family, 34.0f);
+    expect_float_to_be(data->line_height * 2.0f, twice->line_height);
+    expect_float_to_be(ui_font_glyph_find(data, 'A')->width * 2.0f, ui_font_glyph_find(twice, 'A')->width);
+    // What it lacks comes from the other fonts, also from files.
+    const UI_GLYPH* han = ui_font_glyph_find(data, 0x6587);
+    expect_to_be_true(han->source != ui_font_glyph_find(data, 'A')->source && han->width > 0.0f);
+    expect_to_be_true(ui_font_glyph_prepare(data, han));
+
+    // A renderer rebuild.
+    const UI_GLYPH* a = ui_font_glyph_find(data, 'A');
+    ui_fonts_gpu_release(fonts);
+    expect_to_be_true(a->texture == 0);
+    expect_to_be_true(ui_fonts_gpu_rebuild(fonts));
+    expect_to_be_true(ui_font_glyph_prepare(data, a));
+    // Every number of bits: the first pixels of the second row, the first one in the highest bits.
+    static const u8 rows[] = {0, 0xB1};
+    static const struct {
+        u32 bits, width;
+        u8 expected[4];
+    } packed_rows[] = {{1, 8, {255, 0, 255, 255}}, {2, 4, {170, 255, 0, 85}}, {4, 2, {187, 17}}, {8, 1, {0xB1}}};
+    for (u32 i = 0; i < 4; ++i) {
+        UI_FONT_DATA small = {.width = packed_rows[i].width, .height = 2, .bits_per_pixel = packed_rows[i].bits, .pixels = rows};
+        for (u32 x = 0; x < small.width && x < 4; ++x) expect_should_be(packed_rows[i].expected[x], ui_font_data_pixel(&small, x, 1));
+    }
+    // Damaged data is refused.
+    UI_FONT_DATA damaged = test_font;
+    damaged.bits_per_pixel = 3;
+    expect_should_be(INVALID_ID, ui_fonts_data_family_add(fonts, (const UI_FONT_DATA*[]){&damaged}, 1));
+    fonts_done(fonts);
+    return true;
+}
 //END Fonts
 
 //START Undo
@@ -815,6 +902,7 @@ void ui_text_register_tests() {
     test_manager_register_test(ui_font_exact_and_distance_field, "UI font: exact pictures and distance fields");
     test_manager_register_test(ui_font_atlas_full_and_rebuild, "UI font: full atlas, renderer rebuild");
     test_manager_register_test(ui_font_bitmap, "UI font: bitmap fonts");
+    test_manager_register_test(ui_font_in_program, "UI font: fonts inside the program");
     test_manager_register_test(ui_text_layout_lines, "UI text: ellipsis, alignment, Chinese line breaks");
     test_manager_register_test(ui_text_history_changes, "UI text: undo and redo");
     test_manager_register_test(ui_text_history_random, "UI text: undo of random edits");

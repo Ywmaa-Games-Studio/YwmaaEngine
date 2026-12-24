@@ -1,18 +1,19 @@
 #pragma once
 // Fonts of this UI, through the services of UI_HOST_API only (UISystem.md, sections 5 and 9).
 //
-// A family is a font file, or a bitmap font. A character it lacks comes from the default family, then
-// from the fallback fonts, which are loaded only when a text first needs them. All families and sizes
-// share a set of atlas pages, which grows. Normal sizes are drawn from the glyph's pixels at exactly
-// that size, the sharpest there is; large ones (UI_FONT_SDF_SIZE and up) from one distance field per
-// glyph, which stays sharp at any size.
+// A family is a font file, a bitmap font, or a font inside the program (ui_font_data.h). A character it
+// lacks comes from the default family, then from the fallback fonts, which are loaded only when a text
+// first needs them. All font files and sizes share a set of atlas pages, which grows. Normal sizes are
+// drawn from the glyph's pixels at exactly that size, the sharpest there is; large ones (UI_FONT_SDF_SIZE
+// and up) from one distance field per glyph, which stays sharp at any size.
 
 #include "defines.h"
 #include "ui/ui_plugin.h"
 #include "ui_capacities.h"
+#include "ui_font_data.h"
 #include "ui_memory.h"
 
-// Sizes in pixels, from ascent to descent, drawn from distance fields.
+// Sizes from here on are drawn from distance fields.
 #define UI_FONT_SDF_SIZE 48
 #define UI_FONT_UNKNOWN_CODEPOINT (-1)
 // Times the em, like line-height in web/ui_dom.js. Not the font file's own height: that is 2.1 for one with Arabic, and
@@ -40,17 +41,23 @@ typedef struct UI_FONTS_CONFIG {
     u32 max_pages;         // 0: UI_FONT_MAX_PAGES, which is also the most
     u32 kerning_capacity;  // pairs that are remembered, 16 bytes each. 0: 4096
     u32 glyph_capacity;    // glyphs per size there is room for at once; the lists grow when there are more. 0: 128
+    // Font sizes in pixels per em from here on are drawn from distance fields. 0: UI_FONT_SDF_SIZE
+    f32 distance_field_size;
     // texture_create and texture_update get one byte per pixel, how opaque it is, instead of RGBA; only fonts with
     // keeps_colors still give RGBA. The pixels stay where they are and up to date until ui_fonts_destroy, so a program
     // that draws by itself doesn't need a copy.
     b8 alpha_textures;
+    // For fonts inside the program: takes the picture as it is, such as from flash, and returns something that isn't 0 to
+    // find it by. It is given back to texture_destroy. 0: texture_create gets the picture, and 8 bits per pixel with
+    // alpha_textures are the only way without a copy in memory.
+    UI_TEXTURE (*data_texture_create)(const UI_FONT_DATA* font);
 } UI_FONTS_CONFIG;
 
 // A character at one size. Positions are pixels, relative to the pen on the baseline.
 typedef struct UI_GLYPH {
     i32 codepoint;  // UI_FONT_UNKNOWN_CODEPOINT: shown for characters no font has
-    i32 index;      // the glyph's number in its font file
-    u16 source;     // which file: internal to ui_font.c
+    i32 index;      // the glyph's number in its font file or UI_FONT_DATA
+    u16 source;     // which font: internal to ui_font.c
     f32 x_advance;
     f32 x_offset, y_offset, width, height;  // its visible part. width 0: nothing to draw
     //START Set by ui_font_glyph_prepare
@@ -90,6 +97,11 @@ YAPI void ui_fonts_destroy(struct UI_FONTS* fonts);
 // The first family is the default one, number 0. Returns the family's number, or INVALID_ID.
 YAPI u32 ui_fonts_family_add(struct UI_FONTS* fonts, const UI_FONT_CONFIG* config);
 YAPI b8 ui_fonts_fallback_add(struct UI_FONTS* fonts, const UI_FONT_CONFIG* config);
+// The same for fonts inside the program, written by `zig build ui-font`: the font in one or more sizes. A text gets the
+// nearest one, or two, three... times a smaller one. The data has to stay. Programs that only use these two don't
+// contain the readers for font files, nor the glyph atlas.
+YAPI u32 ui_fonts_data_family_add(struct UI_FONTS* fonts, const UI_FONT_DATA* const* sizes, u32 size_count);
+YAPI b8 ui_fonts_data_fallback_add(struct UI_FONTS* fonts, const UI_FONT_DATA* const* sizes, u32 size_count);
 // CSS font-family of a family, or 0.
 YAPI const char* ui_fonts_web_family(const struct UI_FONTS* fonts, u32 family);
 

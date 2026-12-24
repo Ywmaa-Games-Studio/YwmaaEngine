@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, has begun: next is step 14.3.** Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, has begun: next is step 14.4.** Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -54,7 +54,9 @@ This UI is the library `ywmaa_ui`. Its files are in `ywmaa_ui/src/ui/`, and are 
 | Custom painting, docking, node graph, colour picker | `ui_paint`, `ui_dock`, `ui_graph`, `ui_color_picker` |
 | RENDERED: one batched vertex stream per frame | `ui_draw.{h,c}`, `uibox_shader.wgsl` |
 | HTML: diff, command buffer, DOM | `ui_html.{h,c}`, `web/ui_dom.js` |
-| Fonts: glyphs, distance fields, atlas pages, fallback | `ui_font.{h,c}` |
+| Fonts: sizes, glyphs, fallback, fonts inside the program | `ui_font.{h,c}`, `ui_font_data.h` |
+| Font files: TrueType, `.fnt`, distance fields, atlas pages | `ui_font_files.c` |
+| A font as a C file: `zig build ui-font` | `ywmaa_ui/tools/ui_font_tool.c` |
 | The plugin: lifecycle, input, config | `ywmaa_ui/src/ywmaa_ui_plugin_main.{h,c}` |
 | UI host, plugin interface, common widgets | `engine/src/ui/ui_host.{h,c}`, `ui_plugin.h`, `gui.{h,c}` |
 | Panels in the world | `engine/src/ui/ui_world_panel.{h,c}`, `render_view_ui_panels.{h,c}`, `uipanel_shader.wgsl` |
@@ -91,12 +93,15 @@ ywmaa_ui/src/ui/
   ui_color_picker.{h,c} RGB/HSV picker, inline or in a window
   ui_memory.{h,c}     where the memory comes from: the engine, a block, or functions
   ui_capacities.h     how long every fixed list is; ui_capacities_small.h is for microcontrollers
-  ui_font.{h,c}       TrueType and bitmap glyphs in atlas pages, through UI_HOST_API
+  ui_font.{h,c}       families, sizes, glyphs and fallback, through UI_HOST_API
+  ui_font_data.h      a font inside the program, written by ui_font_tool.c
+  ui_font_files.c     TrueType and .fnt files, and their atlas; left out by the linker if not used
   ui_access.{h,c}     names, and the list of nodes for screen readers on the desktop
   ui_common.{h,c}     fills the common widgets table with ui_* widgets
   ui_draw.{h,c}       box tree -> batched quads (RENDERED)
   ui_html.{h,c}       diff -> command buffer (HTML, YPLATFORM_WEB only)
 ywmaa_ui/standalone/  what the UI needs from the engine, for programs without it
+ywmaa_ui/tools/       ui_font_tool.c, which writes a font as a C file
 web/ui_dom.js         reads the command buffer, owns DOM nodes
 ```
 
@@ -120,7 +125,7 @@ zig build ui-library -Dtarget=thumb-freestanding-eabihf -Dcpu=cortex_m7 -Doptimi
 - **ARM's GCC makes enums smaller than Zig does.** A program built with `arm-none-eabi-gcc` needs `-fno-short-enums`, or its structs don't match the library's. The linker only warns about it, but `ui_context_create` notices it and fails.
 
 ### Sizes and memory
-A desktop's sizes take about 11 MB on a 32-bit chip. The settings panel of the tests runs in 57.6 KB, without an allocation after its start.
+A desktop's sizes take about 11 MB on a 32-bit chip. The settings panel of the tests runs in 57.3 KB with a TrueType font and in 38.0 KB with one inside the program, without an allocation after its start.
 
 **Lists of fixed length** are set when compiling, in `ui_capacities.h`. A small program uses `ui_capacities_small.h` or its own copy of it, with another `UI_CAPACITIES_NAME`. Library and program need the same header, or they don't link:
 
@@ -136,7 +141,7 @@ zig build ui-library -Dui-capacities=ui/ui_capacities_small.h
 | `UI_CONFIG` | boxes, texts of a frame, paste, undo |
 | `UI_FONTS_CONFIG` | atlas page and how many, kerning pairs, glyphs per size |
 | `ui_draw_list_create_in` | quads |
-| `ui_memory_arena_create` | scratch for laying out one text, about 85 bytes per character |
+| `ui_memory_arena_create` | scratch for laying out one text, about 85 bytes per byte of text, and Arabic letters have two |
 | `UI_SYSTEM_CONFIG` | all of them, for the plugin |
 
 **The memory** comes from one of three places, chosen in `UI_MEMORY_CONFIG`: the engine (or `malloc` without it), one block, or the program's functions. `ui_memory.h` has an example. `used` and `peak` say how much it is, so make the block generous first and then as big as `peak`.
@@ -146,8 +151,32 @@ zig build ui-library -Dui-capacities=ui/ui_capacities_small.h
 - **Drawing in parts:** with `UI_DRAW_LIST.flush` a list of 32 quads draws any UI. Each part comes in order.
 - **The atlas without a copy:** `UI_FONTS_CONFIG.alpha_textures` gives one byte per pixel instead of RGBA, and the pixels stay where they are.
 - **Still from the engine in the plugin:** `UI_CONTEXT` itself, the nodes for screen readers, and HTML.
-- **Not covered yet:** a TrueType file (190 KB for the test's font, which can stay in flash) and `stb_truetype`, which takes about 4 KB for a moment for each glyph. Step 14.3 removes the need for both. `engine/src/vendor/stb_truetype.h` has small changes for this, marked "YwmaaEngine": keep them when updating it.
-- **Test:** `test/ui_standalone/memory.c`, as a 64-bit and a 32-bit program. It replaces `malloc` to see every call, and fails above 64 KB on 32-bit. x86 needs `-malign-double` so that its structs are as big as those of ARM and RISC-V.
+- **TrueType files** (190 KB for the test's font) can stay in flash, but `stb_truetype` takes about 4 KB for a moment for each glyph, and the atlas stays in RAM. A font inside the program needs neither, see below. `engine/src/vendor/stb_truetype.h` has small changes for this, marked "YwmaaEngine": keep them when updating it.
+- **Test:** `test/ui_standalone/memory.c`, as a 64-bit and a 32-bit program, each with a TrueType file and with a font inside the program. `zig build test-ui` runs only the tests without the engine. It replaces `malloc` to see every call, and fails above 64 KB on 32-bit. x86 needs `-malign-double` so that its structs are as big as those of ARM and RISC-V.
+
+### Fonts inside the program
+For devices without files: a font at one size as a C file, whose picture can stay in flash.
+
+```sh
+zig build ui-font -- assets/fonts/NotoSansArabic-Regular.ttf --size 18 --characters latin,arabic --name my_font -o my_font.c
+```
+
+```c
+extern const UI_FONT_DATA my_font;  // compile my_font.c with the include folders engine/src and ywmaa_ui/src
+ui_fonts_data_family_add(fonts, (const UI_FONT_DATA*[]){&my_font}, 1);
+```
+
+- **It looks as from the file:** the tool draws, measures and shapes with the UI itself. Only the pixels are coarser, with 16 levels. `--bits` chooses 1, 2, 4 (the default) or 8 bits per pixel.
+- **Size at 18 pixels, 4 bits:** 22 KB for English and Arabic (252 characters), 8 KB for English.
+- **Characters:** `--characters` takes sets (`latin`, `latin1`, `arabic`), characters and ranges, and adds all joined forms of Arabic letters. `--text <file>` adds what a text needs, only in the forms it needs. The space, "…" and a sign for missing characters are always there. Widgets also draw `v ^ < > x *` and similar signs when there is no icon font, so include `latin` if you use them.
+- **Several fonts in one:** more font files give what the first lacks. A `.fnt` works too.
+- **Several sizes:** give them all to `ui_fonts_data_family_add`. A text gets the nearest one, or two, three... times a smaller one, with square pixels. Large digits for a clock can be a font of their own.
+- **The picture:** `UI_FONTS_CONFIG.data_texture_create` gets the `UI_FONT_DATA`, and what it returns comes back as the texture of the glyphs. `ui_font_data_pixel` reads a pixel. Without that function, `texture_create` gets an unpacked copy.
+- **Missing characters** are drawn as the font's own sign, usually a box, also when the memory is locked. Each is logged once, up to 8.
+- **Memory:** about 75 bytes for each character a program shows. `ui_text_box_prepare` gets them before `ui_memory_lock`. Give it whole texts, because letters by themselves aren't joined, and one at a time, because of the scratch memory.
+- **No `stb_truetype`:** only `ui_fonts_family_add` and `ui_fonts_fallback_add` lead to `ui_font_files.c`, through a table of functions. A program that doesn't call them doesn't contain it. Never call into that file from another one directly: `zig build test` reads the symbols of the linked program and fails.
+- **License:** a font in a program is a copy of that font. The tool puts the copyright and license named in the TTF into `UI_FONT_DATA.license`, and warns if there is none or if the font forbids it. That names the license but isn't its text: the SIL Open Font License of Noto and others wants its text and the copyright shipped with the product. A font with a "Reserved Font Name" must not be called by that name once it is changed.
+- **Not covered:** the plugin has no config for such fonts, and colour fonts (`keeps_colors`) don't work. A GPU that draws a small font two times bigger blurs it and mixes in neighbouring glyphs.
 
 ### Core data
 
@@ -660,12 +689,8 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### M14: Embedded
 **Milestone done when:** the M2 settings panel runs from the static library in a small window without a GPU, with its memory use reported, and then on a real board.
 
-#### 14.3 Bitmap fonts in the program
-- **Scope:** a tool that turns a `.fnt` or a TTF at one size into a C file; `ui_font` reads it without files.
-- **Files:** `ui_font.{h,c}`, a tool in `build.zig`.
-- **Done when:** the library shows English and Arabic with no file access and without `stb_truetype`.
-
 #### 14.4 Software painter
+- **Start from:** `UI_DRAW_LIST.flush` gives the quads in parts, and glyphs are parts of a `UI_FONT_DATA` picture with 1 to 8 bits per pixel. `picture_print` in `test/ui_standalone/memory.c` is a rough painter for both.
 - **Scope:** draws `UI_DRAW_DATA`, or the box tree directly, into a small RGB565 buffer, strip by strip, and only the parts that changed.
 - **Files:** new `ui_paint_software.{h,c}`, a small window or picture output to try it, tests that compare pixels.
 - **Done when:** the M2 panel at 320×240 looks like the GPU's version, and hovering a button only redraws the button.
@@ -784,6 +809,8 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 7. **Opacity: decided (2026-12-24).** The engine fades every color. A picture per faded box would look like HTML, but needs a render pass and memory for each, and a change to the plugin interface.
 8. **Line height: decided (2026-12-24).** 1.5 em in the engine too, as in HTML.
 9. **Sizes and memory on small devices: decided (2026-12-24).** Fixed lists are set when compiling, everything else in the config. The program chooses where the memory comes from. The settings panel has to fit in 64 KB, without the font file and the display's buffer.
+
+10. **Fonts inside a program: decided (2026-12-25).** One packed picture per font and size, 4 bits per pixel unless asked otherwise, characters from sets, ranges and texts, a tool in C that uses the UI itself, and `stb_truetype` left out by the linker, not by an option.
 
 Separate from this work: web builds request 1.5 GB of initial memory, which is likely to fail on many phones. It's worth lowering before promoting web tools.
 

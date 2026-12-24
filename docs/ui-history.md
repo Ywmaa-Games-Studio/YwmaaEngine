@@ -213,6 +213,33 @@ Checked on a Quest 3S, by the owner:
   - **Found on the way:** `stb_truetype` stopped the program with an assert when it got no memory, and a table without a parent box crashed when the boxes ran out. Both fixed.
   - **Tests:** the panel with 1,000 locked frames, a list of 32 quads against a whole one, memory that stops after each allocation, blocks of every size, every list running out, undo in fixed memory, and the plugin with a block and with functions. Tried with an allocation added on purpose, once through `ui_memory` and once through `yallocate`: the test fails both times.
   - **Checked:** all builds pass. The testbed's UI has the same pixels as before on Vulkan, after a rebuild and a swap to WebGPU, and looks right in HTML (Brave). Building a frame with 300 widgets takes 0.51 ms, about 1% more than before. The plugin interface didn't change.
+- [x] **14.3 Bitmap fonts in the program.** How it works: UISystem.md, "Fonts inside the program".
+  - **Decided by the owner:** one packed picture in the C file, 4 bits per pixel by default, characters from sets, ranges and text files, a tool in C, and `stb_truetype` left out by the linker.
+  - **The panel** (label, slider, button, wrapped paragraph at 320x240, 32-bit) in bytes:
+
+    | | TrueType | Font in the program | The same in Arabic |
+    | --- | --- | --- | --- |
+    | Fonts | 22,272 | 2,984 | 5,560 |
+    | Text scratch | 8,200 | 8,200 | 14,344 |
+    | Everything | 57,292 | 37,972 | 46,692 |
+
+    Loading the TrueType font also takes 4,080 bytes for a moment. The Arabic text is longer in bytes, so it needs more scratch.
+  - **Flash of the linked panel**, small sizes, in KB of 1,024 bytes:
+
+    | | Code | Font | Together |
+    | --- | --- | --- | --- |
+    | Cortex-M7, TrueType | 161.4 | 189.6 | 351.1 |
+    | Cortex-M7, English and Arabic at 18 pixels | 138.8 | 21.6 | 160.4 |
+    | Cortex-M7, only English | 138.8 | 7.9 | 146.7 |
+    | RISC-V, TrueType | 202.4 | 189.6 | 392.1 |
+    | RISC-V, English and Arabic at 18 pixels | 172.4 | 21.6 | 194.0 |
+
+    Cortex-M7 is linked with ARM's newlib. RISC-V is linked with Zig's C library for Linux (musl), so compare it only with itself. Neither has run on a board or in an emulator.
+  - **The library** is as big as after 14.2: 171.6 KB instead of 172.0 for Cortex-M7 and 228.3 for RISC-V; with the small sizes 170.8 instead of 170.9 and 226.8 instead of 226.6. 22 and 29 KB of it are `ui_font_files.c`, which such programs don't get.
+  - **Why one picture and not single glyphs:** those would be 7% smaller (16.2 instead of 17.4 KB), but a draw call names a texture and a part of it, so nothing else had to change.
+  - **Found on the way:** the memory test cleared its own heap under `printf`, so its 64-bit results were never printed.
+  - **Tests:** all 253 glyphs are the same as from the TrueType file in place, size and advance, and their pixels differ by at most half a grey level; kerning; the panel in both languages with locked memory and without file functions; the joined forms that are drawn; missing characters; and the symbols of the linked programs. The programs with a TrueType file are the counter-check: there the test has to find `stb_truetype`.
+  - **Checked:** all builds pass. The testbed looks as before on Vulkan, after a rebuild and a swap to WebGPU, and in HTML (Brave). A frame with 300 widgets takes as long as before (0.76 and 0.77 ms in the same test) and has the same number of quads. The plugin interface didn't change.
 
 ## The original problem list
 

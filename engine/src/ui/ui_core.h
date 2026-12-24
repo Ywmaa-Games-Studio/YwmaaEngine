@@ -26,6 +26,9 @@
 #define UI_MAX_DEPTH 64
 #define UI_MAX_ID_STACK 128
 
+#define UI_CARET_BLINK_PERIOD 1.0f  // seconds: shown for the first half
+#define UI_FRAME_DELAY_NONE 1.0e30f
+
 typedef struct UI_CONFIG {
     u32 max_boxes;          // live boxes at once; 0 = 4096
     u64 frame_memory_size;  // per-frame bytes for strings; 0 = 256 KiB
@@ -116,11 +119,13 @@ typedef struct UI_CONTEXT {
     //START Interaction, from hit-testing last frame's layout in ui_begin_frame
     UI_INPUT input;
     b8 pointer_was_down;
+    b8 pointer_cancelled;  // by ui_pointer_cancel, until the next ui_begin_frame
     UI_ID hot_id;      // topmost clickable box under the pointer
     UI_ID active_id;   // pressed on, until the pointer is released
     UI_ID clicked_id;  // released over the box it was pressed on, this frame
     b8 press_started;  // the pointer went down this frame
     b8 wants_pointer;  // the pointer is over UI, or dragging from it
+    b8 animating;      // a hover, press or focus transition is running
     b8 external_wants_pointer;  // pointer is over a backend-owned UI surface (e.g., HTML)
     // Clicks reported by a backend that does its own hit-testing (HTML): queued by
     // ui_event_click, seen by ui_box_signal during the next frame.
@@ -170,6 +175,7 @@ typedef struct UI_CONTEXT {
     UI_ID focused_id;      // the box keys go to (a text input or focused widget), or UI_ID_NONE
     UI_ID activated_id;    // focused box activated via Space/Enter/UI_NAV_ACTIVATE this frame
     b8 focus_from_pointer; // focus was given by a press this frame
+    UI_ID reveal_id;       // scrolled into view by ui_end_frame
     UI_KEY_QUEUE key_queues[2];  // [pending]: being filled; the other: this frame's
     u32 key_queue_pending;
     E_UI_NAV_ACTION nav_queues[2][UI_MAX_NAV_ACTIONS];
@@ -222,6 +228,9 @@ YAPI UI_BOX* ui_box_make(const char* label, u32 flags);
 YAPI void ui_box_text_set(UI_BOX* box, const char* text);
 // The same for the first length bytes of text.
 YAPI void ui_box_text_set_n(UI_BOX* box, const char* text, u32 length);
+// Seconds until the UI looks different without any input: 0 while something animates, the time to the
+// next caret blink while an engine-drawn text input has focus, otherwise UI_FRAME_DELAY_NONE.
+YAPI f32 ui_next_frame_delay(void);
 // The live box with this ID, or 0.
 YAPI UI_BOX* ui_box_from_id(UI_ID id);
 YAPI UI_BOX* ui_box_root(void);
@@ -246,6 +255,9 @@ YAPI void ui_html_scope_end(void);
 //START Interaction
 // Pointer state for the next ui_begin_frame.
 YAPI void ui_input_set(const UI_INPUT* input);
+// Drops the press or drag in progress at the next ui_begin_frame: its release is then neither a click
+// nor a drop. For when the window loses focus.
+YAPI void ui_pointer_cancel(void);
 YAPI UI_SIGNAL ui_box_signal(const UI_BOX* box);
 // A click a backend detected itself (a DOM click on an HTML panel). ui_box_signal reports it as
 // clicked during the next frame.
@@ -293,6 +305,9 @@ YAPI const UI_KEY_EVENT* ui_key_events_get(u32* out_count);
 YAPI const char* ui_key_event_text(const UI_KEY_EVENT* event);
 // Gives a box keyboard focus (UI_ID_NONE: none). A press anywhere else takes it away.
 YAPI void ui_focus_set(UI_ID id);
+// Scrolls the boxes around a box so that it shows, once this frame is laid out. Moving focus with
+// the keyboard or a gamepad does this by itself.
+YAPI void ui_scroll_into_view(UI_ID id);
 YAPI UI_ID ui_focus_get(void);
 // True when a UI box has keyboard focus or a popup is open: typing belongs to it, not to game keybinds.
 YAPI b8 ui_wants_keyboard(void);

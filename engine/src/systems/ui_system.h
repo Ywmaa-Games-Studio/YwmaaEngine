@@ -44,6 +44,9 @@ YAPI b8 ui_system_contains_pixel(f32 x, f32 y);
 
 // Ends the UI frame: prunes, lays out and builds the draw list.
 YAPI void ui_system_end_frame(void);
+// True when the UI needs a frame with no new input: something animates, or the caret is due to blink.
+// Idle rendering checks this before it skips a frame.
+b8 ui_system_needs_frame(void);
 // The draw list from the last ui_system_end_frame, or 0.
 YAPI const struct UI_DRAW_LIST* ui_system_draw_list_get(void);
 // The font used for text of the given size.

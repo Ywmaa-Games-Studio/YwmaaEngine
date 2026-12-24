@@ -115,6 +115,9 @@ YAPI b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u
 
 // Attaches a tooltip to the most recently created widget.
 YAPI void ui_tooltip(const char* text);
+// Shows the preview_label of the running ui_drag_source next to the pointer. ui_system calls it at the
+// end of each frame; call it before ui_end_frame in a context of your own. RENDERED only.
+YAPI void ui_drag_preview(void);
 
 typedef struct UI_VLIST_RANGE {
     u32 first;

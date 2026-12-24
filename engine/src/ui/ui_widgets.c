@@ -584,6 +584,10 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
             item->style.text_color = g_theme.button_text;
             item->style.font_size = g_theme.font_size;
             ui_box_text_set(item, items[i] ? items[i] : "");
+            if (trig_sig.activated && (i32)i == *selected) {  // opened with the keyboard
+                ui_focus_set(item->id);
+                ui_scroll_into_view(item->id);
+            }
             if (isig.clicked) {
                 if (*selected != (i32)i) {
                     *selected = (i32)i;
@@ -655,16 +659,9 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
     return changed;
 }
 
-void ui_tooltip(const char* text) {
-    theme_ensure();
+// A small text box next to the pointer, moved to stay inside the window.
+static void pointer_text(const char* label, const char* text) {
     UI_CONTEXT* context = ui_context_get_current();
-    UI_BOX* target = ui_last_box();
-    if (!context || !target || !text || !text[0]) return;
-    ui_box_tooltip_set(target, text);
-    if (ui_in_html_scope()) return;  // HTML renders native/DOM tooltip via OP_SET_TOOLTIP
-    if (!ui_box_signal(target).hovered) return;
-    if (ui_popup_is_open(context->boxes[target->parent].id)) return;  // an open dropdown's menu is there
-
     // Measured now rather than read from last frame, so it is placed right on its first frame.
     const f32 max_width = 320.0f, pad_x = 8.0f, pad_y = 5.0f;
     f32 font_size = g_theme.font_size * 0.88f;
@@ -685,7 +682,7 @@ void ui_tooltip(const char* text) {
     }
 
     u32 last_box = context->last_box;
-    UI_BOX* tip = ui_overlay_begin("##tooltip");
+    UI_BOX* tip = ui_overlay_begin(label);
     if (!tip) return;
     tip->layout.axis = UI_AXIS_Y;  // a column, so long text wraps at max_width
     tip->layout.float_offset = (Vector2){{{x, y}}};
@@ -702,6 +699,24 @@ void ui_tooltip(const char* text) {
     ui_box_text_set(tip_text, text);
     ui_overlay_end();
     context->last_box = last_box;
+}
+
+void ui_tooltip(const char* text) {
+    theme_ensure();
+    UI_CONTEXT* context = ui_context_get_current();
+    UI_BOX* target = ui_last_box();
+    if (!context || !target || !text || !text[0]) return;
+    ui_box_tooltip_set(target, text);
+    if (ui_in_html_scope()) return;  // HTML renders native/DOM tooltip via OP_SET_TOOLTIP
+    if (!ui_box_signal(target).hovered || context->dragging) return;
+    if (ui_popup_is_open(context->boxes[target->parent].id)) return;  // an open dropdown's menu is there
+    pointer_text("##tooltip", text);
+}
+
+void ui_drag_preview(void) {
+    theme_ensure();
+    const UI_DRAG_PAYLOAD* payload = ui_drag_active();
+    if (payload && payload->preview[0]) pointer_text("##drag_preview", payload->preview);
 }
 
 UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height, f32 viewport_height) {

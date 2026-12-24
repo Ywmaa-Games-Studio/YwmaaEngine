@@ -90,11 +90,13 @@ Module['uiDom'] = (function () {
         root.addEventListener('focusout', onBlur);
         root.addEventListener('keydown', onKeyDown);
         root.addEventListener('wheel', onWheel, { passive: false });
+        document.addEventListener('keydown', onPopupKey);
         document.addEventListener('pointermove', onPointerTrack, { passive: true });
         document.addEventListener('pointerdown', onPointerDown, { passive: true });
         document.addEventListener('pointerup', onPointerUp, { passive: true });
         document.addEventListener('pointerleave', onPointerLeave, { passive: true });
         root.addEventListener('scroll', placePopups, { capture: true, passive: true });
+        window.addEventListener('blur', onPointerUp);
         window.addEventListener('resize', placePopups, { passive: true });
         return root;
     }
@@ -113,6 +115,7 @@ Module['uiDom'] = (function () {
 
     function onPointerDown(e) {
         pointerOver = !!root && e.target !== root && root.contains(e.target);
+        focusBeforePopup = null;
         // A press on the game gives it the keyboard back. The canvas cancels mousedown, so the browser
         // doesn't take focus from the UI element itself.
         if (root && !pointerOver && root.contains(document.activeElement)) document.activeElement.blur();
@@ -282,6 +285,31 @@ Module['uiDom'] = (function () {
     function onBlur(e) {
         const el = inputOf(e);
         if (el) pushEvent(EVENT_BLUR, el._uiHandle);
+    }
+
+    // Arrow keys, Home and End move between the items of an open menu or dropdown.
+    let focusBeforePopup = null;
+
+    function onPopupKey(e) {
+        const step = { ArrowDown: 1, ArrowUp: -1, Home: 0, End: 0 }[e.key];
+        if (step === undefined || !placed.size || (e.target.matches && e.target.matches('input[type="text"]'))) return;
+        const popup = [...placed].pop();
+        const items = [...popup.querySelectorAll('button:not([disabled]):not([tabindex="-1"]),input:not([disabled]):not([tabindex="-1"])')];
+        if (!items.length) return;
+        e.preventDefault();  // no page or list scrolling
+        const active = document.activeElement, at = items.indexOf(active);
+        if (at < 0 && root.contains(active)) focusBeforePopup = active;
+        let next = at + step;
+        if (e.key === 'Home' || next >= items.length) next = 0;
+        else if (e.key === 'End' || next < 0) next = items.length - 1;
+        items[next].focus();
+    }
+
+    // The browser drops focus with the closed popup's items: give it back to what opened it.
+    function restoreFocus() {
+        if (!focusBeforePopup || placed.size) return;
+        if (focusBeforePopup.isConnected && document.activeElement === document.body) focusBeforePopup.focus();
+        focusBeforePopup = null;
     }
 
     function onKeyDown(e) {
@@ -687,6 +715,7 @@ Module['uiDom'] = (function () {
             }
         }
         placePopups();
+        restoreFocus();
     }
 
     const api = {

@@ -60,6 +60,7 @@ typedef struct UI_SYSTEM_STATE {
     b8 touch_press_latched; // the same for a finger
     b8 mouse_press_latched; // a left press arrived since the last frame, so a press and release inside one frame still clicks
     b8 frame_open;
+    f64 last_frame_time;
     b8 html_enabled;
     UI_HTML_STATE html;
     // Written by web/ui_dom.js; layout in ui_html.h.
@@ -215,6 +216,10 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
         state->wheel += (f32)context.data.i8[0];
     } else if (code == EVENT_CODE_BUTTON_PRESSED) {
         if (context.data.u16[0] == BUTTON_LEFT) state->mouse_press_latched = true;
+    } else if (code == EVENT_CODE_INPUT_CANCELLED) {
+        state->mouse_press_latched = false;
+        ui_context_set_current(&state->context);
+        ui_pointer_cancel();
     } else if (code == EVENT_CODE_TOUCH_PRESSED) {
         if (!state->touching && !state->touch_press_latched) {
             state->touch_press_latched = true;
@@ -295,6 +300,7 @@ b8 ui_system_init(u64* memory_requirement, void* memory, void* config) {
     event_register(EVENT_CODE_MOUSE_WHEEL, state, on_event);
     event_register(EVENT_CODE_RESIZED, state, on_event);
     event_register(EVENT_CODE_BUTTON_PRESSED, state, on_event);
+    event_register(EVENT_CODE_INPUT_CANCELLED, state, on_event);
     event_register(EVENT_CODE_TOUCH_PRESSED, state, on_event);
     event_register(EVENT_CODE_KEY_PRESSED, state, on_event);
     event_register(EVENT_CODE_KEY_REPEATED, state, on_event);
@@ -311,6 +317,7 @@ void ui_system_shutdown(void* memory) {
     event_unregister(EVENT_CODE_MOUSE_WHEEL, state, on_event);
     event_unregister(EVENT_CODE_RESIZED, state, on_event);
     event_unregister(EVENT_CODE_BUTTON_PRESSED, state, on_event);
+    event_unregister(EVENT_CODE_INPUT_CANCELLED, state, on_event);
     event_unregister(EVENT_CODE_TOUCH_PRESSED, state, on_event);
     event_unregister(EVENT_CODE_KEY_PRESSED, state, on_event);
     event_unregister(EVENT_CODE_KEY_REPEATED, state, on_event);
@@ -391,11 +398,20 @@ void ui_system_on_resized(u16 width, u16 height) {
     scale_refresh(state_ptr);
 }
 
+b8 ui_system_needs_frame(void) {
+    if (!state_ptr) return false;
+    ui_context_set_current(&state_ptr->context);
+    f32 delay = ui_next_frame_delay();
+    return delay < UI_FRAME_DELAY_NONE && platform_get_absolute_time() - state_ptr->last_frame_time >= delay;
+}
+
 void ui_system_end_frame(void) {
     if (!state_ptr || !state_ptr->frame_open) return;
     state_ptr->frame_open = false;
     ui_context_set_current(&state_ptr->context);
+    ui_drag_preview();
     ui_end_frame();
+    state_ptr->last_frame_time = platform_get_absolute_time();
     // Typing into a focused text input doesn't trigger game keybinds.
     input_keymaps_suspend(ui_wants_keyboard());
 

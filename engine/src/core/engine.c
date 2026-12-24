@@ -231,7 +231,7 @@ b8 render_loop(void) {
     }
 
     if(!engine_state->is_suspended) {
-        if (engine_state->idle_rendering && engine_state->redraw_frames == 0 && !input_needs_frame()) {
+        if (engine_state->idle_rendering && engine_state->redraw_frames == 0 && !input_needs_frame() && !ui_system_needs_frame()) {
             #ifndef YPLATFORM_WEB
             platform_sleep(8);
             #endif

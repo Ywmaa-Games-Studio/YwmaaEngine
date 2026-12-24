@@ -271,7 +271,6 @@ static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI
     arena->allocated = mark;
 }
 
-#define UI_CARET_BLINK_PERIOD 1.0f  // seconds: shown for the first half
 
 // One line, scrolled inside the content box so the caret stays in view. The focused input also
 // gets its selection and a blinking caret; its scroll is kept in the context for the next frame.

@@ -1237,7 +1237,212 @@ u8 ui_popup_input() {
     return true;
 }
 
+// A frame with a dropdown of 30 items in a 200 px high window. Returns the focused box, or 0.
+static i32 g_long_selected;
+static const UI_BOX* long_dropdown_frame(E_UI_KEY key) {
+    static const char* items[30];
+    for (u32 i = 0; i < 30; ++i) items[i] = "item";
+    if (key != UI_KEY_NONE) ui_event_key(key, 0);
+    UI_INPUT input = {.delta_time = 0.016f};
+    ui_input_set(&input);
+    ui_begin_frame(400, 200);
+    ui_dropdown("dropdown", &g_long_selected, items, 30);
+    ui_end_frame();
+    return ui_box_from_id(ui_focus_get());
+}
+
+static b8 shows_inside_parent(const UI_BOX* box) {
+    const UI_BOX* parent = &g_test_context.boxes[box->parent];
+    return box->rect.y >= parent->rect.y - 0.01f && box->rect.y + box->rect.h <= parent->rect.y + parent->rect.h + 0.01f;
+}
+
+u8 ui_popup_arrow_keys() {
+    test_ui_begin(0);
+    g_long_selected = 20;
+    long_dropdown_frame(UI_KEY_NONE);
+    const UI_BOX* trigger = long_dropdown_frame(UI_KEY_TAB);
+    expect_to_be_true(trigger != 0);
+    UI_ID trigger_id = trigger->id;
+
+    // Opens on the selected item, scrolled to it in the same frame.
+    const UI_BOX* item = long_dropdown_frame(UI_KEY_ENTER);
+    expect_to_be_true(item != 0);
+    UI_ID opened_on = item->id;
+    expect_to_be_true(opened_on != trigger_id);
+    expect_to_be_true(shows_inside_parent(item));
+    expect_to_be_true(g_test_context.boxes[item->parent].scroll[UI_AXIS_Y] > 0.0f);
+
+    item = long_dropdown_frame(UI_KEY_DOWN);
+    expect_to_be_true(item->id != opened_on);
+    item = long_dropdown_frame(UI_KEY_UP);
+    expect_to_be_true(item->id == opened_on);
+    // End, then Down wraps to the first. Both are scrolled to.
+    item = long_dropdown_frame(UI_KEY_END);
+    expect_to_be_true(shows_inside_parent(item));
+    expect_should_be(UI_INDEX_NONE, item->next_sibling);
+    item = long_dropdown_frame(UI_KEY_DOWN);
+    expect_to_be_true(shows_inside_parent(item));
+    expect_to_be_true(&g_test_context.boxes[g_test_context.boxes[item->parent].first_child] == item);
+
+    // Enter picks it and gives focus back to the button.
+    long_dropdown_frame(UI_KEY_DOWN);
+    item = long_dropdown_frame(UI_KEY_ENTER);
+    expect_should_be(1, g_long_selected);
+    expect_to_be_true(ui_popup_top() == UI_ID_NONE);
+    expect_to_be_true(ui_focus_get() == trigger_id);
+    // So does Escape.
+    long_dropdown_frame(UI_KEY_ENTER);
+    expect_to_be_true(ui_focus_get() != trigger_id);
+    long_dropdown_frame(UI_KEY_ESCAPE);
+    expect_to_be_true(ui_popup_top() == UI_ID_NONE);
+    expect_to_be_true(ui_focus_get() == trigger_id);
+
+    // Opened with nothing focused, the arrows still go to the popup.
+    ui_focus_set(UI_ID_NONE);
+    ui_popup_open(ui_box_from_id(trigger_id) ? g_test_context.boxes[ui_box_from_id(trigger_id)->parent].id : UI_ID_NONE);
+    long_dropdown_frame(UI_KEY_NONE);
+    item = long_dropdown_frame(UI_KEY_DOWN);
+    expect_to_be_true(item != 0);
+    expect_to_be_true(item->id != trigger_id);
+    test_ui_end();
+    return true;
+}
+
+// Tab to a button far down a scroll area inside another one.
+u8 ui_focus_scrolls_into_view() {
+    test_ui_begin(0);
+    for (u32 frame = 0; frame < 3; ++frame) {
+        if (frame == 1) ui_event_key(UI_KEY_TAB, 0);
+        ui_begin_frame(400, 300);
+        for (u32 depth = 0; depth < 2; ++depth) {
+            UI_BOX* area = ui_box_begin(depth ? "inner" : "outer", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
+            area->layout.axis = UI_AXIS_Y;
+            area->size[UI_AXIS_X] = UI_FIXED(200);
+            area->size[UI_AXIS_Y] = UI_FIXED(depth ? 150 : 100);
+            if (depth == 0) ui_box_make("space", 0)->size[UI_AXIS_Y] = UI_FIXED(300);
+        }
+        ui_box_make("tall", 0)->size[UI_AXIS_Y] = UI_FIXED(500);
+        UI_BOX* button = ui_box_make("button", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+        button->size[UI_AXIS_X] = UI_FIXED(50);
+        button->size[UI_AXIS_Y] = UI_FIXED(20);
+        ui_box_end();
+        ui_box_end();
+        ui_end_frame();
+        const UI_BOX* outer = &g_test_context.boxes[g_test_context.boxes[button->parent].parent];
+        if (frame == 0) {
+            expect_float_to_be(0.0f, outer->scroll[UI_AXIS_Y]);
+        } else {
+            // Shown in the inner area, and that part of it in the outer one, in the same frame.
+            expect_to_be_true(ui_focus_get() == button->id);
+            expect_to_be_true(shows_inside_parent(button));
+            expect_to_be_true(button->rect.y >= outer->rect.y);
+            expect_to_be_true(button->rect.y + button->rect.h <= outer->rect.y + outer->rect.h);
+        }
+    }
+    test_ui_end();
+    return true;
+}
+
+static f32 delay_frame(Vector2 pointer, f32 delta_time, b8 input_box) {
+    static char text[16] = "abc";
+    UI_INPUT input = {.pointer = pointer, .pointer_present = true, .delta_time = delta_time};
+    ui_input_set(&input);
+    ui_begin_frame(400, 300);
+    if (input_box) {
+        ui_text_input("input", text, sizeof(text));
+        ui_focus_set(ui_id_from_label("input"));
+    } else {
+        ui_button("button");
+    }
+    ui_end_frame();
+    return ui_next_frame_delay();
+}
+
+u8 ui_frame_delay() {
+    test_ui_begin(0);
+    Vector2 on = {{{5.0f, 5.0f}}}, off = {{{390.0f, 290.0f}}};
+    expect_to_be_true(delay_frame(off, 0.016f, false) >= UI_FRAME_DELAY_NONE);
+    // A hover transition runs, also after a long pause, and ends.
+    expect_float_to_be(0.0f, delay_frame(on, 10.0f, false));
+    u32 frames = 0;
+    while (delay_frame(on, 0.016f, false) == 0.0f && frames < 100) frames++;
+    expect_to_be_true(frames > 3);
+    expect_to_be_true(frames < 60);
+    expect_to_be_true(ui_next_frame_delay() >= UI_FRAME_DELAY_NONE);
+
+    // A focused text input needs a frame for each blink of its caret.
+    f32 delay = 0.0f;
+    for (u32 i = 0; i < 60; ++i) delay = delay_frame(off, 0.016f, true);
+    expect_to_be_true(delay > 0.0f);
+    expect_to_be_true(delay <= UI_CARET_BLINK_PERIOD * 0.5f);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_drag_preview_follows_pointer() {
+    test_ui_begin(0);
+    static const f32 xs[4] = {20.0f, 20.0f, 200.0f, 200.0f};
+    for (u32 frame = 0; frame < 4; ++frame) {
+        UI_INPUT input = {.pointer = (Vector2){{{xs[frame], 20.0f}}}, .pointer_present = true, .pointer_down = frame == 1 || frame == 2};
+        ui_input_set(&input);
+        ui_begin_frame(800, 600);
+        UI_BOX* source = ui_box_make("source", UI_BOX_FLAG_CLICKABLE);
+        source->size[UI_AXIS_X] = UI_FIXED(100);
+        source->size[UI_AXIS_Y] = UI_FIXED(40);
+        ui_drag_source(source, 1, 2, "Layer 2");
+        ui_drag_preview();
+        ui_end_frame();
+        u32 count = 0;
+        const UI_DRAW_ITEM* items = ui_draw_order_get(&count);
+        const UI_BOX* preview = 0;
+        for (u32 i = 0; i < count; ++i) {
+            if (g_test_context.boxes[items[i].box].flags & UI_BOX_FLAG_OVERLAY) preview = &g_test_context.boxes[items[i].box];
+        }
+        // Only while dragging: not on the press, nor after the release.
+        expect_should_be((frame == 2), (preview != 0));
+        if (preview) {
+            expect_float_to_be(212.0f, preview->rect.x);
+            expect_float_to_be(36.0f, preview->rect.y);
+        }
+    }
+    test_ui_end();
+    return true;
+}
+
+// Press and drag a button, lose the window's focus, release over it: no click and no drop.
+u8 ui_pointer_cancelled() {
+    for (u32 cancel = 0; cancel < 2; ++cancel) {
+        test_ui_begin(0);
+        b8 clicked = false, dropped = false;
+        for (u32 frame = 0; frame < 5; ++frame) {
+            if (cancel && frame == 3) ui_pointer_cancel();
+            UI_INPUT input = {.pointer = (Vector2){{{frame < 2 ? 20.0f : 40.0f, 20.0f}}}, .pointer_present = true, .pointer_down = frame == 1 || frame == 2};
+            ui_input_set(&input);
+            ui_begin_frame(800, 600);
+            UI_BOX* box = ui_box_make("box", UI_BOX_FLAG_CLICKABLE);
+            box->size[UI_AXIS_X] = UI_FIXED(100);
+            box->size[UI_AXIS_Y] = UI_FIXED(40);
+            ui_drag_source(box, 1, 2, 0);
+            if (frame == 2) expect_to_be_true(ui_drag_active() != 0);
+            u64 id = 0;
+            dropped |= ui_drop_target(box, 1, &id);
+            clicked |= ui_box_signal(box).clicked;
+            ui_end_frame();
+        }
+        expect_should_be(!cancel, clicked);
+        expect_should_be(!cancel, dropped);
+        expect_to_be_true(ui_drag_active() == 0);
+        test_ui_end();
+    }
+    return true;
+}
+
 void ui_layout_register_tests() {
+    test_manager_register_test(ui_pointer_cancelled, "UI: a cancelled press is no click and no drop");
+    test_manager_register_test(ui_popup_arrow_keys, "UI popup: arrow keys, Home, End, and focus given back");
+    test_manager_register_test(ui_focus_scrolls_into_view, "UI focus: scrolled into view through nested scroll areas");
+    test_manager_register_test(ui_frame_delay, "UI: frames needed by transitions and the caret");
+    test_manager_register_test(ui_drag_preview_follows_pointer, "UI drag: the preview follows the pointer");
     test_manager_register_test(ui_layout_fixed_fit_grow, "UI layout: fixed, fit and grow");
     test_manager_register_test(ui_layout_grow_weights, "UI layout: grow weights");
     test_manager_register_test(ui_layout_grow_min_max, "UI layout: grow with min/max");

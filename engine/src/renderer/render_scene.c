@@ -10,6 +10,7 @@
 #include "math/ymath.h"
 #include "memory/linear_allocator.h"
 #include "renderer/camera.h"
+#include "renderer/render_objects.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/renderer_types.inl"
 #include "resources/mesh.h"
@@ -22,7 +23,7 @@
 #include "systems/render_view_system.h"
 #include "systems/resource_system.h"
 
-#define RENDER_SCENE_MAX_INSTANCES 512
+#define RENDER_SCENE_MAX_INSTANCES 4096
 #define RENDER_SCENE_MAX_POINT_LIGHTS 16
 #define RENDER_SCENE_MAX_UI_QUADS 64
 #define RENDER_SCENE_NAME_MAX_LENGTH 256
@@ -62,6 +63,10 @@ typedef struct RENDER_SCENE_INSTANCE_SLOT {
     char applied_material_override[MATERIAL_NAME_MAX_LENGTH];
     Transform transform;
     Mesh gpu_mesh;
+    // This instance's range in the scene's object list.
+    u32 first_object;
+    u32 object_count;
+    b8 moved;
 } RENDER_SCENE_INSTANCE_SLOT;
 
 typedef struct RENDER_SCENE_SKYBOX_SLOT {
@@ -113,6 +118,18 @@ typedef struct RENDER_SCENE {
     RENDER_SCENE_INSTANCE_SLOT* instances;
     RENDER_SCENE_POINT_LIGHT_SLOT* point_lights;
     RENDER_SCENE_UI_QUAD_SLOT* ui_quads;
+
+    //START World objects, kept between frames and only touched when something changes
+    RENDER_OBJECT_LIST objects;
+    SCENE_ANALYSIS analysis;
+    b8 objects_dirty;       // objects were added, removed or hidden
+    b8 materials_dirty;     // a material was replaced
+    u64 resources_revision; // renderer_resources_revision_get() when the list was filled
+    u32* moved_instances;   // slot indices
+    u32 moved_count;
+    u32* parented_instances;  // slot indices. Their parent can move without telling us, so these are checked every frame
+    u32 parented_count;
+    //END World objects
 } RENDER_SCENE;
 
 static u32 bump_generation(u32 gen) {
@@ -442,6 +459,7 @@ static b8 ui_quad_gpu_hydrate(RENDER_SCENE_UI_QUAD_SLOT* slot) {
 }
 
 static void scene_link_instance_parents(RENDER_SCENE* scene) {
+    scene->objects_dirty = true;
     for (u32 i = 0; i < RENDER_SCENE_MAX_INSTANCES; ++i) {
         RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[i];
         if (!slot->active || slot->parent_name[0] == 0) {
@@ -473,6 +491,10 @@ struct RENDER_SCENE* render_scene_create(b8 attach_gpu) {
         scene->instances[i].gpu_mesh.generation = INVALID_ID_U8;
     }
 
+    scene->moved_instances = yallocate_aligned(sizeof(u32) * RENDER_SCENE_MAX_INSTANCES, 8, MEMORY_TAG_SCENE);
+    scene->parented_instances = yallocate_aligned(sizeof(u32) * RENDER_SCENE_MAX_INSTANCES, 8, MEMORY_TAG_SCENE);
+    scene->objects_dirty = true;
+
     scene->point_lights = yallocate_aligned(sizeof(RENDER_SCENE_POINT_LIGHT_SLOT) * RENDER_SCENE_MAX_POINT_LIGHTS, 8, MEMORY_TAG_SCENE);
     yzero_memory(scene->point_lights, sizeof(RENDER_SCENE_POINT_LIGHT_SLOT) * RENDER_SCENE_MAX_POINT_LIGHTS);
     for (u32 i = 0; i < RENDER_SCENE_MAX_POINT_LIGHTS; ++i) {
@@ -501,6 +523,9 @@ void render_scene_destroy(struct RENDER_SCENE* scene) {
         unregister_active_gpu_scene(scene);
     }
     render_scene_gpu_release(scene);
+    render_object_list_destroy(&scene->objects);
+    yfree(scene->moved_instances);
+    yfree(scene->parented_instances);
     if (scene->instances) {
         yfree(scene->instances);
         scene->instances = 0;
@@ -636,6 +661,7 @@ void render_scene_unload_world(struct RENDER_SCENE* scene) {
 
     scene->world_loaded = false;
     scene->deferred_world_unload = false;
+    scene->objects_dirty = true;
 }
 
 void render_scene_unload_world_deferred(struct RENDER_SCENE* scene) {
@@ -674,6 +700,7 @@ RENDER_INSTANCE_HANDLE render_scene_instance_add(
     }
 
     RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[idx];
+    scene->objects_dirty = true;
     slot->active = true;
     slot->visible = true;
     slot->gpu_loaded = false;
@@ -709,6 +736,7 @@ b8 render_scene_instance_remove(struct RENDER_SCENE* scene, RENDER_INSTANCE_HAND
     if (!slot) {
         return false;
     }
+    scene->objects_dirty = true;
     instance_gpu_release(slot);
     slot->active = false;
     slot->visible = false;
@@ -726,9 +754,16 @@ b8 render_scene_instance_transform_set(struct RENDER_SCENE* scene, RENDER_INSTAN
     if (!slot) {
         return false;
     }
+    if (slot->transform.parent != transform.parent) {
+        scene->objects_dirty = true;
+    }
     slot->transform = transform;
     if (slot->gpu_loaded) {
         slot->gpu_mesh.transform = transform;
+    }
+    if (!slot->moved) {
+        slot->moved = true;
+        scene->moved_instances[scene->moved_count++] = handle.index;
     }
     return true;
 }
@@ -747,7 +782,10 @@ b8 render_scene_instance_visible_set(struct RENDER_SCENE* scene, RENDER_INSTANCE
     if (!slot) {
         return false;
     }
-    slot->visible = visible;
+    if (slot->visible != visible) {
+        slot->visible = visible;
+        scene->objects_dirty = true;
+    }
     return true;
 }
 
@@ -761,6 +799,7 @@ b8 render_scene_instance_material_override_set(struct RENDER_SCENE* scene, RENDE
     } else {
         slot->material_override[0] = 0;
     }
+    scene->materials_dirty = true;
     if (scene->attach_gpu && slot->gpu_loaded) {
         instance_apply_material_override_gpu(slot);
     }
@@ -1020,6 +1059,7 @@ void render_scene_gpu_release(struct RENDER_SCENE* scene) {
     if (!scene) {
         return;
     }
+    scene->objects_dirty = true;
     skybox_gpu_release(&scene->skybox);
     dir_light_gpu_release(&scene->dir_light);
 
@@ -1099,6 +1139,82 @@ b8 render_scene_gpu_rebuild_all(void) {
 }
 //END GPU teardown / re-hydration
 
+//START World object list
+static void scene_objects_rebuild(RENDER_SCENE* scene, b8 mark_all) {
+    yzero_memory(&scene->analysis, sizeof(SCENE_ANALYSIS));
+    scene->parented_count = 0;
+    render_object_list_begin(&scene->objects, mark_all);
+    for (u32 i = 0; i < RENDER_SCENE_MAX_INSTANCES; ++i) {
+        RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[i];
+        slot->moved = false;
+        slot->first_object = scene->objects.count;
+        slot->object_count = 0;
+        if (!slot->active || !slot->visible || !slot->gpu_loaded || slot->gpu_mesh.generation == INVALID_ID_U8) {
+            continue;
+        }
+        if (slot->material_override[0] != 0 && !strings_equal(slot->material_override, slot->applied_material_override)) {
+            instance_apply_material_override_gpu(slot);
+        }
+        if (slot->transform.parent) {
+            scene->parented_instances[scene->parented_count++] = i;
+        }
+
+        GEOMETRY_RENDER_DATA draw = {0};
+        draw.model = transform_world_get(&slot->transform);
+        draw.unique_id = slot->unique_id;
+        scene->analysis.mesh_count++;
+        for (u32 j = 0; j < slot->gpu_mesh.geometry_count; ++j) {
+            draw.geometry = slot->gpu_mesh.geometries[j];
+            if (!draw.geometry) {
+                continue;
+            }
+            scene_analysis_add_geometry(&scene->analysis, &draw.geometry->analysis);
+            const MATERIAL* material = draw.geometry->material;
+            // TODO: Add something to material to check for transparency.
+            b8 transparent = material && material->diffuse_map.texture &&
+                             (material->diffuse_map.texture->flags & TEXTURE_FLAG_HAS_TRANSPARENCY) != 0;
+            render_object_list_push(&scene->objects, &draw, transparent);
+        }
+        slot->object_count = scene->objects.count - slot->first_object;
+    }
+    render_object_list_end(&scene->objects);
+}
+
+static void scene_instance_move_objects(RENDER_SCENE* scene, u32 index) {
+    RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[index];
+    slot->moved = false;
+    if (slot->object_count == 0) {
+        return;
+    }
+    Matrice4 model = transform_world_get(&slot->transform);
+    for (u32 i = 0; i < slot->object_count; ++i) {
+        render_object_list_model_set(&scene->objects, slot->first_object + i, &model);
+    }
+}
+
+// Brings the object list up to date. Costs next to nothing when the scene hasn't changed.
+static void scene_objects_refresh(RENDER_SCENE* scene) {
+    // Meshes and textures finish loading at any time, and all of them create something in the renderer.
+    // Read first: applying a material override can create more, which the next frame then picks up.
+    u64 resources_revision = renderer_resources_revision_get();
+    b8 resources_changed = scene->materials_dirty || scene->resources_revision != resources_revision;
+    if (scene->objects_dirty || resources_changed) {
+        scene_objects_rebuild(scene, resources_changed);
+        scene->resources_revision = resources_revision;
+        scene->objects_dirty = false;
+        scene->materials_dirty = false;
+    } else {
+        for (u32 i = 0; i < scene->moved_count; ++i) {
+            scene_instance_move_objects(scene, scene->moved_instances[i]);
+        }
+        for (u32 i = 0; i < scene->parented_count; ++i) {
+            scene_instance_move_objects(scene, scene->parented_instances[i]);
+        }
+    }
+    scene->moved_count = 0;
+}
+//END World object list
+
 //START One-way frame packet submission
 b8 render_scene_build_packet(
     struct RENDER_SCENE* scene,
@@ -1109,13 +1225,10 @@ b8 render_scene_build_packet(
     const struct UI_DRAW_LIST* ui_draw_list,
     struct FRAME_DATA* p_frame_data,
     struct RENDER_PACKET* out_packet) {
+    (void)aspect;  // The world view culls with its own.
     if (!scene || !p_frame_data || !out_packet) {
         return false;
     }
-    if (aspect <= 0.0f) {
-        aspect = 1.0f;
-    }
-
     out_packet->view_count = 4;
     out_packet->views = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(RENDER_VIEW_PACKET) * out_packet->view_count);
     yzero_memory(out_packet->views, sizeof(RENDER_VIEW_PACKET) * out_packet->view_count);
@@ -1138,75 +1251,16 @@ b8 render_scene_build_packet(
     // World view (also active when the 1M-cube stress scene is enabled without a loaded world file).
     RENDERER_GRAPHICS_SETTINGS world_gfx = renderer_graphics_settings_get();
     if ((scene->world_loaded || world_gfx.cube_stress_count > 0) && camera) {
-        Vector3 forward = camera_forward(camera);
-        Vector3 right = camera_right(camera);
-        Vector3 up = camera_up(camera);
-        Frustum f = frustum_create(&camera->position, &forward, &right, &up, aspect, deg_to_rad(45.0f), 0.1f, 1000.0f);
-        b8 skip_cpu_cull = world_gfx.gpu_culling_enabled;
-
-        GEOMETRY_RENDER_DATA* world_geometries = darray_reserve(GEOMETRY_RENDER_DATA, 512);
-        GEOMETRY_RENDER_DATA* shadow_geometries = darray_reserve(GEOMETRY_RENDER_DATA, 512);
-        p_frame_data->drawn_mesh_count = 0;
-        SCENE_ANALYSIS scene_analysis = {0};
-
-        for (u32 i = 0; i < RENDER_SCENE_MAX_INSTANCES; ++i) {
-            RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[i];
-            if (!slot->active || !slot->visible || !slot->gpu_loaded) {
-                continue;
-            }
-            if (slot->gpu_mesh.generation == INVALID_ID_U8) {
-                continue;
-            }
-            if (slot->material_override[0] != 0 && !strings_equal(slot->material_override, slot->applied_material_override)) {
-                instance_apply_material_override_gpu(slot);
-            }
-
-            Matrice4 model = transform_world_get(&slot->transform);
-            scene_analysis.mesh_count++;
-            for (u32 j = 0; j < slot->gpu_mesh.geometry_count; ++j) {
-                GEOMETRY* g = slot->gpu_mesh.geometries[j];
-                if (!g) {
-                    continue;
-                }
-
-                scene_analysis_add_geometry(&scene_analysis, &g->analysis);
-
-                // All visible scene geometries cast shadows regardless of camera frustum.
-                GEOMETRY_RENDER_DATA shadow_data = {0};
-                shadow_data.model = model;
-                shadow_data.geometry = g;
-                shadow_data.unique_id = slot->unique_id;
-                darray_push(shadow_geometries, shadow_data);
-
-                // Camera frustum AABB culling.
-                Vector3 extents_max = Vector3_multiply_Matrice4(g->extents.max, model);
-                Vector3 center = Vector3_multiply_Matrice4(g->center, model);
-                Vector3 half_extents = {
-                    yabs(extents_max.x - center.x),
-                    yabs(extents_max.y - center.y),
-                    yabs(extents_max.z - center.z),
-                };
-
-                if (skip_cpu_cull || frustum_intersects_aabb(&f, &center, &half_extents)) {
-                    GEOMETRY_RENDER_DATA data = {0};
-                    data.model = model;
-                    data.geometry = g;
-                    data.unique_id = slot->unique_id;
-                    darray_push(world_geometries, data);
-                    p_frame_data->drawn_mesh_count++;
-                }
-            }
-        }
-
+        scene_objects_refresh(scene);
         // Automatic culling uses this from the next frame on.
-        renderer_scene_analysis_set(&scene_analysis);
+        renderer_scene_analysis_set(&scene->analysis);
 
         WORLD_PACKET_DATA world_data = {0};
-        world_data.world_geometries = world_geometries;
-        world_data.shadow_geometries = shadow_geometries;
+        world_data.objects = &scene->objects;
         b8 world_ok = render_view_system_packet_build(out_packet->views[1].view, p_frame_data->frame_allocator, &world_data, &out_packet->views[1]);
-        darray_destroy(world_geometries);
-        darray_destroy(shadow_geometries);
+        p_frame_data->drawn_mesh_count = out_packet->views[1].opaque_indices
+            ? out_packet->views[1].opaque_count + out_packet->views[1].transparent_count
+            : scene->objects.count;
         if (!world_ok) {
             PRINT_ERROR("render_scene_build_packet: failed to build packet for view 'world'.");
             return false;
@@ -1240,7 +1294,7 @@ b8 render_scene_build_packet(
     // Pick view (uses both world and UI data)
     PICK_PACKET_DATA pick_packet = {0};
     pick_packet.ui_mesh_data = ui_packet.mesh_data;
-    pick_packet.world_mesh_data = out_packet->views[1].geometries;
+    pick_packet.objects = out_packet->views[1].objects;
     pick_packet.texts = ui_packet.texts;
     pick_packet.text_count = ui_packet.text_count;
     if (!render_view_system_packet_build(out_packet->views[3].view, p_frame_data->frame_allocator, &pick_packet, &out_packet->views[3])) {

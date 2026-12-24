@@ -7,20 +7,19 @@ struct VULKAN_CONTEXT;
 
 void vulkan_mdi_shutdown(struct VULKAN_CONTEXT* context);
 
+b8 vulkan_renderer_mdi_objects_update(RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision);
+
 b8 vulkan_renderer_mdi_world_draw(
     RENDERER_PLUGIN* plugin,
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,
-    const RHI_MDI_WORLD_DRAW_ITEM* items,
-    u32 item_count,
     RENDER_BUFFER* indirect_buffer,
-    u64 indirect_offset);
+    u64 indirect_offset,
+    u32 draw_count);
 
 b8 vulkan_renderer_mdi_shadow_draw(
     RENDERER_PLUGIN* plugin,
     RENDERPASS* pass,
-    const Matrice4* models,
-    u32 model_count,
     RENDER_BUFFER* indirect_buffer,
     const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
     u32 cascade_count);

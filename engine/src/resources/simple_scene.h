@@ -55,6 +55,9 @@ typedef struct SIMPLE_SCENE {
     // darray of meshes.
     struct Mesh* meshes;
 
+    // The meshes' geometries, refilled every frame.
+    struct RENDER_OBJECT_LIST* objects;
+
     // darray of meshes to be loaded.
     PENDING_MESH* pending_meshes;
 

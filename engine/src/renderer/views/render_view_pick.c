@@ -13,9 +13,13 @@
 #include "systems/shader_system.h"
 #include "systems/camera_system.h"
 #include "systems/render_view_system.h"
+#include "renderer/render_objects.h"
 #include "renderer/renderer_frontend.h"
 #include "resources/ui_text.h"
 #include "ui/ui_core.h"
+
+// Each thing drawn needs its own shader instance, and the renderers have this many per shader.
+#define PICK_MAX_INSTANCES 1024
 
 typedef struct RENDER_VIEW_PICK_SHADER_INFO {
     SHADER* s;
@@ -41,10 +45,12 @@ typedef struct RENDER_VIEW_PICK_INTERNAL_DATA {
     TEXTURE depth_target_attachment_texture;
 
     i32 instance_count;
-    b8* instance_updated;
 
     i16 mouse_x, mouse_y;
     b8 pick_dirty;
+    // The pick image is drawn in one frame and read in the next, once that frame was submitted.
+    b8 read_pending;
+    u16 read_x, read_y;
     // u32 render_mode;
 } RENDER_VIEW_PICK_INTERNAL_DATA;
 
@@ -103,8 +109,18 @@ void acquire_shader_instances(const struct RENDER_VIEW* self) {
         return;
     }
     data->instance_count++;
-    darray_push(data->instance_updated, false);
 }
+
+#ifndef YPLATFORM_WEB
+// Returns whether shader instance number `instance` can be used, creating it the first time.
+static b8 pick_instance_ensure(const struct RENDER_VIEW* self, i32 instance) {
+    RENDER_VIEW_PICK_INTERNAL_DATA* data = self->internal_data;
+    if (instance >= data->instance_count && instance < PICK_MAX_INSTANCES) {
+        acquire_shader_instances(self);
+    }
+    return instance < data->instance_count;
+}
+#endif
 
 void release_shader_instances(const struct RENDER_VIEW* self) {
     RENDER_VIEW_PICK_INTERNAL_DATA* data = self->internal_data;
@@ -120,15 +136,12 @@ void release_shader_instances(const struct RENDER_VIEW* self) {
             PRINT_WARNING("Failed to release shader resources.");
         }
     }
-    darray_destroy(data->instance_updated);
 }
 
 b8 render_view_pick_on_create(struct RENDER_VIEW* self) {
     if (self) {
         self->internal_data = yallocate_aligned(sizeof(RENDER_VIEW_PICK_INTERNAL_DATA), 8, MEMORY_TAG_RENDERER);
         RENDER_VIEW_PICK_INTERNAL_DATA* data = self->internal_data;
-
-        data->instance_updated = darray_create(b8);
 
         // NOTE: In this heavily-customized view, the exact number of passes is known, so
         // these index assumptions are fine.
@@ -192,6 +205,7 @@ b8 render_view_pick_on_create(struct RENDER_VIEW* self) {
 
         data->instance_count = 0;
         data->pick_dirty = false;
+        data->read_pending = false;
 
         yzero_memory(&data->color_target_attachment_texture, sizeof(TEXTURE));
         yzero_memory(&data->depth_target_attachment_texture, sizeof(TEXTURE));
@@ -273,19 +287,7 @@ b8 render_view_pick_on_packet_build(const struct RENDER_VIEW* self, struct LINEA
     packet_data->ui_geometry_count = 0;
     out_packet->extended_data = linear_allocator_allocate(frame_allocator, sizeof(PICK_PACKET_DATA));
 
-    u32 world_geometry_count = !packet_data->world_mesh_data ? 0 : darray_length(packet_data->world_mesh_data);
-
-    u32 highest_instance_id = 0;
-    // Iterate all geometries in world data.
-    for (u32 i = 0; i < world_geometry_count; ++i) {
-       darray_push(out_packet->geometries, packet_data->world_mesh_data[i]);
-        // Count all geometries as a single id.
-        if (packet_data->world_mesh_data[i].unique_id > highest_instance_id) {
-            highest_instance_id = packet_data->world_mesh_data[i].unique_id;
-        }
-    }
-
-    // Iterate all meshes in UI data.
+    // Iterate all meshes in UI data. World objects are read straight from their list.
     for (u32 i = 0; i < packet_data->ui_mesh_data.mesh_count; ++i) {
         Mesh* m = packet_data->ui_mesh_data.meshes[i];
         for (u32 j = 0; j < m->geometry_count; ++j) {
@@ -296,28 +298,6 @@ b8 render_view_pick_on_packet_build(const struct RENDER_VIEW* self, struct LINEA
             darray_push(out_packet->geometries, render_data);
             out_packet->geometry_count++;
             packet_data->ui_geometry_count++;
-        }
-        // Count all geometries as a single id.
-        if (m->unique_id > highest_instance_id) {
-            highest_instance_id = m->unique_id;
-        }
-    }
-
-    // Count texts as well.
-    for (u32 i = 0; i < packet_data->text_count; ++i) {
-        if (packet_data->texts[i]->unique_id > highest_instance_id) {
-            highest_instance_id = packet_data->texts[i]->unique_id;
-        }
-    }
-
-    i32 required_instance_count = highest_instance_id + 1;
-
-    // TODO: this needs to take into account the highest id, not the count, because they can and do skip ids.
-    // Verify instance resources exist.
-    if (required_instance_count > internal_data->instance_count) {
-        u32 diff = required_instance_count - internal_data->instance_count;
-        for (u32 i = 0; i < diff; ++i) {
-            acquire_shader_instances(self);
         }
     }
 
@@ -332,6 +312,29 @@ void render_view_pick_on_packet_destroy(const struct RENDER_VIEW* self, struct R
     yzero_memory(packet, sizeof(RENDER_VIEW_PACKET));
 }
 
+#ifndef YPLATFORM_WEB
+// Reads the id drawn under the pointer in an earlier frame and tells everyone about it.
+static void pick_result_read(RENDER_VIEW_PICK_INTERNAL_DATA* data) {
+    data->read_pending = false;
+
+    u8 pixel_rgba[4] = {0};
+    u8* pixel = &pixel_rgba[0];
+    renderer_texture_read_pixel(&data->color_target_attachment_texture, data->read_x, data->read_y, &pixel);
+
+    // Extract the id from the sampled color.
+    u32 id = INVALID_ID;
+    rgbu_to_u32(pixel[0], pixel[1], pixel[2], &id);
+    if (id == 0x00FFFFFF) {
+        // This is pure white.
+        id = INVALID_ID;
+    }
+
+    EVENT_CONTEXT context;
+    context.data.u32[0] = id;
+    event_fire(EVENT_CODE_OBJECT_HOVER_ID_CHANGED, 0, context);
+}
+#endif
+
 b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index) {
     (void)render_target_index;
 #ifdef YPLATFORM_WEB
@@ -342,18 +345,15 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     return true;
 #else
     RENDER_VIEW_PICK_INTERNAL_DATA* data = self->internal_data;
+    if (data->read_pending) {
+        pick_result_read(data);
+    }
     if (!data->pick_dirty) {
         return true;
     }
 
     u32 p = 0;
     RENDERPASS* pass = &self->passes[p];  // First pass
-
-    // Reset.
-    u64 count = darray_length(data->instance_updated);
-    for (u64 i = 0; i < count; ++i) {
-        data->instance_updated[i] = false;
-    }
 
     if (!renderer_renderpass_begin(pass, &pass->targets[0])) {
         PRINT_ERROR("render_view_ui_on_render pass index %u failed to start.", p);
@@ -362,7 +362,7 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
 
     PICK_PACKET_DATA* packet_data = (PICK_PACKET_DATA*)packet->extended_data;
 
-    i32 current_instance_id = 0;
+    i32 next_instance = 0;
 
     // World
     if (!shader_system_use_by_id(data->world_shader_info.s->id)) {
@@ -379,35 +379,47 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     }
     shader_system_apply_global();
 
-    // Draw geometries. Start from 0 since world geometries are added first, and stop at the world geometry count.
-    u32 world_geometry_count = !packet_data->world_mesh_data ? 0 : darray_length(packet_data->world_mesh_data);
-    for (u32 i = 0; i < world_geometry_count; ++i) {
-        GEOMETRY_RENDER_DATA* geo = &packet->geometries[i];
-        current_instance_id = geo->unique_id;
+    // Only the pixel under the pointer is read, so only objects a ray through it could hit are drawn.
+    const RENDER_OBJECT_LIST* list = packet_data->objects;
+    const Camera* camera = camera_system_get_default();
+    f32 view_width = self->width > 0 ? (f32)self->width : 1.0f;
+    f32 view_height = self->height > 0 ? (f32)self->height : 1.0f;
+    f32 half_height = ytan(data->world_shader_info.fov * 0.5f);
+    f32 ray_x = (2.0f * ((f32)data->mouse_x + 0.5f) / view_width - 1.0f) * half_height * (view_width / view_height);
+    f32 ray_y = (1.0f - 2.0f * ((f32)data->mouse_y + 0.5f) / view_height) * half_height;
+    f32 pixel_spread = 2.0f * half_height / view_height;
+    Vector3 ray = Vector3_add(
+        camera_forward((Camera*)camera),
+        Vector3_add(Vector3_multiply_scalar(camera_right((Camera*)camera), ray_x), Vector3_multiply_scalar(camera_up((Camera*)camera), ray_y)));
 
-        shader_system_bind_instance(current_instance_id);
+    for (u32 i = 0; list && i < list->count; ++i) {
+        RENDER_OBJECT* object = &list->objects[i];
+        if (!render_object_hit_by_ray(object, camera->position, ray, pixel_spread)) {
+            continue;
+        }
+        if (!pick_instance_ensure(self, next_instance)) {
+            break;
+        }
+        shader_system_bind_instance(next_instance++);
 
         // Get color based on id
         Vector3 id_color;
         u32 r, g, b;
-        u32_to_rgb(geo->unique_id, &r, &g, &b);
+        u32_to_rgb(object->draw.unique_id, &r, &g, &b);
         rgb_u32_to_Vector3(r, g, b, &id_color);
         if (!shader_system_uniform_set_by_index(data->world_shader_info.id_color_location, &id_color)) {
             PRINT_ERROR("Failed to apply id color uniform.");
             return false;
         }
-
-        b8 needs_update = !data->instance_updated[current_instance_id];
-        shader_system_apply_instance(needs_update);
-        data->instance_updated[current_instance_id] = true;
+        shader_system_apply_instance(true);
 
         // Apply the locals
-        if (!shader_system_uniform_set_by_index(data->world_shader_info.model_location, &geo->model)) {
+        if (!shader_system_uniform_set_by_index(data->world_shader_info.model_location, &object->draw.model)) {
             PRINT_ERROR("Failed to apply model matrix for world geometry.");
         }
 
         // Draw it.
-        renderer_geometry_draw(&packet->geometries[i]);
+        renderer_geometry_draw(&object->draw);
     }
 
     if (!renderer_renderpass_end(pass)) {
@@ -442,12 +454,13 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     }
     shader_system_apply_global();
 
-    // Draw geometries. Start off where world geometries left off.
-    for (u32 i = world_geometry_count; i < packet->geometry_count; ++i) {
+    // Draw geometries.
+    for (u32 i = 0; i < packet->geometry_count; ++i) {
         GEOMETRY_RENDER_DATA* geo = &packet->geometries[i];
-        current_instance_id = geo->unique_id;
-
-        shader_system_bind_instance(current_instance_id);
+        if (!pick_instance_ensure(self, next_instance)) {
+            break;
+        }
+        shader_system_bind_instance(next_instance++);
 
         // Get color based on id
         Vector3 id_color;
@@ -459,9 +472,7 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
             return false;
         }
 
-        b8 needs_update = !data->instance_updated[current_instance_id];
-        shader_system_apply_instance(needs_update);
-        data->instance_updated[current_instance_id] = true;
+        shader_system_apply_instance(true);
 
         // Apply the locals
         if (!shader_system_uniform_set_by_index(data->ui_shader_info.model_location, &geo->model)) {
@@ -475,8 +486,10 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     // Draw bitmap text
     for (u32 i = 0; i < packet_data->text_count; ++i) {
         UI_TEXT* text = packet_data->texts[i];
-        current_instance_id = text->unique_id;
-        shader_system_bind_instance(current_instance_id);
+        if (!pick_instance_ensure(self, next_instance)) {
+            break;
+        }
+        shader_system_bind_instance(next_instance++);
 
         // Get color based on id
         Vector3 id_color;
@@ -508,28 +521,11 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
         return false;
     }
 
-    // Read pixel data.
-    // Read the pixel at the mouse coordinate.
-    u8 pixel_rgba[4] = {0};
-    u8* pixel = &pixel_rgba[0];
-    TEXTURE* t = &data->color_target_attachment_texture;
     // Clamp to image size
-    u16 x_coord = YCLAMP(data->mouse_x, 0, self->width - 1);
-    u16 y_coord = YCLAMP(data->mouse_y, 0, self->height - 1);
-    renderer_texture_read_pixel(t, x_coord, y_coord, &pixel);
+    data->read_x = YCLAMP(data->mouse_x, 0, self->width - 1);
+    data->read_y = YCLAMP(data->mouse_y, 0, self->height - 1);
+    data->read_pending = true;
     data->pick_dirty = false;
-
-    // Extract the id from the sampled color.
-    u32 id = INVALID_ID;
-    rgbu_to_u32(pixel[0], pixel[1], pixel[2], &id);
-    if (id == 0x00FFFFFF) {
-        // This is pure white.
-        id = INVALID_ID;
-    }
-
-    EVENT_CONTEXT context;
-    context.data.u32[0] = id;
-    event_fire(EVENT_CODE_OBJECT_HOVER_ID_CHANGED, 0, context);
 
     return true;
 #endif
@@ -552,6 +548,10 @@ b8 render_view_pick_attachment_target_regenerate(struct RENDER_VIEW* self, u32 p
         // Just attach it and move on.
         return true;
     }
+
+    // What was drawn is gone, so draw it again.
+    data->read_pending = false;
+    data->pick_dirty = true;
 
     // Destroy current attachment if it exists.
     if (attachment->texture->internal_data) {

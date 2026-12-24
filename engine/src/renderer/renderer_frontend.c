@@ -416,12 +416,14 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     return settings;
 }
 
-void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings, const SCENE_ANALYSIS* scene) {
+void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings, const SCENE_ANALYSIS* scene, const RHI_CAPABILITIES* caps) {
     if (!settings || !settings->culling_auto) {
         return;
     }
-    u32 object_count = settings->cube_stress_count + (scene ? scene->geometry_count : 0);
-    b8 dense = object_count >= RENDERER_AUTO_GPU_CULL_MIN_INSTANCES;
+    u32 geometry_count = scene ? scene->geometry_count : 0;
+    b8 multi_draw = settings->bindless_mdi_enabled && caps && caps->supports_bindless && caps->supports_multi_draw_indirect;
+    b8 dense = settings->cube_stress_count + geometry_count >= RENDERER_AUTO_GPU_CULL_MIN_INSTANCES ||
+               (multi_draw && geometry_count >= RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES);
     settings->gpu_culling_enabled = dense;
     settings->hiz_occlusion_enabled = dense;
 }
@@ -452,7 +454,7 @@ void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings) 
     clamped.bloom_threshold = YCLAMP(clamped.bloom_threshold, 0.0f, 10.0f);
     clamped.bloom_knee = YCLAMP(clamped.bloom_knee, 0.0f, 4.0f);
     clamped.bloom_intensity = YCLAMP(clamped.bloom_intensity, 0.0f, 4.0f);
-    renderer_graphics_settings_resolve_culling(&clamped, &state_ptr->scene_analysis);
+    renderer_graphics_settings_resolve_culling(&clamped, &state_ptr->scene_analysis, &state_ptr->capabilities);
     state_ptr->graphics_settings = clamped;
 }
 
@@ -462,7 +464,7 @@ void renderer_scene_analysis_set(const SCENE_ANALYSIS* scene) {
         return;
     }
     state_ptr->scene_analysis = *scene;
-    renderer_graphics_settings_resolve_culling(&state_ptr->graphics_settings, scene);
+    renderer_graphics_settings_resolve_culling(&state_ptr->graphics_settings, scene, &state_ptr->capabilities);
 }
 
 SCENE_ANALYSIS renderer_scene_analysis_get(void) {
@@ -1431,7 +1433,7 @@ void renderer_frame_stats_log(void) {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
     PRINT_INFO(
-        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u",
+        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u",
         api_name,
         gpu_name,
         gpu_type,
@@ -1452,7 +1454,7 @@ void renderer_frame_stats_log(void) {
         rs->draw_calls, rs->indexed_draw_calls,
         (unsigned long long)rs->triangles,
         rs->shader_binds, rs->shader_global_applies, rs->shader_instance_applies, rs->uniform_sets,
-        rs->viewport_sets, rs->scissor_sets, rs->texture_transitions);
+        rs->viewport_sets, rs->scissor_sets, rs->texture_transitions, rs->object_updates);
 }
 
 void renderer_viewport_set(Vector4 rect) {
@@ -1503,8 +1505,22 @@ void renderer_scissor_reset(void) {
     state_ptr->plugin.scissor_reset(&state_ptr->plugin);
 }
 
+static u64 resources_revision = 1;
+
+u64 renderer_resources_revision_get(void) {
+    return resources_revision;
+}
+
+void renderer_object_updates_add(u32 count) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr) {
+        state_ptr->current_frame_stats.object_updates += count;
+    }
+}
+
 void renderer_texture_create(const u8* pixels, struct TEXTURE* texture) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    resources_revision++;
     state_ptr->plugin.texture_create(&state_ptr->plugin, pixels, texture);
 }
 
@@ -1513,11 +1529,13 @@ void renderer_texture_destroy(struct TEXTURE* texture) {
     if (!state_ptr) {
         return;
     }
+    resources_revision++;
     state_ptr->plugin.texture_destroy(&state_ptr->plugin, texture);
 }
 
 void renderer_texture_create_writeable(TEXTURE* t) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    resources_revision++;
     state_ptr->plugin.texture_create_writeable(&state_ptr->plugin, t);
 }
 
@@ -1546,6 +1564,7 @@ void renderer_texture_transition(TEXTURE* t, E_RHI_RESOURCE_STATE old_state, E_R
 
 void renderer_texture_resize(TEXTURE* t, u32 new_width, u32 new_height) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    resources_revision++;
     state_ptr->plugin.texture_resize(&state_ptr->plugin, t, new_width, new_height);
 }
 
@@ -1559,6 +1578,8 @@ b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_coun
         PRINT_ERROR("renderer_geometry_create requires vertex data, and none was supplied. vertex_count=%d, vertices=%p", vertex_count, vertices);
         return false;
     }
+
+    resources_revision++;
 
     // Check if this is a re-upload. If it is, free the old range afterward.
     b8 is_reupload = geometry->internal_id != INVALID_ID;
@@ -1645,6 +1666,7 @@ void renderer_geometry_destroy(GEOMETRY* geometry) {
         return;
     }
     if (geometry && geometry->internal_id != INVALID_ID) {
+        resources_revision++;
         renderer_device_wait_idle();
         RENDERER_GEOMETRY_DATA* internal_data = &state_ptr->geometries[geometry->internal_id];
 
@@ -1747,15 +1769,25 @@ b8 renderer_geometry_bind_shared_buffers(void) {
            renderer_renderbuffer_draw(&state_ptr->object_index_buffer, 0, 0, true);
 }
 
+b8 renderer_mdi_objects_update(RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !pass || !objects || object_count == 0) {
+        return false;
+    }
+    if (!state_ptr->plugin.mdi_objects_update) {
+        return false;
+    }
+    return state_ptr->plugin.mdi_objects_update(&state_ptr->plugin, pass, objects, object_count, revision);
+}
+
 b8 renderer_mdi_world_draw(
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,
-    const RHI_MDI_WORLD_DRAW_ITEM* items,
-    u32 item_count,
     RENDER_BUFFER* indirect_buffer,
-    u64 indirect_offset) {
+    u64 indirect_offset,
+    u32 draw_count) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    if (!state_ptr || !state_ptr->device_initialized || !pass || !globals || !items || item_count == 0 || !indirect_buffer) {
+    if (!state_ptr || !state_ptr->device_initialized || !pass || !globals || !indirect_buffer || draw_count == 0) {
         return false;
     }
     if (!state_ptr->plugin.mdi_world_draw) {
@@ -1768,7 +1800,7 @@ b8 renderer_mdi_world_draw(
     if (!renderer_geometry_bind_shared_buffers()) {
         return false;
     }
-    b8 ok = state_ptr->plugin.mdi_world_draw(&state_ptr->plugin, pass, globals, items, item_count, indirect_buffer, indirect_offset);
+    b8 ok = state_ptr->plugin.mdi_world_draw(&state_ptr->plugin, pass, globals, indirect_buffer, indirect_offset, draw_count);
     if (ok) {
         state_ptr->current_frame_stats.draw_calls += 1;
         state_ptr->current_frame_stats.indexed_draw_calls += 1;
@@ -1778,13 +1810,11 @@ b8 renderer_mdi_world_draw(
 
 b8 renderer_mdi_shadow_draw(
     RENDERPASS* pass,
-    const Matrice4* models,
-    u32 model_count,
     RENDER_BUFFER* indirect_buffer,
     const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
     u32 cascade_count) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    if (!state_ptr || !state_ptr->device_initialized || !pass || !models || model_count == 0 || !indirect_buffer || !cascades || cascade_count == 0) {
+    if (!state_ptr || !state_ptr->device_initialized || !pass || !indirect_buffer || !cascades || cascade_count == 0) {
         return false;
     }
     if (!state_ptr->plugin.mdi_shadow_draw) {
@@ -1797,7 +1827,7 @@ b8 renderer_mdi_shadow_draw(
     if (!renderer_geometry_bind_shared_buffers()) {
         return false;
     }
-    b8 ok = state_ptr->plugin.mdi_shadow_draw(&state_ptr->plugin, pass, models, model_count, indirect_buffer, cascades, cascade_count);
+    b8 ok = state_ptr->plugin.mdi_shadow_draw(&state_ptr->plugin, pass, indirect_buffer, cascades, cascade_count);
     if (ok) {
         for (u32 c = 0; c < cascade_count; ++c) {
             if (cascades[c].draw_count > 0) {
@@ -1946,6 +1976,7 @@ b8 renderer_texture_map_resources_acquire(struct TEXTURE_MAP* map) {
     if (!state_ptr || !map) {
         return false;
     }
+    resources_revision++;
 
     RHI_SAMPLER_DESC desc = {0};
     desc.min_filter = map->filter_minify;
@@ -2000,6 +2031,7 @@ void renderer_texture_map_resources_release(struct TEXTURE_MAP* map) {
     if (map) {
         // Shared samplers are owned by the renderer sampler cache and destroyed on shutdown.
         map->internal_data = 0;
+        resources_revision++;
     }
 }
 

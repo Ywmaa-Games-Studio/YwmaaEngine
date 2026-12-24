@@ -4,22 +4,22 @@
 #include "math/math_types.h"
 #include "renderer/renderer_types.inl"
 
-//START GPU-driven instance flags
-#define GPU_INSTANCE_FLAG_ACTIVE  0x1u
-#define GPU_INSTANCE_FLAG_VISIBLE 0x2u
-//END GPU-driven instance flags
+//START GPU-driven object flags
+#define GPU_CULL_OBJECT_FLAG_CAMERA 0x1u  // drawn in the camera view
+#define GPU_CULL_OBJECT_FLAG_SHADOW 0x2u  // drawn in the shadow views
+//END GPU-driven object flags
+
+// View 0 is the camera, the rest are shadow cascades.
+#define GPU_CULL_MAX_VIEWS 5u
 
 //START std430 / WGSL 16-byte-aligned structs
-/** @brief Per-instance GPU record (112 bytes, 16-byte aligned for std430/WGSL storage buffers). */
-typedef struct GPU_INSTANCE_DATA {
-    Matrice4 model;
-    Vector4 bounds_center_radius;  // xyz = world center, w = bounding sphere radius
-    Vector4 bounds_extents_pad;    // xyz = world AABB half-extents, w = reserved
-    u32 bucket_index;
-    u32 unique_id;
+/** @brief What the culling shader knows about an object (32 bytes). */
+typedef struct GPU_CULL_OBJECT {
+    Vector3 center;  // world-space bounding box
     u32 flags;
+    Vector3 half_extents;
     u32 pad;
-} GPU_INSTANCE_DATA;
+} GPU_CULL_OBJECT;
 
 /** @brief Hi-Z depth pyramid constants (256x128, 9 mips, 256-byte-aligned float slot). */
 #define GPU_HIZ_BASE_WIDTH  256u
@@ -35,108 +35,62 @@ typedef struct GPU_HIZ_BUILD_UNIFORM {
     u32 pad0;
 } GPU_HIZ_BUILD_UNIFORM;
 
-/** @brief Frustum + Hi-Z occlusion culling uniform payload (192 bytes, 16-byte aligned). */
-typedef struct GPU_FRUSTUM_UNIFORM {
-    Vector4 planes[6];  // xyz = inward unit normal, w = plane distance (dot(n, p) - w >= 0 inside)
-    u32 instance_count;
-    u32 bucket_count;
+/** @brief Input for culling all objects against all views in one dispatch (576 bytes). */
+typedef struct GPU_CULL_UNIFORM {
+    u32 object_count;
+    u32 view_count;
+    u32 command_stride;  // commands from one view's range to the next
     u32 pad0;
-    u32 pad1;
-    Matrice4 prev_view_proj;
+    // Occlusion culling, only for the camera view.
     u32 hiz_enabled;
     u32 hiz_slot_offset_floats;
     u32 hiz_width;
     u32 hiz_height;
-} GPU_FRUSTUM_UNIFORM;
-
-/** @brief CPU/GPU draw bucket description mapping a mesh/material group to its indirect slot. */
-typedef struct GPU_DRAW_BUCKET {
-    u32 index_count;
-    u32 first_index;
-    i32 vertex_offset;
-    u32 first_instance;
-    u32 max_instances;
-} GPU_DRAW_BUCKET;
+    Matrice4 prev_view_proj;
+    Vector4 planes[GPU_CULL_MAX_VIEWS * 6];  // xyz = inward normal, w = plane distance (dot(n, p) - w >= 0 inside)
+} GPU_CULL_UNIFORM;
 //END std430 / WGSL 16-byte-aligned structs
 
 //START GPU-driven culling API
-/** @brief Packs a CPU Frustum into a 16-byte-aligned GPU_FRUSTUM_UNIFORM. */
-YAPI void gpu_driven_frustum_pack(
-    const Frustum* frustum,
-    u32 instance_count,
-    u32 bucket_count,
-    GPU_FRUSTUM_UNIFORM* out_uniform);
+/** @brief Writes a frustum's planes in the layout the culling shaders use. */
+YAPI void gpu_driven_frustum_planes(const Frustum* frustum, Vector4 out_planes[6]);
 
-/** @brief Tests a world-space AABB against a packed GPU_FRUSTUM_UNIFORM (matches frustum_intersects_aabb). */
-YAPI b8 gpu_driven_aabb_in_frustum(
-    const GPU_FRUSTUM_UNIFORM* frustum,
-    Vector3 center,
-    Vector3 half_extents);
+/** @brief Tests a world-space AABB against six inward planes (matches frustum_intersects_aabb). */
+YAPI b8 gpu_driven_aabb_in_planes(const Vector4 planes[6], Vector3 center, Vector3 half_extents);
 
 /**
- * @brief CPU reference implementation matching the future compute-culling shader.
- * Populates per-bucket RHI_DRAW_INDEXED_INDIRECT_COMMAND entries and writes visible
- * instance indices into out_visible_indices[bucket.first_instance + local_slot].
+ * @brief CPU reference for the culling shader, without occlusion culling.
+ * Sets instance_count of out_commands[view * command_stride + object] to 1 if that view sees the object, otherwise 0.
  *
- * @return Total number of visible instances written across all buckets.
+ * @return How many commands were switched on.
  */
-YAPI u32 gpu_driven_cull_cpu(
-    const GPU_FRUSTUM_UNIFORM* frustum,
-    const GPU_INSTANCE_DATA* instances,
-    u32 instance_count,
-    const GPU_DRAW_BUCKET* buckets,
-    u32 bucket_count,
-    RHI_DRAW_INDEXED_INDIRECT_COMMAND* out_commands,
-    u32* out_visible_indices,
-    u32 max_visible_indices);
+YAPI u32 gpu_driven_cull_cpu(const GPU_CULL_UNIFORM* uniform, const GPU_CULL_OBJECT* objects, RHI_DRAW_INDEXED_INDIRECT_COMMAND* out_commands);
 
-/** @brief GPU compute frustum culler holding the compiled backend compute pipeline. */
+/** @brief GPU compute culler holding the compiled backend compute pipeline. */
 typedef struct GPU_DRIVEN_CULLER {
     RHI_COMPUTE_PIPELINE pipeline;
     b8 initialized;
 } GPU_DRIVEN_CULLER;
 
-/** @brief Creates the GPU-driven compute frustum culling pipeline for the active backend. */
 YAPI b8 gpu_driven_culler_create(GPU_DRIVEN_CULLER* out_culler);
-
-/** @brief Destroys the GPU-driven compute frustum culling pipeline. */
 YAPI void gpu_driven_culler_destroy(GPU_DRIVEN_CULLER* culler);
 
 /**
- * @brief Dispatches the compute frustum culling shader (workgroup size 64).
- * Caller must ensure indirect_buf command headers are reset (instance_count = 0) prior to dispatch.
+ * @brief Culls all objects for all views. Only writes instance_count, so the rest of the commands must already be there.
+ * Dispatch at most once per frame. hiz_ssbo must be a valid storage buffer even when occlusion culling is off.
  */
 YAPI b8 gpu_driven_culler_dispatch(
     GPU_DRIVEN_CULLER* culler,
-    RENDER_BUFFER* frustum_ubo,
-    RENDER_BUFFER* instances_ssbo,
-    RENDER_BUFFER* buckets_ssbo,
-    RENDER_BUFFER* indirect_buf,
-    RENDER_BUFFER* visible_indices_ssbo,
-    u32 instance_count);
-
-/**
- * @brief Dispatches the compute frustum culling shader using explicit byte offset/size slices per buffer.
- */
-YAPI b8 gpu_driven_culler_dispatch_slice(
-    GPU_DRIVEN_CULLER* culler,
-    RENDER_BUFFER* frustum_ubo,
-    u64 frustum_offset,
-    u64 frustum_size,
-    RENDER_BUFFER* instances_ssbo,
-    u64 instances_offset,
-    u64 instances_size,
-    RENDER_BUFFER* buckets_ssbo,
-    u64 buckets_offset,
-    u64 buckets_size,
+    RENDER_BUFFER* uniform_buf,
+    u64 uniform_offset,
+    RENDER_BUFFER* objects_ssbo,
+    u64 objects_offset,
+    u64 objects_size,
     RENDER_BUFFER* indirect_buf,
     u64 indirect_offset,
     u64 indirect_size,
-    RENDER_BUFFER* visible_indices_ssbo,
-    u64 visible_offset,
-    u64 visible_size,
     RENDER_BUFFER* hiz_ssbo,
-    u32 instance_count);
+    u32 object_count);
 
 /** @brief Two-dispatch compute Hi-Z depth pyramid builder (Mips 0..4 then Mips 5..8). */
 typedef struct GPU_HIZ_BUILDER {

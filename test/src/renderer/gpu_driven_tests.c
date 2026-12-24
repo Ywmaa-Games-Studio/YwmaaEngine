@@ -5,15 +5,16 @@
 #include <defines.h>
 #include <math/ymath.h>
 #include <renderer/gpu_driven.h>
+#include <renderer/render_objects.h>
+#include <renderer/shadow_map.h>
 #include <renderer/renderer_frontend.h>
 #include <systems/geometry_system.h>
 
 static u8 test_gpu_driven_struct_alignment(void) {
     expect_should_be(20, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
-    expect_should_be(112, sizeof(GPU_INSTANCE_DATA));
-    expect_should_be(0, sizeof(GPU_INSTANCE_DATA) % 16);
-    expect_should_be(192, sizeof(GPU_FRUSTUM_UNIFORM));
-    expect_should_be(0, sizeof(GPU_FRUSTUM_UNIFORM) % 16);
+    expect_should_be(32, sizeof(GPU_CULL_OBJECT));
+    expect_should_be(576, sizeof(GPU_CULL_UNIFORM));
+    expect_should_be(0, sizeof(GPU_CULL_UNIFORM) % 16);
     expect_should_be(192, sizeof(GPU_CUBE_CULL_UNIFORM));
     expect_should_be(0, sizeof(GPU_CUBE_CULL_UNIFORM) % 16);
     expect_should_be(16, sizeof(GPU_HIZ_BUILD_UNIFORM));
@@ -21,91 +22,169 @@ static u8 test_gpu_driven_struct_alignment(void) {
     return true;
 }
 
-static u8 test_gpu_driven_cull_cpu_buckets(void) {
+static u8 test_gpu_driven_cull_cpu(void) {
     Vector3 cam_pos = {{{0.0f, 0.0f, 0.0f}}};
     Vector3 forward = {{{0.0f, 0.0f, -1.0f}}};
     Vector3 right = {{{1.0f, 0.0f, 0.0f}}};
     Vector3 up = {{{0.0f, 1.0f, 0.0f}}};
     Frustum f = frustum_create(&cam_pos, &forward, &right, &up, 16.0f / 9.0f, deg_to_rad(60.0f), 0.1f, 100.0f);
 
-    GPU_DRAW_BUCKET buckets[2] = {
-        {.index_count = 36, .first_index = 0, .vertex_offset = 0, .first_instance = 0, .max_instances = 4},
-        {.index_count = 12, .first_index = 36, .vertex_offset = 8, .first_instance = 4, .max_instances = 4},
+    const Vector3 one = {{{1.0f, 1.0f, 1.0f}}};
+    const u32 both = GPU_CULL_OBJECT_FLAG_CAMERA | GPU_CULL_OBJECT_FLAG_SHADOW;
+    GPU_CULL_OBJECT objects[4] = {
+        {{{{0.0f, 0.0f, -10.0f}}}, both, one, 0},                         // in front
+        {{{{0.0f, 0.0f, 15.0f}}}, both, one, 0},                          // behind the camera
+        {{{{50.0f, 0.0f, -10.0f}}}, both, one, 0},                        // far to the right
+        {{{{2.0f, 1.0f, -20.0f}}}, GPU_CULL_OBJECT_FLAG_SHADOW, one, 0},  // in front, but only casts shadows
     };
 
-    GPU_INSTANCE_DATA instances[4] = {0};
-    // 0: bucket 0, inside frustum
-    instances[0].bounds_center_radius = (Vector4){{{0.0f, 0.0f, -10.0f, 1.0f}}};
-    instances[0].bounds_extents_pad = (Vector4){{{1.0f, 1.0f, 1.0f, 0.0f}}};
-    instances[0].bucket_index = 0;
-    instances[0].flags = GPU_INSTANCE_FLAG_ACTIVE | GPU_INSTANCE_FLAG_VISIBLE;
+    GPU_CULL_UNIFORM uniform = {0};
+    uniform.object_count = 4;
+    uniform.view_count = 2;
+    uniform.command_stride = 5;
+    gpu_driven_frustum_planes(&f, uniform.planes);
+    // The second view is a light looking down on everything within 20 units of the origin.
+    SHADOW_MAP_CONFIG light = shadow_map_config_default();
+    light.ortho_half_extent = 20.0f;
+    Matrice4 light_space = shadow_map_compute_light_space((Vector3){{{0.0f, -1.0f, 0.0f}}}, Vector3_zero(), &light);
+    shadow_map_cull_planes(&light_space, &uniform.planes[6]);
 
-    // 1: bucket 0, behind camera (culled)
-    instances[1].bounds_center_radius = (Vector4){{{0.0f, 0.0f, 15.0f, 1.0f}}};
-    instances[1].bounds_extents_pad = (Vector4){{{1.0f, 1.0f, 1.0f, 0.0f}}};
-    instances[1].bucket_index = 0;
-    instances[1].flags = GPU_INSTANCE_FLAG_ACTIVE | GPU_INSTANCE_FLAG_VISIBLE;
-
-    // 2: bucket 1, outside right plane (culled)
-    instances[2].bounds_center_radius = (Vector4){{{50.0f, 0.0f, -10.0f, 1.0f}}};
-    instances[2].bounds_extents_pad = (Vector4){{{1.0f, 1.0f, 1.0f, 0.0f}}};
-    instances[2].bucket_index = 1;
-    instances[2].flags = GPU_INSTANCE_FLAG_ACTIVE | GPU_INSTANCE_FLAG_VISIBLE;
-
-    // 3: bucket 1, inside frustum
-    instances[3].bounds_center_radius = (Vector4){{{2.0f, 1.0f, -20.0f, 1.0f}}};
-    instances[3].bounds_extents_pad = (Vector4){{{1.0f, 1.0f, 1.0f, 0.0f}}};
-    instances[3].bucket_index = 1;
-    instances[3].flags = GPU_INSTANCE_FLAG_ACTIVE | GPU_INSTANCE_FLAG_VISIBLE;
-
-    GPU_FRUSTUM_UNIFORM uf;
-    gpu_driven_frustum_pack(&f, 4, 2, &uf);
-
-    RHI_DRAW_INDEXED_INDIRECT_COMMAND cmds[2] = {0};
-    u32 visible_indices[8] = {0};
-    u32 total = gpu_driven_cull_cpu(&uf, instances, 4, buckets, 2, cmds, visible_indices, 8);
-
-    expect_should_be(2, total);
-    expect_should_be(1, cmds[0].instance_count);
-    expect_should_be(36, cmds[0].index_count);
-    expect_should_be(0, cmds[0].first_instance);
-    expect_should_be(0, visible_indices[0]);
-
-    expect_should_be(1, cmds[1].instance_count);
-    expect_should_be(12, cmds[1].index_count);
-    expect_should_be(4, cmds[1].first_instance);
-    expect_should_be(3, visible_indices[4]);
+    RHI_DRAW_INDEXED_INDIRECT_COMMAND commands[10] = {0};
+    for (u32 i = 0; i < 10; ++i) {
+        commands[i].index_count = 36;
+        commands[i].instance_count = 7;
+    }
+    expect_should_be(4, gpu_driven_cull_cpu(&uniform, objects, commands));
+    const u32 expected[10] = {1, 0, 0, 0, 7, 1, 1, 0, 1, 7};  // 7: not a command of any object
+    for (u32 i = 0; i < 10; ++i) {
+        expect_should_be(expected[i], commands[i].instance_count);
+        expect_should_be(36, commands[i].index_count);
+    }
     return true;
 }
 
-static u8 test_gpu_driven_bucket_overflow_clamp(void) {
-    Vector3 cam_pos = {{{0.0f, 0.0f, 0.0f}}};
-    Vector3 forward = {{{0.0f, 0.0f, -1.0f}}};
-    Vector3 right = {{{1.0f, 0.0f, 0.0f}}};
-    Vector3 up = {{{0.0f, 1.0f, 0.0f}}};
-    Frustum f = frustum_create(&cam_pos, &forward, &right, &up, 1.0f, deg_to_rad(60.0f), 0.1f, 100.0f);
-
-    GPU_DRAW_BUCKET bucket = {.index_count = 6, .first_index = 0, .vertex_offset = 0, .first_instance = 0, .max_instances = 2};
-    GPU_INSTANCE_DATA instances[3] = {0};
-    for (u32 i = 0; i < 3; ++i) {
-        instances[i].bounds_center_radius = (Vector4){{{0.0f, 0.0f, -10.0f, 1.0f}}};
-        instances[i].bounds_extents_pad = (Vector4){{{1.0f, 1.0f, 1.0f, 0.0f}}};
-        instances[i].bucket_index = 0;
-        instances[i].flags = GPU_INSTANCE_FLAG_ACTIVE | GPU_INSTANCE_FLAG_VISIBLE;
+static u8 test_shadow_planes_match_light_space(void) {
+    SHADOW_CASCADE_DATA cascades;
+    shadow_map_compute_cascades((Vector3){{{-0.5f, -1.0f, -0.3f}}}, (Vector3){{{3.0f, 2.0f, 5.0f}}}, (Vector3){{{0.6f, 0.0f, -0.8f}}}, 0, &cascades);
+    Vector4 planes[6];
+    shadow_map_cull_planes(&cascades.light_spaces[0], planes);
+    // Unrotated boxes, so testing them in light space or against the planes has to agree.
+    u32 inside = 0;
+    for (i32 x = -5; x <= 5; ++x) {
+        for (i32 y = -5; y <= 5; ++y) {
+            for (i32 z = -5; z <= 5; ++z) {
+                Vector3 center = {{{x * 7.0f, y * 7.0f, z * 7.0f}}};
+                Vector3 half = {{{1.0f, 2.0f, 0.5f}}};
+                b8 expected = shadow_map_aabb_intersects_light_space(&cascades.light_spaces[0], Vector3_sub(center, half), Vector3_add(center, half));
+                expect_should_be(expected, gpu_driven_aabb_in_planes(planes, center, half));
+                inside += expected;
+            }
+        }
     }
+    expect_to_be_true(inside > 20 && inside < 1000);
+    return true;
+}
 
-    GPU_FRUSTUM_UNIFORM uf;
-    gpu_driven_frustum_pack(&f, 3, 1, &uf);
+static GEOMETRY test_box(f32 half) {
+    GEOMETRY g = {0};
+    g.extents.min = (Vector3){{{-half, -half, -half}}};
+    g.extents.max = (Vector3){{{half, half, half}}};
+    return g;
+}
 
-    RHI_DRAW_INDEXED_INDIRECT_COMMAND cmd = {0};
-    u32 visible_indices[3] = {99, 99, 99};
-    u32 total = gpu_driven_cull_cpu(&uf, instances, 3, &bucket, 1, &cmd, visible_indices, 3);
+static GEOMETRY_RENDER_DATA test_draw(GEOMETRY* g, u32 id, f32 x) {
+    GEOMETRY_RENDER_DATA draw = {0};
+    draw.model = Matrice4_translation((Vector3){{{x, 0.0f, 0.0f}}});
+    draw.geometry = g;
+    draw.unique_id = id;
+    return draw;
+}
 
-    expect_should_be(2, total);
-    expect_should_be(2, cmd.instance_count);
-    expect_should_be(0, visible_indices[0]);
-    expect_should_be(1, visible_indices[1]);
-    expect_should_be(99, visible_indices[2]);
+static void test_list_fill(RENDER_OBJECT_LIST* list, GEOMETRY* g, u32 count, b8 mark_all) {
+    render_object_list_begin(list, mark_all);
+    for (u32 i = 0; i < count; ++i) {
+        GEOMETRY_RENDER_DATA draw = test_draw(g, i + 1, (f32)i * 10.0f);
+        render_object_list_push(list, &draw, i % 3 == 2);
+    }
+    render_object_list_end(list);
+}
+
+static u8 test_object_list_revisions(void) {
+    GEOMETRY g = test_box(1.0f);
+    RENDER_OBJECT_LIST list = {0};
+    test_list_fill(&list, &g, 300, false);
+    expect_should_be(300, list.count);
+    expect_should_be(100, list.transparent_count);
+    expect_should_be(5, list.transparent_indices[1]);
+    u64 first = list.revision;
+    expect_to_be_true(first > 0);
+
+    // Refilling with the same objects changes nothing.
+    test_list_fill(&list, &g, 300, false);
+    expect_to_be_true(list.revision == first);
+    Matrice4 same = list.objects[4].draw.model;
+    render_object_list_model_set(&list, 4, &same);
+    expect_to_be_true(list.revision == first);
+
+    // Moving one object only marks that one.
+    Matrice4 moved = Matrice4_translation((Vector3){{{1.0f, 2.0f, 3.0f}}});
+    render_object_list_model_set(&list, 4, &moved);
+    expect_to_be_true(list.revision > first);
+    expect_to_be_true(list.objects[4].revision == list.revision);
+    expect_to_be_true(list.objects[3].revision == first && list.objects[5].revision == first);
+    expect_float_to_be(2.0f, list.objects[4].center.y);
+
+    // Removing objects from the end changes the list but not the objects. Ones that come back count as new.
+    u64 before = list.revision;
+    test_list_fill(&list, &g, 10, false);
+    expect_to_be_true(list.revision > before);
+    expect_to_be_true(list.objects[9].revision == first);
+    before = list.revision;
+    test_list_fill(&list, &g, 12, false);
+    expect_to_be_true(list.objects[11].revision > before);
+    expect_to_be_true(list.objects[9].revision == first);
+
+    // A changed material or texture marks everything.
+    before = list.revision;
+    test_list_fill(&list, &g, 12, true);
+    expect_to_be_true(list.objects[0].revision > before);
+
+    // Another list's objects are always newer than anything seen before.
+    RENDER_OBJECT_LIST other = {0};
+    test_list_fill(&other, &g, 1, false);
+    expect_to_be_true(other.objects[0].revision > list.revision);
+    render_object_list_destroy(&other);
+    render_object_list_destroy(&list);
+    expect_to_be_true(list.objects == 0);
+    return true;
+}
+
+static u8 test_object_bounds_and_ray(void) {
+    // A long box turned by 45 degrees needs a box around it that is wide in both directions.
+    GEOMETRY g = {0};
+    g.extents.min = (Vector3){{{-10.0f, -1.0f, -1.0f}}};
+    g.extents.max = (Vector3){{{10.0f, 1.0f, 1.0f}}};
+    Matrice4 model = Matrice4_multiply(
+        Quaternion_to_Matrice4(Quaternion_from_axis_angle((Vector3){{{0.0f, 1.0f, 0.0f}}}, deg_to_rad(45.0f), false)),
+        Matrice4_translation((Vector3){{{0.0f, 0.0f, -30.0f}}}));
+    RENDER_OBJECT object = {0};
+    render_object_bounds(&g, &model, &object.center, &object.half_extents);
+    expect_float_to_be(-30.0f, object.center.z);
+    expect_to_be_true(yabs(object.half_extents.x - 7.778f) < 0.01f);
+    expect_to_be_true(yabs(object.half_extents.z - 7.778f) < 0.01f);
+    expect_float_to_be(1.0f, object.half_extents.y);
+
+    const Vector3 origin = Vector3_zero();
+    expect_to_be_true(render_object_hit_by_ray(&object, origin, (Vector3){{{0.0f, 0.0f, -1.0f}}}, 0.0f));
+    expect_to_be_true(render_object_hit_by_ray(&object, origin, (Vector3){{{0.3f, 0.0f, -1.0f}}}, 0.0f));
+    expect_to_be_false(render_object_hit_by_ray(&object, origin, (Vector3){{{0.0f, 0.0f, 1.0f}}}, 0.0f));
+    expect_to_be_false(render_object_hit_by_ray(&object, origin, (Vector3){{{0.0f, 0.1f, -1.0f}}}, 0.0f));
+    expect_to_be_true(render_object_hit_by_ray(&object, origin, (Vector3){{{0.0f, 0.1f, -1.0f}}}, 0.1f));
+
+    // Geometry without bounds is never culled.
+    GEOMETRY unbounded = {0};
+    render_object_bounds(&unbounded, &model, &object.center, &object.half_extents);
+    expect_to_be_true(render_object_hit_by_ray(&object, origin, (Vector3){{{0.0f, 0.0f, 1.0f}}}, 0.0f));
     return true;
 }
 
@@ -115,33 +194,46 @@ static u8 test_culling_auto_resolution(void) {
     expect_to_be_false(s.gpu_culling_enabled);
 
     s.cube_stress_count = RENDERER_AUTO_GPU_CULL_MIN_INSTANCES;
-    renderer_graphics_settings_resolve_culling(&s, 0);
+    renderer_graphics_settings_resolve_culling(&s, 0, 0);
     expect_to_be_true(s.gpu_culling_enabled);
     expect_to_be_true(s.hiz_occlusion_enabled);
 
     s.cube_stress_count = RENDERER_AUTO_GPU_CULL_MIN_INSTANCES - 1u;
-    renderer_graphics_settings_resolve_culling(&s, 0);
+    renderer_graphics_settings_resolve_culling(&s, 0, 0);
     expect_to_be_false(s.gpu_culling_enabled);
     expect_to_be_false(s.hiz_occlusion_enabled);
 
     // Scene geometries count together with the cubes.
     SCENE_ANALYSIS scene = {0};
     scene.geometry_count = 1u;
-    renderer_graphics_settings_resolve_culling(&s, &scene);
+    renderer_graphics_settings_resolve_culling(&s, &scene, 0);
     expect_to_be_true(s.gpu_culling_enabled);
     s.cube_stress_count = 0;
     scene.geometry_count = 400u;
-    renderer_graphics_settings_resolve_culling(&s, &scene);
+    renderer_graphics_settings_resolve_culling(&s, &scene, 0);
+    expect_to_be_false(s.gpu_culling_enabled);
+
+    // With multi-draw, scene geometries alone are enough.
+    RHI_CAPABILITIES caps = {0};
+    scene.geometry_count = RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES;
+    renderer_graphics_settings_resolve_culling(&s, &scene, &caps);
+    expect_to_be_false(s.gpu_culling_enabled);
+    caps.supports_bindless = true;
+    caps.supports_multi_draw_indirect = true;
+    renderer_graphics_settings_resolve_culling(&s, &scene, &caps);
+    expect_to_be_true(s.gpu_culling_enabled);
+    s.bindless_mdi_enabled = false;
+    renderer_graphics_settings_resolve_culling(&s, &scene, &caps);
     expect_to_be_false(s.gpu_culling_enabled);
 
     // Manual choices are never overridden.
     s.culling_auto = false;
     s.cube_stress_count = 1000000u;
-    renderer_graphics_settings_resolve_culling(&s, 0);
+    renderer_graphics_settings_resolve_culling(&s, 0, 0);
     expect_to_be_false(s.gpu_culling_enabled);
     s.gpu_culling_enabled = true;
     s.cube_stress_count = 0;
-    renderer_graphics_settings_resolve_culling(&s, 0);
+    renderer_graphics_settings_resolve_culling(&s, 0, 0);
     expect_to_be_true(s.gpu_culling_enabled);
     expect_to_be_false(s.hiz_occlusion_enabled);
     return true;
@@ -172,6 +264,8 @@ void gpu_driven_register_tests(void) {
     test_manager_register_test(test_scene_analysis, "Scene analysis: geometry facts are gathered and summed");
     test_manager_register_test(test_culling_auto_resolution, "GPU-driven: automatic culling follows the workload and respects manual choices");
     test_manager_register_test(test_gpu_driven_struct_alignment, "GPU-driven: indirect command and std430/WGSL struct alignment");
-    test_manager_register_test(test_gpu_driven_cull_cpu_buckets, "GPU-driven: CPU bucket culling compacts visible indices");
-    test_manager_register_test(test_gpu_driven_bucket_overflow_clamp, "GPU-driven: bucket max_instances clamp prevents overflow");
+    test_manager_register_test(test_gpu_driven_cull_cpu, "GPU-driven: culling switches each view's draw commands on and off");
+    test_manager_register_test(test_shadow_planes_match_light_space, "GPU-driven: shadow cascade planes agree with the light-space test");
+    test_manager_register_test(test_object_list_revisions, "World objects: only what changed gets a new revision");
+    test_manager_register_test(test_object_bounds_and_ray, "World objects: rotated bounds and picking rays");
 }

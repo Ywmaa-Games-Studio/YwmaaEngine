@@ -170,7 +170,7 @@ RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
 ### Architectural Spinoffs (Embedded/Robotics, Networked Games, Apps & AI)
 - **Embedded & Robotics:**
   - **Linux SBCs (Raspberry Pi / Jetson):** The P1 CPU-vs-GPU lifetime split and P2 `render_scene_create(attach_gpu = false)` map directly to a headless simulation core (no window, no Vulkan/WebGPU, no VRAM). Because `ui_core`/`ui_layout` are already pure CPU layout, decoupling the UI renderer later is straightforward.
-  - **Microcontrollers (ESP32 / Arduino):** The full engine is too heavy as-is (e.g., `RENDER_SCENE`'s fixed 512-instance table is ~860 KiB, plus threads/OS assumptions). For MCUs, share a stripped "micro-core" (math, transforms, ring queues, fixed-size pools) with configurable capacities rather than porting the full runtime.
+  - **Microcontrollers (ESP32 / Arduino):** The full engine is too heavy as-is (e.g., `RENDER_SCENE`'s fixed 4,096-instance table takes several MiB, plus threads/OS assumptions). For MCUs, share a stripped "micro-core" (math, transforms, ring queues, fixed-size pools) with configurable capacities rather than porting the full runtime.
 - **Networked Games:**
   - **Dedicated headless servers:** Run the same game library without GPU/display by skipping GPU systems and creating `RENDER_SCENE` with `attach_gpu = false`.
   - **Recipe-based replication & delta updates:** Spawning remote objects transmits the small CPU recipe (`resource_name`, `transform`, `parent_name`, `material_override`, light `desc`); clients hydrate GPU resources locally. A future per-slot `dirty_flags` bitmask (`TRANSFORM`, `VISIBILITY`, `MATERIAL`, `LIGHT`) can drive both network delta compression and P6 GPU-driven SSBO uploads.
@@ -312,7 +312,7 @@ Run from `zig-out/bin/YwmaaEngineXR.apk` via Intent extras (`--es cubes N [--es 
 
 ### Automatic Culling Default
 
-Culling is now chosen from the **workload**, not the device: CPU frustum culling for normal scenes, compute + Hi-Z once the scene reaches `RENDERER_AUTO_GPU_CULL_MIN_INSTANCES` objects (`25,000`, instanced cubes + scene geometries). `--cpu-cull`, `--gpu-cull`, `--hiz` or the **Culling** dropdown in **Settings → Graphics** (Automatic, CPU, GPU, GPU + Hi-Z) turn automatic mode off. `--load-scene` loads Sponza at startup for repeatable benchmarks. Android extras: `cpu_cull`, `load_scene`.
+Culling is now chosen from the **workload**, not the device: CPU frustum culling for normal scenes, compute + Hi-Z once the scene is large. Large means `25,000` objects (`RENDERER_AUTO_GPU_CULL_MIN_INSTANCES`, instanced cubes + scene geometries), or `1,000` scene geometries when they are drawn with one multi-draw (`RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES`, Vulkan only). `--cpu-cull`, `--gpu-cull`, `--hiz` or the **Culling** dropdown in **Settings → Graphics** (Automatic, CPU, GPU, GPU + Hi-Z) turn automatic mode off. `--load-scene` loads Sponza at startup for repeatable benchmarks. Android extras: `cpu_cull`, `load_scene`.
 
 **Scene analysis:** the choice is based on facts gathered when a mesh is loaded, so other automatic choices, such as meshlets, can use them too.
 1. `mesh_loader.c` calls `geometry_config_analyze()` on every geometry, for all mesh formats. It fills `GEOMETRY_ANALYSIS` (vertex and triangle count for now).
@@ -321,7 +321,23 @@ Culling is now chosen from the **workload**, not the device: CPU frustum culling
 
 New facts go into `GEOMETRY_ANALYSIS`. Ones that are slow to compute, such as meshlets, should be saved in the `.y_mesh` file.
 
-**Current limit:** a scene holds at most 512 meshes and 4,096 geometries, and with GPU culling the CPU still prepares every geometry each frame. GPU culling therefore only helps scene meshes through Hi-Z, and only instanced cubes reach the limit today. To change that, instance data has to stay on the GPU and be updated only when an object changes.
+**Object data stays on the GPU:** the scene keeps one list of objects (`RENDER_OBJECT_LIST` in `render_objects.h`), and each object has a revision number that goes up when it changes. The world view compares revisions and uploads only objects that changed since that frame's buffer was last written, so a scene where nothing moves uploads nothing (`obj_updates` in the `[PERF]` line). With GPU culling, one compute dispatch culls for the camera and all shadow cascades and only switches each draw on or off.
+- **Limits:** 4,096 meshes and 4,096 geometries per scene.
+- **WebGPU** has no multi-draw, so the CPU still records one draw per geometry. That is why CPU culling stays the default there.
+
+Many separate cubes (`ReleaseFast`, `--no-vsync --load-scene`, 1280×720, Vulkan MDI, one mesh per cube). Frame p50 / CPU `views`, in ms:
+
+| GPU | Meshes | CPU cull | GPU cull | GPU cull + Hi-Z |
+| --- | ---: | ---: | ---: | ---: |
+| RTX 3070 | 400 | 2.32 / 0.121 | 2.29 / 0.069 | |
+| RTX 3070 | 1,000 | 2.56 / 0.209 | **2.31 / 0.067** | 2.32 / 0.075 |
+| RTX 3070 | 4,000 | 3.98 / 0.457 | **2.44 / 0.068** | 2.66 / 0.074 |
+| RADV Renoir | 1,000 | 5.94 / 0.506 | **5.57 / 0.216** | |
+| RADV Renoir | 4,000 | 8.52 / 0.906 | 7.34 / 0.251 | **6.51 / 0.238** |
+
+On WebGPU with 4,000 meshes (RTX 3070), CPU culling is much faster: 6.58 against 10.55 ms. The 1,000 limit has **not** been measured on Mali or Quest yet.
+
+The Sponza and cube tables below are from before this change and before the frame allocator fix, which made every frame about 2.5 ms shorter on the test laptop (Sponza, RTX 3070: `5.04 → 2.52 ms`).
 
 Sponza (`ReleaseFast`, `--no-vsync --load-scene`, 1280×720, single runs), frame avg in ms:
 
@@ -348,7 +364,7 @@ On WebGPU, GPU culling still records one draw per mesh, so skipping CPU culling 
 ### Next Recommended Milestones
 - **Finish P5 checks:** Run the all-WGSL build on Quest 3S (Mali-G610 is done).
 - **WebGPU vs Vulkan on Mali:** Find out why WebGPU is still about 10% faster in Sponza.
-- **Smarter automatic culling:** Keep scene instance data on the GPU so GPU culling saves CPU time for real scenes, then add a short live CPU vs GPU trial for unclear cases.
+- **Mobile check of the 1,000 mesh limit:** Compare CPU and GPU culling with 400–4,000 meshes on Mali-G610 and Quest 3S. A live CPU vs GPU trial is only worth adding if devices turn out to disagree.
 - **Mobile subpasses:** Merge tonemapping into one render pass with a subpass input. In a small test on Mali-G610 (`2608×1220`), it took about 25% less GPU time (`1.69 → 1.27 ms`) than two separate passes. Bloom reads neighboring pixels, so it needs its own pass.
 - **Modern Lighting & AA:** Clustered / Forward+ lighting, SSAO/GTAO, and FXAA/TAA.
 - **Quest OpenXR Follow-ups:** Per-pass stereo GPU timestamps, the cold-launch `IDLE` shutdown race, and the `yvar 'vsync'` lookup error on XR boot.

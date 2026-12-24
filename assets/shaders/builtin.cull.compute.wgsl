@@ -1,58 +1,50 @@
-const GPU_INSTANCE_FLAG_ACTIVE: u32 = 1u;
-const GPU_INSTANCE_FLAG_VISIBLE: u32 = 2u;
+// Culls every world object for all views in one dispatch: view 0 is the camera, the others are shadow cascades.
+// Each view has its own range of draw commands with one command per object, so all this has to do is
+// switch each command on or off. The rest of a command only changes when the object does.
 
-struct FrustumUniform {
-    planes: array<vec4<f32>, 6>,
-    instance_count: u32,
-    bucket_count: u32,
+const MAX_VIEWS: u32 = 5u;
+const OBJECT_FLAG_CAMERA: u32 = 1u;
+const OBJECT_FLAG_SHADOW: u32 = 2u;
+
+struct CullUniform {
+    object_count: u32,
+    view_count: u32,
+    command_stride: u32,  // Commands from one view's range to the next.
     pad0: u32,
-    pad1: u32,
-    prev_view_proj: mat4x4<f32>,
     hiz_enabled: u32,
     hiz_slot_offset_floats: u32,
     hiz_width: u32,
     hiz_height: u32,
+    prev_view_proj: mat4x4<f32>,
+    planes: array<vec4<f32>, 30>,  // Six per view, pointing inwards.
 };
 
-struct GpuInstanceData {
-    model: mat4x4<f32>,
-    bounds_center_radius: vec4<f32>,
-    bounds_extents_pad: vec4<f32>,
-    bucket_index: u32,
-    unique_id: u32,
+struct CullObject {
+    center: vec3<f32>,
     flags: u32,
+    half_extents: vec3<f32>,
     pad: u32,
-};
-
-struct GpuDrawBucket {
-    index_count: u32,
-    first_index: u32,
-    vertex_offset: i32,
-    first_instance: u32,
-    max_instances: u32,
 };
 
 struct DrawIndexedIndirectCommand {
     index_count: u32,
-    instance_count: atomic<u32>,
+    instance_count: u32,
     first_index: u32,
     vertex_offset: i32,
     first_instance: u32,
 };
 
-@group(0) @binding(0) var<uniform> frustum: FrustumUniform;
-@group(0) @binding(1) var<storage, read> instances: array<GpuInstanceData>;
-@group(0) @binding(2) var<storage, read> buckets: array<GpuDrawBucket>;
-@group(0) @binding(3) var<storage, read_write> commands: array<DrawIndexedIndirectCommand>;
-@group(0) @binding(4) var<storage, read_write> visible_indices: array<u32>;
-@group(0) @binding(5) var<storage, read> hiz_data: array<f32>;
+@group(0) @binding(0) var<uniform> cull: CullUniform;
+@group(0) @binding(1) var<storage, read> objects: array<CullObject>;
+@group(0) @binding(2) var<storage, read_write> commands: array<DrawIndexedIndirectCommand>;
+@group(0) @binding(3) var<storage, read> hiz_data: array<f32>;
 
 const HIZ_MIP_OFFSETS = array<u32, 9>(
     0u, 32768u, 40960u, 43008u, 43520u, 43648u, 43680u, 43688u, 43690u
 );
 
 fn aabb_visible_hiz(center: vec3<f32>, half_extents: vec3<f32>) -> bool {
-    if (frustum.hiz_enabled == 0u) {
+    if (cull.hiz_enabled == 0u) {
         return true;
     }
     var min_uv = vec2<f32>(1e9, 1e9);
@@ -65,7 +57,7 @@ fn aabb_visible_hiz(center: vec3<f32>, half_extents: vec3<f32>) -> bool {
             select(-1.0, 1.0, (i & 2u) != 0u),
             select(-1.0, 1.0, (i & 4u) != 0u)
         );
-        let clip = frustum.prev_view_proj * vec4<f32>(center + s * half_extents, 1.0);
+        let clip = cull.prev_view_proj * vec4<f32>(center + s * half_extents, 1.0);
         if (clip.w <= 0.001 || clip.z < 0.0) {
             return true;
         }
@@ -80,12 +72,12 @@ fn aabb_visible_hiz(center: vec3<f32>, half_extents: vec3<f32>) -> bool {
         return true;
     }
 
-    let rect_w = (max_uv.x - min_uv.x) * f32(frustum.hiz_width);
-    let rect_h = (max_uv.y - min_uv.y) * f32(frustum.hiz_height);
+    let rect_w = (max_uv.x - min_uv.x) * f32(cull.hiz_width);
+    let rect_h = (max_uv.y - min_uv.y) * f32(cull.hiz_height);
     let mip = u32(clamp(i32(ceil(log2(max(max(rect_w, rect_h), 1.0)))), 0, 8));
-    let mw = max(frustum.hiz_width >> mip, 1u);
-    let mh = max(frustum.hiz_height >> mip, 1u);
-    let mip_base = frustum.hiz_slot_offset_floats + HIZ_MIP_OFFSETS[mip];
+    let mw = max(cull.hiz_width >> mip, 1u);
+    let mh = max(cull.hiz_height >> mip, 1u);
+    let mip_base = cull.hiz_slot_offset_floats + HIZ_MIP_OFFSETS[mip];
 
     let x0 = min(u32(max(floor(min_uv.x * f32(mw)), 0.0)), mw - 1u);
     let y0 = min(u32(max(floor(min_uv.y * f32(mh)), 0.0)), mh - 1u);
@@ -99,9 +91,9 @@ fn aabb_visible_hiz(center: vec3<f32>, half_extents: vec3<f32>) -> bool {
     return !(min_z > max_hi_z + 0.0005);
 }
 
-fn aabb_in_frustum(center: vec3<f32>, half_extents: vec3<f32>) -> bool {
+fn aabb_in_view(view: u32, center: vec3<f32>, half_extents: vec3<f32>) -> bool {
     for (var i: u32 = 0u; i < 6u; i = i + 1u) {
-        let p = frustum.planes[i];
+        let p = cull.planes[view * 6u + i];
         let dist = dot(p.xyz, center) - p.w;
         let r = dot(abs(p.xyz), half_extents);
         if (dist < -r) {
@@ -114,31 +106,17 @@ fn aabb_in_frustum(center: vec3<f32>, half_extents: vec3<f32>) -> bool {
 @compute @workgroup_size(64, 1, 1)
 fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let idx = global_id.x;
-    if (idx >= frustum.instance_count) {
+    if (idx >= cull.object_count) {
         return;
     }
 
-    let inst = instances[idx];
-    let required_flags = GPU_INSTANCE_FLAG_ACTIVE | GPU_INSTANCE_FLAG_VISIBLE;
-    if ((inst.flags & required_flags) != required_flags) {
-        return;
-    }
-    if (inst.bucket_index >= frustum.bucket_count) {
-        return;
-    }
-
-    let center = inst.bounds_center_radius.xyz;
-    let half_extents = inst.bounds_extents_pad.xyz;
-    if (!aabb_in_frustum(center, half_extents)) {
-        return;
-    }
-    if (!aabb_visible_hiz(center, half_extents)) {
-        return;
-    }
-
-    let bucket = buckets[inst.bucket_index];
-    let local_slot = atomicAdd(&commands[inst.bucket_index].instance_count, 1u);
-    if (local_slot < bucket.max_instances) {
-        visible_indices[bucket.first_instance + local_slot] = idx;
+    let object = objects[idx];
+    for (var view: u32 = 0u; view < min(cull.view_count, MAX_VIEWS); view = view + 1u) {
+        let flag = select(OBJECT_FLAG_SHADOW, OBJECT_FLAG_CAMERA, view == 0u);
+        var visible = (object.flags & flag) != 0u && aabb_in_view(view, object.center, object.half_extents);
+        if (visible && view == 0u) {
+            visible = aabb_visible_hiz(object.center, object.half_extents);
+        }
+        commands[view * cull.command_stride + idx].instance_count = select(0u, 1u, visible);
     }
 }

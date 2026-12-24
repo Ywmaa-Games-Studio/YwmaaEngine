@@ -9,6 +9,7 @@
 #include "resources/resource_types.h"
 #include "resources/skybox.h"
 #include "resources/mesh.h"
+#include "renderer/render_objects.h"
 #include "renderer/renderer_types.inl"
 #include "systems/render_view_system.h"
 #include "renderer/camera.h"
@@ -262,105 +263,36 @@ b8 simple_scene_populate_render_packet(SIMPLE_SCENE* scene, struct Camera* curre
         RENDER_VIEW_PACKET* view_packet = &packet->views[i];
         const RENDER_VIEW* view = view_packet->view;
         if (view->type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
-            // Update the frustum
-            Vector3 forward = camera_forward(current_camera);
-            Vector3 right = camera_right(current_camera);
-            Vector3 up = camera_up(current_camera);
-            // TODO: get camera fov, aspect, etc.
-            Frustum f = frustum_create(&current_camera->position, &forward, &right, &up, aspect, deg_to_rad(45.0f), 0.1f, 1000.0f);
-
-            // NOTE: starting at a reasonable default to avoid too many reallocs.
-            // TODO: Use frame allocator.
-            GEOMETRY_RENDER_DATA* world_geometries = darray_reserve(GEOMETRY_RENDER_DATA, 512);
-            GEOMETRY_RENDER_DATA* shadow_geometries = darray_reserve(GEOMETRY_RENDER_DATA, 512);
-            p_frame_data->drawn_mesh_count = 0;
-
+            if (!scene->objects) {
+                scene->objects = yallocate_aligned(sizeof(RENDER_OBJECT_LIST), 8, MEMORY_TAG_SCENE);
+                yzero_memory(scene->objects, sizeof(RENDER_OBJECT_LIST));
+            }
+            render_object_list_begin(scene->objects, true);
             u32 mesh_count = darray_length(scene->meshes);
-            for (u32 i = 0; i < mesh_count; ++i) {
-                Mesh* m = &scene->meshes[i];
-                if (m->generation != INVALID_ID_U8) {
-                    Matrice4 model = transform_world_get(&m->transform);
-
-                    for (u32 j = 0; j < m->geometry_count; ++j) {
-                        GEOMETRY* g = m->geometries[j];
-
-                        // Include all active scene geometries as shadow casters so shadows
-                        // behind, beside, or above the camera do not disappear or pop.
-                        GEOMETRY_RENDER_DATA shadow_data = {0};
-                        shadow_data.model = model;
-                        shadow_data.geometry = g;
-                        shadow_data.unique_id = m->unique_id;
-                        darray_push(shadow_geometries, shadow_data);
-
-                        // // Bounding sphere calculation.
-                        // {
-                        //     // Translate/scale the extents.
-                        //     Vector3 extents_min = Vector3_multiply_Matrice4(g->extents.min, model);
-                        //     Vector3 extents_max = Vector3_multiply_Matrice4(g->extents.max, model);
-
-                        //     f32 min = KMIN(KMIN(extents_min.x, extents_min.y), extents_min.z);
-                        //     f32 max = KMAX(KMAX(extents_max.x, extents_max.y), extents_max.z);
-                        //     f32 diff = yabs(max - min);
-                        //     f32 radius = diff * 0.5f;
-
-                        //     // Translate/scale the center.
-                        //     Vector3 center = Vector3_multiply_Matrice4(g->center, model);
-
-                        //     if (frustum_intersects_sphere(&state->camera_frustum, &center, radius)) {
-                        //         // Add it to the list to be rendered.
-                        //         GEOMETRY_RENDER_DATA data = {0};
-                        //         data.model = model;
-                        //         data.GEOMETRY = g;
-                        //         data.unique_id = m->unique_id;
-                        //         darray_push(game_inst->frame_data.world_geometries, data);
-
-                        //         draw_count++;
-                        //     }
-                        // }
-
-                        // AABB calculation
-                        {
-                            // Translate/scale the extents.
-                            // Vector3 extents_min = Vector3_multiply_Matrice4(g->extents.min, model);
-                            Vector3 extents_max = Vector3_multiply_Matrice4(g->extents.max, model);
-
-                            // Translate/scale the center.
-                            Vector3 center = Vector3_multiply_Matrice4(g->center, model);
-                            Vector3 half_extents = {
-                                yabs(extents_max.x - center.x),
-                                yabs(extents_max.y - center.y),
-                                yabs(extents_max.z - center.z),
-                            };
-
-                            if (frustum_intersects_aabb(&f, &center, &half_extents)) {
-                                // Add it to the list to be rendered.
-                                GEOMETRY_RENDER_DATA data = {0};
-                                data.model = model;
-                                data.geometry = g;
-                                data.unique_id = m->unique_id;
-                                darray_push(world_geometries, data);
-
-                                p_frame_data->drawn_mesh_count++;
-                            }
-                        }
-                    }
+            for (u32 j = 0; j < mesh_count; ++j) {
+                Mesh* m = &scene->meshes[j];
+                if (m->generation == INVALID_ID_U8) {
+                    continue;
+                }
+                GEOMETRY_RENDER_DATA draw = {0};
+                draw.model = transform_world_get(&m->transform);
+                draw.unique_id = m->unique_id;
+                for (u32 k = 0; k < m->geometry_count; ++k) {
+                    draw.geometry = m->geometries[k];
+                    b8 transparent = (draw.geometry->material->diffuse_map.texture->flags & TEXTURE_FLAG_HAS_TRANSPARENCY) != 0;
+                    render_object_list_push(scene->objects, &draw, transparent);
                 }
             }
+            render_object_list_end(scene->objects);
+            p_frame_data->drawn_mesh_count = scene->objects->count;
 
             // World
             WORLD_PACKET_DATA world_data = {0};
-            world_data.world_geometries = world_geometries;
-            world_data.shadow_geometries = shadow_geometries;
+            world_data.objects = scene->objects;
             if (!render_view_system_packet_build(render_view_system_get("world"), p_frame_data->frame_allocator, &world_data, &packet->views[1])) {
                 PRINT_ERROR("Failed to build packet for view 'world_opaque'.");
-                darray_destroy(world_geometries);
-                darray_destroy(shadow_geometries);
                 return false;
             }
-
-            // TODO: bad.....
-            darray_destroy(world_geometries);
-            darray_destroy(shadow_geometries);
         }
     }
 
@@ -588,6 +520,11 @@ struct Skybox* simple_scene_skybox_get(SIMPLE_SCENE* scene, const char* name) {
 }
 
 static void simple_scene_actual_unload(SIMPLE_SCENE* scene) {
+    if (scene->objects) {
+        render_object_list_destroy(scene->objects);
+        yfree(scene->objects);
+        scene->objects = 0;
+    }
     if (scene->sb) {
         if (!skybox_unload(scene->sb)) {
             PRINT_ERROR("Failed to unload Skybox");

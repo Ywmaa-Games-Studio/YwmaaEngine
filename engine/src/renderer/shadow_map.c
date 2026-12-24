@@ -134,3 +134,15 @@ b8 shadow_map_aabb_intersects_light_space(const Matrice4* light_mvp, Vector3 loc
            (cy + hy >= -1.0f && cy - hy <= 1.0f) &&
            (cz + hz >= 0.0f && cz - hz <= 1.0f);
 }
+
+void shadow_map_cull_planes(const Matrice4* light_space, Vector4 out_planes[6]) {
+    const f32* m = light_space->data;
+    // Row vectors (p' = p * M): each column maps a point to one light-space axis. x and y go from -1 to 1, z from 0 to 1.
+    for (u32 axis = 0; axis < 3; ++axis) {
+        Vector3 n = {{{m[axis], m[4 + axis], m[8 + axis]}}};
+        f32 offset = m[12 + axis];
+        f32 lowest = axis == 2 ? 0.0f : -1.0f;
+        out_planes[axis * 2] = (Vector4){{{n.x, n.y, n.z, lowest - offset}}};
+        out_planes[axis * 2 + 1] = (Vector4){{{-n.x, -n.y, -n.z, offset - 1.0f}}};
+    }
+}

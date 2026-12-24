@@ -11,12 +11,15 @@
 #include "core/ymemory.h"
 #include "math/math_types.h"
 #include "renderer/gpu_driven.h"
+#include "renderer/render_objects.h"
 #include "renderer/renderer_frontend.h"
 #include "systems/resource_system.h"
 #include "systems/shader_system.h"
 #include "systems/texture_system.h"
 
-#define VULKAN_MDI_MAX_DRAWS 2048u
+#define VULKAN_MDI_MAX_DRAWS RENDER_OBJECT_MAX_COUNT
+// Changed objects closer together than this are uploaded as one range.
+#define VULKAN_MDI_UPLOAD_GAP 16u
 #define VULKAN_MDI_MAX_BINDLESS_TEXTURES 2048u
 #define VULKAN_MDI_GLOBAL_UBO_STRIDE 1024u
 
@@ -75,19 +78,21 @@ typedef struct VULKAN_MDI_STATE {
     RENDER_BUFFER global_ubo_buffer;
     RENDER_BUFFER draw_ssbo_buffer;
     VULKAN_MDI_DRAW_DATA* draw_cpu_scratch;
+    // The object revision each frame slot's part of draw_ssbo_buffer is at.
+    u64 draw_slot_revision[VULKAN_MAX_SWAPCHAIN_IMAGES];
 
     VULKAN_MDI_BINDLESS_ENTRY entries[VULKAN_MDI_MAX_BINDLESS_TEXTURES];
     u32 entry_count;
 
     b8 initialized;
     b8 failed;
+    b8 objects_failed;
 
     // Shadow MDI pipeline & SSBO state (independent of bindless world state).
     VULKAN_PIPELINE shadow_pipeline;
     VkDescriptorSetLayout shadow_set_layout;
     VkDescriptorPool shadow_pool;
     VkDescriptorSet shadow_sets[VULKAN_MAX_SWAPCHAIN_IMAGES];
-    RENDER_BUFFER shadow_model_ssbo;
     b8 shadow_initialized;
     b8 shadow_failed;
 
@@ -379,19 +384,11 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
         goto fail;
     }
 
-    // Create & bind host-visible UBO and SSBO buffers (one slice per swapchain slot).
+    // Create & bind the host-visible UBO (one slice per swapchain slot).
     u64 ubo_total = (u64)VULKAN_MAX_SWAPCHAIN_IMAGES * VULKAN_MDI_GLOBAL_UBO_STRIDE;
-    u64 ssbo_total = (u64)VULKAN_MAX_SWAPCHAIN_IMAGES * (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
     if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, ubo_total, false, &state->global_ubo_buffer) ||
-        !renderer_renderbuffer_bind(&state->global_ubo_buffer, 0) ||
-        !renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, ssbo_total, false, &state->draw_ssbo_buffer) ||
-        !renderer_renderbuffer_bind(&state->draw_ssbo_buffer, 0)) {
-        PRINT_ERROR("vulkan_mdi: failed to create/bind UBO or SSBO buffers.");
-        goto fail;
-    }
-
-    state->draw_cpu_scratch = yallocate_aligned((u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA), 16, MEMORY_TAG_RENDERER);
-    if (!state->draw_cpu_scratch) {
+        !renderer_renderbuffer_bind(&state->global_ubo_buffer, 0)) {
+        PRINT_ERROR("vulkan_mdi: failed to create/bind the UBO.");
         goto fail;
     }
 
@@ -446,10 +443,6 @@ void vulkan_mdi_shutdown(VULKAN_CONTEXT* context) {
         vkDestroySampler(device, state->default_sampler, alloc);
     }
 
-    if (state->shadow_model_ssbo.internal_data) {
-        renderer_renderbuffer_unbind(&state->shadow_model_ssbo);
-        renderer_renderbuffer_destroy(&state->shadow_model_ssbo);
-    }
     if (state->shadow_pipeline.handle || state->shadow_pipeline.pipeline_layout) {
         vulkan_pipeline_destroy(context, &state->shadow_pipeline);
     }
@@ -486,22 +479,99 @@ void vulkan_mdi_shutdown(VULKAN_CONTEXT* context) {
     context->mdi_state = 0;
 }
 
+// The object buffer is shared by the world and shadow draws, which can each be unavailable on their own.
+static b8 vulkan_mdi_object_buffer_init(VULKAN_CONTEXT* context) {
+    if (!context->mdi_state) {
+        context->mdi_state = yallocate_aligned(sizeof(VULKAN_MDI_STATE), 8, MEMORY_TAG_VULKAN);
+        yzero_memory(context->mdi_state, sizeof(VULKAN_MDI_STATE));
+    }
+    VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
+    if (state->draw_cpu_scratch) {
+        return true;
+    }
+    if (state->objects_failed) {
+        return false;
+    }
+    u64 total = (u64)VULKAN_MAX_SWAPCHAIN_IMAGES * (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
+    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, total, false, &state->draw_ssbo_buffer) ||
+        !renderer_renderbuffer_bind(&state->draw_ssbo_buffer, 0)) {
+        PRINT_ERROR("vulkan_mdi: failed to create/bind the object buffer.");
+        state->objects_failed = true;
+        return false;
+    }
+    state->draw_cpu_scratch = yallocate_aligned((u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA), 16, MEMORY_TAG_RENDERER);
+    return true;
+}
+
+b8 vulkan_renderer_mdi_objects_update(RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision) {
+    if (!plugin || !pass || !pass->internal_data || !objects || object_count == 0 || object_count > VULKAN_MDI_MAX_DRAWS) {
+        return false;
+    }
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context || !context->device.supports_multi_draw_indirect || !vulkan_mdi_object_buffer_init(context)) {
+        return false;
+    }
+    // Only the world draw uses textures. Without it, the shadow draw still needs the matrices.
+    b8 has_textures = context->device.supports_bindless && vulkan_mdi_init(context, (VULKAN_RENDERPASS*)pass->internal_data);
+    VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
+
+    u32 set_index = context->command_buffer_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->command_buffer_index : 0;
+    u64 slot_revision = state->draw_slot_revision[set_index];
+    if (slot_revision == revision) {
+        return true;
+    }
+
+    u64 slot_offset = (u64)set_index * (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
+    for (u32 i = 0; i < object_count;) {
+        if (objects[i].revision <= slot_revision) {
+            ++i;
+            continue;
+        }
+        // Find the end of this range of changed objects.
+        u32 first = i;
+        u32 end = i + 1;
+        for (; i < object_count && i < end + VULKAN_MDI_UPLOAD_GAP; ++i) {
+            if (objects[i].revision > slot_revision) {
+                end = i + 1;
+            }
+        }
+        for (u32 k = first; k < end; ++k) {
+            VULKAN_MDI_DRAW_DATA* draw = &state->draw_cpu_scratch[k - first];
+            draw->model = objects[k].model;
+            draw->diffuse_color = objects[k].diffuse_color;
+            draw->diffuse_tex = has_textures ? vulkan_mdi_register_texture(context, state, objects[k].diffuse_map) : 0;
+            draw->specular_tex = has_textures ? vulkan_mdi_register_texture(context, state, objects[k].specular_map) : 0;
+            draw->normal_tex = has_textures ? vulkan_mdi_register_texture(context, state, objects[k].normal_map) : 0;
+            draw->shininess = objects[k].shininess;
+        }
+        if (!renderer_renderbuffer_load_range(
+                &state->draw_ssbo_buffer,
+                slot_offset + (u64)first * sizeof(VULKAN_MDI_DRAW_DATA),
+                (u64)(end - first) * sizeof(VULKAN_MDI_DRAW_DATA),
+                state->draw_cpu_scratch)) {
+            return false;
+        }
+        i = end;
+    }
+    state->draw_slot_revision[set_index] = revision;
+    return true;
+}
+
 b8 vulkan_renderer_mdi_world_draw(
     RENDERER_PLUGIN* plugin,
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,
-    const RHI_MDI_WORLD_DRAW_ITEM* items,
-    u32 item_count,
     RENDER_BUFFER* indirect_buffer,
-    u64 indirect_offset) {
-    if (!plugin || !pass || !pass->internal_data || !globals || !items || item_count == 0 || !indirect_buffer || !indirect_buffer->internal_data) {
+    u64 indirect_offset,
+    u32 draw_count) {
+    if (!plugin || !pass || !pass->internal_data || !globals || draw_count == 0 || !indirect_buffer || !indirect_buffer->internal_data) {
         return false;
     }
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     if (!context || !context->device.supports_bindless || !context->device.supports_multi_draw_indirect) {
         return false;
     }
-    if (item_count > VULKAN_MDI_MAX_DRAWS) {
+    if (draw_count > VULKAN_MDI_MAX_DRAWS) {
         return false;
     }
 
@@ -509,22 +579,15 @@ b8 vulkan_renderer_mdi_world_draw(
         return false;
     }
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
+    if (!state->draw_cpu_scratch) {
+        return false;  // vulkan_renderer_mdi_objects_update comes first.
+    }
 
     // Require valid cubemap views for the global IBL samplers.
     if (!globals->env_cubemap || !globals->env_cubemap->texture || !globals->env_cubemap->texture->internal_data ||
         !globals->irradiance_map || !globals->irradiance_map->texture || !globals->irradiance_map->texture->internal_data ||
         !globals->prefilter_map || !globals->prefilter_map->texture || !globals->prefilter_map->texture->internal_data) {
         return false;
-    }
-
-    // Register/resolve bindless texture indices for all items.
-    for (u32 i = 0; i < item_count; ++i) {
-        state->draw_cpu_scratch[i].model = items[i].model;
-        state->draw_cpu_scratch[i].diffuse_color = items[i].diffuse_color;
-        state->draw_cpu_scratch[i].diffuse_tex = vulkan_mdi_register_texture(context, state, items[i].diffuse_map);
-        state->draw_cpu_scratch[i].specular_tex = vulkan_mdi_register_texture(context, state, items[i].specular_map);
-        state->draw_cpu_scratch[i].normal_tex = vulkan_mdi_register_texture(context, state, items[i].normal_map);
-        state->draw_cpu_scratch[i].shininess = items[i].shininess;
     }
 
     // Pack global UBO.
@@ -554,8 +617,7 @@ b8 vulkan_renderer_mdi_world_draw(
     u64 ssbo_slot_size = (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
     u64 ssbo_offset = (u64)set_index * ssbo_slot_size;
 
-    if (!renderer_renderbuffer_load_range(&state->global_ubo_buffer, ubo_offset, sizeof(VULKAN_MDI_GLOBAL_UBO), &ubo) ||
-        !renderer_renderbuffer_load_range(&state->draw_ssbo_buffer, ssbo_offset, (u64)item_count * sizeof(VULKAN_MDI_DRAW_DATA), state->draw_cpu_scratch)) {
+    if (!renderer_renderbuffer_load_range(&state->global_ubo_buffer, ubo_offset, sizeof(VULKAN_MDI_GLOBAL_UBO), &ubo)) {
         return false;
     }
 
@@ -617,7 +679,7 @@ b8 vulkan_renderer_mdi_world_draw(
     vkCmdBindDescriptorSets(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->pipeline.pipeline_layout, 0, 2, sets, 0, 0);
 
     VkBuffer indirect_vk = ((VULKAN_BUFFER*)indirect_buffer->internal_data)->handle;
-    vkCmdDrawIndexedIndirect(cmd->handle, indirect_vk, indirect_offset, item_count, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
+    vkCmdDrawIndexedIndirect(cmd->handle, indirect_vk, indirect_offset, draw_count, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
 
     // Invalidate cached regular-shader state so subsequent transparent/fallback draws rebind cleanly.
     context->bound_pipeline = VK_NULL_HANDLE;
@@ -736,13 +798,6 @@ static b8 vulkan_mdi_shadow_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pas
         goto fail;
     }
 
-    u64 ssbo_total = (u64)VULKAN_MAX_SWAPCHAIN_IMAGES * (u64)VULKAN_MDI_MAX_DRAWS * sizeof(Matrice4);
-    if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, ssbo_total, false, &state->shadow_model_ssbo) ||
-        !renderer_renderbuffer_bind(&state->shadow_model_ssbo, 0)) {
-        PRINT_ERROR("vulkan_mdi_shadow: failed to create/bind model SSBO.");
-        goto fail;
-    }
-
     state->shadow_initialized = true;
     PRINT_INFO("Vulkan Multi-Draw Indirect shadow atlas pipeline ready (max %u casters).", VULKAN_MDI_MAX_DRAWS);
     return true;
@@ -755,16 +810,14 @@ fail:
 b8 vulkan_renderer_mdi_shadow_draw(
     RENDERER_PLUGIN* plugin,
     RENDERPASS* pass,
-    const Matrice4* models,
-    u32 model_count,
     RENDER_BUFFER* indirect_buffer,
     const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
     u32 cascade_count) {
-    if (!plugin || !pass || !pass->internal_data || !models || model_count == 0 || !indirect_buffer || !indirect_buffer->internal_data || !cascades || cascade_count == 0) {
+    if (!plugin || !pass || !pass->internal_data || !indirect_buffer || !indirect_buffer->internal_data || !cascades || cascade_count == 0) {
         return false;
     }
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    if (!context || !context->device.supports_multi_draw_indirect || model_count > VULKAN_MDI_MAX_DRAWS) {
+    if (!context || !context->device.supports_multi_draw_indirect) {
         return false;
     }
     if (!vulkan_mdi_shadow_init(context, (VULKAN_RENDERPASS*)pass->internal_data)) {
@@ -773,14 +826,14 @@ b8 vulkan_renderer_mdi_shadow_draw(
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
 
     u32 set_index = context->command_buffer_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->command_buffer_index : 0;
-    u64 slot_size = (u64)VULKAN_MDI_MAX_DRAWS * sizeof(Matrice4);
+    u64 slot_size = (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
     u64 slot_offset = (u64)set_index * slot_size;
-    if (!renderer_renderbuffer_load_range(&state->shadow_model_ssbo, slot_offset, (u64)model_count * sizeof(Matrice4), models)) {
-        return false;
+    if (!state->draw_cpu_scratch) {
+        return false;  // vulkan_renderer_mdi_objects_update comes first.
     }
 
     VkDescriptorBufferInfo buf_info = {
-        ((VULKAN_BUFFER*)state->shadow_model_ssbo.internal_data)->handle,
+        ((VULKAN_BUFFER*)state->draw_ssbo_buffer.internal_data)->handle,
         slot_offset,
         slot_size};
     VkDescriptorSet dst_set = state->shadow_sets[set_index];

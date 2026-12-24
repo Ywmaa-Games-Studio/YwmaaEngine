@@ -30,6 +30,8 @@ typedef struct JOB_RESULT_ENTRY {
 } JOB_RESULT_ENTRY;
 
 // The max number of job results that can be stored at once.
+// Jobs that don't fit are lost, so there must be room for every mesh and texture of a large scene.
+#define JOB_QUEUE_CAPACITY 8192
 #define MAX_JOB_RESULTS 512
 
 typedef struct JOB_SYSTEM_STATE {
@@ -170,9 +172,9 @@ b8 job_system_init(u64* job_system_memory_requirement, void* state, void* config
     state_ptr = state;
     state_ptr->running = true;
 
-    ring_queue_create(sizeof(JOB_INFO), 1024, 0, &state_ptr->low_priority_queue);
-    ring_queue_create(sizeof(JOB_INFO), 1024, 0, &state_ptr->normal_priority_queue);
-    ring_queue_create(sizeof(JOB_INFO), 1024, 0, &state_ptr->high_priority_queue);
+    ring_queue_create(sizeof(JOB_INFO), JOB_QUEUE_CAPACITY, 0, &state_ptr->low_priority_queue);
+    ring_queue_create(sizeof(JOB_INFO), JOB_QUEUE_CAPACITY, 0, &state_ptr->normal_priority_queue);
+    ring_queue_create(sizeof(JOB_INFO), JOB_QUEUE_CAPACITY, 0, &state_ptr->high_priority_queue);
     state_ptr->thread_count = typed_config->max_job_thread_count;
 
     // Invalidate all result slots

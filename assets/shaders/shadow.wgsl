@@ -8,16 +8,20 @@ struct VertexInput {
 };
 
 #ifdef MDI
-// Multi-draw: one model matrix per draw, selected by the first instance of each indirect command.
+// Multi-draw: the first instance of each indirect command selects the object. Same buffer as draw_data in shader.wgsl.
+struct draw_data {
+    model: mat4x4<f32>,
+    material: array<vec4f, 2>,
+};
 struct push_constants {
     light_space: mat4x4<f32>,
 };
 var<immediate> push: push_constants;
-@group(0) @binding(0) var<storage, read> models: array<mat4x4<f32>>;
+@group(0) @binding(0) var<storage, read> draws: array<draw_data>;
 
 @vertex
 fn vs_main(in: VertexInput, @builtin(instance_index) draw_id: u32) -> @builtin(position) vec4f {
-    return push.light_space * models[draw_id] * vec4f(in.position, 1.0);
+    return push.light_space * draws[draw_id].model * vec4f(in.position, 1.0);
 }
 #else
 struct global_uniform_object {

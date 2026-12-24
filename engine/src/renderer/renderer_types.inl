@@ -243,15 +243,17 @@ typedef struct RHI_COMPUTE_BINDING {
 
 #define RHI_MDI_MAX_POINT_LIGHTS 10
 
-/** @brief Per-draw world item submitted to a bindless Multi-Draw Indirect backend. */
-typedef struct RHI_MDI_WORLD_DRAW_ITEM {
+/** @brief What a Multi-Draw Indirect backend keeps on the GPU for each world object. */
+typedef struct RHI_MDI_OBJECT {
+    /** @brief When this object last changed. The backend only uploads objects newer than what it has. */
+    u64 revision;
     Matrice4 model;
     Vector4 diffuse_color;
     f32 shininess;
     struct TEXTURE_MAP* diffuse_map;
     struct TEXTURE_MAP* specular_map;
     struct TEXTURE_MAP* normal_map;
-} RHI_MDI_WORLD_DRAW_ITEM;
+} RHI_MDI_OBJECT;
 
 /** @brief Per-frame world globals and lights for a bindless Multi-Draw Indirect pass. */
 typedef struct RHI_MDI_WORLD_GLOBALS {
@@ -819,11 +821,17 @@ typedef struct RENDERER_PLUGIN {
     void (*compute_pipeline_destroy)(struct RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline);
     b8 (*compute_dispatch)(struct RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z);
 
+    /**
+     * @brief Brings the backend's copy of the world objects up to date for this frame, before the draws below use it.
+     * Draw commands select their object with first_instance. pass is the world renderpass.
+     */
+    b8 (*mdi_objects_update)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision);
+
     /** @brief Optional bindless Multi-Draw Indirect opaque world draw (Vulkan fast path). */
-    b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, const RHI_MDI_WORLD_DRAW_ITEM* items, u32 item_count, RENDER_BUFFER* indirect_buffer, u64 indirect_offset);
+    b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, RENDER_BUFFER* indirect_buffer, u64 indirect_offset, u32 draw_count);
 
     /** @brief Optional Multi-Draw Indirect 4-cascade shadow atlas pass (Vulkan fast path). */
-    b8 (*mdi_shadow_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const Matrice4* models, u32 model_count, RENDER_BUFFER* indirect_buffer, const RHI_MDI_SHADOW_CASCADE_BATCH* cascades, u32 cascade_count);
+    b8 (*mdi_shadow_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_BUFFER* indirect_buffer, const RHI_MDI_SHADOW_CASCADE_BATCH* cascades, u32 cascade_count);
 
     /** @brief Optional GPU-driven instanced cube stress draw (Vulkan & WebGPU). */
     b8 (*instanced_cubes_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const void* draw_ubo_data, u64 draw_ubo_size, RENDER_BUFFER* instances_ssbo, RENDER_BUFFER* visible_indices_ssbo, RENDER_BUFFER* indirect_buffer, u64 indirect_offset);
@@ -999,10 +1007,14 @@ typedef struct RENDER_VIEW_PACKET {
     u32 geometry_count;
     /** @brief The geometries to be drawn. */
     GEOMETRY_RENDER_DATA* geometries;
-    /** @brief The number of shadow-caster geometries (not culled by the camera frustum). */
-    u32 shadow_geometry_count;
-    /** @brief The shadow-caster geometries to render into shadow maps. */
-    GEOMETRY_RENDER_DATA* shadow_geometries;
+    /** @brief World views only: all objects of the scene. They all cast shadows. */
+    const struct RENDER_OBJECT_LIST* objects;
+    /** @brief World views only: the opaque objects to draw, or 0 if the GPU decides that. */
+    u32* opaque_indices;
+    u32 opaque_count;
+    /** @brief World views only: the transparent objects to draw, furthest first. */
+    u32* transparent_indices;
+    u32 transparent_count;
     /** @brief The name of the custom shader to use, if applicable. Otherwise 0. */
     const char* custom_shader_name;
     /** @brief Holds a pointer to freeform data, typically understood both by the object and consuming view. */
@@ -1015,10 +1027,8 @@ typedef struct MESH_PACKET_DATA {
 } MESH_PACKET_DATA;
 
 typedef struct WORLD_PACKET_DATA {
-    /** @brief Camera-frustum-culled geometries for the main world pass (darray). */
-    GEOMETRY_RENDER_DATA* world_geometries;
-    /** @brief Scene shadow-caster geometries not culled by the camera frustum (darray). */
-    GEOMETRY_RENDER_DATA* shadow_geometries;
+    /** @brief All objects of the scene. Must stay alive until the frame is rendered. */
+    const struct RENDER_OBJECT_LIST* objects;
 } WORLD_PACKET_DATA;
 
 struct UI_TEXT;
@@ -1032,9 +1042,8 @@ typedef struct UI_PACKET_DATA {
 } UI_PACKET_DATA;
 
 typedef struct PICK_PACKET_DATA {
-    // Copy of frame data darray ptr
-    GEOMETRY_RENDER_DATA* world_mesh_data;
-    u32 world_geometry_count;
+    // The world's objects, or 0.
+    const struct RENDER_OBJECT_LIST* objects;
     MESH_PACKET_DATA ui_mesh_data;
     u32 ui_geometry_count;
     // TODO: temp

@@ -250,6 +250,7 @@ typedef struct RENDERER_FRAME_STATS {
     u32 viewport_sets;
     u32 scissor_sets;
     u32 texture_transitions;
+    u32 object_updates;  // world objects uploaded to the GPU, 0 when nothing in the scene changed
     f64 cpu_frame_begin_ms;
     f64 cpu_render_views_ms;
     f64 cpu_frame_end_ms;

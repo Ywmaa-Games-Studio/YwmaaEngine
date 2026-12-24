@@ -23,6 +23,13 @@ YAPI void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats);
 /** @brief Returns the number of frames actually rendered and presented (excludes skipped resize frames). */
 YAPI u64 renderer_frames_presented_get(void);
 YAPI void renderer_frame_stats_log(void);
+/** @brief Adds to this frame's count of world objects uploaded to the GPU. */
+YAPI void renderer_object_updates_add(u32 count);
+/**
+ * @brief Goes up whenever a texture, texture map or geometry is created or destroyed. If it hasn't changed, whatever was
+ * looked up from them (such as transparency or a bindless slot) is still right.
+ */
+YAPI u64 renderer_resources_revision_get(void);
 /** @brief Opens/closes a GPU timestamp profiling scope (must be called outside any active renderpass). */
 YAPI void renderer_gpu_timing_scope_begin(E_RHI_GPU_TIMING_SCOPE scope);
 YAPI void renderer_gpu_timing_scope_end(E_RHI_GPU_TIMING_SCOPE scope);
@@ -146,23 +153,26 @@ YAPI b8 renderer_geometry_mdi_info_get(GEOMETRY* geometry, u32* out_index_count,
 YAPI b8 renderer_geometry_bind_shared_buffers(void);
 
 /**
- * @brief Issues a single bindless Multi-Draw Indirect call for opaque world items (optional fast path).
+ * @brief Brings the backend's copy of the world objects up to date (optional fast path). Call it outside a renderpass,
+ * before the draws below, which select their object with each command's first_instance.
+ */
+YAPI b8 renderer_mdi_objects_update(RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision);
+
+/**
+ * @brief Issues a single bindless Multi-Draw Indirect call for opaque world objects (optional fast path).
  */
 YAPI b8 renderer_mdi_world_draw(
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,
-    const RHI_MDI_WORLD_DRAW_ITEM* items,
-    u32 item_count,
     RENDER_BUFFER* indirect_buffer,
-    u64 indirect_offset);
+    u64 indirect_offset,
+    u32 draw_count);
 
 /**
  * @brief Issues one Multi-Draw Indirect call per shadow cascade (optional fast path).
  */
 YAPI b8 renderer_mdi_shadow_draw(
     RENDERPASS* pass,
-    const Matrice4* models,
-    u32 model_count,
     RENDER_BUFFER* indirect_buffer,
     const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
     u32 cascade_count);
@@ -569,12 +579,15 @@ YAPI b8 renderer_compute_dispatch(RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPU
 
 /**
  * @brief Object count (instanced cubes + scene geometries) at which automatic culling switches from CPU to compute + Hi-Z.
- * Normal scenes (Sponza, ~400 meshes) are as fast or faster with CPU culling on every measured GPU.
  * 10k instances is break-even; 25k is a clear win even on an integrated GPU.
- * Scene geometries alone stay below this for now: the CPU still prepares each of them every frame, so culling them
- * on the GPU saves no CPU time.
  */
 #define RENDERER_AUTO_GPU_CULL_MIN_INSTANCES 25000u
+
+/**
+ * @brief The same, for scene geometries drawn with one multi-draw (Vulkan). At 400 both ways are equal, from 1000 the GPU wins.
+ * Without multi-draw (WebGPU) every geometry still needs its own draw call, so culling on the CPU stays faster.
+ */
+#define RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES 1000u
 
 /** @brief Runtime graphics feature toggles and post-processing tuning parameters. */
 typedef struct RENDERER_GRAPHICS_SETTINGS {
@@ -601,8 +614,9 @@ YAPI RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void);
 /**
  * @brief If culling_auto is set, picks CPU culling or compute + Hi-Z culling from the workload. Manual choices are kept.
  * @param scene Totals of the visible scene. Can be null if no scene is loaded.
+ * @param caps What the renderer can do. Can be null if unknown.
  */
-YAPI void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings, const SCENE_ANALYSIS* scene);
+YAPI void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings, const SCENE_ANALYSIS* scene, const RHI_CAPABILITIES* caps);
 /** @brief Tells the renderer what the current scene contains, and updates the automatic choices. Called every frame by the render scene. */
 YAPI void renderer_scene_analysis_set(const SCENE_ANALYSIS* scene);
 YAPI SCENE_ANALYSIS renderer_scene_analysis_get(void);

@@ -1032,38 +1032,19 @@ b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
     begin_info.renderArea.extent.width = pass->render_area.z;
     begin_info.renderArea.extent.height = pass->render_area.w;
 
-    begin_info.clearValueCount = 0;
-    begin_info.pClearValues = 0;
-
-    VkClearValue clear_values[2];
-    yzero_memory(clear_values, sizeof(VkClearValue) * 2);
-    b8 do_clear_color = (pass->clear_flags & RENDERPASS_CLEAR_COLOR_BUFFER_FLAG) != 0;
-    if (do_clear_color) {
-        ycopy_memory(clear_values[begin_info.clearValueCount].color.float32, pass->clear_color.elements, sizeof(f32) * 4);
-        begin_info.clearValueCount++;
-    } else {
-        // Still add it anyway, but don't bother copying data since it will be ignored.
-        begin_info.clearValueCount++;
-    }
-
-    b8 do_clear_depth = (pass->clear_flags & RENDERPASS_CLEAR_DEPTH_BUFFER_FLAG) != 0;
-    if (do_clear_depth) {
-        ycopy_memory(clear_values[begin_info.clearValueCount].color.float32, pass->clear_color.elements, sizeof(f32) * 4);
-        clear_values[begin_info.clearValueCount].depthStencil.depth = internal_data->depth;
-
-        b8 do_clear_stencil = (pass->clear_flags & RENDERPASS_CLEAR_STENCIL_BUFFER_FLAG) != 0;
-        clear_values[begin_info.clearValueCount].depthStencil.stencil = do_clear_stencil ? internal_data->stencil : 0;
-        begin_info.clearValueCount++;
-    } else {
-        for (u32 i = 0; i < target->attachment_count; ++i) {
-            if (target->attachments[i].type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH) {
-                // If there is a depth attachment, make sure to add the clear count, but don't bother copying the data.
-                begin_info.clearValueCount++;
-            }
+    // One value per attachment, in their order. Those of attachments that aren't cleared are ignored.
+    VkClearValue clear_values[VULKAN_MAX_COLOR_ATTACHMENTS + 1] = {0};
+    YASSERT(target->attachment_count <= VULKAN_MAX_COLOR_ATTACHMENTS + 1);
+    for (u32 i = 0; i < target->attachment_count; ++i) {
+        if (target->attachments[i].type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH) {
+            clear_values[i].depthStencil.depth = internal_data->depth;
+            clear_values[i].depthStencil.stencil = internal_data->stencil;
+        } else {
+            ycopy_memory(clear_values[i].color.float32, pass->clear_color.elements, sizeof(f32) * 4);
         }
     }
-
-    begin_info.pClearValues = begin_info.clearValueCount > 0 ? clear_values : 0;
+    begin_info.clearValueCount = target->attachment_count;
+    begin_info.pClearValues = clear_values;
 
     vkCmdBeginRenderPass(command_buffer->handle, &begin_info, VK_SUBPASS_CONTENTS_INLINE);
     command_buffer->state = COMMAND_BUFFER_STATE_IN_RENDER_PASS;

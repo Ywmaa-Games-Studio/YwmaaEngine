@@ -501,9 +501,10 @@ Each step fits in one session. Finish and check it before starting the next, and
 **Milestone done when:** the testbed's panels can be used in the owner's Quest 3S with a controller ray.
 
 #### 6.4 OpenXR quad layers
-- **Scope:** a panel with `xr_layer` is handed to OpenXR as a layer of its own. It gets a swapchain; its picture is copied there when it changed; its quad in the eyes is left out. A rebuild destroys and makes it again. If the runtime refuses, the panel is drawn in the eyes as now. Compare the colours of the two: the eyes look too bright now (see the notes).
+- **Scope:** a panel with `xr_layer` is handed to OpenXR as a layer of its own. It gets a swapchain; its picture is copied there when it changed; its quad in the eyes is left out. A rebuild destroys and makes it again. If the runtime refuses, the panel is drawn in the eyes as now. Mind the format of its images: a panel's picture holds display-ready values, so an sRGB swapchain needs a plain copy of the bytes, not a draw that converts them. The eyes are too bright for that reason (step 6 of [roadmap-renderer.md](roadmap-renderer.md)), so the two will differ until that is fixed.
 - **Files:** `platform_xr.{h,c}` (`platform_xr_frame_end` takes more layers), `vulkan_xr.{h,c}`, `render_device.h` or `renderer_types.inl` for the way there, `render_view_ui_panels.c`, `ui_world_panel.h`; a switch in `game_panels.c`.
 - **Done when:** in Monado, a panel with `xr_layer` is at the same place and size as without, is used the same way, isn't copied while nothing changes, and there are no validation messages from it.
+- **Shared file:** step 1 of the renderer roadmap may also change `vulkan_xr.c`. Commit early, or tell that session.
 - **Along the way:** typing in a headset. Find out whether the Quest shows its keyboard for a panel's text field; it may need `oculus.software.overlay_keyboard` in `AndroidManifest.openxr.xml`.
 
 ### M13: Layout and style

@@ -906,6 +906,7 @@ void engine_on_event_system_initialized(void) {
     event_register(EVENT_CODE_BUTTON_RELEASED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_MOUSE_MOVED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_MOUSE_WHEEL, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_TOUCHPAD_PINCH, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_TOUCH_PRESSED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_TOUCH_MOVED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_TOUCH_RELEASED, 0, engine_on_input_redraw);

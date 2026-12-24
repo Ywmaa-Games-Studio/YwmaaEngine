@@ -255,5 +255,15 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_FILES_DROPPED = 0x29,
 
+    /**
+     * @brief Two fingers pinch or turn on a touchpad: it began, changed or ended. See input_get_touchpad_pinch.
+     * Context usage, what changed since the last one:
+     * f32 pan_x = context.data.f32[0];
+     * f32 pan_y = context.data.f32[1];
+     * f32 scale = context.data.f32[2];
+     * f32 rotation = context.data.f32[3];
+     */
+    EVENT_CODE_TOUCHPAD_PINCH = 0x2A,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

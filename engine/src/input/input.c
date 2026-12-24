@@ -78,6 +78,7 @@ struct INPUT_STATE {
     Vector2 mouse_wheel_rest;   // scrolled, but not a whole step yet
     i32 mouse_wheel_steps[2];   // whole steps this frame
     Vector2 mouse_motion;  // this frame
+    INPUT_TOUCHPAD_PINCH pinch;  // this frame. Its scale is 0 until something moved.
     b8 mouse_locked;
     b8 mouse_lock_wanted;
 
@@ -479,6 +480,7 @@ static void state_commit(INPUT_STATE* state) {
     state->mouse_wheel = (Vector2){0};
     yzero_memory(state->mouse_wheel_steps, sizeof(state->mouse_wheel_steps));
     state->mouse_motion = (Vector2){0};
+    state->pinch = (INPUT_TOUCHPAD_PINCH){.active = state->pinch.active};
     state->pen_sample_this_frame = false;
     state->mouse_sample_count = 0;
 }
@@ -607,6 +609,7 @@ static void held_release(void) {
     for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
         input_process_gamepad(i, 0, at_rest);
     }
+    input_process_touchpad_pinch_ended(true);
 }
 
 void input_process_focus_lost(void) {
@@ -903,6 +906,66 @@ void input_process_mouse_wheel(f32 x, f32 y) {
     state_event_fire(state_ptr, EVENT_CODE_MOUSE_WHEEL, context);
 }
 
+//START Touchpad pinch
+static void pinch_send(INPUT_STATE* state, INPUT_PINCH_RECORD type, Vector2 pan, f32 scale, f32 rotation) {
+    const f32 values[4] = {pan.x, pan.y, scale, rotation};
+    if (state->recording) {
+        input_stream_write_u8(&state->record, INPUT_RECORD_TOUCHPAD_PINCH);
+        input_stream_write_u8(&state->record, (u8)type);
+        input_stream_write(&state->record, values, sizeof(values));
+    }
+    EVENT_CONTEXT context = {0};
+    ycopy_memory(context.data.f32, values, sizeof(values));
+    state_event_fire(state, EVENT_CODE_TOUCHPAD_PINCH, context);
+}
+
+void input_process_touchpad_pinch_began(void) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr || state_ptr->pinch.active) return;
+    state_ptr->pinch.active = true;
+    state_ptr->pinch.began = true;
+    pinch_send(state_ptr, INPUT_PINCH_RECORD_BEGAN, (Vector2){0}, 1.0f, 0.0f);
+}
+
+// Also keeps damaged recordings from giving a size of 0 or infinity.
+static f32 pinch_scale_clean(f32 scale) {
+    if (!(scale > 0.0f)) return 1.0f;
+    return YCLAMP(scale, 0.01f, 100.0f);
+}
+
+void input_process_touchpad_pinch_moved(f32 pan_x, f32 pan_y, f32 scale, f32 rotation) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr || !state_ptr->pinch.active) return;
+    const Vector2 pan = {{{amount_clean(pan_x), amount_clean(pan_y)}}};
+    scale = pinch_scale_clean(scale);
+    rotation = amount_clean(rotation);
+    if (pan.x == 0.0f && pan.y == 0.0f && scale == 1.0f && rotation == 0.0f) return;
+    INPUT_TOUCHPAD_PINCH* pinch = &state_ptr->pinch;
+    pinch->pan.x += pan.x;
+    pinch->pan.y += pan.y;
+    pinch->scale = pinch_scale_clean((pinch->scale > 0.0f ? pinch->scale : 1.0f) * scale);
+    pinch->rotation += rotation;
+    pinch_send(state_ptr, INPUT_PINCH_RECORD_MOVED, pan, scale, rotation);
+}
+
+void input_process_touchpad_pinch_ended(b8 cancelled) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr || !state_ptr->pinch.active) return;
+    state_ptr->pinch.active = false;
+    state_ptr->pinch.ended = true;
+    state_ptr->pinch.cancelled = cancelled;
+    pinch_send(state_ptr, cancelled ? INPUT_PINCH_RECORD_CANCELLED : INPUT_PINCH_RECORD_ENDED, (Vector2){0}, 1.0f, 0.0f);
+}
+
+b8 input_get_touchpad_pinch(INPUT_TOUCHPAD_PINCH* out_pinch) {
+    INPUT_STATE* state_ptr = state_get();
+    INPUT_TOUCHPAD_PINCH pinch = state_ptr ? state_ptr->pinch : (INPUT_TOUCHPAD_PINCH){0};
+    if (pinch.scale == 0.0f) pinch.scale = 1.0f;
+    if (out_pinch) *out_pinch = pinch;
+    return pinch.active || pinch.ended;
+}
+//END Touchpad pinch
+
 static i32 touch_index_get(const TOUCH_STATE* touch_state, u32 id) {
     for (u32 i = 0; i < touch_state->count; ++i) {
         if (touch_state->touches[i].id == id) {
@@ -1165,6 +1228,12 @@ static void record_tick(f32 delta_time) {
         record_gamepad(writer, i, gamepad->buttons, gamepad->axes);
     }
     if (state_ptr->mouse_locked) record_mouse_locked(writer, true);
+    if (state_ptr->pinch.active) {
+        const f32 values[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+        input_stream_write_u8(writer, INPUT_RECORD_TOUCHPAD_PINCH);
+        input_stream_write_u8(writer, INPUT_PINCH_RECORD_BEGAN);
+        input_stream_write(writer, values, sizeof(values));
+    }
     if (state_ptr->composition_length) record_composition(writer, state_ptr);
     // Less than a step, so all it does is continue from here.
     record_mouse_scroll(writer, state_ptr->mouse_wheel_rest.x, state_ptr->mouse_wheel_rest.y);
@@ -1369,6 +1438,15 @@ static b8 replay_feed(f32* out_delta_time) {
                 if (length > sizeof(text)) reader->failed = true;
                 else input_stream_read(reader, text, length);
                 if (!reader->failed) input_process_composition(text, length, cursor[0], cursor[1]);
+            } break;
+            case INPUT_RECORD_TOUCHPAD_PINCH: {
+                f32 values[4];
+                const u8 pinch = input_stream_read_u8(reader);
+                input_stream_read(reader, values, sizeof(values));
+                if (reader->failed) break;
+                if (pinch == INPUT_PINCH_RECORD_BEGAN) input_process_touchpad_pinch_began();
+                else if (pinch == INPUT_PINCH_RECORD_MOVED) input_process_touchpad_pinch_moved(values[0], values[1], values[2], values[3]);
+                else input_process_touchpad_pinch_ended(pinch == INPUT_PINCH_RECORD_CANCELLED);
             } break;
             case INPUT_RECORD_CANCELLED:
                 input_process_cancelled();

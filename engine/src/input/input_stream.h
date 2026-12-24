@@ -32,8 +32,17 @@ typedef enum E_INPUT_RECORD {
     INPUT_RECORD_MOUSE_MOTION,          // f32 x, y
     INPUT_RECORD_MOUSE_LOCKED,          // u8 locked
     INPUT_RECORD_MOUSE_SCROLL,          // f32 x, y
-    INPUT_RECORD_COMPOSITION            // u32 length, u32 cursor start, u32 cursor end, the text
+    INPUT_RECORD_COMPOSITION,           // u32 length, u32 cursor start, u32 cursor end, the text
+    INPUT_RECORD_TOUCHPAD_PINCH         // u8 INPUT_PINCH_RECORD, f32 pan x, pan y, scale, rotation
 } E_INPUT_RECORD;
+
+// Saved in files too.
+typedef enum INPUT_PINCH_RECORD {
+    INPUT_PINCH_RECORD_BEGAN,
+    INPUT_PINCH_RECORD_MOVED,
+    INPUT_PINCH_RECORD_ENDED,
+    INPUT_PINCH_RECORD_CANCELLED
+} INPUT_PINCH_RECORD;
 
 typedef struct INPUT_WRITER {
     u8* data;

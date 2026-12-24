@@ -16,6 +16,7 @@
 
 // Web platform layer
 #if defined(YPLATFORM_WEB)
+#include <math.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +35,8 @@
 #include "core/ymutex.h"
 #include "platform/platform_clipboard.h"
 #include "platform/platform_file_drop.h"
+#include "platform/platform_pinch.h"
+#include "math/ymath.h"
 #include "platform/platform_touch.h"
 
 // Look the canvas up by this id: the page starts the module without a Module["canvas"].
@@ -528,7 +531,59 @@ static bool touch_callback(int eventType, const EmscriptenTouchEvent* e, void* u
     return true;
 }
 
+//START Web touchpad pinch
+// Safari has its own events for it, which also tell the angle and the end. It sends them for
+// fingers on a screen too: those arrive as touches already.
+EM_JS(void, web_pinch_init, (const char* selector), {
+    const pinch = Module["ywPinch"] = { queue: [], scale: 1, rotation: 0 };
+    const canvas = document.querySelector(UTF8ToString(selector));
+    if (!canvas || !("ongesturestart" in window)) return;
+    const add = (type, e) => {
+        e.preventDefault();
+        if (navigator.maxTouchPoints > 0) return;
+        if (type === 0) {
+            pinch.scale = 1;
+            pinch.rotation = 0;
+        }
+        const scale = e.scale > 0 ? e.scale : pinch.scale;
+        pinch.queue.push([type, scale / pinch.scale, e.rotation - pinch.rotation]);
+        pinch.scale = scale;
+        pinch.rotation = e.rotation;
+    };
+    canvas.addEventListener("gesturestart", (e) => add(0, e));
+    canvas.addEventListener("gesturechange", (e) => add(1, e));
+    canvas.addEventListener("gestureend", (e) => add(2, e));
+})
+
+// The next event's type, or -1: none. The angle is in degrees, clockwise.
+EM_JS(int, web_pinch_take, (f64* out_scale, f64* out_rotation), {
+    const pinch = Module["ywPinch"];
+    if (!pinch || !pinch.queue.length) return -1;
+    const [type, scale, rotation] = pinch.queue.shift();
+    HEAPF64[out_scale >> 3] = scale;
+    HEAPF64[out_rotation >> 3] = rotation;
+    return type;
+})
+
+static void web_pinch_pump(void) {
+    f64 scale, rotation;
+    int type;
+    while ((type = web_pinch_take(&scale, &rotation)) >= 0) {
+        if (type == 0) input_process_touchpad_pinch_began();
+        input_process_touchpad_pinch_moved(0.0f, 0.0f, (f32)scale, deg_to_rad((f32)rotation));
+        if (type == 2) input_process_touchpad_pinch_ended(false);
+    }
+    platform_pinch_update();
+}
+//END Web touchpad pinch
+
 static EM_BOOL wheel_callback(int eventType, const EmscriptenWheelEvent *e, void *userData) {
+    // Other browsers send a touchpad pinch as a wheel with Ctrl: 100 times the logarithm of the zoom.
+    if (e->deltaMode == DOM_DELTA_PIXEL && platform_pinch_is_wheel(e->mouse.ctrlKey)) {
+        platform_pinch_zoomed(expf((f32)(-e->deltaY * 0.01)));
+        return EM_TRUE;
+    }
+
     // Browsers don't tell a wheel from a touchpad. A wheel's step is about 100 pixels or 3 lines.
     f64 step = e->deltaMode == DOM_DELTA_PIXEL ? 100.0 : e->deltaMode == DOM_DELTA_LINE ? 3.0 : 0.125;
     // Down is positive there.
@@ -647,6 +702,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     emscripten_set_touchend_callback(web_canvas_name, NULL, true, touch_callback);
     emscripten_set_touchcancel_callback(web_canvas_name, NULL, true, touch_callback);
     emscripten_set_mousedown_callback(web_canvas_name, NULL, EM_TRUE, emscripten_mouse_button_callback);
+    web_pinch_init(web_canvas_name);
     web_pen_init();
 
     // Fire initial resize event
@@ -664,6 +720,7 @@ void platform_system_shutdown(void* platform_state){
 b8 platform_pump_messages(void){
     web_clipboard_pump();
     web_drop_pump();
+    web_pinch_pump();
     web_pen_pump();
     return true;
 }

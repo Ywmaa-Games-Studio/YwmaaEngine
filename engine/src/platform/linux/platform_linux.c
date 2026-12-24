@@ -17,6 +17,7 @@
 #include "platform/platform_touch.h"
 #include "../platform_clipboard.h"
 #include "../platform_file_drop.h"
+#include "math/ymath.h"
 
 // Linux platform layer - coordinator for Wayland/X11 fallback
 #if defined(YPLATFORM_LINUX) && !defined(YPLATFORM_ANDROID)
@@ -1699,6 +1700,7 @@ static E_KEYS translate_keycode(u32 x_keycode) {
 #include "wayland/wayland_loader/wayland_loader.h"
 #include "wayland/xdg-shell.h"
 #include "wayland/pointer_lock_protocol.h"
+#include "wayland/pointer_gestures_protocol.h"
 #include "wayland/fractional_scale_protocol.h"
 #include "wayland/xkb_loader.h"
 #include <sys/mman.h>
@@ -1743,6 +1745,11 @@ typedef struct WAYLAND_PLATFORM_STATE {
     struct zwp_locked_pointer_v1* locked_pointer;  // while a lock is asked for
     struct zwp_relative_pointer_v1* relative_pointer;
     b8 mouse_locked;  // the compositor agreed
+
+    // Touchpad pinches
+    struct zwp_pointer_gestures_v1* pointer_gestures;
+    struct zwp_pointer_gesture_pinch_v1* pinch;
+    f32 pinch_scale;  // since it began
 
     // Scrolling since the last pointer frame, by wl_pointer_axis. Down and right are positive.
     f32 scroll_pixels[2];
@@ -2234,6 +2241,45 @@ static const struct wl_pointer_listener pointer_listener = {
     .axis_value120 = pointer_handle_axis_value120,
 };
 
+//START Wayland touchpad pinch
+static void pinch_handle_begin(void* data, struct zwp_pointer_gesture_pinch_v1* pinch, uint32_t serial, uint32_t time, struct wl_surface* surface,
+                               uint32_t fingers) {
+    ((WAYLAND_PLATFORM_STATE*)data)->pinch_scale = 1.0f;
+    input_process_touchpad_pinch_began();
+}
+static void pinch_handle_update(void* data, struct zwp_pointer_gesture_pinch_v1* pinch, uint32_t time, wl_fixed_t dx, wl_fixed_t dy, wl_fixed_t scale,
+                                wl_fixed_t rotation) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    // Fingers that touch each other can give 0.
+    const f32 whole = scale > 0 ? (f32)wl_fixed_to_double(scale) : state->pinch_scale;
+    input_process_touchpad_pinch_moved((f32)wl_fixed_to_double(dx) * display_scale, (f32)wl_fixed_to_double(dy) * display_scale,
+                                       whole / state->pinch_scale, deg_to_rad((f32)wl_fixed_to_double(rotation)));
+    state->pinch_scale = whole;
+}
+static void pinch_handle_end(void* data, struct zwp_pointer_gesture_pinch_v1* pinch, uint32_t serial, uint32_t time, int32_t cancelled) {
+    input_process_touchpad_pinch_ended(cancelled != 0);
+}
+static const struct zwp_pointer_gesture_pinch_v1_listener pinch_listener = {
+    .begin = pinch_handle_begin,
+    .update = pinch_handle_update,
+    .end = pinch_handle_end,
+};
+
+// Needs the pointer and the protocol, which can come in any order.
+static void wayland_pinch_create(WAYLAND_PLATFORM_STATE* state) {
+    if (state->pinch || !state->pointer || !state->pointer_gestures) return;
+    state->pinch_scale = 1.0f;
+    state->pinch = zwp_pointer_gestures_v1_get_pinch_gesture(state->pointer_gestures, state->pointer);
+    zwp_pointer_gesture_pinch_v1_add_listener(state->pinch, &pinch_listener, state);
+}
+static void wayland_pinch_destroy(WAYLAND_PLATFORM_STATE* state) {
+    if (!state->pinch) return;
+    zwp_pointer_gesture_pinch_v1_destroy(state->pinch);
+    state->pinch = 0;
+    input_process_touchpad_pinch_ended(true);
+}
+//END Wayland touchpad pinch
+
 //START Wayland touch
 static void touch_handle_down(void* data, struct wl_touch* touch, uint32_t serial, uint32_t time, struct wl_surface* surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
     ((WAYLAND_PLATFORM_STATE*)data)->last_input_serial = serial;
@@ -2290,9 +2336,11 @@ static void seat_handle_capabilities(void* data, struct wl_seat* seat, uint32_t 
         if (!state->pointer) {
             state->pointer = wl_seat_get_pointer(seat);
             wl_pointer_add_listener(state->pointer, &pointer_listener, state);
+            wayland_pinch_create(state);
         }
     } else if (state->pointer) {
         wayland_mouse_unlock(state);
+        wayland_pinch_destroy(state);
         wl_pointer_destroy(state->pointer);
         state->pointer = NULL;
     }
@@ -2538,6 +2586,9 @@ static void registry_handle_global(void* data, struct wl_registry* registry, uin
         state->pointer_constraints = wl_registry_bind(registry, id, &zwp_pointer_constraints_v1_interface, 1);
     } else if (strcmp(interface, zwp_relative_pointer_manager_v1_interface.name) == 0) {
         state->relative_pointer_manager = wl_registry_bind(registry, id, &zwp_relative_pointer_manager_v1_interface, 1);
+    } else if (strcmp(interface, zwp_pointer_gestures_v1_interface.name) == 0) {
+        state->pointer_gestures = wl_registry_bind(registry, id, &zwp_pointer_gestures_v1_interface, 1);
+        wayland_pinch_create(state);
     } else if (strcmp(interface, wp_viewporter_interface.name) == 0) {
         state->viewporter = wl_registry_bind(registry, id, &wp_viewporter_interface, 1);
     } else if (strcmp(interface, wp_fractional_scale_manager_v1_interface.name) == 0) {
@@ -2703,6 +2754,8 @@ void platform_wayland_system_shutdown(void* platform_state) {
     wayland_mouse_unlock(state);
     pointer_lock_object_destroy(state->pointer_constraints);
     pointer_lock_object_destroy(state->relative_pointer_manager);
+    wayland_pinch_destroy(state);
+    if (state->pointer_gestures) wl_proxy_destroy((struct wl_proxy*)state->pointer_gestures);
 
     if (state->pointer) {
         wl_pointer_destroy(state->pointer);

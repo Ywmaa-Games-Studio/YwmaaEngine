@@ -79,6 +79,19 @@ static void movement_check(INPUT_GESTURES* gestures) {
     }
 }
 
+// Turns only once it is enough to be meant.
+static void turn_read(INPUT_GESTURES* gestures, f32 angle) {
+    if (gestures->turning) {
+        gestures->rotation = angle;
+        return;
+    }
+    gestures->turned += angle;
+    if (yabs(gestures->turned) < gestures->settings.turn_angle) return;
+    gestures->turning = true;
+    // Only what goes past the angle.
+    gestures->rotation = gestures->turned + (gestures->turned < 0.0f ? gestures->settings.turn_angle : -gestures->settings.turn_angle);
+}
+
 // How the fingers that were there the tick before moved together.
 static void movement_read(INPUT_GESTURES* gestures, const INPUT_GESTURE_FINGER* fingers, u32 count) {
     if (!count) return;
@@ -110,17 +123,52 @@ static void movement_read(INPUT_GESTURES* gestures, const INPUT_GESTURE_FINGER* 
     // Fingers that touch each other would give wild values.
     const f32 least = gestures->settings.move_distance > 1.0f ? gestures->settings.move_distance : 1.0f;
     gestures->scale = (distance > least ? distance : least) / (previous_distance > least ? previous_distance : least);
-    const f32 angle = distance > least && previous_distance > least ? yatan2(cross, dot) : 0.0f;
-    if (gestures->turning) {
-        gestures->rotation = angle;
-    } else {
-        gestures->turned += angle;
-        if (yabs(gestures->turned) >= gestures->settings.turn_angle) {
-            gestures->turning = true;
-            // Only what goes past the angle.
-            gestures->rotation = gestures->turned + (gestures->turned < 0.0f ? gestures->settings.turn_angle : -gestures->settings.turn_angle);
-        }
+    turn_read(gestures, distance > least && previous_distance > least ? yatan2(cross, dot) : 0.0f);
+}
+
+static void velocity_follow(INPUT_GESTURES* gestures, f32 delta_time) {
+    // Lifting a finger takes a tick without movement; it doesn't slow the glide.
+    const b8 still = gestures->pan.x == 0.0f && gestures->pan.y == 0.0f;
+    if (gestures->active && delta_time > 0.0f && !(gestures->ended && still)) {
+        // Follows the last tenth of a second or so.
+        const f32 follow = delta_time / (delta_time + 0.04f);
+        gestures->velocity.x += (gestures->pan.x / delta_time - gestures->velocity.x) * follow;
+        gestures->velocity.y += (gestures->pan.y / delta_time - gestures->velocity.y) * follow;
     }
+}
+
+// True while a touchpad pinch goes on or ends. It takes no fingers on the screen then.
+static b8 touchpad_read(INPUT_GESTURES* gestures, f32 delta_time, PFN_input_gesture_accept accept, void* user_data) {
+    INPUT_TOUCHPAD_PINCH pinch;
+    input_get_touchpad_pinch(&pinch);
+    i32 x, y;
+    input_get_mouse_position(&x, &y);
+    if (!gestures->touchpad) {
+        if (!pinch.began || gestures->finger_count) return false;
+        if (accept && !accept(user_data, (f32)x, (f32)y)) return false;
+        gestures->touchpad = true;
+        gestures->active = true;
+        gestures->began = true;
+        gestures->most_fingers = 2;
+        gestures->last_tap_count = 0;
+        gestures->velocity = (Vector2){0};
+        gestures->turning = false;
+        gestures->turned = 0.0f;
+    }
+    gestures->position = (Vector2){{{(f32)x, (f32)y}}};
+    gestures->pan = pinch.pan;
+    gestures->scale = pinch.scale;
+    turn_read(gestures, pinch.rotation);
+    // Also when its end was missed.
+    gestures->ended = !pinch.active;
+    gestures->cancelled = gestures->ended && (pinch.cancelled || !pinch.ended);
+    velocity_follow(gestures, delta_time);
+    if (gestures->ended) {
+        gestures->active = false;
+        gestures->turning = false;
+        gestures->turned = 0.0f;
+    }
+    return true;
 }
 
 void input_gestures_update(INPUT_GESTURES* gestures, f32 delta_time, PFN_input_gesture_accept accept, void* user_data) {
@@ -132,7 +180,10 @@ void input_gestures_update(INPUT_GESTURES* gestures, f32 delta_time, PFN_input_g
     gestures->pan = (Vector2){0};
     gestures->scale = 1.0f;
     gestures->rotation = 0.0f;
-    if (gestures->ended) gestures->velocity = (Vector2){0};
+    if (gestures->ended) {
+        gestures->velocity = (Vector2){0};
+        gestures->touchpad = false;
+    }
     gestures->ended = false;
     if (!gestures->finger_count) gestures->held = false;
 
@@ -142,6 +193,8 @@ void input_gestures_update(INPUT_GESTURES* gestures, f32 delta_time, PFN_input_g
     // Both, so the time between taps stays right.
     gestures->last_tap_seconds += gestures->finger_count ? press_delta : delta_time;
     if (gestures->finger_count) gestures->press_seconds += press_delta;
+
+    if (touchpad_read(gestures, delta_time, accept, user_data)) return;
 
     for (u32 i = 0; i < gestures->finger_count; ++i) gestures->fingers[i].previous = gestures->fingers[i].position;
     // Fingers that lifted this tick still moved until then.
@@ -199,14 +252,7 @@ void input_gestures_update(INPUT_GESTURES* gestures, f32 delta_time, PFN_input_g
     if (gestures->finger_count) movement_read(gestures, gestures->fingers, gestures->finger_count);
     else if (gestures->ended) movement_read(gestures, lifted, lifted_count);
 
-    // Lifting a finger takes a tick without movement; it doesn't slow the glide.
-    const b8 still = gestures->pan.x == 0.0f && gestures->pan.y == 0.0f;
-    if (gestures->active && delta_time > 0.0f && !(gestures->ended && still)) {
-        // Follows the last tenth of a second or so.
-        const f32 follow = delta_time / (delta_time + 0.04f);
-        gestures->velocity.x += (gestures->pan.x / delta_time - gestures->velocity.x) * follow;
-        gestures->velocity.y += (gestures->pan.y / delta_time - gestures->velocity.y) * follow;
-    }
+    velocity_follow(gestures, delta_time);
     if (gestures->ended) gestures->active = false;
     else gestures->cancelled = false;
     if (!gestures->finger_count) {

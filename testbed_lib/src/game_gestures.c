@@ -37,7 +37,8 @@ static void gestures_apply(GAME_GESTURES_STATE* state, f32 delta_time) {
         Vector2 on_screen = {{{state->canvas_x + state->position.x, state->canvas_y + state->position.y}}};
         input_gestures_apply(gestures, &on_screen, &state->scale, &state->rotation);
         state->position = (Vector2){{{on_screen.x - state->canvas_x, on_screen.y - state->canvas_y}}};
-        string_format(state->last, "%s, %u finger%s", gestures->held ? "Press and drag" : "Drag", gestures->most_fingers, gestures->most_fingers == 1 ? "" : "s");
+        if (gestures->touchpad) string_format(state->last, "Touchpad pinch%s", gestures->ended ? " ended" : "");
+        else string_format(state->last, "%s, %u finger%s", gestures->held ? "Press and drag" : "Drag", gestures->most_fingers, gestures->most_fingers == 1 ? "" : "s");
     }
     if (gestures->ended && !gestures->cancelled && gestures->most_fingers == 1) state->glide = gestures->velocity;
 

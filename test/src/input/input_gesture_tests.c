@@ -8,6 +8,8 @@
 #include <input/input_gesture.h>
 #include <input/input_record.h>
 #include <math/ymath.h>
+#include <platform/platform.h>
+#include <platform/platform_pinch.h>
 #include <platform/platform_touch.h>
 
 static INPUT_STATE* state;
@@ -363,6 +365,165 @@ static u8 test_replay(void) {
     return true;
 }
 
+static u8 test_touchpad(void) {
+    gestures_begin();
+    Vector2 position = {{{100.0f, 100.0f}}};
+    f32 scale = 1.0f, rotation = 0.0f;
+    // Nothing without a beginning.
+    input_process_touchpad_pinch_moved(5.0f, 5.0f, 2.0f, 1.0f);
+    tick();
+    expect_to_be_false(gestures.active);
+
+    input_process_mouse_move(200, 100);
+    input_process_touchpad_pinch_began();
+    input_process_touchpad_pinch_moved(0.0f, 0.0f, 1.25f, 0.0f);
+    input_process_touchpad_pinch_moved(0.0f, 0.0f, 1.6f, 0.0f);
+    input_gestures_update(&gestures, 0.015625f, 0, 0);
+    expect_to_be_true(gestures.touchpad && gestures.active && gestures.began);
+    expect_should_be(0, gestures.finger_count);
+    expect_should_be(2, gestures.most_fingers);
+    input_gestures_apply(&gestures, &position, &scale, &rotation);
+    // What is under the mouse stays there.
+    expect_to_be_true(near(2.0f, scale) && near(0.0f, position.x) && near(100.0f, position.y));
+    input_update(0);
+
+    // Held still.
+    tick();
+    expect_to_be_true(gestures.active && !gestures.began && gestures.scale == 1.0f && gestures.pan.x == 0.0f);
+
+    // A small turn doesn't count yet, and movement does. A finger on the screen changes nothing.
+    input_process_touch_pressed(1, 50, 50);
+    input_process_touchpad_pinch_moved(6.0f, 0.0f, 1.0f, 0.1f);
+    tick();
+    expect_to_be_true(near(6.0f, gestures.pan.x) && gestures.rotation == 0.0f && gestures.finger_count == 0);
+    input_process_touchpad_pinch_moved(0.0f, 0.0f, 1.0f, 0.1f);
+    tick();
+    expect_to_be_true(near(0.2f - gestures.settings.turn_angle, gestures.rotation));
+    input_process_touch_released(1, 50, 50);
+
+    input_process_touchpad_pinch_moved(0.0f, 0.0f, 0.5f, 0.0f);
+    input_process_touchpad_pinch_ended(false);
+    tick();
+    expect_to_be_true(gestures.ended && !gestures.active && !gestures.cancelled && gestures.touchpad && near(0.5f, gestures.scale));
+    expect_should_be(0, gestures.tap_count);
+    tick();
+    expect_to_be_true(!gestures.ended && !gestures.touchpad && gestures.scale == 1.0f);
+
+    // Shorter than a tick.
+    input_process_touchpad_pinch_began();
+    input_process_touchpad_pinch_moved(0.0f, 0.0f, 1.5f, 0.0f);
+    input_process_touchpad_pinch_ended(false);
+    tick();
+    expect_to_be_true(gestures.began && gestures.ended && near(1.5f, gestures.scale));
+
+    // Losing focus cancels it, and what still comes doesn't count.
+    input_process_touchpad_pinch_began();
+    tick();
+    input_process_focus_lost();
+    input_process_touchpad_pinch_moved(0.0f, 0.0f, 3.0f, 0.0f);
+    tick();
+    expect_to_be_true(gestures.ended && gestures.cancelled && gestures.scale == 1.0f);
+
+    // Broken values, as from a damaged recording.
+    INPUT_TOUCHPAD_PINCH pinch;
+    input_process_touchpad_pinch_began();
+    const f32 zero = 0.0f;
+    input_process_touchpad_pinch_moved(zero / zero, 1.0f / zero, zero / zero, -1.0f / zero);
+    input_process_touchpad_pinch_moved(0.0f, 0.0f, -1.0f, 0.0f);
+    for (u32 i = 0; i < 100; ++i) input_process_touchpad_pinch_moved(0.0f, 0.0f, 1.0f / zero, 0.0f);
+    expect_to_be_true(input_get_touchpad_pinch(&pinch));
+    expect_to_be_true(pinch.pan.x == 0.0f && pinch.scale == 100.0f && pinch.rotation >= -10000.0f);
+    gestures_end();
+    return true;
+}
+
+// Only the view under the mouse gets it, also when the mouse moves out meanwhile.
+static u8 test_touchpad_own(void) {
+    gestures_begin();
+    f32 middle = 100.0f;
+    input_process_mouse_move(150, 50);
+    input_process_touchpad_pinch_began();
+    input_gestures_update(&gestures, 0.015625f, left_half, &middle);
+    input_update(0);
+    input_process_mouse_move(50, 50);
+    input_process_touchpad_pinch_moved(0.0f, 0.0f, 2.0f, 0.0f);
+    input_gestures_update(&gestures, 0.015625f, left_half, &middle);
+    input_update(0);
+    expect_to_be_false(gestures.active);
+    input_process_touchpad_pinch_ended(false);
+    input_process_touchpad_pinch_began();
+    input_gestures_update(&gestures, 0.015625f, left_half, &middle);
+    input_update(0);
+    expect_to_be_true(gestures.active);
+    input_process_mouse_move(150, 50);
+    input_process_touchpad_pinch_moved(0.0f, 0.0f, 2.0f, 0.0f);
+    input_gestures_update(&gestures, 0.015625f, left_half, &middle);
+    expect_to_be_true(gestures.active && gestures.scale == 2.0f);
+    gestures_end();
+    return true;
+}
+
+static u8 test_touchpad_replay(void) {
+    gestures_begin();
+    GESTURE_SUM first = {.scale = 1.0f}, second = {.scale = 1.0f};
+    expect_to_be_true(input_record_start());
+    input_update(0);
+    for (u32 run = 0; run < 2; ++run) {
+        input_process_mouse_move((i16)(100 + run * 50), 80);
+        input_process_touchpad_pinch_began();
+        for (u32 i = 0; i < 10; ++i) {
+            input_process_touchpad_pinch_moved(1.5f, -0.5f, 1.07f, 0.05f);
+            sum_tick(&first);
+        }
+        input_process_touchpad_pinch_ended(run == 1);
+        sum_tick(&first);
+    }
+    INPUT_RECORDING recording;
+    expect_to_be_true(input_record_stop(&recording));
+    expect_should_be(2, first.ends);
+    expect_should_be(1, first.cancels);
+    expect_to_be_true(first.scale > 3.0f && first.rotation > 0.5f);
+
+    input_gestures_init(&gestures, 1.0f);
+    expect_to_be_true(input_replay_start(&recording));
+    while (input_replay_active()) {
+        input_frame_begin(0);
+        // The user's own touchpad doesn't disturb it.
+        input_process_touchpad_pinch_moved(0.0f, 0.0f, 2.0f, 0.0f);
+        if (input_replay_active()) sum_tick(&second);
+    }
+    expect_should_be(first.ends, second.ends);
+    expect_should_be(first.cancels, second.cancels);
+    expect_to_be_true(first.scale == second.scale && first.rotation == second.rotation);
+    expect_to_be_true(first.position.x == second.position.x && first.position.y == second.position.y);
+    input_recording_destroy(&recording);
+    gestures_end();
+    return true;
+}
+
+// Browsers and Windows never say that it ended.
+static u8 test_touchpad_steps(void) {
+    gestures_begin();
+    platform_pinch_zoomed(1.5f);
+    platform_pinch_update();
+    tick();
+    expect_to_be_true(gestures.active && near(1.5f, gestures.scale));
+    platform_sleep((u64)(PLATFORM_PINCH_END_SECONDS * 1000.0) + 20);
+    platform_pinch_update();
+    tick();
+    expect_to_be_true(gestures.ended && !gestures.cancelled);
+    platform_pinch_zoomed(0.5f);
+    tick();
+    expect_to_be_true(gestures.began && near(0.5f, gestures.scale));
+    // With the key down it is zooming with the wheel.
+    expect_to_be_true(platform_pinch_is_wheel(true));
+    expect_to_be_false(platform_pinch_is_wheel(false));
+    input_process_key(KEY_LCONTROL, true);
+    expect_to_be_false(platform_pinch_is_wheel(true));
+    gestures_end();
+    return true;
+}
+
 void input_gesture_register_tests(void) {
     test_manager_register_test(test_taps, "Gestures: taps, double taps and taps with two fingers");
     test_manager_register_test(test_long_press, "Gestures: long press, and press and drag");
@@ -370,4 +531,8 @@ void input_gesture_register_tests(void) {
     test_manager_register_test(test_pinch_and_turn, "Gestures: pinch and turn");
     test_manager_register_test(test_own_fingers, "Gestures: take only their own fingers");
     test_manager_register_test(test_replay, "Gestures: a replay gives the same ones");
+    test_manager_register_test(test_touchpad, "Gestures: pinch and turn on a touchpad");
+    test_manager_register_test(test_touchpad_own, "Gestures: a touchpad pinch is for the view under the mouse");
+    test_manager_register_test(test_touchpad_replay, "Gestures: a replay gives the same touchpad pinches");
+    test_manager_register_test(test_touchpad_steps, "Gestures: a touchpad pinch without an end");
 }

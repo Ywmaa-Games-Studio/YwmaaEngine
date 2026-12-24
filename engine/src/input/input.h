@@ -393,6 +393,40 @@ typedef struct INPUT_TOUCH_CHANGE {
  */
 YAPI b8 input_get_touch_change(u32 index, INPUT_TOUCH_CHANGE* out_change);
 
+/** @brief Two fingers on a touchpad spreading, closing or turning, at the mouse pointer. */
+typedef struct INPUT_TOUCHPAD_PINCH {
+    /** @brief The fingers are on the touchpad now. */
+    b8 active;
+    /** @brief It started or ended this frame; both for one that is shorter than a frame. */
+    b8 began;
+    b8 ended;
+    /** @brief With ended: the system took it over. Undo it, if you can. */
+    b8 cancelled;
+    /** @brief This frame's movement, in pixels. */
+    Vector2 pan;
+    /** @brief This frame's zoom: 1 for none, above 1 when the fingers spread. */
+    f32 scale;
+    /** @brief This frame's turn in radians, clockwise. */
+    f32 rotation;
+} INPUT_TOUCHPAD_PINCH;
+
+/**
+ * @brief The touchpad pinch of this frame. INPUT_GESTURES takes it too, so views that use that
+ * don't need this.
+ * @return False when there is none.
+ */
+YAPI b8 input_get_touchpad_pinch(INPUT_TOUCHPAD_PINCH* out_pinch);
+
+YAPI void input_process_touchpad_pinch_began(void);
+/**
+ * @brief What changed since the last call. Ignored unless a pinch began.
+ * @param pan_x In pixels, like pan_y.
+ * @param scale 1 for none, above 1 when the fingers spread.
+ * @param rotation In radians, clockwise.
+ */
+YAPI void input_process_touchpad_pinch_moved(f32 pan_x, f32 pan_y, f32 scale, f32 rotation);
+YAPI void input_process_touchpad_pinch_ended(b8 cancelled);
+
 // gamepad input
 #define INPUT_MAX_GAMEPADS 4
 

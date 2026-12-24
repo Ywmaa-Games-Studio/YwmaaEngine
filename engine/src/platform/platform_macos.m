@@ -252,6 +252,33 @@ static void platform_update_watches(void);
     input_process_mouse_wheel((f32)-[event scrollingDeltaX] / step, (f32)[event scrollingDeltaY] / step);
 }
 
+//START Touchpad pinch
+// Zooming and turning come as two gestures that can overlap, each with its own beginning and end.
+static u32 pinch_parts;  // 1: zooming, 2: turning
+
+static void pinch_part_send(NSEvent* event, u32 part, f32 scale, f32 rotation) {
+    const NSEventPhase phase = [event phase];
+    if (phase & (NSEventPhaseBegan | NSEventPhaseChanged)) {
+        pinch_parts |= part;
+        input_process_touchpad_pinch_began();
+    }
+    input_process_touchpad_pinch_moved(0.0f, 0.0f, scale, rotation);
+    if (phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) {
+        pinch_parts &= ~part;
+        if (!pinch_parts) input_process_touchpad_pinch_ended((phase & NSEventPhaseCancelled) != 0);
+    }
+}
+
+- (void)magnifyWithEvent:(NSEvent *)event {
+    pinch_part_send(event, 1, 1.0f + (f32)[event magnification], 0.0f);
+}
+
+- (void)rotateWithEvent:(NSEvent *)event {
+    // Degrees, counterclockwise.
+    pinch_part_send(event, 2, 1.0f, -(f32)[event rotation] * 0.0174532925f);
+}
+//END Touchpad pinch
+
 //START Files dragged onto the window
 // In pixels from the top left, like the mouse.
 static NSPoint drag_position(id<NSDraggingInfo> sender) {

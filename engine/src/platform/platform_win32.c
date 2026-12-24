@@ -17,8 +17,10 @@
 #include <windowsx.h>
 #include <shellapi.h>
 #include <stdlib.h>
+#include <math.h>
 #include "platform/platform_clipboard.h"
 #include "platform/platform_file_drop.h"
+#include "platform/platform_pinch.h"
 #include "platform/platform_touch.h"
 
 typedef struct WIN32_HANDLE_INFO {
@@ -210,6 +212,7 @@ b8 platform_pump_messages(void) {
             DispatchMessageW(&message);
         }
     }
+    platform_pinch_update();
     platform_update_watches();
     return true;
 }
@@ -865,6 +868,11 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             input_process_mouse_move(x_position, y_position);
         } break;
         case WM_MOUSEWHEEL:  // finer wheels and touchpads send parts of a step
+            // Touchpad pinches come as a wheel with Ctrl, though the key isn't down.
+            if (platform_pinch_is_wheel((GET_KEYSTATE_WPARAM(w_param) & MK_CONTROL) != 0)) {
+                platform_pinch_zoomed(expf((f32)GET_WHEEL_DELTA_WPARAM(w_param) / WHEEL_DELTA * 0.25f));
+                break;
+            }
             input_process_mouse_wheel(0.0f, (f32)GET_WHEEL_DELTA_WPARAM(w_param) / WHEEL_DELTA);
             break;
         case WM_MOUSEHWHEEL:

@@ -1,6 +1,7 @@
 /**
  * @file input_gesture.h
- * @brief Taps, long presses, drags, pinches and turns, made from the fingers on the screen.
+ * @brief Taps, long presses, drags, pinches and turns, made from the fingers on the screen, and
+ * pinches and turns on a touchpad.
  *
  * INPUT_GESTURES is plain data. Keep one for each thing that is touched, such as a viewport or a
  * canvas, and say which fingers are its own. It reads the current input state, so it works the
@@ -51,6 +52,9 @@ typedef struct INPUT_GESTURES {
     /** @brief With ended: the system took the fingers over. Undo the gesture, if you can. */
     b8 cancelled;
 
+    /** @brief It is on a touchpad: finger_count is 0, most_fingers 2, and position the mouse pointer. */
+    b8 touchpad;
+
     /** @brief The middle of the fingers, in pixels. Of a tap: where it was. */
     Vector2 position;
     /** @brief On the screen now. */
@@ -80,7 +84,7 @@ typedef struct INPUT_GESTURES {
     f32 last_tap_seconds;  // since then
 } INPUT_GESTURES;
 
-/** @brief Whether a finger that landed here is for these gestures. In pixels. */
+/** @brief Whether a finger that landed here, or a touchpad pinch with the mouse here, is for these gestures. In pixels. */
 typedef b8 (*PFN_input_gesture_accept)(void* user_data, f32 x, f32 y);
 
 /** @param display_scale What platform_display_scale_get returns: distances are the same on every screen. */
@@ -89,8 +93,8 @@ YAPI void input_gestures_init(INPUT_GESTURES* gestures, f32 display_scale);
  * @brief Call once every tick, before input_update.
  *
  * @param delta_time The tick's length in seconds.
- * @param accept Asked once for each finger, when it lands. 0 takes them all. Leave out the
- * fingers on the UI with ui_host_contains_point.
+ * @param accept Asked once for each finger, when it lands, and for a touchpad pinch with where the
+ * mouse is. 0 takes them all. Leave out the fingers on the UI with ui_host_contains_point.
  */
 YAPI void input_gestures_update(INPUT_GESTURES* gestures, f32 delta_time, PFN_input_gesture_accept accept, void* user_data);
 /**

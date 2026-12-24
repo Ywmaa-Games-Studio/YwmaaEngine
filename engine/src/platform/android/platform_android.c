@@ -18,6 +18,7 @@
 #include "core/ymemory.h"
 #include "core/ystring.h"
 #include "platform/platform_clipboard.h"
+#include "platform/platform_pen.h"
 #include "platform/platform_touch.h"
 #include "platform/android/gamepad_android.h"
 
@@ -50,6 +51,14 @@ typedef struct ANDROID_HANDLE_INFO {
 // Max input events buffered between two frames.
 #define INPUT_EVENT_BUFFER_SIZE 512
 
+// What a pen's event says about touching the screen.
+typedef enum E_PEN_CONTACT {
+    PEN_CONTACT_SAME,  // only its buttons changed
+    PEN_CONTACT_UP,
+    PEN_CONTACT_DOWN,
+    PEN_CONTACT_CANCELLED
+} E_PEN_CONTACT;
+
 // A copy of the parts of an AInputEvent the engine uses. Android events are only
 // valid until they're finished, and they're finished on the input thread.
 typedef struct BUFFERED_INPUT_EVENT {
@@ -62,10 +71,13 @@ typedef struct BUFFERED_INPUT_EVENT {
     i32 button_state;
     f32 scroll_x, scroll_y;
     b8 is_gamepad;
+    b8 is_pen;
+    E_PEN_CONTACT pen_contact;
     u32 pointer_count;
     union {
         INPUT_TOUCH pointers[INPUT_MAX_TOUCHES];
         f32 gamepad_axes[ANDROID_GAMEPAD_AXIS_COUNT];
+        INPUT_PEN_SAMPLE pen;
     };
 } BUFFERED_INPUT_EVENT;
 
@@ -607,11 +619,26 @@ static void process_touch_event(const BUFFERED_INPUT_EVENT* event, i32 action) {
     }
 }
 
+static void process_pen_event(const BUFFERED_INPUT_EVENT* event) {
+    if (event->pen_contact == PEN_CONTACT_CANCELLED) {
+        platform_pen_cancelled();
+        return;
+    }
+    if (event->pen_contact != PEN_CONTACT_SAME) platform_pen_sample(&event->pen);
+    // Some pens still send the mouse's buttons.
+    platform_pen_buttons((event->button_state & (AMOTION_EVENT_BUTTON_STYLUS_PRIMARY | AMOTION_EVENT_BUTTON_SECONDARY)) != 0,
+                         (event->button_state & (AMOTION_EVENT_BUTTON_STYLUS_SECONDARY | AMOTION_EVENT_BUTTON_TERTIARY)) != 0);
+}
+
 // Runs on the game thread, feeds a buffered event to the input system.
 static void process_buffered_input_event(const BUFFERED_INPUT_EVENT* event) {
     if (event->is_gamepad) {
         if (event->type == AINPUT_EVENT_TYPE_KEY) platform_android_gamepad_key(event->device, event->key_code, event->action == AKEY_EVENT_ACTION_DOWN);
         else platform_android_gamepad_motion(event->device, event->gamepad_axes);
+        return;
+    }
+    if (event->is_pen) {
+        process_pen_event(event);
         return;
     }
     if (event->type == AINPUT_EVENT_TYPE_KEY) {
@@ -659,6 +686,10 @@ static void input_event_push(const BUFFERED_INPUT_EVENT* event) {
         last->gamepad_axes[AMOTION_EVENT_AXIS_HAT_X] == event->gamepad_axes[AMOTION_EVENT_AXIS_HAT_X] &&
         last->gamepad_axes[AMOTION_EVENT_AXIS_HAT_Y] == event->gamepad_axes[AMOTION_EVENT_AXIS_HAT_Y]) {
         *last = *event;
+    } else if (last && count > INPUT_EVENT_BUFFER_SIZE / 2 && last->is_pen && event->is_pen && last->pen_contact == event->pen_contact &&
+               last->button_state == event->button_state) {
+        // The same for a pen, but only when the game is far behind: its strokes need all samples.
+        *last = *event;
     } else if (count < INPUT_EVENT_BUFFER_SIZE) {
         state_ptr->input_events[state_ptr->input_event_count++] = *event;
     }
@@ -674,6 +705,46 @@ static void buffer_gamepad_motion(const AInputEvent* event) {
             if (!((ANDROID_GAMEPAD_AXES >> axis) & 1u)) continue;
             buffered.gamepad_axes[axis] = h < history ? AMotionEvent_getHistoricalAxisValue(event, axis, 0, h) : AMotionEvent_getAxisValue(event, axis, 0);
         }
+        input_event_push(&buffered);
+    }
+}
+
+static b8 is_pen_tool(const AInputEvent* event, size_t pointer) {
+    const i32 tool = AMotionEvent_getToolType(event, pointer);
+    return tool == AMOTION_EVENT_TOOL_TYPE_STYLUS || tool == AMOTION_EVENT_TOOL_TYPE_ERASER;
+}
+
+static void buffer_pen_motion(const AInputEvent* event, size_t pointer) {
+    const i32 action = AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_MASK;
+    const size_t changed = (size_t)((AMotionEvent_getAction(event) & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+    BUFFERED_INPUT_EVENT buffered = {.type = AINPUT_EVENT_TYPE_MOTION, .is_pen = true, .button_state = AMotionEvent_getButtonState(event)};
+    switch (action) {
+        case AMOTION_EVENT_ACTION_DOWN:
+        case AMOTION_EVENT_ACTION_MOVE: buffered.pen_contact = PEN_CONTACT_DOWN; break;
+        case AMOTION_EVENT_ACTION_UP:
+        case AMOTION_EVENT_ACTION_HOVER_ENTER:
+        case AMOTION_EVENT_ACTION_HOVER_MOVE: buffered.pen_contact = PEN_CONTACT_UP; break;
+        // With a finger from the same device: only the pointer at the index changed.
+        case AMOTION_EVENT_ACTION_POINTER_DOWN: buffered.pen_contact = PEN_CONTACT_DOWN; break;
+        case AMOTION_EVENT_ACTION_POINTER_UP: buffered.pen_contact = changed == pointer ? PEN_CONTACT_UP : PEN_CONTACT_DOWN; break;
+        case AMOTION_EVENT_ACTION_CANCEL: buffered.pen_contact = PEN_CONTACT_CANCELLED; break;
+        default: buffered.pen_contact = PEN_CONTACT_SAME; break;
+    }
+    buffered.pen.is_down = buffered.pen_contact == PEN_CONTACT_DOWN;
+    buffered.pen.is_eraser = AMotionEvent_getToolType(event, pointer) == AMOTION_EVENT_TOOL_TYPE_ERASER;
+
+    // Older movements first, as for gamepads.
+    const size_t history = AMotionEvent_getHistorySize(event);
+    for (size_t h = 0; h <= history; ++h) {
+        const b8 is_old = h < history;
+        INPUT_PEN_SAMPLE* pen = &buffered.pen;
+        pen->position.x = is_old ? AMotionEvent_getHistoricalX(event, pointer, h) : AMotionEvent_getX(event, pointer);
+        pen->position.y = is_old ? AMotionEvent_getHistoricalY(event, pointer, h) : AMotionEvent_getY(event, pointer);
+        pen->pressure = is_old ? AMotionEvent_getHistoricalPressure(event, pointer, h) : AMotionEvent_getPressure(event, pointer);
+        pen->tilt = platform_pen_tilt(
+            is_old ? AMotionEvent_getHistoricalAxisValue(event, AMOTION_EVENT_AXIS_TILT, pointer, h) : AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_TILT, pointer),
+            is_old ? AMotionEvent_getHistoricalOrientation(event, pointer, h) : AMotionEvent_getOrientation(event, pointer));
+        pen->timestamp = (f64)(is_old ? AMotionEvent_getHistoricalEventTime(event, h) : AMotionEvent_getEventTime(event)) * 0.000000001;
         input_event_push(&buffered);
     }
 }
@@ -708,14 +779,28 @@ static b8 buffer_input_event(const AInputEvent* event) {
         buffered.button_state = AMotionEvent_getButtonState(event);
         buffered.scroll_x = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HSCROLL, 0);
         buffered.scroll_y = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_VSCROLL, 0);
-        buffered.pointer_count = (u32)AMotionEvent_getPointerCount(event);
-        if (buffered.pointer_count > INPUT_MAX_TOUCHES) {
-            buffered.pointer_count = INPUT_MAX_TOUCHES;
+        const u32 changed = (u32)(buffered.action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+        const size_t pointer_count = AMotionEvent_getPointerCount(event);
+        i32 pen = -1;
+        for (size_t i = 0; i < pointer_count; ++i) {
+            if (is_pen_tool(event, i)) {
+                if (pen < 0) pen = (i32)i;
+                // A finger from the same device can be in the same event. For it, the pen's coming and going is nothing.
+                if (i == changed && (buffered.action & AMOTION_EVENT_ACTION_MASK) != AMOTION_EVENT_ACTION_CANCEL) buffered.action = AMOTION_EVENT_ACTION_MOVE;
+                continue;
+            }
+            if (buffered.pointer_count == INPUT_MAX_TOUCHES) break;
+            INPUT_TOUCH* pointer = &buffered.pointers[buffered.pointer_count];
+            pointer->id = (u32)AMotionEvent_getPointerId(event, i);
+            pointer->x = (i16)AMotionEvent_getX(event, i);
+            pointer->y = (i16)AMotionEvent_getY(event, i);
+            // Its index is another one without the pen.
+            if (i == changed) buffered.action = (buffered.action & ~AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) | (i32)(buffered.pointer_count << AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+            buffered.pointer_count++;
         }
-        for (u32 i = 0; i < buffered.pointer_count; ++i) {
-            buffered.pointers[i].id = (u32)AMotionEvent_getPointerId(event, i);
-            buffered.pointers[i].x = (i16)AMotionEvent_getX(event, i);
-            buffered.pointers[i].y = (i16)AMotionEvent_getY(event, i);
+        if (pen >= 0) {
+            buffer_pen_motion(event, (size_t)pen);
+            if (!buffered.pointer_count) return true;
         }
     } else {
         return false;

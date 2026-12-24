@@ -751,6 +751,15 @@ static void keymaps_run(E_KEYS key, b8 pressed) {
     }
 }
 
+// The oldest makes room: a stroke's end matters more than its start.
+static void pen_sample_push(INPUT_STATE* state, const INPUT_PEN_SAMPLE* sample) {
+    if (state->pen_sample_count == INPUT_MAX_PEN_SAMPLES) {
+        memmove(state->pen_samples, state->pen_samples + 1, sizeof(INPUT_PEN_SAMPLE) * (INPUT_MAX_PEN_SAMPLES - 1));
+        state->pen_sample_count--;
+    }
+    state->pen_samples[state->pen_sample_count++] = *sample;
+}
+
 void input_process_button(E_BUTTONS button, b8 pressed) {
     INPUT_STATE* state_ptr = state_for_input();
     // PRINT_DEBUG("Button %i is pressed", button);
@@ -767,10 +776,8 @@ void input_process_button(E_BUTTONS button, b8 pressed) {
             sample.pressure = pressed ? 1.0f : 0.0f;
             sample.timestamp = time;
             sample.is_down = pressed;
-            if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
-                state_ptr->pen_samples[state_ptr->pen_sample_count++] = sample;
-                state_ptr->mouse_sample_count++;
-            }
+            pen_sample_push(state_ptr, &sample);
+            if (state_ptr->mouse_sample_count < INPUT_MAX_PEN_SAMPLES) state_ptr->mouse_sample_count++;
         }
         // Fire the event.
         EVENT_CONTEXT context;
@@ -801,10 +808,8 @@ void input_process_mouse_move(i16 x, i16 y) {
             sample.pressure = 1.0f;
             sample.timestamp = time;
             sample.is_down = true;
-            if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
-                state_ptr->pen_samples[state_ptr->pen_sample_count++] = sample;
-                state_ptr->mouse_sample_count++;
-            }
+            pen_sample_push(state_ptr, &sample);
+            if (state_ptr->mouse_sample_count < INPUT_MAX_PEN_SAMPLES) state_ptr->mouse_sample_count++;
         }
 
         // Fire the event.
@@ -871,9 +876,7 @@ void input_process_pen_sample(const INPUT_PEN_SAMPLE* sample) {
     }
     state_ptr->mouse_sample_count = 0;
     state_ptr->pen_sample_this_frame = true;
-    if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
-        state_ptr->pen_samples[state_ptr->pen_sample_count++] = *sample;
-    }
+    pen_sample_push(state_ptr, sample);
 }
 
 u32 input_pen_samples_get(INPUT_PEN_SAMPLE* out_samples, u32 max_count) {

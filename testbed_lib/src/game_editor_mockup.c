@@ -8,6 +8,7 @@
 #include <ui/ui_icons.h>
 #include <ui/ui_paint.h>
 #include <ui/ui_widgets.h>
+#include <ywmaa_ui_plugin_main.h>
 
 typedef enum MOCKUP_PANE {
     PANE_LAYERS,
@@ -305,6 +306,14 @@ static void draw_curve_pane(EDITOR_MOCKUP_STATE* state) {
     }
 }
 
+static void stroke_add(EDITOR_MOCKUP_STATE* state, Vector2 to, f32 pressure, b8 is_eraser) {
+    const f32 x = to.x - state->paint_last.x, y = to.y - state->paint_last.y;
+    if (x * x + y * y < 2.0f || state->stroke_count >= MOCKUP_MAX_STROKES) return;
+    state->strokes[state->stroke_count++] =
+        (MOCKUP_STROKE_SEG){state->paint_last, to, (is_eraser ? 8.0f : 1.0f) + pressure * 8.0f, is_eraser ? ui_theme_get()->input : state->brush_color};
+    state->paint_last = to;
+}
+
 static void draw_paint_pane(EDITOR_MOCKUP_STATE* state) {
     ui_row_begin("paint_bar");
     if (ui_button("Clear##paint_clear")) state->stroke_count = 0;
@@ -327,6 +336,11 @@ static void draw_paint_pane(EDITOR_MOCKUP_STATE* state) {
     char info[64];
     string_format(info, "Strokes: %u", state->stroke_count);
     ui_label(info);
+    if (state->pen.is_pen) {
+        const INPUT_PEN_SAMPLE* pen = &state->pen;
+        string_format(info, "%s %s %.2f, tilt %.0f %.0f", pen->is_eraser ? "Eraser" : "Pen", pen->is_down ? "down" : "up", pen->pressure, pen->tilt.x, pen->tilt.y);
+        ui_label(info);
+    }
     ui_row_end();
 
     UI_PAINT_LIST* paint = ui_paint_list_begin(state->stroke_count + 4);
@@ -338,22 +352,30 @@ static void draw_paint_pane(EDITOR_MOCKUP_STATE* state) {
     UI_BOX* canvas = ui_custom_canvas("paint_canvas", "Painting Viewport", 0.0f, 0.0f, paint);
     if (canvas) canvas->size[UI_AXIS_Y] = UI_GROW(1);
 
-    // Drain pen samples (tracks pressure from tablets on web, synthetic mouse on native).
-    INPUT_PEN_SAMPLE samples[32];
-    u32 n_samples = input_pen_samples_get(samples, 32);
-    f32 last_pressure = n_samples > 0 ? samples[n_samples - 1].pressure : 1.0f;
+    // Every sample since the last frame has its own place and pressure. Without a pen they come from the mouse.
+    INPUT_PEN_SAMPLE samples[INPUT_MAX_PEN_SAMPLES];
+    const u32 sample_count = input_pen_samples_get(samples, INPUT_MAX_PEN_SAMPLES);
+    if (sample_count) state->pen = samples[sample_count - 1];
 
-    Vector2 lp;
+    Vector2 pointer;
     b8 down = false, pressed = false, released = false;
-    if (ui_custom_pointer(canvas, &lp, &down, &pressed, &released)) {
+    if (ui_custom_pointer(canvas, &pointer, &down, &pressed, &released)) {
         if (pressed) {
             state->painting = true;
-            state->paint_last = lp;
-        } else if (down && state->painting && state->stroke_count < MOCKUP_MAX_STROKES) {
-            f32 r = 2.0f + last_pressure * 6.0f;
-            state->strokes[state->stroke_count++] = (MOCKUP_STROKE_SEG){state->paint_last, lp, r, state->brush_color};
-            state->paint_last = lp;
+            state->paint_last = pointer;
         }
+        // Samples are in the window's pixels. The last one is where the pointer is.
+        b8 is_first = pressed;
+        for (u32 i = 0; i < sample_count && state->painting; ++i) {
+            const INPUT_PEN_SAMPLE* sample = &samples[i];
+            if (!sample->is_down) continue;
+            const f32 scale = ui_system_scale_get();
+            const Vector2 at = {{{pointer.x + (sample->position.x - state->pen.position.x) / scale, pointer.y + (sample->position.y - state->pen.position.y) / scale}}};
+            if (is_first) state->paint_last = at;
+            is_first = false;
+            stroke_add(state, at, sample->pressure, sample->is_eraser);
+        }
+        if (!sample_count && down && state->painting) stroke_add(state, pointer, 1.0f, false);
         if (released || !down) state->painting = false;
     }
 }

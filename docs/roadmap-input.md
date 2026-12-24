@@ -14,7 +14,7 @@ After each step: update this file and commit.
 | Touchpad pinch | yes | no | zoom only | yes | no | yes |
 | Gamepads | yes | yes | **step 5** | **step 8** | yes | yes |
 | Input methods | yes | yes | **step 6** | **step 9** | yes | in HTML text fields |
-| Pen pressure, tilt | **step 4** | no | **step 7** | **step 10** | **step 3** | yes |
+| Pen pressure, tilt | **step 4** | no | **step 7** | **step 10** | yes | yes |
 | File drops | yes | yes | yes | yes | no | yes |
 | Vibration | no | no | no | no | yes | on phones |
 
@@ -31,6 +31,8 @@ Actions, gestures, separate input states, recording and replay are the same code
 | [platform_text_input.h](../engine/src/platform/platform_text_input.h) | Text fields: caret position, on-screen keyboard, input methods |
 | [x11_input_method.c](../engine/src/platform/linux/x11_input_method.c), [x11_preedit.c](../engine/src/platform/linux/x11_preedit.c) | Input methods and dead keys on X11, through XIM. The second is the text being composed, apart from Xlib, so tests can run it |
 | [platform_touch.c](../engine/src/platform/platform_touch.c), [platform_pinch.c](../engine/src/platform/platform_pinch.c) | Shared by the platforms: finger ids and the first finger as mouse; Ctrl+wheel pinches |
+| [platform_pen.c](../engine/src/platform/platform_pen.c) | Shared by the platforms: a pen's samples, and the pen as mouse. A new pen backend only calls these functions |
+| [ui_pointers.c](../engine/src/ui/ui_pointers.c) | What UIs see of the mouse, a pen and fingers |
 | `platform_linux.c`, `platform_win32.c`, `platform_macos.m`, `android/`, `web/` in [engine/src/platform](../engine/src/platform) | Event loops that call `input_process_*` |
 | [test/src/input](../test/src/input), [test/src/platform](../test/src/platform) | Tests |
 
@@ -60,6 +62,9 @@ Actions, gestures, separate input states, recording and replay are the same code
 - An on-screen keyboard may keep a gamepad's buttons while it is open (Gboard does), so they aren't offered to the input method.
 - Headless Brave sees a gamepad from `/dev/uinput`, but the page needs CDP's `Emulation.setFocusEmulationEnabled` to show its focus.
 - A gamepad without hardware: `adb shell uinput -` takes JSON commands (`register`, `inject`, `delay`) on the phone, `/dev/uinput` does the same on Linux. It is unplugged when the program ends. With a headset connected as well, name the device: `adb -s <serial>`.
+- A virtual pen works the same way: `BTN_TOOL_PEN` or `BTN_TOOL_RUBBER`, `BTN_TOUCH`, `ABS_X`, `ABS_Y`, `ABS_PRESSURE`, `ABS_TILT_X` and `ABS_TILT_Y`, with the direct input property. Its axes are those of the screen held upright.
+- To test a palm next to a pen, use a virtual touchscreen as well. `adb shell input swipe` goes around Android's own palm filter and ends the pen's stroke.
+- Android reports a pen's tilt as one angle and a direction, already turned with the screen. `platform_pen_tilt` makes the two angles of the other platforms from it.
 - `bytes_to_codepoint` reads past the end of cut-off UTF-8; check the length first.
 - `nix-shell input_method.nix` starts Fcitx on the current desktop, also with `--run`.
 - Install on the phone with `adb install --no-incremental -r`. Clearing `.zig-cache` makes a new signing key, and the phone then refuses the update.
@@ -75,15 +80,14 @@ Tests or builds pass, but nobody has used these on the real thing:
 - **Android:** password fields, Chinese typing, versions before 11, Quest.
 - **Wayland input methods:** KDE and GNOME, IBus, Japanese, use with an Arabic layout. Fcitx 5 with Pinyin works on niri.
 - **X11 input methods:** IBus, Japanese. Fcitx 5 with Pinyin works in Xvfb with Openbox, also when it starts late, stops in the middle of a word and comes back.
-- **Pens:** a real one on the web.
+- **Pens:** any real one. A virtual one works on Android 14.
 
 ## Next steps
 
-In the suggested order; steps 1 and 2, gamepads on Android and input methods on X11, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 to 3, gamepads and pens on Android and input methods on X11, are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
-| 3. Pen on Android | Probably, with a virtual pen on the phone |
 | 4. Pen on Wayland | Probably, with a virtual tablet |
 | 5. Gamepads on Windows | Partly, perhaps in Wine. **Needs Windows** |
 | 6. Input methods on Windows | Partly, perhaps in Wine. **Needs Windows** |
@@ -94,15 +98,9 @@ In the suggested order; steps 1 and 2, gamepads on Android and input methods on 
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
 
-### 3. Pen on Android
-
-- **Scope:** pressure, tilt, eraser and hover as `INPUT_PEN_SAMPLE`, with the samples Android batches between frames. The pen also acts as the mouse.
-- **Files:** `platform_android.c` (tool type and axes are not copied from the events yet).
-- **Done when:** a pen's strokes in the testbed's editor mock-up change with pressure, and fingers still work as before.
-
 ### 4. Pen on Wayland
 
-- **Scope:** the same, through tablet-v2, with the cursor shown while the pen hovers. X11 pens can follow with XInput 2.
+- **Scope:** pressure, tilt, eraser and hover through tablet-v2, sent to `platform_pen.h`, with the cursor shown while the pen hovers. X11 pens can follow with XInput 2.
 - **Files:** new `linux/wayland/tablet_protocol.h` from the XML in `engine/thirdparty/wayland-protocols/unstable/tablet`; `platform_linux.c`.
 - **Done when:** a tablet's strokes change with pressure, and unplugging it mid-stroke ends the stroke.
 

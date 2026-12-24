@@ -7,9 +7,12 @@
 
 #include "defines.h"
 
-void platform_touch_pressed(u32 id, i16 x, i16 y);
-void platform_touch_moved(u32 id, i16 x, i16 y);
+YAPI void platform_touch_pressed(u32 id, i16 x, i16 y);
+YAPI void platform_touch_moved(u32 id, i16 x, i16 y);
 /** @brief The finger left, where it was last. */
-void platform_touch_released(u32 id);
+YAPI void platform_touch_released(u32 id);
 /** @brief The system took the touch over, for a gesture of its own. Not a click. */
 void platform_touch_cancelled(u32 id);
+/** @brief A pen touches the screen: fingers, or the palm, don't move the mouse until it lifts. */
+void platform_touch_mouse_take(b8 taken);
+b8 platform_touch_mouse_is_taken(void);

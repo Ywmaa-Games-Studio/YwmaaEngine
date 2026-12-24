@@ -1059,7 +1059,7 @@ u8 input_pen_ring_buffer_test() {
     void* mem = yallocate_aligned(req, 8, MEMORY_TAG_ARRAY);
     input_system_init(&req, mem, 0);
 
-    // Push more than capacity to verify clamping without overflow.
+    // Push more than capacity: no overflow, and the oldest make room.
     for (u32 i = 0; i < INPUT_MAX_PEN_SAMPLES + 10; ++i) {
         INPUT_PEN_SAMPLE s = {0};
         s.position = (Vector2){{{(f32)i, (f32)i * 0.5f}}};
@@ -1072,7 +1072,7 @@ u8 input_pen_ring_buffer_test() {
     INPUT_PEN_SAMPLE out[INPUT_MAX_PEN_SAMPLES];
     u32 count = input_pen_samples_get(out, INPUT_MAX_PEN_SAMPLES);
     expect_should_be(INPUT_MAX_PEN_SAMPLES, count);
-    expect_float_to_be(0.0f, out[0].position.x);
+    expect_float_to_be(10.0f, out[0].position.x);
     expect_should_be(0, input_pen_samples_get(out, INPUT_MAX_PEN_SAMPLES));
 
     input_system_shutdown(mem);

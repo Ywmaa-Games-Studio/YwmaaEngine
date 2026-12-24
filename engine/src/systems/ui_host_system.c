@@ -15,24 +15,15 @@
 #include "renderer/views/render_view_ui_panels.h"
 #include "systems/resource_system.h"
 #include "ui/ui_gamepad.h"
+#include "ui/ui_pointers.h"
 #include "ui/ui_world_panel.h"
 
 #include <stdint.h>
 
 #define PASTE_CAPACITY (64 * 1024)
-#define POINTER_ID_MOUSE 0
-#define POINTER_ID_TOUCH_FIRST 1  // + the touch's own ID
 #define POINTER_ID_XR_FIRST 0xFFFFFF00u  // + the hand
 #define XR_SCROLL_SPEED 12.0f  // wheel steps per second with the thumbstick held all the way
 #define XR_STICK_DEAD_ZONE 0.25f
-
-// A finger, from landing until the frame that shows it lifted.
-typedef struct UI_HOST_TOUCH {
-    u32 id;
-    Vector2 position;
-    b8 is_down;  // on the screen now
-    b8 shown;    // some frame has shown it down
-} UI_HOST_TOUCH;
 
 typedef struct UI_HOST_SYSTEM_STATE {
     UI_HOST host;
@@ -40,8 +31,7 @@ typedef struct UI_HOST_SYSTEM_STATE {
     Vector2 wheel;  // steps since the last frame, right and up positive
     b8 buttons_latched[BUTTON_MAX_BUTTONS];  // pressed since the last frame, so a press and release inside one frame still clicks
     b8 cancelled;
-    UI_HOST_TOUCH touches[INPUT_MAX_TOUCHES];
-    u32 touch_count;
+    UI_POINTERS pointers;
     UI_FRAME_EVENT events[UI_HOST_MAX_EVENTS];
     u32 event_count;
     u32 shown_event_count, shown_paste_length;  // in the current frame, whose UIs still read them
@@ -271,13 +261,6 @@ static UI_FRAME_EVENT* event_push(UI_HOST_SYSTEM_STATE* state, E_UI_FRAME_EVENT_
     return event;
 }
 
-static UI_HOST_TOUCH* touch_find(UI_HOST_SYSTEM_STATE* state, u32 id) {
-    for (u32 i = 0; i < state->touch_count; ++i) {
-        if (state->touches[i].id == id) return &state->touches[i];
-    }
-    return 0;
-}
-
 static void size_set(UI_HOST_SYSTEM_STATE* state, u16 width, u16 height) {
     state->width = (f32)width;
     state->height = (f32)height;
@@ -309,14 +292,9 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
             yzero_memory(state->buttons_latched, sizeof(state->buttons_latched));
             state->cancelled = true;
             break;
-        case EVENT_CODE_TOUCH_PRESSED: {
-            UI_HOST_TOUCH* touch = touch_find(state, context.data.u32[1]);
-            // One already here with this ID has lifted, and not all frames of it were shown: leave it to finish.
-            if (!touch && state->touch_count < INPUT_MAX_TOUCHES) {
-                state->touches[state->touch_count++] = (UI_HOST_TOUCH){
-                    .id = context.data.u32[1], .position = (Vector2){{{(f32)context.data.i16[0], (f32)context.data.i16[1]}}}};
-            }
-        } break;
+        case EVENT_CODE_TOUCH_PRESSED:
+            ui_pointers_touch_pressed(&state->pointers, context.data.u32[1], (Vector2){{{(f32)context.data.i16[0], (f32)context.data.i16[1]}}});
+            break;
         case EVENT_CODE_KEY_PRESSED:
         case EVENT_CODE_KEY_REPEATED:
         case EVENT_CODE_KEY_RELEASED:
@@ -520,50 +498,6 @@ void ui_host_system_shutdown(void* memory) {
     state_ptr = 0;
 }
 
-// Fills in the frame's pointers and returns how many.
-static u32 pointers_collect(UI_HOST_SYSTEM_STATE* state, UI_POINTER* out_pointers) {
-    u32 count = 0;
-    for (u32 i = 0; i < state->touch_count; ++i) state->touches[i].is_down = false;
-    INPUT_TOUCH current;
-    for (u32 i = 0; i < input_get_touch_count() && input_get_touch(i, &current); ++i) {
-        UI_HOST_TOUCH* touch = touch_find(state, current.id);
-        if (!touch) {
-            if (state->touch_count >= INPUT_MAX_TOUCHES) break;
-            touch = &state->touches[state->touch_count++];
-            *touch = (UI_HOST_TOUCH){.id = current.id};
-        }
-        touch->position = (Vector2){{{(f32)current.x, (f32)current.y}}};
-        touch->is_down = true;
-    }
-    u32 kept = 0;
-    for (u32 i = 0; i < state->touch_count; ++i) {
-        UI_HOST_TOUCH touch = state->touches[i];
-        // One that landed and lifted since the last frame shows its press now and its release next frame.
-        b8 down = touch.is_down || !touch.shown;
-        out_pointers[count++] = (UI_POINTER){
-            .id = POINTER_ID_TOUCH_FIRST + touch.id, .type = UI_POINTER_TYPE_TOUCH, .position = touch.position, .buttons = down ? UI_POINTER_BUTTON_LEFT : 0};
-        touch.shown = true;
-        if (down) state->touches[kept++] = touch;
-    }
-    state->touch_count = kept;
-
-#ifndef YPLATFORM_ANDROID
-    // Some platforms move the mouse along with a finger. A locked mouse steers the game, and has no position.
-    if (count == 0 && !input_mouse_locked()) {
-        i32 x, y;
-        input_get_mouse_position(&x, &y);
-        UI_POINTER mouse = {.id = POINTER_ID_MOUSE, .type = UI_POINTER_TYPE_MOUSE, .position = (Vector2){{{(f32)x, (f32)y}}}};
-        mouse.scroll = (Vector2){{{-state->wheel.x, state->wheel.y}}};  // scrolling right moves the content left
-        // A press that was already released is held for one frame; the release is seen in the next.
-        if (input_is_button_pressed(BUTTON_LEFT) || state->buttons_latched[BUTTON_LEFT]) mouse.buttons |= UI_POINTER_BUTTON_LEFT;
-        if (input_is_button_pressed(BUTTON_RIGHT) || state->buttons_latched[BUTTON_RIGHT]) mouse.buttons |= UI_POINTER_BUTTON_RIGHT;
-        if (input_is_button_pressed(BUTTON_MIDDLE) || state->buttons_latched[BUTTON_MIDDLE]) mouse.buttons |= UI_POINTER_BUTTON_MIDDLE;
-        out_pointers[count++] = mouse;
-    }
-#endif
-    return count;
-}
-
 // Drops the events that the last frame showed, and keeps those that came in since it began.
 static void shown_events_drop(UI_HOST_SYSTEM_STATE* state) {
     if (!state->shown_event_count) return;
@@ -585,7 +519,7 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     if (!state->host.plugin_count && !state->host.panel_count) return true;
     shown_events_drop(state);
 
-    UI_POINTER pointers[INPUT_MAX_TOUCHES + 1];
+    UI_POINTER pointers[UI_POINTERS_MAX];
     UI_FRAME_INPUT input = {0};
     input.delta_time = p_frame_data ? p_frame_data->delta_time : 0.0f;
     // Also while the game has the gamepads, so that a button it was held for doesn't do something in a UI that opens.
@@ -606,7 +540,7 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
         event->access_value = action.value;
     }
     input.pointers = pointers;
-    input.pointer_count = pointers_collect(state, pointers);
+    input.pointer_count = ui_pointers_collect(&state->pointers, state->wheel, state->buttons_latched, pointers);
     input.events = state->events;
     input.event_count = state->event_count;
     input.pointers_cancelled = state->cancelled;

@@ -598,15 +598,15 @@ YAPI void input_process_touch_released(u32 id, i16 x, i16 y);
 typedef struct INPUT_PEN_SAMPLE {
     Vector2 position;
     f32 pressure;    // 0..1; 1 when the device has no pressure sensor
-    Vector2 tilt;    // degrees
+    Vector2 tilt;    // degrees the pen leans to the right and towards the user
     f64 timestamp;   // seconds
-    b8 is_down;
-    b8 is_pen;
-    b8 is_eraser;
+    b8 is_down;      // false: it lifted, or a pen is above the screen, where not all platforms send samples
+    b8 is_pen;       // otherwise made from the mouse
+    b8 is_eraser;    // the pen's other end
 } INPUT_PEN_SAMPLE;
 
 YAPI void input_process_pen_sample(const INPUT_PEN_SAMPLE* sample);
-/** @brief Drains queued pen samples recorded since the previous call. */
+/** @brief Drains queued pen samples recorded since the previous call, the newest INPUT_MAX_PEN_SAMPLES of them. */
 YAPI u32 input_pen_samples_get(INPUT_PEN_SAMPLE* out_samples, u32 max_count);
 
 /**

@@ -7,6 +7,7 @@
 #include "input/input_gamepad_tests.h"
 #include "input/input_gesture_tests.h"
 #include "platform/file_drop_tests.h"
+#include "platform/pen_tests.h"
 #include "platform/text_input_tests.h"
 #include "ui/ui_access_tests.h"
 #include "ui/ui_layout_tests.h"
@@ -53,6 +54,7 @@ int main() {
     input_gesture_register_tests();
     file_drop_register_tests();
     text_input_register_tests();
+    pen_register_tests();
 #ifdef YUI_YWMAA
     ui_layout_register_tests();
     ui_browser_page_register_tests();

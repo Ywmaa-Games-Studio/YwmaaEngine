@@ -1,6 +1,7 @@
 #pragma once
 
 #include <defines.h>
+#include <input/input.h>
 #include <math/math_types.h>
 #include <ui/ui_color_picker.h>
 #include <ui/ui_dock.h>
@@ -10,7 +11,7 @@
 #define MOCKUP_LAYER_COUNT 1000
 #define MOCKUP_NODE_COUNT 200
 #define MOCKUP_MAX_LINKS 256
-#define MOCKUP_MAX_STROKES 512
+#define MOCKUP_MAX_STROKES 1024
 
 typedef struct MOCKUP_STROKE_SEG {
     Vector2 a;
@@ -44,6 +45,7 @@ typedef struct EDITOR_MOCKUP_STATE {
     u32 stroke_count;
     b8 painting;
     Vector2 paint_last;
+    INPUT_PEN_SAMPLE pen;  // the last sample
     Color brush_color;
     b8 color_picker_open;
     Vector2 color_picker_pos;

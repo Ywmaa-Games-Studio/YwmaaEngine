@@ -41,6 +41,8 @@ void* linear_allocator_allocate(LINEAR_ALLOCATOR* allocator, u64 size) {
 
         void* block = ((u8*)allocator->memory) + allocator->allocated;
         allocator->allocated += size;
+        // Blocks are zeroed here, so freeing doesn't have to clear memory that was never used.
+        platform_zero_memory(block, size);
         return block;
     }
 
@@ -51,7 +53,5 @@ void* linear_allocator_allocate(LINEAR_ALLOCATOR* allocator, u64 size) {
 void linear_allocator_free_all(LINEAR_ALLOCATOR* allocator) {
     if (allocator && allocator->memory) {
         allocator->allocated = 0;
-        //yzero_memory(allocator->memory, allocator->total_size);
-        platform_zero_memory(allocator->memory, allocator->total_size);
     }
 }

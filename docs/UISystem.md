@@ -469,7 +469,7 @@ gui_window_end();
 
 ### Who benefits
 
-These are the use cases from [renderer-history.md](renderer-history.md), "Architectural Spinoffs".
+These are the use cases from [roadmap-engine.md](roadmap-engine.md), "Directions".
 
 | Use case | Benefit |
 |---|---|
@@ -572,7 +572,7 @@ Each step fits in one session. Finish and check it before starting the next, and
 **Milestone done when:** the testbed's settings can be used with only a gamepad, and with a screen reader on web.
 
 #### 15.1 Gamepad focus
-- **Scope:** directional pad and stick move the focus, a button activates, another goes back, triggers change values or tabs. `ui_nav_action` exists, but nothing calls it. Gamepads work on Linux and web (`input_is_gamepad_button_just_pressed`); other platforms come with [roadmap-input.md](roadmap-input.md). The plugin interface needs navigation events, so that ImGui gets them too, and the game must not see the buttons a UI used. In HTML the page's own focus has to move.
+- **Scope:** directional pad and stick move the focus, a button activates, another goes back, triggers change values or tabs. `ui_nav_action` exists, but nothing calls it. Gamepads work on Linux, web and Android (`input_is_gamepad_button_just_pressed`), and never arrive as arrow keys; other platforms come with [roadmap-input.md](roadmap-input.md). The plugin interface needs navigation events, so that ImGui gets them too, and the game must not see the buttons a UI used. In HTML the page's own focus has to move.
 - **Files:** `ui_plugin.h`, `ui_host.{h,c}`, `ui_host_system.c`, `ui_core.c`, `imgui_ui_plugin_main.c`, `web/ui_dom.js`.
 - **Done when:** the testbed's settings, with dropdown, slider, tabs and scroll area, can be used with only a gamepad, on both backends.
 

@@ -16,6 +16,8 @@ extern fn engine_benchmark_frames_set(frames: u32) void;
 extern fn engine_vsync_default_set(enabled: bool) void;
 extern fn engine_autoload_scene_set(enabled: bool) void;
 extern fn engine_bindless_mdi_set(enabled: bool) void;
+extern fn engine_mesh_stress_set(count: u32) void;
+extern fn engine_shadows_set(enabled: bool) void;
 extern fn engine_ui_set(names: [*:0]const u8) void;
 
 // The main entry point of the application.
@@ -66,6 +68,12 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_u32("cubes")) |count| {
         engine_cube_stress_set(count);
+    }
+    if (android_extra_u32("meshes")) |count| {
+        engine_mesh_stress_set(count);
+    }
+    if (android_extra_bool("no_shadows")) {
+        engine_shadows_set(false);
     }
     if (android_extra_u32("benchmark")) |frames| {
         engine_benchmark_frames_set(frames);
@@ -202,6 +210,16 @@ pub fn main(init: std.process.Init) !void {
             engine_vsync_default_set(false);
         } else if (std.mem.eql(u8, arg, "--load-scene")) {
             engine_autoload_scene_set(true);
+        } else if (std.mem.startsWith(u8, arg, "--meshes=")) {
+            // A scene of N boxes, each its own mesh, instead of the main scene.
+            const value = arg["--meshes=".len..];
+            const count = std.fmt.parseInt(u32, value, 10) catch {
+                std.debug.print("Invalid --meshes value: '{s}'.\n", .{value});
+                continue;
+            };
+            engine_mesh_stress_set(count);
+        } else if (std.mem.eql(u8, arg, "--no-shadows")) {
+            engine_shadows_set(false);
         } else if (std.mem.eql(u8, arg, "--no-mdi")) {
             engine_bindless_mdi_set(false);
         }

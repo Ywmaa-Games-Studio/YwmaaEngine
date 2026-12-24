@@ -38,6 +38,7 @@
 void application_register_events(struct APPLICATION* application_instance);
 void application_unregister_events(struct APPLICATION* application_instance);
 static b8 load_main_scene(struct APPLICATION* application_instance);
+static b8 load_box_scene(struct APPLICATION* application_instance, u32 count);
 
 b8 application_on_event(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT context) {
     APPLICATION* application_instance = (APPLICATION*)listener_inst;
@@ -242,7 +243,9 @@ b8 application_init(APPLICATION* application_instance) {
     layers_system_push(&layer2);
     layers_system_push(&layer1);
 
-    if (engine_autoload_scene_get()) {
+    if (engine_mesh_stress_get() > 0) {
+        load_box_scene(application_instance, engine_mesh_stress_get());
+    } else if (engine_autoload_scene_get()) {
         event_fire(EVENT_CODE_DEBUG1, application_instance, (EVENT_CONTEXT){0});
     }
 
@@ -489,6 +492,38 @@ void application_unregister_events(struct APPLICATION* application_instance) {
     event_unregister(EVENT_CODE_YVAR_CHANGED, 0, application_on_yvar_changed);
 
     game_touch_controls_unregister_events(application_instance);
+}
+
+// A town of boxes around the camera, for benchmarks with many meshes. Houses hide the ones behind them.
+static b8 load_box_scene(struct APPLICATION* application_instance, u32 count) {
+    TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)application_instance->state;
+
+    if (!render_scene_load_from_resource(state->scene, "box_scene")) {
+        PRINT_ERROR("Failed to load scene file, check above logs.");
+        return false;
+    }
+
+    const f32 spacing = 3.0f;
+    Vector3 center = camera_position_get(state->world_camera);
+    u32 side = 1;
+    while (side * side < count) {
+        ++side;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        // The camera stands on a crossing, so it isn't inside a box.
+        f32 x = center.x + ((f32)(i % side) - (f32)(side / 2) + 0.5f) * spacing;
+        f32 z = center.z + ((f32)(i / side) - (f32)(side / 2) + 0.5f) * spacing;
+        f32 height = 2.0f + (f32)((i * 7u) % 11u) * 0.6f;
+        char name[32];
+        string_format(name, "box_%u", i);
+        RENDER_INSTANCE_HANDLE box = render_scene_instance_add(
+            state->scene, name, RENDER_SCENE_BOX_RESOURCE_NAME, 0,
+            transform_from_position_rotation_scale((Vector3){{{x, height * 0.5f, z}}}, Quaternion_identity(), (Vector3){{{2.0f, height, 2.0f}}}));
+        if (!render_instance_handle_is_valid(box)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static b8 load_main_scene(struct APPLICATION* application_instance) {

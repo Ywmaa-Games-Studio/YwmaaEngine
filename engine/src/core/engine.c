@@ -80,6 +80,8 @@ static u32 pending_cube_stress_count = 0;
 static u32 benchmark_target_frames = 0;
 static b8 default_vsync_enabled = true;
 static b8 autoload_scene_enabled = false;
+static u32 mesh_stress_count = 0;
+static b8 pending_shadows_enabled = true;
 static b8 has_bindless_mdi_override = false;
 static b8 pending_bindless_mdi_enabled = true;
 
@@ -177,7 +179,7 @@ b8 engine_post_boot(void) {
         return false;
     }
 
-    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override) {
+    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override || !pending_shadows_enabled) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         if (has_culling_override) {
             gfx.culling_auto = false;
@@ -190,6 +192,7 @@ b8 engine_post_boot(void) {
         if (has_bindless_mdi_override) {
             gfx.bindless_mdi_enabled = pending_bindless_mdi_enabled;
         }
+        gfx.shadows_enabled = gfx.shadows_enabled && pending_shadows_enabled;
         renderer_graphics_settings_set(&gfx);
     }
 
@@ -653,6 +656,23 @@ void engine_autoload_scene_set(b8 enabled) {
 
 b8 engine_autoload_scene_get(void) {
     return autoload_scene_enabled;
+}
+
+void engine_mesh_stress_set(u32 count) {
+    mesh_stress_count = count;
+}
+
+u32 engine_mesh_stress_get(void) {
+    return mesh_stress_count;
+}
+
+void engine_shadows_set(b8 enabled) {
+    pending_shadows_enabled = enabled;
+    if (engine_state) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        gfx.shadows_enabled = enabled;
+        renderer_graphics_settings_set(&gfx);
+    }
 }
 
 void engine_bindless_mdi_set(b8 enabled) {

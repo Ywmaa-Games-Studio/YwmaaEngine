@@ -114,7 +114,7 @@ b8 mesh_init(Mesh* m) {
         }
 
         m->geometry_count = m->config.geometry_count;
-        m->geometries = yallocate(sizeof(GEOMETRY*), MEMORY_TAG_ARRAY);
+        m->geometries = yallocate_aligned(sizeof(GEOMETRY*) * m->geometry_count, 8, MEMORY_TAG_ARRAY);
     }
     return true;
 }

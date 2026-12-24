@@ -264,14 +264,23 @@ static b8 instance_gpu_hydrate(RENDER_SCENE_INSTANCE_SLOT* slot) {
     }
     MESH_CONFIG cfg = {0};
     cfg.name = string_duplicate(slot->name);
-    cfg.resource_name = string_duplicate(slot->resource_name);
+    GEOMETRY_CONFIG box;
+    if (strings_equal(slot->resource_name, RENDER_SCENE_BOX_RESOURCE_NAME)) {
+        box = geometry_system_generate_cube_config(1.0f, 1.0f, 1.0f, 1.0f, 1.0f, slot->name, "cobblestone");
+        cfg.geometry_count = 1;
+        cfg.g_configs = &box;
+    } else {
+        cfg.resource_name = string_duplicate(slot->resource_name);
+    }
     if (slot->parent_name[0] != 0) {
         cfg.parent_name = string_duplicate(slot->parent_name);
     }
     if (!mesh_create(cfg, &slot->gpu_mesh)) {
         PRINT_ERROR("render_scene: failed to create GPU mesh for instance '%s'.", slot->name);
         yfree(cfg.name);
-        yfree(cfg.resource_name);
+        if (cfg.resource_name) {
+            yfree(cfg.resource_name);
+        }
         if (cfg.parent_name) {
             yfree(cfg.parent_name);
         }
@@ -288,6 +297,8 @@ static b8 instance_gpu_hydrate(RENDER_SCENE_INSTANCE_SLOT* slot) {
         instance_gpu_release(slot);
         return false;
     }
+    // Everything in it is on the GPU now.
+    slot->gpu_mesh.config.g_configs = 0;
     // Preserve stable CPU picking ID across GPU rebuilds.
     slot->gpu_mesh.unique_id = slot->unique_id;
     slot->gpu_loaded = true;

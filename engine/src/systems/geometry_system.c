@@ -336,7 +336,7 @@ GEOMETRY_CONFIG geometry_system_generate_plane_config(f32 width, f32 height, u32
         tile_y = 1.0f;
     }
 
-    GEOMETRY_CONFIG config;
+    GEOMETRY_CONFIG config = {0};
     config.vertex_size = sizeof(Vertex3D);
     config.vertex_count = x_segment_count * y_segment_count * 4;  // 4 verts per segment
     config.vertices = yallocate(sizeof(Vertex3D) * config.vertex_count, MEMORY_TAG_ARRAY);
@@ -435,7 +435,7 @@ GEOMETRY_CONFIG geometry_system_generate_cube_config(f32 width, f32 height, f32 
         tile_y = 1.0f;
     }
 
-    GEOMETRY_CONFIG config;
+    GEOMETRY_CONFIG config = {0};
     config.vertex_size = sizeof(Vertex3D);
     config.vertex_count = 4 * 6;  // 4 verts per side, 6 sides
     config.vertices = yallocate(sizeof(Vertex3D) * config.vertex_count, MEMORY_TAG_ARRAY);

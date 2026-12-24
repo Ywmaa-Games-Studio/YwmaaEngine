@@ -118,6 +118,11 @@ YAPI b8 engine_vsync_default_get(void);
 YAPI void engine_autoload_scene_set(b8 enabled);
 /** @brief Returns true if the application should load its main scene at startup. */
 YAPI b8 engine_autoload_scene_get(void);
+/** @brief Asks the application for a scene of N boxes, each its own mesh (used by --meshes for benchmarks, 0 = off). */
+YAPI void engine_mesh_stress_set(u32 count);
+YAPI u32 engine_mesh_stress_get(void);
+/** @brief Starts with shadows on or off (used by --no-shadows). */
+YAPI void engine_shadows_set(b8 enabled);
 /** @brief Overrides bindless MDI enablement (used by --no-mdi). */
 YAPI void engine_bindless_mdi_set(b8 enabled);
 /** @brief Enables or disables Hi-Z occlusion culling, turning automatic culling off (used by --hiz). */

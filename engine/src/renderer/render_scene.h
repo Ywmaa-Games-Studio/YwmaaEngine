@@ -71,6 +71,8 @@ YAPI b8 render_scene_is_world_loaded(const struct RENDER_SCENE* scene);
 //END Lifecycle
 
 //START World instances
+// A resource name for a box with sides of length 1, which needs no file.
+#define RENDER_SCENE_BOX_RESOURCE_NAME "builtin.box"
 YAPI RENDER_INSTANCE_HANDLE render_scene_instance_add(
     struct RENDER_SCENE* scene,
     const char* name,

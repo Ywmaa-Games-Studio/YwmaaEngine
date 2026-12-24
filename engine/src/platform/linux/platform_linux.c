@@ -15,6 +15,7 @@
 #include "../platform.h"
 #include "platform_linux.h"
 #include "platform/platform_touch.h"
+#include "tablet_tool.h"
 #include "../platform_clipboard.h"
 #include "../platform_file_drop.h"
 #include "../platform_text_input.h"
@@ -1749,6 +1750,7 @@ static E_KEYS translate_keycode(u32 x_keycode) {
 #include "wayland/pointer_lock_protocol.h"
 #include "wayland/pointer_gestures_protocol.h"
 #include "wayland/text_input_protocol.h"
+#include "wayland/tablet_protocol.h"
 #include "wayland/fractional_scale_protocol.h"
 #include "wayland/xkb_loader.h"
 #include <sys/mman.h>
@@ -1761,6 +1763,16 @@ typedef struct WAYLAND_HANDLE_INFO {
     struct wl_display* display;
     struct wl_surface* surface;
 } WAYLAND_HANDLE_INFO;
+// A pen, or its eraser.
+typedef struct WAYLAND_PEN {
+    struct WAYLAND_PEN* next;
+    struct WAYLAND_PLATFORM_STATE* state;
+    struct zwp_tablet_tool_v2* object;
+    struct zwp_tablet_v2* tablet;       // the one it is near, only to compare
+    struct wl_surface* cursor_surface;  // each needs its own
+    u32 enter_serial;
+    TABLET_TOOL tool;
+} WAYLAND_PEN;
 typedef struct WAYLAND_PLATFORM_STATE {
     WAYLAND_HANDLE_INFO handle;
 
@@ -1798,6 +1810,11 @@ typedef struct WAYLAND_PLATFORM_STATE {
     struct zwp_pointer_gestures_v1* pointer_gestures;
     struct zwp_pointer_gesture_pinch_v1* pinch;
     f32 pinch_scale;  // since it began
+
+    // Pens
+    struct zwp_tablet_manager_v2* tablet_manager;
+    struct zwp_tablet_seat_v2* tablet_seat;
+    WAYLAND_PEN* pens;
 
     // Scrolling since the last pointer frame, by wl_pointer_axis. Down and right are positive.
     f32 scroll_pixels[2];
@@ -2125,21 +2142,44 @@ static const struct wl_keyboard_listener keyboard_listener = {
     .repeat_info = keyboard_handle_repeat_info,
 };
 
+// What the cursor looks like now, 0: hidden.
+static struct wl_cursor_image* wayland_cursor_image(WAYLAND_PLATFORM_STATE* state) {
+    if (state->mouse_locked) return 0;
+    struct wl_cursor* cursor = state->cursors[cursor_shape] ? state->cursors[cursor_shape] : state->cursors[PLATFORM_CURSOR_ARROW];
+    return cursor ? cursor->images[0] : 0;
+}
+
+static void wayland_cursor_draw(struct wl_surface* surface, struct wl_cursor_image* image) {
+    wl_surface_attach(surface, WAYLAND_wl_cursor_image_get_buffer(image), 0, 0);
+    wl_surface_damage(surface, 0, 0, image->width, image->height);
+    wl_surface_commit(surface);
+}
+
+static void wayland_pen_cursor_apply(WAYLAND_PEN* pen) {
+    if (!pen->tool.is_near) return;
+    struct wl_cursor_image* image = wayland_cursor_image(pen->state);
+    if (image && !pen->cursor_surface) pen->cursor_surface = wl_compositor_create_surface(pen->state->compositor);
+    if (!image || !pen->cursor_surface) {
+        zwp_tablet_tool_v2_set_cursor(pen->object, pen->enter_serial, NULL, 0, 0);
+        return;
+    }
+    zwp_tablet_tool_v2_set_cursor(pen->object, pen->enter_serial, pen->cursor_surface, image->hotspot_x, image->hotspot_y);
+    wayland_cursor_draw(pen->cursor_surface, image);
+}
+
 void platform_wayland_cursor_apply(void) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
-    if (!state || !state->pointer || !state->pointer_inside) return;
+    if (!state) return;
+    for (WAYLAND_PEN* pen = state->pens; pen; pen = pen->next) wayland_pen_cursor_apply(pen);
+    if (!state->pointer || !state->pointer_inside) return;
     if (state->mouse_locked) {
         wl_pointer_set_cursor(state->pointer, state->pointer_enter_serial, NULL, 0, 0);
         return;
     }
-    if (!state->cursor_surface) return;
-    struct wl_cursor* cursor = state->cursors[cursor_shape] ? state->cursors[cursor_shape] : state->cursors[PLATFORM_CURSOR_ARROW];
-    if (!cursor) return;
-    struct wl_cursor_image* image = cursor->images[0];
+    struct wl_cursor_image* image = wayland_cursor_image(state);
+    if (!state->cursor_surface || !image) return;
     wl_pointer_set_cursor(state->pointer, state->pointer_enter_serial, state->cursor_surface, image->hotspot_x, image->hotspot_y);
-    wl_surface_attach(state->cursor_surface, WAYLAND_wl_cursor_image_get_buffer(image), 0, 0);
-    wl_surface_damage(state->cursor_surface, 0, 0, image->width, image->height);
-    wl_surface_commit(state->cursor_surface);
+    wayland_cursor_draw(state->cursor_surface, image);
 }
 
 //START Wayland mouse lock
@@ -2505,6 +2545,188 @@ static const struct wl_touch_listener touch_listener = {
 };
 //END Wayland touch
 
+//START Wayland pens
+static void pen_handle_type(void* data, struct zwp_tablet_tool_v2* tool, uint32_t type) {
+    tablet_tool_type(&((WAYLAND_PEN*)data)->tool, type);
+}
+static void pen_handle_hardware_serial(void* data, struct zwp_tablet_tool_v2* tool, uint32_t high, uint32_t low) {}
+static void pen_handle_hardware_id_wacom(void* data, struct zwp_tablet_tool_v2* tool, uint32_t high, uint32_t low) {}
+static void pen_handle_capability(void* data, struct zwp_tablet_tool_v2* tool, uint32_t capability) {
+    if (capability == ZWP_TABLET_TOOL_V2_CAPABILITY_PRESSURE) ((WAYLAND_PEN*)data)->tool.has_pressure = true;
+}
+static void pen_handle_done(void* data, struct zwp_tablet_tool_v2* tool) {}
+static void wayland_pen_destroy(WAYLAND_PEN* pen) {
+    tablet_tool_lost(&pen->tool);
+    WAYLAND_PEN** link = &pen->state->pens;
+    while (*link != pen) link = &(*link)->next;
+    *link = pen->next;
+    zwp_tablet_tool_v2_destroy(pen->object);
+    if (pen->cursor_surface) wl_surface_destroy(pen->cursor_surface);
+    free(pen);
+}
+static void pen_handle_removed(void* data, struct zwp_tablet_tool_v2* tool) {
+    wayland_pen_destroy((WAYLAND_PEN*)data);
+}
+static void pen_handle_proximity_in(void* data, struct zwp_tablet_tool_v2* tool, uint32_t serial, struct zwp_tablet_v2* tablet, struct wl_surface* surface) {
+    WAYLAND_PEN* pen = (WAYLAND_PEN*)data;
+    pen->enter_serial = serial;
+    pen->tablet = tablet;
+    pen->tool.is_near = true;
+    pen->tool.is_leaving = false;
+    wayland_pen_cursor_apply(pen);
+}
+static void pen_handle_proximity_out(void* data, struct zwp_tablet_tool_v2* tool) {
+    ((WAYLAND_PEN*)data)->tool.is_leaving = true;
+}
+static void pen_handle_down(void* data, struct zwp_tablet_tool_v2* tool, uint32_t serial) {
+    WAYLAND_PEN* pen = (WAYLAND_PEN*)data;
+    pen->state->last_input_serial = serial;
+    pen->tool.sample.is_down = true;
+    pen->tool.is_changed = true;
+}
+static void pen_handle_up(void* data, struct zwp_tablet_tool_v2* tool) {
+    WAYLAND_PEN* pen = (WAYLAND_PEN*)data;
+    pen->tool.sample.is_down = false;
+    pen->tool.is_changed = true;
+}
+static void pen_handle_motion(void* data, struct zwp_tablet_tool_v2* tool, wl_fixed_t x, wl_fixed_t y) {
+    WAYLAND_PEN* pen = (WAYLAND_PEN*)data;
+    // Not whole pixels: strokes are smoother.
+    pen->tool.sample.position = (Vector2){{{(f32)wl_fixed_to_double(x) * display_scale, (f32)wl_fixed_to_double(y) * display_scale}}};
+    pen->tool.has_position = true;
+    pen->tool.is_changed = true;
+}
+static void pen_handle_pressure(void* data, struct zwp_tablet_tool_v2* tool, uint32_t pressure) {
+    WAYLAND_PEN* pen = (WAYLAND_PEN*)data;
+    pen->tool.sample.pressure = (f32)pressure / 65535.0f;
+    pen->tool.is_changed = true;
+}
+static void pen_handle_distance(void* data, struct zwp_tablet_tool_v2* tool, uint32_t distance) {}
+static void pen_handle_tilt(void* data, struct zwp_tablet_tool_v2* tool, wl_fixed_t x, wl_fixed_t y) {
+    WAYLAND_PEN* pen = (WAYLAND_PEN*)data;
+    pen->tool.sample.tilt = (Vector2){{{(f32)wl_fixed_to_double(x), (f32)wl_fixed_to_double(y)}}};
+    pen->tool.is_changed = true;
+}
+static void pen_handle_rotation(void* data, struct zwp_tablet_tool_v2* tool, wl_fixed_t degrees) {}
+static void pen_handle_slider(void* data, struct zwp_tablet_tool_v2* tool, int32_t position) {}
+static void pen_handle_wheel(void* data, struct zwp_tablet_tool_v2* tool, wl_fixed_t degrees, int32_t clicks) {}
+static void pen_handle_button(void* data, struct zwp_tablet_tool_v2* tool, uint32_t serial, uint32_t button, uint32_t state) {
+    WAYLAND_PEN* pen = (WAYLAND_PEN*)data;
+    pen->state->last_input_serial = serial;
+    tablet_tool_button(&pen->tool, button, state != 0);
+}
+static void pen_handle_frame(void* data, struct zwp_tablet_tool_v2* tool, uint32_t time) {
+    // Milliseconds of another clock than the engine's, cut to 32 bits: only how long ago it was counts.
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const u64 now_ms = (u64)now.tv_sec * 1000 + (u64)now.tv_nsec / 1000000;
+    f64 age = (f64)(i32)((u32)now_ms - time) * 0.001 + (f64)(now.tv_nsec % 1000000) * 0.000000001;
+    if (age < 0.0 || age > 1.0) age = 0.0;  // the compositor uses some other clock
+    tablet_tool_frame(&((WAYLAND_PEN*)data)->tool, platform_get_absolute_time() - age);
+}
+static const struct zwp_tablet_tool_v2_listener pen_listener = {
+    .type = pen_handle_type,
+    .hardware_serial = pen_handle_hardware_serial,
+    .hardware_id_wacom = pen_handle_hardware_id_wacom,
+    .capability = pen_handle_capability,
+    .done = pen_handle_done,
+    .removed = pen_handle_removed,
+    .proximity_in = pen_handle_proximity_in,
+    .proximity_out = pen_handle_proximity_out,
+    .down = pen_handle_down,
+    .up = pen_handle_up,
+    .motion = pen_handle_motion,
+    .pressure = pen_handle_pressure,
+    .distance = pen_handle_distance,
+    .tilt = pen_handle_tilt,
+    .rotation = pen_handle_rotation,
+    .slider = pen_handle_slider,
+    .wheel = pen_handle_wheel,
+    .button = pen_handle_button,
+    .frame = pen_handle_frame,
+};
+
+static void tablet_handle_name(void* data, struct zwp_tablet_v2* tablet, const char* name) {}
+static void tablet_handle_id(void* data, struct zwp_tablet_v2* tablet, uint32_t vendor, uint32_t product) {}
+static void tablet_handle_path(void* data, struct zwp_tablet_v2* tablet, const char* path) {}
+static void tablet_handle_done(void* data, struct zwp_tablet_v2* tablet) {}
+static void tablet_handle_removed(void* data, struct zwp_tablet_v2* tablet) {
+    // Compositors may keep the pens, for when it comes back.
+    for (WAYLAND_PEN* pen = ((WAYLAND_PLATFORM_STATE*)data)->pens; pen; pen = pen->next) {
+        if (pen->tablet != tablet) continue;
+        tablet_tool_lost(&pen->tool);
+        pen->tablet = 0;
+    }
+    zwp_tablet_v2_destroy(tablet);
+}
+static const struct zwp_tablet_v2_listener tablet_listener = {
+    .name = tablet_handle_name,
+    .id = tablet_handle_id,
+    .path = tablet_handle_path,
+    .done = tablet_handle_done,
+    .removed = tablet_handle_removed,
+};
+
+// The buttons on the tablet itself aren't used. Their groups are only freed at the end, a few bytes each time a tablet
+// is unplugged.
+static void pad_handle_group(void* data, struct zwp_tablet_pad_v2* pad, void* group) {}
+static void pad_handle_path(void* data, struct zwp_tablet_pad_v2* pad, const char* path) {}
+static void pad_handle_buttons(void* data, struct zwp_tablet_pad_v2* pad, uint32_t count) {}
+static void pad_handle_done(void* data, struct zwp_tablet_pad_v2* pad) {}
+static void pad_handle_button(void* data, struct zwp_tablet_pad_v2* pad, uint32_t time, uint32_t button, uint32_t state) {}
+static void pad_handle_enter(void* data, struct zwp_tablet_pad_v2* pad, uint32_t serial, struct zwp_tablet_v2* tablet, struct wl_surface* surface) {}
+static void pad_handle_leave(void* data, struct zwp_tablet_pad_v2* pad, uint32_t serial, struct wl_surface* surface) {}
+static void pad_handle_removed(void* data, struct zwp_tablet_pad_v2* pad) {
+    zwp_tablet_pad_v2_destroy(pad);
+}
+static const struct zwp_tablet_pad_v2_listener pad_listener = {
+    .group = pad_handle_group,
+    .path = pad_handle_path,
+    .buttons = pad_handle_buttons,
+    .done = pad_handle_done,
+    .button = pad_handle_button,
+    .enter = pad_handle_enter,
+    .leave = pad_handle_leave,
+    .removed = pad_handle_removed,
+};
+
+static void tablet_seat_handle_tablet(void* data, struct zwp_tablet_seat_v2* seat, struct zwp_tablet_v2* tablet) {
+    tablet_object_add_listener(tablet, &tablet_listener, data);
+}
+static void tablet_seat_handle_tool(void* data, struct zwp_tablet_seat_v2* seat, struct zwp_tablet_tool_v2* tool) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    WAYLAND_PEN* pen = calloc(1, sizeof(WAYLAND_PEN));
+    if (!pen) return;  // without a listener its events are dropped
+    pen->state = state;
+    pen->object = tool;
+    pen->next = state->pens;
+    state->pens = pen;
+    tablet_object_add_listener(tool, &pen_listener, pen);
+}
+static void tablet_seat_handle_pad(void* data, struct zwp_tablet_seat_v2* seat, struct zwp_tablet_pad_v2* pad) {
+    tablet_object_add_listener(pad, &pad_listener, data);
+}
+static const struct zwp_tablet_seat_v2_listener tablet_seat_listener = {
+    .tablet_added = tablet_seat_handle_tablet,
+    .tool_added = tablet_seat_handle_tool,
+    .pad_added = tablet_seat_handle_pad,
+};
+
+// Needs the seat and the protocol, which can come in any order.
+static void wayland_pens_create(WAYLAND_PLATFORM_STATE* state) {
+    if (state->tablet_seat || !state->seat || !state->tablet_manager) return;
+    state->tablet_seat = zwp_tablet_manager_v2_get_tablet_seat(state->tablet_manager, state->seat);
+    tablet_object_add_listener(state->tablet_seat, &tablet_seat_listener, state);
+}
+static void wayland_pens_destroy(WAYLAND_PLATFORM_STATE* state) {
+    while (state->pens) wayland_pen_destroy(state->pens);
+    zwp_tablet_seat_v2_destroy(state->tablet_seat);
+    zwp_tablet_manager_v2_destroy(state->tablet_manager);
+    state->tablet_seat = 0;
+    state->tablet_manager = 0;
+}
+//END Wayland pens
+
 // Seat capability handling
 static void seat_handle_capabilities(void* data, struct wl_seat* seat, uint32_t capabilities) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
@@ -2772,6 +2994,7 @@ static void registry_handle_global(void* data, struct wl_registry* registry, uin
         state->seat = wl_registry_bind(registry, id, &wl_seat_interface, seat_version);
         wl_seat_add_listener(state->seat, &seat_listener, state);
         wayland_text_input_create(state);
+        wayland_pens_create(state);
     } else if (strcmp(interface, zwp_text_input_manager_v3_interface.name) == 0) {
         state->text_input_manager = wl_registry_bind(registry, id, &zwp_text_input_manager_v3_interface, 1);
         wayland_text_input_create(state);
@@ -2784,6 +3007,9 @@ static void registry_handle_global(void* data, struct wl_registry* registry, uin
     } else if (strcmp(interface, zwp_pointer_gestures_v1_interface.name) == 0) {
         state->pointer_gestures = wl_registry_bind(registry, id, &zwp_pointer_gestures_v1_interface, 1);
         wayland_pinch_create(state);
+    } else if (strcmp(interface, zwp_tablet_manager_v2_interface.name) == 0) {
+        state->tablet_manager = wl_registry_bind(registry, id, &zwp_tablet_manager_v2_interface, 1);
+        wayland_pens_create(state);
     } else if (strcmp(interface, wp_viewporter_interface.name) == 0) {
         state->viewporter = wl_registry_bind(registry, id, &wp_viewporter_interface, 1);
     } else if (strcmp(interface, wp_fractional_scale_manager_v1_interface.name) == 0) {
@@ -2950,6 +3176,7 @@ void platform_wayland_system_shutdown(void* platform_state) {
     pointer_lock_object_destroy(state->pointer_constraints);
     pointer_lock_object_destroy(state->relative_pointer_manager);
     wayland_pinch_destroy(state);
+    wayland_pens_destroy(state);
     text_input_object_destroy(state->text_input);
     text_input_object_destroy(state->text_input_manager);
     text_input_pending_clear(state);

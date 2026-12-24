@@ -185,7 +185,88 @@ static u8 test_full_queue(void) {
     return true;
 }
 
+#if defined(YPLATFORM_LINUX)
+#include <linux/input-event-codes.h>
+#include <platform/linux/tablet_tool.h>
+
+static void tool_move(TABLET_TOOL* tool, f32 x, f32 y) {
+    tool->sample.position = (Vector2){{{x, y}}};
+    tool->has_position = tool->is_changed = true;
+}
+
+static u8 test_tablet_tool(void) {
+    INPUT_STATE* state = pen_begin();
+    INPUT_PEN_SAMPLE samples[8];
+    TABLET_TOOL tool = {.has_pressure = true};
+    tablet_tool_type(&tool, BTN_TOOL_PEN);
+
+    // It comes near without a place, which would move the mouse to the corner.
+    tool.is_near = tool.is_changed = true;
+    tablet_tool_frame(&tool, 1.0);
+    expect_should_be(0, input_pen_samples_get(samples, 8));
+
+    // Events of one frame make one sample, and only the buttons change without one.
+    tool_move(&tool, 10.5f, 20.0f);
+    tool.sample.tilt = (Vector2){{{30.0f, -15.0f}}};
+    tablet_tool_frame(&tool, 2.0);
+    tool.sample.is_down = tool.is_changed = true;
+    tool.sample.pressure = 0.5f;
+    tablet_tool_frame(&tool, 3.0);
+    tablet_tool_button(&tool, BTN_STYLUS, true);
+    tablet_tool_button(&tool, BTN_LEFT, true);
+    tablet_tool_frame(&tool, 4.0);
+    expect_to_be_true(input_is_button_pressed(BUTTON_LEFT));
+    expect_to_be_true(input_is_button_pressed(BUTTON_RIGHT));
+    expect_to_be_false(input_is_button_pressed(BUTTON_MIDDLE));
+    expect_should_be(2, input_pen_samples_get(samples, 8));
+    expect_to_be_false(samples[0].is_down);
+    expect_to_be_true(samples[1].is_down);
+    expect_float_to_be(10.5f, samples[1].position.x);
+    expect_float_to_be(0.5f, samples[1].pressure);
+    expect_float_to_be(-15.0f, samples[1].tilt.y);
+    expect_to_be_true(samples[1].timestamp == 3.0);
+
+    // Unplugged in the middle of the stroke.
+    tablet_tool_lost(&tool);
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+    expect_to_be_false(input_is_button_pressed(BUTTON_RIGHT));
+    expect_should_be(1, input_pen_samples_get(samples, 8));
+    expect_to_be_false(samples[0].is_down);
+
+    // An eraser without a pressure sensor, which lifts and leaves in the same frame.
+    TABLET_TOOL eraser = {.is_near = true};
+    tablet_tool_type(&eraser, BTN_TOOL_RUBBER);
+    tool_move(&eraser, 5, 5);
+    eraser.sample.is_down = true;
+    tablet_tool_frame(&eraser, 5.0);
+    // The other one going away doesn't end its stroke.
+    tablet_tool_lost(&tool);
+    expect_to_be_true(input_is_button_pressed(BUTTON_LEFT));
+    eraser.sample.is_down = false;
+    eraser.is_changed = eraser.is_leaving = true;
+    tablet_tool_frame(&eraser, 6.0);
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+    expect_to_be_false(eraser.is_near);
+    expect_should_be(2, input_pen_samples_get(samples, 8));
+    expect_to_be_true(samples[0].is_eraser);
+    expect_float_to_be(1.0f, samples[0].pressure);
+    expect_to_be_false(samples[1].is_down);
+
+    // A tablet's mouse is no pen.
+    TABLET_TOOL mouse = {.is_near = true};
+    tablet_tool_type(&mouse, BTN_TOOL_MOUSE);
+    tool_move(&mouse, 50, 50);
+    tablet_tool_frame(&mouse, 7.0);
+    expect_should_be(0, input_pen_samples_get(samples, 8));
+    input_state_destroy(state);
+    return true;
+}
+#endif
+
 void pen_register_tests(void) {
+#if defined(YPLATFORM_LINUX)
+    test_manager_register_test(test_tablet_tool, "Pen: Wayland's events become samples, also when it is unplugged");
+#endif
     test_manager_register_test(test_stroke, "Pen: a stroke moves and presses the mouse, with pressure, buttons and cancelling");
     test_manager_register_test(test_pen_and_palm, "Pen: takes the mouse from a finger until it lifts");
     test_manager_register_test(test_ui_pointers, "Pen: UIs see it as the mouse, and no palm");

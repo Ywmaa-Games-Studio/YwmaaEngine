@@ -440,7 +440,7 @@ Panels are UIs in the 3D world. They also work without a headset: on a PC or pho
 - The node graph is a pan/zoom container. Skip off-screen nodes, and draw all wires in one custom layer.
 
 ### Pen input
-- On web, Pointer Events bring pressure, tilt and `getCoalescedEvents()`, through a small JS listener. Android brings the same from its motion events; the other native platforms only make samples from the mouse so far, see [roadmap-input.md](roadmap-input.md).
+- On web, Pointer Events bring pressure, tilt and `getCoalescedEvents()`, through a small JS listener. Android brings the same from its motion events and Wayland from its tablet protocol; the other native platforms only make samples from the mouse so far, see [roadmap-input.md](roadmap-input.md).
 - Send brush input directly to the tool, with every sample and its timestamp. Don't reduce it to one position per UI frame.
 
 ### Idle rendering
@@ -653,7 +653,7 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### Notes on Current Implementation
 - **Multi-context safety:** Widget drag state (scrollbar, window) and the virtualised-list stack live inside `UI_CONTEXT` (no file-scope mutable statics).
 - **HTML z-index tiers & popups:** `UI_BOX_FLAG_POPUP` and `UI_BOX_FLAG_MODAL` are forwarded to `ui_dom.js` (`data-ui-popup`, `data-ui-modal`). Z-index order: non-clickable custom overlay `1`, floating nodes `10`, windows/panels `50`, popups `200`, modals `300`. Popups anchored to their parent or the window (`float_anchor`) go in the browser's top layer instead, above every tier.
-- **Native pen/tablet input roadmap:** `INPUT_PEN_SAMPLE` and `input_process_pen_sample()` are in place. Web uses Pointer Events with `getCoalescedEvents()`, Android its motion events with their history; the other native platforms synthesize full-pressure mouse samples. Their backends are steps in [roadmap-input.md](roadmap-input.md).
+- **Native pen/tablet input roadmap:** `INPUT_PEN_SAMPLE` and `input_process_pen_sample()` are in place. Web uses Pointer Events with `getCoalescedEvents()`, Android its motion events with their history, Wayland the tablet protocol; the other native platforms synthesize full-pressure mouse samples. Their backends are steps in [roadmap-input.md](roadmap-input.md).
 - **Stencil clipping (deferred):** Clipping currently uses axis-aligned scissor on both Vulkan and WebGPU because `renderpass.builtin.ui` has no depth/stencil attachment and neither backend exposes stencil state yet. M6 didn't need it: panels are cut to their rounded corners by alpha. It waits until something needs clips that aren't rectangles.
 - **Labels are IDs:** a button whose label changes ("Show" / "Hide") is another widget each time and loses its press and focus. `"text##key"` doesn't help, because the whole string is hashed. Use a fixed label, or a box with a fixed key and a text inside.
 - **Several instances:** what instances share, such as the glyph atlas, may only be thrown away when `UI_FRAME_INPUT.frame_index` changes. `draw_data_get` is valid until any instance of the plugin begins or ends a frame.

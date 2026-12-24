@@ -46,13 +46,14 @@ static void ywmaa_panel_build(TESTBED_GAME_STATE* state) {
     const char* tabs[3] = {"Widgets", "Graphics", "List"};
     ui_tabs("panel_tabs", &panels->tab, tabs, 3);
     if (panels->tab == 0) {
+        ui_scroll_begin("panel_widgets", 380.0f);
+        if (input_xr_active()) ui_switch("OpenXR layers", &panels->xr_layer);
         ui_paragraph("The same widgets as on the screen. A controller points with a ray, presses with the trigger and scrolls with the thumbstick.");
         char label[64];
         string_format(label, "Amount: %.2f", panels->amount);
         ui_label(label);
         ui_slider("panel_amount", &panels->amount, 0.0f, 1.0f);
         ui_switch("An option", &panels->option);
-        if (input_xr_active()) ui_switch("OpenXR layers", &panels->xr_layer);
         ui_text_input("panel_text", panels->text, sizeof(panels->text));
         ui_row_begin("panel_buttons");
         if (ui_button("Click")) panels->clicks++;
@@ -61,6 +62,7 @@ static void ywmaa_panel_build(TESTBED_GAME_STATE* state) {
         ui_row_end();
         string_format(label, "Clicked %u times", panels->clicks);
         ui_label(label);
+        ui_scroll_end();
     } else if (panels->tab == 1) {
         ui_scroll_begin("panel_graphics", 380.0f);
         game_graphics_settings_build(state);

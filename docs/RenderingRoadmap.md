@@ -334,8 +334,16 @@ Many separate cubes (`ReleaseFast`, `--no-vsync --load-scene`, 1280×720, Vulkan
 | RTX 3070 | 4,000 | 3.98 / 0.457 | **2.44 / 0.068** | 2.66 / 0.074 |
 | RADV Renoir | 1,000 | 5.94 / 0.506 | **5.57 / 0.216** | |
 | RADV Renoir | 4,000 | 8.52 / 0.906 | 7.34 / 0.251 | **6.51 / 0.238** |
+| Mali-G610 (2712×1220) | 401 (Sponza) | **40.74 / 0.660** | 41.29 / 0.634 | 42.35 / 0.575 |
+| Mali-G610 (2712×1220) | 1,000 | 38.11 / 0.983 | 40.46 / 0.830 | **35.93 / 1.095** |
+| Mali-G610 (2712×1220) | 4,000 | 72.77 / 10.333 | 73.77 / 2.489 | **67.50 / 2.544** |
 
-On WebGPU with 4,000 meshes (RTX 3070), CPU culling is much faster: 6.58 against 10.55 ms. The 1,000 limit has **not** been measured on Mali or Quest yet.
+On WebGPU with 4,000 meshes (RTX 3070), CPU culling is much faster: 6.58 against 10.55 ms. Mali-G610 confirms the 1,000 limit, but only together with Hi-Z, which is what the automatic mode uses. The limit has **not** been measured on Quest yet.
+
+**Findings on Mali-G610:**
+- Sponza dropped from `45.5` to `40.7 ms` (CPU culling, old and new app run on the same day).
+- With GPU culling, the shadow pass takes longer on the GPU (4,000 meshes: `11.9 → 21.6 ms`). A likely cause is the many draws that are switched off but still submitted; packing the visible ones together would avoid that.
+- WebGPU is much faster than Vulkan with 4,000 meshes: `43.9` against `67.5 ms` (single WebGPU run).
 
 The Sponza and cube tables below are from before this change and before the frame allocator fix, which made every frame about 2.5 ms shorter on the test laptop (Sponza, RTX 3070: `5.04 → 2.52 ms`).
 
@@ -363,8 +371,9 @@ On WebGPU, GPU culling still records one draw per mesh, so skipping CPU culling 
 
 ### Next Recommended Milestones
 - **Finish P5 checks:** Run the all-WGSL build on Quest 3S (Mali-G610 is done).
-- **WebGPU vs Vulkan on Mali:** Find out why WebGPU is still about 10% faster in Sponza.
-- **Mobile check of the 1,000 mesh limit:** Compare CPU and GPU culling with 400–4,000 meshes on Mali-G610 and Quest 3S. A live CPU vs GPU trial is only worth adding if devices turn out to disagree.
+- **WebGPU vs Vulkan on Mali:** Find out why WebGPU is still faster (about 8% in Sponza, 35% with 4,000 meshes). On Vulkan the frame time is close to CPU time plus GPU time, so check whether the two really run in parallel.
+- **Pack visible draws together on Vulkan:** Let the culling shader write only visible draws (`supports_draw_indirect_count`), so Mali doesn't have to process empty ones in the shadow pass.
+- **Quest check of the 1,000 mesh limit:** Compare CPU culling and GPU + Hi-Z with 400–4,000 meshes on Quest 3S.
 - **Mobile subpasses:** Merge tonemapping into one render pass with a subpass input. In a small test on Mali-G610 (`2608×1220`), it took about 25% less GPU time (`1.69 → 1.27 ms`) than two separate passes. Bloom reads neighboring pixels, so it needs its own pass.
 - **Modern Lighting & AA:** Clustered / Forward+ lighting, SSAO/GTAO, and FXAA/TAA.
 - **Quest OpenXR Follow-ups:** Per-pass stereo GPU timestamps, the cold-launch `IDLE` shutdown race, and the `yvar 'vsync'` lookup error on XR boot.

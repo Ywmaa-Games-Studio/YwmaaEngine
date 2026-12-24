@@ -7,6 +7,7 @@ Keyboard, text, mouse, touch, pen, gamepads and XR controllers. The code is in [
 | [input.h](../engine/src/input/input.h) | Reading input, feeding it from code, separate input states |
 | [keymap.h](../engine/src/input/keymap.h) | Keys bound to callbacks, in a stack |
 | [input_action.h](../engine/src/input/input_action.h) | Named actions with bindings that can be saved and changed |
+| [input_gesture.h](../engine/src/input/input_gesture.h) | Taps, drags and pinches, for one view |
 | [input_record.h](../engine/src/input/input_record.h) | Recording and replay |
 
 ## Reading input
@@ -156,7 +157,7 @@ platform_text_input_set(&request);
 - When a click moves the caret or the focus changes, insert the composition if it should stay, then call `platform_text_input_cancel`.
 - **Input methods**, for Chinese, Japanese and others, work on Android and on Linux with Wayland. The desktop's input method shows its suggestions at the caret given to `platform_text_input_set`. X11, Windows and macOS don't have them yet: there, characters come from the keys only.
 - To try one on Linux without installing it, run `nix-shell input_method.nix` and press Ctrl+Space in a text field: `nihao` and Space gives 你好.
-- The keyboard corrects earlier words with presses of the arrow keys and Backspace, so the field must handle those.
+- Android's keyboard corrects earlier words with presses of the arrow keys and Backspace, so the field must handle those.
 - `platform_keyboard_inset_get` is how much of the window's bottom the keyboard covers, and `EVENT_CODE_KEYBOARD_INSET` says when it changes.
 
 The Android side is [TextInput.java](../android/src/TextInput.java) and [platform_android_text.c](../engine/src/platform/android/platform_android_text.c).
@@ -200,7 +201,7 @@ input_gamepad_rumble(0, 0.5f, 0.2f, 0.3f);  // heavy motor, light motor, seconds
 3. The game updates and reads input.
 4. `input_update` runs hold bindings and ends the tick.
 
-The engine does this for its own input. With idle rendering, frames keep running while a held key, an XR session or a replay needs them.
+The engine does this for its own input. With idle rendering, frames keep running while input needs them: a key that repeats or has a hold binding, a held action, fingers on the screen, a gamepad in use, locked mouse movement, an XR session or a replay.
 
 ## Input from code
 
@@ -248,4 +249,4 @@ input_replay_start(&recording);      // keep the recording until it ends
 
 ## Not there yet
 
-Gamepads on Windows, macOS and Android, native pen tablets, and input methods on X11, Windows and macOS.
+Gamepads on Windows, macOS and Android, pens outside the web, and input methods on X11, Windows and macOS. The plan is in [roadmap-input.md](roadmap-input.md).

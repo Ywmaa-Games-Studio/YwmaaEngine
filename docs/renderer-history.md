@@ -453,4 +453,4 @@ VR takes longer now, because both eyes draw everything they should.
 - **Multi-draw is slower than single draws on Quest** (CPU culling, Sponza, one run each): 27.7 ms with `--no-mdi`, 26.2 with `--vulkan-legacy`. The reason is not known.
 - The boxes come from `--meshes=N`: a grid around the camera, one mesh per box. They are not the cubes from the older tables, so compare only within this table.
 
-**Checked:** 212 unit tests; validation on desktop in all modes and in VR with Monado; rebuild and backend swap without leaks; pictures of both eyes on the Quest with Hi-Z. **Not checked yet:** turning the head with the headset on.
+**Checked:** 212 unit tests; validation on desktop in all modes and in VR with Monado; rebuild and backend swap without leaks; pictures of both eyes on the Quest with Hi-Z. With the headset on and GPU + Hi-Z, nothing appears or disappears while turning the head, also at the edges. Edges do flicker a little, probably because there is no anti-aliasing yet.

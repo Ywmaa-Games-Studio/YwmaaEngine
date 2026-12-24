@@ -1,3 +1,4 @@
+#include "core/logger.h"
 #include "ui_widgets_internal.h"
 #include "ui_text_edit.h"
 #include "core/ystring.h"
@@ -80,20 +81,28 @@ UI_THEME ui_theme_default_light(void) {
     };
 }
 
-static UI_THEME g_theme;
+//START Theme
+static UI_THEME g_theme;  // the program's
 static b8 g_theme_initialized = false;
 static u32 g_theme_version = 1;
 
-static void theme_ensure(void) {
+typedef struct UI_THEME_ENTRY {
+    UI_THEME theme;
+    struct UI_THEME_ENTRY* next;
+} UI_THEME_ENTRY;
+
+static const UI_THEME* program_theme_get(void) {
     if (!g_theme_initialized) {
         g_theme = ui_theme_default_dark();
         g_theme_initialized = true;
     }
+    return &g_theme;
 }
 
 const UI_THEME* ui_theme_get(void) {
-    theme_ensure();
-    return &g_theme;
+    const UI_CONTEXT* context = ui_context_get_current();
+    if (!context || !context->theme_depth) return program_theme_get();
+    return context->theme_stack[(context->theme_depth < UI_MAX_THEMES ? context->theme_depth : UI_MAX_THEMES) - 1];
 }
 
 void ui_theme_set(const UI_THEME* theme) {
@@ -104,13 +113,56 @@ void ui_theme_set(const UI_THEME* theme) {
     if (ui_context_get_current()) ui_transition_rate_set(g_theme.transition_rate);
 }
 
+static b8 themes_equal(const UI_THEME* a, const UI_THEME* b) {
+    const u32* x = (const u32*)a;
+    const u32* y = (const u32*)b;
+    for (u32 i = 0; i < sizeof(UI_THEME) / sizeof(u32); ++i) {
+        if (x[i] != y[i]) return false;
+    }
+    return true;
+}
+
+void ui_theme_push(const UI_THEME* theme) {
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!context || !context->in_frame) {
+        PRINT_ERROR("UI: ui_theme_push outside of a frame.");
+        return;
+    }
+    const UI_THEME* pushed = ui_theme_get();  // if there is no room for a new one
+    if (context->theme_depth >= UI_MAX_THEMES) {
+        PRINT_ERROR("UI: more than %u themes pushed inside each other.", UI_MAX_THEMES);
+    } else if (theme) {
+        // Pushed for every row of a list, it is still copied only once.
+        UI_THEME_ENTRY* entry = context->themes;
+        while (entry && !themes_equal(&entry->theme, theme)) entry = entry->next;
+        if (!entry && (entry = ui_frame_allocate(sizeof(UI_THEME_ENTRY)))) {
+            entry->theme = *theme;
+            entry->next = context->themes;
+            context->themes = entry;
+        }
+        if (entry) pushed = &entry->theme;
+    }
+    if (context->theme_depth < UI_MAX_THEMES) context->theme_stack[context->theme_depth] = pushed;
+    context->theme_depth++;
+}
+
+void ui_theme_pop(void) {
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!context || !context->in_frame || !context->theme_depth) {
+        PRINT_ERROR("UI: ui_theme_pop without a matching ui_theme_push.");
+        return;
+    }
+    context->theme_depth--;
+}
+
 u32 ui_theme_version_get(void) {
     return g_theme_version;
 }
+//END Theme
 
 //START Containers
 UI_BOX* ui_panel_begin(const char* label, const UI_PANEL_CONFIG* config) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     if (ui_backend_resolve(config ? config->backend : UI_BACKEND_AUTO) == UI_BACKEND_HTML) {
         ui_html_scope_begin();  // false when nested: the panel stays in its parent's tree
     }
@@ -120,12 +172,12 @@ UI_BOX* ui_panel_begin(const char* label, const UI_PANEL_CONFIG* config) {
         return 0;
     }
     box->layout.axis = UI_AXIS_Y;
-    box->layout.gap = g_theme.gap;
-    box->layout.padding = UI_EDGES_ALL(g_theme.padding);
-    box->style.background = g_theme.panel_background;
-    box->style.border_color = g_theme.panel_border;
-    box->style.border_width = g_theme.border_width;
-    box->style.corner_radius = g_theme.corner_radius * 1.5f;
+    box->layout.gap = theme->gap;
+    box->layout.padding = UI_EDGES_ALL(theme->padding);
+    box->style.background = theme->panel_background;
+    box->style.border_color = theme->panel_border;
+    box->style.border_width = theme->border_width;
+    box->style.corner_radius = theme->corner_radius * 1.5f;
     return box;
 }
 
@@ -135,33 +187,33 @@ void ui_panel_end(void) {
 }
 
 UI_BOX* ui_column_begin(const char* label) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_BOX* box = ui_box_begin(label, 0);
     if (!box) return 0;
     box->layout.axis = UI_AXIS_Y;
-    box->layout.gap = g_theme.gap;
+    box->layout.gap = theme->gap;
     return box;
 }
 
 void ui_column_end(void) { ui_box_end(); }
 
 UI_BOX* ui_row_begin(const char* label) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_BOX* box = ui_box_begin(label, 0);
     if (!box) return 0;
     box->layout.axis = UI_AXIS_X;
-    box->layout.gap = g_theme.gap;
+    box->layout.gap = theme->gap;
     return box;
 }
 
 void ui_row_end(void) { ui_box_end(); }
 
 UI_BOX* ui_grid_begin(const char* label, const UI_SIZE* columns, u32 column_count) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_BOX* box = ui_box_begin(label, 0);
     if (!box) return 0;
     ui_box_columns_set(box, columns, column_count);
-    box->layout.gap = g_theme.gap;
+    box->layout.gap = theme->gap;
     box->size[UI_AXIS_X] = UI_GROW(1);
     return box;
 }
@@ -171,12 +223,12 @@ void ui_grid_end(void) { ui_box_end(); }
 
 //START Content
 static UI_BOX* text_box(const char* text) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_BOX* box = ui_box_make(0, 0);
     if (!box) return 0;
     box->role = UI_ROLE_TEXT;
-    box->style.text_color = g_theme.text;
-    box->style.font_size = g_theme.font_size;
+    box->style.text_color = theme->text;
+    box->style.font_size = theme->font_size;
     ui_box_text_set(box, text);
     return box;
 }
@@ -194,25 +246,25 @@ UI_BOX* ui_paragraph(const char* text) {
 }
 
 b8 ui_button(const char* label) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!box) return false;
     UI_SIGNAL signal = ui_box_signal(box);
     box->role = UI_ROLE_BUTTON;
-    box->layout.padding = (UI_EDGES){g_theme.padding, g_theme.padding * 0.5f, g_theme.padding, g_theme.padding * 0.5f};
-    Color background = ui_color_lerp(g_theme.button, g_theme.button_hot, box->hot_t);
-    box->style.background = ui_color_lerp(background, g_theme.button_active, box->active_t);
-    box->style.border_color = g_theme.button_border;
-    box->style.border_width = g_theme.border_width;
-    box->style.corner_radius = g_theme.corner_radius;
-    box->style.text_color = g_theme.button_text;
-    box->style.font_size = g_theme.font_size;
+    box->layout.padding = (UI_EDGES){theme->padding, theme->padding * 0.5f, theme->padding, theme->padding * 0.5f};
+    Color background = ui_color_lerp(theme->button, theme->button_hot, box->hot_t);
+    box->style.background = ui_color_lerp(background, theme->button_active, box->active_t);
+    box->style.border_color = theme->button_border;
+    box->style.border_width = theme->border_width;
+    box->style.corner_radius = theme->corner_radius;
+    box->style.text_color = theme->button_text;
+    box->style.font_size = theme->font_size;
     ui_box_text_set_n(box, label, ui_label_display_length(label));
     return signal.clicked;
 }
 //START Controls
 b8 ui_checkbox(const char* label, b8* value) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!box || !value) return false;
     UI_SIGNAL signal = ui_box_signal(box);
@@ -232,12 +284,12 @@ b8 ui_checkbox(const char* label, b8* value) {
     box->role = UI_ROLE_CHECKBOX;
     box->size[UI_AXIS_X] = UI_GROW(1);
     box->layout.padding = (UI_EDGES){0.0f, 2.0f, 0.0f, 2.0f};
-    box->style.background = g_theme.checkbox_bg;
-    box->style.border_color = *value ? g_theme.checkbox_check : g_theme.input_border;
-    box->style.border_width = g_theme.border_width;
-    box->style.corner_radius = g_theme.corner_radius * 0.5f;
-    box->style.text_color = g_theme.text;
-    box->style.font_size = g_theme.font_size;
+    box->style.background = theme->checkbox_bg;
+    box->style.border_color = *value ? theme->checkbox_check : theme->input_border;
+    box->style.border_width = theme->border_width;
+    box->style.corner_radius = theme->corner_radius * 0.5f;
+    box->style.text_color = theme->text;
+    box->style.font_size = theme->font_size;
     box->value.kind = UI_VALUE_CHECKED;
     box->value.checked = *value;
     ui_box_text_set_n(box, label, ui_label_display_length(label));
@@ -245,7 +297,7 @@ b8 ui_checkbox(const char* label, b8* value) {
 }
 
 b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_CONTEXT* context = ui_context_get_current();
     UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!context || !box || !value) return false;
@@ -295,9 +347,9 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
     *value = v;
     box->role = UI_ROLE_SLIDER;
     box->size[UI_AXIS_X] = UI_GROW(1);
-    box->style.background = g_theme.slider_track;
-    box->style.border_color = g_theme.slider_fill;
-    box->style.text_color = g_theme.slider_thumb;
+    box->style.background = theme->slider_track;
+    box->style.border_color = theme->slider_fill;
+    box->style.text_color = theme->slider_thumb;
     box->value.kind = UI_VALUE_RANGE;
     box->value.value = v;
     box->value.min = min;
@@ -309,7 +361,7 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
 f32 ui_height_below(f32 top) {
     const UI_BOX* root = ui_box_root();
     if (!root) return 0.0f;
-    f32 height = root->size[UI_AXIS_Y].value - root->layout.padding.top - root->layout.padding.bottom - (top > 0.0f ? top : 0.0f) - g_theme.gap;
+    f32 height = root->size[UI_AXIS_Y].value - root->layout.padding.top - root->layout.padding.bottom - (top > 0.0f ? top : 0.0f) - ui_theme_get()->gap;
     return height > UI_FIT_MIN_HEIGHT ? height : UI_FIT_MIN_HEIGHT;
 }
 
@@ -332,11 +384,11 @@ UI_BOX* ui_scroll_area_begin(const char* label, f32 width, f32 height) {
 }
 
 UI_BOX* ui_scroll_begin(const char* label, f32 height) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_BOX* box = ui_box_begin(label, UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
     if (!box) return 0;
     box->layout.axis = UI_AXIS_Y;
-    box->layout.gap = g_theme.gap * 0.5f;
+    box->layout.gap = theme->gap * 0.5f;
     box->layout.padding = (UI_EDGES){4.0f, 4.0f, 14.0f, 4.0f};
     box->size[UI_AXIS_X] = UI_GROW(1);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
@@ -364,7 +416,7 @@ void ui_scroll_to_bottom(UI_BOX* box) {
 
 //START Dropdown, tabs, tooltip, virtualised list
 UI_BOX* ui_dropdown_trigger(const char* shown, b8 is_open) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_BOX* trigger = ui_box_begin("##trigger", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!trigger) return 0;
     trigger->role = UI_ROLE_BUTTON;
@@ -374,25 +426,25 @@ UI_BOX* ui_dropdown_trigger(const char* shown, b8 is_open) {
     trigger->layout.axis = UI_AXIS_X;
     trigger->layout.cross_align = UI_ALIGN_CENTER;
     trigger->layout.gap = 6.0f;
-    trigger->layout.padding = (UI_EDGES){g_theme.padding * 0.75f, g_theme.padding * 0.45f, g_theme.padding * 0.75f, g_theme.padding * 0.45f};
-    Color bg = ui_color_lerp(g_theme.button, g_theme.button_hot, trigger->hot_t);
-    trigger->style.background = ui_color_lerp(bg, g_theme.button_active, trigger->active_t);
-    trigger->style.border_color = is_open ? g_theme.accent : g_theme.button_border;
-    trigger->style.border_width = g_theme.border_width;
-    trigger->style.corner_radius = g_theme.corner_radius;
-    UI_BOX* text = ui_part_text(shown, (u32)string_length(shown), g_theme.button_text, g_theme.font_size);
+    trigger->layout.padding = (UI_EDGES){theme->padding * 0.75f, theme->padding * 0.45f, theme->padding * 0.75f, theme->padding * 0.45f};
+    Color bg = ui_color_lerp(theme->button, theme->button_hot, trigger->hot_t);
+    trigger->style.background = ui_color_lerp(bg, theme->button_active, trigger->active_t);
+    trigger->style.border_color = is_open ? theme->accent : theme->button_border;
+    trigger->style.border_width = theme->border_width;
+    trigger->style.corner_radius = theme->corner_radius;
+    UI_BOX* text = ui_part_text(shown, (u32)string_length(shown), theme->button_text, theme->font_size);
     if (text) {
         text->size[UI_AXIS_X] = UI_GROW(1);
         text->style.text_max_lines = 1;
     }
-    if (is_open) ui_part_icon(UI_ICON_CHEVRON_UP, "^", g_theme.text_muted, g_theme.font_size);
-    else ui_part_icon(UI_ICON_CHEVRON_DOWN, "v", g_theme.text_muted, g_theme.font_size);
+    if (is_open) ui_part_icon(UI_ICON_CHEVRON_UP, "^", theme->text_muted, theme->font_size);
+    else ui_part_icon(UI_ICON_CHEVRON_DOWN, "v", theme->text_muted, theme->font_size);
     ui_box_end();
     return trigger;
 }
 
 b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 item_count) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_CONTEXT* context = ui_context_get_current();
     if (!context || !selected || !items || item_count == 0) return false;
     if (*selected < 0) *selected = 0;
@@ -440,11 +492,11 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
             item->aria_state = UI_ARIA_CAN_SELECT | ((i32)i == *selected ? UI_ARIA_SELECTED : 0);
             item->size[UI_AXIS_X] = UI_GROW(1);
             item->layout.padding = (UI_EDGES){8.0f, 5.0f, 8.0f, 5.0f};
-            Color ibg = (i32)i == *selected ? ui_selected_background() : ui_color_lerp((Color){{{0, 0, 0, 0}}}, g_theme.button_hot, item->hot_t);
+            Color ibg = (i32)i == *selected ? ui_selected_background() : ui_color_lerp((Color){{{0, 0, 0, 0}}}, theme->button_hot, item->hot_t);
             item->style.background = ibg;
-            item->style.corner_radius = g_theme.corner_radius * 0.6f;
-            item->style.text_color = g_theme.button_text;
-            item->style.font_size = g_theme.font_size;
+            item->style.corner_radius = theme->corner_radius * 0.6f;
+            item->style.text_color = theme->button_text;
+            item->style.font_size = theme->font_size;
             ui_box_text_set(item, items[i] ? items[i] : "");
             if (from_keyboard && (i32)i == *selected) {
                 ui_focus_move(item->id);
@@ -469,7 +521,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
 }
 
 b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 count) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     if (!active_tab || !labels || count == 0) return false;
     if (*active_tab < 0) *active_tab = 0;
     if ((u32)*active_tab >= count) *active_tab = (i32)count - 1;
@@ -495,14 +547,14 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
         tab->role = UI_ROLE_BUTTON;
         tab->aria = UI_ARIA_TAB;
         tab->aria_state = UI_ARIA_CAN_SELECT | (is_active ? UI_ARIA_SELECTED : 0);
-        tab->layout.padding = (UI_EDGES){g_theme.padding, g_theme.padding * 0.45f, g_theme.padding, g_theme.padding * 0.45f};
-        Color base = is_active ? g_theme.tab_active : g_theme.button;
-        tab->style.background = ui_color_lerp(ui_color_lerp(base, g_theme.button_hot, tab->hot_t), g_theme.button_active, tab->active_t);
-        tab->style.border_color = is_active ? g_theme.accent : g_theme.button_border;
-        tab->style.border_width = is_active ? 2.0f : g_theme.border_width;
-        tab->style.corner_radius = g_theme.corner_radius;
-        tab->style.text_color = is_active ? g_theme.button_text : g_theme.text_muted;
-        tab->style.font_size = g_theme.font_size;
+        tab->layout.padding = (UI_EDGES){theme->padding, theme->padding * 0.45f, theme->padding, theme->padding * 0.45f};
+        Color base = is_active ? theme->tab_active : theme->button;
+        tab->style.background = ui_color_lerp(ui_color_lerp(base, theme->button_hot, tab->hot_t), theme->button_active, tab->active_t);
+        tab->style.border_color = is_active ? theme->accent : theme->button_border;
+        tab->style.border_width = is_active ? 2.0f : theme->border_width;
+        tab->style.corner_radius = theme->corner_radius;
+        tab->style.text_color = is_active ? theme->button_text : theme->text_muted;
+        tab->style.font_size = theme->font_size;
         ui_box_text_set_n(tab, labels[i], ui_label_display_length(labels[i]));
         if (row_step && is_active) ui_focus_move(tab->id);
         if (sig.clicked && !is_active) {
@@ -522,12 +574,12 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
 }
 
 // A small text box next to the pointer, moved to stay inside the window.
-static void pointer_text(const char* label, const char* text) {
+static void pointer_text(const char* label, const char* text, const UI_THEME* theme) {
     UI_CONTEXT* context = ui_context_get_current();
     // Measured now rather than read from last frame, so it is placed right on its first frame.
     const f32 max_width = 320.0f, pad_x = 8.0f, pad_y = 5.0f;
-    f32 font_size = g_theme.font_size * 0.88f;
-    f32 inset_x = (pad_x + g_theme.border_width) * 2.0f, inset_y = (pad_y + g_theme.border_width) * 2.0f;
+    f32 font_size = theme->font_size * 0.88f;
+    f32 inset_x = (pad_x + theme->border_width) * 2.0f, inset_y = (pad_y + theme->border_width) * 2.0f;
     Vector2 pointer = context->pointer.position;
     f32 x = pointer.x + 12.0f, y = pointer.y + 16.0f;
     UI_BOX* root = ui_box_root();
@@ -545,28 +597,32 @@ static void pointer_text(const char* label, const char* text) {
     }
 
     u32 last_box = context->last_box;
+    ui_theme_push(theme);
     UI_BOX* tip = ui_overlay_begin(label);
-    if (!tip) return;
+    if (!tip) {
+        ui_theme_pop();
+        return;
+    }
     tip->layout.axis = UI_AXIS_Y;  // a column, so long text wraps at max_width
     tip->layout.float_offset = (Vector2){{{x, y}}};
     tip->layout.padding = (UI_EDGES){pad_x, pad_y, pad_x, pad_y};
     tip->size[UI_AXIS_X].max = max_width;
-    tip->style.background = g_theme.tooltip_bg;
-    tip->style.border_color = g_theme.panel_border;
-    tip->style.border_width = g_theme.border_width;
-    tip->style.corner_radius = g_theme.corner_radius * 0.7f;
-    tip->style.shadow = g_theme.popup_shadow;
+    tip->style.background = theme->tooltip_bg;
+    tip->style.border_color = theme->panel_border;
+    tip->style.border_width = theme->border_width;
+    tip->style.corner_radius = theme->corner_radius * 0.7f;
+    tip->style.shadow = theme->popup_shadow;
     UI_BOX* tip_text = ui_box_make(0, 0);
     tip_text->role = UI_ROLE_TEXT;
-    tip_text->style.text_color = g_theme.text;
+    tip_text->style.text_color = theme->text;
     tip_text->style.font_size = font_size;
     ui_box_text_set(tip_text, text);
     ui_overlay_end();
+    ui_theme_pop();
     context->last_box = last_box;
 }
 
 void ui_tooltip(const char* text) {
-    theme_ensure();
     UI_CONTEXT* context = ui_context_get_current();
     UI_BOX* target = ui_last_box();
     if (!context || !target || !text || !text[0]) return;
@@ -574,7 +630,7 @@ void ui_tooltip(const char* text) {
     if (ui_in_html_scope()) return;  // HTML renders native/DOM tooltip via OP_SET_TOOLTIP
     if (!ui_box_signal(target).hovered || context->dragging) return;
     if (ui_popup_is_open(context->boxes[target->parent].id)) return;  // an open dropdown's menu is there
-    pointer_text("##tooltip", text);
+    pointer_text("##tooltip", text, target->theme ? target->theme : program_theme_get());  // like the widget, also after ui_theme_pop
 }
 
 void ui_accessible_name(const char* name) {
@@ -588,9 +644,10 @@ void ui_accessible_name(const char* name) {
 }
 
 void ui_drag_preview(void) {
-    theme_ensure();
     const UI_DRAG_PAYLOAD* payload = ui_drag_active();
-    if (payload && payload->preview[0]) pointer_text("##drag_preview", payload->preview);
+    if (!payload || !payload->preview[0]) return;
+    const UI_CONTEXT* context = ui_context_get_current();
+    pointer_text("##drag_preview", payload->preview, context->has_drag_theme ? &context->drag_theme : program_theme_get());
 }
 
 UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height, f32 viewport_height) {
@@ -726,7 +783,6 @@ void ui_list_end(void) {
 
 //START Image, tree item, window
 UI_BOX* ui_image(const char* label, UI_TEXTURE texture, const char* image_source, f32 width, f32 height) {
-    theme_ensure();
     UI_BOX* box = ui_box_make(label, 0);
     if (!box) return 0;
     box->role = UI_ROLE_IMAGE;
@@ -750,13 +806,13 @@ static u32 tree_level_get(void) {
 }
 
 b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     const u32 level = tree_level_get();
     UI_BOX* container = ui_box_begin(label, 0);
     if (!container) return false;
     if (!level) container->aria = UI_ARIA_TREE;  // each item outside of others is one
     container->layout.axis = UI_AXIS_Y;
-    container->layout.gap = g_theme.gap * 0.25f;
+    container->layout.gap = theme->gap * 0.25f;
     container->size[UI_AXIS_X] = UI_GROW(1);
 
     b8 open = !is_leaf && expanded && *expanded;
@@ -776,12 +832,12 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
     header->aria_index = level + 1;
     header->size[UI_AXIS_X] = UI_GROW(1);
     header->layout.padding = (UI_EDGES){6.0f, 3.0f, 6.0f, 3.0f};
-    if (is_leaf) header->layout.padding.left += g_theme.font_size * 1.27f;  // where the text after an arrow starts
-    Color hbg = ui_color_lerp((Color){{{0.0f, 0.0f, 0.0f, 0.0f}}}, g_theme.button_hot, header->hot_t);
-    header->style.background = ui_color_lerp(hbg, g_theme.button_active, header->active_t);
-    header->style.corner_radius = g_theme.corner_radius * 0.5f;
-    header->style.text_color = g_theme.text;
-    header->style.font_size = g_theme.font_size;
+    if (is_leaf) header->layout.padding.left += theme->font_size * 1.27f;  // where the text after an arrow starts
+    Color hbg = ui_color_lerp((Color){{{0.0f, 0.0f, 0.0f, 0.0f}}}, theme->button_hot, header->hot_t);
+    header->style.background = ui_color_lerp(hbg, theme->button_active, header->active_t);
+    header->style.corner_radius = theme->corner_radius * 0.5f;
+    header->style.text_color = theme->text;
+    header->style.font_size = theme->font_size;
     ui_box_text_set(header, row_text);
     header->aria_label = header->text ? header->text + plen : 0;  // without the arrow
     if (!level) container->aria_label = header->aria_label;
@@ -803,7 +859,7 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
             children->aria = UI_ARIA_TREE_GROUP;
             children->aria_index = level + 1;
             children->layout.axis = UI_AXIS_Y;
-            children->layout.gap = g_theme.gap * 0.25f;
+            children->layout.gap = theme->gap * 0.25f;
             children->layout.padding = (UI_EDGES){18.0f, 2.0f, 0.0f, 2.0f};
             children->size[UI_AXIS_X] = UI_GROW(1);
         }
@@ -821,7 +877,7 @@ void ui_tree_item_end(void) {
 
 //START Modals
 b8 ui_modal_begin(const char* title, b8* open) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     if (!open || !*open) {
         return false;
     }
@@ -848,14 +904,14 @@ b8 ui_modal_begin(const char* title, b8* open) {
     dialog->aria = UI_ARIA_DIALOG;
     dialog->aria_state = UI_ARIA_MODAL;
     dialog->layout.axis = UI_AXIS_Y;
-    dialog->layout.gap = g_theme.gap;
-    dialog->layout.padding = UI_EDGES_ALL(g_theme.padding);
+    dialog->layout.gap = theme->gap;
+    dialog->layout.padding = UI_EDGES_ALL(theme->padding);
     dialog->size[UI_AXIS_X] = UI_FIXED(380.0f);
-    dialog->style.background = g_theme.panel_background;
-    dialog->style.border_color = g_theme.panel_border;
-    dialog->style.border_width = g_theme.border_width;
-    dialog->style.corner_radius = g_theme.corner_radius * 1.5f;
-    dialog->style.shadow = g_theme.window_shadow;
+    dialog->style.background = theme->panel_background;
+    dialog->style.border_color = theme->panel_border;
+    dialog->style.border_width = theme->border_width;
+    dialog->style.corner_radius = theme->corner_radius * 1.5f;
+    dialog->style.shadow = theme->window_shadow;
 
     UI_BOX* header = ui_box_begin("##modal_header", 0);
     header->layout.axis = UI_AXIS_X;
@@ -864,18 +920,18 @@ b8 ui_modal_begin(const char* title, b8* open) {
     UI_BOX* tbox = ui_box_make(0, 0);
     tbox->role = UI_ROLE_TEXT;
     tbox->size[UI_AXIS_X] = UI_GROW(1);
-    tbox->style.text_color = g_theme.text;
-    tbox->style.font_size = g_theme.font_size * 1.15f;
+    tbox->style.text_color = theme->text;
+    tbox->style.font_size = theme->font_size * 1.15f;
     ui_box_text_set_n(tbox, title, ui_label_display_length(title));
     dialog->aria_label = tbox->text;
     UI_BOX* close_btn = ui_box_make("##modal_close", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     UI_SIGNAL csig = ui_box_signal(close_btn);
     close_btn->role = UI_ROLE_BUTTON;
     close_btn->layout.padding = (UI_EDGES){8.0f, 2.0f, 8.0f, 2.0f};
-    close_btn->style.background = ui_color_lerp(g_theme.button, g_theme.button_hot, close_btn->hot_t);
-    close_btn->style.corner_radius = g_theme.corner_radius * 0.6f;
-    close_btn->style.text_color = g_theme.button_text;
-    close_btn->style.font_size = g_theme.font_size * 0.9f;
+    close_btn->style.background = ui_color_lerp(theme->button, theme->button_hot, close_btn->hot_t);
+    close_btn->style.corner_radius = theme->corner_radius * 0.6f;
+    close_btn->style.text_color = theme->button_text;
+    close_btn->style.font_size = theme->font_size * 0.9f;
     ui_box_text_set(close_btn, ui_icon(UI_ICON_X, "x"));
     close_btn->aria_label = "Close";
     ui_box_end();  // header
@@ -896,16 +952,16 @@ void ui_modal_end(void) {
 
 //START Custom canvas
 UI_BOX* ui_custom_canvas(const char* label, const char* accessible_label, f32 width, f32 height, const UI_PAINT_LIST* paint) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_CLIP);
     if (!box) return 0;
     box->role = UI_ROLE_CUSTOM;
     box->size[UI_AXIS_X] = width > 0.0f ? UI_FIXED(width) : UI_GROW(1);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_FIXED(160.0f);
-    box->style.background = g_theme.input;
-    box->style.border_color = g_theme.input_border;
-    box->style.border_width = g_theme.border_width;
-    box->style.corner_radius = g_theme.corner_radius * 0.5f;
+    box->style.background = theme->input;
+    box->style.border_color = theme->input_border;
+    box->style.border_width = theme->border_width;
+    box->style.corner_radius = theme->corner_radius * 0.5f;
     box->paint = paint;
     if (accessible_label) {
         box->aria_label = accessible_label;
@@ -939,7 +995,7 @@ b8 ui_custom_pointer(const UI_BOX* box, Vector2* out_local_pos, b8* out_down, b8
 
 //START Viewport
 UI_RECT ui_viewport(const char* label, UI_TEXTURE texture, f32 width, f32 height) {
-    theme_ensure();
+    const UI_THEME* theme = ui_theme_get();
     UI_BOX* box = ui_box_make(label, 0);
     if (!box) return (UI_RECT){0};
     box->role = UI_ROLE_VIEWPORT;
@@ -947,8 +1003,8 @@ UI_RECT ui_viewport(const char* label, UI_TEXTURE texture, f32 width, f32 height
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
     box->style.texture = texture;
     box->style.image_uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
-    box->style.border_width = g_theme.border_width;
-    box->style.border_color = g_theme.panel_border;
+    box->style.border_width = theme->border_width;
+    box->style.border_color = theme->panel_border;
     return box->rect;
 }
 //END Viewport

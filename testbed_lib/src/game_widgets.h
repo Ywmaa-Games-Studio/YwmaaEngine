@@ -34,6 +34,13 @@ typedef struct GAME_WIDGETS_STATE {
     i32 messages;
     b8 dialog_open;
     //END Layout
+    //START Style
+    i32 themed_choice[2];
+    char themed_text[2][64];
+    b8 themed_check[2];
+    f32 opacity;
+    i32 faded_choice;
+    //END Style
 } GAME_WIDGETS_STATE;
 
 void game_widgets_build(GAME_WIDGETS_STATE* state);

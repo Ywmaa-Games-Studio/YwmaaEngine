@@ -225,6 +225,46 @@ typedef enum E_UI_GRADIENT {
     UI_GRADIENT_DOWN_RIGHT  // from corner to corner; the other two corners are halfway
 } E_UI_GRADIENT;
 
+//START Theme
+// See ui_theme_set and ui_theme_push. Only 4-byte fields, so it can be compared and hashed.
+typedef struct UI_THEME {
+    Color panel_background;
+    Color panel_border;
+    Color text;
+    Color text_muted;
+    Color accent;
+    Color accent_hot;
+    Color accent_active;
+    Color button;
+    Color button_hot;
+    Color button_active;
+    Color button_text;
+    Color button_border;
+    Color input;               // text input background
+    Color input_border;
+    Color input_border_focus;  // while it has keyboard focus
+    Color checkbox_bg;
+    Color checkbox_check;
+    Color slider_track;
+    Color slider_fill;
+    Color slider_thumb;
+    Color scrollbar_track;
+    Color scrollbar_thumb;
+    Color tab_active;
+    Color tooltip_bg;
+    Color window_title_bg;
+    Color focus_ring;
+    f32 font_size;
+    f32 padding;
+    f32 gap;
+    f32 corner_radius;
+    f32 border_width;
+    UI_SHADOW popup_shadow;    // menus, dropdowns, tooltips and toasts
+    UI_SHADOW window_shadow;   // windows and modals
+    f32 transition_rate;       // hover/press/focus animation speed per second
+} UI_THEME;
+//END Theme
+
 typedef struct UI_STYLE {
     Color background;
     Color background_end;  // with a gradient; see ui_box_gradient_set
@@ -235,6 +275,7 @@ typedef struct UI_STYLE {
     f32 border_width;  // all sides; takes layout space (box-sizing: border-box)
     f32 corner_radius;
     f32 font_size;
+    f32 transparency;    // of the box with everything in it, 0: none, 1: can't be seen. See ui_box_opacity_set
     u32 font;            // 0: the default font; see ui_system_font_add
     u32 text_align;      // E_UI_TEXT_ALIGN
     u32 text_max_lines;  // 0: all. What doesn't fit is replaced by an ellipsis
@@ -291,6 +332,8 @@ typedef struct UI_BOX {
     u32 aria_count;   // rows of a table, or what progress ends at
     const struct UI_PAINT_LIST* paint;  // frame memory paint commands for UI_ROLE_CUSTOM
     UI_VALUE value;       // widget value state (checkbox/slider) for HTML diffing
+    const UI_THEME* theme;  // frame memory: the one pushed when the box was made. 0: the program's
+    f32 transition_rate;    // of that theme; 0: the context's
     //END Set every frame by the code building the UI
 
     //START Layout scratch, valid after the frame's layout
@@ -298,6 +341,7 @@ typedef struct UI_BOX {
     f32 size_final[2];   // resolved size
     f32 text_height;     // text wrapped at its final width
     f32 content_size[2]; // extent of the children (main axis sum, cross axis max; for a grid all columns and rows), for scrolling
+    f32 opacity;         // its own and that of all boxes it is in; only for what the engine draws
     b8 grow_frozen;      // GROW distribution: size settled at a min/max
     //END Layout scratch
 

@@ -195,6 +195,12 @@ static b8 is_same_text(const char* a, const char* b) {
     return *a == *b;
 }
 
+// Toasts are built at the end of the frame, and look like the place that asked for them.
+static void toast_theme_set(const UI_CONTEXT* context, UI_TOAST* toast) {
+    toast->has_theme = context->theme_depth > 0;
+    if (toast->has_theme) toast->theme = *ui_theme_get();
+}
+
 void ui_toast(E_UI_TOAST kind, const char* text, f32 seconds) {
     UI_CONTEXT* context = ui_context_get_current();
     if (!context || !text) return;
@@ -211,6 +217,7 @@ void ui_toast(E_UI_TOAST kind, const char* text, f32 seconds) {
     UI_TOAST* last = context->toast_count ? &context->toasts[context->toast_count - 1] : 0;
     if (last && last->kind == (u32)kind && is_same_text(last->text, cut)) {
         last->end = context->time + seconds;
+        toast_theme_set(context, last);
         return;
     }
     if (context->toast_count == UI_MAX_TOASTS) {
@@ -219,6 +226,7 @@ void ui_toast(E_UI_TOAST kind, const char* text, f32 seconds) {
     }
     UI_TOAST* toast = &context->toasts[context->toast_count++];
     *toast = (UI_TOAST){.number = ++context->toast_number, .kind = (u32)kind, .start = context->time, .end = context->time + seconds};
+    toast_theme_set(context, toast);
     for (u32 i = 0; i <= length; ++i) toast->text[i] = cut[i];
 }
 
@@ -239,17 +247,16 @@ static b8 toast_build(const UI_TOAST* toast, f32 alpha, f32 width) {
     box->layout.cross_align = UI_ALIGN_CENTER;
     box->layout.padding = UI_EDGES_ALL(theme->padding);
     box->size[UI_AXIS_X] = UI_FIXED(width);
-    Color background = ui_color_lerp(theme->tooltip_bg, theme->button_hot, box->hot_t * 0.5f);
-    box->style.background = ui_color_fade(background, alpha);
-    box->style.border_color = ui_color_fade(colors[kind], alpha);
+    ui_box_opacity_set(box, alpha);
+    box->style.background = ui_color_lerp(theme->tooltip_bg, theme->button_hot, box->hot_t * 0.5f);
+    box->style.border_color = colors[kind];
     box->style.border_width = theme->border_width;
     box->style.corner_radius = theme->corner_radius;
     box->style.shadow = theme->popup_shadow;
-    box->style.shadow.color = ui_color_fade(theme->popup_shadow.color, alpha);
-    ui_part_icon(icons[kind], letters[kind], ui_color_fade(colors[kind], alpha), theme->font_size * 1.1f);
-    UI_BOX* text = ui_part_text(toast->text, (u32)string_length(toast->text), ui_color_fade(theme->button_text, alpha), theme->font_size * 0.95f);
+    ui_part_icon(icons[kind], letters[kind], colors[kind], theme->font_size * 1.1f);
+    UI_BOX* text = ui_part_text(toast->text, (u32)string_length(toast->text), theme->button_text, theme->font_size * 0.95f);
     if (text) text->size[UI_AXIS_X] = UI_GROW(1);
-    ui_part_icon(UI_ICON_X, "x", ui_color_fade(theme->text_muted, alpha), theme->font_size * 0.9f);
+    ui_part_icon(UI_ICON_X, "x", theme->text_muted, theme->font_size * 0.9f);
     ui_box_end();
     return ui_box_signal(box).clicked;
 }
@@ -281,7 +288,9 @@ void ui_toasts_build(void) {
             f32 alpha = ui_clamp((age < left ? age : left) / TOAST_FADE, 0.0f, 1.0f);
             ui_redraw_after(age < TOAST_FADE || left < TOAST_FADE ? 0.0f : left - TOAST_FADE);
             ui_push_id_u64(toast->number);
+            if (toast->has_theme) ui_theme_push(&toast->theme);
             if (toast_build(toast, alpha, room < 340.0f ? room : 340.0f)) toast->end = context->time;
+            if (toast->has_theme) ui_theme_pop();
             ui_pop_id();
         }
         ui_box_end();

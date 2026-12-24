@@ -26,6 +26,7 @@
 
 #define UI_MAX_DEPTH 64
 #define UI_MAX_ID_STACK 128
+#define UI_MAX_THEMES 16  // pushed inside each other
 
 #define UI_CARET_BLINK_PERIOD 1.0f  // seconds: shown for the first half
 #define UI_FRAME_DELAY_NONE 1.0e30f
@@ -126,6 +127,8 @@ typedef struct UI_TOAST {
     u64 number;
     u32 kind;  // E_UI_TOAST
     f64 start, end;  // UI_CONTEXT.time
+    b8 has_theme;    // false: the program's
+    UI_THEME theme;
     char text[UI_MAX_TOAST_TEXT];
 } UI_TOAST;
 
@@ -178,6 +181,10 @@ typedef struct UI_CONTEXT {
 
     u32 duplicate_id_count;  // this frame
 
+    const UI_THEME* theme_stack[UI_MAX_THEMES];
+    u32 theme_depth;  // may be more than UI_MAX_THEMES: those are counted, but not used
+    struct UI_THEME_ENTRY* themes;  // all pushed this frame, frame memory
+
     //START Interaction, from hit-testing last frame's layout in ui_begin_frame
     UI_INPUT input;
     UI_POINTER pointer;    // the one of input.pointers that works the UI
@@ -216,7 +223,7 @@ typedef struct UI_CONTEXT {
     b8 press_started;  // the pointer went down this frame
     b8 wants_pointer;  // the pointer is over UI, or dragging from it
     b8 animating;      // a hover, press or focus transition is running
-    f32 animation_step;  // how far they go this frame, 0..1
+    f32 animation_delta; // seconds they go on this frame
     f32 redraw_after;  // seconds; asked for with ui_redraw_after this frame
     b8 has_icons;      // there is a font for ui_icons.h
     b8 external_wants_pointer;  // pointer is over a backend-owned UI surface (e.g., HTML)
@@ -256,6 +263,8 @@ typedef struct UI_CONTEXT {
     UI_ID drag_source_id;
     UI_ID drag_candidate_id;
     UI_DRAG_PAYLOAD drag_payload;
+    b8 has_drag_theme;     // the preview looks like the source
+    UI_THEME drag_theme;
     Vector2 drag_start_pos;
     b8 drop_occurred;
     u32 dropped_type;
@@ -407,6 +416,9 @@ YAPI void ui_box_gradient_set(UI_BOX* box, E_UI_GRADIENT gradient, Color from, C
 // Whether the backends draw what the style says. Checkboxes and sliders use their colors for their parts.
 YAPI b8 ui_box_has_gradient(const UI_BOX* box);
 YAPI b8 ui_box_has_shadow(const UI_BOX* box);
+// 0..1: fades a box with everything in it, also the popups opened from it. It still takes space and input. The engine
+// fades every color, so where boxes in it overlap, the lower one shows through. Browsers fade the finished picture.
+YAPI void ui_box_opacity_set(UI_BOX* box, f32 opacity);
 // Zeroed memory for this frame, aligned for any type. 0 if there is no room.
 YAPI void* ui_frame_allocate(u64 size);
 // Seconds until the UI looks different without any input: 0 while something animates, the time to the

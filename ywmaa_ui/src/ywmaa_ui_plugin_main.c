@@ -485,7 +485,7 @@ static void plugin_frame_end(UI_PLUGIN* self) {
     draw_config.viewport_width = state->width;
     draw_config.viewport_height = state->height;
     draw_config.scale = state->scale;
-    draw_config.focus_ring_color = ui_theme_get()->focus_ring;
+    draw_config.theme = ui_theme_get();
     ui_draw_build(&state->context, &draw_config, &shared.draw_list);
     if (ui_fonts_frame_end(shared.fonts)) shared.host->redraw_request(0.0f);
 

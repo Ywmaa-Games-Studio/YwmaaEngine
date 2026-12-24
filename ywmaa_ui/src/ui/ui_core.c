@@ -152,6 +152,13 @@ void ui_context_set_current(UI_CONTEXT* context) { g_ui_context = context; }
 UI_CONTEXT* ui_context_get_current(void) { return g_ui_context; }
 //END Context
 
+// How far a box's animations go this frame, 0..1.
+static f32 animation_step_get(const UI_CONTEXT* context, const UI_BOX* box) {
+    f32 rate = box->transition_rate > 0.0f ? box->transition_rate : context->transition_rate > 0.0f ? context->transition_rate : UI_ANIMATION_RATE;
+    f32 step = context->animation_delta * rate;
+    return step > 1.0f ? 1.0f : step;
+}
+
 // Moves value towards target. False once it is there.
 static b8 animate(f32* value, f32 target, f32 step) {
     if (*value == target) return false;
@@ -258,6 +265,10 @@ static UI_BOX* box_touch(UI_CONTEXT* context, const char* label, u32 flags, u32*
     box->flags = flags;
     box->last_frame_touched = context->frame_index;
     if (label) box->label = frame_string_copy(context, label, 0);
+    if (context->theme_depth) {
+        box->theme = context->theme_stack[(context->theme_depth < UI_MAX_THEMES ? context->theme_depth : UI_MAX_THEMES) - 1];
+        box->transition_rate = box->theme->transition_rate;
+    }
 
     u32 parent_index = current_parent(context);
     if (parent_index != UI_INDEX_NONE) {
@@ -391,6 +402,10 @@ b8 ui_box_has_shadow(const UI_BOX* box) {
     return box->style.shadow.color.a > 0.0f && box->role != UI_ROLE_CHECKBOX && box->role != UI_ROLE_SLIDER;
 }
 
+void ui_box_opacity_set(UI_BOX* box, f32 opacity) {
+    if (box) box->style.transparency = opacity >= 1.0f ? 0.0f : opacity > 0.0f ? 1.0f - opacity : 1.0f;
+}
+
 void ui_redraw_after(f32 seconds) {
     UI_CONTEXT* context = g_ui_context;
     if (context && seconds < context->redraw_after) context->redraw_after = seconds > 0.0f ? seconds : 0.0f;
@@ -408,7 +423,7 @@ f32 ui_box_animate(UI_BOX* box, f32 target) {
     if (!context || !box) return target;
     if (!box->has_value_t) box->value_t = target;
     box->has_value_t = true;
-    context->animating |= animate(&box->value_t, target, context->animation_step);
+    context->animating |= animate(&box->value_t, target, animation_step_get(context, box));
     return box->value_t;
 }
 
@@ -955,16 +970,14 @@ static void interaction_update(UI_CONTEXT* context) {
     context->wants_pointer = top != UI_INDEX_NONE || context->active_id != UI_ID_NONE;
 
     // Hover, press, and focus animations.
-    f32 rate = context->transition_rate > 0.0f ? context->transition_rate : UI_ANIMATION_RATE;
     // The first frame after idle rendering slept has a long delta: don't jump to the end.
-    f32 step = (input->delta_time < UI_ANIMATION_MAX_DELTA ? input->delta_time : UI_ANIMATION_MAX_DELTA) * rate;
-    step = step > 1.0f ? 1.0f : step;
+    context->animation_delta = input->delta_time < UI_ANIMATION_MAX_DELTA ? input->delta_time : UI_ANIMATION_MAX_DELTA;
     context->animating = context->fling_id != UI_ID_NONE;
-    context->animation_step = step;
     context->redraw_after = UI_FRAME_DELAY_NONE;
     for (u32 i = 1; i < context->box_capacity; ++i) {
         UI_BOX* box = &context->boxes[i];
         if (box->id == UI_ID_NONE) continue;
+        const f32 step = animation_step_get(context, box);
         if (box->flags & UI_BOX_FLAG_CLICKABLE) {
             f32 hot = box->id == context->hot_id ? 1.0f : 0.0f;
             f32 active = box->id == context->active_id ? 1.0f : 0.0f;
@@ -995,6 +1008,8 @@ static UI_RECT float_clip(const UI_CONTEXT* context, const UI_BOX* box, UI_RECT 
 static void draw_order_visit(UI_CONTEXT* context, u32 index, UI_RECT clip) {
     UI_BOX* box = &context->boxes[index];
     context->draw_order[context->draw_order_count++] = (UI_DRAW_ITEM){index, clip};
+    // Boxes come after the one they are in, wherever they float.
+    box->opacity = (box->parent != UI_INDEX_NONE ? context->boxes[box->parent].opacity : 1.0f) * (1.0f - box->style.transparency);
     clip = child_clip(box, clip);
     for (u32 c = box->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
         if (!(context->boxes[c].flags & UI_BOX_FLAG_FLOATING)) draw_order_visit(context, c, clip);
@@ -1361,6 +1376,8 @@ b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* 
         if (dx + dy >= 4.0f) {
             context->dragging = true;
             context->drag_source_id = box->id;
+            context->has_drag_theme = box->theme && box->last_frame_touched == context->frame_index;
+            if (context->has_drag_theme) context->drag_theme = *box->theme;
             yzero_memory(&context->drag_payload, sizeof(UI_DRAG_PAYLOAD));
             context->drag_payload.type = payload_type;
             context->drag_payload.id = item_id;
@@ -2257,6 +2274,8 @@ void ui_begin_frame(f32 width, f32 height) {
     linear_allocator_free_all(&context->frame_memory);
     context->frame_index++;
     context->in_frame = true;
+    context->theme_depth = 0;
+    context->themes = 0;
     context->parent_depth = 0;
     context->id_depth = 0;
     context->duplicate_id_count = 0;
@@ -2353,6 +2372,8 @@ void ui_end_frame(void) {
     if (context->parent_depth != 1) {
         PRINT_ERROR("UI: %u ui_box_begin without ui_box_end this frame.", context->parent_depth - 1);
     }
+    if (context->theme_depth) PRINT_ERROR("UI: %u ui_theme_push without ui_theme_pop this frame.", context->theme_depth);
+    context->theme_depth = 0;
     context->parent_depth = 0;
     context->id_depth = 0;
     context->in_frame = false;

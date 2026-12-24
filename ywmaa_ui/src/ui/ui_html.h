@@ -25,7 +25,7 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_SET_TEXT,    // handle, string
     UI_HTML_OP_SET_STYLE,   // handle, string: CSS declarations for the element's style attribute
     UI_HTML_OP_SET_FLAGS,   // handle, flags (E_UI_BOX_FLAGS and UI_HTML_FLAG_TABS), and a floating box's anchor and sides, see UI_HTML_FLAGS_ANCHOR_SHIFT
-    UI_HTML_OP_SET_THEME,   // handle (0), string: CSS custom properties for #ui-root
+    UI_HTML_OP_SET_THEME,   // handle, string: CSS custom properties. 0 is #ui-root; others are for a box with its own theme, empty: no longer
     UI_HTML_OP_SET_CHECKED, // handle, u32 (0 or 1)
     UI_HTML_OP_SET_RANGE,   // handle, f32 value, f32 min, f32 max (bit-cast to u32)
     UI_HTML_OP_SET_SCROLL,  // handle, f32 x, f32 y (bit-cast to u32)
@@ -81,6 +81,7 @@ typedef struct UI_HTML_NODE {
     u64 value_hash;
     u64 runs_hash;
     u64 aria_hash;
+    u64 theme_hash;    // 0: like the element it is in
     u32 flags;
     u32 seen_frame;    // diff number this node was last visited in
     b8 live;           // the element exists

@@ -558,8 +558,40 @@ static void aria_diff(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 index
 }
 //END Accessibility
 
+//START Theme
+static void theme_send(UI_HTML_STATE* state, u32 handle, const UI_THEME* t) {
+    char vars[UI_HTML_CSS_CAPACITY];
+    CSS_WRITER w = {vars, 0, sizeof(vars)};
+    css_color(&w, "--ui-panel-bg", t->panel_background);
+    css_color(&w, "--ui-panel-border", t->panel_border);
+    css_color(&w, "--ui-text", t->text);
+    css_color(&w, "--ui-text-muted", t->text_muted);
+    css_color(&w, "--ui-accent", t->accent);
+    css_color(&w, "--ui-accent-hot", t->accent_hot);
+    css_color(&w, "--ui-accent-active", t->accent_active);
+    css_color(&w, "--ui-focus-ring", t->focus_ring);
+    css_color(&w, "--ui-tooltip-bg", t->tooltip_bg);
+    css_color(&w, "--ui-scrollbar-track", t->scrollbar_track);
+    css_color(&w, "--ui-scrollbar-thumb", t->scrollbar_thumb);
+    css_px(&w, "--ui-radius", t->corner_radius);
+    command_string(state, UI_HTML_OP_SET_THEME, handle, vars, w.length);
+}
+
+// Only where a theme starts: the elements inside inherit its variables, also popups in the browser's top layer.
+static void theme_diff(UI_HTML_STATE* state, const UI_BOX* box, const UI_BOX* parent, UI_HTML_NODE* node, u32 index) {
+    u64 hash = 0;
+    const UI_THEME* theme = box->theme ? box->theme : ui_theme_get();
+    if (box->theme != (parent ? parent->theme : 0)) hash = hash_bytes(HASH_START, theme, sizeof(UI_THEME));
+    if (hash == node->theme_hash) return;
+    node->theme_hash = hash;
+    if (hash) theme_send(state, index, theme);
+    else command_string(state, UI_HTML_OP_SET_THEME, index, "", 0);
+}
+//END Theme
+
 // Tree order, so a box's parent and previous sibling are in place before it is inserted.
-static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 index, u32 parent_handle, u32 previous_handle) {
+// parent_opacity: of all boxes it is in, multiplied.
+static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 index, u32 parent_handle, u32 previous_handle, f32 parent_opacity) {
     const UI_BOX* box = &context->boxes[index];
     UI_HTML_NODE* node = &state->nodes[index];
 
@@ -581,6 +613,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         node->value_hash = 0;
         node->runs_hash = 0;
         node->aria_hash = 0;
+        node->theme_hash = 0;
         node->flags = 0xFFFFFFFFu;
     }
     node->seen_frame = state->frame;
@@ -593,11 +626,21 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
     }
 
     const UI_BOX* parent = parent_handle ? &context->boxes[parent_handle] : 0;
-    u64 style_hash = style_inputs_hash(box, parent);
+    theme_diff(state, box, parent, node, index);
+    // Elements in the browser's top layer don't fade with the ones they are in.
+    b8 in_top_layer = (box->flags & UI_BOX_FLAG_FLOATING) && box->layout.float_anchor != UI_FLOAT_PARENT;
+    const f32 opacity = parent_opacity * (1.0f - box->style.transparency);
+    const f32 css_opacity = in_top_layer ? opacity : 1.0f - box->style.transparency;
+    u64 style_hash = hash_bytes(style_inputs_hash(box, parent), &css_opacity, sizeof(css_opacity));
     if (style_hash != node->style_hash) {
         char css[UI_HTML_CSS_CAPACITY];
         CSS_WRITER w = {css, ui_html_css_build(box, parent, css, sizeof(css)), sizeof(css)};
         css_font_family(&w, state, box->style.font);
+        if (css_opacity < 1.0f) {
+            css_text(&w, "opacity:");
+            css_number(&w, css_opacity);
+            css_text(&w, ";");
+        }
         u32 length = w.length;
         command_string(state, UI_HTML_OP_SET_STYLE, index, css, length);
         node->style_hash = style_hash;
@@ -692,7 +735,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
 
     u32 previous = 0;
     for (u32 c = box->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
-        diff_visit(state, context, c, index, previous);
+        diff_visit(state, context, c, index, previous, opacity);
         previous = c;
     }
 
@@ -717,23 +760,7 @@ u32 ui_html_diff(UI_HTML_STATE* state, const UI_CONTEXT* context) {
 
     u32 theme_version = ui_theme_version_get();
     if (state->theme_version != theme_version) {
-        const UI_THEME* t = ui_theme_get();
-        char vars[UI_HTML_CSS_CAPACITY];
-        CSS_WRITER w = {vars, 0, sizeof(vars)};
-        css_color(&w, "--ui-panel-bg", t->panel_background);
-        css_color(&w, "--ui-panel-border", t->panel_border);
-        css_color(&w, "--ui-text", t->text);
-        css_color(&w, "--ui-text-muted", t->text_muted);
-        css_color(&w, "--ui-accent", t->accent);
-        css_color(&w, "--ui-accent-hot", t->accent_hot);
-        css_color(&w, "--ui-accent-active", t->accent_active);
-        css_color(&w, "--ui-focus-ring", t->focus_ring);
-        css_color(&w, "--ui-tooltip-bg", t->tooltip_bg);
-        css_color(&w, "--ui-scrollbar-track", t->scrollbar_track);
-        css_color(&w, "--ui-scrollbar-thumb", t->scrollbar_thumb);
-        css_px(&w, "--ui-radius", t->corner_radius);
-        vars[w.length] = 0;
-        command_string(state, UI_HTML_OP_SET_THEME, 0, vars, w.length);
+        theme_send(state, 0, ui_theme_get());
         state->theme_version = theme_version;
     }
 
@@ -742,7 +769,7 @@ u32 ui_html_diff(UI_HTML_STATE* state, const UI_CONTEXT* context) {
         const UI_BOX* root = &context->boxes[context->html_root];
         u32 previous = 0;
         for (u32 c = root->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
-            diff_visit(state, context, c, 0, previous);
+            diff_visit(state, context, c, 0, previous, 1.0f);
             previous = c;
         }
     }

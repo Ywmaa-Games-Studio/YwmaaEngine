@@ -20,6 +20,7 @@
 #include "ui/ui_nav_tests.h"
 #include "ui/ui_text_edit_tests.h"
 #include "ui/ui_widget_tests.h"
+#include "ui/ui_theme_tests.h"
 #include "renderer/render_graph_tests.h"
 #include "renderer/shadow_map_tests.h"
 #include "renderer/skinning_tests.h"
@@ -64,6 +65,7 @@ int main() {
     ui_html_register_tests();
     ui_text_edit_register_tests();
     ui_widget_register_tests();
+    ui_theme_register_tests();
     ui_access_register_tests();
 #endif
     ui_host_register_tests();

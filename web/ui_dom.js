@@ -80,6 +80,7 @@ Module['uiDom'] = (function () {
 .ui-box { all: unset; box-sizing: border-box; position: relative; display: flex; flex-direction: column; font: inherit; color: inherit; }
 .ui-box[popover] { margin: 0; right: auto; bottom: auto; pointer-events: auto; }
 [data-ui-draggable] { touch-action: none; }
+.ui-theme { color: var(--ui-text); }
 .ui-text { user-select: text; -webkit-user-select: text; unicode-bidi: plaintext; }
 .ui-button { cursor: pointer; user-select: none; -webkit-user-select: none; unicode-bidi: plaintext; text-align: start; transition: background-color 120ms ease, border-color 120ms ease, filter 120ms ease, opacity 120ms ease; }
 .ui-button .ui-text { user-select: none; -webkit-user-select: none; pointer-events: none; }
@@ -1269,15 +1270,25 @@ Module['uiDom'] = (function () {
         }
     }
 
-    function setThemeVars(cssText) {
-        if (!root || !cssText) return;
+    // A theme for one element and what is in it. No text: like around it again.
+    function setTheme(handle, cssText) {
+        const el = nodes[handle];
+        if (!el) return;
+        for (const name of (el._uiTheme || '').match(/--[\w-]+(?=:)/g) || []) el.style.removeProperty(name);
+        el._uiTheme = cssText;
+        el.classList.toggle('ui-theme', !!cssText);
+        setThemeVars(el, cssText);
+    }
+
+    function setThemeVars(el, cssText) {
+        if (!el || !cssText) return;
         const parts = cssText.split(';');
         for (let p = 0; p < parts.length; p++) {
             const colon = parts[p].indexOf(':');
             if (colon > 0) {
                 const name = parts[p].slice(0, colon).trim();
                 const value = parts[p].slice(colon + 1).trim();
-                if (name.startsWith('--')) root.style.setProperty(name, value);
+                if (name.startsWith('--')) el.style.setProperty(name, value);
             }
         }
     }
@@ -1322,7 +1333,7 @@ Module['uiDom'] = (function () {
                     const length = words[i + 2];
                     const text = readString((i + 3) * 4, length);
                     if (op === OP_SET_TEXT) setText(handle, text);
-                    else if (op === OP_SET_THEME) setThemeVars(text);
+                    else if (op === OP_SET_THEME) { if (handle) setTheme(handle, text); else setThemeVars(root, text); }
                     else if (op === OP_SET_TOOLTIP) {
                         const el = nodes[handle];
                         if (el) {
@@ -1336,7 +1347,7 @@ Module['uiDom'] = (function () {
                         }
                     } else if (nodes[handle]) {
                         const el = nodes[handle];
-                        el.style.cssText = text;
+                        el.style.cssText = text + (el._uiTheme || '');
                         el._uiOffset = [parseFloat(el.style.left) || 0, parseFloat(el.style.top) || 0];
                         if (text.includes('overflow')) observeRect(el);
                     }

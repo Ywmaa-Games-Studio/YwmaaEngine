@@ -4,6 +4,7 @@
 #include <core/ystring.h>
 #include <ui/ui_core.h>
 #include <ui/ui_icons.h>
+#include <ui/ui_paint.h>
 #include <ui/ui_widgets.h>
 
 #define WINDOW_TITLE UI_ICON_BLOCKS " Widgets"
@@ -20,6 +21,7 @@ static void widgets_init(GAME_WIDGETS_STATE* state) {
     state->port = 7777.0f;
     state->volume = 0.6f;
     state->messages = 3;
+    state->opacity = 0.5f;
     state->initialized = true;
 }
 
@@ -286,11 +288,70 @@ static UI_BOX* style_card(const char* text, UI_SHADOW shadow, Color text_color) 
     return card;
 }
 
+// Everything in it has its own theme, also what opens from it.
+static void themed_panel(GAME_WIDGETS_STATE* state, u32 which) {
+    static const char* const names[] = {"Dark", "Light"};
+    static const char* const choices[] = {"First", "Second", "Third"};
+    const UI_THEME theme = which ? ui_theme_default_light() : ui_theme_default_dark();
+    ui_theme_push(&theme);
+    UI_BOX* panel = ui_panel_begin(names[which], 0);
+    panel->size[UI_AXIS_X] = UI_GROW(1);
+    ui_label(names[which]);
+    ui_dropdown("choice", &state->themed_choice[which], choices, 3);
+    ui_accessible_name("Choice");
+    ui_text_input("text", state->themed_text[which], sizeof(state->themed_text[which]));
+    ui_accessible_name("Text");
+    ui_checkbox("A checkbox", &state->themed_check[which]);
+    UI_BOX* row = ui_row_begin("row");
+    row->layout.wrap = true;
+    ui_button("Tooltip");
+    ui_tooltip("This tooltip has the theme of its button.");
+    if (ui_button("Toast")) ui_toast(UI_TOAST_INFO, which ? "From the light panel" : "From the dark panel", 0.0f);
+    ui_row_end();
+    ui_scroll_begin("lines", 70.0f);
+    for (u32 i = 0; i < 6; ++i) ui_label("A line to scroll");
+    ui_scroll_end();
+    ui_panel_end();
+    ui_theme_pop();
+}
+
+static void opacity_build(GAME_WIDGETS_STATE* state) {
+    static const char* const choices[] = {"Fades too", "Second", "Third"};
+    const Color blue = {{{0.16f, 0.38f, 0.85f, 1.0f}}}, purple = {{{0.55f, 0.22f, 0.75f, 1.0f}}};
+    ui_slider("opacity", &state->opacity, 0.0f, 1.0f);
+    ui_accessible_name("Opacity");
+    UI_BOX* box = ui_panel_begin("faded", 0);
+    box->size[UI_AXIS_X] = UI_GROW(1);
+    box->style.shadow = ui_theme_get()->popup_shadow;
+    ui_box_opacity_set(box, state->opacity);
+    ui_label(UI_ICON_HEART " Text, a gradient and a drawing");
+    ui_dropdown("choice", &state->faded_choice, choices, 3);
+    ui_accessible_name("Choice");
+    ui_row_begin("row");
+    ui_button("Gradient");
+    ui_box_gradient_set(ui_last_box(), UI_GRADIENT_RIGHT, blue, purple);
+    UI_PAINT_LIST* paint = ui_paint_list_begin(8);
+    ui_paint_circle(paint, 24.0f, 22.0f, 16.0f, blue);
+    ui_paint_circle(paint, 44.0f, 22.0f, 16.0f, purple);
+    ui_paint_line(paint, 70.0f, 36.0f, 110.0f, 8.0f, 3.0f, ui_theme_get()->text);
+    ui_custom_canvas("drawing", "Two circles and a line", 130.0f, 44.0f, paint);
+    ui_row_end();
+    ui_panel_end();
+}
+
 static void style_tab(GAME_WIDGETS_STATE* state) {
     const UI_THEME* theme = ui_theme_get();
     UI_SIZE column = UI_GROW(1);
-    column.min = 130.0f;
+    ui_separator("A theme for a part");
+    column.min = 200.0f;
+    ui_grid_begin("themes", &column, 1)->layout.columns_repeat = true;
+    themed_panel(state, 0);
+    themed_panel(state, 1);
+    ui_grid_end();
+    ui_separator("Opacity");
+    opacity_build(state);
 
+    column.min = 130.0f;
     ui_separator("Shadows");
     UI_BOX* grid = ui_grid_begin("shadows", &column, 1);
     grid->layout.columns_repeat = true;

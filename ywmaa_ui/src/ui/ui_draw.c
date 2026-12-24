@@ -2,6 +2,7 @@
 #include "ui_layout.h"
 #include "ui_paint.h"
 #include "ui_text_box.h"
+#include "ui_widgets_internal.h"
 #include "math/ymath.h"
 
 #include "core/logger.h"
@@ -236,7 +237,8 @@ static void draw_image(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT
 }
 
 static Vector4 text_color(const UI_BOX* box) {
-    return box->style.text_color.a > 0.0f ? box->style.text_color : (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
+    if (box->style.text_color.a > 0.0f) return box->style.text_color;
+    return box->theme ? box->theme->text : (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
 }
 
 static UI_RECT rect_intersect(UI_RECT a, UI_RECT b) {
@@ -464,7 +466,6 @@ static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI
 static void draw_focus_ring(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, Color color, UI_RECT scissor) {
     if (box->role == UI_ROLE_TEXT_INPUT || box->focus_t <= 0.01f) return;
     if (!(box->flags & (UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y))) return;
-    if (color.a <= 0.0f) color = (Color){{{0.43f, 0.66f, 1.0f, 1.0f}}};
     color.a *= box->focus_t;
     f32 outset = 2.0f * scale;
     f32 bw = 2.0f * scale;
@@ -580,7 +581,7 @@ static void draw_slider(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_REC
     }
 }
 
-static void draw_scrollbar(UI_DRAW_LIST* list, const UI_CONTEXT* context, const UI_BOX* box, E_UI_AXIS axis, f32 scale, UI_RECT scissor) {
+static void draw_scrollbar(UI_DRAW_LIST* list, const UI_CONTEXT* context, const UI_BOX* box, const UI_THEME* theme, E_UI_AXIS axis, f32 scale, UI_RECT scissor) {
     UI_SCROLLBAR bar;
     if (!ui_scrollbar_get(box, axis, &bar)) return;
     const UI_RECT* track = &bar.track;
@@ -588,7 +589,10 @@ static void draw_scrollbar(UI_DRAW_LIST* list, const UI_CONTEXT* context, const 
     b8 hovered = context->pointer_present && pointer.x >= track->x - 4.0f && pointer.x <= track->x + track->w + 2.0f &&
                  pointer.y >= track->y - 4.0f && pointer.y <= track->y + track->h + 2.0f;
     b8 dragged = context->scrollbar_drag_id == box->id && context->scrollbar_drag_axis == axis;
-    const f32 alphas[2] = {0.08f, dragged ? 0.65f : hovered ? 0.48f : 0.32f};
+    // Stronger than the theme says: browsers draw them wider.
+    Color colors[2] = {theme->scrollbar_track, theme->scrollbar_thumb};
+    colors[0].a *= 1.6f;
+    colors[1].a = ui_clamp(colors[1].a * (dragged ? 2.7f : hovered ? 2.0f : 1.33f), 0.0f, 1.0f);
     const UI_RECT rects[2] = {rect_scale(bar.track, scale), rect_scale(bar.thumb, scale)};
     for (u32 i = 0; i < 2; ++i) {
         UI_VERTEX* v = quad_push(list, 0, scissor);
@@ -596,7 +600,7 @@ static void draw_scrollbar(UI_DRAW_LIST* list, const UI_CONTEXT* context, const 
         const UI_RECT* r = &rects[i];
         Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
         Vector4 params = {{{(axis == UI_AXIS_X ? r->h : r->w) * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
-        quad_write(v, r->x, r->y, r->x + r->w, r->y + r->h, 0.0f, 0.0f, 0.0f, 0.0f, (Vector4){{{1.0f, 1.0f, 1.0f, alphas[i]}}}, params, none);
+        quad_write(v, r->x, r->y, r->x + r->w, r->y + r->h, 0.0f, 0.0f, 0.0f, 0.0f, colors[i], params, none);
     }
 }
 
@@ -728,6 +732,20 @@ static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const 
     }
 }
 
+// Everything a box has drawn, from this quad on.
+static void quads_fade(UI_DRAW_LIST* list, u32 first_quad, f32 opacity) {
+    for (u32 i = first_quad * 4; i < list->quad_count * 4; ++i) {
+        UI_VERTEX* v = &list->vertices[i];
+        if (v->params.w > 0.5f) {  // alpha is multiplied in
+            v->color.r *= opacity;
+            v->color.g *= opacity;
+            v->color.b *= opacity;
+        }
+        v->color.a *= opacity;
+        if (v->params.z != (f32)UI_VERTEX_MODE_SHADOW) v->border_color.a *= opacity;  // a shadow keeps its box there
+    }
+}
+
 void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LIST* list) {
     if (!list) return;
     list->quad_count = 0;
@@ -735,14 +753,20 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
     list->overflowed = false;
     if (!context || !config) return;
     f32 scale = config->scale > 0.0f ? config->scale : 1.0f;
+    const UI_THEME default_theme = config->theme ? *config->theme : ui_theme_default_dark();
 
     for (u32 i = 0; i < context->draw_order_count; ++i) {
         const UI_DRAW_ITEM* item = &context->draw_order[i];
         const UI_BOX* box = &context->boxes[item->box];
         UI_RECT scissor = scissor_from_clip(rect_scale(item->clip, scale), config->viewport_width, config->viewport_height);
         if (scissor.w <= 0.0f || scissor.h <= 0.0f) continue;
+        const UI_THEME* theme = box->theme ? box->theme : &default_theme;
+        const u32 first_quad = list->quad_count;
         draw_shadow(list, box, scale, scissor);  // also of a box that is itself out of view
-        if (!rects_overlap(rect_scale(box->rect, scale), scissor)) continue;
+        if (!rects_overlap(rect_scale(box->rect, scale), scissor)) {
+            if (box->opacity < 1.0f) quads_fade(list, first_quad, box->opacity);
+            continue;
+        }
         if (box->role == UI_ROLE_CHECKBOX) {
             draw_checkbox(list, config, box, scale, scissor);
         } else if (box->role == UI_ROLE_SLIDER) {
@@ -765,8 +789,9 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
                 draw_text(list, config, context, box, scale, scissor);
             }
         }
-        draw_scrollbar(list, context, box, UI_AXIS_Y, scale, scissor);
-        draw_scrollbar(list, context, box, UI_AXIS_X, scale, scissor);
-        draw_focus_ring(list, box, scale, config->focus_ring_color, scissor);
+        draw_scrollbar(list, context, box, theme, UI_AXIS_Y, scale, scissor);
+        draw_scrollbar(list, context, box, theme, UI_AXIS_X, scale, scissor);
+        draw_focus_ring(list, box, scale, theme->focus_ring, scissor);
+        if (box->opacity < 1.0f) quads_fade(list, first_quad, box->opacity);
     }
 }

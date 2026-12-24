@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). **Next: M13, layout and style, from step 13.5** (13.1 to 13.4 are done). Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). **Next: M13, layout and style, from step 13.6** (13.1 to 13.5 are done). Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -219,6 +219,7 @@ Every feature must work in both backends. **Don't add a native layout feature th
 | Floating with another anchor | `position:fixed` in the browser's top layer, placed by `web/ui_dom.js` |
 | Right-to-left | `direction: rtl`, which also reverses rows |
 | `UI_STYLE.shadow`, `ui_box_gradient_set` (no layout) | `box-shadow`, `linear-gradient` |
+| `ui_box_opacity_set` (no layout) | `opacity` |
 
 All boxes use `box-sizing: border-box`, and borders take up layout space.
 
@@ -279,6 +280,20 @@ Native passes:
 - **Borders** are drawn over the background, so it shows through a translucent one, as in CSS.
 - **Without either:** checkboxes and sliders, which use their colours for their parts. Images have shadows, but no gradient.
 - **Panels in the world:** shadows end at the edge of the panel's picture.
+
+### Themes and opacity for a part
+
+What is built between `ui_theme_push` and `ui_theme_pop` has the pushed theme. `ui_box_opacity_set` fades a box with everything in it.
+
+- **Only here and now:** a push belongs to one UI instance and one frame. A push without a pop is reported at the end of the frame, and the next frame starts without it.
+- **`ui_theme_set`** changes the program's theme for all instances, also when it is called inside a push. What is built inside the push keeps the pushed theme.
+- **Pointers from `ui_theme_get`** stay valid through pushes and pops. One to a pushed theme is valid until the end of the frame, because it is a copy in frame memory. The same theme pushed again is not copied again.
+- **Each box keeps the theme it was made with** (`UI_BOX.theme`): its focus ring, scrollbars and the speed of its transitions come from there.
+- **Popups:** menus and dropdowns have the theme they are built in, and a tooltip that of its widget. A toast has the theme that was current at `ui_toast`, and a drag preview that of the box being dragged. In HTML, tooltips are the browser's own and have no theme.
+- **HTML:** an element whose theme differs from its parent's gets its own CSS variables, once. What is in it inherits them, also popups in the browser's top layer.
+- **Opacity in the engine** multiplies the alpha of every color, so it costs no draw calls, passes or memory. Where boxes overlap, the lower one shows through: at 50%, a dropdown in a light panel over a dark background gets lighter than the panel instead of darker. Browsers fade the finished picture. Use it for short fades and for parts that are dimmed. For a panel that is always translucent, give it a translucent background instead.
+- **Popups fade with the box** they are opened from, in both backends.
+- **Input:** a faded box still takes it, also at opacity 0.
 
 ### Text
 
@@ -580,11 +595,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### M13: Layout and style
 **Milestone done when:** a settings screen adapts from a phone to a desktop window without code for each size, and looks the same on both backends.
 
-#### 13.5 Styles and opacity for a subtree
-- **Scope:** `ui_theme_push` / `ui_theme_pop` instead of one global theme, and opacity for a box with everything in it. Engine-drawn, opacity multiplies every colour, so overlapping boxes show through each other; CSS doesn't do that. Say so, or draw such a box to a texture.
-- **Files:** `ui_widgets.{h,c}`, `ui_core.{h,c}`, `ui_draw.c`, `ui_html.c` (theme colours are CSS variables on the root today).
-- **Done when:** a light panel inside a dark screen works on both backends, with popups opened from it.
-
 #### 13.6 A settings screen for every size
 - **Scope:** rebuild the testbed's settings with 13.1 to 13.5, and fix what that shows.
 - **Files:** `game_ui.c`.
@@ -725,6 +735,7 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 4. **XR panels: decided (2026-12-24).** A panel is a separate instance of any UI plugin, with fonts and working memory shared to save memory.
 5. **Open: the board for step 14.5**, and its display.
 6. **Screen readers on desktop: decided (2026-12-24).** AccessKit, with its libraries for x86_64 Linux and Windows in the repository, so that a build downloads nothing.
+7. **Opacity: decided (2026-12-24).** The engine fades every color. A picture per faded box would look like HTML, but needs a render pass and memory for each, and a change to the plugin interface.
 
 Separate from this work: web builds request 1.5 GB of initial memory, which is likely to fail on many phones. It's worth lowering before promoting web tools.
 

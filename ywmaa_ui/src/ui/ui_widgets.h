@@ -18,50 +18,27 @@
 #include "ui_core.h"
 #include "ui_paint.h"
 
-typedef struct UI_THEME {
-    Color panel_background;
-    Color panel_border;
-    Color text;
-    Color text_muted;
-    Color accent;
-    Color accent_hot;
-    Color accent_active;
-    Color button;
-    Color button_hot;
-    Color button_active;
-    Color button_text;
-    Color button_border;
-    Color input;               // text input background
-    Color input_border;
-    Color input_border_focus;  // while it has keyboard focus
-    Color checkbox_bg;
-    Color checkbox_check;
-    Color slider_track;
-    Color slider_fill;
-    Color slider_thumb;
-    Color scrollbar_track;
-    Color scrollbar_thumb;
-    Color tab_active;
-    Color tooltip_bg;
-    Color window_title_bg;
-    Color focus_ring;
-    f32 font_size;
-    f32 padding;
-    f32 gap;
-    f32 corner_radius;
-    f32 border_width;
-    UI_SHADOW popup_shadow;    // menus, dropdowns, tooltips and toasts
-    UI_SHADOW window_shadow;   // windows and modals
-    f32 transition_rate;       // hover/press/focus animation speed per second
-} UI_THEME;
-
 YAPI UI_THEME ui_theme_default_dark(void);
 YAPI UI_THEME ui_theme_default_light(void);
 // The background of what is chosen in a list. The theme's text colors can be read on it.
 YAPI Color ui_selected_background(void);
+// The theme for what is built now: the one pushed last, or the program's. The program's stays where it is, a pushed one
+// until the end of the frame, so a pointer to either can be kept while themes are pushed and popped.
 YAPI const UI_THEME* ui_theme_get(void);
+// The program's theme, for every UI instance. What is built inside a ui_theme_push keeps the pushed one.
 YAPI void ui_theme_set(const UI_THEME* theme);
-YAPI u32 ui_theme_version_get(void);
+YAPI u32 ui_theme_version_get(void);  // of the program's
+// What is built until ui_theme_pop has this theme, also its popups, tooltips, toasts and drag previews. For this UI
+// instance and this frame only: push it again every frame. It is copied.
+//
+//     UI_THEME light = ui_theme_default_light();
+//     ui_theme_push(&light);
+//         ui_panel_begin("light", 0);
+//         ...
+//         ui_panel_end();
+//     ui_theme_pop();
+YAPI void ui_theme_push(const UI_THEME* theme);
+YAPI void ui_theme_pop(void);
 
 typedef struct UI_PANEL_CONFIG {
     E_UI_BACKEND backend;

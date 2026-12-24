@@ -165,6 +165,13 @@ Checked on a Quest 3S, by the owner:
   - **Against a browser:** shadows and gradients on the containers of the 1200 random layouts change nothing: the same 19 differ.
   - **Fixed on the way:** the engine's translucent borders replaced the background instead of being drawn over it. In the light theme, popups, tooltips and toasts had dark text on a dark background; they are light now.
   - Unit tests: `ui_html_shadow_and_gradient` and `ui_draw_shadow_and_gradient` in `ui_html_tests.c`.
+- [x] **13.5 Themes and opacity for a part:** `ui_theme_push`, `ui_theme_pop` and `ui_box_opacity_set`. How they work: UISystem.md, section 5. The Style tab has a dark and a light panel, and a box with an opacity slider. Toasts fade with it.
+  - **Checked:** the Style tab looks alike on Vulkan and in HTML (Brave), with a dropdown and toasts from the light panel, and a light tooltip in the engine. A light panel in the world next to a dark screen, a rebuild and a swap to WebGPU work. All builds pass. Not run on a phone or in XR.
+  - **Opacity, compared:** the engine fades every color, and the browser the finished picture. The difference is small in the dark theme and clear for a light panel over a dark background. A picture per faded box was left out by the owner's decision: it needs a render pass each, and by calculation 1.6 MB for a panel of 570×700, or 14 MB at a phone's scale of 3.
+  - **Draw calls:** the stress test still needs 27 draws.
+  - **Against a browser:** not run again, because `ui_html_css_build` didn't change.
+  - **Fixed on the way:** the engine's scrollbars were always white, so they could hardly be seen in the light theme. They use the theme's colors now, and look the same as before in the dark one.
+  - Unit tests: `ui_theme_tests.c`.
 
 ## The original problem list
 

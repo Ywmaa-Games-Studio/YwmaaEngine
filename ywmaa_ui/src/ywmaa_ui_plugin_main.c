@@ -6,6 +6,7 @@
 #include "input/input.h"  // key codes only
 #include "memory/linear_allocator.h"
 
+#include "ui/ui_access.h"
 #include "ui/ui_common.h"
 #include "ui/ui_core.h"
 #include "ui/ui_draw.h"
@@ -81,6 +82,7 @@ typedef struct UI_SYSTEM_STATE {
     b8 is_panel;
     UI_CONTEXT context;
     UI_DRAW_DATA draw_data;
+    UI_ACCESS_NODE* access_nodes;  // [context.box_capacity], made when a screen reader first listens
     f32 width, height;  // framebuffer pixels
     f32 scale;          // framebuffer pixels per UI unit
     b8 frame_open;
@@ -193,6 +195,9 @@ static void events_apply(const UI_SYSTEM_STATE* state, const UI_FRAME_INPUT* inp
                 break;
             case UI_FRAME_EVENT_NAV:
                 nav_apply(state, event->nav);
+                break;
+            case UI_FRAME_EVENT_ACCESS:
+                ui_access_action(event->access, event->access_id, event->access_value);
                 break;
             case UI_FRAME_EVENT_KEY_UP:
                 break;
@@ -334,6 +339,7 @@ static void plugin_shutdown(UI_PLUGIN* self) {
     self->state = 0;
     const UI_HOST_API* host = shared.host;
     host->free(state->html_events);
+    host->free(state->access_nodes);
     host->free(state);
     shared_release();
 }
@@ -455,6 +461,12 @@ static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame) {
     state->frame_open = true;
 }
 
+static void accessibility_update(UI_SYSTEM_STATE* state) {
+    if (state->is_panel || !shared.host->accessibility_wanted()) return;
+    if (!state->access_nodes) state->access_nodes = shared.host->allocate(sizeof(UI_ACCESS_NODE) * state->context.box_capacity);
+    shared.host->accessibility_set(state->access_nodes, ui_access_nodes_build(state->scale, state->access_nodes, state->context.box_capacity));
+}
+
 static void plugin_frame_end(UI_PLUGIN* self) {
     UI_SYSTEM_STATE* state = self->state;
     if (!state->frame_open) return;
@@ -484,6 +496,7 @@ static void plugin_frame_end(UI_PLUGIN* self) {
         shared.host->text_input_set(&text_input);
     }
     if (ui_text_input_cancelled()) shared.host->text_input_cancel();
+    accessibility_update(state);
 
     const UI_DRAW_LIST* list = &shared.draw_list;
     for (u32 i = 0; i < list->batch_count; ++i) {

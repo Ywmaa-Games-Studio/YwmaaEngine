@@ -73,6 +73,8 @@ engine/src/ui/          always in the engine
   ui_gamepad.{h,c}    gamepad buttons to navigation events
   gui.{h,c}           common widgets, built by any plugin
   ui_world_panel.{h,c} panels in the 3D world
+engine/src/platform/platform_access.{h,c} nodes for screen readers to Windows and Linux, through AccessKit
+engine/thirdparty/accesskit/  the library, cut down to what we call; its README.md says how to update it
 engine/src/systems/ui_host_system.{h,c}   connects the host to the engine
 imgui_ui/               Dear ImGui as a plugin, with cimgui in thirdparty/
 ywmaa_ui/src/ywmaa_ui_plugin_main.{h,c}   this UI as a plugin
@@ -88,6 +90,7 @@ ywmaa_ui/src/ui/
   ui_graph.{h,c}      pan/zoom node graph, off-screen culling, bezier wires
   ui_color_picker.{h,c} RGB/HSV picker, inline or in a window
   ui_font.{h,c}       TrueType and bitmap glyphs in atlas pages, through UI_HOST_API
+  ui_access.{h,c}     names, and the list of nodes for screen readers on the desktop
   ui_common.{h,c}     fills the common widgets table with ui_* widgets
   ui_draw.{h,c}       box tree -> batched quads (RENDERED)
   ui_html.{h,c}       diff -> command buffer (HTML, YPLATFORM_WEB only)
@@ -287,12 +290,22 @@ JS queues events, and C reads them in `frame_begin`. So `ui_button()` returns tr
 
 ### Screen readers
 
-Every box carries a role, states, a position and a name (`UI_BOX.aria`, `aria_state`, `aria_index`, `aria_count`, `aria_label`), set by the widgets. `ui_html_diff` sends them as one `SET_ARIA` command when they change, and `web/ui_dom.js` turns them into ARIA attributes. The engine-drawn UI has the same fields but nothing reads them yet (step 15.3).
+Every box carries a role, states, a position and a name (`UI_BOX.aria`, `aria_state`, `aria_index`, `aria_count`, `aria_label`), set by the widgets. `ui_html_diff` sends them as one `SET_ARIA` command when they change, and `web/ui_dom.js` turns them into ARIA attributes.
+
+**On the desktop** (Windows and Linux, x86_64) the engine-drawn UI has no page to read, so `ui_access_nodes_build` (`ui_access.c`) makes a list of `UI_ACCESS_NODE` from the same fields. The host hands it to `platform_access.c`, which sends what changed to the system with [AccessKit](../engine/thirdparty/accesskit/README.md). What the reader wants done comes back as a `UI_FRAME_EVENT_ACCESS` event.
+
+- **Without a reader** nothing is built: `accessibility_wanted()` is false until one asks.
+- **Not read:** panels in the 3D world, Dear ImGui, and on macOS, Android and ARM computers anything the engine draws. `-Daccessibility=false` leaves AccessKit out.
+- **On Linux** AccessKit can't yet pass on what a dropdown shows or whether something is open, so `platform_access.c` puts it in the description, in English until step 15.4.
+- **After calling another AccessKit function** run `engine/thirdparty/accesskit/trim.sh` again, or linking fails.
+- **Text that changes all the time**, such as an FPS counter, should have `aria = UI_ARIA_HIDDEN`.
+
+For both:
 
 - **Names:** the text of the widget. A slider, field, dropdown, table or progress bar has none, so it takes the first of: `ui_accessible_name()`, the text right before it, its label, its label's key. If the key would be read out, call `ui_accessible_name("Country")` after the widget.
 - **Icon-only buttons** are read by their tooltip. Icon characters are never read.
 - **Canvases** need a readable label: a reader gets them as one picture.
-- **Toasts** are announced through two hidden elements that are always in the page, because readers ignore a live region that appears together with its text.
+- **Toasts** on web are announced through two hidden elements that are always in the page, because readers ignore a live region that appears together with its text.
 - **A new widget** sets `aria` and `aria_state` every frame, like its style.
 - **Scroll areas with nothing to focus** get a tab stop, so the arrow keys can scroll them.
 - **Contrast:** text needs 4.5:1. Put what is chosen in a list on `ui_selected_background()`, not on the accent colour.
@@ -456,7 +469,7 @@ typedef struct UI_PLUGIN {
 } UI_PLUGIN;
 ```
 
-- **`UI_HOST_API`** holds the services a UI may use: allocate, log, clipboard, create/update/destroy a texture, load font files, mouse cursor shape, request a redraw, and the on-screen keyboard or input method. A plugin uses these instead of including engine systems, so it can also run outside this engine.
+- **`UI_HOST_API`** holds the services a UI may use: allocate, log, clipboard, create/update/destroy a texture, load font files, mouse cursor shape, request a redraw, the on-screen keyboard or input method, and nodes for screen readers (`accessibility_wanted`, `accessibility_set`). A plugin uses these instead of including engine systems, so it can also run outside this engine.
 - **`UI_FRAME_INPUT`** is one frame's pointers (`UI_POINTER`, section 7), key and character events, size, scale and delta time. It must have several pointers from the start, because XR and multi-touch need them.
 - **`UI_DRAW_DATA`** is vertices, indices and a list of commands (texture handle, scissor, index range). It supports two vertex formats: `UI_VERTEX` for this UI's rounded boxes, and position + texture coordinate + colour, which is what ImGui produces. Textures are opaque handles, never `TEXTURE_MAP*`.
 
@@ -594,12 +607,7 @@ All four steps are done and work in a simulator. In a headset, these are open:
 - **Done when:** it runs there, with frame time and memory use written down here.
 
 ### M15: Reach
-**Milestone done when:** the testbed's settings can be used with only a gamepad (done, step 15.1), and with a screen reader on web (done, step 15.2; not yet heard with a real one).
-
-#### 15.3 Screen readers on desktop
-- **Scope:** a tree of roles, names and rectangles taken from the boxes (roles, states and names are there, section 6), given to one platform first. Needs a decision (section 11).
-- **Files:** new files in the UI for the tree and in the platform layer, a call in `UI_HOST_API`.
-- **Done when:** a screen reader on that platform reads the testbed's settings and can press a button.
+**Milestone done when:** the testbed's settings can be used with only a gamepad (done, step 15.1), and with a screen reader on web (done, step 15.2; not yet heard with a real one) and on the desktop (done, step 15.3; heard with Orca on Linux, not yet tried on Windows).
 
 #### 15.4 Localisation
 - **Scope:** a string table per language with placeholders and plural rules, changed while running. Widget IDs come from the whole label, also the part before `##`, so labels first need a way to give an ID that doesn't change with the text.
@@ -661,6 +669,7 @@ Run these inside `nix-shell`. `-Dui=ywmaa,imgui` builds both UIs, `-Dui=none` no
 ```sh
 zig build test -Dui=ywmaa,imgui
 zig build test install -Dui=none
+zig build -Daccessibility=false
 zig build -Dui=ywmaa,imgui -Dtarget=wasm32-emscripten
 zig build -Dui=ywmaa,imgui -Dtarget=x86_64-windows -Doptimize=ReleaseFast
 zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # true: for headsets
@@ -690,7 +699,7 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 3. **Milestone order: decided (2026-12-24).** M12 (widgets) came before M6 (XR). Then M13, M14, M15.
 4. **XR panels: decided (2026-12-24).** A panel is a separate instance of any UI plugin, with fonts and working memory shared to save memory.
 5. **Open: the board for step 14.5**, and its display.
-6. **Open: screen readers on desktop (step 15.3).** One API per platform, or a library such as AccessKit, which is a new dependency.
+6. **Screen readers on desktop: decided (2026-12-24).** AccessKit, with its libraries for x86_64 Linux and Windows in the repository, so that a build downloads nothing.
 
 Separate from this work: web builds request 1.5 GB of initial memory, which is likely to fail on many phones. It's worth lowering before promoting web tools.
 

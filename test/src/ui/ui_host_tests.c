@@ -405,6 +405,53 @@ static u8 host_gamepad(void) {
     return true;
 }
 
+static UI_ACCESS_NODE access_seen[4];
+static u32 access_seen_count;
+static b8 test_access_wanted(void) { return true; }
+static void test_access_set(const UI_ACCESS_NODE* nodes, u32 count) {
+    // As the engine's: the salt keeps two UIs that use the same ID apart.
+    for (u32 i = 0; i < count && access_seen_count < 4; ++i) {
+        access_seen[access_seen_count] = nodes[i];
+        access_seen[access_seen_count++].id ^= host.access_salt;
+    }
+}
+
+static void access_frame_end(UI_PLUGIN* self) {
+    FAKE_UI* ui = self->state;
+    const UI_ACCESS_NODE node = {.id = 7, .parent = UI_ACCESS_NO_PARENT, .role = UI_ACCESS_BUTTON};
+    if (ui->host->accessibility_wanted()) ui->host->accessibility_set(&node, 1);
+    fake_frame_end(self);
+}
+
+static u8 host_access(void) {
+    host_begin();
+    host.api.accessibility_wanted = test_access_wanted;
+    host.api.accessibility_set = test_access_set;
+    access_seen_count = 0;
+    UI_PLUGIN a = fake_plugin("lower", &lower), b = fake_plugin("upper", &upper);
+    a.frame_end = b.frame_end = access_frame_end;
+    const UI_RECT rect = {0, 0, 100, 100};
+    expect_to_be_true(ui_host_plugin_add(&a, 1, &rect) && ui_host_plugin_add(&b, 5, &rect));
+    frame(300.0f, false);
+    expect_should_be(2, access_seen_count);
+    expect_to_be_true(access_seen[0].id != access_seen[1].id);
+    // What a reader asks for comes back with the UI's own ID, and to the others with one they don't know.
+    const u64 id = access_seen[0].id;
+    const UI_FRAME_EVENT event = {.type = UI_FRAME_EVENT_ACCESS, .access = UI_ACCESS_ACTION_PRESS, .access_id = id};
+    frame_with(0, 0, &event, 1, false);
+    expect_should_be(1, upper.input.event_count);
+    expect_should_be(1, lower.input.event_count);
+    expect_to_be_true((upper.events[0].access_id == 7) != (lower.events[0].access_id == 7));
+    host_end();
+    // Hosts without it: plugins can still ask.
+    host_begin();
+    add_both();
+    frame(10.0f, false);
+    expect_to_be_false(lower.host->accessibility_wanted());
+    host_end();
+    return true;
+}
+
 static u8 host_plugins_and_redraw(void) {
     host_begin();
     // Without plugins there are no frames.
@@ -766,6 +813,7 @@ void ui_host_register_tests() {
     test_manager_register_test(host_two_fingers, "UI host: two fingers on two UIs");
     test_manager_register_test(host_keyboard_focus, "UI host: one UI has the keyboard");
     test_manager_register_test(host_gamepad, "UI host: gamepads go to one UI, or the game");
+    test_manager_register_test(host_access, "UI host: screen reader nodes and actions of two UIs");
     test_manager_register_test(host_plugins_and_redraw, "UI host: adding, removing, redraws and GPU rebuilds");
 #ifdef YUI_YWMAA
     test_manager_register_test(core_several_pointers, "UI: several pointers, one at a time");

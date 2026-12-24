@@ -21,12 +21,18 @@ static void redraw_request(f32 delay) {
 static void nav_end_request(void) {
     ui_host_nav_end();
 }
+
+static u64 access_salt_get(const UI_HOST_PLUGIN* entry) {
+    return entry->id * 0x9E3779B97F4A7C15ull;
+}
 //END Services shared by the plugins
 
 //START Host and plugins
 // For hosts without text input services, such as tests.
 static void text_input_set_nothing(const UI_TEXT_INPUT_REQUEST* request) { (void)request; }
 static void text_input_cancel_nothing(void) {}
+static b8 accessibility_never(void) { return false; }
+static void accessibility_set_nothing(const UI_ACCESS_NODE* nodes, u32 count) { (void)nodes; (void)count; }
 
 b8 ui_host_create(const UI_HOST_API* api, UI_HOST* out_host) {
     if (!api || !out_host || !api->allocate || !api->free) {
@@ -41,6 +47,10 @@ b8 ui_host_create(const UI_HOST_API* api, UI_HOST* out_host) {
     out_host->api.nav_end = nav_end_request;
     if (!api->text_input_set) out_host->api.text_input_set = text_input_set_nothing;
     if (!api->text_input_cancel) out_host->api.text_input_cancel = text_input_cancel_nothing;
+    if (!api->accessibility_wanted || !api->accessibility_set) {
+        out_host->api.accessibility_wanted = accessibility_never;
+        out_host->api.accessibility_set = accessibility_set_nothing;
+    }
     out_host->redraw_delay = UI_HOST_DELAY_NONE;
     out_host->next_id = 1;
     return true;
@@ -371,7 +381,10 @@ u32 ui_host_events_for(UI_HOST* host, UI_HOST_PLUGIN* entry, u32 tab_target) {
                      event->type == UI_FRAME_EVENT_KEY_UP ||  // it may have seen the press before losing the keyboard
                      (entry->id == tab_target && event->type == UI_FRAME_EVENT_KEY_DOWN && event->key == KEY_TAB);
         if (event->type == UI_FRAME_EVENT_NAV) gets_it = entry->id == host->nav_owner;
-        if (gets_it) host->events[count++] = *event;
+        if (event->type == UI_FRAME_EVENT_ACCESS) gets_it = entry->plugin.is_panel == false;
+        if (!gets_it) continue;
+        host->events[count] = *event;
+        host->events[count++].access_id ^= access_salt_get(entry);
     }
     return count;
 }
@@ -466,6 +479,7 @@ void ui_host_frame_end(f64 time) {
     }
     for (u32 i = host->plugin_count; i > 0; --i) {
         UI_PLUGIN* plugin = &host->plugins[i - 1]->plugin;
+        host->access_salt = access_salt_get(host->plugins[i - 1]);
         plugin->frame_end(plugin);
     }
     for (u32 i = 0; i < host->plugin_count; ++i) {

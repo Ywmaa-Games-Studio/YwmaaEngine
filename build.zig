@@ -79,6 +79,14 @@ pub fn build(b: *std.Build) !void {
     if (!ui_imgui) try unused_assets.appendSlice(&.{ "shader.builtin.uimesh.shadercfg", "uimesh_shader.wgsl" });
     if (!ui_ywmaa and !ui_imgui) try unused_assets.appendSlice(&.{ "shader.builtin.uipanel.shadercfg", "uipanel_shader.wgsl", ".fontcfg", ".ttf", ".ttc", ".fnt" });
 
+    // Screen readers on desktop: prebuilt, see engine/thirdparty/accesskit/README.md. Other platforms build without it.
+    const wants_accessibility = b.option(bool, "accessibility", "Screen readers on Linux and Windows (x86_64), through AccessKit [default: true, false with -Dui=none]") orelse (ui_ywmaa or ui_imgui);
+    const accesskit_file: ?[]const u8 = if (!wants_accessibility or is_android or target.result.cpu.arch != .x86_64) null else switch (target.result.os.tag) {
+        .linux => "engine/thirdparty/accesskit/bin/linux-x86_64/accesskit.o",
+        .windows => "engine/thirdparty/accesskit/bin/windows-x86_64/libaccesskit.a",
+        else => null,
+    };
+
     if (is_android) {
         std.debug.print("Building for Android...\n", .{});
     }
@@ -171,6 +179,7 @@ pub fn build(b: *std.Build) !void {
     if (is_web) {
         try engine_flags.append("-fno-sanitize=undefined");
     }
+    if (accesskit_file != null) try engine_flags.append("-DYACCESSKIT");
     var testbed_flags = std.array_list.Managed([]const u8).init(b.allocator);
     try testbed_flags.append("-DYIMPORT");
     // Tells the program which UIs it may call directly.
@@ -246,6 +255,16 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.linkFramework("QuartzCore", .{});
     }
     if (target.result.os.tag == .windows) libengine.root_module.linkSystemLibrary("gdi32", .{});  // GetDeviceCaps
+    if (accesskit_file) |file| {
+        libengine.root_module.addIncludePath(b.path("engine/thirdparty/accesskit/include"));
+        libengine.root_module.addObjectFile(b.path(file));
+        libengine.root_module.linkSystemLibrary("unwind", .{});  // it is Rust
+        if (target.result.os.tag == .windows) {
+            for ([_][]const u8{ "ntdll", "userenv", "ws2_32", "bcrypt", "ole32", "oleaut32", "uiautomationcore", "api-ms-win-core-synch-l1-2-0" }) |name| {
+                libengine.root_module.linkSystemLibrary(name, .{});
+            }
+        }
+    }
     // The NDK's android_native_app_glue, compiled into the testbed below and used by the engine's platform layer.
     const native_app_glue_dir: ?std.Build.LazyPath = if (android_apk) |apk|
         .{ .cwd_relative = b.pathJoin(&.{ apk.ndk.path, "sources", "android", "native_app_glue" }) }

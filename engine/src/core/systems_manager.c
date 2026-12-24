@@ -522,6 +522,7 @@ static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICA
     UI_HOST_SYSTEM_CONFIG ui_sys_config = app_config->ui_config;
     if (!ui_sys_config.start_width) ui_sys_config.start_width = (u16)app_config->start_width;
     if (!ui_sys_config.start_height) ui_sys_config.start_height = (u16)app_config->start_height;
+    ui_sys_config.title = app_config->name;
     if (!systems_manager_register(state, Y_SYSTEM_TYPE_UI, ui_host_system_init, ui_host_system_shutdown, ui_host_system_update, &ui_sys_config)) {
         PRINT_ERROR("Failed to register the UI host.");
         return false;

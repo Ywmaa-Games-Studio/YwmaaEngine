@@ -131,6 +131,13 @@ Checked in Monado's simulator, with both UIs:
   - **Changed looks:** muted text has more contrast, and the chosen item of a list or table has a tinted background instead of the accent colour.
   - **Found on the way:** in HTML a dropdown with a filter opened with blank rows, because the scroll position was sent before the rows.
   - Unit tests: `ui_html_accessibility` and `ui_html_scroll_after_children` in `ui_html_tests.c`.
+- [x] **15.3 Screen readers on desktop:** the engine-drawn UI is read on Linux and Windows (x86_64) through AccessKit 0.24. How it works: UISystem.md, section 6. `UI_PLUGIN_API_VERSION` is 6.
+  - **Heard with Orca 50.3** on X11: names, roles and states of the settings, checkboxes, dropdowns, menus with arrow keys, tree items, toasts, and text fields by letter, word, line and selection, also in Arabic. Pressing, focusing and setting a slider from the reader's side work.
+  - **Size:** the libraries are 4.7 MB (Linux) and 5.4 MB (Windows) in the repository, about 1.9 MB compressed. `engine.dll` grew from 0.90 to 1.41 MB.
+  - **Checked too:** it starts and exits cleanly with a reader and with no D-Bus at all, and it builds with `-Daccessibility=false`.
+  - **Not checked:** Windows with a real reader (Narrator, NVDA), only that it builds. Orca on a Wayland session.
+  - **Found on the way:** `expect_to_be_true(a && b)` in the unit tests passed when `a` was false. The macros in `test/src/expect.h` are fixed, and all tests still pass.
+  - Unit tests: `test/src/ui/ui_access_tests.c`, and `host_access` in `ui_host_tests.c`.
 
 ## The original problem list
 

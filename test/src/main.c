@@ -8,6 +8,7 @@
 #include "input/input_gesture_tests.h"
 #include "platform/file_drop_tests.h"
 #include "platform/text_input_tests.h"
+#include "ui/ui_access_tests.h"
 #include "ui/ui_layout_tests.h"
 #include "ui/ui_text_layout_tests.h"
 #include "ui/ui_text_tests.h"
@@ -56,6 +57,7 @@ int main() {
     ui_html_register_tests();
     ui_text_edit_register_tests();
     ui_widget_register_tests();
+    ui_access_register_tests();
 #endif
     ui_host_register_tests();
     ui_gui_register_tests();

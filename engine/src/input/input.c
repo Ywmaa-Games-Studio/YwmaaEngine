@@ -640,6 +640,11 @@ void input_process_focus_gained(void) {
     if (state_ptr) state_ptr->unfocused = false;
 }
 
+b8 input_has_focus(void) {
+    const INPUT_STATE* state_ptr = state_get();
+    return state_ptr && !state_ptr->unfocused;
+}
+
 static b8 check_modifiers(KEYMAP_MODIFIER modifiers) {
     if (modifiers & KEYMAP_MODIFIER_SHIFT_BIT) {
         if (!input_is_key_pressed(KEY_SHIFT) && !input_is_key_pressed(KEY_LSHIFT) && !input_is_key_pressed(KEY_RSHIFT)) {

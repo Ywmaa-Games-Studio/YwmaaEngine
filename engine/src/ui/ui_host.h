@@ -72,6 +72,7 @@ typedef struct UI_HOST {
     UI_HOST_PRESS presses[UI_MAX_POINTERS];
     u32 press_count;
     u32 keyboard_owner;  // UI_HOST_PLUGIN.id, or 0
+    u64 access_salt;     // of the plugin that ends its frame: mixed into its nodes' IDs, so that two can use the same
     u32 nav_owner;       // the one a gamepad navigates: UI_HOST_PLUGIN.id, or 0 for the game
     b8 in_frame;
     u64 frame_count;

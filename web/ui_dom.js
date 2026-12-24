@@ -1344,7 +1344,7 @@ Module['uiDom'] = (function () {
                         const val = f[i + 2], min = f[i + 3], max = f[i + 4];
                         el.min = String(min);
                         el.max = String(max);
-                        if (Math.abs((parseFloat(el.value) || 0) - val) > 1e-4) el.value = String(val);
+                        if (Math.abs((parseFloat(el.value) || 0) - val) > 1e-4) el.value = String(+val.toFixed(4));  // a 32-bit 0.35 would be read as 0.349999994
                         setAttribute(el, 'aria-valuetext', roundedText(val));
                     } else if (el && el._uiNumber) {
                         const f = HEAPF32, min = f[i + 3], max = f[i + 4], isLimited = max > min && max < 2147483000;

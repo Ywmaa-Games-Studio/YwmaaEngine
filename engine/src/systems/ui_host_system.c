@@ -9,6 +9,7 @@
 #include "input/input.h"
 #include "math/ymath.h"
 #include "platform/platform.h"
+#include "platform/platform_access.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/views/render_view_ui.h"
 #include "renderer/views/render_view_ui_panels.h"
@@ -50,6 +51,7 @@ typedef struct UI_HOST_SYSTEM_STATE {
     b8 has_text_input, text_input_cancelled;
     b8 xr_trigger_down[XR_HAND_COUNT];
     UI_GAMEPAD gamepad;
+    const char* title;
 } UI_HOST_SYSTEM_STATE;
 
 static UI_HOST_SYSTEM_STATE* state_ptr = 0;
@@ -232,6 +234,15 @@ static void api_text_input_set(const UI_TEXT_INPUT_REQUEST* request) {
 
 static void api_text_input_cancel(void) {
     if (state_ptr) state_ptr->text_input_cancelled = true;
+}
+
+// Panels in the world aren't read, and in XR there is no window.
+static b8 api_accessibility_wanted(void) {
+    return state_ptr && !state_ptr->host.building_panel && platform_access_is_active();
+}
+
+static void api_accessibility_set(const UI_ACCESS_NODE* nodes, u32 count) {
+    if (api_accessibility_wanted()) platform_access_add(nodes, count, state_ptr->host.access_salt);
 }
 
 UI_TEXTURE ui_texture_from_map(struct TEXTURE_MAP* map) {
@@ -450,6 +461,7 @@ b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config) {
     yzero_memory(state, sizeof(UI_HOST_SYSTEM_STATE));
     const UI_HOST_SYSTEM_CONFIG* typed_config = config;
     size_set(state, typed_config->start_width, typed_config->start_height);
+    state->title = typed_config->title;
 
     const UI_HOST_API api = {
         .allocate = api_allocate,
@@ -467,6 +479,8 @@ b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config) {
         .cursor_set = api_cursor_set,
         .text_input_set = api_text_input_set,
         .text_input_cancel = api_text_input_cancel,
+        .accessibility_wanted = api_accessibility_wanted,
+        .accessibility_set = api_accessibility_set,
     };
     if (!ui_host_create(&api, &state->host)) return false;
     state->host.ray_from_point = ray_from_point;
@@ -487,6 +501,9 @@ b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config) {
     if (override_names[0] && !state->host.plugin_count && !strings_equal(override_names, "none")) {
         PRINT_WARNING("--ui=%s names no UI this program has, so it runs without one.", override_names);
     }
+#ifndef YPLATFORM_WINDOWS  // there the platform does it, before the window is shown
+    if (state->host.plugin_count) platform_access_startup(0);
+#endif
     return true;
 }
 
@@ -497,6 +514,7 @@ void ui_host_system_shutdown(void* memory) {
     input_keymaps_suspend(false);
     input_pointer_suspend(false);
     input_gamepads_suspend(false);
+    platform_access_shutdown();
     ui_host_destroy(&state->host);
     api_free(state->paste);
     state_ptr = 0;
@@ -579,6 +597,14 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
         event->nav = nav_events[i].nav;
         event->repeat = nav_events[i].repeat;
     }
+    PLATFORM_ACCESS_ACTION action;
+    while (platform_access_action_next(&action)) {
+        UI_FRAME_EVENT* event = event_push(state, UI_FRAME_EVENT_ACCESS);
+        if (!event) break;
+        event->access = action.action;
+        event->access_id = action.id;
+        event->access_value = action.value;
+    }
     input.pointers = pointers;
     input.pointer_count = pointers_collect(state, pointers);
     input.events = state->events;
@@ -611,7 +637,9 @@ void ui_host_system_end_frame(void) {
     if (!state_ptr || !state_ptr->host.in_frame) return;
     ui_host_set_current(&state_ptr->host);
     state_ptr->has_text_input = state_ptr->text_input_cancelled = false;
+    platform_access_begin(state_ptr->title, state_ptr->width, state_ptr->height, input_has_focus());
     ui_host_frame_end(platform_get_absolute_time());
+    platform_access_end();
     shown_events_drop(state_ptr);
     const UI_TEXT_INPUT_REQUEST* request = &state_ptr->text_input;
     PLATFORM_TEXT_INPUT text_input = {
@@ -632,6 +660,6 @@ void ui_host_system_on_resized(u16 width, u16 height) {
 }
 
 b8 ui_host_system_needs_frame(void) {
-    return state_ptr && ui_host_needs_frame(platform_get_absolute_time());
+    return state_ptr && (ui_host_needs_frame(platform_get_absolute_time()) || platform_access_needs_frame());
 }
 //END System

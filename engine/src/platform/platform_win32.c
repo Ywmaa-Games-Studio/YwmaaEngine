@@ -18,6 +18,7 @@
 #include <shellapi.h>
 #include <stdlib.h>
 #include <math.h>
+#include "platform/platform_access.h"
 #include "platform/platform_clipboard.h"
 #include "platform/platform_file_drop.h"
 #include "platform/platform_pinch.h"
@@ -183,6 +184,8 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
         DragAcceptFiles(handle, TRUE);
     }
 
+    platform_access_startup(state_ptr->handle.hwnd);  // screen readers ask as soon as it is shown
+
     // Show the window
     b32 should_activate = 1;  // TODO: if the window should not accept input, this should be false.
     i32 show_window_command_flags = should_activate ? SW_SHOW : SW_SHOWNOACTIVATE;
@@ -199,6 +202,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
 
 void platform_system_shutdown(void *plat_state) {
     if (state_ptr && state_ptr->handle.hwnd) {
+        platform_access_shutdown();
         DestroyWindow(state_ptr->handle.hwnd);
         state_ptr->handle.hwnd = 0;
     }
@@ -852,6 +856,10 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
         case WM_DROPFILES:
             files_dropped((HDROP)w_param);
             return 0;
+        case WM_GETOBJECT: {
+            i64 result;
+            if (platform_access_wm_getobject(w_param, l_param, &result)) return (LRESULT)result;
+        } break;
         case WM_SETFOCUS:
             input_process_focus_gained();
             return 0;

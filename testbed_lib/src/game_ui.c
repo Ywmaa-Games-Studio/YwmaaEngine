@@ -268,6 +268,7 @@ static void hud_build(TESTBED_GAME_STATE* state) {
     UI_BOX* hud = ui_box_begin("hud", UI_BOX_FLAG_FLOATING);
     hud->layout.float_offset = (Vector2){{{20.0f, height - 104.0f}}};
     UI_BOX* status = ui_label(state->hud_text);
+    status->aria = UI_ARIA_HIDDEN;  // it changes all the time
     status->style.text_color = (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}};
     ui_box_end();
 }

@@ -1,4 +1,5 @@
 #include "ui_html.h"
+#include "ui_access.h"
 #include "ui_font.h"
 #include "ui_layout.h"
 #include "ui_paint.h"
@@ -380,56 +381,10 @@ static void runs_diff(UI_HTML_STATE* state, const UI_BOX* box, UI_HTML_NODE* nod
 }
 
 //START Accessibility
-static u32 text_length(const char* text) {
-    u32 length = 0;
-    while (text && text[length]) length++;
-    return length;
-}
-
-typedef struct ARIA_NAME {
-    const char* text;
-    u32 length;
-} ARIA_NAME;
-
-static b8 is_name_needed(const UI_BOX* box) {
-    switch (box->aria) {
-        case UI_ARIA_COMBO_BOX:
-        case UI_ARIA_LIST_BOX:
-        case UI_ARIA_GRID:
-        case UI_ARIA_PROGRESS:
-        case UI_ARIA_DIALOG: return true;
-        default: break;
-    }
-    return box->role == UI_ROLE_SLIDER || box->role == UI_ROLE_TEXT_INPUT || box->role == UI_ROLE_IMAGE || box->role == UI_ROLE_VIEWPORT;
-}
-
-// What nothing on the screen says: the text right before the widget, or its label.
-static ARIA_NAME aria_name_get(const UI_HTML_STATE* state, const UI_CONTEXT* context, u32 index) {
-    const UI_BOX* box = &context->boxes[index];
-    if (box->aria_label) return (ARIA_NAME){box->aria_label, text_length(box->aria_label)};
-    if (!is_name_needed(box)) return (ARIA_NAME){0};
-    // The parts of a dropdown are in a box that has its label.
-    if (box->aria == UI_ARIA_COMBO_BOX || box->aria == UI_ARIA_LIST_BOX) {
-        index = box->parent;
-        if (context->boxes[index].flags & UI_BOX_FLAG_POPUP) index = context->boxes[index].parent;
-        const UI_BOX* trigger = &context->boxes[context->boxes[index].first_child];
-        if (trigger->aria_label) return (ARIA_NAME){trigger->aria_label, text_length(trigger->aria_label)};
-        box = &context->boxes[index];
-    }
-    const UI_BOX* before = state->nodes[index].previous ? &context->boxes[state->nodes[index].previous] : 0;
-    if (before && box->role != UI_ROLE_IMAGE && before->role == UI_ROLE_TEXT && before->text_length && before->text_length <= 64) return (ARIA_NAME){before->text, before->text_length};
-    if (!box->label) return (ARIA_NAME){0};
-    u32 length = ui_label_display_length(box->label);
-    if (length || box->role == UI_ROLE_IMAGE) return (ARIA_NAME){box->label, length};
-    const char* key = box->label;
-    while (*key == '#') key++;
-    return (ARIA_NAME){key, text_length(key)};
-}
-
 static void aria_diff(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 index) {
     const UI_BOX* box = &context->boxes[index];
     UI_HTML_NODE* node = &state->nodes[index];
-    ARIA_NAME name = aria_name_get(state, context, index);
+    UI_ACCESS_NAME name = ui_access_name_get(context, index, node->previous);
     u32 words[6] = {UI_HTML_OP_SET_ARIA, index, (u32)box->aria, box->aria_state, box->aria_index, box->aria_count};
     u64 hash = 0;
     if (words[2] || words[3] || name.length) hash = hash_bytes(hash_bytes(HASH_START, &words[2], 4 * sizeof(u32)), name.text, name.length);

@@ -54,18 +54,18 @@ typedef enum E_UI_ARIA {
     UI_ARIA_ALERT           // the same, interrupting
 } E_UI_ARIA;
 
-typedef enum E_UI_ARIA_STATE {
-    UI_ARIA_CAN_EXPAND = 0x01,
-    UI_ARIA_EXPANDED = 0x02,
-    UI_ARIA_CAN_SELECT = 0x04,
-    UI_ARIA_SELECTED = 0x08,
-    UI_ARIA_CAN_CHECK = 0x10,
-    UI_ARIA_CHECKED = 0x20,
-    UI_ARIA_MODAL = 0x40,
-    UI_ARIA_SORTED_UP = 0x80,
-    UI_ARIA_SORTED_DOWN = 0x100,
-    UI_ARIA_HAS_MENU = 0x200,
-    UI_ARIA_HIGHLIGHTED = 0x400  // the option that Enter in the text field above would choose
+typedef enum E_UI_ARIA_STATE {  // web/ui_dom.js has the same values
+    UI_ARIA_CAN_EXPAND = UI_ACCESS_CAN_EXPAND,
+    UI_ARIA_EXPANDED = UI_ACCESS_EXPANDED,
+    UI_ARIA_CAN_SELECT = UI_ACCESS_CAN_SELECT,
+    UI_ARIA_SELECTED = UI_ACCESS_SELECTED,
+    UI_ARIA_CAN_CHECK = UI_ACCESS_CAN_CHECK,
+    UI_ARIA_CHECKED = UI_ACCESS_CHECKED,
+    UI_ARIA_MODAL = UI_ACCESS_MODAL,
+    UI_ARIA_SORTED_UP = UI_ACCESS_SORTED_UP,
+    UI_ARIA_SORTED_DOWN = UI_ACCESS_SORTED_DOWN,
+    UI_ARIA_HAS_MENU = UI_ACCESS_HAS_MENU,
+    UI_ARIA_HIGHLIGHTED = 0x400  // only here: the option that Enter in the text field above would choose
 } E_UI_ARIA_STATE;
 
 // Where a panel is shown. Chosen per top-level panel (UISystem.md, section 1).

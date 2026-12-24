@@ -229,6 +229,8 @@ void input_actions_held_set(void);
  */
 YAPI void input_process_focus_lost(void);
 YAPI void input_process_focus_gained(void);
+/** @brief The window has keyboard focus. */
+YAPI b8 input_has_focus(void);
 /** @brief Sends EVENT_CODE_INPUT_CANCELLED: the releases that follow aren't clicks. */
 YAPI void input_process_cancelled(void);
 

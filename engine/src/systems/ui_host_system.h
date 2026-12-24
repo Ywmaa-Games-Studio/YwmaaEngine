@@ -28,6 +28,7 @@ typedef struct UI_HOST_SYSTEM_CONFIG {
     u32 plugin_count;  // 0: no UI
     u16 start_width;
     u16 start_height;
+    const char* title;  // what a screen reader calls the window. Must stay valid.
 } UI_HOST_SYSTEM_CONFIG;
 
 b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config);

@@ -259,6 +259,7 @@ static void events_send(IMGUI_UI_STATE* state, ImGuiIO* io, const UI_FRAME_INPUT
                 ImGuiIO_AddKeyEvent(io, ImGuiKey_V, false);
                 modifiers_send(io, 0);
                 break;
+            case UI_FRAME_EVENT_ACCESS: break;  // Dear ImGui tells screen readers nothing
         }
     }
     if (input->event_count) state->frames_wanted = FRAMES_AFTER_INPUT;

@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 5
+#define UI_PLUGIN_API_VERSION 6
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -50,8 +50,20 @@ typedef enum E_UI_FRAME_EVENT_TYPE {
     UI_FRAME_EVENT_KEY_UP,    // key, modifiers
     UI_FRAME_EVENT_CHAR,      // codepoint
     UI_FRAME_EVENT_PASTE,     // text, text_length: the answer to clipboard_request
-    UI_FRAME_EVENT_NAV        // nav, repeat: only for the UI that a gamepad navigates
+    UI_FRAME_EVENT_NAV,       // nav, repeat: only for the UI that a gamepad navigates
+    UI_FRAME_EVENT_ACCESS     // access, access_id, access_value: from a screen reader. Every UI gets it: ignore unknown IDs
 } E_UI_FRAME_EVENT_TYPE;
+
+// What a screen reader does to a node of UI_HOST_API.accessibility_set.
+typedef enum E_UI_ACCESS_ACTION {
+    UI_ACCESS_ACTION_NONE = 0,
+    UI_ACCESS_ACTION_PRESS,  // also opens and closes
+    UI_ACCESS_ACTION_FOCUS,
+    UI_ACCESS_ACTION_INCREASE,
+    UI_ACCESS_ACTION_DECREASE,
+    UI_ACCESS_ACTION_SET_VALUE,
+    UI_ACCESS_ACTION_SHOW  // scrolls to it
+} E_UI_ACCESS_ACTION;
 
 // Moving around in a UI without a pointer: with a gamepad, or a remote control.
 typedef enum E_UI_NAV_ACTION {
@@ -80,6 +92,9 @@ typedef struct UI_FRAME_EVENT {
     u32 modifiers;  // E_UI_FRAME_MODIFIER
     u32 codepoint;
     E_UI_NAV_ACTION nav;
+    E_UI_ACCESS_ACTION access;
+    u64 access_id;
+    f32 access_value;
     const char* text;  // UTF-8, valid during frame_begin
     u32 text_length;   // bytes
 } UI_FRAME_EVENT;
@@ -180,6 +195,82 @@ static inline void ui_quad_indices(u32 quad, u32* out_indices) {
 }
 //END Drawing
 
+//START Accessibility
+typedef enum E_UI_ACCESS_ROLE {
+    UI_ACCESS_GROUP = 0,
+    UI_ACCESS_TEXT,
+    UI_ACCESS_BUTTON,
+    UI_ACCESS_CHECK_BOX,
+    UI_ACCESS_RADIO,
+    UI_ACCESS_SWITCH,
+    UI_ACCESS_SLIDER,
+    UI_ACCESS_TEXT_INPUT,
+    UI_ACCESS_TEXT_AREA,
+    UI_ACCESS_NUMBER_INPUT,
+    UI_ACCESS_IMAGE,
+    UI_ACCESS_TAB_LIST,
+    UI_ACCESS_TAB,
+    UI_ACCESS_COMBO_BOX,
+    UI_ACCESS_LIST_BOX,
+    UI_ACCESS_OPTION,
+    UI_ACCESS_MENU_BAR,
+    UI_ACCESS_MENU,
+    UI_ACCESS_MENU_ITEM,
+    UI_ACCESS_TREE,
+    UI_ACCESS_TREE_ITEM,
+    UI_ACCESS_TABLE,
+    UI_ACCESS_ROW_GROUP,
+    UI_ACCESS_ROW,
+    UI_ACCESS_COLUMN_HEADER,
+    UI_ACCESS_CELL,
+    UI_ACCESS_PROGRESS,
+    UI_ACCESS_DIALOG,
+    UI_ACCESS_SEPARATOR,
+    UI_ACCESS_STATUS,  // read out when it appears
+    UI_ACCESS_ALERT    // the same, interrupting
+} E_UI_ACCESS_ROLE;
+
+typedef enum E_UI_ACCESS_STATE {
+    UI_ACCESS_CAN_EXPAND = 0x01,
+    UI_ACCESS_EXPANDED = 0x02,
+    UI_ACCESS_CAN_SELECT = 0x04,
+    UI_ACCESS_SELECTED = 0x08,
+    UI_ACCESS_CAN_CHECK = 0x10,
+    UI_ACCESS_CHECKED = 0x20,
+    UI_ACCESS_MODAL = 0x40,
+    UI_ACCESS_SORTED_UP = 0x80,
+    UI_ACCESS_SORTED_DOWN = 0x100,
+    UI_ACCESS_HAS_MENU = 0x200,
+    UI_ACCESS_FOCUSED = 0x400,  // has keyboard focus: at most one
+    UI_ACCESS_CAN_FOCUS = 0x800,
+    UI_ACCESS_CAN_PRESS = 0x1000,
+    UI_ACCESS_DISABLED = 0x2000,
+    UI_ACCESS_READ_ONLY = 0x4000
+} E_UI_ACCESS_STATE;
+
+#define UI_ACCESS_NO_PARENT 0xFFFFFFFFu
+
+// Something a screen reader can read.
+typedef struct UI_ACCESS_NODE {
+    u64 id;      // not 0, and the same in every frame
+    u32 parent;  // index in the list, before this one, or UI_ACCESS_NO_PARENT
+    E_UI_ACCESS_ROLE role;
+    u32 state;   // E_UI_ACCESS_STATE
+    UI_RECT rect;  // framebuffer pixels
+    // UTF-8, lengths in bytes. The name is what the text says, or what a control is for.
+    const char* name;
+    const char* value;        // of a text field or dropdown
+    const char* description;  // a tooltip
+    u32 name_length, value_length, description_length;
+    b8 has_range;  // number, and min and max if they differ
+    f32 number, min, max;
+    b8 has_caret;  // a text field that has focus. Bytes in value; caret == anchor: nothing is selected
+    u32 caret, anchor;
+    u32 index;  // row of a table from 1, or level in a tree from 1
+    u32 count;  // rows of a table
+} UI_ACCESS_NODE;
+//END Accessibility
+
 //START Host services
 typedef enum E_UI_CURSOR {
     UI_CURSOR_DEFAULT = 0,  // in a style: decided by the box's role. From a plugin: the pointer isn't over it
@@ -244,6 +335,11 @@ typedef struct UI_HOST_API {
     void (*text_input_cancel)(void);
     // UI_NAV_CANCEL came and there was nothing to go back from: the game gets the gamepad.
     void (*nav_end)(void);
+
+    // A screen reader is listening. Then call accessibility_set in frame_end, every frame. It answers with
+    // UI_FRAME_EVENT_ACCESS. The nodes and their texts must stay valid until the next frame_begin. False for panels in the world.
+    b8 (*accessibility_wanted)(void);
+    void (*accessibility_set)(const UI_ACCESS_NODE* nodes, u32 count);
 } UI_HOST_API;
 //END Host services
 

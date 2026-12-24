@@ -72,8 +72,8 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     //START Directional shadow map pass state.
     SHADOW_MAP_CONFIG shadow_config;
     RENDERPASS shadow_pass;
-    // One for all window images and eyes. It is only drawn again when the cache is out of date.
-    TEXTURE shadow_atlas;
+    // One layer per cascade, for all window images and eyes. They are only drawn again when the cache is out of date.
+    TEXTURE shadow_texture;
     TEXTURE_MAP shadow_map;
     b8 shadow_layout_ready;
     SHADOW_CACHE shadow_cache;
@@ -608,7 +608,7 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         //START Directional shadow map setup.
         data->shadow_ready = false;
         data->shadow_config = shadow_map_config_default();
-        u32 shadow_res = data->shadow_config.resolution;
+        u32 shadow_res = shadow_map_cascade_resolution(&data->shadow_config);
 
         RENDER_TARGET_ATTACHMENT_CONFIG shadow_att_cfg = {0};
         shadow_att_cfg.type = RENDER_TARGET_ATTACHMENT_TYPE_DEPTH;
@@ -623,20 +623,21 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         shadow_pass_cfg.stencil = 0;
         shadow_pass_cfg.render_area = (Vector4){{{0.0f, 0.0f, (f32)shadow_res, (f32)shadow_res}}};
         shadow_pass_cfg.clear_flags = RENDERPASS_CLEAR_DEPTH_BUFFER_FLAG;
-        shadow_pass_cfg.render_target_count = 1;
+        shadow_pass_cfg.render_target_count = SHADOW_MAP_CASCADE_COUNT;
         shadow_pass_cfg.target.attachment_count = 1;
         shadow_pass_cfg.target.attachments = &shadow_att_cfg;
 
         if (renderer_renderpass_create(&shadow_pass_cfg, &data->shadow_pass)) {
-            yzero_memory(&data->shadow_atlas, sizeof(TEXTURE));
-            data->shadow_atlas.id = 0x7F000000u;
-            data->shadow_atlas.type = TEXTURE_TYPE_2D;
-            data->shadow_atlas.width = shadow_res;
-            data->shadow_atlas.height = shadow_res;
-            data->shadow_atlas.channel_count = 4;
-            data->shadow_atlas.generation = 0;
-            data->shadow_atlas.flags = TEXTURE_FLAG_DEPTH | TEXTURE_FLAG_IS_WRITEABLE;
-            renderer_texture_create_writeable(&data->shadow_atlas);
+            yzero_memory(&data->shadow_texture, sizeof(TEXTURE));
+            data->shadow_texture.id = 0x7F000000u;
+            data->shadow_texture.type = TEXTURE_TYPE_2D_ARRAY;
+            data->shadow_texture.layer_count = SHADOW_MAP_CASCADE_COUNT;
+            data->shadow_texture.width = shadow_res;
+            data->shadow_texture.height = shadow_res;
+            data->shadow_texture.channel_count = 4;
+            data->shadow_texture.generation = 0;
+            data->shadow_texture.flags = TEXTURE_FLAG_DEPTH | TEXTURE_FLAG_IS_WRITEABLE;
+            renderer_texture_create_writeable(&data->shadow_texture);
 
             RENDER_TARGET_ATTACHMENT shadow_att = {0};
             shadow_att.type = RENDER_TARGET_ATTACHMENT_TYPE_DEPTH;
@@ -644,11 +645,14 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
             shadow_att.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
             shadow_att.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
             shadow_att.present_after = false;
-            shadow_att.texture = &data->shadow_atlas;
-            renderer_render_target_create(1, &shadow_att, &data->shadow_pass, shadow_res, shadow_res, &data->shadow_pass.targets[0]);
+            shadow_att.texture = &data->shadow_texture;
+            for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
+                shadow_att.layer = c;
+                renderer_render_target_create(1, &shadow_att, &data->shadow_pass, shadow_res, shadow_res, &data->shadow_pass.targets[c]);
+            }
 
             yzero_memory(&data->shadow_map, sizeof(TEXTURE_MAP));
-            data->shadow_map.texture = &data->shadow_atlas;
+            data->shadow_map.texture = &data->shadow_texture;
             data->shadow_map.filter_minify = TEXTURE_FILTER_MODE_NEAREST;
             data->shadow_map.filter_magnify = TEXTURE_FILTER_MODE_NEAREST;
             data->shadow_map.repeat_u = TEXTURE_REPEAT_CLAMP_TO_EDGE;
@@ -666,12 +670,8 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
                     data->shadow_light_space_location = shader_system_uniform_index(data->shadow_shader, "light_space");
                     data->shadow_model_location = shader_system_uniform_index(data->shadow_shader, "model");
                     data->shadow_ready = true;
-                    Matrice4 identities[SHADOW_MAP_CASCADE_COUNT];
-                    for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
-                        identities[c] = Matrice4_identity();
-                    }
-                    Vector4 zero_splits = Vector4_zero();
-                    material_system_shadow_state_set(identities, &zero_splits, &data->shadow_map);
+                    Vector4 disabled_splits = Vector4_zero();
+                    material_system_shadow_state_set(0, 0, &disabled_splits, &data->shadow_map);
                 }
                 resource_system_unload(&shadow_shader_res);
             }
@@ -722,10 +722,10 @@ void render_view_world_on_destroy(struct RENDER_VIEW* self) {
         world_cube_stress_destroy(data);
         world_hiz_destroy(data);
         if (data->shadow_ready) {
-            material_system_shadow_state_set(0, 0, 0);
+            material_system_shadow_state_set(0, 0, 0, 0);
             renderer_texture_map_resources_release(&data->shadow_map);
             renderer_renderpass_destroy(&data->shadow_pass);
-            renderer_texture_destroy(&data->shadow_atlas);
+            renderer_texture_destroy(&data->shadow_texture);
             data->shadow_ready = false;
         }
         event_unregister(EVENT_CODE_SET_RENDER_MODE, self, render_view_on_event);
@@ -850,8 +850,10 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     u64 visibility_offset = slot * WORLD_VISIBILITY_SLOT_SIZE;
 
     b8 use_shadows = gfx.shadows_enabled && data->shadow_ready && object_count > 0;
-    b8 draw_shadows = false;
     SHADOW_CASCADE_DATA cascades;
+    // The cascades to draw in this frame, and the planes of each to cull with.
+    u32 drawn_cascades[SHADOW_MAP_CASCADE_COUNT];
+    u32 drawn_cascade_count = 0;
     Vector4 cascade_planes[SHADOW_MAP_CASCADE_COUNT][6];
     if (use_shadows) {
         DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
@@ -859,11 +861,16 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
             ? (Vector3){{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}}
             : (Vector3){{{-0.5f, -1.0f, -0.5f}}};
         shadow_map_compute_cascades(light_dir, packet->view_position, packet->shadow_forward, &data->shadow_config, &cascades);
-        draw_shadows = !shadow_cache_is_current(&data->shadow_cache, &cascades, list->revision);
-        for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT && draw_shadows; ++c) {
-            shadow_map_cull_planes(&cascades.light_spaces[c], cascade_planes[c]);
+        // Both XR eyes use the same cascades, so the second one never has to draw any.
+        u32 outdated = shadow_cache_outdated_cascades(&data->shadow_cache, &cascades, list->revision, packet->eye == 0);
+        for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
+            if (outdated & (1u << c)) {
+                shadow_map_cull_planes(&cascades.light_spaces[c], cascade_planes[drawn_cascade_count]);
+                drawn_cascades[drawn_cascade_count++] = c;
+            }
         }
     }
+    b8 draw_shadows = drawn_cascade_count > 0;
 
     Vector4 view_planes[6];
     world_packet_planes(packet, view_planes);
@@ -893,7 +900,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         GPU_CULL_UNIFORM uniform;
         yzero_memory(&uniform, sizeof(uniform));
         uniform.object_count = object_count;
-        uniform.view_count = gpu_cull_shadows ? WORLD_COMMAND_VIEWS : 1u;
+        uniform.view_count = gpu_cull_shadows ? 1u + drawn_cascade_count : 1u;
         uniform.command_stride = RENDER_OBJECT_MAX_COUNT;
         uniform.pack_commands = world_mdi ? 1u : 0u;
         if (gfx.hiz_occlusion_enabled && data->hiz_ready && hiz_history->valid) {
@@ -905,7 +912,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         }
         ycopy_memory(uniform.planes, view_planes, sizeof(view_planes));
         if (gpu_cull_shadows) {
-            ycopy_memory(&uniform.planes[6], cascade_planes, sizeof(cascade_planes));
+            ycopy_memory(&uniform.planes[6], cascade_planes, drawn_cascade_count * sizeof(cascade_planes[0]));
         }
         u64 uniform_offset = (u64)slot * WORLD_CULL_UNIFORM_STRIDE;
         gpu_cull = renderer_renderbuffer_load_range(&data->cull_uniform_buf, uniform_offset, sizeof(uniform), &uniform) &&
@@ -936,107 +943,102 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     }
     //END Bring the GPU's objects up to date and cull them.
 
-    //START Directional 4-cascade shadow atlas pass (2x2 tiles).
+    //START Directional shadow passes, one for each cascade that is out of date.
+    if (data->shadow_ready && !data->shadow_layout_ready) {
+        renderer_texture_transition(&data->shadow_texture, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_SHADER_READ);
+        data->shadow_layout_ready = true;
+    }
     if (draw_shadows) {
-        f32 half_res = (f32)(data->shadow_config.resolution / 2);
-        Vector4 tile_viewports[SHADOW_MAP_CASCADE_COUNT];
-        Vector4 tile_scissors[SHADOW_MAP_CASCADE_COUNT];
-        for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
-            f32 tile_x = (f32)(c % 2) * half_res;
-            f32 tile_y = (f32)(c / 2) * half_res;
-            tile_viewports[c] = (Vector4){{{tile_x, tile_y + half_res, half_res, -half_res}}};
-            tile_scissors[c] = (Vector4){{{tile_x, tile_y, half_res, half_res}}};
-        }
+        const f32 shadow_size = (f32)data->shadow_texture.width;
+        const Vector4 viewport = {{{0.0f, shadow_size, shadow_size, -shadow_size}}};
+        const Vector4 scissor = {{{0.0f, 0.0f, shadow_size, shadow_size}}};
 
         // Shadow casters per cascade, for whatever the GPU doesn't cull.
         static u32 caster_indices[RENDER_OBJECT_MAX_COUNT];
         RHI_MDI_SHADOW_CASCADE_BATCH batches[SHADOW_MAP_CASCADE_COUNT];
-        for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT && shadow_mdi; ++c) {
-            batches[c].light_space = cascades.light_spaces[c];
-            batches[c].viewport = tile_viewports[c];
-            batches[c].scissor = tile_scissors[c];
-            batches[c].indirect_offset = commands_offset + (1u + c) * WORLD_COMMAND_RANGE_SIZE;
-            batches[c].draw_count = object_count;
-            batches[c].count_offset = visibility_offset + (1u + c) * sizeof(u32);
+        for (u32 d = 0; d < drawn_cascade_count && shadow_mdi; ++d) {
+            batches[d].light_space = cascades.light_spaces[drawn_cascades[d]];
+            batches[d].viewport = viewport;
+            batches[d].scissor = scissor;
+            batches[d].indirect_offset = commands_offset + (1u + d) * WORLD_COMMAND_RANGE_SIZE;
+            batches[d].draw_count = object_count;
+            batches[d].count_offset = visibility_offset + (1u + d) * sizeof(u32);
             if (!gpu_cull_shadows) {
                 u32 casters = 0;
                 for (u32 i = 0; i < object_count; ++i) {
-                    if (gpu_driven_aabb_in_planes(cascade_planes[c], list->objects[i].center, list->objects[i].half_extents)) {
+                    if (gpu_driven_aabb_in_planes(cascade_planes[d], list->objects[i].center, list->objects[i].half_extents)) {
                         caster_indices[casters++] = i;
                     }
                 }
-                batches[c].draw_count = world_commands_upload(data, batches[c].indirect_offset, caster_indices, casters);
-                shadow_mdi = batches[c].draw_count != INVALID_ID;
+                batches[d].draw_count = world_commands_upload(data, batches[d].indirect_offset, caster_indices, casters);
+                shadow_mdi = batches[d].draw_count != INVALID_ID;
             }
         }
 
-        // Starting the pass also waits until earlier frames are done sampling the atlas.
-        data->shadow_cache.valid = false;
-        if (renderer_renderpass_begin(&data->shadow_pass, &data->shadow_pass.targets[0])) {
-            b8 shadow_mdi_drawn = shadow_mdi &&
-                                  renderer_mdi_shadow_draw(
-                                      &data->shadow_pass,
-                                      &data->commands_buf,
-                                      gpu_cull_shadows ? &data->visibility_buf : 0,
-                                      batches,
-                                      SHADOW_MAP_CASCADE_COUNT);
-            b8 shadows_drawn = shadow_mdi_drawn;
+        // This also waits until earlier frames are done sampling. The cascades that aren't drawn keep their content.
+        renderer_texture_transition(&data->shadow_texture, RHI_RESOURCE_STATE_SHADER_READ, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
+        for (u32 d = 0; d < drawn_cascade_count; ++d) {
+            const u32 c = drawn_cascades[d];
+            const Matrice4* light_space = &cascades.light_spaces[c];
+            data->shadow_cache.cascades[c].valid = false;
+            if (!renderer_renderpass_begin(&data->shadow_pass, &data->shadow_pass.targets[c])) {
+                continue;
+            }
+            b8 shadows_drawn = shadow_mdi &&
+                               renderer_mdi_shadow_draw(
+                                   &data->shadow_pass,
+                                   &data->commands_buf,
+                                   gpu_cull_shadows ? &data->visibility_buf : 0,
+                                   &batches[d],
+                                   1);
 
-            if (!shadow_mdi_drawn && shader_system_use_by_id(data->shadow_shader->id)) {
+            // Also bound again if the pass before used it last, which the shader system would skip.
+            if (!shadows_drawn && shader_system_use_by_id(data->shadow_shader->id) && renderer_shader_use(data->shadow_shader)) {
                 shadows_drawn = true;
-                // Upload identity once so Vulkan's static global UBO is never overwritten mid-pass;
-                // each draw multiplies model * light_spaces[c] into its per-draw local uniform / push constant.
+                // The global uniform is always the identity, so Vulkan's static global UBO never changes in a frame;
+                // each draw multiplies model * light_space into its per-draw local uniform / push constant.
                 Matrice4 identity = Matrice4_identity();
                 shader_system_uniform_set_by_index(data->shadow_light_space_location, &identity);
                 shader_system_apply_global();
 
-                for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
-                    renderer_viewport_set(tile_viewports[c]);
-                    renderer_scissor_set(tile_scissors[c]);
-                    for (u32 i = 0; i < object_count; ++i) {
-                        RENDER_OBJECT* object = &list->objects[i];
-                        if (!gpu_driven_aabb_in_planes(cascade_planes[c], object->center, object->half_extents)) {
-                            continue;
-                        }
-                        Matrice4 light_mvp = Matrice4_multiply(object->draw.model, cascades.light_spaces[c]);
-                        shader_system_uniform_set_by_index(data->shadow_model_location, &light_mvp);
-                        renderer_geometry_draw(&object->draw);
+                renderer_viewport_set(viewport);
+                renderer_scissor_set(scissor);
+                for (u32 i = 0; i < object_count; ++i) {
+                    RENDER_OBJECT* object = &list->objects[i];
+                    if (!gpu_driven_aabb_in_planes(cascade_planes[d], object->center, object->half_extents)) {
+                        continue;
                     }
+                    Matrice4 light_mvp = Matrice4_multiply(object->draw.model, *light_space);
+                    shader_system_uniform_set_by_index(data->shadow_model_location, &light_mvp);
+                    renderer_geometry_draw(&object->draw);
                 }
             }
 
             renderer_renderpass_end(&data->shadow_pass);
-            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_SHADOW);
-            renderer_texture_transition(&data->shadow_atlas, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
             renderer_shadow_draws_add(1);
-            data->shadow_layout_ready = true;
-            data->shadow_cache = (SHADOW_CACHE){
+            data->shadow_cache.cascades[c] = (SHADOW_CASCADE_CACHE){
                 .valid = shadows_drawn,
                 .objects_revision = list->revision,
-                .cascades = cascades};
-        } else {
-            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_SHADOW);
+                .light_direction = cascades.light_direction,
+                .light_space = *light_space};
         }
+        renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_SHADOW);
+        renderer_texture_transition(&data->shadow_texture, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
     }
 
-    if (use_shadows && data->shadow_layout_ready) {
-        const SHADOW_CASCADE_DATA* drawn = &data->shadow_cache.cascades;
-        material_system_shadow_state_set(drawn->light_spaces, &drawn->split_depths, &data->shadow_map);
-    } else if (data->shadow_ready) {
-        if (!data->shadow_layout_ready) {
-            renderer_texture_transition(&data->shadow_atlas, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_SHADER_READ);
-            data->shadow_layout_ready = true;
-        }
-        Matrice4 disabled_light_spaces[SHADOW_MAP_CASCADE_COUNT];
+    if (use_shadows) {
+        Matrice4 light_spaces[SHADOW_MAP_CASCADE_COUNT];
+        Vector4 windows[SHADOW_MAP_CASCADE_COUNT];
         for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
-            disabled_light_spaces[c] = Matrice4_identity();
-            disabled_light_spaces[c].data[14] = -1.0f;
-            disabled_light_spaces[c].data[15] = 1.0f;
+            light_spaces[c] = data->shadow_cache.cascades[c].light_space;
+            windows[c] = shadow_map_window(&light_spaces[c], &cascades.needed_spaces[c]);
         }
+        material_system_shadow_state_set(light_spaces, windows, &cascades.split_depths, &data->shadow_map);
+    } else if (data->shadow_ready) {
         Vector4 disabled_splits = Vector4_zero();
-        material_system_shadow_state_set(disabled_light_spaces, &disabled_splits, &data->shadow_map);
+        material_system_shadow_state_set(0, 0, &disabled_splits, &data->shadow_map);
     }
-    //END Directional 4-cascade shadow atlas pass (2x2 tiles).
+    //END Directional shadow passes.
 
     if (first_scope != RHI_GPU_TIMING_SCOPE_WORLD) {
         renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_WORLD);

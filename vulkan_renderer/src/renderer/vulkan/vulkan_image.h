@@ -8,6 +8,7 @@ void vulkan_image_create(
     u32 width,
     u32 height,
     u32 mip_levels,
+    u32 layer_count,
     VkFormat format,
     VkImageTiling tiling,
     VkImageUsageFlags usage,
@@ -35,6 +36,9 @@ void vulkan_image_transition_layout(
     VkImageLayout old_layout,
     VkImageLayout new_layout);
 
+/** @brief The view to draw to an attachment's image, or to one of its layers. */
+VkImageView vulkan_image_attachment_view(const RENDER_TARGET_ATTACHMENT* attachment);
+
 /**
  * Transitions the provided image between portable RHI resource states using
  * Synchronization2 when available, falling back to Sync1 on legacy drivers.
@@ -45,6 +49,14 @@ void vulkan_image_transition_state(
     VULKAN_COMMAND_BUFFER* command_buffer,
     VULKAN_IMAGE* image,
     b8 is_depth,
+    E_RHI_RESOURCE_STATE old_state,
+    E_RHI_RESOURCE_STATE new_state);
+
+/** @brief The same for an attachment that is about to be drawn to. Other layers of its image stay as they are. */
+void vulkan_image_transition_attachment(
+    VULKAN_CONTEXT* context,
+    VULKAN_COMMAND_BUFFER* command_buffer,
+    const RENDER_TARGET_ATTACHMENT* attachment,
     E_RHI_RESOURCE_STATE old_state,
     E_RHI_RESOURCE_STATE new_state);
 

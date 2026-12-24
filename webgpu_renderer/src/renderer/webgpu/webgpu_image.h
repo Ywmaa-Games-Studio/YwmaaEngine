@@ -9,6 +9,7 @@ void webgpu_image_create(
     u32 width,
     u32 height,
     u32 mip_levels,
+    u32 layer_count,
     WGPUTextureFormat format,
     //WGPUImageTiling tiling,
     WGPUTextureUsage usage,

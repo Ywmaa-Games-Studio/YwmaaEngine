@@ -95,8 +95,12 @@ typedef enum E_TEXTURE_TYPE {
     /** @brief A standard two-dimensional texture. */
     TEXTURE_TYPE_2D,
     /** @brief A cube texture, used for cubemaps. */
-    TEXTURE_TYPE_CUBE
+    TEXTURE_TYPE_CUBE,
+    /** @brief Several two-dimensional layers of the same size. Only for writeable textures: each layer can be a render target. */
+    TEXTURE_TYPE_2D_ARRAY
 } E_TEXTURE_TYPE;
+
+#define TEXTURE_MAX_LAYERS 4u
 
 typedef struct TEXTURE {
     u32 id;
@@ -108,6 +112,8 @@ typedef struct TEXTURE {
     texture_flag_bits flags;
     /** @brief How many mip levels the texture is created with. 0 means the same as 1: only the full size. */
     u8 mip_levels;
+    /** @brief How many layers a TEXTURE_TYPE_2D_ARRAY has, at most TEXTURE_MAX_LAYERS. Other types ignore it. */
+    u8 layer_count;
     u32 generation;
     char name[TEXTURE_NAME_MAX_LENGTH];
     void* internal_data;
@@ -375,8 +381,17 @@ typedef enum E_SHADER_UNIFORM_TYPE {
     SHADER_UNIFORM_TYPE_SAMPLER = 11U,
     SHADER_UNIFORM_TYPE_CUBE_SAMPLER = 12U,
     SHADER_UNIFORM_TYPE_DEPTH_SAMPLER = 13U,
+    SHADER_UNIFORM_TYPE_DEPTH_ARRAY_SAMPLER = 14U,
     SHADER_UNIFORM_TYPE_CUSTOM = 255U
 } E_SHADER_UNIFORM_TYPE;
+
+YINLINE b8 shader_uniform_type_is_sampler(E_SHADER_UNIFORM_TYPE type) {
+    return type >= SHADER_UNIFORM_TYPE_SAMPLER && type <= SHADER_UNIFORM_TYPE_DEPTH_ARRAY_SAMPLER;
+}
+
+YINLINE b8 shader_uniform_type_is_depth_sampler(E_SHADER_UNIFORM_TYPE type) {
+    return type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER || type == SHADER_UNIFORM_TYPE_DEPTH_ARRAY_SAMPLER;
+}
 
 /**
  * @brief Defines shader scope, which indicates how

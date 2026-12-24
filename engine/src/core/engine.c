@@ -78,6 +78,7 @@ static E_RHI_GPU_PREFERENCE preferred_gpu_power = RHI_GPU_PREFERENCE_HIGH_PERFOR
 #endif
 static u32 pending_cube_stress_count = 0;
 static u32 benchmark_target_frames = 0;
+static b8 moving_camera_enabled = false;
 static b8 default_vsync_enabled = true;
 static b8 autoload_scene_enabled = false;
 static u32 mesh_stress_count = 0;
@@ -685,6 +686,14 @@ void engine_character_model_set(const char* name) {
 
 const char* engine_character_model_get(void) {
     return character_model;
+}
+
+void engine_moving_camera_set(b8 enabled) {
+    moving_camera_enabled = enabled;
+}
+
+b8 engine_moving_camera_get(void) {
+    return moving_camera_enabled;
 }
 
 void engine_shadows_set(b8 enabled) {

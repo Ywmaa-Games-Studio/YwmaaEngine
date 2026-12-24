@@ -22,6 +22,7 @@ typedef struct MATERIAL_SHADER_UNIFORM_LOCATIONS {
     u16 light_space_2;
     u16 light_space_3;
     u16 cascade_splits;
+    u16 shadow_windows;
     u16 shadow_map;
     u16 env_cubemap;
     u16 irradiance_map;
@@ -72,6 +73,7 @@ typedef struct MATERIAL_SYSTEM_STATE {
     // Active directional cascaded shadow map state.
     Matrice4 shadow_light_spaces[4];
     Vector4 shadow_cascade_splits;
+    Vector4 shadow_windows[4];
     TEXTURE_MAP* shadow_map;
 
     // Active environment cubemaps and precomputed BRDF LUT for split-sum IBL.
@@ -124,6 +126,7 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.light_space_2 = INVALID_ID_U16;
     state_ptr->material_locations.light_space_3 = INVALID_ID_U16;
     state_ptr->material_locations.cascade_splits = INVALID_ID_U16;
+    state_ptr->material_locations.shadow_windows = INVALID_ID_U16;
     state_ptr->material_locations.shadow_map = INVALID_ID_U16;
     state_ptr->material_locations.env_cubemap = INVALID_ID_U16;
     state_ptr->material_locations.irradiance_map = INVALID_ID_U16;
@@ -134,6 +137,7 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
         state_ptr->shadow_light_spaces[c] = Matrice4_identity();
     }
     state_ptr->shadow_cascade_splits = Vector4_zero();
+    yzero_memory(state_ptr->shadow_windows, sizeof(state_ptr->shadow_windows));
     state_ptr->shadow_map = 0;
     state_ptr->env_cubemap = 0;
     state_ptr->irradiance_map = 0;
@@ -239,6 +243,7 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.light_space_2 = shader_system_uniform_index(s, "light_space_2");
     state_ptr->material_locations.light_space_3 = shader_system_uniform_index(s, "light_space_3");
     state_ptr->material_locations.cascade_splits = shader_system_uniform_index(s, "cascade_splits");
+    state_ptr->material_locations.shadow_windows = shader_system_uniform_index(s, "shadow_windows");
     state_ptr->material_locations.shadow_map = shader_system_uniform_index(s, "shadow_map");
     state_ptr->material_locations.env_cubemap = shader_system_uniform_index(s, "env_cubemap");
     state_ptr->material_locations.irradiance_map = shader_system_uniform_index(s, "irradiance_map");
@@ -441,7 +446,7 @@ MATERIAL* material_system_get_default(void) {
         return false;                                 \
     }
 
-void material_system_shadow_state_set(const Matrice4* light_spaces, const Vector4* cascade_splits, TEXTURE_MAP* shadow_map) {
+void material_system_shadow_state_set(const Matrice4* light_spaces, const Vector4* shadow_windows, const Vector4* cascade_splits, TEXTURE_MAP* shadow_map) {
     if (!state_ptr) {
         return;
     }
@@ -449,6 +454,9 @@ void material_system_shadow_state_set(const Matrice4* light_spaces, const Vector
         for (u32 c = 0; c < 4; ++c) {
             state_ptr->shadow_light_spaces[c] = light_spaces[c];
         }
+    }
+    if (shadow_windows) {
+        ycopy_memory(state_ptr->shadow_windows, shadow_windows, sizeof(state_ptr->shadow_windows));
     }
     if (cascade_splits) {
         state_ptr->shadow_cascade_splits = *cascade_splits;
@@ -487,6 +495,7 @@ b8 material_system_apply_global(u32 shader_id,\
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space_2, &state_ptr->shadow_light_spaces[2]));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space_3, &state_ptr->shadow_light_spaces[3]));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.cascade_splits, &state_ptr->shadow_cascade_splits));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.shadow_windows, state_ptr->shadow_windows));
         if (state_ptr->shadow_map) {
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.shadow_map, state_ptr->shadow_map));
         }
@@ -606,6 +615,7 @@ void material_system_world_globals_get(
         out_globals->light_spaces[i] = state_ptr->shadow_light_spaces[i];
     }
     out_globals->cascade_splits = state_ptr->shadow_cascade_splits;
+    ycopy_memory(out_globals->shadow_windows, state_ptr->shadow_windows, sizeof(out_globals->shadow_windows));
     if (ambient_color) {
         out_globals->ambient_color = *ambient_color;
     }

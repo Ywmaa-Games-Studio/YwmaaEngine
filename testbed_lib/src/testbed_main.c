@@ -269,6 +269,17 @@ void application_shutdown(APPLICATION* application_instance) {
     debug_console_unload(&state->debug_console);
 }
 
+// Walks through the scene and looks around. By frames instead of time, so that every run draws the same.
+static void benchmark_camera_update(TESTBED_GAME_STATE* state) {
+    static u32 frame = 0;
+    if (!engine_moving_camera_get()) {
+        return;
+    }
+    camera_position_set(state->world_camera, (Vector3){{{ysin((f32)frame * 0.005f) * 40.0f, 12.0f, 3.0f}}});
+    camera_rotation_euler_set(state->world_camera, (Vector3){{{0.0f, deg_to_rad((f32)(frame % 360u)), 0.0f}}});
+    ++frame;
+}
+
 b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_frame_data) {
 
     TESTBED_APPLICATION_FRAME_DATA* app_frame_data = (TESTBED_APPLICATION_FRAME_DATA*)p_frame_data->application_frame_data;
@@ -399,6 +410,7 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
     game_actions_update(application_instance, p_frame_data->delta_time);
     game_touch_controls_update(application_instance, p_frame_data->delta_time);
     game_xr_controls_update(application_instance, p_frame_data->delta_time);
+    benchmark_camera_update(state);
     game_pictures_update(application_instance);
 
     clock_update(&state->update_clock);

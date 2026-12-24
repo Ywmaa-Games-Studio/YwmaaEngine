@@ -21,7 +21,7 @@
 // Changed objects closer together than this are uploaded as one range.
 #define VULKAN_MDI_UPLOAD_GAP 16u
 #define VULKAN_MDI_MAX_BINDLESS_TEXTURES 2048u
-#define VULKAN_MDI_GLOBAL_UBO_STRIDE 1024u
+#define VULKAN_MDI_GLOBAL_UBO_STRIDE 1280u
 
 typedef struct VULKAN_MDI_POINT_LIGHT {
     Vector4 color;
@@ -29,12 +29,13 @@ typedef struct VULKAN_MDI_POINT_LIGHT {
     Vector4 params;
 } VULKAN_MDI_POINT_LIGHT;
 
-/** @brief Exact std140 match with global_uniform_object in shader.wgsl (MDI) (976 bytes). */
+/** @brief Exact std140 match with global_uniform_object in shader.wgsl (MDI) (1040 bytes). */
 typedef struct VULKAN_MDI_GLOBAL_UBO {
     Matrice4 projection;
     Matrice4 view;
     Matrice4 light_spaces[4];
     Vector4 cascade_splits;
+    Vector4 shadow_windows[4];
     Vector4 ambient_color;
     Vector3 view_position;
     i32 mode;
@@ -625,6 +626,7 @@ b8 vulkan_renderer_mdi_world_draw(
         ubo.light_spaces[i] = globals->light_spaces[i];
     }
     ubo.cascade_splits = globals->cascade_splits;
+    ycopy_memory(ubo.shadow_windows, globals->shadow_windows, sizeof(ubo.shadow_windows));
     ubo.ambient_color = globals->ambient_color;
     ubo.view_position = globals->view_position;
     ubo.mode = globals->mode;
@@ -715,11 +717,10 @@ b8 vulkan_renderer_mdi_world_draw(
 }
 
 static b8 vulkan_mdi_shadow_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
-    if (!context->mdi_state) {
-        context->mdi_state = yallocate_aligned(sizeof(VULKAN_MDI_STATE), 8, MEMORY_TAG_VULKAN);
-        yzero_memory(context->mdi_state, sizeof(VULKAN_MDI_STATE));
-    }
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
+    if (!state || !state->draw_cpu_scratch) {
+        return false;  // vulkan_renderer_mdi_objects_update comes first.
+    }
     if (state->shadow_initialized) {
         return true;
     }
@@ -765,6 +766,19 @@ static b8 vulkan_mdi_shadow_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pas
     if (!vulkan_result_is_success(vkAllocateDescriptorSets(device, &alloc_info, state->shadow_sets))) {
         PRINT_ERROR("vulkan_mdi_shadow: failed to allocate descriptor sets.");
         goto fail;
+    }
+
+    // Written once: the shadows can take several passes in one frame, and a set must not change once it is bound.
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+        const u64 slot_size = (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
+        VkDescriptorBufferInfo buf_info = {((VULKAN_BUFFER*)state->draw_ssbo_buffer.internal_data)->handle, i * slot_size, slot_size};
+        VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = state->shadow_sets[i];
+        write.dstBinding = 0;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &buf_info;
+        vkUpdateDescriptorSets(device, 1, &write, 0, 0);
     }
 
     VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/shadow.wgsl", YNAGA_STAGE_VERTEX, "vs_main", "VULKAN MDI", 0, 0);
@@ -824,7 +838,7 @@ static b8 vulkan_mdi_shadow_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pas
     }
 
     state->shadow_initialized = true;
-    PRINT_INFO("Vulkan Multi-Draw Indirect shadow atlas pipeline ready (max %u casters).", VULKAN_MDI_MAX_DRAWS);
+    PRINT_INFO("Vulkan Multi-Draw Indirect shadow pipeline ready (max %u casters).", VULKAN_MDI_MAX_DRAWS);
     return true;
 
 fail:
@@ -852,24 +866,7 @@ b8 vulkan_renderer_mdi_shadow_draw(
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
 
     u32 set_index = context->image_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->image_index : 0;
-    u64 slot_size = (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
-    u64 slot_offset = (u64)set_index * slot_size;
-    if (!state->draw_cpu_scratch) {
-        return false;  // vulkan_renderer_mdi_objects_update comes first.
-    }
-
-    VkDescriptorBufferInfo buf_info = {
-        ((VULKAN_BUFFER*)state->draw_ssbo_buffer.internal_data)->handle,
-        slot_offset,
-        slot_size};
     VkDescriptorSet dst_set = state->shadow_sets[set_index];
-    VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    write.dstSet = dst_set;
-    write.dstBinding = 0;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    write.pBufferInfo = &buf_info;
-    vkUpdateDescriptorSets(context->device.logical_device, 1, &write, 0, 0);
 
     VULKAN_COMMAND_BUFFER* cmd = &context->graphics_command_buffers[context->command_buffer_index];
     vkCmdBindPipeline(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->shadow_pipeline.handle);

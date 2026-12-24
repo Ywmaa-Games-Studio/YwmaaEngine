@@ -10,12 +10,17 @@ static u32 mip_levels_get(const VULKAN_IMAGE* image) {
     return image->mip_levels > 0 ? image->mip_levels : 1;
 }
 
+static u32 layer_count_get(const VULKAN_IMAGE* image) {
+    return image->layer_count > 0 ? image->layer_count : 1;
+}
+
 void vulkan_image_create(
     VULKAN_CONTEXT* context,
     E_TEXTURE_TYPE type,
     u32 width,
     u32 height,
     u32 mip_levels,
+    u32 layer_count,
     VkFormat format,
     VkImageTiling tiling,
     VkImageUsageFlags usage,
@@ -28,6 +33,7 @@ void vulkan_image_create(
     out_image->width = width;
     out_image->height = height;
     out_image->mip_levels = mip_levels > 0 ? mip_levels : 1;
+    out_image->layer_count = type == TEXTURE_TYPE_CUBE ? 6 : (type == TEXTURE_TYPE_2D_ARRAY ? YMIN(YMAX(layer_count, 1u), TEXTURE_MAX_LAYERS) : 1);
     out_image->memory_flags = memory_flags;
     
     // Creation info.
@@ -35,6 +41,7 @@ void vulkan_image_create(
     switch (type) {
         default:
         case TEXTURE_TYPE_2D:
+        case TEXTURE_TYPE_2D_ARRAY:
         case TEXTURE_TYPE_CUBE:  // Intentional, there is no cube image type.
             image_create_info.imageType = VK_IMAGE_TYPE_2D;
             break;
@@ -43,7 +50,7 @@ void vulkan_image_create(
     image_create_info.extent.height = height;
     image_create_info.extent.depth = 1;                                 // TODO: Support configurable depth.
     image_create_info.mipLevels = out_image->mip_levels;
-    image_create_info.arrayLayers = type == TEXTURE_TYPE_CUBE ? 6 : 1;  // TODO: Support number of layers in the image.
+    image_create_info.arrayLayers = out_image->layer_count;
     image_create_info.format = format;
     image_create_info.tiling = tiling;
     image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -81,6 +88,7 @@ void vulkan_image_create(
     // Create view
     if (create_view) {
         out_image->view = 0;
+        yzero_memory(out_image->layer_views, sizeof(out_image->layer_views));
         vulkan_image_view_create(context, type, format, out_image, view_aspect_flags);
     }
 }
@@ -97,6 +105,9 @@ void vulkan_image_view_create(
         case TEXTURE_TYPE_CUBE:
             view_create_info.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
             break;
+        case TEXTURE_TYPE_2D_ARRAY:
+            view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+            break;
         default:
         case TEXTURE_TYPE_2D:
             view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -109,9 +120,21 @@ void vulkan_image_view_create(
     view_create_info.subresourceRange.baseMipLevel = 0;
     view_create_info.subresourceRange.levelCount = mip_levels_get(image);
     view_create_info.subresourceRange.baseArrayLayer = 0;
-    view_create_info.subresourceRange.layerCount = type == TEXTURE_TYPE_CUBE ? 6 : 1;
+    view_create_info.subresourceRange.layerCount = layer_count_get(image);
 
     VK_CHECK(vkCreateImageView(context->device.logical_device, &view_create_info, context->allocator, &image->view));
+
+    for (u32 i = 0; type == TEXTURE_TYPE_2D_ARRAY && i < layer_count_get(image); ++i) {
+        view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view_create_info.subresourceRange.baseArrayLayer = i;
+        view_create_info.subresourceRange.layerCount = 1;
+        VK_CHECK(vkCreateImageView(context->device.logical_device, &view_create_info, context->allocator, &image->layer_views[i]));
+    }
+}
+
+VkImageView vulkan_image_attachment_view(const RENDER_TARGET_ATTACHMENT* attachment) {
+    const VULKAN_IMAGE* image = (const VULKAN_IMAGE*)attachment->texture->internal_data;
+    return attachment->texture->type == TEXTURE_TYPE_2D_ARRAY ? image->layer_views[attachment->layer] : image->view;
 }
 
 static void vulkan_rhi_state_to_sync2(
@@ -176,6 +199,7 @@ static void vulkan_emit_image_barrier_sync2(
     VULKAN_COMMAND_BUFFER* command_buffer,
     const VULKAN_IMAGE* image,
     VkImageAspectFlags aspect,
+    u32 base_layer,
     u32 layer_count,
     VkImageLayout old_layout,
     VkImageLayout new_layout,
@@ -196,7 +220,7 @@ static void vulkan_emit_image_barrier_sync2(
     barrier.subresourceRange.aspectMask = aspect;
     barrier.subresourceRange.baseMipLevel = 0;
     barrier.subresourceRange.levelCount = mip_levels_get(image);
-    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.baseArrayLayer = base_layer;
     barrier.subresourceRange.layerCount = layer_count;
 
     VkDependencyInfo dep_info = {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
@@ -210,11 +234,12 @@ static void vulkan_emit_image_barrier_sync2(
     }
 }
 
-void vulkan_image_transition_state(
+static void image_layers_transition(
     VULKAN_CONTEXT* context,
-    E_TEXTURE_TYPE type,
     VULKAN_COMMAND_BUFFER* command_buffer,
-    VULKAN_IMAGE* image,
+    const VULKAN_IMAGE* image,
+    u32 base_layer,
+    u32 layer_count,
     b8 is_depth,
     E_RHI_RESOURCE_STATE old_state,
     E_RHI_RESOURCE_STATE new_state) {
@@ -255,11 +280,10 @@ void vulkan_image_transition_state(
             aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
         }
     }
-    u32 layer_count = type == TEXTURE_TYPE_CUBE ? 6 : 1;
 
     if (context->device.supports_sync2 && (vkCmdPipelineBarrier2 || vkCmdPipelineBarrier2KHR)) {
         vulkan_emit_image_barrier_sync2(
-            context, command_buffer, image, aspect, layer_count,
+            context, command_buffer, image, aspect, base_layer, layer_count,
             old_layout, new_layout, src_stage, src_access, dst_stage, dst_access);
         return;
     }
@@ -274,7 +298,7 @@ void vulkan_image_transition_state(
     barrier.subresourceRange.aspectMask = aspect;
     barrier.subresourceRange.baseMipLevel = 0;
     barrier.subresourceRange.levelCount = mip_levels_get(image);
-    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.baseArrayLayer = base_layer;
     barrier.subresourceRange.layerCount = layer_count;
     barrier.srcAccessMask = (VkAccessFlags)src_access;
     barrier.dstAccessMask = (VkAccessFlags)dst_access;
@@ -282,6 +306,35 @@ void vulkan_image_transition_state(
     VkPipelineStageFlags s1 = src_stage ? (VkPipelineStageFlags)src_stage : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
     VkPipelineStageFlags d1 = dst_stage ? (VkPipelineStageFlags)dst_stage : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
     vkCmdPipelineBarrier(command_buffer->handle, s1, d1, 0, 0, 0, 0, 0, 1, &barrier);
+}
+
+void vulkan_image_transition_state(
+    VULKAN_CONTEXT* context,
+    E_TEXTURE_TYPE type,
+    VULKAN_COMMAND_BUFFER* command_buffer,
+    VULKAN_IMAGE* image,
+    b8 is_depth,
+    E_RHI_RESOURCE_STATE old_state,
+    E_RHI_RESOURCE_STATE new_state) {
+    (void)type;
+    if (image) {
+        image_layers_transition(context, command_buffer, image, 0, layer_count_get(image), is_depth, old_state, new_state);
+    }
+}
+
+void vulkan_image_transition_attachment(
+    VULKAN_CONTEXT* context,
+    VULKAN_COMMAND_BUFFER* command_buffer,
+    const RENDER_TARGET_ATTACHMENT* attachment,
+    E_RHI_RESOURCE_STATE old_state,
+    E_RHI_RESOURCE_STATE new_state) {
+    const VULKAN_IMAGE* image = (const VULKAN_IMAGE*)attachment->texture->internal_data;
+    b8 one_layer = attachment->texture->type == TEXTURE_TYPE_2D_ARRAY;
+    image_layers_transition(
+        context, command_buffer, image,
+        one_layer ? attachment->layer : 0,
+        one_layer ? 1 : layer_count_get(image),
+        attachment->type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH, old_state, new_state);
 }
 
 void vulkan_image_transition_layout(
@@ -329,10 +382,10 @@ void vulkan_image_transition_layout(
         return;
     }
 
-    u32 layer_count = type == TEXTURE_TYPE_CUBE ? 6 : 1;
+    u32 layer_count = layer_count_get(image);
     if (context->device.supports_sync2 && (vkCmdPipelineBarrier2 || vkCmdPipelineBarrier2KHR)) {
         vulkan_emit_image_barrier_sync2(
-            context, command_buffer, image, VK_IMAGE_ASPECT_COLOR_BIT, layer_count,
+            context, command_buffer, image, VK_IMAGE_ASPECT_COLOR_BIT, 0, layer_count,
             old_layout, new_layout, src_stage2, src_access2, dst_stage2, dst_access2);
         return;
     }
@@ -369,7 +422,7 @@ void vulkan_image_copy_from_buffer(
     // One region per mip level; the levels are one after another in the buffer.
     VkBufferImageCopy regions[32];
     yzero_memory(regions, sizeof(regions));
-    u32 layer_count = type == TEXTURE_TYPE_CUBE ? 6 : 1;
+    u32 layer_count = layer_count_get(image);
     u32 level_count = YMIN(mip_levels_get(image), 32u);
     u64 offset = 0;
     for (u32 level = 0; level < level_count; ++level) {
@@ -408,7 +461,7 @@ void vulkan_image_copy_to_buffer(
     region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     region.imageSubresource.mipLevel = 0;
     region.imageSubresource.baseArrayLayer = 0;
-    region.imageSubresource.layerCount = type == TEXTURE_TYPE_CUBE ? 6 : 1;
+    region.imageSubresource.layerCount = layer_count_get(image);
 
     region.imageExtent.width = image->width;
     region.imageExtent.height = image->height;
@@ -439,7 +492,7 @@ void vulkan_image_copy_pixel_to_buffer(
     region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     region.imageSubresource.mipLevel = 0;
     region.imageSubresource.baseArrayLayer = 0;
-    region.imageSubresource.layerCount = type == TEXTURE_TYPE_CUBE ? 6 : 1;
+    region.imageSubresource.layerCount = layer_count_get(image);
 
     region.imageOffset.x = x;
     region.imageOffset.y = y;
@@ -460,6 +513,12 @@ void vulkan_image_destroy(VULKAN_CONTEXT* context, VULKAN_IMAGE* image) {
     if (image->view) {
         vkDestroyImageView(context->device.logical_device, image->view, context->allocator);
         image->view = 0;
+    }
+    for (u32 i = 0; i < TEXTURE_MAX_LAYERS; ++i) {
+        if (image->layer_views[i]) {
+            vkDestroyImageView(context->device.logical_device, image->layer_views[i], context->allocator);
+            image->layer_views[i] = 0;
+        }
     }
     if (image->memory) {
         vkFreeMemory(context->device.logical_device, image->memory, context->allocator);

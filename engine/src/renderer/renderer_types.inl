@@ -114,6 +114,8 @@ typedef struct RENDER_TARGET_ATTACHMENT {
     b8 present_after;
     b8 is_hdr;
     struct TEXTURE* texture;
+    /** @brief The layer to draw to, for a TEXTURE_TYPE_2D_ARRAY. */
+    u32 layer;
 } RENDER_TARGET_ATTACHMENT;
 
 /** @brief Represents a render target, which is used for rendering to a texture or set of textures. */
@@ -263,6 +265,7 @@ typedef struct RHI_MDI_WORLD_GLOBALS {
     Matrice4 view;
     Matrice4 light_spaces[4];
     Vector4 cascade_splits;
+    Vector4 shadow_windows[4];
     Vector4 ambient_color;
     Vector3 view_position;
     i32 mode;
@@ -280,7 +283,7 @@ typedef struct RHI_MDI_WORLD_GLOBALS {
     struct TEXTURE_MAP* brdf_lut;
 } RHI_MDI_WORLD_GLOBALS;
 
-/** @brief Per-cascade indirect batch for a Multi-Draw Indirect shadow atlas pass. */
+/** @brief Per-cascade indirect batch for a Multi-Draw Indirect shadow pass. */
 typedef struct RHI_MDI_SHADOW_CASCADE_BATCH {
     Matrice4 light_space;
     Vector4 viewport;
@@ -873,7 +876,7 @@ typedef struct RENDERER_PLUGIN {
      */
     b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, RENDER_BUFFER* indirect_buffer, u64 indirect_offset, u32 draw_count, RENDER_BUFFER* count_buffer, u64 count_offset);
 
-    /** @brief Optional Multi-Draw Indirect 4-cascade shadow atlas pass (Vulkan fast path). count_buffer as above. */
+    /** @brief Optional Multi-Draw Indirect shadow pass (Vulkan fast path). count_buffer as above. */
     b8 (*mdi_shadow_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_BUFFER* indirect_buffer, RENDER_BUFFER* count_buffer, const RHI_MDI_SHADOW_CASCADE_BATCH* cascades, u32 cascade_count);
 
     /** @brief Optional GPU-driven instanced cube stress draw (Vulkan & WebGPU). */

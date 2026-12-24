@@ -924,7 +924,9 @@ b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
     // Max number of attachments
     WGPUTextureView attachment_views[32];
     for (u32 i = 0; i < target->attachment_count; ++i) {
-        attachment_views[i] = ((WEBGPU_IMAGE*)target->attachments[i].texture->internal_data)->view;
+        const RENDER_TARGET_ATTACHMENT* attachment = &target->attachments[i];
+        const WEBGPU_IMAGE* image = (const WEBGPU_IMAGE*)attachment->texture->internal_data;
+        attachment_views[i] = attachment->texture->type == TEXTURE_TYPE_2D_ARRAY ? image->layer_views[attachment->layer] : image->view;
     }
 
     u32 color_idx = 0;
@@ -1086,18 +1088,14 @@ b8 webgpu_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER *shader,
     for (u32 i = 0; i < total_count; ++i) {
         switch (config->uniforms[i].scope) {
             case SHADER_SCOPE_GLOBAL:
-                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
-                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
-                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+                if (shader_uniform_type_is_sampler(config->uniforms[i].type)) {
                     internal_shader->global_uniform_sampler_count++;
                 } else {
                     internal_shader->global_uniform_count++;
                 }
                 break;
             case SHADER_SCOPE_INSTANCE:
-                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
-                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
-                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+                if (shader_uniform_type_is_sampler(config->uniforms[i].type)) {
                     internal_shader->instance_uniform_sampler_count++;
                 } else {
                     internal_shader->instance_uniform_count++;
@@ -1327,9 +1325,7 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     shader_internal_data->total_sampler_count = 0;
     for (u32 i = 0; i < uniform_count; ++i) {
         // For samplers, the descriptor bindings need to be updated. Other types of uniforms don't need anything to be done here.
-        if (shader->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
-            shader->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
-            shader->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+        if (shader_uniform_type_is_sampler(shader->uniforms[i].type)) {
             const u32 set_index = shader_internal_data->config.bind_group_count - 1;
             WGPUBindGroupLayoutDescriptor* bind_config = &shader_internal_data->config.bind_group_layout_desc[set_index];
             u32 slot = sampler_position / 2;
@@ -1338,7 +1334,7 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
             shader_internal_data->total_sampler_count = (u8)(slot + 1);
 
             bind_config->entryCount += 2;
-            b8 is_depth = (shader->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER);
+            b8 is_depth = shader_uniform_type_is_depth_sampler(shader->uniforms[i].type);
 
             webgpu_bind_layout_set_default(&shader_internal_data->config.textures_bind_group_entries[sampler_position]);
             shader_internal_data->config.textures_bind_group_entries[sampler_position].nextInChain = NULL;
@@ -1357,7 +1353,10 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
             shader_internal_data->config.textures_bind_group_entries[sampler_position].texture.sampleType = is_depth
                 ? WGPUTextureSampleType_Depth
                 : WGPUTextureSampleType_Float;
-            shader_internal_data->config.textures_bind_group_entries[sampler_position].texture.viewDimension = (shader->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ? WGPUTextureViewDimension_Cube : WGPUTextureViewDimension_2D);
+            shader_internal_data->config.textures_bind_group_entries[sampler_position].texture.viewDimension =
+                shader->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER          ? WGPUTextureViewDimension_Cube
+                : shader->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_ARRAY_SAMPLER ? WGPUTextureViewDimension_2DArray
+                                                                                      : WGPUTextureViewDimension_2D;
 
             sampler_position++;
         }
@@ -1765,9 +1764,7 @@ b8 webgpu_renderer_shader_instance_resources_release(RENDERER_PLUGIN* plugin, st
 b8 webgpu_renderer_uniform_set(RENDERER_PLUGIN* plugin, struct SHADER *frontend_shader, struct SHADER_UNIFORM *uniform, const void *value)
 {
     WEBGPU_SHADER* internal = frontend_shader->internal_data;
-    if (uniform->type == SHADER_UNIFORM_TYPE_SAMPLER ||
-        uniform->type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
-        uniform->type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+    if (shader_uniform_type_is_sampler(uniform->type)) {
         if (uniform->scope == SHADER_SCOPE_GLOBAL) {
             frontend_shader->global_texture_maps[uniform->location] = (TEXTURE_MAP*)value;
         } else {
@@ -3065,6 +3062,7 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
         context->framebuffer_width,
         context->framebuffer_height,
         1,
+        1,
         context->depth_format,
         WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding,
         true,
@@ -3163,6 +3161,7 @@ void webgpu_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
         texture->width,
         texture->height,
         mip_levels,
+        1,
         WGPUTextureFormat_RGBA8Unorm,
         WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc | WGPUTextureUsage_RenderAttachment,
         true,
@@ -3204,6 +3203,7 @@ void webgpu_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new
             t->type,
             new_width,
             new_height,
+            1,
             1,
             image_format,
             WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc | WGPUTextureUsage_RenderAttachment,
@@ -3248,6 +3248,7 @@ void webgpu_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
         t->width,
         t->height,
         1,
+        t->layer_count,
         image_format,
         image_usage,
         true,

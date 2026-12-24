@@ -27,10 +27,13 @@ typedef struct WEBGPU_BUFFER {
 typedef struct WEBGPU_IMAGE {
     WGPUTexture handle;
     WGPUTextureView view;
+    /** @brief One view per layer to draw to, for a TEXTURE_TYPE_2D_ARRAY. */
+    WGPUTextureView layer_views[TEXTURE_MAX_LAYERS];
     u32 width;
     u32 height;
     /** @brief 0 means the same as 1. */
     u32 mip_levels;
+    u32 layer_count;
 } WEBGPU_IMAGE;
 
 typedef struct WEBGPU_PIPELINE {

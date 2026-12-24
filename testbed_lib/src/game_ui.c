@@ -112,7 +112,7 @@ void game_graphics_settings_build(TESTBED_GAME_STATE* state) {
     if (gui_checkbox("Directional shadows", &gfx.shadows_enabled)) {
         changed = true;
     }
-    gui_tooltip("Toggle 4-cascade 2048x2048 PCF shadow atlas pass");
+    gui_tooltip("Toggle the 4 PCF shadow cascades");
 
     if (gui_checkbox("Debug shadow cascades", &gfx.debug_shadow_cascades)) {
         changed = true;

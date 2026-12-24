@@ -943,9 +943,6 @@ b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
 
         for (u32 i = 0; i < target->attachment_count; ++i) {
             RENDER_TARGET_ATTACHMENT* a = &target->attachments[i];
-            TEXTURE* tex = a->texture;
-            VULKAN_IMAGE* img = (VULKAN_IMAGE*)tex->internal_data;
-
             if (a->type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR) {
                 if (color_count >= VULKAN_MAX_COLOR_ATTACHMENTS) {
                     PRINT_ERROR("vulkan_renderer_renderpass_begin: exceeded VULKAN_MAX_COLOR_ATTACHMENTS (%u).", VULKAN_MAX_COLOR_ATTACHMENTS);
@@ -961,15 +958,15 @@ b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
                     : VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
                 if (load_op == VK_ATTACHMENT_LOAD_OP_LOAD) {
-                    vulkan_image_transition_state(context, tex->type, command_buffer, img, false, RHI_RESOURCE_STATE_COLOR_ATTACHMENT, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                    vulkan_image_transition_attachment(context, command_buffer, a, RHI_RESOURCE_STATE_COLOR_ATTACHMENT, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
                 } else {
-                    vulkan_image_transition_state(context, tex->type, command_buffer, img, false, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                    vulkan_image_transition_attachment(context, command_buffer, a, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
                 }
 
                 VkRenderingAttachmentInfo* att = &color_attachments[color_count++];
                 yzero_memory(att, sizeof(VkRenderingAttachmentInfo));
                 att->sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-                att->imageView = img->view;
+                att->imageView = vulkan_image_attachment_view(a);
                 att->imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 att->loadOp = load_op;
                 att->storeOp = store_op;
@@ -985,14 +982,14 @@ b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
                     : VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
                 if (load_op == VK_ATTACHMENT_LOAD_OP_LOAD) {
-                    vulkan_image_transition_state(context, tex->type, command_buffer, img, true, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
+                    vulkan_image_transition_attachment(context, command_buffer, a, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
                 } else {
-                    vulkan_image_transition_state(context, tex->type, command_buffer, img, true, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
+                    vulkan_image_transition_attachment(context, command_buffer, a, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
                 }
 
                 yzero_memory(&depth_attachment, sizeof(VkRenderingAttachmentInfo));
                 depth_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-                depth_attachment.imageView = img->view;
+                depth_attachment.imageView = vulkan_image_attachment_view(a);
                 depth_attachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
                 depth_attachment.loadOp = load_op;
                 depth_attachment.storeOp = store_op;
@@ -1411,6 +1408,7 @@ void vulkan_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
         t->width,
         t->height,
         mip_levels,
+        1,
         image_format,
         VK_IMAGE_TILING_OPTIMAL,
         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
@@ -1500,7 +1498,7 @@ void vulkan_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
         image_format = vulkan_channel_count_to_format(t->channel_count, VK_FORMAT_R8G8B8A8_UNORM);
     }
 
-    vulkan_image_create(context, t->type, t->width, t->height, 1, image_format, VK_IMAGE_TILING_OPTIMAL, usage,
+    vulkan_image_create(context, t->type, t->width, t->height, 1, t->layer_count, image_format, VK_IMAGE_TILING_OPTIMAL, usage,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, aspect, image);
 }
 
@@ -1625,6 +1623,7 @@ void vulkan_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new
             t->type,
             new_width,
             new_height,
+            1,
             1,
             image_format,
             VK_IMAGE_TILING_OPTIMAL,
@@ -1762,18 +1761,14 @@ b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER* shader,
     for (u32 i = 0; i < total_count; ++i) {
         switch (config->uniforms[i].scope) {
             case SHADER_SCOPE_GLOBAL:
-                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
-                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
-                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+                if (shader_uniform_type_is_sampler(config->uniforms[i].type)) {
                     internal_shader->global_uniform_sampler_count++;
                 } else {
                     internal_shader->global_uniform_count++;
                 }
                 break;
             case SHADER_SCOPE_INSTANCE:
-                if (config->uniforms[i].type == SHADER_UNIFORM_TYPE_SAMPLER ||
-                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
-                    config->uniforms[i].type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+                if (shader_uniform_type_is_sampler(config->uniforms[i].type)) {
                     internal_shader->instance_uniform_sampler_count++;
                 } else {
                     internal_shader->instance_uniform_count++;
@@ -2637,9 +2632,7 @@ b8 vulkan_renderer_shader_instance_resources_release(RENDERER_PLUGIN* plugin, SH
 b8 vulkan_renderer_uniform_set(RENDERER_PLUGIN* plugin, SHADER* s, SHADER_UNIFORM* uniform, const void* value) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_SHADER* internal = s->internal_data;
-    if (uniform->type == SHADER_UNIFORM_TYPE_SAMPLER ||
-        uniform->type == SHADER_UNIFORM_TYPE_CUBE_SAMPLER ||
-        uniform->type == SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+    if (shader_uniform_type_is_sampler(uniform->type)) {
         if (uniform->scope == SHADER_SCOPE_GLOBAL) {
             s->global_texture_maps[uniform->location] = (TEXTURE_MAP*)value;
         } else {
@@ -2958,7 +2951,7 @@ b8 vulkan_renderer_render_target_create(RENDERER_PLUGIN* plugin, u8 attachment_c
     // Max number of attachments
     VkImageView attachment_views[32];
     for (u32 i = 0; i < attachment_count; ++i) {
-        attachment_views[i] = ((VULKAN_IMAGE*)attachments[i].texture->internal_data)->view;
+        attachment_views[i] = vulkan_image_attachment_view(&attachments[i]);
     }
 
     VkFramebufferCreateInfo framebuffer_create_info = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
@@ -3611,7 +3604,7 @@ static u32 vulkan_wgsl_bindings_get(SHADER* shader, YNAGA_BINDING* out_bindings,
     u32 uniform_count = darray_length(shader->uniforms);
     for (u32 i = 0; i < uniform_count; ++i) {
         SHADER_UNIFORM* uniform = &shader->uniforms[i];
-        if (uniform->type != SHADER_UNIFORM_TYPE_SAMPLER && uniform->type != SHADER_UNIFORM_TYPE_CUBE_SAMPLER && uniform->type != SHADER_UNIFORM_TYPE_DEPTH_SAMPLER) {
+        if (!shader_uniform_type_is_sampler(uniform->type)) {
             continue;
         }
         if (count + 2 > max_bindings) {

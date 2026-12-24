@@ -78,6 +78,8 @@ typedef struct VULKAN_IMAGE {
     VkImage handle;
     VkDeviceMemory memory;
     VkImageView view;
+    /** @brief One view per layer to draw to, for a TEXTURE_TYPE_2D_ARRAY. */
+    VkImageView layer_views[TEXTURE_MAX_LAYERS];
     /** @brief The GPU memory requirements for this image. */
     VkMemoryRequirements memory_requirements;
     /** @brief Memory property flags */
@@ -86,6 +88,8 @@ typedef struct VULKAN_IMAGE {
     u32 height;
     /** @brief 0 means the same as 1, as for images that belong to a swapchain. */
     u32 mip_levels;
+    /** @brief 0 means the same as 1, as for images that belong to a swapchain. */
+    u32 layer_count;
 } VULKAN_IMAGE;
 
 typedef enum VULKAN_RENDER_PASS_STATE {

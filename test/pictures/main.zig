@@ -45,6 +45,8 @@ const changes = [_]Change{
     .{ .name = "shadows-on" },
     .{ .name = "resized", .visible = false },
     .{ .name = "rebuilt", .visible = false },
+    .{ .name = "camera-moved", .visible = false },
+    .{ .name = "camera-turned", .visible = false },
 };
 const change_cullings = cullings[0..2];
 

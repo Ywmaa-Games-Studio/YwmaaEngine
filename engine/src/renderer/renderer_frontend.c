@@ -65,6 +65,9 @@ typedef struct RENDERER_SYSTEM_STATE {
     u32 sampler_cache_count;
     RENDERER_FRAME_STATS current_frame_stats;
     RENDERER_FRAME_STATS last_frame_stats;
+    // Of about the last 256 frames. A moving camera needs new shadows only now and then.
+    f32 average_shadow_draws;
+    f32 average_gpu_shadow_ms;
     RENDER_GRAPH frame_graph;
     //START HDR offscreen color targets & ACES tone-mapping pass.
     TEXTURE hdr_color_textures[RENDERER_MAX_HDR_TARGETS];
@@ -1510,6 +1513,9 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
         }
         state_ptr->presented_frames++;
         state_ptr->last_frame_stats = state_ptr->current_frame_stats;
+        f32 weight = 1.0f / (f32)YMIN(state_ptr->presented_frames, 256u);
+        state_ptr->average_shadow_draws += ((f32)state_ptr->last_frame_stats.shadow_draws - state_ptr->average_shadow_draws) * weight;
+        state_ptr->average_gpu_shadow_ms += ((f32)state_ptr->last_frame_stats.gpu_shadow_ms - state_ptr->average_gpu_shadow_ms) * weight;
     }
 
     return true;
@@ -1576,7 +1582,7 @@ void renderer_frame_stats_log(void) {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
     PRINT_INFO(
-        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u",
+        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f)",
         api_name,
         gpu_name,
         gpu_type,
@@ -1597,7 +1603,8 @@ void renderer_frame_stats_log(void) {
         rs->draw_calls, rs->indexed_draw_calls,
         (unsigned long long)rs->triangles,
         rs->shader_binds, rs->shader_global_applies, rs->shader_instance_applies, rs->uniform_sets,
-        rs->viewport_sets, rs->scissor_sets, rs->texture_transitions, rs->object_updates, rs->shadow_draws);
+        rs->viewport_sets, rs->scissor_sets, rs->texture_transitions, rs->object_updates, rs->shadow_draws,
+        state_ptr->average_shadow_draws, state_ptr->average_gpu_shadow_ms);
 }
 
 void renderer_viewport_set(Vector4 rect) {
@@ -2063,7 +2070,8 @@ static b8 renderer_targets_match(const RENDER_TARGET* a, const RENDER_TARGET* b)
         return false;
     }
     for (u32 i = 0; i < a->attachment_count; ++i) {
-        if (a->attachments[i].type != b->attachments[i].type || a->attachments[i].texture != b->attachments[i].texture) {
+        if (a->attachments[i].type != b->attachments[i].type || a->attachments[i].texture != b->attachments[i].texture ||
+            a->attachments[i].layer != b->attachments[i].layer) {
             return false;
         }
     }

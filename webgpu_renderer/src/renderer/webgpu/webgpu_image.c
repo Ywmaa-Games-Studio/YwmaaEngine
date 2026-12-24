@@ -11,6 +11,7 @@ void webgpu_image_create(
     u32 width,
     u32 height,
     u32 mip_levels,
+    u32 layer_count,
     WGPUTextureFormat format,
     //VkImageTiling tiling,
     WGPUTextureUsage usage,
@@ -22,6 +23,7 @@ void webgpu_image_create(
     out_image->width = width;
     out_image->height = height;
     out_image->mip_levels = mip_levels > 0 ? mip_levels : 1;
+    out_image->layer_count = type == TEXTURE_TYPE_CUBE ? 6 : (type == TEXTURE_TYPE_2D_ARRAY ? YMIN(YMAX(layer_count, 1u), TEXTURE_MAX_LAYERS) : 1);
     
     // Creation info.
     WGPUTextureDescriptor texture_desc = {0};
@@ -31,17 +33,8 @@ void webgpu_image_create(
     texture_desc.size.height = height;
     texture_desc.format = format;
     texture_desc.usage = usage;
-    switch (type) {
-        default:
-        case TEXTURE_TYPE_2D:
-            texture_desc.dimension = WGPUTextureDimension_2D;
-            texture_desc.size.depthOrArrayLayers = 1;
-            break;
-        case TEXTURE_TYPE_CUBE:  // Intentional, there is no cube image type.
-            texture_desc.dimension = WGPUTextureDimension_2D;
-            texture_desc.size.depthOrArrayLayers = 6;
-            break;
-    }
+    texture_desc.dimension = WGPUTextureDimension_2D;  // Also for cubes, there is no cube image type.
+    texture_desc.size.depthOrArrayLayers = out_image->layer_count;
     
     texture_desc.mipLevelCount = out_image->mip_levels;
     texture_desc.sampleCount = 1;
@@ -53,6 +46,7 @@ void webgpu_image_create(
     // Create view
     if (create_view) {
         out_image->view = 0;
+        yzero_memory(out_image->layer_views, sizeof(out_image->layer_views));
         webgpu_image_view_create(name, type, format, usage, out_image, view_aspect_flags);
     }
 }
@@ -82,6 +76,10 @@ void webgpu_image_view_create(
             texture_view_desc.arrayLayerCount = 6;
             texture_view_desc.dimension = WGPUTextureViewDimension_Cube;
             break;
+        case TEXTURE_TYPE_2D_ARRAY:
+            texture_view_desc.arrayLayerCount = image->layer_count;
+            texture_view_desc.dimension = WGPUTextureViewDimension_2DArray;
+            break;
     }
     texture_view_desc.format = format;
 #ifdef YPLATFORM_WEB
@@ -90,6 +88,13 @@ void webgpu_image_view_create(
     texture_view_desc.usage = usage;
 #endif
     image->view = wgpuTextureCreateView(image->handle, &texture_view_desc);
+
+    for (u32 i = 0; type == TEXTURE_TYPE_2D_ARRAY && i < image->layer_count; ++i) {
+        texture_view_desc.baseArrayLayer = i;
+        texture_view_desc.arrayLayerCount = 1;
+        texture_view_desc.dimension = WGPUTextureViewDimension_2D;
+        image->layer_views[i] = wgpuTextureCreateView(image->handle, &texture_view_desc);
+    }
 }
 
 void webgpu_image_copy_from_buffer(
@@ -274,6 +279,12 @@ void webgpu_image_destroy(WEBGPU_IMAGE* image, u8 channel_count, E_TEXTURE_TYPE 
     if (image->view) {
         wgpuTextureViewRelease(image->view);
         image->view = 0;
+    }
+    for (u32 i = 0; i < TEXTURE_MAX_LAYERS; ++i) {
+        if (image->layer_views[i]) {
+            wgpuTextureViewRelease(image->layer_views[i]);
+            image->layer_views[i] = 0;
+        }
     }
     if (image->handle) {
         const u32 buffer_size = (u32)image_mip_chain_size(image->width, image->height, channel_count, YMAX(image->mip_levels, 1)) * (type == TEXTURE_TYPE_CUBE ? 6 : 1);

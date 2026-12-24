@@ -19,6 +19,7 @@ extern fn engine_bindless_mdi_set(enabled: bool) void;
 extern fn engine_mesh_stress_set(count: u32) void;
 extern fn engine_character_stress_set(count: u32) void;
 extern fn engine_character_model_set(name: [*:0]const u8) void;
+extern fn engine_moving_camera_set(enabled: bool) void;
 extern fn engine_shadows_set(enabled: bool) void;
 extern fn engine_sky_set(enabled: bool) void;
 extern fn engine_pictures_set(folder: [*:0]const u8) void;
@@ -81,6 +82,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (platform_android_get_launch_extra("character_model", &value_buffer, value_buffer.len)) {
         engine_character_model_set(@ptrCast(&value_buffer));
+    }
+    if (android_extra_bool("moving_camera")) {
+        engine_moving_camera_set(true);
     }
     if (android_extra_bool("no_shadows")) {
         engine_shadows_set(false);
@@ -238,6 +242,8 @@ pub fn main(init: std.process.Init) !void {
             engine_character_stress_set(count);
         } else if (std.mem.startsWith(u8, arg, "--character-model=")) {
             engine_character_model_set(arg["--character-model=".len..]);
+        } else if (std.mem.eql(u8, arg, "--moving-camera")) {
+            engine_moving_camera_set(true);
         } else if (std.mem.eql(u8, arg, "--no-shadows")) {
             engine_shadows_set(false);
         } else if (std.mem.eql(u8, arg, "--no-sky")) {

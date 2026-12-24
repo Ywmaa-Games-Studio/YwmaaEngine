@@ -551,3 +551,31 @@ Bending the vertices has no time of its own in the `[PERF]` line. What the GPU's
 Sponza is as fast as before (three runs each, taking turns): the GPU needs 0.80 to 0.81 ms on Vulkan with either build. On the phone it takes 24.3 ms, against 24.2 before. The vertex buffer can now also be written by compute shaders, which could have cost something.
 
 **Checked:** 242 unit tests, new ones for the packed weights, the joint matrices and that the boxes hold every vertex in random poses. Nine foxes look the same on Vulkan (default, `--vulkan-legacy`, `--no-mdi`), WebGPU and in both eyes of the VR simulator, each with CPU, GPU and Hi-Z culling. The picture tests of Sponza pass unchanged. Debug runs with validation without errors, two swaps and two rebuilds without leaks. Windows, web and Android build. Nine foxes also look right in a browser (Brave), in a build with the number written into `start_web()`, as the web version has no flags. Not run on the Quest or on Windows.
+
+### Shadow cache: the camera moves
+
+Each cascade is now redrawn on its own, and only when the camera left the area it covers. With a moving camera in Sponza, 0.19 cascades are drawn per frame instead of 4.
+
+- **A margin around each cascade:** it is drawn 1.25 times larger than needed (`SHADOW_MAP_CACHE_MARGIN`), and stays valid until the area needed now reaches out of that.
+- **Not less sharp:** each cascade has 1280×1280 pixels instead of 1024×1024, so a pixel covers the same ground as before. This takes 26 MB instead of 16.
+- **Taking turns:** when a cascade has used 60% of its margin and none is overdue, it is redrawn early, one per frame. So the four are rarely due at once. After the camera stops, this settles within four frames.
+- **No popping:** the shader chooses the cascade by the area needed now (`shadow_windows`), not by what was drawn. The picture depends only on where the camera is, not on how it got there.
+- **Fixed on the way:** a place beside its cascade's area had no shadow, seen at the edge of the wide view in VR. The next larger cascade covers it now.
+- **One layer per cascade** in an array texture (`TEXTURE_TYPE_2D_ARRAY`, `depth_array_samp` in `.shadercfg`), each with its own pass. A pass clears a whole layer, which WebGPU can't do for a part of an image.
+- **Exact matrices:** the light's axes come only from its direction now. Before, rounding made them depend on the camera's position, so shadows drawn at different times didn't quite match.
+- **VR:** only the first eye redraws cascades early, so the second eye still draws none.
+- **`shadow_draws` in the `[PERF]` line** now counts cascades: 0 to 4.
+- **Not better yet:** one changed object still redraws all four cascades, now with slightly more area each.
+
+PC (RTX 3070 laptop, Sponza, CPU culling, 1280×720, `--no-vsync --benchmark=1500`), two runs each with `--moving-camera`:
+
+| Test | Frame p50 before / now (ms) | GPU `shadow` average before / now (ms) |
+| --- | ---: | ---: |
+| Vulkan, moving camera | 2.46, 2.47 / **2.04, 2.06** | 0.29 / **0.017** |
+| WebGPU, moving camera | 3.36, 3.22 / **2.56, 2.59** | 0.29 / **0.017** |
+| Vulkan, still camera (1 run) | 2.00 / 1.99 | 0 / 0 |
+| Vulkan, `--characters=100` (1 run) | 2.60 / 2.55 | 0.145 / 0.160 |
+
+**Picture tests with a moving camera:** it moves and turns for 60 frames, then the picture has to match one with all shadows drawn anew. To be sure those are new, the sun also turns for a frame. Before that, a copy of the engine that never redrew for the camera passed, because its pictures to compare with were just as old. Now it fails 12 of 450 comparisons. A copy that redraws too late (at 3 times the margin) still passes, so the unit tests check that limit.
+
+**Checked:** 248 unit tests; the still pictures in a window are the same to the last bit, in VR 0.8% of a picture differs because of the fixed shadow; validation in all modes, also in VR; two backend swaps and two rebuilds without leaks; Windows, web and Android builds. Not run on the phone or the Quest.

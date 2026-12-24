@@ -35,7 +35,7 @@ YAPI b8 material_system_apply_global(u32 shader_id, u64 renderer_frame_number, c
 /**
  * @brief Updates the active directional cascaded shadow map state used by material_system_apply_global().
  */
-YAPI void material_system_shadow_state_set(const Matrice4* light_spaces, const Vector4* cascade_splits, TEXTURE_MAP* shadow_map);
+YAPI void material_system_shadow_state_set(const Matrice4* light_spaces, const Vector4* shadow_windows, const Vector4* cascade_splits, TEXTURE_MAP* shadow_map);
 
 /**
  * @brief Updates the active skybox IBL cubemaps used in material_system_apply_global().

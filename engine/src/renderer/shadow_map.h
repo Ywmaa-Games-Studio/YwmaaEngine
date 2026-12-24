@@ -4,8 +4,13 @@
 #include "math/math_types.h"
 
 #define SHADOW_MAP_CASCADE_COUNT 4
+/** @brief How much larger the drawn boxes of the cascades are than what they have to cover. */
+#define SHADOW_MAP_CACHE_MARGIN 1.25f
+/** @brief A cascade is redrawn early, one per frame, once the camera used up this part of its margin. */
+#define SHADOW_MAP_CACHE_EARLY 0.6f
 
 typedef struct SHADOW_MAP_CONFIG {
+    // Of all cascades together, 2 x 2, without their margin.
     u32 resolution;
     f32 ortho_half_extent;
     f32 near_clip;
@@ -13,17 +18,26 @@ typedef struct SHADOW_MAP_CONFIG {
     f32 depth_bias;
 } SHADOW_MAP_CONFIG;
 
+/** @brief The boxes the cascades have to cover for one camera position, and what they are drawn with to do so. */
 typedef struct SHADOW_CASCADE_DATA {
+    Vector3 light_direction;
+    Matrice4 needed_spaces[SHADOW_MAP_CASCADE_COUNT];
+    // Around the needed boxes, SHADOW_MAP_CACHE_MARGIN times their size, so they stay useful while the camera moves.
     Matrice4 light_spaces[SHADOW_MAP_CASCADE_COUNT];
     Vector4 split_depths;
 } SHADOW_CASCADE_DATA;
 
-/** @brief What the shadow atlas was last drawn with. Zeroed means that it wasn't drawn yet. */
-typedef struct SHADOW_CACHE {
+/** @brief What a cascade was last drawn with. Zeroed means that it wasn't drawn yet. */
+typedef struct SHADOW_CASCADE_CACHE {
     b8 valid;
     u64 objects_revision;
-    // The world shader has to sample with these, as they are what the atlas shows.
-    SHADOW_CASCADE_DATA cascades;
+    Vector3 light_direction;
+    // The world shader has to sample with this, as it is what the shadow map shows.
+    Matrice4 light_space;
+} SHADOW_CASCADE_CACHE;
+
+typedef struct SHADOW_CACHE {
+    SHADOW_CASCADE_CACHE cascades[SHADOW_MAP_CASCADE_COUNT];
 } SHADOW_CACHE;
 
 //START Directional shadow map helpers.
@@ -31,9 +45,18 @@ YAPI SHADOW_MAP_CONFIG shadow_map_config_default(void);
 YAPI Matrice4 shadow_map_orthographic_zo(f32 left, f32 right, f32 bottom, f32 top, f32 near_clip, f32 far_clip);
 YAPI Matrice4 shadow_map_compute_light_space(Vector3 light_direction, Vector3 focus_center, const SHADOW_MAP_CONFIG* config);
 YAPI void shadow_map_compute_cascades(Vector3 light_direction, Vector3 camera_pos, Vector3 camera_forward, const SHADOW_MAP_CONFIG* config, SHADOW_CASCADE_DATA* out_cascades);
+/** @brief Width and height of one cascade's shadow map, including the margin. */
+YAPI u32 shadow_map_cascade_resolution(const SHADOW_MAP_CONFIG* config);
 YAPI b8 shadow_map_aabb_intersects_light_space(const Matrice4* light_mvp, Vector3 local_min, Vector3 local_max);
 /** @brief The six inward planes of a light space's box (dot(n, p) - w >= 0 inside), for culling shadow casters. */
 YAPI void shadow_map_cull_planes(const Matrice4* light_space, Vector4 out_planes[6]);
-/** @brief True if drawing the atlas again would give the same picture. objects_revision is RENDER_OBJECT_LIST's. */
-YAPI b8 shadow_cache_is_current(const SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, u64 objects_revision);
+/** @brief Scale (w) and offset (xyz) from positions in a drawn light space to the box that is needed now. */
+YAPI Vector4 shadow_map_window(const Matrice4* drawn_space, const Matrice4* needed_space);
+/** @brief How much of a cascade's margin is used up: 0 right after it was drawn, over 1 when it doesn't cover all it has to. */
+YAPI f32 shadow_map_window_margin_used(Vector4 window);
+/**
+ * @brief Which cascades have to be drawn again, one bit each. objects_revision is RENDER_OBJECT_LIST's.
+ * If none has to, allow_early picks the one that is closest to it, so that they take turns instead of all being due at once.
+ */
+YAPI u32 shadow_cache_outdated_cascades(const SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, u64 objects_revision, b8 allow_early);
 //END Directional shadow map helpers.

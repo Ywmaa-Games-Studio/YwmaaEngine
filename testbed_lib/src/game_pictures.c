@@ -10,6 +10,7 @@
 #include <math/ymath.h>
 #include <platform/platform.h>
 #include <renderer/render_scene.h>
+#include <renderer/shadow_map.h>
 #include <renderer/renderer_frontend.h>
 #include <renderer/renderer_picture.h>
 #include <systems/job_system.h>
@@ -18,6 +19,8 @@
 #define LOADED_FRAMES 10
 // Hi-Z uses the depth of the frame before, and each swapchain image has resources of its own.
 #define SETTLE_FRAMES 8
+// How long the camera takes to get to where the picture is taken.
+#define TRAVEL_FRAMES 60u
 // Seconds if the models were imported before. The first start of a Debug build has to do that, which takes minutes.
 #define LOADING_MAX_SECONDS 300.0
 
@@ -56,14 +59,19 @@ typedef enum PICTURE_CHANGE {
     PICTURE_CHANGE_SHADOWS_ON,
     PICTURE_CHANGE_RESIZED,
     PICTURE_CHANGE_REBUILT,
+    // The camera comes from elsewhere, so some shadows are from before it arrived.
+    PICTURE_CHANGE_CAMERA_MOVED,
+    PICTURE_CHANGE_CAMERA_TURNED,
     PICTURE_CHANGE_COUNT
 } PICTURE_CHANGE;
 
 // Also in test/pictures/main.zig.
 static const char* change_names[PICTURE_CHANGE_COUNT] = {
-    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "box-removed", "shadows-off", "shadows-on", "resized", "rebuilt",
+    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "box-removed", "shadows-off", "shadows-on", "resized", "rebuilt", "camera-moved", "camera-turned",
 };
 #define CHANGE_VIEWPOINT 1
+// Close to walls, where all cascades are seen.
+#define TRAVEL_VIEWPOINT 0
 // Hi-Z is left out: what a removed object hid only appears a frame later.
 #define CHANGE_CULLING_COUNT 2
 
@@ -75,6 +83,7 @@ typedef enum PICTURES_STEP {
     PICTURES_STEP_STILL_SAVE,
     // For every change: save the first frame that has it, then one with shadows that were drawn anew.
     PICTURES_STEP_CHANGE,
+    PICTURES_STEP_CHANGE_TRAVEL,
     PICTURES_STEP_CHANGE_LOAD,
     PICTURES_STEP_CHANGE_SAVE,
     PICTURES_STEP_CHANGE_LOOK_AWAY,
@@ -89,6 +98,7 @@ static u32 change_index;
 static u64 step_at_frame;
 static f64 started_at;
 static RENDER_INSTANCE_HANDLE box;
+static u32 travel_frame, travel_shadow_draws;
 
 b8 game_pictures_active(void) {
     return engine_pictures_get() != 0;
@@ -155,6 +165,10 @@ static void picture_save(const char* prefix, const char* name, const char* culli
     renderer_picture_save(path);
 }
 
+static b8 change_is_travel(u32 change) {
+    return change == PICTURE_CHANGE_CAMERA_MOVED || change == PICTURE_CHANGE_CAMERA_TURNED;
+}
+
 // Returns true if something has to load before the change can be seen.
 static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
     switch (change) {
@@ -201,13 +215,14 @@ void game_pictures_update(struct APPLICATION* game_instance) {
     TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
     const u64 frames_since_step = renderer_frames_presented_get() - step_at_frame;
     const PICTURE_CULLING* culling = &cullings[step < PICTURES_STEP_CHANGE ? picture_index / VIEWPOINT_COUNT : change_index / PICTURE_CHANGE_COUNT];
-    const PICTURE_VIEWPOINT* viewpoint = &viewpoints[step < PICTURES_STEP_CHANGE ? picture_index % VIEWPOINT_COUNT : CHANGE_VIEWPOINT];
-    const char* change_name = change_names[change_index % PICTURE_CHANGE_COUNT];
+    const u32 change = change_index % PICTURE_CHANGE_COUNT;
+    const PICTURE_VIEWPOINT* viewpoint = &viewpoints[step < PICTURES_STEP_CHANGE ? picture_index % VIEWPOINT_COUNT : (change_is_travel(change) ? TRAVEL_VIEWPOINT : CHANGE_VIEWPOINT)];
+    const char* change_name = change_names[change];
 
     RENDERER_FRAME_STATS stats;
     renderer_frame_stats_get(&stats);
-    if (stats.shadow_draws > 1) {
-        PRINT_ERROR("Pictures: the shadows were drawn %u times in one frame.", stats.shadow_draws);
+    if (stats.shadow_draws > SHADOW_MAP_CASCADE_COUNT) {
+        PRINT_ERROR("Pictures: %u shadow cascades were drawn in one frame, so some more than once.", stats.shadow_draws);
         quit();
         return;
     }
@@ -230,6 +245,7 @@ void game_pictures_update(struct APPLICATION* game_instance) {
             break;
 
         case PICTURES_STEP_STILL_SETTLE:
+            camera_place(state->world_camera, viewpoint);  // In case someone uses the keyboard or mouse meanwhile.
             if (frames_since_step < SETTLE_FRAMES) {
                 break;
             }
@@ -251,7 +267,14 @@ void game_pictures_update(struct APPLICATION* game_instance) {
 
         case PICTURES_STEP_CHANGE:
             culling_set(culling);
-            if (change_make(state, (PICTURE_CHANGE)(change_index % PICTURE_CHANGE_COUNT))) {
+            if (change_is_travel(change)) {
+                travel_frame = 0;
+                travel_shadow_draws = 0;
+                step_set(PICTURES_STEP_CHANGE_TRAVEL);
+                break;
+            }
+            camera_place(state->world_camera, viewpoint);
+            if (change_make(state, (PICTURE_CHANGE)change)) {
                 step_set(PICTURES_STEP_CHANGE_LOAD);
                 break;
             }
@@ -259,7 +282,34 @@ void game_pictures_update(struct APPLICATION* game_instance) {
             step_set(PICTURES_STEP_CHANGE_SAVE);
             break;
 
+        case PICTURES_STEP_CHANGE_TRAVEL: {
+            travel_shadow_draws += travel_frame > 1 ? stats.shadow_draws : 0;  // The jump to the start needs all of them.
+            f32 left = 1.0f - (f32)(++travel_frame) / (f32)TRAVEL_FRAMES;
+            PICTURE_VIEWPOINT on_the_way = *viewpoint;
+            if (change == PICTURE_CHANGE_CAMERA_MOVED) {
+                on_the_way.position.x -= 40.0f * left;
+                on_the_way.position.y += 15.0f * left;
+            } else {
+                on_the_way.yaw_deg += 90.0f * left;
+            }
+            if (travel_frame < TRAVEL_FRAMES) {
+                camera_place(state->world_camera, &on_the_way);
+                break;
+            }
+            // Drawing them all in every frame would look right too. The characters' scene always needs them all.
+            if (travel_shadow_draws == 0 || (travel_shadow_draws > TRAVEL_FRAMES && engine_character_stress_get() == 0)) {
+                PRINT_ERROR("Pictures: %u shadow cascades were drawn while the camera moved for %u frames.", travel_shadow_draws, TRAVEL_FRAMES);
+                quit();
+                break;
+            }
+            camera_place(state->world_camera, viewpoint);
+            picture_save("change-", change_name, culling->name, "");
+            step_set(PICTURES_STEP_CHANGE_SAVE);
+            break;
+        }
+
         case PICTURES_STEP_CHANGE_LOAD:
+            camera_place(state->world_camera, viewpoint);
             if (is_loaded(state) && frames_since_step >= SETTLE_FRAMES) {
                 picture_save("change-", change_name, culling->name, "");
                 step_set(PICTURES_STEP_CHANGE_SAVE);
@@ -268,10 +318,12 @@ void game_pictures_update(struct APPLICATION* game_instance) {
 
         case PICTURES_STEP_CHANGE_SAVE:
             if (!renderer_picture_is_pending()) {
-                // Other shadows are needed from there, so those from before can't be used afterwards.
+                // Other shadows are needed from there, and for that sun, so those from before can't be used afterwards.
+                // Either would do. With both, not noticing one of them can't spoil the pictures to compare with, too.
                 PICTURE_VIEWPOINT away = *viewpoint;
-                away.position.x += 60.0f;
+                away.position.x += 120.0f;
                 camera_place(state->world_camera, &away);
+                sun_turn(state, state->sun_azimuth_deg + 90.0f);
                 step_set(PICTURES_STEP_CHANGE_LOOK_AWAY);
             }
             break;
@@ -279,6 +331,7 @@ void game_pictures_update(struct APPLICATION* game_instance) {
         case PICTURES_STEP_CHANGE_LOOK_AWAY:
             if (frames_since_step >= 1) {
                 camera_place(state->world_camera, viewpoint);
+                sun_turn(state, state->sun_azimuth_deg - 90.0f);
                 picture_save("change-", change_name, culling->name, "-redrawn");
                 step_set(PICTURES_STEP_CHANGE_SAVE_REDRAWN);
             }

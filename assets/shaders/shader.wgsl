@@ -33,6 +33,8 @@ struct global_uniform_object {
     light_space_2: mat4x4<f32>,
     light_space_3: mat4x4<f32>,
     cascade_splits: vec4f,
+    // Per cascade: offset (xyz) and scale (w) from the drawn shadows, which cover more than needed, to the box needed now.
+    shadow_windows: array<vec4f, 4>,
     ambient_color: vec4f,
     view_position: vec3f,
     mode: u32,
@@ -111,7 +113,7 @@ var<immediate> model_ubo: push_constants;  // Push constants.
 @group(2) @binding(5) var normal_texture: texture_2d<f32>;
 #endif
 @group(2) @binding(6) var shadow_sampler: sampler;
-@group(2) @binding(7) var shadow_map: texture_depth_2d;
+@group(2) @binding(7) var shadow_map: texture_depth_2d_array;
 @group(2) @binding(8) var env_sampler: sampler;
 @group(2) @binding(9) var env_cubemap: texture_cube<f32>;
 @group(2) @binding(10) var irradiance_sampler: sampler;
@@ -133,43 +135,74 @@ fn select_shadow_cascade(view_depth: f32) -> i32 {
     return 3;
 }
 
-fn sample_cascade_shadow(cascade_idx: i32, frag_position: vec3f, normal: vec3f, light_dir: vec3f) -> f32 {
-    var ls = global_ubo.light_space_0;
-    var bias_scale: f32 = 0.55;
-    if (cascade_idx == 1) {
-        ls = global_ubo.light_space_1;
-        bias_scale = 1.0;
-    } else if (cascade_idx == 2) {
-        ls = global_ubo.light_space_2;
-        bias_scale = 1.65;
-    } else if (cascade_idx == 3) {
-        ls = global_ubo.light_space_3;
-        bias_scale = 2.5;
-    }
+struct shadow_position {
+    // 4 when no cascade covers the position.
+    cascade: i32,
+    // In the light space the cascade's shadows were drawn with. x and y go from -1 to 1, z from 0 to 1.
+    drawn: vec3f,
+    // The same in the box the cascade has to cover now.
+    needed: vec3f,
+};
 
-    let light_space_pos = ls * vec4f(frag_position, 1.0);
-    let proj = light_space_pos.xyz / light_space_pos.w;
-    let local_uv = vec2f(proj.x * 0.5 + 0.5, 0.5 - proj.y * 0.5);
-    if (proj.z <= 0.0 || proj.z >= 1.0 || local_uv.x < 0.0 || local_uv.x > 1.0 || local_uv.y < 0.0 || local_uv.y > 1.0) {
+fn cascade_light_space_position(cascade_idx: i32, frag_position: vec3f) -> vec3f {
+    let position = vec4f(frag_position, 1.0);
+    if (cascade_idx == 0) {
+        return (global_ubo.light_space_0 * position).xyz;
+    } else if (cascade_idx == 1) {
+        return (global_ubo.light_space_1 * position).xyz;
+    } else if (cascade_idx == 2) {
+        return (global_ubo.light_space_2 * position).xyz;
+    }
+    return (global_ubo.light_space_3 * position).xyz;
+}
+
+// The first cascade from cascade_idx on that covers the position. Goes by what each has to cover now, not by what was
+// drawn, so the picture doesn't depend on when that was.
+fn find_shadow_position(cascade_idx: i32, frag_position: vec3f) -> shadow_position {
+    var result: shadow_position;
+    for (var c = cascade_idx; c < 4; c++) {
+        let window = global_ubo.shadow_windows[c];
+        let drawn = cascade_light_space_position(c, frag_position);
+        let needed = drawn * window.w + window.xyz;
+        if (all(abs(needed.xy) <= vec2f(1.0)) && needed.z > 0.0 && needed.z < 1.0) {
+            result.cascade = c;
+            result.drawn = drawn;
+            result.needed = needed;
+            return result;
+        }
+    }
+    result.cascade = 4;
+    return result;
+}
+
+fn sample_cascade_shadow(cascade_idx: i32, frag_position: vec3f, normal: vec3f, light_dir: vec3f) -> f32 {
+    let position = find_shadow_position(cascade_idx, frag_position);
+    if (position.cascade > 3) {
         return 0.0;
     }
+    var bias_scale: f32 = 0.55;
+    if (position.cascade == 1) {
+        bias_scale = 1.0;
+    } else if (position.cascade == 2) {
+        bias_scale = 1.65;
+    } else if (position.cascade == 3) {
+        bias_scale = 2.5;
+    }
+    // The drawn shadows cover a larger range of depths.
+    bias_scale /= global_ubo.shadow_windows[position.cascade].w;
 
     let dims = vec2i(textureDimensions(shadow_map));
-    let tile_dims = dims / vec2i(2, 2);
-    let col = cascade_idx % 2;
-    let row = cascade_idx / 2;
-    let tile_min_px = vec2i(col, row) * tile_dims;
-    let tile_max_px = tile_min_px + tile_dims - vec2i(1, 1);
-    let base_coord = tile_min_px + vec2i(local_uv * vec2f(tile_dims));
+    let uv = vec2f(position.drawn.x * 0.5 + 0.5, 0.5 - position.drawn.y * 0.5);
+    let base_coord = vec2i(uv * vec2f(dims));
 
     let bias = max(0.0022 * (1.0 - max(dot(normal, -light_dir), 0.0)), 0.0006) * bias_scale;
-    let current_depth = proj.z;
+    let current_depth = position.drawn.z;
 
     var shadow: f32 = 0.0;
     for (var x: i32 = -1; x <= 1; x++) {
         for (var y: i32 = -1; y <= 1; y++) {
-            let coord = clamp(base_coord + vec2i(x, y), tile_min_px, tile_max_px);
-            let pcf_depth = textureLoad(shadow_map, coord, 0);
+            let coord = clamp(base_coord + vec2i(x, y), vec2i(0), dims - vec2i(1));
+            let pcf_depth = textureLoad(shadow_map, coord, position.cascade, 0);
             if (current_depth - bias > pcf_depth) {
                 shadow += 1.0;
             }
@@ -177,9 +210,10 @@ fn sample_cascade_shadow(cascade_idx: i32, frag_position: vec3f, normal: vec3f, 
     }
     shadow = shadow / 9.0;
 
-    if (cascade_idx == 3) {
-        let xy_edge = 1.0 - smoothstep(0.88, 1.0, max(abs(proj.x), abs(proj.y)));
-        let z_edge = smoothstep(0.0, 0.05, proj.z) * (1.0 - smoothstep(0.92, 1.0, proj.z));
+    if (position.cascade == 3) {
+        let needed = position.needed;
+        let xy_edge = 1.0 - smoothstep(0.88, 1.0, max(abs(needed.x), abs(needed.y)));
+        let z_edge = smoothstep(0.0, 0.05, needed.z) * (1.0 - smoothstep(0.92, 1.0, needed.z));
         shadow = shadow * (xy_edge * z_edge);
     }
     return shadow;
@@ -505,7 +539,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         }
 
         if (global_ubo.pbr_params.w >= 0.5) {
-            let dbg_c = select_shadow_cascade(in.view_depth);
+            let dbg_c = find_shadow_position(select_shadow_cascade(in.view_depth), in.frag_position).cascade;
             var tint = vec3f(1.0, 0.25, 0.25);
             if (dbg_c == 0) {
                 tint = vec3f(0.2, 1.0, 0.35);

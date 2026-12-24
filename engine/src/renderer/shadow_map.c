@@ -29,7 +29,8 @@ Matrice4 shadow_map_orthographic_zo(f32 left, f32 right, f32 bottom, f32 top, f3
     return out_matrix;
 }
 
-Matrice4 shadow_map_compute_light_space(Vector3 light_direction, Vector3 focus_center, const SHADOW_MAP_CONFIG* config) {
+// The box around the focus is margin times larger than config says, but still snapped to config's texels.
+static Matrice4 light_space_compute(Vector3 light_direction, Vector3 focus_center, const SHADOW_MAP_CONFIG* config, f32 margin) {
     SHADOW_MAP_CONFIG cfg = config ? *config : shadow_map_config_default();
 
     f32 len_sq = Vector3_length_squared(light_direction);
@@ -43,23 +44,45 @@ Matrice4 shadow_map_compute_light_space(Vector3 light_direction, Vector3 focus_c
     }
 
     // Snap focus center to light-space texel increments so shadows stay static on world geometry.
-    Vector3 z_axis = dir;
-    Vector3 x_axis = Vector3_normalized(Vector3_cross(z_axis, up));
-    Vector3 y_axis = Vector3_cross(x_axis, z_axis);
+    Vector3 x_axis = Vector3_normalized(Vector3_cross(dir, up));
+    Vector3 y_axis = Vector3_cross(x_axis, dir);
 
     f32 texel_size = (2.0f * cfg.ortho_half_extent) / (f32)(cfg.resolution > 0 ? cfg.resolution : 2048);
     f32 lx = shadow_floorf(Vector3_dot(focus_center, x_axis) / texel_size) * texel_size;
     f32 ly = shadow_floorf(Vector3_dot(focus_center, y_axis) / texel_size) * texel_size;
-    f32 lz = shadow_floorf(Vector3_dot(focus_center, z_axis) / texel_size) * texel_size;
-    Vector3 snapped_center = Vector3_add(
-        Vector3_add(Vector3_multiply_scalar(x_axis, lx), Vector3_multiply_scalar(y_axis, ly)),
-        Vector3_multiply_scalar(z_axis, lz));
+    f32 lz = shadow_floorf(Vector3_dot(focus_center, dir) / texel_size) * texel_size;
 
-    Vector3 eye = Vector3_sub(snapped_center, Vector3_multiply_scalar(dir, cfg.far_clip * 0.5f));
-    Matrice4 light_view = Matrice4_look_at(eye, snapped_center, up);
-    f32 e = cfg.ortho_half_extent;
-    Matrice4 light_proj = shadow_map_orthographic_zo(-e, e, -e, e, cfg.near_clip, cfg.far_clip);
+    // Not from Matrice4_look_at(): the rounding of its axes would depend on the focus, and shadows drawn at different
+    // times have to match.
+    Matrice4 light_view = Matrice4_identity();
+    const Vector3 axes[3] = {x_axis, y_axis, Vector3_multiply_scalar(dir, -1.0f)};
+    for (u32 a = 0; a < 3; ++a) {
+        light_view.data[a] = axes[a].x;
+        light_view.data[4 + a] = axes[a].y;
+        light_view.data[8 + a] = axes[a].z;
+    }
+    light_view.data[12] = -lx;
+    light_view.data[13] = -ly;
+    light_view.data[14] = lz - cfg.far_clip * 0.5f;  // The light is that far away from the focus.
+
+    f32 e = cfg.ortho_half_extent * margin;
+    f32 depth_center = (cfg.far_clip + cfg.near_clip) * 0.5f;
+    f32 depth_half = (cfg.far_clip - cfg.near_clip) * 0.5f * margin;
+    Matrice4 light_proj = shadow_map_orthographic_zo(-e, e, -e, e, depth_center - depth_half, depth_center + depth_half);
     return Matrice4_multiply(light_view, light_proj);
+}
+
+Matrice4 shadow_map_compute_light_space(Vector3 light_direction, Vector3 focus_center, const SHADOW_MAP_CONFIG* config) {
+    return light_space_compute(light_direction, focus_center, config, 1.0f);
+}
+
+static u32 cascade_needed_resolution(const SHADOW_MAP_CONFIG* config) {
+    u32 resolution = config ? config->resolution : shadow_map_config_default().resolution;
+    return resolution >= 2 ? resolution / 2 : 1024;
+}
+
+u32 shadow_map_cascade_resolution(const SHADOW_MAP_CONFIG* config) {
+    return (u32)((f32)cascade_needed_resolution(config) * SHADOW_MAP_CACHE_MARGIN);
 }
 
 void shadow_map_compute_cascades(Vector3 light_direction, Vector3 camera_pos, Vector3 camera_forward, const SHADOW_MAP_CONFIG* config, SHADOW_CASCADE_DATA* out_cascades) {
@@ -68,7 +91,6 @@ void shadow_map_compute_cascades(Vector3 light_direction, Vector3 camera_pos, Ve
     }
 
     SHADOW_MAP_CONFIG cfg = config ? *config : shadow_map_config_default();
-    u32 tile_res = (cfg.resolution >= 2) ? (cfg.resolution / 2) : 1024;
 
     f32 fwd_len_sq = Vector3_length_squared(camera_forward);
     Vector3 fwd = (fwd_len_sq < 1e-6f)
@@ -78,6 +100,7 @@ void shadow_map_compute_cascades(Vector3 light_direction, Vector3 camera_pos, Ve
     const f32 extents[SHADOW_MAP_CASCADE_COUNT] = {16.0f, 40.0f, 85.0f, 150.0f};
     const f32 splits[SHADOW_MAP_CASCADE_COUNT] = {18.0f, 48.0f, 105.0f, 220.0f};
 
+    out_cascades->light_direction = light_direction;
     out_cascades->split_depths = (Vector4){{{splits[0], splits[1], splits[2], splits[3]}}};
 
     for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
@@ -85,12 +108,13 @@ void shadow_map_compute_cascades(Vector3 light_direction, Vector3 camera_pos, Ve
         Vector3 focus = Vector3_add(camera_pos, Vector3_multiply_scalar(fwd, focus_offset));
 
         SHADOW_MAP_CONFIG cascade_cfg = cfg;
-        cascade_cfg.resolution = tile_res;
+        cascade_cfg.resolution = cascade_needed_resolution(&cfg);
         cascade_cfg.ortho_half_extent = extents[c];
         cascade_cfg.near_clip = 0.5f;
         cascade_cfg.far_clip = 400.0f;
 
-        out_cascades->light_spaces[c] = shadow_map_compute_light_space(light_direction, focus, &cascade_cfg);
+        out_cascades->needed_spaces[c] = light_space_compute(light_direction, focus, &cascade_cfg, 1.0f);
+        out_cascades->light_spaces[c] = light_space_compute(light_direction, focus, &cascade_cfg, SHADOW_MAP_CACHE_MARGIN);
     }
 }
 
@@ -147,19 +171,44 @@ void shadow_map_cull_planes(const Matrice4* light_space, Vector4 out_planes[6]) 
     }
 }
 
-b8 shadow_cache_is_current(const SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, u64 objects_revision) {
-    if (!cache->valid || cache->objects_revision != objects_revision) {
-        return false;
-    }
+Vector4 shadow_map_window(const Matrice4* drawn_space, const Matrice4* needed_space) {
+    // Both have the same axes, only their scale and position differ.
+    const f32 scale = SHADOW_MAP_CACHE_MARGIN;
+    return (Vector4){{{
+        needed_space->data[12] - drawn_space->data[12] * scale,
+        needed_space->data[13] - drawn_space->data[13] * scale,
+        needed_space->data[14] - drawn_space->data[14] * scale,
+        scale}}};
+}
+
+f32 shadow_map_window_margin_used(Vector4 window) {
+    // x and y go from -1 to 1. z goes from 0 to 1, so right after drawing its offset is half of what the margin adds.
+    const f32 margin = window.w - 1.0f;
+    f32 xy = YMAX(yabs(window.x), yabs(window.y));
+    f32 z = yabs(window.z + margin * 0.5f) * 2.0f;
+    return YMAX(xy, z) / margin;
+}
+
+u32 shadow_cache_outdated_cascades(const SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, u64 objects_revision, b8 allow_early) {
+    u32 outdated = 0;
+    u32 early = 0;
+    f32 most_used = SHADOW_MAP_CACHE_EARLY;
     for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
-        if (cache->cascades.split_depths.elements[c] != cascades->split_depths.elements[c]) {
-            return false;
+        const SHADOW_CASCADE_CACHE* drawn = &cache->cascades[c];
+        if (!drawn->valid || drawn->objects_revision != objects_revision ||
+            drawn->light_direction.x != cascades->light_direction.x ||
+            drawn->light_direction.y != cascades->light_direction.y ||
+            drawn->light_direction.z != cascades->light_direction.z) {
+            outdated |= 1u << c;
+            continue;
         }
-        for (u32 i = 0; i < 16; ++i) {
-            if (cache->cascades.light_spaces[c].data[i] != cascades->light_spaces[c].data[i]) {
-                return false;
-            }
+        f32 used = shadow_map_window_margin_used(shadow_map_window(&drawn->light_space, &cascades->needed_spaces[c]));
+        if (used > 1.0f) {
+            outdated |= 1u << c;
+        } else if (used > most_used) {
+            most_used = used;
+            early = 1u << c;
         }
     }
-    return true;
+    return outdated == 0 && allow_early ? early : outdated;
 }

@@ -353,6 +353,7 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
             swapchain_extent.width,
             swapchain_extent.height,
             1,
+            1,
             context->device.depth_format,
             VK_IMAGE_TILING_OPTIMAL,
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,

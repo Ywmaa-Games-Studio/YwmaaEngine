@@ -127,6 +127,9 @@ YAPI u32 engine_character_stress_get(void);
 /** @brief Which model the characters are, a name in assets/models without extension (used by --character-model). */
 YAPI void engine_character_model_set(const char* name);
 YAPI const char* engine_character_model_get(void);
+/** @brief Asks the application to turn and move the camera the same way in every run (used by --moving-camera). */
+YAPI void engine_moving_camera_set(b8 enabled);
+YAPI b8 engine_moving_camera_get(void);
 /** @brief Starts with shadows on or off (used by --no-shadows). */
 YAPI void engine_shadows_set(b8 enabled);
 /** @brief Starts with the sky drawn or not (used by --no-sky, to check that the picture tests notice). */

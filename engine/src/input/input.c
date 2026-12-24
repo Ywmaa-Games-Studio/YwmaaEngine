@@ -11,6 +11,12 @@ typedef struct KEYBOARD_STATE {
     b8 keys[256];
 } KEYBOARD_STATE;
 
+// Which way a key or button changed since the last input_update.
+typedef enum E_INPUT_EDGE {
+    INPUT_EDGE_PRESSED = 0x1,
+    INPUT_EDGE_RELEASED = 0x2
+} E_INPUT_EDGE;
+
 typedef struct MOUSE_STATE {
     i16 x;
     i16 y;
@@ -35,6 +41,9 @@ typedef struct INPUT_STATE {
     KEYBOARD_STATE keyboard_previous;
     MOUSE_STATE mouse_current;
     MOUSE_STATE mouse_previous;
+    // E_INPUT_EDGE flags. Comparing current and previous state would miss quick taps.
+    u8 key_edges[256];
+    u8 button_edges[BUTTON_MAX_BUTTONS];
     TOUCH_STATE touch_current;
     TOUCH_STATE touch_previous;
     XR_STATE xr_current;
@@ -55,6 +64,9 @@ typedef struct INPUT_STATE {
     INPUT_PEN_SAMPLE pen_samples[INPUT_MAX_PEN_SAMPLES];
     u32 pen_sample_count;
     b8 pen_sample_this_frame;
+    // Samples made from the mouse this frame. A pen also moves the mouse, so they are dropped
+    // when real pen samples follow.
+    u32 mouse_sample_count;
 } INPUT_STATE;
 
 // Internal input state pointer
@@ -150,7 +162,9 @@ b8 input_system_init(u64* memory_requirement, void* state, void* config) {
 }
 
 void input_system_shutdown(void* state) {
-    // TODO: Add shutdown routines when needed.
+    if (state_ptr) {
+        stack_destroy(&state_ptr->keymap_stack);
+    }
     state_ptr = 0;
 }
 
@@ -197,7 +211,55 @@ void input_update(const struct FRAME_DATA* p_frame_data) {
     ycopy_memory(&state_ptr->mouse_previous, &state_ptr->mouse_current, sizeof(MOUSE_STATE));
     ycopy_memory(&state_ptr->touch_previous, &state_ptr->touch_current, sizeof(TOUCH_STATE));
     ycopy_memory(&state_ptr->xr_previous, &state_ptr->xr_current, sizeof(XR_STATE));
+    yzero_memory(state_ptr->key_edges, sizeof(state_ptr->key_edges));
+    yzero_memory(state_ptr->button_edges, sizeof(state_ptr->button_edges));
     state_ptr->pen_sample_this_frame = false;
+    state_ptr->mouse_sample_count = 0;
+}
+
+// True if holding the key runs a hold binding, following the same rules as input_update.
+static b8 key_has_hold_binding(E_KEYS key) {
+    KEYMAP* maps = (KEYMAP*)state_ptr->keymap_stack.memory;
+    for (i32 m = (i32)state_ptr->keymap_stack.element_count - 1; m >= 0; --m) {
+        for (KEYMAP_BINDING* binding = maps[m].entries[key].bindings; binding; binding = binding->next) {
+            if (binding->type == KEYMAP_BIND_TYPE_UNSET) return false;
+            if (binding->type == KEYMAP_BIND_TYPE_HOLD && binding->callback && check_modifiers(binding->modifiers)) return true;
+        }
+        if (maps[m].overrides_all) return false;
+    }
+    return false;
+}
+
+b8 input_needs_frame(void) {
+    if (!state_ptr) return false;
+    if (state_ptr->xr_current.active) return true;
+
+    E_KEYS repeat_key = state_ptr->repeat_key;
+    if (repeat_key != KEYS_MAX_KEYS && state_ptr->repeat_interval > 0.0f && state_ptr->keyboard_current.keys[repeat_key] &&
+        platform_get_absolute_time() >= state_ptr->repeat_next_time) {
+        return true;
+    }
+
+    if (state_ptr->keymaps_suspended) return false;
+    for (u32 key = 0; key < KEYS_MAX_KEYS; ++key) {
+        if (state_ptr->keyboard_current.keys[key] && key_has_hold_binding((E_KEYS)key)) return true;
+    }
+    return false;
+}
+
+void input_process_focus_lost(void) {
+    if (!state_ptr) return;
+    // Modifiers last, so release bindings such as Ctrl+S still see their modifier.
+    for (u32 pass = 0; pass < 2; ++pass) {
+        for (u32 key = 0; key < KEYS_MAX_KEYS; ++key) {
+            if (state_ptr->keyboard_current.keys[key] && key_is_modifier((E_KEYS)key) == (pass == 1)) {
+                input_process_key((E_KEYS)key, false);
+            }
+        }
+    }
+    for (u32 button = 0; button < BUTTON_MAX_BUTTONS; ++button) {
+        input_process_button((E_BUTTONS)button, false);
+    }
 }
 
 static b8 check_modifiers(KEYMAP_MODIFIER modifiers) {
@@ -239,10 +301,15 @@ void input_process_key(E_KEYS key, b8 pressed) {
         PRINT_INFO("Right shift %s.", pressed ? "pressed" : "released.");
     } */
 
+    if (!state_ptr) return;
+    // No engine code for this key. It still types and repeats, as key 0.
+    if ((u32)key >= KEYS_MAX_KEYS) key = (E_KEYS)0;
+
     // Only handle this if the state actually changed.
     if (state_ptr->keyboard_current.keys[key] != pressed) {
         // Update internal state.
         state_ptr->keyboard_current.keys[key] = pressed;
+        state_ptr->key_edges[key] |= pressed ? INPUT_EDGE_PRESSED : INPUT_EDGE_RELEASED;
 
         if (pressed && !key_is_modifier(key)) {
             state_ptr->repeat_key = key;
@@ -300,9 +367,11 @@ static void keymaps_run(E_KEYS key, b8 pressed) {
 
 void input_process_button(E_BUTTONS button, b8 pressed) {
     // PRINT_DEBUG("Button %i is pressed", button);
+    if (!state_ptr || (u32)button >= BUTTON_MAX_BUTTONS) return;
     // If the state changed, fire an event.
     if (state_ptr->mouse_current.buttons[button] != pressed) {
         state_ptr->mouse_current.buttons[button] = pressed;
+        state_ptr->button_edges[button] |= pressed ? INPUT_EDGE_PRESSED : INPUT_EDGE_RELEASED;
         if (button == BUTTON_LEFT && !state_ptr->pen_sample_this_frame) {
             INPUT_PEN_SAMPLE sample = {0};
             sample.position = (Vector2){{{(f32)state_ptr->mouse_current.x, (f32)state_ptr->mouse_current.y}}};
@@ -311,6 +380,7 @@ void input_process_button(E_BUTTONS button, b8 pressed) {
             sample.is_down = pressed;
             if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
                 state_ptr->pen_samples[state_ptr->pen_sample_count++] = sample;
+                state_ptr->mouse_sample_count++;
             }
         }
         // Fire the event.
@@ -338,6 +408,7 @@ void input_process_mouse_move(i16 x, i16 y) {
             sample.is_down = true;
             if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
                 state_ptr->pen_samples[state_ptr->pen_sample_count++] = sample;
+                state_ptr->mouse_sample_count++;
             }
         }
 
@@ -351,6 +422,8 @@ void input_process_mouse_move(i16 x, i16 y) {
 
 void input_process_pen_sample(const INPUT_PEN_SAMPLE* sample) {
     if (!state_ptr || !sample) return;
+    state_ptr->pen_sample_count -= state_ptr->mouse_sample_count;
+    state_ptr->mouse_sample_count = 0;
     state_ptr->pen_sample_this_frame = true;
     if (state_ptr->pen_sample_count < INPUT_MAX_PEN_SAMPLES) {
         state_ptr->pen_samples[state_ptr->pen_sample_count++] = *sample;
@@ -367,6 +440,7 @@ u32 input_pen_samples_get(INPUT_PEN_SAMPLE* out_samples, u32 max_count) {
         count = 0;
     }
     state_ptr->pen_sample_count = 0;
+    state_ptr->mouse_sample_count = 0;
     return count;
 }
 
@@ -522,14 +596,14 @@ b8 input_is_key_just_pressed(E_KEYS key) {
     if (!state_ptr) {
         return false;
     }
-    return input_is_key_pressed(key) == true && input_was_key_released(key) == true;
+    return (state_ptr->key_edges[(u8)key] & INPUT_EDGE_PRESSED) != 0;
 }
 
 b8 input_is_key_just_released(E_KEYS key) {
     if (!state_ptr) {
-        return true;
+        return false;
     }
-    return input_is_key_released(key) == true && input_was_key_pressed(key) == true;
+    return (state_ptr->key_edges[(u8)key] & INPUT_EDGE_RELEASED) != 0;
 }
 
 b8 input_is_key_pressed(E_KEYS key) {
@@ -566,14 +640,14 @@ b8 input_is_button_just_pressed(E_BUTTONS button) {
     if (!state_ptr) {
         return false;
     }
-    return input_is_button_pressed(button) == true && input_was_button_released(button) == true;
+    return button < BUTTON_MAX_BUTTONS && (state_ptr->button_edges[button] & INPUT_EDGE_PRESSED) != 0;
 }
 
 b8 input_is_button_just_released(E_BUTTONS button) {
     if (!state_ptr) {
-        return true;
+        return false;
     }
-    return input_is_button_released(button) == true && input_was_button_pressed(button) == true;
+    return button < BUTTON_MAX_BUTTONS && (state_ptr->button_edges[button] & INPUT_EDGE_RELEASED) != 0;
 }
 
 b8 input_is_button_pressed(E_BUTTONS button) {

@@ -229,7 +229,7 @@ b8 render_loop(void) {
     }
 
     if(!engine_state->is_suspended) {
-        if (engine_state->idle_rendering && engine_state->redraw_frames == 0) {
+        if (engine_state->idle_rendering && engine_state->redraw_frames == 0 && !input_needs_frame()) {
             #ifndef YPLATFORM_WEB
             platform_sleep(8);
             #endif
@@ -928,6 +928,7 @@ void engine_on_event_system_initialized(void) {
     event_register(EVENT_CODE_RESIZED, 0, engine_on_resized);
     event_register(EVENT_CODE_KEY_PRESSED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_KEY_RELEASED, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_KEY_REPEATED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_KEY_CHAR, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_BUTTON_PRESSED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_BUTTON_RELEASED, 0, engine_on_input_redraw);

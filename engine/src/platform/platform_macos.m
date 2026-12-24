@@ -309,6 +309,12 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
     event_fire(EVENT_CODE_RESIZED, 0, context);
 }
 
+- (void)windowDidResignKey:(NSNotification *)notification {
+    // Modifiers held now are reported again on the next flags change.
+    state_ptr->modifier_key_states = 0;
+    input_process_focus_lost();
+}
+
 - (void)windowDidMiniaturize:(NSNotification *)notification {
     // Send a size of 0, which tells the application it was minimized.
     EVENT_CONTEXT context;
@@ -1122,13 +1128,13 @@ static E_KEYS translate_keycode(u32 ns_keycode) {
         case 0x37:
             return KEY_LSUPER;
         case 0x6E:
-            return KEYS_MAX_KEYS; // Menu
+            return KEY_APPS; // Menu
         case 0x47:
             return KEY_NUMLOCK;
         case 0x79:
-            return KEYS_MAX_KEYS; // Page down
+            return KEY_PAGEDOWN;
         case 0x74:
-            return KEYS_MAX_KEYS; // Page up
+            return KEY_PAGEUP;
         case 0x7C:
             return KEY_RIGHT;
         case 0x3D:

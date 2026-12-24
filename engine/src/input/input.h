@@ -178,7 +178,24 @@ b8 input_system_init(u64* memory_requirement, void* state, void* config);
 void input_system_shutdown(void* state);
 void input_update(const struct FRAME_DATA* p_frame_data);
 
+/**
+ * @brief True when input needs the next frame to run even though nothing new arrived: an XR
+ * session is running, a held key is due to repeat, or a held key has a hold binding. Idle
+ * rendering checks this before it skips a frame.
+ */
+b8 input_needs_frame(void);
+/**
+ * @brief Releases every held key and mouse button, with their events and release bindings.
+ * Platforms call this when the window loses keyboard focus, because the real releases then go
+ * to another window. Touches are left alone: platforms cancel those themselves.
+ */
+void input_process_focus_lost(void);
+
 // keyboard input
+/**
+ * @brief True if the key went down (or up) since the previous frame. Also true for a tap that
+ * was pressed and released within one frame, where input_is_key_pressed never becomes true.
+ */
 YAPI b8 input_is_key_just_pressed(E_KEYS key);
 YAPI b8 input_is_key_just_released(E_KEYS key);
 YAPI b8 input_is_key_pressed(E_KEYS key);
@@ -186,6 +203,7 @@ YAPI b8 input_is_key_released(E_KEYS key);
 YAPI b8 input_was_key_released(E_KEYS key);
 YAPI b8 input_was_key_pressed(E_KEYS key);
 
+/** @brief Keys the engine has no code for (KEYS_MAX_KEYS) are treated as key 0, "unknown". */
 void input_process_key(E_KEYS key, b8 pressed);
 /**
  * @brief Text the platform typed (EVENT_CODE_KEY_CHAR). Call right after input_process_key for
@@ -210,6 +228,7 @@ YAPI void input_keymaps_suspend(b8 suspended);
 YAPI b8 input_keymaps_suspended(void);
 
 // mouse input
+/** @brief Like the key versions, these also catch a click that starts and ends within one frame. */
 YAPI b8 input_is_button_just_pressed(E_BUTTONS button);
 YAPI b8 input_is_button_just_released(E_BUTTONS button);
 YAPI b8 input_is_button_pressed(E_BUTTONS button);

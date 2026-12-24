@@ -778,7 +778,7 @@ b8 platform_x11_system_startup(
     u32 event_values = XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE |
                        XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE |
                        XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_POINTER_MOTION |
-                       XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+                       XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_FOCUS_CHANGE;
 
     // Values to be sent over XCB (bg color, events)
     u32 value_list[] = {platform_state->screen->black_pixel, event_values};
@@ -1007,6 +1007,13 @@ b8 platform_x11_pump_messages(void) {
                         case XCB_BUTTON_INDEX_3:
                             mouse_button = BUTTON_RIGHT;
                             break;
+                        // The wheel is buttons 4 (up) and 5 (down): a press and a release per step.
+                        case XCB_BUTTON_INDEX_4:
+                            if (pressed) input_process_mouse_wheel(1);
+                            break;
+                        case XCB_BUTTON_INDEX_5:
+                            if (pressed) input_process_mouse_wheel(-1);
+                            break;
                     }
 
                     // Pass over to the input subsystem.
@@ -1020,6 +1027,13 @@ b8 platform_x11_pump_messages(void) {
 
                     // Pass over to the input subsystem.
                     input_process_mouse_move(move_event->event_x, move_event->event_y);
+                } break;
+                case XCB_FOCUS_OUT: {
+                    // A window manager shortcut grabs the keyboard for a moment without taking the focus.
+                    xcb_focus_out_event_t* focus_event = (xcb_focus_out_event_t*)event;
+                    if (focus_event->mode != XCB_NOTIFY_MODE_GRAB && focus_event->mode != XCB_NOTIFY_MODE_UNGRAB) {
+                        input_process_focus_lost();
+                    }
                 } break;
                 case XCB_CONFIGURE_NOTIFY: {
                     // Resizing - note that this is also triggered by moving the window, but should be
@@ -1641,6 +1655,7 @@ static void keyboard_handle_enter(void* data, struct wl_keyboard* keyboard, uint
 static void keyboard_handle_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     state->has_focus = false;
+    input_process_focus_lost();
 }
 
 static void keyboard_handle_key(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
@@ -1799,6 +1814,8 @@ static void seat_handle_capabilities(void* data, struct wl_seat* seat, uint32_t 
     } else if (state->keyboard) {
         wl_keyboard_destroy(state->keyboard);
         state->keyboard = NULL;
+        // Unplugged: no releases will come.
+        input_process_focus_lost();
     }
 
     // Handle pointer capability

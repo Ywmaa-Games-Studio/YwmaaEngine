@@ -140,10 +140,9 @@ EM_JS(void, web_pen_init, (void), {
         for (let i = 0; i < list.length; i++) {
             const ev = list[i];
             if (pen.queue.length >= 256) break;
-            const rect = (ev.target && ev.target.getBoundingClientRect) ? ev.target.getBoundingClientRect() : { left: 0, top: 0 };
             pen.queue.push({
-                x: ev.clientX - rect.left,
-                y: ev.clientY - rect.top,
+                x: ev.clientX,
+                y: ev.clientY,
                 p: ev.pressure !== undefined ? ev.pressure : (isDown ? 1.0 : 0.0),
                 tx: ev.tiltX || 0,
                 ty: ev.tiltY || 0,
@@ -175,13 +174,17 @@ EM_JS(int, web_pen_pop, (f32* out_floats, f64* out_time, int* out_flags), {
     return 1;
 })
 
+static PLATFORM_STATE *state_ptr;
+
 static void web_pen_pump(void) {
     f32 vals[5];
     f64 ts = 0.0;
     int flags[3];
     while (web_pen_pop(vals, &ts, flags)) {
         INPUT_PEN_SAMPLE sample = {0};
-        sample.position = (Vector2){{{vals[0], vals[1]}}};
+        // Relative to the canvas and in its pixels, like mouse positions.
+        sample.position = (Vector2){{{(f32)((vals[0] - state_ptr->canvas_left) * state_ptr->pixel_ratio),
+                                      (f32)((vals[1] - state_ptr->canvas_top) * state_ptr->pixel_ratio)}}};
         sample.pressure = vals[2];
         sample.tilt = (Vector2){{{vals[3], vals[4]}}};
         sample.timestamp = ts;
@@ -203,7 +206,6 @@ void platform_clipboard_request_text(void) {
 }
 //END Web clipboard
 
-static PLATFORM_STATE *state_ptr;
 static E_KEYS translate_keycode(DOM_PK_CODE_TYPE keycode);
 typedef enum E_WEB_KEY_STATE {
     WEB_KEY_PRESSED = 0x02,
@@ -359,6 +361,12 @@ bool key_callback(int eventType, const EmscriptenKeyboardEvent *e, void *userDat
     return 0;
 }
 
+// The page lost focus (another window or tab): key releases won't reach it.
+static bool blur_callback(int eventType, const EmscriptenFocusEvent *e, void *userData) {
+    input_process_focus_lost();
+    return false;
+}
+
 bool resize_callback(int eventType, const EmscriptenUiEvent *e, void *userData) {
     //printf("%s, detail: %d, document.body.client size: (%d,%d), window.inner size: (%d,%d), scrollPos: (%d, %d)\n",
     //emscripten_event_type_to_string(eventType), e->detail, e->documentBodyClientWidth, e->documentBodyClientHeight,
@@ -398,6 +406,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
 
     emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, EM_TRUE, key_callback);
     emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, EM_TRUE, key_callback);
+    emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, false, blur_callback);
     emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, 0, false, resize_callback);
 
     // Moves and releases on the window, so drags that leave the canvas still track and end.

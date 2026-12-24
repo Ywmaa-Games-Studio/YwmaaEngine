@@ -2,6 +2,7 @@
 
 #include "memory/linear_allocator_tests.h"
 #include "variants/hashtable_tests.h"
+#include "input/input_tests.h"
 #include "ui/ui_layout_tests.h"
 #include "ui/ui_text_layout_tests.h"
 #include "ui/ui_html_tests.h"
@@ -31,6 +32,7 @@ int main() {
     linear_allocator_register_tests();
 
     hashtable_register_tests();
+    input_register_tests();
     ui_layout_register_tests();
     ui_text_layout_register_tests();
     ui_html_register_tests();

@@ -517,6 +517,10 @@ static void handle_app_cmd(struct android_app* app, int32_t cmd) {
                 AInputQueue_attachLooper(app->inputQueue, state_ptr->input_looper, ALOOPER_POLL_CALLBACK, input_queue_callback, app->inputQueue);
             }
             break;
+        case APP_CMD_LOST_FOCUS:
+            state_ptr->mouse_button_state = 0;
+            input_process_focus_lost();
+            break;
         case APP_CMD_LOW_MEMORY:
             PRINT_WARNING("Android reported low memory.");
             break;

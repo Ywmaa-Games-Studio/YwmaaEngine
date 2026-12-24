@@ -47,8 +47,12 @@ void keymap_binding_remove(KEYMAP* map, E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE typ
         KEYMAP_BINDING* previous = entry->bindings;
         while (node) {
             if (node->callback == callback && node->modifiers == modifiers && node->type == type) {
-                // Remove it
-                previous->next = node->next;
+                // Remove it. The first binding is held by the entry itself.
+                if (node == entry->bindings) {
+                    entry->bindings = node->next;
+                } else {
+                    previous->next = node->next;
+                }
                 yfree(node);
                 return;
             }
@@ -63,13 +67,11 @@ void keymap_clear(KEYMAP* map) {
         for (u32 i = 0; i < KEYS_MAX_KEYS; ++i) {
             KEYMAP_ENTRY* entry = &map->entries[i];
             KEYMAP_BINDING* node = entry->bindings;
-            KEYMAP_BINDING* previous = entry->bindings;
+            entry->bindings = 0;
             while (node) {
-                // Remove all nodes
-                previous->next = node->next;
+                KEYMAP_BINDING* next = node->next;
                 yfree(node);
-                previous = node;
-                node = node->next;
+                node = next;
             }
         }
     }

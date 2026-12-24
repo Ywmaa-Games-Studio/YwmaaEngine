@@ -1,6 +1,30 @@
 #include "ui_widgets_internal.h"
 #include "core/ystring.h"
 
+//START Staying on the screen
+// The screen without the safe area, which is where positions of windows start.
+static Vector2 window_room(void) {
+    const UI_BOX* root = ui_box_root();
+    if (!root) return (Vector2){0};
+    const UI_EDGES* safe = &root->layout.padding;
+    return (Vector2){{{root->size[UI_AXIS_X].value - safe->left - safe->right, root->size[UI_AXIS_Y].value - safe->top - safe->bottom}}};
+}
+
+// 0: as wide as the content.
+static f32 window_width_shown(const UI_WINDOW_CONFIG* config) {
+    const f32 width = config->size ? config->size->x : 0.0f, room = window_room().x;
+    return width > room && room > 0.0f ? room : width;
+}
+
+// All of its width is on the screen, and below its top there is room for UI_FIT_MIN_HEIGHT. The program's position
+// stays as it is until the window is dragged, so it goes back there when the screen gets bigger again.
+static Vector2 window_position_shown(const UI_WINDOW_CONFIG* config) {
+    const Vector2 room = window_room();
+    const f32 most_x = room.x - window_width_shown(config), most_y = room.y - UI_FIT_MIN_HEIGHT - ui_theme_get()->gap;
+    return (Vector2){{{ui_clamp(config->position->x, 0.0f, most_x > 0.0f ? most_x : 0.0f), ui_clamp(config->position->y, 0.0f, most_y > 0.0f ? most_y : 0.0f)}}};
+}
+//END Staying on the screen
+
 //START Resizing
 #define RESIZE_CORNER 12.0f       // how much of an edge belongs to its corner
 #define RESIZE_INSIDE 3.0f        // how far the edges that can be dragged reach into the window
@@ -12,13 +36,15 @@ static void resize_handle_update(UI_CONTEXT* context, const UI_WINDOW_CONFIG* co
     Vector2 moved;
     u32 drag = ui_box_drag(handle, 0, &moved);
     if (!drag) return;
-    if (drag & UI_DRAG_STARTED) context->drag_start = (UI_RECT){config->position->x, config->position->y, window->rect.w, window->rect.h};
-    const UI_BOX* root = ui_box_root();
+    if (drag & UI_DRAG_STARTED) {
+        *config->position = window_position_shown(config);
+        context->drag_start = (UI_RECT){config->position->x, config->position->y, window->rect.w, window->rect.h};
+    }
     const UI_RECT start = context->drag_start;
     f32 min_x = config->min_size.x > 0.0f ? config->min_size.x : 160.0f, min_y = config->min_size.y > 0.0f ? config->min_size.y : 80.0f;
     if (x) {
-        f32 max = root && root->size[UI_AXIS_X].value > min_x ? root->size[UI_AXIS_X].value : min_x;
-        config->size->x = ui_clamp(start.w + moved.x * (f32)x, min_x, max);
+        f32 max = x < 0 ? start.x + start.w : window_room().x - start.x;
+        config->size->x = ui_clamp(start.w + moved.x * (f32)x, min_x, max > min_x ? max : min_x);
         if (x < 0) config->position->x = start.x + start.w - config->size->x;
     }
     if (y) {
@@ -107,9 +133,12 @@ static void title_bar_build(UI_CONTEXT* context, UI_BOX* window, const char* tit
     if (!position) return;
     f32 dx = 0.0f, dy = 0.0f;
     if (ui_box_external_drag(bar, &dx, &dy)) {
+        if (context->window_drag_id != bar->id) *position = window_position_shown(config);
+        context->window_drag_id = bar->id;
         position->x += dx;
         position->y += dy;
     } else if (signal.press_started) {
+        *position = window_position_shown(config);
         context->window_drag_id = bar->id;
         context->window_drag_last_pointer = context->pointer.position;
     } else if (context->window_drag_id == bar->id) {
@@ -118,6 +147,7 @@ static void title_bar_build(UI_CONTEXT* context, UI_BOX* window, const char* tit
             position->y += context->pointer.position.y - context->window_drag_last_pointer.y;
             context->window_drag_last_pointer = context->pointer.position;
         } else {
+            *position = window_position_shown(config);  // it may have been dragged further than it can go
             context->window_drag_id = UI_ID_NONE;
         }
     }
@@ -146,10 +176,10 @@ b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config) {
     if (config->is_resizable && config->size && config->position) resize_handles_build(context, config, window);
 
     b8 is_centered = config->is_centered && !config->position;
-    window->layout.float_offset = config->position ? *config->position : (is_centered ? (Vector2){{{0.0f, 0.0f}}} : (Vector2){{{100.0f, 100.0f}}});
+    window->layout.float_offset = config->position ? window_position_shown(config) : (is_centered ? (Vector2){{{0.0f, 0.0f}}} : (Vector2){{{100.0f, 100.0f}}});
     if (is_centered) window->layout.float_x = window->layout.float_y = UI_FLOAT_CENTER;
     b8 has_height = config->size && config->size->y > 0.0f;
-    if (config->size && config->size->x > 0.0f) window->size[UI_AXIS_X] = UI_FIXED(config->size->x);
+    if (config->size && config->size->x > 0.0f) window->size[UI_AXIS_X] = UI_FIXED(window_width_shown(config));
     if (is_centered && config->size && config->size->x > 0.0f) {  // not wider than the screen
         window->size[UI_AXIS_X] = UI_GROW(1);
         window->size[UI_AXIS_X].max = config->size->x;
@@ -163,7 +193,7 @@ b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config) {
         body->layout.axis = UI_AXIS_Y;
         body->layout.gap = theme->gap;
         body->layout.padding = UI_EDGES_ALL(theme->padding);
-        if (body->layout.padding.right < UI_SCROLLBAR_PADDING) body->layout.padding.right = UI_SCROLLBAR_PADDING;
+        ui_scrollbar_padding_set(body, UI_SCROLLBAR_PADDING);
         body->size[UI_AXIS_X] = UI_GROW(1);
         if (has_height) body->size[UI_AXIS_Y] = UI_GROW(1);
     }

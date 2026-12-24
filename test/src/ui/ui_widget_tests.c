@@ -371,7 +371,7 @@ static u8 ui_scroll_both_ways(void) {
         expect_to_be_true(ui_scrollbar_get(g_area, UI_AXIS_X, &bar));
         expect_to_be_true(ui_scrollbar_get(g_area, UI_AXIS_Y, &down));
         // They don't cover each other.
-        expect_to_be_true(bar.track.x + bar.track.w <= down.track.x);
+        expect_to_be_true(g_rtl ? down.track.x + down.track.w <= bar.track.x : bar.track.x + bar.track.w <= down.track.x);
         expect_to_be_true(down.track.y + down.track.h <= bar.track.y);
         expect_should_be(g_rtl, bar.is_reversed);
         // It starts where the text starts.
@@ -1023,6 +1023,125 @@ static u8 ui_html_dock(void) {
 }
 //END Docking
 
+//START Small screens
+static UI_THEME g_theme_before;
+static Vector2 g_window_position;
+static Vector2 g_window_size;
+static UI_BOX* g_window;
+static UI_BOX* g_button;
+static UI_BOX* g_scroll;
+static f32 g_screen_width;
+static u32 g_tab;
+
+static void window_build(void) {
+    g_window = 0;
+    if (!ui_window_begin("Window", &g_window_position, &g_window_size, 0)) return;
+    g_window = &g_context.boxes[ui_box_parent()->parent];
+    ui_label("Text");
+    ui_window_end();
+}
+
+static void screen_frame(PFN_build build) {
+    test_pointer_set(&g_pointer);
+    ui_begin_frame(g_screen_width, 600.0f);
+    build();
+    ui_end_frame();
+}
+
+// Windows stay on the screen, and go back to their place when it gets bigger.
+u8 ui_window_stays_on_screen() {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_window_position = (Vector2){{{480.0f, 900.0f}}};
+    g_window_size = (Vector2){{{570.0f, 200.0f}}};
+    g_screen_width = 360.0f;
+    screen_frame(window_build);
+    screen_frame(window_build);
+    expect_float_to_be(0.0f, g_window->rect.x);
+    expect_float_to_be(360.0f, g_window->rect.w);
+    expect_to_be_true(g_window->rect.y + g_window->rect.h <= 600.0f);
+    expect_float_to_be(480.0f, g_window_position.x);
+    expect_float_to_be(570.0f, g_window_size.x);
+    g_screen_width = 800.0f;
+    screen_frame(window_build);
+    expect_float_to_be(230.0f, g_window->rect.x);
+    g_screen_width = 1920.0f;
+    screen_frame(window_build);
+    expect_float_to_be(480.0f, g_window->rect.x);
+    expect_float_to_be(570.0f, g_window->rect.w);
+
+    // Dragging starts where it is shown.
+    g_screen_width = 700.0f;
+    screen_frame(window_build);
+    f32 y = g_window->rect.y + 10.0f;
+    point_at(200.0f, y);
+    screen_frame(window_build);
+    g_pointer.pointer_down = true;
+    screen_frame(window_build);
+    point_at(150.0f, y);
+    screen_frame(window_build);
+    screen_frame(window_build);
+    expect_float_to_be(80.0f, g_window->rect.x);
+    expect_float_to_be(80.0f, g_window_position.x);
+    widgets_end();
+    return true;
+}
+
+static void controls_build(void) {
+    const char* tabs[4] = {"First tab", "Second tab", "Third tab", "Fourth tab"};
+    ui_tabs("tabs", &g_tab, tabs, 4);
+    ui_button("Press");
+    g_button = ui_last_box();
+}
+
+// The theme's control height, and tabs that take another line.
+u8 ui_controls_for_fingers() {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_theme_before = *ui_theme_get();
+    g_screen_width = 1000.0f;
+    screen_frame(controls_build);
+    f32 low = g_button->rect.h, one_line = g_button->rect.y;
+    UI_THEME theme = g_theme_before;
+    theme.control_height = 44.0f;
+    ui_theme_set(&theme);
+    screen_frame(controls_build);
+    expect_to_be_true(low < 44.0f);
+    expect_float_to_be(44.0f, g_button->rect.h);
+    f32 high_line = g_button->rect.y;
+    expect_to_be_true(high_line > one_line);
+    g_screen_width = 300.0f;
+    screen_frame(controls_build);
+    expect_to_be_true(g_button->rect.y >= high_line + 44.0f);
+    ui_theme_set(&g_theme_before);
+    widgets_end();
+    return true;
+}
+
+static void rtl_scroll_build(void) {
+    UI_BOX* page = ui_column_begin("page");
+    page->size[UI_AXIS_X] = UI_GROW(1);
+    page->layout.direction = UI_DIRECTION_RTL;
+    g_scroll = ui_scroll_begin("scroll", 100.0f);
+    for (u32 i = 0; i < 20; ++i) ui_label("Line");
+    ui_scroll_end();
+    ui_column_end();
+}
+
+// Right to left, the vertical scrollbar is at the left, and the content leaves room for it there.
+u8 ui_scrollbar_right_to_left() {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_screen_width = 400.0f;
+    screen_frame(rtl_scroll_build);
+    screen_frame(rtl_scroll_build);
+    UI_SCROLLBAR bar;
+    expect_to_be_true(ui_scrollbar_get(g_scroll, UI_AXIS_Y, &bar));
+    expect_to_be_true(bar.track.x < 10.0f);
+    expect_to_be_true(g_scroll->layout.padding.left >= bar.track.x + bar.track.w);
+    expect_to_be_true(g_scroll->layout.padding.right < 10.0f);
+    widgets_end();
+    return true;
+}
+//END Small screens
+
 void ui_widget_register_tests() {
     test_manager_register_test(ui_table_sort_and_resize, "UI table: sorting, column widths, scrolling");
     test_manager_register_test(ui_list_of_different_heights, "UI list: rows of different heights");
@@ -1038,6 +1157,9 @@ void ui_widget_register_tests() {
     test_manager_register_test(ui_window_order, "UI windows: the pressed one is in front");
     test_manager_register_test(ui_window_resize, "UI windows: resizing by edges and corners");
     test_manager_register_test(ui_html_windows, "UI windows: order and resizing on HTML");
+    test_manager_register_test(ui_window_stays_on_screen, "UI windows: stay on a small screen, and go back");
+    test_manager_register_test(ui_controls_for_fingers, "UI controls: least height, tabs on several lines");
+    test_manager_register_test(ui_scrollbar_right_to_left, "UI scrollbar: at the left when right to left");
     test_manager_register_test(ui_toasts, "UI toasts: shown, faded, clicked");
     test_manager_register_test(ui_scroll_both_ways, "UI scrolling: both ways, also right to left");
     test_manager_register_test(ui_touch_fling, "UI touch: goes on scrolling, and is caught");

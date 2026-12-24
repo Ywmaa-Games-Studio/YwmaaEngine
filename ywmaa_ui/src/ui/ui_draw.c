@@ -390,6 +390,11 @@ static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI
         if ((box->flags & UI_BOX_FLAG_SELECTABLE) && box->id != UI_ID_NONE && context->focused_id == box->id) {
             draw_selection(list, &layout, &context->focus_edit, content_w, content_x, content_y, text_color(box), clip);
         }
+        if (box->role == UI_ROLE_BUTTON) {
+            // Browsers put it in the middle of a button that is higher than its text.
+            f32 spare = (box->rect.h - border * 2.0f - pad->top - pad->bottom) * scale - layout.height;
+            if (spare > 0.0f) content_y += floor_f(spare * 0.5f);
+        }
         draw_layout_glyphs(list, arena, &layout, box->runs, content_w, content_x, content_y, text_color(box), clip);
     }
     arena->allocated = mark;
@@ -408,10 +413,12 @@ static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI
     if (content_w <= 0.0f || content_h <= 0.0f) return;
     // Text doesn't spill into the padding: clip to the content box (whole pixels).
     UI_RECT content = rect_round_out((UI_RECT){content_x, content_y, content_w, content_h});
-    UI_RECT clip = rect_intersect(content, scissor);
+    b8 multiline = (box->flags & UI_BOX_FLAG_MULTILINE) != 0;
+    UI_RECT clip = content;
+    if (!multiline) clip = rect_round_out((UI_RECT){content_x, content_y - pad->top * scale, content_w, content_h + (pad->top + pad->bottom) * scale});  // tall marks
+    clip = rect_intersect(clip, scissor);
     if (clip.w <= 0.0f || clip.h <= 0.0f) return;
 
-    b8 multiline = (box->flags & UI_BOX_FLAG_MULTILINE) != 0;
     b8 focused = box->id != UI_ID_NONE && box->id == context->focused_id;
     LINEAR_ALLOCATOR* arena = config->text_arena;
     u64 mark = arena->allocated;

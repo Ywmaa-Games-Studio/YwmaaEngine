@@ -82,6 +82,8 @@ typedef struct TESTBED_GAME_STATE {
     GAME_PANELS_STATE panels;
     b8 imgui_demo_open;
     b8 ui_dark_theme;
+    b8 ui_right_to_left;    // the settings
+    b8 ui_settings_hidden;  // all but their title
     b8 ui_state_initialized;
     f32 sun_azimuth_deg;
     f32 sun_elevation_deg;

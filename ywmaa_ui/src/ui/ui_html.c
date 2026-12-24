@@ -33,7 +33,8 @@ static u64 style_inputs_hash(const UI_BOX* box, const UI_BOX* parent) {
         (box->first_child != UI_INDEX_NONE ? 1u : 0u) | (box->text_length ? 2u : 0u) |
             (parent && (parent->flags & UI_BOX_FLAG_PASS_THROUGH) ? 4u : 0u) | (parent && (parent->flags & UI_BOX_FLAG_SCROLL_X) ? 8u : 0u) |
             (parent && (parent->flags & UI_BOX_FLAG_SCROLL_Y) ? 16u : 0u) | (parent && ui_layout_wraps(parent) ? 32u : 0u) |
-            (parent && ui_layout_is_grid(parent) ? 64u | parent->column_count << 8 : 0u),
+            (parent && ui_layout_is_grid(parent) ? 64u | parent->column_count << 8 : 0u) |
+            (parent && parent->size[parent->layout.axis].kind == UI_SIZE_FIT ? 128u : 0u),
     };
     hash = hash_bytes(hash, header, sizeof(header));
     hash = hash_bytes(hash, box->size, sizeof(box->size));
@@ -361,6 +362,10 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
                 css_px(&w, main == UI_AXIS_X ? "width" : "height", main_size->value);
                 break;
             case UI_SIZE_GROW:
+                if (parent && parent->size[main].kind == UI_SIZE_FIT) {  // as in the engine's grow_line
+                    css_text(&w, "flex:0 0 auto;");
+                    break;
+                }
                 css_text(&w, "flex:");
                 css_number(&w, main_size->value > 0.0f ? main_size->value : 1.0f);
                 css_text(&w, " 1 0px;");
@@ -574,6 +579,9 @@ static void theme_send(UI_HTML_STATE* state, u32 handle, const UI_THEME* t) {
     css_color(&w, "--ui-scrollbar-track", t->scrollbar_track);
     css_color(&w, "--ui-scrollbar-thumb", t->scrollbar_thumb);
     css_px(&w, "--ui-radius", t->corner_radius);
+    // What the browser draws by itself, such as an empty checkbox and a slider's track.
+    b8 is_dark = t->text.r + t->text.g + t->text.b > 1.5f;
+    css_text(&w, is_dark ? "--ui-color-scheme:dark;" : "--ui-color-scheme:light;");
     command_string(state, UI_HTML_OP_SET_THEME, handle, vars, w.length);
 }
 

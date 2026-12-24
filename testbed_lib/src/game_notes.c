@@ -14,7 +14,7 @@ static const char* const START_NOTES[GAME_NOTES_COUNT] = {
 
 static void notes_init(GAME_NOTES_STATE* state) {
     for (u32 i = 0; i < GAME_NOTES_COUNT; ++i) string_ncopy(state->notes[i], START_NOTES[i], GAME_NOTES_CAPACITY - 1);
-    state->position = (Vector2){{{472.0f, 24.0f}}};
+    state->position = (Vector2){{{720.0f, 24.0f}}};
     state->title_size = 34;
     state->opacity = 1.0f;
     state->pixel_font = ui_system_font_add(&(UI_FONT_CONFIG){.name = "fonts/UbuntuMono21px.fnt", .kind = UI_FONT_KIND_BITMAP, .web_family = "monospace"});
@@ -23,13 +23,9 @@ static void notes_init(GAME_NOTES_STATE* state) {
 
 void game_notes_build(GAME_NOTES_STATE* state) {
     if (!state->open) return;
-    b8 first = !state->initialized;
-    if (first) notes_init(state);
+    if (!state->initialized) notes_init(state);
 
-    const UI_BOX* root = ui_box_root();
-    f32 width = root && root->rect.w > 0.0f && root->rect.w < 560.0f ? root->rect.w - 8.0f : 540.0f;
-    Vector2 size = {{{width, 0.0f}}};
-    if (first && root && root->rect.w > 0.0f && state->position.x + width > root->rect.w) state->position.x = root->rect.w - width - 4.0f;
+    Vector2 size = {{{540.0f, 0.0f}}};
     if (!ui_window_begin("Notes", &state->position, &size, &state->open)) return;
 
     const char* tabs[GAME_NOTES_COUNT] = {"English", "العربية", "中文"};
@@ -41,6 +37,7 @@ void game_notes_build(GAME_NOTES_STATE* state) {
 
     UI_BOX* numbers = ui_row_begin("numbers");
     numbers->size[UI_AXIS_X] = UI_GROW(1);
+    numbers->layout.wrap = true;
     numbers->layout.cross_align = UI_ALIGN_CENTER;
     ui_label("Title size");
     ui_number_input_i32("title_size", &state->title_size, 8, 200);

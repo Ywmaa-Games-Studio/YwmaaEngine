@@ -239,6 +239,7 @@ u8 ui_html_backend_choice() {
 u8 ui_html_css() {
     UI_BOX parent = {0};
     parent.layout.axis = UI_AXIS_X;
+    parent.size[UI_AXIS_X] = UI_FIXED(200);
     UI_BOX box = {0};
     box.size[UI_AXIS_X] = UI_GROW(2);
     box.size[UI_AXIS_Y] = UI_FIXED(30);
@@ -249,6 +250,12 @@ u8 ui_html_css() {
     expect_to_be_true(strstr(css, "flex:2 1 0px;min-width:0;") != 0);
     expect_to_be_true(strstr(css, "height:30px;") != 0);
     expect_to_be_true(strstr(css, "background-color:rgba(255,128,0,0.5);") != 0);
+
+    // In a FIT parent it counts as FIT, as in the engine.
+    parent.size[UI_AXIS_X] = UI_FIT();
+    ui_html_css_build(&box, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "flex:0 0 auto;") != 0);
+    parent.size[UI_AXIS_X] = UI_FIXED(200);
 
     // Only rows wrap.
     UI_BOX wrapping = {.layout = {.axis = UI_AXIS_X, .gap = 8.0f, .wrap = true, .line_gap = 4.0f}};

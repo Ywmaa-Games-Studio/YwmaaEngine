@@ -1,5 +1,5 @@
 #include "ui_color_picker.h"
-#include "ui_widgets.h"
+#include "ui_widgets_internal.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
 
@@ -354,7 +354,8 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     }
 
     // Preview swatch + hex input row.
-    ui_row_begin("##cp_preview_row");
+    UI_BOX* preview_row = ui_row_begin("##cp_preview_row");
+    if (preview_row) preview_row->size[UI_AXIS_X] = UI_GROW(1);
     UI_PAINT_LIST* swatch_paint = ui_paint_list_begin(32);
     draw_checkerboard(swatch_paint, 38.0f, 28.0f, 7.0f);
     ui_paint_rect(swatch_paint, 0.0f, 0.0f, 38.0f, 28.0f, 0.0f, rgb_cur);
@@ -365,6 +366,8 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     }
 
     u32 hex_res = ui_text_input("##hex", state->hex_buf, sizeof(state->hex_buf));
+    UI_BOX* hex_box = ui_last_box();
+    if (hex_box) hex_box->size[UI_AXIS_X] = UI_GROW(1);
     ui_accessible_name("Hex color");
     if (hex_res & (UI_TEXT_INPUT_CHANGED | UI_TEXT_INPUT_SUBMITTED)) {
         Color parsed;
@@ -467,6 +470,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     if (swatch_row) {
         swatch_row->layout.axis = UI_AXIS_X;
         swatch_row->layout.gap = 4.0f;
+        swatch_row->layout.wrap = true;
         swatch_row->size[UI_AXIS_X] = UI_GROW(1);
         for (u32 i = 0; i < 10; ++i) {
             ui_push_id_u64(i);
@@ -475,8 +479,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
                 UI_SIGNAL sig = ui_box_signal(btn);
                 btn->role = UI_ROLE_BUTTON;
                 btn->aria_label = preset_names[i];
-                btn->size[UI_AXIS_X] = UI_FIXED(18.0f);
-                btn->size[UI_AXIS_Y] = UI_FIXED(18.0f);
+                btn->size[UI_AXIS_X] = btn->size[UI_AXIS_Y] = UI_FIXED(theme->control_height > 40.0f ? 40.0f : ui_control_row_height(18.0f));
                 btn->style.background = presets[i];
                 btn->style.border_color = sig.hovered ? theme->accent : theme->panel_border;
                 btn->style.border_width = sig.hovered ? 2.0f : 1.0f;

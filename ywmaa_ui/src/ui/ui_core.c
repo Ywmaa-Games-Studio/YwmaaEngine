@@ -562,10 +562,13 @@ b8 ui_scrollbar_get(const UI_BOX* box, E_UI_AXIS axis, UI_SCROLLBAR* out_scrollb
     const f32 width = 8.0f, pad = 2.0f, min_thumb = 24.0f;
     const f32 border = box->style.border_width;
     const UI_EDGES* p = &box->layout.padding;
+    const b8 is_rtl = box_is_rtl(context, (u32)(box - context->boxes));
     UI_RECT inner = {box->rect.x + border + pad, box->rect.y + border + pad, box->rect.w - (border + pad) * 2.0f, box->rect.h - (border + pad) * 2.0f};
     // Where both meet, neither covers the other.
     f32 corner = box_can_scroll(box, axis == UI_AXIS_X ? UI_AXIS_Y : UI_AXIS_X) ? width + pad : 0.0f;
-    UI_RECT track = axis == UI_AXIS_X ? (UI_RECT){inner.x, inner.y + inner.h - width, inner.w - corner, width} : (UI_RECT){inner.x + inner.w - width, inner.y, width, inner.h - corner};
+    // Right to left, the vertical one is at the left, as in browsers.
+    UI_RECT track = axis == UI_AXIS_X ? (UI_RECT){inner.x + (is_rtl ? corner : 0.0f), inner.y + inner.h - width, inner.w - corner, width}
+                                      : (UI_RECT){is_rtl ? inner.x : inner.x + inner.w - width, inner.y, width, inner.h - corner};
     f32 length = axis == UI_AXIS_X ? track.w : track.h;
     f32 view = (axis == UI_AXIS_X ? box->rect.w - p->left - p->right : box->rect.h - p->top - p->bottom) - border * 2.0f;
     if (length <= 0.0f || view <= 0.0f) return false;
@@ -573,7 +576,7 @@ b8 ui_scrollbar_get(const UI_BOX* box, E_UI_AXIS axis, UI_SCROLLBAR* out_scrollb
     out_scrollbar->track = out_scrollbar->thumb = track;
     out_scrollbar->travel = length - size;
     out_scrollbar->max_scroll = box->content_size[axis] - view;
-    out_scrollbar->is_reversed = axis == UI_AXIS_X && box_is_rtl(context, (u32)(box - context->boxes));
+    out_scrollbar->is_reversed = axis == UI_AXIS_X && is_rtl;
     f32 t = ui_clamp_f(box->scroll[axis] / out_scrollbar->max_scroll, 0.0f, 1.0f);
     f32 start = (out_scrollbar->is_reversed ? 1.0f - t : t) * out_scrollbar->travel;
     if (axis == UI_AXIS_X) {

@@ -226,8 +226,8 @@ YAPI void ui_tree_item_end(void);
 // is pressed.
 YAPI b8 ui_window_begin(const char* title, Vector2* position, Vector2* size, b8* open);
 typedef struct UI_WINDOW_CONFIG {
-    Vector2* position;  // changed by dragging, so keep it. 0: stays where it is
-    Vector2* size;      // x or y 0: as big as the content
+    Vector2* position;  // changed by dragging, so keep it. 0: stays where it is. It is shown on the screen, wherever this is
+    Vector2* size;      // x or y 0: as big as the content. Never wider than the screen
     b8* open;           // 0: no close button
     b8 is_resizable;    // by its edges and corners. Changes size and position, so keep both
     b8 is_centered;     // without a position: stays in the middle of the screen, and size.x is only its widest

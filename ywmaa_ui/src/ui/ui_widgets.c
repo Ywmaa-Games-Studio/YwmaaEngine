@@ -251,6 +251,7 @@ b8 ui_button(const char* label) {
     if (!box) return false;
     UI_SIGNAL signal = ui_box_signal(box);
     box->role = UI_ROLE_BUTTON;
+    ui_control_height_set(box);
     box->layout.padding = (UI_EDGES){theme->padding, theme->padding * 0.5f, theme->padding, theme->padding * 0.5f};
     Color background = ui_color_lerp(theme->button, theme->button_hot, box->hot_t);
     box->style.background = ui_color_lerp(background, theme->button_active, box->active_t);
@@ -282,6 +283,7 @@ b8 ui_checkbox(const char* label, b8* value) {
     }
 
     box->role = UI_ROLE_CHECKBOX;
+    ui_control_height_set(box);
     box->size[UI_AXIS_X] = UI_GROW(1);
     box->layout.padding = (UI_EDGES){0.0f, 2.0f, 0.0f, 2.0f};
     box->style.background = theme->checkbox_bg;
@@ -346,6 +348,7 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
 
     *value = v;
     box->role = UI_ROLE_SLIDER;
+    ui_control_height_set(box);
     box->size[UI_AXIS_X] = UI_GROW(1);
     box->style.background = theme->slider_track;
     box->style.border_color = theme->slider_fill;
@@ -369,7 +372,7 @@ void ui_scroll_to_fit(UI_BOX* box) {
     if (!box) return;
     box->flags |= UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP;
     box->size[UI_AXIS_Y].max = ui_height_below(box->layout.float_offset.y);
-    if (box->layout.padding.right < UI_SCROLLBAR_PADDING) box->layout.padding.right = UI_SCROLLBAR_PADDING;
+    ui_scrollbar_padding_set(box, UI_SCROLLBAR_PADDING);
 }
 
 UI_BOX* ui_scroll_area_begin(const char* label, f32 width, f32 height) {
@@ -377,7 +380,9 @@ UI_BOX* ui_scroll_area_begin(const char* label, f32 width, f32 height) {
     if (!box) return 0;
     box->layout.axis = UI_AXIS_Y;
     box->layout.gap = ui_theme_get()->gap * 0.5f;
-    box->layout.padding = (UI_EDGES){4.0f, 4.0f, UI_SCROLLBAR_PADDING, UI_SCROLLBAR_PADDING};
+    box->layout.padding = UI_EDGES_ALL(4.0f);
+    box->layout.padding.bottom = UI_SCROLLBAR_PADDING;
+    ui_scrollbar_padding_set(box, UI_SCROLLBAR_PADDING);
     box->size[UI_AXIS_X] = width > 0.0f ? UI_FIXED(width) : UI_GROW(1);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
     return box;
@@ -389,7 +394,8 @@ UI_BOX* ui_scroll_begin(const char* label, f32 height) {
     if (!box) return 0;
     box->layout.axis = UI_AXIS_Y;
     box->layout.gap = theme->gap * 0.5f;
-    box->layout.padding = (UI_EDGES){4.0f, 4.0f, 14.0f, 4.0f};
+    box->layout.padding = UI_EDGES_ALL(4.0f);
+    ui_scrollbar_padding_set(box, 14.0f);
     box->size[UI_AXIS_X] = UI_GROW(1);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
     return box;
@@ -420,6 +426,7 @@ UI_BOX* ui_dropdown_trigger(const char* shown, b8 is_open) {
     UI_BOX* trigger = ui_box_begin("##trigger", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!trigger) return 0;
     trigger->role = UI_ROLE_BUTTON;
+    ui_control_height_set(trigger);
     trigger->aria = UI_ARIA_COMBO_BOX;
     trigger->aria_state = UI_ARIA_CAN_EXPAND | (is_open ? UI_ARIA_EXPANDED : 0);
     trigger->size[UI_AXIS_X] = UI_GROW(1);
@@ -488,6 +495,7 @@ b8 ui_dropdown(const char* label, i32* selected, const char* const* items, u32 i
             UI_BOX* item = ui_box_make("##opt", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
             UI_SIGNAL isig = ui_box_signal(item);
             item->role = UI_ROLE_BUTTON;
+            ui_control_height_set(item);
             item->aria = UI_ARIA_OPTION;
             item->aria_state = UI_ARIA_CAN_SELECT | ((i32)i == *selected ? UI_ARIA_SELECTED : 0);
             item->size[UI_AXIS_X] = UI_GROW(1);
@@ -532,6 +540,7 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
     row->aria = UI_ARIA_TAB_LIST;
     row->layout.axis = UI_AXIS_X;
     row->layout.gap = 4.0f;
+    row->layout.wrap = true;  // in a narrow window
     row->size[UI_AXIS_X] = UI_GROW(1);
     const i32 row_step = (ui_box_key_pressed(row, UI_KEY_PAGE_DOWN) && *active_tab + 1 < (i32)count) - (ui_box_key_pressed(row, UI_KEY_PAGE_UP) && *active_tab > 0);
     if (row_step) {
@@ -545,6 +554,7 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
         UI_BOX* tab = ui_box_make(labels[i], UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
         UI_SIGNAL sig = ui_box_signal(tab);
         tab->role = UI_ROLE_BUTTON;
+        ui_control_height_set(tab);
         tab->aria = UI_ARIA_TAB;
         tab->aria_state = UI_ARIA_CAN_SELECT | (is_active ? UI_ARIA_SELECTED : 0);
         tab->layout.padding = (UI_EDGES){theme->padding, theme->padding * 0.45f, theme->padding, theme->padding * 0.45f};
@@ -828,6 +838,7 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
     UI_BOX* header = ui_box_make("##header", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     UI_SIGNAL sig = ui_box_signal(header);
     header->role = UI_ROLE_BUTTON;
+    ui_control_height_set(header);
     header->aria = UI_ARIA_TREE_ITEM;
     header->aria_index = level + 1;
     header->size[UI_AXIS_X] = UI_GROW(1);
@@ -896,17 +907,22 @@ b8 ui_modal_begin(const char* title, b8* open) {
     backdrop->layout.main_align = UI_ALIGN_CENTER;
     backdrop->layout.cross_align = UI_ALIGN_CENTER;
     backdrop->layout.float_offset = (Vector2){{{0.0f, 0.0f}}};
-    backdrop->size[UI_AXIS_X] = root ? UI_FIXED(root->rect.w) : UI_GROW(1);
-    backdrop->size[UI_AXIS_Y] = root ? UI_FIXED(root->rect.h) : UI_GROW(1);
+    const UI_EDGES safe = root ? root->layout.padding : (UI_EDGES){0};
+    const f32 margin = theme->gap;
+    backdrop->layout.padding = (UI_EDGES){safe.left + margin, safe.top + margin, safe.right + margin, safe.bottom + margin};
+    backdrop->size[UI_AXIS_X] = root ? UI_FIXED(root->size[UI_AXIS_X].value) : UI_GROW(1);
+    backdrop->size[UI_AXIS_Y] = root ? UI_FIXED(root->size[UI_AXIS_Y].value) : UI_GROW(1);
     backdrop->style.background = (Color){{{0.0f, 0.0f, 0.0f, 0.55f}}};
 
-    UI_BOX* dialog = ui_box_begin("##dialog", UI_BOX_FLAG_CLICKABLE);
+    UI_BOX* dialog = ui_box_begin("##dialog", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
     dialog->aria = UI_ARIA_DIALOG;
     dialog->aria_state = UI_ARIA_MODAL;
     dialog->layout.axis = UI_AXIS_Y;
     dialog->layout.gap = theme->gap;
     dialog->layout.padding = UI_EDGES_ALL(theme->padding);
-    dialog->size[UI_AXIS_X] = UI_FIXED(380.0f);
+    ui_scrollbar_padding_set(dialog, UI_SCROLLBAR_PADDING);
+    dialog->size[UI_AXIS_X] = UI_GROW(1);  // narrower on a small screen
+    dialog->size[UI_AXIS_X].max = 380.0f;
     dialog->style.background = theme->panel_background;
     dialog->style.border_color = theme->panel_border;
     dialog->style.border_width = theme->border_width;

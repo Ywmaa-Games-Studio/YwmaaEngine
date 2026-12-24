@@ -75,6 +75,7 @@ static UI_BOX* choice_begin(const char* label, UI_SIGNAL* out_signal) {
     if (!row) return 0;
     *out_signal = ui_box_signal(row);
     row->role = UI_ROLE_BUTTON;
+    ui_control_height_set(row);
     row->layout.axis = UI_AXIS_X;
     row->layout.cross_align = UI_ALIGN_CENTER;
     row->layout.gap = 8.0f;
@@ -143,7 +144,8 @@ b8 ui_switch(const char* label, b8* value) {
     UI_BOX* knob = ui_box_make("##knob", UI_BOX_FLAG_FLOATING);
     knob->size[UI_AXIS_X] = knob->size[UI_AXIS_Y] = UI_FIXED(knob_size);
     knob->layout.float_offset = (Vector2){{{inset - theme->border_width + (width - knob_size - inset * 2.0f) * on, inset - theme->border_width}}};
-    knob->style.background = theme->slider_thumb;
+    // The thumb of a light theme is the accent color, which can't be seen on the track of a switch that is on.
+    knob->style.background = ui_color_lerp(theme->slider_thumb, (Color){{{0.96f, 0.97f, 1.0f, 1.0f}}}, on);
     knob->style.corner_radius = knob_size * 0.5f;
     ui_box_end();
     choice_end(row, label);
@@ -266,6 +268,7 @@ b8 ui_collapsible_begin(const char* label, b8* open) {
     UI_SIGNAL signal = ui_box_signal(header);
     if (signal.clicked) *open = !*open;
     header->role = UI_ROLE_BUTTON;
+    ui_control_height_set(header);
     header->aria_state = UI_ARIA_CAN_EXPAND | (*open ? UI_ARIA_EXPANDED : 0);
     header->layout.axis = UI_AXIS_X;
     header->layout.cross_align = UI_ALIGN_CENTER;

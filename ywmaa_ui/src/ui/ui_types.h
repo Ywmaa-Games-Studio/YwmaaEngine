@@ -259,6 +259,7 @@ typedef struct UI_THEME {
     f32 gap;
     f32 corner_radius;
     f32 border_width;
+    f32 control_height;        // the least height of what can be pressed, such as buttons and sliders. 0: as high as its text
     UI_SHADOW popup_shadow;    // menus, dropdowns, tooltips and toasts
     UI_SHADOW window_shadow;   // windows and modals
     f32 transition_rate;       // hover/press/focus animation speed per second

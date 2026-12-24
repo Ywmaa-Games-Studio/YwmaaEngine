@@ -36,7 +36,10 @@ static void window_end(UI_PLUGIN* self) {
 
 static void row_begin(UI_PLUGIN* self) {
     (void)self;
-    ui_row_begin(0);
+    UI_BOX* row = ui_row_begin(0);
+    if (!row) return;
+    row->size[UI_AXIS_X] = UI_GROW(1);
+    row->layout.wrap = true;  // in a narrow window
 }
 
 static void row_end(UI_PLUGIN* self) {

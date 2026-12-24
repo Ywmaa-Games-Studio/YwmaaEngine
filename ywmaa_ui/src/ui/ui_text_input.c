@@ -3,7 +3,7 @@
 #include "ui_layout.h"
 #include "ui_text_edit.h"
 #include "ui_text_history.h"
-#include "ui_widgets.h"
+#include "ui_widgets_internal.h"
 
 #include "core/ymemory.h"
 #include "core/ystring.h"
@@ -333,6 +333,7 @@ static void composition_show(UI_CONTEXT* context, UI_BOX* box, const UI_TEXT_EDI
 static void input_style(UI_BOX* box) {
     const UI_THEME* theme = ui_theme_get();
     box->role = UI_ROLE_TEXT_INPUT;
+    ui_control_height_set(box);
     box->size[UI_AXIS_X] = UI_GROW(1);
     box->layout.padding = (UI_EDGES){theme->padding * 0.75f, theme->padding * 0.5f, theme->padding * 0.75f, theme->padding * 0.5f};
     box->style.background = theme->input;
@@ -416,7 +417,7 @@ u32 ui_text_area_ex(const char* label, char* buffer, u32 capacity, f32 height, u
     if (!context || !box || box->id == UI_ID_NONE || !buffer || capacity == 0) return 0;
     input_style(box);
     box->size[UI_AXIS_Y] = height > 0.0f ? UI_FIXED(height) : UI_GROW(1);
-    if (box->layout.padding.right < TEXT_AREA_SCROLLBAR_WIDTH) box->layout.padding.right = TEXT_AREA_SCROLLBAR_WIDTH;
+    ui_scrollbar_padding_set(box, TEXT_AREA_SCROLLBAR_WIDTH);
     buffer[capacity - 1] = 0;
     UI_TEXT_EDIT_BUFFER edit = {.text = buffer, .length = buffer_length(buffer, capacity), .capacity = capacity, .is_multiline = true};
     return input_update(context, box, &edit, true);

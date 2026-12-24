@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). **Next: M13, layout and style, from step 13.6** (13.1 to 13.5 are done). Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **Next: M14, embedded, from step 14.1.** Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -243,7 +243,7 @@ Behaviour to match:
   - A `FIT` box is as big as its content, also when the parent is smaller. A `GROW` box is as big as the parent without its padding. For a dialog use `GROW` with a max, so it shrinks with the window.
   - A dialog is best a window with `UI_WINDOW_CONFIG.is_centered`. A box with `UI_FLOAT_WINDOW` is above all windows and modals in HTML, but drawn with the box it is in by the engine.
   - A button can't hold a badge itself, because an HTML button with text has no children. Put both in a box, and give the badge `UI_BOX_FLAG_PASS_THROUGH`, so that a press on it reaches the button.
-- `GROW` inside a `FIT` parent on the main axis is ambiguous. Log a debug warning and treat it as `FIT` in **both** backends.
+- `GROW` inside a `FIT` parent on the main axis is ambiguous. It is treated as `FIT` in **both** backends, and the engine logs a debug warning.
 
 Native passes:
 
@@ -295,8 +295,18 @@ What is built between `ui_theme_push` and `ui_theme_pop` has the pushed theme. `
 - **Popups fade with the box** they are opened from, in both backends.
 - **Input:** a faded box still takes it, also at opacity 0.
 
+### Small screens and fingers
+
+- **Least height:** `UI_THEME.control_height` is the least height of everything that can be pressed: buttons, checkboxes, switches, sliders, text fields, tabs, and rows of menus, dropdowns, tables and trees. The default themes have 0, which means as high as the text. The testbed uses 44.
+- **Windows stay on the screen:** a window is shown no wider than the screen and not beside it. Its top stays high enough that some of its content is visible. `UI_WINDOW_CONFIG.position` and `size` keep the program's values until the user drags or resizes, so the window goes back to its place when the screen gets bigger. Dragging starts where it is shown.
+- **`ui_modal_begin`** makes a dialog of at most 380 units. It gets narrower with the screen, and scrolls when it is too high.
+- **`ui_tabs`** and the rows of `gui_*` wrap. A row of `ui_row_begin` only does with `layout.wrap`.
+- **Scrollbars** are at the left in right-to-left layouts, as in browsers. Set the direction on a parent of the scroll box: the widgets leave room on the side that is right when they are built.
+- **Browsers' own controls:** `--ui-color-scheme` follows the theme's text color, so empty checkboxes and slider tracks are dark in a dark theme.
+
 ### Text
 
+- **A line is 1.5 em high** (`UI_FONT_LINE_HEIGHT`) for every font, half of the rest above and half below, as with CSS's `line-height: 1.5`. The font's own height isn't used: Noto Sans Arabic's is 2.1 em, which made panels higher than in HTML.
 - Put shaping behind one function: UTF-8 string and font in, positioned glyph run out. Measuring and drawing must use the same run.
 - First version: reuse `arabic_utils.h`, but resolve text into directional runs so mixed text and line breaks work.
 - Cache glyph runs by text, font, size and width. Replace the linear glyph search with a hashtable.
@@ -588,17 +598,9 @@ These are the use cases from [roadmap-engine.md](roadmap-engine.md), "Directions
 
 Each step fits in one session. Finish and check it before starting the next, and finish a whole milestone before asking the owner to try it. Finished milestones are in [ui-history.md](ui-history.md).
 
-**Order:** M13, M14, M15.
+**Order:** M14, M15.
 
 **Every step is also checked with:** the unit tests, the builds listed in "Building and checking" below, and both backends (engine-drawn and HTML), unless it says otherwise.
-
-### M13: Layout and style
-**Milestone done when:** a settings screen adapts from a phone to a desktop window without code for each size, and looks the same on both backends.
-
-#### 13.6 A settings screen for every size
-- **Scope:** rebuild the testbed's settings with 13.1 to 13.5, and fix what that shows.
-- **Files:** `game_ui.c`.
-- **Done when:** the milestone's check holds at 360×740 and 1920×1080, on both backends.
 
 ### M14: Embedded
 **Milestone done when:** the M2 settings panel runs from the static library in a small window without a GPU, with its memory use reported, and then on a real board.
@@ -731,11 +733,12 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 
 1. **Shaping libraries.** Stay with the in-house Arabic code, or add HarfBuzz and SheenBidi. Needed for scripts such as Devanagari and Thai, and for full emoji support.
 2. **Dear ImGui: approved (2026-12-24).** Added in M10 as an optional plugin with the `cimgui` bindings, because a second real UI is the best test of the interface. It brings C++ into the repository, so it must stay out of builds that do not ask for it.
-3. **Milestone order: decided (2026-12-24).** M12 (widgets) came before M6 (XR). Then M13, M14, M15.
+3. **Milestone order: decided (2026-12-24).** M12 (widgets) came before M6 (XR). Then M13, which is done, M14 and M15.
 4. **XR panels: decided (2026-12-24).** A panel is a separate instance of any UI plugin, with fonts and working memory shared to save memory.
 5. **Open: the board for step 14.5**, and its display.
 6. **Screen readers on desktop: decided (2026-12-24).** AccessKit, with its libraries for x86_64 Linux and Windows in the repository, so that a build downloads nothing.
 7. **Opacity: decided (2026-12-24).** The engine fades every color. A picture per faded box would look like HTML, but needs a render pass and memory for each, and a change to the plugin interface.
+8. **Line height: decided (2026-12-24).** 1.5 em in the engine too, as in HTML.
 
 Separate from this work: web builds request 1.5 GB of initial memory, which is likely to fail on many phones. It's worth lowering before promoting web tools.
 

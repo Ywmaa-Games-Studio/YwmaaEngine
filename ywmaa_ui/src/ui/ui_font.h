@@ -15,6 +15,9 @@
 #define UI_FONT_MAX_FAMILIES 16
 #define UI_FONT_MAX_FALLBACKS 8
 #define UI_FONT_UNKNOWN_CODEPOINT (-1)
+// Times the em, like line-height in web/ui_dom.js. Not the font file's own height: that is 2.1 for one with Arabic, and
+// lines would be higher than in HTML.
+#define UI_FONT_LINE_HEIGHT 1.5f
 
 typedef enum E_UI_FONT_KIND {
     UI_FONT_KIND_OUTLINE = 0,  // TTF, OTF or a collection of them; name is a font resource of the program

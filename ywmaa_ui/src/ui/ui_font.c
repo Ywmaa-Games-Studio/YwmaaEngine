@@ -772,6 +772,12 @@ f32 ui_font_kerning(UI_FONT* font, const UI_GLYPH* a, const UI_GLYPH* b) {
     return font->distance_field ? pixels : round_f(pixels);
 }
 
+// Whole pixels. What the line is higher or lower than the font is half above and half below it, as in CSS.
+static void line_height_set(UI_FONT* font, f32 ascent, f32 descent) {
+    font->line_height = round_f(font->em * UI_FONT_LINE_HEIGHT);
+    font->baseline = round_f((font->line_height - ascent - descent) * 0.5f + ascent);
+}
+
 UI_FONT* ui_fonts_get(UI_FONTS* fonts, u32 family, f32 font_size) {
     if (!fonts || !fonts->family_count) return 0;
     if (family >= fonts->family_count) family = 0;
@@ -800,16 +806,14 @@ UI_FONT* ui_fonts_get(UI_FONTS* fonts, u32 family, f32 font_size) {
     if (is_bitmap) {
         f32 scale = (f32)bitmap_scale(&source->bitmap, (f32)size);
         font->em = (f32)size;
-        font->line_height = source->bitmap.line_height * scale;
-        font->baseline = source->bitmap.baseline * scale;
+        line_height_set(font, source->bitmap.baseline * scale, (source->bitmap.line_height - source->bitmap.baseline) * scale);
     } else {
         font->em = (f32)size / em_to_size;
         font->distance_field = font->em >= UI_FONT_SDF_SIZE;
         f32 scale = stbtt_ScaleForPixelHeight(&source->info, (f32)size);
         i32 ascent, descent, line_gap;
         stbtt_GetFontVMetrics(&source->info, &ascent, &descent, &line_gap);
-        font->line_height = (f32)(i32)((ascent - descent + line_gap) * scale);
-        font->baseline = (f32)(i32)(ascent * scale);
+        line_height_set(font, ascent * scale, -descent * scale);
     }
     const UI_GLYPH* space = ui_font_glyph_find(font, ' ');
     font->tab_x_advance = space ? space->x_advance * 4.0f : font->em;

@@ -234,7 +234,7 @@ static u8 ui_font_bitmap(void) {
     u32 family = ui_fonts_family_add(fonts, &(UI_FONT_CONFIG){.name = "fonts/pixel.fnt", .kind = UI_FONT_KIND_BITMAP, .web_family = "monospace"});
     expect_should_be(1u, family);
     UI_FONT* font = ui_fonts_get(fonts, family, 8.0f);
-    expect_float_to_be(10.0f, font->line_height);
+    expect_float_to_be(12.0f, font->line_height);  // 1.5 times the size, not the 10 of the file
     const UI_GLYPH* a = ui_font_glyph_find(font, 'a');
     const UI_GLYPH* b = ui_font_glyph_find(font, 'b');
     expect_float_to_be(4.0f, a->x_advance);
@@ -249,7 +249,7 @@ static u8 ui_font_bitmap(void) {
     // Only whole steps: 17 pixels are 2 times 8.
     UI_FONT* twice = ui_fonts_get(fonts, family, 17.0f);
     const UI_GLYPH* a2 = ui_font_glyph_find(twice, 'a');
-    expect_float_to_be(20.0f, twice->line_height);
+    expect_float_to_be(26.0f, twice->line_height);
     expect_to_be_true(ui_font_glyph_prepare(twice, a2));
     expect_float_to_be(4.0f, a2->quad_w);
     ui_fonts_frame_end(fonts);
@@ -495,7 +495,7 @@ static u8 ui_text_area_wrapped_lines(void) {
     string_ncopy(g_text, "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十", 511);
     area_frame();
     UI_BOX* box = area_frame();
-    expect_to_be_true(box->content_size[UI_AXIS_Y] > 70.0f);
+    expect_to_be_true(box->content_size[UI_AXIS_Y] > 50.0f);
     press_at(20.0f, 20.0f, area_frame);
     ui_event_key(UI_KEY_HOME, UI_MODIFIER_SHORTCUT);
     ui_event_key(UI_KEY_DOWN, 0);
@@ -728,7 +728,7 @@ static u8 ui_rich_text_and_selectable(void) {
     g_link = 0;
     rich_frame();
     UI_BOX* box = rich_frame();
-    expect_to_be_true(box->rect.h > 60.0f);  // as high as the big part
+    expect_to_be_true(box->rect.h > 50.0f);  // as high as the big part
     UI_TEXT_QUERY caret = {.kind = UI_TEXT_QUERY_CARET, .text = ui_box_text_desc(box), .content_width = box->rect.w, .offset = 8};
     query(0, &caret);
     press_at(10.0f, box->rect.h * 0.6f, rich_frame);

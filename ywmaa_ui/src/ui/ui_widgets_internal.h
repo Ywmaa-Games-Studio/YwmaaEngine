@@ -9,6 +9,12 @@
 // Keeps content clear of the scrollbar.
 #define UI_SCROLLBAR_PADDING 16.0f
 
+// Makes room for the vertical scrollbar on the side where it is.
+static inline void ui_scrollbar_padding_set(UI_BOX* box, f32 width) {
+    f32* side = ui_box_is_rtl(box) ? &box->layout.padding.left : &box->layout.padding.right;
+    if (*side < width) *side = width;
+}
+
 static inline Color ui_color_lerp(Color a, Color b, f32 t) {
     return (Color){{{a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, a.a + (b.a - a.a) * t}}};
 }
@@ -20,6 +26,17 @@ static inline Color ui_color_fade(Color color, f32 alpha) {
 
 static inline f32 ui_clamp(f32 value, f32 min, f32 max) {
     return value < min ? min : value > max ? max : value;
+}
+
+// For everything that can be pressed: high enough for a finger, if the theme says so.
+static inline void ui_control_height_set(UI_BOX* box) {
+    box->size[UI_AXIS_Y].min = ui_theme_get()->control_height;
+}
+
+// The same for rows whose height has to be known.
+static inline f32 ui_control_row_height(f32 height) {
+    const f32 least = ui_theme_get()->control_height;
+    return height > least ? height : least;
 }
 
 // The height between top and the bottom of the window, without the safe area; at least UI_FIT_MIN_HEIGHT.

@@ -62,6 +62,7 @@ static UI_BOX* item_build(const char* id, const char* label, u32 label_length, c
     const Color color = config->is_disabled ? ui_color_fade(theme->text_muted, 0.6f) : theme->text;
     item->role = UI_ROLE_BUTTON;
     item->aria = UI_ARIA_MENU_ITEM;
+    ui_control_height_set(item);
     if (config->is_checked) item->aria_state = UI_ARIA_CAN_CHECK | UI_ARIA_CHECKED;
     item->size[UI_AXIS_X] = UI_GROW(1);
     item->layout.axis = UI_AXIS_X;
@@ -211,6 +212,7 @@ static UI_BOX* bar_item_build(const char* label, b8 is_open) {
     if (!item) return 0;
     item->role = UI_ROLE_BUTTON;
     item->aria = UI_ARIA_MENU_ITEM;
+    ui_control_height_set(item);
     item->layout.padding = (UI_EDGES){10.0f, 3.0f, 10.0f, 3.0f};
     item->style.background = is_open ? theme->button_hot : ui_quiet_background(item);
     item->style.corner_radius = theme->corner_radius * 0.5f;
@@ -351,7 +353,7 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
     i32 chosen = !is_new && (typed & UI_TEXT_INPUT_SUBMITTED) && *highlight < match_count ? (i32)matches[*highlight] : -1;
 
     if (match_count) {
-        const f32 row = (f32)(i32)(theme->font_size * 1.9f), height = row * (f32)match_count < 260.0f ? row * (f32)match_count + 8.0f : 260.0f;
+        const f32 row = ui_control_row_height((f32)(i32)(theme->font_size * 1.9f)), height = row * (f32)match_count < 260.0f ? row * (f32)match_count + 8.0f : 260.0f;
         UI_VLIST_RANGE range = ui_vlist_begin("##items", match_count, row, height);
         UI_BOX* list = ui_box_parent();
         if (list) list->aria = UI_ARIA_LIST_BOX;

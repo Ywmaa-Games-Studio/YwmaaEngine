@@ -97,8 +97,8 @@ Module['uiDom'] = (function () {
 .ui-link:focus-visible { outline: 2px solid var(--ui-focus-ring); }
 .ui-number:not(:focus) { cursor: ew-resize; touch-action: pan-y; }
 .ui-checkbox { display: flex; flex-direction: row; align-items: center; gap: 8px; cursor: pointer; user-select: none; -webkit-user-select: none; }
-.ui-checkbox input[type="checkbox"] { all: revert; margin: 0; width: 16px; height: 16px; accent-color: var(--ui-accent); cursor: pointer; }
-.ui-slider { all: revert; margin: 0; accent-color: var(--ui-accent); cursor: pointer; height: 22px; }
+.ui-checkbox input[type="checkbox"] { all: revert; margin: 0; width: 16px; height: 16px; accent-color: var(--ui-accent); color-scheme: var(--ui-color-scheme, dark); cursor: pointer; }
+.ui-slider { all: revert; margin: 0; color-scheme: var(--ui-color-scheme, dark); accent-color: var(--ui-accent); cursor: pointer; height: 22px; }
 .ui-box::-webkit-scrollbar { width: 8px; height: 8px; }
 .ui-box::-webkit-scrollbar-corner { background: transparent; }
 .ui-box::-webkit-scrollbar-track { background: var(--ui-scrollbar-track, rgba(255,255,255,0.05)); border-radius: 4px; }
@@ -244,6 +244,8 @@ Module['uiDom'] = (function () {
     }
 
     function placePopups() {
+        if (!placed.size) return;
+        const safe = root.getBoundingClientRect();  // the window without the safe area
         for (const el of placed) {
             const parent = el.parentElement;
             if (!el.isConnected || !parent) {
@@ -252,7 +254,7 @@ Module['uiDom'] = (function () {
             }
             if (el.showPopover && !el.matches(':popover-open')) el.showPopover();
             // As wide as the button it belongs to, at least. C doesn't know that width.
-            if (el._uiAnchor === ANCHOR_BELOW) el.style.minWidth = Math.min(parent.offsetWidth, innerWidth) + 'px';
+            if (el._uiAnchor === ANCHOR_BELOW) el.style.minWidth = Math.min(parent.offsetWidth, safe.width) + 'px';
             if (el._uiAnchor === ANCHOR_WINDOW) el.style.left = '0px';  // or it is measured with only the room right of its last place
             const w = el.offsetWidth, h = el.offsetHeight;
             const offset = el._uiOffset || [0, 0], sides = el._uiSides;
@@ -263,18 +265,18 @@ Module['uiDom'] = (function () {
                 x = getComputedStyle(parent).direction === 'rtl' ? r.right - w - offset[0] : r.left + offset[0];
                 y = r.bottom + offset[1];
                 const above = r.top - offset[1] - h;
-                if (y + h > innerHeight && above >= 0) y = above;
+                if (y + h > safe.bottom && above >= safe.top) y = above;
             }
             if (el._uiAnchor === ANCHOR_BESIDE) {
                 const r = parent.getBoundingClientRect();
                 const right = r.right + offset[0], left = r.left - offset[0] - w;
-                const fitsRight = right + w <= innerWidth, fitsLeft = left >= 0;
+                const fitsRight = right + w <= safe.right, fitsLeft = left >= safe.left;
                 const rtl = getComputedStyle(parent).direction === 'rtl';
                 x = rtl ? (fitsLeft || !fitsRight ? left : right) : (fitsRight || !fitsLeft ? right : left);
                 y = r.top + offset[1];
             }
-            el.style.left = Math.max(0, Math.min(x, innerWidth - w)) + 'px';
-            el.style.top = Math.max(0, Math.min(y, innerHeight - h)) + 'px';
+            el.style.left = Math.max(safe.left, Math.min(x, safe.right - w)) + 'px';
+            el.style.top = Math.max(safe.top, Math.min(y, safe.bottom - h)) + 'px';
         }
     }
 

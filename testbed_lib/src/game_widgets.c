@@ -1,4 +1,5 @@
 #include "game_widgets.h"
+#include "game_ui.h"
 
 #ifdef YUI_YWMAA
 #include <core/ystring.h>
@@ -10,9 +11,9 @@
 #define WINDOW_TITLE UI_ICON_BLOCKS " Widgets"
 
 static void widgets_init(GAME_WIDGETS_STATE* state) {
-    state->position = (Vector2){{{480.0f, 40.0f}}};
+    state->position = (Vector2){{{700.0f, 40.0f}}};
     state->size = (Vector2){{{570.0f, 0.0f}}};  // room for the tabs
-    state->second_position = (Vector2){{{620.0f, 200.0f}}};
+    state->second_position = (Vector2){{{780.0f, 200.0f}}};
     state->second_size = (Vector2){{{320.0f, 0.0f}}};
     state->country = 12;
     state->sounds = true;
@@ -105,8 +106,8 @@ static void theme_set(UI_THEME theme) { ui_theme_set(&theme); }
 static void view_menu(GAME_WIDGETS_STATE* state) {
     if (ui_menu_item_ex("Grid", &(UI_MENU_ITEM_CONFIG){.shortcut = "G", .is_checked = state->show_grid, .keeps_open = true})) state->show_grid = !state->show_grid;
     if (ui_submenu_begin("Theme")) {
-        if (ui_menu_item("Dark")) theme_set(ui_theme_default_dark());
-        if (ui_menu_item("Light")) theme_set(ui_theme_default_light());
+        if (ui_menu_item("Dark")) theme_set(game_ui_theme_get(true));
+        if (ui_menu_item("Light")) theme_set(game_ui_theme_get(false));
         ui_submenu_end();
     }
     if (ui_submenu_begin("Panels")) {
@@ -161,7 +162,7 @@ static void menus_tab(GAME_WIDGETS_STATE* state) {
 }
 
 static void lists_tab(GAME_WIDGETS_STATE* state) {
-    ui_separator("A table: click a title to sort, drag between two to resize");
+    ui_separator("A table: sort and resize it");
     game_assets_table_build(&state->assets, 220.0f);
 
     ui_separator("500 rows, each as high as its text");
@@ -292,7 +293,7 @@ static UI_BOX* style_card(const char* text, UI_SHADOW shadow, Color text_color) 
 static void themed_panel(GAME_WIDGETS_STATE* state, u32 which) {
     static const char* const names[] = {"Dark", "Light"};
     static const char* const choices[] = {"First", "Second", "Third"};
-    const UI_THEME theme = which ? ui_theme_default_light() : ui_theme_default_dark();
+    const UI_THEME theme = game_ui_theme_get(!which);
     ui_theme_push(&theme);
     UI_BOX* panel = ui_panel_begin(names[which], 0);
     panel->size[UI_AXIS_X] = UI_GROW(1);

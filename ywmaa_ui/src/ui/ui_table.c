@@ -6,6 +6,7 @@
 #define TABLE_HANDLE 9.0f          // width of what can be dragged between two titles
 #define TABLE_PADDING 4.0f         // of ui_scroll_begin, on the left
 
+static f32 row_height_get(void) { return ui_control_row_height((f32)(i32)(ui_theme_get()->font_size * TABLE_ROW_HEIGHT)); }
 static UI_EDGES cell_padding(void) { return (UI_EDGES){8.0f, 0.0f, 8.0f, 0.0f}; }
 
 static void title_build(UI_TABLE_STATE* state, const UI_TABLE_COLUMN* column, u32 index, f32 height) {
@@ -98,7 +99,7 @@ UI_VLIST_RANGE ui_table_begin(const char* label, UI_TABLE_STATE* state, const UI
     table->style.corner_radius = theme->corner_radius;
 
     // The titles float in a box that clips them, moved like the rows are scrolled.
-    const f32 row_height = (f32)(i32)(theme->font_size * TABLE_ROW_HEIGHT);
+    const f32 row_height = row_height_get();
     const UI_BOX* rows = ui_box_from_id(ui_id_from_label("##rows"));
     UI_BOX* header = ui_box_begin("##header", UI_BOX_FLAG_CLIP);
     header->aria = UI_ARIA_ROW_GROUP;
@@ -145,7 +146,7 @@ UI_SIGNAL ui_table_row_begin(u64 key, b8 is_selected) {
     row->aria_index = ++context->table_row;
     row->layout.axis = UI_AXIS_X;
     row->size[UI_AXIS_X] = UI_FIXED(width);
-    row->size[UI_AXIS_Y] = UI_FIXED((f32)(i32)(theme->font_size * TABLE_ROW_HEIGHT));
+    row->size[UI_AXIS_Y] = UI_FIXED(row_height_get());
     row->style.background = is_selected ? ui_selected_background() : ui_quiet_background(row);
     row->style.corner_radius = theme->corner_radius * 0.5f;
     context->table_cell = 0;

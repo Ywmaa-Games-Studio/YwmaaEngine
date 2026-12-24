@@ -142,7 +142,7 @@ Checked on a Quest 3S, by the owner:
   - **Found on the way:** `expect_to_be_true(a && b)` in the unit tests passed when `a` was false. The macros in `test/src/expect.h` are fixed, and all tests still pass.
   - Unit tests: `test/src/ui/ui_access_tests.c`, and `host_access` in `ui_host_tests.c`.
 
-### M13: Layout and style
+### M13: Layout and style — **Done** (2026-12-24; not run on a phone)
 - [x] **13.1 Wrapping rows:** `UI_LAYOUT.wrap` and `line_gap`, right-to-left too. How it works: UISystem.md, section 4. The testbed's Widgets window uses it for its button rows.
   - **Checked:** in a narrow window the row of message buttons breaks before "Error" on Vulkan, WebGPU and in HTML (Brave), also after a rebuild and a swap. All builds pass. Not run on a phone or in XR.
   - **New check:** a page of 400 random layouts, 6,590 boxes, compares the engine's rectangles with a browser's (UISystem.md, "Building and checking"). 395 are the same, within 0.6 units.
@@ -172,6 +172,15 @@ Checked on a Quest 3S, by the owner:
   - **Against a browser:** not run again, because `ui_html_css_build` didn't change.
   - **Fixed on the way:** the engine's scrollbars were always white, so they could hardly be seen in the light theme. They use the theme's colors now, and look the same as before in the dark one.
   - Unit tests: `ui_theme_tests.c`.
+- [x] **13.6 A settings screen for every size:** the testbed's settings are cards in a repeating grid, in a panel of at most 680 units. No code asks for the screen's size. A button hides them. With this, M13 is done.
+  - **Checked:** all four tabs on Vulkan and in HTML (Brave) at 360×740, 600×740, 1280×720 and 1920×1080, and in HTML also at 480 and 800. Nothing is cut off. Some of them also in the light theme, right to left, on WebGPU, at 740×360, with a safe area of 24 and with a scale of 3. With a simulated keyboard of 330 units, the engine scrolls the field and its caret above it. Typing in the Style tab's themed fields works on both backends, also in Arabic. So do dragging a window, a rebuild, and a swap to WebGPU and back. All builds pass. **Not run on a phone:** none was free.
+  - **Differences that stay:** the browser uses the system's font, so lines can break elsewhere. Its scrollbar takes 8 units from the content; the engine's lies in the padding.
+  - **Line height:** the engine used the font's own height, 38 units for text of 18, and HTML 27. Both use 27 now, by the owner's decision.
+  - **Windows on small screens:** Notes started at a fixed place outside a 360 wide screen. All windows stay on the screen now (UISystem.md, section 5).
+  - **Draw calls:** the General tab went from 581 quads in 31 draws to 801 in 17. The quads are more switches, text and cards with shadows. The stress test adds 1002 quads and no draws: 1803 in 17.
+  - **Against a browser:** `ui_html_css_build` changed, and the same 19 layouts differ.
+  - **Fixed on the way:** a `GROW` box in a `FIT` parent collapsed in HTML. In the light theme, a switch that was on had no visible knob. The color picker's hex field ran out of its window. The engine's vertical scrollbar was at the right in right-to-left layouts. Popups in HTML could leave the window. Checkboxes and slider tracks were light in HTML's dark theme.
+  - Unit tests: `ui_window_stays_on_screen`, `ui_controls_for_fingers` and `ui_scrollbar_right_to_left` in `ui_widget_tests.c`.
 
 ## The original problem list
 

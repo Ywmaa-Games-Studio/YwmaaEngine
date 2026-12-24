@@ -247,7 +247,7 @@ Run via Android Intent extras (`--es no_vsync 1 --es benchmark 60`, `present_mod
 | WebGPU | 1M | GPU | Off | 19.0 | 37.38 / 51.34 | 0.667 | 0.646\* / 0.599\* / 0.029\* / 0.003\* |
 | WebGPU | 1M | **GPU** | **On** | **70.0** | **14.39 / 14.89** | **0.627** | 0.176\* / 0.118\* / 0.038\* / 0.004\* |
 
-*\*WebGPU timestamp note: on Mali (`wgpu-native` Vulkan backend), `gpu_ms` timestamps read ~70× smaller than wall-clock frame time (similar scaling discrepancy observed on Linux RADV Renoir). Wall-clock `FPS` and `frame_ms` are accurate; relative `gpu_ms` ratios still match (`0.599 → 0.118` = 5.1× faster `world` with Hi-Z).*
+*\*WebGPU timestamp note: fixed since: GPU times are now calibrated against the CPU clock. When this table was made, on Mali (`wgpu-native` Vulkan backend), `gpu_ms` timestamps read ~70× smaller than wall-clock frame time (similar scaling discrepancy observed on Linux RADV Renoir). Wall-clock `FPS` and `frame_ms` are accurate; relative `gpu_ms` ratios still match (`0.599 → 0.118` = 5.1× faster `world` with Hi-Z).*
 
 **Sponza, GLSL vs WGSL (`naga`) shadow and tonemap shaders (2026-12-23, `--es load_scene 1 --es benchmark 200`, average of 2 runs in alternating order; the world shader is GLSL in all Vulkan rows):**
 
@@ -273,7 +273,7 @@ Run via Android Intent extras (`--es no_vsync 1 --es benchmark 60`, `present_mod
 | WebGPU (1 run) | WGSL | 40.9 | timestamps not usable on this device |
 
 - Using the shared world shader made Vulkan 10–12% faster on this phone. The gain is all in the `world` pass. Which part of the shader causes it was not measured.
-- WebGPU is still about 10% faster than Vulkan, cause unknown.
+- WebGPU was still about 10% faster than Vulkan here. The cause was found later, see the mipmap table below.
 - `--vulkan-legacy`, Hi-Z and 100k cubes also run without new errors, and the picture looks the same as before.
 
 **Sponza culling, Vulkan MDI, all-WGSL (2 runs each, 300 frames):**
@@ -285,13 +285,27 @@ Run via Android Intent extras (`--es no_vsync 1 --es benchmark 60`, `present_mod
 
 CPU culling is about 5% faster here, so the automatic default (CPU for normal scenes) is right for Sponza on Mali.
 
+**Sponza with mipmaps, Vulkan vs WebGPU (2026-12-24, `--es load_scene 1 --es benchmark 600`, average of 4 runs in alternating order):**
+
+| Path | Frame avg (ms) | GPU total / `shadow` / `world` / `post` (ms) |
+| --- | ---: | ---: |
+| Vulkan, surface minimum + 1 swapchain images requested (before) | 39.7 | 38.2 / 12.0 / 22.3 / 3.3 |
+| Vulkan, `max(surface minimum, frames in flight + 1)` requested (now) | **36.3** | 36.0 / 11.8 / 20.6 / 3.0 |
+| WebGPU | 36.6 | 35.8 / 11.2 / 19.5 / 3.0 |
+
+- **The gap to WebGPU came from the number of swapchain images.** Vulkan asked for 8 (the driver created 13), now it asks for 7 (12 created). `wgpu` uses the same rule. Why Mali is slower with one more image was not found out.
+- The difference only shows once the phone has settled: use 600 frames or more. In 100-frame runs it is within 1 ms.
+- These made little or no difference to Vulkan's frame time (1 run each): mipmaps, 4x instead of 16x anisotropic filtering, 3 frames in flight. Turning anisotropic filtering off saved about 1 ms.
+- Mipmaps made WebGPU about 1 ms faster (1 run each) and remove the grainy noise on distant curtains and floors on both backends. On the integrated Renoir GPU they halve the `world` time on Vulkan (4.8 → 2.4 ms).
+- One run stopped while loading because `vkQueueSubmit` failed. It had an experimental switch on that removed an upload barrier, and did not happen again in about 30 runs. Failed Vulkan calls now print their error code.
+
 **Key Mobile Takeaways (`Mali-G610 MC4`):**
 - **GPU-driven culling + Hi-Z is the default for dense scenes (see Automatic Culling Default):**
   - At **100k cubes**, compute frustum culling cut CPU `views` recording by **19×** on Vulkan (`3.113 → 0.164 ms`, **51.0 → 68.0 FPS / +33%**) and **6.6×** on WebGPU (`2.562 → 0.387 ms`).
   - At **1M cubes**, Hi-Z occlusion culling delivered a **2.65× FPS jump on Vulkan** (`20.0 → 53.0 FPS`, `world` GPU `42.508 → 10.973 ms` = **3.9×**) and a **3.7× FPS jump on WebGPU** (`19.0 → 70.0 FPS`, `frame avg 37.38 → 14.39 ms`).
 - **Real-world 1M-cube parity:** Without Hi-Z, Vulkan (`20.0 FPS / p50 48.32 ms`) and WebGPU (`19.0 FPS / p50 51.34 ms`) run at nearly identical speed. With Hi-Z on, both run smoothly above 50–70 FPS at `2608×1220`.
 - **Android dynamic swapchain count fix (`761fe7e`):** Mali creates 12 swapchain images initially and 13 on recreate — fixed across `vulkan_swapchain.c`, `vulkan_backend.c`, `render_view_system.c`, and `renderer_frontend.c`.
-- **Open mobile investigation items:** Vulkan's `post` pass reads `2.4–4.5 ms` at `2608×1220` (worth profiling half-res bloom bandwidth on tile-based GPUs), and `wgpu-native` timestamp period scaling on Mali/RADV needs investigation.
+- **Open mobile investigation items:** Vulkan's `post` pass reads `2.4–4.5 ms` at `2608×1220` (worth profiling half-res bloom bandwidth on tile-based GPUs).
 
 ### Meta Quest 3S Standalone OpenXR Benchmarks (`Adreno (TM) 740`, stereo 2 × 1680×1760, `ReleaseFast`)
 

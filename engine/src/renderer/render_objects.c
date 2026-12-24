@@ -85,6 +85,16 @@ void render_object_list_model_set(RENDER_OBJECT_LIST* list, u32 index, const Mat
     list->revision = object->revision;
 }
 
+void render_object_list_shape_changed(RENDER_OBJECT_LIST* list, u32 index) {
+    if (index >= list->count) {
+        return;
+    }
+    RENDER_OBJECT* object = &list->objects[index];
+    render_object_bounds(object->draw.geometry, &object->draw.model, &object->center, &object->half_extents);
+    object->revision = ++last_revision;
+    list->revision = object->revision;
+}
+
 void render_object_list_destroy(RENDER_OBJECT_LIST* list) {
     if (list->objects) {
         yfree(list->objects);

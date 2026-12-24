@@ -1,4 +1,5 @@
 #include "renderer_frontend.h"
+#include "renderer/skinning.h"
 #include "renderer/render_graph.h"
 #include "renderer/renderer_picture.h"
 #include "renderer/views/render_view_ui_panels.h"
@@ -368,6 +369,7 @@ void renderer_system_shutdown(void* state) {
             typed_state->sampler_cache_count = 0;
             //END Destroy cached GPU samplers.
             render_graph_shutdown(&typed_state->frame_graph);
+            skinning_shutdown();
             renderer_renderbuffer_destroy(&typed_state->object_vertex_buffer);
             renderer_renderbuffer_destroy(&typed_state->object_index_buffer);
             typed_state->device_initialized = false;
@@ -1928,6 +1930,11 @@ b8 renderer_geometry_mdi_info_get(GEOMETRY* geometry, u32* out_index_count, u32*
     *out_first_index = (u32)(buffer_data->index_buffer_offset / sizeof(u32));
     *out_vertex_offset = (i32)(buffer_data->vertex_buffer_offset / sizeof(Vertex3D));
     return true;
+}
+
+RENDER_BUFFER* renderer_geometry_vertex_buffer_get(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr && state_ptr->device_initialized ? &state_ptr->object_vertex_buffer : 0;
 }
 
 b8 renderer_geometry_bind_shared_buffers(void) {

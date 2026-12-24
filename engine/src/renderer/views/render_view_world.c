@@ -17,6 +17,7 @@
 #include "renderer/shadow_map.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/render_objects.h"
+#include "renderer/skinning.h"
 #include "platform/xr/platform_xr.h"
 
 #define WORLD_MAX_SLOTS 16
@@ -872,6 +873,8 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     // GPU time of the culling dispatch counts towards the first pass that uses it.
     E_RHI_GPU_TIMING_SCOPE first_scope = draw_shadows ? RHI_GPU_TIMING_SCOPE_SHADOW : RHI_GPU_TIMING_SCOPE_WORLD;
     renderer_gpu_timing_scope_begin(first_scope);
+
+    skinning_dispatch(slot, data->slot_count);
 
     b8 objects_synced = world_objects_sync(data, list);
     b8 can_mdi = objects_synced && data->all_support_mdi && gfx.bindless_mdi_enabled && caps && caps->supports_multi_draw_indirect &&

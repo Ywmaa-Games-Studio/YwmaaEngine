@@ -45,7 +45,7 @@ static const SAMPLE_BUFFER sample_buffer = {
     // Indices into the skin's joints: 0 is the tip, 1 the root.
     .joints = {{1, 0, 0, 0}, {1, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}},
     .weights = {{1, 0, 0, 0}, {0.5f, 0.5f, 0, 0}, {2, 0, 0, 0}, {1, 0, 0, 0}},
-    .indices = {0, 1, 2, 3, 2, 1},
+    .indices = {0, 2, 1, 3, 2, 1},
     .inverse_bind = {
         {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, -5, 1},
         {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -5, 1}},
@@ -161,6 +161,9 @@ static u8 check_geometry(const RESOURCE* resource) {
         u32 source = sample_buffer.indices[i];
         const SKIN_VERTEX* skin = &g->skin_vertices[indices[i]];
         expect_float_to_be(sample_buffer.positions[source][1], vertices[indices[i]].position.y);
+        // glTF counts v from the top. The file has no normals, so they come from the faces.
+        expect_float_to_be(1.0f - sample_buffer.uvs[source][1], vertices[indices[i]].texcoord.y);
+        expect_float_to_be(-1.0f, vertices[indices[i]].normal.z);
         // The skin's first joint is the skeleton's second one.
         u32 first_joint = sample_buffer.joints[source][0] == 0 ? TIP : ROOT;
         expect_should_be(first_joint, (u32)skin->joints[0]);

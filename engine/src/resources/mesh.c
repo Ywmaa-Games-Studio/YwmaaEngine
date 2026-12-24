@@ -6,6 +6,7 @@
 #include "core/ystring.h"
 #include "systems/job_system.h"
 
+#include "systems/animation_system.h"
 #include "systems/resource_system.h"
 #include "systems/geometry_system.h"
 #include "renderer/renderer_types.inl"
@@ -15,6 +16,7 @@ typedef struct MESH_LOAD_PARAMS {
     const char* resource_name;
     Mesh* out_mesh;
     RESOURCE mesh_resource;
+    SKELETON* skeleton;
 } MESH_LOAD_PARAMS;
 
 /**
@@ -32,6 +34,7 @@ static void mesh_load_job_success(void* params) {
     for (u32 i = 0; i < mesh_params->out_mesh->geometry_count; ++i) {
         mesh_params->out_mesh->geometries[i] = geometry_system_acquire_from_config(configs[i], true);
     }
+    mesh_params->out_mesh->skeleton = mesh_params->skeleton;
     mesh_params->out_mesh->generation++;
 
     PRINT_TRACE("Successfully loaded mesh '%s'.", mesh_params->resource_name);
@@ -61,9 +64,11 @@ static void mesh_load_job_fail(void* params) {
  */
 static b8 mesh_load_job_start(void* params, void* result_data) {
     MESH_LOAD_PARAMS* load_params = (MESH_LOAD_PARAMS*)params;
-    b8 result = resource_system_load(load_params->resource_name, RESOURCE_TYPE_MESH, 0, &load_params->mesh_resource);
+    MESH_RESOURCE_PARAMS resource_params = {0};
+    b8 result = resource_system_load(load_params->resource_name, RESOURCE_TYPE_MESH, &resource_params, &load_params->mesh_resource);
+    load_params->skeleton = resource_params.out_skeleton;
 
-    // NOTE: The load params are also used as the result data here, only the mesh_resource field is populated now.
+    // NOTE: The load params are also used as the result data here, only the mesh_resource and skeleton fields are populated now.
     ycopy_memory(result_data, load_params, sizeof(MESH_LOAD_PARAMS));
 
     return result;
@@ -76,6 +81,7 @@ static b8 mesh_load_from_resource(const char* resource_name, Mesh* out_mesh) {
     params.resource_name = resource_name;
     params.out_mesh = out_mesh;
     params.mesh_resource = (RESOURCE){0};
+    params.skeleton = 0;
 
     JOB_INFO job = job_create(mesh_load_job_start, mesh_load_job_success, mesh_load_job_fail, &params, sizeof(MESH_LOAD_PARAMS), sizeof(MESH_LOAD_PARAMS));
     job_system_submit(job);
@@ -153,6 +159,7 @@ b8 mesh_unload(Mesh* m) {
         }
 
         yfree(m->geometries);
+        skeleton_destroy(m->skeleton);
         yzero_memory(m, sizeof(Mesh));
 
         // For good measure, invalidate the geometry so it doesn't attempt to be rendered.

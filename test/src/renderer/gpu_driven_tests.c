@@ -210,6 +210,17 @@ static u8 test_object_list_revisions(void) {
     test_list_fill(&list, &g, 12, true);
     expect_to_be_true(list.objects[0].revision > before);
 
+    // A new pose marks one object, and its box follows the geometry's.
+    g = test_box(2.0f);
+    before = list.revision;
+    render_object_list_shape_changed(&list, 3);
+    render_object_list_shape_changed(&list, 12);  // There is none.
+    expect_to_be_true(list.objects[3].revision == list.revision && list.revision > before);
+    expect_to_be_true(list.objects[2].revision <= before);
+    expect_float_to_be(2.0f, list.objects[3].half_extents.y);
+    expect_float_to_be(30.0f, list.objects[3].center.x);
+    expect_float_to_be(1.0f, list.objects[2].half_extents.y);
+
     // Another list's objects are always newer than anything seen before.
     RENDER_OBJECT_LIST other = {0};
     test_list_fill(&other, &g, 1, false);

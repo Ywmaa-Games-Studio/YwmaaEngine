@@ -50,6 +50,8 @@ YAPI void render_object_list_push(RENDER_OBJECT_LIST* list, const GEOMETRY_RENDE
 YAPI void render_object_list_end(RENDER_OBJECT_LIST* list);
 /** @brief Moves one object. Does nothing if the matrix is the same. */
 YAPI void render_object_list_model_set(RENDER_OBJECT_LIST* list, u32 index, const Matrice4* model);
+/** @brief For an object whose vertices or geometry extents changed: marks it as changed, and updates its box. */
+YAPI void render_object_list_shape_changed(RENDER_OBJECT_LIST* list, u32 index);
 YAPI void render_object_list_destroy(RENDER_OBJECT_LIST* list);
 
 /** @brief World-space bounding box of a geometry. Geometry without bounds gets a huge box, so it is never culled. */

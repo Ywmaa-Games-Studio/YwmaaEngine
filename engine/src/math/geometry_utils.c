@@ -37,12 +37,15 @@ void geometry_generate_tangents(u32 vertex_count, Vertex3D* vertices, u32 index_
         f32 deltaV2 = vertices[i2].texcoord.y - vertices[i0].texcoord.y;
 
         f32 dividend = (deltaU1 * deltaV2 - deltaU2 * deltaV1);
-        f32 fc = 1.0f / dividend;
-
-        Vector3 tangent = (Vector3){
-            (fc * (deltaV2 * edge1.x - deltaV1 * edge2.x)),
-            (fc * (deltaV2 * edge1.y - deltaV1 * edge2.y)),
-            (fc * (deltaV2 * edge1.z - deltaV1 * edge2.z))};
+        // Without an area in the texture (a face of one color) there is no direction to follow: any along the face will do.
+        Vector3 tangent = edge1;
+        if (dividend != 0.0f) {
+            f32 fc = 1.0f / dividend;
+            tangent = (Vector3){
+                (fc * (deltaV2 * edge1.x - deltaV1 * edge2.x)),
+                (fc * (deltaV2 * edge1.y - deltaV1 * edge2.y)),
+                (fc * (deltaV2 * edge1.z - deltaV1 * edge2.z))};
+        }
 
         tangent = Vector3_normalized(tangent);
 

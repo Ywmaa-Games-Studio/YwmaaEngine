@@ -4,6 +4,7 @@
 #include "core/ymemory.h"
 #include "core/ystring.h"
 #include "data_structures/darray.h"
+#include "core/ymutex.h"
 #include "resources/resource_types.h"
 #include "systems/resource_system.h"
 #include "systems/geometry_system.h"
@@ -70,6 +71,10 @@ static b8 load_y_mesh_file(FILE_HANDLE* y_mesh_file, GEOMETRY_CONFIG** out_geome
 static b8 write_y_mesh_file(const char* path, const char* name, u32 geometry_count, GEOMETRY_CONFIG* geometries, const SKELETON* skeleton);
 static b8 write_y_material_file(const char* directory, MATERIAL_CONFIG* config);
 
+// Held while a file is looked for and imported. Otherwise several instances of a new model, each loaded by its own job,
+// would all import it, and could read the .y_mesh file another one is still writing.
+static YMUTEX import_mutex;
+
 static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void* params, RESOURCE* out_resource) {
     if (!self || !name || !out_resource) {
         return false;
@@ -92,6 +97,7 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
 
     char full_file_path[512];
     E_MESH_FILE_TYPE type = MESH_FILE_TYPE_NOT_FOUND;
+    ymutex_lock(&import_mutex);
     // Try each supported extension.
     for (u32 i = 0; i < SUPPORTED_FILETYPE_COUNT; ++i) {
         string_format(full_file_path, format_str, resource_system_base_path(), self->type_path, name, supported_filetypes[i].extension);
@@ -104,6 +110,9 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
         }
     }
 
+    if (type == MESH_FILE_TYPE_NOT_FOUND || type == MESH_FILE_TYPE_YMESH) {
+        ymutex_unlock(&import_mutex);
+    }
     if (type == MESH_FILE_TYPE_NOT_FOUND) {
         PRINT_ERROR("Unable to find mesh of supported type called '%s'.", name);
         return false;
@@ -160,6 +169,9 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
     }
 
     filesystem_close(&f);
+    if (type != MESH_FILE_TYPE_YMESH) {
+        ymutex_unlock(&import_mutex);
+    }
 
     if (!result) {
         PRINT_ERROR("Failed to process mesh file '%s'.", full_file_path);
@@ -1128,7 +1140,8 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
                     for (u32 l = 0; l < accessor->count; ++l) {
                         cgltf_float tex_f[2];
                         cgltf_accessor_read_float(accessor, l, tex_f, 2);
-                        Vector2 tex = Vector2_create(tex_f[0], tex_f[1]);
+                        // glTF counts v from the top, the engine (like OBJ) from the bottom: textures are flipped when loaded.
+                        Vector2 tex = Vector2_create(tex_f[0], 1.0f - tex_f[1]);
                         darray_push(tex_coords, tex);
                     }
                 }
@@ -1404,7 +1417,7 @@ static void process_subobject(Vector3* positions, Vector3* normals, Vector2* tex
     b8 skip_normals = false;
     b8 skip_tex_coords = false;
     if (normal_count == 0) {
-        PRINT_WARNING("No normals are present in this model.");
+        PRINT_DEBUG("No normals are present in this model, its faces get flat ones.");
         skip_normals = true;
     }
     if (tex_coord_count == 0) {
@@ -1450,7 +1463,7 @@ static void process_subobject(Vector3* positions, Vector3* normals, Vector2* tex
             extent_set = true;
 
             if (skip_normals) {
-                vert.normal = Vector3_create(0.0f, 0.0f, 1.0f); // Default normal
+                vert.normal = Vector3_create(0.0f, 0.0f, 1.0f); // Replaced below.
             } else {
                 vert.normal = normals[index_data.normal_index - 1];
             }
@@ -1466,6 +1479,11 @@ static void process_subobject(Vector3* positions, Vector3* normals, Vector2* tex
 
             darray_push(out_data->vertices, vert);
         }
+    }
+
+    if (skip_normals && face_count > 0) {
+        // The faces share no vertices yet, so each vertex gets its own face's normal.
+        geometry_generate_normals((u32)darray_length(out_data->vertices), out_data->vertices, (u32)darray_length(out_data->indices), out_data->indices);
     }
 
     // Calculate the center based on the extents.
@@ -1859,6 +1877,9 @@ static b8 extract_gltf_texture(const cgltf_image* image, const char* base_path, 
 }
 
 RESOURCE_LOADER mesh_resource_loader_create(void) {
+    if (!import_mutex.internal_data) {
+        ymutex_create(&import_mutex);
+    }
     RESOURCE_LOADER loader;
     loader.type = RESOURCE_TYPE_MESH;
     loader.custom_type = 0;

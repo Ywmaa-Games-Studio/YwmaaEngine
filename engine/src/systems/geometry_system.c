@@ -6,6 +6,7 @@
 #include "math/geometry_utils.h"
 #include "systems/material_system.h"
 #include "renderer/renderer_frontend.h"
+#include "renderer/skinning.h"
 #include "math/geometry_utils.h"
 
 typedef struct GEOMETRY_REFERENCE {
@@ -198,6 +199,11 @@ static b8 create_geometry(GEOMETRY_SYSTEM_STATE* state, GEOMETRY_CONFIG config, 
         return false;
     }
 
+    g->skin = 0;
+    if (config.skin_vertices && config.vertex_size == sizeof(Vertex3D)) {
+        skinning_geometry_add(g, config.vertex_count, config.vertices, config.skin_vertices);
+    }
+
     // Copy over extents, center, etc.
     g->center = config.center;
     g->extents.min = config.min_extents;
@@ -221,6 +227,7 @@ static b8 create_geometry(GEOMETRY_SYSTEM_STATE* state, GEOMETRY_CONFIG config, 
 }
 
 static void destroy_geometry(GEOMETRY_SYSTEM_STATE* state, GEOMETRY* g) {
+    skinning_geometry_remove(g);
     renderer_geometry_destroy(g);
     g->internal_id = INVALID_ID;
     g->generation = INVALID_ID_U16;

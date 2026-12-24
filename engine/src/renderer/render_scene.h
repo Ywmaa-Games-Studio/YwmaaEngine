@@ -63,7 +63,8 @@ typedef struct RENDER_POINT_LIGHT_DESC {
 //START Lifecycle
 YAPI struct RENDER_SCENE* render_scene_create(b8 attach_gpu);
 YAPI void render_scene_destroy(struct RENDER_SCENE* scene);
-YAPI void render_scene_update(struct RENDER_SCENE* scene);
+/** @param delta_seconds How far animations move on. */
+YAPI void render_scene_update(struct RENDER_SCENE* scene, f32 delta_seconds);
 YAPI b8 render_scene_load_from_resource(struct RENDER_SCENE* scene, const char* resource_name);
 YAPI void render_scene_unload_world(struct RENDER_SCENE* scene);
 YAPI void render_scene_unload_world_deferred(struct RENDER_SCENE* scene);
@@ -87,6 +88,28 @@ YAPI b8 render_scene_instance_material_override_set(struct RENDER_SCENE* scene, 
 YAPI RENDER_INSTANCE_HANDLE render_scene_instance_find(const struct RENDER_SCENE* scene, const char* name);
 YAPI RENDER_INSTANCE_HANDLE render_scene_instance_first(const struct RENDER_SCENE* scene);
 //END World instances
+
+//START Skeletal animation
+/**
+ * @brief Plays an animation of an instance whose mesh has a skeleton. Works before the mesh has finished loading too.
+ * Hidden instances stand still.
+ *
+ * @param animation_name As in the model file, or 0 for the first one.
+ * @param fade_seconds How long to blend from what was playing.
+ * @return False if there is no such instance, or its mesh is loaded and has no such animation.
+ */
+YAPI b8 render_scene_instance_animation_play(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const char* animation_name, b8 loop, f32 fade_seconds);
+/** @brief Fades to the pose the skeleton has without an animation. */
+YAPI b8 render_scene_instance_animation_stop(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, f32 fade_seconds);
+/** @param speed 1 is normal, 0 pauses, negative plays backwards. */
+YAPI b8 render_scene_instance_animation_speed_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, f32 speed);
+/** @brief Goes to a time in the current animation, in seconds. */
+YAPI b8 render_scene_instance_animation_time_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, f32 seconds);
+/** @brief How many animations the mesh has. 0 while it is loading. */
+YAPI u32 render_scene_instance_animation_count_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle);
+/** @return 0 if there is no such animation. */
+YAPI const char* render_scene_instance_animation_name_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, u32 index);
+//END Skeletal animation
 
 //START Skybox
 YAPI RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const char* name, const char* cubemap_name);

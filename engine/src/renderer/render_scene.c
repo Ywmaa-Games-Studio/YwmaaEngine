@@ -13,10 +13,12 @@
 #include "renderer/render_objects.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/renderer_types.inl"
+#include "renderer/skinning.h"
 #include "resources/mesh.h"
 #include "resources/resource_types.h"
 #include "resources/skybox.h"
 #include "ui/ui_host.h"
+#include "systems/animation_system.h"
 #include "systems/geometry_system.h"
 #include "systems/job_system.h"
 #include "systems/light_system.h"
@@ -51,6 +53,29 @@ static void unregister_active_gpu_scene(struct RENDER_SCENE* scene) {
     }
 }
 
+typedef enum E_ANIMATION_REQUEST {
+    ANIMATION_REQUEST_NONE,
+    ANIMATION_REQUEST_PLAY,
+    ANIMATION_REQUEST_STOP,
+} E_ANIMATION_REQUEST;
+
+/** @brief How an instance is animated. Survives a renderer rebuild, except for the arrays. */
+typedef struct RENDER_SCENE_ANIMATION {
+    ANIMATION_PLAYER player;
+    // What was asked for while the mesh was still loading.
+    E_ANIMATION_REQUEST request;
+    char request_name[SKELETON_NAME_MAX_LENGTH];  // empty: the first one
+    b8 request_loop;
+    f32 request_time;
+    // One element per joint. Only there while the mesh is loaded and has a skeleton.
+    JOINT_POSE* pose;
+    JOINT_POSE* scratch_pose;
+    Matrice4* joint_matrices;
+    Matrice4* skin_matrices;
+    b8 pose_changed;
+    u64 batch;  // of skinning, that the last pose went into
+} RENDER_SCENE_ANIMATION;
+
 typedef struct RENDER_SCENE_INSTANCE_SLOT {
     u32 generation;
     b8 active;
@@ -68,6 +93,7 @@ typedef struct RENDER_SCENE_INSTANCE_SLOT {
     u32 first_object;
     u32 object_count;
     b8 moved;
+    RENDER_SCENE_ANIMATION animation;
 } RENDER_SCENE_INSTANCE_SLOT;
 
 typedef struct RENDER_SCENE_SKYBOX_SLOT {
@@ -130,6 +156,9 @@ typedef struct RENDER_SCENE {
     u32 moved_count;
     u32* parented_instances;  // slot indices. Their parent can move without telling us, so these are checked every frame
     u32 parented_count;
+    u32* skinned_instances;  // slot indices of what is visible and has a skeleton
+    u32 skinned_count;
+    f32 animation_delta;     // seconds to move the animations by with the next frame
     //END World objects
 } RENDER_SCENE;
 
@@ -226,6 +255,19 @@ static void instance_apply_material_override_gpu(RENDER_SCENE_INSTANCE_SLOT* slo
     string_ncopy(slot->applied_material_override, slot->material_override, MATERIAL_NAME_MAX_LENGTH);
 }
 
+static void instance_animation_arrays_free(RENDER_SCENE_ANIMATION* animation) {
+    if (animation->pose) {
+        yfree(animation->pose);
+        yfree(animation->scratch_pose);
+        yfree(animation->joint_matrices);
+        yfree(animation->skin_matrices);
+    }
+    animation->pose = 0;
+    animation->scratch_pose = 0;
+    animation->joint_matrices = 0;
+    animation->skin_matrices = 0;
+}
+
 static void instance_gpu_release(RENDER_SCENE_INSTANCE_SLOT* slot) {
     if (!slot->gpu_loaded) {
         return;
@@ -241,6 +283,7 @@ static void instance_gpu_release(RENDER_SCENE_INSTANCE_SLOT* slot) {
     char* cfg_name = slot->gpu_mesh.config.name;
     char* cfg_res = slot->gpu_mesh.config.resource_name;
     char* cfg_parent = slot->gpu_mesh.config.parent_name;
+    instance_animation_arrays_free(&slot->animation);
     mesh_unload(&slot->gpu_mesh);
     if (m_name) {
         yfree(m_name);
@@ -505,6 +548,7 @@ struct RENDER_SCENE* render_scene_create(b8 attach_gpu) {
 
     scene->moved_instances = yallocate_aligned(sizeof(u32) * RENDER_SCENE_MAX_INSTANCES, 8, MEMORY_TAG_SCENE);
     scene->parented_instances = yallocate_aligned(sizeof(u32) * RENDER_SCENE_MAX_INSTANCES, 8, MEMORY_TAG_SCENE);
+    scene->skinned_instances = yallocate_aligned(sizeof(u32) * RENDER_SCENE_MAX_INSTANCES, 8, MEMORY_TAG_SCENE);
     scene->objects_dirty = true;
 
     scene->point_lights = yallocate_aligned(sizeof(RENDER_SCENE_POINT_LIGHT_SLOT) * RENDER_SCENE_MAX_POINT_LIGHTS, 8, MEMORY_TAG_SCENE);
@@ -538,6 +582,7 @@ void render_scene_destroy(struct RENDER_SCENE* scene) {
     render_object_list_destroy(&scene->objects);
     yfree(scene->moved_instances);
     yfree(scene->parented_instances);
+    yfree(scene->skinned_instances);
     if (scene->instances) {
         yfree(scene->instances);
         scene->instances = 0;
@@ -553,10 +598,11 @@ void render_scene_destroy(struct RENDER_SCENE* scene) {
     yfree(scene);
 }
 
-void render_scene_update(struct RENDER_SCENE* scene) {
+void render_scene_update(struct RENDER_SCENE* scene, f32 delta_seconds) {
     if (!scene) {
         return;
     }
+    scene->animation_delta += delta_seconds;
     // Unloading has to wait for loading to finish. Doing it here, over several frames, keeps the app responsive.
     if (scene->deferred_world_unload && job_system_is_idle()) {
         scene->deferred_world_unload = false;
@@ -729,6 +775,8 @@ RENDER_INSTANCE_HANDLE render_scene_instance_add(
     slot->transform = transform;
     yzero_memory(&slot->gpu_mesh, sizeof(Mesh));
     slot->gpu_mesh.generation = INVALID_ID_U8;
+    yzero_memory(&slot->animation, sizeof(slot->animation));
+    animation_player_init(&slot->animation.player);
 
     if (scene->attach_gpu) {
         if (!instance_gpu_hydrate(slot)) {
@@ -844,6 +892,190 @@ RENDER_INSTANCE_HANDLE render_scene_instance_first(const struct RENDER_SCENE* sc
     return RENDER_INSTANCE_HANDLE_INVALID;
 }
 //END World instances
+
+//START Skeletal animation
+// Index of an animation, or -1 if the skeleton has none with that name. Without a name, the first one.
+static i32 skeleton_clip_find(const SKELETON* skeleton, const char* name) {
+    if (!name || !name[0]) {
+        return skeleton->clip_count > 0 ? 0 : -1;
+    }
+    for (u32 i = 0; i < skeleton->clip_count; ++i) {
+        if (strings_equal(skeleton->clips[i].name, name)) {
+            return (i32)i;
+        }
+    }
+    return -1;
+}
+
+static b8 instance_mesh_is_loaded(const RENDER_SCENE_INSTANCE_SLOT* slot) {
+    return slot->gpu_loaded && slot->gpu_mesh.generation != INVALID_ID_U8;
+}
+
+b8 render_scene_instance_animation_play(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const char* animation_name, b8 loop, f32 fade_seconds) {
+    RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get(scene, handle);
+    if (!slot) {
+        return false;
+    }
+    RENDER_SCENE_ANIMATION* animation = &slot->animation;
+    if (instance_mesh_is_loaded(slot)) {
+        const SKELETON* skeleton = slot->gpu_mesh.skeleton;
+        i32 clip = skeleton ? skeleton_clip_find(skeleton, animation_name) : -1;
+        if (clip < 0) {
+            return false;
+        }
+        animation->request = ANIMATION_REQUEST_NONE;
+        animation->pose_changed = true;
+        return animation_player_play(&animation->player, skeleton, clip, loop, fade_seconds);
+    }
+    animation->request = ANIMATION_REQUEST_PLAY;
+    animation->request_name[0] = 0;
+    if (animation_name) {
+        string_ncopy(animation->request_name, animation_name, SKELETON_NAME_MAX_LENGTH - 1);
+        animation->request_name[SKELETON_NAME_MAX_LENGTH - 1] = 0;
+    }
+    animation->request_loop = loop;
+    animation->request_time = 0.0f;
+    return true;
+}
+
+b8 render_scene_instance_animation_stop(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, f32 fade_seconds) {
+    RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get(scene, handle);
+    if (!slot) {
+        return false;
+    }
+    if (!instance_mesh_is_loaded(slot)) {
+        slot->animation.request = ANIMATION_REQUEST_STOP;
+        return true;
+    }
+    if (!slot->gpu_mesh.skeleton) {
+        return false;
+    }
+    slot->animation.request = ANIMATION_REQUEST_NONE;
+    slot->animation.pose_changed = true;
+    return animation_player_play(&slot->animation.player, slot->gpu_mesh.skeleton, -1, false, fade_seconds);
+}
+
+b8 render_scene_instance_animation_speed_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, f32 speed) {
+    RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get(scene, handle);
+    if (!slot) {
+        return false;
+    }
+    slot->animation.player.speed = speed;
+    return true;
+}
+
+b8 render_scene_instance_animation_time_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, f32 seconds) {
+    RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get(scene, handle);
+    if (!slot) {
+        return false;
+    }
+    if (slot->animation.request == ANIMATION_REQUEST_PLAY) {
+        slot->animation.request_time = seconds;
+    } else {
+        slot->animation.player.current.time = seconds;
+        slot->animation.pose_changed = true;
+    }
+    return true;
+}
+
+u32 render_scene_instance_animation_count_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle) {
+    const RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get_const(scene, handle);
+    return slot && slot->gpu_mesh.skeleton ? slot->gpu_mesh.skeleton->clip_count : 0;
+}
+
+const char* render_scene_instance_animation_name_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, u32 index) {
+    return index < render_scene_instance_animation_count_get(scene, handle)
+        ? instance_slot_get_const(scene, handle)->gpu_mesh.skeleton->clips[index].name
+        : 0;
+}
+
+// Starts what was asked for while the mesh was loading.
+static void instance_animation_request_apply(RENDER_SCENE_INSTANCE_SLOT* slot) {
+    RENDER_SCENE_ANIMATION* animation = &slot->animation;
+    E_ANIMATION_REQUEST request = animation->request;
+    animation->request = ANIMATION_REQUEST_NONE;
+    if (request == ANIMATION_REQUEST_NONE) {
+        return;
+    }
+    const SKELETON* skeleton = slot->gpu_mesh.skeleton;
+    i32 clip = -1;
+    if (request == ANIMATION_REQUEST_PLAY) {
+        clip = skeleton ? skeleton_clip_find(skeleton, animation->request_name) : -1;
+        if (clip < 0) {
+            PRINT_WARNING("render_scene: mesh '%s' has no animation '%s'.", slot->resource_name, animation->request_name);
+            return;
+        }
+    }
+    if (skeleton) {
+        animation_player_play(&animation->player, skeleton, clip, animation->request_loop, 0.0f);
+        animation->player.current.time = animation->request_time;
+    }
+}
+
+// Called for every visible, loaded instance when the object list is filled.
+static void instance_animation_prepare(RENDER_SCENE* scene, u32 index) {
+    RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[index];
+    RENDER_SCENE_ANIMATION* animation = &slot->animation;
+    instance_animation_request_apply(slot);
+    const SKELETON* skeleton = slot->gpu_mesh.skeleton;
+    if (!skeleton) {
+        return;
+    }
+    if (!animation->pose) {
+        u32 count = skeleton->joint_count;
+        animation->pose = yallocate_aligned(sizeof(JOINT_POSE) * count, 16, MEMORY_TAG_SCENE);
+        animation->scratch_pose = yallocate_aligned(sizeof(JOINT_POSE) * count, 16, MEMORY_TAG_SCENE);
+        animation->joint_matrices = yallocate_aligned(sizeof(Matrice4) * count, 16, MEMORY_TAG_SCENE);
+        animation->skin_matrices = yallocate_aligned(sizeof(Matrice4) * count, 16, MEMORY_TAG_SCENE);
+        // The file can have changed since the player was used with it.
+        if (animation->player.current.clip >= (i32)skeleton->clip_count || animation->player.previous.clip >= (i32)skeleton->clip_count) {
+            f32 speed = animation->player.speed;
+            animation_player_init(&animation->player);
+            animation->player.speed = speed;
+        }
+    }
+    animation->pose_changed = true;
+    scene->skinned_instances[scene->skinned_count++] = index;
+}
+
+// Moves the animations on, and hands every pose that is new to skinning.
+static void scene_animations_update(RENDER_SCENE* scene) {
+    f32 delta = scene->animation_delta;
+    scene->animation_delta = 0.0f;
+    skinning_begin();
+    for (u32 i = 0; i < scene->skinned_count; ++i) {
+        RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[scene->skinned_instances[i]];
+        RENDER_SCENE_ANIMATION* animation = &slot->animation;
+        const SKELETON* skeleton = slot->gpu_mesh.skeleton;
+        ANIMATION_PLAYER* player = &animation->player;
+
+        b8 is_moving = delta != 0.0f && ((player->current.clip >= 0 && player->speed != 0.0f) || player->fade_time < player->fade_duration);
+        if (is_moving) {
+            f32 time_before = player->current.time;
+            b8 is_fading = player->fade_time < player->fade_duration;
+            animation_player_update(player, skeleton, delta);
+            // An animation that doesn't loop stands still at its end.
+            is_moving = is_fading || player->current.time != time_before;
+        }
+        if (!is_moving && !animation->pose_changed && skinning_is_done(animation->batch)) {
+            continue;
+        }
+
+        animation_player_pose(player, skeleton, animation->scratch_pose, animation->pose);
+        animation_pose_matrices(skeleton, animation->pose, animation->joint_matrices, animation->skin_matrices);
+        u32 joint_first = skinning_joints_push(animation->skin_matrices, skeleton->joint_count);
+        for (u32 j = 0; j < slot->object_count; ++j) {
+            GEOMETRY* geometry = scene->objects.objects[slot->first_object + j].draw.geometry;
+            if (geometry->skin) {
+                skinning_geometry_push(geometry, joint_first, animation->skin_matrices);
+                render_object_list_shape_changed(&scene->objects, slot->first_object + j);
+            }
+        }
+        animation->pose_changed = false;
+        animation->batch = skinning_batch_get();
+    }
+}
+//END Skeletal animation
 
 //START Skybox
 RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const char* name, const char* cubemap_name) {
@@ -1155,6 +1387,7 @@ b8 render_scene_gpu_rebuild_all(void) {
 static void scene_objects_rebuild(RENDER_SCENE* scene, b8 mark_all) {
     yzero_memory(&scene->analysis, sizeof(SCENE_ANALYSIS));
     scene->parented_count = 0;
+    scene->skinned_count = 0;
     render_object_list_begin(&scene->objects, mark_all);
     for (u32 i = 0; i < RENDER_SCENE_MAX_INSTANCES; ++i) {
         RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[i];
@@ -1170,6 +1403,7 @@ static void scene_objects_rebuild(RENDER_SCENE* scene, b8 mark_all) {
         if (slot->transform.parent) {
             scene->parented_instances[scene->parented_count++] = i;
         }
+        instance_animation_prepare(scene, i);
 
         GEOMETRY_RENDER_DATA draw = {0};
         draw.model = transform_world_get(&slot->transform);
@@ -1264,6 +1498,7 @@ b8 render_scene_build_packet(
     b8 has_panels = ui_host && ui_host->panel_count > 0;
     if ((scene->world_loaded || world_gfx.cube_stress_count > 0 || has_panels) && camera) {
         scene_objects_refresh(scene);
+        scene_animations_update(scene);
         // Automatic culling uses this from the next frame on.
         renderer_scene_analysis_set(&scene->analysis);
 

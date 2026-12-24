@@ -40,6 +40,7 @@ void application_register_events(struct APPLICATION* application_instance);
 void application_unregister_events(struct APPLICATION* application_instance);
 static b8 load_main_scene(struct APPLICATION* application_instance);
 static b8 load_box_scene(struct APPLICATION* application_instance, u32 count);
+static b8 load_character_scene(struct APPLICATION* application_instance, u32 count);
 
 b8 application_on_event(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT context) {
     APPLICATION* application_instance = (APPLICATION*)listener_inst;
@@ -244,7 +245,9 @@ b8 application_init(APPLICATION* application_instance) {
     layers_system_push(&layer2);
     layers_system_push(&layer1);
 
-    if (engine_mesh_stress_get() > 0) {
+    if (engine_character_stress_get() > 0) {
+        load_character_scene(application_instance, engine_character_stress_get());
+    } else if (engine_mesh_stress_get() > 0) {
         load_box_scene(application_instance, engine_mesh_stress_get());
     } else if (engine_autoload_scene_get()) {
         event_fire(EVENT_CODE_DEBUG1, application_instance, (EVENT_CONTEXT){0});
@@ -277,7 +280,7 @@ b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_fr
 
     clock_start(&state->update_clock);
 
-    render_scene_update(state->scene);
+    render_scene_update(state->scene, game_pictures_active() ? 0.0f : p_frame_data->delta_time);
 
     if (render_scene_is_world_loaded(state->scene) && render_light_handle_is_valid(state->p_light_1)) {
         RENDER_POINT_LIGHT_DESC desc = {0};
@@ -526,6 +529,52 @@ static b8 load_box_scene(struct APPLICATION* application_instance, u32 count) {
             return false;
         }
     }
+    return true;
+}
+
+// Rows of animated characters on a floor, in front of the camera. None of them move alike.
+static b8 load_character_scene(struct APPLICATION* application_instance, u32 count) {
+    TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)application_instance->state;
+
+    if (!render_scene_load_from_resource(state->scene, "character_scene")) {
+        PRINT_ERROR("Failed to load scene file, check above logs.");
+        return false;
+    }
+
+    const char* model = engine_character_model_get();
+    b8 is_fox = strings_equal(model, "Fox");
+    static const char* fox_animations[] = {"Survey", "Walk", "Run"};
+    const f32 scale = is_fox ? 0.02f : 1.0f;  // The fox is 150 units long.
+    const f32 spacing = 2.5f;
+    u32 side = 1;
+    while (side * side < count) {
+        ++side;
+    }
+    const f32 width = (f32)side * spacing;
+
+    render_scene_instance_add(
+        state->scene, "floor", RENDER_SCENE_BOX_RESOURCE_NAME, 0,
+        transform_from_position_rotation_scale((Vector3){{{0.0f, -0.5f, 0.0f}}}, Quaternion_identity(), (Vector3){{{width + 20.0f, 1.0f, width + 20.0f}}}));
+    for (u32 i = 0; i < count; ++i) {
+        f32 x = ((f32)(i % side) - (f32)(side - 1) * 0.5f) * spacing;
+        f32 z = ((f32)(i / side) - (f32)(side - 1) * 0.5f) * spacing;
+        char name[32];
+        string_format(name, "character_%u", i);
+        RENDER_INSTANCE_HANDLE character = render_scene_instance_add(
+            state->scene, name, model, 0,
+            transform_from_position_rotation_scale(
+                (Vector3){{{x, 0.0f, z}}},
+                Quaternion_from_axis_angle((Vector3){{{0.0f, 1.0f, 0.0f}}}, (f32)(i % 7u) * 0.4f, false),
+                (Vector3){{{scale, scale, scale}}}));
+        if (!render_instance_handle_is_valid(character)) {
+            return false;
+        }
+        render_scene_instance_animation_play(state->scene, character, is_fox ? fox_animations[i % 3u] : 0, true, 0.0f);
+        render_scene_instance_animation_time_set(state->scene, character, (f32)(i % 11u) * 0.07f);
+    }
+
+    camera_position_set(state->world_camera, (Vector3){{{0.0f, 2.5f + width * 0.25f, width * 0.5f + 4.0f}}});
+    camera_rotation_euler_set(state->world_camera, (Vector3){{{deg_to_rad(-25.0f), 0.0f, 0.0f}}});
     return true;
 }
 

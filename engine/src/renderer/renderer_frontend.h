@@ -170,6 +170,9 @@ YAPI b8 renderer_geometry_draw_indirect(GEOMETRY_RENDER_DATA* data, RENDER_BUFFE
  */
 YAPI b8 renderer_geometry_mdi_info_get(GEOMETRY* geometry, u32* out_index_count, u32* out_first_index, i32* out_vertex_offset);
 
+/** @brief The buffer with the vertices of all geometry, for compute shaders that change them. */
+YAPI RENDER_BUFFER* renderer_geometry_vertex_buffer_get(void);
+
 /**
  * @brief Binds the shared object vertex and index buffers at offset 0 for Multi-Draw Indirect.
  */

@@ -311,6 +311,8 @@ typedef struct GEOMETRY {
     char name[GEOMETRY_NAME_MAX_LENGTH];
     MATERIAL* material;
     GEOMETRY_ANALYSIS analysis;
+    /** @brief Set for geometry that a skeleton can pose, see renderer/skinning.h. Its extents follow the pose. */
+    struct SKIN_SOURCE* skin;
 } GEOMETRY;
 
 struct GEOMETRY_CONFIG;
@@ -329,6 +331,8 @@ typedef struct Mesh {
     u8 generation;
     u16 geometry_count;
     GEOMETRY** geometries;
+    /** @brief The mesh's joints and animations, or 0. Freed with the mesh. */
+    SKELETON* skeleton;
     Transform transform;
 } Mesh;
 

@@ -81,6 +81,8 @@ static u32 benchmark_target_frames = 0;
 static b8 default_vsync_enabled = true;
 static b8 autoload_scene_enabled = false;
 static u32 mesh_stress_count = 0;
+static u32 character_stress_count = 0;
+static char character_model[64] = "Fox";
 static b8 pending_shadows_enabled = true;
 static b8 pending_sky_enabled = true;
 static char pictures_folder[256] = {0};
@@ -667,6 +669,22 @@ void engine_mesh_stress_set(u32 count) {
 
 u32 engine_mesh_stress_get(void) {
     return mesh_stress_count;
+}
+
+void engine_character_stress_set(u32 count) {
+    character_stress_count = count;
+}
+
+u32 engine_character_stress_get(void) {
+    return character_stress_count;
+}
+
+void engine_character_model_set(const char* name) {
+    string_ncopy(character_model, name, sizeof(character_model) - 1);
+}
+
+const char* engine_character_model_get(void) {
+    return character_model;
 }
 
 void engine_shadows_set(b8 enabled) {

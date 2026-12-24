@@ -22,6 +22,7 @@
 #include "ui/ui_widget_tests.h"
 #include "renderer/render_graph_tests.h"
 #include "renderer/shadow_map_tests.h"
+#include "renderer/skinning_tests.h"
 #include "renderer/ibl_baker_tests.h"
 #include "renderer/renderer_boundary_tests.h"
 #include "renderer/render_scene_tests.h"
@@ -77,6 +78,7 @@ int main() {
     shader_preprocessor_register_tests();
     image_mips_register_tests();
     animation_register_tests();
+    skinning_register_tests();
     image_png_register_tests();
 
 

@@ -107,6 +107,10 @@ static void quit(void) {
 }
 
 static void camera_place(Camera* camera, const PICTURE_VIEWPOINT* viewpoint) {
+    // The characters' scene places the camera itself.
+    if (engine_character_stress_get() > 0) {
+        return;
+    }
     camera_position_set(camera, viewpoint->position);
     camera_rotation_euler_set(camera, (Vector3){{{deg_to_rad(viewpoint->pitch_deg), deg_to_rad(viewpoint->yaw_deg), 0.0f}}});
 }

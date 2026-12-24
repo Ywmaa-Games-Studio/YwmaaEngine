@@ -2106,7 +2106,8 @@ b8 webgpu_buffer_create_internal(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer)
     switch (buffer->type) {
         case RENDERBUFFER_TYPE_VERTEX:
         case RENDERBUFFER_TYPE_VERTEX_DYNAMIC:  // loads already go through wgpuQueueWriteBuffer
-            buffer_desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc | WGPUBufferUsage_Vertex;
+            // Compute shaders write the vertices of skinned meshes.
+            buffer_desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc | WGPUBufferUsage_Vertex | WGPUBufferUsage_Storage;
             break;
         case RENDERBUFFER_TYPE_INDEX:
         case RENDERBUFFER_TYPE_INDEX_DYNAMIC:

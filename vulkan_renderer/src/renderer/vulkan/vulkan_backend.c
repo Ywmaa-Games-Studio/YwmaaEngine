@@ -1072,6 +1072,34 @@ b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
     return true;
 }
 
+// Gets the images ready to be presented, if this pass is the last one to draw to them.
+static void present_transition(VULKAN_CONTEXT* context, VULKAN_COMMAND_BUFFER* command_buffer, VULKAN_RENDERPASS* pass) {
+    // NOTE: A VkRenderPass does this itself, so there active_target is only set if it was started as another pass.
+    if (pass->present_after && pass->active_target) {
+        for (u32 i = 0; i < pass->active_target->attachment_count; ++i) {
+            RENDER_TARGET_ATTACHMENT* a = &pass->active_target->attachments[i];
+            if (a->type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR && a->texture && a->texture->internal_data) {
+                vulkan_image_transition_state(
+                    context,
+                    a->texture->type,
+                    command_buffer,
+                    (VULKAN_IMAGE*)a->texture->internal_data,
+                    false,
+                    RHI_RESOURCE_STATE_COLOR_ATTACHMENT,
+                    RHI_RESOURCE_STATE_PRESENT);
+            }
+        }
+    }
+    pass->active_target = 0;
+}
+
+void vulkan_renderer_renderpass_continue(RENDERER_PLUGIN* plugin, RENDERPASS* open_pass, RENDERPASS* pass, RENDER_TARGET* target) {
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    ((VULKAN_RENDERPASS*)open_pass->internal_data)->active_target = 0;
+    ((VULKAN_RENDERPASS*)pass->internal_data)->active_target = target;
+    vulkan_pass_state_reset(context);
+}
+
 b8 vulkan_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
     // cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
@@ -1085,22 +1113,7 @@ b8 vulkan_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
             vkCmdEndRenderingKHR(command_buffer->handle);
         }
 
-        if (internal_data->present_after && internal_data->active_target) {
-            for (u32 i = 0; i < internal_data->active_target->attachment_count; ++i) {
-                RENDER_TARGET_ATTACHMENT* a = &internal_data->active_target->attachments[i];
-                if (a->type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR && a->texture && a->texture->internal_data) {
-                    vulkan_image_transition_state(
-                        context,
-                        a->texture->type,
-                        command_buffer,
-                        (VULKAN_IMAGE*)a->texture->internal_data,
-                        false,
-                        RHI_RESOURCE_STATE_COLOR_ATTACHMENT,
-                        RHI_RESOURCE_STATE_PRESENT);
-                }
-            }
-        }
-        internal_data->active_target = 0;
+        present_transition(context, command_buffer, internal_data);
         command_buffer->state = COMMAND_BUFFER_STATE_RECORDING;
         vulkan_pass_state_reset(context);
         return true;
@@ -1108,6 +1121,7 @@ b8 vulkan_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
 
     // End the renderpass.
     vkCmdEndRenderPass(command_buffer->handle);
+    present_transition(context, command_buffer, internal_data);
     command_buffer->state = COMMAND_BUFFER_STATE_RECORDING;
     vulkan_pass_state_reset(context);
     return true;

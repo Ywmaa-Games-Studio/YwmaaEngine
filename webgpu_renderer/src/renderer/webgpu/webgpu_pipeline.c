@@ -104,12 +104,13 @@ b8 webgpu_pipeline_create(
             break;
     }
     WGPUDepthStencilState depthStencilState = {0};
-    if (config->shader_flags & SHADER_FLAG_DEPTH_TEST){
+    b8 depth_test = (config->shader_flags & SHADER_FLAG_DEPTH_TEST) != 0;
+    if (depth_test || config->pass_has_depth) {
         // [...] Describe stencil/depth pipeline state
         depth_set_default(&depthStencilState);
         depthStencilState.nextInChain = NULL;
-        depthStencilState.depthCompare = WGPUCompareFunction_Less;
-        depthStencilState.depthWriteEnabled = (config->shader_flags & SHADER_FLAG_DEPTH_WRITE) ? true : false;
+        depthStencilState.depthCompare = depth_test ? WGPUCompareFunction_Less : WGPUCompareFunction_Always;
+        depthStencilState.depthWriteEnabled = depth_test && (config->shader_flags & SHADER_FLAG_DEPTH_WRITE);
         depthStencilState.format = context->depth_format;
         // Deactivate the stencil alltogether
         depthStencilState.stencilReadMask = 0;

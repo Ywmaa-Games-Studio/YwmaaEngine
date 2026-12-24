@@ -180,6 +180,8 @@ typedef struct WEBGPU_PIPELINE_CONFIG {
     b8 is_wireframe;
     /** @brief The shader flags used for creating the pipeline. */
     u32 shader_flags;
+    /** @brief Pipelines without a depth test need to know too, if their pass has a depth buffer. */
+    b8 pass_has_depth;
     /** @brief The number of push constant data ranges. */
     u32 push_constant_range_count;
     /** @brief An array of push constant data ranges. */

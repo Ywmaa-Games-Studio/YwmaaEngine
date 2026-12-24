@@ -367,6 +367,8 @@ typedef struct RENDERER_PLUGIN {
 
     b8 (*renderpass_begin)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_TARGET* target);
     b8 (*renderpass_end)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass);
+    /** @brief Makes `pass` take over the pass that was started as `open_pass`, on the same textures. Only `pass` is ended. */
+    void (*renderpass_continue)(struct RENDERER_PLUGIN* plugin, RENDERPASS* open_pass, RENDERPASS* pass, RENDER_TARGET* target);
 
     void (*texture_create)(struct RENDERER_PLUGIN* plugin, const u8* pixels, struct TEXTURE* texture);
     void (*texture_destroy)(struct RENDERER_PLUGIN* plugin, TEXTURE* texture);
@@ -972,6 +974,12 @@ typedef struct RENDER_VIEW {
      * @param packet A pointer to the packet to be destroyed.
      */
     void (*on_packet_destroy)(const struct RENDER_VIEW* self, struct RENDER_VIEW_PACKET* packet);
+
+    /**
+     * @brief Optional. Work that can't run inside a renderpass (culling, shadow maps). Called before on_render,
+     * and before the renderpass that on_render draws in has started. Same parameters as on_render.
+     */
+    b8 (*on_prepare)(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index);
 
     /**
      * @brief Uses the given view and packet to render the contents therein.

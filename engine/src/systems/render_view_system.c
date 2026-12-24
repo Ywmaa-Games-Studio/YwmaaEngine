@@ -139,9 +139,11 @@ b8 render_view_system_create(const RENDER_VIEW_CONFIG* config) {
 
     // TODO: Assign these function pointers to known functions based on the view type.
     // TODO: Factory pattern (with register, etc. for each type)?
+    view->on_prepare = 0;
     if (config->type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
         view->on_packet_build = render_view_world_on_packet_build;      // For building the packet
         view->on_packet_destroy = render_view_world_on_packet_destroy;  // For destroying the packet.
+        view->on_prepare = render_view_world_on_prepare;                // For work before the renderpass
         view->on_render = render_view_world_on_render;                  // For rendering the packet
         view->on_create = render_view_world_on_create;
         view->on_destroy = render_view_world_on_destroy;
@@ -215,6 +217,15 @@ b8 render_view_system_packet_build(const RENDER_VIEW* view, struct LINEAR_ALLOCA
     }
 
     PRINT_ERROR("render_view_system_packet_build requires valid pointers to a view and a packet.");
+    return false;
+}
+
+b8 render_view_system_on_prepare(const RENDER_VIEW* view, const RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index) {
+    if (view && packet) {
+        return !view->on_prepare || view->on_prepare(view, packet, frame_number, render_target_index);
+    }
+
+    PRINT_ERROR("render_view_system_on_prepare requires valid pointers to a view and a packet.");
     return false;
 }
 
@@ -336,7 +347,8 @@ b8 render_view_system_default_views_configure(u32 width, u32 height, RENDER_VIEW
     skybox_pass.name = "renderpass.builtin.skybox";
     skybox_pass.render_area = (Vector4){{{0, 0, (f32)width, (f32)height}}};
     skybox_pass.clear_color = (Vector4){{{0.0f, 0.0f, 0.2f, 1.0f}}};
-    skybox_pass.clear_flags = RENDERPASS_CLEAR_COLOR_BUFFER_FLAG;
+    // The world is drawn in the same pass, so its depth buffer is cleared here too.
+    skybox_pass.clear_flags = RENDERPASS_CLEAR_COLOR_BUFFER_FLAG | RENDERPASS_CLEAR_DEPTH_BUFFER_FLAG | RENDERPASS_CLEAR_STENCIL_BUFFER_FLAG;
     skybox_pass.depth = 1.0f;
     skybox_pass.stencil = 0;
     skybox_pass.target.attachments = darray_create(RENDER_TARGET_ATTACHMENT_CONFIG);
@@ -349,6 +361,14 @@ b8 render_view_system_default_views_configure(u32 width, u32 height, RENDER_VIEW
     skybox_target_color.present_after = false;
     skybox_target_color.is_hdr = true;
     darray_push(skybox_pass.target.attachments, skybox_target_color);
+
+    RENDER_TARGET_ATTACHMENT_CONFIG skybox_target_depth = {0};
+    skybox_target_depth.type = RENDER_TARGET_ATTACHMENT_TYPE_DEPTH;
+    skybox_target_depth.source = RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT;
+    skybox_target_depth.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+    skybox_target_depth.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+    skybox_target_depth.present_after = false;
+    darray_push(skybox_pass.target.attachments, skybox_target_depth);
     skybox_pass.target.attachment_count = darray_length(skybox_pass.target.attachments);
     skybox_pass.render_target_count = target_count;
 

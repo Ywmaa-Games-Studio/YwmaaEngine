@@ -215,6 +215,17 @@ YAPI b8 renderer_renderpass_begin(RENDERPASS* pass, RENDER_TARGET* target);
 YAPI b8 renderer_renderpass_end(RENDERPASS* pass);
 
 /**
+ * @brief Keeps the next renderpass open when it is ended, so that the one after it can continue in it instead of
+ * storing the images and loading them again, which is slow on phones. That only happens if both have the same
+ * textures. What the second pass clears must not have been drawn to yet, because it isn't cleared again.
+ * Nothing that can't run inside a renderpass may happen between the two.
+ */
+void renderer_renderpass_keep_open(void);
+
+/** @brief Really ends a renderpass that was kept open, if no other pass continued it. */
+void renderer_renderpass_close(void);
+
+/**
  * @brief Creates internal shader resources using the provided parameters.
  *
  * @param s A pointer to the shader.

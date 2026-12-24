@@ -157,6 +157,8 @@ b8 render_view_skybox_on_render(const struct RENDER_VIEW* self, const struct REN
             PRINT_ERROR("render_view_skybox_on_render pass index %u failed to start.", p);
             return false;
         }
+        renderer_viewport_reset();
+        renderer_scissor_reset();
 
         if (skybox_data && skybox_data->sb) {
             material_system_ibl_maps_set(

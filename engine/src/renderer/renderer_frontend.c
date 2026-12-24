@@ -108,6 +108,10 @@ typedef struct RENDERER_SYSTEM_STATE {
     //END HDR offscreen color targets & ACES tone-mapping pass.
     // Per-pass state cache (reset on renderpass begin/end).
     b8 in_renderpass;
+    // For passes that continue in the one before them, see renderer_renderpass_keep_open().
+    b8 keep_pass_open;
+    RENDERPASS* open_pass;
+    RENDER_TARGET* current_target;
     b8 post_timing_open;
     SHADER* bound_shader;
     b8 viewport_valid;
@@ -546,10 +550,44 @@ static Matrice4 xr_eye_view(Matrice4 camera_view, const PLATFORM_XR_EYE* eye) {
 
 typedef struct RENDERER_VIEW_GRAPH_EXEC_DATA {
     RENDER_VIEW_PACKET* view_packet;
+    // Drawn before the view, in the same renderpass: another view, or the tonemap pass. Both optional.
+    RENDER_VIEW_PACKET* first_packet;
+    struct RENDERER_TONEMAP_GRAPH_EXEC_DATA* tonemap;
     u64 frame_number;
     u8 attachment_index;
     u32 view_index;
 } RENDERER_VIEW_GRAPH_EXEC_DATA;
+
+typedef struct RENDERER_TONEMAP_GRAPH_EXEC_DATA {
+    RENDERER_SYSTEM_STATE* state_ptr;
+    u8 attachment_index;
+    // The renderpass goes on after tonemapping, so whoever ends it also ends the timing.
+    b8 shares_pass;
+} RENDERER_TONEMAP_GRAPH_EXEC_DATA;
+
+static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_index, void* user_data);
+
+static void renderer_post_timing_end(RENDERER_SYSTEM_STATE* state_ptr) {
+    if (state_ptr->post_timing_open) {
+        renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_POST);
+        state_ptr->post_timing_open = false;
+    }
+}
+
+// The world's depth buffer is only needed after its pass to build the Hi-Z pyramid.
+static void renderer_view_depth_store_set(const RENDER_VIEW* view, u8 attachment_index, b8 store) {
+    for (u32 p = 0; p < view->renderpass_count; ++p) {
+        if (attachment_index >= view->passes[p].render_target_count) {
+            continue;
+        }
+        RENDER_TARGET* target = &view->passes[p].targets[attachment_index];
+        for (u32 a = 0; a < target->attachment_count; ++a) {
+            if (target->attachments[a].type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH) {
+                target->attachments[a].store_operation = store ? RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE : RENDER_TARGET_ATTACHMENT_STORE_OPERATION_DONT_CARE;
+            }
+        }
+    }
+}
 
 typedef struct RENDERER_GRAPH_TRANSITION_CTX {
     TEXTURE* swapchain_color;
@@ -572,12 +610,49 @@ static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_i
     (void)graph;
     (void)pass_index;
     RENDERER_VIEW_GRAPH_EXEC_DATA* exec = (RENDERER_VIEW_GRAPH_EXEC_DATA*)user_data;
-    b8 time_ui = exec->view_packet && exec->view_packet->view &&
+    // Phones can't time a part of a renderpass, so the UI counts towards the post-processing it shares the pass with.
+    b8 time_ui = exec->view_packet && exec->view_packet->view && !exec->tonemap &&
                  exec->view_packet->view->type == RENDERER_VIEW_KNOWN_TYPE_UI;
+    RENDER_VIEW_PACKET* packets[2] = {exec->first_packet, exec->view_packet};
+    for (u32 i = 0; i < 2; ++i) {
+        if (packets[i] && !render_view_system_on_prepare(packets[i]->view, packets[i], exec->frame_number, exec->attachment_index)) {
+            PRINT_ERROR("Error preparing view '%s'.", packets[i]->view->name);
+            return false;
+        }
+    }
+
+    if (exec->view_packet->view->type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        b8 store_depth = gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled;
+        renderer_view_depth_store_set(exec->view_packet->view, exec->attachment_index, store_depth);
+        if (exec->first_packet) {
+            renderer_view_depth_store_set(exec->first_packet->view, exec->attachment_index, store_depth);
+        }
+    }
+    if (exec->first_packet) {
+        renderer_renderpass_keep_open();
+        if (!render_view_system_on_render(exec->first_packet->view, exec->first_packet, exec->frame_number, exec->attachment_index)) {
+            PRINT_ERROR("Error rendering view '%s' through render graph.", exec->first_packet->view->name);
+            renderer_renderpass_close();
+            return false;
+        }
+    }
+    if (exec->tonemap) {
+        renderer_renderpass_keep_open();
+        if (!renderer_tonemap_pass_execute(graph, pass_index, exec->tonemap)) {
+            renderer_renderpass_close();
+            renderer_post_timing_end(exec->tonemap->state_ptr);
+            return false;
+        }
+    }
     if (time_ui) {
         renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_UI);
     }
     b8 ok = render_view_system_on_render(exec->view_packet->view, exec->view_packet, exec->frame_number, exec->attachment_index);
+    renderer_renderpass_close();
+    if (exec->tonemap) {
+        renderer_post_timing_end(exec->tonemap->state_ptr);
+    }
     if (time_ui) {
         renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_UI);
     }
@@ -587,11 +662,6 @@ static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_i
     }
     return true;
 }
-
-typedef struct RENDERER_TONEMAP_GRAPH_EXEC_DATA {
-    RENDERER_SYSTEM_STATE* state_ptr;
-    u8 attachment_index;
-} RENDERER_TONEMAP_GRAPH_EXEC_DATA;
 
 typedef struct RENDERER_BLOOM_GRAPH_EXEC_DATA {
     RENDERER_SYSTEM_STATE* state_ptr;
@@ -1007,10 +1077,7 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     }
 
     if (!renderer_renderpass_begin(&state_ptr->tonemap_pass, target)) {
-        if (state_ptr->post_timing_open) {
-            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_POST);
-            state_ptr->post_timing_open = false;
-        }
+        renderer_post_timing_end(state_ptr);
         PRINT_ERROR("renderer_tonemap_pass_execute: failed to begin tonemap renderpass.");
         return false;
     }
@@ -1037,16 +1104,12 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     }
 
     if (!renderer_renderpass_end(&state_ptr->tonemap_pass)) {
-        if (state_ptr->post_timing_open) {
-            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_POST);
-            state_ptr->post_timing_open = false;
-        }
+        renderer_post_timing_end(state_ptr);
         PRINT_ERROR("renderer_tonemap_pass_execute: failed to end tonemap renderpass.");
         return false;
     }
-    if (state_ptr->post_timing_open) {
-        renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_POST);
-        state_ptr->post_timing_open = false;
+    if (!exec->shares_pass) {
+        renderer_post_timing_end(state_ptr);
     }
     return true;
 }
@@ -1143,6 +1206,7 @@ static b8 renderer_execute_views_via_graph(
         }
     }
 
+    RENDER_VIEW_PACKET* skybox_packet = 0;
     for (u32 i = 0; i < clamped_count; ++i) {
         RENDER_VIEW_PACKET* view_packet = &packet->views[i];
         const RENDER_VIEW* view = view_packet->view;
@@ -1152,7 +1216,15 @@ static b8 renderer_execute_views_via_graph(
             continue;
         }
 
+        // The world draws on top of the skybox, in the same pass.
+        if (type == RENDERER_VIEW_KNOWN_TYPE_SKYBOX && i + 1 < clamped_count &&
+            packet->views[i + 1].view->type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
+            skybox_packet = view_packet;
+            continue;
+        }
+
         // Insert half-res Bloom and ACES tone-mapping passes after scene passes and before SDR UI.
+        RENDERER_TONEMAP_GRAPH_EXEC_DATA* tonemap = 0;
         if (tonemap_pending && type == RENDERER_VIEW_KNOWN_TYPE_UI) {
             if (bloom_active) {
                 u32 b_ext = render_graph_add_pass(graph, "bloom_extract", renderer_bloom_pass_execute, &bloom_exec[0], false);
@@ -1170,19 +1242,14 @@ static b8 renderer_execute_views_via_graph(
                 render_graph_pass_read(graph, b_v, bloom_b_res, RHI_RESOURCE_STATE_SHADER_READ);
                 render_graph_pass_write(graph, b_v, bloom_a_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
             }
-            u32 tm_pass = render_graph_add_pass(graph, "tonemap", renderer_tonemap_pass_execute, &tonemap_exec, false);
-            if (tm_pass == INVALID_ID) {
-                return false;
-            }
-            render_graph_pass_read(graph, tm_pass, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
-            if (bloom_active) {
-                render_graph_pass_read(graph, tm_pass, bloom_a_res, RHI_RESOURCE_STATE_SHADER_READ);
-            }
-            render_graph_pass_write(graph, tm_pass, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+            tonemap = &tonemap_exec;  // In the same pass as the UI.
+            tonemap_exec.shares_pass = true;
             tonemap_pending = false;
         }
 
         exec_data[i].view_packet = view_packet;
+        exec_data[i].first_packet = skybox_packet;
+        exec_data[i].tonemap = tonemap;
         exec_data[i].frame_number = state_ptr->plugin.frame_number;
         exec_data[i].attachment_index = attachment_index;
         exec_data[i].view_index = i;
@@ -1202,11 +1269,24 @@ static b8 renderer_execute_views_via_graph(
                 render_graph_pass_write(graph, pass_idx, scene_color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
                 break;
             case RENDERER_VIEW_KNOWN_TYPE_WORLD:
-                render_graph_pass_read_write(graph, pass_idx, scene_color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                if (skybox_packet) {
+                    render_graph_pass_write(graph, pass_idx, scene_color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                    skybox_packet = 0;
+                } else {
+                    render_graph_pass_read_write(graph, pass_idx, scene_color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                }
                 render_graph_pass_write(graph, pass_idx, depth_res, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
                 break;
             case RENDERER_VIEW_KNOWN_TYPE_UI:
-                render_graph_pass_read_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                if (tonemap) {
+                    render_graph_pass_read(graph, pass_idx, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
+                    if (bloom_active) {
+                        render_graph_pass_read(graph, pass_idx, bloom_a_res, RHI_RESOURCE_STATE_SHADER_READ);
+                    }
+                    render_graph_pass_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                } else {
+                    render_graph_pass_read_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                }
                 break;
             case RENDERER_VIEW_KNOWN_TYPE_PICK:
                 // Offscreen pick target and CPU pixel readback (side-effect pass).
@@ -1875,20 +1955,64 @@ b8 renderer_instanced_cubes_draw(
     return ok;
 }
 
+void renderer_renderpass_keep_open(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->keep_pass_open = true;
+}
+
+void renderer_renderpass_close(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    state_ptr->keep_pass_open = false;
+    if (state_ptr->open_pass) {
+        state_ptr->plugin.renderpass_end(&state_ptr->plugin, state_ptr->open_pass);
+        state_ptr->open_pass = 0;
+    }
+}
+
+static b8 renderer_targets_match(const RENDER_TARGET* a, const RENDER_TARGET* b) {
+    if (a->attachment_count != b->attachment_count) {
+        return false;
+    }
+    for (u32 i = 0; i < a->attachment_count; ++i) {
+        if (a->attachments[i].type != b->attachments[i].type || a->attachments[i].texture != b->attachments[i].texture) {
+            return false;
+        }
+    }
+    return true;
+}
+
 b8 renderer_renderpass_begin(RENDERPASS* pass, RENDER_TARGET* target) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr->open_pass) {
+        if (renderer_targets_match(state_ptr->current_target, target)) {
+            state_ptr->plugin.renderpass_continue(&state_ptr->plugin, state_ptr->open_pass, pass, target);
+            state_ptr->open_pass = 0;
+            state_ptr->current_target = target;
+            state_ptr->in_renderpass = true;
+            renderer_pass_state_reset(state_ptr);
+            return true;
+        }
+        renderer_renderpass_close();
+    }
     state_ptr->current_frame_stats.render_passes++;
     renderer_pass_state_reset(state_ptr);
     b8 result = state_ptr->plugin.renderpass_begin(&state_ptr->plugin, pass, target);
     if (result) {
         state_ptr->in_renderpass = true;
+        state_ptr->current_target = target;
     }
     return result;
 }
 
 b8 renderer_renderpass_end(RENDERPASS* pass) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    b8 result = state_ptr->plugin.renderpass_end(&state_ptr->plugin, pass);
+    b8 result = true;
+    if (state_ptr->keep_pass_open) {
+        state_ptr->keep_pass_open = false;
+        state_ptr->open_pass = pass;
+    } else {
+        result = state_ptr->plugin.renderpass_end(&state_ptr->plugin, pass);
+    }
     state_ptr->in_renderpass = false;
     renderer_pass_state_reset(state_ptr);
     return result;

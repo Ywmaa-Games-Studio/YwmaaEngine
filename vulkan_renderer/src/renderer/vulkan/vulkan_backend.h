@@ -22,6 +22,7 @@ void vulkan_renderer_scissor_set(RENDERER_PLUGIN* backend, Vector4 rect);
 void vulkan_renderer_scissor_reset(RENDERER_PLUGIN* backend);
 b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_TARGET* target);
 b8 vulkan_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass);
+void vulkan_renderer_renderpass_continue(RENDERER_PLUGIN* plugin, RENDERPASS* open_pass, RENDERPASS* pass, RENDER_TARGET* target);
 
 void vulkan_renderer_texture_create(RENDERER_PLUGIN* backend, const u8* pixels, TEXTURE* texture);
 void vulkan_renderer_texture_destroy(RENDERER_PLUGIN* backend, TEXTURE* texture);

@@ -65,6 +65,14 @@ YAPI RENDER_VIEW* render_view_system_get(const char* name);
 YAPI b8 render_view_system_packet_build(const RENDER_VIEW* view, struct LINEAR_ALLOCATOR* frame_allocator, void* data, struct RENDER_VIEW_PACKET* out_packet);
 
 /**
+ * @brief Does the view's work that can't run inside a renderpass. Call it before render_view_system_on_render,
+ * with the same parameters and while no renderpass is open.
+ *
+ * @return True on success, also if the view has no such work; otherwise false.
+ */
+YAPI b8 render_view_system_on_prepare(const RENDER_VIEW* view, const RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index);
+
+/**
  * @brief Uses the given view and packet to render the contents therein.
  *
  * @param view A pointer to the view to use.

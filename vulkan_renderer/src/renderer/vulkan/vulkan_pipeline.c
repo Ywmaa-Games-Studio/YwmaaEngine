@@ -159,7 +159,7 @@ b8 vulkan_graphics_pipeline_create(VULKAN_CONTEXT* context, const VULKAN_PIPELIN
     pipeline_create_info.pViewportState = &viewport_state;
     pipeline_create_info.pRasterizationState = &rasterizer_create_info;
     pipeline_create_info.pMultisampleState = &multisampling_create_info;
-    pipeline_create_info.pDepthStencilState = (config->shader_flags & SHADER_FLAG_DEPTH_TEST) ? &depth_stencil : 0;
+    pipeline_create_info.pDepthStencilState = (config->shader_flags & SHADER_FLAG_DEPTH_TEST) || config->renderpass->has_depth_attachment ? &depth_stencil : 0;
     pipeline_create_info.pColorBlendState = &color_blend_state_create_info;
     pipeline_create_info.pDynamicState = &dynamic_state_create_info;
     pipeline_create_info.pTessellationState = 0;

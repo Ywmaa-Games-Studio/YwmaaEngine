@@ -33,7 +33,20 @@ STATIC_ASSERT(RENDER_OBJECT_MAX_COUNT <= GPU_CULL_MAX_OBJECTS, "The culling shad
 // Changed objects closer together than this are uploaded as one range.
 #define WORLD_UPLOAD_GAP 16u
 
+/** @brief What on_prepare worked out for on_render of the same frame. */
+typedef struct WORLD_FRAME {
+    b8 ready;
+    b8 gpu_cull;
+    b8 world_mdi;
+    b8 cubes_active;
+    u32 world_command_count;
+    u64 commands_offset;
+    u64 visibility_offset;
+    u64 cube_indirect_offset;
+} WORLD_FRAME;
+
 typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
+    WORLD_FRAME frame;
     SHADER* shader;
     f32 fov;
     f32 near_clip;
@@ -831,9 +844,9 @@ void render_view_world_on_packet_destroy(const struct RENDER_VIEW* self, struct 
     yzero_memory(packet, sizeof(RENDER_VIEW_PACKET));
 }
 
-b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index) {
+b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index) {
     RENDER_VIEW_WORLD_INTERNAL_DATA* data = self->internal_data;
-    u32 shader_id = data->shader->id;
+    data->frame.ready = false;
 
     RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
     const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
@@ -1085,6 +1098,38 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         cubes_active = false;
     }
     //END Lazy 1M-cube stress scene update & culling pass.
+
+    data->frame = (WORLD_FRAME){
+        .ready = true,
+        .gpu_cull = gpu_cull,
+        .world_mdi = world_mdi,
+        .cubes_active = cubes_active,
+        .world_command_count = world_command_count,
+        .commands_offset = commands_offset,
+        .visibility_offset = visibility_offset,
+        .cube_indirect_offset = cube_indirect_offset};
+    return true;
+}
+
+b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index) {
+    RENDER_VIEW_WORLD_INTERNAL_DATA* data = self->internal_data;
+    u32 shader_id = data->shader->id;
+    if (!data->frame.ready) {
+        PRINT_ERROR("render_view_world_on_render needs render_view_world_on_prepare first.");
+        return false;
+    }
+    data->frame.ready = false;
+    const b8 gpu_cull = data->frame.gpu_cull;
+    const b8 world_mdi = data->frame.world_mdi;
+    const b8 cubes_active = data->frame.cubes_active;
+    const u32 world_command_count = data->frame.world_command_count;
+    const u64 commands_offset = data->frame.commands_offset;
+    const u64 visibility_offset = data->frame.visibility_offset;
+    const u64 cube_indirect_offset = data->frame.cube_indirect_offset;
+
+    RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+    const RENDER_OBJECT_LIST* list = packet->objects;
+    u32 object_count = list ? list->count : 0;
 
     for (u32 p = 0; p < self->renderpass_count; ++p) {
         RENDERPASS* pass = &self->passes[p];

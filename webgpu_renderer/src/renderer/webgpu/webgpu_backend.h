@@ -24,6 +24,7 @@ void webgpu_renderer_scissor_set(RENDERER_PLUGIN* plugin, Vector4 rect);
 void webgpu_renderer_scissor_reset(RENDERER_PLUGIN* plugin);
 b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_TARGET* target);
 b8 webgpu_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass);
+void webgpu_renderer_renderpass_continue(RENDERER_PLUGIN* plugin, RENDERPASS* open_pass, RENDERPASS* pass, RENDER_TARGET* target);
 RENDERPASS* webgpu_renderer_renderpass_get(RENDERER_PLUGIN* plugin, const char* name);
 
 void webgpu_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, TEXTURE* texture);

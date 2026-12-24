@@ -940,6 +940,7 @@ b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
         for (u32 i = 0; i < target->attachment_count; ++i) {
             if (target->attachments[i].type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH) {
                 depth_stencil_attachment->view = attachment_views[i];
+                depth_stencil_attachment->depthStoreOp = target->attachments[i].store_operation == RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE ? WGPUStoreOp_Store : WGPUStoreOp_Discard;
                 // depth attachment is only one anyway, so we can break.
                 break;
             }
@@ -977,6 +978,14 @@ b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
     webgpu_pass_state_reset(context);
 
     return true;
+}
+
+void webgpu_renderer_renderpass_continue(RENDERER_PLUGIN* plugin, RENDERPASS* open_pass, RENDERPASS* pass, RENDER_TARGET* target) {
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    WEBGPU_RENDERPASS* open_data = (WEBGPU_RENDERPASS*)open_pass->internal_data;
+    ((WEBGPU_RENDERPASS*)pass->internal_data)->handle = open_data->handle;
+    open_data->handle = 0;
+    webgpu_pass_state_reset(context);
 }
 
 b8 webgpu_renderer_renderpass_end(RENDERER_PLUGIN* plugin, RENDERPASS* pass) {
@@ -1433,6 +1442,7 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     pipeline_config.cull_mode = shader_internal_data->config.cull_mode;
     pipeline_config.is_wireframe = false;
     pipeline_config.shader_flags = shader->flags;
+    pipeline_config.pass_has_depth = shader_internal_data->renderpass->descriptor.depthStencilAttachment != NULL;
     pipeline_config.push_constant_range_count = shader->push_constant_range_count;
     pipeline_config.push_constant_ranges = shader->push_constant_ranges;
 

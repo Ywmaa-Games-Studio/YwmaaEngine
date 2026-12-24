@@ -18,6 +18,7 @@ b8 webgpu_renderer_create(void* out_interface) {
     out_renderer_backend->scissor_reset = webgpu_renderer_scissor_reset;
     out_renderer_backend->renderpass_begin = webgpu_renderer_renderpass_begin;
     out_renderer_backend->renderpass_end = webgpu_renderer_renderpass_end;
+    out_renderer_backend->renderpass_continue = webgpu_renderer_renderpass_continue;
     out_renderer_backend->resized = webgpu_renderer_backend_on_resized;
 
     out_renderer_backend->texture_create = webgpu_renderer_texture_create;

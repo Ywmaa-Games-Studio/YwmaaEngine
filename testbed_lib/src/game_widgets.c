@@ -10,13 +10,15 @@
 
 static void widgets_init(GAME_WIDGETS_STATE* state) {
     state->position = (Vector2){{{480.0f, 40.0f}}};
-    state->size = (Vector2){{{460.0f, 0.0f}}};
+    state->size = (Vector2){{{490.0f, 0.0f}}};  // room for the tabs
     state->second_position = (Vector2){{{620.0f, 200.0f}}};
     state->second_size = (Vector2){{{320.0f, 0.0f}}};
     state->country = 12;
     state->sounds = true;
     state->section_open = true;
     state->progress = 0.35f;
+    state->port = 7777.0f;
+    state->volume = 0.6f;
     state->initialized = true;
 }
 
@@ -181,6 +183,59 @@ static void lists_tab(GAME_WIDGETS_STATE* state) {
     ui_list_end();
 }
 
+// The labels' column is as wide as the widest of them, and the fields take the rest.
+static void form_build(GAME_WIDGETS_STATE* state) {
+    UI_BOX* grid = ui_grid_begin("form", (UI_SIZE[]){UI_FIT(), UI_GROW(1)}, 2);
+    grid->layout.cross_align = UI_ALIGN_CENTER;
+    ui_label("Player");
+    ui_text_input("player", state->player, sizeof(state->player));
+    ui_accessible_name("Player");
+    ui_label("Server address");
+    ui_text_input("server", state->server, sizeof(state->server));
+    ui_accessible_name("Server address");
+    ui_label("Port");
+    ui_number_input("port", &state->port, 1.0f, 65535.0f, 1.0f);
+    ui_accessible_name("Port");
+    ui_label("Volume");
+    ui_slider("volume", &state->volume, 0.0f, 1.0f);
+    ui_accessible_name("Volume");
+    ui_paragraph("This text goes over both columns, and wraps at the width of the form.")->layout.column_span = UI_COLUMN_SPAN_ALL;
+    ui_grid_end();
+}
+
+// As many columns as fit, each at least 96 wide.
+static void gallery_build(void) {
+    static const char* const icons[] = {UI_ICON_HEART, UI_ICON_STAR, UI_ICON_MOON, UI_ICON_SAVE, UI_ICON_FOLDER_OPEN, UI_ICON_INFO, UI_ICON_BLOCKS, UI_ICON_TRASH_2};
+    UI_SIZE column = UI_GROW(1);
+    column.min = 96.0f;
+    UI_BOX* grid = ui_grid_begin("gallery", &column, 1);
+    grid->layout.columns_repeat = true;
+    for (u32 i = 0; i < 11; ++i) {
+        ui_push_id_u64(i);
+        UI_BOX* card = ui_column_begin("card");
+        card->size[UI_AXIS_X] = UI_GROW(1);
+        card->layout.padding = UI_EDGES_ALL(8);
+        card->layout.cross_align = UI_ALIGN_CENTER;
+        card->layout.gap = 2.0f;
+        card->style.background = ui_theme_get()->button;
+        card->style.corner_radius = ui_theme_get()->corner_radius;
+        ui_label(icons[i % (sizeof(icons) / sizeof(icons[0]))])->style.font_size = 26.0f;
+        char text[32];
+        string_format(text, "Picture %u", i + 1);
+        ui_label(text);
+        ui_column_end();
+        ui_pop_id();
+    }
+    ui_grid_end();
+}
+
+static void layout_tab(GAME_WIDGETS_STATE* state) {
+    ui_separator("A form");
+    form_build(state);
+    ui_separator("A gallery: try other widths");
+    gallery_build();
+}
+
 static void second_window(GAME_WIDGETS_STATE* state) {
     UI_WINDOW_CONFIG config = {.position = &state->second_position, .size = &state->second_size, .open = &state->second_open, .is_resizable = true, .min_size = {{{220.0f, 120.0f}}}};
     if (!ui_window_begin_ex("Second window", &config)) return;
@@ -195,12 +250,13 @@ void game_widgets_build(GAME_WIDGETS_STATE* state) {
     second_window(state);
     UI_WINDOW_CONFIG config = {.position = &state->position, .size = &state->size, .open = &state->open, .is_resizable = true, .min_size = {{{300.0f, 160.0f}}}};
     if (!ui_window_begin_ex(WINDOW_TITLE, &config)) return;
-    const char* tabs[] = {"Controls", "Windows", "Menus", "Lists"};
+    const char* tabs[] = {"Controls", "Windows", "Menus", "Lists", "Layout"};
     ui_tabs("widgets_tabs", &state->tab, tabs, sizeof(tabs) / sizeof(tabs[0]));
     if (state->tab == 0) controls_tab(state);
     if (state->tab == 1) windows_tab(state);
     if (state->tab == 2) menus_tab(state);
     if (state->tab == 3) lists_tab(state);
+    if (state->tab == 4) layout_tab(state);
     ui_window_end();
 }
 #endif  // YUI_YWMAA

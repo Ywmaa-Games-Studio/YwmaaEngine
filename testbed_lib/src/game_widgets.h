@@ -28,6 +28,10 @@ typedef struct GAME_WIDGETS_STATE {
     GAME_ASSETS_TABLE_STATE assets;
     f32 message_heights[500];
     //END Lists
+    //START Layout
+    char player[64], server[64];
+    f32 port, volume;
+    //END Layout
 } GAME_WIDGETS_STATE;
 
 void game_widgets_build(GAME_WIDGETS_STATE* state);

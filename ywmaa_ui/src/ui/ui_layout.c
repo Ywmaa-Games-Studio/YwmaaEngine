@@ -68,15 +68,36 @@ static b8 is_scrolling(const UI_BOX* box, E_UI_AXIS axis) {
     return (box->flags & (axis == UI_AXIS_X ? UI_BOX_FLAG_SCROLL_X : UI_BOX_FLAG_SCROLL_Y)) != 0;
 }
 
+b8 ui_layout_is_grid(const UI_BOX* box) {
+    return box->columns && box->column_count > 0;
+}
+
+b8 ui_layout_repeats_columns(const UI_BOX* box) {
+    if (!ui_layout_is_grid(box) || !box->layout.columns_repeat || box->size[UI_AXIS_X].kind == UI_SIZE_FIT) return false;
+    for (u32 i = 0; i < box->column_count; ++i) {
+        const UI_SIZE* column = &box->columns[i];
+        if (column->kind == UI_SIZE_FIT || (column->kind == UI_SIZE_FIXED ? column->value : column->min) < 1.0f) return false;
+    }
+    return true;
+}
+
+u32 ui_layout_column_span(const UI_BOX* box, const UI_BOX* grid) {
+    u32 span = box->layout.column_span;
+    if (span == UI_COLUMN_SPAN_ALL) return span;
+    return span <= 1 ? 1 : (span < grid->column_count ? span : grid->column_count);
+}
+
 b8 ui_layout_can_shrink(const UI_BOX* box, const UI_BOX* parent, E_UI_AXIS axis) {
+    if (parent && ui_layout_is_grid(parent)) return false;
     return box->size[axis].kind == UI_SIZE_FIT && is_scrolling(box, axis) && box->role != UI_ROLE_TEXT_INPUT && !(parent && is_scrolling(parent, axis));
 }
 
 b8 ui_layout_wraps(const UI_BOX* box) {
-    return box->layout.wrap && box->layout.axis == UI_AXIS_X;
+    return box->layout.wrap && box->layout.axis == UI_AXIS_X && !ui_layout_is_grid(box);
 }
 
 b8 ui_layout_is_limited(const UI_BOX* box, const UI_BOX* parent, E_UI_AXIS cross_axis) {
+    if (parent && ui_layout_is_grid(parent)) return box->size[cross_axis].kind == UI_SIZE_FIT && cross_axis == UI_AXIS_X;
     return box->size[cross_axis].kind == UI_SIZE_FIT && !(parent && (is_scrolling(parent, cross_axis) || ui_layout_wraps(parent)));
 }
 
@@ -119,8 +140,193 @@ static f32 line_height(UI_LAYOUT_PASS* pass, const UI_BOX* box) {
 }
 //END Helpers
 
+// A grid fills its rows sideways, whatever its axis.
+static E_UI_AXIS main_axis_get(const UI_BOX* box) {
+    return ui_layout_is_grid(box) ? UI_AXIS_X : box->layout.axis;
+}
+
+// Its children are on lines below each other, each as high as its highest child.
+static b8 has_lines(const UI_BOX* box) {
+    return ui_layout_wraps(box) || ui_layout_is_grid(box);
+}
+
+//START Grid columns
+typedef struct GRID {
+    u32 count;
+    f32 size[UI_GRID_MAX_REPEATED_COLUMNS];
+} GRID;
+
+static const UI_SIZE* grid_column(const UI_BOX* box, u32 column) {
+    return &box->columns[column % box->column_count];
+}
+
+// width < 0: not known yet. Then CSS fills the box's max width, or else its min width, or else has the list once.
+static u32 grid_column_count(const UI_BOX* box, f32 width) {
+    if (!ui_layout_repeats_columns(box)) return box->column_count;
+    b8 fills_min = false;
+    if (width < 0.0f) {
+        const UI_SIZE* size = &box->size[UI_AXIS_X];
+        fills_min = size->max <= 0.0f;
+        width = max_f(0.0f, max_f(size->max, size->min) - inset(box, UI_AXIS_X));
+    }
+    f32 list = box->layout.gap * (f32)box->column_count;
+    for (u32 i = 0; i < box->column_count; ++i) list += box->columns[i].kind == UI_SIZE_FIXED ? box->columns[i].value : box->columns[i].min;
+    f32 times = (width + box->layout.gap + 0.01f) / list;
+    if (fills_min) times += 0.999f;  // the fewest that are at least as wide
+    u32 most = UI_GRID_MAX_REPEATED_COLUMNS / box->column_count;
+    return box->column_count * (times < 1.0f ? 1 : (times > (f32)most ? most : (u32)times));
+}
+
+typedef struct GRID_PLACE {
+    u32 column, span;
+    u32 next;  // the first free column after it
+    b8 starts_row;
+} GRID_PLACE;
+
+static GRID_PLACE grid_place(const UI_BOX* child, const UI_BOX* grid, u32 column_count, u32 column) {
+    u32 span = ui_layout_column_span(child, grid);
+    if (span > column_count) span = column_count;
+    GRID_PLACE place = {.column = column, .span = span};
+    if (column + span > column_count) {
+        place.column = 0;
+        place.starts_row = true;
+    }
+    place.next = place.column + span;
+    return place;
+}
+
+// The size of a weight of 1, so that the columns fill space. A column whose min is more than its share keeps the min.
+static f32 grid_weight_size(const UI_BOX* box, const GRID* grid, u32 first, u32 end, f32 space) {
+    b8 keeps_min[UI_GRID_MAX_REPEATED_COLUMNS] = {0};
+    for (;;) {
+        f32 left = space, weights = 0.0f;
+        for (u32 i = first; i < end; ++i) {
+            const UI_SIZE* column = grid_column(box, i);
+            if (column->kind == UI_SIZE_GROW && !keeps_min[i]) weights += column->value > 0.0f ? column->value : 1.0f;
+            else left -= grid->size[i];
+        }
+        if (weights <= 0.0f) return 0.0f;
+        f32 one = left / max_f(weights, 1.0f);
+        b8 changed = false;
+        for (u32 i = first; i < end; ++i) {
+            const UI_SIZE* column = grid_column(box, i);
+            if (column->kind != UI_SIZE_GROW || keeps_min[i] || one * (column->value > 0.0f ? column->value : 1.0f) >= grid->size[i]) continue;
+            keeps_min[i] = changed = true;
+        }
+        if (!changed) return max_f(one, 0.0f);
+    }
+}
+
+// The widths of the columns, like CSS makes them, from the natural widths of the children. width < 0: as wide as the content wants.
+// Returns the width of all of them.
+static f32 grid_solve(UI_LAYOUT_PASS* pass, const UI_BOX* box, f32 width, GRID* grid) {
+    f32 gap = box->layout.gap;
+    grid->count = grid_column_count(box, width);
+    b8 has_children[UI_GRID_MAX_REPEATED_COLUMNS] = {0};
+    for (u32 i = 0; i < grid->count; ++i) {
+        const UI_SIZE* column = grid_column(box, i);
+        grid->size[i] = max_f(0.0f, column->kind == UI_SIZE_FIXED ? column->value : (column->kind == UI_SIZE_GROW ? column->min : 0.0f));
+    }
+
+    //START FIT columns: first the children in one column, then those over two, and so on
+    u32 next_span = 1;
+    while (next_span) {
+        u32 span = next_span;
+        next_span = 0;
+        f32 added[UI_GRID_MAX_REPEATED_COLUMNS] = {0};
+        b8 touched[UI_GRID_MAX_REPEATED_COLUMNS] = {0};
+        u32 column = 0;
+        for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+            const UI_BOX* child = &pass->boxes[c];
+            if (is_floating(child)) continue;
+            GRID_PLACE place = grid_place(child, box, grid->count, column);
+            column = place.next;
+            if (place.span > span && (!next_span || place.span < next_span)) next_span = place.span;
+            if (place.span != span) continue;
+            f32 missing = child->natural[UI_AXIS_X] - gap * (f32)(span - 1);
+            u32 fit = 0, empty = 0;
+            b8 grows = false;
+            for (u32 i = place.column; i < place.next; ++i) {
+                missing -= grid->size[i];
+                grows |= grid_column(box, i)->kind == UI_SIZE_GROW;
+                if (grid_column(box, i)->kind != UI_SIZE_FIT) continue;
+                fit++;
+                if (!has_children[i]) empty++;
+            }
+            if (grows || !fit) continue;  // a GROW column gives the room
+            // Columns that nothing has given a width yet take it first.
+            for (u32 i = place.column; i < place.next; ++i) {
+                if (grid_column(box, i)->kind != UI_SIZE_FIT) continue;
+                touched[i] = true;
+                if (!empty || !has_children[i]) added[i] = max_f(added[i], missing / (f32)(empty ? empty : fit));
+            }
+        }
+        for (u32 i = 0; i < grid->count; ++i) {
+            grid->size[i] += added[i];
+            has_children[i] |= touched[i];
+        }
+    }
+    //END FIT columns
+
+    //START GROW columns
+    f32 one = 0.0f;
+    if (width >= 0.0f) {
+        one = grid_weight_size(box, grid, 0, grid->count, width - gap * (f32)(grid->count - 1));
+    } else {
+        // Wide enough for every child, and with every min in proportion.
+        for (u32 i = 0; i < grid->count; ++i) {
+            const UI_SIZE* column = grid_column(box, i);
+            if (column->kind == UI_SIZE_GROW) one = max_f(one, grid->size[i] / max_f(column->value > 0.0f ? column->value : 1.0f, 1.0f));
+        }
+        u32 column = 0;
+        for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+            const UI_BOX* child = &pass->boxes[c];
+            if (is_floating(child)) continue;
+            GRID_PLACE place = grid_place(child, box, grid->count, column);
+            column = place.next;
+            one = max_f(one, grid_weight_size(box, grid, place.column, place.next, child->natural[UI_AXIS_X] - gap * (f32)(place.span - 1)));
+        }
+    }
+    f32 total = gap * (f32)(grid->count - 1);
+    for (u32 i = 0; i < grid->count; ++i) {
+        const UI_SIZE* column = grid_column(box, i);
+        if (column->kind == UI_SIZE_GROW) grid->size[i] = max_f(grid->size[i], one * (column->value > 0.0f ? column->value : 1.0f));
+        total += grid->size[i];
+    }
+    //END GROW columns
+    return total;
+}
+
+static f32 grid_natural_width(UI_LAYOUT_PASS* pass, const UI_BOX* box) {
+    GRID grid;
+    return grid_solve(pass, box, -1.0f, &grid);
+}
+
+// Gives the children their widths. Where they start from the grid's start edge is kept in rect.x until position_pass.
+static void grid_grow_widths(UI_LAYOUT_PASS* pass, UI_BOX* box, f32 content) {
+    GRID grid;
+    box->content_size[UI_AXIS_X] = grid_solve(pass, box, content, &grid);
+    u32 column = 0;
+    for (u32 c = box->first_child; c != UI_INDEX_NONE; c = pass->boxes[c].next_sibling) {
+        UI_BOX* child = &pass->boxes[c];
+        if (is_floating(child)) continue;
+        GRID_PLACE place = grid_place(child, box, grid.count, column);
+        column = place.next;
+        f32 start = 0.0f, cell = box->layout.gap * (f32)(place.span - 1);
+        for (u32 i = 0; i < place.column; ++i) start += grid.size[i] + box->layout.gap;
+        for (u32 i = place.column; i < place.next; ++i) cell += grid.size[i];
+        const UI_SIZE* size = &child->size[UI_AXIS_X];
+        f32 width = child->natural[UI_AXIS_X];
+        if (size->kind == UI_SIZE_GROW) width = clamp_size(cell, size);
+        if (size->kind == UI_SIZE_FIT) width = clamp_size(min_f(width, cell), size);
+        child->size_final[UI_AXIS_X] = width;
+        child->rect.x = start + align_offset(box->layout.main_align, cell - width);
+    }
+}
+//END Grid columns
+
 //START Lines
-// The children from first up to end, without end. A box that doesn't wrap has one line with all of them.
+// The children from first up to end, without end. A box without lines (has_lines) has one with all of them.
 typedef struct LINE {
     u32 first, end;
     u32 flow_count;  // without floating children
@@ -130,6 +336,19 @@ typedef struct LINE {
 // after the row's width is known finds the same lines.
 static LINE line_get(UI_LAYOUT_PASS* pass, const UI_BOX* box, u32 first) {
     LINE line = {.first = first};
+    if (ui_layout_is_grid(box)) {
+        u32 columns = grid_column_count(box, max_f(0.0f, box->size_final[UI_AXIS_X] - inset(box, UI_AXIS_X)));
+        u32 column = 0;
+        for (line.end = first; line.end != UI_INDEX_NONE; line.end = pass->boxes[line.end].next_sibling) {
+            const UI_BOX* child = &pass->boxes[line.end];
+            if (is_floating(child)) continue;
+            GRID_PLACE place = grid_place(child, box, columns, column);
+            if (place.starts_row) break;
+            column = place.next;
+            line.flow_count++;
+        }
+        return line;
+    }
     b8 wraps = ui_layout_wraps(box);
     b8 grow_as_fit = box->size[UI_AXIS_X].kind == UI_SIZE_FIT;
     f32 width = max_f(0.0f, box->size_final[UI_AXIS_X] - inset(box, UI_AXIS_X));
@@ -156,7 +375,7 @@ static f32 line_gap(const UI_BOX* box) {
     return box->layout.line_gap > 0.0f ? box->layout.line_gap : box->layout.gap;
 }
 
-// The height of a line of a wrapping row: its highest child.
+// The height of a line of a wrapping row or a grid: its highest child.
 static f32 line_natural_height(UI_LAYOUT_PASS* pass, const LINE* line) {
     f32 height = 0.0f;
     for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
@@ -169,7 +388,7 @@ static f32 line_natural_height(UI_LAYOUT_PASS* pass, const LINE* line) {
 //START Passes 1 and 4: natural sizes, bottom-up
 static void natural_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
     UI_BOX* box = &pass->boxes[index];
-    b8 is_main = box->layout.axis == axis;
+    b8 is_main = main_axis_get(box) == axis;
 
     f32 content = 0.0f;
     u32 flow_count = 0;
@@ -185,7 +404,8 @@ static void natural_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
     if (is_main && flow_count > 1) {
         content += box->layout.gap * (f32)(flow_count - 1);
     }
-    if (axis == UI_AXIS_Y && flow_count > 0 && ui_layout_wraps(box)) {
+    if (axis == UI_AXIS_X && ui_layout_is_grid(box)) content = grid_natural_width(pass, box);
+    if (axis == UI_AXIS_Y && flow_count > 0 && has_lines(box)) {
         content = 0.0f;
         for (LINE line = line_get(pass, box, box->first_child); line.flow_count; line = line_get(pass, box, line.end)) {
             content += line_natural_height(pass, &line) + (line.first == box->first_child ? 0.0f : line_gap(box));
@@ -321,12 +541,14 @@ static void grow_pass(UI_LAYOUT_PASS* pass, u32 index, E_UI_AXIS axis) {
     UI_BOX* box = &pass->boxes[index];
     f32 content = max_f(0.0f, box->size_final[axis] - inset(box, axis));
 
-    if (box->layout.axis == axis) {
+    if (axis == UI_AXIS_X && ui_layout_is_grid(box)) {
+        grid_grow_widths(pass, box, content);
+    } else if (main_axis_get(box) == axis) {
         b8 grow_as_fit = box->size[axis].kind == UI_SIZE_FIT;
         LINE line = line_get(pass, box, box->first_child);
         for (; line.flow_count; line = line_get(pass, box, line.end)) grow_line(pass, box, &line, axis, content, grow_as_fit);
-    } else if (ui_layout_wraps(box)) {
-        // Like CSS, each line is as high as its highest child, and nothing is limited to the row's height.
+    } else if (has_lines(box)) {
+        // Like CSS, each line is as high as its highest child, and nothing is limited to the box's height.
         for (LINE line = line_get(pass, box, box->first_child); line.flow_count; line = line_get(pass, box, line.end)) {
             f32 height = line_natural_height(pass, &line);
             for (u32 c = line.first; c != line.end; c = pass->boxes[c].next_sibling) {
@@ -438,7 +660,7 @@ static f32 line_main_size(UI_LAYOUT_PASS* pass, const UI_BOX* box, const LINE* l
 }
 
 static f32 line_cross_size(UI_LAYOUT_PASS* pass, const UI_BOX* box, const LINE* line) {
-    E_UI_AXIS cross = box->layout.axis == UI_AXIS_X ? UI_AXIS_Y : UI_AXIS_X;
+    E_UI_AXIS cross = main_axis_get(box) == UI_AXIS_X ? UI_AXIS_Y : UI_AXIS_X;
     f32 size = 0.0f;
     for (u32 c = line->first; c != line->end; c = pass->boxes[c].next_sibling) {
         if (!is_floating(&pass->boxes[c])) size = max_f(size, pass->boxes[c].size_final[cross]);
@@ -452,7 +674,7 @@ static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
     box->rect.w = box->size_final[UI_AXIS_X];
     box->rect.h = box->size_final[UI_AXIS_Y];
 
-    E_UI_AXIS main_axis = box->layout.axis;
+    E_UI_AXIS main_axis = main_axis_get(box);
     E_UI_AXIS cross_axis = main_axis == UI_AXIS_X ? UI_AXIS_Y : UI_AXIS_X;
     f32 available[2] = {
         max_f(0.0f, box->rect.w - inset(box, UI_AXIS_X)),
@@ -463,14 +685,14 @@ static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
     f32 content_top = box->rect.y + inset_start(box, UI_AXIS_Y);
 
     //START Content extent and scroll range
-    b8 wraps = ui_layout_wraps(box);
+    b8 is_grid = ui_layout_is_grid(box);
     f32 widest_main = 0.0f;
     f32 total_cross = 0.0f;
     for (LINE line = line_get(pass, box, box->first_child); line.flow_count; line = line_get(pass, box, line.end)) {
         widest_main = max_f(widest_main, line_main_size(pass, box, &line));
         total_cross += line_cross_size(pass, box, &line) + (line.first == box->first_child ? 0.0f : line_gap(box));
     }
-    box->content_size[main_axis] = widest_main;
+    if (!is_grid) box->content_size[main_axis] = widest_main;  // a grid has it from grid_grow_widths
     box->content_size[cross_axis] = total_cross;
     if (is_text_input(box) && (box->flags & UI_BOX_FLAG_MULTILINE)) box->content_size[UI_AXIS_Y] = box->text_height;
 
@@ -493,15 +715,15 @@ static void position_pass(UI_LAYOUT_PASS* pass, u32 index, b8 parent_rtl) {
     f32 line_start = 0.0f;
     for (LINE line = line_get(pass, box, box->first_child); line.flow_count; line = line_get(pass, box, line.end)) {
         f32 cursor = align_offset(box->layout.main_align, available[main_axis] - line_main_size(pass, box, &line));
-        // A box that doesn't wrap has one line, as high as the box.
-        f32 line_cross = wraps ? line_cross_size(pass, box, &line) : available[cross_axis];
+        // A box without lines has one, as high as the box.
+        f32 line_cross = has_lines(box) ? line_cross_size(pass, box, &line) : available[cross_axis];
         for (u32 c = line.first; c != line.end; c = pass->boxes[c].next_sibling) {
             UI_BOX* child = &pass->boxes[c];
             if (is_floating(child)) {
                 continue;
             }
             f32 logical[2];
-            logical[main_axis] = cursor;
+            logical[main_axis] = is_grid ? child->rect.x : cursor;
             // Like in CSS, a GROW child that stops at its max height stays at the top.
             E_UI_ALIGN align = cross_axis == UI_AXIS_Y && child->size[UI_AXIS_Y].kind == UI_SIZE_GROW ? UI_ALIGN_START : box->layout.cross_align;
             logical[cross_axis] = line_start + align_offset(align, line_cross - child->size_final[cross_axis]);

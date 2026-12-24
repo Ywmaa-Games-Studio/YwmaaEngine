@@ -168,13 +168,23 @@ typedef struct UI_EDGES {
 
 #define UI_EDGES_ALL(n) ((UI_EDGES){(f32)(n), (f32)(n), (f32)(n), (f32)(n)})
 
+//START Grid
+#define UI_GRID_MAX_COLUMNS 16          // that can be listed
+#define UI_GRID_MAX_REPEATED_COLUMNS 64  // that a repeated list can reach
+#define UI_COLUMN_SPAN_ALL 0xFFFFFFFFu   // a row of its own
+//END Grid
+
 typedef struct UI_LAYOUT {
     E_UI_AXIS axis;  // direction children flow in
     f32 gap;
     u32 wrap;      // UI_AXIS_X, not 0: children that don't fit continue on the next line (flex-wrap)
-    f32 line_gap;  // between those lines. 0: like gap
+    f32 line_gap;  // between those lines, and between the rows of a grid. 0: like gap
+    // A grid (UI_BOX.columns), not 0: its columns are repeated as often as they fit. For that each has to be FIXED,
+    // or GROW with a min, and the grid must not be FIT wide.
+    u32 columns_repeat;
+    u32 column_span;  // a child of a grid: how many columns it takes, at most those listed, or UI_COLUMN_SPAN_ALL. 0: one
     UI_EDGES padding;
-    E_UI_ALIGN main_align;   // justify-content
+    E_UI_ALIGN main_align;   // justify-content; in a grid justify-items, for children narrower than their columns
     E_UI_ALIGN cross_align;  // align-items, for children that are not GROW on the cross axis
     E_UI_DIRECTION direction;
     // UI_BOX_FLAG_FLOATING
@@ -233,6 +243,10 @@ typedef struct UI_BOX {
     u32 text_length;   // bytes
     const UI_TEXT_RUN* runs;  // frame memory
     u32 run_count;
+    // Not 0: a grid. Children fill its rows from the start, and axis doesn't matter. FIXED columns are value wide,
+    // FIT ones as wide as their widest child, and GROW ones share the rest by weight, with a min but no max.
+    const UI_SIZE* columns;  // frame memory; see ui_box_columns_set
+    u32 column_count;
     const char* label;  // the full label the ID came from, frame memory (debug/logging)
     const char* tooltip;  // optional tooltip text, frame memory
     const char* aria_label;  // what a screen reader calls it, if that isn't its text; valid this frame only
@@ -248,7 +262,7 @@ typedef struct UI_BOX {
     f32 natural[2];      // content-based size, padding and border included
     f32 size_final[2];   // resolved size
     f32 text_height;     // text wrapped at its final width
-    f32 content_size[2]; // extent of the children (main axis sum, cross axis max), for scrolling
+    f32 content_size[2]; // extent of the children (main axis sum, cross axis max; for a grid all columns and rows), for scrolling
     b8 grow_frozen;      // GROW distribution: size settled at a min/max
     //END Layout scratch
 

@@ -18,8 +18,18 @@ YAPI UI_TEXT_DESC ui_box_text_desc(const UI_BOX* box);
  */
 YAPI void ui_layout_compute(UI_BOX* boxes, u32 root, PFN_ui_measure_text measure_text, void* measure_user_data);
 
-// A FIT box gets no bigger than its parent on the parent's cross axis, unless the parent scrolls or wraps. parent may be 0: the window. Used by both backends.
+// A FIT box gets no bigger than its parent on the parent's cross axis, unless the parent scrolls or wraps. In a grid
+// it is limited to the width of its columns. parent may be 0: the window. Used by both backends.
 b8 ui_layout_is_limited(const UI_BOX* box, const UI_BOX* parent, E_UI_AXIS cross_axis);
+
+// A box with columns. Used by both backends.
+b8 ui_layout_is_grid(const UI_BOX* box);
+
+// The columns of a grid are repeated as often as they fit. Used by both backends.
+b8 ui_layout_repeats_columns(const UI_BOX* box);
+
+// How many columns a child of a grid takes, or UI_COLUMN_SPAN_ALL. Used by both backends.
+u32 ui_layout_column_span(const UI_BOX* box, const UI_BOX* grid);
 
 // A row that continues on the next line. Used by both backends.
 b8 ui_layout_wraps(const UI_BOX* box);

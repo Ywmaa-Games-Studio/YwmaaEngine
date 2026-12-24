@@ -217,10 +217,11 @@ UI_BOX* ui_spinner(const char* label, f32 size) {
     return box;
 }
 
-static void separator_line(b8 upright) {
+static void separator_line(b8 upright, b8 whole_grid_row) {
     const UI_THEME* theme = ui_theme_get();
     UI_BOX* line = ui_box_make(0, 0);
     line->aria = UI_ARIA_SEPARATOR;
+    if (whole_grid_row) line->layout.column_span = UI_COLUMN_SPAN_ALL;
     line->size[UI_AXIS_X] = upright ? UI_FIXED(1.0f) : UI_GROW(1);
     line->size[UI_AXIS_Y] = upright ? UI_GROW(1) : UI_FIXED(1.0f);
     line->style.background = ui_color_fade(theme->text_muted, 0.4f);
@@ -229,13 +230,14 @@ static void separator_line(b8 upright) {
 void ui_separator(const char* text) {
     const UI_THEME* theme = ui_theme_get();
     const UI_BOX* parent = ui_box_parent();
-    if (parent && parent->layout.axis == UI_AXIS_X) {
-        separator_line(true);
+    b8 in_grid = parent && parent->column_count;
+    if (parent && parent->layout.axis == UI_AXIS_X && !in_grid) {
+        separator_line(true, false);
         return;
     }
     u32 length = text ? ui_label_display_length(text) : 0;
     if (!length) {
-        separator_line(false);
+        separator_line(false, in_grid);
         return;
     }
     UI_BOX* row = ui_box_begin(0, 0);
@@ -243,9 +245,10 @@ void ui_separator(const char* text) {
     row->layout.axis = UI_AXIS_X;
     row->layout.cross_align = UI_ALIGN_CENTER;
     row->layout.gap = theme->gap;
+    if (in_grid) row->layout.column_span = UI_COLUMN_SPAN_ALL;
     row->size[UI_AXIS_X] = UI_GROW(1);
     ui_part_text(text, length, theme->text_muted, theme->font_size * 0.88f);
-    separator_line(false);
+    separator_line(false, false);
     ui_box_end();
 }
 

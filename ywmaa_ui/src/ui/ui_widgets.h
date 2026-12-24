@@ -75,6 +75,11 @@ YAPI UI_BOX* ui_column_begin(const char* label);
 YAPI void ui_column_end(void);
 YAPI UI_BOX* ui_row_begin(const char* label);
 YAPI void ui_row_end(void);
+// Children in rows of these columns, as wide as the parent. A form: columns {UI_FIT(), UI_GROW(1)}, then a label and a
+// field per row. A gallery: one GROW column with a min, and layout.columns_repeat = true on the box.
+// layout.column_span on a child makes it wider.
+YAPI UI_BOX* ui_grid_begin(const char* label, const UI_SIZE* columns, u32 column_count);
+YAPI void ui_grid_end(void);
 //END Containers
 
 //START Content

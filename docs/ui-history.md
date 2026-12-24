@@ -148,6 +148,11 @@ Checked on a Quest 3S, by the owner:
   - **New check:** a page of 400 random layouts, 6,590 boxes, compares the engine's rectangles with a browser's (UISystem.md, "Building and checking"). 395 are the same, within 0.6 units.
   - **Found with it, and fixed:** the two backends differed in 145 of the 400. In HTML, `FIXED` boxes grew with their content, `FIT` boxes weren't limited to the available space, and `GROW` boxes with a max width weren't aligned. In the engine, `GROW` boxes ignored their padding when sharing the space, so boxes with different padding now get slightly different widths.
   - Unit tests: `ui_layout_wrap_row`, `ui_layout_wrap_grow` and `ui_layout_wrap_rtl_and_align` in `ui_layout_tests.c`, and `ui_html_css`.
+- [x] **13.2 Grid:** `ui_grid_begin`, with fixed, fitting and weighted columns, columns repeated as often as they fit, and children over several columns. How it works: UISystem.md, section 4. The testbed's Widgets window has a Layout tab with a form and a gallery.
+  - **Checked:** labels and fields line up, and the gallery goes from 2 to 4 to 7 columns with the window's width, on Vulkan, WebGPU and in HTML (Brave), also after a rebuild and a swap. All builds pass. Not run on a phone or in XR.
+  - **Against a browser:** 400 more random layouts, with grids. 397 are the same, and the other three have a box narrower than its own padding, a known difference. It found one mistake: when a grid with a min or max width is measured inside a `FIT` parent, CSS repeats its columns to fill that width.
+  - A separator in a grid takes a whole row.
+  - Unit tests: `ui_layout_grid_form`, `ui_layout_grid_columns`, `ui_layout_grid_repeat` and `ui_layout_grid_rtl_and_align` in `ui_layout_tests.c`, and `ui_html_css`.
 
 ## The original problem list
 

@@ -12,7 +12,8 @@
 #include <ui/ui_core.h>
 #include <ui/ui_html.h>
 
-#define SCENE_COUNT 400
+#define SCENE_COUNT 800
+#define FIRST_GRID_SCENE 400  // the scenes before it have no grids
 
 //START Text: 10 units per character, 20 per line. The page gives its font the same sizes.
 static Vector2 measure_text(void* user_data, const UI_TEXT_DESC* desc, f32 max_width) {
@@ -50,9 +51,16 @@ static UI_SIZE random_grow(void) {
     return size;
 }
 
-static void random_leaf(b8 can_grow_x, b8 can_grow_y) {
+static b8 g_has_grids;
+
+static void random_column_span(UI_BOX* box) {
+    if (random_below(4) == 0) box->layout.column_span = random_below(4) == 0 ? UI_COLUMN_SPAN_ALL : 2 + random_below(3);
+}
+
+static void random_leaf(b8 can_grow_x, b8 can_grow_y, b8 in_grid) {
     static const char* const texts[] = {"OK", "Cancel", "Save as", "a bb ccc dd e", "Open a folder", "x"};
     UI_BOX* box = ui_box_make(0, 0);
+    if (in_grid) random_column_span(box);
     u32 kind = random_below(4);
     if (kind == 0) {
         box->size[UI_AXIS_X] = UI_FIXED(10 + random_below(12) * 10);
@@ -64,9 +72,27 @@ static void random_leaf(b8 can_grow_x, b8 can_grow_y) {
     if (can_grow_y && random_below(4) == 0) box->size[UI_AXIS_Y] = UI_GROW(1);
 }
 
-static void random_container(u32 depth, b8 can_grow_x, u32 wrap) {
+// Any kinds of columns, or a list that is repeated.
+static void random_grid(UI_BOX* box) {
+    UI_SIZE columns[4];
+    u32 count = 1 + random_below(4);
+    b8 repeats = random_below(3) == 0;
+    if (repeats) count = 1 + random_below(2);
+    for (u32 i = 0; i < count; ++i) {
+        u32 kind = random_below(repeats ? 2 : 3);
+        columns[i] = kind == 0 ? UI_FIXED(20 + random_below(12) * 10) : (kind == 1 ? UI_GROW(1 + random_below(3)) : UI_FIT());
+        if (kind == 1 && (repeats || random_below(2))) columns[i].min = (f32)(20 + random_below(8) * 20);
+    }
+    ui_box_columns_set(box, columns, count);
+    box->layout.columns_repeat = repeats;
+}
+
+static void random_container(u32 depth, b8 can_grow_x, u32 wrap, b8 in_grid) {
     UI_BOX* box = ui_box_begin(0, 0);
     b8 is_row = depth == 0 || random_below(3) != 0;
+    b8 is_grid = g_has_grids && (depth == 0 || random_below(2));
+    if (is_grid) random_grid(box);
+    if (in_grid) random_column_span(box);
     box->layout.axis = is_row ? UI_AXIS_X : UI_AXIS_Y;
     box->layout.wrap = wrap;
     box->layout.gap = (f32)(random_below(4) * 5);
@@ -84,11 +110,11 @@ static void random_container(u32 depth, b8 can_grow_x, u32 wrap) {
     if (is_row && random_below(4) == 0) box->size[UI_AXIS_Y] = UI_FIXED(150);
     u32 count = 1 + random_below(8);
     for (u32 i = 0; i < count; ++i) {
-        b8 child_grows = !is_row || !fits_x;
+        b8 child_grows = !is_row || !fits_x || is_grid;
         if (depth < 2 && random_below(4) == 0) {
-            random_container(depth + 1, child_grows, random_below(3) != 0);
+            random_container(depth + 1, child_grows, random_below(3) != 0, is_grid);
         } else {
-            random_leaf(child_grows, is_row);
+            random_leaf(child_grows, is_row || is_grid, is_grid);
         }
     }
     ui_box_end();
@@ -97,7 +123,7 @@ static void random_container(u32 depth, b8 can_grow_x, u32 wrap) {
 
 static void box_write(FILE* file, const UI_CONTEXT* context, u32 index, u32 parent, UI_RECT origin) {
     const UI_BOX* box = &context->boxes[index];
-    char css[1024];
+    char css[1536];
     ui_html_css_build(box, parent ? &context->boxes[parent] : 0, css, sizeof(css));
     fprintf(file, "<div class=\"ui-box\" style=\"%s\" data-rect=\"%.3f %.3f %.3f %.3f\">", css, box->rect.x - origin.x, box->rect.y - origin.y, box->rect.w, box->rect.h);
     if (box->text_length) fprintf(file, "%.*s", (int)box->text_length, box->text);
@@ -147,7 +173,8 @@ u8 ui_browser_page() {
     for (u32 scene = 0; scene < SCENE_COUNT; ++scene) {
         g_random = scene * 7919u + 1u;
         ui_begin_frame(800, 600);
-        random_container(0, true, random_below(4) != 0);
+        g_has_grids = scene >= FIRST_GRID_SCENE;
+        random_container(0, true, random_below(4) != 0, false);
         ui_end_frame();
         u32 root = context.boxes[context.root].first_child;
         fprintf(file, "<div class=\"scene\">");

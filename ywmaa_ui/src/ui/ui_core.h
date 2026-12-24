@@ -399,6 +399,8 @@ YAPI UI_BOX* ui_box_make(const char* label, u32 flags);
 YAPI void ui_box_text_set(UI_BOX* box, const char* text);
 // The same for the first length bytes of text.
 YAPI void ui_box_text_set_n(UI_BOX* box, const char* text, u32 length);
+// Makes the box a grid with these columns, at most UI_GRID_MAX_COLUMNS. They are copied.
+YAPI void ui_box_columns_set(UI_BOX* box, const UI_SIZE* columns, u32 count);
 // Zeroed memory for this frame, aligned for any type. 0 if there is no room.
 YAPI void* ui_frame_allocate(u64 size);
 // Seconds until the UI looks different without any input: 0 while something animates, the time to the

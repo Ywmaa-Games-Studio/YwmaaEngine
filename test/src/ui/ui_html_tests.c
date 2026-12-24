@@ -258,6 +258,29 @@ u8 ui_html_css() {
     ui_html_css_build(&wrapping, &parent, css, sizeof(css));
     expect_to_be_true(strstr(css, "wrap") == 0);
 
+    // Grids, and what their children take.
+    UI_SIZE columns[3] = {UI_FIT(), UI_FIXED(40), UI_GROW(2)};
+    columns[2].min = 50.0f;
+    UI_BOX grid = {.columns = columns, .column_count = 3, .layout = {.gap = 8.0f, .line_gap = 4.0f, .main_align = UI_ALIGN_CENTER}};
+    grid.size[UI_AXIS_X] = UI_GROW(1);
+    ui_html_css_build(&grid, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "display:grid;grid-template-columns:max-content 40px minmax(50px,2fr);") != 0);
+    expect_to_be_true(strstr(css, "gap:8px;row-gap:4px;justify-items:center;align-items:flex-start;") != 0);
+    grid.layout.columns_repeat = true;  // not with a FIT column
+    ui_html_css_build(&grid, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "repeat") == 0);
+    UI_BOX field = {.layout = {.column_span = 7}};
+    field.size[UI_AXIS_X] = UI_GROW(1);
+    ui_html_css_build(&field, &grid, css, sizeof(css));
+    expect_to_be_true(strstr(css, "grid-column:span 3;width:100%;") != 0);
+    field.layout.column_span = UI_COLUMN_SPAN_ALL;
+    ui_html_css_build(&field, &grid, css, sizeof(css));
+    expect_to_be_true(strstr(css, "grid-column:1/-1;") != 0);
+    grid.columns = &columns[2];
+    grid.column_count = 1;
+    ui_html_css_build(&grid, &parent, css, sizeof(css));
+    expect_to_be_true(strstr(css, "grid-template-columns:repeat(auto-fill,minmax(50px,2fr));") != 0);
+
     // A FIT box that scrolls shrinks when its parent has no room, but not inside a parent that scrolls.
     UI_BOX column = {0};
     column.layout.axis = UI_AXIS_Y;

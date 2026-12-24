@@ -360,6 +360,145 @@ u8 ui_layout_wrap_rtl_and_align() {
 }
 //END Wrapping rows
 
+//START Grids
+static UI_BOX* grid_begin(f32 width, const UI_SIZE* columns, u32 count) {
+    UI_BOX* grid = ui_box_begin("grid", 0);
+    grid->size[UI_AXIS_X] = width > 0.0f ? UI_FIXED(width) : UI_FIT();
+    ui_box_columns_set(grid, columns, count);
+    return grid;
+}
+
+static UI_BOX* cell(const char* label, UI_SIZE width, f32 height) {
+    UI_BOX* box = leaf(label, width);
+    box->size[UI_AXIS_Y] = UI_FIXED(height);
+    return box;
+}
+
+u8 ui_layout_grid_form() {
+    test_ui_begin(0);
+    ui_begin_frame(800, 600);
+    // The labels' column is as wide as the widest, the fields share what is left.
+    UI_BOX* grid = grid_begin(300, (UI_SIZE[]){UI_FIT(), UI_GROW(1)}, 2);
+    grid->layout.gap = 10;
+    grid->layout.line_gap = 4;
+    grid->layout.cross_align = UI_ALIGN_CENTER;
+    UI_BOX* name = leaf("name", UI_FIT());
+    ui_box_text_set(name, "Name");
+    UI_BOX* name_field = cell("name_field", UI_GROW(1), 40);
+    UI_BOX* address = leaf("address", UI_FIT());
+    ui_box_text_set(address, "Address");
+    UI_BOX* address_field = cell("address_field", UI_GROW(1), 30);
+    UI_BOX* note = leaf("note", UI_GROW(1));
+    note->layout.column_span = UI_COLUMN_SPAN_ALL;
+    ui_box_text_set(note, "aaaaaaaaaa bbbbbbbbbb cccccccccc");  // two lines
+    UI_BOX* last = cell("last", UI_FIXED(5), 5);
+    ui_box_end();
+    ui_end_frame();
+
+    expect_float_to_be(0.0f, name->rect.x);
+    expect_float_to_be(10.0f, name->rect.y);
+    expect_float_to_be(40.0f, name->rect.w);
+    expect_float_to_be(80.0f, name_field->rect.x);
+    expect_float_to_be(220.0f, name_field->rect.w);
+    expect_float_to_be(80.0f, address_field->rect.x);
+    expect_float_to_be(44.0f, address_field->rect.y);
+    expect_float_to_be(0.0f, note->rect.x);
+    expect_float_to_be(78.0f, note->rect.y);
+    expect_float_to_be(300.0f, note->rect.w);
+    expect_float_to_be(40.0f, note->rect.h);
+    expect_float_to_be(122.0f, last->rect.y);
+    expect_float_to_be(127.0f, grid->rect.h);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_layout_grid_columns() {
+    test_ui_begin(0);
+    // 50 fixed; weights 1 and 2 share 300, but the first keeps its min of 120.
+    ui_begin_frame(800, 600);
+    UI_SIZE small = UI_GROW(1);
+    small.min = 120;
+    grid_begin(350, (UI_SIZE[]){UI_FIXED(50), small, UI_GROW(2)}, 3);
+    UI_BOX* a = cell("a", UI_GROW(1), 10);
+    UI_BOX* b = cell("b", UI_GROW(1), 10);
+    UI_BOX* c = cell("c", UI_GROW(1), 10);
+    ui_box_end();
+    ui_end_frame();
+    expect_float_to_be(50.0f, a->rect.w);
+    expect_float_to_be(120.0f, b->rect.w);
+    expect_float_to_be(170.0f, c->rect.x);
+    expect_float_to_be(180.0f, c->rect.w);
+
+    // A child over two FIT columns widens both by the same. One over too many takes those there are.
+    ui_begin_frame(800, 600);
+    UI_BOX* grid = grid_begin(0, (UI_SIZE[]){UI_FIT(), UI_FIT()}, 2);
+    grid->layout.gap = 10;
+    a = cell("a", UI_FIXED(30), 10);
+    b = cell("b", UI_FIXED(50), 10);
+    c = cell("c", UI_FIXED(130), 10);
+    c->layout.column_span = 9;
+    ui_box_end();
+    ui_end_frame();
+    expect_float_to_be(60.0f, b->rect.x);  // 30 and 50 become 50 and 70
+    expect_float_to_be(0.0f, c->rect.x);
+    expect_float_to_be(20.0f, c->rect.y);
+    expect_float_to_be(130.0f, grid->rect.w);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_layout_grid_repeat() {
+    test_ui_begin(0);
+    const f32 widths[3] = {320, 319, 60};  // three cards of 100 fit, then two, and one always stays
+    const u32 columns[3] = {3, 2, 1};
+    for (u32 i = 0; i < 3; ++i) {
+        ui_begin_frame(800, 600);
+        UI_SIZE column = UI_GROW(1);
+        column.min = 100;
+        UI_BOX* grid = grid_begin(widths[i], &column, 1);
+        grid->layout.gap = 10;
+        grid->layout.columns_repeat = true;
+        UI_BOX* cards[5];
+        for (u32 n = 0; n < 5; ++n) {
+            ui_push_id_u64(n);
+            cards[n] = cell("card", UI_GROW(1), 20);
+            ui_pop_id();
+        }
+        ui_box_end();
+        ui_end_frame();
+        u32 rows = (5 + columns[i] - 1) / columns[i];
+        expect_float_to_be((f32)rows * 30.0f - 10.0f, grid->rect.h);
+        expect_float_to_be(30.0f, cards[columns[i]]->rect.y);
+        expect_float_to_be(0.0f, cards[columns[i]]->rect.x);
+        expect_float_to_be(i == 1 ? 154.5f : 100.0f, cards[0]->rect.w);
+    }
+    test_ui_end();
+    return true;
+}
+
+u8 ui_layout_grid_rtl_and_align() {
+    test_ui_begin(0);
+    ui_begin_frame(800, 600);
+    UI_BOX* grid = grid_begin(200, (UI_SIZE[]){UI_FIXED(80), UI_GROW(1)}, 2);
+    grid->layout.direction = UI_DIRECTION_RTL;
+    grid->layout.main_align = UI_ALIGN_END;
+    UI_BOX* a = cell("a", UI_FIXED(30), 10);
+    UI_BOX* floating = ui_box_make("floating", UI_BOX_FLAG_FLOATING);  // takes no cell
+    floating->size[UI_AXIS_X] = UI_FIXED(10);
+    UI_BOX* b = leaf("b", UI_FIT());
+    ui_box_text_set(b, "aaaaaaa bbbbbbb");  // wraps in its 120
+    ui_box_end();
+    ui_end_frame();
+    expect_float_to_be(120.0f, a->rect.x);  // the end is at the left
+    expect_float_to_be(0.0f, b->rect.x);
+    expect_float_to_be(120.0f, b->rect.w);
+    expect_float_to_be(40.0f, b->rect.h);
+    expect_float_to_be(40.0f, grid->rect.h);
+    test_ui_end();
+    return true;
+}
+//END Grids
+
 static UI_BOX* build_scroll_list(void) {
     ui_begin_frame(800, 600);
     UI_BOX* list = ui_box_begin("list", UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP);
@@ -1840,6 +1979,10 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_layout_wrap_row, "UI layout: wrapping rows");
     test_manager_register_test(ui_layout_wrap_grow, "UI layout: grow, min/max and text in wrapping rows");
     test_manager_register_test(ui_layout_wrap_rtl_and_align, "UI layout: wrapping rows right to left, aligned and scrolled");
+    test_manager_register_test(ui_layout_grid_form, "UI layout: grid as a form with labels and fields");
+    test_manager_register_test(ui_layout_grid_columns, "UI layout: grid column widths, and children over several");
+    test_manager_register_test(ui_layout_grid_repeat, "UI layout: grid repeats columns as often as they fit");
+    test_manager_register_test(ui_layout_grid_rtl_and_align, "UI layout: grid right to left, aligned, with a floating child");
     test_manager_register_test(ui_layout_scroll, "UI layout: scrolling");
     test_manager_register_test(ui_core_duplicate_ids, "UI core: duplicate IDs");
     test_manager_register_test(ui_core_state_survives_reorder, "UI core: state survives a reorder");

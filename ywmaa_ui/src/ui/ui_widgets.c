@@ -151,6 +151,18 @@ UI_BOX* ui_row_begin(const char* label) {
 }
 
 void ui_row_end(void) { ui_box_end(); }
+
+UI_BOX* ui_grid_begin(const char* label, const UI_SIZE* columns, u32 column_count) {
+    theme_ensure();
+    UI_BOX* box = ui_box_begin(label, 0);
+    if (!box) return 0;
+    ui_box_columns_set(box, columns, column_count);
+    box->layout.gap = g_theme.gap;
+    box->size[UI_AXIS_X] = UI_GROW(1);
+    return box;
+}
+
+void ui_grid_end(void) { ui_box_end(); }
 //END Containers
 
 //START Content

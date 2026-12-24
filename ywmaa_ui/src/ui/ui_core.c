@@ -346,6 +346,18 @@ void ui_box_text_set_n(UI_BOX* box, const char* text, u32 length) {
     box->text = frame_string_copy_n(context, text, length, &box->text_length);
 }
 
+void ui_box_columns_set(UI_BOX* box, const UI_SIZE* columns, u32 count) {
+    if (!g_ui_context || !box) return;
+    if (count > UI_GRID_MAX_COLUMNS) {
+        PRINT_WARNING("UI: grid '%s' has %u columns, only the first %u are used.", box->label ? box->label : "?", count, UI_GRID_MAX_COLUMNS);
+        count = UI_GRID_MAX_COLUMNS;
+    }
+    UI_SIZE* copy = columns && count ? ui_frame_allocate(sizeof(UI_SIZE) * count) : 0;
+    if (copy) ycopy_memory(copy, columns, sizeof(UI_SIZE) * count);
+    box->columns = copy;
+    box->column_count = copy ? count : 0;
+}
+
 void ui_redraw_after(f32 seconds) {
     UI_CONTEXT* context = g_ui_context;
     if (context && seconds < context->redraw_after) context->redraw_after = seconds > 0.0f ? seconds : 0.0f;

@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). **Next: M13, layout and style, from step 13.2** (13.1 is done). Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M12 are done, see [ui-history.md](ui-history.md). **Next: M13, layout and style, from step 13.3** (13.1 and 13.2 are done). Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -207,6 +207,11 @@ Every feature must work in both backends. **Don't add a native layout feature th
 | `GROW`, cross axis | `align-self: stretch`; with a min or max width, `width: 100%` |
 | `FIT`, cross axis | the parent's `align-items`, with `max-width: 100%` (or `max-height`) |
 | Wrapping row (`UI_LAYOUT.wrap`) | `flex-wrap: wrap; align-content: flex-start`, `line_gap` is `row-gap` |
+| Grid (`UI_BOX.columns`) | `display: grid; grid-template-columns: ...; grid-auto-rows: max-content; place-content: start` |
+| Grid columns `FIXED(n)`, `FIT`, `GROW(w)` with a min | `<n>px`, `max-content`, `minmax(<min>px, <w>fr)` |
+| `columns_repeat` | `repeat(auto-fill, ...)` around the columns |
+| `column_span` | `grid-column: span <n>`, or `1 / -1` for `UI_COLUMN_SPAN_ALL` |
+| Child of a grid, `GROW` or `FIT` | `width: 100%`, or `max-width: 100%` |
 | Gap, padding, min/max | the same properties |
 | Floating | `position:absolute`, with an anchor and offset |
 | Right-to-left | `direction: rtl`, which also reverses rows |
@@ -220,6 +225,12 @@ Behaviour to match:
 - `GROW` children share what remains after fixed and fit children and gaps, by weight, respecting min and max. The result is never below zero. Padding and borders come first, so with different padding, equal weights give different widths, as in CSS.
 - A `GROW` child that stops at its max width follows the parent's `cross_align`, so a page can be centred. One that stops at its max height stays at the top.
 - **Wrapping rows** (`row->layout.wrap = true`): lines break before anything grows, so a `GROW` child counts with its min width, or only its padding. Give it a min. Each line shares its own space, and is as high as its highest child. Lines stay at the top of a higher row. Columns don't wrap.
+- **Grids** (`ui_grid_begin`, or `ui_box_columns_set` on any box): children fill the columns row by row, and a child that doesn't fit in the rest of a row starts the next one. `axis` doesn't matter.
+  - A `FIT` column is as wide as its widest child. `GROW` columns share the rest by weight, but not less than their min. Columns have no max, and only `GROW` ones a min. A child over several columns widens the `FIT` ones, unless there is a `GROW` column among them.
+  - In its cell, a `GROW` child is as wide as its columns, and a `FIT` one at most that wide. `main_align` and `cross_align` place smaller children. Rows are as high as their highest child, `line_gap` apart, and stay at the top.
+  - `layout.columns_repeat` repeats the list as often as it fits, at least once. Every column has to be `FIXED`, or `GROW` with a min of at least 1, and the grid may not be `FIT` wide. Otherwise the list is used once. Empty columns at the end keep their place.
+  - A span is limited to the columns listed, not to those after repeating, because CSS can't know that number. `UI_COLUMN_SPAN_ALL` always takes the whole row.
+  - Limits: 16 columns in the list. The engine stops at 64 after repeating, the browser doesn't.
 - `GROW` inside a `FIT` parent on the main axis is ambiguous. Log a debug warning and treat it as `FIT` in **both** backends.
 
 Native passes:
@@ -544,11 +555,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### M13: Layout and style
 **Milestone done when:** a settings screen adapts from a phone to a desktop window without code for each size, and looks the same on both backends.
 
-#### 13.2 Grid
-- **Scope:** columns of fixed, fit and weighted width, columns repeated as often as they fit (`repeat(auto-fill, minmax())`), and children over several columns. No named areas.
-- **Files:** `ui_types.h`, `ui_layout.c`, `ui_html.c`, `ui_layout_tests.c`, `ui_browser_page_tests.c` (grids in the random layouts), and `ui_widgets.{h,c}` for `ui_grid_begin`.
-- **Done when:** a form with labels and fields lines up on both backends, and a gallery changes its number of columns with the window.
-
 #### 13.3 Anchors for floating boxes
 - **Scope:** right, bottom and centre of the parent or window. Today there is an offset from the top left, plus `BELOW` and `BESIDE`.
 - **Files:** `ui_types.h` (`UI_LAYOUT`), `ui_layout.c`, `ui_html.c`, `web/ui_dom.js`, tests.
@@ -627,7 +633,7 @@ Each step fits in one session. Finish and check it before starting the next, and
 - Drag previews for HTML drag sources.
 - A resizable Notes window in the testbed.
 - After a click, HTML buttons and sliders keep keyboard focus. Whether they should give it back is open.
-- Input methods on X11, Windows and macOS: the UI's side is done, the platforms are steps in [roadmap-input.md](roadmap-input.md). Wayland, Android and the browser work.
+- Input methods on Windows and macOS: the UI's side is done, the platforms are steps in [roadmap-input.md](roadmap-input.md). Wayland, X11, Android and the browser work.
 
 ### Notes on Current Implementation
 - **Multi-context safety:** Widget drag state (scrollbar, window) and the virtualised-list stack live inside `UI_CONTEXT` (no file-scope mutable statics).
@@ -670,13 +676,15 @@ zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # tr
 
 In the testbed, R rebuilds the renderer and B swaps it. Do both with the changed UI visible.
 
-**The same layout in a browser:** with `UI_LAYOUT_PAGE` set, the tests also write a page with 400 random layouts and the engine's rectangles. Open it in a browser: the top lists every layout the browser does differently. Do this after each change to `ui_layout.c` or `ui_html_css_build`, and add new features to `ui_browser_page_tests.c`.
+**The same layout in a browser:** with `UI_LAYOUT_PAGE` set, the tests also write a page with 800 random layouts, the last 400 with grids, and the engine's rectangles. Open it in a browser: the top lists every layout the browser does differently. Do this after each change to `ui_layout.c` or `ui_html_css_build`, and add new features to `ui_browser_page_tests.c`.
 
 ```sh
 UI_LAYOUT_PAGE=/tmp/layout.html zig build test
 ```
 
-5 of the 400 differ, known and rare: four have boxes higher than the row around their row, which the engine limits and the browser doesn't, and one is narrower than its own padding.
+8 of the 800 differ, known and rare:
+- Scenes 157, 235, 278 and 356 have boxes higher than the row around their row, which the engine limits and the browser doesn't.
+- Scenes 296, 536, 608 and 648 have a box narrower than its own padding and border, which the browser doesn't allow.
 
 **XR without a headset** (Vulkan only), with Monado from nixpkgs:
 

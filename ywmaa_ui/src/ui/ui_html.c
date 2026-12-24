@@ -9,7 +9,7 @@
 #include "core/ymemory.h"
 
 #define UI_HTML_START_COMMAND_CAPACITY (16 * 1024)
-#define UI_HTML_CSS_CAPACITY 1024
+#define UI_HTML_CSS_CAPACITY 1536
 
 //START Hashing
 static u64 hash_bytes(u64 hash, const void* data, u64 size) {  // FNV-1a
@@ -32,12 +32,14 @@ static u64 style_inputs_hash(const UI_BOX* box, const UI_BOX* parent) {
         parent ? (u32)parent->layout.axis : (u32)UI_AXIS_Y,
         (box->first_child != UI_INDEX_NONE ? 1u : 0u) | (box->text_length ? 2u : 0u) |
             (parent && (parent->flags & UI_BOX_FLAG_PASS_THROUGH) ? 4u : 0u) | (parent && (parent->flags & UI_BOX_FLAG_SCROLL_X) ? 8u : 0u) |
-            (parent && (parent->flags & UI_BOX_FLAG_SCROLL_Y) ? 16u : 0u) | (parent && ui_layout_wraps(parent) ? 32u : 0u),
+            (parent && (parent->flags & UI_BOX_FLAG_SCROLL_Y) ? 16u : 0u) | (parent && ui_layout_wraps(parent) ? 32u : 0u) |
+            (parent && ui_layout_is_grid(parent) ? 64u | parent->column_count << 8 : 0u),
     };
     hash = hash_bytes(hash, header, sizeof(header));
     hash = hash_bytes(hash, box->size, sizeof(box->size));
     hash = hash_bytes(hash, &box->layout, sizeof(box->layout));
     hash = hash_bytes(hash, &box->style, sizeof(box->style));
+    if (ui_layout_is_grid(box)) hash = hash_bytes(hash, box->columns, sizeof(UI_SIZE) * box->column_count);
     if (box->style.image_source) {
         u32 len = 0;
         while (box->style.image_source[len]) len++;
@@ -121,6 +123,73 @@ static void css_min_max(CSS_WRITER* w, const UI_SIZE* size, E_UI_AXIS axis) {
     if (size->max > 0.0f) css_px(w, axis == UI_AXIS_X ? "max-width" : "max-height", size->max);
 }
 
+// A FIT box is no bigger than its parent or its columns.
+static void css_limit(CSS_WRITER* w, const UI_BOX* box, const UI_BOX* parent, E_UI_AXIS axis) {
+    if (!ui_layout_is_limited(box, parent, axis)) return;
+    css_text(w, axis == UI_AXIS_X ? "max-width:" : "max-height:");
+    if (box->size[axis].max > 0.0f) {
+        css_text(w, "min(100%,");
+        css_number(w, box->size[axis].max);
+        css_text(w, "px);");
+    } else {
+        css_text(w, "100%;");
+    }
+}
+
+//START Grid
+static void css_grid(CSS_WRITER* w, const UI_BOX* box) {
+    b8 repeats = ui_layout_repeats_columns(box);
+    css_text(w, "display:grid;grid-template-columns:");
+    if (repeats) css_text(w, "repeat(auto-fill,");
+    for (u32 i = 0; i < box->column_count; ++i) {
+        const UI_SIZE* column = &box->columns[i];
+        if (i) css_text(w, " ");
+        if (column->kind == UI_SIZE_FIT) {
+            css_text(w, "max-content");
+            continue;
+        }
+        if (column->kind == UI_SIZE_GROW) css_text(w, "minmax(");
+        f32 size = column->kind == UI_SIZE_FIXED ? column->value : column->min;
+        css_number(w, size > 0.0f ? size : 0.0f);
+        css_text(w, "px");
+        if (column->kind != UI_SIZE_GROW) continue;
+        css_text(w, ",");
+        css_number(w, column->value > 0.0f ? column->value : 1.0f);
+        css_text(w, "fr)");
+    }
+    css_text(w, repeats ? ");" : ";");
+    // Rows are as high as their content, also in a grid that is lower or higher than that.
+    css_text(w, "grid-auto-rows:max-content;place-content:start;");
+    if (box->layout.gap > 0.0f) css_px(w, "gap", box->layout.gap);
+    if (box->layout.line_gap > 0.0f) css_px(w, "row-gap", box->layout.line_gap);
+    css_text(w, "justify-items:");
+    css_text(w, css_align(box->layout.main_align));
+    css_text(w, ";align-items:");
+    css_text(w, css_align(box->layout.cross_align));
+    css_text(w, ";");
+}
+
+static void css_grid_child(CSS_WRITER* w, const UI_BOX* box, const UI_BOX* grid) {
+    u32 span = ui_layout_column_span(box, grid);
+    if (span == UI_COLUMN_SPAN_ALL) {
+        css_text(w, "grid-column:1/-1;");
+    } else if (span > 1) {
+        css_text(w, "grid-column:span ");
+        css_number(w, (f32)span);
+        css_text(w, ";");
+    }
+    const UI_SIZE* x = &box->size[UI_AXIS_X];
+    const UI_SIZE* y = &box->size[UI_AXIS_Y];
+    if (x->kind == UI_SIZE_FIXED) css_px(w, "width", x->value);
+    if (x->kind == UI_SIZE_GROW) css_text(w, "width:100%;");
+    css_min_max(w, x, UI_AXIS_X);
+    css_limit(w, box, grid, UI_AXIS_X);
+    if (y->kind == UI_SIZE_FIXED) css_px(w, "height", y->value);
+    if (y->kind == UI_SIZE_GROW) css_text(w, "align-self:stretch;");
+    css_min_max(w, y, UI_AXIS_Y);
+}
+//END Grid
+
 // The table in UISystem.md, section 4.
 u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 capacity) {
     if (!out || capacity == 0) return 0;
@@ -142,6 +211,8 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         css_text(&w, "display:flex;flex-direction:row;align-items:center;gap:8px;");
     } else if (text_leaf) {
         css_text(&w, "display:block;white-space:pre-wrap;");
+    } else if (ui_layout_is_grid(box)) {
+        css_grid(&w, box);
     } else {
         css_text(&w, box->layout.axis == UI_AXIS_X ? "display:flex;flex-direction:row;" : "display:flex;flex-direction:column;");
         if (box->layout.gap > 0.0f) css_px(&w, "gap", box->layout.gap);
@@ -201,6 +272,8 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
             }
             css_min_max(&w, &box->size[axis], (E_UI_AXIS)axis);
         }
+    } else if (parent && ui_layout_is_grid(parent)) {
+        css_grid_child(&w, box, parent);
     } else {
         E_UI_AXIS main = parent ? parent->layout.axis : UI_AXIS_Y;  // the UI root is a column
         E_UI_AXIS cross = main == UI_AXIS_X ? UI_AXIS_Y : UI_AXIS_X;
@@ -232,16 +305,7 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
         }
         if (cross_size->kind == UI_SIZE_FIT && cross == UI_AXIS_X && parent && (parent->flags & UI_BOX_FLAG_SCROLL_X)) css_text(&w, "width:max-content;");
         css_min_max(&w, cross_size, cross);
-        if (ui_layout_is_limited(box, parent, cross)) {
-            css_text(&w, cross == UI_AXIS_X ? "max-width:" : "max-height:");
-            if (cross_size->max > 0.0f) {
-                css_text(&w, "min(100%,");
-                css_number(&w, cross_size->max);
-                css_text(&w, "px);");
-            } else {
-                css_text(&w, "100%;");
-            }
-        }
+        css_limit(&w, box, parent, cross);
     }
     if (box->flags & UI_BOX_FLAG_PASS_THROUGH) css_text(&w, "pointer-events:none;");
     else if (parent && (parent->flags & UI_BOX_FLAG_PASS_THROUGH)) css_text(&w, "pointer-events:auto;");

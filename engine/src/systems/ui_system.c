@@ -58,9 +58,10 @@ typedef struct UI_SYSTEM_STATE {
     b8 touching;         // a finger was down last frame
     Vector2 last_touch;
     b8 touch_press_latched; // the same for a finger
-    b8 mouse_press_latched; // a left press arrived since the last frame, so a press and release inside one frame still clicks
+    b8 mouse_press_latched[BUTTON_MAX_BUTTONS]; // a press arrived since the last frame, so a press and release inside one frame still clicks
     b8 frame_open;
     f64 last_frame_time;
+    b8 cursor_set;  // the UI chose the mouse cursor's shape
     b8 html_enabled;
     UI_HTML_STATE html;
     // Written by web/ui_dom.js; layout in ui_html.h.
@@ -145,6 +146,27 @@ static void clipboard_request(void* user_data) {
 }
 //END Clipboard
 
+//START Cursor
+// Off the UI the shape is set back once, then left to the game.
+static void cursor_update(UI_SYSTEM_STATE* state) {
+    static const E_PLATFORM_CURSOR shapes[] = {
+        [UI_CURSOR_DEFAULT] = PLATFORM_CURSOR_ARROW,
+        [UI_CURSOR_ARROW] = PLATFORM_CURSOR_ARROW,
+        [UI_CURSOR_TEXT] = PLATFORM_CURSOR_TEXT,
+        [UI_CURSOR_HAND] = PLATFORM_CURSOR_HAND,
+        [UI_CURSOR_RESIZE_HORIZONTAL] = PLATFORM_CURSOR_RESIZE_HORIZONTAL,
+        [UI_CURSOR_RESIZE_VERTICAL] = PLATFORM_CURSOR_RESIZE_VERTICAL,
+        [UI_CURSOR_MOVE] = PLATFORM_CURSOR_MOVE,
+        [UI_CURSOR_CROSSHAIR] = PLATFORM_CURSOR_CROSSHAIR,
+        [UI_CURSOR_NOT_ALLOWED] = PLATFORM_CURSOR_NOT_ALLOWED,
+    };
+    E_UI_CURSOR cursor = ui_cursor_get();
+    if (cursor == UI_CURSOR_DEFAULT && !state->cursor_set) return;
+    state->cursor_set = cursor != UI_CURSOR_DEFAULT;
+    platform_cursor_set(shapes[cursor]);
+}
+//END Cursor
+
 //START Keyboard
 static E_UI_KEY ui_key_from(u16 key) {
     switch (key) {
@@ -166,6 +188,7 @@ static E_UI_KEY ui_key_from(u16 key) {
         case KEY_C: return UI_KEY_C;
         case KEY_V: return UI_KEY_V;
         case KEY_X: return UI_KEY_X;
+        case KEY_APPS: return UI_KEY_MENU;
         default: return UI_KEY_NONE;
     }
 }
@@ -215,9 +238,9 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     if (code == EVENT_CODE_MOUSE_WHEEL) {
         state->wheel += (f32)context.data.i8[0];
     } else if (code == EVENT_CODE_BUTTON_PRESSED) {
-        if (context.data.u16[0] == BUTTON_LEFT) state->mouse_press_latched = true;
+        if (context.data.u16[0] < BUTTON_MAX_BUTTONS) state->mouse_press_latched[context.data.u16[0]] = true;
     } else if (code == EVENT_CODE_INPUT_CANCELLED) {
-        state->mouse_press_latched = false;
+        yzero_memory(state->mouse_press_latched, sizeof(state->mouse_press_latched));
         ui_context_set_current(&state->context);
         ui_pointer_cancel();
     } else if (code == EVENT_CODE_TOUCH_PRESSED) {
@@ -228,7 +251,8 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     } else if (code == EVENT_CODE_KEY_PRESSED || code == EVENT_CODE_KEY_REPEATED) {
         u16 key = context.data.u16[0];
         if (ui_wants_keyboard() || (key == KEY_TAB && ui_has_focusable())) {
-            ui_event_key(ui_key_from(key), ui_modifiers());
+            b8 is_menu = key == KEY_F10 && any_pressed(KEY_SHIFT, KEY_LSHIFT, KEY_RSHIFT);
+            ui_event_key(is_menu ? UI_KEY_MENU : ui_key_from(key), ui_modifiers());
         }
     } else if (code == EVENT_CODE_KEY_CHAR) {
         if (ui_wants_keyboard()) ui_event_char(context.data.u32[0]);
@@ -370,11 +394,13 @@ b8 ui_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
         input.pointer = (Vector2){{{(f32)x / state->scale, (f32)y / state->scale}}};
         input.pointer_present = true;
         // Hold a press that was already released for one frame; the release is seen next frame.
-        input.pointer_down = input_is_button_pressed(BUTTON_LEFT) || state->mouse_press_latched;
+        input.pointer_down = input_is_button_pressed(BUTTON_LEFT) || state->mouse_press_latched[BUTTON_LEFT];
+        input.right_down = input_is_button_pressed(BUTTON_RIGHT) || state->mouse_press_latched[BUTTON_RIGHT];
+        input.middle_down = input_is_button_pressed(BUTTON_MIDDLE) || state->mouse_press_latched[BUTTON_MIDDLE];
 #endif
     }
 
-    state->mouse_press_latched = false;
+    yzero_memory(state->mouse_press_latched, sizeof(state->mouse_press_latched));
     state->touch_press_latched = false;
 
     ui_context_set_current(&state->context);
@@ -411,9 +437,12 @@ void ui_system_end_frame(void) {
     ui_context_set_current(&state_ptr->context);
     ui_drag_preview();
     ui_end_frame();
+    cursor_update(state_ptr);
     state_ptr->last_frame_time = platform_get_absolute_time();
     // Typing into a focused text input doesn't trigger game keybinds.
     input_keymaps_suspend(ui_wants_keyboard());
+    // Presses and the wheel over the UI don't trigger game actions.
+    input_pointer_suspend(ui_wants_pointer());
 
     UI_DRAW_CONFIG draw_config = {0};
     draw_config.font_for_size = font_for_size;

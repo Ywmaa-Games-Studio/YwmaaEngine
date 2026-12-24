@@ -40,6 +40,7 @@ E_PLATFORM_BACKEND platform_get_linux_active_display_protocol(void) {
 
 // Global state pointer that will be used by both backends
 static void* state_ptr = NULL;
+static E_PLATFORM_CURSOR cursor_shape = PLATFORM_CURSOR_ARROW;  // as last asked for
 
 // Main implementation that tries Wayland first, then X11
 b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
@@ -151,6 +152,18 @@ void platform_clipboard_request_text(void) {
         default:
             clipboard_deliver_own();
             return;
+    }
+}
+
+void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
+    if (cursor == cursor_shape || (u32)cursor >= PLATFORM_CURSOR_COUNT) return;
+    cursor_shape = cursor;
+    switch (active_backend) {
+        #ifdef WAYLAND_ENABLED
+        case PLATFORM_BACKEND_WAYLAND: platform_wayland_cursor_apply(); break;
+        #endif
+        case PLATFORM_BACKEND_X11: platform_x11_cursor_apply(); break;
+        default: break;
     }
 }
 
@@ -660,6 +673,7 @@ b8 ymutex_unlock(YMUTEX* mutex) {
 #define X11_DYNAMIC_LOAD_IMPLEMENTATION
 #include "../../../thirdparty/x11_loader/X11_loader.h"
 #include "keysym_unicode.h"
+#include <X11/cursorfont.h>
 
 
 typedef struct X11_HANDLE_INFO {
@@ -679,7 +693,21 @@ typedef struct PLATFORM_STATE {
     xcb_atom_t atom_targets;
     xcb_atom_t atom_transfer;  // property on our window that pasted text arrives in
     b8 owns_clipboard;
+    Cursor cursors[PLATFORM_CURSOR_COUNT];  // made on first use
 } PLATFORM_STATE;
+
+void platform_x11_cursor_apply(void) {
+    PLATFORM_STATE* state = (PLATFORM_STATE*)state_ptr;
+    if (!state || !state->display || !loader_XCreateFontCursor || !loader_XDefineCursor || !loader_XFlush) return;
+    // Xlib uses the desktop's cursor theme for these when it can.
+    static const unsigned int glyphs[PLATFORM_CURSOR_COUNT] = {
+        XC_left_ptr, XC_xterm, XC_hand2, XC_sb_h_double_arrow, XC_sb_v_double_arrow, XC_fleur, XC_crosshair, XC_X_cursor,
+    };
+    Cursor* cursor = &state->cursors[cursor_shape];
+    if (!*cursor) *cursor = loader_XCreateFontCursor(state->display, glyphs[cursor_shape]);
+    loader_XDefineCursor(state->display, state->handle.window, *cursor);
+    loader_XFlush(state->display);
+}
 
 static xcb_atom_t x11_atom(xcb_connection_t* connection, const char* name) {
     xcb_intern_atom_cookie_t cookie = loader_xcb_intern_atom(connection, 0, (u16)strlen(name), name);
@@ -1159,7 +1187,8 @@ static E_KEYS translate_keycode(u32 x_keycode) {
             return KEY_LSUPER;
         case XK_Super_R:
             return KEY_RSUPER;
-            // case XK_apps: return KEY_APPS; // not supported
+        case XK_Menu:
+            return KEY_APPS;
 
             // case XK_sleep: return KEY_SLEEP; //not supported
 
@@ -1420,7 +1449,9 @@ typedef struct WAYLAND_PLATFORM_STATE {
     struct wl_keyboard* keyboard;
     struct wl_shm* shm;
     struct wl_cursor_theme* cursor_theme;
-    struct wl_cursor* default_cursor;
+    struct wl_cursor* cursors[PLATFORM_CURSOR_COUNT];  // 0: not in the theme
+    b8 pointer_inside;
+    u32 pointer_enter_serial;  // setting the cursor needs it
     struct wl_surface* cursor_surface;
 
     i32 width;
@@ -1702,30 +1733,48 @@ static const struct wl_keyboard_listener keyboard_listener = {
     .repeat_info = keyboard_handle_repeat_info,
 };
 
+void platform_wayland_cursor_apply(void) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    if (!state || !state->pointer || !state->pointer_inside || !state->cursor_surface) return;
+    struct wl_cursor* cursor = state->cursors[cursor_shape] ? state->cursors[cursor_shape] : state->cursors[PLATFORM_CURSOR_ARROW];
+    if (!cursor) return;
+    struct wl_cursor_image* image = cursor->images[0];
+    wl_pointer_set_cursor(state->pointer, state->pointer_enter_serial, state->cursor_surface, image->hotspot_x, image->hotspot_y);
+    wl_surface_attach(state->cursor_surface, WAYLAND_wl_cursor_image_get_buffer(image), 0, 0);
+    wl_surface_damage(state->cursor_surface, 0, 0, image->width, image->height);
+    wl_surface_commit(state->cursor_surface);
+}
+
+static void wayland_cursors_load(WAYLAND_PLATFORM_STATE* state) {
+    // The CSS name, then the older X11 name: themes have one or both.
+    static const char* const names[PLATFORM_CURSOR_COUNT][2] = {
+        {"default", "left_ptr"}, {"text", "xterm"}, {"pointer", "hand2"}, {"ew-resize", "sb_h_double_arrow"},
+        {"ns-resize", "sb_v_double_arrow"}, {"move", "fleur"}, {"crosshair", "cross"}, {"not-allowed", "crossed_circle"},
+    };
+    for (u32 i = 0; i < PLATFORM_CURSOR_COUNT; ++i) {
+        for (u32 n = 0; n < 2 && !state->cursors[i]; ++n) {
+            state->cursors[i] = WAYLAND_wl_cursor_theme_get_cursor(state->cursor_theme, names[i][n]);
+        }
+    }
+}
+
 // Pointer (mouse) input handling
 static void pointer_handle_enter(void* data, struct wl_pointer* pointer, uint32_t serial, struct wl_surface* surface, wl_fixed_t sx, wl_fixed_t sy) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
 
     // PRINT_DEBUG("Mouse entered");
 
-    // Set cursor
-    if (state->cursor_theme && state->default_cursor) {
-        struct wl_cursor_image* image = state->default_cursor->images[0];
-        struct wl_buffer* buffer = WAYLAND_wl_cursor_image_get_buffer(image);
-
-        wl_pointer_set_cursor(pointer, serial, state->cursor_surface,
-                             image->hotspot_x, image->hotspot_y);
-        wl_surface_attach(state->cursor_surface, buffer, 0, 0);
-        wl_surface_commit(state->cursor_surface);
-    }
+    // The compositor forgets the cursor when the pointer leaves.
+    state->pointer_inside = true;
+    state->pointer_enter_serial = serial;
+    platform_wayland_cursor_apply();
 
     // Process mouse position
     input_process_mouse_move(wl_fixed_to_int(sx), wl_fixed_to_int(sy));
 }
 
 static void pointer_handle_leave(void* data, struct wl_pointer* pointer, uint32_t serial, struct wl_surface* surface) {
-    // Handle mouse leaving window if needed
-    // PRINT_DEBUG("Mouse left");
+    ((WAYLAND_PLATFORM_STATE*)data)->pointer_inside = false;
 }
 
 static void pointer_handle_motion(void* data, struct wl_pointer* pointer, uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
@@ -2075,8 +2124,8 @@ b8 platform_wayland_system_startup(
     if (platform_state->shm) {
         platform_state->cursor_theme = WAYLAND_wl_cursor_theme_load(NULL, 24, platform_state->shm);
         if (platform_state->cursor_theme) {
-            platform_state->default_cursor = WAYLAND_wl_cursor_theme_get_cursor(platform_state->cursor_theme, "left_ptr");
-            if (platform_state->default_cursor) {
+            wayland_cursors_load(platform_state);
+            if (platform_state->cursors[PLATFORM_CURSOR_ARROW]) {
                 platform_state->cursor_surface = wl_compositor_create_surface(platform_state->compositor);
             }
         }

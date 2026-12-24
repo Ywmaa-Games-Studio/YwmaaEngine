@@ -46,6 +46,17 @@ typedef struct UI_CONFIG {
 
 #define UI_MAX_EXTERNAL_CLICKS 16
 #define UI_MAX_EXTERNAL_VALUES 32
+
+typedef enum E_UI_EXTRA_CLICK {
+    UI_EXTRA_CLICK_RIGHT = 0,
+    UI_EXTRA_CLICK_MIDDLE,
+    UI_EXTRA_CLICK_DOUBLE
+} E_UI_EXTRA_CLICK;
+
+typedef struct UI_EXTERNAL_EXTRA_CLICK {
+    UI_ID id;
+    E_UI_EXTRA_CLICK kind;
+} UI_EXTERNAL_EXTRA_CLICK;
 #define UI_MAX_KEY_EVENTS 64
 #define UI_MAX_NAV_ACTIONS 16
 #define UI_MAX_POPUPS 8
@@ -119,6 +130,27 @@ typedef struct UI_CONTEXT {
     //START Interaction, from hit-testing last frame's layout in ui_begin_frame
     UI_INPUT input;
     b8 pointer_was_down;
+    f64 time;              // seconds of frames so far
+    f64 press_time;        // the current press began
+    Vector2 press_point;
+    UI_ID press_menu_id;   // the box whose context menu a long press opens
+    b8 long_press_waiting; // a finger is down and may still become a long press
+    UI_ID last_click_id;   // for double clicks
+    f64 last_click_time;
+    Vector2 last_click_point;
+    UI_ID double_clicked_id;
+    UI_ID long_pressed_id;
+    // Right and middle button, indexed by E_UI_EXTRA_CLICK.
+    b8 extra_was_down[2];
+    UI_ID extra_active_id[2];
+    UI_ID extra_clicked_id[2];
+    UI_ID right_menu_id;     // the box whose context menu the held right button opens
+    UI_ID context_menu_id;   // the box whose context menu was asked for this frame
+    Vector2 context_menu_point;  // where the menu opens
+    Vector2 context_menu_open_point;  // of the open context menu: there is one at a time
+    UI_ID pending_context_menu_id;
+    Vector2 pending_context_menu_point;
+    E_UI_CURSOR cursor;
     b8 pointer_cancelled;  // by ui_pointer_cancel, until the next ui_begin_frame
     UI_ID hot_id;      // topmost clickable box under the pointer
     UI_ID active_id;   // pressed on, until the pointer is released
@@ -133,6 +165,10 @@ typedef struct UI_CONTEXT {
     u32 pending_click_count;
     UI_ID external_clicks[UI_MAX_EXTERNAL_CLICKS];
     u32 external_click_count;
+    UI_EXTERNAL_EXTRA_CLICK pending_extra_clicks[UI_MAX_EXTERNAL_CLICKS];
+    u32 pending_extra_click_count;
+    UI_EXTERNAL_EXTRA_CLICK external_extra_clicks[UI_MAX_EXTERNAL_CLICKS];
+    u32 external_extra_click_count;
     UI_EXTERNAL_VALUE pending_values[UI_MAX_EXTERNAL_VALUES];
     u32 pending_value_count;
     UI_EXTERNAL_VALUE external_values[UI_MAX_EXTERNAL_VALUES];
@@ -262,6 +298,15 @@ YAPI UI_SIGNAL ui_box_signal(const UI_BOX* box);
 // A click a backend detected itself (a DOM click on an HTML panel). ui_box_signal reports it as
 // clicked during the next frame.
 YAPI void ui_event_click(UI_ID id);
+YAPI void ui_event_extra_click(UI_ID id, E_UI_EXTRA_CLICK kind);
+// A backend asks for a box's context menu, at a point in window coordinates.
+YAPI void ui_event_context_menu(UI_ID id, Vector2 point);
+// True in the frame a box with UI_BOX_FLAG_CONTEXT_MENU, or something in it, was right-clicked,
+// long-pressed, or had the Menu key pressed. out_point is where to open the menu. ui_context_menu_begin
+// does all this.
+YAPI b8 ui_context_menu_requested(const UI_BOX* box, Vector2* out_point);
+// The mouse cursor for what is under the pointer. DEFAULT when it isn't over the UI.
+YAPI E_UI_CURSOR ui_cursor_get(void);
 // A value change reported by a backend (HTML checkbox or range slider).
 YAPI void ui_event_value(UI_ID id, f32 value);
 // A scroll offset reported by a backend (HTML scroll event).

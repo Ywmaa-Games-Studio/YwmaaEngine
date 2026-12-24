@@ -13,6 +13,9 @@
 #define UI_TOUCH_SCROLL_START 10.0f  // UI units a finger moves before a press becomes a scroll
 #define UI_ANIMATION_RATE 15.0f  // hot_t/active_t approach speed, per second
 #define UI_ANIMATION_MAX_DELTA 0.05f  // seconds
+#define UI_DOUBLE_CLICK_TIME 0.4  // seconds
+#define UI_DOUBLE_CLICK_DISTANCE 6.0f
+#define UI_LONG_PRESS_TIME 0.5  // seconds
 
 static UI_CONTEXT* g_ui_context = 0;
 
@@ -383,7 +386,7 @@ static UI_RECT rect_intersect(UI_RECT a, UI_RECT b) {
 
 // Blocks the pointer: interactive, or draws something.
 static b8 box_is_opaque(const UI_BOX* box) {
-    return (box->flags & (UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y)) ||
+    return (box->flags & (UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CONTEXT_MENU)) ||
            box->style.background.a > 0.0f || (box->style.border_width > 0.0f && box->style.border_color.a > 0.0f);
 }
 
@@ -490,6 +493,95 @@ static b8 animate(f32* value, f32 target, f32 step) {
     return *value != target;
 }
 
+static b8 is_near(Vector2 a, Vector2 b, f32 distance) {
+    return yabs(a.x - b.x) <= distance && yabs(a.y - b.y) <= distance;
+}
+
+// The nearest box at or above index that has a context menu.
+static UI_ID context_menu_owner(const UI_CONTEXT* context, u32 index) {
+    for (u32 b = index; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        if (context->boxes[b].flags & UI_BOX_FLAG_CONTEXT_MENU) return context->boxes[b].id;
+        if (context->boxes[b].flags & UI_BOX_FLAG_POPUP) break;
+    }
+    return UI_ID_NONE;
+}
+
+// A press outside a popup closes it, and any popups opened from it. HTML popups aren't laid out
+// here: the page reports those presses (ui_event_outside_click).
+static void popups_dismiss(UI_CONTEXT* context, u32 top) {
+    while (context->popup_depth > 0) {
+        const UI_POPUP_ENTRY* popup = &context->popup_stack[context->popup_depth - 1];
+        if (popup->modal || is_in_subtree(context, top, popup->id)) break;
+        u32 box = map_find(&context->map, popup->id);
+        if (context->html_root && box && is_in_subtree(context, box, context->boxes[context->html_root].id)) break;
+        ui_popup_close();
+    }
+}
+
+static void extra_buttons_update(UI_CONTEXT* context, u32 top) {
+    const UI_INPUT* input = &context->input;
+    const b8 down[2] = {input->pointer_present && input->right_down, input->pointer_present && input->middle_down};
+    for (u32 i = 0; i < 2; ++i) {
+        context->extra_clicked_id[i] = UI_ID_NONE;
+        if (down[i] && !context->extra_was_down[i]) {
+            popups_dismiss(context, top);
+            context->extra_active_id[i] = context->hot_id;
+            if (i == UI_EXTRA_CLICK_RIGHT) context->right_menu_id = context_menu_owner(context, top);
+        } else if (!down[i] && context->extra_was_down[i]) {
+            if (context->extra_active_id[i] == context->hot_id) context->extra_clicked_id[i] = context->hot_id;
+            context->extra_active_id[i] = UI_ID_NONE;
+            if (i == UI_EXTRA_CLICK_RIGHT) {
+                if (context->right_menu_id != UI_ID_NONE && context->right_menu_id == context_menu_owner(context, top)) {
+                    context->context_menu_id = context->right_menu_id;
+                    context->context_menu_point = input->pointer;
+                }
+                context->right_menu_id = UI_ID_NONE;
+            }
+        }
+        context->extra_was_down[i] = down[i];
+    }
+}
+
+// A finger held still. One that opens a context menu no longer clicks or scrolls.
+static void long_press_update(UI_CONTEXT* context, u32 top, b8 down) {
+    context->long_pressed_id = UI_ID_NONE;
+    if (context->press_started) {
+        context->press_time = context->time;
+        context->press_point = context->input.pointer;
+        context->press_menu_id = context_menu_owner(context, top);
+        context->long_press_waiting = context->input.pointer_is_touch && (context->active_id != UI_ID_NONE || context->press_menu_id != UI_ID_NONE);
+    }
+    if (!down || context->touch_scrolling || context->dragging || !is_near(context->input.pointer, context->press_point, UI_TOUCH_SCROLL_START)) {
+        context->long_press_waiting = false;
+    }
+    if (!context->long_press_waiting || context->time - context->press_time < UI_LONG_PRESS_TIME) return;
+    context->long_press_waiting = false;
+    context->long_pressed_id = context->active_id;
+    if (context->press_menu_id != UI_ID_NONE) {
+        context->context_menu_id = context->press_menu_id;
+        context->context_menu_point = context->input.pointer;
+        context->active_id = UI_ID_NONE;
+        context->drag_candidate_id = UI_ID_NONE;
+        context->touch_scroll_id = UI_ID_NONE;
+    }
+}
+
+static E_UI_CURSOR cursor_find(const UI_CONTEXT* context, u32 top) {
+    u32 active = map_find(&context->map, context->active_id);
+    for (u32 b = active ? active : top; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        const UI_BOX* box = &context->boxes[b];
+        if (box->flags & UI_BOX_FLAG_DISABLED) return UI_CURSOR_ARROW;
+        if (box->style.cursor != UI_CURSOR_DEFAULT) return box->style.cursor;
+        // The same as the web page's CSS (web/ui_dom.js).
+        if (box->flags & UI_BOX_FLAG_DRAGGABLE) return UI_CURSOR_MOVE;
+        if (box->role == UI_ROLE_TEXT_INPUT) return UI_CURSOR_TEXT;
+        if (box->role == UI_ROLE_BUTTON || box->role == UI_ROLE_CHECKBOX || box->role == UI_ROLE_SLIDER) return UI_CURSOR_HAND;
+        if (box->role == UI_ROLE_CUSTOM) return UI_CURSOR_CROSSHAIR;
+        if (box->flags & UI_BOX_FLAG_POPUP) break;
+    }
+    return top != UI_INDEX_NONE ? UI_CURSOR_ARROW : UI_CURSOR_DEFAULT;
+}
+
 // Hit-tests the boxes as last drawn. The topmost opaque box under the pointer decides: the
 // nearest clickable box at or above it in the tree becomes hot, and the nearest scrollable one
 // takes the wheel.
@@ -524,6 +616,8 @@ static void interaction_update(UI_CONTEXT* context) {
 
     b8 down = input->pointer_present && input->pointer_down;
     context->clicked_id = UI_ID_NONE;
+    context->double_clicked_id = UI_ID_NONE;
+    context->time += input->delta_time;
     if (context->pointer_cancelled) {
         context->pointer_cancelled = false;
         context->active_id = UI_ID_NONE;
@@ -532,19 +626,17 @@ static void interaction_update(UI_CONTEXT* context) {
         context->drag_candidate_id = UI_ID_NONE;
         context->touch_scroll_id = UI_ID_NONE;
         context->pointer_was_down = down;  // neither a press nor a release
+        context->long_press_waiting = false;
+        context->extra_was_down[UI_EXTRA_CLICK_RIGHT] = input->pointer_present && input->right_down;
+        context->extra_was_down[UI_EXTRA_CLICK_MIDDLE] = input->pointer_present && input->middle_down;
+        context->extra_active_id[UI_EXTRA_CLICK_RIGHT] = UI_ID_NONE;
+        context->extra_active_id[UI_EXTRA_CLICK_MIDDLE] = UI_ID_NONE;
+        context->right_menu_id = UI_ID_NONE;
     }
     context->press_started = down && !context->pointer_was_down;
     touch_scroll_update(context, top, down);
     if (context->press_started) {
-        // A press outside a popup closes it, and any popups opened from it. HTML popups aren't laid
-        // out here: the page reports those presses (ui_event_outside_click).
-        while (context->popup_depth > 0) {
-            const UI_POPUP_ENTRY* popup = &context->popup_stack[context->popup_depth - 1];
-            if (popup->modal || is_in_subtree(context, top, popup->id)) break;
-            u32 box = map_find(&context->map, popup->id);
-            if (context->html_root && box && is_in_subtree(context, box, context->boxes[context->html_root].id)) break;
-            ui_popup_close();
-        }
+        popups_dismiss(context, top);
         context->active_id = context->hot_id;
         // A press anywhere else takes keyboard focus away; a text input pressed takes it back.
         if (context->focused_id != UI_ID_NONE && context->hot_id != context->focused_id) {
@@ -561,9 +653,21 @@ static void interaction_update(UI_CONTEXT* context) {
         context->drag_candidate_id = UI_ID_NONE;
         if (context->active_id != UI_ID_NONE && context->active_id == context->hot_id) {
             context->clicked_id = context->active_id;
+            if (context->clicked_id == context->last_click_id && context->time - context->last_click_time <= UI_DOUBLE_CLICK_TIME &&
+                is_near(input->pointer, context->last_click_point, UI_DOUBLE_CLICK_DISTANCE)) {
+                context->double_clicked_id = context->clicked_id;
+                context->last_click_id = UI_ID_NONE;  // a third click starts over
+            } else {
+                context->last_click_id = context->clicked_id;
+                context->last_click_time = context->time;
+                context->last_click_point = input->pointer;
+            }
         }
         context->active_id = UI_ID_NONE;
     }
+    long_press_update(context, top, down);
+    extra_buttons_update(context, top);
+    context->cursor = cursor_find(context, top);
     context->pointer_was_down = down;
     context->wants_pointer = top != UI_INDEX_NONE || context->active_id != UI_ID_NONE;
 
@@ -661,6 +765,18 @@ UI_SIGNAL ui_box_signal(const UI_BOX* box) {
     signal.hovered = box->id == context->hot_id;
     signal.pressed = box->id == context->active_id;
     signal.press_started = signal.pressed && context->press_started;
+    signal.double_clicked = box->id == context->double_clicked_id;
+    signal.right_clicked = box->id == context->extra_clicked_id[UI_EXTRA_CLICK_RIGHT];
+    signal.middle_clicked = box->id == context->extra_clicked_id[UI_EXTRA_CLICK_MIDDLE];
+    signal.long_pressed = box->id == context->long_pressed_id;
+    for (u32 i = 0; i < context->external_extra_click_count; ++i) {
+        if (context->external_extra_clicks[i].id != box->id) continue;
+        switch (context->external_extra_clicks[i].kind) {
+            case UI_EXTRA_CLICK_RIGHT: signal.right_clicked = true; break;
+            case UI_EXTRA_CLICK_MIDDLE: signal.middle_clicked = true; break;
+            case UI_EXTRA_CLICK_DOUBLE: signal.double_clicked = true; break;
+        }
+    }
     signal.focused = box->id == context->focused_id;
     signal.activated = box->id == context->activated_id;
     signal.clicked = box->id == context->clicked_id || signal.activated;
@@ -680,6 +796,31 @@ void ui_event_click(UI_ID id) {
         return;
     }
     context->pending_clicks[context->pending_click_count++] = id;
+}
+
+void ui_event_extra_click(UI_ID id, E_UI_EXTRA_CLICK kind) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || id == UI_ID_NONE || context->pending_extra_click_count >= UI_MAX_EXTERNAL_CLICKS) return;
+    context->pending_extra_clicks[context->pending_extra_click_count++] = (UI_EXTERNAL_EXTRA_CLICK){id, kind};
+}
+
+void ui_event_context_menu(UI_ID id, Vector2 point) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    context->pending_context_menu_id = id;
+    context->pending_context_menu_point = point;
+}
+
+b8 ui_context_menu_requested(const UI_BOX* box, Vector2* out_point) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE || context->context_menu_id != box->id) return false;
+    if (out_point) *out_point = context->context_menu_point;
+    return true;
+}
+
+E_UI_CURSOR ui_cursor_get(void) {
+    UI_CONTEXT* context = g_ui_context;
+    return context ? context->cursor : UI_CURSOR_DEFAULT;
 }
 
 void ui_event_value(UI_ID id, f32 value) {
@@ -1254,6 +1395,11 @@ static void focus_nav_update(UI_CONTEXT* context) {
         if (event->key == UI_KEY_HOME && focus_move_in_popup(context, POPUP_MOVE_FIRST)) continue;
         if (event->key == UI_KEY_END && focus_move_in_popup(context, POPUP_MOVE_LAST)) continue;
         const UI_BOX* focused = ui_box_from_id(context->focused_id);
+        if (event->key == UI_KEY_MENU && focused) {
+            context->context_menu_id = context_menu_owner(context, (u32)(focused - context->boxes));
+            context->context_menu_point = (Vector2){{{focused->rect.x, focused->rect.y + focused->rect.h}}};
+            continue;
+        }
         if (!focused || focused->role == UI_ROLE_TEXT_INPUT) continue;
         if (event->key == UI_KEY_SPACE || event->key == UI_KEY_ENTER) {
             context->activated_id = focused->id;
@@ -1298,6 +1444,10 @@ f32 ui_next_frame_delay(void) {
     UI_CONTEXT* context = g_ui_context;
     if (!context) return UI_FRAME_DELAY_NONE;
     if (context->animating) return 0.0f;
+    if (context->long_press_waiting) {
+        f64 left = UI_LONG_PRESS_TIME - (context->time - context->press_time);
+        return left > 0.0 ? (f32)left : 0.0f;
+    }
     u32 focused = map_find(&context->map, context->focused_id);
     if (!focused || context->boxes[focused].role != UI_ROLE_TEXT_INPUT) return UI_FRAME_DELAY_NONE;
     if (context->html_root && is_in_subtree(context, focused, context->boxes[context->html_root].id)) return UI_FRAME_DELAY_NONE;
@@ -1341,8 +1491,14 @@ void ui_begin_frame(f32 width, f32 height) {
     context->drop_occurred = false;
     context->vlist_depth = 0;
 
+    context->context_menu_id = context->pending_context_menu_id;
+    context->context_menu_point = context->pending_context_menu_point;
+    context->pending_context_menu_id = UI_ID_NONE;
     // Before any box is rebuilt: hit-test what was drawn last frame.
     interaction_update(context);
+    context->external_extra_click_count = context->pending_extra_click_count;
+    for (u32 i = 0; i < context->pending_extra_click_count; ++i) context->external_extra_clicks[i] = context->pending_extra_clicks[i];
+    context->pending_extra_click_count = 0;
     // Clicks queued since the last frame belong to this one.
     for (u32 i = 0; i < context->pending_click_count; ++i) context->external_clicks[i] = context->pending_clicks[i];
     context->external_click_count = context->pending_click_count;

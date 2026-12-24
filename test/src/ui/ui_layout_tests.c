@@ -1437,7 +1437,195 @@ u8 ui_pointer_cancelled() {
     return true;
 }
 
+// A panel with a context menu, holding a button, at (0, 0, 200, 100) and (0, 0, 100, 40).
+static UI_SIGNAL g_click_signal;
+static b8 g_menu_open;
+static UI_RECT g_menu_rect;
+static void click_frame(UI_INPUT input) {
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    UI_BOX* panel = ui_box_begin("panel", 0);
+    panel->layout.axis = UI_AXIS_Y;
+    panel->size[UI_AXIS_X] = UI_FIXED(200);
+    panel->size[UI_AXIS_Y] = UI_FIXED(100);
+    UI_BOX* button = ui_box_make("button", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    button->role = UI_ROLE_BUTTON;
+    button->size[UI_AXIS_X] = UI_FIXED(100);
+    button->size[UI_AXIS_Y] = UI_FIXED(40);
+    g_click_signal = ui_box_signal(button);
+    ui_box_end();
+    g_menu_open = ui_context_menu_begin("menu", panel);
+    if (g_menu_open) {
+        ui_menu_item("one");
+        ui_menu_item("two");
+        ui_menu_end();
+    }
+    ui_end_frame();
+    const UI_BOX* menu = ui_box_from_id(ui_popup_top());
+    if (menu) g_menu_rect = menu->rect;
+}
+
+static UI_INPUT pointer_at(f32 x, f32 y) {
+    return (UI_INPUT){.pointer = (Vector2){{{x, y}}}, .pointer_present = true, .delta_time = 0.016f};
+}
+
+static void click_at(f32 x, f32 y, f32 pause) {
+    UI_INPUT input = pointer_at(x, y);
+    input.delta_time = pause;
+    input.pointer_down = true;
+    click_frame(input);
+    click_frame(pointer_at(x, y));
+}
+
+u8 ui_double_right_middle_click() {
+    test_ui_begin(0);
+    click_frame(pointer_at(20, 20));
+    click_at(20, 20, 0.016f);
+    expect_to_be_true(g_click_signal.clicked);
+    expect_to_be_false(g_click_signal.double_clicked);
+    click_at(22, 20, 0.1f);
+    expect_to_be_true(g_click_signal.clicked);
+    expect_to_be_true(g_click_signal.double_clicked);
+    click_at(20, 20, 0.1f);  // a third click isn't another double click
+    expect_to_be_false(g_click_signal.double_clicked);
+    click_at(20, 20, 1.0f);  // too late
+    expect_to_be_false(g_click_signal.double_clicked);
+    click_at(60, 20, 0.1f);  // too far
+    expect_to_be_true(g_click_signal.clicked);
+    expect_to_be_false(g_click_signal.double_clicked);
+
+    UI_INPUT input = pointer_at(20, 20);
+    input.middle_down = true;
+    click_frame(input);
+    expect_to_be_false(g_click_signal.middle_clicked);
+    click_frame(pointer_at(20, 20));
+    expect_to_be_true(g_click_signal.middle_clicked);
+    expect_to_be_false(g_click_signal.clicked);
+    expect_to_be_false(g_menu_open);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_context_menu_opens() {
+    test_ui_begin(0);
+    click_frame(pointer_at(20, 20));
+    // Right click on a button in the panel: its signal, and the panel's menu at the pointer.
+    UI_INPUT right = pointer_at(20, 20);
+    right.right_down = true;
+    click_frame(right);
+    expect_to_be_false(g_menu_open);
+    click_frame(pointer_at(20, 20));
+    expect_to_be_true(g_click_signal.right_clicked);
+    expect_to_be_true(g_menu_open);
+    expect_float_to_be(20.0f, g_menu_rect.x);
+    expect_float_to_be(20.0f, g_menu_rect.y);
+    // It stays where it is when the pointer moves, and opens elsewhere on another right click.
+    click_frame(pointer_at(150, 90));
+    expect_float_to_be(20.0f, g_menu_rect.x);
+    right = pointer_at(190, 10);
+    right.right_down = true;
+    click_frame(right);
+    expect_to_be_false(g_menu_open);
+    click_frame(pointer_at(190, 10));
+    expect_to_be_true(g_menu_open);
+    expect_float_to_be(190.0f, g_menu_rect.x);
+    // Outside the panel there is none, and the press closes the open one.
+    right = pointer_at(600, 500);
+    right.right_down = true;
+    click_frame(right);
+    click_frame(pointer_at(600, 500));
+    expect_to_be_false(g_menu_open);
+
+    // The Menu key, with focus in the panel: below the focused button.
+    ui_event_key(UI_KEY_TAB, 0);
+    click_frame(pointer_at(600, 500));
+    ui_event_key(UI_KEY_MENU, 0);
+    click_frame(pointer_at(600, 500));
+    expect_to_be_true(g_menu_open);
+    expect_float_to_be(0.0f, g_menu_rect.x);
+    expect_float_to_be(40.0f, g_menu_rect.y);
+    ui_event_key(UI_KEY_DOWN, 0);
+    click_frame(pointer_at(600, 500));
+    ui_event_key(UI_KEY_ENTER, 0);
+    click_frame(pointer_at(600, 500));
+    click_frame(pointer_at(600, 500));
+    expect_to_be_false(g_menu_open);
+    test_ui_end();
+    return true;
+}
+
+u8 ui_long_press() {
+    test_ui_begin(0);
+    click_frame(pointer_at(20, 20));
+    // A mouse held down doesn't do it.
+    UI_INPUT hold = pointer_at(20, 20);
+    hold.pointer_down = true;
+    for (u32 i = 0; i < 60; ++i) click_frame(hold);
+    expect_to_be_false(g_menu_open);
+    click_frame(pointer_at(20, 20));
+    expect_to_be_true(g_click_signal.clicked);
+
+    // A finger does, once, and lifting it is not a click.
+    hold.pointer_is_touch = true;
+    u32 opened_at = 0, presses = 0;
+    for (u32 i = 1; i < 60; ++i) {
+        click_frame(hold);
+        if (i == 5) expect_to_be_true(ui_next_frame_delay() < 0.5f);
+        presses += g_click_signal.long_pressed;
+        if (g_menu_open && !opened_at) opened_at = i;
+    }
+    expect_should_be(1, presses);
+    expect_to_be_true(opened_at > 25);
+    expect_to_be_true(opened_at < 40);
+    click_frame(pointer_at(20, 20));
+    expect_to_be_false(g_click_signal.clicked);
+    expect_to_be_true(g_menu_open);
+    ui_popup_close();
+
+    // Not when the finger moves.
+    for (u32 i = 0; i < 60; ++i) {
+        hold.pointer.x = 20.0f + (f32)i;
+        click_frame(hold);
+        expect_to_be_false(g_menu_open);
+    }
+    test_ui_end();
+    return true;
+}
+
+u8 ui_cursor_shapes() {
+    test_ui_begin(0);
+    static char text[16] = "abc";
+    static const struct { f32 y; E_UI_CURSOR cursor; } cases[] = {
+        {10.0f, UI_CURSOR_HAND}, {50.0f, UI_CURSOR_TEXT}, {90.0f, UI_CURSOR_RESIZE_HORIZONTAL}, {130.0f, UI_CURSOR_ARROW}, {500.0f, UI_CURSOR_DEFAULT},
+    };
+    for (u32 i = 0; i < 5; ++i) {
+        for (u32 frame = 0; frame < 2; ++frame) {
+            UI_INPUT input = pointer_at(10.0f, cases[i].y);
+            ui_input_set(&input);
+            ui_begin_frame(800, 600);
+            for (u32 row = 0; row < 4; ++row) {
+                UI_BOX* holder = ui_box_begin(row == 0 ? "a" : row == 1 ? "b" : row == 2 ? "c" : "d", 0);
+                holder->style.background.a = 1.0f;
+                holder->size[UI_AXIS_X] = UI_FIXED(200);
+                holder->size[UI_AXIS_Y] = UI_FIXED(40);
+                if (row == 0) ui_button("button");
+                if (row == 1) ui_text_input("input", text, sizeof(text));
+                if (row == 2) holder->style.cursor = UI_CURSOR_RESIZE_HORIZONTAL;
+                ui_box_end();
+            }
+            ui_end_frame();
+        }
+        expect_should_be(cases[i].cursor, ui_cursor_get());
+    }
+    test_ui_end();
+    return true;
+}
+
 void ui_layout_register_tests() {
+    test_manager_register_test(ui_double_right_middle_click, "UI: double, right and middle clicks");
+    test_manager_register_test(ui_context_menu_opens, "UI context menu: right click and Menu key");
+    test_manager_register_test(ui_long_press, "UI: long press with a finger");
+    test_manager_register_test(ui_cursor_shapes, "UI: mouse cursor shapes");
     test_manager_register_test(ui_pointer_cancelled, "UI: a cancelled press is no click and no drop");
     test_manager_register_test(ui_popup_arrow_keys, "UI popup: arrow keys, Home, End, and focus given back");
     test_manager_register_test(ui_focus_scrolls_into_view, "UI focus: scrolled into view through nested scroll areas");

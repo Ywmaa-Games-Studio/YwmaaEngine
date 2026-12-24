@@ -153,6 +153,24 @@ YAPI void platform_clipboard_set_text(const char* text, u32 length);
  */
 YAPI void platform_clipboard_request_text(void);
 
+typedef enum E_PLATFORM_CURSOR {
+    PLATFORM_CURSOR_ARROW = 0,
+    PLATFORM_CURSOR_TEXT,
+    PLATFORM_CURSOR_HAND,
+    PLATFORM_CURSOR_RESIZE_HORIZONTAL,
+    PLATFORM_CURSOR_RESIZE_VERTICAL,
+    PLATFORM_CURSOR_MOVE,
+    PLATFORM_CURSOR_CROSSHAIR,
+    PLATFORM_CURSOR_NOT_ALLOWED,
+    PLATFORM_CURSOR_COUNT
+} E_PLATFORM_CURSOR;
+
+/**
+ * @brief Sets the mouse cursor's shape over the window. Cheap to call every frame: nothing happens
+ * while the shape stays the same. Does nothing on Android.
+ */
+YAPI void platform_cursor_set(E_PLATFORM_CURSOR cursor);
+
 // Linux platform layer
 #if defined(YPLATFORM_LINUX) && !defined(YPLATFORM_ANDROID)
 // Track which platform backend is active

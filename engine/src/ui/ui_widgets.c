@@ -966,6 +966,20 @@ b8 ui_menu_begin(const char* label, Vector2 anchor) {
     return true;
 }
 
+b8 ui_context_menu_begin(const char* label, UI_BOX* target) {
+    UI_CONTEXT* context = ui_context_get_current();
+    if (!target) target = ui_last_box();
+    if (!context || !target) return false;
+    target->flags |= UI_BOX_FLAG_CONTEXT_MENU;
+    UI_ID id = ui_id_from_label(label);
+    Vector2 point;
+    if (ui_context_menu_requested(target, &point)) {
+        ui_popup_open(id);
+        context->context_menu_open_point = point;
+    }
+    return ui_menu_begin(label, context->context_menu_open_point);
+}
+
 b8 ui_menu_item(const char* label) {
     theme_ensure();
     UI_BOX* item = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);

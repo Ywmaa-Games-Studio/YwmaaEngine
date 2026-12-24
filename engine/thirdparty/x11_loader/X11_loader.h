@@ -24,6 +24,9 @@
 #include <X11/extensions/shape.h> */
 
 typedef Display* (* PFN_XOpenDisplay)(const char*);
+typedef Cursor (* PFN_XCreateFontCursor)(Display*,unsigned int);
+typedef int (* PFN_XDefineCursor)(Display*,Window,Cursor);
+typedef int (* PFN_XFlush)(Display*);
 
 /* typedef XID GLXWindow;
 typedef XID GLXDrawable;
@@ -255,6 +258,9 @@ int x11_initialize(void);
 void x11_finalize(void);
 
 extern PFN_XOpenDisplay loader_XOpenDisplay;
+extern PFN_XCreateFontCursor loader_XCreateFontCursor;
+extern PFN_XDefineCursor loader_XDefineCursor;
+extern PFN_XFlush loader_XFlush;
 
 extern PFN_XkbKeycodeToKeysym loader_XkbKeycodeToKeysym;
 extern PFN_XkbLookupKeySym loader_XkbLookupKeySym;

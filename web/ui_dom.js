@@ -24,9 +24,12 @@ Module['uiDom'] = (function () {
           OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13;
     // E_UI_HTML_EVENT
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
-          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11, EVENT_WHEEL = 12;
+          EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11, EVENT_WHEEL = 12,
+          EVENT_EXTRA_CLICK = 13, EVENT_CONTEXT_MENU = 14;
+    // E_UI_EXTRA_CLICK
+    const EXTRA_RIGHT = 0, EXTRA_MIDDLE = 1, EXTRA_DOUBLE = 2;
     // E_UI_BOX_FLAGS
-    const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200;
+    const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200, FLAG_CONTEXT_MENU = 0x800;
     // E_UI_FLOAT_ANCHOR, in the flags from this bit up (UI_HTML_FLAGS_ANCHOR_SHIFT)
     const ANCHOR_SHIFT = 16, ANCHOR_BELOW = 1;
     // E_UI_ROLE
@@ -82,6 +85,9 @@ Module['uiDom'] = (function () {
         document.body.appendChild(root);
         root.addEventListener('click', onClick);
         root.addEventListener('change', onChange);
+        root.addEventListener('auxclick', onAuxClick);
+        root.addEventListener('dblclick', (e) => pushExtraClick(e, EXTRA_DOUBLE));
+        document.addEventListener('contextmenu', onContextMenu);
         root.addEventListener('input', onInput);
         root.addEventListener('scroll', onScroll, { capture: true, passive: true });
         root.addEventListener('compositionstart', onCompositionStart);
@@ -327,6 +333,37 @@ Module['uiDom'] = (function () {
     function onClick(e) {
         const button = e.target.closest('.ui-button');
         if (button && root.contains(button) && !button.disabled) pushEvent(EVENT_CLICK, button._uiHandle);
+    }
+
+    function pushExtraClick(e, kind) {
+        const button = e.target.closest('.ui-button');
+        if (button && root.contains(button) && !button.disabled) pushEventBytes(EVENT_EXTRA_CLICK, button._uiHandle, new Uint8Array([kind, 0, 0, 0]));
+    }
+
+    function onAuxClick(e) {
+        if (e.button === 1) pushExtraClick(e, EXTRA_MIDDLE);
+        else if (e.button === 2) pushExtraClick(e, EXTRA_RIGHT);
+    }
+
+    // Right click, long press, or the Menu key. The browser's own menu stays on text and on elements
+    // without a menu, but not on the game.
+    function onContextMenu(e) {
+        if (e.target.tagName === 'CANVAS' && !root.contains(e.target)) {
+            e.preventDefault();
+            return;
+        }
+        for (let el = e.target; el && el !== root; el = el.parentElement) {
+            if (!el._uiContextMenu || !root.contains(el)) continue;
+            e.preventDefault();
+            let x = e.clientX, y = e.clientY;
+            if (!x && !y) {  // from the keyboard, in some browsers
+                const r = e.target.getBoundingClientRect();
+                x = r.left;
+                y = r.bottom;
+            }
+            pushFloatEvent(EVENT_CONTEXT_MENU, el._uiHandle, x, y);
+            return;
+        }
     }
 
     function pushPointerEvent(handle, x, y, buttons, phase) {
@@ -597,6 +634,7 @@ Module['uiDom'] = (function () {
         if (flags & FLAG_DRAGGABLE) el.dataset.uiDraggable = '1'; else delete el.dataset.uiDraggable;
         if (flags & FLAG_MODAL) el.dataset.uiModal = '1'; else delete el.dataset.uiModal;
         if (flags & FLAG_POPUP) el.dataset.uiPopup = '1'; else delete el.dataset.uiPopup;
+        el._uiContextMenu = (flags & FLAG_CONTEXT_MENU) !== 0;
         setAnchor(el, flags >>> ANCHOR_SHIFT);
         const target = el._uiInput || el;
         if (target.tagName === 'BUTTON' || target.tagName === 'INPUT') {

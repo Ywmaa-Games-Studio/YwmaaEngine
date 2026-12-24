@@ -67,6 +67,20 @@ enum E_MACOS_MODIFIER_KEYS {
 } E_MACOS_MODIFIER_KEYS;
 
 static PLATFORM_STATE* state_ptr;
+static E_PLATFORM_CURSOR cursor_shape = PLATFORM_CURSOR_ARROW;  // as last asked for
+
+static NSCursor* cursor_current(void) {
+    switch (cursor_shape) {
+        case PLATFORM_CURSOR_TEXT: return [NSCursor IBeamCursor];
+        case PLATFORM_CURSOR_HAND: return [NSCursor pointingHandCursor];
+        case PLATFORM_CURSOR_RESIZE_HORIZONTAL: return [NSCursor resizeLeftRightCursor];
+        case PLATFORM_CURSOR_RESIZE_VERTICAL: return [NSCursor resizeUpDownCursor];
+        case PLATFORM_CURSOR_MOVE: return [NSCursor openHandCursor];
+        case PLATFORM_CURSOR_CROSSHAIR: return [NSCursor crosshairCursor];
+        case PLATFORM_CURSOR_NOT_ALLOWED: return [NSCursor operationNotAllowedCursor];
+        default: return [NSCursor arrowCursor];
+    }
+}
 
 // Key translation
 static E_KEYS translate_keycode(u32 ns_keycode);
@@ -102,6 +116,11 @@ static void platform_update_watches(void);
     }
 
     return self;
+}
+
+// AppKit asks for this again after the window's cursor rectangles are invalidated.
+- (void)resetCursorRects {
+    [self addCursorRect:[self bounds] cursor:cursor_current()];
 }
 
 - (BOOL)canBecomeKeyView {
@@ -467,6 +486,12 @@ void platform_system_shutdown(void* platform_state) {
 }
 
 //START macOS clipboard
+void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
+    if (cursor == cursor_shape || (u32)cursor >= PLATFORM_CURSOR_COUNT) return;
+    cursor_shape = cursor;
+    if (state_ptr && state_ptr->window && state_ptr->view) [state_ptr->window invalidateCursorRectsForView:state_ptr->view];
+}
+
 void platform_clipboard_set_text(const char* text, u32 length) {
     clipboard_own_set(text, length);
     @autoreleasepool {

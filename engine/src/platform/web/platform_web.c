@@ -196,6 +196,20 @@ static void web_pen_pump(void) {
 }
 //END Web pen / pointer samples
 
+// The canvas only: HTML panels have their own CSS cursors.
+EM_JS(void, web_cursor_apply, (const char* css_name), {
+    if (Module["canvas"]) Module["canvas"].style.cursor = UTF8ToString(css_name);
+})
+
+static E_PLATFORM_CURSOR cursor_shape = PLATFORM_CURSOR_ARROW;  // as last asked for
+
+void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
+    if (cursor == cursor_shape || (u32)cursor >= PLATFORM_CURSOR_COUNT) return;
+    cursor_shape = cursor;
+    static const char* const names[PLATFORM_CURSOR_COUNT] = {"default", "text", "pointer", "ew-resize", "ns-resize", "move", "crosshair", "not-allowed"};
+    web_cursor_apply(names[cursor]);
+}
+
 void platform_clipboard_set_text(const char* text, u32 length) {
     clipboard_own_set(text, length);
     web_clipboard_write(text ? text : "", text ? length : 0);
@@ -537,7 +551,8 @@ static E_KEYS translate_keycode(DOM_PK_CODE_TYPE keycode) {
             return KEY_LSUPER;
         case DOM_PK_META_RIGHT:
             return KEY_RSUPER;
-            // case XK_apps: return KEY_APPS; // not supported
+        case DOM_PK_CONTEXT_MENU:
+            return KEY_APPS;
 
             // case XK_sleep: return KEY_SLEEP; //not supported
 

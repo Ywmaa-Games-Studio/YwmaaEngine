@@ -144,6 +144,9 @@ YAPI void ui_window_end(void);
 // Popup menu at anchor, in window coordinates (UI units), moved to stay inside the window. Shown while
 // ui_popup_open(ui_id_from_label(label)) is in effect, called where ui_menu_begin is.
 YAPI b8 ui_menu_begin(const char* label, Vector2 anchor);
+// The context menu of target (0: the last box made), opened by a right click, a long press, or the
+// Menu key while target or something in it has focus. Build items and call ui_menu_end() if true.
+YAPI b8 ui_context_menu_begin(const char* label, UI_BOX* target);
 YAPI b8 ui_menu_item(const char* label);
 YAPI void ui_menu_end(void);
 

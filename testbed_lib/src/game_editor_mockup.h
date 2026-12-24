@@ -31,6 +31,7 @@ typedef struct EDITOR_MOCKUP_STATE {
     UI_DOCK_SPACE dock;
     // 1,000 virtualised layers, reorderable by drag-and-drop.
     u32 layer_order[MOCKUP_LAYER_COUNT];
+    b8 layer_hidden[MOCKUP_LAYER_COUNT];  // by layer, not by row
     u32 selected_layer;
     // Curve editor: 4 cubic bezier control points in normalized [0..1].
     Vector2 curve_pts[4];

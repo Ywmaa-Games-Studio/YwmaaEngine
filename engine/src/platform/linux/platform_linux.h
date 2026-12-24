@@ -41,6 +41,7 @@ void platform_x11_system_shutdown(void* platform_state);
 b8 platform_x11_pump_messages(void);
 void platform_x11_clipboard_set(void);
 void platform_x11_clipboard_request(void);
+void platform_x11_cursor_apply(void);
 
 void platform_x11_get_handle_info(u64 *out_size, void *memory);
 
@@ -63,6 +64,7 @@ void platform_wayland_system_shutdown(void* platform_state);
 b8 platform_wayland_pump_messages(void);
 void platform_wayland_clipboard_set(void);
 void platform_wayland_clipboard_request(void);
+void platform_wayland_cursor_apply(void);
 
 
 void platform_wayland_get_handle_info(u64 *out_size, void *memory);

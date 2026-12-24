@@ -37,6 +37,7 @@ typedef struct PLATFORM_STATE {
 } PLATFORM_STATE;
 
 static PLATFORM_STATE *state_ptr;
+static E_PLATFORM_CURSOR cursor_shape = PLATFORM_CURSOR_ARROW;  // as last asked for
 
 // Clock
 static f64 clock_frequency;
@@ -76,7 +77,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     wc.cbWndExtra = 0;
     wc.hInstance = state_ptr->handle.h_instance;
     wc.hIcon = icon;
-    wc.hCursor = LoadCursor(NULL, IDC_ARROW);  // NULL; // Manage the cursor manually
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);  // over the client area, WM_SETCURSOR sets it
     wc.hbrBackground = NULL;                   // Transparent
     wc.lpszClassName = L"YWMAA_window_class";
 
@@ -595,11 +596,29 @@ static void platform_update_watches(void) {
     }
 }
 
+static void cursor_apply(void) {
+    // System cursors are shared: loading one again is cheap, and they aren't freed.
+    LPCTSTR names[PLATFORM_CURSOR_COUNT] = {IDC_ARROW, IDC_IBEAM, IDC_HAND, IDC_SIZEWE, IDC_SIZENS, IDC_SIZEALL, IDC_CROSS, IDC_NO};
+    SetCursor(LoadCursor(NULL, names[cursor_shape]));
+}
+
+void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
+    if (cursor == cursor_shape || (u32)cursor >= PLATFORM_CURSOR_COUNT) return;
+    cursor_shape = cursor;
+    // Now, if the pointer is over the window; otherwise WM_SETCURSOR does it when it gets there.
+    POINT point;
+    if (state_ptr && GetCursorPos(&point) && WindowFromPoint(point) == state_ptr->handle.hwnd) cursor_apply();
+}
+
 LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARAM l_param) {
     switch (msg) {
         case WM_ERASEBKGND:
             // Notify the OS that erasing will be handled by the application to prevent flicker.
             return 1;
+        case WM_SETCURSOR:
+            if (LOWORD(l_param) != HTCLIENT) break;  // borders keep their own
+            cursor_apply();
+            return TRUE;
         case WM_CLOSE:
             // TODO: Fire an event for the application to quit.
             {

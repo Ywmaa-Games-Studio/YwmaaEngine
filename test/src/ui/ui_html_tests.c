@@ -727,7 +727,59 @@ u8 ui_html_popup_anchor_and_dismiss() {
     return true;
 }
 
+// The page asks for a panel's context menu, and reports the other clicks on a button.
+u8 ui_html_context_menu_and_clicks() {
+    html_begin();
+    UI_SIGNAL signal = {0};
+    b8 open = false, saw_flag = false;
+    f32 x = 0.0f;
+    u32 button_handle = 0, panel_handle = 0;
+    u32 events[64] = {0, 62};
+    for (u32 frame = 0; frame < 3; ++frame) {
+        if (frame == 1) {
+            const f32 point[2] = {33.0f, 44.0f};
+            event_write_floats(events, UI_HTML_EVENT_CONTEXT_MENU, panel_handle, point, 2);
+            for (u32 kind = 0; kind <= UI_EXTRA_CLICK_DOUBLE; ++kind) {
+                f32 bits;
+                ycopy_memory(&bits, &kind, 4);
+                event_write_floats(events, UI_HTML_EVENT_EXTRA_CLICK, button_handle, &bits, 1);
+            }
+            ui_html_events_apply(&g_html, events);
+        }
+        ui_begin_frame(800, 600);
+        UI_BOX* panel = ui_panel_begin("p", 0);
+        ui_button("ok");
+        UI_BOX* button = ui_last_box();
+        if (frame == 1) signal = ui_box_signal(button);
+        open = ui_context_menu_begin("menu", panel);
+        if (open) {
+            ui_menu_item("copy");
+            ui_menu_end();
+            x = ui_box_from_id(ui_popup_top())->layout.float_offset.x;
+        }
+        ui_panel_end();
+        ui_end_frame();
+        u32 size = ui_html_diff(&g_html, &g_html_context);
+        panel_handle = (u32)(panel - g_html_context.boxes);
+        button_handle = (u32)(button - g_html_context.boxes);
+        const u32* words = (const u32*)g_html.commands;
+        for (u32 i = 0; frame == 0 && i + 2 < size / 4; ++i) {
+            if (words[i] == UI_HTML_OP_SET_FLAGS && words[i + 1] == panel_handle && (words[i + 2] & UI_BOX_FLAG_CONTEXT_MENU)) saw_flag = true;
+        }
+        if (frame == 0) expect_to_be_false(open);
+    }
+    html_end();
+    expect_to_be_true(saw_flag);
+    expect_to_be_true(open);
+    expect_float_to_be(33.0f, x);
+    expect_to_be_true(signal.right_clicked);
+    expect_to_be_true(signal.middle_clicked);
+    expect_to_be_true(signal.double_clicked);
+    return true;
+}
+
 void ui_html_register_tests() {
+    test_manager_register_test(ui_html_context_menu_and_clicks, "UI HTML: context menu, right, middle and double click");
     test_manager_register_test(ui_html_first_frame_then_idle, "UI HTML: first frame builds the panel, idle frames send nothing");
     test_manager_register_test(ui_html_text_change_only, "UI HTML: a text change sends one command");
     test_manager_register_test(ui_html_insert_remove_reorder, "UI HTML: insert, remove and reorder");

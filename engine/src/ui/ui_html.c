@@ -224,6 +224,12 @@ u32 ui_html_css_build(const UI_BOX* box, const UI_BOX* parent, char* out, u32 ca
 
     const UI_STYLE* s = &box->style;
     if (box->flags & UI_BOX_FLAG_DRAGGABLE) css_text(&w, "cursor:move;user-select:none;-webkit-user-select:none;");
+    static const char* const cursors[] = {0, "default", "text", "pointer", "ew-resize", "ns-resize", "move", "crosshair", "not-allowed"};
+    if (s->cursor > UI_CURSOR_DEFAULT && s->cursor <= UI_CURSOR_NOT_ALLOWED) {
+        css_text(&w, "cursor:");
+        css_text(&w, cursors[s->cursor]);
+        css_text(&w, ";");
+    }
     if (s->background.a > 0.0f) css_color(&w, "background-color", s->background);
     if (s->image_source && s->image_source[0] &&
         (s->nine_slice.left > 0.0f || s->nine_slice.top > 0.0f || s->nine_slice.right > 0.0f || s->nine_slice.bottom > 0.0f)) {
@@ -398,7 +404,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
         }
     }
 
-    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_POPUP);
+    u32 flags = box->flags & (UI_BOX_FLAG_DISABLED | UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_POPUP | UI_BOX_FLAG_CONTEXT_MENU);
     if (box->flags & UI_BOX_FLAG_FLOATING) flags |= (u32)box->layout.float_anchor << UI_HTML_FLAGS_ANCHOR_SHIFT;
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
@@ -525,6 +531,16 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
             switch (type) {
                 case UI_HTML_EVENT_CLICK: ui_event_click(id); break;
                 case UI_HTML_EVENT_FOCUS: ui_focus_set(id); break;
+                case UI_HTML_EVENT_EXTRA_CLICK:
+                    if (length >= 4 && records[i + 3] <= UI_EXTRA_CLICK_DOUBLE) ui_event_extra_click(id, (E_UI_EXTRA_CLICK)records[i + 3]);
+                    break;
+                case UI_HTML_EVENT_CONTEXT_MENU:
+                    if (length >= 8) {
+                        Vector2 point = {0};
+                        ycopy_memory(&point, text, 8);
+                        ui_event_context_menu(id, point);
+                    }
+                    break;
                 case UI_HTML_EVENT_BLUR:
                     if (ui_focus_get() == id) ui_focus_set(UI_ID_NONE);
                     break;

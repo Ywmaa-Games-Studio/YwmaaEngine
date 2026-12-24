@@ -195,13 +195,21 @@ static void mockup_init(EDITOR_MOCKUP_STATE* state) {
     state->initialized = true;
 }
 
+static void layer_move(EDITOR_MOCKUP_STATE* state, u32 from, u32 to) {
+    u32 moved = state->layer_order[from];
+    for (u32 k = from; k < to; ++k) state->layer_order[k] = state->layer_order[k + 1];
+    for (u32 k = from; k > to; --k) state->layer_order[k] = state->layer_order[k - 1];
+    state->layer_order[to] = moved;
+}
+
 static void draw_layers_pane(EDITOR_MOCKUP_STATE* state) {
+    u32 move_from = 0, move_to = 0;  // done after the list is built
     UI_VLIST_RANGE range = ui_vlist_begin("layers_vlist", MOCKUP_LAYER_COUNT, 24.0f, 0.0f);
     for (u32 i = range.first; i < range.last; ++i) {
         u32 layer_id = state->layer_order[i];
         ui_push_id_u64(layer_id);
         char label[64];
-        string_format(label, "Layer %u", layer_id);
+        string_format(label, state->layer_hidden[layer_id] ? "Layer %u (hidden)" : "Layer %u", layer_id);
         UI_BOX* row = ui_box_make("##layer_row", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
         if (row) {
             UI_SIGNAL sig = ui_box_signal(row);
@@ -214,22 +222,25 @@ static void draw_layers_pane(EDITOR_MOCKUP_STATE* state) {
             row->style.text_color = t->button_text;
             row->style.font_size = 13.0f;
             ui_box_text_set(row, label);
-            if (sig.clicked) state->selected_layer = layer_id;
+            if (sig.clicked || sig.right_clicked) state->selected_layer = layer_id;
+            if (sig.double_clicked) state->layer_hidden[layer_id] = !state->layer_hidden[layer_id];
             ui_drag_source(row, DRAG_TYPE_LAYER, i, label);
             u64 src_idx = 0;
             if (ui_drop_target(row, DRAG_TYPE_LAYER, &src_idx) && src_idx < MOCKUP_LAYER_COUNT && src_idx != i) {
-                u32 moved = state->layer_order[src_idx];
-                if (src_idx < i) {
-                    for (u32 k = (u32)src_idx; k < i; ++k) state->layer_order[k] = state->layer_order[k + 1];
-                } else {
-                    for (u32 k = (u32)src_idx; k > i; --k) state->layer_order[k] = state->layer_order[k - 1];
-                }
-                state->layer_order[i] = moved;
+                move_from = (u32)src_idx;
+                move_to = i;
+            }
+            if (ui_context_menu_begin("##layer_menu", row)) {
+                if (ui_menu_item(state->layer_hidden[layer_id] ? "Show" : "Hide")) state->layer_hidden[layer_id] = !state->layer_hidden[layer_id];
+                if (ui_menu_item("Move to top")) move_from = i, move_to = 0;
+                if (ui_menu_item("Move to bottom")) move_from = i, move_to = MOCKUP_LAYER_COUNT - 1;
+                ui_menu_end();
             }
         }
         ui_pop_id();
     }
     ui_vlist_end();
+    if (move_from != move_to) layer_move(state, move_from, move_to);
 }
 
 static void draw_curve_pane(EDITOR_MOCKUP_STATE* state) {

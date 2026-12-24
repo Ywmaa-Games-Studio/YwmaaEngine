@@ -201,6 +201,10 @@ static jstring android_string_from_utf8(JNIEnv* env, const char* text, u32 lengt
     return (*env)->ExceptionCheck(env) ? 0 : result;
 }
 
+void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
+    (void)cursor;
+}
+
 void platform_clipboard_set_text(const char* text, u32 length) {
     clipboard_own_set(text, length);
     b8 attached;

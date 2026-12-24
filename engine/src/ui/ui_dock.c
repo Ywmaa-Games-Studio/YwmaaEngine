@@ -92,6 +92,7 @@ static void dock_render_node(UI_DOCK_SPACE* dock, u32 node_idx, const char* cons
 
             // Draggable 6px splitter bar
             UI_BOX* bar = ui_box_make("##splitter", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
+            bar->style.cursor = axis == UI_AXIS_X ? UI_CURSOR_RESIZE_HORIZONTAL : UI_CURSOR_RESIZE_VERTICAL;
             if (bar) {
                 UI_SIGNAL sig = ui_box_signal(bar);
                 bar->size[axis] = UI_FIXED(6.0f);

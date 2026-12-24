@@ -42,7 +42,8 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_DRAGGABLE = 0x80,
     UI_BOX_FLAG_MODAL = 0x100,
     UI_BOX_FLAG_POPUP = 0x200,    // a floating box above all others that its ancestors don't clip
-    UI_BOX_FLAG_OVERLAY = 0x400  // drawn above everything and ignored by the pointer; see ui_overlay_begin
+    UI_BOX_FLAG_OVERLAY = 0x400,  // drawn above everything and ignored by the pointer; see ui_overlay_begin
+    UI_BOX_FLAG_CONTEXT_MENU = 0x800  // has a context menu; set by ui_context_menu_begin
 } E_UI_BOX_FLAGS;
 
 typedef enum E_UI_AXIS {
@@ -87,6 +88,19 @@ typedef enum E_UI_FLOAT_ANCHOR {
     UI_FLOAT_WINDOW       // float_offset from the window's top-left corner
 } E_UI_FLOAT_ANCHOR;
 
+// The mouse cursor over a box. DEFAULT follows the box's role and flags, then its parent.
+typedef enum E_UI_CURSOR {
+    UI_CURSOR_DEFAULT = 0,
+    UI_CURSOR_ARROW,
+    UI_CURSOR_TEXT,
+    UI_CURSOR_HAND,
+    UI_CURSOR_RESIZE_HORIZONTAL,
+    UI_CURSOR_RESIZE_VERTICAL,
+    UI_CURSOR_MOVE,
+    UI_CURSOR_CROSSHAIR,
+    UI_CURSOR_NOT_ALLOWED
+} E_UI_CURSOR;
+
 // Physical edges, like CSS padding-left/top/right/bottom.
 typedef struct UI_EDGES {
     f32 left, top, right, bottom;
@@ -123,6 +137,8 @@ typedef struct UI_STYLE {
     UI_RECT image_uv;          // zero w/h means (0, 0, 1, 1)
     UI_EDGES nine_slice;       // border insets in UI units
     Vector2 nine_slice_size;   // source texture size in pixels (for nine-slice UVs)
+
+    E_UI_CURSOR cursor;
 } UI_STYLE;
 
 typedef enum E_UI_VALUE_KIND {
@@ -182,6 +198,8 @@ typedef struct UI_INPUT {
     Vector2 pointer;
     b8 pointer_present;  // a mouse, or a touch that is down (or lifting this frame)
     b8 pointer_down;
+    b8 right_down;
+    b8 middle_down;
     b8 pointer_is_touch;  // a finger: dragging inside a scroll box scrolls it
     Vector2 scroll;      // wheel steps this frame; positive y scrolls content up
     f32 delta_time;      // seconds, for hover/press animations
@@ -193,6 +211,10 @@ typedef struct UI_SIGNAL {
     b8 pressed;  // pointer went down on it and is still held
     b8 press_started;  // pressed, and the press began this frame
     b8 clicked;  // released over it after being pressed on it, or activated via keyboard/nav
+    b8 double_clicked;  // clicked for the second time shortly after the first; clicked is true too
+    b8 right_clicked;   // like clicked, with the other buttons
+    b8 middle_clicked;
+    b8 long_pressed;    // a finger has just been held still on it. Lifting it still clicks: call ui_pointer_cancel to prevent that
     b8 focused;  // has keyboard/nav focus
     b8 activated;  // Space/Enter/UI_NAV_ACTIVATE pressed while focused (non-text-input)
     b8 edit_started;   // undo hook: an edit session (slider drag / text edit) began this frame
@@ -227,7 +249,8 @@ typedef enum E_UI_KEY {
     UI_KEY_A,  // with UI_MODIFIER_SHORTCUT: select all
     UI_KEY_C,  // copy
     UI_KEY_V,  // paste
-    UI_KEY_X   // cut
+    UI_KEY_X,  // cut
+    UI_KEY_MENU  // the Menu key or Shift+F10: opens the focused box's context menu
 } E_UI_KEY;
 
 // High-level focus navigation actions (keyboard, gamepad, or remote control).

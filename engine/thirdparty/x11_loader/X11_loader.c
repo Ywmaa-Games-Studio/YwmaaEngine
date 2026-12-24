@@ -22,6 +22,9 @@ int x11_initialize(void)
 		return X11_LOADER_LIBX11_ERROR;
 
 	loader_XOpenDisplay = (PFN_XOpenDisplay)dlsym(x11_module, "XOpenDisplay");
+	loader_XCreateFontCursor = (PFN_XCreateFontCursor)dlsym(x11_module, "XCreateFontCursor");
+	loader_XDefineCursor = (PFN_XDefineCursor)dlsym(x11_module, "XDefineCursor");
+	loader_XFlush = (PFN_XFlush)dlsym(x11_module, "XFlush");
 	loader_XkbKeycodeToKeysym = (PFN_XkbKeycodeToKeysym)dlsym(x11_module, "XkbKeycodeToKeysym");
 	loader_XkbLookupKeySym = (PFN_XkbLookupKeySym)dlsym(x11_module, "XkbLookupKeySym");
 	loader_XkbSetDetectableAutoRepeat = (PFN_XkbSetDetectableAutoRepeat_live)dlsym(x11_module, "XkbSetDetectableAutoRepeat");
@@ -95,6 +98,9 @@ void x11_finalize(void)
 #endif
 
 PFN_XOpenDisplay loader_XOpenDisplay;
+PFN_XCreateFontCursor loader_XCreateFontCursor;
+PFN_XDefineCursor loader_XDefineCursor;
+PFN_XFlush loader_XFlush;
 
 PFN_XkbKeycodeToKeysym loader_XkbKeycodeToKeysym;
 PFN_XkbLookupKeySym loader_XkbLookupKeySym;

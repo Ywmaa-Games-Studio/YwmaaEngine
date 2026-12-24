@@ -28,7 +28,7 @@ None of these exist yet unless noted. For each one, plan first: what the first v
 
 - Animating any value with curves and timelines, sound and function calls included **(G)**
 - Mixing and switching between animations (state machine), and inverse kinematics for feet and hands **(G)**
-- Skeletal animation: glTF loading, playing and blending on the CPU work; drawing it is step 9 of the [renderer roadmap](roadmap-renderer.md)
+- Skeletal animation: works, from glTF files to the screen ([how](renderer-history.md#skeletal-animation-drawing))
 - *Plan around:* one system for UI, objects, cameras and bones
 
 ### Networking

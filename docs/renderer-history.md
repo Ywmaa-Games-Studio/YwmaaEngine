@@ -457,7 +457,7 @@ VR takes longer now, because both eyes draw everything they should.
 
 ### Skeletal animation: loading and poses
 
-The glTF importer reads joints, weights and animations, `.y_mesh` stores them, and [animation_system.c](../engine/src/systems/animation_system.c) plays and blends them on the CPU. Nothing is drawn with them yet.
+The glTF importer reads joints, weights and animations, `.y_mesh` stores them, and [animation_system.c](../engine/src/systems/animation_system.c) plays and blends them on the CPU. How they are drawn is [below](#skeletal-animation-drawing).
 
 - **Data:** `SKIN_VERTEX` is its own array next to the vertices. A `SKELETON` holds the joints (parents first) and the clips. Loading a mesh with `MESH_RESOURCE_PARAMS` hands it to the caller, otherwise it is freed.
 - **Nodes between joints,** such as an armature above the root, are kept as a fixed offset of the joint below, so the pose is the one glTF describes. Their animations are skipped with a warning.
@@ -517,3 +517,37 @@ Phone (Mali-G610, 2712×1220, Sponza, CPU culling, 600 frames):
 **Picture tests for changes:** the first frame after a change is compared with one whose shadows were certainly drawn anew (the camera looks from elsewhere for a frame). Taking it a few frames later would hide a cache that is late. A copy of the engine that ignored changed objects failed 62 of 402 comparisons.
 
 **Checked:** 233 unit tests; the 36 pictures from before are the same to the last bit, also in VR; validation in all modes, also in VR; two backend swaps and two rebuilds without leaks; Windows, web and Android builds. Not run on the Quest.
+
+### Skeletal animation: drawing
+
+Skinned meshes are drawn in their pose, on both backends, in all render modes and in VR. `render_scene_instance_animation_play()` and its neighbors in [render_scene.h](../engine/src/renderer/render_scene.h) start, stop, fade and time a character's animations.
+
+- **One compute dispatch per frame** ([skinning.c](../engine/src/renderer/skinning.c)) bends all characters that have a new pose, 64 vertices per workgroup. The result goes to the instance's own place in the shared vertex buffer, so shadows, picking, multi-draw and the second eye needed no changes.
+- **The mesh as it was bound** is in a buffer of its own (52 bytes per vertex), once for all instances of the same mesh. That buffer exists only if a skinned mesh is loaded.
+- **Boxes for culling:** each joint has a box around the vertices it moves. The box of the pose holds all of these, so it is never too small.
+- **Standing still costs nothing:** without a new pose there is no dispatch, and the object keeps its revision.
+- **Limits:** 512K vertices of different skinned meshes, 4 joints per vertex. Each character still loads its own copy of the vertices, so 2 million of them fit (1 million on the web). Hidden characters don't move. No morph targets and no motion vectors.
+
+**Three importer bugs it showed,** all from before: glTF textures were upside down (glTF counts from the top, OBJ from the bottom); models without normals got one made-up normal instead of flat ones; and faces without an area in the texture got a tangent that isn't a number. Importing several models at the same time could also mix up their files, so now it is one at a time.
+
+100 animated characters with shadows, ReleaseFast, 1280×720 on the RTX 3070 laptop, `--no-vsync --characters=100 --benchmark=1500`:
+
+| Model | Triangles | Backend | Frame p50 | GPU | Of it shadows |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Fox | 57,612 | Vulkan | 2.39 ms | 0.47 ms | 0.14 ms |
+| Fox | 57,612 | WebGPU | 3.10 ms | 0.49 ms | 0.14 ms |
+| CesiumMan | 467,212 | Vulkan | 3.22 ms | 0.84 ms | 0.49 ms |
+| CesiumMan | 467,212 | WebGPU | 3.83 ms | 0.87 ms | 0.48 ms |
+
+The same 100 foxes on the phone (Mali-G610, 2712×1220, 900 frames, one run each). Shadows are drawn every frame here, because something always moves:
+
+| Backend | Frame p50 | GPU | Shadows | World | Post |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vulkan | 21.9 ms | 22.2 ms | 7.0 ms | 12.3 ms | 2.6 ms |
+| WebGPU | 22.1 ms | 20.9 ms | 6.7 ms | 11.3 ms | 2.4 ms |
+
+Bending the vertices has no time of its own in the `[PERF]` line. What the GPU's total leaves for it and everything else is 0.2 ms on Vulkan and 0.4 ms on WebGPU.
+
+Sponza is as fast as before (three runs each, taking turns): the GPU needs 0.80 to 0.81 ms on Vulkan with either build. On the phone it takes 24.3 ms, against 24.2 before. The vertex buffer can now also be written by compute shaders, which could have cost something.
+
+**Checked:** 242 unit tests, new ones for the packed weights, the joint matrices and that the boxes hold every vertex in random poses. Nine foxes look the same on Vulkan (default, `--vulkan-legacy`, `--no-mdi`), WebGPU and in both eyes of the VR simulator, each with CPU, GPU and Hi-Z culling. The picture tests of Sponza pass unchanged. Debug runs with validation without errors, two swaps and two rebuilds without leaks. Windows, web and Android build. Nine foxes also look right in a browser (Brave), in a build with the number written into `start_web()`, as the web version has no flags. Not run on the Quest or on Windows.

@@ -1373,6 +1373,8 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
         camera_views[i] = packet->views[i].view_matrix;
     }
 
+    b8 has_shadow_forward = false;
+    Vector3 shadow_forward = Vector3_zero();
     for (u8 eye = 0; eye < eye_count; ++eye) {
         // Each eye renders into its own images and per-image resources, so treat it as its own frame.
         if (eye > 0) {
@@ -1393,6 +1395,11 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
                 view_packet->view_matrix = xr_eye_view(camera_views[i], &xr_eye);
                 view_packet->eye = eye;
                 if (type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
+                    if (!has_shadow_forward) {
+                        shadow_forward = Matrice4_forward(view_packet->view_matrix);
+                        has_shadow_forward = true;
+                    }
+                    view_packet->shadow_forward = shadow_forward;
                     // The packet was culled for the window's camera, which sees less and doesn't turn with the head.
                     render_view_world_packet_cull(view_packet);
                 }
@@ -1567,7 +1574,7 @@ void renderer_frame_stats_log(void) {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
     PRINT_INFO(
-        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u",
+        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u",
         api_name,
         gpu_name,
         gpu_type,
@@ -1588,7 +1595,7 @@ void renderer_frame_stats_log(void) {
         rs->draw_calls, rs->indexed_draw_calls,
         (unsigned long long)rs->triangles,
         rs->shader_binds, rs->shader_global_applies, rs->shader_instance_applies, rs->uniform_sets,
-        rs->viewport_sets, rs->scissor_sets, rs->texture_transitions, rs->object_updates);
+        rs->viewport_sets, rs->scissor_sets, rs->texture_transitions, rs->object_updates, rs->shadow_draws);
 }
 
 void renderer_viewport_set(Vector4 rect) {
@@ -1649,6 +1656,13 @@ void renderer_object_updates_add(u32 count) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (state_ptr) {
         state_ptr->current_frame_stats.object_updates += count;
+    }
+}
+
+void renderer_shadow_draws_add(u32 count) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr) {
+        state_ptr->current_frame_stats.shadow_draws += count;
     }
 }
 

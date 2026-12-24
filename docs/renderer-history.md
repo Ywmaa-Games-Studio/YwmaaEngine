@@ -288,7 +288,7 @@ CPU culling is about 5% faster here, so the automatic default (CPU for normal sc
 
 - **Triangles are the main cost.** The cascades draw about 244k, 352k, 370k and 370k triangles, 1.34 million per frame. The camera view draws about 9,000. Cascades 2 and 3 cover (almost) the whole scene.
 - A quarter of the pixels saves only about 2 ms.
-- The idea for a fix is under Next Recommended Milestones ("Shadows kept between frames").
+- The fix: [keep the shadows while nothing moves](#shadow-cache-nothing-moves).
 
 **Key Mobile Takeaways (`Mali-G610 MC4`):**
 - **GPU-driven culling + Hi-Z is the default for dense scenes (see Automatic Culling Default):**
@@ -296,7 +296,7 @@ CPU culling is about 5% faster here, so the automatic default (CPU for normal sc
   - At **1M cubes**, Hi-Z occlusion culling delivered a **2.65× FPS jump on Vulkan** (`20.0 → 53.0 FPS`, `world` GPU `42.508 → 10.973 ms` = **3.9×**) and a **3.7× FPS jump on WebGPU** (`19.0 → 70.0 FPS`, `frame avg 37.38 → 14.39 ms`).
 - **Real-world 1M-cube parity:** Without Hi-Z, Vulkan (`20.0 FPS / p50 48.32 ms`) and WebGPU (`19.0 FPS / p50 51.34 ms`) run at nearly identical speed. With Hi-Z on, both run smoothly above 50–70 FPS at `2608×1220`.
 - **Android dynamic swapchain count fix (`761fe7e`):** Mali creates 12 swapchain images initially and 13 on recreate — fixed across `vulkan_swapchain.c`, `vulkan_backend.c`, `render_view_system.c`, and `renderer_frontend.c`.
-- **Open mobile investigation items:** the `shadow` pass takes about 11 ms in Sponza, a third of the GPU time. The cause is known (see the shadow table above), the fix is not started.
+- **Open mobile investigation items:** the `shadow` pass takes about 11 ms in Sponza, a third of the GPU time. The cause is known (see the shadow table above). With a still camera it is skipped now ([shadow cache](#shadow-cache-nothing-moves)).
 
 ### Meta Quest 3S Standalone OpenXR Benchmarks (`Adreno (TM) 740`, stereo 2 × 1680×1760, `ReleaseFast`)
 
@@ -489,3 +489,31 @@ The glTF importer reads joints, weights and animations, `.y_mesh` stores them, a
 | Allowed against the saved pictures | 1% differ by more than 16 | |
 
 **Checked:** it fails with `--no-sky` (24 of 66 comparisons), and it failed because of the shadow bug. 222 unit tests; validation in all modes, also in VR; two backend swaps and two rebuilds without leaks; Windows, web and Android builds. Not run on the phone or the Quest.
+
+### Shadow cache: nothing moves
+
+The shadow pass is skipped while the atlas still shows what is needed. In Sponza that saves 11 ms per frame on the phone.
+
+- **One atlas** for all window images and both eyes, instead of one per window image. It takes the place of 3 or more depth images of 2048×2048.
+- **When it is drawn again:** `SHADOW_CACHE` remembers the cascades and the object list's revision from the last time. If either is different, all four cascades are redrawn. The revision covers objects that are added, removed, hidden or moved, and geometry that is loaded again. A rebuild or backend swap starts with an empty cache.
+- **The world shader samples with the remembered cascades,** because they are what the atlas shows.
+- **VR:** the cascades follow the direction of the first eye for both eyes (`shadow_forward` in the view packet), so the second eye finds the cache up to date.
+- **No new barrier was needed:** starting a pass that clears an image already waits for earlier frames that sample it.
+- **`shadow_draws` in the `[PERF]` line** says how often the atlas was drawn in the last frame: 0 while nothing moves, never more than 1.
+- **Not better yet:** any movement of the camera or of one object redraws everything, as before. In VR the head always moves, so there the gain is only that both eyes share one draw.
+
+Phone (Mali-G610, 2712×1220, Sponza, CPU culling, 600 frames):
+
+| Test | Runs | Frame p50 (ms) | GPU `shadow` / `world` (ms) |
+| --- | ---: | ---: | ---: |
+| Vulkan, before | 2 | 35.3, 35.6 | 11.2 / 20.4 |
+| Vulkan, now | 3 | **24.1–24.2** | 0 / 21.2 |
+| Vulkan, `no_shadows` | 1 | 21.7 | 0 / 18.3 |
+| WebGPU, before | 1 | 35.3 | 12.2 / 19.5 |
+| WebGPU, now | 2 | **24.1, 24.3** | 0 / 20.1 |
+
+- The 24.6 ms measured earlier without shadow casters still included looking up the shadows in the world shader. With `no_shadows` that is skipped too, so the lookup costs about 2.4 ms.
+
+**Picture tests for changes:** the first frame after a change is compared with one whose shadows were certainly drawn anew (the camera looks from elsewhere for a frame). Taking it a few frames later would hide a cache that is late. A copy of the engine that ignored changed objects failed 62 of 402 comparisons.
+
+**Checked:** 233 unit tests; the 36 pictures from before are the same to the last bit, also in VR; validation in all modes, also in VR; two backend swaps and two rebuilds without leaks; Windows, web and Android builds. Not run on the Quest.

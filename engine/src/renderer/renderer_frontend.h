@@ -25,6 +25,8 @@ YAPI u64 renderer_frames_presented_get(void);
 YAPI void renderer_frame_stats_log(void);
 /** @brief Adds to this frame's count of world objects uploaded to the GPU. */
 YAPI void renderer_object_updates_add(u32 count);
+/** @brief Counts shadow atlas draws for this frame's stats. */
+YAPI void renderer_shadow_draws_add(u32 count);
 /**
  * @brief Goes up whenever a texture, texture map or geometry is created or destroyed. If it hasn't changed, whatever was
  * looked up from them (such as transparency or a bindless slot) is still right.

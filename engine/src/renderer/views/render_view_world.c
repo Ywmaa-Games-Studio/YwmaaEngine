@@ -19,7 +19,7 @@
 #include "renderer/render_objects.h"
 #include "platform/xr/platform_xr.h"
 
-#define WORLD_MAX_SHADOW_TARGETS 16
+#define WORLD_MAX_SLOTS 16
 // Uniform buffer ranges have to start at a multiple of 256 bytes.
 #define WORLD_CULL_UNIFORM_STRIDE 768u
 STATIC_ASSERT(sizeof(GPU_CULL_UNIFORM) <= WORLD_CULL_UNIFORM_STRIDE, "WORLD_CULL_UNIFORM_STRIDE is too small.");
@@ -71,10 +71,11 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     //START Directional shadow map pass state.
     SHADOW_MAP_CONFIG shadow_config;
     RENDERPASS shadow_pass;
-    TEXTURE shadow_depth_textures[WORLD_MAX_SHADOW_TARGETS];
-    TEXTURE_MAP shadow_maps[WORLD_MAX_SHADOW_TARGETS];
-    b8 shadow_layout_ready[WORLD_MAX_SHADOW_TARGETS];
-    u8 shadow_target_count;
+    // One for all window images and eyes. It is only drawn again when the cache is out of date.
+    TEXTURE shadow_atlas;
+    TEXTURE_MAP shadow_map;
+    b8 shadow_layout_ready;
+    SHADOW_CACHE shadow_cache;
     SHADER* shadow_shader;
     u16 shadow_light_space_location;
     u16 shadow_model_location;
@@ -90,8 +91,8 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     RENDER_BUFFER commands_buf;
     RENDER_BUFFER visibility_buf;  // GPU_CULL_VISIBILITY per slot, written by the GPU
     u32 slot_count;
-    u64 slot_objects_revision[WORLD_MAX_SHADOW_TARGETS];
-    u64 slot_commands_revision[WORLD_MAX_SHADOW_TARGETS];  // of the solo commands; 0 when others have replaced them
+    u64 slot_objects_revision[WORLD_MAX_SLOTS];
+    u64 slot_commands_revision[WORLD_MAX_SLOTS];  // of the solo commands; 0 when others have replaced them
 
     // CPU copies of what goes into the buffers, kept in step with the scene's object list.
     const RENDER_OBJECT_LIST* synced_list;
@@ -336,7 +337,7 @@ static void world_objects_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
 
 static void world_objects_create(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
     // Everything here starts out zeroed (see render_view_world_on_create), so all slots begin at revision 0.
-    data->slot_count = data->shadow_target_count > 0 ? data->shadow_target_count : 1;
+    data->slot_count = YCLAMP(renderer_window_attachment_count_get(), 1, WORLD_MAX_SLOTS);
 
     if (!world_buffer_create(RENDERBUFFER_TYPE_INDIRECT, WORLD_COMMAND_SLOT_SIZE * data->slot_count, &data->commands_buf)) {
         PRINT_WARNING("render_view_world: could not create the draw command buffer; drawing objects one by one.");
@@ -605,17 +606,8 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
 
         //START Directional shadow map setup.
         data->shadow_ready = false;
-        yzero_memory(data->shadow_layout_ready, sizeof(data->shadow_layout_ready));
         data->shadow_config = shadow_map_config_default();
         u32 shadow_res = data->shadow_config.resolution;
-        u8 attachment_count = renderer_window_attachment_count_get();
-        if (attachment_count == 0) {
-            attachment_count = 1;
-        }
-        if (attachment_count > WORLD_MAX_SHADOW_TARGETS) {
-            attachment_count = WORLD_MAX_SHADOW_TARGETS;
-        }
-        data->shadow_target_count = attachment_count;
 
         RENDER_TARGET_ATTACHMENT_CONFIG shadow_att_cfg = {0};
         shadow_att_cfg.type = RENDER_TARGET_ATTACHMENT_TYPE_DEPTH;
@@ -630,49 +622,43 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         shadow_pass_cfg.stencil = 0;
         shadow_pass_cfg.render_area = (Vector4){{{0.0f, 0.0f, (f32)shadow_res, (f32)shadow_res}}};
         shadow_pass_cfg.clear_flags = RENDERPASS_CLEAR_DEPTH_BUFFER_FLAG;
-        shadow_pass_cfg.render_target_count = data->shadow_target_count;
+        shadow_pass_cfg.render_target_count = 1;
         shadow_pass_cfg.target.attachment_count = 1;
         shadow_pass_cfg.target.attachments = &shadow_att_cfg;
 
         if (renderer_renderpass_create(&shadow_pass_cfg, &data->shadow_pass)) {
-            b8 maps_ok = true;
-            for (u32 i = 0; i < data->shadow_target_count; ++i) {
-                yzero_memory(&data->shadow_depth_textures[i], sizeof(TEXTURE));
-                data->shadow_depth_textures[i].id = 0x7F000000u + i;
-                data->shadow_depth_textures[i].type = TEXTURE_TYPE_2D;
-                data->shadow_depth_textures[i].width = shadow_res;
-                data->shadow_depth_textures[i].height = shadow_res;
-                data->shadow_depth_textures[i].channel_count = 4;
-                data->shadow_depth_textures[i].generation = 0;
-                data->shadow_depth_textures[i].flags = TEXTURE_FLAG_DEPTH | TEXTURE_FLAG_IS_WRITEABLE;
-                renderer_texture_create_writeable(&data->shadow_depth_textures[i]);
+            yzero_memory(&data->shadow_atlas, sizeof(TEXTURE));
+            data->shadow_atlas.id = 0x7F000000u;
+            data->shadow_atlas.type = TEXTURE_TYPE_2D;
+            data->shadow_atlas.width = shadow_res;
+            data->shadow_atlas.height = shadow_res;
+            data->shadow_atlas.channel_count = 4;
+            data->shadow_atlas.generation = 0;
+            data->shadow_atlas.flags = TEXTURE_FLAG_DEPTH | TEXTURE_FLAG_IS_WRITEABLE;
+            renderer_texture_create_writeable(&data->shadow_atlas);
 
-                RENDER_TARGET_ATTACHMENT shadow_att = {0};
-                shadow_att.type = RENDER_TARGET_ATTACHMENT_TYPE_DEPTH;
-                shadow_att.source = RENDER_TARGET_ATTACHMENT_SOURCE_VIEW;
-                shadow_att.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
-                shadow_att.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
-                shadow_att.present_after = false;
-                shadow_att.texture = &data->shadow_depth_textures[i];
-                renderer_render_target_create(1, &shadow_att, &data->shadow_pass, shadow_res, shadow_res, &data->shadow_pass.targets[i]);
+            RENDER_TARGET_ATTACHMENT shadow_att = {0};
+            shadow_att.type = RENDER_TARGET_ATTACHMENT_TYPE_DEPTH;
+            shadow_att.source = RENDER_TARGET_ATTACHMENT_SOURCE_VIEW;
+            shadow_att.load_operation = RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE;
+            shadow_att.store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
+            shadow_att.present_after = false;
+            shadow_att.texture = &data->shadow_atlas;
+            renderer_render_target_create(1, &shadow_att, &data->shadow_pass, shadow_res, shadow_res, &data->shadow_pass.targets[0]);
 
-                yzero_memory(&data->shadow_maps[i], sizeof(TEXTURE_MAP));
-                data->shadow_maps[i].texture = &data->shadow_depth_textures[i];
-                data->shadow_maps[i].filter_minify = TEXTURE_FILTER_MODE_NEAREST;
-                data->shadow_maps[i].filter_magnify = TEXTURE_FILTER_MODE_NEAREST;
-                data->shadow_maps[i].repeat_u = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-                data->shadow_maps[i].repeat_v = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-                data->shadow_maps[i].repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-                data->shadow_maps[i].use = TEXTURE_USE_UNKNOWN;
+            yzero_memory(&data->shadow_map, sizeof(TEXTURE_MAP));
+            data->shadow_map.texture = &data->shadow_atlas;
+            data->shadow_map.filter_minify = TEXTURE_FILTER_MODE_NEAREST;
+            data->shadow_map.filter_magnify = TEXTURE_FILTER_MODE_NEAREST;
+            data->shadow_map.repeat_u = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+            data->shadow_map.repeat_v = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+            data->shadow_map.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+            data->shadow_map.use = TEXTURE_USE_UNKNOWN;
 
-                if (!renderer_texture_map_resources_acquire(&data->shadow_maps[i])) {
-                    maps_ok = false;
-                    break;
-                }
-            }
+            b8 map_ok = renderer_texture_map_resources_acquire(&data->shadow_map);
 
             RESOURCE shadow_shader_res;
-            if (maps_ok && resource_system_load("shader.builtin.shadow", RESOURCE_TYPE_SHADER, 0, &shadow_shader_res)) {
+            if (map_ok && resource_system_load("shader.builtin.shadow", RESOURCE_TYPE_SHADER, 0, &shadow_shader_res)) {
                 SHADER_CONFIG* shadow_shader_cfg = (SHADER_CONFIG*)shadow_shader_res.data;
                 if (shader_system_create(&data->shadow_pass, shadow_shader_cfg, renderer_get_backend_api())) {
                     data->shadow_shader = shader_system_get("shader.builtin.shadow");
@@ -684,7 +670,7 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
                         identities[c] = Matrice4_identity();
                     }
                     Vector4 zero_splits = Vector4_zero();
-                    material_system_shadow_state_set(identities, &zero_splits, &data->shadow_maps[0]);
+                    material_system_shadow_state_set(identities, &zero_splits, &data->shadow_map);
                 }
                 resource_system_unload(&shadow_shader_res);
             }
@@ -736,13 +722,9 @@ void render_view_world_on_destroy(struct RENDER_VIEW* self) {
         world_hiz_destroy(data);
         if (data->shadow_ready) {
             material_system_shadow_state_set(0, 0, 0);
-            for (u32 i = 0; i < data->shadow_target_count; ++i) {
-                renderer_texture_map_resources_release(&data->shadow_maps[i]);
-            }
+            renderer_texture_map_resources_release(&data->shadow_map);
             renderer_renderpass_destroy(&data->shadow_pass);
-            for (u32 i = 0; i < data->shadow_target_count; ++i) {
-                renderer_texture_destroy(&data->shadow_depth_textures[i]);
-            }
+            renderer_texture_destroy(&data->shadow_atlas);
             data->shadow_ready = false;
         }
         event_unregister(EVENT_CODE_SET_RENDER_MODE, self, render_view_on_event);
@@ -790,6 +772,7 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
     out_packet->projection_matrix = internal_data->projection_matrix;
     out_packet->view_matrix = camera_view_get(internal_data->world_camera);
     out_packet->view_position = camera_position_get(internal_data->world_camera);
+    out_packet->shadow_forward = Matrice4_forward(out_packet->view_matrix);
     out_packet->ambient_color = internal_data->ambient_color;
     out_packet->objects = list;
     if (!list || list->count == 0) {
@@ -861,22 +844,22 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
     const RENDER_OBJECT_LIST* list = packet->objects;
     u32 object_count = list ? list->count : 0;
-    u32 target_idx = (render_target_index < data->shadow_target_count) ? (u32)render_target_index : 0;
-    u32 slot = (target_idx < data->slot_count) ? target_idx : 0;
+    u32 slot = (render_target_index < data->slot_count) ? (u32)render_target_index : 0;
     u64 commands_offset = slot * WORLD_COMMAND_SLOT_SIZE;
     u64 visibility_offset = slot * WORLD_VISIBILITY_SLOT_SIZE;
 
-    b8 draw_shadows = gfx.shadows_enabled && data->shadow_ready && object_count > 0;
+    b8 use_shadows = gfx.shadows_enabled && data->shadow_ready && object_count > 0;
+    b8 draw_shadows = false;
     SHADOW_CASCADE_DATA cascades;
     Vector4 cascade_planes[SHADOW_MAP_CASCADE_COUNT][6];
-    if (draw_shadows) {
+    if (use_shadows) {
         DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
         Vector3 light_dir = dir_light
             ? (Vector3){{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}}
             : (Vector3){{{-0.5f, -1.0f, -0.5f}}};
-        Vector3 cam_forward = Matrice4_forward(packet->view_matrix);
-        shadow_map_compute_cascades(light_dir, packet->view_position, cam_forward, &data->shadow_config, &cascades);
-        for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
+        shadow_map_compute_cascades(light_dir, packet->view_position, packet->shadow_forward, &data->shadow_config, &cascades);
+        draw_shadows = !shadow_cache_is_current(&data->shadow_cache, &cascades, list->revision);
+        for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT && draw_shadows; ++c) {
             shadow_map_cull_planes(&cascades.light_spaces[c], cascade_planes[c]);
         }
     }
@@ -984,7 +967,9 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
             }
         }
 
-        if (renderer_renderpass_begin(&data->shadow_pass, &data->shadow_pass.targets[target_idx])) {
+        // Starting the pass also waits until earlier frames are done sampling the atlas.
+        data->shadow_cache.valid = false;
+        if (renderer_renderpass_begin(&data->shadow_pass, &data->shadow_pass.targets[0])) {
             b8 shadow_mdi_drawn = shadow_mdi &&
                                   renderer_mdi_shadow_draw(
                                       &data->shadow_pass,
@@ -992,8 +977,10 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
                                       gpu_cull_shadows ? &data->visibility_buf : 0,
                                       batches,
                                       SHADOW_MAP_CASCADE_COUNT);
+            b8 shadows_drawn = shadow_mdi_drawn;
 
             if (!shadow_mdi_drawn && shader_system_use_by_id(data->shadow_shader->id)) {
+                shadows_drawn = true;
                 // Upload identity once so Vulkan's static global UBO is never overwritten mid-pass;
                 // each draw multiplies model * light_spaces[c] into its per-draw local uniform / push constant.
                 Matrice4 identity = Matrice4_identity();
@@ -1017,16 +1004,25 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
 
             renderer_renderpass_end(&data->shadow_pass);
             renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_SHADOW);
-            renderer_texture_transition(&data->shadow_depth_textures[target_idx], RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
-            data->shadow_layout_ready[target_idx] = true;
-            material_system_shadow_state_set(cascades.light_spaces, &cascades.split_depths, &data->shadow_maps[target_idx]);
+            renderer_texture_transition(&data->shadow_atlas, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
+            renderer_shadow_draws_add(1);
+            data->shadow_layout_ready = true;
+            data->shadow_cache = (SHADOW_CACHE){
+                .valid = shadows_drawn,
+                .objects_revision = list->revision,
+                .cascades = cascades};
         } else {
             renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_SHADOW);
         }
+    }
+
+    if (use_shadows && data->shadow_layout_ready) {
+        const SHADOW_CASCADE_DATA* drawn = &data->shadow_cache.cascades;
+        material_system_shadow_state_set(drawn->light_spaces, &drawn->split_depths, &data->shadow_map);
     } else if (data->shadow_ready) {
-        if (!data->shadow_layout_ready[target_idx]) {
-            renderer_texture_transition(&data->shadow_depth_textures[target_idx], RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_SHADER_READ);
-            data->shadow_layout_ready[target_idx] = true;
+        if (!data->shadow_layout_ready) {
+            renderer_texture_transition(&data->shadow_atlas, RHI_RESOURCE_STATE_UNDEFINED, RHI_RESOURCE_STATE_SHADER_READ);
+            data->shadow_layout_ready = true;
         }
         Matrice4 disabled_light_spaces[SHADOW_MAP_CASCADE_COUNT];
         for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
@@ -1035,7 +1031,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
             disabled_light_spaces[c].data[15] = 1.0f;
         }
         Vector4 disabled_splits = Vector4_zero();
-        material_system_shadow_state_set(disabled_light_spaces, &disabled_splits, &data->shadow_maps[target_idx]);
+        material_system_shadow_state_set(disabled_light_spaces, &disabled_splits, &data->shadow_map);
     }
     //END Directional 4-cascade shadow atlas pass (2x2 tiles).
 
@@ -1047,7 +1043,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     b8 cubes_active = world_cube_stress_ensure(data, gfx.cube_stress_count);
     u64 cube_indirect_offset = 0;
     if (cubes_active && data->world_camera) {
-        u32 cube_slot = (target_idx < data->cube_slot_count) ? target_idx : 0;
+        u32 cube_slot = (slot < data->cube_slot_count) ? slot : 0;
         u64 cube_ubo_offset = (u64)cube_slot * 256u;
         cube_indirect_offset = (u64)cube_slot * 256u;
 

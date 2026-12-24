@@ -488,6 +488,21 @@ static void gamepad_focus_update(void) {
     }
 }
 
+void game_sun_apply(TESTBED_GAME_STATE* state) {
+    if (state->scene) {
+        f32 az = deg_to_rad(state->sun_azimuth_deg);
+        f32 el = deg_to_rad(state->sun_elevation_deg);
+        f32 cos_el = ycos(el);
+        Vector4 dir = (Vector4){{{
+            -cos_el * ycos(az),
+            -ysin(el),
+            -cos_el * ysin(az),
+            0.0f
+        }}};
+        render_scene_directional_light_direction_set(state->scene, dir);
+    }
+}
+
 void game_ui_build(TESTBED_GAME_STATE* state) {
     gamepad_focus_update();
     if (!state->ui_state_initialized) {
@@ -513,18 +528,7 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
             state->sun_azimuth_deg -= 360.0f;
         }
     }
-    if (state->scene) {
-        f32 az = deg_to_rad(state->sun_azimuth_deg);
-        f32 el = deg_to_rad(state->sun_elevation_deg);
-        f32 cos_el = ycos(el);
-        Vector4 dir = (Vector4){{{
-            -cos_el * ycos(az),
-            -ysin(el),
-            -cos_el * ysin(az),
-            0.0f
-        }}};
-        render_scene_directional_light_direction_set(state->scene, dir);
-    }
+    game_sun_apply(state);
 
 #if defined(YUI_YWMAA) || defined(YUI_IMGUI)
     // In a headset the windows of the screen would cover the panels in the world.

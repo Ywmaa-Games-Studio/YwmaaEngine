@@ -5,6 +5,9 @@
 //! - with the one Vulkan drew with CPU culling, strictly: all modes have to show the same on one machine;
 //! - with the saved one in test/pictures/saved, loosely, because GPUs differ slightly. This is what notices
 //!   something that is missing in all modes.
+//!
+//! Then come changes that need new shadows, such as the sun turning. The first frame after a change has to show the same
+//! as one whose shadows were certainly drawn anew, so this notices shadows that are out of date.
 
 const std = @import("std");
 const Io = std.Io;
@@ -28,6 +31,22 @@ const modes = [_]Mode{
 };
 const viewpoints = [_][]const u8{ "inside", "outside" };
 const cullings = [_][]const u8{ "cpu", "gpu", "hiz" };
+
+/// In the order they are made, see PICTURE_CHANGE in game_pictures.c.
+const Change = struct { name: []const u8, visible: bool = true };
+const changes = [_]Change{
+    .{ .name = "sun-turned" },
+    .{ .name = "box-added" },
+    .{ .name = "box-moved" },
+    .{ .name = "box-hidden" },
+    .{ .name = "box-shown" },
+    .{ .name = "box-removed" },
+    .{ .name = "shadows-off" },
+    .{ .name = "shadows-on" },
+    .{ .name = "resized", .visible = false },
+    .{ .name = "rebuilt", .visible = false },
+};
+const change_cullings = cullings[0..2];
 
 /// Pictures are compared and saved at this width. Averaging pixels also hides differences nobody would see.
 const compare_width = 320;
@@ -119,6 +138,7 @@ pub fn main(init: std.process.Init) !void {
         const seconds = @as(f64, @floatFromInt(start.untilNow(init.io, .awake).toMilliseconds())) / 1000.0;
         std.debug.print("{s} ({d:.1} s)\n", .{ mode.name, seconds });
         try checkMode(&context, mode);
+        try checkChanges(&context, mode);
     }
 
     if (context.failures > 0) {
@@ -170,6 +190,57 @@ fn checkMode(context: *Context, mode: Mode) !void {
             }
         }
     }
+}
+
+/// Compares the pictures of all changes. If one can't be seen, comparing it proves nothing, so that fails too.
+fn checkChanges(context: *Context, mode: Mode) !void {
+    const eyes: []const []const u8 = if (mode.vr) &.{ "_left", "_right" } else &.{""};
+    const base_mode = if (mode.vr) mode.name else modes[0].name;
+    for (eyes) |eye| {
+        for (change_cullings) |culling| {
+            var previous: ?Picture = try pictureLoad(context, try context.path("{s}/{s}/outside-{s}{s}.png", .{ context.out_dir, mode.name, culling, eye }));
+            for (changes) |change| {
+                const name = try context.path("{s}/change-{s}-{s}{s}", .{ mode.name, change.name, culling, eye });
+                const redrawn_path = try context.path("{s}/{s}/change-{s}-{s}-redrawn{s}.png", .{ context.out_dir, mode.name, change.name, culling, eye });
+                const base_path = try context.path("{s}/{s}/change-{s}-{s}{s}.png", .{ context.out_dir, base_mode, change.name, cullings[0], eye });
+                const picture = try pictureLoad(context, try context.path("{s}/{s}.png", .{ context.out_dir, name }));
+                const redrawn = try pictureLoad(context, redrawn_path);
+                if (picture == null or redrawn == null) {
+                    context.checked += 1;
+                    context.fail("{s}: the testbed didn't save this picture, see {s}/{s}/log.txt", .{ name, context.out_dir, mode.name });
+                    continue;
+                }
+                try compare(context, name, picture.?, redrawn.?, "redrawn", tolerance_modes);
+                if (try pictureLoad(context, base_path)) |base| {
+                    try compare(context, name, picture.?, base, base_mode, tolerance_modes);
+                }
+                if (change.visible) {
+                    context.checked += 1;
+                    if (previous) |before| {
+                        if (differingPercent(picture.?, before, tolerance_modes.pixel) <= tolerance_modes.max_percent) {
+                            context.fail("{s}: the change can't be seen", .{name});
+                        }
+                    }
+                }
+                previous = picture;
+            }
+        }
+    }
+}
+
+fn differingPercent(a: Picture, b: Picture, pixel_tolerance: u8) f64 {
+    if (a.rgb.len != b.rgb.len) return 100.0;
+    var differing: u32 = 0;
+    var i: usize = 0;
+    while (i < a.rgb.len) : (i += 3) {
+        for (i..i + 3) |c| {
+            if (@max(a.rgb[c], b.rgb[c]) - @min(a.rgb[c], b.rgb[c]) > pixel_tolerance) {
+                differing += 1;
+                break;
+            }
+        }
+    }
+    return 100.0 * @as(f64, @floatFromInt(differing)) / @as(f64, @floatFromInt(a.width * a.height));
 }
 
 fn compare(context: *Context, name: []const u8, a: Picture, b: Picture, b_name: []const u8, tolerance: Tolerance) !void {
@@ -256,7 +327,6 @@ fn runInVr(context: *Context, mode: Mode, folder: []const u8) !bool {
     try environ.put("XR_RUNTIME_JSON", try context.path("{s}/share/openxr/1/openxr_monado.json", .{prefix}));
     try environ.put("XRT_COMPOSITOR_NULL", "1"); // draws nothing to the screen
     try environ.put("QWERTY_ENABLE", "1"); // a headset that stays still
-    try environ.put("IPC_EXIT_ON_DISCONNECT", "1");
 
     const log = try cwd.createFile(io, try context.path("{s}/monado.txt", .{folder}), .{});
     defer log.close(io);

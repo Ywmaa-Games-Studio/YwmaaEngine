@@ -1060,6 +1060,8 @@ typedef struct RENDER_VIEW_PACKET {
     const struct RENDER_OBJECT_LIST* objects;
     /** @brief World views only: which XR eye the matrices are for. 0 outside XR. */
     u8 eye;
+    /** @brief World views only: where the shadow cascades extend to. The same for both XR eyes, so they share the shadows. */
+    Vector3 shadow_forward;
     /** @brief World views only: the opaque objects to draw, or 0 if the GPU decides that. */
     u32* opaque_indices;
     u32 opaque_count;

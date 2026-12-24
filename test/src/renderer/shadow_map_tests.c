@@ -93,7 +93,39 @@ static u8 test_shadow_aabb_light_space_culling(void) {
     return true;
 }
 
+static u8 test_shadow_cache_is_current(void) {
+    Vector3 sun = (Vector3){{{-0.5f, -1.0f, -0.5f}}};
+    Vector3 position = (Vector3){{{10.0f, 5.0f, 9.5f}}};
+    Vector3 forward = (Vector3){{{0.0f, 0.0f, -1.0f}}};
+    SHADOW_CASCADE_DATA cascades;
+    shadow_map_compute_cascades(sun, position, forward, 0, &cascades);
+
+    // Zeroed: nothing was drawn yet, whatever the scene looks like.
+    SHADOW_CACHE cache = {0};
+    expect_to_be_false(shadow_cache_is_current(&cache, &cascades, 0));
+
+    cache = (SHADOW_CACHE){.valid = true, .objects_revision = 7, .cascades = cascades};
+    expect_to_be_true(shadow_cache_is_current(&cache, &cascades, 7));
+    expect_to_be_false(shadow_cache_is_current(&cache, &cascades, 8));
+
+    // Moving less than a texel needs no new shadows, but more, turning around, or another sun do.
+    SHADOW_CASCADE_DATA other;
+    shadow_map_compute_cascades(sun, (Vector3){{{10.001f, 5.001f, 9.501f}}}, forward, 0, &other);
+    expect_to_be_true(shadow_cache_is_current(&cache, &other, 7));
+    shadow_map_compute_cascades(sun, (Vector3){{{10.1f, 5.0f, 9.5f}}}, forward, 0, &other);
+    expect_to_be_false(shadow_cache_is_current(&cache, &other, 7));
+    shadow_map_compute_cascades(sun, position, (Vector3){{{1.0f, 0.0f, 0.0f}}}, 0, &other);
+    expect_to_be_false(shadow_cache_is_current(&cache, &other, 7));
+    shadow_map_compute_cascades((Vector3){{{-0.5f, -1.0f, -0.501f}}}, position, forward, 0, &other);
+    expect_to_be_false(shadow_cache_is_current(&cache, &other, 7));
+
+    cache.valid = false;
+    expect_to_be_false(shadow_cache_is_current(&cache, &cascades, 7));
+    return true;
+}
+
 void shadow_map_register_tests(void) {
     test_manager_register_test(test_shadow_cascades_splits_and_snapping, "Shadow map: 4-cascade splits are ordered and texel-snapped under sub-texel jitter");
     test_manager_register_test(test_shadow_aabb_light_space_culling, "Shadow map: light-space AABB culling handles inside, outside, rotated, and degenerate bounds");
+    test_manager_register_test(test_shadow_cache_is_current, "Shadow cache: out of date after the sun, the camera or an object changed");
 }

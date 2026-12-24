@@ -251,6 +251,7 @@ typedef struct RENDERER_FRAME_STATS {
     u32 scissor_sets;
     u32 texture_transitions;
     u32 object_updates;  // world objects uploaded to the GPU, 0 when nothing in the scene changed
+    u32 shadow_draws;    // how often the shadow atlas was drawn, 0 when the one from an earlier frame still fits
     f64 cpu_frame_begin_ms;
     f64 cpu_render_views_ms;
     f64 cpu_frame_end_ms;

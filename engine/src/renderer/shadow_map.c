@@ -146,3 +146,20 @@ void shadow_map_cull_planes(const Matrice4* light_space, Vector4 out_planes[6]) 
         out_planes[axis * 2 + 1] = (Vector4){{{-n.x, -n.y, -n.z, offset - 1.0f}}};
     }
 }
+
+b8 shadow_cache_is_current(const SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, u64 objects_revision) {
+    if (!cache->valid || cache->objects_revision != objects_revision) {
+        return false;
+    }
+    for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
+        if (cache->cascades.split_depths.elements[c] != cascades->split_depths.elements[c]) {
+            return false;
+        }
+        for (u32 i = 0; i < 16; ++i) {
+            if (cache->cascades.light_spaces[c].data[i] != cascades->light_spaces[c].data[i]) {
+                return false;
+            }
+        }
+    }
+    return true;
+}

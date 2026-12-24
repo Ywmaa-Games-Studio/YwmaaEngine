@@ -13,7 +13,8 @@ Made with C & Zig, the goal is to write a neat engine that is 1024% usable, low 
 ## Documentation
 
 - [Features](docs/Features.MD) — complete feature overview by subsystem
-- [Rendering Roadmap](docs/RenderingRoadmap.md) — architecture decisions, completed modernization milestones, and upcoming phases
+- [Renderer Roadmap](docs/roadmap-renderer.md) — architecture, how to build, test and benchmark, and next steps
+- [Renderer History](docs/renderer-history.md) — finished phases and benchmark results
 
 # why AMRT as a name 
 

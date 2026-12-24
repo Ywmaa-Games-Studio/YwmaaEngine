@@ -163,6 +163,6 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **3D / XR diegetic UI panels:** Not yet implemented (planned UI milestone).
 - **Native pen / tablet backends:** Coalesced pen sample buffering is implemented on web; native OS pen/stylus APIs (Windows Ink, Linux XInput2/libinput/Wayland tablet, Android MotionEvent stylus) are on the input roadmap.
 - **GPU stencil clipping:** Arbitrary non-rectangular clipping via stencil buffer is deferred.
-- **Upcoming rendering features:** See [Rendering Roadmap](RenderingRoadmap.md) for Clustered / Forward+ lighting, SSAO/GTAO + FXAA/TAA, and dynamic/on-demand geometry buffers.
+- **Upcoming rendering features:** See [Renderer Roadmap](roadmap-renderer.md) for Clustered / Forward+ lighting, SSAO/GTAO + FXAA/TAA, and dynamic/on-demand geometry buffers.
 - **X11 clipboard INCR:** Very large pastes using the X11 `INCR` protocol are not yet handled.
 - **Unverified runtime targets:** Linux, Web, and Android (Vulkan 1.3 + WebGPU) are runtime-verified; Windows, macOS, and standalone Quest OpenXR (`YwmaaEngineXR.apk`) await hardware verification (build checks pass for Linux, Windows, Android, Android XR, and Web).

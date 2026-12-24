@@ -1,39 +1,13 @@
-# Rendering Roadmap & Modernization Log
+# Renderer History
 
-This document tracks YwmaaEngine's rendering architecture decisions, completed milestones, current work, and upcoming phases across both the Vulkan and WebGPU backends.
+Finished phases, their commits and all benchmark results of YwmaaEngine's renderer, up to 2026-12-24. For the current state and what to do next, see [roadmap-renderer.md](roadmap-renderer.md).
 
----
-
-## Architecture Goals & Design Decisions
-
-- **Hybrid RHI Design:** A thin Godot-style `RENDER_DEVICE` boundary (typed opaque `u32` handles + `RHI_CAPABILITIES` in [`render_device.h`](file:///home/ywmaa/Documents/YwmaaEngine/engine/src/renderer/render_device.h)) built in YwmaaEngine's C99 `RENDERER_PLUGIN` style. Higher-level systems (`material_system`, `shader_system`, `geometry_system`, `texture_system`) remain intact and backend-agnostic.
-- **Vulkan (Primary High-Performance Backend):** Targets the fastest native paths gated by `RHI_CAPABILITIES` — push constants, Vulkan 1.3 dynamic rendering (`vkCmdBeginRendering` + `VkPipelineRenderingCreateInfo`), Synchronization2 (`vkCmdPipelineBarrier2`), and `16x` anisotropic filtering — with **automatic legacy Vulkan 1.1/1.2 fallback** (`VK_KHR_dynamic_rendering` / `VK_KHR_synchronization2`, or cached `VkRenderPass`/`VkFramebuffer` + Sync1 `vkCmdPipelineBarrier`).
-- **WebGPU (Cross-Platform & Web Compatibility Backend):** Uses dynamic UBO ring buffers with queue writes, per-pass state caching, `4x` anisotropic filtering, and automatic resource transitions. Designed around Web's async device initialization via a single post-device hook (`renderer_post_device_init()`).
-- **Performance Discipline:** Zero heap allocations in hot frame paths, per-pass redundant-call elimination, rolling frame-time percentiles (`p50`/`p95`/`p99`), and zero warnings under `-Wall -Wpedantic -Werror`.
-
----
-
-## Architecture Layering
-
-```text
-Application / Testbed (builds RENDER_PACKET with views: skybox, world, ui, pick)
-        │
-        ▼
-Renderer Frontend (engine/src/renderer/renderer_frontend.c)
-  ├── RENDER_GRAPH (engine/src/renderer/render_graph.h/.c)
-  │     Schedules passes, culls dead passes, plans barriers, aliases transients
-  ├── Per-pass state cache (bound_shader, viewport, scissor)
-  ├── Shared geometry pool (vertex/index buffers) & shared sampler cache
-  └── RENDER_VIEW callbacks (skybox, world, ui, pick)
-        │  each view owns its RENDERPASS config & shader bindings
-        ▼
-RENDER_DEVICE boundary (engine/src/renderer/render_device.h)
-  ├── Typed opaque u32 handles + RHI_CAPABILITIES
-  └── RENDERER_PLUGIN vtable
-        ├── Vulkan Backend (primary fast path: push constants, 1.3 dynamic rendering + Sync2,
-        │                   automatic legacy 1.1/1.2 VkRenderPass + Sync1 fallback)
-        └── WebGPU Backend (compatibility & web path: dynamic UBO rings, state cache)
-```
+The sections below are kept as they were written at the time. Keep in mind when reading them:
+- Newer tables replace older ones. In particular, "WebGPU is about 10% faster than Vulkan in Sponza" on Mali-G610 is no longer true: since the swapchain fix both take about 35 ms.
+- `gpu_ms` values marked with \* are too small. This was fixed later.
+- The Quest 3S checks that some sections call pending or "not yet run" were done on 2026-12-24, see the last section.
+- "Next Recommended Milestones" and "Open mobile investigation items" refer to what is now in the roadmap.
+- `RenderingRoadmap.md` is the old name of this file.
 
 ---
 
@@ -452,20 +426,22 @@ Cube scene, frame avg in ms (25k: mean of two runs):
 
 On WebGPU, GPU culling still records one draw per mesh, so skipping CPU culling raises the draw count (Sponza: `1319 → 1685`). On Mali-G610, CPU culling is also about 5% faster in Sponza. **Not yet measured:** Sponza on Quest 3S.
 
-### Next Recommended Milestones
-- **Finish P5 checks:** Run the all-WGSL build on Quest 3S (Mali-G610 is done).
-- **WebGPU vs Vulkan on Mali:** With 4,000 meshes they are now close (43.5 against about 46 ms), but in Sponza WebGPU is still about 10% faster. The rest is GPU time; compare the shadow and world passes of both.
-- **Quest check of the 1,000 mesh limit:** Compare CPU culling and GPU + Hi-Z with 400–4,000 meshes on Quest 3S.
-- **Quest check of the Vulkan uploads:** The upload fix also changed the XR frame path, which has not been run on a headset yet.
-- **Shadows kept between frames (idea, not started):** All four cascades are redrawn every frame, which takes about 11 ms of a 35 ms frame in Sponza on Mali-G610 (see the shadow table there). Keep the shadow atlas and redraw a cascade only when it is out of date:
-  - **Nothing moves:** no cascade is redrawn. The frame should get close to the 24.6 ms measured without shadow casters.
-  - **The camera moves:** each cascade covers a bit more than it needs and its center moves in larger steps, so it stays valid for a while. The far cascades take turns, so they are not all redrawn in the same frame.
-  - **Objects move:** the near cascades are redrawn every frame. The far ones may lag by a few frames. The proposal is to allow this by default, with a setting to turn it off. **Still to decide.** The object revision numbers in `RENDER_OBJECT_LIST` already tell what changed. A cascade also has to be redrawn when the light turns, or when objects are added, removed or hidden.
-  - **Costs:** slightly less sharp shadows, because the same texels cover a larger area. Little gain in scenes where many objects always move.
-  - **To solve:** there is one atlas per swapchain image today, and it would become a single one. Each cascade must be sampled with the matrix it was drawn with. WebGPU can't clear a part of a depth texture when a pass begins, so either give each cascade its own texture (or array layer), or clear a tile by drawing over it.
-  - **Other ideas, not measured:** a vertex stream with positions only for the shadow pass (it reads whole `Vertex3D` vertices now), simpler meshes (LOD) for far cascades once the scene loader provides them, and fewer cascades on phones.
-- **Mobile subpasses (low priority):** Tonemapping could join the world's render pass with a subpass input. In a small test on Mali-G610 (`2608×1220`), it took about 25% less GPU time (`1.69 → 1.27 ms`) than two separate passes. Bloom reads neighboring pixels, so it needs its own pass. That rules this out whenever bloom is on, which is the default. The merges that need no subpass input are done (see the merged render passes table), and this one would save about 0.4 ms of a 34 ms frame.
-- **Modern Lighting & AA:** Clustered / Forward+ lighting, SSAO/GTAO, and FXAA/TAA.
-- **Quest OpenXR Follow-ups:** Per-pass stereo GPU timestamps, the cold-launch `IDLE` shutdown race, and the `yvar 'vsync'` lookup error on XR boot.
-- **Mobile Culling Check:** Benchmark Sponza with `load_scene` on Quest 3S (`cpu_cull` vs `hiz`) to confirm the automatic default. Mali-G610 is confirmed.
-- **Memory & Mobile Polish:** Dynamic/on-demand geometry buffers, `wgpu-native` timestamp period investigation, and bottom HUD padding on `2608×1220` displays.
+
+### Quest 3S check of the changes from 2026-12-24
+
+Sponza in VR (`Adreno (TM) 740`, both eyes, `--es load_scene 1 --es benchmark 1800`, camera at its start position). "Before" is `bcff35b` plus two crash fixes (`c673e5e`, `7503015`): no upload fix, no mipmaps, separate render passes, half-size bloom. "After" is `2c8a281`.
+
+| Version | Culling | Runs | Frame p50 (ms) | GPU total (ms) | CPU `views` (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Before | Automatic (CPU) | 1 | 29.6 | 28.0 | 0.87 |
+| After | CPU | 2 | **23.4 / 23.5** | 23.4 / 23.7 | 0.85 / 0.75 |
+| Before | GPU + Hi-Z | 1 | 21.7 | 19.9 | 0.68 |
+| After | GPU + Hi-Z | 2 | **16.4 / 16.4** | 16.0 / 16.1 | 0.73 / 0.75 |
+| After, `--no-mdi` | CPU | 1 | 21.8 | 21.6 | 2.19 |
+| After, `--vulkan-legacy` | CPU | 1 | 20.8 | 20.8 | 2.44 |
+
+- **The changes made VR 21–25% faster.** Which one helped most was not measured.
+- **GPU culling + Hi-Z is 30% faster than CPU culling here**, in both orders of running. The automatic mode picks CPU culling, which was only tuned on PC and phone. Why the difference is this large is not known, and GPU culling without Hi-Z was not measured.
+- With CPU culling, multi-draw is slower than one draw per object (23.4 against 21.8 ms), and the legacy path is the fastest. One run each.
+- 1 million cubes with GPU + Hi-Z run at 72 FPS before and after (GPU 8.2 and 8.3 ms).
+- No crashes, and the only error is the known `yvar 'vsync'` one. The picture is right in both eyes with CPU culling, in the default and legacy modes. No picture was taken with Hi-Z in Sponza, and no cubes were in view in the cube test.

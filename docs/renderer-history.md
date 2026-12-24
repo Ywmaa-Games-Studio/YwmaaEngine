@@ -450,7 +450,7 @@ VR takes longer now, because both eyes draw everything they should.
 - **On Quest and the phone, Hi-Z helps by leaving out hidden objects.** GPU culling without it is about as fast as CPU culling there.
 - **Below 1,000 meshes, the count doesn't decide.** 400 boxes are 5–10% faster with Hi-Z on Quest and phone, but Sponza's 401 meshes are up to 8% slower, probably because little of it is hidden from the start position.
 - **Shadows cost about 10 ms on Quest,** a third of the frame.
-- **Multi-draw is slower than single draws on Quest** (CPU culling, Sponza, one run each): 27.7 ms with `--no-mdi`, 26.2 with `--vulkan-legacy`. The reason is not known.
+- **Multi-draw is slower than single draws on Quest** (CPU culling, Sponza, one run each): 27.7 ms with `--no-mdi`, 26.2 with `--vulkan-legacy`. The reason is not known. (Later: the shadow map was wrong in `--vulkan-legacy`, see "Automatic picture tests", so that number may be too good.)
 - The boxes come from `--meshes=N`: a grid around the camera, one mesh per box. They are not the cubes from the older tables, so compare only within this table.
 
 **Checked:** 212 unit tests; validation on desktop in all modes and in VR with Monado; rebuild and backend swap without leaks; pictures of both eyes on the Quest with Hi-Z. With the headset on and GPU + Hi-Z, nothing appears or disappears while turning the head, also at the edges. Edges do flicker a little, probably because there is no anti-aliasing yet.
@@ -468,3 +468,24 @@ The glTF importer reads joints, weights and animations, `.y_mesh` stores them, a
 - **Old `.y_mesh` files** of skinned models have no skeleton. Delete them, so the glTF file is imported again.
 
 **Checked:** 217 unit tests. One builds a two-joint glTF model, imports it, loads the `.y_mesh` it wrote, and compares vertex positions and poses with values worked out by hand. Four Khronos sample models (CesiumMan, Fox, BrainStem, RiggedFigure) were posed in the middle of their first clip and every skinned vertex compared with a separate implementation: the same up to rounding, also after reloading the `.y_mesh`. None of them has cubic keys, so only the unit test covers those. The Windows, web and Android builds work.
+
+### Automatic picture tests
+
+`zig build pictures` compares what all render modes show, see "Picture tests" in the [roadmap](roadmap-renderer.md#build-test-benchmark). It takes 23 s with ReleaseFast on the RTX 3070 laptop, of which VR takes 7.
+
+- **How:** `--pictures=<folder>` makes the testbed load Sponza, wait until no job is left, take 6 pictures (2 viewpoints, 3 kinds of culling) and quit. The renderer copies the image of the window, or of each eye, into a buffer (`renderer_picture_save()`). `test/pictures/main.zig` starts the testbed once per mode and compares.
+- **VR without a headset:** Monado with `XRT_COMPOSITOR_NULL=1` draws nothing to the screen, and its "Qwerty" headset stays still. The eyes are only 320×240.
+- **Images can only be copied if the swapchain was created for it,** so that only happens with `--pictures`. Normal runs are unchanged.
+
+**A bug it found on its first run: no sunlight with `--vulkan-legacy`.** Without dynamic rendering, the clear value for depth was always the second one in the list. The shadow pass has no color, so its map was cleared to 0 instead of 1 and everything was in shadow. This also concerns real devices without dynamic rendering, not only the flag.
+
+| Compared at 320 pixels wide | Pixels that differ | Largest difference (of 255) |
+| --- | ---: | ---: |
+| Vulkan modes and kinds of culling with each other | 0 | 0 |
+| WebGPU with Vulkan, RTX 3070 | 0.003% | 10 |
+| WebGPU with Vulkan, AMD Renoir | 0.009% | 10 |
+| AMD Renoir with the saved pictures of the RTX 3070 | 0 | 15 |
+| Allowed between modes | 0.05% differ by more than 6 | |
+| Allowed against the saved pictures | 1% differ by more than 16 | |
+
+**Checked:** it fails with `--no-sky` (24 of 66 comparisons), and it failed because of the shadow bug. 222 unit tests; validation in all modes, also in VR; two backend swaps and two rebuilds without leaks; Windows, web and Android builds. Not run on the phone or the Quest.

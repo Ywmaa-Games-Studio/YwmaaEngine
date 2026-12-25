@@ -44,7 +44,7 @@ Optional Water Plugin (`plugins/water/`, `-Dwater=false` default; enabled via pr
 
 ### Strict External Plugin Boundary & Cross-Plugin Services
 
-`plugins/water/` reuses the exact same six domain-agnostic plugin seams defined in [roadmap-terrain.md](roadmap-terrain.md#strict-external-plugin-boundary--generic-engine-seams). Projects opt in via `project.yproj` ([roadmap-editor.md](roadmap-editor.md#project-layout-projectyproj)) or `-Dwater=true`:
+`plugins/water/` follows the canonical plugin architecture in [roadmap-plugins.md](roadmap-plugins.md) (`plugin.yproj`, `YPLUGIN_DESC`, `YENGINE_HOST_API`, source/prebuilt loading, full hot-reload) and reuses the six domain-agnostic extension seams defined in [roadmap-terrain.md](roadmap-terrain.md#strict-external-plugin-boundary--generic-engine-seams). Projects opt in via `project.yproj` ([roadmap-editor.md](roadmap-editor.md#project-layout-projectyproj)) or `-Dwater=true`:
 
 ```ini
 [plugins]

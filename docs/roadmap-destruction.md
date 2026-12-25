@@ -43,7 +43,7 @@ Optional Destruction Plugin (`plugins/destruction/`, `-Ddestruction=false` defau
 
 ### Strict External Plugin Boundary & `project.yproj` Opt-In
 
-`plugins/destruction/` reuses the same generic engine plugin seams defined in [roadmap-terrain.md](roadmap-terrain.md#strict-external-plugin-boundary--generic-engine-seams). Projects opt in via `project.yproj` ([roadmap-editor.md](roadmap-editor.md#project-layout-projectyproj)) or `-Ddestruction=true`:
+`plugins/destruction/` follows the canonical plugin architecture in [roadmap-plugins.md](roadmap-plugins.md) (`plugin.yproj`, `YPLUGIN_DESC`, `YENGINE_HOST_API`, source/prebuilt loading, full hot-reload) and reuses the domain-agnostic extension seams defined in [roadmap-terrain.md](roadmap-terrain.md#strict-external-plugin-boundary--generic-engine-seams). Projects opt in via `project.yproj` ([roadmap-editor.md](roadmap-editor.md#project-layout-projectyproj)) or `-Ddestruction=true`:
 
 ```ini
 [plugins]

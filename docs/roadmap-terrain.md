@@ -43,7 +43,7 @@ Optional Terrain Plugin (`plugins/terrain/`, `-Dterrain=false` default; enabled 
 
 ### Strict External Plugin Boundary & Generic Engine Seams
 
-Rather than baking terrain into `engine/`, the engine exposes six small, **domain-agnostic** extension seams that benefit terrain, the future separate **Water plugin** (`plugins/water/`), and third-party plugins alike:
+Rather than baking terrain into `engine/`, the engine exposes six small, **domain-agnostic** extension seams — specified in full in [roadmap-plugins.md](roadmap-plugins.md) (`plugin.yproj`, `YPLUGIN_DESC`, `YENGINE_HOST_API`, `plugin_services`, source/prebuilt loading, and full hot-reload) — that benefit terrain, the future separate **Water plugin** (`plugins/water/`), **Destruction plugin** (`plugins/destruction/`), and third-party plugins alike:
 
 1. **Lifecycle & VFS:** `plugin_loader.h` (`terrain_create` dynamic `.so`/`.dll` on desktop, builtin registration on Android/Web) + `terrain://` read-only asset mount via `io/vfs.h`.
 2. **ECS & Reflection:** Standard `YWORLD` component registration + `YPROPERTY_DESC` tables; `.y_scene` preserves unrecognized plugin blocks with a warning when the plugin is absent.

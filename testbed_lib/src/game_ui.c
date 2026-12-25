@@ -119,6 +119,11 @@ static b8 graphics_light_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SETT
     }
     gui_tooltip("Toggle the 4 PCF shadow cascades");
 
+    if (gui_checkbox("Distant shadows may lag", &gfx->shadow_lag_enabled)) {
+        changed = true;
+    }
+    gui_tooltip("Faster: moving objects redraw distant shadows in turns, up to 3 frames late");
+
     if (gui_checkbox("Debug shadow cascades", &gfx->debug_shadow_cascades)) {
         changed = true;
     }

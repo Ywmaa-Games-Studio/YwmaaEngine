@@ -8,6 +8,8 @@
 #define SHADOW_MAP_CACHE_MARGIN 1.25f
 /** @brief A cascade is redrawn early, one per frame, once the camera used up this part of its margin. */
 #define SHADOW_MAP_CACHE_EARLY 0.6f
+/** @brief With shadow lag, no cascade shows a changed object more frames late than this. The nearest is never late. */
+#define SHADOW_MAP_CACHE_MAX_FRAMES_LATE 3u
 
 typedef struct SHADOW_MAP_CONFIG {
     // Of all cascades together, 2 x 2, without their margin.
@@ -30,7 +32,9 @@ typedef struct SHADOW_CASCADE_DATA {
 /** @brief What a cascade was last drawn with. Zeroed means that it wasn't drawn yet. */
 typedef struct SHADOW_CASCADE_CACHE {
     b8 valid;
-    u64 objects_revision;
+    // An object that is or was in light_space has changed since. waited counts the frames, including the one it changed in.
+    b8 objects_changed;
+    u32 frames_waited;
     Vector3 light_direction;
     // The world shader has to sample with this, as it is what the shadow map shows.
     Matrice4 light_space;
@@ -55,8 +59,15 @@ YAPI Vector4 shadow_map_window(const Matrice4* drawn_space, const Matrice4* need
 /** @brief How much of a cascade's margin is used up: 0 right after it was drawn, over 1 when it doesn't cover all it has to. */
 YAPI f32 shadow_map_window_margin_used(Vector4 window);
 /**
- * @brief Which cascades have to be drawn again, one bit each. objects_revision is RENDER_OBJECT_LIST's.
- * If none has to, allow_early picks the one that is closest to it, so that they take turns instead of all being due at once.
+ * @brief Remembers which cascades show a world-space box that something changed in. If an object moved, call this for
+ * the box it was in and for the one it is in now.
  */
-YAPI u32 shadow_cache_outdated_cascades(const SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, u64 objects_revision, b8 allow_early);
+YAPI void shadow_cache_box_changed(SHADOW_CACHE* cache, Vector3 center, Vector3 half_extents);
+/**
+ * @brief Which cascades have to be drawn again, one bit each. If none of the distant ones has to, it picks the one that is
+ * closest to it, so that they take turns instead of all being due at once.
+ * @param first_eye True once per frame. The other XR eye shares the cascades, and only gets those it can't do without.
+ * @param allow_lag Changed objects redraw only the nearest cascade at once, and the distant ones when it is their turn.
+ */
+YAPI u32 shadow_cache_outdated_cascades(SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, b8 first_eye, b8 allow_lag);
 //END Directional shadow map helpers.

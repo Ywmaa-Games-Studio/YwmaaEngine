@@ -77,6 +77,7 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     TEXTURE_MAP shadow_map;
     b8 shadow_layout_ready;
     SHADOW_CACHE shadow_cache;
+    u64 shadow_unsynced_revision;  // of the object list, for when world_objects_sync() can't take it
     SHADER* shadow_shader;
     u16 shadow_light_space_location;
     u16 shadow_model_location;
@@ -98,6 +99,7 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     // CPU copies of what goes into the buffers, kept in step with the scene's object list.
     const RENDER_OBJECT_LIST* synced_list;
     u64 synced_list_revision;
+    u32 synced_count;
     u64 synced_revision;                               // the newest revision in mdi_objects
     RHI_MDI_OBJECT* mdi_objects;                       // each object's revision is in here
     GPU_CULL_OBJECT* cull_objects;
@@ -364,7 +366,8 @@ static void world_objects_create(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
     }
 }
 
-// Refreshes the CPU copies of the objects that changed since the last call.
+// Refreshes the CPU copies of the objects that changed since the last call, and tells the shadow cache where they are and
+// were.
 static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER_OBJECT_LIST* list) {
     if (!data->objects_ready || !list || list->count == 0 || list->count > RENDER_OBJECT_MAX_COUNT) {
         return false;
@@ -379,6 +382,10 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
     static u64 last_revision = 0;
     data->synced_revision = ++last_revision;
     data->all_support_mdi = true;
+    if (!same_list) {
+        data->shadow_cache = (SHADOW_CACHE){0};
+        data->synced_count = 0;
+    }
     for (u32 i = 0; i < list->count; ++i) {
         const RENDER_OBJECT* object = &list->objects[i];
         if (!same_list || object->revision > data->synced_list_revision) {
@@ -395,6 +402,10 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
             mdi->normal_map = &m->normal_map;
 
             GPU_CULL_OBJECT* cull = &data->cull_objects[i];
+            if (i < data->synced_count) {
+                shadow_cache_box_changed(&data->shadow_cache, cull->center, cull->half_extents);
+            }
+            shadow_cache_box_changed(&data->shadow_cache, object->center, object->half_extents);
             cull->center = object->center;
             cull->half_extents = object->half_extents;
             // Transparent objects are sorted and drawn by the CPU.
@@ -420,8 +431,13 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
             data->all_support_mdi = false;
         }
     }
+    // Objects that are gone.
+    for (u32 i = list->count; i < data->synced_count; ++i) {
+        shadow_cache_box_changed(&data->shadow_cache, data->cull_objects[i].center, data->cull_objects[i].half_extents);
+    }
     data->synced_list = list;
     data->synced_list_revision = list->revision;
+    data->synced_count = list->count;
     return true;
 }
 
@@ -849,6 +865,14 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     u64 commands_offset = slot * WORLD_COMMAND_SLOT_SIZE;
     u64 visibility_offset = slot * WORLD_VISIBILITY_SLOT_SIZE;
 
+    b8 objects_synced = world_objects_sync(data, list);
+    if (!objects_synced && list && data->shadow_unsynced_revision != list->revision) {
+        // Which objects changed is not known then, neither now nor when it works again.
+        data->shadow_unsynced_revision = list->revision;
+        data->synced_list = 0;
+        data->shadow_cache = (SHADOW_CACHE){0};
+    }
+
     b8 use_shadows = gfx.shadows_enabled && data->shadow_ready && object_count > 0;
     SHADOW_CASCADE_DATA cascades;
     // The cascades to draw in this frame, and the planes of each to cull with.
@@ -862,13 +886,16 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
             : (Vector3){{{-0.5f, -1.0f, -0.5f}}};
         shadow_map_compute_cascades(light_dir, packet->view_position, packet->shadow_forward, &data->shadow_config, &cascades);
         // Both XR eyes use the same cascades, so the second one never has to draw any.
-        u32 outdated = shadow_cache_outdated_cascades(&data->shadow_cache, &cascades, list->revision, packet->eye == 0);
+        u32 outdated = shadow_cache_outdated_cascades(&data->shadow_cache, &cascades, packet->eye == 0, gfx.shadow_lag_enabled);
         for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
             if (outdated & (1u << c)) {
                 shadow_map_cull_planes(&cascades.light_spaces[c], cascade_planes[drawn_cascade_count]);
                 drawn_cascades[drawn_cascade_count++] = c;
             }
         }
+    } else {
+        // When they come back, they must not start with old ones, not even for the few frames of the lag.
+        data->shadow_cache = (SHADOW_CACHE){0};
     }
     b8 draw_shadows = drawn_cascade_count > 0;
 
@@ -883,7 +910,6 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
 
     skinning_dispatch(slot, data->slot_count);
 
-    b8 objects_synced = world_objects_sync(data, list);
     b8 can_mdi = objects_synced && data->all_support_mdi && gfx.bindless_mdi_enabled && caps && caps->supports_multi_draw_indirect &&
                  self->renderpass_count > 0 &&
                  renderer_mdi_objects_update(&self->passes[0], data->mdi_objects, object_count, data->synced_revision);
@@ -1018,7 +1044,6 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
             renderer_shadow_draws_add(1);
             data->shadow_cache.cascades[c] = (SHADOW_CASCADE_CACHE){
                 .valid = shadows_drawn,
-                .objects_revision = list->revision,
                 .light_direction = cascades.light_direction,
                 .light_space = *light_space};
         }

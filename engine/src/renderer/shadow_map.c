@@ -189,26 +189,53 @@ f32 shadow_map_window_margin_used(Vector4 window) {
     return YMAX(xy, z) / margin;
 }
 
-u32 shadow_cache_outdated_cascades(const SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, u64 objects_revision, b8 allow_early) {
-    u32 outdated = 0;
-    u32 early = 0;
-    f32 most_used = SHADOW_MAP_CACHE_EARLY;
+void shadow_cache_box_changed(SHADOW_CACHE* cache, Vector3 center, Vector3 half_extents) {
+    Vector3 min = Vector3_sub(center, half_extents);
+    Vector3 max = Vector3_add(center, half_extents);
     for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
-        const SHADOW_CASCADE_CACHE* drawn = &cache->cascades[c];
-        if (!drawn->valid || drawn->objects_revision != objects_revision ||
+        SHADOW_CASCADE_CACHE* drawn = &cache->cascades[c];
+        if (drawn->valid && !drawn->objects_changed && shadow_map_aabb_intersects_light_space(&drawn->light_space, min, max)) {
+            drawn->objects_changed = true;
+        }
+    }
+}
+
+u32 shadow_cache_outdated_cascades(SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, b8 first_eye, b8 allow_lag) {
+    // If everything moves, this makes two cascades per frame: the nearest one and one of the others.
+    static const u32 max_frames_late[SHADOW_MAP_CASCADE_COUNT] = {0, 1, SHADOW_MAP_CACHE_MAX_FRAMES_LATE, SHADOW_MAP_CACHE_MAX_FRAMES_LATE};
+    u32 outdated = 0;
+    b8 turn_taken = false;
+    u32 next = 0;
+    f32 next_urgency = 0.0f;  // 1 is when it has to be drawn.
+    for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
+        SHADOW_CASCADE_CACHE* drawn = &cache->cascades[c];
+        f32 margin_used = drawn->valid ? shadow_map_window_margin_used(shadow_map_window(&drawn->light_space, &cascades->needed_spaces[c])) : 0.0f;
+        if (!drawn->valid || margin_used > 1.0f ||
             drawn->light_direction.x != cascades->light_direction.x ||
             drawn->light_direction.y != cascades->light_direction.y ||
             drawn->light_direction.z != cascades->light_direction.z) {
             outdated |= 1u << c;
+            turn_taken = true;
             continue;
         }
-        f32 used = shadow_map_window_margin_used(shadow_map_window(&drawn->light_space, &cascades->needed_spaces[c]));
-        if (used > 1.0f) {
-            outdated |= 1u << c;
-        } else if (used > most_used) {
-            most_used = used;
-            early = 1u << c;
+        if (!first_eye) {
+            continue;
+        }
+        f32 urgency = margin_used > SHADOW_MAP_CACHE_EARLY ? margin_used : 0.0f;
+        if (drawn->objects_changed) {
+            drawn->frames_waited++;
+            if (!allow_lag || drawn->frames_waited > max_frames_late[c]) {
+                outdated |= 1u << c;
+                // The nearest one can need this in every frame, which must not hold up the others.
+                turn_taken = turn_taken || c > 0;
+                continue;
+            }
+            urgency = YMAX(urgency, (f32)drawn->frames_waited / (f32)(max_frames_late[c] + 1));
+        }
+        if (urgency > 0.0f && urgency >= next_urgency) {
+            next_urgency = urgency;
+            next = 1u << c;
         }
     }
-    return outdated == 0 && allow_early ? early : outdated;
+    return turn_taken ? outdated : outdated | next;
 }

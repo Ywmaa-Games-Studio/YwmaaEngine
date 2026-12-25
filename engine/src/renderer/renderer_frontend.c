@@ -412,6 +412,7 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     RENDERER_GRAPHICS_SETTINGS settings;
     settings.sky_enabled = true;
     settings.shadows_enabled = true;
+    settings.shadow_lag_enabled = true;
     settings.debug_shadow_cascades = false;
     settings.bloom_enabled = true;
     settings.pbr_enabled = true;

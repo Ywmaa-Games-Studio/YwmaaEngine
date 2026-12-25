@@ -20,7 +20,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
   └── WebGPU: web and compatibility (wgpu-native on desktop and Android)
 ```
 
-**A frame:** posing skinned meshes (compute, once also in VR) → object upload and culling → shadows (4 cascades, each only if the sun or an object changed, or the camera left the area it covers) → skybox + world (one HDR pass) → bloom (quarter size) → tonemapping + UI (one pass) → picking, if the pointer moved. In VR all of this runs once per eye, but both eyes share the shadows.
+**A frame:** posing skinned meshes (compute, once also in VR) → object upload and culling → shadows (4 cascades, each only if the sun turned, an object in it changed, or the camera left the area it covers; distant ones may be up to 3 frames late) → skybox + world (one HDR pass) → bloom (quarter size) → tonemapping + UI (one pass) → picking, if the pointer moved. In VR all of this runs once per eye, but both eyes share the shadows.
 
 ## Constraints
 
@@ -69,8 +69,8 @@ zig build -Dtarget=aarch64-linux-android -Doptimize=ReleaseFast # phone; add -Do
 
 **Picture tests** (`zig build pictures`, about 65 s, 40 s longer the first time): draws Sponza from inside and outside with CPU, GPU and GPU + Hi-Z culling, on Vulkan (default, `--vulkan-legacy`, `--no-mdi`), on WebGPU, and in VR with both eyes, in Monado's simulator without a headset.
 
-- **Changes that need new shadows:** the sun turns, a box is added, moved, hidden, shown and removed, shadows are switched off and on, a resize, a rebuild, the camera moves and turns for 60 frames. The first frame after each has to look the same as one whose shadows were certainly drawn anew.
-- It also fails if the shadows are drawn again while nothing moves, twice in one frame (VR), or all the time while the camera moves.
+- **Changes that need new shadows:** the sun turns, a box is added, moved, hidden, shown, moved for 60 frames and removed, shadows are switched off and on, a resize, a rebuild, the camera moves and turns for 60 frames. The first frame after each has to look the same as one whose shadows were certainly drawn anew. Distant shadows may not lag there, except for the box that moves for 60 frames: after it stops, they have 3 frames to catch up.
+- It also fails if the shadows are drawn again while nothing moves, twice in one frame (VR), all the time while the camera moves, or all four for a distant box.
 - Each picture is compared with Vulkan's (strictly) and with the small ones in `test/pictures/saved` (loosely, as GPUs differ). In VR the strict comparison is with CPU culling.
 - If it fails, `zig-out/pictures` has the full pictures, what differs (three times brighter) and the logs.
 - **After a wanted change of the picture:** look at the new pictures, then save them with `zig build pictures -Doptimize=ReleaseFast -- --update` and commit them.
@@ -93,26 +93,20 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - The numbers cover the last 120 frames. Check that `meshes=4 geometries=401` is in the line, otherwise Sponza was still loading.
 - Alternate old and new builds, and compare `p50`.
 - `--moving-camera` walks through Sponza and looks around, the same in every run. On Android: `--es moving_camera 1`. `shadow_avg` in the line shows how many cascades were drawn per frame, and their GPU time, over about 256 frames.
+- `--moving-object` moves a box to and fro in front of the start position in Sponza, by frames too. `geometries` is 402 then. `--no-shadow-lag` never lets distant shadows be late. On Android: `--es moving_object 1` and `--es no_shadow_lag 1`.
 - `--meshes=N` (up to 4,096) draws a grid of boxes instead of Sponza, and `--no-shadows` turns shadows off. On Android: `--es meshes N` and `--es no_shadows 1`.
 - `--characters=N` draws N animated foxes on a floor, and `--character-model=<name>` another model from `assets/models`. On Android: `--es characters N` and `--es character_model <name>`.
 - In VR, also take a picture of both eyes (`adb exec-out screencap -p`). A missing eye looks like a speedup.
 
-**Where it stands** (Sponza, Mali-G610 phone, 2712×1220, frame p50): 24.8 ms on Vulkan and WebGPU while nothing moves, 25.3 ms with a moving camera, which redraws a cascade in about every fifth frame, and about 35.5 ms when all shadows are redrawn (`shadow_draws=4` in the `[PERF]` line). Of Vulkan's GPU time, redrawing shadows takes 11 ms, the world 21 ms, bloom, tonemapping and UI 2.8 ms. That was with the smaller settings panel from before `6aac595`. The new one covers most of the phone's screen, and with it bloom, tonemapping and UI take 5.2 ms and the frame about 27 ms. Leave the UI out with `--es ui none`, or measure old and new builds with the same one.
+**Where it stands** (Sponza, Mali-G610 phone, 2712×1220, frame p50): 24.8 ms on Vulkan and WebGPU while nothing moves, 25.3 ms with a moving camera, which redraws a cascade in about every fifth frame, and about 35.5 ms when all shadows are redrawn (`shadow_draws=4` in the `[PERF]` line). Of Vulkan's GPU time, redrawing shadows takes 11 ms, the world 21 ms, bloom, tonemapping and UI 2.8 ms. That was with the smaller settings panel from before `6aac595`. The new one covers most of the phone's screen, and with it bloom, tonemapping and UI take 5.2 ms and the frame about 27 ms. Leave the UI out with `--es ui none`, or measure old and new builds with the same one. Measured again later without the UI, on Vulkan: 22.9 ms while nothing moves, 29.0 ms with one moving object, which was 33.0 ms before distant shadows could lag.
 
-Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks): 21.8 ms with a still camera and 21.9 ms with a moving one, which was 26.1 ms when all shadows were redrawn. Shadows take about 2 ms of that. Measured with the headset on a table, so don't compare with the older 29.7 ms (CPU culling) and 32.1 ms (GPU + Hi-Z). 72 FPS needs 13.9 ms. Older, faster numbers don't count, because one eye was missing most of the scene ([history](renderer-history.md#culling-choice-on-quest-and-the-missing-eye)).
+Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks): 21.8 ms with a still camera and 21.9 ms with a moving one, which was 26.1 ms when all shadows were redrawn. With one moving object it takes 24.3 ms, which was 26.6 ms before distant shadows could lag. Shadows take about 2 ms of that. Measured with the headset on a table, so don't compare with the older 29.7 ms (CPU culling) and 32.1 ms (GPU + Hi-Z). 72 FPS needs 13.9 ms. Older, faster numbers don't count, because one eye was missing most of the scene ([history](renderer-history.md#culling-choice-on-quest-and-the-missing-eye)).
 
 ## Next Steps, by Priority
 
 Each step should fit in one session.
 
-### 1. Shadow cache: objects move
-Cascades are kept while the camera moves ([history](renderer-history.md#shadow-cache-the-camera-moves)), but any changed object still redraws all four.
-- **Scope:** redraw only cascades that contain a changed object, both where it was and where it is now. Near cascades update every frame.
-- **Decision needed:** may distant shadows of moving objects lag by a few frames by default, with a setting to turn that off? Suggested: yes.
-- **Files:** `shadow_map.c` (`shadow_cache_outdated_cascades()`), `render_view_world.c`, `render_objects.c` and the Graphics settings in `testbed_lib/src/game_ui.c`.
-- **Done when:** one moving object in Sponza costs clearly less than redrawing everything; a scene where everything moves is not slower than before; no shadows stay behind when an object moves or disappears.
-
-### 2. VR bugs and follow-ups
+### 1. VR bugs and follow-ups
 Do this before the other VR steps.
 - **Colors are too bright** (seen in Monado's simulator on PC): the headset's images use an sRGB format, which brightens what is written, but the shaders already write values ready for display (the desktop window uses a format without that). Write through a view without sRGB, or leave out one of the two conversions. Then save new pictures for the picture tests.
 - **Shine is slightly off** (known from the code, not seen): the shaders get the position of the camera instead of the position of each eye.
@@ -121,64 +115,64 @@ Do this before the other VR steps.
 - **Files:** `vulkan_xr.c`, `vulkan_backend.c`, `platform_xr.c`, `renderer_frontend.c`.
 - **Done when:** VR and desktop show the same colors, validation is clean in VR with Sponza, the `[PERF]` line shows shadow, world and post times on Quest, and ten launches in a row work.
 
-### 3. VR: draw both eyes at once (multiview)
+### 2. VR: draw both eyes at once (multiview)
 Every draw is recorded twice today, once per eye.
 - **Scope:** draw into an image with two layers through Vulkan multiview, for sky, world, bloom, tonemapping and UI. Cull once for both eyes.
 - **Files:** `vulkan_xr.c`, `vulkan_pipeline.c`, `vulkan_mdi.c`, `renderer_frontend.c`, the shaders (`view_index`).
 - **Watch out:** first check that `naga` can translate `view_index`. Hi-Z and the culling uniforms have one view today. Desktop and non-VR phones must not change.
 - **Done when:** both eyes look the same as before, and the CPU and GPU times on Quest are measured against two passes.
 
-### 4. VR: less detail at the edge of view (foveated rendering)
+### 3. VR: less detail at the edge of view (foveated rendering)
 - **Scope:** use the headset's own support (`XR_FB_foveation` with a Vulkan density map), with a setting for its strength.
 - **Files:** `platform_xr.c`, `vulkan_xr.c`, `vulkan_device.c`.
 - **Watch out:** it works on the images the headset provides, but our world is drawn into an HDR image first. That one needs the density map.
 - **Done when:** Sponza is clearly faster on Quest, text in the middle stays sharp, and the setting can turn it off.
 
-### 5. Picking without waiting
+### 4. Picking without waiting
 Each time the pointer moves, the CPU waits until the GPU has finished: `vkQueueWaitIdle` on Vulkan, a blocking device poll on WebGPU.
 - **Scope:** copy the pixel within the frame and read it one or two frames later.
 - **Files:** `render_view_pick.c`, `texture_read_pixel` in both backends, `renderer_types.inl`.
 - **Done when:** nothing waits while the pointer moves, hover still finds the right object, and a rebuild or swap with a read in progress is safe.
 
-### 6. Materials and custom shaders: the design
+### 5. Materials and custom shaders: the design
 - **Decision needed:** this session ends with a proposal, not with code. Plan materials, custom shaders and the later node editor together, so the work isn't done twice.
 - **Questions:** how a material lists its values and textures; how a custom shader plugs into the world shader (like Godot's `fragment()` functions, in WGSL); how multi-draw handles materials with different shaders; how shaders are cached; what works on the web.
 - **Files to read:** `material_system.c`, `shader_system.c`, `shader_preprocessor.c`, `vulkan_mdi.c`, `shader.wgsl`.
 - **Done when:** the design is agreed and split into steps here.
 
-### 7. Fuller materials
+### 6. Fuller materials
 Materials have color, specular and normal maps, a color and shininess. Metallic and roughness come from glTF textures or are guessed; their plain numbers and the transparency value are ignored.
 - **Scope:** metallic, roughness, glow (emissive) and baked occlusion as values and textures, and alpha cutout for leaves and fences, also in the shadow pass. Follow the design above.
 - **Files:** `resource_types.h`, `mesh_loader.c`, `material_loader.c`, `material_system.c`, `shader.wgsl`, `shadow.wgsl`, `vulkan_mdi.c`.
 - **Watch out:** cutout makes shadows slower on phones, so only draw those objects that way.
 - **Done when:** the glTF sample models for these features look right on both backends, and Sponza is not slower.
 
-### 8. Compressed textures
+### 7. Compressed textures
 Textures are uploaded uncompressed (4 bytes per pixel).
 - **Decision needed first:** which encoder, as it is a new dependency or our own code, and whether textures are compressed at import or shipped in both formats.
 - **Scope:** BC7 for PC, ASTC for phones and Quest, with mipmaps stored in the file. Uncompressed as the fallback.
 - **Files:** `image_loader.c`, `texture_system.c`, `vulkan_image.c`, `webgpu_image.c`, `RHI_CAPABILITIES`.
 - **Done when:** Sponza looks the same, and its texture memory, loading and frame time are measured on PC, phone and Quest.
 
-### 9. Anti-aliasing (FXAA)
+### 8. Anti-aliasing (FXAA)
 - **Scope:** FXAA after tonemapping and before the UI, with a setting. TAA is a separate, later step because it needs motion vectors.
 - **VR needs it most:** edges flicker visibly on the Quest when the head moves. Compare with MSAA there before choosing.
 - **Files:** a new `.wgsl` and `.shadercfg`, `renderer_frontend.c`, `game_ui.c`.
 - **Watch out:** tonemapping and UI share a pass today, and FXAA has to read the tonemapped picture, so this splits it. Measure that on the phone.
 - **Done when:** edges are smoother on both backends, text stays sharp, and the cost on the phone is known. Off by default there if it is over 1 ms.
 
-### 10. Many lights
+### 9. Many lights
 - **Decision needed first:** clustered (3D grid) or tiled lights, and whether culling runs on the CPU or in compute. Bring a proposal.
 - **Scope of the first session:** lights in a storage buffer instead of 16 uniforms, clusters, the world shader reads only its cluster's lights. Shadows for point lights and spot lights are not included, but leave room for spot lights.
 - **Files:** `render_scene.c`, `render_view_world.c`, `shader.wgsl`, a new compute shader, both backends.
 - **Done when:** 256 moving lights in Sponza run on both backends, and 16 lights are not slower than today.
 
-### 11. Ambient occlusion (GTAO)
+### 10. Ambient occlusion (GTAO)
 - **Scope:** half size, from the depth buffer, with a setting. It needs the depth to be stored, which costs memory bandwidth on phones.
 - **Files:** a new shader, `renderer_frontend.c`, `render_view_world.c`.
 - **Done when:** it works on both backends and its cost is measured on PC and phone.
 
-### 12. Simpler meshes for distant objects (LOD)
+### 11. Simpler meshes for distant objects (LOD)
 - **Decision needed first:** write the mesh simplifier ourselves or bundle one.
 - **Scope:** the loader creates them and saves them in `.y_mesh`; culling picks one by size on screen; far shadow cascades use the simpler ones.
 - **Files:** `mesh_loader.c`, `render_scene.c`, `gpu_driven.c`, `builtin.cull.compute.wgsl`.
@@ -209,7 +203,7 @@ Ideas without a place in the order above. **(G)** means Godot 4 has it. Most com
 
 The plan is one system of light probes that different sources can fill. The world shader only asks how much light arrives at a point, so games don't need to know which source is active. In this order:
 1. **Baked probes (G):** works on every device, also phones, Quest and the web. Needs a path tracer in compute shaders to bake them, with its own search tree over the triangles (BVH). Watch out for light leaking through thin walls.
-2. **SSIL (G):** small-scale detail from the screen, and it reacts to moving objects. Build it together with ambient occlusion (step 11), as both read depth and normals.
+2. **SSIL (G):** small-scale detail from the screen, and it reacts to moving objects. Build it together with ambient occlusion (step 10), as both read depth and normals.
 3. **Live probe updates on PC:** for scenes and lights that change. Trace the light through distance fields, which is the useful part of SDFGI **(G)**, or with ray tracing hardware.
 4. **Neural Irradiance Volume (NIV):** a small neural network (1–5 MB) that stores the baked light of a mostly static scene, from [this paper](https://arxiv.org/html/2602.12949v1). It can be trained with the path tracer from 1 and would suit the AI layer in the [engine roadmap](roadmap-engine.md#directions) as a first project.
    - **For:** about 10 times less error than probes with the same memory, no noise, lights moving objects, and can learn one or two changing values such as the time of day.
@@ -305,6 +299,7 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 - **Shadow atlas at half the width and height:** saves only 2 of 11 ms on the phone. Triangles are the cost, not pixels.
 - **Fewer image stores by merging passes:** kept, but only 1% faster.
 - **Tonemapping as a subpass of the world pass:** saved 0.4 ms in a small test. It doesn't work with bloom, which reads neighboring pixels and is on by default. `naga` also needs a SPIR-V fix-up for it.
+- **Reading the shadow map with `textureLoad` instead of `textureGather`:** 0.5 ms slower on the phone too, and its slowest frames are no better (p95 28.2–29.3 against 27.8–28.2 ms with a moving camera).
 - **3 frames in flight, or 4x instead of 16x anisotropic filtering:** little or no difference on the phone.
 - **Drawing hidden objects with 0 instances (GPU culling):** Mali spends time on each such draw, so only visible ones are written now.
 
@@ -316,14 +311,14 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 - **Mali can't time part of a pass:** in-pass timestamps read 0, so `post` includes the UI and `world` the skybox.
 - **WebGPU GPU times** need about 2 seconds to appear, because the length of a timestamp tick is measured against the CPU clock.
 - **`adb install` without `--no-incremental`** can start the app before the APK has arrived. It then crashes with `SIGBUS` in `extract_assets`.
-- **Android signing key:** the build silently makes a new one if `.zig-cache` was cleared, and the APK then no longer installs over the old one. Save `.zig-cache/o/bc1f7e04f2bc572724ba1eca2726fdd9/zig-generated.keystore` first.
+- **Android signing key:** the build silently makes a new one if `.zig-cache` was cleared, and the APK then no longer installs over the old one. Save `.zig-cache/o/bc1f7e04f2bc572724ba1eca2726fdd9/zig-generated.keystore` first. A new worktree also makes its own: build once, copy the project's key over it, and build again. A key that is there before the first build makes `keytool` fail.
 - **`apksigner`:** two at the same time can crash.
 - **Meshes imported before 2026-12-24 from glTF** have upside down textures, and wrong light if the file has no normals. Delete their `.y_mesh` files, so they are imported again.
 - **WGSL:** `select()` evaluates both sides, so branch around texture samples. Browsers are stricter than `naga`, so check new shaders in one.
-- **Testing on Quest:** the headset pauses the app or goes to sleep when it is taken off. To compare builds, don't wear it, because each run then looks elsewhere. Put it on a table, keep it awake with `adb shell am broadcast -a com.oculus.vrpowermanager.prox_close`, and afterwards go back to normal with `... -a com.oculus.vrpowermanager.automation_disable`. Compare a screenshot of each run. Connecting the phone at the same time makes `adb` fail with "more than one device", so use `adb -s`.
+- **Testing on Quest:** the headset pauses the app or goes to sleep when it is taken off. To compare builds, don't wear it, because each run then looks elsewhere. Put it on a table, keep it awake with `adb shell am broadcast -a com.oculus.vrpowermanager.prox_close`, and afterwards go back to normal with `... -a com.oculus.vrpowermanager.automation_disable`. If it shows "Press the power button to enable cameras and microphones", no VR app starts until someone presses it. Compare a screenshot of each run. Connecting the phone at the same time makes `adb` fail with "more than one device", so use `adb -s`.
 
 ## Known Bugs
 
-- VR: colors are too bright, and shine is slightly off. See step 2.
+- VR: colors are too bright, and shine is slightly off. See step 1.
 - `vkQueueSubmit` failed once while loading on the phone. An experiment that removed an upload barrier was on. Not seen again in about 50 runs; failed calls now print their error code.
 - One of six RTX 3070 runs took 4.5 instead of 1.4–1.7 ms per frame. The cause is unknown.

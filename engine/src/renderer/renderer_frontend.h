@@ -651,6 +651,7 @@ YAPI b8 renderer_compute_dispatch(RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPU
 typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 sky_enabled;  // false = not drawn, but the scene keeps its light
     b8 shadows_enabled;
+    b8 shadow_lag_enabled;  // true = distant shadows may show moving objects up to 3 frames late, which is faster
     b8 debug_shadow_cascades;
     b8 bloom_enabled;
     b8 pbr_enabled;

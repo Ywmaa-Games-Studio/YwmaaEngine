@@ -280,6 +280,23 @@ static void benchmark_camera_update(TESTBED_GAME_STATE* state) {
     ++frame;
 }
 
+// Moves a box to and fro in front of the start position. Also by frames.
+static void benchmark_object_update(TESTBED_GAME_STATE* state) {
+    static u32 frame = 0;
+    static RENDER_INSTANCE_HANDLE box;
+    if (!engine_moving_object_get() || !render_scene_is_world_loaded(state->scene)) {
+        return;
+    }
+    Vector3 position = {{{10.5f + ysin((f32)frame * 0.05f) * 6.0f, 4.0f, -6.0f}}};
+    Transform transform = transform_from_position_rotation_scale(position, Quaternion_identity(), (Vector3){{{3.0f, 3.0f, 3.0f}}});
+    if (frame == 0) {
+        box = render_scene_instance_add(state->scene, "benchmark_box", RENDER_SCENE_BOX_RESOURCE_NAME, 0, transform);
+    } else {
+        render_scene_instance_transform_set(state->scene, box, transform);
+    }
+    ++frame;
+}
+
 b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_frame_data) {
 
     TESTBED_APPLICATION_FRAME_DATA* app_frame_data = (TESTBED_APPLICATION_FRAME_DATA*)p_frame_data->application_frame_data;
@@ -411,6 +428,7 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
     game_touch_controls_update(application_instance, p_frame_data->delta_time);
     game_xr_controls_update(application_instance, p_frame_data->delta_time);
     benchmark_camera_update(state);
+    benchmark_object_update(state);
     game_pictures_update(application_instance);
 
     clock_update(&state->update_clock);

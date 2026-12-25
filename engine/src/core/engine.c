@@ -79,12 +79,14 @@ static E_RHI_GPU_PREFERENCE preferred_gpu_power = RHI_GPU_PREFERENCE_HIGH_PERFOR
 static u32 pending_cube_stress_count = 0;
 static u32 benchmark_target_frames = 0;
 static b8 moving_camera_enabled = false;
+static b8 moving_object_enabled = false;
 static b8 default_vsync_enabled = true;
 static b8 autoload_scene_enabled = false;
 static u32 mesh_stress_count = 0;
 static u32 character_stress_count = 0;
 static char character_model[64] = "Fox";
 static b8 pending_shadows_enabled = true;
+static b8 pending_shadow_lag_enabled = true;
 static b8 pending_sky_enabled = true;
 static char pictures_folder[256] = {0};
 static b8 has_bindless_mdi_override = false;
@@ -184,7 +186,7 @@ b8 engine_post_boot(void) {
         return false;
     }
 
-    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override || !pending_shadows_enabled || !pending_sky_enabled) {
+    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override || !pending_shadows_enabled || !pending_shadow_lag_enabled || !pending_sky_enabled) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         if (has_culling_override) {
             gfx.culling_auto = false;
@@ -198,6 +200,7 @@ b8 engine_post_boot(void) {
             gfx.bindless_mdi_enabled = pending_bindless_mdi_enabled;
         }
         gfx.shadows_enabled = gfx.shadows_enabled && pending_shadows_enabled;
+        gfx.shadow_lag_enabled = gfx.shadow_lag_enabled && pending_shadow_lag_enabled;
         gfx.sky_enabled = gfx.sky_enabled && pending_sky_enabled;
         renderer_graphics_settings_set(&gfx);
     }
@@ -696,11 +699,28 @@ b8 engine_moving_camera_get(void) {
     return moving_camera_enabled;
 }
 
+void engine_moving_object_set(b8 enabled) {
+    moving_object_enabled = enabled;
+}
+
+b8 engine_moving_object_get(void) {
+    return moving_object_enabled;
+}
+
 void engine_shadows_set(b8 enabled) {
     pending_shadows_enabled = enabled;
     if (engine_state) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         gfx.shadows_enabled = enabled;
+        renderer_graphics_settings_set(&gfx);
+    }
+}
+
+void engine_shadow_lag_set(b8 enabled) {
+    pending_shadow_lag_enabled = enabled;
+    if (engine_state) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        gfx.shadow_lag_enabled = enabled;
         renderer_graphics_settings_set(&gfx);
     }
 }

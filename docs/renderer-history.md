@@ -607,3 +607,44 @@ Quest 3S (both eyes, CPU culling, 1,800 frames, headset lying still on a table),
 **Picture tests with a moving camera:** it moves and turns for 60 frames, then the picture has to match one with all shadows drawn anew. To be sure those are new, the sun also turns for a frame. Before that, a copy of the engine that never redrew for the camera passed, because its pictures to compare with were just as old. Now it fails 12 of 450 comparisons. A copy that redraws too late (at 3 times the margin) still passes, so the unit tests check that limit.
 
 **Checked:** 248 unit tests; the still pictures in a window are the same to the last bit, in VR 0.8% of a picture differs because of the fixed shadow; validation in all modes, also in VR; two backend swaps and two rebuilds without leaks; Windows, web and Android builds. On the Quest both eyes show the scene.
+
+### Shadow cache: objects move
+
+A changed object now redraws only the cascades it is or was in, and distant ones take turns. With one moving object in Sponza, 2 cascades are drawn per frame instead of 4.
+
+- **Which cascades:** the box of a changed object, before and after the change, is compared with the area each cascade was drawn for (`shadow_cache_box_changed()`). Objects that disappear count with their last box.
+- **Lag:** the nearest cascade (up to 18 units) is redrawn in the same frame. Of the others, one is redrawn per frame, the one that waited longest for its limit: 1 frame late for the second cascade, 3 for the third and fourth. If the camera moves too, its early redraws take the same turns.
+- **Setting:** "Distant shadows may lag" in the Graphics settings (`shadow_lag_enabled`), on by default. Without it, all cascades with a changed object are redrawn at once.
+- **Shadows that were off** start with an empty cache, so they never come back with old content. The same goes for another scene, or one with too many objects for multi-draw.
+- **VR:** only the first eye redraws cascades for objects, so the second still draws none.
+- **Not better yet:** loading or removing a mesh or texture marks all objects as changed, so all four cascades are redrawn for it, still in turns.
+- **Large objects gain only from the lag,** as they are in all cascades. So does everything close to the camera, because the larger cascades contain the smaller ones.
+
+Old and new builds only differ in this change, at least two runs each in turn. `shadow` is the average GPU time.
+
+| Test | Device | Frame p50 before / now (ms) | `shadow` before / now (ms) |
+| --- | --- | ---: | ---: |
+| One moving object | Mali-G610 | 33.0, 33.0 / **29.0, 28.9** | 10.1, 10.1 / **6.1, 5.9** |
+| Also a moving camera | Mali-G610 | 32.3, 32.1 / **28.3, 29.6** | 9.6, 9.6 / **5.2, 5.7** |
+| 100 characters | Mali-G610 | 20.5, 20.5 / **19.0, 19.0** | 5.8, 5.9 / **4.1, 4.2** |
+| Nothing moves | Mali-G610 | 22.9, 22.9 / 22.8, 22.8 | 0 / 0 |
+| One moving object, no lag | Mali-G610 | 33.0, 33.0 / 33.1, 32.7 | 10.1, 10.1 / 10.1, 9.8 |
+| One moving object | Quest 3S | 26.4, 26.6, 26.7 / **24.3, 24.3** | – |
+| Also a moving camera | Quest 3S | 26.5, 26.6 / **24.0, 24.0** | – |
+| 100 characters | Quest 3S | 13.9, 13.9 / 13.9, 13.8 | – |
+| Nothing moves | Quest 3S | 21.5, 21.5 / 21.5, 21.7 | – |
+| One moving object, no lag | Quest 3S | 26.4, 26.6, 26.7 / 26.6, 26.6 | – |
+| One moving object | RTX 3070 | 2.17, 2.17 / **1.95, 1.97** | 0.40, 0.40 / **0.22, 0.22** |
+| Also a moving camera | RTX 3070 | 2.15, 2.17 / **1.95, 1.97** | 0.37, 0.38 / **0.18, 0.18** |
+| One moving object, WebGPU | RTX 3070 | 3.06, 3.09 / **2.47, 2.47** | 0.38, 0.38 / **0.21, 0.21** |
+| 100 characters | RTX 3070 | 2.32, 2.34 / 2.19, 2.41 | 0.16, 0.16 / **0.12, 0.12** |
+| Nothing moves | RTX 3070 | 1.71, 1.71 / 1.71, 1.74 | 0 / 0 |
+
+- Phone: Vulkan, 2712×1220, 600 frames, `--es ui none`. PC: 1280×720, 1,500 frames, `--ui=none`. All with CPU culling.
+- **Without lag nothing is gained here,** because the moving box is close to the camera and so in all four cascades.
+- **Quest 3S:** both eyes, 1,800 frames, lying on a table. It has no times per pass yet. 100 characters already run at the headset's 72 FPS in both builds; there the whole GPU time went from 12.4 and 12.7 to 11.8 and 12.0 ms. One run was left out and repeated, because its picture looked at the floor.
+- **`textureGather` is not why the slowest frames on the phone varied.** The same build with the old `textureLoad` shader is slower in both: with a moving camera p50 24.1–24.3 against 23.5–23.8 ms and p95 28.2–29.3 against 27.8–28.2 (7 runs each), with a still one p50 23.4 against 22.9 and p95 24.2–24.7 against 23.7–23.9 (3 runs each). One of the 7 runs with `textureGather` was much slower (p50 26.1, p95 33.9), the reason is not known.
+
+**Picture tests:** a box also moves for 60 frames with lag, and 3 frames after it stops the picture has to match one with new shadows. A distant box must not redraw all four cascades. Three broken copies of the engine fail: one that ignores changed objects, one that forgets where an object was, and one whose farthest cascade never gets its turn (12 of 486 checks).
+
+**Checked:** 291 engine tests and 137 of the UI alone; validation in all modes, also in VR, with only the known messages; two backend swaps and two rebuilds without leaks, with a moving object; Windows, web, Android and Quest builds. Pictures of the moving box and the characters on the phone, and of both eyes on the Quest, look right.

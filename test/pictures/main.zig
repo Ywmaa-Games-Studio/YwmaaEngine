@@ -40,6 +40,7 @@ const changes = [_]Change{
     .{ .name = "box-moved" },
     .{ .name = "box-hidden" },
     .{ .name = "box-shown" },
+    .{ .name = "box-moving" },
     .{ .name = "box-removed" },
     .{ .name = "shadows-off" },
     .{ .name = "shadows-on" },

@@ -54,6 +54,8 @@ typedef enum PICTURE_CHANGE {
     PICTURE_CHANGE_BOX_MOVED,
     PICTURE_CHANGE_BOX_HIDDEN,
     PICTURE_CHANGE_BOX_SHOWN,
+    // In every frame for a while, with distant shadows that may lag. They have to catch up in time after it stops.
+    PICTURE_CHANGE_BOX_MOVING,
     PICTURE_CHANGE_BOX_REMOVED,
     PICTURE_CHANGE_SHADOWS_OFF,
     PICTURE_CHANGE_SHADOWS_ON,
@@ -67,7 +69,7 @@ typedef enum PICTURE_CHANGE {
 
 // Also in test/pictures/main.zig.
 static const char* change_names[PICTURE_CHANGE_COUNT] = {
-    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "box-removed", "shadows-off", "shadows-on", "resized", "rebuilt", "camera-moved", "camera-turned",
+    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "box-moving", "box-removed", "shadows-off", "shadows-on", "resized", "rebuilt", "camera-moved", "camera-turned",
 };
 #define CHANGE_VIEWPOINT 1
 // Close to walls, where all cascades are seen.
@@ -84,6 +86,7 @@ typedef enum PICTURES_STEP {
     // For every change: save the first frame that has it, then one with shadows that were drawn anew.
     PICTURES_STEP_CHANGE,
     PICTURES_STEP_CHANGE_TRAVEL,
+    PICTURES_STEP_CHANGE_CATCH_UP,
     PICTURES_STEP_CHANGE_LOAD,
     PICTURES_STEP_CHANGE_SAVE,
     PICTURES_STEP_CHANGE_LOOK_AWAY,
@@ -98,7 +101,7 @@ static u32 change_index;
 static u64 step_at_frame;
 static f64 started_at;
 static RENDER_INSTANCE_HANDLE box;
-static u32 travel_frame, travel_shadow_draws;
+static u32 travel_frame, travel_shadow_draws, change_shadow_draws;
 
 b8 game_pictures_active(void) {
     return engine_pictures_get() != 0;
@@ -139,6 +142,12 @@ static void shadows_set(b8 enabled) {
     renderer_graphics_settings_set(&settings);
 }
 
+static void shadow_lag_set(b8 enabled) {
+    RENDERER_GRAPHICS_SETTINGS settings = renderer_graphics_settings_get();
+    settings.shadow_lag_enabled = enabled;
+    renderer_graphics_settings_set(&settings);
+}
+
 static void sun_turn(TESTBED_GAME_STATE* state, f32 azimuth_deg) {
     state->sun_azimuth_deg = azimuth_deg;
     game_sun_apply(state);
@@ -167,6 +176,12 @@ static void picture_save(const char* prefix, const char* name, const char* culli
 
 static b8 change_is_travel(u32 change) {
     return change == PICTURE_CHANGE_CAMERA_MOVED || change == PICTURE_CHANGE_CAMERA_TURNED;
+}
+
+// Of a box so far away that the nearest shadows don't show it. Not when it is removed: freeing its mesh marks all objects as
+// changed.
+static b8 change_is_distant_box(u32 change) {
+    return change == PICTURE_CHANGE_BOX_MOVED || change == PICTURE_CHANGE_BOX_HIDDEN || change == PICTURE_CHANGE_BOX_SHOWN;
 }
 
 // Returns true if something has to load before the change can be seen.
@@ -241,6 +256,8 @@ void game_pictures_update(struct APPLICATION* game_instance) {
         case PICTURES_STEP_STILL_SET_UP:
             camera_place(state->world_camera, viewpoint);
             culling_set(culling);
+            // Only the first frame after a change shows whether the renderer noticed it.
+            shadow_lag_set(false);
             step_set(PICTURES_STEP_STILL_SETTLE);
             break;
 
@@ -267,7 +284,11 @@ void game_pictures_update(struct APPLICATION* game_instance) {
 
         case PICTURES_STEP_CHANGE:
             culling_set(culling);
-            if (change_is_travel(change)) {
+            change_shadow_draws = 0;
+            if (change == PICTURE_CHANGE_BOX_MOVING) {
+                shadow_lag_set(true);
+            }
+            if (change_is_travel(change) || change == PICTURE_CHANGE_BOX_MOVING) {
                 travel_frame = 0;
                 travel_shadow_draws = 0;
                 step_set(PICTURES_STEP_CHANGE_TRAVEL);
@@ -285,6 +306,19 @@ void game_pictures_update(struct APPLICATION* game_instance) {
         case PICTURES_STEP_CHANGE_TRAVEL: {
             travel_shadow_draws += travel_frame > 1 ? stats.shadow_draws : 0;  // The jump to the start needs all of them.
             f32 left = 1.0f - (f32)(++travel_frame) / (f32)TRAVEL_FRAMES;
+            if (change == PICTURE_CHANGE_BOX_MOVING) {
+                camera_place(state->world_camera, viewpoint);
+                render_scene_instance_transform_set(state->scene, box, box_transform(-20.0f + 30.0f * left));
+                if (travel_frame == TRAVEL_FRAMES) {
+                    if (travel_shadow_draws == 0 || (travel_shadow_draws > TRAVEL_FRAMES * 5 / 4 && engine_character_stress_get() == 0)) {
+                        PRINT_ERROR("Pictures: %u shadow cascades were drawn while a distant box moved for %u frames.", travel_shadow_draws, TRAVEL_FRAMES);
+                        quit();
+                        break;
+                    }
+                    step_set(PICTURES_STEP_CHANGE_CATCH_UP);
+                }
+                break;
+            }
             PICTURE_VIEWPOINT on_the_way = *viewpoint;
             if (change == PICTURE_CHANGE_CAMERA_MOVED) {
                 on_the_way.position.x -= 40.0f * left;
@@ -308,6 +342,14 @@ void game_pictures_update(struct APPLICATION* game_instance) {
             break;
         }
 
+        case PICTURES_STEP_CHANGE_CATCH_UP:
+            camera_place(state->world_camera, viewpoint);
+            if (frames_since_step >= SHADOW_MAP_CACHE_MAX_FRAMES_LATE) {
+                picture_save("change-", change_name, culling->name, "");
+                step_set(PICTURES_STEP_CHANGE_SAVE);
+            }
+            break;
+
         case PICTURES_STEP_CHANGE_LOAD:
             camera_place(state->world_camera, viewpoint);
             if (is_loaded(state) && frames_since_step >= SETTLE_FRAMES) {
@@ -317,7 +359,15 @@ void game_pictures_update(struct APPLICATION* game_instance) {
             break;
 
         case PICTURES_STEP_CHANGE_SAVE:
+            change_shadow_draws += stats.shadow_draws;
             if (!renderer_picture_is_pending()) {
+                shadow_lag_set(false);
+                if (change_is_distant_box(change) && engine_character_stress_get() == 0 &&
+                    (change_shadow_draws == 0 || change_shadow_draws == SHADOW_MAP_CASCADE_COUNT)) {
+                    PRINT_ERROR("Pictures: %u shadow cascades were drawn for %s, which only the distant ones show.", change_shadow_draws, change_name);
+                    quit();
+                    break;
+                }
                 // Other shadows are needed from there, and for that sun, so those from before can't be used afterwards.
                 // Either would do. With both, not noticing one of them can't spoil the pictures to compare with, too.
                 PICTURE_VIEWPOINT away = *viewpoint;

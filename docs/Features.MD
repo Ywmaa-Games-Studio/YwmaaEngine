@@ -133,9 +133,10 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 - **Memory management (`ymemory.h`, `engine/src/memory/`):**
   - Heap that starts small and grows, or stays in a fixed block. Allocating and freeing take constant time (TLSF). Sizes are set in `APPLICATION_CONFIG.memory`.
+  - Small blocks up to 256 bytes come from 4 KiB pages inside 64 KiB TLSF slabs (`small_blocks`), with per-thread caches and lock-free cross-thread freeing.
   - A tag for each block, with use and peak in numbers; blocks freed twice are reported, and `ymemory_check()` finds writes past the end of a block.
-  - Allocators: `tlsf`, `linear_allocator` and `freelist`.
-  - `zig build test-memory` and `zig build memory-benchmark`. Plan and numbers: [roadmap-memory.md](roadmap-memory.md).
+  - Allocators: `tlsf`, `small_blocks`, `linear_allocator` and `freelist`.
+  - `zig build test-memory` and `zig build memory-benchmark`. Plan: [roadmap-memory.md](roadmap-memory.md). Finished steps and numbers: [memory-history.md](memory-history.md).
 - **Data structures (`engine/src/data_structures/`):** `darray`, `hashtable`, `ring_queue`, `rope`, and `stack`.
 - **Event system (`event.h`):** Publish/subscribe engine event bus.
 - **Logging (`logger.h`):** Multi-level logging with console consumers and file output.

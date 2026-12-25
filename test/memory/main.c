@@ -405,6 +405,193 @@ static b8 test_heap_fixed(void) {
 }
 #endif
 
+static b8 test_small_blocks(void) {
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){0}));
+    u64 start_count = get_memory_alloc_count();
+    void* ptrs[257];
+    for (u32 size = 1; size <= 257; ++size) {
+        u8* p = yallocate(size, MEMORY_TAG_ROPE);
+        CHECK(p);
+        CHECK(((uintptr_t)p & (sizeof(void*) * 2 - 1)) == 0);
+        for (u32 k = 0; k < size; ++k) CHECK(p[k] == 0);
+        memset(p, (u8)(size & 0xFF), size);
+        u64 bsize = 0;
+        u8 tag = 0;
+        CHECK(ymemory_get_size(p, &bsize, &tag));
+        CHECK(bsize >= size && tag == MEMORY_TAG_ROPE);
+        ptrs[size - 1] = p;
+    }
+    CHECK(ymemory_check());
+
+    // Interior pointer rejection.
+    log_errors = false;
+    u32 errors = logged_errors;
+    yfree((u8*)ptrs[63] + 1);
+    yfree((u8*)ptrs[63] + 8);
+    log_errors = true;
+    CHECK(logged_errors == errors + 2);
+
+#ifndef YMEMORY_MALLOC
+    // Double-free detection on a small block.
+    u8* dup = yallocate(32, MEMORY_TAG_ROPE);
+    CHECK(dup);
+    yfree(dup);
+    log_errors = false;
+    errors = logged_errors;
+    yfree(dup);
+    log_errors = true;
+    CHECK(logged_errors == errors + 1);
+#endif
+
+    for (u32 size = 1; size <= 257; ++size) {
+        u8* p = ptrs[size - 1];
+        for (u32 k = 0; k < size; ++k) CHECK(p[k] == (u8)(size & 0xFF));
+        yfree(p);
+    }
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_ROPE) == 0);
+    CHECK(get_memory_alloc_count() == start_count);
+    CHECK(ymemory_check());
+
+    // Reallocate: same class (in-place), different small class, small -> TLSF, TLSF -> small.
+    u8* r = yallocate(10, MEMORY_TAG_DICT);
+    memset(r, 0x5A, 10);
+    u8* same = yreallocate(r, 10, 16, MEMORY_TAG_DICT);
+#ifndef YMEMORY_MALLOC
+    CHECK(same == r);
+#endif
+    for (u32 k = 0; k < 10; ++k) CHECK(same[k] == 0x5A);
+    for (u32 k = 10; k < 16; ++k) CHECK(same[k] == 0);
+    memset(same, 0x3C, 16);
+    u8* bigger_small = yreallocate(same, 16, 120, MEMORY_TAG_DICT);
+    CHECK(bigger_small);
+    for (u32 k = 0; k < 16; ++k) CHECK(bigger_small[k] == 0x3C);
+    for (u32 k = 16; k < 120; ++k) CHECK(bigger_small[k] == 0);
+    u8* tlsf_blk = yreallocate(bigger_small, 120, 1024, MEMORY_TAG_DICT);
+    CHECK(tlsf_blk);
+    for (u32 k = 0; k < 16; ++k) CHECK(tlsf_blk[k] == 0x3C);
+    for (u32 k = 16; k < 1024; ++k) CHECK(tlsf_blk[k] == 0);
+    u8* back_small = yreallocate(tlsf_blk, 1024, 48, MEMORY_TAG_DICT);
+    CHECK(back_small);
+    for (u32 k = 0; k < 16; ++k) CHECK(back_small[k] == 0x3C);
+    yfree(back_small);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_DICT) == 0);
+    CHECK(get_memory_alloc_count() == start_count);
+    CHECK(ymemory_check());
+
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == 0);
+    return true;
+}
+
+#define RING_SIZE 1024U
+typedef struct PC_RING {
+    _Atomic u32 head;
+    _Atomic u32 tail;
+    void* items[RING_SIZE];
+} PC_RING;
+
+static void* producer_main(void* argument) {
+    PC_RING* ring = (PC_RING*)argument;
+    for (u32 i = 0; i < 50000; ++i) {
+        u32 size = 1 + (i * 37U) % 256U;
+        u8* p = yallocate(size, MEMORY_TAG_STRING);
+        if (!p) return (void*)1;
+        p[0] = (u8)(size & 0xFF);
+        u32 head = atomic_load_explicit(&ring->head, memory_order_relaxed);
+        while (head - atomic_load_explicit(&ring->tail, memory_order_acquire) == RING_SIZE) {
+        }
+        ring->items[head & (RING_SIZE - 1U)] = p;
+        atomic_store_explicit(&ring->head, head + 1U, memory_order_release);
+    }
+    return 0;
+}
+
+static void* consumer_main(void* argument) {
+    PC_RING* ring = (PC_RING*)argument;
+    for (u32 i = 0; i < 50000; ++i) {
+        u32 tail = atomic_load_explicit(&ring->tail, memory_order_relaxed);
+        while (atomic_load_explicit(&ring->head, memory_order_acquire) == tail) {
+        }
+        u8* p = (u8*)ring->items[tail & (RING_SIZE - 1U)];
+        u32 expected = (1 + (i * 37U) % 256U) & 0xFF;
+        if (p[0] != (u8)expected) return (void*)1;
+        yfree(p);
+        atomic_store_explicit(&ring->tail, tail + 1U, memory_order_release);
+    }
+    return 0;
+}
+
+typedef struct ABANDON_ARG {
+    u8* ptrs[200];
+    u32 sizes[200];
+    u8 mark;
+} ABANDON_ARG;
+
+static void* abandon_thread_main(void* argument) {
+    ABANDON_ARG* arg = (ABANDON_ARG*)argument;
+    for (u32 i = 0; i < 200; ++i) {
+        arg->sizes[i] = 1 + (i * 19U) % 256U;
+        arg->ptrs[i] = yallocate(arg->sizes[i], MEMORY_TAG_ROPE);
+        if (!arg->ptrs[i]) return (void*)1;
+        memset(arg->ptrs[i], (u8)(arg->mark + i), arg->sizes[i]);
+    }
+    return 0;
+}
+
+static b8 test_small_cross_thread(void) {
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){.initial_size = KIBIBYTES(64), .growth_size = KIBIBYTES(64)}));
+
+    // Producer-consumer: 50,000 small blocks across threads with a bounded 1,024-slot ring.
+    static PC_RING ring;
+    ring.head = 0;
+    ring.tail = 0;
+    pthread_t prod, cons;
+    CHECK(!pthread_create(&prod, 0, producer_main, &ring));
+    CHECK(!pthread_create(&cons, 0, consumer_main, &ring));
+    void* pr = 0;
+    void* cr = 0;
+    pthread_join(prod, &pr);
+    pthread_join(cons, &cr);
+    CHECK(!pr && !cr);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_STRING) == 0);
+    CHECK(get_memory_alloc_count() == 0);
+    MEMORY_HEAP_STATS stats;
+    ymemory_heap_stats(&stats);
+    CHECK(stats.reserved_peak < MEBIBYTES(4));  // proves full[c] draining reuses pages
+    CHECK(ymemory_check());
+
+    // Abandoned pages: 4 threads allocate small blocks and exit before main frees them.
+    static ABANDON_ARG args[4];
+    pthread_t workers[4];
+    for (u32 t = 0; t < 4; ++t) {
+        args[t].mark = (u8)(t * 53U + 1U);
+        CHECK(!pthread_create(&workers[t], 0, abandon_thread_main, &args[t]));
+    }
+    for (u32 t = 0; t < 4; ++t) {
+        void* r = 0;
+        pthread_join(workers[t], &r);
+        CHECK(!r);
+    }
+    CHECK(ymemory_check());
+    // Also allocate from main thread to exercise adopting abandoned pages.
+    void* adopted[32];
+    for (u32 i = 0; i < 32; ++i) adopted[i] = yallocate(1 + i * 7, MEMORY_TAG_ROPE);
+    for (u32 t = 0; t < 4; ++t) {
+        for (u32 i = 0; i < 200; ++i) {
+            for (u32 k = 0; k < args[t].sizes[i]; ++k) CHECK(args[t].ptrs[i][k] == (u8)(args[t].mark + i));
+            yfree(args[t].ptrs[i]);
+        }
+    }
+    for (u32 i = 0; i < 32; ++i) yfree(adopted[i]);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_ROPE) == 0);
+    CHECK(get_memory_alloc_count() == 0);
+    CHECK(ymemory_check());
+
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == 0);
+    return true;
+}
+
 static _Atomic b8 threads_done;
 
 static void* thread_main(void* argument) {
@@ -474,6 +661,8 @@ int main(void) {
         {"tlsf, mistakes", test_tlsf_mistakes},
         {"freelist", test_freelist},
         {"heap, blocks", test_heap_blocks},
+        {"small blocks", test_small_blocks},
+        {"small blocks, cross-thread", test_small_cross_thread},
 #ifndef YMEMORY_MALLOC
         {"heap, growth", test_heap_growth},
         {"heap, fixed size", test_heap_fixed},

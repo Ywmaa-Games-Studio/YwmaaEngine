@@ -1259,7 +1259,7 @@ fn addMemoryProgram(b: *std.Build, name: []const u8, main: []const u8, target: s
     });
     program.root_module.addIncludePath(b.path("engine/src"));
     const flags: []const []const u8 = if (use_malloc) &.{ "-DYEXPORT", "-DYMEMORY_MALLOC", "-Wall", "-Werror" } else &.{ "-DYEXPORT", "-Wall", "-Werror" };
-    for ([_][]const u8{ b.fmt("test/memory/{s}", .{main}), "test/memory/platform.c", "engine/src/core/ymemory.c", "engine/src/memory/tlsf.c", "engine/src/memory/freelist.c" }) |path| {
+    for ([_][]const u8{ b.fmt("test/memory/{s}", .{main}), "test/memory/platform.c", "engine/src/core/ymemory.c", "engine/src/memory/tlsf.c", "engine/src/memory/small_blocks.c", "engine/src/memory/freelist.c" }) |path| {
         program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     }
     return program;

@@ -7,6 +7,12 @@
 #include "platform/platform.h"
 #include "memory/tlsf.h"
 
+#if !defined(YMEMORY_MALLOC) && !defined(YMEMORY_NO_SMALL_BLOCKS) && !defined(YPLATFORM_NONE)
+#define YMEMORY_USE_SMALL_BLOCKS 1
+#include "memory/small_blocks.h"
+STATIC_ASSERT(MEMORY_TAG_MAX_TAGS <= SMALL_MAX_TAGS, "SMALL_MAX_TAGS must hold all memory tags.");
+#endif
+
 // TODO: Custom string lib
 #include <stdatomic.h>
 #include <string.h>
@@ -72,6 +78,10 @@ typedef struct MEMORY_SYSTEM_STATE {
     YMUTEX mutex;
     MEMORY_REGION regions[MEMORY_MAX_REGIONS];  // by address
     TLSF_HEAP heap;
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    b8 small_enabled;
+    SMALL_BLOCKS small;
+#endif
 } MEMORY_SYSTEM_STATE;
 
 static MEMORY_SYSTEM_STATE state;
@@ -223,6 +233,34 @@ static void heap_stop(void) {
     }
 }
 
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+static void* small_slab_alloc(void* user, u64 size, u64 alignment, u64* out_block_size) {
+    (void)user;
+    void* block = tlsf_allocate(&state.heap, size, alignment, MEMORY_TAG_UNKNOWN);
+    if (!block && grow(size, alignment)) block = tlsf_allocate(&state.heap, size, alignment, MEMORY_TAG_UNKNOWN);
+    if (block) *out_block_size = tlsf_block_size(block);
+    return block;
+}
+
+static void small_slab_free(void* user, void* slab) {
+    (void)user;
+    MEMORY_REGION* region = region_of(slab);
+    if (!region) return;
+    TLSF_FREE_RESULT result;
+    if (tlsf_free(&state.heap, slab, &result) && result.empty_region) {
+        region_emptied(region);
+    }
+}
+
+static void small_on_commit(void* user) {
+    (void)user;
+    // Use committed base_used without scanning other threads' cache lines on the slow path.
+    u64 small_base = state.small.base_used > 0 ? (u64)state.small.base_used : 0;
+    u64 total_used = state.heap_stats.used + small_base;
+    if (total_used > state.heap_stats.used_peak) state.heap_stats.used_peak = total_used;
+}
+#endif
+
 #else  // YMEMORY_MALLOC
 
 typedef struct MALLOC_HEADER {
@@ -302,6 +340,12 @@ b8 memory_system_init(MEMORY_SYSTEM_CONFIG config) {
         ymutex_destroy(&state.mutex);
         return false;
     }
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    state.small_enabled = !config.max_size || config.max_size >= MEBIBYTES(1);
+    if (state.small_enabled) {
+        small_blocks_init(&state.small, &state.mutex, small_slab_alloc, small_slab_free, small_on_commit, 0);
+    }
+#endif
     is_running = true;
     PRINT_DEBUG("Memory system starts with %llu bytes.", config.initial_size);
     return true;
@@ -310,6 +354,11 @@ b8 memory_system_init(MEMORY_SYSTEM_CONFIG config) {
 void memory_system_shutdown(void* unused) {
     if (!is_running) return;
     is_running = false;
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    if (state.small_enabled) {
+        small_blocks_shutdown(&state.small);
+    }
+#endif
     ymutex_destroy(&state.mutex);
     heap_stop();
 }
@@ -361,6 +410,12 @@ static void* allocate(u64 size, u16 alignment, E_MEMORY_TAG tag) {
         }
         return block;
     }
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    if (state.small_enabled && size <= SMALL_MAX_SIZE && alignment <= TLSF_ALIGNMENT) {
+        void* small = small_blocks_allocate(&state.small, size, (u8)tag);
+        if (small) return small;
+    }
+#endif
     if (!lock()) return 0;
     u64 block_size = 0;
     void* block = heap_allocate(size, alignment, (u8)tag, &block_size);
@@ -395,6 +450,25 @@ void* yreallocate_aligned(void* block, u64 old_size, u64 new_size, u16 alignment
     YASSERT_MSG(alignment && !(alignment & (alignment - 1)), "The alignment has to be a power of two.");
     YASSERT_MSG((u32)tag < MEMORY_TAG_MAX_TAGS, "Unknown memory tag.");
     void* new_block = 0;
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    if (is_running && state.small_enabled) {
+        u64 old_block_size = 0;
+        u8 old_tag = 0;
+        if (small_blocks_get_info(&state.small, block, &old_block_size, &old_tag)) {
+            if (old_tag == (u8)tag && !((uintptr_t)block & (alignment - 1)) &&
+                new_size <= old_block_size && small_class_of(new_size) == small_class_of(old_block_size)) {
+                if (new_size > old_size) platform_zero_memory((u8*)block + old_size, new_size - old_size);
+                return block;
+            }
+            new_block = allocate(new_size, alignment, tag);
+            if (!new_block) return 0;
+            ycopy_memory(new_block, block, old_size < new_size ? old_size : new_size);
+            yfree(block);
+            if (new_size > old_size) platform_zero_memory((u8*)new_block + old_size, new_size - old_size);
+            return new_block;
+        }
+    }
+#endif
     if (is_running && !((uintptr_t)block & (alignment - 1)) && lock()) {
         u64 old_block_size, new_block_size;
         u8 old_tag;
@@ -436,6 +510,20 @@ void yfree(void* block) {
             return;
         }
     }
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    if (state.small_enabled) {
+        SMALL_FREE_RESULT small_result = small_blocks_free(&state.small, block);
+        if (small_result == SMALL_FREE_OK) return;
+        if (small_result == SMALL_FREE_TWICE) {
+            PRINT_ERROR("yfree: the block at %p is free already.", block);
+            return;
+        }
+        if (small_result == SMALL_FREE_INVALID) {
+            PRINT_ERROR("yfree: the block at %p is not a valid allocation.", block);
+            return;
+        }
+    }
+#endif
     if (!lock()) return;
     u64 size = 0;
     u8 tag = 0;
@@ -470,7 +558,19 @@ void yreallocate_report(u64 old_size, u64 new_size, E_MEMORY_TAG tag) {
 }
 
 b8 ymemory_get_size(void* block, u64* out_size, u8* out_tag) {
-    if (!block || !is_running || !lock()) return false;
+    if (!block || !is_running) return false;
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    if (state.small_enabled) {
+        u64 size = 0;
+        u8 tag = 0;
+        if (small_blocks_get_info(&state.small, block, &size, &tag)) {
+            if (out_size) *out_size = size;
+            if (out_tag) *out_tag = tag;
+            return true;
+        }
+    }
+#endif
+    if (!lock()) return false;
     u64 size = 0;
     u8 tag = 0;
     b8 result = heap_block_info(block, &size, &tag);
@@ -483,6 +583,18 @@ b8 ymemory_get_size(void* block, u64* out_size, u8* out_tag) {
 void ymemory_heap_stats(MEMORY_HEAP_STATS* out_stats) {
     *out_stats = (MEMORY_HEAP_STATS){0};
     if (!is_running || !lock()) return;
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    if (state.small_enabled) {
+        SMALL_STATS small_stats;
+        small_blocks_stats(&state.small, &small_stats);
+        u64 total_used = state.heap_stats.used + small_stats.used;
+        if (total_used > state.heap_stats.used_peak) state.heap_stats.used_peak = total_used;
+        *out_stats = state.heap_stats;
+        out_stats->used = total_used;
+        ymutex_unlock(&state.mutex);
+        return;
+    }
+#endif
     *out_stats = state.heap_stats;
     ymutex_unlock(&state.mutex);
 }
@@ -491,13 +603,29 @@ b8 ymemory_check(void) {
     if (!is_running || !lock()) return false;
     b8 result = true;
 #ifndef YMEMORY_MALLOC
-    u64 used = 0;
+    u64 tlsf_used = 0;
     for (u32 i = 0; i < state.heap_stats.region_count && result; ++i) {
         TLSF_REGION_STATS region;
         result = tlsf_check_region(&state.heap, state.regions[i].start, &region);
-        if (result) used += region.used;
+        if (result) tlsf_used += region.used;
     }
-    result = result && used == state.heap_stats.used;
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    if (state.small_enabled && result) {
+        u64 small_used = 0;
+        u64 slab_tlsf_bytes = 0;
+        result = small_blocks_check(&state.small, &small_used, &slab_tlsf_bytes);
+        if (result) {
+            SMALL_STATS small_stats;
+            small_blocks_stats(&state.small, &small_stats);
+            result = (tlsf_used >= slab_tlsf_bytes) &&
+                     (tlsf_used - slab_tlsf_bytes == state.heap_stats.used) &&
+                     (small_used == small_stats.used);
+        }
+    } else
+#endif
+    {
+        result = result && tlsf_used == state.heap_stats.used;
+    }
 #endif
     ymutex_unlock(&state.mutex);
     return result;
@@ -543,7 +671,27 @@ char* get_memory_usage_str(void) {
     ycopy_memory(removed, state.new_tagged_deallocations, sizeof(removed));
     yzero_memory(state.new_tagged_allocations, sizeof(state.new_tagged_allocations));
     yzero_memory(state.new_tagged_deallocations, sizeof(state.new_tagged_deallocations));
-    stats = state.heap_stats;
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    if (state.small_enabled) {
+        SMALL_STATS small_stats;
+        u64 small_added[SMALL_MAX_TAGS];
+        u64 small_removed[SMALL_MAX_TAGS];
+        small_blocks_stats(&state.small, &small_stats);
+        small_blocks_take_deltas(&state.small, small_added, small_removed);
+        for (u32 i = 0; i < MEMORY_TAG_MAX_TAGS; ++i) {
+            tagged[i] += small_stats.tagged[i];
+            added[i] += small_added[i];
+            removed[i] += small_removed[i];
+        }
+        u64 total_used = state.heap_stats.used + small_stats.used;
+        if (total_used > state.heap_stats.used_peak) state.heap_stats.used_peak = total_used;
+        stats = state.heap_stats;
+        stats.used = total_used;
+    } else
+#endif
+    {
+        stats = state.heap_stats;
+    }
     ymutex_unlock(&state.mutex);
 
     char buffer[8000] = "System memory use (tagged):\n";
@@ -571,6 +719,13 @@ char* get_memory_usage_str(void) {
 u64 get_memory_alloc_count(void) {
     if (!is_running || !lock()) return 0;
     u64 count = state.alloc_count;
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    if (state.small_enabled) {
+        SMALL_STATS small_stats;
+        small_blocks_stats(&state.small, &small_stats);
+        count += small_stats.alloc_count;
+    }
+#endif
     ymutex_unlock(&state.mutex);
     return count;
 }
@@ -578,6 +733,13 @@ u64 get_memory_alloc_count(void) {
 u64 ymemory_get_tag_usage(E_MEMORY_TAG tag) {
     if (!is_running || (u32)tag >= MEMORY_TAG_MAX_TAGS || !lock()) return 0;
     u64 usage = state.tagged_allocations[tag];
+#ifdef YMEMORY_USE_SMALL_BLOCKS
+    if (state.small_enabled) {
+        SMALL_STATS small_stats;
+        small_blocks_stats(&state.small, &small_stats);
+        usage += small_stats.tagged[tag];
+    }
+#endif
     ymutex_unlock(&state.mutex);
     return usage;
 }

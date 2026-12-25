@@ -136,12 +136,15 @@ Programs are sharp at 125%, 150% and 175%, and follow the scale while they run, 
 
 ## Cost while unused (2026-12-26)
 
-The testbed, ReleaseFast, Vulkan on X11, median of 7 runs each in turn. The start is until the first update.
+The testbed, ReleaseFast, Vulkan on X11, builds in turn, medians of 5 to 7 runs. The start is until the first update. Single runs differ by up to 40 ms, and rounds from each other as well, so only compare within one.
 
-| Build | Start | Own memory | Threads |
+| Round | Build | Start | Own memory |
 |---|---|---|---|
-| `cf2009e`, before the file dialogs | 441 ms | 196.4 MiB | 25 |
-| `927a7b3`, with the dialogs, notifications and tray | 437 ms | 196.3 MiB | 25 |
-| With the theme, dragging out and scaling, too | 435 ms | 196.5 MiB | 25 |
+| 1 | `42effe5`, before all of it | 402 ms | 192.6 MiB |
+| 1 | `e4d18bb`, with the system's dialogs, notifications and tray | 403 ms | 192.9 MiB |
+| 1 | `cf2009e`, the next 11 commits, none of them about this | 398 ms | 196.3 MiB |
+| 2 | `cf2009e` | 441 ms | 196.4 MiB |
+| 2 | `927a7b3`, with the program's own dialog | 437 ms | 196.3 MiB |
+| 2 | with the theme, dragging out and scaling, too | 435 ms | 196.5 MiB |
 
-Single runs differ by 40 to 60 ms, so these are the same.
+Threads: 25 in all of them. So all of this together costs about half a MiB and no time. The 3.4 MiB in round 1 came with other work, such as the new job system and scene files; which of it wasn't looked at.

@@ -216,8 +216,10 @@ RENDER_TARGET* vulkan_renderer_window_begin(RENDERER_PLUGIN* plugin, PLATFORM_WI
         if (!swapchain_create(plugin, window, width, height, pass)) return 0;
     }
 
-    // Without waiting: if all images are in use, it is this window's turn in a later frame.
-    VkResult result = vkAcquireNextImageKHR(context->device.logical_device, window->swapchain, 0, window->available[context->current_frame], 0, &window->image_index);
+    // If all images are in use, it is this window's turn in a later frame. It still has to wait a moment: with 0, NVIDIA's
+    // driver doesn't look on Wayland which images the compositor has given back, and never finds one. That takes it 0.01 ms.
+    const u64 wait = 1000000;  // nanoseconds
+    VkResult result = vkAcquireNextImageKHR(context->device.logical_device, window->swapchain, wait, window->available[context->current_frame], 0, &window->image_index);
     if (result == VK_ERROR_OUT_OF_DATE_KHR) window->is_outdated = true;
     else if (result == VK_ERROR_SURFACE_LOST_KHR) window->is_lost = true;
     else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR && result != VK_NOT_READY && result != VK_TIMEOUT) {

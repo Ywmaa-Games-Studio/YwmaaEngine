@@ -14,6 +14,7 @@
 #include "ui/ui_host.h"
 
 struct FRAME_DATA;
+struct RENDER_PACKET;
 struct TEXTURE_MAP;
 
 // One UI to run. Later entries of a list are on top of earlier ones with the same layer.
@@ -34,11 +35,16 @@ typedef struct UI_HOST_SYSTEM_CONFIG {
 b8 ui_host_system_init(u64* memory_requirement, void* memory, void* config);
 void ui_host_system_shutdown(void* state);
 b8 ui_host_system_update(void* state, const struct FRAME_DATA* p_frame_data);
-void ui_host_system_end_frame(void);
+// is_shown: this frame is drawn into the main window.
+void ui_host_system_end_frame(b8 is_shown);
+// The UIs' other windows, added to those the program draws. After its render function.
+void ui_host_system_windows_add(struct RENDER_PACKET* packet);
 // The engine calls it after boot, since the first resize event fires before this system exists.
 void ui_host_system_on_resized(u16 width, u16 height);
 // Idle rendering checks this before it skips a frame.
 b8 ui_host_system_needs_frame(void);
+// The same for the UIs' other windows.
+b8 ui_host_system_windows_need_frame(void);
 
 // Which of the configured UIs to run, from the command line (--ui=ywmaa,imgui or --ui=none). "ywmaa" is the
 // plugin "ywmaa_ui". Call it before the engine starts; without it, all of them run.

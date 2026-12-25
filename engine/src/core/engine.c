@@ -281,7 +281,7 @@ static E_FRAME_NEED frame_need_get(void) {
     // With several windows none waits for another. The program runs when any of them wants a picture, and at 60 Hz when none
     // does: hidden windows never do.
     const b8 is_main_ready = renderer_main_window_ready();
-    const b8 has_others = state->other_frames > 0 || render_view_ui_windows_waiting();
+    const b8 has_others = state->other_frames > 0 || render_view_ui_windows_waiting() || ui_host_system_windows_need_frame();
     E_FRAME_NEED need = FRAME_NEED_ALL;
     if (is_idle || !is_main_ready) {
         need = has_others ? FRAME_NEED_OTHERS : is_idle ? FRAME_NEED_NONE : FRAME_NEED_LATER;
@@ -350,7 +350,7 @@ b8 render_loop(void) {
         }
 
         // The UI built during update is laid out here, before the game's render reads it.
-        ui_host_system_end_frame();
+        ui_host_system_end_frame(need != FRAME_NEED_OTHERS);
 
         // TODO: refactor packet creation
         RENDER_PACKET packet = {0};
@@ -362,6 +362,7 @@ b8 render_loop(void) {
             return false;
         }
 
+        ui_host_system_windows_add(&packet);
         packet.skips_main_window = need == FRAME_NEED_OTHERS;
         u64 before_presented = renderer_frames_presented_get();
         if (renderer_draw_frame(&packet, &engine_state->p_frame_data) &&
@@ -1178,6 +1179,9 @@ void engine_on_event_system_initialized(void) {
     event_register(EVENT_CODE_TOUCH_RELEASED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_WINDOW_INPUT, 0, engine_on_window_event);
     event_register(EVENT_CODE_WINDOW_RESIZED, 0, engine_on_window_event);
+    event_register(EVENT_CODE_WINDOW_DRAG, 0, engine_on_window_event);
+    event_register(EVENT_CODE_WINDOW_DRAG, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_WINDOW_CLOSED, 0, engine_on_input_redraw);
 }
 
 const struct FRAME_DATA* engine_frame_data_get(struct APPLICATION* game_instance) {

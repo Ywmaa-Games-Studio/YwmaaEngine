@@ -122,7 +122,7 @@ Checked on a Quest 3S, by the owner:
 - Both panels with a controller, with "OpenXR layers" on and off, and a renderer rebuild.
 - The headset's keyboard opens for a text field, types, and opens again after it was closed. Two problems were fixed for this: the request of a panel was cleared before it was read (on every platform), and the Quest closed the keyboard when the trigger was let go.
 
-### M15: Reach — in progress
+### M15: Reach — **Done** (2026-12-25)
 
 - [x] **15.1 Gamepad focus:** the testbed's settings, with dropdown, slider, tabs and scroll area, work with only a gamepad, drawn by the engine, in HTML and in Dear ImGui. How it works: UISystem.md, section 7. `UI_PLUGIN_API_VERSION` is 5.
   - **Tried with virtual gamepads:** Linux (Vulkan, and swapping to WebGPU and back from the gamepad), Brave, and an Android 14 phone with its on-screen keyboard. No real gamepad yet.
@@ -178,6 +178,15 @@ Checked on a Quest 3S, by the owner:
   - **Found while checking:** files over HTML went to Dear ImGui if one of its windows was behind the page there. That is what `UI_WANT_PAGE` is for.
   - **Checked** in English and Arabic: on Vulkan and WebGPU under X11, with files from a real Xdnd source, also after a rebuild and a swap, without validation messages; in HTML in headless Brave, with the browser's own simulated files, mouse and fingers. Not tried: Wayland, macOS and Windows with real files, and a real phone.
   - **Tests:** `host_files`, `ui_file_targets`, `ui_html_files`, `ui_html_drag_source`, `ui_window_resize_rtl`, and three pictures. The 24 older pictures are unchanged.
+- [x] **15.7 Several OS windows** (2026-12-25): on Linux, a docked tab dragged out of the main window becomes a window of the system, works there, and goes back when it is dragged in or closed. How it works: UISystem.md, section 7, "Other windows of the system", and section 8, "Docking". `UI_PLUGIN_API_VERSION` is 14, for `UI_HOST_API.windows`.
+  - **Decided by the owner:** see UISystem.md, section 11.
+  - **Checked** on Vulkan and WebGPU, under X11 with and without a window manager, and on Weston (our title bar) and sway (its own): dragging out, back and between windows, typing, menus, dropdown, clipboard, cursors, moving, resizing, closing, saving and loading the layout, and Escape during a drag. Also in Arabic (X11 and Weston), after a rebuild and a swap, and closing the main window with the other one open. No validation messages. In HTML (Brave), tabs still move and float inside the page.
+  - **Cost:** with one window, the same boxes, pictures and frame times as before. An unchanged window isn't drawn. With idle rendering, two windows together draw nothing until something happens.
+  - **Memory:** with one window, the same 149 blocks are left at the end as before. A second window adds 12, all of them the shader system's, which leaves some for every shader.
+  - **Fixed on the way:** on Wayland with NVIDIA's Vulkan, other windows kept their first picture (`vulkan_window.c`).
+  - **Seen once and not again:** one file dropped on a second window under X11 wasn't taken, after a swap. About 40 more tries worked, and nothing was found in the code.
+  - **Not tried:** a real desktop such as GNOME, KDE or niri, screens with different scales, dropped files on Wayland, and fingers and pens in a second window.
+  - **Tests:** `ui_dock_window_tests.c`, and new ones in `ui_host_tests.c` and `window_tests.c`. The 27 pictures are unchanged.
 
 ### M13: Layout and style — **Done** (2026-12-24)
 - [x] **13.1 Wrapping rows:** `UI_LAYOUT.wrap` and `line_gap`, right-to-left too. How it works: UISystem.md, section 4. The testbed's Widgets window uses it for its button rows.

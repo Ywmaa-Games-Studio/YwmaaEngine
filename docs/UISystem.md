@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-25): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, is done except for the board (14.5), which is postponed. M15 is in progress.** Section 10 has the remaining steps.
+Status (2026-12-25): milestones M0-M13 and M15 are done, see [ui-history.md](ui-history.md). **M14, embedded, is done except for the board (14.5), which is postponed.** Section 10 has what remains.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -63,6 +63,7 @@ This UI is the library `ywmaa_ui`. Its files are in `ywmaa_ui/src/ui/`, and are 
 | The plugin: lifecycle, input, config | `ywmaa_ui/src/ywmaa_ui_plugin_main.{h,c}` |
 | UI host, plugin interface, common widgets | `engine/src/ui/ui_host.{h,c}`, `ui_plugin.h`, `gui.{h,c}` |
 | Panels in the world | `engine/src/ui/ui_world_panel.{h,c}`, `render_view_ui_panels.{h,c}`, `uipanel_shader.wgsl` |
+| Other windows of the system | `engine/src/ui/ui_host_window.{h,c}`, the engine's side in `systems/ui_host_system.c` |
 | Drawing any UI's geometry, on the screen or to a picture | `engine/src/renderer/render_ui_draw.{h,c}` |
 | Dear ImGui plugin | `imgui_ui/` |
 | Texts in several languages (in the engine, and in the UI's library) | `engine/src/core/language*.{h,c}`, `assets/languages/`, `engine/tools/language_tool.c` |
@@ -570,6 +571,26 @@ Panels are UIs in the 3D world. They also work without a headset: on a PC or pho
 - **OpenXR quad layers:** with `UI_WORLD_PANEL_CONFIG.xr_layer` (or `ui_world_panel_xr_layer_set`, at any time), the headset's compositor shows the panel itself. That is sharper, but the panel is over the whole scene and over panels without a layer. Its picture is copied to the layer only when it changed. The beam and dot of a controller on such a panel are layers, too, from one small picture that is never copied again, so pointing costs no copies. Without a headset, or if the runtime refuses, the panel is drawn like the others.
 - **Limits:** a ray hits a panel also through a wall. Only a panel's front is shown and can be used. At most 64 panels.
 
+### Other windows of the system
+
+A docked tab dragged out of the main window becomes a window of the system, on Linux with Wayland and X11. Elsewhere it floats inside the main window. The platform's side is in [Several windows](roadmap-engine.md#several-windows).
+
+- **Each window is one more instance of a UI plugin**, as a panel in the world is, with its own scale, memory and input. `ui/ui_host_window.h` is engine-free; `systems/ui_host_system.c` opens the windows and hands out their input.
+- **For a plugin:** `UI_HOST_API.windows` (0 where there can only be one). `begin(key, …)` and `end` build a window inside the frame of the instance on the screen. A window is open for as long as it is built in every frame, so one that isn't closes. At most 15.
+- **Closing:** when the user closes one, `close_requested` is set for one frame. Docking then takes its panes back.
+- **Title bar:** the system's where there is one. Where a Wayland compositor leaves it to programs (`needs_title_bar`, as on GNOME), the UI draws a slim bar with the title and a close button to move it by, and edges to resize it. A compositor that promises a bar but draws none, as niri does with `prefer-no-csd`, gets none: close such a window with its shortcut or the tab's close button.
+- **Drags between windows** (`drag_begin`, `drag_get`) are the system's own on Wayland, because only the compositor knows which window is under the pointer. They carry a private type that other programs don't take. On X11 the platform layer follows the pointer itself. A picture made by the software painter follows the pointer, and every window shows where the tab would land.
+- **Drawn only when it changes:** the host keeps a copy of what a window shows and compares it. A window that contains a picture the renderer draws into (`ui_viewport`) is drawn in every frame.
+- **Keyboard:** only one window has something to type into. A press in one takes that from the others.
+- **Limits:**
+  - Popups and menus can't reach outside their window.
+  - Screen readers and gamepads only reach the main window.
+  - A pane that moves to another window loses its scroll position, caret and undo steps. What the program owns, such as the text, stays.
+  - Dear ImGui's own windows can't be dragged out.
+  - On Wayland, a drag that is cancelled outside of the program's windows can't be told from a drop there, so the tab gets a window. Escape cancels only if the compositor passes keys on during a drag; Weston doesn't.
+  - On Wayland, a pen can only drag tabs inside one window.
+  - On X11 without a compositing manager, the see-through corners of the drag picture are black.
+
 ## 8. Complex tools (reference target: My-Touch)
 
 [My-Touch](https://github.com/ywmaa/My-Touch) is the stress test: a painting app with dockable panels, a layer tree, a node graph, curve and gradient editors, colour pickers, rulers and touch/pen support. The system should be able to hold a UI like that. This needs the following beyond basic widgets.
@@ -605,6 +626,8 @@ Panels are UIs in the 3D world. They also work without a headset: on a PC or pho
 
 ### Docking
 - Split, tab, resize and float, with a serialisable layout. Tabs are dragged to other panes, to the sides of panes, or out into a window (`ui_dock_render_ex`). The tree of splits is data owned by the application and drawn with normal boxes.
+- **Windows of the system:** where there can be several (section 7), a tab that is let go outside of all windows gets one. It can be dragged on to any of the others, or go back with its menu ("Back to the main window"). Closing the window puts its panes back where they came from, or wherever there is room. `ui_dock_float_system` opens one from code. Nothing else changes for a program: it calls `ui_dock_render_ex` as before, and its panes are built in whichever window they are.
+- **Saved layouts** say which windows were the system's, with size and, on X11, position. Where there can only be one window, they float inside it. Older layouts still load.
 
 ### Large content
 - Virtualise long lists and trees: build only the visible rows.
@@ -673,7 +696,7 @@ typedef struct UI_PLUGIN {
     u32 api_version;            // the host refuses a plugin built for another version
     const char* name;
     void* state;
-    b8 is_panel;                // set by the host: this instance is a panel in the world
+    b8 is_panel;                // set by the host: this instance is a panel in the world or another window
 
     b8 (*init)(struct UI_PLUGIN* self, const UI_HOST_API* host, const void* config);
     void (*shutdown)(struct UI_PLUGIN* self);
@@ -692,7 +715,7 @@ typedef struct UI_PLUGIN {
 } UI_PLUGIN;
 ```
 
-- **`UI_HOST_API`** holds the services a UI may use: allocate, log, clipboard, create/update/destroy a texture, load font files, mouse cursor shape, request a redraw, the on-screen keyboard or input method, nodes for screen readers (`accessibility_wanted`, `accessibility_set`), and vibration (`haptic`, optional). A plugin uses these instead of including engine systems, so it can also run outside this engine.
+- **`UI_HOST_API`** holds the services a UI may use: allocate, log, clipboard, create/update/destroy a texture, load font files, mouse cursor shape, request a redraw, the on-screen keyboard or input method, nodes for screen readers (`accessibility_wanted`, `accessibility_set`), vibration (`haptic`, optional) and more windows (`windows`, section 7). A plugin uses these instead of including engine systems, so it can also run outside this engine.
 - **`UI_FRAME_INPUT`** is one frame's pointers (`UI_POINTER`, section 7), key and character events, size, scale and delta time. It must have several pointers from the start, because XR and multi-touch need them. `files` are the ones dragged over the window or dropped, for the topmost UI under them. HTML is above all that the engine draws, so a UI says with `UI_WANT_PAGE` that the pointer is over its HTML.
 - **`UI_DRAW_DATA`** is vertices, indices and a list of commands (texture handle, scissor, index range). It supports two vertex formats: `UI_VERTEX` for this UI's rounded boxes, and position + texture coordinate + colour, which is what ImGui produces. Textures are opaque handles, never `TEXTURE_MAP*`.
 
@@ -736,7 +759,7 @@ gui_window_end();
 - **Order:** plugins have a layer order. Drawing goes from bottom to top, and input from top to bottom. When the pointer is over a UI, the ones below it get none. A press stays with the UI it started in until release, and no other UI sees it. A press on no UI is the game's, and no UI sees it.
 - **Keyboard:** only one UI has keyboard focus at a time. Taking it in one clears it in the others, and so does a press anywhere else.
 - **Game input:** the game and keymaps ask the host (`ui_host_wants_pointer`, `ui_host_wants_keyboard`, `ui_host_wants_gamepad`), never one particular UI.
-- **Several instances:** a plugin can run once on the screen and in any number of panels. Its functions build into the instance whose `frame_begin` was called last. Entry points are named after the plugin (`ywmaa_ui_create`), because web builds link everything into one program.
+- **Several instances:** a plugin can run once on the screen, and in any number of panels and other windows. Its functions build into the instance whose `frame_begin` was called last. Entry points are named after the plugin (`ywmaa_ui_create`), because web builds link everything into one program.
 - **HTML stays inside this UI's plugin.** It is one of its two backends, not a separate UI system.
 
 ### Who benefits
@@ -772,18 +795,11 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **Files:** a new example folder.
 - **Done when:** it runs there, with frame time and memory use written down here.
 
-### M15: Reach
-**Milestone done when:** the testbed's settings can be used with only a gamepad (done, step 15.1), and with a screen reader on web (done, step 15.2; not yet heard with a real one) and on the desktop (done, step 15.3; heard with Orca on Linux, not yet tried on Windows).
-
-#### 15.7 Several OS windows
-- **Scope:** a floating tool window becomes a window of the system. This is the UI's part (4) of [Several windows](roadmap-engine.md#several-windows). The platform layer, renderers and input are ready on Linux (parts 1 to 3).
-- **Files:** `ui_host.{h,c}`, `ui_host_system.c`, `ui_dock.c`.
-- **Done when:** a docked tab dragged out of the main window becomes its own window, works, and goes back.
-
 ### Smaller, any time
 - Input methods on Windows and macOS: the UI's side is done, the platforms are steps in [roadmap-input.md](roadmap-input.md). Wayland, X11, Android and the browser work.
 
 ### Notes on Current Implementation
+- **Windows on Vulkan and Wayland:** `vulkan_window.c` waits up to 1 ms for an image. With no wait at all, NVIDIA's driver never takes images back there, and the window kept its first picture. It takes about 0.01 ms.
 - **Multi-context safety:** Widget drag state (scrollbar, window) and the virtualised-list stack live inside `UI_CONTEXT` (no file-scope mutable statics).
 - **HTML z-index tiers & popups:** `UI_BOX_FLAG_POPUP` and `UI_BOX_FLAG_MODAL` are forwarded to `ui_dom.js` (`data-ui-popup`, `data-ui-modal`). Z-index order: non-clickable custom overlay `1`, floating nodes `10`, windows/panels `50`, popups `200`, modals `300`. Popups anchored to their parent or the window (`float_anchor`) go in the browser's top layer instead, above every tier.
 - **Native pen/tablet input roadmap:** `INPUT_PEN_SAMPLE` and `input_process_pen_sample()` are in place. Web uses Pointer Events with `getCoalescedEvents()`, Android its motion events with their history, Wayland the tablet protocol; the other native platforms synthesize full-pressure mouse samples. Their backends are steps in [roadmap-input.md](roadmap-input.md).
@@ -852,6 +868,18 @@ The page doesn't run `web/ui_dom.js`, so check boxes with another anchor than `U
 - Scenes 157, 235, 278, 356, 888, 1006, 1084 and 1104 have boxes higher than the row around their row, which the engine limits and the browser doesn't.
 - Scenes 296, 536, 608, 648, 819, 835, 969, 993, 1135, 1161 and 1162 have a box narrower than its own padding and border, which the browser doesn't allow.
 
+**Several windows without a real screen:** run Xvfb, and in it a window manager such as openbox (X11), or a Wayland compositor. Unset `WAYLAND_DISPLAY` for X11, and `DISPLAY` for Wayland, and use another `XDG_RUNTIME_DIR` than the desktop's. Otherwise the testbed opens on the real screen.
+
+```sh
+weston --backend=x11 --renderer=gl --width=1600 --height=1000 --socket=wl-test   # draws no title bars, so ours show
+WLR_BACKENDS=x11 sway                                                            # draws its own
+```
+
+- In the testbed: General > Editor mockup, then drag its Notes tab out.
+- Without a window manager, X11 has nobody to ask a window to close or to minimize it.
+- NVIDIA's Vulkan can't present on a sway in Xvfb. Use WebGPU there, or a software driver with `VK_ICD_FILENAMES`.
+- A path to the socket must stay under about 100 characters.
+
 **XR without a headset** (Vulkan only), with Monado from nixpkgs:
 
 ```sh
@@ -891,6 +919,8 @@ Web builds start with 256 MB of memory and grow (since 2026-12-25; it was 1.5 GB
 14. **Inspector: decided (2026-12-25).** One window on the screen that looks into every instance; picking with hover and click, where a click never presses the widget; only showing, no editing; in HTML the page is asked; keys and texts from the frame's memory, pushed numbers found by trying; in the library, but left out by the linker; F8 in the testbed, always English; it replaces the testbed's demo window of that name.
 
 15. **Dropped files and focus after clicks: decided (2026-12-25).** Files travel in `UI_FRAME_INPUT` to the topmost UI on the screen; any box can take them, with a look of its own; the program still hears of every drop. In HTML, a click gives the keyboard back to the game, except from text and number fields.
+
+16. **Several windows: decided (2026-12-25).** Wayland's own drag and drop with a private type, without `xdg_toplevel_drag_v1` for now; the system's title bar, and ours only where the compositor leaves it to programs; windows saved in the layout's text; only this UI's tabs can leave.
 
 ## 12. Instructions for Claude Code
 

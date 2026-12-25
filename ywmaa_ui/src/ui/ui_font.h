@@ -126,6 +126,9 @@ YAPI void ui_fonts_upload(struct UI_FONTS* fonts);
 // Around a renderer rebuild: the textures are lost, everything else stays.
 YAPI void ui_fonts_gpu_release(struct UI_FONTS* fonts);
 YAPI b8 ui_fonts_gpu_rebuild(struct UI_FONTS* fonts);
+// The pixels behind a texture of these fonts, to draw with them without the GPU. Square, and out_channels bytes each: 1 is how
+// opaque, 4 are colours. 0 if it isn't one of theirs.
+YAPI const u8* ui_fonts_texture_pixels(const struct UI_FONTS* fonts, UI_TEXTURE texture, u32* out_size, u32* out_channels);
 
 typedef struct UI_FONTS_STATS {
     u32 page_count, glyph_image_count, font_count, loaded_source_count;

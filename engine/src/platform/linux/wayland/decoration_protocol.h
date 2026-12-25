@@ -19,7 +19,7 @@ static const struct wl_message zxdg_toplevel_decoration_v1_requests[] = {
     {"unset_mode", "", decoration_no_types},  // not used
 };
 static const struct wl_message zxdg_toplevel_decoration_v1_events[] = {
-    {"configure", "u", decoration_no_types},  // not used
+    {"configure", "u", decoration_no_types},
 };
 static const struct wl_interface zxdg_toplevel_decoration_v1_interface = {
     "zxdg_toplevel_decoration_v1", 1, 3, zxdg_toplevel_decoration_v1_requests, 1, zxdg_toplevel_decoration_v1_events,
@@ -33,6 +33,15 @@ static const struct wl_message zxdg_decoration_manager_v1_requests[] = {
 static const struct wl_interface zxdg_decoration_manager_v1_interface = {
     "zxdg_decoration_manager_v1", 1, 2, zxdg_decoration_manager_v1_requests, 0, 0,
 };
+
+struct zxdg_toplevel_decoration_v1_listener {
+    /** @brief mode 1: the program draws the title bar, 2: the compositor does. */
+    void (*configure)(void* data, struct zxdg_toplevel_decoration_v1* decoration, uint32_t mode);
+};
+static inline void zxdg_toplevel_decoration_v1_add_listener(struct zxdg_toplevel_decoration_v1* decoration,
+                                                            const struct zxdg_toplevel_decoration_v1_listener* listener, void* data) {
+    wl_proxy_add_listener((struct wl_proxy*)decoration, (void (**)(void))listener, data);
+}
 
 /** @brief For both interfaces. A window's must go before its xdg_toplevel. */
 static inline void decoration_object_destroy(void* object) {

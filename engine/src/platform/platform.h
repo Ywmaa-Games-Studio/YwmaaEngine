@@ -272,6 +272,13 @@ typedef struct PLATFORM_WINDOW_INFO {
     b8 has_focus;
     /** @brief False where the system doesn't tell, as on Wayland. */
     b8 is_minimized;
+    /** @brief Or fullscreen. False where the system doesn't tell, as on X11. */
+    b8 is_maximized;
+    /**
+     * @brief The system draws no title bar and expects the program to: on Wayland where the compositor leaves that to programs,
+     * as GNOME's does. Always false for the main window.
+     */
+    b8 needs_title_bar;
 } PLATFORM_WINDOW_INFO;
 
 /** @brief Whether platform_window_open can work: not on the web, on phones, in VR or without a window system. */
@@ -302,6 +309,60 @@ YAPI b8 platform_window_title_set(PLATFORM_WINDOW window, const char* title);
 YAPI b8 platform_window_size_set(PLATFORM_WINDOW window, i32 width, i32 height);
 /** @brief In what PLATFORM_WINDOW_INFO gives, to put a window back. False on Wayland. */
 YAPI b8 platform_window_position_set(PLATFORM_WINDOW window, i32 x, i32 y);
+//START Moving, and dragging between windows
+typedef enum E_PLATFORM_WINDOW_EDGE {
+    PLATFORM_WINDOW_EDGE_LEFT = 0x01,
+    PLATFORM_WINDOW_EDGE_RIGHT = 0x02,
+    PLATFORM_WINDOW_EDGE_TOP = 0x04,
+    PLATFORM_WINDOW_EDGE_BOTTOM = 0x08
+} E_PLATFORM_WINDOW_EDGE;
+
+/**
+ * @brief While a button or finger is down in the window: from now on it moves the window. For a title bar that the program
+ * draws, see PLATFORM_WINDOW_INFO.needs_title_bar.
+ * @return False where the system's own title bar does that, as on X11.
+ */
+YAPI b8 platform_window_move_begin(PLATFORM_WINDOW window);
+/** @brief The same for its size. edges: E_PLATFORM_WINDOW_EDGE, one or two that meet. */
+YAPI b8 platform_window_resize_begin(PLATFORM_WINDOW window, u32 edges);
+
+/** @brief What follows the pointer during a drag. */
+typedef struct PLATFORM_DRAG_PICTURE {
+    u32 width, height;
+    const u8* pixels;  // 8-bit RGBA, colors multiplied by alpha, row by row
+    i32 x, y;          // of its top left corner, from the pointer
+} PLATFORM_DRAG_PICTURE;
+
+typedef enum E_PLATFORM_DRAG_STATE {
+    PLATFORM_DRAG_NONE = 0,
+    PLATFORM_DRAG_ACTIVE,
+    PLATFORM_DRAG_DROPPED,
+    PLATFORM_DRAG_CANCELLED
+} E_PLATFORM_DRAG_STATE;
+
+typedef struct PLATFORM_WINDOW_DRAG {
+    E_PLATFORM_DRAG_STATE state;
+    /** @brief The one it is over, PLATFORM_WINDOW_NONE outside of the program's windows. */
+    PLATFORM_WINDOW window;
+    f32 x, y;  // in its framebuffer pixels
+    /** @brief Whether desktop_x and desktop_y, the desktop's pixels, are known: never on Wayland. */
+    b8 desktop_known;
+    i32 desktop_x, desktop_y;
+} PLATFORM_WINDOW_DRAG;
+
+/**
+ * @brief While the left button or a finger is down in one of the windows: drags something of the program that only its own
+ * windows take, such as a tab. EVENT_CODE_WINDOW_DRAG tells when platform_window_drag_get changes. On Wayland the window it
+ * was pressed in loses the press (EVENT_CODE_INPUT_CANCELLED) once the drag begins.
+ * @return False if the system can't. It may also refuse later, and then nothing happens and the press goes on.
+ */
+YAPI b8 platform_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture);
+/**
+ * @brief Where the drag is, or how it ended, which is only told once. On Wayland, a drag that the user cancels outside of the
+ * program's windows can't be told from one that is dropped there.
+ */
+YAPI PLATFORM_WINDOW_DRAG platform_window_drag_get(void);
+//END Moving, and dragging between windows
 /** @brief platform_get_handle_info for any window. For renderers: from then on the window shows only what they draw. */
 YAPI b8 platform_window_handle_info_get(PLATFORM_WINDOW window, u64* out_size, void* memory);
 //END Windows

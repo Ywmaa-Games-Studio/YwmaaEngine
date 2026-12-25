@@ -508,7 +508,7 @@ static u8 panels_work(b8 (*create)(void*), const char* name, const void* config,
             ui_world_panel_end(panels[i]);
             if (panels[i]->dirty) {
                 redraws[i]++;
-                expect_to_be_true(panels[i]->drawing.vertex_count > 100);
+                expect_to_be_true(panels[i]->drawing.data.vertex_count > 100);
             }
             ui_world_panel_drawn(panels[i]);
         }

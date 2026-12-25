@@ -104,7 +104,7 @@ Planned in [roadmap-navigation.md](roadmap-navigation.md) (pure-C `YNAV_WORLD` s
 
 A program opens more windows of the system: tool windows of an editor on a second screen, or a settings window of an app. It is here because it goes through the platform layer, both renderers, input and the UI.
 
-**Today** the platform layer can open more windows on Linux (part 1), draw into them on Vulkan and WebGPU (part 2), and each has its own input (part 3). What they show is up to the program: the UI plugins still have only the main window.
+**Today** the platform layer can open more windows on Linux (part 1), draw into them on Vulkan and WebGPU (part 2), and each has its own input (part 3). A docked tab dragged out of the main window becomes one of them (part 4). Windows and macOS still have only one (part 5).
 
 **First version:** more windows show only UI, which may contain pictures of the 3D world (`ui_viewport`). One GPU device, one thread, one frame for all windows. Linux first, then Windows, then macOS (needs a Mac). On the web, on phones, in VR and without a window, asking for one fails, and the UI keeps the panel floating inside the main window.
 
@@ -121,15 +121,14 @@ Each part fits about one session and leaves everything working with one window:
 3. **Input and events: done.** Each other window has an `INPUT_STATE` of its own, which the engine updates together with the main one. Its events come as `EVENT_CODE_WINDOW_INPUT`, so what listens for the main window's never sees them. The mouse, touches, focus, text input, cursor shape, clipboard answers and dropped files belong to the window whose state is current. How to use it is in [Input.MD](Input.MD#several-windows).
    - **In a platform layer:** call `platform_window_input_use` with the event's window before any `input_process_*`, and go back to state 0 at the end.
    - **Not tried on real devices:** fingers and pens in a second window. Tests cover the shared code.
-4. **UI and docking.** A UI for each window, and tabs that move between them.
-   - **From part 3:** make the window's input state current before its UI's frame and before giving it an event. Then what `ui_host_system.c` calls for the cursor, text fields and the clipboard already works for that window. A drag stays with the window where it began, so a tab dragged to another one needs both states.
-   - **Files:** `ui_host.{h,c}`, `ui_host_system.c`, `ui_dock.c`.
-   - **Done when:** see step 15.7 in [UISystem.md](UISystem.md).
-5. **Windows**, then macOS: part 1 and 3 for `platform_win32.c` and `platform_macos.m`. Their main window already has a handle and sends the new events.
+4. **UI and docking: done.** Each window shows a UI instance of its own, and tabs move between them. How it works is in [UISystem.md](UISystem.md#other-windows-of-the-system), and what was checked in [ui-history.md](ui-history.md).
+   - **For part 5:** a platform also fills in `position_set`, `move_begin` and `resize_begin` (only if it can't draw title bars), and `drag_begin`, which reports through `platform_window_drag_moved` and `platform_window_drag_ended`. Then the UI needs no changes.
+   - **Not tried on real devices:** GNOME, KDE and niri, and screens with different scales.
+5. **Windows**, then macOS: parts 1, 3 and 4 for `platform_win32.c` and `platform_macos.m`. Their main window already has a handle and sends the new events.
 
 **Watch out for:**
-- **Wayland** doesn't tell a program where its windows are and doesn't let it place them, so saved positions and finding the window under a dragged tab need another way (`xdg_toplevel_drag_v1`, where the compositor has it).
-- **Title bars on Wayland:** the compositor is asked to draw one for every window but the main one. KDE and sway do, GNOME and niri don't, so there a window has no close button until the UI draws one.
+- **Wayland** doesn't tell a program where its windows are and doesn't let it place them, so positions aren't saved there, and a dragged tab uses the system's own drag and drop. With `xdg_toplevel_drag_v1`, where the compositor has it, the window itself could follow the pointer.
+- **Title bars on Wayland:** the compositor is asked to draw one for every window but the main one. KDE and sway do. GNOME doesn't, so there the UI draws one. niri with `prefer-no-csd` says it does but draws none.
 - **Several UIs in one frame:** `draw_data_get` is only valid until another one begins its frame. Panels in the world already live with that.
 
 **Decided (2026-12-25): each window gets its own UI instance**, run by the one `ui_host`, as panels in the world are.

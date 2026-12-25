@@ -423,6 +423,17 @@ void ui_fonts_gpu_release(UI_FONTS* fonts) {
     }
 }
 
+const u8* ui_fonts_texture_pixels(const UI_FONTS* fonts, UI_TEXTURE texture, u32* out_size, u32* out_channels) {
+    for (u32 i = 0; fonts && texture && i < fonts->page_count; ++i) {
+        const UI_FONT_ATLAS_PAGE* page = fonts->pages[i];
+        if (page->texture != texture) continue;
+        *out_size = fonts->config.page_size;
+        *out_channels = page->channels;
+        return page->pixels;
+    }
+    return 0;
+}
+
 b8 ui_fonts_gpu_rebuild(UI_FONTS* fonts) {
     return !fonts || !fonts->files || fonts->files->gpu_rebuild(fonts);
 }

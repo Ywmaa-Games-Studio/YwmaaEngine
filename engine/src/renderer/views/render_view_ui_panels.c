@@ -181,7 +181,7 @@ static PANEL_PICTURE* picture_create(RENDER_VIEW_UI_PANELS* panels, UI_WORLD_PAN
 
 static void picture_draw(RENDER_VIEW_UI_PANELS* panels, UI_WORLD_PANEL* panel, u64 frame_number) {
     PANEL_PICTURE* picture = panel->picture;
-    const UI_DRAW_DATA* drawing = &panel->drawing;
+    const UI_DRAW_DATA* drawing = &panel->drawing.data;
     if (drawing->vertex_count && !ui_drawer_prepare(&panels->drawer, drawing->format)) return;
     // More panels changed than fit into the buffers: this one's turn is next frame. One that never fits is cut off.
     b8 first = !panels->drawer.used_vertices[0] && !panels->drawer.used_vertices[1];

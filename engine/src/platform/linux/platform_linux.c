@@ -812,6 +812,15 @@ typedef struct PLATFORM_STATE {
     Time key_released[256];  // by key code
     u8 keys_held_before[32];  // when a window got the focus, one bit per key code: their repeats aren't presses there
     u32 drag_window;          // index of the window that files are over
+
+    // Something of the program dragged between its windows
+    b8 tab_is_dragged;
+    u32 tab_from;             // index of the window it was pressed in
+    b8 tab_has_finger;        // it isn't the mouse
+    u32 tab_finger;
+    Window tab_picture;       // 0: none
+    Colormap tab_colors;
+    i32 tab_x, tab_y;         // where the picture is from the pointer
 } PLATFORM_STATE;
 
 static u32 x11_window_find(const PLATFORM_STATE* state, Window id);
@@ -1135,6 +1144,117 @@ static void x11_window_info_update(u32 index, PLATFORM_WINDOW_INFO* info) {
     free(shown);
 }
 
+//START X11 drags between the program's windows
+// The window it was pressed in keeps getting the pointer's events until it is let go, so nothing else has to be grabbed.
+static void x11_tab_drag_end(PLATFORM_STATE* state) {
+    if (state->tab_picture) loader_XDestroyWindow(state->display, state->tab_picture);
+    if (state->tab_colors) loader_XFreeColormap(state->display, state->tab_colors);
+    state->tab_picture = 0;
+    state->tab_colors = 0;
+    state->tab_is_dragged = false;
+}
+
+static void x11_tab_picture_show(PLATFORM_STATE* state, const PLATFORM_DRAG_PICTURE* picture, i32 x, i32 y) {
+    if (!picture || !picture->width || !picture->height || picture->width > 1024 || picture->height > 256) return;
+    const Window root = state->screen->root;
+    XVisualInfo visual;
+    // Without a compositing manager, what is see-through is black.
+    if (!loader_XMatchVisualInfo(state->display, 0, 32, TrueColor, &visual)) return;
+    u32* pixels = malloc((size_t)picture->width * picture->height * sizeof(u32));
+    if (!pixels) return;
+    for (u32 i = 0; i < picture->width * picture->height; ++i) {
+        const u8* from = picture->pixels + (size_t)i * 4;
+        pixels[i] = (u32)from[3] << 24 | (u32)from[0] << 16 | (u32)from[1] << 8 | from[2];
+    }
+    XImage image = {.width = (int)picture->width, .height = (int)picture->height, .format = ZPixmap, .data = (char*)pixels, .byte_order = LSBFirst,
+                    .bitmap_unit = 32, .bitmap_bit_order = LSBFirst, .bitmap_pad = 32, .depth = 32, .bytes_per_line = (int)picture->width * 4,
+                    .bits_per_pixel = 32, .red_mask = 0xFF0000, .green_mask = 0xFF00, .blue_mask = 0xFF};
+    Pixmap pixmap = loader_XInitImage(&image) ? loader_XCreatePixmap(state->display, root, picture->width, picture->height, 32) : 0;
+    if (pixmap) {
+        GC context = loader_XCreateGC(state->display, pixmap, 0, 0);
+        loader_XPutImage(state->display, pixmap, context, &image, 0, 0, 0, 0, picture->width, picture->height);
+        loader_XFreeGC(state->display, context);
+        state->tab_colors = loader_XCreateColormap(state->display, root, visual.visual, AllocNone);
+        XSetWindowAttributes attributes = {.override_redirect = True, .background_pixmap = pixmap, .colormap = state->tab_colors};
+        state->tab_picture = loader_XCreateWindow(state->display, root, x + picture->x, y + picture->y, picture->width, picture->height, 0, 32, InputOutput,
+                                                  visual.visual, CWOverrideRedirect | CWBackPixmap | CWBorderPixel | CWColormap, &attributes);
+        loader_XFreePixmap(state->display, pixmap);  // the window keeps it
+        loader_XMapRaised(state->display, state->tab_picture);
+        state->tab_x = picture->x;
+        state->tab_y = picture->y;
+    }
+    free(pixels);
+}
+
+// The position on the desktop. False: it was let go.
+static b8 x11_tab_pointer_get(PLATFORM_STATE* state, int* x, int* y) {
+    const Window root = state->screen->root;
+    Window unused_root, unused_child;
+    int unused_x, unused_y;
+    unsigned int buttons = 0;
+    if (!state->tab_has_finger) {
+        const b8 is_here = loader_XQueryPointer(state->display, root, &unused_root, &unused_child, x, y, &unused_x, &unused_y, &buttons);
+        return is_here && (buttons & Button1Mask);
+    }
+    INPUT_TOUCH touch;
+    if (!platform_window_input_use(state->tab_from)) return false;
+    for (u32 i = 0; input_get_touch(i, &touch); ++i) {
+        if (touch.id != state->tab_finger) continue;
+        return loader_XTranslateCoordinates(state->display, state->windows[state->tab_from], root, touch.x, touch.y, x, y, &unused_child);
+    }
+    return false;
+}
+
+static void x11_tab_drag_update(PLATFORM_STATE* state) {
+    if (!state->tab_is_dragged) return;
+    int x = 0, y = 0;
+    if (!x11_tab_pointer_get(state, &x, &y)) {
+        platform_window_drag_ended(true);
+        x11_tab_drag_end(state);
+        return;
+    }
+    if (state->tab_picture) loader_XMoveWindow(state->display, state->tab_picture, x + state->tab_x, y + state->tab_y);
+    // The topmost window there, and what is in it: window managers put the program's windows into their own.
+    const Window root = state->screen->root;
+    Window inside = root;
+    int at_x = x, at_y = y;
+    u32 index = INVALID_ID;
+    for (u32 depth = 0; depth < 16 && index == INVALID_ID; ++depth) {
+        Window child = 0;
+        if (!loader_XTranslateCoordinates(state->display, root, inside, x, y, &at_x, &at_y, &child)) break;
+        index = x11_window_find(state, inside);
+        if (!child) break;
+        if (index == INVALID_ID) inside = child;
+    }
+    platform_window_drag_moved_at(index, (f32)at_x, (f32)at_y, x, y);
+}
+
+static b8 x11_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    PLATFORM_STATE* state = (PLATFORM_STATE*)state_ptr;
+    if (!loader_XQueryPointer || !loader_XTranslateCoordinates || !loader_XMatchVisualInfo || !loader_XCreateColormap || !loader_XFreeColormap ||
+        !loader_XCreateWindow || !loader_XDestroyWindow || !loader_XMapRaised || !loader_XMoveWindow || !loader_XCreatePixmap || !loader_XCreateGC ||
+        !loader_XFreeGC || !loader_XPutImage || !loader_XInitImage || !loader_XFreePixmap) return false;
+    INPUT_STATE* before = input_state_get_current();
+    b8 is_pressed = false;
+    for (u32 i = 0; i < PLATFORM_WINDOWS_MAX && !is_pressed; ++i) {
+        INPUT_TOUCH touch;
+        if (!state->windows[i] || !platform_window_input_use(i)) continue;
+        state->tab_has_finger = input_get_touch(0, &touch);
+        state->tab_finger = state->tab_has_finger ? touch.id : 0;
+        state->tab_from = i;
+        is_pressed = state->tab_has_finger || input_is_button_pressed(BUTTON_LEFT);
+    }
+    int x = 0, y = 0;
+    state->tab_is_dragged = is_pressed && x11_tab_pointer_get(state, &x, &y);
+    if (state->tab_is_dragged) {
+        x11_tab_picture_show(state, picture, x, y);
+        x11_tab_drag_update(state);
+    }
+    input_state_set_current(before);
+    return state->tab_is_dragged;
+}
+//END X11 drags between the program's windows
+
 const PLATFORM_WINDOW_BACKEND x11_window_backend = {
     .open = x11_window_open,
     .close = x11_window_close,
@@ -1143,6 +1263,7 @@ const PLATFORM_WINDOW_BACKEND x11_window_backend = {
     .position_set = x11_window_position_set,
     .info_update = x11_window_info_update,
     .handle_info_get = x11_window_handle_info_get,
+    .drag_begin = x11_window_drag_begin,
 };
 //END X11 windows
 
@@ -1509,6 +1630,11 @@ b8 platform_x11_pump_messages(void) {
                     if (pressed && (state->keys_held_before[code / 8] >> (code % 8)) & 1) break;
                     state->keys_held_before[code / 8] &= (u8)~(1u << (code % 8));
 
+                    if (pressed && key == KEY_ESCAPE && state->tab_is_dragged) {
+                        platform_window_drag_ended(false);
+                        x11_tab_drag_end(state);
+                    }
+
                     // Pass to the input subsystem for processing.
                     input_process_key(key, pressed);
 
@@ -1632,6 +1758,7 @@ b8 platform_x11_pump_messages(void) {
                     break;
             }
         }
+        x11_tab_drag_update(state);
         platform_window_input_use(text_window);
         x11_input_method_update(&state->input_method);
         input_state_set_current(0);
@@ -2005,6 +2132,7 @@ typedef struct WAYLAND_WINDOW {
     b8 configured;  // nothing can be shown before
     b8 resized;
     b8 is_maximized;  // or fullscreen: the compositor decides the size
+    b8 needs_title_bar;  // the compositor draws none
     b8 close_requested;
 } WAYLAND_WINDOW;
 typedef struct WAYLAND_PLATFORM_STATE {
@@ -2093,6 +2221,19 @@ typedef struct WAYLAND_PLATFORM_STATE {
     u32 drag_action;                   // what the compositor settled on, 0: it can't be dropped
     f32 drag_x, drag_y;
     u32 drag_window;
+
+    // Something of the program dragged between its windows
+    u32 press_serial;                 // of the pointer's or finger's last press, and the window it was in
+    u32 press_window;
+    b8 press_is_touch;
+    struct wl_data_source* tab_source;  // 0: no drag
+    struct wl_data_offer* tab_offer;    // while it is over one of the windows
+    u32 tab_window;
+    u32 tab_action;                     // what the compositor settled on, as above
+    b8 new_offer_has_tab;
+    struct wl_surface* tab_surface;     // the picture at the pointer
+    struct wl_buffer* tab_buffer;
+    struct wp_viewport* tab_viewport;
 } WAYLAND_PLATFORM_STATE;
 
 static u32 wayland_window_find(const WAYLAND_PLATFORM_STATE* state, const struct wl_surface* surface) {
@@ -2208,7 +2349,17 @@ static void xdg_toplevel_handle_configure(void* data, struct xdg_toplevel* tople
         if (*state_value == XDG_TOPLEVEL_STATE_MAXIMIZED || *state_value == XDG_TOPLEVEL_STATE_FULLSCREEN) window->is_maximized = true;
     }
     platform_window_focus_changed(window->index, has_focus);
+    platform_window_frame_changed(window->index, window->needs_title_bar, window->is_maximized);
 }
+
+static void decoration_handle_configure(void* data, struct zxdg_toplevel_decoration_v1* decoration, uint32_t mode) {
+    WAYLAND_WINDOW* window = (WAYLAND_WINDOW*)data;
+    window->needs_title_bar = mode == 1;
+    platform_window_frame_changed(window->index, window->needs_title_bar, window->is_maximized);
+}
+static const struct zxdg_toplevel_decoration_v1_listener decoration_listener = {
+    .configure = decoration_handle_configure,
+};
 
 static void xdg_toplevel_handle_close(void* data, struct xdg_toplevel* toplevel) {
     ((WAYLAND_WINDOW*)data)->close_requested = true;  // handled once all events are read
@@ -2311,6 +2462,8 @@ static b8 wayland_window_create(WAYLAND_PLATFORM_STATE* state, u32 index, const 
     xdg_toplevel_set_app_id(window->xdg_toplevel, "YwmaaEngine");
     // The main window never had one.
     if (index != 0 && state->decoration_manager) window->decoration = zxdg_decoration_manager_v1_request_title_bar(state->decoration_manager, window->xdg_toplevel);
+    if (window->decoration) zxdg_toplevel_decoration_v1_add_listener(window->decoration, &decoration_listener, window);
+    window->needs_title_bar = index != 0 && !window->decoration;
     if (min_width > 0 || min_height > 0) xdg_toplevel_set_min_size(window->xdg_toplevel, min_width, min_height);
 
     // Commit surface to apply changes
@@ -2323,6 +2476,7 @@ static b8 wayland_window_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
     window_requests_clear(index);
     if (!wayland_window_create(state, index, config->title, config->width, config->height, config->min_width, config->min_height)) return false;
     platform_window_hidden_set(index, true);  // nothing may be attached before the first configure
+    platform_window_frame_changed(index, state->windows[index].needs_title_bar, false);
     WAYLAND_wl_display_flush(state->handle.display);
     return true;
 }
@@ -2355,6 +2509,30 @@ static b8 wayland_window_position_set(u32 index, i32 x, i32 y) {
     return false;
 }
 
+// Both take the pointer over, as pointer_handle_leave tells.
+static b8 wayland_window_move_begin(u32 index) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    if (!state->seat || state->press_window != index) return false;
+    xdg_toplevel_move(state->windows[index].xdg_toplevel, state->seat, state->press_serial);
+    WAYLAND_wl_display_flush(state->handle.display);
+    return true;
+}
+
+static b8 wayland_window_resize_begin(u32 index, u32 edges) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    if (!state->seat || state->press_window != index) return false;
+    u32 edge = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+    if (edges & PLATFORM_WINDOW_EDGE_TOP) edge |= XDG_TOPLEVEL_RESIZE_EDGE_TOP;
+    if (edges & PLATFORM_WINDOW_EDGE_BOTTOM) edge |= XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM;
+    if (edges & PLATFORM_WINDOW_EDGE_LEFT) edge |= XDG_TOPLEVEL_RESIZE_EDGE_LEFT;
+    if (edges & PLATFORM_WINDOW_EDGE_RIGHT) edge |= XDG_TOPLEVEL_RESIZE_EDGE_RIGHT;
+    xdg_toplevel_resize(state->windows[index].xdg_toplevel, state->seat, state->press_serial, edge);
+    WAYLAND_wl_display_flush(state->handle.display);
+    return true;
+}
+
+static b8 wayland_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture);
+
 const PLATFORM_WINDOW_BACKEND wayland_window_backend = {
     .open = wayland_window_open,
     .close = wayland_window_close,
@@ -2364,6 +2542,9 @@ const PLATFORM_WINDOW_BACKEND wayland_window_backend = {
     .handle_info_get = wayland_window_handle_info_get,
     .frame_request = wayland_window_frame_request,
     .frame_cancel = wayland_window_frame_cancel,
+    .move_begin = wayland_window_move_begin,
+    .resize_begin = wayland_window_resize_begin,
+    .drag_begin = wayland_window_drag_begin,
 };
 //END Wayland windows
 
@@ -2530,6 +2711,8 @@ static void keyboard_handle_leave(void* data, struct wl_keyboard* keyboard, uint
     state->keyboard_window = INVALID_ID;
 }
 
+static void wayland_tab_drag_end(WAYLAND_PLATFORM_STATE* state);
+
 static void keyboard_handle_key(void* data, struct wl_keyboard* keyboard, uint32_t serial, uint32_t time, uint32_t key, uint32_t state) {
     // Convert keycode to our key format and forward to input system
     //PRINT_INFO("%i\n", key);
@@ -2538,6 +2721,10 @@ static void keyboard_handle_key(void* data, struct wl_keyboard* keyboard, uint32
     if (!platform_window_input_use(platform_state->keyboard_window)) return;
     E_KEYS translated_key = translate_keysym(key);
     b8 pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    if (pressed && translated_key == KEY_ESCAPE && platform_window_drag_is_active()) {
+        platform_window_drag_ended(false);
+        wayland_tab_drag_end(platform_state);
+    }
     input_process_key(translated_key, pressed);
     // Typed text, with the layout and modifiers (Ctrl+letter gives a control character, which
     // the input system drops). xkb key codes are evdev codes + 8. Wayland sends no repeats.
@@ -2701,9 +2888,13 @@ static void pointer_handle_enter(void* data, struct wl_pointer* pointer, uint32_
     input_process_mouse_move(wayland_pixels(state->pointer_window, sx), wayland_pixels(state->pointer_window, sy));
 }
 
+// The compositor has begun the drag.
+static void wayland_tab_drag_confirm(WAYLAND_PLATFORM_STATE* state);
+
 static void pointer_handle_leave(void* data, struct wl_pointer* pointer, uint32_t serial, struct wl_surface* surface) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     // While a button is held it leaves only if the compositor takes over, and then the release never comes.
+    if (state->pointer_buttons && state->tab_source) wayland_tab_drag_confirm(state);
     if (state->pointer_buttons && platform_window_input_use(state->pointer_window)) {
         input_process_cancelled();
         for (u32 button = 0; button < BUTTON_MAX_BUTTONS; ++button) {
@@ -2744,6 +2935,11 @@ static void pointer_handle_button(void* data, struct wl_pointer* pointer, uint32
     if (mapped_button != BUTTON_MAX_BUTTONS) {
         const b8 pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
         if (pressed) platform_state->pointer_buttons |= 1u << mapped_button;
+        if (pressed) {
+            platform_state->press_serial = serial;
+            platform_state->press_window = platform_state->pointer_window;
+            platform_state->press_is_touch = false;
+        }
         else platform_state->pointer_buttons &= ~(1u << mapped_button);
         input_process_button(mapped_button, pressed);
     }
@@ -3002,6 +3198,9 @@ static u32 touch_window_use(u32 id) {
 static void touch_handle_down(void* data, struct wl_touch* touch, uint32_t serial, uint32_t time, struct wl_surface* surface, int32_t id, wl_fixed_t x, wl_fixed_t y) {
     ((WAYLAND_PLATFORM_STATE*)data)->last_input_serial = serial;
     const u32 window = wayland_window_find((WAYLAND_PLATFORM_STATE*)data, surface);
+    ((WAYLAND_PLATFORM_STATE*)data)->press_serial = serial;
+    ((WAYLAND_PLATFORM_STATE*)data)->press_window = window;
+    ((WAYLAND_PLATFORM_STATE*)data)->press_is_touch = true;
     if (platform_window_input_use(window)) platform_touch_pressed((u32)id, wayland_pixels(window, x), wayland_pixels(window, y));
 }
 static void touch_handle_up(void* data, struct wl_touch* touch, uint32_t serial, uint32_t time, int32_t id) {
@@ -3285,6 +3484,13 @@ static const char* wayland_text_mimes[] = {"text/plain;charset=utf-8", "UTF8_STR
 
 #define WAYLAND_FILES_MIME "text/uri-list"
 
+// Only this program, while it runs, takes what is dragged between its windows.
+static const char* wayland_tab_mime(void) {
+    static char mime[64];
+    if (!mime[0]) snprintf(mime, sizeof(mime), "application/x-ywmaa-tab-%d", (int)getpid());
+    return mime;
+}
+
 static u32 wayland_mime_rank(const char* mime) {
     for (u32 i = 0; i < WAYLAND_TEXT_MIME_COUNT; ++i) {
         if (strcmp(mime, wayland_text_mimes[i]) == 0) return i;
@@ -3296,6 +3502,7 @@ static void data_offer_handle_offer(void* data, struct wl_data_offer* offer, con
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     if (offer != state->new_offer) return;
     if (strcmp(mime, WAYLAND_FILES_MIME) == 0) state->new_offer_has_files = true;
+    if (state->tab_source && strcmp(mime, wayland_tab_mime()) == 0) state->new_offer_has_tab = true;
     u32 rank = wayland_mime_rank(mime);
     if (rank < WAYLAND_TEXT_MIME_COUNT && (!state->new_offer_mime || rank < wayland_mime_rank(state->new_offer_mime))) {
         state->new_offer_mime = wayland_text_mimes[rank];
@@ -3305,6 +3512,7 @@ static void data_offer_handle_source_actions(void* data, struct wl_data_offer* o
 static void data_offer_handle_action(void* data, struct wl_data_offer* offer, uint32_t action) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     if (offer == state->drag_offer) state->drag_action = action;
+    if (offer == state->tab_offer) state->tab_action = action;
 }
 static const struct wl_data_offer_listener data_offer_listener = {
     .offer = data_offer_handle_offer,
@@ -3317,7 +3525,7 @@ static void data_device_handle_data_offer(void* data, struct wl_data_device* dev
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     state->new_offer = offer;
     state->new_offer_mime = 0;
-    state->new_offer_has_files = false;
+    state->new_offer_has_files = state->new_offer_has_tab = false;
     wl_data_offer_add_listener(offer, &data_offer_listener, state);
 }
 
@@ -3365,11 +3573,142 @@ static void wayland_drag_moved(WAYLAND_PLATFORM_STATE* state, wl_fixed_t x, wl_f
     state->drag_y = wayland_pixels_exact(state->drag_window, y);
     platform_files_dragged(state->drag_x, state->drag_y);
 }
+
+//START Wayland drags between the program's windows
+static void wayland_tab_offer_drop(WAYLAND_PLATFORM_STATE* state) {
+    if (state->tab_offer) wl_data_offer_destroy(state->tab_offer);
+    state->tab_offer = 0;
+    state->tab_action = 0;
+    state->tab_window = INVALID_ID;
+}
+
+static void wayland_tab_drag_moved(WAYLAND_PLATFORM_STATE* state, wl_fixed_t x, wl_fixed_t y) {
+    if (!state->tab_offer || !platform_window_drag_is_active()) return;
+    if (state->tab_window == INVALID_ID) platform_window_drag_moved(INVALID_ID, 0.0f, 0.0f);
+    else platform_window_drag_moved(state->tab_window, wayland_pixels_exact(state->tab_window, x), wayland_pixels_exact(state->tab_window, y));
+}
+
+static void touch_handle_cancel(void* data, struct wl_touch* wl_touch);
+
+static void wayland_tab_drag_confirm(WAYLAND_PLATFORM_STATE* state) {
+    if (platform_window_drag_is_active()) return;
+    i32 x = 0, y = 0;
+    if (platform_window_input_use(state->press_window)) input_get_mouse_position(&x, &y);
+    platform_window_drag_moved(state->press_window, (f32)x, (f32)y);
+    // Nothing more comes from the finger.
+    if (state->press_is_touch) touch_handle_cancel(state, state->touch);
+}
+
+static void wayland_tab_drag_end(WAYLAND_PLATFORM_STATE* state) {
+    wayland_tab_offer_drop(state);
+    if (state->tab_source) wl_data_source_destroy(state->tab_source);
+    fractional_scale_object_destroy(state->tab_viewport);
+    if (state->tab_surface) wl_surface_destroy(state->tab_surface);
+    if (state->tab_buffer) wl_buffer_destroy(state->tab_buffer);
+    state->tab_source = 0;
+    state->tab_viewport = 0;
+    state->tab_surface = 0;
+    state->tab_buffer = 0;
+}
+
+static void tab_source_handle_target(void* data, struct wl_data_source* source, const char* mime) {}
+static void tab_source_handle_send(void* data, struct wl_data_source* source, const char* mime, int32_t fd) {
+    close(fd);  // which tab it is stays in the program
+}
+// Also when it was let go where nothing takes it.
+static void tab_source_handle_cancelled(void* data, struct wl_data_source* source) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (platform_window_drag_is_active()) platform_window_drag_ended(state->tab_window == INVALID_ID);
+    wayland_tab_drag_end(state);
+}
+static void tab_source_handle_drop_performed(void* data, struct wl_data_source* source) {}
+static void tab_source_handle_finished(void* data, struct wl_data_source* source) {
+    wayland_tab_drag_end((WAYLAND_PLATFORM_STATE*)data);
+}
+static void tab_source_handle_action(void* data, struct wl_data_source* source, uint32_t action) {}
+static const struct wl_data_source_listener tab_source_listener = {
+    .target = tab_source_handle_target,
+    .send = tab_source_handle_send,
+    .cancelled = tab_source_handle_cancelled,
+    .dnd_drop_performed = tab_source_handle_drop_performed,
+    .dnd_finished = tab_source_handle_finished,
+    .action = tab_source_handle_action,
+};
+
+static struct wl_buffer* wayland_picture_create(WAYLAND_PLATFORM_STATE* state, const PLATFORM_DRAG_PICTURE* picture) {
+    const u64 size = (u64)picture->width * picture->height * sizeof(u32);
+    if (!state->shm || !size || size > INT32_MAX) return 0;
+    const int file = (int)syscall(SYS_memfd_create, "ywmaa-drag", 1u);
+    if (file < 0) return 0;
+    struct wl_buffer* buffer = 0;
+    u32* pixels = ftruncate(file, (off_t)size) == 0 ? mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0) : MAP_FAILED;
+    if (pixels != MAP_FAILED) {
+        for (u64 i = 0; i < size / sizeof(u32); ++i) {
+            const u8* from = picture->pixels + i * 4;
+            pixels[i] = (u32)from[3] << 24 | (u32)from[0] << 16 | (u32)from[1] << 8 | from[2];
+        }
+        munmap(pixels, size);
+        struct wl_shm_pool* pool = wl_shm_create_pool(state->shm, file, (int32_t)size);
+        buffer = wl_shm_pool_create_buffer(pool, 0, (i32)picture->width, (i32)picture->height, (i32)picture->width * (i32)sizeof(u32), WL_SHM_FORMAT_ARGB8888);
+        wl_shm_pool_destroy(pool);
+    }
+    close(file);
+    return buffer;
+}
+
+static b8 wayland_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    if (!state->data_device || state->press_window == INVALID_ID || !state->windows[state->press_window].surface) return false;
+    b8 is_pressed = (state->pointer_buttons & (1u << BUTTON_LEFT)) != 0;
+    if (state->press_is_touch) {
+        INPUT_STATE* before = input_state_get_current();
+        is_pressed = platform_window_input_use(state->press_window) && input_get_touch_count() > 0;
+        input_state_set_current(before);
+    }
+    if (!is_pressed) return false;
+    wayland_tab_drag_end(state);  // one that the compositor refused without a word
+    const WAYLAND_WINDOW* window = &state->windows[state->press_window];
+    state->tab_source = wl_data_device_manager_create_data_source(state->data_device_manager);
+    wl_data_source_add_listener(state->tab_source, &tab_source_listener, state);
+    wl_data_source_offer(state->tab_source, wayland_tab_mime());
+    if (wl_proxy_get_version((struct wl_proxy*)state->tab_source) >= WL_DATA_SOURCE_SET_ACTIONS_SINCE_VERSION) {
+        wl_data_source_set_actions(state->tab_source, WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+    }
+    state->tab_buffer = picture ? wayland_picture_create(state, picture) : 0;
+    if (state->tab_buffer) state->tab_surface = wl_compositor_create_surface(state->compositor);
+    wl_data_device_start_drag(state->data_device, state->tab_source, window->surface, state->tab_surface, state->press_serial);
+    if (state->tab_surface) {
+        // Only now it is a drag's picture.
+        if (state->viewporter) {
+            state->tab_viewport = wp_viewporter_get_viewport(state->viewporter, state->tab_surface);
+            wp_viewport_set_destination(state->tab_viewport, YMAX(1, (i32)((f32)picture->width / window->scale + 0.5f)), YMAX(1, (i32)((f32)picture->height / window->scale + 0.5f)));
+        }
+        wl_surface_attach(state->tab_surface, state->tab_buffer, (i32)((f32)picture->x / window->scale), (i32)((f32)picture->y / window->scale));
+        wl_surface_damage(state->tab_surface, 0, 0, INT32_MAX, INT32_MAX);
+        wl_surface_commit(state->tab_surface);
+    }
+    WAYLAND_wl_display_flush(state->handle.display);
+    return true;
+}
+//END Wayland drags between the program's windows
+
 static void data_device_handle_enter(void* data, struct wl_data_device* device, uint32_t serial, struct wl_surface* surface,
                                      wl_fixed_t x, wl_fixed_t y, struct wl_data_offer* offer) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
     wayland_drag_end(state);
     if (!offer) return;
+    if (offer == state->new_offer && state->new_offer_has_tab) {
+        wayland_tab_offer_drop(state);
+        state->tab_offer = offer;
+        state->tab_window = wayland_window_find(state, surface);
+        wl_data_offer_accept(offer, serial, wayland_tab_mime());
+        if (wl_data_offer_get_version(offer) >= WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION) {
+            wl_data_offer_set_actions(offer, WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE, WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+        }
+        wayland_tab_drag_confirm(state);
+        wayland_tab_drag_moved(state, x, y);
+        return;
+    }
     state->drag_window = wayland_window_find(state, surface);
     if (offer != state->new_offer || !state->new_offer_has_files || state->drag_window == INVALID_ID) {
         wl_data_offer_accept(offer, serial, NULL);
@@ -3385,15 +3724,27 @@ static void data_device_handle_enter(void* data, struct wl_data_device* device, 
 }
 static void data_device_handle_leave(void* data, struct wl_data_device* device) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (state->tab_offer) {
+        wayland_tab_offer_drop(state);
+        if (platform_window_drag_is_active()) platform_window_drag_moved(INVALID_ID, 0.0f, 0.0f);
+        return;
+    }
     wayland_drag_end(state);
     if (platform_window_input_use(state->drag_window)) platform_files_drag_ended();
     state->drag_window = INVALID_ID;
 }
 static void data_device_handle_motion(void* data, struct wl_data_device* device, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    wayland_tab_drag_moved((WAYLAND_PLATFORM_STATE*)data, x, y);
     wayland_drag_moved((WAYLAND_PLATFORM_STATE*)data, x, y);
 }
 static void data_device_handle_drop(void* data, struct wl_data_device* device) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (state->tab_offer) {
+        platform_window_drag_ended(true);
+        if (state->tab_action && wl_data_offer_get_version(state->tab_offer) >= WL_DATA_OFFER_FINISH_SINCE_VERSION) wl_data_offer_finish(state->tab_offer);
+        wayland_tab_offer_drop(state);
+        return;
+    }
     if (!state->drag_offer || !platform_window_input_use(state->drag_window)) return;
     u32 length;
     char* text = wayland_offer_read(state, state->drag_offer, WAYLAND_FILES_MIME, &length);
@@ -3481,6 +3832,11 @@ static void wayland_window_forget(WAYLAND_PLATFORM_STATE* state, u32 index) {
     if (state->pointer_window == index) state->pointer_window = INVALID_ID;
     if (state->keyboard_window == index) state->keyboard_window = INVALID_ID;
     if (state->pinch_window == index) state->pinch_window = INVALID_ID;
+    if (state->press_window == index) state->press_window = INVALID_ID;
+    if (state->tab_window == index) {
+        wayland_tab_offer_drop(state);
+        if (platform_window_drag_is_active()) platform_window_drag_moved(INVALID_ID, 0.0f, 0.0f);
+    }
     for (WAYLAND_PEN* pen = state->pens; pen; pen = pen->next) {
         if (pen->window != index) continue;
         tablet_tool_lost(&pen->tool);
@@ -3571,6 +3927,7 @@ b8 platform_wayland_system_startup(
     WAYLAND_PLATFORM_STATE* platform_state = (WAYLAND_PLATFORM_STATE*)state;
     memset(platform_state, 0, sizeof(WAYLAND_PLATFORM_STATE));
     platform_state->pointer_window = platform_state->keyboard_window = platform_state->pinch_window = platform_state->drag_window = INVALID_ID;
+    platform_state->press_window = platform_state->tab_window = INVALID_ID;
 
     if (xkb_loader_load(&platform_state->xkb)) {
         platform_state->xkb_context = platform_state->xkb.context_new(0);
@@ -3641,6 +3998,7 @@ void platform_wayland_system_shutdown(void* platform_state) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)platform_state;
 
     // Clean up Wayland resources
+    wayland_tab_drag_end(state);
     if (state->keyboard) {
         wl_keyboard_destroy(state->keyboard);
     }

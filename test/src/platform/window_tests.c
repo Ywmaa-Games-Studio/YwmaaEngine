@@ -21,6 +21,7 @@ static struct {
     u32 frame_requests, frame_cancels;
     b8 is_silent;  // doesn't tell when a picture was shown
     u32 last_closed;
+    u32 moved, edges, drags;
 } fake;
 
 static b8 fake_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
@@ -53,12 +54,24 @@ static b8 fake_frame_request(u32 index) {
 static void fake_frame_cancel(u32 index) {
     fake.frame_cancels++;
 }
+static b8 fake_move_begin(u32 index) {
+    fake.moved = index;
+    return true;
+}
+static b8 fake_resize_begin(u32 index, u32 edges) {
+    fake.edges = edges;
+    return true;
+}
+static b8 fake_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    fake.drags++;
+    return true;
+}
 static const PLATFORM_WINDOW_BACKEND fake_backend = {fake_open, fake_close, fake_title_set, fake_size_set, fake_position_set, 0,
-                                                     fake_handle_info_get, fake_frame_request, fake_frame_cancel};
+                                                     fake_handle_info_get, fake_frame_request, fake_frame_cancel, fake_move_begin, fake_resize_begin, fake_drag_begin};
 //END A window system that only counts
 
 static struct {
-    u32 requested, closed, resized, main_resized;
+    u32 requested, closed, resized, main_resized, dragged;
     PLATFORM_WINDOW window;
     u16 width, height;
     f32 scale;
@@ -70,6 +83,10 @@ static struct {
 static b8 on_window(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
     if (code == EVENT_CODE_RESIZED) {
         seen.main_resized++;
+        return false;
+    }
+    if (code == EVENT_CODE_WINDOW_DRAG) {
+        seen.dragged++;
         return false;
     }
     seen.window = (PLATFORM_WINDOW){context.data.u32[0], context.data.u32[1]};
@@ -88,7 +105,7 @@ static b8 on_window(u16 code, void* sender, void* listener, EVENT_CONTEXT contex
     return seen.on_request == KEEP_OPEN;
 }
 
-static const u16 codes[] = {EVENT_CODE_RESIZED, EVENT_CODE_WINDOW_CLOSE_REQUESTED, EVENT_CODE_WINDOW_CLOSED, EVENT_CODE_WINDOW_RESIZED};
+static const u16 codes[] = {EVENT_CODE_RESIZED, EVENT_CODE_WINDOW_CLOSE_REQUESTED, EVENT_CODE_WINDOW_CLOSED, EVENT_CODE_WINDOW_RESIZED, EVENT_CODE_WINDOW_DRAG};
 static void* events;
 static u64 events_size;
 
@@ -692,6 +709,76 @@ static u8 test_drawing_released(void) {
 }
 //END Drawing
 
+//START Title bars and dragging
+static u8 test_moving(void) {
+    windows_begin(&fake_backend);
+    PLATFORM_WINDOW window;
+    PLATFORM_WINDOW_INFO info;
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){.width = 300, .height = 200}, &window);
+    expect_to_be_true(platform_window_move_begin(window));
+    expect_should_be(window.index, fake.moved);
+    expect_to_be_true(platform_window_resize_begin(window, PLATFORM_WINDOW_EDGE_TOP | PLATFORM_WINDOW_EDGE_LEFT));
+    expect_should_be(PLATFORM_WINDOW_EDGE_TOP | PLATFORM_WINDOW_EDGE_LEFT, fake.edges);
+    expect_to_be_false(platform_window_resize_begin(window, 0));
+    expect_to_be_false(platform_window_resize_begin(window, PLATFORM_WINDOW_EDGE_LEFT | PLATFORM_WINDOW_EDGE_RIGHT));
+
+    // The system stops drawing a title bar: that is told once, like a new size.
+    const u32 resized = seen.resized;
+    platform_window_frame_changed(window.index, true, false);
+    platform_window_frame_changed(window.index, true, false);
+    expect_should_be(resized + 1, seen.resized);
+    platform_window_info_get(window, &info);
+    expect_to_be_true(info.needs_title_bar);
+    expect_to_be_false(info.is_maximized);
+
+    platform_window_close(window);
+    expect_to_be_false(platform_window_move_begin(window));
+    expect_to_be_false(platform_window_resize_begin(window, PLATFORM_WINDOW_EDGE_TOP));
+    windows_end();
+    return true;
+}
+
+static u8 test_dragging(void) {
+    windows_begin(&fake_backend);
+    PLATFORM_WINDOW window;
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){.width = 300, .height = 200}, &window);
+    expect_should_be(PLATFORM_DRAG_NONE, platform_window_drag_get().state);
+    platform_window_drag_ended(true);  // of nothing
+    expect_should_be(0, seen.dragged);
+
+    expect_to_be_true(platform_window_drag_begin(0));
+    platform_window_drag_moved(window.index, 20.0f, 30.0f);
+    platform_window_drag_moved(window.index, 20.0f, 30.0f);  // the same place: nothing new
+    expect_should_be(1, seen.dragged);
+    expect_to_be_true(platform_window_drag_is_active());
+    expect_to_be_false(platform_window_drag_begin(0));  // one at a time
+    expect_should_be(1, fake.drags);
+    PLATFORM_WINDOW_DRAG drag = platform_window_drag_get();
+    expect_to_be_true(platform_window_equal(window, drag.window));
+    expect_float_to_be(30.0f, drag.y);
+    expect_to_be_false(drag.desktop_known);
+
+    // Outside, and let go there. That is said once.
+    platform_window_drag_moved_at(INVALID_ID, 5.0f, 5.0f, 900, 40);
+    platform_window_drag_ended(true);
+    expect_to_be_false(platform_window_drag_is_active());
+    drag = platform_window_drag_get();
+    expect_should_be(PLATFORM_DRAG_DROPPED, drag.state);
+    expect_should_be(0, drag.window.generation);
+    expect_should_be(900, drag.desktop_x);
+    expect_should_be(PLATFORM_DRAG_NONE, platform_window_drag_get().state);
+
+    platform_window_drag_moved(0, 1.0f, 1.0f);
+    platform_window_drag_ended(false);
+    expect_should_be(PLATFORM_DRAG_CANCELLED, platform_window_drag_get().state);
+    windows_end();
+    windows_begin(0);
+    expect_to_be_false(platform_window_drag_begin(0));
+    windows_end();
+    return true;
+}
+//END Title bars and dragging
+
 void window_register_tests(void) {
     test_manager_register_test(test_handles, "Windows: handles go stale when a window closes, also when another takes its place");
     test_manager_register_test(test_failures, "Windows: opening fails at the limit, when the system refuses, and where there can be only one");
@@ -701,6 +788,8 @@ void window_register_tests(void) {
     test_manager_register_test(test_input_closing, "Windows: one that closes from its own key press leaves nothing behind");
     test_manager_register_test(test_input_shortcuts, "Windows: keymaps work in all windows only if they say so");
     test_manager_register_test(test_input_pointers, "Windows: fingers, a pen and dropped files belong to one");
+    test_manager_register_test(test_moving, "Windows: moving, resizing, and a title bar that the system stops drawing");
+    test_manager_register_test(test_dragging, "Windows: a drag is over one of them or outside, and ends once");
     test_manager_register_test(test_drawing_waits, "Windows: only those that the system wants pictures of are drawn");
     test_manager_register_test(test_drawing_new_window, "Windows: a new one doesn't wait for the pictures of the one before");
     test_manager_register_test(test_drawing_released, "Windows: the renderer lets go of one before it closes, and not during a frame");

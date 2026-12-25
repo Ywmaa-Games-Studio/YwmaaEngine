@@ -8,6 +8,7 @@
 #include <input/input.h>
 #include <math/ymath.h>
 #include <ui/ui_host.h>
+#include <ui/ui_host_window.h>
 #include <ui/ui_world_panel.h>
 #ifdef YUI_YWMAA
 #include <ui/ui_core.h>
@@ -813,15 +814,15 @@ static u8 world_panel_redraw(void) {
     UI_WORLD_PANEL* panel = ui_world_panel_create(&plugin, &config, &all);
     frame_panels(0, 0, false, 0, panel, 0);
     expect_to_be_true(panel->dirty);
-    expect_should_be(1, panel->drawing.command_count);
+    expect_should_be(1, panel->drawing.data.command_count);
     ui_world_panel_drawn(panel);
-    expect_to_be_true(panel->drawing_memory == 0);
+    expect_to_be_true(panel->drawing.memory == 0);
     frame_panels(0, 0, false, 0, panel, 0);
     expect_to_be_false(panel->dirty);
     ui.command.scissor.w = 7.0f;
     frame_panels(0, 0, false, 0, panel, 0);
     expect_to_be_true(panel->dirty);
-    expect_float_to_be(7.0f, panel->drawing.commands[0].scissor.w);
+    expect_float_to_be(7.0f, panel->drawing.data.commands[0].scissor.w);
     ui_world_panel_drawn(panel);
     ui_world_panel_redraw(panel);
     frame_panels(0, 0, false, 0, panel, 0);
@@ -836,6 +837,174 @@ static u8 world_panel_redraw(void) {
     return true;
 }
 //END Panels in the world
+
+//START Windows of the system
+static struct {
+    u32 opened, closed, moves, begins, ends;
+    b8 refuses;
+    UI_POINTER pointer;
+    b8 close_requested;
+    E_UI_CURSOR cursor;
+} system_fake;
+
+static b8 system_open(UI_HOST_WINDOW* window, const UI_HOST_WINDOW_CONFIG* config) {
+    if (system_fake.refuses) return false;
+    system_fake.opened++;
+    return true;
+}
+static void system_close(UI_HOST_WINDOW* window) {
+    system_fake.closed++;
+}
+static void system_begin(UI_HOST_WINDOW* window, const UI_HOST_WINDOW_CONFIG* config, UI_FRAME_INPUT* input, UI_HOST_WINDOW_INFO* out_info) {
+    system_fake.begins++;
+    input->pointers = &system_fake.pointer;
+    input->pointer_count = 1;
+    input->width = config->size.x;
+    *out_info = (UI_HOST_WINDOW_INFO){.width = config->size.x, .height = config->size.y, .scale = 1.0f, .close_requested = system_fake.close_requested};
+}
+static void system_end(UI_HOST_WINDOW* window) {
+    system_fake.ends++;
+}
+static void system_cursor(E_UI_CURSOR cursor) {
+    system_fake.cursor = cursor;
+}
+static void system_move(UI_HOST_WINDOW* window) {
+    system_fake.moves++;
+}
+static const UI_HOST_WINDOW_BACKEND system_backend = {.open = system_open, .close = system_close, .begin = system_begin, .end = system_end,
+                                                      .cursor_apply = system_cursor, .move_begin = system_move};
+
+// The window's instance has its own state, so a window is a plugin with another one.
+static FAKE_UI window_ui;
+static b8 window_init(UI_PLUGIN* self, const UI_HOST_API* api, const void* config) {
+    if (self->is_panel) self->state = &window_ui;
+    return fake_init(self, api, config);
+}
+
+static UI_PLUGIN* windows_host_begin(void) {
+    host_begin();
+    system_fake = (typeof(system_fake)){.pointer = {.position = {{{300.0f, 300.0f}}}}};
+    window_ui = (FAKE_UI){.redraw_delay = -1.0f, .cursor = UI_CURSOR_TEXT};
+    ui_host_windows_enable(&host, &system_backend);
+    UI_PLUGIN plugin = fake_plugin("lower", &lower);
+    plugin.init = window_init;
+    const UI_RECT rect = {0, 0, 100, 100};
+    ui_host_plugin_add(&plugin, 1, &rect);
+    return ui_host_plugin_get("lower");
+}
+
+static const UI_RECT window_rect = {0, 0, 50, 50};
+static b8 window_frame(UI_PLUGIN* self, u64 key, UI_HOST_WINDOW_INFO* out_info) {
+    const UI_FRAME_INPUT input = {.width = 800, .height = 600, .scale = 1.0f, .delta_time = 0.016f};
+    const UI_HOST_WINDOW_CONFIG config = {.title = "W", .size = {{{400.0f, 200.0f}}}, .plugin_config = &window_rect};
+    ui_host_frame_begin(&input);
+    b8 is_built = key && host.api.windows->begin(self, key, &config, out_info);
+    if (is_built) host.api.windows->end();
+    ui_host_frame_end(1.0);
+    return is_built;
+}
+
+static u8 window_life(void) {
+    UI_PLUGIN* plugin = windows_host_begin();
+    UI_HOST_WINDOW_INFO info;
+    expect_to_be_true(plugin != 0 && host.api.windows != 0);
+    // It opens with its first frame, and only then.
+    expect_to_be_true(window_frame(plugin, 7, &info));
+    expect_to_be_true(window_frame(plugin, 7, &info));
+    expect_should_be(1, system_fake.opened);
+    expect_should_be(1, window_ui.inits);
+    expect_should_be(2, window_ui.frames);
+    expect_float_to_be(400.0f, window_ui.input.width);
+    expect_float_to_be(800.0f, lower.input.width);
+    expect_to_be_true(ui_host_window_find(7) != 0);
+    // The main window's keys mean something else.
+    expect_to_be_false(window_frame(plugin, UI_HOST_WINDOW_OUTSIDE, &info));
+    expect_should_be(1, system_fake.closed);  // not built, so it closed
+    expect_should_be(1, window_ui.shutdowns);
+    expect_to_be_true(ui_host_window_find(7) == 0);
+
+    // The user's wish is only passed on.
+    system_fake.close_requested = true;
+    window_frame(plugin, 8, &info);
+    expect_to_be_true(info.close_requested);
+    expect_to_be_true(ui_host_window_find(8) != 0);
+    system_fake.refuses = true;
+    expect_to_be_false(window_frame(plugin, 9, &info));
+    expect_should_be(system_fake.opened, system_fake.closed);
+
+    // Nothing stays open without the plugin or the host.
+    system_fake.refuses = false;
+    window_frame(plugin, 8, &info);
+    ui_host_plugin_remove("lower");
+    expect_should_be(system_fake.opened, system_fake.closed);
+    expect_should_be(window_ui.inits, window_ui.shutdowns);
+    host_end();
+    return true;
+}
+
+static u8 window_drawing(void) {
+    UI_PLUGIN* plugin = windows_host_begin();
+    UI_HOST_WINDOW_INFO info;
+    window_frame(plugin, 7, &info);
+    UI_HOST_WINDOW* window = ui_host_window_find(7);
+    expect_to_be_true(window->is_changed);
+    expect_should_be(1, window->drawing.data.command_count);
+    ui_host_window_drawn(window);
+    window_frame(plugin, 7, &info);
+    expect_to_be_false(window->is_changed);  // so it isn't drawn
+    window_ui.command.scissor.w = 5.0f;
+    window_frame(plugin, 7, &info);
+    expect_to_be_true(window->is_changed);
+    // A copy: the instances share the original.
+    window_ui.command.scissor.w = 6.0f;
+    expect_float_to_be(5.0f, window->drawing.data.commands[0].scissor.w);
+
+    // Its redraws are its own.
+    ui_host_window_drawn(window);
+    expect_to_be_false(ui_host_windows_need_frame(100.0));
+    window_ui.redraw_delay = 0.5f;
+    window_frame(plugin, 7, &info);
+    expect_to_be_false(ui_host_windows_need_frame(1.2));
+    expect_to_be_true(ui_host_windows_need_frame(1.6));
+    expect_to_be_false(ui_host_needs_frame(1.6));
+
+    // After the renderer was rebuilt it has to be drawn again, whatever it shows.
+    ui_host_window_drawn(window);
+    ui_host_gpu_release();
+    expect_should_be(1, window_ui.gpu_releases);
+    expect_to_be_true(ui_host_gpu_rebuild());
+    expect_to_be_true(window->is_changed);
+    window_frame(plugin, 7, &info);
+    expect_to_be_true(window->is_changed && window->drawing.data.command_count == 1);
+    host_end();
+    return true;
+}
+
+static u8 window_input(void) {
+    UI_PLUGIN* plugin = windows_host_begin();
+    UI_HOST_WINDOW_INFO info;
+    // The cursor of one doesn't change the other's.
+    system_fake.pointer.position = (Vector2){{{10.0f, 10.0f}}};
+    window_frame(plugin, 7, &info);
+    expect_should_be(UI_CURSOR_TEXT, system_fake.cursor);
+    expect_should_be(UI_CURSOR_DEFAULT, applied_cursor);
+
+    // A press in one takes the keyboard from the other.
+    lower.focused = true;
+    system_fake.pointer.buttons = UI_POINTER_BUTTON_LEFT;
+    window_frame(plugin, 7, &info);
+    expect_to_be_true(ui_host_window_wants_keyboard(ui_host_window_find(7)));
+    expect_to_be_false(lower.focused);
+    system_fake.pointer.buttons = 0;
+    window_frame(plugin, 7, &info);
+    UI_POINTER press = {.position = {{{10.0f, 10.0f}}}, .buttons = UI_POINTER_BUTTON_LEFT};
+    frame_with(&press, 1, 0, 0, false);
+    expect_to_be_true(lower.focused);
+    expect_to_be_false(window_ui.focused);
+    host_end();
+    return true;
+}
+//END Windows of the system
 
 static b8 test_builtin_create(void* out_interface) {
     expect_should_be(0, *(u32*)out_interface);  // cleared before it is filled
@@ -871,6 +1040,9 @@ void ui_host_register_tests() {
     test_manager_register_test(world_panel_input, "World panel: mouse, keyboard, hiding and time");
     test_manager_register_test(world_panel_rays, "World panel: two controllers on two panels");
     test_manager_register_test(world_panel_redraw, "World panel: drawn only when it changes");
+    test_manager_register_test(window_life, "UI windows: open while they are built, and close with their plugin");
+    test_manager_register_test(window_drawing, "UI windows: drawn only when they change, and after a rebuild");
+    test_manager_register_test(window_input, "UI windows: each has its cursor, and one the keyboard");
     test_manager_register_test(host_files, "UI host: files go to the topmost UI under them");
     test_manager_register_test(plugin_loader_builtin, "Plugin loader: compiled-in plugins");
 }

@@ -17,11 +17,14 @@
 //
 // The host also has panels: UIs in the 3D world (ui_world_panel.h). They are below everything on the screen. A pointer
 // that is on no UI of the screen points into the world with a ray.
+//
+// And it can have more windows of the system, each with an instance of a plugin for itself (ui_host_window.h).
 
 #include "ui_plugin.h"
 
 #define UI_HOST_MAX_PLUGINS 8
 #define UI_HOST_MAX_PANELS 64
+#define UI_HOST_MAX_WINDOWS 15  // besides the main one
 #define UI_HOST_MAX_EVENTS 1024  // on-screen keyboards correct a word with many keys at once
 #define UI_HOST_DELAY_NONE 1.0e30f
 #define UI_HOST_MAX_GUI_DEPTH 16
@@ -106,6 +109,13 @@ typedef struct UI_HOST {
     b8 (*ray_from_point)(Vector2 point, UI_RAY* out_ray);
     void (*panel_picture_destroy)(struct UI_WORLD_PANEL* panel);  // frees UI_WORLD_PANEL.picture; may be 0
     //END Panels
+    //START Windows of the system
+    struct UI_HOST_WINDOW* windows[UI_HOST_MAX_WINDOWS];
+    u32 window_count;
+    struct UI_HOST_WINDOW* building_window;
+    const struct UI_HOST_WINDOW_BACKEND* window_backend;  // 0: there is only the main one
+    f32 windows_redraw_delay;
+    //END Windows of the system
 } UI_HOST;
 
 // allocate and free must be set. cursor_set and redraw_request are wrapped, so that several plugins can
@@ -165,6 +175,11 @@ b8 ui_host_plugin_check(const UI_PLUGIN* plugin);
 // Fills host->events with those of the frame that are for this UI, and returns how many.
 u32 ui_host_events_for(UI_HOST* host, UI_HOST_PLUGIN* entry, u32 tab_target);
 //END For ui_world_panel.c
+
+//START For ui_host_window.c
+// A press landed in a window: nobody else has something to type into.
+void ui_host_keyboard_release_all(UI_HOST* host, const struct UI_HOST_WINDOW* except);
+//END For ui_host_window.c
 
 // Around a renderer rebuild or backend swap.
 YAPI void ui_host_gpu_release(void);

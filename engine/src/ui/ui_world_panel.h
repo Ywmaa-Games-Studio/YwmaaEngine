@@ -17,6 +17,7 @@
 // Engine-free, like the host. Limits: a ray hits a panel also through a wall, and transparent things in front
 // of a panel are drawn behind it.
 
+#include "ui_drawing.h"
 #include "ui_host.h"
 
 typedef struct UI_WORLD_PANEL_CONFIG {
@@ -47,8 +48,7 @@ typedef struct UI_WORLD_PANEL {
     u64 content_hash;
     b8 redraw;            // also if nothing changed
     b8 dirty;             // drawing waits to be drawn
-    UI_DRAW_DATA drawing; // a copy
-    void* drawing_memory;
+    UI_DRAWING drawing;
     void* picture;        // the renderer's
 } UI_WORLD_PANEL;
 

@@ -171,6 +171,7 @@ geometry.cubes_help = شبكة مكعبات يرسمها معالج الرسوم
 ui.close = إغلاق
 ui.filter = تصفية
 ui.open_in_window = فتح في نافذة
+ui.back_to_main_window = إعادة إلى النافذة الرئيسية
 ui.expanded = مفتوح
 ui.collapsed = مغلق
 ui.color_picker = منتقي الألوان

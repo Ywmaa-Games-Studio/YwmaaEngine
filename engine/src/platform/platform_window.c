@@ -1,6 +1,7 @@
 #include "platform_window.h"
 
 #include <stdint.h>
+#include <string.h>
 
 #include "core/event.h"
 #include "core/logger.h"
@@ -27,6 +28,8 @@ static const PLATFORM_WINDOW_BACKEND* backend = 0;
 static void (*release_callback)(PLATFORM_WINDOW window) = 0;
 static b8 is_held = false;
 static u32 shown_count = 0;
+static PLATFORM_WINDOW_DRAG drag;
+static b8 is_opening = false;
 
 static PLATFORM_WINDOW handle_of(u32 index) {
     return (PLATFORM_WINDOW){index, slots[index].generation};
@@ -87,6 +90,7 @@ void platform_windows_stop(void) {
     }
     backend = 0;
     is_held = false;
+    drag = (PLATFORM_WINDOW_DRAG){0};
 }
 
 void platform_window_resized(u32 index, u32 width, u32 height, f32 scale) {
@@ -110,6 +114,62 @@ void platform_window_resized(u32 index, u32 width, u32 height, f32 scale) {
 void platform_window_focus_changed(u32 index, b8 has_focus) {
     slots[index].info.has_focus = has_focus;
 }
+
+void platform_window_frame_changed(u32 index, b8 needs_title_bar, b8 is_maximized) {
+    WINDOW_SLOT* slot = &slots[index];
+    if (!slot->is_open || (slot->info.needs_title_bar == needs_title_bar && slot->info.is_maximized == is_maximized)) return;
+    slot->info.needs_title_bar = needs_title_bar;
+    slot->info.is_maximized = is_maximized;
+    if (!is_opening) window_event(EVENT_CODE_WINDOW_RESIZED, handle_of(index), &slot->info);  // there is less or more room for the rest
+}
+
+//START Dragging between windows
+static void drag_set(PLATFORM_WINDOW_DRAG now) {
+    if (memcmp(&now, &drag, sizeof(now)) == 0) return;
+    drag = now;
+    event_fire(EVENT_CODE_WINDOW_DRAG, 0, (EVENT_CONTEXT){0});
+}
+
+static void drag_move(u32 index, PLATFORM_WINDOW_DRAG now) {
+    now.state = PLATFORM_DRAG_ACTIVE;
+    if (index < PLATFORM_WINDOWS_MAX && slots[index].is_open) {
+        now.window = handle_of(index);
+    } else {
+        now.x = now.y = 0.0f;
+    }
+    drag_set(now);
+}
+
+void platform_window_drag_moved(u32 index, f32 x, f32 y) {
+    PLATFORM_WINDOW_DRAG now;
+    memset(&now, 0, sizeof(now));  // also what is between its members, to compare it
+    now.x = x;
+    now.y = y;
+    drag_move(index, now);
+}
+
+void platform_window_drag_moved_at(u32 index, f32 x, f32 y, i32 desktop_x, i32 desktop_y) {
+    PLATFORM_WINDOW_DRAG now;
+    memset(&now, 0, sizeof(now));
+    now.x = x;
+    now.y = y;
+    now.desktop_known = true;
+    now.desktop_x = desktop_x;
+    now.desktop_y = desktop_y;
+    drag_move(index, now);
+}
+
+void platform_window_drag_ended(b8 is_dropped) {
+    if (drag.state != PLATFORM_DRAG_ACTIVE) return;
+    PLATFORM_WINDOW_DRAG now = drag;
+    now.state = is_dropped ? PLATFORM_DRAG_DROPPED : PLATFORM_DRAG_CANCELLED;
+    drag_set(now);
+}
+
+b8 platform_window_drag_is_active(void) {
+    return drag.state == PLATFORM_DRAG_ACTIVE;
+}
+//END Dragging between windows
 
 b8 platform_window_input_use(u32 index) {
     if (index >= PLATFORM_WINDOWS_MAX || (index > 0 && !slots[index].is_open)) return false;
@@ -256,7 +316,10 @@ E_PLATFORM_ERROR_CODE platform_window_open(const PLATFORM_WINDOW_CONFIG* config,
     slot->min_width = checked.min_width;
     slot->min_height = checked.min_height;
     slot->input = input_state_window_create(handle_of(index));
-    if (!backend->open(index, &checked)) {
+    is_opening = true;
+    const b8 is_opened = backend->open(index, &checked);
+    is_opening = false;
+    if (!is_opened) {
         slot->is_open = false;
         input_state_window_close(slot->input);
         slot->input = 0;
@@ -316,4 +379,26 @@ b8 platform_window_size_set(PLATFORM_WINDOW window, i32 width, i32 height) {
 
 b8 platform_window_position_set(PLATFORM_WINDOW window, i32 x, i32 y) {
     return slot_get(window) && backend && backend->position_set(window.index, x, y);
+}
+
+b8 platform_window_move_begin(PLATFORM_WINDOW window) {
+    return slot_get(window) && backend && backend->move_begin && backend->move_begin(window.index);
+}
+
+b8 platform_window_resize_begin(PLATFORM_WINDOW window, u32 edges) {
+    // Opposite edges at once make no sense.
+    const u32 x = edges & (PLATFORM_WINDOW_EDGE_LEFT | PLATFORM_WINDOW_EDGE_RIGHT), y = edges & (PLATFORM_WINDOW_EDGE_TOP | PLATFORM_WINDOW_EDGE_BOTTOM);
+    if (!(x | y) || x == (PLATFORM_WINDOW_EDGE_LEFT | PLATFORM_WINDOW_EDGE_RIGHT) || y == (PLATFORM_WINDOW_EDGE_TOP | PLATFORM_WINDOW_EDGE_BOTTOM)) return false;
+    return slot_get(window) && backend && backend->resize_begin && backend->resize_begin(window.index, x | y);
+}
+
+b8 platform_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    if (!platform_windows_supported() || !backend->drag_begin || drag.state == PLATFORM_DRAG_ACTIVE) return false;
+    return backend->drag_begin(picture);
+}
+
+PLATFORM_WINDOW_DRAG platform_window_drag_get(void) {
+    const PLATFORM_WINDOW_DRAG now = drag;
+    if (drag.state == PLATFORM_DRAG_DROPPED || drag.state == PLATFORM_DRAG_CANCELLED) memset(&drag, 0, sizeof(drag));
+    return now;
 }

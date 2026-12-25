@@ -16,9 +16,10 @@ typedef enum MOCKUP_PANE {
     PANE_PAINT,
     PANE_GRAPH,
     PANE_ASSETS,
+    PANE_NOTES,
     PANE_COUNT
 } MOCKUP_PANE;
-static const char* const g_pane_titles[PANE_COUNT] = {"Layers", "Curve Editor", "Paint Canvas", "Node Graph", "Assets"};
+static const char* const g_pane_titles[PANE_COUNT] = {"Layers", "Curve Editor", "Paint Canvas", "Node Graph", "Assets", "Notes"};
 
 #define DRAG_TYPE_LAYER 0x4C415952u
 
@@ -162,6 +163,7 @@ static void layout_reset(EDITOR_MOCKUP_STATE* state) {
     ui_dock_split(&state->dock, right, UI_AXIS_Y, 0.42f, &right_top, &right_bot);
     ui_dock_add_tab(&state->dock, left_top, PANE_LAYERS);
     ui_dock_add_tab(&state->dock, left_bot, PANE_CURVE);
+    ui_dock_add_tab(&state->dock, left_bot, PANE_NOTES);
     ui_dock_add_tab(&state->dock, right_top, PANE_PAINT);
     ui_dock_add_tab(&state->dock, right_bot, PANE_GRAPH);
     ui_dock_add_tab(&state->dock, right_bot, PANE_ASSETS);
@@ -503,6 +505,30 @@ static void draw_graph_pane(EDITOR_MOCKUP_STATE* state) {
     ui_graph_end();
 }
 
+static void draw_notes_pane(EDITOR_MOCKUP_STATE* state) {
+    static const char* const kinds[] = {"To do", "Idea", "Bug"};
+    UI_BOX* column = ui_column_begin("notes_pane");
+    column->size[UI_AXIS_X] = UI_GROW(1);
+    ui_dropdown("Kind", &state->notes_kind, kinds, 3);
+    ui_text_area("Note", state->notes, sizeof(state->notes), 90.0f);
+    const UI_THEME* theme = ui_theme_get();
+    UI_BOX* target = ui_column_begin("notes_files");
+    target->size[UI_AXIS_X] = UI_GROW(1);
+    target->layout.padding = UI_EDGES_ALL(10);
+    target->style.background = theme->button;
+    target->style.corner_radius = theme->corner_radius;
+    UI_FILES files;
+    const u32 result = ui_file_target(target, &files);
+    if ((result & UI_FILES_DROPPED) && files.count) {
+        const char* name = files.paths[0];
+        for (const char* c = name; *c; ++c) if ((*c == '/' || *c == '\\') && c[1]) name = c + 1;
+        string_ncopy(state->notes_file, name, sizeof(state->notes_file) - 1);
+    }
+    ui_paragraph(result & UI_FILES_OVER ? "Let go to add it" : state->notes_file[0] ? state->notes_file : "Drop a file here");
+    ui_column_end();
+    ui_column_end();
+}
+
 static void draw_dock_pane(u32 pane_id, void* user_data) {
     EDITOR_MOCKUP_STATE* state = (EDITOR_MOCKUP_STATE*)user_data;
     switch (pane_id) {
@@ -510,6 +536,7 @@ static void draw_dock_pane(u32 pane_id, void* user_data) {
         case PANE_CURVE: draw_curve_pane(state); break;
         case PANE_PAINT: draw_paint_pane(state); break;
         case PANE_GRAPH: draw_graph_pane(state); break;
+        case PANE_NOTES: draw_notes_pane(state); break;
         case PANE_ASSETS: game_assets_table_build(&state->assets, 0.0f); break;
         default: break;
     }

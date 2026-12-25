@@ -30,6 +30,10 @@ typedef struct PLATFORM_WINDOW_BACKEND {
      */
     b8 (*frame_request)(u32 index);
     void (*frame_cancel)(u32 index);
+    /** @brief As in platform.h. Each may be 0: not possible. */
+    b8 (*move_begin)(u32 index);
+    b8 (*resize_begin)(u32 index, u32 edges);
+    b8 (*drag_begin)(const PLATFORM_DRAG_PICTURE* picture);
 } PLATFORM_WINDOW_BACKEND;
 
 /**
@@ -61,6 +65,19 @@ YAPI b8 platform_window_input_event(u16 code, EVENT_CONTEXT data);
  * @return True if it was the main window and the program should end.
  */
 YAPI b8 platform_window_close_requested(u32 index);
+
+/** @brief What the system said about how the window looks. Backends may call it while they open the window. */
+YAPI void platform_window_frame_changed(u32 index, b8 needs_title_bar, b8 is_maximized);
+
+//START Dragging between windows
+/** @brief The drag is at x, y of this window, in its framebuffer pixels. INVALID_ID: outside of the program's windows. */
+YAPI void platform_window_drag_moved(u32 index, f32 x, f32 y);
+/** @brief The same with a place on the desktop, where that is known. */
+YAPI void platform_window_drag_moved_at(u32 index, f32 x, f32 y, i32 desktop_x, i32 desktop_y);
+/** @brief Where platform_window_drag_moved said last. Nothing happens if there was no drag. */
+YAPI void platform_window_drag_ended(b8 is_dropped);
+YAPI b8 platform_window_drag_is_active(void);
+//END Dragging between windows
 
 //START When to draw
 // A hidden window may never get its next image, and waiting for one would stop all the others. So with several windows

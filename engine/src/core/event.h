@@ -297,5 +297,8 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_WINDOW_INPUT = 0x2E,
 
+    /** @brief What platform_window_drag_get gives has changed. No context. */
+    EVENT_CODE_WINDOW_DRAG = 0x2F,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

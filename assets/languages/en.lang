@@ -146,6 +146,7 @@ geometry.cubes_help = GPU-driven instanced 3D cube lattice: toggle GPU frustum c
 ui.close = Close
 ui.filter = Filter
 ui.open_in_window = Open in a window
+ui.back_to_main_window = Back to the main window
 ui.expanded = expanded
 ui.collapsed = collapsed
 ui.color_picker = Color Picker

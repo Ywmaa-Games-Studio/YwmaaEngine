@@ -29,6 +29,40 @@
 #define UI_CARET_BLINK_PERIOD 1.0f  // seconds: shown for the first half
 #define UI_FRAME_DELAY_NONE 1.0e30f
 
+//START Windows of the system
+// More of them than the one the UI is in, each with a context of its own. Known by a key, and open for as long as they are
+// built in every frame. As UI_HOST_WINDOWS (ui/ui_plugin.h), whose keys and edges these take, but in UI units.
+typedef struct UI_SYSTEM_WINDOW_CONFIG {
+    const char* title;
+    Vector2 size, min_size;
+    b8 has_position;     // only a wish
+    Vector2 position;    // the desktop's pixels
+    b8 is_placed_again;  // also if it is open already
+} UI_SYSTEM_WINDOW_CONFIG;
+
+typedef struct UI_SYSTEM_WINDOW_INFO {
+    Vector2 size;
+    b8 position_known;
+    Vector2 position;    // the desktop's pixels
+    b8 needs_title_bar;
+    b8 is_maximized;
+    b8 close_requested;  // in this frame
+} UI_SYSTEM_WINDOW_INFO;
+
+typedef struct UI_WINDOWS {
+    // The window's context is the current one from here until end. False: there can't be another one, and end isn't called.
+    b8 (*begin)(void* user_data, u64 key, const UI_SYSTEM_WINDOW_CONFIG* config, UI_SYSTEM_WINDOW_INFO* out_info);
+    void (*end)(void* user_data);
+    void (*move_begin)(void* user_data);
+    void (*resize_begin)(void* user_data, u32 edges);  // E_UI_WINDOW_EDGE
+    // build makes the box that follows the pointer, in an empty UI.
+    b8 (*drag_begin)(void* user_data, void (*build)(void* build_data), void* build_data);
+    // The position is in UI units of the current context, so ask in the one of the window it is over. 0: nothing is dragged.
+    const UI_HOST_DRAG* (*drag_get)(void* user_data);
+    void* user_data;
+} UI_WINDOWS;
+//END Windows of the system
+
 typedef struct UI_CONFIG {
     u32 max_boxes;          // live boxes at once; 0 = 4096
     u64 frame_memory_size;  // per-frame bytes for strings; 0 = 1 MiB
@@ -41,6 +75,7 @@ typedef struct UI_CONFIG {
     PFN_ui_clipboard_set clipboard_set;
     PFN_ui_clipboard_request clipboard_request;
     PFN_ui_haptic haptic;      // see ui_haptic; 0: no vibration
+    const UI_WINDOWS* windows;  // for the tabs of a dock; 0: there is only this one
     void* platform_user_data;  // for text_query, the clipboard and haptic
     u32 paste_capacity;        // bytes of pasted text per frame; 0 = 64 KiB, UI_CAPACITY_NONE = nothing can be pasted
     // Of the text field with focus: bytes of removed and inserted text, and how many changes. The oldest go first.
@@ -322,6 +357,10 @@ typedef struct UI_CONTEXT {
     const void* dock_drag;  // UI_DOCK_SPACE, 0: none
     u32 dock_drag_pane;
     Vector2 dock_drag_point;
+    b8 dock_drag_over;      // the system took it over, so the rest of the press does nothing
+    const void* dock_system_drag;  // UI_DOCK_SPACE whose tab the system drags, in the context the dock is in. 0: none
+    u32 dock_system_pane;
+    Vector2 dock_system_size;  // of the window it would get
     UI_ID window_order[UI_MAX_WINDOWS];  // from the back to the front
     u32 window_count;
     UI_COMMON_WINDOW common_windows[UI_MAX_COMMON_WINDOWS];

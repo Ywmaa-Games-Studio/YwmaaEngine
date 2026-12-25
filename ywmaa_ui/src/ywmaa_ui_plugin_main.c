@@ -13,6 +13,7 @@
 #include "ui/ui_font.h"
 #include "ui/ui_html.h"
 #include "ui/ui_inspector.h"
+#include "ui/ui_paint_software.h"
 #include "ui/ui_text_box.h"
 #include "ui/ui_widgets.h"
 
@@ -63,8 +64,8 @@ typedef struct UI_SYSTEM_IMAGE {
     b8 failed;           // don't try every frame
 } UI_SYSTEM_IMAGE;
 
-// What all instances use together: the one on the screen, and the panels in the world. An instance's draw
-// data is used before the next instance's is built, so one draw list is enough.
+// What all instances use together: the one on the screen, the panels in the world, and other windows of the system. An
+// instance's draw data is used or copied before the next instance's is built, so one draw list is enough.
 typedef struct UI_SYSTEM_SHARED {
     const UI_HOST_API* host;
     u32 instance_count;
@@ -84,6 +85,8 @@ typedef struct UI_SYSTEM_SHARED {
 
 typedef struct UI_SYSTEM_STATE {
     UI_SYSTEM_CONFIG config;
+    UI_PLUGIN* self;
+    UI_WINDOWS windows;
     b8 is_panel;
     UI_CONTEXT context;
     UI_DRAW_DATA draw_data;
@@ -104,6 +107,12 @@ static UI_SYSTEM_STATE* current = 0;  // the instance the ui_* functions build i
 UI_MEMORY* ui_system_memory_get(void) {
     return shared.has_memory ? &shared.memory : 0;
 }
+
+static b8 plugin_init(UI_PLUGIN* self, const UI_HOST_API* host, const void* config);
+static void plugin_shutdown(UI_PLUGIN* self);
+static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame);
+static void plugin_frame_end(UI_PLUGIN* self);
+static const UI_DRAW_DATA* plugin_draw_data_get(UI_PLUGIN* self);
 
 // Makes an instance the current one. Returns the one before.
 static UI_SYSTEM_STATE* instance_enter(UI_SYSTEM_STATE* state) {
@@ -149,6 +158,166 @@ b8 ui_system_haptics_enabled(void) {
     return shared.has_haptics;
 }
 //END Vibration
+
+//START Windows of the system
+#if defined(YPLATFORM_WEB) || defined(YPLATFORM_ANDROID)
+#define UI_SYSTEM_HAS_WINDOWS 0
+#else
+#define UI_SYSTEM_HAS_WINDOWS 1
+#endif
+
+#if UI_SYSTEM_HAS_WINDOWS
+#define DRAG_PICTURE_WIDTH 480.0f  // UI units, at most
+#define DRAG_PICTURE_HEIGHT 96.0f
+#define DRAG_PICTURE_MARGIN 10.0f  // for the shadow
+#define DRAG_PICTURE_X 12.0f       // from the pointer to the box. More than the margin, so that the picture isn't under it
+#define DRAG_PICTURE_Y 14.0f
+#define DRAG_PICTURE_MAX_COMMANDS 16
+
+static UI_PLUGIN* windows_plugin(void* user_data) {
+    return ((UI_SYSTEM_STATE*)user_data)->self;
+}
+
+static b8 windows_begin(void* user_data, u64 key, const UI_SYSTEM_WINDOW_CONFIG* config, UI_SYSTEM_WINDOW_INFO* out_info) {
+    UI_SYSTEM_STATE* state = user_data;
+    UI_SYSTEM_CONFIG plugin_config = state->config;
+    plugin_config.max_boxes = state->context.box_capacity;
+    plugin_config.max_quads = shared.draw_list.quad_capacity;
+    const f32 scale = state->scale;
+    const UI_HOST_WINDOW_CONFIG host_config = {
+        .title = config->title, .size = {{{config->size.x * scale, config->size.y * scale}}}, .min_size = {{{config->min_size.x * scale, config->min_size.y * scale}}},
+        .has_position = config->has_position, .position = config->position, .is_placed_again = config->is_placed_again, .plugin_config = &plugin_config};
+    UI_HOST_WINDOW_INFO info;
+    if (!shared.host->windows->begin(windows_plugin(user_data), key, &host_config, &info)) return false;
+    *out_info = (UI_SYSTEM_WINDOW_INFO){.size = {{{info.width / current->scale, info.height / current->scale}}}, .position_known = info.position_known,
+                                        .position = info.position, .needs_title_bar = info.needs_title_bar, .is_maximized = info.is_maximized,
+                                        .close_requested = info.close_requested};
+    return true;
+}
+
+static void windows_end(void* user_data) {
+    (void)user_data;
+    shared.host->windows->end();
+}
+
+static void windows_move_begin(void* user_data) {
+    (void)user_data;
+    shared.host->windows->move_begin();
+}
+
+static void windows_resize_begin(void* user_data, u32 edges) {
+    (void)user_data;
+    shared.host->windows->resize_begin(edges);
+}
+
+static const UI_HOST_DRAG* windows_drag_get(void* user_data) {
+    (void)user_data;
+    static UI_HOST_DRAG drag;
+    const UI_HOST_DRAG* from = shared.host->windows->drag_get();
+    if (!from) return 0;
+    drag = *from;
+    drag.position.x /= current->scale;
+    drag.position.y /= current->scale;
+    return &drag;
+}
+
+typedef struct DRAG_PICTURE {
+    u8* pixels;
+    u32 width;
+} DRAG_PICTURE;
+
+static void drag_picture_send(void* user_data, UI_PIXEL_RECT area, const void* pixels) {
+    const DRAG_PICTURE* picture = user_data;
+    const u32 row = (u32)(area.x1 - area.x0) * 4;
+    for (i32 y = area.y0; y < area.y1; ++y) {
+        ycopy_memory(picture->pixels + ((u64)y * picture->width + (u32)area.x0) * 4, (const u8*)pixels + (u64)(y - area.y0) * row, row);
+    }
+}
+
+// Paints without the GPU what an instance has drawn.
+static b8 drag_picture_paint(const UI_DRAW_DATA* data, u32 width, u32 height, f32 grey, u8* out_pixels) {
+    // The painter needs the pixels of the textures: here they can only be glyphs.
+    UI_PICTURE pictures[DRAG_PICTURE_MAX_COMMANDS];
+    UI_DRAW_COMMAND commands[DRAG_PICTURE_MAX_COMMANDS];
+    UI_DRAW_DATA painted = *data;
+    painted.commands = commands;
+    painted.command_count = 0;
+    for (u32 i = 0; i < data->command_count && painted.command_count < DRAG_PICTURE_MAX_COMMANDS; ++i) {
+        UI_DRAW_COMMAND command = data->commands[i];
+        if (command.texture) {
+            UI_PICTURE* picture = &pictures[painted.command_count];
+            u32 page_size, channels;
+            const u8* pixels = ui_fonts_texture_pixels(shared.fonts, command.texture, &page_size, &channels);
+            if (!pixels) continue;
+            *picture = (UI_PICTURE){.pixels = pixels, .width = page_size, .height = page_size, .row_size = page_size * channels,
+                                    .format = channels == 4 ? UI_PICTURE_RGBA : UI_PICTURE_ALPHA, .bits_per_pixel = channels * 8};
+            command.texture = ui_picture_texture(picture);
+        }
+        commands[painted.command_count++] = command;
+    }
+    const u32 buffer_size = width * 4 * (height < 32 ? height : 32);
+    void* buffer = shared.host->allocate(buffer_size);
+    if (!buffer) return false;
+    DRAG_PICTURE picture = {out_pixels, width};
+    UI_SOFTWARE_PAINTER painter;
+    const b8 has_painter = ui_software_create(&(UI_SOFTWARE_CONFIG){.width = width, .height = height, .format = &ui_pixels_rgba, .buffers = {buffer}, .buffer_size = buffer_size,
+                                                                    .send = drag_picture_send, .user_data = &picture, .background = {{{grey, grey, grey, 1.0f}}},
+                                                                    .command_memory = 32 * 1024}, &painter);
+    if (has_painter) {
+        ui_software_draw_data(&painter, &painted);
+        ui_software_destroy(&painter);
+    }
+    shared.host->free(buffer);
+    return has_painter;
+}
+
+// Builds the box in an instance of its own, which nobody sees, and paints it.
+static b8 windows_drag_begin(void* user_data, void (*build)(void* build_data), void* build_data) {
+    const f32 scale = current->scale;
+    UI_PLUGIN maker = *windows_plugin(user_data);
+    maker.state = 0;
+    maker.is_panel = true;
+    const UI_SYSTEM_CONFIG config = {.max_boxes = 64, .max_quads = 1024, .scale = scale};
+    if (!plugin_init(&maker, shared.host, &config)) return false;
+    UI_INSPECTOR* inspector = shared.inspector;
+    shared.inspector = 0;
+    UI_FRAME_INPUT frame = {.width = DRAG_PICTURE_WIDTH * scale, .height = DRAG_PICTURE_HEIGHT * scale, .scale = scale, .frame_index = shared.frame_index};
+    plugin_frame_begin(&maker, &frame);
+    build(build_data);
+    // Boxes over everything are only drawn straight in the root.
+    UI_CONTEXT* context = ui_context_get_current();
+    const u32 box_index = context->boxes[context->root].first_child;
+    context->boxes[box_index].layout.float_offset = (Vector2){{{DRAG_PICTURE_MARGIN, DRAG_PICTURE_MARGIN}}};
+    plugin_frame_end(&maker);
+    shared.inspector = inspector;
+
+    const UI_RECT rect = ((UI_SYSTEM_STATE*)maker.state)->context.boxes[box_index].rect;
+    const u32 width = (u32)((rect.w + DRAG_PICTURE_MARGIN * 2.0f) * scale + 0.999f), height = (u32)((rect.h + DRAG_PICTURE_MARGIN * 2.0f) * scale + 0.999f);
+    const u64 size = (u64)width * height * 4;
+    u8* on_black = shared.host->allocate(size);
+    u8* on_white = shared.host->allocate(size);
+    b8 is_begun = false;
+    const UI_DRAW_DATA* data = plugin_draw_data_get(&maker);
+    if (on_black && on_white && drag_picture_paint(data, width, height, 0.0f, on_black) && drag_picture_paint(data, width, height, 1.0f, on_white)) {
+        // What is brighter on white is see-through.
+        for (u64 i = 0; i < size; i += 4) {
+            i32 through = 0;
+            for (u32 c = 0; c < 3; ++c) through += on_white[i + c] - on_black[i + c];
+            through = (through + 1) / 3;
+            on_black[i + 3] = (u8)(255 - (through < 0 ? 0 : through > 255 ? 255 : through));
+            for (u32 c = 0; c < 3; ++c) on_black[i + c] = on_black[i + c] < on_black[i + 3] ? on_black[i + c] : on_black[i + 3];
+        }
+        is_begun = shared.host->windows->drag_begin(&(UI_HOST_DRAG_PICTURE){
+            .width = width, .height = height, .pixels = on_black,
+            .offset = {{{(DRAG_PICTURE_X - DRAG_PICTURE_MARGIN) * scale, (DRAG_PICTURE_Y - DRAG_PICTURE_MARGIN) * scale}}}});
+    }
+    if (on_black) shared.host->free(on_black);
+    if (on_white) shared.host->free(on_white);
+    plugin_shutdown(&maker);
+    return is_begun;
+}
+#endif
+//END Windows of the system
 
 //START Keyboard
 static E_UI_KEY ui_key_from(u16 key) {
@@ -436,6 +605,12 @@ static b8 state_create(UI_SYSTEM_STATE* state) {
     ui_config.clipboard_set = clipboard_set;
     ui_config.clipboard_request = clipboard_request;
     ui_config.haptic = haptic;
+#if UI_SYSTEM_HAS_WINDOWS
+    if (!state->is_panel && shared.host->windows) {
+        state->windows = (UI_WINDOWS){windows_begin, windows_end, windows_move_begin, windows_resize_begin, windows_drag_begin, windows_drag_get, state};
+        ui_config.windows = &state->windows;
+    }
+#endif
     ui_config.default_backend = UI_BACKEND_RENDERED;
 #ifdef YPLATFORM_WEB
     if (!state->is_panel) ui_config.default_backend = UI_BACKEND_HTML;  // the page can't be drawn into the scene
@@ -470,6 +645,7 @@ static b8 plugin_init(UI_PLUGIN* self, const UI_HOST_API* host, const void* conf
     if (!state) return false;
     state->scale = 1.0f;
     state->is_panel = self->is_panel;
+    state->self = self;
     if (config) state->config = *(const UI_SYSTEM_CONFIG*)config;
     u32 max_quads = state->config.max_quads ? state->config.max_quads : state->is_panel ? UI_SYSTEM_PANEL_QUADS : 16384;
     if (!shared_acquire(host, &state->config, max_quads)) {

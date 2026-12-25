@@ -31,8 +31,13 @@ typedef struct EDITOR_MOCKUP_STATE {
     b8 initialized;
     b8 open;
     UI_DOCK_SPACE dock;
-    char saved_layout[2048];  // View > Save layout
+    char saved_layout[4096];  // View > Save layout
     GAME_ASSETS_TABLE_STATE assets;
+    //START Notes: what a window has to take: typing, a list that opens, files
+    char notes[2048];
+    char notes_file[128];  // the last one dropped
+    i32 notes_kind;
+    //END Notes
     // 1,000 virtualised layers, reorderable by drag-and-drop.
     u32 layer_order[MOCKUP_LAYER_COUNT];
     b8 layer_hidden[MOCKUP_LAYER_COUNT];  // by layer, not by row

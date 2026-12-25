@@ -2,6 +2,9 @@
 // Application-owned docking layout tree built from standard UI boxes (UISystem.md, section 8).
 // Horizontal and vertical splits with draggable splitters, panes in tabs that can be dragged to another place or out
 // into a window of their own, and a text form to save. Works the same on both backends.
+//
+// Where the program can have more windows of the system (UI_CONFIG.windows), a tab let go outside of all of them gets one.
+// It can be dragged from there to any other, and closing the window puts its panes back.
 
 #include "ui_types.h"
 
@@ -23,11 +26,22 @@ typedef struct UI_DOCK_NODE {
     u32 tab_count;
 } UI_DOCK_NODE;
 
-// Panes in a window of their own.
+// Panes in a window of their own: one inside the UI, or one of the system.
 typedef struct UI_DOCK_FLOAT {
     u32 number;  // tells the windows apart
     u32 root;
     Vector2 position, size;
+    //START Windows of the system. Where there can't be any, they are inside the UI like the others
+    b8 is_system;
+    b8 has_position;  // position is known, in the desktop's pixels
+    b8 must_place;    // put it at its position and size even if it is open
+    // Where the panes go when it closes: next to a pane, or next to the split that is home_levels above that one.
+    u32 home_pane;    // UI_DOCK_NONE: wherever there is room
+    u32 home_side;    // E_UI_DOCK_SIDE
+    u32 home_index;   // among the tabs, for UI_DOCK_CENTER
+    u32 home_levels;
+    f32 home_ratio;
+    //END Windows of the system
 } UI_DOCK_FLOAT;
 
 typedef struct UI_DOCK_SPACE {
@@ -59,6 +73,11 @@ YAPI u32 ui_dock_find(const UI_DOCK_SPACE* dock, u32 pane_id);
 YAPI b8 ui_dock_place(UI_DOCK_SPACE* dock, u32 pane_id, u32 node, E_UI_DOCK_SIDE side, u32 index);
 // Puts a pane in a window of its own.
 YAPI b8 ui_dock_float(UI_DOCK_SPACE* dock, u32 pane_id, Vector2 position, Vector2 size);
+// The same in a window of the system. position is in the desktop's pixels, 0: the system chooses.
+YAPI b8 ui_dock_float_system(UI_DOCK_SPACE* dock, u32 pane_id, const Vector2* position, Vector2 size);
+// Puts the panes of a window of the system back to where they came from, or wherever there is room. Without any, it becomes
+// a window inside the UI. window: index in floats.
+YAPI void ui_dock_window_return(UI_DOCK_SPACE* dock, u32 window);
 YAPI void ui_dock_close(UI_DOCK_SPACE* dock, u32 pane_id);
 // Selects the tab of a pane, and adds the pane where there is room when it was closed.
 YAPI b8 ui_dock_show(UI_DOCK_SPACE* dock, u32 pane_id);

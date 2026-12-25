@@ -162,6 +162,15 @@ u32 ui_dock_find(const UI_DOCK_SPACE* dock, u32 pane_id) {
     return UI_DOCK_NONE;
 }
 
+// Puts a node next to another one, both as the sides of a new split.
+static void split_insert(UI_DOCK_SPACE* dock, u32 split, u32 node, u32 added, E_UI_DOCK_SIDE side) {
+    node_replace(dock, node, split);
+    b8 is_first = side == UI_DOCK_LEFT || side == UI_DOCK_TOP;
+    dock->nodes[split].type = side == UI_DOCK_LEFT || side == UI_DOCK_RIGHT ? UI_DOCK_SPLIT_X : UI_DOCK_SPLIT_Y;
+    dock->nodes[split].left = is_first ? added : node;
+    dock->nodes[split].right = is_first ? node : added;
+}
+
 b8 ui_dock_place(UI_DOCK_SPACE* dock, u32 pane_id, u32 node, E_UI_DOCK_SIDE side, u32 index) {
     if (!dock || node >= dock->node_count || !(nodes_used(dock) & (1ull << node)) || dock->nodes[node].type != UI_DOCK_TABS) return false;
     UI_DOCK_NODE* target = &dock->nodes[node];
@@ -188,11 +197,7 @@ b8 ui_dock_place(UI_DOCK_SPACE* dock, u32 pane_id, u32 node, E_UI_DOCK_SIDE side
         return false;
     }
     if (from != UI_DOCK_NONE) pane_remove(dock, from, pane_id);
-    node_replace(dock, node, split);
-    b8 is_first = side == UI_DOCK_LEFT || side == UI_DOCK_TOP;
-    dock->nodes[split].type = side == UI_DOCK_LEFT || side == UI_DOCK_RIGHT ? UI_DOCK_SPLIT_X : UI_DOCK_SPLIT_Y;
-    dock->nodes[split].left = is_first ? added : node;
-    dock->nodes[split].right = is_first ? node : added;
+    split_insert(dock, split, node, added, side);
     tab_insert(&dock->nodes[added], pane_id, 0);
     return true;
 }
@@ -203,6 +208,8 @@ b8 ui_dock_float(UI_DOCK_SPACE* dock, u32 pane_id, Vector2 position, Vector2 siz
     // Alone in its window: only the window moves.
     for (u32 i = 0; i < dock->float_count; ++i) {
         if (dock->floats[i].root != from || dock->nodes[from].type != UI_DOCK_TABS || dock->nodes[from].tab_count != 1) continue;
+        if (dock->floats[i].is_system) dock->floats[i].size = size;
+        dock->floats[i].is_system = false;
         dock->floats[i].position = position;
         return true;
     }
@@ -215,9 +222,131 @@ b8 ui_dock_float(UI_DOCK_SPACE* dock, u32 pane_id, Vector2 position, Vector2 siz
     for (u32 i = 0; i < dock->float_count; ++i) {
         if (dock->floats[i].number == number) number++, i = (u32)-1;
     }
-    dock->floats[dock->float_count++] = (UI_DOCK_FLOAT){number, root, position, size};
+    dock->floats[dock->float_count++] = (UI_DOCK_FLOAT){.number = number, .root = root, .position = position, .size = size, .home_pane = UI_DOCK_NONE};
     return true;
 }
+
+//START Windows of the system
+// What is next to a pane, to find the place again.
+static void home_find(const UI_DOCK_SPACE* dock, u32 pane_id, UI_DOCK_FLOAT* out) {
+    out->home_pane = UI_DOCK_NONE;
+    const u32 node = ui_dock_find(dock, pane_id);
+    if (node == UI_DOCK_NONE) return;
+    const UI_DOCK_NODE* n = &dock->nodes[node];
+    if (n->tab_count > 1) {
+        u32 index = 0;
+        while (n->tab_ids[index] != pane_id) index++;
+        out->home_side = UI_DOCK_CENTER;
+        out->home_index = index;
+        out->home_pane = n->tab_ids[index > 0 ? index - 1 : 1];
+        return;
+    }
+    const u32 parent = node_parent(dock, node);
+    if (parent == UI_DOCK_NONE) return;
+    const UI_DOCK_NODE* p = &dock->nodes[parent];
+    const b8 is_first = p->left == node;
+    out->home_side = p->type == UI_DOCK_SPLIT_X ? (is_first ? UI_DOCK_LEFT : UI_DOCK_RIGHT) : (is_first ? UI_DOCK_TOP : UI_DOCK_BOTTOM);
+    out->home_ratio = p->ratio;
+    out->home_levels = 0;
+    u32 sibling = is_first ? p->right : p->left;
+    for (; dock->nodes[sibling].type != UI_DOCK_TABS && out->home_levels < UI_DOCK_MAX_NODES; sibling = dock->nodes[sibling].left) out->home_levels++;
+    if (dock->nodes[sibling].tab_count > 0) out->home_pane = dock->nodes[sibling].tab_ids[0];
+}
+
+b8 ui_dock_float_system(UI_DOCK_SPACE* dock, u32 pane_id, const Vector2* position, Vector2 size) {
+    if (!dock) return false;
+    const u32 from = ui_dock_find(dock, pane_id);
+    UI_DOCK_FLOAT* window = 0;
+    for (u32 i = 0; i < dock->float_count; ++i) {
+        if (dock->floats[i].root == from && dock->nodes[from].type == UI_DOCK_TABS && dock->nodes[from].tab_count == 1) window = &dock->floats[i];
+    }
+    if (window && window->is_system && !position) return true;
+    if (window) {
+        if (!window->is_system) window->size = size;
+    } else {
+        UI_DOCK_FLOAT home = {0};
+        home_find(dock, pane_id, &home);
+        if (!ui_dock_float(dock, pane_id, (Vector2){0}, size)) return false;
+        window = &dock->floats[dock->float_count - 1];
+        home.number = window->number;
+        home.root = window->root;
+        home.size = size;
+        *window = home;
+    }
+    window->is_system = true;
+    window->must_place = window->has_position = position != 0;
+    if (position) window->position = *position;
+    return true;
+}
+
+static void float_remove(UI_DOCK_SPACE* dock, u32 index) {
+    for (u32 i = index; i + 1 < dock->float_count; ++i) dock->floats[i] = dock->floats[i + 1];
+    dock->float_count--;
+}
+
+// A bit for every node that the UI's own window shows, with the windows inside it.
+static u64 nodes_inside(const UI_DOCK_SPACE* dock) {
+    u64 nodes = reachable_from(dock, dock->root, 0);
+    for (u32 i = 0; i < dock->float_count; ++i) {
+        if (!dock->floats[i].is_system) nodes = reachable_from(dock, dock->floats[i].root, nodes);
+    }
+    return nodes;
+}
+
+// Puts a pane with the tabs of the preferred node, or of any other inside that has room.
+static b8 pane_return(UI_DOCK_SPACE* dock, u32 pane_id, u32 preferred, u32 index) {
+    if (preferred != UI_DOCK_NONE && ui_dock_place(dock, pane_id, preferred, UI_DOCK_CENTER, index)) return true;
+    for (u64 nodes = nodes_inside(dock); nodes; nodes &= nodes - 1) {
+        if (ui_dock_place(dock, pane_id, (u32)__builtin_ctzll(nodes), UI_DOCK_CENTER, UI_DOCK_MAX_TABS)) return true;
+    }
+    return false;
+}
+
+void ui_dock_window_return(UI_DOCK_SPACE* dock, u32 index) {
+    if (!dock || index >= dock->float_count || !dock->floats[index].is_system) return;
+    const UI_DOCK_FLOAT window = dock->floats[index];
+    const u64 own = reachable_from(dock, window.root, 0);
+    u32 home = window.home_pane == UI_DOCK_NONE ? UI_DOCK_NONE : ui_dock_find(dock, window.home_pane);
+    if (home != UI_DOCK_NONE && (own & (1ull << home))) home = UI_DOCK_NONE;
+
+    // As it is, with all of its splits.
+    const UI_DOCK_NODE* root = &dock->nodes[dock->root];
+    if (root->type == UI_DOCK_TABS && root->tab_count == 0) {
+        const u32 empty = dock->root;
+        float_remove(dock, index);
+        dock->root = window.root;
+        node_free(dock, empty);
+        return;
+    }
+    if (home != UI_DOCK_NONE && window.home_side != UI_DOCK_CENTER) {
+        const u32 split = node_alloc(dock);
+        if (split != UI_DOCK_NONE) {
+            for (u32 i = 0; i < window.home_levels && node_parent(dock, home) != UI_DOCK_NONE; ++i) home = node_parent(dock, home);
+            float_remove(dock, index);
+            split_insert(dock, split, home, window.root, (E_UI_DOCK_SIDE)window.home_side);
+            dock->nodes[split].ratio = clamp_ratio(window.home_ratio);
+            return;
+        }
+    }
+
+    u32 panes[UI_DOCK_MAX_NODES], count = 0, active = UI_DOCK_NONE;
+    for (u64 nodes = own; nodes; nodes &= nodes - 1) {
+        const UI_DOCK_NODE* node = &dock->nodes[__builtin_ctzll(nodes)];
+        for (u32 i = 0; node->type == UI_DOCK_TABS && i < node->tab_count && count < UI_DOCK_MAX_NODES; ++i) {
+            if (active == UI_DOCK_NONE && (i32)i == node->active_tab) active = node->tab_ids[i];
+            panes[count++] = node->tab_ids[i];
+        }
+    }
+    b8 has_room = true;
+    for (u32 i = 0; i < count && has_room; ++i) has_room = pane_return(dock, panes[i], home, window.home_index + i);
+    if (active != UI_DOCK_NONE) ui_dock_show(dock, active);
+    for (u32 i = 0; i < dock->float_count && !has_room; ++i) {
+        if (dock->floats[i].number != window.number) continue;
+        dock->floats[i].is_system = false;
+        dock->floats[i].position = (Vector2){{{40.0f, 40.0f}}};
+    }
+}
+//END Windows of the system
 
 void ui_dock_close(UI_DOCK_SPACE* dock, u32 pane_id) {
     u32 node = ui_dock_find(dock, pane_id);
@@ -247,21 +376,33 @@ b8 ui_dock_show(UI_DOCK_SPACE* dock, u32 pane_id) {
 #define DOCK_TOUCH_DRAG_START 10.0f  // the same for a finger, which trembles
 #define DOCK_SIDE 0.25f            // how much of a pane belongs to each side
 
-typedef struct DOCK_RENDER {
-    UI_DOCK_SPACE* dock;
-    const UI_DOCK_CONFIG* config;
-    UI_ID id;
-    b8 is_rtl;
-    // Done after everything is built.
-    u32 close_pane, float_pane, drop_pane;
-    b8 is_dragging;
-} DOCK_RENDER;
+#define DOCK_EDGE 6.0f             // to resize a window of the system that has no title bar
 
 typedef struct DOCK_TARGET {
     u32 node, index, window;
     E_UI_DOCK_SIDE side;
     UI_RECT rect;  // what to show
 } DOCK_TARGET;
+
+typedef struct DOCK_RENDER {
+    UI_DOCK_SPACE* dock;
+    const UI_DOCK_CONFIG* config;
+    UI_ID id;
+    b8 is_rtl;
+    UI_CONTEXT* main;           // the one the dock is in
+    const UI_WINDOWS* windows;  // 0: only that one
+    const UI_DOCK_FLOAT* window;  // of the system, that is being built. 0: main
+    // In the window that is being built.
+    b8 is_dragging, is_released;
+    // Done after everything is built.
+    u32 close_pane, float_pane, return_pane;
+    Vector2 float_size;
+    u32 returned[UI_DOCK_MAX_FLOATS + 1], returned_count;  // numbers of the windows whose panes go back
+    u32 drop_pane;
+    b8 drop_has_target, drop_is_main;
+    DOCK_TARGET drop_target;
+    Vector2 drop_point;
+} DOCK_RENDER;
 
 static const char* pane_title(const DOCK_RENDER* r, u32 pane_id) { return r->config->titles ? r->config->titles[pane_id] : "Pane"; }
 
@@ -289,6 +430,26 @@ static f32 tab_width(const char* title, u32 length, f32 font_size, f32 rest) {
     f32 width = config->measure_text(config->measure_user_data, &desc, 0.0f).x * (ui_in_html_scope() ? 1.25f : 1.0f) + 2.0f + rest;
     return width < DOCK_TAB_WIDTH ? width : DOCK_TAB_WIDTH;
 }
+
+// The tab that the system drags, if it is one of this dock.
+static const UI_HOST_DRAG* system_drag_get(const DOCK_RENDER* r) {
+    if (!r->windows || r->main->dock_system_drag != r->dock) return 0;
+    return r->windows->drag_get(r->windows->user_data);
+}
+
+// The box that follows the pointer.
+static void drag_name_build(void* data) {
+    const UI_THEME* theme = ui_theme_get();
+    const char* title = data;
+    UI_BOX* name = ui_box_begin("##dock_tab", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_TOPMOST | UI_BOX_FLAG_PASS_THROUGH);
+    ui_popup_style(name);
+    name->layout.float_anchor = UI_FLOAT_WINDOW;
+    name->layout.padding = (UI_EDGES){8.0f, 4.0f, 8.0f, 4.0f};
+    ui_part_text(title, ui_label_display_length(title), theme->button_text, theme->font_size * 0.9f);
+    ui_box_end();
+}
+
+static Vector2 pane_size(const DOCK_RENDER* r, u32 pane_id);
 
 static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
     const UI_THEME* theme = ui_theme_get();
@@ -339,23 +500,36 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
         b8 is_mine = context->dock_drag == r->dock && context->dock_drag_pane == pane;
         if (drag & UI_DRAG_STARTED) {
             node->active_tab = (i32)index;
-            is_mine = false;
+            is_mine = context->dock_drag_over = false;
         }
+        if (drag && system_drag_get(r)) context->dock_drag_over = true;
+        if (context->dock_drag_over) drag = 0;
         const f32 start = context->press_is_touch ? DOCK_TOUCH_DRAG_START : DOCK_DRAG_START;
         if (drag && !is_mine && moved.x * moved.x + moved.y * moved.y > start * start) {
             is_mine = true;
             ui_haptic(UI_HAPTIC_LONG_PRESS);
+            // It takes a moment, and may be refused: until system_drag_get says something, it is dragged here.
+            if (r->windows && r->windows->drag_begin(r->windows->user_data, drag_name_build, (void*)title)) {
+                r->main->dock_system_drag = r->dock;
+                r->main->dock_system_pane = pane;
+                r->main->dock_system_size = pane_size(r, pane);
+            }
         }
         if (drag && is_mine) {
             context->dock_drag = r->dock;
             context->dock_drag_pane = pane;
             context->dock_drag_point = (Vector2){{{point.x + moved.x, point.y + moved.y}}};
             r->is_dragging = true;
-            if (drag & UI_DRAG_RELEASED) r->drop_pane = pane;
+            r->is_released = (drag & UI_DRAG_RELEASED) != 0;
         }
     }
     if ((can_move || can_close) && ui_context_menu_begin("##tab_menu", button)) {
-        if (can_move && ui_menu_item_key("##float", ui_word("ui.open_in_window", "Open in a window"), 0)) r->float_pane = pane;
+        const b8 is_alone = r->window && r->dock->nodes[r->window->root].type == UI_DOCK_TABS && node->tab_count == 1;
+        if (can_move && !is_alone && ui_menu_item_key("##float", ui_word("ui.open_in_window", "Open in a window"), 0)) {
+            r->float_pane = pane;
+            r->float_size = pane_size(r, pane);
+        }
+        if (can_move && r->window && ui_menu_item_key("##return", ui_word("ui.back_to_main_window", "Back to the main window"), 0)) r->return_pane = pane;
         if (can_close && ui_menu_item_key("##close", ui_word("ui.close", "Close"), 0)) r->close_pane = pane;
         ui_menu_end();
     }
@@ -510,7 +684,7 @@ static u32 tab_index_at(const DOCK_RENDER* r, const UI_DOCK_NODE* node, Vector2 
 
 static b8 target_find(const DOCK_RENDER* r, u32 pane_id, Vector2 p, DOCK_TARGET* out) {
     const UI_CONTEXT* context = ui_context_get_current();
-    const u64 used = nodes_used(r->dock);
+    const u64 used = r->window ? reachable_from(r->dock, r->window->root, 0) : r->windows ? nodes_inside(r->dock) : nodes_used(r->dock);
     const u32 from = ui_dock_find(r->dock, pane_id);
     b8 found = false;
     for (u32 i = 0; i < r->dock->node_count; ++i) {
@@ -549,14 +723,13 @@ static b8 target_find(const DOCK_RENDER* r, u32 pane_id, Vector2 p, DOCK_TARGET*
     return found;
 }
 
-// Where the tab would go, and its title next to the pointer.
-static void drag_preview_build(const DOCK_RENDER* r, u32 pane_id, Vector2 p, const DOCK_TARGET* target) {
+// Where the tab would go, and its title next to the pointer. Either may be 0.
+static void drag_preview_build(const DOCK_TARGET* target, const char* title, Vector2 p) {
     const UI_THEME* theme = ui_theme_get();
-    const u32 flags = UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_TOPMOST | UI_BOX_FLAG_PASS_THROUGH;
     ui_root_scope_begin();
     if (ui_backend_resolve(UI_BACKEND_AUTO) == UI_BACKEND_HTML) ui_html_scope_begin();
     if (target) {
-        UI_BOX* area = ui_box_make("##dock_target", flags);
+        UI_BOX* area = ui_box_make("##dock_target", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_TOPMOST | UI_BOX_FLAG_PASS_THROUGH);
         area->layout.float_anchor = UI_FLOAT_WINDOW;
         area->layout.float_offset = (Vector2){{{target->rect.x, target->rect.y}}};
         area->size[UI_AXIS_X] = UI_FIXED(target->rect.w);
@@ -566,14 +739,11 @@ static void drag_preview_build(const DOCK_RENDER* r, u32 pane_id, Vector2 p, con
         area->style.border_width = 2.0f;
         area->style.corner_radius = target->rect.w > 8.0f ? theme->corner_radius : 2.0f;
     }
-    UI_BOX* name = ui_box_begin("##dock_tab", flags);
-    ui_popup_style(name);
-    name->layout.float_anchor = UI_FLOAT_WINDOW;
-    name->layout.float_offset = (Vector2){{{p.x + 12.0f, p.y + 14.0f}}};
-    name->layout.padding = (UI_EDGES){8.0f, 4.0f, 8.0f, 4.0f};
-    const char* title = pane_title(r, pane_id);
-    ui_part_text(title, ui_label_display_length(title), theme->button_text, theme->font_size * 0.9f);
-    ui_box_end();
+    if (title) {
+        drag_name_build((void*)title);
+        UI_BOX* name = ui_box_from_id(ui_id_from_label("##dock_tab"));
+        if (name) name->layout.float_offset = (Vector2){{{p.x + 12.0f, p.y + 14.0f}}};
+    }
     ui_html_scope_end();
     ui_root_scope_end();
 }
@@ -609,39 +779,199 @@ static b8 target_is_new(const UI_DOCK_SPACE* dock, u32 pane_id, const DOCK_TARGE
     return target->index != at && target->index != at + 1;
 }
 
-static void changes_apply(DOCK_RENDER* r) {
-    UI_DOCK_SPACE* dock = r->dock;
+static void drop_remember(DOCK_RENDER* r, u32 pane, Vector2 point, const DOCK_TARGET* target) {
+    r->drop_pane = pane;
+    r->drop_has_target = target != 0;
+    if (target) r->drop_target = *target;
+    r->drop_is_main = r->window == 0;
+    r->drop_point = point;
+}
+
+// Shows where a dragged tab would go in the window that is being built, whose key this is.
+static void drag_show(DOCK_RENDER* r, u64 key) {
     UI_CONTEXT* context = ui_context_get_current();
-    if (context->dock_drag == dock && !r->is_dragging) context->dock_drag = 0;  // cancelled
-    if (r->is_dragging) {
-        const u32 pane = context->dock_drag_pane;
-        const Vector2 point = context->dock_drag_point;
-        DOCK_TARGET target;
-        b8 found = target_find(r, pane, point, &target);
-        if (r->drop_pane != UI_DOCK_NONE) {
-            const b8 is_new = found && target_is_new(dock, pane, &target);
-            if (found && ui_dock_place(dock, pane, target.node, target.side, target.index) && is_new) ui_haptic(UI_HAPTIC_PRESS);
-            if (!found) pane_float(r, pane, (Vector2){{{point.x - 40.0f, point.y - 12.0f}}});
-            context->dock_drag = 0;
-        } else {
-            drag_preview_build(r, pane, point, found ? &target : 0);
+    DOCK_TARGET target;
+    const UI_HOST_DRAG* drag = system_drag_get(r);
+    if (drag) {
+        context->dock_drag = 0;
+        if (drag->window != key || drag->state == UI_HOST_DRAG_CANCELLED) return;
+        const u32 pane = r->main->dock_system_pane;
+        const b8 found = target_find(r, pane, drag->position, &target);
+        if (drag->state == UI_HOST_DRAG_DROPPED) drop_remember(r, pane, drag->position, found ? &target : 0);
+        else if (found) drag_preview_build(&target, 0, drag->position);  // the system shows the title
+        return;
+    }
+    if (context->dock_drag != r->dock) return;
+    if (!r->is_dragging) {
+        context->dock_drag = 0;  // cancelled
+        return;
+    }
+    const u32 pane = context->dock_drag_pane;
+    const Vector2 point = context->dock_drag_point;
+    const b8 found = target_find(r, pane, point, &target);
+    if (r->is_released) {
+        drop_remember(r, pane, point, found ? &target : 0);
+        context->dock_drag = 0;
+    } else {
+        drag_preview_build(found ? &target : 0, pane_title(r, pane), point);
+    }
+}
+
+//START Windows of the system
+static u32 first_pane(const UI_DOCK_SPACE* dock, u32 node) {
+    while (dock->nodes[node].type == UI_DOCK_SPLIT_X || dock->nodes[node].type == UI_DOCK_SPLIT_Y) node = dock->nodes[node].left;
+    const UI_DOCK_NODE* n = &dock->nodes[node];
+    if (n->tab_count == 0) return UI_DOCK_NONE;
+    return n->tab_ids[n->active_tab >= 0 && n->active_tab < (i32)n->tab_count ? n->active_tab : 0];
+}
+
+// True when it is to be closed.
+static b8 title_bar_build(const DOCK_RENDER* r, const char* title) {
+    const UI_THEME* theme = ui_theme_get();
+    UI_BOX* bar = ui_box_begin("##title_bar", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
+    bar->layout.axis = UI_AXIS_X;
+    bar->layout.cross_align = UI_ALIGN_CENTER;
+    bar->layout.gap = 6.0f;
+    bar->layout.padding = (UI_EDGES){14.0f, 4.0f, 14.0f, 4.0f};
+    bar->layout.direction = r->is_rtl ? UI_DIRECTION_RTL : UI_DIRECTION_LTR;
+    bar->size[UI_AXIS_X] = UI_GROW(1);
+    bar->style.background = theme->window_title_bg;
+    Vector2 point, moved;
+    const u32 drag = ui_box_drag(bar, &point, &moved);
+    if ((drag & UI_DRAG_HELD) && moved.x * moved.x + moved.y * moved.y > 4.0f) r->windows->move_begin(r->windows->user_data);
+    ui_part_text(title, (u32)string_length(title), theme->text, theme->font_size * 0.9f);
+    UI_BOX* space = ui_box_make("##space", UI_BOX_FLAG_PASS_THROUGH);
+    space->size[UI_AXIS_X] = UI_GROW(1);
+    const b8 is_closed = ui_icon_button("##close", UI_ICON_X, "x");
+    ui_box_end();
+    return is_closed;
+}
+
+static void resize_edges_build(const DOCK_RENDER* r, Vector2 size) {
+    static const struct { const char* label; u32 edges; E_UI_CURSOR cursor; } places[8] = {
+        {"##edge_left", UI_WINDOW_EDGE_LEFT, UI_CURSOR_RESIZE_HORIZONTAL}, {"##edge_right", UI_WINDOW_EDGE_RIGHT, UI_CURSOR_RESIZE_HORIZONTAL},
+        {"##edge_top", UI_WINDOW_EDGE_TOP, UI_CURSOR_RESIZE_VERTICAL}, {"##edge_bottom", UI_WINDOW_EDGE_BOTTOM, UI_CURSOR_RESIZE_VERTICAL},
+        // The corners are on top.
+        {"##edge_top_left", UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_LEFT, UI_CURSOR_RESIZE_NWSE},
+        {"##edge_bottom_right", UI_WINDOW_EDGE_BOTTOM | UI_WINDOW_EDGE_RIGHT, UI_CURSOR_RESIZE_NWSE},
+        {"##edge_top_right", UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_RIGHT, UI_CURSOR_RESIZE_NESW},
+        {"##edge_bottom_left", UI_WINDOW_EDGE_BOTTOM | UI_WINDOW_EDGE_LEFT, UI_CURSOR_RESIZE_NESW},
+    };
+    ui_root_scope_begin();
+    for (u32 i = 0; i < 8; ++i) {
+        const u32 edges = places[i].edges;
+        const f32 thick = i < 4 ? DOCK_EDGE : DOCK_EDGE * 2.0f;
+        const b8 has_x = (edges & (UI_WINDOW_EDGE_LEFT | UI_WINDOW_EDGE_RIGHT)) != 0, has_y = (edges & (UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_BOTTOM)) != 0;
+        UI_BOX* edge = ui_box_make(places[i].label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_TOPMOST);
+        edge->layout.float_anchor = UI_FLOAT_WINDOW;
+        edge->layout.float_offset = (Vector2){{{edges & UI_WINDOW_EDGE_RIGHT ? size.x - thick : 0.0f, edges & UI_WINDOW_EDGE_BOTTOM ? size.y - thick : 0.0f}}};
+        edge->size[UI_AXIS_X] = UI_FIXED(has_x ? thick : size.x);
+        edge->size[UI_AXIS_Y] = UI_FIXED(has_y ? thick : size.y);
+        edge->style.cursor = places[i].cursor;
+        if (ui_box_signal(edge).press_started) r->windows->resize_begin(r->windows->user_data, edges);
+    }
+    ui_root_scope_end();
+}
+
+static void system_window_build(DOCK_RENDER* r, UI_DOCK_FLOAT* window) {
+    char title[128] = {0};
+    const u32 pane = first_pane(r->dock, window->root);
+    if (pane != UI_DOCK_NONE) {
+        const char* label = pane_title(r, pane);
+        const u32 length = ui_label_display_length(label);
+        string_ncopy(title, label, length < sizeof(title) - 1 ? length : sizeof(title) - 1);
+    }
+    const UI_SYSTEM_WINDOW_CONFIG config = {.title = title, .size = window->size, .min_size = {{{220.0f, 140.0f}}}, .has_position = window->has_position,
+                                            .position = window->position, .is_placed_again = window->must_place};
+    const u64 key = (r->id * 0x9E3779B97F4A7C15ull) << 8 | (window->number + 1);
+    UI_SYSTEM_WINDOW_INFO info;
+    if (!r->windows->begin(r->windows->user_data, key, &config, &info)) {
+        window->is_system = false;
+        window->position = (Vector2){{{120.0f, 100.0f}}};
+        return;
+    }
+    if (!window->must_place) {
+        if (!info.is_maximized) window->size = info.size;
+        if (info.position_known) window->position = info.position;
+        window->has_position = info.position_known;
+    }
+    window->must_place = false;
+
+    r->window = window;
+    r->is_dragging = r->is_released = false;
+    const UI_THEME* theme = ui_theme_get();
+    UI_BOX* root = ui_box_begin("##system_window", 0);
+    root->layout.axis = UI_AXIS_Y;
+    root->size[UI_AXIS_X] = root->size[UI_AXIS_Y] = UI_GROW(1);
+    root->style.background = theme->panel_background;
+    b8 is_closed = info.close_requested;
+    if (info.needs_title_bar) is_closed |= title_bar_build(r, title);
+    node_build(r, window->root);
+    drag_show(r, key);
+    ui_box_end();
+    if (info.needs_title_bar && !info.is_maximized) resize_edges_build(r, info.size);
+    r->windows->end(r->windows->user_data);
+    r->window = 0;
+    if (is_closed) r->returned[r->returned_count++] = window->number;
+}
+
+static void system_windows_apply(DOCK_RENDER* r) {
+    UI_DOCK_SPACE* dock = r->dock;
+    if (r->return_pane != UI_DOCK_NONE) {
+        const u32 node = ui_dock_find(dock, r->return_pane);
+        for (u32 i = 0; i < dock->float_count; ++i) {
+            // The last pane goes back to its place.
+            if (dock->floats[i].root == node && dock->nodes[node].tab_count == 1) r->returned[r->returned_count++] = dock->floats[i].number;
+        }
+        if (r->returned_count == 0) pane_return(dock, r->return_pane, UI_DOCK_NONE, 0);
+    }
+    for (u32 n = 0; n < r->returned_count; ++n) {
+        for (u32 i = 0; i < dock->float_count; ++i) {
+            if (dock->floats[i].number != r->returned[n] || !dock->floats[i].is_system) continue;
+            ui_dock_window_return(dock, i);
+            break;
         }
     }
-    if (r->float_pane != UI_DOCK_NONE) {
+    const UI_HOST_DRAG* drag = system_drag_get(r);
+    if (!drag || drag->state == UI_HOST_DRAG_ACTIVE) return;
+    const u32 pane = r->main->dock_system_pane;
+    if (drag->state == UI_HOST_DRAG_DROPPED && drag->window == UI_HOST_WINDOW_OUTSIDE && ui_dock_find(dock, pane) != UI_DOCK_NONE) {
+        // The tab stays under the pointer.
+        const Vector2 position = {{{drag->desktop_position.x - 40.0f, drag->desktop_position.y - 12.0f}}};
+        ui_dock_float_system(dock, pane, drag->desktop_known ? &position : 0, r->main->dock_system_size);
+    }
+    r->main->dock_system_drag = 0;
+}
+//END Windows of the system
+
+static void changes_apply(DOCK_RENDER* r) {
+    UI_DOCK_SPACE* dock = r->dock;
+    if (r->drop_pane != UI_DOCK_NONE && ui_dock_find(dock, r->drop_pane) != UI_DOCK_NONE) {
+        const DOCK_TARGET* target = &r->drop_target;
+        const b8 is_new = r->drop_has_target && target_is_new(dock, r->drop_pane, target);
+        if (r->drop_has_target && ui_dock_place(dock, r->drop_pane, target->node, target->side, target->index) && is_new) ui_haptic(UI_HAPTIC_PRESS);
+        if (!r->drop_has_target && r->drop_is_main) {
+            const UI_BOX* root = ui_box_root();
+            const UI_RECT screen = {0.0f, 0.0f, root ? root->size[UI_AXIS_X].value : 0.0f, root ? root->size[UI_AXIS_Y].value : 0.0f};
+            // Outside, when the system didn't want to drag it.
+            if (r->windows && root && !is_inside(screen, r->drop_point)) ui_dock_float_system(dock, r->drop_pane, 0, pane_size(r, r->drop_pane));
+            else pane_float(r, r->drop_pane, (Vector2){{{r->drop_point.x - 40.0f, r->drop_point.y - 12.0f}}});
+        }
+    }
+    if (r->float_pane != UI_DOCK_NONE && r->windows) {
+        ui_dock_float_system(dock, r->float_pane, 0, r->float_size);
+    } else if (r->float_pane != UI_DOCK_NONE) {
         f32 step = (f32)dock->float_count * 24.0f;
         pane_float(r, r->float_pane, (Vector2){{{120.0f + step, 100.0f + step}}});
     }
-    if (r->close_pane == UI_DOCK_NONE) return;
-    if (!(r->close_pane & 0x80000000u)) {
-        ui_dock_close(dock, r->close_pane);
-        return;
-    }
-    for (u32 i = 0; i < dock->float_count; ++i) {
+    if (r->close_pane != UI_DOCK_NONE && !(r->close_pane & 0x80000000u)) ui_dock_close(dock, r->close_pane);
+    for (u32 i = 0; i < dock->float_count && r->close_pane != UI_DOCK_NONE && (r->close_pane & 0x80000000u); ++i) {
         if (dock->floats[i].number != (r->close_pane & 0x7FFFFFFFu)) continue;
         for (u64 inside = reachable_from(dock, dock->floats[i].root, 0); inside; inside &= inside - 1) node_free(dock, (u32)__builtin_ctzll(inside));
-        for (; i + 1 < dock->float_count; ++i) dock->floats[i] = dock->floats[i + 1];
-        dock->float_count--;
+        float_remove(dock, i);
+        break;
     }
+    system_windows_apply(r);
 }
 
 void ui_dock_render_ex(UI_DOCK_SPACE* dock, const char* label, const UI_DOCK_CONFIG* config) {
@@ -651,9 +981,20 @@ void ui_dock_render_ex(UI_DOCK_SPACE* dock, const char* label, const UI_DOCK_CON
     root->layout.axis = UI_AXIS_Y;
     root->size[UI_AXIS_X] = UI_GROW(1);
     root->size[UI_AXIS_Y] = UI_GROW(1);
-    DOCK_RENDER r = {.dock = dock, .config = config, .id = root->id, .is_rtl = ui_box_is_rtl(root), .close_pane = UI_DOCK_NONE, .float_pane = UI_DOCK_NONE, .drop_pane = UI_DOCK_NONE};
+    UI_CONTEXT* context = ui_context_get_current();
+    DOCK_RENDER r = {.dock = dock, .config = config, .id = root->id, .is_rtl = ui_box_is_rtl(root), .main = context, .windows = context->config.windows,
+                     .close_pane = UI_DOCK_NONE, .float_pane = UI_DOCK_NONE, .return_pane = UI_DOCK_NONE, .drop_pane = UI_DOCK_NONE};
+    if (r.windows) {
+        for (u32 i = 0; i < dock->float_count; ++i) {
+            if (dock->floats[i].is_system) system_window_build(&r, &dock->floats[i]);
+        }
+        r.is_dragging = r.is_released = false;
+    }
     node_build(&r, dock->root);
-    for (u32 i = 0; i < dock->float_count; ++i) float_build(&r, &dock->floats[i]);
+    for (u32 i = 0; i < dock->float_count; ++i) {
+        if (!r.windows || !dock->floats[i].is_system) float_build(&r, &dock->floats[i]);
+    }
+    drag_show(&r, UI_HOST_WINDOW_MAIN);
     changes_apply(&r);
     ui_box_end();
 }
@@ -666,7 +1007,8 @@ void ui_dock_render(UI_DOCK_SPACE* dock, const char* label, const char* const* p
 
 //START Serialization
 // Format: "<node_count> <root>", one line per node: "<type> <ratio> <active_tab> <left> <right> <tab_count> [tab_ids...]",
-// and one per window: "window <number> <root> <x> <y> <width> <height>".
+// and one per window: "window <number> <root> <x> <y> <width> <height>". One of the system is "system" with the same, then
+// "<has_position> <home_pane> <home_side> <home_index> <home_levels> <home_ratio>".
 u32 ui_dock_serialize(const UI_DOCK_SPACE* dock, char* out, u32 capacity) {
     if (!dock || !out || capacity == 0) return 0;
     u32 pos = 0;
@@ -689,8 +1031,17 @@ u32 ui_dock_serialize(const UI_DOCK_SPACE* dock, char* out, u32 capacity) {
     }
     for (u32 i = 0; i < dock->float_count; ++i) {
         const UI_DOCK_FLOAT* window = &dock->floats[i];
-        n = snprintf(out + pos, capacity - pos, "window %u %u %.1f %.1f %.1f %.1f\n", window->number, window->root,
+        n = snprintf(out + pos, capacity - pos, "%s %u %u %.1f %.1f %.1f %.1f", window->is_system ? "system" : "window", window->number, window->root,
                      (double)window->position.x, (double)window->position.y, (double)window->size.x, (double)window->size.y);
+        if (n < 0 || (u32)n >= capacity - pos) return pos;
+        pos += (u32)n;
+        if (window->is_system) {
+            n = snprintf(out + pos, capacity - pos, " %u %u %u %u %u %.4f", (u32)window->has_position, window->home_pane, window->home_side,
+                         window->home_index, window->home_levels, (double)window->home_ratio);
+            if (n < 0 || (u32)n >= capacity - pos) return pos;
+            pos += (u32)n;
+        }
+        n = snprintf(out + pos, capacity - pos, "\n");
         if (n < 0 || (u32)n >= capacity - pos) return pos;
         pos += (u32)n;
     }
@@ -742,10 +1093,22 @@ b8 ui_dock_deserialize(UI_DOCK_SPACE* dock, const char* text) {
         }
     }
     // Absent in layouts saved before there were windows.
-    UI_DOCK_FLOAT window;
-    while (temp.float_count < UI_DOCK_MAX_FLOATS && sscanf(p, " window %u %u %f %f %f %f%n", &window.number, &window.root, &window.position.x, &window.position.y, &window.size.x, &window.size.y, &consumed) == 6) {
-        temp.floats[temp.float_count++] = window;
+    while (temp.float_count < UI_DOCK_MAX_FLOATS) {
+        UI_DOCK_FLOAT window = {.home_pane = UI_DOCK_NONE};
+        char kind[8] = {0};
+        if (sscanf(p, " %7s %u %u %f %f %f %f%n", kind, &window.number, &window.root, &window.position.x, &window.position.y, &window.size.x, &window.size.y, &consumed) != 7) break;
         p += consumed;
+        if (strings_equal(kind, "system")) {
+            u32 has_position = 0;
+            if (sscanf(p, "%u %u %u %u %u %f%n", &has_position, &window.home_pane, &window.home_side, &window.home_index, &window.home_levels, &window.home_ratio, &consumed) != 6) return false;
+            if (window.home_side > UI_DOCK_BOTTOM || window.number > 0xFE) return false;
+            p += consumed;
+            window.is_system = window.must_place = true;
+            window.has_position = has_position != 0;
+        } else if (!strings_equal(kind, "window")) {
+            break;
+        }
+        temp.floats[temp.float_count++] = window;
     }
     if (!is_tree_valid(&temp)) return false;
     *dock = temp;

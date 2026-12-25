@@ -1,4 +1,5 @@
 #include "ui_host.h"
+#include "ui_host_window.h"
 #include "ui_world_panel.h"
 
 #include "core/logger.h"
@@ -11,11 +12,15 @@ static UI_HOST* g_host = 0;
 //START Services shared by the plugins
 // Plugins end their frames from top to bottom, so the first to ask is the topmost.
 static void cursor_request(E_UI_CURSOR cursor) {
-    if (g_host && g_host->cursor == UI_CURSOR_DEFAULT) g_host->cursor = cursor;
+    if (!g_host) return;
+    E_UI_CURSOR* wanted = g_host->building_window ? &g_host->building_window->cursor : &g_host->cursor;
+    if (*wanted == UI_CURSOR_DEFAULT) *wanted = cursor;
 }
 
 static void redraw_request(f32 delay) {
-    if (g_host && delay < g_host->redraw_delay) g_host->redraw_delay = delay > 0.0f ? delay : 0.0f;
+    if (!g_host) return;
+    f32* wanted = g_host->building_window ? &g_host->windows_redraw_delay : &g_host->redraw_delay;
+    if (delay < *wanted) *wanted = delay > 0.0f ? delay : 0.0f;
 }
 
 static void nav_end_request(void) {
@@ -51,13 +56,15 @@ b8 ui_host_create(const UI_HOST_API* api, UI_HOST* out_host) {
         out_host->api.accessibility_wanted = accessibility_never;
         out_host->api.accessibility_set = accessibility_set_nothing;
     }
-    out_host->redraw_delay = UI_HOST_DELAY_NONE;
+    out_host->redraw_delay = out_host->windows_redraw_delay = UI_HOST_DELAY_NONE;
+    out_host->api.windows = 0;  // ui_host_windows_enable
     out_host->next_id = 1;
     return true;
 }
 
 static void plugin_shutdown(UI_HOST* host, u32 index) {
     UI_HOST_PLUGIN* entry = host->plugins[index];
+    ui_host_windows_close(host, entry->plugin.name);
     entry->plugin.shutdown(&entry->plugin);
     for (u32 i = index + 1; i < host->plugin_count; ++i) host->plugins[i - 1] = host->plugins[i];
     host->plugin_count--;
@@ -74,6 +81,7 @@ void ui_host_destroy(UI_HOST* host) {
     UI_HOST* previous = g_host;
     g_host = host;
     if (host->building_panel) ui_world_panel_end(host->building_panel);
+    ui_host_windows_close(host, 0);
     while (host->panel_count) ui_world_panel_destroy(host->panels[host->panel_count - 1]);
     while (host->plugin_count) {
         u32 last = 0;
@@ -279,6 +287,12 @@ static void press_takes_keyboard(UI_HOST* host, u32 press_owner) {
     if (host->nav_owner != press_owner) nav_owner_set(host, 0);
 }
 
+void ui_host_keyboard_release_all(UI_HOST* host, const UI_HOST_WINDOW* except) {
+    press_takes_keyboard(host, 0);
+    host->keyboard_owner = 0;
+    ui_host_windows_keyboard_release(host, except);
+}
+
 // The nearest panel a ray hits, and where.
 static UI_WORLD_PANEL* panel_at(UI_HOST* host, const UI_RAY* ray, Vector2* out_point, f32* out_distance) {
     UI_WORLD_PANEL* nearest = 0;
@@ -325,7 +339,9 @@ static void press_begin(UI_HOST* host, const UI_POINTER* pointer, u32 owner, b8 
     // After a cancel, the button is still held from a press that is over: it belongs to nobody.
     if (cancelled) owner = 0;
     host->presses[host->press_count++] = (UI_HOST_PRESS){.pointer_id = pointer->id, .owner = owner, .seen = true};
-    if (!cancelled) press_takes_keyboard(host, owner);
+    if (cancelled) return;
+    press_takes_keyboard(host, owner);
+    ui_host_windows_keyboard_release(host, 0);
 }
 
 // A ray of a controller: only panels get it.
@@ -441,6 +457,7 @@ void ui_host_frame_begin(const UI_FRAME_INPUT* input) {
         host->panels[i]->pointer_count = 0;
         host->panels[i]->built = false;
     }
+    ui_host_windows_frame_begin(host);
 
     u32 pointer_count = input->pointer_count < UI_MAX_POINTERS ? input->pointer_count : UI_MAX_POINTERS;
     u32 targets[UI_MAX_POINTERS];
@@ -489,6 +506,7 @@ void ui_host_frame_end(f64 time) {
         PRINT_ERROR("UI: a ui_world_panel_begin without ui_world_panel_end.");
         ui_world_panel_end(host->building_panel);
     }
+    ui_host_windows_frame_end(host);
     for (u32 i = 0; i < host->panel_count; ++i) {
         UI_WORLD_PANEL* panel = host->panels[i];
         if (panel->built) continue;
@@ -576,6 +594,11 @@ void ui_host_gpu_release(void) {
         ui_world_panel_drawn(panel);  // it names textures that are gone, too
         panel->shown = false;
     }
+    for (u32 i = 0; g_host && i < g_host->window_count; ++i) {
+        UI_PLUGIN* plugin = &g_host->windows[i]->entry.plugin;
+        if (plugin->gpu_release) plugin->gpu_release(plugin);
+    }
+    if (g_host) ui_host_windows_drawings_drop(g_host);
     // The draw data may still name textures that are gone.
     if (g_host) g_host->draw.count = 0;
 }
@@ -588,6 +611,10 @@ b8 ui_host_gpu_rebuild(void) {
             PRINT_ERROR("UI plugin '%s' failed to rebuild its GPU resources.", plugin->name);
             ok = false;
         }
+    }
+    for (u32 i = 0; g_host && i < g_host->window_count; ++i) {
+        UI_PLUGIN* plugin = &g_host->windows[i]->entry.plugin;
+        if (plugin->gpu_rebuild && !plugin->gpu_rebuild(plugin)) ok = false;
     }
     return ok;
 }

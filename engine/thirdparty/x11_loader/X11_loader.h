@@ -2,6 +2,7 @@
 #pragma once
 
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <X11/keysym.h>
 // The Xkb extension provides improved keyboard support
 #include <X11/XKBlib.h>
@@ -33,6 +34,21 @@ typedef int (* PFN_XFlush)(Display*);
 typedef Pixmap (* PFN_XCreateBitmapFromData)(Display*,Drawable,const char*,unsigned int,unsigned int);
 typedef Cursor (* PFN_XCreatePixmapCursor)(Display*,Pixmap,Pixmap,XColor*,XColor*,unsigned int,unsigned int);
 typedef int (* PFN_XFreePixmap)(Display*,Pixmap);
+// The picture that follows a drag
+typedef Bool (* PFN_XQueryPointer)(Display*,Window,Window*,Window*,int*,int*,int*,int*,unsigned int*);
+typedef Bool (* PFN_XTranslateCoordinates)(Display*,Window,Window,int,int,int*,int*,Window*);
+typedef Status (* PFN_XMatchVisualInfo)(Display*,int,int,int,XVisualInfo*);
+typedef Colormap (* PFN_XCreateColormap)(Display*,Window,Visual*,int);
+typedef int (* PFN_XFreeColormap)(Display*,Colormap);
+typedef Window (* PFN_XCreateWindow)(Display*,Window,int,int,unsigned int,unsigned int,unsigned int,int,unsigned int,Visual*,unsigned long,XSetWindowAttributes*);
+typedef int (* PFN_XDestroyWindow)(Display*,Window);
+typedef int (* PFN_XMapRaised)(Display*,Window);
+typedef int (* PFN_XMoveWindow)(Display*,Window,int,int);
+typedef Pixmap (* PFN_XCreatePixmap)(Display*,Drawable,unsigned int,unsigned int,unsigned int);
+typedef GC (* PFN_XCreateGC)(Display*,Drawable,unsigned long,XGCValues*);
+typedef int (* PFN_XFreeGC)(Display*,GC);
+typedef int (* PFN_XPutImage)(Display*,Drawable,GC,XImage*,int,int,int,int,unsigned int,unsigned int);
+typedef Status (* PFN_XInitImage)(XImage*);
 
 // Events and input methods
 typedef int (* PFN_XPending_live)(Display*);
@@ -315,6 +331,20 @@ extern PFN_XFlush loader_XFlush;
 extern PFN_XCreateBitmapFromData loader_XCreateBitmapFromData;
 extern PFN_XCreatePixmapCursor loader_XCreatePixmapCursor;
 extern PFN_XFreePixmap loader_XFreePixmap;
+extern PFN_XQueryPointer loader_XQueryPointer;
+extern PFN_XTranslateCoordinates loader_XTranslateCoordinates;
+extern PFN_XMatchVisualInfo loader_XMatchVisualInfo;
+extern PFN_XCreateColormap loader_XCreateColormap;
+extern PFN_XFreeColormap loader_XFreeColormap;
+extern PFN_XCreateWindow loader_XCreateWindow;
+extern PFN_XDestroyWindow loader_XDestroyWindow;
+extern PFN_XMapRaised loader_XMapRaised;
+extern PFN_XMoveWindow loader_XMoveWindow;
+extern PFN_XCreatePixmap loader_XCreatePixmap;
+extern PFN_XCreateGC loader_XCreateGC;
+extern PFN_XFreeGC loader_XFreeGC;
+extern PFN_XPutImage loader_XPutImage;
+extern PFN_XInitImage loader_XInitImage;
 
 extern PFN_XPending_live loader_XPending;
 extern PFN_XNextEvent_live loader_XNextEvent;

@@ -6,14 +6,14 @@
 // Each frame the host calls frame_begin on every plugin, the game builds its UI by calling the UIs'
 // own functions, then the host calls frame_end and collects draw_data_get.
 //
-// A plugin can run several times: once on the screen, and in any number of panels in the world. Its functions
-// build into the current instance: the last one whose frame_begin was called.
+// A plugin can run several times: once on the screen, and in any number of panels in the world and other windows of the
+// system. Its functions build into the current instance: the last one whose frame_begin was called.
 
 #include "defines.h"
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 13
+#define UI_PLUGIN_API_VERSION 14
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -129,13 +129,15 @@ typedef struct UI_FRAME_INPUT {
     u32 composition_length, composition_cursor;  // bytes
     // The stick that scrolls around the focus, -1..1, right and up positive. Only for the UI that a gamepad navigates.
     Vector2 nav_scroll;
-    UI_FILES files;     // only for a UI on the screen, never for a panel in the world
+    UI_FILES files;     // never for a panel in the world
     f32 delta_time;     // seconds
     // The same for all UIs of one frame, and never 0 from the host. Several instances of a plugin that share
     // something, such as a glyph atlas, may only throw it away when this changes.
     u64 frame_index;
 } UI_FRAME_INPUT;
 //END Input
+
+struct UI_PLUGIN;
 
 //START Drawing
 typedef struct UI_RECT {
@@ -286,6 +288,76 @@ typedef struct UI_ACCESS_NODE {
 } UI_ACCESS_NODE;
 //END Accessibility
 
+//START Windows of the system
+// Besides the main one. Each shows one more instance of a plugin. They are known by a key that the plugin chooses, and stay
+// open for as long as they are built in every frame.
+#define UI_HOST_WINDOW_MAIN 0ull
+#define UI_HOST_WINDOW_OUTSIDE 0xFFFFFFFFFFFFFFFFull  // none of the program's
+
+typedef enum E_UI_WINDOW_EDGE {
+    UI_WINDOW_EDGE_LEFT = 0x01,
+    UI_WINDOW_EDGE_RIGHT = 0x02,
+    UI_WINDOW_EDGE_TOP = 0x04,
+    UI_WINDOW_EDGE_BOTTOM = 0x08
+} E_UI_WINDOW_EDGE;
+
+typedef struct UI_HOST_WINDOW_CONFIG {
+    const char* title;
+    Vector2 size, min_size;  // framebuffer pixels
+    b8 has_position;         // only a wish: Wayland ignores it
+    Vector2 position;        // the desktop's pixels
+    b8 is_placed_again;      // also moves and resizes a window that is open already
+    const void* plugin_config;  // for a new instance, as in UI_PLUGIN.init
+} UI_HOST_WINDOW_CONFIG;
+
+typedef struct UI_HOST_WINDOW_INFO {
+    f32 width, height;  // framebuffer pixels
+    f32 scale;
+    b8 position_known;
+    Vector2 position;    // the desktop's pixels
+    b8 needs_title_bar;  // the system draws none, so the UI should, with a way to close, move and resize the window
+    b8 is_maximized;     // or fullscreen
+    b8 close_requested;  // the user wants to close it, in this frame. It stays open until it isn't built any more
+} UI_HOST_WINDOW_INFO;
+
+typedef struct UI_HOST_DRAG_PICTURE {
+    u32 width, height;
+    const u8* pixels;  // 8-bit RGBA, colors multiplied by alpha, row by row
+    Vector2 offset;    // of its top left corner from the pointer, in pixels
+} UI_HOST_DRAG_PICTURE;
+
+typedef enum E_UI_HOST_DRAG_STATE {
+    UI_HOST_DRAG_ACTIVE = 0,
+    UI_HOST_DRAG_DROPPED,   // in this frame
+    UI_HOST_DRAG_CANCELLED  // the same
+} E_UI_HOST_DRAG_STATE;
+
+typedef struct UI_HOST_DRAG {
+    E_UI_HOST_DRAG_STATE state;
+    u64 window;        // the key of the one it is over, UI_HOST_WINDOW_MAIN or UI_HOST_WINDOW_OUTSIDE
+    Vector2 position;  // in that window's framebuffer pixels
+    b8 desktop_known;
+    Vector2 desktop_position;
+} UI_HOST_DRAG;
+
+typedef struct UI_HOST_WINDOWS {
+    // Builds a window, inside the frame of the instance on the screen: ui functions build into it until end. Opens it the
+    // first time. False if that isn't possible, and then end isn't called.
+    b8 (*begin)(const struct UI_PLUGIN* self, u64 key, const UI_HOST_WINDOW_CONFIG* config, UI_HOST_WINDOW_INFO* out_info);
+    void (*end)(void);
+    // For the window that is being built, while a button is held on it: the system moves or resizes it with the pointer.
+    void (*move_begin)(void);
+    void (*resize_begin)(u32 edges);  // E_UI_WINDOW_EDGE
+
+    // From a pressed pointer in any window: something that can be dropped on the program's other windows, or outside them.
+    // False if the system can't. It may also refuse later: then drag_get never returns anything, and the pointer goes on as
+    // usual. Otherwise the window it was pressed in may see the press cancelled.
+    b8 (*drag_begin)(const UI_HOST_DRAG_PICTURE* picture);
+    // 0 when nothing is being dragged. The same for all of a frame.
+    const UI_HOST_DRAG* (*drag_get)(void);
+} UI_HOST_WINDOWS;
+//END Windows of the system
+
 //START Host services
 typedef enum E_UI_CURSOR {
     UI_CURSOR_DEFAULT = 0,  // in a style: decided by the box's role. From a plugin: the pointer isn't over it
@@ -365,12 +437,13 @@ typedef struct UI_HOST_API {
 
     // Vibrates once. Only for what a finger did, never for a mouse, pen, gamepad or XR ray. Optional.
     void (*haptic)(E_UI_HAPTIC haptic);
+
+    // More windows of the system. 0 where there can only be one.
+    const UI_HOST_WINDOWS* windows;
 } UI_HOST_API;
 //END Host services
 
 //START Common widgets
-struct UI_PLUGIN;
-
 typedef enum E_UI_COMMON_TEXT_INPUT {
     UI_COMMON_TEXT_INPUT_CHANGED = 0x01,   // the text in the buffer changed
     UI_COMMON_TEXT_INPUT_SUBMITTED = 0x02  // Enter was pressed
@@ -421,9 +494,9 @@ typedef struct UI_PLUGIN {
     u32 api_version;  // UI_PLUGIN_API_VERSION
     const char* name;
     void* state;
-    // Set by the host before init: this instance is a panel in the world (ui_world_panel.h). There can be many, so
-    // it should start with little memory. Its frame is inside that of the instance on the screen, which must be the
-    // current one again after frame_end.
+    // Set by the host before init: this instance is a panel in the world (ui_world_panel.h), or shows another window of the
+    // system (ui_host_window.h). There can be many, so it should start with little memory. Its frame is inside that of the
+    // instance on the screen, which must be the current one again after frame_end.
     b8 is_panel;
 
     // host stays valid until shutdown. config is the plugin's own struct, or 0; it must be copied.

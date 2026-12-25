@@ -107,13 +107,6 @@ UI_WORLD_PANEL* ui_world_panel_create(const UI_PLUGIN* plugin, const UI_WORLD_PA
     return panel;
 }
 
-static void drawing_free(UI_HOST* host, UI_WORLD_PANEL* panel) {
-    host->api.free(panel->drawing_memory);
-    panel->drawing_memory = 0;
-    panel->drawing = (UI_DRAW_DATA){0};
-    panel->dirty = false;
-}
-
 void ui_world_panel_destroy(UI_WORLD_PANEL* panel) {
     UI_HOST* host = ui_host_get_current();
     if (!host || !panel) return;
@@ -129,7 +122,7 @@ void ui_world_panel_destroy(UI_WORLD_PANEL* panel) {
     if (host->keyboard_owner == panel->entry.id) host->keyboard_owner = 0;
     if (host->panel_picture_destroy) host->panel_picture_destroy(panel);
     panel->entry.plugin.shutdown(&panel->entry.plugin);
-    drawing_free(host, panel);
+    ui_drawing_free(&host->api, &panel->drawing);
     host->api.free(panel);
 }
 
@@ -178,57 +171,6 @@ b8 ui_world_panel_begin(UI_WORLD_PANEL* panel) {
     return true;
 }
 
-static u64 hash_mix(u64 hash, u64 value) {
-    hash = (hash ^ value) * 0x9E3779B97F4A7C15ull;
-    return hash ^ (hash >> 29);
-}
-
-static u64 hash_bytes(u64 hash, const void* data, u64 size) {
-    const u8* bytes = data;
-    for (; size >= 8; size -= 8, bytes += 8) {
-        u64 word;
-        ycopy_memory(&word, bytes, 8);
-        hash = hash_mix(hash, word);
-    }
-    u64 rest = 0;
-    if (size) ycopy_memory(&rest, bytes, size);
-    return hash_mix(hash, rest);
-}
-
-static u64 drawing_hash(const UI_DRAW_DATA* data, u64 vertex_size) {
-    u64 hash = hash_mix(data->vertex_count, data->command_count);
-    hash = hash_bytes(hash, data->vertices, vertex_size * data->vertex_count);
-    if (data->indices) hash = hash_bytes(hash, data->indices, sizeof(u32) * (u64)data->index_count);
-    for (u32 i = 0; i < data->command_count; ++i) {  // one by one: they have unused bytes
-        const UI_DRAW_COMMAND* command = &data->commands[i];
-        hash = hash_mix(hash, (u64)(uintptr_t)command->texture);
-        hash = hash_bytes(hash, &command->scissor, sizeof(UI_RECT));
-        hash = hash_mix(hash, ((u64)command->vertex_offset << 32) | command->first_index);
-        hash = hash_mix(hash, command->index_count);
-    }
-    return hash;
-}
-
-// The plugin's arrays are used again by the next panel, so what has to be drawn is copied.
-static b8 drawing_copy(UI_HOST* host, UI_WORLD_PANEL* panel, const UI_DRAW_DATA* data, u64 vertex_size) {
-    drawing_free(host, panel);
-    u64 vertex_bytes = (vertex_size * data->vertex_count + 15) & ~(u64)15;
-    u64 index_bytes = data->indices ? (sizeof(u32) * (u64)data->index_count + 15) & ~(u64)15 : 0;
-    u8* memory = host->api.allocate(vertex_bytes + index_bytes + sizeof(UI_DRAW_COMMAND) * data->command_count + 16);
-    if (!memory) return false;
-    panel->drawing_memory = memory;
-    panel->drawing = *data;
-    if (data->vertex_count) ycopy_memory(memory, data->vertices, vertex_size * data->vertex_count);
-    panel->drawing.vertices = memory;
-    if (data->indices) {
-        ycopy_memory(memory + vertex_bytes, data->indices, sizeof(u32) * (u64)data->index_count);
-        panel->drawing.indices = (const u32*)(memory + vertex_bytes);
-    }
-    if (data->command_count) ycopy_memory(memory + vertex_bytes + index_bytes, data->commands, sizeof(UI_DRAW_COMMAND) * data->command_count);
-    panel->drawing.commands = (const UI_DRAW_COMMAND*)(memory + vertex_bytes + index_bytes);
-    return true;
-}
-
 void ui_world_panel_end(UI_WORLD_PANEL* panel) {
     UI_HOST* host = ui_host_get_current();
     if (!host || !panel || host->building_panel != panel) return;
@@ -242,13 +184,11 @@ void ui_world_panel_end(UI_WORLD_PANEL* panel) {
     panel->building = false;
     host->building_panel = 0;
 
-    static const UI_DRAW_DATA nothing = {0};
     const UI_DRAW_DATA* data = plugin->draw_data_get(plugin);
-    if (!data) data = &nothing;
-    u64 vertex_size = data->format == UI_VERTEX_FORMAT_BOX ? sizeof(UI_VERTEX) : sizeof(UI_MESH_VERTEX);
-    u64 hash = drawing_hash(data, vertex_size);
+    const u64 hash = ui_drawing_hash(data);
     if (panel->shown && hash == panel->content_hash && !panel->redraw) return;
-    if (!drawing_copy(host, panel, data, vertex_size)) return;
+    // The plugin's arrays are used again by the next panel, so what has to be drawn is copied.
+    if (!ui_drawing_copy(&host->api, &panel->drawing, data)) return;
     panel->content_hash = hash;
     panel->dirty = panel->shown = true;
     panel->redraw = false;
@@ -256,6 +196,8 @@ void ui_world_panel_end(UI_WORLD_PANEL* panel) {
 
 void ui_world_panel_drawn(UI_WORLD_PANEL* panel) {
     UI_HOST* host = ui_host_get_current();
-    if (host && panel) drawing_free(host, panel);
+    if (!host || !panel) return;
+    ui_drawing_free(&host->api, &panel->drawing);
+    panel->dirty = false;
 }
 //END Building

@@ -6,6 +6,7 @@
 #include "memory/tlsf.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -283,13 +284,18 @@ static b8 test_heap_blocks(void) {
     // What was allocated before the system was up can be freed later.
     memory_system_shutdown(0);
     CHECK(platform_blocks == 0);
-#ifndef YMEMORY_MALLOC  // it has to find its header in front of the block
     void* early = yallocate(100, MEMORY_TAG_GAME);
     CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){.initial_size = KIBIBYTES(64)}));
     yfree(early);
     CHECK(ymemory_get_tag_usage(MEMORY_TAG_GAME) == 0);
+    // Freeing a foreign (stack) pointer is reported and does not crash or corrupt the heap.
+    u8 foreign[32];
+    log_errors = false;
+    u32 foreign_errors = logged_errors;
+    yfree(foreign);
+    log_errors = true;
+    CHECK(logged_errors == foreign_errors + 1 && ymemory_check());
     memory_system_shutdown(0);
-#endif
     CHECK(platform_blocks == 0);
     return true;
 }
@@ -399,6 +405,8 @@ static b8 test_heap_fixed(void) {
 }
 #endif
 
+static _Atomic b8 threads_done;
+
 static void* thread_main(void* argument) {
     u32 seed = (u32)(uintptr_t)argument;
     u8* blocks[64] = {0};
@@ -411,7 +419,8 @@ static void* thread_main(void* argument) {
             yfree(blocks[k]);
             blocks[k] = 0;
         } else {
-            sizes[k] = 1 + (seed >> 16) % 3000;
+            // Mix small (1..256) and large (257..3000) allocations.
+            sizes[k] = (i & 1U) ? (1 + (seed >> 16) % 256) : (257 + (seed >> 16) % 2744);
             blocks[k] = yallocate(sizes[k], MEMORY_TAG_JOB);
             if (!blocks[k]) return (void*)1;
             memset(blocks[k], (u8)(k + 1), sizes[k]);
@@ -421,16 +430,33 @@ static void* thread_main(void* argument) {
     return 0;
 }
 
+static void* stats_reader_main(void* argument) {
+    (void)argument;
+    while (!atomic_load_explicit(&threads_done, memory_order_acquire)) {
+        MEMORY_HEAP_STATS stats;
+        ymemory_heap_stats(&stats);
+        (void)ymemory_get_tag_usage(MEMORY_TAG_JOB);
+        char* text = get_memory_usage_str();
+        yfree(text);
+    }
+    return 0;
+}
+
 static b8 test_heap_threads(void) {
     CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){.initial_size = KIBIBYTES(64), .growth_size = KIBIBYTES(64)}));
-    pthread_t threads[4];
-    for (u32 i = 0; i < 4; ++i) CHECK(!pthread_create(&threads[i], 0, thread_main, (void*)(uintptr_t)(i + 1)));
+    atomic_store_explicit(&threads_done, false, memory_order_release);
+    pthread_t threads[8];
+    pthread_t reader;
+    CHECK(!pthread_create(&reader, 0, stats_reader_main, 0));
+    for (u32 i = 0; i < 8; ++i) CHECK(!pthread_create(&threads[i], 0, thread_main, (void*)(uintptr_t)(i + 1)));
     b8 is_ok = true;
-    for (u32 i = 0; i < 4; ++i) {
+    for (u32 i = 0; i < 8; ++i) {
         void* result = 0;
         pthread_join(threads[i], &result);
         if (result) is_ok = false;
     }
+    atomic_store_explicit(&threads_done, true, memory_order_release);
+    pthread_join(reader, 0);
     CHECK(is_ok);
     CHECK(ymemory_get_tag_usage(MEMORY_TAG_JOB) == 0 && get_memory_alloc_count() == 0 && ymemory_check());
     memory_system_shutdown(0);

@@ -35,8 +35,10 @@ typedef struct TLSF_BLOCK {
 #define SMALL_SIZE ((u64)TLSF_LISTS * TLSF_ALIGNMENT)
 
 STATIC_ASSERT(MEMORY_OFFSET == 16, "The links have to start where the block's memory does.");
+STATIC_ASSERT(TLSF_ALIGNMENT == sizeof(void*) * 2, "TLSF_ALIGNMENT must match twice pointer size.");
 STATIC_ASSERT(TLSF_LISTS_LOG2 >= 2 && TLSF_LISTS_LOG2 <= 5, "The bits of a class's lists are in 32 bits.");
-STATIC_ASSERT(TLSF_MAX_SIZE_LOG2 <= 40, "TLSF_CLASSES has no room for more.");
+STATIC_ASSERT(TLSF_CLASSES <= 64, "class_bits has 64 bits.");
+STATIC_ASSERT(TLSF_MAX_SIZE_LOG2 <= 55, "Size fits in the 56-bit size field.");
 
 static u32 highest_bit(u64 value) {
     return 63 - (u32)__builtin_clzll(value);
@@ -214,7 +216,7 @@ u64 tlsf_region_size_for(u64 size, u64 alignment) {
 }
 
 void* tlsf_allocate(TLSF_HEAP* heap, u64 size, u64 alignment, u8 tag) {
-    if (!size || size >= MAX_SIZE / 2 || alignment >= MAX_SIZE / 4 || (alignment & (alignment - 1))) return 0;
+    if (!size || !alignment || size >= MAX_SIZE / 2 || alignment >= MAX_SIZE / 4 || (alignment & (alignment - 1))) return 0;
     TLSF_BLOCK* block = find(heap, search_size(size, alignment));
     if (!block) return 0;
     list_remove(heap, block);

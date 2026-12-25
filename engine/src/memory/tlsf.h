@@ -7,22 +7,30 @@
 // Not thread safe. ymemory.h is the engine's heap on top of it, with a lock, tags and growth.
 
 #include "defines.h"
+#include <stdint.h>
 
 // Every block starts at a multiple of this: like malloc's.
-#define TLSF_ALIGNMENT (sizeof(void*) * 2)
+#if UINTPTR_MAX > 0xffffffffu
+#define TLSF_ALIGNMENT_LOG2 4
+#define TLSF_DEFAULT_MAX_SIZE_LOG2 40
+#else
+#define TLSF_ALIGNMENT_LOG2 3
+#define TLSF_DEFAULT_MAX_SIZE_LOG2 31
+#endif
+#define TLSF_ALIGNMENT (1U << TLSF_ALIGNMENT_LOG2)
 
 // Lists per power of two, as a power of two itself. Fewer need less memory in TLSF_HEAP and waste more in blocks.
 #ifndef TLSF_LISTS_LOG2
 #define TLSF_LISTS_LOG2 5
 #endif
-#define TLSF_LISTS (1 << TLSF_LISTS_LOG2)
+#define TLSF_LISTS (1U << TLSF_LISTS_LOG2)
 
 // Blocks are smaller than 2 to the power of this. Smaller values make TLSF_HEAP smaller.
 #ifndef TLSF_MAX_SIZE_LOG2
-#define TLSF_MAX_SIZE_LOG2 (sizeof(void*) == 8 ? 40 : 31)
+#define TLSF_MAX_SIZE_LOG2 TLSF_DEFAULT_MAX_SIZE_LOG2
 #endif
-// The array below needs a constant of the preprocessor's kind, so it has room for the 64-bit default.
-#define TLSF_CLASSES 33
+#define TLSF_SMALL_SIZE_LOG2 (TLSF_LISTS_LOG2 + TLSF_ALIGNMENT_LOG2)
+#define TLSF_CLASSES (TLSF_MAX_SIZE_LOG2 > TLSF_SMALL_SIZE_LOG2 ? (TLSF_MAX_SIZE_LOG2 - TLSF_SMALL_SIZE_LOG2 + 1) : 1)
 
 struct TLSF_BLOCK;
 

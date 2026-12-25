@@ -8,6 +8,7 @@
 #include "memory/tlsf.h"
 
 // TODO: Custom string lib
+#include <stdatomic.h>
 #include <string.h>
 #include <stdio.h>
 #include <stddef.h>
@@ -75,6 +76,22 @@ typedef struct MEMORY_SYSTEM_STATE {
 
 static MEMORY_SYSTEM_STATE state;
 static b8 is_running;
+
+#define MEMORY_MAX_EARLY_BLOCKS 64
+static void* early_blocks[MEMORY_MAX_EARLY_BLOCKS];
+static _Atomic u32 early_block_count;
+
+static b8 early_block_remove(void* block) {
+    u32 count = atomic_load_explicit(&early_block_count, memory_order_relaxed);
+    for (u32 i = 0; i < count; ++i) {
+        if (early_blocks[i] == block) {
+            early_blocks[i] = early_blocks[--count];
+            atomic_store_explicit(&early_block_count, count, memory_order_relaxed);
+            return true;
+        }
+    }
+    return false;
+}
 
 #ifndef YMEMORY_MALLOC
 
@@ -234,6 +251,7 @@ static b8 heap_resize(void* block, u64 size, u64* out_old_size, u64* out_new_siz
 typedef enum HEAP_FREE { HEAP_FREE_OK, HEAP_FREE_NOT_OURS, HEAP_FREE_TWICE } HEAP_FREE;
 
 static HEAP_FREE heap_free(void* block, u64* out_size, u8* out_tag) {
+    if ((uintptr_t)block & 15U) return HEAP_FREE_NOT_OURS;
     MALLOC_HEADER* header = (MALLOC_HEADER*)block - 1;
     if (header->mark != MALLOC_MARK) return HEAP_FREE_NOT_OURS;
     *out_size = header->size;
@@ -244,6 +262,7 @@ static HEAP_FREE heap_free(void* block, u64* out_size, u8* out_tag) {
 }
 
 static b8 heap_block_info(void* block, u64* out_size, u8* out_tag) {
+    if ((uintptr_t)block & 15U) return false;
     MALLOC_HEADER* header = (MALLOC_HEADER*)block - 1;
     *out_size = header->size;
     *out_tag = (u8)header->tag;
@@ -334,7 +353,13 @@ static void* allocate(u64 size, u16 alignment, E_MEMORY_TAG tag) {
     }
     if (!is_running) {
         // Before the system is up, and only as aligned as the platform's memory is.
-        return platform_allocate(size, false);
+        void* block = platform_allocate(size, false);
+        u32 count = atomic_load_explicit(&early_block_count, memory_order_relaxed);
+        if (block && count < MEMORY_MAX_EARLY_BLOCKS) {
+            early_blocks[count] = block;
+            atomic_store_explicit(&early_block_count, count + 1U, memory_order_relaxed);
+        }
+        return block;
     }
     if (!lock()) return 0;
     u64 block_size = 0;
@@ -356,7 +381,7 @@ static void* allocate(u64 size, u16 alignment, E_MEMORY_TAG tag) {
 
 void* yallocate_aligned(u64 size, u16 alignment, E_MEMORY_TAG tag) {
     void* block = allocate(size, alignment, tag);
-    if (block) platform_zero_memory(block, size);
+    if (block) memset(block, 0, (size_t)size);
     return block;
 }
 
@@ -367,6 +392,8 @@ void* yreallocate(void* block, u64 old_size, u64 new_size, E_MEMORY_TAG tag) {
 void* yreallocate_aligned(void* block, u64 old_size, u64 new_size, u16 alignment, E_MEMORY_TAG tag) {
     if (!block) return yallocate_aligned(new_size, alignment, tag);
     YASSERT_MSG(new_size, "yreallocate_aligned requires a nonzero size.");
+    YASSERT_MSG(alignment && !(alignment & (alignment - 1)), "The alignment has to be a power of two.");
+    YASSERT_MSG((u32)tag < MEMORY_TAG_MAX_TAGS, "Unknown memory tag.");
     void* new_block = 0;
     if (is_running && !((uintptr_t)block & (alignment - 1)) && lock()) {
         u64 old_block_size, new_block_size;
@@ -374,6 +401,11 @@ void* yreallocate_aligned(void* block, u64 old_size, u64 new_size, u16 alignment
         if (heap_block_info(block, &old_block_size, &old_tag) && old_tag == (u8)tag && heap_resize(block, new_size, &old_block_size, &new_block_size)) {
             new_block = block;
             state.tagged_allocations[tag] += new_block_size - old_block_size;
+            if (new_block_size > old_block_size) {
+                state.new_tagged_allocations[tag] += new_block_size - old_block_size;
+            } else if (old_block_size > new_block_size) {
+                state.new_tagged_deallocations[tag] += old_block_size - new_block_size;
+            }
             count_used(new_block_size, old_block_size);
         }
         ymutex_unlock(&state.mutex);
@@ -391,8 +423,18 @@ void* yreallocate_aligned(void* block, u64 old_size, u64 new_size, u16 alignment
 void yfree(void* block) {
     if (!block) return;
     if (!is_running) {
+        early_block_remove(block);
         platform_free(block, false);
         return;
+    }
+    if (atomic_load_explicit(&early_block_count, memory_order_relaxed)) {
+        if (!lock()) return;
+        b8 was_early = early_block_remove(block);
+        ymutex_unlock(&state.mutex);
+        if (was_early) {
+            platform_free(block, false);
+            return;
+        }
     }
     if (!lock()) return;
     u64 size = 0;
@@ -406,8 +448,7 @@ void yfree(void* block) {
     if (result == HEAP_FREE_TWICE) {
         PRINT_ERROR("yfree: the block at %p is free already.", block);
     } else if (result == HEAP_FREE_NOT_OURS) {
-        // From before the system was up.
-        platform_free(block, false);
+        PRINT_ERROR("yfree: the block at %p does not belong to the memory system.", block);
     }
 }
 
@@ -492,23 +533,32 @@ static const char* get_unit_for_size(u64 size_bytes, f64* out_amount) {
 
 char* get_memory_usage_str(void) {
     if (!is_running) return string_duplicate("");
+    u64 tagged[MEMORY_TAG_MAX_TAGS];
+    u64 added[MEMORY_TAG_MAX_TAGS];
+    u64 removed[MEMORY_TAG_MAX_TAGS];
+    MEMORY_HEAP_STATS stats = {0};
+    if (!lock()) return string_duplicate("");
+    ycopy_memory(tagged, state.tagged_allocations, sizeof(tagged));
+    ycopy_memory(added, state.new_tagged_allocations, sizeof(added));
+    ycopy_memory(removed, state.new_tagged_deallocations, sizeof(removed));
+    yzero_memory(state.new_tagged_allocations, sizeof(state.new_tagged_allocations));
+    yzero_memory(state.new_tagged_deallocations, sizeof(state.new_tagged_deallocations));
+    stats = state.heap_stats;
+    ymutex_unlock(&state.mutex);
+
     char buffer[8000] = "System memory use (tagged):\n";
     u64 offset = strlen(buffer);
     for (u32 i = 0; i < MEMORY_TAG_MAX_TAGS; ++i) {
         f64 amounts[3];
         const char* units[3] = {
-            get_unit_for_size(state.tagged_allocations[i], &amounts[0]),
-            get_unit_for_size(state.new_tagged_allocations[i], &amounts[1]),
-            get_unit_for_size(state.new_tagged_deallocations[i], &amounts[2])};
+            get_unit_for_size(tagged[i], &amounts[0]),
+            get_unit_for_size(added[i], &amounts[1]),
+            get_unit_for_size(removed[i], &amounts[2])};
         offset += snprintf(buffer + offset, sizeof(buffer) - offset, "  %s: %-7.2f %-3s [+ %-7.2f %-3s | - %-7.2f%-3s]\n",
                            memory_tag_strings[i],
                            amounts[0], units[0], amounts[1], units[1], amounts[2], units[2]);
     }
-    yzero_memory(state.new_tagged_allocations, sizeof(state.new_tagged_allocations));
-    yzero_memory(state.new_tagged_deallocations, sizeof(state.new_tagged_deallocations));
 
-    MEMORY_HEAP_STATS stats;
-    ymemory_heap_stats(&stats);
     f64 used, peak, reserved;
     const char* used_unit = get_unit_for_size(stats.used, &used);
     const char* peak_unit = get_unit_for_size(stats.used_peak, &peak);
@@ -519,11 +569,17 @@ char* get_memory_usage_str(void) {
 }
 
 u64 get_memory_alloc_count(void) {
-    return is_running ? state.alloc_count : 0;
+    if (!is_running || !lock()) return 0;
+    u64 count = state.alloc_count;
+    ymutex_unlock(&state.mutex);
+    return count;
 }
 
 u64 ymemory_get_tag_usage(E_MEMORY_TAG tag) {
-    return is_running && (u32)tag < MEMORY_TAG_MAX_TAGS ? state.tagged_allocations[tag] : 0;
+    if (!is_running || (u32)tag >= MEMORY_TAG_MAX_TAGS || !lock()) return 0;
+    u64 usage = state.tagged_allocations[tag];
+    ymutex_unlock(&state.mutex);
+    return usage;
 }
 
 u64 ymemory_get_renderer_usage(void) {

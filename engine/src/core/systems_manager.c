@@ -65,6 +65,8 @@ b8 systems_manager_post_boot_init(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONF
 
 void systems_manager_shutdown(SYSTEMS_MANAGER_STATE* state) {
     shutdown_known_systems(state);
+    linear_allocator_destroy(&state->gpu_systems_allocator);
+    linear_allocator_destroy(&state->systems_allocator);
 }
 
 b8 systems_manager_shutdown_gpu_systems(SYSTEMS_MANAGER_STATE* state) {

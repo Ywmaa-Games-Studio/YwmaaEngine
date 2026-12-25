@@ -2,6 +2,7 @@
 #include "platform/platform.h"
 #include "core/ymemory.h"
 #include "core/logger.h"
+#include <stdint.h>
 
 void linear_allocator_create(u64 total_size, void* memory, LINEAR_ALLOCATOR* out_allocator) {
     if (out_allocator) {
@@ -34,8 +35,8 @@ void linear_allocator_destroy(LINEAR_ALLOCATOR* allocator) {
 void* linear_allocator_allocate(LINEAR_ALLOCATOR* allocator, u64 size) {
     if (allocator && allocator->memory) {
         // Every block starts at a multiple of 8, whatever the sizes before it, so that it can hold pointers.
-        u64 start = (u64)allocator->memory;
-        u64 offset = get_aligned(start + allocator->allocated, 8) - start;
+        uintptr_t start = (uintptr_t)allocator->memory;
+        u64 offset = (u64)(get_aligned((u64)start + allocator->allocated, 8) - (u64)start);
         if (offset + size > allocator->total_size) {
             u64 remaining = offset < allocator->total_size ? allocator->total_size - offset : 0;
             PRINT_ERROR("linear_allocator_allocate - Tried to allocate %lluB, only %lluB remaining.", size, remaining);

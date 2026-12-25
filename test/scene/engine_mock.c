@@ -56,6 +56,10 @@ b8 asset_registry_get(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_INFO* out_inf
     return true;
 }
 
+b8 asset_registry_find(ASSET_REGISTRY* registry, const char* path, const char* key, ASSET_INFO* out_info) {
+    return strcmp(path, "res://models/fox.glb") == 0 && !key[0] && asset_registry_get(registry, MOCK_MODEL, out_info);
+}
+
 b8 resource_name_from_path(const char* type_path, const char* path, char* out_name, u64 size) {
     (void)type_path;
     const char* name = strrchr(path, '/') + 1;

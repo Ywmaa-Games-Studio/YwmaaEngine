@@ -48,6 +48,10 @@ typedef struct SCENE_TREE {
     COMPONENT_ID camera;
     /** @brief A sparse tag for entities whose components changed since the last update. */
     COMPONENT_ID dirty;
+    // For scene_file.c.
+    COMPONENT_ID scene_entity;
+    COMPONENT_ID scene_file;
+    u32 engine_component_count;  // Types up to here are the engine's.
     struct SCENE_TREE_STATE* state;  // For the tree itself.
 } SCENE_TREE;
 

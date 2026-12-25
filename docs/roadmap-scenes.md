@@ -38,10 +38,11 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 | [scene_tree.h](../engine/src/scene/scene_tree.h) | `SCENE_TREE`: a `YWORLD` whose entities have parents and are drawn (parallel `scene_tree_update` across flat chunks & disjoint minimal dirty root subtrees, serialized `RENDER_SCENE` sync). How it is used is at the top of the file |
 | [builtin_components.h](../engine/src/scene/builtin_components.h) | The component types of every scene tree. Their property tables are in `builtin_components.c` |
 | [yreflect.h](../engine/src/core/yreflect.h) | Property tables of C structs, and working with their values. How they are written is at the top of the file |
+| [scene_file.h](../engine/src/scene/scene_file.h) | Loads and saves scenes as `.y_scene` files. The format and how it is used are at the top of the file |
 | [scene_sync.h](../engine/src/scene/scene_sync.h) | How a scene tree is shown in a `RENDER_SCENE`. Only for `scene_tree.c` |
 | [yecs.h](../engine/src/scene/yecs.h) | How a world stores them. Only for the files in `engine/src/scene` and their tests |
 | [render_scene.h](../engine/src/renderer/render_scene.h) | Flat render list with opaque generational handles (`RENDER_INSTANCE_HANDLE`, `RENDER_LIGHT_HANDLE`, `RENDER_SKYBOX_HANDLE`) and `attach_gpu = false` headless support |
-| [simple_scene_loader.c](../engine/src/resources/loaders/simple_scene_loader.c) | Read-only section-based `.y_simple_scene` parser (skybox, directional/point lights, flat mesh list); no entity IDs, hierarchy, or saving. [game_world.c](../testbed_lib/src/game_world.c) of the testbed makes a scene tree out of it |
+| [simple_scene_loader.c](../engine/src/resources/loaders/simple_scene_loader.c) | Read-only section-based `.y_simple_scene` parser (skybox, directional/point lights, flat mesh list); no entity IDs, hierarchy, or saving. Nothing uses it anymore. It can go when `.y_scene` has a sky |
 | `engine/src/math/transform.{h,c}` | Position/rotation/scale local transforms and parent pointer math |
 | [pool_allocator.h](../engine/src/memory/pool_allocator.h) | Paged fixed-size storage with 32-bit generational `POOL_HANDLE`s and bitmask iteration |
 | [yheap.h](../engine/src/memory/yheap.h) | Independent named TLSF heaps (fixed/multi-bank/growable) plugging into containers via `allocator_yheap()` |
@@ -122,26 +123,16 @@ Because Undo/Redo lives in `engine/core` (not only inside `editor_lib`), both th
 
 Each step fits roughly one session.
 
-### 4. `ytext` Scene Serialization (`.y_scene`) & Level Arena Binding
-- **Scope:** Serialize and deserialize `YWORLD` scenes via `core/ytext.{h,c}` using `[ext_resource]`, `[sub_resource]`, `[entity]`, sorted keys, and omitted defaults (zero-line diff on round-trip save). Wire loading to `LEVEL_MEMORY_MANIFEST` ([roadmap-assets.md](roadmap-assets.md)) when available so level scenes load into an exact-sized arena.
-- **Files:** `engine/src/scene/scene_serialize.{h,c}`, tests in `test/src/scene/`.
-- **From step 2:**
-  - The file has the parent and the order of the children. `Hierarchy` itself isn't saved. `scene_tree_next` goes through a scene in the order for the file.
-  - The sky has no component yet. The testbed sets it in the `RENDER_SCENE` itself, together with reading `.y_simple_scene`. Both can go when `.y_scene` has a sky.
-  - A `MeshInstance` with a part of a model shows the whole file, because the renderer still finds models by name.
-- **From step 3:**
-  - Go through `yworld_component_desc(world, id)->properties`, and write those with `YPROP_SERIALIZE` that aren't `yproperty_is_default`. For a struct in a struct, the default is the one inside the outer default.
-  - Look up keys with `ystruct_property_find`, `yproperty_value_find` and `yworld_component_find`: they also know old names. A file with both the old and the new name should take the new one.
-  - Read a component into a copy of the default and give that to `yworld_spawn`.
-  - `ENTITY_HANDLE`s need the entity's ID in the file, `ASSET_ID`s an `@ext`, and `YNAME`s their text (`yname_string`). A list only has its used items.
-  - Tags have no table. Suggestion: save normal ones, but no sparse ones. A component with data but without a table isn't saved; say so once in the log if it isn't one of the engine's, because a game may have forgotten it.
-  - `ytext` writes `-0.0` as `0.0`, and NaN and infinity as 0 with an error. The first is no difference for `yproperty_equals`, the others are.
-- **Watch out:** Preserve unknown component blocks or fields cleanly (warn + keep) when a component from an optional plugin isn't loaded yet, so opening a scene never silently destroys data.
-- **Done when:** Saving and reloading Sponza (or a test scene) produces byte-identical canonical `.y_scene` output, zero steady-state allocations, and O(1) unload via world arena destruction.
-
 ### 5. Inherited Scenes & Nested Instantiation
 - **Scope:** Support `.y_scene` files referencing a base `.y_scene` or imported `.glb`/`.blend`/`.usd` sub-asset by `ASSET_ID` and storing only property overrides and added/removed children. Add runtime instantiation below any entity of a `SCENE_TREE` and revert-to-base helpers.
 - **Files:** `engine/src/scene/scene_inherit.{h,c}`, tests in `test/src/scene/`.
+- **From step 4:**
+  - **Decide first how a scene has a sky.** There is no component for it, and no asset type for six pictures. The testbed sets the sky in code (`scene_load` in `game_world.c`). Afterwards `simple_scene_loader.c`, `simple_scene.c` and `render_scene_load_from_resource` can go.
+  - A scene in another one is saved with everything in it for now. Its first entity has a `SceneFile` component with the file's ID, which is what a reference needs. `ids_write` in `scene_file.c` already makes the IDs of its entities out of their own ones and a number per copy, so overrides can name them by their own IDs.
+  - `[entity]` attributes that aren't known are kept. An `instance = @ext(1)` attribute therefore survives in older versions.
+  - What was kept for a component type isn't applied when the type is registered later, only when the scene is loaded again.
+  - `LEVEL_MEMORY_MANIFEST` doesn't exist yet. A level can already have a heap of its own (`SCENE_TREE_CONFIG.allocator`).
+  - Each load reads the text. Many copies of one scene, such as bullets, need it to be read only once.
 - **Watch out:** Support multi-level inheritance (base `.glb` → `enemy.y_scene` → `boss.y_scene`) with cycle detection and stable local entity IDs so overrides survive base asset edits.
 - **Done when:** Modifying a base scene propagates non-overridden fields to derived scenes and instances while preserving explicit overrides.
 
@@ -157,7 +148,7 @@ Each step fits roughly one session.
 
 - **Quaternions turn as in glTF, OpenXR and Godot** (owner, 2026-12-25): counterclockwise when the axis points at the viewer, and `Quaternion_multiply(a, b)` turns by `b` first. Decided before scene files have rotations in them.
 - **Archetype ECS with bitset/sparse transient tags** (owner, 2026-12-25): chunked SoA archetypes for RTS/sim throughput + `COMP_FLAG_SPARSE_TAG` so high-churn tags (`Selected`, `Dirty`, `Stunned`) never trigger table moves; Godot/Unity-style hierarchy and Editor presets sit on top.
-- **Everything is a scene, as in Godot** (owner, 2026-12-25): a scene is an entity with everything below it, and a `SCENE_TREE` owns the `YWORLD` that runs. Scenes and prefabs are one kind of file, `.y_scene`, with inherited scenes instead of prefabs. The details are settled in step 4.
+- **Everything is a scene, as in Godot** (owner, 2026-12-25): a scene is an entity with everything below it, and a `SCENE_TREE` owns the `YWORLD` that runs. Scenes and prefabs are one kind of file, `.y_scene`, with inherited scenes instead of prefabs. The details are settled in step 5.
 - **Zero-global instantiable `YWORLD`** (owner, 2026-12-25): backed by `ALLOCATOR`/`YHEAP`/`LEVEL_MEMORY_MANIFEST` for multi-world sims, headless robotics/servers, editor previews, and O(1) unload.
 - **Three forms of structural edits** (owner, 2026-12-25): one easy function that waits by itself in a query, and two explicit ones, `_now` and `yworld_cmd_*`.
 - **Component types registered in each world** (owner, 2026-12-25), not in a registry that worlds share.

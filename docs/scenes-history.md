@@ -214,3 +214,39 @@ Completed alongside Step 1 of [roadmap-threading.md](roadmap-threading.md) ([thr
 - **Fixed on the way:** `string_to_transform` left the scale at 0 for a transform with angles.
 
 **Checked:** a test compares quaternions with the `Matrice4_euler_*` functions, also multiplied, in `transform_rotate` and read from text. All tests pass, and the picture tests show the same in all five modes. **Not tried:** a headset.
+
+## Step 4: scenes as files (2026-12-25)
+
+[scene_file.h](../engine/src/scene/scene_file.h) loads and saves an entity with everything below it as a `.y_scene` file. The format is at the top of that file. The testbed's three scenes are `.y_scene` files now.
+
+**Small diffs in source control**
+- Saving a scene that nobody changed gives the same bytes. The file isn't touched then.
+- Entities have an ID of up to 8 hexadecimal digits. New ones are random, so two people who add something don't get the same one. IDs that somebody writes by hand can be any text, and become numbers when the scene is saved.
+- Assets keep their number in `[ext_resource]`, and new ones get the next. Unused ones go. If the asset was moved, its path is updated.
+- Only what isn't at its default is written.
+
+**Nothing is lost by opening a scene**
+- Components, fields and values that aren't understood stay with the entity as text, and are saved again. So do attributes of `[entity]`, sections and values of the file. The log tells about each kind once.
+- The assets and entities they refer to get the right numbers and IDs, also when the entity is saved in another scene.
+- If a field gets a new value, that one counts. If the component is removed, its unknown fields go too.
+- **Not kept:** unknown fields of structs in an array or list, and what is too long for a text or list. The log says so.
+
+**Mistakes in a file**, such as those of a merge, don't lose entities: one with a wrong parent goes below the scene's first one, and one with the ID of another gets a new one.
+
+**The same scene several times in another one:** the entities get other IDs in the outer file, made of their own ID and a number that each copy has. Removing one copy doesn't change the others. Until step 5 the outer file has all of their content.
+
+**Not saved:** sparse tags, entities outside of the scene that something refers to, and components with data but without properties. The log tells about the last two.
+
+**Memory:** what is kept is in the world's memory. A level in its own `YHEAP` goes with `yheap_destroy` alone. Running a loaded scene allocates nothing.
+
+### Numbers
+
+`zig build scene-benchmark`: 100,000 entities with name, `Transform` and mesh, in groups of 10, as 13.7 MiB of text. Writing takes 500 ms, reading 303 ms, so 5.0 and 3.0 µs per entity. The computer had other work at the time.
+
+### Checked
+
+- 11 tests in [scene_file_tests.c](../test/src/scene/scene_file_tests.c) and [scene_sync_tests.c](../test/scene/scene_sync_tests.c), also as a 32-bit program and with the heap's checks: every property type, unknown data, broken files, every single allocation of the world failing once, and the testbed's scenes byte for byte.
+- 35 errors put into the code on purpose. The tests find 32. The other three change nothing that can be seen.
+- The picture tests show the same as before with the new files. Builds for Windows, the web and Android.
+- **Found by a test:** IDs of copies depended on how many there were. That is why each has a number.
+- **Not tried:** loading or saving on Windows, on a phone or in a browser.

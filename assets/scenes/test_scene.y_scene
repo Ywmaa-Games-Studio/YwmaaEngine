@@ -1,0 +1,43 @@
+!version = 1
+id = "66e50557-0293-4d4e-8fbd-29f24138c355"
+description = "A simple test scene. The testbed adds the sky."
+
+[ext_resource]
+1 = { id = "45ce9d74-f60f-4c84-9f62-e366dfcaaf02", path = "res://models/sponza.obj" }
+2 = { id = "c39fb69f-bf4a-453e-863f-373354ccbb04", path = "res://models/falcon.obj" }
+3 = { id = "fd19f959-eaee-4323-a131-27758021b3de", path = "res://models/FlightHelmet.gltf" }
+4 = { id = "a7f3b607-a8d4-4bce-8f93-ac85c639e699", path = "res://models/Duck.glb" }
+
+[entity id="1" name="test_scene"]
+
+[entity id="2" name="sun" parent="1"]
+DirectionalLight = { color = [0.4, 0.4, 0.2, 1.0] }
+Transform = { rotation = [-0.3250576, 0.3250576, 0.0, 0.88807386] }
+
+[entity id="3" name="point_light_0" parent="1"]
+PointLight = { color = [1.0, 0.0, 0.0, 1.0] }
+Transform = { position = [-5.5, 0.0, -5.5] }
+
+[entity id="4" name="point_light_1" parent="1"]
+PointLight = { color = [0.0, 1.0, 0.0, 1.0] }
+Transform = { position = [5.5, 0.0, -5.5] }
+
+[entity id="5" name="point_light_2" parent="1"]
+PointLight = { color = [0.0, 0.0, 1.0, 1.0] }
+Transform = { position = [-5.5, 0.0, 5.5] }
+
+[entity id="6" name="sponza" parent="1"]
+MeshInstance = { mesh = @ext(1) }
+Transform = { position = [15.0, 0.0, 1.0], scale = [0.05, 0.05, 0.05] }
+
+[entity id="7" name="falcon" parent="1"]
+MeshInstance = { mesh = @ext(2) }
+Transform = { position = [25.0, 0.0, 1.0] }
+
+[entity id="8" name="FlightHelmet" parent="1"]
+MeshInstance = { mesh = @ext(3) }
+Transform = { position = [0.0, 5.0, 0.0], scale = [10.0, 10.0, 10.0] }
+
+[entity id="9" name="Duck" parent="1"]
+MeshInstance = { mesh = @ext(4) }
+Transform = { position = [0.0, 15.0, 0.0], scale = [0.025, 0.025, 0.025] }

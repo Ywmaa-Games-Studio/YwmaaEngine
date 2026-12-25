@@ -7,6 +7,7 @@
 
 #include <core/ymemory.h>
 #include <core/yname.h>
+#include <scene/scene_file.h>
 #include <scene/scene_tree.h>
 #include <systems/job_system.h>
 #include <string.h>
@@ -273,7 +274,23 @@ static u8 parallel_sync_parity(void) {
     return true;
 }
 
+// Files know assets by their ID. The path is where they were, and enough if somebody wrote only that.
+static u8 assets_in_files(void) {
+    static const char* text = "!version = 1\n[ext_resource]\n1 = { id = \"00000000-0000-0001-0000-000000000001\", path = \"res://old/place.glb\" }\n2 = { path = \"res://models/fox.glb\" }\n"
+        "[entity id=\"1\"]\nMeshInstance = { mesh = @ext(1) }\n[entity id=\"2\" parent=\"1\"]\nMeshInstance = { mesh = @ext(2) }\n";
+    SCENE_TREE* tree = scene_tree_create(0);
+    const ENTITY_HANDLE root = scene_file_read(tree, text, strlen(text), "test", ENTITY_HANDLE_INVALID);
+    const MESH_INSTANCE_COMP* mesh = yworld_get(tree->world, scene_tree_next(tree, root, root), tree->mesh_instance);
+    expect_to_be_true(asset_id_equal(mesh->mesh, MOCK_MODEL));
+    char* written = scene_file_write(tree, root, 0);
+    expect_to_be_true(strstr(written, "\n1 = { id = \"00000000-0000-0001-0000-000000000001\", path = \"res://models/fox.glb\" }\n") && !strstr(written, "\n2 = {") && !strstr(written, "@ext(2)"));
+    yfree(written);
+    scene_tree_destroy(tree);
+    return true;
+}
+
 void scene_sync_register_tests(void) {
+    test_manager_register_test(assets_in_files, "Scene files: assets that were moved, or have only a path");
     test_manager_register_test(meshes, "Scene sync: meshes, and no calls for what didn't change");
     test_manager_register_test(meshes_that_fail, "Scene sync: meshes that can't be shown");
     test_manager_register_test(lights, "Scene sync: lights");

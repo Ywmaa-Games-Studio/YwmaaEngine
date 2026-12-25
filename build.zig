@@ -1569,6 +1569,10 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
         "scene/builtin_components.c",
         "scene/scene_tree.c",
         "scene/scene_sync.c",
+        "scene/scene_file.c",
+        "core/ytext.c",
+        "io/filesystem.c",
+        "io/vfs.c",
         "systems/job_system.c",
         "core/ythread_park.c",
         "data_structures/ring_queue.c",
@@ -1591,7 +1595,7 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
     program.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/scene/{s}", .{main})), .flags = flags });
     program.root_module.addCSourceFile(.{ .file = b.path("test/scene/engine_mock.c"), .flags = flags });
     if (std.mem.eql(u8, main, "main.c")) {
-        for ([_][]const u8{ "test/src/core/yreflect_tests.c", "test/src/scene/yworld_tests.c", "test/src/scene/yworld_jobs_tests.c", "test/src/scene/property_tests.c", "test/src/scene/scene_tree_tests.c", "test/scene/scene_sync_tests.c", "test/scene/reload_tests.c" }) |path| {
+        for ([_][]const u8{ "test/src/core/yreflect_tests.c", "test/src/scene/yworld_tests.c", "test/src/scene/yworld_jobs_tests.c", "test/src/scene/property_tests.c", "test/src/scene/scene_tree_tests.c", "test/src/scene/scene_file_tests.c", "test/scene/scene_sync_tests.c", "test/scene/reload_tests.c" }) |path| {
             program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
         }
     }

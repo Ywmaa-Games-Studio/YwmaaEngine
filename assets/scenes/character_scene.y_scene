@@ -1,0 +1,9 @@
+!version = 1
+id = "ea254338-08d0-445e-a744-99265cda16ad"
+description = "Only a bright sun, for clear shadows. The testbed adds the sky and the characters of --characters=<N>."
+
+[entity id="1" name="character_scene"]
+
+[entity id="2" name="sun" parent="1"]
+DirectionalLight = { color = [3.0, 2.8, 2.4, 1.0] }
+Transform = { rotation = [-0.47758007, 0.2686388, 0.0, 0.8365109] }

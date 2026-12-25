@@ -6,6 +6,7 @@
 #include <core/ymemory.h>
 #include <memory/yheap.h>
 #include <platform/platform.h>
+#include <scene/scene_file.h>
 #include <scene/scene_tree.h>
 #include <scene/yworld_internal.h>
 #include <scene/yworld_jobs.h>
@@ -115,6 +116,41 @@ static const char* moved_names[MOVED_COUNT] = {"all", "1%", "none"};
 static f64 median_of(f64* values) {
     qsort(values, ROUNDS, sizeof(f64), compare);
     return values[ROUNDS / 2];
+}
+
+// 100,000 entities in groups of 10, each with a name, a Transform and a mesh.
+static void scene_file_measure(void) {
+    const u32 rounds = 5;
+    f64 written[5], read[5];
+    u64 length = 0;
+    SCENE_TREE* tree = scene_tree_create(0);
+    const ENTITY_HANDLE root = yworld_spawn(tree->world, 0, 0);
+    ENTITY_HANDLE group = root;
+    for (u32 i = 0; i < COUNT; ++i) {
+        TRANSFORM_COMP place = TRANSFORM_COMP_DEFAULT;
+        place.position = (Vector3){{{(f32)i * 0.37f, 1.0f, (f32)i * -0.11f}}};
+        const ENTITY_HANDLE entity = yworld_spawn(tree->world, (COMPONENT_VALUE[]){
+            {tree->transform, &place}, {tree->name, &(NAME_COMP){yname_create("house")}}, {tree->mesh_instance, &(MESH_INSTANCE_COMP){.mesh = {i % 200 + 1, 7}}}}, 3);
+        scene_tree_parent_set(tree, entity, i % 10 ? group : root);
+        if (i % 10 == 0) group = entity;
+    }
+    yfree(scene_file_write(tree, root, 0));  // Makes the IDs.
+    for (u32 round = 0; round < rounds; ++round) {
+        f64 start = now();
+        char* text = scene_file_write(tree, root, &length);
+        written[round] = now() - start;
+        SCENE_TREE* other = scene_tree_create(0);
+        start = now();
+        if (!entity_handle_is_valid(scene_file_read(other, text, length, "benchmark", ENTITY_HANDLE_INVALID))) printf("The scene could not be read.\n");
+        read[round] = now() - start;
+        scene_tree_destroy(other);
+        yfree(text);
+    }
+    scene_tree_destroy(tree);
+    qsort(written, rounds, sizeof(f64), compare);
+    qsort(read, rounds, sizeof(f64), compare);
+    printf("\nA scene as text, %.1f MiB: write %.1f ms (%.0f ns per entity), read %.1f ms (%.0f ns per entity)\n", (f64)length / (1024 * 1024),
+        written[rounds / 2] / 1e6, written[rounds / 2] / COUNT, read[rounds / 2] / 1e6, read[rounds / 2] / COUNT);
 }
 
 static void moved_mark(SCENE_TREE* tree, MOVED moved) {
@@ -483,6 +519,7 @@ int main(void) {
         if (scene->instance_count || scene->errors) printf("Something stayed in the RENDER_SCENE.\n");
         mock_render_scene_destroy(scene);
     }
+    scene_file_measure();
     bench_parallel_scaling();
     yname_system_shutdown();
     memory_system_shutdown(0);

@@ -7,10 +7,9 @@
 #include <core/engine.h>
 #include <core/logger.h>
 #include <core/ystring.h>
-#include <data_structures/darray.h>
 #include <math/transform.h>
 #include <math/ymath.h>
-#include <resources/resource_types.h>
+#include <scene/scene_file.h>
 #include <systems/job_system.h>
 #include <systems/resource_system.h>
 
@@ -57,48 +56,34 @@ static TRANSFORM_COMP place_make(Vector3 position, Vector3 scale) {
 
 // ---- Loading ----
 
-// Makes a tree out of a .y_simple_scene file. The sky isn't an entity yet.
+// Below the scene's first entity.
+static ENTITY_HANDLE entity_find(const SCENE_TREE* tree, ENTITY_HANDLE scene, const char* name) {
+    for (ENTITY_HANDLE entity = scene; entity_handle_is_valid(entity); entity = scene_tree_next(tree, scene, entity)) {
+        const NAME_COMP* known = yworld_get(tree->world, entity, tree->name);
+        if (known && known->name == yname_hash(name)) return entity;
+    }
+    return ENTITY_HANDLE_INVALID;
+}
+
+// Makes a tree out of a .y_scene file. The sky isn't an entity yet.
 static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
     GAME_WORLD* world = &state->world;
     game_world_destroy(state);
 
-    RESOURCE resource = {0};
-    if (!resource_system_load(scene_name, RESOURCE_TYPE_SIMPLE_SCENE, 0, &resource)) {
-        PRINT_ERROR("Failed to load the scene '%s', check above logs.", scene_name);
-        return false;
-    }
     world->tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = state->scene, .camera = state->world_camera});
-    if (!world->tree) {
-        resource_system_unload(&resource);
+    if (!world->tree) return false;
+    char path[256];
+    string_format(path, "res://scenes/%s.y_scene", scene_name);
+    const ENTITY_HANDLE scene = scene_file_load(world->tree, path, ENTITY_HANDLE_INVALID);
+    if (!entity_handle_is_valid(scene)) {
+        scene_tree_destroy(world->tree);
+        world->tree = 0;
         return false;
     }
-    SCENE_TREE* tree = world->tree;
-    const SIMPLE_SCENE_CONFIG* config = resource.data;
-    if (config->skybox_config.name && config->skybox_config.cubemap_name) {
-        render_scene_skybox_set(state->scene, config->skybox_config.name, config->skybox_config.cubemap_name);
-    }
-    if (config->directional_light_config.name) {
-        const Vector4 direction = config->directional_light_config.direction;
-        TRANSFORM_COMP place = TRANSFORM_COMP_DEFAULT;
-        place.rotation = Quaternion_from_direction((Vector3){{{direction.x, direction.y, direction.z}}});
-        world->sun = yworld_spawn(tree->world, (COMPONENT_VALUE[]){
-            {tree->name, &(NAME_COMP){yname_create(config->directional_light_config.name)}},
-            {tree->transform, &place},
-            {tree->directional_light, &(DIRECTIONAL_LIGHT_COMP){config->directional_light_config.color}}}, 3);
-    }
-    for (u32 i = 0; i < darray_length(config->point_lights); ++i) {
-        const POINT_LIGHT_SIMPLE_SCENE_CONFIG* light = &config->point_lights[i];
-        const ENTITY_HANDLE entity = point_light_spawn(tree, light->name, (Vector3){{{light->position.x, light->position.y, light->position.z}}},
-            (POINT_LIGHT_COMP){.color = light->color, .range = light->range, .falloff_constant = light->constant_f, .falloff_linear = light->linear, .falloff_quadratic = light->quadratic});
-        if (light->name && strings_equal(light->name, "point_light_1")) world->point_light_1 = entity;
-    }
-    for (u32 i = 0; i < darray_length(config->meshes); ++i) {
-        const MESH_SIMPLE_SCENE_CONFIG* mesh = &config->meshes[i];
-        const ENTITY_HANDLE entity = mesh_spawn(tree, mesh->name, model_find(mesh->resource_name),
-            (TRANSFORM_COMP){.position = mesh->transform.position, .rotation = mesh->transform.rotation, .scale = mesh->transform.scale});
-        if (i == 0) world->first_mesh = entity;
-    }
-    resource_system_unload(&resource);
+    render_scene_skybox_set(state->scene, "skybox_01", "skybox");
+    world->sun = entity_find(world->tree, scene, "sun");
+    world->point_light_1 = entity_find(world->tree, scene, "point_light_1");
+    world->first_mesh = entity_find(world->tree, scene, "sponza");
     return true;
 }
 

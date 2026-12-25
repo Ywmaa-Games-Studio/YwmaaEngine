@@ -1,0 +1,9 @@
+!version = 1
+id = "1df5819e-8671-4e68-b649-28f398a0caa7"
+description = "Only a sun. The testbed adds the sky and the boxes of --meshes=<N>."
+
+[entity id="1" name="box_scene"]
+
+[entity id="2" name="sun" parent="1"]
+DirectionalLight = { color = [0.4, 0.4, 0.2, 1.0] }
+Transform = { rotation = [-0.3250576, 0.3250576, 0.0, 0.88807386] }

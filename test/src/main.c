@@ -38,6 +38,7 @@
 #include "ui/ui_theme_tests.h"
 #include "ui/ui_dock_window_tests.h"
 #include "scene/property_tests.h"
+#include "scene/scene_file_tests.h"
 #include "scene/scene_tree_tests.h"
 #include "scene/yworld_jobs_tests.h"
 #include "scene/yworld_tests.h"
@@ -116,6 +117,7 @@ int main() {
     yworld_register_tests();
     yworld_jobs_register_tests();
     scene_tree_register_tests();
+    scene_file_register_tests();
     render_graph_register_tests();
     shadow_map_register_tests();
     ibl_baker_register_tests();

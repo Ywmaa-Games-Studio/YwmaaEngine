@@ -985,6 +985,7 @@ pub fn build(b: *std.Build) !void {
             ui_tests.root_module.addCSourceFile(.{ .file = ui_test_font, .flags = ui_test_flags });
             unit_tests.root_module.addCSourceFile(.{ .file = ui_test_font, .flags = testbed_flags.items });
             try addUiPaintTest(b, io, test_ui_step, target, ui_test_font);
+            try addUiPicturesTest(b, io, test_ui_step, target);
             if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
                 try addUiPaintTest(b, io, test_ui_step, b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl }), ui_test_font);
             }
@@ -1142,6 +1143,35 @@ fn addUiPaintTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target:
     const run = b.addRunArtifact(paint_test);
     run.addFileArg(b.path("assets/fonts/NotoSansArabic-Regular.ttf"));
     test_step.dependOn(&run.step);
+}
+
+/// The UI's screens against saved pictures, drawn without a GPU: test/ui_pictures/main.zig. The tests only compare;
+/// `zig build ui-pictures -- --update` saves them.
+fn addUiPicturesTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !void {
+    const pictures = b.addExecutable(.{
+        .name = "ui_pictures",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/ui_pictures/main.zig"),
+            .target = target,
+            .optimize = .ReleaseSafe,
+            .link_libc = true,
+        }),
+    });
+    for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "ywmaa_ui/standalone" }) |path| pictures.root_module.addIncludePath(b.path(path));
+    pictures.root_module.addCSourceFile(.{ .file = b.path("test/ui_pictures/screens.c"), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror", "-Wno-missing-braces" } });
+    pictures.root_module.addCSourceFile(.{ .file = b.path("test/pictures/stb_image.c") });
+    pictures.root_module.linkLibrary(try addUiLibrary(b, io, .static, target, .ReleaseSafe, &.{"-DYEXPORT"}, null));
+    const pictures_step = b.step("ui-pictures", "Compare the UI's screens with saved pictures, or save them: -- --update [names]");
+    for ([_]*std.Build.Step{ test_step, pictures_step }) |step| {
+        const run = b.addRunArtifact(pictures);
+        run.addFileArg(b.path("assets/fonts/NotoSansArabic-Regular.ttf"));
+        run.addFileArg(b.path("assets/fonts/Lucide.ttf"));
+        run.addDirectoryArg(b.path("test/ui_pictures/saved"));
+        run.addDirectoryArg(b.graph.path(.install_prefix, "ui-pictures"));
+        if (step == pictures_step) run.addPassthruArgs();
+        run.has_side_effects = true; // the saved pictures may have changed, and it writes what differs
+        step.dependOn(&run.step);
+    }
 }
 
 /// Adds every .c file under `dir_path`.

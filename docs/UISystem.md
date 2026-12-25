@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, is done except for the board (14.5), which is postponed. M15 is next.** Section 10 has the remaining steps.
+Status (2026-12-25): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, is done except for the board (14.5), which is postponed. M15 is in progress.** Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -65,6 +65,7 @@ This UI is the library `ywmaa_ui`. Its files are in `ywmaa_ui/src/ui/`, and are 
 | Drawing any UI's geometry, on the screen or to a picture | `engine/src/renderer/render_ui_draw.{h,c}` |
 | Dear ImGui plugin | `imgui_ui/` |
 | Unit tests | `test/src/ui/` |
+| Picture tests: the screens; comparing them | `test/ui_pictures/screens.c`; `main.zig` |
 
 ## 3. Architecture
 
@@ -751,11 +752,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **Files:** new `ui_inspector.{h,c}`, a key in the testbed.
 - **Done when:** it works on the testbed's own windows and on a panel, and costs nothing while closed.
 
-#### 15.6 Screenshot tests
-- **Scope:** current tests cover logic, not pixels. Draw a set of screens without a window and compare them with stored pictures, with a small tolerance.
-- **Files:** `test/`, `build.zig`; the software painter (14.4) makes it independent of the GPU.
-- **Done when:** a deliberately changed colour or corner fails the test and shows the difference as a picture.
-
 #### 15.7 Several OS windows
 - **Scope:** a floating tool window becomes a window of the system. This is the UI's part (4) of [Several windows](roadmap-engine.md#several-windows), which needs the platform layer, renderers and input first.
 - **Files:** `ui_host.{h,c}`, `ui_host_system.c`, `ui_dock.c`.
@@ -801,6 +797,7 @@ Run these inside `nix-shell`. `-Dui=ywmaa,imgui` builds both UIs, `-Dui=none` no
 ```sh
 zig build test -Dui=ywmaa,imgui      # also the UI's tests without the engine
 zig build test-ui                    # only those, which is much faster
+zig build ui-pictures                # only the picture tests, which are part of both above
 zig build ui-window                  # a panel without a GPU, runs until it is closed
 zig build test install -Dui=none
 zig build -Daccessibility=false
@@ -809,6 +806,17 @@ zig build -Dui=ywmaa,imgui -Dtarget=x86_64-windows -Doptimize=ReleaseFast
 zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # true: for headsets
 ./testbed --renderer=VULKAN|WEBGPU [--vulkan-legacy] --ui=ywmaa,imgui [--stress-rebuild=50]
 ```
+
+**Picture tests:** `test/ui_pictures` draws 19 screens with the software painter, without a GPU or a window, and compares them with `test/ui_pictures/saved`. A screen fails if more than 4 of its pixels differ by more than 2 of 255 in a colour.
+- **If one fails:** `zig-out/ui-pictures/<name>-difference.png` has the saved picture, the new one, and what differs in red.
+- **After a wanted change:** look at those pictures, then save the new ones and commit them. The tests themselves never save anything.
+
+  ```sh
+  zig build ui-pictures -- --update              # all that changed
+  zig build ui-pictures -- --update menu text    # only these
+  ```
+- **A new widget or look** gets a screen in `screens.c`: a function that builds it, if needed one that points, clicks and types, and a line in the list. Everything it changes belongs in `STATE`. Each screen is drawn twice in different orders and has to look the same.
+- **Not covered:** the GPU. The painter doesn't run `uibox_shader.wgsl`, so blending, uploads and the shader itself still need a look at the testbed on Vulkan and WebGPU. `paint.c` compares the painter with a copy of the shader's formulas, so change that copy with the shader. `zig build pictures` draws the scene with the UI off. HTML isn't covered either.
 
 In the testbed, R rebuilds the renderer and B swaps it. Do both with the changed UI visible.
 
@@ -853,6 +861,8 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 10. **Fonts inside a program: decided (2026-12-25).** One packed picture per font and size, 4 bits per pixel unless asked otherwise, characters from sets, ranges and texts, a tool in C that uses the UI itself, and `stb_truetype` left out by the linker, not by an option.
 
 11. **Drawing without a GPU: decided (2026-12-25).** Quads from `ui_draw_build`, packed into a short list; changes found by comparing hashes, with one optional call for what the UI can't know; whole numbers for all effects; RGB565 in both byte orders, RGBA and 8-bit grey, with black and white made from grey; the display through `send` and `wait`.
+
+12. **Picture tests: decided (2026-12-25).** PNGs in the repository, renewed with `--update`; nearly exact, because the painter gives the same pixels everywhere; small screens built in the test instead of the testbed's windows; part of `zig build test-ui`. `zig build pictures` stays the renderer's and has no UI.
 
 Separate from this work: web builds request 1.5 GB of initial memory, which is likely to fail on many phones. It's worth lowering before promoting web tools.
 

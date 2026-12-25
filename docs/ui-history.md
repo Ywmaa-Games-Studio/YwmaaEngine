@@ -148,6 +148,12 @@ Checked on a Quest 3S, by the owner:
   - **Headless Brave** sends no `contextmenu` for a held finger, so the check sends that event itself.
   - Unit tests: `ui_haptic_*` and `ui_html_dock` in `ui_widget_tests.c`, `ywmaa_ui_vibrates` in `ui_gui_tests.c`.
   - **Later, ticks for steps:** a finger feels each step of a number field and of the new `ui_slider_steps`, at most one per frame. `UI_PLUGIN_API_VERSION` is 10, for `UI_HAPTIC_TICK`. Checked in headless Brave: 9 for 9 steps of a slider, 8 for 8 of a number, none for the mouse, keys, smooth sliders and at an end. Not tried on a phone.
+- [x] **15.6 Picture tests:** 19 screens drawn without a GPU and compared with saved pictures, as part of `zig build test-ui`. How it works: UISystem.md, "Building and checking".
+  - **Decided by the owner:** PNGs in the repository, almost no tolerance, small screens of their own, and `zig build pictures` stays without a UI.
+  - **Screens:** settings in English and Arabic; all controls in the dark and the light theme and at twice the size; hover, press and focus; text with a selection; dropdown, menu, window with toasts, modal; table and tree, docking, colour picker, node graph; boxes with borders, gradients and shadows; lines, icons, images and large text.
+  - **Checked with deliberate changes:** the button's green 0.25 -> 0.27 (5 of 255) fails 13 screens, corners of 5 instead of 6 units fail 16, each with a picture of the difference. A missing saved picture fails, and so does one that belongs to no screen.
+  - **The same pixels** come out when built for this processor and for a plain x86_64. Other systems and processors weren't tried.
+  - **Cost:** 0.2 s to run, and 288 KB in the repository. No new dependency: `stb_image` reads the PNGs, and Zig's library compresses them.
 
 ### M13: Layout and style — **Done** (2026-12-24)
 - [x] **13.1 Wrapping rows:** `UI_LAYOUT.wrap` and `line_gap`, right-to-left too. How it works: UISystem.md, section 4. The testbed's Widgets window uses it for its button rows.

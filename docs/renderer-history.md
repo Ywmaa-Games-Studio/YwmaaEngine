@@ -816,3 +816,16 @@ Rebuilding or swapping the renderer baked the light of the same sky again, and r
 - **PC:** 0.65 s less for each rebuild or swap (2.5 s in a Debug build). The first start takes as long as before.
 - **Quest:** baking took about 13 of 34 s there in a Debug build. Not measured again, because it was locked.
 - **Checked:** the log says once that it bakes, over two rebuilds and two swaps, and the pictures are the same.
+
+### Positions-only vertices for shadows: measured, not built
+
+The shadow pass reads 60-byte vertices and needs only the 12 bytes of the position. A throwaway build gave it a buffer with nothing but the positions. Sponza with `--moving-object`, multi-draw, 2 cascades per frame, average GPU time of the shadows in ms:
+
+| | 60-byte vertices | Positions only |
+| --- | ---: | ---: |
+| PC (RTX 3070 Laptop) | 0.21, 0.21 | 0.21, 0.21 |
+| Phone (Mali-G610) | 5.6, 5.9, 6.1, 6.0 | 5.5, 5.4, 5.2 |
+
+- **Not worth it:** 0.5 ms of a 28.5 ms frame on the phone, and only while something moves. It would take 24 MB more memory, and every way of drawing shadows and of bending skinned meshes would have to keep the second buffer up to date.
+- **Fewer triangles** in distant cascades would save more (simpler meshes in the [roadmap](roadmap-renderer.md)).
+- Not measured on the Quest, which was locked.

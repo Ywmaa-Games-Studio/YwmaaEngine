@@ -1,7 +1,11 @@
 #include "ibl_baker.h"
 
+#include "core/logger.h"
 #include "core/ymemory.h"
+#include "core/ystring.h"
 #include "math/ymath.h"
+#include "platform/platform.h"
+#include "systems/resource_system.h"
 
 #include <math.h>
 
@@ -341,4 +345,55 @@ b8 ibl_bake_cubemaps_from_faces(
 
     yfree(env_rgb);
     return true;
+}
+
+const u8* ibl_brdf_lut_get(void) {
+    static u8 pixels[IBL_BRDF_LUT_SIZE * IBL_BRDF_LUT_SIZE * 4];
+    static b8 baked = false;
+    if (!baked) {
+        f64 start = platform_get_absolute_time();
+        ibl_bake_brdf_lut(IBL_BRDF_LUT_SIZE, 64, pixels);
+        baked = true;
+        PRINT_INFO("IBL BRDF integration LUT baked (%ux%u) in %.1f ms.", IBL_BRDF_LUT_SIZE, IBL_BRDF_LUT_SIZE, (platform_get_absolute_time() - start) * 1000.0);
+    }
+    return pixels;
+}
+
+static b8 sky_light_bake(const char* cubemap_name, IBL_SKY_LIGHT* out_light) {
+    const char* suffixes[6] = {"r", "l", "u", "d", "f", "b"};
+    RESOURCE faces[6];
+    yzero_memory(faces, sizeof(faces));
+    const u8* face_pixels[6] = {0};
+    const IMAGE_RESOURCE_DATA* first = 0;
+    b8 ok = true;
+    for (u32 f = 0; f < 6 && ok; ++f) {
+        char face_name[TEXTURE_NAME_MAX_LENGTH];
+        string_format(face_name, "%s_%s", cubemap_name, suffixes[f]);
+        IMAGE_RESOURCE_PARAMS params = {.flip_y = false};
+        ok = resource_system_load(face_name, RESOURCE_TYPE_IMAGE, &params, &faces[f]) && faces[f].data;
+        if (!ok) break;
+        const IMAGE_RESOURCE_DATA* image = (const IMAGE_RESOURCE_DATA*)faces[f].data;
+        if (!first) first = image;
+        ok = image->width == first->width && image->height == first->height && image->channel_count == first->channel_count;
+        face_pixels[f] = image->pixels;
+    }
+    ok = ok && ibl_bake_cubemaps_from_faces(face_pixels, first->width, first->height, first->channel_count, IBL_IRRADIANCE_SIZE, IBL_PREFILTER_SIZE, 0.45f, out_light->irradiance, out_light->prefilter);
+    for (u32 f = 0; f < 6; ++f) {
+        if (faces[f].data) resource_system_unload(&faces[f]);
+    }
+    return ok;
+}
+
+const IBL_SKY_LIGHT* ibl_sky_light_get(const char* cubemap_name) {
+    static IBL_SKY_LIGHT kept;
+    if (!cubemap_name || !cubemap_name[0]) return 0;
+    if (strings_equal(kept.cubemap_name, cubemap_name)) return &kept;
+
+    f64 start = platform_get_absolute_time();
+    kept.cubemap_name[0] = 0;
+    if (!sky_light_bake(cubemap_name, &kept)) return 0;
+    string_ncopy(kept.cubemap_name, cubemap_name, TEXTURE_NAME_MAX_LENGTH);
+    PRINT_INFO("IBL cubemaps baked for skybox '%s' (irradiance %ux%u, prefilter %ux%u) in %.1f ms.", cubemap_name, IBL_IRRADIANCE_SIZE, IBL_IRRADIANCE_SIZE,
+               IBL_PREFILTER_SIZE, IBL_PREFILTER_SIZE, (platform_get_absolute_time() - start) * 1000.0);
+    return &kept;
 }

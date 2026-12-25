@@ -808,3 +808,11 @@ Sponza with its 3 lights, and with `--lights=13` and `253` added (range 8), fram
 - **On the phone,** cells that follow the lights' round shape save 0.6 ms with 256 lights compared to boxes. Reading only a light's position before leaving it out helps too.
 - **Sponza's 3 lights alone take 5.4 ms on the phone.** They have no range and reach through the whole building.
 - **Not measured on the Quest,** which was locked.
+
+### The sky's baked light is kept
+
+Rebuilding or swapping the renderer baked the light of the same sky again, and read its six images a second time for that. Now `ibl_baker.c` keeps the pixels of the last sky and of the BRDF table, 47 KB together, and only uploads them again. If a sky's images change while the program runs, their light is only baked again after a restart, or after another sky.
+
+- **PC:** 0.65 s less for each rebuild or swap (2.5 s in a Debug build). The first start takes as long as before.
+- **Quest:** baking took about 13 of 34 s there in a Debug build. Not measured again, because it was locked.
+- **Checked:** the log says once that it bakes, over two rebuilds and two swaps, and the pictures are the same.

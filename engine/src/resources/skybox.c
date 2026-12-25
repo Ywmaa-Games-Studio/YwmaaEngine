@@ -6,7 +6,6 @@
 #include "renderer/renderer_frontend.h"
 #include "renderer/ibl_baker.h"
 #include "systems/geometry_system.h"
-#include "systems/resource_system.h"
 #include "systems/shader_system.h"
 #include "systems/texture_system.h"
 
@@ -40,6 +39,23 @@ b8 skybox_init(Skybox* sb) {
     return true;
 }
 
+static void light_cubemap_create(TEXTURE* texture, TEXTURE_MAP* map, u32 id, const char* name, u32 size, const u8* pixels) {
+    yzero_memory(texture, sizeof(TEXTURE));
+    texture->id = id;
+    texture->type = TEXTURE_TYPE_CUBE;
+    texture->width = texture->height = size;
+    texture->channel_count = 4;
+    texture->generation = 1;
+    string_ncopy(texture->name, name, TEXTURE_NAME_MAX_LENGTH);
+    renderer_texture_create(pixels, texture);
+
+    yzero_memory(map, sizeof(TEXTURE_MAP));
+    map->filter_magnify = map->filter_minify = TEXTURE_FILTER_MODE_LINEAR;
+    map->repeat_u = map->repeat_v = map->repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+    map->use = TEXTURE_USE_MAP_CUBEMAP;
+    map->texture = texture;
+}
+
 b8 skybox_load(Skybox* sb) {
     if (!sb) {
         PRINT_ERROR("skybox_load requires a valid pointer to sb!");
@@ -52,99 +68,21 @@ b8 skybox_load(Skybox* sb) {
         return false;
     }
 
-    //START Bake irradiance and prefiltered specular cubemaps for split-sum IBL.
     sb->ibl_baked = false;
-    if (sb->config.cubemap_name && sb->config.cubemap_name[0] != 0) {
-        const char* suffixes[6] = {"r", "l", "u", "d", "f", "b"};
-        RESOURCE face_res[6];
-        yzero_memory(face_res, sizeof(face_res));
-        const u8* face_ptrs[6] = {0};
-        b8 faces_ok = true;
-        u32 src_w = 0, src_h = 0;
-        u8 src_ch = 0;
-
-        for (u32 f = 0; f < 6; ++f) {
-            char face_name[TEXTURE_NAME_MAX_LENGTH];
-            string_format(face_name, "%s_%s", sb->config.cubemap_name, suffixes[f]);
-            IMAGE_RESOURCE_PARAMS img_params = {0};
-            img_params.flip_y = false;
-            if (!resource_system_load(face_name, RESOURCE_TYPE_IMAGE, &img_params, &face_res[f]) || !face_res[f].data) {
-                faces_ok = false;
-                break;
-            }
-            IMAGE_RESOURCE_DATA* img = (IMAGE_RESOURCE_DATA*)face_res[f].data;
-            if (f == 0) {
-                src_w = img->width;
-                src_h = img->height;
-                src_ch = img->channel_count;
-            } else if (img->width != src_w || img->height != src_h || img->channel_count != src_ch) {
-                faces_ok = false;
-                break;
-            }
-            face_ptrs[f] = img->pixels;
-        }
-
-        if (faces_ok && src_w > 0 && src_h > 0 && src_ch >= 3) {
-            const u32 irr_size = 16;
-            const u32 pref_size = 32;
-            u8* irr_pixels = (u8*)yallocate((u64)irr_size * irr_size * 4 * 6, MEMORY_TAG_ARRAY);
-            u8* pref_pixels = (u8*)yallocate((u64)pref_size * pref_size * 4 * 6, MEMORY_TAG_ARRAY);
-            if (irr_pixels && pref_pixels &&
-                ibl_bake_cubemaps_from_faces(face_ptrs, src_w, src_h, src_ch, irr_size, pref_size, 0.45f, irr_pixels, pref_pixels)) {
-                yzero_memory(&sb->irradiance_texture, sizeof(TEXTURE));
-                sb->irradiance_texture.id = 0x7E000002u;
-                sb->irradiance_texture.type = TEXTURE_TYPE_CUBE;
-                sb->irradiance_texture.width = irr_size;
-                sb->irradiance_texture.height = irr_size;
-                sb->irradiance_texture.channel_count = 4;
-                sb->irradiance_texture.generation = 1;
-                string_ncopy(sb->irradiance_texture.name, "__ibl_irradiance__", TEXTURE_NAME_MAX_LENGTH);
-                renderer_texture_create(irr_pixels, &sb->irradiance_texture);
-
-                yzero_memory(&sb->irradiance_map, sizeof(TEXTURE_MAP));
-                sb->irradiance_map.filter_magnify = sb->irradiance_map.filter_minify = TEXTURE_FILTER_MODE_LINEAR;
-                sb->irradiance_map.repeat_u = sb->irradiance_map.repeat_v = sb->irradiance_map.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-                sb->irradiance_map.use = TEXTURE_USE_MAP_CUBEMAP;
-                sb->irradiance_map.texture = &sb->irradiance_texture;
-
-                yzero_memory(&sb->prefilter_texture, sizeof(TEXTURE));
-                sb->prefilter_texture.id = 0x7E000003u;
-                sb->prefilter_texture.type = TEXTURE_TYPE_CUBE;
-                sb->prefilter_texture.width = pref_size;
-                sb->prefilter_texture.height = pref_size;
-                sb->prefilter_texture.channel_count = 4;
-                sb->prefilter_texture.generation = 1;
-                string_ncopy(sb->prefilter_texture.name, "__ibl_prefilter__", TEXTURE_NAME_MAX_LENGTH);
-                renderer_texture_create(pref_pixels, &sb->prefilter_texture);
-
-                yzero_memory(&sb->prefilter_map, sizeof(TEXTURE_MAP));
-                sb->prefilter_map.filter_magnify = sb->prefilter_map.filter_minify = TEXTURE_FILTER_MODE_LINEAR;
-                sb->prefilter_map.repeat_u = sb->prefilter_map.repeat_v = sb->prefilter_map.repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-                sb->prefilter_map.use = TEXTURE_USE_MAP_CUBEMAP;
-                sb->prefilter_map.texture = &sb->prefilter_texture;
-
-                if (renderer_texture_map_resources_acquire(&sb->irradiance_map) &&
-                    renderer_texture_map_resources_acquire(&sb->prefilter_map)) {
-                    sb->ibl_baked = true;
-                    PRINT_INFO("IBL cubemaps baked for skybox '%s' (irradiance %ux%u, prefilter %ux%u).", sb->config.cubemap_name, irr_size, irr_size, pref_size, pref_size);
-                } else {
-                    renderer_texture_map_resources_release(&sb->irradiance_map);
-                    renderer_texture_map_resources_release(&sb->prefilter_map);
-                    renderer_texture_destroy(&sb->irradiance_texture);
-                    renderer_texture_destroy(&sb->prefilter_texture);
-                }
-            }
-            if (irr_pixels) yfree(irr_pixels);
-            if (pref_pixels) yfree(pref_pixels);
-        }
-
-        for (u32 f = 0; f < 6; ++f) {
-            if (face_res[f].data) {
-                resource_system_unload(&face_res[f]);
-            }
+    const IBL_SKY_LIGHT* light = ibl_sky_light_get(sb->config.cubemap_name);
+    if (light) {
+        light_cubemap_create(&sb->irradiance_texture, &sb->irradiance_map, 0x7E000002u, "__ibl_irradiance__", IBL_IRRADIANCE_SIZE, light->irradiance);
+        light_cubemap_create(&sb->prefilter_texture, &sb->prefilter_map, 0x7E000003u, "__ibl_prefilter__", IBL_PREFILTER_SIZE, light->prefilter);
+        if (renderer_texture_map_resources_acquire(&sb->irradiance_map) &&
+            renderer_texture_map_resources_acquire(&sb->prefilter_map)) {
+            sb->ibl_baked = true;
+        } else {
+            renderer_texture_map_resources_release(&sb->irradiance_map);
+            renderer_texture_map_resources_release(&sb->prefilter_map);
+            renderer_texture_destroy(&sb->irradiance_texture);
+            renderer_texture_destroy(&sb->prefilter_texture);
         }
     }
-    //END Bake irradiance and prefiltered specular cubemaps for split-sum IBL.
 
     sb->g = geometry_system_acquire_from_config(sb->config.g_config, true);
     sb->render_frame_number = INVALID_ID_U64;

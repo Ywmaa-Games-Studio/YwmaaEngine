@@ -1,6 +1,7 @@
 #pragma once
 
 #include "defines.h"
+#include "resources/resource_types.h"
 
 //START Precomputed IBL baking helpers (CPU-portable across Vulkan and WebGPU).
 /**
@@ -37,4 +38,24 @@ YAPI b8 ibl_bake_cubemaps_from_faces(
     f32 pref_roughness,
     u8* out_irr_rgba8,
     u8* out_pref_rgba8);
+
+#define IBL_BRDF_LUT_SIZE 64
+#define IBL_IRRADIANCE_SIZE 16
+#define IBL_PREFILTER_SIZE 32
+
+/** @brief The light that comes from a sky, as pixels (RGBA8) of two cubemaps. */
+typedef struct IBL_SKY_LIGHT {
+    char cubemap_name[TEXTURE_NAME_MAX_LENGTH];
+    u8 irradiance[IBL_IRRADIANCE_SIZE * IBL_IRRADIANCE_SIZE * 4 * 6];
+    u8 prefilter[IBL_PREFILTER_SIZE * IBL_PREFILTER_SIZE * 4 * 6];
+} IBL_SKY_LIGHT;
+
+/** @brief The BRDF integration LUT with IBL_BRDF_LUT_SIZE. Baked the first time and then kept, also when the renderer is rebuilt or swapped. */
+YAPI const u8* ibl_brdf_lut_get(void);
+/**
+ * @brief The light of a sky, from the images of its cubemap. The last one is kept, also when the renderer is rebuilt or
+ * swapped, so changed images are only noticed after a restart, or after another sky. Only for the main thread.
+ * @return 0 if the images can't be read. Valid until the next call.
+ */
+YAPI const IBL_SKY_LIGHT* ibl_sky_light_get(const char* cubemap_name);
 //END Precomputed IBL baking helpers (CPU-portable across Vulkan and WebGPU).

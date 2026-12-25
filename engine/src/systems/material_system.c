@@ -200,23 +200,15 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
         return false;
     }
 
-    // Bake 64x64 split-sum GGX BRDF integration LUT once at startup.
-    const u32 brdf_size = 64;
-    u8* brdf_pixels = (u8*)yallocate((u64)brdf_size * brdf_size * 4, MEMORY_TAG_ARRAY);
-    if (!brdf_pixels) {
-        PRINT_ERROR("Failed to allocate buffer for BRDF LUT.");
-        return false;
-    }
-    ibl_bake_brdf_lut(brdf_size, 64, brdf_pixels);
+    // Split-sum GGX BRDF integration LUT.
     state_ptr->brdf_lut_texture.id = 0x7E000001u;
     state_ptr->brdf_lut_texture.type = TEXTURE_TYPE_2D;
-    state_ptr->brdf_lut_texture.width = brdf_size;
-    state_ptr->brdf_lut_texture.height = brdf_size;
+    state_ptr->brdf_lut_texture.width = IBL_BRDF_LUT_SIZE;
+    state_ptr->brdf_lut_texture.height = IBL_BRDF_LUT_SIZE;
     state_ptr->brdf_lut_texture.channel_count = 4;
     state_ptr->brdf_lut_texture.generation = 1;
     string_ncopy(state_ptr->brdf_lut_texture.name, "__ibl_brdf_lut__", TEXTURE_NAME_MAX_LENGTH);
-    renderer_texture_create(brdf_pixels, &state_ptr->brdf_lut_texture);
-    yfree(brdf_pixels);
+    renderer_texture_create(ibl_brdf_lut_get(), &state_ptr->brdf_lut_texture);
 
     state_ptr->brdf_lut_map.use = TEXTURE_USE_UNKNOWN;
     state_ptr->brdf_lut_map.filter_minify = state_ptr->brdf_lut_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
@@ -228,7 +220,6 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
         return false;
     }
     state_ptr->brdf_lut_created = true;
-    PRINT_INFO("IBL BRDF integration LUT baked (%ux%u).", brdf_size, brdf_size);
 
     // Get the uniform indices.
     // Save off the locations for known types for quick lookups.

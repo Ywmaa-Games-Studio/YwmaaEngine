@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md) and [memory](roadmap-memory.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md) and [assets](roadmap-assets.md) have. The UI system has its own documents too.
 
 **Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
 
@@ -59,6 +59,8 @@ None of these exist yet unless noted. For each one, plan first: what the first v
 - *Plan around:* whether game code reloading in C and Zig is already enough
 
 ### Assets
+
+Planned in [roadmap-assets.md](roadmap-assets.md) (UUIDs, `.import` sidecars, sub-assets, cooked cache, `.ypak`, hot-reload, glTF/USD import & export, `.blend` import).
 
 - An import step with settings per file, that runs again only for changed files **(G)**
 - Packing a game's files into one archive **(G)**, and downloading extra content

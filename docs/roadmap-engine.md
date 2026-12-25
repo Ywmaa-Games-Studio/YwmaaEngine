@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md) and [animation](roadmap-animation.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md) and [navigation](roadmap-navigation.md) have. The UI system has its own documents too.
 
 **Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
 
@@ -80,6 +80,8 @@ Planned in [roadmap-assets.md](roadmap-assets.md) (UUIDs, `.import` sidecars, su
 - Video playback **(G)**
 
 ### Navigation and game AI
+
+Planned in [roadmap-navigation.md](roadmap-navigation.md) (pure-C `YNAV_WORLD` seam with vendored Recast/Detour 3D navmesh + pure-C Grid A\*/RTS Flow Fields/ORCA crowd avoidance, cook-time baking + lockstep determinism, and individually opt-outable Blackboard/Behavior Trees/FSM/Utility AI authored on `ui_graph.c`).
 
 - Finding paths on grids and on meshes, and avoiding others **(G)**
 - Behavior trees or state machines

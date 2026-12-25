@@ -1008,6 +1008,7 @@ pub fn build(b: *std.Build) !void {
         test_step.dependOn(language_check);
         test_step.dependOn(&(try addAssetCheck(b, io, asset_tool)).step);
         try addMemoryTests(b, test_step, target);
+        addSceneTests(b, test_step, target);
 
         // The UI's tests again, with its library instead of the engine.
         if (ui_ywmaa) {
@@ -1450,6 +1451,40 @@ fn addMemoryProgram(b: *std.Build, name: []const u8, main: []const u8, target: s
     if (!no_threads) {
         program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
     }
+    return program;
+}
+
+/// Worlds without the engine: `zig build test-scene` and `zig build scene-benchmark`.
+fn addSceneTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) void {
+    const scene_step = b.step("test-scene", "Run only the tests of worlds without the engine, which are part of test");
+    test_step.dependOn(scene_step);
+    scene_step.dependOn(&b.addRunArtifact(addSceneProgram(b, "scene_test", "main.c", target, .ReleaseSafe, false)).step);
+    scene_step.dependOn(&b.addRunArtifact(addSceneProgram(b, "scene_test_debug", "main.c", target, .Debug, true)).step);
+    if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
+        const target_32 = b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl });
+        scene_step.dependOn(&b.addRunArtifact(addSceneProgram(b, "scene_test_32", "main.c", target_32, .ReleaseSafe, false)).step);
+        scene_step.dependOn(&b.addRunArtifact(addSceneProgram(b, "scene_test_debug_32", "main.c", target_32, .Debug, true)).step);
+    }
+    const benchmark_step = b.step("scene-benchmark", "What a world with 100,000 entities costs");
+    const run_benchmark = b.addRunArtifact(addSceneProgram(b, "scene_benchmark", "benchmark.c", target, .ReleaseFast, false));
+    run_benchmark.has_side_effects = true;
+    benchmark_step.dependOn(&run_benchmark.step);
+}
+
+fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, debug_memory: bool) *std.Build.Step.Compile {
+    const program = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    program.root_module.addIncludePath(b.path("engine/src"));
+    program.root_module.addIncludePath(b.path("test/src"));
+    const flags = b.allocator.dupe([]const u8, &.{ "-DYEXPORT", "-Wall", "-Werror", "-Wno-missing-braces", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" }) catch @panic("OOM");
+    for ([_][]const u8{ "scene/yecs.c", "scene/yworld.c", "core/yname.c", "core/ymemory.c", "memory/tlsf.c", "memory/yheap.c", "memory/linear_allocator.c", "memory/small_blocks.c" }) |path| {
+        program.root_module.addCSourceFile(.{ .file = b.path(b.fmt("engine/src/{s}", .{path})), .flags = flags });
+    }
+    program.root_module.addCSourceFile(.{ .file = b.path("test/memory/platform.c"), .flags = flags });
+    program.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/scene/{s}", .{main})), .flags = flags });
+    if (std.mem.eql(u8, main, "main.c")) program.root_module.addCSourceFile(.{ .file = b.path("test/src/scene/yworld_tests.c"), .flags = flags });
     return program;
 }
 

@@ -1,6 +1,6 @@
 # Scenes, ECS & Reflection Roadmap
 
-How YwmaaEngine stores, updates, reflects, serializes, and undoes scenes and game objects — serving high-throughput games (RTS, large simulations, VR), headless robotics/AI/server simulations, and the Godot-style [Editor](roadmap-editor.md) from one data model.
+How YwmaaEngine stores, updates, reflects, serializes, and undoes scenes and game objects — serving high-throughput games (RTS, large simulations, VR), headless robotics/AI/server simulations, and the Godot-style [Editor](roadmap-editor.md) from one data model. Finished steps and benchmark results are in [scenes-history.md](scenes-history.md).
 
 **After each finished step:** update this file (remove the finished step, record results in `docs/scenes-history.md`), update [Features.MD](Features.MD), commit, and note whether the next step fits in the same session.
 
@@ -34,6 +34,8 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 
 | Part | What it does |
 |---|---|
+| [yworld.h](../engine/src/scene/yworld.h) | `YWORLD`: entities, components, sparse tags, queries, and changes that wait. How it is used is at the top of the file |
+| [yecs.h](../engine/src/scene/yecs.h) | How a world stores them. Only for the files in `engine/src/scene` and their tests |
 | [render_scene.h](../engine/src/renderer/render_scene.h) | Flat render list with opaque generational handles (`RENDER_INSTANCE_HANDLE`, `RENDER_LIGHT_HANDLE`, `RENDER_SKYBOX_HANDLE`) and `attach_gpu = false` headless support |
 | [simple_scene_loader.c](../engine/src/resources/loaders/simple_scene_loader.c) | Read-only section-based `.y_simple_scene` parser (skybox, directional/point lights, flat mesh list); no entity IDs, hierarchy, or saving |
 | `engine/src/math/transform.{h,c}` | Position/rotation/scale local transforms and parent pointer math |
@@ -48,7 +50,8 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 
 Normal components live in **chunked SoA archetype tables** (default 16 KiB chunks allocated from the world's `ALLOCATOR`/`YHEAP`), indexed by a generational `ENTITY_HANDLE` (`{ u32 index; u32 generation; }`). Every archetype stores its component signature, an edge cache for O(1) add/remove transitions, and packed parallel arrays per component type.
 
-- **Deferred structural edits:** Spawning, destroying, or adding/removing archetype components during query iteration pushes records into a command buffer flushed at sync points (zero iterator invalidation, deterministic ordering).
+- **Structural edits have three forms:** `yworld_add` acts at once, or when the outermost query ends if one runs; `yworld_add_now` refuses to run in a query; `yworld_cmd_add` always waits for `yworld_flush`. The same for `spawn`, `despawn` and `remove`. What waits is applied in the order of the calls.
+- **Component types are registered in each world** and identified by the `yname` of their name. A `COMPONENT_ID` is only valid in its world and must not be saved. After reloading `game_lib`, its types are registered again in each world, which replaces their `init` and `drop`.
 - **High-churn tag flag (`COMP_FLAG_SPARSE_TAG`):** Transient tags (`Selected`, `Hovered`, `Dirty`, `Stunned`, `Burning`) use a per-world bitset / sparse flag instead of archetype table membership. Selecting 5,000 RTS units or marking dirty transforms flips bits in O(1) with **zero chunk copies**.
 
 ### Depth-Ordered Hierarchy, Delta Prefabs & Editor Presets
@@ -120,21 +123,17 @@ Because Undo/Redo lives in `engine/core` (not only inside `editor_lib`), both th
 
 Each step fits roughly one session.
 
-### 1. Archetype ECS Core (`YWORLD`)
-- **Scope:** Implement zero-global instantiable `YWORLD` backed by an `ALLOCATOR`/`YHEAP`: generational `ENTITY_HANDLE` table, component registration (`size`, `align`, `flags`, optional init/drop), chunked SoA archetype tables with transition edge cache, query iterator, `COMP_FLAG_SPARSE_TAG` bitset/sparse tags, and deferred command buffer.
-- **Files:** `engine/src/scene/yworld.{h,c}`, `engine/src/scene/yecs.{h,c}`, tests in `test/src/scene/`.
-- **Watch out:** Keep chunk alignment safe for 32-bit targets and SIMD types; test entity reuse/ABA, tag churn with zero archetype moves, and command buffer ordering.
-- **Done when:** Unit tests pass for spawn/destroy, add/remove transitions, multi-component queries, bitset tag toggling with zero moves, command buffer flush, and zero-leak multi-world teardown (including `YMEMORY_DEBUG=1`).
-
 ### 2. Depth-Ordered `Hierarchy`, Transform Propagation, & `RENDER_SCENE` Sync
 - **Scope:** Add built-in `Transform`, `WorldTransform`, `Hierarchy`, `Name`, `MeshInstance`, `DirectionalLight`, `PointLight`, and `Camera` components. Implement non-recursive depth-ordered transform propagation (`depth 0 → N`) and a one-way sync pass pushing dirty entities into `RENDER_SCENE` handles (skipped when `attach_gpu = false`).
 - **Files:** `engine/src/scene/builtin_components.{h,c}`, `engine/src/scene/scene_sync.{h,c}`, tests in `test/src/scene/`.
+- **From the core:** `Dirty` as a sparse tag: a query with it only costs time for the entities that have it. `drop` of `MeshInstance` can take the instance out of the `RENDER_SCENE`, which its `user_data` can point to. An entity that is spawned in a query isn't alive before the query ends, but can already be a `parent`.
 - **Watch out:** Detect and reject reparenting cycles; update descendant `depth` values atomically when reparenting a subtree; track dirty flags so unchanged entities do zero `RENDER_SCENE` calls per frame.
 - **Done when:** Deep hierarchies propagate cleanly on reparent/destroy, a testbed scene renders identically through `YWORLD` → `RENDER_SCENE`, and a headless world (`attach_gpu = false`) runs with zero renderer calls.
 
 ### 3. Static Property Reflection (`YPROPERTY_DESC`) & Component Registry
 - **Scope:** Add the `YPROPERTY_DESC` / `YPROPERTY_FIELD` macro layer and attach reflection descriptors to all built-in components. Add helpers for get/set/compare/reset-to-default by field descriptor and lookup by `yname` / type ID.
 - **Files:** `engine/src/core/yreflect.{h,c}`, `engine/src/scene/builtin_components.c`, tests in `test/src/core/`.
+- **From the core:** a component type that changes its size on reload is refused while entities have it. Converting them needs the descriptors of this step.
 - **Watch out:** Ensure `offsetof` and enum/flag handling stay warning-free under `-Wall -Wpedantic -Werror` on both 64-bit and 32-bit targets.
 - **Done when:** All built-in components expose complete `YPROPERTY_DESC` tables, and generic reflection tests read/write/reset every supported field type and detect non-default deltas accurately.
 
@@ -159,6 +158,7 @@ Each step fits roughly one session.
 ### 7. Multi-World Scheduling, `job_system` Chunk Parallelism & Headless Benchmarks
 - **Scope:** Add parallel chunk iteration helpers (`yworld_query_parallel`) over `job_system` and a deterministic fixed-timestep runner usable for multi-world RTS, robotics, and AI simulations.
 - **Files:** `engine/src/scene/yworld_jobs.{h,c}`, `test/scene/benchmark.c`.
+- **From the core:** extend `test/scene/benchmark.c`. A world belongs to one thread today: running queries are counted without atomics, 64 entities share a word of a sparse tag, and each thread needs a buffer of its own for changes that wait.
 - **Watch out:** Enforce read/write component access declarations per parallel system (no data races); ensure single-world/no-thread fallback compiles cleanly.
 - **Done when:** Benchmark measures 100k+ entities updating transforms + movement across multiple threads and compares single-threaded vs. parallel scaling with zero steady-state heap allocations.
 
@@ -166,6 +166,8 @@ Each step fits roughly one session.
 
 - **Archetype ECS with bitset/sparse transient tags** (owner, 2026-12-25): chunked SoA archetypes for RTS/sim throughput + `COMP_FLAG_SPARSE_TAG` so high-churn tags (`Selected`, `Dirty`, `Stunned`) never trigger table moves; Godot/Unity-style hierarchy and Editor presets sit on top.
 - **Zero-global instantiable `YWORLD`** (owner, 2026-12-25): backed by `ALLOCATOR`/`YHEAP`/`LEVEL_MEMORY_MANIFEST` for multi-world sims, headless robotics/servers, editor previews, and O(1) unload.
+- **Three forms of structural edits** (owner, 2026-12-25): one easy function that waits by itself in a query, and two explicit ones, `_now` and `yworld_cmd_*`.
+- **Component types registered in each world** (owner, 2026-12-25), not in a registry that worlds share.
 - **Static C `YPROPERTY_DESC` reflection** (owner, 2026-12-25): macro descriptors first (zero codegen), forward-compatible with a future Zig header parser emitting the same tables.
 - **Unified `ytext` `[section]` + `{}`/`[]` format** (owner, 2026-12-25): Godot-style `[section]` blocks with inline `{ ... }` / `[ ... ]` literals, sorted keys, omitted defaults, UTF-8/LF, `[ext_resource]` header.
 - **Shared `engine/core` Undo/Redo** (owner, 2026-12-25): usable by `editor_lib`, `-Deditor=true` game builds, and user apps.

@@ -15,11 +15,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-u32 platform_blocks = 0;
-u32 platform_alloc_calls = 0;
+_Atomic u32 platform_blocks = 0;
+_Atomic u32 platform_alloc_calls = 0;
 i32 platform_fail_after = -1;
 b8 platform_refuses = false;
-u32 mutex_creates = 0;
+_Atomic u32 mutex_creates = 0;
 u32 logged_errors = 0;
 u32 logged_warnings = 0;
 b8 log_errors = true;

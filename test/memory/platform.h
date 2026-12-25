@@ -2,11 +2,11 @@
 
 #include "defines.h"
 
-extern u32 platform_blocks;      // given out by platform_allocate and not freed
-extern u32 platform_alloc_calls; // total calls to platform_allocate
+extern _Atomic u32 platform_blocks;      // given out by platform_allocate and not freed
+extern _Atomic u32 platform_alloc_calls; // total calls to platform_allocate
 extern i32 platform_fail_after;  // -1 disabled; >= 0 allows N allocations then refuses
 extern b8 platform_refuses;      // then there is no more memory
-extern u32 mutex_creates;        // total calls to ymutex_create
+extern _Atomic u32 mutex_creates;        // total calls to ymutex_create
 extern u32 logged_errors;
 extern u32 logged_warnings;
 extern b8 log_errors;            // whether they are printed as well

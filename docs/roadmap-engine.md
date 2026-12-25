@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [2D renderer](roadmap-2d.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md), [plugins](roadmap-plugins.md), [scripting](roadmap-scripting.md), [terrain](roadmap-terrain.md), [water](roadmap-water.md), [destruction](roadmap-destruction.md), [AI/ML](roadmap-ai.md), [embedded](roadmap-embedded.md), [robotics](roadmap-robotics.md) and [apps](roadmap-apps.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [2D renderer](roadmap-2d.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [threading](roadmap-threading.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md), [plugins](roadmap-plugins.md), [scripting](roadmap-scripting.md), [terrain](roadmap-terrain.md), [water](roadmap-water.md), [destruction](roadmap-destruction.md), [AI/ML](roadmap-ai.md), [embedded](roadmap-embedded.md), [robotics](roadmap-robotics.md) and [apps](roadmap-apps.md) have. The UI system has its own documents too.
 
 **Suggested order:** [scenes](roadmap-scenes.md) steps 3 to 6 → assets steps 3 and 4 → [editor](roadmap-editor.md) → animation → networking. Physics and audio depend on scenes least, so they can start at any time.
 
@@ -9,6 +9,10 @@ What YwmaaEngine needs outside rendering, and the directions it could grow in. E
 **(G)** means Godot 4 has it. Most come from its [feature list](https://docs.godotengine.org/en/stable/about/list_of_features.html) (development version, read 2026-12-24), a few are from memory.
 
 None of these exist yet unless noted. For each one, plan first: what the first version must do, whether we write it ourselves or bundle a library (as few dependencies as possible), and how it works on the web, on phones, in VR and without a window.
+
+### Threading & concurrency
+
+Planned in [roadmap-threading.md](roadmap-threading.md) (zero-alloc work-stealing `job_system` v2 with isolated Frame-Compute vs. Background/I/O pools and futex/condvar wakeup, Bevy-style `reads[]`/`writes[]` parallel DAG inside `plugin_schedule.c`, thread-safe `YWORLD` with deterministic per-worker command buffers, wide in-frame `STAGE_PHYSICS` instead of a laggy async physics thread, configurable 2-stage Pipelined Render Thread with 0-lag VR/Web mode, big.LITTLE core budgeting, and TSan/determinism CI).
 
 ### Physics
 

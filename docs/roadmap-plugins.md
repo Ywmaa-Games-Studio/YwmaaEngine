@@ -161,7 +161,7 @@ Instead of a single opaque `on_update`, plugins register callbacks into explicit
 | `STAGE_PRE_RENDER` | Frame logic & culling prep | `terrain` CDLOD select, `water` FFT/wake, foliage scatter |
 | `STAGE_RENDER_EXTRACT` | Read-only GPU upload/draw | `RENDER_WORLD_EXT` extract into `RENDER_GRAPH` |
 
-The scheduler resolves `before`/`after` constraints deterministically once on plugin load/reload (zero steady-state per-frame allocations) and flags cyclic ordering errors immediately.
+The scheduler resolves `before`/`after` constraints deterministically once on plugin load/reload (zero steady-state per-frame allocations) and flags cyclic ordering errors immediately. To stay aligned with [roadmap-threading.md](roadmap-threading.md), stages expand with Bevy-style `reads[]`/`writes[]` access masks and `MAIN_THREAD_ONLY` flags for automatic parallel execution — plugins must avoid unsynchronized global mutable state, tag submitted jobs with `owner_tag` for reload quiesce, and never call OS window APIs off the Main Thread.
 
 ### Standard Engine Extension Seams (Complete Map)
 
@@ -215,7 +215,7 @@ Each step fits roughly one session.
 - **Done when:** A standalone sample C plugin compiled *only* against `yplugin_sdk.h` loads, queries both `YENGINE_HOST_API` and `host_get_proc_address`, allocates from its own `YHEAP`, registers a `YWORLD` component, rejects out-of-range `api_min`/`api_max` cleanly, and unloads with zero leaks under `YMEMORY_DEBUG=1`.
 
 ### 3. Live-Patched `plugin_services`, 1-to-Many `plugin_impl` & Schedule Stages
-- **Scope:** Implement `plugin_services.{h,c}` with **host-owned stable service structs patched in-place** on reload (plus stub/no-op fallback on unload and optional `service_added`/`service_removed` events), the universal 1-to-many **`plugin_impl_add` / `plugin_impl_list`** registry (auto-removing owned entries on unload), and `plugin_schedule.{h,c}` supporting declarative stages (`STAGE_INPUT` → `STAGE_RENDER_EXTRACT`) with `before`/`after` ordering tags. Define public extension seam headers for `RENDER_WORLD_EXT`, `ASSET_IMPORTER_PLUGIN`/`EXPORTER`, and `YEDITOR_TOOL_PLUGIN`.
+- **Scope:** Implement `plugin_services.{h,c}` with **host-owned stable service structs patched in-place** on reload (plus stub/no-op fallback on unload and optional `service_added`/`service_removed` events), the universal 1-to-many **`plugin_impl_add` / `plugin_impl_list`** registry (auto-removing owned entries on unload), and `plugin_schedule.{h,c}` supporting declarative stages (`STAGE_INPUT` → `STAGE_RENDER_EXTRACT`) with `before`/`after` ordering tags (keeping the struct layout ready for `reads[]`/`writes[]` parallel DAG execution in [roadmap-threading.md](roadmap-threading.md)). Define public extension seam headers for `RENDER_WORLD_EXT`, `ASSET_IMPORTER_PLUGIN`/`EXPORTER`, and `YEDITOR_TOOL_PLUGIN`.
 - **Files:** `engine/src/core/plugin_services.{h,c}`, `engine/src/core/plugin_schedule.{h,c}`, `engine/src/renderer/render_world_ext.h`, `engine/src/plugins/yplugin_editor_ext.h`, tests.
 - **Watch out:** Zero domain-specific types (`terrain`, `water`, `destruction`) inside `engine/` or `yplugin_sdk.h`; detect schedule ordering cycles cleanly and keep per-frame dispatch zero-allocation.
 - **Done when:** Producer/consumer mock plugins share a live-patched service pointer across reload/unload, register/auto-remove 1-to-many implementations, and execute in exact `stage` + `before`/`after` order.

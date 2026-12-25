@@ -238,7 +238,7 @@ Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G
 - Preparing shaders before they are first seen **(G)**
 - Loading textures and meshes when needed, and staying within the GPU's memory **(G for textures)**
 - Compute work next to drawing (async compute)
-- Recording draws on several threads, or a separate render thread **(G)**
+- Recording draws on several threads, or a separate render thread **(G)** — planned in [roadmap-threading.md](roadmap-threading.md) as a compact double-buffered `STAGE_RENDER_EXTRACT` snapshot + configurable 2-stage Pipelined Render Thread (`0-lag` mode kept for OpenXR VR & Web)
 - Steady frame times on Android (frame pacing)
 - Hiding objects by distance **(G)**
 

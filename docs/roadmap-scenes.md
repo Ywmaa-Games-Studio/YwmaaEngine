@@ -159,6 +159,7 @@ Each step fits roughly one session.
 
 ### 7. Multi-World Scheduling, `job_system` Chunk Parallelism & Headless Benchmarks
 - **Scope:** Add parallel chunk iteration helpers (`yworld_query_parallel`) over `job_system` and a deterministic fixed-timestep runner usable for multi-world RTS, robotics, and AI simulations.
+- **Alignment:** Built on `job_system` v2's zero-alloc work-stealing Frame-Compute pool and canonical `(worker_index, seq)` command-buffer merge in [roadmap-threading.md](roadmap-threading.md) (replace today's 10 ms polling `job_system.c` before benchmarking frame-level parallelism).
 - **Files:** `engine/src/scene/yworld_jobs.{h,c}`, `test/scene/benchmark.c`.
 - **From the core:** extend `test/scene/benchmark.c`. A world belongs to one thread today: running queries are counted without atomics, 64 entities share a word of a sparse tag, and each thread needs a buffer of its own for changes that wait.
 - **From step 2:** entities without `Hierarchy` can move in parallel chunk by chunk. Below a moved entity, different roots are independent of each other. Most of the time with everything moving goes into the `RENDER_SCENE` calls, though, which are one per entity.

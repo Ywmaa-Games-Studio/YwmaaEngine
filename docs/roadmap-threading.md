@@ -1,0 +1,159 @@
+# Threading, Job System & Parallel Scheduler Roadmap
+
+How YwmaaEngine scales across **every CPU core** on Desktop, Android (big.LITTLE), Quest 3S VR, and headless servers — combining a **zero-alloc work-stealing `job_system` v2** (two isolated pools: Frame-Compute vs. Background/I/O), a **Bevy-style automatic parallel system scheduler** (`reads[]`/`writes[]` conflict DAGs over `YWORLD` 16 KiB SoA chunks), **wide in-frame physics** (instead of a laggy async physics thread), and a **configurable 2-stage pipelined Render Thread** (`0-lag` for VR/Web, `1-frame overlapped` for throughput).
+
+**After each finished step:** update this file (remove the finished step, record results in `docs/threading-history.md`), update [Features.MD](Features.MD), commit, and note whether the next step fits in the same session.
+
+## Architecture
+
+```text
+Main Thread (OS events, windowing, input, MAIN_THREAD_ONLY systems, STAGE_RENDER_EXTRACT)
+  │
+  ├──► Frame-Compute Pool (Chase-Lev work-stealing · futex/condvar wakeup · zero heap allocs · big.LITTLE cap)
+  │      ├── Atomic YJOB_COUNTER (wait-while-helping) + job_parallel_for(count, grain, fn, ctx)
+  │      ├── Bevy-style Parallel System DAG (plugin_schedule.c: reads[] / writes[] conflict masks)
+  │      ├── YWORLD chunk parallelism (yworld_query_parallel + per-worker deterministic command buffers)
+  │      ├── Wide STAGE_PHYSICS (Jolt 3D / Box2D v3 — zero extra threads, zero input lag)
+  │      ├── ORCA crowd / RTS Flow Fields · CPU skeletal animation · Terrain CDLOD / Water / Destruction
+  │      └── Optional parallel render prep / secondary command buffer recording
+  │
+  ├──► Optional Pipelined Render Thread (toggleable: 0-lag VR/Web vs. 1-frame overlapped Desktop/Mobile)
+  │      └── Consumes double-buffered RENDER_EXTRACT_FRAME → RENDER_GRAPH → Vulkan / WebGPU submit
+  │
+  ├──► Background / I/O Pool (isolated lower-priority workers — slow I/O NEVER starves frame workers)
+  │      └── Disk reads · BC7/ASTC compression · glTF/USD/Blender import · .ypak / terrain tile streaming
+  │          Recast navmesh baking · Fracture cooking · Audio file streaming decode
+  │
+  ├──► Hard Real-Time Audio Thread (lock-free SPSC rings · zero allocs · zero locks — roadmap-audio.md)
+  │
+  └──► Inline Single-Threaded Fallback (-DYMEMORY_NO_THREADS, YPLATFORM_NONE, Web without SharedArrayBuffer)
+```
+
+## Constraints
+
+- **Zero steady-state per-frame heap allocations:** Inline fixed-size job rings, atomic counters, thread-local `scratch_arena`, and per-worker command buffers — eliminating today's per-job `yallocate_aligned`/`yfree` in `job_system.c`.
+- **Zero busy-spin on mobile, Quest, and idle apps:** Instant OS futex/condvar park/unpark (replacing today's **10 ms `ythread_sleep`** in `job_system.c`), respecting `engine_idle_rendering_set` and Android/Quest big.LITTLE thermal budgets.
+- **Bit-exact determinism option:** Per-worker `YWORLD` command buffers merge in canonical `(worker_index, seq)` order at stage barriers, and parallel reductions/sorts use deterministic tie-breaking so RTS lockstep, GGPO rollback, and robotics/RL sims match across core counts.
+- **Strict OS & GPU thread ownership:** OS windowing/input stay `MAIN_THREAD_ONLY`; Vulkan/WebGPU queue submission stays serialized on the Render Thread (or Main Thread in 0-lag mode); the real-time audio callback never touches `job_system` or `ymemory`.
+- **Graceful single-threaded fallback:** Identical API compiles and executes inline on `YPLATFORM_NONE` and Web without `SharedArrayBuffer`.
+- **Scoped quiesce for plugin hot-reload:** `job_system_quiesce(owner_tag)` drains only the reloading plugin's jobs ([roadmap-plugins.md](roadmap-plugins.md)) without stalling unrelated background I/O.
+
+## How it works now
+
+| Part | What it does |
+|---|---|
+| [job_system.h](../engine/src/systems/job_system.h) & [job_system.c](../engine/src/systems/job_system.c) | Background queue suited for async asset loading; workers poll with a **10 ms `ythread_sleep`**, allocate/copy `param_data`/`result_data` per job, only expose global `job_system_drain()`, and have no atomic counters, `parallel_for`, or work-stealing |
+| [yworld.h](../engine/src/scene/yworld.h) | Chunked 16 KiB SoA archetypes ready for chunk parallelism, but currently single-threaded (non-atomic query depth, shared 64-entity sparse-tag words, single deferred command buffer) |
+| [ymemory.h](../engine/src/core/ymemory.h), [small_blocks.c](../engine/src/memory/small_blocks.c), [scratch_arena.h](../engine/src/memory/scratch_arena.h) | Per-thread small-block caches with lock-free cross-thread frees and thread-local `scratch_arena` (already thread-ready) |
+| [render_scene.h](../engine/src/renderer/render_scene.h) & [render_graph.h](../engine/src/renderer/render_graph.h) | P1–P4 CPU-vs-GPU lifetime split ready for double-buffered `STAGE_RENDER_EXTRACT` snapshotting |
+
+## Core Design
+
+### Two-Pool Work-Stealing `job_system` v2 (Frame-Compute vs. Background/I/O)
+
+- **Frame-Compute Pool (short sub-ms frame work):**
+  - Per-worker **Chase-Lev work-stealing deque** with fixed-capacity inline 64-byte job descriptors (zero heap allocation).
+  - **OS futex/condvar instant wakeup** (`Linux futex`, `Windows WaitOnAddress`, `macOS/POSIX condvar`) — zero 10 ms polling lag and zero busy-spin when idle.
+  - **Atomic `YJOB_COUNTER` with wait-while-helping:** waiting threads execute queued/stolen jobs while awaiting a counter instead of stalling or deadlocking nested fan-outs.
+  - **`job_parallel_for(count, grain, fn, ctx)`:** splits ranges cleanly across workers (with inline single-threaded execution when `count <= grain` or threading is disabled).
+  - **Per-job `owner_tag`:** enables `job_system_quiesce(owner_tag)` for live plugin hot-reload ([roadmap-plugins.md](roadmap-plugins.md)).
+- **Background / I/O Pool (long blocking work):**
+  - Separate lower-priority worker threads for disk I/O, glTF/USD/Blender import, BC7/ASTC compression, terrain tile streaming, Recast baking, fracture cooking, and audio stream decoding — **slow I/O can never starve Frame-Compute workers**.
+
+### Bevy-Style Automatic Parallel System Scheduler (`reads[]` / `writes[]` DAG)
+
+Builds directly on the declarative stages from [roadmap-plugins.md](roadmap-plugins.md#declarative-frame-schedule-stages--ordering-bevy-style):
+
+- Every system registered into a stage declares:
+  - `reads[]` / `writes[]` — `COMPONENT_ID` and named plugin-service/resource tokens
+  - Optional `before` / `after` ordering tags
+  - Optional `MAIN_THREAD_ONLY` flag (OS windowing, Wayland/Win32/Cocoa calls, input polling)
+- On load/reload, `plugin_schedule.c` builds a **static conflict-free DAG per stage** and dispatches non-conflicting systems simultaneously across the Frame-Compute pool (alongside intra-system `yworld_query_parallel` over 16 KiB SoA chunks).
+- Debug builds assert undeclared component/resource accesses to catch data races early.
+- **Deterministic structural edits:** parallel workers write spawns/despawns/adds/removes into **per-worker command buffers**, merged in canonical `(worker_index, seq)` order at the stage barrier.
+
+### Physics Threading: Wide `STAGE_PHYSICS` vs. Godot's Async Physics Thread
+
+- **Deliberately skipped — Godot's separate async physics thread:** Running physics asynchronously on its own decoupled thread adds **+1 frame of input-to-physics latency**, forces double-buffered body state, breaks mid-frame synchronous raycasts, and complicates lockstep/rollback determinism.
+- **Chosen — Wide in-frame `STAGE_PHYSICS`:** Jolt Physics (`roadmap-physics.md`) and Box2D v3 execute wide across the Frame-Compute pool *inside* `STAGE_PHYSICS` (spinning up **zero** private threads to prevent oversubscription). Result: all cores used, **zero extra latency**, safe synchronous raycasts immediately after `STAGE_PHYSICS`, and bit-exact determinism.
+
+### Configurable 2-Stage Pipelined Render Thread (0-Lag VR vs. 1-Frame Throughput)
+
+- **Compact `STAGE_RENDER_EXTRACT` (not Godot's `CommandQueueMT`):** Instead of serializing thousands of fine-grained render API calls across a lock/ring, `STAGE_RENDER_EXTRACT` copies a tight double-buffered snapshot (`RENDER_EXTRACT_FRAME`) of dirty `RENDER_SCENE` transforms, visibility, lights, camera matrices, and UI draw lists.
+- **Skip Unreal's 3rd RHI Thread:** YwmaaEngine's `RENDER_DEVICE` RHI is thin and Vulkan Bindless MDI / GPU culling keeps draw call count low; a 3rd thread would add 1–2 frames of latency for minimal gain.
+- **Two runtime modes (one renderer codebase):**
+  - **0-Lag Mode (default on OpenXR VR, Web, single-thread debug):** Extract → `RENDER_GRAPH` → submit runs inside the same frame for minimal motion-to-photon latency.
+  - **1-Frame Pipelined Mode (multi-core Desktop & Mobile throughput):** After `STAGE_RENDER_EXTRACT`, the dedicated Render Thread records & submits **Frame N** in parallel with **Frame N+1** CPU simulation (ECS, physics, AI, terrain, water).
+
+### Alignment Cautions Across Subsystems
+
+Every subsystem and plugin roadmap should respect these rules so future work slots cleanly into this model:
+
+- **No raw `YWORLD` mutation inside worker callbacks:** Jolt contact callbacks, audio callbacks, and parallel `yworld_query_parallel` loops must push to bounded thread-local/SPSC event or command buffers drained at the next stage barrier.
+- **No unsynchronized global mutable state in plugins:** Keep plugin state inside per-world context structs or declare explicit `writes[]` resource tokens on scheduled systems ([roadmap-plugins.md](roadmap-plugins.md)).
+- **Tag every submitted job with `owner_tag`:** Required so live plugin hot-reload can drain only that plugin's jobs cleanly.
+- **No private worker pools inside third-party libs:** Jolt, Box2D, Recast, meshoptimizer, and codec workers must adapt onto `job_system` v2 to avoid oversubscribing cores.
+- **Keep `STAGE_RENDER_EXTRACT` strictly read-only on `YWORLD`:** Game/ECS simulation never mutates GPU buffers or holds raw GPU pointers; GPU resource destruction goes through the frame-fenced retirement queue.
+- **Never allocate/lock on the audio thread or call OS window APIs off the Main Thread.**
+
+## Steps
+
+Each step fits roughly one session.
+
+### 1. Zero-Alloc Work-Stealing `job_system` v2 (Futex/Condvar, `YJOB_COUNTER`, Two Pools)
+- **Scope:** Replace the 10 ms `ythread_sleep` polling and per-job heap allocations in `job_system.c` with OS futex/condvar instant wakeup, Chase-Lev work-stealing deques, fixed inline 64-byte job structs, wait-while-helping atomic `YJOB_COUNTER`, `job_parallel_for(count, grain, fn, ctx)`, two isolated pools (**Frame-Compute** vs. **Background/I/O**), per-job `owner_tag` + `job_system_quiesce(owner_tag)`, and inline single-threaded fallback (`-DYMEMORY_NO_THREADS`, `YPLATFORM_NONE`, Web without `SharedArrayBuffer`).
+- **Files:** `engine/src/systems/job_system.{h,c}`, `engine/src/core/ythread_park.{h,c}`, `test/src/core/job_system_tests.c`.
+- **Watch out:** Keep the legacy `job_create`/`job_system_submit` signatures working (routing asset loads to Background/I/O) until callers migrate. Verify zero heap allocations inside steady-state `job_parallel_for` and zero wake deadlocks on Linux/Windows/Android/macOS.
+- **Done when:** Stress test dispatches 10,000 tiny fork-join jobs per frame with zero allocations, sub-100 µs wakeup latency, zero idle CPU usage, and passes under `-DYMEMORY_NO_THREADS` and ThreadSanitizer.
+
+### 2. Thread-Safe `YWORLD`, Per-Worker Command Buffers & `yworld_query_parallel`
+- **Scope:** Complete the thread-safety upgrades for [roadmap-scenes.md](roadmap-scenes.md) Step 7: atomic query nesting counter, read-only parallel sparse-tag access (plus thread-local dirty/tag sets merged at stage barrier), per-worker deferred command buffers merged deterministically in `(worker_index, seq)` order, and `yworld_query_parallel` over 16 KiB SoA chunks via `job_parallel_for`.
+- **Files:** `engine/src/scene/yworld.{h,c}`, `engine/src/scene/yworld_jobs.{h,c}`, `test/scene/benchmark.c`, tests.
+- **Watch out:** Never write to shared 64-bit sparse-tag words from multiple threads without thread-local staging or atomics. Keep `scene_tree_update` parallel across independent root subtrees.
+- **Done when:** 100k+ entity benchmark scales cleanly across cores with zero steady-state heap allocations and identical deterministic checksums comparing 1 thread vs. N threads.
+
+### 3. Bevy-Style Parallel Access DAG in `plugin_schedule.c`
+- **Scope:** Extend [roadmap-plugins.md](roadmap-plugins.md) Step 3's `plugin_schedule.c` with `reads[]` / `writes[]` (`COMPONENT_ID` + named service/resource tokens) and `MAIN_THREAD_ONLY` flags. Build conflict-free parallel DAGs per stage on load/reload, dispatch independent systems simultaneously on the Frame-Compute pool, merge per-worker `YWORLD` command buffers at stage barriers, and assert undeclared access conflicts in Debug builds.
+- **Files:** `engine/src/core/plugin_schedule.{h,c}`, `engine/src/plugins/yplugin_sdk.h`, tests.
+- **Watch out:** Reject cyclic `before`/`after` constraints clearly; ensure hot-reloading a plugin rebuilds only the affected stage DAGs cleanly with zero leaks.
+- **Done when:** Multiple mock systems with disjoint/overlapping `reads[]`/`writes[]` execute in maximum safe parallelism and deterministic merge order with zero ThreadSanitizer warnings.
+
+### 4. Subsystem Pool Adapters (Jolt Physics, ORCA/Flow Fields, Animation & Terrain)
+- **Scope:** Wire Jolt Physics (`JPH::JobSystem` adapter, [roadmap-physics.md](roadmap-physics.md)), RTS Flow Fields & ORCA crowd avoidance ([roadmap-navigation.md](roadmap-navigation.md)), CPU skeletal animation sampling (`animation_system.c`), and Terrain CDLOD/erosion (`roadmap-terrain.md`) directly onto `job_system` v2's Frame-Compute pool (`job_parallel_for`), with zero extra worker threads spawned by third-party libraries.
+- **Files:** `physics_jolt/jolt_job_adapter.cpp`, `engine/src/nav/ynav_jobs.c`, `engine/src/systems/animation_system.c`, `plugins/terrain/src/terrain_jobs.c`.
+- **Watch out:** Verify Jolt contact/trigger callbacks push exclusively to bounded event rings drained in `STAGE_POST_PHYSICS`. Test big.LITTLE phone/Quest frame times to confirm no oversubscription regressions.
+- **Done when:** A combined scene with Jolt bodies, 100 animated characters, and 2,000 ORCA agents scales across cores cleanly with zero extra OS threads beyond YwmaaEngine's two pools.
+
+### 5. Double-Buffered `STAGE_RENDER_EXTRACT` & Configurable Pipelined Render Thread
+- **Scope:** Introduce double-buffered `RENDER_EXTRACT_FRAME` snapshots in `renderer_frontend.c` / `render_scene.c` and a configurable Render Thread (`--render-thread=auto|on|off`): **`0-lag`** (default on OpenXR VR, Web, and debug) vs. **`1-frame overlapped`** (Desktop & Mobile throughput). Ensure frame-fenced deferred GPU resource retirement and clean stop/sync during `--stress-rebuild`, `--stress-swap`, and window resize/close.
+- **Files:** `engine/src/renderer/render_extract.{h,c}`, `engine/src/renderer/renderer_frontend.c`, `engine/src/core/engine.c`, tests.
+- **Watch out:** Handle swapchain recreation, multi-window closes (`platform_windows_hold`), and Vulkan ↔ WebGPU swaps without deadlocking Main Thread ↔ Render Thread. All existing picture tests must match identically in both modes.
+- **Done when:** Picture tests pass in both 0-lag and 1-frame pipelined modes, `--stress-rebuild` / `--stress-swap` pass leak-free, and CPU-heavy stress scenes show measurable frame-time overlap on PC and Mali-G610.
+
+### 6. Big.LITTLE Core Budgeting, Thread Profiler Tracks & Race/Determinism CI
+- **Scope:** Add Android/Quest P-core vs. E-core worker budgeting (avoid scheduling frame-critical compute onto tiny E-cores when P-cores are saturated), zero-spin idle verification, per-thread timeline tracks in `[PERF]` / Editor Profiler, **ThreadSanitizer (`-fsanitize=thread`)** test target, and automated 1-thread vs. N-thread deterministic checksum verification across `YWORLD` + Jolt + ORCA.
+- **Files:** `engine/src/platform/android/cpu_topology.c`, `editor_lib/src/panel_profiler.c`, `build.zig`, CI test hooks.
+- **Done when:** TSan runs clean across all multithreaded tests, mobile/Quest worker counts match hardware topology without thermal throttling spikes, and 1-thread vs. N-thread lockstep checksums match bit-for-bit.
+
+## Later / Backlog (Post-v1)
+
+- **Parallel Vulkan secondary command buffer recording:** Split large non-MDI draw passes across Frame-Compute workers only if single-thread recording ever bottlenecks.
+- **Async Vulkan transfer queue:** Stream terrain tiles, textures, and geometry uploads on a dedicated DMA transfer queue without stalling graphics.
+- **Fiber-based job yielding (Naughty Dog style):** Only if complex nested mid-function waits ever outgrow `YJOB_COUNTER` wait-while-helping.
+- **WebAssembly `SharedArrayBuffer` worker pool:** Opt-in browser multithreading when the host serves COOP/COEP headers.
+
+## What other engines do
+
+| Engine | Approach | Worth taking / Skipping |
+|---|---|---|
+| **Bevy** | `ComputeTaskPool` / `IoTaskPool` + automatic `reads`/`writes` parallel ECS DAG + `Extract` → pipelined Render World | **Take:** two-pool split, `reads[]`/`writes[]` parallel DAG, deterministic `Commands` flush, `Extract` split |
+| **Unreal Engine** | TaskGraph + Game Thread → Render Thread (`r.OneFrameThreadLag`) → 3rd RHI Thread | **Take:** configurable 1-frame render overlap & task graph; **Skip:** 3rd RHI thread (unneeded over thin RHI/MDI) |
+| **Godot 4** | Separate async Physics Thread + `CommandQueueMT` Render Thread + `WorkerThreadPool` | **Skip:** async physics thread (+1 frame lag, sync raycast issues) & chatty `CommandQueueMT` (use compact extract snapshot) |
+| **Naughty Dog / The Machinery** | Zero-alloc work-stealing job counters with wait-while-helping + strict core utilization | **Take:** inline zero-alloc counters & wait-while-helping (fibers deferred to post-v1) |
+
+## Decisions
+
+- **Two-pool work-stealing `job_system` v2 over current polling queue** (2026-12-25): Frame-Compute pool (Chase-Lev, futex/condvar wakeup, inline zero-alloc `YJOB_COUNTER`, `job_parallel_for`) isolated from Background/I/O pool, with inline single-threaded fallback on Web/no-SAB and `YPLATFORM_NONE`.
+- **Bevy-style `reads[]`/`writes[]` parallel DAG inside `plugin_schedule.c`** (2026-12-25): automatic inter-system and intra-system (`yworld_query_parallel`) parallelism with canonical deterministic per-worker `YWORLD` command buffer merging.
+- **Wide in-frame `STAGE_PHYSICS`, not Godot's async physics thread** (2026-12-25): Jolt/Box2D run wide on the Frame-Compute pool with zero extra latency, synchronous raycasts, determinism, and zero thread oversubscription.
+- **Configurable 2-stage Pipelined Render Thread (skip Unreal's 3rd RHI thread)** (2026-12-25): compact double-buffered `STAGE_RENDER_EXTRACT` snapshot with `0-lag` mode (OpenXR VR, Web, debug) and `1-frame overlapped` mode (Desktop/Mobile throughput).

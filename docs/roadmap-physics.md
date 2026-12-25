@@ -33,7 +33,7 @@ Integrations:
 
 - **Pure C boundary:** Zero C++ headers or types leak outside `physics_jolt/`. Engine code, games, and plugins call only the C ABI.
 - **Zero global world state:** Supports 100+ parallel headless worlds (RL/robotics batch sims, multi-room servers, Editor preview worlds) with independent lifetimes.
-- **Memory & job integration:** All backend allocations route through `ymemory` / `YHEAP` (`MEMORY_TAG_PHYSICS`), and parallel broadphase/solver jobs route through `job_system` (with single-threaded fallback on Web / no-threads).
+- **Memory & job integration:** All backend allocations route through `ymemory` / `YHEAP` (`MEMORY_TAG_PHYSICS`), and parallel broadphase/solver jobs route through `job_system` (with single-threaded fallback on Web / no-threads). Physics runs **wide on `job_system` v2's Frame-Compute pool inside `STAGE_PHYSICS`** — not on a separate async physics thread — to avoid +1 frame input lag, broken sync raycasts, and thread oversubscription ([roadmap-threading.md](roadmap-threading.md)).
 - **Zero steady-state per-frame heap allocations:** Pre-allocated temp/contact scratch arenas (`LINEAR_ALLOCATOR` / Jolt `TempAllocator`).
 - **Determinism & snapshot/restore:** Cross-platform deterministic stepping + binary state save/restore available per world.
 - **Clean opt-out & portability:** `-Dphysics=none` and `-Dphysics2d=none` (automatic on `YPLATFORM_NONE`) compile physics out completely; targets Linux, Windows, macOS, Android, Quest, and WebAssembly.

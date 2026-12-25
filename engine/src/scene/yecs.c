@@ -276,25 +276,89 @@ static void chunk_remove_last(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype) {
     *list = chunk;
 }
 
-b8 ecs_component_resize(ECS_STORAGE* storage, COMPONENT_ID component, u32 size) {
-    for (u32 i = 0; i < storage->archetype_count; ++i) {
-        if (component_set_has(&storage->archetypes[i]->components, component) && storage->archetypes[i]->entity_count) return false;
-    }
-    storage->component_sizes[component] = size;
-    for (u32 i = 0; i < storage->archetype_count; ++i) {
-        ECS_ARCHETYPE* archetype = storage->archetypes[i];
-        if (!component_set_has(&archetype->components, component)) continue;
-        free_list_release(storage, &archetype->free_large_chunks, archetype->chunk_size);
-        archetype_layout(storage, archetype);
-    }
-    return true;
-}
-
-// ---- Rows ----
-
 static ENTITY_HANDLE* entity_at(const ECS_ARCHETYPE* archetype, u32 row) {
     return (ENTITY_HANDLE*)archetype->chunks[row / archetype->chunk_capacity] + row % archetype->chunk_capacity;
 }
+
+b8 ecs_component_is_used(const ECS_STORAGE* storage, COMPONENT_ID component) {
+    for (u32 i = 0; i < storage->archetype_count; ++i) {
+        if (component_set_has(&storage->archetypes[i]->components, component) && storage->archetypes[i]->entity_count) return true;
+    }
+    return false;
+}
+
+// With its chunks, which can be used again.
+static void archetype_release(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype) {
+    if (!archetype) return;
+    while (archetype->chunk_count) chunk_remove_last(storage, archetype);
+    free_list_release(storage, &archetype->free_large_chunks, archetype->chunk_size);
+    archetype_free(storage, archetype);
+}
+
+// The same archetype for the sizes that components have now, with room for its entities.
+static ECS_ARCHETYPE* archetype_remake(ECS_STORAGE* storage, const ECS_ARCHETYPE* source) {
+    ECS_ARCHETYPE* archetype = ecs_allocate(&storage->memory, sizeof(*archetype), _Alignof(ECS_ARCHETYPE));
+    if (!archetype) return 0;
+    *archetype = *source;
+    archetype->chunks = 0;
+    archetype->chunk_count = archetype->chunk_list_capacity = 0;
+    archetype->free_large_chunks = 0;
+    archetype->columns = ecs_allocate(&storage->memory, source->column_count * sizeof(ECS_COLUMN), _Alignof(ECS_COLUMN));
+    if (!archetype->columns) {
+        archetype->column_count = 0;
+        archetype_free(storage, archetype);
+        return 0;
+    }
+    memcpy(archetype->columns, source->columns, source->column_count * sizeof(ECS_COLUMN));
+    archetype_layout(storage, archetype);
+    while ((u64)archetype->chunk_count * archetype->chunk_capacity < archetype->entity_count) {
+        if (chunk_add(storage, archetype)) continue;
+        archetype_release(storage, archetype);
+        return 0;
+    }
+    return archetype;
+}
+
+b8 ecs_component_convert(ECS_STORAGE* storage, COMPONENT_ID component, u32 size, PFN_ECS_CONVERT convert, void* context) {
+    // First everything that can fail.
+    const u32 old_size = storage->component_sizes[component];
+    const u32 count = storage->archetype_count;
+    ECS_ARCHETYPE** remade = ecs_allocate(&storage->memory, count * sizeof(*remade), _Alignof(ECS_ARCHETYPE*));
+    b8 ok = remade != 0;
+    storage->component_sizes[component] = size;
+    for (u32 i = 0; i < count && ok; ++i) {
+        if (!component_set_has(&storage->archetypes[i]->components, component)) continue;
+        remade[i] = archetype_remake(storage, storage->archetypes[i]);
+        ok = remade[i] != 0;
+    }
+    if (!ok) {
+        storage->component_sizes[component] = old_size;
+        for (u32 i = 0; i < count && remade; ++i) archetype_release(storage, remade[i]);
+    }
+    for (u32 i = 0; i < count && ok; ++i) {
+        ECS_ARCHETYPE* target = remade[i];
+        if (!target) continue;
+        ECS_ARCHETYPE* source = storage->archetypes[i];
+        for (u32 row = 0; row < source->entity_count; ++row) {
+            *entity_at(target, row) = *entity_at(source, row);
+            for (u32 k = 0; k < source->column_count; ++k) {
+                const ECS_COLUMN* from = &source->columns[k];
+                const ECS_COLUMN* to = &target->columns[k];
+                if (from->component == component) {
+                    convert(context, ecs_component_at(source, from, row), ecs_component_at(target, to, row));
+                } else if (from->size) {
+                    memcpy(ecs_component_at(target, to, row), ecs_component_at(source, from, row), from->size);
+                }
+            }
+        }
+        storage->archetypes[i] = target;
+        archetype_release(storage, source);
+    }
+    ecs_free(&storage->memory, remade, count * sizeof(*remade));
+    return ok;
+}
+
+// ---- Rows ----
 
 b8 ecs_row_reserve(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype) {
     if (archetype->entity_count / archetype->chunk_capacity < archetype->chunk_count) return true;

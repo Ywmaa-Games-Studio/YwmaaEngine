@@ -6,6 +6,7 @@
 #include "core/yname_tests.h"
 #include "core/ystring_tests.h"
 #include "core/ytext_tests.h"
+#include "core/yreflect_tests.h"
 #include "io/vfs_tests.h"
 #include "memory/linear_allocator_tests.h"
 #include "variants/hashtable_tests.h"
@@ -35,6 +36,7 @@
 #include "ui/ui_inspector_tests.h"
 #include "ui/ui_theme_tests.h"
 #include "ui/ui_dock_window_tests.h"
+#include "scene/property_tests.h"
 #include "scene/scene_tree_tests.h"
 #include "scene/yworld_tests.h"
 #include "renderer/render_graph_tests.h"
@@ -75,6 +77,8 @@ int main() {
     ystring_register_tests();
     vfs_register_tests();
     ytext_register_tests();
+    yreflect_register_tests();
+    property_register_tests();
     asset_registry_register_tests();
 
     hashtable_register_tests();

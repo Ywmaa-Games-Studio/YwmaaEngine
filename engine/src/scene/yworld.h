@@ -24,6 +24,7 @@
 // What waits is applied in the order of the calls. Changing the values of components is allowed at any time.
 
 #include "core/yname.h"
+#include "core/yreflect.h"
 #include "defines.h"
 #include "memory/allocator.h"
 
@@ -73,22 +74,33 @@ typedef void (*PFN_COMPONENT_CALLBACK)(void* components, u32 count, void* user_d
 typedef struct COMPONENT_DESC {
     /** @brief The type's identity in files, in other worlds and after reloading a library: the same name is the same type. It is copied. */
     const char* name;
+    /** @brief Optional: what the type was called before. Files and a world that still have the old name then find it. Copied too. */
+    const char* old_name;
     /** @brief 0 for a tag. */
     u32 size;
     /** @brief A power of two. Can be 0 for a tag. */
     u32 alignment;
     /** @brief COMPONENT_FLAGS. */
     u32 flags;
-    /** @brief Optional: sets up components that are added without a value. They are all zeros before. */
+    /**
+     * @brief Optional: the type's properties (core/yreflect.h), for files, the Inspector and undo, with the default that
+     * components have if they are added without a value. The world keeps a copy. Leave it out for what is made while the
+     * program runs.
+     */
+    const YSTRUCT_DESC* properties;
+    /** @brief Optional: sets up components that are added without a value. Before, they are the default of `properties`, or all zeros. */
     PFN_COMPONENT_CALLBACK init;
     /** @brief Optional: frees what components own, before they are removed or replaced. */
     PFN_COMPONENT_CALLBACK drop;
-    /** @brief Given to init and drop. */
+    /** @brief Optional: called after yworld_property_set or yworld_property_reset changed a component, such as to mark it for later. */
+    PFN_COMPONENT_CALLBACK changed;
+    /** @brief Given to init, drop and changed. */
     void* user_data;
 } COMPONENT_DESC;
 
 /** @brief For a C type, named like it. Other fields can follow: COMPONENT_DESC_OF(MESH, .drop = mesh_drop) */
-#define COMPONENT_DESC_OF(type, ...) ((COMPONENT_DESC){.name = #type, .size = sizeof(type), .alignment = _Alignof(type), __VA_ARGS__})
+#define COMPONENT_DESC_OF(...) COMPONENT_DESC_OF_TYPE(__VA_ARGS__, )
+#define COMPONENT_DESC_OF_TYPE(type, ...) ((COMPONENT_DESC){.name = #type, .size = sizeof(type), .alignment = _Alignof(type), __VA_ARGS__})
 /** @brief For a tag that rarely changes. Entities with it have their own chunks, so queries for it are as fast as they can be. */
 #define COMPONENT_DESC_TAG(tag) ((COMPONENT_DESC){.name = #tag})
 /** @brief For a tag that often changes. */
@@ -128,15 +140,19 @@ YAPI void yworld_trim(YWORLD* world);
 YAPI void yworld_stats(const YWORLD* world, YWORLD_STATS* out_stats);
 
 /**
- * @brief Adds a component type to the world. With a name that it already has, this replaces the functions and returns
- * the same ID: do that in every world after reloading the library they are in, before using the world.
- * Another size or alignment is only accepted while no entity and no waiting change has the component.
- * @returns COMPONENT_ID_INVALID with an error in the log if that isn't possible.
+ * @brief Adds a component type to the world. With a name that it already has, this replaces the functions and properties
+ * and returns the same ID: do that in every world after reloading the library they are in, before using the world.
+ *
+ * If the struct is another one now, the components of all entities are converted with the old and the new `properties`,
+ * see ystruct_convert. What isn't in them starts with its default. That needs both tables, no `drop`, because what a
+ * component owns can't be converted, and no running query. Otherwise a new size is only accepted while nothing has the
+ * component.
+ * @returns COMPONENT_ID_INVALID with an error in the log if that isn't possible. The world then stays as it is.
  */
 YAPI COMPONENT_ID yworld_component_register(YWORLD* world, const COMPONENT_DESC* desc);
-/** @brief The type with this name: yname_hash("POSITION"). COMPONENT_ID_INVALID if there is none. */
+/** @brief The type with this name, or else the one that had it before: yname_hash("POSITION"). COMPONENT_ID_INVALID if there is none. */
 YAPI COMPONENT_ID yworld_component_find(const YWORLD* world, yname name);
-/** @brief What the type was registered with, 0 if there is none. IDs go from 1 to yworld_component_count. */
+/** @brief What the type was registered with, 0 if there is none. IDs go from 1 to yworld_component_count. Its names and properties are the world's own, until the type is registered again. */
 YAPI const COMPONENT_DESC* yworld_component_desc(const YWORLD* world, COMPONENT_ID component);
 YAPI u32 yworld_component_count(const YWORLD* world);
 
@@ -188,6 +204,17 @@ YAPI b8 yworld_has(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID compo
  * Valid until entities or components are added or removed anywhere in the world.
  */
 YAPI void* yworld_get(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component);
+
+/**
+ * @brief Writes one property of an entity's component, at once, and calls the type's `changed`. This is how the editor
+ * and undo change components: nobody else has to be told. An equal value changes nothing.
+ * @param property The name from the type's `properties`: yname_hash("position").
+ * @param value As it is in the component, such as a Vector3. For a part of a struct or list, copy the whole, and change that.
+ * @returns False if the entity doesn't have the component, or the component no such property.
+ */
+YAPI b8 yworld_property_set(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, yname property, const void* value);
+/** @brief The same with the property's default. */
+YAPI b8 yworld_property_reset(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, yname property);
 
 // ---- Queries ----
 

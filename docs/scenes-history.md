@@ -127,3 +127,43 @@ It uses the lists: the entities that changed are sorted by depth, and what is be
 - **Not tried:** running it on Windows, on a phone, in a browser or on a headset. A `Camera` entity in the testbed, which moves its camera itself.
 
 **Found on the way:** the program can crash if Sponza is unloaded and loaded again and again while its textures load. It did so before this step too, see the known bugs in [roadmap-renderer.md](roadmap-renderer.md#known-bugs).
+
+## Step 3: properties of components (2026-12-25)
+
+A component type can have a table of its fields ([yreflect.h](../engine/src/core/yreflect.h)): names, types, defaults, limits for the Inspector, and what they are for. How it is used is at the top of that file. It is in `core` and knows nothing of worlds, so it works for any struct. The tables of the engine's components are in [builtin_components.c](../engine/src/scene/builtin_components.c).
+
+**Tables**
+- **One default for the whole struct** instead of one per field, which the plan had. It is the same `*_COMP_DEFAULT` value that programs use, and a property's default is where the property is in it. The four `init` functions that wrote defaults are gone: the world copies the default itself.
+- A field whose C type doesn't fit its line doesn't compile (`_Generic`). What the compiler can't see is checked when the type is registered.
+- `WorldTransform`, `Hierarchy` and the two types of `scene_sync.c` have no table: they are made while the program runs.
+- `COMPONENT_DESC_OF(TYPE)` without more fields had a warning with `-Wpedantic` in libraries without `-Wno-gnu`. That is fixed too.
+
+**Names** are what files will know a field by.
+- They are the names of the C fields. The point light's `constant`, `linear` and `quadratic` became `falloff_constant`, `falloff_linear` and `falloff_quadratic`, because alone they say nothing.
+- Renaming keeps the old one: `.old_name` of a field, an enum value or a component type.
+
+**Values** are compared by what they mean. Padding, unused items, what is behind the end of a text and fields that aren't in the table don't count. 0 equals -0, NaN equals NaN, and all handles without a generation are the same: no entity.
+- Texts are char arrays of a fixed size (owner), so components stay plain data. A text that is too long is cut, but not in the middle of a character.
+- Arrays are fixed, or a `YLIST` with a count (owner). The count is in the same field as the items, so that copying the field can't forget it.
+
+**Writing** goes through `yworld_property_set` and `yworld_property_reset`. They write at once, also in queries, and then call the type's `changed` (owner), where scene trees set `tree->dirty`. An equal value does nothing. They take the property's name and not a pointer to its line, which could be of a table that is gone.
+
+**Reloading a library**
+- A world keeps a copy of each table in one block, with everything it points to. So nothing points into the old library, except the functions, which registering replaces.
+- If the struct is another one, registering converts the components of all entities, and the values of changes that wait. Fields are found by name, numbers become other kinds of numbers as near as possible, enum values are found by name, and everything else starts with its default. The log says what couldn't be kept.
+- Entities keep their handles and their order. Without memory for it, everything stays as it was.
+- Fields that aren't in the table start with their default too, but only if something has to be converted.
+- **Refused:** types with a `drop` while something has them, because what they own isn't in the table; and converting while a query runs.
+
+### Numbers
+
+`zig build scene-benchmark`, the old and the new program in turns on one core, 12 runs each: no median is slower by more than 1%, which is less than runs differ. Spawning takes 7.47 instead of 7.56 ms, waiting spawns 10.9 instead of 11.5 ms, adding a component 7.32 instead of 7.35 ms. Comparing only the fastest runs, adding and removing components is 2 to 3% slower. Scene trees (4 runs) take the same time, and less if nothing moves. At first spawning was 3 to 4% slower, because writing defaults had become part of the function that adds values. It is a function of its own now.
+
+### Checked
+
+- 15 more tests: every type, wrong tables, copied tables, converting with every single allocation failing once, several worlds. All run in `zig build test-scene` (64-bit and 32-bit, with and without `YMEMORY_DEBUG=1`), 44 of 44 there. 12 of them run in `zig build test` too: 427 passed, 1 skipped.
+- A library ([reload_library.c](../test/scene/reload_library.c)) that is loaded, unloaded and loaded in another version while 3,000 entities have its component, with renamed, added and changed fields. After each registration it is unloaded, so a pointer left behind crashes. The 32-bit program can't load libraries and has both versions in it.
+- The library is built with `-Wall -Wextra -Wpedantic -Werror`. The macros also have no warnings for Windows, 64-bit ARM and WebAssembly.
+- 36 errors put into the code on purpose. The tests found 27, and all 36 after more cases were added.
+- The picture tests are all the same (Vulkan, its two older ways of drawing, WebGPU and VR). Linux, Windows, Android and web build.
+- **Not tried:** reloading the testbed's library by hand, which has no component types of its own, and running it on Windows, on a phone or in a browser.

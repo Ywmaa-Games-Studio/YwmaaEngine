@@ -136,9 +136,9 @@ static RENDER_POINT_LIGHT_DESC point_light_desc(const POINT_LIGHT_COMP* light, c
     return (RENDER_POINT_LIGHT_DESC){
         .color = light->color,
         .position = {{{matrix->data[12], matrix->data[13], matrix->data[14], 0.0f}}},
-        .constant_f = light->constant,
-        .linear = light->linear,
-        .quadratic = light->quadratic,
+        .constant_f = light->falloff_constant,
+        .linear = light->falloff_linear,
+        .quadratic = light->falloff_quadratic,
         .range = light->range,
     };
 }

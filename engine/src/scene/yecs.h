@@ -142,8 +142,11 @@ static inline void ecs_tag_set(ECS_STORAGE* storage, COMPONENT_ID tag, u32 index
 ECS_ARCHETYPE* ecs_archetype_get(ECS_STORAGE* storage, const COMPONENT_SET* components);
 // The one with this component more, or less if it has it.
 ECS_ARCHETYPE* ecs_archetype_toggle(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, COMPONENT_ID component);
-// Takes over a new size. False if an entity has the component.
-b8 ecs_component_resize(ECS_STORAGE* storage, COMPONENT_ID component, u32 size);
+typedef void (*PFN_ECS_CONVERT)(void* context, const void* old_component, void* new_component);
+// Gives a component another size, and all entities that have it a new one made from the old. They keep their rows, and
+// `convert` can be 0 if there are none. Not while a query runs. False without memory, and nothing has changed.
+b8 ecs_component_convert(ECS_STORAGE* storage, COMPONENT_ID component, u32 size, PFN_ECS_CONVERT convert, void* context);
+b8 ecs_component_is_used(const ECS_STORAGE* storage, COMPONENT_ID component);
 
 // Gives a new entity its row. What is in the row's components is undefined. False without memory.
 b8 ecs_row_add(ECS_STORAGE* storage, ECS_ARCHETYPE* archetype, ENTITY_HANDLE entity);

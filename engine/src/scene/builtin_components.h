@@ -1,6 +1,7 @@
 #pragma once
 // The component types of every scene tree (scene_tree.h). They are plain data without pointers. The comment above each
-// one starts with the name it is registered with, which is also its name in files.
+// one starts with the name it is registered with, which is also its name in files. What files, the Inspector and undo know
+// of them is in builtin_components.c. WorldTransform and Hierarchy aren't there: they are made while the program runs.
 
 #include "core/uuid.h"
 #include "core/yname.h"
@@ -62,10 +63,10 @@ typedef struct POINT_LIGHT_COMP {
     Color color;
     /** @brief The light fades to nothing at this distance. A smaller range is faster to draw. 0: as far as it can be seen. */
     f32 range;
-    // The brightness at a distance d is 1 / (constant + linear * d + quadratic * d * d).
-    f32 constant;
-    f32 linear;
-    f32 quadratic;
+    // The brightness at a distance d is 1 / (falloff_constant + falloff_linear * d + falloff_quadratic * d * d).
+    f32 falloff_constant;
+    f32 falloff_linear;
+    f32 falloff_quadratic;
 } POINT_LIGHT_COMP;
 
 /** @brief "Camera": looks along the entity's -Z axis. The scale isn't used. */
@@ -78,9 +79,9 @@ typedef struct CAMERA_COMP {
     b8 is_active;
 } CAMERA_COMP;
 
-// What the components have when they are added without a value. Start with these when setting only some fields. The other
-// components start with zeros.
+// What the components have when they are added without a value, and what files leave out. Start with these when setting only
+// some fields. The other components start with zeros.
 #define TRANSFORM_COMP_DEFAULT ((TRANSFORM_COMP){.rotation = {{{0, 0, 0, 1}}}, .scale = {{{1, 1, 1}}}})
 #define DIRECTIONAL_LIGHT_COMP_DEFAULT ((DIRECTIONAL_LIGHT_COMP){.color = {{{1, 1, 1, 1}}}})
-#define POINT_LIGHT_COMP_DEFAULT ((POINT_LIGHT_COMP){.color = {{{1, 1, 1, 1}}}, .constant = 1.0f, .linear = 0.35f, .quadratic = 0.44f})
+#define POINT_LIGHT_COMP_DEFAULT ((POINT_LIGHT_COMP){.color = {{{1, 1, 1, 1}}}, .falloff_constant = 1.0f, .falloff_linear = 0.35f, .falloff_quadratic = 0.44f})
 #define CAMERA_COMP_DEFAULT ((CAMERA_COMP){.fov_degrees = 45.0f, .near_clip = 0.1f, .far_clip = 1000.0f, .is_active = true})

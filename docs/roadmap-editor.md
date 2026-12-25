@@ -85,6 +85,7 @@ Each step fits roughly one session.
 ### 2. Scene Tree, Reflected Property Inspector, & Undo/Redo
 - **Scope:** Build the Scene Tree panel displaying `YWORLD`'s `Hierarchy` (expand/collapse, search filter, visibility eye toggle, drag-and-drop reparenting, right-click context menu with `Empty`/`Mesh`/`Directional Light`/`Point Light`/`Camera` presets). Build the Inspector panel auto-generated from `YPROPERTY_DESC` tables (covering all scalar/vector/color/enum/flags/`ASSET_ID`/`ENTITY_HANDLE` fields) wired to `ui_core`'s `edit_started`/`edit_committed` hooks and shared `yundo` (`Ctrl+Z` / `Ctrl+Shift+Z`).
 - **Files:** `editor_lib/src/{panel_scene_tree,panel_inspector}.{h,c}`.
+- **From the scenes roadmap:** a component's table is `yworld_component_desc(world, id)->properties` (`core/yreflect.h`), with labels, tooltips, limits and the type of an asset. Ask for it again after a reload. Write with `yworld_property_set` and reset with `yworld_property_reset`: the scene tree notices. For a part of a struct or list, copy the whole field, change it and write that. Types without a table aren't for the Inspector.
 - **Watch out:** Multi-select RTS-style editing should show mixed-value states and group edits into one `yundo` transaction; reset-to-default button clears field deltas cleanly.
 - **Done when:** Users can spawn presets, reparent, rename, edit any reflected property, undo/redo every action, and confirm zero steady-state allocations when idle.
 
@@ -103,7 +104,8 @@ Each step fits roughly one session.
 ### 5. Prefab Editing, Scene Save/Load & `game_lib` Hot-Reload
 - **Scope:** Add Open/Save/Save As `.y_scene` (with dirty `*` tab indicator and unsaved-changes prompt), an editing mode for inherited scenes (highlight overridden fields + one-click revert-to-base), and live loading/hot-reloading of the project's `game_lib` (`.so`/`.dll`) so custom `YPROPERTY_DESC` components appear in the Inspector and survive reloads via a `ytext` snapshot of the open scene.
 - **Files:** `editor_lib/src/{editor_scene_io,editor_game_lib}.{h,c}`, updates to `panel_inspector.c`.
-- **Watch out:** Unregister old `game_lib` component descriptors cleanly before `dlclose`/`FreeLibrary` so dangling function pointers or type descriptors never remain.
+- **From the scenes roadmap:** the world has its own copies of the tables, and registering the types again after the reload converts the components by field, so the `ytext` snapshot is only needed for types with a `drop`.
+- **Watch out:** Until its types are registered again, a world still has the old library's functions (`init`, `drop`, `changed`). Types that the new library doesn't have anymore need a way to go.
 - **Done when:** Recompiling `game_lib` with a new reflected field refreshes the open Inspector live while preserving entity values, and `.y_scene` overrides propagate correctly from base assets.
 
 ### 6. Play Mode (Child Process) & Embedded `-Deditor=true` Mode

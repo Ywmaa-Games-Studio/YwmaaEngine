@@ -89,7 +89,7 @@ static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
     for (u32 i = 0; i < darray_length(config->point_lights); ++i) {
         const POINT_LIGHT_SIMPLE_SCENE_CONFIG* light = &config->point_lights[i];
         const ENTITY_HANDLE entity = point_light_spawn(tree, light->name, (Vector3){{{light->position.x, light->position.y, light->position.z}}},
-            (POINT_LIGHT_COMP){.color = light->color, .range = light->range, .constant = light->constant_f, .linear = light->linear, .quadratic = light->quadratic});
+            (POINT_LIGHT_COMP){.color = light->color, .range = light->range, .falloff_constant = light->constant_f, .falloff_linear = light->linear, .falloff_quadratic = light->quadratic});
         if (light->name && strings_equal(light->name, "point_light_1")) world->point_light_1 = entity;
     }
     for (u32 i = 0; i < darray_length(config->meshes); ++i) {
@@ -258,9 +258,9 @@ static void benchmark_lights_update(GAME_WORLD* world) {
         }
         world->benchmark_lights[i] = point_light_spawn(tree, "benchmark_light", position, (POINT_LIGHT_COMP){
             .color = {{{1.5f + ysin((f32)i * 2.1f), 1.5f + ysin((f32)i * 2.1f + 2.1f), 1.5f + ysin((f32)i * 2.1f + 4.2f), 1.0f}}},
-            .constant = 1.0f,
-            .linear = 0.35f,
-            .quadratic = 0.44f,
+            .falloff_constant = 1.0f,
+            .falloff_linear = 0.35f,
+            .falloff_quadratic = 0.44f,
             .range = 8.0f});
     }
     frame = game_pictures_active() ? 1 : frame + 1;

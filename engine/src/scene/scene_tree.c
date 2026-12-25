@@ -1,5 +1,6 @@
 #include "scene_tree.h"
 
+#include "builtin_properties.h"
 #include "core/logger.h"
 #include "scene_sync.h"
 #include "yworld_internal.h"
@@ -36,27 +37,7 @@ static void mark_dirty(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
 
 // ---- Component types ----
 
-static void transform_init(void* components, u32 count, void* user_data) {
-    (void)user_data;
-    for (u32 i = 0; i < count; ++i) ((TRANSFORM_COMP*)components)[i] = TRANSFORM_COMP_DEFAULT;
-}
-
-static void directional_light_init(void* components, u32 count, void* user_data) {
-    (void)user_data;
-    for (u32 i = 0; i < count; ++i) ((DIRECTIONAL_LIGHT_COMP*)components)[i] = DIRECTIONAL_LIGHT_COMP_DEFAULT;
-}
-
-static void point_light_init(void* components, u32 count, void* user_data) {
-    (void)user_data;
-    for (u32 i = 0; i < count; ++i) ((POINT_LIGHT_COMP*)components)[i] = POINT_LIGHT_COMP_DEFAULT;
-}
-
-static void camera_init(void* components, u32 count, void* user_data) {
-    (void)user_data;
-    for (u32 i = 0; i < count; ++i) ((CAMERA_COMP*)components)[i] = CAMERA_COMP_DEFAULT;
-}
-
-// A component was replaced or removed.
+// A component was replaced or removed, or one of its properties was written.
 static void component_changed(void* components, u32 count, void* user_data) {
     (void)components, (void)count;
     const SCENE_TREE* tree = user_data;
@@ -456,7 +437,7 @@ RENDER_INSTANCE_HANDLE scene_tree_render_instance_get(const SCENE_TREE* tree, EN
 
 static b8 components_register(SCENE_TREE* tree) {
     YWORLD* world = tree->world;
-    // These two first: the others' functions use them.
+    // These two first: the others' functions use them. Types without properties are made while the program runs.
     tree->dirty = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Dirty));
     tree->state->doomed = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Doomed));
     if (!tree->dirty || !tree->state->doomed) return false;
@@ -464,14 +445,14 @@ static b8 components_register(SCENE_TREE* tree) {
     tree->field = yworld_component_register(world, &(COMPONENT_DESC){.name = component_name, .size = sizeof(type), .alignment = _Alignof(type), \
                                                                      .user_data = tree, __VA_ARGS__});                      \
     if (!tree->field) return false
-    REGISTER(transform, "Transform", TRANSFORM_COMP, .init = transform_init, .drop = component_changed);
+    REGISTER(transform, "Transform", TRANSFORM_COMP, .properties = builtin_properties.transform, .drop = component_changed, .changed = component_changed);
     REGISTER(world_transform, "WorldTransform", WORLD_TRANSFORM_COMP, .init = world_transform_init);
     REGISTER(hierarchy, "Hierarchy", HIERARCHY_COMP, .drop = hierarchy_drop);
-    REGISTER(name, "Name", NAME_COMP, .flags = 0);
-    REGISTER(mesh_instance, "MeshInstance", MESH_INSTANCE_COMP, .drop = component_changed);
-    REGISTER(directional_light, "DirectionalLight", DIRECTIONAL_LIGHT_COMP, .init = directional_light_init, .drop = component_changed);
-    REGISTER(point_light, "PointLight", POINT_LIGHT_COMP, .init = point_light_init, .drop = component_changed);
-    REGISTER(camera, "Camera", CAMERA_COMP, .init = camera_init, .drop = component_changed);
+    REGISTER(name, "Name", NAME_COMP, .properties = builtin_properties.name);
+    REGISTER(mesh_instance, "MeshInstance", MESH_INSTANCE_COMP, .properties = builtin_properties.mesh_instance, .drop = component_changed, .changed = component_changed);
+    REGISTER(directional_light, "DirectionalLight", DIRECTIONAL_LIGHT_COMP, .properties = builtin_properties.directional_light, .drop = component_changed, .changed = component_changed);
+    REGISTER(point_light, "PointLight", POINT_LIGHT_COMP, .properties = builtin_properties.point_light, .drop = component_changed, .changed = component_changed);
+    REGISTER(camera, "Camera", CAMERA_COMP, .properties = builtin_properties.camera, .drop = component_changed, .changed = component_changed);
 #undef REGISTER
     return true;
 }

@@ -35,7 +35,8 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 |---|---|
 | [yworld.h](../engine/src/scene/yworld.h) | `YWORLD`: entities, components, sparse tags, queries, and changes that wait. How it is used is at the top of the file |
 | [scene_tree.h](../engine/src/scene/scene_tree.h) | `SCENE_TREE`: a `YWORLD` whose entities have parents and are drawn. How it is used is at the top of the file |
-| [builtin_components.h](../engine/src/scene/builtin_components.h) | The component types of every scene tree |
+| [builtin_components.h](../engine/src/scene/builtin_components.h) | The component types of every scene tree. Their property tables are in `builtin_components.c` |
+| [yreflect.h](../engine/src/core/yreflect.h) | Property tables of C structs, and working with their values. How they are written is at the top of the file |
 | [scene_sync.h](../engine/src/scene/scene_sync.h) | How a scene tree is shown in a `RENDER_SCENE`. Only for `scene_tree.c` |
 | [yecs.h](../engine/src/scene/yecs.h) | How a world stores them. Only for the files in `engine/src/scene` and their tests |
 | [render_scene.h](../engine/src/renderer/render_scene.h) | Flat render list with opaque generational handles (`RENDER_INSTANCE_HANDLE`, `RENDER_LIGHT_HANDLE`, `RENDER_SKYBOX_HANDLE`) and `attach_gpu = false` headless support |
@@ -53,7 +54,7 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 Normal components live in **chunked SoA archetype tables** (default 16 KiB chunks allocated from the world's `ALLOCATOR`/`YHEAP`), indexed by a generational `ENTITY_HANDLE` (`{ u32 index; u32 generation; }`). Every archetype stores its component signature, an edge cache for O(1) add/remove transitions, and packed parallel arrays per component type.
 
 - **Structural edits have three forms:** `yworld_add` acts at once, or when the outermost query ends if one runs; `yworld_add_now` refuses to run in a query; `yworld_cmd_add` always waits for `yworld_flush`. The same for `spawn`, `despawn` and `remove`. What waits is applied in the order of the calls.
-- **Component types are registered in each world** and identified by the `yname` of their name. A `COMPONENT_ID` is only valid in its world and must not be saved. After reloading `game_lib`, its types are registered again in each world, which replaces their `init` and `drop`.
+- **Component types are registered in each world** and identified by the `yname` of their name. A `COMPONENT_ID` is only valid in its world and must not be saved. After reloading `game_lib`, its types are registered again in each world, which replaces their functions and tables. If a struct has other fields then, the components of all entities are converted by the fields' names.
 - **High-churn tag flag (`COMP_FLAG_SPARSE_TAG`):** Transient tags (`Selected`, `Hovered`, `Dirty`, `Stunned`, `Burning`) use a per-world bitset / sparse flag instead of archetype table membership. Selecting 5,000 RTS units or marking dirty transforms flips bits in O(1) with **zero chunk copies**.
 
 ### Scene Trees, Inherited Scenes & Editor Presets
@@ -68,25 +69,20 @@ As in Godot, everything is a scene: an entity with everything below it. Scenes c
 
 ### Static C Property Reflection (`YPROPERTY_DESC`)
 
-Every inspectable/serializable component declares a static descriptor table using C macros (zero build-time codegen):
+A component that is saved or shown in the Inspector has a table of its fields, made with C macros and without code generation. How it is written is at the top of [yreflect.h](../engine/src/core/yreflect.h):
 
 ```c
-typedef struct TRANSFORM_COMP {
-    Vector3 position;
-    Quaternion rotation;
-    Vector3 scale;
-} TRANSFORM_COMP;
-
-YPROPERTY_STRUCT(TRANSFORM_COMP,
-    YPROPERTY_VEC3(TRANSFORM_COMP, position, {0.0f, 0.0f, 0.0f}, YPROP_ALL),
-    YPROPERTY_QUAT(TRANSFORM_COMP, rotation, {0.0f, 0.0f, 0.0f, 1.0f}, YPROP_ALL),
-    YPROPERTY_VEC3(TRANSFORM_COMP, scale, {1.0f, 1.0f, 1.0f}, YPROP_ALL)
-);
+YPROPERTY_STRUCT(CAMERA_COMP, CAMERA_COMP_DEFAULT,
+    YPROPERTY_F32(CAMERA_COMP, fov_degrees, YPROP_ALL, .min = 1.0, .max = 179.0, .label = "Field of view"),
+    YPROPERTY_BOOL(CAMERA_COMP, is_active, YPROP_ALL));
 ```
 
-- **Supported types:** `BOOL`, `I32`, `U32`, `I64`, `U64`, `F32`, `F64`, `VEC2`, `VEC3`, `VEC4`, `QUAT`, `COLOR`, `STRING`, `YNAME`, `ASSET_ID`, `ENTITY_HANDLE`, `ENUM`, `FLAGS`, nested `STRUCT`, and `ARRAY`.
-- **Metadata & flags:** `default_value` (used by delta serialization & Inspector reset button), `min`/`max`/`step` UI hints, optional display label/tooltip, and flags (`YPROP_SERIALIZE`, `YPROP_INSPECT`, `YPROP_NETWORK`, `YPROP_READONLY`).
-- **One table, four consumers:** `ytext` delta serializer, shared `yundo` property-diff journal, Editor Inspector auto-UI, and future network snapshot/delta replication. A future Zig header parser can emit identical `YPROPERTY_DESC` tables automatically.
+- **One default for the whole struct:** the `*_COMP_DEFAULT` value. New components, the reset button and what files leave out all use it.
+- **Types:** `BOOL`, `I32`, `U32`, `I64`, `U64`, `F32`, `F64`, `VEC2`, `VEC3`, `VEC4`, `QUAT`, `COLOR`, `STRING`, `YNAME`, `ASSET_ID`, `ENTITY_HANDLE`, `ENUM`, `FLAGS`, `NESTED` structs, `ARRAY` and `LIST`.
+- **No table** means made while the program runs: neither in files nor in the Inspector (`WorldTransform`, `Hierarchy`, and the two of `scene_sync.c`).
+- **Writing** goes through `yworld_property_set`, which also tells the component type. So nobody has to set `tree->dirty`.
+- **Names are identities in files.** `.old_name` finds a field, enum value or component type that was renamed.
+- **One table, four consumers:** `ytext` files, the `yundo` journal, the Inspector and the network. A Zig program can fill in the same structs without the macros.
 
 ### Unified `ytext` Scene Format
 
@@ -125,22 +121,25 @@ Because Undo/Redo lives in `engine/core` (not only inside `editor_lib`), both th
 
 Each step fits roughly one session.
 
-### 3. Static Property Reflection (`YPROPERTY_DESC`) & Component Registry
-- **Scope:** Add the `YPROPERTY_DESC` / `YPROPERTY_FIELD` macro layer and attach reflection descriptors to all built-in components. Add helpers for get/set/compare/reset-to-default by field descriptor and lookup by `yname` / type ID.
-- **Files:** `engine/src/core/yreflect.{h,c}`, `engine/src/scene/builtin_components.c`, tests in `test/src/core/`.
-- **From step 2:** the components are in `builtin_components.h`, plain data without pointers. Their defaults are the `*_COMP_DEFAULT` macros, which `init` writes too: the tables should use the same ones. `WorldTransform`, `Hierarchy` and the two of `scene_sync.c` are made while running, so they are neither for files nor for the Inspector. After writing a field through a descriptor, the entity needs the tag `tree->dirty`.
-- **From the core:** a component type that changes its size on reload is refused while entities have it. Converting them needs the descriptors of this step.
-- **Watch out:** Ensure `offsetof` and enum/flag handling stay warning-free under `-Wall -Wpedantic -Werror` on both 64-bit and 32-bit targets.
-- **Done when:** All built-in components expose complete `YPROPERTY_DESC` tables, and generic reflection tests read/write/reset every supported field type and detect non-default deltas accurately.
-
 ### 4. `ytext` Scene Serialization (`.y_scene`) & Level Arena Binding
 - **Scope:** Serialize and deserialize `YWORLD` scenes via `core/ytext.{h,c}` using `[ext_resource]`, `[sub_resource]`, `[entity]`, sorted keys, and omitted defaults (zero-line diff on round-trip save). Wire loading to `LEVEL_MEMORY_MANIFEST` ([roadmap-assets.md](roadmap-assets.md)) when available so level scenes load into an exact-sized arena.
 - **Files:** `engine/src/scene/scene_serialize.{h,c}`, tests in `test/src/scene/`.
 - **From step 2:**
   - The file has the parent and the order of the children. `Hierarchy` itself isn't saved. `scene_tree_next` goes through a scene in the order for the file.
-  - **Decide first which way quaternions turn.** `Quaternion_to_Matrice4` turns the other way than the `Matrice4_euler_*` functions: the same angle goes to the left with one and to the right with the other. It was left so because nothing should look different. Files will have rotations in them, so changing it later would turn everything in them. `Quaternion_from_direction`, `scene_tree.c` and the import of animations depend on it.
+  - **Decide first which way quaternions turn.** `Quaternion_to_Matrice4` turns the other way than the `Matrice4_euler_*` functions, glTF, OpenXR and the panels in the world (`ui_world_panel.c`). Files will have rotations in them, so changing it later would turn everything in them. Changing it means:
+    - The signs in `Quaternion_to_Matrice4` and in its copy, `local_matrix` of `scene_tree.c`, and in `Quaternion_from_direction`.
+    - The two places that make up for it: `animation_pose_matrices` loses its conjugate, and `xr_eye_view` needs one.
+    - The order of `Quaternion_multiply` turns around: today `a * b` turns by `a` first, afterwards by `b` first, as in glTF and Godot. That concerns `transform_rotate`, `transform_translate_rotate` (nothing calls them) and angles in `string_to_transform` (no scene has any).
+    - Two tests (`render_scene_tests.c`, `scene_tree_tests.c`). Rotated boxes and characters of the testbed turn the other way. The scenes in `assets/scenes` have no rotations.
   - The sky has no component yet. The testbed sets it in the `RENDER_SCENE` itself, together with reading `.y_simple_scene`. Both can go when `.y_scene` has a sky.
   - A `MeshInstance` with a part of a model shows the whole file, because the renderer still finds models by name.
+- **From step 3:**
+  - Go through `yworld_component_desc(world, id)->properties`, and write those with `YPROP_SERIALIZE` that aren't `yproperty_is_default`. For a struct in a struct, the default is the one inside the outer default.
+  - Look up keys with `ystruct_property_find`, `yproperty_value_find` and `yworld_component_find`: they also know old names. A file with both the old and the new name should take the new one.
+  - Read a component into a copy of the default and give that to `yworld_spawn`.
+  - `ENTITY_HANDLE`s need the entity's ID in the file, `ASSET_ID`s an `@ext`, and `YNAME`s their text (`yname_string`). A list only has its used items.
+  - Tags have no table. Suggestion: save normal ones, but no sparse ones. A component with data but without a table isn't saved; say so once in the log if it isn't one of the engine's, because a game may have forgotten it.
+  - `ytext` writes `-0.0` as `0.0`, and NaN and infinity as 0 with an error. The first is no difference for `yproperty_equals`, the others are.
 - **Watch out:** Preserve unknown component blocks or fields cleanly (warn + keep) when a component from an optional plugin isn't loaded yet, so opening a scene never silently destroys data.
 - **Done when:** Saving and reloading Sponza (or a test scene) produces byte-identical canonical `.y_scene` output, zero steady-state allocations, and O(1) unload via world arena destruction.
 
@@ -153,6 +152,7 @@ Each step fits roughly one session.
 ### 6. Shared Undo/Redo Journal (`engine/src/core/yundo.{h,c}`)
 - **Scope:** Implement the arena-bounded Undo/Redo stack in `engine/core` supporting property-diff commands (via `YPROPERTY_DESC`), structural ECS commands (spawn/destroy/add/remove/reparent), and coalesced drag/edit transactions.
 - **Files:** `engine/src/core/yundo.{h,c}`, `engine/src/scene/scene_undo.{h,c}`, tests in `test/src/core/` and `test/src/scene/`.
+- **From step 3:** keep the property's `yname` and its value before and after, and write it with `yworld_property_set`. Don't keep `YPROPERTY_DESC` pointers: registering a type again replaces them. After a reload that converted a type, old values of it have the old layout, so convert them with a table kept by `ystruct_copy`, or forget them. A part of a struct or list is changed by writing the whole field.
 - **From step 2:** removing an entity removes everything below it, so save the whole subtree before (`scene_tree_next`). `scene_tree_parent_set_before` puts a child back to its place between its siblings.
 - **Watch out:** Restoring a destroyed entity must preserve its original persistent scene ID and child subtree (using serialized snapshot bytes inside the command buffer) so subsequent redo/undo steps remain valid.
 - **Done when:** Multi-step edit/reparent/spawn/delete sequences undo and redo cleanly back to byte-identical `.y_scene` output with zero leaks.
@@ -173,6 +173,9 @@ Each step fits roughly one session.
 - **Three forms of structural edits** (owner, 2026-12-25): one easy function that waits by itself in a query, and two explicit ones, `_now` and `yworld_cmd_*`.
 - **Component types registered in each world** (owner, 2026-12-25), not in a registry that worlds share.
 - **Static C `YPROPERTY_DESC` reflection** (owner, 2026-12-25): macro descriptors first (zero codegen), forward-compatible with a future Zig header parser emitting the same tables.
+- **Texts in components are char arrays of a fixed size** (owner, 2026-12-25), so that components stay plain data. Long texts belong in language files or assets.
+- **Arrays are fixed, or have a count** (owner, 2026-12-25): a `YLIST` knows how many of its items are in use.
+- **The world tells a component type that a property was written** (owner, 2026-12-25), with `COMPONENT_DESC.changed`. Scene trees set `tree->dirty` in it.
 - **Unified `ytext` `[section]` + `{}`/`[]` format** (owner, 2026-12-25): Godot-style `[section]` blocks with inline `{ ... }` / `[ ... ]` literals, sorted keys, omitted defaults, UTF-8/LF, `[ext_resource]` header.
 - **Shared `engine/core` Undo/Redo** (owner, 2026-12-25): usable by `editor_lib`, `-Deditor=true` game builds, and user apps.
 - **C/Zig `game_lib` first + reserved `Script` slot** (owner, 2026-12-25): `YScript` (`y_script` branch), WASM, or visual scripting plug in later behind a clean vtable.

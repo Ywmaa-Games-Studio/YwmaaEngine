@@ -16,7 +16,7 @@
 //
 // What needs telling: writing to a component through a pointer. Then set the tag tree->dirty, with yworld_add for one
 // entity or yquery_tag_add for a query's group. Everything else is noticed: new entities, yworld_add with another value,
-// removed components, other parents, and that children move with their parents.
+// yworld_property_set, removed components, other parents, and that children move with their parents.
 //
 // Entities don't have to be in the tree. Without the Hierarchy component they cost less, such as the units of a large battle.
 

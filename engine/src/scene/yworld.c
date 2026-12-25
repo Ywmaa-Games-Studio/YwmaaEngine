@@ -50,14 +50,17 @@ typedef struct COMMAND_CURSOR {
 } COMMAND_CURSOR;
 
 typedef struct COMPONENT_TYPE {
-    COMPONENT_DESC desc;  // With a name of our own.
+    COMPONENT_DESC desc;  // With names and properties of our own.
     yname name;
+    yname old_name;
+    u64 properties_size;
 } COMPONENT_TYPE;
 
 struct YWORLD {
     ECS_STORAGE storage;
     COMPONENT_TYPE types[YWORLD_MAX_COMPONENTS + 1];
     u32 type_count;
+    COMPONENT_SET sparse_tags;
     u32 query_depth;     // Running queries.
     u32 callback_depth;  // In init or drop.
     ENTITY_HANDLE callback_entity;  // See yworld_callback_entity.
@@ -80,21 +83,29 @@ static b8 component_check(const YWORLD* world, COMPONENT_ID component) {
 }
 
 static b8 is_sparse(const YWORLD* world, COMPONENT_ID component) {
-    return (world->types[component].desc.flags & COMP_FLAG_SPARSE_TAG) != 0;
+    return component_set_has(&world->sparse_tags, component);
 }
 
 // With the entity whose component it is, or ENTITY_HANDLE_INVALID.
 static void callback_run(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, PFN_COMPONENT_CALLBACK callback, void* components, u32 count) {
     if (!callback) return;
+    const ENTITY_HANDLE outer = world->callback_entity;  // Writing a property in a callback calls another one.
     ++world->callback_depth;
     world->callback_entity = entity;
     callback(components, count, world->types[component].desc.user_data);
-    world->callback_entity = ENTITY_HANDLE_INVALID;
+    world->callback_entity = outer;
     --world->callback_depth;
 }
 
 static void component_drop(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, void* components, u32 count) {
     callback_run(world, entity, component, world->types[component].desc.drop, components, count);
+}
+
+// For a component without a value, which is all zeros. Not inline, so that adding values stays small.
+static YNOINLINE void component_init(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, void* place, u32 size) {
+    const COMPONENT_DESC* desc = &world->types[component].desc;
+    if (desc->properties) memcpy(place, desc->properties->default_value, size);
+    callback_run(world, entity, component, desc->init, place, 1);
 }
 
 // ---- Waiting changes ----
@@ -103,14 +114,10 @@ static u8* block_data(COMMAND_BLOCK* block) {
     return (u8*)(block + 1);
 }
 
-static COMMAND* command_push(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE type, ENTITY_HANDLE entity, COMPONENT_ID component, const void* value) {
-    if (world->is_closing) return 0;
-    const COMPONENT_DESC* desc = &world->types[component].desc;
-    const u32 value_size = type == COMMAND_CALL ? sizeof(YWORLD_CALL) : desc->size;
-    const u32 value_alignment = type == COMMAND_CALL ? _Alignof(YWORLD_CALL) : desc->alignment;
-    if (!value_size) value = 0;
+// With room for a value, unless its size is 0.
+static COMMAND* command_add(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE type, ENTITY_HANDLE entity, COMPONENT_ID component, u32 value_size, u32 value_alignment) {
     // Blocks and the longest alignment are the same, so offsets are as aligned as addresses.
-    const u64 needed = sizeof(COMMAND) + (value ? value_size + (u64)value_alignment + COMMAND_ALIGNMENT : 0);
+    const u64 needed = sizeof(COMMAND) + (value_size ? value_size + (u64)value_alignment + COMMAND_ALIGNMENT : 0);
 
     COMMAND_BLOCK* block = buffer->current;
     while (block && block->size - block->used < needed && block->next) block = block->next;
@@ -137,10 +144,9 @@ static COMMAND* command_push(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE
     COMMAND* command = (COMMAND*)(block_data(block) + start);
     u32 end = start + sizeof(COMMAND);
     u32 value_offset = 0;
-    if (value) {
+    if (value_size) {
         const u32 value_start = (u32)get_aligned(end, value_alignment);
         value_offset = value_start - start;
-        memcpy(block_data(block) + value_start, value, value_size);
         end = (u32)get_aligned(value_start + value_size, COMMAND_ALIGNMENT);
     }
     *command = (COMMAND){.size = end - start, .value_offset = value_offset, .entity = entity, .component = component, .type = type};
@@ -151,6 +157,15 @@ static COMMAND* command_push(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE
 
 static void* command_value(COMMAND* command) {
     return command->value_offset ? (u8*)command + command->value_offset : 0;
+}
+
+static COMMAND* command_push(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE type, ENTITY_HANDLE entity, COMPONENT_ID component, const void* value) {
+    if (world->is_closing) return 0;
+    const COMPONENT_DESC* desc = &world->types[component].desc;
+    const u32 size = !value ? 0 : (type == COMMAND_CALL ? sizeof(YWORLD_CALL) : desc->size);
+    COMMAND* command = command_add(world, buffer, type, entity, component, size, type == COMMAND_CALL ? _Alignof(YWORLD_CALL) : desc->alignment);
+    if (command && size) memcpy(command_value(command), value, size);
+    return command;
 }
 
 // Where the cursor is, also if commands were added since. 0 at the end.
@@ -171,16 +186,21 @@ static void commands_reset(COMMAND_BUFFER* buffer) {
     buffer->count = 0;
 }
 
-static void commands_free(YWORLD* world, COMMAND_BUFFER* buffer) {
-    COMMAND_CURSOR cursor = {0};
-    for (COMMAND* command; (command = command_peek(buffer, &cursor)); cursor.offset += command->size) {
-        if (command->value_offset) component_drop(world, ENTITY_HANDLE_INVALID, command->component, command_value(command), 1);
-    }
+static void command_blocks_free(YWORLD* world, COMMAND_BUFFER* buffer) {
     for (COMMAND_BLOCK* block = buffer->first; block;) {
         COMMAND_BLOCK* next = block->next;
         ecs_free(&world->storage.memory, block, sizeof(COMMAND_BLOCK) + block->size);
         block = next;
     }
+    *buffer = (COMMAND_BUFFER){0};
+}
+
+static void commands_free(YWORLD* world, COMMAND_BUFFER* buffer) {
+    COMMAND_CURSOR cursor = {0};
+    for (COMMAND* command; (command = command_peek(buffer, &cursor)); cursor.offset += command->size) {
+        if (command->value_offset) component_drop(world, ENTITY_HANDLE_INVALID, command->component, command_value(command), 1);
+    }
+    command_blocks_free(world, buffer);
 }
 
 static b8 commands_have(const COMMAND_BUFFER* buffer, COMPONENT_ID component) {
@@ -189,6 +209,32 @@ static b8 commands_have(const COMMAND_BUFFER* buffer, COMPONENT_ID component) {
         if (command->type == COMMAND_ADD && command->component == component) return true;
     }
     return false;
+}
+
+// A component type before and after its library was reloaded.
+typedef struct CONVERSION {
+    const YSTRUCT_DESC* old_properties;
+    const YSTRUCT_DESC* new_properties;
+} CONVERSION;
+
+static void component_convert(void* context, const void* old_component, void* new_component) {
+    const CONVERSION* conversion = context;
+    ystruct_convert(conversion->old_properties, old_component, conversion->new_properties, new_component);
+}
+
+// Copies what waits, with converted values for one component. False without memory.
+static b8 commands_convert(YWORLD* world, const COMMAND_BUFFER* buffer, COMPONENT_ID component, CONVERSION* conversion, COMMAND_BUFFER* out) {
+    COMMAND_CURSOR cursor = {0};
+    for (COMMAND* command; (command = command_peek(buffer, &cursor)); cursor.offset += command->size) {
+        if (command->type != COMMAND_ADD || command->component != component || !command->value_offset) {
+            if (!command_push(world, out, command->type, command->entity, command->component, command_value(command))) return false;
+            continue;
+        }
+        COMMAND* converted = command_add(world, out, command->type, command->entity, component, conversion->new_properties->size, conversion->new_properties->alignment);
+        if (!converted) return false;
+        component_convert(conversion, command_value(command), command_value(converted));
+    }
+    return true;
 }
 
 // ---- Changes at once, without checks ----
@@ -241,7 +287,7 @@ static b8 values_add(YWORLD* world, ENTITY_HANDLE entity, const COMPONENT_VALUE*
             if (is_there) component_drop(world, entity, component, place, 1);
             memcpy(place, values[i].value, column->size);
         } else if (!is_there) {
-            callback_run(world, entity, component, world->types[component].desc.init, place, 1);
+            component_init(world, entity, component, place, column->size);
         }
     }
     return true;
@@ -554,6 +600,35 @@ void* yworld_get(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID compone
     return column && column->size ? ecs_component_at(archetype, column, slot->row) : 0;
 }
 
+// The default without a value.
+static b8 property_write(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, yname name, const void* value) {
+    void* place = yworld_get(world, entity, component);
+    if (!place) return false;
+    const COMPONENT_DESC* desc = &world->types[component].desc;
+    const YPROPERTY_DESC* property = desc->properties ? ystruct_property_find(desc->properties, name) : 0;
+    if (!property) {
+        PRINT_ERROR("The component type '%s' has no property '%s'.", desc->name, yname_string(name));
+        return false;
+    }
+    if (!value) value = yproperty_default(property, desc->properties);
+    if (yproperty_equals(property, yproperty_get(property, place), value)) return true;
+    yproperty_set(property, place, value);
+    // Also in the drop of another entity, which this one has nothing to do with.
+    const b8 is_despawning = world->is_despawning;
+    world->is_despawning = false;
+    callback_run(world, entity, component, desc->changed, place, 1);
+    world->is_despawning = is_despawning;
+    return true;
+}
+
+b8 yworld_property_set(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, yname property, const void* value) {
+    return value && property_write(world, entity, component, property, value);
+}
+
+b8 yworld_property_reset(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, yname property) {
+    return property_write(world, entity, component, property, 0);
+}
+
 // ---- Queries ----
 
 static b8 query_terms(const YWORLD* world, const COMPONENT_ID* terms, COMPONENT_SET* set, COMPONENT_ID* tags, u32* tag_count) {
@@ -722,7 +797,7 @@ static b8 desc_check(const COMPONENT_DESC* desc) {
     if (desc->flags & ~(u32)COMP_FLAG_SPARSE_TAG) {
         problem = "it has unknown flags";
     } else if (!desc->size) {
-        if (desc->init || desc->drop) problem = "tags have no data, so they can't have init or drop";
+        if (desc->init || desc->drop || desc->changed || desc->properties) problem = "tags have no data, so they can't have functions or properties";
     } else if (desc->flags & COMP_FLAG_SPARSE_TAG) {
         problem = "a sparse tag can't have data";
     } else if (desc->size > YWORLD_MAX_COMPONENT_SIZE) {
@@ -731,62 +806,140 @@ static b8 desc_check(const COMPONENT_DESC* desc) {
         problem = "its alignment must be a power of two up to 64";
     } else if (desc->size % desc->alignment) {
         problem = "its size must be a multiple of its alignment";
+    } else if (desc->properties && (desc->properties->size != desc->size || desc->properties->alignment != desc->alignment)) {
+        problem = "its properties are those of another struct";
     }
     if (problem) PRINT_ERROR("Can't register the component type '%s': %s.", desc->name, problem);
-    return !problem;
+    return !problem && (!desc->properties || ystruct_check(desc->properties));
+}
+
+static COMPONENT_ID type_find(const YWORLD* world, yname name) {
+    for (COMPONENT_ID id = 1; id <= world->type_count && name != YNAME_NONE; ++id) {
+        if (world->types[id].name == name) return id;
+    }
+    return COMPONENT_ID_INVALID;
+}
+
+static const char* text_keep(YWORLD* world, const char* text) {
+    const u64 size = strlen(text) + 1;
+    char* kept = ecs_allocate(&world->storage.memory, size, 1);
+    if (kept) memcpy(kept, text, size);
+    return kept;
+}
+
+static void text_free(YWORLD* world, const char* text) {
+    if (text) ecs_free(&world->storage.memory, (void*)text, strlen(text) + 1);
+}
+
+static void type_free(YWORLD* world, COMPONENT_TYPE* type) {
+    text_free(world, type->desc.name);
+    text_free(world, type->desc.old_name);
+    ystruct_free((YSTRUCT_DESC*)type->desc.properties, &world->storage.memory.allocator, type->properties_size);
+}
+
+// Nothing in it points to what the desc points to, except the functions and user_data. False without memory.
+static b8 type_make(YWORLD* world, const COMPONENT_DESC* desc, COMPONENT_TYPE* out_type) {
+    *out_type = (COMPONENT_TYPE){.desc = *desc, .name = yname_hash(desc->name), .old_name = yname_hash(desc->old_name)};
+    out_type->desc.name = text_keep(world, desc->name);
+    out_type->desc.old_name = desc->old_name ? text_keep(world, desc->old_name) : 0;
+    out_type->desc.properties = desc->properties ? ystruct_copy(desc->properties, &world->storage.memory.allocator, MEMORY_TAG_ENTITY, &out_type->properties_size) : 0;
+    if (out_type->desc.properties) ++world->storage.memory.allocation_count;
+    if (out_type->desc.name && !out_type->desc.old_name == !desc->old_name && !out_type->desc.properties == !desc->properties) return true;
+    type_free(world, out_type);
+    return false;
+}
+
+// Makes everything in the world that has the component fit the new type. False with an error in the log, and nothing has changed.
+static b8 type_change(YWORLD* world, COMPONENT_ID id, const COMPONENT_DESC* desc) {
+    const COMPONENT_DESC* old = &world->types[id].desc;
+    CONVERSION conversion = {old->properties, desc->properties};
+    const b8 has_tables = old->properties && desc->properties;
+    if (has_tables ? ystruct_is_same(old->properties, desc->properties) : old->size == desc->size && old->alignment == desc->alignment) return true;
+
+    const b8 is_waiting = commands_have(&world->after_query, id) || commands_have(&world->after_flush, id);
+    if (is_waiting || ecs_component_is_used(&world->storage, id)) {
+        const char* problem = 0;
+        if (!has_tables) {
+            problem = "converting them needs the properties of both";
+        } else if (old->drop || desc->drop) {
+            problem = "it has a drop function, and what it owns can't be converted";
+        } else if (is_busy(world) || world->is_applying) {
+            problem = "converting them has to wait until no query runs";
+        }
+        if (problem) {
+            PRINT_ERROR("The component type '%s' has another struct now, but entities still have the old one: %s.", desc->name, problem);
+            return false;
+        }
+        ystruct_convert_log(old->properties, desc->properties, desc->name);
+    } else if (is_busy(world) && old->size != desc->size) {
+        PRINT_ERROR("The component type '%s' can't change its size while a query runs.", desc->name);
+        return false;
+    }
+
+    COMMAND_BUFFER after_query = {0}, after_flush = {0};
+    const b8 ok = (!is_waiting || (commands_convert(world, &world->after_query, id, &conversion, &after_query) &&
+                                   commands_convert(world, &world->after_flush, id, &conversion, &after_flush))) &&
+                  ecs_component_convert(&world->storage, id, desc->size, component_convert, &conversion);
+    if (!ok) {
+        PRINT_ERROR("No memory to convert the component type '%s'.", desc->name);
+        command_blocks_free(world, &after_query);
+        command_blocks_free(world, &after_flush);
+        return false;
+    }
+    if (is_waiting) {
+        command_blocks_free(world, &world->after_query);
+        command_blocks_free(world, &world->after_flush);
+        world->after_query = after_query;
+        world->after_flush = after_flush;
+    }
+    return true;
 }
 
 COMPONENT_ID yworld_component_register(YWORLD* world, const COMPONENT_DESC* desc) {
     if (!desc_check(desc)) return COMPONENT_ID_INVALID;
-    const yname name = yname_hash(desc->name);
-    COMPONENT_ID id = yworld_component_find(world, name);
-    COMPONENT_TYPE* type = &world->types[id];
-    if (id != COMPONENT_ID_INVALID) {
-        if (strcmp(type->desc.name, desc->name) != 0) {
-            PRINT_ERROR("The component types '%s' and '%s' have the same number. One of them has to change its name.", type->desc.name, desc->name);
-            return COMPONENT_ID_INVALID;
-        }
-        if (type->desc.flags != desc->flags) {
-            PRINT_ERROR("The component type '%s' can't change its flags.", desc->name);
-            return COMPONENT_ID_INVALID;
-        }
-        if (type->desc.size != desc->size || type->desc.alignment != desc->alignment) {
-            if (commands_have(&world->after_query, id) || commands_have(&world->after_flush, id) || !ecs_component_resize(&world->storage, id, desc->size)) {
-                PRINT_ERROR("The component type '%s' has another size or alignment now, but entities still have the old one.", desc->name);
-                return COMPONENT_ID_INVALID;
-            }
-        }
-        const char* kept_name = type->desc.name;
-        type->desc = *desc;
-        type->desc.name = kept_name;
-        return id;
+    COMPONENT_ID id = type_find(world, yname_hash(desc->name));
+    if (id != COMPONENT_ID_INVALID && strcmp(world->types[id].desc.name, desc->name) != 0) {
+        PRINT_ERROR("The component types '%s' and '%s' have the same number. One of them has to change its name.", world->types[id].desc.name, desc->name);
+        return COMPONENT_ID_INVALID;
     }
-
-    if (world->type_count == YWORLD_MAX_COMPONENTS) {
+    if (id == COMPONENT_ID_INVALID) id = type_find(world, yname_hash(desc->old_name));  // It was renamed.
+    const b8 is_new = id == COMPONENT_ID_INVALID;
+    if (!is_new && world->types[id].desc.flags != desc->flags) {
+        PRINT_ERROR("The component type '%s' can't change its flags.", desc->name);
+        return COMPONENT_ID_INVALID;
+    }
+    if (is_new && world->type_count == YWORLD_MAX_COMPONENTS) {
         PRINT_ERROR("Can't register the component type '%s': the world has %u already.", desc->name, YWORLD_MAX_COMPONENTS);
         return COMPONENT_ID_INVALID;
     }
-    id = world->type_count + 1;
-    const u64 name_size = strlen(desc->name) + 1;
-    char* kept_name = ecs_allocate(&world->storage.memory, name_size, 1);
-    if (!kept_name) return COMPONENT_ID_INVALID;
-    if ((desc->flags & COMP_FLAG_SPARSE_TAG) && !ecs_tag_create(&world->storage, id)) {
-        ecs_free(&world->storage.memory, kept_name, name_size);
-        return COMPONENT_ID_INVALID;
+
+    COMPONENT_TYPE type;
+    if (!type_make(world, desc, &type)) return COMPONENT_ID_INVALID;
+    if (is_new) {
+        id = world->type_count + 1;
+        if ((desc->flags & COMP_FLAG_SPARSE_TAG) && !ecs_tag_create(&world->storage, id)) {
+            type_free(world, &type);
+            return COMPONENT_ID_INVALID;
+        }
+        if (desc->flags & COMP_FLAG_SPARSE_TAG) component_set_add(&world->sparse_tags, id);
+        world->storage.component_sizes[id] = desc->size;
+        world->type_count = id;
+    } else {
+        if (!type_change(world, id, &type.desc)) {
+            type_free(world, &type);
+            return COMPONENT_ID_INVALID;
+        }
+        type_free(world, &world->types[id]);
     }
-    memcpy(kept_name, desc->name, name_size);
-    type = &world->types[id];
-    type->desc = *desc;
-    type->desc.name = kept_name;
-    type->name = name;
-    world->storage.component_sizes[id] = desc->size;
-    world->type_count = id;
+    world->types[id] = type;
     return id;
 }
 
 COMPONENT_ID yworld_component_find(const YWORLD* world, yname name) {
-    for (COMPONENT_ID id = 1; id <= world->type_count; ++id) {
-        if (world->types[id].name == name) return id;
+    const COMPONENT_ID found = type_find(world, name);
+    if (found != COMPONENT_ID_INVALID) return found;
+    for (COMPONENT_ID id = 1; id <= world->type_count && name != YNAME_NONE; ++id) {
+        if (world->types[id].old_name == name) return id;
     }
     return COMPONENT_ID_INVALID;
 }
@@ -844,7 +997,7 @@ void yworld_destroy(YWORLD* world) {
     commands_free(world, &world->after_query);
     commands_free(world, &world->after_flush);
     for (COMPONENT_ID id = 1; id <= world->type_count; ++id) {
-        ecs_free(&storage->memory, (void*)world->types[id].desc.name, strlen(world->types[id].desc.name) + 1);
+        type_free(world, &world->types[id]);
     }
     ecs_storage_destroy(storage);
     ECS_MEMORY memory = storage->memory;

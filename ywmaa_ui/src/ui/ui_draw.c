@@ -144,17 +144,16 @@ static UI_RECT rect_scale(UI_RECT r, f32 scale) {
 }
 
 //START Whole pixels
-// At 125% and 150%, most edges fall between two pixels and would be blurred. As in browsers, every edge goes to the nearest
-// pixel, so boxes that touch still do, and borders get thinner, but never thinner than a pixel. Whole scales, such as 100%,
-// stay as they were laid out.
-static f32 edge_pixels(f32 v, f32 scale) {
-    return floor_f(scale) == scale ? v : floor_f(v + 0.5f);
+// Most edges fall between two pixels and would be blurred: at 125% and 150%, and at 100% below a text, whose height isn't
+// a whole number. As in browsers, every edge goes to the nearest pixel, so boxes that touch still do, and borders get
+// thinner, but never thinner than a pixel.
+static f32 edge_pixels(f32 v) {
+    return floor_f(v + 0.5f);
 }
 
 static UI_RECT rect_pixels(UI_RECT r, f32 scale) {
-    if (floor_f(scale) == scale) return rect_scale(r, scale);
-    const f32 x0 = edge_pixels(r.x * scale, scale), y0 = edge_pixels(r.y * scale, scale);
-    const f32 w = edge_pixels((r.x + r.w) * scale, scale) - x0, h = edge_pixels((r.y + r.h) * scale, scale) - y0;
+    const f32 x0 = edge_pixels(r.x * scale), y0 = edge_pixels(r.y * scale);
+    const f32 w = edge_pixels((r.x + r.w) * scale) - x0, h = edge_pixels((r.y + r.h) * scale) - y0;
     return (UI_RECT){x0, y0, w < 1.0f && r.w > 0.0f ? 1.0f : w, h < 1.0f && r.h > 0.0f ? 1.0f : h};
 }
 
@@ -166,7 +165,7 @@ static UI_RECT box_pixels(const UI_BOX* box, f32 scale) {
 }
 
 static f32 border_pixels(f32 width, f32 scale) {
-    if (floor_f(scale) == scale || width <= 0.0f) return width * scale;
+    if (width <= 0.0f) return 0.0f;
     const f32 pixels = floor_f(width * scale + 0.001f);
     return pixels < 1.0f ? 1.0f : pixels;
 }
@@ -608,7 +607,7 @@ static void draw_files_over(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, co
 
 static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
-    f32 indicator = edge_pixels(font_size * 1.05f * scale, scale);
+    f32 indicator = edge_pixels(font_size * 1.05f * scale);
     f32 border = box->style.border_width * scale;
     f32 pad_t = box->layout.padding.top * scale;
     f32 pad_b = box->layout.padding.bottom * scale;
@@ -616,8 +615,8 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
     const b8 is_rtl = ui_box_is_rtl(box);
     const f32 content_left = box->rect.x * scale + border + box->layout.padding.left * scale;
     const f32 content_right = (box->rect.x + box->rect.w - box->layout.padding.right) * scale - border;
-    f32 x0 = edge_pixels(is_rtl ? content_right - indicator : content_left, scale);
-    f32 y0 = edge_pixels(box->rect.y * scale + border + pad_t + (content_h - indicator) * 0.5f, scale);
+    f32 x0 = edge_pixels(is_rtl ? content_right - indicator : content_left);
+    f32 y0 = edge_pixels(box->rect.y * scale + border + pad_t + (content_h - indicator) * 0.5f);
 
     // Outer box
     UI_VERTEX* v = quad_push(list, 0, scissor);
@@ -631,7 +630,7 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
     }
     // Inner check mark fill
     if (box->value.checked) {
-        f32 inset = edge_pixels(indicator * 0.22f, scale);
+        f32 inset = edge_pixels(indicator * 0.22f);
         UI_VERTEX* cv = quad_push(list, 0, scissor);
         if (cv) {
             Vector4 check = box->style.border_color.a > 0.0f ? box->style.border_color : (Color){{{0.36f, 0.62f, 1.0f, 1.0f}}};
@@ -664,12 +663,12 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
 static void draw_slider(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     UI_RECT r = box_pixels(box, scale);
     f32 border = box->style.border_width * scale;
-    f32 x0 = edge_pixels(r.x + border + box->layout.padding.left * scale, scale);
-    f32 x1 = edge_pixels(r.x + r.w - border - box->layout.padding.right * scale, scale);
+    f32 x0 = edge_pixels(r.x + border + box->layout.padding.left * scale);
+    f32 x1 = edge_pixels(r.x + r.w - border - box->layout.padding.right * scale);
     f32 w = x1 - x0;
     if (w <= 0.0f) return;
-    f32 track_h = edge_pixels(6.0f * scale, scale);
-    f32 cy = edge_pixels(r.y + (r.h - track_h) * 0.5f, scale) + track_h * 0.5f;
+    f32 track_h = edge_pixels(6.0f * scale);
+    f32 cy = edge_pixels(r.y + (r.h - track_h) * 0.5f) + track_h * 0.5f;
     f32 thumb_r = 8.0f * scale;
     f32 range = box->value.max - box->value.min;
     f32 t = range > 0.0f ? (box->value.value - box->value.min) / range : 0.0f;

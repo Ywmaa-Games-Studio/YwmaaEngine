@@ -538,7 +538,7 @@ typedef struct UI_POINTER {
 - Pen pressure, tilt and eraser are not in it yet: pen data still goes around the UI through `INPUT_PEN_SAMPLE`.
 
 - UI units are CSS pixels on web, and logical pixels times a scale factor on native.
-- **Whole pixels:** at a scale that isn't a whole number, such as 125%, `ui_draw.c` puts the edges of boxes on the nearest pixel and gives borders whole pixels, at least one, as browsers do. Layout, clicks and the wrapping of text don't know of that. New drawing code there should use `box_pixels`, `edge_pixels` and `border_pixels`, not `rect_scale`. Drawings of `UI_ROLE_CUSTOM` aren't rounded.
+- **Whole pixels:** at every scale, `ui_draw.c` puts the edges of boxes on the nearest pixel and gives borders whole pixels, at least one, as browsers do. Layout, clicks and the wrapping of text don't know of that. New drawing code there should use `box_pixels`, `edge_pixels` and `border_pixels`, not `rect_scale`. Drawings of `UI_ROLE_CUSTOM` aren't rounded.
 - Focus moves with Tab, and with a gamepad. RENDERED panels do this in the core; HTML panels get Tab from the browser.
 - **After a click** with the mouse or a finger, the keys belong to the game again, as in RENDERED panels. In HTML, `web/ui_dom.js` takes the focus the browser gave. Only text and number fields keep it, and so does a widget that Tab, a key or a gamepad had focused before. A menu or dropdown opened by a click still takes arrows and Enter while it is open.
 

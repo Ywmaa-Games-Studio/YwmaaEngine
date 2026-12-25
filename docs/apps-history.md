@@ -119,12 +119,11 @@ Programs are sharp at 125%, 150% and 175%, and follow the scale while they run, 
 - Pointer, title bars, second windows, the program's own file dialog and drag pictures use the scale of their window.
 
 **What was missing:**
-- **Boxes, borders and separators** ended between two pixels and were blurred, and rows of a list had thin seams between them. Now every edge goes to the nearest pixel and borders are whole pixels, at least one, as in browsers (`ui_draw.c`, "Whole pixels").
+- **Boxes, borders and separators** ended between two pixels and were blurred, and rows of a list had thin seams between them. Now every edge goes to the nearest pixel and borders are whole pixels, at least one, as in browsers (`ui_draw.c`, "Whole pixels"). This is so at every scale: at 100%, too, edges below a text were between pixels, because a line of text isn't a whole number of units high. The owner decided that, as it changed 22 saved pictures.
 - **X11 follows `Xft.dpi` while the program runs.** Windows keep their size to the eye. If the window manager refuses, such as for a maximized one, only the content changes.
 - **Titles of docked tabs** were cut at 125%.
 
 **Left as it was:**
-- **100% and 200% look exactly as before.** There, too, some edges are between pixels, because a line of text isn't a whole number of units high. Rounding those as well changes 22 saved pictures, so it is a decision of its own.
 - **Curves, graphs and other drawings** (`UI_ROLE_CUSTOM`) aren't rounded, so that they move and zoom smoothly.
 - **X11** has one scale for all screens; that is how desktops set it.
 

@@ -12,8 +12,40 @@
 #define SHOULDER_DOWN 0.22f
 
 E_XR_HAND_DEVICE xr_hand_device_choose(XR_HAND_REPORT report) {
-    if (report.hand_active && (report.hand_is_seen || !report.controller_active || report.controller_is_generic)) return XR_HAND_DEVICE_TRACKED;
+    const b8 holds_controller = report.controller_active && !report.controller_is_generic && (report.is_simultaneous || !report.hand_is_seen);
+    if (report.hand_active && !holds_controller) return XR_HAND_DEVICE_TRACKED;
     return report.controller_active ? XR_HAND_DEVICE_CONTROLLER : XR_HAND_DEVICE_NONE;
+}
+
+E_XR_HAND_DEVICE xr_hand_keep(XR_HAND_KEEPER* keeper, XR_HAND_REPORT report, f32 seconds, INPUT_XR_HAND* hand) {
+    const E_XR_HAND_DEVICE reported = xr_hand_device_choose(report);
+    E_XR_HAND_DEVICE device = reported;
+    const b8 can_keep = keeper->device == XR_HAND_DEVICE_TRACKED || (keeper->device == XR_HAND_DEVICE_CONTROLLER && report.controller_active);
+    const b8 is_other = device != keeper->device && can_keep;
+    keeper->device_seconds = is_other ? keeper->device_seconds + seconds : 0.0f;
+    if (is_other && keeper->device_seconds < XR_HAND_KEEP_SECONDS) device = keeper->device;
+
+    if (device != XR_HAND_DEVICE_TRACKED) {
+        *hand = (INPUT_XR_HAND){0};
+    } else if (!report.hand_active) {
+        *hand = keeper->hand;
+    } else {
+        const b8 lost_aim = !hand->aim_active && keeper->hand.aim_active && !report.hand_is_gesturing;
+        keeper->aim_seconds = lost_aim ? keeper->aim_seconds + seconds : 0.0f;
+        if (lost_aim && keeper->aim_seconds < XR_HAND_KEEP_SECONDS) {
+            hand->aim_active = true;
+            hand->aim_position = keeper->hand.aim_position;
+            hand->aim_orientation = keeper->hand.aim_orientation;
+        }
+        // Fingers that close around a controller press nothing.
+        for (u32 finger = 0; finger < XR_FINGER_COUNT && reported != XR_HAND_DEVICE_TRACKED; ++finger) {
+            hand->pinching[finger] = hand->pinching[finger] && keeper->hand.pinching[finger];
+        }
+    }
+    if (device != keeper->device) keeper->device_seconds = 0.0f;
+    keeper->device = device;
+    keeper->hand = *hand;
+    return device;
 }
 
 void xr_hand_pinch_from_joints(INPUT_XR_HAND* hand, const b8 was_pinching[XR_FINGER_COUNT]) {

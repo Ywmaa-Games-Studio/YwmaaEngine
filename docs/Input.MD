@@ -130,12 +130,12 @@ if (input_get_xr_hand(XR_HAND_RIGHT, &hand)) {
 }
 ```
 
-- For headsets with hand tracking, such as the Quest, when the player puts the controllers down.
+- For headsets with hand tracking, such as the Quest, when the player puts a controller down. One hand and one controller work at the same time where the runtime has `XR_META_simultaneous_hands_and_controllers`, as on the Quest 2 and later; elsewhere, both sides change together.
 - Each side is either a controller or a hand. While a hand is tracked, `input_get_xr_controller` gives an inactive controller with nothing pressed, so a game that wants to work with both asks for both. Actions bound to XR controls don't get pinches.
 - All positions are in the tracking space, in meters, as for the head and the controllers.
 - `aim_position` and `aim_orientation` say where the hand points, while `aim_active`. It isn't while the palm faces the player on the Quest: a pinch then opens the headset's menu.
 - At UI panels a hand points and pinches like a controller with its trigger. `ui_host_xr_hand_on_panel` is true then, too.
-- A hand that is no longer seen lets go of everything. `input_get_previous_xr_hand` has the last tick, to notice when a pinch begins.
+- A hand, or only its aim, that is missing for less than a quarter of a second stays as it was, with its pinches, as headsets lose hands for a few frames all the time. After that, a hand that is no longer seen lets go of everything. `input_get_previous_xr_hand` has the last tick, to notice when a pinch begins.
 - A recording grows by about 0.9 KB per hand and tick.
 
 ## Vibration

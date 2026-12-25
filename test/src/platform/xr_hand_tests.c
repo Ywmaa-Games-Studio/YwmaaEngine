@@ -90,8 +90,102 @@ static u8 xr_hand_devices(void) {
         {{.controller_active = true, .controller_is_generic = true, .hand_active = true}, XR_HAND_DEVICE_TRACKED},
         {{.controller_active = true, .hand_active = true, .hand_is_seen = true}, XR_HAND_DEVICE_TRACKED},
         {{.controller_active = true, .hand_is_seen = true}, XR_HAND_DEVICE_CONTROLLER},
+        // Both at once: a hand is seen, too, while it holds a controller. One that was put down has no profile.
+        {{.controller_active = true, .hand_active = true, .hand_is_seen = true, .is_simultaneous = true}, XR_HAND_DEVICE_CONTROLLER},
+        {{.controller_active = true, .controller_is_generic = true, .hand_active = true, .hand_is_seen = true, .is_simultaneous = true}, XR_HAND_DEVICE_TRACKED},
+        {{.hand_active = true, .hand_is_seen = true, .is_simultaneous = true}, XR_HAND_DEVICE_TRACKED},
+        {{.controller_active = true, .is_simultaneous = true}, XR_HAND_DEVICE_CONTROLLER},
     };
     for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) expect_should_be(cases[i].device, xr_hand_device_choose(cases[i].report));
+    return true;
+}
+
+// One update at 72 Hz with a hand that aims and pinches, or without one.
+#define FRAME (1.0f / 72.0f)
+static E_XR_HAND_DEVICE keep(XR_HAND_KEEPER* keeper, XR_HAND_REPORT report, f32 x, b8 pinching, INPUT_XR_HAND* hand) {
+    *hand = report.hand_active ? hand_make((Vector3){{{x, 0.0f, 0.0f}}}, 0.1f) : (INPUT_XR_HAND){0};
+    hand->aim_active = report.hand_active;
+    hand->aim_position.x = x;
+    hand->pinching[XR_FINGER_INDEX] = report.hand_active && pinching;
+    return xr_hand_keep(keeper, report, FRAME, hand);
+}
+
+static u8 xr_hand_gaps(void) {
+    const XR_HAND_REPORT seen = {.hand_active = true, .hand_is_seen = true}, none = {0}, held = {.controller_active = true};
+    INPUT_XR_HAND hand;
+    // What a Quest does while a hand pinches: for some frames there is only a controller, or nothing.
+    for (u32 i = 0; i < 2; ++i) {
+        const XR_HAND_REPORT gap = i ? held : none;
+        XR_HAND_KEEPER keeper = {0};
+        expect_should_be(XR_HAND_DEVICE_TRACKED, keep(&keeper, seen, 0.1f, true, &hand));
+        for (u32 round = 0; round < 20; ++round) {
+            for (u32 frame = 0; frame < 10; ++frame) {
+                expect_should_be(XR_HAND_DEVICE_TRACKED, keep(&keeper, gap, 0.0f, false, &hand));
+                expect_to_be_true(hand.active && hand.aim_active && hand.pinching[XR_FINGER_INDEX]);
+                expect_float_to_be(0.1f, hand.aim_position.x);
+            }
+            expect_should_be(XR_HAND_DEVICE_TRACKED, keep(&keeper, seen, 0.1f, true, &hand));
+        }
+        // Really gone: it lets go, once, after a quarter of a second.
+        u32 frames = 0;
+        while (keep(&keeper, gap, 0.0f, false, &hand) == XR_HAND_DEVICE_TRACKED && frames < 100) ++frames;
+        expect_to_be_true(frames >= 16 && frames <= 18);
+        expect_to_be_false(hand.active || hand.pinching[XR_FINGER_INDEX]);
+        expect_should_be(xr_hand_device_choose(gap), keep(&keeper, gap, 0.0f, false, &hand));
+        // The clock may stand still between two updates.
+        keeper = (XR_HAND_KEEPER){0};
+        keep(&keeper, seen, 0.1f, true, &hand);
+        hand = (INPUT_XR_HAND){0};
+        expect_should_be(XR_HAND_DEVICE_TRACKED, xr_hand_keep(&keeper, gap, 0.0f, &hand));
+    }
+    return true;
+}
+
+static u8 xr_hand_gaps_of_aim(void) {
+    XR_HAND_REPORT report = {.hand_active = true, .hand_is_seen = true};
+    XR_HAND_KEEPER keeper = {0};
+    INPUT_XR_HAND hand;
+    keep(&keeper, report, 0.1f, true, &hand);
+    // Without an aim it points where it did, but its fingers are the new ones.
+    for (u32 frame = 0; frame < 30; ++frame) {
+        hand = hand_make((Vector3){{{0.2f, 0.0f, 0.0f}}}, 0.1f);
+        expect_should_be(XR_HAND_DEVICE_TRACKED, xr_hand_keep(&keeper, report, FRAME, &hand));
+        if (frame < 16) expect_to_be_true(hand.aim_active && hand.aim_position.x == 0.1f);
+        if (frame > 18) expect_to_be_false(hand.aim_active);
+        expect_to_be_false(hand.pinching[XR_FINGER_INDEX]);
+        expect_float_to_be(0.2f, hand.joints[XR_JOINT_PALM].position.x);
+    }
+    // The headset's gesture takes the aim away at once.
+    keep(&keeper, report, 0.1f, true, &hand);
+    report.hand_is_gesturing = true;
+    hand.aim_active = false;
+    xr_hand_keep(&keeper, report, FRAME, &hand);
+    expect_to_be_false(hand.aim_active);
+    return true;
+}
+
+static u8 xr_hand_picks_up(void) {
+    // A controller is put down and picked up; a runtime that is wrong about it for a moment changes nothing.
+    const XR_HAND_REPORT held = {.controller_active = true, .hand_active = true, .hand_is_seen = true, .is_simultaneous = true};
+    XR_HAND_REPORT unsure = held, away = held;
+    unsure.controller_is_generic = true;
+    away.controller_active = false;
+    XR_HAND_KEEPER keeper = {0};
+    INPUT_XR_HAND hand;
+    expect_should_be(XR_HAND_DEVICE_CONTROLLER, keep(&keeper, held, 0.1f, false, &hand));
+    expect_to_be_false(hand.active);
+    for (u32 frame = 0; frame < 10; ++frame) expect_should_be(XR_HAND_DEVICE_CONTROLLER, keep(&keeper, unsure, 0.1f, false, &hand));
+    expect_should_be(XR_HAND_DEVICE_CONTROLLER, keep(&keeper, held, 0.1f, false, &hand));
+    // Without a pose there is nothing to keep.
+    expect_should_be(XR_HAND_DEVICE_TRACKED, keep(&keeper, away, 0.1f, false, &hand));
+    // Until the change, the hand is the new one, not a frozen one, but closing around the controller is no pinch.
+    for (u32 frame = 0; frame < 10; ++frame) {
+        expect_should_be(XR_HAND_DEVICE_TRACKED, keep(&keeper, held, 0.3f, true, &hand));
+        expect_float_to_be(0.3f, hand.aim_position.x);
+        expect_to_be_false(hand.pinching[XR_FINGER_INDEX]);
+    }
+    for (u32 frame = 0; frame < 10; ++frame) keep(&keeper, held, 0.3f, false, &hand);
+    expect_should_be(XR_HAND_DEVICE_CONTROLLER, keeper.device);
     return true;
 }
 
@@ -129,5 +223,8 @@ void xr_hand_register_tests(void) {
     test_manager_register_test(xr_hand_pinches, "XR hands: pinching from the joints");
     test_manager_register_test(xr_hand_aims, "XR hands: pointing from the shoulder");
     test_manager_register_test(xr_hand_devices, "XR hands: controller or hand");
+    test_manager_register_test(xr_hand_gaps, "XR hands: missing for a moment");
+    test_manager_register_test(xr_hand_gaps_of_aim, "XR hands: no aim for a moment");
+    test_manager_register_test(xr_hand_picks_up, "XR hands: putting a controller down and picking it up");
     test_manager_register_test(xr_hand_input, "XR hands: reading them, and losing one");
 }

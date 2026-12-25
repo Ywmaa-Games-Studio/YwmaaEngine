@@ -9,6 +9,7 @@
 
 #include "systems/resource_system.h"
 #include "systems/job_system.h"
+#include "platform/platform.h"
 
 // enable debug logging for this file
 //#define DEBUG_LOG 1
@@ -25,6 +26,11 @@ typedef struct TEXTURE_SYSTEM_STATE {
 
     // Hashtable for texture lookups.
     HASHTABLE registered_texture_table;
+
+    // Loading, for texture_system_stats_get().
+    u32 loading_count;
+    f64 loading_start_time;
+    f32 loading_seconds;
 } TEXTURE_SYSTEM_STATE;
 
 typedef struct TEXTURE_REFERENCE {
@@ -68,6 +74,8 @@ b8 texture_system_init(u64* memory_requirement, void* state, void* config) {
 
     state_ptr = state;
     state_ptr->config = *typed_config;
+    state_ptr->loading_count = 0;
+    state_ptr->loading_seconds = 0;
 
     // The array block is after the state. Already allocated, so just set the pointer.
     void* array_block = state + struct_requirement;
@@ -291,6 +299,23 @@ TEXTURE* texture_system_get_default_cube_texture(void) {
     RETURN_TEXT_PTR_OR_NULL(state_ptr->default_cube_texture, "texture_system_get_default_cube_texture");
 }
 
+void texture_system_stats_get(TEXTURE_SYSTEM_STATS* out_stats) {
+    *out_stats = (TEXTURE_SYSTEM_STATS){0};
+    if (!state_ptr) {
+        return;
+    }
+    out_stats->loading_seconds = state_ptr->loading_seconds;
+    for (u32 i = 0; i < state_ptr->config.max_texture_count; ++i) {
+        const TEXTURE* t = &state_ptr->registered_textures[i];
+        if (t->id == INVALID_ID || !t->internal_data || t->flags & TEXTURE_FLAG_IS_WRITEABLE) {
+            continue;
+        }
+        out_stats->count++;
+        out_stats->compressed_count += t->format != TEXTURE_FORMAT_RGBA8;
+        out_stats->bytes += texture_format_chain_size(t->format, t->width, t->height, YMAX(t->mip_levels, 1)) * (t->type == TEXTURE_TYPE_CUBE ? 6 : 1);
+    }
+}
+
 static b8 create_default_textures(TEXTURE_SYSTEM_STATE* state) {
     if (!state) {
         PRINT_ERROR("Texture system state is NULL!");
@@ -440,7 +465,7 @@ static b8 load_cube_textures(const char* name, const char texture_names[6][TEXTU
     u8* pixels = 0;
     u64 image_size = 0;
     for (u8 i = 0; i < 6; ++i) {
-        IMAGE_RESOURCE_PARAMS params;
+        IMAGE_RESOURCE_PARAMS params = {0};
         params.flip_y = false;
         params.generate_mips = false;
 
@@ -490,6 +515,12 @@ static b8 load_cube_textures(const char* name, const char texture_names[6][TEXTU
     return true;
 }
 
+static void texture_load_ended(void) {
+    if (state_ptr && state_ptr->loading_count > 0 && --state_ptr->loading_count == 0) {
+        state_ptr->loading_seconds += (f32)(platform_get_absolute_time() - state_ptr->loading_start_time);
+    }
+}
+
 static void texture_load_job_success(void* params) {
     TEXTURE_LOAD_PARAMS* texture_params = (TEXTURE_LOAD_PARAMS*)params;
 
@@ -517,6 +548,7 @@ static void texture_load_job_success(void* params) {
     }
 
     PRINT_TRACE("Successfully loaded texture '%s'.", texture_params->resource_name);
+    texture_load_ended();
 
     // Clean up data.
     resource_system_unload(&texture_params->image_resource);
@@ -530,6 +562,7 @@ static void texture_load_job_fail(void* params) {
     TEXTURE_LOAD_PARAMS* texture_params = (TEXTURE_LOAD_PARAMS*)params;
 
     PRINT_ERROR("Failed to load texture '%s'.", texture_params->resource_name);
+    texture_load_ended();
 
     if (texture_params->image_resource.data) {
         resource_system_unload(&texture_params->image_resource);
@@ -543,9 +576,10 @@ static void texture_load_job_fail(void* params) {
 static b8 texture_load_job_start(void* params, void* result_data) {
     TEXTURE_LOAD_PARAMS* load_params = (TEXTURE_LOAD_PARAMS*)params;
 
-    IMAGE_RESOURCE_PARAMS resource_params;
+    IMAGE_RESOURCE_PARAMS resource_params = {0};
     resource_params.flip_y = true;
     resource_params.generate_mips = true;
+    resource_params.format = renderer_texture_format_get();
 
     b8 result = resource_system_load(load_params->resource_name, RESOURCE_TYPE_IMAGE, &resource_params, &load_params->image_resource);
 
@@ -560,25 +594,15 @@ static b8 texture_load_job_start(void* params, void* result_data) {
     load_params->temp_texture.height = resource_data->height;
     load_params->temp_texture.channel_count = resource_data->channel_count;
     load_params->temp_texture.mip_levels = (u8)resource_data->mip_levels;
+    load_params->temp_texture.format = resource_data->format;
 
     load_params->current_generation = load_params->out_texture->generation;
     load_params->out_texture->generation = INVALID_ID;
 
-    u64 total_size = load_params->temp_texture.width * load_params->temp_texture.height * load_params->temp_texture.channel_count;
-    // Check for transparency
-    b32 has_transparency = false;
-    for (u64 i = 0; i < total_size; i += load_params->temp_texture.channel_count) {
-        u8 a = resource_data->pixels[i + 3];
-        if (a < 255) {
-            has_transparency = true;
-            break;
-        }
-    }
-
     // Take a copy of the name.
     string_ncopy(load_params->temp_texture.name, load_params->resource_name, TEXTURE_NAME_MAX_LENGTH);
     load_params->temp_texture.generation = INVALID_ID;
-    load_params->temp_texture.flags |= has_transparency ? TEXTURE_FLAG_HAS_TRANSPARENCY : 0;
+    load_params->temp_texture.flags |= resource_data->has_transparency ? TEXTURE_FLAG_HAS_TRANSPARENCY : 0;
 
     // NOTE: The load params are also used as the result data here, only the image_resource field is populated now.
     ycopy_memory(result_data, load_params, sizeof(TEXTURE_LOAD_PARAMS));
@@ -596,6 +620,9 @@ static b8 load_texture(const char* texture_name, TEXTURE* t) {
     params.current_generation = t->generation;
     params.temp_texture = (TEXTURE){0};
 
+    if (state_ptr->loading_count++ == 0) {
+        state_ptr->loading_start_time = platform_get_absolute_time();
+    }
     JOB_INFO job = job_create(texture_load_job_start, texture_load_job_success, texture_load_job_fail, &params, sizeof(TEXTURE_LOAD_PARAMS), sizeof(TEXTURE_LOAD_PARAMS));
     job_system_submit(job);
     return true;

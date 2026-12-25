@@ -420,6 +420,7 @@ void vulkan_image_transition_layout(
 void vulkan_image_copy_from_buffer(
     VULKAN_CONTEXT* context,
     E_TEXTURE_TYPE type,
+    E_TEXTURE_FORMAT format,
     VULKAN_IMAGE* image,
     VkBuffer buffer,
     VULKAN_COMMAND_BUFFER* command_buffer) {
@@ -438,7 +439,7 @@ void vulkan_image_copy_from_buffer(
         region->imageExtent.width = image_mip_dimension(image->width, level);
         region->imageExtent.height = image_mip_dimension(image->height, level);
         region->imageExtent.depth = 1;
-        offset += (u64)region->imageExtent.width * region->imageExtent.height * layer_count * 4;  // Always RGBA8 (see texture_create).
+        offset += texture_format_level_size(format, region->imageExtent.width, region->imageExtent.height) * layer_count;
     }
 
     vkCmdCopyBufferToImage(

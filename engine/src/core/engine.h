@@ -111,6 +111,9 @@ YAPI void engine_gpu_cull_set(b8 enabled);
 YAPI void engine_vulkan_legacy_set(b8 enabled);
 /** @brief Returns true if --vulkan-legacy fallback mode is active. */
 YAPI b8 engine_vulkan_legacy_get(void);
+/** @brief Compressed textures for materials where the GPU has them, on by default. Has to be called before textures are loaded. */
+YAPI void engine_texture_compression_set(b8 enabled);
+YAPI b8 engine_texture_compression_get(void);
 /** @brief Sets preferred GPU power mode (High Performance vs Low Power) for Vulkan and WebGPU. */
 YAPI void engine_gpu_preference_set(E_RHI_GPU_PREFERENCE preference);
 /** @brief Returns the preferred GPU power mode. */

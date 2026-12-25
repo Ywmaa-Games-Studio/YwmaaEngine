@@ -588,7 +588,7 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
 
     if (context->depth_texture) {
         if (context->depth_texture->internal_data) {
-            webgpu_image_destroy((WEBGPU_IMAGE*)context->depth_texture->internal_data, context->depth_texture->channel_count, context->depth_texture->type);
+            webgpu_image_destroy((WEBGPU_IMAGE*)context->depth_texture->internal_data, TEXTURE_FORMAT_RGBA8, context->depth_texture->channel_count, context->depth_texture->type);
             yfree(context->depth_texture->internal_data);
             context->depth_texture->internal_data = 0;
         }
@@ -659,6 +659,8 @@ void webgpu_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->supports_multi_draw_indirect = false;
     out_caps->prefers_single_draws = false;
     out_caps->supports_timestamp_queries = (context->timestamp_query_set != 0);
+    out_caps->supports_bc7 = wgpuDeviceHasFeature(context->device, WGPUFeatureName_TextureCompressionBC) ? true : false;
+    out_caps->supports_astc = wgpuDeviceHasFeature(context->device, WGPUFeatureName_TextureCompressionASTC) ? true : false;
     if (context->adapter_name[0]) {
         string_ncopy(out_caps->device_name, context->adapter_name, sizeof(out_caps->device_name) - 1);
     } else {
@@ -3117,7 +3119,7 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
         context->depth_texture->internal_data = yallocate_aligned(sizeof(WEBGPU_IMAGE), 8, MEMORY_TAG_TEXTURE);
         yzero_memory(context->depth_texture->internal_data, sizeof(WEBGPU_IMAGE));
     } else {
-        webgpu_image_destroy((WEBGPU_IMAGE*)context->depth_texture->internal_data, context->depth_texture->channel_count, context->depth_texture->type);
+        webgpu_image_destroy((WEBGPU_IMAGE*)context->depth_texture->internal_data, TEXTURE_FORMAT_RGBA8, context->depth_texture->channel_count, context->depth_texture->type);
     }
     WEBGPU_IMAGE* depth_image = (WEBGPU_IMAGE*)context->depth_texture->internal_data;
     webgpu_image_create(
@@ -3193,6 +3195,17 @@ WGPUTextureView get_next_surface_texture_view(WEBGPU_CONTEXT* context) {
 
 
 
+static WGPUTextureFormat webgpu_texture_format(E_TEXTURE_FORMAT format) {
+    switch (format) {
+        case TEXTURE_FORMAT_BC7:
+            return WGPUTextureFormat_BC7RGBAUnorm;
+        case TEXTURE_FORMAT_ASTC_4X4:
+            return WGPUTextureFormat_ASTC4x4Unorm;
+        default:
+            return WGPUTextureFormat_RGBA8Unorm;
+    }
+}
+
 static WGPUTextureFormat webgpu_channel_count_to_format(u8 channel_count, WGPUTextureFormat default_format) {
     switch (channel_count) {
         case 1:
@@ -3216,7 +3229,12 @@ void webgpu_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
     WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)texture->internal_data;
     yzero_memory(image, sizeof(WEBGPU_IMAGE));
     u32 mip_levels = YMAX(texture->mip_levels, 1);
-    u32 size = (u32)image_mip_chain_size(texture->width, texture->height, texture->channel_count, mip_levels) * (texture->type == TEXTURE_TYPE_CUBE ? 6 : 1);
+    u32 size = (u32)texture_format_chain_size(texture->format, texture->width, texture->height, mip_levels) * (texture->type == TEXTURE_TYPE_CUBE ? 6 : 1);
+    // Compressed textures can only be read.
+    WGPUTextureUsage usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc;
+    if (texture->format == TEXTURE_FORMAT_RGBA8) {
+        usage |= WGPUTextureUsage_RenderAttachment;
+    }
 
     // NOTE: Lots of assumptions here, different texture types will require
     // different options here.
@@ -3228,8 +3246,8 @@ void webgpu_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
         texture->height,
         mip_levels,
         1,
-        WGPUTextureFormat_RGBA8Unorm,
-        WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc | WGPUTextureUsage_RenderAttachment,
+        webgpu_texture_format(texture->format),
+        usage,
         true,
         WGPUTextureAspect_All,
         image);
@@ -3245,7 +3263,7 @@ void webgpu_renderer_texture_write_data(RENDERER_PLUGIN* plugin, TEXTURE* t, u32
     WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
 
     // Copy the data from the buffer.
-    webgpu_image_copy_from_buffer(context, t->type, image, pixels, t->channel_count);
+    webgpu_image_copy_from_buffer(context, t->type, t->format, image, pixels, t->channel_count);
 
     t->generation++;
 }
@@ -3257,7 +3275,7 @@ void webgpu_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new
         // Data is not preserved because there's no reliable way to map the old data to the new
         // since the amount of data differs.
         WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
-        webgpu_image_destroy(image, t->channel_count, t->type);
+        webgpu_image_destroy(image, t->format, t->channel_count, t->type);
 
         WGPUTextureFormat image_format = webgpu_channel_count_to_format(t->channel_count, WGPUTextureFormat_RGBA8Unorm);
 
@@ -3278,6 +3296,7 @@ void webgpu_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new
             image);
 
         t->mip_levels = 1;
+        t->format = TEXTURE_FORMAT_RGBA8;
         t->generation++;
     }
 }
@@ -3388,7 +3407,7 @@ void webgpu_renderer_texture_destroy(RENDERER_PLUGIN* plugin, TEXTURE* texture){
     WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)texture->internal_data;
 
     if (image) {
-        webgpu_image_destroy(image, texture->channel_count, texture->type);
+        webgpu_image_destroy(image, texture->format, texture->channel_count, texture->type);
         yzero_memory(image, sizeof(WEBGPU_IMAGE));
 
         yfree(texture->internal_data);

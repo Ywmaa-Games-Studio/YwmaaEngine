@@ -630,6 +630,9 @@ void create_logical_device(VULKAN_CONTEXT* context){
     device_features.multiDrawIndirect =
         (!force_legacy && context->device.features.multiDrawIndirect && device_features.drawIndirectFirstInstance) ? VK_TRUE : VK_FALSE;
     context->device.supports_multi_draw_indirect = (device_features.multiDrawIndirect == VK_TRUE);
+    // Compressed textures.
+    device_features.textureCompressionBC = context->device.features.textureCompressionBC;
+    device_features.textureCompressionASTC_LDR = context->device.features.textureCompressionASTC_LDR;
 
     b8 portability_required = false;
     b8 has_dynamic_rendering_ext = false;

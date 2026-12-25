@@ -873,3 +873,25 @@ WebGPU used to be ahead here (43.5 against 46 ms, before the swapchain fix). Mea
 | GPU + Hi-Z | see automatic | 47.0, 46.6 |
 
 With the same culling they are about equal, or WebGPU is a little faster. The automatic mode is wrong for WebGPU here, but right on the PC, where CPU culling took 6.58 against 10.55 ms.
+
+### Compressed textures
+
+The GPU reads the textures of materials compressed: BC7 on PCs, ASTC 4x4 on phones and headsets, 1 byte per pixel instead of 4. The encoder is our own (`texture_compress.c`, about 640 lines) and only runs at import. An image is compressed when it is first loaded and then kept in `.ywmaa/cache/textures`, with a hash of the image, so a changed one is compressed again. Android apps bring their textures along already compressed (`engine/tools/texture_tool.c` runs during the build, `-Dcompress-textures=false` turns it off).
+
+Sponza with everything else in the scene, 1,800 frames, two runs each in turns:
+
+| | Uncompressed | Compressed |
+| --- | ---: | ---: |
+| Texture memory (96 MiB of it is the sky, which stays uncompressed) | 1,090 MiB | 344 MiB |
+| PC (RTX 3070 Laptop), loading textures | 1.12, 1.15 s | 0.35, 0.37 s |
+| PC, Vulkan: world pass on the GPU | 0.420, 0.417 ms | 0.377, 0.379 ms |
+| PC, Vulkan: frame p50 | 1.70, 1.70 ms | 1.65, 1.64 ms |
+| PC, WebGPU (one run): world pass on the GPU | 0.406 ms | 0.370 ms |
+| Phone, loading textures | 2.48, 2.65 s | 0.66, 0.65 s |
+| Phone, frame p50 | 23.4, 23.3 ms | 23.0, 22.8 ms |
+
+- **The first time takes longer** if nothing was compressed before: 4.6 s on the PC and 36 s on the phone. That is why Android apps bring them along.
+- **Quality:** on 58 of our textures 45.5 dB for BC7 (`bc7enc` 45.3 dB) and 48.1 dB for ASTC (`astcenc -fast` 51.1 dB). Pictures of Sponza differ from uncompressed ones by 45 to 55 dB, and the picture tests pass with the saved pictures. Opaque pixels may get an alpha of 254 of 255 in BC7.
+- **What stays uncompressed:** the sky, pictures of the UI, sizes that aren't a multiple of 4, GPUs without the formats, and the web, where a browser would have to compress again on every visit.
+- **The app gets bigger,** from 276 to 433 MB for the testbed, because the images are still in it.
+- **Not measured on the Quest yet:** it was locked.

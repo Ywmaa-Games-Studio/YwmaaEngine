@@ -18,6 +18,8 @@ YAPI void renderer_system_shutdown(void* state);
 
 YAPI void renderer_device_wait_idle(void);
 YAPI const RHI_CAPABILITIES* renderer_device_capabilities_get(void);
+/** @brief How textures of materials should be stored on this GPU: compressed, if it can and engine_texture_compression_set() allows it. */
+YAPI E_TEXTURE_FORMAT renderer_texture_format_get(void);
 YAPI b8 renderer_vram_budget_get(RHI_VRAM_BUDGET* out_budget);
 YAPI struct RENDER_GRAPH* renderer_frame_graph_get(void);
 YAPI void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats);

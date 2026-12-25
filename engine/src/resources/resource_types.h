@@ -1,6 +1,7 @@
 #pragma once
 
 #include "math/math_types.h"
+#include "resources/texture_compress.h"
 
 // Pre-defined resource types.
 typedef enum E_RESOURCE_TYPE {
@@ -47,6 +48,10 @@ typedef struct IMAGE_RESOURCE_DATA {
     u32 height;
     /** @brief How many mip levels are in pixels, one after another (see image_mips.h). */
     u32 mip_levels;
+    /** @brief How pixels are stored. Compressed ones are for the GPU only. */
+    E_TEXTURE_FORMAT format;
+    /** @brief Whether a pixel is less than fully opaque. */
+    b8 has_transparency;
     u8* pixels;
 } IMAGE_RESOURCE_DATA;
 
@@ -56,6 +61,11 @@ typedef struct IMAGE_RESOURCE_PARAMS {
     b8 flip_y;
     /** @brief Indicates if smaller versions of the image should be made too. */
     b8 generate_mips;
+    /**
+     * @brief The format to get, if the image can have it: sizes that aren't made of whole blocks stay RGBA8. Compressed images are
+     * kept in files, see texture_file.h.
+     */
+    E_TEXTURE_FORMAT format;
 } IMAGE_RESOURCE_PARAMS;
 
 /** @brief Determines face culling mode during rendering. */
@@ -114,6 +124,8 @@ typedef struct TEXTURE {
     u8 mip_levels;
     /** @brief How many layers a TEXTURE_TYPE_2D_ARRAY has, at most TEXTURE_MAX_LAYERS. Other types ignore it. */
     u8 layer_count;
+    /** @brief How the pixels are stored that it is created with. */
+    E_TEXTURE_FORMAT format;
     u32 generation;
     char name[TEXTURE_NAME_MAX_LENGTH];
     void* internal_data;

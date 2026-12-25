@@ -169,6 +169,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
   - System/TrueType fonts (`system_font_loader`, powered by `stb_truetype`).
   - Simple scenes (`simple_scene_loader`, `.y_simple_scene`).
 - **Managed resource systems (`engine/src/systems/`):** Reference-counted `texture_system` (with async texture loading via the job system), `material_system`, `geometry_system`, `shader_system`, `light_system`, `camera_system`, `render_view_system`, and `ui_host_system`.
+- **Compressed textures (`texture_compress.h`, `texture_file.h`):** materials use BC7 on PCs and ASTC on phones and headsets, a quarter of the memory. Our own encoder compresses images at import and keeps the results in `.ywmaa/cache/`; Android apps ship them ready.
 
 ---
 

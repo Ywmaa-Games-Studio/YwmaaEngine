@@ -36,6 +36,12 @@ typedef enum E_FILE_MODES {
  */
 YAPI b8 filesystem_exists(const char* path);
 
+/** @brief Makes the folders that a file will be in, as far as they are missing. */
+YAPI b8 filesystem_create_parent_folders(const char* file_path);
+
+/** @brief Gives a file another name, and replaces a file that has it already. */
+YAPI b8 filesystem_rename(const char* path, const char* new_path);
+
 /** 
  * Attempt to open file located at path.
  * @param path The path of the file to be opened.

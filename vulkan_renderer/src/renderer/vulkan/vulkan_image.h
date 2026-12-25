@@ -70,6 +70,7 @@ void vulkan_image_transition_attachment(
 void vulkan_image_copy_from_buffer(
     VULKAN_CONTEXT* context,
     E_TEXTURE_TYPE type,
+    E_TEXTURE_FORMAT format,
     VULKAN_IMAGE* image,
     VkBuffer buffer,
     VULKAN_COMMAND_BUFFER* command_buffer);

@@ -410,6 +410,19 @@ const RHI_CAPABILITIES* renderer_device_capabilities_get(void) {
     return &state_ptr->capabilities;
 }
 
+E_TEXTURE_FORMAT renderer_texture_format_get(void) {
+#ifdef YPLATFORM_WEB
+    // A browser would have to compress them again on every visit.
+    return TEXTURE_FORMAT_RGBA8;
+#else
+    const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
+    if (!caps || !engine_texture_compression_get()) {
+        return TEXTURE_FORMAT_RGBA8;
+    }
+    return caps->supports_bc7 ? TEXTURE_FORMAT_BC7 : (caps->supports_astc ? TEXTURE_FORMAT_ASTC_4X4 : TEXTURE_FORMAT_RGBA8);
+#endif
+}
+
 b8 renderer_vram_budget_get(RHI_VRAM_BUDGET* out_budget) {
     if (!out_budget) return false;
     *out_budget = (RHI_VRAM_BUDGET){0};
@@ -1624,6 +1637,8 @@ void renderer_frame_stats_log(void) {
     }
     METRICS_FRAME_STATS ms;
     metrics_frame_stats(&ms);
+    TEXTURE_SYSTEM_STATS textures;
+    texture_system_stats_get(&textures);
     const RENDERER_FRAME_STATS* rs = &state_ptr->last_frame_stats;
     const RHI_CAPABILITIES* caps = &state_ptr->capabilities;
     const char* api_name = state_ptr->plugin.backend_api == RENDERER_BACKEND_API_VULKAN ? "vulkan"
@@ -1647,7 +1662,7 @@ void renderer_frame_stats_log(void) {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
     PRINT_INFO(
-        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f)",
+        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f) textures(count=%u compressed=%u mib=%.1f load_s=%.2f)",
         api_name,
         gpu_name,
         gpu_type,
@@ -1670,7 +1685,8 @@ void renderer_frame_stats_log(void) {
         (unsigned long long)rs->triangles,
         rs->shader_binds, rs->shader_global_applies, rs->shader_instance_applies, rs->uniform_sets,
         rs->viewport_sets, rs->scissor_sets, rs->texture_transitions, rs->object_updates, rs->shadow_draws,
-        state_ptr->average_shadow_draws, state_ptr->average_gpu_shadow_ms);
+        state_ptr->average_shadow_draws, state_ptr->average_gpu_shadow_ms,
+        textures.count, textures.compressed_count, (f64)textures.bytes / MEBIBYTES(1), textures.loading_seconds);
 }
 
 void renderer_viewport_set(Vector4 rect) {

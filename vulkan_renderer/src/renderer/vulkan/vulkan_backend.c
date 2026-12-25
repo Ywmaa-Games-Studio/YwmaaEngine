@@ -553,6 +553,8 @@ void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->supports_xr_foveation = vulkan_xr_has_foveation();
     out_caps->supports_draw_indirect_count = context->device.supports_draw_indirect_count;
     out_caps->supports_timestamp_queries = (context->timestamp_query_pool != 0);
+    out_caps->supports_bc7 = context->device.features.textureCompressionBC == VK_TRUE;
+    out_caps->supports_astc = context->device.features.textureCompressionASTC_LDR == VK_TRUE;
     string_ncopy(out_caps->device_name, context->device.properties.deviceName, sizeof(out_caps->device_name) - 1);
     out_caps->device_name[sizeof(out_caps->device_name) - 1] = '\0';
     switch (context->device.properties.deviceType) {
@@ -1336,6 +1338,17 @@ void vulkan_setup_debugger(VULKAN_CONTEXT* context){
 }
 
 
+static VkFormat vulkan_texture_format(E_TEXTURE_FORMAT format) {
+    switch (format) {
+        case TEXTURE_FORMAT_BC7:
+            return VK_FORMAT_BC7_UNORM_BLOCK;
+        case TEXTURE_FORMAT_ASTC_4X4:
+            return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+        default:
+            return VK_FORMAT_R8G8B8A8_UNORM;  // NOTE: Assumes 8 bits per channel.
+    }
+}
+
 static VkFormat vulkan_channel_count_to_format(u8 channel_count, VkFormat default_format) {
     switch (channel_count) {
         case 1:
@@ -1357,10 +1370,12 @@ void vulkan_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
     t->internal_data = (VULKAN_IMAGE*)yallocate_aligned(sizeof(VULKAN_IMAGE), 8, MEMORY_TAG_TEXTURE);
     VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
     u32 mip_levels = YMAX(t->mip_levels, 1);
-    u32 size = (u32)image_mip_chain_size(t->width, t->height, t->channel_count, mip_levels) * (t->type == TEXTURE_TYPE_CUBE ? 6 : 1);
-
-    // NOTE: Assumes 8 bits per channel.
-    VkFormat image_format = VK_FORMAT_R8G8B8A8_UNORM;
+    u32 size = (u32)texture_format_chain_size(t->format, t->width, t->height, mip_levels) * (t->type == TEXTURE_TYPE_CUBE ? 6 : 1);
+    // Compressed textures can only be read.
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (t->format == TEXTURE_FORMAT_RGBA8) {
+        usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    }
 
     // NOTE: Lots of assumptions here, different texture types will require
     // different options here.
@@ -1371,9 +1386,9 @@ void vulkan_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, T
         t->height,
         mip_levels,
         1,
-        image_format,
+        vulkan_texture_format(t->format),
         VK_IMAGE_TILING_OPTIMAL,
-        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        usage,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         true,
         VK_IMAGE_ASPECT_COLOR_BIT,
@@ -1389,7 +1404,7 @@ void vulkan_renderer_texture_write_data(RENDERER_PLUGIN* plugin, TEXTURE* t, u32
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
 
-    VkFormat image_format = vulkan_channel_count_to_format(t->channel_count, VK_FORMAT_R8G8B8A8_UNORM);
+    VkFormat image_format = t->format == TEXTURE_FORMAT_RGBA8 ? vulkan_channel_count_to_format(t->channel_count, VK_FORMAT_R8G8B8A8_UNORM) : vulkan_texture_format(t->format);
 
     // Create a staging buffer and load data into it.
     RENDER_BUFFER staging;
@@ -1417,7 +1432,7 @@ void vulkan_renderer_texture_write_data(RENDERER_PLUGIN* plugin, TEXTURE* t, u32
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
     // Copy the data from the buffer.
-    vulkan_image_copy_from_buffer(context, t->type, image, ((VULKAN_BUFFER*)staging.internal_data)->handle, &temp_buffer);
+    vulkan_image_copy_from_buffer(context, t->type, t->format, image, ((VULKAN_BUFFER*)staging.internal_data)->handle, &temp_buffer);
 
     // Transition from optimal for data reciept to shader-read-only optimal layout.
     vulkan_image_transition_layout(
@@ -1599,6 +1614,7 @@ void vulkan_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new
             image);
 
         t->mip_levels = 1;
+        t->format = TEXTURE_FORMAT_RGBA8;
         t->generation++;
     }
 }

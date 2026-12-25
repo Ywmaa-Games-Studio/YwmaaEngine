@@ -116,3 +116,16 @@ YAPI TEXTURE* texture_system_get_default_diffuse_texture(void);
 YAPI TEXTURE* texture_system_get_default_specular_texture(void);
 YAPI TEXTURE* texture_system_get_default_normal_texture(void);
 YAPI TEXTURE* texture_system_get_default_cube_texture(void);
+
+/** @brief What the textures that were loaded from images need. */
+typedef struct TEXTURE_SYSTEM_STATS {
+    u32 count;
+    /** @brief How many of them are in a format that the GPU reads compressed, see E_TEXTURE_FORMAT. */
+    u32 compressed_count;
+    /** @brief Memory for their pixels, with mip levels. */
+    u64 bytes;
+    /** @brief How long textures were being loaded, together. */
+    f32 loading_seconds;
+} TEXTURE_SYSTEM_STATS;
+
+YAPI void texture_system_stats_get(TEXTURE_SYSTEM_STATS* out_stats);

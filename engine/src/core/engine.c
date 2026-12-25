@@ -86,6 +86,7 @@ static b8 has_culling_override = false;
 static b8 pending_gpu_cull_enabled = false;
 static b8 pending_hiz_occlusion_enabled = false;
 static b8 force_vulkan_legacy = false;
+static b8 texture_compression_enabled = true;
 #ifdef YPLATFORM_WEB
 static E_RHI_GPU_PREFERENCE preferred_gpu_power = RHI_GPU_PREFERENCE_LOW_POWER;
 #else
@@ -752,6 +753,14 @@ void engine_vulkan_legacy_set(b8 enabled) {
 
 b8 engine_vulkan_legacy_get(void) {
     return force_vulkan_legacy;
+}
+
+void engine_texture_compression_set(b8 enabled) {
+    texture_compression_enabled = enabled;
+}
+
+b8 engine_texture_compression_get(void) {
+    return texture_compression_enabled;
 }
 
 void engine_gpu_preference_set(E_RHI_GPU_PREFERENCE preference) {

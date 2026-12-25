@@ -52,3 +52,13 @@ void image_mips_generate(u8* pixels, u32 width, u32 height, u32 mip_count) {
         source = dest;
     }
 }
+
+b8 image_has_transparency(const u8* pixels, u32 width, u32 height) {
+    const u64 size = (u64)width * height * 4;
+    for (u64 i = 3; i < size; i += 4) {
+        if (pixels[i] < 255) {
+            return true;
+        }
+    }
+    return false;
+}

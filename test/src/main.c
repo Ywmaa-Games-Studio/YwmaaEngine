@@ -38,6 +38,7 @@
 #include "renderer/debug_lines_tests.h"
 #include "renderer/shader_preprocessor_tests.h"
 #include "resources/image_mips_tests.h"
+#include "resources/texture_compress_tests.h"
 #include "resources/animation_tests.h"
 #include "resources/image_png_tests.h"
 
@@ -95,6 +96,7 @@ int main() {
     debug_lines_register_tests();
     shader_preprocessor_register_tests();
     image_mips_register_tests();
+    texture_compress_register_tests();
     animation_register_tests();
     skinning_register_tests();
     image_png_register_tests();

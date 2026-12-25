@@ -10,6 +10,7 @@ extern fn engine_stress_swap_set(count: u32) void;
 extern fn engine_gpu_cull_set(enabled: bool) void;
 extern fn engine_hiz_occlusion_set(enabled: bool) void;
 extern fn engine_vulkan_legacy_set(enabled: bool) void;
+extern fn engine_texture_compression_set(enabled: bool) void;
 extern fn engine_gpu_preference_set(preference: u32) void;
 extern fn engine_cube_stress_set(count: u32) void;
 extern fn engine_benchmark_frames_set(frames: u32) void;
@@ -132,6 +133,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("vulkan_legacy")) {
         engine_vulkan_legacy_set(true);
+    }
+    if (android_extra_bool("no_texture_compression")) {
+        engine_texture_compression_set(false);
     }
     if (platform_android_get_launch_extra("ui", &value_buffer, value_buffer.len)) {
         engine_ui_set(@ptrCast(&value_buffer));
@@ -290,6 +294,8 @@ pub fn main(init: std.process.Init) !void {
             engine_xr_foveation_set(strength);
         } else if (std.mem.eql(u8, arg, "--no-sky")) {
             engine_sky_set(false);
+        } else if (std.mem.eql(u8, arg, "--no-texture-compression")) {
+            engine_texture_compression_set(false);
         } else if (std.mem.startsWith(u8, arg, "--pictures=")) {
             // Saves pictures of the main scene to a folder and quits, for `zig build pictures`.
             engine_pictures_set(arg["--pictures=".len..]);

@@ -92,6 +92,8 @@ pub fn build(b: *std.Build) !void {
         std.debug.print("Building for Android...\n", .{});
     }
 
+    const compress_textures = b.option(bool, "compress-textures", "Android: ship textures that are compressed for the GPU, next to their images. Without, the app does it when it is first started [default: true]") orelse true;
+
     const major = 0;
     const minor = 1;
 
@@ -156,8 +158,14 @@ pub fn build(b: *std.Build) !void {
         const apk_assets = b.addWriteFiles();
         _ = apk_assets.addCopyDirectory(b.path("assets"), "", .{ .exclude_extensions = unused_assets.items });
         apk.addAssetDirectory(apk_assets.getDirectory());
+        var manifest = try generateAssetManifest(b, io, "assets", version_str, unused_assets.items);
+        if (compress_textures) {
+            const compressed = b.addWriteFiles();
+            manifest = try addCompressedTextures(b, io, "assets/textures", compressed, manifest);
+            apk.addAssetDirectory(compressed.getDirectory());
+        }
         const asset_manifest = b.addWriteFiles();
-        _ = asset_manifest.add("asset_manifest.txt", try generateAssetManifest(b, io, "assets", version_str, unused_assets.items));
+        _ = asset_manifest.add("asset_manifest.txt", manifest);
         apk.addAssetDirectory(asset_manifest.getDirectory());
 
         break :blk apk;
@@ -1140,6 +1148,42 @@ fn addLanguageTool(b: *std.Build) *std.Build.Step.Compile {
         tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror" } });
     }
     return tool;
+}
+
+/// Compresses the images that materials may use for the GPUs of phones and headsets: engine/tools/texture_tool.c, for this
+/// computer. Zig keeps the results, so only new and changed images take time. Returns the manifest with the new files.
+fn addCompressedTextures(b: *std.Build, io: std.Io, dir_path: []const u8, output: *std.Build.Step.WriteFile, manifest: []const u8) ![]const u8 {
+    const tool = b.addExecutable(.{
+        .name = "texture_tool",
+        .root_module = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true }),
+    });
+    tool.root_module.addIncludePath(b.path("engine/src"));
+    for ([_][]const u8{ "engine/tools/texture_tool.c", "engine/src/io/filesystem.c", "engine/src/resources/image_mips.c", "engine/src/resources/texture_compress.c", "engine/src/resources/texture_file.c" }) |path| {
+        tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror" } });
+    }
+
+    var files = std.array_list.Managed(u8).init(b.allocator);
+    try files.appendSlice(manifest);
+    var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
+    defer dir.close(io);
+    var entries = dir.iterate();
+    next: while (try entries.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const extension = std.fs.path.extension(entry.name);
+        for ([_][]const u8{ ".tga", ".png", ".jpg", ".bmp" }) |known| {
+            if (std.mem.eql(u8, extension, known)) break;
+        } else continue;
+        // The sky, fonts and pictures of the UI are read by the CPU or stay uncompressed.
+        if (std.mem.startsWith(u8, entry.name, "skybox_") or std.mem.endsWith(u8, entry.name, "_0.png") or std.mem.eql(u8, entry.name, "ywmaastudioicon.png")) continue :next;
+        const run = b.addRunArtifact(tool);
+        run.addArg("astc");
+        run.addFileArg(b.path(b.pathJoin(&.{ dir_path, entry.name })));
+        const name = b.fmt("textures_compressed/{s}.astc", .{std.fs.path.stem(entry.name)});
+        _ = output.addCopyFile(run.addOutputFileArg(std.fs.path.basename(name)), name);
+        try files.appendSlice(name);
+        try files.append('\n');
+    }
+    return files.items;
 }
 
 /// Compares assets/languages with English, and with the keys that the testbed, the UI and the engine use.

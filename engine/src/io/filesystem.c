@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 
 b8 filesystem_exists(const char* path) {
 #ifdef _MSC_VER
@@ -15,6 +18,41 @@ b8 filesystem_exists(const char* path) {
     struct stat buffer;
     return stat(path, &buffer) == 0;
 #endif
+}
+
+b8 filesystem_create_parent_folders(const char* file_path) {
+    char path[512];
+    if (strlen(file_path) >= sizeof(path)) {
+        return false;
+    }
+    strcpy(path, file_path);
+    for (char* c = path + 1; *c; ++c) {
+        if (*c != '/') {
+            continue;
+        }
+        *c = 0;
+        if (!filesystem_exists(path)) {
+#ifdef _WIN32
+            _mkdir(path);
+#else
+            mkdir(path, 0755);
+#endif
+            // Another thread may have made it in the meantime, so only the result counts.
+            if (!filesystem_exists(path)) {
+                PRINT_ERROR("Failed to create folder '%s'.", path);
+                return false;
+            }
+        }
+        *c = '/';
+    }
+    return true;
+}
+
+b8 filesystem_rename(const char* path, const char* new_path) {
+#ifdef _WIN32
+    remove(new_path);  // Windows doesn't replace files here.
+#endif
+    return rename(path, new_path) == 0;
 }
 
 b8 filesystem_open(const char* path, E_FILE_MODES mode, b8 binary, FILE_HANDLE* out_handle) {

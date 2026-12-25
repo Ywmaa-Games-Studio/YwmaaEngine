@@ -171,13 +171,19 @@ b8 post_adapter_request(WEBGPU_CONTEXT* context){
     required_limits_extras.chain.next = NULL;
     required_limits_extras.chain.sType = (WGPUSType)WGPUSType_NativeLimits;
 #endif
-    WGPUFeatureName required_features[4];
+    WGPUFeatureName required_features[8];
     u32 required_feature_count = 0;
 #if !defined(YPLATFORM_WEB) && defined(YWEBGPU_USE_PUSH_CONSTANTS)
     required_features[required_feature_count++] = (WGPUFeatureName)WGPUNativeFeature_PushConstants;
 #endif
     if (wgpuAdapterHasFeature(context->adapter, WGPUFeatureName_TimestampQuery)) {
         required_features[required_feature_count++] = WGPUFeatureName_TimestampQuery;
+    }
+    if (wgpuAdapterHasFeature(context->adapter, WGPUFeatureName_TextureCompressionBC)) {
+        required_features[required_feature_count++] = WGPUFeatureName_TextureCompressionBC;
+    }
+    if (wgpuAdapterHasFeature(context->adapter, WGPUFeatureName_TextureCompressionASTC)) {
+        required_features[required_feature_count++] = WGPUFeatureName_TextureCompressionASTC;
     }
     WGPULimits required_limits = {0};
     wgpuAdapterGetLimits(context->adapter, &required_limits);

@@ -97,6 +97,7 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - `--debug-lines` shows every kind of debug line, in Sponza and above it. On Android: `--es debug_lines 1`.
 - `--meshes=N` (up to 4,096) draws a grid of boxes instead of Sponza, and `--no-shadows` turns shadows off. On Android: `--es meshes N` and `--es no_shadows 1`.
 - `--lights=N` adds up to 253 point lights that fly in circles through Sponza, by frames too. The scene has 3 of its own. On Android: `--es lights N`.
+- `--no-texture-compression` keeps the textures of materials uncompressed. On Android: `--es no_texture_compression 1`. `textures(...)` in the `[PERF]` line has their number, memory and loading time. Compressed ones are kept in `.ywmaa/cache/textures` beside the assets folder, which can be deleted.
 - `--foveation=N` draws the edge of view in VR with less detail, from 0 (off) to 3 (high). On Android: `--es foveation N`. A picture from the Quest needs a long enough run (2,600 frames), because runs above 72 FPS end earlier.
 - `--characters=N` draws N animated foxes on a floor, and `--character-model=<name>` another model from `assets/models`. On Android: `--es characters N` and `--es character_model <name>`.
 - In VR, also take a picture of both eyes (`adb exec-out screencap -p`). A missing eye looks like a speedup.
@@ -124,12 +125,10 @@ Materials have color, specular and normal maps, a color and shininess. Metallic 
 - **Watch out:** cutout makes shadows slower on phones, so only draw those objects that way.
 - **Done when:** the glTF sample models for these features look right on both backends, and Sponza is not slower.
 
-### 6. Compressed textures
-Textures are uploaded uncompressed (4 bytes per pixel).
-- **Decision needed first:** which encoder, as it is a new dependency or our own code, and whether textures are compressed at import or shipped in both formats.
-- **Scope:** BC7 for PC, ASTC for phones and Quest, with mipmaps stored in the file. Uncompressed as the fallback.
-- **Files:** `image_loader.c`, `texture_system.c`, `vulkan_image.c`, `webgpu_image.c`, `RHI_CAPABILITIES`.
-- **Done when:** Sponza looks the same, and its texture memory, loading and frame time are measured on PC, phone and Quest.
+### 6. Compressed textures: measure on the Quest
+Built and measured on PC and phone ([history](renderer-history.md#compressed-textures)).
+- **Still to do:** memory, loading and frame time on the Quest: Sponza with and without `--es no_texture_compression 1`.
+- **Decision needed:** whether Android apps should leave out the images that they have compressed. With both, the testbed's app is 433 instead of 276 MB; without the images about 200 MB, but GPUs without ASTC would then have no textures.
 
 ### 7. Anti-aliasing (FXAA)
 - **Scope:** FXAA after tonemapping and before the UI, with a setting. TAA is a separate, later step because it needs motion vectors.

@@ -5,6 +5,7 @@
 #include "core/ystring.h"
 #include "resources/image_mips.h"
 #include "resources/resource_types.h"
+#include "resources/texture_file.h"
 #include "systems/resource_system.h"
 #include "io/filesystem.h"
 #include "loader_utils.h"
@@ -15,12 +16,47 @@
 #define STBI_NO_STDIO
 #include "vendor/stb_image.h"
 
+// Compresses an image and keeps it as a file for the next time. Its pixels are replaced.
+static void image_compress(IMAGE_RESOURCE_DATA* image, E_TEXTURE_FORMAT format, const char* cache_path, TEXTURE_FILE_SOURCE source) {
+    u8* blocks = STBI_MALLOC(texture_format_chain_size(format, image->width, image->height, image->mip_levels));
+    if (!blocks) {
+        return;
+    }
+    texture_compress(format, image->pixels, image->width, image->height, image->mip_levels, blocks);
+    stbi_image_free(image->pixels);
+    image->pixels = blocks;
+    image->format = format;
+    if (!texture_file_write(cache_path, image, source)) {
+        PRINT_WARNING("Unable to save the compressed texture '%s', so it will be compressed again the next time.", cache_path);
+    }
+}
+
+static void image_resource_data_set(RESOURCE* resource, const IMAGE_RESOURCE_DATA* image) {
+    resource->data = yallocate_aligned(sizeof(IMAGE_RESOURCE_DATA), 8, MEMORY_TAG_TEXTURE);
+    *(IMAGE_RESOURCE_DATA*)resource->data = *image;
+    resource->data_size = sizeof(IMAGE_RESOURCE_DATA);
+}
+
 static b8 image_loader_load(RESOURCE_LOADER* self, const char* name, void* params, RESOURCE* out_resource) {
     if (!self || !name || !out_resource) {
         return false;
     }
 
     IMAGE_RESOURCE_PARAMS* typed_params = (IMAGE_RESOURCE_PARAMS*)params;
+
+    // Compressed while the app was built?
+    const b8 compress = typed_params->format != TEXTURE_FORMAT_RGBA8 && typed_params->generate_mips;
+    char compressed_path[512];
+    if (compress && typed_params->flip_y) {
+        IMAGE_RESOURCE_DATA shipped;
+        texture_file_path(compressed_path, sizeof(compressed_path), resource_system_base_path(), TEXTURE_SHIPPED_FOLDER, name, typed_params->format);
+        if (texture_file_read(compressed_path, typed_params->format, 0, &shipped)) {
+            out_resource->full_path = string_duplicate(compressed_path);
+            out_resource->name = name;
+            image_resource_data_set(out_resource, &shipped);
+            return true;
+        }
+    }
 
     char* format_str = "%s/%s/%s%s";
     const i32 required_channel_count = 4;
@@ -87,6 +123,21 @@ static b8 image_loader_load(RESOURCE_LOADER* self, const char* name, void* param
         return false;
     }
 
+    // Compressed before?
+    char cache_path[512];
+    TEXTURE_FILE_SOURCE source = {0};
+    if (compress) {
+        source = texture_file_source(raw_data, file_size);
+        source.hash += typed_params->flip_y;
+        texture_file_path(cache_path, sizeof(cache_path), ".", TEXTURE_CACHE_FOLDER, name, typed_params->format);
+        IMAGE_RESOURCE_DATA cached;
+        if (texture_file_read(cache_path, typed_params->format, &source, &cached)) {
+            yfree(raw_data);
+            image_resource_data_set(out_resource, &cached);
+            return true;
+        }
+    }
+
     u8* data = stbi_load_from_memory(raw_data, file_size, &width, &height, &channel_count, required_channel_count);
 
     if (!data) {
@@ -114,6 +165,11 @@ static b8 image_loader_load(RESOURCE_LOADER* self, const char* name, void* param
     resource_data->height = height;
     resource_data->channel_count = required_channel_count;
     resource_data->mip_levels = mip_levels;
+    resource_data->format = TEXTURE_FORMAT_RGBA8;
+    resource_data->has_transparency = image_has_transparency(data, (u32)width, (u32)height);
+    if (compress && texture_can_compress((u32)width, (u32)height)) {
+        image_compress(resource_data, typed_params->format, cache_path, source);
+    }
 
     out_resource->data = resource_data;
     out_resource->data_size = sizeof(IMAGE_RESOURCE_DATA);

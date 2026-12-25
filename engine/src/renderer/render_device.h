@@ -198,6 +198,8 @@ typedef struct RHI_CAPABILITIES {
     b8 supports_draw_indirect_count;
     b8 supports_xr_foveation;  // RENDERER_GRAPHICS_SETTINGS.xr_foveation has an effect
     b8 supports_timestamp_queries;
+    b8 supports_bc7;   // TEXTURE_FORMAT_BC7: PCs
+    b8 supports_astc;  // TEXTURE_FORMAT_ASTC_4X4: phones and headsets
     char device_name[128];
     E_RHI_GPU_TYPE device_type;
     u32 hardware_gpu_count;

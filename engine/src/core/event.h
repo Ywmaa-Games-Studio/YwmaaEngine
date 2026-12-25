@@ -328,5 +328,8 @@ typedef enum E_SYSTEM_EVENT_CODE {
     /** @brief What platform_shell_support_get gives has changed. No context. */
     EVENT_CODE_SHELL_SUPPORT = 0x33,
 
+    /** @brief What platform_appearance_get gives has changed. No context. */
+    EVENT_CODE_APPEARANCE = 0x34,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

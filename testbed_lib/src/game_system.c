@@ -97,6 +97,9 @@ static void dialog_open(TESTBED_GAME_STATE* state, E_PLATFORM_FILE_DIALOG kind, 
 }
 #endif
 
+static const char* const colors_names[] = {"no theme", "light", "dark"};
+static const char* const motion_names[] = {"no word on motion", "full motion", "reduced motion"};
+
 static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
     TESTBED_GAME_STATE* state = game;
     if (!state) return false;
@@ -129,17 +132,16 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
         if (id == TRAY_NOTIFY) notify(system, false);
         if (id == TRAY_QUIT) event_fire(EVENT_CODE_APPLICATION_QUIT, 0, (EVENT_CONTEXT){0});
 #ifdef YUI_YWMAA
-        if (id == TRAY_DARK) {
-            state->ui_dark_theme = !state->ui_dark_theme;
-            const UI_THEME theme = game_ui_theme_get(state->ui_dark_theme);
-            ui_theme_set(&theme);
-        }
+        if (id == TRAY_DARK) game_ui_theme_choose(state, !state->ui_dark_theme);
 #endif
+    } else if (code == EVENT_CODE_APPEARANCE) {
+        const PLATFORM_APPEARANCE now = platform_appearance_get();
+        PRINT_INFO("The system: %s, %s.", colors_names[now.colors], motion_names[now.motion]);
     }
     return false;
 }
 
-static const u16 codes[] = {EVENT_CODE_FILE_DIALOG, EVENT_CODE_NOTIFICATION, EVENT_CODE_TRAY};
+static const u16 codes[] = {EVENT_CODE_FILE_DIALOG, EVENT_CODE_NOTIFICATION, EVENT_CODE_TRAY, EVENT_CODE_APPEARANCE};
 
 void game_system_setup(APPLICATION* game_instance) {
     game = (TESTBED_GAME_STATE*)game_instance->state;
@@ -153,9 +155,26 @@ void game_system_remove(APPLICATION* game_instance) {
 }
 
 #ifdef YUI_YWMAA
+static void appearance_build(void) {
+    b8 follows = ui_theme_follows_system();
+    if (ui_switch_key(TEXT_KEY("system.follow"), &follows)) {
+        const UI_THEME light = game_ui_theme_get(false), dark = game_ui_theme_get(true);
+        if (follows) ui_theme_follow_system(&light, &dark);
+        else ui_theme_follow_stop();
+    }
+    if (!follows) return;
+    static const char* const colors[] = {TEXT_ID("system.colors_unknown"), TEXT_ID("system.colors_light"), TEXT_ID("system.colors_dark")};
+    static const char* const motion[] = {TEXT_ID("system.motion_unknown"), TEXT_ID("system.motion_full"), TEXT_ID("system.motion_reduced")};
+    const PLATFORM_APPEARANCE now = platform_appearance_get();
+    char text[256];
+    ui_paragraph(now.is_checking ? text_get("system.asking") : TEXT_FORMAT(text, "system.says", TEXT_STRING("theme", text_get(colors[now.colors])), TEXT_STRING("motion", text_get(motion[now.motion]))));
+    ui_progress("##moves", -1.0f);
+}
+
 // Nothing here asks the system before a button is pressed, not even what it has.
 void game_system_build(TESTBED_GAME_STATE* state) {
     GAME_SYSTEM_STATE* system = &state->system;
+    appearance_build();
     UI_SIZE column = UI_GROW(1);
     column.min = 170.0f;
     ui_grid_begin("system_buttons", &column, 1)->layout.columns_repeat = true;

@@ -13,6 +13,7 @@
 #include "ui/ui_font.h"
 #include "ui/ui_memory.h"
 #include "ui/ui_plugin.h"
+#include "ui/ui_widgets.h"
 
 struct UI_DRAW_LIST;
 
@@ -61,6 +62,14 @@ YAPI UI_TEXTURE ui_system_image_get(const char* name, f32 max_size);
 // Whether long presses and drops vibrate for a finger, for all instances. For a program's settings.
 YAPI void ui_system_haptics_enable(b8 enable);
 YAPI b8 ui_system_haptics_enabled(void);
+// The program's theme becomes one of these, as the user chose for the whole system, now and whenever that changes. If the user
+// wants less motion, ui_motion_reduce_set follows, too. Where the system can't tell, the theme stays as it is. On Linux the
+// answer takes some milliseconds: until then, too, so a program can start with the theme it had last time.
+// EVENT_CODE_APPEARANCE is for programs that change more than that. Call it again to follow with other themes.
+YAPI void ui_theme_follow_system(const UI_THEME* light, const UI_THEME* dark);
+// The theme stays as it is, and motion is no longer reduced.
+YAPI void ui_theme_follow_stop(void);
+YAPI b8 ui_theme_follows_system(void);
 // Framebuffer pixels per UI unit.
 YAPI f32 ui_system_scale_get(void);
 // The UI inspector (ui/ui_inspector.h): a window on the screen that shows the boxes of the screen and of all panels in the

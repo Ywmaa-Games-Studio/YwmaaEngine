@@ -160,6 +160,28 @@ static u8 ui_busy_controls_redraw(void) {
     widgets_end();
     return true;
 }
+
+static u8 ui_reduced_motion(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    ui_motion_reduce_set(true);
+    g_switch = false;
+    frame(build_controls);
+    click(build_controls, g_switch_box);
+    expect_to_be_true(g_switch);
+    frame(build_controls);
+    frame(build_controls);
+    expect_to_be_true(g_switch_box->value_t == 1.0f && g_switch_box->hot_t == 1.0f && g_switch_box->active_t == 0.0f);
+    expect_to_be_true(ui_next_frame_delay() == UI_FRAME_DELAY_NONE);
+    // Something busy still shows it, but nothing moves.
+    frame(build_busy);
+    const UI_RECT before = ui_last_box()->rect;
+    expect_to_be_true(ui_next_frame_delay() > 0.0f && ui_next_frame_delay() < 0.2f);
+    frame(build_busy);
+    expect_to_be_true(ui_last_box()->rect.x == before.x && ui_last_box()->rect.w == before.w);
+    ui_motion_reduce_set(false);
+    widgets_end();
+    return true;
+}
 //END Controls
 
 //START Windows
@@ -1736,6 +1758,7 @@ void ui_widget_register_tests() {
     test_manager_register_test(ui_combo_filter, "UI dropdown with a filter");
     test_manager_register_test(ui_small_controls, "UI widgets: radio, switch, section");
     test_manager_register_test(ui_busy_controls_redraw, "UI widgets: something busy asks for frames");
+    test_manager_register_test(ui_reduced_motion, "UI widgets: with reduced motion everything changes at once");
     test_manager_register_test(ui_window_order, "UI windows: the pressed one is in front");
     test_manager_register_test(ui_window_resize, "UI windows: resizing by edges and corners");
     test_manager_register_test(ui_window_resize_rtl, "UI window: resizing in right-to-left");

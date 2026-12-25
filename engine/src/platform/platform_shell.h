@@ -1,9 +1,9 @@
 /**
  * @file platform_shell.h
- * @brief The system's file dialogs, notifications, and an icon next to its clock (the tray).
+ * @brief The system's file dialogs, notifications, an icon next to its clock (the tray), and how the user wants programs to look.
  *
  * Every function returns at once, and what the user does comes later as an event: EVENT_CODE_FILE_DIALOG,
- * EVENT_CODE_NOTIFICATION and EVENT_CODE_TRAY. Only on the main thread. All text is UTF-8, and copied.
+ * EVENT_CODE_NOTIFICATION, EVENT_CODE_TRAY and EVENT_CODE_APPEARANCE. Only on the main thread. All text is UTF-8, and copied.
  *
  * Where the system has no file dialog, the program's own one opens, if there is one (PLATFORM_OWN_DIALOG).
  *
@@ -144,6 +144,36 @@ YAPI E_PLATFORM_ERROR_CODE platform_tray_set(const PLATFORM_TRAY_CONFIG* config)
 YAPI void platform_tray_remove(void);
 //END Tray
 
+//START Appearance
+typedef enum E_PLATFORM_COLORS {
+    /** @brief The system can't tell, or hasn't yet. */
+    PLATFORM_COLORS_UNKNOWN = 0,
+    PLATFORM_COLORS_LIGHT,  // also if the user has no preference
+    PLATFORM_COLORS_DARK
+} E_PLATFORM_COLORS;
+
+typedef enum E_PLATFORM_MOTION {
+    PLATFORM_MOTION_UNKNOWN = 0,
+    PLATFORM_MOTION_FULL,
+    /** @brief The user wants less animation: it can distract, or make dizzy. */
+    PLATFORM_MOTION_REDUCED
+} E_PLATFORM_MOTION;
+
+/** @brief What the user chose for all programs. */
+typedef struct PLATFORM_APPEARANCE {
+    E_PLATFORM_COLORS colors;
+    E_PLATFORM_MOTION motion;
+    /** @brief The system is being asked, which takes a moment on Linux. EVENT_CODE_APPEARANCE tells when it has answered. */
+    b8 is_checking;
+} PLATFORM_APPEARANCE;
+
+/**
+ * @brief Cheap. From the first call on, EVENT_CODE_APPEARANCE tells when it changes. That call starts the connection to the
+ * system on Linux. With ywmaa_ui, ui_theme_follow_system does the rest.
+ */
+YAPI PLATFORM_APPEARANCE platform_appearance_get(void);
+//END Appearance
+
 //START For the engine and the platform layers
 /** @brief What notifications and the tray call the program. */
 YAPI void platform_shell_name_set(const char* name);
@@ -171,6 +201,8 @@ typedef struct PLATFORM_SHELL_BACKEND {
     void (*update)(void);
     /** @brief Nothing may use a config afterwards. */
     void (*stop)(void);
+    /** @brief From the first call on, it tells about changes with platform_shell_appearance_changed, from inside update. */
+    PLATFORM_APPEARANCE (*appearance_get)(void);
 } PLATFORM_SHELL_BACKEND;
 
 /**
@@ -200,6 +232,7 @@ YAPI void platform_shell_notification_event(u32 id, E_PLATFORM_NOTIFICATION_EVEN
 /** @param item 0: the icon itself. */
 YAPI void platform_shell_tray_event(u32 item);
 YAPI void platform_shell_support_changed(void);
+YAPI void platform_shell_appearance_changed(void);
 /** @brief A copy in one block, for another thread. Free it with free(). */
 YAPI PLATFORM_TRAY_CONFIG* platform_shell_tray_copy(const PLATFORM_TRAY_CONFIG* config);
 //END For the engine and the platform layers

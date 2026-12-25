@@ -277,6 +277,19 @@ void platform_shell_tray_event(u32 item) {
 }
 //END Tray
 
+//START Appearance
+PLATFORM_APPEARANCE platform_appearance_get(void) {
+    const PLATFORM_SHELL_BACKEND* backend = backend_get();
+    if (!backend || !backend->appearance_get) return (PLATFORM_APPEARANCE){0};
+    shell.is_used = true;
+    return backend->appearance_get();
+}
+
+void platform_shell_appearance_changed(void) {
+    event_fire(EVENT_CODE_APPEARANCE, 0, (EVENT_CONTEXT){0});
+}
+//END Appearance
+
 //START For the engine and the platform layers
 void platform_shell_name_set(const char* name) {
     if (!name || !*name) return;

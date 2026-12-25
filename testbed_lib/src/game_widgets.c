@@ -2,6 +2,7 @@
 #include "game_ui.h"
 
 #ifdef YUI_YWMAA
+#include <ywmaa_ui_plugin_main.h>
 #include <core/ystring.h>
 #include <ui/ui_core.h>
 #include <ui/ui_icons.h>
@@ -108,7 +109,10 @@ static void windows_tab(GAME_WIDGETS_STATE* state) {
     ui_scroll_end();
 }
 
-static void theme_set(UI_THEME theme) { ui_theme_set(&theme); }
+static void theme_set(UI_THEME theme) {
+    ui_theme_follow_stop();
+    ui_theme_set(&theme);
+}
 
 static void view_menu(GAME_WIDGETS_STATE* state) {
     if (ui_menu_item_ex("Grid", &(UI_MENU_ITEM_CONFIG){.shortcut = "G", .is_checked = state->show_grid, .keeps_open = true})) state->show_grid = !state->show_grid;

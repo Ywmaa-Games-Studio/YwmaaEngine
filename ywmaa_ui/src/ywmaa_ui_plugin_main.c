@@ -567,6 +567,7 @@ static void plugin_shutdown(UI_PLUGIN* self) {
 #if UI_SYSTEM_HAS_FILE_DIALOG
     if (!state->is_panel) ui_file_dialogs_stop();
 #endif
+    if (!state->is_panel) ui_theme_follow_stop();
     ui_html_destroy(&state->html);
     ui_inspector_context_forget(shared.inspector, &state->context);
     ui_context_destroy(&state->context);

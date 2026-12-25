@@ -16,4 +16,6 @@ void game_graphics_settings_build(struct TESTBED_GAME_STATE* state);
 #include <ui/ui_types.h>
 // The default dark or light theme, with everything that can be pressed high enough for a finger.
 UI_THEME game_ui_theme_get(b8 is_dark);
+// The user's choice in the program: it no longer follows the system.
+void game_ui_theme_choose(struct TESTBED_GAME_STATE* state, b8 is_dark);
 #endif

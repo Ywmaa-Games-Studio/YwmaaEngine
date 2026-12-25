@@ -55,3 +55,25 @@ Drawn by `ywmaa_ui`. It opens by itself where the system has no file dialog, suc
 - `folder_view.c` ran under the address and thread sanitizers.
 - **Not tried:** inside the main window and in VR on a screen, network drives, macOS, and a real Windows.
 - **Tests:** `folder_view_tests.c`, `ui_file_picker_tests.c`, `shell_tests.c`, and the pictures `file-picker*`.
+
+## The system's theme and reduced motion (2026-12-26)
+
+A program looks as the user chose for the whole desktop, and changes with it while it runs. On Linux and Windows. In the testbed: General > System > Follow the system.
+
+- **Use:** one call, `ui_theme_follow_system(&light, &dark)`. The theme follows, and with reduced motion the UI's animations stop. Without ywmaa_ui: `platform_appearance_get` and `EVENT_CODE_APPEARANCE`.
+- **Reduced motion** (`ui_motion_reduce_set`): hovers and switches change at once, toasts don't fade, and a progress bar without an end gets brighter and darker instead of moving. Scrolling on with a finger stays.
+- **What the system says:** light, dark or unknown, and full, reduced or unknown. A user without a preference counts as light, because GNOME reports its light theme that way. With "unknown" the program's theme stays.
+- **Cost if unused:** none, as for the rest of `platform_shell.h`.
+- **At the start** no frame waits for the answer, which takes some milliseconds on Linux. A program that remembers its last theme avoids a flash.
+
+**How it works:**
+- **Linux:** the portal's `Settings`, on the thread that is there for the dialogs. Reduced motion is said in one of three places: `reduced-motion` in new portals, `enable-animations` on GNOME, and `AnimationDurationFactor` 0 on KDE. If the portal goes away, the last values stay.
+- **Windows:** `AppsUseLightTheme` in the registry (since Windows 10 1809) and `SPI_GETCLIENTAREAANIMATION`, read again after `WM_SETTINGCHANGE`.
+
+**Decided by the owner:** the program asks for it with one call. Qt and GTK always follow, but on Linux that would start D-Bus in every program.
+
+**Checked:**
+- Linux with a made-up portal: every value, as each desktop says it, changed while the program runs; a portal that is missing, slow, hangs, goes away or is replaced by another; R and B while it follows.
+- Windows with Wine: the theme while it runs, and reduced motion at the start. Wine doesn't tell a running program when that one changes.
+- **Not tried:** real desktops and a real Windows.
+- **Tests:** `shell_tests.c` and `ui_widget_tests.c`.

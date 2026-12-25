@@ -9,6 +9,7 @@
 
 #include "core/logger.h"
 #include "platform/platform_shell.h"
+#include "platform/win32_shell.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
@@ -671,6 +672,46 @@ static void link_stop(void) {
 }
 //END Notifications and tray
 
+//START Appearance
+static struct {
+    b8 is_asked;    // by the program
+    b8 is_changed;  // perhaps
+    PLATFORM_APPEARANCE last;
+} appearance;
+
+static PLATFORM_APPEARANCE appearance_read(void) {
+    PLATFORM_APPEARANCE now = {0};
+    DWORD is_light = 0, size = sizeof(is_light);
+    // Since Windows 10 1809.
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, 0, &is_light, &size) == ERROR_SUCCESS) {
+        now.colors = is_light ? PLATFORM_COLORS_LIGHT : PLATFORM_COLORS_DARK;
+    }
+    BOOL is_animated = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &is_animated, 0)) now.motion = is_animated ? PLATFORM_MOTION_FULL : PLATFORM_MOTION_REDUCED;
+    return now;
+}
+
+static PLATFORM_APPEARANCE win32_appearance_get(void) {
+    if (!appearance.is_asked) appearance.last = appearance_read();
+    appearance.is_asked = true;
+    return appearance.last;
+}
+
+void win32_shell_setting_changed(void) {
+    appearance.is_changed = true;
+}
+
+static void appearance_update(void) {
+    if (!appearance.is_changed) return;
+    appearance.is_changed = false;
+    if (!appearance.is_asked) return;
+    const PLATFORM_APPEARANCE now = appearance_read();
+    if (now.colors == appearance.last.colors && now.motion == appearance.last.motion) return;
+    appearance.last = now;
+    platform_shell_appearance_changed();
+}
+//END Appearance
+
 static E_PLATFORM_SHELL_SUPPORT win32_support_get(E_PLATFORM_SHELL_FEATURE feature) {
     return PLATFORM_SHELL_SUPPORTED;
 }
@@ -678,11 +719,13 @@ static E_PLATFORM_SHELL_SUPPORT win32_support_get(E_PLATFORM_SHELL_FEATURE featu
 static void win32_update(void) {
     dialogs_update();
     answers_update();
+    appearance_update();
 }
 
 static void win32_stop(void) {
     dialogs_stop();
     link_stop();
+    appearance.is_asked = false;
 }
 
 static const PLATFORM_SHELL_BACKEND win32_backend = {
@@ -696,6 +739,7 @@ static const PLATFORM_SHELL_BACKEND win32_backend = {
     .tray_remove = win32_tray_remove,
     .update = win32_update,
     .stop = win32_stop,
+    .appearance_get = win32_appearance_get,
 };
 
 const PLATFORM_SHELL_BACKEND* platform_shell_backend_get(void) {

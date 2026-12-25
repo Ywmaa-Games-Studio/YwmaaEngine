@@ -28,6 +28,7 @@
 
 static UI_CONTEXT* g_ui_context = 0;
 static E_UI_DIRECTION g_direction = UI_DIRECTION_LTR;  // the program's
+static b8 g_motion_is_reduced = false;                 // the program's
 
 //START Hashing
 static u64 hash_mix(u64 x) {  // splitmix64 finalizer
@@ -168,6 +169,7 @@ UI_CONTEXT* ui_context_get_current(void) { return g_ui_context; }
 
 // How far a box's animations go this frame, 0..1.
 static f32 animation_step_get(const UI_CONTEXT* context, const UI_BOX* box) {
+    if (g_motion_is_reduced) return 1.0f;
     f32 rate = box->transition_rate > 0.0f ? box->transition_rate : context->transition_rate > 0.0f ? context->transition_rate : UI_ANIMATION_RATE;
     f32 step = context->animation_delta * rate;
     return step > 1.0f ? 1.0f : step;
@@ -565,6 +567,10 @@ static b8 box_is_rtl(const UI_CONTEXT* context, u32 index) {
 void ui_direction_set(E_UI_DIRECTION direction) { g_direction = direction == UI_DIRECTION_RTL ? UI_DIRECTION_RTL : UI_DIRECTION_LTR; }
 
 E_UI_DIRECTION ui_direction_get(void) { return g_direction; }
+
+void ui_motion_reduce_set(b8 is_reduced) { g_motion_is_reduced = is_reduced; }
+
+b8 ui_motion_is_reduced(void) { return g_motion_is_reduced; }
 
 b8 ui_box_is_rtl(const UI_BOX* box) {
     return g_ui_context && box && box_is_rtl(g_ui_context, (u32)(box - g_ui_context->boxes));

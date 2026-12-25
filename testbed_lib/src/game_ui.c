@@ -296,6 +296,13 @@ UI_THEME game_ui_theme_get(b8 is_dark) {
     return theme;
 }
 
+void game_ui_theme_choose(TESTBED_GAME_STATE* state, b8 is_dark) {
+    ui_theme_follow_stop();
+    state->ui_dark_theme = is_dark;
+    const UI_THEME theme = game_ui_theme_get(is_dark);
+    ui_theme_set(&theme);
+}
+
 // The whole screen with a margin, for what should keep to a side of it. The pointer goes through it.
 static UI_BOX* screen_begin(const char* label, E_UI_BACKEND backend) {
     UI_BOX* screen = ui_panel_begin(label, &(UI_PANEL_CONFIG){.backend = backend});
@@ -455,10 +462,7 @@ static void language_dropdown_build(TESTBED_GAME_STATE* state) {
 static void general_tab(TESTBED_GAME_STATE* state) {
     sections_begin("general");
     section_begin(TEXT_ID("general.look"));
-    if (ui_switch_key(TEXT_KEY("general.dark"), &state->ui_dark_theme)) {
-        UI_THEME theme = game_ui_theme_get(state->ui_dark_theme);
-        ui_theme_set(&theme);
-    }
+    if (ui_switch_key(TEXT_KEY("general.dark"), &state->ui_dark_theme)) game_ui_theme_choose(state, state->ui_dark_theme);
     ui_switch_key(TEXT_KEY("general.rtl"), &state->ui_right_to_left);
     language_dropdown_build(state);
     section_end();

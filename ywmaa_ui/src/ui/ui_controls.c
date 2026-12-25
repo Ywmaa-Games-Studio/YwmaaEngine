@@ -5,6 +5,7 @@
 #define SPINNER_DOTS 8
 #define SPINNER_STEPS_PER_SECOND 10.0f
 #define PROGRESS_SWEEP_SECONDS 1.6f
+#define PROGRESS_PULSE_SECONDS 0.05f  // between its frames
 
 //START Parts of widgets
 UI_BOX* ui_part_text(const char* text, u32 length, Color color, f32 font_size) {
@@ -184,6 +185,11 @@ UI_BOX* ui_progress(const char* label, f32 fraction) {
         track->aria_count = 100;
         progress_part("##done", fraction, theme->slider_fill, height * 0.5f);
         progress_part("##left", 1.0f - fraction, none, 0.0f);
+    } else if (ui_motion_is_reduced()) {
+        // All of it gets brighter and darker, slowly.
+        const f32 t = ui_time_fraction(PROGRESS_SWEEP_SECONDS * 2.0f);
+        progress_part("##piece", 1.0f, ui_color_fade(theme->slider_fill, 0.35f + 0.5f * (t < 0.5f ? t * 2.0f : 2.0f - t * 2.0f)), height * 0.5f);
+        ui_redraw_after(PROGRESS_PULSE_SECONDS);
     } else {
         // A piece that goes back and forth.
         f32 t = ui_time_fraction(PROGRESS_SWEEP_SECONDS);

@@ -110,6 +110,15 @@ system.clicks.two = نُقر إشعاران
 system.clicks.few = نُقرت {count} إشعارات
 system.clicks.many = نُقر {count} إشعارًا
 system.clicks.other = نُقر {count} إشعار
+system.follow = اتباع إعدادات النظام
+system.asking = جارٍ سؤال النظام.
+system.says = يقول النظام: {theme}، {motion}.
+system.colors_unknown = لا شيء عن المظهر
+system.colors_light = مظهر فاتح
+system.colors_dark = مظهر داكن
+system.motion_unknown = لا شيء عن الحركة
+system.motion_full = مع الحركة
+system.motion_reduced = حركة أقل
 
 widgets.controls = عناصر التحكم
 widgets.feature = تفعيل الميزة

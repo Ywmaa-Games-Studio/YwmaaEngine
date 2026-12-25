@@ -512,6 +512,11 @@ YAPI f32 ui_next_frame_delay(void);
 YAPI void ui_redraw_after(f32 seconds);
 // Where the time is in a repeating period: 0..1.
 YAPI f32 ui_time_fraction(f32 period_seconds);
+// Less animation, for every UI instance: hovers, switches and the like change at once, messages don't fade, and what shows
+// that something goes on doesn't move back and forth. Scrolling with a finger stays as it is. For animations of your own,
+// ask ui_motion_is_reduced; ui_box_animate knows it.
+YAPI void ui_motion_reduce_set(b8 is_reduced);
+YAPI b8 ui_motion_is_reduced(void);
 // Moves a value kept with the box towards target, as fast as the hover transitions, and returns it. It starts at target.
 YAPI f32 ui_box_animate(UI_BOX* box, f32 target);
 // Says that there is a font with the icons of ui_icons.h.

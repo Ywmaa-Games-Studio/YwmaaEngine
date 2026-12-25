@@ -28,6 +28,7 @@
 #include "platform/platform_pinch.h"
 #include "platform/platform_touch.h"
 #include "platform/win32_input_method.h"
+#include "platform/win32_shell.h"
 
 typedef struct WIN32_HANDLE_INFO {
     HINSTANCE h_instance;
@@ -1322,6 +1323,9 @@ static b8 window_message(u32 index, u32 msg, WPARAM w_param, LPARAM l_param, LRE
             if (msg == WM_POINTERUP) platform_touch_released(id);
             return true;
         }
+        case WM_SETTINGCHANGE:
+            win32_shell_setting_changed();
+            break;
         case WM_DROPFILES:
             files_dropped((HDROP)w_param);
             return true;

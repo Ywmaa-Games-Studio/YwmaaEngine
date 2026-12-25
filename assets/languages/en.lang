@@ -83,6 +83,15 @@ system.saved = Saved:
 system.save_failed = It couldn't be saved:
 system.clicks.one = {count} notification clicked
 system.clicks.other = {count} notifications clicked
+system.follow = Follow the system
+system.asking = Asking the system.
+system.says = The system says: {theme}, {motion}.
+system.colors_unknown = nothing about a theme
+system.colors_light = light theme
+system.colors_dark = dark theme
+system.motion_unknown = nothing about motion
+system.motion_full = with motion
+system.motion_reduced = less motion
 
 widgets.controls = Controls
 widgets.feature = Enable feature

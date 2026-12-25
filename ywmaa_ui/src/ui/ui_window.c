@@ -323,8 +323,9 @@ void ui_toasts_build(void) {
         for (u32 i = 0; i < count; ++i) {
             UI_TOAST* toast = &context->toasts[i];
             f32 age = (f32)(context->time - toast->start), left = (f32)(toast->end - context->time);
-            f32 alpha = ui_clamp((age < left ? age : left) / TOAST_FADE, 0.0f, 1.0f);
-            ui_redraw_after(age < TOAST_FADE || left < TOAST_FADE ? 0.0f : left - TOAST_FADE);
+            const f32 fade = ui_motion_is_reduced() ? 0.0f : TOAST_FADE;
+            f32 alpha = fade > 0.0f ? ui_clamp((age < left ? age : left) / fade, 0.0f, 1.0f) : 1.0f;
+            ui_redraw_after(age < fade || left < fade ? 0.0f : left - fade);
             ui_push_id_u64(toast->number);
             if (toast->has_theme) ui_theme_push(&toast->theme);
             if (toast_build(toast, alpha, room < 340.0f ? room : 340.0f)) toast->end = context->time;

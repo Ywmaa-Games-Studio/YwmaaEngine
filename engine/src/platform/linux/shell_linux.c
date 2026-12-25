@@ -1,7 +1,7 @@
 /**
  * @file shell_linux.c
  * @brief platform_shell.h on Linux: the desktop portal shows file dialogs, the notification service notifications, and a
- * StatusNotifierWatcher (part of most panels) the tray, all over D-Bus.
+ * StatusNotifierWatcher (part of most panels) the tray, all over D-Bus. The portal also knows the user's theme.
  *
  * A thread does all of it, so a service that is slow or hangs never stops a frame. It starts with the first request. The main
  * thread and it only share the two lists in LINK. D-Bus calls are answered in any order, so CALL remembers what was asked.
@@ -30,6 +30,7 @@
 #define PORTAL "org.freedesktop.portal.Desktop"
 #define PORTAL_PATH "/org/freedesktop/portal/desktop"
 #define PORTAL_REQUEST "org.freedesktop.portal.Request"
+#define PORTAL_SETTINGS "org.freedesktop.portal.Settings"
 #define NOTIFICATIONS "org.freedesktop.Notifications"
 #define NOTIFICATIONS_PATH "/org/freedesktop/Notifications"
 #define WATCHER "org.kde.StatusNotifierWatcher"
@@ -51,7 +52,8 @@ typedef enum E_COMMAND {
     COMMAND_NOTE_SHOW,
     COMMAND_NOTE_REMOVE,
     COMMAND_TRAY_SET,
-    COMMAND_TRAY_REMOVE
+    COMMAND_TRAY_REMOVE,
+    COMMAND_APPEARANCE_WATCH
 } E_COMMAND;
 
 typedef struct COMMAND {
@@ -64,7 +66,7 @@ typedef struct COMMAND {
     char title[];      // of a notification, or the name of a dialog's window
 } COMMAND;
 
-typedef enum E_ANSWER { ANSWER_DIALOG, ANSWER_DIALOG_UNAVAILABLE, ANSWER_NOTE, ANSWER_TRAY, ANSWER_SUPPORT } E_ANSWER;
+typedef enum E_ANSWER { ANSWER_DIALOG, ANSWER_DIALOG_UNAVAILABLE, ANSWER_NOTE, ANSWER_TRAY, ANSWER_SUPPORT, ANSWER_APPEARANCE } E_ANSWER;
 
 typedef struct ANSWER {
     struct ANSWER* next;
@@ -82,13 +84,15 @@ typedef struct LINK {
     COMMAND *commands, **commands_end;
     ANSWER *answers, **answers_end;
     E_PLATFORM_SHELL_SUPPORT support[PLATFORM_SHELL_FEATURE_COUNT];
+    PLATFORM_APPEARANCE appearance;
+    b8 is_appearance_asked;  // only the main thread's
     b8 stops, is_done;
     char name[128];
 } LINK;
 //END Between the threads
 
 //START What the thread keeps
-typedef enum E_CALL { CALL_NAMES, CALL_ACTIVATABLE_NAMES, CALL_FILE_CHOOSER, CALL_CAPABILITIES, CALL_NOTIFY } E_CALL;
+typedef enum E_CALL { CALL_NAMES, CALL_ACTIVATABLE_NAMES, CALL_FILE_CHOOSER, CALL_CAPABILITIES, CALL_NOTIFY, CALL_SETTINGS } E_CALL;
 
 typedef struct CALL {
     u32 serial;  // 0: free
@@ -110,6 +114,9 @@ typedef struct NOTE {
     b8 is_removed;  // as soon as it has
 } NOTE;
 
+// Desktops say it in different places. -1: this one doesn't.
+typedef enum E_SETTING { SETTING_COLORS, SETTING_REDUCED_MOTION, SETTING_GNOME_ANIMATIONS, SETTING_KDE_DURATION, SETTING_COUNT } E_SETTING;
+
 typedef struct SHELL {
     LINK* link;
     DBUS_LOADER dbus;
@@ -123,6 +130,8 @@ typedef struct SHELL {
     b8 are_capabilities_asked, are_capabilities_known, has_markup;
     PLATFORM_TRAY_CONFIG* tray;
     b8 is_tray_named;  // on the bus
+    b8 watches_appearance;
+    f64 settings[SETTING_COUNT];
     u32 menu_revision;
     char item_name[64];
 } SHELL;
@@ -157,6 +166,24 @@ static void support_send(SHELL* shell) {
     memcpy(shell->link->support, now, sizeof(now));
     pthread_mutex_unlock(&shell->link->mutex);
     if (is_new) answer_send(shell->link, ANSWER_SUPPORT, 0, 0, 0, 0, 0);
+}
+
+static void appearance_send(SHELL* shell) {
+    const f64* settings = shell->settings;
+    PLATFORM_APPEARANCE now = {0};
+    // 0 is no preference, which GNOME also says for its light theme.
+    if (settings[SETTING_COLORS] >= 0.0) now.colors = settings[SETTING_COLORS] == 1.0 ? PLATFORM_COLORS_DARK : PLATFORM_COLORS_LIGHT;
+    if (settings[SETTING_REDUCED_MOTION] == 1.0 || settings[SETTING_GNOME_ANIMATIONS] == 0.0 || settings[SETTING_KDE_DURATION] == 0.0) {
+        now.motion = PLATFORM_MOTION_REDUCED;
+    } else if (settings[SETTING_REDUCED_MOTION] >= 0.0 || settings[SETTING_GNOME_ANIMATIONS] >= 0.0 || settings[SETTING_KDE_DURATION] >= 0.0) {
+        now.motion = PLATFORM_MOTION_FULL;
+    }
+    pthread_mutex_lock(&shell->link->mutex);
+    PLATFORM_APPEARANCE* last = &shell->link->appearance;
+    const b8 is_new = last->is_checking || last->colors != now.colors || last->motion != now.motion;
+    *last = now;
+    pthread_mutex_unlock(&shell->link->mutex);
+    if (is_new) answer_send(shell->link, ANSWER_APPEARANCE, 0, 0, 0, 0, 0);
 }
 //END Answers
 
@@ -223,6 +250,13 @@ static b8 call_send(SHELL* shell, DBusMessage* message, E_CALL kind, u32 id) {
     const u32 serial = message_send(shell, message);
     if (serial) *call = (CALL){serial, kind, id, seconds_now() + CALL_SECONDS};
     return serial != 0;
+}
+
+static b8 call_is_open(const SHELL* shell, E_CALL kind) {
+    for (u32 i = 0; i < CALLS_MAX; ++i) {
+        if (shell->calls[i].serial && shell->calls[i].kind == kind) return true;
+    }
+    return false;
 }
 
 // Nobody waits for the answer.
@@ -850,6 +884,96 @@ static DBusMessage* menu_answer(SHELL* shell, DBusMessage* message) {
 }
 //END Tray
 
+//START Appearance
+static const struct {
+    const char *space, *key;
+} setting_names[SETTING_COUNT] = {
+    [SETTING_COLORS] = {"org.freedesktop.appearance", "color-scheme"},
+    [SETTING_REDUCED_MOTION] = {"org.freedesktop.appearance", "reduced-motion"},  // only new portals
+    [SETTING_GNOME_ANIMATIONS] = {"org.gnome.desktop.interface", "enable-animations"},
+    [SETTING_KDE_DURATION] = {"org.kde.kdeglobals.KDE", "AnimationDurationFactor"},
+};
+
+// value: at a variant, which may have another one in it.
+static void setting_take(SHELL* shell, const char* space, const char* key, const DBusMessageIter* value) {
+    DBUS_LOADER* dbus = &shell->dbus;
+    E_SETTING setting = 0;
+    while (setting < SETTING_COUNT && !(is_text(space, setting_names[setting].space) && is_text(key, setting_names[setting].key))) setting++;
+    if (setting == SETTING_COUNT) return;
+    DBusMessageIter at = *value;
+    while (dbus->message_iter_get_arg_type(&at) == 'v') {
+        DBusMessageIter inside;
+        dbus->message_iter_recurse(&at, &inside);
+        at = inside;
+    }
+    const int type = dbus->message_iter_get_arg_type(&at);
+    f64 number = -1.0;
+    if (type == 'd') {
+        dbus->message_iter_get_basic(&at, &number);
+    } else if (type == 'u' || type == 'i' || type == 'b') {
+        number = (f64)read_number(shell, &at);
+    } else if (type == 's') {  // KDE's
+        const char* text = read_text(shell, &at);
+        char* end = 0;
+        const f64 read = strtod(text, &end);
+        if (end != text) number = read;
+    }
+    shell->settings[setting] = number;
+}
+
+static void settings_ask(SHELL* shell) {
+    DBusMessage* message = shell->has_portal ? shell->dbus.message_new_method_call(PORTAL, PORTAL_PATH, PORTAL_SETTINGS, "ReadAll") : 0;
+    if (message) {
+        DBusMessageIter to, spaces;
+        shell->dbus.message_iter_init_append(message, &to);
+        shell->dbus.message_iter_open_container(&to, 'a', "s", &spaces);
+        for (u32 i = 0; i < SETTING_COUNT; ++i) {
+            if (!i || !is_text(setting_names[i].space, setting_names[i - 1].space)) put_text(shell, &spaces, 's', setting_names[i].space);
+        }
+        shell->dbus.message_iter_close_container(&to, &spaces);
+    }
+    if (!call_send(shell, message, CALL_SETTINGS, 0)) appearance_send(shell);
+}
+
+static void appearance_watch(SHELL* shell) {
+    if (shell->watches_appearance) return;
+    shell->watches_appearance = true;
+    shell->dbus.bus_add_match(shell->connection, "type='signal',sender='" PORTAL "',interface='" PORTAL_SETTINGS "',member='SettingChanged'", 0);
+    settings_ask(shell);
+}
+
+// ({space: {key: value}}). 0: no answer, and then what was known stays.
+static void on_settings(SHELL* shell, DBusMessage* message) {
+    DBUS_LOADER* dbus = &shell->dbus;
+    DBusMessageIter from, spaces;
+    if (message && dbus->message_has_signature(message, "a{sa{sv}}") && dbus->message_iter_init(message, &from)) {
+        for (u32 i = 0; i < SETTING_COUNT; ++i) shell->settings[i] = -1.0;
+        for (dbus->message_iter_recurse(&from, &spaces); dbus->message_iter_get_arg_type(&spaces) == 'e'; dbus->message_iter_next(&spaces)) {
+            DBusMessageIter space, keys;
+            dbus->message_iter_recurse(&spaces, &space);
+            const char* space_name = read_text(shell, &space);
+            for (dbus->message_iter_recurse(&space, &keys); dbus->message_iter_get_arg_type(&keys) == 'e'; dbus->message_iter_next(&keys)) {
+                DBusMessageIter entry;
+                dbus->message_iter_recurse(&keys, &entry);
+                const char* key = read_text(shell, &entry);
+                setting_take(shell, space_name, key, &entry);
+            }
+        }
+    }
+    appearance_send(shell);
+}
+
+static void on_setting_changed(SHELL* shell, DBusMessage* message) {
+    DBusMessageIter from;
+    if (!shell->watches_appearance || !shell->dbus.message_has_signature(message, "ssv") || !shell->dbus.message_iter_init(message, &from)) return;
+    const char* space = read_text(shell, &from);
+    const char* key = read_text(shell, &from);
+    setting_take(shell, space, key, &from);
+    // While the first answer is on its way, that one knows more.
+    if (!call_is_open(shell, CALL_SETTINGS)) appearance_send(shell);
+}
+//END Appearance
+
 //START The thread
 static void service_changed(SHELL* shell, const char* name, b8 is_there, b8 is_replaced) {
     if (is_text(name, PORTAL)) {
@@ -858,6 +982,8 @@ static void service_changed(SHELL* shell, const char* name, b8 is_there, b8 is_r
             if (shell->dialogs[i].id) dialog_unavailable(shell, shell->dialogs[i].id);
         }
         shell->has_portal = is_there || shell->starts_portal;
+        // It may be another one now. If there is none, the last values stay.
+        if (is_there && shell->watches_appearance) settings_ask(shell);
     } else if (is_text(name, NOTIFICATIONS)) {
         for (u32 i = 0; i < NOTES_MAX && is_replaced; ++i) {
             NOTE* note = &shell->notes[i];
@@ -882,6 +1008,8 @@ static void on_signal(SHELL* shell, DBusMessage* message) {
     const char* member = dbus->message_get_member(message);
     if (is_text(interface, PORTAL_REQUEST) && is_text(member, "Response")) {
         on_response(shell, message);
+    } else if (is_text(interface, PORTAL_SETTINGS) && is_text(member, "SettingChanged")) {
+        on_setting_changed(shell, message);
     } else if (is_text(interface, NOTIFICATIONS)) {
         if (is_text(member, "ActionInvoked")) on_notification_signal(shell, message, false);
         else if (is_text(member, "NotificationClosed")) on_notification_signal(shell, message, true);
@@ -934,6 +1062,9 @@ static void on_answer(SHELL* shell, const CALL* call, DBusMessage* message) {
             break;
         case CALL_NOTIFY:
             on_notified(shell, call->id, has_result ? read_number(shell, &from) : 0);
+            break;
+        case CALL_SETTINGS:
+            on_settings(shell, is_good ? message : 0);
             break;
     }
 }
@@ -995,6 +1126,9 @@ static void on_command(SHELL* shell, COMMAND* command) {
             tray_hide(shell);
             free(shell->tray);
             shell->tray = 0;
+            break;
+        case COMMAND_APPEARANCE_WATCH:
+            appearance_watch(shell);
             break;
     }
     free(command);
@@ -1068,13 +1202,6 @@ static void bus_begin(SHELL* shell) {
     snprintf(shell->item_name, sizeof(shell->item_name), ITEM "-%d-1", (int)getpid());
 }
 
-static b8 call_is_open(const SHELL* shell, E_CALL kind) {
-    for (u32 i = 0; i < CALLS_MAX; ++i) {
-        if (shell->calls[i].serial && shell->calls[i].kind == kind) return true;
-    }
-    return false;
-}
-
 // Waits until something happens. Milliseconds until the next call is too late, -1: never.
 static i32 calls_expire(SHELL* shell) {
     const f64 now = seconds_now();
@@ -1135,6 +1262,7 @@ static void* thread_run(void* argument) {
     SHELL* shell = calloc(1, sizeof(SHELL));
     if (shell) {
         shell->link = link;
+        for (u32 i = 0; i < SETTING_COUNT; ++i) shell->settings[i] = -1.0;
         if (bus_connect(shell)) {
             bus_begin(shell);
             bus_run(shell);
@@ -1152,6 +1280,7 @@ static void* thread_run(void* argument) {
         // No bus, or it is gone: everything is refused until the program ends.
         shell->has_portal = shell->has_notifications = shell->has_watcher = false;
         support_send(shell);
+        appearance_send(shell);
         while (!link_stops(link)) {
             for (COMMAND *command = commands_take(link), *next; command; command = next) {
                 next = command->next;
@@ -1197,6 +1326,7 @@ static b8 link_start(void) {
     link->commands_end = &link->commands;
     link->answers_end = &link->answers;
     for (u32 i = 0; i < PLATFORM_SHELL_FEATURE_COUNT; ++i) link->support[i] = PLATFORM_SHELL_CHECKING;
+    link->appearance.is_checking = true;
     snprintf(link->name, sizeof(link->name), "%s", platform_shell_name_get());
     pthread_mutex_init(&link->mutex, 0);
     pthread_condattr_t attributes;
@@ -1297,6 +1427,15 @@ static void linux_tray_remove(void) {
     command_send(COMMAND_TRAY_REMOVE, 0, 0, 0, 0, 0);
 }
 
+static PLATFORM_APPEARANCE linux_appearance_get(void) {
+    if (!link_start()) return (PLATFORM_APPEARANCE){0};
+    if (!link_state->is_appearance_asked) link_state->is_appearance_asked = command_send(COMMAND_APPEARANCE_WATCH, 0, 0, 0, 0, 0);
+    pthread_mutex_lock(&link_state->mutex);
+    const PLATFORM_APPEARANCE appearance = link_state->appearance;
+    pthread_mutex_unlock(&link_state->mutex);
+    return appearance;
+}
+
 static void answers_free(ANSWER* answer) {
     while (answer) {
         ANSWER* next = answer->next;
@@ -1321,6 +1460,9 @@ static void linux_update(void) {
             case ANSWER_NOTE: platform_shell_notification_event(answer->id, (E_PLATFORM_NOTIFICATION_EVENT)answer->value); break;
             case ANSWER_TRAY: platform_shell_tray_event(answer->id); break;
             case ANSWER_SUPPORT: platform_shell_support_changed(); break;
+            case ANSWER_APPEARANCE:
+                if (link_state->is_appearance_asked) platform_shell_appearance_changed();
+                break;
         }
         free(answer);
     }
@@ -1369,6 +1511,7 @@ static const PLATFORM_SHELL_BACKEND linux_backend = {
     .tray_remove = linux_tray_remove,
     .update = linux_update,
     .stop = linux_stop,
+    .appearance_get = linux_appearance_get,
 };
 
 const PLATFORM_SHELL_BACKEND* platform_shell_backend_get(void) {

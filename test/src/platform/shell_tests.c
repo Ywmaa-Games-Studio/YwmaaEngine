@@ -18,6 +18,7 @@ static struct {
     b8 refuses;
     u32 opened, cancelled, closings, shown, removed, trays, updates, stops;
     u32 last_id;
+    PLATFORM_APPEARANCE appearance;
     const PLATFORM_FILE_DIALOG_CONFIG* config;  // the last one, as the platform keeps it
 } fake;
 
@@ -44,9 +45,10 @@ static b8 fake_tray_set(const PLATFORM_TRAY_CONFIG* config) {
 static void fake_tray_remove(void) { fake.trays--; }
 static void fake_update(void) { fake.updates++; }
 static void fake_stop(void) { fake.stops++; }
+static PLATFORM_APPEARANCE fake_appearance_get(void) { return fake.appearance; }
 
 static const PLATFORM_SHELL_BACKEND fake_shell = {fake_support_get, fake_dialog_open, fake_dialog_cancel, fake_window_closing, fake_notification_show,
-                                                  fake_notification_remove, fake_tray_set, fake_tray_remove, fake_update, fake_stop};
+                                                  fake_notification_remove, fake_tray_set, fake_tray_remove, fake_update, fake_stop, fake_appearance_get};
 
 static b8 fake_window_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) { return true; }
 static void fake_window_close(u32 index) {}
@@ -78,7 +80,7 @@ static b8 on_shell(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     return false;
 }
 
-static const u16 codes[] = {EVENT_CODE_FILE_DIALOG, EVENT_CODE_NOTIFICATION, EVENT_CODE_TRAY, EVENT_CODE_SHELL_SUPPORT};
+static const u16 codes[] = {EVENT_CODE_FILE_DIALOG, EVENT_CODE_NOTIFICATION, EVENT_CODE_TRAY, EVENT_CODE_SHELL_SUPPORT, EVENT_CODE_APPEARANCE};
 static void* events;
 static u64 events_size;
 
@@ -353,7 +355,28 @@ static u8 test_own_dialog(void) {
     return true;
 }
 
+static u8 test_appearance(void) {
+    shell_begin(0);
+    PLATFORM_APPEARANCE now = platform_appearance_get();
+    expect_to_be_true(now.colors == PLATFORM_COLORS_UNKNOWN && now.motion == PLATFORM_MOTION_UNKNOWN && !now.is_checking);
+    shell_end();
+
+    shell_begin(&fake_shell);
+    fake.appearance = (PLATFORM_APPEARANCE){PLATFORM_COLORS_DARK, PLATFORM_MOTION_REDUCED};
+    platform_shell_update();
+    expect_should_be(0, fake.updates);  // nobody has asked
+    now = platform_appearance_get();
+    expect_to_be_true(now.colors == PLATFORM_COLORS_DARK && now.motion == PLATFORM_MOTION_REDUCED);
+    platform_shell_update();
+    expect_should_be(1, fake.updates);
+    platform_shell_appearance_changed();
+    expect_should_be(1, seen.others);
+    shell_end();
+    return true;
+}
+
 void shell_register_tests(void) {
+    test_manager_register_test(test_appearance, "Shell: the system's theme and reduced motion, only once it was asked for");
     test_manager_register_test(test_own_dialog, "Shell: the program's own file dialog where the system has none");
     test_manager_register_test(test_answers, "Shell: a file dialog is answered once, with paths that contain spaces and Arabic");
     test_manager_register_test(test_several, "Shell: one file dialog per window, cancelled by the program, its window, or the end");

@@ -96,6 +96,7 @@ Module['uiDom'] = (function () {
 .ui-box:focus-visible { outline: 2px solid var(--ui-focus-ring); outline-offset: 2px; }
 .ui-input { cursor: text; user-select: text; -webkit-user-select: text; line-height: 1.5; transition: border-color 120ms ease, background-color 120ms ease; }
 .ui-input:focus-visible { outline: none; }
+@media (prefers-reduced-motion: reduce) { .ui-button, .ui-input { transition: none; } }
 /* The browser doesn't count a gamepad as a keyboard. */
 #ui-root.ui-nav :focus { outline: 2px solid var(--ui-focus-ring); outline-offset: 2px; }
 .ui-link { cursor: pointer; }

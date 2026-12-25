@@ -399,6 +399,7 @@ What is built between `ui_theme_push` and `ui_theme_pop` has the pushed theme. `
 
 - **Only here and now:** a push belongs to one UI instance and one frame. A push without a pop is reported at the end of the frame, and the next frame starts without it.
 - **`ui_theme_set`** changes the program's theme for all instances, also when it is called inside a push. What is built inside the push keeps the pushed theme.
+- **`ui_theme_follow_system`** sets it to a light or a dark theme, as the user chose for the desktop, and turns on `ui_motion_reduce_set` if the user wants less motion. Animations of your own ask `ui_motion_is_reduced`; `ui_box_animate` knows it.
 - **Pointers from `ui_theme_get`** stay valid through pushes and pops. One to a pushed theme is valid until the end of the frame, because it is a copy in frame memory. The same theme pushed again is not copied again.
 - **Each box keeps the theme it was made with** (`UI_BOX.theme`): its focus ring, scrollbars and the speed of its transitions come from there.
 - **Popups:** menus and dropdowns have the theme they are built in, and a tooltip that of its widget. A toast has the theme that was current at `ui_toast`, and a drag preview that of the box being dragged. In HTML, tooltips are the browser's own and have no theme.

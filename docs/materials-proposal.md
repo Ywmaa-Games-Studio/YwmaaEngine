@@ -1,8 +1,8 @@
-# Proposal: Materials and Custom Shaders
+# Materials and Custom Shaders
 
-**Status: waiting for a decision.** Nothing here is built. It is step 4 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders-the-design), and step 5 (fuller materials) starts once it is agreed. The questions to decide are [at the end](#to-decide).
+**Status: agreed (owner, 2026-12-25), not built yet.** The design for steps 4 and 5 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
 
-**In short:** a material is a list of named values and textures, plus a small WGSL function that says how the surface looks. The engine puts that function into the world shader, so lighting, shadows, VR and multi-draw work with it without the author doing anything. The built-in material becomes the first of these functions. The later node editor writes such a function too.
+**In short:** a material is a list of named values and textures, plus a small WGSL function that says how the surface looks. A second, optional function says how light falls on it, for stylized looks. They matter as much as realism and speed, so they are there from the start. The engine puts these functions into the world shader, so shadows, many lights, VR and multi-draw work with it without the author doing anything. The built-in material becomes the first of these functions. The later node editor writes such a function too.
 
 ## How it is today
 
@@ -44,12 +44,35 @@ double_sided = false
 
 - **`surface_input`** has the UV, world position, normal, tangent, vertex color, direction to the eye and time. **`surface`** has albedo, alpha, normal, metallic, roughness, emissive and occlusion, filled with sensible values before the function runs.
 - **An optional `vertex()`** can move a vertex, for wind and waves. The shadow pass then runs it too, so shadows fit.
-- **Light is added by the engine afterwards.** An author can't break shadows, VR or fog by forgetting them. Own lighting (`light()` in Godot) is left out at first.
-- **Same names as Godot** (`fragment`, `vertex`), but plain WGSL, so there is no language of our own to maintain.
+- **The engine goes through the lights afterwards** and works out their shadows. An author can't break shadows, VR or fog by forgetting them.
+- **Same names as Godot** (`fragment`, `light`, `vertex`), but plain WGSL, so there is no language of our own to maintain.
+
+### Stylized light
+
+Without more, a surface gets the engine's realistic light (PBR). A shader can use another ready-made one with `// @light toon`, or bring its own functions:
+
+```wgsl
+// Runs once for every light that reaches the pixel. All results are added up.
+fn light(l: light_input, s: surface) -> vec3f {
+    let bands = floor(max(dot(s.normal, l.direction), 0.0) * l.shadow * 3.0) / 3.0;
+    return s.albedo * l.color * bands;
+}
+
+// Light from all around: the baked sky, or the ambient color.
+fn ambient(a: ambient_input, s: surface) -> vec3f {
+    return s.albedo * a.color;
+}
+```
+
+- **`light_input`** has the direction to the light, its color, the direction to the eye, whether it is the sun, and separately the `shadow` (0 to 1) and the `fade` with the distance. So a soft shadow can become hard bands, or a colored one.
+- **`ambient_input`** has the sky's diffuse and reflected light for this pixel, the plain ambient color, and the direction to the eye. Without an own `ambient()`, toon surfaces would still look realistic in the shade.
+- **Four ready-made ones:** `pbr` (default), `toon`, `blinn_phong` and `unlit`. They are files like an author's, and serve as examples. The global switch `pbr_enabled` goes away: Blinn-Phong is a look that a material chooses, not a second path for all of them.
+- **Only objects with such a shader pay for it.**
+- **Not possible with `light()`:** outlines and looks for the whole picture, such as a painted style. They are a step of their own (6).
 
 ## How it works inside
 
-**1. The shader is put together from text.** The engine takes `shader.wgsl`, inserts the author's file at a marked place, and writes three small parts itself: the function that reads `material_values`, one `sample_<name>()` per texture, and the call of `fragment()`. The variants (`MDI`, `MULTIVIEW`, `WEBGPU`) stay in the engine's part, so an author's file never needs `#ifdef`. Errors show the author's own line numbers.
+**1. The shader is put together from text.** The engine takes `shader.wgsl`, inserts the author's file at a marked place, and writes three small parts itself: the function that reads `material_values`, one `sample_<name>()` per texture, and the calls of `fragment()`, `light()` and `ambient()`. The variants (`MDI`, `MULTIVIEW`, `WEBGPU`) stay in the engine's part, so an author's file never needs `#ifdef`. Errors show the author's own line numbers.
 
 **2. All materials' values are in one storage buffer.** Each material has a place in it, and a draw only stores the number of its material. Changing a value writes a few bytes, also while the game runs. Textures stay numbers into the bindless array with multi-draw, and bindings of a group per material elsewhere.
 
@@ -69,7 +92,7 @@ double_sided = false
 
 | Way | For | Against |
 | --- | --- | --- |
-| **Function inserted into the world shader** (this proposal, Godot's way) | Short files; engine changes reach all materials; fits the node editor | One pipeline per shader and variant |
+| **Function inserted into the world shader** (this proposal, Godot's way) | Short files; engine changes reach all materials; stylized light without writing the rest; fits the node editor | One pipeline per shader and variant |
 | Authors write complete shaders | Everything is possible | Every file must handle shadows, VR and multi-draw, and breaks when the engine changes |
 | One big shader with switches | One pipeline, fewest draws | No custom shaders; all materials pay for every feature, which phones feel most |
 
@@ -80,20 +103,25 @@ Complete shaders stay possible for special passes, through `.shadercfg` as today
 - **A storage buffer instead of uniforms** for WebGPU and single draws could be slower on the Mali phone and on the Quest. Measure this first, before anything else is built on it. If it is, those paths keep a uniform buffer per material, and authors don't notice.
 - **Number of pipelines:** shader × opaque or cutout × one or both sides. Only those that are used are created.
 - **Pictures change** where roughness was guessed wrongly. Old and new pictures side by side will show where.
+- **`light()` runs for every light,** so an expensive one is slow with many lights. The four ready-made ones are measured with 256 lights on PC, phone and Quest.
 
 ## Steps
 
 Each fits in about one session and leaves the engine working.
 
 1. **One buffer for material values,** the built-in material only. No picture changes, and Sponza is measured on PC, phone and Quest.
-2. **Fuller materials** (roadmap step 5): metallic, roughness, emissive and occlusion as values and textures, read from glTF instead of guessed; cutout, also in shadows; both sides.
+2. **Fuller materials** (roadmap step 5): metallic, roughness, emissive and occlusion as values and textures, read from glTF instead of guessed; cutout, also in shadows; both sides. The new form of `.y_material`; the old form is no longer read, and the files in the repository are converted once.
 3. **Custom `fragment()`:** putting the shader together, groups in multi-draw, the fallback, errors with the right line. The built-in material becomes such a file.
-4. **`vertex()`, caching and reloading** while the game runs.
-5. **Node editor,** with the editor.
+4. **`light()` and `ambient()`:** the four ready-made looks as files, `pbr_enabled` removed, and a toon object, a realistic one and an unlit one side by side in the testbed, with shadows and in VR.
+5. **`vertex()`, caching and reloading** while the game runs.
+6. **Outlines and looks for the whole picture:** outlines per material, and an author's own full-screen passes.
+7. **Node editor,** with the editor.
 
-## To decide
+## Decided
 
-1. **Is `fragment()` in plain WGSL right,** with values declared as a struct with comments? The alternative is to list the values in a separate file, as `.shadercfg` does now. *Recommended: in the same file, because they can't get out of step.*
-2. **Should the old look stay?** Blinn-Phong (`pbr_enabled = false`) would need a second lighting path for all materials. *Recommended: keep it for the built-in material only.*
-3. **Are old `.y_material` files converted?** `shiness` and specular maps have no exact match. *Recommended: read them as today, and write only the new form.*
-4. **Is leaving out own lighting functions (`light()`) fine for now?** Toon shading would need it. *Recommended: yes, add it when something needs it.*
+Owner, 2026-12-25:
+
+1. **`fragment()` in plain WGSL, with the values in the same file,** declared as a struct with comments. A separate file for them, as `.shadercfg` is now, could get out of step.
+2. **Stylized shading from the start:** `light()` and `ambient()` belong to the design and come before `vertex()`. The engine isn't only for performance and realism.
+3. **Blinn-Phong stays as one of four ready-made looks,** and the global switch `pbr_enabled` goes away.
+4. **Old `.y_material` files are abandoned.** Only the new form is read and written.

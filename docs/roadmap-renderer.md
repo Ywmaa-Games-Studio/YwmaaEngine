@@ -113,12 +113,14 @@ Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks, wit
 
 Each step should fit in one session. Finished steps are removed, and the others keep their numbers, because other roadmaps refer to them.
 
-### 4. Materials and custom shaders: the design
-**Waiting for a decision:** the proposal is written, see [materials-proposal.md](materials-proposal.md). It ends with four questions. Once agreed, its steps replace this one and step 5.
+### 4. Materials and custom shaders
+The design is agreed: [materials-proposal.md](materials-proposal.md). Materials are values and textures plus an author's `fragment()`, and `light()` and `ambient()` for stylized looks, in plain WGSL.
+- **Start with its step 1,** one buffer for the values of all materials, and measure it on PC, phone and Quest, because the rest is built on it. Then step 5 below, then custom `fragment()`, `light()` and `ambient()`.
+- **Done when:** a toon, a realistic and an unlit object stand side by side with shadows, on both backends and in VR, and Sponza is not slower.
 
 ### 5. Fuller materials
 Materials have color, specular and normal maps, a color and shininess. Metallic and roughness come from glTF textures or are guessed; their plain numbers and the transparency value are ignored.
-- **Scope:** metallic, roughness, glow (emissive) and baked occlusion as values and textures, and alpha cutout for leaves and fences, also in the shadow pass. Follow the design above.
+- **Scope:** metallic, roughness, glow (emissive) and baked occlusion as values and textures, and alpha cutout for leaves and fences, also in the shadow pass. Follow the [design](materials-proposal.md), including the new form of `.y_material`; the old one is no longer read.
 - **Files:** `resource_types.h`, `mesh_loader.c`, `material_loader.c`, `material_system.c`, `shader.wgsl`, `shadow.wgsl`, `vulkan_mdi.c`.
 - **Watch out:** cutout makes shadows slower on phones, so only draw those objects that way.
 - **Done when:** the glTF sample models for these features look right on both backends, and Sponza is not slower.
@@ -142,9 +144,11 @@ Ambient occlusion is built and off by default ([history](renderer-history.md#amb
 - **Done when:** sunlit places keep their brightness, and the cheap level takes at most 2 ms on the phone and the Quest.
 
 ### 10. Simpler meshes for distant objects (LOD)
-- **Decision needed first:** write the mesh simplifier ourselves or bundle one.
-  - **Measured for a decision:** meshoptimizer (MIT, its simplifier and allocator are 3,139 lines of C++). It builds with our Zig for Linux, Windows, Android and the web, and needs no C++ library, only a 4-line `operator new` and `delete`. A program grows by about 30 KB; `libengine.so` has 6.3 MB.
-  - Sponza goes from 262,267 to 132,365 triangles with at most 1% error, and to 26,076 with at most 5%, in 1.4 s on one core. How that looks wasn't checked.
+- **Decided (owner, 2026-12-25):** as Godot does it, with meshoptimizer bundled. Import makes a few simpler versions of each mesh, as extra index lists for the same vertices, and culling picks one by its size on the screen. Only its simplifier is used, behind a small header of our own.
+  - **It can be turned off for each mesh** in its `.import` file, because some look broken when simplified, above all skinned ones.
+  - **Not chosen:** clusters as in Nanite, which need strong PCs and don't suit phones or headsets. They could follow later for PCs. Simpler meshes made by artists can follow too.
+  - **Measured:** meshoptimizer (MIT, its simplifier and allocator are 3,139 lines of C++). It builds with our Zig for Linux, Windows, Android and the web, and needs no C++ library, only a 4-line `operator new` and `delete`. A program grows by about 30 KB; `libengine.so` has 6.3 MB.
+  - Sponza goes from 262,267 to 132,365 triangles with at most 1% error, and to 26,076 with at most 5%, in 1.4 s on one core. How that looks and how much faster frames get wasn't checked: do that first, and leave it out if it doesn't help.
 - **Scope:** the loader creates them and saves them in `.y_mesh`; culling picks one by size on screen; far shadow cascades use the simpler ones.
 - **Files:** `mesh_loader.c`, `render_scene.c`, `gpu_driven.c`, `builtin.cull.compute.wgsl`.
 - **Done when:** Sponza's shadow triangles drop clearly without a visible difference.
@@ -197,7 +201,7 @@ Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G
 - Node editor for shaders **(G)**; the UI already has a node graph widget
 - Depth from textures (parallax) **(G)**, detail textures **(G)**, projection from three sides (triplanar) **(G)**, vertex colors **(G)**
 - Clear coat, anisotropic highlights, skin (subsurface), glass with refraction **(G)**
-- Toon shading **(G)** and outlines
+- Outlines and own full-screen looks (toon light is part of step 4)
 - Fading objects by distance, with dithering **(G)**
 - Fewer sparkles on shiny bumpy surfaces (roughness limiter) **(G)**
 - Texture filter and repeat set per material **(G)**

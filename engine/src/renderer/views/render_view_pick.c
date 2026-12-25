@@ -21,6 +21,9 @@
 // Each thing drawn needs its own shader instance, and the renderers have this many per shader.
 #define PICK_MAX_INSTANCES 1024
 
+#define UI_NEAR_CLIP -100.0f
+#define UI_FAR_CLIP 100.0f
+
 typedef struct RENDER_VIEW_PICK_SHADER_INFO {
     SHADER* s;
     RENDERPASS* pass;
@@ -30,9 +33,6 @@ typedef struct RENDER_VIEW_PICK_SHADER_INFO {
     u16 view_location;
     Matrice4 projection;
     Matrice4 view;
-    f32 near_clip;
-    f32 far_clip;
-    f32 fov;
 } RENDER_VIEW_PICK_SHADER_INFO;
 
 typedef struct RENDER_VIEW_PICK_INTERNAL_DATA {
@@ -179,10 +179,7 @@ b8 render_view_pick_on_create(struct RENDER_VIEW* self) {
         data->ui_shader_info.view_location = shader_system_uniform_index(data->ui_shader_info.s, "view");
 
         // Default UI properties
-        data->ui_shader_info.near_clip = -100.0f;
-        data->ui_shader_info.far_clip = 100.0f;
-        data->ui_shader_info.fov = 0;
-        data->ui_shader_info.projection = Matrice4_orthographic(0.0f, 1280.0f, 720.0f, 0.0f, data->ui_shader_info.near_clip, data->ui_shader_info.far_clip);
+        data->ui_shader_info.projection = Matrice4_orthographic(0.0f, 1280.0f, 720.0f, 0.0f, UI_NEAR_CLIP, UI_FAR_CLIP);
         data->ui_shader_info.view = Matrice4_identity();
 
         // Builtin World Pick shader.
@@ -206,10 +203,6 @@ b8 render_view_pick_on_create(struct RENDER_VIEW* self) {
         data->world_shader_info.view_location = shader_system_uniform_index(data->world_shader_info.s, "view");
 
         // Default World properties
-        data->world_shader_info.near_clip = 0.1f;
-        data->world_shader_info.far_clip = 1000.0f;
-        data->world_shader_info.fov = deg_to_rad(45.0f);
-        data->world_shader_info.projection = Matrice4_perspective(data->world_shader_info.fov, 1280 / 720.0f, data->world_shader_info.near_clip, data->world_shader_info.far_clip);
         data->world_shader_info.view = Matrice4_identity();
 
         data->instance_count = 0;
@@ -270,9 +263,9 @@ static f32 world_aspect_get(const struct RENDER_VIEW* self) {
     return self->width > 0 && self->height > 0 ? (f32)self->width / self->height : 1.0f;
 }
 
-static void world_projection_update(struct RENDER_VIEW* self) {
+static void world_projection_update(const struct RENDER_VIEW* self) {
     RENDER_VIEW_PICK_SHADER_INFO* world = &((RENDER_VIEW_PICK_INTERNAL_DATA*)self->internal_data)->world_shader_info;
-    world->projection = Matrice4_perspective(world->fov, world_aspect_get(self), world->near_clip, world->far_clip);
+    world->projection = camera_projection_get(camera_system_get_default(), world_aspect_get(self));
 }
 
 void render_view_pick_viewport_set(struct RENDER_VIEW* self, Vector4 rect) {
@@ -286,7 +279,6 @@ void render_view_pick_viewport_set(struct RENDER_VIEW* self, Vector4 rect) {
     data->viewport = rect;
     last_pointer.viewport = rect;
     data->pick_dirty = true;
-    world_projection_update(self);
 }
 
 b8 render_view_pick_pixel_get(Vector4 viewport, i32 pointer_x, i32 pointer_y, u32 width, u32 height, u16* out_x, u16* out_y) {
@@ -316,10 +308,7 @@ void render_view_pick_on_resize(struct RENDER_VIEW* self, u32 width, u32 height)
     data->pick_dirty = true;
 
     // UI
-    data->ui_shader_info.projection = Matrice4_orthographic(0.0f, (f32)width, (f32)height, 0.0f, data->ui_shader_info.near_clip, data->ui_shader_info.far_clip);
-
-    // World
-    world_projection_update(self);
+    data->ui_shader_info.projection = Matrice4_orthographic(0.0f, (f32)width, (f32)height, 0.0f, UI_NEAR_CLIP, UI_FAR_CLIP);
 
     for (u32 i = 0; i < self->renderpass_count; ++i) {
         self->passes[i].render_area.x = 0;
@@ -348,6 +337,7 @@ b8 render_view_pick_on_packet_build(const struct RENDER_VIEW* self, struct LINEA
     // TODO: Get active camera.
     Camera* world_camera = camera_system_get_default();
     internal_data->world_shader_info.view = camera_view_get(world_camera);
+    world_projection_update(self);
 
     // Iterate all meshes in UI data. World objects are read straight from their list.
     for (u32 i = 0; i < packet_data->ui_mesh_data.mesh_count; ++i) {
@@ -453,7 +443,7 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     const Camera* camera = camera_system_get_default();
     f32 view_width = self->width > 0 ? (f32)self->width : 1.0f;
     f32 view_height = self->height > 0 ? (f32)self->height : 1.0f;
-    f32 half_height = ytan(data->world_shader_info.fov * 0.5f);
+    f32 half_height = ytan(camera->fov * 0.5f);
     f32 ray_x = (2.0f * ((f32)pixel_x + 0.5f) / view_width - 1.0f) * half_height * world_aspect_get(self);
     f32 ray_y = (1.0f - 2.0f * ((f32)pixel_y + 0.5f) / view_height) * half_height;
     f32 pixel_spread = 2.0f * half_height * YMAX(1.0f / view_height, world_aspect_get(self) / view_width);

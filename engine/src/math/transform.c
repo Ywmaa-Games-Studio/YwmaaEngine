@@ -42,6 +42,13 @@ Transform transform_from_position_rotation_scale(Vector3 position, Quaternion ro
     return t;
 }
 
+Transform transform_from_matrix(const Matrice4* matrix) {
+    Transform t = transform_from_position((Vector3){{{matrix->data[12], matrix->data[13], matrix->data[14]}}});
+    t.local = *matrix;
+    t.is_dirty = false;
+    return t;
+}
+
 Transform* transform_parent_get(Transform* t) {
     if (!t) {
         return 0;

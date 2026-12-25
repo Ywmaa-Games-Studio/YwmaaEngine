@@ -1,10 +1,11 @@
 // What a world with 100,000 entities costs: zig build scene-benchmark. The numbers are in docs/scenes-history.md; run
 // it with nothing else running. Each number is the median of several rounds, for one thread.
 #include "../memory/platform.h"
+#include "engine_mock.h"
 
 #include <core/ymemory.h>
 #include <memory/yheap.h>
-#include <scene/yworld.h>
+#include <scene/scene_tree.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -96,8 +97,74 @@ static void move_all(YWORLD* world, COMPONENT_ID position, COMPONENT_ID velocity
         times[what][round] = now() - start;     \
     } while (0)
 
+// ---- Scene trees ----
+
+typedef enum MOVED {
+    MOVED_ALL,
+    MOVED_ONE_PERCENT,
+    MOVED_NONE,
+    MOVED_COUNT,
+} MOVED;
+
+static const char* moved_names[MOVED_COUNT] = {"all", "1%", "none"};
+
+static f64 median_of(f64* values) {
+    qsort(values, ROUNDS, sizeof(f64), compare);
+    return values[ROUNDS / 2];
+}
+
+static void moved_mark(SCENE_TREE* tree, MOVED moved) {
+    if (moved == MOVED_ALL) {
+        YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->transform}});
+        while (yquery_next(&query)) yquery_tag_add(&query, tree->dirty);
+    } else if (moved == MOVED_ONE_PERCENT) {
+        for (u32 i = 0; i < COUNT / 100; ++i) yworld_add(tree->world, entities[order[i]], tree->dirty, 0);
+    }
+}
+
+// scene_tree_update with 100,000 entities: roots, or groups of 10 on 3 levels. Drawn by something that only takes the calls.
+static void scene_tree_measure(b8 has_parents, MOCK_RENDER_SCENE* scene) {
+    SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = scene});
+    static f64 measured[MOVED_COUNT][ROUNDS];
+    const MESH_INSTANCE_COMP mesh = {.mesh = SCENE_BOX_MESH};
+    const COMPONENT_VALUE values[] = {{tree->transform, 0}, {tree->world_transform, 0}, {tree->mesh_instance, &mesh}, {tree->hierarchy, 0}};
+    for (u32 i = 0; i < COUNT; ++i) entities[i] = yworld_spawn(tree->world, values, has_parents ? 4 : 3);
+    if (has_parents) {
+        const f64 start = now();
+        for (u32 i = 0; i < COUNT; ++i) {
+            const u32 place = i % 10;  // 0, then its children 1 to 3, then two of each of those.
+            if (place) scene_tree_parent_set(tree, entities[i], entities[i - place + (place < 4 ? 0 : (place - 4) / 2 + 1)]);
+        }
+        if (!scene) printf("| give an entity a parent | %.3f ms | %.1f ns |\n", (now() - start) / 1e6, (now() - start) / (COUNT * 0.9));
+    }
+    const f64 start = now();
+    scene_tree_update(tree);
+    const f64 first = now() - start;
+    YWORLD_STATS before, after;
+    for (u32 round = 0; round < ROUNDS + 1; ++round) {
+        for (u32 moved = 0; moved < MOVED_COUNT; ++moved) {
+            moved_mark(tree, moved);
+            const u64 calls = scene ? scene->calls : 0;
+            const f64 update_start = now();
+            scene_tree_update(tree);
+            if (round) measured[moved][round - 1] = now() - update_start;
+            if (scene && moved == MOVED_NONE && scene->calls != calls) printf("There were calls although nothing moved.\n");
+        }
+        if (round == 0) yworld_stats(tree->world, &before);
+    }
+    yworld_stats(tree->world, &after);
+    const char* shape = has_parents ? "groups of 10" : "no parents";
+    const char* drawn = scene ? "with calls" : "nothing drawn";
+    for (u32 moved = 0; moved < MOVED_COUNT; ++moved) {
+        printf("| %s, %s: %s | %.3f ms | %.1f ns |\n", shape, drawn, moved_names[moved], median_of(measured[moved]) / 1e6, median_of(measured[moved]) / COUNT);
+    }
+    printf("| %s, %s: the first update | %.3f ms | %.1f ns |\n", shape, drawn, first / 1e6, first / COUNT);
+    if (after.allocation_count != before.allocation_count) printf("There were allocations after the first round.\n");
+    scene_tree_destroy(tree);
+}
+
 int main(void) {
-    if (!memory_system_init((MEMORY_SYSTEM_CONFIG){0})) return 1;
+    if (!memory_system_init((MEMORY_SYSTEM_CONFIG){0}) || !yname_system_init()) return 1;
     YHEAP heap;
     if (!yheap_create(&(YHEAP_CONFIG){.name = "world", .initial_size = MEBIBYTES(32)}, &heap)) return 1;
     YWORLD* world = yworld_create(&(YWORLD_CONFIG){.allocator = allocator_yheap(&heap, 0)});
@@ -194,6 +261,16 @@ int main(void) {
     printf("\nAllocations after the first round: %llu. Heap at most: %.2f MiB.\n", stats.allocation_count - steady.allocation_count, (f64)heap_stats.used_peak / (1024 * 1024));
     yworld_destroy(world);
     yheap_destroy(&heap);
+
+    printf("\nscene_tree_update, by how many entities moved\n\n| | Time | Per entity |\n|---|---|---|\n");
+    for (u32 has_parents = 0; has_parents < 2; ++has_parents) {
+        scene_tree_measure(has_parents, 0);
+        MOCK_RENDER_SCENE* scene = mock_render_scene_create(true);
+        scene_tree_measure(has_parents, scene);
+        if (scene->instance_count || scene->errors) printf("Something stayed in the RENDER_SCENE.\n");
+        mock_render_scene_destroy(scene);
+    }
+    yname_system_shutdown();
     memory_system_shutdown(0);
     return 0;
 }

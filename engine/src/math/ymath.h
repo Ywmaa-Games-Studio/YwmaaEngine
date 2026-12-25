@@ -1318,6 +1318,13 @@ YINLINE Matrice4 Quaternion_to_Matrice4(Quaternion q) {
     return out_matrix;
 }
 
+// The shortest rotation that makes something looking along -Z look along the direction, as Quaternion_to_Matrice4 turns it.
+YINLINE Quaternion Quaternion_from_direction(Vector3 direction) {
+    const Vector3 d = Vector3_normalized(direction);
+    if (d.z > 0.999999f) return (Quaternion){0, 1.0f, 0, 0};  // Straight back.
+    return Quaternion_normalize((Quaternion){-d.y, d.x, 0, 1.0f - d.z});
+}
+
 // Calculates a rotation matrix based on the Quaternionernion and the passed in center point.
 YINLINE Matrice4 Quaternion_to_rotation_matrix(Quaternion q, Vector3 center) {
     Matrice4 out_matrix;

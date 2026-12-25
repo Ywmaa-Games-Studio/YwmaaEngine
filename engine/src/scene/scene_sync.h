@@ -1,0 +1,23 @@
+#pragma once
+// Brings what a scene tree has into its RENDER_SCENE. Only for scene_tree.c.
+
+#include "scene_tree.h"
+
+typedef struct SCENE_SYNC {
+    struct RENDER_SCENE* render_scene;  // 0: nothing is drawn.
+    struct Camera* camera;
+    // What entities have in the RENDER_SCENE, as components so that it goes when they go. Not for files.
+    COMPONENT_ID render_mesh_instance;
+    COMPONENT_ID render_point_light;
+    ENTITY_HANDLE sun;
+    RENDER_LIGHT_HANDLE sun_light;
+    ENTITY_HANDLE active_camera;
+} SCENE_SYNC;
+
+// render_scene and camera are set. False without memory.
+b8 scene_sync_create(SCENE_SYNC* sync, SCENE_TREE* tree);
+// After the world is gone.
+void scene_sync_destroy(SCENE_SYNC* sync);
+// Between moving the entities and clearing the dirty tag.
+void scene_sync_update(SCENE_SYNC* sync, SCENE_TREE* tree);
+RENDER_INSTANCE_HANDLE scene_sync_instance_get(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity);

@@ -5,6 +5,7 @@
 #include <defines.h>
 #include <core/ymemory.h>
 #include <math/transform.h>
+#include <math/ymath.h>
 #include <renderer/render_scene.h>
 
 static u8 test_render_scene_instance_handles_and_generations(void) {
@@ -160,8 +161,58 @@ static u8 test_render_scene_gpu_release_rebuild_preserves_state(void) {
     return true;
 }
 
+// What scene trees use (scene/scene_tree.h).
+static u8 test_render_scene_matrices_and_removed_sun(void) {
+    struct RENDER_SCENE* scene = render_scene_create(false);
+    expect_to_be_true(scene != 0);
+    expect_to_be_false(render_scene_has_gpu(scene));
+    expect_to_be_false(render_scene_has_gpu(0));
+    expect_to_be_false(render_scene_is_world_loaded(scene));
+    render_scene_world_loaded_set(scene);
+    expect_to_be_true(render_scene_is_world_loaded(scene));
+
+    const RENDER_INSTANCE_HANDLE box = render_scene_instance_add(scene, "box", RENDER_SCENE_BOX_RESOURCE_NAME, 0, transform_create());
+    Matrice4 matrix = Matrice4_identity();
+    matrix.data[4] = 0.5f;  // Skewed, which no Transform can be.
+    matrix.data[12] = 3.0f;
+    expect_to_be_true(render_scene_instance_matrix_set(scene, box, &matrix));
+    Transform transform;
+    expect_to_be_true(render_scene_instance_transform_get(scene, box, &transform));
+    expect_float_to_be(3.0f, transform.position.x);
+    const Matrice4 local = transform_local_get(&transform);
+    for (u32 i = 0; i < 16; ++i) expect_float_to_be(matrix.data[i], local.data[i]);
+    expect_to_be_true(render_scene_instance_remove(scene, box));
+    expect_to_be_false(render_scene_instance_matrix_set(scene, box, &matrix));
+
+    const Vector4 down = {{{0.0f, -1.0f, 0.0f, 0.0f}}};
+    const RENDER_LIGHT_HANDLE first = render_scene_directional_light_set(scene, "first", (Vector4){{{1, 1, 1, 1}}}, down);
+    expect_to_be_true(render_scene_directional_light_remove(scene, first));
+    expect_to_be_false(render_scene_directional_light_remove(scene, first));
+    expect_to_be_false(render_scene_directional_light_direction_set(scene, down));
+    const RENDER_LIGHT_HANDLE second = render_scene_directional_light_set(scene, "second", (Vector4){{{1, 1, 1, 1}}}, down);
+    expect_to_be_false(render_scene_directional_light_remove(scene, first));
+    expect_to_be_true(render_scene_directional_light_remove(scene, second));
+
+    render_scene_destroy(scene);
+    return true;
+}
+
+static u8 test_quaternion_from_direction(void) {
+    const Vector3 directions[] = {{{{0, 0, -1}}}, {{{0, 0, 1}}}, {{{0, -1, 0}}}, {{{1, 0, 0}}}, {{{-0.57735f, -0.57735f, -0.57735f}}}, {{{3, -4, 5}}}};
+    for (u32 i = 0; i < sizeof(directions) / sizeof(directions[0]); ++i) {
+        const Matrice4 matrix = Quaternion_to_Matrice4(Quaternion_from_direction(directions[i]));
+        const Vector3 expected = Vector3_normalized(directions[i]);
+        expect_float_to_be(expected.x, -matrix.data[8]);
+        expect_float_to_be(expected.y, -matrix.data[9]);
+        expect_float_to_be(expected.z, -matrix.data[10]);
+    }
+    return true;
+}
+
 void render_scene_register_tests(void) {
     test_manager_register_test(test_render_scene_instance_handles_and_generations, "Render scene: instance handles, transforms, and generation bumps");
     test_manager_register_test(test_render_scene_lights_and_ui_quads, "Render scene: lights and UI quad handle lifecycle");
     test_manager_register_test(test_render_scene_gpu_release_rebuild_preserves_state, "Render scene: GPU release/rebuild preserves CPU handles with zero leaks");
+    test_manager_register_test(test_render_scene_matrices_and_removed_sun, "Render scene: matrices, and removing the sun");
+    test_manager_register_test(test_quaternion_from_direction, "Quaternions: from a direction");
 }

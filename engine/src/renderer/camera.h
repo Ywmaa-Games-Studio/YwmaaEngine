@@ -29,6 +29,13 @@ typedef struct Camera {
      * so the view matrix is recalculated when needed.
      */
     Matrice4 view_matrix;
+
+    /** @brief From the bottom to the top of the picture, in radians. Headsets have their own. Set with camera_lens_set(). */
+    f32 fov;
+    /** @brief What is nearer isn't drawn. Headsets always use 0.1. */
+    f32 near_clip;
+    /** @brief What is farther isn't drawn. Headsets always use 1000. */
+    f32 far_clip;
 } Camera;
 
 /**
@@ -80,6 +87,12 @@ YAPI Vector3 camera_rotation_euler_get(const Camera* c);
  * @param position The rotation in Euler angles to be set.
  */
 YAPI void camera_rotation_euler_set(Camera* c, Vector3 rotation);
+
+/** @brief Sets how much the camera sees: 45 degrees, 0.1 and 1000 if it isn't called. The field of view is in radians. */
+YAPI void camera_lens_set(Camera* c, f32 fov, f32 near_clip, f32 far_clip);
+
+/** @brief The projection matrix for a picture that is `aspect` times as wide as high. */
+YAPI Matrice4 camera_projection_get(const Camera* c, f32 aspect);
 
 /**
  * @brief Obtains a copy of the camera's view matrix. If camera is

@@ -59,6 +59,71 @@ A `YWORLD` ([yworld.h](../engine/src/scene/yworld.h)) has entities, and an entit
 - 14 tests in [yworld_tests.c](../test/src/scene/yworld_tests.c): 400 rounds of random changes against a simple copy of the world, the same in two worlds; every single allocation failing once; a locked heap in steady use. `zig build test-scene` runs them without the engine, also as a 32-bit program and with the heap's checks (`YMEMORY_DEBUG=1`), and is part of `zig build test`.
 - 11 errors put into the code on purpose. The tests found 9, and all 11 after two more cases were added.
 - Builds for Windows, Android and the web, and the picture tests.
-- **Not tried:** running a world in a browser, on a phone or on Windows. The testbed doesn't use worlds before step 2.
+- **Not tried:** running a world in a browser, on a phone or on Windows.
 
 **Fixed on the way:** `zig build test` could fail in "scratch arena", because the memory tests counted blocks from four threads without atomics.
+
+## Step 2: scene trees, transforms and drawing (2026-12-25)
+
+A `SCENE_TREE` ([scene_tree.h](../engine/src/scene/scene_tree.h)) owns a `YWORLD` whose entities can have parents, and shows it in a `RENDER_SCENE`. A scene is an entity with everything below it (owner), as in Godot. How it is used is at the top of that file, and the components are in [builtin_components.h](../engine/src/scene/builtin_components.h). The testbed's scenes are drawn this way now ([game_world.c](../testbed_lib/src/game_world.c)).
+
+**Parents and children**
+- `scene_tree_parent_set` puts an entity and everything below it under another one. It keeps its `Transform`, which is relative to the new parent from then on. An entity can't get below itself.
+- Children are removed with their parent, in all three forms of `yworld_despawn` and in queries. The `drop` of `Hierarchy` queues them, so there is no recursion, however deep a tree is. Only if the `Hierarchy` component itself is removed, the children become roots.
+- An entity without `Transform` isn't drawn. Its children are placed as if they were its parent's, so it can be used as a folder.
+- Entities outside the tree need no `Hierarchy` and cost less.
+
+**What changed** is noticed by itself: new entities, `yworld_add` with another value, removed components, other parents. Only after writing through a pointer, the entity needs the tag `tree->dirty` (`yquery_tag_add` sets it for a query's whole group). For this, `drop` and `init` now know in [yworld_internal.h](../engine/src/scene/yworld_internal.h) which entity they are called for. The public functions stay as they were.
+
+**Drawing** goes one way, from the tree to the `RENDER_SCENE`.
+- The handles are in two components of their own ("RenderMeshInstance", "RenderPointLight"), whose `drop` gives them back. So nothing stays behind when an entity, a component or the whole tree is removed.
+- What didn't change makes no calls. Without a `RENDER_SCENE`, or with one without a GPU, there are none at all.
+- There is one sun and one active camera. If there are several, the first one stays until it is gone.
+- A mesh that can't be loaded is reported once, and tried again when the entity gets another one.
+- Cameras now have a field of view and clip distances of their own (`camera_lens_set`). They were fixed before.
+
+**Limits:** the `RENDER_SCENE` still has room for 4,096 meshes and 256 point lights. A part of a model shows the whole file. The sky isn't an entity yet. Animations are played on the instance (`scene_tree_render_instance_get`).
+
+### How to move children after their parents
+
+The chunks have no order by depth, and removing entities changes their order. So three ways were measured with 100,000 entities. The times are in ms:
+
+| | | Lists of what moves | Going through all chunks once per depth | A sorted order that is kept |
+|---|---|---|---|---|
+| Groups of 10 on 3 levels | all move | 4.37 | 2.73 | 2.91 |
+| | 1% move | 0.24 | 0.56 | 0.58 |
+| | none move | 0.006 | 0.38 | 0.41 |
+| The same with random parents | all move | 9.39 | 4.58 | 8.85 |
+| | 1% move | 0.30 | 1.16 | 1.29 |
+| | none move | 0.006 | 0.94 | 0.92 |
+| 1,000 chains of 100 | all move | 5.69 | 13.3 | 3.70 |
+| | 1% move | 1.99 | 13.7 | 2.72 |
+| | none move | 0.006 | 12.2 | 0.90 |
+
+It uses the lists: the entities that changed are sorted by depth, and what is below them is added while moving. In most games most things stand still, which costs nothing this way, and deep trees don't make it slow. When everything moves, about 1 ms goes into collecting the entities. Two attempts to save that gained nothing: not visiting the children if everything changed, and collecting by chunks.
+
+### Numbers
+
+`zig build scene-benchmark`: `scene_tree_update` with 100,000 entities, one thread, Ryzen 7 5800H. "With calls" has a `RENDER_SCENE` that only counts them, so it is the cost of the tree without the renderer's.
+
+| | all move | 1% move | none move | first update |
+|---|---|---|---|---|
+| No parents, nothing drawn | 1.367 ms | 0.057 ms | 0.007 ms | 1.624 ms |
+| No parents, with calls | 4.006 ms | 0.314 ms | 0.012 ms | 32.274 ms |
+| Groups of 10 on 3 levels, nothing drawn | 4.918 ms | 0.293 ms | 0.007 ms | 5.581 ms |
+| Groups of 10 on 3 levels, with calls | 7.969 ms | 0.698 ms | 0.012 ms | 35.374 ms |
+
+- Giving an entity a parent takes 115 ns.
+- After the first round nothing is allocated, and with nothing moving there are no calls.
+- The testbed's frames take as long as before: 2.67 to 2.72 instead of 2.67 to 2.69 ms (p50) for Sponza with 253 moving lights and a moving box, and 2.31 to 2.34 instead of 2.29 to 2.30 ms for 4,000 boxes. Two runs each, RTX 3070 laptop.
+
+### Checked
+
+- 15 more tests, all in `zig build test-scene` too (64-bit and 32-bit, with and without `YMEMORY_DEBUG=1`): random trees against a simple copy, removing and moving entities in queries, every single allocation failing once, a tree without a GPU, and handles against a `RENDER_SCENE` that counts them ([engine_mock.c](../test/scene/engine_mock.c)).
+- 12 errors put into the code on purpose. The tests found 10. The other two don't change what it does, and one of them made the code simpler.
+- The picture tests in all modes, with boxes and the sun as entities. Compared with the pictures from before, at most 0.0007% of the colour values differ, by 8 of 255 at most, because the sun's direction is a rotation now.
+- `--stress-swap=2` and `--stress-rebuild=2` with Sponza, and the swap also with characters and boxes in a Debug build with validation. Loading and unloading 25 times, with the same memory each time.
+- Builds for Windows, Android and the web.
+- **Not tried:** running it on Windows, on a phone, in a browser or on a headset. A `Camera` entity in the testbed, which moves its camera itself.
+
+**Found on the way:** the program can crash if Sponza is unloaded and loaded again and again while its textures load. It did so before this step too, see the known bugs in [roadmap-renderer.md](roadmap-renderer.md#known-bugs).

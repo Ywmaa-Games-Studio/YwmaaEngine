@@ -64,9 +64,6 @@ typedef struct WORLD_FRAME {
 typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     WORLD_FRAME frame;
     SHADER* shader;
-    f32 fov;
-    f32 near_clip;
-    f32 far_clip;
     Matrice4 projection_matrix;
     RENDER_LIGHT_GRID light_grid;
     Camera* world_camera;
@@ -604,14 +601,6 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         resource_system_unload(&config_resource);
         // Get either the custom shader override or the defined default.
         data->shader = shader_system_get(self->custom_shader_name ? self->custom_shader_name : shader_name);
-        // TODO: Set from configuration.
-        data->near_clip = 0.1f;
-        data->far_clip = 1000.0f;
-        data->fov = deg_to_rad(45.0f);
-
-        // Default
-        data->projection_matrix = Matrice4_perspective(data->fov, 1280 / 720.0f, data->near_clip, data->far_clip);
-
         data->world_camera = camera_system_get_default();
 
         // TODO: Obtain from scene
@@ -762,14 +751,11 @@ void render_view_world_on_destroy(struct RENDER_VIEW* self) {
 }
 
 void render_view_world_on_resize(struct RENDER_VIEW* self, u32 width, u32 height) {
-    // Check if different. If so, regenerate projection matrix.
     if (width != self->width || height != self->height) {
         RENDER_VIEW_WORLD_INTERNAL_DATA* data = self->internal_data;
 
         self->width = width;
         self->height = height;
-        f32 aspect = (f32)self->width / self->height;
-        data->projection_matrix = Matrice4_perspective(data->fov, aspect, data->near_clip, data->far_clip);
         yzero_memory(&data->hiz_history, sizeof(data->hiz_history));
 
         for (u32 i = 0; i < self->renderpass_count; ++i) {
@@ -794,6 +780,15 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
 
     // Set matrices, etc.
     Matrice4 view = camera_view_get(internal_data->world_camera);
+    const f32 aspect = self->width > 0 && self->height > 0 ? (f32)self->width / self->height : 1280 / 720.0f;
+    const Matrice4 projection = camera_projection_get(internal_data->world_camera, aspect);
+    for (u32 i = 0; i < 16; ++i) {
+        if (projection.data[i] == internal_data->projection_matrix.data[i]) continue;
+        // Another window size or lens.
+        internal_data->projection_matrix = projection;
+        yzero_memory(&internal_data->hiz_history, sizeof(internal_data->hiz_history));
+        break;
+    }
     out_packet->shadow_position = camera_position_get(internal_data->world_camera);
     out_packet->shadow_forward = Matrice4_forward(view);
     out_packet->eyes = render_eyes_single(internal_data->projection_matrix, view, out_packet->shadow_position);

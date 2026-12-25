@@ -236,3 +236,5 @@ YAPI b8 yquery_next(YQUERY* query);
 YAPI void yquery_end(YQUERY* query);
 /** @brief `count` components, for the entities of the group. 0 if these entities don't have it, and for tags. */
 YAPI void* yquery_column(const YQUERY* query, COMPONENT_ID component);
+/** @brief Sets a sparse tag for all entities of the group, much faster than one by one. */
+YAPI void yquery_tag_add(YQUERY* query, COMPONENT_ID tag);

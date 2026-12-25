@@ -47,6 +47,12 @@ YAPI Transform transform_from_position_rotation(Vector3 position, Quaternion rot
 YAPI Transform transform_from_position_rotation_scale(Vector3 position, Quaternion rotation, Vector3 scale);
 
 /**
+ * @brief Creates a Transform whose local matrix is the given one, whatever it is. Only its position can be read, and
+ * changing it afterwards loses the rest of the matrix.
+ */
+YAPI Transform transform_from_matrix(const Matrice4* matrix);
+
+/**
  * @brief Returns a pointer to the provided Transform's parent.
  *
  * @param t A pointer to the Transform whose parent to retrieve.

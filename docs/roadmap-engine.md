@@ -2,7 +2,7 @@
 
 What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [2D renderer](roadmap-2d.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md), [scripting](roadmap-scripting.md), [AI/ML](roadmap-ai.md), [embedded](roadmap-embedded.md), [robotics](roadmap-robotics.md) and [apps](roadmap-apps.md) have. The UI system has its own documents too.
 
-**Suggested order:** [scenes](roadmap-scenes.md) steps 2 to 6 → assets steps 3 and 4 → [editor](roadmap-editor.md) → animation → networking. Physics and audio depend on scenes least, so they can start at any time.
+**Suggested order:** [scenes](roadmap-scenes.md) steps 3 to 6 → assets steps 3 and 4 → [editor](roadmap-editor.md) → animation → networking. Physics and audio depend on scenes least, so they can start at any time.
 
 ## Backlog
 
@@ -47,9 +47,9 @@ Planned in [roadmap-networking.md](roadmap-networking.md) (3-layer stack: socket
 
 ### Scenes and game objects
 
-Planned in [roadmap-scenes.md](roadmap-scenes.md) (zero-global Archetype ECS `YWORLD`, bitset/sparse transient tags, depth-ordered hierarchy & delta prefabs, static `YPROPERTY_DESC` reflection, `ytext` serialization, shared `engine/core` Undo/Redo). The ECS core is done: [scenes-history.md](scenes-history.md).
+Planned in [roadmap-scenes.md](roadmap-scenes.md) (zero-global Archetype ECS `YWORLD`, bitset/sparse transient tags, scene trees & inherited scenes, static `YPROPERTY_DESC` reflection, `ytext` serialization, shared `engine/core` Undo/Redo). The ECS core and scene trees are done: [scenes-history.md](scenes-history.md).
 
-- How a game is built from objects: a tree of nodes (Godot), entities with components, or plain structs. **This decision comes before the editor, prefabs and saving**
+- A game is built from scenes, as in Godot: trees of entities with components
 - Saving and loading scenes **(G)**, reusable object templates (prefabs) **(G)**, save games
 - Loading parts of a large world as needed
 

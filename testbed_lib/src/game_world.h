@@ -1,0 +1,44 @@
+#pragma once
+// The testbed's world: a scene tree (scene/scene_tree.h) filled from the scenes in assets/scenes, and what moves in it.
+
+#include <defines.h>
+#include <scene/scene_tree.h>
+#include <systems/light_system.h>
+
+struct TESTBED_GAME_STATE;
+
+typedef struct GAME_WORLD {
+    SCENE_TREE* tree;  // 0: nothing is loaded
+    b8 is_unloading;   // as soon as nothing loads anymore
+    ENTITY_HANDLE sun;
+    ENTITY_HANDLE point_light_1;
+    ENTITY_HANDLE first_mesh;
+    ENTITY_HANDLE pictures_box;
+    ENTITY_HANDLE benchmark_box;
+    ENTITY_HANDLE benchmark_lights[MAX_POINT_LIGHTS];
+} GAME_WORLD;
+
+b8 game_world_load_main(struct TESTBED_GAME_STATE* state);
+/** @brief A town of boxes around the camera, for benchmarks with many meshes. */
+b8 game_world_load_boxes(struct TESTBED_GAME_STATE* state, u32 count);
+/** @brief Rows of animated characters on a floor, in front of the camera. */
+b8 game_world_load_characters(struct TESTBED_GAME_STATE* state, u32 count);
+/** @brief Unloads in one of the next frames, when loading is finished. */
+void game_world_unload(struct TESTBED_GAME_STATE* state);
+/** @brief Unloads now. */
+void game_world_destroy(struct TESTBED_GAME_STATE* state);
+static inline b8 game_world_is_loaded(const GAME_WORLD* world) {
+    return world->tree != 0;
+}
+
+/** @brief Moves the lights and the boxes of the benchmarks. */
+void game_world_animate(struct TESTBED_GAME_STATE* state, f32 time);
+/** @brief Shows this frame's changes. After everything that makes some. */
+void game_world_update(struct TESTBED_GAME_STATE* state);
+
+/** @brief Turns the sun, if it doesn't shine in that direction already. */
+void game_world_sun_direction_set(GAME_WORLD* world, Vector3 direction);
+/** @brief Another material for the first model. */
+void game_world_first_material_set(GAME_WORLD* world, const char* material_name);
+/** @brief Adds a box, or moves the one that is there. */
+void game_world_box_place(GAME_WORLD* world, ENTITY_HANDLE* box, const char* name, Vector3 position, Vector3 scale);

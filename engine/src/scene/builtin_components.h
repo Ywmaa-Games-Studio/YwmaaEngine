@@ -1,0 +1,86 @@
+#pragma once
+// The component types of every scene tree (scene_tree.h). They are plain data without pointers. The comment above each
+// one starts with the name it is registered with, which is also its name in files.
+
+#include "core/uuid.h"
+#include "core/yname.h"
+#include "math/math_types.h"
+#include "yworld.h"
+
+/** @brief "Transform": where an entity is, relative to its parent. Without one, an entity isn't drawn, and its children are placed as if they were its parent's. */
+typedef struct TRANSFORM_COMP {
+    Vector3 position;
+    Quaternion rotation;
+    Vector3 scale;
+} TRANSFORM_COMP;
+
+/**
+ * @brief "WorldTransform": where an entity with a Transform is in the world. scene_tree_update adds and writes it, so only
+ * read it. Spawning an entity with it (without a value) saves adding it later.
+ */
+typedef struct WORLD_TRANSFORM_COMP {
+    _Alignas(16) Matrice4 matrix;
+} WORLD_TRANSFORM_COMP;
+
+/**
+ * @brief "Hierarchy": an entity's place in the tree. Entities without parent and children don't need it. Only read it:
+ * scene_tree_parent_set and the like change it. If it is added by hand, then without a value.
+ */
+typedef struct HIERARCHY_COMP {
+    ENTITY_HANDLE parent;  // ENTITY_HANDLE_INVALID for a root
+    ENTITY_HANDLE first_child;
+    ENTITY_HANDLE last_child;
+    ENTITY_HANDLE next_sibling;
+    ENTITY_HANDLE prev_sibling;
+    u32 depth;  // 0 for a root
+} HIERARCHY_COMP;
+
+/** @brief "Name": what people call an entity. Several can have the same one. */
+typedef struct NAME_COMP {
+    yname name;
+} NAME_COMP;
+
+/** @brief "MeshInstance": shows a model where the entity is. */
+typedef struct MESH_INSTANCE_COMP {
+    /** @brief A model file, or SCENE_BOX_MESH. A part of a model shows the whole file for now. */
+    ASSET_ID mesh;
+    /** @brief A .y_material file for the model's first geometry, or ASSET_ID_NONE for the model's own. */
+    ASSET_ID material_override;
+    b8 is_hidden;
+} MESH_INSTANCE_COMP;
+
+/** @brief A box with sides of length 1, which needs no file. */
+#define SCENE_BOX_MESH ((ASSET_ID){.hi = 0x7e320c0aeb9e479eULL, .lo = 0x833f4b5c6c3ec864ULL})
+
+/** @brief "DirectionalLight": the sun. It shines along the entity's -Z axis. If there are several, one is used until it is gone. */
+typedef struct DIRECTIONAL_LIGHT_COMP {
+    Color color;
+} DIRECTIONAL_LIGHT_COMP;
+
+/** @brief "PointLight": shines in all directions from where the entity is. */
+typedef struct POINT_LIGHT_COMP {
+    Color color;
+    /** @brief The light fades to nothing at this distance. A smaller range is faster to draw. 0: as far as it can be seen. */
+    f32 range;
+    // The brightness at a distance d is 1 / (constant + linear * d + quadratic * d * d).
+    f32 constant;
+    f32 linear;
+    f32 quadratic;
+} POINT_LIGHT_COMP;
+
+/** @brief "Camera": looks along the entity's -Z axis. The scale isn't used. */
+typedef struct CAMERA_COMP {
+    /** @brief From the bottom to the top of the picture. */
+    f32 fov_degrees;
+    f32 near_clip;
+    f32 far_clip;
+    /** @brief If several are active, one is used until it isn't anymore. */
+    b8 is_active;
+} CAMERA_COMP;
+
+// What the components have when they are added without a value. Start with these when setting only some fields. The other
+// components start with zeros.
+#define TRANSFORM_COMP_DEFAULT ((TRANSFORM_COMP){.rotation = {{{0, 0, 0, 1}}}, .scale = {{{1, 1, 1}}}})
+#define DIRECTIONAL_LIGHT_COMP_DEFAULT ((DIRECTIONAL_LIGHT_COMP){.color = {{{1, 1, 1, 1}}}})
+#define POINT_LIGHT_COMP_DEFAULT ((POINT_LIGHT_COMP){.color = {{{1, 1, 1, 1}}}, .constant = 1.0f, .linear = 0.35f, .quadratic = 0.44f})
+#define CAMERA_COMP_DEFAULT ((CAMERA_COMP){.fov_degrees = 45.0f, .near_clip = 0.1f, .far_clip = 1000.0f, .is_active = true})

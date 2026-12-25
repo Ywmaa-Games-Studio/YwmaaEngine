@@ -132,7 +132,6 @@ static u32 point_index;
 static b8 pointer_moved_at_rebuild;
 static u64 step_at_frame;
 static f64 started_at;
-static RENDER_INSTANCE_HANDLE box;
 static b8 lines_shown;
 static u32 travel_frame, travel_shadow_draws, change_shadow_draws;
 
@@ -186,12 +185,17 @@ static void sun_turn(TESTBED_GAME_STATE* state, f32 azimuth_deg) {
     game_sun_apply(state);
 }
 
-static Transform box_transform(f32 x) {
-    return transform_from_position_rotation_scale((Vector3){{{x, 90.0f, 25.0f}}}, Quaternion_identity(), (Vector3){{{12.0f, 12.0f, 12.0f}}});
+static void box_place(TESTBED_GAME_STATE* state, f32 x) {
+    game_world_box_place(&state->world, &state->world.pictures_box, "pictures_box", (Vector3){{{x, 90.0f, 25.0f}}}, (Vector3){{{12.0f, 12.0f, 12.0f}}});
+}
+
+static void box_hidden_set(TESTBED_GAME_STATE* state, b8 is_hidden) {
+    const SCENE_TREE* tree = state->world.tree;
+    yworld_add(tree->world, state->world.pictures_box, tree->mesh_instance, &(MESH_INSTANCE_COMP){.mesh = SCENE_BOX_MESH, .is_hidden = is_hidden});
 }
 
 static b8 is_loaded(const TESTBED_GAME_STATE* state) {
-    b8 is_idle = render_scene_is_world_loaded(state->scene) && job_system_is_idle();
+    b8 is_idle = game_world_is_loaded(&state->world) && job_system_is_idle();
     loaded_frames = is_idle ? loaded_frames + 1 : 0;
     if (platform_get_absolute_time() - started_at > LOADING_MAX_SECONDS) {
         PRINT_ERROR("Pictures: the scene didn't finish loading.");
@@ -249,17 +253,18 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
             sun_turn(state, 100.0f);
             return false;
         case PICTURE_CHANGE_BOX_ADDED:
-            box = render_scene_instance_add(state->scene, "pictures_box", RENDER_SCENE_BOX_RESOURCE_NAME, 0, box_transform(-20.0f));
+            box_place(state, -20.0f);
             return true;
         case PICTURE_CHANGE_BOX_MOVED:
-            render_scene_instance_transform_set(state->scene, box, box_transform(10.0f));
+            box_place(state, 10.0f);
             return false;
         case PICTURE_CHANGE_BOX_HIDDEN:
         case PICTURE_CHANGE_BOX_SHOWN:
-            render_scene_instance_visible_set(state->scene, box, change == PICTURE_CHANGE_BOX_SHOWN);
+            box_hidden_set(state, change == PICTURE_CHANGE_BOX_HIDDEN);
             return false;
         case PICTURE_CHANGE_BOX_REMOVED:
-            render_scene_instance_remove(state->scene, box);
+            yworld_despawn(state->world.tree->world, state->world.pictures_box);
+            state->world.pictures_box = ENTITY_HANDLE_INVALID;
             return false;
         case PICTURE_CHANGE_SHADOWS_OFF:
             shadows_set(false);
@@ -388,7 +393,7 @@ static void pictures_step(struct APPLICATION* game_instance) {
             f32 left = 1.0f - (f32)(++travel_frame) / (f32)TRAVEL_FRAMES;
             if (change == PICTURE_CHANGE_BOX_MOVING) {
                 camera_place(state->world_camera, viewpoint);
-                render_scene_instance_transform_set(state->scene, box, box_transform(-20.0f + 30.0f * left));
+                box_place(state, -20.0f + 30.0f * left);
                 if (travel_frame == TRAVEL_FRAMES) {
                     if (travel_shadow_draws == 0 || (travel_shadow_draws > TRAVEL_FRAMES * 5 / 4 && engine_character_stress_get() == 0)) {
                         PRINT_ERROR("Pictures: %u shadow cascades were drawn while a distant box moved for %u frames.", travel_shadow_draws, TRAVEL_FRAMES);

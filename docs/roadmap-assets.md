@@ -11,7 +11,7 @@ One shared **`ASSET_DOC`** pipeline powers both **offline cooking** (`zig build 
 ```text
 Authoring / Editor / CLI Cooker (`zig build assets`)  [+ default runtime when -Druntime-importers=true]
   assets/ (clean source files: .gltf/.glb, .usda/.usdc/.usdz, .blend, .obj, .png/.ktx2, .wgsl, .wav)
-  + native text assets (.y_material, .y_scene, .y_prefab) + .import sidecars
+  + native text assets (.y_material, .y_scene) + .import sidecars
         │
         ├── Core importers (in engine by default): cgltf (glTF/GLB), .obj, images, native text
         ├── Optional/external plugins: Blender bridge (.blend), tinyusdz / OpenUSD (-Dusd=true)
@@ -41,7 +41,7 @@ Runtime (Game / Phone / Quest / Web / Headless)
 ## Constraints
 
 - **Lean runtime option (importers on by default):** Lightweight core importers (glTF/GLB, `.obj`, images, native text) share one `ASSET_DOC` module linked into the engine **by default** (so apps/games can load raw `.glb`/`.png` dynamically at runtime, like Godot). Shipped/lean/small-device builds opt out with **`-Druntime-importers=false`** (automatic on `YPLATFORM_NONE`) to load strictly cooked blobs (`RESOURCE_MAGIC`) with zero importer/encoder bloat. Heavy external plugins (**OpenUSD** via `-Dusd=true`, **Blender headless bridge** on desktop) are always optional plugins.
-- **Source-control-first design:** Source files stay untouched in `assets/`. Committed text files (`.import` sidecars, `.y_material`, `.y_scene`, `.y_prefab`, `.shadercfg`) use **one unified canonical text format** (sorted keys, `[ext_resource]`, `[sub_resource]`, omitted defaults, UTF-8/LF, zero machine-local state, zero central manifest merge hotspots). `.ywmaa/cache/` and `.ywmaa/local.cfg` are gitignored.
+- **Source-control-first design:** Source files stay untouched in `assets/`. Committed text files (`.import` sidecars, `.y_material`, `.y_scene`, `.shadercfg`) use **one unified canonical text format** (sorted keys, `[ext_resource]`, `[sub_resource]`, omitted defaults, UTF-8/LF, zero machine-local state, zero central manifest merge hotspots). `.ywmaa/cache/` and `.ywmaa/local.cfg` are gitignored.
 - **Rename/move-safe references:** References store a 128-bit `ASSET_ID` (UUID) as primary key plus a human-readable `res://` path hint (like Godot 4's `uid://` + `res://`).
 - **Deterministic, incremental cooking:** Cache keys combine source content hash + `.import` settings hash + target platform (`pc`, `android`, `quest`, `web`, `headless`). Unchanged files never re-cook.
 - **Multi-platform outputs:** One source asset cooks to different target blobs (e.g., BC7 for PC, ASTC for Android/Quest, uncompressed/fallback for Web, metadata-only for headless).
@@ -84,14 +84,14 @@ Runtime (Game / Phone / Quest / Web / Headless)
 | | **Unreal (`.uasset`)** | **Godot 4 / Unity (source + `.import` + cache)** |
 |---|---|---|
 | On disk | Imported into opaque binary `.uasset` files | Source files stay clean + tiny text `.import` sidecar + gitignored `.ywmaa/cache/` |
-| Git / diffs | Hard to diff/merge; needs binary redirectors on rename | Clean text diffs for `.import`, `.y_material`, `.y_scene`, `.y_prefab` |
+| Git / diffs | Hard to diff/merge; needs binary redirectors on rename | Clean text diffs for `.import`, `.y_material`, `.y_scene` |
 | Fit for YwmaaEngine | Heavy serialization stack; fights minimal C/Zig design | **Chosen** — extends existing `.y_mesh` / `.y_material` / `RESOURCE_MAGIC` and `uuid.h` |
 
 ### Asset Identity (`ASSET_ID`) & Sub-Assets
 
 Every asset is identified by a compact 128-bit `ASSET_ID` (`struct { u64 lo, hi; }`), formatted as a canonical 36-char UUID string in text files.
 
-**Native text assets** (`.y_material`, `.y_scene`, `.y_prefab`, `.shadercfg`) embed `id = "<uuid>"` directly in their header — avoiding Godot 4.4's extra `.uid` sidecar clutter. (`.shadercfg` still has its own format, until the custom shaders of [renderer](roadmap-renderer.md) step 4.) **Only external source files** (`.png`, `.glb`, `.usd`, `.blend`, `.wav`, `.ttf`) carry a `.import` sidecar.
+**Native text assets** (`.y_material`, `.y_scene`, `.shadercfg`) embed `id = "<uuid>"` directly in their header — avoiding Godot 4.4's extra `.uid` sidecar clutter. (`.shadercfg` still has its own format, until the custom shaders of [renderer](roadmap-renderer.md) step 4.) **Only external source files** (`.png`, `.glb`, `.usd`, `.blend`, `.wav`, `.ttf`) carry a `.import` sidecar.
 
 Container formats (`.gltf`, `.glb`, `.usd`, `.blend`) produce multiple **sub-assets** from one source file — scene/prefab, meshes, materials, skeletons, animations, and embedded textures. Each sub-asset gets its own stable `ASSET_ID` recorded in the source file's `.import` sidecar, keyed by deterministic logical path (e.g., `mesh:Body`, `mat:Bark`, `anim:Run`). A part without a name has its number (`"tex:#0"`), and a second one with the same name is `"mesh:Body#2"`. Re-exporting from Blender preserves every UUID so scene and material references never break.
 
@@ -122,7 +122,7 @@ anim:Run.loop = false
 mat:FoxMat.material = "res://materials/fox_fur.y_material"
 ```
 
-Native text files (`.y_scene`, `.y_prefab`, `.y_material`) declare external references once in a sorted `[ext_resource]` header (Godot `.tscn`/`.tres` style) with both `id` and `res://` path hint, plus optional inline `[sub_resource]` blocks for small one-off data that can later be promoted to an external asset:
+Native text files (`.y_scene`, `.y_material`) declare external references once in a sorted `[ext_resource]` header (Godot `.tscn`/`.tres` style) with both `id` and `res://` path hint, plus optional inline `[sub_resource]` blocks for small one-off data that can later be promoted to an external asset:
 
 ```ini
 !version = 1
@@ -143,7 +143,7 @@ This lets the dependency scanner and cook-time Memory Analyzer build the full de
 Every file format and tool in the asset pipeline is designed so Git diffs stay tiny, merges rarely conflict, and teams never fight machine-local churn:
 
 - **Strict committed vs. gitignored boundary:**
-  - *Committed:* clean source assets, declarative `.import` sidecars (external files only), native text `.y_scene` / `.y_prefab` / `.y_material` / `.shadercfg`, and `.yignore`.
+  - *Committed:* clean source assets, declarative `.import` sidecars (external files only), native text `.y_scene` / `.y_material` / `.shadercfg`, and `.yignore`.
   - *Gitignored:* `.ywmaa/cache/` (cooked blobs, source/settings hashes, detected Blender version, binary registry index, thumbnails, temp exports) and `.ywmaa/local.cfg` (local Blender path, machine-specific editor preferences, viewport camera state).
 - **Zero-noise deterministic text serialization:**
   - Keys, `[ext_resource]`, `[sub_assets]`, and `[sub_asset_overrides]` are always written in sorted canonical order (never hashtable iteration order).
@@ -152,7 +152,7 @@ Every file format and tool in the asset pipeline is designed so Git diffs stay t
   - Never write `mtime`, content hashes, absolute paths, usernames, or editor camera state into tracked files — re-saving an unchanged asset or editing a binary `.glb` produces a **zero-line diff**.
 - **Zero merge hotspots:**
   - Decentralized per-file `.import` sidecars (no central committed manifest like Kohi's `asset_manifest.kson`) — two people adding different assets never touch the same file.
-  - **Inherited scenes / delta prefabs:** imported `.glb`/`.blend`/`.usd` models stay read-only base scenes; `fox.y_prefab` inherits from `fox.glb` and stores only overrides and extra components so artist re-exports and gameplay edits don't collide.
+  - **Inherited scenes:** imported `.glb`/`.blend`/`.usd` models stay read-only base scenes; `fox.y_scene` inherits from `fox.glb` and stores only overrides and extra components so artist re-exports and gameplay edits don't collide.
   - **Inline `[sub_resource]` promotion:** keep tiny one-off tweaks inline to avoid file spam, and promote to an external `ASSET_ID` with one click when reused.
 - **Readable diffs & safe file operations:**
   - Dual `id` + `path` in `[ext_resource]` gives reviewers human-readable diffs while keeping references safe across renames/moves.
@@ -209,7 +209,7 @@ Because cooking already inspects every vertex, texture mip, skeleton, animation,
 
 ### Boundary with Scenes, Materials & Editor
 
-- **Scenes & prefabs:** Native text `.y_scene` and `.y_prefab` (see [roadmap-scenes.md](roadmap-scenes.md)) store `ASSET_ID` plus an optional `res://` path hint inside `[ext_resource]`.
+- **Scenes:** Native text `.y_scene` files (see [roadmap-scenes.md](roadmap-scenes.md)) store `ASSET_ID` plus an optional `res://` path hint inside `[ext_resource]`.
 - **Project manifest:** `project.yproj` (see [roadmap-editor.md](roadmap-editor.md)) uses the same `ytext` format and references the entry scene by `ASSET_ID`.
 - **Renderer integration:** Renderer Step 4/5 (fuller PBR materials, emissive, AO, alpha cutout, custom shaders) and Step 6 (BC7/ASTC compressed textures) plug directly into `ASSET_DOC` and target-specific cooking.
 - **Editor integration:** The Asset Browser ([roadmap-editor.md](roadmap-editor.md)) reads `asset_registry` (types, thumbnails, dependency counts, "used by" warnings on delete, drag-and-drop by `ASSET_ID`). The Inspector edits both scene objects and `.import`/`.y_material` files through the same `YPROPERTY_DESC` reflection schema.
@@ -277,7 +277,7 @@ Each step fits roughly one session. Finished steps are in [assets-history.md](as
 ## Decisions
 
 - **Which files use `ytext`** (owner, 2026-12-25): `.y_material` now, `.shadercfg` with renderer step 4, `.fontcfg` when a font's `.import` file can hold the names of its faces. `.y_simple_scene` is replaced by `.y_scene` instead.
-- **Unified canonical text format (`ytext`)** (owner, 2026-12-25): Godot-style `[section]` blocks (`[ext_resource]`, `[sub_resource]`, `[settings]`, `[entity]`) with sorted `key = value` and inline `{ ... }` / `[ ... ]` literals, omitted defaults, and UTF-8/LF — shared by `.import`, `.y_material`, `.y_scene`, `.y_prefab`, and `project.yproj`.
+- **Unified canonical text format (`ytext`)** (owner, 2026-12-25): Godot-style `[section]` blocks (`[ext_resource]`, `[sub_resource]`, `[settings]`, `[entity]`) with sorted `key = value` and inline `{ ... }` / `[ ... ]` literals, omitted defaults, and UTF-8/LF — shared by `.import`, `.y_material`, `.y_scene`, and `project.yproj`.
 - **Package-scoped VFS mounts & `yname`** (owner, 2026-12-25): named mounts (`engine://`, `res://`, plugins, `.ypak` overlays) over one VFS layer, plus interned `u64` `yname` (Kohi `kname`-style) for runtime node/bone/sub-asset/parameter names while assets use 128-bit `ASSET_ID` + `res://` path hints.
 - **Runtime importers enabled by default, optional to exclude** (owner, 2026-12-25): core importers share the `ASSET_DOC` pipeline and stay in the engine by default (`-Druntime-importers=true`) so apps can import `.glb`/images dynamically at runtime (like Godot); `-Druntime-importers=false` (automatic on `YPLATFORM_NONE`) strips them for lean cooked-only builds.
 - **Source-control-first sidecars & Godot patterns** (owner, 2026-12-25): commit declarative `.import` sidecars (external files only; native text files embed `id`), `.yignore` folders, non-destructive `[sub_asset_overrides]`, and inherited delta prefabs; gitignore `.ywmaa/cache/` (hashes, cooked blobs, registry index, Blender version) and `.ywmaa/local.cfg` (local tool paths, editor prefs); route source binaries through Git LFS.

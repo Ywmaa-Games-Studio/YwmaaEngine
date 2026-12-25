@@ -34,6 +34,7 @@
 #include "ui/ui_inspector_tests.h"
 #include "ui/ui_theme_tests.h"
 #include "ui/ui_dock_window_tests.h"
+#include "scene/scene_tree_tests.h"
 #include "scene/yworld_tests.h"
 #include "renderer/render_graph_tests.h"
 #include "renderer/shadow_map_tests.h"
@@ -104,6 +105,7 @@ int main() {
     ui_gui_register_tests();
     ui_nav_register_tests();
     yworld_register_tests();
+    scene_tree_register_tests();
     render_graph_register_tests();
     shadow_map_register_tests();
     ibl_baker_register_tests();

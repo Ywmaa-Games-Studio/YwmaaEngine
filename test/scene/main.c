@@ -2,15 +2,19 @@
 // checks: zig build test-scene, which is part of `zig build test`.
 
 #include "test_manager.h"
+#include "scene/scene_tree_tests.h"
 #include "scene/yworld_tests.h"
+#include "engine_mock.h"
+#include "scene_sync_tests.h"
 #include "../memory/platform.h"
 
 #include <core/logger.h>
 #include <core/ymemory.h>
+#include <core/yname.h>
 #include <scene/yecs.h>
 #include <stdio.h>
 
-#define MAX_TESTS 32
+#define MAX_TESTS 64
 
 // The engine's test_manager.c needs the engine.
 static struct {
@@ -25,11 +29,6 @@ void test_manager_register_test(PFN_test run, char* description) {
         tests[test_count].description = description;
     }
     ++test_count;
-}
-
-// For expect.h. The rest of ymath.c needs the platform.
-f32 yabs(f32 x) {
-    return x < 0 ? -x : x;
 }
 
 // A slot whose generations are used up isn't used again. Too many entities to get there with a world.
@@ -49,8 +48,11 @@ static u8 last_generation(void) {
 }
 
 int main(void) {
-    if (!memory_system_init((MEMORY_SYSTEM_CONFIG){0})) return 1;
+    if (!memory_system_init((MEMORY_SYSTEM_CONFIG){0}) || !yname_system_init()) return 1;
+    yname_create("Foxy");  // Names are kept, so a test that makes one would leak.
     yworld_register_tests();
+    scene_tree_register_tests();
+    scene_sync_register_tests();
     test_manager_register_test(last_generation, "World: a slot without generations left is given up");
     log_errors = false;  // Many of them are what the tests want. A test that fails is run again with them.
 
@@ -71,6 +73,7 @@ int main(void) {
         log_errors = false;
     }
     printf("Worlds, %u-bit%s: %u of %u tests passed.\n", (u32)sizeof(void*) * 8, YMEMORY_DEBUG ? ", with the heap's checks" : "", test_count - failed, test_count);
+    yname_system_shutdown();
     memory_system_shutdown(0);
     return failed != 0;
 }

@@ -733,6 +733,15 @@ void render_scene_unload_world_deferred(struct RENDER_SCENE* scene) {
 b8 render_scene_is_world_loaded(const struct RENDER_SCENE* scene) {
     return scene ? scene->world_loaded : false;
 }
+
+void render_scene_world_loaded_set(struct RENDER_SCENE* scene) {
+    scene->world_loaded = true;
+    scene->deferred_world_unload = false;
+}
+
+b8 render_scene_has_gpu(const struct RENDER_SCENE* scene) {
+    return scene && scene->attach_gpu;
+}
 //END Lifecycle
 
 //START World instances
@@ -827,6 +836,10 @@ b8 render_scene_instance_transform_set(struct RENDER_SCENE* scene, RENDER_INSTAN
         scene->moved_instances[scene->moved_count++] = handle.index;
     }
     return true;
+}
+
+b8 render_scene_instance_matrix_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* matrix) {
+    return render_scene_instance_transform_set(scene, handle, transform_from_matrix(matrix));
 }
 
 b8 render_scene_instance_transform_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Transform* out_transform) {
@@ -1147,6 +1160,17 @@ b8 render_scene_directional_light_color_set(struct RENDER_SCENE* scene, Vector4 
     }
     scene->dir_light.data.color = color;
     scene->dir_light.gpu_light.data.color = color;
+    return true;
+}
+
+b8 render_scene_directional_light_remove(struct RENDER_SCENE* scene, RENDER_LIGHT_HANDLE handle) {
+    if (!scene || !scene->dir_light.active || scene->dir_light.generation != handle.generation) {
+        return false;
+    }
+    dir_light_gpu_release(&scene->dir_light);
+    scene->dir_light.active = false;
+    scene->dir_light.name[0] = 0;
+    scene->dir_light.generation = bump_generation(scene->dir_light.generation);
     return true;
 }
 

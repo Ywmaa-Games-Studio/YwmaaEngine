@@ -1479,12 +1479,17 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
     program.root_module.addIncludePath(b.path("engine/src"));
     program.root_module.addIncludePath(b.path("test/src"));
     const flags = b.allocator.dupe([]const u8, &.{ "-DYEXPORT", "-Wall", "-Werror", "-Wno-missing-braces", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" }) catch @panic("OOM");
-    for ([_][]const u8{ "scene/yecs.c", "scene/yworld.c", "core/yname.c", "core/ymemory.c", "memory/tlsf.c", "memory/yheap.c", "memory/linear_allocator.c", "memory/small_blocks.c" }) |path| {
+    for ([_][]const u8{ "scene/yecs.c", "scene/yworld.c", "scene/scene_tree.c", "scene/scene_sync.c", "math/transform.c", "renderer/camera.c", "core/uuid.c", "core/yname.c", "core/ymemory.c", "memory/tlsf.c", "memory/yheap.c", "memory/linear_allocator.c", "memory/small_blocks.c" }) |path| {
         program.root_module.addCSourceFile(.{ .file = b.path(b.fmt("engine/src/{s}", .{path})), .flags = flags });
     }
     program.root_module.addCSourceFile(.{ .file = b.path("test/memory/platform.c"), .flags = flags });
     program.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/scene/{s}", .{main})), .flags = flags });
-    if (std.mem.eql(u8, main, "main.c")) program.root_module.addCSourceFile(.{ .file = b.path("test/src/scene/yworld_tests.c"), .flags = flags });
+    program.root_module.addCSourceFile(.{ .file = b.path("test/scene/engine_mock.c"), .flags = flags });
+    if (std.mem.eql(u8, main, "main.c")) {
+        for ([_][]const u8{ "test/src/scene/yworld_tests.c", "test/src/scene/scene_tree_tests.c", "test/scene/scene_sync_tests.c" }) |path| {
+            program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+        }
+    }
     return program;
 }
 

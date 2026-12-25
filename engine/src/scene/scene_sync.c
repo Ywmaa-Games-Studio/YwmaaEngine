@@ -1,0 +1,289 @@
+#include "scene_sync.h"
+
+#include "assets/asset_registry.h"
+#include "core/logger.h"
+#include "io/vfs.h"
+#include "math/transform.h"
+#include "renderer/camera.h"
+#include "resources/loaders/loader_utils.h"
+#include "systems/resource_system.h"
+#include "yworld_internal.h"
+
+#include <math.h>
+
+#define DEGREES_TO_RADIANS 0.01745329251994329577f
+#define RESOURCE_NAME_SIZE 256
+
+// What shows a MeshInstance, and how it was when it was shown.
+typedef struct RENDER_MESH_INSTANCE_COMP {
+    RENDER_INSTANCE_HANDLE instance;  // Invalid if it couldn't be shown. Tried again when the MeshInstance has another mesh.
+    MESH_INSTANCE_COMP shown;
+} RENDER_MESH_INSTANCE_COMP;
+
+typedef struct RENDER_POINT_LIGHT_COMP {
+    RENDER_LIGHT_HANDLE light;
+} RENDER_POINT_LIGHT_COMP;
+
+// ---- Going away ----
+
+static void render_mesh_instance_drop(void* components, u32 count, void* user_data) {
+    const SCENE_SYNC* sync = user_data;
+    const RENDER_MESH_INSTANCE_COMP* meshes = components;
+    for (u32 i = 0; i < count; ++i) {
+        if (render_instance_handle_is_valid(meshes[i].instance)) render_scene_instance_remove(sync->render_scene, meshes[i].instance);
+    }
+}
+
+static void render_point_light_drop(void* components, u32 count, void* user_data) {
+    const SCENE_SYNC* sync = user_data;
+    const RENDER_POINT_LIGHT_COMP* lights = components;
+    for (u32 i = 0; i < count; ++i) {
+        if (render_light_handle_is_valid(lights[i].light)) render_scene_point_light_remove(sync->render_scene, lights[i].light);
+    }
+}
+
+static void remove_where(YWORLD* world, COMPONENT_ID component, COMPONENT_ID without) {
+    YQUERY query = yquery_begin(world, &(YQUERY_DESC){.with = {component}, .without = {without}});
+    while (yquery_next(&query)) {
+        for (u32 i = 0; i < query.count; ++i) yworld_remove(world, query.entities[i], component);
+    }
+}
+
+// ---- Meshes ----
+
+static const char* entity_name(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
+    const NAME_COMP* name = yworld_get(tree->world, entity, tree->name);
+    const char* text = name ? yname_string(name->name) : "";
+    return text[0] ? text : "entity";
+}
+
+// What the renderer's systems call an asset. They still find files by name.
+static b8 resource_name_get(ASSET_ID id, E_ASSET_TYPE type, const char* folder, char out_name[RESOURCE_NAME_SIZE]) {
+    ASSET_INFO info;
+    char id_text[UUID_TEXT_SIZE];
+    asset_id_to_string(id, id_text);
+    if (!resource_system_registry() || !asset_registry_get(resource_system_registry(), id, &info)) {
+        PRINT_ERROR("A MeshInstance uses the asset %s, which isn't there.", id_text);
+        return false;
+    }
+    if (asset_id_is_valid(info.file_id) && !asset_id_equal(info.file_id, info.id) && !asset_registry_get(resource_system_registry(), info.file_id, &info)) return false;
+    if (info.type != type) {
+        PRINT_ERROR("A MeshInstance can't use '%s' as its %s.", info.path, type == ASSET_TYPE_MODEL ? "mesh" : "material");
+        return false;
+    }
+    return resource_name_from_path(folder, info.path, out_name, RESOURCE_NAME_SIZE);
+}
+
+static void material_show(const SCENE_SYNC* sync, RENDER_INSTANCE_HANDLE instance, ASSET_ID material) {
+    char name[RESOURCE_NAME_SIZE] = "";
+    if (asset_id_is_valid(material) && !resource_name_get(material, ASSET_TYPE_MATERIAL, "materials", name)) name[0] = 0;
+    render_scene_instance_material_override_set(sync->render_scene, instance, name);
+}
+
+static RENDER_MESH_INSTANCE_COMP mesh_show(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity, const MESH_INSTANCE_COMP* mesh, const Matrice4* matrix) {
+    RENDER_MESH_INSTANCE_COMP result = {.shown = *mesh};
+    char name[RESOURCE_NAME_SIZE] = RENDER_SCENE_BOX_RESOURCE_NAME;
+    if (!asset_id_is_valid(mesh->mesh)) return result;  // Nothing chosen yet.
+    if (!asset_id_equal(mesh->mesh, SCENE_BOX_MESH) && !resource_name_get(mesh->mesh, ASSET_TYPE_MODEL, "models", name)) return result;
+    result.instance = render_scene_instance_add(sync->render_scene, entity_name(tree, entity), name, 0, transform_from_matrix(matrix));
+    if (!render_instance_handle_is_valid(result.instance)) return result;
+    if (asset_id_is_valid(mesh->material_override)) material_show(sync, result.instance, mesh->material_override);
+    if (mesh->is_hidden) render_scene_instance_visible_set(sync->render_scene, result.instance, false);
+    return result;
+}
+
+static void mesh_change(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity, const MESH_INSTANCE_COMP* mesh, const Matrice4* matrix, RENDER_MESH_INSTANCE_COMP* render) {
+    struct RENDER_SCENE* scene = sync->render_scene;
+    if (!asset_id_equal(mesh->mesh, render->shown.mesh)) {
+        if (render_instance_handle_is_valid(render->instance)) render_scene_instance_remove(scene, render->instance);
+        *render = mesh_show(sync, tree, entity, mesh, matrix);
+        return;
+    }
+    if (!render_instance_handle_is_valid(render->instance)) return;
+    if (!asset_id_equal(mesh->material_override, render->shown.material_override)) material_show(sync, render->instance, mesh->material_override);
+    if (mesh->is_hidden != render->shown.is_hidden) render_scene_instance_visible_set(scene, render->instance, !mesh->is_hidden);
+    render->shown = *mesh;
+    render_scene_instance_matrix_set(scene, render->instance, matrix);
+}
+
+static void meshes_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
+    YWORLD* world = tree->world;
+    remove_where(world, sync->render_mesh_instance, tree->mesh_instance);
+    remove_where(world, sync->render_mesh_instance, tree->world_transform);
+
+    // The new ones come last: they are dirty too, but are already right.
+    YQUERY query = yquery_begin(world, &(YQUERY_DESC){.with = {tree->dirty, tree->mesh_instance, tree->world_transform, sync->render_mesh_instance}});
+    while (yquery_next(&query)) {
+        const MESH_INSTANCE_COMP* meshes = yquery_column(&query, tree->mesh_instance);
+        const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
+        RENDER_MESH_INSTANCE_COMP* renders = yquery_column(&query, sync->render_mesh_instance);
+        for (u32 i = 0; i < query.count; ++i) mesh_change(sync, tree, query.entities[i], &meshes[i], &places[i].matrix, &renders[i]);
+    }
+    query = yquery_begin(world, &(YQUERY_DESC){.with = {tree->mesh_instance, tree->world_transform}, .without = {sync->render_mesh_instance}});
+    while (yquery_next(&query)) {
+        const MESH_INSTANCE_COMP* meshes = yquery_column(&query, tree->mesh_instance);
+        const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
+        for (u32 i = 0; i < query.count; ++i) {
+            RENDER_MESH_INSTANCE_COMP render = mesh_show(sync, tree, query.entities[i], &meshes[i], &places[i].matrix);
+            if (!yworld_add(world, query.entities[i], sync->render_mesh_instance, &render)) render_mesh_instance_drop(&render, 1, sync);
+        }
+    }
+}
+
+// ---- Lights ----
+
+static RENDER_POINT_LIGHT_DESC point_light_desc(const POINT_LIGHT_COMP* light, const Matrice4* matrix) {
+    return (RENDER_POINT_LIGHT_DESC){
+        .color = light->color,
+        .position = {{{matrix->data[12], matrix->data[13], matrix->data[14], 0.0f}}},
+        .constant_f = light->constant,
+        .linear = light->linear,
+        .quadratic = light->quadratic,
+        .range = light->range,
+    };
+}
+
+static void point_lights_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
+    YWORLD* world = tree->world;
+    remove_where(world, sync->render_point_light, tree->point_light);
+    remove_where(world, sync->render_point_light, tree->world_transform);
+
+    YQUERY query = yquery_begin(world, &(YQUERY_DESC){.with = {tree->dirty, tree->point_light, tree->world_transform, sync->render_point_light}});
+    while (yquery_next(&query)) {
+        const POINT_LIGHT_COMP* lights = yquery_column(&query, tree->point_light);
+        const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
+        const RENDER_POINT_LIGHT_COMP* renders = yquery_column(&query, sync->render_point_light);
+        for (u32 i = 0; i < query.count; ++i) {
+            if (!render_light_handle_is_valid(renders[i].light)) continue;
+            render_scene_point_light_update(sync->render_scene, renders[i].light, point_light_desc(&lights[i], &places[i].matrix));
+        }
+    }
+    query = yquery_begin(world, &(YQUERY_DESC){.with = {tree->point_light, tree->world_transform}, .without = {sync->render_point_light}});
+    while (yquery_next(&query)) {
+        const POINT_LIGHT_COMP* lights = yquery_column(&query, tree->point_light);
+        const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
+        for (u32 i = 0; i < query.count; ++i) {
+            RENDER_POINT_LIGHT_COMP render = {
+                render_scene_point_light_add(sync->render_scene, entity_name(tree, query.entities[i]), point_light_desc(&lights[i], &places[i].matrix))};
+            if (!yworld_add(world, query.entities[i], sync->render_point_light, &render)) render_point_light_drop(&render, 1, sync);
+        }
+    }
+}
+
+// The entity's component if it also has a place in the world, and that place.
+static const void* placed_get(const SCENE_TREE* tree, ENTITY_HANDLE entity, COMPONENT_ID component, const Matrice4** out_matrix) {
+    const WORLD_TRANSFORM_COMP* place = yworld_get(tree->world, entity, tree->world_transform);
+    if (!place) return 0;
+    *out_matrix = &place->matrix;
+    return yworld_get(tree->world, entity, component);
+}
+
+static void sun_release(SCENE_SYNC* sync) {
+    if (render_light_handle_is_valid(sync->sun_light)) render_scene_directional_light_remove(sync->render_scene, sync->sun_light);
+    sync->sun_light = RENDER_LIGHT_HANDLE_INVALID;
+    sync->sun = ENTITY_HANDLE_INVALID;
+}
+
+static void sun_update(SCENE_SYNC* sync, const SCENE_TREE* tree) {
+    const Matrice4* matrix;
+    const DIRECTIONAL_LIGHT_COMP* light = placed_get(tree, sync->sun, tree->directional_light, &matrix);
+    const b8 is_new = !light;
+    if (light && !yworld_has(tree->world, sync->sun, tree->dirty)) return;
+    if (is_new) {
+        sun_release(sync);
+        YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->directional_light, tree->world_transform}});
+        if (yquery_next(&query)) sync->sun = query.entities[0];
+        yquery_end(&query);
+        light = placed_get(tree, sync->sun, tree->directional_light, &matrix);
+        if (!light) return;
+    }
+    // Where the matrix takes -Z.
+    const f32* z = &matrix->data[8];
+    const f32 length = sqrtf(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
+    const f32 scale = length > 0.0f ? -1.0f / length : 0.0f;
+    const Vector4 direction = {{{z[0] * scale, z[1] * scale, z[2] * scale, 0.0f}}};
+    if (is_new) {
+        sync->sun_light = render_scene_directional_light_set(sync->render_scene, entity_name(tree, sync->sun), light->color, direction);
+    } else {
+        render_scene_directional_light_color_set(sync->render_scene, light->color);
+        render_scene_directional_light_direction_set(sync->render_scene, direction);
+    }
+}
+
+// ---- Cameras ----
+
+// The angles that Matrice4_euler_xyz makes the matrix's rotation from.
+static Vector3 matrix_euler_xyz(const Matrice4* matrix) {
+    f32 m[12];
+    for (u32 row = 0; row < 3; ++row) {
+        const f32* r = &matrix->data[row * 4];
+        const f32 length = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+        for (u32 i = 0; i < 3; ++i) m[row * 4 + i] = length > 0.0f ? r[i] / length : 0.0f;
+    }
+    const f32 sine = m[2] < -1.0f ? 1.0f : (m[2] > 1.0f ? -1.0f : -m[2]);
+    // Straight to the side, x and z turn around the same axis.
+    if (sine > 0.99999f || sine < -0.99999f) return (Vector3){{{atan2f(-m[9], m[5]), asinf(sine), 0.0f}}};
+    return (Vector3){{{atan2f(m[6], m[10]), asinf(sine), atan2f(m[1], m[0])}}};
+}
+
+static ENTITY_HANDLE active_camera_find(const SCENE_TREE* tree) {
+    ENTITY_HANDLE found = ENTITY_HANDLE_INVALID;
+    YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->camera, tree->world_transform}});
+    while (yquery_next(&query)) {
+        const CAMERA_COMP* cameras = yquery_column(&query, tree->camera);
+        for (u32 i = 0; i < query.count; ++i) {
+            if (!cameras[i].is_active) continue;
+            found = query.entities[i];
+            yquery_end(&query);
+            return found;
+        }
+    }
+    return found;
+}
+
+static void camera_update(SCENE_SYNC* sync, const SCENE_TREE* tree) {
+    const Matrice4* matrix;
+    const CAMERA_COMP* camera = placed_get(tree, sync->active_camera, tree->camera, &matrix);
+    if (camera && camera->is_active && !yworld_has(tree->world, sync->active_camera, tree->dirty)) return;
+    if (!camera || !camera->is_active) {
+        sync->active_camera = active_camera_find(tree);
+        camera = placed_get(tree, sync->active_camera, tree->camera, &matrix);
+        if (!camera) return;
+    }
+    camera_position_set(sync->camera, (Vector3){{{matrix->data[12], matrix->data[13], matrix->data[14]}}});
+    camera_rotation_euler_set(sync->camera, matrix_euler_xyz(matrix));
+    camera_lens_set(sync->camera, camera->fov_degrees * DEGREES_TO_RADIANS, camera->near_clip, camera->far_clip);
+}
+
+// ---- All of it ----
+
+void scene_sync_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
+    if (sync->camera) camera_update(sync, tree);
+    if (!sync->render_scene) return;
+    meshes_update(sync, tree);
+    point_lights_update(sync, tree);
+    sun_update(sync, tree);
+}
+
+RENDER_INSTANCE_HANDLE scene_sync_instance_get(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity) {
+    if (!sync->render_scene) return RENDER_INSTANCE_HANDLE_INVALID;
+    const RENDER_MESH_INSTANCE_COMP* render = yworld_get(tree->world, entity, sync->render_mesh_instance);
+    return render ? render->instance : RENDER_INSTANCE_HANDLE_INVALID;
+}
+
+b8 scene_sync_create(SCENE_SYNC* sync, SCENE_TREE* tree) {
+    if (!sync->render_scene) return true;
+    sync->render_mesh_instance = yworld_component_register(tree->world, &(COMPONENT_DESC){
+        .name = "RenderMeshInstance", .size = sizeof(RENDER_MESH_INSTANCE_COMP), .alignment = _Alignof(RENDER_MESH_INSTANCE_COMP),
+        .drop = render_mesh_instance_drop, .user_data = sync});
+    sync->render_point_light = yworld_component_register(tree->world, &(COMPONENT_DESC){
+        .name = "RenderPointLight", .size = sizeof(RENDER_POINT_LIGHT_COMP), .alignment = _Alignof(RENDER_POINT_LIGHT_COMP),
+        .drop = render_point_light_drop, .user_data = sync});
+    if (!sync->render_mesh_instance || !sync->render_point_light) return false;
+    render_scene_world_loaded_set(sync->render_scene);
+    return true;
+}
+
+void scene_sync_destroy(SCENE_SYNC* sync) {
+    if (sync->render_scene) sun_release(sync);
+}

@@ -1,0 +1,512 @@
+#include "scene_tree.h"
+
+#include "core/logger.h"
+#include "scene_sync.h"
+#include "yworld_internal.h"
+
+#include <math.h>
+#include <string.h>
+
+typedef struct SCENE_TREE_STATE {
+    ALLOCATOR allocator;
+    SCENE_SYNC sync;
+    COMPONENT_ID doomed;  // Sparse tag: a parent is gone, and the despawn waits.
+
+    // Entities to move, as indices. `changed` has those that were dirty from the start, ordered by depth, and `below` the
+    // ones that move because of a parent, parents before their children. Both have room for all entities.
+    u32* changed;
+    u32* below;
+    u32 entity_capacity;
+    u32* level_ends;  // Per depth, the end in `changed`.
+    u32 level_capacity;
+} SCENE_TREE_STATE;
+
+typedef struct TREE_BLOCK {
+    SCENE_TREE tree;
+    SCENE_TREE_STATE state;
+} TREE_BLOCK;
+
+static HIERARCHY_COMP* hierarchy_get(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
+    return entity_handle_is_valid(entity) ? yworld_get(tree->world, entity, tree->hierarchy) : 0;
+}
+
+static void mark_dirty(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
+    ecs_tag_set(yworld_storage(tree->world), tree->dirty, entity.index, true);
+}
+
+// ---- Component types ----
+
+static void transform_init(void* components, u32 count, void* user_data) {
+    (void)user_data;
+    for (u32 i = 0; i < count; ++i) ((TRANSFORM_COMP*)components)[i] = TRANSFORM_COMP_DEFAULT;
+}
+
+static void directional_light_init(void* components, u32 count, void* user_data) {
+    (void)user_data;
+    for (u32 i = 0; i < count; ++i) ((DIRECTIONAL_LIGHT_COMP*)components)[i] = DIRECTIONAL_LIGHT_COMP_DEFAULT;
+}
+
+static void point_light_init(void* components, u32 count, void* user_data) {
+    (void)user_data;
+    for (u32 i = 0; i < count; ++i) ((POINT_LIGHT_COMP*)components)[i] = POINT_LIGHT_COMP_DEFAULT;
+}
+
+static void camera_init(void* components, u32 count, void* user_data) {
+    (void)user_data;
+    for (u32 i = 0; i < count; ++i) ((CAMERA_COMP*)components)[i] = CAMERA_COMP_DEFAULT;
+}
+
+// A component was replaced or removed.
+static void component_changed(void* components, u32 count, void* user_data) {
+    (void)components, (void)count;
+    const SCENE_TREE* tree = user_data;
+    b8 is_despawning;
+    const ENTITY_HANDLE entity = yworld_callback_entity(tree->world, &is_despawning);
+    if (entity_handle_is_valid(entity) && !is_despawning) mark_dirty(tree, entity);
+}
+
+static void world_transform_init(void* components, u32 count, void* user_data) {
+    for (u32 i = 0; i < count; ++i) {
+        Matrice4* matrix = &((WORLD_TRANSFORM_COMP*)components)[i].matrix;
+        for (u32 k = 0; k < 4; ++k) matrix->data[k * 5] = 1.0f;
+    }
+    component_changed(components, count, user_data);
+}
+
+// ---- The tree ----
+
+// Takes an entity from its parent and siblings.
+static void unlink_entity(const SCENE_TREE* tree, HIERARCHY_COMP* links) {
+    HIERARCHY_COMP* parent = hierarchy_get(tree, links->parent);
+    HIERARCHY_COMP* prev = hierarchy_get(tree, links->prev_sibling);
+    HIERARCHY_COMP* next = hierarchy_get(tree, links->next_sibling);
+    if (prev) {
+        prev->next_sibling = links->next_sibling;
+    } else if (parent) {
+        parent->first_child = links->next_sibling;
+    }
+    if (next) {
+        next->prev_sibling = links->prev_sibling;
+    } else if (parent) {
+        parent->last_child = links->prev_sibling;
+    }
+    links->parent = links->next_sibling = links->prev_sibling = ENTITY_HANDLE_INVALID;
+}
+
+static void depths_update(const SCENE_TREE* tree, ENTITY_HANDLE root) {
+    for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity)) {
+        HIERARCHY_COMP* links = hierarchy_get(tree, entity);
+        const HIERARCHY_COMP* parent = hierarchy_get(tree, links->parent);
+        links->depth = parent ? parent->depth + 1 : 0;
+    }
+}
+
+static void hierarchy_drop(void* components, u32 count, void* user_data) {
+    (void)count;
+    const SCENE_TREE* tree = user_data;
+    b8 is_despawning;
+    const ENTITY_HANDLE entity = yworld_callback_entity(tree->world, &is_despawning);
+    if (!entity_handle_is_valid(entity)) return;
+
+    HIERARCHY_COMP* links = components;
+    unlink_entity(tree, links);
+    if (!is_despawning) mark_dirty(tree, entity);
+    // Despawning a child waits until this one is gone, and then does the same for its children. So there is no recursion.
+    for (ENTITY_HANDLE child = links->first_child; entity_handle_is_valid(child);) {
+        HIERARCHY_COMP* child_links = hierarchy_get(tree, child);
+        const ENTITY_HANDLE next = child_links->next_sibling;
+        child_links->parent = child_links->next_sibling = child_links->prev_sibling = ENTITY_HANDLE_INVALID;
+        if (is_despawning && yworld_despawn(tree->world, child)) {
+            ecs_tag_set(yworld_storage(tree->world), tree->state->doomed, child.index, true);
+        } else {
+            depths_update(tree, child);
+            mark_dirty(tree, child);
+        }
+        child = next;
+    }
+    links->first_child = links->last_child = ENTITY_HANDLE_INVALID;
+}
+
+static b8 parent_change(const YWORLD_CALL* call) {
+    SCENE_TREE* tree = call->context;
+    const ENTITY_HANDLE entity = call->entities[0], parent = call->entities[1], sibling = call->entities[2];
+    YWORLD* world = tree->world;
+    if (!yworld_is_alive(world, entity)) return false;
+    if (entity_handle_is_valid(parent) && !yworld_is_alive(world, parent)) return false;
+    if (entity_handle_is_valid(sibling)) {
+        const HIERARCHY_COMP* links = hierarchy_get(tree, sibling);
+        if (!links || !entity_handle_is_valid(parent) || !entity_handle_equals(links->parent, parent)) {
+            PRINT_ERROR("An entity can't be put before one that isn't a child of its new parent.");
+            return false;
+        }
+        if (entity_handle_equals(sibling, entity)) return true;
+    }
+    for (u32 i = 0; i < 2; ++i) {
+        ENTITY_HANDLE above = call->entities[i];
+        while (entity_handle_is_valid(above)) {
+            if (i == 1 && entity_handle_equals(above, entity)) {
+                PRINT_ERROR("An entity can't be below itself.");
+                return false;
+            }
+            if (yworld_has(world, above, tree->state->doomed)) return false;  // It is about to go.
+            const HIERARCHY_COMP* links = hierarchy_get(tree, above);
+            above = links ? links->parent : ENTITY_HANDLE_INVALID;
+        }
+    }
+    if (!entity_handle_is_valid(parent) && !yworld_has(world, entity, tree->hierarchy)) return true;
+    if (!yworld_add(world, entity, tree->hierarchy, 0)) return false;
+    if (entity_handle_is_valid(parent) && !yworld_add(world, parent, tree->hierarchy, 0)) return false;
+
+    HIERARCHY_COMP* links = hierarchy_get(tree, entity);
+    unlink_entity(tree, links);
+    HIERARCHY_COMP* parent_links = hierarchy_get(tree, parent);
+    if (parent_links) {
+        links->parent = parent;
+        links->next_sibling = sibling;
+        HIERARCHY_COMP* next = hierarchy_get(tree, sibling);
+        links->prev_sibling = next ? next->prev_sibling : parent_links->last_child;
+        if (next) {
+            next->prev_sibling = entity;
+        } else {
+            parent_links->last_child = entity;
+        }
+        HIERARCHY_COMP* prev = hierarchy_get(tree, links->prev_sibling);
+        if (prev) {
+            prev->next_sibling = entity;
+        } else {
+            parent_links->first_child = entity;
+        }
+    }
+    if (links->depth != (parent_links ? parent_links->depth + 1 : 0)) depths_update(tree, entity);
+    mark_dirty(tree, entity);
+    return true;
+}
+
+static b8 parent_set(SCENE_TREE* tree, ENTITY_HANDLE entity, ENTITY_HANDLE parent, ENTITY_HANDLE sibling, b8 waits_for_flush) {
+    if (!entity_handle_is_valid(entity)) return false;
+    const YWORLD_CALL call = {.run = parent_change, .context = tree, .entities = {entity, parent, sibling}};
+    return yworld_call(tree->world, &call, waits_for_flush);
+}
+
+b8 scene_tree_parent_set(SCENE_TREE* tree, ENTITY_HANDLE entity, ENTITY_HANDLE parent) {
+    return parent_set(tree, entity, parent, ENTITY_HANDLE_INVALID, false);
+}
+
+b8 scene_tree_parent_set_before(SCENE_TREE* tree, ENTITY_HANDLE entity, ENTITY_HANDLE parent, ENTITY_HANDLE sibling) {
+    return parent_set(tree, entity, parent, sibling, false);
+}
+
+b8 scene_tree_cmd_parent_set(SCENE_TREE* tree, ENTITY_HANDLE entity, ENTITY_HANDLE parent) {
+    return parent_set(tree, entity, parent, ENTITY_HANDLE_INVALID, true);
+}
+
+ENTITY_HANDLE scene_tree_next(const SCENE_TREE* tree, ENTITY_HANDLE root, ENTITY_HANDLE entity) {
+    const HIERARCHY_COMP* links = hierarchy_get(tree, entity);
+    if (links && entity_handle_is_valid(links->first_child)) return links->first_child;
+    while (links && !entity_handle_equals(entity, root)) {
+        if (entity_handle_is_valid(links->next_sibling)) return links->next_sibling;
+        entity = links->parent;
+        links = hierarchy_get(tree, entity);
+    }
+    return ENTITY_HANDLE_INVALID;
+}
+
+// ---- Moving entities ----
+
+// Scale, then rotation, then position, as transform_local_get does.
+static inline void local_matrix(const TRANSFORM_COMP* transform, Matrice4* restrict out) {
+    const Quaternion q = transform->rotation;
+    const f32 length = sqrtf(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    const f32 x = q.x / length, y = q.y / length, z = q.z / length, w = q.w / length;
+    const Vector3 s = transform->scale;
+    f32* m = out->data;
+    m[0] = s.x * (1.0f - 2.0f * y * y - 2.0f * z * z);
+    m[1] = s.x * (2.0f * x * y - 2.0f * z * w);
+    m[2] = s.x * (2.0f * x * z + 2.0f * y * w);
+    m[3] = 0.0f;
+    m[4] = s.y * (2.0f * x * y + 2.0f * z * w);
+    m[5] = s.y * (1.0f - 2.0f * x * x - 2.0f * z * z);
+    m[6] = s.y * (2.0f * y * z - 2.0f * x * w);
+    m[7] = 0.0f;
+    m[8] = s.z * (2.0f * x * z - 2.0f * y * w);
+    m[9] = s.z * (2.0f * y * z + 2.0f * x * w);
+    m[10] = s.z * (1.0f - 2.0f * x * x - 2.0f * y * y);
+    m[11] = 0.0f;
+    m[12] = transform->position.x;
+    m[13] = transform->position.y;
+    m[14] = transform->position.z;
+    m[15] = 1.0f;
+}
+
+// Without the last column, which is always 0 0 0 1.
+static inline void matrix_multiply(const Matrice4* restrict local, const Matrice4* restrict parent, Matrice4* restrict out) {
+    const f32* p = parent->data;
+    for (u32 row = 0; row < 4; ++row) {
+        const f32* l = &local->data[row * 4];
+        f32* o = &out->data[row * 4];
+        for (u32 i = 0; i < 4; ++i) o[i] = l[0] * p[i] + l[1] * p[4 + i] + l[2] * p[8 + i] + l[3] * p[12 + i];
+    }
+}
+
+// The arrays of the archetype that was used last: neighbours usually have the same one.
+typedef struct COLUMNS {
+    const ECS_ARCHETYPE* archetype;
+    const ECS_COLUMN* transform;
+    const ECS_COLUMN* world_transform;
+    const ECS_COLUMN* hierarchy;
+} COLUMNS;
+
+static inline const ECS_SLOT* columns_find(const SCENE_TREE* tree, const ECS_STORAGE* storage, u32 index, COLUMNS* columns) {
+    const ECS_SLOT* slot = ecs_slot_at(storage, index);
+    const ECS_ARCHETYPE* archetype = storage->archetypes[slot->archetype];
+    if (archetype != columns->archetype) {
+        *columns = (COLUMNS){
+            .archetype = archetype,
+            .transform = ecs_column(archetype, tree->transform),
+            .world_transform = ecs_column(archetype, tree->world_transform),
+            .hierarchy = ecs_column(archetype, tree->hierarchy),
+        };
+    }
+    return slot;
+}
+
+// The matrix of the nearest entity above that has one.
+static const Matrice4* parent_matrix(const SCENE_TREE* tree, const ECS_STORAGE* storage, ENTITY_HANDLE parent, COLUMNS* columns) {
+    while (entity_handle_is_valid(parent)) {
+        const ECS_SLOT* slot = columns_find(tree, storage, parent.index, columns);
+        if (columns->world_transform) return &((WORLD_TRANSFORM_COMP*)ecs_component_at(columns->archetype, columns->world_transform, slot->row))->matrix;
+        parent = ((HIERARCHY_COMP*)ecs_component_at(columns->archetype, columns->hierarchy, slot->row))->parent;
+    }
+    return 0;
+}
+
+static b8 list_grow(ECS_STORAGE* storage, u32** list, u32 capacity, u32 new_capacity) {
+    u32* grown = ecs_reallocate(&storage->memory, *list, capacity * sizeof(u32), new_capacity * sizeof(u32), sizeof(u32));
+    if (!grown) {
+        PRINT_ERROR("No memory for moving the entities of a scene tree. They move later.");
+        return false;
+    }
+    *list = grown;
+    return true;
+}
+
+static b8 levels_reserve(SCENE_TREE_STATE* state, ECS_STORAGE* storage, u32 count) {
+    if (count <= state->level_capacity) return true;
+    u32 capacity = state->level_capacity ? state->level_capacity : 32;
+    while (capacity < count) capacity *= 2;
+    if (!list_grow(storage, &state->level_ends, state->level_capacity, capacity)) return false;
+    state->level_capacity = capacity;
+    return true;
+}
+
+static b8 entities_reserve(SCENE_TREE_STATE* state, ECS_STORAGE* storage) {
+    const u32 capacity = storage->page_capacity * ECS_PAGE_ENTITIES;
+    if (capacity <= state->entity_capacity) return true;
+    if (!list_grow(storage, &state->changed, state->entity_capacity, capacity)) return false;
+    if (!list_grow(storage, &state->below, state->entity_capacity, capacity)) {
+        // Both have to stay the same size.
+        ecs_free(&storage->memory, state->changed, capacity * sizeof(u32));
+        ecs_free(&storage->memory, state->below, state->entity_capacity * sizeof(u32));
+        state->changed = state->below = 0;
+        state->entity_capacity = 0;
+        return false;
+    }
+    state->entity_capacity = capacity;
+    return true;
+}
+
+// Adds and removes WorldTransform where Transform was. Both also set the dirty tag.
+static void world_transforms_match(SCENE_TREE* tree) {
+    YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->transform}, .without = {tree->world_transform}});
+    while (yquery_next(&query)) {
+        for (u32 i = 0; i < query.count; ++i) yworld_add(tree->world, query.entities[i], tree->world_transform, 0);
+    }
+    query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->world_transform}, .without = {tree->transform}});
+    while (yquery_next(&query)) {
+        for (u32 i = 0; i < query.count; ++i) yworld_remove(tree->world, query.entities[i], tree->world_transform);
+    }
+}
+
+// Sorts the dirty entities of the tree into state->changed. Returns how many levels there are, 0 also without memory.
+static u32 changed_collect(SCENE_TREE* tree, b8* out_ok) {
+    SCENE_TREE_STATE* state = tree->state;
+    ECS_STORAGE* storage = yworld_storage(tree->world);
+    const YQUERY_DESC desc = {.with = {tree->dirty, tree->hierarchy}};
+    u32 level_count = 0;
+    *out_ok = true;
+    YQUERY query = yquery_begin(tree->world, &desc);
+    while (yquery_next(&query)) {
+        const HIERARCHY_COMP* links = yquery_column(&query, tree->hierarchy);
+        for (u32 i = 0; i < query.count; ++i) {
+            if (links[i].depth >= level_count) {
+                if (!levels_reserve(state, storage, links[i].depth + 1)) {
+                    yquery_end(&query);
+                    *out_ok = false;
+                    return 0;
+                }
+                memset(state->level_ends + level_count, 0, (links[i].depth + 1 - level_count) * sizeof(u32));
+                level_count = links[i].depth + 1;
+            }
+            ++state->level_ends[links[i].depth];
+        }
+    }
+    if (!level_count) return 0;
+    *out_ok = entities_reserve(state, storage);
+    if (!*out_ok) return 0;
+
+    // First where each level starts. Filling them moves that to the end.
+    for (u32 i = 0, start = 0; i < level_count; ++i) {
+        const u32 count = state->level_ends[i];
+        state->level_ends[i] = start;
+        start += count;
+    }
+    query = yquery_begin(tree->world, &desc);
+    while (yquery_next(&query)) {
+        const HIERARCHY_COMP* links = yquery_column(&query, tree->hierarchy);
+        for (u32 i = 0; i < query.count; ++i) state->changed[state->level_ends[links[i].depth]++] = query.entities[i].index;
+    }
+    return level_count;
+}
+
+typedef struct MOVING {
+    const SCENE_TREE* tree;
+    ECS_STORAGE* storage;
+    u64* dirty;
+    u32* below;
+    u32 below_count;
+    COLUMNS columns;
+    COLUMNS parent_columns;
+    ENTITY_HANDLE parent;  // Whose matrix this is: siblings are often next to each other.
+    const Matrice4* parent_matrix;
+} MOVING;
+
+static void entity_move(MOVING* moving, u32 index) {
+    const ECS_SLOT* slot = columns_find(moving->tree, moving->storage, index, &moving->columns);
+    const COLUMNS* columns = &moving->columns;
+    const HIERARCHY_COMP* links = ecs_component_at(columns->archetype, columns->hierarchy, slot->row);
+    if (columns->world_transform) {
+        const TRANSFORM_COMP* transform = ecs_component_at(columns->archetype, columns->transform, slot->row);
+        Matrice4* matrix = &((WORLD_TRANSFORM_COMP*)ecs_component_at(columns->archetype, columns->world_transform, slot->row))->matrix;
+        if (!entity_handle_equals(links->parent, moving->parent)) {
+            moving->parent = links->parent;
+            moving->parent_matrix = parent_matrix(moving->tree, moving->storage, links->parent, &moving->parent_columns);
+        }
+        if (moving->parent_matrix) {
+            Matrice4 local;
+            local_matrix(transform, &local);
+            matrix_multiply(&local, moving->parent_matrix, matrix);
+        } else {
+            local_matrix(transform, matrix);
+        }
+    }
+    // Everything below moves too, but only once.
+    for (ENTITY_HANDLE child = links->first_child; entity_handle_is_valid(child);) {
+        u64* word = &moving->dirty[child.index / 64];
+        const u64 bit = 1ULL << (child.index % 64);
+        if (!(*word & bit)) {
+            *word |= bit;
+            moving->below[moving->below_count++] = child.index;
+        }
+        COLUMNS* child_columns = &moving->parent_columns;
+        const ECS_SLOT* child_slot = columns_find(moving->tree, moving->storage, child.index, child_columns);
+        child = ((const HIERARCHY_COMP*)ecs_component_at(child_columns->archetype, child_columns->hierarchy, child_slot->row))->next_sibling;
+    }
+}
+
+static b8 transforms_update(SCENE_TREE* tree) {
+    world_transforms_match(tree);
+
+    // Entities outside the tree.
+    YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->dirty, tree->transform, tree->world_transform}, .without = {tree->hierarchy}});
+    while (yquery_next(&query)) {
+        const TRANSFORM_COMP* transforms = yquery_column(&query, tree->transform);
+        WORLD_TRANSFORM_COMP* matrices = yquery_column(&query, tree->world_transform);
+        for (u32 i = 0; i < query.count; ++i) local_matrix(&transforms[i], &matrices[i].matrix);
+    }
+
+    b8 ok;
+    const u32 level_count = changed_collect(tree, &ok);
+    SCENE_TREE_STATE* state = tree->state;
+    ECS_STORAGE* storage = yworld_storage(tree->world);
+    MOVING moving = {.tree = tree, .storage = storage, .dirty = storage->tags[tree->dirty].bits, .below = state->below};
+    u32 changed = 0, below = 0;
+    for (u32 level = 0; level < level_count; ++level) {
+        while (changed < state->level_ends[level]) entity_move(&moving, state->changed[changed++]);
+        // All of them, so that whatever is above the next level's is in place.
+        while (below < moving.below_count) entity_move(&moving, state->below[below++]);
+    }
+    return ok;
+}
+
+void scene_tree_update(SCENE_TREE* tree) {
+    if (yworld_is_busy(tree->world)) {
+        PRINT_ERROR("scene_tree_update was called while a query runs, or in a component's init or drop.");
+        return;
+    }
+    if (!transforms_update(tree)) return;
+    scene_sync_update(&tree->state->sync, tree);
+    yworld_tag_clear(tree->world, tree->dirty);
+}
+
+RENDER_INSTANCE_HANDLE scene_tree_render_instance_get(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
+    return scene_sync_instance_get(&tree->state->sync, tree, entity);
+}
+
+// ---- Creating and destroying ----
+
+static b8 components_register(SCENE_TREE* tree) {
+    YWORLD* world = tree->world;
+    // These two first: the others' functions use them.
+    tree->dirty = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Dirty));
+    tree->state->doomed = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(Doomed));
+    if (!tree->dirty || !tree->state->doomed) return false;
+#define REGISTER(field, component_name, type, ...)                                                                         \
+    tree->field = yworld_component_register(world, &(COMPONENT_DESC){.name = component_name, .size = sizeof(type), .alignment = _Alignof(type), \
+                                                                     .user_data = tree, __VA_ARGS__});                      \
+    if (!tree->field) return false
+    REGISTER(transform, "Transform", TRANSFORM_COMP, .init = transform_init, .drop = component_changed);
+    REGISTER(world_transform, "WorldTransform", WORLD_TRANSFORM_COMP, .init = world_transform_init);
+    REGISTER(hierarchy, "Hierarchy", HIERARCHY_COMP, .drop = hierarchy_drop);
+    REGISTER(name, "Name", NAME_COMP, .flags = 0);
+    REGISTER(mesh_instance, "MeshInstance", MESH_INSTANCE_COMP, .drop = component_changed);
+    REGISTER(directional_light, "DirectionalLight", DIRECTIONAL_LIGHT_COMP, .init = directional_light_init, .drop = component_changed);
+    REGISTER(point_light, "PointLight", POINT_LIGHT_COMP, .init = point_light_init, .drop = component_changed);
+    REGISTER(camera, "Camera", CAMERA_COMP, .init = camera_init, .drop = component_changed);
+#undef REGISTER
+    return true;
+}
+
+SCENE_TREE* scene_tree_create(const SCENE_TREE_CONFIG* config) {
+    ALLOCATOR allocator = config ? config->allocator : (ALLOCATOR){0};
+    TREE_BLOCK* block = allocator_allocate(&allocator, sizeof(TREE_BLOCK), _Alignof(TREE_BLOCK), MEMORY_TAG_SCENE);
+    if (!block) return 0;
+    *block = (TREE_BLOCK){.tree = {.state = &block->state}, .state = {.allocator = allocator}};
+    SCENE_TREE* tree = &block->tree;
+    if (config) {
+        tree->state->sync.render_scene = render_scene_has_gpu(config->render_scene) ? config->render_scene : 0;
+        tree->state->sync.camera = config->camera;
+    }
+    tree->world = yworld_create(&(YWORLD_CONFIG){.allocator = allocator});
+    if (tree->world && components_register(tree) && scene_sync_create(&tree->state->sync, tree)) return tree;
+    scene_tree_destroy(tree);
+    return 0;
+}
+
+void scene_tree_destroy(SCENE_TREE* tree) {
+    if (!tree) return;
+    SCENE_TREE_STATE* state = tree->state;
+    if (tree->world) {
+        if (yworld_is_busy(tree->world)) {
+            PRINT_ERROR("scene_tree_destroy was called while a query runs, or in a component's init or drop. The tree stays.");
+            return;
+        }
+        ECS_MEMORY* memory = &yworld_storage(tree->world)->memory;
+        ecs_free(memory, state->changed, state->entity_capacity * sizeof(u32));
+        ecs_free(memory, state->below, state->entity_capacity * sizeof(u32));
+        ecs_free(memory, state->level_ends, state->level_capacity * sizeof(u32));
+        yworld_destroy(tree->world);
+    }
+    scene_sync_destroy(&state->sync);
+    ALLOCATOR allocator = state->allocator;
+    allocator_free(&allocator, tree, sizeof(TREE_BLOCK));
+}

@@ -79,7 +79,7 @@ void game_xr_controls_update(APPLICATION* game_instance, f32 delta_time) {
     input_get_previous_xr_hand(XR_HAND_RIGHT, &previous_hand);
     b8 pinched = previous_hand.active && hand.aim_active && hand.pinching[XR_FINGER_INDEX] && !previous_hand.pinching[XR_FINGER_INDEX];
     if (right_free && (trigger_pressed || a_pressed || pinched)) {
-        if (render_scene_is_world_loaded(state->scene)) {
+        if (game_world_is_loaded(&state->world)) {
             event_fire(EVENT_CODE_DEBUG2, game_instance, (EVENT_CONTEXT){0});
         } else {
             event_fire(EVENT_CODE_DEBUG1, game_instance, (EVENT_CONTEXT){0});

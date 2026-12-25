@@ -71,6 +71,10 @@ YAPI b8 render_scene_load_from_resource(struct RENDER_SCENE* scene, const char* 
 YAPI void render_scene_unload_world(struct RENDER_SCENE* scene);
 YAPI void render_scene_unload_world_deferred(struct RENDER_SCENE* scene);
 YAPI b8 render_scene_is_world_loaded(const struct RENDER_SCENE* scene);
+/** @brief Shows what was added without render_scene_load_from_resource. A scene tree does this for the scene it is drawn in. */
+YAPI void render_scene_world_loaded_set(struct RENDER_SCENE* scene);
+/** @brief Whether anything in it can be drawn. False for 0 too. */
+YAPI b8 render_scene_has_gpu(const struct RENDER_SCENE* scene);
 //END Lifecycle
 
 //START World instances
@@ -84,6 +88,8 @@ YAPI RENDER_INSTANCE_HANDLE render_scene_instance_add(
     Transform transform);
 YAPI b8 render_scene_instance_remove(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle);
 YAPI b8 render_scene_instance_transform_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Transform transform);
+/** @brief Places it with a matrix, which can also be skewed. render_scene_instance_transform_get then only has the right position. */
+YAPI b8 render_scene_instance_matrix_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* matrix);
 YAPI b8 render_scene_instance_transform_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Transform* out_transform);
 YAPI b8 render_scene_instance_visible_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, b8 visible);
 YAPI b8 render_scene_instance_material_override_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const char* material_name);
@@ -122,6 +128,8 @@ YAPI void render_scene_skybox_clear(struct RENDER_SCENE* scene);
 YAPI RENDER_LIGHT_HANDLE render_scene_directional_light_set(struct RENDER_SCENE* scene, const char* name, Vector4 color, Vector4 direction);
 YAPI b8 render_scene_directional_light_direction_set(struct RENDER_SCENE* scene, Vector4 direction);
 YAPI b8 render_scene_directional_light_color_set(struct RENDER_SCENE* scene, Vector4 color);
+/** @brief False if there is another one by now. */
+YAPI b8 render_scene_directional_light_remove(struct RENDER_SCENE* scene, RENDER_LIGHT_HANDLE handle);
 YAPI RENDER_LIGHT_HANDLE render_scene_point_light_add(struct RENDER_SCENE* scene, const char* name, RENDER_POINT_LIGHT_DESC desc);
 YAPI b8 render_scene_point_light_update(struct RENDER_SCENE* scene, RENDER_LIGHT_HANDLE handle, RENDER_POINT_LIGHT_DESC desc);
 YAPI b8 render_scene_point_light_get(const struct RENDER_SCENE* scene, RENDER_LIGHT_HANDLE handle, RENDER_POINT_LIGHT_DESC* out_desc);

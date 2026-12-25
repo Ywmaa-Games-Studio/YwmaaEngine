@@ -10,10 +10,9 @@ How YwmaaEngine stores, updates, reflects, serializes, and undoes scenes and gam
 YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMORY_MANIFEST)
   ├── Archetype ECS (chunked SoA tables, transition graph, deferred command buffer)
   │     └── Bitset / sparse-storage flag for high-churn transient tags (Selected, Dirty, Stunned)
-  ├── Hierarchy (parent, first_child, next_sibling, depth)
-  │     └── Depth-ordered linear transform propagation (depth 0 → 1 → 2...)
+  ├── SCENE_TREE (owns a YWORLD): Hierarchy, transforms from parents to children, built-in components
   ├── Component Registry + Static C Reflection (YPROPERTY_DESC tables)
-  │     ├── ytext delta serializer (.y_scene, .y_prefab)
+  │     ├── ytext delta serializer (.y_scene)
   │     ├── Shared engine/core Undo/Redo journal (yundo.h)
   │     ├── Editor Inspector UI (engine + hot-reloaded game_lib types)
   │     └── Future network delta replication
@@ -35,9 +34,12 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 | Part | What it does |
 |---|---|
 | [yworld.h](../engine/src/scene/yworld.h) | `YWORLD`: entities, components, sparse tags, queries, and changes that wait. How it is used is at the top of the file |
+| [scene_tree.h](../engine/src/scene/scene_tree.h) | `SCENE_TREE`: a `YWORLD` whose entities have parents and are drawn. How it is used is at the top of the file |
+| [builtin_components.h](../engine/src/scene/builtin_components.h) | The component types of every scene tree |
+| [scene_sync.h](../engine/src/scene/scene_sync.h) | How a scene tree is shown in a `RENDER_SCENE`. Only for `scene_tree.c` |
 | [yecs.h](../engine/src/scene/yecs.h) | How a world stores them. Only for the files in `engine/src/scene` and their tests |
 | [render_scene.h](../engine/src/renderer/render_scene.h) | Flat render list with opaque generational handles (`RENDER_INSTANCE_HANDLE`, `RENDER_LIGHT_HANDLE`, `RENDER_SKYBOX_HANDLE`) and `attach_gpu = false` headless support |
-| [simple_scene_loader.c](../engine/src/resources/loaders/simple_scene_loader.c) | Read-only section-based `.y_simple_scene` parser (skybox, directional/point lights, flat mesh list); no entity IDs, hierarchy, or saving |
+| [simple_scene_loader.c](../engine/src/resources/loaders/simple_scene_loader.c) | Read-only section-based `.y_simple_scene` parser (skybox, directional/point lights, flat mesh list); no entity IDs, hierarchy, or saving. [game_world.c](../testbed_lib/src/game_world.c) of the testbed makes a scene tree out of it |
 | `engine/src/math/transform.{h,c}` | Position/rotation/scale local transforms and parent pointer math |
 | [pool_allocator.h](../engine/src/memory/pool_allocator.h) | Paged fixed-size storage with 32-bit generational `POOL_HANDLE`s and bitmask iteration |
 | [yheap.h](../engine/src/memory/yheap.h) | Independent named TLSF heaps (fixed/multi-bank/growable) plugging into containers via `allocator_yheap()` |
@@ -54,13 +56,14 @@ Normal components live in **chunked SoA archetype tables** (default 16 KiB chunk
 - **Component types are registered in each world** and identified by the `yname` of their name. A `COMPONENT_ID` is only valid in its world and must not be saved. After reloading `game_lib`, its types are registered again in each world, which replaces their `init` and `drop`.
 - **High-churn tag flag (`COMP_FLAG_SPARSE_TAG`):** Transient tags (`Selected`, `Hovered`, `Dirty`, `Stunned`, `Burning`) use a per-world bitset / sparse flag instead of archetype table membership. Selecting 5,000 RTS units or marking dirty transforms flips bits in O(1) with **zero chunk copies**.
 
-### Depth-Ordered Hierarchy, Delta Prefabs & Editor Presets
+### Scene Trees, Inherited Scenes & Editor Presets
 
-Godot/Unity-style scene trees live cleanly on top of Archetype ECS:
+As in Godot, everything is a scene: an entity with everything below it. Scenes can be put into scenes, and the running world is a `SCENE_TREE`, which owns its `YWORLD`.
 
-- **`Hierarchy` component:** `{ ENTITY_HANDLE parent; ENTITY_HANDLE first_child; ENTITY_HANDLE next_sibling; ENTITY_HANDLE prev_sibling; u16 depth; }`.
-- **Linear transform propagation:** Entities with `Hierarchy` update world matrices by ascending `depth` (`0 → 1 → 2...`) — cache-friendly, no recursion, safe for `job_system` parallelism within each depth level.
-- **Inherited delta prefabs (`.y_prefab`):** A prefab can reference either another `.y_prefab` or a read-only imported `.glb`/`.blend`/`.usd` sub-asset by `ASSET_ID` and store **only component overrides and added/removed children**. Re-exporting from Blender updates base geometry/rigs automatically without wiping gameplay setup.
+- **`Hierarchy` component:** parent, first and last child, siblings and depth. Entities without it are drawn too and cost less, such as the units of a large battle.
+- **Moving:** `scene_tree_update` only visits entities whose `Transform` changed and what is below them, parents first, without recursion.
+- **Children go with their parent**, however it is removed.
+- **Inherited scenes instead of prefabs:** There is one kind of file, `.y_scene`. A scene can reference either another `.y_scene` or a read-only imported `.glb`/`.blend`/`.usd` sub-asset by `ASSET_ID` and store **only component overrides and added/removed children**. Re-exporting from Blender updates base geometry/rigs automatically without wiping gameplay setup.
 - **Editor creation presets:** The Editor UI offers familiar one-click presets (`Empty`, `Mesh`, `Directional Light`, `Point Light`, `Camera`) that simply spawn an entity pre-populated with the matching component tuple.
 
 ### Static C Property Reflection (`YPROPERTY_DESC`)
@@ -85,9 +88,9 @@ YPROPERTY_STRUCT(TRANSFORM_COMP,
 - **Metadata & flags:** `default_value` (used by delta serialization & Inspector reset button), `min`/`max`/`step` UI hints, optional display label/tooltip, and flags (`YPROP_SERIALIZE`, `YPROP_INSPECT`, `YPROP_NETWORK`, `YPROP_READONLY`).
 - **One table, four consumers:** `ytext` delta serializer, shared `yundo` property-diff journal, Editor Inspector auto-UI, and future network snapshot/delta replication. A future Zig header parser can emit identical `YPROPERTY_DESC` tables automatically.
 
-### Unified `ytext` Scene & Prefab Format
+### Unified `ytext` Scene Format
 
-`.y_scene`, `.y_prefab`, `.y_material`, `.import`, and `project.yproj` share one canonical parser/writer (`core/ytext.{h,c}`): Godot-style `[section]` blocks with sorted keys, inline `{ ... }` / `[ ... ]` values, omitted defaults, UTF-8, and LF (`\n`).
+`.y_scene`, `.y_material`, `.import`, and `project.yproj` share one canonical parser/writer (`core/ytext.{h,c}`): Godot-style `[section]` blocks with sorted keys, inline `{ ... }` / `[ ... ]` values, omitted defaults, UTF-8, and LF (`\n`).
 
 ```ini
 !version = 1
@@ -98,7 +101,6 @@ id = "9b2a4c10-7e31-4f8a-9c12-3d4e5f607182"
 2 = { id = "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f", path = "res://materials/fox_fur.y_material" }
 
 [entity id="e101" name="PlayerFox"]
-Hierarchy = { depth = 0 }
 MeshInstance = { mesh = @ext(1), material_override = @ext(2) }
 Transform = { position = [0.0, 1.0, 0.0] }
 
@@ -123,16 +125,10 @@ Because Undo/Redo lives in `engine/core` (not only inside `editor_lib`), both th
 
 Each step fits roughly one session.
 
-### 2. Depth-Ordered `Hierarchy`, Transform Propagation, & `RENDER_SCENE` Sync
-- **Scope:** Add built-in `Transform`, `WorldTransform`, `Hierarchy`, `Name`, `MeshInstance`, `DirectionalLight`, `PointLight`, and `Camera` components. Implement non-recursive depth-ordered transform propagation (`depth 0 → N`) and a one-way sync pass pushing dirty entities into `RENDER_SCENE` handles (skipped when `attach_gpu = false`).
-- **Files:** `engine/src/scene/builtin_components.{h,c}`, `engine/src/scene/scene_sync.{h,c}`, tests in `test/src/scene/`.
-- **From the core:** `Dirty` as a sparse tag: a query with it only costs time for the entities that have it. `drop` of `MeshInstance` can take the instance out of the `RENDER_SCENE`, which its `user_data` can point to. An entity that is spawned in a query isn't alive before the query ends, but can already be a `parent`.
-- **Watch out:** Detect and reject reparenting cycles; update descendant `depth` values atomically when reparenting a subtree; track dirty flags so unchanged entities do zero `RENDER_SCENE` calls per frame.
-- **Done when:** Deep hierarchies propagate cleanly on reparent/destroy, a testbed scene renders identically through `YWORLD` → `RENDER_SCENE`, and a headless world (`attach_gpu = false`) runs with zero renderer calls.
-
 ### 3. Static Property Reflection (`YPROPERTY_DESC`) & Component Registry
 - **Scope:** Add the `YPROPERTY_DESC` / `YPROPERTY_FIELD` macro layer and attach reflection descriptors to all built-in components. Add helpers for get/set/compare/reset-to-default by field descriptor and lookup by `yname` / type ID.
 - **Files:** `engine/src/core/yreflect.{h,c}`, `engine/src/scene/builtin_components.c`, tests in `test/src/core/`.
+- **From step 2:** the components are in `builtin_components.h`, plain data without pointers. Their defaults are the `*_COMP_DEFAULT` macros, which `init` writes too: the tables should use the same ones. `WorldTransform`, `Hierarchy` and the two of `scene_sync.c` are made while running, so they are neither for files nor for the Inspector. After writing a field through a descriptor, the entity needs the tag `tree->dirty`.
 - **From the core:** a component type that changes its size on reload is refused while entities have it. Converting them needs the descriptors of this step.
 - **Watch out:** Ensure `offsetof` and enum/flag handling stay warning-free under `-Wall -Wpedantic -Werror` on both 64-bit and 32-bit targets.
 - **Done when:** All built-in components expose complete `YPROPERTY_DESC` tables, and generic reflection tests read/write/reset every supported field type and detect non-default deltas accurately.
@@ -140,18 +136,24 @@ Each step fits roughly one session.
 ### 4. `ytext` Scene Serialization (`.y_scene`) & Level Arena Binding
 - **Scope:** Serialize and deserialize `YWORLD` scenes via `core/ytext.{h,c}` using `[ext_resource]`, `[sub_resource]`, `[entity]`, sorted keys, and omitted defaults (zero-line diff on round-trip save). Wire loading to `LEVEL_MEMORY_MANIFEST` ([roadmap-assets.md](roadmap-assets.md)) when available so level scenes load into an exact-sized arena.
 - **Files:** `engine/src/scene/scene_serialize.{h,c}`, tests in `test/src/scene/`.
+- **From step 2:**
+  - The file has the parent and the order of the children. `Hierarchy` itself isn't saved. `scene_tree_next` goes through a scene in the order for the file.
+  - **Decide first which way quaternions turn.** `Quaternion_to_Matrice4` turns the other way than the `Matrice4_euler_*` functions: the same angle goes to the left with one and to the right with the other. It was left so because nothing should look different. Files will have rotations in them, so changing it later would turn everything in them. `Quaternion_from_direction`, `scene_tree.c` and the import of animations depend on it.
+  - The sky has no component yet. The testbed sets it in the `RENDER_SCENE` itself, together with reading `.y_simple_scene`. Both can go when `.y_scene` has a sky.
+  - A `MeshInstance` with a part of a model shows the whole file, because the renderer still finds models by name.
 - **Watch out:** Preserve unknown component blocks or fields cleanly (warn + keep) when a component from an optional plugin isn't loaded yet, so opening a scene never silently destroys data.
 - **Done when:** Saving and reloading Sponza (or a test scene) produces byte-identical canonical `.y_scene` output, zero steady-state allocations, and O(1) unload via world arena destruction.
 
-### 5. Inherited Delta Prefabs (`.y_prefab`) & Nested Instantiation
-- **Scope:** Support `.y_prefab` assets referencing a base `.y_prefab` or imported `.glb`/`.blend`/`.usd` sub-asset by `ASSET_ID` and storing only property overrides and added/removed children. Add runtime instantiation (`yworld_instantiate_prefab`) and revert-to-base helpers.
-- **Files:** `engine/src/scene/prefab.{h,c}`, tests in `test/src/scene/`.
-- **Watch out:** Support multi-level inheritance (base `.glb` → `enemy.y_prefab` → `boss.y_prefab`) with cycle detection and stable local entity IDs so overrides survive base asset edits.
-- **Done when:** Modifying a base prefab propagates non-overridden fields to derived prefabs and scene instances while preserving explicit overrides.
+### 5. Inherited Scenes & Nested Instantiation
+- **Scope:** Support `.y_scene` files referencing a base `.y_scene` or imported `.glb`/`.blend`/`.usd` sub-asset by `ASSET_ID` and storing only property overrides and added/removed children. Add runtime instantiation below any entity of a `SCENE_TREE` and revert-to-base helpers.
+- **Files:** `engine/src/scene/scene_inherit.{h,c}`, tests in `test/src/scene/`.
+- **Watch out:** Support multi-level inheritance (base `.glb` → `enemy.y_scene` → `boss.y_scene`) with cycle detection and stable local entity IDs so overrides survive base asset edits.
+- **Done when:** Modifying a base scene propagates non-overridden fields to derived scenes and instances while preserving explicit overrides.
 
 ### 6. Shared Undo/Redo Journal (`engine/src/core/yundo.{h,c}`)
 - **Scope:** Implement the arena-bounded Undo/Redo stack in `engine/core` supporting property-diff commands (via `YPROPERTY_DESC`), structural ECS commands (spawn/destroy/add/remove/reparent), and coalesced drag/edit transactions.
 - **Files:** `engine/src/core/yundo.{h,c}`, `engine/src/scene/scene_undo.{h,c}`, tests in `test/src/core/` and `test/src/scene/`.
+- **From step 2:** removing an entity removes everything below it, so save the whole subtree before (`scene_tree_next`). `scene_tree_parent_set_before` puts a child back to its place between its siblings.
 - **Watch out:** Restoring a destroyed entity must preserve its original persistent scene ID and child subtree (using serialized snapshot bytes inside the command buffer) so subsequent redo/undo steps remain valid.
 - **Done when:** Multi-step edit/reparent/spawn/delete sequences undo and redo cleanly back to byte-identical `.y_scene` output with zero leaks.
 
@@ -159,12 +161,14 @@ Each step fits roughly one session.
 - **Scope:** Add parallel chunk iteration helpers (`yworld_query_parallel`) over `job_system` and a deterministic fixed-timestep runner usable for multi-world RTS, robotics, and AI simulations.
 - **Files:** `engine/src/scene/yworld_jobs.{h,c}`, `test/scene/benchmark.c`.
 - **From the core:** extend `test/scene/benchmark.c`. A world belongs to one thread today: running queries are counted without atomics, 64 entities share a word of a sparse tag, and each thread needs a buffer of its own for changes that wait.
+- **From step 2:** entities without `Hierarchy` can move in parallel chunk by chunk. Below a moved entity, different roots are independent of each other. Most of the time with everything moving goes into the `RENDER_SCENE` calls, though, which are one per entity.
 - **Watch out:** Enforce read/write component access declarations per parallel system (no data races); ensure single-world/no-thread fallback compiles cleanly.
 - **Done when:** Benchmark measures 100k+ entities updating transforms + movement across multiple threads and compares single-threaded vs. parallel scaling with zero steady-state heap allocations.
 
 ## Decisions
 
 - **Archetype ECS with bitset/sparse transient tags** (owner, 2026-12-25): chunked SoA archetypes for RTS/sim throughput + `COMP_FLAG_SPARSE_TAG` so high-churn tags (`Selected`, `Dirty`, `Stunned`) never trigger table moves; Godot/Unity-style hierarchy and Editor presets sit on top.
+- **Everything is a scene, as in Godot** (owner, 2026-12-25): a scene is an entity with everything below it, and a `SCENE_TREE` owns the `YWORLD` that runs. Scenes and prefabs are one kind of file, `.y_scene`, with inherited scenes instead of prefabs. The details are settled in step 4.
 - **Zero-global instantiable `YWORLD`** (owner, 2026-12-25): backed by `ALLOCATOR`/`YHEAP`/`LEVEL_MEMORY_MANIFEST` for multi-world sims, headless robotics/servers, editor previews, and O(1) unload.
 - **Three forms of structural edits** (owner, 2026-12-25): one easy function that waits by itself in a query, and two explicit ones, `_now` and `yworld_cmd_*`.
 - **Component types registered in each world** (owner, 2026-12-25), not in a registry that worlds share.

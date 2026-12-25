@@ -1,0 +1,90 @@
+#pragma once
+// The running world of a game, an editor's preview or a simulation: a YWORLD whose entities can be below each other, and
+// that is drawn. A scene is an entity with everything below it, so scenes can be put into scenes, and removing the entity
+// removes all of it. There can be many trees at once. A tree belongs to one thread at a time.
+//
+//     SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = render_scene});
+//     TRANSFORM_COMP place = TRANSFORM_COMP_DEFAULT;
+//     place.position.z = -5.0f;
+//     ENTITY_HANDLE house = yworld_spawn(tree->world, (COMPONENT_VALUE[]){
+//         {tree->transform, &place}, {tree->mesh_instance, &(MESH_INSTANCE_COMP){.mesh = house_id}}}, 2);
+//     ENTITY_HANDLE lamp = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->transform, 0}, {tree->point_light, 0}}, 2);
+//     scene_tree_parent_set(tree, lamp, house);
+//
+//     // Every frame, after the game's systems:
+//     scene_tree_update(tree);
+//
+// What needs telling: writing to a component through a pointer. Then set the tag tree->dirty, with yworld_add for one
+// entity or yquery_tag_add for a query's group. Everything else is noticed: new entities, yworld_add with another value,
+// removed components, other parents, and that children move with their parents.
+//
+// Entities don't have to be in the tree. Without the Hierarchy component they cost less, such as the units of a large battle.
+
+#include "builtin_components.h"
+#include "renderer/render_scene.h"
+
+struct Camera;
+
+typedef struct SCENE_TREE_CONFIG {
+    /** @brief Where all of the tree's memory comes from. Zero: the engine's heap. It has to outlive the tree. */
+    ALLOCATOR allocator;
+    /** @brief Where the tree is drawn. It has to outlive the tree. 0, or one without a GPU: nothing is drawn, such as on a server. */
+    struct RENDER_SCENE* render_scene;
+    /** @brief Follows the active Camera component, if there is one. Can be 0. */
+    struct Camera* camera;
+} SCENE_TREE_CONFIG;
+
+typedef struct SCENE_TREE {
+    /** @brief All yworld_ functions work on it, except yworld_destroy. */
+    YWORLD* world;
+    // The component types, see builtin_components.h.
+    COMPONENT_ID transform;
+    COMPONENT_ID world_transform;
+    COMPONENT_ID hierarchy;
+    COMPONENT_ID name;
+    COMPONENT_ID mesh_instance;
+    COMPONENT_ID directional_light;
+    COMPONENT_ID point_light;
+    COMPONENT_ID camera;
+    /** @brief A sparse tag for entities whose components changed since the last update. */
+    COMPONENT_ID dirty;
+    struct SCENE_TREE_STATE* state;  // For the tree itself.
+} SCENE_TREE;
+
+/** @brief 0 if there is no memory. */
+YAPI SCENE_TREE* scene_tree_create(const SCENE_TREE_CONFIG* config);
+/** @brief Destroys the world, and takes everything of it out of the RENDER_SCENE. */
+YAPI void scene_tree_destroy(SCENE_TREE* tree);
+
+/**
+ * @brief Moves everything whose own or parent's Transform changed, and brings the RENDER_SCENE up to date. What didn't
+ * change costs nothing. Not while a query runs.
+ */
+YAPI void scene_tree_update(SCENE_TREE* tree);
+
+/**
+ * @brief Puts an entity and everything below it under another one, as its last child. It keeps its Transform, which is now
+ * relative to the new parent. Like yworld_add, it waits while a query runs.
+ *
+ * Children are removed with their parent, however it is removed. To keep them, give them another parent before. Only if
+ * the Hierarchy component is removed from an entity that stays, its children become roots.
+ *
+ * @param parent ENTITY_HANDLE_INVALID to make it a root.
+ * @returns False if an entity is gone, or the parent is the entity itself or below it. If it has to wait, only the log
+ * tells about the second one.
+ */
+YAPI b8 scene_tree_parent_set(SCENE_TREE* tree, ENTITY_HANDLE entity, ENTITY_HANDLE parent);
+/** @brief The same, but before one of the parent's children. */
+YAPI b8 scene_tree_parent_set_before(SCENE_TREE* tree, ENTITY_HANDLE entity, ENTITY_HANDLE parent, ENTITY_HANDLE sibling);
+/** @brief Like scene_tree_parent_set, but always waits for yworld_flush. */
+YAPI b8 scene_tree_cmd_parent_set(SCENE_TREE* tree, ENTITY_HANDLE entity, ENTITY_HANDLE parent);
+
+/**
+ * @brief Goes through an entity and everything below it, parents before their children, children in their order:
+ *
+ *     for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity))
+ */
+YAPI ENTITY_HANDLE scene_tree_next(const SCENE_TREE* tree, ENTITY_HANDLE root, ENTITY_HANDLE entity);
+
+/** @brief The instance that shows the entity's MeshInstance, for playing animations. Invalid before the next update, and if nothing is drawn. */
+YAPI RENDER_INSTANCE_HANDLE scene_tree_render_instance_get(const SCENE_TREE* tree, ENTITY_HANDLE entity);

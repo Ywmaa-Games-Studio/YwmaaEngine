@@ -8,7 +8,7 @@ How YwmaaEngine supports the full **sim-to-real robotics loop** — importing st
 
 ```text
 Robot Descriptions & Assets (ASSET_DOC cooker)
-  URDF · SDF · MJCF · OpenUSD Physics/Articulation schemas → articulated .y_prefab + ASSET_MEMORY_FOOTPRINT
+  URDF · SDF · MJCF · OpenUSD Physics/Articulation schemas → articulated .y_scene + ASSET_MEMORY_FOOTPRINT
         ▼
 Deterministic Multi-World Simulation (YWORLD + YPHYSICS_WORLD, attach_gpu = false for headless)
   ├── Articulated joints + PD / PID / velocity / torque actuators + safety limits & E-stop watchdog
@@ -44,7 +44,7 @@ Digital Twin & Editor Robotics Dashboard (editor_lib on ywmaa_ui)
 Each step fits roughly one session.
 
 ### 1. Robot Description Importers (`URDF`, `SDF`, `MJCF` → `ASSET_DOC`)
-- **Scope:** Add importers turning standard `URDF` (and initial `SDF` / `MJCF`) robot XML descriptions into `ASSET_DOC` and articulated `.y_prefab` assets — importing links, visual/collision meshes, inertias, center of mass, joint types (`revolute`, `continuous`, `prismatic`, `fixed`), limits, efforts, and sensor mount frames, with bytes tracked in `ASSET_MEMORY_FOOTPRINT`.
+- **Scope:** Add importers turning standard `URDF` (and initial `SDF` / `MJCF`) robot XML descriptions into `ASSET_DOC` and articulated `.y_scene` assets — importing links, visual/collision meshes, inertias, center of mass, joint types (`revolute`, `continuous`, `prismatic`, `fixed`), limits, efforts, and sensor mount frames, with bytes tracked in `ASSET_MEMORY_FOOTPRINT`.
 - **Files:** `tools/asset_cooker/plugins/urdf_plugin.{h,c}`, `sdf_plugin.c`, `mjcf_plugin.c`, tests with sample arms/quadrupeds/rovers.
 - **Watch out:** Convert robotics Z-up right-handed frames cleanly into YwmaaEngine's canonical Y-up meters (preserving exact inertia tensors across basis rotation!).
 - **Done when:** Standard sample arm, differential-drive rover, and quadruped URDFs import cleanly and spawn upright with accurate joint axes, limits, and inertias.

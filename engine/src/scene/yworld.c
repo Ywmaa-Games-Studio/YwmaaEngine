@@ -1,5 +1,6 @@
 #include "yworld.h"
 #include "yecs.h"
+#include "yworld_internal.h"
 
 #include "core/logger.h"
 
@@ -16,6 +17,7 @@ typedef enum COMMAND_TYPE {
     COMMAND_DESPAWN,
     COMMAND_ADD,
     COMMAND_REMOVE,
+    COMMAND_CALL,  // Its value is a YWORLD_CALL.
 } COMMAND_TYPE;
 
 // A change that waits. Its value follows, aligned as its type needs it.
@@ -58,6 +60,8 @@ struct YWORLD {
     u32 type_count;
     u32 query_depth;     // Running queries.
     u32 callback_depth;  // In init or drop.
+    ENTITY_HANDLE callback_entity;  // See yworld_callback_entity.
+    b8 is_despawning;
     b8 is_applying;
     b8 is_closing;
     COMMAND_BUFFER after_query;
@@ -79,15 +83,18 @@ static b8 is_sparse(const YWORLD* world, COMPONENT_ID component) {
     return (world->types[component].desc.flags & COMP_FLAG_SPARSE_TAG) != 0;
 }
 
-static void callback_run(YWORLD* world, COMPONENT_ID component, PFN_COMPONENT_CALLBACK callback, void* components, u32 count) {
+// With the entity whose component it is, or ENTITY_HANDLE_INVALID.
+static void callback_run(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, PFN_COMPONENT_CALLBACK callback, void* components, u32 count) {
     if (!callback) return;
     ++world->callback_depth;
+    world->callback_entity = entity;
     callback(components, count, world->types[component].desc.user_data);
+    world->callback_entity = ENTITY_HANDLE_INVALID;
     --world->callback_depth;
 }
 
-static void component_drop(YWORLD* world, COMPONENT_ID component, void* components, u32 count) {
-    callback_run(world, component, world->types[component].desc.drop, components, count);
+static void component_drop(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, void* components, u32 count) {
+    callback_run(world, entity, component, world->types[component].desc.drop, components, count);
 }
 
 // ---- Waiting changes ----
@@ -99,9 +106,11 @@ static u8* block_data(COMMAND_BLOCK* block) {
 static COMMAND* command_push(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE type, ENTITY_HANDLE entity, COMPONENT_ID component, const void* value) {
     if (world->is_closing) return 0;
     const COMPONENT_DESC* desc = &world->types[component].desc;
-    if (!desc->size) value = 0;
+    const u32 value_size = type == COMMAND_CALL ? sizeof(YWORLD_CALL) : desc->size;
+    const u32 value_alignment = type == COMMAND_CALL ? _Alignof(YWORLD_CALL) : desc->alignment;
+    if (!value_size) value = 0;
     // Blocks and the longest alignment are the same, so offsets are as aligned as addresses.
-    const u64 needed = sizeof(COMMAND) + (value ? desc->size + (u64)desc->alignment + COMMAND_ALIGNMENT : 0);
+    const u64 needed = sizeof(COMMAND) + (value ? value_size + (u64)value_alignment + COMMAND_ALIGNMENT : 0);
 
     COMMAND_BLOCK* block = buffer->current;
     while (block && block->size - block->used < needed && block->next) block = block->next;
@@ -129,10 +138,10 @@ static COMMAND* command_push(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE
     u32 end = start + sizeof(COMMAND);
     u32 value_offset = 0;
     if (value) {
-        const u32 value_start = (u32)get_aligned(end, desc->alignment);
+        const u32 value_start = (u32)get_aligned(end, value_alignment);
         value_offset = value_start - start;
-        memcpy(block_data(block) + value_start, value, desc->size);
-        end = (u32)get_aligned(value_start + desc->size, COMMAND_ALIGNMENT);
+        memcpy(block_data(block) + value_start, value, value_size);
+        end = (u32)get_aligned(value_start + value_size, COMMAND_ALIGNMENT);
     }
     *command = (COMMAND){.size = end - start, .value_offset = value_offset, .entity = entity, .component = component, .type = type};
     block->used = end;
@@ -165,7 +174,7 @@ static void commands_reset(COMMAND_BUFFER* buffer) {
 static void commands_free(YWORLD* world, COMMAND_BUFFER* buffer) {
     COMMAND_CURSOR cursor = {0};
     for (COMMAND* command; (command = command_peek(buffer, &cursor)); cursor.offset += command->size) {
-        if (command->value_offset) component_drop(world, command->component, command_value(command), 1);
+        if (command->value_offset) component_drop(world, ENTITY_HANDLE_INVALID, command->component, command_value(command), 1);
     }
     for (COMMAND_BLOCK* block = buffer->first; block;) {
         COMMAND_BLOCK* next = block->next;
@@ -229,10 +238,10 @@ static b8 values_add(YWORLD* world, ENTITY_HANDLE entity, const COMPONENT_VALUE*
         if (values[i].value == place) continue;  // Its own value.
         if (values[i].value) {
             // It may point to a component of another entity: moving an entity leaves the old bytes as they were.
-            if (is_there) component_drop(world, component, place, 1);
+            if (is_there) component_drop(world, entity, component, place, 1);
             memcpy(place, values[i].value, column->size);
         } else if (!is_there) {
-            callback_run(world, component, world->types[component].desc.init, place, 1);
+            callback_run(world, entity, component, world->types[component].desc.init, place, 1);
         }
     }
     return true;
@@ -251,7 +260,7 @@ static b8 component_remove(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID com
     // What can fail comes before the drop.
     ECS_ARCHETYPE* target = ecs_archetype_toggle(storage, source, component);
     if (!target || !ecs_row_reserve(storage, target)) return false;
-    if (column->size) component_drop(world, component, ecs_component_at(source, column, slot->row), 1);
+    if (column->size) component_drop(world, entity, component, ecs_component_at(source, column, slot->row), 1);
     return ecs_row_move(storage, target, entity);
 }
 
@@ -259,10 +268,12 @@ static void entity_remove(YWORLD* world, ENTITY_HANDLE entity) {
     ECS_STORAGE* storage = &world->storage;
     const ECS_SLOT* slot = ecs_slot_at(storage, entity.index);
     const ECS_ARCHETYPE* archetype = storage->archetypes[slot->archetype];
+    world->is_despawning = true;
     for (u32 i = 0; i < archetype->column_count; ++i) {
         const ECS_COLUMN* column = &archetype->columns[i];
-        if (column->size) component_drop(world, column->component, ecs_component_at(archetype, column, slot->row), 1);
+        if (column->size) component_drop(world, entity, column->component, ecs_component_at(archetype, column, slot->row), 1);
     }
+    world->is_despawning = false;
     ecs_row_remove(storage, entity);
     ecs_slot_free(storage, entity.index);
 }
@@ -290,7 +301,7 @@ static void add_apply(YWORLD* world, const COMMAND_BUFFER* buffer, COMMAND_CURSO
         world->skipped_command_count += command_count;
     }
     for (u32 i = 0; i < value_count; ++i) {
-        if (values[i].value) component_drop(world, values[i].component, (void*)values[i].value, 1);
+        if (values[i].value) component_drop(world, ENTITY_HANDLE_INVALID, values[i].component, (void*)values[i].value, 1);
     }
 }
 
@@ -309,6 +320,9 @@ static void commands_apply(YWORLD* world, COMMAND_BUFFER* buffer) {
             ++world->skipped_command_count;
         } else if (command->type == COMMAND_DESPAWN) {
             entity_remove(world, command->entity);
+        } else if (command->type == COMMAND_CALL) {
+            const YWORLD_CALL* call = command_value(command);
+            if (!call->run(call)) ++world->skipped_command_count;
         } else if (!component_remove(world, command->entity, command->component)) {
             PRINT_ERROR("No memory to remove a component, which had to wait.");
         }
@@ -471,6 +485,38 @@ b8 yworld_remove_now(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component
 }
 b8 yworld_cmd_remove(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component) {
     return remove_component(world, entity, component, CHANGE_WAITS);
+}
+
+b8 yworld_call(YWORLD* world, const YWORLD_CALL* call, b8 waits_for_flush) {
+    b8 waits = is_busy(world);
+    for (u32 i = 0; i < YWORLD_CALL_ENTITIES; ++i) {
+        if (!entity_handle_is_valid(call->entities[i])) continue;
+        const ECS_SLOT* slot = ecs_slot(&world->storage, call->entities[i]);
+        if (!slot) return false;
+        // After all of them are alive.
+        if (slot->state == ECS_SLOT_WAITS_FOR_FLUSH) waits_for_flush = true;
+        if (slot->state == ECS_SLOT_WAITS_FOR_QUERY) waits = true;
+    }
+    if (waits || waits_for_flush) {
+        COMMAND_BUFFER* buffer = waits_for_flush ? &world->after_flush : &world->after_query;
+        return command_push(world, buffer, COMMAND_CALL, call->entities[0], COMPONENT_ID_INVALID, call) != 0;
+    }
+    if (!call->run(call)) return false;
+    settle(world);
+    return true;
+}
+
+b8 yworld_is_busy(const YWORLD* world) {
+    return is_busy(world) || world->is_applying;
+}
+
+ENTITY_HANDLE yworld_callback_entity(const YWORLD* world, b8* out_is_despawning) {
+    *out_is_despawning = world->is_despawning;
+    return world->callback_entity;
+}
+
+ECS_STORAGE* yworld_storage(YWORLD* world) {
+    return &world->storage;
 }
 
 void yworld_tag_clear(YWORLD* world, COMPONENT_ID tag) {
@@ -655,6 +701,16 @@ void* yquery_column(const YQUERY* query, COMPONENT_ID component) {
     return archetype->chunks[query->chunk] + column->offset + (size_t)query->row * column->size;
 }
 
+void yquery_tag_add(YQUERY* query, COMPONENT_ID tag) {
+    if (!component_check(query->world, tag)) return;
+    if (!is_sparse(query->world, tag)) {
+        PRINT_ERROR("yquery_tag_add: '%s' isn't a sparse tag.", query->world->types[tag].desc.name);
+        return;
+    }
+    u64* bits = query->world->storage.tags[tag].bits;
+    for (u32 i = 0; i < query->count; ++i) bits[query->entities[i].index / 64] |= 1ULL << (query->entities[i].index % 64);
+}
+
 // ---- Component types ----
 
 static b8 desc_check(const COMPONENT_DESC* desc) {
@@ -781,7 +837,7 @@ void yworld_destroy(YWORLD* world) {
             if (!column->size || !world->types[column->component].desc.drop) continue;
             for (u32 row = 0; row < archetype->entity_count; row += archetype->chunk_capacity) {
                 const u32 count = YMIN(archetype->chunk_capacity, (archetype->entity_count - row));
-                component_drop(world, column->component, ecs_component_at(archetype, column, row), count);
+                component_drop(world, ENTITY_HANDLE_INVALID, column->component, ecs_component_at(archetype, column, row), count);
             }
         }
     }

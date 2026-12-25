@@ -14,7 +14,20 @@ void camera_reset(Camera* c) {
         c->position = Vector3_zero();
         c->is_dirty = false;
         c->view_matrix = Matrice4_identity();
+        camera_lens_set(c, deg_to_rad(45.0f), 0.1f, 1000.0f);
     }
+}
+
+void camera_lens_set(Camera* c, f32 fov, f32 near_clip, f32 far_clip) {
+    if (c) {
+        c->fov = fov;
+        c->near_clip = near_clip;
+        c->far_clip = far_clip;
+    }
+}
+
+Matrice4 camera_projection_get(const Camera* c, f32 aspect) {
+    return Matrice4_perspective(c->fov, aspect, c->near_clip, c->far_clip);
 }
 
 Vector3 camera_position_get(const Camera* c) {

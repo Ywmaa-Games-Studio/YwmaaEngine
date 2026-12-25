@@ -17,10 +17,6 @@
 
 typedef struct RENDER_VIEW_SKYBOX_INTERNAL_DATA {
     SHADER* shader;
-    f32 fov;
-    f32 near_clip;
-    f32 far_clip;
-    Matrice4 projection_matrix;
     Camera* world_camera;
     // uniform locations
     u16 projection_location;
@@ -70,13 +66,6 @@ b8 render_view_skybox_on_create(struct RENDER_VIEW* self) {
         data->view_location = shader_system_uniform_index(data->shader, "view");
         data->cube_map_location = shader_system_uniform_index(data->shader, "cube_texture");
 
-        // TODO: Set from configuration.
-        data->near_clip = 0.1f;
-        data->far_clip = 1000.0f;
-        data->fov = deg_to_rad(45.0f);
-
-        // Default
-        data->projection_matrix = Matrice4_perspective(data->fov, 1280 / 720.0f, data->near_clip, data->far_clip);
         data->world_camera = camera_system_get_default();
 
         if(!event_register(EVENT_CODE_DEFAULT_RENDERTARGET_REFRESH_REQUIRED, self, render_view_on_event)) {
@@ -100,14 +89,10 @@ void render_view_skybox_on_destroy(struct RENDER_VIEW* self) {
     }
 }
 void render_view_skybox_on_resize(struct RENDER_VIEW* self, u32 width, u32 height) {
-    // Check if different. If so, regenerate projection matrix.
+    // Check if different.
     if (width != self->width || height != self->height) {
-        RENDER_VIEW_SKYBOX_INTERNAL_DATA* data = self->internal_data;
-
         self->width = width;
         self->height = height;
-        f32 aspect = (f32)self->width / self->height;
-        data->projection_matrix = Matrice4_perspective(data->fov, aspect, data->near_clip, data->far_clip);
 
         for (u32 i = 0; i < self->renderpass_count; ++i) {
             self->passes[i].render_area.x = 0;
@@ -130,7 +115,9 @@ b8 render_view_skybox_on_packet_build(const struct RENDER_VIEW* self, struct LIN
     out_packet->view = self;
 
     // Set matrices, etc.
-    out_packet->eyes = render_eyes_single(internal_data->projection_matrix, camera_view_get(internal_data->world_camera), camera_position_get(internal_data->world_camera));
+    Camera* camera = internal_data->world_camera;
+    const f32 aspect = self->width > 0 && self->height > 0 ? (f32)self->width / self->height : 1280 / 720.0f;
+    out_packet->eyes = render_eyes_single(camera_projection_get(camera, aspect), camera_view_get(camera), camera_position_get(camera));
 
     // Just set the extended data to the skybox data
     out_packet->extended_data = linear_allocator_allocate(frame_allocator, sizeof(SKYBOX_PACKET_DATA));

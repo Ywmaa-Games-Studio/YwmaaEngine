@@ -587,7 +587,7 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
     settings_header_build(state);
     if (!state->ui_settings_hidden) {
         // Same as the L/U keys. Loading runs in the background, so the scene counts as loaded right away.
-        b8 scene_loaded = render_scene_is_world_loaded(state->scene);
+        b8 scene_loaded = game_world_is_loaded(&state->world);
         if (scene_loaded && !job_system_is_idle()) {
             ui_label(text_get("settings.loading"));
         } else if (ui_button_key("scene", scene_loaded ? text_get("settings.unload") : text_get("settings.load"))) {
@@ -653,17 +653,16 @@ static void gamepad_focus_update(void) {
 }
 
 void game_sun_apply(TESTBED_GAME_STATE* state) {
-    if (state->scene) {
+    if (game_world_is_loaded(&state->world)) {
         f32 az = deg_to_rad(state->sun_azimuth_deg);
         f32 el = deg_to_rad(state->sun_elevation_deg);
         f32 cos_el = ycos(el);
-        Vector4 dir = (Vector4){{{
+        Vector3 dir = (Vector3){{{
             -cos_el * ycos(az),
             -ysin(el),
-            -cos_el * ysin(az),
-            0.0f
+            -cos_el * ysin(az)
         }}};
-        render_scene_directional_light_direction_set(state->scene, dir);
+        game_world_sun_direction_set(&state->world, dir);
     }
 }
 

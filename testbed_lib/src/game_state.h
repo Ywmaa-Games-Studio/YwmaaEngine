@@ -18,6 +18,7 @@
 #include "game_actions.h"
 #include "game_memory_overlay.h"
 #include "game_panels.h"
+#include "game_world.h"
 #ifdef YUI_YWMAA
 #include <ui/ui_color_picker.h>
 #include "game_gestures.h"
@@ -40,7 +41,7 @@ typedef struct TESTBED_GAME_STATE {
     // TODO: temp
     struct RENDER_SCENE* scene;
 
-    RENDER_LIGHT_HANDLE p_light_1;
+    GAME_WORLD world;
 
     char hud_text[2048];
 

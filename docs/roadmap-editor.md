@@ -25,7 +25,7 @@ Optional Embedded Mode (`-Deditor=true` on game exports)
 ```text
 my_game/
   project.yproj       # committed: entry scene ASSET_ID, memory/renderer/window/export settings
-  assets/             # committed: source files + declarative .import + native .y_scene/.y_prefab/.y_material
+  assets/             # committed: source files + declarative .import + native .y_scene/.y_material
   src/                # committed: C/Zig game_lib source
   .ywmaa/             # gitignored
     cache/            # cooked blobs, content/settings hashes, registry index, thumbnails, Blender versions
@@ -63,7 +63,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 - **Crash-isolated Play by default:** Child-process Play ensures a segfault or assert in game code never loses unsaved scene edits.
 - **Prerequisites from sibling roadmaps:**
   - **Assets Steps 1–3** ([roadmap-assets.md](roadmap-assets.md)): VFS, `ASSET_ID`, `yname`, `ytext`, `.import`, `asset_registry`, `ASSET_DOC` cooker & memory footprints.
-  - **Scenes Steps 1–6** ([roadmap-scenes.md](roadmap-scenes.md)): `YWORLD`, Archetype ECS, `Hierarchy`, `YPROPERTY_DESC`, `.y_scene`/`.y_prefab`, and shared `yundo`.
+  - **Scenes Steps 1–6** ([roadmap-scenes.md](roadmap-scenes.md)): `YWORLD`, Archetype ECS, `Hierarchy`, `YPROPERTY_DESC`, `.y_scene`, and shared `yundo`.
   - **Renderer Editor Primitives** ([roadmap-renderer.md](roadmap-renderer.md)): Async Picking (done: `render_view_pick_viewport_set` for a world shown in a part of the window), Camera-to-Texture offscreen viewport, and debug lines (done: `renderer/debug_lines.h`).
 
 ## What's already in place
@@ -98,13 +98,13 @@ Each step fits roughly one session.
 - **Scope:** Build the Asset Browser panel reading `asset_registry` (folder tree + filterable grid/list, search, rename/move preserving `ASSET_ID`, duplicate-UUID warning/fix, "used by" dependency warning before delete). Clicking an asset shows its `.import` settings, `[sub_asset_overrides]`, and cook-time per-target `ASSET_MEMORY_FOOTPRINT` (CPU + PC BC7 / Quest ASTC VRAM) in the Inspector with a **Reimport** button. Support dragging `ASSET_ID` payloads into the Scene Tree, Viewport (spawn prefab/model at hit point), and Inspector slots.
 - **Files:** `editor_lib/src/{panel_asset_browser,editor_asset_inspector}.{h,c}`.
 - **Watch out:** Respect `.yignore` folders; keep `.import` writes canonical (zero diff on no-op save).
-- **Done when:** Users can browse, rename, reimport, inspect footprints, and drag-and-drop a `.glb`/`.y_prefab`/`.y_material` into the live scene without breaking references.
+- **Done when:** Users can browse, rename, reimport, inspect footprints, and drag-and-drop a `.glb`/`.y_scene`/`.y_material` into the live scene without breaking references.
 
 ### 5. Prefab Editing, Scene Save/Load & `game_lib` Hot-Reload
-- **Scope:** Add Open/Save/Save As `.y_scene` (with dirty `*` tab indicator and unsaved-changes prompt), `.y_prefab` editing mode (highlight overridden fields + one-click revert-to-base), and live loading/hot-reloading of the project's `game_lib` (`.so`/`.dll`) so custom `YPROPERTY_DESC` components appear in the Inspector and survive reloads via a `ytext` snapshot of the open scene.
+- **Scope:** Add Open/Save/Save As `.y_scene` (with dirty `*` tab indicator and unsaved-changes prompt), an editing mode for inherited scenes (highlight overridden fields + one-click revert-to-base), and live loading/hot-reloading of the project's `game_lib` (`.so`/`.dll`) so custom `YPROPERTY_DESC` components appear in the Inspector and survive reloads via a `ytext` snapshot of the open scene.
 - **Files:** `editor_lib/src/{editor_scene_io,editor_game_lib}.{h,c}`, updates to `panel_inspector.c`.
 - **Watch out:** Unregister old `game_lib` component descriptors cleanly before `dlclose`/`FreeLibrary` so dangling function pointers or type descriptors never remain.
-- **Done when:** Recompiling `game_lib` with a new reflected field refreshes the open Inspector live while preserving entity values, and `.y_prefab` overrides propagate correctly from base assets.
+- **Done when:** Recompiling `game_lib` with a new reflected field refreshes the open Inspector live while preserving entity values, and `.y_scene` overrides propagate correctly from base assets.
 
 ### 6. Play Mode (Child Process) & Embedded `-Deditor=true` Mode
 - **Scope:** Add **Play** (entry scene), **Play Current Scene**, and **Stop** toolbar buttons launching the project's game executable as a separate child process (piping stdout/stderr/errors into the Editor Console dock and terminating cleanly on Stop). Verify toggling the embedded editor on/off inside a `-Deditor=true` game export (switching between live gameplay world and editor UI without losing state).

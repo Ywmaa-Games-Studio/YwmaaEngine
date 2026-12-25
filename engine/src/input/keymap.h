@@ -101,6 +101,11 @@ typedef struct KEYMAP {
      * not defined (effectively blanking them out until this map is popped).
      * */
     b8 overrides_all;
+    /**
+     * @brief Also works while another window of the program has the focus, below that window's own keymaps. For the main
+     * window's keymaps. While a binding's callback runs there, input_* functions are about that window.
+     */
+    b8 in_all_windows;
     /** @brief An array of keymap entries, indexed by keycode for quick lookups. */
     KEYMAP_ENTRY entries[KEYS_MAX_KEYS];
 } KEYMAP;

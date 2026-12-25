@@ -236,6 +236,18 @@ void x11_input_method_window_focus(X11_INPUT_METHOD* method, b8 focused) {
     method->window_focused = focused;
     focus_update(method);
 }
+
+void x11_input_method_window_set(X11_INPUT_METHOD* method, Window window) {
+    if (!method->display || method->window == window) return;
+    x11_input_method_window_focus(method, false);
+    method->window = window;
+    if (!method->ic) return;
+    // It belongs to one window for good.
+    const XIMStyle style = method->style;
+    loader_XDestroyIC(method->ic);
+    method->ic = 0;
+    context_create(method, style);
+}
 //END Text fields
 
 //START Events

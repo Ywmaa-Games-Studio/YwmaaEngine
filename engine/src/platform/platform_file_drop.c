@@ -1,12 +1,15 @@
 #include "platform/platform_file_drop.h"
 
 #include "core/event.h"
+#include "platform/platform_window.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 static b8 dragging;
 static f32 drag_x, drag_y;
+// The windows the drag is over, and that the last drop was on. Both 0 for the main one.
+static PLATFORM_WINDOW drag_window, drop_window;
 // The paths one after another, each with its 0.
 static char* paths;
 static u32 paths_length, paths_capacity;
@@ -22,35 +25,39 @@ static EVENT_CONTEXT position_context(f32 x, f32 y) {
 b8 platform_file_drag_get(f32* out_x, f32* out_y) {
     if (out_x) *out_x = drag_x;
     if (out_y) *out_y = drag_y;
-    return dragging;
+    return dragging && platform_window_equal(drag_window, input_state_window_get());
 }
 
 u32 platform_dropped_file_count(void) {
-    return path_count;
+    return platform_window_equal(drop_window, input_state_window_get()) ? path_count : 0;
 }
 
 const char* platform_dropped_file_get(u32 index) {
-    if (index >= path_count) return 0;
+    if (index >= platform_dropped_file_count()) return 0;
     const char* path = paths;
     while (index--) path += strlen(path) + 1;
     return path;
 }
 
 void platform_files_dragged(f32 x, f32 y) {
-    if (dragging && drag_x == x && drag_y == y) return;
+    const PLATFORM_WINDOW window = input_state_window_get();
+    if (dragging && drag_x == x && drag_y == y && platform_window_equal(window, drag_window)) return;
     dragging = true;
+    drag_window = window;
     drag_x = x;
     drag_y = y;
-    event_fire(EVENT_CODE_FILES_DRAGGED, 0, position_context(x, y));
+    platform_window_input_event(EVENT_CODE_FILES_DRAGGED, position_context(x, y));
 }
 
 void platform_files_drag_ended(void) {
     if (!dragging) return;
     dragging = false;
-    event_fire(EVENT_CODE_FILES_DRAGGED, 0, position_context(drag_x, drag_y));
+    // Otherwise that window has closed.
+    if (platform_window_equal(drag_window, input_state_window_get())) platform_window_input_event(EVENT_CODE_FILES_DRAGGED, position_context(drag_x, drag_y));
 }
 
 void platform_files_drop_begin(void) {
+    drop_window = input_state_window_get();
     path_count = 0;
     paths_length = 0;
 }
@@ -117,5 +124,5 @@ void platform_files_drop_finish(f32 x, f32 y) {
     if (!path_count) return;
     EVENT_CONTEXT context = position_context(x, y);
     context.data.u32[2] = path_count;
-    event_fire(EVENT_CODE_FILES_DROPPED, 0, context);
+    platform_window_input_event(EVENT_CODE_FILES_DROPPED, context);
 }

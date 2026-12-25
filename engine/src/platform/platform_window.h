@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include "input/input.h"
 #include "platform.h"
 
 #define PLATFORM_WINDOWS_MAX 16
@@ -38,6 +39,16 @@ YAPI void platform_windows_stop(void);
  */
 YAPI void platform_window_resized(u32 index, u32 width, u32 height, f32 scale);
 YAPI void platform_window_focus_changed(u32 index, b8 has_focus);
+/**
+ * @brief Before any input_process_*, platform_touch_*, platform_pen_* and platform_files_* call that isn't for the main window:
+ * makes the window's input state current. Go back to 0, the main one, before platform_pump_messages returns.
+ * @return False, and nothing changes, if it isn't open. INVALID_ID is allowed.
+ */
+YAPI b8 platform_window_input_use(u32 index);
+/** @brief The window whose input state is current, 0 for states without one. INVALID_ID if it has closed. */
+YAPI u32 platform_window_input_index(void);
+/** @brief Sends an event to the window whose input state is current: as it is for the main one, else as EVENT_CODE_WINDOW_INPUT. */
+YAPI b8 platform_window_input_event(u16 code, EVENT_CONTEXT data);
 /**
  * @brief The user wants to close a window. Asks the listeners, and closes it unless they object.
  * @return True if it was the main window and the program should end.

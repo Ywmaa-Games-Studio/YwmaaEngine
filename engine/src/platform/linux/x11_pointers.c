@@ -9,6 +9,7 @@
 
 #include "math/ymath.h"
 #include "platform/platform_touch.h"
+#include "platform/platform_window.h"
 
 static X11_POINTER_DEVICE* device_find(X11_POINTERS* pointers, i32 id) {
     for (u32 i = 0; i < pointers->device_count; ++i) {
@@ -191,6 +192,7 @@ void x11_pointers_touch_began(X11_POINTERS* pointers, const X11_POINTER_EVENT* e
         if (pointers->finger_used[i]) continue;
         pointers->finger_used[i] = true;
         pointers->fingers[i] = finger;
+        pointers->finger_windows[i] = platform_window_input_index();
         platform_touch_pressed(i, (i16)floor(event->x), (i16)floor(event->y));
         return;
     }
@@ -206,6 +208,12 @@ void x11_pointers_touch_ended(X11_POINTERS* pointers, u32 finger) {
     if (i == INPUT_MAX_TOUCHES) return;
     pointers->finger_used[i] = false;
     platform_touch_released(i);
+}
+
+void x11_pointers_window_closed(X11_POINTERS* pointers, u32 window) {
+    for (u32 i = 0; i < INPUT_MAX_TOUCHES; ++i) {
+        if (pointers->finger_windows[i] == window) pointers->finger_used[i] = false;
+    }
 }
 //END Fingers
 

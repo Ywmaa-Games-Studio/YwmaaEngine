@@ -1,6 +1,9 @@
 #pragma once
 
+#include "core/event.h"
 #include "defines.h"
+
+struct INPUT_STATE;
 
 typedef struct PLATFORM_SYSTEM_CONFIG {
     /** @brief application_name The name of the application. */
@@ -169,7 +172,7 @@ typedef enum E_PLATFORM_CURSOR {
 } E_PLATFORM_CURSOR;
 
 /**
- * @brief Sets the mouse cursor's shape over the window. Cheap to call every frame: nothing happens
+ * @brief Sets the mouse cursor's shape over the window (the one whose input state is current). Cheap to call every frame: nothing happens
  * while the shape stays the same. Does nothing on Android.
  */
 YAPI void platform_cursor_set(E_PLATFORM_CURSOR cursor);
@@ -219,7 +222,11 @@ YAPI u32 platform_keyboard_inset_get(void);
 
 //START Windows
 // The main window is there from the start; these open more, where the platform can (Linux so far). Only on the main thread.
-// Until the renderers can draw into them they are empty, and mouse and keyboard input in them goes nowhere.
+// Until the renderers can draw into them they are empty.
+//
+// Each has an input state of its own (input.h), with its own mouse position, held keys and keymaps. platform_cursor_set,
+// platform_text_input_*, platform_clipboard_request_text and platform_file_drag_get are about the window whose state is
+// current, too; by default that is the main one. Gamepads, XR and mouse lock belong to the main window.
 
 /** @brief A window. Once it is closed, the functions below return false for it and do nothing. */
 typedef struct PLATFORM_WINDOW {
@@ -232,6 +239,15 @@ typedef struct PLATFORM_WINDOW {
 static inline b8 platform_window_equal(PLATFORM_WINDOW a, PLATFORM_WINDOW b) {
     return a.index == b.index && a.generation == b.generation;
 }
+
+/** @brief What EVENT_CODE_WINDOW_INPUT carries. */
+typedef struct WINDOW_INPUT_EVENT {
+    PLATFORM_WINDOW window;
+    /** @brief What happened, such as EVENT_CODE_KEY_PRESSED. */
+    u16 code;
+    /** @brief As described at that code. Positions are in this window's framebuffer pixels. */
+    EVENT_CONTEXT data;
+} WINDOW_INPUT_EVENT;
 
 typedef struct PLATFORM_WINDOW_CONFIG {
     const char* title;  // UTF-8
@@ -272,6 +288,12 @@ YAPI b8 platform_window_close(PLATFORM_WINDOW window);
 YAPI b8 platform_window_is_open(PLATFORM_WINDOW window);
 /** @brief Asks the system on X11, so rather once per frame than for every widget. */
 YAPI b8 platform_window_info_get(PLATFORM_WINDOW window, PLATFORM_WINDOW_INFO* out_info);
+/**
+ * @brief The window's input, for input_state_set_current. Set 0 when done, for the main window's. The engine updates it, and it
+ * can't be destroyed. Don't keep it: it is gone soon after the window closes.
+ * @return 0 for a closed window.
+ */
+YAPI struct INPUT_STATE* platform_window_input_get(PLATFORM_WINDOW window);
 YAPI b8 platform_window_title_set(PLATFORM_WINDOW window, const char* title);
 /**
  * @brief In UI units, and not below the minimum. EVENT_CODE_WINDOW_RESIZED follows, unless the system refuses.

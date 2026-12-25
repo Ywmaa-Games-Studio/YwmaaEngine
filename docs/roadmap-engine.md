@@ -80,7 +80,7 @@ Planned in [roadmap-assets.md](roadmap-assets.md) (UUIDs, `.import` sidecars, su
 
 ### Windows and system
 
-- Several windows **(G)**: part 1 of 5 done (more windows on Linux, still empty), the rest planned [below](#several-windows)
+- Several windows **(G)**: parts 1 and 3 of 5 done (more windows on Linux, with input, still empty), the rest planned [below](#several-windows)
 - File dialogs, notifications, tray icon **(G)**
 - iOS, consoles, and shop features such as purchases and achievements
 
@@ -88,7 +88,7 @@ Planned in [roadmap-assets.md](roadmap-assets.md) (UUIDs, `.import` sidecars, su
 
 A program opens more windows of the system: tool windows of an editor on a second screen, or a settings window of an app. It is here because it goes through the platform layer, both renderers, input and the UI.
 
-**Today** the platform layer can open more windows on Linux (part 1), but they are empty: each renderer has one surface, the engine one size, and events and input don't say which window they are for.
+**Today** the platform layer can open more windows on Linux (part 1), and each has its own input (part 3), but they are empty: each renderer has one surface, and the engine one size.
 
 **First version:** more windows show only UI, which may contain pictures of the 3D world (`ui_viewport`). One GPU device, one thread, one frame for all windows. Linux first, then Windows, then macOS (needs a Mac). On the web, on phones, in VR and without a window, asking for one fails, and the UI keeps the panel floating inside the main window.
 
@@ -99,11 +99,11 @@ Each part fits about one session and leaves everything working with one window:
    - **From part 1:** the platform fills the window with one color, as Wayland shows none without a picture (`wayland_window_empty_show`). It has to stop once a renderer draws into the window. `platform_get_handle_info` only knows the main window, so it needs a version that takes a window.
    - **Files:** `renderer_types.inl`, `renderer_frontend.c`, `vulkan_swapchain.c`, `vulkan_backend.c`, `webgpu_backend.c`.
    - **Done when:** both windows show UI on Vulkan and WebGPU, also after resizing, minimizing and swapping the renderer while running, without validation errors, and one window costs as much as before.
-3. **Input and events.** Every event names its window; the mouse, touches, focus, text input, cursor shape, clipboard and dropped files belong to one.
-   - **From part 1:** input in the other windows is dropped. Wayland compares surfaces in the enter handlers, and X11 doesn't ask for those events.
-   - **Files:** `event.h`, `input.c`, `platform_linux.c`.
-   - **Done when:** typing and clicking reach only the window they are in, a drag that leaves a window still ends, and a key held while the focus changes isn't stuck.
+3. **Input and events: done.** Each other window has an `INPUT_STATE` of its own, which the engine updates together with the main one. Its events come as `EVENT_CODE_WINDOW_INPUT`, so what listens for the main window's never sees them. The mouse, touches, focus, text input, cursor shape, clipboard answers and dropped files belong to the window whose state is current. How to use it is in [Input.MD](Input.MD#several-windows).
+   - **In a platform layer:** call `platform_window_input_use` with the event's window before any `input_process_*`, and go back to state 0 at the end.
+   - **Not tried on real devices:** fingers and pens in a second window. Tests cover the shared code.
 4. **UI and docking.** A UI for each window, and tabs that move between them.
+   - **From part 3:** make the window's input state current before its UI's frame and before giving it an event. Then what `ui_host_system.c` calls for the cursor, text fields and the clipboard already works for that window. A drag stays with the window where it began, so a tab dragged to another one needs both states.
    - **Files:** `ui_host.{h,c}`, `ui_host_system.c`, `ui_dock.c`.
    - **Done when:** see step 15.7 in [UISystem.md](UISystem.md).
 5. **Windows**, then macOS: part 1 and 3 for `platform_win32.c` and `platform_macos.m`. Their main window already has a handle and sends the new events.

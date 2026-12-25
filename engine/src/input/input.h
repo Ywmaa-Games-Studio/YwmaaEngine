@@ -2,6 +2,7 @@
 
 #include "defines.h"
 #include "math/math_types.h"
+#include "platform/platform.h"
 
 struct KEYMAP;
 struct FRAME_DATA;
@@ -187,17 +188,17 @@ YAPI void input_update(const struct FRAME_DATA* p_frame_data);
 
 /**
  * @brief One independent set of input: held keys, mouse, touches, XR, keymaps, tick. The engine
- * has one, fed by the devices. Make more for input that comes from elsewhere: players on a
+ * has one, fed by the devices, and one for each window besides the main one (platform_window_input_get). Make more for input that comes from elsewhere: players on a
  * server, simulations run in parallel, tests.
  *
  * Every input_* function works on the calling thread's current state, so code that reads input
  * needs no change. Input goes in through input_process_*. States other than the engine's own
- * don't send events; use the functions below or keymaps to read them.
+ * don't send events, and windows' send EVENT_CODE_WINDOW_INPUT; for the others use the functions below or keymaps to read them.
  */
 typedef struct INPUT_STATE INPUT_STATE;
 
 YAPI INPUT_STATE* input_state_create(void);
-/** @brief Does nothing for the engine's own state. Another thread must not have it current. */
+/** @brief Does nothing for the engine's own state and those of windows. Another thread must not have it current. */
 YAPI void input_state_destroy(INPUT_STATE* state);
 /**
  * @brief Makes a state current on this thread. 0 is the engine's own, which is also the default;
@@ -206,6 +207,17 @@ YAPI void input_state_destroy(INPUT_STATE* state);
  */
 YAPI void input_state_set_current(INPUT_STATE* state);
 YAPI INPUT_STATE* input_state_get_current(void);
+
+//START For the platform layer: input of windows other than the main one
+/** @brief The engine's own state. */
+INPUT_STATE* input_state_engine_get(void);
+/** @brief Updated together with the engine's own. Without focus until input_process_focus_gained. */
+INPUT_STATE* input_state_window_create(PLATFORM_WINDOW window);
+/** @brief Freed at the next input_frame_begin, so it may be in use now. 0 is allowed. */
+void input_state_window_close(INPUT_STATE* state);
+/** @brief The window of the current state, also if it has closed. PLATFORM_WINDOW_NONE for the main one and other states. */
+YAPI PLATFORM_WINDOW input_state_window_get(void);
+//END For the platform layer
 
 /** @brief Counts input_update calls. Set it to line up with another machine's ticks. */
 YAPI u64 input_tick_get(void);

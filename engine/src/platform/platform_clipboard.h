@@ -4,6 +4,7 @@
 
 #include "core/event.h"
 #include "defines.h"
+#include "platform/platform_window.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -24,12 +25,12 @@ static inline void clipboard_own_set(const char* text, u32 length) {
     }
 }
 
-// EVENT_CODE_CLIPBOARD_TEXT; text must stay valid until this returns.
+// EVENT_CODE_CLIPBOARD_TEXT, to the window whose input state is current; text must stay valid until this returns.
 static inline void clipboard_deliver(const char* text, u32 length) {
     EVENT_CONTEXT context = {0};
     context.data.u64[0] = (u64)(uintptr_t)text;
     context.data.u32[2] = length;
-    event_fire(EVENT_CODE_CLIPBOARD_TEXT, 0, context);
+    platform_window_input_event(EVENT_CODE_CLIPBOARD_TEXT, context);
 }
 
 static inline void clipboard_deliver_own(void) {

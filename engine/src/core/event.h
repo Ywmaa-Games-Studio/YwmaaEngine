@@ -288,5 +288,14 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_WINDOW_RESIZED = 0x2D,
 
+    /**
+     * @brief Input in a window other than the main one: any event about keys, text, the mouse, touches, pinches, files or the
+     * clipboard. Those codes themselves are only sent for the main window. While it is sent, the window's input state is
+     * current, so input_* functions answer for that window.
+     * Context usage:
+     * const WINDOW_INPUT_EVENT* event = (const WINDOW_INPUT_EVENT*)data.data.u64[0]; valid only during the event (platform.h)
+     */
+    EVENT_CODE_WINDOW_INPUT = 0x2E,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

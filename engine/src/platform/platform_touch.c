@@ -1,10 +1,17 @@
 #include "platform/platform_touch.h"
 
 #include "input/input.h"
+#include "platform/platform_window.h"
 
-// The finger that moves the mouse.
-static u32 mouse_touch_id = INVALID_ID;
+// The finger that moves the mouse, for each window: its id + 1, 0 for none.
+static u64 mouse_touches[PLATFORM_WINDOWS_MAX];
 static b8 mouse_taken = false;  // by a pen
+
+static u64* mouse_touch(void) {
+    const u32 index = platform_window_input_index();
+    static u64 of_closed;
+    return index < PLATFORM_WINDOWS_MAX ? &mouse_touches[index] : &of_closed;
+}
 
 static b8 touch_find(u32 id, INPUT_TOUCH* out_touch) {
     for (u32 i = 0; input_get_touch(i, out_touch); ++i) {
@@ -16,23 +23,24 @@ static b8 touch_find(u32 id, INPUT_TOUCH* out_touch) {
 void platform_touch_pressed(u32 id, i16 x, i16 y) {
     const b8 first = input_get_touch_count() == 0;
     input_process_touch_pressed(id, x, y);
+    if (first) *mouse_touch() = 0;  // one from before, in a window that has closed since
     // A locked mouse belongs to the real one.
     if (!first || mouse_taken || input_mouse_locked()) return;
-    mouse_touch_id = id;
+    *mouse_touch() = (u64)id + 1;
     input_process_mouse_move(x, y);
     input_process_button(BUTTON_LEFT, true);
 }
 
 void platform_touch_moved(u32 id, i16 x, i16 y) {
     input_process_touch_moved(id, x, y);
-    if (id == mouse_touch_id) input_process_mouse_move(x, y);
+    if (*mouse_touch() == (u64)id + 1) input_process_mouse_move(x, y);
 }
 
 void platform_touch_released(u32 id) {
     INPUT_TOUCH touch;
     if (touch_find(id, &touch)) input_process_touch_released(id, touch.x, touch.y);
-    if (id != mouse_touch_id) return;
-    mouse_touch_id = INVALID_ID;
+    if (*mouse_touch() != (u64)id + 1) return;
+    *mouse_touch() = 0;
     input_process_button(BUTTON_LEFT, false);
 }
 
@@ -46,8 +54,8 @@ void platform_touch_cancelled(u32 id) {
 
 void platform_touch_mouse_take(b8 taken) {
     mouse_taken = taken;
-    if (!taken || mouse_touch_id == INVALID_ID) return;
-    mouse_touch_id = INVALID_ID;
+    if (!taken || !*mouse_touch()) return;
+    *mouse_touch() = 0;
     // What the finger pressed wasn't meant.
     input_process_cancelled();
     input_process_button(BUTTON_LEFT, false);

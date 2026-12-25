@@ -40,6 +40,8 @@ b8 x11_input_method_filter(X11_INPUT_METHOD* method, XEvent* event);
 void x11_input_method_type(X11_INPUT_METHOD* method, XKeyEvent* event);
 /** @brief After the events: follows an input method that started or stopped. */
 void x11_input_method_update(X11_INPUT_METHOD* method);
+/** @brief Works for another window from now on. Before the old one is closed. */
+void x11_input_method_window_set(X11_INPUT_METHOD* method, Window window);
 void x11_input_method_window_focus(X11_INPUT_METHOD* method, b8 focused);
 void x11_input_method_set(X11_INPUT_METHOD* method, const PLATFORM_TEXT_INPUT* request);
 void x11_input_method_cancel(X11_INPUT_METHOD* method);

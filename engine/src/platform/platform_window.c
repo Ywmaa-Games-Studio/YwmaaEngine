@@ -1,5 +1,7 @@
 #include "platform_window.h"
 
+#include <stdint.h>
+
 #include "core/event.h"
 #include "core/logger.h"
 #include "platform/xr/platform_xr.h"
@@ -12,6 +14,7 @@ typedef struct WINDOW_SLOT {
     u32 generation;  // of the handle to it, or of the last one
     i32 min_width, min_height;
     PLATFORM_WINDOW_INFO info;
+    INPUT_STATE* input;  // 0 for the main window, which has the engine's own
 } WINDOW_SLOT;
 
 static WINDOW_SLOT slots[PLATFORM_WINDOWS_MAX];
@@ -63,6 +66,8 @@ void platform_windows_stop(void) {
     for (u32 i = 0; i < PLATFORM_WINDOWS_MAX; ++i) {
         if (slots[i].is_open && i > 0) backend->close(i);
         slots[i].is_open = false;
+        input_state_window_close(slots[i].input);
+        slots[i].input = 0;
     }
     backend = 0;
 }
@@ -87,6 +92,27 @@ void platform_window_resized(u32 index, u32 width, u32 height, f32 scale) {
 
 void platform_window_focus_changed(u32 index, b8 has_focus) {
     slots[index].info.has_focus = has_focus;
+}
+
+b8 platform_window_input_use(u32 index) {
+    if (index >= PLATFORM_WINDOWS_MAX || (index > 0 && !slots[index].is_open)) return false;
+    input_state_set_current(slots[index].input);
+    return true;
+}
+
+u32 platform_window_input_index(void) {
+    const PLATFORM_WINDOW window = input_state_window_get();
+    return !window.generation ? 0 : slot_get(window) ? window.index : INVALID_ID;
+}
+
+b8 platform_window_input_event(u16 code, EVENT_CONTEXT data) {
+    const PLATFORM_WINDOW window = input_state_window_get();
+    if (!window.generation) return event_fire(code, 0, data);
+    if (!slot_get(window)) return false;
+    const WINDOW_INPUT_EVENT event = {window, code, data};
+    EVENT_CONTEXT context = {0};
+    context.data.u64[0] = (u64)(uintptr_t)&event;
+    return event_fire(EVENT_CODE_WINDOW_INPUT, 0, context);
 }
 
 b8 platform_window_close_requested(u32 index) {
@@ -135,8 +161,11 @@ E_PLATFORM_ERROR_CODE platform_window_open(const PLATFORM_WINDOW_CONFIG* config,
     });
     slot->min_width = checked.min_width;
     slot->min_height = checked.min_height;
+    slot->input = input_state_window_create(handle_of(index));
     if (!backend->open(index, &checked)) {
         slot->is_open = false;
+        input_state_window_close(slot->input);
+        slot->input = 0;
         return PLATFORM_ERROR_UNKNOWN;
     }
     *out_window = handle_of(index);
@@ -152,6 +181,9 @@ b8 platform_window_close(PLATFORM_WINDOW window) {
     }
     slot->is_open = false;
     backend->close(window.index);
+    // Kept until the next frame: this can be called from one of the window's own input events.
+    input_state_window_close(slot->input);
+    slot->input = 0;
     window_event(EVENT_CODE_WINDOW_CLOSED, window, 0);
     return true;
 }
@@ -167,6 +199,12 @@ b8 platform_window_info_get(PLATFORM_WINDOW window, PLATFORM_WINDOW_INFO* out_in
     if (backend && backend->info_update) backend->info_update(window.index, &slot->info);
     *out_info = slot->info;
     return true;
+}
+
+INPUT_STATE* platform_window_input_get(PLATFORM_WINDOW window) {
+    const WINDOW_SLOT* slot = slot_get(window);
+    if (!slot) return 0;
+    return window.index == 0 ? input_state_engine_get() : slot->input;
 }
 
 b8 platform_window_title_set(PLATFORM_WINDOW window, const char* title) {

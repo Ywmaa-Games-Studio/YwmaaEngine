@@ -3,9 +3,12 @@
 #include <math.h>
 
 #include "platform/platform_touch.h"
+#include "platform/platform_window.h"
 
 static INPUT_PEN_SAMPLE last_sample;
 static b8 has_button;  // the left mouse button is down because of the pen
+static b8 held[2];     // its own buttons
+static PLATFORM_WINDOW pen_window;  // where the last sample was, none for the main one
 
 void platform_pen_sample(const INPUT_PEN_SAMPLE* sample) {
     INPUT_PEN_SAMPLE pen = *sample;
@@ -14,6 +17,7 @@ void platform_pen_sample(const INPUT_PEN_SAMPLE* sample) {
     pen.is_pen = true;
     const b8 was_down = last_sample.is_down;
     last_sample = pen;
+    pen_window = input_state_window_get();
     if (pen.is_down != was_down) platform_touch_mouse_take(pen.is_down);
 
     // Before the mouse, which makes samples of its own otherwise.
@@ -30,7 +34,6 @@ void platform_pen_sample(const INPUT_PEN_SAMPLE* sample) {
 }
 
 void platform_pen_buttons(b8 first, b8 second) {
-    static b8 held[2];
     if (first != held[0]) input_process_button(BUTTON_RIGHT, first);
     if (second != held[1]) input_process_button(BUTTON_MIDDLE, second);
     held[0] = first;
@@ -38,6 +41,13 @@ void platform_pen_buttons(b8 first, b8 second) {
 }
 
 void platform_pen_cancelled(void) {
+    INPUT_STATE* before = input_state_get_current();
+    if (pen_window.generation && !platform_window_input_use(platform_window_is_open(pen_window) ? pen_window.index : INVALID_ID)) {
+        // It has closed, and what was held there with it.
+        if (last_sample.is_down) platform_touch_mouse_take(false);
+        last_sample.is_down = has_button = held[0] = held[1] = false;
+        return;
+    }
     if (last_sample.is_down) {
         // Tells listeners to drop their presses, before the release below.
         input_process_cancelled();
@@ -46,6 +56,7 @@ void platform_pen_cancelled(void) {
         platform_pen_sample(&sample);
     }
     platform_pen_buttons(false, false);
+    input_state_set_current(before);
 }
 
 Vector2 platform_pen_tilt(f32 tilt, f32 direction) {

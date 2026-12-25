@@ -71,6 +71,18 @@ static XIEventMask pointer_mask(const X11_XINPUT* xinput, unsigned char* bits) {
     return (XIEventMask){.deviceid = XIAllMasterDevices, .mask_len = XIMaskLen(xinput->has_gestures ? XI_GesturePinchEnd : XI_TouchEnd), .mask = bits};
 }
 
+static void window_events_select(const X11_XINPUT* xinput, Window window) {
+    unsigned char bits[XIMaskLen(XI_LASTEVENT)] = {0};
+    XISetMask(bits, XI_Enter);
+    XISetMask(bits, XI_DeviceChanged);
+    XIEventMask mask = pointer_mask(xinput, bits);
+    loader_XISelectEvents(xinput->display, window, &mask, 1);
+}
+
+void x11_xinput_window_add(const X11_XINPUT* xinput, Window window) {
+    if (xinput->opcode) window_events_select(xinput, window);
+}
+
 void x11_xinput_start(X11_XINPUT* xinput, Display* display, Window root, Window window) {
     if (!loader_XIQueryVersion || !loader_XISelectEvents || !loader_XIQueryDevice || !loader_XIFreeDeviceInfo || !loader_XIGetClientPointer ||
         !loader_XIGrabDevice || !loader_XIUngrabDevice || !loader_XIAllowTouchEvents || !loader_XQueryExtension ||
@@ -91,11 +103,7 @@ void x11_xinput_start(X11_XINPUT* xinput, Display* display, Window root, Window 
     xinput->window = window;
     xinput->has_gestures = minor >= 4;
 
-    unsigned char bits[XIMaskLen(XI_LASTEVENT)] = {0};
-    XISetMask(bits, XI_Enter);
-    XISetMask(bits, XI_DeviceChanged);
-    XIEventMask mask = pointer_mask(xinput, bits);
-    loader_XISelectEvents(display, window, &mask, 1);
+    window_events_select(xinput, window);
     unsigned char hierarchy_bits[XIMaskLen(XI_HierarchyChanged)] = {0};
     XISetMask(hierarchy_bits, XI_HierarchyChanged);
     XIEventMask hierarchy = {.deviceid = XIAllDevices, .mask_len = sizeof(hierarchy_bits), .mask = hierarchy_bits};
@@ -103,13 +111,13 @@ void x11_xinput_start(X11_XINPUT* xinput, Display* display, Window root, Window 
     devices_update(xinput);
 }
 
-b8 x11_xinput_grab(X11_XINPUT* xinput) {
+b8 x11_xinput_grab(X11_XINPUT* xinput, b8 owner_events) {
     int pointer = 0;
     if (!loader_XIGetClientPointer(xinput->display, None, &pointer)) return false;
     unsigned char bits[XIMaskLen(XI_LASTEVENT)] = {0};
     XIEventMask mask = pointer_mask(xinput, bits);
     mask.deviceid = pointer;
-    if (loader_XIGrabDevice(xinput->display, pointer, xinput->window, CurrentTime, None, XIGrabModeAsync, XIGrabModeAsync, True, &mask) != XIGrabSuccess) return false;
+    if (loader_XIGrabDevice(xinput->display, pointer, xinput->window, CurrentTime, None, XIGrabModeAsync, XIGrabModeAsync, owner_events ? True : False, &mask) != XIGrabSuccess) return false;
     xinput->grabbed = pointer;
     return true;
 }
@@ -135,8 +143,9 @@ static X11_POINTER_EVENT pointer_event(const XIDeviceEvent* from) {
 
 static X11_MOUSE_EVENT device_event(X11_XINPUT* xinput, const XIDeviceEvent* from) {
     X11_POINTERS* pointers = &xinput->pointers;
+    if (!platform_x11_window_input_use(from->event)) return (X11_MOUSE_EVENT){0};  // closed since
     const X11_POINTER_EVENT event = pointer_event(from);
-    X11_MOUSE_EVENT mouse = {.serial = event.serial, .x = (i16)floor(event.x), .y = (i16)floor(event.y)};
+    X11_MOUSE_EVENT mouse = {.window = from->event, .serial = event.serial, .x = (i16)floor(event.x), .y = (i16)floor(event.y)};
     switch (from->evtype) {
         case XI_Motion:
             if (x11_pointers_moved(pointers, &event)) mouse.type = X11_MOUSE_MOVED;
@@ -151,7 +160,7 @@ static X11_MOUSE_EVENT device_event(X11_XINPUT* xinput, const XIDeviceEvent* fro
         // The detail is the finger's id.
         case XI_TouchBegin:
             // Otherwise the server sends it again when the grab ends.
-            if (xinput->grabbed) loader_XIAllowTouchEvents(xinput->display, from->deviceid, (unsigned int)from->detail, xinput->window, XIAcceptTouch);
+            if (xinput->grabbed) loader_XIAllowTouchEvents(xinput->display, from->deviceid, (unsigned int)from->detail, from->event, XIAcceptTouch);
             x11_pointers_touch_began(pointers, &event, (u32)from->detail);
             break;
         case XI_TouchUpdate: x11_pointers_touch_moved(pointers, &event, (u32)from->detail); break;
@@ -172,12 +181,16 @@ X11_MOUSE_EVENT x11_xinput_event(X11_XINPUT* xinput, XEvent* event) {
         case XI_TouchBegin:
         case XI_TouchUpdate:
         case XI_TouchEnd: mouse = device_event(xinput, cookie->data); break;
-        case XI_GesturePinchBegin: x11_pointers_pinch_began(&xinput->pointers); break;
+        case XI_GesturePinchBegin:
+            if (platform_x11_window_input_use(((const XIGesturePinchEvent*)cookie->data)->event)) x11_pointers_pinch_began(&xinput->pointers);
+            break;
         case XI_GesturePinchUpdate: {
             const XIGesturePinchEvent* pinch = cookie->data;
+            if (!platform_x11_window_input_use(pinch->event)) break;
             x11_pointers_pinch_moved(&xinput->pointers, pinch->delta_x, pinch->delta_y, pinch->scale, pinch->delta_angle);
         } break;
         case XI_GesturePinchEnd:
+            if (!platform_x11_window_input_use(((const XIGesturePinchEvent*)cookie->data)->event)) break;
             x11_pointers_pinch_ended(&xinput->pointers, (((const XIGesturePinchEvent*)cookie->data)->flags & XIGesturePinchEventCancelled) != 0);
             break;
         // Another window may have been scrolled since.

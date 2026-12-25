@@ -4,6 +4,7 @@
 #include <core/console.h>
 #include <core/event.h>
 #include <core/logger.h>
+#include <input/input.h>
 #include <platform/platform.h>
 
 static APPLICATION* application = 0;
@@ -40,6 +41,20 @@ static b8 on_window_event(u16 code, void* sender, void* listener, EVENT_CONTEXT 
     return false;
 }
 
+// Nothing is drawn there yet, so the log shows what arrives.
+static b8 on_window_input(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
+    const WINDOW_INPUT_EVENT* event = (const WINDOW_INPUT_EVENT*)context.data.u64[0];
+    const TESTBED_GAME_STATE* state = state_get();
+    if (!state || !platform_window_equal(event->window, state->second_window)) return false;
+    i32 x, y;
+    input_get_mouse_position(&x, &y);
+    if (event->code == EVENT_CODE_KEY_PRESSED) PRINT_INFO("Second window: key %s.", input_keycode_str(event->data.data.u16[0]));
+    if (event->code == EVENT_CODE_BUTTON_PRESSED) PRINT_INFO("Second window: mouse button %u pressed at %d, %d.", event->data.data.u16[0], x, y);
+    if (event->code == EVENT_CODE_BUTTON_RELEASED) PRINT_INFO("Second window: mouse button %u released at %d, %d.", event->data.data.u16[0], x, y);
+    if (event->code == EVENT_CODE_FILES_DROPPED) PRINT_INFO("Second window: %u files dropped.", event->data.data.u32[2]);
+    return false;
+}
+
 void game_windows_toggle(APPLICATION* game_instance) {
     const TESTBED_GAME_STATE* state = (const TESTBED_GAME_STATE*)game_instance->state;
     if (platform_window_is_open(state->second_window)) second_window_close((CONSOLE_COMMAND_CONTEXT){0});
@@ -52,6 +67,7 @@ void game_windows_setup(APPLICATION* game_instance) {
     console_command_register("window_close", 0, second_window_close);
     event_register(EVENT_CODE_WINDOW_CLOSED, 0, on_window_event);
     event_register(EVENT_CODE_WINDOW_RESIZED, 0, on_window_event);
+    event_register(EVENT_CODE_WINDOW_INPUT, 0, on_window_input);
 }
 
 void game_windows_remove(APPLICATION* game_instance) {
@@ -59,4 +75,5 @@ void game_windows_remove(APPLICATION* game_instance) {
     console_command_unregister("window_close");
     event_unregister(EVENT_CODE_WINDOW_CLOSED, 0, on_window_event);
     event_unregister(EVENT_CODE_WINDOW_RESIZED, 0, on_window_event);
+    event_unregister(EVENT_CODE_WINDOW_INPUT, 0, on_window_input);
 }

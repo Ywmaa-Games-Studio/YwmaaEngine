@@ -4,6 +4,8 @@
  *
  * EVENT_CODE_FILES_DRAGGED while they are over it, EVENT_CODE_FILES_DROPPED when they are let go.
  * Android has none, and Windows reports only the drop.
+ *
+ * All of this is about the window whose input state is current (see START Windows in platform.h).
  */
 #pragma once
 
@@ -15,7 +17,7 @@
  */
 YAPI b8 platform_file_drag_get(f32* out_x, f32* out_y);
 
-/** @brief The files dropped last. */
+/** @brief The files dropped last, 0 if that was on another window. */
 YAPI u32 platform_dropped_file_count(void);
 /**
  * @brief A dropped file or folder: its full path, in UTF-8. Valid until the next drop; copy it to

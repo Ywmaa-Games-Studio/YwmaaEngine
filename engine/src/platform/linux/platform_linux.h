@@ -42,7 +42,7 @@ void platform_x11_system_shutdown(void* platform_state);
 b8 platform_x11_pump_messages(void);
 void platform_x11_clipboard_set(void);
 void platform_x11_clipboard_request(void);
-void platform_x11_cursor_apply(void);
+void platform_x11_cursor_apply(u32 index);
 b8 platform_x11_mouse_lock(b8 lock);
 void platform_x11_text_input_set(const PLATFORM_TEXT_INPUT* request);
 void platform_x11_text_input_cancel(void);

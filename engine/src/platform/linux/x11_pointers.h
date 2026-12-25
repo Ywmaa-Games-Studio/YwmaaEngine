@@ -48,6 +48,7 @@ typedef struct X11_POINTERS {
     i16 warp_x, warp_y;
     b8 finger_used[INPUT_MAX_TOUCHES];
     u32 fingers[INPUT_MAX_TOUCHES];  // the server's ids, which only grow
+    u32 finger_windows[INPUT_MAX_TOUCHES];
     f64 pinch_scale;                 // since it began
 } X11_POINTERS;
 
@@ -86,6 +87,8 @@ YAPI b8 x11_pointers_is_pen(const X11_POINTERS* pointers, i32 device);
 YAPI void x11_pointers_touch_began(X11_POINTERS* pointers, const X11_POINTER_EVENT* event, u32 finger);
 YAPI void x11_pointers_touch_moved(X11_POINTERS* pointers, const X11_POINTER_EVENT* event, u32 finger);
 YAPI void x11_pointers_touch_ended(X11_POINTERS* pointers, u32 finger);
+/** @brief The fingers on it won't end. @param window Its index. */
+YAPI void x11_pointers_window_closed(X11_POINTERS* pointers, u32 window);
 
 YAPI void x11_pointers_pinch_began(X11_POINTERS* pointers);
 /** @param scale Since it began. @param degrees Since the last event, clockwise. */

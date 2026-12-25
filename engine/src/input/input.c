@@ -10,6 +10,7 @@
 #include "input/input_stream.h"
 #include "platform/platform_gamepad.h"
 #include "platform/platform_vibration.h"
+#include "platform/platform_window.h"
 
 #include <string.h>
 
@@ -110,6 +111,10 @@ struct INPUT_STATE {
     // Only the engine's own state sends events: listeners such as the UI expect the real devices,
     // and other states may be used from other threads.
     b8 sends_events;
+    // A window's: its events go out as EVENT_CODE_WINDOW_INPUT. None for all others.
+    PLATFORM_WINDOW window;
+    b8 window_closed;  // freed at the next frame
+    INPUT_STATE* next_window;
     // Input is being applied without events or bindings: what was held when a recording began.
     b8 silent;
 
@@ -131,6 +136,8 @@ struct INPUT_STATE {
 
 // The engine's own state, fed by the platform.
 static INPUT_STATE* default_state;
+// Those of the other windows, linked by next_window. Main thread only.
+static INPUT_STATE* window_states;
 // Set by input_state_set_current, for this thread only. 0: the default state.
 static _Thread_local INPUT_STATE* current_state;
 
@@ -149,10 +156,13 @@ static f64 state_time(const INPUT_STATE* state) {
 }
 
 static void state_event_fire(const INPUT_STATE* state, u16 code, EVENT_CONTEXT context) {
-    if (state->sends_events && !state->silent) event_fire(code, 0, context);
+    if (state->silent) return;
+    if (state->sends_events) event_fire(code, 0, context);
+    else if (state->window.generation) platform_window_input_event(code, context);
 }
 
 static b8 check_modifiers(KEYMAP_MODIFIER modifiers);
+static void bindings_run(INPUT_STATE* state, E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type);
 static void keymaps_run(E_KEYS key, b8 pressed);
 
 static b8 key_is_modifier(E_KEYS key) {
@@ -299,6 +309,11 @@ void input_key_repeat_set(f32 delay_seconds, f32 rate_per_second) {
     if (!state_ptr) return;
     state_ptr->repeat_delay = delay_seconds > 0.0f ? delay_seconds : 0.0f;
     state_ptr->repeat_interval = rate_per_second > 0.0f ? 1.0f / rate_per_second : 0.0f;
+    // It is the same keyboard.
+    for (INPUT_STATE* window = window_states; window && state_ptr == default_state; window = window->next_window) {
+        window->repeat_delay = state_ptr->repeat_delay;
+        window->repeat_interval = state_ptr->repeat_interval;
+    }
 }
 
 void input_key_repeats_enable(b8 enabled) {
@@ -477,6 +492,21 @@ static void state_release(INPUT_STATE* state) {
     state->record = (INPUT_WRITER){0};
 }
 
+static void window_states_free(b8 all) {
+    INPUT_STATE** link = &window_states;
+    while (*link) {
+        INPUT_STATE* state = *link;
+        if (!all && !state->window_closed) {
+            link = &state->next_window;
+            continue;
+        }
+        *link = state->next_window;
+        if (current_state == state) current_state = 0;
+        state_release(state);
+        yfree(state);
+    }
+}
+
 b8 input_system_init(u64* memory_requirement, void* state, void* config) {
     *memory_requirement = sizeof(INPUT_STATE);
     if (state == 0) {
@@ -492,6 +522,7 @@ b8 input_system_init(u64* memory_requirement, void* state, void* config) {
 }
 
 void input_system_shutdown(void* state) {
+    window_states_free(true);
     if (default_state) {
         state_release(default_state);
     }
@@ -505,7 +536,7 @@ INPUT_STATE* input_state_create(void) {
 }
 
 void input_state_destroy(INPUT_STATE* state) {
-    if (!state || state == default_state) return;
+    if (!state || state == default_state || state->window.generation) return;
     if (current_state == state) current_state = 0;
     state_release(state);
     yfree(state);
@@ -517,6 +548,37 @@ void input_state_set_current(INPUT_STATE* state) {
 
 INPUT_STATE* input_state_get_current(void) {
     return state_get();
+}
+
+INPUT_STATE* input_state_engine_get(void) {
+    return default_state;
+}
+
+INPUT_STATE* input_state_window_create(PLATFORM_WINDOW window) {
+    INPUT_STATE* state = input_state_create();
+    if (!state) return 0;
+    state->window = window;
+    state->unfocused = true;
+    if (default_state) {
+        state->repeat_delay = default_state->repeat_delay;
+        state->repeat_interval = default_state->repeat_interval;
+        state->repeats_run_keymaps = default_state->repeats_run_keymaps;
+    }
+    state->next_window = window_states;
+    window_states = state;
+    return state;
+}
+
+void input_state_window_close(INPUT_STATE* state) {
+    // The input system may have shut down first, and freed it.
+    for (INPUT_STATE* window = window_states; window; window = window->next_window) {
+        if (window == state) window->window_closed = true;
+    }
+}
+
+PLATFORM_WINDOW input_state_window_get(void) {
+    const INPUT_STATE* state = state_get();
+    return state ? state->window : PLATFORM_WINDOW_NONE;
 }
 
 u64 input_tick_get(void) {
@@ -554,41 +616,13 @@ static void state_commit(INPUT_STATE* state) {
 
 static void record_tick(f32 delta_time);
 
-void input_update(const struct FRAME_DATA* p_frame_data) {
+static void state_update(const struct FRAME_DATA* p_frame_data) {
     INPUT_STATE* state_ptr = state_get();
-    if (!state_ptr) {
-        return;
-    }
 
     // Handle hold bindings.
     for (u32 k = 0; k < KEYS_MAX_KEYS && !state_ptr->keymaps_suspended; ++k) {
         E_KEYS key = (E_KEYS)k;
-        if (input_is_key_pressed(key) && input_was_key_pressed(key)) {
-            u32 map_count = state_ptr->keymap_stack.element_count;
-            KEYMAP* maps = (KEYMAP*)state_ptr->keymap_stack.memory;
-            for (i32 m = map_count - 1; m >= 0; --m) {
-                KEYMAP* map = &maps[m];
-                KEYMAP_BINDING* binding = &map->entries[key].bindings[0];
-                b8 unset = false;
-                while (binding) {
-                    // If an unset is detected, stop processing.
-                    if (binding->type == KEYMAP_BIND_TYPE_UNSET) {
-                        unset = true;
-                        break;
-                    } else if (binding->type == KEYMAP_BIND_TYPE_HOLD) {
-                        if (binding->callback && check_modifiers(binding->modifiers)) {
-                            binding->callback(key, binding->type, binding->modifiers, binding->user_data);
-                        }
-                    }
-
-                    binding = binding->next;
-                }
-                // If an unset is detected or the map is marked to override all, stop processing.
-                if (unset || map->overrides_all) {
-                    break;
-                }
-            }
-        }
+        if (input_is_key_pressed(key) && input_was_key_pressed(key)) bindings_run(state_ptr, key, KEYMAP_BIND_TYPE_HOLD);
     }
 
     // Copy current states to previous states.
@@ -597,18 +631,42 @@ void input_update(const struct FRAME_DATA* p_frame_data) {
     record_tick(p_frame_data ? p_frame_data->delta_time : 0.0f);
 }
 
-// True if holding the key runs a hold binding, following the same rules as input_update.
-static b8 key_has_hold_binding(E_KEYS key) {
-    INPUT_STATE* state_ptr = state_get();
-    KEYMAP* maps = (KEYMAP*)state_ptr->keymap_stack.memory;
-    for (i32 m = (i32)state_ptr->keymap_stack.element_count - 1; m >= 0; --m) {
-        for (KEYMAP_BINDING* binding = maps[m].entries[key].bindings; binding; binding = binding->next) {
-            if (binding->type == KEYMAP_BIND_TYPE_UNSET) return false;
+void input_update(const struct FRAME_DATA* p_frame_data) {
+    INPUT_STATE* state = state_get();
+    if (!state) return;
+    state_update(p_frame_data);
+    if (state != default_state) return;
+    // A binding can open and close windows: those are added in front, and only marked.
+    for (INPUT_STATE* window = window_states; window; window = window->next_window) {
+        if (window->window_closed) continue;
+        input_state_set_current(window);
+        state_update(p_frame_data);
+    }
+    input_state_set_current(0);
+}
+
+// Whether the key has a hold binding that would run. True in out_stop when no keymap below counts. As in stack_bindings_run.
+static b8 stack_has_hold(const STACK* stack, b8 shared_only, E_KEYS key, b8* out_stop) {
+    const KEYMAP* maps = (const KEYMAP*)stack->memory;
+    for (i32 m = (i32)stack->element_count - 1; m >= 0 && !*out_stop; --m) {
+        if (shared_only && !maps[m].in_all_windows) continue;
+        for (const KEYMAP_BINDING* binding = maps[m].entries[key].bindings; binding; binding = binding->next) {
+            if (binding->type == KEYMAP_BIND_TYPE_UNSET) {
+                *out_stop = true;
+                return false;
+            }
             if (binding->type == KEYMAP_BIND_TYPE_HOLD && binding->callback && check_modifiers(binding->modifiers)) return true;
         }
-        if (maps[m].overrides_all) return false;
+        *out_stop = maps[m].overrides_all;
     }
     return false;
+}
+
+static b8 key_has_hold_binding(E_KEYS key) {
+    const INPUT_STATE* state_ptr = state_get();
+    b8 stop = false;
+    if (stack_has_hold(&state_ptr->keymap_stack, false, key, &stop)) return true;
+    return !stop && state_ptr->window.generation && default_state && stack_has_hold(&default_state->keymap_stack, true, key, &stop);
 }
 
 // Changed since the last frame, or a stick or trigger is held. Worn sticks never rest quite at 0.
@@ -627,9 +685,8 @@ void input_actions_held_set(void) {
     if (state_ptr) state_ptr->actions_held_pending = true;
 }
 
-b8 input_needs_frame(void) {
+static b8 state_needs_frame(void) {
     INPUT_STATE* state_ptr = state_get();
-    if (!state_ptr) return false;
     if (state_ptr->xr_current.active || state_ptr->replaying || state_ptr->actions_held || state_ptr->touch_current.count) return true;
     if (state_ptr->mouse_locked && (state_ptr->mouse_motion.x != 0.0f || state_ptr->mouse_motion.y != 0.0f)) return true;
     for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
@@ -647,6 +704,20 @@ b8 input_needs_frame(void) {
         if (state_ptr->keyboard_current.keys[key] && key_has_hold_binding((E_KEYS)key)) return true;
     }
     return false;
+}
+
+b8 input_needs_frame(void) {
+    INPUT_STATE* state = state_get();
+    if (!state) return false;
+    b8 needs_frame = state_needs_frame();
+    if (state != default_state) return needs_frame;
+    for (INPUT_STATE* window = window_states; window && !needs_frame; window = window->next_window) {
+        if (window->window_closed) continue;
+        input_state_set_current(window);
+        needs_frame = state_needs_frame();
+    }
+    input_state_set_current(0);
+    return needs_frame;
 }
 
 void input_process_cancelled(void) {
@@ -763,42 +834,37 @@ void input_process_key(E_KEYS key, b8 pressed) {
     }
 }
 
-// Press and release bindings, top of the keymap stack down.
+// Runs a key's bindings of one type, top of the stack down. True when no keymap below may run.
+static b8 stack_bindings_run(STACK* stack, b8 shared_only, E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type) {
+    for (i32 m = (i32)stack->element_count - 1; m >= 0; --m) {
+        if ((u32)m >= stack->element_count) continue;  // a callback has popped it
+        const KEYMAP* map = (const KEYMAP*)stack->memory + m;
+        if (shared_only && !map->in_all_windows) continue;
+        // Callbacks can push keymaps, which moves them.
+        const b8 overrides_all = map->overrides_all;
+        const KEYMAP_BINDING* binding = map->entries[key].bindings;
+        while (binding) {
+            // If an unset is detected, stop processing.
+            if (binding->type == KEYMAP_BIND_TYPE_UNSET) return true;
+            if (binding->type == type && binding->callback && check_modifiers(binding->modifiers)) {
+                binding->callback(key, binding->type, binding->modifiers, binding->user_data);
+            }
+            binding = binding->next;
+        }
+        if (overrides_all) return true;
+    }
+    return false;
+}
+
+static void bindings_run(INPUT_STATE* state, E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type) {
+    if (stack_bindings_run(&state->keymap_stack, false, key, type)) return;
+    if (state->window.generation && default_state) stack_bindings_run(&default_state->keymap_stack, true, key, type);
+}
+
 static void keymaps_run(E_KEYS key, b8 pressed) {
     INPUT_STATE* state_ptr = state_get();
     if (state_ptr->keymaps_suspended || state_ptr->silent) return;
-    {
-        // Check for key bindings
-        // Iterate keymaps top-down on the stack.
-        u32 map_count = state_ptr->keymap_stack.element_count;
-        KEYMAP* maps = (KEYMAP*)state_ptr->keymap_stack.memory;
-        for (i32 m = map_count - 1; m >= 0; --m) {
-            KEYMAP* map = &maps[m];
-            KEYMAP_BINDING* binding = &map->entries[key].bindings[0];
-            b8 unset = false;
-            while (binding) {
-                // If an unset is detected, stop processing.
-                if (binding->type == KEYMAP_BIND_TYPE_UNSET) {
-                    unset = true;
-                    break;
-                } else if (pressed && binding->type == KEYMAP_BIND_TYPE_PRESS) {
-                    if (binding->callback && check_modifiers(binding->modifiers)) {
-                        binding->callback(key, binding->type, binding->modifiers, binding->user_data);
-                    }
-                } else if (!pressed && binding->type == KEYMAP_BIND_TYPE_RELEASE) {
-                    if (binding->callback && check_modifiers(binding->modifiers)) {
-                        binding->callback(key, binding->type, binding->modifiers, binding->user_data);
-                    }
-                }
-
-                binding = binding->next;
-            }
-            // If an unset is detected or the map is marked to override all, stop processing.
-            if (unset || map->overrides_all) {
-                break;
-            }
-        }
-    }
+    bindings_run(state_ptr, key, pressed ? KEYMAP_BIND_TYPE_PRESS : KEYMAP_BIND_TYPE_RELEASE);
 }
 
 // The oldest makes room: a stroke's end matters more than its start.
@@ -1592,9 +1658,8 @@ void input_replay_stop(void) {
     release_all();
 }
 
-void input_frame_begin(FRAME_DATA* p_frame_data) {
+static void state_frame_begin(FRAME_DATA* p_frame_data) {
     INPUT_STATE* state_ptr = state_get();
-    if (!state_ptr) return;
     if (!state_ptr->replaying) {
         repeat_update();
         return;
@@ -1619,6 +1684,21 @@ void input_frame_begin(FRAME_DATA* p_frame_data) {
         return;
     }
     if (p_frame_data) p_frame_data->delta_time = delta_time;
+}
+
+void input_frame_begin(FRAME_DATA* p_frame_data) {
+    INPUT_STATE* state = state_get();
+    if (!state) return;
+    if (state == default_state) {
+        window_states_free(false);
+        for (INPUT_STATE* window = window_states; window; window = window->next_window) {
+            if (window->window_closed) continue;
+            input_state_set_current(window);
+            state_frame_begin(0);
+        }
+        input_state_set_current(0);
+    }
+    state_frame_begin(p_frame_data);
 }
 //END Record and replay
 

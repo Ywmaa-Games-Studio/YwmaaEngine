@@ -196,13 +196,18 @@ void game_setup_keymaps(APPLICATION* game_instance) {
     keymap_binding_add(&testbed_keymap, KEY_P, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_cam_position);
     keymap_binding_add(&testbed_keymap, KEY_V, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_vsync_toggle);
     keymap_binding_add(&testbed_keymap, KEY_M, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_print_memory_metrics);
-    keymap_binding_add(&testbed_keymap, KEY_N, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_second_window);
 #ifndef YPLATFORM_WEB
     keymap_binding_add(&testbed_keymap, KEY_R, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_renderer_rebuild);
     keymap_binding_add(&testbed_keymap, KEY_B, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_renderer_backend_swap);
 #endif
 
     input_keymap_push(&testbed_keymap);
+
+    // Also closes the second window while that has the focus.
+    KEYMAP windows_keymap = keymap_create();
+    windows_keymap.in_all_windows = true;
+    keymap_binding_add(&windows_keymap, KEY_N, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_second_window);
+    input_keymap_push(&windows_keymap);
 
     // A console-specific KEYMAP. Is not pushed by default.
     TESTBED_GAME_STATE* state = ((TESTBED_GAME_STATE*)game_instance->state);

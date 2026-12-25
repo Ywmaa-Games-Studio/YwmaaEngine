@@ -16,7 +16,7 @@
 
 typedef struct X11_XINPUT {
     Display* display;
-    Window window;
+    Window window;  // the main one
     int opcode;  // 0: no XInput 2, the window gets the older events
     b8 has_gestures;
     int grabbed;  // the master pointer, 0: none
@@ -31,6 +31,7 @@ typedef struct X11_MOUSE_EVENT {
         X11_MOUSE_BUTTON,
         X11_MOUSE_PLACED,  // by a pen: only the cursor's position has changed
     } type;
+    Window window;
     u32 serial;
     i16 x, y;
     u32 button;
@@ -43,15 +44,21 @@ typedef struct X11_MOUSE_EVENT {
  */
 f64 platform_linux_event_time(u32 milliseconds);
 
+/** @brief Makes a window's input state current, in platform_linux.c. False if it isn't one of the program's. */
+b8 platform_x11_window_input_use(Window window);
+
 /** @brief Does nothing without libXi, or with a server that is too old. */
 void x11_xinput_start(X11_XINPUT* xinput, Display* display, Window root, Window window);
+/** @brief For each window but the main one: asks for its events. */
+void x11_xinput_window_add(const X11_XINPUT* xinput, Window window);
 /** @brief For every event that no input method took. */
 X11_MOUSE_EVENT x11_xinput_event(X11_XINPUT* xinput, XEvent* event);
 /**
  * @brief Keeps the pointer's events coming outside of the window, too. Only with an opcode: the server refuses the older
  * way while a button that XInput 2 reported is held. False while another program has the pointer.
+ * @param owner_events Events over the program's other windows still go to them.
  */
-b8 x11_xinput_grab(X11_XINPUT* xinput);
+b8 x11_xinput_grab(X11_XINPUT* xinput, b8 owner_events);
 void x11_xinput_ungrab(X11_XINPUT* xinput);
 
 #endif

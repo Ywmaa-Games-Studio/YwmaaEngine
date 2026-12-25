@@ -167,6 +167,8 @@ for (u32 i = 0; i < platform_dropped_file_count(); ++i) {
 - Windows reports only the drop, not the dragging. Android has no file drops.
 - Drops aren't part of recordings.
 
+- With several windows, all of this is about the window whose input state is current: see [several windows](#several-windows).
+
 The code is [platform_file_drop.h](../engine/src/platform/platform_file_drop.h).
 
 ## Text fields
@@ -262,8 +264,37 @@ input_state_destroy(bot);
 ```
 
 - Which state is current is kept per thread, so simulations can run in parallel. Don't use one state from two threads at once.
-- Only the engine's own state sends events. For others, use the functions above or keymaps.
+- Only the engine's own state and those of windows send events. For others, use the functions above or keymaps.
 - `input_tick_get` counts `input_update` calls. `input_tick_set` lines it up with another machine.
+
+## Several windows
+
+Each window besides the main one has an input state of its own, so games and shortcuts made for the main window don't notice what happens in the others.
+
+```c
+// A listener for EVENT_CODE_WINDOW_INPUT. The window's state is current here.
+const WINDOW_INPUT_EVENT* event = (const WINDOW_INPUT_EVENT*)context.data.u64[0];
+if (event->code == EVENT_CODE_BUTTON_PRESSED && platform_window_equal(event->window, tool_window)) {
+    i32 x, y;
+    input_get_mouse_position(&x, &y);                         // in that window
+}
+
+// Anywhere else:
+input_state_set_current(platform_window_input_get(tool_window));  // 0 once it has closed
+b8 is_pressed = input_is_key_pressed(KEY_SPACE);              // typed into that window
+platform_cursor_set(PLATFORM_CURSOR_HAND);                    // over that window
+input_state_set_current(0);                                   // back to the main window
+```
+
+- **For the current window:** the cursor's shape, text fields, the answer to `platform_clipboard_request_text`, and dropped files.
+- **Shortcuts for the whole program:** set `in_all_windows` on a keymap before pushing it for the main window. It then also works in the others, below the keymaps pushed there. While its callback runs, `input_*` functions are about the window where the key was pressed.
+- **Only the main window** has gamepads, XR and mouse lock. While another window has the focus, `input_has_focus` is false for the main one, and gamepads read as at rest.
+- **When the focus moves,** the old window gets `EVENT_CODE_INPUT_CANCELLED` and everything held there is released. A key that is still down doesn't count as pressed in the new window.
+- **A drag** goes on past the window's edge, and ends in the window where it began.
+- Positions are in each window's own framebuffer pixels, which differ with its display scale.
+- A recording covers one window.
+
+How to open windows is in [platform.h](../engine/src/platform/platform.h), under "Windows".
 
 ## Recording and replay
 

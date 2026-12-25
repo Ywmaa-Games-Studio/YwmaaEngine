@@ -5,6 +5,11 @@
 
 #include <core/event.h>
 #include <core/ymemory.h>
+#include <input/input.h>
+#include <input/keymap.h>
+#include <platform/platform_file_drop.h>
+#include <platform/platform_pen.h>
+#include <platform/platform_touch.h>
 #include <platform/platform_window.h>
 
 //START A window system that only counts
@@ -253,9 +258,290 @@ static u8 test_sizes(void) {
     return true;
 }
 
+//START Input
+static struct {
+    u32 main_events;
+    PLATFORM_WINDOW window;
+    u32 presses, releases, chars, cancels, drops, mouse_moves;
+    b8 right_state;
+    b8 closes;  // the window, from inside its own event
+} heard;
+
+static b8 on_main_input(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
+    heard.main_events++;
+    return false;
+}
+
+static b8 on_window_input(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
+    const WINDOW_INPUT_EVENT* event = (const WINDOW_INPUT_EVENT*)context.data.u64[0];
+    heard.window = event->window;
+    heard.right_state = input_state_get_current() == platform_window_input_get(event->window);
+    if (event->code == EVENT_CODE_KEY_PRESSED || event->code == EVENT_CODE_BUTTON_PRESSED) heard.presses++;
+    if (event->code == EVENT_CODE_KEY_RELEASED || event->code == EVENT_CODE_BUTTON_RELEASED) heard.releases++;
+    if (event->code == EVENT_CODE_KEY_CHAR) heard.chars++;
+    if (event->code == EVENT_CODE_INPUT_CANCELLED) heard.cancels++;
+    if (event->code == EVENT_CODE_MOUSE_MOVED) heard.mouse_moves++;
+    if (event->code == EVENT_CODE_FILES_DROPPED) heard.drops += event->data.data.u32[2];
+    if (heard.closes && event->code == EVENT_CODE_KEY_PRESSED) platform_window_close(event->window);
+    return false;
+}
+
+static void* input_memory;
+
+static void input_windows_begin(PLATFORM_WINDOW* first, PLATFORM_WINDOW* second) {
+    u64 size = 0;
+    yzero_memory(&heard, sizeof(heard));
+    input_system_init(&size, 0, 0);
+    input_memory = yallocate_aligned(size, 16, MEMORY_TAG_ENGINE);
+    input_system_init(&size, input_memory, 0);
+    windows_begin(&fake_backend);
+    static const u16 input_codes[] = {EVENT_CODE_KEY_PRESSED, EVENT_CODE_KEY_RELEASED, EVENT_CODE_KEY_CHAR, EVENT_CODE_BUTTON_PRESSED,
+                                      EVENT_CODE_BUTTON_RELEASED, EVENT_CODE_MOUSE_MOVED, EVENT_CODE_INPUT_CANCELLED, EVENT_CODE_FILES_DROPPED,
+                                      EVENT_CODE_FILES_DRAGGED, EVENT_CODE_TOUCH_PRESSED, EVENT_CODE_TOUCH_RELEASED};
+    for (u32 i = 0; i < sizeof(input_codes) / sizeof(input_codes[0]); ++i) event_register(input_codes[i], 0, on_main_input);
+    event_register(EVENT_CODE_WINDOW_INPUT, 0, on_window_input);
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){0}, first);
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){0}, second);
+}
+
+static void input_windows_end(void) {
+    input_state_set_current(0);
+    windows_end();
+    input_system_shutdown(input_memory);
+    yfree(input_memory);
+}
+
+static u8 test_input_apart(void) {
+    PLATFORM_WINDOW a, b;
+    input_windows_begin(&a, &b);
+    expect_to_be_true(platform_window_input_use(a.index));
+    expect_to_be_false(input_has_focus());
+    input_process_focus_gained();
+    input_process_key(KEY_W, true);
+    input_process_char('w');
+    input_process_mouse_move(30, 40);
+    input_process_button(BUTTON_LEFT, true);
+    expect_should_be(0, heard.main_events);
+    expect_should_be(2, heard.presses);
+    expect_should_be(1, heard.chars);
+    expect_to_be_true(platform_window_equal(heard.window, a));
+    expect_to_be_true(heard.right_state);
+
+    i32 x, y;
+    input_get_mouse_position(&x, &y);
+    expect_should_be(30, x);
+    // Neither the main window nor the other one knows of it.
+    input_state_set_current(0);
+    expect_to_be_true(input_state_get_current() == platform_window_input_get(platform_window_main_get()));
+    expect_to_be_false(input_is_key_pressed(KEY_W));
+    input_get_mouse_position(&x, &y);
+    expect_should_be(0, x);
+    input_state_set_current(platform_window_input_get(b));
+    expect_to_be_false(input_is_key_pressed(KEY_W));
+
+    // All are updated together with the main one.
+    input_state_set_current(platform_window_input_get(a));
+    expect_to_be_true(input_is_key_just_pressed(KEY_W));
+    input_state_set_current(0);
+    input_update(0);
+    input_state_set_current(platform_window_input_get(a));
+    expect_to_be_false(input_is_key_just_pressed(KEY_W));
+    expect_to_be_true(input_is_key_pressed(KEY_W));
+
+    // The focus moves on while both are held.
+    input_process_focus_lost();
+    expect_should_be(1, heard.cancels);
+    expect_should_be(2, heard.releases);
+    expect_to_be_false(input_is_key_pressed(KEY_W));
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+
+    // The main window's own events stay as they are.
+    input_state_set_current(0);
+    const u32 presses = heard.presses;
+    input_process_key(KEY_W, true);
+    expect_should_be(1, heard.main_events);
+    expect_should_be(presses, heard.presses);
+    input_windows_end();
+    return true;
+}
+
+static u8 test_input_closing(void) {
+    PLATFORM_WINDOW a, b;
+    input_windows_begin(&a, &b);
+    // A window that closes from its own key, as with Escape: the state is still in use then.
+    heard.closes = true;
+    platform_window_input_use(a.index);
+    INPUT_STATE* state = input_state_get_current();
+    input_process_key(KEY_ESCAPE, true);
+    input_process_char('x');
+    input_process_key(KEY_ESCAPE, false);
+    expect_to_be_false(platform_window_is_open(a));
+    expect_should_be(0, heard.chars);
+    expect_should_be(0, heard.releases);
+    expect_should_be(0, heard.main_events);
+    expect_should_be(INVALID_ID, platform_window_input_index());
+    expect_to_be_true(platform_window_input_get(a) == 0);
+    expect_to_be_false(platform_window_input_use(a.index));
+    expect_to_be_false(platform_window_input_use(INVALID_ID));
+
+    // A new one in its place starts afresh, before and after the old state is freed.
+    PLATFORM_WINDOW c;
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){0}, &c);
+    expect_should_be(a.index, c.index);
+    expect_to_be_false(platform_window_input_get(c) == state);
+    input_state_set_current(0);
+    input_frame_begin(0);
+    input_state_set_current(platform_window_input_get(c));
+    expect_to_be_false(input_is_key_pressed(KEY_ESCAPE));
+    expect_should_be(c.index, platform_window_input_index());
+
+    // Nobody else may free it.
+    input_state_destroy(platform_window_input_get(c));
+    input_process_mouse_move(5, 6);
+    expect_should_be(1, heard.mouse_moves);
+    input_windows_end();
+    return true;
+}
+
+static u32 shared_runs, main_runs, own_runs, hold_runs;
+static void on_binding(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
+    ++*(u32*)user_data;
+}
+
+static u8 test_input_shortcuts(void) {
+    PLATFORM_WINDOW a, b;
+    input_windows_begin(&a, &b);
+    shared_runs = main_runs = own_runs = hold_runs = 0;
+    KEYMAP main_map = keymap_create(), shared = keymap_create(), modal = keymap_create(), own = keymap_create();
+    keymap_binding_add(&main_map, KEY_W, KEYMAP_BIND_TYPE_PRESS, 0, &main_runs, on_binding);
+    shared.in_all_windows = true;
+    keymap_binding_add(&shared, KEY_S, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_CONTROL_BIT, &shared_runs, on_binding);
+    keymap_binding_add(&shared, KEY_H, KEYMAP_BIND_TYPE_HOLD, 0, &hold_runs, on_binding);
+    modal.overrides_all = true;
+    keymap_binding_add(&own, KEY_S, KEYMAP_BIND_TYPE_UNSET, 0, 0, 0);
+    keymap_binding_add(&own, KEY_X, KEYMAP_BIND_TYPE_PRESS, 0, &own_runs, on_binding);
+    input_keymap_push(&main_map);
+    input_keymap_push(&shared);
+    input_keymap_push(&modal);  // open in the main window only
+
+    platform_window_input_use(a.index);
+    input_process_key(KEY_W, true);
+    expect_should_be(0, main_runs);
+    input_process_key(KEY_S, true);
+    expect_should_be(0, shared_runs);
+    input_process_key(KEY_S, false);
+    input_process_key(KEY_LCONTROL, true);
+    input_process_key(KEY_S, true);
+    expect_should_be(1, shared_runs);
+    input_process_key(KEY_S, false);
+
+    // Held, it needs frames, though nothing arrives.
+    input_process_key(KEY_LCONTROL, false);
+    input_process_key(KEY_H, true);
+    input_state_set_current(0);
+    input_update(0);
+    expect_should_be(0, hold_runs);
+    expect_to_be_true(input_needs_frame());
+    input_update(0);
+    expect_should_be(1, hold_runs);
+    expect_to_be_true(input_state_get_current() == platform_window_input_get(platform_window_main_get()));
+
+    // Its own come first, and nobody else has them.
+    platform_window_input_use(a.index);
+    input_process_key(KEY_H, false);
+    input_keymap_push(&own);
+    input_process_key(KEY_LCONTROL, true);
+    input_process_key(KEY_S, true);
+    expect_should_be(1, shared_runs);
+    input_process_key(KEY_X, true);
+    expect_should_be(1, own_runs);
+    platform_window_input_use(b.index);
+    input_process_key(KEY_X, true);
+    expect_should_be(1, own_runs);
+    // Typing in this window suspends the shared ones, too.
+    input_process_key(KEY_LCONTROL, true);
+    input_keymaps_suspend(true);
+    input_process_key(KEY_S, true);
+    expect_should_be(1, shared_runs);
+
+    // The main window has the modal one on top.
+    input_state_set_current(0);
+    input_process_key(KEY_W, true);
+    expect_should_be(0, main_runs);
+    input_windows_end();
+    keymap_clear(&main_map);
+    keymap_clear(&shared);
+    keymap_clear(&own);
+    return true;
+}
+
+static u8 test_input_pointers(void) {
+    PLATFORM_WINDOW a, b;
+    input_windows_begin(&a, &b);
+    // A finger in each: each is the mouse of its own window.
+    platform_window_input_use(a.index);
+    platform_touch_pressed(1, 10, 10);
+    platform_window_input_use(b.index);
+    platform_touch_pressed(2, 20, 20);
+    expect_to_be_true(input_is_button_pressed(BUTTON_LEFT));
+    platform_window_input_use(a.index);
+    expect_to_be_true(input_is_button_pressed(BUTTON_LEFT));
+    platform_touch_released(1);
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+    platform_window_input_use(b.index);
+    expect_to_be_true(input_is_button_pressed(BUTTON_LEFT));
+    platform_touch_cancelled(2);
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+
+    // A pen that is lost ends its stroke where it was, whatever is current.
+    const INPUT_PEN_SAMPLE down = {.position = {{{5.0f, 5.0f}}}, .pressure = 1.0f, .is_down = true};
+    platform_window_input_use(a.index);
+    platform_pen_sample(&down);
+    input_state_set_current(0);
+    platform_pen_cancelled();
+    expect_to_be_true(platform_window_input_index() == 0);
+    platform_window_input_use(a.index);
+    expect_to_be_false(input_is_button_pressed(BUTTON_LEFT));
+    // And one whose window closed doesn't block the next.
+    platform_pen_sample(&down);
+    platform_window_close(a);
+    input_state_set_current(0);
+    platform_pen_cancelled();
+    expect_to_be_false(platform_touch_mouse_is_taken());
+    expect_should_be(0, heard.main_events);
+    platform_window_input_use(b.index);
+    platform_touch_pressed(3, 1, 1);
+    expect_to_be_true(input_is_button_pressed(BUTTON_LEFT));
+    platform_touch_released(3);
+
+    // Files belong to the window they are dropped on.
+    platform_files_dragged(7.0f, 8.0f);
+    f32 x = 0.0f;
+    expect_to_be_true(platform_file_drag_get(&x, 0));
+    input_state_set_current(0);
+    expect_to_be_false(platform_file_drag_get(0, 0));
+    platform_window_input_use(b.index);
+    platform_files_drop_begin();
+    platform_files_drop_add("/a", 2);
+    platform_files_drop_finish(7.0f, 8.0f);
+    expect_should_be(1, heard.drops);
+    expect_should_be(1, platform_dropped_file_count());
+    input_state_set_current(0);
+    expect_should_be(0, platform_dropped_file_count());
+    expect_should_be(0, heard.main_events);
+    platform_files_drop_begin();
+    input_windows_end();
+    return true;
+}
+//END Input
+
 void window_register_tests(void) {
     test_manager_register_test(test_handles, "Windows: handles go stale when a window closes, also when another takes its place");
     test_manager_register_test(test_failures, "Windows: opening fails at the limit, when the system refuses, and where there can be only one");
     test_manager_register_test(test_closing, "Windows: a close request can be refused, and the main window ends the program");
     test_manager_register_test(test_sizes, "Windows: each has its own size and scale");
+    test_manager_register_test(test_input_apart, "Windows: input reaches only its own window, and is released when the focus moves");
+    test_manager_register_test(test_input_closing, "Windows: one that closes from its own key press leaves nothing behind");
+    test_manager_register_test(test_input_shortcuts, "Windows: keymaps work in all windows only if they say so");
+    test_manager_register_test(test_input_pointers, "Windows: fingers, a pen and dropped files belong to one");
 }

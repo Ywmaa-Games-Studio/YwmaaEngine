@@ -1057,6 +1057,7 @@ void engine_on_event_system_initialized(void) {
     event_register(EVENT_CODE_TOUCH_PRESSED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_TOUCH_MOVED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_TOUCH_RELEASED, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_WINDOW_INPUT, 0, engine_on_input_redraw);
 }
 
 const struct FRAME_DATA* engine_frame_data_get(struct APPLICATION* game_instance) {

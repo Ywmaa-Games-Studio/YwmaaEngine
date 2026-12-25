@@ -213,7 +213,7 @@ Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G
 - Shapes that blend (morph targets), for faces **(G)**. They would run in the skinning shader
 - Characters that share their vertices while in the same pose, and fewer updates for distant ones
 - Pictures that face the camera, and text in the 3D world **(G)**. UI panels in the world exist
-- Terrain, water, grass that bends in the wind
+- Terrain and wind-bent GPU grass: planned as an optional off-by-default plugin in [roadmap-terrain.md](roadmap-terrain.md). Water (oceans, lakes, spline rivers, underwater) is planned in [roadmap-water.md](roadmap-water.md), and pre-fractured destruction in [roadmap-destruction.md](roadmap-destruction.md)
 - Transparent objects that overlap each other in the right order (they are sorted by object today)
 
 **Cameras and post-processing**

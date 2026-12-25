@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [2D renderer](roadmap-2d.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md), [scripting](roadmap-scripting.md), [AI/ML](roadmap-ai.md), [embedded](roadmap-embedded.md), [robotics](roadmap-robotics.md) and [apps](roadmap-apps.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [2D renderer](roadmap-2d.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md), [scripting](roadmap-scripting.md), [terrain](roadmap-terrain.md), [water](roadmap-water.md), [destruction](roadmap-destruction.md), [AI/ML](roadmap-ai.md), [embedded](roadmap-embedded.md), [robotics](roadmap-robotics.md) and [apps](roadmap-apps.md) have. The UI system has its own documents too.
 
 **Suggested order:** [scenes](roadmap-scenes.md) steps 3 to 6 → assets steps 3 and 4 → [editor](roadmap-editor.md) → animation → networking. Physics and audio depend on scenes least, so they can start at any time.
 
@@ -88,6 +88,18 @@ Planned in [roadmap-navigation.md](roadmap-navigation.md) (pure-C `YNAV_WORLD` s
 - Finding paths on grids and on meshes, and avoiding others **(G)**
 - Behavior trees or state machines
 - Neural networks: see AI Training & Inference under [Directions](#directions)
+
+### Terrain (optional plugin)
+
+Planned in [roadmap-terrain.md](roadmap-terrain.md) (off-by-default strict external-ABI plugin under `plugins/terrain/` with zero terrain code in `engine/`, streamed tiled CDLOD heightfields + hole masks, packed `Texture2DArray` splatting with 2-layer mobile/Quest/Web and 4-layer PC PBR/stylized tiers, GPU-instanced foliage/grass/wind, spline roads & decals, Jolt/Recast hooks, procedural noise/erosion + Editor brushes with stylus pressure & `yundo`, and `YTERRAIN_QUERY_API` for separate Water and Destruction plugins).
+
+### Water (optional plugin)
+
+Planned in [roadmap-water.md](roadmap-water.md) (off-by-default strict external-ABI plugin under `plugins/water/` with zero water code in `engine/`, dual-tier Gerstner + PC compute FFT/JONSWAP waves, optional local SWE wake/ripple ring, oceans/lakes/spline rivers, Beer-Lambert absorption, refraction, shoreline/crest foam, underwater caustics & waterline split, Jolt buoyancy/river currents, standalone or cooperating with terrain via `YTERRAIN_QUERY_API`, and publishing `YWATER_QUERY_API`).
+
+### Destruction (optional plugin)
+
+Planned in [roadmap-destruction.md](roadmap-destruction.md) (off-by-default strict external-ABI plugin under `plugins/destruction/` with zero destruction code in `engine/`, pre-fractured hierarchical Voronoi/clustered/splinter/brick `.y_fracture` assets + cook-time Jolt convex hulls, zero-overhead intact fast path, structural connectivity/support graph & radial explosion fields, fixed-pool debris budgeter with PC ↔ mobile/Quest caps + GPU micro-debris/dust, dynamic `YNAV_WORLD` carving, deterministic `ynet` event/bitmask sync, and optional terrain cratering via `YTERRAIN_QUERY_API`).
 
 ### Languages and accessibility
 

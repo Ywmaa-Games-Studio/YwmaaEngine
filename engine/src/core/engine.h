@@ -1,6 +1,7 @@
 #pragma once
 
 #include "defines.h"
+#include "core/ymemory.h"
 #include "systems/ui_host_system.h"
 #include "renderer/renderer_types.inl"
 
@@ -37,6 +38,9 @@ typedef struct APPLICATION_CONFIG {
     RENDER_VIEW_CONFIG* render_views;    
 
     RENDERER_PLUGIN renderer_plugin;
+
+    /** @brief How big the heap starts and how it grows. Has to be set in create_application. All zero is fine. */
+    MEMORY_SYSTEM_CONFIG memory;
 
     /** @brief The size of the frame allocator. */
     u64 frame_allocator_size;

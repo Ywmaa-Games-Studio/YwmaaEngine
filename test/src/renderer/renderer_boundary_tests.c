@@ -38,7 +38,7 @@ static u8 test_ymemory_renderer_usage_accounting(void) {
     void* b = yallocate(512, MEMORY_TAG_VULKAN);
     void* c = yallocate(256, MEMORY_TAG_TEXTURE);
 
-    // HPHA includes small per-allocation header metadata, so usage must increase by at least the requested sizes.
+    // Blocks can be a little bigger than what was asked for, so usage must increase by at least the requested sizes.
     expect_to_be_true(ymemory_get_renderer_usage() >= before_renderer + 1792);
     expect_to_be_true(ymemory_get_tag_usage(MEMORY_TAG_VULKAN) >= before_vk + 512);
 

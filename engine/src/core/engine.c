@@ -103,9 +103,7 @@ b8 engine_create(APPLICATION* game_instance) {
     }
 
     // Memory system must be the first thing to be stood up.
-    MEMORY_SYSTEM_CONFIG memory_system_config = {0};
-    memory_system_config.total_alloc_size = GIBIBYTES(1);
-    if (!memory_system_init(memory_system_config)) {
+    if (!memory_system_init(game_instance->app_config.memory)) {
         PRINT_ERROR("Failed to initialize memory system; shutting down.");
         return false;
     }
@@ -481,6 +479,11 @@ void post_render_shutdown(void) {
     event_unregister(EVENT_CODE_APPLICATION_QUIT, 0, engine_on_event);
 
     engine_state->game_instance->stage = APPLICATION_STAGE_UNINITIALIZED;
+
+    MEMORY_HEAP_STATS heap;
+    ymemory_heap_stats(&heap);
+    PRINT_INFO("[MEMORY] The heap used %.1f MiB at the peak, had %.1f MiB, and grew %u times. APPLICATION_CONFIG.memory sets how it starts.",
+               (f64)heap.used_peak / MEBIBYTES(1), (f64)heap.reserved_peak / MEBIBYTES(1), heap.growth_count);
 
     // Shut down all systems.
     platform_gamepads_shutdown();

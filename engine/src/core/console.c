@@ -128,7 +128,6 @@ static void pending_push(E_LOG_LEVEL level, const char* message) {
 
 void console_flush_pending(void) {
     if (!state_ptr || platform_current_thread_id() != state_ptr->owner_thread_id) return;
-    if (ymemory_allocating_on_this_thread()) return;
     while (true) {
         // One line at a time, delivered outside the lock: a consumer may log too.
         CONSOLE_PENDING_LINE line;
@@ -158,8 +157,8 @@ void console_flush_pending(void) {
 
 void console_write_line(E_LOG_LEVEL level, const char* message) {
     if (!state_ptr) return;
-    // Another thread, or inside the allocator (consumers allocate): deliver later.
-    if (platform_current_thread_id() != state_ptr->owner_thread_id || ymemory_allocating_on_this_thread()) {
+    // Another thread: deliver later.
+    if (platform_current_thread_id() != state_ptr->owner_thread_id) {
         pending_push(level, message);
         return;
     }

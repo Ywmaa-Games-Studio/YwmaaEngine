@@ -866,7 +866,7 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 
 13. **Languages: decided (2026-12-25).** A key as an argument of its own, not `"text###key"`; tables in the engine's core as text files, or as C files for devices without files; short keys that fall back to English; named placeholders; plural rules by hand from CLDR; the program sets one direction; digits set in the language file, Latin ones in the testbed's Arabic; Dear ImGui stays English.
 
-Separate from this work: web builds request 1.5 GB of initial memory, which is likely to fail on many phones. It's worth lowering before promoting web tools.
+Web builds start with 256 MB of memory and grow (since 2026-12-25; it was 1.5 GB, which is likely to fail on many phones).
 
 ## 12. Instructions for Claude Code
 

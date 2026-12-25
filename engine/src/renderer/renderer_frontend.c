@@ -2506,7 +2506,7 @@ b8 renderer_renderbuffer_resize(RENDER_BUFFER* buffer, u64 new_total_size) {
     if (buffer->freelist_memory_requirement > 0) {
         // Resize the freelist first, if used.
         u64 new_memory_requirement = 0;
-        freelist_resize(&buffer->buffer_freelist, &new_memory_requirement, 0, 0, 0);
+        freelist_resize(&buffer->buffer_freelist, &new_memory_requirement, 0, new_total_size, 0);
         void* new_block = yallocate_aligned(new_memory_requirement, 8, MEMORY_TAG_RENDERER);
         void* old_block = 0;
         if (!freelist_resize(&buffer->buffer_freelist, &new_memory_requirement, new_block, new_total_size, &old_block)) {

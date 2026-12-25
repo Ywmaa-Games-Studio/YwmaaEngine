@@ -5,32 +5,19 @@
 #include "core/ymutex.h"
 #include "core/asserts.h"
 #include "platform/platform.h"
-#include "memory/hpha_allocator.h"
+#include "memory/tlsf.h"
 
 // TODO: Custom string lib
 #include <string.h>
 #include <stdio.h>
+#include <stddef.h>
+#include <stdint.h>
 
-#define Y_USE_CUSTOM_MEMORY_ALLOCATOR 1
-
-#if !Y_USE_CUSTOM_MEMORY_ALLOCATOR
-#    if _MSC_VER
-#        include <malloc.h>
-#        define yaligned_alloc _aligned_malloc
-#        define yaligned_free _aligned_free
-#    else
-#        include <stdlib.h>
-#        define yaligned_alloc(size, alignment) aligned_alloc(alignment, size)
-#        define yaligned_free free
-#    endif
-#endif
-
-struct MEMORY_STATS {
-    u64 total_allocated;
-    u64 tagged_allocations[MEMORY_TAG_MAX_TAGS];
-    u64 new_tagged_allocations[MEMORY_TAG_MAX_TAGS];
-    u64 new_tagged_deallocations[MEMORY_TAG_MAX_TAGS];
-};
+// The heap is TLSF in one or more regions. When none has room, it asks the platform for another one, and gives it back
+// once it is empty. With YMEMORY_MALLOC (zig build -Dmalloc) every block comes from malloc instead, so that tools like
+// Valgrind see each of them.
+//
+// Nothing is logged while the lock is held: whoever writes the line may allocate.
 
 static const char* memory_tag_strings[MEMORY_TAG_MAX_TAGS] = {
     "UNKNOWN    ",
@@ -62,177 +49,315 @@ static const char* memory_tag_strings[MEMORY_TAG_MAX_TAGS] = {
     "HASHTABLE  ",
     "UI         "};
 
+// Growing by a quarter each time gets to 64 GiB with far fewer.
+#ifndef MEMORY_MAX_REGIONS
+#define MEMORY_MAX_REGIONS 256
+#endif
+
+typedef struct MEMORY_REGION {
+    u8* start;
+    u64 size;
+    b8 is_from_platform;
+    b8 is_kept;  // the first one stays, also when it is empty
+} MEMORY_REGION;
+
 typedef struct MEMORY_SYSTEM_STATE {
     MEMORY_SYSTEM_CONFIG config;
-    struct MEMORY_STATS stats;
+    MEMORY_HEAP_STATS heap_stats;
     u64 alloc_count;
-    u64 allocator_memory_requirement;
-    HPHA_ALLOCATOR allocator;
-    void* allocator_block;
-    // A mutex for allocations/frees
-    YMUTEX allocation_mutex;
+    u64 tagged_allocations[MEMORY_TAG_MAX_TAGS];
+    u64 new_tagged_allocations[MEMORY_TAG_MAX_TAGS];
+    u64 new_tagged_deallocations[MEMORY_TAG_MAX_TAGS];
+    YMUTEX mutex;
+    MEMORY_REGION regions[MEMORY_MAX_REGIONS];  // by address
+    TLSF_HEAP heap;
 } MEMORY_SYSTEM_STATE;
 
-// Pointer to system state.
-static MEMORY_SYSTEM_STATE* state_ptr;
+static MEMORY_SYSTEM_STATE state;
+static b8 is_running;
 
-b8 memory_system_init(MEMORY_SYSTEM_CONFIG config) {
-#if Y_USE_CUSTOM_MEMORY_ALLOCATOR
-    // The amount needed by the system state.
-    u64 state_memory_requirement = sizeof(MEMORY_SYSTEM_STATE);
+#ifndef YMEMORY_MALLOC
 
-    // Configure HPHA with default percentages
-    HPHA_CONFIG hpha_config = {
-        .small_percentage = HPHA_DEFAULT_SMALL_PCT,
-        .medium_percentage = HPHA_DEFAULT_MEDIUM_PCT,
-        .large_percentage = HPHA_DEFAULT_LARGE_PCT
-    };
-
-    // Calculate HPHA requirements
-    u64 alloc_requirement = 0;
-    if (!hpha_allocator_create(config.total_alloc_size, hpha_config, &alloc_requirement, 0, 0)) {
-        PRINT_ERROR("Failed to calculate HPHA requirements");
-        return false;
+// The first region that starts behind the address.
+static u32 region_after(const void* address) {
+    u32 low = 0, high = state.heap_stats.region_count;
+    while (low < high) {
+        u32 middle = (low + high) / 2;
+        if (state.regions[middle].start <= (const u8*)address) low = middle + 1;
+        else high = middle;
     }
+    return low;
+}
 
-    // Call the platform allocator to get the memory for the whole system, including the state.
-    void* block = platform_allocate(state_memory_requirement + alloc_requirement, true);
-    if (!block) {
-        PRINT_ERROR("Memory system allocation failed and the system cannot continue.");
-        return false;
-    }
+static MEMORY_REGION* region_of(const void* address) {
+    u32 index = region_after(address);
+    if (!index) return 0;
+    MEMORY_REGION* region = &state.regions[index - 1];
+    return (u64)((const u8*)address - region->start) < region->size ? region : 0;
+}
 
-    // The state is in the first part of the massive block of memory.
-    state_ptr = (MEMORY_SYSTEM_STATE*)block;
-    state_ptr->config = config;
-    state_ptr->alloc_count = 0;
-    state_ptr->allocator_memory_requirement = alloc_requirement;
-    platform_zero_memory(&state_ptr->stats, sizeof(state_ptr->stats));
-    // The allocator block is in the same block of memory, but after the state.
-    state_ptr->allocator_block = ((void*)block + state_memory_requirement);
-
-    // Initialize HPHA
-    if (!hpha_allocator_create(config.total_alloc_size, hpha_config, &alloc_requirement, state_ptr->allocator_block, &state_ptr->allocator)) {
-        PRINT_ERROR("Failed to initialize HPHA");
-        platform_free(state_ptr->allocator_block, false);
-        return false;
-    }
-#else
-    state_ptr = yaligned_alloc(sizeof(MEMORY_SYSTEM_STATE), 16);
-    state_ptr->config = config;
-    state_ptr->alloc_count = 0;
-    state_ptr->allocator_memory_requirement = 0;
-#endif
-    // Create allocation mutex
-    if (!ymutex_create(&state_ptr->allocation_mutex)) {
-        PRINT_ERROR("Unable to create allocation mutex!");
-        return false;
-    }
-
-    PRINT_DEBUG("Memory system successfully allocated %llu bytes.", config.total_alloc_size);
+static b8 region_add(void* memory, u64 size, b8 is_from_platform, b8 is_kept) {
+    MEMORY_HEAP_STATS* stats = &state.heap_stats;
+    if (stats->region_count == MEMORY_MAX_REGIONS || !tlsf_add_region(&state.heap, memory, size)) return false;
+    u32 index = region_after(memory);
+    memmove(&state.regions[index + 1], &state.regions[index], sizeof(MEMORY_REGION) * (stats->region_count - index));
+    state.regions[index] = (MEMORY_REGION){.start = memory, .size = size, .is_from_platform = is_from_platform, .is_kept = is_kept};
+    stats->region_count++;
+    stats->reserved += size;
+    if (stats->reserved > stats->reserved_peak) stats->reserved_peak = stats->reserved;
     return true;
 }
 
-void memory_system_shutdown(void* state) {
-    if (state_ptr) {
-        // Destroy allocation mutex
-        ymutex_destroy(&state_ptr->allocation_mutex);
-
-        hpha_allocator_destroy(&state_ptr->allocator);
-        // Free the entire block.
-        platform_free(state_ptr, state_ptr->allocator_memory_requirement + sizeof(MEMORY_SYSTEM_STATE));
-    }
-    state_ptr = 0;
+static void region_release(MEMORY_REGION* region) {
+    MEMORY_REGION released = *region;
+    MEMORY_HEAP_STATS* stats = &state.heap_stats;
+    if (!tlsf_remove_region(&state.heap, released.start)) return;
+    u32 index = (u32)(region - state.regions);
+    stats->region_count--;
+    stats->reserved -= released.size;
+    memmove(region, region + 1, sizeof(MEMORY_REGION) * (stats->region_count - index));
+    platform_free(released.start, false);
 }
 
+static b8 grow(u64 size, u64 alignment) {
+    u64 needed = tlsf_region_size_for(size, alignment);
+    if (!needed) return false;
+    u64 reserved = state.heap_stats.reserved;
+    u64 wanted = state.config.growth_size > reserved / 4 ? state.config.growth_size : reserved / 4;
+    if (wanted < needed) wanted = needed;
+    if (state.config.max_size) {
+        u64 left = state.config.max_size > reserved ? state.config.max_size - reserved : 0;
+        if (needed > left) return false;
+        if (wanted > left) wanted = left;
+    }
+    void* memory = platform_allocate(wanted, false);
+    if (!memory && wanted > needed) {
+        wanted = needed;
+        memory = platform_allocate(wanted, false);
+    }
+    if (!memory) return false;
+    if (!region_add(memory, wanted, true, false)) {
+        platform_free(memory, false);
+        return false;
+    }
+    state.heap_stats.growth_count++;
+    return true;
+}
 
-// Set while this thread holds allocation_mutex inside the allocator.
-static _Thread_local b8 g_allocating = false;
+static void* heap_allocate(u64 size, u64 alignment, u8 tag, u64* out_size) {
+    void* block = tlsf_allocate(&state.heap, size, alignment, tag);
+    if (!block && grow(size, alignment)) block = tlsf_allocate(&state.heap, size, alignment, tag);
+    if (block) *out_size = tlsf_block_size(block);
+    return block;
+}
 
-b8 ymemory_allocating_on_this_thread(void) {
-    return g_allocating;
+static b8 heap_resize(void* block, u64 size, u64* out_old_size, u64* out_new_size) {
+    if (!region_of(block)) return false;
+    *out_old_size = tlsf_block_size(block);
+    if (!tlsf_resize_in_place(&state.heap, block, size)) return false;
+    *out_new_size = tlsf_block_size(block);
+    return true;
+}
+
+// One empty region of the usual size is kept, so that a block that comes and goes doesn't ask the platform each time.
+static void region_emptied(MEMORY_REGION* region) {
+    if (region->is_kept) return;
+    b8 is_usual = region->size <= state.config.growth_size || region->size <= state.heap_stats.reserved / 4;
+    for (u32 i = 0; i < state.heap_stats.region_count && is_usual; ++i) {
+        MEMORY_REGION* other = &state.regions[i];
+        if (other != region && !other->is_kept && tlsf_region_is_empty(other->start)) is_usual = false;
+    }
+    if (!is_usual) region_release(region);
+}
+
+typedef enum HEAP_FREE { HEAP_FREE_OK, HEAP_FREE_NOT_OURS, HEAP_FREE_TWICE } HEAP_FREE;
+
+static HEAP_FREE heap_free(void* block, u64* out_size, u8* out_tag) {
+    MEMORY_REGION* region = region_of(block);
+    if (!region) return HEAP_FREE_NOT_OURS;
+    TLSF_FREE_RESULT result;
+    if (!tlsf_free(&state.heap, block, &result)) return HEAP_FREE_TWICE;
+    *out_size = result.size;
+    *out_tag = result.tag;
+    if (result.empty_region) region_emptied(region);
+    return HEAP_FREE_OK;
+}
+
+static b8 heap_block_info(void* block, u64* out_size, u8* out_tag) {
+    if (!region_of(block)) return false;
+    *out_size = tlsf_block_size(block);
+    *out_tag = tlsf_block_tag(block);
+    return true;
+}
+
+static b8 heap_start(void) {
+    tlsf_create(&state.heap);
+    b8 is_own = !state.config.block;
+    void* memory = is_own ? platform_allocate(state.config.initial_size, false) : state.config.block;
+    if (!memory) return false;
+    if (region_add(memory, state.config.initial_size, is_own, true)) return true;
+    if (is_own) platform_free(memory, false);
+    return false;
+}
+
+static void heap_stop(void) {
+    for (u32 i = 0; i < state.heap_stats.region_count; ++i) {
+        if (state.regions[i].is_from_platform) platform_free(state.regions[i].start, false);
+    }
+}
+
+#else  // YMEMORY_MALLOC
+
+typedef struct MALLOC_HEADER {
+    void* start;
+    u64 size;
+    u64 tag;
+    u64 mark;  // is_ours or was freed
+} MALLOC_HEADER;
+
+#define MALLOC_MARK 0x59574D4141ULL
+
+static void* heap_allocate(u64 size, u64 alignment, u8 tag, u64* out_size) {
+    if (alignment < 16) alignment = 16;
+    void* start = platform_allocate(size + sizeof(MALLOC_HEADER) + alignment, false);
+    if (!start) return 0;
+    uintptr_t block = ((uintptr_t)start + sizeof(MALLOC_HEADER) + (uintptr_t)alignment - 1) & ~((uintptr_t)alignment - 1);
+    ((MALLOC_HEADER*)block)[-1] = (MALLOC_HEADER){.start = start, .size = size, .tag = tag, .mark = MALLOC_MARK};
+    *out_size = size;
+    return (void*)block;
+}
+
+static b8 heap_resize(void* block, u64 size, u64* out_old_size, u64* out_new_size) {
+    return false;  // always moves, so that nobody relies on staying
+}
+
+typedef enum HEAP_FREE { HEAP_FREE_OK, HEAP_FREE_NOT_OURS, HEAP_FREE_TWICE } HEAP_FREE;
+
+static HEAP_FREE heap_free(void* block, u64* out_size, u8* out_tag) {
+    MALLOC_HEADER* header = (MALLOC_HEADER*)block - 1;
+    if (header->mark != MALLOC_MARK) return HEAP_FREE_NOT_OURS;
+    *out_size = header->size;
+    *out_tag = (u8)header->tag;
+    header->mark = 0;
+    platform_free(header->start, false);
+    return HEAP_FREE_OK;
+}
+
+static b8 heap_block_info(void* block, u64* out_size, u8* out_tag) {
+    MALLOC_HEADER* header = (MALLOC_HEADER*)block - 1;
+    *out_size = header->size;
+    *out_tag = (u8)header->tag;
+    return header->mark == MALLOC_MARK;
+}
+
+static b8 heap_start(void) {
+    return true;
+}
+
+static void heap_stop(void) {
+}
+
+#endif
+
+b8 memory_system_init(MEMORY_SYSTEM_CONFIG config) {
+    if (is_running) {
+        PRINT_ERROR("memory_system_init called more than once.");
+        return false;
+    }
+    if (config.block && !config.initial_size) {
+        PRINT_ERROR("memory_system_init needs the size of the block in initial_size.");
+        return false;
+    }
+    if (!config.initial_size) config.initial_size = MEMORY_DEFAULT_INITIAL_SIZE;
+    if (config.block && !config.max_size) config.max_size = config.initial_size;
+    if (config.max_size && config.initial_size > config.max_size) config.initial_size = config.max_size;
+    if (!config.growth_size) config.growth_size = MEMORY_DEFAULT_GROWTH_SIZE;
+    memset(&state, 0, sizeof(state));
+    state.config = config;
+    if (!ymutex_create(&state.mutex)) {
+        PRINT_ERROR("Unable to create allocation mutex!");
+        return false;
+    }
+    if (!heap_start()) {
+        PRINT_ERROR("Memory system allocation failed and the system cannot continue.");
+        ymutex_destroy(&state.mutex);
+        return false;
+    }
+    is_running = true;
+    PRINT_DEBUG("Memory system starts with %llu bytes.", config.initial_size);
+    return true;
+}
+
+void memory_system_shutdown(void* unused) {
+    if (!is_running) return;
+    is_running = false;
+    ymutex_destroy(&state.mutex);
+    heap_stop();
+}
+
+static b8 lock(void) {
+    if (ymutex_lock(&state.mutex)) return true;
+    PRINT_ERROR("Error obtaining the lock of the memory system.");
+    return false;
+}
+
+// These two only with the lock.
+static void count_allocated(u64 size, u8 tag) {
+    state.tagged_allocations[tag] += size;
+    state.new_tagged_allocations[tag] += size;
+    state.alloc_count++;
+}
+
+static void count_freed(u64 size, u8 tag) {
+    state.tagged_allocations[tag] -= size;
+    state.new_tagged_deallocations[tag] += size;
+    state.alloc_count--;
+}
+
+static void count_used(u64 more, u64 less) {
+    MEMORY_HEAP_STATS* stats = &state.heap_stats;
+    stats->used += more - less;
+    if (stats->used > stats->used_peak) stats->used_peak = stats->used;
 }
 
 void* yallocate(u64 size, E_MEMORY_TAG tag) {
     return yallocate_aligned(size, 1, tag);
 }
 
-void* yallocate_aligned(u64 size, u16 alignment, E_MEMORY_TAG tag) {
+// Not cleared.
+static void* allocate(u64 size, u16 alignment, E_MEMORY_TAG tag) {
     YASSERT_MSG(size, "yallocate_aligned requires a nonzero size.");
+    YASSERT_MSG(alignment && !(alignment & (alignment - 1)), "The alignment has to be a power of two.");
+    YASSERT_MSG((u32)tag < MEMORY_TAG_MAX_TAGS, "Unknown memory tag.");
     if (tag == MEMORY_TAG_UNKNOWN) {
         PRINT_WARNING("yallocate_aligned called using MEMORY_TAG_UNKNOWN. Re-class this allocation.");
     }
-    
-    if (!state_ptr) {
-        // If the system is not up yet, warn about it but give memory for now.
-        /* PRINT_TRACE("Warning: yallocate_aligned called before the memory system is initialized."); */
-        // TODO: Memory alignment
-        void* block = platform_allocate(size, false);
-        return block;
+    if (!is_running) {
+        // Before the system is up, and only as aligned as the platform's memory is.
+        return platform_allocate(size, false);
     }
-    
-    // Make sure multithreaded requests don't trample each other.
-    if (!ymutex_lock(&state_ptr->allocation_mutex)) {
-        PRINT_ERROR("Error obtaining mutex lock during allocation.");
-        return 0;
+    if (!lock()) return 0;
+    u64 block_size = 0;
+    void* block = heap_allocate(size, alignment, (u8)tag, &block_size);
+    u32 failed = 0;
+    if (block) {
+        count_allocated(block_size, (u8)tag);
+        count_used(block_size, 0);
+    } else {
+        failed = ++state.heap_stats.failed_count;
     }
-    
-#if Y_USE_CUSTOM_MEMORY_ALLOCATOR
-    u64 allocated_size = 0; 
-    g_allocating = true;
-    void* block = hpha_allocate(&state_ptr->allocator, size, alignment, tag, &allocated_size);
-    g_allocating = false;
-    ymutex_unlock(&state_ptr->allocation_mutex);
-    // Track stats
-    yallocate_report(allocated_size, tag);
-#else
-    void* block = yaligned_alloc(size, alignment);
-#endif
-    // Use HPHA for allocation
-    if (!block) {
-        PRINT_ERROR("Allocation failed for size %llu", size);
-        return 0;
+    ymutex_unlock(&state.mutex);
+    // The 1st, 2nd, 4th, 8th... time: it may be asked for again every frame.
+    if (failed && !(failed & (failed - 1))) {
+        PRINT_ERROR("No memory for %llu bytes (tag %u, %u times so far).", size, (u32)tag, failed);
     }
-    
-    platform_zero_memory(block, size);
     return block;
 }
 
-void yfree_report(u64 size, E_MEMORY_TAG tag) {
-    // Make sure multithreaded requests don't trample each other.
-    if (!ymutex_lock(&state_ptr->allocation_mutex)) {
-        PRINT_ERROR("Error obtaining mutex lock during allocation reporting.");
-        return;
-    }
-    state_ptr->stats.total_allocated -= size;
-    state_ptr->stats.tagged_allocations[tag] -= size;
-    state_ptr->stats.new_tagged_deallocations[tag] += size;
-    state_ptr->alloc_count--;
-    ymutex_unlock(&state_ptr->allocation_mutex);
-}
-
-b8 ymemory_get_size(void* block, u64* out_size, u8* out_tag) {
-#if Y_USE_CUSTOM_MEMORY_ALLOCATOR
-    b8 result = hpha_get_size(&state_ptr->allocator, block, out_size, out_tag);
-#else
-    *out_size = 0;
-    *out_alignment = 1;
-    b8 result = true;
-#endif
-    return result;
-}
-
-void yallocate_report(u64 size, E_MEMORY_TAG tag) {
-    // Make sure multithreaded requests don't trample each other.
-    if (!ymutex_lock(&state_ptr->allocation_mutex)) {
-        PRINT_ERROR("Error obtaining mutex lock during allocation reporting.");
-        return;
-    }
-    state_ptr->stats.total_allocated += size;
-    state_ptr->stats.tagged_allocations[tag] += size;
-    state_ptr->stats.new_tagged_allocations[tag] += size;
-    state_ptr->alloc_count++;
-    ymutex_unlock(&state_ptr->allocation_mutex);
+void* yallocate_aligned(u64 size, u16 alignment, E_MEMORY_TAG tag) {
+    void* block = allocate(size, alignment, tag);
+    if (block) platform_zero_memory(block, size);
+    return block;
 }
 
 void* yreallocate(void* block, u64 old_size, u64 new_size, E_MEMORY_TAG tag) {
@@ -240,12 +365,62 @@ void* yreallocate(void* block, u64 old_size, u64 new_size, E_MEMORY_TAG tag) {
 }
 
 void* yreallocate_aligned(void* block, u64 old_size, u64 new_size, u16 alignment, E_MEMORY_TAG tag) {
-    void* new_block = yallocate_aligned(new_size, alignment, tag);
-    if (block && new_block) {
-        ycopy_memory(new_block, block, old_size);
+    if (!block) return yallocate_aligned(new_size, alignment, tag);
+    YASSERT_MSG(new_size, "yreallocate_aligned requires a nonzero size.");
+    void* new_block = 0;
+    if (is_running && !((uintptr_t)block & (alignment - 1)) && lock()) {
+        u64 old_block_size, new_block_size;
+        u8 old_tag;
+        if (heap_block_info(block, &old_block_size, &old_tag) && old_tag == (u8)tag && heap_resize(block, new_size, &old_block_size, &new_block_size)) {
+            new_block = block;
+            state.tagged_allocations[tag] += new_block_size - old_block_size;
+            count_used(new_block_size, old_block_size);
+        }
+        ymutex_unlock(&state.mutex);
+    }
+    if (!new_block) {
+        new_block = allocate(new_size, alignment, tag);
+        if (!new_block) return 0;
+        ycopy_memory(new_block, block, old_size < new_size ? old_size : new_size);
         yfree(block);
     }
+    if (new_size > old_size) platform_zero_memory((u8*)new_block + old_size, new_size - old_size);
     return new_block;
+}
+
+void yfree(void* block) {
+    if (!block) return;
+    if (!is_running) {
+        platform_free(block, false);
+        return;
+    }
+    if (!lock()) return;
+    u64 size = 0;
+    u8 tag = 0;
+    HEAP_FREE result = heap_free(block, &size, &tag);
+    if (result == HEAP_FREE_OK) {
+        count_freed(size, tag);
+        count_used(0, size);
+    }
+    ymutex_unlock(&state.mutex);
+    if (result == HEAP_FREE_TWICE) {
+        PRINT_ERROR("yfree: the block at %p is free already.", block);
+    } else if (result == HEAP_FREE_NOT_OURS) {
+        // From before the system was up.
+        platform_free(block, false);
+    }
+}
+
+void yallocate_report(u64 size, E_MEMORY_TAG tag) {
+    if (!is_running || !lock()) return;
+    count_allocated(size, (u8)tag);
+    ymutex_unlock(&state.mutex);
+}
+
+void yfree_report(u64 size, E_MEMORY_TAG tag) {
+    if (!is_running || !lock()) return;
+    count_freed(size, (u8)tag);
+    ymutex_unlock(&state.mutex);
 }
 
 void yreallocate_report(u64 old_size, u64 new_size, E_MEMORY_TAG tag) {
@@ -253,44 +428,38 @@ void yreallocate_report(u64 old_size, u64 new_size, E_MEMORY_TAG tag) {
     yallocate_report(new_size, tag);
 }
 
+b8 ymemory_get_size(void* block, u64* out_size, u8* out_tag) {
+    if (!block || !is_running || !lock()) return false;
+    u64 size = 0;
+    u8 tag = 0;
+    b8 result = heap_block_info(block, &size, &tag);
+    ymutex_unlock(&state.mutex);
+    if (out_size) *out_size = size;
+    if (out_tag) *out_tag = tag;
+    return result;
+}
 
-void yfree(void* block) {
-    if (state_ptr) {
-        // Make sure multithreaded requests don't trample each other.
-        if (!ymutex_lock(&state_ptr->allocation_mutex)) {
-            PRINT_ERROR("Unable to obtain mutex lock for free operation. Heap corruption is likely.");
-            return;
-        }
-#if Y_USE_CUSTOM_MEMORY_ALLOCATOR
-        // Track stats
-        u64 size;
-        u8 tag;
-        // Use HPHA for freeing
-        g_allocating = true;
-        b8 result = hpha_free(&state_ptr->allocator, block, &size, &tag);
-        g_allocating = false;
-        ymutex_unlock(&state_ptr->allocation_mutex);
-        if (!result) {
-            PRINT_ERROR("Failed to free memory block in custom allocator %p", block);
-        }
-        yfree_report(size, tag);
-#else
-        yfree(block);
-        b8 result = true;
-#endif
+void ymemory_heap_stats(MEMORY_HEAP_STATS* out_stats) {
+    *out_stats = (MEMORY_HEAP_STATS){0};
+    if (!is_running || !lock()) return;
+    *out_stats = state.heap_stats;
+    ymutex_unlock(&state.mutex);
+}
 
-        // If the free failed, it's possible this is because the allocation was made
-        // before this system was started up. Since this absolutely should be an exception
-        // to the rule, try freeing it on the platform level. If this fails, some other
-        // brand of skulduggery is afoot, and we have bigger problems on our hands.
-        if (!result) {
-            // TODO: Memory alignment
-            platform_free(block, false);
-        }
-    } else {
-        // TODO: Memory alignment
-        platform_free(block, false);
+b8 ymemory_check(void) {
+    if (!is_running || !lock()) return false;
+    b8 result = true;
+#ifndef YMEMORY_MALLOC
+    u64 used = 0;
+    for (u32 i = 0; i < state.heap_stats.region_count && result; ++i) {
+        TLSF_REGION_STATS region;
+        result = tlsf_check_region(&state.heap, state.regions[i].start, &region);
+        if (result) used += region.used;
     }
+    result = result && used == state.heap_stats.used;
+#endif
+    ymutex_unlock(&state.mutex);
+    return result;
 }
 
 void* yzero_memory(void* block, u64 size) {
@@ -305,7 +474,7 @@ void* yset_memory(void* dest, i32 value, u64 size) {
     return platform_set_memory(dest, value, size);
 }
 
-const char* get_unit_for_size(u64 size_bytes, f64* out_amount) {
+static const char* get_unit_for_size(u64 size_bytes, f64* out_amount) {
     if (size_bytes >= GIBIBYTES(1)) {
         *out_amount = (f64)size_bytes / (GIBIBYTES(1));
         return "GiB";
@@ -322,130 +491,45 @@ const char* get_unit_for_size(u64 size_bytes, f64* out_amount) {
 }
 
 char* get_memory_usage_str(void) {
+    if (!is_running) return string_duplicate("");
     char buffer[8000] = "System memory use (tagged):\n";
     u64 offset = strlen(buffer);
     for (u32 i = 0; i < MEMORY_TAG_MAX_TAGS; ++i) {
-        f64 amounts[3] = {1.0f, 1.0f, 1.0f};
+        f64 amounts[3];
         const char* units[3] = {
-            get_unit_for_size(state_ptr->stats.tagged_allocations[i], &amounts[0]),
-            get_unit_for_size(state_ptr->stats.new_tagged_allocations[i], &amounts[1]),
-            get_unit_for_size(state_ptr->stats.new_tagged_deallocations[i], &amounts[2])};
-
-        i32 length = snprintf(buffer + offset, 8000, "  %s: %-7.2f %-3s [+ %-7.2f %-3s | - %-7.2f%-3s]\n",
-                              memory_tag_strings[i],
-                              amounts[0], units[0], amounts[1], units[1], amounts[2], units[2]);
-        offset += length;
+            get_unit_for_size(state.tagged_allocations[i], &amounts[0]),
+            get_unit_for_size(state.new_tagged_allocations[i], &amounts[1]),
+            get_unit_for_size(state.new_tagged_deallocations[i], &amounts[2])};
+        offset += snprintf(buffer + offset, sizeof(buffer) - offset, "  %s: %-7.2f %-3s [+ %-7.2f %-3s | - %-7.2f%-3s]\n",
+                           memory_tag_strings[i],
+                           amounts[0], units[0], amounts[1], units[1], amounts[2], units[2]);
     }
-    yzero_memory(&state_ptr->stats.new_tagged_allocations, sizeof(state_ptr->stats.new_tagged_allocations));
-    yzero_memory(&state_ptr->stats.new_tagged_deallocations, sizeof(state_ptr->stats.new_tagged_deallocations));
-    {
-// Compute total usage.
-#if Y_USE_CUSTOM_MEMORY_ALLOCATOR
-        // Add HPHA usage report
-        u64 small_free, medium_free, large_free;
-        hpha_allocator_free_space(&state_ptr->allocator, &small_free, &medium_free, &large_free);
-        
-        u64 small_total, medium_total, large_total;
-        hpha_allocator_total_space(&state_ptr->allocator, &small_total, &medium_total, &large_total);
-        u64 small_used_space = small_total - small_free;
-        u64 medium_used_space = medium_total - medium_free;
-        u64 large_used_space = large_total - large_free;
+    yzero_memory(state.new_tagged_allocations, sizeof(state.new_tagged_allocations));
+    yzero_memory(state.new_tagged_deallocations, sizeof(state.new_tagged_deallocations));
 
-
-        u64 total_space = small_total + medium_total + large_total;
-        u64 free_space = small_free + medium_free + large_free;
-        u64 used_space = total_space - free_space;
-
-
-#else
-        u64 small_free, medium_free, large_free;
-        u64 small_total, medium_total, large_total;
-
-        small_free = 0;
-        medium_free = 0;
-        large_free = 0;
-        small_total = 0;
-        medium_total = 0;
-        large_total = 0;
-        u64 total_space = 0;
-        // u64 free_space = 0;
-        u64 used_space = 0;
-#endif
-
-        f64 used_amount = 1.0f;
-        const char* used_unit = get_unit_for_size(used_space, &used_amount);
-
-        f64 total_amount = 1.0f;
-        const char* total_unit = get_unit_for_size(total_space, &total_amount);
-
-        f64 percent_used = (f64)(used_space) / (f64)total_space * 100;
-
-        i32 length = snprintf(buffer + offset, 8000, "Total memory usage: %.2f %s of %.2f %s (%.2f%%)\n", used_amount, used_unit, total_amount, total_unit, percent_used);
-        offset += length;
-
-        f64 small_used_amount = 1.0f;
-        const char* small_used_unit = get_unit_for_size(small_used_space, &small_used_amount);
-
-        f64 small_total_amount = 1.0f;
-        const char* small_total_unit = get_unit_for_size(small_total, &small_total_amount);
-
-        f64 small_percent_used = (f64)(small_used_space) / (f64)small_total * 100;
-
-        i32 small_length = snprintf(buffer + offset, 8000, "Small Pool Total memory usage: %.2f %s of %.2f %s (%.2f%%)\n", small_used_amount, small_used_unit, small_total_amount, small_total_unit, small_percent_used);
-        offset += small_length;
-
-        f64 medium_used_amount = 1.0f;
-        const char* medium_used_unit = get_unit_for_size(medium_used_space, &medium_used_amount);
-
-        f64 medium_total_amount = 1.0f;
-        const char* medium_total_unit = get_unit_for_size(medium_total, &medium_total_amount);
-
-        f64 medium_percent_used = (f64)(medium_used_space) / (f64)medium_total * 100;
-
-        i32 medium_length = snprintf(buffer + offset, 8000, "Medium Pool Total memory usage: %.2f %s of %.2f %s (%.2f%%)\n", medium_used_amount, medium_used_unit, medium_total_amount, medium_total_unit, medium_percent_used);
-        offset += medium_length;
-
-        f64 large_used_amount = 1.0f;
-        const char* large_used_unit = get_unit_for_size(large_used_space, &large_used_amount);
-
-        f64 large_total_amount = 1.0f;
-        const char* large_total_unit = get_unit_for_size(large_total, &large_total_amount);
-
-        f64 large_percent_used = (f64)(large_used_space) / (f64)large_total * 100;
-
-        i32 large_length = snprintf(buffer + offset, 8000, "Large Pool Total memory usage: %.2f %s of %.2f %s (%.2f%%)\n", large_used_amount, large_used_unit, large_total_amount, large_total_unit, large_percent_used);
-        offset += large_length;
-
-        
-
-    }
-
-    
-    char* out_string = string_duplicate(buffer);
-    return out_string;
+    MEMORY_HEAP_STATS stats;
+    ymemory_heap_stats(&stats);
+    f64 used, peak, reserved;
+    const char* used_unit = get_unit_for_size(stats.used, &used);
+    const char* peak_unit = get_unit_for_size(stats.used_peak, &peak);
+    const char* reserved_unit = get_unit_for_size(stats.reserved, &reserved);
+    snprintf(buffer + offset, sizeof(buffer) - offset, "Heap: %.2f %s used, %.2f %s at the peak, %.2f %s reserved in %u regions, grew %u times\n",
+             used, used_unit, peak, peak_unit, reserved, reserved_unit, stats.region_count, stats.growth_count);
+    return string_duplicate(buffer);
 }
 
 u64 get_memory_alloc_count(void) {
-    if (state_ptr) {
-        return state_ptr->alloc_count;
-    }
-    return 0;
+    return is_running ? state.alloc_count : 0;
 }
 
 u64 ymemory_get_tag_usage(E_MEMORY_TAG tag) {
-    if (state_ptr && tag < MEMORY_TAG_MAX_TAGS) {
-        return state_ptr->stats.tagged_allocations[tag];
-    }
-    return 0;
+    return is_running && (u32)tag < MEMORY_TAG_MAX_TAGS ? state.tagged_allocations[tag] : 0;
 }
 
 u64 ymemory_get_renderer_usage(void) {
-    if (!state_ptr) {
-        return 0;
-    }
-    return state_ptr->stats.tagged_allocations[MEMORY_TAG_RENDERER] +
-           state_ptr->stats.tagged_allocations[MEMORY_TAG_VULKAN] +
-           state_ptr->stats.tagged_allocations[MEMORY_TAG_WEBGPU] +
-           state_ptr->stats.tagged_allocations[MEMORY_TAG_TEXTURE] +
-           state_ptr->stats.tagged_allocations[MEMORY_TAG_MATERIAL_INSTANCE];
+    return ymemory_get_tag_usage(MEMORY_TAG_RENDERER) +
+           ymemory_get_tag_usage(MEMORY_TAG_VULKAN) +
+           ymemory_get_tag_usage(MEMORY_TAG_WEBGPU) +
+           ymemory_get_tag_usage(MEMORY_TAG_TEXTURE) +
+           ymemory_get_tag_usage(MEMORY_TAG_MATERIAL_INSTANCE);
 }

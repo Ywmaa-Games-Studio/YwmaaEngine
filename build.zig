@@ -181,6 +181,8 @@ pub fn build(b: *std.Build) !void {
         try engine_flags.append("-fno-sanitize=undefined");
     }
     if (accesskit_file != null) try engine_flags.append("-DYACCESSKIT");
+    const use_malloc = b.option(bool, "malloc", "Every allocation of the engine from malloc, for tools like Valgrind") orelse false;
+    if (use_malloc) try engine_flags.append("-DYMEMORY_MALLOC");
     var testbed_flags = std.array_list.Managed([]const u8).init(b.allocator);
     try testbed_flags.append("-DYIMPORT");
     // Tells the program which UIs it may call directly.
@@ -794,7 +796,7 @@ pub fn build(b: *std.Build) !void {
             "-s",
             "ALLOW_MEMORY_GROWTH=1",
             "-s",
-            "INITIAL_MEMORY=1536MB", // 1.5GB initial memory
+            "INITIAL_MEMORY=256MB", // it grows
             "-s",
             "MAXIMUM_MEMORY=4GB", // 4GB max memory
             "-s",
@@ -966,6 +968,7 @@ pub fn build(b: *std.Build) !void {
         const test_step = b.step("test", "Run unit tests");
         test_step.dependOn(&run_unit_tests.step);
         test_step.dependOn(language_check);
+        try addMemoryTests(b, test_step, target);
 
         // The UI's tests again, with its library instead of the engine.
         if (ui_ywmaa) {
@@ -1230,6 +1233,36 @@ fn addUiPicturesTest(b: *std.Build, io: std.Io, language_tool: *std.Build.Step.C
         run.has_side_effects = true; // the saved pictures may have changed, and it writes what differs
         step.dependOn(&run.step);
     }
+}
+
+/// The heap in small programs of its own: `zig build test-memory` and `zig build memory-benchmark`.
+fn addMemoryTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !void {
+    const memory_step = b.step("test-memory", "Run only the memory system's tests, which are part of test");
+    test_step.dependOn(memory_step);
+    memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test", "main.c", target, .ReleaseSafe, false)).step);
+    memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_malloc", "main.c", target, .ReleaseSafe, true)).step);
+    if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
+        const target_32 = b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl });
+        memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_32", "main.c", target_32, .ReleaseSafe, false)).step);
+    }
+    const benchmark_step = b.step("memory-benchmark", "Compare the engine's heap with malloc");
+    const run_benchmark = b.addRunArtifact(addMemoryProgram(b, "memory_benchmark", "benchmark.c", target, .ReleaseFast, false));
+    run_benchmark.addPassthruArgs();
+    run_benchmark.has_side_effects = true;
+    benchmark_step.dependOn(&run_benchmark.step);
+}
+
+fn addMemoryProgram(b: *std.Build, name: []const u8, main: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, use_malloc: bool) *std.Build.Step.Compile {
+    const program = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    program.root_module.addIncludePath(b.path("engine/src"));
+    const flags: []const []const u8 = if (use_malloc) &.{ "-DYEXPORT", "-DYMEMORY_MALLOC", "-Wall", "-Werror" } else &.{ "-DYEXPORT", "-Wall", "-Werror" };
+    for ([_][]const u8{ b.fmt("test/memory/{s}", .{main}), "test/memory/platform.c", "engine/src/core/ymemory.c", "engine/src/memory/tlsf.c", "engine/src/memory/freelist.c" }) |path| {
+        program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    return program;
 }
 
 /// Adds every .c file under `dir_path`.

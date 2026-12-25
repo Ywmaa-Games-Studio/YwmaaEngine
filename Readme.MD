@@ -13,6 +13,7 @@ Made with C & Zig, the goal is to write a neat engine that is 1024% usable, low 
 ## Documentation
 
 - [Features](docs/Features.MD) — complete feature overview by subsystem
+- [Memory Roadmap](docs/roadmap-memory.md) — how the heap works, benchmarks and next steps
 - [Engine Roadmap](docs/roadmap-engine.md) — what is missing outside rendering (physics, audio, editor and more) and long-term directions
 - [Renderer Roadmap](docs/roadmap-renderer.md) — architecture, how to build, test and benchmark, and next steps
 - [Renderer History](docs/renderer-history.md) — finished phases and benchmark results

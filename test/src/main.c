@@ -42,7 +42,7 @@
 
 int main() {
     // The memory system must be up before anything allocates, test manager included.
-    MEMORY_SYSTEM_CONFIG memory_config = {.total_alloc_size = MEBIBYTES(64)};
+    MEMORY_SYSTEM_CONFIG memory_config = {0};
     if (!memory_system_init(memory_config)) {
         PRINT_ERROR("Failed to initialize the memory system.");
         return 1;

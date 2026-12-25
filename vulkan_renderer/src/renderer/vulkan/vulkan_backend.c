@@ -717,7 +717,6 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
                 context->image_available_semaphores[context->current_frame],
                 0,
                 &context->image_index)) {
-            PRINT_ERROR("Failed to acquire next image index, booting.");
             return false;
         }
         context->has_window_image = true;

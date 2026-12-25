@@ -89,6 +89,7 @@ typedef struct RENDERER_SYSTEM_STATE {
     RENDER_BUFFER tonemap_vertex_buffer;
     u32 tonemap_target_widths[RENDERER_MAX_HDR_TARGETS];
     u32 tonemap_target_heights[RENDERER_MAX_HDR_TARGETS];
+    u32 tonemap_target_generations[RENDERER_MAX_HDR_TARGETS];  // of the window's texture: a new swapchain can have the old size
     RENDERER_GRAPHICS_SETTINGS graphics_settings;
     SCENE_ANALYSIS scene_analysis;
     u64 presented_frames;
@@ -1133,6 +1134,7 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     RENDER_TARGET* target = &state_ptr->tonemap_pass.targets[idx];
     if (state_ptr->tonemap_target_widths[idx] != window_color->width ||
         state_ptr->tonemap_target_heights[idx] != window_color->height ||
+        state_ptr->tonemap_target_generations[idx] != window_color->generation ||
         target->attachments[0].texture != window_color) {
         if (state_ptr->tonemap_target_widths[idx] != 0) {
             renderer_render_target_destroy(target, false);
@@ -1141,6 +1143,7 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
         renderer_render_target_create(1, target->attachments, &state_ptr->tonemap_pass, window_color->width, window_color->height, target);
         state_ptr->tonemap_target_widths[idx] = window_color->width;
         state_ptr->tonemap_target_heights[idx] = window_color->height;
+        state_ptr->tonemap_target_generations[idx] = window_color->generation;
     }
     state_ptr->tonemap_pass.render_area = (Vector4){{{0.0f, 0.0f, (f32)window_color->width, (f32)window_color->height}}};
 

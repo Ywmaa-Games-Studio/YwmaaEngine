@@ -77,9 +77,8 @@ b8 vulkan_swapchain_acquire_next_image_index(
         out_image_index);
 
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-        // Trigger swapchain recreation, then boot out of the render loop.
-        vulkan_swapchain_recreate(context, context->framebuffer_width, context->framebuffer_height, swapchain);
-        PRINT_DEBUG("Swapchain recreated because swapchain returned out of date or suboptimal.");
+        // The next frame makes a new swapchain, as after a resize: whoever draws to the old images has to hear about it.
+        ++context->framebuffer_size_generation;
         return false;
     } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         PRINT_ERROR("Failed to acquire swapchain image!");

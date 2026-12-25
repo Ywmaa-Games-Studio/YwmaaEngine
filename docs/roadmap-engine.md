@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md) and [editor](roadmap-editor.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md) and [networking](roadmap-networking.md) have. The UI system has its own documents too.
 
 **Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
 
@@ -32,6 +32,8 @@ None of these exist yet unless noted. For each one, plan first: what the first v
 - *Plan around:* one system for UI, objects, cameras and bones
 
 ### Networking
+
+Planned in [roadmap-networking.md](roadmap-networking.md) (3-layer stack: sockets/HTTPS/WebSocket/WebRTC + deterministic NetSim, lean encrypted reliable-UDP `ynet`, and `YWORLD` state replication + GGPO-style rollback + RTS deterministic lockstep + P2P + headless dedicated servers).
 
 - TCP, UDP, HTTP, WebSocket, WebRTC and encryption **(G)**
 - Multiplayer: copying objects and their changes to other players, remote calls **(G)**, prediction and rollback, servers without a window

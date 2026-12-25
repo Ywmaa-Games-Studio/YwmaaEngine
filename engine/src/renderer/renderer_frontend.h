@@ -693,6 +693,7 @@ typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 hiz_occlusion_enabled;
     b8 bindless_mdi_enabled;
     u32 xr_foveation;  // less detail at the edge of view in VR, where lenses blur anyway: 0 = off, 1 = low, 2 = medium, 3 = high
+    u32 antialiasing;  // smooths edges: 0 = off, 1 = FXAA
     f32 ibl_intensity;
     u32 tonemap_mode;       // 0 = ACES Filmic, 1 = Reinhard, 2 = Off (Passthrough)
     u32 cube_stress_count;  // 0 = off, up to 1,000,000 instanced cubes

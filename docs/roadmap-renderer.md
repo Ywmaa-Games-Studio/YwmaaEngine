@@ -31,7 +31,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
 - **VR is Vulkan only**, because OpenXR has no WebGPU support. The web can't read pixels back, so there is no picking there.
 - **Automatic choices** (such as culling) come from facts the mesh loader gathers, and the user can turn them off.
 - **Phones count:** more triangles, passes and stored images cost more there than on a PC.
-- **Limits:** 4,096 meshes and 4,096 geometries per scene, 256 point lights, a fixed vertex buffer of 2 million vertices (1 million on the web) and 2 million indices. No MSAA or other anti-aliasing yet.
+- **Limits:** 4,096 meshes and 4,096 geometries per scene, 256 point lights. Vertex and index buffers grow up to the largest buffer the GPU allows for shaders. Anti-aliasing is only FXAA so far, no MSAA.
 
 ## Key Files
 
@@ -98,6 +98,7 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - `--meshes=N` (up to 4,096) draws a grid of boxes instead of Sponza, and `--no-shadows` turns shadows off. On Android: `--es meshes N` and `--es no_shadows 1`.
 - `--lights=N` adds up to 253 point lights that fly in circles through Sponza, by frames too. The scene has 3 of its own. On Android: `--es lights N`.
 - `--no-texture-compression` keeps the textures of materials uncompressed. On Android: `--es no_texture_compression 1`. `textures(...)` in the `[PERF]` line has their number, memory and loading time. Compressed ones are kept in `.ywmaa/cache/textures` beside the assets folder, which can be deleted.
+- `--fxaa` smooths edges. On Android: `--es fxaa 1`. `aa=` in the `[PERF]` line says whether it is on.
 - `--foveation=N` draws the edge of view in VR with less detail, from 0 (off) to 3 (high). On Android: `--es foveation N`. A picture from the Quest needs a long enough run (2,600 frames), because runs above 72 FPS end earlier.
 - `--characters=N` draws N animated foxes on a floor, and `--character-model=<name>` another model from `assets/models`. On Android: `--es characters N` and `--es character_model <name>`.
 - In VR, also take a picture of both eyes (`adb exec-out screencap -p`). A missing eye looks like a speedup.
@@ -129,12 +130,10 @@ Materials have color, specular and normal maps, a color and shininess. Metallic 
 Built and measured on PC, phone and Quest ([history](renderer-history.md#compressed-textures)).
 - **Decision needed:** whether Android apps should leave out the images that they have compressed. With both, the testbed's app is 433 instead of 276 MB; without the images about 200 MB, but GPUs without ASTC would then have no textures.
 
-### 7. Anti-aliasing (FXAA)
-- **Scope:** FXAA after tonemapping and before the UI, with a setting. TAA is a separate, later step because it needs motion vectors.
-- **VR needs it most:** edges flicker visibly on the Quest when the head moves. Compare with MSAA there before choosing.
-- **Files:** a new `.wgsl` and `.shadercfg`, `renderer_frontend.c`, `game_ui.c`.
-- **Watch out:** tonemapping and UI share a pass today, and FXAA has to read the tonemapped picture, so this splits it. Measure that on the phone.
-- **Done when:** edges are smoother on both backends, text stays sharp, and the cost on the phone is known. Off by default there if it is over 1 ms.
+### 7. Anti-aliasing in VR
+FXAA is built and off by default ([history](renderer-history.md#anti-aliasing-fxaa)).
+- **Still to do:** 4x MSAA in VR for comparison with FXAA, which costs 3.4 ms per frame on the Quest: a 4x HDR image and depth buffer for the world pass, resolved at its end so that they never leave the tile memory. Edges flicker visibly on the Quest when the head moves, so VR needs it most.
+- **Decision needed:** FXAA or MSAA in VR, after looking at both in the headset. TAA is a separate, later step because it needs motion vectors.
 
 ### 9. Ambient occlusion (GTAO)
 - **Scope:** half size, from the depth buffer, with a setting. It needs the depth to be stored, which costs memory bandwidth on phones.

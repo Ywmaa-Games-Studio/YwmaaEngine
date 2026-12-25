@@ -48,6 +48,7 @@ A complete overview of the features currently implemented in **YwmaaEngine** (AM
   - Per-frame head pose and per-hand controller tracking.
   - Both eyes are drawn at once (Vulkan multiview): one set of draws, one culling, shared shadows.
   - Less detail at the edge of view (foveated rendering) on headsets with `XR_FB_foveation`, such as the Quest, in three strengths and off by default. UI panels in the world stay sharp.
+  - Smooth edges (FXAA) inside the tonemapping pass, off by default. UI and panels stay sharp.
   - On a Quest, normal scenes use single draws and large ones multi-draw, whichever is faster there.
   - The same colors as on the desktop, highlights from each eye's own position, and GPU times per pass for both eyes together.
   - On a Quest, going to its home and back pauses the app and goes on where it was.

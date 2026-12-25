@@ -185,6 +185,13 @@ static b8 graphics_picture_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SE
         changed = true;
     }
 
+    b8 fxaa = gfx->antialiasing == 1;
+    if (gui_checkbox_key(TEXT_KEY("picture.fxaa"), &fxaa)) {
+        gfx->antialiasing = fxaa ? 1 : 0;
+        changed = true;
+    }
+    gui_tooltip(text_get("picture.fxaa_help"));
+
     if (gui_checkbox_key(TEXT_KEY("picture.bloom"), &gfx->bloom_enabled)) {
         changed = true;
     }

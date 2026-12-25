@@ -897,3 +897,21 @@ Sponza with everything else in the scene, 1,800 frames, two runs each in turns:
 - **What stays uncompressed:** the sky, pictures of the UI, sizes that aren't a multiple of 4, GPUs without the formats, and the web, where a browser would have to compress again on every visit.
 - **The app gets bigger,** from 276 to 433 MB for the testbed, because the images are still in it.
 - **Android always takes ASTC if the GPU has it.** The Quest also reads BC7 and took that at first, so it ignored the ASTC files in the app and spent 21 s compressing on its first start.
+
+### Anti-aliasing (FXAA)
+
+`RENDERER_GRAPHICS_SETTINGS.antialiasing` (0 off, 1 FXAA), in the graphics settings, `--fxaa`, and off by default. It runs inside the tonemapping shader: a pass of its own would have to store the tonemapped picture and separate tonemapping from the UI, which share a pass. So it reads the HDR picture and tonemaps the pixels it compares. The UI and panels in the world are drawn afterwards and stay sharp.
+
+Sponza, Vulkan, 1,800 frames, in ms. "Bloom and tonemapping" on the GPU includes FXAA:
+
+| | Off | FXAA |
+| --- | ---: | ---: |
+| PC (RTX 3070 Laptop), bloom and tonemapping | 0.05 | 0.13 |
+| PC, frame p50 | 1.70 | 1.79 |
+| Phone (Mali-G610, 2712×1220), bloom and tonemapping | 2.2 | 8.2 |
+| Phone, frame p50 | 23.0 | 30.1 |
+| Quest 3S (both eyes), bloom and tonemapping | 1.7 | 5.1 |
+| Quest 3S, frame p50 | 19.3, 19.6 | 23.0, 22.8 |
+
+- **Why it is slow on the phone:** the view is full of cloth close by, whose weave counts as edges: 40% of the pixels. Finding edges takes 1.5 ms, and following them the rest. At this pixel size the phone hardly needs it.
+- **First try:** comparing all of the color with one read per neighbor cost 23 ms on the phone and 0.24 ms on the PC, with the same picture. Now it compares only green, reads four pixels at once (`textureGather`), and follows edges with one read per step.

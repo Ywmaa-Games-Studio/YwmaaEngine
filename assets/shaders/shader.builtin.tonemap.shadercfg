@@ -16,5 +16,6 @@ attribute=vec2,in_texcoord
 # Uniforms: type,scope,name
 # NOTE: For scope: 0=global, 1=instance, 2=local
 uniform=vec4,0,params
+uniform=vec4,0,options
 uniform=samp,1,hdr_texture
 uniform=samp,1,bloom_texture

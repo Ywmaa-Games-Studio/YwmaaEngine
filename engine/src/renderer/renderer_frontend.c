@@ -83,6 +83,7 @@ typedef struct RENDERER_SYSTEM_STATE {
     RENDERPASS tonemap_pass;
     SHADER* tonemap_shader;
     u16 tonemap_params_location;
+    u16 tonemap_options_location;
     u16 tonemap_texture_location;
     u16 tonemap_bloom_texture_location;
     u32 tonemap_instance_ids[RENDERER_MAX_HDR_TARGETS];
@@ -191,6 +192,7 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     yzero_memory(&state_ptr->tonemap_pass, sizeof(state_ptr->tonemap_pass));
     state_ptr->tonemap_shader = 0;
     state_ptr->tonemap_params_location = INVALID_ID_U16;
+    state_ptr->tonemap_options_location = INVALID_ID_U16;
     state_ptr->tonemap_texture_location = INVALID_ID_U16;
     state_ptr->tonemap_bloom_texture_location = INVALID_ID_U16;
     for (u32 i = 0; i < RENDERER_MAX_HDR_TARGETS; ++i) {
@@ -462,6 +464,7 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     settings.hiz_occlusion_enabled = false;
     settings.bindless_mdi_enabled = true;
     settings.xr_foveation = 0;
+    settings.antialiasing = 0;
     settings.ibl_intensity = 0.45f;
     settings.tonemap_mode = 0;
     settings.cube_stress_count = 0;
@@ -514,6 +517,7 @@ void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings) 
         clamped.cube_stress_count = 1000000u;
     }
     clamped.xr_foveation = YMIN(clamped.xr_foveation, 3u);
+    clamped.antialiasing = YMIN(clamped.antialiasing, 1u);
     clamped.ibl_intensity = YCLAMP(clamped.ibl_intensity, 0.0f, 2.0f);
     clamped.tonemap_exposure = YCLAMP(clamped.tonemap_exposure, 0.05f, 10.0f);
     clamped.tonemap_gamma = YCLAMP(clamped.tonemap_gamma, 0.2f, 4.0f);
@@ -1088,6 +1092,7 @@ static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) 
 
     state_ptr->tonemap_shader = shader_system_get("shader.builtin.tonemap");
     state_ptr->tonemap_params_location = shader_system_uniform_index(state_ptr->tonemap_shader, "params");
+    state_ptr->tonemap_options_location = shader_system_uniform_index(state_ptr->tonemap_shader, "options");
     state_ptr->tonemap_texture_location = shader_system_uniform_index(state_ptr->tonemap_shader, "hdr_texture");
     state_ptr->tonemap_bloom_texture_location = shader_system_uniform_index(state_ptr->tonemap_shader, "bloom_texture");
 
@@ -1173,6 +1178,8 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
         f32 bloom_amount = use_bloom ? state_ptr->graphics_settings.bloom_intensity : 0.0f;
         Vector4 params = {{{state_ptr->graphics_settings.tonemap_exposure, state_ptr->graphics_settings.tonemap_gamma, (f32)state_ptr->graphics_settings.tonemap_mode, bloom_amount}}};
         shader_system_uniform_set_by_index(state_ptr->tonemap_params_location, &params);
+        Vector4 options = {{{(f32)state_ptr->graphics_settings.antialiasing, 0.0f, 0.0f, 0.0f}}};
+        shader_system_uniform_set_by_index(state_ptr->tonemap_options_location, &options);
         shader_system_apply_global();
 
         shader_system_bind_instance(state_ptr->tonemap_instance_ids[idx]);
@@ -1671,7 +1678,7 @@ void renderer_frame_stats_log(void) {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
     PRINT_INFO(
-        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f) textures(count=%u compressed=%u mib=%.1f load_s=%.2f)",
+        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u aa=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f) textures(count=%u compressed=%u mib=%.1f load_s=%.2f)",
         api_name,
         gpu_name,
         gpu_type,
@@ -1680,6 +1687,7 @@ void renderer_frame_stats_log(void) {
         (u32)state_ptr->graphics_settings.hiz_occlusion_enabled,
         (u32)renderer_graphics_settings_multi_draw(&state_ptr->graphics_settings, &state_ptr->capabilities),
         state_ptr->capabilities.supports_xr_foveation ? state_ptr->graphics_settings.xr_foveation : 0u,
+        state_ptr->graphics_settings.antialiasing,
         state_ptr->graphics_settings.cube_stress_count,
         state_ptr->scene_analysis.mesh_count,
         state_ptr->scene_analysis.geometry_count,

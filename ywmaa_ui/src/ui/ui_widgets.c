@@ -334,6 +334,7 @@ static b8 slider(const char* label, f32* value, f32 min, f32 max, f32 step) {
     f32 before = *value;
     f32 v = before < min ? min : (before > max ? max : before);
     b8 changed = false;
+    const b8 is_rtl = ui_box_is_rtl(box);  // it grows from the right, and the arrow keys go the way they point
 
     f32 ext = 0.0f;
     if (ui_box_external_value(box, &ext)) {
@@ -352,6 +353,7 @@ static b8 slider(const char* label, f32* value, f32 min, f32 max, f32 step) {
         if (usable > 0.0f) {
             f32 t = (context->pointer.position.x - x0) / usable;
             t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+            if (is_rtl) t = 1.0f - t;
             v = slider_snap(min + t * (max - min), min, max, step);
             changed = v != before;
             if (step > 0.0f && v != context->drag_step_value) ui_haptic(UI_HAPTIC_TICK);
@@ -367,10 +369,10 @@ static b8 slider(const char* label, f32* value, f32 min, f32 max, f32 step) {
         for (u32 i = 0; i < count; ++i) {
             if (events[i].type != UI_KEY_EVENT_KEY) continue;
             f32 move = step > 0.0f ? step : (max - min) * ((events[i].modifiers & UI_MODIFIER_SHIFT) ? 0.01f : 0.05f);
-            if (events[i].key == UI_KEY_LEFT) {
+            if (events[i].key == (is_rtl ? UI_KEY_RIGHT : UI_KEY_LEFT)) {
                 v = slider_snap(v - move, min, max, step);
                 changed = v != before;
-            } else if (events[i].key == UI_KEY_RIGHT) {
+            } else if (events[i].key == (is_rtl ? UI_KEY_LEFT : UI_KEY_RIGHT)) {
                 v = slider_snap(v + move, min, max, step);
                 changed = v != before;
             }

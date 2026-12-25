@@ -552,11 +552,13 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
     f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
     f32 indicator = font_size * 1.05f * scale;
     f32 border = box->style.border_width * scale;
-    f32 pad_l = box->layout.padding.left * scale;
     f32 pad_t = box->layout.padding.top * scale;
     f32 pad_b = box->layout.padding.bottom * scale;
     f32 content_h = box->rect.h * scale - border * 2.0f - pad_t - pad_b;
-    f32 x0 = box->rect.x * scale + border + pad_l;
+    const b8 is_rtl = ui_box_is_rtl(box);
+    const f32 content_left = box->rect.x * scale + border + box->layout.padding.left * scale;
+    const f32 content_right = (box->rect.x + box->rect.w - box->layout.padding.right) * scale - border;
+    f32 x0 = is_rtl ? content_right - indicator : content_left;
     f32 y0 = box->rect.y * scale + border + pad_t + (content_h - indicator) * 0.5f;
 
     // Outer box
@@ -580,12 +582,11 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
             quad_write(cv, x0 + inset, y0 + inset, x0 + indicator - inset, y0 + indicator - inset, 0.0f, 0.0f, 0.0f, 0.0f, check, params, none);
         }
     }
-    // Label text to the right of indicator
+    // The label is next to the indicator whatever its language, as in a browser.
     if (box->text && box->text_length > 0 && config->fonts && config->text_arena) {
         {
             f32 gap = 8.0f * scale;
-            f32 tx = x0 + indicator + gap;
-            f32 tw = (box->rect.x + box->rect.w - box->style.border_width - box->layout.padding.right) * scale - tx;
+            f32 tw = content_right - content_left - indicator - gap;
             if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) tw += 4.0f * scale;
             UI_RECT clip = rect_round_out(rect_intersect(rect_scale(box->rect, scale), scissor));
             UI_TEXT_DESC desc = ui_box_text_desc(box);
@@ -594,7 +595,8 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
             UI_TEXT_LAYOUT layout;
             if (clip.w > 0.0f && clip.h > 0.0f && ui_text_box_layout(config->fonts, &desc, UI_TEXT_ALIGN_START, scale, tw > 0.0f ? tw : 0.001f, arena, &layout)) {
                 f32 ty = box->rect.y * scale + border + pad_t + (content_h - layout.height) * 0.5f;
-                draw_layout_glyphs(list, arena, &layout, 0, tw, tx, ty, text_color(box), clip);
+                f32 tx = is_rtl ? x0 - gap - layout.width : x0 + indicator + gap;
+                draw_layout_glyphs(list, arena, &layout, 0, layout.width, tx, ty, text_color(box), clip);
             }
             arena->allocated = mark;
         }
@@ -616,7 +618,8 @@ static void draw_slider(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_REC
     t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
     f32 usable_w = w - thumb_r * 2.0f;
     if (usable_w < 0.0f) usable_w = 0.0f;
-    f32 thumb_cx = x0 + thumb_r + usable_w * t;
+    const b8 is_rtl = ui_box_is_rtl(box);  // then it grows from the right
+    f32 thumb_cx = is_rtl ? x1 - thumb_r - usable_w * t : x0 + thumb_r + usable_w * t;
 
     Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
     // Track
@@ -627,12 +630,12 @@ static void draw_slider(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_REC
         quad_write(tv, x0, cy - track_h * 0.5f, x1, cy + track_h * 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, track_col, params, none);
     }
     // Filled track
-    if (thumb_cx > x0) {
+    if (thumb_cx > x0 && thumb_cx < x1) {
         UI_VERTEX* fv = quad_push(list, 0, scissor);
         if (fv) {
             Vector4 fill_col = box->style.border_color.a > 0.0f ? box->style.border_color : (Color){{{0.30f, 0.56f, 0.96f, 1.0f}}};
             Vector4 params = {{{track_h * 0.5f, 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
-            quad_write(fv, x0, cy - track_h * 0.5f, thumb_cx, cy + track_h * 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, fill_col, params, none);
+            quad_write(fv, is_rtl ? thumb_cx : x0, cy - track_h * 0.5f, is_rtl ? x1 : thumb_cx, cy + track_h * 0.5f, 0.0f, 0.0f, 0.0f, 0.0f, fill_col, params, none);
         }
     }
     // Thumb

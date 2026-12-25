@@ -2306,7 +2306,7 @@ static void nav_move(UI_CONTEXT* context, const UI_BOX* focused, E_UI_NAV_ACTION
 }
 
 static void nav_value(UI_CONTEXT* context, const UI_BOX* focused, b8 forward) {
-    if (focused && focused->role == UI_ROLE_SLIDER) nav_key(context, forward ? UI_KEY_RIGHT : UI_KEY_LEFT);
+    if (focused && focused->role == UI_ROLE_SLIDER) nav_key(context, forward != ui_box_is_rtl(focused) ? UI_KEY_RIGHT : UI_KEY_LEFT);
     else if (focused && focused->role == UI_ROLE_TEXT_INPUT && focused->value.kind == UI_VALUE_RANGE) nav_key(context, forward ? UI_KEY_UP : UI_KEY_DOWN);
     else ui_nav_tab_step(context->focused_id, forward);
 }

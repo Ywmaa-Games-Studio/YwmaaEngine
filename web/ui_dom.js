@@ -957,7 +957,7 @@ Module['uiDom'] = (function () {
                 const key = { [NAV_UP]: 'ArrowUp', [NAV_DOWN]: 'ArrowDown', [NAV_LEFT]: 'ArrowLeft', [NAV_RIGHT]: 'ArrowRight' }[action];
                 if (navTyping) navCaret(from, action);
                 else if (openPopup() && from) navKey(from, key);  // moves between the items, opens and closes submenus
-                else if (sideways && isSlider) navSlider(from, forward);
+                else if (sideways && isSlider) navSlider(from, forward !== (getComputedStyle(from).direction === 'rtl'));
                 else navMove(from, sideways, forward);
                 break;
             }

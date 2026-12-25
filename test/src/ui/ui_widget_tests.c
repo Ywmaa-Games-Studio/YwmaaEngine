@@ -1478,6 +1478,37 @@ static void build_odd(void) {
     g_step_boxes[0] = ui_last_box();
 }
 
+// From right to left the largest value is at the left, for the pointer, the keys and a gamepad.
+static u8 ui_slider_right_to_left(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    ui_direction_set(UI_DIRECTION_RTL);
+    g_odd = 1.0f;
+    frame(build_odd);
+    const UI_BOX* slider = g_step_boxes[0];
+    const f32 y = slider->rect.y + slider->rect.h * 0.5f;
+    press(build_odd, slider->rect.x + 1.0f, y);
+    expect_float_to_be(8.5f, g_odd);  // the last step
+    press(build_odd, slider->rect.x + slider->rect.w - 1.0f, y);
+    expect_float_to_be(1.0f, g_odd);
+    release(build_odd);
+    ui_focus_set(slider->id);
+    ui_event_key(UI_KEY_LEFT, 0);
+    frame(build_odd);
+    expect_float_to_be(3.5f, g_odd);
+    ui_event_key(UI_KEY_RIGHT, 0);
+    frame(build_odd);
+    expect_float_to_be(1.0f, g_odd);
+    ui_nav_action(UI_NAV_INCREASE);
+    frame(build_odd);
+    expect_float_to_be(3.5f, g_odd);
+    ui_nav_action(UI_NAV_RIGHT);
+    frame(build_odd);
+    expect_float_to_be(1.0f, g_odd);
+    ui_direction_set(UI_DIRECTION_LTR);
+    widgets_end();
+    return true;
+}
+
 static u8 ui_slider_steps_values(void) {
     widgets_begin(UI_BACKEND_RENDERED);
     g_odd = 4.0f;
@@ -1671,6 +1702,7 @@ void ui_widget_register_tests() {
     test_manager_register_test(ui_haptic_steps, "UI vibration: one tick for each step of a slider or number");
     test_manager_register_test(ui_haptic_steps_html, "UI vibration: steps on the page, only with a finger");
     test_manager_register_test(ui_slider_steps_values, "UI: a slider with steps");
+    test_manager_register_test(ui_slider_right_to_left, "UI: a slider in a right-to-left layout");
     test_manager_register_test(ui_haptic_dock, "UI vibration: docking tabs");
     test_manager_register_test(ui_dock_dragging, "UI docking: dragging tabs");
     test_manager_register_test(ui_html_dock, "UI docking: dragging tabs on HTML");

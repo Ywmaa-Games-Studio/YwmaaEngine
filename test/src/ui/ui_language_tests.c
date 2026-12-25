@@ -199,7 +199,7 @@ static u8 ui_language_state(void) {
     expect_to_be_true(ui_box_signal(s.slider).pressed);
     pointer.pointer.x = s.slider->rect.x + s.slider->rect.w * 0.8f;
     frame();
-    expect_to_be_true(s.volume > 0.75f && s.volume < 0.85f);
+    expect_to_be_true(s.volume > 0.15f && s.volume < 0.25f);  // in Arabic it grows from the right
     release();
     expect_to_be_false(ui_box_signal(s.slider).pressed);
 

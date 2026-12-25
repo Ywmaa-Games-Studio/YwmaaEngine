@@ -931,7 +931,7 @@ zig build language -- assets/languages/ar.lang --name language_ar -o language_ar
 
 ### Known limits
 - Only the testbed's settings are translated. Its other windows are English.
-- **Right to left, drawn by the engine:** sliders grow from the left, and a checkbox's box is at the left end of its row, far from its text. In HTML both are mirrored.
+- **Right to left, everywhere:** a switch that is on has its knob at the right, as in left-to-right layouts. Checkboxes and sliders are mirrored.
 - **Right to left, everywhere:** submenus open and are used with the arrow keys as in left-to-right layouts.
 - Filled-in values aren't isolated from the text around them, so an English name at the edge of an Arabic text can end up on the wrong side of its punctuation. Direction marks (U+200E, U+200F) in the translation help.
 - The page's `lang` attribute isn't set, so a screen reader on web may choose the wrong voice.

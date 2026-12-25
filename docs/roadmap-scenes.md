@@ -127,7 +127,7 @@ Each step fits roughly one session.
 - **Scope:** Support `.y_scene` files referencing a base `.y_scene` or imported `.glb`/`.blend`/`.usd` sub-asset by `ASSET_ID` and storing only property overrides and added/removed children. Add runtime instantiation below any entity of a `SCENE_TREE` and revert-to-base helpers.
 - **Files:** `engine/src/scene/scene_inherit.{h,c}`, tests in `test/src/scene/`.
 - **From step 4:**
-  - **Decide first how a scene has a sky.** There is no component for it, and no asset type for six pictures. The testbed sets the sky in code (`scene_load` in `game_world.c`). Afterwards `simple_scene_loader.c`, `simple_scene.c` and `render_scene_load_from_resource` can go.
+  - **First, the sky** (decided, see below): a sky asset that names its six pictures, and a component that refers to it by `ASSET_ID`. The testbed sets the sky in code until then (`scene_load` in `game_world.c`). Afterwards `simple_scene_loader.c`, `simple_scene.c` and `render_scene_load_from_resource` can go.
   - A scene in another one is saved with everything in it for now. Its first entity has a `SceneFile` component with the file's ID, which is what a reference needs. `ids_write` in `scene_file.c` already makes the IDs of its entities out of their own ones and a number per copy, so overrides can name them by their own IDs.
   - `[entity]` attributes that aren't known are kept. An `instance = @ext(1)` attribute therefore survives in older versions.
   - What was kept for a component type isn't applied when the type is registered later, only when the scene is loaded again.
@@ -146,6 +146,7 @@ Each step fits roughly one session.
 
 ## Decisions
 
+- **The sky is an asset of its own** (owner, 2026-12-25): one text file names its six pictures, and scenes refer to it by ID, instead of listing six pictures in every scene.
 - **Quaternions turn as in glTF, OpenXR and Godot** (owner, 2026-12-25): counterclockwise when the axis points at the viewer, and `Quaternion_multiply(a, b)` turns by `b` first. Decided before scene files have rotations in them.
 - **Archetype ECS with bitset/sparse transient tags** (owner, 2026-12-25): chunked SoA archetypes for RTS/sim throughput + `COMP_FLAG_SPARSE_TAG` so high-churn tags (`Selected`, `Dirty`, `Stunned`) never trigger table moves; Godot/Unity-style hierarchy and Editor presets sit on top.
 - **Everything is a scene, as in Godot** (owner, 2026-12-25): a scene is an entity with everything below it, and a `SCENE_TREE` owns the `YWORLD` that runs. Scenes and prefabs are one kind of file, `.y_scene`, with inherited scenes instead of prefabs. The details are settled in step 5.

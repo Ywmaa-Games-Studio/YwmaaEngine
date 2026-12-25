@@ -64,7 +64,7 @@ static void ywmaa_panel_build(TESTBED_GAME_STATE* state) {
     if (panels->tab == 0) {
         ui_scroll_begin("panel_widgets", 380.0f);
         if (input_xr_active()) ui_switch("OpenXR layers", &panels->xr_layer);
-        ui_paragraph("The same widgets as on the screen. A controller points with a ray, presses with the trigger and scrolls with the thumbstick. A hand presses by pinching.");
+        ui_paragraph("The same widgets as on the screen. A controller points with a ray, presses with the trigger and scrolls with the thumbstick. A hand presses by pinching, and scrolls by pinching and moving.");
         char label[64];
         string_format(label, "Amount: %.2f", panels->amount);
         ui_label(label);

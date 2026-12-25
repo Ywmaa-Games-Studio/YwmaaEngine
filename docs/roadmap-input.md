@@ -136,7 +136,7 @@ Tests or builds pass, but nobody has used these on the real thing:
 
 ## Next steps
 
-In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, gamepads, input methods and pens on Windows, and steps 11 to 15 are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, gamepads, input methods and pens on Windows, and steps 11 to 16 are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
@@ -148,6 +148,7 @@ In the suggested order; steps 1 to 7, gamepads and pens on Android, input method
 | 13. Two fingers zoom graphs and viewports | **Done**, tried on an Android phone |
 | 14. Hand tracking in XR | **Done**, tried on the Quest 3S |
 | 15. One hand and one controller in XR | **Done**, tried on the Quest 3S |
+| 16. Scrolling by pinching in XR | **Done**, in Monado with made-up hands; not yet on the Quest |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
 
@@ -192,7 +193,7 @@ A virtual device sends the right events, but can't show how a real gamepad is ma
 - **Scope:** without controllers, each hand points at panels and presses by pinching with the index finger, through the same pointer as a controller's ray. Games read the 26 joints, the aim and the pinches of all fingers with `input_get_xr_hand`; `input_get_xr_controller` stays for controllers, and only one of the two is active per hand. Hands are recorded and replayed. The headset's own gesture, palm to the face, presses nothing. Where the runtime has no hand tracking, nothing changes.
 - **Files:** `platform_xr.c`, new `xr_hands.c`; `input.c`, `input.h`, `input_stream.h`; new `ui_xr_ray.c`, `ui_host_system.c`; `AndroidManifest.openxr.xml`; `game_panels.c`, `game_xr_controls.c`; new `xr_hand_tests.c`, `input_tests.c`, `ui_gui_tests.c`.
 - **Done when:** in Monado with made-up hands, a hand drags a slider; losing it, or changing to a controller and back in the middle of a press, lets go without a click, and a hand that comes back pinching presses only after it has opened. On the Quest 3S: the same with real hands.
-- **Left out:** scrolling a list by pinching and moving; hands drag the scrollbar. Drawing the hands. Pinches as bindings for actions.
+- **Left out:** scrolling by pinching and moving, which is step 16. Drawing the hands. Pinches as bindings for actions.
 
 ### 15. One hand and one controller in XR (done)
 
@@ -201,8 +202,13 @@ A virtual device sends the right events, but can't show how a real gamepad is ma
 - **Done when:** in Monado, the left hand drags a slider through gaps of 0.05 s while the right side stays a controller, a gap of 0.6 s lets go, and the extensions may be missing or fail. On the Quest 3S: the same with a real hand and controller.
 - **Left out:** showing where a controller lies that was put down. A setting for games to turn it off, for example to save power.
 
+### 16. Scrolling by pinching in XR (done)
+
+- **Scope:** in the engine's own UI, a hand drags like a finger: pinching and moving scrolls and glides on, pinching still is a long press. It has to move 24 UI units instead of 10, so that a hand that shakes still clicks. A hand that is lost while it scrolls stops there. Controllers keep the trigger and thumbstick. Dear ImGui keeps the scrollbar, as for fingers.
+- **Files:** `ui_plugin.h` (`UI_POINTER_TYPE_HAND`, `UI_PLUGIN_API_VERSION` 11), `ui_core.c`, `ui_core.h`, `ui_text_input.c`, `ui_host_system.c`; `ui_layout_tests.c`.
+- **Done when:** in Monado, a made-up hand scrolls a list on the world panel by pinching its rows, without clicking one, and a pinch that shakes still clicks. On the Quest 3S: the same with a real hand, and 24 units feel right.
+
 ### Smaller, any time
 
-- XR hands: scroll by pinching and moving, as a finger does.
 - Windows: Nintendo gamepads. They have a protocol of their own and are ignored now.
 - Several windows: input per window, part 3 of [Several windows](roadmap-engine.md#several-windows).

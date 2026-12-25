@@ -16,6 +16,7 @@
 #define UI_NAV_SCROLL_SPEED 900.0f  // UI units per second, with the stick all the way
 #define UI_DRAG_START 4.0f           // UI units the mouse moves before ui_drag_source picks something up
 #define UI_TOUCH_SCROLL_START 10.0f  // UI units a finger moves before a press becomes a scroll
+#define UI_HAND_SCROLL_START 24.0f   // the same for a hand in XR, which shakes while it pinches
 #define UI_FLING_START_SPEED 80.0f  // UI units per second of a finger that lets go
 #define UI_FLING_MIN_SPEED 15.0f
 #define UI_FLING_FRICTION 3.0f     // the part of the speed lost per second
@@ -670,6 +671,10 @@ b8 ui_contains_point(Vector2 point) {
     return context && box_at_point(context, point) != UI_INDEX_NONE;
 }
 
+static f32 scroll_start_distance(const UI_CONTEXT* context) {
+    return context->pointer.type == UI_POINTER_TYPE_HAND ? UI_HAND_SCROLL_START : UI_TOUCH_SCROLL_START;
+}
+
 // Boxes that use dragging themselves: sliders, text inputs, canvases, splitters, title bars.
 static b8 box_uses_drag(const UI_BOX* box) {
     return (box->flags & UI_BOX_FLAG_DRAGGABLE) || box->role == UI_ROLE_SLIDER || box->role == UI_ROLE_CUSTOM;
@@ -699,15 +704,16 @@ static void fling_update(UI_CONTEXT* context) {
     if (stopped) context->fling_id = UI_ID_NONE;
 }
 
-// Turns a press into a scroll once a finger moves far enough. What was pressed is then released without a click.
+// Turns a press into a scroll once a finger or an XR hand moves far enough. What was pressed is then released without a click.
 static void touch_scroll_update(UI_CONTEXT* context, u32 top, b8 down) {
     Vector2 pointer = context->pointer.position;
     if (context->press_started) context->touch_scrolling = false;
-    if (!down || context->pointer.type != UI_POINTER_TYPE_TOUCH) {
+    if (!down || !ui_pointer_drags_content(&context->pointer)) {
         if (down) context->fling_id = UI_ID_NONE;
         UI_ID scrolled = context->touch_scroll_ids[context->touch_scroll_axis];
         // Without input there are no frames: a long one means that the finger rested before it was lifted.
-        if (!down && scrolled != UI_ID_NONE && context->touch_scrolling && context->input.delta_time < 0.1f && yabs(context->touch_velocity) > UI_FLING_START_SPEED) {
+        // One that is gone, such as a hand in XR that is no longer seen, didn't let go.
+        if (!down && context->pointer_present && scrolled != UI_ID_NONE && context->touch_scrolling && context->input.delta_time < 0.1f && yabs(context->touch_velocity) > UI_FLING_START_SPEED) {
             context->fling_id = scrolled;
             context->fling_axis = context->touch_scroll_axis;
             context->fling_velocity = context->touch_velocity;
@@ -745,7 +751,7 @@ static void touch_scroll_update(UI_CONTEXT* context, u32 top, b8 down) {
     if (!context->touch_scrolling) {
         f32 dx = yabs(pointer.x - context->touch_origin.x), dy = yabs(pointer.y - context->touch_origin.y);
         E_UI_AXIS axis = dx > dy ? UI_AXIS_X : UI_AXIS_Y;
-        if ((axis == UI_AXIS_X ? dx : dy) < UI_TOUCH_SCROLL_START || context->touch_scroll_ids[axis] == UI_ID_NONE) {
+        if ((axis == UI_AXIS_X ? dx : dy) < scroll_start_distance(context) || context->touch_scroll_ids[axis] == UI_ID_NONE) {
             context->touch_last = pointer;
             return;
         }
@@ -855,9 +861,9 @@ static void long_press_update(UI_CONTEXT* context, u32 top, b8 down) {
         context->press_time = context->time;
         context->press_point = context->pointer.position;
         context->press_menu_id = context_menu_owner(context, top);
-        context->long_press_waiting = context->pointer.type == UI_POINTER_TYPE_TOUCH && (context->active_id != UI_ID_NONE || context->press_menu_id != UI_ID_NONE);
+        context->long_press_waiting = ui_pointer_drags_content(&context->pointer) && (context->active_id != UI_ID_NONE || context->press_menu_id != UI_ID_NONE);
     }
-    if (!down || context->touch_scrolling || context->dragging || !is_near(context->pointer.position, context->press_point, UI_TOUCH_SCROLL_START)) {
+    if (!down || context->touch_scrolling || context->dragging || !is_near(context->pointer.position, context->press_point, scroll_start_distance(context))) {
         context->long_press_waiting = false;
     }
     if (!context->long_press_waiting || context->time - context->press_time < UI_LONG_PRESS_TIME) return;
@@ -1517,8 +1523,8 @@ b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* 
     if (!context->dragging && context->drag_candidate_id == box->id && sig.pressed) {
         const f32 dx = yabs(context->pointer.position.x - context->drag_start_pos.x);
         const f32 dy = yabs(context->pointer.position.y - context->drag_start_pos.y);
-        const b8 is_touch = context->pointer.type == UI_POINTER_TYPE_TOUCH;
-        b8 is_picked_up = dx + dy >= (is_touch ? UI_TOUCH_SCROLL_START : UI_DRAG_START);
+        const b8 is_touch = ui_pointer_drags_content(&context->pointer);
+        b8 is_picked_up = dx + dy >= (is_touch ? scroll_start_distance(context) : UI_DRAG_START);
         if (is_touch && context->touch_scroll_ids[dx > dy ? UI_AXIS_X : UI_AXIS_Y] != UI_ID_NONE) is_picked_up = false;
         if (is_picked_up || sig.long_pressed) {
             ui_haptic(UI_HAPTIC_LONG_PRESS);

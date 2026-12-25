@@ -107,11 +107,11 @@ static void select_drag(UI_CONTEXT* context, const UI_TEXT_EDIT_BUFFER* edit, u3
     }
 }
 
-// Mouse: a press puts the caret there and dragging selects. A finger scrolls instead, so there a tap puts
+// Mouse: a press puts the caret there and dragging selects. A finger, or a hand in XR, scrolls instead, so there a tap puts
 // the caret, and a long press selects a word and then selects by dragging.
 static void text_pointer_update(UI_CONTEXT* context, UI_BOX* box, const UI_SIGNAL* signal, const UI_TEXT_EDIT_BUFFER* edit) {
     if (context->scrollbar_drag_id == box->id) return;
-    if (context->pointer.type == UI_POINTER_TYPE_TOUCH) {
+    if (ui_pointer_drags_content(&context->pointer)) {
         if (signal->long_pressed) {
             ui_focus_set(box->id);
             select_begin(context, edit, hit_offset(context, box, edit), 2);
@@ -362,7 +362,7 @@ static u32 input_update(UI_CONTEXT* context, UI_BOX* box, UI_TEXT_EDIT_BUFFER* e
         if (can_edit && !ui_in_html_scope()) {
             ui_text_history_sync(&context->history, edit);
             // Tapped again: the caret moves, and a closed keyboard comes back.
-            b8 is_tapped = handles_pointer && (context->pointer.type == UI_POINTER_TYPE_TOUCH ? signal.clicked || signal.long_pressed : signal.press_started);
+            b8 is_tapped = handles_pointer && (ui_pointer_drags_content(&context->pointer) ? signal.clicked || signal.long_pressed : signal.press_started);
             if (is_tapped) {
                 if (composition_commit(context, edit)) result |= UI_TEXT_INPUT_CHANGED;
                 context->text_input_cancelled = true;

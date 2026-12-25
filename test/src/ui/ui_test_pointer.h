@@ -9,6 +9,7 @@ typedef struct TEST_POINTER {
     b8 right_down;
     b8 middle_down;
     b8 pointer_is_touch;
+    b8 pointer_is_hand;  // in XR
     Vector2 scroll;
     f32 zoom;
     f32 delta_time;
@@ -17,7 +18,7 @@ typedef struct TEST_POINTER {
 static inline void test_pointer_set(const TEST_POINTER* test) {
     UI_INPUT input = {.delta_time = test->delta_time, .pointer_count = test->pointer_present ? 1 : 0};
     UI_POINTER* pointer = &input.pointers[0];
-    pointer->type = test->pointer_is_touch ? UI_POINTER_TYPE_TOUCH : UI_POINTER_TYPE_MOUSE;
+    pointer->type = test->pointer_is_touch ? UI_POINTER_TYPE_TOUCH : (test->pointer_is_hand ? UI_POINTER_TYPE_HAND : UI_POINTER_TYPE_MOUSE);
     pointer->position = test->pointer;
     pointer->scroll = test->scroll;
     pointer->zoom = test->zoom;

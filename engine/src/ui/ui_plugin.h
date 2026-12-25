@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 10
+#define UI_PLUGIN_API_VERSION 11
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -21,7 +21,8 @@
 typedef enum E_UI_POINTER_TYPE {
     UI_POINTER_TYPE_MOUSE = 0,
     UI_POINTER_TYPE_TOUCH,  // only there while the finger is down, and in the frame it lifts
-    UI_POINTER_TYPE_RAY     // an XR controller
+    UI_POINTER_TYPE_RAY,    // an XR controller
+    UI_POINTER_TYPE_HAND    // a hand in XR that points and pinches: drags like a finger, but it is there without pinching, too
 } E_UI_POINTER_TYPE;
 
 typedef enum E_UI_POINTER_BUTTON {

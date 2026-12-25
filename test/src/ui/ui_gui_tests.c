@@ -485,7 +485,7 @@ static u32 hand_steps(UI_WORLD_PANEL* panel, UI_XR_RAY* xr_ray, f32 y, const HAN
     for (u32 i = 0; i < count; ++i) {
         for (u32 f = 0; f < steps[i].frames; ++f) {
             const b8 is_there = ui_xr_ray_update(xr_ray, steps[i].source, steps[i].is_pressed);
-            UI_HOST_RAY ray = {.pointer = {.id = 50, .type = UI_POINTER_TYPE_RAY, .buttons = xr_ray->is_down ? UI_POINTER_BUTTON_LEFT : 0},
+            UI_HOST_RAY ray = {.pointer = {.id = 50, .type = steps[i].source == UI_XR_RAY_HAND ? UI_POINTER_TYPE_HAND : UI_POINTER_TYPE_RAY, .buttons = xr_ray->is_down ? UI_POINTER_BUTTON_LEFT : 0},
                                .ray = {.origin = {{{-1.5f, (300.0f - y) / 100.0f, 2.0f}}}, .direction = {{{0.0f, 0.0f, -1.0f}}}}};
             ui_host_rays_set(&ray, is_there ? 1 : 0);
             frame_begin((Vector2){{{700, 590}}}, 0, 0, 0);

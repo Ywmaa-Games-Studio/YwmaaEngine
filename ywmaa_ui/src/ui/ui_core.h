@@ -542,6 +542,10 @@ YAPI void ui_event_rect(UI_ID id, UI_RECT rect);
 YAPI void ui_event_wheel(f32 delta);
 // The UI_BOX_FLAG_ZOOM box that the next frame's wheel or pinch is over, reported by a backend.
 YAPI void ui_event_zoom_over(UI_ID id);
+// Whether dragging with it scrolls and holding it still is a long press: fingers, and hands in XR.
+static inline b8 ui_pointer_drags_content(const UI_POINTER* pointer) {
+    return pointer->type == UI_POINTER_TYPE_TOUCH || pointer->type == UI_POINTER_TYPE_HAND;
+}
 // Core-owned drag and drop with typed payloads.
 // A finger picks it up by moving, or by holding still. Where it would scroll, moving scrolls instead.
 YAPI b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label);

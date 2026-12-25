@@ -1239,6 +1239,64 @@ u8 ui_touch_drag_scrolls() {
     return true;
 }
 
+// A hand in XR drags like a finger, but it shakes more, and it is still there after it let go.
+u8 ui_hand_drag_scrolls() {
+    test_ui_begin(0);
+    b8 clicked = false;
+    TEST_POINTER input = {.pointer_is_hand = true, .pointer_present = true, .pointer = {{{20.0f, 80.0f}}}, .delta_time = 1.0f / 72.0f};
+    build_touch_scroll_box(&input, &clicked);
+    build_touch_scroll_box(&input, &clicked);
+
+    // Shaking within the button is a click, however long it takes to get there.
+    input.pointer_down = true;
+    for (u32 i = 0; i < 20; ++i) {
+        input.pointer.y = i & 1 ? 72.0f : 86.0f;
+        expect_float_to_be(0.0f, build_touch_scroll_box(&input, &clicked)->scroll[UI_AXIS_Y]);
+    }
+    input.pointer.y = 80.0f;
+    build_touch_scroll_box(&input, &clicked);
+    input.pointer_down = false;
+    build_touch_scroll_box(&input, &clicked);
+    expect_to_be_true(clicked);
+
+    // Moving on scrolls, without a jump when it begins, and nothing is clicked.
+    clicked = false;
+    input.pointer_down = true;
+    build_touch_scroll_box(&input, &clicked);
+    f32 before = 0.0f;
+    for (u32 i = 0; i < 15; ++i) {
+        input.pointer.y -= 4.0f;
+        const f32 scroll = build_touch_scroll_box(&input, &clicked)->scroll[UI_AXIS_Y];
+        expect_to_be_true(scroll >= before && scroll <= before + 4.01f);
+        before = scroll;
+    }
+    expect_float_to_be(40.0f, before);  // the first 24 units don't count, except for the step that got there
+
+    // Let go in the middle of a movement, the content glides on while the hand still points there, then rests.
+    input.pointer_down = false;
+    build_touch_scroll_box(&input, &clicked);
+    f32 scroll = build_touch_scroll_box(&input, &clicked)->scroll[UI_AXIS_Y];
+    expect_to_be_true(scroll > before);
+    for (u32 i = 0; i < 400; ++i) scroll = build_touch_scroll_box(&input, &clicked)->scroll[UI_AXIS_Y];
+    expect_float_to_be(scroll, build_touch_scroll_box(&input, &clicked)->scroll[UI_AXIS_Y]);
+    expect_to_be_false(clicked);
+
+    // A hand that is lost while it scrolls: no click and no gliding.
+    input.pointer.y = 80.0f;
+    build_touch_scroll_box(&input, &clicked);
+    input.pointer_down = true;
+    build_touch_scroll_box(&input, &clicked);
+    for (u32 i = 0; i < 10; ++i) {
+        input.pointer.y += 4.0f;
+        scroll = build_touch_scroll_box(&input, &clicked)->scroll[UI_AXIS_Y];
+    }
+    input.pointer_present = input.pointer_down = false;
+    for (u32 i = 0; i < 5; ++i) expect_float_to_be(scroll, build_touch_scroll_box(&input, &clicked)->scroll[UI_AXIS_Y]);
+    expect_to_be_false(clicked);
+    test_ui_end();
+    return true;
+}
+
 u8 ui_multi_context_isolation() {
     UI_CONFIG cfg = {.default_backend = UI_BACKEND_RENDERED};
     UI_CONTEXT ctx_a, ctx_b;
@@ -2176,22 +2234,26 @@ u8 ui_long_press() {
     click_frame(pointer_at(20, 20));
     expect_to_be_true(g_click_signal.clicked);
 
-    // A finger does, once, and lifting it is not a click.
-    hold.pointer_is_touch = true;
-    u32 opened_at = 0, presses = 0;
-    for (u32 i = 1; i < 60; ++i) {
-        click_frame(hold);
-        if (i == 5) expect_to_be_true(ui_next_frame_delay() < 0.5f);
-        presses += g_click_signal.long_pressed;
-        if (g_menu_open && !opened_at) opened_at = i;
+    // A hand in XR or a finger does, once, and lifting it is not a click.
+    for (u32 finger = 0; finger < 2; ++finger) {
+        hold.pointer_is_hand = !finger;
+        hold.pointer_is_touch = finger;
+        u32 opened_at = 0, presses = 0;
+        for (u32 i = 1; i < 60; ++i) {
+            click_frame(hold);
+            if (i == 5) expect_to_be_true(ui_next_frame_delay() < 0.5f);
+            presses += g_click_signal.long_pressed;
+            if (g_menu_open && !opened_at) opened_at = i;
+        }
+        expect_should_be(1, presses);
+        expect_to_be_true(opened_at > 25);
+        expect_to_be_true(opened_at < 40);
+        click_frame(pointer_at(20, 20));
+        expect_to_be_false(g_click_signal.clicked);
+        expect_to_be_true(g_menu_open);
+        ui_popup_close();
+        click_frame(pointer_at(20, 20));
     }
-    expect_should_be(1, presses);
-    expect_to_be_true(opened_at > 25);
-    expect_to_be_true(opened_at < 40);
-    click_frame(pointer_at(20, 20));
-    expect_to_be_false(g_click_signal.clicked);
-    expect_to_be_true(g_menu_open);
-    ui_popup_close();
 
     // Not when the finger moves.
     for (u32 i = 0; i < 60; ++i) {
@@ -2277,6 +2339,7 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_graph_culling_test, "UI graph: off-screen node culling");
     test_manager_register_test(ui_window_fits_screen, "UI window: ends inside the screen and scrolls the rest");
     test_manager_register_test(ui_touch_drag_scrolls, "UI touch: dragging scrolls, tapping clicks, mouse is unchanged");
+    test_manager_register_test(ui_hand_drag_scrolls, "UI: a hand in XR scrolls by pinching and moving");
     test_manager_register_test(ui_scrollbar_drag_holds_outside_strip, "UI scrollbar: holds drag outside strip");
     test_manager_register_test(ui_multi_context_isolation, "UI core: widget state isolated per context");
     test_manager_register_test(ui_color_rgb_hsv_and_hex, "UI color picker: RGB/HSV and hex round-trip");

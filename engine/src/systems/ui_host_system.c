@@ -397,7 +397,7 @@ static void rays_collect(UI_HOST_SYSTEM_STATE* state, f32 delta_time) {
             ray->ray.origin = (Vector3){{{origin.x, origin.y, origin.z}}};
             ray->ray.direction = Vector3_normalized((Vector3){{{direction.x, direction.y, direction.z}}});
             ray->pointer.id = POINTER_ID_XR_FIRST + hand;
-            ray->pointer.type = UI_POINTER_TYPE_RAY;
+            ray->pointer.type = is_hand ? UI_POINTER_TYPE_HAND : UI_POINTER_TYPE_RAY;
             ray->pointer.buttons = xr_ray->is_down ? UI_POINTER_BUTTON_LEFT : 0;
             // Like a wheel: pushing the stick right moves the content left.
             ray->pointer.scroll = (Vector2){{{-stick_scroll(controller.thumbstick.x) * XR_SCROLL_SPEED * delta_time,

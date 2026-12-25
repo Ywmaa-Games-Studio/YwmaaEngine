@@ -1,6 +1,7 @@
 #include "platform/platform_shell.h"
 
 #include "core/event.h"
+#include "io/file_filter.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -11,12 +12,14 @@ typedef struct REQUEST {
     u32 id;  // 0: free
     PLATFORM_FILE_DIALOG_CONFIG* config;
     b8 is_answered;  // the program knows, and only the system isn't done yet
+    b8 is_own;
 } REQUEST;
 
 static struct {
     const PLATFORM_SHELL_BACKEND* backend;
     b8 is_backend_known;
     b8 is_used;  // the backend may have something to say
+    const PLATFORM_OWN_DIALOG* own;
     REQUEST requests[REQUESTS_MAX];
     u32 last_id;
     // During EVENT_CODE_FILE_DIALOG.
@@ -103,11 +106,16 @@ PLATFORM_TRAY_CONFIG* platform_shell_tray_copy(const PLATFORM_TRAY_CONFIG* confi
 }
 //END Copies in one block
 
-E_PLATFORM_SHELL_SUPPORT platform_shell_support_get(E_PLATFORM_SHELL_FEATURE feature) {
+static E_PLATFORM_SHELL_SUPPORT system_support_get(E_PLATFORM_SHELL_FEATURE feature) {
     const PLATFORM_SHELL_BACKEND* backend = backend_get();
     if (!backend || (u32)feature >= PLATFORM_SHELL_FEATURE_COUNT) return PLATFORM_SHELL_UNSUPPORTED;
     shell.is_used = true;
     return backend->support_get(feature);
+}
+
+E_PLATFORM_SHELL_SUPPORT platform_shell_support_get(E_PLATFORM_SHELL_FEATURE feature) {
+    const E_PLATFORM_SHELL_SUPPORT support = system_support_get(feature);
+    return support == PLATFORM_SHELL_UNSUPPORTED && feature == PLATFORM_SHELL_FILE_DIALOG && shell.own ? PLATFORM_SHELL_SUPPORTED : support;
 }
 
 //START File dialogs
@@ -136,7 +144,8 @@ static PLATFORM_WINDOW window_of(PLATFORM_WINDOW window) {
 
 E_PLATFORM_ERROR_CODE platform_file_dialog_open(const PLATFORM_FILE_DIALOG_CONFIG* config, u32* out_request) {
     if (out_request) *out_request = 0;
-    if (platform_shell_support_get(PLATFORM_SHELL_FILE_DIALOG) == PLATFORM_SHELL_UNSUPPORTED) return PLATFORM_ERROR_UNSUPPORTED;
+    const b8 is_own = config->is_own || system_support_get(PLATFORM_SHELL_FILE_DIALOG) == PLATFORM_SHELL_UNSUPPORTED;
+    if (is_own && !shell.own) return PLATFORM_ERROR_UNSUPPORTED;
     PLATFORM_FILE_DIALOG_CONFIG checked = *config;
     checked.window = window_of(config->window);
     if (checked.filter_count > PLATFORM_FILE_FILTERS_MAX) checked.filter_count = PLATFORM_FILE_FILTERS_MAX;
@@ -156,8 +165,8 @@ E_PLATFORM_ERROR_CODE platform_file_dialog_open(const PLATFORM_FILE_DIALOG_CONFI
     dialog_pack(&packer, &checked);
     packer = (PACKER){.memory = malloc(packer.size)};
     if (!packer.memory) return PLATFORM_ERROR_UNKNOWN;
-    *request = (REQUEST){.id = id_next(), .config = dialog_pack(&packer, &checked)};
-    if (!shell.backend->dialog_open(request->id, request->config)) {
+    *request = (REQUEST){.id = id_next(), .config = dialog_pack(&packer, &checked), .is_own = is_own};
+    if (!(is_own ? shell.own->open : shell.backend->dialog_open)(request->id, request->config)) {
         free(request->config);
         *request = (REQUEST){0};
         return PLATFORM_ERROR_UNKNOWN;
@@ -169,6 +178,11 @@ E_PLATFORM_ERROR_CODE platform_file_dialog_open(const PLATFORM_FILE_DIALOG_CONFI
 void platform_file_dialog_cancel(u32 id) {
     REQUEST* request = request_find(id);
     if (!request || request->is_answered) return;
+    if (request->is_own) {
+        shell.own->close(id);
+        platform_shell_dialog_answered(id, PLATFORM_FILE_DIALOG_CANCELLED, 0, 0);
+        return;
+    }
     request->is_answered = true;
     shell.backend->dialog_cancel(id);
     request_event(id, PLATFORM_FILE_DIALOG_CANCELLED, 0, 0);
@@ -187,7 +201,19 @@ void platform_shell_dialog_answered(u32 id, E_PLATFORM_FILE_DIALOG_RESULT result
 }
 
 void platform_shell_dialog_unavailable(u32 id) {
+    REQUEST* request = request_find(id);
+    if (request && !request->is_answered && !request->is_own && shell.own) {
+        request->is_own = true;
+        if (shell.own->open(id, request->config)) return;
+    }
     platform_shell_dialog_answered(id, PLATFORM_FILE_DIALOG_FAILED, 0, 0);
+}
+
+void platform_shell_own_dialog_set(const PLATFORM_OWN_DIALOG* own) {
+    for (u32 i = 0; i < REQUESTS_MAX && !own; ++i) {
+        if (shell.requests[i].id && shell.requests[i].is_own) platform_file_dialog_cancel(shell.requests[i].id);
+    }
+    shell.own = own;
 }
 
 const char* platform_file_dialog_path_get(u32 index) {
@@ -197,40 +223,8 @@ const char* platform_file_dialog_path_get(u32 index) {
     return path;
 }
 
-static char lower(char c) {
-    return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
-}
-
-// Only * is special.
-static b8 pattern_matches(const char* pattern, u32 length, const char* name) {
-    u32 at = 0, star = INVALID_ID;
-    const char* retry = 0;
-    while (*name) {
-        if (at < length && pattern[at] == '*') {
-            star = at++;
-            retry = name;
-        } else if (at < length && lower(pattern[at]) == lower(*name)) {
-            at++;
-            name++;
-        } else if (star != INVALID_ID) {
-            at = star + 1;
-            name = ++retry;
-        } else {
-            return false;
-        }
-    }
-    while (at < length && pattern[at] == '*') at++;
-    return at == length;
-}
-
 b8 platform_file_filter_matches(const char* patterns, const char* name) {
-    if (!patterns || !*patterns) return true;
-    while (*patterns) {
-        const u32 length = (u32)strcspn(patterns, ";");
-        if (length && pattern_matches(patterns, length, name)) return true;
-        patterns += length + (patterns[length] == ';');
-    }
-    return false;
+    return file_filter_matches(patterns, name);
 }
 //END File dialogs
 
@@ -298,6 +292,7 @@ void platform_shell_support_changed(void) {
 }
 
 void platform_shell_update(void) {
+    if (shell.own) shell.own->update();
     if (shell.is_used && shell.backend) shell.backend->update();
 }
 
@@ -306,12 +301,16 @@ void platform_shell_window_closing(PLATFORM_WINDOW window) {
         const REQUEST* request = &shell.requests[i];
         if (!request->id || !platform_window_equal(request->config->window, window)) continue;
         const u32 id = request->id;
+        const b8 is_own = request->is_own;
         platform_file_dialog_cancel(id);
-        if (shell.backend && shell.backend->window_closing) shell.backend->window_closing(id);
+        if (!is_own && shell.backend && shell.backend->window_closing) shell.backend->window_closing(id);
     }
 }
 
 void platform_shell_stop(void) {
+    for (u32 i = 0; i < REQUESTS_MAX; ++i) {
+        if (shell.requests[i].id && shell.requests[i].is_own) shell.own->close(shell.requests[i].id);
+    }
     if (shell.is_used && shell.backend) shell.backend->stop();
     for (u32 i = 0; i < REQUESTS_MAX; ++i) free(shell.requests[i].config);
     memset(shell.requests, 0, sizeof(shell.requests));

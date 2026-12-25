@@ -327,6 +327,7 @@ E_PLATFORM_ERROR_CODE platform_window_open(const PLATFORM_WINDOW_CONFIG* config,
 
     PLATFORM_WINDOW_CONFIG checked = *config;
     if (!checked.title) checked.title = "";
+    if (!slot_get(checked.owner)) checked.owner = PLATFORM_WINDOW_NONE;
     if (checked.min_width < 0) checked.min_width = 0;
     if (checked.min_height < 0) checked.min_height = 0;
     checked.width = size_limit(checked.width > 0 ? checked.width : 640, checked.min_width);

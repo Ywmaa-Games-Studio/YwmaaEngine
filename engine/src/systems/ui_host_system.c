@@ -639,6 +639,7 @@ static void input_fill(WINDOW_INPUT* input, b8 has_mouse, UI_POINTER* pointers, 
     out->pointer_count = ui_pointers_collect(&input->pointers, input->wheel, input->zoom, input->buttons_latched, pointers);
     // It went on to another window.
     if (!has_mouse && out->pointer_count == 1 && pointers[0].type == UI_POINTER_TYPE_MOUSE && !pointers[0].buttons) out->pointer_count = 0;
+    out->modifiers = modifiers_get();
     out->events = input->events;
     out->event_count = input->event_count;
     out->pointers_cancelled = input->cancelled;
@@ -673,6 +674,10 @@ static void input_release(WINDOW_INPUT* input) {
     input->paste = 0;
 }
 
+static PLATFORM_WINDOW owner_unpack(u64 owner) {
+    return (PLATFORM_WINDOW){(u32)owner, (u32)(owner >> 32)};
+}
+
 //START Other windows
 static i32 units_from(f32 pixels, f32 scale) {
     return (i32)(pixels / scale + 0.5f);
@@ -687,7 +692,8 @@ static b8 window_open(UI_HOST_WINDOW* window, const UI_HOST_WINDOW_CONFIG* confi
     const PLATFORM_WINDOW_CONFIG platform_config = {
         .title = system->title, .width = units_from(config->size.x, scale), .height = units_from(config->size.y, scale),
         .min_width = units_from(config->min_size.x, scale), .min_height = units_from(config->min_size.y, scale),
-        .has_position = config->has_position, .x = (i32)config->position.x, .y = (i32)config->position.y};
+        .has_position = config->has_position, .x = (i32)config->position.x, .y = (i32)config->position.y,
+        .owner = owner_unpack(config->owner)};
     if (platform_window_open(&platform_config, &system->window) != PLATFORM_ERROR_SUCCESS) {
         api_free(system);
         return false;

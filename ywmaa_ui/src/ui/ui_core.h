@@ -38,6 +38,7 @@ typedef struct UI_SYSTEM_WINDOW_CONFIG {
     b8 has_position;     // only a wish
     Vector2 position;    // the desktop's pixels
     b8 is_placed_again;  // also if it is open already
+    u64 owner;           // as in UI_HOST_WINDOW_CONFIG
 } UI_SYSTEM_WINDOW_CONFIG;
 
 typedef struct UI_SYSTEM_WINDOW_INFO {

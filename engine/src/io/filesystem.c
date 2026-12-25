@@ -33,9 +33,9 @@ static FILE* system_open(const char* path, const char* mode) {
     return path_to_wide(path, wide) && path_to_wide(mode, wide_mode) ? _wfopen(wide, wide_mode) : 0;
 }
 
-static void system_folder_create(const char* path) {
+static b8 system_folder_create(const char* path) {
     wchar_t wide[WIDE_PATH_MAX];
-    if (path_to_wide(path, wide)) _wmkdir(wide);
+    return path_to_wide(path, wide) && _wmkdir(wide) == 0;
 }
 
 static b8 system_remove(const char* path) {
@@ -53,7 +53,7 @@ static b8 system_exists(const char* path) {
     return stat(path, &info) == 0;
 }
 static FILE* system_open(const char* path, const char* mode) { return fopen(path, mode); }
-static void system_folder_create(const char* path) { mkdir(path, 0755); }
+static b8 system_folder_create(const char* path) { return mkdir(path, 0755) == 0; }
 static b8 system_remove(const char* path) { return remove(path) == 0; }
 static b8 system_rename(const char* path, const char* new_path) { return rename(path, new_path) == 0; }
 #endif
@@ -68,7 +68,7 @@ b8 filesystem_exists(const char* path) {
     return system_exists(path);
 }
 
-b8 filesystem_list(const char* path, PFN_filesystem_entry function, void* user) {
+b8 filesystem_visit(const char* path, PFN_filesystem_visit function, void* user) {
     char system_path[VFS_PATH_MAX];
     if (vfs_path_is(path)) {
         if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
@@ -87,7 +87,12 @@ b8 filesystem_list(const char* path, PFN_filesystem_entry function, void* user) 
         char name[MAX_PATH * 3 + 1];
         if (!WideCharToMultiByte(CP_UTF8, 0, entry.cFileName, -1, name, sizeof(name), 0, 0)) continue;
         if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
-        function(name, (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0, user);
+        const u64 time = (u64)entry.ftLastWriteTime.dwHighDateTime << 32 | entry.ftLastWriteTime.dwLowDateTime;  // 100 ns since 1601
+        const FILESYSTEM_ENTRY found = {
+            .name = name, .is_folder = (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
+            .is_hidden = name[0] == '.' || (entry.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0,
+            .size = (u64)entry.nFileSizeHigh << 32 | entry.nFileSizeLow, .modified = (i64)(time / 10000000) - 11644473600ll};
+        if (!function(&found, user)) break;
     } while (FindNextFileW(search, &entry));
     FindClose(search);
 #else
@@ -99,11 +104,39 @@ b8 filesystem_list(const char* path, PFN_filesystem_entry function, void* user) 
         char entry_path[VFS_PATH_MAX + 256];
         struct stat info;
         if (snprintf(entry_path, sizeof(entry_path), "%s%s%s", path, slash, entry->d_name) >= (i32)sizeof(entry_path)) continue;
-        if (stat(entry_path, &info) == 0) function(entry->d_name, S_ISDIR(info.st_mode), user);
+        if (stat(entry_path, &info) != 0) continue;
+        const b8 is_folder = S_ISDIR(info.st_mode);
+        const FILESYSTEM_ENTRY found = {.name = entry->d_name, .is_folder = is_folder, .is_hidden = entry->d_name[0] == '.',
+                                        .size = is_folder ? 0 : (u64)info.st_size, .modified = (i64)info.st_mtime};
+        if (!function(&found, user)) break;
     }
     closedir(folder);
 #endif
     return true;
+}
+
+typedef struct LISTENER {
+    PFN_filesystem_entry function;
+    void* user;
+} LISTENER;
+
+static b8 entry_tell(const FILESYSTEM_ENTRY* entry, void* user) {
+    const LISTENER* listener = user;
+    listener->function(entry->name, entry->is_folder, listener->user);
+    return true;
+}
+
+b8 filesystem_list(const char* path, PFN_filesystem_entry function, void* user) {
+    return filesystem_visit(path, entry_tell, &(LISTENER){function, user});
+}
+
+b8 filesystem_folder_create(const char* path) {
+    char system_path[VFS_PATH_MAX];
+    if (vfs_path_is(path)) {
+        if (!vfs_resolve(path, true, system_path, sizeof(system_path))) return false;
+        path = system_path;
+    }
+    return system_folder_create(path);
 }
 
 b8 filesystem_create_parent_folders(const char* file_path) {

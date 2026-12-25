@@ -51,6 +51,21 @@ typedef void (*PFN_filesystem_entry)(const char* name, b8 is_folder, void* user)
  */
 YAPI b8 filesystem_list(const char* path, PFN_filesystem_entry function, void* user);
 
+typedef struct FILESYSTEM_ENTRY {
+    const char* name;  // without the folder
+    b8 is_folder;
+    b8 is_hidden;
+    u64 size;      // bytes, 0 for folders
+    i64 modified;  // seconds since 1970, UTC
+} FILESYSTEM_ENTRY;
+/** @brief False: stop here. */
+typedef b8 (*PFN_filesystem_visit)(const FILESYSTEM_ENTRY* entry, void* user);
+/** @brief As filesystem_list, with more about each. */
+YAPI b8 filesystem_visit(const char* path, PFN_filesystem_visit function, void* user);
+
+/** @brief Makes one folder. False if it exists already, or can't be made. */
+YAPI b8 filesystem_folder_create(const char* path);
+
 /** @brief Makes the folders that a file will be in, as far as they are missing. */
 YAPI b8 filesystem_create_parent_folders(const char* file_path);
 

@@ -1,4 +1,5 @@
 #include "ywmaa_ui_plugin_main.h"
+#include "ywmaa_ui_file_dialog.h"
 
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -186,7 +187,7 @@ static b8 windows_begin(void* user_data, u64 key, const UI_SYSTEM_WINDOW_CONFIG*
     const f32 scale = state->scale;
     const UI_HOST_WINDOW_CONFIG host_config = {
         .title = config->title, .size = {{{config->size.x * scale, config->size.y * scale}}}, .min_size = {{{config->min_size.x * scale, config->min_size.y * scale}}},
-        .has_position = config->has_position, .position = config->position, .is_placed_again = config->is_placed_again, .plugin_config = &plugin_config};
+        .has_position = config->has_position, .position = config->position, .is_placed_again = config->is_placed_again, .owner = config->owner, .plugin_config = &plugin_config};
     UI_HOST_WINDOW_INFO info;
     if (!shared.host->windows->begin(windows_plugin(user_data), key, &host_config, &info)) return false;
     *out_info = (UI_SYSTEM_WINDOW_INFO){.size = {{{info.width / current->scale, info.height / current->scale}}}, .position_known = info.position_known,
@@ -563,6 +564,9 @@ static b8 shared_acquire(const UI_HOST_API* host, const UI_SYSTEM_CONFIG* config
 static void plugin_shutdown(UI_PLUGIN* self) {
     UI_SYSTEM_STATE* state = self->state;
     if (!state) return;
+#if UI_SYSTEM_HAS_FILE_DIALOG
+    if (!state->is_panel) ui_file_dialogs_stop();
+#endif
     ui_html_destroy(&state->html);
     ui_inspector_context_forget(shared.inspector, &state->context);
     ui_context_destroy(&state->context);
@@ -660,6 +664,9 @@ static b8 plugin_init(UI_PLUGIN* self, const UI_HOST_API* host, const void* conf
     // The caller's strings may be gone from here on.
     state = self->state;
     if (state) yzero_memory(&state->config.default_font, sizeof(state->config.default_font));
+#if UI_SYSTEM_HAS_FILE_DIALOG
+    if (state && !state->is_panel) ui_file_dialogs_start();
+#endif
     return created;
 }
 
@@ -677,7 +684,7 @@ static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame) {
     if (frame->pointers_cancelled) ui_pointer_cancel();
     events_apply(state, frame);
     ui_nav_scroll_set(frame->nav_scroll);
-    UI_INPUT input = {.delta_time = frame->delta_time};
+    UI_INPUT input = {.delta_time = frame->delta_time, .modifiers = ui_modifiers_from(frame->modifiers)};
     for (u32 i = 0; i < frame->pointer_count && i < UI_MAX_POINTERS; ++i) {
         input.pointers[i] = frame->pointers[i];
         input.pointers[i].position.x /= state->scale;
@@ -706,6 +713,9 @@ static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame) {
     ui_begin_frame(state->width / state->scale, state->height / state->scale);
     if (ui_nav_ended()) shared.host->nav_end();
     state->frame_open = true;
+#if UI_SYSTEM_HAS_FILE_DIALOG
+    if (!state->is_panel) ui_file_dialogs_windows_build(state->context.config.windows);
+#endif
 }
 
 static void accessibility_update(UI_SYSTEM_STATE* state) {
@@ -720,6 +730,9 @@ static void plugin_frame_end(UI_PLUGIN* self) {
     if (!state->frame_open) return;
     state->frame_open = false;
     instance_enter(state);
+#if UI_SYSTEM_HAS_FILE_DIALOG
+    if (!state->is_panel) ui_file_dialogs_inside_build();
+#endif
     ui_toasts_build();
     ui_drag_preview();
     if (shared.inspector) inspector_build(state);

@@ -284,7 +284,77 @@ static u8 test_names(void) {
     return true;
 }
 
+//START The program's own dialog
+static struct {
+    u32 opened, closed, updates, request;
+    b8 refuses;
+} own;
+static b8 own_open(u32 request, const PLATFORM_FILE_DIALOG_CONFIG* config) {
+    if (own.refuses || !config) return false;
+    own.opened++;
+    own.request = request;
+    return true;
+}
+static void own_close(u32 request) { own.closed += request == own.request; }
+static void own_update(void) { own.updates++; }
+static const PLATFORM_OWN_DIALOG own_dialog = {own_open, own_close, own_update};
+//END The program's own dialog
+
+static u8 test_own_dialog(void) {
+    const PLATFORM_FILE_DIALOG_CONFIG config = {.title = "A"};
+    u32 id;
+    yzero_memory(&own, sizeof(own));
+    shell_begin(0);  // no platform part at all
+    platform_shell_own_dialog_set(&own_dialog);
+    expect_should_be(PLATFORM_SHELL_SUPPORTED, platform_shell_support_get(PLATFORM_SHELL_FILE_DIALOG));
+    expect_should_be(PLATFORM_SHELL_UNSUPPORTED, platform_shell_support_get(PLATFORM_SHELL_TRAY));
+    expect_should_be(PLATFORM_ERROR_SUCCESS, platform_file_dialog_open(&config, &id));
+    expect_should_be(own.request, id);
+    platform_shell_update();
+    expect_should_be(1, own.updates);
+    platform_shell_dialog_answered(id, PLATFORM_FILE_DIALOG_CHOSEN, "/a b", 1);
+    expect_should_be(0, strcmp(seen.paths[0], "/a b"));
+    expect_should_be(0, own.closed);
+    platform_file_dialog_open(&config, &id);
+    platform_file_dialog_cancel(id);
+    expect_should_be(1, own.closed);
+    expect_should_be(PLATFORM_FILE_DIALOG_CANCELLED, seen.result);
+    expect_should_be(2, seen.answers);
+    own.refuses = true;
+    expect_should_be(PLATFORM_ERROR_UNKNOWN, platform_file_dialog_open(&config, &id));
+    own.refuses = false;
+    platform_file_dialog_open(&config, &id);
+    platform_shell_own_dialog_set(0);  // the UI goes
+    expect_should_be(2, own.closed);
+    expect_should_be(3, seen.answers);
+    expect_should_be(PLATFORM_ERROR_UNSUPPORTED, platform_file_dialog_open(&config, &id));
+    shell_end();
+
+    // The system has one: that is used, unless it can't after all or the program wants its own.
+    yzero_memory(&own, sizeof(own));
+    shell_begin(&fake_shell);
+    expect_should_be(PLATFORM_ERROR_UNSUPPORTED, platform_file_dialog_open(&(PLATFORM_FILE_DIALOG_CONFIG){.is_own = true}, &id));
+    platform_shell_own_dialog_set(&own_dialog);
+    platform_file_dialog_open(&config, &id);
+    expect_to_be_true(fake.opened == 1 && own.opened == 0);
+    platform_shell_dialog_unavailable(id);
+    expect_to_be_true(own.opened == 1 && own.request == id && seen.answers == 0);
+    platform_file_dialog_cancel(id);
+    expect_to_be_true(own.closed == 1 && fake.cancelled == 0 && seen.answers == 1);
+    platform_file_dialog_open(&config, &id);
+    platform_file_dialog_cancel(id);
+    platform_shell_dialog_unavailable(id);  // too late
+    expect_to_be_true(own.opened == 1 && seen.answers == 2);
+    platform_file_dialog_open(&(PLATFORM_FILE_DIALOG_CONFIG){.is_own = true}, &id);
+    expect_to_be_true(own.opened == 2 && fake.opened == 2);
+    shell_end();  // the end, without an event
+    expect_to_be_true(own.closed == 2 && seen.answers == 2);
+    platform_shell_own_dialog_set(0);
+    return true;
+}
+
 void shell_register_tests(void) {
+    test_manager_register_test(test_own_dialog, "Shell: the program's own file dialog where the system has none");
     test_manager_register_test(test_answers, "Shell: a file dialog is answered once, with paths that contain spaces and Arabic");
     test_manager_register_test(test_several, "Shell: one file dialog per window, cancelled by the program, its window, or the end");
     test_manager_register_test(test_unsupported, "Shell: a desktop without it says so, and unused it does nothing");

@@ -53,3 +53,8 @@ Color ui_quiet_background(const UI_BOX* box);
 UI_BOX* ui_dropdown_trigger(const char* shown, b8 is_open);
 // A small button with only an icon. Hidden from screen readers: give them another way to do the same.
 b8 ui_icon_button(const char* label, const char* icon, const char* letter);
+// For a window of the system that has no title bar of its own (UI_SYSTEM_WINDOW_INFO.needs_title_bar), first in it.
+// True when it is to be closed.
+b8 ui_system_title_bar(const UI_WINDOWS* windows, const char* title, b8 is_rtl);
+// Its edges, which resize it, last in it.
+void ui_system_edges(const UI_WINDOWS* windows, Vector2 size);

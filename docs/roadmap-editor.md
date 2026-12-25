@@ -134,7 +134,7 @@ Each step fits roughly one session.
 - **Done when:** One click (or `ywmaa export`) exports a standalone runnable Linux bundle and signed Android APK on a clean machine with no `zig`, JDK, or Android SDK installed — strictly from packed `.ypak` assets — and automatically unlocks AOT/static linking when `zig` is present.
 
 ### 9. (Post-v0.1) Multi-Window Pop-Out Panes & Native File Dialogs
-- **Scope:** Wire `ui_dock` tear-off tabs onto [Several windows](roadmap-engine.md#several-windows) (Steps 1–5) so users can drag Scene/Inspector/Viewport panes to a second monitor, plus native OS Open/Save/Folder dialogs for project creation.
+- **Scope:** Wire `ui_dock` tear-off tabs onto [Several windows](roadmap-engine.md#several-windows) (Steps 1–5) so users can drag Scene/Inspector/Viewport panes to a second monitor, plus Open/Save/Folder dialogs for project creation: `platform_file_dialog_open` has them ([apps-history.md](apps-history.md)), and `ui_file_picker` is the same as a pane.
 - **Done when:** Dragging a docked tab creates a live second OS window on Linux (Wayland/X11) and Windows without breaking input, focus, or rendering.
 
 ## Later / Backlog

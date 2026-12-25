@@ -11,6 +11,7 @@
 // With no plugins and no panels, none of this does anything.
 
 #include "defines.h"
+#include "platform/platform.h"
 #include "ui/ui_host.h"
 
 struct FRAME_DATA;
@@ -49,6 +50,11 @@ b8 ui_host_system_windows_need_frame(void);
 // Which of the configured UIs to run, from the command line (--ui=ywmaa,imgui or --ui=none). "ywmaa" is the
 // plugin "ywmaa_ui". Call it before the engine starts; without it, all of them run.
 YAPI void engine_ui_set(const char* names);
+
+// A window for UI_HOST_WINDOW_CONFIG.owner.
+static inline u64 ui_host_window_owner(PLATFORM_WINDOW window) {
+    return (u64)window.generation << 32 | window.index;
+}
 
 // Loads and starts a UI plugin while the program runs.
 YAPI b8 ui_host_plugin_load(const char* name, i32 layer, const void* config);

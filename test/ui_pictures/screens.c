@@ -12,6 +12,7 @@
 #include "ui/ui_dock.h"
 #include "ui/ui_graph.h"
 #include "ui/ui_icons.h"
+#include "ui/ui_file_picker.h"
 #include "ui/ui_inspector.h"
 #include "ui/ui_paint.h"
 #include "ui/ui_paint_software.h"
@@ -468,6 +469,69 @@ static void inspector_arabic_use(u32 now, UI_INPUT* input) {
 }
 //END Screens
 
+//START Files to choose from
+static FOLDER_ENTRY picker_files[] = {
+    {.name = "Textures", .kind = FOLDER_ENTRY_FOLDER, .year = 2026, .month = 3, .day = 9, .hour = 18, .minute = 5}, {.name = "مجلد الصور", .kind = FOLDER_ENTRY_FOLDER, .year = 2026, .month = 1, .day = 31},
+    {.name = "city 9.png", .size = 48213, .year = 2025, .month = 12, .day = 1, .hour = 9, .minute = 30},               {.name = "city 10.png", .size = 7340032, .year = 2025, .month = 12, .day = 1, .hour = 9, .minute = 31},
+    {.name = "صورة 1.png", .size = 912, .year = 2026, .month = 2, .day = 14, .hour = 23, .minute = 59},                {.name = "a very long name of a picture that has no room in its column, so it is cut.png", .size = 1288490189, .year = 2024, .month = 7, .day = 4, .hour = 12},
+};
+static FOLDER_ENTRY picker_places[] = {{.name = "/home/user", .kind = FOLDER_ENTRY_HOME}, {.name = "/home/user/Documents", .kind = FOLDER_ENTRY_DOCUMENTS}, {.name = "/home/user/Pictures", .kind = FOLDER_ENTRY_PICTURES},
+                                       {.name = "/", .kind = FOLDER_ENTRY_DRIVE}, {.name = "/media/user/USB", .kind = FOLDER_ENTRY_DRIVE}};
+static UI_FILE_PICKER picker;
+static E_UI_FILE_PICKER_KIND picker_kind;
+
+static void picker_get(FOLDER_VIEW* view, const FOLDER_QUERY* query, FOLDER_RESULT* out) {
+    static FOLDER_ENTRY* shown[6];
+    (void)view, (void)query;
+    for (u32 i = 0; i < 6; ++i) shown[i] = &picker_files[i];
+    *out = (FOLDER_RESULT){.state = FOLDER_READY, .entries = shown, .count = 6};
+}
+static void picker_places_get(FOLDER_VIEW* view, FOLDER_RESULT* out) {
+    static FOLDER_ENTRY* shown[5];
+    (void)view;
+    for (u32 i = 0; i < 5; ++i) shown[i] = &picker_places[i];
+    *out = (FOLDER_RESULT){.state = FOLDER_READY, .entries = shown, .count = 5};
+}
+static void picker_folder_create(FOLDER_VIEW* view, const char* path) { (void)view, (void)path; }
+static E_FOLDER_STATE picker_create_state(const FOLDER_VIEW* view) {
+    (void)view;
+    return FOLDER_READY;
+}
+
+static void picker_build(void) {
+    static const UI_FILE_SOURCE source = {0, picker_get, picker_places_get, picker_folder_create, picker_create_state};
+    static const UI_FILE_PICKER_FILTER filters[] = {{"Pictures", "*.png;*.jpg"}, {"*", "*"}};
+    ui_words_set(text_get_or);
+    UI_BOX* panel = panel_begin((f32)(picker_kind == UI_FILE_PICKER_SAVE ? 360 : 700), 380);
+    panel->layout.direction = ui_direction_get();
+    ui_file_picker("picker", &picker, &(UI_FILE_PICKER_CONFIG){.kind = picker_kind, .is_multiple = true, .filters = filters, .filter_count = 2, .is_alone = true}, &source);
+    ui_panel_end();
+}
+
+static void picker_start(u32 now, E_UI_FILE_PICKER_KIND kind) {
+    if (now != 1) return;
+    memset(&picker, 0, sizeof(picker));
+    picker_kind = kind;
+    snprintf(picker.folder, sizeof(picker.folder), "/home/user/Pictures/صور");
+    snprintf(picker.name, sizeof(picker.name), "city 9.png");
+    for (u32 i = 0; i < 6; ++i) picker_files[i].is_selected = kind == UI_FILE_PICKER_OPEN && (i == 2 || i == 4);
+}
+static void picker_use(u32 now, UI_INPUT* input) {
+    (void)input;
+    picker_start(now, UI_FILE_PICKER_OPEN);
+}
+static void picker_arabic_use(u32 now, UI_INPUT* input) {
+    arabic_use(now, input);
+    ui_direction_set(UI_DIRECTION_RTL);
+    picker_start(now, UI_FILE_PICKER_OPEN);
+}
+// In a narrow place, with its question.
+static void picker_save_use(u32 now, UI_INPUT* input) {
+    picker_start(now, UI_FILE_PICKER_SAVE);
+    click(input, now, 6, "##accept");
+}
+//END Files to choose from
+
 //START The list
 typedef struct SCREEN {
     const char* name;
@@ -506,6 +570,9 @@ static const SCREEN screens[] = {
     {"files-arabic", 320, 200, files_build, files_arabic_use},
     {"inspector", 720, 640, inspector_build, inspector_use},
     {"inspector-arabic", 720, 640, inspector_build, inspector_arabic_use},
+    {"file-picker", 700, 380, picker_build, picker_use},
+    {"file-picker-arabic", 700, 380, picker_build, picker_arabic_use},
+    {"file-picker-save", 360, 380, picker_build, picker_save_use},
 };
 //END The list
 

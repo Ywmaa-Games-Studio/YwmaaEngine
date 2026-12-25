@@ -5,6 +5,8 @@
  * Every function returns at once, and what the user does comes later as an event: EVENT_CODE_FILE_DIALOG,
  * EVENT_CODE_NOTIFICATION and EVENT_CODE_TRAY. Only on the main thread. All text is UTF-8, and copied.
  *
+ * Where the system has no file dialog, the program's own one opens, if there is one (PLATFORM_OWN_DIALOG).
+ *
  * Nothing is loaded or started before the first call here. Linux (over D-Bus) and Windows have them so far.
  */
 #pragma once
@@ -61,6 +63,8 @@ typedef struct PLATFORM_FILE_DIALOG_CONFIG {
     u32 filter_count;
     /** @brief For opening: more than one file can be chosen. */
     b8 is_multiple;
+    /** @brief Always the dialog that the program draws itself, also where the system has one. Without this it is only for systems without. */
+    b8 is_own;
 } PLATFORM_FILE_DIALOG_CONFIG;
 
 typedef enum E_PLATFORM_FILE_DIALOG_RESULT {
@@ -168,6 +172,20 @@ typedef struct PLATFORM_SHELL_BACKEND {
     /** @brief Nothing may use a config afterwards. */
     void (*stop)(void);
 } PLATFORM_SHELL_BACKEND;
+
+/**
+ * @brief A file dialog that the program draws itself: ywmaa_ui has one. All on the main thread. It answers with
+ * platform_shell_dialog_answered, from inside update.
+ */
+typedef struct PLATFORM_OWN_DIALOG {
+    /** @brief config stays valid until it has answered, or close. */
+    b8 (*open)(u32 request, const PLATFORM_FILE_DIALOG_CONFIG* config);
+    /** @brief It was cancelled, and doesn't answer any more. */
+    void (*close)(u32 request);
+    void (*update)(void);
+} PLATFORM_OWN_DIALOG;
+/** @brief 0: there is none any more, and those that are open are cancelled. */
+YAPI void platform_shell_own_dialog_set(const PLATFORM_OWN_DIALOG* own);
 
 /** @brief 0: this platform has nothing of it. */
 const PLATFORM_SHELL_BACKEND* platform_shell_backend_get(void);

@@ -376,7 +376,6 @@ b8 ui_dock_show(UI_DOCK_SPACE* dock, u32 pane_id) {
 #define DOCK_TOUCH_DRAG_START 10.0f  // the same for a finger, which trembles
 #define DOCK_SIDE 0.25f            // how much of a pane belongs to each side
 
-#define DOCK_EDGE 6.0f             // to resize a window of the system that has no title bar
 
 typedef struct DOCK_TARGET {
     u32 node, index, window;
@@ -825,54 +824,6 @@ static u32 first_pane(const UI_DOCK_SPACE* dock, u32 node) {
     return n->tab_ids[n->active_tab >= 0 && n->active_tab < (i32)n->tab_count ? n->active_tab : 0];
 }
 
-// True when it is to be closed.
-static b8 title_bar_build(const DOCK_RENDER* r, const char* title) {
-    const UI_THEME* theme = ui_theme_get();
-    UI_BOX* bar = ui_box_begin("##title_bar", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
-    bar->layout.axis = UI_AXIS_X;
-    bar->layout.cross_align = UI_ALIGN_CENTER;
-    bar->layout.gap = 6.0f;
-    bar->layout.padding = (UI_EDGES){14.0f, 4.0f, 14.0f, 4.0f};
-    bar->layout.direction = r->is_rtl ? UI_DIRECTION_RTL : UI_DIRECTION_LTR;
-    bar->size[UI_AXIS_X] = UI_GROW(1);
-    bar->style.background = theme->window_title_bg;
-    Vector2 point, moved;
-    const u32 drag = ui_box_drag(bar, &point, &moved);
-    if ((drag & UI_DRAG_HELD) && moved.x * moved.x + moved.y * moved.y > 4.0f) r->windows->move_begin(r->windows->user_data);
-    ui_part_text(title, (u32)string_length(title), theme->text, theme->font_size * 0.9f);
-    UI_BOX* space = ui_box_make("##space", UI_BOX_FLAG_PASS_THROUGH);
-    space->size[UI_AXIS_X] = UI_GROW(1);
-    const b8 is_closed = ui_icon_button("##close", UI_ICON_X, "x");
-    ui_box_end();
-    return is_closed;
-}
-
-static void resize_edges_build(const DOCK_RENDER* r, Vector2 size) {
-    static const struct { const char* label; u32 edges; E_UI_CURSOR cursor; } places[8] = {
-        {"##edge_left", UI_WINDOW_EDGE_LEFT, UI_CURSOR_RESIZE_HORIZONTAL}, {"##edge_right", UI_WINDOW_EDGE_RIGHT, UI_CURSOR_RESIZE_HORIZONTAL},
-        {"##edge_top", UI_WINDOW_EDGE_TOP, UI_CURSOR_RESIZE_VERTICAL}, {"##edge_bottom", UI_WINDOW_EDGE_BOTTOM, UI_CURSOR_RESIZE_VERTICAL},
-        // The corners are on top.
-        {"##edge_top_left", UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_LEFT, UI_CURSOR_RESIZE_NWSE},
-        {"##edge_bottom_right", UI_WINDOW_EDGE_BOTTOM | UI_WINDOW_EDGE_RIGHT, UI_CURSOR_RESIZE_NWSE},
-        {"##edge_top_right", UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_RIGHT, UI_CURSOR_RESIZE_NESW},
-        {"##edge_bottom_left", UI_WINDOW_EDGE_BOTTOM | UI_WINDOW_EDGE_LEFT, UI_CURSOR_RESIZE_NESW},
-    };
-    ui_root_scope_begin();
-    for (u32 i = 0; i < 8; ++i) {
-        const u32 edges = places[i].edges;
-        const f32 thick = i < 4 ? DOCK_EDGE : DOCK_EDGE * 2.0f;
-        const b8 has_x = (edges & (UI_WINDOW_EDGE_LEFT | UI_WINDOW_EDGE_RIGHT)) != 0, has_y = (edges & (UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_BOTTOM)) != 0;
-        UI_BOX* edge = ui_box_make(places[i].label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_TOPMOST);
-        edge->layout.float_anchor = UI_FLOAT_WINDOW;
-        edge->layout.float_offset = (Vector2){{{edges & UI_WINDOW_EDGE_RIGHT ? size.x - thick : 0.0f, edges & UI_WINDOW_EDGE_BOTTOM ? size.y - thick : 0.0f}}};
-        edge->size[UI_AXIS_X] = UI_FIXED(has_x ? thick : size.x);
-        edge->size[UI_AXIS_Y] = UI_FIXED(has_y ? thick : size.y);
-        edge->style.cursor = places[i].cursor;
-        if (ui_box_signal(edge).press_started) r->windows->resize_begin(r->windows->user_data, edges);
-    }
-    ui_root_scope_end();
-}
-
 static void system_window_build(DOCK_RENDER* r, UI_DOCK_FLOAT* window) {
     char title[128] = {0};
     const u32 pane = first_pane(r->dock, window->root);
@@ -905,11 +856,11 @@ static void system_window_build(DOCK_RENDER* r, UI_DOCK_FLOAT* window) {
     root->size[UI_AXIS_X] = root->size[UI_AXIS_Y] = UI_GROW(1);
     root->style.background = theme->panel_background;
     b8 is_closed = info.close_requested;
-    if (info.needs_title_bar) is_closed |= title_bar_build(r, title);
+    if (info.needs_title_bar) is_closed |= ui_system_title_bar(r->windows, title, r->is_rtl);
     node_build(r, window->root);
     drag_show(r, key);
     ui_box_end();
-    if (info.needs_title_bar && !info.is_maximized) resize_edges_build(r, info.size);
+    if (info.needs_title_bar && !info.is_maximized) ui_system_edges(r->windows, info.size);
     r->windows->end(r->windows->user_data);
     r->window = 0;
     if (is_closed) r->returned[r->returned_count++] = window->number;

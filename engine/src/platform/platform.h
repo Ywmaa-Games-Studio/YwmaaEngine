@@ -258,6 +258,8 @@ typedef struct PLATFORM_WINDOW_CONFIG {
     /** @brief Whether x and y are used. Only a wish, and Wayland ignores it. */
     b8 has_position;
     i32 x, y;
+    /** @brief A window that this one belongs to, such as a dialog to what it asks about: it stays in front of it. PLATFORM_WINDOW_NONE: none. */
+    PLATFORM_WINDOW owner;
 } PLATFORM_WINDOW_CONFIG;
 
 typedef struct PLATFORM_WINDOW_INFO {

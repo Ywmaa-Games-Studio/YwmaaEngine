@@ -52,6 +52,7 @@ This UI is the library `ywmaa_ui`. Its files are in `ywmaa_ui/src/ui/`, and are 
 | Widgets and theme; menus, tables, windows | `ui_widgets.{h,c}`; `ui_menu.c`, `ui_table.c`, `ui_window.c`, `ui_controls.c` |
 | Text shaping, bidi, wrapping; editing | `ui_text_layout.{h,c}`; `ui_text_edit.{h,c}`, `ui_text_input.c`, `ui_text_history.{h,c}` |
 | The inspector for developers | `ui_inspector.{h,c}` |
+| Choosing files, and the dialog made of it | `ui_file_picker.{h,c}`, `ywmaa_ui_file_dialog.{h,c}` |
 | Custom painting, docking, node graph, colour picker | `ui_paint`, `ui_dock`, `ui_graph`, `ui_color_picker` |
 | RENDERED: one batched vertex stream per frame | `ui_draw.{h,c}`, `uibox_shader.wgsl` |
 | HTML: diff, command buffer, DOM | `ui_html.{h,c}`, `web/ui_dom.js` |
@@ -97,6 +98,7 @@ ywmaa_ui/src/ui/
   ui_dock.{h,c}       binary split docking tree, resizable splitters, tabs, serialization
   ui_graph.{h,c}      pan/zoom node graph, off-screen culling, bezier wires
   ui_color_picker.{h,c} RGB/HSV picker, inline or in a window
+  ui_file_picker.{h,c} choosing files or a folder; where they come from is a UI_FILE_SOURCE
   ui_inspector.{h,c}  the inspector for developers; left out by the linker if not used
   ui_memory.{h,c}     where the memory comes from: the engine, a block, or functions
   ui_capacities.h     how long every fixed list is; ui_capacities_small.h is for microcontrollers
@@ -409,6 +411,7 @@ What is built between `ui_theme_push` and `ui_theme_pop` has the pushed theme. `
 
 - **Least height:** `UI_THEME.control_height` is the least height of everything that can be pressed: buttons, checkboxes, switches, sliders, text fields, tabs, and rows of menus, dropdowns, tables and trees. The default themes have 0, which means as high as the text. The testbed uses 44.
 - **Windows stay on the screen:** a window is shown no wider than the screen and not beside it. Its top stays high enough that some of its content is visible. `UI_WINDOW_CONFIG.position` and `size` keep the program's values until the user drags or resizes, so the window goes back to its place when the screen gets bigger. Dragging starts where it is shown.
+- **`ui_file_picker`** fills its parent, with files from a `UI_FILE_SOURCE`: `io/folder_view.h` for those of the disk. To only ask for a file, use `platform_file_dialog_open`, which prefers the system's dialog.
 - **`ui_modal_begin`** makes a dialog of at most 380 units. It gets narrower with the screen, and scrolls when it is too high.
 - **`ui_tabs`** and the rows of `gui_*` wrap. A row of `ui_row_begin` only does with `layout.wrap`.
 - **Scrollbars** are at the left in right-to-left layouts, as in browsers. Set the direction on a parent of the scroll box: the widgets leave room on the side that is right when they are built.

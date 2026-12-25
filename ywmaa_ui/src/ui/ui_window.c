@@ -336,3 +336,54 @@ void ui_toasts_build(void) {
     ui_html_scope_end();
 }
 //END Toasts
+
+//START Windows of the system
+#define SYSTEM_EDGE 6.0f  // how thick the edges are that resize a window
+
+b8 ui_system_title_bar(const UI_WINDOWS* windows, const char* title, b8 is_rtl) {
+    const UI_THEME* theme = ui_theme_get();
+    UI_BOX* bar = ui_box_begin("##title_bar", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE);
+    bar->layout.axis = UI_AXIS_X;
+    bar->layout.cross_align = UI_ALIGN_CENTER;
+    bar->layout.gap = 6.0f;
+    bar->layout.padding = (UI_EDGES){14.0f, 4.0f, 14.0f, 4.0f};
+    bar->layout.direction = is_rtl ? UI_DIRECTION_RTL : UI_DIRECTION_LTR;
+    bar->size[UI_AXIS_X] = UI_GROW(1);
+    bar->style.background = theme->window_title_bg;
+    Vector2 point, moved;
+    const u32 drag = ui_box_drag(bar, &point, &moved);
+    if ((drag & UI_DRAG_HELD) && moved.x * moved.x + moved.y * moved.y > 4.0f) windows->move_begin(windows->user_data);
+    ui_part_text(title, (u32)string_length(title), theme->text, theme->font_size * 0.9f);
+    UI_BOX* space = ui_box_make("##space", UI_BOX_FLAG_PASS_THROUGH);
+    space->size[UI_AXIS_X] = UI_GROW(1);
+    const b8 is_closed = ui_icon_button("##close", UI_ICON_X, "x");
+    ui_box_end();
+    return is_closed;
+}
+
+void ui_system_edges(const UI_WINDOWS* windows, Vector2 size) {
+    static const struct { const char* label; u32 edges; E_UI_CURSOR cursor; } places[8] = {
+        {"##edge_left", UI_WINDOW_EDGE_LEFT, UI_CURSOR_RESIZE_HORIZONTAL}, {"##edge_right", UI_WINDOW_EDGE_RIGHT, UI_CURSOR_RESIZE_HORIZONTAL},
+        {"##edge_top", UI_WINDOW_EDGE_TOP, UI_CURSOR_RESIZE_VERTICAL}, {"##edge_bottom", UI_WINDOW_EDGE_BOTTOM, UI_CURSOR_RESIZE_VERTICAL},
+        // The corners are on top.
+        {"##edge_top_left", UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_LEFT, UI_CURSOR_RESIZE_NWSE},
+        {"##edge_bottom_right", UI_WINDOW_EDGE_BOTTOM | UI_WINDOW_EDGE_RIGHT, UI_CURSOR_RESIZE_NWSE},
+        {"##edge_top_right", UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_RIGHT, UI_CURSOR_RESIZE_NESW},
+        {"##edge_bottom_left", UI_WINDOW_EDGE_BOTTOM | UI_WINDOW_EDGE_LEFT, UI_CURSOR_RESIZE_NESW},
+    };
+    ui_root_scope_begin();
+    for (u32 i = 0; i < 8; ++i) {
+        const u32 edges = places[i].edges;
+        const f32 thick = i < 4 ? SYSTEM_EDGE : SYSTEM_EDGE * 2.0f;
+        const b8 has_x = (edges & (UI_WINDOW_EDGE_LEFT | UI_WINDOW_EDGE_RIGHT)) != 0, has_y = (edges & (UI_WINDOW_EDGE_TOP | UI_WINDOW_EDGE_BOTTOM)) != 0;
+        UI_BOX* edge = ui_box_make(places[i].label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_TOPMOST);
+        edge->layout.float_anchor = UI_FLOAT_WINDOW;
+        edge->layout.float_offset = (Vector2){{{edges & UI_WINDOW_EDGE_RIGHT ? size.x - thick : 0.0f, edges & UI_WINDOW_EDGE_BOTTOM ? size.y - thick : 0.0f}}};
+        edge->size[UI_AXIS_X] = UI_FIXED(has_x ? thick : size.x);
+        edge->size[UI_AXIS_Y] = UI_FIXED(has_y ? thick : size.y);
+        edge->style.cursor = places[i].cursor;
+        if (ui_box_signal(edge).press_started) windows->resize_begin(windows->user_data, edges);
+    }
+    ui_root_scope_end();
+}
+//END Windows of the system

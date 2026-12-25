@@ -13,6 +13,7 @@ typedef struct GAME_SYSTEM_STATE {
     u32 dialog;  // 0: none is open
     b8 is_saving;
     b8 for_second_window;
+    b8 wants_own;  // the program's own dialog, also where the system has one
     b8 has_answer;
     E_PLATFORM_FILE_DIALOG_RESULT result;
     char paths[GAME_SYSTEM_PATHS_SHOWN][512];

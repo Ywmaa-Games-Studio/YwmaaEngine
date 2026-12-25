@@ -9,6 +9,7 @@
 #include "core/ytext_tests.h"
 #include "core/yreflect_tests.h"
 #include "io/vfs_tests.h"
+#include "io/folder_view_tests.h"
 #include "memory/linear_allocator_tests.h"
 #include "variants/hashtable_tests.h"
 #include "input/input_tests.h"
@@ -34,6 +35,7 @@
 #include "ui/ui_nav_tests.h"
 #include "ui/ui_text_edit_tests.h"
 #include "ui/ui_widget_tests.h"
+#include "ui/ui_file_picker_tests.h"
 #include "ui/ui_inspector_tests.h"
 #include "ui/ui_theme_tests.h"
 #include "ui/ui_dock_window_tests.h"
@@ -80,6 +82,7 @@ int main() {
     yname_register_tests();
     ystring_register_tests();
     vfs_register_tests();
+    folder_view_register_tests();
     ytext_register_tests();
     yreflect_register_tests();
     property_register_tests();
@@ -105,6 +108,7 @@ int main() {
     ui_html_register_tests();
     ui_text_edit_register_tests();
     ui_widget_register_tests();
+    ui_file_picker_register_tests();
     ui_theme_register_tests();
     ui_dock_window_register_tests();
     ui_inspector_register_tests();

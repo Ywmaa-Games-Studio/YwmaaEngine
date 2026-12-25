@@ -1088,6 +1088,7 @@ static b8 x11_window_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
     state->window_min[index][0] = x11_pixels(config->min_width);
     state->window_min[index][1] = x11_pixels(config->min_height);
     x11_window_hints_set(state, index, state->window_min[index][0], state->window_min[index][1], config->has_position);
+    if (config->owner.generation) loader_xcb_change_property(connection, XCB_PROP_MODE_REPLACE, state->windows[index], XCB_ATOM_WM_TRANSIENT_FOR, XCB_ATOM_WINDOW, 32, 1, &state->windows[config->owner.index]);
     platform_x11_cursor_apply(index);
     x11_xinput_window_add(&state->xinput, state->windows[index]);
     loader_xcb_map_window(connection, state->windows[index]);
@@ -2530,6 +2531,7 @@ static b8 wayland_window_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
     window_requests_clear(index);
     if (!wayland_window_create(state, index, config->title, config->width, config->height, config->min_width, config->min_height)) return false;
+    if (config->owner.generation) xdg_toplevel_set_parent(state->windows[index].xdg_toplevel, state->windows[config->owner.index].xdg_toplevel);
     platform_window_hidden_set(index, true);  // nothing may be attached before the first configure
     platform_window_frame_changed(index, state->windows[index].needs_title_bar, false);
     WAYLAND_wl_display_flush(state->handle.display);

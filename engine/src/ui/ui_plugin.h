@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 14
+#define UI_PLUGIN_API_VERSION 15
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -114,6 +114,7 @@ typedef struct UI_FILES {
 typedef struct UI_FRAME_INPUT {
     const UI_POINTER* pointers;
     u32 pointer_count;
+    u32 modifiers;  // E_UI_FRAME_MODIFIER, the ones held now: for clicks
     const UI_FRAME_EVENT* events;  // in the order they happened
     u32 event_count;
     // The window lost focus or similar: a press or drag in progress ends, but isn't a click or a drop.
@@ -307,6 +308,7 @@ typedef struct UI_HOST_WINDOW_CONFIG {
     b8 has_position;         // only a wish: Wayland ignores it
     Vector2 position;        // the desktop's pixels
     b8 is_placed_again;      // also moves and resizes a window that is open already
+    u64 owner;               // the window it stays in front of, as the host calls it. 0: none
     const void* plugin_config;  // for a new instance, as in UI_PLUGIN.init
 } UI_HOST_WINDOW_CONFIG;
 

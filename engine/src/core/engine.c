@@ -643,6 +643,7 @@ void post_render_shutdown(void) {
     // Shut down all systems.
     scratch_arena_shutdown();
     platform_gamepads_shutdown();
+    platform_shell_stop();  // before the UI, which may draw a dialog itself
     systems_manager_shutdown(&engine_state->sys_manager_state);
 
 }

@@ -1280,7 +1280,7 @@ fn addLanguageCheck(b: *std.Build, io: std.Io, tool: *std.Build.Step.Compile) !*
     const run = b.addRunArtifact(tool);
     run.addArg("--check");
     run.addFileArg(b.path("assets/languages/en.lang"));
-    for ([_][]const u8{ "assets/languages", "testbed_lib/src", "ywmaa_ui/src/ui", "engine/src/platform" }, 0..) |path, i| {
+    for ([_][]const u8{ "assets/languages", "testbed_lib/src", "ywmaa_ui/src/ui", "ywmaa_ui/src", "engine/src/platform" }, 0..) |path, i| {
         if (i == 1) run.addArg("--code");
         var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
         defer dir.close(io);

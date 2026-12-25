@@ -14,7 +14,7 @@ Finished steps of [roadmap-apps.md](roadmap-apps.md), with how they work, what w
 - One file dialog per window. A second request for the same window gives `PLATFORM_ERROR_LIMIT_REACHED`.
 - Each dialog is answered exactly once. Cancelled is an answer. If its window closes or the program cancels it, that answer comes at once. If the program ends, there is none.
 - On Windows a dialog blocks clicks into its window, as usual there. Frames go on.
-- For saving, Windows adds the extension of the chosen filter. Portals on Linux don't.
+- For saving, Windows and the program's own dialog add the extension of the chosen filter. Portals on Linux don't.
 - Windows shows one notification at a time, and the next one closes it. It needs an icon next to the clock for that, so a program without a tray icon has one for as long as the notification.
 
 **How it works:**
@@ -33,3 +33,25 @@ Finished steps of [roadmap-apps.md](roadmap-apps.md), with how they work, what w
 - Windows with Wine: the same with its own dialogs, tray and balloons. Wine never tells about clicks on balloons, so a small program sent those messages.
 - **Not tried:** the dialogs and trays of real desktops, and a real Windows.
 - **Tests:** `test/src/platform/shell_tests.c`.
+
+### The program's own file dialog (2026-12-25)
+
+Drawn by `ywmaa_ui`. It opens by itself where the system has no file dialog, such as Linux without a portal, or when the system's one fails. `is_own` in `PLATFORM_FILE_DIALOG_CONFIG` asks for it always. For the program it is the same request with the same answers. In the testbed: General > System > The program's own dialogs.
+
+- **It has:** the user's folders and the drives, a path to click or type, back, forward and up, search, a new folder, hidden files, sorting by name, size and date, and several files at once. Saving asks before it replaces a file. English and Arabic.
+- **By keyboard:** arrows, Page Up and Down, Home and End move, with Shift for a range. Letters find a file. Enter opens, Backspace goes up, Ctrl+A marks all files, Escape cancels. `/` or `~` starts a path, on Windows also `C:`.
+- **Where:** in a window of the system that belongs to the window that asked. Where a program has no such windows, and in VR, it is inside the main window. Not on web and Android, whose files work differently.
+- **For the editor:** the list is a widget of its own, `ui_file_picker` (`ui_file_picker.h`), and can also be in a pane.
+
+**How it works:**
+- `io/folder_view.h` reads, sorts and makes folders on threads of its own. A disk that doesn't answer never stops a frame, and the program can end meanwhile. "file 9" comes before "file 10".
+- `ywmaa_ui_file_dialog.c` gives the UI's dialog to `platform_shell_own_dialog_set`. A program with another UI can give its own there.
+- `platform_window_open` has an `owner`: the window that a new one belongs to and stays in front of.
+
+**Decided by the owner:** without a portal there is a dialog of our own, instead of only "unsupported".
+
+**Checked:**
+- X11 (Vulkan and WebGPU), sway (WebGPU) and Wine (Vulkan): opening and saving, names with spaces and Arabic, B and R with it open, and the program's end with it open. On X11 also a folder with 20,000 files, a new folder, the language changing while it is open, a second window that closes, and a portal that refuses or goes away. A frame takes as long with it open as without.
+- `folder_view.c` ran under the address and thread sanitizers.
+- **Not tried:** inside the main window and in VR on a screen, network drives, macOS, and a real Windows.
+- **Tests:** `folder_view_tests.c`, `ui_file_picker_tests.c`, `shell_tests.c`, and the pictures `file-picker*`.

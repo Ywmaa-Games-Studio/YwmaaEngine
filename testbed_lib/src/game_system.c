@@ -85,6 +85,7 @@ static void dialog_open(TESTBED_GAME_STATE* state, E_PLATFORM_FILE_DIALOG kind, 
         .filters = is_save ? save_filters : open_filters,
         .filter_count = kind == PLATFORM_FILE_DIALOG_FOLDER ? 0 : 2,
         .is_multiple = is_multiple,
+        .is_own = system->wants_own,
     };
     u32 request;
     const E_PLATFORM_ERROR_CODE error = platform_file_dialog_open(&config, &request);
@@ -176,6 +177,7 @@ void game_system_build(TESTBED_GAME_STATE* state) {
     }
     if (platform_window_is_open(state->second_window)) ui_switch_key(TEXT_KEY("system.second_window"), &system->for_second_window);
     else system->for_second_window = false;
+    ui_switch_key(TEXT_KEY("system.own_dialog"), &system->wants_own);
     if (system->dialog && ui_button_key(TEXT_KEY("system.cancel"))) platform_file_dialog_cancel(system->dialog);
     ui_grid_end();
 

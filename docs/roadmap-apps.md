@@ -9,7 +9,7 @@ How YwmaaEngine builds **Telegram / Flutter-class native consumer and productivi
 - **Native C/Zig footprint:** Custom arenas/TLSF memory with zero GC pauses and leak-free rebuildable/swappable GPU backends (TDR/surface-loss resilient).
 - **Battery-friendly idle rendering:** `engine_idle_rendering_set(true)` skips frames completely when nothing changes.
 - **Cross-platform UI (`ywmaa_ui`):** Flexbox/grids, virtualized lists, sortable tables, UTF-8 text editing/selection/clipboard/IME, themes/opacity, shadows/gradients, docking, node graph, color picker, **81-language CLDR i18n + RTL/Arabic shaping**, **AccessKit** (Windows/Linux) + **Web ARIA**, file drops, multi-touch gestures, pen/stylus, haptics, and both GPU (`RENDERED`) and **Web HTML DOM** backends.
-- **The system's file dialogs, notifications and tray icon** (`platform_shell.h`) on Linux and Windows.
+- **The system's file dialogs, notifications and tray icon** (`platform_shell.h`) on Linux and Windows, and a file dialog of our own where the system has none.
 - **Platforms live:** Linux (Wayland/X11), Windows, macOS, Android, Web — plus **Several windows** done on Wayland, X11 and Windows.
 
 ## Architecture
@@ -51,7 +51,7 @@ Each step fits roughly one session.
 - **Done when:** Minimal 2D app launches cleanly on Linux, Android, and Web with documented cold-start, RSS, idle-CPU (~0%), and binary-size savings.
 
 ### 2. Desktop OS Shell Integration, the rest
-File dialogs, notifications and the tray icon are done on Linux and Windows: see [apps-history.md](apps-history.md).
+File dialogs (also our own, where the system has none), notifications and the tray icon are done on Linux and Windows: see [apps-history.md](apps-history.md).
 - **Scope:** behind `engine/src/platform/platform_shell.h`:
   - Light or dark theme of the system and reduced motion, with an event when they change. On Linux that is the portal's `Settings`, next to the dialogs in `shell_linux.c`.
   - Dragging files and text out of the app.

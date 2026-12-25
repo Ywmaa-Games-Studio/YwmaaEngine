@@ -307,8 +307,9 @@ static b8 window_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
     *window = (WIN32_WINDOW){.scale = windows[0].scale, .min_width = config->min_width, .min_height = config->min_height, .waits = true};
     wchar_t* title = wide_from_utf8(config->title);
     opening_window = index;
+    HWND owner = config->owner.generation ? windows[config->owner.index].handle : 0;
     HWND handle = CreateWindowExW(WINDOW_STYLE_EX, WINDOW_CLASS, title ? title : L"", WINDOW_STYLE, config->has_position ? config->x : CW_USEDEFAULT,
-                                  config->has_position ? config->y : CW_USEDEFAULT, 640, 480, 0, 0, state_ptr->handle.h_instance, 0);
+                                  config->has_position ? config->y : CW_USEDEFAULT, 640, 480, owner, 0, state_ptr->handle.h_instance, 0);
     opening_window = INVALID_ID;
     free(title);
     window->handle = handle;
@@ -317,8 +318,14 @@ static b8 window_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
         return false;
     }
     window->scale = window_scale_get(handle);  // of the screen it is on
-    const POINT position = {config->x, config->y};
-    window_place(index, config->has_position ? &position : 0, config->width, config->height);
+    POINT position = {config->x, config->y};
+    RECT area;
+    const b8 is_centered = !config->has_position && owner && !IsIconic(owner) && GetClientRect(owner, &area);
+    if (is_centered) {
+        position = (POINT){(area.right - (i32)((f32)config->width * window->scale)) / 2, (area.bottom - (i32)((f32)config->height * window->scale)) / 2};
+        ClientToScreen(owner, &position);
+    }
+    window_place(index, config->has_position || is_centered ? &position : 0, config->width, config->height);
     DragAcceptFiles(handle, TRUE);
     win32_input_method_window_opened(index, handle);
     return true;
@@ -340,6 +347,10 @@ static void window_close(u32 index) {
     // First, so that what Windows still sends isn't for it, or for one that takes its place.
     HWND handle = windows[index].handle;
     windows[index] = (WIN32_WINDOW){.scale = 1.0f};
+    // Windows would destroy those that belong to it as well.
+    for (u32 i = 1; i < PLATFORM_WINDOWS_MAX; ++i) {
+        if (windows[i].handle && GetWindow(windows[i].handle, GW_OWNER) == handle) SetWindowLongPtrW(windows[i].handle, GWLP_HWNDPARENT, 0);
+    }
     DestroyWindow(handle);
 }
 

@@ -365,6 +365,7 @@ typedef struct UI_BOX {
 typedef struct UI_INPUT {
     UI_POINTER pointers[UI_MAX_POINTERS];
     u32 pointer_count;
+    u32 modifiers;   // E_UI_MODIFIERS, held now
     f32 delta_time;  // seconds, for hover/press animations
     UI_FILES files;  // dragged from another program over this UI, or dropped on it, position in UI units
 } UI_INPUT;

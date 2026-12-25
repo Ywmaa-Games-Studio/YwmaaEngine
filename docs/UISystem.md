@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, has begun: next is step 14.5.** Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, is done except for the board (14.5), which is postponed. M15 is next.** Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -731,7 +731,8 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### M14: Embedded
 **Milestone done when:** the M2 settings panel runs from the static library in a small window without a GPU, with its memory use reported, and then on a real board.
 
-#### 14.5 On a board
+#### 14.5 On a board (postponed)
+- **Postponed by the owner (2026-12-25)**, until there is a board. Nothing else waits for it.
 - **Start from:** `ywmaa_ui/tools/ui_window.c` shows the whole setup. A board replaces its window with `send` and `wait` for the display, and its mouse with the touch controller.
 - **Scope:** the M2 panel on a real board with touch. Needs the owner's choice of board (section 11).
 - **Files:** a new example folder.
@@ -843,7 +844,7 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 2. **Dear ImGui: approved (2026-12-24).** Added in M10 as an optional plugin with the `cimgui` bindings, because a second real UI is the best test of the interface. It brings C++ into the repository, so it must stay out of builds that do not ask for it.
 3. **Milestone order: decided (2026-12-24).** M12 (widgets) came before M6 (XR). Then M13, which is done, M14 and M15.
 4. **XR panels: decided (2026-12-24).** A panel is a separate instance of any UI plugin, with fonts and working memory shared to save memory.
-5. **Open: the board for step 14.5**, and its display.
+5. **Postponed (2026-12-25): the board for step 14.5**, and its display.
 6. **Screen readers on desktop: decided (2026-12-24).** AccessKit, with its libraries for x86_64 Linux and Windows in the repository, so that a build downloads nothing.
 7. **Opacity: decided (2026-12-24).** The engine fades every color. A picture per faded box would look like HTML, but needs a render pass and memory for each, and a change to the plugin interface.
 8. **Line height: decided (2026-12-24).** 1.5 em in the engine too, as in HTML.

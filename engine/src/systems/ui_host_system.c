@@ -16,6 +16,7 @@
 #include "systems/resource_system.h"
 #include "ui/ui_gamepad.h"
 #include "ui/ui_pointers.h"
+#include "ui/ui_xr_ray.h"
 #include "ui/ui_world_panel.h"
 
 #include <stdint.h>
@@ -40,7 +41,7 @@ typedef struct UI_HOST_SYSTEM_STATE {
     u32 paste_length;
     UI_TEXT_INPUT_REQUEST text_input;  // of this frame
     b8 has_text_input, text_input_cancelled;
-    b8 xr_trigger_down[XR_HAND_COUNT];
+    UI_XR_RAY xr_rays[XR_HAND_COUNT];
     UI_GAMEPAD gamepad;
     const char* title;
 } UI_HOST_SYSTEM_STATE;
@@ -370,7 +371,7 @@ static f32 stick_scroll(f32 value) {
     return value < 0.0f ? -amount * amount : amount * amount;
 }
 
-// The XR controllers' rays.
+// The rays of the XR controllers, or of the hands themselves: a pinch is the trigger.
 static void rays_collect(UI_HOST_SYSTEM_STATE* state, f32 delta_time) {
     UI_HOST_RAY rays[XR_HAND_COUNT] = {0};
     u32 count = 0;
@@ -378,27 +379,32 @@ static void rays_collect(UI_HOST_SYSTEM_STATE* state, f32 delta_time) {
     if (state->host.panel_count && input_xr_active() && renderer_camera_matrices_get(&view, &projection)) {
         Matrice4 to_world = Matrice4_inverse(view);  // the tracking space's origin is at the camera
         for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) {
+            UI_XR_RAY* xr_ray = &state->xr_rays[hand];
             INPUT_XR_CONTROLLER controller;
+            INPUT_XR_HAND tracked;
             input_get_xr_controller((E_XR_HAND)hand, &controller);
-            if (!controller.aim_active) {
-                state->xr_trigger_down[hand] = false;
-                continue;
-            }
+            input_get_xr_hand((E_XR_HAND)hand, &tracked);
+            const b8 is_hand = tracked.aim_active;
             // Pressed further than released, so that it doesn't flicker in between.
-            state->xr_trigger_down[hand] = controller.trigger > (state->xr_trigger_down[hand] ? 0.35f : 0.6f);
-            Vector3 forward = rotated(controller.aim_orientation, (Vector3){{{0.0f, 0.0f, -1.0f}}});
-            Vector4 origin = Vector4_multiply_Matrice4((Vector4){{{controller.aim_position.x, controller.aim_position.y, controller.aim_position.z, 1.0f}}}, to_world);
+            const b8 is_pressed = is_hand ? tracked.pinching[XR_FINGER_INDEX] : controller.trigger > (xr_ray->is_down ? 0.35f : 0.6f);
+            const E_UI_XR_RAY_SOURCE source = is_hand ? UI_XR_RAY_HAND : (controller.aim_active ? UI_XR_RAY_CONTROLLER : UI_XR_RAY_NONE);
+            if (!ui_xr_ray_update(xr_ray, source, is_pressed)) continue;
+            const Vector3 position = is_hand ? tracked.aim_position : controller.aim_position;
+            Vector3 forward = rotated(is_hand ? tracked.aim_orientation : controller.aim_orientation, (Vector3){{{0.0f, 0.0f, -1.0f}}});
+            Vector4 origin = Vector4_multiply_Matrice4((Vector4){{{position.x, position.y, position.z, 1.0f}}}, to_world);
             Vector4 direction = Vector4_multiply_Matrice4((Vector4){{{forward.x, forward.y, forward.z, 0.0f}}}, to_world);
             UI_HOST_RAY* ray = &rays[count++];
             ray->ray.origin = (Vector3){{{origin.x, origin.y, origin.z}}};
             ray->ray.direction = Vector3_normalized((Vector3){{{direction.x, direction.y, direction.z}}});
             ray->pointer.id = POINTER_ID_XR_FIRST + hand;
             ray->pointer.type = UI_POINTER_TYPE_RAY;
-            ray->pointer.buttons = state->xr_trigger_down[hand] ? UI_POINTER_BUTTON_LEFT : 0;
+            ray->pointer.buttons = xr_ray->is_down ? UI_POINTER_BUTTON_LEFT : 0;
             // Like a wheel: pushing the stick right moves the content left.
             ray->pointer.scroll = (Vector2){{{-stick_scroll(controller.thumbstick.x) * XR_SCROLL_SPEED * delta_time,
                                               stick_scroll(controller.thumbstick.y) * XR_SCROLL_SPEED * delta_time}}};
         }
+    } else {
+        yzero_memory(state->xr_rays, sizeof(state->xr_rays));
     }
     ui_host_rays_set(rays, count);
 }
@@ -594,7 +600,7 @@ void ui_host_system_end_frame(void) {
         .type = request->is_number ? PLATFORM_TEXT_INPUT_TYPE_NUMBER : PLATFORM_TEXT_INPUT_TYPE_TEXT, .is_multiline = request->is_multiline};
     // The Quest closes its keyboard again when the trigger that opened it is let go, so that comes first.
     b8 trigger_down = false;
-    for (u32 hand = 0; hand < XR_HAND_COUNT && input_xr_active(); ++hand) trigger_down |= state_ptr->xr_trigger_down[hand];
+    for (u32 hand = 0; hand < XR_HAND_COUNT && input_xr_active(); ++hand) trigger_down |= state_ptr->xr_rays[hand].is_down;
     if (!trigger_down || !state_ptr->has_text_input) {
         platform_text_input_set(state_ptr->has_text_input ? &text_input : 0);
         if (state_ptr->text_input_cancelled) platform_text_input_cancel();

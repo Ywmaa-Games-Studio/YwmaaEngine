@@ -20,7 +20,7 @@ After each step: update this file and commit.
 
 On X11, touch, pinch, pens and parts of a wheel step need libXi and XInput 2.2, pinch 2.4.
 
-Actions, gestures, separate input states, recording and replay are the same code everywhere. XR controllers work through OpenXR.
+Actions, gestures, separate input states, recording and replay are the same code everywhere. XR controllers and tracked hands work through OpenXR.
 
 ## Key files
 
@@ -39,6 +39,8 @@ Actions, gestures, separate input states, recording and replay are the same code
 | [tablet_tool.c](../engine/src/platform/linux/tablet_tool.c), [tablet_protocol.h](../engine/src/platform/linux/wayland/tablet_protocol.h) | Pens on Wayland. The first makes samples from a pen's events, on X11 too, apart from both, so tests can run it |
 | [x11_xinput.c](../engine/src/platform/linux/x11_xinput.c), [x11_pointers.c](../engine/src/platform/linux/x11_pointers.c) | Pens, fingers, pinches and scrolling on X11, through XInput 2. The second is the translation, apart from Xlib, so tests can run it; pens go on to `tablet_tool.c` |
 | [pen_pointer.c](../engine/src/platform/pen_pointer.c) | Pens on Windows: samples from the pointer messages, apart from Windows, so tests can run it |
+| [platform_xr.c](../engine/src/platform/xr/platform_xr.c), [xr_hands.c](../engine/src/platform/xr/xr_hands.c) | OpenXR: head, controllers and hands. The second decides between controller and hand, and finds pinches and the aim from joints, apart from OpenXR, so tests can run it |
+| [ui_xr_ray.c](../engine/src/ui/ui_xr_ray.c) | When a controller's or hand's ray presses, and that a press doesn't go over from one to the other |
 | [ui_pointers.c](../engine/src/ui/ui_pointers.c) | What UIs see of the mouse, a pen and fingers |
 | `platform_linux.c`, `platform_win32.c`, `platform_macos.m`, `android/`, `web/` in [engine/src/platform](../engine/src/platform) | Event loops that call `input_process_*` |
 | [test/src/input](../test/src/input), [test/src/platform](../test/src/platform) | Tests |
@@ -110,6 +112,8 @@ Actions, gestures, separate input states, recording and replay are the same code
 - Windows: the window has no input context outside of text fields, so the game gets all keys. `WM_IME_COMPOSITION` must not reach `DefWindowProc`, or the finished text comes a second time as `WM_CHAR`. A key that the input method took arrives as `VK_PROCESSKEY`.
 - Input methods in Wine come from X11: `XMODIFIERS=@im=fcitx`, with a window manager such as Openbox. Wine ignores `CPS_CANCEL`, so a cancelled word comes back with the next letter, and gives the input method the keys outside of text fields, too. It reports the composition's caret always at the start. With `UseOnTheSpot=True` it doesn't say where the caret is, so the suggestions open at the window's corner; without it they open at the caret, but the text field doesn't show the word.
 - `nix-shell input_method.nix` starts Fcitx on the current desktop, also with `--run`.
+- OpenXR hands: some runtimes make a hand up from how a controller is held, and some show hands as the generic controller (`khr/simple_controller`), whose select is a pinch. `XR_EXT_hand_tracking_data_source` leaves the first out, and `xr_hand_device_choose` keeps the second from pressing twice.
+- Monado's simulated controllers have no hands. An OpenXR API layer (`XR_API_LAYER_PATH`, `XR_ENABLE_API_LAYERS`) can answer `xrLocateHandJointsEXT` with made-up ones and take the controllers' poses away. If Monado ignores `kill`, the next one doesn't start.
 - Install on the phone with `adb install --no-incremental -r`. Clearing `.zig-cache` makes a new signing key, and the phone then refuses the update.
 
 ## Not tried on real devices
@@ -125,11 +129,12 @@ Tests or builds pass, but nobody has used these on the real thing:
 - **X11 input methods:** IBus, Japanese. Fcitx 5 with Pinyin works in Xvfb with Openbox, also when it starts late, stops in the middle of a word and comes back.
 - **X11:** any real touchscreen, touchpad or tablet, a server with XInput older than 2.2 or without gestures, and window managers that take touches for themselves. Virtual ones work on Xorg: fine and whole wheel steps, two fingers, pinches, a pen and an eraser with pressure and tilt, unplugging in the middle of a stroke. Mouse lock, key repeat, input methods and file drops still work next to them, and without libXi the mouse works as before. In Xwayland only a real mouse was tried.
 - **Two fingers on the node graph and viewports:** Safari on an iPhone, where the page might zoom along. An Android phone works, in the app and in Brave.
+- **Hand tracking:** any real hand or headset, so whether pointing is steady, pinches are caught, and the Quest changes between controllers and hands as expected. Made-up hands work in Monado, with and without the runtime's own aim.
 - **Pens:** any real one. A virtual one works on Android 14 and on niri. On Wayland, KDE and GNOME weren't tried, nor a tablet with buttons of its own.
 
 ## Next steps
 
-In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, gamepads, input methods and pens on Windows, and steps 11 to 13 are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
+In the suggested order; steps 1 to 7, gamepads and pens on Android, input methods on X11, pens on Wayland, everything through XInput 2 on X11, gamepads, input methods and pens on Windows, and steps 11 to 14 are done. First what can be tested here, then what matters most. "Testable" means with the Linux laptop and the Android phone.
 
 | Step | Testable |
 |---|---|
@@ -139,6 +144,7 @@ In the suggested order; steps 1 to 7, gamepads and pens on Android, input method
 | 11. Gamepads without XInput on Windows | **Done**, in Wine with virtual ones |
 | 12. Web: pinches over HTML panels | **Done**, in Brave; Safari only with made-up events |
 | 13. Two fingers zoom graphs and viewports | **Done**, tried on an Android phone |
+| 14. Hand tracking in XR | **Done**, in Monado with made-up hands; not yet on the Quest |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
 
@@ -178,8 +184,15 @@ A virtual device sends the right events, but can't show how a real gamepad is ma
 - **Files:** `ui_core.c` (`finger_zoom_update`), `ui_graph.c`, `web/ui_dom.js`; `ui_layout_tests.c`, `ui_html_tests.c`.
 - **Done when:** in Brave with simulated fingers, the graph zooms by as much as the fingers do and the page keeps its size, also when a node leaves the graph under a finger.
 
+### 14. Hand tracking in XR (done)
+
+- **Scope:** without controllers, each hand points at panels and presses by pinching with the index finger, through the same pointer as a controller's ray. Games read the 26 joints, the aim and the pinches of all fingers with `input_get_xr_hand`; `input_get_xr_controller` stays for controllers, and only one of the two is active per hand. Hands are recorded and replayed. The headset's own gesture, palm to the face, presses nothing. Where the runtime has no hand tracking, nothing changes.
+- **Files:** `platform_xr.c`, new `xr_hands.c`; `input.c`, `input.h`, `input_stream.h`; new `ui_xr_ray.c`, `ui_host_system.c`; `AndroidManifest.openxr.xml`; `game_panels.c`, `game_xr_controls.c`; new `xr_hand_tests.c`, `input_tests.c`, `ui_gui_tests.c`.
+- **Done when:** in Monado with made-up hands, a hand drags a slider; losing it, or changing to a controller and back in the middle of a press, lets go without a click, and a hand that comes back pinching presses only after it has opened. On the Quest 3S: the same with real hands.
+- **Left out:** scrolling a list by pinching and moving; hands drag the scrollbar. Drawing the hands. Pinches as bindings for actions.
+
 ### Smaller, any time
 
-- Quest: hand tracking.
+- XR hands: scroll by pinching and moving, as a finger does.
 - Windows: Nintendo gamepads. They have a protocol of their own and are ignored now.
 - Several windows: input per window, part 3 of [Several windows](roadmap-engine.md#several-windows).

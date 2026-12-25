@@ -35,6 +35,22 @@ static void panel_place(UI_WORLD_PANEL* panel, Camera* camera, f32 angle, f32 di
 #endif
 
 #ifdef YUI_YWMAA
+// What this side of the player is, and where the index finger of a tracked hand is.
+static void hand_row_build(E_XR_HAND side) {
+    INPUT_XR_CONTROLLER controller;
+    INPUT_XR_HAND hand;
+    input_get_xr_controller(side, &controller);
+    char text[96];
+    const char* name = side == XR_HAND_LEFT ? "Left" : "Right";
+    if (input_get_xr_hand(side, &hand)) {
+        const Vector3 tip = hand.joints[XR_JOINT_INDEX_TIP].position;
+        string_format(text, "%s: hand, pinch %.1f, fingertip %.2f %.2f %.2f", name, hand.pinch[XR_FINGER_INDEX], tip.x, tip.y, tip.z);
+    } else {
+        string_format(text, "%s: %s", name, controller.active ? "controller" : "not tracked");
+    }
+    ui_label(text);
+}
+
 static void ywmaa_panel_build(TESTBED_GAME_STATE* state) {
     GAME_PANELS_STATE* panels = &state->panels;
     UI_BOX* box = ui_panel_begin("World panel", 0);
@@ -48,12 +64,13 @@ static void ywmaa_panel_build(TESTBED_GAME_STATE* state) {
     if (panels->tab == 0) {
         ui_scroll_begin("panel_widgets", 380.0f);
         if (input_xr_active()) ui_switch("OpenXR layers", &panels->xr_layer);
-        ui_paragraph("The same widgets as on the screen. A controller points with a ray, presses with the trigger and scrolls with the thumbstick.");
+        ui_paragraph("The same widgets as on the screen. A controller points with a ray, presses with the trigger and scrolls with the thumbstick. A hand presses by pinching.");
         char label[64];
         string_format(label, "Amount: %.2f", panels->amount);
         ui_label(label);
         ui_slider("panel_amount", &panels->amount, 0.0f, 1.0f);
         ui_switch("An option", &panels->option);
+        for (u32 hand = 0; hand < XR_HAND_COUNT && input_xr_active(); ++hand) hand_row_build((E_XR_HAND)hand);
         ui_text_input("panel_text", panels->text, sizeof(panels->text));
         ui_row_begin("panel_buttons");
         if (ui_button("Click")) panels->clicks++;

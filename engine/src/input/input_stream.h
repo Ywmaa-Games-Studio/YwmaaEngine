@@ -33,7 +33,8 @@ typedef enum E_INPUT_RECORD {
     INPUT_RECORD_MOUSE_LOCKED,          // u8 locked
     INPUT_RECORD_MOUSE_SCROLL,          // f32 x, y
     INPUT_RECORD_COMPOSITION,           // u32 length, u32 cursor start, u32 cursor end, the text
-    INPUT_RECORD_TOUCHPAD_PINCH         // u8 INPUT_PINCH_RECORD, f32 pan x, pan y, scale, rotation
+    INPUT_RECORD_TOUCHPAD_PINCH,        // u8 INPUT_PINCH_RECORD, f32 pan x, pan y, scale, rotation
+    INPUT_RECORD_XR_HAND                // u8 hand, u8 flags; if active: f32 pinch[4], aim[7], 26 joints of f32[8]
 } E_INPUT_RECORD;
 
 // Saved in files too.

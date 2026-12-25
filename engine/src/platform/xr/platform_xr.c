@@ -12,6 +12,7 @@
 #include "core/ymemory.h"
 #include "core/ystring.h"
 #include "input/input.h"
+#include "xr_hands.h"
 
 static b8 xr_requested = false;
 
@@ -68,6 +69,7 @@ b8 platform_xr_requested(void) {
     X(xrGetActionStateFloat)                  \
     X(xrGetActionStateVector2f)               \
     X(xrGetActionStatePose)                   \
+    X(xrGetCurrentInteractionProfile)         \
     X(xrCreateActionSpace)
 
 #define XR_DECLARE_FUNCTION(name) static PFN_##name name = 0;
@@ -75,6 +77,10 @@ static PFN_xrGetInstanceProcAddr xrGetInstanceProcAddr = 0;
 static PFN_xrEnumerateInstanceExtensionProperties xrEnumerateInstanceExtensionProperties = 0;
 static PFN_xrCreateInstance xrCreateInstance = 0;
 XR_INSTANCE_FUNCTIONS(XR_DECLARE_FUNCTION)
+// Of XR_EXT_hand_tracking, 0 without it.
+XR_DECLARE_FUNCTION(xrCreateHandTrackerEXT)
+XR_DECLARE_FUNCTION(xrDestroyHandTrackerEXT)
+XR_DECLARE_FUNCTION(xrLocateHandJointsEXT)
 
 typedef enum E_XR_ACTION {
     XR_ACTION_GRIP_POSE,
@@ -131,6 +137,16 @@ typedef struct PLATFORM_XR_STATE {
     XrPath hand_paths[XR_HAND_COUNT];
     XrSpace hand_spaces[XR_HAND_COUNT];
     XrSpace aim_spaces[XR_HAND_COUNT];
+
+    // Tracked hands, all optional.
+    b8 has_hand_tracking;
+    b8 has_hand_aim;     // the runtime says where hands point and what pinches
+    b8 has_hand_source;  // it can leave out hands made up from controllers
+    XrHandTrackerEXT hand_trackers[XR_HAND_COUNT];
+    E_XR_HAND_DEVICE hand_devices[XR_HAND_COUNT];
+    b8 hand_pinching[XR_HAND_COUNT][XR_FINGER_COUNT];
+    XrPath simple_profile;
+    b8 is_generic_controller[XR_HAND_COUNT];
 
     // Current frame.
     b8 frame_begun;
@@ -230,10 +246,20 @@ static b8 create_instance(const char* application_name) {
             all_found = false;
         }
     }
+    state_ptr->has_hand_tracking = extension_available(extensions, extension_count, XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+    state_ptr->has_hand_aim = state_ptr->has_hand_tracking && extension_available(extensions, extension_count, XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME);
+    state_ptr->has_hand_source = state_ptr->has_hand_tracking && extension_available(extensions, extension_count, XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
     yfree(extensions);
     if (!all_found) {
         return false;
     }
+
+    const char* enabled_extensions[sizeof(required_extensions) / sizeof(required_extensions[0]) + 3];
+    u32 enabled_count = 0;
+    for (; enabled_count < required_count; ++enabled_count) enabled_extensions[enabled_count] = required_extensions[enabled_count];
+    if (state_ptr->has_hand_tracking) enabled_extensions[enabled_count++] = XR_EXT_HAND_TRACKING_EXTENSION_NAME;
+    if (state_ptr->has_hand_aim) enabled_extensions[enabled_count++] = XR_FB_HAND_TRACKING_AIM_EXTENSION_NAME;
+    if (state_ptr->has_hand_source) enabled_extensions[enabled_count++] = XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME;
 
     XrInstanceCreateInfo create_info = {XR_TYPE_INSTANCE_CREATE_INFO};
     string_ncopy(create_info.applicationInfo.applicationName, application_name ? application_name : "Ywmaa Engine", XR_MAX_APPLICATION_NAME_SIZE - 1);
@@ -242,8 +268,8 @@ static b8 create_instance(const char* application_name) {
     create_info.applicationInfo.engineVersion = 1;
     // 1.0 is the most widely supported, nothing newer is needed.
     create_info.applicationInfo.apiVersion = XR_API_VERSION_1_0;
-    create_info.enabledExtensionCount = required_count;
-    create_info.enabledExtensionNames = required_extensions;
+    create_info.enabledExtensionCount = enabled_count;
+    create_info.enabledExtensionNames = enabled_extensions;
 
 #if defined(YPLATFORM_ANDROID)
     void* vm = 0;
@@ -255,7 +281,14 @@ static b8 create_instance(const char* application_name) {
     create_info.next = &android_info;
 #endif
 
-    if (!xr_check(xrCreateInstance(&create_info, &state_ptr->instance), "xrCreateInstance")) {
+    XrResult result = xrCreateInstance(&create_info, &state_ptr->instance);
+    if (!XR_SUCCEEDED(result) && enabled_count > required_count) {
+        PRINT_WARNING("OpenXR: trying again without hand tracking (%d).", result);
+        state_ptr->has_hand_tracking = state_ptr->has_hand_aim = state_ptr->has_hand_source = false;
+        create_info.enabledExtensionCount = required_count;
+        result = xrCreateInstance(&create_info, &state_ptr->instance);
+    }
+    if (!xr_check(result, "xrCreateInstance")) {
         return false;
     }
 
@@ -266,6 +299,13 @@ static b8 create_instance(const char* application_name) {
     }
     XR_INSTANCE_FUNCTIONS(XR_LOAD_FUNCTION)
 #undef XR_LOAD_FUNCTION
+
+    if (state_ptr->has_hand_tracking) {
+        xrGetInstanceProcAddr(state_ptr->instance, "xrCreateHandTrackerEXT", (PFN_xrVoidFunction*)&xrCreateHandTrackerEXT);
+        xrGetInstanceProcAddr(state_ptr->instance, "xrDestroyHandTrackerEXT", (PFN_xrVoidFunction*)&xrDestroyHandTrackerEXT);
+        xrGetInstanceProcAddr(state_ptr->instance, "xrLocateHandJointsEXT", (PFN_xrVoidFunction*)&xrLocateHandJointsEXT);
+        state_ptr->has_hand_tracking = xrCreateHandTrackerEXT && xrDestroyHandTrackerEXT && xrLocateHandJointsEXT;
+    }
 
     XrInstanceProperties properties = {XR_TYPE_INSTANCE_PROPERTIES};
     if (XR_SUCCEEDED(xrGetInstanceProperties(state_ptr->instance, &properties))) {
@@ -289,10 +329,14 @@ static b8 get_system(void) {
 
     state_ptr->max_layers = XR_MIN_COMPOSITION_LAYERS_SUPPORTED;
     XrSystemProperties properties = {XR_TYPE_SYSTEM_PROPERTIES};
+    XrSystemHandTrackingPropertiesEXT hand_properties = {XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT};
+    if (state_ptr->has_hand_tracking) properties.next = &hand_properties;
     if (XR_SUCCEEDED(xrGetSystemProperties(state_ptr->instance, state_ptr->system_id, &properties))) {
         PRINT_INFO("OpenXR headset: %s", properties.systemName);
         state_ptr->max_layers = YMIN(properties.graphicsProperties.maxLayerCount, PLATFORM_XR_MAX_LAYERS);
     }
+    state_ptr->has_hand_tracking = state_ptr->has_hand_tracking && hand_properties.supportsHandTracking;
+    PRINT_INFO("OpenXR hand tracking: %s.", state_ptr->has_hand_tracking ? "yes" : "no");
 
     // Use the runtime's preferred blend mode (opaque for VR headsets).
     u32 blend_mode_count = 0;
@@ -432,6 +476,7 @@ static b8 create_actions(void) {
     };
     suggest_bindings("/interaction_profiles/microsoft/motion_controller", mixed_reality, sizeof(mixed_reality) / sizeof(mixed_reality[0]));
 
+    state_ptr->simple_profile = path_get("/interaction_profiles/khr/simple_controller");
     // Generic fallback every runtime supports.
     const XR_BINDING simple_controller[] = {
         {XR_ACTION_GRIP_POSE, "/user/hand/left/input/grip/pose"},
@@ -515,6 +560,34 @@ PFN_xrGetInstanceProcAddr platform_xr_get_instance_proc_addr(void) {
     return xrGetInstanceProcAddr;
 }
 
+// Without them, XR goes on with controllers only.
+static void create_hand_trackers(void) {
+    if (!state_ptr->has_hand_tracking) return;
+    for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) {
+        XrHandTrackerCreateInfoEXT info = {XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
+        info.hand = hand == XR_HAND_LEFT ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
+        info.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+        // Only hands that are seen. Otherwise some runtimes make one up from how a controller is held.
+        XrHandTrackingDataSourceEXT sources[] = {XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT};
+        XrHandTrackingDataSourceInfoEXT source_info = {XR_TYPE_HAND_TRACKING_DATA_SOURCE_INFO_EXT};
+        source_info.requestedDataSourceCount = 1;
+        source_info.requestedDataSources = sources;
+        if (state_ptr->has_hand_source) info.next = &source_info;
+        if (!xr_check(xrCreateHandTrackerEXT(state_ptr->session, &info, &state_ptr->hand_trackers[hand]), "xrCreateHandTrackerEXT")) {
+            state_ptr->hand_trackers[hand] = XR_NULL_HANDLE;
+        }
+    }
+}
+
+// Which kind of controller each hand holds.
+static void update_profiles(void) {
+    for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) {
+        XrInteractionProfileState profile = {XR_TYPE_INTERACTION_PROFILE_STATE};
+        const XrResult result = xrGetCurrentInteractionProfile(state_ptr->session, state_ptr->hand_paths[hand], &profile);
+        state_ptr->is_generic_controller[hand] = !XR_SUCCEEDED(result) || profile.interactionProfile == XR_NULL_PATH || profile.interactionProfile == state_ptr->simple_profile;
+    }
+}
+
 b8 platform_xr_session_create(const void* graphics_binding) {
     if (!platform_xr_available()) {
         return false;
@@ -561,6 +634,8 @@ b8 platform_xr_session_create(const void* graphics_binding) {
         return false;
     }
 
+    create_hand_trackers();
+    update_profiles();
     PRINT_INFO("OpenXR session created.");
     return true;
 }
@@ -574,6 +649,11 @@ void platform_xr_session_destroy(void) {
         state_ptr->session_running = false;
     }
     for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) {
+        if (state_ptr->hand_trackers[hand]) {
+            xrDestroyHandTrackerEXT(state_ptr->hand_trackers[hand]);
+            state_ptr->hand_trackers[hand] = XR_NULL_HANDLE;
+        }
+        state_ptr->hand_devices[hand] = XR_HAND_DEVICE_NONE;
         if (state_ptr->hand_spaces[hand]) {
             xrDestroySpace(state_ptr->hand_spaces[hand]);
             state_ptr->hand_spaces[hand] = XR_NULL_HANDLE;
@@ -634,6 +714,9 @@ static void poll_events(void) {
                     handle_session_state(changed->state);
                 }
             } break;
+            case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
+                if (state_ptr->session) update_profiles();
+                break;
             case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING:
                 PRINT_WARNING("OpenXR instance is being lost, shutting down.");
                 event_fire(EVENT_CODE_APPLICATION_QUIT, 0, (EVENT_CONTEXT){0});
@@ -645,6 +728,11 @@ static void poll_events(void) {
     }
 }
 
+static void pose_get(XrPosef pose, Vector3* out_position, Quaternion* out_orientation) {
+    *out_position = (Vector3){{{pose.position.x, pose.position.y, pose.position.z}}};
+    *out_orientation = (Quaternion){{{pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w}}};
+}
+
 static b8 locate(XrSpace space, Vector3* out_position, Quaternion* out_orientation) {
     XrSpaceLocation location = {XR_TYPE_SPACE_LOCATION};
     if (!XR_SUCCEEDED(xrLocateSpace(space, state_ptr->app_space, state_ptr->predicted_display_time, &location))) {
@@ -654,8 +742,7 @@ static b8 locate(XrSpace space, Vector3* out_position, Quaternion* out_orientati
     if ((location.locationFlags & required) != required) {
         return false;
     }
-    *out_position = (Vector3){{{location.pose.position.x, location.pose.position.y, location.pose.position.z}}};
-    *out_orientation = (Quaternion){{{location.pose.orientation.x, location.pose.orientation.y, location.pose.orientation.z, location.pose.orientation.w}}};
+    pose_get(location.pose, out_position, out_orientation);
     return true;
 }
 
@@ -689,6 +776,60 @@ static Vector2 action_vector2_get(E_XR_ACTION action, u32 hand) {
     return (Vector2){0};
 }
 
+// out_is_seen: cameras see the hand, it isn't made up from a controller.
+static b8 locate_hand(E_XR_HAND side, b8 head_tracked, Vector3 head_position, Quaternion head_orientation, INPUT_XR_HAND* out_hand, b8* out_is_seen) {
+    *out_hand = (INPUT_XR_HAND){0};
+    *out_is_seen = false;
+    if (!state_ptr->hand_trackers[side]) {
+        return false;
+    }
+    XrHandJointLocationEXT joints[XR_JOINT_COUNT] = {0};
+    XrHandJointLocationsEXT locations = {XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
+    locations.jointCount = XR_JOINT_COUNT;
+    locations.jointLocations = joints;
+    XrHandTrackingAimStateFB aim = {XR_TYPE_HAND_TRACKING_AIM_STATE_FB};
+    XrHandTrackingDataSourceStateEXT source = {XR_TYPE_HAND_TRACKING_DATA_SOURCE_STATE_EXT};
+    if (state_ptr->has_hand_aim) {
+        aim.next = locations.next;
+        locations.next = &aim;
+    }
+    if (state_ptr->has_hand_source) {
+        source.next = locations.next;
+        locations.next = &source;
+    }
+    XrHandJointsLocateInfoEXT info = {XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
+    info.baseSpace = state_ptr->app_space;
+    info.time = state_ptr->predicted_display_time;
+    if (!XR_SUCCEEDED(xrLocateHandJointsEXT(state_ptr->hand_trackers[side], &info, &locations)) || !locations.isActive) {
+        return false;
+    }
+    const XrSpaceLocationFlags required = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    for (u32 i = 0; i < XR_JOINT_COUNT; ++i) {
+        if ((joints[i].locationFlags & required) != required) return false;
+        pose_get(joints[i].pose, &out_hand->joints[i].position, &out_hand->joints[i].orientation);
+        out_hand->joints[i].radius = joints[i].radius;
+    }
+    out_hand->active = true;
+    *out_is_seen = state_ptr->has_hand_source && source.isActive && source.dataSource == XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT;
+
+    if (state_ptr->has_hand_aim && (aim.status & XR_HAND_TRACKING_AIM_COMPUTED_BIT_FB)) {
+        const f32 strengths[XR_FINGER_COUNT] = {aim.pinchStrengthIndex, aim.pinchStrengthMiddle, aim.pinchStrengthRing, aim.pinchStrengthLittle};
+        const XrHandTrackingAimFlagsFB pinching[XR_FINGER_COUNT] = {XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB, XR_HAND_TRACKING_AIM_MIDDLE_PINCHING_BIT_FB,
+                                                                    XR_HAND_TRACKING_AIM_RING_PINCHING_BIT_FB, XR_HAND_TRACKING_AIM_LITTLE_PINCHING_BIT_FB};
+        for (u32 finger = 0; finger < XR_FINGER_COUNT; ++finger) {
+            out_hand->pinch[finger] = strengths[finger];
+            out_hand->pinching[finger] = (aim.status & pinching[finger]) != 0;
+        }
+        // With the palm to the face, a pinch opens the headset's menu.
+        out_hand->aim_active = (aim.status & XR_HAND_TRACKING_AIM_VALID_BIT_FB) && !(aim.status & XR_HAND_TRACKING_AIM_SYSTEM_GESTURE_BIT_FB);
+        if (out_hand->aim_active) pose_get(aim.aimPose, &out_hand->aim_position, &out_hand->aim_orientation);
+    } else {
+        xr_hand_pinch_from_joints(out_hand, state_ptr->hand_pinching[side]);
+        xr_hand_aim_from_joints(side, out_hand, head_tracked, head_position, head_orientation);
+    }
+    return true;
+}
+
 static void update_input(void) {
     // Only focused sessions get input, sync anyway (returns XR_SESSION_NOT_FOCUSED otherwise).
     XrActiveActionSet active_set = {state_ptr->action_set, XR_NULL_PATH};
@@ -720,7 +861,22 @@ static void update_input(void) {
         controller.secondary_button = action_boolean_get(XR_ACTION_SECONDARY, hand);
         controller.thumbstick_click = action_boolean_get(XR_ACTION_THUMBSTICK_CLICK, hand);
         controller.menu_button = action_boolean_get(XR_ACTION_MENU, hand);
+
+        INPUT_XR_HAND tracked;
+        XR_HAND_REPORT report = {.controller_active = controller.active || controller.aim_active, .controller_is_generic = state_ptr->is_generic_controller[hand]};
+        report.hand_active = locate_hand((E_XR_HAND)hand, head_tracked, head_position, head_orientation, &tracked, &report.hand_is_seen);
+        const E_XR_HAND_DEVICE device = xr_hand_device_choose(report);
+        if (device != XR_HAND_DEVICE_TRACKED) tracked = (INPUT_XR_HAND){0};
+        // Hands also move generic controllers, which would press everything twice.
+        if (device == XR_HAND_DEVICE_TRACKED) controller = (INPUT_XR_CONTROLLER){0};
+        ycopy_memory(state_ptr->hand_pinching[hand], tracked.pinching, sizeof(tracked.pinching));
+        if (device != state_ptr->hand_devices[hand]) {
+            static const char* const names[] = {"nothing", "a controller", "the hand itself"};
+            PRINT_INFO("OpenXR: the %s hand uses %s.", hand == XR_HAND_LEFT ? "left" : "right", names[device]);
+            state_ptr->hand_devices[hand] = device;
+        }
         input_process_xr_controller((E_XR_HAND)hand, &controller);
+        input_process_xr_hand((E_XR_HAND)hand, &tracked);
     }
 }
 

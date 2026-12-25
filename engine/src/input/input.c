@@ -40,6 +40,7 @@ typedef struct XR_STATE {
     Vector3 head_position;
     Quaternion head_orientation;
     INPUT_XR_CONTROLLER controllers[XR_HAND_COUNT];
+    INPUT_XR_HAND hands[XR_HAND_COUNT];
 } XR_STATE;
 
 typedef struct GAMEPAD_STATE {
@@ -226,6 +227,55 @@ static void record_xr_controller(INPUT_WRITER* writer, E_XR_HAND hand, const INP
                             c->aim_orientation.x, c->aim_orientation.y, c->aim_orientation.z, c->aim_orientation.w};
         input_stream_write(writer, aim, sizeof(aim));
     }
+}
+
+// Structs have padding, so what is saved is copied value by value.
+#define XR_HAND_RECORD_FLOATS (XR_FINGER_COUNT + 7 + XR_JOINT_COUNT * 8)
+
+static void record_xr_hand(INPUT_WRITER* writer, E_XR_HAND hand, const INPUT_XR_HAND* tracked) {
+    u8 flags = (tracked->active ? 1 : 0) | (tracked->aim_active ? 2 : 0);
+    f32 values[XR_HAND_RECORD_FLOATS], *v = values;
+    for (u32 i = 0; i < XR_FINGER_COUNT; ++i) {
+        if (tracked->pinching[i]) flags |= 4 << i;
+        *v++ = tracked->pinch[i];
+    }
+    ycopy_memory(v, tracked->aim_position.elements, sizeof(f32) * 3);
+    ycopy_memory(v + 3, tracked->aim_orientation.elements, sizeof(f32) * 4);
+    v += 7;
+    for (u32 i = 0; i < XR_JOINT_COUNT; ++i, v += 8) {
+        ycopy_memory(v, tracked->joints[i].position.elements, sizeof(f32) * 3);
+        ycopy_memory(v + 3, tracked->joints[i].orientation.elements, sizeof(f32) * 4);
+        v[7] = tracked->joints[i].radius;
+    }
+    input_stream_write_u8(writer, INPUT_RECORD_XR_HAND);
+    input_stream_write_u8(writer, (u8)hand);
+    input_stream_write_u8(writer, flags);
+    if (tracked->active) input_stream_write(writer, values, sizeof(values));
+}
+
+static void replay_xr_hand(INPUT_READER* reader) {
+    f32 values[XR_HAND_RECORD_FLOATS];
+    INPUT_XR_HAND tracked = {0};
+    const u8 hand = input_stream_read_u8(reader), flags = input_stream_read_u8(reader);
+    if (flags & 1) {
+        input_stream_read(reader, values, sizeof(values));
+        const f32* v = values;
+        tracked.active = true;
+        tracked.aim_active = (flags & 2) != 0;
+        for (u32 i = 0; i < XR_FINGER_COUNT; ++i) {
+            tracked.pinching[i] = (flags & (4 << i)) != 0;
+            tracked.pinch[i] = *v++;
+        }
+        ycopy_memory(tracked.aim_position.elements, v, sizeof(f32) * 3);
+        ycopy_memory(tracked.aim_orientation.elements, v + 3, sizeof(f32) * 4);
+        v += 7;
+        for (u32 i = 0; i < XR_JOINT_COUNT; ++i, v += 8) {
+            ycopy_memory(tracked.joints[i].position.elements, v, sizeof(f32) * 3);
+            ycopy_memory(tracked.joints[i].orientation.elements, v + 3, sizeof(f32) * 4);
+            tracked.joints[i].radius = v[7];
+        }
+    }
+    if (!reader->failed) input_process_xr_hand((E_XR_HAND)hand, &tracked);
 }
 
 static void record_gamepad_connected(INPUT_WRITER* writer, u32 index, const INPUT_GAMEPAD_INFO* info) {
@@ -1101,6 +1151,16 @@ void input_process_xr_controller(E_XR_HAND hand, const INPUT_XR_CONTROLLER* cont
     }
 }
 
+void input_process_xr_hand(E_XR_HAND hand, const INPUT_XR_HAND* tracked) {
+    INPUT_STATE* state_ptr = state_for_input();
+    if (!state_ptr || hand >= XR_HAND_COUNT) return;
+    INPUT_XR_HAND* current = &state_ptr->xr_current.hands[hand];
+    if (!tracked->active && !current->active) return;
+    if (tracked->active) *current = *tracked;
+    else yzero_memory(current, sizeof(INPUT_XR_HAND));
+    if (state_ptr->recording) record_xr_hand(&state_ptr->record, hand, current);
+}
+
 //START Gamepads
 static void gamepad_event_fire(u16 code, u32 index) {
     INPUT_STATE* state_ptr = state_get();
@@ -1279,6 +1339,7 @@ static void record_tick(f32 delta_time) {
     // Also without a session: input from code can set these alone.
     record_xr_head(writer, xr->head_tracked, xr->head_position, xr->head_orientation);
     for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) record_xr_controller(writer, (E_XR_HAND)hand, &xr->controllers[hand]);
+    for (u32 hand = 0; hand < XR_HAND_COUNT; ++hand) record_xr_hand(writer, (E_XR_HAND)hand, &xr->hands[hand]);
     f32 none = 0.0f;
     input_stream_write_u8(writer, INPUT_RECORD_TICK);
     input_stream_write(writer, &none, sizeof(none));
@@ -1453,6 +1514,7 @@ static b8 replay_feed(f32* out_delta_time) {
                 }
                 if (!reader->failed) input_process_xr_controller((E_XR_HAND)hand, &controller);
             } break;
+            case INPUT_RECORD_XR_HAND: replay_xr_hand(reader); break;
             case INPUT_RECORD_GAMEPAD_CONNECTED: {
                 INPUT_GAMEPAD_INFO info = {0};
                 u16 ids[2];
@@ -1589,6 +1651,20 @@ void input_get_previous_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_c
     if (state_ptr && hand < XR_HAND_COUNT) {
         *out_controller = state_ptr->xr_previous.controllers[hand];
     }
+}
+
+b8 input_get_xr_hand(E_XR_HAND hand, INPUT_XR_HAND* out_hand) {
+    INPUT_STATE* state_ptr = state_get();
+    yzero_memory(out_hand, sizeof(INPUT_XR_HAND));
+    if (state_ptr && hand < XR_HAND_COUNT) *out_hand = state_ptr->xr_current.hands[hand];
+    return out_hand->active;
+}
+
+b8 input_get_previous_xr_hand(E_XR_HAND hand, INPUT_XR_HAND* out_hand) {
+    INPUT_STATE* state_ptr = state_get();
+    yzero_memory(out_hand, sizeof(INPUT_XR_HAND));
+    if (state_ptr && hand < XR_HAND_COUNT) *out_hand = state_ptr->xr_previous.hands[hand];
+    return out_hand->active;
 }
 
 u32 input_get_touch_count(void) {

@@ -73,7 +73,12 @@ void game_xr_controls_update(APPLICATION* game_instance, f32 delta_time) {
     // Same as the L/U keys.
     b8 trigger_pressed = right.trigger > trigger_threshold && previous_right.trigger <= trigger_threshold;
     b8 a_pressed = right.primary_button && !previous_right.primary_button;
-    if (right_free && (trigger_pressed || a_pressed)) {
+    // Without a controller, the hand's pinch.
+    INPUT_XR_HAND hand, previous_hand;
+    input_get_xr_hand(XR_HAND_RIGHT, &hand);
+    input_get_previous_xr_hand(XR_HAND_RIGHT, &previous_hand);
+    b8 pinched = previous_hand.active && hand.aim_active && hand.pinching[XR_FINGER_INDEX] && !previous_hand.pinching[XR_FINGER_INDEX];
+    if (right_free && (trigger_pressed || a_pressed || pinched)) {
         if (render_scene_is_world_loaded(state->scene)) {
             event_fire(EVENT_CODE_DEBUG2, game_instance, (EVENT_CONTEXT){0});
         } else {

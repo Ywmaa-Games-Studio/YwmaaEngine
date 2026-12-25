@@ -121,7 +121,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Pen / stylus:** Coalesced sample buffer (`INPUT_PEN_SAMPLE`) recording pressure, tilt, eraser state, and timestamps — populated via Web Pointer Events `getCoalescedEvents()` on web, `AMotionEvent` stylus history on Android and tablet-v2 on Linux Wayland, XInput 2 on X11 and pointer messages on Windows (all four with hover, side buttons and palm rejection), with a mouse fallback on macOS.
 - **Vibration:** Short ticks that answer touches, and longer vibration with strength for games, on Android and in its browsers. The UI answers long presses, picking up, dropping, and each step of a slider or number with it, and it can be switched off.
 - **Gamepads:** Up to four on Linux (evdev), Windows (XInput, and raw input for PlayStation and others), Android and web (Gamepad API), with hotplug, buttons named by position, sticks, triggers and rumble.
-- **OpenXR input:** Head pose and per-hand controller state (grip and aim pose, thumbstick, trigger, grip, buttons). Bindings for Touch, Index, Vive and Windows Mixed Reality controllers, and the generic one.
+- **OpenXR input:** Head pose and per-hand controller state (grip and aim pose, thumbstick, trigger, grip, buttons). Bindings for Touch, Index, Vive and Windows Mixed Reality controllers, and the generic one. Tracked hands without controllers, with 26 joints, aim and pinches, also use UI panels.
 
 ---
 

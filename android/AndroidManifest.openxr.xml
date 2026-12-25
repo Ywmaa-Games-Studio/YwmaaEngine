@@ -8,7 +8,7 @@
     <uses-sdk android:minSdkVersion="29" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400000" android:required="true" />
     <uses-feature android:name="android.hardware.vr.headtracking" android:version="1" android:required="true" />
-    <!-- Without this, Quest refuses to launch the app unless controllers are on (input comes from controllers). -->
+    <!-- Hands work in place of controllers (platform_xr.c). Without this, Quest also refuses to launch the app unless controllers are on. -->
     <uses-feature android:name="oculus.software.handtracking" android:required="false" />
     <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
     <!-- Without this, Quest doesn't show its keyboard for text fields. -->

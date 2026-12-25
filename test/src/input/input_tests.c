@@ -487,6 +487,18 @@ static void random_input(u32* seed) {
                 if (controller.aim_active) controller.aim_position.y = controller.aim_orientation.w = (f32)(value % 7);
                 input_process_xr_active((value & 32) != 0);
                 input_process_xr_controller((E_XR_HAND)(value % 2), &controller);
+                INPUT_XR_HAND tracked = {.active = value % 3 != 0, .aim_active = value % 5 != 0};
+                tracked.aim_orientation.w = (f32)(value % 7);
+                for (u32 finger = 0; finger < XR_FINGER_COUNT; ++finger) {
+                    tracked.pinch[finger] = (f32)(value % (finger + 3));
+                    tracked.pinching[finger] = (value >> finger) & 1;
+                }
+                for (u32 joint = 0; joint < XR_JOINT_COUNT; ++joint) {
+                    tracked.joints[joint].position.y = (f32)(value % 100) * 0.1f + (f32)joint;
+                    tracked.joints[joint].orientation.z = (f32)joint;
+                    tracked.joints[joint].radius = 0.01f * (f32)joint;
+                }
+                input_process_xr_hand((E_XR_HAND)(value % 2), &tracked);
             } break;
         }
     }
@@ -535,6 +547,16 @@ static u64 input_hash(const BINDING_CALLS* calls) {
         hash_bytes(&hash, &controller.aim_active, sizeof(b8));
         hash_bytes(&hash, &controller.aim_position, sizeof(Vector3));
         hash_bytes(&hash, &controller.aim_orientation, sizeof(Quaternion));
+        INPUT_XR_HAND now, before;
+        input_get_xr_hand((E_XR_HAND)hand, &now);
+        input_get_previous_xr_hand((E_XR_HAND)hand, &before);
+        const b8 values[3] = {now.active, now.aim_active, before.active};
+        hash_bytes(&hash, values, sizeof(values));
+        hash_bytes(&hash, now.pinching, sizeof(now.pinching));
+        hash_bytes(&hash, now.pinch, sizeof(now.pinch));
+        hash_bytes(&hash, &now.aim_orientation, sizeof(Quaternion));
+        hash_bytes(&hash, now.joints, sizeof(now.joints));
+        hash_bytes(&hash, before.joints, sizeof(before.joints));
     }
     for (u32 i = 0; i < INPUT_MAX_GAMEPADS; ++i) {
         INPUT_GAMEPAD_INFO info = {0};

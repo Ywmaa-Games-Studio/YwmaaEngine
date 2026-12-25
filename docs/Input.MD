@@ -120,6 +120,24 @@ The Settings window's "Gestures" button opens a window to try them in, and vibra
 
 `input_get_xr_controller(hand, &controller)` gives a hand's grip pose, buttons, trigger, grip and thumbstick. `aim_position` and `aim_orientation` say where the hand points (along -Z), and are valid while `aim_active`. A hand that points at a UI panel in the world belongs to the panel: check `ui_host_xr_hand_on_panel(hand)` before using its trigger or thumbstick.
 
+## XR hands
+
+```c
+INPUT_XR_HAND hand;
+if (input_get_xr_hand(XR_HAND_RIGHT, &hand)) {
+    Vector3 tip = hand.joints[XR_JOINT_INDEX_TIP].position;  // also orientation and radius
+    if (hand.pinching[XR_FINGER_INDEX]) { /* it touches the thumb; pinch[] is how close, 0..1 */ }
+}
+```
+
+- For headsets with hand tracking, such as the Quest, when the player puts the controllers down.
+- Each side is either a controller or a hand. While a hand is tracked, `input_get_xr_controller` gives an inactive controller with nothing pressed, so a game that wants to work with both asks for both. Actions bound to XR controls don't get pinches.
+- All positions are in the tracking space, in meters, as for the head and the controllers.
+- `aim_position` and `aim_orientation` say where the hand points, while `aim_active`. It isn't while the palm faces the player on the Quest: a pinch then opens the headset's menu.
+- At UI panels a hand points and pinches like a controller with its trigger. `ui_host_xr_hand_on_panel` is true then, too.
+- A hand that is no longer seen lets go of everything. `input_get_previous_xr_hand` has the last tick, to notice when a pinch begins.
+- A recording grows by about 0.9 KB per hand and tick.
+
 ## Vibration
 
 ```c

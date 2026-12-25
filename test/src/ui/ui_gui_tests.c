@@ -10,6 +10,7 @@
 #include <ui/gui.h>
 #include <ui/ui_host.h>
 #include <ui/ui_world_panel.h>
+#include <ui/ui_xr_ray.h>
 #ifdef YUI_YWMAA
 #include <ui/ui_core.h>
 #include <ywmaa_ui_plugin_main.h>
@@ -471,13 +472,108 @@ static u8 panels_work(b8 (*create)(void*), const char* name, const void* config,
 }
 #endif
 
+#if defined(YUI_YWMAA) || defined(YUI_IMGUI)
+// A hand or controller points at a button of a panel. Returns how often it was clicked.
+typedef struct HAND_STEP {
+    E_UI_XR_RAY_SOURCE source;
+    b8 is_pressed;
+    u32 frames;
+} HAND_STEP;
+
+static u32 hand_steps(UI_WORLD_PANEL* panel, UI_XR_RAY* xr_ray, f32 y, const HAND_STEP* steps, u32 count) {
+    u32 clicks = 0;
+    for (u32 i = 0; i < count; ++i) {
+        for (u32 f = 0; f < steps[i].frames; ++f) {
+            const b8 is_there = ui_xr_ray_update(xr_ray, steps[i].source, steps[i].is_pressed);
+            UI_HOST_RAY ray = {.pointer = {.id = 50, .type = UI_POINTER_TYPE_RAY, .buttons = xr_ray->is_down ? UI_POINTER_BUTTON_LEFT : 0},
+                               .ray = {.origin = {{{-1.5f, (300.0f - y) / 100.0f, 2.0f}}}, .direction = {{{0.0f, 0.0f, -1.0f}}}}};
+            ui_host_rays_set(&ray, is_there ? 1 : 0);
+            frame_begin((Vector2){{{700, 590}}}, 0, 0, 0);
+            if (ui_world_panel_begin(panel)) {
+                if (gui_window_begin("Hands", &(GUI_WINDOW_CONFIG){.position = {{{0.0f, 0.0f}}}, .size = {{{400.0f, 400.0f}}}}, 0)) {
+                    if (gui_button("Press")) clicks++;
+                }
+                gui_window_end();
+                ui_world_panel_end(panel);
+            }
+            ui_world_panel_drawn(panel);
+            ui_host_frame_end(0.0);
+        }
+    }
+    return clicks;
+}
+
+static u8 hands_let_go(b8 (*create)(void*), const void* config) {
+    host_begin();
+    UI_PLUGIN plugin = {0};
+    expect_to_be_true(create(&plugin));
+    expect_to_be_true(ui_host_plugin_add(&plugin, 0, config));
+    expect_to_be_true(create(&plugin));
+    UI_WORLD_PANEL_CONFIG panel_config = {.width = 500, .height = 600, .world_width = 5.0f};
+    UI_WORLD_PANEL* panel = ui_world_panel_create(&plugin, &panel_config, 0);
+    expect_to_be_true(panel != 0);
+    const E_UI_XR_RAY_SOURCE none = UI_XR_RAY_NONE, hand = UI_XR_RAY_HAND, controller = UI_XR_RAY_CONTROLLER;
+    UI_XR_RAY ray = {0};
+    // Where the button is.
+    f32 y = 10.0f;
+    const HAND_STEP click[] = {{hand, false, 3}, {hand, true, 2}, {hand, false, 2}};
+    while (y < 300.0f && !hand_steps(panel, &ray, y, click, 3)) y += 6.0f;
+    expect_to_be_true(y < 300.0f);
+    y += 4.0f;
+    expect_should_be(1, hand_steps(panel, &ray, y, click, 3));
+
+    const HAND_STEP lost[] = {{hand, true, 3}, {none, false, 3}};
+    expect_should_be(0, hand_steps(panel, &ray, y, lost, 2));
+    const HAND_STEP back[] = {{hand, true, 3}, {hand, false, 3}};  // it comes back pinching
+    expect_should_be(0, hand_steps(panel, &ray, y, back, 2));
+    expect_should_be(1, hand_steps(panel, &ray, y, click, 3));
+
+    // From one to the other in the middle of a press, with the other one pressed, too.
+    const HAND_STEP to_controller[] = {{hand, true, 3}, {controller, true, 3}, {controller, false, 3}};
+    expect_should_be(0, hand_steps(panel, &ray, y, to_controller, 3));
+    const HAND_STEP by_controller[] = {{controller, true, 2}, {controller, false, 2}};
+    expect_should_be(1, hand_steps(panel, &ray, y, by_controller, 2));
+    const HAND_STEP to_hand[] = {{controller, true, 3}, {hand, true, 3}, {hand, false, 3}};
+    expect_should_be(0, hand_steps(panel, &ray, y, to_hand, 3));
+    expect_should_be(1, hand_steps(panel, &ray, y, click, 3));
+    const HAND_STEP slowly[] = {{hand, true, 3}, {none, false, 1}, {controller, true, 3}, {controller, false, 3}};
+    expect_should_be(0, hand_steps(panel, &ray, y, slowly, 4));
+
+    // Only controllers: a trigger that is held while one comes into view presses, as it always did.
+    ray = (UI_XR_RAY){0};
+    hand_steps(panel, &ray, y, &(HAND_STEP){none, false, 3}, 1);
+    const HAND_STEP held[] = {{controller, true, 3}, {none, false, 2}, {controller, true, 3}, {controller, false, 2}};
+    for (u32 i = 0; i < 2; ++i) {
+        expect_to_be_true(ui_xr_ray_update(&ray, controller, true));
+        expect_to_be_true(ray.is_down);
+        expect_to_be_false(ui_xr_ray_update(&ray, none, false));
+        expect_to_be_false(ray.is_down);
+    }
+    hand_steps(panel, &ray, y, held, 4);
+    expect_to_be_false(ray.is_down);
+    ui_world_panel_destroy(panel);
+    ui_host_destroy(&host);
+    ui_host_set_current(0);
+    expect_should_be(0, allocations);
+    return true;
+}
+#endif
+
 #ifdef YUI_YWMAA
+static u8 hands_on_ywmaa_ui(void) {
+    return hands_let_go(ywmaa_ui_create, &ywmaa_config);
+}
+
 static u8 panels_of_ywmaa_ui(void) {
     return panels_work(ywmaa_ui_create, "ywmaa_ui", &ywmaa_config, 512 * 1024);
 }
 #endif
 
 #ifdef YUI_IMGUI
+static u8 hands_on_imgui_ui(void) {
+    return hands_let_go(imgui_ui_create, 0);
+}
+
 static u8 panels_of_imgui_ui(void) {
     return panels_work(imgui_ui_create, "imgui_ui", 0, 512 * 1024);
 }
@@ -524,10 +620,12 @@ void ui_gui_register_tests() {
     test_manager_register_test(ywmaa_ui_vibrates, "ywmaa_ui: vibration through the host, switched off, and without the function");
     test_manager_register_test(gui_on_ywmaa_ui_memory, "Common widgets: ywmaa_ui in the program's memory");
     test_manager_register_test(panels_of_ywmaa_ui, "World panels: several of ywmaa_ui");
+    test_manager_register_test(hands_on_ywmaa_ui, "World panels: losing a hand and changing to a controller while pressing, ywmaa_ui");
 #endif
 #ifdef YUI_IMGUI
     test_manager_register_test(gui_on_imgui_ui, "Common widgets: imgui_ui");
     test_manager_register_test(panels_of_imgui_ui, "World panels: several of imgui_ui");
+    test_manager_register_test(hands_on_imgui_ui, "World panels: losing a hand and changing to a controller while pressing, imgui_ui");
 #endif
 #if defined(YUI_YWMAA) && defined(YUI_IMGUI)
     test_manager_register_test(gui_targets, "Common widgets: choosing between two UIs");

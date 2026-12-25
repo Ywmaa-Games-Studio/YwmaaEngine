@@ -574,7 +574,72 @@ typedef struct INPUT_XR_CONTROLLER {
     b8 menu_button;
 } INPUT_XR_CONTROLLER;
 
-/** @brief True while an XR session is running and feeding head/controller input. */
+/** @brief The joints of a tracked hand, in OpenXR's order. PROXIMAL is the knuckle. */
+typedef enum E_XR_JOINT {
+    XR_JOINT_PALM = 0,
+    XR_JOINT_WRIST,
+    XR_JOINT_THUMB_METACARPAL,
+    XR_JOINT_THUMB_PROXIMAL,
+    XR_JOINT_THUMB_DISTAL,
+    XR_JOINT_THUMB_TIP,
+    XR_JOINT_INDEX_METACARPAL,
+    XR_JOINT_INDEX_PROXIMAL,
+    XR_JOINT_INDEX_INTERMEDIATE,
+    XR_JOINT_INDEX_DISTAL,
+    XR_JOINT_INDEX_TIP,
+    XR_JOINT_MIDDLE_METACARPAL,
+    XR_JOINT_MIDDLE_PROXIMAL,
+    XR_JOINT_MIDDLE_INTERMEDIATE,
+    XR_JOINT_MIDDLE_DISTAL,
+    XR_JOINT_MIDDLE_TIP,
+    XR_JOINT_RING_METACARPAL,
+    XR_JOINT_RING_PROXIMAL,
+    XR_JOINT_RING_INTERMEDIATE,
+    XR_JOINT_RING_DISTAL,
+    XR_JOINT_RING_TIP,
+    XR_JOINT_LITTLE_METACARPAL,
+    XR_JOINT_LITTLE_PROXIMAL,
+    XR_JOINT_LITTLE_INTERMEDIATE,
+    XR_JOINT_LITTLE_DISTAL,
+    XR_JOINT_LITTLE_TIP,
+    XR_JOINT_COUNT
+} E_XR_JOINT;
+
+/** @brief The fingers that can pinch: touch the thumb. */
+typedef enum E_XR_FINGER {
+    XR_FINGER_INDEX = 0,
+    XR_FINGER_MIDDLE,
+    XR_FINGER_RING,
+    XR_FINGER_LITTLE,
+    XR_FINGER_COUNT
+} E_XR_FINGER;
+
+typedef struct INPUT_XR_JOINT {
+    /** @brief In the XR tracking space (meters), same space as the head pose. */
+    Vector3 position;
+    /** @brief -Z goes on towards the fingertip, +Y out of the back of the hand. */
+    Quaternion orientation;
+    /** @brief From the joint to the skin, in meters. */
+    f32 radius;
+} INPUT_XR_JOINT;
+
+/** @brief A hand that the headset sees, without a controller. */
+typedef struct INPUT_XR_HAND {
+    /** @brief True while the hand is tracked. Otherwise everything else is 0. */
+    b8 active;
+    /** @brief Where the hand points: along -Z of this pose. Not aim_active while the hand makes the headset's own gesture. */
+    b8 aim_active;
+    Vector3 aim_position;
+    Quaternion aim_orientation;
+    /** @brief How close each finger is to the thumb, 0..1, by E_XR_FINGER. */
+    f32 pinch[XR_FINGER_COUNT];
+    /** @brief Whether it touches the thumb. */
+    b8 pinching[XR_FINGER_COUNT];
+    /** @brief By E_XR_JOINT. */
+    INPUT_XR_JOINT joints[XR_JOINT_COUNT];
+} INPUT_XR_HAND;
+
+/** @brief True while an XR session is running and feeding head, controller and hand input. */
 YAPI b8 input_xr_active(void);
 /**
  * @brief Obtains the headset pose in the XR tracking space (meters).
@@ -583,10 +648,18 @@ YAPI b8 input_xr_active(void);
 YAPI b8 input_get_xr_head(Vector3* out_position, Quaternion* out_orientation);
 YAPI void input_get_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller);
 YAPI void input_get_previous_xr_controller(E_XR_HAND hand, INPUT_XR_CONTROLLER* out_controller);
+/**
+ * @brief Obtains a tracked hand. The player uses either a controller or the bare hand on each side: while one is active,
+ * the other isn't. Hands need a headset and runtime with hand tracking.
+ * @return True if the hand is tracked; otherwise false, and out_hand is all 0.
+ */
+YAPI b8 input_get_xr_hand(E_XR_HAND hand, INPUT_XR_HAND* out_hand);
+YAPI b8 input_get_previous_xr_hand(E_XR_HAND hand, INPUT_XR_HAND* out_hand);
 
 YAPI void input_process_xr_active(b8 active);
 YAPI void input_process_xr_head(b8 tracked, Vector3 position, Quaternion orientation);
 YAPI void input_process_xr_controller(E_XR_HAND hand, const INPUT_XR_CONTROLLER* controller);
+YAPI void input_process_xr_hand(E_XR_HAND hand, const INPUT_XR_HAND* tracked);
 
 YAPI void input_process_touch_pressed(u32 id, i16 x, i16 y);
 YAPI void input_process_touch_moved(u32 id, i16 x, i16 y);

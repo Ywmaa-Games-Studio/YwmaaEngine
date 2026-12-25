@@ -147,6 +147,7 @@ Checked on a Quest 3S, by the owner:
   - **Fixed on the way:** with one floating panel over another, the switches of the lower one were drawn on top of the upper one. Floating boxes are now drawn together with what floats in them, as in HTML. Unit test: `ui_floating_order`.
   - **Headless Brave** sends no `contextmenu` for a held finger, so the check sends that event itself.
   - Unit tests: `ui_haptic_*` and `ui_html_dock` in `ui_widget_tests.c`, `ywmaa_ui_vibrates` in `ui_gui_tests.c`.
+  - **Later, ticks for steps:** a finger feels each step of a number field and of the new `ui_slider_steps`, at most one per frame. `UI_PLUGIN_API_VERSION` is 10, for `UI_HAPTIC_TICK`. Checked in headless Brave: 9 for 9 steps of a slider, 8 for 8 of a number, none for the mouse, keys, smooth sliders and at an end. Not tried on a phone.
 
 ### M13: Layout and style — **Done** (2026-12-24)
 - [x] **13.1 Wrapping rows:** `UI_LAYOUT.wrap` and `line_gap`, right-to-left too. How it works: UISystem.md, section 4. The testbed's Widgets window uses it for its button rows.

@@ -143,6 +143,7 @@ Module['uiDom'] = (function () {
             for (const type of ['gesturestart', 'gesturechange', 'gestureend']) root.addEventListener(type, onGesture, { passive: false });
         }
         document.addEventListener('keydown', onPopupKey);
+        document.addEventListener('keydown', () => { pressIsTouch = false; }, { capture: true, passive: true });
         document.addEventListener('pointermove', onPointerTrack, { passive: true });
         document.addEventListener('pointerdown', onPointerDown, { passive: true });
         document.addEventListener('pointerup', onPointerUp, { passive: true });
@@ -155,6 +156,7 @@ Module['uiDom'] = (function () {
     }
 
     let dragHandle = 0, dragLastX = 0, dragLastY = 0;
+    let pressIsTouch = false;  // a finger was the last to do something, not a mouse, key or gamepad
 
     function onPointerTrack(e) {
         pointerOver = !!root && e.target !== root && root.contains(e.target);
@@ -183,6 +185,7 @@ Module['uiDom'] = (function () {
     }
 
     function onPointerDown(e) {
+        pressIsTouch = e.pointerType === 'touch';
         pointerOver = !!root && e.target !== root && root.contains(e.target);
         focusBeforePopup = null;
         // A press on the game gives it the keyboard back. The canvas cancels mousedown, so the browser
@@ -475,6 +478,14 @@ Module['uiDom'] = (function () {
         pushEventBytes(type, handle, new Uint8Array(buf));
     }
 
+    // What a slider, checkbox (values: [value]) or number (values: [steps, 0]) was changed to, and whether by a finger.
+    function pushChange(type, handle, values, isTouch) {
+        const view = new DataView(new ArrayBuffer(values.length * 4 + 4));
+        values.forEach((value, i) => view.setFloat32(i * 4, value, true));
+        view.setUint32(values.length * 4, isTouch ? 1 : 0, true);
+        pushEventBytes(type, handle, new Uint8Array(view.buffer));
+    }
+
     function inputOf(e) {
         const el = e.target;
         return el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && el.type === 'text')) && el._uiHandle && root.contains(el) ? el : null;
@@ -516,7 +527,7 @@ Module['uiDom'] = (function () {
         const steps = Math.trunc((touch.clientX - numberTouch.x) / 8);
         if (!steps) return;
         numberTouch.x += steps * 8;
-        pushFloatEvent(EVENT_DRAG, el._uiHandle, steps, 0);
+        pushChange(EVENT_DRAG, el._uiHandle, [steps, 0], true);
     }
 
     function onChange(e) {
@@ -537,7 +548,7 @@ Module['uiDom'] = (function () {
     function onInput(e) {
         const target = e.target;
         if (target && target.tagName === 'INPUT' && target.type === 'range' && target._uiHandle && root.contains(target)) {
-            pushFloatEvent(EVENT_VALUE_CHANGED, target._uiHandle, parseFloat(target.value) || 0);
+            pushChange(EVENT_VALUE_CHANGED, target._uiHandle, [parseFloat(target.value) || 0], pressIsTouch);
             return;
         }
         const el = inputOf(e);
@@ -882,7 +893,9 @@ Module['uiDom'] = (function () {
 
     function navSlider(el, forward) {
         const min = parseFloat(el.min) || 0, max = parseFloat(el.max) || 0;
-        el.value = String(Math.max(min, Math.min(max, parseFloat(el.value) + (max - min) * (forward ? 0.05 : -0.05))));
+        const step = parseFloat(el.step) || (max - min) * 0.05;  // "any": no steps
+        el.value = String(Math.max(min, Math.min(max, parseFloat(el.value) + (forward ? step : -step))));
+        pressIsTouch = false;
         el.dispatchEvent(new Event('input', { bubbles: true }));
     }
 
@@ -1517,9 +1530,10 @@ Module['uiDom'] = (function () {
                     const el = nodes[handle];
                     if (el && el.tagName === 'INPUT' && el.type === 'range') {
                         const f = HEAPF32;
-                        const val = f[i + 2], min = f[i + 3], max = f[i + 4];
+                        const val = f[i + 2], min = f[i + 3], max = f[i + 4], step = f[i + 5];
                         el.min = String(min);
                         el.max = String(max);
+                        el.step = step > 0 ? String(step) : 'any';
                         if (Math.abs((parseFloat(el.value) || 0) - val) > 1e-4) el.value = String(+val.toFixed(4));  // a 32-bit 0.35 would be read as 0.349999994
                         setAttribute(el, 'aria-valuetext', roundedText(val));
                     } else if (el && el._uiNumber) {
@@ -1528,7 +1542,7 @@ Module['uiDom'] = (function () {
                         setAttribute(el, 'aria-valuemin', isLimited ? min : null);
                         setAttribute(el, 'aria-valuemax', isLimited ? max : null);
                     }
-                    i += 5;
+                    i += 6;
                     break;
                 }
                 case OP_SET_SCROLL: {

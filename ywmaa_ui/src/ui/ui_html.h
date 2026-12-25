@@ -28,7 +28,7 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_SET_FLAGS,   // handle, flags (E_UI_BOX_FLAGS and UI_HTML_FLAG_*), and a floating box's anchor and sides, see UI_HTML_FLAGS_ANCHOR_SHIFT
     UI_HTML_OP_SET_THEME,   // handle, string: CSS custom properties. 0 is #ui-root; others are for a box with its own theme, empty: no longer
     UI_HTML_OP_SET_CHECKED, // handle, u32 (0 or 1)
-    UI_HTML_OP_SET_RANGE,   // handle, f32 value, f32 min, f32 max (bit-cast to u32)
+    UI_HTML_OP_SET_RANGE,   // handle, f32 value, f32 min, f32 max, f32 step or 0 (bit-cast to u32)
     UI_HTML_OP_SET_SCROLL,  // handle, f32 x, f32 y (bit-cast to u32)
     UI_HTML_OP_SET_TOOLTIP, // handle, string
     UI_HTML_OP_SET_IMAGE,   // handle, string (img src URL)
@@ -47,10 +47,10 @@ typedef enum E_UI_HTML_EVENT {
     UI_HTML_EVENT_FOCUS,
     UI_HTML_EVENT_BLUR,
     UI_HTML_EVENT_SUBMIT,         // Enter in an <input>
-    UI_HTML_EVENT_VALUE_CHANGED,  // 4-byte f32 payload (checkbox 0/1, slider value)
+    UI_HTML_EVENT_VALUE_CHANGED,  // 8-byte {f32 value, u32 is_touch} payload (checkbox 0/1, slider value)
     UI_HTML_EVENT_SCROLL,         // 8-byte {f32 x, f32 y} payload
     UI_HTML_EVENT_OUTSIDE_CLICK,  // click outside an open popup
-    UI_HTML_EVENT_DRAG,           // 8-byte {f32 dx, f32 dy} payload
+    UI_HTML_EVENT_DRAG,           // 8-byte {f32 dx, f32 dy} payload, for number inputs also u32 is_touch
     UI_HTML_EVENT_POINTER,        // 16-byte {f32 x, f32 y, u32 buttons, u32 phase} payload
     UI_HTML_EVENT_RECT,           // 16-byte {f32 x, f32 y, f32 w, f32 h} payload (ResizeObserver)
     UI_HTML_EVENT_WHEEL,          // 4-byte f32 payload (+1 scroll up / -1 scroll down)

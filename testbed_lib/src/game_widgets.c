@@ -19,6 +19,7 @@ static void widgets_init(GAME_WIDGETS_STATE* state) {
     state->sounds = true;
     state->section_open = true;
     state->progress = 0.35f;
+    state->difficulty = 3.0f;
     state->port = 7777.0f;
     state->volume = 0.6f;
     state->messages = 3;
@@ -38,7 +39,13 @@ static void controls_tab(GAME_WIDGETS_STATE* state) {
     ui_switch("Sounds", &state->sounds);
     ui_switch("إشعارات", &state->notifications);
 
-    ui_separator("Progress");
+    ui_separator("Sliders");
+    char text[32];
+    string_format(text, "Difficulty: %.0f", state->difficulty);
+    ui_label(text);
+    ui_slider_steps("difficulty", &state->difficulty, 1.0f, 10.0f, 1.0f);
+    ui_accessible_name("Difficulty");
+    ui_label("Progress, without steps:");
     ui_slider("progress_value", &state->progress, 0.0f, 1.0f);
     ui_accessible_name("Progress");
     ui_progress("progress", state->progress);

@@ -42,7 +42,7 @@ static u32 commands_find(const UI_HTML_STATE* html, u32 size, u32 wanted, u32* o
             case UI_HTML_OP_CREATE: case UI_HTML_OP_SET_FLAGS: case UI_HTML_OP_SET_CHECKED: next = 3; break;
             case UI_HTML_OP_REMOVE: case UI_HTML_OP_FOCUS: next = 2; break;
             case UI_HTML_OP_INSERT: case UI_HTML_OP_SET_SCROLL: next = 4; break;
-            case UI_HTML_OP_SET_RANGE: next = 5; break;
+            case UI_HTML_OP_SET_RANGE: next = 6; break;
             case UI_HTML_OP_SET_ARIA: next = 7 + (words[i + 6] + 3) / 4; break;
             default: length = words[i + 2]; next = 3 + (length + 3) / 4; break;
         }

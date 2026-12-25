@@ -84,7 +84,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ### Widgets & Tooling Components
 - **Layout & containers:** Panel, row, column, scroll area in both directions (mouse wheel, draggable scrollbars, touch with momentum), windows that stay inside the screen, are resized by their edges and come to the front when pressed, tabs, collapsible section, virtualised lists with rows of the same height (`ui_vlist`) or of different ones (`ui_list`), and nine-slice styled boxes.
-- **Basic controls:** Label, paragraph, button, checkbox, radio button, switch, slider, dropdown, dropdown with a filter, progress bar, spinner, separator, tooltip, image box, tree item, text input, text area, and number input (type or drag).
+- **Basic controls:** Label, paragraph, button, checkbox, radio button, switch, slider (smooth or in steps), dropdown, dropdown with a filter, progress bar, spinner, separator, tooltip, image box, tree item, text input, text area, and number input (type or drag).
 - **Table (`ui_table.c`):** Virtualised rows under a header that stays, with sortable and resizable columns.
 - **Menus (`ui_menu.c`):** Menu bar, submenus and context menus with icons, shortcuts and check marks, used with the pointer or the keyboard.
 - **Icons:** The Lucide icon font; icons are characters that go in any text (`ui_icons.h`).
@@ -119,7 +119,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **File drops (`platform_file_drop.h`):** Files dragged from a file manager onto the window, on Wayland, X11, Windows, macOS and web.
 - **Gestures (`input_gesture.h`):** Taps and double taps with any number of fingers, long press, press and drag, pan, pinch, turn and glide speed, separately for each view. Also pinches and turns on a touchpad (Wayland, X11, web, Windows, macOS), on web over HTML panels too, where they never zoom the page.
 - **Pen / stylus:** Coalesced sample buffer (`INPUT_PEN_SAMPLE`) recording pressure, tilt, eraser state, and timestamps — populated via Web Pointer Events `getCoalescedEvents()` on web, `AMotionEvent` stylus history on Android and tablet-v2 on Linux Wayland, XInput 2 on X11 and pointer messages on Windows (all four with hover, side buttons and palm rejection), with a mouse fallback on macOS.
-- **Vibration:** Short ticks that answer touches, and longer vibration with strength for games, on Android and in its browsers. The UI answers long presses, picking up and dropping with it, and it can be switched off.
+- **Vibration:** Short ticks that answer touches, and longer vibration with strength for games, on Android and in its browsers. The UI answers long presses, picking up, dropping, and each step of a slider or number with it, and it can be switched off.
 - **Gamepads:** Up to four on Linux (evdev), Windows (XInput, and raw input for PlayStation and others), Android and web (Gamepad API), with hotplug, buttons named by position, sticks, triggers and rumble.
 - **OpenXR input:** Head pose and per-hand controller state (grip and aim pose, thumbstick, trigger, grip, buttons). Bindings for Touch, Index, Vive and Windows Mixed Reality controllers, and the generic one.
 

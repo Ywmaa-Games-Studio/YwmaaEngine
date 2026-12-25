@@ -14,7 +14,7 @@ typedef struct GAME_WIDGETS_STATE {
     i32 quality;
     b8 sounds, notifications;
     b8 section_open, details_open;
-    f32 progress;
+    f32 progress, difficulty;
     //END Controls
     //START Windows
     b8 second_open;

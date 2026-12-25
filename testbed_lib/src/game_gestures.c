@@ -89,7 +89,7 @@ static void vibration_build(GAME_GESTURES_STATE* state) {
     }
     ui_row_end();
     b8 answers = ui_system_haptics_enabled();
-    if (ui_checkbox("Long presses and drops vibrate", &answers)) ui_system_haptics_enable(answers);
+    if (ui_checkbox("Long presses, drops and steps vibrate", &answers)) ui_system_haptics_enable(answers);
 }
 
 void game_gestures_build(GAME_GESTURES_STATE* state, f32 delta_time) {

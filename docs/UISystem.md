@@ -393,11 +393,13 @@ What a finger did is answered once, never a mouse, pen, gamepad or XR ray (`ui_h
 | A long press opens a context menu or selects a word | `UI_HAPTIC_LONG_PRESS` |
 | Something is picked up: `ui_drag_source`, a docking tab | `UI_HAPTIC_LONG_PRESS` |
 | It is dropped on something that takes it | `UI_HAPTIC_PRESS` |
+| `ui_slider_steps` or a number field goes on by a step, or by several in one frame | `UI_HAPTIC_TICK` |
+| A smooth slider moves, or a value stays at its end | none |
 | It is dropped elsewhere, back where it was, or the drag is cancelled; a tab becomes a window; two fingers zoom | none |
 
 - **The way to the device:** `ui_core` keeps the strongest of a frame and gives it to `UI_CONFIG.haptic` in `ui_end_frame`, the plugin to `UI_HOST_API.haptic`, the engine to `input_haptic`. Either may be 0: then nothing vibrates.
 - **Switching it off:** `UI_SYSTEM_CONFIG.no_haptics`, or `ui_system_haptics_enable` while running, as in the testbed's Gestures window. Android's setting for touch vibration decides as well.
-- **HTML panels:** the page says whether a finger pressed a tab. Chrome on Android vibrates by itself when a page handles a long press, and when it selects a word, so the UI doesn't do it again there, and can't switch that off.
+- **HTML panels:** the page says whether a finger pressed a tab, moved a slider or dragged a number. A screen reader or key that changes a value afterwards doesn't count as the finger. Chrome on Android vibrates by itself when a page handles a long press, and when it selects a word, so the UI doesn't do it again there, and can't switch that off.
 - **Lists that scroll:** a finger that moves along the list scrolls it. It picks a `ui_drag_source` up by moving across, or after holding still if there is no context menu. It has to move 10 units, a mouse 4.
 
 ### Text
@@ -740,7 +742,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **Done when:** a docked tab dragged out of the main window becomes its own window, works, and goes back.
 
 ### Smaller, any time
-- Vibration (`TICK`) for each step of a slider or number field moved by a finger, only where there are real steps, never on smooth ones. At most once per frame, also when several steps pass, and off with the same switch as the rest (section 5, "Vibration").
 - Files dropped on a widget.
 - Drag previews for HTML drag sources.
 - A resizable Notes window in the testbed.

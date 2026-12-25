@@ -77,19 +77,31 @@ static u32 order_of(const UI_BOX* box) {
     }
     return 0xFFFFFFFFu;
 }
-static u32 g_vibrated[2];  // by E_UI_HAPTIC
+static u32 g_vibrated[3];  // by E_UI_HAPTIC
 
 static void count_haptic(void* user_data, E_UI_HAPTIC haptic) {
     (void)user_data;
     g_vibrated[haptic]++;
 }
 
+static void vibrated_reset(void) {
+    yzero_memory(g_vibrated, sizeof(g_vibrated));
+}
+
 // Since the last call.
-static b8 vibrated(u32 presses, u32 long_presses) {
-    const b8 is_right = g_vibrated[UI_HAPTIC_PRESS] == presses && g_vibrated[UI_HAPTIC_LONG_PRESS] == long_presses;
-    if (!is_right) PRINT_ERROR("Vibrated %u, %u times instead of %u, %u.", g_vibrated[0], g_vibrated[1], presses, long_presses);
-    g_vibrated[0] = g_vibrated[1] = 0;
+static b8 vibrated_all(u32 ticks, u32 presses, u32 long_presses) {
+    const b8 is_right = g_vibrated[UI_HAPTIC_TICK] == ticks && g_vibrated[UI_HAPTIC_PRESS] == presses && g_vibrated[UI_HAPTIC_LONG_PRESS] == long_presses;
+    if (!is_right) PRINT_ERROR("Vibrated %u, %u, %u times instead of %u, %u, %u.", g_vibrated[0], g_vibrated[1], g_vibrated[2], ticks, presses, long_presses);
+    vibrated_reset();
     return is_right;
+}
+
+static b8 vibrated(u32 presses, u32 long_presses) {
+    return vibrated_all(0, presses, long_presses);
+}
+
+static b8 ticked(u32 ticks) {
+    return vibrated_all(ticks, 0, 0);
 }
 
 //END Helpers
@@ -1019,7 +1031,7 @@ static u8 ui_html_dock(void) {
     ui_event_rect(tab_box(2)->id, (UI_RECT){412.0f, 6.0f, 60.0f, 24.0f});
     const UI_ID handle = g_context.boxes[tab_box(0)->first_child].id;
     g_context.config.haptic = count_haptic;
-    g_vibrated[0] = g_vibrated[1] = 0;
+    vibrated_reset();
     ui_html_diff(&g_html, &g_context);
     for (u32 round = 0; round < 3; ++round) {
         const b8 cancelled = round < 2, is_touch = round > 0;
@@ -1100,7 +1112,8 @@ static void haptics_begin(b8 is_touch) {
     widgets_begin(UI_BACKEND_RENDERED);
     g_context.config.haptic = count_haptic;
     g_pointer.pointer_is_touch = is_touch;
-    g_vibrated[0] = g_vibrated[1] = g_drops = 0;
+    g_drops = 0;
+    vibrated_reset();
     ycopy_memory(g_word, "hello world", 12);
     frame(build_haptics);
     frame(build_haptics);
@@ -1256,14 +1269,14 @@ static u8 ui_haptic_dock(void) {
         dock_begin(UI_BACKEND_RENDERED);
         g_context.config.haptic = count_haptic;
         g_pointer.pointer_is_touch = touch != 0;
-        g_vibrated[0] = g_vibrated[1] = 0;
+        vibrated_reset();
         drag_tab(0, 600, 300);  // into the other pane
         expect_should_be(ui_dock_find(&g_dock, 2), ui_dock_find(&g_dock, 0));
         expect_to_be_true(vibrated(touch, touch));
         drag_tab(1, 200, 300);  // to where it is
         expect_to_be_true(vibrated(0, touch));
         drag_tab(1, 790, 599);
-        g_vibrated[0] = g_vibrated[1] = 0;
+        vibrated_reset();
 
         UI_RECT tab = tab_box(0)->rect;
         press(build_dock, tab.x + 8.0f, tab.y + 8.0f);
@@ -1274,6 +1287,220 @@ static u8 ui_haptic_dock(void) {
         expect_to_be_true(vibrated(0, touch));
         widgets_end();
     }
+    return true;
+}
+
+static f32 g_stepped, g_smooth, g_number;
+static i32 g_step_count;
+static UI_BOX* g_step_boxes[4];
+
+// A slider in steps, a smooth one, and two numbers.
+static void build_steps(void) {
+    b8 is_html = g_context.config.default_backend == UI_BACKEND_HTML && ui_html_scope_begin();
+    ui_slider_steps("stepped", &g_stepped, 0.0f, 10.0f, 1.0f);
+    g_step_boxes[0] = ui_last_box();
+    ui_slider("smooth", &g_smooth, 0.0f, 10.0f);
+    g_step_boxes[1] = ui_last_box();
+    ui_number_input("number", &g_number, 0.0f, 1.0f, 0.1f);
+    g_step_boxes[2] = ui_last_box();
+    ui_number_input_i32("count", &g_step_count, 0, 0);
+    g_step_boxes[3] = ui_last_box();
+    if (is_html) ui_html_scope_end();
+}
+
+static void steps_begin(E_UI_BACKEND backend, E_UI_POINTER_TYPE type) {
+    widgets_begin(backend);
+    g_context.config.haptic = count_haptic;
+    g_pointer.pointer_is_touch = type == UI_POINTER_TYPE_TOUCH;
+    g_stepped = 5.0f;
+    g_smooth = 5.0f;
+    g_number = 0.5f;
+    g_step_count = 0;
+    vibrated_reset();
+    frame(build_steps);
+    frame(build_steps);
+}
+
+// Where a slider from 0 to 10 has this value.
+static f32 slider_x(const UI_BOX* box, f32 value) {
+    const f32 inset = box->style.border_width + box->layout.padding.left + 8.0f;
+    return box->rect.x + inset + (box->rect.w - inset * 2.0f) * value / 10.0f;
+}
+
+static u8 ui_haptic_steps(void) {
+    for (u32 touch = 0; touch < 2; ++touch) {
+        steps_begin(UI_BACKEND_RENDERED, touch ? UI_POINTER_TYPE_TOUCH : UI_POINTER_TYPE_MOUSE);
+        const UI_BOX* slider = g_step_boxes[0];
+        f32 y = slider->rect.y + slider->rect.h * 0.5f;
+        press(build_steps, slider_x(slider, 5.0f), y);  // where it is
+        press(build_steps, slider_x(slider, 5.4f), y);  // less than a step
+        expect_float_to_be(5.0f, g_stepped);
+        expect_to_be_true(ticked(0));
+        press(build_steps, slider_x(slider, 5.6f), y);
+        expect_float_to_be(6.0f, g_stepped);
+        expect_to_be_true(ticked(touch));
+        for (u32 i = 0; i < 10; ++i) press(build_steps, slider_x(slider, 5.6f), y);  // held still
+        expect_to_be_true(ticked(0));
+        press(build_steps, slider_x(slider, 9.0f), y);  // three steps in a frame
+        expect_float_to_be(9.0f, g_stepped);
+        expect_to_be_true(ticked(touch));
+        for (u32 i = 0; i < 10; ++i) press(build_steps, slider_x(slider, 10.0f + (f32)i), y);  // to the end and on
+        expect_float_to_be(10.0f, g_stepped);
+        expect_to_be_true(ticked(touch));
+        release(build_steps);
+        expect_to_be_true(ticked(0));
+        press(build_steps, slider_x(slider, 2.0f), y);  // a tap moves it too
+        release(build_steps);
+        expect_float_to_be(2.0f, g_stepped);
+        expect_to_be_true(ticked(touch));
+
+        y = g_step_boxes[1]->rect.y + g_step_boxes[1]->rect.h * 0.5f;
+        for (u32 i = 0; i < 20; ++i) press(build_steps, slider_x(g_step_boxes[1], 1.0f + (f32)i * 0.4f), y);
+        release(build_steps);
+        expect_to_be_true(g_smooth > 8.0f);
+        expect_to_be_true(ticked(0));
+
+        // 4 units a step. 0.1 can't be written exactly, which must not count as a change while held still.
+        for (u32 field = 2; field < 4; ++field) {
+            const f32 x = g_step_boxes[field]->rect.x + 20.0f;
+            y = g_step_boxes[field]->rect.y + g_step_boxes[field]->rect.h * 0.5f;
+            press(build_steps, x, y);
+            press(build_steps, x + 2.0f, y);
+            expect_to_be_true(ticked(0));
+            for (u32 i = 0; i < 10; ++i) press(build_steps, x + 8.0f, y);
+            expect_to_be_true(ticked(touch));
+            press(build_steps, x + 12.0f, y);
+            press(build_steps, x + 8.0f, y);
+            expect_to_be_true(ticked(touch * 2));
+            for (u32 i = 0; i < 10; ++i) press(build_steps, x + 80.0f + (f32)i * 4.0f, y);
+            if (field == 2) {
+                expect_float_to_be(1.0f, g_number);
+            } else {
+                expect_should_be(29, g_step_count);
+            }
+            expect_to_be_true(ticked(field == 2 ? touch : touch * 10));  // the first has an end
+            release(build_steps);
+            expect_to_be_true(ticked(0));
+        }
+
+        // Keys move it a step, also after a finger did.
+        ui_focus_set(slider->id);
+        ui_event_key(UI_KEY_RIGHT, 0);
+        frame(build_steps);
+        expect_float_to_be(3.0f, g_stepped);
+        expect_to_be_true(ticked(0));
+
+        // Without vibration it moves the same.
+        g_context.config.haptic = 0;
+        y = slider->rect.y + slider->rect.h * 0.5f;
+        press(build_steps, slider_x(slider, 8.0f), y);
+        release(build_steps);
+        expect_float_to_be(8.0f, g_stepped);
+        expect_to_be_true(ticked(0));
+        widgets_end();
+    }
+
+    // A ray, and a long press that happens in the same frame as a step: only the stronger one.
+    steps_begin(UI_BACKEND_RENDERED, UI_POINTER_TYPE_MOUSE);
+    const UI_BOX* slider = g_step_boxes[0];
+    for (u32 i = 0; i < 2; ++i) {
+        UI_INPUT input = {.delta_time = 0.016f, .pointer_count = 1};
+        input.pointers[0] = (UI_POINTER){.id = 5 + i, .type = i ? UI_POINTER_TYPE_TOUCH : UI_POINTER_TYPE_RAY, .buttons = UI_POINTER_BUTTON_LEFT};
+        input.pointers[0].position = (Vector2){{{slider_x(slider, i ? 3.0f : 8.0f), slider->rect.y + slider->rect.h * 0.5f}}};
+        for (u32 j = 0; j < 2; ++j) {
+            ui_input_set(&input);
+            ui_begin_frame(800.0f, 600.0f);
+            build_steps();
+            if (i && !j) ui_haptic(UI_HAPTIC_LONG_PRESS);
+            ui_end_frame();
+        }
+        expect_float_to_be(i ? 3.0f : 8.0f, g_stepped);
+        expect_to_be_true(vibrated_all(0, 0, i));
+        input.pointers[0].buttons = 0;
+        ui_input_set(&input);
+        ui_begin_frame(800.0f, 600.0f);
+        build_steps();
+        ui_end_frame();
+    }
+    widgets_end();
+    return true;
+}
+
+// As web/ui_dom.js writes it. length: 4 more bytes than values say whether it was a finger.
+static void page_change(E_UI_HTML_EVENT type, const UI_BOX* box, f32 value, b8 is_touch) {
+    const b8 is_drag = type == UI_HTML_EVENT_DRAG;
+    u32 events[16] = {is_drag ? 6 : 5, 14, type, (u32)(box - g_context.boxes), is_drag ? 12 : 8, 0, is_drag ? 0 : is_touch, is_touch};
+    ycopy_memory(&events[5], &value, sizeof(value));
+    ui_html_events_apply(&g_html, events);
+}
+
+static u8 ui_haptic_steps_html(void) {
+    steps_begin(UI_BACKEND_HTML, UI_POINTER_TYPE_MOUSE);
+    ui_html_diff(&g_html, &g_context);
+    for (u32 round = 0; round < 3; ++round) {  // a finger between two mice
+        const b8 touch = round == 1;
+        g_stepped = 5.0f;
+        g_number = 0.5f;
+        page_change(UI_HTML_EVENT_VALUE_CHANGED, g_step_boxes[0], 6.0f, touch);
+        page_change(UI_HTML_EVENT_VALUE_CHANGED, g_step_boxes[0], 8.0f, touch);
+        frame(build_steps);
+        expect_float_to_be(8.0f, g_stepped);
+        expect_to_be_true(ticked(touch));
+        page_change(UI_HTML_EVENT_VALUE_CHANGED, g_step_boxes[0], 8.0f, touch);
+        page_change(UI_HTML_EVENT_VALUE_CHANGED, g_step_boxes[1], 2.0f + (f32)round, touch);
+        frame(build_steps);
+        frame(build_steps);
+        expect_float_to_be(2.0f + (f32)round, g_smooth);
+        expect_to_be_true(ticked(0));
+        page_change(UI_HTML_EVENT_DRAG, g_step_boxes[2], 2.0f, touch);
+        frame(build_steps);
+        expect_float_to_be(0.7f, g_number);
+        expect_to_be_true(ticked(touch));
+        page_change(UI_HTML_EVENT_DRAG, g_step_boxes[2], 9.0f, touch);
+        frame(build_steps);
+        page_change(UI_HTML_EVENT_DRAG, g_step_boxes[2], 9.0f, touch);  // at its end
+        frame(build_steps);
+        expect_float_to_be(1.0f, g_number);
+        expect_to_be_true(ticked(touch));
+        ui_event_value(g_step_boxes[0]->id, 2.0f);  // a screen reader, after the finger
+        frame(build_steps);
+        expect_float_to_be(2.0f, g_stepped);
+        expect_to_be_true(ticked(0));
+    }
+    widgets_end();
+    return true;
+}
+
+// Values are whole steps from min, and a max between two isn't reached.
+static f32 g_odd;
+static void build_odd(void) {
+    ui_slider_steps("odd", &g_odd, 1.0f, 10.0f, 2.5f);
+    g_step_boxes[0] = ui_last_box();
+}
+
+static u8 ui_slider_steps_values(void) {
+    widgets_begin(UI_BACKEND_RENDERED);
+    g_odd = 4.0f;
+    frame(build_odd);
+    frame(build_odd);
+    expect_float_to_be(4.0f, g_odd);  // left alone until someone moves it
+    const UI_BOX* slider = g_step_boxes[0];
+    const f32 y = slider->rect.y + slider->rect.h * 0.5f;
+    static const f32 values[4] = {1.0f, 3.5f, 6.0f, 8.5f};
+    for (u32 i = 0; i < 4; ++i) {
+        press(build_odd, slider_x(slider, (values[i] + 0.2f - 1.0f) / 0.9f), y);
+        expect_float_to_be(values[i], g_odd);
+    }
+    press(build_odd, slider->rect.x + slider->rect.w + 50.0f, y);
+    release(build_odd);
+    expect_float_to_be(8.5f, g_odd);
+    ui_focus_set(slider->id);
+    for (u32 i = 0; i < 5; ++i) {
+        ui_event_key(UI_KEY_LEFT, 0);
+        frame(build_odd);
+        expect_float_to_be(i < 3 ? values[2 - i] : 1.0f, g_odd);
+    }
+    widgets_end();
     return true;
 }
 //END Vibration
@@ -1441,6 +1668,9 @@ void ui_widget_register_tests() {
     test_manager_register_test(ui_haptic_long_press, "UI vibration: long presses, only with a finger");
     test_manager_register_test(ui_haptic_drag_and_drop, "UI vibration: picking up, dropping, cancelling");
     test_manager_register_test(ui_haptic_two_fingers, "UI vibration: none while two fingers zoom");
+    test_manager_register_test(ui_haptic_steps, "UI vibration: one tick for each step of a slider or number");
+    test_manager_register_test(ui_haptic_steps_html, "UI vibration: steps on the page, only with a finger");
+    test_manager_register_test(ui_slider_steps_values, "UI: a slider with steps");
     test_manager_register_test(ui_haptic_dock, "UI vibration: docking tabs");
     test_manager_register_test(ui_dock_dragging, "UI docking: dragging tabs");
     test_manager_register_test(ui_html_dock, "UI docking: dragging tabs on HTML");

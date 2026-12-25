@@ -512,7 +512,7 @@ static b8 number_input(const char* label, f64* value, f64 min, f64 max, f64 step
         if (signal.press_started) {
             context->number_drag_id = box->id;
             context->number_drag_origin = context->pointer.position.x;
-            context->number_drag_start = v;
+            context->number_drag_start = context->drag_step_value = v;
             context->number_dragged = false;
         } else if (signal.pressed && context->number_drag_id == box->id) {
             f32 moved = context->pointer.position.x - context->number_drag_origin;
@@ -520,13 +520,21 @@ static b8 number_input(const char* label, f64* value, f64 min, f64 max, f64 step
                 context->number_dragged = true;
                 ui_edit_begin(box->id);
             }
-            if (context->number_dragged) v = number_clamp(context->number_drag_start + round_f64(moved / NUMBER_DRAG_UNITS_PER_STEP) * step, min, max);
+            if (context->number_dragged) {
+                v = number_clamp(context->number_drag_start + round_f64(moved / NUMBER_DRAG_UNITS_PER_STEP) * step, min, max);
+                if (v != context->drag_step_value) ui_haptic(UI_HAPTIC_TICK);
+                context->drag_step_value = v;
+            }
         } else if (context->number_drag_id == box->id) {
             context->number_drag_id = UI_ID_NONE;
             if (context->number_dragged) ui_edit_commit(box->id);
             else if (signal.clicked) ui_focus_set(box->id);
         }
-        if (ui_box_external_drag(box, &dx, 0)) v = number_clamp(v + round_f64(dx) * step, min, max);  // in steps
+        if (ui_box_external_drag(box, &dx, 0)) {
+            f64 before = v;
+            v = number_clamp(v + round_f64(dx) * step, min, max);  // in steps
+            if (v != before && ui_box_external_touch(box)) ui_haptic(UI_HAPTIC_TICK);
+        }
         box->style.cursor = UI_CURSOR_RESIZE_HORIZONTAL;
     }
 

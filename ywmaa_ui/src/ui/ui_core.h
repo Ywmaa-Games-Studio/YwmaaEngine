@@ -76,6 +76,7 @@ typedef struct UI_EXTERNAL_VALUE {
     f32 value;
     f32 secondary;
     b8 is_scroll;
+    b8 is_touch;  // a finger did it
 } UI_EXTERNAL_VALUE;
 
 typedef struct UI_EXTERNAL_POINTER {
@@ -375,6 +376,7 @@ typedef struct UI_CONTEXT {
     f32 number_drag_origin;
     f64 number_drag_start;
     b8 number_dragged;
+    f64 drag_step_value;         // of the slider or number being dragged, at the last step
     //END Keyboard focus
 
     u32 last_box;          // most recently touched box (for ui_tooltip)
@@ -511,6 +513,10 @@ YAPI b8 ui_box_external_value(const UI_BOX* box, f32* out_value);
 // A drag delta reported by a backend (HTML draggable title bar).
 YAPI void ui_event_drag(UI_ID id, f32 dx, f32 dy);
 YAPI b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy);
+// After ui_event_value or ui_event_drag: a finger did it.
+YAPI void ui_event_touch(UI_ID id);
+// True if a finger caused the value or drag event that arrived for box this frame.
+YAPI b8 ui_box_external_touch(const UI_BOX* box);
 // A press on a box or something in it, reported by a backend. Brings its window to the front.
 YAPI void ui_event_press(UI_ID id, Vector2 point, b8 is_touch);
 // The pointer let go of a UI_BOX_FLAG_DRAGGABLE box, or the drag was cancelled.
@@ -542,8 +548,8 @@ YAPI b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const c
 YAPI b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id);
 YAPI const UI_DRAG_PAYLOAD* ui_drag_active(void);
 // Answers what the pointer did with a short vibration, if it is a finger. For custom widgets: long presses that open a
-// context menu or select a word, ui_drag_source, ui_drop_target and docking tabs do it themselves. At most one per
-// frame, the strongest.
+// context menu or select a word, ui_drag_source, ui_drop_target, docking tabs, ui_slider_steps and ui_number_input do
+// it themselves. At most one per frame, the strongest.
 YAPI void ui_haptic(E_UI_HAPTIC haptic);
 // True when the pointer is over a UI box (or dragging from one): the game should ignore it.
 YAPI b8 ui_wants_pointer(void);

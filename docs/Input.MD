@@ -130,7 +130,7 @@ input_vibrate(0.8f, 0.3f);              // for games: strength, seconds
 - On Android, and in Android's browsers except Firefox. Elsewhere both return false and do nothing.
 - Android's settings decide what the user feels: touch vibration for `input_haptic`, media vibration for `input_vibrate`. Both still return true when that is off.
 - Browsers and some phones have only one strength, and browsers allow it only after the first touch on the page. With the phone in silent mode, Chromium browsers leave out `navigator.vibrate`, and so both functions, but still return true; Android apps vibrate as before.
-- The UI does it by itself for long presses, picking up and dropping: see "Vibration" in [UISystem.md](UISystem.md). Custom widgets call `ui_haptic`, which leaves out everything but fingers.
+- The UI does it by itself for long presses, picking up, dropping, and the steps of sliders and numbers: see "Vibration" in [UISystem.md](UISystem.md). Custom widgets call `ui_haptic`, which leaves out everything but fingers.
 - Call them when something happens, not every frame. For gamepads, see `input_gamepad_rumble`.
 - An Android app needs `android.permission.VIBRATE` in its manifest; the testbed has it.
 

@@ -730,14 +730,14 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
             node->value_hash = vh;
         }
     } else if (box->value.kind == UI_VALUE_RANGE) {
-        f32 range[3] = {box->value.value, box->value.min, box->value.max};
+        f32 range[4] = {box->value.value, box->value.min, box->value.max, box->value.step};
         u64 vh = hash_bytes(HASH_START, range, sizeof(range)) ^ 2u;
         if (vh != node->value_hash) {
-            u32 words[5];
+            u32 words[6];
             words[0] = UI_HTML_OP_SET_RANGE;
             words[1] = index;
             ycopy_memory(&words[2], range, sizeof(range));
-            command_words(state, words, 5);
+            command_words(state, words, 6);
             node->value_hash = vh;
         }
     }
@@ -875,6 +875,7 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
                         f32 value = 0.0f;
                         ycopy_memory(&value, text, sizeof(f32));
                         ui_event_value(id, value);
+                        if (length >= 8 && records[i + 4]) ui_event_touch(id);
                     }
                     break;
                 case UI_HTML_EVENT_STEP:
@@ -899,6 +900,7 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
                         f32 delta[2] = {0.0f, 0.0f};
                         ycopy_memory(delta, text, sizeof(delta));
                         ui_event_drag(id, delta[0], delta[1]);
+                        if (length >= 12 && records[i + 5]) ui_event_touch(id);
                     }
                     break;
                 case UI_HTML_EVENT_POINTER:

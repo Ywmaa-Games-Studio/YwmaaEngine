@@ -129,6 +129,8 @@ YAPI void ui_collapsible_end(void);
 
 // Horizontal slider bound to *value in [min, max]. Returns true on the frame the value changed.
 YAPI b8 ui_slider(const char* label, f32* value, f32 min, f32 max);
+// The same in steps from min on, such as 0, 5, 10. A finger feels each step. A max between two steps isn't reached.
+YAPI b8 ui_slider_steps(const char* label, f32* value, f32 min, f32 max, f32 step);
 
 // Scrollable, clipped vertical container. height > 0 fixes the height; 0 grows to fill parent.
 YAPI UI_BOX* ui_scroll_begin(const char* label, f32 height);

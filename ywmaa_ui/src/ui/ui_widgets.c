@@ -298,7 +298,17 @@ b8 ui_checkbox(const char* label, b8* value) {
     return changed;
 }
 
-b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
+// The nearest step, or the value itself without steps.
+static f32 slider_snap(f32 value, f32 min, f32 max, f32 step) {
+    if (step > 0.0f && max > min) {
+        const f32 last = (f32)(i64)((max - min) / step + 1.0e-3f);
+        f32 count = (f32)(i64)((value > min ? value - min : 0.0f) / step + 0.5f);
+        value = min + (count > last ? last : count) * step;
+    }
+    return value < min ? min : (value > max ? max : value);
+}
+
+static b8 slider(const char* label, f32* value, f32 min, f32 max, f32 step) {
     const UI_THEME* theme = ui_theme_get();
     UI_CONTEXT* context = ui_context_get_current();
     UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
@@ -312,19 +322,25 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
 
     f32 ext = 0.0f;
     if (ui_box_external_value(box, &ext)) {
-        v = ext < min ? min : (ext > max ? max : ext);
+        v = slider_snap(ext, min, max, step);
         changed = v != before;
         if (changed) ui_edit_begin(box->id);
+        if (changed && step > 0.0f && ui_box_external_touch(box)) ui_haptic(UI_HAPTIC_TICK);
     } else if ((signal.pressed || signal.press_started) && max > min) {
-        if (signal.press_started) ui_edit_begin(box->id);
+        if (signal.press_started) {
+            ui_edit_begin(box->id);
+            context->drag_step_value = before;
+        }
         f32 thumb_r = 8.0f;
         f32 x0 = box->rect.x + box->style.border_width + box->layout.padding.left + thumb_r;
         f32 usable = box->rect.w - box->style.border_width * 2.0f - box->layout.padding.left - box->layout.padding.right - thumb_r * 2.0f;
         if (usable > 0.0f) {
             f32 t = (context->pointer.position.x - x0) / usable;
             t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-            v = min + t * (max - min);
+            v = slider_snap(min + t * (max - min), min, max, step);
             changed = v != before;
+            if (step > 0.0f && v != context->drag_step_value) ui_haptic(UI_HAPTIC_TICK);
+            context->drag_step_value = v;
         }
     } else if (ui_edit_is_active(box->id) && !signal.pressed) {
         ui_edit_commit(box->id);
@@ -335,12 +351,12 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
         const UI_KEY_EVENT* events = ui_key_events_get(&count);
         for (u32 i = 0; i < count; ++i) {
             if (events[i].type != UI_KEY_EVENT_KEY) continue;
-            f32 step = (max - min) * ((events[i].modifiers & UI_MODIFIER_SHIFT) ? 0.01f : 0.05f);
+            f32 move = step > 0.0f ? step : (max - min) * ((events[i].modifiers & UI_MODIFIER_SHIFT) ? 0.01f : 0.05f);
             if (events[i].key == UI_KEY_LEFT) {
-                v = v - step < min ? min : v - step;
+                v = slider_snap(v - move, min, max, step);
                 changed = v != before;
             } else if (events[i].key == UI_KEY_RIGHT) {
-                v = v + step > max ? max : v + step;
+                v = slider_snap(v + move, min, max, step);
                 changed = v != before;
             }
         }
@@ -357,7 +373,16 @@ b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
     box->value.value = v;
     box->value.min = min;
     box->value.max = max;
+    box->value.step = step;
     return changed;
+}
+
+b8 ui_slider(const char* label, f32* value, f32 min, f32 max) {
+    return slider(label, value, min, max, 0.0f);
+}
+
+b8 ui_slider_steps(const char* label, f32* value, f32 min, f32 max, f32 step) {
+    return slider(label, value, min, max, step > 0.0f ? step : 0.0f);
 }
 
 // The height between top and the bottom of the window, without the safe area.

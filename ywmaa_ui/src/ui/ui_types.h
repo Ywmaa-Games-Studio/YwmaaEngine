@@ -301,6 +301,7 @@ typedef struct UI_VALUE {
     f32 value;
     f32 min;
     f32 max;
+    f32 step;  // of a slider; 0: smooth
     b8 checked;
 } UI_VALUE;
 

@@ -237,7 +237,11 @@ static void api_accessibility_set(const UI_ACCESS_NODE* nodes, u32 count) {
 }
 
 static void api_haptic(E_UI_HAPTIC haptic) {
-    input_haptic(haptic == UI_HAPTIC_LONG_PRESS ? INPUT_HAPTIC_LONG_PRESS : INPUT_HAPTIC_PRESS);
+    switch (haptic) {
+        case UI_HAPTIC_TICK: input_haptic(INPUT_HAPTIC_TICK); break;
+        case UI_HAPTIC_PRESS: input_haptic(INPUT_HAPTIC_PRESS); break;
+        case UI_HAPTIC_LONG_PRESS: input_haptic(INPUT_HAPTIC_LONG_PRESS); break;
+    }
 }
 
 UI_TEXTURE ui_texture_from_map(struct TEXTURE_MAP* map) {

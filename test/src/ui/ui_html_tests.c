@@ -50,7 +50,7 @@ static COMMAND_COUNTS commands_read(const UI_HTML_STATE* html, u32 size) {
                 break;
             case UI_HTML_OP_SET_FLAGS: i += 3; break;
             case UI_HTML_OP_SET_CHECKED: i += 3; break;
-            case UI_HTML_OP_SET_RANGE: i += 5; break;
+            case UI_HTML_OP_SET_RANGE: i += 6; break;
             case UI_HTML_OP_SET_SCROLL: i += 4; break;
             case UI_HTML_OP_SET_PAINT: {
                 u32 cmd_count = words[i + 2];
@@ -796,7 +796,7 @@ u8 ui_html_popup_and_modal_zindex() {
                 i += 3;
                 break;
             case UI_HTML_OP_SET_CHECKED: i += 3; break;
-            case UI_HTML_OP_SET_RANGE: i += 5; break;
+            case UI_HTML_OP_SET_RANGE: i += 6; break;
             case UI_HTML_OP_SET_SCROLL: i += 4; break;
             case UI_HTML_OP_SET_PAINT: i += 4 + words[i + 2] * 32 + ((words[i + 3] + 3) / 4); break;
             default: i += 3 + ((words[i + 2] + 3) / 4); break;
@@ -875,7 +875,7 @@ u8 ui_html_popup_anchor_and_dismiss() {
             } else if (op == UI_HTML_OP_INSERT || op == UI_HTML_OP_SET_SCROLL) {
                 i += 4;
             } else if (op == UI_HTML_OP_SET_RANGE) {
-                i += 5;
+                i += 6;
             } else {
                 i += 3 + ((words[i + 2] + 3) / 4);
             }
@@ -957,7 +957,7 @@ static b8 aria_sent(u32 size, E_UI_ARIA aria, u32 n, ARIA_SENT* out) {
             case UI_HTML_OP_REMOVE: i += 2; break;
             case UI_HTML_OP_INSERT:
             case UI_HTML_OP_SET_SCROLL: i += 4; break;
-            case UI_HTML_OP_SET_RANGE: i += 5; break;
+            case UI_HTML_OP_SET_RANGE: i += 6; break;
             case UI_HTML_OP_SET_ARIA:
                 if (words[i + 2] == (u32)aria && n-- == 0) {
                     *out = (ARIA_SENT){words[i + 3], words[i + 4], words[i + 5], {0}};

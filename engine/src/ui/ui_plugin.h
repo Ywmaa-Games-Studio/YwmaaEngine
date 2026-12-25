@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 9
+#define UI_PLUGIN_API_VERSION 10
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -306,8 +306,9 @@ typedef struct UI_TEXT_INPUT_REQUEST {
 
 // Short vibrations that answer a finger.
 typedef enum E_UI_HAPTIC {
-    UI_HAPTIC_PRESS = 0,  // something was dropped where it is taken
-    UI_HAPTIC_LONG_PRESS  // the stronger one: a long press did something, or something was picked up
+    UI_HAPTIC_TICK = 0,   // the lightest: a slider or number went on by a step
+    UI_HAPTIC_PRESS,      // something was dropped where it is taken
+    UI_HAPTIC_LONG_PRESS  // the strongest: a long press did something, or something was picked up
 } E_UI_HAPTIC;
 
 // What a UI may ask of the program it runs in. Call these from the main thread.

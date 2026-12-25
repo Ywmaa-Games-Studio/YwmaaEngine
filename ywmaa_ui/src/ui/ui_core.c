@@ -1309,7 +1309,7 @@ void ui_event_value(UI_ID id, f32 value) {
         }
     }
     if (context->pending_value_count >= UI_MAX_EXTERNAL_VALUES) return;
-    context->pending_values[context->pending_value_count++] = (UI_EXTERNAL_VALUE){id, value, 0.0f, false};
+    context->pending_values[context->pending_value_count++] = (UI_EXTERNAL_VALUE){.id = id, .value = value};
 }
 
 void ui_event_scroll(UI_ID id, f32 x, f32 y) {
@@ -1323,7 +1323,7 @@ void ui_event_scroll(UI_ID id, f32 x, f32 y) {
         }
     }
     if (context->pending_value_count >= UI_MAX_EXTERNAL_VALUES) return;
-    context->pending_values[context->pending_value_count++] = (UI_EXTERNAL_VALUE){id, x, y, true};
+    context->pending_values[context->pending_value_count++] = (UI_EXTERNAL_VALUE){.id = id, .value = x, .secondary = y, .is_scroll = true};
 }
 
 b8 ui_box_external_value(const UI_BOX* box, f32* out_value) {
@@ -1349,7 +1349,7 @@ void ui_event_drag(UI_ID id, f32 dx, f32 dy) {
         }
     }
     if (context->pending_drag_count >= UI_MAX_EXTERNAL_VALUES) return;
-    context->pending_drags[context->pending_drag_count++] = (UI_EXTERNAL_VALUE){id, dx, dy, false};
+    context->pending_drags[context->pending_drag_count++] = (UI_EXTERNAL_VALUE){.id = id, .value = dx, .secondary = dy};
 }
 
 b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy) {
@@ -1361,6 +1361,30 @@ b8 ui_box_external_drag(const UI_BOX* box, f32* out_dx, f32* out_dy) {
             if (out_dy) *out_dy = context->external_drags[i].secondary;
             return true;
         }
+    }
+    return false;
+}
+
+void ui_event_touch(UI_ID id) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || id == UI_ID_NONE) return;
+    for (u32 i = 0; i < context->pending_value_count; ++i) {
+        if (!context->pending_values[i].is_scroll && context->pending_values[i].id == id) context->pending_values[i].is_touch = true;
+    }
+    for (u32 i = 0; i < context->pending_drag_count; ++i) {
+        if (context->pending_drags[i].id == id) context->pending_drags[i].is_touch = true;
+    }
+    context->press_is_touch = true;
+}
+
+b8 ui_box_external_touch(const UI_BOX* box) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE) return false;
+    for (u32 i = 0; i < context->external_value_count; ++i) {
+        if (context->external_values[i].id == box->id && context->external_values[i].is_touch) return true;
+    }
+    for (u32 i = 0; i < context->external_drag_count; ++i) {
+        if (context->external_drags[i].id == box->id && context->external_drags[i].is_touch) return true;
     }
     return false;
 }

@@ -204,9 +204,10 @@ Because cooking already inspects every vertex, texture mip, skeleton, animation,
 
 ### Boundary with Scenes, Materials & Editor
 
-- **Scenes & prefabs:** Native text `.y_scene` and `.y_prefab` store `ASSET_ID` plus an optional `res://` path hint (for human readability and recovery).
+- **Scenes & prefabs:** Native text `.y_scene` and `.y_prefab` (see [roadmap-scenes.md](roadmap-scenes.md)) store `ASSET_ID` plus an optional `res://` path hint inside `[ext_resource]`.
+- **Project manifest:** `project.yproj` (see [roadmap-editor.md](roadmap-editor.md)) uses the same `ytext` format and references the entry scene by `ASSET_ID`.
 - **Renderer integration:** Renderer Step 4/5 (fuller PBR materials, emissive, AO, alpha cutout, custom shaders) and Step 6 (BC7/ASTC compressed textures) plug directly into `ASSET_DOC` and target-specific cooking.
-- **Editor integration:** The Asset Browser reads `asset_registry` (types, thumbnails, dependency counts, "used by" warnings on delete, drag-and-drop by `ASSET_ID`). The Inspector edits both scene objects and `.import`/`.y_material` files through the same property schema.
+- **Editor integration:** The Asset Browser ([roadmap-editor.md](roadmap-editor.md)) reads `asset_registry` (types, thumbnails, dependency counts, "used by" warnings on delete, drag-and-drop by `ASSET_ID`). The Inspector edits both scene objects and `.import`/`.y_material` files through the same `YPROPERTY_DESC` reflection schema.
 
 ## Steps
 
@@ -280,7 +281,7 @@ Each step fits roughly one session.
 
 ## Decisions
 
-- **Unified canonical text format** (owner, 2026-12-25): one structured text format (sorted keys, omitted defaults, UTF-8/LF, `[ext_resource]` / `[sub_resource]`) shared by `.import`, `.y_material`, `.y_scene`, and `.y_prefab` — borrowing from Kohi's KSON and Godot's `.tscn`/`.tres`.
+- **Unified canonical text format (`ytext`)** (owner, 2026-12-25): Godot-style `[section]` blocks (`[ext_resource]`, `[sub_resource]`, `[settings]`, `[entity]`) with sorted `key = value` and inline `{ ... }` / `[ ... ]` literals, omitted defaults, and UTF-8/LF — shared by `.import`, `.y_material`, `.y_scene`, `.y_prefab`, and `project.yproj`.
 - **Package-scoped VFS mounts & `yname`** (owner, 2026-12-25): named mounts (`engine://`, `res://`, plugins, `.ypak` overlays) over one VFS layer, plus interned `u64` `yname` (Kohi `kname`-style) for runtime node/bone/sub-asset/parameter names while assets use 128-bit `ASSET_ID` + `res://` path hints.
 - **Runtime importers enabled by default, optional to exclude** (owner, 2026-12-25): core importers share the `ASSET_DOC` pipeline and stay in the engine by default (`-Druntime-importers=true`) so apps can import `.glb`/images dynamically at runtime (like Godot); `-Druntime-importers=false` (automatic on `YPLATFORM_NONE`) strips them for lean cooked-only builds.
 - **Source-control-first sidecars & Godot patterns** (owner, 2026-12-25): commit declarative `.import` sidecars (external files only; native text files embed `id`), `.yignore` folders, non-destructive `[sub_asset_overrides]`, and inherited delta prefabs; gitignore `.ywmaa/cache/` (hashes, cooked blobs, registry index, Blender version) and `.ywmaa/local.cfg` (local tool paths, editor prefs); route source binaries through Git LFS.

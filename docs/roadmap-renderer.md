@@ -122,7 +122,7 @@ Every draw is recorded twice today, once per eye.
 
 ### 3. Picking without waiting
 Each time the pointer moves, the CPU waits until the GPU has finished: `vkQueueWaitIdle` on Vulkan, a blocking device poll on WebGPU.
-- **Scope:** copy the pixel within the frame and read it one or two frames later.
+- **Scope:** copy the pixel within the frame and read it one or two frames later. Also supports mapping pointer coordinates to an offscreen viewport rect for [roadmap-editor.md](roadmap-editor.md).
 - **Files:** `render_view_pick.c`, `texture_read_pixel` in both backends, `renderer_types.inl`.
 - **Done when:** nothing waits while the pointer moves, hover still finds the right object, and a rebuild or swap with a read in progress is safe.
 
@@ -171,6 +171,8 @@ Textures are uploaded uncompressed (4 bytes per pixel).
 - **Done when:** Sponza's shadow triangles drop clearly without a visible difference.
 
 ### Smaller items
+- **Camera-to-texture offscreen viewport (for [Editor](roadmap-editor.md), portals, minimaps):** render a `RENDER_SCENE` + `Camera` into a resizable `TEXTURE` (`TEXTURE_FLAG_IS_WRITEABLE`) displayed by `ywmaa_ui` inside `UI_ROLE_VIEWPORT`, with picking mapped to viewport-local coordinates. Done when resizing, rebuilding, or swapping Vulkan ↔ WebGPU leaves zero leaks or validation errors.
+- **Debug lines & simple overlay shapes (for [Editor](roadmap-editor.md) gizmos, grid, bounds, physics):** zero-allocation per-frame batched unlit line/wireframe pass with two modes — depth-tested (editor grid, colliders, bounds) and depth-disabled overlay (Move/Rotate/Scale gizmos, selection outlines) — on both Vulkan and WebGPU.
 - **Several windows:** a surface and swapchain per window, part 2 of [Several windows](roadmap-engine.md#several-windows).
 - **Keep the sky's baked light across a renderer rebuild:** the CPU bakes the same light again each time. On Quest that was about 13 of the 34 s a rebuild took (Debug build, from the log of one run); most of the rest is loading textures. Keep the baked pixels in memory and only upload them again; the same goes for a backend swap. Done when a rebuild on Quest doesn't bake, the picture is the same, and the extra memory is noted. Files: `skybox.c`, `ibl_baker.c`, `material_system.c` (the BRDF table is baked there).
 - **4,000 meshes, WebGPU against Vulkan on the phone:** the last numbers (43.5 against 46 ms) are from before the swapchain fix, so measure again before looking into it.

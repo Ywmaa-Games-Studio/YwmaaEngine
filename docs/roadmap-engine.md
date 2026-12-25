@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md) and [assets](roadmap-assets.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md) and [editor](roadmap-editor.md) have. The UI system has its own documents too.
 
 **Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
 
@@ -39,11 +39,15 @@ None of these exist yet unless noted. For each one, plan first: what the first v
 
 ### Scenes and game objects
 
+Planned in [roadmap-scenes.md](roadmap-scenes.md) (zero-global Archetype ECS `YWORLD`, bitset/sparse transient tags, depth-ordered hierarchy & delta prefabs, static `YPROPERTY_DESC` reflection, `ytext` serialization, shared `engine/core` Undo/Redo).
+
 - How a game is built from objects: a tree of nodes (Godot), entities with components, or plain structs. **This decision comes before the editor, prefabs and saving**
 - Saving and loading scenes **(G)**, reusable object templates (prefabs) **(G)**, save games
 - Loading parts of a large world as needed
 
 ### Editor
+
+Planned in [roadmap-editor.md](roadmap-editor.md) (Godot-style `editor_lib` built exclusively on `ywmaa_ui`, `project.yproj`, hot-reloaded `game_lib` component inspection, child-process Play + optional `-Deditor=true` embedded mode, post-v0.1 Remote Inspector).
 
 - Scene view with move, rotate and scale handles, an object tree, a property panel and an asset browser **(G)**; undo for everything **(G)**
 - Running the game inside the editor, and changing it from outside while it runs **(G)**
@@ -53,8 +57,8 @@ None of these exist yet unless noted. For each one, plan first: what the first v
 
 ### Scripting and plugins
 
-- A language for game logic besides C and Zig **(G)**, possibly WebAssembly so that any language works
-- Visual scripting with the node graph
+- C/Zig components and systems in hot-reloadable `game_lib` come first, with a pluggable `Script` component slot reserved in [roadmap-scenes.md](roadmap-scenes.md)
+- A language for game logic besides C and Zig **(G)** — candidates include **YScript** (early plugin interpreter on the `y_script` branch), WebAssembly, or visual scripting with the node graph
 - Mods and plugins from others **(G)**. Renderers and UI libraries are plugins already
 - *Plan around:* whether game code reloading in C and Zig is already enough
 

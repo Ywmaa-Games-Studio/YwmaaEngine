@@ -48,11 +48,18 @@ typedef struct RENDER_VIEW_PICK_INTERNAL_DATA {
 
     i16 mouse_x, mouse_y;
     b8 pick_dirty;
-    // The pick image is drawn in one frame and read in the next, once that frame was submitted.
-    b8 read_pending;
-    u16 read_x, read_y;
+    // The pixel under the pointer is copied in the frame that draws the pick image, and arrives a frame or two later.
+    b8 read_wanted;
+    Vector4 viewport;  // see render_view_pick_viewport_set
     // u32 render_mode;
 } RENDER_VIEW_PICK_INTERNAL_DATA;
+
+// Where the pointer was last. A rebuild of the renderer creates the view again, and the pointer may not move for a while after it.
+static struct {
+    b8 is_known;
+    i16 x, y;
+    Vector4 viewport;
+} last_pointer;
 
 b8 on_mouse_moved(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT event_data) {
     if (code == EVENT_CODE_MOUSE_MOVED) {
@@ -70,6 +77,9 @@ b8 on_mouse_moved(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT eve
             data->mouse_x = x;
             data->mouse_y = y;
             data->pick_dirty = true;
+            last_pointer.is_known = true;
+            last_pointer.x = x;
+            last_pointer.y = y;
         }
 
         return true;
@@ -204,8 +214,11 @@ b8 render_view_pick_on_create(struct RENDER_VIEW* self) {
         data->world_shader_info.view = Matrice4_identity();
 
         data->instance_count = 0;
-        data->pick_dirty = false;
-        data->read_pending = false;
+        data->mouse_x = last_pointer.x;
+        data->mouse_y = last_pointer.y;
+        data->pick_dirty = last_pointer.is_known;
+        data->read_wanted = false;
+        data->viewport = last_pointer.viewport;
 
         yzero_memory(&data->color_target_attachment_texture, sizeof(TEXTURE));
         yzero_memory(&data->depth_target_attachment_texture, sizeof(TEXTURE));
@@ -245,6 +258,57 @@ void render_view_pick_on_destroy(struct RENDER_VIEW* self) {
     }
 }
 
+static b8 has_viewport(const RENDER_VIEW_PICK_INTERNAL_DATA* data) {
+    return data->viewport.z > 0.0f && data->viewport.w > 0.0f;
+}
+
+// Width by height of the world where it is shown. The pick image can have another shape, which is then stretched the same way.
+static f32 world_aspect_get(const struct RENDER_VIEW* self) {
+    const RENDER_VIEW_PICK_INTERNAL_DATA* data = self->internal_data;
+    if (has_viewport(data)) {
+        return data->viewport.z / data->viewport.w;
+    }
+    return self->width > 0 && self->height > 0 ? (f32)self->width / self->height : 1.0f;
+}
+
+static void world_projection_update(struct RENDER_VIEW* self) {
+    RENDER_VIEW_PICK_SHADER_INFO* world = &((RENDER_VIEW_PICK_INTERNAL_DATA*)self->internal_data)->world_shader_info;
+    world->projection = Matrice4_perspective(world->fov, world_aspect_get(self), world->near_clip, world->far_clip);
+}
+
+void render_view_pick_viewport_set(struct RENDER_VIEW* self, Vector4 rect) {
+    if (!self || !self->internal_data) {
+        return;
+    }
+    RENDER_VIEW_PICK_INTERNAL_DATA* data = self->internal_data;
+    if (rect.x == data->viewport.x && rect.y == data->viewport.y && rect.z == data->viewport.z && rect.w == data->viewport.w) {
+        return;
+    }
+    data->viewport = rect;
+    last_pointer.viewport = rect;
+    data->pick_dirty = true;
+    world_projection_update(self);
+}
+
+b8 render_view_pick_pixel_get(Vector4 viewport, i32 pointer_x, i32 pointer_y, u32 width, u32 height, u16* out_x, u16* out_y) {
+    if (!width || !height) {
+        return false;
+    }
+    f32 x = (f32)pointer_x;
+    f32 y = (f32)pointer_y;
+    if (viewport.z > 0.0f && viewport.w > 0.0f) {
+        // The middle of the pointer's pixel, so that a smaller picture doesn't favour one side.
+        x = (x + 0.5f - viewport.x) * (f32)width / viewport.z;
+        y = (y + 0.5f - viewport.y) * (f32)height / viewport.w;
+        if (x < 0.0f || y < 0.0f || x >= (f32)width || y >= (f32)height) {
+            return false;
+        }
+    }
+    *out_x = (u16)YCLAMP(x, 0.0f, (f32)(width - 1));
+    *out_y = (u16)YCLAMP(y, 0.0f, (f32)(height - 1));
+    return true;
+}
+
 void render_view_pick_on_resize(struct RENDER_VIEW* self, u32 width, u32 height) {
     RENDER_VIEW_PICK_INTERNAL_DATA* data = self->internal_data;
 
@@ -256,8 +320,7 @@ void render_view_pick_on_resize(struct RENDER_VIEW* self, u32 width, u32 height)
     data->ui_shader_info.projection = Matrice4_orthographic(0.0f, (f32)width, (f32)height, 0.0f, data->ui_shader_info.near_clip, data->ui_shader_info.far_clip);
 
     // World
-    f32 aspect = (f32)self->width / self->height;
-    data->world_shader_info.projection = Matrice4_perspective(data->world_shader_info.fov, aspect, data->world_shader_info.near_clip, data->world_shader_info.far_clip);
+    world_projection_update(self);
 
     for (u32 i = 0; i < self->renderpass_count; ++i) {
         self->passes[i].render_area.x = 0;
@@ -313,25 +376,28 @@ void render_view_pick_on_packet_destroy(const struct RENDER_VIEW* self, struct R
 }
 
 #ifndef YPLATFORM_WEB
-// Reads the id drawn under the pointer in an earlier frame and tells everyone about it.
-static void pick_result_read(RENDER_VIEW_PICK_INTERNAL_DATA* data) {
-    data->read_pending = false;
-
-    u8 pixel_rgba[4] = {0};
-    u8* pixel = &pixel_rgba[0];
-    renderer_texture_read_pixel(&data->color_target_attachment_texture, data->read_x, data->read_y, &pixel);
-
-    // Extract the id from the sampled color.
-    u32 id = INVALID_ID;
-    rgbu_to_u32(pixel[0], pixel[1], pixel[2], &id);
-    if (id == 0x00FFFFFF) {
-        // This is pure white.
-        id = INVALID_ID;
-    }
-
+static void hover_changed(u32 id) {
     EVENT_CONTEXT context;
     context.data.u32[0] = id;
     event_fire(EVENT_CODE_OBJECT_HOVER_ID_CHANGED, 0, context);
+}
+
+// Tells everyone what an earlier frame drew under the pointer, once the GPU is done with it. False if it isn't.
+static b8 pick_result_read(RENDER_VIEW_PICK_INTERNAL_DATA* data) {
+    u8 pixel[4] = {0};
+    E_RHI_PIXEL_READ read = renderer_texture_read_pixel_poll(pixel);
+    if (read == RHI_PIXEL_READ_WAITING) {
+        return false;
+    }
+    if (read == RHI_PIXEL_READ_READY && data->read_wanted) {
+        // Extract the id from the sampled color.
+        u32 id = INVALID_ID;
+        rgbu_to_u32(pixel[0], pixel[1], pixel[2], &id);
+        // Pure white is where nothing was drawn.
+        hover_changed(id == 0x00FFFFFF ? INVALID_ID : id);
+    }
+    data->read_wanted = false;
+    return true;
 }
 #endif
 
@@ -345,10 +411,14 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     return true;
 #else
     RENDER_VIEW_PICK_INTERNAL_DATA* data = self->internal_data;
-    if (data->read_pending) {
-        pick_result_read(data);
+    // While a pixel is on its way, a pointer that moves on is looked at in a later frame.
+    if (!pick_result_read(data) || !data->pick_dirty) {
+        return true;
     }
-    if (!data->pick_dirty) {
+    u16 pixel_x = 0, pixel_y = 0;
+    if (!render_view_pick_pixel_get(data->viewport, data->mouse_x, data->mouse_y, self->width, self->height, &pixel_x, &pixel_y)) {
+        data->pick_dirty = false;
+        hover_changed(INVALID_ID);
         return true;
     }
 
@@ -385,9 +455,9 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     f32 view_width = self->width > 0 ? (f32)self->width : 1.0f;
     f32 view_height = self->height > 0 ? (f32)self->height : 1.0f;
     f32 half_height = ytan(data->world_shader_info.fov * 0.5f);
-    f32 ray_x = (2.0f * ((f32)data->mouse_x + 0.5f) / view_width - 1.0f) * half_height * (view_width / view_height);
-    f32 ray_y = (1.0f - 2.0f * ((f32)data->mouse_y + 0.5f) / view_height) * half_height;
-    f32 pixel_spread = 2.0f * half_height / view_height;
+    f32 ray_x = (2.0f * ((f32)pixel_x + 0.5f) / view_width - 1.0f) * half_height * world_aspect_get(self);
+    f32 ray_y = (1.0f - 2.0f * ((f32)pixel_y + 0.5f) / view_height) * half_height;
+    f32 pixel_spread = 2.0f * half_height * YMAX(1.0f / view_height, world_aspect_get(self) / view_width);
     Vector3 ray = Vector3_add(
         camera_forward((Camera*)camera),
         Vector3_add(Vector3_multiply_scalar(camera_right((Camera*)camera), ray_x), Vector3_multiply_scalar(camera_up((Camera*)camera), ray_y)));
@@ -455,7 +525,7 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     shader_system_apply_global();
 
     // Draw geometries.
-    for (u32 i = 0; i < packet->geometry_count; ++i) {
+    for (u32 i = 0; i < packet->geometry_count && !has_viewport(data); ++i) {
         GEOMETRY_RENDER_DATA* geo = &packet->geometries[i];
         if (!pick_instance_ensure(self, next_instance)) {
             break;
@@ -492,11 +562,9 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
         return false;
     }
 
-    // Clamp to image size
-    data->read_x = YCLAMP(data->mouse_x, 0, self->width - 1);
-    data->read_y = YCLAMP(data->mouse_y, 0, self->height - 1);
-    data->read_pending = true;
+    data->read_wanted = renderer_texture_read_pixel_begin(&data->color_target_attachment_texture, pixel_x, pixel_y);
     data->pick_dirty = false;
+
 
     return true;
 #endif
@@ -520,8 +588,8 @@ b8 render_view_pick_attachment_target_regenerate(struct RENDER_VIEW* self, u32 p
         return true;
     }
 
-    // What was drawn is gone, so draw it again.
-    data->read_pending = false;
+    // What was drawn is gone, so draw it again. A pixel still on its way is from before.
+    data->read_wanted = false;
     data->pick_dirty = true;
 
     // Destroy current attachment if it exists.

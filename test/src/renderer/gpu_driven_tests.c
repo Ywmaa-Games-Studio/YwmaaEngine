@@ -10,6 +10,7 @@
 #include <renderer/render_objects.h>
 #include <renderer/shadow_map.h>
 #include <renderer/renderer_frontend.h>
+#include <renderer/views/render_view_pick.h>
 #include <systems/geometry_system.h>
 
 static u8 test_gpu_driven_struct_alignment(void) {
@@ -425,6 +426,39 @@ static u8 test_scene_analysis(void) {
     return true;
 }
 
+static u8 test_pick_pixel(void) {
+    const Vector4 window = {0};
+    u16 x = 0, y = 0;
+    // Without a viewport it is the pointer, kept inside the picture.
+    expect_to_be_true(render_view_pick_pixel_get(window, 640, 360, 1280, 720, &x, &y));
+    expect_should_be(640, x);
+    expect_should_be(360, y);
+    expect_to_be_true(render_view_pick_pixel_get(window, -3, 9000, 1280, 720, &x, &y));
+    expect_should_be(0, x);
+    expect_should_be(719, y);
+    expect_to_be_false(render_view_pick_pixel_get(window, 0, 0, 0, 720, &x, &y));
+
+    // A picture at a quarter of its width: the corners are inside, one pixel further is outside.
+    const Vector4 panel = {{{100.0f, 50.0f, 320.0f, 180.0f}}};
+    expect_to_be_true(render_view_pick_pixel_get(panel, 100, 50, 1280, 720, &x, &y));
+    expect_should_be(2, x);
+    expect_should_be(2, y);
+    expect_to_be_true(render_view_pick_pixel_get(panel, 419, 229, 1280, 720, &x, &y));
+    expect_should_be(1278, x);
+    expect_should_be(718, y);
+    expect_to_be_false(render_view_pick_pixel_get(panel, 99, 50, 1280, 720, &x, &y));
+    expect_to_be_false(render_view_pick_pixel_get(panel, 420, 50, 1280, 720, &x, &y));
+    expect_to_be_false(render_view_pick_pixel_get(panel, 100, 49, 1280, 720, &x, &y));
+    expect_to_be_false(render_view_pick_pixel_get(panel, 100, 230, 1280, 720, &x, &y));
+
+    // One that is shown larger than it is.
+    const Vector4 large = {{{0.0f, 0.0f, 640.0f, 400.0f}}};
+    expect_to_be_true(render_view_pick_pixel_get(large, 639, 399, 64, 40, &x, &y));
+    expect_should_be(63, x);
+    expect_should_be(39, y);
+    return true;
+}
+
 void gpu_driven_register_tests(void) {
     test_manager_register_test(test_scene_analysis, "Scene analysis: geometry facts are gathered and summed");
     test_manager_register_test(test_culling_auto_resolution, "GPU-driven: automatic culling follows the workload and respects manual choices");
@@ -436,4 +470,5 @@ void gpu_driven_register_tests(void) {
     test_manager_register_test(test_shadow_planes_match_light_space, "GPU-driven: shadow cascade planes agree with the light-space test");
     test_manager_register_test(test_object_list_revisions, "World objects: only what changed gets a new revision");
     test_manager_register_test(test_object_bounds_and_ray, "World objects: rotated bounds and picking rays");
+    test_manager_register_test(test_pick_pixel, "Picking: the pointer on a picture that is shown in a part of the window");
 }

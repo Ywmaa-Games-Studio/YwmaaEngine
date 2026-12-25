@@ -423,6 +423,7 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
         renderer_renderbuffer_unbind(&context->pick_readback_buffer);
         renderer_renderbuffer_destroy(&context->pick_readback_buffer);
         context->pick_readback_buffer_created = false;
+        context->pixel_read_pending = false;
     }
 
     //START Destroy any remaining compute pipelines.
@@ -1505,54 +1506,57 @@ void vulkan_renderer_texture_read_data(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 
     renderer_renderbuffer_destroy(&staging);
 }
 
-void vulkan_renderer_texture_read_pixel(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 x, u32 y, u8** out_rgba) {
+b8 vulkan_renderer_texture_read_pixel_begin(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 x, u32 y) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
-    VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
-
-    VkFormat image_format = vulkan_channel_count_to_format(t->channel_count, VK_FORMAT_R8G8B8A8_UNORM);
-
+    if (context->pixel_read_pending || !t || !t->internal_data) {
+        return false;
+    }
     if (!context->pick_readback_buffer_created) {
         if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_READ, sizeof(u8) * 4, false, &context->pick_readback_buffer)) {
             PRINT_ERROR("Failed to create staging buffer for texture pixel read.");
-            return;
+            return false;
         }
         renderer_renderbuffer_bind(&context->pick_readback_buffer, 0);
         context->pick_readback_buffer_created = true;
     }
 
-    VULKAN_COMMAND_BUFFER temp_buffer;
-    VkCommandPool pool = context->device.graphics_command_pool;
-    VkQueue queue = context->device.graphics_queue;
-    vulkan_command_buffer_allocate_and_begin_single_use(context, pool, &temp_buffer);
+    // Render passes leave colour targets in the attachment layout, and the next one waits for what was done in it.
+    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
+    VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
+    VkBuffer buffer = ((VULKAN_BUFFER*)context->pick_readback_buffer.internal_data)->handle;
+    vulkan_image_transition_state(context, t->type, command_buffer, image, false, RHI_RESOURCE_STATE_COLOR_ATTACHMENT, RHI_RESOURCE_STATE_COPY_SRC);
+    vulkan_image_copy_pixel_to_buffer(context, t->type, image, buffer, x, y, command_buffer);
+    vulkan_image_transition_state(context, t->type, command_buffer, image, false, RHI_RESOURCE_STATE_COPY_SRC, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
 
-    // Render passes leave color targets in the attachment layout.
-    vulkan_image_transition_layout(
-        context,
-        t->type,
-        &temp_buffer,
-        image,
-        image_format,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    // The fence alone doesn't make the copy visible to the CPU.
+    VkBufferMemoryBarrier barrier = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = buffer;
+    barrier.size = VK_WHOLE_SIZE;
+    vkCmdPipelineBarrier(command_buffer->handle, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, 0, 1, &barrier, 0, 0);
 
-    // Copy the data to the buffer.
-    vulkan_image_copy_pixel_to_buffer(context, t->type, image, ((VULKAN_BUFFER*)context->pick_readback_buffer.internal_data)->handle, x, y, &temp_buffer);
+    context->pixel_read_pending = true;
+    context->pixel_read_slot = context->current_frame;
+    context->pixel_read_frame = plugin->frame_number;
+    return true;
+}
 
-    // Transition from optimal for data reading to shader-read-only optimal layout.
-    vulkan_image_transition_layout(
-        context,
-        t->type,
-        &temp_buffer,
-        image,
-        image_format,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-    vulkan_command_buffer_end_single_use(context, pool, &temp_buffer, queue);
-
-    if (!vulkan_buffer_read(plugin, &context->pick_readback_buffer, 0, sizeof(u8) * 4, (void**)out_rgba)) {
-        PRINT_ERROR("vulkan_buffer_read failed.");
+E_RHI_PIXEL_READ vulkan_renderer_texture_read_pixel_poll(RENDERER_PLUGIN* plugin, u8* out_rgba) {
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context->pixel_read_pending) {
+        return RHI_PIXEL_READ_NONE;
     }
+    // Until the frame is submitted, its fence still is the signaled one of an earlier frame.
+    if (context->pixel_read_frame == plugin->frame_number ||
+        vkGetFenceStatus(context->device.logical_device, context->in_flight_fences[context->pixel_read_slot]) != VK_SUCCESS) {
+        return RHI_PIXEL_READ_WAITING;
+    }
+    context->pixel_read_pending = false;
+    void* out_memory = out_rgba;
+    return vulkan_buffer_read(plugin, &context->pick_readback_buffer, 0, sizeof(u8) * 4, &out_memory) ? RHI_PIXEL_READ_READY : RHI_PIXEL_READ_NONE;
 }
 
 void vulkan_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new_width, u32 new_height) {

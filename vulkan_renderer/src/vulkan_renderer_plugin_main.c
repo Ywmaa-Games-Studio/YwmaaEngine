@@ -30,7 +30,8 @@ b8 vulkan_renderer_create(void* out_interface) {
     out_renderer_backend->texture_resize = vulkan_renderer_texture_resize;
     out_renderer_backend->texture_write_data = vulkan_renderer_texture_write_data;
     out_renderer_backend->texture_read_data = vulkan_renderer_texture_read_data;
-    out_renderer_backend->texture_read_pixel = vulkan_renderer_texture_read_pixel;
+    out_renderer_backend->texture_read_pixel_begin = vulkan_renderer_texture_read_pixel_begin;
+    out_renderer_backend->texture_read_pixel_poll = vulkan_renderer_texture_read_pixel_poll;
     out_renderer_backend->texture_transition = vulkan_renderer_texture_transition;
 
     out_renderer_backend->shader_create = vulkan_renderer_shader_create;

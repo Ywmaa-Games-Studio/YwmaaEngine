@@ -30,7 +30,8 @@ b8 webgpu_renderer_create(void* out_interface) {
     out_renderer_backend->texture_resize = webgpu_renderer_texture_resize;
     out_renderer_backend->texture_write_data = webgpu_renderer_texture_write_data;
     out_renderer_backend->texture_read_data = webgpu_renderer_texture_read_data;
-    out_renderer_backend->texture_read_pixel = webgpu_renderer_texture_read_pixel;
+    out_renderer_backend->texture_read_pixel_begin = webgpu_renderer_texture_read_pixel_begin;
+    out_renderer_backend->texture_read_pixel_poll = webgpu_renderer_texture_read_pixel_poll;
     out_renderer_backend->texture_transition = webgpu_renderer_texture_transition;
 
     out_renderer_backend->shader_create = webgpu_renderer_shader_create;

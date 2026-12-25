@@ -12,5 +12,22 @@ b8 render_view_pick_on_packet_build(const struct RENDER_VIEW* self, struct LINEA
 void render_view_pick_on_packet_destroy(const struct RENDER_VIEW* self, struct RENDER_VIEW_PACKET* packet);
 b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index);
 
-void render_view_pick_get_matrices(const struct RENDER_VIEW* self, Matrice4* out_view, Matrice4* out_projection);
+/**
+ * @brief Where the world is shown inside the window, such as a panel with a picture of it. The pointer then picks what it
+ * points at in there, and nothing outside. UI meshes are left out, because they belong to the window.
+ *
+ * @param rect x, y, width and height in window pixels. Without a size, the world fills the window (the default).
+ */
+YAPI void render_view_pick_viewport_set(struct RENDER_VIEW* self, Vector4 rect);
+
+/**
+ * @brief Finds the pixel of a picture that the pointer is on.
+ *
+ * @param viewport Where the picture is shown, see render_view_pick_viewport_set.
+ * @param width The width of the picture in pixels.
+ * @param height The height of the picture in pixels.
+ * @return False if the pointer is outside.
+ */
+YAPI b8 render_view_pick_pixel_get(Vector4 viewport, i32 pointer_x, i32 pointer_y, u32 width, u32 height, u16* out_x, u16* out_y);
+
 b8 render_view_pick_attachment_target_regenerate(struct RENDER_VIEW* self, u32 pass_index, struct RENDER_TARGET_ATTACHMENT* attachment);

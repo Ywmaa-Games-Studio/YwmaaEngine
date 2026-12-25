@@ -166,6 +166,13 @@ typedef struct RHI_GPU_FRAME_TIMINGS {
     b8 valid;
 } RHI_GPU_FRAME_TIMINGS;
 
+/** @brief Where the read of a single pixel is. */
+typedef enum E_RHI_PIXEL_READ {
+    RHI_PIXEL_READ_NONE,     // nothing was asked for, or it was already handed out
+    RHI_PIXEL_READ_WAITING,  // the GPU isn't done yet
+    RHI_PIXEL_READ_READY,
+} E_RHI_PIXEL_READ;
+
 typedef struct RHI_VRAM_BUDGET {
     u64 usage_bytes;
     u64 budget_bytes;

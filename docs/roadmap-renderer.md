@@ -112,12 +112,6 @@ Each step should fit in one session. Finished steps are removed, and the others 
 - **Watch out:** it works on the images the headset provides, but our world is drawn into an HDR image first. That one needs the density map.
 - **Done when:** Sponza is clearly faster on Quest, text in the middle stays sharp, and the setting can turn it off.
 
-### 3. Picking without waiting
-Each time the pointer moves, the CPU waits until the GPU has finished: `vkQueueWaitIdle` on Vulkan, a blocking device poll on WebGPU.
-- **Scope:** copy the pixel within the frame and read it one or two frames later. Also supports mapping pointer coordinates to an offscreen viewport rect for [roadmap-editor.md](roadmap-editor.md).
-- **Files:** `render_view_pick.c`, `texture_read_pixel` in both backends, `renderer_types.inl`.
-- **Done when:** nothing waits while the pointer moves, hover still finds the right object, and a rebuild or swap with a read in progress is safe.
-
 ### 4. Materials and custom shaders: the design
 - **Decision needed:** this session ends with a proposal, not with code. Plan materials, custom shaders and the later node editor together, so the work isn't done twice.
 - **Questions:** how a material lists its values and textures; how a custom shader plugs into the world shader (like Godot's `fragment()` functions, in WGSL); how multi-draw handles materials with different shaders; how shaders are cached; what works on the web.

@@ -39,7 +39,7 @@ A complete overview of the features currently implemented in **YwmaaEngine** (AM
   - Directional and point lights (`light_system`) with live **Sun azimuth**, **Sun elevation**, and **Auto-rotate sun** controls in **Settings → Graphics**.
   - Cubemap skybox rendering.
 - **Performance instrumentation:** Zero-stall per-frame GPU timestamp profiling (`VkQueryPool` on Vulkan, `WGPUFeatureName_TimestampQuery` on WebGPU, `frame`/`shadow`/`world`/`post`/`ui` breakdown), rolling 120-frame percentiles (`avg`/`p50`/`p95`/`p99`), `RENDERER_FRAME_STATS` (CPU phase timings, passes, draws, tris, shader/uniform/state/barrier counts), HUD stats line, `perf` console command, and automated CLI/Android Intent benchmarking (`--benchmark=<N>`, `--no-vsync`, `--no-mdi`, `--no-shadows`, `--meshes=<N>` for a grid of separate boxes).
-- **GPU picking:** World object picking (`shader.builtin.worldpick`) and UI element picking (`shader.builtin.uipick`).
+- **GPU picking:** World object picking (`shader.builtin.worldpick`) and UI element picking (`shader.builtin.uipick`). Nothing waits for the GPU: the pixel under the pointer arrives a frame or two later. Also works when the world is shown in a part of the window (`render_view_pick_viewport_set`). Not on the web or in VR.
 - **UI rendering:** Batched orthographic UI pass with an SDF rounded-box, glyph, and image shader (`shader.builtin.uibox`), indexed UI meshes such as Dear ImGui's (`shader.builtin.uimesh`), plus legacy UI shader support (`shader.builtin.ui`).
 - **OpenXR support:**
   - Desktop OpenXR via `--xr` runtime flag (`platform_xr.c`).

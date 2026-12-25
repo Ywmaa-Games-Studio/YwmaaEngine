@@ -396,6 +396,23 @@ static void on_timestamp_readback_mapped(WGPUMapAsyncStatus status, WGPUStringVi
     wgpuBufferUnmap(context->timestamp_readback_buffer);
 }
 
+static void on_pixel_read_mapped(WGPUMapAsyncStatus status, WGPUStringView message, WGPU_NULLABLE void* userdata1, WGPU_NULLABLE void* userdata2) {
+    (void)message;
+    (void)userdata2;
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)userdata1;
+    // Shutting down also ends here, with an error.
+    context->pixel_read = WEBGPU_PIXEL_READ_NONE;
+    if (status != WGPUMapAsyncStatus_Success || !context->pixel_read_buffer) {
+        return;
+    }
+    const u8* rgba = (const u8*)wgpuBufferGetConstMappedRange(context->pixel_read_buffer, 0, sizeof(context->pixel_read_rgba));
+    if (rgba) {
+        ycopy_memory(context->pixel_read_rgba, rgba, sizeof(context->pixel_read_rgba));
+        context->pixel_read = WEBGPU_PIXEL_READ_READY;
+    }
+    wgpuBufferUnmap(context->pixel_read_buffer);
+}
+
 b8 webgpu_renderer_backend_post_device_init(struct WEBGPU_CONTEXT* context){
     if (!webgpu_swapchain_create(context, context->framebuffer_width, context->framebuffer_height)){
         return false;
@@ -466,9 +483,11 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     }
     context->timestamp_readback_pending = false;
 
-    if (context->pick_readback_buffer.internal_data) {
-        renderer_renderbuffer_destroy(&context->pick_readback_buffer);
+    if (context->pixel_read_buffer) {
+        wgpuBufferRelease(context->pixel_read_buffer);
+        context->pixel_read_buffer = 0;
     }
+    context->pixel_read = WEBGPU_PIXEL_READ_NONE;
 
     //START Release any remaining compute pipelines.
     for (u32 i = 0; i < WEBGPU_MAX_COMPUTE_PIPELINES; ++i) {
@@ -810,6 +829,15 @@ b8 webgpu_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
             0,
             (u64)ts_pass_count * 2u * sizeof(u64),
             cb_info);
+    }
+
+    if (context->pixel_read == WEBGPU_PIXEL_READ_RECORDED) {
+        context->pixel_read = WEBGPU_PIXEL_READ_MAPPING;
+        WGPUBufferMapCallbackInfo cb_info = {0};
+        cb_info.mode = WGPUCallbackMode_AllowProcessEvents;
+        cb_info.callback = on_pixel_read_mapped;
+        cb_info.userdata1 = context;
+        wgpuBufferMapAsync(context->pixel_read_buffer, WGPUMapMode_Read, 0, sizeof(context->pixel_read_rgba), cb_info);
     }
 
     wgpuCommandEncoderRelease(context->encoder);
@@ -3291,32 +3319,38 @@ void webgpu_renderer_texture_read_data(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 
     renderer_renderbuffer_destroy(&staging);
 }
 
-void webgpu_renderer_texture_read_pixel(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 x, u32 y, u8** out_rgba) {
+b8 webgpu_renderer_texture_read_pixel_begin(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 x, u32 y) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-    WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
-
-    // Lazily create and reuse a persistent 256-byte readback staging buffer.
-    if (!context->pick_readback_buffer.internal_data) {
-        if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_READ, 256, false, &context->pick_readback_buffer)) {
-            PRINT_ERROR("Failed to create persistent staging buffer for texture pixel read.");
-            return;
+    if (context->pixel_read != WEBGPU_PIXEL_READ_NONE || !t || !t->internal_data) {
+        return false;
+    }
+    if (!context->pixel_read_buffer) {
+        WGPUBufferDescriptor desc = {0};
+        desc.label = (WGPUStringView){"pixel_read", sizeof("pixel_read") - 1};
+        desc.size = 256;  // a row of a copy has to have this many bytes
+        desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+        context->pixel_read_buffer = wgpuDeviceCreateBuffer(context->device, &desc);
+        if (!context->pixel_read_buffer) {
+            PRINT_ERROR("Failed to create the buffer for texture pixel read.");
+            return false;
         }
     }
+    webgpu_image_copy_pixel_to_buffer(t->type, (WEBGPU_IMAGE*)t->internal_data, t->channel_count, context->pixel_read_buffer, x, y, &context->encoder);
+    context->pixel_read = WEBGPU_PIXEL_READ_RECORDED;
+    return true;
+}
 
-    WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(context->device, NULL);
-
-    // Copy the data to the buffer.
-    webgpu_image_copy_pixel_to_buffer(t->type, image, t->channel_count, ((WEBGPU_BUFFER*)context->pick_readback_buffer.internal_data)->handle, x, y, &encoder);
-
-    WGPUCommandBuffer cmd_buffer = wgpuCommandEncoderFinish(encoder, NULL);
-    wgpuQueueSubmit(context->queue, 1, &cmd_buffer);
-
-    wgpuCommandBufferRelease(cmd_buffer);
-    wgpuCommandEncoderRelease(encoder);
-
-    if (!webgpu_buffer_read(plugin, &context->pick_readback_buffer, 0, sizeof(u8) * 4, (void**)out_rgba)) {
-        PRINT_ERROR("webgpu_buffer_read failed.");
+E_RHI_PIXEL_READ webgpu_renderer_texture_read_pixel_poll(RENDERER_PLUGIN* plugin, u8* out_rgba) {
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    if (context->pixel_read == WEBGPU_PIXEL_READ_NONE) {
+        return RHI_PIXEL_READ_NONE;
     }
+    if (context->pixel_read != WEBGPU_PIXEL_READ_READY) {
+        return RHI_PIXEL_READ_WAITING;
+    }
+    context->pixel_read = WEBGPU_PIXEL_READ_NONE;
+    ycopy_memory(out_rgba, context->pixel_read_rgba, sizeof(context->pixel_read_rgba));
+    return RHI_PIXEL_READ_READY;
 }
 
 void webgpu_renderer_texture_destroy(RENDERER_PLUGIN* plugin, TEXTURE* texture){

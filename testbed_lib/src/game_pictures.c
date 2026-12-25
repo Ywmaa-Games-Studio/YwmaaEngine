@@ -9,11 +9,14 @@
 #include <math/transform.h>
 #include <math/ymath.h>
 #include <platform/platform.h>
+#include <input/input.h>
 #include <renderer/render_scene.h>
 #include <renderer/shadow_map.h>
 #include <renderer/renderer_frontend.h>
 #include <renderer/renderer_picture.h>
+#include <renderer/views/render_view_pick.h>
 #include <systems/job_system.h>
+#include <systems/render_view_system.h>
 
 // Loading is done when nothing was loading for this many frames: finished meshes start loading their textures.
 #define LOADED_FRAMES 10
@@ -77,12 +80,36 @@ static const char* change_names[PICTURE_CHANGE_COUNT] = {
 // Hi-Z is left out: what a removed object hid only appears a frame later.
 #define CHANGE_CULLING_COUNT 2
 
+// Where the pointer goes, seen from outside, and whether it has to find something there.
+typedef struct PICTURE_POINT {
+    const char* name;
+    Vector4 viewport;  // see render_view_pick_viewport_set
+    i16 x, y;
+    b8 is_object;
+} PICTURE_POINT;
+
+static const PICTURE_POINT points[] = {
+    {"the building", {{{0}}}, 640, 360, true},
+    {"the sky", {{{0}}}, 5, 5, false},
+    {"the building in a small picture", {{{100, 50, 320, 180}}}, 260, 140, true},
+    {"the sky in a small picture", {{{100, 50, 320, 180}}}, 102, 52, false},
+    {"the building again", {{{0}}}, 640, 360, true},
+    {"beside a small picture", {{{100, 50, 320, 180}}}, 640, 360, false},
+};
+#define POINT_COUNT (sizeof(points) / sizeof(points[0]))
+// The answer comes a frame or two later. Until then the id is one that nothing has.
+#define HOVER_MAX_FRAMES 5
+#define HOVER_UNKNOWN 0x00FFFFFEu
+
 typedef enum PICTURES_STEP {
     PICTURES_STEP_LOAD,
     // For every culling and viewpoint: set it up, wait until all has settled, save.
     PICTURES_STEP_STILL_SET_UP,
     PICTURES_STEP_STILL_SETTLE,
     PICTURES_STEP_STILL_SAVE,
+    // For every point: move the pointer there, and see whether it finds the right thing.
+    PICTURES_STEP_POINT,
+    PICTURES_STEP_POINT_FOUND,
     // For every change: save the first frame that has it, then one with shadows that were drawn anew.
     PICTURES_STEP_CHANGE,
     PICTURES_STEP_CHANGE_TRAVEL,
@@ -98,6 +125,8 @@ static PICTURES_STEP step;
 static u32 loaded_frames;
 static u32 picture_index;
 static u32 change_index;
+static u32 point_index;
+static b8 pointer_moved_at_rebuild;
 static u64 step_at_frame;
 static f64 started_at;
 static RENDER_INSTANCE_HANDLE box;
@@ -184,6 +213,30 @@ static b8 change_is_distant_box(u32 change) {
     return change == PICTURE_CHANGE_BOX_MOVED || change == PICTURE_CHANGE_BOX_HIDDEN || change == PICTURE_CHANGE_BOX_SHOWN;
 }
 
+static void pointer_move(TESTBED_GAME_STATE* state, const PICTURE_POINT* point) {
+    render_view_pick_viewport_set(render_view_system_get("pick"), point->viewport);
+    state->hovered_object_id = HOVER_UNKNOWN;
+    EVENT_CONTEXT context = {0};
+    context.data.i16[0] = point->x;
+    context.data.i16[1] = point->y;
+    event_fire(EVENT_CODE_MOUSE_MOVED, 0, context);
+}
+
+// Nothing is picked in a headset, and the characters stand elsewhere.
+static b8 is_picking_checked(void) {
+    return !input_xr_active() && engine_character_stress_get() == 0;
+}
+
+static b8 pointer_check(const TESTBED_GAME_STATE* state, const PICTURE_POINT* point) {
+    u32 id = state->hovered_object_id;
+    if (id != HOVER_UNKNOWN && (id != INVALID_ID) == point->is_object) {
+        return true;
+    }
+    PRINT_ERROR("Pictures: the pointer on %s found %s.", point->name, id == HOVER_UNKNOWN ? "no answer in time" : (id == INVALID_ID ? "nothing" : "an object"));
+    quit();
+    return false;
+}
+
 // Returns true if something has to load before the change can be seen.
 static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
     switch (change) {
@@ -216,6 +269,9 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
             renderer_on_resized(state->width, state->height);
             return true;
         case PICTURE_CHANGE_REBUILT:
+            // The pixel under the pointer is still on its way when everything is destroyed.
+            pointer_move(state, &points[0]);
+            pointer_moved_at_rebuild = true;
             engine_renderer_rebuild_request();
             return true;
         default:
@@ -228,6 +284,8 @@ void game_pictures_update(struct APPLICATION* game_instance) {
         return;
     }
     TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
+    // A rebuild of the renderer starts counting again.
+    step_at_frame = YMIN(step_at_frame, renderer_frames_presented_get());
     const u64 frames_since_step = renderer_frames_presented_get() - step_at_frame;
     const PICTURE_CULLING* culling = &cullings[step < PICTURES_STEP_CHANGE ? picture_index / VIEWPOINT_COUNT : change_index / PICTURE_CHANGE_COUNT];
     const u32 change = change_index % PICTURE_CHANGE_COUNT;
@@ -278,7 +336,24 @@ void game_pictures_update(struct APPLICATION* game_instance) {
         case PICTURES_STEP_STILL_SAVE:
             if (!renderer_picture_is_pending()) {
                 b8 is_last = ++picture_index == VIEWPOINT_COUNT * CULLING_COUNT;
-                step_set(is_last ? PICTURES_STEP_CHANGE : PICTURES_STEP_STILL_SET_UP);
+                step_set(!is_last ? PICTURES_STEP_STILL_SET_UP : (is_picking_checked() ? PICTURES_STEP_POINT : PICTURES_STEP_CHANGE));
+            }
+            break;
+
+        case PICTURES_STEP_POINT:
+            camera_place(state->world_camera, &viewpoints[CHANGE_VIEWPOINT]);
+            pointer_move(state, &points[point_index]);
+            step_set(PICTURES_STEP_POINT_FOUND);
+            break;
+
+        case PICTURES_STEP_POINT_FOUND:
+            camera_place(state->world_camera, &viewpoints[CHANGE_VIEWPOINT]);
+            if (state->hovered_object_id == HOVER_UNKNOWN && frames_since_step < HOVER_MAX_FRAMES) {
+                break;
+            }
+            if (pointer_check(state, &points[point_index])) {
+                PRINT_INFO("Pictures: the pointer on %s was right after %llu frames.", points[point_index].name, (unsigned long long)frames_since_step);
+                step_set(++point_index == POINT_COUNT ? PICTURES_STEP_CHANGE : PICTURES_STEP_POINT);
             }
             break;
 
@@ -353,6 +428,10 @@ void game_pictures_update(struct APPLICATION* game_instance) {
         case PICTURES_STEP_CHANGE_LOAD:
             camera_place(state->world_camera, viewpoint);
             if (is_loaded(state) && frames_since_step >= SETTLE_FRAMES) {
+                if (pointer_moved_at_rebuild && is_picking_checked() && !pointer_check(state, &points[0])) {
+                    break;
+                }
+                pointer_moved_at_rebuild = false;
                 picture_save("change-", change_name, culling->name, "");
                 step_set(PICTURES_STEP_CHANGE_SAVE);
             }

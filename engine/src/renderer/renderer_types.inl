@@ -474,15 +474,24 @@ typedef struct RENDERER_PLUGIN {
     void (*texture_read_data)(struct RENDERER_PLUGIN* plugin, TEXTURE* t, u32 offset, u32 size, void** out_memory);
 
     /**
-     * @brief Reads a pixel from the provided texture at the given x/y coordinate.
+     * @brief Copies a pixel of a texture within the frame that is being recorded, outside of a renderpass. Nothing waits
+     * for it: ask texture_read_pixel_poll in later frames. One at a time.
      *
      * @param plugin A pointer to the renderer plugin interface.
-     * @param t A pointer to the texture to be read from.
+     * @param t The texture to read from: a colour target with 4 channels, drawn to in this frame.
      * @param x The pixel x-coordinate.
      * @param y The pixel y-coordinate.
-     * @param out_rgba A pointer to an array of u8s to hold the pixel data (should be sizeof(u8) * 4)
+     * @return False if an earlier read was not handed out yet, or it failed.
      */
-    void (*texture_read_pixel)(struct RENDERER_PLUGIN* plugin, TEXTURE* t, u32 x, u32 y, u8** out_rgba);
+    b8 (*texture_read_pixel_begin)(struct RENDERER_PLUGIN* plugin, TEXTURE* t, u32 x, u32 y);
+
+    /**
+     * @brief Hands out the pixel once the GPU has copied it. Never waits.
+     *
+     * @param plugin A pointer to the renderer plugin interface.
+     * @param out_rgba 4 bytes, only written if the result is RHI_PIXEL_READ_READY.
+     */
+    E_RHI_PIXEL_READ (*texture_read_pixel_poll)(struct RENDERER_PLUGIN* plugin, u8* out_rgba);
 
     /**
      * @brief Transitions a texture between portable resource states (barrier on Vulkan/DX12, no-op on WebGPU/Metal).

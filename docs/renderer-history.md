@@ -754,3 +754,13 @@ Quest 3S, frame p50 in ms, 1,800 frames, without the UI, two runs each in turns:
 - **3,000 boxes are faster than 2,000 on the GPU** because more of them hide each other, so the exact limit depends on the scene. 2,000 is the largest size measured where single draws win.
 
 **The phone before and after multiview** (3dd049f and ad9bd5f, Mali-G610, Sponza, 1,200 frames, without the UI, two runs each): 23.0 and 22.9 ms before, 22.6 and 22.8 ms after. It isn't slower, and the pictures are practically the same (52.8 dB). Recording the views took 1.6 instead of 0.5–0.7 ms of CPU time in the last frame, which the frame time doesn't show. Why is unknown.
+
+### Picking without waiting
+
+Each time the pointer moved, the CPU waited until the GPU had finished everything (`vkQueueWaitIdle`, on WebGPU a blocking poll). Now the frame that draws the pick image also copies the pixel, and a later frame reads it: `texture_read_pixel_begin` and `texture_read_pixel_poll` instead of `texture_read_pixel`. Only one pixel is on its way at a time. If the pointer moves on in the meantime, it is looked at after that. Vulkan asks the frame's fence, WebGPU maps the buffer asynchronously.
+
+- **Measured** with a pointer that moves in every frame (RTX 3070, Sponza, 1280×720, 1,500 frames, two runs each). CPU time for the views, in the last frame: 0.21 and 0.29 ms before, 0.05 and 0.07 ms now on Vulkan; 0.39 and 0.39 before, 0.19 and 0.21 ms now on WebGPU. Frame p50: 1.35 and 1.81 before, 1.28 and 1.76 ms now on Vulkan; 2.08 and 2.11 before, 2.00 and 1.98 ms now on WebGPU. Not measured on the phone.
+- **For the editor:** `render_view_pick_viewport_set` says in which part of the window the world is shown. Beside it, nothing is under the pointer.
+- **A rebuild of the renderer forgot where the pointer was.** The pick view is created again and now starts with its last place.
+- **The picture tests check it** in all four desktop modes: the building, the sky, both in a small picture, beside it, and a pixel that is on its way while the renderer is rebuilt. The answer came after 2 frames. A backend swap with a pixel on its way takes the same path but isn't tested.
+- **Fix in the picture tests:** a rebuild restarts the count of frames, so the "rebuilt" pictures were taken without waiting for 8 frames.

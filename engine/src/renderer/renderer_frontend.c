@@ -1766,9 +1766,14 @@ void renderer_texture_read_data(TEXTURE* t, u32 offset, u32 size, void** out_mem
     state_ptr->plugin.texture_read_data(&state_ptr->plugin, t, offset, size, out_memory);
 }
 
-void renderer_texture_read_pixel(TEXTURE* t, u32 x, u32 y, u8** out_rgba) {
+b8 renderer_texture_read_pixel_begin(TEXTURE* t, u32 x, u32 y) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    state_ptr->plugin.texture_read_pixel(&state_ptr->plugin, t, x, y, out_rgba);
+    return state_ptr->plugin.texture_read_pixel_begin(&state_ptr->plugin, t, x, y);
+}
+
+E_RHI_PIXEL_READ renderer_texture_read_pixel_poll(u8* out_rgba) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr->plugin.texture_read_pixel_poll(&state_ptr->plugin, out_rgba);
 }
 
 void renderer_texture_transition(TEXTURE* t, E_RHI_RESOURCE_STATE old_state, E_RHI_RESOURCE_STATE new_state) {

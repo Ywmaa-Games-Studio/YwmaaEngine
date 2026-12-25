@@ -540,9 +540,13 @@ typedef struct VULKAN_CONTEXT {
     u64 bound_index_offset;
     //END Per-pass bound state cache.
 
-    /** @brief Persistent 4-byte staging buffer reused for pick pixel readback. */
+    //START The pixel that is read without waiting (picking).
     RENDER_BUFFER pick_readback_buffer;
     b8 pick_readback_buffer_created;
+    b8 pixel_read_pending;
+    u32 pixel_read_slot;    // the frame in flight that copies it
+    u64 pixel_read_frame;   // the same as a frame number, which its slot's fence says nothing about until it was submitted
+    //END The pixel that is read without waiting.
 
     //START GPU timestamps, see vulkan_timing.h.
     VkQueryPool timestamp_query_pool;

@@ -117,14 +117,22 @@ YAPI void renderer_texture_write_data(TEXTURE* t, u32 offset, u32 size, const u8
 YAPI void renderer_texture_read_data(TEXTURE* t, u32 offset, u32 size, void** out_memory);
 
 /**
- * @brief Reads a pixel from the provided texture at the given x/y coordinate.
+ * @brief Copies a pixel of a texture within the frame that is being recorded, outside of a renderpass. Nothing waits for it:
+ * ask renderer_texture_read_pixel_poll in later frames. One at a time.
  *
- * @param t A pointer to the texture to be read from.
+ * @param t The texture to read from: a colour target with 4 channels, drawn to in this frame.
  * @param x The pixel x-coordinate.
  * @param y The pixel y-coordinate.
- * @param out_rgba A pointer to an array of u8s to hold the pixel data (should be sizeof(u8) * 4)
+ * @return False if an earlier read was not handed out yet, or it failed.
  */
-YAPI void renderer_texture_read_pixel(TEXTURE* t, u32 x, u32 y, u8** out_rgba);
+YAPI b8 renderer_texture_read_pixel_begin(TEXTURE* t, u32 x, u32 y);
+
+/**
+ * @brief Hands out the pixel once the GPU has copied it, usually one or two frames later. Never waits.
+ *
+ * @param out_rgba 4 bytes, only written if the result is RHI_PIXEL_READ_READY.
+ */
+YAPI E_RHI_PIXEL_READ renderer_texture_read_pixel_poll(u8* out_rgba);
 
 /**
  * @brief Transitions a texture between portable RHI resource states.

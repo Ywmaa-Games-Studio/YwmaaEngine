@@ -271,6 +271,14 @@ typedef struct WEBGPU_DEVICE_REQUEST_DATA {
     b8 success;
 } WEBGPU_DEVICE_REQUEST_DATA;
 
+// A pixel that is read without waiting: copied within a frame, then mapped once that is submitted.
+typedef enum WEBGPU_PIXEL_READ {
+    WEBGPU_PIXEL_READ_NONE,
+    WEBGPU_PIXEL_READ_RECORDED,
+    WEBGPU_PIXEL_READ_MAPPING,
+    WEBGPU_PIXEL_READ_READY,
+} WEBGPU_PIXEL_READ;
+
 typedef struct WEBGPU_CONTEXT {
     RENDERER_PLUGIN* plugin;
     // The framebuffer's current width.
@@ -328,7 +336,11 @@ typedef struct WEBGPU_CONTEXT {
     TEXTURE* depth_texture;
     WGPUTextureFormat swapchain_format;
 
-    RENDER_BUFFER pick_readback_buffer;
+    //START The pixel that is read without waiting (picking).
+    WGPUBuffer pixel_read_buffer;
+    WEBGPU_PIXEL_READ pixel_read;
+    u8 pixel_read_rgba[4];
+    //END The pixel that is read without waiting.
 
     WEBGPU_SHADER* registered_shaders[WEBGPU_MAX_SHADERS];
     u32 registered_shader_count;

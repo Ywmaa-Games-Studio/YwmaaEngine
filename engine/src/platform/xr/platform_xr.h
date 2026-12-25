@@ -100,13 +100,13 @@ YAPI E_PLATFORM_XR_FRAME_RESULT platform_xr_frame_begin(void);
 /**
  * @brief Ends the frame started by platform_xr_frame_begin.
  *
- * @param swapchains One swapchain per eye that was rendered into, or 0 to submit no layers.
+ * @param eyes_swapchain The images that were rendered into, with a layer for each eye, or XR_NULL_HANDLE to submit no layers.
  * @param width The width of the rendered eye images.
  * @param height The height of the rendered eye images.
  * @param quads Drawn over the eyes, the first one at the bottom. Can be 0.
  * @param quad_count At most platform_xr_max_quad_layers_get().
  */
-YAPI b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height, const PLATFORM_XR_QUAD_LAYER* quads, u32 quad_count);
+YAPI b8 platform_xr_frame_end(XrSwapchain eyes_swapchain, u32 width, u32 height, const PLATFORM_XR_QUAD_LAYER* quads, u32 quad_count);
 
 /** @brief How many quad layers a frame can have. 0 if the runtime refused some in this session. */
 YAPI u32 platform_xr_max_quad_layers_get(void);

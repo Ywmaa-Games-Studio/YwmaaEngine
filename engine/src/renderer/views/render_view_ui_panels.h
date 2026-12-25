@@ -31,7 +31,7 @@ typedef struct RENDER_VIEW_UI_PANELS {
     u32 depth_generation;
     UI_WORLD_PANEL* visible[UI_HOST_MAX_PANELS];  // in the current picture of the world, furthest first
     u32 visible_count;
-    Vector3 eye;
+    Vector3 eye;  // in XR the middle between them
     //END Showing them
     //START Layers of the headset's compositor
     TEXTURE pointer_picture;  // dots and a beam, see pointer_layer_create
@@ -49,6 +49,6 @@ void render_view_ui_panels_targets_changed(RENDER_VIEW_UI_PANELS* panels);
 void render_view_ui_panels_texture_forget(RENDER_VIEW_UI_PANELS* panels, const struct TEXTURE_MAP* map);
 
 // Is a panel in this picture of the world? If so, its depth buffer is needed after the world's pass.
-b8 render_view_ui_panels_visible(const Matrice4* view, const Matrice4* projection);
+b8 render_view_ui_panels_visible(const RENDER_EYES* eyes);
 // UI_HOST.panel_picture_destroy
 void render_view_ui_panel_picture_destroy(UI_WORLD_PANEL* panel);

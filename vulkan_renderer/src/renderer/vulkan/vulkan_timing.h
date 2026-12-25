@@ -4,7 +4,7 @@
 
 /**
  * GPU times of a frame and its passes. They are read once the frame's fence was waited for, so nothing waits for them.
- * In XR both eyes are recorded into one frame: each has its own timestamps, and the times of both are added up.
+ * In XR both eyes are drawn at once, so the times are of both.
  */
 
 b8 vulkan_timing_create(VULKAN_CONTEXT* context);
@@ -18,8 +18,6 @@ void vulkan_timing_harvest(VULKAN_CONTEXT* context);
 void vulkan_timing_frame_begin(VULKAN_CONTEXT* context);
 void vulkan_timing_frame_end(VULKAN_CONTEXT* context);
 
-/** @brief The XR eye that the following passes belong to. 0 at the start of each frame. */
-void vulkan_timing_eye_set(VULKAN_CONTEXT* context, u32 eye);
-/** @brief Times a pass, outside of any renderpass. At most once per eye and frame. */
+/** @brief Times a pass, outside of any renderpass. At most once per frame. */
 void vulkan_timing_scope_begin(VULKAN_CONTEXT* context, E_RHI_GPU_TIMING_SCOPE scope);
 void vulkan_timing_scope_end(VULKAN_CONTEXT* context, E_RHI_GPU_TIMING_SCOPE scope);

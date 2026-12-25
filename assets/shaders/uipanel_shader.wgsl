@@ -2,16 +2,27 @@
 
 struct VertexInput {
     @location(0) position: vec2f,  // -0.5..0.5
+#ifdef MULTIVIEW
+    @builtin(view_index) eye: u32,
+#endif
 };
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,  // of the picture, from its top left
+#ifdef MULTIVIEW
+    @location(1) @interpolate(flat) eye: u32,
+#endif
 };
 
 struct global_uniform_object {
+#ifdef MULTIVIEW
+    projection: array<mat4x4<f32>, 2>,
+    view: array<mat4x4<f32>, 2>,
+#else
     projection: mat4x4<f32>,
     view: mat4x4<f32>,
+#endif
 };
 struct panel_object {
     model: mat4x4<f32>,
@@ -29,16 +40,37 @@ var<immediate> panel: panel_object;  // Push constants.
 @group(2) @binding(0) var picture_sampler: sampler;
 @group(2) @binding(1) var picture: texture_2d<f32>;
 @group(2) @binding(2) var world_depth_sampler: sampler;
+#ifdef MULTIVIEW
+@group(2) @binding(3) var world_depth: texture_depth_2d_array;  // One layer per eye.
+#else
 @group(2) @binding(3) var world_depth: texture_depth_2d;
+#endif
 
 // The rectangle is a little larger than the picture, to smooth its edges.
 const margin: f32 = 0.03;
+
+#ifdef MULTIVIEW
+// 0 for a panel that the eye sees from behind, so nothing of it is drawn: the CPU only knows that one of the eyes sees it.
+// A beam is turned towards the middle between the eyes, which is close enough for both. Turning it here for each eye made it
+// vanish for the right one on an NVIDIA driver (RTX 3070), though the same values gave the right result on the CPU.
+fn shown_to_eye(view: mat4x4<f32>) -> f32 {
+    let view_rotation = mat3x3<f32>(view[0].xyz, view[1].xyz, view[2].xyz);
+    let to_eye = -(view[3].xyz * view_rotation) - panel.model[3].xyz;
+    return select(0.0, 1.0, panel.size.z > 0.5 || dot(panel.model[2].xyz, to_eye) > 0.0);
+}
+#endif
 
 @vertex
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     let position = in.position * (1.0 + 2.0 * margin);
+#ifdef MULTIVIEW
+    let view = global_ubo.view[in.eye];
+    out.position = global_ubo.projection[in.eye] * view * panel.model * vec4f(position * shown_to_eye(view), 0.0, 1.0);
+    out.eye = in.eye;
+#else
     out.position = global_ubo.projection * global_ubo.view * panel.model * vec4f(position, 0.0, 1.0);
+#endif
     out.uv = vec2f(0.5 + position.x, 0.5 - position.y);
     return out;
 }
@@ -75,7 +107,12 @@ fn display_color(in: VertexOutput) -> vec4f {
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
     let uv_step = max(abs(uv_dx) + abs(uv_dy), vec2f(0.000001));
-    if (in.position.z > textureLoad(world_depth, vec2i(in.position.xy), 0)) {
+#ifdef MULTIVIEW
+    let world_z = textureLoad(world_depth, vec2i(in.position.xy), in.eye, 0);
+#else
+    let world_z = textureLoad(world_depth, vec2i(in.position.xy), 0);
+#endif
+    if (in.position.z > world_z) {
         discard;
     }
     let edge = min(in.uv, vec2f(1.0) - in.uv) / uv_step;

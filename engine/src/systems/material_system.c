@@ -475,10 +475,8 @@ void material_system_ibl_maps_set(TEXTURE_MAP* env_cubemap, TEXTURE_MAP* irradia
 
 b8 material_system_apply_global(u32 shader_id,\
                     u64 renderer_frame_number,\
-                    const Matrice4* projection,\
-                    const Matrice4* view,\
+                    const RENDER_EYES* eyes,\
                     const Vector4* ambient_color,\
-                    const Vector3* view_position,\
                     u32 render_mode) {
     SHADER* s = shader_system_get_by_id(shader_id);
     if (!s) {
@@ -488,8 +486,8 @@ b8 material_system_apply_global(u32 shader_id,\
         return true;
     }
     if (shader_id == state_ptr->material_shader_id) {
-        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.projection, projection));
-        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view, view));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.projection, eyes->projections));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view, eyes->views));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space_0, &state_ptr->shadow_light_spaces[0]));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space_1, &state_ptr->shadow_light_spaces[1]));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.light_space_2, &state_ptr->shadow_light_spaces[2]));
@@ -516,11 +514,11 @@ b8 material_system_apply_global(u32 shader_id,\
         Vector4 pbr_params = {{{gfx.pbr_enabled ? 1.0f : 0.0f, gfx.ibl_enabled ? 1.0f : 0.0f, gfx.ibl_intensity, gfx.debug_shadow_cascades ? 1.0f : 0.0f}}};
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.pbr_params, &pbr_params));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.ambient_color, ambient_color));
-        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view_position, view_position));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view_position, eyes->positions));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.render_mode, &render_mode));
     } else if (shader_id == state_ptr->ui_shader_id) {
-        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.projection, projection));
-        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.view, view));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.projection, eyes->projections));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.view, eyes->views));
     } else {
         PRINT_ERROR("material_system_apply_global(): Unrecognized shader id '%d' ", shader_id);
         return false;
@@ -592,10 +590,8 @@ b8 material_system_apply_local(MATERIAL* m, const Matrice4* model) {
 }
 
 void material_system_world_globals_get(
-    const Matrice4* projection,
-    const Matrice4* view,
+    const RENDER_EYES* eyes,
     const Vector4* ambient_color,
-    const Vector3* view_position,
     u32 render_mode,
     RHI_MDI_WORLD_GLOBALS* out_globals) {
     if (!out_globals) {
@@ -605,11 +601,8 @@ void material_system_world_globals_get(
     if (!state_ptr) {
         return;
     }
-    if (projection) {
-        out_globals->projection = *projection;
-    }
-    if (view) {
-        out_globals->view = *view;
+    if (eyes) {
+        out_globals->eyes = *eyes;
     }
     for (u32 i = 0; i < 4; ++i) {
         out_globals->light_spaces[i] = state_ptr->shadow_light_spaces[i];
@@ -618,9 +611,6 @@ void material_system_world_globals_get(
     ycopy_memory(out_globals->shadow_windows, state_ptr->shadow_windows, sizeof(out_globals->shadow_windows));
     if (ambient_color) {
         out_globals->ambient_color = *ambient_color;
-    }
-    if (view_position) {
-        out_globals->view_position = *view_position;
     }
     out_globals->mode = (i32)render_mode;
 

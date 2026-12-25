@@ -432,6 +432,11 @@ typedef struct SHADER_UNIFORM_CONFIG {
     E_SHADER_UNIFORM_TYPE type;
     /** @brief The scope of the uniform. */
     E_SHADER_SCOPE scope;
+    /**
+     * @brief Each XR eye has its own value. In passes that draw for both eyes the uniform is an array of two, as WGSL lays
+     * it out (16 bytes for a vec3), which the shader indexes by view_index. Elsewhere it is a single value.
+     */
+    b8 per_eye;
 } SHADER_UNIFORM_CONFIG;
 
 /**

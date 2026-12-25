@@ -5,6 +5,9 @@ struct VertexInput {
     @location(2) texcoord: vec2f,
     @location(3) color: vec4f,
     @location(4) tangent: vec3f,
+#ifdef MULTIVIEW
+    @builtin(view_index) eye: u32,
+#endif
 };
 
 struct VertexOutput {
@@ -13,8 +16,13 @@ struct VertexOutput {
 };
 
 struct global_uniform_object {
+#ifdef MULTIVIEW
+    projection: array<mat4x4<f32>, 2>,
+    view: array<mat4x4<f32>, 2>,
+#else
     projection: mat4x4<f32>,
     view: mat4x4<f32>,
+#endif
 };
 
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
@@ -26,7 +34,11 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 	var out: VertexOutput; // create the output struct
 
 	out.tex_coord = in.position;
+#ifdef MULTIVIEW
+	out.position = global_ubo.projection[in.eye] * global_ubo.view[in.eye] * vec4(in.position, 1.0);
+#else
 	out.position = global_ubo.projection * global_ubo.view * vec4(in.position, 1.0);
+#endif
 
 	return out;
 }

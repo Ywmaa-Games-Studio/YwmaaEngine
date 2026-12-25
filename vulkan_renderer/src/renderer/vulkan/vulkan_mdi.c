@@ -29,16 +29,18 @@ typedef struct VULKAN_MDI_POINT_LIGHT {
     Vector4 params;
 } VULKAN_MDI_POINT_LIGHT;
 
-/** @brief Exact std140 match with global_uniform_object in shader.wgsl (MDI) (1040 bytes). */
-typedef struct VULKAN_MDI_GLOBAL_UBO {
-    Matrice4 projection;
-    Matrice4 view;
+/**
+ * @brief Parts of global_uniform_object in shader.wgsl (MDI), as std140 lays them out. What the shader is seen from is
+ * before and between them, once per eye. 1040 bytes together with one eye, 1200 with two.
+ */
+typedef struct VULKAN_MDI_GLOBAL_SHADOWS {
     Matrice4 light_spaces[4];
     Vector4 cascade_splits;
     Vector4 shadow_windows[4];
     Vector4 ambient_color;
-    Vector3 view_position;
-    i32 mode;
+} VULKAN_MDI_GLOBAL_SHADOWS;
+
+typedef struct VULKAN_MDI_GLOBAL_LIGHTS {
     Vector4 pbr_params;
     Vector4 dir_light_color;
     Vector4 dir_light_direction;
@@ -47,7 +49,12 @@ typedef struct VULKAN_MDI_GLOBAL_UBO {
     f32 pad0;
     f32 pad1;
     f32 pad2;
-} VULKAN_MDI_GLOBAL_UBO;
+} VULKAN_MDI_GLOBAL_LIGHTS;
+
+// With two eyes, mode is alone in the last 16 bytes before the lights; with one it is where the position's w is.
+#define VULKAN_MDI_GLOBAL_UBO_MAX_SIZE \
+    (sizeof(VULKAN_MDI_GLOBAL_SHADOWS) + sizeof(VULKAN_MDI_GLOBAL_LIGHTS) + RENDER_MAX_EYES * (2 * sizeof(Matrice4) + sizeof(Vector4)) + 16)
+STATIC_ASSERT(VULKAN_MDI_GLOBAL_UBO_MAX_SIZE <= VULKAN_MDI_GLOBAL_UBO_STRIDE, "VULKAN_MDI_GLOBAL_UBO_STRIDE is too small.");
 
 /** @brief Exact std430 match with draw_data in shader.wgsl (MDI) (96 bytes). */
 typedef struct VULKAN_MDI_DRAW_DATA {
@@ -66,8 +73,7 @@ typedef struct VULKAN_MDI_BINDLESS_ENTRY {
     u32 tex_gen;
 } VULKAN_MDI_BINDLESS_ENTRY;
 
-// Descriptor sets and buffer slots go by image_index, not by command buffer: in XR both eyes are recorded into the same
-// command buffer, and the second one must not overwrite what the first one uses.
+// Descriptor sets and buffer slots go by image_index.
 typedef struct VULKAN_MDI_STATE {
     VULKAN_PIPELINE pipeline;
     VkDescriptorSetLayout global_set_layout;
@@ -110,6 +116,41 @@ typedef struct VULKAN_MDI_STATE {
     b8 cube_initialized;
     b8 cube_failed;
 } VULKAN_MDI_STATE;
+
+static u64 bytes_add(u8* bytes, u64 at, const void* data, u64 size) {
+    ycopy_memory(bytes + at, data, size);
+    return at + size;
+}
+
+// Returns the size.
+static u64 global_ubo_write(const RHI_MDI_WORLD_GLOBALS* globals, u32 eye_count, u8 out_bytes[VULKAN_MDI_GLOBAL_UBO_MAX_SIZE]) {
+    VULKAN_MDI_GLOBAL_SHADOWS shadows;
+    ycopy_memory(shadows.light_spaces, globals->light_spaces, sizeof(shadows.light_spaces));
+    shadows.cascade_splits = globals->cascade_splits;
+    ycopy_memory(shadows.shadow_windows, globals->shadow_windows, sizeof(shadows.shadow_windows));
+    shadows.ambient_color = globals->ambient_color;
+
+    VULKAN_MDI_GLOBAL_LIGHTS lights;
+    yzero_memory(&lights, sizeof(lights));
+    lights.pbr_params = globals->pbr_params;
+    lights.dir_light_color = globals->dir_light_color;
+    lights.dir_light_direction = globals->dir_light_direction;
+    for (u32 i = 0; i < RHI_MDI_MAX_POINT_LIGHTS; ++i) {
+        lights.point_lights[i].color = globals->point_light_colors[i];
+        lights.point_lights[i].position = globals->point_light_positions[i];
+        lights.point_lights[i].params = globals->point_light_params[i];
+    }
+    lights.num_point_lights = globals->num_point_lights;
+
+    yzero_memory(out_bytes, VULKAN_MDI_GLOBAL_UBO_MAX_SIZE);
+    const RENDER_EYES* eyes = &globals->eyes;
+    u64 at = bytes_add(out_bytes, 0, eyes->projections, eye_count * sizeof(Matrice4));
+    at = bytes_add(out_bytes, at, eyes->views, eye_count * sizeof(Matrice4));
+    at = bytes_add(out_bytes, at, &shadows, sizeof(shadows));
+    at = bytes_add(out_bytes, at, eyes->positions, eye_count > 1 ? eye_count * sizeof(Vector4) : sizeof(Vector3));
+    at = bytes_add(out_bytes, at, &globals->mode, sizeof(globals->mode));
+    return bytes_add(out_bytes, get_aligned(at, 16), &lights, sizeof(lights));
+}
 
 static VkSampler vulkan_mdi_resolve_sampler(VULKAN_CONTEXT* context, VULKAN_MDI_STATE* state, const TEXTURE_MAP* map) {
     if (map) {
@@ -312,8 +353,9 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
 
     // Compile shaders & build graphics pipeline.
     u32 binding_count = sizeof(vulkan_mdi_world_bindings) / sizeof(vulkan_mdi_world_bindings[0]);
-    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/shader.wgsl", YNAGA_STAGE_VERTEX, "vs_main", "VULKAN MDI", vulkan_mdi_world_bindings, binding_count);
-    VkShaderModule frag_mod = vulkan_wgsl_module_create(context, "shaders/shader.wgsl", YNAGA_STAGE_FRAGMENT, "fs_main", "VULKAN MDI", vulkan_mdi_world_bindings, binding_count);
+    const char* defined_names = pass->view_mask ? "VULKAN MDI MULTIVIEW" : "VULKAN MDI";
+    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/shader.wgsl", YNAGA_STAGE_VERTEX, "vs_main", defined_names, vulkan_mdi_world_bindings, binding_count);
+    VkShaderModule frag_mod = vulkan_wgsl_module_create(context, "shaders/shader.wgsl", YNAGA_STAGE_FRAGMENT, "fs_main", defined_names, vulkan_mdi_world_bindings, binding_count);
     if (!vert_mod || !frag_mod) {
         if (vert_mod) {
             vkDestroyShaderModule(device, vert_mod, alloc);
@@ -618,34 +660,15 @@ b8 vulkan_renderer_mdi_world_draw(
     }
 
     // Pack global UBO.
-    VULKAN_MDI_GLOBAL_UBO ubo;
-    yzero_memory(&ubo, sizeof(ubo));
-    ubo.projection = globals->projection;
-    ubo.view = globals->view;
-    for (u32 i = 0; i < 4; ++i) {
-        ubo.light_spaces[i] = globals->light_spaces[i];
-    }
-    ubo.cascade_splits = globals->cascade_splits;
-    ycopy_memory(ubo.shadow_windows, globals->shadow_windows, sizeof(ubo.shadow_windows));
-    ubo.ambient_color = globals->ambient_color;
-    ubo.view_position = globals->view_position;
-    ubo.mode = globals->mode;
-    ubo.pbr_params = globals->pbr_params;
-    ubo.dir_light_color = globals->dir_light_color;
-    ubo.dir_light_direction = globals->dir_light_direction;
-    for (u32 i = 0; i < RHI_MDI_MAX_POINT_LIGHTS; ++i) {
-        ubo.point_lights[i].color = globals->point_light_colors[i];
-        ubo.point_lights[i].position = globals->point_light_positions[i];
-        ubo.point_lights[i].params = globals->point_light_params[i];
-    }
-    ubo.num_point_lights = globals->num_point_lights;
+    u8 ubo[VULKAN_MDI_GLOBAL_UBO_MAX_SIZE];
+    u64 ubo_size = global_ubo_write(globals, pass->eye_count, ubo);
 
     u32 set_index = context->image_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->image_index : 0;
     u64 ubo_offset = (u64)set_index * VULKAN_MDI_GLOBAL_UBO_STRIDE;
     u64 ssbo_slot_size = (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
     u64 ssbo_offset = (u64)set_index * ssbo_slot_size;
 
-    if (!renderer_renderbuffer_load_range(&state->global_ubo_buffer, ubo_offset, sizeof(VULKAN_MDI_GLOBAL_UBO), &ubo)) {
+    if (!renderer_renderbuffer_load_range(&state->global_ubo_buffer, ubo_offset, ubo_size, ubo)) {
         return false;
     }
 
@@ -653,7 +676,7 @@ b8 vulkan_renderer_mdi_world_draw(
     VkDescriptorBufferInfo ubo_info = {
         ((VULKAN_BUFFER*)state->global_ubo_buffer.internal_data)->handle,
         ubo_offset,
-        sizeof(VULKAN_MDI_GLOBAL_UBO)};
+        ubo_size};
     VkDescriptorBufferInfo ssbo_info = {
         ((VULKAN_BUFFER*)state->draw_ssbo_buffer.internal_data)->handle,
         ssbo_offset,
@@ -977,8 +1000,9 @@ static b8 vulkan_instanced_cubes_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS
         goto fail;
     }
 
-    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/builtin.cube_instanced.wgsl", YNAGA_STAGE_VERTEX, "vs_main", "VULKAN", 0, 0);
-    VkShaderModule frag_mod = vulkan_wgsl_module_create(context, "shaders/builtin.cube_instanced.wgsl", YNAGA_STAGE_FRAGMENT, "fs_main", "VULKAN", 0, 0);
+    const char* defined_names = pass->view_mask ? "VULKAN MULTIVIEW" : "VULKAN";
+    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/builtin.cube_instanced.wgsl", YNAGA_STAGE_VERTEX, "vs_main", defined_names, 0, 0);
+    VkShaderModule frag_mod = vulkan_wgsl_module_create(context, "shaders/builtin.cube_instanced.wgsl", YNAGA_STAGE_FRAGMENT, "fs_main", defined_names, 0, 0);
     if (!vert_mod || !frag_mod) {
         if (vert_mod) vkDestroyShaderModule(device, vert_mod, alloc);
         if (frag_mod) vkDestroyShaderModule(device, frag_mod, alloc);

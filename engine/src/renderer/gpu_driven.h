@@ -38,7 +38,7 @@ typedef struct GPU_CULL_VISIBILITY {
 #define GPU_HIZ_BASE_WIDTH  256u
 #define GPU_HIZ_BASE_HEIGHT 128u
 #define GPU_HIZ_MIP_COUNT   9u
-#define GPU_HIZ_SLOT_FLOATS 43712u
+#define GPU_HIZ_SLOT_FLOATS 43712u  // of one eye. In XR, the right eye's pyramid is after the left one's.
 
 /** @brief Uniform payload for Hi-Z build & reduce compute dispatches (16 bytes). */
 typedef struct GPU_HIZ_BUILD_UNIFORM {
@@ -48,7 +48,7 @@ typedef struct GPU_HIZ_BUILD_UNIFORM {
     u32 pad0;
 } GPU_HIZ_BUILD_UNIFORM;
 
-/** @brief Input for culling all objects against all views in one dispatch (576 bytes). */
+/** @brief Input for culling all objects against all views in one dispatch (640 bytes). */
 typedef struct GPU_CULL_UNIFORM {
     u32 object_count;
     u32 view_count;
@@ -61,6 +61,7 @@ typedef struct GPU_CULL_UNIFORM {
     u32 hiz_height;
     Matrice4 prev_view_proj;
     Vector4 planes[GPU_CULL_MAX_VIEWS * 6];  // xyz = inward normal, w = plane distance (dot(n, p) - w >= 0 inside)
+    Matrice4 prev_view_proj_right;           // of the right eye in XR, where prev_view_proj is the left one's
 } GPU_CULL_UNIFORM;
 //END std430 / WGSL 16-byte-aligned structs
 
@@ -73,6 +74,12 @@ YAPI void gpu_driven_frustum_planes(const Frustum* frustum, Vector4 out_planes[6
  * of XR eyes. The planes' normals aren't unit length, which the box tests don't need.
  */
 YAPI void gpu_driven_view_planes(const Matrice4* view_projection, Vector4 out_planes[6]);
+
+/**
+ * @brief Planes that have everything inside that at least one of the eyes sees, for culling once for both. They don't have
+ * to look into the same direction. With one eye, these are the planes of gpu_driven_view_planes.
+ */
+YAPI void gpu_driven_eyes_planes(const Matrice4* view_projections, u32 count, Vector4 out_planes[6]);
 
 /** @brief Tests a world-space AABB against six inward planes (matches frustum_intersects_aabb). */
 YAPI b8 gpu_driven_aabb_in_planes(const Vector4 planes[6], Vector3 center, Vector3 half_extents);
@@ -134,6 +141,7 @@ YAPI b8 gpu_hiz_builder_dispatch(
     u64 ubo_offset,
     u64 ubo_size,
     TEXTURE* depth_texture,
+    u32 eye_count,  // 2: one pyramid per layer of the depth texture
     RENDER_BUFFER* hiz_ssbo);
 
 //START 1M-cube GPU-driven stress test structs & culler
@@ -143,7 +151,7 @@ typedef struct GPU_CUBE_INSTANCE {
     Vector4 color_phase;  // rgb = base color, w = seed/phase
 } GPU_CUBE_INSTANCE;
 
-/** @brief Frustum + Hi-Z occlusion culling uniform payload for instanced cubes (192 bytes, 16-byte aligned). */
+/** @brief Frustum + Hi-Z occlusion culling uniform payload for instanced cubes (256 bytes, 16-byte aligned). */
 typedef struct GPU_CUBE_CULL_UNIFORM {
     Vector4 planes[6];
     u32 cube_count;
@@ -155,16 +163,21 @@ typedef struct GPU_CUBE_CULL_UNIFORM {
     u32 hiz_slot_offset_floats;
     u32 hiz_width;
     u32 hiz_height;
+    Matrice4 prev_view_proj_right;  // as in GPU_CULL_UNIFORM
 } GPU_CUBE_CULL_UNIFORM;
 
-/** @brief Per-frame draw uniform payload for instanced cubes (144 bytes, 16-byte aligned). */
+/** @brief Per-frame draw uniform payload for instanced cubes (208 bytes, or 128 without the right eye, 16-byte aligned). */
 typedef struct GPU_CUBE_DRAW_UNIFORM {
     Matrice4 view_proj;
     Vector4 light_dir;
     Vector4 light_color;
     Vector4 ambient_color;
     Vector4 camera_pos_time;
+    // The right eye in XR, where the ones above are the left one's.
+    Matrice4 view_proj_right;
+    Vector4 camera_pos_right;
 } GPU_CUBE_DRAW_UNIFORM;
+#define GPU_CUBE_DRAW_UNIFORM_ONE_EYE_SIZE 128u
 
 /** @brief GPU compute frustum culler for instanced cubes. */
 typedef struct GPU_CUBE_CULLER {

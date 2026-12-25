@@ -20,7 +20,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
   └── WebGPU: web and compatibility (wgpu-native on desktop and Android)
 ```
 
-**A frame:** posing skinned meshes (compute, once also in VR) → object upload and culling → shadows (4 cascades, each only if the sun turned, an object in it changed, or the camera left the area it covers; distant ones may be up to 3 frames late) → skybox + world (one HDR pass) → bloom (quarter size) → tonemapping + UI (one pass) → picking, if the pointer moved. In VR all of this runs once per eye, but both eyes share the shadows.
+**A frame:** posing skinned meshes (compute, once also in VR) → object upload and culling → shadows (4 cascades, each only if the sun turned, an object in it changed, or the camera left the area it covers; distant ones may be up to 3 frames late) → skybox + world (one HDR pass) → bloom (quarter size) → tonemapping + UI (one pass) → picking, if the pointer moved. In VR all of this runs once for both eyes: images have a layer per eye, and Vulkan multiview draws into both (`view_index` in the shaders, `MULTIVIEW` variants). An object is drawn if one of the eyes can see it.
 
 ## Constraints
 
@@ -100,19 +100,18 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 
 **Where it stands** (Sponza, Mali-G610 phone, 2712×1220, frame p50): 24.8 ms on Vulkan and WebGPU while nothing moves, 25.3 ms with a moving camera, which redraws a cascade in about every fifth frame, and about 35.5 ms when all shadows are redrawn (`shadow_draws=4` in the `[PERF]` line). Of Vulkan's GPU time, redrawing shadows takes 11 ms, the world 21 ms, bloom, tonemapping and UI 2.8 ms. That was with the smaller settings panel from before `6aac595`. The new one covers most of the phone's screen, and with it bloom, tonemapping and UI take 5.2 ms and the frame about 27 ms. Leave the UI out with `--es ui none`, or measure old and new builds with the same one. Measured again later without the UI, on Vulkan: 22.9 ms while nothing moves, 29.0 ms with one moving object, which was 33.0 ms before distant shadows could lag.
 
-Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks, without the UI): 21.0 ms while nothing moves, of which the world takes about 19 ms and bloom and tonemapping 1.7 ms. With one moving object it takes 23.1 ms, of which shadows take 2.6 ms, and 23.4 ms if the camera moves too. Measured with the headset on a table, so don't compare with the older 29.7 ms (CPU culling) and 32.1 ms (GPU + Hi-Z). 72 FPS needs 13.9 ms. Older, faster numbers don't count, because one eye was missing most of the scene ([history](renderer-history.md#culling-choice-on-quest-and-the-missing-eye)).
+Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks, without the UI): 19.0 ms while nothing moves, of which the world takes about 16.6 ms and bloom and tonemapping about 1.7 ms. With one moving object it takes 21.6 ms, of which shadows take 2.5 ms. With single draws (`--no-mdi`) it is 17.9 and 20.4 ms. 100 characters reach 72 FPS. Measured with the headset on a table, so don't compare with the older 29.7 ms (CPU culling) and 32.1 ms (GPU + Hi-Z). 72 FPS needs 13.9 ms. Older, faster numbers don't count, because one eye was missing most of the scene ([history](renderer-history.md#culling-choice-on-quest-and-the-missing-eye)).
 
 ## Next Steps, by Priority
 
 Each step should fit in one session.
 
-### 1. VR: draw both eyes at once (multiview)
-Every draw is recorded twice today, once per eye.
-- **Scope:** draw into an image with two layers through Vulkan multiview, for sky, world, bloom, tonemapping and UI. Cull once for both eyes.
-- **Files:** `vulkan_xr.c`, `vulkan_pipeline.c`, `vulkan_mdi.c`, `renderer_frontend.c`, the shaders (`view_index`).
-- **Watch out:** first check that `naga` can translate `view_index`. Hi-Z and the culling uniforms have one view today. Desktop and non-VR phones must not change.
-- **Then decide how the Quest draws normal scenes:** single draws are 2 ms faster there than multi-draw in Sponza (19.1 against 21.0 ms), because of its pixel shader ([history](renderer-history.md#vr-bugs-and-follow-ups)). Scenes that need GPU culling and Hi-Z should keep multi-draw. Measure again with multiview, then propose a rule for the automatic mode.
-- **Done when:** both eyes look the same as before, and the CPU and GPU times on Quest are measured against two passes.
+### 1. VR: single draws or multi-draw on the Quest
+Both eyes are drawn at once now ([history](renderer-history.md#vr-both-eyes-at-once-multiview)). What is left is a choice.
+- **Measured:** in Sponza, single draws are still about 1.1 ms faster on the Quest than multi-draw, because of its pixel shader. 100 characters take about the same.
+- **Proposed rule:** in VR on Adreno GPUs, the automatic mode uses single draws while it culls on the CPU, and multi-draw once a scene is large enough for GPU culling. Not decided yet.
+- **Watch out:** the limit for GPU culling (1,000 geometries) counts on multi-draw, so it must not go up to 25,000 because of this rule. Measure `--meshes=500` and `--meshes=900` both ways first: there, recording single draws may cost the CPU more than the GPU saves.
+- **Done when:** the automatic mode is as fast as the better of the two in every scene measured.
 
 ### 2. VR: less detail at the edge of view (foveated rendering)
 - **Scope:** use the headset's own support (`XR_FB_foveation` with a Vulkan density map), with a setting for its strength.
@@ -299,9 +298,11 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 
 ## Gotchas
 
-- **Both eyes share one command buffer:** anything the CPU writes for a view (descriptor sets, uniforms, the Hi-Z picture) needs its own copy per eye, so choose it by `image_index`, not by command buffer. Otherwise the second eye overwrites the first one.
+- **Both eyes are drawn by one draw:** a value that differs per eye has to be an array of two in the uniform (`,per_eye` in the `.shadercfg`), which the shader reads with `view_index`. A shader for a render pass with `per_eye` needs a `MULTIVIEW` variant, and has to read the previous pass's image from the same layer. Leave `layerCount` at 1: `viewMask` chooses the layers.
+- **Look at panels and controller beams in VR, too:** the picture tests have the UI off. A beam once was missing in the right eye, only without Hi-Z, on an NVIDIA driver ([history](renderer-history.md#vr-both-eyes-at-once-multiview)).
+- **Run `--stress-swap` and `--stress-rebuild` one after the other:** six at once, in a Debug build, filled the graphics memory (`vkAllocateMemory` failed), and two of them crashed in `vulkan_image_create`.
 - **Headset images are sRGB,** so the GPU converts what is written to them. Colors here are already ready for the display, so every shader that writes to the window or an eye has to return `target_color(...)`, as `tonemap.wgsl` does. Do not use a view without sRGB instead: it cost 2.7 ms per frame on the Quest.
-- **Cull with the matrices of the view that is drawn,** not with the window's camera. An eye sees more to the sides and turns with the head.
+- **Cull with the matrices of the eyes that are drawn,** not with the window's camera. An eye sees more to the sides and turns with the head.
 - **Shared passes:** viewport and scissor carry over from what was drawn before. The sky once disappeared on Vulkan only, and only seen from outside the scene. Call `renderer_viewport_reset()` and `renderer_scissor_reset()`.
 - **Mali can't time part of a pass:** in-pass timestamps read 0, so `post` includes the UI and `world` the skybox.
 - **WebGPU GPU times** need about 2 seconds to appear, because the length of a timestamp tick is measured against the CPU clock.

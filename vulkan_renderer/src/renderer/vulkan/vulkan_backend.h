@@ -58,13 +58,12 @@ b8 vulkan_renderer_render_target_create(RENDERER_PLUGIN* backend, u8 attachment_
 void vulkan_renderer_render_target_destroy(RENDERER_PLUGIN* backend, RENDER_TARGET* target, b8 free_internal_memory);
 
 TEXTURE* vulkan_renderer_window_attachment_get(RENDERER_PLUGIN* backend, u8 index);
-b8 vulkan_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, struct RENDER_BUFFER* buffer, b8* out_is_bgra);
+b8 vulkan_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, u8 eye, struct RENDER_BUFFER* buffer, b8* out_is_bgra);
 TEXTURE* vulkan_renderer_depth_attachment_get(RENDERER_PLUGIN* backend, u8 index);
 u8 vulkan_renderer_window_attachment_index_get(RENDERER_PLUGIN* backend);
 u8 vulkan_renderer_window_attachment_count_get(RENDERER_PLUGIN* backend);
 
 u8 vulkan_renderer_xr_eye_count_get(RENDERER_PLUGIN* plugin);
-u8 vulkan_renderer_xr_eye_begin(RENDERER_PLUGIN* plugin, u8 eye);
 b8 vulkan_renderer_xr_eye_size_get(RENDERER_PLUGIN* plugin, u32* out_width, u32* out_height);
 b8 vulkan_renderer_xr_layer_create(RENDERER_PLUGIN* plugin, u32 width, u32 height, u32* out_layer);
 void vulkan_renderer_xr_layer_destroy(RENDERER_PLUGIN* plugin, u32 layer);

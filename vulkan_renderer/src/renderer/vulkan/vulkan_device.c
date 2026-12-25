@@ -790,6 +790,14 @@ void create_logical_device(VULKAN_CONTEXT* context){
         PRINT_INFO("Vulkan legacy fallback forced via --vulkan-legacy.");
     }
 
+    // Both eyes are drawn at once. Every device with Vulkan 1.1 can do that.
+    VkPhysicalDeviceMultiviewFeatures enabled_multiview = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
+    if (vulkan_xr_enabled()) {
+        enabled_multiview.multiview = VK_TRUE;
+        enabled_multiview.pNext = pnext_head;
+        pnext_head = &enabled_multiview;
+    }
+
     VkDeviceCreateInfo device_create_info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     device_create_info.pNext = pnext_head;
     device_create_info.queueCreateInfoCount = index_count;

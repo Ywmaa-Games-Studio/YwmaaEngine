@@ -26,6 +26,59 @@ void gpu_driven_view_planes(const Matrice4* view_projection, Vector4 out_planes[
     }
 }
 
+void gpu_driven_eyes_planes(const Matrice4* view_projections, u32 count, Vector4 out_planes[6]) {
+    count = YMIN(count, RENDER_MAX_EYES);
+    if (count < 2) {
+        gpu_driven_view_planes(view_projections, out_planes);
+        return;
+    }
+
+    Vector4 planes[RENDER_MAX_EYES + 1][6];  // the last ones look to between the eyes
+    Vector3 corners[RENDER_MAX_EYES * 8];
+    for (u32 eye = 0; eye < count; ++eye) {
+        gpu_driven_view_planes(&view_projections[eye], planes[eye]);
+        Matrice4 to_world = Matrice4_inverse(view_projections[eye]);
+        for (u32 i = 0; i < 8; ++i) {
+            Vector4 corner = {{{(i & 1) ? 1.0f : -1.0f, (i & 2) ? 1.0f : -1.0f, (i & 4) ? 1.0f : -1.0f, 1.0f}}};
+            corner = Vector4_multiply_Matrice4(corner, to_world);
+            corners[eye * 8 + i] = (Vector3){{{corner.x / corner.w, corner.y / corner.w, corner.z / corner.w}}};
+        }
+    }
+
+    // Each plane faces like that of an eye, or like the average of both, and is where the corners of both are just inside.
+    // Take the direction that the eyes' own planes have to move least for.
+    for (u32 p = 0; p < 6; ++p) {
+        planes[count][p] = (Vector4){0};
+        f32 least = 0.0f;
+        for (u32 c = 0; c <= count; ++c) {
+            Vector4 plane = planes[c][p];
+            f32 scale = 1.0f / ysqrt(plane.x * plane.x + plane.y * plane.y + plane.z * plane.z);
+            plane = (Vector4){{{plane.x * scale, plane.y * scale, plane.z * scale, 0.0f}}};
+            f32 nearest = 0.0f, moved = 0.0f;
+            for (u32 eye = 0; eye < count; ++eye) {
+                f32 eye_nearest = 0.0f;
+                for (u32 i = 0; i < 8; ++i) {
+                    const Vector3* corner = &corners[eye * 8 + i];
+                    f32 along = plane.x * corner->x + plane.y * corner->y + plane.z * corner->z;
+                    eye_nearest = i == 0 ? along : YMIN(eye_nearest, along);
+                }
+                moved = eye == 0 ? 0.0f : moved + yabs(eye_nearest - nearest);
+                nearest = eye == 0 ? eye_nearest : YMIN(nearest, eye_nearest);
+            }
+            if (c < count) {
+                planes[count][p].x += plane.x;
+                planes[count][p].y += plane.y;
+                planes[count][p].z += plane.z;
+            }
+            if (c == 0 || moved < least) {
+                least = moved;
+                out_planes[p] = plane;
+                out_planes[p].w = nearest;
+            }
+        }
+    }
+}
+
 b8 gpu_driven_aabb_in_planes(const Vector4 planes[6], Vector3 center, Vector3 half_extents) {
     for (u32 i = 0; i < 6; ++i) {
         Vector4 p = planes[i];
@@ -240,6 +293,7 @@ b8 gpu_hiz_builder_dispatch(
     u64 ubo_offset,
     u64 ubo_size,
     TEXTURE* depth_texture,
+    u32 eye_count,
     RENDER_BUFFER* hiz_ssbo) {
     if (!builder || !builder->initialized || !build_ubo || !depth_texture || !hiz_ssbo) {
         return false;
@@ -249,14 +303,14 @@ b8 gpu_hiz_builder_dispatch(
         {1, 0, 0, 0, depth_texture},
         {2, hiz_ssbo, 0, 0, 0},
     };
-    if (!renderer_compute_dispatch(builder->build_pipeline, build_bindings, 3, 16u, 8u, 1u)) {
+    if (!renderer_compute_dispatch(builder->build_pipeline, build_bindings, 3, 16u, 8u, eye_count)) {
         return false;
     }
     RHI_COMPUTE_BINDING reduce_bindings[2] = {
         {0, build_ubo, ubo_offset, ubo_size, 0},
         {1, hiz_ssbo, 0, 0, 0},
     };
-    return renderer_compute_dispatch(builder->reduce_pipeline, reduce_bindings, 2, 1u, 1u, 1u);
+    return renderer_compute_dispatch(builder->reduce_pipeline, reduce_bindings, 2, 1u, 1u, eye_count);
 }
 
 b8 gpu_cube_culler_create(GPU_CUBE_CULLER* out_culler) {

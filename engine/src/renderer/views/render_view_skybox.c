@@ -130,9 +130,7 @@ b8 render_view_skybox_on_packet_build(const struct RENDER_VIEW* self, struct LIN
     out_packet->view = self;
 
     // Set matrices, etc.
-    out_packet->projection_matrix = internal_data->projection_matrix;
-    out_packet->view_matrix = camera_view_get(internal_data->world_camera);
-    out_packet->view_position = camera_position_get(internal_data->world_camera);
+    out_packet->eyes = render_eyes_single(internal_data->projection_matrix, camera_view_get(internal_data->world_camera), camera_position_get(internal_data->world_camera));
 
     // Just set the extended data to the skybox data
     out_packet->extended_data = linear_allocator_allocate(frame_allocator, sizeof(SKYBOX_PACKET_DATA));
@@ -170,21 +168,24 @@ b8 render_view_skybox_on_render(const struct RENDER_VIEW* self, const struct REN
                 return false;
             }
 
-            // Get the view matrix, but zero out the position so the skybox stays put on screen.
-            // Taken from the packet rather than the camera, so XR can render it per eye.
-            Matrice4 view_matrix = packet->view_matrix;
-            view_matrix.data[12] = 0.0f;
-            view_matrix.data[13] = 0.0f;
-            view_matrix.data[14] = 0.0f;
+            // Get the view matrices, but zero out the position so the skybox stays put on screen.
+            // Taken from the packet rather than the camera, because in XR there is one per eye.
+            Matrice4 views[RENDER_MAX_EYES];
+            for (u32 eye = 0; eye < RENDER_MAX_EYES; ++eye) {
+                views[eye] = packet->eyes.views[eye];
+                views[eye].data[12] = 0.0f;
+                views[eye].data[13] = 0.0f;
+                views[eye].data[14] = 0.0f;
+            }
 
             // Apply globals
             // TODO: This is terrible. Need to bind by id.
             renderer_shader_bind_globals(shader_system_get_by_id(shader_id));
-            if (!shader_system_uniform_set_by_index(data->projection_location, &packet->projection_matrix)) {
+            if (!shader_system_uniform_set_by_index(data->projection_location, packet->eyes.projections)) {
                 PRINT_ERROR("Failed to apply skybox projection uniform.");
                 return false;
             }
-            if (!shader_system_uniform_set_by_index(data->view_location, &view_matrix)) {
+            if (!shader_system_uniform_set_by_index(data->view_location, views)) {
                 PRINT_ERROR("Failed to apply skybox view uniform.");
                 return false;
             }

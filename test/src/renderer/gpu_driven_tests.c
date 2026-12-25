@@ -2,6 +2,8 @@
 #include "../test_manager.h"
 #include "../expect.h"
 
+#include <stddef.h>
+
 #include <defines.h>
 #include <math/ymath.h>
 #include <renderer/gpu_driven.h>
@@ -14,9 +16,11 @@ static u8 test_gpu_driven_struct_alignment(void) {
     expect_should_be(20, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
     expect_should_be(48, sizeof(GPU_CULL_OBJECT));
     expect_should_be(2592, sizeof(GPU_CULL_VISIBILITY));
-    expect_should_be(576, sizeof(GPU_CULL_UNIFORM));
+    expect_should_be(640, sizeof(GPU_CULL_UNIFORM));
     expect_should_be(0, sizeof(GPU_CULL_UNIFORM) % 16);
-    expect_should_be(192, sizeof(GPU_CUBE_CULL_UNIFORM));
+    expect_should_be(256, sizeof(GPU_CUBE_CULL_UNIFORM));
+    expect_should_be(208, sizeof(GPU_CUBE_DRAW_UNIFORM));
+    expect_should_be(GPU_CUBE_DRAW_UNIFORM_ONE_EYE_SIZE, offsetof(GPU_CUBE_DRAW_UNIFORM, view_proj_right));
     expect_should_be(0, sizeof(GPU_CUBE_CULL_UNIFORM) % 16);
     expect_should_be(16, sizeof(GPU_HIZ_BUILD_UNIFORM));
     expect_should_be(0, (GPU_HIZ_SLOT_FLOATS * sizeof(f32)) % 256);
@@ -121,6 +125,65 @@ static u8 test_view_planes_match_frustum(void) {
     expect_to_be_true(gpu_driven_aabb_in_planes(planes, (Vector3){{{8.0f, 0.0f, -10.0f}}}, dot));
     expect_to_be_false(gpu_driven_aabb_in_planes(planes, (Vector3){{{9.0f, 0.0f, -10.0f}}}, dot));
     expect_to_be_false(gpu_driven_aabb_in_planes(planes, (Vector3){{{0.0f, 0.0f, 10.0f}}}, dot));
+    return true;
+}
+
+// How an XR eye sees: at a position, turned around the vertical axis, with its own angles to the left and right.
+static Matrice4 eye_view_projection(Vector3 position, f32 turn_degrees, f32 left_degrees, f32 right_degrees) {
+    f32 turn = deg_to_rad(turn_degrees);
+    Vector3 forward = {{{ysin(turn), 0.0f, -ycos(turn)}}};
+    Matrice4 view = Matrice4_look_at(position, Vector3_add(position, forward), (Vector3){{{0.0f, 1.0f, 0.0f}}});
+    f32 tan_left = -ytan(deg_to_rad(left_degrees)), tan_right = ytan(deg_to_rad(right_degrees));
+    Matrice4 projection = Matrice4_perspective(deg_to_rad(90.0f), 1.0f, 0.1f, 40.0f);
+    projection.data[0] = 2.0f / (tan_right - tan_left);
+    projection.data[8] = (tan_right + tan_left) / (tan_right - tan_left);
+    return Matrice4_multiply(view, projection);
+}
+
+static u8 test_eyes_planes(void) {
+    const struct {
+        f32 turn, outer, inner;  // in degrees: each eye turned outwards, and what it sees to the outside and to the nose
+        f32 max_kept;            // how much more than what the eyes see. Eyes that aren't parallel need it, mostly far away.
+    } headsets[] = {{0.0f, 50.0f, 40.0f, 1.01f}, {0.0f, 45.0f, 45.0f, 1.01f}, {8.0f, 50.0f, 40.0f, 1.5f}, {-4.0f, 48.0f, 42.0f, 1.25f}};
+    const Vector3 left_position = {{{2.968f, 1.6f, 5.0f}}}, right_position = {{{3.032f, 1.6f, 5.0f}}};
+    for (u32 h = 0; h < sizeof(headsets) / sizeof(headsets[0]); ++h) {
+        Matrice4 eyes[2] = {
+            eye_view_projection(left_position, -headsets[h].turn, headsets[h].outer, headsets[h].inner),
+            eye_view_projection(right_position, headsets[h].turn, headsets[h].inner, headsets[h].outer)};
+        Vector4 planes[2][6], both[6];
+        gpu_driven_view_planes(&eyes[0], planes[0]);
+        gpu_driven_view_planes(&eyes[1], planes[1]);
+        gpu_driven_eyes_planes(eyes, 2, both);
+        u32 seen = 0, kept = 0, only_left = 0, only_right = 0;
+        for (i32 x = -40; x <= 40; ++x) {
+            for (i32 y = -10; y <= 10; ++y) {
+                for (i32 z = -45; z <= 10; ++z) {
+                    Vector3 center = {{{x * 1.07f, y * 3.9f, z * 0.97f}}};
+                    Vector3 half = {{{0.02f, 0.02f, 0.02f}}};
+                    b8 left = gpu_driven_aabb_in_planes(planes[0], center, half);
+                    b8 right = gpu_driven_aabb_in_planes(planes[1], center, half);
+                    b8 in_both = gpu_driven_aabb_in_planes(both, center, half);
+                    expect_to_be_true(in_both || !(left || right));
+                    seen += left || right;
+                    kept += in_both;
+                    only_left += left && !right;
+                    only_right += right && !left;
+                }
+            }
+        }
+        expect_to_be_true(seen > 1000 && only_left > 0 && only_right > 0);
+        expect_to_be_true((f32)kept <= (f32)seen * headsets[h].max_kept);
+    }
+
+    // One eye: exactly its own planes.
+    Matrice4 eye = eye_view_projection(left_position, 0.0f, 50.0f, 40.0f);
+    Vector4 expected[6], planes[6];
+    gpu_driven_view_planes(&eye, expected);
+    gpu_driven_eyes_planes(&eye, 1, planes);
+    for (u32 i = 0; i < 6; ++i) {
+        expect_float_to_be(expected[i].x, planes[i].x);
+        expect_float_to_be(expected[i].w, planes[i].w);
+    }
     return true;
 }
 
@@ -338,6 +401,7 @@ void gpu_driven_register_tests(void) {
     test_manager_register_test(test_gpu_driven_struct_alignment, "GPU-driven: indirect command and std430/WGSL struct alignment");
     test_manager_register_test(test_gpu_driven_cull_cpu, "GPU-driven: culling switches each view's draw commands on and off");
     test_manager_register_test(test_view_planes_match_frustum, "GPU-driven: planes from a view projection match the camera frustum, also for XR eyes");
+    test_manager_register_test(test_eyes_planes, "GPU-driven: planes for both XR eyes keep what one of them sees, and little else");
     test_manager_register_test(test_shadow_planes_match_light_space, "GPU-driven: shadow cascade planes agree with the light-space test");
     test_manager_register_test(test_object_list_revisions, "World objects: only what changed gets a new revision");
     test_manager_register_test(test_object_bounds_and_ray, "World objects: rotated bounds and picking rays");

@@ -110,25 +110,34 @@ static void shadow_cache_draw(SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* ca
     }
 }
 
+// The ones that can't be used any more, because they don't reach as far as the camera needs.
+static u32 cascades_not_covered(const SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades) {
+    u32 which = 0;
+    for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
+        Vector4 window = shadow_map_window(&cache->cascades[c].light_space, &cascades->needed_spaces[c]);
+        which |= shadow_map_window_margin_used(window) > 1.0f ? 1u << c : 0u;
+    }
+    return which;
+}
+
 static u8 test_shadow_cache_scene_changes(void) {
     SHADOW_CASCADE_DATA cascades;
     shadow_map_compute_cascades(cache_sun, cache_position, cache_forward, 0, &cascades);
 
     // Zeroed: nothing was drawn yet, whatever the scene looks like.
     SHADOW_CACHE cache = {0};
-    expect_should_be(ALL_CASCADES, shadow_cache_outdated_cascades(&cache, &cascades, true, true));
-    expect_should_be(ALL_CASCADES, shadow_cache_outdated_cascades(&cache, &cascades, false, true));
+    expect_should_be(ALL_CASCADES, shadow_cache_outdated_cascades(&cache, &cascades, true));
 
     shadow_cache_draw(&cache, &cascades, ALL_CASCADES);
-    expect_should_be(0, shadow_cache_outdated_cascades(&cache, &cascades, true, true));
+    expect_should_be(0, shadow_cache_outdated_cascades(&cache, &cascades, true));
 
     SHADOW_CASCADE_DATA other;
     shadow_map_compute_cascades((Vector3){{{-0.5f, -1.0f, -0.501f}}}, cache_position, cache_forward, 0, &other);
-    expect_should_be(ALL_CASCADES, shadow_cache_outdated_cascades(&cache, &other, true, true));
+    expect_should_be(ALL_CASCADES, shadow_cache_outdated_cascades(&cache, &other, true));
 
     // Only the ones that are out of date.
     cache.cascades[2].valid = false;
-    expect_should_be(1u << 2, shadow_cache_outdated_cascades(&cache, &cascades, true, true));
+    expect_should_be(1u << 2, shadow_cache_outdated_cascades(&cache, &cascades, true));
     return true;
 }
 
@@ -147,17 +156,16 @@ static u8 test_shadow_cache_boxes(void) {
         shadow_cache_draw(&cache, &cascades, ALL_CASCADES);
         shadow_cache_box_changed(&cache, Vector3_add(cache_position, Vector3_multiply_scalar(light_x, boxes[i].distance)), half);
         // The second eye never draws for objects. The first one has already done so.
-        expect_should_be(0, shadow_cache_outdated_cascades(&cache, &cascades, false, false));
-        expect_should_be(boxes[i].cascades, shadow_cache_outdated_cascades(&cache, &cascades, true, false));
+        expect_should_be(boxes[i].cascades, shadow_cache_outdated_cascades(&cache, &cascades, false));
         shadow_cache_draw(&cache, &cascades, boxes[i].cascades);
-        expect_should_be(0, shadow_cache_outdated_cascades(&cache, &cascades, true, false));
+        expect_should_be(0, shadow_cache_outdated_cascades(&cache, &cascades, false));
     }
 
     // An object without bounds is everywhere.
     SHADOW_CACHE cache = {0};
     shadow_cache_draw(&cache, &cascades, ALL_CASCADES);
     shadow_cache_box_changed(&cache, Vector3_zero(), (Vector3){{{1e6f, 1e6f, 1e6f}}});
-    expect_should_be(ALL_CASCADES, shadow_cache_outdated_cascades(&cache, &cascades, true, false));
+    expect_should_be(ALL_CASCADES, shadow_cache_outdated_cascades(&cache, &cascades, false));
     return true;
 }
 
@@ -174,8 +182,7 @@ static u8 test_shadow_cache_lag(void) {
     u32 draws = 0;
     for (u32 frame = 0; frame < 400; ++frame) {
         shadow_cache_box_changed(&cache, cache_position, half);
-        u32 outdated = shadow_cache_outdated_cascades(&cache, &cascades, true, true);
-        expect_should_be(0, shadow_cache_outdated_cascades(&cache, &cascades, false, true));
+        u32 outdated = shadow_cache_outdated_cascades(&cache, &cascades, true);
         shadow_cache_draw(&cache, &cascades, outdated);
         for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
             b8 is_drawn = (outdated >> c) & 1u;
@@ -191,13 +198,13 @@ static u8 test_shadow_cache_lag(void) {
     shadow_cache_box_changed(&cache, cache_position, half);
     u32 drawn = 0;
     for (u32 frame = 0; frame <= SHADOW_MAP_CACHE_MAX_FRAMES_LATE; ++frame) {
-        u32 outdated = shadow_cache_outdated_cascades(&cache, &cascades, true, true);
+        u32 outdated = shadow_cache_outdated_cascades(&cache, &cascades, true);
         expect_should_be(0, outdated & drawn);
         shadow_cache_draw(&cache, &cascades, outdated);
         drawn |= outdated;
     }
     expect_should_be(ALL_CASCADES, drawn);
-    expect_should_be(0, shadow_cache_outdated_cascades(&cache, &cascades, true, true));
+    expect_should_be(0, shadow_cache_outdated_cascades(&cache, &cascades, true));
     return true;
 }
 
@@ -225,21 +232,21 @@ static u8 test_shadow_cache_camera_moves(void) {
     for (u32 i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
         Vector3 position = Vector3_add(cache_position, Vector3_multiply_scalar(light_x, steps[i].distance));
         shadow_map_compute_cascades(cache_sun, position, cache_forward, 0, &moved);
-        expect_should_be(steps[i].due, shadow_cache_outdated_cascades(&cache, &moved, false, true));
-        expect_should_be(steps[i].early, shadow_cache_outdated_cascades(&cache, &moved, true, true));
+        expect_should_be(steps[i].due, cascades_not_covered(&cache, &moved));
+        expect_should_be(steps[i].early, shadow_cache_outdated_cascades(&cache, &moved, true));
     }
 
     // Turning around moves all of them, as they are in front of the camera.
     shadow_map_compute_cascades(cache_sun, cache_position, (Vector3){{{0.0f, 0.0f, 1.0f}}}, 0, &moved);
-    expect_should_be(ALL_CASCADES, shadow_cache_outdated_cascades(&cache, &moved, true, true));
+    expect_should_be(ALL_CASCADES, shadow_cache_outdated_cascades(&cache, &moved, true));
 
     // Each cascade that isn't due covers all that is needed: a corner of the needed box is in the drawn one.
     Vector3 along_light = Vector3_add(cache_position, Vector3_multiply_scalar(Vector3_normalized(cache_sun), 30.0f));
     shadow_map_compute_cascades(cache_sun, along_light, cache_forward, 0, &moved);
-    expect_should_be(0, shadow_cache_outdated_cascades(&cache, &moved, false, true));
+    expect_should_be(0, cascades_not_covered(&cache, &moved));
     along_light = Vector3_add(cache_position, Vector3_multiply_scalar(Vector3_normalized(cache_sun), 51.0f));
     shadow_map_compute_cascades(cache_sun, along_light, cache_forward, 0, &moved);
-    expect_should_be(ALL_CASCADES, shadow_cache_outdated_cascades(&cache, &moved, false, true));
+    expect_should_be(ALL_CASCADES, cascades_not_covered(&cache, &moved));
     return true;
 }
 
@@ -255,7 +262,7 @@ static u8 test_shadow_cache_settles(void) {
         shadow_map_compute_cascades(cache_sun, position, (Vector3){{{ysin(angle), 0.0f, -ycos(angle)}}}, 0, &cascades);
         u32 frames = step % 10 == 0 ? 6 : 1;
         for (u32 frame = 0; frame < frames; ++frame) {
-            u32 outdated = shadow_cache_outdated_cascades(&cache, &cascades, true, true);
+            u32 outdated = shadow_cache_outdated_cascades(&cache, &cascades, true);
             shadow_cache_draw(&cache, &cascades, outdated);
             u32 count = 0;
             for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {

@@ -15,8 +15,8 @@ attribute=vec2,in_position
 
 # Uniforms: type,scope,name
 # NOTE: For scope: 0=global, 1=instance, 2=local
-uniform=mat4,0,projection
-uniform=mat4,0,view
+uniform=mat4,0,projection,per_eye
+uniform=mat4,0,view,per_eye
 uniform=struct128,2,panel
 uniform=samp,1,picture
 uniform=depth_samp,0,world_depth

@@ -52,7 +52,7 @@ void renderer_picture_on_drawn(RENDERER_PLUGIN* plugin, u8 attachment_index, u8 
         return;
     }
     renderer_renderbuffer_bind(&copy->buffer, 0);
-    copy->is_copied = plugin->window_picture_copy && plugin->window_picture_copy(plugin, attachment_index, &copy->buffer, &copy->is_bgra);
+    copy->is_copied = plugin->window_picture_copy && plugin->window_picture_copy(plugin, attachment_index, eye, &copy->buffer, &copy->is_bgra);
     if (!copy->is_copied) {
         renderer_renderbuffer_destroy(&copy->buffer);
     }

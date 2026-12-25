@@ -37,6 +37,8 @@
 XR_FUNCTIONS(XR_DECLARE_FUNCTION)
 #undef XR_DECLARE_FUNCTION
 
+// Both eyes are drawn at once, each into its own layer of the images.
+#define EYE_COUNT 2
 #define MAX_LAYER_IMAGES 8
 // Kept free for layers that are on top of the others, such as pointers.
 #define TOP_LAYERS_RESERVED 4
@@ -60,13 +62,9 @@ typedef struct VULKAN_XR_STATE {
     b8 enabled;
     XrGraphicsRequirementsVulkan2KHR requirements;
 
-    u32 eye_count;
     u32 eye_width;
     u32 eye_height;
-    u32 images_per_eye;
-    XrSwapchain swapchains[PLATFORM_XR_MAX_EYES];
-    // The image acquired from each eye's swapchain this frame.
-    u32 acquired_images[PLATFORM_XR_MAX_EYES];
+    XrSwapchain swapchain;
     // Eyes being rendered this frame, 0 when not rendering.
     u32 frame_eye_count;
 
@@ -107,19 +105,28 @@ b8 vulkan_xr_initialize(VULKAN_CONTEXT* context) {
     if (!xr_check(xrGetVulkanGraphicsRequirements2KHR(instance, platform_xr_system_id_get(), &xr.requirements), "xrGetVulkanGraphicsRequirements2KHR")) {
         return false;
     }
+    if (vulkan_xr_api_version_clamp(VK_API_VERSION_1_1) < VK_API_VERSION_1_1) {
+        PRINT_ERROR("OpenXR: the runtime has no Vulkan 1.1, rendering without XR.");
+        return false;
+    }
 
     // Eye image sizes.
-    XrViewConfigurationView views[PLATFORM_XR_MAX_EYES];
-    for (u32 i = 0; i < PLATFORM_XR_MAX_EYES; ++i) {
+    XrViewConfigurationView views[EYE_COUNT];
+    u32 eye_count = 0;
+    for (u32 i = 0; i < EYE_COUNT; ++i) {
         views[i] = (XrViewConfigurationView){XR_TYPE_VIEW_CONFIGURATION_VIEW};
     }
-    if (!xr_check(xrEnumerateViewConfigurationViews(instance, platform_xr_system_id_get(), XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, PLATFORM_XR_MAX_EYES, &xr.eye_count, views), "xrEnumerateViewConfigurationViews")) {
+    if (!xr_check(xrEnumerateViewConfigurationViews(instance, platform_xr_system_id_get(), XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, EYE_COUNT, &eye_count, views), "xrEnumerateViewConfigurationViews")) {
+        return false;
+    }
+    if (eye_count != EYE_COUNT) {
+        PRINT_ERROR("OpenXR: the headset has %u eyes, rendering without XR.", eye_count);
         return false;
     }
     // Both eyes are rendered at the same size.
     xr.eye_width = views[0].recommendedImageRectWidth;
     xr.eye_height = views[0].recommendedImageRectHeight;
-    PRINT_INFO("OpenXR: rendering %u eyes at %ux%u.", xr.eye_count, xr.eye_width, xr.eye_height);
+    PRINT_INFO("OpenXR: rendering %u eyes at %ux%u.", eye_count, xr.eye_width, xr.eye_height);
 
     xr.enabled = true;
     return true;
@@ -221,6 +228,11 @@ static int64_t swapchain_format_choose(XrSession session) {
     return chosen;
 }
 
+static void eye_layers_set(TEXTURE* texture) {
+    texture->type = TEXTURE_TYPE_2D_ARRAY;
+    texture->layer_count = EYE_COUNT;
+}
+
 b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
     XrGraphicsBindingVulkan2KHR binding = {XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR};
     binding.instance = context->instance;
@@ -235,54 +247,39 @@ b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
     XrSession session = platform_xr_session_get();
     VkFormat format = (VkFormat)swapchain_format_choose(session);
 
-    // One swapchain per eye, all eye images back to back: eye * images_per_eye + image.
-    VkImage eye_images[PLATFORM_XR_MAX_EYES][VULKAN_MAX_SWAPCHAIN_IMAGES];
-    for (u32 eye = 0; eye < xr.eye_count; ++eye) {
-        XrSwapchainCreateInfo swapchain_info = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
-        swapchain_info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
-        context->can_copy_pictures = engine_pictures_get() != 0;
-        if (context->can_copy_pictures) {
-            swapchain_info.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
-        }
-        swapchain_info.format = format;
-        swapchain_info.sampleCount = 1;
-        swapchain_info.width = xr.eye_width;
-        swapchain_info.height = xr.eye_height;
-        swapchain_info.faceCount = 1;
-        swapchain_info.arraySize = 1;
-        swapchain_info.mipCount = 1;
-        if (!xr_check(xrCreateSwapchain(session, &swapchain_info, &xr.swapchains[eye]), "xrCreateSwapchain")) {
-            return false;
-        }
+    XrSwapchainCreateInfo swapchain_info = {XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    swapchain_info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    context->can_copy_pictures = engine_pictures_get() != 0;
+    if (context->can_copy_pictures) {
+        swapchain_info.usageFlags |= XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
+    }
+    swapchain_info.format = format;
+    swapchain_info.sampleCount = 1;
+    swapchain_info.width = xr.eye_width;
+    swapchain_info.height = xr.eye_height;
+    swapchain_info.faceCount = 1;
+    swapchain_info.arraySize = EYE_COUNT;
+    swapchain_info.mipCount = 1;
+    if (!xr_check(xrCreateSwapchain(session, &swapchain_info, &xr.swapchain), "xrCreateSwapchain")) {
+        return false;
+    }
 
-        u32 image_count = 0;
-        xrEnumerateSwapchainImages(xr.swapchains[eye], 0, &image_count, 0);
-        if (eye == 0) {
-            xr.images_per_eye = image_count;
-        }
-        if (image_count != xr.images_per_eye || image_count * xr.eye_count > VULKAN_MAX_SWAPCHAIN_IMAGES) {
-            PRINT_ERROR("Unsupported OpenXR swapchain image count: %u per eye.", image_count);
-            return false;
-        }
-
-        XrSwapchainImageVulkan2KHR images[VULKAN_MAX_SWAPCHAIN_IMAGES];
-        for (u32 i = 0; i < image_count; ++i) {
-            images[i] = (XrSwapchainImageVulkan2KHR){XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR};
-        }
-        if (!xr_check(xrEnumerateSwapchainImages(xr.swapchains[eye], image_count, &image_count, (XrSwapchainImageBaseHeader*)images), "xrEnumerateSwapchainImages")) {
-            return false;
-        }
-        for (u32 i = 0; i < image_count; ++i) {
-            eye_images[eye][i] = images[i].image;
-        }
+    XrSwapchainImageVulkan2KHR images[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+        images[i] = (XrSwapchainImageVulkan2KHR){XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR};
+    }
+    u32 image_count = 0;
+    if (!xr_check(xrEnumerateSwapchainImages(xr.swapchain, VULKAN_MAX_SWAPCHAIN_IMAGES, &image_count, (XrSwapchainImageBaseHeader*)images), "xrEnumerateSwapchainImages")) {
+        return false;
     }
 
     // Stand in for the window swapchain, so render targets get created from the eye images.
     VULKAN_SWAPCHAIN* swapchain = &context->swapchain;
     swapchain->image_format.format = format;
     swapchain->image_format.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    swapchain->image_count = xr.eye_count * xr.images_per_eye;
-    swapchain->max_frames_in_flight = VULKAN_MAX_FRAMES_IN_FLIGHT;
+    swapchain->image_count = image_count;
+    // Uniforms and descriptor sets go by image, so no two frames in flight may use the same one.
+    swapchain->max_frames_in_flight = YMIN(VULKAN_MAX_FRAMES_IN_FLIGHT, image_count);
     swapchain->render_textures = yallocate_aligned(sizeof(TEXTURE) * swapchain->image_count, 8, MEMORY_TAG_RENDERER);
     swapchain->depth_textures = yallocate_aligned(sizeof(TEXTURE) * swapchain->image_count, 8, MEMORY_TAG_RENDERER);
     context->framebuffer_width = xr.eye_width;
@@ -294,35 +291,34 @@ b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
     }
 
     for (u32 slot = 0; slot < swapchain->image_count; ++slot) {
-        u32 eye = slot / xr.images_per_eye;
-        u32 image_index = slot % xr.images_per_eye;
-
         VULKAN_IMAGE* image = yallocate_aligned(sizeof(VULKAN_IMAGE), 8, MEMORY_TAG_TEXTURE);
-        image->handle = eye_images[eye][image_index];
+        image->handle = images[slot].image;
         image->width = xr.eye_width;
         image->height = xr.eye_height;
+        image->layer_count = EYE_COUNT;
 
         VkImageViewCreateInfo view_info = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         view_info.image = image->handle;
-        view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view_info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         view_info.format = format;
         view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         view_info.subresourceRange.levelCount = 1;
-        view_info.subresourceRange.layerCount = 1;
+        view_info.subresourceRange.layerCount = EYE_COUNT;
         VK_CHECK(vkCreateImageView(context->device.logical_device, &view_info, context->allocator, &image->view));
 
         char name[64];
-        string_format(name, "__internal_vulkan_xr_eye_%u_image_%u__", eye, image_index);
+        string_format(name, "__internal_vulkan_xr_image_%u__", slot);
         texture_system_wrap_internal(name, xr.eye_width, xr.eye_height, 4, false, true, false, image, &swapchain->render_textures[slot]);
+        eye_layers_set(&swapchain->render_textures[slot]);
 
         VULKAN_IMAGE* depth_image = yallocate_aligned(sizeof(VULKAN_IMAGE), 8, MEMORY_TAG_TEXTURE);
         vulkan_image_create(
             context,
-            TEXTURE_TYPE_2D,
+            TEXTURE_TYPE_2D_ARRAY,
             xr.eye_width,
             xr.eye_height,
             1,
-            1,
+            EYE_COUNT,
             context->device.depth_format,
             VK_IMAGE_TILING_OPTIMAL,
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -331,10 +327,11 @@ b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
             VK_IMAGE_ASPECT_DEPTH_BIT,
             depth_image);
         texture_system_wrap_internal("__ywmaaengine_default_xr_depth_texture__", xr.eye_width, xr.eye_height, context->device.depth_channel_count, false, true, false, depth_image, &swapchain->depth_textures[slot]);
+        eye_layers_set(&swapchain->depth_textures[slot]);
         swapchain->depth_textures[slot].flags |= TEXTURE_FLAG_DEPTH;
     }
 
-    PRINT_INFO("OpenXR swapchains created: %u images per eye.", xr.images_per_eye);
+    PRINT_INFO("OpenXR swapchain created: %u images, with a layer for each eye.", image_count);
     return true;
 }
 
@@ -351,7 +348,7 @@ void vulkan_xr_swapchains_destroy(VULKAN_CONTEXT* context) {
             yfree(swapchain->depth_textures[slot].internal_data);
             swapchain->depth_textures[slot].internal_data = 0;
         }
-        // The images belong to the OpenXR swapchains, only the views are ours.
+        // The images belong to the OpenXR swapchain, only the views are ours.
         if (swapchain->render_textures && swapchain->render_textures[slot].internal_data) {
             VULKAN_IMAGE* image = (VULKAN_IMAGE*)swapchain->render_textures[slot].internal_data;
             vkDestroyImageView(context->device.logical_device, image->view, context->allocator);
@@ -371,11 +368,9 @@ void vulkan_xr_swapchains_destroy(VULKAN_CONTEXT* context) {
     for (u32 i = 0; i < PLATFORM_XR_MAX_LAYERS; ++i) {
         vulkan_xr_layer_destroy(context, i);
     }
-    for (u32 eye = 0; eye < xr.eye_count; ++eye) {
-        if (xr.swapchains[eye]) {
-            xrDestroySwapchain(xr.swapchains[eye]);
-            xr.swapchains[eye] = XR_NULL_HANDLE;
-        }
+    if (xr.swapchain) {
+        xrDestroySwapchain(xr.swapchain);
+        xr.swapchain = XR_NULL_HANDLE;
     }
     platform_xr_session_destroy();
 }
@@ -390,8 +385,8 @@ b8 vulkan_xr_frame_begin(VULKAN_CONTEXT* context) {
         platform_sleep(10);
         return false;
     }
-    if (result == PLATFORM_XR_FRAME_NO_RENDER) {
-        platform_xr_frame_end(0, 0, 0, 0, 0);
+    if (result == PLATFORM_XR_FRAME_NO_RENDER || platform_xr_eye_count() != EYE_COUNT) {
+        platform_xr_frame_end(XR_NULL_HANDLE, 0, 0, 0, 0);
         return false;
     }
 
@@ -399,46 +394,30 @@ b8 vulkan_xr_frame_begin(VULKAN_CONTEXT* context) {
     VkResult wait_result = vkWaitForFences(context->device.logical_device, 1, &context->in_flight_fences[context->current_frame], true, UINT64_MAX);
     if (!vulkan_result_is_success(wait_result)) {
         PRINT_ERROR("In-flight fence wait failure! error: %s", vulkan_result_string(wait_result, true));
-        platform_xr_frame_end(0, 0, 0, 0, 0);
+        platform_xr_frame_end(XR_NULL_HANDLE, 0, 0, 0, 0);
         return false;
     }
 
     vulkan_timing_harvest(context);
 
-    u32 eye_count = YMIN(platform_xr_eye_count(), xr.eye_count);
-    for (u32 eye = 0; eye < eye_count; ++eye) {
-        XrSwapchainImageAcquireInfo acquire_info = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        XrSwapchainImageWaitInfo wait_info = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-        wait_info.timeout = XR_INFINITE_DURATION;
-        if (!xr_check(xrAcquireSwapchainImage(xr.swapchains[eye], &acquire_info, &xr.acquired_images[eye]), "xrAcquireSwapchainImage") ||
-            !xr_check(xrWaitSwapchainImage(xr.swapchains[eye], &wait_info), "xrWaitSwapchainImage")) {
-            // Give back what was acquired so far, and drop the frame.
-            for (u32 i = 0; i < eye; ++i) {
-                XrSwapchainImageReleaseInfo release_info = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                xrReleaseSwapchainImage(xr.swapchains[i], &release_info);
-            }
-            platform_xr_frame_end(0, 0, 0, 0, 0);
-            return false;
-        }
+    XrSwapchainImageAcquireInfo acquire_info = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    XrSwapchainImageWaitInfo wait_info = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait_info.timeout = XR_INFINITE_DURATION;
+    u32 image_index = 0;
+    if (!xr_check(xrAcquireSwapchainImage(xr.swapchain, &acquire_info, &image_index), "xrAcquireSwapchainImage") ||
+        !xr_check(xrWaitSwapchainImage(xr.swapchain, &wait_info), "xrWaitSwapchainImage")) {
+        platform_xr_frame_end(XR_NULL_HANDLE, 0, 0, 0, 0);
+        return false;
     }
-    xr.frame_eye_count = eye_count;
+    xr.frame_eye_count = EYE_COUNT;
+    context->image_index = image_index;
 
-    // Every eye is recorded into the same command buffer.
     context->command_buffer_index = context->current_frame;
     VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
     vulkan_command_buffer_reset(command_buffer);
     vulkan_command_buffer_begin(command_buffer, false, false, false);
     vulkan_timing_frame_begin(context);
 
-    context->image_index = xr.acquired_images[0];
-    return true;
-}
-
-u8 vulkan_xr_eye_begin(VULKAN_CONTEXT* context, u8 eye) {
-    context->image_index = eye * xr.images_per_eye + xr.acquired_images[eye];
-    vulkan_timing_eye_set(context, eye);
-
-    VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
     // Same flipped viewport as the window, so the engine's projections work unchanged.
     VkViewport viewport = {0.0f, (f32)xr.eye_height, (f32)xr.eye_width, -(f32)xr.eye_height, 0.0f, 1.0f};
     vkCmdSetViewport(command_buffer->handle, 0, 1, &viewport);
@@ -447,7 +426,7 @@ u8 vulkan_xr_eye_begin(VULKAN_CONTEXT* context, u8 eye) {
     context->viewport_rect = (Vector4){{{0.0f, (f32)xr.eye_height, (f32)xr.eye_width, -(f32)xr.eye_height}}};
     context->scissor_rect = (Vector4){{{0.0f, 0.0f, (f32)xr.eye_width, (f32)xr.eye_height}}};
 
-    return (u8)context->image_index;
+    return true;
 }
 
 b8 vulkan_xr_frame_end(VULKAN_CONTEXT* context) {
@@ -468,13 +447,10 @@ b8 vulkan_xr_frame_end(VULKAN_CONTEXT* context) {
     VkResult result = vkQueueSubmit(context->device.graphics_queue, 1, &submit_info, context->in_flight_fences[context->current_frame]);
     vulkan_command_buffer_update_submitted(command_buffer);
 
-    for (u32 eye = 0; eye < xr.frame_eye_count; ++eye) {
-        XrSwapchainImageReleaseInfo release_info = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-        xrReleaseSwapchainImage(xr.swapchains[eye], &release_info);
-    }
+    XrSwapchainImageReleaseInfo release_info = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    xrReleaseSwapchainImage(xr.swapchain, &release_info);
     for (u32 i = 0; i < PLATFORM_XR_MAX_LAYERS; ++i) {
         if (xr.layers[i].acquired) {
-            XrSwapchainImageReleaseInfo release_info = {XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
             xrReleaseSwapchainImage(xr.layers[i].swapchain, &release_info);
             xr.layers[i].acquired = false;
         }
@@ -482,7 +458,7 @@ b8 vulkan_xr_frame_end(VULKAN_CONTEXT* context) {
 
     if (result != VK_SUCCESS) {
         PRINT_ERROR("vkQueueSubmit failed with result: %s", vulkan_result_string(result, true));
-        platform_xr_frame_end(0, 0, 0, 0, 0);
+        platform_xr_frame_end(XR_NULL_HANDLE, 0, 0, 0, 0);
         return false;
     }
 
@@ -500,7 +476,7 @@ b8 vulkan_xr_frame_end(VULKAN_CONTEXT* context) {
             .size = placement->size,
             .straight_alpha = placement->straight_alpha};
     }
-    b8 ended = platform_xr_frame_end(xr.swapchains, xr.eye_width, xr.eye_height, quads, xr.shown_count);
+    b8 ended = platform_xr_frame_end(xr.swapchain, xr.eye_width, xr.eye_height, quads, xr.shown_count);
     context->current_frame = (context->current_frame + 1) % context->swapchain.max_frames_in_flight;
     xr.frame_eye_count = 0;
     return ended;

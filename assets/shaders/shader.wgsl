@@ -1,5 +1,6 @@
 // World material: PBR and Blinn-Phong lighting, cascaded shadows and image based lighting.
 // Used by WebGPU, by Vulkan's per-object path (VULKAN) and by Vulkan's bindless multi-draw path (VULKAN MDI).
+// MULTIVIEW, here and in other shaders: both XR eyes are drawn at once, and view_index says which one it is.
 
 struct VertexInput {
     @builtin(vertex_index) vertex_index: u32,
@@ -8,6 +9,9 @@ struct VertexInput {
     @location(2) texcoord: vec2f,
     @location(3) color: vec4f,
     @location(4) tangent: vec3f,
+#ifdef MULTIVIEW
+    @builtin(view_index) eye: u32,
+#endif
 };
 
 struct VertexOutput {
@@ -26,8 +30,13 @@ struct VertexOutput {
 };
 
 struct global_uniform_object {
+#ifdef MULTIVIEW
+    projection: array<mat4x4<f32>, 2>,
+    view: array<mat4x4<f32>, 2>,
+#else
     projection: mat4x4<f32>,
     view: mat4x4<f32>,
+#endif
     light_space_0: mat4x4<f32>,
     light_space_1: mat4x4<f32>,
     light_space_2: mat4x4<f32>,
@@ -36,7 +45,11 @@ struct global_uniform_object {
     // Per cascade: offset (xyz) and scale (w) from the drawn shadows, which cover more than needed, to the box needed now.
     shadow_windows: array<vec4f, 4>,
     ambient_color: vec4f,
+#ifdef MULTIVIEW
+    view_position: array<vec3f, 2>,
+#else
     view_position: vec3f,
+#endif
     mode: u32,
     // x = pbr_enabled, y = ibl_enabled, z = ibl_intensity, w = debug_shadow_cascades
     pbr_params: vec4f,
@@ -454,7 +467,16 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.draw_id = draw_id;
 #endif
 
-	out.position = global_ubo.projection * global_ubo.view * model * vec4f(in.position, 1.0);
+#ifdef MULTIVIEW
+    let projection = global_ubo.projection[in.eye];
+    let view = global_ubo.view[in.eye];
+    let view_position = global_ubo.view_position[in.eye];
+#else
+    let projection = global_ubo.projection;
+    let view = global_ubo.view;
+    let view_position = global_ubo.view_position;
+#endif
+	out.position = projection * view * model * vec4f(in.position, 1.0);
 
     out.tex_coord = in.texcoord;
     out.color = in.color;
@@ -471,8 +493,8 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 	out.tangent = normalize(m3_model * in.tangent);
 
 	out.ambient = global_ubo.ambient_color;
-    out.view_position = global_ubo.view_position;
-    out.view_depth = -(global_ubo.view * vec4f(out.frag_position, 1.0)).z;
+    out.view_position = view_position;
+    out.view_depth = -(view * vec4f(out.frag_position, 1.0)).z;
 	return out;
 }
 

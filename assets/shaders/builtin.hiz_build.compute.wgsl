@@ -6,9 +6,15 @@ struct HiZBuildUniform {
 };
 
 @group(0) @binding(0) var<uniform> u_hiz: HiZBuildUniform;
+#ifdef MULTIVIEW
+@group(0) @binding(1) var u_depth: texture_depth_2d_array;  // One layer per eye.
+#else
 @group(0) @binding(1) var u_depth: texture_depth_2d;
+#endif
 @group(0) @binding(2) var<storage, read_write> hiz_data: array<f32>;
 
+// One pyramid per eye, one after the other: the dispatch has as many groups in z as there are eyes.
+const SLOT_FLOATS: u32 = 43712u;
 const MIP0_OFFSET: u32 = 0u;
 const MIP1_OFFSET: u32 = 32768u;
 const MIP2_OFFSET: u32 = 40960u;
@@ -16,6 +22,14 @@ const MIP3_OFFSET: u32 = 43008u;
 const MIP4_OFFSET: u32 = 43520u;
 
 var<workgroup> shared_d: array<f32, 256>;
+
+fn depth_load(pixel: vec2<i32>, eye: u32) -> f32 {
+#ifdef MULTIVIEW
+    return textureLoad(u_depth, pixel, eye, 0);
+#else
+    return textureLoad(u_depth, pixel, 0);
+#endif
+}
 
 @compute @workgroup_size(16, 16, 1)
 fn main(
@@ -47,7 +61,7 @@ fn main(
             loop {
                 if (sx >= x1) { break; }
                 let cx = min(sx, max_sx);
-                let d = textureLoad(u_depth, vec2<i32>(cx, cy), 0);
+                let d = depth_load(vec2<i32>(cx, cy), group_id.z);
                 max_d = max(max_d, d);
                 sx = sx + step_x;
             }
@@ -55,10 +69,10 @@ fn main(
         }
         let cx_last = min(x1 - 1, max_sx);
         let cy_last = min(y1 - 1, max_sy);
-        max_d = max(max_d, textureLoad(u_depth, vec2<i32>(cx_last, cy_last), 0));
+        max_d = max(max_d, depth_load(vec2<i32>(cx_last, cy_last), group_id.z));
     }
 
-    let base = u_hiz.slot_offset_floats;
+    let base = u_hiz.slot_offset_floats + group_id.z * SLOT_FLOATS;
     hiz_data[base + MIP0_OFFSET + gy * 256u + gx] = max_d;
     shared_d[ly * 16u + lx] = max_d;
     workgroupBarrier();

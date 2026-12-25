@@ -9,6 +9,9 @@ struct CubeCullUniform {
     hiz_slot_offset_floats: u32,
     hiz_width: u32,
     hiz_height: u32,
+#ifdef MULTIVIEW
+    prev_view_proj_right: mat4x4<f32>,
+#endif
 };
 
 struct GpuCubeInstance {
@@ -34,10 +37,23 @@ const HIZ_MIP_OFFSETS = array<u32, 9>(
     0u, 32768u, 40960u, 43008u, 43520u, 43648u, 43680u, 43688u, 43690u
 );
 
+#ifdef MULTIVIEW
+const HIZ_SLOT_FLOATS: u32 = 43712u;  // From the left eye's pyramid to the right one's.
+#endif
+
 fn aabb_visible_hiz(center: vec3<f32>, half_extents: vec3<f32>) -> bool {
     if (u_cull.hiz_enabled == 0u) {
         return true;
     }
+#ifdef MULTIVIEW
+    if (aabb_visible_in_pyramid(u_cull.prev_view_proj_right, u_cull.hiz_slot_offset_floats + HIZ_SLOT_FLOATS, center, half_extents)) {
+        return true;
+    }
+#endif
+    return aabb_visible_in_pyramid(u_cull.prev_view_proj, u_cull.hiz_slot_offset_floats, center, half_extents);
+}
+
+fn aabb_visible_in_pyramid(view_proj: mat4x4<f32>, pyramid: u32, center: vec3<f32>, half_extents: vec3<f32>) -> bool {
     var min_uv = vec2<f32>(1e9, 1e9);
     var max_uv = vec2<f32>(-1e9, -1e9);
     var min_z: f32 = 1.0;
@@ -48,7 +64,7 @@ fn aabb_visible_hiz(center: vec3<f32>, half_extents: vec3<f32>) -> bool {
             select(-1.0, 1.0, (i & 2u) != 0u),
             select(-1.0, 1.0, (i & 4u) != 0u)
         );
-        let clip = u_cull.prev_view_proj * vec4<f32>(center + s * half_extents, 1.0);
+        let clip = view_proj * vec4<f32>(center + s * half_extents, 1.0);
         if (clip.w <= 0.001 || clip.z < 0.0) {
             return true;
         }
@@ -68,7 +84,7 @@ fn aabb_visible_hiz(center: vec3<f32>, half_extents: vec3<f32>) -> bool {
     let mip = u32(clamp(i32(ceil(log2(max(max(rect_w, rect_h), 1.0)))), 0, 8));
     let mw = max(u_cull.hiz_width >> mip, 1u);
     let mh = max(u_cull.hiz_height >> mip, 1u);
-    let mip_base = u_cull.hiz_slot_offset_floats + HIZ_MIP_OFFSETS[mip];
+    let mip_base = pyramid + HIZ_MIP_OFFSETS[mip];
 
     let x0 = min(u32(max(floor(min_uv.x * f32(mw)), 0.0)), mw - 1u);
     let y0 = min(u32(max(floor(min_uv.y * f32(mh)), 0.0)), mh - 1u);

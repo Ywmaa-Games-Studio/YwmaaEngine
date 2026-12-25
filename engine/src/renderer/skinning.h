@@ -84,8 +84,7 @@ u64 skinning_batch_get(void);
 b8 skinning_is_done(u64 batch);
 
 /**
- * @brief Poses everything that was pushed. Call it outside any renderpass. Does nothing if there is nothing new, such
- * as for the second eye in VR.
+ * @brief Poses everything that was pushed. Call it outside any renderpass. Does nothing if there is nothing new.
  *
  * @param slot Which part of the buffers to use: one no frame in flight still reads.
  */

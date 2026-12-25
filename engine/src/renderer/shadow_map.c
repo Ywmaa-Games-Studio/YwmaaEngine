@@ -200,7 +200,7 @@ void shadow_cache_box_changed(SHADOW_CACHE* cache, Vector3 center, Vector3 half_
     }
 }
 
-u32 shadow_cache_outdated_cascades(SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, b8 first_eye, b8 allow_lag) {
+u32 shadow_cache_outdated_cascades(SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, b8 allow_lag) {
     // If everything moves, this makes two cascades per frame: the nearest one and one of the others.
     static const u32 max_frames_late[SHADOW_MAP_CASCADE_COUNT] = {0, 1, SHADOW_MAP_CACHE_MAX_FRAMES_LATE, SHADOW_MAP_CACHE_MAX_FRAMES_LATE};
     u32 outdated = 0;
@@ -216,9 +216,6 @@ u32 shadow_cache_outdated_cascades(SHADOW_CACHE* cache, const SHADOW_CASCADE_DAT
             drawn->light_direction.z != cascades->light_direction.z) {
             outdated |= 1u << c;
             turn_taken = true;
-            continue;
-        }
-        if (!first_eye) {
             continue;
         }
         f32 urgency = margin_used > SHADOW_MAP_CACHE_EARLY ? margin_used : 0.0f;

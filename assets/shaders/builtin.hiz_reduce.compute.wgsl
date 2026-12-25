@@ -8,6 +8,7 @@ struct HiZBuildUniform {
 @group(0) @binding(0) var<uniform> u_hiz: HiZBuildUniform;
 @group(0) @binding(1) var<storage, read_write> hiz_data: array<f32>;
 
+const SLOT_FLOATS: u32 = 43712u;  // As in builtin.hiz_build.compute.wgsl: one pyramid per eye.
 const MIP4_OFFSET: u32 = 43520u;
 const MIP5_OFFSET: u32 = 43648u;
 const MIP6_OFFSET: u32 = 43680u;
@@ -17,10 +18,10 @@ const MIP8_OFFSET: u32 = 43690u;
 var<workgroup> shared_d: array<f32, 128>;
 
 @compute @workgroup_size(16, 8, 1)
-fn main(@builtin(local_invocation_id) local_id: vec3<u32>) {
+fn main(@builtin(local_invocation_id) local_id: vec3<u32>, @builtin(workgroup_id) group_id: vec3<u32>) {
     let lx = local_id.x;
     let ly = local_id.y;
-    let base = u_hiz.slot_offset_floats;
+    let base = u_hiz.slot_offset_floats + group_id.z * SLOT_FLOATS;
 
     shared_d[ly * 16u + lx] = hiz_data[base + MIP4_OFFSET + ly * 16u + lx];
     workgroupBarrier();

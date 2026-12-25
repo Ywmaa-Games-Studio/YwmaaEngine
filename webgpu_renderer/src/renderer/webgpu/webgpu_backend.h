@@ -60,7 +60,7 @@ b8 webgpu_renderer_render_target_create(RENDERER_PLUGIN* plugin, u8 attachment_c
 void webgpu_renderer_render_target_destroy(RENDERER_PLUGIN* plugin, RENDER_TARGET* target, b8 free_internal_memory);
 
 TEXTURE* webgpu_renderer_window_attachment_get(RENDERER_PLUGIN* plugin, u8 index);
-b8 webgpu_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, struct RENDER_BUFFER* buffer, b8* out_is_bgra);
+b8 webgpu_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, u8 eye, struct RENDER_BUFFER* buffer, b8* out_is_bgra);
 TEXTURE* webgpu_renderer_depth_attachment_get(RENDERER_PLUGIN* plugin, u8 index);
 u8 webgpu_renderer_window_attachment_index_get(RENDERER_PLUGIN* plugin);
 u8 webgpu_renderer_window_attachment_count_get(RENDERER_PLUGIN* plugin);

@@ -19,18 +19,18 @@ YAPI void material_system_release(const char* name);
 
 YAPI MATERIAL* material_system_get_default(void);
 
+struct RENDER_EYES;
+
 /**
  * @brief Applies global-level data for the material shader id.
  * 
  * @param shader_id The identifier of the shader to apply globals for.
  * @param renderer_frame_number The renderer's current frame number.
- * @param projection A constant pointer to a projection matrix.
- * @param view A constant pointer to a view matrix.
- * @param view_position The camera position.
+ * @param eyes What the picture is seen from.
  * @param render_mode The render mode.
  * @return True on success; otherwise false.
  */
-YAPI b8 material_system_apply_global(u32 shader_id, u64 renderer_frame_number, const Matrice4* projection, const Matrice4* view, const Vector4* ambient_color, const Vector3* view_position, u32 render_mode);
+YAPI b8 material_system_apply_global(u32 shader_id, u64 renderer_frame_number, const struct RENDER_EYES* eyes, const Vector4* ambient_color, u32 render_mode);
 
 /**
  * @brief Updates the active directional cascaded shadow map state used by material_system_apply_global().
@@ -66,10 +66,8 @@ struct RHI_MDI_WORLD_GLOBALS;
  * @brief Populates per-frame global lighting, shadow, and IBL state for bindless Multi-Draw Indirect.
  */
 YAPI void material_system_world_globals_get(
-    const Matrice4* projection,
-    const Matrice4* view,
+    const struct RENDER_EYES* eyes,
     const Vector4* ambient_color,
-    const Vector3* view_position,
     u32 render_mode,
     struct RHI_MDI_WORLD_GLOBALS* out_globals);
 

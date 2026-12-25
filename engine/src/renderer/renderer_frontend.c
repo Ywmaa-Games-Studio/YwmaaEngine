@@ -121,7 +121,7 @@ typedef struct RENDERER_SYSTEM_STATE {
     b8 post_timing_open;
     // Of the world view in the picture that is being drawn, and as the camera of the last frame had them (without a headset's eyes).
     b8 has_world_matrices, has_camera_matrices;
-    Matrice4 world_view, world_projection;
+    RENDER_EYES world_eyes;
     Matrice4 camera_view, camera_projection;
     SHADER* bound_shader;
     b8 viewport_valid;
@@ -646,7 +646,7 @@ static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_i
     if (exec->view_packet->view->type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         b8 store_depth = (gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled) ||
-                         render_view_ui_panels_visible(&exec->view_packet->view_matrix, &exec->view_packet->projection_matrix);
+                         render_view_ui_panels_visible(&exec->view_packet->eyes);
         renderer_view_depth_store_set(exec->view_packet->view, exec->attachment_index, store_depth);
         if (exec->first_packet) {
             renderer_view_depth_store_set(exec->first_packet->view, exec->attachment_index, store_depth);
@@ -697,6 +697,18 @@ static u32 renderer_bloom_dimension(u32 hdr_dimension) {
     return hdr_dimension > 4 ? hdr_dimension / 4u : 1u;
 }
 
+// 2 in XR: what the eyes see is drawn at once, into textures with a layer for each.
+static u8 renderer_eye_layer_count(RENDERER_SYSTEM_STATE* state_ptr) {
+    u32 width = 0, height = 0;
+    return state_ptr->plugin.xr_eye_size_get && state_ptr->plugin.xr_eye_size_get(&state_ptr->plugin, &width, &height) ? RENDER_MAX_EYES : 1;
+}
+
+static void renderer_eye_layers_set(RENDERER_SYSTEM_STATE* state_ptr, TEXTURE* texture) {
+    u8 count = renderer_eye_layer_count(state_ptr);
+    texture->type = count > 1 ? TEXTURE_TYPE_2D_ARRAY : TEXTURE_TYPE_2D;
+    texture->layer_count = count > 1 ? count : 0;
+}
+
 static void renderer_bloom_create_tex_pair(RENDERER_SYSTEM_STATE* state_ptr, u8 idx, u32 bw, u32 bh) {
     u32 next_gen = 1;
     if (state_ptr->bloom_tex_created[idx]) {
@@ -710,7 +722,7 @@ static void renderer_bloom_create_tex_pair(RENDERER_SYSTEM_STATE* state_ptr, u8 
     yzero_memory(tb, sizeof(TEXTURE));
 
     ta->id = 0x7D000000u + (u32)idx * 2u;
-    ta->type = TEXTURE_TYPE_2D;
+    renderer_eye_layers_set(state_ptr, ta);
     ta->width = bw;
     ta->height = bh;
     ta->channel_count = 4;
@@ -720,7 +732,7 @@ static void renderer_bloom_create_tex_pair(RENDERER_SYSTEM_STATE* state_ptr, u8 
     renderer_texture_create_writeable(ta);
 
     tb->id = 0x7D000000u + (u32)idx * 2u + 1u;
-    tb->type = TEXTURE_TYPE_2D;
+    renderer_eye_layers_set(state_ptr, tb);
     tb->width = bw;
     tb->height = bh;
     tb->channel_count = 4;
@@ -757,6 +769,7 @@ static void renderer_bloom_ensure_targets_for_index(RENDERER_SYSTEM_STATE* state
     att_b->store_operation = RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE;
     att_b->present_after = false;
     att_b->is_hdr = true;
+    att_b->layer = target_a->attachments[0].layer;
     att_b->texture = &state_ptr->bloom_b_textures[idx];
     state_ptr->bloom_targets_b[idx].attachment_count = 1;
     state_ptr->bloom_targets_b[idx].attachments = att_b;
@@ -791,6 +804,7 @@ static b8 renderer_bloom_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
 
     RENDERPASS_CONFIG pass_cfg = {0};
     pass_cfg.name = "renderpass.builtin.bloom";
+    pass_cfg.per_eye = true;
     pass_cfg.depth = 1.0f;
     pass_cfg.stencil = 0;
     pass_cfg.render_area = (Vector4){{{0.0f, 0.0f, (f32)bw0, (f32)bh0}}};
@@ -1157,17 +1171,14 @@ static const RENDER_VIEW_PACKET* world_packet_find(const RENDER_PACKET* packet) 
     for (u32 i = 0; i < packet->view_count; ++i) {
         const RENDER_VIEW_PACKET* view_packet = &packet->views[i];
         if (!view_packet->view || view_packet->view->type != RENDERER_VIEW_KNOWN_TYPE_WORLD) continue;
-        return view_packet->projection_matrix.data[0] != 0.0f ? view_packet : 0;  // all 0: there is no world in this frame
+        return view_packet->eyes.projections[0].data[0] != 0.0f ? view_packet : 0;  // all 0: there is no world in this frame
     }
     return 0;
 }
 
-b8 renderer_world_matrices_get(Matrice4* out_view, Matrice4* out_projection) {
+const RENDER_EYES* renderer_world_eyes_get(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    if (!state_ptr || !state_ptr->has_world_matrices) return false;
-    *out_view = state_ptr->world_view;
-    *out_projection = state_ptr->world_projection;
-    return true;
+    return state_ptr && state_ptr->has_world_matrices ? &state_ptr->world_eyes : 0;
 }
 
 b8 renderer_camera_matrices_get(Matrice4* out_view, Matrice4* out_projection) {
@@ -1222,8 +1233,7 @@ static b8 renderer_execute_views_via_graph(
     const RENDER_VIEW_PACKET* world = world_packet_find(packet);
     state_ptr->has_world_matrices = world != 0;
     if (world) {
-        state_ptr->world_view = world->view_matrix;
-        state_ptr->world_projection = world->projection_matrix;
+        state_ptr->world_eyes = world->eyes;
     }
 
     b8 hdr_active = false;
@@ -1381,56 +1391,45 @@ static b8 renderer_execute_views_via_graph(
     return render_graph_execute(graph);
 }
 
-// Renders every view once per eye, with eye matrices derived from the views' camera matrices.
+// Renders every view for both eyes at once, with matrices derived from the views' camera matrices.
 static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet, u8 eye_count) {
-    u32 view_count = YMIN(packet->view_count, XR_MAX_PACKET_VIEWS);
-    Matrice4 camera_views[XR_MAX_PACKET_VIEWS];
-    for (u32 i = 0; i < view_count; ++i) {
-        camera_views[i] = packet->views[i].view_matrix;
-    }
-
-    b8 has_shadow_view = false;
-    Vector3 shadow_position = Vector3_zero();
-    Vector3 shadow_forward = Vector3_zero();
+    PLATFORM_XR_EYE xr_eyes[RENDER_MAX_EYES];
     for (u8 eye = 0; eye < eye_count; ++eye) {
-        // Each eye renders into its own images and per-image resources, so treat it as its own frame.
-        if (eye > 0) {
-            state_ptr->plugin.frame_number++;
-        }
-        u8 attachment_index = state_ptr->plugin.xr_eye_begin(&state_ptr->plugin, eye);
-
-        PLATFORM_XR_EYE xr_eye;
-        if (!platform_xr_eye_get(eye, &xr_eye)) {
-            continue;
-        }
-
-        for (u32 i = 0; i < view_count; ++i) {
-            RENDER_VIEW_PACKET* view_packet = &packet->views[i];
-            E_RENDER_VIEW_KNOWN_TYPE type = view_packet->view->type;
-            if (type == RENDERER_VIEW_KNOWN_TYPE_WORLD || type == RENDERER_VIEW_KNOWN_TYPE_SKYBOX) {
-                view_packet->projection_matrix = xr_eye_projection(&xr_eye, XR_NEAR_CLIP, XR_FAR_CLIP);
-                view_packet->view_matrix = xr_eye_view(camera_views[i], &xr_eye);
-                view_packet->eye = eye;
-                Matrice4 eye_to_world = Matrice4_inverse(view_packet->view_matrix);
-                view_packet->view_position = (Vector3){{{eye_to_world.data[12], eye_to_world.data[13], eye_to_world.data[14]}}};
-                if (type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
-                    if (!has_shadow_view) {
-                        shadow_position = view_packet->view_position;
-                        shadow_forward = Matrice4_forward(view_packet->view_matrix);
-                        has_shadow_view = true;
-                    }
-                    view_packet->shadow_position = shadow_position;
-                    view_packet->shadow_forward = shadow_forward;
-                    // The packet was culled for the window's camera, which sees less and doesn't turn with the head.
-                    render_view_world_packet_cull(view_packet);
-                }
-            }
-        }
-
-        if (!renderer_execute_views_via_graph(state_ptr, packet, view_count, attachment_index, true)) {
-            PRINT_ERROR("Error rendering views for eye %u.", eye);
+        if (!platform_xr_eye_get(eye, &xr_eyes[eye])) {
             return false;
         }
+    }
+
+    u32 view_count = YMIN(packet->view_count, XR_MAX_PACKET_VIEWS);
+    for (u32 i = 0; i < view_count; ++i) {
+        RENDER_VIEW_PACKET* view_packet = &packet->views[i];
+        E_RENDER_VIEW_KNOWN_TYPE type = view_packet->view->type;
+        if (type != RENDERER_VIEW_KNOWN_TYPE_WORLD && type != RENDERER_VIEW_KNOWN_TYPE_SKYBOX) {
+            continue;
+        }
+        RENDER_EYES* eyes = &view_packet->eyes;
+        Matrice4 camera_view = eyes->views[0];
+        for (u8 eye = 0; eye < eye_count; ++eye) {
+            eyes->projections[eye] = xr_eye_projection(&xr_eyes[eye], XR_NEAR_CLIP, XR_FAR_CLIP);
+            eyes->views[eye] = xr_eye_view(camera_view, &xr_eyes[eye]);
+            Matrice4 eye_to_world = Matrice4_inverse(eyes->views[eye]);
+            eyes->positions[eye] = (Vector4){{{eye_to_world.data[12], eye_to_world.data[13], eye_to_world.data[14], 0.0f}}};
+        }
+        eyes->count = eye_count;
+        if (type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
+            view_packet->shadow_position = (Vector3){{{eyes->positions[0].x, eyes->positions[0].y, eyes->positions[0].z}}};
+            view_packet->shadow_forward = Matrice4_forward(eyes->views[0]);
+            // The packet was culled for the window's camera, which sees less and doesn't turn with the head.
+            render_view_world_packet_cull(view_packet);
+        }
+    }
+
+    u8 attachment_index = state_ptr->plugin.window_attachment_index_get(&state_ptr->plugin);
+    if (!renderer_execute_views_via_graph(state_ptr, packet, view_count, attachment_index, true)) {
+        PRINT_ERROR("Error rendering views for the eyes.");
+        return false;
+    }
+    for (u8 eye = 0; eye < eye_count; ++eye) {
         renderer_picture_on_drawn(&state_ptr->plugin, attachment_index, eye, eye_count);
     }
     return true;
@@ -1474,8 +1473,8 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
     const RENDER_VIEW_PACKET* world = world_packet_find(packet);
     state_ptr->has_camera_matrices = world != 0;
     if (world) {
-        state_ptr->camera_view = world->view_matrix;
-        state_ptr->camera_projection = world->projection_matrix;
+        state_ptr->camera_view = world->eyes.views[0];
+        state_ptr->camera_projection = world->eyes.projections[0];
     }
 
     // call layers render before executing the frame
@@ -2325,7 +2324,7 @@ TEXTURE* renderer_hdr_attachment_get(u8 index) {
         }
         yzero_memory(tex, sizeof(TEXTURE));
         tex->id = 0x7E000000u + index;
-        tex->type = TEXTURE_TYPE_2D;
+        renderer_eye_layers_set(state_ptr, tex);
         tex->width = target_w;
         tex->height = target_h;
         tex->channel_count = 4;
@@ -2360,6 +2359,12 @@ b8 renderer_renderpass_create(const RENDERPASS_CONFIG* config, RENDERPASS* out_r
         return false;
     }
 
+    b8 per_eye = config->per_eye;
+    for (u32 a = 0; a < config->target.attachment_count; ++a) {
+        per_eye |= config->target.attachments[a].source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT;
+    }
+    out_renderpass->eye_count = per_eye ? renderer_eye_layer_count(state_ptr) : 1;
+
     out_renderpass->render_target_count = config->render_target_count;
     out_renderpass->targets = yallocate_aligned(sizeof(RENDER_TARGET) * out_renderpass->render_target_count, 8, MEMORY_TAG_ARRAY);
     out_renderpass->clear_flags = config->clear_flags;
@@ -2384,6 +2389,7 @@ b8 renderer_renderpass_create(const RENDERPASS_CONFIG* config, RENDERPASS* out_r
             attachment->store_operation = attachment_config->store_operation;
             attachment->present_after = attachment_config->present_after;
             attachment->is_hdr = attachment_config->is_hdr;
+            attachment->layer = out_renderpass->eye_count > 1 ? RENDER_TARGET_LAYER_PER_EYE : 0;
             attachment->texture = 0;
         }
     }

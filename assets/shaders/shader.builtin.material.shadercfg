@@ -17,8 +17,8 @@ attribute=vec3,in_tangent
 
 # Uniforms: type,scope,name
 # NOTE: For scope: 0=global, 1=instance, 2=local
-uniform=mat4,0,projection
-uniform=mat4,0,view
+uniform=mat4,0,projection,per_eye
+uniform=mat4,0,view,per_eye
 uniform=mat4,0,light_space_0
 uniform=mat4,0,light_space_1
 uniform=mat4,0,light_space_2
@@ -26,7 +26,7 @@ uniform=mat4,0,light_space_3
 uniform=vec4,0,cascade_splits
 uniform=mat4,0,shadow_windows
 uniform=vec4,0,ambient_color
-uniform=vec3,0,view_position
+uniform=vec3,0,view_position,per_eye
 uniform=u32,0,mode
 uniform=vec4,0,pbr_params
 uniform=mat4,2,model

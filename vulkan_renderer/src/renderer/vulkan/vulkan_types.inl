@@ -112,6 +112,9 @@ typedef struct VULKAN_RENDERPASS {
 
     VULKAN_RENDER_PASS_STATE state;
 
+    // Multiview: a bit for each layer that every draw call goes to, 0b11 for both XR eyes. 0: just the attachment.
+    u32 view_mask;
+
     //START Dynamic rendering metadata.
     u32 color_attachment_count;
     VkFormat color_attachment_formats[VULKAN_MAX_COLOR_ATTACHMENTS];
@@ -408,8 +411,7 @@ typedef struct VULKAN_COMPUTE_PIPELINE {
     b8 in_use;
 } VULKAN_COMPUTE_PIPELINE;
 
-#define VULKAN_TIMESTAMP_MAX_EYES 2
-#define VULKAN_TIMESTAMP_QUERIES_PER_FRAME (RHI_GPU_TIMING_SCOPE_COUNT * 2 * VULKAN_TIMESTAMP_MAX_EYES)
+#define VULKAN_TIMESTAMP_QUERIES_PER_FRAME (RHI_GPU_TIMING_SCOPE_COUNT * 2)
 
 // One per frame in flight, plus the one being recorded.
 #define VULKAN_UPLOAD_BATCH_COUNT (VULKAN_MAX_FRAMES_IN_FLIGHT + 1)
@@ -540,7 +542,6 @@ typedef struct VULKAN_CONTEXT {
     VkQueryPool timestamp_query_pool;
     u32 timestamp_started_mask[VULKAN_MAX_FRAMES_IN_FLIGHT];
     u32 timestamp_written_mask[VULKAN_MAX_FRAMES_IN_FLIGHT];
-    u32 timestamp_eye;
     RHI_GPU_FRAME_TIMINGS last_gpu_timings;
     //END GPU timestamps.
 

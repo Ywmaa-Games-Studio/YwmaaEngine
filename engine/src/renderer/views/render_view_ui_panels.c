@@ -66,13 +66,15 @@ static Matrice4 panel_matrix(const UI_WORLD_PANEL* panel) {
     return rectangle_matrix(panel->config.position, right, up);
 }
 
-static Vector3 eye_position(const Matrice4* view) {
-    Matrice4 inverse = Matrice4_inverse(*view);
-    return (Vector3){{{inverse.data[12], inverse.data[13], inverse.data[14]}}};
+static Vector3 eyes_middle(const RENDER_EYES* eyes) {
+    Vector3 sum = Vector3_zero();
+    for (u32 i = 0; i < eyes->count; ++i) {
+        sum = Vector3_add(sum, (Vector3){{{eyes->positions[i].x, eyes->positions[i].y, eyes->positions[i].z}}});
+    }
+    return Vector3_multiply_scalar(sum, 1.0f / (f32)eyes->count);
 }
 
-static b8 panel_visible(const UI_WORLD_PANEL* panel, Vector3 eye, const Matrice4* view_projection) {
-    if (panel->hidden || !panel->shown) return false;
+static b8 panel_visible_from(const UI_WORLD_PANEL* panel, Vector3 eye, const Matrice4* view_projection) {
     f32 width = (f32)panel->config.width, height = (f32)panel->config.height;
     Vector2 corners[4] = {{{{0.0f, 0.0f}}}, {{{width, 0.0f}}}, {{{0.0f, height}}}, {{{width, height}}}};
     Vector3 points[4];
@@ -94,19 +96,27 @@ static b8 panel_visible(const UI_WORLD_PANEL* panel, Vector3 eye, const Matrice4
     return Vector3_dot(front, Vector3_sub(eye, points[0])) > 0.0f;
 }
 
+static b8 panel_visible(const UI_WORLD_PANEL* panel, const RENDER_EYES* eyes) {
+    if (panel->hidden || !panel->shown) return false;
+    for (u32 i = 0; i < eyes->count; ++i) {
+        Matrice4 view_projection = Matrice4_multiply(eyes->views[i], eyes->projections[i]);
+        Vector3 eye = {{{eyes->positions[i].x, eyes->positions[i].y, eyes->positions[i].z}}};
+        if (panel_visible_from(panel, eye, &view_projection)) return true;
+    }
+    return false;
+}
+
 // If it was in a layer in the last frame, or already is in this one, it will be: then the eyes don't show it.
 static b8 panel_layer_expected(const UI_HOST* host, const UI_WORLD_PANEL* panel) {
     const PANEL_PICTURE* picture = panel->picture;
     return panel->config.xr_layer && picture && picture->has_layer && picture->layer_frame != INVALID_ID_U64 && picture->layer_frame + 1 >= host->frame_count;
 }
 
-b8 render_view_ui_panels_visible(const Matrice4* view, const Matrice4* projection) {
+b8 render_view_ui_panels_visible(const RENDER_EYES* eyes) {
     const UI_HOST* host = ui_host_get_current();
     if (!host || !host->panel_count) return false;
-    Matrice4 view_projection = Matrice4_multiply(*view, *projection);
-    Vector3 eye = eye_position(view);
     for (u32 i = 0; i < host->panel_count; ++i) {
-        if (!panel_layer_expected(host, host->panels[i]) && panel_visible(host->panels[i], eye, &view_projection)) return true;
+        if (!panel_layer_expected(host, host->panels[i]) && panel_visible(host->panels[i], eyes)) return true;
     }
     return false;
 }
@@ -280,7 +290,6 @@ static b8 layer_show(RENDER_VIEW_UI_PANELS* panels, const UI_HOST* host, UI_WORL
         picture->has_layer = picture->layer_refused = false;
         return false;
     }
-    if (picture->layer_frame == host->frame_count) return true;  // by the first eye, for both
     Matrice4 to_tracking, projection;  // the tracking space's origin is at the camera
     if (picture->layer_refused || !renderer_camera_matrices_get(&to_tracking, &projection)) return false;
     if (!picture->has_layer) {
@@ -409,18 +418,17 @@ static void depth_texture_update(RENDER_VIEW_UI_PANELS* panels, u8 attachment_in
 void render_view_ui_panels_prepare(RENDER_VIEW_UI_PANELS* panels, u64 frame_number, u8 attachment_index) {
     panels->visible_count = 0;
     UI_HOST* host = ui_host_get_current();
-    Matrice4 view, projection;
-    if (!host || !host->panel_count || attachment_index >= UI_PANELS_MAX_ATTACHMENTS || !renderer_world_matrices_get(&view, &projection)) return;
+    const RENDER_EYES* eyes = renderer_world_eyes_get();
+    if (!host || !host->panel_count || attachment_index >= UI_PANELS_MAX_ATTACHMENTS || !eyes) return;
     TEXTURE* depth = renderer_depth_attachment_get(attachment_index);
     if (!depth || !depth->internal_data) return;
 
-    Matrice4 view_projection = Matrice4_multiply(view, projection);
-    panels->eye = eye_position(&view);
+    panels->eye = eyes_middle(eyes);
     ui_drawer_frame_begin(&panels->drawer, host->frame_count);
     f32 distances[UI_HOST_MAX_PANELS];
     for (u32 i = 0; i < host->panel_count; ++i) {
         UI_WORLD_PANEL* panel = host->panels[i];
-        if (!panel_visible(panel, panels->eye, &view_projection)) continue;
+        if (!panel_visible(panel, eyes)) continue;
         if (!panels->created) {
             if (panels->failed) return;
             panels->created = resources_create(panels);
@@ -462,11 +470,11 @@ static void rectangle_draw(RENDER_VIEW_UI_PANELS* panels, TEXTURE_MAP* picture, 
 
 void render_view_ui_panels_draw(RENDER_VIEW_UI_PANELS* panels, u64 frame_number, u8 attachment_index) {
     UI_HOST* host = ui_host_get_current();
-    Matrice4 view, projection;
-    if (!host || !panels->visible_count || !renderer_world_matrices_get(&view, &projection)) return;
+    const RENDER_EYES* eyes = renderer_world_eyes_get();
+    if (!host || !panels->visible_count || !eyes) return;
     if (!shader_system_use_by_id(panels->shader->id) || !renderer_shader_use(panels->shader)) return;
-    shader_system_uniform_set_by_index(panels->projection_location, &projection);
-    shader_system_uniform_set_by_index(panels->view_location, &view);
+    shader_system_uniform_set_by_index(panels->projection_location, eyes->projections);
+    shader_system_uniform_set_by_index(panels->view_location, eyes->views);
     shader_system_uniform_set_by_index(panels->depth_location, &panels->depth_maps[attachment_index]);
     shader_system_apply_global();
 

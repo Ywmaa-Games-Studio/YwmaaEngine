@@ -4,6 +4,10 @@ struct CubeDrawUniform {
     light_color: vec4<f32>,
     ambient_color: vec4<f32>,
     camera_pos_time: vec4<f32>,
+#ifdef MULTIVIEW
+    view_proj_right: mat4x4<f32>,
+    camera_pos_right: vec4<f32>,
+#endif
 };
 
 struct GpuCubeInstance {
@@ -14,6 +18,9 @@ struct GpuCubeInstance {
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
+#ifdef MULTIVIEW
+    @builtin(view_index) eye: u32,
+#endif
 };
 
 struct VertexOutput {
@@ -33,10 +40,18 @@ fn vs_main(in: VertexInput, @builtin(instance_index) instance_idx: u32) -> Verte
     let inst = instances[cube_idx];
     let world_pos = inst.pos_scale.xyz + in.position * (inst.pos_scale.w * 2.0);
     var out: VertexOutput;
-    out.position = u_draw.view_proj * vec4<f32>(world_pos, 1.0);
+    var view_proj = u_draw.view_proj;
+    var camera_pos = u_draw.camera_pos_time.xyz;
+#ifdef MULTIVIEW
+    if (in.eye == 1u) {
+        view_proj = u_draw.view_proj_right;
+        camera_pos = u_draw.camera_pos_right.xyz;
+    }
+#endif
+    out.position = view_proj * vec4<f32>(world_pos, 1.0);
     out.normal = in.normal;
     out.color = inst.color_phase.rgb;
-    out.dist = length(world_pos - u_draw.camera_pos_time.xyz);
+    out.dist = length(world_pos - camera_pos);
     return out;
 }
 

@@ -41,7 +41,7 @@ static void layers_draw(RENDER_VIEW_UI_INTERNAL_DATA* data, const UI_DRAW_LAYERS
     const UI_HOST* host = ui_host_get_current();
     Matrice4 model = Matrice4_identity();
     ui_drawer_frame_begin(&data->drawer, host ? host->frame_count : frame_number);
-    ui_drawer_rewind(&data->drawer);  // in XR both eyes show the same
+    ui_drawer_rewind(&data->drawer);  // without a new frame of the host, the same is drawn again
     for (u32 i = 0; i < layers->count; ++i) {
         const UI_DRAW_DATA* layer = layers->layers[i];
         if (!ui_drawer_draw(&data->drawer, layer, projection, view, &model, frame_number)) {
@@ -164,8 +164,7 @@ b8 render_view_ui_on_packet_build(const struct RENDER_VIEW* self, struct LINEAR_
     out_packet->view = self;
 
     // Set matrices, etc.
-    out_packet->projection_matrix = internal_data->projection_matrix;
-    out_packet->view_matrix = internal_data->view_matrix;
+    out_packet->eyes = render_eyes_single(internal_data->projection_matrix, internal_data->view_matrix, Vector3_zero());
 
     // Made here, before the frame's commands are recorded.
     for (u32 i = 0; packet_data->ui_layers && i < packet_data->ui_layers->count; ++i) {
@@ -222,7 +221,7 @@ b8 render_view_ui_on_render(const struct RENDER_VIEW* self, const struct RENDER_
         }
 
         // Apply globals
-        if (!material_system_apply_global(shader_id, frame_number, &packet->projection_matrix, &packet->view_matrix, 0, 0, 0)) {
+        if (!material_system_apply_global(shader_id, frame_number, &packet->eyes, 0, 0)) {
             PRINT_ERROR("Failed to use apply globals for material shader. Render frame failed.");
             return false;
         }
@@ -260,7 +259,7 @@ b8 render_view_ui_on_render(const struct RENDER_VIEW* self, const struct RENDER_
         // The UI plugins, on top.
         UI_PACKET_DATA* packet_data = (UI_PACKET_DATA*)packet->extended_data;
         if (packet_data->ui_layers) {
-            layers_draw(data, packet_data->ui_layers, &packet->projection_matrix, &packet->view_matrix, frame_number);
+            layers_draw(data, packet_data->ui_layers, &packet->eyes.projections[0], &packet->eyes.views[0], frame_number);
         }
 
         if (!renderer_renderpass_end(pass)) {

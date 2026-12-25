@@ -18,6 +18,6 @@ attribute=vec3,in_tangent
 
 # Uniforms: type,scope,name
 # NOTE: For scope: 0=global, 1=instance, 2=local
-uniform=mat4,0,projection
-uniform=mat4,0,view
+uniform=mat4,0,projection,per_eye
+uniform=mat4,0,view,per_eye
 uniform=cube_samp,1,cube_texture

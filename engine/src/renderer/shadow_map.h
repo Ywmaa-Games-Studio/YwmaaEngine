@@ -66,8 +66,8 @@ YAPI void shadow_cache_box_changed(SHADOW_CACHE* cache, Vector3 center, Vector3 
 /**
  * @brief Which cascades have to be drawn again, one bit each. If none of the distant ones has to, it picks the one that is
  * closest to it, so that they take turns instead of all being due at once.
- * @param first_eye True once per frame. The other XR eye shares the cascades, and only gets those it can't do without.
+ * Call it once per frame.
  * @param allow_lag Changed objects redraw only the nearest cascade at once, and the distant ones when it is their turn.
  */
-YAPI u32 shadow_cache_outdated_cascades(SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, b8 first_eye, b8 allow_lag);
+YAPI u32 shadow_cache_outdated_cascades(SHADOW_CACHE* cache, const SHADOW_CASCADE_DATA* cascades, b8 allow_lag);
 //END Directional shadow map helpers.

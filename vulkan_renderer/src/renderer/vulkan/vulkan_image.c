@@ -132,9 +132,13 @@ void vulkan_image_view_create(
     }
 }
 
+static b8 is_one_layer(const RENDER_TARGET_ATTACHMENT* attachment) {
+    return attachment->texture->type == TEXTURE_TYPE_2D_ARRAY && attachment->layer != RENDER_TARGET_LAYER_PER_EYE;
+}
+
 VkImageView vulkan_image_attachment_view(const RENDER_TARGET_ATTACHMENT* attachment) {
     const VULKAN_IMAGE* image = (const VULKAN_IMAGE*)attachment->texture->internal_data;
-    return attachment->texture->type == TEXTURE_TYPE_2D_ARRAY ? image->layer_views[attachment->layer] : image->view;
+    return is_one_layer(attachment) ? image->layer_views[attachment->layer] : image->view;
 }
 
 static void vulkan_rhi_state_to_sync2(
@@ -329,7 +333,7 @@ void vulkan_image_transition_attachment(
     E_RHI_RESOURCE_STATE old_state,
     E_RHI_RESOURCE_STATE new_state) {
     const VULKAN_IMAGE* image = (const VULKAN_IMAGE*)attachment->texture->internal_data;
-    b8 one_layer = attachment->texture->type == TEXTURE_TYPE_2D_ARRAY;
+    b8 one_layer = is_one_layer(attachment);
     image_layers_transition(
         context, command_buffer, image,
         one_layer ? attachment->layer : 0,

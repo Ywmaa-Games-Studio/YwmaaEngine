@@ -407,11 +407,11 @@ YAPI TEXTURE* renderer_window_attachment_get(u8 index);
 YAPI TEXTURE* renderer_depth_attachment_get(u8 index);
 
 /**
- * @brief Gets the matrices of the world view in the picture that is being drawn, which in a headset is one of an eye.
+ * @brief Gets what the world is seen from in the picture that is being drawn, which in a headset is both eyes.
  *
- * @return True if the frame shows a world.
+ * @return 0 if the frame doesn't show a world.
  */
-b8 renderer_world_matrices_get(Matrice4* out_view, Matrice4* out_projection);
+const RENDER_EYES* renderer_world_eyes_get(void);
 
 /**
  * @brief Gets the matrices that the camera of the world had in the last frame. In a headset, the tracking space's origin is there.

@@ -928,6 +928,7 @@ b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
         rendering_info.renderArea.extent.width = (u32)pass->render_area.z;
         rendering_info.renderArea.extent.height = (u32)pass->render_area.w;
         rendering_info.layerCount = 1;
+        rendering_info.viewMask = internal_data->view_mask;
         rendering_info.colorAttachmentCount = color_count;
         rendering_info.pColorAttachments = color_count > 0 ? color_attachments : 0;
         rendering_info.pDepthAttachment = has_depth ? &depth_attachment : 0;
@@ -2588,6 +2589,7 @@ b8 vulkan_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
 
     internal_data->depth = config->depth;
     internal_data->stencil = config->stencil;
+    internal_data->view_mask = out_renderpass->eye_count > 1 ? (1u << out_renderpass->eye_count) - 1u : 0;
 
     //START Populate dynamic rendering attachment format metadata.
     for (u32 i = 0; i < config->target.attachment_count; ++i) {
@@ -2823,6 +2825,15 @@ b8 vulkan_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
     render_pass_create_info.pDependencies = &dependency;
     render_pass_create_info.pNext = 0;
     render_pass_create_info.flags = 0;
+    VkRenderPassMultiviewCreateInfo multiview_info = {VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO};
+    if (internal_data->view_mask) {
+        multiview_info.subpassCount = 1;
+        multiview_info.pViewMasks = &internal_data->view_mask;
+        // The eyes see nearly the same.
+        multiview_info.correlationMaskCount = 1;
+        multiview_info.pCorrelationMasks = &internal_data->view_mask;
+        render_pass_create_info.pNext = &multiview_info;
+    }
 
     VK_CHECK(vkCreateRenderPass(context->device.logical_device, &render_pass_create_info, context->allocator, &internal_data->handle));
 
@@ -2912,7 +2923,7 @@ TEXTURE* vulkan_renderer_window_attachment_get(RENDERER_PLUGIN* plugin, u8 index
     return &context->swapchain.render_textures[index];
 }
 
-b8 vulkan_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, struct RENDER_BUFFER* buffer, b8* out_is_bgra) {
+b8 vulkan_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, u8 eye, struct RENDER_BUFFER* buffer, b8* out_is_bgra) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     TEXTURE* texture = vulkan_renderer_window_attachment_get(plugin, index);
     if (!context->can_copy_pictures || !texture) {
@@ -2936,13 +2947,13 @@ b8 vulkan_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, struct
     to_copy.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     to_copy.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     to_copy.image = image->handle;
-    to_copy.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    to_copy.subresourceRange = (VkImageSubresourceRange){VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, eye, 1};
     // The last pass's own barrier ends at the bottom of the pipe, so wait for everything before.
     vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, &to_copy);
 
     VkBufferImageCopy region = {0};
     region.bufferRowLength = renderer_picture_row_size(image->width) / 4;
-    region.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT, 0, eye, 1};
     region.imageExtent = (VkExtent3D){image->width, image->height, 1};
     vkCmdCopyImageToBuffer(commands, image->handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target, 1, &region);
 
@@ -2987,10 +2998,6 @@ u8 vulkan_renderer_window_attachment_count_get(RENDERER_PLUGIN* plugin) {
 
 u8 vulkan_renderer_xr_eye_count_get(RENDERER_PLUGIN* plugin) {
     return vulkan_xr_eye_count();
-}
-
-u8 vulkan_renderer_xr_eye_begin(RENDERER_PLUGIN* plugin, u8 eye) {
-    return vulkan_xr_eye_begin((VULKAN_CONTEXT*)plugin->internal_context, eye);
 }
 
 b8 vulkan_renderer_xr_eye_size_get(RENDERER_PLUGIN* plugin, u32* out_width, u32* out_height) {
@@ -3609,9 +3616,12 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, V
     const VULKAN_RENDERPASS* pass = ((VULKAN_SHADER*)shader->internal_data)->renderpass;
     VkFormat target = pass && pass->color_attachment_count > 0 ? pass->color_attachment_formats[0] : VK_FORMAT_UNDEFINED;
     b8 is_srgb = target == VK_FORMAT_R8G8B8A8_SRGB || target == VK_FORMAT_B8G8R8A8_SRGB;
+    b8 is_multiview = pass && pass->view_mask;
+    const char* defined_names = is_srgb ? (is_multiview ? "VULKAN SRGB_TARGET MULTIVIEW" : "VULKAN SRGB_TARGET")
+                                        : (is_multiview ? "VULKAN MULTIVIEW" : "VULKAN");
     YNAGA_BINDING bindings[2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES];
     u32 binding_count = vulkan_wgsl_bindings_get(shader, bindings, 2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES);
-    shader_stage->handle = vulkan_wgsl_module_create(context, config.file_name, is_vertex ? YNAGA_STAGE_VERTEX : YNAGA_STAGE_FRAGMENT, entry_point, is_srgb ? "VULKAN SRGB_TARGET" : "VULKAN", bindings, binding_count);
+    shader_stage->handle = vulkan_wgsl_module_create(context, config.file_name, is_vertex ? YNAGA_STAGE_VERTEX : YNAGA_STAGE_FRAGMENT, entry_point, defined_names, bindings, binding_count);
     if (!shader_stage->handle) {
         return false;
     }
@@ -3661,7 +3671,7 @@ RHI_COMPUTE_PIPELINE vulkan_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
     string_format(file_name, "%s.wgsl", desc->shader_path_base);
 
     const char* entry_point = (desc->entry_point && desc->entry_point[0]) ? desc->entry_point : "main";
-    VkShaderModule shader_module = vulkan_wgsl_module_create(context, file_name, YNAGA_STAGE_COMPUTE, entry_point, "VULKAN", 0, 0);
+    VkShaderModule shader_module = vulkan_wgsl_module_create(context, file_name, YNAGA_STAGE_COMPUTE, entry_point, vulkan_xr_enabled() ? "VULKAN MULTIVIEW" : "VULKAN", 0, 0);
     if (!shader_module) {
         return invalid;
     }
@@ -3840,7 +3850,6 @@ b8 vulkan_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELIN
         return false;
     }
 
-    // Not by command buffer: in XR both eyes share one, and each needs its own set.
     u32 set_index = context->image_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->image_index : 0;
     VkDescriptorSet dst_set = slot->descriptor_sets[set_index];
 

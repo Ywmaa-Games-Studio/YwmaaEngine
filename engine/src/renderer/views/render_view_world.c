@@ -36,12 +36,14 @@ STATIC_ASSERT(RENDER_OBJECT_MAX_COUNT <= GPU_CULL_MAX_OBJECTS, "The culling shad
 #define WORLD_UPLOAD_GAP 16u
 
 #define WORLD_MAX_EYES PLATFORM_XR_MAX_EYES
-// Two pyramids per eye: one to cull with, one to write.
-#define WORLD_HIZ_SLOT_COUNT (2u * WORLD_MAX_EYES)
+STATIC_ASSERT(WORLD_MAX_EYES <= RENDER_MAX_EYES, "RENDER_EYES is too small.");
+// One pyramid to cull with, one to write, each with one per eye.
+#define WORLD_HIZ_SLOT_COUNT 2u
+#define WORLD_HIZ_SLOT_FLOATS (WORLD_MAX_EYES * GPU_HIZ_SLOT_FLOATS)
 
-/** @brief The depth pyramid of an eye's previous frame. The other eye's would hide objects only this eye can see. */
+/** @brief The depth pyramids of the previous frame. In XR, objects are hidden only if they are behind something for both eyes. */
 typedef struct WORLD_HIZ_HISTORY {
-    Matrice4 view_projection;
+    Matrice4 view_projections[RENDER_MAX_EYES];
     u32 last_slot;
     b8 valid;
 } WORLD_HIZ_HISTORY;
@@ -129,7 +131,7 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     GPU_HIZ_BUILDER hiz_builder;
     RENDER_BUFFER hiz_pyramid_ssbo;
     RENDER_BUFFER hiz_build_ubo;
-    WORLD_HIZ_HISTORY hiz_history[WORLD_MAX_EYES];
+    WORLD_HIZ_HISTORY hiz_history;
     b8 hiz_ready;
     //END Hi-Z depth pyramid occlusion culling state.
 } RENDER_VIEW_WORLD_INTERNAL_DATA;
@@ -148,7 +150,7 @@ static void world_hiz_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
         renderer_renderbuffer_destroy(&data->hiz_build_ubo);
     }
     data->hiz_ready = false;
-    yzero_memory(data->hiz_history, sizeof(data->hiz_history));
+    yzero_memory(&data->hiz_history, sizeof(data->hiz_history));
 }
 
 static void world_cube_stress_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
@@ -510,10 +512,13 @@ static u32 world_commands_upload(RENDER_VIEW_WORLD_INTERNAL_DATA* data, u64 offs
     return count;
 }
 
-// What the packet's matrices see. In XR that is one eye, not the window's camera.
+// What the packet's matrices see. In XR that is what the eyes see together, not the window's camera.
 static void world_packet_planes(const RENDER_VIEW_PACKET* packet, Vector4 out_planes[6]) {
-    Matrice4 view_projection = Matrice4_multiply(packet->view_matrix, packet->projection_matrix);
-    gpu_driven_view_planes(&view_projection, out_planes);
+    Matrice4 view_projections[RENDER_MAX_EYES];
+    for (u32 eye = 0; eye < packet->eyes.count; ++eye) {
+        view_projections[eye] = Matrice4_multiply(packet->eyes.views[eye], packet->eyes.projections[eye]);
+    }
+    gpu_driven_eyes_planes(view_projections, packet->eyes.count, out_planes);
 }
 
 /** @brief A private structure used to sort transparent objects by distance from the camera. */
@@ -704,10 +709,10 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         yzero_memory(&data->hiz_pyramid_ssbo, sizeof(RENDER_BUFFER));
         yzero_memory(&data->hiz_build_ubo, sizeof(RENDER_BUFFER));
         data->hiz_ready = false;
-        yzero_memory(data->hiz_history, sizeof(data->hiz_history));
+        yzero_memory(&data->hiz_history, sizeof(data->hiz_history));
 
         if (data->gpu_cull_ready) {
-            const u64 hiz_total_bytes = (u64)WORLD_HIZ_SLOT_COUNT * (u64)GPU_HIZ_SLOT_FLOATS * sizeof(f32);
+            const u64 hiz_total_bytes = (u64)WORLD_HIZ_SLOT_COUNT * (u64)WORLD_HIZ_SLOT_FLOATS * sizeof(f32);
             const u64 hiz_ubo_bytes = (u64)WORLD_HIZ_SLOT_COUNT * 256u;
             if (gpu_hiz_builder_create(&data->hiz_builder) &&
                 renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, hiz_total_bytes, false, &data->hiz_pyramid_ssbo) &&
@@ -763,7 +768,7 @@ void render_view_world_on_resize(struct RENDER_VIEW* self, u32 width, u32 height
         self->height = height;
         f32 aspect = (f32)self->width / self->height;
         data->projection_matrix = Matrice4_perspective(data->fov, aspect, data->near_clip, data->far_clip);
-        yzero_memory(data->hiz_history, sizeof(data->hiz_history));
+        yzero_memory(&data->hiz_history, sizeof(data->hiz_history));
 
         for (u32 i = 0; i < self->renderpass_count; ++i) {
             self->passes[i].render_area.x = 0;
@@ -786,11 +791,10 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
     out_packet->view = self;
 
     // Set matrices, etc.
-    out_packet->projection_matrix = internal_data->projection_matrix;
-    out_packet->view_matrix = camera_view_get(internal_data->world_camera);
-    out_packet->view_position = camera_position_get(internal_data->world_camera);
-    out_packet->shadow_position = out_packet->view_position;
-    out_packet->shadow_forward = Matrice4_forward(out_packet->view_matrix);
+    Matrice4 view = camera_view_get(internal_data->world_camera);
+    out_packet->shadow_position = camera_position_get(internal_data->world_camera);
+    out_packet->shadow_forward = Matrice4_forward(view);
+    out_packet->eyes = render_eyes_single(internal_data->projection_matrix, view, out_packet->shadow_position);
     out_packet->ambient_color = internal_data->ambient_color;
     out_packet->objects = list;
     if (!list || list->count == 0) {
@@ -833,13 +837,20 @@ void render_view_world_packet_cull(struct RENDER_VIEW_PACKET* packet) {
 
     // Transparent objects are drawn after the others, furthest first.
     // NOTE: This isn't perfect for translucent meshes that intersect, but is enough for our purposes now.
+    // Both XR eyes are drawn at once, so there is one order for them: from the middle.
+    Vector3 view_position = Vector3_zero();
+    for (u32 eye = 0; eye < packet->eyes.count; ++eye) {
+        const Vector4* position = &packet->eyes.positions[eye];
+        view_position = Vector3_add(view_position, (Vector3){{{position->x, position->y, position->z}}});
+    }
+    view_position = Vector3_multiply_scalar(view_position, 1.0f / (f32)packet->eyes.count);
     static GEOMETRY_DISTANCE distances[RENDER_OBJECT_MAX_COUNT];
     u32 count = 0;
     for (u32 i = 0; packet->transparent_indices && i < list->transparent_count && count < RENDER_OBJECT_MAX_COUNT; ++i) {
         const RENDER_OBJECT* object = &list->objects[list->transparent_indices[i]];
         if (gpu_driven_aabb_in_planes(planes, object->center, object->half_extents)) {
             distances[count].index = list->transparent_indices[i];
-            distances[count].distance = Vector3_distance(object->center, packet->view_position);
+            distances[count].distance = Vector3_distance(object->center, view_position);
             count++;
         }
     }
@@ -886,8 +897,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
             ? (Vector3){{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}}
             : (Vector3){{{-0.5f, -1.0f, -0.5f}}};
         shadow_map_compute_cascades(light_dir, packet->shadow_position, packet->shadow_forward, &data->shadow_config, &cascades);
-        // Both XR eyes use the same cascades, so the second one never has to draw any.
-        u32 outdated = shadow_cache_outdated_cascades(&data->shadow_cache, &cascades, packet->eye == 0, gfx.shadow_lag_enabled);
+        u32 outdated = shadow_cache_outdated_cascades(&data->shadow_cache, &cascades, gfx.shadow_lag_enabled);
         for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
             if (outdated & (1u << c)) {
                 shadow_map_cull_planes(&cascades.light_spaces[c], cascade_planes[drawn_cascade_count]);
@@ -902,7 +912,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
 
     Vector4 view_planes[6];
     world_packet_planes(packet, view_planes);
-    const WORLD_HIZ_HISTORY* hiz_history = &data->hiz_history[packet->eye < WORLD_MAX_EYES ? packet->eye : 0];
+    const WORLD_HIZ_HISTORY* hiz_history = &data->hiz_history;
 
     //START Bring the GPU's objects up to date and cull them (outside any active renderpass).
     // GPU time of the culling dispatch counts towards the first pass that uses it.
@@ -932,10 +942,11 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         uniform.pack_commands = world_mdi ? 1u : 0u;
         if (gfx.hiz_occlusion_enabled && data->hiz_ready && hiz_history->valid) {
             uniform.hiz_enabled = 1u;
-            uniform.hiz_slot_offset_floats = hiz_history->last_slot * GPU_HIZ_SLOT_FLOATS;
+            uniform.hiz_slot_offset_floats = hiz_history->last_slot * WORLD_HIZ_SLOT_FLOATS;
             uniform.hiz_width = GPU_HIZ_BASE_WIDTH;
             uniform.hiz_height = GPU_HIZ_BASE_HEIGHT;
-            uniform.prev_view_proj = hiz_history->view_projection;
+            uniform.prev_view_proj = hiz_history->view_projections[0];
+            uniform.prev_view_proj_right = hiz_history->view_projections[1];
         }
         ycopy_memory(uniform.planes, view_planes, sizeof(view_planes));
         if (gpu_cull_shadows) {
@@ -1079,15 +1090,17 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         cube_indirect_offset = (u64)cube_slot * 256u;
 
         GPU_CUBE_CULL_UNIFORM cull_u;
+        yzero_memory(&cull_u, sizeof(cull_u));
         ycopy_memory(cull_u.planes, view_planes, sizeof(view_planes));
         cull_u.cube_count = data->cube_allocated_count;
         cull_u.pad0 = 0;
         cull_u.pad1 = 0;
         cull_u.pad2 = 0;
         if (gfx.hiz_occlusion_enabled && data->hiz_ready && hiz_history->valid) {
-            cull_u.prev_view_proj = hiz_history->view_projection;
+            cull_u.prev_view_proj = hiz_history->view_projections[0];
+            cull_u.prev_view_proj_right = hiz_history->view_projections[1];
             cull_u.hiz_enabled = 1u;
-            cull_u.hiz_slot_offset_floats = hiz_history->last_slot * GPU_HIZ_SLOT_FLOATS;
+            cull_u.hiz_slot_offset_floats = hiz_history->last_slot * WORLD_HIZ_SLOT_FLOATS;
             cull_u.hiz_width = GPU_HIZ_BASE_WIDTH;
             cull_u.hiz_height = GPU_HIZ_BASE_HEIGHT;
         } else {
@@ -1183,10 +1196,8 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         if (world_mdi && world_command_count > 0) {
             RHI_MDI_WORLD_GLOBALS mdi_globals;
             material_system_world_globals_get(
-                &packet->projection_matrix,
-                &packet->view_matrix,
+                &packet->eyes,
                 &packet->ambient_color,
-                &packet->view_position,
                 data->render_mode,
                 &mdi_globals);
             mdi_drawn = renderer_mdi_world_draw(pass, &mdi_globals, &data->commands_buf, commands_offset, world_command_count, gpu_cull ? &data->visibility_buf : 0, visibility_offset);
@@ -1205,7 +1216,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             // Apply globals
             // TODO: Find a generic way to request data such as ambient color (which should be from a scene),
             // and mode (from the renderer)
-            if (!material_system_apply_global(shader_id, frame_number, &packet->projection_matrix, &packet->view_matrix, &packet->ambient_color, &packet->view_position, data->render_mode)) {
+            if (!material_system_apply_global(shader_id, frame_number, &packet->eyes, &packet->ambient_color, data->render_mode)) {
                 renderer_renderpass_end(pass);
                 renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
                 PRINT_ERROR("Failed to use apply globals for material shader. Render frame failed.");
@@ -1250,15 +1261,19 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
             GPU_CUBE_DRAW_UNIFORM cube_draw_u;
             yzero_memory(&cube_draw_u, sizeof(cube_draw_u));
-            cube_draw_u.view_proj = Matrice4_multiply(packet->view_matrix, packet->projection_matrix);
+            cube_draw_u.view_proj = Matrice4_multiply(packet->eyes.views[0], packet->eyes.projections[0]);
             cube_draw_u.light_dir = dir_light ? dir_light->data.direction : (Vector4){{{-0.5f, -1.0f, -0.5f, 0.0f}}};
             cube_draw_u.light_color = dir_light ? dir_light->data.color : (Vector4){{{1.0f, 0.96f, 0.90f, 1.0f}}};
             cube_draw_u.ambient_color = (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
-            cube_draw_u.camera_pos_time = (Vector4){{{packet->view_position.x, packet->view_position.y, packet->view_position.z, 0.0f}}};
+            cube_draw_u.camera_pos_time = packet->eyes.positions[0];
+            if (packet->eyes.count > 1) {
+                cube_draw_u.view_proj_right = Matrice4_multiply(packet->eyes.views[1], packet->eyes.projections[1]);
+                cube_draw_u.camera_pos_right = packet->eyes.positions[1];
+            }
             renderer_instanced_cubes_draw(
                 pass,
                 &cube_draw_u,
-                sizeof(GPU_CUBE_DRAW_UNIFORM),
+                packet->eyes.count > 1 ? sizeof(GPU_CUBE_DRAW_UNIFORM) : GPU_CUBE_DRAW_UNIFORM_ONE_EYE_SIZE,
                 &data->cube_instances_ssbo,
                 &data->cube_visible_indices_ssbo,
                 &data->cube_indirect_buf,
@@ -1279,8 +1294,7 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     }
 
     //START Build Hi-Z depth pyramid from this frame's depth buffer for next frame's occlusion culling.
-    u32 eye = packet->eye < WORLD_MAX_EYES ? packet->eye : 0;
-    WORLD_HIZ_HISTORY* hiz_history = &data->hiz_history[eye];
+    WORLD_HIZ_HISTORY* hiz_history = &data->hiz_history;
     b8 hiz_built = false;
     if (gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled && data->hiz_ready && self->renderpass_count > 0) {
         RENDERPASS* last_pass = &self->passes[self->renderpass_count - 1];
@@ -1293,19 +1307,21 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             }
         }
         if (depth_tex && (depth_tex->flags & TEXTURE_FLAG_DEPTH) != 0 && depth_tex->width > 0 && depth_tex->height > 0) {
-            u32 write_slot = eye * 2u + (hiz_history->last_slot + 1u) % 2u;
+            u32 write_slot = (hiz_history->last_slot + 1u) % WORLD_HIZ_SLOT_COUNT;
             u64 ubo_offset = (u64)write_slot * 256u;
             GPU_HIZ_BUILD_UNIFORM hiz_u;
             hiz_u.src_width = depth_tex->width;
             hiz_u.src_height = depth_tex->height;
-            hiz_u.slot_offset_floats = write_slot * GPU_HIZ_SLOT_FLOATS;
+            hiz_u.slot_offset_floats = write_slot * WORLD_HIZ_SLOT_FLOATS;
             hiz_u.pad0 = 0;
 
             renderer_texture_transition(depth_tex, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
             if (renderer_renderbuffer_load_range(&data->hiz_build_ubo, ubo_offset, sizeof(GPU_HIZ_BUILD_UNIFORM), &hiz_u) &&
-                gpu_hiz_builder_dispatch(&data->hiz_builder, &data->hiz_build_ubo, ubo_offset, 256u, depth_tex, &data->hiz_pyramid_ssbo)) {
+                gpu_hiz_builder_dispatch(&data->hiz_builder, &data->hiz_build_ubo, ubo_offset, 256u, depth_tex, packet->eyes.count, &data->hiz_pyramid_ssbo)) {
                 hiz_history->last_slot = write_slot;
-                hiz_history->view_projection = Matrice4_multiply(packet->view_matrix, packet->projection_matrix);
+                for (u32 eye = 0; eye < packet->eyes.count; ++eye) {
+                    hiz_history->view_projections[eye] = Matrice4_multiply(packet->eyes.views[eye], packet->eyes.projections[eye]);
+                }
                 hiz_built = true;
             }
             renderer_texture_transition(depth_tex, RHI_RESOURCE_STATE_SHADER_READ, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);

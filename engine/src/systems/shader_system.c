@@ -28,7 +28,7 @@ static SHADER_SYSTEM_STATE* state_ptr = 0;
 
 b8 add_attribute(SHADER* shader, const SHADER_ATTRIBUTE_CONFIG* config);
 b8 add_sampler(SHADER* shader, SHADER_UNIFORM_CONFIG* config);
-b8 add_uniform(SHADER* shader, SHADER_UNIFORM_CONFIG* config);
+b8 add_uniform(SHADER* shader, SHADER_UNIFORM_CONFIG* config, u8 eye_count);
 u32 get_shader_id(const char* shader_name);
 u32 new_shader_id(void);
 b8 uniform_add(SHADER* shader, const char* uniform_name, u32 size, E_SHADER_UNIFORM_TYPE type, E_SHADER_SCOPE scope, u32 set_location, b8 is_sampler);
@@ -196,7 +196,7 @@ b8 shader_system_create(RENDERPASS* pass, const SHADER_CONFIG* config, E_RENDERE
         if (shader_uniform_type_is_sampler(config->uniforms[i].type)) {
             add_sampler(out_shader, &config->uniforms[i]);
         } else {
-            add_uniform(out_shader, &config->uniforms[i]);
+            add_uniform(out_shader, &config->uniforms[i], pass->eye_count);
         }
     }
 
@@ -495,11 +495,15 @@ b8 add_sampler(SHADER* shader, SHADER_UNIFORM_CONFIG* config) {
     return true;
 }
 
-b8 add_uniform(SHADER* shader, SHADER_UNIFORM_CONFIG* config) {
+b8 add_uniform(SHADER* shader, SHADER_UNIFORM_CONFIG* config, u8 eye_count) {
     if (!shader_uniform_add_state_valid(shader) || !uniform_name_valid(shader, config->name)) {
         return false;
     }
-    return uniform_add(shader, config->name, config->size, config->type, config->scope, 0, false);
+    u32 size = config->size;
+    if (config->per_eye && eye_count > 1) {
+        size = (u32)get_aligned(size, 16) * eye_count;
+    }
+    return uniform_add(shader, config->name, size, config->type, config->scope, 0, false);
 }
 
 u32 get_shader_id(const char* shader_name) {
@@ -518,6 +522,25 @@ u32 new_shader_id(void) {
         }
     }
     return INVALID_ID;
+}
+
+// As WGSL lays out uniform buffers.
+static u32 uniform_alignment(E_SHADER_UNIFORM_TYPE type) {
+    switch (type) {
+        case SHADER_UNIFORM_TYPE_FLOAT32:
+        case SHADER_UNIFORM_TYPE_INT32:
+        case SHADER_UNIFORM_TYPE_UINT32:
+            return 4;
+        case SHADER_UNIFORM_TYPE_FLOAT32_2:
+            return 8;
+        case SHADER_UNIFORM_TYPE_FLOAT32_3:
+        case SHADER_UNIFORM_TYPE_FLOAT32_4:
+        case SHADER_UNIFORM_TYPE_MATRIX_4:
+        case SHADER_UNIFORM_TYPE_CUSTOM:
+            return 16;
+        default:
+            return 1;
+    }
 }
 
 b8 uniform_add(SHADER* shader, const char* uniform_name, u32 size, E_SHADER_UNIFORM_TYPE type, E_SHADER_SCOPE scope, u32 set_location, b8 is_sampler) {
@@ -544,8 +567,7 @@ b8 uniform_add(SHADER* shader, const char* uniform_name, u32 size, E_SHADER_UNIF
     if (scope != SHADER_SCOPE_LOCAL) {
         entry.set_index = (u32)scope;
 #endif
-        entry.offset = is_sampler ? 0 : is_global ? shader->global_ubo_size
-                                                  : shader->ubo_size;
+        entry.offset = is_sampler ? 0 : (u32)get_aligned(is_global ? shader->global_ubo_size : shader->ubo_size, uniform_alignment(type));
         entry.size = is_sampler ? 0 : size;
     } else {
         // Push a new aligned range (align to 4, as required by Vulkan spec)
@@ -571,13 +593,13 @@ b8 uniform_add(SHADER* shader, const char* uniform_name, u32 size, E_SHADER_UNIF
 
     if (!is_sampler) {
         if (entry.scope == SHADER_SCOPE_GLOBAL) {
-            shader->global_ubo_size += entry.size;
+            shader->global_ubo_size = entry.offset + entry.size;
         } else if (entry.scope == SHADER_SCOPE_INSTANCE) {
-            shader->ubo_size += entry.size;
+            shader->ubo_size = entry.offset + entry.size;
         }
 #ifndef YWEBGPU_USE_PUSH_CONSTANTS
         else if (entry.scope == SHADER_SCOPE_LOCAL && renderer_get_backend_api() == RENDERER_BACKEND_API_WEBGPU) {
-            shader->ubo_size += entry.size;
+            shader->ubo_size = entry.offset + entry.size;
         }
 #endif
     }

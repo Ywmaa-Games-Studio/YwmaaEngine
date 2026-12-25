@@ -23,10 +23,19 @@ struct object_uniform_object {
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
 @group(1) @binding(0) var<uniform> object_ubo: object_uniform_object;
 @group(2) @binding(0) var source_sampler: sampler;
+#ifdef MULTIVIEW
+@group(2) @binding(1) var source_texture: texture_2d_array<f32>;  // One layer per eye.
+#else
 @group(2) @binding(1) var source_texture: texture_2d<f32>;
+#endif
 
-fn sample_hdr(uv: vec2f) -> vec3f {
-    return clamp(textureSample(source_texture, source_sampler, uv).rgb, vec3f(0.0), vec3f(65000.0));
+fn sample_hdr(uv: vec2f, eye: u32) -> vec3f {
+#ifdef MULTIVIEW
+    let color = textureSample(source_texture, source_sampler, uv, eye);
+#else
+    let color = textureSample(source_texture, source_sampler, uv);
+#endif
+    return clamp(color.rgb, vec3f(0.0), vec3f(65000.0));
 }
 
 fn bright_pass_soft(color: vec3f, threshold: f32, knee: f32) -> vec3f {
@@ -47,14 +56,19 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 }
 
 @fragment
+#ifdef MULTIVIEW
+fn fs_main(in: VertexOutput, @builtin(view_index) eye: u32) -> @location(0) vec4f {
+#else
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    let eye = 0u;
+#endif
     let bright_only = object_ubo.pass_params.x < 0.5;
     let step_uv = object_ubo.pass_params.yz;
     var offsets = array<vec2f, 4>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(1.0, 1.0));
 
     var result = vec3f(0.0);
     for (var i = 0; i < 4; i++) {
-        var color = sample_hdr(in.texcoord + offsets[i] * step_uv);
+        var color = sample_hdr(in.texcoord + offsets[i] * step_uv, eye);
         if (bright_only) {
             color = bright_pass_soft(color, global_ubo.bloom_settings.x, global_ubo.bloom_settings.y);
         }

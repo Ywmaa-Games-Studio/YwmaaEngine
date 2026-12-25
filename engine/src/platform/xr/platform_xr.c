@@ -986,7 +986,7 @@ u32 platform_xr_max_quad_layers_get(void) {
     return state_ptr && !state_ptr->quads_refused && state_ptr->max_layers ? state_ptr->max_layers - 1 : 0;
 }
 
-b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height, const PLATFORM_XR_QUAD_LAYER* quads, u32 quad_count) {
+b8 platform_xr_frame_end(XrSwapchain eyes_swapchain, u32 width, u32 height, const PLATFORM_XR_QUAD_LAYER* quads, u32 quad_count) {
     if (!state_ptr || !state_ptr->frame_begun) {
         return true;
     }
@@ -1001,12 +1001,13 @@ b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height, c
     end_info.displayTime = state_ptr->predicted_display_time;
     end_info.environmentBlendMode = state_ptr->blend_mode;
 
-    if (swapchains && state_ptr->eye_count > 0) {
+    if (eyes_swapchain != XR_NULL_HANDLE && state_ptr->eye_count > 0) {
         for (u32 i = 0; i < state_ptr->eye_count; ++i) {
             projection_views[i] = (XrCompositionLayerProjectionView){XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
             projection_views[i].pose = state_ptr->eyes[i].pose;
             projection_views[i].fov = state_ptr->eyes[i].fov;
-            projection_views[i].subImage.swapchain = swapchains[i];
+            projection_views[i].subImage.swapchain = eyes_swapchain;
+            projection_views[i].subImage.imageArrayIndex = i;
             projection_views[i].subImage.imageRect.extent.width = (i32)width;
             projection_views[i].subImage.imageRect.extent.height = (i32)height;
         }
@@ -1096,7 +1097,7 @@ PFN_xrGetInstanceProcAddr platform_xr_get_instance_proc_addr(void) { return 0; }
 b8 platform_xr_session_create(const void* graphics_binding) { return false; }
 void platform_xr_session_destroy(void) {}
 E_PLATFORM_XR_FRAME_RESULT platform_xr_frame_begin(void) { return PLATFORM_XR_FRAME_SKIPPED; }
-b8 platform_xr_frame_end(const XrSwapchain* swapchains, u32 width, u32 height, const PLATFORM_XR_QUAD_LAYER* quads, u32 quad_count) { return true; }
+b8 platform_xr_frame_end(XrSwapchain eyes_swapchain, u32 width, u32 height, const PLATFORM_XR_QUAD_LAYER* quads, u32 quad_count) { return true; }
 u32 platform_xr_max_quad_layers_get(void) { return 0; }
 u32 platform_xr_eye_count(void) { return 0; }
 b8 platform_xr_eye_get(u32 eye, PLATFORM_XR_EYE* out_eye) { return false; }

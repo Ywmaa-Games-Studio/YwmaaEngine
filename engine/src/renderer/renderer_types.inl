@@ -106,6 +106,9 @@ typedef struct RENDER_TARGET_CONFIG {
     RENDER_TARGET_ATTACHMENT_CONFIG* attachments;
 } RENDER_TARGET_CONFIG;
 
+/** @brief RENDER_TARGET_ATTACHMENT.layer: what each eye sees goes to its own layer. */
+#define RENDER_TARGET_LAYER_PER_EYE 0xFFFFFFFFu
+
 typedef struct RENDER_TARGET_ATTACHMENT {
     E_RENDER_TARGET_ATTACHMENT_TYPE type;
     E_RENDER_TARGET_ATTACHMENT_SOURCE source;
@@ -114,7 +117,7 @@ typedef struct RENDER_TARGET_ATTACHMENT {
     b8 present_after;
     b8 is_hdr;
     struct TEXTURE* texture;
-    /** @brief The layer to draw to, for a TEXTURE_TYPE_2D_ARRAY. */
+    /** @brief The layer to draw to, for a TEXTURE_TYPE_2D_ARRAY. In a pass for both XR eyes RENDER_TARGET_LAYER_PER_EYE. */
     u32 layer;
 } RENDER_TARGET_ATTACHMENT;
 
@@ -162,6 +165,11 @@ typedef struct RENDERPASS_CONFIG {
     u8 render_target_count;
     /** @brief The render target configuration. */
     RENDER_TARGET_CONFIG target;
+    /**
+     * @brief Draws a picture for each eye in XR, into textures with a layer for each.
+     * Passes that draw to the window's textures always do.
+     */
+    b8 per_eye;
 } RENDERPASS_CONFIG;
 
 /**
@@ -184,6 +192,8 @@ typedef struct RENDERPASS {
     u8 render_target_count;
     /** @brief An array of render targets used by this renderpass. */
     RENDER_TARGET* targets;
+    /** @brief How many eyes each draw call is for: 1, or 2 for passes in XR that are per eye. Shaders tell them apart by view_index. */
+    u8 eye_count;
 
     /** @brief Internal renderpass data */
     void* internal_data;
@@ -259,15 +269,35 @@ typedef struct RHI_MDI_OBJECT {
     struct TEXTURE_MAP* normal_map;
 } RHI_MDI_OBJECT;
 
+#define RENDER_MAX_EYES 2
+
+/**
+ * @brief What a picture is seen from: the camera, or both eyes in XR, which are drawn at once. Laid out like uniforms
+ * that are per eye (see SHADER_UNIFORM_CONFIG), so the arrays can be set as such.
+ */
+typedef struct RENDER_EYES {
+    Matrice4 projections[RENDER_MAX_EYES];
+    Matrice4 views[RENDER_MAX_EYES];
+    Vector4 positions[RENDER_MAX_EYES];  // w is unused
+    u32 count;
+} RENDER_EYES;
+
+YINLINE RENDER_EYES render_eyes_single(Matrice4 projection, Matrice4 view, Vector3 position) {
+    RENDER_EYES eyes = {0};
+    eyes.projections[0] = projection;
+    eyes.views[0] = view;
+    eyes.positions[0] = (Vector4){{{position.x, position.y, position.z, 0.0f}}};
+    eyes.count = 1;
+    return eyes;
+}
+
 /** @brief Per-frame world globals and lights for a bindless Multi-Draw Indirect pass. */
 typedef struct RHI_MDI_WORLD_GLOBALS {
-    Matrice4 projection;
-    Matrice4 view;
+    RENDER_EYES eyes;
     Matrice4 light_spaces[4];
     Vector4 cascade_splits;
     Vector4 shadow_windows[4];
     Vector4 ambient_color;
-    Vector3 view_position;
     i32 mode;
     Vector4 pbr_params;
     Vector4 dir_light_color;
@@ -634,16 +664,17 @@ typedef struct RENDERER_PLUGIN {
     TEXTURE* (*depth_attachment_get)(struct RENDERER_PLUGIN* plugin, u8 index);
 
     /**
-     * @brief Records a copy of the finished picture of a window (or XR eye) attachment into a buffer, to be read after
+     * @brief Records a copy of the finished picture of a window attachment (or an eye of it in XR) into a buffer, to be read after
      * the frame is submitted. Only works if engine_pictures_get() returned a folder when the swapchain was created.
      *
      * @param plugin A pointer to the renderer plugin interface.
      * @param index The index of the attachment.
+     * @param eye The XR eye, whose layer is copied. 0 for a window.
      * @param buffer Of type RENDERBUFFER_TYPE_READ. Rows are renderer_picture_row_size() bytes long.
      * @param out_is_bgra Whether blue comes first in a pixel.
      * @return True if the copy was recorded.
      */
-    b8 (*window_picture_copy)(struct RENDERER_PLUGIN* plugin, u8 index, struct RENDER_BUFFER* buffer, b8* out_is_bgra);
+    b8 (*window_picture_copy)(struct RENDERER_PLUGIN* plugin, u8 index, u8 eye, struct RENDER_BUFFER* buffer, b8* out_is_bgra);
 
     /**
      * @brief Returns the current window attachment index.
@@ -660,21 +691,13 @@ typedef struct RENDERER_PLUGIN {
     u8 (*window_attachment_count_get)(struct RENDERER_PLUGIN* plugin);
 
     /**
-     * @brief Returns the number of XR eyes to render this frame, or 0 when not rendering in XR.
+     * @brief Returns the number of XR eyes to render this frame, or 0 when not rendering in XR. They are drawn at once,
+     * into the layers of the window attachments.
      * Optional, only for plugins supporting XR. Valid after frame_begin.
      *
      * @param plugin A pointer to the renderer plugin interface.
      */
     u8 (*xr_eye_count_get)(struct RENDERER_PLUGIN* plugin);
-
-    /**
-     * @brief Makes the following rendering target the given XR eye. Optional.
-     *
-     * @param plugin A pointer to the renderer plugin interface.
-     * @param eye The eye index, less than xr_eye_count_get().
-     * @return The window attachment index of the eye's image.
-     */
-    u8 (*xr_eye_begin)(struct RENDERER_PLUGIN* plugin, u8 eye);
 
     /**
      * @brief Obtains the size of the XR eye images, which views render at in XR. Optional.
@@ -1048,12 +1071,8 @@ typedef struct RENDER_VIEW {
 typedef struct RENDER_VIEW_PACKET {
     /** @brief A constant pointer to the view this packet is associated with. */
     const RENDER_VIEW* view;
-    /** @brief The current view matrix. */
-    Matrice4 view_matrix;
-    /** @brief The current projection matrix. */
-    Matrice4 projection_matrix;
-    /** @brief The current view position, if applicable. In XR the eye's, not the camera's. */
-    Vector3 view_position;
+    /** @brief The current matrices and positions, of both eyes in XR. */
+    RENDER_EYES eyes;
     /** @brief The current scene ambient color, if applicable. */
     Vector4 ambient_color;
     /** @brief The number of geometries to be drawn. */
@@ -1062,9 +1081,7 @@ typedef struct RENDER_VIEW_PACKET {
     GEOMETRY_RENDER_DATA* geometries;
     /** @brief World views only: all objects of the scene. They all cast shadows. */
     const struct RENDER_OBJECT_LIST* objects;
-    /** @brief World views only: which XR eye the matrices are for. 0 outside XR. */
-    u8 eye;
-    /** @brief World views only: where the shadow cascades are and extend to. The same for both XR eyes, so they share the shadows. */
+    /** @brief World views only: where the shadow cascades are and extend to. Both XR eyes share the shadows, so this is the first one's. */
     Vector3 shadow_position;
     Vector3 shadow_forward;
     /** @brief World views only: the opaque objects to draw, or 0 if the GPU decides that. */

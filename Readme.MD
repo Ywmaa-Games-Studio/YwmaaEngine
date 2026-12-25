@@ -165,7 +165,6 @@ To try it without a headset, Monado has a simulated one: ```SIMULATED_ENABLE=1 m
  - Colors look lighter than on desktop: the engine doesn't render in linear color space yet, while headsets expect sRGB eye images.
  - The 2D UI (debug text) is drawn in each eye like a HUD, and mouse picking is disabled in VR.
  - The desktop window stays black while rendering in VR (no mirror view yet).
- - Each eye is rendered separately (no multiview yet).
 
 # Contributing Guide
 

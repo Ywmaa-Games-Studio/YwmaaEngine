@@ -14,11 +14,18 @@ struct global_uniform_object {
     params: vec4f,
 };
 
+#ifdef MULTIVIEW
+// One layer per eye.
+alias picture = texture_2d_array<f32>;
+#else
+alias picture = texture_2d<f32>;
+#endif
+
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
 @group(1) @binding(0) var hdr_sampler: sampler;
-@group(1) @binding(1) var hdr_texture: texture_2d<f32>;
+@group(1) @binding(1) var hdr_texture: picture;
 @group(1) @binding(2) var bloom_sampler: sampler;
-@group(1) @binding(3) var bloom_texture: texture_2d<f32>;
+@group(1) @binding(3) var bloom_texture: picture;
 
 fn tonemap_aces(x: vec3f) -> vec3f {
     let a = 2.51;
@@ -51,9 +58,17 @@ fn target_color(color: vec4f) -> vec4f {
 #endif
 
 @fragment
+#ifdef MULTIVIEW
+fn fs_main(in: VertexOutput, @builtin(view_index) eye: u32) -> @location(0) vec4f {
+    let hdr_color = textureSample(hdr_texture, hdr_sampler, in.texcoord, eye);
+    let bloom_color = textureSample(bloom_texture, bloom_sampler, in.texcoord, eye);
+#else
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-    var hdr = clamp(textureSample(hdr_texture, hdr_sampler, in.texcoord).rgb, vec3f(0.0), vec3f(65000.0));
-    let bloom = clamp(textureSample(bloom_texture, bloom_sampler, in.texcoord).rgb, vec3f(0.0), vec3f(65000.0));
+    let hdr_color = textureSample(hdr_texture, hdr_sampler, in.texcoord);
+    let bloom_color = textureSample(bloom_texture, bloom_sampler, in.texcoord);
+#endif
+    var hdr = clamp(hdr_color.rgb, vec3f(0.0), vec3f(65000.0));
+    let bloom = clamp(bloom_color.rgb, vec3f(0.0), vec3f(65000.0));
     hdr += bloom * global_ubo.params.w;
     let exposure = global_ubo.params.x;
     let gamma = global_ubo.params.y;

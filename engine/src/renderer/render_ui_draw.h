@@ -29,9 +29,9 @@ void ui_drawer_create(const UI_DRAWER_CONFIG* config, UI_DRAWER* out_drawer);
 void ui_drawer_destroy(UI_DRAWER* drawer);
 // Makes what is needed to draw this format, if it wasn't yet. Not during a renderpass.
 b8 ui_drawer_prepare(UI_DRAWER* drawer, E_UI_VERTEX_FORMAT format);
-// Before drawing something in a frame. The same number again, such as for the second eye, means the same frame.
+// Before drawing something in a frame. The same number again means the same frame.
 void ui_drawer_frame_begin(UI_DRAWER* drawer, u64 frame);
-// Draws the same as before into the same place, such as for the second eye.
+// Draws the same as before into the same place.
 void ui_drawer_rewind(UI_DRAWER* drawer);
 b8 ui_drawer_has_room(const UI_DRAWER* drawer, const UI_DRAW_DATA* data);
 // After each renderpass_begin.

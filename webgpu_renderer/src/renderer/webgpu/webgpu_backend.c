@@ -2028,8 +2028,9 @@ TEXTURE* webgpu_renderer_window_attachment_get(RENDERER_PLUGIN* plugin, u8 index
     // we only have one attachment.
     return context->render_texture;
 }
-b8 webgpu_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, struct RENDER_BUFFER* buffer, b8* out_is_bgra) {
+b8 webgpu_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, u8 eye, struct RENDER_BUFFER* buffer, b8* out_is_bgra) {
     (void)index;
+    (void)eye;
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     WGPUTexture texture = context->current_surface_texture.texture;
     if (!context->can_copy_pictures || !texture) {

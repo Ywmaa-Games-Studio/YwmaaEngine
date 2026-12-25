@@ -209,10 +209,11 @@ static b8 shader_loader_load(struct RESOURCE_LOADER* self, const char* name, voi
             // Parse uniform.
             char** fields = darray_create(char*);
             u32 field_count = string_split(trimmed_value, ',', &fields, true, true);
-            if (field_count != 3) {
-                PRINT_ERROR("shader_loader_load: Invalid file layout. Uniform fields must be 'type,scope,name'. Skipping.");
+            b8 per_eye = field_count == 4 && strings_equali(fields[3], "per_eye");
+            if (field_count != 3 && !per_eye) {
+                PRINT_ERROR("shader_loader_load: Invalid file layout. Uniform fields must be 'type,scope,name' or 'type,scope,name,per_eye'. Skipping.");
             } else {
-                SHADER_UNIFORM_CONFIG uniform;
+                SHADER_UNIFORM_CONFIG uniform = {.per_eye = per_eye};
                 // Parse field type
                 if (strings_equali(fields[0], "f32")) {
                     uniform.type = SHADER_UNIFORM_TYPE_FLOAT32;

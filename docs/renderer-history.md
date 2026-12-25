@@ -691,3 +691,33 @@ Phone (Mali-G610, Vulkan, 600 frames, `--es ui none`): 23.5 and 22.7 ms before, 
 
 **Picture tests:** the pictures of VR were saved anew. A build with the old colors fails 12 of 486 checks. The desktop pictures didn't change.
 
+### VR: both eyes at once (multiview)
+
+Every draw was recorded twice, once per eye. Now sky, world, bloom, tonemapping and UI are drawn once into images with two layers, through Vulkan multiview. The bundled `naga` translates WGSL's `view_index` without changes.
+
+- **Images:** OpenXR gives one swapchain with two layers instead of two swapchains. The HDR, depth and bloom images also have two layers.
+- **Uniforms:** a field marked `per_eye` in the `.shadercfg` is an array of two in VR. The desktop, phones and WebGPU get the same shaders and sizes as before.
+- **Culling runs once.** On the CPU and for GPU culling, both eyes share one set of planes that keeps everything one of them sees. For eyes that look in the same direction it is exact. For eyes turned outwards it is up to 1.45 times as wide as needed, but nothing is ever missed.
+- **Hi-Z** has one depth pyramid per eye. An object is hidden only if it is hidden for both.
+- **GPU times** come from one set of timestamps per frame, which covers both eyes.
+
+Quest 3S, both eyes, 1,800 frames, `--es ui none`, lying on a table, CPU culling, old and new builds from the same commit in turn, two runs each. GPU world times are from the last frame, so they vary more than p50:
+
+| Test | Frame p50 before (ms) | Now (ms) | GPU world before / now (ms) |
+| --- | ---: | ---: | ---: |
+| Sponza, multi-draw | 19.6, 19.7 | 19.0, 19.1 | 17.8, 17.3 / 16.8, 16.4 |
+| Sponza, single draws | 18.6, 18.7 | 17.9, 17.9 | 17.1, 17.1 / 16.2, 15.7 |
+| One moving object, multi-draw | 22.6, 22.3 | 21.6, 21.6 | 18.2, 17.8 / 17.1, 17.4 |
+| One moving object, single draws | 21.1, 21.1 | 20.4, 20.4 | 16.4, 16.3 / 15.9, 15.8 |
+| 100 characters, multi-draw | 13.8, 13.8 | 13.8, 13.8 | 9.2, 9.5 / 8.2, 8.6 |
+| 100 characters, single draws | 13.9, 13.8 | 13.9, 13.8 | 8.8, 8.8 / 8.6, 8.5 |
+
+- **It saves 3 to 4% of the frame.** The Quest is limited by its pixel shader, and multiview doesn't save pixels. It saves vertices, draws (Sponza: 91 instead of 179 single draws) and passes (4 instead of 8).
+- **CPU:** recording the views took 0.3–0.6 instead of 0.6–0.8 ms in Sponza, and 1.0 instead of 1.1–1.4 ms with single draws and a moving object. The rest of the CPU time is waiting for the GPU.
+- **100 characters** already run at the headset's 72 FPS, so only GPU times can show a difference there.
+- **The numbers before are lower than in the last table** (19.6 instead of about 21 ms). The headset was put down again, so it looked elsewhere. Only compare runs of the same table.
+- **Single draws** are still about 1.1 ms faster than multi-draw.
+
+**The beam that was missing in the right eye.** At first the shader turned a controller's beam towards each eye. On an RTX 3070 it then vanished for the right eye, only without Hi-Z. The shader got a length near 0 where the CPU got 0.379 from the same values, so it is probably the driver, but that isn't proven. Now the CPU turns the beam to the middle between the eyes, which looks the same (at most 4 of 255 levels different).
+
+**Picture tests:** neither the desktop's nor the VR pictures changed. Builds that use the first eye's view, or the first layer, for both eyes fail in `vr/inside-*_right`.

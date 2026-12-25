@@ -1,0 +1,194 @@
+# Scripting & Modding Roadmap
+
+How YwmaaEngine lets developers and modders write game logic — combining **zero-overhead hot-reloadable C/Zig `game_lib`** with a pluggable **`SCRIPT_BACKEND` plugin ABI** supporting **sandboxed WebAssembly (WAMR / browser WebAssembly)**, optional **YScript** (revived from the `y_script` branch), and **Visual Scripting** authored on `ui_graph.c`, plus capability-sandboxed **`.ypak` mod loading**.
+
+For first-party **YScript** and **Visual Scripting**, there is **one language and one source file (`.yscript`)**: Visual Scripting on `ui_graph.c` is a **live bi-directional graph view** over the `.yscript` AST (editing nodes rewrites `.yscript` live, and editing `.yscript` text updates the graph live). Scripts run **interpreted by default** for zero-compile-wait hot reload in development, and **on export** (when a `zig` compiler is detected and not disabled in config) the `.yscript` AST lowers through typed **`YSCRIPT_IR`** and transpiles straight into **C99 or Zig** compiled natively into the shipped binary.
+
+**After each finished step:** update this file (remove the finished step, record results in `docs/scripting-history.md`), update [Features.MD](Features.MD), commit, and note whether the next step fits in the same session.
+
+## Architecture
+
+```text
+YWORLD Archetype ECS + YPROPERTY_DESC Reflection
+  ├── Script component (backend_id, script ASSET_ID, instance_handle, reflected property overrides)
+  ├── Shared engine host API (stable C ABI generated/exported from YPROPERTY_DESC + engine commands)
+  └── Events & deterministic tick hooks (on_create, on_fixed_update, on_update, on_event, on_destroy)
+        ▼
+Pluggable SCRIPT_BACKEND Plugin ABI (each backend independently opt-outable!)
+  ├── Native C / Zig game_lib   (primary, zero overhead, live hot-reload .so/.dll)
+  ├── WebAssembly (-Dscript-wasm)
+  │     ├── Native/Android/Quest/MCU: WAMR (Apache-2.0, tiny C interpreter/AOT, zero heavy deps)
+  │     └── Web: browser native WebAssembly.instantiate (zero extra runtime bytes!)
+  └── YScript + Visual Graph (-Dscript-yscript / -Dscript-graph)
+        Visual Graph (ui_graph.c)  ⇄  canonical .yscript source / AST  (live bi-directional!)
+              │
+              └── Shared typed YSCRIPT_IR
+                    ├── Dev / default: interpreted / bytecode VM (instant Godot-style hot reload & live debug)
+                    └── Export (if `zig` detected & enabled): auto-transpile to C99 or Zig → native binary
+                        (optionally strips interpreter; falls back cleanly to interpreted if disabled/absent)
+        ▼
+Capability-Based Mod Sandbox & Packaging
+  ├── mod.yproj (ytext manifest: ID, version, deps, requested capabilities, entry script/assets)
+  ├── Layered .ypak VFS mount (higher-priority mod overrides base assets by ASSET_ID)
+  └── Hard limits: per-mod YHEAP memory cap · fuel/instruction budget · read-only VFS · net/fs/audio gates
+```
+
+## Constraints
+
+- **Per-backend opt-out:** Every scripting backend compiles out cleanly (`-Dscript-wasm=false`, `-Dscript-yscript=false`, `-Dscript-graph=false`). Games shipping pure C/Zig `game_lib` pay zero runtime cost; `YPLATFORM_NONE` builds only what is explicitly enabled.
+- **Zero C/ABI fragility across plugins & WASM:** The host API is a small versioned pure-C/WASM ABI (`YSCRIPT_API_VERSION`) driven by generational handles (`ENTITY_HANDLE`, `ASSET_ID`) and `YPROPERTY_DESC` — never raw internal engine pointers.
+- **Deterministic & rollback-safe:** Script instance state exposes `snapshot_save`/`snapshot_restore` hooks (so GGPO rollback and RTS lockstep work cleanly for deterministic WASM/visual scripts) and never bypasses `YWORLD` command buffers during iteration.
+- **Safe untrusted mods:** Third-party mods cannot read/write arbitrary disk paths, exhaust RAM, infinite-loop the main thread, or open network sockets without explicit user-approved capabilities.
+- **Hot-reload without losing scene state:** Reloading `game_lib`, a `.wasm` mod, or a `.yscript` (text or visually edited) snapshots reflected properties via `YPROPERTY_DESC`, swaps the module, and restores field values cleanly.
+
+## How it works now
+
+| Part | What it does |
+|---|---|
+| `testbed_lib` hot-reload | Proven live shared-library reload loop on desktop |
+| `y_script` branch (`fc8b047`, `engine/plugins/yscript/`) | Early plugin-based typed interpreter prototype (`.yscript` syntax with `var x : int`, `func add(a: int, b: int) -> int`, built-in `Vector2/3/4` & `Array`, 1,257-line interpreter) |
+| [roadmap-scenes.md](roadmap-scenes.md) | Reserving the `Script` component slot + `SCRIPT_BACKEND` plugin vtable and `YPROPERTY_DESC` reflection |
+| [roadmap-assets.md](roadmap-assets.md) | Package-scoped VFS mounts (`res://`, plugin/mod `.ypak` overlays) and `ASSET_ID` |
+| [ui_graph.c](../ywmaa_ui/src/ui/ui_graph.c) | Existing Blender-style node graph canvas ready for Visual Scripting |
+
+## Core Design
+
+### Unified `SCRIPT_BACKEND` Plugin ABI
+
+Every scripting backend implements one compact C vtable registered with the engine:
+- `load_module` / `unload_module` / `reload_module` (hot-reload support)
+- `create_instance` / `destroy_instance` (bound to an `ENTITY_HANDLE` inside a `YWORLD`)
+- `call_lifecycle` (`on_create`, `on_fixed_update`, `on_update`, `on_event`, `on_destroy`)
+- `reflect_properties` (returns `YPROPERTY_DESC` metadata so the Editor Inspector edits C, Zig, Rust/WASM, YScript, and Visual Graph properties identically!)
+- `snapshot_save` / `snapshot_restore` (optional, for savegames, undo, and GGPO rollback)
+
+### Host API & Language Bindings (Generated from One Schema)
+
+Rather than hand-maintaining separate bindings per language, expose a flat versioned C host API (`yhost_*`) using integer handles (`ENTITY_HANDLE`, `ASSET_ID`, `YNAME`) covering: `YWORLD` entity/component get/set, `input_action` polling, `YPHYSICS_WORLD` raycasts/forces, `YAUDIO` play/param, `YNAV` path requests, event emit/subscribe, logging, and timer/math helpers. From that single schema, generate thin idiomatic bindings for **C**, **Zig**, **Rust** (`wasm32`), **AssemblyScript**, and **YScript**.
+
+### WebAssembly Sandbox (WAMR on Native, Native WebAssembly on Web)
+
+- **Native / Android / Quest / MCU:** **WAMR** (Apache-2.0, tiny C footprint, zero heavy deps) supporting fast interpreter mode (great for dev/Quest/MCU/iOS where JIT is restricted) and optional AOT compilation for near-native speed on desktop/servers.
+- **Web:** delegates straight to the browser's built-in `WebAssembly` API through a thin JS bridge (zero extra WASM runtime weight!).
+- **Strict resource isolation:**
+  - Per-mod memory cap backed by a dedicated `YHEAP` / linear-memory page limit.
+  - Instruction/fuel budget per tick (aborts runaway infinite loops cleanly without freezing the frame).
+  - Deterministic floating-point/no-thread options for lockstep/rollback compatibility.
+
+### Capability-Based Modding (`mod.yproj` & `.ypak` Overlays)
+
+A mod is simply a small directory or `.ypak` archive containing `mod.yproj` (`ytext` manifest):
+
+```ini
+!version = 1
+id = "b81f3a2c-4d5e-4f6a-8b9c-0d1e2f3a4b5c"
+name = "AwesomeMod"
+version = "1.0.0"
+
+[capabilities]
+assets_override = true
+audio_play = true
+fs_user_read = false
+fs_user_write = false
+net_http = false
+
+[limits]
+memory_mib = 32
+tick_fuel = 500000
+```
+
+- **Priority-stacked VFS:** mods mount above the base game `.ypak` (`mod://` / `res://` overrides by `ASSET_ID`), so asset-only mods (textures, models, `.y_material`, `.y_audio_graph`) work with zero code!
+- **Explicit capability gates:** every host API call checks the mod's granted capability bitmask; denied calls fail cleanly with a logged warning.
+
+### Shared Typed IR (`YSCRIPT_IR`), Bi-Directional `.yscript` & Auto-Transpile on Export
+
+Instead of maintaining two diverging scripting formats (the trap Godot 3's VisualScript fell into), **Visual Scripting and YScript are two live views of the exact same `.yscript` source file**:
+
+- **Live bi-directional round-trip:**
+  - Dragging, wiring, or tweaking a node in `ui_graph.c` immediately emits canonical formatted `.yscript` text.
+  - Editing `.yscript` text (in the Editor or an external IDE) immediately rebuilds and updates the visual graph.
+  - **Lossless fallback:** any hand-written `.yscript` construct without a dedicated visual node renders cleanly as an inline **`Code` / `Expression` node**, so switching between text and visual mode never drops or corrupts user code.
+  - **Clean Git diffs:** `.yscript` stays pure, canonical, readable text code — optional node canvas positions `(x, y)` live either in compact deterministic `# @layout` metadata (or auto-layout cleanly when hand-written code adds statements).
+- **Fast prototyping (default):** During development — or whenever AOT is disabled or no `zig` compiler is found — `.yscript` → `YSCRIPT_IR` runs directly in the interpreter / flat bytecode VM for instant Godot-style edits, live breakpoints, and zero-compile hot reload.
+- **Max native performance (on export):** When exporting a game, the exporter probes for `zig` (`PATH`, engine toolchain, or gitignored `.ywmaa/local.cfg`). If found and enabled, it emits clean **C99 or Zig** source from `YSCRIPT_IR`, compiles those scripts straight into the shipped binary behind `SCRIPT_BACKEND`, and can even strip the interpreter completely.
+- **Identical semantics:** Because both views share the same `.yscript` AST and `YSCRIPT_IR`, CI runs every test **both interpreted and transpiled to C/Zig** and asserts identical results (preserving determinism for rollback/lockstep).
+- **Clean split with mods:** AOT C/Zig compilation targets **first-party game scripts** (Desktop, Android, Quest VR, WebAssembly, and MCUs); **WebAssembly (`.wasm`)** remains the sandboxed runtime path for **third-party untrusted mods** loaded after export.
+
+Configured per project in `project.yproj` (or overridden per export preset):
+
+```ini
+[scripting]
+aot_on_export = "auto"   # "auto" (compile if zig found) | "c" | "zig" | "off" (keep interpreted)
+strip_interpreter_when_aot = true
+```
+
+### Optional YScript (`-Dscript-yscript`) & Visual View (`-Dscript-graph`)
+
+- **YScript:** ports the existing `engine/plugins/yscript/` prototype from the `y_script` branch onto `SCRIPT_BACKEND` with a clean lossless AST, canonical formatter, and lowering to `YSCRIPT_IR` — compiling out completely when disabled.
+- **Visual View (`ui_graph.c`):** live bi-directional graph editor over `.yscript` (never a separate logic file) with color-coded flow vs. data sockets, inline `Code`/`Expression` nodes for arbitrary syntax, live wire execution highlighting, breakpoints, and `yundo` integration. Can be compiled out independently (`-Dscript-graph=false`) for non-editor / runtime builds.
+
+## Steps
+
+Each step fits roughly one session.
+
+### 1. `SCRIPT_BACKEND` ABI, `Script` Component & Host API (`yhost_*`)
+- **Scope:** Define `SCRIPT_BACKEND`, `YSCRIPT_API_VERSION`, `YSCRIPT_CAPABILITIES`, the `Script` component in `YWORLD`, the versioned pure-C host API (`yhost_*`) using generational handles, and live hot-reload snapshot/restore via `YPROPERTY_DESC`.
+- **Files:** `engine/src/scripting/{yscript_backend,yhost_api,script_components}.{h,c}`, tests in `test/src/scripting/`.
+- **Watch out:** Keep `yhost_*` 100% handle-based (never leak raw `YWORLD` or component pointers across the sandbox boundary); validate handles on every call.
+- **Done when:** A mock test backend attaches scripts to entities, exposes reflected properties to `yreflect`, hot-reloads preserving field values, and fails stale handles safely.
+
+### 2. Native C / Zig `game_lib` Backend Formalization
+- **Scope:** Formalize the existing hot-reloadable `game_lib` workflow behind `SCRIPT_BACKEND` with API version checks, clean unregister-before-unload, reflected custom component discovery for the Editor, and zero-overhead direct tick scheduling.
+- **Files:** `engine/src/scripting/script_native.{h,c}`, updates to `editor_lib/src/editor_game_lib.c` and `testbed_lib`.
+- **Watch out:** Ensure static/global data leaks or lingering event listeners are rejected or cleaned up cleanly on reload.
+- **Done when:** Hot-reloading `testbed_lib` / sample `game_lib` runs cleanly through `SCRIPT_BACKEND` with version mismatch protection and zero leaks under `YMEMORY_DEBUG=1`.
+
+### 3. WebAssembly Backend (`-Dscript-wasm`, WAMR + Browser Bridge)
+- **Scope:** Vendor **WAMR** (Apache-2.0) behind `-Dscript-wasm=true|false`, route its allocator through `ymemory`/`YHEAP`, enforce per-instance memory caps + instruction fuel budgets, expose `yhost_*` imports, and add the thin browser `WebAssembly` JS bridge for Web builds. Ship tiny sample scripts in **C**, **Zig**, and **Rust** compiled to `wasm32`.
+- **Files:** `script_wasm/`, `web/script_wasm.js`, `samples/wasm_scripts/`, `build.zig`, tests in `test/src/scripting/`.
+- **Watch out:** Verify infinite-loop fuel abort, out-of-memory trapping, and out-of-bounds handle calls return clean errors without crashing or leaking host memory.
+- **Done when:** The same compiled `.wasm` gameplay script runs identically on Linux, Android (build-verified), and Web, reflects exported properties, hot-reloads live, and traps cleanly on runaway loops or OOM.
+
+### 4. Capability-Based Mod Loader (`mod.yproj` & `.ypak` Overlays)
+- **Scope:** Implement `mod.yproj` (`ytext`) parsing, dependency/load-order resolution (topological sort + cycle detection), priority-stacked `.ypak` VFS overlays overriding base assets by `ASSET_ID`, capability bitmask enforcement in `yhost_*`, and safe per-mod unload.
+- **Files:** `engine/src/scripting/ymod_loader.{h,c}`, `test/src/scripting/mod_tests.c`.
+- **Watch out:** Enforce read-only VFS sandboxing (no `..` escapes, no host filesystem paths) and never grant dangerous capabilities (`net_http`, `fs_user_write`) silently.
+- **Done when:** Loading two sample mods (one asset-only `.ypak` override, one `.wasm` code mod) works cleanly, denied capabilities log cleanly and fail safely, and unloading restores base assets.
+
+### 5. Optional YScript Plugin (`-Dscript-yscript`, from `y_script` Branch)
+- **Scope:** Port `engine/plugins/yscript/` from the `y_script` branch (`fc8b047`) onto `main`'s `ymemory`/`ALLOCATOR`/`ytext` conventions. Add a clean lossless **`.yscript` AST** (preserving comments/layout hints) and canonical formatter (needed for bi-directional visual round-tripping), lower it to typed `YSCRIPT_IR` (interpreted by default for instant Godot-style hot reload), and wrap it behind `SCRIPT_BACKEND`. Expose script-declared `var` fields as `YPROPERTY_DESC` properties for Inspector editing and hot-reload.
+- **Files:** `engine/src/scripting/yscript_ir.{h,c}`, `script_yscript/`, `build.zig`, tests in `test/src/scripting/`.
+- **Watch out:** Keep `script_yscript` strictly behind `-Dscript-yscript=true|false` (off by default or opt-outable) so default builds stay lean until YScript matures.
+- **Done when:** Sample `.yscript` parses losslessly, formats canonically (zero diff on second format pass), lowers to `YSCRIPT_IR`, moves an entity on `on_update`, exposes reflected variables, hot-reloads instantly, and `-Dscript-yscript=false` compiles zero YScript symbols.
+
+### 6. Live Bi-Directional Visual Scripting (`-Dscript-graph`, `ui_graph.c` ⇄ `.yscript`)
+- **Scope:** Build the Editor Visual Script panel on existing `ui_graph.c` as a **live bi-directional view over `.yscript`** (not a separate file format): graph edits emit canonical `.yscript` text live, and text edits rebuild/diff the graph live. Represent any hand-written syntax without a dedicated node as a lossless **`Code` / `Expression` fallback node**. Store optional canvas positions in compact deterministic `# @layout` metadata (with auto-layout for new hand-written statements), add color-coded flow vs. data sockets, live execution highlighting, and `yundo` integration.
+- **Files:** `engine/src/scripting/yscript_graph_bridge.{h,c}`, `editor_lib/src/panel_script_graph.{h,c}`, round-trip tests in `test/src/scripting/`.
+- **Watch out:** Never lose comments, unknown expressions, or formatting when toggling between graph and text views; guard loop/flow execution in the VM against infinite loops.
+- **Done when:** Visually wiring `OnUpdate` / `OnTriggerEnter` generates clean readable `.yscript` live, hand-editing that `.yscript` updates the graph cleanly (preserving unknown code in `Code` nodes), and `text → graph → text` round-trips identically.
+
+### 7. `YSCRIPT_IR` → C / Zig Auto-Transpiler & Export Compiler Detection
+- **Scope:** Add `zig` compiler auto-detection (`PATH`, engine toolchain, or gitignored `.ywmaa/local.cfg`) and the `project.yproj` `[scripting]` config (`aot_on_export = "auto" | "c" | "zig" | "off"`, `strip_interpreter_when_aot`). Implement `YSCRIPT_IR` emitters producing clean **C99** or **Zig** source for `.yscript` (covering both visually authored and text-authored scripts through the same pipeline), register compiled functions directly behind `SCRIPT_BACKEND` with zero interpreter overhead, and support stripping the interpreter when all first-party scripts are AOT-compiled.
+- **Files:** `tools/script_transpiler/`, `engine/src/scripting/yscript_ir.{h,c}`, `editor_lib/src/panel_export.c`, `build.zig`, dual-execution tests.
+- **Watch out:** Keep generated C99/Zig deterministic (sorted symbols, clean `#line` / source-map comments for crash diagnostics) and fall back cleanly with a clear log line when `zig` is absent or `aot_on_export = "off"`.
+- **Done when:** Dual-execution CI tests run sample `.yscript` modules (both text-written and graph-authored) interpreted and transpiled to C99 and Zig with identical outputs (including determinism checks), and export builds strip the interpreter cleanly when enabled.
+
+### 8. Modding SDK, Bindings Generator & Editor Mod Manager
+- **Scope:** Auto-generate C, Zig, and Rust (`wasm32`) host bindings + doc stubs from the single `yhost_*` schema, add a simple `zig build mod` packaging command, and add an Editor Mod Manager panel showing installed mods, load order, requested capabilities, memory/fuel usage, and enable/disable toggles.
+- **Files:** `tools/gen_script_bindings/`, `editor_lib/src/panel_mods.{h,c}`, docs.
+- **Done when:** Running one command generates valid bindings and compiles a working external `.wasm` mod packed into a `.ypak`, loaded and managed from the Editor UI.
+
+## Later / Backlog (Post-v1)
+
+- **WASM AOT compilation pipeline:** pre-compile `.wasm` mods to native AOT modules on desktop/servers for near-native speed.
+- **Remote mod browser / Workshop integration:** download/verify signed `.ypak` mods over `net_http` ([roadmap-networking.md](roadmap-networking.md)).
+- **Code-signed mods & deterministic verification:** verify signatures and deterministic WASM hashes before allowing mods into multiplayer lockstep/rollback lobbies.
+- **YScript bytecode VM / compiler upgrade:** upgrade the tree-walking interpreter from `y_script` to a fast bytecode VM if projects adopt it heavily.
+
+## Decisions
+
+- **Pluggable `SCRIPT_BACKEND` with 4 opt-outable backends** (owner, 2026-12-25): C/Zig `game_lib` (primary), WebAssembly sandbox, optional YScript (`y_script` branch), and Visual Scripting (`ui_graph.c`) — each independently toggleable.
+- **WAMR for WebAssembly** (owner, 2026-12-25): Apache-2.0 tiny C runtime behind `-Dscript-wasm=true|false` on native/Android/Quest/MCU; browser native `WebAssembly` API on Web.
+- **Bi-directional Visual Scripting ⇄ `.yscript`** (owner, 2026-12-25): Visual Scripting on `ui_graph.c` is a live bi-directional graph view over canonical `.yscript` source/AST (zero drifting parallel logic format, lossless `Code`/`Expression` fallback nodes, `# @layout` metadata or auto-layout).
+- **Interpreted by default + auto-transpile to C/Zig on export** (owner, 2026-12-25): `.yscript` (text or visually authored) lowers to typed `YSCRIPT_IR`, runs interpreted for instant Godot-style hot reload during dev, and automatically transpiles to native C99 or Zig on export when a `zig` compiler is detected (configurable via `aot_on_export = "auto"|"c"|"zig"|"off"` and optional interpreter stripping).
+- **Capability-based mod sandbox in v1** (owner, 2026-12-25): `mod.yproj` manifest, priority-stacked `.ypak` overlays, per-mod `YHEAP` memory cap, instruction fuel budget, read-only VFS, and explicit permission gates.

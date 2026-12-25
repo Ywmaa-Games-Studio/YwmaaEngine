@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md) and [navigation](roadmap-navigation.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md) and [scripting](roadmap-scripting.md) have. The UI system has its own documents too.
 
 **Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
 
@@ -64,6 +64,8 @@ Planned in [roadmap-editor.md](roadmap-editor.md) (Godot-style `editor_lib` buil
 - *Needs first:* the scene format, debug lines, and drawing a camera into a texture
 
 ### Scripting and plugins
+
+Planned in [roadmap-scripting.md](roadmap-scripting.md) (pluggable `SCRIPT_BACKEND` ABI with C/Zig `game_lib`, sandboxed WebAssembly via WAMR/browser WebAssembly, optional YScript revived from `y_script` branch with live bi-directional Visual Scripting ⇄ `.yscript` on `ui_graph.c`, interpreted by default with auto-transpile to C99/Zig on export when `zig` is detected, and capability-sandboxed `mod.yproj` / `.ypak` mod overlays — each independently opt-outable).
 
 - C/Zig components and systems in hot-reloadable `game_lib` come first, with a pluggable `Script` component slot reserved in [roadmap-scenes.md](roadmap-scenes.md)
 - A language for game logic besides C and Zig **(G)** — candidates include **YScript** (early plugin interpreter on the `y_script` branch), WebAssembly, or visual scripting with the node graph

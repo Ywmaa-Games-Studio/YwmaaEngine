@@ -33,6 +33,9 @@
 
 // Max number of simultaneously uploaded geometries
 #define RENDERER_MAX_GEOMETRY_COUNT 4096
+// Of the vertex and index buffers all geometries share. They grow when they are full.
+#define GEOMETRY_START_VERTICES (64 * 1024)
+#define GEOMETRY_START_INDICES (128 * 1024)
 
 typedef struct RENDERER_GEOMETRY_DATA {
     u32 id;
@@ -293,18 +296,14 @@ b8 renderer_post_device_init(void) {
     //END Query and cache backend capabilities.
 
     //START Initialize shared geometry vertex/index buffers.
-#ifdef YPLATFORM_WEB
-    const u64 vertex_buffer_size = sizeof(Vertex3D) * 1024 * 1024;
-#else
-    const u64 vertex_buffer_size = sizeof(Vertex3D) * 2 * 1024 * 1024;
-#endif
+    const u64 vertex_buffer_size = sizeof(Vertex3D) * GEOMETRY_START_VERTICES;
     if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX, vertex_buffer_size, true, &state_ptr->object_vertex_buffer)) {
         PRINT_ERROR("Error creating shared renderer vertex buffer.");
         return false;
     }
     renderer_renderbuffer_bind(&state_ptr->object_vertex_buffer, 0);
 
-    const u64 index_buffer_size = sizeof(u32) * 2 * 1024 * 1024;
+    const u64 index_buffer_size = sizeof(u32) * GEOMETRY_START_INDICES;
     if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_INDEX, index_buffer_size, true, &state_ptr->object_index_buffer)) {
         PRINT_ERROR("Error creating shared renderer index buffer.");
         return false;
@@ -1819,6 +1818,29 @@ void renderer_texture_resize(TEXTURE* t, u32 new_width, u32 new_height) {
     state_ptr->plugin.texture_resize(&state_ptr->plugin, t, new_width, new_height);
 }
 
+u64 renderer_buffer_grown_size(u64 size, u64 needed, u64 max_size) {
+    // WebGPU can only copy a multiple of 4 bytes.
+    u64 min_size = (size + needed + 3) & ~3ull;
+    max_size &= ~3ull;
+    if (min_size > max_size) return 0;
+    return YMIN(YMAX(size * 2, min_size), max_size);
+}
+
+// Makes the buffer larger if it has no space. What is in it stays at the same place.
+static b8 geometry_allocate(RENDERER_SYSTEM_STATE* state_ptr, RENDER_BUFFER* buffer, u64 size, u64* out_offset) {
+    if (freelist_largest_free_block(&buffer->buffer_freelist) < size) {
+        u64 max_size = state_ptr->capabilities.max_storage_buffer_size;
+        u64 new_size = renderer_buffer_grown_size(buffer->total_size, size, max_size);
+        if (!new_size) {
+            PRINT_ERROR("No space for a geometry of %llu bytes: this GPU allows buffers of %llu bytes, and %llu are in use.", size, max_size, buffer->total_size - freelist_free_space(&buffer->buffer_freelist));
+            return false;
+        }
+        PRINT_DEBUG("%s buffer grows from %llu to %llu KiB.", buffer->type == RENDERBUFFER_TYPE_VERTEX ? "Vertex" : "Index", buffer->total_size / 1024, new_size / 1024);
+        if (!renderer_renderbuffer_resize(buffer, new_size)) return false;
+    }
+    return renderer_renderbuffer_allocate(buffer, size, out_offset);
+}
+
 b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr || !state_ptr->device_initialized) {
@@ -1861,7 +1883,7 @@ b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_coun
     u64 total_size = (u64)vertex_count * vertex_size;
     u64 aligned_vertex_alloc = ((total_size + sizeof(Vertex3D) - 1) / sizeof(Vertex3D)) * sizeof(Vertex3D);
 
-    if (!renderer_renderbuffer_allocate(&state_ptr->object_vertex_buffer, aligned_vertex_alloc, &internal_data->vertex_buffer_offset)) {
+    if (!geometry_allocate(state_ptr, &state_ptr->object_vertex_buffer, aligned_vertex_alloc, &internal_data->vertex_buffer_offset)) {
         PRINT_ERROR("renderer_geometry_create failed to allocate from the vertex buffer!");
         return false;
     }
@@ -1876,7 +1898,7 @@ b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_coun
         internal_data->index_count = index_count;
         internal_data->index_element_size = index_size;
         total_size = (u64)index_count * index_size;
-        if (!renderer_renderbuffer_allocate(&state_ptr->object_index_buffer, total_size, &internal_data->index_buffer_offset)) {
+        if (!geometry_allocate(state_ptr, &state_ptr->object_index_buffer, total_size, &internal_data->index_buffer_offset)) {
             PRINT_ERROR("renderer_geometry_create failed to allocate from the index buffer!");
             return false;
         }
@@ -2590,8 +2612,14 @@ b8 renderer_renderbuffer_resize(RENDER_BUFFER* buffer, u64 new_total_size) {
         return false;
     }
 
+    // First, because it can fail if there isn't enough memory.
+    if (!state_ptr->plugin.renderbuffer_resize(&state_ptr->plugin, buffer, new_total_size)) {
+        PRINT_ERROR("Failed to resize internal RENDER_BUFFER resources.");
+        return false;
+    }
+    buffer->total_size = new_total_size;
+
     if (buffer->freelist_memory_requirement > 0) {
-        // Resize the freelist first, if used.
         u64 new_memory_requirement = 0;
         freelist_resize(&buffer->buffer_freelist, &new_memory_requirement, 0, new_total_size, 0);
         void* new_block = yallocate_aligned(new_memory_requirement, 8, MEMORY_TAG_RENDERER);
@@ -2607,14 +2635,7 @@ b8 renderer_renderbuffer_resize(RENDER_BUFFER* buffer, u64 new_total_size) {
         buffer->freelist_memory_requirement = new_memory_requirement;
         buffer->freelist_block = new_block;
     }
-
-    b8 result = state_ptr->plugin.renderbuffer_resize(&state_ptr->plugin, buffer, new_total_size);
-    if (result) {
-        buffer->total_size = new_total_size;
-    } else {
-        PRINT_ERROR("Failed to resize internal RENDER_BUFFER resources.");
-    }
-    return result;
+    return true;
 }
 
 b8 renderer_renderbuffer_allocate(RENDER_BUFFER* buffer, u64 size, u64* out_offset) {

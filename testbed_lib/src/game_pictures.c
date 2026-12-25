@@ -410,8 +410,8 @@ static void pictures_step(struct APPLICATION* game_instance) {
                 camera_place(state->world_camera, &on_the_way);
                 break;
             }
-            // Drawing them all in every frame would look right too. The characters' scene always needs them all.
-            if (travel_shadow_draws == 0 || (travel_shadow_draws > TRAVEL_FRAMES && engine_character_stress_get() == 0)) {
+            // Drawing them all in every frame would look right too. The characters' scene places the camera itself.
+            if (engine_character_stress_get() == 0 && (travel_shadow_draws == 0 || travel_shadow_draws > TRAVEL_FRAMES)) {
                 PRINT_ERROR("Pictures: %u shadow cascades were drawn while the camera moved for %u frames.", travel_shadow_draws, TRAVEL_FRAMES);
                 quit();
                 break;

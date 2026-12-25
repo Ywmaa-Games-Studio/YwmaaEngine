@@ -95,3 +95,6 @@ YAPI b8 freelist_resize(FREELIST* list, u64* memory_requirement, void* new_memor
   * @return The amount of free space in bytes.
   */
  YAPI u64 freelist_free_space(FREELIST* list);
+
+ /** @brief The size of the largest block that can be allocated. Looks at every hole, like allocating one. */
+ YAPI u64 freelist_largest_free_block(FREELIST* list);

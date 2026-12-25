@@ -643,6 +643,7 @@ void webgpu_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->max_bind_groups = context->device_supported_limits.maxBindGroups
         ? context->device_supported_limits.maxBindGroups
         : 4u;
+    out_caps->max_storage_buffer_size = YMIN(context->device_supported_limits.maxStorageBufferBindingSize, context->device_supported_limits.maxBufferSize);
     out_caps->max_sampler_anisotropy = 4.0f;
     out_caps->supports_anisotropy = true;
 #ifdef YWEBGPU_USE_PUSH_CONSTANTS
@@ -2265,41 +2266,22 @@ b8 webgpu_buffer_resize(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 new_
     WGPUBuffer new_buffer;
     new_buffer = wgpuDeviceCreateBuffer(context->device, &buffer_desc);
 
-    webgpu_device_poll(context);
+    if (!new_buffer) return false;
 
-    // Copy over the data.
-    if (context->encoder){
-        WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(context->device, NULL);
-
-        wgpuCommandEncoderCopyBufferToBuffer(encoder,
-            internal_buffer->handle,
-            0,
-            new_buffer,
-            0,
-            buffer->total_size);
-
-        WGPUCommandBuffer cmd_buffer = wgpuCommandEncoderFinish(encoder, NULL);
-        wgpuQueueSubmit(context->queue, 1, &cmd_buffer);
-
-        wgpuCommandBufferRelease(cmd_buffer);
-        wgpuCommandEncoderRelease(encoder);
-    } else {
-        // If we don't have an encoder, we cannot copy the data.
-        PRINT_WARNING("webgpu_buffer_resize requires a valid command encoder to copy data.");
-        //return false;
-    }
+    // Copy over the data, after all that was written to the old buffer so far.
+    WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(context->device, NULL);
+    wgpuCommandEncoderCopyBufferToBuffer(encoder, internal_buffer->handle, 0, new_buffer, 0, buffer->total_size);
+    WGPUCommandBuffer cmd_buffer = wgpuCommandEncoderFinish(encoder, NULL);
+    wgpuQueueSubmit(context->queue, 1, &cmd_buffer);
+    wgpuCommandBufferRelease(cmd_buffer);
+    wgpuCommandEncoderRelease(encoder);
 
     // Report free of the old, allocate of the new.
     yfree_report(buffer->total_size, MEMORY_TAG_GPU_LOCAL);
     yallocate_report(new_size, MEMORY_TAG_GPU_LOCAL);
 
-    // Destroy the old
-    if (internal_buffer->handle) {
-        wgpuBufferDestroy(internal_buffer->handle);
-        wgpuBufferRelease(internal_buffer->handle);
-        internal_buffer->handle = 0;
-    }
-
+    // It goes away once nothing uses it any more.
+    wgpuBufferRelease(internal_buffer->handle);
 
     // Set new properties
     internal_buffer->handle = new_buffer;

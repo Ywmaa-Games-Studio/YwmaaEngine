@@ -186,6 +186,7 @@ typedef struct RHI_CAPABILITIES {
     u32 min_uniform_buffer_offset_alignment;
     u32 max_push_constant_size;
     u32 max_bind_groups;
+    u64 max_storage_buffer_size;  // the largest buffer that a shader can read as a whole
     f32 max_sampler_anisotropy;
     b8 supports_push_constants;
     b8 supports_dynamic_rendering;

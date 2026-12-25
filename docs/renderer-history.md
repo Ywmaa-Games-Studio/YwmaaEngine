@@ -849,3 +849,27 @@ Sponza with `--debug-lines` (266 lines), frame p50 in ms, runs in turns, 1,800 f
 
 - **Checked:** the picture tests have a new change, `lines-shown`, which stays through a resize and a rebuild. All modes agree, also both eyes in VR. In a headless browser the shader is created without errors.
 - **Not measured on the Quest,** which was locked, nor with thousands of lines.
+
+### Vertex and index buffers that grow
+
+All geometries share one vertex and one index buffer. They had fixed sizes, 120 and 8 MB (60 and 8 MB on the web), and a scene that needed more didn't load completely. Now they start with 3.75 and 0.5 MB and double when they are full. What is in them stays at the same place, so nothing else has to know. The limit is the largest buffer a shader of this GPU can read (`max_storage_buffer_size`), because skinning writes into the vertex buffer. Above it, a geometry isn't created, with an error.
+
+- **Memory:** Sponza needs 15 and 8 MB. On the phone, Android reports 99 and 92 MB less GPU memory for the app (2,004 to 1,905 MB in the first of two runs).
+- **Speed:** loading and frame times are the same on the PC (Vulkan and WebGPU, also with 4,000 meshes) and the phone (22.35, 22.92 before, 22.76, 22.84 ms after).
+- **Growing waits for the GPU** and copies the buffer, so only create geometry between frames, as the engine does.
+- **Bugs fixed in the old, unused code for it:** WebGPU lost what was in the buffer unless a frame was being drawn, and if there wasn't enough memory, the list of free places was already larger than the buffer.
+- **Checked:** Sponza makes the buffers grow several times, so the picture tests always cover it. The browser grows them without errors.
+- **Picture tests with `--characters=9`** stopped when the camera was to move, because nothing moves there any more that would need new shadows. Now they run to the end, and only the expected comparisons fail.
+- **Not measured on the Quest,** which was locked.
+
+### 4,000 meshes on the phone: WebGPU against Vulkan
+
+WebGPU used to be ahead here (43.5 against 46 ms, before the swapchain fix). Measured again on the Mali-G610, frame p50 in ms, two runs each of 900 frames:
+
+| Culling | Vulkan | WebGPU |
+| --- | ---: | ---: |
+| Automatic | 47.3, 47.0 (GPU + Hi-Z) | 60.5, 60.2 (CPU) |
+| CPU | 66.9, 66.9 | see automatic |
+| GPU + Hi-Z | see automatic | 47.0, 46.6 |
+
+With the same culling they are about equal, or WebGPU is a little faster. The automatic mode is wrong for WebGPU here, but right on the PC, where CPU culling took 6.58 against 10.55 ms.

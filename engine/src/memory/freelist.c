@@ -290,3 +290,10 @@ static void return_node(INTERNAL_STATE* state, FREELIST_NODE* node) {
     node->next = state->unused;
     state->unused = node;
 }
+
+u64 freelist_largest_free_block(FREELIST* list) {
+    u64 largest = 0;
+    if (!list || !list->memory) return 0;
+    for (FREELIST_NODE* node = ((INTERNAL_STATE*)list->memory)->head; node; node = node->next) largest = YMAX(largest, node->size);
+    return largest;
+}

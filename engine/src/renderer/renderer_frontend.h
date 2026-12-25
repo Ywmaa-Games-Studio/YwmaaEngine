@@ -158,6 +158,9 @@ YAPI b8 renderer_xr_layer_copy(u32 layer, TEXTURE* source);
  */
 YAPI b8 renderer_xr_layer_show(u32 layer, const RENDERER_XR_LAYER* placement);
 
+/** @brief The next size of a buffer that needs more space: twice as large, or more if that isn't enough. 0 if max_size is too small. */
+YAPI u64 renderer_buffer_grown_size(u64 size, u64 needed, u64 max_size);
+/** @brief Only between frames, as the buffers of all geometries may have to grow for it. */
 YAPI b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices);
 YAPI void renderer_geometry_destroy(GEOMETRY* geometry);
 

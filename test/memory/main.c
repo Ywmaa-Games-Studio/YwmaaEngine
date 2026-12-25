@@ -215,6 +215,7 @@ static b8 test_freelist(void) {
     // Between two holes there is always a way, because they become one.
     for (u32 i = 1; i < 41; i += 2) CHECK(freelist_free_block(&list, 16, offsets[i]));
     CHECK(freelist_free_space(&list) == 41 * 16);
+    CHECK(freelist_largest_free_block(&list) == 41 * 16);
     freelist_clear(&list);
     CHECK(freelist_free_space(&list) == 4096);
 
@@ -231,8 +232,10 @@ static b8 test_freelist(void) {
     CHECK(old_memory == memory);
     free(old_memory);
     CHECK(freelist_free_space(&list) == (1 << 20) - 1000);
+    CHECK(freelist_largest_free_block(&list) == (1 << 20) - 2000);
     CHECK(freelist_free_block(&list, 1000, 1000));
     CHECK(freelist_allocate_block(&list, 1 << 20, &offset) && offset == 0);
+    CHECK(freelist_largest_free_block(&list) == 0);
     freelist_clear(&list);
     CHECK(freelist_free_space(&list) == 1 << 20);
     freelist_destroy(&list);

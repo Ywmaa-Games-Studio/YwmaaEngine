@@ -540,6 +540,7 @@ void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->min_uniform_buffer_offset_alignment = (u32)context->device.properties.limits.minUniformBufferOffsetAlignment;
     out_caps->max_push_constant_size = context->device.properties.limits.maxPushConstantsSize;
     out_caps->max_bind_groups = YMIN(4u, context->device.properties.limits.maxBoundDescriptorSets);
+    out_caps->max_storage_buffer_size = context->device.properties.limits.maxStorageBufferRange;
     out_caps->max_sampler_anisotropy = context->device.properties.limits.maxSamplerAnisotropy;
     out_caps->supports_push_constants = true;
     out_caps->supports_dynamic_rendering = context->device.supports_dynamic_rendering;
@@ -3299,6 +3300,7 @@ b8 vulkan_buffer_resize(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 new_
     VkResult result = vkAllocateMemory(context->device.logical_device, &allocate_info, context->allocator, &new_memory);
     if (result != VK_SUCCESS) {
         PRINT_ERROR("Unable to resize vulkan buffer because the required memory allocation failed. Error: %i", result);
+        vkDestroyBuffer(context->device.logical_device, new_buffer, context->allocator);
         return false;
     }
 

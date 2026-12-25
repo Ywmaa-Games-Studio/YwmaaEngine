@@ -153,11 +153,9 @@ Textures are uploaded uncompressed (4 bytes per pixel).
 
 ### Smaller items
 - **Camera-to-texture offscreen viewport (for [Editor](roadmap-editor.md), portals, minimaps):** render a `RENDER_SCENE` + `Camera` into a resizable `TEXTURE` (`TEXTURE_FLAG_IS_WRITEABLE`) displayed by `ywmaa_ui` inside `UI_ROLE_VIEWPORT`, with picking mapped to viewport-local coordinates. Done when resizing, rebuilding, or swapping Vulkan ↔ WebGPU leaves zero leaks or validation errors.
-- **4,000 meshes, WebGPU against Vulkan on the phone:** the last numbers (43.5 against 46 ms) are from before the swapchain fix, so measure again before looking into it.
+- **Automatic culling on WebGPU uses the CPU up to 25,000 objects.** That is right on a PC, but with 4,000 meshes on the phone GPU + Hi-Z takes 46.8 instead of 60.4 ms, as fast as Vulkan (47.2 ms). Other phones and numbers of meshes have to be measured before a rule for it ([numbers](renderer-history.md#4000-meshes-on-the-phone-webgpu-against-vulkan)).
 - **Point lights, further steps:** fill the grid of lights in a compute shader once more than 256 are needed, and give each cell a tighter fit (cells have about 3 times the lights that reach a place in them). Measure first: filling it on the CPU takes 0.1 ms on the PC.
 - **Sponza's 3 lights cost 5.4 of 22.8 ms on the phone,** because without a range they reach through the whole building. A `range` in the scene file would save most of that, but changes the pictures.
-- **Vertex and index buffers that grow** instead of the fixed size.
-- **HUD at the bottom of the phone screen:** the padding was too small at 2608×1220. The HUD was rebuilt since, so check whether it still happens.
 - **Tonemapping as a subpass (low priority):** see "Tried" below.
 
 ## Renderer Backlog

@@ -45,6 +45,9 @@ typedef struct UI_DRAW_CONFIG {
     // scissors and fonts are in pixels, so text is rasterized at its real size. 0 means 1.
     f32 scale;
     const UI_THEME* theme;  // of boxes made without a ui_theme_push, for focus rings and scrollbars. 0: the dark one
+    // Framebuffer pixels: only what is in here, for drawing a part. It decides what is left out, not how the rest looks.
+    // w or h 0: everything
+    UI_RECT clip;
 } UI_DRAW_CONFIG;
 
 // False if there is no memory.

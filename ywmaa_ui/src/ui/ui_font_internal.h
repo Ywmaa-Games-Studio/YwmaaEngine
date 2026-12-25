@@ -94,6 +94,7 @@ typedef struct UI_FONTS {
     const UI_FONT_FILE_FUNCTIONS* files;  // 0 without any
     UI_FONT_ATLAS_PAGE* pages[UI_FONT_MAX_PAGES];
     u32 page_count;
+    u32 atlas_clear_count;
     UI_FONT_GLYPH_IMAGE* images;  // open addressing
     u32 image_count, image_capacity;
     UI_FONT_KERNING_ENTRY* kernings;

@@ -129,5 +129,6 @@ YAPI b8 ui_fonts_gpu_rebuild(struct UI_FONTS* fonts);
 
 typedef struct UI_FONTS_STATS {
     u32 page_count, glyph_image_count, font_count, loaded_source_count;
+    u32 atlas_clear_count;  // how often it was emptied, so that other glyphs came to the same places
 } UI_FONTS_STATS;
 YAPI UI_FONTS_STATS ui_fonts_stats_get(const struct UI_FONTS* fonts);

@@ -795,6 +795,13 @@ static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const 
     }
 }
 
+// Where a box can draw something, UI units: its focus ring, a slider's thumb and a text that is too large go outside of it.
+static UI_RECT box_reach(const UI_BOX* box) {
+    const f32 more_w = box->natural[0] - box->rect.w, more_h = box->text_height + box->layout.padding.top + box->layout.padding.bottom - box->rect.h;
+    const f32 x = 16.0f + box->style.font_size + (more_w > 0.0f ? more_w : 0.0f), y = 16.0f + box->style.font_size + (more_h > 0.0f ? more_h : 0.0f);
+    return (UI_RECT){box->rect.x - x, box->rect.y - y, box->rect.w + x * 2.0f, box->rect.h + y * 2.0f};
+}
+
 void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LIST* list) {
     if (!list) return;
     list->quad_count = 0;
@@ -810,11 +817,18 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
         const UI_BOX* box = &context->boxes[item->box];
         UI_RECT scissor = scissor_from_clip(rect_scale(item->clip, scale), config->viewport_width, config->viewport_height);
         if (scissor.w <= 0.0f || scissor.h <= 0.0f) continue;
+        const b8 is_in_view = rects_overlap(rect_scale(box->rect, scale), scissor);
+        b8 is_in_clip = true;
+        if (config->clip.w > 0.0f && config->clip.h > 0.0f) {
+            scissor = rect_intersect(scissor, config->clip);
+            if (scissor.w <= 0.0f || scissor.h <= 0.0f) continue;
+            is_in_clip = rects_overlap(rect_scale(box_reach(box), scale), scissor);
+        }
         const UI_THEME* theme = box->theme ? box->theme : &default_theme;
         list->box_first_quad = list->quad_count;
         list->box_opacity = box->opacity;
         draw_shadow(list, box, scale, scissor);  // also of a box that is itself out of view
-        if (!rects_overlap(rect_scale(box->rect, scale), scissor)) {
+        if (!is_in_view || !is_in_clip) {
             box_fade(list);
             continue;
         }

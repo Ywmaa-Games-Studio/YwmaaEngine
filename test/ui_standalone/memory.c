@@ -1,6 +1,7 @@
 // The UI in little memory, as on a microcontroller: part of `zig build test`, as a 64-bit and as a 32-bit program.
 // A settings panel runs in PANEL_LIMIT bytes without an allocation after its start, and the UI goes on when memory runs
-// out. The library is compiled with ui_capacities_small.h.
+// out. The library is compiled with ui_capacities_small.h. Once the panel is only built, and once it is also painted
+// (ui_paint_software.h), into two strips of 16 rows, which count as the display's and not as the UI's memory.
 //
 //     ui_memory_test <font.ttf>
 //
@@ -14,6 +15,7 @@
 #include "core/ymemory.h"
 #include "ui/ui_draw.h"
 #include "ui/ui_font.h"
+#include "ui/ui_paint_software.h"
 #include "ui/ui_text_box.h"
 #include "ui/ui_widgets.h"
 
@@ -126,17 +128,26 @@ static const UI_HOST_API host = {
 //END The program: display, font file and log
 
 //START A UI with all it needs
+static const UI_HOST_API painter_host = {.texture_create = ui_software_texture_create, .texture_update = ui_software_texture_update, .texture_destroy = ui_software_texture_destroy,
+#ifndef UI_TEST_FONT
+                                         .font_file_load = font_file_load, .font_file_free = font_file_free
+#endif
+};
+
 typedef struct SIZES {
     u32 boxes, quads, frame_memory, text_scratch, undo, atlas;
+    u32 commands, parts;  // of the painter, which draws instead of draw(). 0: without it
 } SIZES;
 
 static const SIZES PANEL = {.boxes = 16, .quads = 32, .frame_memory = 1024, .text_scratch = sizeof(void*) == 4 ? 8 * 1024 : 12 * 1024, .undo = 0, .atlas = 128};
+static const SIZES PAINTED_PANEL = {.boxes = 16, .frame_memory = 1024, .text_scratch = sizeof(void*) == 4 ? 8 * 1024 : 12 * 1024, .undo = 0, .atlas = 128, .commands = 2048, .parts = 32};
 
 typedef struct APP {
     UI_CONTEXT context;
     UI_MEMORY memory;
     LINEAR_ALLOCATOR scratch;
     UI_DRAW_LIST list;
+    UI_SOFTWARE_PAINTER painter;
     struct UI_FONTS* fonts;
     b8 is_running;
 } APP;
@@ -187,6 +198,17 @@ static void draw(void* user_data, const UI_DRAW_LIST* list) {
     drawn_quads += quads;
 }
 
+//START The display of the painter
+static u16 strips[2][WIDTH * 16];
+static u16 display[HEIGHT][WIDTH];
+
+static void display_send(void* user_data, UI_PIXEL_RECT area, const void* pixels) {
+    CHECK(user_data == &app);
+    const u32 w = (u32)(area.x1 - area.x0);
+    for (i32 y = area.y0; y < area.y1; ++y) memcpy(&display[y][area.x0], (const u16*)pixels + (u32)(y - area.y0) * w, w * 2);
+}
+//END The display of the painter
+
 static Vector2 measure(void* user_data, const UI_TEXT_DESC* text, f32 max_width) {
     APP* a = user_data;
     return ui_text_box_measure(a->fonts, text, 1.0f, max_width, &a->scratch);
@@ -199,6 +221,7 @@ static void query(void* user_data, UI_TEXT_QUERY* q) {
 
 static void app_stop(void) {
     ui_draw_list_destroy(&app.list);
+    ui_software_destroy(&app.painter);
     ui_context_destroy(&app.context);
     ui_memory_free(&app.memory, app.scratch.memory);
     app.scratch = (LINEAR_ALLOCATOR){0};
@@ -217,9 +240,9 @@ static b8 app_start(const UI_MEMORY_CONFIG* memory, const SIZES* sizes) {
     memset(&app, 0, sizeof(app));
     if (!ui_memory_create(memory, &app.memory)) return false;
     // The font first: what loading it needs for a moment is free again for the rest.
-    app.fonts = ui_fonts_create(&host, &(UI_FONTS_CONFIG){.memory = &app.memory, .page_size = sizes->atlas, .max_pages = 1, .kerning_capacity = 64, .glyph_capacity = 32, .alpha_textures = true,
+    app.fonts = ui_fonts_create(sizes->commands ? &painter_host : &host, &(UI_FONTS_CONFIG){.memory = &app.memory, .page_size = sizes->atlas, .max_pages = 1, .kerning_capacity = 64, .glyph_capacity = 32, .alpha_textures = true,
 #ifdef UI_TEST_FONT
-                                                              .data_texture_create = data_texture_create});
+                                                              .data_texture_create = sizes->commands ? ui_software_font_texture_create : data_texture_create});
     ui_fonts_data_family_add(app.fonts, (const UI_FONT_DATA*[]){&test_font}, 1);
 #else
                                                               });
@@ -242,7 +265,13 @@ static b8 app_start(const UI_MEMORY_CONFIG* memory, const SIZES* sizes) {
     app.is_running = ui_context_create(&config, &app.context);
     parts[2] = app.memory.used - before;
     before = app.memory.used;
-    app.is_running = app.is_running && ui_draw_list_create_in(&app.memory, sizes->quads, &app.list);
+    if (sizes->commands) {
+        const UI_SOFTWARE_CONFIG config_of_painter = {.memory = &app.memory, .width = WIDTH, .height = HEIGHT, .format = &ui_pixels_rgb565_swapped, .buffers = {strips[0], strips[1]}, .buffer_size = sizeof(strips[0]),
+                                                      .send = display_send, .user_data = &app, .command_memory = sizes->commands, .parts = sizes->parts};
+        app.is_running = app.is_running && ui_software_create(&config_of_painter, &app.painter);
+    } else {
+        app.is_running = app.is_running && ui_draw_list_create_in(&app.memory, sizes->quads, &app.list);
+    }
     parts[3] = app.memory.used - before;
     if (!app.is_running) return false;
     app.list.flush = draw;
@@ -277,7 +306,9 @@ static void frame(u32 number, void (*build)(void)) {
     ui_drag_preview();
     ui_end_frame();
     drawn_quads = drawn_glyphs = 0;
-    ui_draw_build(&app.context, &(UI_DRAW_CONFIG){.fonts = app.fonts, .text_arena = &app.scratch, .viewport_width = WIDTH, .viewport_height = HEIGHT, .scale = 1.0f, .theme = ui_theme_get()}, &app.list);
+    const UI_DRAW_CONFIG draw_config = {.fonts = app.fonts, .text_arena = &app.scratch, .viewport_width = WIDTH, .viewport_height = HEIGHT, .scale = 1.0f, .theme = ui_theme_get()};
+    if (app.painter.commands) ui_software_draw(&app.painter, &app.context, &draw_config);
+    else ui_draw_build(&app.context, &draw_config, &app.list);
     ui_fonts_frame_end(app.fonts);
 }
 //END A UI with all it needs
@@ -321,17 +352,21 @@ static void other_text_build(void) {
 // The panel, in one block, and nothing is allocated after the start.
 static void test_panel(const char* language, const SIZES* sizes) {
     static _Alignas(16) u8 block[PANEL_LIMIT * 2];
-    const u64 fixed = sizeof(app.context) + sizeof(app.memory) + sizeof(app.scratch) + sizeof(app.list);
+    const u64 fixed = sizeof(app.context) + sizeof(app.memory) + sizeof(app.scratch) + (sizes->commands ? sizeof(app.painter) : sizeof(app.list));
     b8 is_32_bit = sizeof(void*) == 4;
     log_count = 0;
     CHECK(app_start(&(UI_MEMORY_CONFIG){.block = block, .block_size = is_32_bit ? PANEL_LIMIT - fixed : sizeof(block)}, sizes));
     ui_memory_lock(&app.memory, true);
     u32 allocations = app.memory.allocation_count, mallocs = malloc_calls;
     f32 volume_before = volume;
+    u32 painted = 0;
     for (u32 i = 0; i < 1000; ++i) {
         frame(i, panel_build);
-        CHECK(drawn_quads > 60 && drawn_glyphs > 50);
+        if (!sizes->commands) CHECK(drawn_quads > 60 && drawn_glyphs > 50);
+        if (sizes->commands) CHECK(app.painter.stats.part_count >= 8 && app.painter.stats.part_count <= sizes->parts && app.painter.stats.build_count == 1);
+        painted += app.painter.stats.pixel_count;
     }
+    if (sizes->commands) CHECK(painted > WIDTH * HEIGHT && painted < 100 * WIDTH * HEIGHT);
     CHECK(app.memory.allocation_count == allocations);
     CHECK(app.memory.refused_count == 0);
     CHECK(malloc_calls == mallocs);
@@ -340,16 +375,17 @@ static void test_panel(const char* language, const SIZES* sizes) {
     CHECK(app.context.live_count <= PANEL.boxes);
     u64 total = fixed + app.memory.peak;
     if (is_32_bit) CHECK(total <= PANEL_LIMIT);
-    printf("%s panel, %u-bit: %u bytes%s. UI_CONTEXT %u, boxes and frame %u, quads %u, text scratch %u, fonts with atlas %u; loading the font takes %u for a moment. %u quads, %u boxes.\n",
-           language, (u32)sizeof(void*) * 8, (u32)total, is_32_bit ? " of 65536" : "", (u32)sizeof(UI_CONTEXT), (u32)parts[2], (u32)parts[3], (u32)parts[1], (u32)parts[0], (u32)(parts[4] - parts[0] - parts[1]),
-           drawn_quads, app.context.live_count);
+    if (sizes->commands) printf("Painted, up to %u bytes of commands: ", app.painter.stats.command_bytes);
+    printf("%s panel, %u-bit: %u bytes%s. UI_CONTEXT %u, boxes and frame %u, %s %u, text scratch %u, fonts with atlas %u; loading the font takes %u for a moment. %u quads or parts, %u boxes.\n",
+           language, (u32)sizeof(void*) * 8, (u32)total, is_32_bit ? " of 65536" : "", (u32)sizeof(UI_CONTEXT), (u32)parts[2], sizes->commands ? "painter" : "quads", (u32)(parts[3] + (sizes->commands ? sizeof(app.painter) : 0)), (u32)parts[1], (u32)parts[0], (u32)(parts[4] - parts[0] - parts[1]),
+           sizes->commands ? app.painter.stats.part_count : drawn_quads, app.context.live_count);
 
     // This test sees it when something is allocated: new characters need memory. They are missing, and the rest is there.
     for (u32 i = 0; i < 100; ++i) frame(i, other_text_build);
     CHECK(app.memory.refused_count > 0);
     CHECK(app.memory.allocation_count == allocations);
     CHECK(log_count > 0 && log_count < 20);  // not every frame
-    CHECK(drawn_glyphs > 50);
+    CHECK(sizes->commands || drawn_glyphs > 50);
     // With room again, it goes on allocating.
     ui_memory_lock(&app.memory, false);
     void* more = ui_memory_allocate(&app.memory, 64);
@@ -362,32 +398,8 @@ static void test_panel(const char* language, const SIZES* sizes) {
 #ifdef UI_TEST_FONT
 //START A font inside the program
 // Laying out a text takes memory for each of its bytes, and Arabic letters have two.
+static const SIZES ARABIC_PAINTED_PANEL = {.boxes = 16, .frame_memory = 1024, .text_scratch = sizeof(void*) == 4 ? 14 * 1024 : 22 * 1024, .undo = 0, .atlas = 128, .commands = 2048, .parts = 32};
 static const SIZES ARABIC_PANEL = {.boxes = 16, .quads = 32, .frame_memory = 1024, .text_scratch = sizeof(void*) == 4 ? 14 * 1024 : 22 * 1024, .undo = 0, .atlas = 128};
-
-static u8 picture[HEIGHT][WIDTH];
-
-// Good enough to see the text: boxes without borders and round corners. Step 14.4 is the real one.
-static void picture_print(void) {
-    memset(picture, 0, sizeof(picture));
-    for (u32 q = 0; q < drawn_quads; ++q) {
-        const UI_VERTEX* v = &drawn[q * 4];
-        const b8 is_glyph = v->params.z == (f32)UI_VERTEX_MODE_GLYPH;
-        if (!is_glyph && v->params.z != (f32)UI_VERTEX_MODE_BOX) continue;
-        const f32 grey = (v->color.r + v->color.g + v->color.b) / 3.0f * 255.0f;
-        for (i32 y = (i32)v[0].position.y; y < (i32)v[1].position.y; ++y) {
-            for (i32 x = (i32)v[0].position.x; x < (i32)v[1].position.x; ++x) {
-                if (x < 0 || y < 0 || x >= WIDTH || y >= HEIGHT) continue;
-                f32 alpha = v->color.a;
-                if (is_glyph) alpha *= ui_font_data_pixel(&test_font, (u32)(v->texcoord.x * test_font.width + 0.5f) + (u32)(x - (i32)v->position.x), (u32)(v->texcoord.y * test_font.height + 0.5f) + (u32)(y - (i32)v->position.y)) / 255.0f;
-                picture[y][x] = (u8)(picture[y][x] + (grey - picture[y][x]) * alpha);
-            }
-        }
-    }
-    for (u32 y = 0; y < HEIGHT; ++y) {
-        for (u32 x = 0; x < WIDTH; ++x) printf("%u ", picture[y][x]);
-        printf("\n");
-    }
-}
 
 static void language_set(b8 arabic) {
     // Whole texts, and not only letters: that gives the joined forms.
@@ -396,14 +408,17 @@ static void language_set(b8 arabic) {
     texts_known = arabic ? arabic_texts : english;
 }
 
+// As the painter shows them.
 static void pictures_print(void) {
-    printf("P2\n%u %u\n255\n", WIDTH, HEIGHT * 2);
+    printf("P3\n%u %u\n255\n", WIDTH, HEIGHT * 2);
     for (u32 i = 0; i < 2; ++i) {
         language_set(i == 1);
-        app_start(0, i ? &ARABIC_PANEL : &PANEL);
-        frame(0, panel_build);
-        frame(0, panel_build);
-        picture_print();
+        app_start(0, i ? &ARABIC_PAINTED_PANEL : &PAINTED_PANEL);
+        for (u32 k = 0; k < 2; ++k) frame(0, panel_build);
+        for (u32 p = 0; p < WIDTH * HEIGHT; ++p) {
+            const u32 v = (u32)(display[p / WIDTH][p % WIDTH] >> 8 | (display[p / WIDTH][p % WIDTH] & 255) << 8);
+            printf("%u %u %u\n", (v >> 11) * 255 / 31, (v >> 5 & 63) * 255 / 63, (v & 31) * 255 / 31);
+        }
         app_stop();
     }
 }
@@ -413,6 +428,7 @@ static void test_arabic(void) {
     memset(drawn_character, 0, sizeof(drawn_character));
     language_set(true);
     test_panel("Arabic", &ARABIC_PANEL);
+    test_panel("Arabic", &ARABIC_PAINTED_PANEL);
     // Joined: lam with alef hamza below, feh at a start and in a middle, teh marbuta at an end; the comma, a vowel sign and Latin.
     CHECK(drawn_character[0xFEF9] || drawn_character[0xFEFA]);
     CHECK(drawn_character[0xFED3] && drawn_character[0xFED4] && drawn_character[0xFE94]);
@@ -575,9 +591,13 @@ static void limited_free(void* user_data, void* memory) {
 }
 
 // The program's own functions, which stop giving memory after the first n allocations, for every n.
-static void test_allocation_fails(void) {
+static void test_allocation_fails(b8 is_painted) {
     const UI_MEMORY_CONFIG config = {.allocate = limited_allocate, .free = limited_free, .user_data = &allocations_left};
     SIZES sizes = {.boxes = 200, .quads = 64, .frame_memory = 16 * 1024, .text_scratch = 16 * 1024, .undo = 256, .atlas = 256};
+    if (is_painted) {
+        sizes.commands = 1024;
+        sizes.parts = 64;
+    }
     u32 n = 0, not_started = 0;
     for (b8 complete = false; !complete && n < 5000; ++n) {
         heap_used = 0;
@@ -725,12 +745,14 @@ int main(int argument_count, char** arguments) {
 
     test_block();
     test_panel("English", &PANEL);
+    test_panel("English", &PAINTED_PANEL);
 #ifdef UI_TEST_FONT
     test_arabic();
     test_missing();
 #endif
     test_flush();
-    test_allocation_fails();
+    test_allocation_fails(false);
+    test_allocation_fails(true);
     test_block_sizes();
     test_capacities_run_out();
     test_undo();

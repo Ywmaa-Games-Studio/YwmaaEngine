@@ -207,6 +207,21 @@ pub fn build(b: *std.Build) !void {
     ui_font_run.addPassthruArgs();
     ui_font_run.has_side_effects = true; // it writes where it is told to
     ui_font_step.dependOn(&ui_font_run.step);
+    // The settings panel as on a small device, without a GPU: ywmaa_ui/tools/ui_window.c.
+    const ui_window_step = b.step("ui-window", "Show a panel as a small device would, painted without a GPU (Linux)");
+    if (target.result.os.tag == .linux and !target.result.abi.isAndroid()) {
+        const small = "ui/ui_capacities_small.h";
+        const window = b.addExecutable(.{
+            .name = "ui_window",
+            .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+        });
+        for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "ywmaa_ui/standalone", "engine/thirdparty/linuxbsd_headers" }) |path| window.root_module.addIncludePath(b.path(path));
+        const window_flags = &.{ "-DYIMPORT", "-DUI_CAPACITIES=\"" ++ small ++ "\"" };
+        window.root_module.addCSourceFile(.{ .file = b.path("ywmaa_ui/tools/ui_window.c"), .flags = window_flags });
+        window.root_module.addCSourceFile(.{ .file = addUiTestFont(b, try addUiFontTool(b, io)), .flags = window_flags });
+        window.root_module.linkLibrary(try addUiLibrary(b, io, .static, target, optimize, &.{"-DYEXPORT"}, small));
+        ui_window_step.dependOn(&b.addRunArtifact(window).step);
+    }
     if (target.result.os.tag == .freestanding) {
         // Zig has no C library for microcontrollers.
         const c_headers = b.option([]const u8, "c-headers", "Without an operating system: folder with the C library's headers, such as newlib's");
@@ -961,12 +976,18 @@ pub fn build(b: *std.Build) !void {
             const ui_test_library = if (ui_capacities == null) ui_library else try addUiLibrary(b, io, .static, target, optimize, engine_flags.items, null);
             ui_tests.root_module.linkLibrary(ui_test_library);
             test_ui_step.dependOn(&b.addRunArtifact(ui_tests).step);
+            // A program that has a GPU, or no display, doesn't get the software painter.
+            if (target.result.ofmt == .elf) addSymbolCheck(b, test_ui_step, ui_tests, &.{ "+ui_draw_build", "-ui_software_", "-ui_pixels_" });
             // Fails if the library needs something of the engine. A static library is never linked, so nothing else would notice.
             const ui_library_check = try addUiLibrary(b, io, .dynamic, target, optimize, engine_flags.items, null);
             test_ui_step.dependOn(&ui_library_check.step);
             const ui_test_font = addUiTestFont(b, try addUiFontTool(b, io));
             ui_tests.root_module.addCSourceFile(.{ .file = ui_test_font, .flags = ui_test_flags });
             unit_tests.root_module.addCSourceFile(.{ .file = ui_test_font, .flags = testbed_flags.items });
+            try addUiPaintTest(b, io, test_ui_step, target, ui_test_font);
+            if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
+                try addUiPaintTest(b, io, test_ui_step, b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl }), ui_test_font);
+            }
             for ([_]bool{ false, true }) |font_in_program| {
                 try addUiMemoryTest(b, io, test_ui_step, target, optimize, if (font_in_program) ui_test_font else null);
                 // Again as a 32-bit program, with the memory use of a microcontroller.
@@ -1088,16 +1109,39 @@ fn addUiMemoryTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target
     if (font == null) run.addFileArg(b.path("assets/fonts/NotoSansArabic-Regular.ttf"));
     test_step.dependOn(&run.step);
     if (target.result.ofmt != .elf) return;
-    // What the linker took: the readers for font files only if the program adds one.
+    // What the linker took: the readers for font files only if the program adds one, and only the pixel format that is used.
+    addSymbolCheck(b, test_step, memory_test, if (font == null) &.{ "+stbtt_", "+ui_fonts_family_add", "+fopen" } else &.{ "+ui_fonts_data_family_add", "-stbtt_", "-ui_fonts_family_add", "-fopen" });
+    addSymbolCheck(b, test_step, memory_test, &.{ "+ui_software_draw", "+ui_pixels_rgb565", "-ui_pixels_rgba", "-ui_pixels_grey" });
+}
+
+/// Which functions a program has (+) and must not have (-): test/ui_standalone/symbols.c.
+fn addSymbolCheck(b: *std.Build, test_step: *std.Build.Step, program: *std.Build.Step.Compile, wanted: []const []const u8) void {
     const symbols = b.addExecutable(.{
         .name = "symbols",
         .root_module = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true }),
     });
     symbols.root_module.addCSourceFile(.{ .file = b.path("test/ui_standalone/symbols.c") });
     const check = b.addRunArtifact(symbols);
-    check.addArtifactArg(memory_test);
-    check.addArgs(if (font == null) &.{ "+stbtt_", "+ui_fonts_family_add", "+fopen" } else &.{ "+ui_fonts_data_family_add", "-stbtt_", "-ui_fonts_family_add", "-fopen" });
+    check.addArtifactArg(program);
+    check.addArgs(wanted);
     test_step.dependOn(&check.step);
+}
+
+/// The software painter against a painter in floats (test/ui_standalone/paint.c). Optimized, because it paints about
+/// 5000 whole pictures.
+fn addUiPaintTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, font: std.Build.LazyPath) !void {
+    const paint_test = b.addExecutable(.{
+        .name = b.fmt("ui_paint_test_{s}", .{@tagName(target.result.cpu.arch)}),
+        .root_module = b.createModule(.{ .target = target, .optimize = .ReleaseSafe, .link_libc = true }),
+    });
+    for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "ywmaa_ui/standalone" }) |path| paint_test.root_module.addIncludePath(b.path(path));
+    const flags = &.{ "-DYIMPORT", "-Wall", "-Werror", "-Wno-missing-braces" };
+    paint_test.root_module.addCSourceFile(.{ .file = b.path("test/ui_standalone/paint.c"), .flags = flags });
+    paint_test.root_module.addCSourceFile(.{ .file = font, .flags = flags });
+    paint_test.root_module.linkLibrary(try addUiLibrary(b, io, .static, target, .ReleaseSafe, &.{"-DYEXPORT"}, null));
+    const run = b.addRunArtifact(paint_test);
+    run.addFileArg(b.path("assets/fonts/NotoSansArabic-Regular.ttf"));
+    test_step.dependOn(&run.step);
 }
 
 /// Adds every .c file under `dir_path`.

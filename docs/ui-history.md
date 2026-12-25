@@ -247,6 +247,37 @@ Checked on a Quest 3S, by the owner:
   - **Found on the way:** the memory test cleared its own heap under `printf`, so its 64-bit results were never printed.
   - **Tests:** all 253 glyphs are the same as from the TrueType file in place, size and advance, and their pixels differ by at most half a grey level; kerning; the panel in both languages with locked memory and without file functions; the joined forms that are drawn; missing characters; and the symbols of the linked programs. The programs with a TrueType file are the counter-check: there the test has to find `stb_truetype`.
   - **Checked:** all builds pass. The testbed looks as before on Vulkan, after a rebuild and a swap to WebGPU, and in HTML (Brave). A frame with 300 widgets takes as long as before (0.76 and 0.77 ms in the same test) and has the same number of quads. The plugin interface didn't change.
+- [x] **14.4 Software painter.** How it works: UISystem.md, "Without a GPU".
+  - **Decided by the owner:** quads packed into a short list, changes found by the UI itself, whole numbers for all effects, RGB565 in both byte orders, RGBA and grey, `send` and `wait` for the display, and a window as well as pictures to look at it.
+  - **Compared with the GPU:** the panel at 320x240, drawn by the testbed on Vulkan and WebGPU, differs from the painter's RGBA picture by at most 1 of 255, in English and in Arabic. A picture with shadows, gradients, borders and rotated shapes differs by at most 3. RGB565 differs from RGBA by up to 15 of 255, from its fewer bits and the dithering.
+  - **Hovering the button** paints exactly the button, 2,993 of 76,800 pixels.
+  - **Memory of the panel** with everything in it, 32-bit, in bytes. 14.3 had a list of 32 quads and nothing that drew them; the painter needs only 8 at a time:
+
+    | | 14.3 | With the painter |
+    | --- | --- | --- |
+    | Font in the program, English | 37,972 | 32,948 |
+    | Font in the program, Arabic | 46,692 | 41,668 |
+    | TrueType | 57,292 | 52,268 |
+
+    5,996 bytes of it are the painter's. The font's picture takes 288 more, outside the block. Not counted: the display's buffers, 10,240 bytes for 320x16 pixels in RGB565, or 20,480 for two.
+  - **Flash:** the same small panel program, once with a function that takes the quads and once with the painter, in KB of 1,024 bytes with 21.6 KB of font. It is a simpler program than 14.3's, so only the difference can be compared:
+
+    | | Quads only | With the painter | Difference |
+    | --- | --- | --- | --- |
+    | Cortex-M7 (newlib) | 133.8 | 146.7 | 12.9 |
+    | RISC-V (musl) | 143.7 | 160.7 | 17.0 |
+
+  - **Time** on the owner's computer, building the quads included, RGB565:
+
+    | | Everything | Hovering a button | Nothing changed |
+    | --- | --- | --- | --- |
+    | The panel, English or Arabic | 0.10 ms | 0.018 ms | 0.008 ms |
+    | Widgets with a window and its shadow | 0.61 ms | 0.030 ms | 0.008 ms |
+
+    It hasn't run on a board or in an emulator, so these say nothing about a chip yet.
+  - **Found on the way:** `ui_fonts_create` failed without a word when the host had no `texture_create`. It logs an error now.
+  - **Tests:** pixels against the shader's formulas; strips of many heights, one and two buffers and too little memory against a whole picture; partial against full painting over 1,360 frames of changes; 2,000 random frames; the memory test with the painter, with locked memory and with memory that stops after each allocation; and the symbols of the linked programs. Also run as 32-bit and with address and undefined behaviour sanitizers.
+  - **Checked:** all builds pass. The testbed has the same pixels as before on Vulkan, after a rebuild and a swap to WebGPU, except for the measured times it shows, and works in HTML (Brave). Building the quads of 300 widgets takes as long as before (0.03 ms). The plugin interface didn't change.
 
 ## The original problem list
 

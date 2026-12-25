@@ -1,6 +1,6 @@
 # YwmaaEngine UI System: Design
 
-Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, has begun: next is step 14.4.** Section 10 has the remaining steps.
+Status (2026-12-24): milestones M0-M13 are done, see [ui-history.md](ui-history.md). **M14, embedded, has begun: next is step 14.5.** Section 10 has the remaining steps.
 Sections 1 and 3-9 describe the design. Where the code differs, the text says so.
 
 **After each finished step:** update this file (move the step and its results to the history), commit, and say whether the next step fits in the same session.
@@ -57,6 +57,8 @@ This UI is the library `ywmaa_ui`. Its files are in `ywmaa_ui/src/ui/`, and are 
 | Fonts: sizes, glyphs, fallback, fonts inside the program | `ui_font.{h,c}`, `ui_font_data.h` |
 | Font files: TrueType, `.fnt`, distance fields, atlas pages | `ui_font_files.c` |
 | A font as a C file: `zig build ui-font` | `ywmaa_ui/tools/ui_font_tool.c` |
+| Without a GPU: painting into a small buffer, pixel formats | `ui_paint_software.{h,c}`, `ui_pixels_*.c` |
+| A window that shows it: `zig build ui-window` | `ywmaa_ui/tools/ui_window.c` |
 | The plugin: lifecycle, input, config | `ywmaa_ui/src/ywmaa_ui_plugin_main.{h,c}` |
 | UI host, plugin interface, common widgets | `engine/src/ui/ui_host.{h,c}`, `ui_plugin.h`, `gui.{h,c}` |
 | Panels in the world | `engine/src/ui/ui_world_panel.{h,c}`, `render_view_ui_panels.{h,c}`, `uipanel_shader.wgsl` |
@@ -99,9 +101,11 @@ ywmaa_ui/src/ui/
   ui_access.{h,c}     names, and the list of nodes for screen readers on the desktop
   ui_common.{h,c}     fills the common widgets table with ui_* widgets
   ui_draw.{h,c}       box tree -> batched quads (RENDERED)
+  ui_paint_software.{h,c} quads -> pixels without a GPU, only what changed; left out by the linker if not used
+  ui_pixels_*.c       how the pixels are written: RGB565, RGBA, grey
   ui_html.{h,c}       diff -> command buffer (HTML, YPLATFORM_WEB only)
 ywmaa_ui/standalone/  what the UI needs from the engine, for programs without it
-ywmaa_ui/tools/       ui_font_tool.c, which writes a font as a C file
+ywmaa_ui/tools/       ui_font_tool.c, which writes a font as a C file, and ui_window.c, which shows a panel without a GPU
 web/ui_dom.js         reads the command buffer, owns DOM nodes
 ```
 
@@ -125,7 +129,7 @@ zig build ui-library -Dtarget=thumb-freestanding-eabihf -Dcpu=cortex_m7 -Doptimi
 - **ARM's GCC makes enums smaller than Zig does.** A program built with `arm-none-eabi-gcc` needs `-fno-short-enums`, or its structs don't match the library's. The linker only warns about it, but `ui_context_create` notices it and fails.
 
 ### Sizes and memory
-A desktop's sizes take about 11 MB on a 32-bit chip. The settings panel of the tests runs in 57.3 KB with a TrueType font and in 38.0 KB with one inside the program, without an allocation after its start.
+A desktop's sizes take about 11 MB on a 32-bit chip. The settings panel of the tests runs in 51.0 KB with a TrueType font and in 32.2 KB with one inside the program, drawn by the software painter, without an allocation after its start. The display's buffers come on top.
 
 **Lists of fixed length** are set when compiling, in `ui_capacities.h`. A small program uses `ui_capacities_small.h` or its own copy of it, with another `UI_CAPACITIES_NAME`. Library and program need the same header, or they don't link:
 
@@ -141,6 +145,7 @@ zig build ui-library -Dui-capacities=ui/ui_capacities_small.h
 | `UI_CONFIG` | boxes, texts of a frame, paste, undo |
 | `UI_FONTS_CONFIG` | atlas page and how many, kerning pairs, glyphs per size |
 | `ui_draw_list_create_in` | quads |
+| `UI_SOFTWARE_CONFIG` | quads, what is drawn, what is compared |
 | `ui_memory_arena_create` | scratch for laying out one text, about 85 bytes per byte of text, and Arabic letters have two |
 | `UI_SYSTEM_CONFIG` | all of them, for the plugin |
 
@@ -272,6 +277,25 @@ ui_panel_end();
 Step 3 must run after the game's `update` and before its `render`, so call it from `render_loop` in `engine.c`. `input_update` already runs at the end of the frame, which fits.
 
 Games and tools ask `ui_host_wants_pointer()` and `ui_host_wants_keyboard()` to ignore input that a UI has used.
+
+### Without a GPU
+`ui_paint_software.h` draws the UI into a small buffer, some rows at a time, and sends only what changed. It is for microcontrollers with a display, and for pictures. The header has an example.
+
+```sh
+zig build ui-window    # the settings panel in a window: L language, O outlines what is painted, S size, Q quits
+```
+
+- **A frame:** `ui_draw_build` gives a few quads at a time, which are packed into commands of 12 bytes per glyph and about 50 per box. Each box and line of text is a part with a hash and a rectangle. Parts that differ from the last frame give up to 8 areas, and each area is painted in strips and sent.
+- **Changes are found without the widgets' help**, also moved, removed and restacked boxes. Call `ui_software_invalidate` only for what the UI can't know: new pixels in an image, or a display that was off. Changed areas grow to rectangles, so a small change under a shadow paints a little more.
+- **The display:** `send` gets a rectangle and its pixels without gaps. With `wait` and a second buffer, one strip is painted while DMA sends the other. `area_alignment` is for displays that only take even positions.
+- **The buffer** needs at least one row. 320x16 pixels in RGB565 are 10 KB. More rows mean fewer passes over the commands, never other pixels.
+- **Pixels:** `ui_pixels_rgb565`, `ui_pixels_rgb565_swapped` (high byte first, for most SPI displays), `ui_pixels_rgba` and `ui_pixels_grey`. For black and white, paint grey and turn each strip into bits with `ui_pixels_grey_to_bits`. Another format is one more `UI_PIXEL_FORMAT`.
+- **It looks like the GPU:** the formulas are those of `uibox_shader.wgsl`, so change both together. In RGB565, gradients, shadows and photos are dithered. Everything per pixel uses whole numbers, only the setup of a box uses floats.
+- **Textures** are `UI_PICTURE`s, which may stay in flash. The host given to `ui_fonts_create` needs `ui_software_texture_*`, also for fonts inside the program, and `alpha_textures` has to be set.
+- **Too little `command_memory`** isn't an error: the UI is drawn again for halves of the area, through `UI_DRAW_CONFIG.clip`, which is only slower: `UI_SOFTWARE_STATS.build_count` is above 1 then. Only if a single place still has too much on top of each other is something left out, and logged. With more boxes and lines than `parts`, everything is painted in each frame, which is logged too.
+- **What costs time** is large shadows. A theme without them helps on slow chips.
+- **The plugin's `UI_DRAW_DATA`** is drawn by `ui_software_draw_data`, but not Dear ImGui's triangles.
+- **Test:** `test/ui_standalone/paint.c`, part of `zig build test-ui`, compares pixels with the shader's formulas, strips of all heights with a whole picture, and partial with full painting. `--pictures <folder>` writes what it draws, `--time` measures.
 
 ## 4. Layout: a strict subset of flexbox
 
@@ -707,13 +731,8 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### M14: Embedded
 **Milestone done when:** the M2 settings panel runs from the static library in a small window without a GPU, with its memory use reported, and then on a real board.
 
-#### 14.4 Software painter
-- **Start from:** `UI_DRAW_LIST.flush` gives the quads in parts, and glyphs are parts of a `UI_FONT_DATA` picture with 1 to 8 bits per pixel. `picture_print` in `test/ui_standalone/memory.c` is a rough painter for both.
-- **Scope:** draws `UI_DRAW_DATA`, or the box tree directly, into a small RGB565 buffer, strip by strip, and only the parts that changed.
-- **Files:** new `ui_paint_software.{h,c}`, a small window or picture output to try it, tests that compare pixels.
-- **Done when:** the M2 panel at 320×240 looks like the GPU's version, and hovering a button only redraws the button.
-
 #### 14.5 On a board
+- **Start from:** `ywmaa_ui/tools/ui_window.c` shows the whole setup. A board replaces its window with `send` and `wait` for the display, and its mouse with the touch controller.
 - **Scope:** the M2 panel on a real board with touch. Needs the owner's choice of board (section 11).
 - **Files:** a new example folder.
 - **Done when:** it runs there, with frame time and memory use written down here.
@@ -780,6 +799,8 @@ Run these inside `nix-shell`. `-Dui=ywmaa,imgui` builds both UIs, `-Dui=none` no
 
 ```sh
 zig build test -Dui=ywmaa,imgui      # also the UI's tests without the engine
+zig build test-ui                    # only those, which is much faster
+zig build ui-window                  # a panel without a GPU, runs until it is closed
 zig build test install -Dui=none
 zig build -Daccessibility=false
 zig build -Dui=ywmaa,imgui -Dtarget=wasm32-emscripten
@@ -829,6 +850,8 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 9. **Sizes and memory on small devices: decided (2026-12-24).** Fixed lists are set when compiling, everything else in the config. The program chooses where the memory comes from. The settings panel has to fit in 64 KB, without the font file and the display's buffer.
 
 10. **Fonts inside a program: decided (2026-12-25).** One packed picture per font and size, 4 bits per pixel unless asked otherwise, characters from sets, ranges and texts, a tool in C that uses the UI itself, and `stb_truetype` left out by the linker, not by an option.
+
+11. **Drawing without a GPU: decided (2026-12-25).** Quads from `ui_draw_build`, packed into a short list; changes found by comparing hashes, with one optional call for what the UI can't know; whole numbers for all effects; RGB565 in both byte orders, RGBA and 8-bit grey, with black and white made from grey; the display through `send` and `wait`.
 
 Separate from this work: web builds request 1.5 GB of initial memory, which is likely to fail on many phones. It's worth lowering before promoting web tools.
 

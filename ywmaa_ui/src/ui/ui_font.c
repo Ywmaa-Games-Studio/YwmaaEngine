@@ -8,7 +8,10 @@
 #include <stdlib.h>
 
 UI_FONTS* ui_fonts_create(const UI_HOST_API* host, const UI_FONTS_CONFIG* config) {
-    if (!host || !host->texture_create) return 0;
+    if (!host || !host->texture_create) {
+        PRINT_ERROR("ui_font: the host needs a texture_create.");
+        return 0;
+    }
     UI_MEMORY* memory = config ? config->memory : 0;
     UI_FONTS* fonts = ui_memory_allocate(memory, sizeof(UI_FONTS));
     if (!fonts) return 0;
@@ -382,6 +385,7 @@ void ui_fonts_frame_begin(UI_FONTS* fonts) {
         for (u32 i = 0; i < fonts->font_count; ++i) font_destroy(fonts->fonts[i]);
         fonts->font_count = 0;
         if (fonts->files) fonts->files->atlas_clear(fonts);
+        fonts->atlas_clear_count++;
         fonts->full = false;
         return;
     }
@@ -442,6 +446,7 @@ UI_FONTS_STATS ui_fonts_stats_get(const UI_FONTS* fonts) {
     if (!fonts) return stats;
     stats.page_count = fonts->page_count;
     stats.glyph_image_count = fonts->image_count;
+    stats.atlas_clear_count = fonts->atlas_clear_count;
     stats.font_count = fonts->font_count;
     for (u32 i = 0; i < fonts->source_count; ++i) stats.loaded_source_count += fonts->sources[i].is_loaded ? 1 : 0;
     return stats;

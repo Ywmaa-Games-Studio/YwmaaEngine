@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md) and [physics](roadmap-physics.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md) and [audio](roadmap-audio.md) have. The UI system has its own documents too.
 
 **Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
 
@@ -20,6 +20,8 @@ Planned in [roadmap-physics.md](roadmap-physics.md) (pure C plugin seams with Jo
 - *Plan around:* fixed time steps with smooth drawing in between, and the same result on every run. Robotics, AI training and networked games need that, and many simulations at once without a window
 
 ### Audio
+
+Planned in [roadmap-audio.md](roadmap-audio.md) (vendored `miniaudio` device I/O + custom lock-free zero-alloc `YAUDIO` node-graph synth/FX engine, modular patch editor on `ui_graph.c`, named mixer buses, 3D spatial + optional VR HRTF plugin, mic capture ring buffer, `-Daudio=none` opt-out).
 
 - Playing sounds and music on every platform, with volume, pitch and many sounds at once **(G)**
 - Sounds in 3D space, which VR needs most **(G)**; mixing groups and effects **(G)**

@@ -44,6 +44,8 @@ typedef Window (* PFN_XCreateWindow)(Display*,Window,int,int,unsigned int,unsign
 typedef int (* PFN_XDestroyWindow)(Display*,Window);
 typedef int (* PFN_XMapRaised)(Display*,Window);
 typedef int (* PFN_XMoveWindow)(Display*,Window,int,int);
+typedef int (* PFN_XGrabKeyboard)(Display*,Window,Bool,int,int,Time);
+typedef int (* PFN_XUngrabKeyboard)(Display*,Time);
 typedef Pixmap (* PFN_XCreatePixmap)(Display*,Drawable,unsigned int,unsigned int,unsigned int);
 typedef GC (* PFN_XCreateGC)(Display*,Drawable,unsigned long,XGCValues*);
 typedef int (* PFN_XFreeGC)(Display*,GC);
@@ -332,6 +334,8 @@ extern PFN_XCreateBitmapFromData loader_XCreateBitmapFromData;
 extern PFN_XCreatePixmapCursor loader_XCreatePixmapCursor;
 extern PFN_XFreePixmap loader_XFreePixmap;
 extern PFN_XQueryPointer loader_XQueryPointer;
+extern PFN_XGrabKeyboard loader_XGrabKeyboard;
+extern PFN_XUngrabKeyboard loader_XUngrabKeyboard;
 extern PFN_XTranslateCoordinates loader_XTranslateCoordinates;
 extern PFN_XMatchVisualInfo loader_XMatchVisualInfo;
 extern PFN_XCreateColormap loader_XCreateColormap;

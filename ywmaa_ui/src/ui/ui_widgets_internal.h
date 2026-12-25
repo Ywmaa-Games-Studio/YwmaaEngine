@@ -47,6 +47,13 @@ UI_BOX* ui_part_text(const char* text, u32 length, Color color, f32 font_size);
 UI_BOX* ui_part_icon(const char* icon, const char* letter, Color color, f32 font_size);
 // The look of what floats above everything: menus, dropdowns.
 void ui_popup_style(UI_BOX* box);
+
+// The box beside the pointer in a drag that the system shows. data is a UI_DRAG_LABEL.
+typedef struct UI_DRAG_LABEL {
+    const char* text;
+    const UI_THEME* theme;  // 0: the program's
+} UI_DRAG_LABEL;
+void ui_drag_label_build(void* data);
 // The background of something clickable that has none until the pointer is on it.
 Color ui_quiet_background(const UI_BOX* box);
 // The closed part of a dropdown.

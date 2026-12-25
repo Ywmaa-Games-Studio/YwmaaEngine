@@ -710,10 +710,15 @@ void ui_accessible_name(const char* name) {
     target->aria_label = copy;
 }
 
+void ui_drag_label_build(void* data) {
+    const UI_DRAG_LABEL* label = data;
+    pointer_text("##drag_preview", label->text, label->theme ? label->theme : program_theme_get(), (Vector2){0}, false);
+}
+
 void ui_drag_preview(void) {
-    const UI_DRAG_PAYLOAD* payload = ui_drag_active();
-    if (!payload || !payload->preview[0]) return;
     const UI_CONTEXT* context = ui_context_get_current();
+    const UI_DRAG_PAYLOAD* payload = context && context->dragging ? &context->drag_payload : 0;  // otherwise the system shows it
+    if (!payload || !payload->preview[0]) return;
     pointer_text("##drag_preview", payload->preview, context->has_drag_theme ? &context->drag_theme : program_theme_get(),
                  context->drag_is_page ? context->drag_position : context->pointer.position, context->drag_is_page);
 }

@@ -37,7 +37,7 @@ static UI_HOST_WINDOW* window_open(UI_HOST* host, const UI_PLUGIN* self, u64 key
     window->key = key;
     window->entry.plugin = *self;
     window->entry.plugin.state = 0;
-    window->entry.plugin.is_panel = true;
+    window->entry.plugin.is_panel = window->entry.plugin.is_window = true;
     if (!host->window_backend->open(window, config)) {
         host->api.free(window);
         return 0;
@@ -183,14 +183,19 @@ static void windows_resize_begin(u32 edges) {
     if (host && host->building_window) host->window_backend->resize_begin(host->building_window, edges);
 }
 
-static b8 windows_drag_begin(const UI_HOST_DRAG_PICTURE* picture) {
+static b8 windows_drag_begin(const UI_HOST_DRAG_PICTURE* picture, const UI_HOST_DRAG_CONTENT* content) {
     UI_HOST* host = ui_host_get_current();
-    return host && host->window_backend && picture && host->window_backend->drag_begin(picture);
+    return host && host->window_backend && picture && host->window_backend->drag_begin(picture, content);
 }
 
 static const UI_HOST_DRAG* windows_drag_get(void) {
     UI_HOST* host = ui_host_get_current();
-    return host && host->window_backend ? host->window_backend->drag_get() : 0;
+    const UI_HOST_DRAG* from = host && host->window_backend ? host->window_backend->drag_get() : 0;
+    if (!from) return 0;
+    static UI_HOST_DRAG drag;
+    drag = *from;
+    drag.is_here = !host->building_panel && drag.window == (host->building_window ? host->building_window->key : UI_HOST_WINDOW_MAIN);
+    return &drag;
 }
 
 void ui_host_windows_enable(UI_HOST* host, const UI_HOST_WINDOW_BACKEND* backend) {

@@ -1,6 +1,7 @@
 #include <defines.h>
 #ifdef YUI_YWMAA
 #include "game_editor_mockup.h"
+#include "game_system.h"
 
 #include <core/ystring.h>
 #include <input/input.h>
@@ -526,6 +527,7 @@ static void draw_notes_pane(EDITOR_MOCKUP_STATE* state) {
     }
     ui_paragraph(result & UI_FILES_OVER ? "Let go to add it" : state->notes_file[0] ? state->notes_file : "Drop a file here");
     ui_column_end();
+    game_system_drag_build();
     ui_column_end();
 }
 

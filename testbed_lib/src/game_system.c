@@ -6,6 +6,7 @@
 #include <core/logger.h>
 #include <core/ystring.h>
 #include <io/filesystem.h>
+#include <stdlib.h>
 #include <ui/ui_host.h>
 #ifdef YUI_YWMAA
 #include <ywmaa_ui_plugin_main.h>
@@ -146,7 +147,7 @@ static const u16 codes[] = {EVENT_CODE_FILE_DIALOG, EVENT_CODE_NOTIFICATION, EVE
 void game_system_setup(APPLICATION* game_instance) {
     game = (TESTBED_GAME_STATE*)game_instance->state;
     for (u32 i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i) event_register(codes[i], 0, on_event);
-    game->system.message = 0;  // it was a text of the library before
+    game->system.message = game->system.drag_message = 0;  // they were texts of the library before
 }
 
 void game_system_remove(APPLICATION* game_instance) {
@@ -170,6 +171,64 @@ static void appearance_build(void) {
     ui_paragraph(now.is_checking ? text_get("system.asking") : TEXT_FORMAT(text, "system.says", TEXT_STRING("theme", text_get(colors[now.colors])), TEXT_STRING("motion", text_get(motion[now.motion]))));
     ui_progress("##moves", -1.0f);
 }
+
+//START Dragging out
+#define DRAG_TYPE_TEXT 0x54455854u
+
+static const char* temporary_folder(void) {
+    static const char* const names[] = {"TMPDIR", "TEMP", "TMP"};
+    for (u32 i = 0; i < 3; ++i) if (getenv(names[i])) return getenv(names[i]);
+    return "/tmp";
+}
+
+static void drag_files_name(GAME_SYSTEM_STATE* system) {
+    static const char* const names[2] = {"YwmaaEngine a file.txt", "YwmaaEngine \xD9\x85\xD9\x84\xD9\x81 \xD9\x84\xD9\x84\xD8\xAA\xD8\xAC\xD8\xB1\xD8\xA8\xD8\xA9.txt"};
+    for (u32 i = 0; i < 2; ++i) string_format(system->drag_files[i], "%.400s/%s", temporary_folder(), names[i]);
+}
+
+static void drag_ended(GAME_SYSTEM_STATE* system, u32 result) {
+    if (!result) return;
+    system->is_dragging = (result & UI_DRAG_OUT_ACTIVE) != 0;
+    system->drag_message = (result & UI_DRAG_OUT_ACTIVE) ? TEXT_ID("system.drag_active") : (result & UI_DRAG_OUT_COPIED) ? TEXT_ID("system.drag_copied")
+                         : (result & UI_DRAG_OUT_DROPPED) ? TEXT_ID("system.drag_dropped") : TEXT_ID("system.drag_cancelled");
+    if (!(result & UI_DRAG_OUT_ACTIVE)) PRINT_INFO("Dragged out: %s.", (result & UI_DRAG_OUT_COPIED) ? "copied" : (result & UI_DRAG_OUT_DROPPED) ? "dropped" : "cancelled");
+}
+
+void game_system_drag_build(void) {
+    if (!game) return;
+    GAME_SYSTEM_STATE* system = &game->system;
+    if (!system->drag_files[0][0]) drag_files_name(system);
+    UI_SIZE column = UI_GROW(1);
+    column.min = 170.0f;
+    ui_grid_begin("##drag_out", &column, 1)->layout.columns_repeat = true;
+    ui_button_key(TEXT_KEY("system.drag_files"));
+    const char* const files[2] = {system->drag_files[0], system->drag_files[1]};
+    const u32 result = ui_drag_out(ui_last_box(), &(UI_DRAG_OUT_CONTENT){.files = files, .file_count = 2});
+    if ((result & UI_DRAG_OUT_ACTIVE) && !system->is_dragging) {
+        // They have to be there when they are dropped, not before.
+        static const char content[] = "Dragged out of the testbed.\n";
+        for (u32 i = 0; i < 2; ++i) filesystem_write_file(files[i], content, sizeof(content) - 1);
+    }
+    drag_ended(system, result);
+    ui_button_key(TEXT_KEY("system.drag_text"));
+    drag_ended(system, ui_drag_out(ui_last_box(), &(UI_DRAG_OUT_CONTENT){.text = text_get("system.drag_content"), .payload_type = DRAG_TYPE_TEXT, .item_id = 1}));
+    ui_grid_end();
+
+    const UI_THEME* theme = ui_theme_get();
+    UI_BOX* target = ui_column_begin("##drag_target");
+    target->size[UI_AXIS_X] = UI_GROW(1);
+    target->layout.padding = UI_EDGES_ALL(10);
+    target->style.background = theme->button;
+    target->style.corner_radius = theme->corner_radius;
+    const b8 is_over = ui_drop_target_is_over(target, DRAG_TYPE_TEXT);
+    u64 item = 0;
+    if (ui_drop_target(target, DRAG_TYPE_TEXT, &item)) system->own_drops++;
+    char text[256];
+    ui_paragraph(is_over ? text_get("system.drag_over") : TEXT_FORMAT(text, "system.drag_here", TEXT_COUNT("count", system->own_drops)));
+    ui_column_end();
+    ui_paragraph(text_get(system->drag_message ? system->drag_message : TEXT_ID("system.drag_none")));
+}
+//END Dragging out
 
 // Nothing here asks the system before a button is pressed, not even what it has.
 void game_system_build(TESTBED_GAME_STATE* state) {
@@ -199,6 +258,7 @@ void game_system_build(TESTBED_GAME_STATE* state) {
     ui_switch_key(TEXT_KEY("system.own_dialog"), &system->wants_own);
     if (system->dialog && ui_button_key(TEXT_KEY("system.cancel"))) platform_file_dialog_cancel(system->dialog);
     ui_grid_end();
+    game_system_drag_build();
 
     char text[256];
     if (system->message) ui_paragraph(text_get(system->message));

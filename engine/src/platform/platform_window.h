@@ -34,6 +34,8 @@ typedef struct PLATFORM_WINDOW_BACKEND {
     b8 (*move_begin)(u32 index);
     b8 (*resize_begin)(u32 index, u32 edges);
     b8 (*drag_begin)(const PLATFORM_DRAG_PICTURE* picture);
+    /** @brief For what platform_drag_out.h keeps. */
+    b8 (*drag_out_begin)(const PLATFORM_DRAG_PICTURE* picture);
 } PLATFORM_WINDOW_BACKEND;
 
 /**
@@ -97,6 +99,8 @@ YAPI void platform_window_drag_moved_at(u32 index, f32 x, f32 y, i32 desktop_x, 
 /** @brief Where platform_window_drag_moved said last. Nothing happens if there was no drag. */
 YAPI void platform_window_drag_ended(b8 is_dropped);
 YAPI b8 platform_window_drag_is_active(void);
+/** @brief Another program took a copy of what is dragged out of this one. */
+YAPI void platform_window_drag_copied(void);
 //END Dragging between windows
 
 //START When to draw

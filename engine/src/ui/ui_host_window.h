@@ -35,7 +35,7 @@ typedef struct UI_HOST_WINDOW_BACKEND {
     void (*cursor_apply)(E_UI_CURSOR cursor);  // for the window between begin and end
     void (*move_begin)(UI_HOST_WINDOW* window);
     void (*resize_begin)(UI_HOST_WINDOW* window, u32 edges);
-    b8 (*drag_begin)(const UI_HOST_DRAG_PICTURE* picture);
+    b8 (*drag_begin)(const UI_HOST_DRAG_PICTURE* picture, const UI_HOST_DRAG_CONTENT* content);  // content may be 0
     const UI_HOST_DRAG* (*drag_get)(void);
 } UI_HOST_WINDOW_BACKEND;
 

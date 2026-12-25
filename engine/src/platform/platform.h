@@ -350,6 +350,13 @@ typedef struct PLATFORM_WINDOW_DRAG {
     /** @brief Whether desktop_x and desktop_y, the desktop's pixels, are known: never on Wayland. */
     b8 desktop_known;
     i32 desktop_x, desktop_y;
+    /** @brief From platform_drag_out_begin. */
+    b8 is_out;
+    /**
+     * @brief With is_out and PLATFORM_DRAG_DROPPED: another program took a copy. Without it, it was dropped in window, or
+     * window is PLATFORM_WINDOW_NONE and the other program never said what it did.
+     */
+    b8 is_copied;
 } PLATFORM_WINDOW_DRAG;
 
 /**
@@ -364,6 +371,23 @@ YAPI b8 platform_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture);
  * program's windows can't be told from one that is dropped there.
  */
 YAPI PLATFORM_WINDOW_DRAG platform_window_drag_get(void);
+
+/** @brief What other programs get. They choose: a file manager takes the files, a text editor the text. */
+typedef struct PLATFORM_DRAG_CONTENT {
+    const char* const* files;  // full paths of files or folders, in UTF-8
+    u32 file_count;
+    const char* text;  // 0: none
+    /** @brief The program's own windows get the files as if they came from a file manager (platform_file_drop.h). */
+    b8 is_for_own_windows;
+} PLATFORM_DRAG_CONTENT;
+
+/**
+ * @brief The same as platform_window_drag_begin, but other programs take it, too: they get a copy. The end of the drag comes
+ * when the other program is done with it, a moment after the user let go.
+ * @return False if the system can't, which is so on web and Android, on Windows with a finger or pen, and while the program
+ * that the last one was dropped on hasn't answered.
+ */
+YAPI b8 platform_drag_out_begin(const PLATFORM_DRAG_CONTENT* content, const PLATFORM_DRAG_PICTURE* picture);
 //END Moving, and dragging between windows
 /** @brief platform_get_handle_info for any window. For renderers: from then on the window shows only what they draw. */
 YAPI b8 platform_window_handle_info_get(PLATFORM_WINDOW window, u64* out_size, void* memory);

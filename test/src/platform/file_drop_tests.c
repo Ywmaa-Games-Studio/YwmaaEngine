@@ -3,6 +3,7 @@
 #include "../expect.h"
 #include "../test_manager.h"
 
+#include <platform/platform_drag_out.h>
 #include <platform/platform_file_drop.h>
 
 #include <string.h>
@@ -72,7 +73,45 @@ static u8 test_dragging(void) {
     return true;
 }
 
+// What goes out is what comes in: also spaces, letters of other languages and signs that mean something in a URI.
+static u8 test_dragged_out(void) {
+#ifdef YPLATFORM_WINDOWS
+    static const char* const files[] = {"C:\\a folder\\\xD9\x85\xD9\x84\xD9\x81.txt"};
+    static const char* const relative[] = {"a.txt"};
+#else
+    static const char* const files[] = {"/a folder/\xD9\x85\xD9\x84\xD9\x81 1.txt", "/100%/#?&;+%41.png", "/plain"};
+    static const char* const relative[] = {"/a.txt", "b.txt"};
+#endif
+    const u32 count = sizeof(files) / sizeof(files[0]);
+    expect_to_be_true(platform_drag_out_keep(&(PLATFORM_DRAG_CONTENT){.files = files, .file_count = count, .text = "Line\n"}));
+    expect_should_be(count, platform_drag_out_file_count());
+    expect_should_be(0, strcmp(files[count - 1], platform_drag_out_file_get(count - 1)));
+    expect_to_be_true(platform_drag_out_file_get(count) == 0);
+    u32 length;
+    expect_should_be(0, strcmp("Line\n", platform_drag_out_text(&length)));
+    expect_should_be(5, length);
+#ifndef YPLATFORM_WINDOWS
+    const char* uris = platform_drag_out_uris(&length);
+    expect_should_be(length, strlen(uris));
+    static const char first_two[] = "file:///a%20folder/%D9%85%D9%84%D9%81%201.txt\r\nfile:///100%25/%23%3F%26%3B%2B%2541.png\r\n";
+    expect_to_be_true(strncmp(uris, first_two, sizeof(first_two) - 1) == 0);
+    drop_uris(uris);
+    expect_should_be(count, platform_dropped_file_count());
+    for (u32 i = 0; i < count; ++i) expect_to_be_true(file_is(i, files[i]));
+#endif
+    // What can't be dragged leaves the last one as it is.
+    expect_to_be_false(platform_drag_out_keep(&(PLATFORM_DRAG_CONTENT){.files = relative, .file_count = sizeof(relative) / sizeof(relative[0])}));
+    expect_to_be_false(platform_drag_out_keep(&(PLATFORM_DRAG_CONTENT){.text = ""}));
+    expect_should_be(count, platform_drag_out_file_count());
+
+    expect_to_be_true(platform_drag_out_keep(&(PLATFORM_DRAG_CONTENT){.text = "only text"}));
+    expect_should_be(0, platform_drag_out_file_count());
+    expect_to_be_true(platform_drag_out_uris(&length) == 0);
+    return true;
+}
+
 void file_drop_register_tests(void) {
+    test_manager_register_test(test_dragged_out, "File drops: what is dragged out, as other programs get it");
     test_manager_register_test(test_uri_list, "File drops: the list of files from Linux desktops");
     test_manager_register_test(test_many_files, "File drops: many files");
     test_manager_register_test(test_dragging, "File drops: dragging over the window");

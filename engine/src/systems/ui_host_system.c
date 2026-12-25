@@ -773,8 +773,10 @@ static void window_resize_begin(UI_HOST_WINDOW* window, u32 edges) {
     platform_window_resize_begin(((UI_SYSTEM_WINDOW*)window->system)->window, platform_edges);
 }
 
-static b8 window_drag_begin(const UI_HOST_DRAG_PICTURE* picture) {
-    return platform_window_drag_begin(&(PLATFORM_DRAG_PICTURE){picture->width, picture->height, picture->pixels, (i32)picture->offset.x, (i32)picture->offset.y});
+static b8 window_drag_begin(const UI_HOST_DRAG_PICTURE* picture, const UI_HOST_DRAG_CONTENT* content) {
+    const PLATFORM_DRAG_PICTURE platform_picture = {picture->width, picture->height, picture->pixels, (i32)picture->offset.x, (i32)picture->offset.y};
+    if (!content) return platform_window_drag_begin(&platform_picture);
+    return platform_drag_out_begin(&(PLATFORM_DRAG_CONTENT){content->files, content->file_count, content->text, content->is_for_own_windows}, &platform_picture);
 }
 
 static const UI_HOST_DRAG* window_drag_get(void) {
@@ -797,6 +799,8 @@ static void drag_update(UI_HOST_SYSTEM_STATE* state) {
         .position = {{{drag.x, drag.y}}},
         .desktop_known = drag.desktop_known,
         .desktop_position = {{{(f32)drag.desktop_x, (f32)drag.desktop_y}}},
+        .is_out = drag.is_out,
+        .is_copied = drag.is_copied,
     };
 }
 
@@ -889,8 +893,7 @@ void ui_host_system_end_frame(b8 is_shown) {
     // Here and not at the start: panels ask while they are built, before this function.
     input->has_text_input = false;
     // Typing into a focused text input doesn't trigger game keybinds.
-    // Escape ends a drag between windows, and nothing else.
-    input_keymaps_suspend(ui_host_wants_keyboard() || platform_window_drag_is_active());
+    input_keymaps_suspend(ui_host_wants_keyboard());
     // Presses and the wheel over the UI don't trigger game actions.
     input_pointer_suspend(ui_host_wants_pointer());
     // The buttons that move around in a UI don't, either.

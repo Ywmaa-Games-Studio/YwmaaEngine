@@ -27,6 +27,11 @@ typedef struct GAME_SYSTEM_STATE {
     // What the tray shows now.
     b8 tray_is_dark;
     const void* tray_language;
+
+    char drag_files[2][512];  // made when they are first dragged
+    const char* drag_message;  // as message
+    b8 is_dragging;
+    u32 own_drops;
 } GAME_SYSTEM_STATE;
 
 void game_system_setup(struct APPLICATION* game_instance);
@@ -35,4 +40,6 @@ void game_system_remove(struct APPLICATION* game_instance);
 void game_system_update(struct TESTBED_GAME_STATE* state);
 #ifdef YUI_YWMAA
 void game_system_build(struct TESTBED_GAME_STATE* state);
+/** @brief Files and a text to drag out, and a place of our own that takes the text. Also for other windows. */
+void game_system_drag_build(void);
 #endif

@@ -27,6 +27,7 @@
 #include "platform/platform_pen.h"
 #include "platform/platform_pinch.h"
 #include "platform/platform_touch.h"
+#include "platform/win32_drag_out.h"
 #include "platform/win32_input_method.h"
 #include "platform/win32_shell.h"
 
@@ -81,6 +82,9 @@ static struct {
     u32 from;      // the window it was pressed in
     HWND picture;  // follows the pointer, 0: none
     POINT offset;  // of the picture from the pointer
+    b8 is_out;        // other programs take it, too: Windows has the mouse, in a loop of its own
+    b8 waits;         // for the next platform_pump_messages, which that loop begins in
+    b8 is_cancelled;
 } tab_drag;
 
 // Clock
@@ -167,7 +171,11 @@ static void window_size_send(u32 index) {
 //START Drags between the program's windows
 static void tab_drag_end(b8 is_dropped) {
     if (!tab_drag.is_active) return;
-    tab_drag.is_active = false;
+    if (tab_drag.is_out && !tab_drag.waits) {
+        tab_drag.is_cancelled = true;  // drag_out_run does the rest
+        return;
+    }
+    tab_drag.is_active = tab_drag.waits = false;
     if (tab_drag.picture) DestroyWindow(tab_drag.picture);
     tab_drag.picture = 0;
     platform_window_drag_ended(is_dropped);
@@ -175,7 +183,7 @@ static void tab_drag_end(b8 is_dropped) {
 
 // The window that is current loses the mouse or finger, without the user letting go.
 static void tab_drag_interrupted(u32 index) {
-    if (tab_drag.is_active && tab_drag.from == index && input_is_button_pressed(BUTTON_LEFT)) tab_drag_end(false);
+    if (tab_drag.is_active && !tab_drag.is_out && tab_drag.from == index && input_is_button_pressed(BUTTON_LEFT)) tab_drag_end(false);
 }
 
 // The pointer must not find the picture, but what is below it.
@@ -227,9 +235,65 @@ static u32 window_inside_at(POINT point) {
     return PtInRect(&client, point) ? index : INVALID_ID;
 }
 
+static u32 tab_drag_place(POINT desktop) {
+    if (tab_drag.picture) {
+        SetWindowPos(tab_drag.picture, HWND_TOPMOST, desktop.x + tab_drag.offset.x, desktop.y + tab_drag.offset.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    const u32 index = window_inside_at(desktop);
+    POINT inside = desktop;
+    if (index != INVALID_ID) ScreenToClient(windows[index].handle, &inside);
+    platform_window_drag_moved_at(index, (f32)inside.x, (f32)inside.y, desktop.x, desktop.y);
+    return index;
+}
+
+static b8 drag_out_follow(void) {
+    POINT desktop;
+    return GetCursorPos(&desktop) && tab_drag_place(desktop) != INVALID_ID;
+}
+
+static b8 drag_out_is_cancelled(void) {
+    return tab_drag.is_cancelled;
+}
+
+// OLE's loop takes the keys and drops them. They go to the window as always, only Escape is OLE's.
+static LRESULT CALLBACK drag_out_message(int code, WPARAM removed, LPARAM l_param) {
+    const MSG* message = (const MSG*)l_param;
+    if (code == HC_ACTION && removed == PM_REMOVE && message->message >= WM_KEYDOWN && message->message <= WM_SYSKEYUP && message->wParam != VK_ESCAPE) {
+        for (u32 i = 0; i < PLATFORM_WINDOWS_MAX; ++i) {
+            if (windows[i].handle && windows[i].handle == message->hwnd) SendMessageW(message->hwnd, message->message, message->wParam, message->lParam);
+        }
+    }
+    return CallNextHookEx(0, code, removed, l_param);
+}
+
+static void drag_out_run(void) {
+    if (!tab_drag.waits) return;
+    tab_drag.waits = false;
+    // Windows takes the mouse, and the button's release with it.
+    if (platform_window_input_use(tab_drag.from)) {
+        input_process_cancelled();
+        for (u32 button = 0; button < BUTTON_MAX_BUTTONS; ++button) input_process_button((E_BUTTONS)button, false);
+        input_state_set_current(0);
+    }
+    windows[tab_drag.from].has_capture = false;
+    ReleaseCapture();
+    // Frames go on, as while a title bar is held.
+    HWND timed = windows[0].handle;
+    SetTimer(timed, FRAME_TIMER, USER_TIMER_MINIMUM, 0);
+    const HHOOK keys = SetWindowsHookExW(WH_GETMESSAGE, drag_out_message, 0, GetCurrentThreadId());
+    const E_WIN32_DRAG_END end = win32_drag_out_run(drag_out_follow, drag_out_is_cancelled);
+    if (keys) UnhookWindowsHookEx(keys);
+    KillTimer(timed, FRAME_TIMER);
+    if (tab_drag.picture) DestroyWindow(tab_drag.picture);
+    tab_drag.picture = 0;
+    tab_drag.is_active = false;
+    if (end == WIN32_DRAG_COPIED) platform_window_drag_copied();
+    else platform_window_drag_ended(end == WIN32_DRAG_DROPPED_HERE);
+}
+
 // Follows the mouse of the window it was pressed in, which keeps it until it is let go. A finger or pen moves that one, too.
 static void tab_drag_update(void) {
-    if (!tab_drag.is_active || !platform_window_input_use(tab_drag.from)) return;
+    if (!tab_drag.is_active || tab_drag.is_out || !platform_window_input_use(tab_drag.from)) return;
     if (!input_is_button_pressed(BUTTON_LEFT)) {
         input_state_set_current(0);
         tab_drag_end(true);
@@ -240,16 +304,10 @@ static void tab_drag_update(void) {
     input_state_set_current(0);
     POINT desktop = {x, y};
     ClientToScreen(windows[tab_drag.from].handle, &desktop);
-    if (tab_drag.picture) {
-        SetWindowPos(tab_drag.picture, HWND_TOPMOST, desktop.x + tab_drag.offset.x, desktop.y + tab_drag.offset.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-    }
-    const u32 index = window_inside_at(desktop);
-    POINT inside = desktop;
-    if (index != INVALID_ID) ScreenToClient(windows[index].handle, &inside);
-    platform_window_drag_moved_at(index, (f32)inside.x, (f32)inside.y, desktop.x, desktop.y);
+    tab_drag_place(desktop);
 }
 
-static b8 window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+static b8 drag_begin(const PLATFORM_DRAG_PICTURE* picture, b8 is_out) {
     INPUT_STATE* before = input_state_get_current();
     for (u32 i = 0; i < PLATFORM_WINDOWS_MAX && !tab_drag.is_active; ++i) {
         if (!windows[i].handle || !platform_window_input_use(i) || !input_is_button_pressed(BUTTON_LEFT)) continue;
@@ -258,7 +316,10 @@ static b8 window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
         POINT position = {x, y};
         ClientToScreen(windows[i].handle, &position);
         tab_drag.is_active = true;
+        tab_drag.is_out = tab_drag.waits = is_out;
+        tab_drag.is_cancelled = false;
         tab_drag.from = i;
+        if (is_out) platform_window_drag_moved_at(i, (f32)x, (f32)y, position.x, position.y);
         if (picture) {
             tab_drag.offset = (POINT){picture->x, picture->y};
             tab_drag.picture = drag_picture_open(picture, (POINT){position.x + picture->x, position.y + picture->y});
@@ -267,6 +328,15 @@ static b8 window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
     tab_drag_update();
     input_state_set_current(before);
     return tab_drag.is_active;
+}
+
+static b8 window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    return drag_begin(picture, false);
+}
+
+static b8 window_drag_out_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    // Windows only follows the mouse. A finger or a pen isn't one here: see WM_POINTERDOWN.
+    return GetKeyState(VK_LBUTTON) < 0 && drag_begin(picture, true);
 }
 //END Drags between the program's windows
 
@@ -398,6 +468,7 @@ static const PLATFORM_WINDOW_BACKEND window_backend = {
     .info_update = window_info_update,
     .handle_info_get = window_handle_info_get,
     .drag_begin = window_drag_begin,
+    .drag_out_begin = window_drag_out_begin,
 };
 //END Windows
 
@@ -520,6 +591,7 @@ b8 platform_pump_messages(void) {
         }
     }
     tab_drag_update();
+    drag_out_run();
     platform_pinch_update();
     platform_update_watches();
     return true;
@@ -1284,7 +1356,10 @@ static b8 window_message(u32 index, u32 msg, WPARAM w_param, LPARAM l_param, LRE
             if (pressed && (l_param & (1 << 30)) && (*held_before & held_bit)) return true;
             *held_before &= (u8)~held_bit;
 
-            if (pressed && key == KEY_ESCAPE) tab_drag_end(false);
+            if (pressed && key == KEY_ESCAPE && tab_drag.is_active) {
+                tab_drag_end(false);
+                return true;  // it does nothing else
+            }
 
             // Pass to the input subsystem for processing.
             input_process_key(key, pressed);

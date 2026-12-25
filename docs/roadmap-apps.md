@@ -52,15 +52,14 @@ Each step fits roughly one session.
 - **Done when:** Minimal 2D app launches cleanly on Linux, Android, and Web with documented cold-start, RSS, idle-CPU (~0%), and binary-size savings.
 
 ### 2. Desktop OS Shell Integration, the rest
-File dialogs (also our own, where the system has none), notifications, the tray icon, and the system's theme with reduced motion are done on Linux and Windows: see [apps-history.md](apps-history.md).
+File dialogs (also our own, where the system has none), notifications, the tray icon, the system's theme with reduced motion, and dragging files and text out are done on Linux and Windows: see [apps-history.md](apps-history.md).
 - **Scope:** behind `engine/src/platform/platform_shell.h`:
-  - Dragging files and text out of the app.
   - Fractional HiDPI scaling polish across Wayland, X11, Windows and macOS.
   - macOS: `NSOpenPanel`/`NSSavePanel`, notifications, a status item, and the global menu bar. Needs a Mac.
   - File dialogs of the system on web and Android.
 - **Files:** `platform_shell.{h,c}`, `shell_linux.c`, `win32_shell.c`, a macOS one, the "System" section of the testbed (`game_system.c`).
 - **Watch out:** nothing may stop a frame, or cost anything before it is first used.
-- **Done when:** files can be dragged out of the testbed on Linux and Windows.
+- **Done when:** text and lines are sharp at 100, 125, 150 and 200% on Linux and Windows, and clicks land where they should.
 
 ### 3. iOS Platform Backend (`UIKit`)
 - **Scope:** Add `engine/src/platform/ios/` implementing `UIKit` lifecycle (foreground/background/memory warnings), multi-touch/gestures/Apple Pencil, safe-area insets (notch/Dynamic Island/home bar), on-screen keyboard + IME height inset, clipboard, CoreHaptics vibration, audio session hooks, and GPU surface (Metal via MoltenVK or WebGPU). Wire `.ipa`/Xcode/simulator target into `build.zig`.

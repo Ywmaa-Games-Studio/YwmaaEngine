@@ -39,6 +39,7 @@
 #include "ui/ui_inspector_tests.h"
 #include "ui/ui_theme_tests.h"
 #include "ui/ui_dock_window_tests.h"
+#include "ui/ui_drag_out_tests.h"
 #include "scene/property_tests.h"
 #include "scene/scene_file_tests.h"
 #include "scene/scene_inherit_tests.h"
@@ -113,6 +114,7 @@ int main() {
     ui_file_picker_register_tests();
     ui_theme_register_tests();
     ui_dock_window_register_tests();
+    ui_drag_out_register_tests();
     ui_inspector_register_tests();
     ui_access_register_tests();
     ui_language_register_tests();

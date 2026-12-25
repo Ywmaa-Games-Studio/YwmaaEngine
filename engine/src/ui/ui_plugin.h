@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 15
+#define UI_PLUGIN_API_VERSION 16
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -340,7 +340,18 @@ typedef struct UI_HOST_DRAG {
     Vector2 position;  // in that window's framebuffer pixels
     b8 desktop_known;
     Vector2 desktop_position;
+    b8 is_here;    // it is over the window that is being built now
+    b8 is_out;     // it began with a UI_HOST_DRAG_CONTENT
+    b8 is_copied;  // then, another program took a copy. Dropped outside without it: that program never said what it did
 } UI_HOST_DRAG;
+
+// What other programs get. They choose: a file manager takes the files, a text editor the text.
+typedef struct UI_HOST_DRAG_CONTENT {
+    const char* const* files;  // full paths, in UTF-8
+    u32 file_count;
+    const char* text;          // 0: none
+    b8 is_for_own_windows;     // the program's windows get the files, too, as UI_FRAME_INPUT.files
+} UI_HOST_DRAG_CONTENT;
 
 typedef struct UI_HOST_WINDOWS {
     // Builds a window, inside the frame of the instance on the screen: ui functions build into it until end. Opens it the
@@ -354,7 +365,8 @@ typedef struct UI_HOST_WINDOWS {
     // From a pressed pointer in any window: something that can be dropped on the program's other windows, or outside them.
     // False if the system can't. It may also refuse later: then drag_get never returns anything, and the pointer goes on as
     // usual. Otherwise the window it was pressed in may see the press cancelled.
-    b8 (*drag_begin)(const UI_HOST_DRAG_PICTURE* picture);
+    // With content, other programs take it, too: they get a copy. The drag ends when the other program is done with it.
+    b8 (*drag_begin)(const UI_HOST_DRAG_PICTURE* picture, const UI_HOST_DRAG_CONTENT* content);
     // 0 when nothing is being dragged. The same for all of a frame.
     const UI_HOST_DRAG* (*drag_get)(void);
 } UI_HOST_WINDOWS;
@@ -500,6 +512,7 @@ typedef struct UI_PLUGIN {
     // system (ui_host_window.h). There can be many, so it should start with little memory. Its frame is inside that of the
     // instance on the screen, which must be the current one again after frame_end.
     b8 is_panel;
+    b8 is_window;  // together with is_panel: it is in a window of the system (UI_HOST_WINDOWS)
 
     // host stays valid until shutdown. config is the plugin's own struct, or 0; it must be copied.
     b8 (*init)(struct UI_PLUGIN* self, const UI_HOST_API* host, const void* config);

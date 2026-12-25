@@ -16,6 +16,7 @@
 #include "input/input.h"
 #include "../platform_window.h"
 #include "platform_linux.h"
+#include "platform/platform_drag_out.h"
 #include "platform/platform_touch.h"
 #include "tablet_tool.h"
 #include "../platform_clipboard.h"
@@ -798,6 +799,25 @@ typedef struct X11_HANDLE_INFO {
     xcb_connection_t* connection;
     xcb_window_t window;
 } X11_HANDLE_INFO;
+
+// Seconds that another program has to say what it did with what was dropped on it. It can still read it afterwards.
+#define DRAG_OUT_TIMEOUT 3.0
+
+// What is dragged out of the program: the other side of the Xdnd protocol. The window below the pointer is told where it is,
+// and answers whether it takes it. The next position has to wait for that answer.
+typedef struct X11_DRAG_OUT {
+    b8 is_active, is_placed;
+    b8 has_keyboard;
+    xcb_window_t target;    // 0: none that knows the protocol
+    xcb_window_t receiver;  // gets the messages: the same, or one that stands in for it
+    u32 version;            // of the protocol, that both know
+    b8 is_waiting, is_accepted;
+    b8 is_let_go, is_dropped;
+    f64 let_go_time;
+    i32 x, y;               // on the desktop
+    i32 sent_x, sent_y;
+} X11_DRAG_OUT;
+
 typedef struct PLATFORM_STATE {
     Display* display;
     X11_HANDLE_INFO handle;
@@ -820,6 +840,7 @@ typedef struct PLATFORM_STATE {
     // Files dragged onto the window (the Xdnd protocol)
     xcb_atom_t atom_drag_enter, atom_drag_position, atom_drag_status, atom_drag_leave, atom_drag_drop, atom_drag_finished;
     xcb_atom_t atom_drag_aware, atom_drag_selection, atom_drag_copy, atom_drag_types, atom_uri_list;
+    xcb_atom_t atom_drag_proxy, atom_text_plain, atom_text_utf8;  // for what is dragged out
     xcb_atom_t atom_drop;  // property on our window that the list of files arrives in
     xcb_window_t drag_source;  // the program they come from, 0: none
     b8 drag_has_files;
@@ -851,6 +872,7 @@ typedef struct PLATFORM_STATE {
     Window tab_picture;       // 0: none
     Colormap tab_colors;
     i32 tab_x, tab_y;         // where the picture is from the pointer
+    X11_DRAG_OUT out;         // when other programs take it, too
 } PLATFORM_STATE;
 
 static u32 x11_window_find(const PLATFORM_STATE* state, Window id);
@@ -1104,8 +1126,11 @@ static void x11_text_window_set(PLATFORM_STATE* state, u32 index) {
     x11_input_method_set(&state->input_method, text_request_get(index));
 }
 
+static void x11_drag_out_cancel(PLATFORM_STATE* state);
+
 static void x11_window_close(u32 index) {
     PLATFORM_STATE* state = (PLATFORM_STATE*)state_ptr;
+    if (state->out.is_active && state->tab_from == index) x11_drag_out_cancel(state);  // the messages come from this window
     if (text_window == index) x11_text_window_set(state, 0);
     if (state->drag_source && state->drag_window == index) {
         state->drag_source = 0;
@@ -1187,6 +1212,8 @@ static void x11_tab_drag_end(PLATFORM_STATE* state) {
     state->tab_picture = 0;
     state->tab_colors = 0;
     state->tab_is_dragged = false;
+    if (state->out.has_keyboard) loader_XUngrabKeyboard(state->display, CurrentTime);
+    state->out.is_active = state->out.has_keyboard = false;
 }
 
 static void x11_tab_picture_show(PLATFORM_STATE* state, const PLATFORM_DRAG_PICTURE* picture, i32 x, i32 y) {
@@ -1240,10 +1267,187 @@ static b8 x11_tab_pointer_get(PLATFORM_STATE* state, int* x, int* y) {
     return false;
 }
 
+//START X11 drags to other programs
+// The first number of a window's property, 0 if it has none.
+static u32 x11_window_number_get(PLATFORM_STATE* state, xcb_window_t window, xcb_atom_t name, xcb_atom_t type) {
+    xcb_get_property_cookie_t cookie = loader_xcb_get_property(state->handle.connection, 0, window, name, type, 0, 1);
+    xcb_get_property_reply_t* reply = loader_xcb_get_property_reply(state->handle.connection, cookie, NULL);
+    const b8 has_it = reply && reply->format == 32 && loader_xcb_get_property_value_length(reply) >= 4;
+    const u32 number = has_it ? *(const u32*)loader_xcb_get_property_value(reply) : 0;
+    free(reply);
+    return number;
+}
+
+// Whether a window takes drags. The desktop's often lets another one answer for it.
+static b8 x11_drag_target_get(PLATFORM_STATE* state, xcb_window_t window, X11_DRAG_OUT* out) {
+    xcb_window_t receiver = window;
+    const xcb_window_t proxy = x11_window_number_get(state, window, state->atom_drag_proxy, XCB_ATOM_WINDOW);
+    if (proxy && x11_window_number_get(state, proxy, state->atom_drag_proxy, XCB_ATOM_WINDOW) == proxy) receiver = proxy;
+    const u32 version = x11_window_number_get(state, receiver, state->atom_drag_aware, XCB_ATOM_ATOM);
+    if (version < 3) return false;
+    out->target = window;
+    out->receiver = receiver;
+    out->version = YMIN(version, 5u);
+    return true;
+}
+
+static void x11_drag_out_send(PLATFORM_STATE* state, xcb_atom_t type, u32 b, u32 c, u32 d, u32 e) {
+    xcb_client_message_event_t message = {.response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = state->out.target, .type = type};
+    const u32 data[5] = {state->windows[state->tab_from], b, c, d, e};
+    memcpy(message.data.data32, data, sizeof(data));
+    loader_xcb_send_event(state->handle.connection, 0, state->out.receiver, XCB_EVENT_MASK_NO_EVENT, (const char*)&message);
+    loader_xcb_flush(state->handle.connection);
+}
+
+// The kinds that it can be had as, best first. Returns how many.
+static u32 x11_drag_out_types(const PLATFORM_STATE* state, xcb_atom_t out_types[5]) {
+    u32 count = 0, length;
+    if (platform_drag_out_uris(&length)) out_types[count++] = state->atom_uri_list;
+    if (platform_drag_out_text(&length)) {
+        out_types[count++] = state->atom_text_utf8;
+        out_types[count++] = state->atom_utf8_string;
+        out_types[count++] = state->atom_text_plain;
+        out_types[count++] = XCB_ATOM_STRING;
+    }
+    return count;
+}
+
+static void x11_drag_out_leave(PLATFORM_STATE* state) {
+    if (state->out.target) x11_drag_out_send(state, state->atom_drag_leave, 0, 0, 0, 0);
+    state->out.target = 0;
+    state->out.is_waiting = state->out.is_accepted = false;
+}
+
+static void x11_drag_out_position_send(PLATFORM_STATE* state) {
+    X11_DRAG_OUT* out = &state->out;
+    out->is_waiting = true;
+    out->sent_x = out->x;
+    out->sent_y = out->y;
+    x11_drag_out_send(state, state->atom_drag_position, 0, (u32)out->x << 16 | ((u32)out->y & 0xFFFF), XCB_CURRENT_TIME, state->atom_drag_copy);
+}
+
+// found: what is below the pointer now, with target 0 if nothing takes it.
+static void x11_drag_out_moved(PLATFORM_STATE* state, const X11_DRAG_OUT* found, i32 x, i32 y) {
+    X11_DRAG_OUT* out = &state->out;
+    out->x = x;
+    out->y = y;
+    if (found->target != out->target) {
+        x11_drag_out_leave(state);
+        if (!found->target) return;
+        out->target = found->target;
+        out->receiver = found->receiver;
+        out->version = found->version;
+        xcb_atom_t types[5] = {0};
+        const u32 count = x11_drag_out_types(state, types);
+        // The message has room for three. All of them are on the window.
+        x11_drag_out_send(state, state->atom_drag_enter, out->version << 24 | (count > 3), types[0], types[1], types[2]);
+        x11_drag_out_position_send(state);
+    } else if (out->target && !out->is_waiting && (x != out->sent_x || y != out->sent_y)) {
+        x11_drag_out_position_send(state);
+    }
+}
+
+// It was let go over another program.
+static void x11_drag_out_finish(PLATFORM_STATE* state) {
+    X11_DRAG_OUT* out = &state->out;
+    const b8 is_late = platform_get_absolute_time() - out->let_go_time > DRAG_OUT_TIMEOUT;
+    if (out->is_dropped) {
+        if (!is_late) return;  // answered by XdndFinished
+        platform_window_drag_ended(true);
+        x11_tab_drag_end(state);
+        return;
+    }
+    if (out->target && out->is_waiting && !is_late) return;
+    if (out->target && !out->is_waiting && (out->x != out->sent_x || out->y != out->sent_y)) {
+        x11_drag_out_position_send(state);
+        return;
+    }
+    if (out->target && !out->is_waiting && out->is_accepted) {
+        x11_drag_out_send(state, state->atom_drag_drop, 0, XCB_CURRENT_TIME, 0, 0);
+        out->is_dropped = true;
+        return;
+    }
+    x11_drag_out_leave(state);
+    platform_window_drag_ended(false);
+    x11_tab_drag_end(state);
+}
+
+static void x11_drag_out_cancel(PLATFORM_STATE* state) {
+    if (!state->out.is_dropped) x11_drag_out_leave(state);
+    platform_window_drag_ended(false);
+    x11_tab_drag_end(state);
+}
+
+// False when it isn't an answer to what is dragged out.
+static b8 x11_drag_out_message(PLATFORM_STATE* state, const xcb_client_message_event_t* message) {
+    X11_DRAG_OUT* out = &state->out;
+    const u32* data = message->data.data32;
+    if (message->type != state->atom_drag_status && message->type != state->atom_drag_finished) return false;
+    if (!out->is_active || !out->target || data[0] != out->target) return true;  // about an earlier one
+    if (message->type == state->atom_drag_status) {
+        out->is_waiting = false;
+        out->is_accepted = data[1] & 1;
+    } else if (out->is_dropped) {
+        if (out->version < 5 || (data[1] & 1)) platform_window_drag_copied();
+        else platform_window_drag_ended(false);
+        x11_tab_drag_end(state);
+    }
+    return true;
+}
+
+// The other program asks for it, or for the kinds there are.
+static void x11_drag_out_answer(PLATFORM_STATE* state, const xcb_selection_request_event_t* request) {
+    const xcb_atom_t property = request->property ? request->property : request->target;
+    xcb_selection_notify_event_t notify = {.response_type = XCB_SELECTION_NOTIFY, .time = request->time, .requestor = request->requestor,
+                                           .selection = request->selection, .target = request->target, .property = property};
+    xcb_atom_t types[6] = {0};
+    const u32 count = x11_drag_out_types(state, types);
+    b8 has_it = false;
+    for (u32 i = 0; i < count; ++i) has_it |= types[i] == request->target;
+    if (request->target == state->atom_targets) {
+        types[count] = state->atom_targets;
+        loader_xcb_change_property(state->handle.connection, XCB_PROP_MODE_REPLACE, request->requestor, property, XCB_ATOM_ATOM, 32, count + 1, types);
+    } else if (has_it) {
+        u32 length;
+        const char* text = request->target == state->atom_uri_list ? platform_drag_out_uris(&length) : platform_drag_out_text(&length);
+        loader_xcb_change_property(state->handle.connection, XCB_PROP_MODE_REPLACE, request->requestor, property, request->target, 8, length, text);
+    } else {
+        notify.property = XCB_ATOM_NONE;
+    }
+    loader_xcb_send_event(state->handle.connection, 0, request->requestor, XCB_EVENT_MASK_NO_EVENT, (const char*)&notify);
+    loader_xcb_flush(state->handle.connection);
+}
+
+static void x11_drag_out_start(PLATFORM_STATE* state) {
+    const xcb_window_t window = state->windows[state->tab_from];
+    state->out = (X11_DRAG_OUT){.is_active = true};
+    xcb_atom_t types[5];
+    const u32 count = x11_drag_out_types(state, types);
+    loader_xcb_change_property(state->handle.connection, XCB_PROP_MODE_REPLACE, window, state->atom_drag_types, XCB_ATOM_ATOM, 32, count, types);
+    loader_xcb_set_selection_owner(state->handle.connection, window, state->atom_drag_selection, XCB_CURRENT_TIME);
+    // For Escape, also when the window below the pointer has the focus.
+    if (loader_XGrabKeyboard && loader_XUngrabKeyboard) {
+        state->out.has_keyboard = loader_XGrabKeyboard(state->display, window, False, GrabModeAsync, GrabModeAsync, CurrentTime) == GrabSuccess;
+    }
+}
+//END X11 drags to other programs
+
 static void x11_tab_drag_update(PLATFORM_STATE* state) {
     if (!state->tab_is_dragged) return;
+    if (state->out.is_let_go) {
+        x11_drag_out_finish(state);
+        return;
+    }
     int x = 0, y = 0;
     if (!x11_tab_pointer_get(state, &x, &y)) {
+        if (state->out.is_active && platform_window_drag_get().window.generation == 0) {
+            state->out.is_let_go = true;
+            state->out.let_go_time = platform_get_absolute_time();
+            if (state->tab_picture) loader_XDestroyWindow(state->display, state->tab_picture);
+            state->tab_picture = 0;
+            x11_drag_out_finish(state);
+            return;
+        }
         platform_window_drag_ended(true);
         x11_tab_drag_end(state);
         return;
@@ -1254,17 +1458,27 @@ static void x11_tab_drag_update(PLATFORM_STATE* state) {
     Window inside = root;
     int at_x = x, at_y = y;
     u32 index = INVALID_ID;
-    for (u32 depth = 0; depth < 16 && index == INVALID_ID; ++depth) {
+    X11_DRAG_OUT found = {0};
+    const b8 is_out = state->out.is_active && (x != state->out.x || y != state->out.y || !state->out.is_placed);
+    for (u32 depth = 0; depth < 16 && index == INVALID_ID && !found.target; ++depth) {
         Window child = 0;
         if (!loader_XTranslateCoordinates(state->display, root, inside, x, y, &at_x, &at_y, &child)) break;
         index = x11_window_find(state, inside);
+        if (is_out && index == INVALID_ID && inside != root) x11_drag_target_get(state, (xcb_window_t)inside, &found);
         if (!child) break;
         if (index == INVALID_ID) inside = child;
     }
+    if (is_out) {
+        if (index == INVALID_ID && !found.target) x11_drag_target_get(state, (xcb_window_t)root, &found);
+        state->out.is_placed = true;
+    } else {
+        found = state->out;  // the pointer is where it was
+    }
+    if (state->out.is_active) x11_drag_out_moved(state, &found, x, y);
     platform_window_drag_moved_at(index, (f32)at_x, (f32)at_y, x, y);
 }
 
-static b8 x11_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+static b8 x11_drag_begin(const PLATFORM_DRAG_PICTURE* picture, b8 is_out) {
     PLATFORM_STATE* state = (PLATFORM_STATE*)state_ptr;
     if (!loader_XQueryPointer || !loader_XTranslateCoordinates || !loader_XMatchVisualInfo || !loader_XCreateColormap || !loader_XFreeColormap ||
         !loader_XCreateWindow || !loader_XDestroyWindow || !loader_XMapRaised || !loader_XMoveWindow || !loader_XCreatePixmap || !loader_XCreateGC ||
@@ -1282,11 +1496,21 @@ static b8 x11_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
     int x = 0, y = 0;
     state->tab_is_dragged = is_pressed && x11_tab_pointer_get(state, &x, &y);
     if (state->tab_is_dragged) {
+        state->out = (X11_DRAG_OUT){0};
+        if (is_out) x11_drag_out_start(state);
         x11_tab_picture_show(state, picture, x, y);
         x11_tab_drag_update(state);
     }
     input_state_set_current(before);
     return state->tab_is_dragged;
+}
+
+static b8 x11_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    return x11_drag_begin(picture, false);
+}
+
+static b8 x11_window_drag_out_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    return x11_drag_begin(picture, true);
 }
 //END X11 drags between the program's windows
 
@@ -1299,6 +1523,7 @@ const PLATFORM_WINDOW_BACKEND x11_window_backend = {
     .info_update = x11_window_info_update,
     .handle_info_get = x11_window_handle_info_get,
     .drag_begin = x11_window_drag_begin,
+    .drag_out_begin = x11_window_drag_out_begin,
 };
 //END X11 windows
 
@@ -1418,6 +1643,9 @@ b8 platform_x11_system_startup(
     platform_state->atom_drag_copy = x11_atom(platform_state->handle.connection, "XdndActionCopy");
     platform_state->atom_drag_types = x11_atom(platform_state->handle.connection, "XdndTypeList");
     platform_state->atom_uri_list = x11_atom(platform_state->handle.connection, "text/uri-list");
+    platform_state->atom_drag_proxy = x11_atom(platform_state->handle.connection, "XdndProxy");
+    platform_state->atom_text_plain = x11_atom(platform_state->handle.connection, "text/plain");
+    platform_state->atom_text_utf8 = x11_atom(platform_state->handle.connection, "text/plain;charset=utf-8");
     platform_state->atom_drop = x11_atom(platform_state->handle.connection, "YWMAA_DROP");
 
     x11_xinput_start(&platform_state->xinput, platform_state->display, platform_state->screen->root, platform_state->handle.window);
@@ -1666,8 +1894,13 @@ b8 platform_x11_pump_messages(void) {
                     state->keys_held_before[code / 8] &= (u8)~(1u << (code % 8));
 
                     if (pressed && key == KEY_ESCAPE && state->tab_is_dragged) {
-                        platform_window_drag_ended(false);
-                        x11_tab_drag_end(state);
+                        if (state->out.is_active) {
+                            x11_drag_out_cancel(state);
+                        } else {
+                            platform_window_drag_ended(false);
+                            x11_tab_drag_end(state);
+                        }
+                        break;  // it does nothing else
                     }
 
                     // Pass to the input subsystem for processing.
@@ -1703,6 +1936,7 @@ b8 platform_x11_pump_messages(void) {
                     else if (mouse.type == X11_MOUSE_PLACED && mouse.window == state->handle.window) x11_pointer_placed(state, mouse.serial, mouse.x, mouse.y);
                 } break;
                 case FocusIn: {
+                    if (event.xfocus.mode == NotifyGrab) break;  // x11_drag_out_start
                     const u32 index = x11_window_find(state, event.xfocus.window);
                     if (index == INVALID_ID) break;
                     platform_window_focus_changed(index, true);
@@ -1762,7 +1996,7 @@ b8 platform_x11_pump_messages(void) {
                     if (cm.format != 32) break;
                     for (u32 i = 0; i < 5; ++i) cm.data.data32[i] = (u32)message->data.l[i];
 
-                    if (x11_drag_message(state, &cm)) break;
+                    if (x11_drag_message(state, &cm) || x11_drag_out_message(state, &cm)) break;
 
                     // Window close
                     if (cm.type == state->wm_protocols && cm.data.data32[0] == state->wm_delete_win) {
@@ -1777,8 +2011,10 @@ b8 platform_x11_pump_messages(void) {
                 } break;
                 case SelectionRequest: {
                     const XSelectionRequestEvent* from = &event.xselectionrequest;
-                    x11_clipboard_answer(state, &(xcb_selection_request_event_t){.time = (u32)from->time, .owner = (u32)from->owner, .requestor = (u32)from->requestor,
-                                                                                .selection = (u32)from->selection, .target = (u32)from->target, .property = (u32)from->property});
+                    const xcb_selection_request_event_t request = {.time = (u32)from->time, .owner = (u32)from->owner, .requestor = (u32)from->requestor,
+                                                                   .selection = (u32)from->selection, .target = (u32)from->target, .property = (u32)from->property};
+                    if (request.selection == state->atom_drag_selection) x11_drag_out_answer(state, &request);
+                    else x11_clipboard_answer(state, &request);
                 } break;
                 case SelectionNotify: {
                     const XSelectionEvent* from = &event.xselection;
@@ -2274,6 +2510,9 @@ typedef struct WAYLAND_PLATFORM_STATE {
     struct wl_surface* tab_surface;     // the picture at the pointer
     struct wl_buffer* tab_buffer;
     struct wp_viewport* tab_viewport;
+    b8 tab_is_out;                      // other programs take it, too
+    b8 tab_is_let_go;                   // over another program, which is reading it
+    f64 tab_let_go_time;
 } WAYLAND_PLATFORM_STATE;
 
 static u32 wayland_window_find(const WAYLAND_PLATFORM_STATE* state, const struct wl_surface* surface) {
@@ -2589,6 +2828,7 @@ static b8 wayland_window_resize_begin(u32 index, u32 edges) {
 }
 
 static b8 wayland_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture);
+static b8 wayland_window_drag_out_begin(const PLATFORM_DRAG_PICTURE* picture);
 
 const PLATFORM_WINDOW_BACKEND wayland_window_backend = {
     .open = wayland_window_open,
@@ -2602,6 +2842,7 @@ const PLATFORM_WINDOW_BACKEND wayland_window_backend = {
     .move_begin = wayland_window_move_begin,
     .resize_begin = wayland_window_resize_begin,
     .drag_begin = wayland_window_drag_begin,
+    .drag_out_begin = wayland_window_drag_out_begin,
 };
 //END Wayland windows
 
@@ -2781,6 +3022,7 @@ static void keyboard_handle_key(void* data, struct wl_keyboard* keyboard, uint32
     if (pressed && translated_key == KEY_ESCAPE && platform_window_drag_is_active()) {
         platform_window_drag_ended(false);
         wayland_tab_drag_end(platform_state);
+        return;  // it does nothing else
     }
     input_process_key(translated_key, pressed);
     // Typed text, with the layout and modifiers (Ctrl+letter gives a control character, which
@@ -3618,6 +3860,47 @@ static char* wayland_offer_read(WAYLAND_PLATFORM_STATE* state, struct wl_data_of
     return text;
 }
 
+typedef struct WAYLAND_WRITE {
+    int file;
+    u32 length;
+    char text[];
+} WAYLAND_WRITE;
+
+static void* wayland_write_run(void* data) {
+    WAYLAND_WRITE* job = data;
+    // The other program may close its end before it has read everything.
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &signals, 0);
+    for (u32 done = 0; done < job->length;) {
+        const ssize_t written = write(job->file, job->text + done, job->length - done);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        done += (u32)written;
+    }
+    close(job->file);
+    free(job);
+    return 0;
+}
+
+// Gives another program what it asked for, and closes the file. On a thread: it may take its time to read.
+static void wayland_text_write(int file, const char* text, u32 length) {
+    WAYLAND_WRITE* job = text && length ? malloc(sizeof(WAYLAND_WRITE) + length) : 0;
+    pthread_t thread;
+    if (job) {
+        job->file = file;
+        job->length = length;
+        memcpy(job->text, text, length);
+        if (pthread_create(&thread, 0, wayland_write_run, job) == 0) {
+            pthread_detach(thread);
+            return;
+        }
+        free(job);
+    }
+    close(file);
+}
+
 static void wayland_drag_end(WAYLAND_PLATFORM_STATE* state) {
     if (state->drag_offer) wl_data_offer_destroy(state->drag_offer);
     state->drag_offer = 0;
@@ -3662,25 +3945,50 @@ static void wayland_tab_drag_end(WAYLAND_PLATFORM_STATE* state) {
     fractional_scale_object_destroy(state->tab_viewport);
     if (state->tab_surface) wl_surface_destroy(state->tab_surface);
     if (state->tab_buffer) wl_buffer_destroy(state->tab_buffer);
+    state->tab_is_let_go = false;
     state->tab_source = 0;
     state->tab_viewport = 0;
     state->tab_surface = 0;
     state->tab_buffer = 0;
 }
 
+static u32 wayland_tab_action(const WAYLAND_PLATFORM_STATE* state) {
+    return state->tab_is_out ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY : WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE;
+}
+
 static void tab_source_handle_target(void* data, struct wl_data_source* source, const char* mime) {}
 static void tab_source_handle_send(void* data, struct wl_data_source* source, const char* mime, int32_t fd) {
-    close(fd);  // which tab it is stays in the program
+    const char* text = 0;
+    u32 length = 0;
+    if (((WAYLAND_PLATFORM_STATE*)data)->tab_is_out) {
+        if (strcmp(mime, WAYLAND_FILES_MIME) == 0) text = platform_drag_out_uris(&length);
+        else if (wayland_mime_rank(mime) < WAYLAND_TEXT_MIME_COUNT) text = platform_drag_out_text(&length);
+    }
+    wayland_text_write(fd, text, length);  // otherwise nothing: which tab it is stays in the program
 }
 // Also when it was let go where nothing takes it.
 static void tab_source_handle_cancelled(void* data, struct wl_data_source* source) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
-    if (platform_window_drag_is_active()) platform_window_drag_ended(state->tab_window == INVALID_ID);
+    if (platform_window_drag_is_active()) platform_window_drag_ended(state->tab_window == INVALID_ID && !state->tab_is_out);
     wayland_tab_drag_end(state);
 }
-static void tab_source_handle_drop_performed(void* data, struct wl_data_source* source) {}
+static void tab_source_handle_drop_performed(void* data, struct wl_data_source* source) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    if (!state->tab_is_out || !platform_window_drag_is_active()) return;
+    state->tab_is_let_go = true;
+    state->tab_let_go_time = platform_get_absolute_time();
+}
 static void tab_source_handle_finished(void* data, struct wl_data_source* source) {
-    wayland_tab_drag_end((WAYLAND_PLATFORM_STATE*)data);
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
+    // Dropped on one of the program's windows, it has ended before.
+    if (state->tab_is_out && platform_window_drag_is_active()) platform_window_drag_copied();
+    wayland_tab_drag_end(state);
+}
+// The other program doesn't answer. The source stays, because it may only be slow.
+static void wayland_tab_drag_update(WAYLAND_PLATFORM_STATE* state) {
+    if (!state->tab_is_let_go || platform_get_absolute_time() - state->tab_let_go_time < DRAG_OUT_TIMEOUT) return;
+    platform_window_drag_ended(true);
+    state->tab_is_let_go = false;
 }
 static void tab_source_handle_action(void* data, struct wl_data_source* source, uint32_t action) {}
 static const struct wl_data_source_listener tab_source_listener = {
@@ -3713,8 +4021,10 @@ static struct wl_buffer* wayland_picture_create(WAYLAND_PLATFORM_STATE* state, c
     return buffer;
 }
 
-static b8 wayland_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+static b8 wayland_drag_begin(const PLATFORM_DRAG_PICTURE* picture, b8 is_out) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    // Older compositors never say what became of it.
+    if (is_out && state->data_device_manager && wl_proxy_get_version((struct wl_proxy*)state->data_device_manager) < WL_DATA_SOURCE_SET_ACTIONS_SINCE_VERSION) return false;
     if (!state->data_device || state->press_window == INVALID_ID || !state->windows[state->press_window].surface) return false;
     b8 is_pressed = (state->pointer_buttons & (1u << BUTTON_LEFT)) != 0;
     if (state->press_is_touch) {
@@ -3728,8 +4038,14 @@ static b8 wayland_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
     state->tab_source = wl_data_device_manager_create_data_source(state->data_device_manager);
     wl_data_source_add_listener(state->tab_source, &tab_source_listener, state);
     wl_data_source_offer(state->tab_source, wayland_tab_mime());
+    state->tab_is_out = is_out;
+    if (is_out) {
+        u32 length;
+        if (platform_drag_out_uris(&length)) wl_data_source_offer(state->tab_source, WAYLAND_FILES_MIME);
+        for (u32 i = 0; platform_drag_out_text(&length) && i < WAYLAND_TEXT_MIME_COUNT; ++i) wl_data_source_offer(state->tab_source, wayland_text_mimes[i]);
+    }
     if (wl_proxy_get_version((struct wl_proxy*)state->tab_source) >= WL_DATA_SOURCE_SET_ACTIONS_SINCE_VERSION) {
-        wl_data_source_set_actions(state->tab_source, WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+        wl_data_source_set_actions(state->tab_source, wayland_tab_action(state));
     }
     state->tab_buffer = picture ? wayland_picture_create(state, picture) : 0;
     if (state->tab_buffer) state->tab_surface = wl_compositor_create_surface(state->compositor);
@@ -3747,6 +4063,14 @@ static b8 wayland_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
     WAYLAND_wl_display_flush(state->handle.display);
     return true;
 }
+
+static b8 wayland_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    return wayland_drag_begin(picture, false);
+}
+
+static b8 wayland_window_drag_out_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    return wayland_drag_begin(picture, true);
+}
 //END Wayland drags between the program's windows
 
 static void data_device_handle_enter(void* data, struct wl_data_device* device, uint32_t serial, struct wl_surface* surface,
@@ -3760,7 +4084,7 @@ static void data_device_handle_enter(void* data, struct wl_data_device* device, 
         state->tab_window = wayland_window_find(state, surface);
         wl_data_offer_accept(offer, serial, wayland_tab_mime());
         if (wl_data_offer_get_version(offer) >= WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION) {
-            wl_data_offer_set_actions(offer, WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE, WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+            wl_data_offer_set_actions(offer, wayland_tab_action(state), wayland_tab_action(state));
         }
         wayland_tab_drag_confirm(state);
         wayland_tab_drag_moved(state, x, y);
@@ -3832,16 +4156,7 @@ static const struct wl_data_device_listener data_device_listener = {
 
 // Another program pastes our text: write it to the pipe it gave us.
 static void data_source_handle_send(void* data, struct wl_data_source* source, const char* mime, int32_t fd) {
-    const char* text = clipboard_own_text ? clipboard_own_text : "";
-    u32 left = clipboard_own_length;
-    while (left > 0) {
-        ssize_t written = write(fd, text, left);
-        if (written < 0 && errno == EINTR) continue;
-        if (written <= 0) break;
-        text += written;
-        left -= (u32)written;
-    }
-    close(fd);
+    wayland_text_write(fd, clipboard_own_text, clipboard_own_length);
 }
 static void data_source_handle_cancelled(void* data, struct wl_data_source* source) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)data;
@@ -4163,6 +4478,7 @@ b8 platform_wayland_pump_messages(void) {
         window->close_requested = false;
         if (platform_window_close_requested(i)) quit_flagged = true;
     }
+    wayland_tab_drag_update(state);
     input_state_set_current(0);
     return !quit_flagged;
 }

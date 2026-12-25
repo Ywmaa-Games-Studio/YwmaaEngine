@@ -8,6 +8,7 @@
 #include <input/input.h>
 #include <input/keymap.h>
 #include <platform/platform_file_drop.h>
+#include <string.h>
 #include <platform/platform_pen.h>
 #include <platform/platform_pinch.h>
 #include <platform/platform_touch.h>
@@ -68,7 +69,7 @@ static b8 fake_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
     return true;
 }
 static const PLATFORM_WINDOW_BACKEND fake_backend = {fake_open, fake_close, fake_title_set, fake_size_set, fake_position_set, 0,
-                                                     fake_handle_info_get, fake_frame_request, fake_frame_cancel, fake_move_begin, fake_resize_begin, fake_drag_begin};
+                                                     fake_handle_info_get, fake_frame_request, fake_frame_cancel, fake_move_begin, fake_resize_begin, fake_drag_begin, fake_drag_begin};
 //END A window system that only counts
 
 static struct {
@@ -890,9 +891,64 @@ static u8 test_dragging(void) {
     windows_end();
     return true;
 }
+
+static u8 test_dragging_out(void) {
+    static const char* const files[] = {"/a b.txt", "/c.txt"};
+#ifdef YPLATFORM_WINDOWS
+    return true;  // the paths look different there
+#endif
+    windows_begin(&fake_backend);
+    PLATFORM_WINDOW window;
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){.width = 300, .height = 200}, &window);
+    INPUT_STATE* main_input = input_state_get_current();
+    PLATFORM_DRAG_CONTENT content = {.files = files, .file_count = 2, .is_for_own_windows = true};
+    expect_to_be_false(platform_drag_out_begin(&(PLATFORM_DRAG_CONTENT){0}, 0));  // nothing in it
+    expect_to_be_true(platform_drag_out_begin(&content, 0));
+    // Over the program's own window it is like files from another program.
+    platform_window_drag_moved(window.index, 20.0f, 30.0f);
+    expect_to_be_true(platform_window_drag_get().is_out);
+    expect_to_be_false(platform_drag_out_begin(&content, 0));  // one at a time
+    f32 x = 0.0f;
+    expect_to_be_false(platform_file_drag_get(0, 0));
+    platform_window_input_use(window.index);
+    expect_to_be_true(platform_file_drag_get(&x, 0));
+    expect_float_to_be(20.0f, x);
+    platform_window_drag_moved(INVALID_ID, 0.0f, 0.0f);
+    expect_to_be_false(platform_file_drag_get(0, 0));
+    platform_window_drag_moved(window.index, 21.0f, 30.0f);
+    platform_window_drag_ended(true);
+    expect_should_be(2, platform_dropped_file_count());
+    expect_should_be(0, strcmp("/a b.txt", platform_dropped_file_get(0)));
+    PLATFORM_WINDOW_DRAG drag = platform_window_drag_get();
+    expect_should_be(PLATFORM_DRAG_DROPPED, drag.state);
+    expect_to_be_false(drag.is_copied);
+
+    // Another program takes it. What isn't for the own windows doesn't reach them as files.
+    content.is_for_own_windows = false;
+    platform_drag_out_begin(&content, 0);
+    platform_window_drag_moved(window.index, 1.0f, 1.0f);
+    expect_to_be_false(platform_file_drag_get(0, 0));
+    platform_window_drag_moved(INVALID_ID, 0.0f, 0.0f);
+    platform_window_drag_copied();
+    drag = platform_window_drag_get();
+    expect_should_be(PLATFORM_DRAG_DROPPED, drag.state);
+    expect_to_be_true(drag.is_copied && drag.is_out);
+    expect_should_be(0, drag.window.generation);
+
+    // The next one is a tab again.
+    platform_window_drag_begin(0);
+    platform_window_drag_moved(window.index, 1.0f, 1.0f);
+    expect_to_be_false(platform_window_drag_get().is_out);
+    platform_window_drag_ended(false);
+    platform_window_drag_get();
+    input_state_set_current(main_input);
+    windows_end();
+    return true;
+}
 //END Title bars and dragging
 
 void window_register_tests(void) {
+    test_manager_register_test(test_dragging_out, "Windows: dragging out, into the program's own windows and into other programs");
     test_manager_register_test(test_handles, "Windows: handles go stale when a window closes, also when another takes its place");
     test_manager_register_test(test_failures, "Windows: opening fails at the limit, when the system refuses, and where there can be only one");
     test_manager_register_test(test_closing, "Windows: a close request can be refused, and the main window ends the program");

@@ -57,7 +57,8 @@ typedef struct UI_WINDOWS {
     void (*move_begin)(void* user_data);
     void (*resize_begin)(void* user_data, u32 edges);  // E_UI_WINDOW_EDGE
     // build makes the box that follows the pointer, in an empty UI.
-    b8 (*drag_begin)(void* user_data, void (*build)(void* build_data), void* build_data);
+    // content: other programs take it, too. 0: only this program's windows.
+    b8 (*drag_begin)(void* user_data, void (*build)(void* build_data), void* build_data, const UI_HOST_DRAG_CONTENT* content);
     // The position is in UI units of the current context, so ask in the one of the window it is over. 0: nothing is dragged.
     const UI_HOST_DRAG* (*drag_get)(void* user_data);
     void* user_data;
@@ -77,6 +78,7 @@ typedef struct UI_CONFIG {
     PFN_ui_clipboard_request clipboard_request;
     PFN_ui_haptic haptic;      // see ui_haptic; 0: no vibration
     const UI_WINDOWS* windows;  // for the tabs of a dock; 0: there is only this one
+    const UI_WINDOWS* drag_windows;  // for ui_drag_out, which only needs the last two functions; 0: drags stay inside
     void* platform_user_data;  // for text_query, the clipboard and haptic
     u32 paste_capacity;        // bytes of pasted text per frame; 0 = 64 KiB, UI_CAPACITY_NONE = nothing can be pasted
     // Of the text field with focus: bytes of removed and inserted text, and how many changes. The oldest go first.
@@ -621,6 +623,31 @@ static inline b8 ui_pointer_drags_content(const UI_POINTER* pointer) {
 YAPI b8 ui_drag_source(UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label);
 YAPI b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id);
 YAPI const UI_DRAG_PAYLOAD* ui_drag_active(void);
+// Whether something of this type is over the box now, to show that it would take it.
+YAPI b8 ui_drop_target_is_over(const UI_BOX* box, u32 accepted_type);
+
+// What ui_drag_out drags. Only read when it is picked up.
+typedef struct UI_DRAG_OUT_CONTENT {
+    // For other programs, which choose what they take and get a copy: full paths of files or folders, and text. Either may be 0.
+    const char* const* files;
+    u32 file_count;
+    const char* text;
+    // For ui_drop_target in the program's own windows. payload_type 0: none, and then ui_file_target takes the files there,
+    // as from another program.
+    u32 payload_type;
+    u64 item_id;
+    const char* label;  // shown beside the pointer; 0: the name of the first file
+} UI_DRAG_OUT_CONTENT;
+typedef enum E_UI_DRAG_OUT {
+    UI_DRAG_OUT_ACTIVE = 0x01,     // being dragged
+    // How it ended, told once, in the frame after:
+    UI_DRAG_OUT_DROPPED = 0x02,    // on something of this program, or on a program that doesn't say what it did
+    UI_DRAG_OUT_COPIED = 0x04,     // another program took a copy
+    UI_DRAG_OUT_CANCELLED = 0x08,  // or let go where nothing took it
+} E_UI_DRAG_OUT;
+// As ui_drag_source, but the box can also be dragged to other programs, and to all windows of this one. Call it every frame.
+// Returns E_UI_DRAG_OUT flags. On web, Android and macOS, and on Windows with a finger or pen, it stays inside the window.
+YAPI u32 ui_drag_out(UI_BOX* box, const UI_DRAG_OUT_CONTENT* content);
 // The page reports what happens to a UI_BOX_FLAG_DRAG_SOURCE box after ui_event_press, in window coordinates.
 typedef enum E_UI_SOURCE_EVENT {
     UI_SOURCE_MOVED = 0,

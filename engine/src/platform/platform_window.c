@@ -7,6 +7,8 @@
 #include "core/event.h"
 #include "core/logger.h"
 #include "input/input.h"
+#include "platform/platform_drag_out.h"
+#include "platform/platform_file_drop.h"
 #include "platform/xr/platform_xr.h"
 
 // In UI units; more than any screen, and few enough pixels for X11 at every scale.
@@ -30,6 +32,7 @@ static void (*release_callback)(PLATFORM_WINDOW window) = 0;
 static b8 is_held = false;
 static u32 shown_count = 0;
 static PLATFORM_WINDOW_DRAG drag;
+static b8 drag_is_out, drag_is_for_own_windows;
 static b8 is_opening = false;
 static void (*frame_callback)(void) = 0;
 static b8 in_frame = false;
@@ -134,13 +137,41 @@ static void drag_set(PLATFORM_WINDOW_DRAG now) {
     event_fire(EVENT_CODE_WINDOW_DRAG, 0, (EVENT_CONTEXT){0});
 }
 
+// The program's own files, over one of its windows: as from another program.
+static void own_files_moved(const PLATFORM_WINDOW_DRAG* now) {
+    if (!drag_is_out || !drag_is_for_own_windows) return;
+    INPUT_STATE* before = input_state_get_current();
+    if (!platform_window_equal(now->window, drag.window) && slot_get(drag.window) && platform_window_input_use(drag.window.index)) platform_files_drag_ended();
+    if (slot_get(now->window) && platform_window_input_use(now->window.index)) platform_files_dragged(now->x, now->y);
+    input_state_set_current(before);
+}
+
+static void own_files_ended(b8 is_dropped) {
+    if (!drag_is_out || !drag_is_for_own_windows || !slot_get(drag.window)) return;
+    INPUT_STATE* before = input_state_get_current();
+    if (!platform_window_input_use(drag.window.index)) return;
+    if (is_dropped) {
+        platform_files_drop_begin();
+        for (u32 i = 0; i < platform_drag_out_file_count(); ++i) {
+            const char* path = platform_drag_out_file_get(i);
+            platform_files_drop_add(path, (u32)strlen(path));
+        }
+        platform_files_drop_finish(drag.x, drag.y);
+    } else {
+        platform_files_drag_ended();
+    }
+    input_state_set_current(before);
+}
+
 static void drag_move(u32 index, PLATFORM_WINDOW_DRAG now) {
     now.state = PLATFORM_DRAG_ACTIVE;
+    now.is_out = drag_is_out;
     if (index < PLATFORM_WINDOWS_MAX && slots[index].is_open) {
         now.window = handle_of(index);
     } else {
         now.x = now.y = 0.0f;
     }
+    own_files_moved(&now);
     drag_set(now);
 }
 
@@ -165,8 +196,17 @@ void platform_window_drag_moved_at(u32 index, f32 x, f32 y, i32 desktop_x, i32 d
 
 void platform_window_drag_ended(b8 is_dropped) {
     if (drag.state != PLATFORM_DRAG_ACTIVE) return;
+    own_files_ended(is_dropped);
     PLATFORM_WINDOW_DRAG now = drag;
     now.state = is_dropped ? PLATFORM_DRAG_DROPPED : PLATFORM_DRAG_CANCELLED;
+    drag_set(now);
+}
+
+void platform_window_drag_copied(void) {
+    if (drag.state != PLATFORM_DRAG_ACTIVE) return;
+    PLATFORM_WINDOW_DRAG now = drag;
+    now.state = PLATFORM_DRAG_DROPPED;
+    now.is_copied = true;
     drag_set(now);
 }
 
@@ -424,7 +464,15 @@ b8 platform_window_resize_begin(PLATFORM_WINDOW window, u32 edges) {
 
 b8 platform_window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
     if (!platform_windows_supported() || !backend->drag_begin || drag.state == PLATFORM_DRAG_ACTIVE) return false;
+    drag_is_out = false;
     return backend->drag_begin(picture);
+}
+
+b8 platform_drag_out_begin(const PLATFORM_DRAG_CONTENT* content, const PLATFORM_DRAG_PICTURE* picture) {
+    if (!platform_windows_supported() || !backend->drag_out_begin || drag.state == PLATFORM_DRAG_ACTIVE || !platform_drag_out_keep(content)) return false;
+    drag_is_out = true;
+    drag_is_for_own_windows = content->is_for_own_windows && content->file_count;
+    return backend->drag_out_begin(picture);
 }
 
 PLATFORM_WINDOW_DRAG platform_window_drag_get(void) {

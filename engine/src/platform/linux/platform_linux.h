@@ -20,6 +20,7 @@
 #include <stdlib.h>
 
 #include <pthread.h>
+#include <signal.h>
 #include <errno.h>        // For error reporting
 #include <sys/sysinfo.h>  // Processor info
 #include <sys/stat.h>

@@ -433,7 +433,8 @@ static f32 tab_width(const char* title, u32 length, f32 font_size, f32 rest) {
 // The tab that the system drags, if it is one of this dock.
 static const UI_HOST_DRAG* system_drag_get(const DOCK_RENDER* r) {
     if (!r->windows || r->main->dock_system_drag != r->dock) return 0;
-    return r->windows->drag_get(r->windows->user_data);
+    const UI_HOST_DRAG* drag = r->windows->drag_get(r->windows->user_data);
+    return drag && !drag->is_out ? drag : 0;
 }
 
 // The box that follows the pointer.
@@ -508,7 +509,7 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
             is_mine = true;
             ui_haptic(UI_HAPTIC_LONG_PRESS);
             // It takes a moment, and may be refused: until system_drag_get says something, it is dragged here.
-            if (r->windows && r->windows->drag_begin(r->windows->user_data, drag_name_build, (void*)title)) {
+            if (r->windows && r->windows->drag_begin(r->windows->user_data, drag_name_build, (void*)title, 0)) {
                 r->main->dock_system_drag = r->dock;
                 r->main->dock_system_pane = pane;
                 r->main->dock_system_size = pane_size(r, pane);

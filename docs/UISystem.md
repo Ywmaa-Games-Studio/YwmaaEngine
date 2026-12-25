@@ -583,7 +583,7 @@ A docked tab dragged out of the main window becomes a window of the system, on L
 - **For a plugin:** `UI_HOST_API.windows` (0 where there can only be one). `begin(key, …)` and `end` build a window inside the frame of the instance on the screen. A window is open for as long as it is built in every frame, so one that isn't closes. At most 15.
 - **Closing:** when the user closes one, `close_requested` is set for one frame. Docking then takes its panes back.
 - **Title bar:** the system's where there is one. Where a Wayland compositor leaves it to programs (`needs_title_bar`, as on GNOME), the UI draws a slim bar with the title and a close button to move it by, and edges to resize it. A compositor that promises a bar but draws none, as niri does with `prefer-no-csd`, gets none: close such a window with its shortcut or the tab's close button.
-- **Drags between windows** (`drag_begin`, `drag_get`) are the system's own on Wayland, because only the compositor knows which window is under the pointer. They carry a private type that other programs don't take. On X11 and Windows the platform layer follows the pointer itself. A picture made by the software painter follows the pointer, and every window shows where the tab would land.
+- **Drags between windows** (`drag_begin`, `drag_get`) are the system's own on Wayland, because only the compositor knows which window is under the pointer. They carry a private type that other programs don't take, and for `ui_drag_out` also what those can take. On X11 and Windows the platform layer follows the pointer itself. A picture made by the software painter follows the pointer, and every window shows where the tab would land.
 - **Drawn only when it changes:** the host keeps a copy of what a window shows and compares it. A window that contains a picture the renderer draws into (`ui_viewport`) is drawn in every frame.
 - **Keyboard:** only one window has something to type into. A press in one takes that from the others.
 - **Limits:**
@@ -625,6 +625,19 @@ A docked tab dragged out of the main window becomes a window of the system, on L
   - **The program** gets the events of `platform_file_drop.h` as before. If it opens files dropped anywhere, it should ask `ui_host_wants_files()` after building the UI, and leave those to the widget.
   - **By platform:** Wayland, X11, macOS and web report the position while dragging. Windows only reports the drop, so the box takes the files but isn't highlighted before. Android has no file drops.
   - **Not in the world:** only UIs on the screen get files, not panels in the world.
+- **Into other programs:** `ui_drag_out(box, &content)` makes any box one that can be dragged out, in every frame as `ui_drag_source`.
+
+  ```c
+  const char* files[] = {"/home/me/a picture.png"};  // full paths
+  u32 state = ui_drag_out(box, &(UI_DRAG_OUT_CONTENT){
+      .files = files, .file_count = 1,                   // for other programs, and/or .text
+      .payload_type = ASSET, .item_id = asset});         // for ui_drop_target in this program's windows
+  if (state & UI_DRAG_OUT_COPIED) toast("Copied");       // or _DROPPED, _CANCELLED: told once. _ACTIVE while it lasts
+  ```
+  - **Without a `payload_type`** the program's own windows get the files as from a file manager (`ui_file_target`).
+  - **To show that a box would take it:** `ui_drop_target_is_over(box, type)`.
+  - **The content** is only read when it is picked up, but the files must exist when the other program reads them, so keep them after the drop.
+  - **Where it can't leave the program** (web, Android, macOS, panels in the world, a finger or pen on Windows) it is the same as `ui_drag_source`.
 - Popups, menus and modals: layer order, outside-click dismissal, focus trap and restore, and flipping at screen edges.
 - Undo belongs to the application's command system. Widgets report edit begin, change and commit, so one slider drag is one undo step.
 
@@ -858,7 +871,7 @@ zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # tr
 - **A new widget or look** gets a screen in `screens.c`: a function that builds it, if needed one that points, clicks and types, and a line in the list. Everything it changes belongs in `STATE`. Each screen is drawn twice in different orders and has to look the same.
 - **Not covered:** the GPU. The painter doesn't run `uibox_shader.wgsl`, so blending, uploads and the shader itself still need a look at the testbed on Vulkan and WebGPU. `paint.c` compares the painter with a copy of the shader's formulas, so change that copy with the shader. `zig build pictures` draws the scene with the UI off. HTML isn't covered either.
 
-In the testbed, R rebuilds the renderer and B swaps it. Do both with the changed UI visible.
+In the testbed, R rebuilds the renderer and B swaps it. Do both with the changed UI visible, and look in the log whether they really ran: they don't while a text field has the keyboard.
 
 **The same layout in a browser:** with `UI_LAYOUT_PAGE` set, the tests also write a page with 1200 random layouts, grids from scene 400 and floating boxes from scene 800, and the engine's rectangles. Open it in a browser: the top lists every layout the browser does differently. Do this after each change to `ui_layout.c` or `ui_html_css_build`, and add new features to `ui_browser_page_tests.c`.
 

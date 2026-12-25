@@ -1,5 +1,6 @@
 #include "ui_core.h"
 #include "ui_layout.h"
+#include "ui_widgets_internal.h"
 
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -27,6 +28,18 @@
 #define UI_LONG_PRESS_TIME 0.5  // seconds
 
 static UI_CONTEXT* g_ui_context = 0;
+
+// What ui_drag_out has picked up. The program's and not a context's, because it can be dropped in any window.
+static struct {
+    const UI_CONTEXT* from;
+    UI_ID source;  // UI_ID_NONE: nothing
+    UI_DRAG_PAYLOAD payload;
+    b8 is_inside;     // the system doesn't drag it, from does
+    b8 is_seen;       // the system does, as last says
+    b8 is_taken;      // by something of the program
+    UI_HOST_DRAG last;
+    u32 result;       // E_UI_DRAG_OUT, 0: not known yet
+} drag_out;
 static E_UI_DIRECTION g_direction = UI_DIRECTION_LTR;  // the program's
 static b8 g_motion_is_reduced = false;                 // the program's
 
@@ -152,6 +165,7 @@ b8 ui_context_create_checked(const UI_CONFIG* config, UI_CONTEXT* out_context, u
 void ui_context_destroy(UI_CONTEXT* context) {
     if (!context) return;
     if (g_ui_context == context) g_ui_context = 0;
+    if (drag_out.from == context) drag_out.source = UI_ID_NONE;
     UI_MEMORY* memory = context->config.memory;
     ui_memory_free(memory, context->frame_memory.memory);
     ui_memory_free(memory, context->map.keys);
@@ -1667,16 +1681,140 @@ b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id) {
     if (is_here) {
         if (out_dropped_id) *out_dropped_id = context->dropped_id;
         context->drop_occurred = false;
+        drag_out.is_taken = true;
         if (box->id != context->dropped_source_id) ui_haptic(UI_HAPTIC_PRESS);  // not when it is back where it was
         return true;
     }
     return false;
 }
 
+// The system drags something for ui_drag_out.
+static b8 drag_out_is_active(void) {
+    return drag_out.source != UI_ID_NONE && !drag_out.is_inside && drag_out.is_seen && !drag_out.result && drag_out.last.state == UI_HOST_DRAG_ACTIVE;
+}
+
 const UI_DRAG_PAYLOAD* ui_drag_active(void) {
     UI_CONTEXT* context = g_ui_context;
-    return context && context->dragging ? &context->drag_payload : 0;
+    if (context && context->dragging) return &context->drag_payload;
+    return context && context->config.drag_windows && drag_out_is_active() && drag_out.payload.type ? &drag_out.payload : 0;
 }
+
+b8 ui_drop_target_is_over(const UI_BOX* box, u32 accepted_type) {
+    UI_CONTEXT* context = g_ui_context;
+    const UI_DRAG_PAYLOAD* payload = ui_drag_active();
+    if (!context || !box || !payload || payload->type != accepted_type) return false;
+    if (context->dragging) return rect_contains(box->rect, context->drag_is_page ? context->drag_position : context->pointer.position);
+    const UI_HOST_DRAG* drag = context->config.drag_windows->drag_get(context->config.drag_windows->user_data);
+    return drag && drag->is_here && rect_contains(box->rect, drag->position);
+}
+
+//START Dragging to other programs
+// Before the frame's own input is looked at.
+static void drag_out_update(UI_CONTEXT* context) {
+    if (drag_out.source == UI_ID_NONE) return;
+    const UI_WINDOWS* windows = context->config.drag_windows;
+    const UI_HOST_DRAG* drag = windows && !drag_out.is_inside ? windows->drag_get(windows->user_data) : 0;
+    if (drag && drag->is_out && !drag_out.result) {
+        drag_out.is_seen = true;
+        drag_out.last = *drag;
+        return;
+    }
+    if (drag_out.from != context) return;
+    if (drag_out.result) {
+        drag_out.source = UI_ID_NONE;  // told in the last frame
+    } else if (drag_out.is_inside) {
+        if (!context->dragging) drag_out.result = drag_out.is_taken ? UI_DRAG_OUT_DROPPED : UI_DRAG_OUT_CANCELLED;
+    } else if (drag_out.is_seen) {
+        const b8 is_outside = drag_out.last.window == UI_HOST_WINDOW_OUTSIDE;
+        if (drag_out.last.state != UI_HOST_DRAG_DROPPED) drag_out.result = UI_DRAG_OUT_CANCELLED;
+        else if (drag_out.last.is_copied) drag_out.result = UI_DRAG_OUT_COPIED;
+        else drag_out.result = is_outside || drag_out.is_taken ? UI_DRAG_OUT_DROPPED : UI_DRAG_OUT_CANCELLED;
+    } else if (!context->pointer_down) {
+        drag_out.result = UI_DRAG_OUT_CANCELLED;  // the system never began
+    }
+}
+
+// After it: what was dropped in this window goes to ui_drop_target.
+static void drag_out_drop(UI_CONTEXT* context) {
+    const UI_WINDOWS* windows = context->config.drag_windows;
+    if (drag_out.source == UI_ID_NONE || drag_out.is_inside || !drag_out.payload.type || !windows) return;
+    const UI_HOST_DRAG* drag = windows->drag_get(windows->user_data);
+    if (!drag || !drag->is_out || !drag->is_here || drag->state != UI_HOST_DRAG_DROPPED) return;
+    context->drop_occurred = context->drop_is_page = true;
+    context->drop_box_id = UI_ID_NONE;
+    context->drop_position = drag->position;
+    context->dropped_type = drag_out.payload.type;
+    context->dropped_id = drag_out.payload.id;
+    context->dropped_source_id = drag_out.source;
+}
+
+// The end is known, and told in the next frame.
+static b8 drag_out_needs_frame(const UI_CONTEXT* context) {
+    if (drag_out.source == UI_ID_NONE || drag_out.from != context || drag_out.result) return false;
+    return drag_out.is_inside ? !context->dragging : drag_out.is_seen && drag_out.last.state != UI_HOST_DRAG_ACTIVE;
+}
+
+// The name of the first file, and how many more there are. Never half a letter.
+static void drag_out_label(const UI_DRAG_OUT_CONTENT* content, char* out_label, u32 size) {
+    const char* text = content->label ? content->label : content->file_count ? content->files[0] : content->text ? content->text : "";
+    if (!content->label && content->file_count) {
+        for (const char* c = text; *c; ++c) if ((*c == '/' || *c == '\\') && c[1]) text = c + 1;
+    }
+    char more[16] = {0};
+    if (!content->label && content->file_count > 1) string_format(more, " +%u", content->file_count - 1);
+    const u32 room = size - 1 - (u32)string_length(more);
+    u32 length = 0;
+    while (text[length] && text[length] != '\n') length++;
+    const b8 is_cut = length > room;
+    if (is_cut) {
+        length = room - 3;
+        while (length && ((u8)text[length] & 0xC0) == 0x80) length--;
+    }
+    ycopy_memory(out_label, text, length);
+    if (is_cut) {
+        ycopy_memory(out_label + length, "\xE2\x80\xA6", 3);
+        length += 3;
+    }
+    ycopy_memory(out_label + length, more, string_length(more) + 1);
+}
+
+u32 ui_drag_out(UI_BOX* box, const UI_DRAG_OUT_CONTENT* content) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context || !box || box->id == UI_ID_NONE || !content) return 0;
+    const b8 is_free = drag_out.source == UI_ID_NONE;
+    if (!is_free && drag_out.source == box->id && drag_out.from == context) {
+        if (!drag_out.is_inside || drag_out.result) {
+            const u32 result = drag_out.result;
+            if (result) drag_out.source = UI_ID_NONE;
+            return result ? result : UI_DRAG_OUT_ACTIVE;
+        }
+        ui_drag_source(box, content->payload_type, content->item_id, context->drag_payload.preview);
+        return UI_DRAG_OUT_ACTIVE;
+    }
+    char label[sizeof(context->drag_payload.preview)];
+    drag_out_label(content, label, sizeof(label));
+    const b8 was_dragging = context->dragging;
+    if (!ui_drag_source(box, content->payload_type, content->item_id, label) || was_dragging || !is_free) return 0;
+    // Picked up in this frame.
+    yzero_memory(&drag_out, sizeof(drag_out));
+    drag_out.from = context;
+    drag_out.source = box->id;
+    drag_out.payload = context->drag_payload;
+    drag_out.is_inside = true;
+    const UI_WINDOWS* windows = context->config.drag_windows;
+    if (windows && !context->drag_is_page && (content->file_count || content->text)) {
+        UI_DRAG_LABEL picture = {label, context->has_drag_theme ? &context->drag_theme : 0};
+        const UI_HOST_DRAG_CONTENT host_content = {content->files, content->file_count, content->text, content->payload_type == 0};
+        if (windows->drag_begin(windows->user_data, ui_drag_label_build, &picture, &host_content)) {
+            drag_out.is_inside = false;
+            context->dragging = false;
+            context->drag_source_id = context->drag_candidate_id = UI_ID_NONE;
+            context->active_id = UI_ID_NONE;  // letting go isn't a click on it
+        }
+    }
+    return UI_DRAG_OUT_ACTIVE;
+}
+//END Dragging to other programs
 
 //START Files from other programs
 void ui_event_files(UI_ID over, b8 is_on_ui) {
@@ -1694,7 +1832,10 @@ u32 ui_file_target(UI_BOX* box, UI_FILES* out_files) {
     if (box->id != context->files_box_id) return 0;
     context->files_taken = true;
     if (out_files) *out_files = context->input.files;
-    if (context->input.files.is_dropped) return UI_FILES_DROPPED;
+    if (context->input.files.is_dropped) {
+        drag_out.is_taken = true;
+        return UI_FILES_DROPPED;
+    }
     context->files_over_id = box->id;
     return UI_FILES_OVER;
 }
@@ -2528,7 +2669,7 @@ static void focus_nav_update(UI_CONTEXT* context) {
 f32 ui_next_frame_delay(void) {
     UI_CONTEXT* context = g_ui_context;
     if (!context) return UI_FRAME_DELAY_NONE;
-    if (context->animating) return 0.0f;
+    if (context->animating || drag_out_needs_frame(context)) return 0.0f;
     f32 delay = context->redraw_after;
     if (context->long_press_waiting) {
         f32 left = (f32)(UI_LONG_PRESS_TIME - (context->time - context->press_time));
@@ -2592,8 +2733,10 @@ void ui_begin_frame(f32 width, f32 height) {
     context->context_menu_point = context->pending_context_menu_point;
     context->pending_context_menu_id = UI_ID_NONE;
     // Before any box is rebuilt: hit-test what was drawn last frame.
+    drag_out_update(context);
     interaction_update(context);
     page_drag_update(context);
+    drag_out_drop(context);
     const UI_FILES* files = &context->input.files;
     context->files_box_id = files->is_over || files->is_dropped ? file_target_find(context, files->position) : UI_ID_NONE;
     context->files_over_id = UI_ID_NONE;

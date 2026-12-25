@@ -273,11 +273,12 @@ static b8 drag_picture_paint(const UI_DRAW_DATA* data, u32 width, u32 height, f3
 }
 
 // Builds the box in an instance of its own, which nobody sees, and paints it.
-static b8 windows_drag_begin(void* user_data, void (*build)(void* build_data), void* build_data) {
+static b8 windows_drag_begin(void* user_data, void (*build)(void* build_data), void* build_data, const UI_HOST_DRAG_CONTENT* content) {
     const f32 scale = current->scale;
     UI_PLUGIN maker = *windows_plugin(user_data);
     maker.state = 0;
     maker.is_panel = true;
+    maker.is_window = false;
     const UI_SYSTEM_CONFIG config = {.max_boxes = 64, .max_quads = 1024, .scale = scale};
     if (!plugin_init(&maker, shared.host, &config)) return false;
     UI_INSPECTOR* inspector = shared.inspector;
@@ -310,7 +311,7 @@ static b8 windows_drag_begin(void* user_data, void (*build)(void* build_data), v
         }
         is_begun = shared.host->windows->drag_begin(&(UI_HOST_DRAG_PICTURE){
             .width = width, .height = height, .pixels = on_black,
-            .offset = {{{(DRAG_PICTURE_X - DRAG_PICTURE_MARGIN) * scale, (DRAG_PICTURE_Y - DRAG_PICTURE_MARGIN) * scale}}}});
+            .offset = {{{(DRAG_PICTURE_X - DRAG_PICTURE_MARGIN) * scale, (DRAG_PICTURE_Y - DRAG_PICTURE_MARGIN) * scale}}}}, content);
     }
     if (on_black) shared.host->free(on_black);
     if (on_white) shared.host->free(on_white);
@@ -611,9 +612,10 @@ static b8 state_create(UI_SYSTEM_STATE* state) {
     ui_config.clipboard_request = clipboard_request;
     ui_config.haptic = haptic;
 #if UI_SYSTEM_HAS_WINDOWS
-    if (!state->is_panel && shared.host->windows) {
+    if ((!state->is_panel || state->self->is_window) && shared.host->windows) {
         state->windows = (UI_WINDOWS){windows_begin, windows_end, windows_move_begin, windows_resize_begin, windows_drag_begin, windows_drag_get, state};
-        ui_config.windows = &state->windows;
+        ui_config.drag_windows = &state->windows;
+        if (!state->is_panel) ui_config.windows = &state->windows;  // a window can't open others
     }
 #endif
     ui_config.default_backend = UI_BACKEND_RENDERED;

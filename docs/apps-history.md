@@ -77,3 +77,32 @@ A program looks as the user chose for the whole desktop, and changes with it whi
 - Windows with Wine: the theme while it runs, and reduced motion at the start. Wine doesn't tell a running program when that one changes.
 - **Not tried:** real desktops and a real Windows.
 - **Tests:** `shell_tests.c` and `ui_widget_tests.c`.
+
+## Dragging files and text out (2026-12-26)
+
+One or several files, and text, from any box of the UI into other programs, on Linux (X11 and Wayland) and Windows. In the testbed: General > System > "Drag out two files" and "Drag out a text", and the Notes pane of the editor mock-up, also when it is a window of its own.
+
+- **Use:** `ui_drag_out(box, &content)` in every frame, with full paths, a text, or both. How to use it: [UISystem.md](UISystem.md), section 8, "Interaction".
+- **Answer, once, in the frame after the end:** another program took a copy, it was dropped, or it was cancelled. Programs only get to copy; nothing is moved or deleted.
+- **In the program's own windows** it is a normal typed drag for `ui_drop_target`. Without a type they get the files as from a file manager.
+- **Cost if unused:** none. Windows' OLE starts with the first drag, X11 and Wayland make nothing before it.
+
+**How it works:**
+- `platform_drag_out.c` keeps a copy of the paths and the text, because other programs can ask after the drop. The backend's part is `drag_out_begin`.
+- **The own windows never use the system's way:** the platform layer finds the window under the pointer itself, as for docked tabs. On Wayland they know the drag by a private type.
+- **X11:** XDND, with `XdndProxy`. The keyboard is grabbed during the drag so that Escape works wherever the pointer is.
+- **Wayland:** `wl_data_source` with drag actions, version 3 of its manager or newer. Other programs read from a thread, so a slow one stops no frame.
+- **Windows:** `DoDragDrop` on the main thread. It doesn't return before the end, so frames go on from a timer in its loop, and a message hook gives the window the keys that the loop would swallow.
+- **A program that takes the drop and then says nothing** for 3 seconds counts as "dropped". One that never answers at all is "cancelled".
+- **Keys during a drag:** only Escape is kept from the program. Before, all its shortcuts were off while a tab was dragged.
+
+**Decided by the owner:** one call that carries both, files and text for other programs and the program's own item for its windows; `DoDragDrop` on the main thread with frames inside it.
+
+**Limits:**
+- Web, Android and macOS, and a finger or pen on Windows: the drag stays inside the program.
+- Wayland: whether Escape cancels is up to the compositor. sway doesn't pass keys on during a drag.
+- X11 without a compositing manager: the picture has a black border.
+
+**Checked**, in both directions of "took it" and "refused it": a GTK program under X11 (Vulkan) and sway (WebGPU), and a small OLE program under Wine (Vulkan). Two files with spaces and Arabic letters arrived and could be read; text; a slow program; Escape; the desktop; the own box; a second window; R during the drag. B during the drag on X11 and Windows; the private sway can't run Vulkan. On Linux also a program that hangs.
+- **Not tried:** real file managers, browsers and desktops, a real Windows, and a finger on X11.
+- **Tests:** `test/src/ui/ui_drag_out_tests.c`, `file_drop_tests.c`, `window_tests.c`.

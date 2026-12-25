@@ -84,7 +84,7 @@ static void fake_move(void* user_data) {
 static void fake_resize(void* user_data, u32 edges) {
     fake.resized_edges = edges;
 }
-static b8 fake_drag_begin(void* user_data, void (*build)(void* build_data), void* build_data) {
+static b8 fake_drag_begin(void* user_data, void (*build)(void* build_data), void* build_data, const UI_HOST_DRAG_CONTENT* content) {
     fake.drags_begun++;
     return !fake.refuses_drags;
 }

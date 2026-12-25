@@ -7,13 +7,18 @@ A **Godot-philosophy editor** where the Editor itself is an engine application (
 ## Architecture
 
 ```text
-Standalone Editor (default: `editor` + `editor_lib`, built on `ywmaa_ui`)
-  ├── Opens project.yproj (assets/, src/, gitignored .ywmaa/)
-  ├── Loads hot-reloadable game_lib (.so/.dll) to register custom YPROPERTY_DESC components
+Standalone Editor (default: single downloadable `ywmaa` binary wrapping `editor_lib`, built on `ywmaa_ui`)
+  ├── Opens project.yproj (assets/, optional src/, gitignored .ywmaa/) — zero compiler or SDK required
+  ├── Ships with YScript + Visual Scripting + WAMR on by default (game_lib optional)
+  ├── Embeds cooker, .ypak packer & pure-C/Zig APK v2 signer in-process (`ywmaa cook`, `ywmaa export`)
+  ├── Loads optional hot-reloadable game_lib (.so/.dll) & prebuilt plugins (bin/<target>/)
   ├── Panels (ui_dock): Scene Tree · 3D Viewport · Inspector · Asset Browser · Console · Tools
   ├── Shared engine/core Undo/Redo (yundo.h) + idle rendering (engine_idle_rendering_set)
-  └── Play (default, Godot model): spawns game binary as a separate child process (crash-isolated)
-        └── Post-v0.1 Remote Inspector: local socket IPC (live hierarchy, properties, perf/memory)
+  ├── Play (default, Godot model): spawns `ywmaa --run project.yproj --scene <id>` (crash-isolated child)
+  │     └── Post-v0.1 Remote Inspector: local socket IPC (live hierarchy, properties, perf/memory)
+  └── Export (two tiers):
+        ├── Tier 1 (Zero-Compiler Default): pre-compiled Export Templates (linux, windows.exe, web.zip, android.apk)
+        └── Tier 2 (Optional Pro/Native `zig`): system `zig` or `.ywmaa/toolchain/` for game_lib, AOT & static linking
 
 Optional Embedded Mode (`-Deditor=true` on game exports)
   └── Compiles editor_lib into the game executable as a toggleable overlay/mode
@@ -50,7 +55,7 @@ renderer = "VULKAN"
 initial_size_mib = 64
 
 [plugins]
-game_lib = "my_game_lib"
+game_lib = "my_game_lib"  # optional; omit for zero-compiler YScript/Visual/WASM projects
 
 [export.android]
 keep_original_images = true  # false: only compressed textures, a smaller app that needs a GPU with ASTC
@@ -60,6 +65,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 - **Built exclusively on `ywmaa_ui`:** No Dear ImGui duplication — every editor widget (docking, trees, tables, menus, curve editor, node graph, color picker) strengthens `ywmaa_ui` directly.
 - **Idle-friendly:** `engine_idle_rendering_set(true)` by default so an idle editor consumes near-zero CPU/GPU.
+- **Zero-compiler first-class (Godot-style download & run):** The standalone `ywmaa` binary doubles as Editor, Play Runner (`--run`), cooker (`cook`), and exporter (`export`) with an in-process `.ypak` packer, pure-C/Zig APK v2 signer, and pre-compiled Export Templates — zero `zig`, JDK, NDK, or Android SDK required for end users. System `zig` (or `.ywmaa/toolchain/`) is an optional upgrade for C/Zig `game_lib`, `.yscript` AOT, and custom static plugin linking.
 - **Crash-isolated Play by default:** Child-process Play ensures a segfault or assert in game code never loses unsaved scene edits.
 - **Prerequisites from sibling roadmaps:**
   - **Assets Steps 1–3** ([roadmap-assets.md](roadmap-assets.md)): VFS, `ASSET_ID`, `yname`, `ytext`, `.import`, `asset_registry`, `ASSET_DOC` cooker & memory footprints.
@@ -109,10 +115,10 @@ Each step fits roughly one session.
 - **Done when:** Recompiling `game_lib` with a new reflected field refreshes the open Inspector live while preserving entity values, and `.y_scene` overrides propagate correctly from base assets.
 
 ### 6. Play Mode (Child Process) & Embedded `-Deditor=true` Mode
-- **Scope:** Add **Play** (entry scene), **Play Current Scene**, and **Stop** toolbar buttons launching the project's game executable as a separate child process (piping stdout/stderr/errors into the Editor Console dock and terminating cleanly on Stop). Verify toggling the embedded editor on/off inside a `-Deditor=true` game export (switching between live gameplay world and editor UI without losing state).
-- **Files:** `editor_lib/src/editor_play.{h,c}`, platform process-spawn helpers in `engine/src/platform/`.
+- **Scope:** Add **Play** (entry scene), **Play Current Scene**, and **Stop** toolbar buttons launching the **`ywmaa` binary itself** in runtime mode (`ywmaa --run <project.yproj> --scene <id>`) as a crash-isolated child process — running purely on `.yscript`/Visual Graph/`.wasm`/prebuilt plugins with zero compilation, and loading `game_lib` if configured. Pipe stdout/stderr/errors into the Editor Console dock and terminate cleanly on Stop. Verify toggling the embedded editor on/off inside a `-Deditor=true` game export (switching between live gameplay world and editor UI without losing state).
+- **Files:** `editor_lib/src/editor_play.{h,c}`, `editor/main.zig` (`--run` mode), platform process-spawn helpers in `engine/src/platform/`.
 - **Watch out:** A crash in the Play child process must report exit code/crash log in the Console without crashing or dirtying the Editor.
-- **Done when:** Both Play modes work on Linux (and child-process launch builds on Windows), and killing the child process leaves the Editor healthy.
+- **Done when:** Both Play modes work on Linux (and child-process launch builds on Windows) on a zero-compiler `.yscript` project with no `game_lib`, and killing the child process leaves the Editor healthy.
 
 ### 7. (Post-v0.1) Godot-Style Remote Inspector (Local Socket IPC)
 - **Scope:** Lightweight localhost TCP/Unix-socket protocol between Editor and Play child process streaming the live `YWORLD` hierarchy, inspecting/tweaking reflected properties in real time, and displaying live `[PERF]` GPU/CPU times + Memory Overlay snapshots.
@@ -120,10 +126,12 @@ Each step fits roughly one session.
 - **Watch out:** Compiled out of Release game builds unless explicitly enabled; zero overhead when no editor is connected.
 - **Done when:** Tweaking a light color or transform in the Editor updates the running child-process game live and displays real-time perf/memory data.
 
-### 8. (Post-v0.1) Project Export UI & Templates
-- **Scope:** Export dialog driving `zig build assets -- --pack --target=<pc|android|quest|web>`, `.ypak` generation, `LEVEL_MEMORY_MANIFEST` verification, Memory Roadmap Step 4 runtime start-size profiles, and optional `-Deditor=true` / `-Druntime-importers=false` toggles per preset (stored in `project.yproj`).
-- **Files:** `editor_lib/src/panel_export.{h,c}`.
-- **Done when:** One click exports a standalone runnable Linux bundle (and Android/Web builds when toolchains are present) strictly from packed `.ypak` assets.
+### 8. (Post-v0.1) Project Export UI, Pre-Compiled Export Templates & Standalone CLI
+- **Scope:** Export dialog + standalone `ywmaa` CLI subcommands (`ywmaa run`, `ywmaa cook`, `ywmaa export`) supporting two seamless tiers stored per preset in `project.yproj`:
+  - **Tier 1 — Zero-Compiler Default (pre-compiled Export Templates):** Calls the **in-process asset cooker & `.ypak` packer** directly inside `ywmaa`, verifies `LEVEL_MEMORY_MANIFEST` + Memory Roadmap Step 4 start-size profiles, pairs `game.ypak` with pre-compiled templates (`ywmaa-template-linux`, `-windows.exe`, `-web.zip`, `-android.apk`), injects prebuilt plugin `.so`/`.dll` on Desktop and Android (`lib/<abi>/`), patches `AndroidManifest.xml`/icon, and signs Android APKs using a built-in pure-C/Zig **APK v2 signer** — zero `zig`, zero JDK, zero Android SDK/NDK.
+  - **Tier 2 — Optional Pro/Native `zig` Tier (when `zig` is in `PATH`, `.ywmaa/local.cfg`, or `.ywmaa/toolchain/`):** Runs `.yscript` → C99/Zig AOT (`aot_on_export = "auto"`), compiles `game_lib` / source plugins, and links custom static plugin sets (including stripped Web/iOS builds, `-Deditor=true`, and `-Druntime-importers=false`).
+- **Files:** `editor_lib/src/panel_export.{h,c}`, `editor/main.zig`, `engine/src/tools/apk_sign.{h,c}`.
+- **Done when:** One click (or `ywmaa export`) exports a standalone runnable Linux bundle and signed Android APK on a clean machine with no `zig`, JDK, or Android SDK installed — strictly from packed `.ypak` assets — and automatically unlocks AOT/static linking when `zig` is present.
 
 ### 9. (Post-v0.1) Multi-Window Pop-Out Panes & Native File Dialogs
 - **Scope:** Wire `ui_dock` tear-off tabs onto [Several windows](roadmap-engine.md#several-windows) (Steps 1–5) so users can drag Scene/Inspector/Viewport panes to a second monitor, plus native OS Open/Save/Folder dialogs for project creation.
@@ -144,4 +152,5 @@ Each step fits roughly one session.
 - **Dual host mode** (owner, 2026-12-25): standalone `editor_lib` launching child-process Play by default (crash-isolated), **plus** optional `-Deditor=true` to embed the editor in game exports (dev or release).
 - **Hot-reloadable `game_lib` inspection** (owner, 2026-12-25): Editor loads the project's `game_lib` (`.so`/`.dll`) to register custom `YPROPERTY_DESC` components in the Inspector.
 - **`project.yproj` project structure** (owner, 2026-12-25): `project.yproj` + `assets/` + `src/` + gitignored `.ywmaa/{cache/,local.cfg}`.
+- **Two-tier zero-compiler → Pro/Native distribution** (owner, 2026-12-25): downloadable single `ywmaa` binary doubles as Editor, Play Runner (`--run`), cooker (`cook`), and exporter (`export`) with an in-process `.ypak` packer, pure-C/Zig APK v2 signer, pre-compiled Export Templates, and YScript/Visual Scripting/WAMR on by default (`game_lib` optional) — zero compiler or SDK required. Optional `zig` (`PATH` or `.ywmaa/toolchain/`) upgrades to C/Zig `game_lib`, `.yscript` AOT, and custom static plugin linking.
 - **Remote Inspector post-v0.1** (owner, 2026-12-25): local socket IPC between Editor and child-process Play ships after core Editor v0.1.

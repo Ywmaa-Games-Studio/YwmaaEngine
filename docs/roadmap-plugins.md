@@ -190,10 +190,13 @@ Every native plugin — feature/world plugins, `[cooker]` modules, `[editor]` to
 
 ### Dual Linkage, `[runtime]`/`[cooker]`/`[editor]` Split & Export Packaging
 
-`build.zig` reads `[plugins]` from `project.yproj` (plus CLI overrides like `-Dterrain=true`) — zero `build.zig.zon` required:
+Exports support two clean paths — **zero-compiler Export Templates** (no `zig`/NDK/JDK/linker needed) and **optional Pro/Native `zig` builds** (`PATH` or `.ywmaa/toolchain/`, zero `build.zig.zon`):
 
-- **Desktop / Editor dev builds:** `[runtime]` builds as `.so`/`.dll` (matching prebuilt `bin/<target>/` loaded directly when `src/` is absent or `prefer_prebuilt = true`); `[cooker]` loads in both `editor_lib` and `zig build assets`; `[editor]` loads only in `editor_lib`.
-- **Web / Android / Quest / iOS / Release exports:** `[runtime]` compiles statically (or prebuilt `bin/<target>/lib<name>.a` archives link directly) with an auto-generated `plugins_builtin_register_all()` table; each plugin's `assets/` packs into `.ypak` mounted at `<mount>://`; all **`[cooker]`** and **`[editor]`** code/assets and **`.yignore`-gated `samples/`** are stripped automatically.
+- **Desktop / Editor dev builds:** `[runtime]` loads as `.so`/`.dll` (picking prebuilt `bin/<target>/` directly when `src/` is absent or `prefer_prebuilt = true`); `[cooker]` loads in both `editor_lib` and in-process `ywmaa cook` / `zig build assets`; `[editor]` loads only in `editor_lib`.
+- **Tier 1 — Zero-compiler Export Templates (no linker):**
+  - **Desktop (Linux/Windows/macOS) & Android:** Pre-compiled Export Templates load prebuilt plugin `.so`/`.dll` files dynamically — Android APK export injects `lib/<abi>/lib<plugin>.so` + `assets.ypak` straight into the template APK and signs it with the built-in APK v2 signer (zero NDK/JDK/linker).
+  - **Web & iOS:** Ship as official **Core** or **Full** pre-compiled templates (plus dynamic WASM modules for scripts/mods). Linking custom third-party native `.a` plugins statically on Web/iOS uses Tier 2 below.
+- **Tier 2 — Pro/Native Export (`zig` present):** Compiles source plugins and links custom static `.a` plugin sets on Web, Android/Quest, iOS, and Release via an auto-generated `plugins_builtin_register_all()` table; packs each plugin's `assets/` into `.ypak` mounted at `<mount>://`; strips all **`[cooker]`**, **`[editor]`**, and **`.yignore`-gated `samples/`** automatically.
 
 ## Steps
 
@@ -217,8 +220,8 @@ Each step fits roughly one session.
 - **Watch out:** Zero domain-specific types (`terrain`, `water`, `destruction`) inside `engine/` or `yplugin_sdk.h`; detect schedule ordering cycles cleanly and keep per-frame dispatch zero-allocation.
 - **Done when:** Producer/consumer mock plugins share a live-patched service pointer across reload/unload, register/auto-remove 1-to-many implementations, and execute in exact `stage` + `before`/`after` order.
 
-### 4. Dual Linkage (`build.zig`), `[cooker]`/`[editor]` Stripping, Prebuilt Binaries & `plugin-api-dump`
-- **Scope:** Update `build.zig` to read `project.yproj` `[plugins]` (plus CLI overrides like `-Dterrain=true`): compile `[runtime]` as `.so`/`.dll` on Desktop/Editor and static builtins on Web/Android/Quest/iOS/Release (`plugins_builtin_register_all()`), load `[cooker]` in both `editor_lib` and `zig build assets`, strip `[cooker]`/`[editor]` and `.yignore`-gated `samples/` from game exports, support prebuilt-only folders (`bin/<target>/` with zero `src/`), and add **`zig build plugin-api-dump`** (canonical JSON schema) plus **`zig build test-plugins`** (auto-running plugins' `tests/`).
+### 4. Dual Linkage (`build.zig`), Export Templates, Prebuilt Binaries & `plugin-api-dump`
+- **Scope:** Update `build.zig` to read `project.yproj` `[plugins]` (plus CLI overrides like `-Dterrain=true`): compile `[runtime]` as `.so`/`.dll` on Desktop/Editor and static builtins on Web/Android/Quest/iOS/Release (`plugins_builtin_register_all()`), load `[cooker]` in both `editor_lib` and `ywmaa cook` / `zig build assets`, strip `[cooker]`/`[editor]` and `.yignore`-gated `samples/` from game exports, support **zero-linker dynamic loading** of prebuilt `.so`/`.dll` plugins in Desktop & Android Export Templates (plus Core/Full official templates for Web/iOS), support prebuilt-only folders (`bin/<target>/` with zero `src/`), and add **`zig build plugin-api-dump`** (canonical JSON schema) plus **`zig build test-plugins`** (auto-running plugins' `tests/`).
 - **Files:** `build.zig`, `tools/plugin_api_dump.zig`, sample source + prebuilt-only test plugins.
 - **Watch out:** Handle Windows `.dll`/`.lib` naming, Android/Quest ABI triples (`aarch64-linux-android`), and graceful diagnostics when a prebuilt-only plugin lacks a binary for the requested target.
 - **Done when:** One sample plugin builds dynamically on Linux/Windows, statically on Web/Android, runs from a **prebuilt-only** copy with `src/` deleted, `zig build plugin-api-dump` emits valid JSON, and `zig build test-plugins` executes plugin tests automatically.
@@ -229,8 +232,8 @@ Each step fits roughly one session.
 - **Watch out:** Test reloading a producer plugin while a consumer caches its live-patched service pointer, and verify failed reloads (bad compile, ABI mismatch, or `on_init` failure) roll back safely to the previous working version.
 - **Done when:** Feature, UI, physics, cooker, and renderer plugins all hot-reload live preserving scene state, passing `--stress-rebuild` / `--stress-swap` and `YMEMORY_DEBUG=1` with zero crashes or leaks.
 
-### 6. Migrate Built-In Plugins & Add `zig build plugin-pack`
-- **Scope:** Add `plugin.yproj` manifests and `YPLUGIN_DESC` adapters to existing `vulkan_renderer`, `webgpu_renderer`, `ywmaa_ui`, `imgui_ui`, and `testbed_lib`/`game_lib` while preserving all existing CLI flags (`--renderer=`, `--ui=`) and tests. Add `zig build plugin-pack -- <plugin>` to package distributable self-contained prebuilt plugin folders (`plugin.yproj` + `bin/<target>/` + `assets.ypak` + optional `samples/`).
+### 6. Migrate Built-In Plugins & Add `plugin-pack` (`ywmaa plugin-pack` / `zig build plugin-pack`)
+- **Scope:** Add `plugin.yproj` manifests and `YPLUGIN_DESC` adapters to existing `vulkan_renderer`, `webgpu_renderer`, `ywmaa_ui`, `imgui_ui`, and `testbed_lib`/`game_lib` while preserving all existing CLI flags (`--renderer=`, `--ui=`) and tests. Add `plugin-pack` (available via both `ywmaa plugin-pack` for users and `zig build plugin-pack` for contributors) to package distributable self-contained prebuilt plugin folders (`plugin.yproj` + `bin/<target>/` + `assets.ypak` + optional `samples/`).
 - **Files:** `vulkan_renderer/plugin.yproj`, `webgpu_renderer/plugin.yproj`, `ywmaa_ui/plugin.yproj`, `imgui_ui/plugin.yproj`, `build.zig`.
 - **Watch out:** Maintain 100% compatibility with existing picture tests, UI tests, Android APKs, Quest OpenXR, and Web builds.
 - **Done when:** All existing build/test/picture suites pass through the unified plugin system, and `zig build plugin-pack` produces a working prebuilt-only plugin folder that loads cleanly without source.
@@ -263,4 +266,5 @@ Each step fits roughly one session.
 - **Self-contained plugin folders without `build.zig.zon`, prebuilt binaries first-class** (owner, 2026-12-25): canonical `ytext` `plugin.yproj` manifest, **`[runtime]` / `[cooker]` / `[editor]`** split, explicit **`load_phase`**, built-in **`tests/`** (`zig build test-plugins`) and **`.yignore`-gated `samples/`** (1-click Editor import); folders with prebuilt `bin/<target>/` binaries and assets work even with zero source code present.
 - **Full hot-reload for ALL plugins in v1** (owner, 2026-12-25): shadow-copy loading, reverse-dependency quiesce, **live-patched 1-to-1 `plugin_services`** + **1-to-many `plugin_impl` auto-cleanup**, `YPROPERTY_DESC`/custom state snapshots, per-plugin `YHEAP` leak checks, and host-pinned driver libraries (`RTLD_NODELETE`).
 - **Declarative scheduling & binding generation** (owner, 2026-12-25): Bevy-style frame schedule stages (`STAGE_INPUT` → `STAGE_RENDER_EXTRACT`) with `before`/`after` ordering tags, plus Godot-style **`zig build plugin-api-dump`** JSON schema export.
+- **Zero-compiler Export Template plugin delivery** (owner, 2026-12-25): Desktop & Android Export Templates load prebuilt plugin `.so`/`.dll` dynamically with zero linker (Android injects `lib/<abi>/lib<plugin>.so` into the template APK); Web & iOS offer official Core/Full templates, while custom native `.a` static linking uses optional `zig` (`PATH` or `.ywmaa/toolchain/`).
 - **Two explicit trust tiers sharing one VFS + `ytext` manifest style** (owner, 2026-12-25): Native C/Zig Engine Plugins (`plugin.yproj`, trusted C ABI) vs. Sandboxed Player Mods (`mod.yproj`, capability-gated `.ypak` + WebAssembly from [roadmap-scripting.md](roadmap-scripting.md)).

@@ -20,12 +20,13 @@ Pluggable SCRIPT_BACKEND Plugin ABI (each backend independently opt-outable!)
   │     ├── Native/Android/Quest/MCU: WAMR (Apache-2.0, tiny C interpreter/AOT, zero heavy deps)
   │     └── Web: browser native WebAssembly.instantiate (zero extra runtime bytes!)
   └── YScript + Visual Graph (-Dscript-yscript / -Dscript-graph)
-        Visual Graph (ui_graph.c)  ⇄  canonical .yscript source / AST  (live bi-directional!)
+        Visual Graph (ui_graph.c)  ⇄  Lossless Structured AST  ⇄  [Recursive Descent + Pratt]  ⇄  .yscript
               │
-              └── Shared typed YSCRIPT_IR
-                    ├── Dev / default: interpreted / bytecode VM (instant Godot-style hot reload & live debug)
-                    └── Export (if `zig` detected & enabled): auto-transpile to C99 or Zig → native binary
-                        (optionally strips interpreter; falls back cleanly to interpreted if disabled/absent)
+              └── Flat Structured CFG YSCRIPT_IR (contiguous arena arrays; lightweight const-fold / DCE)
+                    ├── Dev / Zero-Compiler: Flat Register Bytecode VM
+                    │     (instant hot reload, exact line/node breakpoints & live wire highlight)
+                    └── Export (if `zig` detected & enabled): clean C99 or Zig emitter → native binary
+                        (Zig/LLVM handles heavy optimizations; optionally strips VM; falls back cleanly)
         ▼
 Capability-Based Mod Sandbox & Packaging
   ├── mod.yproj (ytext manifest: ID, version, deps, requested capabilities, entry script/assets)
@@ -35,7 +36,7 @@ Capability-Based Mod Sandbox & Packaging
 
 ## Constraints
 
-- **Per-backend opt-out:** Every scripting backend compiles out cleanly (`-Dscript-wasm=false`, `-Dscript-yscript=false`, `-Dscript-graph=false`). Games shipping pure C/Zig `game_lib` pay zero runtime cost; `YPLATFORM_NONE` builds only what is explicitly enabled.
+- **Per-backend opt-out (full suite on in Editor & Export Templates):** Every scripting backend compiles out cleanly (`-Dscript-wasm=false`, `-Dscript-yscript=false`, `-Dscript-graph=false`) so lean source builds pay zero runtime cost (`YPLATFORM_NONE` builds only what is explicitly enabled). Conversely, the **downloadable Editor & zero-compiler Export Templates enable `YScript`, `Visual Scripting`, and `WAMR` by default** so users build and export complete games with zero compiler and optional `game_lib`.
 - **Zero C/ABI fragility across plugins & WASM:** The host API is a small versioned pure-C/WASM ABI (`YSCRIPT_API_VERSION`) driven by generational handles (`ENTITY_HANDLE`, `ASSET_ID`) and `YPROPERTY_DESC` — never raw internal engine pointers.
 - **Deterministic & rollback-safe:** Script instance state exposes `snapshot_save`/`snapshot_restore` hooks (so GGPO rollback and RTS lockstep work cleanly for deterministic WASM/visual scripts) and never bypasses `YWORLD` command buffers during iteration.
 - **Safe untrusted mods:** Third-party mods cannot read/write arbitrary disk paths, exhaust RAM, infinite-loop the main thread, or open network sockets without explicit user-approved capabilities.
@@ -109,7 +110,10 @@ Instead of maintaining two diverging scripting formats (the trap Godot 3's Visua
   - Editing `.yscript` text (in the Editor or an external IDE) immediately rebuilds and updates the visual graph.
   - **Lossless fallback:** any hand-written `.yscript` construct without a dedicated visual node renders cleanly as an inline **`Code` / `Expression` node**, so switching between text and visual mode never drops or corrupts user code.
   - **Clean Git diffs:** `.yscript` stays pure, canonical, readable text code — optional node canvas positions `(x, y)` live either in compact deterministic `# @layout` metadata (or auto-layout cleanly when hand-written code adds statements).
-- **Fast prototyping (default):** During development — or whenever AOT is disabled or no `zig` compiler is found — `.yscript` → `YSCRIPT_IR` runs directly in the interpreter / flat bytecode VM for instant Godot-style edits, live breakpoints, and zero-compile hot reload.
+- **Compiler pipeline (why flat structured CFG, not Sea of Nodes):**
+  - **Parser:** **Recursive Descent + Pratt expression parsing** in arena-allocated C (zero parser-generator dependencies), with forgiving error recovery so half-typed lines keep the live `ui_graph.c` view intact as inline `Code`/`Error` nodes and preserve comments/layout trivia losslessly.
+  - **IR (`YSCRIPT_IR`):** **Flat structured CFG** stored in contiguous index arrays inside `scratch_arena`/`YHEAP` — *not* Sea of Nodes. Sea of Nodes destroys source order/scoping, complicates memory anti-dependence edges, and requires Global Code Motion + CFG re-structuring to emit readable C99/Zig; flat structured CFG maps 1-to-1 to exact line/node breakpoints, compiles straight to a fast **flat register bytecode VM** for dev/zero-compiler runs, and emits clean C99/Zig so **Zig/LLVM** handles all heavy optimizations (GVN, LICM, inlining, SIMD).
+- **Fast prototyping (default):** During development — or whenever AOT is disabled or no `zig` compiler is found — `.yscript` → `YSCRIPT_IR` runs directly in the flat register bytecode VM for instant Godot-style edits, live breakpoints, and zero-compile hot reload.
 - **Max native performance (on export):** When exporting a game, the exporter probes for `zig` (`PATH`, engine toolchain, or gitignored `.ywmaa/local.cfg`). If found and enabled, it emits clean **C99 or Zig** source from `YSCRIPT_IR`, compiles those scripts straight into the shipped binary behind `SCRIPT_BACKEND`, and can even strip the interpreter completely.
 - **Identical semantics:** Because both views share the same `.yscript` AST and `YSCRIPT_IR`, CI runs every test **both interpreted and transpiled to C/Zig** and asserts identical results (preserving determinism for rollback/lockstep).
 - **Clean split with mods:** AOT C/Zig compilation targets **first-party game scripts** (Desktop, Android, Quest VR, WebAssembly, and MCUs); **WebAssembly (`.wasm`)** remains the sandboxed runtime path for **third-party untrusted mods** loaded after export.
@@ -156,9 +160,9 @@ Each step fits roughly one session.
 - **Done when:** Loading two sample mods (one asset-only `.ypak` override, one `.wasm` code mod) works cleanly, denied capabilities log cleanly and fail safely, and unloading restores base assets.
 
 ### 5. Optional YScript Plugin (`-Dscript-yscript`, from `y_script` Branch)
-- **Scope:** Port `engine/plugins/yscript/` from the `y_script` branch (`fc8b047`) onto `main`'s `ymemory`/`ALLOCATOR`/`ytext` conventions. Add a clean lossless **`.yscript` AST** (preserving comments/layout hints) and canonical formatter (needed for bi-directional visual round-tripping), lower it to typed `YSCRIPT_IR` (interpreted by default for instant Godot-style hot reload), and wrap it behind `SCRIPT_BACKEND`. Expose script-declared `var` fields as `YPROPERTY_DESC` properties for Inspector editing and hot-reload.
+- **Scope:** Port `engine/plugins/yscript/` from the `y_script` branch (`fc8b047`) onto `main`'s `ymemory`/`ALLOCATOR`/`ytext` conventions. Replace/upgrade parsing with a **Recursive Descent + Pratt parser** featuring forgiving error recovery (for live editing) and a **lossless structured AST** + canonical formatter (for bi-directional visual round-tripping). Lower the AST into **flat structured CFG `YSCRIPT_IR`** (contiguous arena arrays) executed on a **flat register bytecode VM** behind `SCRIPT_BACKEND`, and expose script-declared `var` fields as `YPROPERTY_DESC` properties for Inspector editing and hot-reload.
 - **Files:** `engine/src/scripting/yscript_ir.{h,c}`, `script_yscript/`, `build.zig`, tests in `test/src/scripting/`.
-- **Watch out:** Keep `script_yscript` strictly behind `-Dscript-yscript=true|false` (off by default or opt-outable) so default builds stay lean until YScript matures.
+- **Watch out:** Keep `script_yscript` cleanly toggleable via `-Dscript-yscript=true|false` so lean native-only source builds stay tiny; enable it **by default in downloadable Editor and Export Template builds** for zero-compiler game creation.
 - **Done when:** Sample `.yscript` parses losslessly, formats canonically (zero diff on second format pass), lowers to `YSCRIPT_IR`, moves an entity on `on_update`, exposes reflected variables, hot-reloads instantly, and `-Dscript-yscript=false` compiles zero YScript symbols.
 
 ### 6. Live Bi-Directional Visual Scripting (`-Dscript-graph`, `ui_graph.c` ⇄ `.yscript`)
@@ -168,7 +172,7 @@ Each step fits roughly one session.
 - **Done when:** Visually wiring `OnUpdate` / `OnTriggerEnter` generates clean readable `.yscript` live, hand-editing that `.yscript` updates the graph cleanly (preserving unknown code in `Code` nodes), and `text → graph → text` round-trips identically.
 
 ### 7. `YSCRIPT_IR` → C / Zig Auto-Transpiler & Export Compiler Detection
-- **Scope:** Add `zig` compiler auto-detection (`PATH`, engine toolchain, or gitignored `.ywmaa/local.cfg`) and the `project.yproj` `[scripting]` config (`aot_on_export = "auto" | "c" | "zig" | "off"`, `strip_interpreter_when_aot`). Implement `YSCRIPT_IR` emitters producing clean **C99** or **Zig** source for `.yscript` (covering both visually authored and text-authored scripts through the same pipeline), register compiled functions directly behind `SCRIPT_BACKEND` with zero interpreter overhead, and support stripping the interpreter when all first-party scripts are AOT-compiled.
+- **Scope:** Add `zig` compiler auto-detection (`PATH`, `.ywmaa/toolchain/`, engine toolchain, or gitignored `.ywmaa/local.cfg`) and the `project.yproj` `[scripting]` config (`aot_on_export = "auto" | "c" | "zig" | "off"`, `strip_interpreter_when_aot`). Implement `YSCRIPT_IR` emitters producing clean **C99** or **Zig** source for `.yscript` (covering both visually authored and text-authored scripts through the same pipeline), register compiled functions directly behind `SCRIPT_BACKEND` with zero interpreter overhead, and support stripping the interpreter when all first-party scripts are AOT-compiled.
 - **Files:** `tools/script_transpiler/`, `engine/src/scripting/yscript_ir.{h,c}`, `editor_lib/src/panel_export.c`, `build.zig`, dual-execution tests.
 - **Watch out:** Keep generated C99/Zig deterministic (sorted symbols, clean `#line` / source-map comments for crash diagnostics) and fall back cleanly with a clear log line when `zig` is absent or `aot_on_export = "off"`.
 - **Done when:** Dual-execution CI tests run sample `.yscript` modules (both text-written and graph-authored) interpreted and transpiled to C99 and Zig with identical outputs (including determinism checks), and export builds strip the interpreter cleanly when enabled.
@@ -183,12 +187,14 @@ Each step fits roughly one session.
 - **WASM AOT compilation pipeline:** pre-compile `.wasm` mods to native AOT modules on desktop/servers for near-native speed.
 - **Remote mod browser / Workshop integration:** download/verify signed `.ypak` mods over `net_http` ([roadmap-networking.md](roadmap-networking.md)).
 - **Code-signed mods & deterministic verification:** verify signatures and deterministic WASM hashes before allowing mods into multiplayer lockstep/rollback lobbies.
-- **YScript bytecode VM / compiler upgrade:** upgrade the tree-walking interpreter from `y_script` to a fast bytecode VM if projects adopt it heavily.
+- **Lightweight `YSCRIPT_IR` optimization passes:** optional constant folding, copy propagation, and dead-code elimination on the flat CFG IR for faster dev/zero-compiler bytecode execution (or optional JIT only if ever needed).
 
 ## Decisions
 
 - **Pluggable `SCRIPT_BACKEND` with 4 opt-outable backends** (owner, 2026-12-25): C/Zig `game_lib` (primary), WebAssembly sandbox, optional YScript (`y_script` branch), and Visual Scripting (`ui_graph.c`) — each independently toggleable.
 - **WAMR for WebAssembly** (owner, 2026-12-25): Apache-2.0 tiny C runtime behind `-Dscript-wasm=true|false` on native/Android/Quest/MCU; browser native `WebAssembly` API on Web.
+- **Recursive Descent + Pratt → Lossless AST → Flat Structured CFG `YSCRIPT_IR` → Register Bytecode VM / C99-Zig emitter** (owner, 2026-12-25): forgiving arena-allocated Recursive Descent + Pratt parsing powers live bi-directional `text ⇄ graph` editing; flat structured CFG (chosen over Sea of Nodes) keeps cache locality, exact line/node breakpoints, simple register bytecode execution, and clean C99/Zig emission while Zig/LLVM handles heavy machine optimizations.
 - **Bi-directional Visual Scripting ⇄ `.yscript`** (owner, 2026-12-25): Visual Scripting on `ui_graph.c` is a live bi-directional graph view over canonical `.yscript` source/AST (zero drifting parallel logic format, lossless `Code`/`Expression` fallback nodes, `# @layout` metadata or auto-layout).
 - **Interpreted by default + auto-transpile to C/Zig on export** (owner, 2026-12-25): `.yscript` (text or visually authored) lowers to typed `YSCRIPT_IR`, runs interpreted for instant Godot-style hot reload during dev, and automatically transpiles to native C99 or Zig on export when a `zig` compiler is detected (configurable via `aot_on_export = "auto"|"c"|"zig"|"off"` and optional interpreter stripping).
+- **Zero-compiler defaults in Editor & Export Templates** (owner, 2026-12-25): downloadable Editor and Export Templates enable `YScript`, `Visual Scripting`, and `WAMR` by default (`game_lib` optional), while source builds keep every backend individually opt-outable (`-Dscript-*=false`).
 - **Capability-based mod sandbox in v1** (owner, 2026-12-25): `mod.yproj` manifest, priority-stacked `.ypak` overlays, per-mod `YHEAP` memory cap, instruction fuel budget, read-only VFS, and explicit permission gates.

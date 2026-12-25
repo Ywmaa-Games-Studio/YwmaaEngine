@@ -348,6 +348,7 @@ pub fn build(b: *std.Build) !void {
         libengine.root_module.linkSystemLibrary("imm32", .{});  // input methods
         libengine.root_module.linkSystemLibrary("ole32", .{});  // file dialogs
         libengine.root_module.linkSystemLibrary("shell32", .{});
+        libengine.root_module.linkSystemLibrary("api-ms-win-core-synch-l1-2-0", .{});  // WaitOnAddress / WakeByAddress*
     }
     if (accesskit_file) |file| {
         libengine.root_module.addIncludePath(b.path("engine/thirdparty/accesskit/include"));
@@ -1010,6 +1011,7 @@ pub fn build(b: *std.Build) !void {
         test_step.dependOn(language_check);
         test_step.dependOn(&(try addAssetCheck(b, io, asset_tool)).step);
         try addMemoryTests(b, test_step, target);
+        addJobTests(b, test_step, target);
         addSceneTests(b, test_step, target);
 
         // The UI's tests again, with its library instead of the engine.
@@ -1448,6 +1450,54 @@ fn addMemoryProgram(b: *std.Build, name: []const u8, main: []const u8, target: s
     if (debug_memory) flags_list.append(b.allocator, "-DYMEMORY_DEBUG=1") catch @panic("OOM");
     const flags = flags_list.items;
     for ([_][]const u8{ b.fmt("test/memory/{s}", .{main}), "test/memory/platform.c", "engine/src/core/ymemory.c", "engine/src/memory/tlsf.c", "engine/src/memory/yheap.c", "engine/src/memory/freelist.c", "engine/src/memory/linear_allocator.c", "engine/src/memory/pool_allocator.c", "engine/src/memory/scratch_arena.c", "engine/src/data_structures/darray.c" }) |path| {
+        program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    if (!no_threads) {
+        program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
+    }
+    return program;
+}
+
+/// Job system v2 standalone tests: `zig build test-jobs` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug).
+fn addJobTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) void {
+    const jobs_step = b.step("test-jobs", "Run only the job system v2 tests (threaded + no-threads, ReleaseSafe + Debug)");
+    test_step.dependOn(jobs_step);
+    jobs_step.dependOn(&b.addRunArtifact(addJobProgram(b, "job_test", target, .ReleaseSafe, false, false)).step);
+    jobs_step.dependOn(&b.addRunArtifact(addJobProgram(b, "job_test_debug", target, .Debug, false, true)).step);
+    jobs_step.dependOn(&b.addRunArtifact(addJobProgram(b, "job_test_nothreads", target, .ReleaseSafe, true, false)).step);
+    jobs_step.dependOn(&b.addRunArtifact(addJobProgram(b, "job_test_debug_nothreads", target, .Debug, true, true)).step);
+}
+
+fn addJobProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {
+    const program = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    program.root_module.addIncludePath(b.path("engine/src"));
+    program.root_module.addIncludePath(b.path("test/src"));
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
+    if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
+    const flags = flags_list.items;
+    for ([_][]const u8{
+        "test/jobs/main.c",
+        "test/jobs/platform.c",
+        "test/src/test_manager.c",
+        "test/src/core/job_system_tests.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/core/clock.c",
+        "engine/src/core/ystring.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/memory/linear_allocator.c",
+    }) |path| {
         program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     }
     if (!no_threads) {

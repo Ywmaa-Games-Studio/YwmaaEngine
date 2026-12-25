@@ -367,13 +367,11 @@ static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICAT
         return false;
     }
 
-    b8 renderer_multithreaded = renderer_is_multithreaded();
-
     // This is really a core count. Subtract 1 to account for the main thread already being in use.
     i32 thread_count = platform_get_processor_count() - 1;
     if (thread_count < 1) {
-        PRINT_ERROR("Error: Platform reported processor count (minus one for main thread) as %i. Need at least one additional thread for the job system.", thread_count);
-        return false;
+        PRINT_DEBUG("Platform reported %i logical core(s); job system will use inline fallback.", thread_count + 1);
+        thread_count = 0;
     } else {
         PRINT_TRACE("Available threads: %i", thread_count);
     }
@@ -385,29 +383,10 @@ static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICAT
         thread_count = max_thread_count;
     }
 
-    // Initialize the job system.
-    // Requires knowledge of renderer multithread support, so should be initialized here.
-    u32 job_thread_types[15];
-    for (u32 i = 0; i < 15; ++i) {
-        job_thread_types[i] = JOB_TYPE_GENERAL;
-    }
-
-    if (max_thread_count == 1 || !renderer_multithreaded) {
-        // Everything on one job thread.
-        job_thread_types[0] |= (JOB_TYPE_GPU_RESOURCE | JOB_TYPE_RESOURCE_LOAD);
-    } else if (max_thread_count == 2) {
-        // Split things between the 2 threads
-        job_thread_types[0] |= JOB_TYPE_GPU_RESOURCE;
-        job_thread_types[1] |= JOB_TYPE_RESOURCE_LOAD;
-    } else {
-        // Dedicate the first 2 threads to these things, pass off general tasks to other threads.
-        job_thread_types[0] = JOB_TYPE_GPU_RESOURCE;
-        job_thread_types[1] = JOB_TYPE_RESOURCE_LOAD;
-    }
-
+    // Initialize the job system (v2 automatically splits Frame-Compute and Background/I/O pools).
     JOB_SYSTEM_CONFIG job_sys_config = {0};
-    job_sys_config.max_job_thread_count = thread_count;
-    job_sys_config.type_masks = job_thread_types;
+    job_sys_config.max_job_thread_count = (u8)thread_count;
+    job_sys_config.single_threaded = (thread_count == 0);
     if (!systems_manager_register(state, Y_SYSTEM_TYPE_JOB, job_system_init, job_system_shutdown, job_system_update, &job_sys_config)) {
         PRINT_ERROR("Failed to register job system.");
         return false;

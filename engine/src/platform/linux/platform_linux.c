@@ -602,6 +602,21 @@ void ythread_destroy(YTHREAD* thread) {
     ythread_cancel(thread);
 }
 
+b8 ythread_join(YTHREAD* thread) {
+    if (!thread || !thread->internal_data) {
+        return false;
+    }
+    i32 result = pthread_join(*(pthread_t*)thread->internal_data, 0);
+    platform_free(thread->internal_data, false);
+    thread->internal_data = 0;
+    thread->thread_id = 0;
+    if (result != 0) {
+        PRINT_ERROR("Failed to join thread. errno=%i", result);
+        return false;
+    }
+    return true;
+}
+
 void ythread_detach(YTHREAD* thread) {
     if (thread->internal_data) {
         i32 result = pthread_detach(*(pthread_t*)thread->internal_data);

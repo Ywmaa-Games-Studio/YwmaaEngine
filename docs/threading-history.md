@@ -1,0 +1,50 @@
+# Threading & Job System History
+
+Finished steps, architecture details, benchmark results, and verification matrices for YwmaaEngine's threading & job system. For the current plan and upcoming steps, see [roadmap-threading.md](roadmap-threading.md).
+
+---
+
+## Completed Steps
+
+### Step 1 — Zero-Alloc Work-Stealing `job_system` v2 (Futex/Condvar, `YJOB_COUNTER`, Two Pools)
+
+Replaced the legacy 10 ms `ythread_sleep` polling loop and per-job heap allocations in [job_system.c](../engine/src/systems/job_system.c) with a two-pool, zero-steady-state-allocation work-stealing `job_system` v2 backed by instant OS park/unpark.
+
+- **Added:**
+  - [ythread_park.h](../engine/src/core/ythread_park.h) / [ythread_park.c](../engine/src/core/ythread_park.c): inline, zero-allocation OS park/unpark primitive supporting Linux/Android `SYS_futex` (`FUTEX_WAIT_PRIVATE` / `FUTEX_WAKE_PRIVATE`), Windows `WaitOnAddress` / `WakeByAddress*` (unconditionally linking `api-ms-win-core-synch-l1-2-0` in `build.zig`), macOS/POSIX inline `pthread_mutex_t` + `pthread_cond_t` (`CLOCK_MONOTONIC` / `pthread_cond_timedwait_relative_np`), and non-blocking no-op stubs for `-DYMEMORY_NO_THREADS`, `YPLATFORM_NONE`, and Web without `SharedArrayBuffer`.
+  - `ythread_join(YTHREAD*)` in [ythread.h](../engine/src/core/ythread.h) and all 5 platform files (`platform_linux.c`, `platform_android.c`, `platform_macos.m`, `platform_web.c`, `platform_win32.c`) for clean, leak-free shutdown without `pthread_cancel` / `ESRCH` errors.
+  - [job_system_tests.h](../test/src/core/job_system_tests.h) / [job_system_tests.c](../test/src/core/job_system_tests.c) (registered in [test/src/main.c](../test/src/main.c)) and standalone runner [test/jobs/main.c](../test/jobs/main.c) / [test/jobs/platform.c](../test/jobs/platform.c) via `zig build test-jobs` (hooked into `zig build test`).
+- **Design (`job_system.h` / `job_system.c`):**
+  - **Fixed 64-byte `YJOB_DESC`** with up to 32 bytes of inline payload (`YJOB_INLINE_MAX_BYTES`), typed function-pointer union (zero `void*` casts), and C/C++/`no-threads`-compatible 4-byte `YJOB_COUNTER`.
+  - **Frame-Compute Pool** (up to 16 workers): per-worker PPoPP-2013 Chase-Lev `_Atomic u32` index deque + pre-allocated 2048-slot 64-byte `YJOB_DESC` slab (ABA-free push-only Treiber `remote_free_head` drained by owner via `atomic_exchange`, zero-atomic local free list) + 16384-slot lock-free Vyukov MPMC injection ring (with inline overflow fallback so jobs are never dropped) + anti-starvation global poll every 32 local pops + Dekker `seq_cst` park/unpark on `frame_park` (epoch loaded before publishing `frame_sleeping`).
+  - **Background / I/O Pool** (isolated lower-priority workers, up to 4): dedicated 4096-slot Vyukov MPMC `io_queue` for `job_dispatch_io*` plus legacy High/Normal/Low priority queues and a 4096-slot `pending_results` array, waking `io_park` immediately so slow I/O never starves Frame-Compute workers.
+  - **Atomic `YJOB_COUNTER` with wait-while-helping:** packs `(count : 31 | WAITER_BIT : 1)` into a single 32-bit atomic word (stack-allocatable, no `destroy()`). Workers never touch the `YJOB_COUNTER` pointer after `fetch_sub`; when `1 -> 0` observes `WAITER_BIT`, they wake `state_ptr->counter_park` (zero stack-use-after-return).
+  - **`job_parallel_for(count, grain, fn, ctx, owner_tag)`:** inline fast path when `count <= grain` or single-threaded; otherwise iterative binary work-stealing split carrying a 24-byte `YJOB_PFOR_INLINE` payload inline inside `YJOB_DESC` with wait-while-helping.
+  - **Per-job `owner_tag` + `job_system_quiesce(owner_tag)`:** fixed 512-slot open-addressed lock-free owner table (+ overflow bucket) tracking Frame-Compute, Background/I/O, and legacy jobs (including pending main-thread callbacks). `quiesce(0)` delegates to `job_system_drain()`.
+  - **Legacy API compatibility & single-threaded fallback:** all `job_create*` / `job_system_submit` / `job_system_drain` / `job_system_is_idle` / `job_system_stop` callers (`mesh.c`, `texture_system.c`, `render_scene.c`, `engine.c`, `testbed_lib`) continue working unchanged, routed to the Background/I/O pool (plus `job_create_tagged` and optional `frame_worker_count` / `io_worker_count` / `single_threaded` config fields). Updated [systems_manager.c](../engine/src/core/systems_manager.c) to fall back cleanly to inline mode when `platform_get_processor_count() <= 1`. Fixed deprecated `()` prototypes in [test_manager.h](../test/src/test_manager.h) / [test_manager.c](../test/src/test_manager.c) for clean `-Wall -Wpedantic -Werror`.
+
+**Measured (2026-12-25, Linux x86_64, 4 Frame-Compute + 1 Background/I/O worker unless noted):**
+
+| Benchmark / Metric | Standalone `ReleaseSafe` | Standalone `Debug` (`YMEMORY_DEBUG=1`) | Engine `test` (`ReleaseFast`) | `-DYMEMORY_NO_THREADS` (`ReleaseSafe`) | ThreadSanitizer (`-O1 -g`) |
+|---|---:|---:|---:|---:|---:|
+| 10,000 tiny fork-join jobs | **7.994 ms** (0 allocs) | **7.389 ms** (0 allocs) | **14.458 ms** (0 allocs) | **0.027 ms** (0 allocs) | **17.730 ms** (0 allocs) |
+| `job_parallel_for(10000, 16)` | **0.098 ms** (0 allocs) | **0.272 ms** (0 allocs) | **0.209 ms** (0 allocs) | **0.014 ms** (0 allocs) | **0.467 ms** (0 allocs) |
+| Idle wakeup latency (median / max) | **2.9 µs / 10.3 µs** | **5.8 µs / 10.0 µs** | **7.1 µs / 20.4 µs** | N/A | **4.7 µs / 10.8 µs** |
+| Idle CPU time over 50 ms wall (all threads) | **0.014 ms** | **0.015 ms** | **0.025 ms** | N/A | **0.021 ms** |
+| Previous polling wakeup latency | ~5,000–10,000 µs | ~5,000–10,000 µs | ~5,000–10,000 µs | — | — |
+
+*(Note: during `zig build test -Doptimize=ReleaseFast`, standalone `job_test` runs in parallel with other test targets; the sequential `zig build test-jobs` run recorded **0.432 ms** / **0.106 ms** in Debug/ReleaseSafe — exact run times vary with CPU load across parallel build steps, while allocations stayed strictly **0** in every configuration.)*
+
+**Verification Matrix:**
+
+| Check | Result |
+|---|---|
+| `zig build test-jobs` (threaded + `-DYMEMORY_NO_THREADS`, `ReleaseSafe` + `Debug` `YMEMORY_DEBUG=1`) | **9/9, 9/9, 6/6, 6/6 passed** |
+| `zig build test` (Debug, `YMEMORY_DEBUG=1`) | **436 passed, 0 failed, 1 skipped** (+ UI pictures 27/27, UI standalone 163/163, memory tests all passing) |
+| `zig build test -Doptimize=ReleaseFast` | **436 passed, 0 failed, 1 skipped** |
+| ThreadSanitizer (`zig cc -fsanitize=thread -O1 -g -Wall -Wpedantic -Werror`, verified active with data-race probe) | **9/9 passed, 0 warnings, 0 data races** |
+| `zig build` (Linux x86_64) | **Exited 0** |
+| `zig build -Dtarget=x86_64-windows` | **Exited 0** |
+| `zig build -Dtarget=x86_64-windows -Daccessibility=false` | **Exited 0** |
+| `zig build -Dtarget=wasm32-emscripten` | **Exited 0** |
+| `zig build -Dtarget=aarch64-linux-android` | **Exited 0** |

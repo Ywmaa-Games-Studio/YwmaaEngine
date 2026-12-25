@@ -31,6 +31,12 @@ b8 ythread_create(PFN_THREAD_START start_function_ptr, void *params, b8 auto_det
 void ythread_destroy(YTHREAD *thread);
 
 /**
+ * Waits for a non-detached thread to exit and releases its handle.
+ * @returns True if joined successfully; otherwise false.
+ */
+b8 ythread_join(YTHREAD *thread);
+
+/**
  * Detaches the thread, automatically releasing resources when work is complete.
  */
 void ythread_detach(YTHREAD *thread);

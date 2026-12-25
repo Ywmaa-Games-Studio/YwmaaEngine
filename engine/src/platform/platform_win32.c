@@ -620,6 +620,21 @@ void ythread_destroy(YTHREAD *thread) {
     }
 }
 
+b8 ythread_join(YTHREAD *thread) {
+    if (!thread || !thread->internal_data) {
+        return false;
+    }
+    DWORD result = WaitForSingleObject((HANDLE)thread->internal_data, INFINITE);
+    CloseHandle((HANDLE)thread->internal_data);
+    thread->internal_data = 0;
+    thread->thread_id = 0;
+    if (result != WAIT_OBJECT_0) {
+        PRINT_ERROR("Failed to join thread. result=%lu", (unsigned long)result);
+        return false;
+    }
+    return true;
+}
+
 void ythread_detach(YTHREAD *thread) {
     if (thread && thread->internal_data) {
         CloseHandle(thread->internal_data);

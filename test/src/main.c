@@ -2,6 +2,7 @@
 
 #include "assets/asset_registry_tests.h"
 #include "core/asset_id_tests.h"
+#include "core/job_system_tests.h"
 #include "core/language_tests.h"
 #include "core/yname_tests.h"
 #include "core/ystring_tests.h"
@@ -73,6 +74,7 @@ int main() {
     linear_allocator_register_tests();
     language_register_tests();
     asset_id_register_tests();
+    job_system_register_tests();
     yname_register_tests();
     ystring_register_tests();
     vfs_register_tests();

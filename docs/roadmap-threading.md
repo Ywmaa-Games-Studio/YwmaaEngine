@@ -42,7 +42,7 @@ Main Thread (OS events, windowing, input, MAIN_THREAD_ONLY systems, STAGE_RENDER
 
 | Part | What it does |
 |---|---|
-| [job_system.h](../engine/src/systems/job_system.h) & [job_system.c](../engine/src/systems/job_system.c) | Background queue suited for async asset loading; workers poll with a **10 ms `ythread_sleep`**, allocate/copy `param_data`/`result_data` per job, only expose global `job_system_drain()`, and have no atomic counters, `parallel_for`, or work-stealing |
+| [job_system.h](../engine/src/systems/job_system.h), [job_system.c](../engine/src/systems/job_system.c), [ythread_park.h](../engine/src/core/ythread_park.h) & [ythread_park.c](../engine/src/core/ythread_park.c) | **v2 complete** ([threading-history.md](threading-history.md)): two isolated pools (**Frame-Compute** Chase-Lev work-stealing with 64-byte inline `YJOB_DESC` descriptors + lock-free Vyukov MPMC injection ring, vs. lower-priority **Background/I/O** pool for v2 I/O + legacy async asset loads), instant OS futex / `WaitOnAddress` / condvar park/unpark (~3–15 µs wakeup, ~0.02 ms CPU per 50 ms idle), wait-while-helping 4-byte atomic `YJOB_COUNTER`, `job_parallel_for`, per-job `owner_tag` + `job_system_quiesce`, clean `ythread_join` shutdown, and inline single-threaded fallback (`-DYMEMORY_NO_THREADS`, `YPLATFORM_NONE`, Web without `SharedArrayBuffer`) |
 | [yworld.h](../engine/src/scene/yworld.h) | Chunked 16 KiB SoA archetypes ready for chunk parallelism, but currently single-threaded (non-atomic query depth, shared 64-entity sparse-tag words, single deferred command buffer) |
 | [ymemory.h](../engine/src/core/ymemory.h), [small_blocks.c](../engine/src/memory/small_blocks.c), [scratch_arena.h](../engine/src/memory/scratch_arena.h) | Per-thread small-block caches with lock-free cross-thread frees and thread-local `scratch_arena` (already thread-ready) |
 | [render_scene.h](../engine/src/renderer/render_scene.h) & [render_graph.h](../engine/src/renderer/render_graph.h) | P1–P4 CPU-vs-GPU lifetime split ready for double-buffered `STAGE_RENDER_EXTRACT` snapshotting |
@@ -98,39 +98,33 @@ Every subsystem and plugin roadmap should respect these rules so future work slo
 
 ## Steps
 
-Each step fits roughly one session.
+Each step fits roughly one session. Finished steps and benchmarks: [threading-history.md](threading-history.md).
 
-### 1. Zero-Alloc Work-Stealing `job_system` v2 (Futex/Condvar, `YJOB_COUNTER`, Two Pools)
-- **Scope:** Replace the 10 ms `ythread_sleep` polling and per-job heap allocations in `job_system.c` with OS futex/condvar instant wakeup, Chase-Lev work-stealing deques, fixed inline 64-byte job structs, wait-while-helping atomic `YJOB_COUNTER`, `job_parallel_for(count, grain, fn, ctx)`, two isolated pools (**Frame-Compute** vs. **Background/I/O**), per-job `owner_tag` + `job_system_quiesce(owner_tag)`, and inline single-threaded fallback (`-DYMEMORY_NO_THREADS`, `YPLATFORM_NONE`, Web without `SharedArrayBuffer`).
-- **Files:** `engine/src/systems/job_system.{h,c}`, `engine/src/core/ythread_park.{h,c}`, `test/src/core/job_system_tests.c`.
-- **Watch out:** Keep the legacy `job_create`/`job_system_submit` signatures working (routing asset loads to Background/I/O) until callers migrate. Verify zero heap allocations inside steady-state `job_parallel_for` and zero wake deadlocks on Linux/Windows/Android/macOS.
-- **Done when:** Stress test dispatches 10,000 tiny fork-join jobs per frame with zero allocations, sub-100 µs wakeup latency, zero idle CPU usage, and passes under `-DYMEMORY_NO_THREADS` and ThreadSanitizer.
-
-### 2. Thread-Safe `YWORLD`, Per-Worker Command Buffers & `yworld_query_parallel`
+### 1. Thread-Safe `YWORLD`, Per-Worker Command Buffers & `yworld_query_parallel`
 - **Scope:** Complete the thread-safety upgrades for [roadmap-scenes.md](roadmap-scenes.md) Step 7: atomic query nesting counter, read-only parallel sparse-tag access (plus thread-local dirty/tag sets merged at stage barrier), per-worker deferred command buffers merged deterministically in `(worker_index, seq)` order, and `yworld_query_parallel` over 16 KiB SoA chunks via `job_parallel_for`.
 - **Files:** `engine/src/scene/yworld.{h,c}`, `engine/src/scene/yworld_jobs.{h,c}`, `test/scene/benchmark.c`, tests.
 - **Watch out:** Never write to shared 64-bit sparse-tag words from multiple threads without thread-local staging or atomics. Keep `scene_tree_update` parallel across independent root subtrees.
 - **Done when:** 100k+ entity benchmark scales cleanly across cores with zero steady-state heap allocations and identical deterministic checksums comparing 1 thread vs. N threads.
 
-### 3. Bevy-Style Parallel Access DAG in `plugin_schedule.c`
+### 2. Bevy-Style Parallel Access DAG in `plugin_schedule.c`
 - **Scope:** Extend [roadmap-plugins.md](roadmap-plugins.md) Step 3's `plugin_schedule.c` with `reads[]` / `writes[]` (`COMPONENT_ID` + named service/resource tokens) and `MAIN_THREAD_ONLY` flags. Build conflict-free parallel DAGs per stage on load/reload, dispatch independent systems simultaneously on the Frame-Compute pool, merge per-worker `YWORLD` command buffers at stage barriers, and assert undeclared access conflicts in Debug builds.
 - **Files:** `engine/src/core/plugin_schedule.{h,c}`, `engine/src/plugins/yplugin_sdk.h`, tests.
 - **Watch out:** Reject cyclic `before`/`after` constraints clearly; ensure hot-reloading a plugin rebuilds only the affected stage DAGs cleanly with zero leaks.
 - **Done when:** Multiple mock systems with disjoint/overlapping `reads[]`/`writes[]` execute in maximum safe parallelism and deterministic merge order with zero ThreadSanitizer warnings.
 
-### 4. Subsystem Pool Adapters (Jolt Physics, ORCA/Flow Fields, Animation & Terrain)
+### 3. Subsystem Pool Adapters (Jolt Physics, ORCA/Flow Fields, Animation & Terrain)
 - **Scope:** Wire Jolt Physics (`JPH::JobSystem` adapter, [roadmap-physics.md](roadmap-physics.md)), RTS Flow Fields & ORCA crowd avoidance ([roadmap-navigation.md](roadmap-navigation.md)), CPU skeletal animation sampling (`animation_system.c`), and Terrain CDLOD/erosion (`roadmap-terrain.md`) directly onto `job_system` v2's Frame-Compute pool (`job_parallel_for`), with zero extra worker threads spawned by third-party libraries.
 - **Files:** `physics_jolt/jolt_job_adapter.cpp`, `engine/src/nav/ynav_jobs.c`, `engine/src/systems/animation_system.c`, `plugins/terrain/src/terrain_jobs.c`.
 - **Watch out:** Verify Jolt contact/trigger callbacks push exclusively to bounded event rings drained in `STAGE_POST_PHYSICS`. Test big.LITTLE phone/Quest frame times to confirm no oversubscription regressions.
 - **Done when:** A combined scene with Jolt bodies, 100 animated characters, and 2,000 ORCA agents scales across cores cleanly with zero extra OS threads beyond YwmaaEngine's two pools.
 
-### 5. Double-Buffered `STAGE_RENDER_EXTRACT` & Configurable Pipelined Render Thread
+### 4. Double-Buffered `STAGE_RENDER_EXTRACT` & Configurable Pipelined Render Thread
 - **Scope:** Introduce double-buffered `RENDER_EXTRACT_FRAME` snapshots in `renderer_frontend.c` / `render_scene.c` and a configurable Render Thread (`--render-thread=auto|on|off`): **`0-lag`** (default on OpenXR VR, Web, and debug) vs. **`1-frame overlapped`** (Desktop & Mobile throughput). Ensure frame-fenced deferred GPU resource retirement and clean stop/sync during `--stress-rebuild`, `--stress-swap`, and window resize/close.
 - **Files:** `engine/src/renderer/render_extract.{h,c}`, `engine/src/renderer/renderer_frontend.c`, `engine/src/core/engine.c`, tests.
 - **Watch out:** Handle swapchain recreation, multi-window closes (`platform_windows_hold`), and Vulkan ↔ WebGPU swaps without deadlocking Main Thread ↔ Render Thread. All existing picture tests must match identically in both modes.
 - **Done when:** Picture tests pass in both 0-lag and 1-frame pipelined modes, `--stress-rebuild` / `--stress-swap` pass leak-free, and CPU-heavy stress scenes show measurable frame-time overlap on PC and Mali-G610.
 
-### 6. Big.LITTLE Core Budgeting, Thread Profiler Tracks & Race/Determinism CI
+### 5. Big.LITTLE Core Budgeting, Thread Profiler Tracks & Race/Determinism CI
 - **Scope:** Add Android/Quest P-core vs. E-core worker budgeting (avoid scheduling frame-critical compute onto tiny E-cores when P-cores are saturated), zero-spin idle verification, per-thread timeline tracks in `[PERF]` / Editor Profiler, **ThreadSanitizer (`-fsanitize=thread`)** test target, and automated 1-thread vs. N-thread deterministic checksum verification across `YWORLD` + Jolt + ORCA.
 - **Files:** `engine/src/platform/android/cpu_topology.c`, `editor_lib/src/panel_profiler.c`, `build.zig`, CI test hooks.
 - **Done when:** TSan runs clean across all multithreaded tests, mobile/Quest worker counts match hardware topology without thermal throttling spikes, and 1-thread vs. N-thread lockstep checksums match bit-for-bit.

@@ -14,19 +14,58 @@
 #include <dirent.h>
 #endif
 
+//START The system's functions
+// Paths are UTF-8 everywhere. Windows' usual functions want another encoding, which doesn't have every letter.
+#ifdef _WIN32
+#define WIDE_PATH_MAX (VFS_PATH_MAX + 64)
+
+static b8 path_to_wide(const char* path, wchar_t* out) {
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, out, WIDE_PATH_MAX) > 0;
+}
+
+static b8 system_exists(const char* path) {
+    wchar_t wide[WIDE_PATH_MAX];
+    return path_to_wide(path, wide) && GetFileAttributesW(wide) != INVALID_FILE_ATTRIBUTES;
+}
+
+static FILE* system_open(const char* path, const char* mode) {
+    wchar_t wide[WIDE_PATH_MAX], wide_mode[8];
+    return path_to_wide(path, wide) && path_to_wide(mode, wide_mode) ? _wfopen(wide, wide_mode) : 0;
+}
+
+static void system_folder_create(const char* path) {
+    wchar_t wide[WIDE_PATH_MAX];
+    if (path_to_wide(path, wide)) _wmkdir(wide);
+}
+
+static b8 system_remove(const char* path) {
+    wchar_t wide[WIDE_PATH_MAX];
+    return path_to_wide(path, wide) && _wremove(wide) == 0;
+}
+
+static b8 system_rename(const char* path, const char* new_path) {
+    wchar_t wide[WIDE_PATH_MAX], new_wide[WIDE_PATH_MAX];
+    return path_to_wide(path, wide) && path_to_wide(new_path, new_wide) && MoveFileExW(wide, new_wide, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
+}
+#else
+static b8 system_exists(const char* path) {
+    struct stat info;
+    return stat(path, &info) == 0;
+}
+static FILE* system_open(const char* path, const char* mode) { return fopen(path, mode); }
+static void system_folder_create(const char* path) { mkdir(path, 0755); }
+static b8 system_remove(const char* path) { return remove(path) == 0; }
+static b8 system_rename(const char* path, const char* new_path) { return rename(path, new_path) == 0; }
+#endif
+//END The system's functions
+
 b8 filesystem_exists(const char* path) {
     char system_path[VFS_PATH_MAX];
     if (vfs_path_is(path)) {
         if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
         path = system_path;
     }
-#ifdef _MSC_VER
-    struct _stat buffer;
-    return _stat(path, &buffer) == 0;
-#else
-    struct stat buffer;
-    return stat(path, &buffer) == 0;
-#endif
+    return system_exists(path);
 }
 
 b8 filesystem_list(const char* path, PFN_filesystem_entry function, void* user) {
@@ -40,13 +79,16 @@ b8 filesystem_list(const char* path, PFN_filesystem_entry function, void* user) 
 #ifdef _WIN32
     char pattern[VFS_PATH_MAX + 4];
     if (snprintf(pattern, sizeof(pattern), "%s%s*", path, slash) >= (i32)sizeof(pattern)) return false;
-    WIN32_FIND_DATAA entry;
-    HANDLE search = FindFirstFileA(pattern, &entry);
+    wchar_t wide[WIDE_PATH_MAX];
+    WIN32_FIND_DATAW entry;
+    HANDLE search = path_to_wide(pattern, wide) ? FindFirstFileW(wide, &entry) : INVALID_HANDLE_VALUE;
     if (search == INVALID_HANDLE_VALUE) return false;
     do {
-        if (strcmp(entry.cFileName, ".") == 0 || strcmp(entry.cFileName, "..") == 0) continue;
-        function(entry.cFileName, (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0, user);
-    } while (FindNextFileA(search, &entry));
+        char name[MAX_PATH * 3 + 1];
+        if (!WideCharToMultiByte(CP_UTF8, 0, entry.cFileName, -1, name, sizeof(name), 0, 0)) continue;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        function(name, (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0, user);
+    } while (FindNextFileW(search, &entry));
     FindClose(search);
 #else
     DIR* folder = opendir(path);
@@ -78,11 +120,7 @@ b8 filesystem_create_parent_folders(const char* file_path) {
         }
         *c = 0;
         if (!filesystem_exists(path)) {
-#ifdef _WIN32
-            _mkdir(path);
-#else
-            mkdir(path, 0755);
-#endif
+            system_folder_create(path);
             // Another thread may have made it in the meantime, so only the result counts.
             if (!filesystem_exists(path)) {
                 PRINT_ERROR("Failed to create folder '%s'.", path);
@@ -100,7 +138,7 @@ b8 filesystem_remove(const char* path) {
         if (!vfs_resolve(path, true, system_path, sizeof(system_path))) return false;
         path = system_path;
     }
-    return remove(path) == 0;
+    return system_remove(path);
 }
 
 b8 filesystem_rename(const char* path, const char* new_path) {
@@ -113,10 +151,7 @@ b8 filesystem_rename(const char* path, const char* new_path) {
         if (!vfs_resolve(new_path, true, new_system_path, sizeof(new_system_path))) return false;
         new_path = new_system_path;
     }
-#ifdef _WIN32
-    remove(new_path);  // Windows doesn't replace files here.
-#endif
-    return rename(path, new_path) == 0;
+    return system_rename(path, new_path);
 }
 
 b8 filesystem_open(const char* path, E_FILE_MODES mode, b8 binary, FILE_HANDLE* out_handle) {
@@ -141,9 +176,9 @@ b8 filesystem_open(const char* path, E_FILE_MODES mode, b8 binary, FILE_HANDLE* 
     const b8 is_mounted = vfs_path_is(path);
     if (is_mounted && !vfs_resolve(path, is_writing, system_path, sizeof(system_path))) return false;
 
-    FILE* file = fopen(is_mounted ? system_path : path, mode_str);
+    FILE* file = system_open(is_mounted ? system_path : path, mode_str);
     if (!file && is_mounted && is_writing && filesystem_create_parent_folders(system_path)) {
-        file = fopen(system_path, mode_str);
+        file = system_open(system_path, mode_str);
     }
     if (!file) {
         PRINT_ERROR("Error opening file: '%s'", path);

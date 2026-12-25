@@ -346,6 +346,8 @@ pub fn build(b: *std.Build) !void {
     if (target.result.os.tag == .windows) {
         libengine.root_module.linkSystemLibrary("gdi32", .{});  // GetDeviceCaps
         libengine.root_module.linkSystemLibrary("imm32", .{});  // input methods
+        libengine.root_module.linkSystemLibrary("ole32", .{});  // file dialogs
+        libengine.root_module.linkSystemLibrary("shell32", .{});
     }
     if (accesskit_file) |file| {
         libengine.root_module.addIncludePath(b.path("engine/thirdparty/accesskit/include"));

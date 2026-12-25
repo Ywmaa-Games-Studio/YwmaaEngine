@@ -19,6 +19,7 @@
 #include "game_memory_overlay.h"
 #include "game_panels.h"
 #include "game_world.h"
+#include "game_system.h"
 #ifdef YUI_YWMAA
 #include <ui/ui_color_picker.h>
 #include "game_gestures.h"
@@ -83,6 +84,7 @@ typedef struct TESTBED_GAME_STATE {
     GAME_GESTURES_STATE gestures;
     EDITOR_MOCKUP_STATE editor_mockup;
 #endif
+    GAME_SYSTEM_STATE system;
     GAME_PANELS_STATE panels;
     GAME_MEMORY_OVERLAY_STATE memory_overlay;
     b8 imgui_demo_open;

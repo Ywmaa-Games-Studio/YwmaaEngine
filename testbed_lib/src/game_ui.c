@@ -499,6 +499,10 @@ static void general_tab(TESTBED_GAME_STATE* state) {
     ui_grid_end();
     section_end();
 
+    section_begin(TEXT_ID("general.system"))->layout.column_span = UI_COLUMN_SPAN_ALL;
+    game_system_build(state);
+    section_end();
+
     section_begin(TEXT_ID("general.text"))->layout.column_span = UI_COLUMN_SPAN_ALL;
     ui_paragraph(text_get("general.about"));
     ui_paragraph("هذا نص عربي يلتف حسب عرض اللوحة ويبدأ من اليمين.");

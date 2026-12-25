@@ -300,5 +300,33 @@ typedef enum E_SYSTEM_EVENT_CODE {
     /** @brief What platform_window_drag_get gives has changed. No context. */
     EVENT_CODE_WINDOW_DRAG = 0x2F,
 
+    /**
+     * @brief The user is done with a file dialog (platform_shell.h). The paths are in platform_file_dialog_path_get, only
+     * during this event.
+     * Context usage:
+     * u32 request = context.data.u32[0]; as platform_file_dialog_open gave
+     * u32 result = context.data.u32[1]; (E_PLATFORM_FILE_DIALOG_RESULT)
+     * u32 count = context.data.u32[2];
+     */
+    EVENT_CODE_FILE_DIALOG = 0x30,
+
+    /**
+     * @brief A notification was clicked, or is gone.
+     * Context usage:
+     * u32 id = context.data.u32[0]; as platform_notification_show gave
+     * u32 what = context.data.u32[1]; (E_PLATFORM_NOTIFICATION_EVENT)
+     */
+    EVENT_CODE_NOTIFICATION = 0x31,
+
+    /**
+     * @brief The program's icon in the tray was clicked, or an item of its menu.
+     * Context usage:
+     * u32 item = context.data.u32[0]; PLATFORM_TRAY_ITEM.id, 0 for the icon itself
+     */
+    EVENT_CODE_TRAY = 0x32,
+
+    /** @brief What platform_shell_support_get gives has changed. No context. */
+    EVENT_CODE_SHELL_SUPPORT = 0x33,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

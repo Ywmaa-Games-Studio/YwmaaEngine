@@ -781,7 +781,7 @@ These are the use cases from [roadmap-engine.md](roadmap-engine.md), "Directions
 
 Each step fits in one session. Finish and check it before starting the next, and finish a whole milestone before asking the owner to try it. Finished milestones are in [ui-history.md](ui-history.md).
 
-**Order:** M14, M15.
+**Order:** M14.
 
 **Every step is also checked with:** the unit tests, the builds listed in "Building and checking" below, and both backends (engine-drawn and HTML), unless it says otherwise.
 
@@ -796,7 +796,7 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **Done when:** it runs there, with frame time and memory use written down here.
 
 ### Smaller, any time
-- Input methods on Windows and macOS: the UI's side is done, the platforms are steps in [roadmap-input.md](roadmap-input.md). Wayland, X11, Android and the browser work.
+- Input methods on macOS: the UI's side is done, the platform is a step in [roadmap-input.md](roadmap-input.md). Wayland, X11, Windows, Android and the browser work.
 
 ### Notes on Current Implementation
 - **Windows on Vulkan and Wayland:** `vulkan_window.c` waits up to 1 ms for an image. With no wait at all, NVIDIA's driver never takes images back there, and the window kept its first picture. It takes about 0.01 ms.

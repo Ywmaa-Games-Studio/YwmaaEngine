@@ -1,4 +1,5 @@
 #include "platform_window.h"
+#include "platform_shell.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -84,6 +85,7 @@ void platform_windows_start(const PLATFORM_WINDOW_BACKEND* new_backend) {
 }
 
 void platform_windows_stop(void) {
+    platform_shell_stop();  // dialogs belong to windows
     for (u32 i = 0; i < PLATFORM_WINDOWS_MAX; ++i) {
         if ((slots[i].is_open || slots[i].is_closing) && i > 0) system_window_close(i);
         slots[i].is_open = false;
@@ -361,6 +363,8 @@ b8 platform_window_close(PLATFORM_WINDOW window) {
         PRINT_WARNING("platform_window_close: the main window closes with the program (EVENT_CODE_APPLICATION_QUIT).");
         return false;
     }
+    platform_shell_window_closing(window);
+    if (!slot_get(window)) return true;  // that sends an event, and a listener closed it already
     slot->is_open = false;
     if (is_held) slot->is_closing = true;
     else system_window_close(window.index);

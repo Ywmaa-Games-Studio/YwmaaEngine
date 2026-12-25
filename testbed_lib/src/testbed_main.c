@@ -148,6 +148,7 @@ b8 application_boot(struct APPLICATION* application_instance) {
     // Console commands
     game_setup_commands(application_instance);
     game_windows_setup(application_instance);
+    game_system_setup(application_instance);
 
     return true;
 }
@@ -384,6 +385,7 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
 
     state->delta_time = p_frame_data->delta_time;
     game_ui_build(state);
+    game_system_update(state);
     b8 console_was_open = debug_console_visible(&state->debug_console);
     debug_console_build_ui(&state->debug_console);
     if (console_was_open && !debug_console_visible(&state->debug_console)) {
@@ -438,6 +440,7 @@ void application_lib_on_unload(struct APPLICATION* application_instance) {
     application_unregister_events(application_instance);
     debug_console_on_lib_unload(&((TESTBED_GAME_STATE*)application_instance->state)->debug_console);
     game_remove_commands(application_instance);
+    game_system_remove(application_instance);
     game_windows_remove(application_instance);
     game_remove_keymaps(application_instance);
 }
@@ -450,6 +453,7 @@ void application_lib_on_load(struct APPLICATION* application_instance) {
     if (application_instance->stage >= APPLICATION_STAGE_BOOT_COMPLETE) {
         game_setup_commands(application_instance);
         game_windows_setup(application_instance);
+        game_system_setup(application_instance);
         game_setup_keymaps(application_instance);
         game_actions_setup(application_instance);
     }

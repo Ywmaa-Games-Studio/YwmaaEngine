@@ -831,6 +831,13 @@ E_PLATFORM_ERROR_CODE platform_copy_file(const char *source, const char *dest, b
     return PLATFORM_ERROR_SUCCESS;
 }
 
+static HANDLE file_find(const char* path, WIN32_FIND_DATAW* out_data) {
+    wchar_t* wide = wide_from_utf8(path);
+    HANDLE file = wide ? FindFirstFileW(wide, out_data) : INVALID_HANDLE_VALUE;
+    free(wide);
+    return file;
+}
+
 static b8 register_watch(const char *file_path, u32 *out_watch_id) {
     if (!state_ptr || !file_path || !out_watch_id) {
         if (out_watch_id) {
@@ -844,8 +851,8 @@ static b8 register_watch(const char *file_path, u32 *out_watch_id) {
         state_ptr->watches = darray_create(WIN32_FILE_WATCH);
     }
 
-    WIN32_FIND_DATAA data;
-    HANDLE file_handle = FindFirstFileA(file_path, &data);
+    WIN32_FIND_DATAW data;
+    HANDLE file_handle = file_find(file_path, &data);
     if (file_handle == INVALID_HANDLE_VALUE) {
         return false;
     }
@@ -914,8 +921,8 @@ static void platform_update_watches(void) {
     for (u32 i = 0; i < count; ++i) {
         WIN32_FILE_WATCH *f = &state_ptr->watches[i];
         if (f->id != INVALID_ID) {
-            WIN32_FIND_DATAA data;
-            HANDLE file_handle = FindFirstFileA(f->file_path, &data);
+            WIN32_FIND_DATAW data;
+            HANDLE file_handle = file_find(f->file_path, &data);
             if (file_handle == INVALID_HANDLE_VALUE) {
                 // This means the file has been deleted, remove from watch.
                 EVENT_CONTEXT context = {0};

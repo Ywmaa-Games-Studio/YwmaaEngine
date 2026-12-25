@@ -86,27 +86,30 @@ static i32 hex_value(char c) {
 }
 
 // "file:///home/me/a%20b.png", also with a host name or as "file:/home/...".
-static void uri_add(const char* uri, u32 length) {
-    if (length < 6 || memcmp(uri, "file:", 5) != 0) return;
+u32 platform_file_uri_decode(const char* uri, u32 length, char* out_path) {
+    if (length < 6 || memcmp(uri, "file:", 5) != 0) return 0;
     uri += 5;
     length -= 5;
     if (length >= 2 && uri[0] == '/' && uri[1] == '/') {
         const char* path = memchr(uri + 2, '/', length - 2);
-        if (!path) return;
+        if (!path) return 0;
         length -= (u32)(path - uri);
         uri = path;
     }
-    if (uri[0] != '/') return;
-    char* path = malloc(length);
-    if (!path) return;
+    if (uri[0] != '/') return 0;
     u32 path_length = 0;
     for (u32 i = 0; i < length; ++i) {
         const i32 high = uri[i] == '%' && i + 2 < length ? hex_value(uri[i + 1]) : -1;
         const i32 low = high >= 0 ? hex_value(uri[i + 2]) : -1;
         if (low >= 0) i += 2;
-        path[path_length++] = low >= 0 ? (char)(high * 16 + low) : uri[i];
+        out_path[path_length++] = low >= 0 ? (char)(high * 16 + low) : uri[i];
     }
-    platform_files_drop_add(path, path_length);
+    return path_length;
+}
+
+static void uri_add(const char* uri, u32 length) {
+    char* path = length ? malloc(length) : 0;
+    if (path) platform_files_drop_add(path, platform_file_uri_decode(uri, length, path));
     free(path);
 }
 

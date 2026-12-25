@@ -4,6 +4,7 @@
 #include "version.h"
 
 #include "platform/platform.h"
+#include "platform/platform_shell.h"
 #include "platform/platform_window.h"
 #include "platform/xr/platform_xr.h"
 #include "core/logger.h"
@@ -174,6 +175,7 @@ b8 engine_create(APPLICATION* game_instance) {
 
     game_instance->app_config.renderer_plugin = game_instance->render_plugin;
 
+    platform_shell_name_set(game_instance->app_config.name);
     if (!systems_manager_init(&engine_state->sys_manager_state, &game_instance->app_config)) {
         PRINT_ERROR("Systems manager failed to initialize. Aborting process.");
         return false;
@@ -314,6 +316,7 @@ static void frame_skip(u64 ms) {
 
 // False if the program should end.
 static b8 frame_run(void) {
+    platform_shell_update();
     // With other windows open, those go on, and only the main one isn't drawn.
     const b8 is_suspended = engine_state->is_minimized && platform_windows_open_count() <= 1;
     if (is_suspended) frame_skip(8);
@@ -1228,6 +1231,10 @@ void engine_on_event_system_initialized(void) {
     event_register(EVENT_CODE_WINDOW_DRAG, 0, engine_on_window_event);
     event_register(EVENT_CODE_WINDOW_DRAG, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_WINDOW_CLOSED, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_FILE_DIALOG, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_NOTIFICATION, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_TRAY, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_SHELL_SUPPORT, 0, engine_on_input_redraw);
 }
 
 const struct FRAME_DATA* engine_frame_data_get(struct APPLICATION* game_instance) {

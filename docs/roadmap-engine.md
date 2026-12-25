@@ -97,7 +97,7 @@ Planned in [roadmap-navigation.md](roadmap-navigation.md) (pure-C `YNAV_WORLD` s
 ### Windows and system
 
 - Several windows **(G)**: done on Linux and Windows. macOS is left, and needs a Mac: part 5 [below](#several-windows)
-- File dialogs, notifications, tray icon **(G)** — planned in [roadmap-apps.md](roadmap-apps.md)
+- File dialogs, notifications, tray icon **(G)** — done on Linux and Windows, the rest is planned in [roadmap-apps.md](roadmap-apps.md)
 - iOS (planned in [roadmap-apps.md](roadmap-apps.md)), consoles, and shop features such as purchases and achievements
 
 #### Several windows

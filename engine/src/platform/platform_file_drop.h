@@ -27,6 +27,12 @@ YAPI u32 platform_dropped_file_count(void);
 YAPI const char* platform_dropped_file_get(u32 index);
 
 //START For the platform layers
+/**
+ * @brief The path in "file:///home/me/a%20b.png". Not ended with 0, and it may contain one.
+ * @param out_path Needs room for length bytes.
+ * @return Its length, 0 if it is none.
+ */
+YAPI u32 platform_file_uri_decode(const char* uri, u32 length, char* out_path);
 /** @brief Files are over the window, or moved over it. */
 YAPI void platform_files_dragged(f32 x, f32 y);
 /** @brief They left it again, or the drag was cancelled. */

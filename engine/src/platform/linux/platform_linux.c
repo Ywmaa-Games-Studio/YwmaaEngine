@@ -149,6 +149,21 @@ b8 platform_pump_messages(void) {
     return false;
 }
 
+static void x11_window_portal_name_get(u32 index, char* out_name, u32 size);
+#ifdef WAYLAND_ENABLED
+static b8 wayland_window_portal_name_get(u32 index, char* out_name, u32 size);
+#endif
+
+b8 platform_linux_window_portal_name_get(PLATFORM_WINDOW window, char* out_name, u32 size) {
+    out_name[0] = 0;
+    if (!state_ptr || !platform_window_is_open(window)) return true;
+#ifdef WAYLAND_ENABLED
+    if (active_backend == PLATFORM_BACKEND_WAYLAND) return wayland_window_portal_name_get(window.index, out_name, size);
+#endif
+    if (active_backend == PLATFORM_BACKEND_X11) x11_window_portal_name_get(window.index, out_name, size);
+    return true;
+}
+
 static void window_requests_clear(u32 index) {
     cursor_shapes[index] = PLATFORM_CURSOR_ARROW;
     text_requests[index].is_wanted = false;
@@ -1125,6 +1140,10 @@ static void x11_window_handle_info_get(u32 index, u64* out_size, void* memory) {
     if (memory) *(X11_HANDLE_INFO*)memory = (X11_HANDLE_INFO){.connection = state->handle.connection, .window = state->windows[index]};
 }
 
+static void x11_window_portal_name_get(u32 index, char* out_name, u32 size) {
+    snprintf(out_name, size, "x11:%x", (u32)((const PLATFORM_STATE*)state_ptr)->windows[index]);
+}
+
 static void x11_window_info_update(u32 index, PLATFORM_WINDOW_INFO* info) {
     PLATFORM_STATE* state = (PLATFORM_STATE*)state_ptr;
     xcb_connection_t* connection = state->handle.connection;
@@ -2088,6 +2107,8 @@ static E_KEYS translate_keycode(u32 x_keycode) {
 #include "wayland/tablet_protocol.h"
 #include "wayland/fractional_scale_protocol.h"
 #include "wayland/decoration_protocol.h"
+#include "wayland/foreign_protocol.h"
+#include "window_portal_name.h"
 #include "wayland/xkb_loader.h"
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -2120,6 +2141,8 @@ typedef struct WAYLAND_WINDOW {
     struct wp_viewport* viewport;
     struct wp_fractional_scale_v1* fractional_scale;
     struct zxdg_toplevel_decoration_v1* decoration;  // 0: no title bar was asked for
+    struct zxdg_exported_v2* exported;  // since it first had a dialog of the desktop
+    char exported_name[128];            // empty: not known yet
     // What is shown while nothing draws into it. Not for the main window.
     struct wl_buffer* empty_picture;
     b8 has_picture;
@@ -2160,6 +2183,7 @@ typedef struct WAYLAND_PLATFORM_STATE {
     struct wp_fractional_scale_manager_v1* fractional_scale_manager;
 
     struct zxdg_decoration_manager_v1* decoration_manager;
+    struct zxdg_exporter_v2* exporter;
 
     // Locking the mouse
     struct zwp_pointer_constraints_v1* pointer_constraints;
@@ -2409,10 +2433,26 @@ static void wayland_window_handle_info_get(u32 index, u64* out_size, void* memor
     state->windows[index].is_drawn = true;
 }
 
+static void exported_handle(void* data, struct zxdg_exported_v2* exported, const char* handle) {
+    WAYLAND_WINDOW* window = (WAYLAND_WINDOW*)data;
+    snprintf(window->exported_name, sizeof(window->exported_name), "wayland:%s", handle);
+}
+static const struct zxdg_exported_v2_listener exported_listener = {.handle = exported_handle};
+
+static b8 wayland_window_portal_name_get(u32 index, char* out_name, u32 size) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    WAYLAND_WINDOW* window = &state->windows[index];
+    if (!state->exporter || !window->xdg_toplevel) return true;
+    if (!window->exported) window->exported = zxdg_exporter_v2_export(state->exporter, window->surface, &exported_listener, window);
+    snprintf(out_name, size, "%s", window->exported_name);
+    return window->exported_name[0] || !window->exported;
+}
+
 static void wayland_window_destroy(WAYLAND_WINDOW* window) {
     if (window->frame_callback) wl_callback_destroy(window->frame_callback);
     fractional_scale_object_destroy(window->fractional_scale);
     fractional_scale_object_destroy(window->viewport);
+    foreign_object_destroy(window->exported);
     decoration_object_destroy(window->decoration);
     if (window->xdg_toplevel) xdg_toplevel_destroy(window->xdg_toplevel);
     if (window->xdg_surface) xdg_surface_destroy(window->xdg_surface);
@@ -3892,6 +3932,8 @@ static void registry_handle_global(void* data, struct wl_registry* registry, uin
         state->fractional_scale_manager = wl_registry_bind(registry, id, &wp_fractional_scale_manager_v1_interface, 1);
     } else if (strcmp(interface, zxdg_decoration_manager_v1_interface.name) == 0) {
         state->decoration_manager = wl_registry_bind(registry, id, &zxdg_decoration_manager_v1_interface, 1);
+    } else if (strcmp(interface, zxdg_exporter_v2_interface.name) == 0) {
+        state->exporter = wl_registry_bind(registry, id, &zxdg_exporter_v2_interface, 1);
     } else if (strcmp(interface, wl_data_device_manager_interface.name) == 0) {
         state->data_device_manager = wl_registry_bind(registry, id, &wl_data_device_manager_interface, version < 3 ? version : 3);
     }
@@ -4044,6 +4086,7 @@ void platform_wayland_system_shutdown(void* platform_state) {
     wayland_window_destroy(&state->windows[0]);
     fractional_scale_object_destroy(state->fractional_scale_manager);
     decoration_object_destroy(state->decoration_manager);
+    foreign_object_destroy(state->exporter);
     fractional_scale_object_destroy(state->viewporter);
 
     if (state->xdg_wm_base) {

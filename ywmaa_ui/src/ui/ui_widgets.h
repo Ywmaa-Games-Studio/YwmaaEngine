@@ -249,6 +249,9 @@ typedef struct UI_WINDOW_CONFIG {
     b8 is_centered;     // without a position: stays in the middle of the screen, and size.x is only its widest
     Vector2 min_size;   // 0: 160 x 80
     const char* key;    // 0: the title. ui_window_raise takes it, too
+    // For a developer's tool, one at a time: above everything, usable while a modal is open, and using it closes no popup
+    // and takes no focus. Left to right in every language. Build it at the top level, after everything else.
+    b8 is_tool;
 } UI_WINDOW_CONFIG;
 YAPI b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config);
 YAPI void ui_window_end(void);

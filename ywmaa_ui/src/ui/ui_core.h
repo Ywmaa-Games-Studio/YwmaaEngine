@@ -331,6 +331,11 @@ typedef struct UI_CONTEXT {
     u32 table_column_count, table_cell, table_row;  // table_row: from 1, the titles
     UI_VLIST_STATE vlist_stack[UI_VLIST_MAX_DEPTH];
     u32 vlist_depth;
+    // The window of a tool for developers (UI_WINDOW_CONFIG.is_tool). Using it closes no popup and takes no focus.
+    UI_ID tool_id;
+    b8 tool_takes_pointer;  // what isn't in it doesn't get the pointer: the tool picks a box
+    b8 tool_clicked;        // from the page, with tool_hover_id
+    UI_ID tool_hover_id;    // the box under the pointer, as the page says while the inspector is open
     //END Interaction
 
     //START Keyboard focus
@@ -564,6 +569,9 @@ YAPI b8 ui_wants_pointer(void);
 // True if the UI is at this point (UI units), as last drawn. Unlike ui_wants_pointer, this works for a finger that
 // just landed.
 YAPI b8 ui_contains_point(Vector2 point);
+// For the inspector, from a backend that does its own hit-testing: the box under the pointer (UI_ID_NONE: none), and
+// whether it was pressed there.
+YAPI void ui_event_tool_pointer(UI_ID id, b8 is_clicked);
 // Lets a backend that does its own hit-testing (HTML) report whether the pointer is over its UI.
 YAPI void ui_pointer_external_set(b8 wants_pointer);
 //END Interaction

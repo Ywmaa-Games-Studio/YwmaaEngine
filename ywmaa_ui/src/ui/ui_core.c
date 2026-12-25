@@ -657,16 +657,25 @@ static UI_ID active_modal_id(const UI_CONTEXT* context) {
     return UI_ID_NONE;
 }
 
-// The topmost opaque box at a point, as last drawn.
+static b8 box_is_in_tool(const UI_CONTEXT* context, u32 index) {
+    return context->tool_id != UI_ID_NONE && is_in_subtree(context, index, context->tool_id);
+}
+
+// What the pointer does is for the inspector, so popups and the focus stay as they are.
+static b8 pointer_is_for_tool(const UI_CONTEXT* context, u32 top) {
+    return context->tool_takes_pointer || (top != UI_INDEX_NONE && box_is_in_tool(context, top));
+}
+
+// The topmost opaque box at a point, as last drawn. For the inspector, which can pick any, also one that shows nothing.
 static u32 box_at_point(const UI_CONTEXT* context, Vector2 point) {
     UI_ID modal_id = active_modal_id(context);
     for (u32 i = context->draw_order_count; i > 0; --i) {
         const UI_DRAW_ITEM* item = &context->draw_order[i - 1];
         const UI_BOX* box = &context->boxes[item->box];
         if (item->box == context->root || box->id == UI_ID_NONE || (box->flags & UI_BOX_FLAG_OVERLAY)) continue;
-        if (modal_id != UI_ID_NONE && !is_in_subtree(context, item->box, modal_id)) continue;
         if (!rect_contains(box->rect, point) || !rect_contains(item->clip, point)) continue;
-        if (box_is_opaque(box)) return item->box;
+        if (modal_id != UI_ID_NONE && !is_in_subtree(context, item->box, modal_id) && !box_is_in_tool(context, item->box)) continue;
+        if (box_is_opaque(box) || (context->tool_takes_pointer && !(box->flags & UI_BOX_FLAG_PASS_THROUGH))) return item->box;
     }
     return UI_INDEX_NONE;
 }
@@ -826,6 +835,7 @@ static UI_ID context_menu_owner(const UI_CONTEXT* context, u32 index) {
 // A press outside a popup closes it, and any popups opened from it. HTML popups aren't laid out
 // here: the page reports those presses (ui_event_outside_click).
 static void popups_dismiss(UI_CONTEXT* context, u32 top) {
+    if (pointer_is_for_tool(context, top)) return;
     while (context->popup_depth > 0) {
         const UI_POPUP_ENTRY* popup = &context->popup_stack[context->popup_depth - 1];
         if (popup->modal || is_in_subtree(context, top, popup->id)) break;
@@ -983,7 +993,8 @@ static void finger_zoom_update(UI_CONTEXT* context) {
 static void interaction_update(UI_CONTEXT* context) {
     const UI_INPUT* input = &context->input;
     finger_zoom_update(context);
-    u32 top = context->pointer_present ? box_at_point(context, context->pointer.position) : UI_INDEX_NONE;
+    const u32 under = context->pointer_present ? box_at_point(context, context->pointer.position) : UI_INDEX_NONE;
+    const u32 top = context->tool_takes_pointer && !box_is_in_tool(context, under) ? UI_INDEX_NONE : under;
 
     context->hot_id = UI_ID_NONE;
     for (u32 b = top; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
@@ -999,7 +1010,7 @@ static void interaction_update(UI_CONTEXT* context) {
 
     if (context->pointer.scroll.x != 0.0f || context->pointer.scroll.y != 0.0f) {
         b8 scrolled_x = context->pointer.scroll.x == 0.0f, scrolled_y = context->pointer.scroll.y == 0.0f;
-        for (u32 b = top; b != UI_INDEX_NONE && !(scrolled_x && scrolled_y); b = context->boxes[b].parent) {
+        for (u32 b = under; b != UI_INDEX_NONE && !(scrolled_x && scrolled_y); b = context->boxes[b].parent) {
             UI_BOX* box = &context->boxes[b];
             if (!scrolled_y && box_can_scroll(box, UI_AXIS_Y)) {
                 box->scroll[UI_AXIS_Y] -= context->pointer.scroll.y * UI_SCROLL_STEP;  // layout clamps
@@ -1045,7 +1056,7 @@ static void interaction_update(UI_CONTEXT* context) {
         context->press_count = is_again ? context->press_count + 1 : 1;
         context->press_id = context->hot_id;
         // A press anywhere else takes keyboard focus away; a text input pressed takes it back.
-        if (context->focused_id != UI_ID_NONE && context->hot_id != context->focused_id) {
+        if (context->focused_id != UI_ID_NONE && context->hot_id != context->focused_id && !pointer_is_for_tool(context, top)) {
             ui_focus_set(UI_ID_NONE);
         }
     } else if (!down && context->pointer_was_down) {
@@ -1077,7 +1088,7 @@ static void interaction_update(UI_CONTEXT* context) {
     extra_buttons_update(context, top);
     context->cursor = cursor_find(context, top);
     context->pointer_was_down = down;
-    context->wants_pointer = top != UI_INDEX_NONE || context->active_id != UI_ID_NONE;
+    context->wants_pointer = under != UI_INDEX_NONE || context->active_id != UI_ID_NONE;
 
     // Hover, press, and focus animations.
     // The first frame after idle rendering slept has a long delta: don't jump to the end.
@@ -1181,10 +1192,10 @@ static void draw_order_build(UI_CONTEXT* context) {
         }
     }
     for (u32 c = root->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
-        if (context->boxes[c].flags & UI_BOX_FLAG_TOPMOST) draw_order_visit(context, c, root->rect);
+        if (context->boxes[c].flags & UI_BOX_FLAG_TOPMOST) draw_order_float(context, c, root->rect, true);
     }
     for (u32 c = root->first_child; c != UI_INDEX_NONE; c = context->boxes[c].next_sibling) {
-        if (context->boxes[c].flags & UI_BOX_FLAG_OVERLAY) draw_order_visit(context, c, root->rect);
+        if ((context->boxes[c].flags & (UI_BOX_FLAG_OVERLAY | UI_BOX_FLAG_TOPMOST)) == UI_BOX_FLAG_OVERLAY) draw_order_visit(context, c, root->rect);
     }
 }
 
@@ -2411,6 +2422,13 @@ f32 ui_next_frame_delay(void) {
 b8 ui_wants_pointer(void) {
     UI_CONTEXT* context = g_ui_context;
     return context ? (context->wants_pointer || context->external_wants_pointer) : false;
+}
+
+void ui_event_tool_pointer(UI_ID id, b8 is_clicked) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    context->tool_hover_id = id;
+    context->tool_clicked |= is_clicked;
 }
 
 void ui_pointer_external_set(b8 wants_pointer) {

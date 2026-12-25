@@ -633,9 +633,9 @@ bool key_callback(int eventType, const EmscriptenKeyboardEvent *e, void *userDat
     E_KEYS key = translate_keycode(dom_pk_code);
     b8 pressed = (eventType == EMSCRIPTEN_EVENT_KEYDOWN);
     control_held = e->ctrlKey;
-    // While an HTML UI element has focus, key presses are its (typing, Enter on a button).
-    // Releases still go through, so no key stays held in the engine.
-    if (pressed && web_ui_has_focus()) return 0;
+    // While an HTML UI element has focus, key presses are its (typing, Enter on a button), except F1 to F24, which do
+    // nothing there. Releases still go through, so no key stays held in the engine.
+    if (pressed && web_ui_has_focus() && !(key >= KEY_F1 && key <= KEY_F24)) return 0;
     // Browser repeats are dropped: the engine times repeats itself.
     if (pressed && e->repeat) return 0;
     // Pass to the input subsystem for processing.

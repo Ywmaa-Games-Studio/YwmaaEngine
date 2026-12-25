@@ -7,6 +7,7 @@
 #include "core/language_tests.h"
 #include "ui/ui_access_tests.h"
 #include "ui/ui_html_tests.h"
+#include "ui/ui_inspector_tests.h"
 #include "ui/ui_language_tests.h"
 #include "ui/ui_layout_tests.h"
 #include "ui/ui_nav_tests.h"
@@ -46,6 +47,7 @@ int main(void) {
     ui_text_edit_register_tests();
     ui_widget_register_tests();
     ui_theme_register_tests();
+    ui_inspector_register_tests();
     ui_access_register_tests();
     ui_nav_register_tests();
     language_register_tests();

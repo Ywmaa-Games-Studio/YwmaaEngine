@@ -68,8 +68,6 @@ typedef struct TESTBED_GAME_STATE {
     i32 ui_dropdown_idx;
     b8 ui_tree_root_open;
     b8 ui_tree_child_open;
-    b8 ui_window_open;
-    Vector2 ui_window_pos;
     b8 ui_color_picker_open;
     Vector2 ui_color_picker_pos;
     Color ui_demo_color;

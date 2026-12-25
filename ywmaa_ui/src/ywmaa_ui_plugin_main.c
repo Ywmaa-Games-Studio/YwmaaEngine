@@ -12,6 +12,7 @@
 #include "ui/ui_draw.h"
 #include "ui/ui_font.h"
 #include "ui/ui_html.h"
+#include "ui/ui_inspector.h"
 #include "ui/ui_text_box.h"
 #include "ui/ui_widgets.h"
 
@@ -78,6 +79,7 @@ typedef struct UI_SYSTEM_SHARED {
     LINEAR_ALLOCATOR text_arena;  // scratch for one text layout at a time
     b8 has_memory;     // false: everything comes from the engine
     UI_MEMORY memory;
+    UI_INSPECTOR* inspector;  // 0: closed
 } UI_SYSTEM_SHARED;
 
 typedef struct UI_SYSTEM_STATE {
@@ -300,9 +302,33 @@ const struct UI_DRAW_LIST* ui_system_draw_list_get(void) {
     return shared.instance_count ? &shared.draw_list : 0;
 }
 
+//START Inspector
+void ui_system_inspector_set(b8 is_open) {
+    if (!shared.instance_count || is_open == (shared.inspector != 0)) return;
+    if (is_open) {
+        shared.inspector = ui_inspector_create(ui_system_memory_get());
+    } else {
+        ui_inspector_destroy(shared.inspector);
+        shared.inspector = 0;
+    }
+    shared.host->redraw_request(0.0f);
+}
+
+b8 ui_system_inspector_is_open(void) {
+    return shared.inspector != 0;
+}
+
+// Panels are built before the screen, so its window shows them as they are in this frame.
+static void inspector_build(UI_SYSTEM_STATE* state) {
+    ui_inspector_update(shared.inspector, state->is_panel ? "Panel" : "Screen");
+    if (!state->is_panel && !ui_inspector_window(shared.inspector)) ui_system_inspector_set(false);
+}
+//END Inspector
+
 //START Shared
 static void shared_release(void) {
     if (--shared.instance_count) return;
+    ui_inspector_destroy(shared.inspector);
     ui_draw_list_destroy(&shared.draw_list);
     if (shared.text_arena.owns_memory) linear_allocator_destroy(&shared.text_arena);
     else ui_memory_free(ui_system_memory_get(), shared.text_arena.memory);
@@ -369,6 +395,7 @@ static void plugin_shutdown(UI_PLUGIN* self) {
     UI_SYSTEM_STATE* state = self->state;
     if (!state) return;
     ui_html_destroy(&state->html);
+    ui_inspector_context_forget(shared.inspector, &state->context);
     ui_context_destroy(&state->context);
     if (current == state) current = 0;
     self->state = 0;
@@ -516,6 +543,7 @@ static void plugin_frame_end(UI_PLUGIN* self) {
     instance_enter(state);
     ui_toasts_build();
     ui_drag_preview();
+    if (shared.inspector) inspector_build(state);
     ui_end_frame();
     shared.host->cursor_set(ui_cursor_get());
     f32 delay = ui_next_frame_delay();
@@ -551,6 +579,8 @@ static void plugin_frame_end(UI_PLUGIN* self) {
 
 #ifdef YPLATFORM_WEB
     if (state->html_enabled) {
+        state->html.inspect = !shared.inspector ? UI_HTML_INSPECT_CLOSED : ui_inspector_is_picking(shared.inspector) ? UI_HTML_INSPECT_PICKING : UI_HTML_INSPECT_OPEN;
+        state->html.inspect_id = ui_inspector_outlined(shared.inspector, &state->context);
         u32 size = ui_html_diff(&state->html, &state->context);
         if (size) ui_dom_flush(state->html.commands, size);  // nothing changed: no call
     }
@@ -591,6 +621,7 @@ static b8 plugin_contains_point(UI_PLUGIN* self, Vector2 point) {
 }
 
 static void plugin_keyboard_release(UI_PLUGIN* self) {
+    if (ui_inspector_is_used(shared.inspector)) return;  // popups stay open to be looked at
     UI_SYSTEM_STATE* before = instance_enter(self->state);
     ui_keyboard_release();
     instance_enter(before);

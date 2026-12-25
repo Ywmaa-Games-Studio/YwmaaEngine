@@ -73,6 +73,12 @@
 #ifndef UI_DOCK_MAX_FLOATS
 #define UI_DOCK_MAX_FLOATS 8
 #endif
+#ifndef UI_INSPECTOR_MAX_CONTEXTS
+#define UI_INSPECTOR_MAX_CONTEXTS 65  // the screen and the panels in the world that it shows
+#endif
+#ifndef UI_INSPECTOR_MAX_OPEN
+#define UI_INSPECTOR_MAX_OPEN 256  // open boxes in its tree
+#endif
 //END Windows and popups
 
 //START Input, of one frame

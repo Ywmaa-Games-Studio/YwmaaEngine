@@ -93,7 +93,7 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_READ_ONLY = 0x2000,    // UI_ROLE_TEXT_INPUT: can be selected and copied, not changed
     UI_BOX_FLAG_SELECTABLE = 0x4000,   // UI_ROLE_TEXT: can be selected and copied
     UI_BOX_FLAG_WINDOW = 0x8000,       // a floating box that comes in front when it is pressed; set by ui_window_register
-    UI_BOX_FLAG_TOPMOST = 0x10000,     // a floating child of the root above windows and popups. Unlike OVERLAY, it gets the pointer
+    UI_BOX_FLAG_TOPMOST = 0x10000,     // a floating child of the root above windows and popups. Unlike OVERLAY, it gets the pointer; with it, only its place
     UI_BOX_FLAG_PASS_THROUGH = 0x20000, // the pointer goes through it, but not through its children
     UI_BOX_FLAG_TABS = 0x40000,        // a row of tabs: gets UI_KEY_PAGE_UP and PAGE_DOWN when a gamepad changes the tab
     UI_BOX_FLAG_ZOOM = 0x80000         // zooms what it shows, see ui_box_zoom. In HTML panels only these get touchpad pinches and Ctrl+wheel

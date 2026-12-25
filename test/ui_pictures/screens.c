@@ -12,6 +12,7 @@
 #include "ui/ui_dock.h"
 #include "ui/ui_graph.h"
 #include "ui/ui_icons.h"
+#include "ui/ui_inspector.h"
 #include "ui/ui_paint.h"
 #include "ui/ui_paint_software.h"
 #include "ui/ui_text_box.h"
@@ -36,6 +37,7 @@ typedef struct STATE {
     UI_GRAPH_STATE graph;
     Vector2 nodes[NODE_COUNT];
     b8 collapsed[NODE_COUNT];
+    UI_INSPECTOR* inspector;
 } STATE;
 static STATE state;
 extern const LANGUAGE language_en, language_ar;  // assets/languages, as C files
@@ -406,6 +408,29 @@ static void drawing_build(void) {
     ui_label("Large 5%")->style.font_size = 54.0f;
     ui_panel_end();
 }
+
+// Next to the settings, with a button held in it.
+static void inspector_build(void) {
+    static u8 block[16 * 1024];
+    static UI_MEMORY memory;  // new for each picture
+    if (language_current() == &language_ar) settings_arabic_build();
+    else settings_build();
+    if (!state.inspector) {
+        ui_memory_create(&(UI_MEMORY_CONFIG){.block = block, .block_size = sizeof(block)}, &memory);
+        state.inspector = ui_inspector_create(&memory);
+    }
+    ui_inspector_update(state.inspector, "Screen");
+    ui_inspector_window(state.inspector);
+}
+static void inspector_use(u32 now, UI_INPUT* input) { click(input, now, 3, "Apply"); }
+static void inspector_arabic_use(u32 now, UI_INPUT* input) {
+    language_set("ar");
+    ui_direction_set(UI_DIRECTION_RTL);
+    // Its window is dragged to the other side first, away from the panel.
+    if (now >= 3 && now < 6) point_at(input, "##titlebar", now >= 4 ? UI_POINTER_BUTTON_LEFT : 0);
+    if (now == 6) input->pointers[0] = (UI_POINTER){.id = 1, .position = {{{185.0f, 34.0f}}}, .buttons = UI_POINTER_BUTTON_LEFT};
+    click(input, now, 9, "تطبيق");
+}
 //END Screens
 
 //START The list
@@ -441,6 +466,8 @@ static const SCREEN screens[] = {
     {"graph", 420, 260, graph_build},
     {"boxes", 320, 200, boxes_build},
     {"drawing", 320, 220, drawing_build},
+    {"inspector", 720, 640, inspector_build, inspector_use},
+    {"inspector-arabic", 720, 640, inspector_build, inspector_arabic_use},
 };
 //END The list
 

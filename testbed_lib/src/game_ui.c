@@ -436,7 +436,9 @@ static void general_tab(TESTBED_GAME_STATE* state) {
     ui_switch_key(TEXT_KEY("general.widgets"), &state->widgets.open);
     ui_switch_key(TEXT_KEY("general.gestures"), &state->gestures.open);
     ui_switch_key(TEXT_KEY("general.color_picker"), &state->ui_color_picker_open);
-    ui_switch_key(TEXT_KEY("general.inspector"), &state->ui_window_open);
+    b8 inspector_open = ui_system_inspector_is_open();
+    if (ui_switch_key(TEXT_KEY("general.inspector"), &inspector_open)) ui_system_inspector_set(inspector_open);
+    ui_tooltip("F8");
     ui_switch_key(TEXT_KEY("general.memory"), &state->memory_overlay.open);
     ui_tooltip("F9");
     ui_switch_key(TEXT_KEY("general.editor"), &state->editor_mockup.open);
@@ -557,18 +559,6 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
 //END Settings
 
 static void windows_build(TESTBED_GAME_STATE* state) {
-    if (state->ui_window_open) {
-        Vector2 win_size = {{{280.0f, 0.0f}}};
-        if (ui_window_begin("Inspector", &state->ui_window_pos, &win_size, &state->ui_window_open)) {
-            ui_label("Draggable window");
-            char vol[64];
-            string_format(vol, "Gain: %.2f", state->ui_slider_val);
-            ui_label(vol);
-            ui_slider("win_volume", &state->ui_slider_val, 0.0f, 1.0f);
-            ui_window_end();
-        }
-    }
-
     game_notes_build(&state->notes);
     game_widgets_build(&state->widgets);
     game_gestures_build(&state->gestures, state->delta_time);
@@ -632,7 +622,6 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         state->ui_dropdown_idx = 1;
         state->ui_tree_root_open = true;
         state->ui_dark_theme = true;
-        state->ui_window_pos = (Vector2){{{720.0f, 120.0f}}};
         state->ui_color_picker_pos = (Vector2){{{980.0f, 100.0f}}};
 #ifdef YUI_YWMAA
         if (ui_host_plugin_get("ywmaa_ui")) {
@@ -680,6 +669,8 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
     // Built in, but --ui= may have left it out.
     ui_words_set(text_get_or);
     ui_direction_set(state->ui_right_to_left ? UI_DIRECTION_RTL : UI_DIRECTION_LTR);
+    // Not a keybind of the game: those are off while a popup is open, which may be what to look at.
+    if (ui_host_plugin_get("ywmaa_ui") && input_is_key_just_pressed(KEY_F8)) ui_system_inspector_set(!ui_system_inspector_is_open());
     if (windows_shown && ui_host_plugin_get("ywmaa_ui")) {
         hud_build(state);
         if (state->ui_stress_test) stress_test_build();  // under the settings, so it can always be turned off

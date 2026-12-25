@@ -63,6 +63,10 @@ YAPI void ui_system_haptics_enable(b8 enable);
 YAPI b8 ui_system_haptics_enabled(void);
 // Framebuffer pixels per UI unit.
 YAPI f32 ui_system_scale_get(void);
+// The UI inspector (ui/ui_inspector.h): a window on the screen that shows the boxes of the screen and of all panels in the
+// world, for developers. Closed, it costs nothing. It can also be closed with its own button.
+YAPI void ui_system_inspector_set(b8 is_open);
+YAPI b8 ui_system_inspector_is_open(void);
 // How much memory is used, and for ui_memory_lock. 0 when it comes from the engine.
 YAPI UI_MEMORY* ui_system_memory_get(void);
 // The draw list of the last frame, for statistics, or 0.

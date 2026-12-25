@@ -722,6 +722,7 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
     }
     if (box->flags & UI_BOX_FLAG_TABS) flags |= UI_HTML_FLAG_TABS;
     if (box->flags & UI_BOX_FLAG_ZOOM) flags |= UI_HTML_FLAG_ZOOM;
+    if (box->id == context->tool_id) flags |= UI_HTML_FLAG_TOOL;
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
         command_words(state, words, 3);
@@ -800,6 +801,18 @@ u32 ui_html_diff(UI_HTML_STATE* state, const UI_CONTEXT* context) {
     for (u32 i = 1; i < count; ++i) {
         if (state->nodes[i].live && state->nodes[i].seen_frame != state->frame) node_remove(state, i);
     }
+
+    if (state->inspect || state->inspect_sent) {
+        const UI_BOX* box = state->inspect ? ui_box_from_id(state->inspect_id) : 0;
+        const u32 index = box ? (u32)(box - context->boxes) : 0;
+        const u32 handle = index < count && state->nodes[index].live ? index : 0;
+        if (state->inspect != state->inspect_sent || handle != state->inspect_sent_handle) {
+            u32 words[3] = {UI_HTML_OP_INSPECT, handle, (u32)state->inspect};
+            command_words(state, words, 3);
+            state->inspect_sent = state->inspect;
+            state->inspect_sent_handle = handle;
+        }
+    }
     return state->command_size;
 }
 
@@ -827,6 +840,11 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
         if (type == UI_HTML_EVENT_HOVER || type == UI_HTML_EVENT_POPUP_CANCEL) {
             if (type == UI_HTML_EVENT_HOVER) ui_event_hover(ui_html_handle_id(state, handle));
             else ui_event_popup_cancel();
+            i += words;
+            continue;
+        }
+        if (type == UI_HTML_EVENT_INSPECT) {
+            ui_event_tool_pointer(ui_html_handle_id(state, handle), length >= 4 && records[i + 3] != 0);
             i += words;
             continue;
         }

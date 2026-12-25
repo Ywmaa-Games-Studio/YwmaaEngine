@@ -18,6 +18,7 @@
 #define UI_HTML_FLAGS_FLOAT_Y_SHIFT 21  // 3 bits
 #define UI_HTML_FLAG_TABS 0x01  // UI_BOX_FLAG_TABS, whose own bit is one of the anchor's
 #define UI_HTML_FLAG_ZOOM 0x04  // the same for UI_BOX_FLAG_ZOOM
+#define UI_HTML_FLAG_TOOL 0x08  // the window of UI_WINDOW_CONFIG.is_tool
 
 typedef enum E_UI_HTML_OP {
     UI_HTML_OP_CREATE = 1,  // handle, role (E_UI_ROLE) and UI_HTML_CREATE_* bits
@@ -35,8 +36,15 @@ typedef enum E_UI_HTML_OP {
     UI_HTML_OP_SET_PAINT,   // handle, u32 cmd_count, u32 text_bytes, raw cmds, padded text
     UI_HTML_OP_FOCUS = 15,  // handle: gets keyboard focus
     UI_HTML_OP_SET_ARIA = 16, // handle, E_UI_ARIA, E_UI_ARIA_STATE, index, count, string: the name
+    UI_HTML_OP_INSPECT = 17,  // handle: the one to outline, or 0; E_UI_HTML_INSPECT
     UI_HTML_OP_SET_RUNS = 14 // handle, u32 run_count, then for each {u32 start, u32 end, u32 link, string: CSS}
 } E_UI_HTML_OP;
+
+typedef enum E_UI_HTML_INSPECT {
+    UI_HTML_INSPECT_CLOSED = 0,  // the page does nothing for the inspector
+    UI_HTML_INSPECT_OPEN = 1,    // reports the rectangle of the outlined element, and the tool's button under the pointer
+    UI_HTML_INSPECT_PICKING = 2  // also reports any other element under the pointer. Presses don't reach them
+} E_UI_HTML_INSPECT;
 
 // Events from the DOM, written by web/ui_dom.js into a u32 buffer C owns: [0] words of records
 // used, [1] words of record space, then records of {u32 type, u32 handle, u32 byte length, the
@@ -62,6 +70,7 @@ typedef enum E_UI_HTML_EVENT {
     UI_HTML_EVENT_POPUP_CANCEL = 19,  // Escape
     UI_HTML_EVENT_RELEASE = 20,   // 4-byte u32 payload, 1: cancelled. The end of a drag
     UI_HTML_EVENT_ZOOM_OVER = 21, // the wheel or pinch of this frame is over this UI_BOX_FLAG_ZOOM box
+    UI_HTML_EVENT_INSPECT = 22,   // 4-byte u32 payload, 1: pressed. For the inspector: the element under the pointer. Handle 0: none
     UI_HTML_EVENT_PRESS = 16      // 12-byte {f32 x, f32 y, u32 is_touch} payload in window coordinates: the pointer went down in a window or on a draggable element, or focus went into a window
 } E_UI_HTML_EVENT;
 
@@ -98,6 +107,11 @@ typedef struct UI_HTML_STATE {
     u32 frame;
     u32 theme_version;
     const struct UI_FONTS* fonts;  // for the CSS names of fonts; may be 0
+    // For the inspector, set before ui_html_diff: what the page has to do, and the box to outline.
+    E_UI_HTML_INSPECT inspect;
+    UI_ID inspect_id;
+    E_UI_HTML_INSPECT inspect_sent;
+    u32 inspect_sent_handle;
 } UI_HTML_STATE;
 
 YAPI b8 ui_html_create(u32 box_capacity, UI_HTML_STATE* out_state);

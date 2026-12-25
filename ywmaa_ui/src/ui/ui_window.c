@@ -116,7 +116,7 @@ static void title_bar_build(UI_CONTEXT* context, UI_BOX* window, const char* tit
     window->aria_label = title_box->text_length ? title_box->text : 0;
 
     if (config->open) {
-        UI_BOX* close = ui_box_make("##close", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+        UI_BOX* close = ui_box_make("##close", UI_BOX_FLAG_CLICKABLE | (config->is_tool ? 0 : UI_BOX_FLAG_FOCUSABLE));
         close->role = UI_ROLE_BUTTON;
         close->layout.padding = (UI_EDGES){8.0f, 2.0f, 8.0f, 2.0f};
         close->style.background = ui_color_lerp(theme->button, theme->button_hot, close->hot_t);
@@ -163,7 +163,14 @@ b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config) {
         ui_html_scope_end();
         return false;
     }
-    ui_window_register(window);
+    if (config->is_tool) {
+        window->flags |= UI_BOX_FLAG_TOPMOST;
+        window->layout.direction = UI_DIRECTION_LTR;
+        if (ui_in_html_scope()) window->layout.float_anchor = UI_FLOAT_WINDOW;  // the browser's top layer, where popups are
+        context->tool_id = window->id;
+    } else {
+        ui_window_register(window);
+    }
     window->aria = UI_ARIA_DIALOG;
     window->layout.axis = UI_AXIS_Y;
     window->style.background = theme->panel_background;

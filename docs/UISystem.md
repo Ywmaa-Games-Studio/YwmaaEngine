@@ -51,6 +51,7 @@ This UI is the library `ywmaa_ui`. Its files are in `ywmaa_ui/src/ui/`, and are 
 | Flexbox-subset layout | `ui_layout.{h,c}` |
 | Widgets and theme; menus, tables, windows | `ui_widgets.{h,c}`; `ui_menu.c`, `ui_table.c`, `ui_window.c`, `ui_controls.c` |
 | Text shaping, bidi, wrapping; editing | `ui_text_layout.{h,c}`; `ui_text_edit.{h,c}`, `ui_text_input.c`, `ui_text_history.{h,c}` |
+| The inspector for developers | `ui_inspector.{h,c}` |
 | Custom painting, docking, node graph, colour picker | `ui_paint`, `ui_dock`, `ui_graph`, `ui_color_picker` |
 | RENDERED: one batched vertex stream per frame | `ui_draw.{h,c}`, `uibox_shader.wgsl` |
 | HTML: diff, command buffer, DOM | `ui_html.{h,c}`, `web/ui_dom.js` |
@@ -95,6 +96,7 @@ ywmaa_ui/src/ui/
   ui_dock.{h,c}       binary split docking tree, resizable splitters, tabs, serialization
   ui_graph.{h,c}      pan/zoom node graph, off-screen culling, bezier wires
   ui_color_picker.{h,c} RGB/HSV picker, inline or in a window
+  ui_inspector.{h,c}  the inspector for developers; left out by the linker if not used
   ui_memory.{h,c}     where the memory comes from: the engine, a block, or functions
   ui_capacities.h     how long every fixed list is; ui_capacities_small.h is for microcontrollers
   ui_font.{h,c}       families, sizes, glyphs and fallback, through UI_HOST_API
@@ -457,6 +459,8 @@ JS -> C:  CLICK(id)  VALUE_CHANGED(id, value)  TEXT_CHANGED(id, utf8)
           FOCUS(id)  BLUR(id)  SUBMIT(id)
 ```
 
+For the inspector there is one more of each: `INSPECT(id, mode)` says which element to outline and whether it picks, and the page answers with `INSPECT(id, pressed)`, the element under the pointer (section 8, "Inspector").
+
 JS queues events, and C reads them in `frame_begin`. So `ui_button()` returns true on the frame after the DOM click.
 
 ### Page structure
@@ -597,6 +601,18 @@ Panels are UIs in the 3D world. They also work without a headset: on a PC or pho
 ### Pen input
 - On web, Pointer Events bring pressure, tilt and `getCoalescedEvents()`, through a small JS listener. Android brings the same from its motion events and Wayland from its tablet protocol; the other native platforms only make samples from the mouse so far, see [roadmap-input.md](roadmap-input.md).
 - Send brush input directly to the tool, with every sample and its timestamp. Don't reduce it to one position per UI frame.
+
+### Inspector
+A window for developers that shows the tree of boxes, and the bounds, ID, key, text, size rules, style and state of one of them (`ui_inspector.h`). It only shows, it changes nothing. In the testbed F8 opens it, also while a popup is open or something has the keyboard, and so does the switch in the settings.
+
+- **In a program with the plugin:** `ui_system_inspector_set(true)`. It then shows the screen and all panels in the world; panels need no code for it. Without the plugin: `ui_inspector_create`, then `ui_inspector_update` as the last thing before `ui_end_frame`, and `ui_inspector_window` in the instance that shows the window.
+- **Picking** is on when it opens. The box under the pointer is outlined and shown. A click keeps it and doesn't press the widget; another click at the same place takes the box below, and after the last one the first again. "Pick" turns picking off, and the UI works as usual, with the values going on. Pointing at a row of the tree outlines its box, a click keeps it, also one that is scrolled away.
+- **What it picks:** the topmost box, but one that shows nothing itself only if it is in the topmost one that does. Otherwise an empty layer for the whole screen would be in the way of everything.
+- **Popups, modals and the focus stay** as they are while it is used (`UI_CONTEXT.tool_id`, `tool_takes_pointer`). Its window is `UI_WINDOW_CONFIG.is_tool`: above everything, and always in English and from left to right.
+- **Pushed IDs:** a box knows its key, but not what was pushed around it. For a kept box, numbers up to 4096 are tried; anything else is shown as "not a small number".
+- **In HTML** the page finds the element, outlines it and reports its rectangle. Such boxes have no "Visible" and "Content" lines, because only the browser knows that.
+- **Closed, it costs nothing:** no boxes, no memory and no commands to the page. `UI_CONTEXT` is 24 bytes bigger. Open it takes about 6 KB, up to about 200 boxes of the screen's instance, and draws at least 10 frames per second, so that the values are those of now.
+- **Limits:** the window is only on the screen, so in a headset it can't be seen. What another UI such as Dear ImGui draws in a higher layer covers it. It shows nothing of Dear ImGui.
 
 ### Idle rendering
 - `engine_idle_rendering_set` sleeps until there is input or an `engine_request_redraw`.
@@ -746,11 +762,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### M15: Reach
 **Milestone done when:** the testbed's settings can be used with only a gamepad (done, step 15.1), and with a screen reader on web (done, step 15.2; not yet heard with a real one) and on the desktop (done, step 15.3; heard with Orca on Linux, not yet tried on Windows).
 
-#### 15.5 Inspector
-- **Scope:** shows bounds, ID, label, size rules and style of the box under the pointer, and the tree.
-- **Files:** new `ui_inspector.{h,c}`, a key in the testbed.
-- **Done when:** it works on the testbed's own windows and on a panel, and costs nothing while closed.
-
 #### 15.7 Several OS windows
 - **Scope:** a floating tool window becomes a window of the system. This is the UI's part (4) of [Several windows](roadmap-engine.md#several-windows), which needs the platform layer, renderers and input first.
 - **Files:** `ui_host.{h,c}`, `ui_host_system.c`, `ui_dock.c`.
@@ -807,7 +818,7 @@ zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # tr
 ./testbed --renderer=VULKAN|WEBGPU [--vulkan-legacy] --ui=ywmaa,imgui [--stress-rebuild=50]
 ```
 
-**Picture tests:** `test/ui_pictures` draws 22 screens with the software painter, without a GPU or a window, and compares them with `test/ui_pictures/saved`. A screen fails if more than 4 of its pixels differ by more than 2 of 255 in a colour.
+**Picture tests:** `test/ui_pictures` draws 24 screens with the software painter, without a GPU or a window, and compares them with `test/ui_pictures/saved`. A screen fails if more than 4 of its pixels differ by more than 2 of 255 in a colour.
 - **If one fails:** `zig-out/ui-pictures/<name>-difference.png` has the saved picture, the new one, and what differs in red.
 - **After a wanted change:** look at those pictures, then save the new ones and commit them. The tests themselves never save anything.
 
@@ -867,6 +878,8 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 13. **Languages: decided (2026-12-25).** A key as an argument of its own, not `"text###key"`; tables in the engine's core as text files, or as C files for devices without files; short keys that fall back to English; named placeholders; plural rules by hand from CLDR; the program sets one direction; digits set in the language file, Latin ones in the testbed's Arabic; Dear ImGui stays English.
 
 Web builds start with 256 MB of memory and grow (since 2026-12-25; it was 1.5 GB, which is likely to fail on many phones).
+
+14. **Inspector: decided (2026-12-25).** One window on the screen that looks into every instance; picking with hover and click, where a click never presses the widget; only showing, no editing; in HTML the page is asked; keys and texts from the frame's memory, pushed numbers found by trying; in the library, but left out by the linker; F8 in the testbed, always English; it replaces the testbed's demo window of that name.
 
 ## 12. Instructions for Claude Code
 

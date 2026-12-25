@@ -21,14 +21,15 @@ Module['uiDom'] = (function () {
 
     // E_UI_HTML_OP
     const OP_CREATE = 1, OP_REMOVE = 2, OP_INSERT = 3, OP_SET_TEXT = 4, OP_SET_STYLE = 5, OP_SET_FLAGS = 6, OP_SET_THEME = 7,
-          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13, OP_SET_RUNS = 14, OP_FOCUS = 15, OP_SET_ARIA = 16;
+          OP_SET_CHECKED = 8, OP_SET_RANGE = 9, OP_SET_SCROLL = 10, OP_SET_TOOLTIP = 11, OP_SET_IMAGE = 12, OP_SET_PAINT = 13, OP_SET_RUNS = 14, OP_FOCUS = 15, OP_SET_ARIA = 16, OP_INSPECT = 17;
     // UI_HTML_CREATE_* bits, next to the role
     const CREATE_MULTILINE = 0x100, CREATE_NUMBER = 0x200;
     // E_UI_HTML_EVENT
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
           EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11, EVENT_WHEEL = 12,
           EVENT_EXTRA_CLICK = 13, EVENT_CONTEXT_MENU = 14, EVENT_STEP = 15, EVENT_PRESS = 16, EVENT_HOVER = 17, EVENT_KEY = 18,
-          EVENT_POPUP_CANCEL = 19, EVENT_RELEASE = 20, EVENT_ZOOM_OVER = 21;
+          EVENT_POPUP_CANCEL = 19, EVENT_RELEASE = 20, EVENT_ZOOM_OVER = 21, EVENT_INSPECT = 22;
+    const INSPECT_PICKING = 2;  // E_UI_HTML_INSPECT
     // E_UI_KEY
     const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 3, ArrowDown: 4 }, KEY_ENTER = 9, KEY_ESCAPE = 10, KEY_PAGE_UP = 13, KEY_PAGE_DOWN = 14;
     // E_UI_NAV_ACTION
@@ -38,7 +39,7 @@ Module['uiDom'] = (function () {
     const EXTRA_RIGHT = 0, EXTRA_MIDDLE = 1, EXTRA_DOUBLE = 2;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200, FLAG_CONTEXT_MENU = 0x800, FLAG_READ_ONLY = 0x2000, FLAG_WINDOW = 0x8000;
-    const FLAG_TABS = 0x01, FLAG_ZOOM = 0x04;  // UI_HTML_FLAG_*
+    const FLAG_TABS = 0x01, FLAG_ZOOM = 0x04, FLAG_TOOL = 0x08;  // UI_HTML_FLAG_*
     // In the flags from these bits up (UI_HTML_FLAGS_*_SHIFT): E_UI_FLOAT_ANCHOR, and E_UI_FLOAT_SIDE for x and y
     const ANCHOR_SHIFT = 16, FLOAT_X_SHIFT = 18, FLOAT_Y_SHIFT = 21;
     const ANCHOR_BELOW = 1, ANCHOR_WINDOW = 2, ANCHOR_BESIDE = 3;
@@ -106,6 +107,7 @@ Module['uiDom'] = (function () {
 .ui-image { object-fit: contain; user-select: none; -webkit-user-drag: none; }
 .ui-custom { display: block; cursor: crosshair; touch-action: none; }
 .ui-viewport { background: transparent; pointer-events: none; }
+.ui-inspected { position: fixed; margin: 0; padding: 0; inset: auto; overflow: hidden; box-sizing: border-box; pointer-events: none; border: 1px solid rgb(89,166,255); background: rgba(77,143,245,0.25); }
 `;
 
     function ensureRoot() {
@@ -173,6 +175,7 @@ Module['uiDom'] = (function () {
     let hoverHandle = 0;
 
     function hoverUpdate(e) {
+        if (inspectMode === INSPECT_PICKING) return;  // they stay as they are
         const button = openPopup() && e.pointerType !== 'touch' && e.target.closest ? e.target.closest('.ui-button') : null;
         const handle = button && root.contains(button) ? button._uiHandle : 0;
         if (handle === hoverHandle) return;
@@ -187,6 +190,7 @@ Module['uiDom'] = (function () {
     function onPointerDown(e) {
         pressIsTouch = e.pointerType === 'touch';
         pointerOver = !!root && e.target !== root && root.contains(e.target);
+        if (inspectMode === INSPECT_PICKING && !pointerOver) return;  // it picks what the engine draws
         focusBeforePopup = null;
         // A press on the game gives it the keyboard back. The canvas cancels mousedown, so the browser
         // doesn't take focus from the UI element itself.
@@ -202,7 +206,7 @@ Module['uiDom'] = (function () {
         }
         pushPress(e.target, e.clientX, e.clientY, e.pointerType === 'touch');
         // Dismiss open popups/dropdowns when clicking outside explicit [data-ui-popup] elements.
-        if (root && root.querySelector('[data-ui-popup="1"]')) {
+        if (root && root.querySelector('[data-ui-popup="1"]') && !inTool(e.target)) {
             const inPopup = e.target && e.target.closest && e.target.closest('[data-ui-popup="1"]');
             // The parent of a popup placed next to it holds the button that toggles it.
             let inOwner = false;
@@ -261,13 +265,17 @@ Module['uiDom'] = (function () {
     function placePopups() {
         if (!placed.size) return;
         const safe = root.getBoundingClientRect();  // the window without the safe area
+        let isCovered = false;
         for (const el of placed) {
             const parent = el.parentElement;
             if (!el.isConnected || !parent) {
                 placed.delete(el);
                 continue;
             }
-            if (el.showPopover && !el.matches(':popover-open')) el.showPopover();
+            if (el.showPopover && !el.matches(':popover-open')) {
+                el.showPopover();
+                isCovered = true;
+            }
             // As wide as the button it belongs to, at least. C doesn't know that width.
             if (el._uiAnchor === ANCHOR_BELOW) el.style.minWidth = Math.min(parent.offsetWidth, safe.width) + 'px';
             if (el._uiAnchor === ANCHOR_WINDOW) el.style.left = '0px';  // or it is measured with only the room right of its last place
@@ -293,7 +301,128 @@ Module['uiDom'] = (function () {
             el.style.left = Math.max(safe.left, Math.min(x, safe.right - w)) + 'px';
             el.style.top = Math.max(safe.top, Math.min(y, safe.bottom - h)) + 'px';
         }
+        if (isCovered && inspectMode) inspectRaise();
     }
+
+    //START Inspector (ui_inspector.h). C says what to outline, and the page what is under the pointer and where it is
+    let inspectMode = 0, inspectHandle = 0;
+    let inspectOver = 0;       // the handle that C was told last
+    let inspectPick = null;    // the last press: where, and how many boxes down
+    let outline = null;
+    let tool = null;           // the inspector's window
+    let inspectRequest = 0;    // of the next inspectFrame
+
+    const inTool = (target) => !!tool && tool.contains(target);
+
+    // In the top layer, what is shown last is in front. Hiding loses scroll positions.
+    function inspectRaise() {
+        for (const el of [outline, tool]) {
+            if (!el || !el.showPopover || !el.isConnected) continue;
+            if (el.matches(':popover-open')) el.hidePopover();
+            el.showPopover();
+        }
+        if (!tool) return;
+        for (const inner of observed) {
+            if (inner._uiScroll && tool.contains(inner)) inner.scrollTo({ left: inner._uiScroll[0], top: inner._uiScroll[1], behavior: 'instant' });
+        }
+    }
+
+    // The boxes at a point from the top down, without the inspector. None if that is there.
+    function inspectBoxes(x, y) {
+        const boxes = [];
+        for (const el of document.elementsFromPoint(x, y)) {
+            const box = el.closest('.ui-box');
+            if (!box || !root.contains(box)) continue;
+            if (inTool(box)) return [];
+            if (!boxes.includes(box)) boxes.push(box);
+        }
+        return boxes;
+    }
+
+    function pushInspect(handle, isPressed) {
+        inspectOver = handle;
+        pushEventBytes(EVENT_INSPECT, handle, new Uint8Array([isPressed ? 1 : 0, 0, 0, 0]));
+    }
+
+    function onInspectMove(e) {
+        let over = 0;
+        if (inTool(e.target)) {
+            const button = e.target.closest('.ui-button');
+            if (button) over = button._uiHandle;
+        } else if (inspectMode === INSPECT_PICKING) {
+            const box = inspectBoxes(e.clientX, e.clientY)[0];
+            if (box) over = box._uiHandle;
+        }
+        if (over !== inspectOver) pushInspect(over, false);
+    }
+
+    // While picking, nothing in the UI hears of a press.
+    function onInspectPress(e) {
+        if (inspectMode !== INSPECT_PICKING || e.target === root || !root.contains(e.target) || inTool(e.target)) return;
+        e.stopImmediatePropagation();
+        if (e.cancelable) e.preventDefault();
+        if (e.type !== 'pointerdown' || e.button !== 0) return;
+        pointerOver = true;
+        const boxes = inspectBoxes(e.clientX, e.clientY);
+        if (!boxes.length) return;
+        const last = inspectPick;
+        const isSame = !!last && Math.abs(last.x - e.clientX) <= 4 && Math.abs(last.y - e.clientY) <= 4;
+        inspectPick = { x: e.clientX, y: e.clientY, depth: isSame ? (last.depth + 1) % boxes.length : 0 };
+        pushInspect(boxes[inspectPick.depth]._uiHandle, true);
+    }
+
+    // The tool must not take the focus from what it inspects.
+    function onInspectMouseDown(e) {
+        if (inTool(e.target) && e.offsetX <= e.target.clientWidth) e.preventDefault();
+    }
+
+    const INSPECT_PRESSES = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'touchstart', 'touchend'];
+
+    function inspectFrame() {
+        inspectRequest = requestAnimationFrame(inspectFrame);
+        const el = nodes[inspectHandle];
+        const r = el ? el.getBoundingClientRect() : null;
+        const key = r ? [inspectHandle, r.left, r.top, r.width, r.height].join() : '';
+        if (key === outline._uiKey) return;
+        outline._uiKey = key;
+        outline.style.display = r ? 'block' : 'none';
+        if (!r) return;
+        outline.style.left = r.left + 'px';
+        outline.style.top = r.top + 'px';
+        outline.style.width = r.width + 'px';
+        outline.style.height = r.height + 'px';
+        pushRect(el);
+    }
+
+    function inspectSet(handle, mode) {
+        const before = inspectMode;
+        inspectMode = mode;
+        inspectHandle = handle;
+        if (mode !== before) {
+            inspectOver = 0;
+            inspectPick = null;
+        }
+        if (mode && !before) {
+            for (const type of INSPECT_PRESSES) window.addEventListener(type, onInspectPress, { capture: true, passive: false });
+            root.addEventListener('mousedown', onInspectMouseDown);
+            document.addEventListener('pointermove', onInspectMove, { passive: true });
+            outline = document.createElement('div');
+            outline.className = 'ui-inspected';
+            outline.style.display = 'none';
+            if (outline.showPopover) outline.setAttribute('popover', 'manual');
+            document.body.appendChild(outline);
+            inspectRaise();
+            inspectRequest = requestAnimationFrame(inspectFrame);
+        } else if (!mode && before) {
+            for (const type of INSPECT_PRESSES) window.removeEventListener(type, onInspectPress, { capture: true });
+            root.removeEventListener('mousedown', onInspectMouseDown);
+            document.removeEventListener('pointermove', onInspectMove);
+            cancelAnimationFrame(inspectRequest);
+            outline.remove();
+            outline = null;
+        }
+    }
+    //END Inspector
 
     function onPointerUp(e) {
         // Also when the window loses focus: then what was dragged stays where it was.
@@ -444,7 +573,7 @@ Module['uiDom'] = (function () {
     }
 
     function pushEventBytes(type, handle, bytes) {
-        if (!eventsPointer || (!handle && type !== EVENT_OUTSIDE_CLICK && type !== EVENT_WHEEL && type !== EVENT_HOVER && type !== EVENT_POPUP_CANCEL)) return;
+        if (!eventsPointer || (!handle && type !== EVENT_OUTSIDE_CLICK && type !== EVENT_WHEEL && type !== EVENT_HOVER && type !== EVENT_POPUP_CANCEL && type !== EVENT_INSPECT)) return;
         const length = bytes ? bytes.length : 0;
         const words = 3 + ((length + 3) >> 2);
         const heap = HEAPU32, base = eventsPointer >> 2;
@@ -1303,6 +1432,7 @@ Module['uiDom'] = (function () {
     function remove(handle) {
         const el = nodes[handle];
         if (el) {
+            if (el === tool) tool = null;
             if (resizeObserver && el._uiObserved) resizeObserver.unobserve(el);
             observed.delete(el);
             if (resizeObserver && el.classList && (el.classList.contains('ui-viewport') || el.classList.contains('ui-custom'))) resizeObserver.unobserve(el);
@@ -1416,6 +1546,10 @@ Module['uiDom'] = (function () {
             el.dataset.uiWindow = '1';
             observeRect(el);  // resizing starts from its size
         }
+        if (flags & FLAG_TOOL) {
+            tool = el;
+            observeRect(el);  // the same
+        }
         el._uiContextMenu = (flags & FLAG_CONTEXT_MENU) !== 0;
         setAnchor(el, (flags >>> ANCHOR_SHIFT) & 3, (flags >>> FLOAT_X_SHIFT) & 7, (flags >>> FLOAT_Y_SHIFT) & 7);
         const target = el._uiInput || el;
@@ -1522,6 +1656,7 @@ Module['uiDom'] = (function () {
                     break;
                 }
                 case OP_FOCUS: focusNext = nodes[handle]; i += 2; break;
+                case OP_INSPECT: inspectSet(handle, words[i + 2]); i += 3; break;
                 case OP_SET_FLAGS: setFlags(handle, words[i + 2]); i += 3; break;
                 case OP_SET_CHECKED: {
                     const el = nodes[handle];

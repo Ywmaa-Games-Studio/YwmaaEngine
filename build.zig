@@ -998,7 +998,7 @@ pub fn build(b: *std.Build) !void {
             for ([_][]const u8{ "engine/src", "test/src", "ywmaa_ui/src" }) |path| ui_tests.root_module.addIncludePath(b.path(path));
             const ui_test_flags = &.{ "-DYIMPORT", "-DYUI_YWMAA", "-DYUI_STANDALONE" };
             ui_tests.root_module.addCSourceFile(.{ .file = b.path("test/ui_standalone/main.c"), .flags = ui_test_flags });
-            for ([_][]const u8{ "access", "html", "language", "layout", "nav", "text", "text_edit", "text_layout", "theme", "widget" }) |name| {
+            for ([_][]const u8{ "access", "html", "inspector", "language", "layout", "nav", "text", "text_edit", "text_layout", "theme", "widget" }) |name| {
                 ui_tests.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/src/ui/ui_{s}_tests.c", .{name})), .flags = ui_test_flags });
             }
             ui_tests.root_module.addCSourceFile(.{ .file = b.path("test/src/core/language_tests.c"), .flags = ui_test_flags });
@@ -1219,7 +1219,7 @@ fn addUiMemoryTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target
     if (target.result.ofmt != .elf) return;
     // What the linker took: the readers for font files only if the program adds one, and only the pixel format that is used.
     addSymbolCheck(b, test_step, memory_test, if (font == null) &.{ "+stbtt_", "+ui_fonts_family_add", "+fopen" } else &.{ "+ui_fonts_data_family_add", "-stbtt_", "-ui_fonts_family_add", "-fopen" });
-    addSymbolCheck(b, test_step, memory_test, &.{ "+ui_software_draw", "+ui_pixels_rgb565", "-ui_pixels_rgba", "-ui_pixels_grey" });
+    addSymbolCheck(b, test_step, memory_test, &.{ "+ui_software_draw", "+ui_pixels_rgb565", "-ui_pixels_rgba", "-ui_pixels_grey", "-ui_inspector_" });
 }
 
 /// Which functions a program has (+) and must not have (-): test/ui_standalone/symbols.c.

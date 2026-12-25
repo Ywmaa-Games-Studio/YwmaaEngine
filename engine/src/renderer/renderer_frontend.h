@@ -646,11 +646,17 @@ YAPI b8 renderer_compute_dispatch(RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPU
 #define RENDERER_AUTO_GPU_CULL_MIN_INSTANCES 25000u
 
 /**
- * @brief The same, for scene geometries drawn with one multi-draw (Vulkan). From 1000 the GPU wins on PC, phone and Quest.
+ * @brief The same, for scene geometries drawn with one multi-draw (Vulkan). From 1000 the GPU wins on PC and phone.
  * Below that it depends on how much is hidden: 400 boxes are faster with Hi-Z on phone and Quest, Sponza with 401 is not.
  * Without multi-draw (WebGPU) every geometry still needs its own draw call, so culling on the CPU stays faster.
  */
 #define RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES 1000u
+
+/**
+ * @brief The same, where the CPU's way uses faster single draws (RHI_CAPABILITIES.prefers_single_draws). On a Quest 3S these win
+ * with 2000 boxes, and the GPU does with 3000.
+ */
+#define RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES_SINGLE_DRAWS 2001u
 
 /** @brief Runtime graphics feature toggles and post-processing tuning parameters. */
 typedef struct RENDERER_GRAPHICS_SETTINGS {

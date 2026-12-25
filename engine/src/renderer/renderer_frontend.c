@@ -458,8 +458,9 @@ void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* sett
     }
     u32 geometry_count = scene ? scene->geometry_count : 0;
     b8 multi_draw = settings->bindless_mdi_enabled && caps && caps->supports_bindless && caps->supports_multi_draw_indirect;
+    u32 multi_draw_min = caps && caps->prefers_single_draws ? RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES_SINGLE_DRAWS : RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES;
     b8 dense = settings->cube_stress_count + geometry_count >= RENDERER_AUTO_GPU_CULL_MIN_INSTANCES ||
-               (multi_draw && geometry_count >= RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES);
+               (multi_draw && geometry_count >= multi_draw_min);
     settings->gpu_culling_enabled = dense;
     settings->hiz_occlusion_enabled = dense;
 }

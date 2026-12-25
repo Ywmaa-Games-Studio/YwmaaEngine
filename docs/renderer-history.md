@@ -736,3 +736,21 @@ Quest 3S, measured like the table above, CPU culling, the build with multiview:
 
 - **More draws don't take the advantage away:** recording about 243 of them costs the CPU about 0.2 ms more than multi-draw (`views` 0.46 instead of 0.21 ms).
 - **Not measured:** more than 1,000 geometries, and the automatic mode itself on the headset. The numbers are from `--no-mdi`.
+
+### From which size the Quest culls on the GPU
+
+The automatic mode changed to GPU culling + Hi-Z with multi-draw from 1,000 geometries. That was measured when the CPU's way used multi-draw, too. With single draws the CPU's way got faster, so the Quest now has a limit of its own: GPU culling above 2,000 geometries (`RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES_SINGLE_DRAWS`). Phones and PCs keep 1,000.
+
+Quest 3S, frame p50 in ms, 1,800 frames, without the UI, two runs each in turns:
+
+| Test | GPU + Hi-Z, multi-draw | CPU, single draws |
+| --- | ---: | ---: |
+| 1,000 boxes | 28.6, 28.6 | **26.4, 26.4** |
+| 2,000 boxes | 31.8, 31.5 | **28.9, 28.9** |
+| 3,000 boxes | **27.9, 27.8** | 29.9, 30.0 |
+| 4,000 boxes | **29.3, 29.4** | 32.3, 32.3 |
+
+- **The automatic mode does what the unit tests say:** the `[PERF]` line has `cull=cpu mdi=0` in Sponza and had `cull=gpu mdi=1` with 1,000 boxes.
+- **3,000 boxes are faster than 2,000 on the GPU** because more of them hide each other, so the exact limit depends on the scene. 2,000 is the largest size measured where single draws win.
+
+**The phone before and after multiview** (3dd049f and ad9bd5f, Mali-G610, Sponza, 1,200 frames, without the UI, two runs each): 23.0 and 22.9 ms before, 22.6 and 22.8 ms after. It isn't slower, and the pictures are practically the same (52.8 dB). Recording the views took 1.6 instead of 0.5–0.7 ms of CPU time in the last frame, which the frame time doesn't show. Why is unknown.

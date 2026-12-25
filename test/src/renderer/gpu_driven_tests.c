@@ -383,14 +383,14 @@ static u8 test_multi_draw_choice(void) {
     caps.supports_multi_draw_indirect = true;
     expect_to_be_true(renderer_graphics_settings_multi_draw(&s, &caps));
 
-    // On a Quest, only scenes that are large enough for GPU culling, and that limit stays where it is.
+    // On a Quest, only scenes that are large enough for GPU culling, which starts later there.
     caps.prefers_single_draws = true;
     SCENE_ANALYSIS scene = {0};
-    scene.geometry_count = RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES - 1u;
+    scene.geometry_count = RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES_SINGLE_DRAWS - 1u;
     renderer_graphics_settings_resolve_culling(&s, &scene, &caps);
     expect_to_be_false(s.gpu_culling_enabled);
     expect_to_be_false(renderer_graphics_settings_multi_draw(&s, &caps));
-    scene.geometry_count = RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES;
+    scene.geometry_count = RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES_SINGLE_DRAWS;
     renderer_graphics_settings_resolve_culling(&s, &scene, &caps);
     expect_to_be_true(s.gpu_culling_enabled);
     expect_to_be_true(renderer_graphics_settings_multi_draw(&s, &caps));

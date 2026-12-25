@@ -144,6 +144,8 @@ Textures are uploaded uncompressed (4 bytes per pixel).
 
 ### 10. Simpler meshes for distant objects (LOD)
 - **Decision needed first:** write the mesh simplifier ourselves or bundle one.
+  - **Measured for a decision:** meshoptimizer (MIT, its simplifier and allocator are 3,139 lines of C++). It builds with our Zig for Linux, Windows, Android and the web, and needs no C++ library, only a 4-line `operator new` and `delete`. A program grows by about 30 KB; `libengine.so` has 6.3 MB.
+  - Sponza goes from 262,267 to 132,365 triangles with at most 1% error, and to 26,076 with at most 5%, in 1.4 s on one core. How that looks wasn't checked.
 - **Scope:** the loader creates them and saves them in `.y_mesh`; culling picks one by size on screen; far shadow cascades use the simpler ones.
 - **Files:** `mesh_loader.c`, `render_scene.c`, `gpu_driven.c`, `builtin.cull.compute.wgsl`.
 - **Done when:** Sponza's shadow triangles drop clearly without a visible difference.

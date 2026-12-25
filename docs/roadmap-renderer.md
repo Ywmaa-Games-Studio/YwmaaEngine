@@ -125,7 +125,9 @@ Materials have color, specular and normal maps, a color and shininess. Metallic 
 
 ### 6. Compressed textures: size of Android apps
 Built and measured on PC, phone and Quest ([history](renderer-history.md#compressed-textures)).
-- **Decision needed:** whether Android apps should leave out the images that they have compressed. With both, the testbed's app is 433 instead of 276 MB; without the images about 200 MB, but GPUs without ASTC would then have no textures.
+- **Decided:** each project chooses in its export settings (`project.yproj`, see [roadmap-editor.md](roadmap-editor.md#project-layout-projectyproj)) whether Android apps leave out the images that they have compressed. With both, the testbed's app is 433 instead of 276 MB; without the images about 200 MB, but GPUs without ASTC would then have no textures. So the images stay in unless a project says otherwise.
+- **Until there is a project file,** a build option next to `-Dcompress-textures` can do it.
+- **Watch out:** the sky, fonts and pictures of the UI aren't compressed, so their images always have to stay.
 
 ### 7. Anti-aliasing in VR
 FXAA is built and off by default ([history](renderer-history.md#anti-aliasing-fxaa)).

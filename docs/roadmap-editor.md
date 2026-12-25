@@ -51,6 +51,9 @@ initial_size_mib = 64
 
 [plugins]
 game_lib = "my_game_lib"
+
+[export.android]
+keep_original_images = true  # false: only compressed textures, a smaller app that needs a GPU with ASTC
 ```
 
 ## Constraints & Prerequisites

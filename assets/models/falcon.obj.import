@@ -1,0 +1,9 @@
+!version = 1
+id = "c39fb69f-bf4a-453e-863f-373354ccbb04"
+importer = "obj"
+type = "model"
+
+[sub_assets]
+mat:falc_wreck = "dbfed7e2-485e-458f-b8c0-1013c54dbfec"
+mesh:Plane_Plane.001 = "71e76bb1-b00d-4475-a459-9202007007c1"
+"scene:#0" = "6f1570b9-eec6-46f3-91aa-fc8adf1ec46c"

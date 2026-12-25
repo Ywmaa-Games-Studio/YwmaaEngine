@@ -1,9 +1,11 @@
 #include "test_manager.h"
 
+#include "assets/asset_registry_tests.h"
 #include "core/asset_id_tests.h"
 #include "core/language_tests.h"
 #include "core/yname_tests.h"
 #include "core/ystring_tests.h"
+#include "core/ytext_tests.h"
 #include "io/vfs_tests.h"
 #include "memory/linear_allocator_tests.h"
 #include "variants/hashtable_tests.h"
@@ -46,6 +48,7 @@
 #include "resources/texture_compress_tests.h"
 #include "resources/animation_tests.h"
 #include "resources/image_png_tests.h"
+#include "resources/material_tests.h"
 
 #include <core/logger.h>
 #include <core/ymemory.h>
@@ -67,6 +70,8 @@ int main() {
     yname_register_tests();
     ystring_register_tests();
     vfs_register_tests();
+    ytext_register_tests();
+    asset_registry_register_tests();
 
     hashtable_register_tests();
     input_register_tests();
@@ -110,6 +115,7 @@ int main() {
     animation_register_tests();
     skinning_register_tests();
     image_png_register_tests();
+    material_register_tests();
 
 
     PRINT_DEBUG("Starting tests...");

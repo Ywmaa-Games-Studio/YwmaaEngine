@@ -9,6 +9,9 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
+#include <windows.h>
+#else
+#include <dirent.h>
 #endif
 
 b8 filesystem_exists(const char* path) {
@@ -24,6 +27,41 @@ b8 filesystem_exists(const char* path) {
     struct stat buffer;
     return stat(path, &buffer) == 0;
 #endif
+}
+
+b8 filesystem_list(const char* path, PFN_filesystem_entry function, void* user) {
+    char system_path[VFS_PATH_MAX];
+    if (vfs_path_is(path)) {
+        if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
+        path = system_path;
+    }
+    const u64 length = strlen(path);
+    const char* slash = length && path[length - 1] == '/' ? "" : "/";
+#ifdef _WIN32
+    char pattern[VFS_PATH_MAX + 4];
+    if (snprintf(pattern, sizeof(pattern), "%s%s*", path, slash) >= (i32)sizeof(pattern)) return false;
+    WIN32_FIND_DATAA entry;
+    HANDLE search = FindFirstFileA(pattern, &entry);
+    if (search == INVALID_HANDLE_VALUE) return false;
+    do {
+        if (strcmp(entry.cFileName, ".") == 0 || strcmp(entry.cFileName, "..") == 0) continue;
+        function(entry.cFileName, (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0, user);
+    } while (FindNextFileA(search, &entry));
+    FindClose(search);
+#else
+    DIR* folder = opendir(path);
+    if (!folder) return false;
+    for (struct dirent* entry = readdir(folder); entry; entry = readdir(folder)) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        // Not d_type, which some file systems leave out and which is of the link itself for links.
+        char entry_path[VFS_PATH_MAX + 256];
+        struct stat info;
+        if (snprintf(entry_path, sizeof(entry_path), "%s%s%s", path, slash, entry->d_name) >= (i32)sizeof(entry_path)) continue;
+        if (stat(entry_path, &info) == 0) function(entry->d_name, S_ISDIR(info.st_mode), user);
+    }
+    closedir(folder);
+#endif
+    return true;
 }
 
 b8 filesystem_create_parent_folders(const char* file_path) {
@@ -212,4 +250,47 @@ b8 filesystem_write(FILE_HANDLE* handle, u64 data_size, const void* data, u64* o
         return true;
     }
     return false;
+}
+
+b8 filesystem_write_file(const char* path, const void* bytes, u64 size) {
+    // Under another name first. The address differs between the threads and, almost always, between programs.
+    char temp_path[VFS_PATH_MAX];
+    const i32 length = snprintf(temp_path, sizeof(temp_path), "%s.%llx.tmp", path, (unsigned long long)(u64)bytes);
+    FILE_HANDLE file;
+    if (length < 0 || length >= (i32)sizeof(temp_path) || !filesystem_open(temp_path, FILE_MODE_WRITE, true, &file)) {
+        PRINT_ERROR("Unable to write '%s'.", path);
+        return false;
+    }
+    u64 written = 0;
+    b8 result = filesystem_write(&file, size, bytes, &written);
+    filesystem_close(&file);
+    result = result && filesystem_rename(temp_path, path);
+    if (!result) {
+        filesystem_remove(temp_path);
+        PRINT_ERROR("Unable to write '%s'.", path);
+    }
+    return result;
+}
+
+void* filesystem_read_file(const char* path, u64* out_size) {
+    *out_size = 0;
+    FILE_HANDLE file;
+    if (!filesystem_open(path, FILE_MODE_READ, true, &file)) return 0;
+    u64 size = 0, bytes_read = 0;
+    u8* bytes = 0;
+    if (filesystem_size(&file, &size)) {
+        bytes = yallocate_aligned(size + 1, 16, MEMORY_TAG_RESOURCE);
+        if (bytes && size && !filesystem_read(&file, size, bytes, &bytes_read)) {
+            yfree(bytes);
+            bytes = 0;
+        }
+    }
+    filesystem_close(&file);
+    if (!bytes) {
+        PRINT_ERROR("Unable to read '%s'.", path);
+        return 0;
+    }
+    bytes[size] = 0;
+    *out_size = size;
+    return bytes;
 }

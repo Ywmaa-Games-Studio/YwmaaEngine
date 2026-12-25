@@ -1,0 +1,10 @@
+!version = 1
+id = "a7f3b607-a8d4-4bce-8f93-ac85c639e699"
+importer = "gltf"
+type = "model"
+
+[sub_assets]
+mat:blinn3-fx = "463e6066-8949-4de1-b990-70a4f5b1e21d"
+mesh:LOD3spShape = "9458311a-9d84-40f1-9b5c-8de59b6c6fce"
+"scene:#0" = "c79d1c34-beae-4a37-a2a0-685972624942"
+"tex:#0" = "2aa881d7-b397-4b61-af43-973ce7be1fd1"

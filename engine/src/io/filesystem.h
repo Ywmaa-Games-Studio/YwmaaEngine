@@ -37,11 +37,34 @@ typedef enum E_FILE_MODES {
  */
 YAPI b8 filesystem_exists(const char* path);
 
+/**
+ * @brief Called for each file and folder in a folder.
+ * @param name Without the folder.
+ */
+typedef void (*PFN_filesystem_entry)(const char* name, b8 is_folder, void* user);
+
+/**
+ * @brief Calls a function for everything in a folder, but not for what is in its folders. The order differs between systems.
+ * On Android and on the web these are the files that were unpacked when the program started.
+ * @param path A folder of the system, or one in a mount: "res://", "res://textures".
+ * @returns False if there is no such folder.
+ */
+YAPI b8 filesystem_list(const char* path, PFN_filesystem_entry function, void* user);
+
 /** @brief Makes the folders that a file will be in, as far as they are missing. */
 YAPI b8 filesystem_create_parent_folders(const char* file_path);
 
 /** @brief Gives a file another name, and replaces a file that has it already. */
 YAPI b8 filesystem_rename(const char* path, const char* new_path);
+
+/**
+ * @brief Writes a whole file in one step: others see the old file or the new one, never a half, also after a crash.
+ * Creates the folders it needs in paths with a mount.
+ */
+YAPI b8 filesystem_write_file(const char* path, const void* bytes, u64 size);
+
+/** @brief Reads a whole file, with a zero byte behind its end. Free it with yfree. 0, with an error in the log, if it fails. */
+YAPI void* filesystem_read_file(const char* path, u64* out_size);
 
 /** @brief Deletes a file. */
 YAPI b8 filesystem_remove(const char* path);

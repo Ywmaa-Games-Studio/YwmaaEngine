@@ -29,3 +29,39 @@ Finished steps of the [asset system roadmap](roadmap-assets.md), what was learne
 - Sponza, falcon, FlightHelmet (`.gltf` with a `.bin`) and Fox (`.glb`) imported from nothing: the same `.y_mesh` files, byte for byte, as before the change (compared before the names of parts were fixed).
 - Unit tests, picture tests in all five modes, a Debug run with two renderer swaps, and builds for Windows, Android and the web. The parts for macOS only compile.
 - **Not tried:** running on Windows, macOS, a phone, the Quest or in a browser.
+
+## Step 2: text format, `.import` files, parts and the asset registry (2026-12-25)
+
+**Text format** ([ytext.h](../engine/src/core/ytext.h)): one parser and writer for `.import`, `.y_material` and, later, scenes, prefabs and projects.
+
+- The same data always gives the same bytes: keys are sorted (`id` first, then numbers by size, then the rest), floats have their shortest exact form, empty sections are left out. Sections keep their order, with `[ext_resource]` and `[sub_resource]` first. A file is only written if its bytes change.
+- `@ext(1)` refers to an entry of `[ext_resource]`. Unknown keys and sections stay. Duplicate keys, broken UTF-8 and the markers of an unfinished git merge are errors with a line number.
+- The headers can be read alone, which is all the registry needs.
+- **Comments are lost when a program saves a file.** Adding a missing `id` keeps them, because that only inserts a line.
+
+**`.import` files** ([asset_import.h](../engine/src/assets/asset_import.h)): `zig build assets` writes one for every file without it: 140 in `assets/`, and the 5 materials have their ID inside. They have to be committed, and moved together with their file.
+
+- Parts of a model have keys such as `mesh:Fox` or `anim:Run`. Without a name it is the number (`"tex:#0"`), and a second part with the same name is `"mesh:Fox#2"`. `.obj` files use the names of their groups, or of their objects if there are no groups.
+- A part that vanishes from a model keeps its ID, so it is the same one if it comes back.
+- `[settings]` and `[sub_asset_overrides]` are kept, but nothing applies them before the cooker of step 3.
+
+**Registry** ([asset_registry.h](../engine/src/assets/asset_registry.h)): finds an asset or a part by ID or path, and what uses it. An ID wins over the path beside it, so a moved file is still found.
+
+- On PCs the engine scans the folders at start and doesn't write to them. Android and the web can't, so their builds contain `asset_index.bin` and leave out the `.import` files.
+- Two files with the same ID are an error, and the second is left out. `zig build assets -- --new-id <file>` gives a copy its own. `zig build test` fails if an ID is missing or used twice.
+- Folders with a `.yignore` and names starting with a dot are skipped.
+- The `.y_mesh`, `.y_material` and picture files the importer writes aren't assets of their own. They are the cooked files of a part, still beside the sources until step 3.
+
+**Which files were converted** (owner): only `.y_material`; the old form can still be read, and `shiness` is now `shininess`. `.shadercfg` follows with the custom shaders of [renderer](roadmap-renderer.md) step 4, and `.fontcfg` when the `.import` file of a font can hold the names of its faces. `.y_simple_scene` is never converted, because `.y_scene` replaces it in [scenes](roadmap-scenes.md) step 4. The registry skips these three until then.
+
+**Fixed on the way:**
+- Textures inside `.glb` files without a name got a new file name on every import. Now it is the model's name and the number: `Fox_texture_0.png`.
+- glTF materials without a name, or with the same one, overwrote each other's file.
+- glTF materials without `pbrMetallicRoughness` became black. glTF's default is white.
+- Textures beside a `.gltf` file were copied, which failed for FlightHelmet. Now materials refer to them where they are. Pictures inside a `.gltf` as `data:` text work too.
+- The name of the shader leaked with every loaded material: 401 leaks fewer in the Debug run.
+
+**Checked:**
+- Sponza, falcon, FlightHelmet, Fox and Duck imported from nothing, twice: both gave the same files, and the `.y_mesh` files are the same, byte for byte, as before the change.
+- 378 unit tests, picture tests in all five modes, a Debug run (no new leaks), and builds for Windows, Android and the web. The index is in the Android app and the web page.
+- **Not tried:** running on Windows, macOS, a phone, the Quest or in a browser.

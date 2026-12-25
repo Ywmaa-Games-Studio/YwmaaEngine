@@ -1,7 +1,7 @@
-# ui material file
+!version = 1
+id = "74a87286-0268-4a29-b8f7-c12f5535c103"
+diffuse_map = @ext(1)
+shader = "shader.builtin.ui"
 
-version=0.1
-name=test_ui_material
-diffuse_color=1.0 1.0 1.0 1.0
-diffuse_map_name=ywmaastudioicon
-shader=shader.builtin.ui
+[ext_resource]
+1 = { id = "9475020f-acb8-4ca7-a153-d86f160282c0", path = "res://textures/ywmaastudioicon.png" }

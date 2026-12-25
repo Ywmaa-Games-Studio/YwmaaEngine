@@ -3,6 +3,7 @@
 // The output stays empty for images that can't be compressed; the engine uses the image itself then.
 
 #include "core/logger.h"
+#define YMEMORY_NO_DEBUG_MACROS
 #include "core/ymemory.h"
 #include "resources/image_mips.h"
 #include "resources/texture_file.h"
@@ -27,6 +28,12 @@ void log_output(E_LOG_LEVEL level, const char* message, ...) {
 void* yzero_memory(void* block, u64 size) { return memset(block, 0, size); }
 void* ycopy_memory(void* dest, const void* source, u64 size) { return memcpy(dest, source, size); }
 void* yset_memory(void* dest, i32 value, u64 size) { return memset(dest, value, size); }
+void* yallocate_aligned(u64 size, u16 alignment, E_MEMORY_TAG tag) {
+    (void)alignment;
+    (void)tag;
+    return calloc(1, size);
+}
+void yfree(void* block) { free(block); }
 //END
 
 static int fail(const char* what, const char* path) {

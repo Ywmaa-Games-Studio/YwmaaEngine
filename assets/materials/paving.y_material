@@ -1,10 +1,10 @@
-# material file
+!version = 1
+id = "69c216bb-d048-4762-aa2b-614311ecbb6b"
+diffuse_map = @ext(1)
+normal_map = @ext(2)
+specular_map = @ext(3)
 
-version=0.1
-name=paving
-diffuse_color=1.0 1.0 1.0 1.0
-shiness=32.0
-diffuse_map_name=paving
-specular_map_name=paving_SPEC
-normal_map_name=paving_NRM
-shader=shader.builtin.material
+[ext_resource]
+1 = { id = "711f9e37-b8ad-43cf-a297-127a25360e90", path = "res://textures/paving.png" }
+2 = { id = "90b496b6-b87a-4c06-9ecc-fdc4cde34555", path = "res://textures/paving_NRM.png" }
+3 = { id = "f4b2d28c-ad98-4bbb-b9f2-8a561ac2e554", path = "res://textures/paving_SPEC.png" }

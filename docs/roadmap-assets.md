@@ -55,24 +55,25 @@ Runtime (Game / Phone / Quest / Web / Headless)
 | [resource_types.h](../engine/src/resources/resource_types.h) | `RESOURCE_MAGIC` (`0xcafef00d`), `RESOURCE_HEADER`, and `E_RESOURCE_TYPE` enum |
 | [mesh_loader.c](../engine/src/resources/loaders/mesh_loader.c) | Imports `.obj`/`.gltf`/`.glb` (vendored `cgltf.h`) at runtime under `import_mutex` and writes `.y_mesh` / `.y_material` beside source files |
 | [image_loader.c](../engine/src/resources/loaders/image_loader.c) | Decodes images via `stb_image` and generates mipmaps at runtime |
-| [material_loader.c](../engine/src/resources/loaders/material_loader.c) | Parses key-value `.y_material` text files (shader, diffuse color, diffuse/specular/normal map names) |
+| [material_loader.c](../engine/src/resources/loaders/material_loader.c) | Reads `.y_material` files (`ytext`, and the older form): shader, diffuse color, shininess, diffuse/specular/normal maps |
 | [shader_loader.c](../engine/src/resources/loaders/shader_loader.c) | Loads `.shadercfg` and `.wgsl`/`.spv` sources |
 | [simple_scene_loader.c](../engine/src/resources/loaders/simple_scene_loader.c) | Parses section-based `.y_simple_scene` text files (`!version`, `[mesh]`, `[point_light]`, `[skybox]`) |
 | [system_font_loader.c](../engine/src/resources/loaders/system_font_loader.c) | Loads TrueType / bitmap font assets |
 | [filesystem.h](../engine/src/io/filesystem.h) | File I/O. Takes the system's paths and paths with a mount |
 | [vfs.h](../engine/src/io/vfs.h) | Mounts: `res://`, `engine://` (read only), `cache://`, `user://` and those of plugins. Each shows one folder; no archives (`.ypak`) yet |
-| [uuid.h](../engine/src/core/uuid.h) | `ASSET_ID` (a UUID in 16 bytes) from the system's random numbers, and to and from text. Nothing uses it yet |
+| [uuid.h](../engine/src/core/uuid.h) | `ASSET_ID` (a UUID in 16 bytes) from the system's random numbers, and to and from text |
+| [ytext.h](../engine/src/core/ytext.h) | The text format of `.import` and `.y_material` files, later of scenes, prefabs and projects |
+| [asset_import.h](../engine/src/assets/asset_import.h) | `.import` files: the IDs of a file and its parts. `zig build assets` writes the missing ones |
+| [asset_registry.h](../engine/src/assets/asset_registry.h) | Finds assets and parts by ID or path, and what uses them. Scans the folders on PCs, reads `asset_index.bin` on Android and the web |
 | [yname.h](../engine/src/core/yname.h) | `yname`: a text as a `u64`, the same in every run. Nothing uses it yet |
 | `engine/src/systems/{texture,material,geometry,shader,animation}_system.{h,c}` | String-keyed refcounted runtime resource caches |
 
 **What's missing for an Editor:**
-- String paths break whenever a file is moved or renamed.
-- No `.import` sidecars to store per-file import settings (mipmaps, sRGB vs. normal map, scale, compression, LODs).
-- No sub-asset IDs (one `.gltf`/`.usd`/`.blend` holds many meshes, materials, skeletons, animations, and textures).
+- Assets have IDs, but the loaders and systems still find files by name, so moving a file still breaks what uses its name.
+- `[settings]` and `[sub_asset_overrides]` in `.import` files are kept, but nothing applies them yet.
 - Importing runs inside the runtime next to source files instead of an offline/editor cooker writing to a cache.
 - No `.ypak` archive packaging for shipped builds.
 - `res://` and `engine://` still show the same folder, `assets/`. The engine's shaders and fonts can move to their own without changing any loader; the build script then has to copy both.
-- Textures inside `.glb` files without a name are saved under a different name on every import (`texture_0x7f...png`). Step 2's sub-assets give them a stable one.
 - No file-watcher hot-reload or in-place GPU/resource swap.
 - No DCC export path (glTF / USD) from scenes or assets.
 
@@ -90,24 +91,24 @@ Runtime (Game / Phone / Quest / Web / Headless)
 
 Every asset is identified by a compact 128-bit `ASSET_ID` (`struct { u64 lo, hi; }`), formatted as a canonical 36-char UUID string in text files.
 
-**Native text assets** (`.y_material`, `.y_scene`, `.y_prefab`, `.shadercfg`) embed `id = "<uuid>"` directly in their header — avoiding Godot 4.4's extra `.uid` sidecar clutter. **Only external source files** (`.png`, `.glb`, `.usd`, `.blend`, `.wav`, `.ttf`) carry a `.import` sidecar.
+**Native text assets** (`.y_material`, `.y_scene`, `.y_prefab`, `.shadercfg`) embed `id = "<uuid>"` directly in their header — avoiding Godot 4.4's extra `.uid` sidecar clutter. (`.shadercfg` still has its own format, until the custom shaders of [renderer](roadmap-renderer.md) step 4.) **Only external source files** (`.png`, `.glb`, `.usd`, `.blend`, `.wav`, `.ttf`) carry a `.import` sidecar.
 
-Container formats (`.gltf`, `.glb`, `.usd`, `.blend`) produce multiple **sub-assets** from one source file — scene/prefab, meshes, materials, skeletons, animations, and embedded textures. Each sub-asset gets its own stable `ASSET_ID` recorded in the source file's `.import` sidecar, keyed by deterministic logical path (e.g., `mesh:Body`, `mat:Bark`, `anim:Run`). Re-exporting from Blender preserves every UUID so scene and material references never break.
+Container formats (`.gltf`, `.glb`, `.usd`, `.blend`) produce multiple **sub-assets** from one source file — scene/prefab, meshes, materials, skeletons, animations, and embedded textures. Each sub-asset gets its own stable `ASSET_ID` recorded in the source file's `.import` sidecar, keyed by deterministic logical path (e.g., `mesh:Body`, `mat:Bark`, `anim:Run`). A part without a name has its number (`"tex:#0"`), and a second one with the same name is `"mesh:Body#2"`. Re-exporting from Blender preserves every UUID so scene and material references never break.
 
 Example `assets/models/fox.glb.import` (declarative only — hashes and tool versions live in gitignored `.ywmaa/cache/`):
 
 ```ini
 !version = 1
 id = "6f1e2c4a-9b3d-4e7f-8a1c-2d5e6f7a8b9c"
-type = "model"
 importer = "gltf"
+type = "model"
 
 [settings]
-scale = 1.0
-generate_tangents = true
-generate_lods = false
-import_animations = true
 extract_materials = false
+generate_lods = false
+generate_tangents = true
+import_animations = true
+scale = 1.0
 
 [sub_assets]
 anim:Run = "5f607182-93a4-4bc5-d6e7-e8f90a1b2c3d"
@@ -215,15 +216,9 @@ Because cooking already inspects every vertex, texture mip, skeleton, animation,
 
 ## Steps
 
-Each step fits roughly one session. Finished steps are in [assets-history.md](assets-history.md): 1 (paths with mounts, `ASSET_ID`, `yname`).
+Each step fits roughly one session. Finished steps are in [assets-history.md](assets-history.md): 1 (paths with mounts, `ASSET_ID`, `yname`) and 2 (`ytext`, `.import` files, parts, registry).
 
-**Order:** step 2, then [scenes](roadmap-scenes.md) steps 1 to 6, which need its text format, then step 3 and on.
-
-### 2. Unified text format, `.import` sidecars, sub-assets, and Asset Registry
-- **Scope:** Build one small, canonical structured text parser/writer (inspired by Kohi's KSON and Godot's `.tscn`/`.tres`: nested blocks, arrays, strings, numbers, sorted keys, default omission, UTF-8/LF) shared by `.import`, `.y_material`, `.y_scene`, and `.y_prefab`. Define `.import` sidecars (primary UUID, importer name, `[settings]`, `[sub_assets]`, and non-destructive `[sub_asset_overrides]` — no hashes or machine-local state). Support embedded `id` headers in native text files, fast `[ext_resource]` header dependency scanning, inline `[sub_resource]` blocks, and `.yignore` directory skipping. Build `asset_registry` mapping `ASSET_ID ↔ res:// path ↔ type ↔ cooked path ↔ dependencies`, populated by scanning `assets/` in dev/editor or loading a compact binary index in shipped builds.
-- **Files:** `engine/src/core/ytext.{h,c}` (unified text format), `engine/src/assets/asset_types.h`, `engine/src/assets/asset_import.{h,c}`, `engine/src/assets/asset_registry.{h,c}`, tests in `test/src/assets/`.
-- **Watch out:** Moving/renaming a file together with its `.import` keeps every `ASSET_ID` intact. If a `.import` is missing, generate one with a fresh UUID (dev/editor mode only). Re-saving an unchanged file must produce zero diff bytes.
-- **Done when:** Scanning `assets/` produces stable UUIDs for assets and sub-assets, skips `.yignore` folders, parses `[ext_resource]`/`[sub_resource]` headers, preserves `[sub_asset_overrides]`, updates the registry on rename without changing IDs, and logs a clear error on duplicate UUIDs.
+**Order:** first [scenes](roadmap-scenes.md) steps 1 to 6, then step 3 and on.
 
 ### 3. `ASSET_DOC` interchange IR, Asset Cooker (`zig build assets`), & optional runtime importers
 - **Scope:** Define `ASSET_DOC` and the `ASSET_IMPORTER_PLUGIN` / `ASSET_EXPORTER_PLUGIN` C ABI. Build a shared importer/cooker module (`engine/src/assets/`) plus the standalone CLI cooker (`asset_tool` via `zig build assets`) that reads source files + `.import` sidecars, converts via importers into `ASSET_DOC`, normalizes coordinates/units, runs the memory analyzer to compute `ASSET_MEMORY_FOOTPRINT` per target, and writes versioned binary blobs (`RESOURCE_MAGIC` + footprint header) into `.ywmaa/cache/<uuid>.<target>` plus the registry index and cache hash manifest. Core lightweight importers (`.obj`, images, `.y_material`, and glTF/GLB in Step 6) are linked into the engine **by default** (`-Druntime-importers=true`, Godot-style dynamic runtime import) and compiled out cleanly with **`-Druntime-importers=false`** (automatic on `YPLATFORM_NONE`).
@@ -281,6 +276,7 @@ Each step fits roughly one session. Finished steps are in [assets-history.md](as
 
 ## Decisions
 
+- **Which files use `ytext`** (owner, 2026-12-25): `.y_material` now, `.shadercfg` with renderer step 4, `.fontcfg` when a font's `.import` file can hold the names of its faces. `.y_simple_scene` is replaced by `.y_scene` instead.
 - **Unified canonical text format (`ytext`)** (owner, 2026-12-25): Godot-style `[section]` blocks (`[ext_resource]`, `[sub_resource]`, `[settings]`, `[entity]`) with sorted `key = value` and inline `{ ... }` / `[ ... ]` literals, omitted defaults, and UTF-8/LF — shared by `.import`, `.y_material`, `.y_scene`, `.y_prefab`, and `project.yproj`.
 - **Package-scoped VFS mounts & `yname`** (owner, 2026-12-25): named mounts (`engine://`, `res://`, plugins, `.ypak` overlays) over one VFS layer, plus interned `u64` `yname` (Kohi `kname`-style) for runtime node/bone/sub-asset/parameter names while assets use 128-bit `ASSET_ID` + `res://` path hints.
 - **Runtime importers enabled by default, optional to exclude** (owner, 2026-12-25): core importers share the `ASSET_DOC` pipeline and stay in the engine by default (`-Druntime-importers=true`) so apps can import `.glb`/images dynamically at runtime (like Godot); `-Druntime-importers=false` (automatic on `YPLATFORM_NONE`) strips them for lean cooked-only builds.

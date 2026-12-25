@@ -1,9 +1,8 @@
-# material file
+!version = 1
+id = "c3ef918a-2fdc-4b4a-a103-c99e7c72300a"
+diffuse_map = @ext(1)
+specular_map = @ext(1)
+shininess = 64.0
 
-version=0.1
-name=test_material
-diffuse_color=1.0 1.0 1.0 1.0
-shiness=64.0
-diffuse_map_name=transparent_test
-specular_map_name=transparent_test
-shader=shader.builtin.material
+[ext_resource]
+1 = { id = "a212e18b-82b5-4601-92e5-46139317527a", path = "res://textures/transparent_test.png" }

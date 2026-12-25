@@ -1,0 +1,19 @@
+!version = 1
+id = "fd19f959-eaee-4323-a131-27758021b3de"
+importer = "gltf"
+type = "model"
+
+[sub_assets]
+mat:GlassPlasticMat = "f33244d4-b18d-45fe-bf2a-9b1c267d9f0d"
+mat:HoseMat = "db2fe207-db4a-4cad-a277-d20a0807abc3"
+mat:LeatherPartsMat = "1f31a66d-f69f-4095-9524-5ef0b23fa17d"
+mat:LensesMat = "68d14c23-df68-41e4-a40e-906f0a6d7c7f"
+mat:MetalPartsMat = "ed10da22-0ba7-4b15-bcc3-418938f87e0f"
+mat:RubberWoodMat = "6ef0cddf-3c51-4985-84ab-49c6e26f5721"
+mesh:GlassPlastic_low = "2a77e8e7-902f-4bf8-bcd4-ef40527f955f"
+mesh:Hose_low = "b40e2ccc-9512-4a56-96b3-b9fc57423fb0"
+mesh:LeatherParts_low = "ddcd3414-5778-4397-8d45-4329b15dc506"
+mesh:Lenses_low = "792203a3-e4ef-415e-bf22-d84abd6b829e"
+mesh:MetalParts_low = "042f19cd-c66b-4361-9203-4abc3371e689"
+mesh:RubberWood_low = "2fd70b3d-f2b0-4802-964a-ca87054479d8"
+"scene:#0" = "03713a6a-6c08-4662-b780-5f7a6fe16df6"

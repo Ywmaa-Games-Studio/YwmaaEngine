@@ -1,0 +1,158 @@
+#include "asset_import.h"
+
+#include "assets/asset_model.h"
+#include "assets/asset_types.h"
+#include "core/logger.h"
+#include "core/ymemory.h"
+#include "io/filesystem.h"
+#include "io/vfs.h"
+
+#include <stdio.h>
+#include <string.h>
+
+b8 asset_import_path(const char* asset_path, char* out_path) {
+    const i32 length = snprintf(out_path, VFS_PATH_MAX, "%s%s", asset_path, ASSET_IMPORT_EXTENSION);
+    if (length > 0 && length < VFS_PATH_MAX) return true;
+    PRINT_ERROR("The path '%s' is too long.", asset_path);
+    return false;
+}
+
+// Sets a new ID, or leaves the table as it is if the system has none.
+static b8 id_generate(YTEXT* text, YTEXT_TABLE* table, const char* key) {
+    const ASSET_ID id = asset_id_generate();
+    if (!asset_id_is_valid(id)) return false;
+    ytext_set_id(text, table, key, id);
+    return true;
+}
+
+//START Files with a .import file
+static b8 parts_ensure(const char* asset_path, YTEXT* text, b8* out_changed) {
+    YTEXT* scratch = ytext_create();
+    YTEXT_TABLE* keys = ytext_root(scratch);
+    b8 result = asset_model_keys(asset_path, scratch, keys);
+    YTEXT_SECTION* parts = ytext_section(text, "sub_assets");
+    if (result && keys->count && !parts) parts = ytext_section_add(text, "sub_assets");
+    for (u32 i = 0; result && i < keys->count; ++i) {
+        const char* key = keys->entries[i].key;
+        if (!ytext_get(&parts->values, key)) {
+            result = id_generate(text, &parts->values, key);
+            *out_changed = true;
+        } else if (!asset_id_is_valid(ytext_get_id(&parts->values, key))) {
+            PRINT_ERROR("'%s%s': the ID of '%s' isn't a UUID.", asset_path, ASSET_IMPORT_EXTENSION, key);
+            result = false;
+        }
+    }
+    for (u32 i = 0; result && parts && i < parts->values.count; ++i) {
+        const char* key = parts->values.entries[i].key;
+        if (!ytext_get(keys, key)) PRINT_INFO("'%s' has no '%s' anymore. Its ID is kept.", asset_path, key);
+    }
+    ytext_destroy(scratch);
+    return result;
+}
+
+static b8 import_ensure(const char* asset_path, const ASSET_FILE_TYPE* type, b8* out_changed) {
+    char path[VFS_PATH_MAX];
+    if (!asset_import_path(asset_path, path)) return false;
+    const b8 is_there = filesystem_exists(path);
+    YTEXT* text = is_there ? ytext_load(path, false) : ytext_create();
+    if (!text) return false;
+
+    YTEXT_TABLE* root = ytext_root(text);
+    b8 result = true;
+    b8 is_changed = !is_there || !ytext_get(root, "id") || !ytext_get(root, "importer") || !ytext_get(root, "type");
+    if (!ytext_get(root, "id")) {
+        result = id_generate(text, root, "id");
+    } else if (!asset_id_is_valid(ytext_get_id(root, "id"))) {
+        PRINT_ERROR("'%s': the ID isn't a UUID.", path);
+        result = false;
+    }
+    if (!ytext_get(root, "importer")) ytext_set_string(text, root, "importer", type->importer);
+    if (!ytext_get(root, "type")) ytext_set_string(text, root, "type", asset_type_name(type->type));
+    if (result && type->type == ASSET_TYPE_MODEL) result = parts_ensure(asset_path, text, &is_changed);
+    // Only then, as saving would take out the comments of an author.
+    if (result && is_changed) result = ytext_save(text, path, out_changed);
+    ytext_destroy(text);
+    return result;
+}
+
+static b8 import_renew(const char* asset_path) {
+    char path[VFS_PATH_MAX];
+    if (!asset_import_path(asset_path, path)) return false;
+    YTEXT* text = ytext_load(path, false);
+    if (!text) return false;
+    b8 result = id_generate(text, ytext_root(text), "id");
+    YTEXT_SECTION* parts = ytext_section(text, "sub_assets");
+    for (u32 i = 0; result && parts && i < parts->values.count; ++i) {
+        result = id_generate(text, &parts->values, parts->values.entries[i].key);
+    }
+    result = result && ytext_save(text, path, 0);
+    ytext_destroy(text);
+    return result;
+}
+//END Files with a .import file
+
+//START Files with their ID inside
+// Changes only the ID in the text of the file, so that comments and the order of an author stay.
+static b8 inside_id_write(const char* path, b8 is_renewed, b8* out_changed) {
+    u64 size = 0;
+    char* bytes = filesystem_read_file(path, &size);
+    if (!bytes) return false;
+    YTEXT* text = ytext_parse(bytes, size, path, false);
+    if (!text) {
+        yfree(bytes);
+        return false;
+    }
+    const char* old_id = ytext_get_string(ytext_root(text), "id", 0);
+    const b8 has_id = ytext_get(ytext_root(text), "id") != 0;
+    ASSET_ID id;
+    b8 result = true;
+    if (has_id && !asset_id_from_string(old_id, &id)) {
+        PRINT_ERROR("'%s': the ID isn't a UUID.", path);
+        result = false;
+    } else if (!has_id || is_renewed) {
+        char id_text[UUID_TEXT_SIZE];
+        id = asset_id_generate();
+        asset_id_to_string(id, id_text);
+        char* new_bytes = yallocate(size + 64, MEMORY_TAG_RESOURCE);
+        i32 length;
+        if (has_id) {
+            // In front of all sections, so the first one is it.
+            const char* place = strstr(bytes, old_id);
+            const i32 before = place ? (i32)(place - bytes) : 0;
+            length = snprintf(new_bytes, size + 64, "%.*s%s%s", before, bytes, id_text, place ? place + UUID_TEXT_SIZE - 1 : "");
+            result = place != 0;
+        } else {
+            // A line of its own behind the one with the version.
+            const char* line = strstr(bytes, "!version");
+            const char* line_end = strchr(line, '\n');
+            const i32 before = line_end ? (i32)(line_end - bytes) + 1 : (i32)size;
+            length = snprintf(new_bytes, size + 64, "%.*s%sid = \"%s\"\n%s", before, bytes, line_end ? "" : "\n", id_text, line_end ? line_end + 1 : "");
+        }
+        result = result && asset_id_is_valid(id) && filesystem_write_file(path, new_bytes, (u64)length);
+        if (out_changed) *out_changed = result;
+        yfree(new_bytes);
+    }
+    ytext_destroy(text);
+    yfree(bytes);
+    return result;
+}
+//END Files with their ID inside
+
+b8 asset_id_ensure(const char* asset_path, b8* out_changed) {
+    if (out_changed) *out_changed = false;
+    const ASSET_FILE_TYPE* type = asset_file_type(asset_path);
+    if (!type) {
+        PRINT_ERROR("'%s' isn't an asset.", asset_path);
+        return false;
+    }
+    return type->importer ? import_ensure(asset_path, type, out_changed) : inside_id_write(asset_path, false, out_changed);
+}
+
+b8 asset_id_renew(const char* asset_path) {
+    const ASSET_FILE_TYPE* type = asset_file_type(asset_path);
+    if (!type) {
+        PRINT_ERROR("'%s' isn't an asset.", asset_path);
+        return false;
+    }
+    return type->importer ? import_renew(asset_path) : inside_id_write(asset_path, true, 0);
+}

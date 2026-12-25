@@ -1,0 +1,14 @@
+!version = 1
+id = "829b3126-61ec-4167-a63a-4c2a791fcfa3"
+importer = "gltf"
+type = "model"
+
+[sub_assets]
+anim:Run = "4d3ca992-c369-4ff0-8ad1-db9b8d55dc75"
+anim:Survey = "67f9e338-d730-440d-81a5-ab53a7b54cb2"
+anim:Walk = "297adbf2-3f3c-4c3c-b660-f443b1ce22e4"
+mat:fox_material = "fa4171ee-5c58-4f69-bd6b-e6b017876c16"
+mesh:fox1 = "e4a8d971-db89-4bb6-bafe-c23a6b255983"
+"scene:#0" = "49865f24-f035-44bc-a9d0-d89f66e0225c"
+"skel:#0" = "6399ed90-519a-45b2-88c4-d0fcc02ad60d"
+"tex:#0" = "d5a19da3-1825-480c-a4d6-f65339187de6"

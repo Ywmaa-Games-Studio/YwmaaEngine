@@ -1,10 +1,10 @@
-# material file
+!version = 1
+id = "f799e970-6fc2-4b4f-b0a8-39024b5f09a5"
+diffuse_map = @ext(1)
+normal_map = @ext(2)
+specular_map = @ext(3)
 
-version=0.1
-name=cobblestone
-diffuse_color=1.0 1.0 1.0 1.0
-shiness=32.0
-diffuse_map_name=cobblestone
-specular_map_name=cobblestone_SPEC
-normal_map_name=cobblestone_NRM
-shader=shader.builtin.material
+[ext_resource]
+1 = { id = "05f78145-1c52-4031-a261-bba13daf8bc3", path = "res://textures/cobblestone.png" }
+2 = { id = "8323493b-a05c-4396-a585-df9742c484a1", path = "res://textures/cobblestone_NRM.png" }
+3 = { id = "7f41462b-8cf9-498b-900c-6dfba94dafd4", path = "res://textures/cobblestone_SPEC.png" }

@@ -78,6 +78,13 @@ pub fn build(b: *std.Build) !void {
     if (!ui_ywmaa) try unused_assets.appendSlice(&.{ "shader.builtin.uibox.shadercfg", "uibox_shader.wgsl" });
     if (!ui_imgui) try unused_assets.appendSlice(&.{ "shader.builtin.uimesh.shadercfg", "uimesh_shader.wgsl" });
     if (!ui_ywmaa and !ui_imgui) try unused_assets.appendSlice(&.{ "shader.builtin.uipanel.shadercfg", "uipanel_shader.wgsl", ".fontcfg", ".ttf", ".ttc", ".fnt" });
+    if (is_android or is_web) {
+        // Apps have the list that addAssetIndex makes of them.
+        try unused_assets.appendSlice(&.{ ".import", ".yignore" });
+    } else {
+        // The file with the ID goes with its asset.
+        for (0..unused_assets.items.len) |i| try unused_assets.append(b.fmt("{s}.import", .{unused_assets.items[i]}));
+    }
 
     // Screen readers on desktop: prebuilt, see engine/thirdparty/accesskit/README.md. Other platforms build without it.
     const wants_accessibility = b.option(bool, "accessibility", "Screen readers on Linux (glibc) and Windows (x86_64), through AccessKit [default: true, false with -Dui=none]") orelse (ui_ywmaa or ui_imgui);
@@ -112,6 +119,7 @@ pub fn build(b: *std.Build) !void {
     std.log.info("Generated version: {s}", .{version_str});
 
     // If building with Android, initialize the tools / build
+    const asset_tool = addAssetTool(b);
     const android_apk: ?*android.Apk = blk: {
         if (!is_android) {
             break :blk null;
@@ -164,6 +172,10 @@ pub fn build(b: *std.Build) !void {
             manifest = try addCompressedTextures(b, io, "assets/textures", compressed, manifest);
             apk.addAssetDirectory(compressed.getDirectory());
         }
+        const asset_index = b.addWriteFiles();
+        _ = asset_index.addCopyFile(try addAssetIndex(b, io, asset_tool), "asset_index.bin");
+        apk.addAssetDirectory(asset_index.getDirectory());
+        manifest = b.fmt("{s}asset_index.bin\n", .{manifest});
         const asset_manifest = b.addWriteFiles();
         _ = asset_manifest.add("asset_manifest.txt", manifest);
         apk.addAssetDirectory(asset_manifest.getDirectory());
@@ -209,6 +221,14 @@ pub fn build(b: *std.Build) !void {
     // Testbed Flag -DYIMPORT
 
     // The UI as a static library that doesn't need the engine (docs/UISystem.md, section 3).
+    const assets_step = b.step("assets", "Give new files in assets/ their IDs, or a copied one a new ID (-- --new-id <file>)");
+    const assets_run = b.addRunArtifact(asset_tool);
+    assets_run.addArg("assets");
+    assets_run.setCwd(b.path("."));
+    assets_run.addPassthruArgs();
+    assets_run.has_side_effects = true;
+    assets_step.dependOn(&assets_run.step);
+
     const ui_library_step = b.step("ui-library", "Build the UI as a static library that doesn't need the engine");
     const ui_capacities = b.option([]const u8, "ui-capacities", "Only for ui-library: a header with shorter lists, such as ui/ui_capacities_small.h");
     const ui_library = try addUiLibrary(b, io, .static, target, optimize, engine_flags.items, ui_capacities);
@@ -854,13 +874,10 @@ pub fn build(b: *std.Build) !void {
         emcc.setEnvironmentVariable("EMSCRIPTEN_SYSROOT", emsdk_sysroot);
 
         emcc.addArg("--preload-file");
-        if (unused_assets.items.len == 0) {
-            emcc.addArg("./assets");
-        } else {
-            const web_assets = b.addWriteFiles();
-            _ = web_assets.addCopyDirectory(b.path("assets"), "", .{ .exclude_extensions = unused_assets.items });
-            emcc.addDecoratedDirectoryArg("", web_assets.getDirectory(), "@/assets");
-        }
+        const web_assets = b.addWriteFiles();
+        _ = web_assets.addCopyDirectory(b.path("assets"), "", .{ .exclude_extensions = unused_assets.items });
+        _ = web_assets.addCopyFile(try addAssetIndex(b, io, asset_tool), "asset_index.bin");
+        emcc.addDecoratedDirectoryArg("", web_assets.getDirectory(), "@/assets");
 
         if (ui_ywmaa) {
             // The HTML UI backend's DOM side (UISystem.md, section 6); runs inside the module.
@@ -989,6 +1006,7 @@ pub fn build(b: *std.Build) !void {
         const test_step = b.step("test", "Run unit tests");
         test_step.dependOn(&run_unit_tests.step);
         test_step.dependOn(language_check);
+        test_step.dependOn(&(try addAssetCheck(b, io, asset_tool)).step);
         try addMemoryTests(b, test_step, target);
 
         // The UI's tests again, with its library instead of the engine.
@@ -1148,6 +1166,72 @@ fn addLanguageTool(b: *std.Build) *std.Build.Step.Compile {
         tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror" } });
     }
     return tool;
+}
+
+/// Works on the assets folder without the engine: engine/tools/asset_tool.c, for this computer.
+fn addAssetTool(b: *std.Build) *std.Build.Step.Compile {
+    const tool = b.addExecutable(.{
+        .name = "asset_tool",
+        .root_module = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true }),
+    });
+    tool.root_module.addIncludePath(b.path("engine/src"));
+    for ([_][]const u8{
+        "engine/tools/asset_tool.c",
+        "engine/src/assets/asset_import.c",
+        "engine/src/assets/asset_model.c",
+        "engine/src/assets/asset_registry.c",
+        "engine/src/assets/asset_types.c",
+        "engine/src/core/uuid.c",
+        "engine/src/core/ytext.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/io/filesystem.c",
+        "engine/src/io/vfs.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/resources/cgltf.c",
+    }) |path| {
+        tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror" } });
+    }
+    return tool;
+}
+
+/// Makes the list of all assets, which apps have in place of the .import files (engine/src/assets/asset_registry.h).
+fn addAssetIndex(b: *std.Build, io: std.Io, tool: *std.Build.Step.Compile) !std.Build.LazyPath {
+    const run = b.addRunArtifact(tool);
+    run.setCwd(b.path("."));
+    run.addArgs(&.{ "assets", "--index" });
+    const index = run.addOutputFileArg("asset_index.bin");
+    try addAssetInputs(b, io, run);
+    return index;
+}
+
+/// Fails if an asset has no ID, or two have the same.
+fn addAssetCheck(b: *std.Build, io: std.Io, tool: *std.Build.Step.Compile) !*std.Build.Step.Run {
+    const run = b.addRunArtifact(tool);
+    run.setCwd(b.path("."));
+    run.addArgs(&.{ "assets", "--check" });
+    run.expectExitCode(0);
+    try addAssetInputs(b, io, run);
+    return run;
+}
+
+/// Runs it again when a file was added, renamed or removed, or one that it reads has changed.
+fn addAssetInputs(b: *std.Build, io: std.Io, run: *std.Build.Step.Run) !void {
+    var dir = try std.Io.Dir.cwd().openDir(io, "assets", .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(b.allocator);
+    defer walker.deinit();
+    b.dependOnDirectoryContents(.{ .cwd_relative = "assets" });
+    var name_sum: u64 = 0; // the order differs between systems
+    while (try walker.next(io)) |entry| {
+        const path = b.pathJoin(&.{ "assets", entry.path });
+        if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = path });
+        if (entry.kind != .file) continue;
+        name_sum +%= std.hash.Wyhash.hash(0, entry.path);
+        for ([_][]const u8{ ".import", ".y_material", ".y_scene", ".y_prefab", ".yignore" }) |suffix| {
+            if (std.mem.endsWith(u8, entry.basename, suffix)) run.addFileInput(b.path(path));
+        }
+    }
+    run.setEnvironmentVariable("YWMAA_ASSET_NAMES", b.fmt("{x}", .{name_sum}));
 }
 
 /// Compresses the images that materials may use for the GPUs of phones and headsets: engine/tools/texture_tool.c, for this

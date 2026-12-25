@@ -11,13 +11,15 @@
 #include "systems/animation_system.h"
 #include "math/ymath.h"
 #include "math/geometry_utils.h"
+#include "assets/asset_model.h"
 #include "loader_utils.h"
+#include "material_loader.h"
 
 #include "io/filesystem.h"
 #include "io/vfs.h"
 
-#include <stdio.h>  //sscanf
-#define CGLTF_IMPLEMENTATION
+#include <stdio.h>   // sscanf
+#include <stdlib.h>  // free
 #include "vendor/cgltf.h"
 
 typedef enum E_MESH_FILE_TYPE {
@@ -66,11 +68,12 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
 static b8 import_obj_file(FILE_HANDLE* obj_file, const char* out_y_mesh_filename, GEOMETRY_CONFIG** out_geometries_darray);
 static void process_subobject(Vector3* positions, Vector3* normals, Vector2* tex_coords, MESH_FACE_DATA* faces, GEOMETRY_CONFIG* out_data);
 static b8 import_obj_material_library_file(const char* mtl_file_path);
-static b8 extract_gltf_texture(const cgltf_image* image, const char* base_path, char* out_filename);
+static void import_gltf_texture(const cgltf_data* data, const cgltf_image* image, const char* gltf_path, char* out_name);
+static void gltf_material_name(const cgltf_data* data, const cgltf_material* material, const char* gltf_path, char* out_name);
 
 static b8 load_y_mesh_file(FILE_HANDLE* y_mesh_file, GEOMETRY_CONFIG** out_geometries_darray, SKELETON** out_skeleton);
 static b8 write_y_mesh_file(const char* path, const char* name, u32 geometry_count, GEOMETRY_CONFIG* geometries, const SKELETON* skeleton);
-static b8 write_y_material_file(const char* directory, MATERIAL_CONFIG* config);
+static b8 write_y_material_file(const MATERIAL_CONFIG* config);
 
 // Held while a file is looked for and imported. Otherwise several instances of a new model, each loaded by its own job,
 // would all import it, and could read the .y_mesh file another one is still writing.
@@ -1254,8 +1257,8 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
                 }
             }
             // Set the material name if available
-            if (primitive->material && primitive->material->name) {
-                string_ncopy(new_data.material_name, primitive->material->name, 255);
+            if (primitive->material) {
+                gltf_material_name(data, primitive->material, path, new_data.material_name);
             } else {
                 string_ncopy(new_data.material_name, "DefaultMaterial", 255);
             }
@@ -1331,17 +1334,14 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
         MATERIAL_CONFIG m;
         yzero_memory(&m, sizeof(MATERIAL_CONFIG));
 
-        // name
-        if (material->name) {
-            string_ncopy(m.name, material->name, MATERIAL_NAME_MAX_LENGTH);
-        } else {
-            string_format(m.name, "material_%u", i);
-        }
+        gltf_material_name(data, material, path, m.name);
 
         // shader
         m.shader_name = "shader.builtin.material";
 
-        // diffuse color
+        // Without a description of its surface, a glTF material is white.
+        m.diffuse_color = (Vector4){.r = 1.0f, .g = 1.0f, .b = 1.0f, .a = 1.0f};
+        m.shiness = 8.0f;
         if (material->has_pbr_metallic_roughness) {
             const cgltf_pbr_metallic_roughness* pbr = &material->pbr_metallic_roughness;
             m.diffuse_color.r = pbr->base_color_factor[0];
@@ -1363,44 +1363,17 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
             }
 
             // Diffuse map
-            if (pbr->base_color_texture.texture) {
-                const cgltf_image* image = pbr->base_color_texture.texture->image;
-                char texture_filename[512];
-                if (extract_gltf_texture(image, path, texture_filename)) {
-                    string_filename_no_extension_from_path(m.diffuse_map_name, texture_filename);
-                } else if (image->uri) {
-                    // Fallback to original URI-based approach
-                    string_filename_no_extension_from_path(m.diffuse_map_name, image->uri);
-                }
-            }
+            if (pbr->base_color_texture.texture) import_gltf_texture(data, pbr->base_color_texture.texture->image, path, m.diffuse_map_name);
 
             // Specular map (metallic roughness)
-            if (pbr->metallic_roughness_texture.texture) {
-                const cgltf_image* image = pbr->metallic_roughness_texture.texture->image;
-                char texture_filename[512];
-                if (extract_gltf_texture(image, path, texture_filename)) {
-                    string_filename_no_extension_from_path(m.specular_map_name, texture_filename);
-                } else if (image->uri) {
-                    // Fallback to original URI-based approach
-                    string_filename_no_extension_from_path(m.specular_map_name, image->uri);
-                }
-            }
+            if (pbr->metallic_roughness_texture.texture) import_gltf_texture(data, pbr->metallic_roughness_texture.texture->image, path, m.specular_map_name);
         }
 
         // Normal map
-        if (material->normal_texture.texture) {
-            const cgltf_image* image = material->normal_texture.texture->image;
-            char texture_filename[512];
-            if (extract_gltf_texture(image, path, texture_filename)) {
-                string_filename_no_extension_from_path(m.normal_map_name, texture_filename);
-            } else if (image->uri) {
-                // Fallback to original URI-based approach
-                string_filename_no_extension_from_path(m.normal_map_name, image->uri);
-            }
-        }
+        if (material->normal_texture.texture) import_gltf_texture(data, material->normal_texture.texture->image, path, m.normal_map_name);
 
         // Write the material file.
-        if (!write_y_material_file(out_y_mesh_filename, &m)) {
+        if (!write_y_material_file(&m)) {
             PRINT_WARNING("Failed to write material file for glTF material: '%s'.", m.name);
         }
     }
@@ -1670,7 +1643,7 @@ static b8 import_obj_material_library_file(const char* mtl_file_path) {
                     }
                     if (hit_name) {
                         //  Write out a y_material file and move on.
-                        if (!write_y_material_file(mtl_file_path, &current_config)) {
+                        if (!write_y_material_file(&current_config)) {
                             PRINT_ERROR("Unable to write y_material file.");
                             return false;
                         }
@@ -1697,7 +1670,7 @@ static b8 import_obj_material_library_file(const char* mtl_file_path) {
     if (current_config.shiness == 0.0f) {
         current_config.shiness = 8.0f;
     }
-    if (!write_y_material_file(mtl_file_path, &current_config)) {
+    if (!write_y_material_file(&current_config)) {
         PRINT_ERROR("Unable to write y_material file.");
         return false;
     }
@@ -1706,196 +1679,79 @@ static b8 import_obj_material_library_file(const char* mtl_file_path) {
     return true;
 }
 
-/**
- * @brief Write out a y material file from config. This gets loaded by name later when the mesh
- * is requested for load.
- *
- * @param mtl_file_path The filepath of the material library file which originally contained the material definition.
- * @param config A pointer to the config to be converted to y_material.
- * @return True on success; otherwise false.
- */
-static b8 write_y_material_file(const char* mtl_file_path, MATERIAL_CONFIG* config) {
-    // NOTE: The .obj file this came from (and resulting .mtl file) sit in the
-    // models directory. This moves up a level and back into the materials folder.
-    // TODO: Read from config and get an absolute path for output.
-    char* format_str = "%s../materials/%s%s";
-    FILE_HANDLE f;
-    char directory[320];
-    string_directory_from_path(directory, mtl_file_path);
-
-    char full_file_path[512];
-    string_format(full_file_path, format_str, directory, config->name, ".y_material");
-    if (!filesystem_open(full_file_path, FILE_MODE_WRITE, false, &f)) {
-        PRINT_ERROR("Error opening material file for writing: '%s'", full_file_path);
-        return false;
-    }
-    PRINT_DEBUG("Writing .y_material file '%s'...", full_file_path);
-
-    char line_buffer[512];
-    filesystem_write_line(&f, "#material file");
-    filesystem_write_line(&f, "");
-    filesystem_write_line(&f, "version=0.1");  // TODO: hardcoded version.
-    string_format(line_buffer, "name=%s", config->name);
-    filesystem_write_line(&f, line_buffer);
-    string_format(line_buffer, "diffuse_color=%.6f %.6f %.6f %.6f", config->diffuse_color.r, config->diffuse_color.g, config->diffuse_color.b, config->diffuse_color.a);
-    filesystem_write_line(&f, line_buffer);
-    string_format(line_buffer, "shiness=%.6f", config->shiness);
-    filesystem_write_line(&f, line_buffer);
-    if (config->diffuse_map_name[0]) {
-        string_format(line_buffer, "diffuse_map_name=%s", config->diffuse_map_name);
-        filesystem_write_line(&f, line_buffer);
-    }
-    if (config->specular_map_name[0]) {
-        string_format(line_buffer, "specular_map_name=%s", config->specular_map_name);
-        filesystem_write_line(&f, line_buffer);
-    }
-    if (config->normal_map_name[0]) {
-        string_format(line_buffer, "normal_map_name=%s", config->normal_map_name);
-        filesystem_write_line(&f, line_buffer);
-    }
-    string_format(line_buffer, "shader=%s", config->shader_name);
-    filesystem_write_line(&f, line_buffer);
-
-    filesystem_close(&f);
-
-    return true;
+// Writes a material where the mesh finds it by its name.
+static b8 write_y_material_file(const MATERIAL_CONFIG* config) {
+    char path[VFS_PATH_MAX];
+    if (snprintf(path, sizeof(path), "res://materials/%s.y_material", config->name) >= (i32)sizeof(path)) return false;
+    PRINT_DEBUG("Writing .y_material file '%s'...", path);
+    return material_config_save(config, path);
 }
 
-static b8 extract_gltf_texture(const cgltf_image* image, const char* base_path, char* out_filename) {
-    if (!image || !base_path || !out_filename) {
-        return false;
+static void gltf_material_name(const cgltf_data* data, const cgltf_material* material, const char* gltf_path, char* out_name) {
+    char key[ASSET_KEY_MAX], path[VFS_PATH_MAX];
+    asset_gltf_material_key(data, material, key);
+    if (!asset_model_output_path(gltf_path, key, path) || !resource_name_from_path("materials", path, out_name, MATERIAL_NAME_MAX_LENGTH)) {
+        string_ncopy(out_name, "DefaultMaterial", MATERIAL_NAME_MAX_LENGTH);
     }
+}
 
-    // Generate a filename for the texture
-    char texture_name[256];
-    if (image->name) {
-        string_ncopy(texture_name, image->name, 255);
-    } else {
-        string_format(texture_name, "texture_%p", (void*)image);
-    }
-
-    // Determine file extension from mime type
-    const char* extension = "png"; // default
-    if (image->mime_type) {
-        if (strings_equal(image->mime_type, "image/jpeg")) {
-            extension = "jpg";
-        } else if (strings_equal(image->mime_type, "image/png")) {
-            extension = "png";
-        } else if (strings_equal(image->mime_type, "image/webp")) {
-            extension = "webp";
-        }
-    }
-
-    // Create the output filename
-    string_format(out_filename, "res://textures/%s.%s", texture_name, extension);
-
-    // If the image has a buffer view (embedded in glb), extract it
+// Writes an image that is inside a glTF file as a file. The name depends only on the model, so that importing it again
+// replaces the file.
+static b8 write_gltf_image(const cgltf_image* image, const char* path_without_extension, char* out_path) {
+    const u8* bytes = 0;
+    void* decoded = 0;
+    u64 size = 0;
+    const char* mime_type = image->mime_type ? image->mime_type : "";
     if (image->buffer_view) {
-        // Check if the buffer has data loaded
-        if (!image->buffer_view->buffer || !image->buffer_view->buffer->data) {
-            PRINT_ERROR("Buffer data not loaded for texture: %s", texture_name);
-            return false;
+        bytes = cgltf_buffer_view_data(image->buffer_view);
+        size = image->buffer_view->size;
+    } else {
+        // "data:image/png;base64,..."
+        mime_type = image->uri + 5;
+        const char* text = strstr(image->uri, ";base64,");
+        if (text) {
+            text += 8;
+            u64 length = strlen(text);
+            while (length && text[length - 1] == '=') --length;
+            size = length * 3 / 4;
+            const cgltf_options options = {0};
+            if (size && cgltf_load_buffer_base64(&options, size, text, &decoded) == cgltf_result_success) bytes = decoded;
         }
-
-        // Use cgltf_buffer_view_data to get the correct data pointer
-        const u8* data = cgltf_buffer_view_data(image->buffer_view);
-        if (!data) {
-            PRINT_ERROR("Failed to get buffer view data for texture: %s", texture_name);
-            return false;
-        }
-
-        u64 size = image->buffer_view->size;
-
-        // Create the file
-        FILE_HANDLE texture_file;
-        if (!filesystem_open(out_filename, FILE_MODE_WRITE, false, &texture_file)) {
-            PRINT_ERROR("Failed to create texture file: %s", out_filename);
-            return false;
-        }
-
-        // Write the raw binary data
-        u64 bytes_written = 0;
-        if (!filesystem_write(&texture_file, size, data, &bytes_written) || bytes_written != size) {
-            PRINT_ERROR("Failed to write texture data to: %s", out_filename);
-            filesystem_close(&texture_file);
-            return false;
-        }
-
-        filesystem_close(&texture_file);
-        PRINT_DEBUG("Extracted embedded texture: %s (%llu bytes)", out_filename, size);
-        return true;
     }
+    const char* extension = strncmp(mime_type, "image/jpeg", 10) == 0 ? ".jpg" : strncmp(mime_type, "image/webp", 10) == 0 ? ".webp" : ".png";
+    const b8 result = bytes && size && snprintf(out_path, VFS_PATH_MAX, "%s%s", path_without_extension, extension) < VFS_PATH_MAX &&
+                      filesystem_write_file(out_path, bytes, size);
+    free(decoded);  // cgltf uses malloc here.
+    return result;
+}
 
-    // If the image has a URI (external file), copy it
-    if (image->uri) {
-        char source_path[512];
-        string_format(source_path, "%s", image->uri);
-
-        // If it's a relative path, make it relative to the gltf file
-        // Check if it's not an absolute path or URL
-        b8 is_relative = true;
-        if (image->uri[0] == '/' || (image->uri[0] && image->uri[1] == ':')) {
-            is_relative = false; // Absolute path
-        } else {
-            // Check for URL schemes
-            const char* colon = strchr(image->uri, ':');
-            if (colon && (colon - image->uri) < 10) {
-                const char* slash = strchr(colon, '/');
-                if (slash && slash == colon + 1 && slash[1] == '/') {
-                    is_relative = false; // URL
-                }
-            }
+// The name under which the texture system finds an image of a glTF file. Stays empty if there is none.
+static void import_gltf_texture(const cgltf_data* data, const cgltf_image* image, const char* gltf_path, char* out_name) {
+    if (!image) return;
+    char key[ASSET_KEY_MAX], path[VFS_PATH_MAX], image_path[VFS_PATH_MAX];
+    if (asset_gltf_image_key(data, image, key)) {
+        if (!asset_model_output_path(gltf_path, key, path) || !write_gltf_image(image, path, image_path)) {
+            PRINT_ERROR("Unable to save the texture '%s' of '%s'.", key, gltf_path);
+            return;
         }
-
-        if (is_relative) {
-            char gltf_dir[512];
-            string_directory_from_path(gltf_dir, base_path);
-            string_format(source_path, "%s%s", gltf_dir, image->uri);
-        }
-
-        // Copy the file
-        FILE_HANDLE source_file, dest_file;
-        if (!filesystem_open(source_path, FILE_MODE_READ, false, &source_file)) {
-            PRINT_ERROR("Failed to open source texture: %s", source_path);
-            return false;
-        }
-
-        if (!filesystem_open(out_filename, FILE_MODE_WRITE, false, &dest_file)) {
-            PRINT_ERROR("Failed to create texture file: %s", out_filename);
-            filesystem_close(&source_file);
-            return false;
-        }
-
-        u64 file_size;
-        filesystem_size(&source_file, &file_size);
-
-        u8* buffer = yallocate(file_size, MEMORY_TAG_ARRAY);
-        u64 bytes_read = 0;
-        if (!filesystem_read_all_bytes(&source_file, buffer, &bytes_read) || bytes_read != file_size) {
-            PRINT_ERROR("Failed to read source texture: %s", source_path);
-            yfree(buffer);
-            filesystem_close(&source_file);
-            filesystem_close(&dest_file);
-            return false;
-        }
-
-        u64 bytes_written = 0;
-        if (!filesystem_write(&dest_file, file_size, buffer, &bytes_written) || bytes_written != file_size) {
-            PRINT_ERROR("Failed to write texture data to: %s", out_filename);
-            yfree(buffer);
-            filesystem_close(&source_file);
-            filesystem_close(&dest_file);
-            return false;
-        }
-
-        yfree(buffer);
-        filesystem_close(&source_file);
-        filesystem_close(&dest_file);
-        PRINT_DEBUG("Copied external texture: %s -> %s", source_path, out_filename);
-        return true;
+        resource_name_from_path("textures", image_path, out_name, TEXTURE_NAME_MAX_LENGTH);
+        return;
     }
+    if (!image->uri) return;
 
-    return false;
+    // A file of its own, beside the model.
+    char uri[VFS_PATH_MAX];
+    if (snprintf(uri, sizeof(uri), "%s", image->uri) >= (i32)sizeof(uri)) return;
+    cgltf_decode_uri(uri);
+    char folder[VFS_PATH_MAX];
+    string_directory_from_path(folder, gltf_path);
+    if (snprintf(path, sizeof(path), "%s%s", folder, uri) < (i32)sizeof(path) && vfs_path_normalize(path, image_path, sizeof(image_path)) &&
+        filesystem_exists(image_path)) {
+        resource_name_from_path("textures", image_path, out_name, TEXTURE_NAME_MAX_LENGTH);
+        return;
+    }
+    // Or in the folder of all textures.
+    string_filename_no_extension_from_path(out_name, uri);
 }
 
 RESOURCE_LOADER mesh_resource_loader_create(void) {

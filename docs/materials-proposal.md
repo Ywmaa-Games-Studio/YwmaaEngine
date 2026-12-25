@@ -36,7 +36,7 @@ A material that uses it, in the text format of the [asset roadmap](roadmap-asset
 
 ```ini
 shader = "res://shaders/water.y_shader.wgsl"
-tint = { 0.0, 0.4, 0.5, 1.0 }
+tint = [0.0, 0.4, 0.5, 1.0]
 ripples = "res://textures/ripples.png"
 alpha = "opaque"          # opaque, cutout or blend
 double_sided = false

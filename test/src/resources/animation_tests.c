@@ -15,7 +15,7 @@
 #include <string.h>
 
 // The build folder, which exists wherever the tests are run from the project's root.
-#define TEST_DIR ".zig-cache"
+#define TEST_DIR ".zig-cache/animation_test"
 #define TEST_GLTF_PATH TEST_DIR "/./animation_test.gltf"
 #define TEST_Y_MESH_PATH TEST_DIR "/./animation_test.y_mesh"
 
@@ -275,6 +275,7 @@ static u8 check_load(RESOURCE_LOADER* loader, const char* expected_extension) {
 
 static u8 test_animation_import_and_poses(void) {
     remove(TEST_Y_MESH_PATH);
+    expect_to_be_true(filesystem_create_parent_folders(TEST_GLTF_PATH));
     expect_to_be_true(sample_model_write());
 
     RESOURCE_SYSTEM_CONFIG config = {.max_loader_count = 16, .asset_base_path = TEST_DIR};

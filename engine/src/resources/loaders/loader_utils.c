@@ -8,6 +8,7 @@
 #include "systems/resource_system.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static b8 path_build(const char* mount, const RESOURCE_LOADER* self, const char* name, const char* extension, char* out_path) {
     char path[VFS_PATH_MAX];
@@ -29,6 +30,22 @@ b8 resource_path_find(const RESOURCE_LOADER* self, const char* name, const char*
     if (path_build("engine", self, name, extension, engine_path) && filesystem_exists(engine_path)) {
         ycopy_memory(out_path, engine_path, VFS_PATH_MAX);
     }
+    return true;
+}
+
+b8 resource_name_from_path(const char* type_path, const char* path, char* out_name, u64 size) {
+    char folder[VFS_PATH_MAX];
+    const i32 folder_length = snprintf(folder, sizeof(folder), "res://%s/", type_path);
+    if (folder_length > 0 && strncmp(path, folder, (u64)folder_length) == 0) path += folder_length;
+    const char* dot = strrchr(path, '.');
+    const char* slash = strrchr(path, '/');
+    const u64 length = dot && (!slash || dot > slash) ? (u64)(dot - path) : strlen(path);
+    if (!length || length >= size) {
+        PRINT_ERROR("'%s' is too long or not a file.", path);
+        return false;
+    }
+    memcpy(out_name, path, length);
+    out_name[length] = 0;
     return true;
 }
 

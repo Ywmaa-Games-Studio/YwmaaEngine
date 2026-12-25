@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 // Raise it when the encoder or the mipmaps change, so that files are made again.
 #define TEXTURE_FILE_VERSION 1
@@ -41,7 +42,10 @@ TEXTURE_FILE_SOURCE texture_file_source(const u8* bytes, u64 size) {
 }
 
 void texture_file_path(char* out_path, u64 path_size, const char* folder, const char* name, E_TEXTURE_FORMAT format) {
-    snprintf(out_path, path_size, "%s/%s.%s", folder, name, format == TEXTURE_FORMAT_BC7 ? "bc7" : "astc");
+    // Textures outside the textures folder have a whole path as their name, "res://models/bark".
+    const char* mount_end = strstr(name, "://");
+    const i32 mount_length = mount_end ? (i32)(mount_end - name) : 0;
+    snprintf(out_path, path_size, "%s/%.*s%s.%s", folder, mount_length, name, mount_end ? mount_end + 2 : name, format == TEXTURE_FORMAT_BC7 ? "bc7" : "astc");
 }
 
 b8 texture_file_write(const char* path, const IMAGE_RESOURCE_DATA* image, TEXTURE_FILE_SOURCE source) {

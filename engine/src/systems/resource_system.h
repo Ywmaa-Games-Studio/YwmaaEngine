@@ -20,6 +20,9 @@ typedef struct RESOURCE_LOADER {
 YAPI b8 resource_system_init(u64* memory_requirement, void* state, void* config);
 YAPI void resource_system_shutdown(void* state);
 
+/** @brief Which assets there are, and where (assets/asset_registry.h). 0 while the system isn't running. */
+YAPI struct ASSET_REGISTRY* resource_system_registry(void);
+
 YAPI b8 resource_system_loader_register(RESOURCE_LOADER loader);
 
 /**

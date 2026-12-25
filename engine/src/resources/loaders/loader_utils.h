@@ -15,6 +15,13 @@ struct RESOURCE_LOADER;
 b8 resource_path_find(const struct RESOURCE_LOADER* self, const char* name, const char* extension, char* out_path);
 
 /**
+ * @brief The name that loads a file: "paving" for "res://textures/paving.png", and the path without its extension for files
+ * in other folders.
+ * @param type_path The folder of the loader.
+ */
+b8 resource_name_from_path(const char* type_path, const char* path, char* out_name, u64 size);
+
+/**
  * @brief The path of a file beside another one, with the same name and another extension.
  * @param extension What path ends with, which is replaced.
  * @param out_path At least VFS_PATH_MAX bytes.

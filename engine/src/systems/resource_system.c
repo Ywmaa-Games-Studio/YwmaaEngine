@@ -2,6 +2,8 @@
 
 #include "core/logger.h"
 #include "core/ystring.h"
+#include "assets/asset_registry.h"
+#include "io/filesystem.h"
 #include "io/vfs.h"
 
 // Known resource loaders.
@@ -17,11 +19,22 @@
 typedef struct RESOURCE_SYSTEM_STATE {
     RESOURCE_SYSTEM_CONFIG config;
     RESOURCE_LOADER* registered_loaders;
+    ASSET_REGISTRY* registry;
 } RESOURCE_SYSTEM_STATE;
 
 static RESOURCE_SYSTEM_STATE* state_ptr = 0;
 
 static b8 load(const char* name, RESOURCE_LOADER* loader, void* params, RESOURCE* out_resource);
+
+// Apps have a finished list of their assets. Everywhere else the folder may have changed since the last start.
+static b8 registry_fill(ASSET_REGISTRY* registry) {
+    if (filesystem_exists(ASSET_INDEX_PATH)) return asset_registry_index_read(registry, ASSET_INDEX_PATH);
+    ASSET_SCAN_RESULT result;
+    if (!asset_registry_scan(registry, false, &result)) return false;
+    PRINT_INFO("Assets: %u files with an ID, with %u parts.", result.file_count, result.part_count);
+    if (result.missing_count) PRINT_WARNING("%u assets have no ID yet, so nothing can refer to them. `zig build assets` gives them one.", result.missing_count);
+    return true;
+}
 
 b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
     RESOURCE_SYSTEM_CONFIG* typed_config = (RESOURCE_SYSTEM_CONFIG*)config;
@@ -62,6 +75,10 @@ b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
     resource_system_loader_register(system_font_resource_loader_create());
     resource_system_loader_register(simple_scene_resource_loader_create());
 
+    // Without it everything still loads by its path.
+    state_ptr->registry = asset_registry_create();
+    if (!state_ptr->registry || !registry_fill(state_ptr->registry)) PRINT_ERROR("The IDs of the assets are unknown.");
+
     PRINT_INFO("Resource system initialized with base path '%s'.", typed_config->asset_base_path);
 
     return true;
@@ -69,10 +86,15 @@ b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
 
 void resource_system_shutdown(void* state) {
     if (state_ptr) {
+        asset_registry_destroy(state_ptr->registry);
         vfs_unmount("res");
         vfs_unmount("engine");
         state_ptr = 0;
     }
+}
+
+ASSET_REGISTRY* resource_system_registry(void) {
+    return state_ptr ? state_ptr->registry : 0;
 }
 
 b8 resource_system_loader_register(RESOURCE_LOADER loader) {

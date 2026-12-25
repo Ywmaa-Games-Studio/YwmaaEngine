@@ -1,5 +1,6 @@
 #include "test_manager.h"
 
+#include "core/language_tests.h"
 #include "memory/linear_allocator_tests.h"
 #include "variants/hashtable_tests.h"
 #include "input/input_tests.h"
@@ -12,6 +13,7 @@
 #include "platform/x11_pointer_tests.h"
 #include "platform/xr_hand_tests.h"
 #include "ui/ui_access_tests.h"
+#include "ui/ui_language_tests.h"
 #include "ui/ui_layout_tests.h"
 #include "ui/ui_browser_page_tests.h"
 #include "ui/ui_text_layout_tests.h"
@@ -50,6 +52,7 @@ int main() {
 
     // TODO: add test registrations here.
     linear_allocator_register_tests();
+    language_register_tests();
 
     hashtable_register_tests();
     input_register_tests();
@@ -71,6 +74,7 @@ int main() {
     ui_widget_register_tests();
     ui_theme_register_tests();
     ui_access_register_tests();
+    ui_language_register_tests();
 #endif
     ui_host_register_tests();
     ui_gui_register_tests();

@@ -640,6 +640,9 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
     const f32 opacity = parent_opacity * (1.0f - box->style.transparency);
     const f32 css_opacity = in_top_layer ? opacity : 1.0f - box->style.transparency;
     u64 style_hash = hash_bytes(style_inputs_hash(box, parent), &css_opacity, sizeof(css_opacity));
+    // The page itself stays left-to-right, so what is directly in it gets the program's direction.
+    const b8 gets_rtl = !parent && box->layout.direction == UI_DIRECTION_INHERIT && context->boxes[context->html_root].layout.direction == UI_DIRECTION_RTL;
+    if (gets_rtl) style_hash = hash_bytes(style_hash, &gets_rtl, sizeof(gets_rtl));
     if (style_hash != node->style_hash) {
         char css[UI_HTML_CSS_CAPACITY];
         CSS_WRITER w = {css, ui_html_css_build(box, parent, css, sizeof(css)), sizeof(css)};
@@ -648,6 +651,10 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
             css_text(&w, "opacity:");
             css_number(&w, css_opacity);
             css_text(&w, ";");
+        }
+        if (gets_rtl) {
+            css_text(&w, "direction:rtl;");
+            if (!(box->flags & UI_BOX_FLAG_FLOATING) && box->size[UI_AXIS_X].kind != UI_SIZE_GROW) css_text(&w, "align-self:flex-end;");
         }
         u32 length = w.length;
         command_string(state, UI_HTML_OP_SET_STYLE, index, css, length);

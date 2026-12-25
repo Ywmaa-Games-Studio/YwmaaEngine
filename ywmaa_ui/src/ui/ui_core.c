@@ -27,6 +27,7 @@
 #define UI_LONG_PRESS_TIME 0.5  // seconds
 
 static UI_CONTEXT* g_ui_context = 0;
+static E_UI_DIRECTION g_direction = UI_DIRECTION_LTR;  // the program's
 
 //START Hashing
 static u64 hash_mix(u64 x) {  // splitmix64 finalizer
@@ -560,6 +561,10 @@ static b8 box_is_rtl(const UI_CONTEXT* context, u32 index) {
     }
     return false;
 }
+
+void ui_direction_set(E_UI_DIRECTION direction) { g_direction = direction == UI_DIRECTION_RTL ? UI_DIRECTION_RTL : UI_DIRECTION_LTR; }
+
+E_UI_DIRECTION ui_direction_get(void) { return g_direction; }
 
 b8 ui_box_is_rtl(const UI_BOX* box) {
     return g_ui_context && box && box_is_rtl(g_ui_context, (u32)(box - g_ui_context->boxes));
@@ -2510,12 +2515,14 @@ void ui_begin_frame(f32 width, f32 height) {
     // Made with no parent, before the root is pushed.
     UI_BOX* html_root = box_touch(context, "##ui_html_root", 0, &index);
     html_root->layout.axis = UI_AXIS_Y;
+    html_root->layout.direction = g_direction;
     context->html_root = index;
 
     UI_BOX* root = box_touch(context, "##ui_root", 0, &index);
     root->size[UI_AXIS_X] = UI_FIXED(width);
     root->size[UI_AXIS_Y] = UI_FIXED(height);
     root->layout.axis = UI_AXIS_Y;
+    root->layout.direction = g_direction;
     root->layout.padding = context->safe_area;
     root->layout.float_offset.y = -context->view_shift;
     context->root = index;

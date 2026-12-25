@@ -106,10 +106,12 @@ static void item_keys_update(UI_CONTEXT* context, const UI_BOX* item, b8 is_subm
     if (ui_box_key_pressed(item, UI_KEY_RIGHT) && !is_submenu && context->menu_levels[0].is_bar) context->menu_bar_step = 1;
 }
 
-b8 ui_menu_item_ex(const char* label, const UI_MENU_ITEM_CONFIG* config) {
+b8 ui_menu_item_ex(const char* label, const UI_MENU_ITEM_CONFIG* config) { return ui_menu_item_key(label, label, config); }
+
+b8 ui_menu_item_key(const char* key, const char* label, const UI_MENU_ITEM_CONFIG* config) {
     UI_CONTEXT* context = ui_context_get_current();
     if (!context || !label) return false;
-    UI_BOX* item = item_build(label, label, ui_label_display_length(label), config ? config : &(UI_MENU_ITEM_CONFIG){0}, false);
+    UI_BOX* item = item_build(key, label, ui_label_display_length(label), config ? config : &(UI_MENU_ITEM_CONFIG){0}, false);
     if (!item) return false;
     const UI_MENU_LEVEL* level = level_current(context);
     if (level && hover_settled(context, item, MENU_HOVER_DELAY)) level_close_above(context, level);
@@ -222,12 +224,14 @@ static UI_BOX* bar_item_build(const char* label, b8 is_open) {
     return item;
 }
 
-b8 ui_submenu_begin(const char* label) {
+b8 ui_submenu_begin(const char* label) { return ui_submenu_begin_key(label, label); }
+
+b8 ui_submenu_begin_key(const char* key, const char* label) {
     UI_CONTEXT* context = ui_context_get_current();
     if (!context || !context->menu_depth || !label) return false;
     const UI_MENU_LEVEL level = *level_current(context);
     // Holds the item and the menu, so that a press on the item isn't one outside the menu.
-    UI_BOX* holder = ui_box_begin(label, 0);
+    UI_BOX* holder = ui_box_begin(key, 0);
     if (!holder) return false;
     holder->layout.axis = UI_AXIS_Y;
     if (!level.is_bar) holder->size[UI_AXIS_X] = UI_GROW(1);
@@ -336,7 +340,7 @@ b8 ui_combo(const char* label, i32* selected, const char* const* items, u32 item
     const b8 is_new = !ui_box_from_id(input_id);  // just opened: the key that did it isn't for the items
     if (is_new) ui_focus_move(input_id);
     u32 typed = ui_text_input("##filter", context->combo_filter, UI_COMBO_FILTER);
-    ui_accessible_name("Filter");
+    ui_accessible_name(ui_word("ui.filter", "Filter"));
     const UI_BOX* input = ui_box_from_id(input_id);
     u32 match_count = 0;
     for (u32 i = 0; i < item_count; ++i) {

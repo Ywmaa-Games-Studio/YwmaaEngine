@@ -64,6 +64,7 @@ This UI is the library `ywmaa_ui`. Its files are in `ywmaa_ui/src/ui/`, and are 
 | Panels in the world | `engine/src/ui/ui_world_panel.{h,c}`, `render_view_ui_panels.{h,c}`, `uipanel_shader.wgsl` |
 | Drawing any UI's geometry, on the screen or to a picture | `engine/src/renderer/render_ui_draw.{h,c}` |
 | Dear ImGui plugin | `imgui_ui/` |
+| Texts in several languages (in the engine, and in the UI's library) | `engine/src/core/language*.{h,c}`, `assets/languages/`, `engine/tools/language_tool.c` |
 | Unit tests | `test/src/ui/` |
 | Picture tests: the screens; comparing them | `test/ui_pictures/screens.c`; `main.zig` |
 
@@ -249,6 +250,7 @@ Rules:
 
 - An ID is the hash of the parent's ID plus the widget's label or explicit key.
 - `"Delete##row"` shows `Delete`, and hashes the whole string.
+- **A text that can change**, such as a translated one, needs a key of its own: `ui_button_key("delete", text)`. Every widget that shows its label has such a `_key` function, and all of `gui_*`; windows have `UI_WINDOW_CONFIG.key`. `ui_slider`, `ui_text_input` and `ui_dropdown` don't show their label, so it already is a key. The key `"delete"` gives the same ID as the label `"delete"`. Items of tabs and dropdowns don't need one: they go by their place in the list.
 - In loops, use `ui_push_id_u64(item_id)` / `ui_pop_id()`. Use a stable item ID, not the loop index, or state will jump when rows move.
 - A duplicate ID in one frame is an error, logged with the label.
 
@@ -484,7 +486,7 @@ Every box carries a role, states, a position and a name (`UI_BOX.aria`, `aria_st
 
 - **Without a reader** nothing is built: `accessibility_wanted()` is false until one asks.
 - **Not read:** panels in the 3D world, Dear ImGui, and on macOS, Android and ARM computers anything the engine draws. `-Daccessibility=false` leaves AccessKit out.
-- **On Linux** AccessKit can't yet pass on what a dropdown shows or whether something is open, so `platform_access.c` puts it in the description, in English until step 15.4.
+- **On Linux** AccessKit can't yet pass on what a dropdown shows or whether something is open, so `platform_access.c` puts it in the description, with the words `ui.expanded` and `ui.collapsed` (section 13).
 - **After calling another AccessKit function** run `engine/thirdparty/accesskit/trim.sh` again, or linking fails.
 - **Text that changes all the time**, such as an FPS counter, should have `aria = UI_ARIA_HIDDEN`.
 
@@ -497,7 +499,7 @@ For both:
 - **A new widget** sets `aria` and `aria_state` every frame, like its style.
 - **Scroll areas with nothing to focus** get a tab stop, so the arrow keys can scroll them.
 - **Contrast:** text needs 4.5:1. Put what is chosen in a list on `ui_selected_background()`, not on the accent colour.
-- The built-in names "Close", "Filter", "Hex color" and those of the colour presets are English until step 15.4.
+- The built-in names "Close", "Filter", "Hex color" and those of the colour presets are translated through `ui_words_set` (section 13).
 
 ### Input on the page (`platform_web.c`)
 
@@ -694,6 +696,7 @@ gui_window_end();
 - **First set:** window, row, label, wrapped text, button, checkbox, slider, text input, dropdown, tabs, scroll area, tree item, tooltip, separator, image, push/pop ID.
 - **What gets in:** only widgets that every plugin can build with its own normal widgets. Sizes are hints. Anything more belongs in the direct API.
 - **Same content, not the same look.** ImGui has no flexbox, no Arabic shaping or right-to-left layout, and no HTML output. Text that needs those must use this UI.
+- **Translated texts:** `gui_button_key(key, text)` and the like. In Dear ImGui they become `"text###key"`.
 - **No UI:** with no plugin, `gui_window_begin` and every widget return false and change nothing. So a dedicated server can use the same game code with `-Dui=none`.
 
 ### Rules
@@ -743,11 +746,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 ### M15: Reach
 **Milestone done when:** the testbed's settings can be used with only a gamepad (done, step 15.1), and with a screen reader on web (done, step 15.2; not yet heard with a real one) and on the desktop (done, step 15.3; heard with Orca on Linux, not yet tried on Windows).
 
-#### 15.4 Localisation
-- **Scope:** a string table per language with placeholders and plural rules, changed while running. Widget IDs come from the whole label, also the part before `##`, so labels first need a way to give an ID that doesn't change with the text.
-- **Files:** new files in `engine/src/core` or the UI, `game_ui.c`.
-- **Done when:** the testbed's settings switch between English and Arabic, with correct Arabic plurals, and nothing loses focus or state.
-
 #### 15.5 Inspector
 - **Scope:** shows bounds, ID, label, size rules and style of the box under the pointer, and the tree.
 - **Files:** new `ui_inspector.{h,c}`, a key in the testbed.
@@ -770,7 +768,7 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **HTML z-index tiers & popups:** `UI_BOX_FLAG_POPUP` and `UI_BOX_FLAG_MODAL` are forwarded to `ui_dom.js` (`data-ui-popup`, `data-ui-modal`). Z-index order: non-clickable custom overlay `1`, floating nodes `10`, windows/panels `50`, popups `200`, modals `300`. Popups anchored to their parent or the window (`float_anchor`) go in the browser's top layer instead, above every tier.
 - **Native pen/tablet input roadmap:** `INPUT_PEN_SAMPLE` and `input_process_pen_sample()` are in place. Web uses Pointer Events with `getCoalescedEvents()`, Android its motion events with their history, Wayland the tablet protocol; the other native platforms synthesize full-pressure mouse samples. Their backends are steps in [roadmap-input.md](roadmap-input.md).
 - **Stencil clipping (deferred):** Clipping currently uses axis-aligned scissor on both Vulkan and WebGPU because `renderpass.builtin.ui` has no depth/stencil attachment and neither backend exposes stencil state yet. M6 didn't need it: panels are cut to their rounded corners by alpha. It waits until something needs clips that aren't rectangles.
-- **Labels are IDs:** a button whose label changes ("Show" / "Hide") is another widget each time and loses its press and focus. `"text##key"` doesn't help, because the whole string is hashed. Use a fixed label, or a box with a fixed key and a text inside.
+- **Labels are IDs:** a button whose label changes ("Show" / "Hide") is another widget each time and loses its press and focus. `"text##key"` doesn't help, because the whole string is hashed. Use `ui_button_key("key", text)` (section 3, "IDs").
 - **Several instances:** what instances share, such as the glyph atlas, may only be thrown away when `UI_FRAME_INPUT.frame_index` changes. `draw_data_get` is valid until any instance of the plugin begins or ends a frame.
 
 #### Panels and the renderer
@@ -799,6 +797,7 @@ Run these inside `nix-shell`. `-Dui=ywmaa,imgui` builds both UIs, `-Dui=none` no
 zig build test -Dui=ywmaa,imgui      # also the UI's tests without the engine
 zig build test-ui                    # only those, which is much faster
 zig build ui-pictures                # only the picture tests, which are part of both above
+zig build language                   # only checks the language files, which is part of `test` too
 zig build ui-window                  # a panel without a GPU, runs until it is closed
 zig build test install -Dui=none
 zig build -Daccessibility=false
@@ -808,7 +807,7 @@ zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # tr
 ./testbed --renderer=VULKAN|WEBGPU [--vulkan-legacy] --ui=ywmaa,imgui [--stress-rebuild=50]
 ```
 
-**Picture tests:** `test/ui_pictures` draws 19 screens with the software painter, without a GPU or a window, and compares them with `test/ui_pictures/saved`. A screen fails if more than 4 of its pixels differ by more than 2 of 255 in a colour.
+**Picture tests:** `test/ui_pictures` draws 22 screens with the software painter, without a GPU or a window, and compares them with `test/ui_pictures/saved`. A screen fails if more than 4 of its pixels differ by more than 2 of 255 in a colour.
 - **If one fails:** `zig-out/ui-pictures/<name>-difference.png` has the saved picture, the new one, and what differs in red.
 - **After a wanted change:** look at those pictures, then save the new ones and commit them. The tests themselves never save anything.
 
@@ -865,6 +864,8 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 
 12. **Picture tests: decided (2026-12-25).** PNGs in the repository, renewed with `--update`; nearly exact, because the painter gives the same pixels everywhere; small screens built in the test instead of the testbed's windows; part of `zig build test-ui`. `zig build pictures` stays the renderer's and has no UI.
 
+13. **Languages: decided (2026-12-25).** A key as an argument of its own, not `"text###key"`; tables in the engine's core as text files, or as C files for devices without files; short keys that fall back to English; named placeholders; plural rules by hand from CLDR; the program sets one direction; digits set in the language file, Latin ones in the testbed's Arabic; Dear ImGui stays English.
+
 Separate from this work: web builds request 1.5 GB of initial memory, which is likely to fail on many phones. It's worth lowering before promoting web tools.
 
 ## 12. Instructions for Claude Code
@@ -876,3 +877,61 @@ Separate from this work: web builds request 1.5 GB of initial memory, which is l
 - Every feature must work in both backends, or be clearly marked as RENDERED-only.
 - Don't add calls from the engine to one particular UI. Go through the host.
 - If the design turns out to be wrong, say so and propose a change to this file instead of working around it silently.
+
+## 13. Languages
+
+Texts come from a table per language and can change while the program runs. Nothing loses focus or state, because widgets are found by key. The API is `engine/src/core/language.h`. It has no memory of its own and needs only the log, so it is in the UI's library for small devices too.
+
+```c
+language_file_load("en");   // assets/languages/en.lang; the first one is used where another lacks a text
+language_file_load("ar");
+language_set("ar");
+
+// Every frame, before building the UI:
+ui_words_set(text_get_or);  // the UI's own words, such as "Close"
+ui_direction_set(language_current()->is_rtl ? UI_DIRECTION_RTL : UI_DIRECTION_LTR);
+
+if (ui_button_key(TEXT_KEY("settings.apply"))) ...
+char text[128];
+ui_label(TEXT_FORMAT(text, "settings.applied", TEXT_COUNT("count", count)));
+```
+
+```
+language = ar
+name = العربية
+direction = rtl
+
+settings.apply = تطبيق
+settings.applied.two = طُبِّق مرتين.
+settings.applied.few = طُبِّق {count} مرات.
+```
+
+- **Missing texts:** first English, then the key itself. Each is logged once.
+- **Placeholders** have names, so a translation can order them freely: `{count}`, or `{volume:.2}` for two decimals. An unknown one is shown as it is and logged once. `{{` is a brace.
+- **Plurals:** `TEXT_COUNT` chooses the form: `zero`, `one`, `two`, `few`, `many` or `other`. The rules of 81 languages are written by hand in `language_plural.c` after CLDR 49. Other languages always use `other`, which is logged once. A form may leave out the number.
+- **Digits and the decimal sign** are set in the language file (`digits = arabic`, `decimal = ,`).
+- **Direction:** `ui_direction_set` is for the whole program, like `ui_theme_set`. A box can still set its own.
+- **A part in another language:** `language_push("en")` and `language_pop()`. The testbed does this around Dear ImGui, which can't join Arabic letters.
+- **An icon in front of a text** counts as a left-to-right letter, in the engine and in browsers. Put U+200F before it in a right-to-left layout, or give the icon a box of its own.
+
+### Checking
+`zig build language`, also part of `zig build test`, compares every language with English: missing and unknown keys, placeholders and plural forms. It also finds keys that the code uses and English lacks, and keys that nobody uses. It looks for the key as a string in `text_get`, `text_format`, `TEXT_FORMAT`, `TEXT_KEY` and `TEXT_ID`, so mark keys in lists with `TEXT_ID("...")`.
+
+### A new language
+1. Copy `assets/languages/en.lang` to `<code>.lang`, change `language` and `name`, and translate.
+2. Run `zig build language`, which names the plural forms it needs.
+3. Add it to the list in `game_ui.c`, and check that the fonts have its characters.
+
+### Without files
+A language becomes a C file with a `const LANGUAGE`, for `language_add`:
+
+```sh
+zig build language -- assets/languages/ar.lang --name language_ar -o language_ar.c
+```
+
+### Known limits
+- Only the testbed's settings are translated. Its other windows are English.
+- **Right to left, drawn by the engine:** sliders grow from the left, and a checkbox's box is at the left end of its row, far from its text. In HTML both are mirrored.
+- **Right to left, everywhere:** submenus open and are used with the arrow keys as in left-to-right layouts.
+- Filled-in values aren't isolated from the text around them, so an English name at the edge of an Arabic text can end up on the wrong side of its punctuation. Direction marks (U+200E, U+200F) in the translation help.
+- The page's `lang` attribute isn't set, so a screen reader on web may choose the wrong voice.

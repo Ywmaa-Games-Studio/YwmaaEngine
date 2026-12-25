@@ -160,6 +160,17 @@ u32 ui_theme_version_get(void) {
 }
 //END Theme
 
+//START Words
+static const char* (*g_word_get)(const char* key, const char* english);
+
+void ui_words_set(const char* (*get)(const char* key, const char* english)) { g_word_get = get; }
+
+const char* ui_word(const char* key, const char* english) {
+    const char* word = g_word_get ? g_word_get(key, english) : 0;
+    return word ? word : english;
+}
+//END Words
+
 //START Containers
 UI_BOX* ui_panel_begin(const char* label, const UI_PANEL_CONFIG* config) {
     const UI_THEME* theme = ui_theme_get();
@@ -245,9 +256,11 @@ UI_BOX* ui_paragraph(const char* text) {
     return box;
 }
 
-b8 ui_button(const char* label) {
+b8 ui_button(const char* label) { return ui_button_key(label, label); }
+
+b8 ui_button_key(const char* key, const char* label) {
     const UI_THEME* theme = ui_theme_get();
-    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    UI_BOX* box = ui_box_make(key, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!box) return false;
     UI_SIGNAL signal = ui_box_signal(box);
     box->role = UI_ROLE_BUTTON;
@@ -264,9 +277,11 @@ b8 ui_button(const char* label) {
     return signal.clicked;
 }
 //START Controls
-b8 ui_checkbox(const char* label, b8* value) {
+b8 ui_checkbox(const char* label, b8* value) { return ui_checkbox_key(label, label, value); }
+
+b8 ui_checkbox_key(const char* key, const char* label, b8* value) {
     const UI_THEME* theme = ui_theme_get();
-    UI_BOX* box = ui_box_make(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    UI_BOX* box = ui_box_make(key, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!box || !value) return false;
     UI_SIGNAL signal = ui_box_signal(box);
     b8 changed = false;
@@ -573,10 +588,11 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
         changed = true;
     }
 
+    const E_UI_KEY next = ui_box_is_rtl(row) ? UI_KEY_LEFT : UI_KEY_RIGHT, previous = ui_box_is_rtl(row) ? UI_KEY_RIGHT : UI_KEY_LEFT;
     for (u32 i = 0; i < count; ++i) {
         ui_push_id_u64(i);
         b8 is_active = (i32)i == *active_tab;
-        UI_BOX* tab = ui_box_make(labels[i], UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+        UI_BOX* tab = ui_box_make("##tab", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
         UI_SIGNAL sig = ui_box_signal(tab);
         tab->role = UI_ROLE_BUTTON;
         ui_control_height_set(tab);
@@ -596,7 +612,7 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
             *active_tab = (i32)i;
             changed = true;
         }
-        i32 step = (ui_box_key_pressed(tab, UI_KEY_RIGHT) && i + 1 < count) - (ui_box_key_pressed(tab, UI_KEY_LEFT) && i > 0);
+        i32 step = (ui_box_key_pressed(tab, next) && i + 1 < count) - (ui_box_key_pressed(tab, previous) && i > 0);
         if (step) {
             *active_tab = (i32)i + step;
             changed = true;
@@ -840,11 +856,14 @@ static u32 tree_level_get(void) {
     return 0;
 }
 
-b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
+b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) { return ui_tree_item_begin_key(label, label, expanded, is_leaf); }
+
+b8 ui_tree_item_begin_key(const char* key, const char* label, b8* expanded, b8 is_leaf) {
     const UI_THEME* theme = ui_theme_get();
     const u32 level = tree_level_get();
-    UI_BOX* container = ui_box_begin(label, 0);
+    UI_BOX* container = ui_box_begin(key, 0);
     if (!container) return false;
+    const b8 is_rtl = ui_box_is_rtl(container);
     if (!level) container->aria = UI_ARIA_TREE;  // each item outside of others is one
     container->layout.axis = UI_AXIS_Y;
     container->layout.gap = theme->gap * 0.25f;
@@ -853,7 +872,12 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
     b8 open = !is_leaf && expanded && *expanded;
     u32 display_len = ui_label_display_length(label);
     char row_text[256];
-    const char* prefix = is_leaf ? "" : open ? ui_icon(UI_ICON_CHEVRON_DOWN " ", "v  ") : ui_icon(UI_ICON_CHEVRON_RIGHT " ", ">  ");
+    // An icon counts as a left-to-right letter, so in a right-to-left tree a mark (U+200F) before it sets the direction.
+#define RTL "\xE2\x80\x8F"
+    const char* prefix = open ? ui_icon(UI_ICON_CHEVRON_DOWN " ", "v  ") : ui_icon(UI_ICON_CHEVRON_RIGHT " ", ">  ");
+    if (is_rtl) prefix = open ? ui_icon(RTL UI_ICON_CHEVRON_DOWN " ", RTL "v  ") : ui_icon(RTL UI_ICON_CHEVRON_LEFT " ", RTL ">  ");  // brackets are mirrored by the text
+    if (is_leaf) prefix = "";
+#undef RTL
     u32 plen = (u32)string_length(prefix);
     for (u32 i = 0; i < plen; ++i) row_text[i] = prefix[i];
     u32 copy_len = display_len < sizeof(row_text) - plen - 1 ? display_len : (u32)sizeof(row_text) - plen - 1;
@@ -868,7 +892,7 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
     header->aria_index = level + 1;
     header->size[UI_AXIS_X] = UI_GROW(1);
     header->layout.padding = (UI_EDGES){6.0f, 3.0f, 6.0f, 3.0f};
-    if (is_leaf) header->layout.padding.left += theme->font_size * 1.27f;  // where the text after an arrow starts
+    if (is_leaf) *(is_rtl ? &header->layout.padding.right : &header->layout.padding.left) += theme->font_size * 1.27f;  // where the text after an arrow starts
     Color hbg = ui_color_lerp((Color){{{0.0f, 0.0f, 0.0f, 0.0f}}}, theme->button_hot, header->hot_t);
     header->style.background = ui_color_lerp(hbg, theme->button_active, header->active_t);
     header->style.corner_radius = theme->corner_radius * 0.5f;
@@ -883,8 +907,8 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
             *expanded = !*expanded;
             open = *expanded;
         }
-        if (ui_box_key_pressed(header, UI_KEY_RIGHT)) *expanded = open = true;
-        if (ui_box_key_pressed(header, UI_KEY_LEFT)) *expanded = open = false;
+        if (ui_box_key_pressed(header, is_rtl ? UI_KEY_LEFT : UI_KEY_RIGHT)) *expanded = open = true;
+        if (ui_box_key_pressed(header, is_rtl ? UI_KEY_RIGHT : UI_KEY_LEFT)) *expanded = open = false;
     }
 
     if (!is_leaf) header->aria_state = UI_ARIA_CAN_EXPAND | (open ? UI_ARIA_EXPANDED : 0);
@@ -896,7 +920,7 @@ b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf) {
             children->aria_index = level + 1;
             children->layout.axis = UI_AXIS_Y;
             children->layout.gap = theme->gap * 0.25f;
-            children->layout.padding = (UI_EDGES){18.0f, 2.0f, 0.0f, 2.0f};
+            children->layout.padding = (UI_EDGES){is_rtl ? 0.0f : 18.0f, 2.0f, is_rtl ? 18.0f : 0.0f, 2.0f};
             children->size[UI_AXIS_X] = UI_GROW(1);
         }
         return true;
@@ -912,7 +936,9 @@ void ui_tree_item_end(void) {
 }
 
 //START Modals
-b8 ui_modal_begin(const char* title, b8* open) {
+b8 ui_modal_begin(const char* title, b8* open) { return ui_modal_begin_key(title, title, open); }
+
+b8 ui_modal_begin_key(const char* key, const char* title, b8* open) {
     const UI_THEME* theme = ui_theme_get();
     if (!open || !*open) {
         return false;
@@ -920,10 +946,10 @@ b8 ui_modal_begin(const char* title, b8* open) {
     if (ui_backend_resolve(UI_BACKEND_AUTO) == UI_BACKEND_HTML) {
         ui_html_scope_begin();
     }
-    UI_ID id = ui_id_from_label(title);  // the backdrop's, so in the same scope
+    UI_ID id = ui_id_from_label(key);  // the backdrop's, so in the same scope
     if (!ui_popup_is_open(id)) ui_popup_open_ex(id, true);
     UI_BOX* root = ui_box_root();
-    UI_BOX* backdrop = ui_box_begin(title, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_CLICKABLE);
+    UI_BOX* backdrop = ui_box_begin(key, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_MODAL | UI_BOX_FLAG_CLICKABLE);
     if (!backdrop) {
         ui_html_scope_end();
         return false;
@@ -974,7 +1000,7 @@ b8 ui_modal_begin(const char* title, b8* open) {
     close_btn->style.text_color = theme->button_text;
     close_btn->style.font_size = theme->font_size * 0.9f;
     ui_box_text_set(close_btn, ui_icon(UI_ICON_X, "x"));
-    close_btn->aria_label = "Close";
+    close_btn->aria_label = ui_word("ui.close", "Close");
     ui_box_end();  // header
 
     if (csig.clicked || ui_box_key_pressed(backdrop, UI_KEY_ESCAPE)) {

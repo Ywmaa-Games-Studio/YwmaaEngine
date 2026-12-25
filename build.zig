@@ -200,6 +200,17 @@ pub fn build(b: *std.Build) !void {
     const ui_capacities = b.option([]const u8, "ui-capacities", "Only for ui-library: a header with shorter lists, such as ui/ui_capacities_small.h");
     const ui_library = try addUiLibrary(b, io, .static, target, optimize, engine_flags.items, ui_capacities);
     ui_library_step.dependOn(&b.addInstallArtifact(ui_library, .{}).step);
+
+    // Language files: checked against each other and the code, or written as C files (docs/UISystem.md, section 13).
+    const language_tool = addLanguageTool(b);
+    const language_step = b.step("language", "Check the language files, or write one as a C file (-- <file.lang> --name <name> -o <file.c>)");
+    const language_check = try addLanguageCheck(b, io, language_tool);
+    language_step.dependOn(language_check);
+    const language_run = b.addRunArtifact(language_tool); // without arguments it does nothing
+    language_run.addPassthruArgs();
+    language_run.has_side_effects = true;
+    language_step.dependOn(&language_run.step);
+
     // Fonts inside a program: zig build ui-font -- <font> --size 18 --characters latin,arabic --name my_font -o my_font.c
     const ui_font_step = b.step("ui-font", "Write a font at one size as a C file, for programs without files (-- --help)");
     const ui_font_run = b.addRunArtifact(try addUiFontTool(b, io));
@@ -954,6 +965,7 @@ pub fn build(b: *std.Build) !void {
         const run_unit_tests = b.addRunArtifact(unit_tests);
         const test_step = b.step("test", "Run unit tests");
         test_step.dependOn(&run_unit_tests.step);
+        test_step.dependOn(language_check);
 
         // The UI's tests again, with its library instead of the engine.
         if (ui_ywmaa) {
@@ -970,9 +982,10 @@ pub fn build(b: *std.Build) !void {
             for ([_][]const u8{ "engine/src", "test/src", "ywmaa_ui/src" }) |path| ui_tests.root_module.addIncludePath(b.path(path));
             const ui_test_flags = &.{ "-DYIMPORT", "-DYUI_YWMAA", "-DYUI_STANDALONE" };
             ui_tests.root_module.addCSourceFile(.{ .file = b.path("test/ui_standalone/main.c"), .flags = ui_test_flags });
-            for ([_][]const u8{ "access", "html", "layout", "nav", "text", "text_edit", "text_layout", "theme", "widget" }) |name| {
+            for ([_][]const u8{ "access", "html", "language", "layout", "nav", "text", "text_edit", "text_layout", "theme", "widget" }) |name| {
                 ui_tests.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/src/ui/ui_{s}_tests.c", .{name})), .flags = ui_test_flags });
             }
+            ui_tests.root_module.addCSourceFile(.{ .file = b.path("test/src/core/language_tests.c"), .flags = ui_test_flags });
             const ui_test_library = if (ui_capacities == null) ui_library else try addUiLibrary(b, io, .static, target, optimize, engine_flags.items, null);
             ui_tests.root_module.linkLibrary(ui_test_library);
             test_ui_step.dependOn(&b.addRunArtifact(ui_tests).step);
@@ -985,7 +998,7 @@ pub fn build(b: *std.Build) !void {
             ui_tests.root_module.addCSourceFile(.{ .file = ui_test_font, .flags = ui_test_flags });
             unit_tests.root_module.addCSourceFile(.{ .file = ui_test_font, .flags = testbed_flags.items });
             try addUiPaintTest(b, io, test_ui_step, target, ui_test_font);
-            try addUiPicturesTest(b, io, test_ui_step, target);
+            try addUiPicturesTest(b, io, language_tool, test_ui_step, target);
             if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
                 try addUiPaintTest(b, io, test_ui_step, b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl }), ui_test_font);
             }
@@ -1060,7 +1073,51 @@ fn addUiLibrary(b: *std.Build, io: std.Io, linkage: std.builtin.LinkMode, target
     library.root_module.addIncludePath(b.path("ywmaa_ui/src"));
     try addCSources(b, io, library.root_module, "ywmaa_ui/src/ui", flags);
     try addCSources(b, io, library.root_module, "ywmaa_ui/standalone", flags);
+    for ([_][]const u8{ "language.c", "language_parse.c", "language_plural.c" }) |name| {
+        library.root_module.addCSourceFile(.{ .file = b.path(b.fmt("engine/src/core/{s}", .{name})), .flags = flags });
+    }
     return library;
+}
+
+/// Checks language files and writes them as C files: engine/tools/language_tool.c, for this computer.
+fn addLanguageTool(b: *std.Build) *std.Build.Step.Compile {
+    const tool = b.addExecutable(.{
+        .name = "language_tool",
+        .root_module = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseSafe, .link_libc = true }),
+    });
+    tool.root_module.addIncludePath(b.path("engine/src"));
+    for ([_][]const u8{ "engine/tools/language_tool.c", "engine/src/core/language_parse.c", "engine/src/core/language_plural.c" }) |path| {
+        tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror" } });
+    }
+    return tool;
+}
+
+/// Compares assets/languages with English, and with the keys that the testbed, the UI and the engine use.
+fn addLanguageCheck(b: *std.Build, io: std.Io, tool: *std.Build.Step.Compile) !*std.Build.Step {
+    const run = b.addRunArtifact(tool);
+    run.addArg("--check");
+    run.addFileArg(b.path("assets/languages/en.lang"));
+    for ([_][]const u8{ "assets/languages", "testbed_lib/src", "ywmaa_ui/src/ui", "engine/src/platform" }, 0..) |path, i| {
+        if (i == 1) run.addArg("--code");
+        var dir = try std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+        defer dir.close(io);
+        b.dependOnDirectoryContents(.{ .cwd_relative = path });
+        var files = dir.iterate();
+        while (try files.next(io)) |file| {
+            if (!std.mem.endsWith(u8, file.name, if (i == 0) ".lang" else ".c") or std.mem.eql(u8, file.name, "en.lang")) continue;
+            run.addFileArg(b.path(b.pathJoin(&.{ path, file.name })));
+        }
+    }
+    run.expectExitCode(0);
+    return &run.step;
+}
+
+/// A language file as a C file with a `const LANGUAGE`.
+fn addLanguageSource(b: *std.Build, tool: *std.Build.Step.Compile, code: []const u8) std.Build.LazyPath {
+    const run = b.addRunArtifact(tool);
+    run.addFileArg(b.path(b.fmt("assets/languages/{s}.lang", .{code})));
+    run.addArgs(&.{ "--name", b.fmt("language_{s}", .{code}), "-o" });
+    return run.addOutputFileArg(b.fmt("language_{s}.c", .{code}));
 }
 
 /// Writes a font as a C file: ywmaa_ui/tools/ui_font_tool.c, for this computer.
@@ -1147,7 +1204,7 @@ fn addUiPaintTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target:
 
 /// The UI's screens against saved pictures, drawn without a GPU: test/ui_pictures/main.zig. The tests only compare;
 /// `zig build ui-pictures -- --update` saves them.
-fn addUiPicturesTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !void {
+fn addUiPicturesTest(b: *std.Build, io: std.Io, language_tool: *std.Build.Step.Compile, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !void {
     const pictures = b.addExecutable(.{
         .name = "ui_pictures",
         .root_module = b.createModule(.{
@@ -1159,6 +1216,7 @@ fn addUiPicturesTest(b: *std.Build, io: std.Io, test_step: *std.Build.Step, targ
     });
     for ([_][]const u8{ "engine/src", "ywmaa_ui/src", "ywmaa_ui/standalone" }) |path| pictures.root_module.addIncludePath(b.path(path));
     pictures.root_module.addCSourceFile(.{ .file = b.path("test/ui_pictures/screens.c"), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror", "-Wno-missing-braces" } });
+    for ([_][]const u8{ "en", "ar" }) |code| pictures.root_module.addCSourceFile(.{ .file = addLanguageSource(b, language_tool, code), .flags = &.{"-DYIMPORT"} });
     pictures.root_module.addCSourceFile(.{ .file = b.path("test/pictures/stb_image.c") });
     pictures.root_module.linkLibrary(try addUiLibrary(b, io, .static, target, .ReleaseSafe, &.{"-DYEXPORT"}, null));
     const pictures_step = b.step("ui-pictures", "Compare the UI's screens with saved pictures, or save them: -- --update [names]");

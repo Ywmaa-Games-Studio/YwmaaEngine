@@ -139,6 +139,23 @@ u8 ui_text_layout_bidi() {
     u32 word[] = {6, 5, 3, 4, 2, 1, 0};
     expect_to_be_true(visual_is(&l, 0, word, 7));
 
+    // Brackets are mirrored in right-to-left text only, also around a number, but not inside an English part.
+    expect_to_be_true(layout("\xD8\xA7 (1) a(b)c", 0, &l));
+    expect_to_be_true(l.glyphs[2].glyph->codepoint == ')' && l.glyphs[4].glyph->codepoint == '(');
+    expect_to_be_true(l.glyphs[7].glyph->codepoint == '(' && l.glyphs[9].glyph->codepoint == ')');
+    expect_to_be_true(layout("(a)", 0, &l));
+    expect_to_be_true(l.glyphs[0].glyph->codepoint == '(');
+
+    // A direction mark sets the paragraph's direction. It has no glyph and no width.
+    expect_to_be_true(layout("abc", 0, &l));
+    const f32 width = l.lines[0].width;
+    expect_to_be_true(layout("\xE2\x80\x8F" "abc", 0, &l));
+    expect_to_be_true(l.lines[0].rtl);
+    expect_float_to_be(width, l.lines[0].width);
+    expect_to_be_true(!l.glyphs[0].glyph && l.glyphs[1].glyph);
+    expect_to_be_true(layout("\xE2\x80\x8E" "\xD8\xA7\xD8\xA8", 0, &l));
+    expect_to_be_false(l.lines[0].rtl);
+
     // Each paragraph has its own direction.
     expect_to_be_true(layout("abc\n\xD8\xA7\xD8\xA8", 0, &l));
     expect_to_be_true(l.line_count == 2);

@@ -69,9 +69,9 @@ b8 ui_icon_button(const char* label, const char* icon, const char* letter) {
 //END Parts of widgets
 
 // A clickable row: what a radio button and a switch are made of.
-static UI_BOX* choice_begin(const char* label, UI_SIGNAL* out_signal) {
+static UI_BOX* choice_begin(const char* key, UI_SIGNAL* out_signal) {
     const UI_THEME* theme = ui_theme_get();
-    UI_BOX* row = ui_box_begin(label, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
+    UI_BOX* row = ui_box_begin(key, UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_FOCUSABLE);
     if (!row) return 0;
     *out_signal = ui_box_signal(row);
     row->role = UI_ROLE_BUTTON;
@@ -91,11 +91,13 @@ static void choice_end(UI_BOX* row, const char* label) {
     ui_last_box_set(row);
 }
 
-b8 ui_radio(const char* label, i32* value, i32 option) {
+b8 ui_radio(const char* label, i32* value, i32 option) { return ui_radio_key(label, label, value, option); }
+
+b8 ui_radio_key(const char* key, const char* label, i32* value, i32 option) {
     if (!value) return false;
     const UI_THEME* theme = ui_theme_get();
     UI_SIGNAL signal;
-    UI_BOX* row = choice_begin(label, &signal);
+    UI_BOX* row = choice_begin(key, &signal);
     if (!row) return false;
     b8 changed = signal.clicked && *value != option;
     if (changed) *value = option;
@@ -122,11 +124,13 @@ b8 ui_radio(const char* label, i32* value, i32 option) {
     return changed;
 }
 
-b8 ui_switch(const char* label, b8* value) {
+b8 ui_switch(const char* label, b8* value) { return ui_switch_key(label, label, value); }
+
+b8 ui_switch_key(const char* key, const char* label, b8* value) {
     if (!value) return false;
     const UI_THEME* theme = ui_theme_get();
     UI_SIGNAL signal;
-    UI_BOX* row = choice_begin(label, &signal);
+    UI_BOX* row = choice_begin(key, &signal);
     if (!row) return false;
     if (signal.clicked) *value = !*value;
     f32 on = ui_box_animate(row, *value ? 1.0f : 0.0f);
@@ -255,11 +259,14 @@ void ui_separator(const char* text) {
     ui_box_end();
 }
 
-b8 ui_collapsible_begin(const char* label, b8* open) {
+b8 ui_collapsible_begin(const char* label, b8* open) { return ui_collapsible_begin_key(label, label, open); }
+
+b8 ui_collapsible_begin_key(const char* key, const char* label, b8* open) {
     if (!open) return false;
     const UI_THEME* theme = ui_theme_get();
-    UI_BOX* section = ui_box_begin(label, 0);
+    UI_BOX* section = ui_box_begin(key, 0);
     if (!section) return false;
+    const b8 is_rtl = ui_box_is_rtl(section);
     section->layout.axis = UI_AXIS_Y;
     section->layout.gap = theme->gap;
     section->size[UI_AXIS_X] = UI_GROW(1);
@@ -278,7 +285,7 @@ b8 ui_collapsible_begin(const char* label, b8* open) {
     header->style.background = ui_color_lerp(ui_color_lerp(theme->button, theme->button_hot, header->hot_t), theme->button_active, header->active_t);
     header->style.corner_radius = theme->corner_radius;
     if (*open) ui_part_icon(UI_ICON_CHEVRON_DOWN, "v", theme->text_muted, theme->font_size);
-    else ui_part_icon(UI_ICON_CHEVRON_RIGHT, ">", theme->text_muted, theme->font_size);
+    else ui_part_icon(is_rtl ? UI_ICON_CHEVRON_LEFT : UI_ICON_CHEVRON_RIGHT, is_rtl ? "<" : ">", theme->text_muted, theme->font_size);
     UI_BOX* title = ui_part_text(label, ui_label_display_length(label), theme->button_text, theme->font_size);
     title->size[UI_AXIS_X] = UI_GROW(1);
     ui_box_end();
@@ -291,7 +298,7 @@ b8 ui_collapsible_begin(const char* label, b8* open) {
     UI_BOX* content = ui_box_begin("##content", 0);
     content->layout.axis = UI_AXIS_Y;
     content->layout.gap = theme->gap;
-    content->layout.padding = (UI_EDGES){theme->padding, 0.0f, 0.0f, theme->gap * 0.5f};
+    content->layout.padding = (UI_EDGES){is_rtl ? 0.0f : theme->padding, 0.0f, is_rtl ? theme->padding : 0.0f, theme->gap * 0.5f};
     content->size[UI_AXIS_X] = UI_GROW(1);
     return true;
 }

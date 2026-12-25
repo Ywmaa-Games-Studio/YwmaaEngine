@@ -4,8 +4,10 @@
 // two test programs would write the same page at the same time.
 
 #include "test_manager.h"
+#include "core/language_tests.h"
 #include "ui/ui_access_tests.h"
 #include "ui/ui_html_tests.h"
+#include "ui/ui_language_tests.h"
 #include "ui/ui_layout_tests.h"
 #include "ui/ui_nav_tests.h"
 #include "ui/ui_text_edit_tests.h"
@@ -46,6 +48,8 @@ int main(void) {
     ui_theme_register_tests();
     ui_access_register_tests();
     ui_nav_register_tests();
+    language_register_tests();
+    ui_language_register_tests();
 
     u32 failed = 0, skipped = 0;
     for (u32 i = 0; i < test_count; ++i) {

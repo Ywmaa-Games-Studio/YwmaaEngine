@@ -279,7 +279,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     ui_paint_circle(sv_paint, rx, ry, 5.0f, (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}});
     ui_paint_circle(sv_paint, rx, ry, 3.0f, ui_color_hsv_to_rgb(state->h, state->s, state->v, 1.0f));
 
-    UI_BOX* sv_canvas = ui_custom_canvas("##cp_sv", "Saturation and Value", panel_w, sv_h, sv_paint);
+    UI_BOX* sv_canvas = ui_custom_canvas("##cp_sv", ui_word("ui.saturation_value", "Saturation and Value"), panel_w, sv_h, sv_paint);
     if (sv_canvas) {
         sv_canvas->style.border_width = 1.0f;
         sv_canvas->style.border_color = theme->input_border;
@@ -311,7 +311,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     ui_paint_rect_outline(hue_paint, hx - 3.0f, 0.0f, 6.0f, hue_h, 1.0f, 2.0f, (Color){{{0.0f, 0.0f, 0.0f, 0.9f}}});
     ui_paint_rect_outline(hue_paint, hx - 2.0f, 1.0f, 4.0f, hue_h - 2.0f, 1.0f, 1.5f, (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}});
 
-    UI_BOX* hue_canvas = ui_custom_canvas("##cp_hue", "Hue", panel_w, hue_h, hue_paint);
+    UI_BOX* hue_canvas = ui_custom_canvas("##cp_hue", ui_word("ui.hue", "Hue"), panel_w, hue_h, hue_paint);
     if (hue_canvas) {
         hue_canvas->style.border_width = 1.0f;
         hue_canvas->style.border_color = theme->input_border;
@@ -334,7 +334,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
         ui_paint_rect_outline(alpha_paint, ax - 3.0f, 0.0f, 6.0f, alpha_h, 1.0f, 2.0f, (Color){{{0.0f, 0.0f, 0.0f, 0.9f}}});
         ui_paint_rect_outline(alpha_paint, ax - 2.0f, 1.0f, 4.0f, alpha_h - 2.0f, 1.0f, 1.5f, (Color){{{1.0f, 1.0f, 1.0f, 1.0f}}});
 
-        UI_BOX* alpha_canvas = ui_custom_canvas("##cp_alpha", "Alpha", panel_w, alpha_h, alpha_paint);
+        UI_BOX* alpha_canvas = ui_custom_canvas("##cp_alpha", ui_word("ui.alpha", "Alpha"), panel_w, alpha_h, alpha_paint);
         if (alpha_canvas) {
             alpha_canvas->style.border_width = 1.0f;
             alpha_canvas->style.border_color = theme->input_border;
@@ -359,7 +359,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     UI_PAINT_LIST* swatch_paint = ui_paint_list_begin(32);
     draw_checkerboard(swatch_paint, 38.0f, 28.0f, 7.0f);
     ui_paint_rect(swatch_paint, 0.0f, 0.0f, 38.0f, 28.0f, 0.0f, rgb_cur);
-    UI_BOX* swatch = ui_custom_canvas("##cp_swatch", "Selected Color", 38.0f, 28.0f, swatch_paint);
+    UI_BOX* swatch = ui_custom_canvas("##cp_swatch", ui_word("ui.selected_color", "Selected Color"), 38.0f, 28.0f, swatch_paint);
     if (swatch) {
         swatch->style.border_width = 1.0f;
         swatch->style.border_color = theme->panel_border;
@@ -368,7 +368,7 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
     u32 hex_res = ui_text_input("##hex", state->hex_buf, sizeof(state->hex_buf));
     UI_BOX* hex_box = ui_last_box();
     if (hex_box) hex_box->size[UI_AXIS_X] = UI_GROW(1);
-    ui_accessible_name("Hex color");
+    ui_accessible_name(ui_word("ui.hex_color", "Hex color"));
     if (hex_res & (UI_TEXT_INPUT_CHANGED | UI_TEXT_INPUT_SUBMITTED)) {
         Color parsed;
         if (ui_color_from_hex(state->hex_buf, &parsed)) {
@@ -465,7 +465,10 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
         {{{0.25f, 0.54f, 0.96f, 1.0f}}},  // blue
         {{{0.64f, 0.34f, 0.90f, 1.0f}}},  // purple
     };
-    static const char* const preset_names[10] = {"White", "Light gray", "Dark gray", "Black", "Red", "Orange", "Yellow", "Green", "Blue", "Purple"};
+    const char* const preset_names[10] = {
+        ui_word("ui.white", "White"), ui_word("ui.light_gray", "Light gray"), ui_word("ui.dark_gray", "Dark gray"), ui_word("ui.black", "Black"),
+        ui_word("ui.red", "Red"), ui_word("ui.orange", "Orange"), ui_word("ui.yellow", "Yellow"), ui_word("ui.green", "Green"),
+        ui_word("ui.blue", "Blue"), ui_word("ui.purple", "Purple")};
     UI_BOX* swatch_row = ui_box_begin("##cp_presets", 0);
     if (swatch_row) {
         swatch_row->layout.axis = UI_AXIS_X;
@@ -501,8 +504,12 @@ b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state
 }
 
 b8 ui_color_picker_window(const char* title, Vector2* position, b8* open, Color* color, UI_COLOR_PICKER_STATE* state, b8 show_alpha) {
+    return ui_color_picker_window_key(title ? title : "Color Picker", title ? title : ui_word("ui.color_picker", "Color Picker"), position, open, color, state, show_alpha);
+}
+
+b8 ui_color_picker_window_key(const char* key, const char* title, Vector2* position, b8* open, Color* color, UI_COLOR_PICKER_STATE* state, b8 show_alpha) {
     Vector2 size = {{{256.0f, 0.0f}}};
-    if (!ui_window_begin(title ? title : "Color Picker", position, &size, open)) return false;
+    if (!ui_window_begin_ex(title, &(UI_WINDOW_CONFIG){.key = key, .position = position, .size = &size, .open = open})) return false;
     b8 changed = ui_color_picker("##picker", color, state, show_alpha);
     ui_window_end();
     return changed;

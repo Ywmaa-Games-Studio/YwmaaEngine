@@ -14,6 +14,10 @@
 //
 // Labels and paragraphs are anonymous: their ID is their position among their siblings. Buttons
 // are keyed by their label; "Delete##row" shows "Delete".
+//
+// A text that changes, such as a translated one, must not be the ID, or the widget loses its focus and state with it.
+// The _key functions take both: ui_button_key("apply", text). A key gives the same ID as a label like it: "apply"
+// here is ui_button("apply"). Widgets that never show their label (sliders, text fields, dropdowns, tabs) need no _key.
 
 #include "ui_core.h"
 #include "ui_paint.h"
@@ -39,6 +43,11 @@ YAPI u32 ui_theme_version_get(void);  // of the program's
 //     ui_theme_pop();
 YAPI void ui_theme_push(const UI_THEME* theme);
 YAPI void ui_theme_pop(void);
+
+// The few words that widgets have themselves, such as "Close" for screen readers. get is asked for them each time, and may
+// return 0. With languages (core/language.h): ui_words_set(text_get_or). 0: English.
+YAPI void ui_words_set(const char* (*get)(const char* key, const char* english));
+YAPI const char* ui_word(const char* key, const char* english);
 
 typedef struct UI_PANEL_CONFIG {
     E_UI_BACKEND backend;
@@ -68,6 +77,7 @@ YAPI UI_BOX* ui_label(const char* text);
 YAPI UI_BOX* ui_paragraph(const char* text);
 // Returns true on the frame it is clicked.
 YAPI b8 ui_button(const char* label);
+YAPI b8 ui_button_key(const char* key, const char* label);
 
 typedef enum E_UI_TEXT_INPUT_RESULT {
     UI_TEXT_INPUT_CHANGED = 0x01,    // the text in the buffer changed this frame
@@ -111,11 +121,14 @@ YAPI u32 ui_rich_text(const char* label, const UI_TEXT_SPAN* spans, u32 span_cou
 
 // Checkbox bound to *value. Returns true on the frame the value changed.
 YAPI b8 ui_checkbox(const char* label, b8* value);
+YAPI b8 ui_checkbox_key(const char* key, const char* label, b8* value);
 
 // One of several options: *value is the number of the chosen one. Returns true on the frame the value changed.
 YAPI b8 ui_radio(const char* label, i32* value, i32 option);
+YAPI b8 ui_radio_key(const char* key, const char* label, i32* value, i32 option);
 // A checkbox that looks like a switch, for settings that work right away.
 YAPI b8 ui_switch(const char* label, b8* value);
+YAPI b8 ui_switch_key(const char* key, const char* label, b8* value);
 
 // A bar filled up to fraction (0..1). Below 0: something is going on, but not how far it is.
 YAPI UI_BOX* ui_progress(const char* label, f32 fraction);
@@ -125,6 +138,7 @@ YAPI UI_BOX* ui_spinner(const char* label, f32 size);
 YAPI void ui_separator(const char* text);
 // A section with a header that opens and closes it. If it returns true, build the content and call ui_collapsible_end().
 YAPI b8 ui_collapsible_begin(const char* label, b8* open);
+YAPI b8 ui_collapsible_begin_key(const char* key, const char* label, b8* open);
 YAPI void ui_collapsible_end(void);
 
 // Horizontal slider bound to *value in [min, max]. Returns true on the frame the value changed.
@@ -220,6 +234,7 @@ YAPI UI_BOX* ui_image(const char* label, UI_TEXTURE texture, const char* image_s
 // Tree node row. If it returns true (not leaf and *expanded is true), build children and call
 // ui_tree_item_end(). If it returns false, do not call ui_tree_item_end().
 YAPI b8 ui_tree_item_begin(const char* label, b8* expanded, b8 is_leaf);
+YAPI b8 ui_tree_item_begin_key(const char* key, const char* label, b8* expanded, b8 is_leaf);
 YAPI void ui_tree_item_end(void);
 
 // Floating draggable window with title bar and optional close button. If it returns true,
@@ -233,6 +248,7 @@ typedef struct UI_WINDOW_CONFIG {
     b8 is_resizable;    // by its edges and corners. Changes size and position, so keep both
     b8 is_centered;     // without a position: stays in the middle of the screen, and size.x is only its widest
     Vector2 min_size;   // 0: 160 x 80
+    const char* key;    // 0: the title. ui_window_raise takes it, too
 } UI_WINDOW_CONFIG;
 YAPI b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config);
 YAPI void ui_window_end(void);
@@ -246,7 +262,7 @@ typedef enum E_UI_TOAST {
     UI_TOAST_ERROR,
     UI_TOAST_COUNT
 } E_UI_TOAST;
-// Shows a message in the bottom right corner for some seconds (0: 4), or until it is clicked.
+// Shows a message in the bottom right corner, or left with a right-to-left ui_direction_set, for some seconds (0: 4), or until it is clicked.
 YAPI void ui_toast(E_UI_TOAST kind, const char* text, f32 seconds);
 // Builds them. ui_system calls it at the end of each frame, like ui_drag_preview.
 YAPI void ui_toasts_build(void);
@@ -267,15 +283,18 @@ typedef struct UI_MENU_ITEM_CONFIG {
     b8 keeps_open;         // a click doesn't close the menu
 } UI_MENU_ITEM_CONFIG;
 YAPI b8 ui_menu_item_ex(const char* label, const UI_MENU_ITEM_CONFIG* config);
+YAPI b8 ui_menu_item_key(const char* key, const char* label, const UI_MENU_ITEM_CONFIG* config);  // config may be 0
 // A row of menus. Each is a ui_submenu_begin in it.
 YAPI UI_BOX* ui_menu_bar_begin(const char* label);
 YAPI void ui_menu_bar_end(void);
 // A menu in a menu bar or in another menu. If it returns true, build its items and call ui_submenu_end().
 YAPI b8 ui_submenu_begin(const char* label);
+YAPI b8 ui_submenu_begin_key(const char* key, const char* label);
 YAPI void ui_submenu_end(void);
 
 // Centered modal dialog with dimmed backdrop, focus trap, and focus restore on close.
 YAPI b8 ui_modal_begin(const char* title, b8* open);
+YAPI b8 ui_modal_begin_key(const char* key, const char* title, b8* open);
 YAPI void ui_modal_end(void);
 
 // Custom-drawn widget backed by a UI_PAINT_LIST (quads on RENDERED, <canvas> on HTML).

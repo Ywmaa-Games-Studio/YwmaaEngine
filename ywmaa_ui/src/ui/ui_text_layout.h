@@ -4,7 +4,8 @@
 //
 // Shaping: Arabic presentation forms and lam-alef from ui_arabic.h, marks attached to their base.
 // Bidi: a subset of the Unicode bidi algorithm (UAX #9) with no explicit embeddings: weak types
-// W1-W7, neutrals N1-N2, levels I1-I2, trailing whitespace L1 and reordering L2. Each paragraph
+// W1-W7, neutrals N1-N2, levels I1-I2, trailing whitespace L1, reordering L2 and mirrored
+// brackets L4. Each paragraph
 // ('\n'-separated) takes its direction from its first strong character, like dir="auto" with
 // unicode-bidi: plaintext in CSS. Wrapping is greedy at spaces (white-space: pre-wrap) and between
 // Chinese and Japanese characters.

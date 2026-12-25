@@ -355,8 +355,8 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
         }
     }
     if ((can_move || can_close) && ui_context_menu_begin("##tab_menu", button)) {
-        if (can_move && ui_menu_item("Open in a window")) r->float_pane = pane;
-        if (can_close && ui_menu_item("Close")) r->close_pane = pane;
+        if (can_move && ui_menu_item_key("##float", ui_word("ui.open_in_window", "Open in a window"), 0)) r->float_pane = pane;
+        if (can_close && ui_menu_item_key("##close", ui_word("ui.close", "Close"), 0)) r->close_pane = pane;
         ui_menu_end();
     }
     if (can_close && ui_icon_button("##close", UI_ICON_X, "x")) r->close_pane = pane;

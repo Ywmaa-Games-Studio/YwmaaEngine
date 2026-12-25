@@ -1,6 +1,8 @@
 #include "game_ui.h"
 #include "game_state.h"
 
+#include <core/language.h>
+#include <core/logger.h>
 #include <core/ystring.h>
 #include <core/engine.h>
 #include <core/event.h>
@@ -28,11 +30,11 @@
 
 static const char* gpu_type_short_label(E_RHI_GPU_TYPE type) {
     switch (type) {
-        case RHI_GPU_TYPE_INTEGRATED: return "Integrated";
-        case RHI_GPU_TYPE_DISCRETE: return "Discrete";
-        case RHI_GPU_TYPE_VIRTUAL: return "Virtual";
-        case RHI_GPU_TYPE_CPU: return "CPU";
-        default: return "Unknown";
+        case RHI_GPU_TYPE_INTEGRATED: return text_get("renderer.integrated");
+        case RHI_GPU_TYPE_DISCRETE: return text_get("renderer.discrete");
+        case RHI_GPU_TYPE_VIRTUAL: return text_get("renderer.virtual");
+        case RHI_GPU_TYPE_CPU: return text_get("renderer.cpu");
+        default: return text_get("renderer.unknown");
     }
 }
 
@@ -42,7 +44,7 @@ static b8 graphics_renderer_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_S
     (void)state;
     (void)gfx;
 #ifndef YPLATFORM_WEB
-    gui_label("Renderer backend (B: swap, R: rebuild)");
+    gui_label(text_get("renderer.backend"));
     if (engine_renderer_backend_swap_supported()) {
         const char* backend_names[2] = {"Vulkan", "WebGPU"};
         E_RENDERER_BACKEND_API cur_api = renderer_get_backend_api();
@@ -56,23 +58,20 @@ static b8 graphics_renderer_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_S
             }
         }
     } else {
-        gui_label("Backend: Vulkan (locked for XR)");
+        gui_label(text_get("renderer.locked"));
     }
 #endif
     const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
     char gpu_label[192];
-    string_format(
-        gpu_label,
-        "GPU: %s (%s)",
-        (caps && caps->device_name[0]) ? caps->device_name : "Unknown",
-        gpu_type_short_label(caps ? caps->device_type : RHI_GPU_TYPE_UNKNOWN));
-    gui_label(gpu_label);
+    gui_label(TEXT_FORMAT(gpu_label, "renderer.gpu",
+                          TEXT_STRING("name", (caps && caps->device_name[0]) ? caps->device_name : text_get("renderer.unknown")),
+                          TEXT_STRING("type", gpu_type_short_label(caps ? caps->device_type : RHI_GPU_TYPE_UNKNOWN))));
 #ifndef YPLATFORM_WEB
     if (engine_renderer_backend_swap_supported()) {
         gui_label((caps && caps->hardware_gpu_count == 1)
-            ? "GPU power preference (1 GPU detected)"
-            : "GPU power preference");
-        const char* gpu_pref_names[2] = {"High Performance", "Low Power"};
+            ? text_get("renderer.power_one")
+            : text_get("renderer.power"));
+        const char* gpu_pref_names[2] = {text_get("renderer.power_high"), text_get("renderer.power_low")};
         E_RHI_GPU_PREFERENCE cur_pref = engine_gpu_preference_get();
         i32 pref_idx = (cur_pref == RHI_GPU_PREFERENCE_LOW_POWER) ? 1 : 0;
         if (gui_dropdown("##gfx_gpu_pref", &pref_idx, gpu_pref_names, 2)) {
@@ -84,29 +83,24 @@ static b8 graphics_renderer_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_S
                 engine_renderer_rebuild_request();
             }
         }
-        gui_tooltip("Switch between High Performance (discrete GPU) and Low Power (integrated GPU) on Vulkan/WebGPU and rebuild renderer");
+        gui_tooltip(text_get("renderer.power_help"));
     }
     gui_row_begin();
-    if (gui_button("Rebuild (R)##gfx_rebuild")) {
+    if (gui_button_key(TEXT_KEY("renderer.rebuild"))) {
         engine_renderer_rebuild_request();
     }
-    gui_tooltip("Tear down and rebuild the active renderer backend mid-game");
-    if (gui_button("Test rebuild 10x##gfx_rebuild_10")) {
+    gui_tooltip(text_get("renderer.rebuild_help"));
+    if (gui_button_key(TEXT_KEY("renderer.rebuild_10"))) {
         engine_renderer_rebuild_test_request(10);
     }
-    gui_tooltip("Run 10 consecutive mid-game renderer rebuilds and report leaks");
+    gui_tooltip(text_get("renderer.rebuild_10_help"));
     gui_row_end();
     u32 rb_count = 0, rb_fail = 0;
     u64 rb_leaked = 0;
     if (engine_renderer_last_rebuild_status(&rb_count, &rb_fail, &rb_leaked)) {
-        char rb_label[96];
-        string_format(
-            rb_label,
-            "Last rebuild: %ux %s (%llu B leaked)",
-            rb_count,
-            rb_fail == 0 ? "OK" : "FAIL",
-            (unsigned long long)rb_leaked);
-        gui_label(rb_label);
+        char rb_label[128];
+        gui_label(TEXT_FORMAT(rb_label, rb_fail == 0 ? TEXT_ID("renderer.rebuilt_good") : TEXT_ID("renderer.rebuilt_bad"),
+                              TEXT_COUNT("count", rb_count), TEXT_NUMBER("bytes", rb_leaked)));
     }
 #endif
     return false;
@@ -114,47 +108,44 @@ static b8 graphics_renderer_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_S
 
 static b8 graphics_light_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SETTINGS* gfx) {
     b8 changed = false;
-    if (gui_checkbox("Directional shadows", &gfx->shadows_enabled)) {
+    if (gui_checkbox_key(TEXT_KEY("light.shadows"), &gfx->shadows_enabled)) {
         changed = true;
     }
-    gui_tooltip("Toggle the 4 PCF shadow cascades");
+    gui_tooltip(text_get("light.shadows_help"));
 
-    if (gui_checkbox("Distant shadows may lag", &gfx->shadow_lag_enabled)) {
+    if (gui_checkbox_key(TEXT_KEY("light.lag"), &gfx->shadow_lag_enabled)) {
         changed = true;
     }
-    gui_tooltip("Faster: moving objects redraw distant shadows in turns, up to 3 frames late");
+    gui_tooltip(text_get("light.lag_help"));
 
-    if (gui_checkbox("Debug shadow cascades", &gfx->debug_shadow_cascades)) {
+    if (gui_checkbox_key(TEXT_KEY("light.cascades"), &gfx->debug_shadow_cascades)) {
         changed = true;
     }
-    gui_tooltip("Tint shadow cascades (green, blue, yellow, red)");
+    gui_tooltip(text_get("light.cascades_help"));
 
-    char sun_az_label[64];
-    string_format(sun_az_label, "Sun azimuth: %.0f deg", state->sun_azimuth_deg);
-    gui_label(sun_az_label);
+    char sun_az_label[96];
+    gui_label(TEXT_FORMAT(sun_az_label, "light.azimuth", TEXT_NUMBER("degrees", state->sun_azimuth_deg)));
     gui_slider("##gfx_sun_azimuth", &state->sun_azimuth_deg, 0.0f, 360.0f);
 
-    char sun_el_label[64];
-    string_format(sun_el_label, "Sun elevation: %.0f deg", state->sun_elevation_deg);
-    gui_label(sun_el_label);
+    char sun_el_label[96];
+    gui_label(TEXT_FORMAT(sun_el_label, "light.elevation", TEXT_NUMBER("degrees", state->sun_elevation_deg)));
     gui_slider("##gfx_sun_elevation", &state->sun_elevation_deg, 5.0f, 88.0f);
 
-    gui_checkbox("Auto-rotate sun", &state->sun_auto_rotate);
-    gui_tooltip("Continuously orbit the directional sun light");
+    gui_checkbox_key(TEXT_KEY("light.rotate"), &state->sun_auto_rotate);
+    gui_tooltip(text_get("light.rotate_help"));
 
-    if (gui_checkbox("PBR shading (Cook-Torrance)", &gfx->pbr_enabled)) {
+    if (gui_checkbox_key(TEXT_KEY("light.pbr"), &gfx->pbr_enabled)) {
         changed = true;
     }
-    gui_tooltip("Toggle metallic-roughness Cook-Torrance PBR vs Blinn-Phong");
+    gui_tooltip(text_get("light.pbr_help"));
 
-    if (gui_checkbox("Image-based lighting (IBL)", &gfx->ibl_enabled)) {
+    if (gui_checkbox_key(TEXT_KEY("light.ibl"), &gfx->ibl_enabled)) {
         changed = true;
     }
-    gui_tooltip("Toggle skybox-driven diffuse irradiance and specular reflections");
+    gui_tooltip(text_get("light.ibl_help"));
 
-    char ibl_label[64];
-    string_format(ibl_label, "IBL intensity: %.2f", gfx->ibl_intensity);
-    gui_label(ibl_label);
+    char ibl_label[96];
+    gui_label(TEXT_FORMAT(ibl_label, "light.ibl_intensity", TEXT_NUMBER("value", gfx->ibl_intensity)));
     if (gui_slider("##gfx_ibl_intensity", &gfx->ibl_intensity, 0.0f, 2.0f)) {
         changed = true;
     }
@@ -164,36 +155,33 @@ static b8 graphics_light_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SETT
 static b8 graphics_picture_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SETTINGS* gfx) {
     (void)state;
     b8 changed = false;
-    gui_label("Tone mapping");
-    const char* tm_modes[3] = {"ACES Filmic", "Reinhard", "Off (Passthrough)"};
+    gui_label(text_get("picture.tone"));
+    const char* tm_modes[3] = {"ACES Filmic", "Reinhard", text_get("picture.tone_off")};
     i32 tm_idx = gfx->tonemap_mode <= 2 ? (i32)gfx->tonemap_mode : 0;
     if (gui_dropdown("##tonemap_mode", &tm_idx, tm_modes, 3)) {
         gfx->tonemap_mode = (u32)(tm_idx >= 0 ? tm_idx : 0);
         changed = true;
     }
 
-    char exp_label[64];
-    string_format(exp_label, "Exposure: %.2f", gfx->tonemap_exposure);
-    gui_label(exp_label);
+    char exp_label[96];
+    gui_label(TEXT_FORMAT(exp_label, "picture.exposure", TEXT_NUMBER("value", gfx->tonemap_exposure)));
     if (gui_slider("##gfx_exposure", &gfx->tonemap_exposure, 0.2f, 3.0f)) {
         changed = true;
     }
 
-    if (gui_checkbox("HDR bloom", &gfx->bloom_enabled)) {
+    if (gui_checkbox_key(TEXT_KEY("picture.bloom"), &gfx->bloom_enabled)) {
         changed = true;
     }
-    gui_tooltip("Toggle the glow around bright parts of the picture");
+    gui_tooltip(text_get("picture.bloom_help"));
 
-    char bi_label[64];
-    string_format(bi_label, "Bloom intensity: %.2f", gfx->bloom_intensity);
-    gui_label(bi_label);
+    char bi_label[96];
+    gui_label(TEXT_FORMAT(bi_label, "picture.bloom_intensity", TEXT_NUMBER("value", gfx->bloom_intensity)));
     if (gui_slider("##gfx_bloom_intensity", &gfx->bloom_intensity, 0.0f, 1.5f)) {
         changed = true;
     }
 
-    char bt_label[64];
-    string_format(bt_label, "Bloom threshold: %.2f", gfx->bloom_threshold);
-    gui_label(bt_label);
+    char bt_label[96];
+    gui_label(TEXT_FORMAT(bt_label, "picture.bloom_threshold", TEXT_NUMBER("value", gfx->bloom_threshold)));
     if (gui_slider("##gfx_bloom_threshold", &gfx->bloom_threshold, 0.2f, 2.5f)) {
         changed = true;
     }
@@ -203,8 +191,8 @@ static b8 graphics_picture_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SE
 static b8 graphics_geometry_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SETTINGS* gfx) {
     (void)state;
     b8 changed = false;
-    gui_label("Culling");
-    const char* cull_modes[4] = {"Automatic", "CPU", "GPU", "GPU + Hi-Z"};
+    gui_label(text_get("geometry.culling"));
+    const char* cull_modes[4] = {text_get("geometry.automatic"), "CPU", "GPU", "GPU + Hi-Z"};
     i32 cull_idx = gfx->culling_auto ? 0 : (!gfx->gpu_culling_enabled ? 1 : (gfx->hiz_occlusion_enabled ? 3 : 2));
     if (gui_dropdown("##gfx_culling", &cull_idx, cull_modes, 4)) {
         gfx->culling_auto = cull_idx <= 0;
@@ -212,25 +200,21 @@ static b8 graphics_geometry_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_S
         gfx->hiz_occlusion_enabled = cull_idx == 3;
         changed = true;
     }
-    gui_tooltip("Automatic picks from the loaded scene. GPU culls in a compute shader. Hi-Z also skips objects hidden behind others");
+    gui_tooltip(text_get("geometry.culling_help"));
     if (gfx->culling_auto) {
         SCENE_ANALYSIS scene = renderer_scene_analysis_get();
         char cull_label[96];
-        string_format(
-            cull_label,
-            "Using %s for %u objects",
-            gfx->gpu_culling_enabled ? "GPU + Hi-Z" : "CPU",
-            scene.geometry_count + gfx->cube_stress_count);
-        gui_label(cull_label);
+        gui_label(TEXT_FORMAT(cull_label, "geometry.using", TEXT_STRING("method", gfx->gpu_culling_enabled ? "GPU + Hi-Z" : "CPU"),
+                              TEXT_COUNT("count", scene.geometry_count + gfx->cube_stress_count)));
     }
 
-    if (gui_checkbox("Bindless Multi-Draw Indirect (Vulkan)", &gfx->bindless_mdi_enabled)) {
+    if (gui_checkbox_key(TEXT_KEY("geometry.bindless"), &gfx->bindless_mdi_enabled)) {
         changed = true;
     }
-    gui_tooltip("Render all opaque world meshes in a single indirect draw call using bindless textures");
+    gui_tooltip(text_get("geometry.bindless_help"));
 
-    gui_label("Cube stress scene (1 draw)");
-    const char* cube_labels[5] = {"Off", "10,000", "100,000", "500,000", "1,000,000"};
+    gui_label(text_get("geometry.cubes"));
+    const char* cube_labels[5] = {text_get("geometry.cubes_off"), "10,000", "100,000", "500,000", "1,000,000"};
     const u32 cube_counts[5] = {0u, 10000u, 100000u, 500000u, 1000000u};
     i32 cube_idx = 0;
     for (i32 k = 0; k < 5; ++k) {
@@ -243,21 +227,22 @@ static b8 graphics_geometry_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_S
         gfx->cube_stress_count = cube_counts[(cube_idx >= 0 && cube_idx < 5) ? cube_idx : 0];
         changed = true;
     }
-    gui_tooltip("GPU-driven instanced 3D cube lattice — toggle GPU frustum culling to benchmark CPU vs Compute");
+    gui_tooltip(text_get("geometry.cubes_help"));
     return changed;
 }
 
 typedef struct GRAPHICS_SECTION {
-    const char* title;
+    const char* title;  // its key
     b8 (*build)(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SETTINGS* gfx);
 } GRAPHICS_SECTION;
 
 static const GRAPHICS_SECTION graphics_sections[] = {
-    {"Light", graphics_light_build}, {"Picture", graphics_picture_build}, {"Renderer", graphics_renderer_build}, {"Geometry", graphics_geometry_build}};
+    {TEXT_ID("graphics.light"), graphics_light_build}, {TEXT_ID("graphics.picture"), graphics_picture_build},
+    {TEXT_ID("graphics.renderer"), graphics_renderer_build}, {TEXT_ID("graphics.geometry"), graphics_geometry_build}};
 #define GRAPHICS_SECTION_COUNT (sizeof(graphics_sections) / sizeof(graphics_sections[0]))
 
 static b8 graphics_reset_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SETTINGS* gfx) {
-    if (!gui_button("Reset defaults##gfx_reset")) return false;
+    if (!gui_button_key(TEXT_KEY("graphics.reset"))) return false;
     *gfx = renderer_graphics_settings_default();
     state->sun_azimuth_deg = 45.0f;
     state->sun_elevation_deg = 35.264f;
@@ -334,14 +319,12 @@ static void dropped_files_build(void) {
     char text[512];
     f32 x, y;
     if (platform_file_drag_get(&x, &y)) {
-        string_format(text, "Files at %.0f, %.0f: let go to drop them", x, y);
-        ui_label(text);
+        ui_label(TEXT_FORMAT(text, "general.files_over", TEXT_NUMBER("x", (i32)x), TEXT_NUMBER("y", (i32)y)));
         return;
     }
     const u32 count = platform_dropped_file_count();
     if (!count) return;
-    string_format(text, "%u dropped:", count);
-    ui_label(text);
+    ui_label(TEXT_FORMAT(text, "general.dropped", TEXT_COUNT("count", count)));
     for (u32 i = 0; i < count && i < 3; ++i) {
         const char* path = platform_dropped_file_get(i);
         FILE_HANDLE file;
@@ -369,9 +352,10 @@ static void sections_begin(const char* label) {
 
 static void sections_end(void) { ui_grid_end(); }
 
-static UI_BOX* section_begin(const char* title) {
+// With the key of its title.
+static UI_BOX* section_begin(const char* key) {
     const UI_THEME* theme = ui_theme_get();
-    UI_BOX* section = ui_column_begin(title);
+    UI_BOX* section = ui_column_begin(key);
     section->size[UI_AXIS_X] = section->size[UI_AXIS_Y] = UI_GROW(1);
     section->layout.padding = UI_EDGES_ALL(12);
     section->style.background = theme->window_title_bg;
@@ -379,7 +363,7 @@ static UI_BOX* section_begin(const char* title) {
     section->style.border_width = theme->border_width;
     section->style.corner_radius = theme->corner_radius;
     section->style.shadow = (UI_SHADOW){.color = theme->popup_shadow.color, .offset = {{{0.0f, 1.0f}}}, .blur = 4.0f};
-    UI_BOX* heading = ui_label(title);
+    UI_BOX* heading = ui_label(text_get(key));
     heading->style.text_color = theme->text_muted;
     heading->style.font_size = theme->font_size * 0.9f;
     return section;
@@ -392,63 +376,78 @@ static void settings_header_build(TESTBED_GAME_STATE* state) {
     header->size[UI_AXIS_X] = UI_GROW(1);
     header->layout.cross_align = UI_ALIGN_CENTER;
     ui_image("logo", ui_system_image_get("ywmaastudioicon.png", 48.0f), "assets/textures/ywmaastudioicon.png", 48.0f, 48.0f);
-    UI_BOX* title = ui_paragraph("Settings");
+    UI_BOX* title = ui_paragraph(text_get("settings.title"));
     title->style.font_size = 26.0f;
     // The icon isn't part of the label, or it would be another button after each press.
     if (ui_button("##hide")) state->ui_settings_hidden = !state->ui_settings_hidden;
     ui_box_text_set(ui_last_box(), state->ui_settings_hidden ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_UP);
-    ui_accessible_name(state->ui_settings_hidden ? "Show settings" : "Hide settings");
+    ui_accessible_name(state->ui_settings_hidden ? text_get("settings.show") : text_get("settings.hide"));
     ui_row_end();
+}
+
+// The languages by their own names. The right-to-left switch follows, but can be changed afterwards.
+static void language_dropdown_build(TESTBED_GAME_STATE* state) {
+    const char* names[LANGUAGE_MAX_COUNT];
+    i32 chosen = 0;
+    for (u32 i = 0; i < language_count(); ++i) {
+        names[i] = language_get(i)->name;
+        if (language_get(i) == language_current()) chosen = (i32)i;
+    }
+    ui_label(text_get("general.language"));
+    if (ui_dropdown("language", &chosen, names, language_count())) {
+        language_set(language_get((u32)chosen)->code);
+        state->ui_right_to_left = language_current()->is_rtl;
+    }
 }
 
 static void general_tab(TESTBED_GAME_STATE* state) {
     sections_begin("general");
-    section_begin("Look");
-    if (ui_switch("Dark theme", &state->ui_dark_theme)) {
+    section_begin(TEXT_ID("general.look"));
+    if (ui_switch_key(TEXT_KEY("general.dark"), &state->ui_dark_theme)) {
         UI_THEME theme = game_ui_theme_get(state->ui_dark_theme);
         ui_theme_set(&theme);
     }
-    ui_switch("Right to left", &state->ui_right_to_left);
+    ui_switch_key(TEXT_KEY("general.rtl"), &state->ui_right_to_left);
+    language_dropdown_build(state);
     section_end();
 
-    section_begin("You");
+    section_begin(TEXT_ID("general.you"));
     UI_BOX* form = ui_grid_begin("form", (UI_SIZE[]){UI_FIT(), UI_GROW(1)}, 2);
     form->layout.cross_align = UI_ALIGN_CENTER;
-    ui_label("Name");
+    ui_label(text_get("general.name"));
     if (ui_text_input("name", state->ui_name, sizeof(state->ui_name)) & UI_TEXT_INPUT_SUBMITTED) state->ui_name_submits++;
-    ui_accessible_name("Name");
+    ui_accessible_name(text_get("general.name"));
     ui_grid_end();
     if (state->ui_name[0]) {
-        char greeting[128];
-        string_format(greeting, "Hello, %s! (Enter pressed %u times)", state->ui_name, state->ui_name_submits);
-        ui_paragraph(greeting);
+        char greeting[192];
+        ui_paragraph(TEXT_FORMAT(greeting, "general.hello", TEXT_STRING("name", state->ui_name), TEXT_COUNT("count", state->ui_name_submits)));
     }
-    if (ui_button("Apply")) state->ui_apply_count++;
-    ui_tooltip("Increment apply counter");
+    if (ui_button_key(TEXT_KEY("general.apply"))) state->ui_apply_count++;
+    ui_tooltip(text_get("general.apply_help"));
     dropped_files_build();
     section_end();
 
-    section_begin("Windows")->layout.column_span = UI_COLUMN_SPAN_ALL;
+    section_begin(TEXT_ID("general.windows"))->layout.column_span = UI_COLUMN_SPAN_ALL;
     UI_SIZE column = UI_GROW(1);
     column.min = 170.0f;
     ui_grid_begin("windows", &column, 1)->layout.columns_repeat = true;
-    ui_switch("Notes", &state->notes.open);
-    ui_switch("Widgets", &state->widgets.open);
-    ui_switch("Gestures", &state->gestures.open);
-    ui_switch("Color picker", &state->ui_color_picker_open);
-    ui_switch("Inspector", &state->ui_window_open);
-    ui_switch("Editor mockup", &state->editor_mockup.open);
-    ui_switch("World panels", &state->panels.open);
-    ui_switch("Stress test", &state->ui_stress_test);
+    ui_switch_key(TEXT_KEY("general.notes"), &state->notes.open);
+    ui_switch_key(TEXT_KEY("general.widgets"), &state->widgets.open);
+    ui_switch_key(TEXT_KEY("general.gestures"), &state->gestures.open);
+    ui_switch_key(TEXT_KEY("general.color_picker"), &state->ui_color_picker_open);
+    ui_switch_key(TEXT_KEY("general.inspector"), &state->ui_window_open);
+    ui_switch_key(TEXT_KEY("general.editor"), &state->editor_mockup.open);
+    ui_switch_key(TEXT_KEY("general.panels"), &state->panels.open);
+    ui_switch_key(TEXT_KEY("general.stress"), &state->ui_stress_test);
     ui_grid_end();
     section_end();
 
-    section_begin("Text")->layout.column_span = UI_COLUMN_SPAN_ALL;
-    ui_paragraph("The same code makes this screen on a phone and on a desktop: cards, switches and buttons move to the next line when there is no room.");
+    section_begin(TEXT_ID("general.text"))->layout.column_span = UI_COLUMN_SPAN_ALL;
+    ui_paragraph(text_get("general.about"));
     ui_paragraph("هذا نص عربي يلتف حسب عرض اللوحة ويبدأ من اليمين.");
     ui_paragraph("Mixed: the UI يدعم العربية and English في نفس السطر 2026.");
     if (state->touch_controls.visible && !input_xr_active()) {
-        ui_paragraph("Outside the panel, drag on the left half of the screen to move and on the right half to look.");
+        ui_paragraph(text_get("general.touch"));
     }
     section_end();
     sections_end();
@@ -472,26 +471,24 @@ static void graphics_tab(TESTBED_GAME_STATE* state) {
 
 static void widgets_tab(TESTBED_GAME_STATE* state) {
     sections_begin("widgets");
-    section_begin("Controls");
-    ui_checkbox("Enable feature", &state->ui_checkbox_val);
-    ui_tooltip("Toggle this option on or off");
+    section_begin(TEXT_ID("widgets.controls"));
+    ui_checkbox_key(TEXT_KEY("widgets.feature"), &state->ui_checkbox_val);
+    ui_tooltip(text_get("widgets.feature_help"));
     char slider_label[64];
-    string_format(slider_label, "Volume: %.2f", state->ui_slider_val);
-    ui_label(slider_label);
+    ui_label(TEXT_FORMAT(slider_label, "widgets.volume", TEXT_NUMBER("volume", state->ui_slider_val)));
     ui_slider("volume", &state->ui_slider_val, 0.0f, 1.0f);
-    ui_label("Quality");
-    const char* qualities[3] = {"Low", "Medium", "High"};
+    ui_label(text_get("widgets.quality"));
+    const char* qualities[3] = {text_get("widgets.low"), text_get("widgets.medium"), text_get("widgets.high")};
     ui_dropdown("quality", &state->ui_dropdown_idx, qualities, 3);
     section_end();
 
-    section_begin("Virtualised list (1,000 items)");
+    section_begin(TEXT_ID("widgets.list"));
     const f32 row_height = 28.0f;
     UI_VLIST_RANGE range = ui_vlist_begin("demo_vlist", 1000, row_height, row_height * 7.0f);
     for (u32 i = range.first; i < range.last; ++i) {
         ui_push_id_u64(i);
         char row_buf[48];
-        string_format(row_buf, "Item #%u", i);
-        UI_BOX* row = ui_label(row_buf);
+        UI_BOX* row = ui_label(TEXT_FORMAT(row_buf, "widgets.item", TEXT_NUMBER("number", i)));
         if (row) row->size[UI_AXIS_Y] = UI_FIXED(row_height);
         ui_pop_id();
     }
@@ -502,15 +499,16 @@ static void widgets_tab(TESTBED_GAME_STATE* state) {
 
 static void tree_tab(TESTBED_GAME_STATE* state) {
     sections_begin("tree");
-    section_begin("Scene");
-    if (ui_tree_item_begin("Scene Root", &state->ui_tree_root_open, false)) {
-        if (ui_tree_item_begin("Lighting", &state->ui_tree_child_open, false)) {
-            ui_tree_item_begin("Directional Light", 0, true);
-            ui_tree_item_begin("Point Light 1", 0, true);
+    section_begin(TEXT_ID("tree.scene"));
+    if (ui_tree_item_begin_key(TEXT_KEY("tree.root"), &state->ui_tree_root_open, false)) {
+        if (ui_tree_item_begin_key(TEXT_KEY("tree.lighting"), &state->ui_tree_child_open, false)) {
+            ui_tree_item_begin_key(TEXT_KEY("tree.sun"), 0, true);
+            char lamp[64];
+            ui_tree_item_begin_key("tree.lamp", TEXT_FORMAT(lamp, "tree.lamp", TEXT_NUMBER("number", 1)), 0, true);
             ui_tree_item_end();
         }
-        ui_tree_item_begin("Camera", 0, true);
-        ui_tree_item_begin("Sponza Mesh", 0, true);
+        ui_tree_item_begin_key(TEXT_KEY("tree.camera"), 0, true);
+        ui_tree_item_begin_key(TEXT_KEY("tree.sponza"), 0, true);
         ui_tree_item_end();
     }
     section_end();
@@ -521,8 +519,7 @@ static void tree_tab(TESTBED_GAME_STATE* state) {
 // higher than the screen scrolls.
 static void settings_panel_build(TESTBED_GAME_STATE* state) {
     state->ui_dark_theme = ui_theme_get()->text.r > 0.5f;  // the Widgets window has a menu for it, too
-    UI_BOX* screen = screen_begin("settings_screen", UI_BACKEND_AUTO);
-    if (state->ui_right_to_left) screen->layout.direction = UI_DIRECTION_RTL;
+    screen_begin("settings_screen", UI_BACKEND_AUTO);
     UI_BOX* panel = ui_panel_begin("settings", 0);
     panel->flags |= UI_BOX_FLAG_SCROLL_Y | UI_BOX_FLAG_CLIP;
     panel->layout.padding = UI_EDGES_ALL(16);  // the scrollbar is in it
@@ -535,11 +532,11 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
         // Same as the L/U keys. Loading runs in the background, so the scene counts as loaded right away.
         b8 scene_loaded = render_scene_is_world_loaded(state->scene);
         if (scene_loaded && !job_system_is_idle()) {
-            ui_label("Loading scene...");
-        } else if (ui_button(scene_loaded ? "Unload scene##scene" : "Load scene##scene")) {
+            ui_label(text_get("settings.loading"));
+        } else if (ui_button_key("scene", scene_loaded ? text_get("settings.unload") : text_get("settings.load"))) {
             event_fire(scene_loaded ? EVENT_CODE_DEBUG2 : EVENT_CODE_DEBUG1, 0, (EVENT_CONTEXT){0});
         }
-        const char* tabs[4] = {"General", "Graphics", "Widgets", "Tree"};
+        const char* tabs[4] = {text_get("settings.general"), text_get("settings.graphics"), text_get("settings.widgets"), text_get("settings.tree")};
         ui_tabs("settings_tabs", &state->ui_tab, tabs, 4);
         if (state->ui_tab == 0) general_tab(state);
         else if (state->ui_tab == 1) graphics_tab(state);
@@ -548,8 +545,8 @@ static void settings_panel_build(TESTBED_GAME_STATE* state) {
 
         char status[128];
         const UI_DRAW_LIST* list = ui_system_draw_list_get();
-        string_format(status, "Applied %u times. Last frame: %u quads in %u draws.", state->ui_apply_count, list ? list->quad_count : 0, list ? list->batch_count : 0);
-        ui_paragraph(status);
+        ui_paragraph(TEXT_FORMAT(status, "settings.applied", TEXT_COUNT("count", state->ui_apply_count)));
+        ui_paragraph(TEXT_FORMAT(status, "settings.drawn", TEXT_NUMBER("quads", list ? list->quad_count : 0), TEXT_NUMBER("draws", list ? list->batch_count : 0)));
     }
     ui_panel_end();
     screen_end();
@@ -574,7 +571,7 @@ static void windows_build(TESTBED_GAME_STATE* state) {
     game_gestures_build(&state->gestures, state->delta_time);
 
     if (state->ui_color_picker_open) {
-        ui_color_picker_window("Color Picker##settings_cp", &state->ui_color_picker_pos, &state->ui_color_picker_open, &state->ui_demo_color, &state->ui_color_picker, true);
+        ui_color_picker_window_key("settings_cp", text_get("ui.color_picker"), &state->ui_color_picker_pos, &state->ui_color_picker_open, &state->ui_demo_color, &state->ui_color_picker, true);
     }
 
     if (state->editor_mockup.open) {
@@ -591,7 +588,10 @@ static void imgui_window_build(TESTBED_GAME_STATE* state) {
     if (gui_window_begin("Graphics (Dear ImGui)", &window, 0)) {
         gui_checkbox("Dear ImGui demo window", &state->imgui_demo_open);
         igSeparatorText("Graphics");
+        // Dear ImGui can't join Arabic letters or lay out from right to left.
+        language_push("en");
         game_graphics_settings_build(state);
+        language_pop();
     }
     gui_window_end();
     if (state->imgui_demo_open) igShowDemoWindow(&state->imgui_demo_open);
@@ -641,6 +641,11 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         state->sun_azimuth_deg = 45.0f;
         state->sun_elevation_deg = 35.264f;
         state->sun_auto_rotate = false;
+        // Missing files aren't fatal: the keys are shown instead.
+        static const char* const languages[] = {"en", "ar"};
+        for (u32 i = 0; i < sizeof(languages) / sizeof(languages[0]); ++i) {
+            if (!language_file_load(languages[i])) PRINT_ERROR("The language '%s' couldn't be loaded.", languages[i]);
+        }
         state->ui_state_initialized = true;
     }
 
@@ -658,6 +663,8 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
 #endif
 #ifdef YUI_YWMAA
     // Built in, but --ui= may have left it out.
+    ui_words_set(text_get_or);
+    ui_direction_set(state->ui_right_to_left ? UI_DIRECTION_RTL : UI_DIRECTION_LTR);
     if (windows_shown && ui_host_plugin_get("ywmaa_ui")) {
         hud_build(state);
         if (state->ui_stress_test) stress_test_build();  // under the settings, so it can always be turned off

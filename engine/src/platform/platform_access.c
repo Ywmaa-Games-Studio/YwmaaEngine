@@ -2,6 +2,7 @@
 
 #ifdef YACCESSKIT
 
+#include "core/language.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/ymutex.h"
@@ -371,7 +372,7 @@ static void text_runs_push(ACCESS_STATE* state, const UI_ACCESS_NODE* from, acce
 static void description_set(const UI_ACCESS_NODE* from, accesskit_node* node) {
     char text[512];
     const b8 is_dropdown = from->role == UI_ACCESS_COMBO_BOX;
-    const char* state = is_dropdown || !(from->state & UI_ACCESS_CAN_EXPAND) ? "" : from->state & UI_ACCESS_EXPANDED ? "expanded" : "collapsed";
+    const char* state = is_dropdown || !(from->state & UI_ACCESS_CAN_EXPAND) ? "" : from->state & UI_ACCESS_EXPANDED ? text_get_or("ui.expanded", "expanded") : text_get_or("ui.collapsed", "collapsed");
     const i32 length = snprintf(text, sizeof(text), "%.*s%s%s%.*s", is_dropdown ? (i32)from->value_length : 0, from->value ? from->value : "", state,
                                 from->description_length && (state[0] || (is_dropdown && from->value_length)) ? ", " : "", (i32)from->description_length, from->description ? from->description : "");
     if (length > 0 && length < (i32)sizeof(text)) accesskit_node_set_description_with_length(node, text, (size_t)length);

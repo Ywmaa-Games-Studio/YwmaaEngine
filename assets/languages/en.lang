@@ -1,0 +1,151 @@
+# The first language: its texts are shown where another language lacks one. See engine/src/core/language.h.
+# `zig build language` compares the others with it, and with the keys in the code.
+language = en
+name = English
+
+# The settings
+settings.title = Settings
+settings.show = Show settings
+settings.hide = Hide settings
+settings.loading = Loading scene...
+settings.load = Load scene
+settings.unload = Unload scene
+settings.general = General
+settings.graphics = Graphics
+settings.widgets = Widgets
+settings.tree = Tree
+settings.applied.one = Applied {count} time.
+settings.applied.other = Applied {count} times.
+settings.drawn = Last frame: {quads} quads in {draws} draws.
+
+general.look = Look
+general.dark = Dark theme
+general.rtl = Right to left
+general.language = Language
+general.you = You
+general.name = Name
+general.hello.one = Hello, {name}! (Enter pressed {count} time)
+general.hello.other = Hello, {name}! (Enter pressed {count} times)
+general.apply = Apply
+general.apply_help = Increment apply counter
+general.files_over = Files at {x}, {y}: let go to drop them
+general.dropped.one = {count} file dropped:
+general.dropped.other = {count} files dropped:
+general.windows = Windows
+general.notes = Notes
+general.widgets = Widgets
+general.gestures = Gestures
+general.color_picker = Color picker
+general.inspector = Inspector
+general.editor = Editor mockup
+general.panels = World panels
+general.stress = Stress test
+general.text = Text
+general.about = The same code makes this screen on a phone and on a desktop: cards, switches and buttons move to the next line when there is no room.
+general.touch = Outside the panel, drag on the left half of the screen to move and on the right half to look.
+
+widgets.controls = Controls
+widgets.feature = Enable feature
+widgets.feature_help = Toggle this option on or off
+widgets.volume = Volume: {volume:.2}
+widgets.quality = Quality
+widgets.low = Low
+widgets.medium = Medium
+widgets.high = High
+widgets.list = Virtualised list (1,000 items)
+widgets.item = Item #{number}
+
+tree.scene = Scene
+tree.root = Scene Root
+tree.lighting = Lighting
+tree.sun = Directional Light
+tree.lamp = Point Light {number}
+tree.camera = Camera
+tree.sponza = Sponza Mesh
+
+# Graphics
+graphics.light = Light
+graphics.picture = Picture
+graphics.renderer = Renderer
+graphics.geometry = Geometry
+graphics.reset = Reset defaults
+
+renderer.backend = Renderer backend (B: swap, R: rebuild)
+renderer.locked = Backend: Vulkan (locked for XR)
+renderer.gpu = GPU: {name} ({type})
+renderer.unknown = Unknown
+renderer.integrated = Integrated
+renderer.discrete = Discrete
+renderer.virtual = Virtual
+renderer.cpu = CPU
+renderer.power = GPU power preference
+renderer.power_one = GPU power preference (1 GPU detected)
+renderer.power_high = High Performance
+renderer.power_low = Low Power
+renderer.power_help = Switch between High Performance (discrete GPU) and Low Power (integrated GPU) on Vulkan/WebGPU and rebuild renderer
+renderer.rebuild = Rebuild (R)
+renderer.rebuild_help = Tear down and rebuild the active renderer backend mid-game
+renderer.rebuild_10 = Test rebuild 10x
+renderer.rebuild_10_help = Run 10 consecutive mid-game renderer rebuilds and report leaks
+renderer.rebuilt_good.one = Last rebuild: {count} time, OK ({bytes} B leaked)
+renderer.rebuilt_good.other = Last rebuild: {count} times, OK ({bytes} B leaked)
+renderer.rebuilt_bad.one = Last rebuild: {count} time, FAIL ({bytes} B leaked)
+renderer.rebuilt_bad.other = Last rebuild: {count} times, FAIL ({bytes} B leaked)
+
+light.shadows = Directional shadows
+light.shadows_help = Toggle the 4 PCF shadow cascades
+light.lag = Distant shadows may lag
+light.lag_help = Faster: moving objects redraw distant shadows in turns, up to 3 frames late
+light.cascades = Debug shadow cascades
+light.cascades_help = Tint shadow cascades (green, blue, yellow, red)
+light.azimuth = Sun azimuth: {degrees:.0} deg
+light.elevation = Sun elevation: {degrees:.0} deg
+light.rotate = Auto-rotate sun
+light.rotate_help = Continuously orbit the directional sun light
+light.pbr = PBR shading (Cook-Torrance)
+light.pbr_help = Toggle metallic-roughness Cook-Torrance PBR vs Blinn-Phong
+light.ibl = Image-based lighting (IBL)
+light.ibl_help = Toggle skybox-driven diffuse irradiance and specular reflections
+light.ibl_intensity = IBL intensity: {value:.2}
+
+picture.tone = Tone mapping
+picture.tone_off = Off (Passthrough)
+picture.exposure = Exposure: {value:.2}
+picture.bloom = HDR bloom
+picture.bloom_help = Toggle the glow around bright parts of the picture
+picture.bloom_intensity = Bloom intensity: {value:.2}
+picture.bloom_threshold = Bloom threshold: {value:.2}
+
+geometry.culling = Culling
+geometry.automatic = Automatic
+geometry.culling_help = Automatic picks from the loaded scene. GPU culls in a compute shader. Hi-Z also skips objects hidden behind others
+geometry.using.one = Using {method} for {count} object
+geometry.using.other = Using {method} for {count} objects
+geometry.bindless = Bindless Multi-Draw Indirect (Vulkan)
+geometry.bindless_help = Render all opaque world meshes in a single indirect draw call using bindless textures
+geometry.cubes = Cube stress scene (1 draw)
+geometry.cubes_off = Off
+geometry.cubes_help = GPU-driven instanced 3D cube lattice: toggle GPU frustum culling to benchmark CPU vs Compute
+
+# What the UI and the screen reader say themselves
+ui.close = Close
+ui.filter = Filter
+ui.open_in_window = Open in a window
+ui.expanded = expanded
+ui.collapsed = collapsed
+ui.color_picker = Color Picker
+ui.saturation_value = Saturation and Value
+ui.hue = Hue
+ui.alpha = Alpha
+ui.selected_color = Selected Color
+ui.hex_color = Hex color
+ui.white = White
+ui.light_gray = Light gray
+ui.dark_gray = Dark gray
+ui.black = Black
+ui.red = Red
+ui.orange = Orange
+ui.yellow = Yellow
+ui.green = Green
+ui.blue = Blue
+ui.purple = Purple

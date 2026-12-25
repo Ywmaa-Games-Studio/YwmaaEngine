@@ -4,6 +4,7 @@
 #include "ui/ui_plugin.h"
 
 #include <float.h>
+#include <stdio.h>
 #include <string.h>
 #define CIMGUI_DEFINE_ENUMS_AND_STRUCTS
 #include <cimgui.h>
@@ -380,13 +381,33 @@ static void row_next(void) {
     *started = true;
 }
 
+// "label###key": Dear ImGui then makes the ID from the key alone. Without a key it is the label itself. A label that is
+// too long loses its end.
+typedef struct LABEL {
+    char text[512];
+} LABEL;
+static const char* label_get(LABEL* buffer, const char* key, const char* label) {
+    if (!key) return label;
+    const u64 key_length = strlen(key), room = sizeof(buffer->text) - 4;
+    if (key_length > room) return label;
+    u64 length = strlen(label);
+    if (length > room - key_length) length = room - key_length;
+    while (length && ((u8)label[length] & 0xC0) == 0x80) length--;  // whole characters only
+    memcpy(buffer->text, label, length);
+    memcpy(buffer->text + length, "###", 3);
+    memcpy(buffer->text + length + 3, key, key_length + 1);
+    return buffer->text;
+}
+
 // A widget with a hidden label takes the whole width; in a row it keeps the default one.
 static void width_next(const char* label) {
     if (label[0] == '#' && label[1] == '#' && !current->row_depth) igSetNextItemWidth(-FLT_MIN);
 }
 
-static b8 common_window_begin(UI_PLUGIN* self, const char* title, Vector2 position, Vector2 size, b8* open) {
+static b8 common_window_begin(UI_PLUGIN* self, const char* key, const char* title, Vector2 position, Vector2 size, b8* open) {
     (void)self;
+    LABEL buffer;
+    title = label_get(&buffer, key, title);
     f32 scale = current->scale;
     if (position.x != 0.0f || position.y != 0.0f) igSetNextWindowPos((ImVec2_c){position.x * scale, position.y * scale}, ImGuiCond_FirstUseEver, (ImVec2_c){0.0f, 0.0f});
     igSetNextWindowSize((ImVec2_c){(size.x > 0.0f ? size.x : 360.0f) * scale, size.y > 0.0f ? size.y * scale : 0.0f}, ImGuiCond_FirstUseEver);
@@ -422,8 +443,10 @@ static void common_scroll_end(UI_PLUGIN* self) {
     igEndChild();
 }
 
-static b8 common_tree_item_begin(UI_PLUGIN* self, const char* label, b8* open) {
+static b8 common_tree_item_begin(UI_PLUGIN* self, const char* key, const char* label, b8* open) {
     (void)self;
+    LABEL buffer;
+    label = label_get(&buffer, key, label);
     if (!open) {
         igTreeNodeEx_Str(label, ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
         return false;
@@ -472,35 +495,45 @@ static void common_tooltip(UI_PLUGIN* self, const char* text) {
     igSetItemTooltip("%s", text);
 }
 
-static b8 common_button(UI_PLUGIN* self, const char* label) {
+static b8 common_button(UI_PLUGIN* self, const char* key, const char* label) {
     (void)self;
+    LABEL buffer;
+    label = label_get(&buffer, key, label);
     row_next();
     return igButton(label, (ImVec2_c){0.0f, 0.0f});
 }
 
-static b8 common_checkbox(UI_PLUGIN* self, const char* label, b8* value) {
+static b8 common_checkbox(UI_PLUGIN* self, const char* key, const char* label, b8* value) {
     (void)self;
+    LABEL buffer;
+    label = label_get(&buffer, key, label);
     row_next();
     return igCheckbox(label, value);
 }
 
-static b8 common_slider(UI_PLUGIN* self, const char* label, f32* value, f32 min, f32 max) {
+static b8 common_slider(UI_PLUGIN* self, const char* key, const char* label, f32* value, f32 min, f32 max) {
     (void)self;
+    LABEL buffer;
+    label = label_get(&buffer, key, label);
     row_next();
     width_next(label);
     return igSliderFloat(label, value, min, max, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 }
 
-static u32 common_text_input(UI_PLUGIN* self, const char* label, char* buffer, u32 capacity) {
+static u32 common_text_input(UI_PLUGIN* self, const char* key, const char* label, char* buffer, u32 capacity) {
     (void)self;
+    LABEL composed;
+    label = label_get(&composed, key, label);
     row_next();
     width_next(label);
     b8 submitted = igInputText(label, buffer, capacity, ImGuiInputTextFlags_EnterReturnsTrue, 0, 0);
     return (submitted ? UI_COMMON_TEXT_INPUT_SUBMITTED : 0) | (igIsItemEdited() ? UI_COMMON_TEXT_INPUT_CHANGED : 0);
 }
 
-static b8 common_dropdown(UI_PLUGIN* self, const char* label, i32* selected, const char* const* items, u32 item_count) {
+static b8 common_dropdown(UI_PLUGIN* self, const char* key, const char* label, i32* selected, const char* const* items, u32 item_count) {
     (void)self;
+    LABEL buffer;
+    label = label_get(&buffer, key, label);
     row_next();
     width_next(label);
     return igCombo_Str_arr(label, selected, items, (i32)item_count, -1);
@@ -514,7 +547,10 @@ static b8 common_tabs(UI_PLUGIN* self, const char* label, i32* active, const cha
         if (i) igSameLine(0.0f, -1.0f);
         b8 is_active = *active == (i32)i;
         if (is_active) igPushStyleColor_Vec4(ImGuiCol_Button, *igGetStyleColorVec4(ImGuiCol_ButtonActive));
-        if (igButton(labels[i], (ImVec2_c){0.0f, 0.0f})) *active = (i32)i;
+        LABEL buffer;
+        char key[16];
+        snprintf(key, sizeof(key), "%u", i);
+        if (igButton(label_get(&buffer, key, labels[i]), (ImVec2_c){0.0f, 0.0f})) *active = (i32)i;
         if (is_active) igPopStyleColor(1);
     }
     igPopID();

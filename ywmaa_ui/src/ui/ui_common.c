@@ -1,9 +1,9 @@
 #include "ui_common.h"
 #include "ui_widgets.h"
 
-static UI_COMMON_WINDOW* window_get(const char* title, Vector2 position, Vector2 size) {
+static UI_COMMON_WINDOW* window_get(const char* key, Vector2 position, Vector2 size) {
     UI_CONTEXT* context = ui_context_get_current();
-    UI_ID id = ui_id_from_label(title);
+    UI_ID id = ui_id_from_label(key);
     for (u32 i = 0; i < context->common_window_count; ++i) {
         if (context->common_windows[i].id == id) return &context->common_windows[i];
     }
@@ -23,10 +23,11 @@ static void label_above(const char* label) {
 }
 
 //START Containers
-static b8 window_begin(UI_PLUGIN* self, const char* title, Vector2 position, Vector2 size, b8* open) {
+static b8 window_begin(UI_PLUGIN* self, const char* key, const char* title, Vector2 position, Vector2 size, b8* open) {
     (void)self;
-    UI_COMMON_WINDOW* window = window_get(title, position, size);
-    return ui_window_begin_ex(title, &(UI_WINDOW_CONFIG){.position = &window->position, .size = &window->size, .open = open, .is_resizable = true});
+    if (!key) key = title;
+    UI_COMMON_WINDOW* window = window_get(key, position, size);
+    return ui_window_begin_ex(title, &(UI_WINDOW_CONFIG){.position = &window->position, .size = &window->size, .open = open, .is_resizable = true, .key = key});
 }
 
 static void window_end(UI_PLUGIN* self) {
@@ -57,9 +58,9 @@ static void scroll_end(UI_PLUGIN* self) {
     ui_scroll_end();
 }
 
-static b8 tree_item_begin(UI_PLUGIN* self, const char* label, b8* open) {
+static b8 tree_item_begin(UI_PLUGIN* self, const char* key, const char* label, b8* open) {
     (void)self;
-    return ui_tree_item_begin(label, open, open == 0);
+    return ui_tree_item_begin_key(key ? key : label, label, open, open == 0);
 }
 
 static void tree_item_end(UI_PLUGIN* self) {
@@ -104,33 +105,33 @@ static void tooltip(UI_PLUGIN* self, const char* string) {
     ui_tooltip(string);
 }
 
-static b8 button(UI_PLUGIN* self, const char* label) {
+static b8 button(UI_PLUGIN* self, const char* key, const char* label) {
     (void)self;
-    return ui_button(label);
+    return ui_button_key(key ? key : label, label);
 }
 
-static b8 checkbox(UI_PLUGIN* self, const char* label, b8* value) {
+static b8 checkbox(UI_PLUGIN* self, const char* key, const char* label, b8* value) {
     (void)self;
-    return ui_checkbox(label, value);
+    return ui_checkbox_key(key ? key : label, label, value);
 }
 
-static b8 slider(UI_PLUGIN* self, const char* label, f32* value, f32 min, f32 max) {
+static b8 slider(UI_PLUGIN* self, const char* key, const char* label, f32* value, f32 min, f32 max) {
     (void)self;
     label_above(label);
-    return ui_slider(label, value, min, max);
+    return ui_slider(key ? key : label, value, min, max);
 }
 
-static u32 text_input(UI_PLUGIN* self, const char* label, char* buffer, u32 capacity) {
+static u32 text_input(UI_PLUGIN* self, const char* key, const char* label, char* buffer, u32 capacity) {
     (void)self;
     label_above(label);
-    u32 result = ui_text_input(label, buffer, capacity);
+    u32 result = ui_text_input(key ? key : label, buffer, capacity);
     return (result & UI_TEXT_INPUT_CHANGED ? UI_COMMON_TEXT_INPUT_CHANGED : 0) | (result & UI_TEXT_INPUT_SUBMITTED ? UI_COMMON_TEXT_INPUT_SUBMITTED : 0);
 }
 
-static b8 dropdown(UI_PLUGIN* self, const char* label, i32* selected, const char* const* items, u32 item_count) {
+static b8 dropdown(UI_PLUGIN* self, const char* key, const char* label, i32* selected, const char* const* items, u32 item_count) {
     (void)self;
     label_above(label);
-    return ui_dropdown(label, selected, items, item_count);
+    return ui_dropdown(key ? key : label, selected, items, item_count);
 }
 
 static b8 tabs(UI_PLUGIN* self, const char* label, i32* active, const char* const* labels, u32 count) {

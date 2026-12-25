@@ -230,6 +230,78 @@ static u8 widgets_work(b8 (*create)(void*), const char* name, const void* config
     expect_should_be(0, allocations);
     return true;
 }
+
+// The same widgets by keys, in two languages.
+static void keys_window_build(GUI_VALUES* v, b8 other) {
+    static const char* const items[3] = {"One", "Two", "Three"};
+    GUI_WINDOW_CONFIG config = {.position = {{{100, 50}}}, .size = {{{300, 500}}}};
+    if (gui_window_begin_key("window", other ? "Fenster" : "Window", &config, 0)) {
+        if (gui_button_key("press", other ? "Bitte hier klicken" : "Press this")) v->clicks++;
+        gui_checkbox_key("check", other ? "Eingeschaltet" : "Switched on", &v->checked);
+        gui_slider_key("amount", other ? "Menge" : "Amount", &v->amount, 0.0f, 10.0f);
+        gui_text_input_key("name", other ? "Ihr Name" : "Name", v->name, sizeof(v->name));
+        gui_dropdown_key("choice", other ? "Auswahl" : "Choice", &v->choice, items, 3);
+        if (gui_tree_item_begin_key("tree", other ? "Baum" : "Tree", &v->tree_open)) {
+            gui_tree_leaf_key("leaf", other ? "Blatt" : "Leaf");
+            gui_tree_item_end();
+        }
+        if (gui_button_key(0, "Without a key")) v->tab++;
+    }
+    gui_window_end();
+}
+
+static void keys_frame(GUI_VALUES* v, f32 x, f32 y, b8 down, b8 other) {
+    frame_begin((Vector2){{{x, y}}}, down ? UI_POINTER_BUTTON_LEFT : 0, 0, 0);
+    keys_window_build(v, other);
+    ui_host_frame_end(0.0);
+}
+
+// Clicks, drags and typing go on when the texts change in the middle.
+static u8 keys_work(b8 (*create)(void*), const void* config) {
+    host_begin();
+    UI_PLUGIN plugin = {0};
+    expect_to_be_true(create(&plugin));
+    expect_to_be_true(ui_host_plugin_add(&plugin, 0, config));
+    GUI_VALUES v = {0};
+    for (u32 i = 0; i < 3; ++i) keys_frame(&v, 700, 590, false, false);
+
+    b8 was_checked = false;
+    f32 slider_y = 0.0f, input_y = 0.0f;
+    for (f32 y = 76.0f; y < 420.0f && !input_y; y += 6.0f) {
+        const f32 amount = v.amount;
+        // Pressed in one language and released in the other.
+        for (u32 i = 0; i < 6; ++i) keys_frame(&v, 125, y, i == 2 || i == 3, i >= 3);
+        was_checked |= v.checked;
+        if (v.amount != amount && !slider_y) slider_y = y;
+        if (slider_y && ui_host_wants_keyboard()) input_y = y;
+    }
+    expect_to_be_true(v.clicks > 0);
+    expect_to_be_true(was_checked);
+    expect_to_be_true(slider_y > 0.0f);
+    expect_to_be_true(input_y > slider_y);
+
+    for (u32 i = 0; i < 2; ++i) {
+        const UI_FRAME_EVENT typed = {.type = UI_FRAME_EVENT_CHAR, .codepoint = 'a' + i};
+        frame_begin((Vector2){{{125, input_y}}}, 0, &typed, 1);
+        keys_window_build(&v, i);
+        ui_host_frame_end(0.0);
+        for (u32 k = 0; k < 3; ++k) keys_frame(&v, 125, input_y, false, i);
+        expect_to_be_true(ui_host_wants_keyboard());
+    }
+    expect_to_be_true(strcmp(v.name, "ab") == 0);
+
+    for (u32 i = 0; i < 2; ++i) keys_frame(&v, 125, slider_y, false, false);
+    for (u32 i = 0; i < 2; ++i) keys_frame(&v, 125, slider_y, true, false);
+    const f32 before = v.amount;
+    for (u32 i = 0; i < 2; ++i) keys_frame(&v, 180, slider_y, true, true);
+    expect_to_be_true(v.amount > before + 0.5f);
+    keys_frame(&v, 180, slider_y, false, true);
+
+    ui_host_destroy(&host);
+    ui_host_set_current(0);
+    expect_should_be(0, allocations);
+    return true;
+}
 //END The same window in any UI
 
 #ifdef YUI_YWMAA
@@ -237,6 +309,10 @@ static const UI_SYSTEM_CONFIG ywmaa_config = {.font = "test"};
 
 static u8 gui_on_ywmaa_ui(void) {
     return widgets_work(ywmaa_ui_create, "ywmaa_ui", &ywmaa_config);
+}
+
+static u8 keys_on_ywmaa_ui(void) {
+    return keys_work(ywmaa_ui_create, &ywmaa_config);
 }
 
 static u32 vibrations;
@@ -570,6 +646,10 @@ static u8 panels_of_ywmaa_ui(void) {
 #endif
 
 #ifdef YUI_IMGUI
+static u8 keys_on_imgui_ui(void) {
+    return keys_work(imgui_ui_create, 0);
+}
+
 static u8 hands_on_imgui_ui(void) {
     return hands_let_go(imgui_ui_create, 0);
 }
@@ -617,6 +697,7 @@ void ui_gui_register_tests() {
     test_manager_register_test(gui_without_ui, "Common widgets: without a UI they do nothing");
 #ifdef YUI_YWMAA
     test_manager_register_test(gui_on_ywmaa_ui, "Common widgets: ywmaa_ui");
+    test_manager_register_test(keys_on_ywmaa_ui, "Common widgets: texts that change while they are used, ywmaa_ui");
     test_manager_register_test(ywmaa_ui_vibrates, "ywmaa_ui: vibration through the host, switched off, and without the function");
     test_manager_register_test(gui_on_ywmaa_ui_memory, "Common widgets: ywmaa_ui in the program's memory");
     test_manager_register_test(panels_of_ywmaa_ui, "World panels: several of ywmaa_ui");
@@ -624,6 +705,7 @@ void ui_gui_register_tests() {
 #endif
 #ifdef YUI_IMGUI
     test_manager_register_test(gui_on_imgui_ui, "Common widgets: imgui_ui");
+    test_manager_register_test(keys_on_imgui_ui, "Common widgets: texts that change while they are used, imgui_ui");
     test_manager_register_test(panels_of_imgui_ui, "World panels: several of imgui_ui");
     test_manager_register_test(hands_on_imgui_ui, "World panels: losing a hand and changing to a controller while pressing, imgui_ui");
 #endif

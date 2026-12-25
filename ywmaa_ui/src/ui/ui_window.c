@@ -101,7 +101,7 @@ static void title_bar_build(UI_CONTEXT* context, UI_BOX* window, const char* tit
     bar->layout.axis = UI_AXIS_X;
     bar->layout.cross_align = UI_ALIGN_CENTER;
     bar->layout.gap = theme->gap;
-    bar->layout.padding = (UI_EDGES){theme->padding, 6.0f, 6.0f, 6.0f};
+    bar->layout.padding = ui_box_is_rtl(bar) ? (UI_EDGES){6.0f, 6.0f, theme->padding, 6.0f} : (UI_EDGES){theme->padding, 6.0f, 6.0f, 6.0f};
     bar->size[UI_AXIS_X] = UI_GROW(1);
     bar->style.background = theme->window_title_bg;
     bar->style.corner_radius = theme->corner_radius;
@@ -124,7 +124,7 @@ static void title_bar_build(UI_CONTEXT* context, UI_BOX* window, const char* tit
         close->style.text_color = theme->button_text;
         close->style.font_size = theme->font_size * 0.9f;
         ui_box_text_set(close, ui_icon(UI_ICON_X, "x"));
-        close->aria_label = "Close";
+        close->aria_label = ui_word("ui.close", "Close");
         if (ui_box_signal(close).clicked) *config->open = false;
     }
     ui_box_end();
@@ -158,7 +158,7 @@ b8 ui_window_begin_ex(const char* title, const UI_WINDOW_CONFIG* config) {
     UI_CONTEXT* context = ui_context_get_current();
     if (!context || !config || (config->open && !*config->open)) return false;
     if (ui_backend_resolve(UI_BACKEND_AUTO) == UI_BACKEND_HTML) ui_html_scope_begin();
-    UI_BOX* window = ui_box_begin(title, UI_BOX_FLAG_FLOATING);
+    UI_BOX* window = ui_box_begin(config->key ? config->key : title, UI_BOX_FLAG_FLOATING);
     if (!window) {
         ui_html_scope_end();
         return false;
@@ -310,7 +310,7 @@ void ui_toasts_build(void) {
         column->layout.gap = ui_theme_get()->gap;
         column->layout.padding = UI_EDGES_ALL(16.0f);
         column->layout.float_anchor = UI_FLOAT_WINDOW;
-        column->layout.float_x = UI_FLOAT_RIGHT;
+        column->layout.float_x = UI_FLOAT_END;
         column->layout.float_y = UI_FLOAT_BOTTOM;
         for (u32 i = 0; i < count; ++i) {
             UI_TOAST* toast = &context->toasts[i];

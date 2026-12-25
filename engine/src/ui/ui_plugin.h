@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 11
+#define UI_PLUGIN_API_VERSION 12
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -367,17 +367,18 @@ typedef enum E_UI_COMMON_TEXT_INPUT {
 } E_UI_COMMON_TEXT_INPUT;
 
 // Basic widgets every UI can build with its own, behind the gui_* functions (ui/gui.h, which says what
-// each does). All must be set. In labels, "##" starts a part that isn't shown. A _begin that returns
+// each does). All must be set. In labels, "##" starts a part that isn't shown. A widget is identified by its key, or by
+// its label if key is 0: a label with the same text as a key means the same widget. A _begin that returns
 // false has cleaned up after itself: its _end isn't called.
 typedef struct UI_COMMON_WIDGETS {
     // position and size: where it first opens, in UI units; 0 components: the UI decides. open may be 0.
-    b8 (*window_begin)(struct UI_PLUGIN* self, const char* title, Vector2 position, Vector2 size, b8* open);
+    b8 (*window_begin)(struct UI_PLUGIN* self, const char* key, const char* title, Vector2 position, Vector2 size, b8* open);
     void (*window_end)(struct UI_PLUGIN* self);
     void (*row_begin)(struct UI_PLUGIN* self);
     void (*row_end)(struct UI_PLUGIN* self);
     void (*scroll_begin)(struct UI_PLUGIN* self, const char* label, f32 height);
     void (*scroll_end)(struct UI_PLUGIN* self);
-    b8 (*tree_item_begin)(struct UI_PLUGIN* self, const char* label, b8* open);  // open 0: a leaf, returns false
+    b8 (*tree_item_begin)(struct UI_PLUGIN* self, const char* key, const char* label, b8* open);  // open 0: a leaf, returns false
     void (*tree_item_end)(struct UI_PLUGIN* self);
     void (*id_push)(struct UI_PLUGIN* self, u64 id);
     void (*id_pop)(struct UI_PLUGIN* self);
@@ -386,11 +387,11 @@ typedef struct UI_COMMON_WIDGETS {
     void (*separator)(struct UI_PLUGIN* self);
     void (*image)(struct UI_PLUGIN* self, const char* label, UI_TEXTURE texture, f32 width, f32 height);
     void (*tooltip)(struct UI_PLUGIN* self, const char* text);  // of the last widget
-    b8 (*button)(struct UI_PLUGIN* self, const char* label);
-    b8 (*checkbox)(struct UI_PLUGIN* self, const char* label, b8* value);
-    b8 (*slider)(struct UI_PLUGIN* self, const char* label, f32* value, f32 min, f32 max);
-    u32 (*text_input)(struct UI_PLUGIN* self, const char* label, char* buffer, u32 capacity);  // E_UI_COMMON_TEXT_INPUT
-    b8 (*dropdown)(struct UI_PLUGIN* self, const char* label, i32* selected, const char* const* items, u32 item_count);
+    b8 (*button)(struct UI_PLUGIN* self, const char* key, const char* label);
+    b8 (*checkbox)(struct UI_PLUGIN* self, const char* key, const char* label, b8* value);
+    b8 (*slider)(struct UI_PLUGIN* self, const char* key, const char* label, f32* value, f32 min, f32 max);
+    u32 (*text_input)(struct UI_PLUGIN* self, const char* key, const char* label, char* buffer, u32 capacity);  // E_UI_COMMON_TEXT_INPUT
+    b8 (*dropdown)(struct UI_PLUGIN* self, const char* key, const char* label, i32* selected, const char* const* items, u32 item_count);
     b8 (*tabs)(struct UI_PLUGIN* self, const char* label, i32* active, const char* const* labels, u32 count);
 } UI_COMMON_WIDGETS;
 //END Common widgets

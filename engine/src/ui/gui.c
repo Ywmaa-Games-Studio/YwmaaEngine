@@ -72,14 +72,16 @@ b8 gui_is(const char* plugin_name) {
     } while (0)
 
 //START Containers
-b8 gui_window_begin(const char* title, const GUI_WINDOW_CONFIG* config, b8* open) {
+b8 gui_window_begin(const char* title, const GUI_WINDOW_CONFIG* config, b8* open) { return gui_window_begin_key(0, title, config, open); }
+
+b8 gui_window_begin_key(const char* key, const char* title, const GUI_WINDOW_CONFIG* config, b8* open) {
     UI_HOST* host = ui_host_get_current();
     if (!host || !host->in_frame) return false;
     UI_PLUGIN* target = target_get();
     GUI_WINDOW_CONFIG none = {0};
     if (!config) config = &none;
     b8 built = target && title && host->gui_window_depth < UI_HOST_MAX_GUI_DEPTH && (!open || *open) &&
-               target->common->window_begin(target, title, config->position, config->size, open);
+               target->common->window_begin(target, key, title, config->position, config->size, open);
     if (host->gui_window_depth < UI_HOST_MAX_GUI_DEPTH) host->gui_windows[host->gui_window_depth] = built ? target : 0;
     host->gui_window_depth++;
     return built;
@@ -98,13 +100,16 @@ void gui_row_end(void) { GUI_CALL(row_end); }
 void gui_scroll_begin(const char* label, f32 height) { GUI_CALL(scroll_begin, label, height); }
 void gui_scroll_end(void) { GUI_CALL(scroll_end); }
 
-b8 gui_tree_item_begin(const char* label, b8* open) {
+b8 gui_tree_item_begin(const char* label, b8* open) { return gui_tree_item_begin_key(0, label, open); }
+
+b8 gui_tree_item_begin_key(const char* key, const char* label, b8* open) {
     if (!open) return false;
-    GUI_RETURN(tree_item_begin, label, open);
+    GUI_RETURN(tree_item_begin, key, label, open);
 }
 
 void gui_tree_item_end(void) { GUI_CALL(tree_item_end); }
-void gui_tree_leaf(const char* label) { GUI_CALL(tree_item_begin, label, 0); }
+void gui_tree_leaf(const char* label) { gui_tree_leaf_key(0, label); }
+void gui_tree_leaf_key(const char* key, const char* label) { GUI_CALL(tree_item_begin, key, label, 0); }
 void gui_id_push(u64 id) { GUI_CALL(id_push, id); }
 void gui_id_pop(void) { GUI_CALL(id_pop); }
 //END Containers
@@ -115,10 +120,15 @@ void gui_paragraph(const char* text) { GUI_CALL(text, text, true); }
 void gui_separator(void) { GUI_CALL(separator); }
 void gui_image(const char* label, UI_TEXTURE texture, f32 width, f32 height) { GUI_CALL(image, label, texture, width, height); }
 void gui_tooltip(const char* text) { GUI_CALL(tooltip, text); }
-b8 gui_button(const char* label) { GUI_RETURN(button, label); }
-b8 gui_checkbox(const char* label, b8* value) { GUI_RETURN(checkbox, label, value); }
-b8 gui_slider(const char* label, f32* value, f32 min, f32 max) { GUI_RETURN(slider, label, value, min, max); }
-b8 gui_dropdown(const char* label, i32* selected, const char* const* items, u32 item_count) { GUI_RETURN(dropdown, label, selected, items, item_count); }
+b8 gui_button(const char* label) { return gui_button_key(0, label); }
+b8 gui_button_key(const char* key, const char* label) { GUI_RETURN(button, key, label); }
+b8 gui_checkbox(const char* label, b8* value) { return gui_checkbox_key(0, label, value); }
+b8 gui_checkbox_key(const char* key, const char* label, b8* value) { GUI_RETURN(checkbox, key, label, value); }
+b8 gui_slider(const char* label, f32* value, f32 min, f32 max) { return gui_slider_key(0, label, value, min, max); }
+b8 gui_slider_key(const char* key, const char* label, f32* value, f32 min, f32 max) { GUI_RETURN(slider, key, label, value, min, max); }
+b8 gui_dropdown(const char* label, i32* selected, const char* const* items, u32 item_count) { return gui_dropdown_key(0, label, selected, items, item_count); }
+b8 gui_dropdown_key(const char* key, const char* label, i32* selected, const char* const* items, u32 item_count) { GUI_RETURN(dropdown, key, label, selected, items, item_count); }
 b8 gui_tabs(const char* label, i32* active, const char* const* labels, u32 count) { GUI_RETURN(tabs, label, active, labels, count); }
-u32 gui_text_input(const char* label, char* buffer, u32 capacity) { GUI_RETURN(text_input, label, buffer, capacity); }
+u32 gui_text_input(const char* label, char* buffer, u32 capacity) { return gui_text_input_key(0, label, buffer, capacity); }
+u32 gui_text_input_key(const char* key, const char* label, char* buffer, u32 capacity) { GUI_RETURN(text_input, key, label, buffer, capacity); }
 //END Widgets

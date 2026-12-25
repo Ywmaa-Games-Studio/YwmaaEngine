@@ -1,6 +1,7 @@
 #include "testbed_main.h"
 #include "game_state.h"
 
+#include <core/language.h>
 #include <core/logger.h>
 #include <core/ystring.h>
 #include <input/input.h>
@@ -267,6 +268,7 @@ void application_shutdown(APPLICATION* application_instance) {
     }
 
     debug_console_unload(&state->debug_console);
+    language_files_unload();
 }
 
 // Walks through the scene and looks around. By frames instead of time, so that every run draws the same.

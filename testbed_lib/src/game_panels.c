@@ -2,6 +2,7 @@
 #include "game_state.h"
 #include "game_ui.h"
 
+#include <core/language.h>
 #include <core/ystring.h>
 #include <input/input.h>
 #include <math/ymath.h>
@@ -109,7 +110,9 @@ static void imgui_panel_build(TESTBED_GAME_STATE* state) {
         if (input_xr_active()) gui_checkbox("OpenXR layers", &panels->xr_layer);
         igColorEdit4("Color", state->ui_demo_color.elements, 0);
         igSeparatorText("Graphics");
+        language_push("en");  // like the window
         game_graphics_settings_build(state);
+        language_pop();
     }
     igEnd();
 }

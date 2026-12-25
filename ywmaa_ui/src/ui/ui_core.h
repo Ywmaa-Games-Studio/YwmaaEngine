@@ -491,6 +491,10 @@ YAPI void ui_input_set(const UI_INPUT* input);
 YAPI void ui_pointer_cancel(void);
 // Whether its rows go from right to left, itself or from a parent.
 YAPI b8 ui_box_is_rtl(const UI_BOX* box);
+// The direction of everything that sets none, also windows, popups and toasts. For every UI instance, from its next
+// frame on. INHERIT is LTR, the default.
+YAPI void ui_direction_set(E_UI_DIRECTION direction);
+YAPI E_UI_DIRECTION ui_direction_get(void);
 YAPI UI_SIGNAL ui_box_signal(const UI_BOX* box);
 // A click a backend detected itself (a DOM click on an HTML panel). ui_box_signal reports it as
 // clicked during the next frame.

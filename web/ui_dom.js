@@ -1325,6 +1325,8 @@ Module['uiDom'] = (function () {
         if (el.parentNode === parent && el.previousSibling === (previous || parent._uiText || null)) return;
         const focused = el.isConnected && el.contains(document.activeElement) ? document.activeElement : null;
         parent.insertBefore(el, previous ? previous.nextSibling : firstChildSlot(parent));
+        // A button made of parts, such as a dropdown: they are in the order of the panel, whatever the parts say.
+        if (parent.tagName === 'BUTTON' && !parent._uiText) parent.removeAttribute('dir');
         // An element that moves loses its scroll position and the focus.
         if (el._uiPlaced) {
             for (const inner of observed) {
@@ -1358,6 +1360,7 @@ Module['uiDom'] = (function () {
         if (!el._uiText) {
             el._uiText = document.createTextNode('');
             el.insertBefore(el._uiText, el.firstChild);
+            if (el.tagName === 'BUTTON') el.dir = 'auto';
         }
         if (el._uiText.data !== text) el._uiText.data = text;
         if (el.tagName === 'BUTTON') nameUpdate(el);

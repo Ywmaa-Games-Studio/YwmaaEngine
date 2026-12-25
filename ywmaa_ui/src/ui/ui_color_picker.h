@@ -32,4 +32,5 @@ YAPI b8 ui_color_from_hex(const char* hex, Color* out_rgba);
 YAPI void ui_color_picker_init(UI_COLOR_PICKER_STATE* state, Color initial);
 YAPI b8 ui_color_picker(const char* label, Color* color, UI_COLOR_PICKER_STATE* state, b8 show_alpha);
 YAPI b8 ui_color_picker_window(const char* title, Vector2* position, b8* open, Color* color, UI_COLOR_PICKER_STATE* state, b8 show_alpha);
+YAPI b8 ui_color_picker_window_key(const char* key, const char* title, Vector2* position, b8* open, Color* color, UI_COLOR_PICKER_STATE* state, b8 show_alpha);
 //END Color picker widget and window

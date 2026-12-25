@@ -6,6 +6,7 @@
 
 #include "ui_standalone.h"
 
+#include "core/language.h"
 #include "core/ymemory.h"
 #include "ui/ui_color_picker.h"
 #include "ui/ui_dock.h"
@@ -37,6 +38,7 @@ typedef struct STATE {
     b8 collapsed[NODE_COUNT];
 } STATE;
 static STATE state;
+extern const LANGUAGE language_en, language_ar;  // assets/languages, as C files
 static UI_CONTEXT context;
 static u32 problems;  // of the current screen
 
@@ -101,6 +103,46 @@ static void settings_arabic_build(void) {
     ui_button("تطبيق");
     ui_paragraph("هذه الفقرة طويلة بما يكفي لتمتد على عدة أسطر في شاشة صغيرة، وفيها كلمة English أيضًا.");
     ui_panel_end();
+}
+
+// The testbed's texts, with every plural form that Arabic has.
+static void translated_build(void) {
+    static const u32 counts[] = {0, 1, 2, 3, 11, 100};
+    const char* tabs[] = {text_get("settings.general"), text_get("settings.graphics"), text_get("settings.tree")};
+    const char* qualities[] = {text_get("widgets.low"), text_get("widgets.medium"), text_get("widgets.high")};
+    char text[128];
+    ui_direction_set(language_current()->is_rtl ? UI_DIRECTION_RTL : UI_DIRECTION_LTR);
+    ui_words_set(text_get_or);
+    panel_begin(400, 670);
+    ui_label(text_get("settings.title"));
+    ui_tabs("tabs", &state.tab, tabs, 3);
+    ui_switch_key(TEXT_KEY("general.dark"), &state.is_on);
+    ui_checkbox_key(TEXT_KEY("widgets.feature"), &state.is_off);
+    ui_label(TEXT_FORMAT(text, "widgets.volume", TEXT_NUMBER("volume", state.volume)));
+    ui_slider("##volume", &state.volume, 0.0f, 1.0f);
+    ui_label(text_get("widgets.quality"));
+    ui_dropdown("quality", &state.chosen, qualities, 3);
+    ui_row_begin("name");
+    ui_text_input("name", state.name, sizeof(state.name));
+    ui_button_key(TEXT_KEY("general.apply"));
+    ui_row_end();
+    for (u32 i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) ui_label(TEXT_FORMAT(text, "settings.applied", TEXT_COUNT("count", counts[i])));
+    if (ui_tree_item_begin_key(TEXT_KEY("tree.root"), &state.is_open, false)) {
+        ui_tree_item_begin_key(TEXT_KEY("tree.camera"), 0, true);
+        ui_tree_item_end();
+    }
+    ui_panel_end();
+}
+
+static void arabic_use(u32 now, UI_INPUT* input) {
+    (void)now;
+    (void)input;
+    language_set("ar");
+}
+// Opens the dropdown, and changes the language half a second later: it has to stay open.
+static void switched_use(u32 now, UI_INPUT* input) {
+    click(input, now, 5, "quality");
+    if (now == 30) language_set("ar");
 }
 
 // One of each control.
@@ -379,6 +421,9 @@ typedef struct SCREEN {
 static const SCREEN screens[] = {
     {"settings", 320, 240, settings_build},
     {"settings-arabic", 320, 270, settings_arabic_build},
+    {"translated-english", 400, 670, translated_build},
+    {"translated-arabic", 400, 670, translated_build, arabic_use},
+    {"translated-switched", 400, 670, translated_build, switched_use},
     {"controls-dark", 400, 500, controls_build},
     {"controls-light", 400, 500, controls_build, .is_light = true},
     {"controls-double", 400, 500, controls_build, .scale = 2},
@@ -442,6 +487,8 @@ void screens_start(const u8* text_font, u64 text_font_size, const u8* icon_font,
     font_sizes[0] = text_font_size;
     font_files[1] = icon_font;
     font_sizes[1] = icon_font_size;
+    language_add(&language_en);
+    language_add(&language_ar);
     for (u32 y = 0; y < 16; ++y) {
         for (u32 x = 0; x < 16; ++x) {
             const u8 rgba[4] = {(u8)(x * 17), (u8)(y * 17), (u8)(x * y), (u8)(x < 4 ? x * 60 : 255)};
@@ -478,6 +525,9 @@ b8 screens_draw(u32 index, u8* rgba) {
     ui_graph_init(&state.graph);
     const UI_THEME theme = screen->is_light ? ui_theme_default_light() : ui_theme_default_dark();
     ui_theme_set(&theme);
+    language_set("en");
+    ui_direction_set(UI_DIRECTION_LTR);
+    ui_words_set(0);
 
     fonts = ui_fonts_create(&host, &(UI_FONTS_CONFIG){.alpha_textures = true});
     ui_fonts_family_add(fonts, &(UI_FONT_CONFIG){.name = "text"});

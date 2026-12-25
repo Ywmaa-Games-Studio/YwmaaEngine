@@ -49,6 +49,7 @@ static u8 bidi_class_of(i32 cp) {
     if (is_diacritics_or_sign((u32)cp) || cp == 0x0670) return BIDI_NSM;
     if (cp >= 0x0600 && cp <= 0x08FF) return BIDI_AL;
     if (cp >= 0x2000 && cp <= 0x200A) return BIDI_WS;
+    if (cp == 0x200F) return BIDI_R;
     if (cp >= 0x2010 && cp <= 0x2027) return BIDI_ON;
     if (cp >= 0x2030 && cp <= 0x2034) return BIDI_ET;
     if (cp >= 0x2035 && cp <= 0x205E) return BIDI_ON;
@@ -59,6 +60,8 @@ static u8 bidi_class_of(i32 cp) {
     return BIDI_L;
 }
 
+// Invisible letters that only have a direction: U+200E, U+200F and U+061C.
+static b8 is_direction_mark(i32 cp) { return cp == 0x200E || cp == 0x200F || cp == 0x061C; }
 static b8 is_strong_r(u8 t) { return t == BIDI_R || t == BIDI_AL; }
 //END Bidi classes
 
@@ -176,7 +179,7 @@ static u32 shape(const UI_TEXT_PARAMS* params, const char* text, u32 length, UI_
             g->flags = UI_TEXT_GLYPH_FLAG_MARK;
             g->base = glyphs[out - 1].base;
             g->glyph = ui_font_glyph_find(font, shaped);
-        } else {
+        } else if (!is_direction_mark(cp)) {
             if (bidi == BIDI_WS) g->flags = UI_TEXT_GLYPH_FLAG_SPACE;
             g->glyph = ui_font_glyph_find(font, shaped);
             g->advance = g->glyph ? g->glyph->x_advance : 0.0f;
@@ -190,11 +193,21 @@ static u32 shape(const UI_TEXT_PARAMS* params, const char* text, u32 length, UI_
         UI_TEXT_GLYPH* a = &glyphs[i];
         UI_TEXT_GLYPH* b = &glyphs[i + 1];
         if (a->flags || b->flags || is_strong_r(a->bidi_class) || is_strong_r(b->bidi_class)) continue;
-        if (a->font == b->font) a->advance += ui_font_kerning(a->font, a->glyph, b->glyph);
+        if (a->font == b->font && a->glyph && b->glyph) a->advance += ui_font_kerning(a->font, a->glyph, b->glyph);
     }
     return out;
 }
 //END Shaping
+
+// L4: in right-to-left text "(" looks like ")".
+static i32 mirrored(i32 cp) {
+    static const u16 pairs[][2] = {{'(', ')'}, {'<', '>'}, {'[', ']'}, {'{', '}'}, {0xAB, 0xBB}, {0x2039, 0x203A}, {0x2264, 0x2265}};
+    for (u32 i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
+        if (cp == pairs[i][0]) return pairs[i][1];
+        if (cp == pairs[i][1]) return pairs[i][0];
+    }
+    return cp;
+}
 
 //START Bidi resolution, one paragraph [start, end)
 static void resolve_paragraph(UI_TEXT_GLYPH* g, u32 start, u32 end, u8 para_level) {
@@ -402,7 +415,15 @@ b8 ui_text_layout_compute_params(const UI_TEXT_PARAMS* params, const char* text,
             }
         }
         resolve_paragraph(glyphs, start, end, level);
-        for (u32 i = start; i < end; ++i) para_levels[i] = level;
+        for (u32 i = start; i < end; ++i) {
+            para_levels[i] = level;
+            UI_TEXT_GLYPH* g = &glyphs[i];
+            const i32 other = g->level & 1 ? mirrored(g->codepoint) : g->codepoint;
+            if (other == g->codepoint) continue;
+            g->codepoint = other;
+            g->glyph = ui_font_glyph_find(g->font, other);
+            g->advance = g->glyph ? g->glyph->x_advance : 0.0f;
+        }
         start = end;
     }
 

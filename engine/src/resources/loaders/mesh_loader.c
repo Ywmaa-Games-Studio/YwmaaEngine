@@ -14,6 +14,7 @@
 #include "loader_utils.h"
 
 #include "io/filesystem.h"
+#include "io/vfs.h"
 
 #include <stdio.h>  //sscanf
 #define CGLTF_IMPLEMENTATION
@@ -80,7 +81,6 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
         return false;
     }
 
-    char* format_str = "%s/%s/%s%s";
     FILE_HANDLE f;
     // Supported extensions. Note that these are in order of priority when looked up.
     // This is to prioritize the loading of a binary version of the mesh, followed by
@@ -95,14 +95,13 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
     supported_filetypes[2] = (SUPPORTED_MESH_FILETYPE){".glb", MESH_FILE_TYPE_GLB, true};
     supported_filetypes[3] = (SUPPORTED_MESH_FILETYPE){".gltf", MESH_FILE_TYPE_GLTF, false};
 
-    char full_file_path[512];
+    char full_file_path[VFS_PATH_MAX];
     E_MESH_FILE_TYPE type = MESH_FILE_TYPE_NOT_FOUND;
     ymutex_lock(&import_mutex);
     // Try each supported extension.
     for (u32 i = 0; i < SUPPORTED_FILETYPE_COUNT; ++i) {
-        string_format(full_file_path, format_str, resource_system_base_path(), self->type_path, name, supported_filetypes[i].extension);
         // If the file exists, open it and stop looking.
-        if (filesystem_exists(full_file_path)) {
+        if (resource_path_find(self, name, supported_filetypes[i].extension, full_file_path) && filesystem_exists(full_file_path)) {
             if (filesystem_open(full_file_path, FILE_MODE_READ, supported_filetypes[i].is_binary, &f)) {
                 type = supported_filetypes[i].type;
                 break;
@@ -133,30 +132,23 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
     switch (type) {
         case MESH_FILE_TYPE_OBJ: {
             // Generate the y_mesh filename.
-            char y_mesh_file_name[512];
-            string_format(y_mesh_file_name, "%s/%s/%s%s", resource_system_base_path(), self->type_path, name, ".y_mesh");
-            result = import_obj_file(&f, y_mesh_file_name, &resource_data);
+            char y_mesh_file_name[VFS_PATH_MAX];
+            result = resource_path_with_extension(full_file_path, ".obj", ".y_mesh", y_mesh_file_name) &&
+                     import_obj_file(&f, y_mesh_file_name, &resource_data);
             break;
         }
         case MESH_FILE_TYPE_GLB: {
             // Generate the y_mesh filename.
-            char y_glb_file_name[512];
-            string_format(y_glb_file_name, "%s/%s/%s%s", resource_system_base_path(), self->type_path, name, ".y_mesh");
-            // gltf path
-            char gltf_file_path[512];
-            string_format(gltf_file_path, "%s/%s/%s%s", resource_system_base_path(), self->type_path, name, ".glb");
-            // If the gltf file
-            result = import_gltf_file(&f, gltf_file_path, y_glb_file_name, &resource_data, true, &skeleton);
+            char y_glb_file_name[VFS_PATH_MAX];
+            result = resource_path_with_extension(full_file_path, ".glb", ".y_mesh", y_glb_file_name) &&
+                     import_gltf_file(&f, full_file_path, y_glb_file_name, &resource_data, true, &skeleton);
             break;
         }
         case MESH_FILE_TYPE_GLTF: {
             // Generate the y_mesh filename.
-            char y_gltf_file_name[512];
-            string_format(y_gltf_file_name, "%s/%s/%s%s", resource_system_base_path(), self->type_path, name, ".y_mesh");
-            // gltf path
-            char glb_file_path[512];
-            string_format(glb_file_path, "%s/%s/%s%s", resource_system_base_path(), self->type_path, name, ".gltf");
-            result = import_gltf_file(&f, glb_file_path, y_gltf_file_name, &resource_data, false, &skeleton);
+            char y_gltf_file_name[VFS_PATH_MAX];
+            result = resource_path_with_extension(full_file_path, ".gltf", ".y_mesh", y_gltf_file_name) &&
+                     import_gltf_file(&f, full_file_path, y_gltf_file_name, &resource_data, false, &skeleton);
             break;
         }
         case MESH_FILE_TYPE_YMESH:
@@ -734,10 +726,10 @@ static b8 import_obj_file(FILE_HANDLE* obj_file, const char* out_y_mesh_filename
 
     if (string_length(material_file_name) > 0) {
         // Load up the material file
-        char full_mtl_path[512];
-        yzero_memory(full_mtl_path, sizeof(char) * 512);
-        string_directory_from_path(full_mtl_path, out_y_mesh_filename);
-        string_append_string(full_mtl_path, full_mtl_path, material_file_name);
+        char folder[VFS_PATH_MAX];
+        string_directory_from_path(folder, out_y_mesh_filename);
+        char full_mtl_path[VFS_PATH_MAX + 512];
+        string_format(full_mtl_path, "%s%s", folder, material_file_name);
 
         // Process material library file.
         if (!import_obj_material_library_file(full_mtl_path)) {
@@ -1016,6 +1008,34 @@ static SKIN_VERTEX* import_gltf_skin_vertices(const cgltf_primitive* primitive, 
     return skin_vertices;
 }
 
+// Reads the .bin files beside a .gltf file, whose paths have a mount.
+static cgltf_result gltf_buffer_read(const cgltf_memory_options* memory_options, const cgltf_file_options* file_options, const char* path, cgltf_size* size, void** data) {
+    FILE_HANDLE file;
+    if (!filesystem_exists(path) || !filesystem_open(path, FILE_MODE_READ, true, &file)) return cgltf_result_file_not_found;
+
+    // cgltf asks for as much as the .gltf file says, or for the whole file with 0.
+    u64 read_size = *size;
+    if (read_size == 0 && !filesystem_size(&file, &read_size)) {
+        filesystem_close(&file);
+        return cgltf_result_io_error;
+    }
+    void* bytes = yallocate_aligned(read_size, 16, MEMORY_TAG_ARRAY);
+    u64 bytes_read = 0;
+    const b8 result = bytes && filesystem_read(&file, read_size, bytes, &bytes_read);
+    filesystem_close(&file);
+    if (!result) {
+        if (bytes) yfree(bytes);
+        return bytes ? cgltf_result_io_error : cgltf_result_out_of_memory;
+    }
+    *size = read_size;
+    *data = bytes;
+    return cgltf_result_success;
+}
+
+static void gltf_buffer_release(const cgltf_memory_options* memory_options, const cgltf_file_options* file_options, void* data) {
+    if (data) yfree(data);
+}
+
 static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char* out_y_mesh_filename, GEOMETRY_CONFIG** out_geometries_darray, b8 is_binary, SKELETON** out_skeleton) {
     // read the file and parse it.
     if (!gltf_file || !out_y_mesh_filename || !out_geometries_darray) {
@@ -1058,6 +1078,8 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
 
     // Use cgltf to parse the file.
     cgltf_options options = {0};
+    options.file.read = gltf_buffer_read;
+    options.file.release = gltf_buffer_release;
     cgltf_data* data = 0;
     cgltf_result result = cgltf_parse(
         &options,
@@ -1765,7 +1787,7 @@ static b8 extract_gltf_texture(const cgltf_image* image, const char* base_path, 
     }
 
     // Create the output filename
-    string_format(out_filename, "assets/textures/%s.%s", texture_name, extension);
+    string_format(out_filename, "res://textures/%s.%s", texture_name, extension);
 
     // If the image has a buffer view (embedded in glb), extract it
     if (image->buffer_view) {

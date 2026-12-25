@@ -11,6 +11,7 @@
 #include "data_structures/darray.h"
 
 #include "io/filesystem.h"
+#include "io/vfs.h"
 
 typedef enum E_SIMPLE_SCENE_PARSE_MODE {
     SIMPLE_SCENE_PARSE_MODE_ROOT,
@@ -28,9 +29,8 @@ static b8 simple_scene_loader_load(struct RESOURCE_LOADER* self, const char* nam
         return false;
     }
 
-    char* format_str = "%s/%s/%s%s";
-    char full_file_path[512];
-    string_format(full_file_path, format_str, resource_system_base_path(), self->type_path, name, ".y_simple_scene");
+    char full_file_path[VFS_PATH_MAX];
+    if (!resource_path_find(self, name, ".y_simple_scene", full_file_path)) return false;
 
     FILE_HANDLE f;
     if (!filesystem_open(full_file_path, FILE_MODE_READ, false, &f)) {

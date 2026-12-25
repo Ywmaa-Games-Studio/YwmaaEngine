@@ -10,15 +10,15 @@
 #include "data_structures/darray.h"
 
 #include "io/filesystem.h"
+#include "io/vfs.h"
 
 static b8 shader_loader_load(struct RESOURCE_LOADER* self, const char* name, void* params, RESOURCE* out_resource) {
     if (!self || !name || !out_resource) {
         return false;
     }
 
-    char* format_str = "%s/%s/%s%s";
-    char full_file_path[512];
-    string_format(full_file_path, format_str, resource_system_base_path(), self->type_path, name, ".shadercfg");
+    char full_file_path[VFS_PATH_MAX];
+    if (!resource_path_find(self, name, ".shadercfg", full_file_path)) return false;
 
     FILE_HANDLE f;
     if (!filesystem_open(full_file_path, FILE_MODE_READ, false, &f)) {

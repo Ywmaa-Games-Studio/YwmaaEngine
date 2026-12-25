@@ -517,24 +517,30 @@ void string_cleanup_split_array(char** str_darray) {
     }
 }
 
+// Where to append in dest, which has source at its beginning afterwards. Both may be the same string: sprintf can't do that.
+static char* append_begin(char* dest, const char* source) {
+    if (dest != source) strcpy(dest, source);
+    return dest + strlen(dest);
+}
+
 void string_append_string(char* dest, const char* src, const char* append) {
-    sprintf(dest, "%s%s", src, append);
+    strcpy(append_begin(dest, src), append);
 }
 
 void string_append_int(char* dest, const char* source, i64 i) {
-    sprintf(dest, "%s%lli", source, i);
+    sprintf(append_begin(dest, source), "%lli", i);
 }
 
 void string_append_float(char* dest, const char* source, f32 f) {
-    sprintf(dest, "%s%f", source, f);
+    sprintf(append_begin(dest, source), "%f", f);
 }
 
 void string_append_bool(char* dest, const char* source, b8 b) {
-    sprintf(dest, "%s%s", source, b ? "true" : "false");
+    strcpy(append_begin(dest, source), b ? "true" : "false");
 }
 
 void string_append_char(char* dest, const char* source, char c) {
-    sprintf(dest, "%s%c", source, c);
+    sprintf(append_begin(dest, source), "%c", c);
 }
 
 void string_directory_from_path(char* dest, const char* path) {

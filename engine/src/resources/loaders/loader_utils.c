@@ -3,6 +3,41 @@
 #include "core/ymemory.h"
 #include "core/logger.h"
 #include "core/ystring.h"
+#include "io/filesystem.h"
+#include "io/vfs.h"
+#include "systems/resource_system.h"
+
+#include <stdio.h>
+
+static b8 path_build(const char* mount, const RESOURCE_LOADER* self, const char* name, const char* extension, char* out_path) {
+    char path[VFS_PATH_MAX];
+    const i32 length = mount ? snprintf(path, sizeof(path), "%s://%s/%s%s", mount, self->type_path, name, extension)
+                             : snprintf(path, sizeof(path), "%s%s", name, extension);
+    if (length < 0 || length >= (i32)sizeof(path) || !vfs_path_normalize(path, out_path, VFS_PATH_MAX)) {
+        PRINT_ERROR("The path of resource '%s' is wrong or too long.", name);
+        return false;
+    }
+    return true;
+}
+
+b8 resource_path_find(const RESOURCE_LOADER* self, const char* name, const char* extension, char* out_path) {
+    if (vfs_path_is(name)) return path_build(0, self, name, extension, out_path);
+    if (!path_build("res", self, name, extension, out_path)) return false;
+    if (vfs_mounts_same("res", "engine") || filesystem_exists(out_path)) return true;
+
+    char engine_path[VFS_PATH_MAX];
+    if (path_build("engine", self, name, extension, engine_path) && filesystem_exists(engine_path)) {
+        ycopy_memory(out_path, engine_path, VFS_PATH_MAX);
+    }
+    return true;
+}
+
+b8 resource_path_with_extension(const char* path, const char* extension, const char* new_extension, char* out_path) {
+    const i32 length = snprintf(out_path, VFS_PATH_MAX, "%.*s%s", (i32)(string_length(path) - string_length(extension)), path, new_extension);
+    if (length >= 0 && length < VFS_PATH_MAX) return true;
+    PRINT_ERROR("The path of '%s' with the extension '%s' is too long.", path, new_extension);
+    return false;
+}
 
 b8 resource_unload(struct RESOURCE_LOADER* self, RESOURCE* resource, E_MEMORY_TAG tag) {
     if (!self || !resource) {

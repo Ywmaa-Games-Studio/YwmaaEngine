@@ -11,6 +11,8 @@
 #include "core/event.h"
 #include "input/input.h"
 #include "platform/platform.h"
+#include "io/vfs.h"
+#include "core/yname.h"
 #include "platform/xr/platform_xr.h"
 #include "systems/resource_system.h"
 #include "systems/shader_system.h"
@@ -321,6 +323,12 @@ static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICAT
         return false;
     }
 
+    // cache:// and user://. The resource system adds res:// and engine://.
+    if (!vfs_mount_defaults(app_config->name)) {
+        PRINT_ERROR("Failed to mount the folders for cached files and settings.");
+        return false;
+    }
+
     // Resource system.
     RESOURCE_SYSTEM_CONFIG resource_sys_config;
     resource_sys_config.asset_base_path = "assets";  // TODO: The application should probably configure this.
@@ -443,6 +451,7 @@ static void shutdown_known_systems(SYSTEMS_MANAGER_STATE* state) {
     linear_allocator_destroy(&state->gpu_systems_allocator);
     linear_allocator_destroy(&state->systems_allocator);
 
+    yname_system_shutdown();
     state->systems[Y_SYSTEM_TYPE_MEMORY].shutdown(state->systems[Y_SYSTEM_TYPE_MEMORY].state);
 }
 

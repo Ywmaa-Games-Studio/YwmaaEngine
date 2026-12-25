@@ -4,7 +4,7 @@
 
 typedef struct RESOURCE_SYSTEM_CONFIG {
     u32 max_loader_count;
-    // The relative base path for assets.
+    // The folder that res:// and engine:// show (io/vfs.h). Both are the same until the engine's assets get their own.
     char* asset_base_path;
 } RESOURCE_SYSTEM_CONFIG;
 
@@ -22,9 +22,12 @@ YAPI void resource_system_shutdown(void* state);
 
 YAPI b8 resource_system_loader_register(RESOURCE_LOADER loader);
 
+/**
+ * @brief Loads a file of the type's folder in res://, or in engine:// if it isn't there.
+ * @param name The file's name in that folder, for most types without extension. It can also be a whole path without
+ * the extension, such as "engine://shaders/shader.builtin.ui", which is only looked for there.
+ */
 YAPI b8 resource_system_load(const char* name, E_RESOURCE_TYPE type, void* params, RESOURCE* out_resource);
 YAPI b8 resource_system_load_custom(const char* name, const char* custom_type, void* params, RESOURCE* out_resource);
 
 YAPI void resource_system_unload(RESOURCE* resource);
-
-YAPI const char* resource_system_base_path(void);

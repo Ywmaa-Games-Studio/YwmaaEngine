@@ -10,6 +10,7 @@
 #include "data_structures/darray.h"
 
 #include "io/filesystem.h"
+#include "io/vfs.h"
 
 typedef enum system_font_file_type {
     SYSTEM_FONT_FILE_TYPE_NOT_FOUND,
@@ -23,7 +24,7 @@ typedef struct supported_system_font_filetype {
     b8 is_binary;
 } supported_system_font_filetype;
 
-static b8 import_fontconfig_file(FILE_HANDLE* f, const char* type_path, const char* out_ysf_filename, SYSTEM_FONT_RESOURCE_DATA* out_resource);
+static b8 import_fontconfig_file(FILE_HANDLE* f, const char* fontcfg_path, const char* out_ysf_filename, SYSTEM_FONT_RESOURCE_DATA* out_resource);
 static b8 read_ysf_file(FILE_HANDLE* file, SYSTEM_FONT_RESOURCE_DATA* data);
 static b8 write_ysf_file(const char* out_ysf_filename, SYSTEM_FONT_RESOURCE_DATA* resource);
 
@@ -32,7 +33,6 @@ static b8 system_font_loader_load(struct RESOURCE_LOADER* self, const char* name
         return false;
     }
 
-    char* format_str = "%s/%s/%s%s";
     FILE_HANDLE f;
     // Supported extensions. Note that these are in order of priority when looked up.
     // This is to prioritize the loading of a binary version of the system font, followed by
@@ -45,13 +45,12 @@ static b8 system_font_loader_load(struct RESOURCE_LOADER* self, const char* name
     supported_filetypes[0] = (supported_system_font_filetype){".ysf", SYSTEM_FONT_FILE_TYPE_YSF, true};
     supported_filetypes[1] = (supported_system_font_filetype){".fontcfg", SYSTEM_FONT_FILE_TYPE_FONTCONFIG, false};
 
-    char full_file_path[512];
+    char full_file_path[VFS_PATH_MAX];
     system_font_file_type type = SYSTEM_FONT_FILE_TYPE_NOT_FOUND;
     // Try each supported extension.
     for (u32 i = 0; i < SUPPORTED_FILETYPE_COUNT; ++i) {
-        string_format(full_file_path, format_str, resource_system_base_path(), self->type_path, name, supported_filetypes[i].extension);
         // If the file exists, open it and stop looking.
-        if (filesystem_exists(full_file_path)) {
+        if (resource_path_find(self, name, supported_filetypes[i].extension, full_file_path) && filesystem_exists(full_file_path)) {
             if (filesystem_open(full_file_path, FILE_MODE_READ, supported_filetypes[i].is_binary, &f)) {
                 type = supported_filetypes[i].type;
                 break;
@@ -72,9 +71,9 @@ static b8 system_font_loader_load(struct RESOURCE_LOADER* self, const char* name
     switch (type) {
         case SYSTEM_FONT_FILE_TYPE_FONTCONFIG: {
             // Generate the ysf filename.
-            char ysf_file_name[512];
-            string_format(ysf_file_name, "%s/%s/%s%s", resource_system_base_path(), self->type_path, name, ".ysf");
-            result = import_fontconfig_file(&f, self->type_path, ysf_file_name, &resource_data);
+            char ysf_file_name[VFS_PATH_MAX];
+            result = resource_path_with_extension(full_file_path, ".fontcfg", ".ysf", ysf_file_name) &&
+                     import_fontconfig_file(&f, full_file_path, ysf_file_name, &resource_data);
             break;
         }
         case SYSTEM_FONT_FILE_TYPE_YSF:
@@ -102,7 +101,7 @@ static b8 system_font_loader_load(struct RESOURCE_LOADER* self, const char* name
     return true;
 }
 
-static b8 import_fontconfig_file(FILE_HANDLE* f, const char* type_path, const char* out_ysf_filename, SYSTEM_FONT_RESOURCE_DATA* out_resource) {
+static b8 import_fontconfig_file(FILE_HANDLE* f, const char* fontcfg_path, const char* out_ysf_filename, SYSTEM_FONT_RESOURCE_DATA* out_resource) {
     out_resource->fonts = darray_create(SYSTEM_FONT_FACE);
     out_resource->binary_size = 0;
     out_resource->font_binary = 0;
@@ -150,9 +149,11 @@ static b8 import_fontconfig_file(FILE_HANDLE* f, const char* type_path, const ch
             // TODO: version
         } else if (strings_equali(trimmed_var_name, "file")) {
 
-            char* format_str = "%s/%s/%s";
-            char full_file_path[512];
-            string_format(full_file_path, format_str, resource_system_base_path(), type_path, trimmed_value);
+            // The font is beside this file.
+            char folder[VFS_PATH_MAX];
+            string_directory_from_path(folder, fontcfg_path);
+            char full_file_path[VFS_PATH_MAX + 446];
+            string_format(full_file_path, "%s%s", folder, trimmed_value);
 
             // Open and read the font file as binary, and save into an allocated
             // buffer on the resource itself.

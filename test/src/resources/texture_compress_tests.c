@@ -96,7 +96,7 @@ static u8 test_texture_compress_astc_one_color(void) {
 static u8 test_texture_file(void) {
     const char* folder = "texture_file_test/a";
     char path[256];
-    texture_file_path(path, sizeof(path), ".", folder, "wall", TEXTURE_FORMAT_BC7);
+    texture_file_path(path, sizeof(path), folder, "wall", TEXTURE_FORMAT_BC7);
     remove(path);
 
     u8 blocks[5 * TEXTURE_BLOCK_SIZE];

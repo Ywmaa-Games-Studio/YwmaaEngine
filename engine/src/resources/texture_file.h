@@ -8,11 +8,11 @@
  * format, and are made again when the image has changed.
  */
 
-/** @brief Beside the assets folder. It can be deleted at any time. */
-#define TEXTURE_CACHE_FOLDER ".ywmaa/cache/textures"
+/** @brief Beside the assets folder (io/vfs.h). It can be deleted at any time. */
+#define TEXTURE_CACHE_FOLDER "cache://textures"
 
 /** @brief In the assets folder, for textures that were compressed while the app was built (engine/tools/texture_tool.c). */
-#define TEXTURE_SHIPPED_FOLDER "textures_compressed"
+#define TEXTURE_SHIPPED_FOLDER "res://textures_compressed"
 
 /** @brief What the image looked like that a file was made of. */
 typedef struct TEXTURE_FILE_SOURCE {
@@ -23,8 +23,8 @@ typedef struct TEXTURE_FILE_SOURCE {
 /** @brief Describes the bytes of an image file. */
 YAPI TEXTURE_FILE_SOURCE texture_file_source(const u8* bytes, u64 size);
 
-/** @brief Path of the file for an image: base/folder/name.bc7 or base/folder/name.astc. */
-YAPI void texture_file_path(char* out_path, u64 path_size, const char* base, const char* folder, const char* name, E_TEXTURE_FORMAT format);
+/** @brief Path of the file for an image: folder/name.bc7 or folder/name.astc. */
+YAPI void texture_file_path(char* out_path, u64 path_size, const char* folder, const char* name, E_TEXTURE_FORMAT format);
 
 /** @brief Saves a compressed texture, and makes the folders for it. Others see either the whole file or none. */
 YAPI b8 texture_file_write(const char* path, const IMAGE_RESOURCE_DATA* image, TEXTURE_FILE_SOURCE source);

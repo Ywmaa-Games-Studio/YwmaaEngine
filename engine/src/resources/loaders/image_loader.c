@@ -8,6 +8,7 @@
 #include "resources/texture_file.h"
 #include "systems/resource_system.h"
 #include "io/filesystem.h"
+#include "io/vfs.h"
 #include "loader_utils.h"
 
 // TODO: resource loader.
@@ -46,10 +47,10 @@ static b8 image_loader_load(RESOURCE_LOADER* self, const char* name, void* param
 
     // Compressed while the app was built?
     const b8 compress = typed_params->format != TEXTURE_FORMAT_RGBA8 && typed_params->generate_mips;
-    char compressed_path[512];
+    char compressed_path[VFS_PATH_MAX];
     if (compress && typed_params->flip_y) {
         IMAGE_RESOURCE_DATA shipped;
-        texture_file_path(compressed_path, sizeof(compressed_path), resource_system_base_path(), TEXTURE_SHIPPED_FOLDER, name, typed_params->format);
+        texture_file_path(compressed_path, sizeof(compressed_path), TEXTURE_SHIPPED_FOLDER, name, typed_params->format);
         if (texture_file_read(compressed_path, typed_params->format, 0, &shipped)) {
             out_resource->full_path = string_duplicate(compressed_path);
             out_resource->name = name;
@@ -58,18 +59,16 @@ static b8 image_loader_load(RESOURCE_LOADER* self, const char* name, void* param
         }
     }
 
-    char* format_str = "%s/%s/%s%s";
     const i32 required_channel_count = 4;
     stbi_set_flip_vertically_on_load_thread(typed_params->flip_y);
-    char full_file_path[512];
+    char full_file_path[VFS_PATH_MAX];
 
 // Try different extensions.
 #define IMAGE_EXTENSION_COUNT 4
     b8 found = false;
     char* extensions[IMAGE_EXTENSION_COUNT] = {".tga", ".png", ".jpg", ".bmp"};
     for (u32 i = 0; i < IMAGE_EXTENSION_COUNT; ++i) {
-        string_format(full_file_path, format_str, resource_system_base_path(), self->type_path, name, extensions[i]);
-        if (filesystem_exists(full_file_path)) {
+        if (resource_path_find(self, name, extensions[i], full_file_path) && filesystem_exists(full_file_path)) {
             found = true;
             break;
         }
@@ -124,12 +123,12 @@ static b8 image_loader_load(RESOURCE_LOADER* self, const char* name, void* param
     }
 
     // Compressed before?
-    char cache_path[512];
+    char cache_path[VFS_PATH_MAX];
     TEXTURE_FILE_SOURCE source = {0};
     if (compress) {
         source = texture_file_source(raw_data, file_size);
         source.hash += typed_params->flip_y;
-        texture_file_path(cache_path, sizeof(cache_path), ".", TEXTURE_CACHE_FOLDER, name, typed_params->format);
+        texture_file_path(cache_path, sizeof(cache_path), TEXTURE_CACHE_FOLDER, name, typed_params->format);
         IMAGE_RESOURCE_DATA cached;
         if (texture_file_read(cache_path, typed_params->format, &source, &cached)) {
             yfree(raw_data);

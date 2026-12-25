@@ -1158,7 +1158,7 @@ fn addCompressedTextures(b: *std.Build, io: std.Io, dir_path: []const u8, output
         .root_module = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true }),
     });
     tool.root_module.addIncludePath(b.path("engine/src"));
-    for ([_][]const u8{ "engine/tools/texture_tool.c", "engine/src/io/filesystem.c", "engine/src/resources/image_mips.c", "engine/src/resources/texture_compress.c", "engine/src/resources/texture_file.c" }) |path| {
+    for ([_][]const u8{ "engine/tools/texture_tool.c", "engine/src/io/filesystem.c", "engine/src/io/vfs.c", "engine/src/resources/image_mips.c", "engine/src/resources/texture_compress.c", "engine/src/resources/texture_file.c" }) |path| {
         tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror" } });
     }
 

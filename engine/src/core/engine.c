@@ -13,7 +13,7 @@
 #include "platform/platform_gamepad.h"
 #include "core/clock.h"
 #include "core/ystring.h"
-#include "core/uuid.h"
+#include "core/yname.h"
 #include "core/metrics.h"
 #include "core/frame_data.h"
 
@@ -128,9 +128,10 @@ b8 engine_create(APPLICATION* game_instance) {
         return false;
     }
 
-    // Seed the uuid generator.
-    // TODO: A better seed here.
-    uuid_seed(1729);
+    if (!yname_system_init()) {
+        PRINT_ERROR("Failed to initialize the table of names; shutting down.");
+        return false;
+    }
 
     // Metrics
     metrics_init();

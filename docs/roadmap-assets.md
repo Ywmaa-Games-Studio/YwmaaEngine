@@ -51,7 +51,7 @@ Runtime (Game / Phone / Quest / Web / Headless)
 
 | Part | What it does |
 |---|---|
-| [resource_system.h](../engine/src/systems/resource_system.h) | Loader-by-type registry (`RESOURCE_LOADER`), loads directly by raw relative path under `asset_base_path` |
+| [resource_system.h](../engine/src/systems/resource_system.h) | Loader-by-type registry (`RESOURCE_LOADER`), loads by name from the type's folder in `res://`, then in `engine://` |
 | [resource_types.h](../engine/src/resources/resource_types.h) | `RESOURCE_MAGIC` (`0xcafef00d`), `RESOURCE_HEADER`, and `E_RESOURCE_TYPE` enum |
 | [mesh_loader.c](../engine/src/resources/loaders/mesh_loader.c) | Imports `.obj`/`.gltf`/`.glb` (vendored `cgltf.h`) at runtime under `import_mutex` and writes `.y_mesh` / `.y_material` beside source files |
 | [image_loader.c](../engine/src/resources/loaders/image_loader.c) | Decodes images via `stb_image` and generates mipmaps at runtime |
@@ -59,8 +59,10 @@ Runtime (Game / Phone / Quest / Web / Headless)
 | [shader_loader.c](../engine/src/resources/loaders/shader_loader.c) | Loads `.shadercfg` and `.wgsl`/`.spv` sources |
 | [simple_scene_loader.c](../engine/src/resources/loaders/simple_scene_loader.c) | Parses section-based `.y_simple_scene` text files (`!version`, `[mesh]`, `[point_light]`, `[skybox]`) |
 | [system_font_loader.c](../engine/src/resources/loaders/system_font_loader.c) | Loads TrueType / bitmap font assets |
-| [filesystem.h](../engine/src/io/filesystem.h) | Direct OS file I/O; no virtual mount points (`res://`) or archive (`.ypak`) backend yet |
-| [uuid.h](../engine/src/core/uuid.h) | Generates 36-char UUID strings (`uuid`); no compact binary 128-bit `ASSET_ID` yet |
+| [filesystem.h](../engine/src/io/filesystem.h) | File I/O. Takes the system's paths and paths with a mount |
+| [vfs.h](../engine/src/io/vfs.h) | Mounts: `res://`, `engine://` (read only), `cache://`, `user://` and those of plugins. Each shows one folder; no archives (`.ypak`) yet |
+| [uuid.h](../engine/src/core/uuid.h) | `ASSET_ID` (a UUID in 16 bytes) from the system's random numbers, and to and from text. Nothing uses it yet |
+| [yname.h](../engine/src/core/yname.h) | `yname`: a text as a `u64`, the same in every run. Nothing uses it yet |
 | `engine/src/systems/{texture,material,geometry,shader,animation}_system.{h,c}` | String-keyed refcounted runtime resource caches |
 
 **What's missing for an Editor:**
@@ -68,7 +70,9 @@ Runtime (Game / Phone / Quest / Web / Headless)
 - No `.import` sidecars to store per-file import settings (mipmaps, sRGB vs. normal map, scale, compression, LODs).
 - No sub-asset IDs (one `.gltf`/`.usd`/`.blend` holds many meshes, materials, skeletons, animations, and textures).
 - Importing runs inside the runtime next to source files instead of an offline/editor cooker writing to a cache.
-- No virtual filesystem (VFS) or `.ypak` archive packaging for shipped builds.
+- No `.ypak` archive packaging for shipped builds.
+- `res://` and `engine://` still show the same folder, `assets/`. The engine's shaders and fonts can move to their own without changing any loader; the build script then has to copy both.
+- Textures inside `.glb` files without a name are saved under a different name on every import (`texture_0x7f...png`). Step 2's sub-assets give them a stable one.
 - No file-watcher hot-reload or in-place GPU/resource swap.
 - No DCC export path (glTF / USD) from scenes or assets.
 
@@ -211,13 +215,9 @@ Because cooking already inspects every vertex, texture mip, skeleton, animation,
 
 ## Steps
 
-Each step fits roughly one session.
+Each step fits roughly one session. Finished steps are in [assets-history.md](assets-history.md): 1 (paths with mounts, `ASSET_ID`, `yname`).
 
-### 1. Package-scoped VFS, 128-bit `ASSET_ID`, and interned `yname`
-- **Scope:** Add a package-scoped mount table (`engine://`, `res://`, `cache://`, `user://`, plus named plugin/package mounts) over OS files, Android APK assets, and Web, behind `filesystem_open` / `vfs_*`. Add compact 128-bit `ASSET_ID` (`{ u64 lo, hi; }`) with parse/format/hash/compare helpers in `core/uuid.{h,c}` (keeping existing string `uuid` compatible). Add interned `u64` `yname` (`core/yname.{h,c}`, Kohi `kname`-style) for fast runtime node, bone, sub-asset, and shader-parameter comparisons without replacing `ASSET_ID` for asset references.
-- **Files:** `engine/src/io/vfs.{h,c}`, `engine/src/io/filesystem.{h,c}`, `engine/src/core/uuid.{h,c}`, `engine/src/core/yname.{h,c}`, tests in `test/src/io/` and `test/src/core/`.
-- **Watch out:** Keep `res://` normalized (forward slashes, no `..` escape) across Linux, Windows, Android, and Web; avoid heap allocation on hot path lookups.
-- **Done when:** Existing loaders resolve paths through `res://` / `engine://` without changing behavior, `ASSET_ID` round-trips cleanly (zero/invalid IDs, formatting, hashing), and `yname` interns/compares strings identically across threads.
+**Order:** step 2, then [scenes](roadmap-scenes.md) steps 1 to 6, which need its text format, then step 3 and on.
 
 ### 2. Unified text format, `.import` sidecars, sub-assets, and Asset Registry
 - **Scope:** Build one small, canonical structured text parser/writer (inspired by Kohi's KSON and Godot's `.tscn`/`.tres`: nested blocks, arrays, strings, numbers, sorted keys, default omission, UTF-8/LF) shared by `.import`, `.y_material`, `.y_scene`, and `.y_prefab`. Define `.import` sidecars (primary UUID, importer name, `[settings]`, `[sub_assets]`, and non-destructive `[sub_asset_overrides]` — no hashes or machine-local state). Support embedded `id` headers in native text files, fast `[ext_resource]` header dependency scanning, inline `[sub_resource]` blocks, and `.yignore` directory skipping. Build `asset_registry` mapping `ASSET_ID ↔ res:// path ↔ type ↔ cooked path ↔ dependencies`, populated by scanning `assets/` in dev/editor or loading a compact binary index in shipped builds.

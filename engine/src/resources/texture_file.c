@@ -40,8 +40,8 @@ TEXTURE_FILE_SOURCE texture_file_source(const u8* bytes, u64 size) {
     return (TEXTURE_FILE_SOURCE){size, hash};
 }
 
-void texture_file_path(char* out_path, u64 path_size, const char* base, const char* folder, const char* name, E_TEXTURE_FORMAT format) {
-    snprintf(out_path, path_size, "%s/%s/%s.%s", base, folder, name, format == TEXTURE_FORMAT_BC7 ? "bc7" : "astc");
+void texture_file_path(char* out_path, u64 path_size, const char* folder, const char* name, E_TEXTURE_FORMAT format) {
+    snprintf(out_path, path_size, "%s/%s.%s", folder, name, format == TEXTURE_FORMAT_BC7 ? "bc7" : "astc");
 }
 
 b8 texture_file_write(const char* path, const IMAGE_RESOURCE_DATA* image, TEXTURE_FILE_SOURCE source) {
@@ -69,7 +69,7 @@ b8 texture_file_write(const char* path, const IMAGE_RESOURCE_DATA* image, TEXTUR
     filesystem_close(&file);
     result = result && filesystem_rename(temp_path, path);
     if (!result) {
-        remove(temp_path);
+        filesystem_remove(temp_path);
     }
     return result;
 }

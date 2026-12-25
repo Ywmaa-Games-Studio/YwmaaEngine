@@ -2,6 +2,7 @@
 
 #include "core/logger.h"
 #include "core/ystring.h"
+#include "io/vfs.h"
 
 // Known resource loaders.
 #include "resources/loaders/text_loader.h"
@@ -35,6 +36,10 @@ b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
         return true;
     }
 
+    if (!vfs_mount("res", typed_config->asset_base_path, false) || !vfs_mount("engine", typed_config->asset_base_path, true)) {
+        return false;
+    }
+
     state_ptr = state;
     state_ptr->config = *typed_config;
 
@@ -64,6 +69,8 @@ b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
 
 void resource_system_shutdown(void* state) {
     if (state_ptr) {
+        vfs_unmount("res");
+        vfs_unmount("engine");
         state_ptr = 0;
     }
 }
@@ -140,15 +147,6 @@ void resource_system_unload(RESOURCE* resource) {
             }
         }
     }
-}
-
-const char* resource_system_base_path(void) {
-    if (state_ptr) {
-        return state_ptr->config.asset_base_path;
-    }
-
-    PRINT_ERROR("resource_system_base_path called before initialization, returning empty string.");
-    return "";
 }
 
 static b8 load(const char* name, RESOURCE_LOADER* loader, void* params, RESOURCE* out_resource) {

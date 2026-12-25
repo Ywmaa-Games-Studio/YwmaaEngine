@@ -2,6 +2,7 @@
 
 #include "core/logger.h"
 #include "core/ymemory.h"
+#include "io/vfs.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -11,6 +12,11 @@
 #endif
 
 b8 filesystem_exists(const char* path) {
+    char system_path[VFS_PATH_MAX];
+    if (vfs_path_is(path)) {
+        if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
+        path = system_path;
+    }
 #ifdef _MSC_VER
     struct _stat buffer;
     return _stat(path, &buffer) == 0;
@@ -21,11 +27,13 @@ b8 filesystem_exists(const char* path) {
 }
 
 b8 filesystem_create_parent_folders(const char* file_path) {
-    char path[512];
-    if (strlen(file_path) >= sizeof(path)) {
-        return false;
+    char path[VFS_PATH_MAX];
+    if (vfs_path_is(file_path)) {
+        if (!vfs_resolve(file_path, true, path, sizeof(path))) return false;
+    } else {
+        if (strlen(file_path) >= sizeof(path)) return false;
+        strcpy(path, file_path);
     }
-    strcpy(path, file_path);
     for (char* c = path + 1; *c; ++c) {
         if (*c != '/') {
             continue;
@@ -48,7 +56,25 @@ b8 filesystem_create_parent_folders(const char* file_path) {
     return true;
 }
 
+b8 filesystem_remove(const char* path) {
+    char system_path[VFS_PATH_MAX];
+    if (vfs_path_is(path)) {
+        if (!vfs_resolve(path, true, system_path, sizeof(system_path))) return false;
+        path = system_path;
+    }
+    return remove(path) == 0;
+}
+
 b8 filesystem_rename(const char* path, const char* new_path) {
+    char system_path[VFS_PATH_MAX], new_system_path[VFS_PATH_MAX];
+    if (vfs_path_is(path)) {
+        if (!vfs_resolve(path, true, system_path, sizeof(system_path))) return false;
+        path = system_path;
+    }
+    if (vfs_path_is(new_path)) {
+        if (!vfs_resolve(new_path, true, new_system_path, sizeof(new_system_path))) return false;
+        new_path = new_system_path;
+    }
 #ifdef _WIN32
     remove(new_path);  // Windows doesn't replace files here.
 #endif
@@ -72,7 +98,15 @@ b8 filesystem_open(const char* path, E_FILE_MODES mode, b8 binary, FILE_HANDLE* 
     }
 
     // Attempt to open the file.
-    FILE* file = fopen(path, mode_str);
+    const b8 is_writing = (mode & FILE_MODE_WRITE) != 0;
+    char system_path[VFS_PATH_MAX];
+    const b8 is_mounted = vfs_path_is(path);
+    if (is_mounted && !vfs_resolve(path, is_writing, system_path, sizeof(system_path))) return false;
+
+    FILE* file = fopen(is_mounted ? system_path : path, mode_str);
+    if (!file && is_mounted && is_writing && filesystem_create_parent_folders(system_path)) {
+        file = fopen(system_path, mode_str);
+    }
     if (!file) {
         PRINT_ERROR("Error opening file: '%s'", path);
         return false;

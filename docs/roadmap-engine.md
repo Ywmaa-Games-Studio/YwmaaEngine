@@ -2,7 +2,7 @@
 
 What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md), [scripting](roadmap-scripting.md) and [AI/ML](roadmap-ai.md) have. The UI system has its own documents too.
 
-**Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
+**Suggested order:** [assets](roadmap-assets.md) step 2 → [scenes](roadmap-scenes.md) steps 1 to 6 → assets steps 3 and 4 → [editor](roadmap-editor.md) → animation → networking. Scenes, prefabs and most other files are saved in the text format of assets step 2, so it comes first. Physics and audio depend on scenes least, so they can start at any time.
 
 ## Backlog
 

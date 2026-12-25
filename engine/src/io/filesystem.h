@@ -31,6 +31,7 @@ typedef enum E_FILE_MODES {
 
 /**
  * Checks if a file with the given path exists.
+ * Paths can name a mount, such as "res://textures/logo.png" (see io/vfs.h), here and in filesystem_open.
  * @param path The path of the file to be checked.
  * @returns True if exists; otherwise false.
  */
@@ -42,8 +43,11 @@ YAPI b8 filesystem_create_parent_folders(const char* file_path);
 /** @brief Gives a file another name, and replaces a file that has it already. */
 YAPI b8 filesystem_rename(const char* path, const char* new_path);
 
+/** @brief Deletes a file. */
+YAPI b8 filesystem_remove(const char* path);
+
 /** 
- * Attempt to open file located at path.
+ * Attempt to open file located at path. Writing to a path with a mount creates the folders it needs.
  * @param path The path of the file to be opened.
  * @param mode Mode flags for the file when opened (read/write). See file_modes enum in filesystem.h.
  * @param binary Indicates if the file should be opened in binary mode.

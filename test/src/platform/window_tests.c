@@ -892,6 +892,33 @@ static u8 test_dragging(void) {
     return true;
 }
 
+// The desktop's scale changes while windows are open, as on X11.
+static u8 test_scale_changes(void) {
+    windows_begin(&fake_backend);
+    PLATFORM_WINDOW window;
+    u32 width, height;
+    PLATFORM_WINDOW_INFO info;
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){.width = 300, .height = 200}, &window);
+    platform_window_resized(window.index, 300, 200, 1.0f);
+    expect_to_be_true(platform_window_scale_changed(window.index, 1.25f, &width, &height));
+    expect_should_be(375, width);
+    expect_should_be(250, height);
+    // Until the window manager gives it that size, or if it never does, it has the old one.
+    platform_window_info_get(window, &info);
+    expect_should_be(300, info.width);
+    expect_float_to_be(1.25f, info.scale);
+    platform_window_resized(window.index, width, height, 1.25f);
+    expect_to_be_true(platform_window_scale_changed(window.index, 1.0f, &width, &height));
+    expect_should_be(300, width);
+    expect_should_be(200, height);
+    platform_window_resized(window.index, 0, 0, 1.0f);
+    expect_to_be_false(platform_window_scale_changed(window.index, 2.0f, &width, &height));
+    platform_window_close(window);
+    expect_to_be_false(platform_window_scale_changed(window.index, 2.0f, &width, &height));
+    windows_end();
+    return true;
+}
+
 static u8 test_dragging_out(void) {
     static const char* const files[] = {"/a b.txt", "/c.txt"};
 #ifdef YPLATFORM_WINDOWS
@@ -952,6 +979,7 @@ void window_register_tests(void) {
     test_manager_register_test(test_handles, "Windows: handles go stale when a window closes, also when another takes its place");
     test_manager_register_test(test_failures, "Windows: opening fails at the limit, when the system refuses, and where there can be only one");
     test_manager_register_test(test_closing, "Windows: a close request can be refused, and the main window ends the program");
+    test_manager_register_test(test_scale_changes, "Windows: they stay as big to the eye when the desktop's scale changes");
     test_manager_register_test(test_sizes, "Windows: each has its own size and scale");
     test_manager_register_test(test_input_apart, "Windows: input reaches only its own window, and is released when the focus moves");
     test_manager_register_test(test_input_closing, "Windows: one that closes from its own key press leaves nothing behind");

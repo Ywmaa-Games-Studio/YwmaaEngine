@@ -106,3 +106,42 @@ One or several files, and text, from any box of the UI into other programs, on L
 **Checked**, in both directions of "took it" and "refused it": a GTK program under X11 (Vulkan) and sway (WebGPU), and a small OLE program under Wine (Vulkan). Two files with spaces and Arabic letters arrived and could be read; text; a slow program; Escape; the desktop; the own box; a second window; R during the drag. B during the drag on X11 and Windows; the private sway can't run Vulkan. On Linux also a program that hangs.
 - **Not tried:** real file managers, browsers and desktops, a real Windows, and a finger on X11.
 - **Tests:** `test/src/ui/ui_drag_out_tests.c`, `file_drop_tests.c`, `window_tests.c`.
+
+## Fractional scaling (2026-12-26)
+
+Programs are sharp at 125%, 150% and 175%, and follow the scale while they run, on Linux (X11 and Wayland) and Windows. A program does nothing for it.
+
+**What already worked:**
+- Text was always drawn at its real size and put on whole pixels.
+- Wayland: each window has its own scale (`wp_fractional_scale_v1` and `wp_viewporter`), which can change. Without both, the compositor enlarges the picture.
+- X11: `Xft.dpi`, but only as it was at the start.
+- Windows: DPI per window, also when it moves to another screen (`WM_DPICHANGED`).
+- Pointer, title bars, second windows, the program's own file dialog and drag pictures use the scale of their window.
+
+**What was missing:**
+- **Boxes, borders and separators** ended between two pixels and were blurred, and rows of a list had thin seams between them. Now every edge goes to the nearest pixel and borders are whole pixels, at least one, as in browsers (`ui_draw.c`, "Whole pixels").
+- **X11 follows `Xft.dpi` while the program runs.** Windows keep their size to the eye. If the window manager refuses, such as for a maximized one, only the content changes.
+- **Titles of docked tabs** were cut at 125%.
+
+**Left as it was:**
+- **100% and 200% look exactly as before.** There, too, some edges are between pixels, because a line of text isn't a whole number of units high. Rounding those as well changes 22 saved pictures, so it is a decision of its own.
+- **Curves, graphs and other drawings** (`UI_ROLE_CUSTOM`) aren't rounded, so that they move and zoom smoothly.
+- **X11** has one scale for all screens; that is how desktops set it.
+
+**Checked:**
+- X11 (Vulkan) at 100, 125, 150 and 200%, Wayland on sway (WebGPU) at 100, 125 and 150%, both changed while the program ran, and Windows under Wine (Vulkan) at 125 and 150%: what is drawn, and clicks a few pixels inside and outside the corner of a drop-down.
+- A second window and the program's own file dialog on X11 when the scale changes; a second window on sway, and moving the program to a second screen with 150%.
+- **Not tried:** a real Windows and moving between its screens, which Wine can't show; and GNOME and KDE.
+- **Tests:** four new pictures at 125% and 150% in `test/ui_pictures`, and `test_scale_changes` in `window_tests.c`.
+
+## Cost while unused (2026-12-26)
+
+The testbed, ReleaseFast, Vulkan on X11, median of 7 runs each in turn. The start is until the first update.
+
+| Build | Start | Own memory | Threads |
+|---|---|---|---|
+| `cf2009e`, before the file dialogs | 441 ms | 196.4 MiB | 25 |
+| `927a7b3`, with the dialogs, notifications and tray | 437 ms | 196.3 MiB | 25 |
+| With the theme, dragging out and scaling, too | 435 ms | 196.5 MiB | 25 |
+
+Single runs differ by 40 to 60 ms, so these are the same.

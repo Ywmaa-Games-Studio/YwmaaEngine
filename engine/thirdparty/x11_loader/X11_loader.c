@@ -30,6 +30,7 @@ int x11_initialize(void)
 	loader_XCreatePixmapCursor = (PFN_XCreatePixmapCursor)dlsym(x11_module, "XCreatePixmapCursor");
 	loader_XFreePixmap = (PFN_XFreePixmap)dlsym(x11_module, "XFreePixmap");
 	loader_XQueryPointer = (PFN_XQueryPointer)dlsym(x11_module, "XQueryPointer");
+	loader_XSelectInput = (PFN_XSelectInput)dlsym(x11_module, "XSelectInput");
 	loader_XGrabKeyboard = (PFN_XGrabKeyboard)dlsym(x11_module, "XGrabKeyboard");
 	loader_XUngrabKeyboard = (PFN_XUngrabKeyboard)dlsym(x11_module, "XUngrabKeyboard");
 	loader_XTranslateCoordinates = (PFN_XTranslateCoordinates)dlsym(x11_module, "XTranslateCoordinates");
@@ -176,6 +177,7 @@ PFN_XCreatePixmapCursor loader_XCreatePixmapCursor;
 PFN_XFreePixmap loader_XFreePixmap;
 PFN_XQueryPointer loader_XQueryPointer;
 PFN_XGrabKeyboard loader_XGrabKeyboard;
+PFN_XSelectInput loader_XSelectInput;
 PFN_XUngrabKeyboard loader_XUngrabKeyboard;
 PFN_XTranslateCoordinates loader_XTranslateCoordinates;
 PFN_XMatchVisualInfo loader_XMatchVisualInfo;

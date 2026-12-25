@@ -143,6 +143,35 @@ static UI_RECT rect_scale(UI_RECT r, f32 scale) {
     return (UI_RECT){r.x * scale, r.y * scale, r.w * scale, r.h * scale};
 }
 
+//START Whole pixels
+// At 125% and 150%, most edges fall between two pixels and would be blurred. As in browsers, every edge goes to the nearest
+// pixel, so boxes that touch still do, and borders get thinner, but never thinner than a pixel. Whole scales, such as 100%,
+// stay as they were laid out.
+static f32 edge_pixels(f32 v, f32 scale) {
+    return floor_f(scale) == scale ? v : floor_f(v + 0.5f);
+}
+
+static UI_RECT rect_pixels(UI_RECT r, f32 scale) {
+    if (floor_f(scale) == scale) return rect_scale(r, scale);
+    const f32 x0 = edge_pixels(r.x * scale, scale), y0 = edge_pixels(r.y * scale, scale);
+    const f32 w = edge_pixels((r.x + r.w) * scale, scale) - x0, h = edge_pixels((r.y + r.h) * scale, scale) - y0;
+    return (UI_RECT){x0, y0, w < 1.0f && r.w > 0.0f ? 1.0f : w, h < 1.0f && r.h > 0.0f ? 1.0f : h};
+}
+
+static UI_RECT box_pixels(const UI_BOX* box, f32 scale) {
+    UI_RECT r = rect_pixels(box->rect, scale);
+    // Circles stay round.
+    if (box->rect.w == box->rect.h && box->style.corner_radius > 0.0f) r.w = r.h = r.w < r.h ? r.w : r.h;
+    return r;
+}
+
+static f32 border_pixels(f32 width, f32 scale) {
+    if (floor_f(scale) == scale || width <= 0.0f) return width * scale;
+    const f32 pixels = floor_f(width * scale + 0.001f);
+    return pixels < 1.0f ? 1.0f : pixels;
+}
+//END Whole pixels
+
 static b8 has_nine_slice(const UI_STYLE* s) {
     return s->texture && s->nine_slice_size.x > 0.0f && s->nine_slice_size.y > 0.0f &&
            (s->nine_slice.left > 0.0f || s->nine_slice.top > 0.0f || s->nine_slice.right > 0.0f || s->nine_slice.bottom > 0.0f);
@@ -150,7 +179,7 @@ static b8 has_nine_slice(const UI_STYLE* s) {
 
 static void draw_nine_slice(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     const UI_STYLE* s = &box->style;
-    UI_RECT r = rect_scale(box->rect, scale);
+    UI_RECT r = box_pixels(box, scale);
     Vector4 tint = s->background.a > 0.0f ? s->background : (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
     Vector4 params = {{{0.0f, 0.0f, (f32)UI_VERTEX_MODE_IMAGE, 0.0f}}};
     Vector4 none = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
@@ -203,7 +232,7 @@ static f32 corner_radius_get(const UI_BOX* box, UI_RECT rect, f32 scale) {
 static void draw_shadow(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     if (!ui_box_has_shadow(box)) return;
     const UI_SHADOW* shadow = &box->style.shadow;
-    UI_RECT rect = rect_scale(box->rect, scale);
+    UI_RECT rect = box_pixels(box, scale);
     f32 spread = shadow->spread * scale;
     f32 half_w = rect.w * 0.5f + spread, half_h = rect.h * 0.5f + spread;
     if (half_w <= 0.0f || half_h <= 0.0f) return;
@@ -275,9 +304,9 @@ static void draw_box(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT s
     if (box->style.background.a <= 0.0f && !has_border && !has_gradient) return;
     UI_VERTEX* v = quad_push(list, 0, scissor);
     if (!v) return;
-    UI_RECT rect = rect_scale(box->rect, scale);
+    UI_RECT rect = box_pixels(box, scale);
     f32 radius = corner_radius_get(box, rect, scale);
-    Vector4 params = {{{radius, has_border ? box->style.border_width * scale : 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+    Vector4 params = {{{radius, has_border ? border_pixels(box->style.border_width, scale) : 0.0f, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
     quad_write(v, rect.x, rect.y, rect.x + rect.w, rect.y + rect.h, 0.0f, 0.0f, 0.0f, 0.0f, box->style.background, params, box->style.border_color);
     if (has_gradient) gradient_write(v, &box->style);
 }
@@ -290,7 +319,7 @@ static void draw_image(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT
     }
     UI_VERTEX* v = quad_push(list, s->texture, scissor);
     if (!v) return;
-    UI_RECT r = rect_scale(box->rect, scale);
+    UI_RECT r = box_pixels(box, scale);
     UI_RECT uv = s->image_uv;
     if (uv.w == 0.0f || uv.h == 0.0f) uv = (UI_RECT){0.0f, 0.0f, 1.0f, 1.0f};
     Vector4 tint = s->background.a > 0.0f ? s->background : (Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}};
@@ -434,8 +463,9 @@ static void draw_text(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI
     if (!box->text || box->text_length == 0 || !config->fonts || !config->text_arena) return;
     f32 border = box->style.border_width;
     const UI_EDGES* pad = &box->layout.padding;
-    f32 content_x = (box->rect.x + border + pad->left) * scale;
-    f32 content_y = (box->rect.y + border + pad->top) * scale;
+    const UI_RECT drawn = box_pixels(box, scale);
+    f32 content_x = drawn.x + (border + pad->left) * scale;
+    f32 content_y = drawn.y + (border + pad->top) * scale;
     f32 content_w = (box->rect.w - border * 2.0f - pad->left - pad->right) * scale;
 
     // Keep button text inside the button box so narrow buttons never bleed outside.
@@ -469,8 +499,9 @@ static void draw_text_input(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, UI
     if (!config->fonts || !config->text_arena) return;
     f32 border = box->style.border_width;
     const UI_EDGES* pad = &box->layout.padding;
-    f32 content_x = (box->rect.x + border + pad->left) * scale;
-    f32 content_y = (box->rect.y + border + pad->top) * scale;
+    const UI_RECT drawn = box_pixels(box, scale);
+    f32 content_x = drawn.x + (border + pad->left) * scale;
+    f32 content_y = drawn.y + (border + pad->top) * scale;
     f32 content_w = (box->rect.w - border * 2.0f - pad->left - pad->right) * scale;
     f32 content_h = (box->rect.h - border * 2.0f - pad->top - pad->bottom) * scale;
     if (content_w <= 0.0f || content_h <= 0.0f) return;
@@ -537,9 +568,9 @@ static void draw_focus_ring(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, Co
     if (box->role == UI_ROLE_TEXT_INPUT || box->focus_t <= 0.01f) return;
     if (!(box->flags & (UI_BOX_FLAG_FOCUSABLE | UI_BOX_FLAG_SCROLL_X | UI_BOX_FLAG_SCROLL_Y))) return;
     color.a *= box->focus_t;
-    f32 outset = 2.0f * scale;
-    f32 bw = 2.0f * scale;
-    UI_RECT r = rect_scale(box->rect, scale);
+    f32 outset = border_pixels(2.0f, scale);
+    f32 bw = outset;
+    UI_RECT r = box_pixels(box, scale);
     r.x -= outset;
     r.y -= outset;
     r.w += outset * 2.0f;
@@ -564,20 +595,20 @@ static void draw_files_over(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, co
     if (scissor.w <= 0.0f || scissor.h <= 0.0f) return;
     list->box_first_quad = list->quad_count;
     list->box_opacity = box->opacity;
-    const UI_RECT r = rect_scale(box->rect, scale);
+    const UI_RECT r = box_pixels(box, scale);
     if (!rects_overlap(r, scissor)) return;
     UI_VERTEX* v = quad_push(list, 0, scissor);
     if (!v) return;
     const f32 max_radius = (r.w < r.h ? r.w : r.h) * 0.5f, radius = box->style.corner_radius * scale;
     const Color fill = ui_color_fade(color, 0.16f);
-    const Vector4 params = {{{ui_clamp(radius, 0.0f, max_radius), 2.0f * scale, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+    const Vector4 params = {{{ui_clamp(radius, 0.0f, max_radius), border_pixels(2.0f, scale), (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
     quad_write(v, r.x, r.y, r.x + r.w, r.y + r.h, 0.0f, 0.0f, 0.0f, 0.0f, fill, params, color);
     box_fade(list);
 }
 
 static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
-    f32 indicator = font_size * 1.05f * scale;
+    f32 indicator = edge_pixels(font_size * 1.05f * scale, scale);
     f32 border = box->style.border_width * scale;
     f32 pad_t = box->layout.padding.top * scale;
     f32 pad_b = box->layout.padding.bottom * scale;
@@ -585,14 +616,14 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
     const b8 is_rtl = ui_box_is_rtl(box);
     const f32 content_left = box->rect.x * scale + border + box->layout.padding.left * scale;
     const f32 content_right = (box->rect.x + box->rect.w - box->layout.padding.right) * scale - border;
-    f32 x0 = is_rtl ? content_right - indicator : content_left;
-    f32 y0 = box->rect.y * scale + border + pad_t + (content_h - indicator) * 0.5f;
+    f32 x0 = edge_pixels(is_rtl ? content_right - indicator : content_left, scale);
+    f32 y0 = edge_pixels(box->rect.y * scale + border + pad_t + (content_h - indicator) * 0.5f, scale);
 
     // Outer box
     UI_VERTEX* v = quad_push(list, 0, scissor);
     if (v) {
         f32 radius = 4.0f * scale;
-        f32 bw = (box->style.border_width > 0.0f ? box->style.border_width : 1.0f) * scale;
+        f32 bw = border_pixels(box->style.border_width > 0.0f ? box->style.border_width : 1.0f, scale);
         Vector4 bg = box->style.background.a > 0.0f ? box->style.background : (Color){{{0.07f, 0.08f, 0.10f, 1.0f}}};
         Vector4 bc = box->style.border_color.a > 0.0f ? box->style.border_color : (Color){{{0.36f, 0.62f, 1.0f, 1.0f}}};
         Vector4 params = {{{radius, bw, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
@@ -600,7 +631,7 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
     }
     // Inner check mark fill
     if (box->value.checked) {
-        f32 inset = indicator * 0.22f;
+        f32 inset = edge_pixels(indicator * 0.22f, scale);
         UI_VERTEX* cv = quad_push(list, 0, scissor);
         if (cv) {
             Vector4 check = box->style.border_color.a > 0.0f ? box->style.border_color : (Color){{{0.36f, 0.62f, 1.0f, 1.0f}}};
@@ -613,7 +644,7 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
     if (box->text && box->text_length > 0 && config->fonts && config->text_arena) {
         {
             f32 gap = 8.0f * scale;
-            f32 tw = content_right - content_left - indicator - gap;
+            f32 tw = content_right - content_left - font_size * 1.05f * scale - gap;  // as the layout measured it
             if (box->size[UI_AXIS_X].kind == UI_SIZE_FIT) tw += 4.0f * scale;
             UI_RECT clip = rect_round_out(rect_intersect(rect_scale(box->rect, scale), scissor));
             UI_TEXT_DESC desc = ui_box_text_desc(box);
@@ -631,14 +662,14 @@ static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, cons
 }
 
 static void draw_slider(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, UI_RECT scissor) {
-    UI_RECT r = rect_scale(box->rect, scale);
+    UI_RECT r = box_pixels(box, scale);
     f32 border = box->style.border_width * scale;
-    f32 x0 = r.x + border + box->layout.padding.left * scale;
-    f32 x1 = r.x + r.w - border - box->layout.padding.right * scale;
+    f32 x0 = edge_pixels(r.x + border + box->layout.padding.left * scale, scale);
+    f32 x1 = edge_pixels(r.x + r.w - border - box->layout.padding.right * scale, scale);
     f32 w = x1 - x0;
     if (w <= 0.0f) return;
-    f32 cy = r.y + r.h * 0.5f;
-    f32 track_h = 6.0f * scale;
+    f32 track_h = edge_pixels(6.0f * scale, scale);
+    f32 cy = edge_pixels(r.y + (r.h - track_h) * 0.5f, scale) + track_h * 0.5f;
     f32 thumb_r = 8.0f * scale;
     f32 range = box->value.max - box->value.min;
     f32 t = range > 0.0f ? (box->value.value - box->value.min) / range : 0.0f;
@@ -686,7 +717,7 @@ static void draw_scrollbar(UI_DRAW_LIST* list, const UI_CONTEXT* context, const 
     Color colors[2] = {theme->scrollbar_track, theme->scrollbar_thumb};
     colors[0].a *= 1.6f;
     colors[1].a = ui_clamp(colors[1].a * (dragged ? 2.7f : hovered ? 2.0f : 1.33f), 0.0f, 1.0f);
-    const UI_RECT rects[2] = {rect_scale(bar.track, scale), rect_scale(bar.thumb, scale)};
+    const UI_RECT rects[2] = {rect_pixels(bar.track, scale), rect_pixels(bar.thumb, scale)};
     for (u32 i = 0; i < 2; ++i) {
         UI_VERTEX* v = quad_push(list, 0, scissor);
         if (!v) return;
@@ -736,7 +767,7 @@ static void draw_custom(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const 
     if (!paint || !paint->cmds || paint->count == 0) return;
 
     // Clip custom painting to the box's rectangle.
-    UI_RECT br = rect_scale(box->rect, scale);
+    UI_RECT br = box_pixels(box, scale);
     f32 cx0 = br.x > scissor.x ? br.x : scissor.x, cy0 = br.y > scissor.y ? br.y : scissor.y;
     f32 cx1 = br.x + br.w < scissor.x + scissor.w ? br.x + br.w : scissor.x + scissor.w;
     f32 cy1 = br.y + br.h < scissor.y + scissor.h ? br.y + br.h : scissor.y + scissor.h;

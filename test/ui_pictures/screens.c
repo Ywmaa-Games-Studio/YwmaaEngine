@@ -538,7 +538,7 @@ typedef struct SCREEN {
     u32 width, height;  // UI units
     void (*build)(void);
     void (*use)(u32 now, UI_INPUT* input);  // before each frame, from the second on
-    u32 scale;          // pixels per unit; 0: 1
+    f32 scale;          // pixels per unit; 0: 1
     b8 is_light;
 } SCREEN;
 
@@ -551,6 +551,10 @@ static const SCREEN screens[] = {
     {"controls-dark", 400, 500, controls_build},
     {"controls-light", 400, 500, controls_build, .is_light = true},
     {"controls-double", 400, 500, controls_build, .scale = 2},
+    {"controls-125", 400, 500, controls_build, .scale = 1.25f},
+    {"controls-150", 400, 500, controls_build, .scale = 1.5f, .is_light = true},
+    {"dock-125", 400, 260, dock_build, .scale = 1.25f},
+    {"boxes-125", 320, 200, boxes_build, .scale = 1.25f},
     {"state-hover", 200, 190, states_build, hover_use},
     {"state-pressed", 200, 190, states_build, pressed_use},
     {"state-focus", 200, 190, states_build, focus_use},
@@ -638,9 +642,9 @@ const char* screens_name(u32 index) {
 }
 
 void screens_size(u32 index, u32* out_width, u32* out_height) {
-    const u32 s = screens[index].scale ? screens[index].scale : 1;
-    *out_width = screens[index].width * s;
-    *out_height = screens[index].height * s;
+    const f32 s = screens[index].scale > 0.0f ? screens[index].scale : 1.0f;
+    *out_width = (u32)((f32)screens[index].width * s);
+    *out_height = (u32)((f32)screens[index].height * s);
 }
 
 // rgba has room for the picture, aligned to 8 bytes. False if something went wrong, which was printed.
@@ -648,7 +652,7 @@ b8 screens_draw(u32 index, u8* rgba) {
     const SCREEN* screen = &screens[index];
     u32 width, height;
     screens_size(index, &width, &height);
-    scale = screen->scale ? (f32)screen->scale : 1.0f;
+    scale = screen->scale > 0.0f ? screen->scale : 1.0f;
     problems = 0;
     state = (STATE){.volume = 0.6f, .number = 12.5f, .is_on = true, .is_open = true, .chosen = 1, .name = "Name", .notes = "Some notes that are\nlonger than one line.",
                     .position = {{{20.0f, 20.0f}}}, .size = {{{200.0f, 180.0f}}}, .table = {.sort_column = 0}, .color = {{{0.2f, 0.6f, 0.9f, 0.8f}}},

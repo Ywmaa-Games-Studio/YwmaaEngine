@@ -11,6 +11,7 @@ How YwmaaEngine builds **Telegram / Flutter-class native consumer and productivi
 - **Cross-platform UI (`ywmaa_ui`):** Flexbox/grids, virtualized lists, sortable tables, UTF-8 text editing/selection/clipboard/IME, themes/opacity, shadows/gradients, docking, node graph, color picker, **81-language CLDR i18n + RTL/Arabic shaping**, **AccessKit** (Windows/Linux) + **Web ARIA**, file drops, multi-touch gestures, pen/stylus, haptics, and both GPU (`RENDERED`) and **Web HTML DOM** backends.
 - **The system's file dialogs, notifications and tray icon** (`platform_shell.h`) on Linux and Windows, and a file dialog of our own where the system has none.
 - **The system's light or dark theme and reduced motion**, followed while the program runs, on Linux and Windows.
+- **Sharp at every scale**, such as 125% and 150%, also when it changes while the program runs.
 - **Platforms live:** Linux (Wayland/X11), Windows, macOS, Android, Web — plus **Several windows** done on Wayland, X11 and Windows.
 
 ## Architecture
@@ -52,14 +53,13 @@ Each step fits roughly one session.
 - **Done when:** Minimal 2D app launches cleanly on Linux, Android, and Web with documented cold-start, RSS, idle-CPU (~0%), and binary-size savings.
 
 ### 2. Desktop OS Shell Integration, the rest
-File dialogs (also our own, where the system has none), notifications, the tray icon, the system's theme with reduced motion, and dragging files and text out are done on Linux and Windows: see [apps-history.md](apps-history.md).
+File dialogs (also our own, where the system has none), notifications, the tray icon, the system's theme with reduced motion, dragging files and text out, and fractional scaling are done on Linux and Windows: see [apps-history.md](apps-history.md).
 - **Scope:** behind `engine/src/platform/platform_shell.h`:
-  - Fractional HiDPI scaling polish across Wayland, X11, Windows and macOS.
   - macOS: `NSOpenPanel`/`NSSavePanel`, notifications, a status item, and the global menu bar. Needs a Mac.
   - File dialogs of the system on web and Android.
 - **Files:** `platform_shell.{h,c}`, `shell_linux.c`, `win32_shell.c`, a macOS one, the "System" section of the testbed (`game_system.c`).
 - **Watch out:** nothing may stop a frame, or cost anything before it is first used.
-- **Done when:** text and lines are sharp at 100, 125, 150 and 200% on Linux and Windows, and clicks land where they should.
+- **Done when:** the same works on macOS, and file dialogs open on web and Android.
 
 ### 3. iOS Platform Backend (`UIKit`)
 - **Scope:** Add `engine/src/platform/ios/` implementing `UIKit` lifecycle (foreground/background/memory warnings), multi-touch/gestures/Apple Pencil, safe-area insets (notch/Dynamic Island/home bar), on-screen keyboard + IME height inset, clipboard, CoreHaptics vibration, audio session hooks, and GPU surface (Metal via MoltenVK or WebGPU). Wire `.ipa`/Xcode/simulator target into `build.zig`.

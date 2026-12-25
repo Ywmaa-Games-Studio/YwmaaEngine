@@ -51,6 +51,9 @@ YAPI void platform_windows_stop(void);
  * and for the main window always EVENT_CODE_RESIZED. 0 x 0: it is minimized.
  */
 YAPI void platform_window_resized(u32 index, u32 width, u32 height, f32 scale);
+// The same for a scale that changed alone. Gives the size in pixels with which the window is as big to the eye as before.
+// False if it isn't open or has no size.
+YAPI b8 platform_window_scale_changed(u32 index, f32 scale, u32* out_width, u32* out_height);
 YAPI void platform_window_focus_changed(u32 index, b8 has_focus);
 /**
  * @brief Before any input_process_*, platform_touch_*, platform_pen_* and platform_files_* call that isn't for the main window:

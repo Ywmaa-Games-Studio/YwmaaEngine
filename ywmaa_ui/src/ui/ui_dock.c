@@ -421,12 +421,25 @@ static void id_pop(void) {
     ui_pop_id();
 }
 
-static f32 tab_width(const char* title, u32 length, f32 font_size, f32 rest) {
-    const UI_CONFIG* config = &ui_context_get_current()->config;
-    if (!config->measure_text) return DOCK_TAB_WIDTH;
-    UI_TEXT_DESC desc = {.text = title, .length = length, .font_size = font_size};
+static f32 tab_text_width(const UI_CONFIG* config, const char* text, u32 length, f32 font_size) {
+    UI_TEXT_DESC desc = {.text = text, .length = length, .font_size = font_size};
     // A browser may use a wider font than the one measured here.
-    f32 width = config->measure_text(config->measure_user_data, &desc, 0.0f).x * (ui_in_html_scope() ? 1.25f : 1.0f) + 2.0f + rest;
+    return config->measure_text(config->measure_user_data, &desc, 0.0f).x * (ui_in_html_scope() ? 1.25f : 1.0f);
+}
+
+static f32 tab_width(const char* title, u32 length, f32 font_size, b8 can_close) {
+    const UI_CONFIG* config = &ui_context_get_current()->config;
+    const UI_THEME* theme = ui_theme_get();
+    if (!config->measure_text) return DOCK_TAB_WIDTH;
+    f32 rest = 2.0f;
+    if (can_close) {
+        // Fonts have whole sizes in pixels, so at some scales the button is wider than its font size says.
+        const char* icon = ui_icon(UI_ICON_X, "x");
+        const f32 button = 12.0f + tab_text_width(config, icon, (u32)string_length(icon), theme->font_size) + 0.1f;
+        rest += font_size + 12.0f;
+        if (rest < button) rest = button;
+    }
+    const f32 width = tab_text_width(config, title, length, font_size) + 16.0f + theme->border_width * 2.0f + rest;
     return width < DOCK_TAB_WIDTH ? width : DOCK_TAB_WIDTH;
 }
 
@@ -465,7 +478,7 @@ static void tab_build(DOCK_RENDER* r, UI_DOCK_NODE* node, u32 index) {
     tab->layout.axis = UI_AXIS_X;
     tab->layout.cross_align = UI_ALIGN_CENTER;
     tab->size[UI_AXIS_X] = UI_GROW(1);
-    tab->size[UI_AXIS_X].max = tab_width(title, length, font_size, 16.0f + (can_close ? font_size + 12.0f : 0.0f) + theme->border_width * 2.0f);
+    tab->size[UI_AXIS_X].max = tab_width(title, length, font_size, can_close);
     tab->style.corner_radius = theme->corner_radius * 0.6f;
     tab->style.border_width = theme->border_width;
     tab->style.border_color = is_active ? theme->accent : theme->panel_border;

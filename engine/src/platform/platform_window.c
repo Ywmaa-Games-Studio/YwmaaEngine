@@ -118,6 +118,16 @@ void platform_window_resized(u32 index, u32 width, u32 height, f32 scale) {
     if (is_new) window_event(EVENT_CODE_WINDOW_RESIZED, handle_of(index), info);
 }
 
+b8 platform_window_scale_changed(u32 index, f32 scale, u32* out_width, u32* out_height) {
+    const PLATFORM_WINDOW_INFO info = slots[index].info;
+    if (!slots[index].is_open || !info.width || !info.height || info.scale <= 0.0f || scale <= 0.0f) return false;
+    const f32 change = scale / info.scale;
+    *out_width = (u32)YMIN((f32)info.width * change + 0.5f, 32767.0f);  // the most that X11 takes
+    *out_height = (u32)YMIN((f32)info.height * change + 0.5f, 32767.0f);
+    platform_window_resized(index, info.width, info.height, scale);
+    return true;
+}
+
 void platform_window_focus_changed(u32 index, b8 has_focus) {
     slots[index].info.has_focus = has_focus;
 }

@@ -1167,6 +1167,24 @@ static b8 x11_window_state_is_iconic(xcb_get_property_reply_t* shown) {
 }
 
 // Some window managers unmap a minimized window, others only say so in WM_STATE.
+// The desktop's scale was changed: the windows stay as big to the eye. One setting is for all screens.
+static void x11_scale_update(PLATFORM_STATE* state) {
+    const f32 scale = x11_scale_read(state), change = scale / display_scale;
+    if (scale == display_scale) return;
+    display_scale = scale;
+    for (u32 i = 0; i < PLATFORM_WINDOWS_MAX; ++i) {
+        u32 size[2];
+        // The window manager may refuse the new size, such as for a maximized one. Then only the content changes.
+        if (!state->windows[i] || !platform_window_scale_changed(i, scale, &size[0], &size[1])) continue;
+        for (u32 axis = 0; axis < 2; ++axis) state->window_min[i][axis] = (i32)((f32)state->window_min[i][axis] * change + 0.5f);
+        if (i > 0) x11_window_hints_set(state, i, state->window_min[i][0], state->window_min[i][1], false);
+        if (loader_xcb_configure_window) {
+            loader_xcb_configure_window(state->handle.connection, state->windows[i], XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, size);
+        }
+    }
+    loader_xcb_flush(state->handle.connection);
+}
+
 static void x11_window_hidden_update(PLATFORM_STATE* state, u32 index) {
     xcb_connection_t* connection = state->handle.connection;
     xcb_get_property_cookie_t cookie = loader_xcb_get_property(connection, 0, state->windows[index], state->atom_wm_state, XCB_GET_PROPERTY_TYPE_ANY, 0, 1);
@@ -1612,6 +1630,7 @@ b8 platform_x11_system_startup(
 
     // The window is as big to the eye as on an ordinary screen.
     display_scale = x11_scale_read(platform_state);
+    if (loader_XSelectInput) loader_XSelectInput(platform_state->display, platform_state->screen->root, PropertyChangeMask);  // it can change
     width = (i32)((f32)width * display_scale + 0.5f);
     height = (i32)((f32)height * display_scale + 0.5f);
     platform_state->width = (i16)width;
@@ -1986,6 +2005,10 @@ b8 platform_x11_pump_messages(void) {
                     if (index != INVALID_ID) platform_window_hidden_set(index, true);
                 } break;
                 case PropertyNotify: {
+                    if (event.xproperty.window == state->screen->root) {
+                        if (event.xproperty.atom == XCB_ATOM_RESOURCE_MANAGER) x11_scale_update(state);
+                        break;
+                    }
                     const u32 index = x11_window_find(state, event.xproperty.window);
                     if (index != INVALID_ID && event.xproperty.atom == state->atom_wm_state) x11_window_hidden_update(state, index);
                 } break;

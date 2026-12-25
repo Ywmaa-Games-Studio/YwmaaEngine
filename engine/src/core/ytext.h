@@ -18,7 +18,7 @@
  *     Transform = { position = [0.0, 1.0, 0.0] }
  *
  * - Values are true, false, numbers, "text", [lists], { key = value } tables and @kind(name) references.
- * - Keys are letters, digits, '_', '-', '.' and ':'. Others are written in quotes.
+ * - Keys are letters, digits, '_', '-', '.' and ':'. Others are written in quotes. In @kind(name) there can be '/' too.
  * - The same data is always written as the same bytes: keys are sorted (id first, numbers by size), numbers have their
  *   shortest exact form, and lines end with "\n". Sections keep their order, with [ext_resource] and [sub_resource] first.
  * - What a program doesn't know stays in the document and is written again. Comments don't: they are lost when a program

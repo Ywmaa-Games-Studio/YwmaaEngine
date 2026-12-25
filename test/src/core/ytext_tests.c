@@ -138,6 +138,12 @@ static u8 ytext_mistakes(void) {
         ytext_destroy(ytext_parse(part, length, "part", false));
         yfree(part);
     }
+    // Names of references can be paths.
+    YTEXT* paths = parse("!version = 1\na = [@entity(e5/7/3), @entity(\"e5/2\"), @entity(\"/2\"), @entity(\"a b\")]\n");
+    char* written = paths ? ytext_write(paths, 0) : 0;
+    expect_to_be_true(written && strcmp(written, "!version = 1\na = [@entity(e5/7/3), @entity(e5/2), @entity(\"/2\"), @entity(\"a b\")]\n") == 0);
+    yfree(written);
+    ytext_destroy(paths);
     expect_to_be_true(ytext_is("# old\n\n !version=1", 18));
     expect_to_be_false(ytext_is("#material file\nversion=0.1", 26));
     return true;

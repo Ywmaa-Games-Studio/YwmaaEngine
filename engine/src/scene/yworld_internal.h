@@ -31,6 +31,9 @@ ENTITY_HANDLE yworld_callback_entity(const YWORLD* world, b8* out_is_despawning)
 
 ECS_STORAGE* yworld_storage(YWORLD* world);
 
+// Another number after each yworld_component_register, which can replace property tables.
+u32 yworld_registration_count(const YWORLD* world);
+
 // ---- Parallel chunk iteration hooks (used by yworld_jobs.c and scene_tree.c) ----
 
 // Slot 0 = launcher thread, 1..16 = Frame-Compute workers, 17..31 = stealing external threads.

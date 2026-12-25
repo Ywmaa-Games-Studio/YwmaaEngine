@@ -152,7 +152,7 @@ Every file format and tool in the asset pipeline is designed so Git diffs stay t
   - Never write `mtime`, content hashes, absolute paths, usernames, or editor camera state into tracked files — re-saving an unchanged asset or editing a binary `.glb` produces a **zero-line diff**.
 - **Zero merge hotspots:**
   - Decentralized per-file `.import` sidecars (no central committed manifest like Kohi's `asset_manifest.kson`) — two people adding different assets never touch the same file.
-  - **Inherited scenes:** imported `.glb`/`.blend`/`.usd` models stay read-only base scenes; `fox.y_scene` inherits from `fox.glb` and stores only overrides and extra components so artist re-exports and gameplay edits don't collide.
+  - **Inherited scenes:** imported `.glb`/`.blend`/`.usd` models stay read-only base scenes; `fox.y_scene` inherits from `fox.glb` and stores only overrides and extra components so artist re-exports and gameplay edits don't collide. The scenes' side is done ([history](scenes-history.md#step-5-scenes-in-scenes-2026-12-26)): `instance=` can be a model, and a scene keeps its changes to one. A model is one entity until step 3 gives it parts, which then need IDs that stay the same when it is exported again.
   - **Inline `[sub_resource]` promotion:** keep tiny one-off tweaks inline to avoid file spam, and promote to an external `ASSET_ID` with one click when reused.
 - **Readable diffs & safe file operations:**
   - Dual `id` + `path` in `[ext_resource]` gives reviewers human-readable diffs while keeping references safe across renames/moves.

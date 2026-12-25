@@ -25,18 +25,54 @@
 // - Entities keep their IDs, and assets their numbers. So saving a scene that nobody changed gives the same bytes.
 // - What isn't understood stays with the entity and is saved again, such as the components of a plugin that isn't
 //   loaded. The log tells about it once per component or field.
+//
+// A scene can refer to another one, or to a model, and only says what is different (scene_inherit.h). IDs like "e5/2" are
+// those of entities in it, "e5/7/3" of one in a scene in it:
+//
+//     [ext_resource]
+//     1 = { id = "...", path = "res://scenes/enemy.y_scene" }
+//
+//     # Changes to its first entity are written right here. The first [entity] of a file can be such an instance too.
+//     [entity id="e5" name="Boss" parent="1" instance=@ext(1)]
+//     Transform = { position = [4.0, 0.0, 0.0] }
+//
+//     [entity id="e5/2"]
+//     Burning = false                    # A component that was removed.
+//     PointLight = { range = 20.0 }      # Everything else of it is as in the enemy.
+//
+//     [entity id="e5/3" removed=true]    # With everything below it.
+//     [entity id="e5/4" parent="e5"]     # It is elsewhere.
+//
+//     [entity id="e9" name="Flag" parent="e5/2"]  # One that was added.
+//
+// - Children have the order of their own scene, then come those that this file adds. `before="e5/2"` puts one before another.
+// - What a file has stays there, also if the other scene gets the same value, until it is reverted (scene_inherit.h).
+// - If the other scene can't be read, everything about it stays in the file. A scene can't be in itself.
+// - Saving a scene that has another one in it, loaded with scene_file_load, makes it such an instance.
 
 #include "scene_tree.h"
 
 /**
- * @brief Adds the scene in a file to the tree. Not while a query runs.
+ * @brief Adds the scene in a file to the tree, or a model. Not while a query runs. The tree keeps what it read, so that more
+ * copies don't need the file again.
  * @param parent Where to put it, as the last child. ENTITY_HANDLE_INVALID: it becomes a root.
  * @returns The scene's first entity. ENTITY_HANDLE_INVALID, with an error in the log and nothing added, if the file can't
  * be read or there is no memory.
  */
 YAPI ENTITY_HANDLE scene_file_load(SCENE_TREE* tree, const char* path, ENTITY_HANDLE parent);
+/**
+ * @brief The same, but nothing of the file stays in memory besides the entities. For large levels that are loaded once. If
+ * it is put into another scene, all of it is saved there.
+ */
+YAPI ENTITY_HANDLE scene_file_load_once(SCENE_TREE* tree, const char* path, ENTITY_HANDLE parent);
 /** @brief The same for a text. @param source_name Named in the log. */
 YAPI ENTITY_HANDLE scene_file_read(SCENE_TREE* tree, const char* text, u64 length, const char* source_name, ENTITY_HANDLE parent);
+
+/**
+ * @brief The next scene_file_load reads the file again, and all that refer to it, such as after another program changed it.
+ * What was read stays in memory as long as there are copies. @param path 0: all files.
+ */
+YAPI void scene_file_forget(SCENE_TREE* tree, const char* path);
 
 /**
  * @brief Saves an entity and everything below it. Not while a query runs. New entities get their IDs here, so pointers to
@@ -44,13 +80,13 @@ YAPI ENTITY_HANDLE scene_file_read(SCENE_TREE* tree, const char* text, u64 lengt
  * @param out_changed Whether the file was written. Can be 0.
  */
 YAPI b8 scene_file_save(SCENE_TREE* tree, ENTITY_HANDLE root, const char* path, b8* out_changed);
-/** @brief The same as a text. Free it with yfree. 0 if it isn't possible. */
+/**
+ * @brief The same as a text. Free it with yfree. 0 if it isn't possible. For an entity that is only a part of a scene, the
+ * text has no ID, and the scene stays as it is.
+ */
 YAPI char* scene_file_write(SCENE_TREE* tree, ENTITY_HANDLE root, u64* out_length);
 
 /** @brief The ID of the file that the entity is the root of. ASSET_ID_NONE if it was never loaded or saved. */
 YAPI ASSET_ID scene_file_id_get(const SCENE_TREE* tree, ENTITY_HANDLE root);
 /** @brief Another ID, for "save as": two files can't have the same one. ASSET_ID_NONE: a new one is made when saving. */
 YAPI b8 scene_file_id_set(SCENE_TREE* tree, ENTITY_HANDLE root, ASSET_ID id);
-
-/** @brief For scene_tree.c: registers the two components below. */
-b8 scene_file_components_register(SCENE_TREE* tree);

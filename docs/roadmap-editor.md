@@ -111,6 +111,7 @@ Each step fits roughly one session.
 - **Scope:** Add Open/Save/Save As `.y_scene` (with dirty `*` tab indicator and unsaved-changes prompt), an editing mode for inherited scenes (highlight overridden fields + one-click revert-to-base), and live loading/hot-reloading of the project's `game_lib` (`.so`/`.dll`) so custom `YPROPERTY_DESC` components appear in the Inspector and survive reloads via a `ytext` snapshot of the open scene.
 - **Files:** `editor_lib/src/{editor_scene_io,editor_game_lib}.{h,c}`, updates to `panel_inspector.c`.
 - **From the scenes roadmap:** the world has its own copies of the tables, and registering the types again after the reload converts the components by field, so the `ytext` snapshot is only needed for types with a `drop`.
+- **Inherited scenes are done in the engine** ([scene_inherit.h](../engine/src/scene/scene_inherit.h)): which fields are different, and reverting a field, a component or everything. All need the first entity of the open scene. Copies in open scenes don't follow a file that changed: call `scene_file_forget` and load the scene again.
 - **Watch out:** Until its types are registered again, a world still has the old library's functions (`init`, `drop`, `changed`). Types that the new library doesn't have anymore need a way to go.
 - **Done when:** Recompiling `game_lib` with a new reflected field refreshes the open Inspector live while preserving entity values, and `.y_scene` overrides propagate correctly from base assets.
 

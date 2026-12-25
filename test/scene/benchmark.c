@@ -4,6 +4,7 @@
 #include "engine_mock.h"
 
 #include <core/ymemory.h>
+#include <io/filesystem.h>
 #include <memory/yheap.h>
 #include <platform/platform.h>
 #include <scene/scene_file.h>
@@ -13,6 +14,7 @@
 #include <systems/job_system.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #define COUNT 100000
@@ -151,6 +153,45 @@ static void scene_file_measure(void) {
     qsort(read, rounds, sizeof(f64), compare);
     printf("\nA scene as text, %.1f MiB: write %.1f ms (%.0f ns per entity), read %.1f ms (%.0f ns per entity)\n", (f64)length / (1024 * 1024),
         written[rounds / 2] / 1e6, written[rounds / 2] / COUNT, read[rounds / 2] / 1e6, read[rounds / 2] / COUNT);
+}
+
+// 10,000 copies of a scene with 5 entities, such as enemies or houses.
+static void scene_copies_measure(void) {
+    static const char* path = ".zig-cache/benchmark_copy.y_scene";
+    static const char* text = "!version = 1\nid = \"9b2a4c10-7e31-4f8a-9c12-3d4e5f607182\"\n\n[entity id=\"1\" name=\"house\"]\nTransform = {}\n"
+        "\n[entity id=\"2\" name=\"door\" parent=\"1\"]\nTransform = { position = [1.0, 0.0, 0.0] }\n\n[entity id=\"3\" name=\"lamp\" parent=\"1\"]\nPointLight = { range = 5.0 }\nTransform = {}\n"
+        "\n[entity id=\"4\" name=\"roof\" parent=\"1\"]\nTransform = {}\n\n[entity id=\"5\" name=\"smoke\" parent=\"4\"]\nTransform = {}\n";
+    enum { COPIES = 10000, COPY_ROUNDS = 5 };
+    f64 spawned[COPY_ROUNDS], written[COPY_ROUNDS], read[COPY_ROUNDS];
+    u64 length = 0;
+    filesystem_write_file(path, text, strlen(text));
+    for (u32 round = 0; round < COPY_ROUNDS; ++round) {
+        SCENE_TREE* tree = scene_tree_create(0);
+        const ENTITY_HANDLE root = yworld_spawn(tree->world, 0, 0);
+        f64 start = now();
+        for (u32 i = 0; i < COPIES; ++i) {
+            const ENTITY_HANDLE copy = scene_file_load(tree, path, root);
+            yworld_property_set(tree->world, copy, tree->transform, yname_hash("position"), &(Vector3){{{(f32)i, 0, 0}}});
+        }
+        spawned[round] = now() - start;
+        yfree(scene_file_write(tree, root, 0));  // Makes the IDs.
+        start = now();
+        char* level = scene_file_write(tree, root, &length);
+        written[round] = now() - start;
+        SCENE_TREE* other = scene_tree_create(0);
+        start = now();
+        scene_file_read(other, level, length, "benchmark", ENTITY_HANDLE_INVALID);
+        read[round] = now() - start;
+        scene_tree_destroy(other);
+        yfree(level);
+        scene_tree_destroy(tree);
+    }
+    filesystem_remove(path);
+    qsort(spawned, COPY_ROUNDS, sizeof(f64), compare);
+    qsort(written, COPY_ROUNDS, sizeof(f64), compare);
+    qsort(read, COPY_ROUNDS, sizeof(f64), compare);
+    printf("10,000 copies of a scene with 5 entities: load each %.0f ns; a level with them, %.1f MiB: write %.1f ms (%.0f ns per copy), read %.1f ms (%.0f ns per copy)\n",
+        spawned[2] / COPIES, (f64)length / (1024 * 1024), written[2] / 1e6, written[2] / COPIES, read[2] / 1e6, read[2] / COPIES);
 }
 
 static void moved_mark(SCENE_TREE* tree, MOVED moved) {
@@ -520,6 +561,7 @@ int main(void) {
         mock_render_scene_destroy(scene);
     }
     scene_file_measure();
+    scene_copies_measure();
     bench_parallel_scaling();
     yname_system_shutdown();
     memory_system_shutdown(0);

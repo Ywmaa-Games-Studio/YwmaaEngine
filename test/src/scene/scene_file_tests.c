@@ -469,7 +469,8 @@ static u8 level_heap(void) {
 
 static u8 files(void) {
     expect_to_be_true(yname_system_init());  // Unless it runs already.
-    static const char* path = "scene_file_test.y_scene";
+    char path[64];  // Several programs run these tests at once.
+    snprintf(path, sizeof(path), ".zig-cache/scene-%016llx.y_scene", (unsigned long long)asset_id_generate().lo);
     SCENE_TREE* tree = scene_tree_create(0);
     const ENTITY_HANDLE root = yworld_spawn(tree->world, &(COMPONENT_VALUE){tree->transform, 0}, 1);
     b8 changed = false;

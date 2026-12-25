@@ -456,8 +456,16 @@ static b8 parse_reference(PARSER* p, YTEXT_VALUE* out_value) {
     if (!is_letter(peek(p))) return parse_error(p, "a reference looks like @ext(1).");
     const char* kind = parse_word(p);
     if (!take(p, '(')) return parse_error(p, "a reference looks like @ext(1).");
-    const char* name = parse_key(p);
-    if (!name) return false;
+    if (peek(p) != '"' && !is_key_character(peek(p))) return parse_error(p, "a reference looks like @ext(1).");
+    const char* name;
+    if (peek(p) == '"') {
+        name = parse_string(p);
+        if (!name) return false;
+    } else {
+        const char* start = p->c;
+        while (p->c < p->end && (is_key_character(*p->c) || *p->c == '/')) ++p->c;
+        name = keep(p->text, start, (u64)(p->c - start));
+    }
     if (!take(p, ')')) return parse_error(p, "a reference looks like @ext(1).");
     *out_value = (YTEXT_VALUE){.type = YTEXT_TYPE_REFERENCE, .reference = {kind, name}};
     return true;
@@ -700,6 +708,17 @@ static void put_key(WRITER* w, const char* key) {
     }
 }
 
+// A key, or several with '/' between them.
+static void put_reference_name(WRITER* w, const char* name) {
+    b8 is_bare = is_key_character(name[0]);
+    for (const char* c = name; *c && is_bare; ++c) is_bare = is_key_character(*c) || *c == '/';
+    if (is_bare) {
+        put(w, name);
+    } else {
+        put_string(w, name);
+    }
+}
+
 static void put_value(WRITER* w, const YTEXT_VALUE* value);
 
 static void put_entry(WRITER* w, const YTEXT_ENTRY* entry, const char* equals) {
@@ -749,7 +768,7 @@ static void put_value(WRITER* w, const YTEXT_VALUE* value) {
             put(w, "@");
             put(w, value->reference.kind);
             put(w, "(");
-            put_key(w, value->reference.name);
+            put_reference_name(w, value->reference.name);
             put(w, ")");
             break;
         case YTEXT_TYPE_NONE: put(w, "\"\""); break;  // An item of ytext_set_array that nobody filled in.

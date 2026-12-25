@@ -2,7 +2,7 @@
 
 #include "builtin_properties.h"
 #include "core/logger.h"
-#include "scene_file.h"
+#include "scene_source.h"
 #include "scene_sync.h"
 #include "systems/job_system.h"
 #include "yworld_internal.h"
@@ -570,7 +570,7 @@ SCENE_TREE* scene_tree_create(const SCENE_TREE_CONFIG* config) {
         tree->state->sync.camera = config->camera;
     }
     tree->world = yworld_create(&(YWORLD_CONFIG){.allocator = allocator});
-    if (tree->world && components_register(tree) && scene_sync_create(&tree->state->sync, tree) && scene_file_components_register(tree)) {
+    if (tree->world && components_register(tree) && scene_sync_create(&tree->state->sync, tree) && scene_sources_create(tree)) {
         tree->engine_component_count = yworld_component_count(tree->world);
         return tree;
     }
@@ -590,6 +590,7 @@ void scene_tree_destroy(SCENE_TREE* tree) {
         ecs_free(memory, state->changed, state->entity_capacity * sizeof(u32));
         ecs_free(memory, state->below, state->entity_capacity * sizeof(u32));
         ecs_free(memory, state->level_ends, state->level_capacity * sizeof(u32));
+        scene_sources_destroy(tree);
         yworld_destroy(tree->world);
     }
     scene_sync_destroy(&state->sync);

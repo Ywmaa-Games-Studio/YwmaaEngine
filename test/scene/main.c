@@ -5,6 +5,7 @@
 #include "core/yreflect_tests.h"
 #include "scene/property_tests.h"
 #include "scene/scene_file_tests.h"
+#include "scene/scene_inherit_tests.h"
 #include "scene/scene_tree_tests.h"
 #include "scene/yworld_jobs_tests.h"
 #include "scene/yworld_tests.h"
@@ -163,6 +164,7 @@ int main(int argc, char** argv) {
     reload_register_tests(argc > 1 ? argv[1] : 0, argc > 2 ? argv[2] : 0);
     scene_tree_register_tests();
     scene_file_register_tests();
+    scene_inherit_register_tests();
     scene_sync_register_tests();
     test_manager_register_test(last_generation, "World: a slot without generations left is given up");
     test_manager_register_test(size_stays_without_memory, "World: a component keeps its size without memory for another");

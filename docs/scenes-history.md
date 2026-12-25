@@ -261,3 +261,52 @@ A sky is an asset of its own: a `.y_sky` file ([sky_loader.h](../engine/src/reso
 - `simple_scene.c`, `simple_scene_loader.c` and `render_scene_load_from_resource` are gone. Nothing used them.
 
 **Checked:** 62 pictures on Vulkan are the same as before, byte for byte, and all picture tests pass. Another kind of sky, such as a gradient for a stylized look, can become a field of the same file later.
+
+## Step 5: scenes in scenes (2026-12-26)
+
+A `.y_scene` file can refer to other scenes and to models, and has only what is different ([scene_inherit.h](../engine/src/scene/scene_inherit.h)). Before, a scene in another one was saved with everything in it. The form in the file is at the top of [scene_file.h](../engine/src/scene/scene_file.h).
+
+**What a file can say about another scene:** other values of single fields, components that were added or removed, entities that were added, removed or moved, and the order of children. Over any number of levels: the level changes the boss, which is an enemy with changes. The first entity of a file can be another scene too, which makes it an inherited one (`scene_inherit`).
+
+**How others do it**, as far as their documentation and forums say:
+- **Godot** saves the nodes that differ, found by name and path. Since 4.6 nodes also have IDs, for when a name changed. A value that the other scene has too isn't saved, so it follows that scene from then on.
+- **Unity** has a list of changes in the instance, by ID. They stay until they are reverted.
+- **Unreal** has Blueprints whose children change the values of inherited components, but can't remove them, and property overrides for level instances. None of it is readable text.
+- **Bevy** 0.19 describes a scene as changes to another one in code (`bsn!`). It doesn't load or save such files yet.
+
+Here, entities are found by ID and way (`e5/2`), and changes stay until they are reverted (both decided by the owner).
+
+**How it works**
+- A tree reads each file once and keeps its entities ready to be copied, with those of the scenes in it already in place. A copy only takes the values. `scene_file_forget` makes the next load read the file again.
+- Each entity knows its ID and the copy it belongs to. Saving compares it with the ready entity and writes what differs.
+- The Inspector can ask what is different and go back: a field, a component, or everything (`scene_property_revert` and others). What counts as different depends on the scene that is worked on.
+- If a component type is registered later or gets other fields, the ready entities are made again from the file's bytes.
+
+**Nothing is lost by opening a scene:** if the other scene is missing, broken or in a circle, everything the file says about it stays and is saved again. The same for changes to an entity that the other scene doesn't have anymore. The log tells about both.
+
+**Limits**
+- Copies that are there don't change when the file does. They have to be loaded again.
+- An entity that is moved from one scene into another loses the text that wasn't understood in its old scene's file.
+- An entity of a model shows the whole model until the asset cooker splits models (step 3 of [roadmap-assets.md](roadmap-assets.md)). So changes to parts of a model aren't possible yet.
+- `scene_file_load` keeps the ready entities in memory. `scene_file_load_once` is for large levels.
+
+### Numbers
+
+`zig build scene-benchmark`, one thread, before and after on the same computer with other work running:
+
+| | Before | Now |
+|---|---|---|
+| Write 100,000 entities, each | 4.8 µs | 4.8 µs |
+| Read them, each | 3.0 µs | 3.5 µs |
+| Load one more copy of a scene with 5 entities | (read each time) | 1.5 µs |
+| Level with 10,000 such copies, 1.0 MiB: write, per copy | | 5.5 µs |
+| The same level: read, per copy | | 5.0 µs |
+
+Reading a scene once is 17% slower, because the values go through the ready entities first.
+
+### Checked
+
+- 12 tests in [scene_inherit_tests.c](../test/src/scene/scene_inherit_tests.c), on all six variants of `zig build test-scene`, including every allocation failing once.
+- One of them does random things to a level with scenes in scenes: change, add, remove, move, revert, save, load. After each, the loaded file must be the same as the tree, and saving it again must give the same bytes. It ran 28,000 rounds. It found most of the bugs of this step, such as parents and children that swap places being taken for a circle, and entities lost when the root of a copy was moved below something of its own.
+- `zig build test`: 481 passed, 0 failed, 1 skipped. The picture tests show the same as before in all modes. Builds for Windows, the web and Android.
+- **Not tried:** loading or saving on Windows, on a phone or in a browser.

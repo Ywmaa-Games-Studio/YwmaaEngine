@@ -173,6 +173,7 @@ struct YWORLD {
     ECS_STORAGE storage;
     COMPONENT_TYPE types[YWORLD_MAX_COMPONENTS + 1];
     u32 type_count;
+    u32 registration_count;
     COMPONENT_SET sparse_tags;
     YWORLD_ATOMIC_U32 query_depth;     // Running queries (sequential + parallel).
     YWORLD_ATOMIC_U32 parallel_depth;  // Running parallel queries.
@@ -1166,6 +1167,7 @@ COMPONENT_ID yworld_component_register(YWORLD* world, const COMPONENT_DESC* desc
         type_free(world, &world->types[id]);
     }
     world->types[id] = type;
+    ++world->registration_count;
     return id;
 }
 
@@ -1184,6 +1186,10 @@ const COMPONENT_DESC* yworld_component_desc(const YWORLD* world, COMPONENT_ID co
 
 u32 yworld_component_count(const YWORLD* world) {
     return world->type_count;
+}
+
+u32 yworld_registration_count(const YWORLD* world) {
+    return world->registration_count;
 }
 
 // ---- Parallel state, staging & canonical merge ----

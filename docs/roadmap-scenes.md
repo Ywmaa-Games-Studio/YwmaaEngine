@@ -39,6 +39,8 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 | [builtin_components.h](../engine/src/scene/builtin_components.h) | The component types of every scene tree. Their property tables are in `builtin_components.c` |
 | [yreflect.h](../engine/src/core/yreflect.h) | Property tables of C structs, and working with their values. How they are written is at the top of the file |
 | [scene_file.h](../engine/src/scene/scene_file.h) | Loads and saves scenes as `.y_scene` files. The format and how it is used are at the top of the file |
+| [scene_inherit.h](../engine/src/scene/scene_inherit.h) | Scenes that refer to other scenes or models: making one, asking what is different, and going back to the other scene's values. How it is used is at the top of the file |
+| [scene_source.h](../engine/src/scene/scene_source.h) | What a tree keeps of each scene file that it read, ready to be copied, and which entity comes from where. Only for `scene_*.c` |
 | [scene_sync.h](../engine/src/scene/scene_sync.h) | How a scene tree is shown in a `RENDER_SCENE`. Only for `scene_tree.c` |
 | [yecs.h](../engine/src/scene/yecs.h) | How a world stores them. Only for the files in `engine/src/scene` and their tests |
 | [render_scene.h](../engine/src/renderer/render_scene.h) | Flat render list with opaque generational handles (`RENDER_INSTANCE_HANDLE`, `RENDER_LIGHT_HANDLE`, `RENDER_SKYBOX_HANDLE`) and `attach_gpu = false` headless support |
@@ -66,7 +68,7 @@ As in Godot, everything is a scene: an entity with everything below it. Scenes c
 - **`Hierarchy` component:** parent, first and last child, siblings and depth. Entities without it are drawn too and cost less, such as the units of a large battle.
 - **Moving:** `scene_tree_update` only visits entities whose `Transform` changed and what is below them, parents first, without recursion.
 - **Children go with their parent**, however it is removed.
-- **Inherited scenes instead of prefabs:** There is one kind of file, `.y_scene`. A scene can reference either another `.y_scene` or a read-only imported `.glb`/`.blend`/`.usd` sub-asset by `ASSET_ID` and store **only component overrides and added/removed children**. Re-exporting from Blender updates base geometry/rigs automatically without wiping gameplay setup.
+- **Inherited scenes instead of prefabs:** There is one kind of file, `.y_scene`. A scene can refer to other scenes and to models by `ASSET_ID`, as its first entity or anywhere below it, and has **only what is different**: changed fields, removed components, and added, removed and moved entities. So a model that is exported again, or a changed enemy, reaches every level, and the level's own changes stay.
 - **Editor creation presets:** The Editor UI offers familiar one-click presets (`Empty`, `Mesh`, `Directional Light`, `Point Light`, `Camera`) that simply spawn an entity pre-populated with the matching component tuple.
 
 ### Static C Property Reflection (`YPROPERTY_DESC`)
@@ -97,6 +99,7 @@ id = "9b2a4c10-7e31-4f8a-9c12-3d4e5f607182"
 [ext_resource]
 1 = { id = "1b2c3d4e-5f60-4781-92a3-b4c5d6e7e8f9", path = "res://models/fox.glb" }
 2 = { id = "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f", path = "res://materials/fox_fur.y_material" }
+3 = { id = "2d3e4f50-6172-4839-a4b5-c6d7e8f90a1b", path = "res://scenes/guard.y_scene" }
 
 [entity id="e101" name="PlayerFox"]
 MeshInstance = { mesh = @ext(1), material_override = @ext(2) }
@@ -105,7 +108,15 @@ Transform = { position = [0.0, 1.0, 0.0] }
 [entity id="e102" name="HeadLight" parent="e101"]
 PointLight = { color = [1.0, 0.9, 0.7, 1.0], range = 12.0 }
 Transform = { position = [0.0, 1.5, 0.4] }
+
+[entity id="e103" name="Guard" parent="e101" instance=@ext(3)]
+Transform = { position = [4.0, 0.0, 0.0] }
+
+[entity id="e103/2"]
+PointLight = { range = 20.0 }
 ```
+
+`e103` is another scene, and `e103/2` is the entity `2` in it, of which only the range is different. The whole format is at the top of [scene_file.h](../engine/src/scene/scene_file.h).
 
 ### Shared Undo/Redo Journal (`engine/src/core/yundo.{h,c}`)
 
@@ -123,32 +134,23 @@ Because Undo/Redo lives in `engine/core` (not only inside `editor_lib`), both th
 
 Each step fits roughly one session.
 
-### 5. Inherited Scenes & Nested Instantiation
-- **Scope:** Support `.y_scene` files referencing a base `.y_scene` or imported `.glb`/`.blend`/`.usd` sub-asset by `ASSET_ID` and storing only property overrides and added/removed children. Add runtime instantiation below any entity of a `SCENE_TREE` and revert-to-base helpers.
-- **Files:** `engine/src/scene/scene_inherit.{h,c}`, tests in `test/src/scene/`.
-- **From step 4:**
-  - A scene in another one is saved with everything in it for now. Its first entity has a `SceneFile` component with the file's ID, which is what a reference needs. `ids_write` in `scene_file.c` already makes the IDs of its entities out of their own ones and a number per copy, so overrides can name them by their own IDs.
-  - `[entity]` attributes that aren't known are kept. An `instance = @ext(1)` attribute therefore survives in older versions.
-  - What was kept for a component type isn't applied when the type is registered later, only when the scene is loaded again.
-  - `LEVEL_MEMORY_MANIFEST` doesn't exist yet. A level can already have a heap of its own (`SCENE_TREE_CONFIG.allocator`).
-  - Each load reads the text. Many copies of one scene, such as bullets, need it to be read only once.
-- **Watch out:** Support multi-level inheritance (base `.glb` → `enemy.y_scene` → `boss.y_scene`) with cycle detection and stable local entity IDs so overrides survive base asset edits.
-- **Done when:** Modifying a base scene propagates non-overridden fields to derived scenes and instances while preserving explicit overrides.
-
 ### 6. Shared Undo/Redo Journal (`engine/src/core/yundo.{h,c}`)
 - **Scope:** Implement the arena-bounded Undo/Redo stack in `engine/core` supporting property-diff commands (via `YPROPERTY_DESC`), structural ECS commands (spawn/destroy/add/remove/reparent), and coalesced drag/edit transactions.
 - **Files:** `engine/src/core/yundo.{h,c}`, `engine/src/scene/scene_undo.{h,c}`, tests in `test/src/core/` and `test/src/scene/`.
 - **From step 3:** keep the property's `yname` and its value before and after, and write it with `yworld_property_set`. Don't keep `YPROPERTY_DESC` pointers: registering a type again replaces them. After a reload that converted a type, old values of it have the old layout, so convert them with a table kept by `ystruct_copy`, or forget them. A part of a struct or list is changed by writing the whole field.
 - **From step 2:** removing an entity removes everything below it, so save the whole subtree before (`scene_tree_next`). `scene_tree_parent_set_before` puts a child back to its place between its siblings.
+- **From step 5:** each entity of a scene has a component (`SCENE_ENTITY_COMP` in `scene_source.h`) with its ID, the copy it belongs to, and what its file says that isn't a value: fields that count as different although they are the same, and text that isn't understood. A snapshot for undo must keep it, or a restored entity becomes a new one that was added. `scene_file_write` of a part doesn't have it. The revert functions of `scene_inherit.h` need to be undone too.
 - **Watch out:** Restoring a destroyed entity must preserve its original persistent scene ID and child subtree (using serialized snapshot bytes inside the command buffer) so subsequent redo/undo steps remain valid.
 - **Done when:** Multi-step edit/reparent/spawn/delete sequences undo and redo cleanly back to byte-identical `.y_scene` output with zero leaks.
 
 ## Decisions
 
+- **Changes to another scene are `[entity]` sections with the way to the entity as ID** (owner, 2026-12-25), such as `e5/2`: the same form as everything else in the file, one place per entity in a diff, and it works over several levels. By ID and not by name, so that renaming an entity doesn't lose the changes.
+- **A changed value stays until it is reverted** (owner, 2026-12-25), also when the other scene gets the same value later.
 - **The sky is an asset of its own** (owner, 2026-12-25): one text file names its six pictures, and scenes refer to it by ID, instead of listing six pictures in every scene.
 - **Quaternions turn as in glTF, OpenXR and Godot** (owner, 2026-12-25): counterclockwise when the axis points at the viewer, and `Quaternion_multiply(a, b)` turns by `b` first. Decided before scene files have rotations in them.
 - **Archetype ECS with bitset/sparse transient tags** (owner, 2026-12-25): chunked SoA archetypes for RTS/sim throughput + `COMP_FLAG_SPARSE_TAG` so high-churn tags (`Selected`, `Dirty`, `Stunned`) never trigger table moves; Godot/Unity-style hierarchy and Editor presets sit on top.
-- **Everything is a scene, as in Godot** (owner, 2026-12-25): a scene is an entity with everything below it, and a `SCENE_TREE` owns the `YWORLD` that runs. Scenes and prefabs are one kind of file, `.y_scene`, with inherited scenes instead of prefabs. The details are settled in step 5.
+- **Everything is a scene, as in Godot** (owner, 2026-12-25): a scene is an entity with everything below it, and a `SCENE_TREE` owns the `YWORLD` that runs. Scenes and prefabs are one kind of file, `.y_scene`, with inherited scenes instead of prefabs.
 - **Zero-global instantiable `YWORLD`** (owner, 2026-12-25): backed by `ALLOCATOR`/`YHEAP`/`LEVEL_MEMORY_MANIFEST` for multi-world sims, headless robotics/servers, editor previews, and O(1) unload.
 - **Three forms of structural edits** (owner, 2026-12-25): one easy function that waits by itself in a query, and two explicit ones, `_now` and `yworld_cmd_*`.
 - **Component types registered in each world** (owner, 2026-12-25), not in a registry that worlds share.

@@ -1,0 +1,19 @@
+# shader config file
+version=1.0
+name=shader.builtin.ambient_occlusion_smooth
+renderpass=renderpass.builtin.ambient_occlusion_smooth
+stages=vertex,fragment
+vulkan_stagefiles=shaders/ambient_occlusion_smooth.wgsl,shaders/ambient_occlusion_smooth.wgsl
+webgpu_stagefiles=shaders/ambient_occlusion_smooth.wgsl,shaders/ambient_occlusion_smooth.wgsl
+depth_test=0
+depth_write=0
+cull_mode=none
+
+# Attributes: type,name
+attribute=vec2,in_position
+attribute=vec2,in_texcoord
+
+# Uniforms: type,scope,name
+# NOTE: For scope: 0=global, 1=instance, 2=local
+uniform=vec4,0,settings
+uniform=samp,1,source_texture

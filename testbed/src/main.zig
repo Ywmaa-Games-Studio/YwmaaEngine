@@ -28,6 +28,7 @@ extern fn engine_shadows_set(enabled: bool) void;
 extern fn engine_shadow_lag_set(enabled: bool) void;
 extern fn engine_xr_foveation_set(strength: u32) void;
 extern fn engine_antialiasing_set(mode: u32) void;
+extern fn engine_ambient_occlusion_set(enabled: bool) void;
 extern fn engine_sky_set(enabled: bool) void;
 extern fn engine_pictures_set(folder: [*:0]const u8) void;
 extern fn engine_ui_set(names: [*:0]const u8) void;
@@ -113,6 +114,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("fxaa")) {
         engine_antialiasing_set(1);
+    }
+    if (android_extra_bool("ao")) {
+        engine_ambient_occlusion_set(true);
     }
     if (android_extra_u32("benchmark")) |frames| {
         engine_benchmark_frames_set(frames);
@@ -298,6 +302,8 @@ pub fn main(init: std.process.Init) !void {
             engine_xr_foveation_set(strength);
         } else if (std.mem.eql(u8, arg, "--fxaa")) {
             engine_antialiasing_set(1);
+        } else if (std.mem.eql(u8, arg, "--ao")) {
+            engine_ambient_occlusion_set(true);
         } else if (std.mem.eql(u8, arg, "--no-sky")) {
             engine_sky_set(false);
         } else if (std.mem.eql(u8, arg, "--no-texture-compression")) {

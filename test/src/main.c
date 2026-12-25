@@ -41,6 +41,7 @@
 #include "renderer/renderer_boundary_tests.h"
 #include "renderer/render_scene_tests.h"
 #include "renderer/gpu_driven_tests.h"
+#include "renderer/ambient_occlusion_tests.h"
 #include "renderer/light_grid_tests.h"
 #include "renderer/debug_lines_tests.h"
 #include "renderer/shader_preprocessor_tests.h"
@@ -109,6 +110,7 @@ int main() {
     gpu_driven_register_tests();
     light_grid_register_tests();
     debug_lines_register_tests();
+    ambient_occlusion_register_tests();
     shader_preprocessor_register_tests();
     image_mips_register_tests();
     texture_compress_register_tests();

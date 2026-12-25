@@ -191,6 +191,10 @@ static b8 graphics_picture_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SE
         changed = true;
     }
     gui_tooltip(text_get("picture.fxaa_help"));
+    if (gui_checkbox_key(TEXT_KEY("picture.occlusion"), &gfx->ambient_occlusion_enabled)) {
+        changed = true;
+    }
+    gui_tooltip(text_get("picture.occlusion_help"));
 
     if (gui_checkbox_key(TEXT_KEY("picture.bloom"), &gfx->bloom_enabled)) {
         changed = true;

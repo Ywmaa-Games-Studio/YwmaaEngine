@@ -159,6 +159,8 @@ YAPI void engine_shadow_lag_set(b8 enabled);
 YAPI void engine_xr_foveation_set(u32 strength);
 /** @brief Starts with smoothed edges, see RENDERER_GRAPHICS_SETTINGS.antialiasing (used by --fxaa). */
 YAPI void engine_antialiasing_set(u32 mode);
+/** @brief Starts with darkened corners and gaps, see RENDERER_GRAPHICS_SETTINGS.ambient_occlusion_enabled (used by --ao). */
+YAPI void engine_ambient_occlusion_set(b8 enabled);
 /** @brief Starts with the sky drawn or not (used by --no-sky, to check that the picture tests notice). */
 YAPI void engine_sky_set(b8 enabled);
 /**

@@ -430,6 +430,8 @@ YAPI TEXTURE* renderer_depth_attachment_get(u8 index);
  * window's have none of, and by generation, which they count up for every depth attachment they create.
  */
 void renderer_depth_texture_copy(TEXTURE* copy, const TEXTURE* depth, u32 id);
+/** @brief Before creating a texture that is drawn per eye: gives it a layer for each eye in XR, and none otherwise. */
+void renderer_eye_layers_set(TEXTURE* texture);
 
 /**
  * @brief Gets what the world is seen from in the picture that is being drawn, which in a headset is both eyes.
@@ -694,6 +696,7 @@ typedef struct RENDERER_GRAPHICS_SETTINGS {
     b8 bindless_mdi_enabled;
     u32 xr_foveation;  // less detail at the edge of view in VR, where lenses blur anyway: 0 = off, 1 = low, 2 = medium, 3 = high
     u32 antialiasing;  // smooths edges: 0 = off, 1 = FXAA
+    b8 ambient_occlusion_enabled;  // darkens corners and gaps, which light from all around reaches less
     f32 ibl_intensity;
     u32 tonemap_mode;       // 0 = ACES Filmic, 1 = Reinhard, 2 = Off (Passthrough)
     u32 cube_stress_count;  // 0 = off, up to 1,000,000 instanced cubes

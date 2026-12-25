@@ -1,4 +1,6 @@
 #include "renderer_frontend.h"
+
+#include "renderer/ambient_occlusion.h"
 #include "renderer/skinning.h"
 #include "renderer/debug_lines.h"
 #include "renderer/render_graph.h"
@@ -86,6 +88,7 @@ typedef struct RENDERER_SYSTEM_STATE {
     u16 tonemap_options_location;
     u16 tonemap_texture_location;
     u16 tonemap_bloom_texture_location;
+    u16 tonemap_occlusion_texture_location;
     u32 tonemap_instance_ids[RENDERER_MAX_HDR_TARGETS];
     RENDER_BUFFER tonemap_vertex_buffer;
     u32 tonemap_target_widths[RENDERER_MAX_HDR_TARGETS];
@@ -118,6 +121,8 @@ typedef struct RENDERER_SYSTEM_STATE {
     u32 bloom_blur_instance_ids[RENDERER_MAX_HDR_TARGETS];
     b8 bloom_initialized;
     b8 bloom_failed;
+    AMBIENT_OCCLUSION ambient_occlusion;
+    b8 ambient_occlusion_drawn;  // in this frame
     //END Quarter-resolution HDR Bloom pass state.
     //END HDR offscreen color targets & ACES tone-mapping pass.
     // Per-pass state cache (reset on renderpass begin/end).
@@ -195,6 +200,8 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->tonemap_options_location = INVALID_ID_U16;
     state_ptr->tonemap_texture_location = INVALID_ID_U16;
     state_ptr->tonemap_bloom_texture_location = INVALID_ID_U16;
+    state_ptr->tonemap_occlusion_texture_location = INVALID_ID_U16;
+    yzero_memory(&state_ptr->ambient_occlusion, sizeof(state_ptr->ambient_occlusion));
     for (u32 i = 0; i < RENDERER_MAX_HDR_TARGETS; ++i) {
         state_ptr->tonemap_instance_ids[i] = INVALID_ID;
         state_ptr->tonemap_target_widths[i] = 0;
@@ -332,6 +339,7 @@ void renderer_system_shutdown(void* state) {
             }
             //START Destroy HDR offscreen color targets, Bloom, & tone-mapping resources.
             // Note: shader_system_shutdown() runs before renderer_system_shutdown() and releases shader instances.
+            ambient_occlusion_destroy(&typed_state->ambient_occlusion);
             if (typed_state->bloom_initialized) {
                 for (u32 i = 0; i < typed_state->tonemap_target_count; ++i) {
                     if (typed_state->bloom_target_created[i]) {
@@ -465,6 +473,7 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     settings.bindless_mdi_enabled = true;
     settings.xr_foveation = 0;
     settings.antialiasing = 0;
+    settings.ambient_occlusion_enabled = false;
     settings.ibl_intensity = 0.45f;
     settings.tonemap_mode = 0;
     settings.cube_stress_count = 0;
@@ -640,7 +649,7 @@ static void renderer_post_timing_end(RENDERER_SYSTEM_STATE* state_ptr) {
     }
 }
 
-// The world's depth buffer is only needed after its pass to build the Hi-Z pyramid, and for UI panels and lines in the world.
+// The world's depth buffer is only needed after its pass for ambient occlusion, the Hi-Z pyramid, and for UI panels and lines in the world.
 static void renderer_view_depth_store_set(const RENDER_VIEW* view, u8 attachment_index, b8 store) {
     for (u32 p = 0; p < view->renderpass_count; ++p) {
         if (attachment_index >= view->passes[p].render_target_count) {
@@ -689,7 +698,7 @@ static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_i
 
     if (exec->view_packet->view->type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
-        b8 store_depth = (gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled) ||
+        b8 store_depth = (gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled) || gfx.ambient_occlusion_enabled ||
                          debug_lines_need_depth() || render_view_ui_panels_visible(&exec->view_packet->eyes);
         renderer_view_depth_store_set(exec->view_packet->view, exec->attachment_index, store_depth);
         if (exec->first_packet) {
@@ -747,8 +756,8 @@ static u8 renderer_eye_layer_count(RENDERER_SYSTEM_STATE* state_ptr) {
     return state_ptr->plugin.xr_eye_size_get && state_ptr->plugin.xr_eye_size_get(&state_ptr->plugin, &width, &height) ? RENDER_MAX_EYES : 1;
 }
 
-static void renderer_eye_layers_set(RENDERER_SYSTEM_STATE* state_ptr, TEXTURE* texture) {
-    u8 count = renderer_eye_layer_count(state_ptr);
+void renderer_eye_layers_set(TEXTURE* texture) {
+    u8 count = renderer_eye_layer_count((RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER));
     texture->type = count > 1 ? TEXTURE_TYPE_2D_ARRAY : TEXTURE_TYPE_2D;
     texture->layer_count = count > 1 ? count : 0;
 }
@@ -766,7 +775,7 @@ static void renderer_bloom_create_tex_pair(RENDERER_SYSTEM_STATE* state_ptr, u8 
     yzero_memory(tb, sizeof(TEXTURE));
 
     ta->id = 0x7D000000u + (u32)idx * 2u;
-    renderer_eye_layers_set(state_ptr, ta);
+    renderer_eye_layers_set(ta);
     ta->width = bw;
     ta->height = bh;
     ta->channel_count = 4;
@@ -776,7 +785,7 @@ static void renderer_bloom_create_tex_pair(RENDERER_SYSTEM_STATE* state_ptr, u8 
     renderer_texture_create_writeable(ta);
 
     tb->id = 0x7D000000u + (u32)idx * 2u + 1u;
-    renderer_eye_layers_set(state_ptr, tb);
+    renderer_eye_layers_set(tb);
     tb->width = bw;
     tb->height = bh;
     tb->channel_count = 4;
@@ -1007,6 +1016,29 @@ static b8 renderer_bloom_pass_execute(const RENDER_GRAPH* graph, u32 pass_index,
     return true;
 }
 
+typedef struct RENDERER_OCCLUSION_GRAPH_EXEC_DATA {
+    RENDERER_SYSTEM_STATE* state_ptr;
+    u8 attachment_index;
+    E_AMBIENT_OCCLUSION_PASS pass;
+} RENDERER_OCCLUSION_GRAPH_EXEC_DATA;
+
+static b8 renderer_occlusion_pass_execute(const RENDER_GRAPH* graph, u32 pass_index, void* user_data) {
+    (void)graph;
+    (void)pass_index;
+    RENDERER_OCCLUSION_GRAPH_EXEC_DATA* exec = (RENDERER_OCCLUSION_GRAPH_EXEC_DATA*)user_data;
+    RENDERER_SYSTEM_STATE* state_ptr = exec->state_ptr;
+    if (!state_ptr->post_timing_open) {
+        renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_POST);
+        state_ptr->post_timing_open = true;
+    }
+    b8 is_foveated = state_ptr->capabilities.supports_xr_foveation && state_ptr->graphics_settings.xr_foveation > 0;
+    if (!ambient_occlusion_pass_draw(&state_ptr->ambient_occlusion, exec->pass, exec->attachment_index, &state_ptr->world_eyes, is_foveated, &state_ptr->tonemap_vertex_buffer)) {
+        PRINT_ERROR("Failed to draw ambient occlusion (pass %u).", exec->pass);
+        return false;
+    }
+    return true;
+}
+
 static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
     if (state_ptr->tonemap_initialized) {
         return true;
@@ -1096,13 +1128,16 @@ static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) 
     state_ptr->tonemap_texture_location = shader_system_uniform_index(state_ptr->tonemap_shader, "hdr_texture");
     state_ptr->tonemap_bloom_texture_location = shader_system_uniform_index(state_ptr->tonemap_shader, "bloom_texture");
 
+    state_ptr->tonemap_occlusion_texture_location = shader_system_uniform_index(state_ptr->tonemap_shader, "occlusion_texture");
+
     // Initialize the Bloom pipeline so tonemap instances can bind bloom_b directly.
     b8 bloom_ok = renderer_bloom_ensure_initialized(state_ptr);
 
     for (u8 i = 0; i < target_count; ++i) {
-        TEXTURE_MAP* maps[2] = {
+        TEXTURE_MAP* maps[3] = {
             &state_ptr->hdr_color_maps[i],
-            bloom_ok ? &state_ptr->bloom_b_maps[i] : &state_ptr->hdr_color_maps[i]
+            bloom_ok ? &state_ptr->bloom_b_maps[i] : &state_ptr->hdr_color_maps[i],
+            &state_ptr->hdr_color_maps[i],
         };
         if (!renderer_shader_instance_resources_acquire(state_ptr->tonemap_shader, maps, &state_ptr->tonemap_instance_ids[i])) {
             PRINT_ERROR("renderer_tonemap_ensure_initialized: failed to acquire shader instance %u.", i);
@@ -1178,7 +1213,8 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
         f32 bloom_amount = use_bloom ? state_ptr->graphics_settings.bloom_intensity : 0.0f;
         Vector4 params = {{{state_ptr->graphics_settings.tonemap_exposure, state_ptr->graphics_settings.tonemap_gamma, (f32)state_ptr->graphics_settings.tonemap_mode, bloom_amount}}};
         shader_system_uniform_set_by_index(state_ptr->tonemap_params_location, &params);
-        Vector4 options = {{{(f32)state_ptr->graphics_settings.antialiasing, 0.0f, 0.0f, 0.0f}}};
+        b8 use_occlusion = state_ptr->ambient_occlusion_drawn;
+        Vector4 options = {{{(f32)state_ptr->graphics_settings.antialiasing, use_occlusion ? 1.0f : 0.0f, 0.0f, 0.0f}}};
         shader_system_uniform_set_by_index(state_ptr->tonemap_options_location, &options);
         shader_system_apply_global();
 
@@ -1187,6 +1223,10 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
         shader_system_uniform_set_by_index(
             state_ptr->tonemap_bloom_texture_location,
             use_bloom ? &state_ptr->bloom_b_maps[idx] : &state_ptr->hdr_color_maps[idx]);
+        // The shader doesn't read it when off, but something has to be there.
+        shader_system_uniform_set_by_index(
+            state_ptr->tonemap_occlusion_texture_location,
+            use_occlusion ? &state_ptr->ambient_occlusion.stages[AMBIENT_OCCLUSION_PASS_SMOOTH].maps[idx] : &state_ptr->hdr_color_maps[idx]);
         shader_system_apply_instance(true);
 
         renderer_renderbuffer_draw(&state_ptr->tonemap_vertex_buffer, 0, 3, false);
@@ -1213,6 +1253,19 @@ static b8 renderer_bloom_passes_add(RENDER_GRAPH* graph, RENDERER_BLOOM_GRAPH_EX
     render_graph_pass_write(graph, extract, bright, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
     render_graph_pass_read(graph, blur, bright, RHI_RESOURCE_STATE_SHADER_READ);
     render_graph_pass_write(graph, blur, blurred, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+    return true;
+}
+
+static b8 renderer_occlusion_passes_add(RENDER_GRAPH* graph, RENDERER_OCCLUSION_GRAPH_EXEC_DATA* exec, RG_RESOURCE_HANDLE depth, const RG_RESOURCE_HANDLE* results) {
+    u32 calculate = render_graph_add_pass(graph, "ambient_occlusion", renderer_occlusion_pass_execute, &exec[0], false);
+    u32 smooth = render_graph_add_pass(graph, "ambient_occlusion_smooth", renderer_occlusion_pass_execute, &exec[1], false);
+    if (calculate == INVALID_ID || smooth == INVALID_ID) {
+        return false;
+    }
+    render_graph_pass_read(graph, calculate, depth, RHI_RESOURCE_STATE_SHADER_READ);
+    render_graph_pass_write(graph, calculate, results[0], RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+    render_graph_pass_read(graph, smooth, results[0], RHI_RESOURCE_STATE_SHADER_READ);
+    render_graph_pass_write(graph, smooth, results[1], RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
     return true;
 }
 
@@ -1278,6 +1331,10 @@ static b8 renderer_execute_views_via_graph(
         {.state_ptr = state_ptr, .attachment_index = attachment_index, .subpass = 0},
         {.state_ptr = state_ptr, .attachment_index = attachment_index, .subpass = 1},
     };
+    RENDERER_OCCLUSION_GRAPH_EXEC_DATA occlusion_exec[AMBIENT_OCCLUSION_PASS_COUNT] = {
+        {.state_ptr = state_ptr, .attachment_index = attachment_index, .pass = AMBIENT_OCCLUSION_PASS_CALCULATE},
+        {.state_ptr = state_ptr, .attachment_index = attachment_index, .pass = AMBIENT_OCCLUSION_PASS_SMOOTH},
+    };
     u32 clamped_count = YMIN(view_count, RENDER_GRAPH_MAX_PASSES);
     const RENDER_VIEW_PACKET* world = world_packet_find(packet);
     state_ptr->has_world_matrices = world != 0;
@@ -1302,6 +1359,8 @@ static b8 renderer_execute_views_via_graph(
     RG_RESOURCE_HANDLE bloom_a_res = {RG_HANDLE_INVALID_ID};
     RG_RESOURCE_HANDLE bloom_b_res = {RG_HANDLE_INVALID_ID};
     b8 bloom_active = false;
+    RG_RESOURCE_HANDLE occlusion_res[AMBIENT_OCCLUSION_PASS_COUNT] = {{RG_HANDLE_INVALID_ID}, {RG_HANDLE_INVALID_ID}};
+    state_ptr->ambient_occlusion_drawn = false;
     b8 tonemap_pending = false;
     if (hdr_active && renderer_tonemap_ensure_initialized(state_ptr)) {
         TEXTURE* hdr_color = renderer_hdr_attachment_get(attachment_index);
@@ -1329,6 +1388,19 @@ static b8 renderer_execute_views_via_graph(
                     RHI_RESOURCE_STATE_UNDEFINED);
                 bloom_active = true;
             }
+            if (world && state_ptr->graphics_settings.ambient_occlusion_enabled &&
+                ambient_occlusion_prepare(&state_ptr->ambient_occlusion, state_ptr->tonemap_target_count, attachment_index, hdr_color->width, hdr_color->height)) {
+                const char* names[AMBIENT_OCCLUSION_PASS_COUNT] = {"ambient_occlusion", "ambient_occlusion_smooth"};
+                for (u32 s = 0; s < AMBIENT_OCCLUSION_PASS_COUNT; ++s) {
+                    occlusion_res[s] = render_graph_import_texture(
+                        graph,
+                        names[s],
+                        &state_ptr->ambient_occlusion.stages[s].textures[attachment_index],
+                        RHI_RESOURCE_STATE_UNDEFINED,
+                        RHI_RESOURCE_STATE_UNDEFINED);
+                }
+                state_ptr->ambient_occlusion_drawn = true;
+            }
             scene_color_res = hdr_res;
             tonemap_pending = true;
         }
@@ -1354,6 +1426,9 @@ static b8 renderer_execute_views_via_graph(
         // Insert Bloom and ACES tone-mapping passes after scene passes and before SDR UI.
         RENDERER_TONEMAP_GRAPH_EXEC_DATA* tonemap = 0;
         if (tonemap_pending && type == RENDERER_VIEW_KNOWN_TYPE_UI) {
+            if (state_ptr->ambient_occlusion_drawn && !renderer_occlusion_passes_add(graph, occlusion_exec, depth_res, occlusion_res)) {
+                return false;
+            }
             if (bloom_active) {
                 if (!renderer_bloom_passes_add(graph, bloom_exec, hdr_res, bloom_a_res, bloom_b_res)) {
                     return false;
@@ -1400,6 +1475,9 @@ static b8 renderer_execute_views_via_graph(
                     if (bloom_active) {
                         render_graph_pass_read(graph, pass_idx, bloom_b_res, RHI_RESOURCE_STATE_SHADER_READ);
                     }
+                    if (state_ptr->ambient_occlusion_drawn) {
+                        render_graph_pass_read(graph, pass_idx, occlusion_res[AMBIENT_OCCLUSION_PASS_SMOOTH], RHI_RESOURCE_STATE_SHADER_READ);
+                    }
                     render_graph_pass_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
                 } else {
                     render_graph_pass_read_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
@@ -1416,6 +1494,9 @@ static b8 renderer_execute_views_via_graph(
     }
 
     if (tonemap_pending) {
+        if (state_ptr->ambient_occlusion_drawn && !renderer_occlusion_passes_add(graph, occlusion_exec, depth_res, occlusion_res)) {
+            return false;
+        }
         if (bloom_active) {
             if (!renderer_bloom_passes_add(graph, bloom_exec, hdr_res, bloom_a_res, bloom_b_res)) {
                 return false;
@@ -1428,6 +1509,9 @@ static b8 renderer_execute_views_via_graph(
         render_graph_pass_read(graph, tm_pass, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
         if (bloom_active) {
             render_graph_pass_read(graph, tm_pass, bloom_b_res, RHI_RESOURCE_STATE_SHADER_READ);
+        }
+        if (state_ptr->ambient_occlusion_drawn) {
+            render_graph_pass_read(graph, tm_pass, occlusion_res[AMBIENT_OCCLUSION_PASS_SMOOTH], RHI_RESOURCE_STATE_SHADER_READ);
         }
         render_graph_pass_write(graph, tm_pass, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
     }
@@ -1678,7 +1762,7 @@ void renderer_frame_stats_log(void) {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
     PRINT_INFO(
-        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u aa=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f) textures(count=%u compressed=%u mib=%.1f load_s=%.2f)",
+        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u aa=%u ao=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f) textures(count=%u compressed=%u mib=%.1f load_s=%.2f)",
         api_name,
         gpu_name,
         gpu_type,
@@ -1688,6 +1772,7 @@ void renderer_frame_stats_log(void) {
         (u32)renderer_graphics_settings_multi_draw(&state_ptr->graphics_settings, &state_ptr->capabilities),
         state_ptr->capabilities.supports_xr_foveation ? state_ptr->graphics_settings.xr_foveation : 0u,
         state_ptr->graphics_settings.antialiasing,
+        (u32)state_ptr->ambient_occlusion_drawn,
         state_ptr->graphics_settings.cube_stress_count,
         state_ptr->scene_analysis.mesh_count,
         state_ptr->scene_analysis.geometry_count,
@@ -2450,7 +2535,7 @@ TEXTURE* renderer_hdr_attachment_get(u8 index) {
         }
         yzero_memory(tex, sizeof(TEXTURE));
         tex->id = 0x7E000000u + index;
-        renderer_eye_layers_set(state_ptr, tex);
+        renderer_eye_layers_set(tex);
         tex->width = target_w;
         tex->height = target_h;
         tex->channel_count = 4;

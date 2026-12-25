@@ -108,6 +108,7 @@ static b8 pending_shadow_lag_enabled = true;
 static b8 has_xr_foveation_override = false;
 static u32 pending_xr_foveation = 0;
 static u32 pending_antialiasing = 0;
+static b8 pending_ambient_occlusion_enabled = false;
 static b8 pending_sky_enabled = true;
 static char pictures_folder[256] = {0};
 static b8 has_bindless_mdi_override = false;
@@ -207,7 +208,7 @@ b8 engine_post_boot(void) {
         return false;
     }
 
-    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override || !pending_shadows_enabled || !pending_shadow_lag_enabled || !pending_sky_enabled || has_xr_foveation_override || pending_antialiasing > 0) {
+    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override || !pending_shadows_enabled || !pending_shadow_lag_enabled || !pending_sky_enabled || has_xr_foveation_override || pending_antialiasing > 0 || pending_ambient_occlusion_enabled) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         if (has_culling_override) {
             gfx.culling_auto = false;
@@ -223,6 +224,7 @@ b8 engine_post_boot(void) {
         gfx.shadows_enabled = gfx.shadows_enabled && pending_shadows_enabled;
         gfx.shadow_lag_enabled = gfx.shadow_lag_enabled && pending_shadow_lag_enabled;
         gfx.sky_enabled = gfx.sky_enabled && pending_sky_enabled;
+        gfx.ambient_occlusion_enabled = gfx.ambient_occlusion_enabled || pending_ambient_occlusion_enabled;
         if (has_xr_foveation_override) {
             gfx.xr_foveation = pending_xr_foveation;
         }
@@ -897,6 +899,15 @@ void engine_antialiasing_set(u32 mode) {
     if (engine_state) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         gfx.antialiasing = mode;
+        renderer_graphics_settings_set(&gfx);
+    }
+}
+
+void engine_ambient_occlusion_set(b8 enabled) {
+    pending_ambient_occlusion_enabled = enabled;
+    if (engine_state) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        gfx.ambient_occlusion_enabled = enabled;
         renderer_graphics_settings_set(&gfx);
     }
 }

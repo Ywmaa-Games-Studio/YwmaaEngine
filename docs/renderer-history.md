@@ -803,11 +803,11 @@ Sponza with its 3 lights, and with `--lights=13` and `253` added (range 8), fram
 | PC, WebGPU | 2.07, 2.11 | 2.06, 2.05 | 2.13, 2.15 | 2.62, 2.58 |
 | Phone, Vulkan | 22.8, 22.9, 23.0 | 23.0, 22.9, 22.5 | 24.0, 23.8 | 34.5, 34.4 |
 | Phone, WebGPU (1 run) | | 23.0 | | 37.9 |
+| Quest 3S, Vulkan | | 19.8, 19.8 | | 31.4, 31.4 |
 
 - **On the PC,** 256 lights take 0.17 ms more of the GPU (world 0.59 instead of 0.42 ms). The rest is the CPU, which moves the lights and fills the grid.
 - **On the phone,** cells that follow the lights' round shape save 0.6 ms with 256 lights compared to boxes. Reading only a light's position before leaving it out helps too.
 - **Sponza's 3 lights alone take 5.4 ms on the phone.** They have no range and reach through the whole building.
-- **Not measured on the Quest,** which was locked.
 
 ### The sky's baked light is kept
 
@@ -915,3 +915,21 @@ Sponza, Vulkan, 1,800 frames, in ms. "Bloom and tonemapping" on the GPU includes
 
 - **Why it is slow on the phone:** the view is full of cloth close by, whose weave counts as edges: 40% of the pixels. Finding edges takes 1.5 ms, and following them the rest. At this pixel size the phone hardly needs it.
 - **First try:** comparing all of the color with one read per neighbor cost 23 ms on the phone and 0.24 ms on the PC, with the same picture. Now it compares only green, reads four pixels at once (`textureGather`), and follows edges with one read per step.
+
+### Ambient occlusion
+
+`RENDERER_GRAPHICS_SETTINGS.ambient_occlusion_enabled`, in the graphics settings, `--ao`, and off by default. It darkens corners and gaps, which light from all around reaches less (`ambient_occlusion.c`). Two passes at half size: the first one searches the world's depth buffer in 2 directions with 4 steps to each side, up to 0.75 units away (GTAO), the second one averages 4×4 pixels, but not across edges. Tonemapping multiplies the picture by the result, before it adds the bloom. In VR both eyes are drawn at once.
+
+- **When off,** no images are created, the world's depth isn't stored, and the pictures and times are as before.
+- **It darkens all light,** also the sun's and that of glowing surfaces, not only light from all around as it should. The world shader adds these up in one pass, so tonemapping can't tell them apart.
+- **Half size shows** as a darker or lighter edge of at most a pixel around some objects.
+- **With foveation in VR,** the edge of the view has blocks of pixels with the same depth. They looked like steps that darkened each other, so surfaces there became much too dark. Now the shader finds the size of the blocks and measures from the middle of one to the middle of another, only while foveation is on. With high foveation, a frame of Sponza takes 17.9 ms on the Quest, 17.6 before the fix and 13.9 without ambient occlusion (one run each).
+
+Sponza, frame p50 in ms, 1,800 frames on the PC (RTX 3070 Laptop) and 1,200 on the phone (Mali-G610). "Post" is the GPU time of ambient occlusion, bloom and tonemapping:
+
+| | Before | Off | On | Post, off | Post, on |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PC, Vulkan | 1.71, 1.67 | 1.67, 1.69 | 1.79, 1.82 | 0.05 | 0.15 |
+| PC, WebGPU | | 2.07, 2.13 | 2.04, 2.03 | 0.05 | 0.14 |
+| Phone, Vulkan | 22.4, 22.9, 23.0, 22.8 | 23.0, 22.8, 22.8, 22.9 | 27.7, 27.9, 27.9, 27.9 | 1.9 | 6.7 |
+| Quest 3S, Vulkan (both eyes) | | 20.0, 19.9 | 24.1, 23.9 | 2.1 | 5.5 |

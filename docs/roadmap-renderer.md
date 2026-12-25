@@ -20,7 +20,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
   └── WebGPU: web and compatibility (wgpu-native on desktop and Android)
 ```
 
-**A frame:** posing skinned meshes (compute, once also in VR) → object upload and culling → shadows (4 cascades, each only if the sun turned, an object in it changed, or the camera left the area it covers; distant ones may be up to 3 frames late) → skybox + world (one HDR pass) → bloom (quarter size) → tonemapping + UI (one pass) → picking, if the pointer moved. In VR all of this runs once for both eyes: images have a layer per eye, and Vulkan multiview draws into both (`view_index` in the shaders, `MULTIVIEW` variants). An object is drawn if one of the eyes can see it.
+**A frame:** posing skinned meshes (compute, once also in VR) → object upload and culling → shadows (4 cascades, each only if the sun turned, an object in it changed, or the camera left the area it covers; distant ones may be up to 3 frames late) → skybox + world (one HDR pass) → ambient occlusion (half size, if on) → bloom (quarter size) → tonemapping + UI (one pass) → picking, if the pointer moved. In VR all of this runs once for both eyes: images have a layer per eye, and Vulkan multiview draws into both (`view_index` in the shaders, `MULTIVIEW` variants). An object is drawn if one of the eyes can see it.
 
 ## Constraints
 
@@ -39,6 +39,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
 | --- | --- |
 | `engine/src/renderer/renderer_frontend.c` | Frame, render graph setup, bloom, tonemapping, culling choice, VR eyes |
 | `engine/src/renderer/render_graph.c` | Pass order, barriers, transient images |
+| `engine/src/renderer/ambient_occlusion.c` | Ambient occlusion: its two passes and images |
 | `engine/src/renderer/render_scene.c`, `render_objects.c` | Scene handles, list of objects with revision numbers |
 | `engine/src/renderer/views/render_view_world.c` | World and shadow drawing, object uploads, GPU culling |
 | `engine/src/renderer/shadow_map.c` | Cascade sizes, matrices and culling planes, and which cascades are out of date (`SHADOW_CACHE`) |
@@ -100,6 +101,7 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - `--no-texture-compression` keeps the textures of materials uncompressed. On Android: `--es no_texture_compression 1`. `textures(...)` in the `[PERF]` line has their number, memory and loading time. Compressed ones are kept in `.ywmaa/cache/textures` beside the assets folder, which can be deleted.
 - `--fxaa` smooths edges. On Android: `--es fxaa 1`. `aa=` in the `[PERF]` line says whether it is on.
 - `--foveation=N` draws the edge of view in VR with less detail, from 0 (off) to 3 (high). On Android: `--es foveation N`. A picture from the Quest needs a long enough run (2,600 frames), because runs above 72 FPS end earlier.
+- `--ao` turns ambient occlusion on. On Android: `--es ao 1`. `ao=` in the `[PERF]` line says whether it was drawn.
 - `--characters=N` draws N animated foxes on a floor, and `--character-model=<name>` another model from `assets/models`. On Android: `--es characters N` and `--es character_model <name>`.
 - In VR, also take a picture of both eyes (`adb exec-out screencap -p`). A missing eye looks like a speedup.
 
@@ -135,10 +137,12 @@ FXAA is built and off by default ([history](renderer-history.md#anti-aliasing-fx
 - **Still to do:** 4x MSAA in VR for comparison with FXAA, which costs 3.4 ms per frame on the Quest: a 4x HDR image and depth buffer for the world pass, resolved at its end so that they never leave the tile memory. Edges flicker visibly on the Quest when the head moves, so VR needs it most.
 - **Decision needed:** FXAA or MSAA in VR, after looking at both in the headset. TAA is a separate, later step because it needs motion vectors.
 
-### 9. Ambient occlusion (GTAO)
-- **Scope:** half size, from the depth buffer, with a setting. It needs the depth to be stored, which costs memory bandwidth on phones.
-- **Files:** a new shader, `renderer_frontend.c`, `render_view_world.c`.
-- **Done when:** it works on both backends and its cost is measured on PC and phone.
+### 9. Better and faster ambient occlusion
+Ambient occlusion is built and off by default ([history](renderer-history.md#ambient-occlusion)). It costs 0.1 ms on a PC, 5 ms on the phone and 4 ms on the Quest, too much to turn it on there.
+- **Darken only the light from all around,** not the sun and glowing surfaces. The world shader then needs the result, so the depth has to be drawn before the world. That costs extra, so only do it while ambient occlusion is on.
+- **Quality levels,** with a cheap one for phones and headsets: fewer searches (2 instead of 4 steps), 8-bit images instead of `RGBA16F`, and a smaller copy of the depth for the steps furthest away.
+- **Settings** for radius and strength.
+- **Done when:** sunlit places keep their brightness, and the cheap level takes at most 2 ms on the phone and the Quest.
 
 ### 10. Simpler meshes for distant objects (LOD)
 - **Decision needed first:** write the mesh simplifier ourselves or bundle one.
@@ -171,7 +175,7 @@ Ideas without a place in the order above. **(G)** means Godot 4 has it. Most com
 
 The plan is one system of light probes that different sources can fill. The world shader only asks how much light arrives at a point, so games don't need to know which source is active. In this order:
 1. **Baked probes (G):** works on every device, also phones, Quest and the web. Needs a path tracer in compute shaders to bake them, with its own search tree over the triangles (BVH). Watch out for light leaking through thin walls.
-2. **SSIL (G):** small-scale detail from the screen, and it reacts to moving objects. Build it together with ambient occlusion (step 9), as both read depth and normals.
+2. **SSIL (G):** small-scale detail from the screen, and it reacts to moving objects. Build it together with ambient occlusion (step 9), as both read depth and normals (`ambient_occlusion.wgsl` works out normals from the depth).
 3. **Live probe updates on PC:** for scenes and lights that change. Trace the light through distance fields, which is the useful part of SDFGI **(G)**, or with ray tracing hardware.
 4. **Neural Irradiance Volume (NIV):** a small neural network (1–5 MB) that stores the baked light of a mostly static scene, from [this paper](https://arxiv.org/html/2602.12949v1). It can be trained with the path tracer from 1 and would suit the AI layer in the [engine roadmap](roadmap-engine.md#directions) as a first project.
    - **For:** about 10 times less error than probes with the same memory, no noise, lights moving objects, and can learn one or two changing values such as the time of day.

@@ -12,7 +12,7 @@ struct VertexOutput {
 struct global_uniform_object {
     // x = exposure, y = gamma (1.0 disables extra pow), z = mode (0=ACES, 1=Reinhard, 2=passthrough), w = bloom_intensity
     params: vec4f,
-    // x = anti-aliasing (0 = off, 1 = FXAA)
+    // x = anti-aliasing (0 = off, 1 = FXAA), y = 1 with ambient occlusion
     options: vec4f,
 };
 
@@ -28,6 +28,8 @@ alias picture = texture_2d<f32>;
 @group(1) @binding(1) var hdr_texture: picture;
 @group(1) @binding(2) var bloom_sampler: sampler;
 @group(1) @binding(3) var bloom_texture: picture;
+@group(1) @binding(4) var occlusion_sampler: sampler;
+@group(1) @binding(5) var occlusion_texture: picture;
 
 fn tonemap_aces(x: vec4f) -> vec4f {
     let a = 2.51;
@@ -69,19 +71,22 @@ const FXAA_RELATIVE_CONTRAST: f32 = 0.166;   // relatively weaker edges aren't v
 const FXAA_SUBPIXEL: f32 = 0.5;              // how much single pixels that stand out are softened, 0 to 1
 const FXAA_STEPS: i32 = 5;
 
+// How much light ambient occlusion leaves this pixel. It changes slowly, so the pixels around it get the same.
+var<private> occlusion: f32 = 1.0;
+
 #ifdef MULTIVIEW
 fn green4(at: vec2f, eye: u32) -> vec4f {
-    return textureGather(1, hdr_texture, hdr_sampler, at, eye);
+    return textureGather(1, hdr_texture, hdr_sampler, at, eye) * occlusion;
 }
 fn hdr_at(at: vec2f, eye: u32) -> vec3f {
-    return textureSampleLevel(hdr_texture, hdr_sampler, at, eye, 0.0).rgb;
+    return textureSampleLevel(hdr_texture, hdr_sampler, at, eye, 0.0).rgb * occlusion;
 }
 #else
 fn green4(at: vec2f, eye: u32) -> vec4f {
-    return textureGather(1, hdr_texture, hdr_sampler, at);
+    return textureGather(1, hdr_texture, hdr_sampler, at) * occlusion;
 }
 fn hdr_at(at: vec2f, eye: u32) -> vec3f {
-    return textureSampleLevel(hdr_texture, hdr_sampler, at, 0.0).rgb;
+    return textureSampleLevel(hdr_texture, hdr_sampler, at, 0.0).rgb * occlusion;
 }
 #endif
 
@@ -171,7 +176,14 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let hdr_color = textureSample(hdr_texture, hdr_sampler, in.texcoord);
     let bloom_color = textureSample(bloom_texture, bloom_sampler, in.texcoord);
 #endif
-    let hdr = clamp(hdr_color.rgb, vec3f(0.0), vec3f(65000.0));
+    if (global_ubo.options.y > 0.5) {
+#ifdef MULTIVIEW
+        occlusion = textureSampleLevel(occlusion_texture, occlusion_sampler, in.texcoord, eye, 0.0).r;
+#else
+        occlusion = textureSampleLevel(occlusion_texture, occlusion_sampler, in.texcoord, 0.0).r;
+#endif
+    }
+    let hdr = clamp(hdr_color.rgb, vec3f(0.0), vec3f(65000.0)) * occlusion;
     let glow = clamp(bloom_color.rgb, vec3f(0.0), vec3f(65000.0)) * global_ubo.params.w;
     var color = displayed(hdr + glow);
     if (global_ubo.options.x > 0.5) {

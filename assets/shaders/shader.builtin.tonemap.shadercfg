@@ -19,3 +19,4 @@ uniform=vec4,0,params
 uniform=vec4,0,options
 uniform=samp,1,hdr_texture
 uniform=samp,1,bloom_texture
+uniform=samp,1,occlusion_texture

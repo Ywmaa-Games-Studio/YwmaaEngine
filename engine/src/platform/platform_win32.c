@@ -52,8 +52,35 @@ typedef struct PLATFORM_STATE {
 } PLATFORM_STATE;
 
 static PLATFORM_STATE *state_ptr;
-static f32 display_scale = 1.0f;
-static E_PLATFORM_CURSOR cursor_shape = PLATFORM_CURSOR_ARROW;  // as last asked for
+
+#define WINDOW_CLASS L"YWMAA_window_class"
+#define WINDOW_STYLE (WS_OVERLAPPED | WS_SYSMENU | WS_CAPTION | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_THICKFRAME)
+#define WINDOW_STYLE_EX WS_EX_APPWINDOW
+// What windows look like until something is drawn into them.
+#define WINDOW_EMPTY_COLOR RGB(0x26, 0x28, 0x2C)
+#define FRAME_TIMER 1  // see platform_windows_frame_set
+
+typedef struct WIN32_WINDOW {
+    HWND handle;  // 0: closed
+    f32 scale;    // framebuffer pixels per UI unit
+    i32 min_width, min_height;  // in UI units, 0: any
+    E_PLATFORM_CURSOR cursor;   // as last asked for
+    b8 waits;        // shown by the next platform_pump_messages
+    b8 is_drawn;     // by the renderer from now on
+    b8 has_capture;  // it gets the mouse outside of it, too, because a button is held
+    u8 keys_held_before[256 / 8];  // since before it had the focus
+} WIN32_WINDOW;
+static WIN32_WINDOW windows[PLATFORM_WINDOWS_MAX] = {{.scale = 1.0f}};  // the main one is 0
+static u32 opening_window = INVALID_ID;  // Windows sends messages before it says which window it made
+static u32 focus_window = 0;             // the last one with the focus
+
+// A tab or the like that is dragged between the program's windows.
+static struct {
+    b8 is_active;
+    u32 from;      // the window it was pressed in
+    HWND picture;  // follows the pointer, 0: none
+    POINT offset;  // of the picture from the pointer
+} tab_drag;
 
 // Clock
 static f64 clock_frequency;
@@ -65,7 +92,7 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
 
 //START Display
 f32 platform_display_scale_get(void) {
-    return display_scale;
+    return windows[0].scale;
 }
 
 void platform_safe_area_get(f32* out_left, f32* out_top, f32* out_right, f32* out_bottom) {
@@ -94,7 +121,25 @@ static f32 window_scale_get(HWND window) {
     }
     return dpi ? (f32)dpi / 96.0f : 1.0f;
 }
+
+// How far a window's title bar and borders reach out of what is drawn into it: left and top are negative.
+static RECT window_frame_get(f32 scale) {
+    typedef BOOL(WINAPI * PFN_ADJUST)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    HMODULE user32 = GetModuleHandleA("user32.dll");
+    PFN_ADJUST adjust = user32 ? (PFN_ADJUST)(void*)GetProcAddress(user32, "AdjustWindowRectExForDpi") : 0;
+    RECT frame = {0, 0, 0, 0};
+    if (!adjust || !adjust(&frame, WINDOW_STYLE, FALSE, WINDOW_STYLE_EX, (UINT)(scale * 96.0f + 0.5f))) AdjustWindowRectEx(&frame, WINDOW_STYLE, FALSE, WINDOW_STYLE_EX);
+    return frame;
+}
 //END Display
+
+// The caller frees it. 0 if there is no memory or it isn't UTF-8.
+static wchar_t* wide_from_utf8(const char* text) {
+    const int units = MultiByteToWideChar(CP_UTF8, 0, text, -1, 0, 0);  // with the 0 at the end
+    wchar_t* wide = units > 0 ? malloc((size_t)units * sizeof(wchar_t)) : 0;
+    if (wide && !MultiByteToWideChar(CP_UTF8, 0, text, -1, wide, units)) wide[0] = 0;
+    return wide;
+}
 
 void clock_setup(void) {
     LARGE_INTEGER frequency;
@@ -103,13 +148,254 @@ void clock_setup(void) {
     QueryPerformanceCounter(&start_time);
 }
 
+static u32 window_find(HWND handle) {
+    for (u32 i = 0; handle && i < PLATFORM_WINDOWS_MAX; ++i) {
+        if (windows[i].handle == handle) return i;
+    }
+    return INVALID_ID;
+}
+
+static void window_size_send(u32 index) {
+    RECT client;
+    if (!GetClientRect(windows[index].handle, &client)) return;
+    platform_window_resized(index, (u32)(client.right - client.left), (u32)(client.bottom - client.top), windows[index].scale);
+    // A minimized one goes back to what it was.
+    if (!IsIconic(windows[index].handle)) platform_window_frame_changed(index, false, IsZoomed(windows[index].handle) != 0);
+}
+
+//START Drags between the program's windows
+static void tab_drag_end(b8 is_dropped) {
+    if (!tab_drag.is_active) return;
+    tab_drag.is_active = false;
+    if (tab_drag.picture) DestroyWindow(tab_drag.picture);
+    tab_drag.picture = 0;
+    platform_window_drag_ended(is_dropped);
+}
+
+// The window that is current loses the mouse or finger, without the user letting go.
+static void tab_drag_interrupted(u32 index) {
+    if (tab_drag.is_active && tab_drag.from == index && input_is_button_pressed(BUTTON_LEFT)) tab_drag_end(false);
+}
+
+// The pointer must not find the picture, but what is below it.
+static LRESULT CALLBACK drag_picture_message(HWND handle, UINT message, WPARAM w_param, LPARAM l_param) {
+    return message == WM_NCHITTEST ? HTTRANSPARENT : DefWindowProcW(handle, message, w_param, l_param);
+}
+
+static HWND drag_picture_open(const PLATFORM_DRAG_PICTURE* picture, POINT position) {
+    if (!picture || !picture->width || !picture->height || picture->width > 4096 || picture->height > 4096) return 0;
+    static b8 is_registered = false;
+    if (!is_registered) {
+        const WNDCLASSW wc = {.lpfnWndProc = drag_picture_message, .hInstance = state_ptr->handle.h_instance, .lpszClassName = L"YWMAA_drag_class"};
+        is_registered = RegisterClassW(&wc) != 0;
+        if (!is_registered) return 0;
+    }
+    const BITMAPINFO info = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = (LONG)picture->width, .biHeight = -(LONG)picture->height,
+                                           .biPlanes = 1, .biBitCount = 32, .biCompression = BI_RGB}};
+    void* memory = 0;
+    HBITMAP bitmap = CreateDIBSection(0, &info, DIB_RGB_COLORS, &memory, 0, 0);
+    if (!bitmap) return 0;
+    u32* pixels = memory;
+    for (u32 i = 0; i < picture->width * picture->height; ++i) {
+        const u8* from = picture->pixels + (size_t)i * 4;
+        pixels[i] = (u32)from[3] << 24 | (u32)from[0] << 16 | (u32)from[1] << 8 | from[2];
+    }
+    HWND window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"YWMAA_drag_class", L"", WS_POPUP,
+                                  position.x, position.y, (int)picture->width, (int)picture->height, 0, 0, state_ptr->handle.h_instance, 0);
+    HDC context = window ? CreateCompatibleDC(0) : 0;
+    if (context) {
+        HGDIOBJ before = SelectObject(context, bitmap);
+        SIZE size = {(LONG)picture->width, (LONG)picture->height};
+        POINT start = {0, 0};
+        BLENDFUNCTION blend = {.BlendOp = AC_SRC_OVER, .SourceConstantAlpha = 255, .AlphaFormat = AC_SRC_ALPHA};
+        UpdateLayeredWindow(window, 0, &position, &size, context, &start, 0, &blend, ULW_ALPHA);
+        SelectObject(context, before);
+        DeleteDC(context);
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+    }
+    DeleteObject(bitmap);  // the window has a copy
+    return window;
+}
+
+// The program's window there, INVALID_ID if it is none or only its title bar or border.
+static u32 window_inside_at(POINT point) {
+    const u32 index = window_find(WindowFromPoint(point));
+    RECT client;
+    if (index == INVALID_ID || !GetClientRect(windows[index].handle, &client)) return INVALID_ID;
+    MapWindowPoints(windows[index].handle, 0, (POINT*)&client, 2);
+    return PtInRect(&client, point) ? index : INVALID_ID;
+}
+
+// Follows the mouse of the window it was pressed in, which keeps it until it is let go. A finger or pen moves that one, too.
+static void tab_drag_update(void) {
+    if (!tab_drag.is_active || !platform_window_input_use(tab_drag.from)) return;
+    if (!input_is_button_pressed(BUTTON_LEFT)) {
+        input_state_set_current(0);
+        tab_drag_end(true);
+        return;
+    }
+    i32 x, y;
+    input_get_mouse_position(&x, &y);
+    input_state_set_current(0);
+    POINT desktop = {x, y};
+    ClientToScreen(windows[tab_drag.from].handle, &desktop);
+    if (tab_drag.picture) {
+        SetWindowPos(tab_drag.picture, HWND_TOPMOST, desktop.x + tab_drag.offset.x, desktop.y + tab_drag.offset.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    const u32 index = window_inside_at(desktop);
+    POINT inside = desktop;
+    if (index != INVALID_ID) ScreenToClient(windows[index].handle, &inside);
+    platform_window_drag_moved_at(index, (f32)inside.x, (f32)inside.y, desktop.x, desktop.y);
+}
+
+static b8 window_drag_begin(const PLATFORM_DRAG_PICTURE* picture) {
+    INPUT_STATE* before = input_state_get_current();
+    for (u32 i = 0; i < PLATFORM_WINDOWS_MAX && !tab_drag.is_active; ++i) {
+        if (!windows[i].handle || !platform_window_input_use(i) || !input_is_button_pressed(BUTTON_LEFT)) continue;
+        i32 x, y;
+        input_get_mouse_position(&x, &y);
+        POINT position = {x, y};
+        ClientToScreen(windows[i].handle, &position);
+        tab_drag.is_active = true;
+        tab_drag.from = i;
+        if (picture) {
+            tab_drag.offset = (POINT){picture->x, picture->y};
+            tab_drag.picture = drag_picture_open(picture, (POINT){position.x + picture->x, position.y + picture->y});
+        }
+    }
+    tab_drag_update();
+    input_state_set_current(before);
+    return tab_drag.is_active;
+}
+//END Drags between the program's windows
+
+//START Windows
+// Neither minimized nor maximized: then it has a size and a position of its own.
+static b8 window_is_normal(u32 index) {
+    return !IsIconic(windows[index].handle) && !IsZoomed(windows[index].handle);
+}
+
+// position: of what is drawn into it, 0: where it is. width and height in UI units, 0: as big as it is.
+static b8 window_place(u32 index, const POINT* position, i32 width, i32 height) {
+    const WIN32_WINDOW* window = &windows[index];
+    const RECT frame = window_frame_get(window->scale);
+    RECT now;
+    if (!GetWindowRect(window->handle, &now)) return false;
+    i32 full_width = now.right - now.left, full_height = now.bottom - now.top;
+    if (width && height) {
+        full_width = (i32)((f32)width * window->scale + 0.5f) + frame.right - frame.left;
+        full_height = (i32)((f32)height * window->scale + 0.5f) + frame.bottom - frame.top;
+    }
+    i32 x = now.left, y = now.top;
+    if (position) {
+        x = position->x + frame.left;
+        y = position->y + frame.top;
+        // Windows also puts it where no screen is any more.
+        const RECT title = {x, y, x + full_width, y - frame.top};
+        MONITORINFO screen = {.cbSize = sizeof(screen)};
+        if (GetMonitorInfoW(MonitorFromRect(&title, MONITOR_DEFAULTTONEAREST), &screen)) {
+            const RECT* area = &screen.rcWork;
+            platform_window_place(&x, &y, full_width, -frame.top, area->left, area->top, area->right, area->bottom);
+        }
+    }
+    const UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (position ? 0 : SWP_NOMOVE) | (width && height ? 0 : SWP_NOSIZE);
+    return SetWindowPos(window->handle, 0, x, y, full_width, full_height, flags) != 0;
+}
+
+static b8 window_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
+    WIN32_WINDOW* window = &windows[index];
+    *window = (WIN32_WINDOW){.scale = windows[0].scale, .min_width = config->min_width, .min_height = config->min_height, .waits = true};
+    wchar_t* title = wide_from_utf8(config->title);
+    opening_window = index;
+    HWND handle = CreateWindowExW(WINDOW_STYLE_EX, WINDOW_CLASS, title ? title : L"", WINDOW_STYLE, config->has_position ? config->x : CW_USEDEFAULT,
+                                  config->has_position ? config->y : CW_USEDEFAULT, 640, 480, 0, 0, state_ptr->handle.h_instance, 0);
+    opening_window = INVALID_ID;
+    free(title);
+    window->handle = handle;
+    if (!handle) {
+        PRINT_ERROR("Windows: no window (error %lu).", GetLastError());
+        return false;
+    }
+    window->scale = window_scale_get(handle);  // of the screen it is on
+    const POINT position = {config->x, config->y};
+    window_place(index, config->has_position ? &position : 0, config->width, config->height);
+    DragAcceptFiles(handle, TRUE);
+    win32_input_method_window_opened(index, handle);
+    return true;
+}
+
+// Not in window_open: showing it sends its size and moves the focus, at once.
+static void windows_show(void) {
+    for (u32 i = 1; i < PLATFORM_WINDOWS_MAX; ++i) {
+        if (!windows[i].handle || !windows[i].waits) continue;
+        windows[i].waits = false;
+        window_size_send(i);
+        if (windows[i].handle) ShowWindow(windows[i].handle, SW_SHOW);
+    }
+}
+
+static void window_close(u32 index) {
+    if (tab_drag.from == index) tab_drag_end(false);
+    win32_input_method_window_closed(index);
+    // First, so that what Windows still sends isn't for it, or for one that takes its place.
+    HWND handle = windows[index].handle;
+    windows[index] = (WIN32_WINDOW){.scale = 1.0f};
+    DestroyWindow(handle);
+}
+
+static void window_title_set(u32 index, const char* title) {
+    wchar_t* wide = wide_from_utf8(title);
+    if (wide) SetWindowTextW(windows[index].handle, wide);
+    free(wide);
+}
+
+static b8 window_size_set(u32 index, i32 width, i32 height) {
+    return window_is_normal(index) && window_place(index, 0, width, height);
+}
+
+static b8 window_position_set(u32 index, i32 x, i32 y) {
+    const POINT position = {x, y};
+    return window_is_normal(index) && window_place(index, &position, 0, 0);
+}
+
+static void window_info_update(u32 index, PLATFORM_WINDOW_INFO* info) {
+    HWND handle = windows[index].handle;
+    info->is_minimized = IsIconic(handle) != 0;
+    if (info->is_minimized) return;  // it is far away then: the last position is where it comes back
+    info->is_maximized = IsZoomed(handle) != 0;
+    POINT origin = {0, 0};
+    info->position_known = ClientToScreen(handle, &origin) != 0;
+    info->x = origin.x;
+    info->y = origin.y;
+}
+
+static void window_handle_info_get(u32 index, u64* out_size, void* memory) {
+    *out_size = sizeof(WIN32_HANDLE_INFO);
+    if (!memory) return;
+    *(WIN32_HANDLE_INFO*)memory = (WIN32_HANDLE_INFO){.h_instance = state_ptr->handle.h_instance, .hwnd = windows[index].handle};
+    windows[index].is_drawn = true;
+}
+
+// Windows doesn't tell when a picture was shown, and draws all title bars.
+static const PLATFORM_WINDOW_BACKEND window_backend = {
+    .open = window_open,
+    .close = window_close,
+    .title_set = window_title_set,
+    .size_set = window_size_set,
+    .position_set = window_position_set,
+    .info_update = window_info_update,
+    .handle_info_get = window_handle_info_get,
+    .drag_begin = window_drag_begin,
+};
+//END Windows
+
 b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     PLATFORM_SYSTEM_CONFIG* typed_config = (PLATFORM_SYSTEM_CONFIG*)config;
     *memory_requirement = sizeof(PLATFORM_STATE);
     if (state == 0) {
         return true;
     }
-    platform_windows_start(0);
+    platform_windows_start(&window_backend);
     state_ptr = state;
     state_ptr->handle.h_instance = GetModuleHandleA(0);
 
@@ -117,14 +403,15 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     GetConsoleScreenBufferInfo(GetStdHandle(STD_ERROR_HANDLE), &state_ptr->err_output_csbi);
 
     dpi_awareness_set();
-    display_scale = window_scale_get(0);
+    windows[0] = (WIN32_WINDOW){.scale = window_scale_get(0)};
+    const f32 display_scale = windows[0].scale;
 
     // Setup and register window class.
     HICON icon = LoadIcon(state_ptr->handle.h_instance, IDI_APPLICATION);
     // A Unicode window, so WM_CHAR carries UTF-16 rather than the system code page.
     WNDCLASSW wc;
     memset(&wc, 0, sizeof(wc));
-    wc.style = CS_DBLCLKS;  // Get double-clicks
+    // Without CS_DBLCLKS: the second press would come as another message. The engine times double clicks itself.
     wc.lpfnWndProc = win32_process_message;
     wc.cbClsExtra = 0;
     wc.cbWndExtra = 0;
@@ -132,7 +419,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     wc.hIcon = icon;
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);  // over the client area, WM_SETCURSOR sets it
     wc.hbrBackground = NULL;                   // Transparent
-    wc.lpszClassName = L"YWMAA_window_class";
+    wc.lpszClassName = WINDOW_CLASS;
 
     if (!RegisterClassW(&wc)) {
         MessageBoxA(0, "Window registration failed", "Error", MB_ICONEXCLAMATION | MB_OK);
@@ -151,16 +438,8 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     u32 window_width = client_width;
     u32 window_height = client_height;
 
-    u32 window_style = WS_OVERLAPPED | WS_SYSMENU | WS_CAPTION;
-    u32 window_ex_style = WS_EX_APPWINDOW;
-
-    window_style |= WS_MAXIMIZEBOX;
-    window_style |= WS_MINIMIZEBOX;
-    window_style |= WS_THICKFRAME;
-
     // Obtain the size of the border.
-    RECT border_rect = {0, 0, 0, 0};
-    AdjustWindowRectEx(&border_rect, window_style, 0, window_ex_style);
+    const RECT border_rect = window_frame_get(display_scale);
 
     // In this case, the border rectangle is negative.
     window_x += border_rect.left;
@@ -170,14 +449,14 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     window_width += border_rect.right - border_rect.left;
     window_height += border_rect.bottom - border_rect.top;
 
-    wchar_t window_title[256];
-    if (!MultiByteToWideChar(CP_UTF8, 0, typed_config->application_name ? typed_config->application_name : "", -1, window_title, 256)) {
-        window_title[0] = 0;
-    }
+    wchar_t* window_title = wide_from_utf8(typed_config->application_name ? typed_config->application_name : "");
+    opening_window = 0;
     HWND handle = CreateWindowExW(
-        window_ex_style, L"YWMAA_window_class", window_title,
-        window_style, window_x, window_y, window_width, window_height,
+        WINDOW_STYLE_EX, WINDOW_CLASS, window_title ? window_title : L"",
+        WINDOW_STYLE, window_x, window_y, window_width, window_height,
         0, 0, state_ptr->handle.h_instance, 0);
+    opening_window = INVALID_ID;
+    free(window_title);
 
     if (handle == 0) {
         MessageBoxA(NULL, "Window creation failed!", "Error!", MB_ICONEXCLAMATION | MB_OK);
@@ -186,7 +465,8 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
         return false;
     } else {
         state_ptr->handle.hwnd = handle;
-        display_scale = window_scale_get(handle);  // it may be on another screen than the main one
+        windows[0].handle = handle;
+        windows[0].scale = window_scale_get(handle);  // it may be on another screen than the main one
         DragAcceptFiles(handle, TRUE);
         win32_input_method_start(handle);
     }
@@ -214,17 +494,20 @@ void platform_system_shutdown(void *plat_state) {
         win32_input_method_stop();
         DestroyWindow(state_ptr->handle.hwnd);
         state_ptr->handle.hwnd = 0;
+        windows[0].handle = 0;
     }
 }
 
 b8 platform_pump_messages(void) {
     if (state_ptr) {
+        windows_show();
         MSG message;
         while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
     }
+    tab_drag_update();
     platform_pinch_update();
     platform_update_watches();
     return true;
@@ -659,22 +942,31 @@ static void platform_update_watches(void) {
     }
 }
 
-static void cursor_apply(void) {
-    if (state_ptr && state_ptr->mouse_locked) {
+static void cursor_apply(u32 index) {
+    if (index == 0 && state_ptr && state_ptr->mouse_locked) {
         SetCursor(NULL);
         return;
     }
     // System cursors are shared: loading one again is cheap, and they aren't freed.
     LPCTSTR names[PLATFORM_CURSOR_COUNT] = {IDC_ARROW, IDC_IBEAM, IDC_HAND, IDC_SIZEWE, IDC_SIZENS, IDC_SIZEALL, IDC_CROSS, IDC_NO, IDC_SIZENWSE, IDC_SIZENESW};
-    SetCursor(LoadCursor(NULL, names[cursor_shape]));
+    SetCursor(LoadCursor(NULL, names[windows[index].cursor]));
+}
+
+// The window that the mouse belongs to now, INVALID_ID for other programs, title bars and borders.
+static u32 pointer_window_get(void) {
+    for (u32 i = 0; i < PLATFORM_WINDOWS_MAX; ++i) {
+        if (windows[i].has_capture) return i;
+    }
+    POINT point;
+    return GetCursorPos(&point) ? window_inside_at(point) : INVALID_ID;
 }
 
 void platform_cursor_set(E_PLATFORM_CURSOR cursor) {
-    if (cursor == cursor_shape || (u32)cursor >= PLATFORM_CURSOR_COUNT) return;
-    cursor_shape = cursor;
+    const u32 index = platform_window_input_index();
+    if (index == INVALID_ID || (u32)cursor >= PLATFORM_CURSOR_COUNT || cursor == windows[index].cursor) return;
+    windows[index].cursor = cursor;
     // Now, if the pointer is over the window; otherwise WM_SETCURSOR does it when it gets there.
-    POINT point;
-    if (state_ptr && GetCursorPos(&point) && WindowFromPoint(point) == state_ptr->handle.hwnd) cursor_apply();
+    if (pointer_window_get() == index) cursor_apply(index);
 }
 
 //START Mouse lock
@@ -702,7 +994,7 @@ b8 platform_mouse_lock(b8 lock) {
             SetCursor(NULL);
         } else {
             ClipCursor(NULL);
-            cursor_apply();
+            cursor_apply(0);
         }
     }
     if (lock) {
@@ -804,51 +1096,122 @@ static void files_dropped(HDROP drop) {
     platform_files_drop_finish((f32)point.x, (f32)point.y);
 }
 
-LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARAM l_param) {
-    LRESULT input_method_result;
-    if (win32_input_method_message(hwnd, msg, w_param, l_param, &input_method_result)) return input_method_result;
+static void window_focused(u32 index) {
+    WIN32_WINDOW* window = &windows[index];
+    yzero_memory(window->keys_held_before, sizeof(window->keys_held_before));
+    BYTE keys[256] = {0};
+    GetKeyboardState(keys);
+    for (u32 key = 1; key < 255; ++key) {
+        if (keys[key] & 0x80) window->keys_held_before[key / 8] |= (u8)(1u << (key % 8));
+    }
+    focus_window = index;
+    win32_input_method_window_focused(index, window->handle);
+    platform_window_focus_changed(index, true);
+    input_process_focus_gained();
+}
+
+// Something else has the mouse now, though a button is still down.
+static void window_capture_lost(u32 index) {
+    windows[index].has_capture = false;
+    b8 is_pressed = false;
+    for (u32 button = 0; button < BUTTON_MAX_BUTTONS; ++button) is_pressed |= input_is_button_pressed((E_BUTTONS)button);
+    if (!is_pressed) return;
+    tab_drag_interrupted(index);
+    input_process_cancelled();
+    for (u32 button = 0; button < BUTTON_MAX_BUTTONS; ++button) input_process_button((E_BUTTONS)button, false);
+}
+
+// The window's input state is current. False: Windows does with it what it always does.
+static b8 window_message(u32 index, u32 msg, WPARAM w_param, LPARAM l_param, LRESULT* out_result) {
+    WIN32_WINDOW* window = &windows[index];
+    HWND hwnd = window->handle;
+    *out_result = 0;
+    if (win32_input_method_message(hwnd, msg, w_param, l_param, out_result)) return true;
     switch (msg) {
         case WM_INPUT:
             if (state_ptr && state_ptr->mouse_locked) raw_mouse_moved((HRAWINPUT)l_param);
             break;  // the default handler cleans up
         case WM_DEVICECHANGE:
-            platform_gamepads_devices_changed();
+            if (index == 0) platform_gamepads_devices_changed();  // every window is told
             break;
         case WM_ERASEBKGND:
             // Notify the OS that erasing will be handled by the application to prevent flicker.
-            return 1;
+            if (index > 0 && !window->is_drawn) {
+                RECT client;
+                GetClientRect(hwnd, &client);
+                SetDCBrushColor((HDC)w_param, WINDOW_EMPTY_COLOR);
+                FillRect((HDC)w_param, &client, (HBRUSH)GetStockObject(DC_BRUSH));
+            }
+            *out_result = 1;
+            return true;
+        case WM_PAINT:
+            platform_window_picture_lost(index);
+            break;  // the default handler tells Windows that it is done
         case WM_SETCURSOR:
             if (LOWORD(l_param) != HTCLIENT) break;  // borders keep their own
-            cursor_apply();
-            return TRUE;
+            cursor_apply(index);
+            *out_result = TRUE;
+            return true;
         case WM_CLOSE:
-            if (platform_window_close_requested(0)) event_fire(EVENT_CODE_APPLICATION_QUIT, 0, (EVENT_CONTEXT){0});
-            return 0;
+            if (platform_window_close_requested(index)) event_fire(EVENT_CODE_APPLICATION_QUIT, 0, (EVENT_CONTEXT){0});
+            return true;
         case WM_DESTROY:
-            PostQuitMessage(0);
-            return 0;
+            if (index == 0) PostQuitMessage(0);
+            return true;
+        //START Loops of Windows
+        // It moves and resizes a window, or shows its menu, without returning until that is done. Frames go on with a timer.
+        case WM_ENTERSIZEMOVE:
+        case WM_ENTERMENULOOP:
+            SetTimer(hwnd, FRAME_TIMER, USER_TIMER_MINIMUM, 0);
+            break;
+        case WM_EXITSIZEMOVE:
+        case WM_EXITMENULOOP:
+            KillTimer(hwnd, FRAME_TIMER);
+            break;
+        case WM_TIMER:
+            if (w_param != FRAME_TIMER) break;
+            platform_windows_frame_run();
+            return true;
+        case WM_NCLBUTTONDOWN:
+            // Windows waits for half a second whether the mouse moves, before it begins that loop: so it does. As SDL does it.
+            if (w_param == HTCAPTION) {
+                POINT point = {GET_X_LPARAM(l_param), GET_Y_LPARAM(l_param)};
+                ScreenToClient(hwnd, &point);
+                PostMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(point.x, point.y));
+            }
+            break;
+        //END Loops of Windows
+        case WM_GETMINMAXINFO: {
+            if (!window->min_width && !window->min_height) break;
+            const RECT frame = window_frame_get(window->scale);
+            POINT* min = &((MINMAXINFO*)l_param)->ptMinTrackSize;
+            const LONG width = (LONG)((f32)window->min_width * window->scale + 0.5f) + frame.right - frame.left;
+            const LONG height = (LONG)((f32)window->min_height * window->scale + 0.5f) + frame.bottom - frame.top;
+            // A title bar needs some room, too.
+            if (width > min->x) min->x = width;
+            if (height > min->y) min->y = height;
+            return true;
+        }
         case 0x02E0: {  // WM_DPICHANGED: moved to another screen, or the setting changed
-            display_scale = (f32)HIWORD(w_param) / 96.0f;
+            window->scale = (f32)HIWORD(w_param) / 96.0f;
             const RECT* suggested = (const RECT*)l_param;
             SetWindowPos(hwnd, 0, suggested->left, suggested->top, suggested->right - suggested->left, suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            // It can have the same size as before, and then there is no WM_SIZE.
+            if (!window->waits) window_size_send(index);
+            return true;
         }
-            return 0;
-        case WM_SIZE: {
-            // Get the updated size.
-            RECT r;
-            GetClientRect(hwnd, &r);
-            u32 width = r.right - r.left;
-            u32 height = r.bottom - r.top;
-
-            // Fire the event. The application layer should pick this up, but not handle it
-            // as it shouldn be visible to other parts of the application.
-            platform_window_resized(0, width, height, display_scale);
-        } break;
+        case WM_SHOWWINDOW:
+            if (!window->waits) platform_window_hidden_set(index, !w_param);
+            break;
+        case WM_SIZE:
+            // The application layer should pick this up, but not handle it, as it should be visible to other parts of the application.
+            if (!window->waits) window_size_send(index);
+            break;
         case WM_CHAR: {
             // UTF-16 code units; a character outside the BMP comes as a surrogate pair.
             // Bit 30: the key was already down, an OS repeat. The engine times repeats itself.
             static u16 high_surrogate = 0;
-            if (l_param & (1 << 30)) return 0;
+            if (l_param & (1 << 30)) return true;
             u16 unit = (u16)w_param;
             if (unit >= 0xD800 && unit <= 0xDBFF) {
                 high_surrogate = unit;
@@ -859,8 +1222,8 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
                 high_surrogate = 0;
                 input_process_char(unit);
             }
-            return 0;
-        } break;
+            return true;
+        }
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
         case WM_KEYUP:
@@ -881,13 +1244,20 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
                 key = extended ? KEY_RCONTROL : KEY_LCONTROL;
             }
 
+            // Pressed in another window, such as the one that closed the window above this. Bit 30: an OS repeat.
+            u8* held_before = &window->keys_held_before[(key & 0xFF) / 8];
+            const u8 held_bit = (u8)(1u << (key % 8));
+            if (pressed && (l_param & (1 << 30)) && (*held_before & held_bit)) return true;
+            *held_before &= (u8)~held_bit;
+
+            if (pressed && key == KEY_ESCAPE) tab_drag_end(false);
+
             // Pass to the input subsystem for processing.
             input_process_key(key, pressed);
 
-            // Return 0 to prevent default window behaviour for some keypresses, such as alt.
-            return 0;
-
-        } break;
+            // Handled, to prevent default window behaviour for some keypresses, such as alt. Alt+F4 closes the window.
+            return !(msg == WM_SYSKEYDOWN && w_param == VK_F4);
+        }
         case WM_POINTERDOWN:
         case WM_POINTERUPDATE:
         case WM_POINTERUP:
@@ -898,39 +1268,49 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             POINTER_INPUT_TYPE type;
             if (!GetPointerType(id, &type)) break;
             if (type == PT_PEN) {
-                if (msg == WM_POINTERLEAVE || msg == WM_POINTERCAPTURECHANGED) platform_pen_cancelled();  // nothing, if it lifted before
-                else if (!pen_moved(hwnd, id)) break;  // then it is a mouse
-                return 0;
+                if (msg == WM_POINTERLEAVE || msg == WM_POINTERCAPTURECHANGED) {
+                    tab_drag_interrupted(index);
+                    platform_pen_cancelled();  // nothing, if it lifted before
+                } else if (!pen_moved(hwnd, id)) {
+                    break;  // then it is a mouse
+                }
+                return true;
             }
             if (type != PT_TOUCH || msg == WM_POINTERLEAVE) break;
             if (msg == WM_POINTERCAPTURECHANGED || (msg == WM_POINTERUP && IS_POINTER_CANCELED_WPARAM(w_param))) {
+                tab_drag_interrupted(index);
                 platform_touch_cancelled(id);
-                return 0;
+                return true;
             }
             POINT point = {GET_X_LPARAM(l_param), GET_Y_LPARAM(l_param)};
             ScreenToClient(hwnd, &point);
             if (msg == WM_POINTERDOWN) platform_touch_pressed(id, (i16)point.x, (i16)point.y);
             else platform_touch_moved(id, (i16)point.x, (i16)point.y);
             if (msg == WM_POINTERUP) platform_touch_released(id);
-            return 0;
+            return true;
         }
         case WM_DROPFILES:
             files_dropped((HDROP)w_param);
-            return 0;
+            return true;
         case WM_GETOBJECT: {
             i64 result;
-            if (platform_access_wm_getobject(w_param, l_param, &result)) return (LRESULT)result;
-        } break;
+            if (index > 0 || !platform_access_wm_getobject(w_param, l_param, &result)) break;
+            *out_result = (LRESULT)result;
+            return true;
+        }
         case WM_SETFOCUS:
-            platform_window_focus_changed(0, true);
-            input_process_focus_gained();
-            return 0;
+            window_focused(index);
+            return true;
         case WM_KILLFOCUS:
-            platform_window_focus_changed(0, false);
+            tab_drag_interrupted(index);
+            platform_window_focus_changed(index, false);
             input_process_focus_lost();
-            return 0;
+            return true;
+        case WM_CAPTURECHANGED:
+            if (window->has_capture && (HWND)l_param != hwnd) window_capture_lost(index);
+            break;
         case WM_MOUSEMOVE: {
-            if (state_ptr && state_ptr->mouse_locked) break;  // WM_INPUT has it
+            if (index == 0 && state_ptr && state_ptr->mouse_locked) break;  // WM_INPUT has it
             // Mouse move
             i32 x_position = GET_X_LPARAM(l_param);
             i32 y_position = GET_Y_LPARAM(l_param);
@@ -939,16 +1319,21 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             input_process_mouse_move(x_position, y_position);
         } break;
         case WM_MOUSEWHEEL:  // finer wheels and touchpads send parts of a step
-            // Touchpad pinches come as a wheel with Ctrl, though the key isn't down.
-            if (platform_pinch_is_wheel((GET_KEYSTATE_WPARAM(w_param) & MK_CONTROL) != 0)) {
-                platform_pinch_zoomed(expf((f32)GET_WHEEL_DELTA_WPARAM(w_param) / WHEEL_DELTA * 0.25f));
-                break;
-            }
-            input_process_mouse_wheel(0.0f, (f32)GET_WHEEL_DELTA_WPARAM(w_param) / WHEEL_DELTA);
-            break;
-        case WM_MOUSEHWHEEL:
-            input_process_mouse_wheel((f32)GET_WHEEL_DELTA_WPARAM(w_param) / WHEEL_DELTA, 0.0f);
-            break;
+        case WM_MOUSEHWHEEL: {
+            const f32 steps = (f32)GET_WHEEL_DELTA_WPARAM(w_param) / WHEEL_DELTA;
+            // Touchpad pinches come as a wheel with Ctrl, though the key isn't down. The window with the focus knows that.
+            platform_window_input_use(focus_window);
+            const b8 is_pinch = msg == WM_MOUSEWHEEL && platform_pinch_is_wheel((GET_KEYSTATE_WPARAM(w_param) & MK_CONTROL) != 0);
+            platform_window_input_use(index);
+            // Windows can send it to the window with the focus, but it is for the one below the pointer.
+            const u32 below = pointer_window_get();
+            if (below != INVALID_ID) platform_window_input_use(below);
+            if (is_pinch) platform_pinch_zoomed(expf(steps * 0.25f));
+            else if (msg == WM_MOUSEWHEEL) input_process_mouse_wheel(0.0f, steps);
+            else input_process_mouse_wheel(steps, 0.0f);
+            // Not to the default handler: it is no child's, and it was for this program.
+            return true;
+        }
         case WM_LBUTTONDOWN:
         case WM_MBUTTONDOWN:
         case WM_RBUTTONDOWN:
@@ -972,14 +1357,45 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
                     break;
             }
 
+            // While a button is held, the window gets the mouse also outside of it.
+            if (pressed && !window->has_capture) {
+                SetCapture(hwnd);
+                window->has_capture = true;
+            }
+
             // Pass over to the input subsystem.
             if (mouse_button != BUTTON_MAX_BUTTONS) {
                 input_process_button(mouse_button, pressed);
             }
+
+            // It may have closed by that.
+            if (window->handle == hwnd && window->has_capture && !(w_param & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) {
+                window->has_capture = false;
+                ReleaseCapture();
+            }
         } break;
     }
+    return false;
+}
 
-    return DefWindowProcW(hwnd, msg, w_param, l_param);
+LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARAM l_param) {
+    u32 index = window_find(hwnd);
+    if (index == INVALID_ID && opening_window != INVALID_ID) {
+        index = opening_window;
+        windows[index].handle = hwnd;
+    }
+    if (index == INVALID_ID) return DefWindowProcW(hwnd, msg, w_param, l_param);
+    // Many of these come from inside a call, such as SetWindowPos, while the engine or a program has a window's state current.
+    INPUT_STATE* before = input_state_get_current();
+    LRESULT result = 0;
+    // One that closes in the middle of a frame is still there, but gets no input. It must not be destroyed twice.
+    const b8 is_done = platform_window_input_use(index) ? window_message(index, msg, w_param, l_param, &result) : msg == WM_CLOSE;
+    if (!is_done) {
+        input_state_set_current(0);  // Windows may send others from there, and run frames
+        result = DefWindowProcW(hwnd, msg, w_param, l_param);
+    }
+    input_state_set_current(before);
+    return result;
 }
 
 

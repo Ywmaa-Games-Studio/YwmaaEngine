@@ -9,6 +9,7 @@
 #include <input/keymap.h>
 #include <platform/platform_file_drop.h>
 #include <platform/platform_pen.h>
+#include <platform/platform_pinch.h>
 #include <platform/platform_touch.h>
 #include <platform/platform_window.h>
 
@@ -398,6 +399,27 @@ static u8 test_input_apart(void) {
     return true;
 }
 
+static u8 test_mouse_back(void) {
+    PLATFORM_WINDOW a, b;
+    input_windows_begin(&a, &b);
+    input_process_mouse_move(30, 40);
+    input_process_mouse_move(30, 40);
+    expect_should_be(1, heard.main_events);
+    platform_window_input_use(a.index);
+    input_process_mouse_move(5, 6);
+    expect_should_be(1, heard.mouse_moves);
+    // Back to where it left the main window: that is news, too.
+    input_state_set_current(0);
+    input_process_mouse_move(30, 40);
+    input_process_mouse_move(30, 40);
+    expect_should_be(2, heard.main_events);
+    platform_window_input_use(a.index);
+    input_process_mouse_move(5, 6);
+    expect_should_be(2, heard.mouse_moves);
+    input_windows_end();
+    return true;
+}
+
 static u8 test_input_closing(void) {
     PLATFORM_WINDOW a, b;
     input_windows_begin(&a, &b);
@@ -432,6 +454,47 @@ static u8 test_input_closing(void) {
     input_state_destroy(platform_window_input_get(c));
     input_process_mouse_move(5, 6);
     expect_should_be(1, heard.mouse_moves);
+    input_windows_end();
+    return true;
+}
+
+static u8 test_input_pinch(void) {
+    // Where the system never says that a pinch ended: it does in the window where it was.
+    PLATFORM_WINDOW a, b;
+    INPUT_TOUCHPAD_PINCH pinch;
+    input_windows_begin(&a, &b);
+    platform_window_input_use(a.index);
+    platform_pinch_zoomed(1.5f);
+    expect_to_be_true(input_get_touchpad_pinch(&pinch));
+    platform_window_input_use(b.index);
+    expect_to_be_false(input_get_touchpad_pinch(&pinch));
+    platform_pinch_zoomed(1.5f);
+    expect_to_be_true(platform_window_input_index() == b.index);
+    expect_to_be_true(input_get_touchpad_pinch(&pinch) && pinch.active);
+    platform_window_input_use(a.index);
+    input_get_touchpad_pinch(&pinch);
+    expect_to_be_false(pinch.active);
+    input_state_set_current(0);
+    platform_sleep((u64)(PLATFORM_PINCH_END_SECONDS * 1000.0) + 20);
+    platform_pinch_update();
+    expect_should_be(0, platform_window_input_index());
+    platform_window_input_use(b.index);
+    input_get_touchpad_pinch(&pinch);
+    expect_to_be_false(pinch.active);
+    // A window that closes takes it along.
+    platform_pinch_zoomed(1.5f);
+    platform_window_close(b);
+    platform_window_input_use(a.index);
+    platform_pinch_zoomed(1.5f);
+    expect_to_be_true(platform_window_input_index() == a.index);
+    input_get_touchpad_pinch(&pinch);
+    expect_to_be_true(pinch.active);
+    platform_window_close(a);
+    input_state_set_current(0);
+    platform_sleep((u64)(PLATFORM_PINCH_END_SECONDS * 1000.0) + 20);
+    platform_pinch_update();
+    expect_should_be(0, platform_window_input_index());
+    expect_should_be(0, heard.main_events);
     input_windows_end();
     return true;
 }
@@ -709,6 +772,56 @@ static u8 test_drawing_released(void) {
 }
 //END Drawing
 
+static struct {
+    u32 runs;
+    PLATFORM_WINDOW other;
+    b8 was_main;
+} looped;
+
+static void on_frame(void) {
+    looped.runs++;
+    looped.was_main = platform_window_input_index() == 0;
+    platform_windows_frame_run();  // not a frame in a frame
+    platform_window_input_use(looped.other.index);
+}
+
+static u8 test_system_loop(void) {
+    PLATFORM_WINDOW a, b;
+    input_windows_begin(&a, &b);
+    yzero_memory(&looped, sizeof(looped));
+    looped.other = b;
+    platform_windows_frame_run();  // nobody draws yet
+    platform_windows_frame_set(on_frame);
+    platform_windows_frame_run();
+    platform_windows_frame_run();
+    expect_should_be(2, looped.runs);
+    expect_to_be_true(looped.was_main);
+    expect_should_be(0, platform_window_input_index());
+    platform_windows_frame_set(0);
+    platform_windows_frame_run();
+    expect_should_be(2, looped.runs);
+    input_windows_end();
+    return true;
+}
+
+static u8 placed_at(i32 x, i32 y, i32 width, i32 expected_x, i32 expected_y) {
+    // A second screen to the right of the first, with a bar of the system at its top.
+    platform_window_place(&x, &y, width, 30, 1920, 40, 3840, 1080);
+    expect_should_be(expected_x, x);
+    expect_should_be(expected_y, y);
+    return true;
+}
+
+static u8 test_placing(void) {
+    return placed_at(2000, 100, 600, 2000, 100) == true &&
+           placed_at(1900, 100, 600, 1900, 100) == true &&   // partly beside it
+           placed_at(3700, 1040, 600, 3700, 1040) == true && // mostly below it
+           placed_at(-900, 100, 600, 1416, 100) == true &&   // a screen that is gone
+           placed_at(9000, 2000, 600, 3744, 1050) == true &&
+           placed_at(2000, 5, 600, 2000, 40) == true &&      // the title bar under the system's
+           placed_at(100, 100, 50, 1920, 100) == true;       // one that is smaller than what is needed to grab it
+}
+
 //START Title bars and dragging
 static u8 test_moving(void) {
     windows_begin(&fake_backend);
@@ -786,8 +899,12 @@ void window_register_tests(void) {
     test_manager_register_test(test_sizes, "Windows: each has its own size and scale");
     test_manager_register_test(test_input_apart, "Windows: input reaches only its own window, and is released when the focus moves");
     test_manager_register_test(test_input_closing, "Windows: one that closes from its own key press leaves nothing behind");
+    test_manager_register_test(test_mouse_back, "Windows: the mouse comes back to where it left one");
     test_manager_register_test(test_input_shortcuts, "Windows: keymaps work in all windows only if they say so");
     test_manager_register_test(test_input_pointers, "Windows: fingers, a pen and dropped files belong to one");
+    test_manager_register_test(test_input_pinch, "Windows: a touchpad pinch without an end ends in the window where it was");
+    test_manager_register_test(test_system_loop, "Windows: frames run inside a loop of the system, one at a time");
+    test_manager_register_test(test_placing, "Windows: one that opens where no screen is comes back, with its title bar in reach");
     test_manager_register_test(test_moving, "Windows: moving, resizing, and a title bar that the system stops drawing");
     test_manager_register_test(test_dragging, "Windows: a drag is over one of them or outside, and ends once");
     test_manager_register_test(test_drawing_waits, "Windows: only those that the system wants pictures of are drawn");

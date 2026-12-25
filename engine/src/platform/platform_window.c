@@ -30,6 +30,8 @@ static b8 is_held = false;
 static u32 shown_count = 0;
 static PLATFORM_WINDOW_DRAG drag;
 static b8 is_opening = false;
+static void (*frame_callback)(void) = 0;
+static b8 in_frame = false;
 
 static PLATFORM_WINDOW handle_of(u32 index) {
     return (PLATFORM_WINDOW){index, slots[index].generation};
@@ -170,6 +172,29 @@ b8 platform_window_drag_is_active(void) {
     return drag.state == PLATFORM_DRAG_ACTIVE;
 }
 //END Dragging between windows
+
+//START Loops of the system
+void platform_windows_frame_set(void (*frame)(void)) {
+    frame_callback = frame;
+}
+
+void platform_windows_frame_run(void) {
+    if (!frame_callback || in_frame) return;
+    in_frame = true;
+    frame_callback();
+    input_state_set_current(0);
+    in_frame = false;
+}
+//END Loops of the system
+
+void platform_window_place(i32* x, i32* y, i32 width, i32 title_height, i32 left, i32 top, i32 right, i32 bottom) {
+    // Enough of the title bar to grab it, or all of a small one.
+    const i32 grab = width < 96 ? width : 96;
+    if (*x + width < left + grab) *x = left + grab - width;
+    if (*x > right - grab) *x = right - grab;
+    if (*y > bottom - title_height) *y = bottom - title_height;
+    if (*y < top) *y = top;
+}
 
 b8 platform_window_input_use(u32 index) {
     if (index >= PLATFORM_WINDOWS_MAX || (index > 0 && !slots[index].is_open)) return false;

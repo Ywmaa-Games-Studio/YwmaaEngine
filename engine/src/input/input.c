@@ -139,6 +139,8 @@ struct INPUT_STATE {
 static INPUT_STATE* default_state;
 // Those of the other windows, linked by next_window. Main thread only.
 static INPUT_STATE* window_states;
+// The one that the mouse moved in last. Only to compare, it may be gone.
+static const INPUT_STATE* mouse_state;
 // Set by input_state_set_current, for this thread only. 0: the default state.
 static _Thread_local INPUT_STATE* current_state;
 
@@ -908,8 +910,9 @@ void input_process_mouse_move(i16 x, i16 y) {
     if (!state_ptr) return;
     // Picture tests move the pointer themselves. Someone who uses the computer meanwhile would spoil them.
     if (engine_pictures_get()) return;
-    // Only process if actually different
-    if (state_ptr->mouse_current.x != x || state_ptr->mouse_current.y != y) {
+    // Only process if actually different. Back from another window, it is, also at the same place.
+    if (state_ptr->mouse_current.x != x || state_ptr->mouse_current.y != y || (mouse_state != state_ptr && window_states)) {
+        mouse_state = state_ptr;
         // NOTE: Enable this if debugging.
         // PRINT_DEBUG("Mouse pos: %i, %i!", x, y);
 

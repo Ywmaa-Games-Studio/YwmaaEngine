@@ -96,7 +96,7 @@ Planned in [roadmap-navigation.md](roadmap-navigation.md) (pure-C `YNAV_WORLD` s
 
 ### Windows and system
 
-- Several windows **(G)**: parts 1 to 3 of 5 done (more windows on Linux, with input, and drawn by both renderers), the rest planned [below](#several-windows)
+- Several windows **(G)**: done on Linux and Windows. macOS is left, and needs a Mac: part 5 [below](#several-windows)
 - File dialogs, notifications, tray icon **(G)** — planned in [roadmap-apps.md](roadmap-apps.md)
 - iOS (planned in [roadmap-apps.md](roadmap-apps.md)), consoles, and shop features such as purchases and achievements
 
@@ -104,7 +104,7 @@ Planned in [roadmap-navigation.md](roadmap-navigation.md) (pure-C `YNAV_WORLD` s
 
 A program opens more windows of the system: tool windows of an editor on a second screen, or a settings window of an app. It is here because it goes through the platform layer, both renderers, input and the UI.
 
-**Today** the platform layer can open more windows on Linux (part 1), draw into them on Vulkan and WebGPU (part 2), and each has its own input (part 3). A docked tab dragged out of the main window becomes one of them (part 4). Windows and macOS still have only one (part 5).
+**Today** the platform layer can open more windows on Linux and Windows (part 1), draw into them on Vulkan and WebGPU (part 2), and each has its own input (part 3). A docked tab dragged out of the main window becomes one of them (part 4). macOS still has only one (part 5).
 
 **First version:** more windows show only UI, which may contain pictures of the 3D world (`ui_viewport`). One GPU device, one thread, one frame for all windows. Linux first, then Windows, then macOS (needs a Mac). On the web, on phones, in VR and without a window, asking for one fails, and the UI keeps the panel floating inside the main window.
 
@@ -115,16 +115,21 @@ Each part fits about one session and leaves everything working with one window:
    - **Waiting:** no window waits for another. Only those are drawn that changed and that the system wants a picture of (`platform_window_can_draw`): on Wayland once it has shown the last one, on X11 while they aren't minimized. The others stay marked for a later frame. The main window follows the same rule, but only while others are open, so one window works as before.
    - **Idle rendering:** input in another window doesn't draw the main one. `engine_request_frame` does the same for a program that changes a window by itself.
    - **Closing:** the renderer waits for the GPU and frees its part before the system's window goes away. If a window closes while a frame is being recorded, that waits until the end of the frame (`platform_windows_hold`).
-   - **For part 5:** a platform fills in `handle_info_get`, and calls `platform_window_hidden_set` and `platform_window_picture_lost`. When the main window is minimized on Windows and macOS, the engine stops completely (`is_suspended`), and with it the other windows.
+   - **For part 5:** a platform fills in `handle_info_get`, and calls `platform_window_hidden_set` and `platform_window_picture_lost`. When the main window is minimized, the engine goes on for the others, and only stops if there are none (`frame_run` in `engine.c`).
    - **Not possible:** a window whose surface doesn't have the main one's colour format stays empty, with an error in the log.
    - **Not tried on real devices:** screens with different refresh rates, a lost surface, and AMD and Intel GPUs.
 3. **Input and events: done.** Each other window has an `INPUT_STATE` of its own, which the engine updates together with the main one. Its events come as `EVENT_CODE_WINDOW_INPUT`, so what listens for the main window's never sees them. The mouse, touches, focus, text input, cursor shape, clipboard answers and dropped files belong to the window whose state is current. How to use it is in [Input.MD](Input.MD#several-windows).
    - **In a platform layer:** call `platform_window_input_use` with the event's window before any `input_process_*`, and go back to state 0 at the end.
    - **Not tried on real devices:** fingers and pens in a second window. Tests cover the shared code.
 4. **UI and docking: done.** Each window shows a UI instance of its own, and tabs move between them. How it works is in [UISystem.md](UISystem.md#other-windows-of-the-system), and what was checked in [ui-history.md](ui-history.md).
-   - **For part 5:** a platform also fills in `position_set`, `move_begin` and `resize_begin` (only if it can't draw title bars), and `drag_begin`, which reports through `platform_window_drag_moved` and `platform_window_drag_ended`. Then the UI needs no changes.
+   - **For part 5:** a platform also fills in `position_set`, `move_begin` and `resize_begin` (only if it can't draw title bars), and `drag_begin`, which reports through `platform_window_drag_moved` (or `platform_window_drag_moved_at`, if the platform finds the window under the pointer itself) and `platform_window_drag_ended`. Then the UI needs no changes.
    - **Not tried on real devices:** GNOME, KDE and niri, and screens with different scales.
-5. **Windows**, then macOS: parts 1, 3 and 4 for `platform_win32.c` and `platform_macos.m`. Their main window already has a handle and sends the new events.
+5. **Windows: done. macOS is left**, and needs a Mac: parts 1, 3 and 4 for `platform_macos.m`. Its main window already has a handle and sends the new events.
+   - **How Windows does it:** `platform_win32.c` keeps a `WIN32_WINDOW` for each, and every message goes to the input state of its window. While a mouse button is held, the window has the mouse (`SetCapture`), also past its edge.
+   - **Dragged tabs** follow the captured mouse, with the picture in a see-through window of its own that the pointer doesn't find. Windows' own drag and drop would have stopped the program meanwhile.
+   - **While a title bar or an edge is held,** and while the menu of a title bar is open, Windows runs a loop of its own. A timer goes on running frames from there (`platform_windows_frame_set`), also with only one window. macOS has such a loop while a window is resized, and can use the same function.
+   - **Checked** in Wine, on Vulkan and WebGPU, in English and Arabic: what [ui-history.md](ui-history.md) lists under "15.7 on Windows".
+   - **Not tried on real Windows:** snapping to the sides of the screen, screens with different scales, fingers and pens in a second window, input methods there, and how the taskbar shows the windows.
 
 **Watch out for:**
 - **Wayland** doesn't tell a program where its windows are and doesn't let it place them, so positions aren't saved there, and a dragged tab uses the system's own drag and drop. With `xdg_toplevel_drag_v1`, where the compositor has it, the window itself could follow the pointer.

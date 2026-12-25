@@ -1572,6 +1572,8 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
 }
 
 b8 renderer_main_window_ready(void) {
+    u32 width, height;
+    if (platform_window_size_get(platform_window_main_get(), &width, &height) && (width == 0 || height == 0)) return false;  // minimized
     return !renderer_flag_enabled_get(RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT) || platform_window_can_draw(platform_window_main_get());
 }
 

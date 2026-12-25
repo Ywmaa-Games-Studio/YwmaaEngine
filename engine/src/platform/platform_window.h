@@ -66,6 +66,26 @@ YAPI b8 platform_window_input_event(u16 code, EVENT_CONTEXT data);
  */
 YAPI b8 platform_window_close_requested(u32 index);
 
+//START Loops of the system
+// Windows moves and resizes a window in a loop of its own, which only returns when the user lets go. So platform_pump_messages
+// doesn't return either, and frames have to run inside that loop.
+/** @brief What runs a frame: the engine's, while its loop runs. 0: nothing. */
+YAPI void platform_windows_frame_set(void (*frame)(void));
+/**
+ * @brief For the backends: runs a frame now, from inside platform_pump_messages. Does nothing inside a frame. The main
+ * window's input state is current afterwards.
+ */
+YAPI void platform_windows_frame_run(void);
+//END Loops of the system
+
+/**
+ * @brief Where to put a window so that the user can reach its title bar: unchanged if that is possible, else moved into the
+ * area. For systems that open windows also where no screen is. All in the desktop's pixels, with the title bar at y.
+ * @param width Of the window, with its frame. @param title_height How much of it has to be inside, from the top.
+ * @param left The area of the screen that is next to it, without bars of the system. As top, right and bottom.
+ */
+YAPI void platform_window_place(i32* x, i32* y, i32 width, i32 title_height, i32 left, i32 top, i32 right, i32 bottom);
+
 /** @brief What the system said about how the window looks. Backends may call it while they open the window. */
 YAPI void platform_window_frame_changed(u32 index, b8 needs_title_bar, b8 is_maximized);
 

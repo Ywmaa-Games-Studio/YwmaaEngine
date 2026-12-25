@@ -81,8 +81,7 @@ b8 on_mouse_moved(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT eve
             last_pointer.x = x;
             last_pointer.y = y;
         }
-
-        return true;
+        // Others want it, too: the UI has to know that the mouse is back from another window.
     }
     return false;
 }

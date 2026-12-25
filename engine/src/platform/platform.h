@@ -221,7 +221,7 @@ YAPI u32 platform_keyboard_inset_get(void);
 //END Text input
 
 //START Windows
-// The main window is there from the start; these open more, where the platform can (Linux so far). Only on the main thread.
+// The main window is there from the start; these open more, where the platform can (Linux and Windows so far). Only on the main thread.
 // They have one plain color until the program draws into them, with RENDER_PACKET.windows.
 //
 // Each has an input state of its own (input.h), with its own mouse position, held keys and keymaps. platform_cursor_set,
@@ -265,7 +265,7 @@ typedef struct PLATFORM_WINDOW_INFO {
     u32 width, height;
     /** @brief Framebuffer pixels per UI unit, for the screen it is on. */
     f32 scale;
-    /** @brief Whether x and y are known: never on Wayland, and so far only on X11. */
+    /** @brief Whether x and y are known: on X11 and Windows, never on Wayland. */
     b8 position_known;
     /** @brief Top left of what the program draws, in the desktop's pixels. */
     i32 x, y;

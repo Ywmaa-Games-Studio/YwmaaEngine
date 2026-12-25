@@ -36,7 +36,7 @@
 typedef struct ENGINE_STATE_T {
     APPLICATION* game_instance;
     b8 is_running;
-    b8 is_suspended;
+    b8 is_minimized;  // the main window
     i16 width;
     i16 height;
     native_clock clock;
@@ -149,7 +149,7 @@ b8 engine_create(APPLICATION* game_instance) {
     engine_state = game_instance->engine_state;
     engine_state->game_instance = game_instance;
     engine_state->is_running = false;
-    engine_state->is_suspended = false;
+    engine_state->is_minimized = false;
     engine_state->idle_rendering = false;
     engine_state->redraw_frames = 4;
     engine_state->rebuild_requested = false;
@@ -300,22 +300,27 @@ static E_FRAME_NEED frame_need_get(void) {
 }
 //END Which frames to run
 
-b8 render_loop(void) {
-    // The platform feeds the engine's own input state, whatever the game left current.
-    input_state_set_current(0);
-    if(!platform_pump_messages()) {
-        engine_state->is_running = false;
-    }
+#ifndef YPLATFORM_WEB
+// True while the system runs a loop of its own, see platform_windows_frame_set.
+static b8 in_system_loop = false;
+#endif
 
-    platform_gamepads_update();
-    input_mouse_lock_update();
+// Nothing to do: gives the time back. The system's own loop does that itself, and would only become slower.
+static void frame_skip(u64 ms) {
+#ifndef YPLATFORM_WEB
+    if (!in_system_loop) platform_sleep(ms);
+#endif
+}
 
-    if(!engine_state->is_suspended) {
+// False if the program should end.
+static b8 frame_run(void) {
+    // With other windows open, those go on, and only the main one isn't drawn.
+    const b8 is_suspended = engine_state->is_minimized && platform_windows_open_count() <= 1;
+    if (is_suspended) frame_skip(8);
+    if (!is_suspended) {
         const E_FRAME_NEED need = frame_need_get();
         if (need == FRAME_NEED_NONE || need == FRAME_NEED_LATER) {
-            #ifndef YPLATFORM_WEB
-            platform_sleep(need == FRAME_NEED_NONE ? 8 : 1);
-            #endif
+            frame_skip(need == FRAME_NEED_NONE ? 8 : 1);
             return true;
         }
         if (need == FRAME_NEED_ALL && engine_state->redraw_frames > 0) engine_state->redraw_frames--;
@@ -431,6 +436,9 @@ b8 render_loop(void) {
             ymemory_history_record();
             engine_state->memory_history_accum = 0.0;
         }
+
+        // A renderer can't start on a minimized window, which has no size. It waits until that is back.
+        if (engine_state->is_minimized) return true;
 
         // Handle deferred mid-game renderer rebuild request.
         if (engine_state->rebuild_requested) {
@@ -562,6 +570,31 @@ b8 render_loop(void) {
     return true;
 }
 
+b8 render_loop(void) {
+    // The platform feeds the engine's own input state, whatever the game left current.
+    input_state_set_current(0);
+    if (!platform_pump_messages()) {
+        engine_state->is_running = false;
+    }
+
+    platform_gamepads_update();
+    input_mouse_lock_update();
+    return frame_run();
+}
+
+#ifndef YPLATFORM_WEB
+// Runs inside platform_pump_messages above, which comes before everything else of a frame. The mouse belongs to the system
+// meanwhile, so it isn't locked.
+static void frame_in_system_loop(void) {
+    if (!engine_state->is_running) return;
+    in_system_loop = true;
+    input_state_set_current(0);
+    platform_gamepads_update();
+    if (!frame_run()) engine_state->is_running = false;
+    in_system_loop = false;
+}
+#endif
+
 void post_render_shutdown(void) {
     engine_state->is_running = false;
     engine_state->game_instance->stage = APPLICATION_STAGE_SHUTTING_DOWN;
@@ -664,11 +697,13 @@ b8 engine_run(APPLICATION* game_instance) {
     PRINT_INFO(mem_usage);
 
 #ifndef YPLATFORM_WEB
+    platform_windows_frame_set(frame_in_system_loop);
     while (engine_state->is_running) { // Game Loop
         if (!render_loop()){
             break;
         }
     }
+    platform_windows_frame_set(0);
     post_render_shutdown();
 
 #else
@@ -1222,27 +1257,24 @@ static b8 engine_on_resized(u16 code, void* sender, void* listener_inst, EVENT_C
             height = (u16)engine_state->game_instance->app_config.start_height;
         }
 
+        // Handle minimization. The last size stays: other windows and the game go on with it.
+        if (width == 0 || height == 0) {
+            if (!engine_state->is_minimized) PRINT_INFO("Window minimized.");
+            engine_state->is_minimized = true;
+            return true;
+        }
+
         // Check if different. If so, trigger a resize event.
-        if (width != engine_state->width || height != engine_state->height) {
+        if (width != engine_state->width || height != engine_state->height || engine_state->is_minimized) {
+            if (engine_state->is_minimized) PRINT_INFO("Window restored.");
+            engine_state->is_minimized = false;
             engine_state->width = width;
             engine_state->height = height;
             engine_request_redraw();
 
             PRINT_DEBUG("Window resize: %i, %i", width, height);
-
-            // Handle minimization
-            if (width == 0 || height == 0) {
-                PRINT_INFO("Window minimized, suspending application.");
-                engine_state->is_suspended = true;
-                return true;
-            } else {
-                if (engine_state->is_suspended) {
-                    PRINT_INFO("Window restored, resuming application.");
-                    engine_state->is_suspended = false;
-                }
-                engine_state->game_instance->on_resize(engine_state->game_instance, width, height);
-                renderer_on_resized(width, height);
-            }
+            engine_state->game_instance->on_resize(engine_state->game_instance, width, height);
+            renderer_on_resized(width, height);
         }
     }
 

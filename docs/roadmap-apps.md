@@ -9,7 +9,7 @@ How YwmaaEngine builds **Telegram / Flutter-class native consumer and productivi
 - **Native C/Zig footprint:** Custom arenas/TLSF memory with zero GC pauses and leak-free rebuildable/swappable GPU backends (TDR/surface-loss resilient).
 - **Battery-friendly idle rendering:** `engine_idle_rendering_set(true)` skips frames completely when nothing changes.
 - **Cross-platform UI (`ywmaa_ui`):** Flexbox/grids, virtualized lists, sortable tables, UTF-8 text editing/selection/clipboard/IME, themes/opacity, shadows/gradients, docking, node graph, color picker, **81-language CLDR i18n + RTL/Arabic shaping**, **AccessKit** (Windows/Linux) + **Web ARIA**, file drops, multi-touch gestures, pen/stylus, haptics, and both GPU (`RENDERED`) and **Web HTML DOM** backends.
-- **Platforms live:** Linux (Wayland/X11), Windows, macOS, Android, Web — plus **Several windows** Parts 1 & 3 landed on Wayland/X11.
+- **Platforms live:** Linux (Wayland/X11), Windows, macOS, Android, Web — plus **Several windows** done on Wayland, X11 and Windows.
 
 ## Architecture
 
@@ -97,7 +97,7 @@ Each step fits roughly one session.
 
 ## Later / Backlog (Post-v1)
 
-- **Multi-window pop-outs:** finishes [Several windows](roadmap-engine.md#several-windows) Parts 2, 4, and 5 (swapchains, tab tear-off, Windows/macOS).
+- **Multi-window pop-outs:** finishes [Several windows](roadmap-engine.md#several-windows) Part 5 on macOS, the only one left.
 - **Printing & PDF export:** generate/print clean vector PDFs directly from `UI_PAINT_LIST`.
 - **In-app purchases & store billing hooks** (App Store, Google Play).
 - **Embedded WebView escape hatch:** strictly optional system WebView slot for apps that must embed third-party web pages/OAuth flows.

@@ -187,6 +187,13 @@ Checked on a Quest 3S, by the owner:
   - **Seen once and not again:** one file dropped on a second window under X11 wasn't taken, after a swap. About 40 more tries worked, and nothing was found in the code.
   - **Not tried:** a real desktop such as GNOME, KDE or niri, screens with different scales, dropped files on Wayland, and fingers and pens in a second window.
   - **Tests:** `ui_dock_window_tests.c`, and new ones in `ui_host_tests.c` and `window_tests.c`. The 27 pictures are unchanged.
+- [x] **15.7 on Windows** (2026-12-25): the same as above, with `platform_win32.c`. How it works: roadmap-engine.md, "Several windows", part 5. The UI, docking and the renderers' surfaces needed no changes.
+  - **Checked** in Wine under X11, with openbox and with Wine's own frames, on Vulkan and WebGPU: dragging out and back, Escape during a drag, typing, dropdown, hovering and the wheel in both windows, selecting past the edge, clipboard, cursors, files from an Xdnd source, moving, resizing, minimizing the main window, closing by title bar, by Alt+F4 and by closing the main window. Also in Arabic, and after a rebuild and a swap with the second window open, and with a saved layout. The validation layers report only what they do without it. Once more on X11.
+  - **Cost:** one window has the same picture and frame times as before, on Linux and in Wine. Opening and closing a second one 35 times leaves no more memory in use than 5 times.
+  - **Fixed on the way, everywhere:** once the mouse had been in another window, the main one didn't hover or scroll any more (`render_view_pick.c` kept the mouse's moves from the UI, and `input.c` dropped the one that comes back to the same pixel).
+  - **Fixed on the way, on Windows:** the second press of a double click got lost. Alt+F4 did nothing. The program stood still while its title bar was held, and used a whole CPU core while minimized.
+  - **Not tried:** a real Windows PC.
+  - **Tests:** `window_tests.c` (pinches, the system's loop, placing, the mouse coming back).
 
 ### M13: Layout and style — **Done** (2026-12-24)
 - [x] **13.1 Wrapping rows:** `UI_LAYOUT.wrap` and `line_gap`, right-to-left too. How it works: UISystem.md, section 4. The testbed's Widgets window uses it for its button rows.

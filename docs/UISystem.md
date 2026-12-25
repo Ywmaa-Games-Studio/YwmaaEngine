@@ -573,13 +573,13 @@ Panels are UIs in the 3D world. They also work without a headset: on a PC or pho
 
 ### Other windows of the system
 
-A docked tab dragged out of the main window becomes a window of the system, on Linux with Wayland and X11. Elsewhere it floats inside the main window. The platform's side is in [Several windows](roadmap-engine.md#several-windows).
+A docked tab dragged out of the main window becomes a window of the system, on Linux (Wayland and X11) and Windows. Elsewhere it floats inside the main window. The platform's side is in [Several windows](roadmap-engine.md#several-windows).
 
 - **Each window is one more instance of a UI plugin**, as a panel in the world is, with its own scale, memory and input. `ui/ui_host_window.h` is engine-free; `systems/ui_host_system.c` opens the windows and hands out their input.
 - **For a plugin:** `UI_HOST_API.windows` (0 where there can only be one). `begin(key, …)` and `end` build a window inside the frame of the instance on the screen. A window is open for as long as it is built in every frame, so one that isn't closes. At most 15.
 - **Closing:** when the user closes one, `close_requested` is set for one frame. Docking then takes its panes back.
 - **Title bar:** the system's where there is one. Where a Wayland compositor leaves it to programs (`needs_title_bar`, as on GNOME), the UI draws a slim bar with the title and a close button to move it by, and edges to resize it. A compositor that promises a bar but draws none, as niri does with `prefer-no-csd`, gets none: close such a window with its shortcut or the tab's close button.
-- **Drags between windows** (`drag_begin`, `drag_get`) are the system's own on Wayland, because only the compositor knows which window is under the pointer. They carry a private type that other programs don't take. On X11 the platform layer follows the pointer itself. A picture made by the software painter follows the pointer, and every window shows where the tab would land.
+- **Drags between windows** (`drag_begin`, `drag_get`) are the system's own on Wayland, because only the compositor knows which window is under the pointer. They carry a private type that other programs don't take. On X11 and Windows the platform layer follows the pointer itself. A picture made by the software painter follows the pointer, and every window shows where the tab would land.
 - **Drawn only when it changes:** the host keeps a copy of what a window shows and compares it. A window that contains a picture the renderer draws into (`ui_viewport`) is drawn in every frame.
 - **Keyboard:** only one window has something to type into. A press in one takes that from the others.
 - **Limits:**
@@ -627,7 +627,7 @@ A docked tab dragged out of the main window becomes a window of the system, on L
 ### Docking
 - Split, tab, resize and float, with a serialisable layout. Tabs are dragged to other panes, to the sides of panes, or out into a window (`ui_dock_render_ex`). The tree of splits is data owned by the application and drawn with normal boxes.
 - **Windows of the system:** where there can be several (section 7), a tab that is let go outside of all windows gets one. It can be dragged on to any of the others, or go back with its menu ("Back to the main window"). Closing the window puts its panes back where they came from, or wherever there is room. `ui_dock_float_system` opens one from code. Nothing else changes for a program: it calls `ui_dock_render_ex` as before, and its panes are built in whichever window they are.
-- **Saved layouts** say which windows were the system's, with size and, on X11, position. Where there can only be one window, they float inside it. Older layouts still load.
+- **Saved layouts** say which windows were the system's, with size and, on X11 and Windows, position. Where there can only be one window, they float inside it. Older layouts still load.
 
 ### Large content
 - Virtualise long lists and trees: build only the visible rows.
@@ -876,6 +876,7 @@ WLR_BACKENDS=x11 sway                                                           
 ```
 
 - In the testbed: General > Editor mockup, then drag its Notes tab out.
+- For Windows, the same in Wine, with a `WINEPREFIX` of its own. `wine reg add 'HKCU\Software\Wine\X11 Driver' /v Managed /d N` lets Wine draw and move the windows itself, as Windows does. Then a second window opened with N doesn't get the keys.
 - Without a window manager, X11 has nobody to ask a window to close or to minimize it.
 - NVIDIA's Vulkan can't present on a sway in Xvfb. Use WebGPU there, or a software driver with `VK_ICD_FILENAMES`.
 - A path to the socket must stay under about 100 characters.

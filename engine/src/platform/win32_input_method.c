@@ -7,12 +7,21 @@
 #include "platform/ime_composition.h"
 #include "platform/platform.h"
 #include "platform/platform_text_input.h"
+#include "platform/platform_window.h"
 #include "platform/win32_input_method.h"
 
 #include <imm.h>
 #include <stdlib.h>
 
+// As last asked for in each window, by its index.
 static struct {
+    b8 is_wanted;  // a text field has the focus there
+    PLATFORM_TEXT_INPUT field;
+} requests[PLATFORM_WINDOWS_MAX];
+
+// Of the window that the input method works for: the last one with the focus.
+static struct {
+    u32 index;
     HWND window;
     b8 enabled;     // a text field has focus
     b8 composing;   // between WM_IME_STARTCOMPOSITION and WM_IME_ENDCOMPOSITION
@@ -111,7 +120,7 @@ static void composition_cancel(void) {
     input_process_composition(0, 0, 0, 0);
 }
 
-void platform_text_input_set(const PLATFORM_TEXT_INPUT* request) {
+static void request_apply(const PLATFORM_TEXT_INPUT* request) {
     if (!state.window) return;
     // What is typed as a password is nobody's business.
     if (request && request->type == PLATFORM_TEXT_INPUT_TYPE_PASSWORD) request = 0;
@@ -135,10 +144,43 @@ void platform_text_input_set(const PLATFORM_TEXT_INPUT* request) {
     if (caret_moved) caret_send();
 }
 
+void platform_text_input_set(const PLATFORM_TEXT_INPUT* request) {
+    const u32 index = platform_window_input_index();
+    if (index == INVALID_ID) return;
+    requests[index].is_wanted = request != 0;
+    if (request) requests[index].field = *request;
+    if (index == state.index) request_apply(request);  // for others once they have the focus
+}
+
 void platform_text_input_cancel(void) {
-    if (state.enabled) composition_cancel();
+    if (state.enabled && platform_window_input_index() == state.index) composition_cancel();
 }
 //END Text fields
+
+//START Windows
+void win32_input_method_window_opened(u32 index, HWND window) {
+    requests[index].is_wanted = false;
+    ImmAssociateContextEx(window, 0, 0);
+}
+
+void win32_input_method_window_focused(u32 index, HWND window) {
+    if (state.window == window) return;
+    INPUT_STATE* before = input_state_get_current();
+    if (platform_window_input_use(state.index)) request_apply(0);
+    input_state_set_current(before);
+    ZeroMemory(&state, sizeof(state));
+    state.index = index;
+    state.window = window;
+    request_apply(requests[index].is_wanted ? &requests[index].field : 0);
+}
+
+void win32_input_method_window_closed(u32 index) {
+    requests[index].is_wanted = false;
+    if (state.index != index) return;
+    ZeroMemory(&state, sizeof(state));
+    state.index = INVALID_ID;
+}
+//END Windows
 
 b8 win32_input_method_message(HWND window, UINT message, WPARAM w_param, LPARAM l_param, LRESULT* out_result) {
     if (!state.window || window != state.window) return false;
@@ -175,7 +217,7 @@ b8 win32_input_method_message(HWND window, UINT message, WPARAM w_param, LPARAM 
 void win32_input_method_start(HWND window) {
     ZeroMemory(&state, sizeof(state));
     state.window = window;
-    ImmAssociateContextEx(window, 0, 0);
+    win32_input_method_window_opened(0, window);
 }
 
 void win32_input_method_stop(void) {

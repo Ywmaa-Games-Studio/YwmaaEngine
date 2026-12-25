@@ -291,6 +291,7 @@ input_state_set_current(0);                                   // back to the mai
 - **Only the main window** has gamepads, XR and mouse lock. While another window has the focus, `input_has_focus` is false for the main one, and gamepads read as at rest.
 - **When the focus moves,** the old window gets `EVENT_CODE_INPUT_CANCELLED` and everything held there is released. A key that is still down doesn't count as pressed in the new window.
 - **A drag** goes on past the window's edge, and ends in the window where it began.
+- **The wheel** goes to the window under the pointer, also if another one has the focus.
 - Positions are in each window's own framebuffer pixels, which differ with its display scale.
 - A recording covers one window.
 

@@ -131,7 +131,7 @@ Tests or builds pass, but nobody has used these on the real thing:
 - **X11 input methods:** IBus, Japanese. Fcitx 5 with Pinyin works in Xvfb with Openbox, also when it starts late, stops in the middle of a word and comes back.
 - **X11:** any real touchscreen, touchpad or tablet, a server with XInput older than 2.2 or without gestures, and window managers that take touches for themselves. Virtual ones work on Xorg: fine and whole wheel steps, two fingers, pinches, a pen and an eraser with pressure and tilt, unplugging in the middle of a stroke. Mouse lock, key repeat, input methods and file drops still work next to them, and without libXi the mouse works as before. In Xwayland only a real mouse was tried.
 - **Two fingers on the node graph and viewports:** Safari on an iPhone, where the page might zoom along. An Android phone works, in the app and in Brave.
-- **Hand tracking:** headsets other than the Quest 3S. There, two hands work, and a hand next to a controller. How much more power that takes wasn't measured.
+- **Hand tracking:** headsets other than the Quest 3S. There, two hands work, a hand next to a controller, and scrolling by pinching. How much more power that takes wasn't measured.
 - **Pens:** any real one. A virtual one works on Android 14 and on niri. On Wayland, KDE and GNOME weren't tried, nor a tablet with buttons of its own.
 
 ## Next steps
@@ -148,7 +148,7 @@ In the suggested order; steps 1 to 7, gamepads and pens on Android, input method
 | 13. Two fingers zoom graphs and viewports | **Done**, tried on an Android phone |
 | 14. Hand tracking in XR | **Done**, tried on the Quest 3S |
 | 15. One hand and one controller in XR | **Done**, tried on the Quest 3S |
-| 16. Scrolling by pinching in XR | **Done**, in Monado with made-up hands; not yet on the Quest |
+| 16. Scrolling by pinching in XR | **Done**, tried on the Quest 3S |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
 

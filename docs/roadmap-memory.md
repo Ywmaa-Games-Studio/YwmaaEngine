@@ -11,7 +11,9 @@ Where the engine's memory comes from, and what comes next. Finished steps and ol
 | [ymemory.h](../engine/src/core/ymemory.h) | `yallocate` and `yfree`: the engine's heap, with TLSF for larger blocks, size-classed small blocks with per-thread caches, a tag for each block, and numbers |
 | [tlsf.h](../engine/src/memory/tlsf.h) | The general heap itself, in memory it is given. Allocating and freeing take the same few steps however many blocks there are |
 | [small_blocks.h](../engine/src/memory/small_blocks.h) | Blocks up to 256 bytes from 4 KiB pages in 64 KiB TLSF slabs, with per-thread caches and lock-free cross-thread freeing |
-| [linear_allocator.h](../engine/src/memory/linear_allocator.h) | Arena: memory for one frame, and the state of the engine's systems |
+| [allocator.h](../engine/src/memory/allocator.h) | Lightweight `ALLOCATOR` handle (`vtable`, `context`, `default_tag`) usable by containers; wraps the engine heap, a linear arena, or future Step 5 `YHEAP` / named memory areas |
+| [linear_allocator.h](../engine/src/memory/linear_allocator.h) | Arena: alignment, peak tracking, rewind markers, in-place top resize, and optional growth by chaining chunks (pointers stay stable). Right-sized for system states and per-frame allocations |
+| [pool_allocator.h](../engine/src/memory/pool_allocator.h) | Paged pool for fixed-size objects with 32-bit generational `POOL_HANDLE`s (generation 0 invalid), stable pointers across growth, and bitmask-accelerated iteration |
 | [freelist.h](../engine/src/memory/freelist.h) | Places in memory the CPU can't write bookkeeping into: the shared vertex and index buffers |
 | [ui_memory.h](../ywmaa_ui/src/ui/ui_memory.h) | The UI's memory: from the engine, a block, or functions. Can be locked, so that nothing is allocated after the start |
 
@@ -44,22 +46,19 @@ At the end, the log has a line with `[MEMORY]`: the most that was used, and how 
 
 ## Where it stands
 
-Current Step 2 numbers (full before/after tables are in [memory-history.md](memory-history.md)):
+Current Step 3 numbers (full before/after tables are in [memory-history.md](memory-history.md)):
 
-- **Speed (1 free + 1 allocate):** 1 thread up to 256 B is **39.9 ns** (`calloc` 17.8 ns); 8 threads is **93.7 ns** (`calloc` 84.4 ns); 20,000 live up to 64 B is **59.3 ns**; 1,000 live up to 64 KiB is **2,324 ns** (`calloc` 2,459 ns).
-- **Startup & footprint:** 1 GiB heap starts in **0.05 ms / 0.3 MiB RSS**; Web starts at **256 MB** and grows; `TLSF_HEAP` is **3,176 B** (32-bit) / **8,328 B** (64-bit).
+- **Speed (1 free + 1 allocate, Step 2 baseline / Step 3 check):** 1 thread up to 256 B is **42.9 ns** (`calloc` 20.2 ns); 8 threads is **106.1 ns** (`calloc` 60.3 ns); 20,000 live up to 64 B is **70.0 ns**; 1,000 live up to 64 KiB is **2,355 ns** (`calloc` 2,553 ns).
+- **Startup & footprint:** 1 GiB heap starts in **0.058 ms / 0.3 MiB RSS**; Web starts at **256 MB** and grows; `TLSF_HEAP` is **3,176 B** (32-bit) / **8,328 B** (64-bit).
 - **Fragmentation:** 3M random changes up to 32 KiB → 105.9 MiB asked, 106.3 MiB in blocks, **116.4 MiB reserved** in 13 regions.
-- **Sponza (`--load-scene --benchmark=30`):** **1,004.3 MiB RSS peak**; heap used **124.0 MiB**, reserved **162.0 MiB**, grew **4 times**.
-- **What the engine allocates:** loading and showing Sponza takes about 5,250 allocations (1,158 from other threads), then 2 per frame, both darrays. 56% are up to 64 bytes. None is a single vector, matrix or other math type: they are in arrays, in structs or on the stack.
+- **Sponza (`--load-scene --benchmark=30`):** heap used **124.0 MiB**, reserved **162.0 MiB**, grew **5 times**; **0 heap allocations per frame** in steady state (`frames >= 10`: 0 total over 21 frames, max 0, last 0).
+- **Arenas (peak / reserved, 0 growths):** `systems` **355.7 / 512.0 KiB** (was 32 MiB), `gpu_systems` **39.02 / 42.00 MiB** (was 64 MiB), `frame` **3.4 / 256.0 KiB** (was 64 MiB) — **117.25 MiB** less reserved arena space.
+- **What the engine allocates:** loading and showing Sponza takes about 5,250 allocations (1,158 from other threads), then **0 per frame** (both per-frame view packet darrays now live in `frame_allocator` and grow in place). 56% are up to 64 bytes. None is a single vector, matrix or other math type: they are in arrays, in structs or on the stack.
 
 ## Steps
 
 Each fits one session. A step that is about speed starts with a benchmark, and isn't done if the benchmark doesn't show a gain.
 
-- [ ] **3. Arenas and pools.**
-  - **Scope:** arenas get an alignment, a peak, a marker to go back to, and may grow. A pool for many objects of one type that come and go, such as physics bodies or sounds, with handles that notice a freed object. An `ALLOCATOR` that containers can be given, so that a darray can live in an arena. The 2 allocations per frame go away.
-  - **Files:** `linear_allocator.{h,c}`, new `memory/pool_allocator.{h,c}` and `memory/allocator.h`, `darray`.
-  - **Done when:** the testbed allocates nothing per frame, and the 32 and 64 MiB arenas of the systems are as big as they need to be.
 - [ ] **4. The engine suggests the start size.**
   - **Scope:** a test run of the game writes its peaks (heap, frame arena, system arenas) into a file, with a margin, and exporting a game uses it. What the application sets by hand comes first. Several runs keep the highest numbers.
   - **Needs first:** exporting a game (see [Editor](roadmap-engine.md#editor)). Until then, the `[MEMORY]` line has the number.

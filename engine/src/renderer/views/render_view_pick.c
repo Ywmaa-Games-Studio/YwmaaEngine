@@ -8,6 +8,7 @@
 #include "math/ymath.h"
 #include "math/transform.h"
 #include "memory/linear_allocator.h"
+#include "memory/allocator.h"
 #include "data_structures/darray.h"
 #include "systems/resource_system.h"
 #include "systems/shader_system.h"
@@ -275,16 +276,16 @@ b8 render_view_pick_on_packet_build(const struct RENDER_VIEW* self, struct LINEA
     PICK_PACKET_DATA* packet_data = (PICK_PACKET_DATA*)data;
     RENDER_VIEW_PICK_INTERNAL_DATA* internal_data = (RENDER_VIEW_PICK_INTERNAL_DATA*)self->internal_data;
 
-    out_packet->geometries = darray_create(GEOMETRY_RENDER_DATA);
+    // Set the pick packet data to extended data before geometries so geometries sits at the top of frame_allocator and grows in place.
+    packet_data->ui_geometry_count = 0;
+    out_packet->extended_data = linear_allocator_allocate(frame_allocator, sizeof(PICK_PACKET_DATA));
+
+    out_packet->geometries = darray_create_with(GEOMETRY_RENDER_DATA, allocator_linear(frame_allocator));
     out_packet->view = self;
 
     // TODO: Get active camera.
     Camera* world_camera = camera_system_get_default();
     internal_data->world_shader_info.view = camera_view_get(world_camera);
-
-    // Set the pick packet data to extended data.
-    packet_data->ui_geometry_count = 0;
-    out_packet->extended_data = linear_allocator_allocate(frame_allocator, sizeof(PICK_PACKET_DATA));
 
     // Iterate all meshes in UI data. World objects are read straight from their list.
     for (u32 i = 0; i < packet_data->ui_mesh_data.mesh_count; ++i) {

@@ -131,7 +131,7 @@ b8 application_boot(struct APPLICATION* application_instance) {
 
     APPLICATION_CONFIG* config = &application_instance->app_config;
 
-    config->frame_allocator_size = MEBIBYTES(64);
+    config->frame_allocator_size = KIBIBYTES(256);
     config->app_frame_data_size = sizeof(TESTBED_APPLICATION_FRAME_DATA);
 
     // The UIs this build has (-Dui=), all of them unless --ui= says otherwise.

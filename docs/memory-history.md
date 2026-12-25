@@ -85,3 +85,35 @@ Added [small_blocks.h](../engine/src/memory/small_blocks.h) / [small_blocks.c](.
   - `zig build memory-benchmark`.
   - Full `zig build`: exited 0.
   - Sponza testbed (`./testbed --load-scene --benchmark=30` inside `nix-shell`): exited 0, 1,004.3 MiB RSS peak.
+
+---
+
+### Step 3 — Arenas and pools
+
+Upgraded `LINEAR_ALLOCATOR`, added the lightweight `ALLOCATOR` handle interface and paged `POOL_ALLOCATOR`, added optional allocator support and in-place growth to `darray`, removed the 2 per-frame heap allocations in the testbed, and right-sized the system and frame arenas.
+
+- **Design:**
+  - [allocator.h](../engine/src/memory/allocator.h): lightweight `ALLOCATOR` (`vtable`, `context`, `default_tag`) with `NULL` vtable routing to the default engine heap and inline `allocator_allocate` / `allocator_reallocate` (with allocate+copy+free fallback) / `allocator_free` helpers. Designed so Step 5's `YHEAP` / named memory areas plug in without container changes. `allocator_linear()` uses a file-static vtable inside `linear_allocator.c` to avoid cross-DLL data symbol imports.
+  - [linear_allocator.h](../engine/src/memory/linear_allocator.h) / [linear_allocator.c](../engine/src/memory/linear_allocator.c): added `linear_allocator_allocate_aligned`, peak tracking (`linear_allocator_peak`), `linear_allocator_mark` / `linear_allocator_rewind`, `linear_allocator_resize_in_place` (top-of-chunk grow/shrink), and growable chunk chaining via `linear_allocator_create_growable` (never reallocates a single buffer, keeping pointers stable; chunks align payload to 16 bytes even on 32-bit musl and are reused across rewinds/`free_all`). Updated [ui_standalone.c](../ywmaa_ui/standalone/ui_standalone.c) to match while keeping the 32-bit 64 KiB UI budget intact.
+  - [pool_allocator.h](../engine/src/memory/pool_allocator.h) / [pool_allocator.c](../engine/src/memory/pool_allocator.c): paged fixed-size object pool with `POOL_HANDLE` (32-bit `index` + 32-bit `generation`, generation `0` reserved invalid, wraps `UINT32_MAX → 1`), O(1) power-of-two shift/mask lookup, pointer stability across page growth, `max_pages` cap, `pool_allocator_clear` (bumps occupied generations to invalidate stale handles), and bitmask-accelerated iteration (`occupied_bits` + `ctz64`) safe against freeing the current item during iteration. Added `MEMORY_TAG_POOL` (29 tags total, ≤ `SMALL_MAX_TAGS` 32).
+  - [darray.h](../engine/src/data_structures/darray.h) / [darray.c](../engine/src/data_structures/darray.c): added `darray_create_with` / `darray_reserve_with` while preserving `darray_create` / `darray_reserve` compatibility; switched to a 16-byte-aligned `DARRAY_HEADER` storing `ALLOCATOR`; removed redundant double-zeroing on create; switched resizing to `allocator_reallocate` for in-place growth on TLSF heap or arena top; fixed 32-bit pointer arithmetic and `%llu` format specifiers.
+  - **Zero per-frame allocations:** moved `out_packet->geometries` in [render_view_ui.c](../engine/src/renderer/views/render_view_ui.c) and [render_view_pick.c](../engine/src/renderer/views/render_view_pick.c) to `darray_create_with(GEOMETRY_RENDER_DATA, allocator_linear(frame_allocator))`, allocated after `extended_data` so they sit at the arena top and grow in place.
+  - **Instrumentation & bug fix:** added monotonic `total_allocations` to `MEMORY_HEAP_STATS` and `SMALL_STATS` (single-writer relaxed load+store in `small_blocks.c`, zero atomic RMWs), logged arena peaks and steady-state per-frame heap allocations in [engine.c](../engine/src/core/engine.c) (destroying `frame_allocator` and freeing `application_frame_data` cleanly before `systems_manager_shutdown`), and fixed a pre-existing double-destroy / use-after-free in `systems_manager_shutdown` ([systems_manager.c](../engine/src/core/systems_manager.c)) that called `linear_allocator_destroy` again after `memory_system_shutdown` had freed `SYSTEMS_MANAGER_STATE`.
+
+**Measured (2026-12-25, Ryzen 7 5800H / RTX 3070 Laptop GPU, Sponza `--load-scene --benchmark=30`):**
+
+| Metric | Before (Step 2) | After (Step 3) |
+|---|---:|---:|
+| `systems_allocator` peak / reserved | — / 32.0 MiB | **355.7 KiB / 512.0 KiB** (0 growths) |
+| `gpu_systems_allocator` peak / reserved | — / 64.0 MiB | **39.02 MiB / 42.00 MiB** (0 growths) |
+| `frame_allocator` peak / reserved | — / 64.0 MiB | **3.4 KiB / 256.0 KiB** (0 growths) |
+| Total arena memory reserved | 160.0 MiB | **42.75 MiB** (−117.25 MiB) |
+| Steady-state per-frame heap allocations | 2 / frame | **0 / frame** (0 total over 21 frames ≥ 10, max 0, last 0) |
+| Sponza heap used / reserved peak | 124.0 MiB / 162.0 MiB | 124.0 MiB / 162.0 MiB |
+
+- **Benchmark check (`zig build memory-benchmark`, no regression):** 1 GiB start **0.058 ms / 0.3 MiB RSS**; fragmentation **105.9 MiB asked / 106.3 MiB blocks / 116.4 MiB reserved** (13 regions); 1,000 live up to 64 KiB **2,355 ns** (`calloc` 2,553 ns); 100,000 live up to 1 KiB **350.3 ns**; 1 thread up to 256 B **42.9 ns** (`calloc` 20.2 ns); 8 threads **106.1 ns** (`calloc` 60.3 ns).
+- **What was checked:**
+  - `zig build test-memory` (`-Wall -Werror`): 64-bit **13/13**, `-Dmalloc` **11/11**, 32-bit musl **13/13** (added tests for `linear_allocator` alignment/peak/mark/rewind/growable chunk reuse/in-place resize, `ALLOCATOR` + `darray` custom tag/heap/arena in-place growth/move fallback/mock vtable, and `pool_allocator` generational handles/ABA/pointer stability/`max_pages`/`clear`/sparse iteration with free-during-iter/arena-backed pool).
+  - `zig build test`: **316 passed, 0 failed, 1 skipped**; UI standalone **159 passed**; UI pictures **24/24**; 32-bit 64 KiB UI memory tests all passed (57,596 B English, 52,388 B painted, 38,276 B font-in-program, 46,996 B Arabic).
+  - Full `zig build`: exited 0.
+  - Sponza testbed (`./testbed --load-scene --benchmark=30` inside `nix-shell`): exited 0, 0 arena growths, 0 steady-state per-frame heap allocations.

@@ -7,6 +7,7 @@
 #include "math/ymath.h"
 #include "math/transform.h"
 #include "memory/linear_allocator.h"
+#include "memory/allocator.h"
 #include "data_structures/darray.h"
 #include "systems/resource_system.h"
 #include "systems/material_system.h"
@@ -155,15 +156,16 @@ b8 render_view_ui_on_packet_build(const struct RENDER_VIEW* self, struct LINEAR_
     UI_PACKET_DATA* packet_data = (UI_PACKET_DATA*)data;
     RENDER_VIEW_UI_INTERNAL_DATA* internal_data = (RENDER_VIEW_UI_INTERNAL_DATA*)self->internal_data;
 
-    out_packet->geometries = darray_create(GEOMETRY_RENDER_DATA);
+    // Allocate extended_data before geometries so geometries sits at the top of frame_allocator and grows in place.
+    out_packet->extended_data = linear_allocator_allocate(frame_allocator, sizeof(UI_PACKET_DATA));
+    ycopy_memory(out_packet->extended_data, packet_data, sizeof(UI_PACKET_DATA));
+
+    out_packet->geometries = darray_create_with(GEOMETRY_RENDER_DATA, allocator_linear(frame_allocator));
     out_packet->view = self;
 
     // Set matrices, etc.
     out_packet->projection_matrix = internal_data->projection_matrix;
     out_packet->view_matrix = internal_data->view_matrix;
-
-    out_packet->extended_data = linear_allocator_allocate(frame_allocator, sizeof(UI_PACKET_DATA));
-    ycopy_memory(out_packet->extended_data, packet_data, sizeof(UI_PACKET_DATA));
 
     // Made here, before the frame's commands are recorded.
     for (u32 i = 0; packet_data->ui_layers && i < packet_data->ui_layers->count; ++i) {

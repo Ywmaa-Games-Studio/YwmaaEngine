@@ -65,6 +65,7 @@ typedef struct SMALL_THREAD {
     // Read concurrently by stats queries under small->mutex.
     _Atomic i64 used_delta;
     _Atomic i64 alloc_count_delta;
+    _Atomic u64 alloc_total;
     _Atomic i64 tag_deltas[SMALL_MAX_TAGS];
     _Atomic u64 tag_added[SMALL_MAX_TAGS];
     _Atomic u64 tag_removed[SMALL_MAX_TAGS];
@@ -225,6 +226,8 @@ static void thread_stats_add(SMALL_THREAD* thread, u8 tag, u16 slot_size) {
     atomic_store_explicit(&thread->used_delta, used, memory_order_relaxed);
     i64 count = atomic_load_explicit(&thread->alloc_count_delta, memory_order_relaxed) + 1;
     atomic_store_explicit(&thread->alloc_count_delta, count, memory_order_relaxed);
+    u64 total = atomic_load_explicit(&thread->alloc_total, memory_order_relaxed) + 1U;
+    atomic_store_explicit(&thread->alloc_total, total, memory_order_relaxed);
     i64 tagged = atomic_load_explicit(&thread->tag_deltas[tag], memory_order_relaxed) + (i64)slot_size;
     atomic_store_explicit(&thread->tag_deltas[tag], tagged, memory_order_relaxed);
     u64 added = atomic_load_explicit(&thread->tag_added[tag], memory_order_relaxed) + (u64)slot_size;
@@ -246,8 +249,10 @@ static void thread_stats_sub(SMALL_THREAD* thread, u8 tag, u16 slot_size) {
 static void thread_stats_commit_and_reset(SMALL_BLOCKS* small, SMALL_THREAD* thread) {
     small->base_used += atomic_load_explicit(&thread->used_delta, memory_order_relaxed);
     small->base_alloc_count += atomic_load_explicit(&thread->alloc_count_delta, memory_order_relaxed);
+    small->base_alloc_total += atomic_load_explicit(&thread->alloc_total, memory_order_relaxed);
     atomic_store_explicit(&thread->used_delta, 0, memory_order_relaxed);
     atomic_store_explicit(&thread->alloc_count_delta, 0, memory_order_relaxed);
+    atomic_store_explicit(&thread->alloc_total, 0, memory_order_relaxed);
     for (u32 i = 0; i < SMALL_MAX_TAGS; ++i) {
         i64 d = atomic_load_explicit(&thread->tag_deltas[i], memory_order_relaxed);
         if (d) {
@@ -756,6 +761,7 @@ b8 small_blocks_get_info(const SMALL_BLOCKS* small, const void* block, u64* out_
 void small_blocks_stats(const SMALL_BLOCKS* small, SMALL_STATS* out_stats) {
     i64 used = small->base_used;
     i64 alloc_count = small->base_alloc_count;
+    u64 alloc_total = small->base_alloc_total;
     i64 tagged[SMALL_MAX_TAGS];
     u64 added[SMALL_MAX_TAGS];
     u64 removed[SMALL_MAX_TAGS];
@@ -767,6 +773,7 @@ void small_blocks_stats(const SMALL_BLOCKS* small, SMALL_STATS* out_stats) {
     for (const SMALL_THREAD* t = small->threads_head; t; t = t->next) {
         used += atomic_load_explicit(&t->used_delta, memory_order_relaxed);
         alloc_count += atomic_load_explicit(&t->alloc_count_delta, memory_order_relaxed);
+        alloc_total += atomic_load_explicit(&t->alloc_total, memory_order_relaxed);
         for (u32 i = 0; i < SMALL_MAX_TAGS; ++i) {
             tagged[i] += atomic_load_explicit(&t->tag_deltas[i], memory_order_relaxed);
             added[i] += atomic_load_explicit(&t->tag_added[i], memory_order_relaxed);
@@ -775,6 +782,7 @@ void small_blocks_stats(const SMALL_BLOCKS* small, SMALL_STATS* out_stats) {
     }
     out_stats->used = used > 0 ? (u64)used : 0;
     out_stats->alloc_count = alloc_count > 0 ? (u64)alloc_count : 0;
+    out_stats->total_allocations = alloc_total;
     out_stats->slab_bytes = small->slab_bytes;
     out_stats->slab_count = small->slab_count;
     for (u32 i = 0; i < SMALL_MAX_TAGS; ++i) {

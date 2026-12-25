@@ -54,7 +54,8 @@ static const char* memory_tag_strings[MEMORY_TAG_MAX_TAGS] = {
     "SYSTEM_FONT",
     "KEYMAP     ",
     "HASHTABLE  ",
-    "UI         "};
+    "UI         ",
+    "POOL       "};
 
 // Growing by a quarter each time gets to 64 GiB with far fewer.
 #ifndef MEMORY_MAX_REGIONS
@@ -423,6 +424,7 @@ static void* allocate(u64 size, u16 alignment, E_MEMORY_TAG tag) {
     if (block) {
         count_allocated(block_size, (u8)tag);
         count_used(block_size, 0);
+        state.heap_stats.total_allocations++;
     } else {
         failed = ++state.heap_stats.failed_count;
     }
@@ -591,6 +593,7 @@ void ymemory_heap_stats(MEMORY_HEAP_STATS* out_stats) {
         if (total_used > state.heap_stats.used_peak) state.heap_stats.used_peak = total_used;
         *out_stats = state.heap_stats;
         out_stats->used = total_used;
+        out_stats->total_allocations += small_stats.total_allocations;
         ymutex_unlock(&state.mutex);
         return;
     }

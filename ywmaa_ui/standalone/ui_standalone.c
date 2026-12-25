@@ -71,8 +71,8 @@ void* ycopy_memory(void* dest, const void* source, u64 size) {
 
 //START Linear allocator
 void linear_allocator_create(u64 total_size, void* memory, LINEAR_ALLOCATOR* out_allocator) {
-    *out_allocator = (LINEAR_ALLOCATOR){.total_size = total_size, .memory = memory, .owns_memory = memory == 0};
-    if (!memory) out_allocator->memory = yallocate(total_size, MEMORY_TAG_LINEAR_ALLOCATOR);
+    *out_allocator = (LINEAR_ALLOCATOR){.total_size = total_size, .reserved = total_size, .memory = memory, .owns_memory = memory == 0};
+    if (!memory && total_size > 0) out_allocator->memory = yallocate(total_size, MEMORY_TAG_LINEAR_ALLOCATOR);
 }
 
 void linear_allocator_destroy(LINEAR_ALLOCATOR* allocator) {
@@ -80,25 +80,69 @@ void linear_allocator_destroy(LINEAR_ALLOCATOR* allocator) {
     *allocator = (LINEAR_ALLOCATOR){0};
 }
 
-// Zeroed blocks that start at a multiple of 8, like the engine's.
-void* linear_allocator_allocate(LINEAR_ALLOCATOR* allocator, u64 size) {
-    if (!allocator || !allocator->memory) {
+// Zeroed blocks that start at a multiple of `alignment`, like the engine's.
+void* linear_allocator_allocate_aligned(LINEAR_ALLOCATOR* allocator, u64 size, u64 alignment) {
+    if (!allocator || !allocator->memory || !alignment || (alignment & (alignment - 1))) {
         PRINT_ERROR("linear_allocator_allocate - provided allocator not initialized.");
         return 0;
     }
-    u64 start = (u64)(uintptr_t)allocator->memory;
-    u64 offset = get_aligned(start + allocator->allocated, 8) - start;
-    if (offset + size > allocator->total_size) {
+    uintptr_t start = (uintptr_t)allocator->memory;
+    uintptr_t cur = start + (uintptr_t)allocator->allocated;
+    uintptr_t aligned = (cur + (uintptr_t)(alignment - 1)) & ~(uintptr_t)(alignment - 1);
+    u64 offset = (u64)(aligned - start);
+    if (offset > allocator->total_size || size > allocator->total_size - offset) {
         u64 remaining = offset < allocator->total_size ? allocator->total_size - offset : 0;
         PRINT_ERROR("linear_allocator_allocate - Tried to allocate %lluB, only %lluB remaining.", size, remaining);
         return 0;
     }
     allocator->allocated = offset + size;
-    return yzero_memory((u8*)allocator->memory + offset, size);
+    if (allocator->allocated > allocator->peak) allocator->peak = allocator->allocated;
+    return size ? yzero_memory((u8*)allocator->memory + offset, size) : (u8*)allocator->memory + offset;
+}
+
+void* linear_allocator_allocate(LINEAR_ALLOCATOR* allocator, u64 size) {
+    return linear_allocator_allocate_aligned(allocator, size, 8);
+}
+
+b8 linear_allocator_resize_in_place(LINEAR_ALLOCATOR* allocator, void* block, u64 old_size, u64 new_size) {
+    if (!allocator || !allocator->memory || !block) return false;
+    uintptr_t start = (uintptr_t)allocator->memory;
+    uintptr_t addr = (uintptr_t)block;
+    if (addr < start) return false;
+    u64 offset = (u64)(addr - start);
+    if (offset > allocator->allocated || old_size != allocator->allocated - offset) return false;
+    if (new_size > allocator->total_size - offset) return false;
+    allocator->allocated = offset + new_size;
+    if (new_size > old_size) {
+        yzero_memory((u8*)block + old_size, new_size - old_size);
+        if (allocator->allocated > allocator->peak) allocator->peak = allocator->allocated;
+    }
+    return true;
+}
+
+LINEAR_ALLOCATOR_MARKER linear_allocator_mark(const LINEAR_ALLOCATOR* allocator) {
+    if (!allocator) return (LINEAR_ALLOCATOR_MARKER){0};
+    return (LINEAR_ALLOCATOR_MARKER){.allocated = allocator->allocated};
+}
+
+void linear_allocator_rewind(LINEAR_ALLOCATOR* allocator, LINEAR_ALLOCATOR_MARKER marker) {
+    if (allocator && marker.allocated <= allocator->total_size) allocator->allocated = marker.allocated;
 }
 
 void linear_allocator_free_all(LINEAR_ALLOCATOR* allocator) {
     if (allocator) allocator->allocated = 0;
+}
+
+u64 linear_allocator_allocated(const LINEAR_ALLOCATOR* allocator) {
+    return allocator ? allocator->allocated : 0;
+}
+
+u64 linear_allocator_peak(const LINEAR_ALLOCATOR* allocator) {
+    return allocator ? allocator->peak : 0;
+}
+
+u64 linear_allocator_reserved(const LINEAR_ALLOCATOR* allocator) {
+    return allocator ? allocator->reserved : 0;
 }
 //END Linear allocator
 

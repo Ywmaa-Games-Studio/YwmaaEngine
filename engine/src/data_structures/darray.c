@@ -2,121 +2,183 @@
 
 #include "core/ymemory.h"
 #include "core/logger.h"
+
+#include <stdint.h>
 #include <string.h>
 
+#define DARRAY_ALIGNMENT 16U
+
+typedef struct DARRAY_HEADER {
+    _Alignas(16) u64 capacity;
+    u64 length;
+    u64 stride;
+    ALLOCATOR allocator;
+} DARRAY_HEADER;
+
+STATIC_ASSERT(sizeof(DARRAY_HEADER) % DARRAY_ALIGNMENT == 0, "DARRAY_HEADER must preserve 16-byte alignment for elements.");
+
 void* _darray_create(u64 length, u64 stride) {
-    u64 header_size = DARRAY_FIELD_LENGTH * sizeof(u64);
-    u64 array_size = length * stride;
-    u64* new_array = yallocate_aligned(header_size + array_size, 8, MEMORY_TAG_DARRAY);
-    yset_memory(new_array, 0, header_size + array_size);
-    new_array[DARRAY_CAPACITY] = length;
-    new_array[DARRAY_LENGTH] = 0;
-    new_array[DARRAY_STRIDE] = stride;
-    return (void*)(new_array + DARRAY_FIELD_LENGTH);
+    return _darray_create_with(length, stride, allocator_heap(MEMORY_TAG_DARRAY));
+}
+
+void* _darray_create_with(u64 length, u64 stride, ALLOCATOR allocator) {
+    if (stride > 0 && length > (UINT64_MAX - sizeof(DARRAY_HEADER)) / stride) {
+        PRINT_ERROR("_darray_create_with - size overflow (length %llu, stride %llu).",
+                    (unsigned long long)length, (unsigned long long)stride);
+        return 0;
+    }
+    u64 total_size = sizeof(DARRAY_HEADER) + length * stride;
+    // allocator_allocate already returns zeroed memory.
+    DARRAY_HEADER* header = allocator_allocate(&allocator, total_size, DARRAY_ALIGNMENT, MEMORY_TAG_DARRAY);
+    if (!header) {
+        return 0;
+    }
+    header->capacity = length;
+    header->length = 0;
+    header->stride = stride;
+    header->allocator = allocator;
+    return (void*)(header + 1);
 }
 
 void _darray_destroy(void* array) {
     if (array) {
-        u64* header = ((u64*)array) - DARRAY_FIELD_LENGTH;
-        //u64 header_size = DARRAY_FIELD_LENGTH * sizeof(u64);
-        //u64 total_size = header_size + header[DARRAY_CAPACITY] * header[DARRAY_STRIDE];
-        yfree(header);
+        DARRAY_HEADER* header = ((DARRAY_HEADER*)array) - 1;
+        ALLOCATOR alloc = header->allocator;
+        u64 total_size = sizeof(DARRAY_HEADER) + header->capacity * header->stride;
+        allocator_free(&alloc, header, total_size);
     }
 }
 
 u64 _darray_field_get(void* array, u64 field) {
-    u64* header = (u64*)array - DARRAY_FIELD_LENGTH;
-    return header[field];
+    DARRAY_HEADER* header = ((DARRAY_HEADER*)array) - 1;
+    switch (field) {
+        case DARRAY_CAPACITY: return header->capacity;
+        case DARRAY_LENGTH: return header->length;
+        case DARRAY_STRIDE: return header->stride;
+        default: return 0;
+    }
 }
 
 void _darray_field_set(void* array, u64 field, u64 value) {
-    u64* header = (u64*)array - DARRAY_FIELD_LENGTH;
-    header[field] = value;
+    DARRAY_HEADER* header = ((DARRAY_HEADER*)array) - 1;
+    switch (field) {
+        case DARRAY_CAPACITY: header->capacity = value; break;
+        case DARRAY_LENGTH: header->length = value; break;
+        case DARRAY_STRIDE: header->stride = value; break;
+        default: break;
+    }
 }
 
 void* _darray_resize(void* array) {
-    u64 length = darray_length(array);
-    u64 stride = darray_stride(array);
-    void* temp = _darray_create(
-        (DARRAY_RESIZE_FACTOR * darray_capacity(array)),
-        stride);
-    ycopy_memory(temp, array, length * stride);
-
-    _darray_field_set(temp, DARRAY_LENGTH, length);
-    _darray_destroy(array);
-    return temp;
+    DARRAY_HEADER* header = ((DARRAY_HEADER*)array) - 1;
+    u64 old_cap = header->capacity;
+    u64 stride = header->stride;
+    if (old_cap > UINT64_MAX / DARRAY_RESIZE_FACTOR) {
+        PRINT_ERROR("_darray_resize - capacity overflow.");
+        return 0;
+    }
+    u64 new_cap = old_cap ? (DARRAY_RESIZE_FACTOR * old_cap) : DARRAY_DEFAULT_CAPACITY;
+    if (stride > 0 && new_cap > (UINT64_MAX - sizeof(DARRAY_HEADER)) / stride) {
+        PRINT_ERROR("_darray_resize - size overflow.");
+        return 0;
+    }
+    u64 old_total = sizeof(DARRAY_HEADER) + old_cap * stride;
+    u64 new_total = sizeof(DARRAY_HEADER) + new_cap * stride;
+    ALLOCATOR alloc = header->allocator;
+    DARRAY_HEADER* resized = allocator_reallocate(&alloc, header, old_total, new_total, DARRAY_ALIGNMENT, MEMORY_TAG_DARRAY);
+    if (!resized) {
+        PRINT_ERROR("_darray_resize - failed to resize darray from %llu to %llu elements.",
+                    (unsigned long long)old_cap, (unsigned long long)new_cap);
+        return 0;
+    }
+    resized->capacity = new_cap;
+    return (void*)(resized + 1);
 }
 
 void* _darray_push(void* array, const void* value_ptr) {
-    u64 length = darray_length(array);
-    u64 stride = darray_stride(array);
-    if (length >= darray_capacity(array)) {
-        array = _darray_resize(array);
+    DARRAY_HEADER* header = ((DARRAY_HEADER*)array) - 1;
+    u64 length = header->length;
+    u64 stride = header->stride;
+    if (length >= header->capacity) {
+        void* resized = _darray_resize(array);
+        if (!resized) {
+            return array;
+        }
+        array = resized;
+        header = ((DARRAY_HEADER*)array) - 1;
     }
 
-    u64 addr = (u64)array;
-    addr += (length * stride);
-    ycopy_memory((void*)addr, value_ptr, stride);
-    _darray_field_set(array, DARRAY_LENGTH, length + 1);
+    u8* dest = (u8*)array + (length * stride);
+    ycopy_memory(dest, value_ptr, stride);
+    header->length = length + 1;
     return array;
 }
 
 void _darray_pop(void* array, void* dest) {
-    u64 length = darray_length(array);
-    u64 stride = darray_stride(array);
-    u64 addr = (u64)array;
-    addr += ((length - 1) * stride);
-    ycopy_memory(dest, (void*)addr, stride);
-    _darray_field_set(array, DARRAY_LENGTH, length - 1);
+    DARRAY_HEADER* header = ((DARRAY_HEADER*)array) - 1;
+    u64 length = header->length;
+    u64 stride = header->stride;
+    u8* src = (u8*)array + ((length - 1) * stride);
+    ycopy_memory(dest, src, stride);
+    header->length = length - 1;
 }
 
 void* _darray_pop_at(void* array, u64 index, void* dest) {
-    u64 length = darray_length(array);
-    u64 stride = darray_stride(array);
+    DARRAY_HEADER* header = ((DARRAY_HEADER*)array) - 1;
+    u64 length = header->length;
+    u64 stride = header->stride;
     if (index >= length) {
-        PRINT_ERROR("Index outside the bounds of this array! Length: %i, index: %index", length, index);
+        PRINT_ERROR("Index outside the bounds of this array! Length: %llu, index: %llu",
+                    (unsigned long long)length, (unsigned long long)index);
         return array;
     }
 
-    u64 addr = (u64)array;
-    ycopy_memory(dest, (void*)(addr + (index * stride)), stride);
+    u8* base = (u8*)array;
+    ycopy_memory(dest, base + (index * stride), stride);
 
     // If not on the last element, snip out the entry and shift the rest inward.
     if (index != length - 1) {
         memmove(
-            (void*)(addr + (index * stride)),
-            (void*)(addr + ((index + 1) * stride)),
-            stride * (length - index - 1));
+            base + (index * stride),
+            base + ((index + 1) * stride),
+            (size_t)(stride * (length - index - 1)));
     }
 
-    _darray_field_set(array, DARRAY_LENGTH, length - 1);
+    header->length = length - 1;
     return array;
 }
 
 void* _darray_insert_at(void* array, u64 index, void* value_ptr) {
-    u64 length = darray_length(array);
-    u64 stride = darray_stride(array);
+    DARRAY_HEADER* header = ((DARRAY_HEADER*)array) - 1;
+    u64 length = header->length;
+    u64 stride = header->stride;
     if (index >= length) {
-        PRINT_ERROR("Index outside the bounds of this array! Length: %i, index: %index", length, index);
+        PRINT_ERROR("Index outside the bounds of this array! Length: %llu, index: %llu",
+                    (unsigned long long)length, (unsigned long long)index);
         return array;
     }
-    if (length >= darray_capacity(array)) {
-        array = _darray_resize(array);
+    if (length >= header->capacity) {
+        void* resized = _darray_resize(array);
+        if (!resized) {
+            return array;
+        }
+        array = resized;
+        header = ((DARRAY_HEADER*)array) - 1;
     }
 
-    u64 addr = (u64)array;
+    u8* base = (u8*)array;
 
     // If not on the last element, shift the rest outward.
     if (index != length - 1) {
         memmove(
-            (void*)(addr + ((index + 1) * stride)),
-            (void*)(addr + (index * stride)),
-            stride * (length - index));
+            base + ((index + 1) * stride),
+            base + (index * stride),
+            (size_t)(stride * (length - index)));
     }
 
     // Set the value at the index
-    ycopy_memory((void*)(addr + (index * stride)), value_ptr, stride);
+    ycopy_memory(base + (index * stride), value_ptr, stride);
 
-    _darray_field_set(array, DARRAY_LENGTH, length + 1);
+    header->length = length + 1;
     return array;
 }

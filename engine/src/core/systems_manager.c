@@ -49,9 +49,10 @@ b8 systems_manager_is_gpu_system(u16 type) {
 
 b8 systems_manager_init(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_config) {
     // Split state arenas so GPU/renderer systems can be torn down and rebuilt independently later.
-    // texture_system alone reserves ~37 MiB for 65536 slots, so size the GPU arena to 64 MiB.
-    linear_allocator_create(MEBIBYTES(32), 0, &state->systems_allocator);
-    linear_allocator_create(MEBIBYTES(64), 0, &state->gpu_systems_allocator);
+    // Right-sized from Sponza peaks (systems ~356 KiB, gpu_systems ~39.02 MiB). Growable by chaining
+    // chunks so pointers returned to systems stay stable if more systems are registered.
+    linear_allocator_create_growable(KIBIBYTES(512), KIBIBYTES(256), &state->systems_allocator);
+    linear_allocator_create_growable(MEBIBYTES(42), MEBIBYTES(4), &state->gpu_systems_allocator);
 
     g_state = state;
 
@@ -64,9 +65,8 @@ b8 systems_manager_post_boot_init(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONF
 }
 
 void systems_manager_shutdown(SYSTEMS_MANAGER_STATE* state) {
+    // shutdown_known_systems destroys both arenas before shutting down the memory system (which frees state).
     shutdown_known_systems(state);
-    linear_allocator_destroy(&state->gpu_systems_allocator);
-    linear_allocator_destroy(&state->systems_allocator);
 }
 
 b8 systems_manager_shutdown_gpu_systems(SYSTEMS_MANAGER_STATE* state) {
@@ -240,7 +240,11 @@ b8 systems_manager_register(
 
         LINEAR_ALLOCATOR* target_allocator = is_gpu ? &state->gpu_systems_allocator : &state->systems_allocator;
         sys->state = linear_allocator_allocate(target_allocator, sys->state_size);
-        yzero_memory(sys->state, sys->state_size);
+        if (!sys->state) {
+            PRINT_ERROR("Failed to register system - out of arena memory (%llu bytes).", (unsigned long long)sys->state_size);
+            yzero_memory(sys, sizeof(Y_SYSTEM));
+            return false;
+        }
 
         if (!sys->initialize(&sys->state_size, sys->state, config)) {
             PRINT_ERROR("Failed to register system - initialize call failed.");

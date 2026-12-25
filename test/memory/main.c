@@ -2,7 +2,11 @@
 #include "platform.h"
 
 #include "core/ymemory.h"
+#include "data_structures/darray.h"
+#include "memory/allocator.h"
 #include "memory/freelist.h"
+#include "memory/linear_allocator.h"
+#include "memory/pool_allocator.h"
 #include "memory/tlsf.h"
 
 #include <pthread.h>
@@ -651,6 +655,311 @@ static b8 test_heap_threads(void) {
     return true;
 }
 
+static u32 mock_alloc_calls;
+static u32 mock_free_calls;
+static u64 mock_bytes_live;
+
+static void* mock_alloc(void* ctx, u64 size, u64 alignment, u8 tag) {
+    (void)ctx;
+    (void)tag;
+    mock_alloc_calls++;
+    if (alignment < 16) alignment = 16;
+    void* p = 0;
+    if (posix_memalign(&p, (size_t)alignment, (size_t)size) != 0) return 0;
+    memset(p, 0, (size_t)size);
+    mock_bytes_live += size;
+    return p;
+}
+
+static void mock_free(void* ctx, void* block, u64 old_size) {
+    (void)ctx;
+    mock_free_calls++;
+    mock_bytes_live -= old_size;
+    free(block);
+}
+
+static const ALLOCATOR_VTABLE mock_vtable = {
+    .allocate = mock_alloc,
+    .reallocate = 0,
+    .free = mock_free,
+};
+
+static b8 test_linear_allocator(void) {
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){.initial_size = KIBIBYTES(64)}));
+    u32 start_blocks = platform_blocks;
+
+    // Fixed arena: alignment (1..4096), peak tracking, invalid alignment rejection, top resize.
+    LINEAR_ALLOCATOR arena;
+    linear_allocator_create(KIBIBYTES(16), 0, &arena);
+    CHECK(linear_allocator_reserved(&arena) == KIBIBYTES(16));
+    for (u64 align = 1; align <= 4096; align <<= 1) {
+        u8* p = linear_allocator_allocate_aligned(&arena, 13, align);
+        CHECK(p && ((uintptr_t)p & (align - 1)) == 0);
+        for (u32 k = 0; k < 13; ++k) CHECK(p[k] == 0);
+    }
+    log_errors = false;
+    CHECK(!linear_allocator_allocate_aligned(&arena, 16, 0));
+    CHECK(!linear_allocator_allocate_aligned(&arena, 16, 3));
+    log_errors = true;
+
+    u8* first = linear_allocator_allocate_aligned(&arena, 64, 16);
+    memset(first, 0x5A, 64);
+    u8* top = linear_allocator_allocate_aligned(&arena, 32, 16);
+    memset(top, 0x33, 32);
+    CHECK(!linear_allocator_resize_in_place(&arena, first, 64, 128));
+    CHECK(linear_allocator_resize_in_place(&arena, top, 32, 128));
+    for (u32 k = 0; k < 128; ++k) CHECK(top[k] == (k < 32 ? 0x33 : 0));
+    CHECK(linear_allocator_resize_in_place(&arena, top, 128, 16));
+    u64 peak = linear_allocator_peak(&arena);
+    CHECK(peak >= linear_allocator_allocated(&arena));
+    linear_allocator_free_all(&arena);
+    CHECK(linear_allocator_allocated(&arena) == 0);
+    CHECK(linear_allocator_peak(&arena) == peak);
+    linear_allocator_destroy(&arena);
+    CHECK(platform_blocks == start_blocks);
+
+    // Growable arena: pointer stability across chunks, oversized block, nested mark/rewind & chunk reuse.
+    linear_allocator_create_growable(0, 128, &arena);
+    CHECK(linear_allocator_reserved(&arena) == 0);
+    u8* p0 = linear_allocator_allocate_aligned(&arena, 80, 16);
+    CHECK(p0);
+    memset(p0, 0x11, 80);
+    LINEAR_ALLOCATOR_MARKER m0 = linear_allocator_mark(&arena);
+
+    u8* p1 = linear_allocator_allocate_aligned(&arena, 80, 16);
+    CHECK(p1 && p1 != p0);
+    memset(p1, 0x22, 80);
+    LINEAR_ALLOCATOR_MARKER m1 = linear_allocator_mark(&arena);
+
+    // Oversized allocation larger than chunk_size.
+    u8* p_big = linear_allocator_allocate_aligned(&arena, 1024, 64);
+    CHECK(p_big && ((uintptr_t)p_big & 63) == 0);
+    memset(p_big, 0x77, 1024);
+
+    // All earlier pointers remain intact.
+    for (u32 k = 0; k < 80; ++k) CHECK(p0[k] == 0x11 && p1[k] == 0x22);
+    for (u32 k = 0; k < 1024; ++k) CHECK(p_big[k] == 0x77);
+    u32 blocks_after_grow = platform_blocks;
+    u32 growth_count = arena.growth_count;
+    CHECK(growth_count >= 3);
+    u64 peak_grow = linear_allocator_peak(&arena);
+
+    linear_allocator_rewind(&arena, m1);
+    CHECK(linear_allocator_peak(&arena) == peak_grow);
+    u8* p_big2 = linear_allocator_allocate_aligned(&arena, 512, 32);
+    CHECK(p_big2 && platform_blocks == blocks_after_grow && arena.growth_count == growth_count);
+
+    linear_allocator_rewind(&arena, m0);
+    CHECK(linear_allocator_allocated(&arena) == m0.allocated && m0.allocated == 80);
+    linear_allocator_free_all(&arena);
+    CHECK(linear_allocator_allocated(&arena) == 0);
+    CHECK(linear_allocator_peak(&arena) == peak_grow);
+    linear_allocator_destroy(&arena);
+    CHECK(platform_blocks == start_blocks);
+
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == 0);
+    return true;
+}
+
+static b8 test_allocator_and_darray(void) {
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){.initial_size = KIBIBYTES(64)}));
+    u64 start_alloc_count = get_memory_alloc_count();
+
+    // Default heap darray with custom tag via ALLOCATOR.
+    ALLOCATOR custom_tag = allocator_heap(MEMORY_TAG_ARRAY);
+    u32* tagged_arr = darray_reserve_with(u32, 4, custom_tag);
+    CHECK(tagged_arr && ((uintptr_t)tagged_arr & 15) == 0);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_ARRAY) > 0);
+    for (u32 i = 0; i < 4; ++i) CHECK(tagged_arr[i] == 0);
+    for (u32 i = 0; i < 32; ++i) darray_push(tagged_arr, i * 3U);
+    CHECK(darray_length(tagged_arr) == 32);
+    for (u32 i = 0; i < 32; ++i) CHECK(tagged_arr[i] == i * 3U);
+    u32 popped = 0;
+    darray_pop(tagged_arr, &popped);
+    CHECK(popped == 93U && darray_length(tagged_arr) == 31);
+    darray_pop_at(tagged_arr, 0, &popped);
+    CHECK(popped == 0U && tagged_arr[0] == 3U && darray_length(tagged_arr) == 30);
+    darray_insert_at(tagged_arr, 0, 777U);
+    CHECK(tagged_arr[0] == 777U && darray_length(tagged_arr) == 31);
+    darray_clear(tagged_arr);
+    CHECK(darray_length(tagged_arr) == 0);
+    darray_destroy(tagged_arr);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_ARRAY) == 0);
+
+    // Standard darray_create / darray_reserve compatibility.
+    u64* std_arr = darray_create(u64);
+    CHECK(std_arr && ((uintptr_t)std_arr & 15) == 0);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_DARRAY) > 0);
+    for (u64 i = 0; i < 64; ++i) darray_push(std_arr, i + 100ULL);
+    for (u64 i = 0; i < 64; ++i) CHECK(std_arr[i] == i + 100ULL);
+    darray_destroy(std_arr);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_DARRAY) == 0);
+
+    // Arena-backed darray: grows in-place at arena top without moving or wasting bytes.
+    LINEAR_ALLOCATOR arena;
+    linear_allocator_create(KIBIBYTES(16), 0, &arena);
+    u64 heap_before = get_memory_alloc_count();
+    u32* arena_arr = darray_create_with(u32, allocator_linear(&arena));
+    u32* initial_ptr = arena_arr;
+    CHECK(arena_arr && ((uintptr_t)arena_arr & 15) == 0);
+    for (u32 i = 0; i < 64; ++i) {
+        darray_push(arena_arr, i * 5U);
+    }
+    CHECK(arena_arr == initial_ptr);
+    CHECK(darray_capacity(arena_arr) == 64 && darray_length(arena_arr) == 64);
+    for (u32 i = 0; i < 64; ++i) CHECK(arena_arr[i] == i * 5U);
+    // Block top of arena; next resize must move cleanly and preserve elements.
+    (void)linear_allocator_allocate(&arena, 16);
+    darray_push(arena_arr, 9999U);
+    CHECK(arena_arr != initial_ptr);
+    CHECK(darray_length(arena_arr) == 65 && arena_arr[64] == 9999U);
+    for (u32 i = 0; i < 64; ++i) CHECK(arena_arr[i] == i * 5U);
+    darray_destroy(arena_arr);
+    CHECK(get_memory_alloc_count() == heap_before);
+    linear_allocator_destroy(&arena);
+
+    // Custom vtable without reallocate: exercises fallback allocate + copy + free.
+    mock_alloc_calls = 0;
+    mock_free_calls = 0;
+    mock_bytes_live = 0;
+    ALLOCATOR mock = {.vtable = &mock_vtable, .context = 0, .default_tag = 0};
+    u32* mock_arr = darray_create_with(u32, mock);
+    for (u32 i = 0; i < 16; ++i) darray_push(mock_arr, i + 1U);
+    for (u32 i = 0; i < 16; ++i) CHECK(mock_arr[i] == i + 1U);
+    darray_destroy(mock_arr);
+    CHECK(mock_alloc_calls > 1 && mock_alloc_calls == mock_free_calls && mock_bytes_live == 0);
+
+    CHECK(get_memory_alloc_count() == start_alloc_count && ymemory_check());
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == 0);
+    return true;
+}
+
+typedef struct POOL_ITEM {
+    u64 id;
+    u32 value;
+    u8 tag;
+} POOL_ITEM;
+
+static b8 test_pool_allocator(void) {
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){.initial_size = KIBIBYTES(64)}));
+    u64 start_alloc_count = get_memory_alloc_count();
+
+    POOL_ALLOCATOR pool;
+    CHECK(!pool_handle_is_valid(POOL_HANDLE_INVALID));
+    CHECK(pool_allocator_create(&(POOL_ALLOCATOR_CONFIG){
+        .element_size = sizeof(POOL_ITEM),
+        .element_alignment = 32,
+        .page_capacity = 4,
+        .max_pages = 3,
+    }, &pool));
+
+    CHECK(pool_allocator_count(&pool) == 0 && pool_allocator_capacity(&pool) == 0);
+    CHECK(!pool_allocator_get(&pool, POOL_HANDLE_INVALID));
+    CHECK(!pool_allocator_free(&pool, POOL_HANDLE_INVALID));
+
+    // Allocate across all 3 pages (12 items max) and verify pointer stability across growth.
+    POOL_HANDLE handles[12];
+    POOL_ITEM* ptrs[12];
+    for (u32 i = 0; i < 12; ++i) {
+        void* p = 0;
+        handles[i] = pool_allocator_allocate(&pool, &p);
+        CHECK(pool_handle_is_valid(handles[i]) && handles[i].generation == 1U);
+        CHECK(p && ((uintptr_t)p & 31) == 0);
+        ptrs[i] = p;
+        CHECK(ptrs[i]->id == 0 && ptrs[i]->value == 0 && ptrs[i]->tag == 0);
+        ptrs[i]->id = i + 1000ULL;
+        ptrs[i]->value = i * 7U;
+        ptrs[i]->tag = (u8)i;
+    }
+    CHECK(pool_allocator_count(&pool) == 12 && pool_allocator_peak(&pool) == 12);
+    CHECK(pool_allocator_capacity(&pool) == 12);
+    // Capped by max_pages = 3.
+    CHECK(!pool_handle_is_valid(pool_allocator_allocate(&pool, 0)));
+    for (u32 i = 0; i < 12; ++i) {
+        CHECK(pool_allocator_get(&pool, handles[i]) == ptrs[i]);
+        CHECK(ptrs[i]->id == i + 1000ULL && ptrs[i]->value == i * 7U);
+    }
+
+    // Free, double-free, stale-handle rejection, and ABA generation increment.
+    POOL_HANDLE old_h = handles[5];
+    CHECK(pool_allocator_free(&pool, old_h));
+    CHECK(!pool_allocator_is_valid(&pool, old_h));
+    CHECK(!pool_allocator_get(&pool, old_h));
+    CHECK(!pool_allocator_free(&pool, old_h));
+    void* reused_ptr = 0;
+    POOL_HANDLE new_h = pool_allocator_allocate(&pool, &reused_ptr);
+    CHECK(pool_handle_is_valid(new_h) && new_h.index == old_h.index && new_h.generation == old_h.generation + 1U);
+    CHECK(reused_ptr == ptrs[5]);
+    CHECK(((POOL_ITEM*)reused_ptr)->id == 0);
+    CHECK(!pool_allocator_is_valid(&pool, old_h));
+    CHECK(!pool_allocator_free(&pool, old_h));
+    handles[5] = new_h;
+
+    // Many reuse cycles on a single slot.
+    POOL_HANDLE cycle_prev = handles[0];
+    CHECK(pool_allocator_free(&pool, cycle_prev));
+    for (u32 c = 0; c < 500; ++c) {
+        POOL_HANDLE h = pool_allocator_allocate(&pool, 0);
+        CHECK(pool_handle_is_valid(h) && h.index == cycle_prev.index && h.generation == cycle_prev.generation + 1U);
+        CHECK(!pool_allocator_is_valid(&pool, cycle_prev));
+        CHECK(pool_allocator_free(&pool, h));
+        cycle_prev = h;
+    }
+
+    // Iteration over sparse pool, freeing elements during iteration.
+    u32 seen = 0;
+    POOL_ITER it = pool_allocator_iter_begin(&pool);
+    POOL_HANDLE ih;
+    void* ip = 0;
+    while (pool_allocator_iter_next(&it, &ih, &ip)) {
+        CHECK(pool_allocator_is_valid(&pool, ih) && ip != 0);
+        seen++;
+        if (seen % 2 == 0) {
+            CHECK(pool_allocator_free(&pool, ih));
+        }
+    }
+    CHECK(seen == 11);
+    CHECK(pool_allocator_count(&pool) == 6);
+
+    // Clear invalidates old handles while keeping pages allocated.
+    u32 cap_before = pool_allocator_capacity(&pool);
+    pool_allocator_clear(&pool);
+    CHECK(pool_allocator_count(&pool) == 0 && pool_allocator_capacity(&pool) == cap_before);
+    for (u32 i = 0; i < 12; ++i) CHECK(!pool_allocator_is_valid(&pool, handles[i]));
+    POOL_HANDLE after_clear = pool_allocator_allocate(&pool, 0);
+    CHECK(pool_handle_is_valid(after_clear) && after_clear.index == 0);
+    CHECK(after_clear.generation != 1U);  // cleared slot kept bumped generation
+
+    pool_allocator_destroy(&pool);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_POOL) == 0);
+    CHECK(get_memory_alloc_count() == start_alloc_count);
+
+    // Pool backed by a growable linear arena.
+    LINEAR_ALLOCATOR arena;
+    linear_allocator_create_growable(512, 512, &arena);
+    CHECK(pool_allocator_create(&(POOL_ALLOCATOR_CONFIG){
+        .element_size = 24,
+        .page_capacity = 8,
+        .allocator = allocator_linear(&arena),
+    }, &pool));
+    POOL_HANDLE ah[32];
+    void* ap[32];
+    for (u32 i = 0; i < 32; ++i) {
+        ah[i] = pool_allocator_allocate(&pool, &ap[i]);
+        CHECK(pool_handle_is_valid(ah[i]) && ap[i] != 0);
+    }
+    for (u32 i = 0; i < 32; ++i) CHECK(pool_allocator_get(&pool, ah[i]) == ap[i]);
+    pool_allocator_destroy(&pool);
+    linear_allocator_destroy(&arena);
+
+    CHECK(get_memory_alloc_count() == start_alloc_count && ymemory_check());
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == 0);
+    return true;
+}
+
 int main(void) {
     struct {
         const char* name;
@@ -668,6 +977,9 @@ int main(void) {
         {"heap, fixed size", test_heap_fixed},
 #endif
         {"heap, threads", test_heap_threads},
+        {"linear allocator", test_linear_allocator},
+        {"allocator and darray", test_allocator_and_darray},
+        {"pool allocator", test_pool_allocator},
     };
     u32 count = sizeof(tests) / sizeof(tests[0]), failed = 0;
     for (u32 i = 0; i < count; ++i) {

@@ -62,6 +62,10 @@ typedef struct ENGINE_STATE_T {
     u32 last_rebuild_count;
     u32 last_rebuild_failures;
     u64 last_rebuild_max_leaked;
+    u64 last_frame_heap_allocs;
+    u64 steady_frame_heap_allocs_total;
+    u64 steady_frame_heap_allocs_max;
+    u32 steady_frame_count;
 } ENGINE_STATE_T;
 
 static ENGINE_STATE_T* engine_state;
@@ -162,8 +166,9 @@ b8 engine_create(APPLICATION* game_instance) {
         PRINT_ERROR("Game boot sequence failed; aborting application.");
         return false;
     }
-    // Setup the frame allocator.
-    linear_allocator_create(game_instance->app_config.frame_allocator_size, 0, &engine_state->frame_allocator);
+    // Setup the frame allocator (growable by chaining chunks).
+    u64 frame_alloc_size = game_instance->app_config.frame_allocator_size ? game_instance->app_config.frame_allocator_size : MEBIBYTES(1);
+    linear_allocator_create_growable(frame_alloc_size, frame_alloc_size, &engine_state->frame_allocator);
     engine_state->p_frame_data.frame_allocator = &engine_state->frame_allocator;
     if (game_instance->app_config.app_frame_data_size > 0) {
         engine_state->p_frame_data.application_frame_data = yallocate_aligned(game_instance->app_config.app_frame_data_size, 8, MEMORY_TAG_GAME);
@@ -259,6 +264,9 @@ b8 render_loop(void) {
         engine_state->p_frame_data.delta_time = (f32)delta;
         input_frame_begin(&engine_state->p_frame_data);
 
+        MEMORY_HEAP_STATS frame_heap_before;
+        ymemory_heap_stats(&frame_heap_before);
+
         // Reset the frame allocator
         linear_allocator_free_all(&engine_state->frame_allocator);
 
@@ -334,6 +342,20 @@ b8 render_loop(void) {
         // Update last time
         engine_state->last_time = current_time;
         engine_state->frame_count++;
+
+        MEMORY_HEAP_STATS frame_heap_after;
+        ymemory_heap_stats(&frame_heap_after);
+        u64 frame_allocs = frame_heap_after.total_allocations >= frame_heap_before.total_allocations
+            ? (frame_heap_after.total_allocations - frame_heap_before.total_allocations)
+            : 0;
+        engine_state->last_frame_heap_allocs = frame_allocs;
+        if (engine_state->drawn_frames >= 10) {
+            engine_state->steady_frame_heap_allocs_total += frame_allocs;
+            if (frame_allocs > engine_state->steady_frame_heap_allocs_max) {
+                engine_state->steady_frame_heap_allocs_max = frame_allocs;
+            }
+            engine_state->steady_frame_count++;
+        }
 
         // Handle deferred mid-game renderer rebuild request.
         if (engine_state->rebuild_requested) {
@@ -484,6 +506,28 @@ void post_render_shutdown(void) {
     ymemory_heap_stats(&heap);
     PRINT_INFO("[MEMORY] The heap used %.1f MiB at the peak, had %.1f MiB, and grew %u times. APPLICATION_CONFIG.memory sets how it starts.",
                (f64)heap.used_peak / MEBIBYTES(1), (f64)heap.reserved_peak / MEBIBYTES(1), heap.growth_count);
+    PRINT_INFO("[MEMORY] Arenas peak/reserved (growths): systems %.1f/%.1f KiB (%u), gpu_systems %.2f/%.2f MiB (%u), frame %.1f/%.1f KiB (%u).",
+               (f64)linear_allocator_peak(&engine_state->sys_manager_state.systems_allocator) / KIBIBYTES(1),
+               (f64)linear_allocator_reserved(&engine_state->sys_manager_state.systems_allocator) / KIBIBYTES(1),
+               engine_state->sys_manager_state.systems_allocator.growth_count,
+               (f64)linear_allocator_peak(&engine_state->sys_manager_state.gpu_systems_allocator) / MEBIBYTES(1),
+               (f64)linear_allocator_reserved(&engine_state->sys_manager_state.gpu_systems_allocator) / MEBIBYTES(1),
+               engine_state->sys_manager_state.gpu_systems_allocator.growth_count,
+               (f64)linear_allocator_peak(&engine_state->frame_allocator) / KIBIBYTES(1),
+               (f64)linear_allocator_reserved(&engine_state->frame_allocator) / KIBIBYTES(1),
+               engine_state->frame_allocator.growth_count);
+    if (engine_state->steady_frame_count > 0) {
+        PRINT_INFO("[MEMORY] Steady-state per-frame heap allocations (frames >= 10): %llu total over %u frames (max %llu, last %llu).",
+                   (unsigned long long)engine_state->steady_frame_heap_allocs_total,
+                   engine_state->steady_frame_count,
+                   (unsigned long long)engine_state->steady_frame_heap_allocs_max,
+                   (unsigned long long)engine_state->last_frame_heap_allocs);
+    }
+
+    linear_allocator_destroy(&engine_state->frame_allocator);
+    engine_state->p_frame_data.frame_allocator = 0;
+    yfree(engine_state->p_frame_data.application_frame_data);
+    engine_state->p_frame_data.application_frame_data = 0;
 
     // Shut down all systems.
     platform_gamepads_shutdown();

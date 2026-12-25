@@ -41,6 +41,7 @@ typedef enum SMALL_FREE_RESULT {
 typedef struct SMALL_STATS {
     u64 used;
     u64 alloc_count;
+    u64 total_allocations;
     u64 slab_bytes;
     u32 slab_count;
     u64 tagged[SMALL_MAX_TAGS];
@@ -76,6 +77,7 @@ typedef struct SMALL_BLOCKS {
     // Totals from exited threads and cross-thread frees on unattached threads.
     i64 base_used;
     i64 base_alloc_count;
+    u64 base_alloc_total;
     i64 base_tagged[SMALL_MAX_TAGS];
     u64 base_tag_added[SMALL_MAX_TAGS];
     u64 base_tag_removed[SMALL_MAX_TAGS];

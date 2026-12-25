@@ -135,9 +135,10 @@ An immediate-style API backed by a retained box pool, in the optional library `y
   - Heap that starts small and grows, or stays in a fixed block. Allocating and freeing take constant time (TLSF). Sizes are set in `APPLICATION_CONFIG.memory`.
   - Small blocks up to 256 bytes come from 4 KiB pages inside 64 KiB TLSF slabs (`small_blocks`), with per-thread caches and lock-free cross-thread freeing.
   - A tag for each block, with use and peak in numbers; blocks freed twice are reported, and `ymemory_check()` finds writes past the end of a block.
-  - Allocators: `tlsf`, `small_blocks`, `linear_allocator` and `freelist`.
+  - Allocators: `tlsf`, `small_blocks`, `allocator` (lightweight handle interface), `linear_allocator` (alignment, peak tracking, rewind markers, growable chunk chaining, in-place top resize), `pool_allocator` (paged fixed-size objects with 32-bit generational handles), and `freelist`.
+  - Zero steady-state per-frame heap allocations in the testbed, and right-sized system/frame arenas (**42.75 MiB** total reserved vs 160 MiB previously).
   - `zig build test-memory` and `zig build memory-benchmark`. Plan: [roadmap-memory.md](roadmap-memory.md). Finished steps and numbers: [memory-history.md](memory-history.md).
-- **Data structures (`engine/src/data_structures/`):** `darray`, `hashtable`, `ring_queue`, `rope`, and `stack`.
+- **Data structures (`engine/src/data_structures/`):** `darray` (optional `ALLOCATOR`, 16-byte-aligned header, single-zero create, in-place growth), `hashtable`, `ring_queue`, `rope`, and `stack`.
 - **Event system (`event.h`):** Publish/subscribe engine event bus.
 - **Logging (`logger.h`):** Multi-level logging with console consumers and file output.
 - **Console & variables:** Interactive command console (`console.h`), runtime variables (`yvar.h`), and a debug console UI rebuilt on the new UI system.
@@ -163,7 +164,7 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 
 ## 7. Testbed & Testing
 
-- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **311 passing tests**, 151 of the UI's run a second time without the engine, covering memory (`linear_allocator`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, skeletal animation and skinning, and the shader preprocessor.
+- **Unit test suite (`test/`, `zig build test`):** Built-in C test runner with **316 passing tests** (1 skipped), 159 of the UI's run a second time without the engine, covering memory (`tlsf`, `small_blocks`, `freelist`, `linear_allocator`, `allocator`, `pool_allocator`, `darray`, renderer arena), data structures (`hashtable`), UI layout, UI text layout, UI text editing, UI widgets, menus and docking, color picker math/hex, node graph/docking, HTML backend diffing/commands, declarative Render Graph compilation/barriers/aliasing/TTL, directional shadow map math/texel snapping/culling, `RENDER_SCENE` handles/recipes, GPU-driven struct alignment/Hi-Z/culling, object list revisions, skeletal animation and skinning, and the shader preprocessor.
 - **Picture tests (`test/pictures/`, `zig build pictures`):** Compare what all render modes show with each other and with saved pictures, on Vulkan, WebGPU and in both eyes of a simulated headset, also right after something changed.
 - **UI picture tests (`test/ui_pictures/`, `zig build ui-pictures`, also part of `zig build test`):** Draw 22 screens of the UI without a GPU and compare them with saved pictures. A changed colour or corner fails, with a picture of what differs.
 - **Testbed application (`testbed_lib/`):**

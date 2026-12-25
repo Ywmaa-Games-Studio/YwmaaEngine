@@ -26,6 +26,7 @@ typedef struct MEMORY_HEAP_STATS {
     u32 region_count;  // pieces that is in
     u32 growth_count;  // how often it had to ask for more, so far
     u32 failed_count;  // allocations that got nothing, so far
+    u64 total_allocations;  // monotonic count of successful heap allocations
 } MEMORY_HEAP_STATS;
 
 typedef struct FRAME_ALLOCATOR_INT {
@@ -68,6 +69,7 @@ typedef enum E_MEMORY_TAG {
     MEMORY_TAG_KEYMAP,
     MEMORY_TAG_HASHTABLE,
     MEMORY_TAG_UI,
+    MEMORY_TAG_POOL,
 
     MEMORY_TAG_MAX_TAGS
 } E_MEMORY_TAG;

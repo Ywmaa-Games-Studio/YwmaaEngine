@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md), [scripting](roadmap-scripting.md) and [AI/ML](roadmap-ai.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [2D renderer](roadmap-2d.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md), [animation](roadmap-animation.md), [navigation](roadmap-navigation.md), [scripting](roadmap-scripting.md), [AI/ML](roadmap-ai.md), [embedded](roadmap-embedded.md), [robotics](roadmap-robotics.md) and [apps](roadmap-apps.md) have. The UI system has its own documents too.
 
 **Suggested order:** [assets](roadmap-assets.md) step 2 → [scenes](roadmap-scenes.md) steps 1 to 6 → assets steps 3 and 4 → [editor](roadmap-editor.md) → animation → networking. Scenes, prefabs and most other files are saved in the text format of assets step 2, so it comes first. Physics and audio depend on scenes least, so they can start at any time.
 
@@ -97,8 +97,8 @@ Planned in [roadmap-navigation.md](roadmap-navigation.md) (pure-C `YNAV_WORLD` s
 ### Windows and system
 
 - Several windows **(G)**: parts 1 to 3 of 5 done (more windows on Linux, with input, and drawn by both renderers), the rest planned [below](#several-windows)
-- File dialogs, notifications, tray icon **(G)**
-- iOS, consoles, and shop features such as purchases and achievements
+- File dialogs, notifications, tray icon **(G)** — planned in [roadmap-apps.md](roadmap-apps.md)
+- iOS (planned in [roadmap-apps.md](roadmap-apps.md)), consoles, and shop features such as purchases and achievements
 
 #### Several windows
 
@@ -148,14 +148,14 @@ Each part fits about one session and leaves everything working with one window:
 
 Uses for the engine beyond games on one machine, written down during the renderer work (first called "Architectural Spinoffs"). P1, P2 and P6 are phases in the [renderer history](renderer-history.md).
 
-- **Embedded & Robotics:**
+- **Embedded & Robotics:** Planned in [roadmap-embedded.md](roadmap-embedded.md) (Tier 1 bare-metal/RTOS MCUs with `micro-core`, `YHAL`, software strip painter, real silicon bring-up; Tier 2 Linux SBCs with `DRM/KMS` + `gpiod`/I2C/SPI/SocketCAN) and [roadmap-robotics.md](roadmap-robotics.md) (sim-to-real `URDF`/`SDF`/`MJCF`/`USD` import, `YROBOT_HW_INTERFACE`, PD/PID/torque actuators, simulated sensors, 100-world headless RL loop, MAVLink/Zenoh/ROS 2 bridges, and Editor digital-twin dashboard).
   - **Linux SBCs (Raspberry Pi / Jetson):** The P1 CPU-vs-GPU lifetime split and P2 `render_scene_create(attach_gpu = false)` map directly to a headless simulation core (no window, no Vulkan/WebGPU, no VRAM). Because `ui_core`/`ui_layout` are already pure CPU layout, decoupling the UI renderer later is straightforward.
   - **Microcontrollers (ESP32 / Arduino):** The full engine is too heavy as-is (e.g., `RENDER_SCENE`'s fixed 4,096-instance table takes several MiB, plus threads/OS assumptions). For MCUs, share a stripped "micro-core" (math, transforms, ring queues, fixed-size pools) with configurable capacities rather than porting the full runtime.
 - **Networked Games:**
   - **Dedicated headless servers:** Run the same game library without GPU/display by skipping GPU systems and creating `RENDER_SCENE` with `attach_gpu = false`.
   - **Recipe-based replication & delta updates:** Spawning remote objects transmits the small CPU recipe (`resource_name`, `transform`, `parent_name`, `material_override`, light `desc`); clients hydrate GPU resources locally. A future per-slot `dirty_flags` bitmask (`TRANSFORM`, `VISIBILITY`, `MATERIAL`, `LIGHT`) can drive both network delta compression and P6 GPU-driven SSBO uploads.
   - **Stable handles across rollback / reconnect / map swaps:** Generational `(index, generation)` handles automatically reject stale packets for destroyed slots, and reconciliation mutates CPU slot state without touching GPU pointers.
-- **Cross-Platform App Development (Telegram / Flutter-class):**
+- **Cross-Platform App Development (Telegram / Flutter-class):** Planned in [roadmap-apps.md](roadmap-apps.md) (2D-only lean `-Dapp-2d=true` mode, desktop OS shell integration, iOS `UIKit` backend, spring touch physics, optional `HarfBuzz`/`FriBidi` + color emoji, native HW video/camera, OS Keychain + encrypted KV + optional SQLite, deep links, and push notification hooks).
   - **Already in place:** Native C/Zig footprint with custom arenas (no Chromium/GC/JS bridge); one codebase across Linux (Wayland/X11), Windows, macOS, Android, and Web; hybrid Web DOM backend (`ui_html.c` + `ui_dom.js`) alongside GPU-rendered native UI; battery-friendly idle rendering (`engine_idle_rendering_set`); flexbox layout, virtualized lists, text editing/selection, clipboard, themes, docking, node graphs, color picker, early RTL/Arabic shaping, typing in any language with on-screen keyboards, font fallback, rich text, files dropped onto the window; and crash-resilient rebuildable/swappable GPU backends (P1–P4) for TDR/surface-loss recovery.
   - **Missing for consumer-grade apps:** OS integration (iOS backend, screen-reader accessibility, multi-window/tray/menu/dialogs/dragging things out to other apps/notifications/fractional HiDPI), production text & media (HarfBuzz + FriBidi, color emoji, SDF/subpixel text, hardware video/audio/camera/mic), 2D-only app mode (skipping 3D shadow/HDR/bloom/IBL passes and 3D pools) plus springy touch feel, and async app services (HTTP/2 + WebSockets + TLS, encrypted local storage, push notifications).
 - **AI Training & Inference (Neural Networks without CUDA):** Planned in [roadmap-ai.md](roadmap-ai.md) (standalone `zig build ai-library` / `-Dai-ml=false` default, compute-only headless GPU device, `YAI_COMPUTE_PLUGIN` with WGSL baseline + Vulkan `VK_KHR_cooperative_matrix` `.spv` fast path + optional CUDA/ROCm/Metal plugins, `safetensors`/`GGUF`/`ONNX`, Q4/Q8 quantized LLM inference with KV-cache & CPU offload, autograd/RL training in headless `YWORLD`+`YPHYSICS_WORLD`, and multi-GPU collectives).

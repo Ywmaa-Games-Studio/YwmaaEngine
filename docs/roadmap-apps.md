@@ -1,0 +1,109 @@
+# Cross-Platform Apps Roadmap
+
+How YwmaaEngine builds **Telegram / Flutter-class native consumer and productivity apps** from one C/Zig codebase across **Linux, Windows, macOS, Android, iOS, and Web** — zero Chromium/Electron bloat, instant cold start, battery-friendly idle rendering, native text/touch feel, and full OS integration.
+
+**After each finished step:** update this file (remove the finished step, record results in `docs/apps-history.md`), update [Features.MD](Features.MD), commit, and note whether the next step fits in the same session.
+
+## What's already in place
+
+- **Native C/Zig footprint:** Custom arenas/TLSF memory with zero GC pauses and leak-free rebuildable/swappable GPU backends (TDR/surface-loss resilient).
+- **Battery-friendly idle rendering:** `engine_idle_rendering_set(true)` skips frames completely when nothing changes.
+- **Cross-platform UI (`ywmaa_ui`):** Flexbox/grids, virtualized lists, sortable tables, UTF-8 text editing/selection/clipboard/IME, themes/opacity, shadows/gradients, docking, node graph, color picker, **81-language CLDR i18n + RTL/Arabic shaping**, **AccessKit** (Windows/Linux) + **Web ARIA**, file drops, multi-touch gestures, pen/stylus, haptics, and both GPU (`RENDERED`) and **Web HTML DOM** backends.
+- **Platforms live:** Linux (Wayland/X11), Windows, macOS, Android, Web — plus **Several windows** Parts 1 & 3 landed on Wayland/X11.
+
+## Architecture
+
+```text
+2D-Only Lean App Mode (`-Dapp-2d=true`: built on unified RENDER_2D from roadmap-2d.md; zero 3D overhead)
+  ├── RENDER_2D + ywmaa_ui (frosted-glass blur, stencil/alpha masks, AA vector paths, custom 2D shaders)
+  │     (GPU on native/Android/iOS, HTML DOM on Web, software fallback)
+  ├── Spring / Momentum Touch Physics (overscroll bounce, rubber-band, edge swipe-back, bottom sheets)
+  ├── Production Text (optional -Dtext-harfbuzz=true: HarfBuzz + FriBidi + color emoji + subpixel/SDF)
+  └── Rich Media Seam (optional -Dvideo=true / -Dcamera=true: native HW decoders & cameras → TEXTURE)
+        ▼
+OS Shell & Platform Integration (`engine/src/platform/`)
+  iOS (UIKit + Metal/MoltenVK or WebGPU) · Several Windows (Parts 2/4/5) · Fractional HiDPI
+  native file/folder dialogs · system tray & macOS menu bar · OS notifications · drag-out
+  system dark/light theme sync · deep links (custom URL schemes) · push hooks (APNs/FCM/Web Push)
+        ▼
+App Services & Local Data (all opt-in!)
+  async HTTPS / HTTP2 / WebSockets / TLS (roadmap-networking.md)
+  OS Keychain / Secret Service / DPAPI / Android Keystore / Web Crypto · encrypted KV store
+  optional vendored SQLite (-Dapp-sqlite=true, routed through ymemory)
+```
+
+## Constraints
+
+- **Tiny binary, instant cold start, low RAM:** Competing against Electron/Flutter means measuring cold-start ms, idle CPU/GPU (~0%), RSS, and stripped binary size on every milestone.
+- **Modular opt-in bloat control:** `-Dapp-2d=true`, `-Dtext-harfbuzz=true`, `-Dvideo=true`, `-Dapp-sqlite=true` let simple apps stay tiny while full messaging/productivity apps opt into everything they need.
+- **Accessibility & RTL parity everywhere:** Every new OS shell feature, sheet, or spring animation respects `ui_direction_set(RTL)`, AccessKit/ARIA, reduced-motion preferences, and dynamic font scaling.
+- **Crash-safe, battery-first:** Zero busy loops when idle; clean background pause/resume and GPU context recovery on phones and desktop.
+
+## Steps
+
+Each step fits roughly one session.
+
+### 1. 2D-Only Lean App Mode (`-Dapp-2d=true`) & Cold-Start Profile
+- **Scope:** Build directly on the unified **`RENDER_2D` Canvas Renderer** ([roadmap-2d.md](roadmap-2d.md) Steps 1–2) with `-Dapp-2d=true` skipping 3D render passes (`shadow`, `skybox`, `world`, `bloom`, `tonemap`, `IBL`), 3D geometry/scene/material pools, and 3D shaders — keeping `ywmaa_ui`, Dual-Kawase frosted-glass backdrop blur, arbitrary GPU stencil/alpha clip masks, AA vector paths, custom 2D shaders, and optional audio/networking. Add a tiny blank-app sample and benchmark cold-start ms, idle CPU/GPU, RSS, and binary size vs. full 3D engine.
+- **Files:** `build.zig`, `engine/src/core/engine.c`, `engine/src/renderer/renderer_frontend.c`, `samples/app_minimal/`.
+- **Watch out:** Keep `ui_custom_canvas` / `UI_PAINT_LIST` and sharp alpha-blended SDF rendering crisp straight into the sRGB swapchain.
+- **Done when:** Minimal 2D app launches cleanly on Linux, Android, and Web with documented cold-start, RSS, idle-CPU (~0%), and binary-size savings.
+
+### 2. Desktop OS Shell Integration
+- **Scope:** Add pure-C cross-platform OS shell hooks behind `engine/src/platform/platform_shell.h`:
+  - Native Open/Save/Folder dialogs (Linux XDG Desktop Portal / fallback, Win32 `IFileDialog`, macOS `NSOpenPanel`/`NSSavePanel`).
+  - System tray icon + context menu, native OS notifications, and macOS global menu bar.
+  - System dark/light theme & reduced-motion detection (live switch event).
+  - Drag-out files/text from app to external OS apps.
+  - Fractional HiDPI scaling polish across Wayland, X11, Windows, and macOS.
+- **Files:** `engine/src/platform/platform_shell.h`, Linux/Win32/macOS backends, tests/demo pane in testbed.
+- **Watch out:** Never block the main loop on file dialogs or notification D-Bus calls (async callback/event result).
+- **Done when:** Testbed invokes native dialogs, shows tray/notification, follows live OS dark/light toggle, and drags text/files out onto the desktop on Linux (with Win32/macOS builds compiling).
+
+### 3. iOS Platform Backend (`UIKit`)
+- **Scope:** Add `engine/src/platform/ios/` implementing `UIKit` lifecycle (foreground/background/memory warnings), multi-touch/gestures/Apple Pencil, safe-area insets (notch/Dynamic Island/home bar), on-screen keyboard + IME height inset, clipboard, CoreHaptics vibration, audio session hooks, and GPU surface (Metal via MoltenVK or WebGPU). Wire `.ipa`/Xcode/simulator target into `build.zig`.
+- **Files:** `engine/src/platform/ios/`, `build.zig`.
+- **Watch out:** Requires a Mac/Xcode to link and test on simulator/device; keep platform code clean and isolated behind existing `platform.h` APIs.
+- **Done when:** Minimal 2D app and UI widget demo run smoothly on iOS simulator/device with working keyboard inset, safe areas, haptics, and touch momentum.
+
+### 4. Spring Physics & Native Mobile UX Polish
+- **Scope:** Add a small critically/under-damped spring animator (`ui_spring`) to `ywmaa_ui` powering overscroll bounce, rubber-band pull, momentum velocity handoff, edge swipe-back navigation, adaptive bottom sheets, snackbars, and smooth route transitions (respecting OS reduced-motion setting).
+- **Files:** `ywmaa_ui/src/ui/{ui_spring,ui_sheet,ui_scroll}.{h,c}`, tests + UI picture tests.
+- **Watch out:** Keep springs zero-alloc, wake idle rendering only while a spring is actively settling, and mirror swipe-back gestures properly in RTL!
+- **Done when:** Scrolling, overscroll bounce, bottom sheets, and RTL/LTR swipe-back feel responsive at 60/120 Hz on Linux touch, Android, and Web, settling to 0% idle GPU when stopped.
+
+### 5. Production Text (`HarfBuzz` + `FriBidi`, Color Emoji, Subpixel/SDF Polish)
+- **Scope:** Add optional `-Dtext-harfbuzz=true` shaping backend behind `ui_text_layout` supporting Indic/Thai/SE-Asian scripts and full UAX #9 bidi alongside the zero-dep built-in Arabic/bidi fallback. Add color emoji atlas support (`COLRv1` / PNG bitmap emoji fallback) and crisp fractional-DPI text rendering (subpixel AA / tuned gamma).
+- **Files:** `ywmaa_ui/src/ui/ui_text_harfbuzz.c`, `ui_emoji.{h,c}`, `build.zig`, text layout tests.
+- **Watch out:** Default `-Dtext-harfbuzz=false` keeps MCU/64 KiB standalone UI builds untouched with zero extra dependencies.
+- **Done when:** Complex multilingual chat text (English + Arabic + Hindi + Japanese + color emoji) wraps, selects, edits, and copies identically across GPU and HTML backends.
+
+### 6. Hardware Video Playback & Camera Capture
+- **Scope:** Define thin pure-C media seams (`yvideo.h`, `ycamera.h`) wrapping platform native hardware decoders and cameras (Linux VA-API/V4L2/PipeWire, Windows Media Foundation, macOS/iOS AVFoundation, Android MediaCodec/Camera2, Web `<video>`/`getUserMedia`) streaming NV12/RGBA frames zero-copy (where supported) into UI `TEXTURE`s synchronized with `YAUDIO`.
+- **Files:** `engine/src/media/{yvideo,ycamera}.{h,c}`, platform backends, opt-in `-Dvideo=true` / `-Dcamera=true`.
+- **Watch out:** Handle audio/video drift, seek flushes, camera permissions, and background pause cleanly.
+- **Done when:** A sample media viewer plays an H.264/VP9 MP4 smoothly at 60 FPS with audio sync and previews live camera frames inside a rounded `ywmaa_ui` box.
+
+### 7. Encrypted Local Storage, OS Keychain & Embedded DB
+- **Scope:** Add `platform_keystore.h` wrapping OS secret stores (Linux Secret Service, Win32 DPAPI/CredMan, Apple Keychain, Android Keystore, Web Crypto), an encrypted local KV store for app preferences/tokens, and optional vendored **SQLite** (`-Dapp-sqlite=true`, routed through `ymemory` with FTS5 enabled for fast message/document search).
+- **Files:** `engine/src/platform/platform_keystore.h`, `engine/src/storage/{ykv,ysqlite}.{h,c}`, `build.zig`, tests.
+- **Watch out:** Never store plaintext tokens in `ytext` config files or `.ywmaa/local.cfg`; verify encrypted KV fails cleanly on tampered bytes.
+- **Done when:** Credentials persist securely across restarts via OS Keychain and SQLite queries/FTS5 pass cleanly with `YMEMORY_DEBUG=1` leak checks.
+
+### 8. Deep Links, Push Notifications & Reference App Template
+- **Scope:** Add custom URL scheme / deep-link routing (`myapp://...`), push notification hooks (APNs, FCM, Web Push), background fetch/sync lifecycle hooks, and a small reference **Chat/Notes cross-platform app template** showcasing 2D mode, springs, encrypted storage, HTTPS/WebSocket sync ([roadmap-networking.md](roadmap-networking.md)), notifications, RTL/i18n, and idle battery stats.
+- **Files:** `engine/src/platform/platform_app_services.h`, `samples/app_chat_template/`.
+- **Done when:** Reference app builds cleanly across Linux, Android, and Web with documented binary size, cold start, idle GPU/CPU, and memory footprint.
+
+## Later / Backlog (Post-v1)
+
+- **Multi-window pop-outs:** finishes [Several windows](roadmap-engine.md#several-windows) Parts 2, 4, and 5 (swapchains, tab tear-off, Windows/macOS).
+- **Printing & PDF export:** generate/print clean vector PDFs directly from `UI_PAINT_LIST`.
+- **In-app purchases & store billing hooks** (App Store, Google Play).
+- **Embedded WebView escape hatch:** strictly optional system WebView slot for apps that must embed third-party web pages/OAuth flows.
+- **Desktop auto-updater:** signed delta updates over `net_http` ([roadmap-networking.md](roadmap-networking.md)).
+
+## Decisions
+
+- **Full Telegram/Flutter-class app track** (owner, 2026-12-25): 2D-only lean app mode (`-Dapp-2d=true`), desktop OS shell integration, iOS `UIKit` backend, spring touch physics, optional `HarfBuzz`/`FriBidi` + color emoji, native HW video/camera, OS Keychain + encrypted KV + optional SQLite, deep links, and push hooks.
+- **Opt-in dependencies keep minimal apps tiny** (owner, 2026-12-25): core zero-dep `ywmaa_ui` stays default for lean apps and MCUs; HarfBuzz, video, camera, and SQLite are strictly opt-in flags.

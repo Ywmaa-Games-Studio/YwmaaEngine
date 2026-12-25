@@ -181,7 +181,7 @@ The plan is one system of light probes that different sources can fill. The worl
    - **Speed at 1080p, largest version:** 1.35 ms on RTX 4090, 5.2 ms on RTX 2080 Ti (half resolution: 0.37 and 1.3 ms). It relies on the GPU's matrix units, which plain WGSL can't use. Too slow per pixel on phones (about 100 ms at half resolution, estimated from 0.19 TFLOPS on Mali-G610). There it could be unpacked into probes while loading.
    - **Before shipping:** check for patents.
 
-Not planned: **voxel GI (G)**, which does much the same as 3 and would be a second system to maintain, and **radiance cascades in 3D**, which need a lot of memory. Radiance cascades do suit 2D lights (see 2D games), and their screen-space version is an alternative to SSIL.
+Not planned: **voxel GI (G)**, which does much the same as 3 and would be a second system to maintain, and **radiance cascades in 3D**, which need a lot of memory. Radiance cascades do suit 2D lights — planned together with the unified 2D Canvas renderer in [roadmap-2d.md](roadmap-2d.md).
 
 Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G)**.
 

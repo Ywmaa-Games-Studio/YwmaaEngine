@@ -1,6 +1,6 @@
 # Engine Roadmap
 
-What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md) and [audio](roadmap-audio.md) have. The UI system has its own documents too.
+What YwmaaEngine needs outside rendering, and the directions it could grow in. Except for [several windows](#several-windows), nothing here is planned in detail yet. Once an area is, it gets its own roadmap, as the [renderer](roadmap-renderer.md), [input](roadmap-input.md), [memory](roadmap-memory.md), [assets](roadmap-assets.md), [scenes](roadmap-scenes.md), [editor](roadmap-editor.md), [networking](roadmap-networking.md), [physics](roadmap-physics.md), [audio](roadmap-audio.md) and [animation](roadmap-animation.md) have. The UI system has its own documents too.
 
 **Suggested order:** scenes and game objects → physics and audio → animation → assets → editor → networking. The first decision shapes all the others. Physics and audio depend on it least, so they can start early if it takes long.
 
@@ -29,6 +29,8 @@ Planned in [roadmap-audio.md](roadmap-audio.md) (vendored `miniaudio` device I/O
 - *Plan around:* a mixer on its own thread that never waits or allocates, and the output of each platform (PipeWire/ALSA, WASAPI, CoreAudio, AAudio, Web Audio)
 
 ### Animation
+
+Planned in [roadmap-animation.md](roadmap-animation.md) (unified curve/keyframe timelines for skeletal + reflected `YPROPERTY_DESC` properties, compiled flat `ANIM_GRAPH` with state machines/1D-2D blend trees/masks/additive layers, procedural IK incl. VR & foot grounding, root motion, events/notifies, GPU morph targets, compression/retargeting, and Editor panels on `ui_graph.c` + curve canvas).
 
 - Animating any value with curves and timelines, sound and function calls included **(G)**
 - Mixing and switching between animations (state machine), and inverse kinematics for feet and hands **(G)**

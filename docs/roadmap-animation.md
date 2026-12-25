@@ -1,0 +1,139 @@
+# Animation Roadmap
+
+How YwmaaEngine drives **everything that moves over time** — skeletal characters, morph targets (blend shapes), procedural IK (feet, hands, VR avatars), root motion, animation events, and arbitrary reflected **`YPROPERTY_DESC`** properties (UI, cameras, lights, audio parameters, shaders) — from one unified, zero-allocation animation core.
+
+**After each finished step:** update this file (remove the finished step, record results in `docs/animation-history.md`), update [Features.MD](Features.MD), commit, and note whether the next step fits in the same session.
+
+## Architecture
+
+```text
+Authoring & Assets (canonical ytext + ui_graph.c + curve editor)
+  ├── .y_anim      (unified curve/keyframe clips: skeletal channels, morph weights, YPROPERTY_DESC tracks, events)
+  ├── .y_anim_graph (state machines, 1D/2D blend trees, bone masks, additive layers, parameters)
+  └── glTF / USD / .blend importers (ASSET_DOC → clips, skins, morph targets, joints)
+        ▼
+Unified Animation Core (zero per-frame heap allocs, caller-owned poses & scratch_arena)
+  ├── Curve & Timeline Evaluator (step / linear / cubic Bezier / Hermite, easing, property tracks)
+  ├── Compiled Flat ANIM_GRAPH (state machine + 1D/2D blend trees + layered masks + additive blends)
+  ├── Procedural Pose Stack (Two-Bone analytical IK · FABRIK · Look-At · VR head/hand · foot grounding)
+  ├── Root Motion Extraction (delta TRS → CharacterController / RigidBody)
+  └── Event / Notify Dispatch (deterministic frame-crossing queue → audio footsteps, VFX, callbacks)
+        ▼
+Outputs
+  ├── GPU Skinning Compute Pass (existing skinning.c + builtin.skinning.compute.wgsl) + Morph Targets
+  ├── YWORLD reflected properties (Transform, Light, Camera, AudioSource, Material, UI widgets)
+  └── Editor Panels (Animation Graph on ui_graph.c · Timeline/Curve Editor on existing curve canvas)
+```
+
+## Constraints
+
+- **Caller-owned, zero steady-state allocations:** Extends the existing [animation_system.h](../engine/src/systems/animation_system.h) design — poses, parameters, and state live in caller-owned arrays or `YWORLD` archetype chunks, using `scratch_arena` for temporary blend buffers.
+- **Parallel & RTS-friendly:** Pose evaluation is pure functions over pose buffers, making it trivial to run hundreds/thousands of characters in parallel on `job_system` with frustum/distance LOD throttling.
+- **Deterministic & rollback-safe:** Explicit player time/state structs (no hidden globals) so animation graphs and timelines serialize cleanly for GGPO rollback and `yundo`.
+- **Single-source authoring:** `.y_anim` and `.y_anim_graph` use canonical `ytext` (sorted keys, omitted defaults, UTF-8/LF) for clean Git diffs.
+
+## How it works now
+
+| Part | What it does |
+|---|---|
+| [animation_system.h](../engine/src/systems/animation_system.h) | Caller-owned `JOINT_POSE`, `ANIMATION_LAYER`, and `ANIMATION_PLAYER` (2-clip crossfade, rest pose, clip sampling, pose blending, joint/skin matrix output) with zero per-frame allocations |
+| `engine/src/renderer/skinning.{h,c}` + `builtin.skinning.compute.wgsl` | GPU compute skinning (up to 4 joints per vertex) once per frame, working across Vulkan, WebGPU, Web, shadows, picking, MDI, and VR (100 animated foxes at ~45 FPS on Mali-G610) |
+| `mesh_loader.c` | Imports glTF skeletons and animation clips into `.y_mesh` |
+| `testbed_lib/src/game_editor_mockup.c` | Existing curve editor and `ui_graph.c` node-graph UI building blocks |
+
+**Missing today:** multi-clip state machines, 1D/2D blend trees, bone masks & additive layers, procedural IK, root motion, animation events/notifies, morph targets (blend shapes), unified property/UI/camera timelines, animation compression, and Editor authoring tools.
+
+## Core Design
+
+### Unified Curve & Property Timeline Core
+
+One curve evaluator (`STEP`, `LINEAR`, `CUBIC_BEZIER`, `HERMITE`, plus common tween easings) powers **both**:
+- **Skeletal & morph channels** (`JOINT_POSE` TRS + scalar blend-shape weights).
+- **Generic `YPROPERTY_DESC` tracks** ([roadmap-scenes.md](roadmap-scenes.md)): animate *any* reflected field on an entity (`Transform`, `Light.color`, `Camera.fov`, `AudioSource.volume`, shader params, UI opacity/layout) from the exact same `.y_anim` clip.
+- **Event / notify tracks:** timed markers firing deterministically when playback crosses `t` (footstep sounds, hitboxes, particle spawns, function/event callbacks) — respecting reverse playback and loop wraps.
+
+### Compiled Flat `ANIM_GRAPH` (State Machines & Blend Trees)
+
+- Compiles off-thread from `.y_anim_graph` into a flat, cache-friendly array of nodes and parameters (`FLOAT`, `BOOL`, `INT`, `TRIGGER`):
+  - **State machines:** states, conditional transitions, crossfade curves, exit time, interruption rules.
+  - **1D & 2D blend trees:** linear 1D (idle → walk → run) and Delaunay/freeform-directional 2D (strafe/locomotion).
+  - **Layered bone masks & additive blending:** upper-body aim/reload over lower-body locomotion, plus additive breathing/recoil/hit-react overlays.
+- **Zero per-frame allocations** at runtime, executed cleanly across `job_system` workers.
+
+### Procedural IK & VR Avatars
+
+Runs as composable post-blend passes directly on `JOINT_POSE` arrays (so IK works seamlessly with GPU skinning):
+- **Two-Bone Analytical IK:** fast elbows/knees with pole vectors and soft-extension damping.
+- **FABRIK:** arbitrary-length chains (tails, tentacles, robotic arms, spines).
+- **Look-At / Aim Constraint:** clamped head/eye/turret tracking with smooth damping.
+- **Foot Grounding:** integrates `YPHYSICS_WORLD` raycasts ([roadmap-physics.md](roadmap-physics.md)) to plant feet on stairs/slopes with pelvis offset.
+- **VR Upper-Body / Hand Rigging:** maps OpenXR HMD + controller/26-joint hand poses straight onto avatar IK targets.
+
+### Root Motion & Morph Targets (Blend Shapes)
+
+- **Root motion:** optional extraction of root-bone delta `(Δpos, Δrot)` per tick, stripping it from the rendered root pose and forwarding it cleanly into `CharacterController` / `RigidBody` movement ([roadmap-physics.md](roadmap-physics.md)).
+- **Morph targets:** sparse delta vertex buffers (position/normal/tangent deltas) evaluated inside `builtin.skinning.compute.wgsl` right before joint skinning — keeping shadows, picking, MDI, and VR in sync with facial expressions and shape keys.
+
+### Animation Compression & Memory Footprints
+
+- Cook-time keyframe reduction (tolerance-based curve decimation + smallest-three quaternion quantization, constant-track elimination) inside `zig build assets` ([roadmap-assets.md](roadmap-assets.md)), reporting exact bytes in `ASSET_MEMORY_FOOTPRINT` / `LEVEL_MEMORY_MANIFEST`.
+
+## Steps
+
+Each step fits roughly one session.
+
+### 1. Unified Curve Core, Property Timelines & Event/Notify Dispatch
+- **Scope:** Build the shared curve/keyframe evaluator (`STEP`/`LINEAR`/`CUBIC_BEZIER`/`HERMITE` + tween easings), `.y_anim` canonical `ytext` clip format, generic `YPROPERTY_DESC` property-track binding (for lights, cameras, transforms, audio, UI), and deterministic frame-crossing event/notify queue (handling loops and reverse playback).
+- **Files:** `engine/src/animation/{yanim_curve,yanim_clip,yanim_timeline}.{h,c}`, tests in `test/src/animation/`.
+- **Watch out:** Keep `animation_system.h` backwards compatible while refactoring skeletal sampling onto the shared curve core; ensure zero per-frame allocations.
+- **Done when:** Unit tests verify curve accuracy, reverse/loop event crossings, tweening reflected `YWORLD` properties, and zero allocations during playback.
+
+### 2. Compiled Flat `ANIM_GRAPH` (State Machines, 1D/2D Blend Trees, Masks & Additive)
+- **Scope:** Implement `.y_anim_graph` parsing/compilation into flat runtime nodes, typed parameter block (`FLOAT`/`BOOL`/`INT`/`TRIGGER`), state machines with transitions/exit-time/crossfades, 1D/2D blend trees, bone masks (upper/lower body layers), and additive pose blending.
+- **Files:** `engine/src/animation/{yanim_graph,yanim_blend}.{h,c}`, tests in `test/src/animation/`.
+- **Watch out:** Guard against zero-length bones, degenerate 2D blend triangles, and cyclic instant transitions in one tick.
+- **Done when:** A character blends smoothly between idle/walk/run/strafe with an upper-body masked aim overlay and additive hit reaction, evaluated with zero heap allocations.
+
+### 3. Root Motion Extraction & `YWORLD` ECS Integration
+- **Scope:** Add reflected `Animator` / `SkeletonInstance` / `TimelinePlayer` components (`YPROPERTY_DESC`) to `YWORLD`, parallel `job_system` pose evaluation with distance/visibility LOD throttling, and optional root-motion delta extraction forwarding to `CharacterController` / `RigidBody`.
+- **Files:** `engine/src/animation/animation_components.{h,c}`, tests in `test/src/animation/`.
+- **Watch out:** Keep loop-wrap root motion deltas continuous (never teleport backward when a walk cycle loops).
+- **Done when:** Root-motion locomotion drives a testbed character cleanly across loops and state transitions, and 100+ animated characters update in parallel across `job_system`.
+
+### 4. Procedural IK Suite (Two-Bone, FABRIK, Look-At, Foot Grounding, VR Rig)
+- **Scope:** Add composable post-blend IK solvers operating on `JOINT_POSE`: Two-Bone analytical (with pole vector & soft limit), FABRIK chains, clamped Look-At/Aim, physics-raycast foot grounding with pelvis adjustment, and an OpenXR HMD/controller/hand target helper for VR avatars.
+- **Files:** `engine/src/animation/yanim_ik.{h,c}`, tests in `test/src/animation/`.
+- **Watch out:** Handle unreachable targets gracefully (never produce NaN quaternions or sudden knee pops) and expose IK debug bones/targets via Renderer debug lines.
+- **Done when:** Testbed character plants feet accurately on stairs/slopes, tracks targets with head/eyes, drives an arm via FABRIK, and maps XR controller targets onto hands.
+
+### 5. Morph Targets (Blend Shapes) in `ASSET_DOC` & GPU Skinning Compute Pass
+- **Scope:** Import glTF/USD morph targets into sparse delta buffers via `ASSET_DOC` (reporting bytes in `ASSET_MEMORY_FOOTPRINT`), upload to GPU storage buffers, and evaluate weighted deltas inside `builtin.skinning.compute.wgsl` before joint skinning (plus CPU fallback for headless/picking if needed).
+- **Files:** `engine/src/renderer/skinning.{h,c}`, `assets/shaders/builtin.skinning.compute.wgsl`, `engine/src/assets/`, tests.
+- **Watch out:** Zero extra cost for meshes without morph targets; keep WebGPU 128 MiB storage buffer limits in mind.
+- **Done when:** A glTF facial/morph-target sample animates smoothly on Vulkan, WebGPU, Web, shadows, and VR with animated weights driven from `.y_anim` or `ANIM_GRAPH`.
+
+### 6. Animation Compression & Retargeting Foundation
+- **Scope:** Add cook-time curve decimation + smallest-three quaternion packing + constant-track stripping in `zig build assets`, plus humanoid/bone-mapping retargeting helpers so one clip library can drive rigs with different proportions.
+- **Files:** `tools/asset_cooker/anim_cook.c`, `engine/src/animation/yanim_retarget.{h,c}`, tests in `test/src/animation/`.
+- **Watch out:** Measure max positional/angular error before and after compression so feet never slide noticeably.
+- **Done when:** Cooked clips shrink substantially (reported in `ASSET_MEMORY_FOOTPRINT`) with visually identical playback, and one clip retargets cleanly onto a differently proportioned skeleton.
+
+### 7. Editor Animation Graph & Timeline / Curve Editor Panels
+- **Scope:** Build two Editor panels ([roadmap-editor.md](roadmap-editor.md)) on existing `ywmaa_ui` widgets:
+  - **Animation Graph Panel (`ui_graph.c`):** edit states, transitions, blend trees, masks, and live parameters with active-state highlighting.
+  - **Timeline & Curve Editor Panel (mockup curve canvas):** keyframe dopesheet, Bezier tangent handles, property tracks (`YPROPERTY_DESC`), event markers, scrubbing, live viewport preview, and `yundo` integration.
+- **Files:** `editor_lib/src/{panel_anim_graph,panel_timeline}.{h,c}`.
+- **Done when:** Users can visually author a camera/light/character timeline and edit a character state machine live with undo/redo and canonical `.y_anim` / `.y_anim_graph` saving.
+
+## Later / Backlog (Post-v1)
+
+- **Active ragdolls & physics blending:** blend animated poses smoothly into/out of Jolt ragdolls ([roadmap-physics.md](roadmap-physics.md)).
+- **Motion matching:** pose-database search for ultra-responsive character locomotion.
+- **GPU-side pose evaluation:** evaluate simple clips/blend trees in compute shaders for huge RTS crowds.
+- **Spring / secondary motion bones:** lightweight Verlet/spring solver for hair, capes, ears, and straps.
+
+## Decisions
+
+- **Unified animation core** (owner, 2026-12-25): one curve/keyframe timeline system powering skeletal characters, morph targets, and arbitrary reflected `YPROPERTY_DESC` properties (UI, cameras, lights, audio, shaders).
+- **Compiled flat `ANIM_GRAPH` + `ui_graph.c` editor** (owner, 2026-12-25): state machines, 1D/2D blend trees, bone masks, and additive layers compiled flat with zero per-frame allocs.
+- **Full v1 character suite** (owner, 2026-12-25): procedural IK (Two-Bone, FABRIK, Look-At, foot grounding, VR hand/head), root motion, animation events/notifies, and GPU morph targets all included in v1.

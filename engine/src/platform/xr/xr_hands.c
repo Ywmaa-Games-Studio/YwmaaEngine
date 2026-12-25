@@ -14,7 +14,9 @@
 E_XR_HAND_DEVICE xr_hand_device_choose(XR_HAND_REPORT report) {
     const b8 holds_controller = report.controller_active && !report.controller_is_generic && (report.is_simultaneous || !report.hand_is_seen);
     if (report.hand_active && !holds_controller) return XR_HAND_DEVICE_TRACKED;
-    return report.controller_active ? XR_HAND_DEVICE_CONTROLLER : XR_HAND_DEVICE_NONE;
+    // The Quest goes on with a generic controller for a hand that it lost.
+    const b8 is_stand_in = report.controller_is_generic && report.is_simultaneous;
+    return report.controller_active && !is_stand_in ? XR_HAND_DEVICE_CONTROLLER : XR_HAND_DEVICE_NONE;
 }
 
 E_XR_HAND_DEVICE xr_hand_keep(XR_HAND_KEEPER* keeper, XR_HAND_REPORT report, f32 seconds, INPUT_XR_HAND* hand) {

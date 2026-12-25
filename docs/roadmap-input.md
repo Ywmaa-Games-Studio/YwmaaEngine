@@ -114,7 +114,7 @@ Actions, gestures, separate input states, recording and replay are the same code
 - `nix-shell input_method.nix` starts Fcitx on the current desktop, also with `--run`.
 - OpenXR hands: some runtimes make a hand up from how a controller is held, and some show hands as the generic controller (`khr/simple_controller`), whose select is a pinch. `XR_EXT_hand_tracking_data_source` leaves the first out, and `xr_hand_device_choose` keeps the second from pressing twice.
 - Quest: while a hand is used, the controllers' poses stay active, and the hand is missing for a moment again and again: 39 times in one try, 15 of them under 0.15 s. Whatever follows it directly drops presses, so `xr_hand_keep` waits for 0.25 s. The log line "the left hand uses ..." says why it changed.
-- Quest, a hand and a controller at once: it is off until `xrResumeSimultaneousHandsAndControllersTrackingMETA`. Hands are then also seen while they hold a controller, so the interaction profile of `/user/hand/...` decides: one that is put down moves to `/user/detached_controller_meta/...`, for which the Touch bindings have a pose that nothing reads. A left controller in the right hand counts as put down. It takes more power, replaces the change by double tap, and doesn't go together with body tracking.
+- Quest, a hand and a controller at once: it is off until `xrResumeSimultaneousHandsAndControllersTrackingMETA`. Hands are then also seen while they hold a controller, so the interaction profile of `/user/hand/...` decides: one that is put down moves to `/user/detached_controller_meta/...`, for which the Touch bindings have a pose that nothing reads. A left controller in the right hand counts as put down. A hand that is lost goes on as an active generic controller, which counts as nothing then. It takes more power, replaces the change by double tap, and doesn't go together with body tracking.
 - Monado's simulated controllers have no hands. An OpenXR API layer (`XR_API_LAYER_PATH`, `XR_ENABLE_API_LAYERS`) can answer `xrLocateHandJointsEXT` with made-up ones and take the controllers' poses away. If Monado ignores `kill`, the next one doesn't start.
 - Install on the phone with `adb install --no-incremental -r`. Clearing `.zig-cache` makes a new signing key, and the phone then refuses the update.
 
@@ -131,7 +131,7 @@ Tests or builds pass, but nobody has used these on the real thing:
 - **X11 input methods:** IBus, Japanese. Fcitx 5 with Pinyin works in Xvfb with Openbox, also when it starts late, stops in the middle of a word and comes back.
 - **X11:** any real touchscreen, touchpad or tablet, a server with XInput older than 2.2 or without gestures, and window managers that take touches for themselves. Virtual ones work on Xorg: fine and whole wheel steps, two fingers, pinches, a pen and an eraser with pressure and tilt, unplugging in the middle of a stroke. Mouse lock, key repeat, input methods and file drops still work next to them, and without libXi the mouse works as before. In Xwayland only a real mouse was tried.
 - **Two fingers on the node graph and viewports:** Safari on an iPhone, where the page might zoom along. An Android phone works, in the app and in Brave.
-- **Hand tracking:** a hand and a controller at the same time, and whether pinches hold now that short gaps are filled. Two hands work on the Quest 3S, but it often lost pinches before that. Both work in Monado with made-up hands and a made-up version of Meta's extensions. Other headsets.
+- **Hand tracking:** headsets other than the Quest 3S. There, two hands work, and a hand next to a controller. How much more power that takes wasn't measured.
 - **Pens:** any real one. A virtual one works on Android 14 and on niri. On Wayland, KDE and GNOME weren't tried, nor a tablet with buttons of its own.
 
 ## Next steps
@@ -147,7 +147,7 @@ In the suggested order; steps 1 to 7, gamepads and pens on Android, input method
 | 12. Web: pinches over HTML panels | **Done**, in Brave; Safari only with made-up events |
 | 13. Two fingers zoom graphs and viewports | **Done**, tried on an Android phone |
 | 14. Hand tracking in XR | **Done**, tried on the Quest 3S |
-| 15. One hand and one controller in XR | **Done**, in Monado with made-up hands; not yet on the Quest |
+| 15. One hand and one controller in XR | **Done**, tried on the Quest 3S |
 
 A virtual device sends the right events, but can't show how a real gamepad is mapped or whether rumble is felt.
 

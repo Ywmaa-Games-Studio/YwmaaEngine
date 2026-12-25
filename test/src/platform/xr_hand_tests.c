@@ -95,6 +95,7 @@ static u8 xr_hand_devices(void) {
         {{.controller_active = true, .controller_is_generic = true, .hand_active = true, .hand_is_seen = true, .is_simultaneous = true}, XR_HAND_DEVICE_TRACKED},
         {{.hand_active = true, .hand_is_seen = true, .is_simultaneous = true}, XR_HAND_DEVICE_TRACKED},
         {{.controller_active = true, .is_simultaneous = true}, XR_HAND_DEVICE_CONTROLLER},
+        {{.controller_active = true, .controller_is_generic = true, .is_simultaneous = true}, XR_HAND_DEVICE_NONE},  // a lost hand
     };
     for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) expect_should_be(cases[i].device, xr_hand_device_choose(cases[i].report));
     return true;

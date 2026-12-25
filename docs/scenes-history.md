@@ -203,3 +203,14 @@ Completed alongside Step 1 of [roadmap-threading.md](roadmap-threading.md) ([thr
 - ThreadSanitizer (`-fsanitize=thread -O1 -g -Wall -Wpedantic -Werror`): **52/52 passed, 0 warnings, 0 data races**.
 - `zig build test` (Debug & ReleaseFast): **443 passed, 0 failed, 1 skipped**.
 - Builds for Linux, Windows, Web (`wasm32-emscripten`), and Android (`aarch64-linux-android`).
+
+## Before step 4: which way quaternions turn (2026-12-25)
+
+`Quaternion_to_Matrice4` turned the other way than the `Matrice4_euler_*` functions, glTF, OpenXR and the panels in the world. It is the same everywhere now (owner), because files with rotations would have fixed it for good.
+
+- `Quaternion_to_Matrice4`, its copy in `scene_tree.c` (`local_matrix`) and `Quaternion_from_direction` have other signs. The conjugate in `animation_pose_matrices` is gone, and `xr_eye_view` has one, because it needs the inverse.
+- `Quaternion_multiply(a, b)` turns by `b` first. Matrices are the other way round: `Matrice4_multiply(first, second)`. `transform_rotate` still turns around the parent's axes, after the rotation that is there.
+- A box or character with a rotation set by hand turns the other way than before. Cameras, the sun, animations and VR look the same.
+- **Fixed on the way:** `string_to_transform` left the scale at 0 for a transform with angles.
+
+**Checked:** a test compares quaternions with the `Matrice4_euler_*` functions, also multiplied, in `transform_rotate` and read from text. All tests pass, and the picture tests show the same in all five modes. **Not tried:** a headset.

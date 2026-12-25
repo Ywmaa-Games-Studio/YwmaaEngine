@@ -127,11 +127,6 @@ Each step fits roughly one session.
 - **Files:** `engine/src/scene/scene_serialize.{h,c}`, tests in `test/src/scene/`.
 - **From step 2:**
   - The file has the parent and the order of the children. `Hierarchy` itself isn't saved. `scene_tree_next` goes through a scene in the order for the file.
-  - **Decide first which way quaternions turn.** `Quaternion_to_Matrice4` turns the other way than the `Matrice4_euler_*` functions, glTF, OpenXR and the panels in the world (`ui_world_panel.c`). Files will have rotations in them, so changing it later would turn everything in them. Changing it means:
-    - The signs in `Quaternion_to_Matrice4` and in its copy, `local_matrix` of `scene_tree.c`, and in `Quaternion_from_direction`.
-    - The two places that make up for it: `animation_pose_matrices` loses its conjugate, and `xr_eye_view` needs one.
-    - The order of `Quaternion_multiply` turns around: today `a * b` turns by `a` first, afterwards by `b` first, as in glTF and Godot. That concerns `transform_rotate`, `transform_translate_rotate` (nothing calls them) and angles in `string_to_transform` (no scene has any).
-    - Two tests (`render_scene_tests.c`, `scene_tree_tests.c`). Rotated boxes and characters of the testbed turn the other way. The scenes in `assets/scenes` have no rotations.
   - The sky has no component yet. The testbed sets it in the `RENDER_SCENE` itself, together with reading `.y_simple_scene`. Both can go when `.y_scene` has a sky.
   - A `MeshInstance` with a part of a model shows the whole file, because the renderer still finds models by name.
 - **From step 3:**
@@ -160,6 +155,7 @@ Each step fits roughly one session.
 
 ## Decisions
 
+- **Quaternions turn as in glTF, OpenXR and Godot** (owner, 2026-12-25): counterclockwise when the axis points at the viewer, and `Quaternion_multiply(a, b)` turns by `b` first. Decided before scene files have rotations in them.
 - **Archetype ECS with bitset/sparse transient tags** (owner, 2026-12-25): chunked SoA archetypes for RTS/sim throughput + `COMP_FLAG_SPARSE_TAG` so high-churn tags (`Selected`, `Dirty`, `Stunned`) never trigger table moves; Godot/Unity-style hierarchy and Editor presets sit on top.
 - **Everything is a scene, as in Godot** (owner, 2026-12-25): a scene is an entity with everything below it, and a `SCENE_TREE` owns the `YWORLD` that runs. Scenes and prefabs are one kind of file, `.y_scene`, with inherited scenes instead of prefabs. The details are settled in step 4.
 - **Zero-global instantiable `YWORLD`** (owner, 2026-12-25): backed by `ALLOCATOR`/`YHEAP`/`LEVEL_MEMORY_MANIFEST` for multi-world sims, headless robotics/servers, editor previews, and O(1) unload.

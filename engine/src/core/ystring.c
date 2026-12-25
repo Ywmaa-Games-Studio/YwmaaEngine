@@ -277,7 +277,8 @@ b8 string_to_transform(const char* str, Transform* out_transform) {
         Quaternion x_rot = Quaternion_from_axis_angle((Vector3){1.0f, 0, 0}, deg_to_rad(values[0]), true);
         Quaternion y_rot = Quaternion_from_axis_angle((Vector3){0, 1.0f, 0}, deg_to_rad(values[1]), true);
         Quaternion z_rot = Quaternion_from_axis_angle((Vector3){0, 0, 1.0f}, deg_to_rad(values[2]), true);
-        out_transform->rotation = Quaternion_multiply(x_rot, Quaternion_multiply(y_rot, z_rot));
+        out_transform->rotation = Quaternion_multiply(z_rot, Quaternion_multiply(y_rot, x_rot));  // Around X first.
+        out_transform->scale = (Vector3){{{values[3], values[4], values[5]}}};
     } else {
         PRINT_WARNING("Format error: invalid Transform provided. Identity Transform will be used.");
         *out_transform = transform_create();

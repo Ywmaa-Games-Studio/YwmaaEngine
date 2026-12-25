@@ -129,9 +129,8 @@ void animation_pose_blend(u32 joint_count, const JOINT_POSE* from, const JOINT_P
 void animation_pose_matrices(const SKELETON* skeleton, const JOINT_POSE* pose, Matrice4* out_joint_matrices, Matrice4* out_skin_matrices) {
     for (u32 i = 0; i < skeleton->joint_count; ++i) {
         const SKELETON_JOINT* joint = &skeleton->joints[i];
-        // Scale, then rotate, then move. Quaternion_to_Matrice4() turns the other way round than
-        // glTF's rotations when used in this order, hence the conjugate.
-        Matrice4 local = Matrice4_multiply(Matrice4_scale(pose[i].scale), Quaternion_to_Matrice4(Quaternion_conjugate(pose[i].rotation)));
+        // Scale, then rotate, then move.
+        Matrice4 local = Matrice4_multiply(Matrice4_scale(pose[i].scale), Quaternion_to_Matrice4(pose[i].rotation));
         local = Matrice4_multiply(local, Matrice4_translation(pose[i].translation));
         local = Matrice4_multiply(local, joint->parent_offset);
         // Parents come first, so theirs is ready.

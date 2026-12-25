@@ -1263,6 +1263,7 @@ YINLINE Quaternion Quaternion_inverse(Quaternion q) {
     return Quaternion_normalize(Quaternion_conjugate(q));
 }
 
+// Turns by q_1 first, then by q_0, as in glTF and Godot. For matrices it is the other way round: Matrice4_multiply(first, second).
 YINLINE Quaternion Quaternion_multiply(Quaternion q_0, Quaternion q_1) {
     Quaternion out_Quaternionernion;
 
@@ -1296,6 +1297,7 @@ YINLINE f32 Quaternion_dot(Quaternion q_0, Quaternion q_1) {
            q_0.w * q_1.w;
 }
 
+// Turns as in glTF and OpenXR: counterclockwise when the axis points at the viewer, as the Matrice4_euler_* functions do.
 YINLINE Matrice4 Quaternion_to_Matrice4(Quaternion q) {
     Matrice4 out_matrix = Matrice4_identity();
 
@@ -1304,25 +1306,25 @@ YINLINE Matrice4 Quaternion_to_Matrice4(Quaternion q) {
     Quaternion n = Quaternion_normalize(q);
 
     out_matrix.data[0] = 1.0f - 2.0f * n.y * n.y - 2.0f * n.z * n.z;
-    out_matrix.data[1] = 2.0f * n.x * n.y - 2.0f * n.z * n.w;
-    out_matrix.data[2] = 2.0f * n.x * n.z + 2.0f * n.y * n.w;
+    out_matrix.data[1] = 2.0f * n.x * n.y + 2.0f * n.z * n.w;
+    out_matrix.data[2] = 2.0f * n.x * n.z - 2.0f * n.y * n.w;
 
-    out_matrix.data[4] = 2.0f * n.x * n.y + 2.0f * n.z * n.w;
+    out_matrix.data[4] = 2.0f * n.x * n.y - 2.0f * n.z * n.w;
     out_matrix.data[5] = 1.0f - 2.0f * n.x * n.x - 2.0f * n.z * n.z;
-    out_matrix.data[6] = 2.0f * n.y * n.z - 2.0f * n.x * n.w;
+    out_matrix.data[6] = 2.0f * n.y * n.z + 2.0f * n.x * n.w;
 
-    out_matrix.data[8] = 2.0f * n.x * n.z - 2.0f * n.y * n.w;
-    out_matrix.data[9] = 2.0f * n.y * n.z + 2.0f * n.x * n.w;
+    out_matrix.data[8] = 2.0f * n.x * n.z + 2.0f * n.y * n.w;
+    out_matrix.data[9] = 2.0f * n.y * n.z - 2.0f * n.x * n.w;
     out_matrix.data[10] = 1.0f - 2.0f * n.x * n.x - 2.0f * n.y * n.y;
 
     return out_matrix;
 }
 
-// The shortest rotation that makes something looking along -Z look along the direction, as Quaternion_to_Matrice4 turns it.
+// The shortest rotation that makes something looking along -Z look along the direction.
 YINLINE Quaternion Quaternion_from_direction(Vector3 direction) {
     const Vector3 d = Vector3_normalized(direction);
     if (d.z > 0.999999f) return (Quaternion){0, 1.0f, 0, 0};  // Straight back.
-    return Quaternion_normalize((Quaternion){-d.y, d.x, 0, 1.0f - d.z});
+    return Quaternion_normalize((Quaternion){d.y, -d.x, 0, 1.0f - d.z});
 }
 
 // Calculates a rotation matrix based on the Quaternionernion and the passed in center point.

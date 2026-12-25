@@ -86,7 +86,7 @@ void transform_rotation_set(Transform* t, Quaternion rotation) {
 }
 
 void transform_rotate(Transform* t, Quaternion rotation) {
-    t->rotation = Quaternion_multiply(t->rotation, rotation);
+    t->rotation = Quaternion_multiply(rotation, t->rotation);
     t->is_dirty = true;
 }
 
@@ -119,7 +119,7 @@ void transform_position_rotation_scale_set(Transform* t, Vector3 position, Quate
 
 void transform_translate_rotate(Transform* t, Vector3 translation, Quaternion rotation) {
     t->position = Vector3_add(t->position, translation);
-    t->rotation = Quaternion_multiply(t->rotation, rotation);
+    t->rotation = Quaternion_multiply(rotation, t->rotation);
     t->is_dirty = true;
 }
 

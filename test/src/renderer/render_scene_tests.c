@@ -4,6 +4,7 @@
 
 #include <defines.h>
 #include <core/ymemory.h>
+#include <core/ystring.h>
 #include <math/transform.h>
 #include <math/ymath.h>
 #include <renderer/render_scene.h>
@@ -209,10 +210,36 @@ static u8 test_quaternion_from_direction(void) {
     return true;
 }
 
+// Quaternions turn as in glTF and as the Matrice4_euler_* functions do, and the right one of a product turns first.
+static u8 test_quaternion_direction_of_rotation(void) {
+    const Quaternion x = Quaternion_from_axis_angle((Vector3){{{1, 0, 0}}}, 0.3f, false);
+    const Quaternion y = Quaternion_from_axis_angle((Vector3){{{0, 1, 0}}}, 0.7f, false);
+    const Quaternion z = Quaternion_from_axis_angle((Vector3){{{0, 0, 1}}}, -1.1f, false);
+    const Matrice4 expected = Matrice4_euler_xyz(0.3f, 0.7f, -1.1f);
+    Transform turned = transform_from_rotation(x);
+    transform_rotate(&turned, y);
+    transform_translate_rotate(&turned, Vector3_zero(), z);
+    Transform read;
+    expect_to_be_true(string_to_transform("0 0 0 17.188734 40.107046 -63.025357 1 1 1", &read));
+    const Matrice4 pairs[][2] = {
+        {Matrice4_euler_x(0.3f), Quaternion_to_Matrice4(x)},
+        {Matrice4_euler_y(0.7f), Quaternion_to_Matrice4(y)},
+        {Matrice4_euler_z(-1.1f), Quaternion_to_Matrice4(z)},
+        {expected, Quaternion_to_Matrice4(Quaternion_multiply(z, Quaternion_multiply(y, x)))},
+        {expected, transform_local_get(&turned)},
+        {expected, transform_local_get(&read)},
+    };
+    for (u32 i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
+        for (u32 k = 0; k < 16; ++k) expect_to_be_true(yabs(pairs[i][0].data[k] - pairs[i][1].data[k]) < 0.0001f);
+    }
+    return true;
+}
+
 void render_scene_register_tests(void) {
     test_manager_register_test(test_render_scene_instance_handles_and_generations, "Render scene: instance handles, transforms, and generation bumps");
     test_manager_register_test(test_render_scene_lights_and_ui_quads, "Render scene: lights and UI quad handle lifecycle");
     test_manager_register_test(test_render_scene_gpu_release_rebuild_preserves_state, "Render scene: GPU release/rebuild preserves CPU handles with zero leaks");
     test_manager_register_test(test_render_scene_matrices_and_removed_sun, "Render scene: matrices, and removing the sun");
     test_manager_register_test(test_quaternion_from_direction, "Quaternions: from a direction");
+    test_manager_register_test(test_quaternion_direction_of_rotation, "Quaternions: direction and order of rotation");
 }

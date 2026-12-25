@@ -616,10 +616,9 @@ static Matrice4 xr_eye_projection(const PLATFORM_XR_EYE* eye, f32 near_clip, f32
 
 // The eye pose is in the XR tracking space, whose origin is the camera: undo the eye's pose after the camera's view.
 static Matrice4 xr_eye_view(Matrice4 camera_view, const PLATFORM_XR_EYE* eye) {
-    // NOTE: Quaternion_to_Matrice4 yields the inverse rotation in the engine's (row vector) convention, which is what's needed here.
     Matrice4 eye_inverse = Matrice4_multiply(
         Matrice4_translation(Vector3_multiply_scalar(eye->position, -1.0f)),
-        Quaternion_to_Matrice4(eye->orientation));
+        Quaternion_to_Matrice4(Quaternion_conjugate(eye->orientation)));
     return Matrice4_multiply(camera_view, eye_inverse);
 }
 

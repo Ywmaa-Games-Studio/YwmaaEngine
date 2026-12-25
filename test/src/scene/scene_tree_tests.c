@@ -429,7 +429,7 @@ static u8 camera_follows(void) {
         const f32 x = ((f32)(i % 9) - 4.0f) * 0.39269908f, y = ((f32)(i / 9) - 4.0f) * 0.39269908f;
         TRANSFORM_COMP* place = yworld_get(tree->world, entity, tree->transform);
         place->position = (Vector3){{{1, 2, 3}}};
-        place->rotation = Quaternion_multiply(Quaternion_from_axis_angle((Vector3){{{1, 0, 0}}}, x, false), Quaternion_from_axis_angle((Vector3){{{0, 1, 0}}}, y, false));
+        place->rotation = Quaternion_multiply(Quaternion_from_axis_angle((Vector3){{{0, 1, 0}}}, y, false), Quaternion_from_axis_angle((Vector3){{{1, 0, 0}}}, x, false));
         yworld_add(tree->world, entity, tree->dirty, 0);
         scene_tree_update(tree);
         const Matrice4 view = camera_view_get(&camera);

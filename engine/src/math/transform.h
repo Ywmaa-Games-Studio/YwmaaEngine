@@ -111,7 +111,7 @@ YAPI void transform_rotation_set(Transform* t, Quaternion rotation);
 
 /**
  * @brief Applies a rotation to the given Transform. Not the
- * same as setting.
+ * same as setting. It is applied after the rotation it has, around the axes of the parent.
  *
  * @param t A pointer to the Transform to be updated.
  * @param rotation The rotation to be applied.

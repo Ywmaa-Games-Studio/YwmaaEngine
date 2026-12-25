@@ -17,7 +17,7 @@
 #include <string.h>
 
 #define ARENA_CHUNK_SIZE (32 * 1024)
-#define INDEX_VERSION 1
+#define INDEX_VERSION 2
 #define NO_ENTRY 0xFFFFFFFFu
 #define IGNORE_FILE ".yignore"
 

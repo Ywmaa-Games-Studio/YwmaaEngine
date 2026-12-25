@@ -53,7 +53,7 @@ typedef struct IBL_SKY_LIGHT {
 /** @brief The BRDF integration LUT with IBL_BRDF_LUT_SIZE. Baked the first time and then kept, also when the renderer is rebuilt or swapped. */
 YAPI const u8* ibl_brdf_lut_get(void);
 /**
- * @brief The light of a sky, from the images of its cubemap. The last one is kept, also when the renderer is rebuilt or
+ * @brief The light of a sky, from the pictures of its .y_sky file. The last one is kept, also when the renderer is rebuilt or
  * swapped, so changed images are only noticed after a restart, or after another sky. Only for the main thread.
  * @return 0 if the images can't be read. Valid until the next call.
  */

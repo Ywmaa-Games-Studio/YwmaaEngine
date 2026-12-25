@@ -554,6 +554,7 @@ static b8 components_register(SCENE_TREE* tree) {
     REGISTER(directional_light, "DirectionalLight", DIRECTIONAL_LIGHT_COMP, .properties = builtin_properties.directional_light, .drop = component_changed, .changed = component_changed);
     REGISTER(point_light, "PointLight", POINT_LIGHT_COMP, .properties = builtin_properties.point_light, .drop = component_changed, .changed = component_changed);
     REGISTER(camera, "Camera", CAMERA_COMP, .properties = builtin_properties.camera, .drop = component_changed, .changed = component_changed);
+    REGISTER(sky, "Sky", SKY_COMP, .properties = builtin_properties.sky);
 #undef REGISTER
     return true;
 }

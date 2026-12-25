@@ -57,7 +57,7 @@ Runtime (Game / Phone / Quest / Web / Headless)
 | [image_loader.c](../engine/src/resources/loaders/image_loader.c) | Decodes images via `stb_image` and generates mipmaps at runtime |
 | [material_loader.c](../engine/src/resources/loaders/material_loader.c) | Reads `.y_material` files (`ytext`, and the older form): shader, diffuse color, shininess, diffuse/specular/normal maps |
 | [shader_loader.c](../engine/src/resources/loaders/shader_loader.c) | Loads `.shadercfg` and `.wgsl`/`.spv` sources |
-| [simple_scene_loader.c](../engine/src/resources/loaders/simple_scene_loader.c) | Parses section-based `.y_simple_scene` text files (`!version`, `[mesh]`, `[point_light]`, `[skybox]`) |
+| [sky_loader.h](../engine/src/resources/loaders/sky_loader.h) | Reads `.y_sky` files, which name the six pictures of a sky |
 | [system_font_loader.c](../engine/src/resources/loaders/system_font_loader.c) | Loads TrueType / bitmap font assets |
 | [filesystem.h](../engine/src/io/filesystem.h) | File I/O. Takes the system's paths and paths with a mount |
 | [vfs.h](../engine/src/io/vfs.h) | Mounts: `res://`, `engine://` (read only), `cache://`, `user://` and those of plugins. Each shows one folder; no archives (`.ypak`) yet |
@@ -276,7 +276,7 @@ Each step fits roughly one session. Finished steps are in [assets-history.md](as
 
 ## Decisions
 
-- **Which files use `ytext`** (owner, 2026-12-25): `.y_material` now, `.shadercfg` with renderer step 4, `.fontcfg` when a font's `.import` file can hold the names of its faces. `.y_simple_scene` is replaced by `.y_scene` instead.
+- **Which files use `ytext`** (owner, 2026-12-25): `.y_material` now, `.shadercfg` with renderer step 4, `.fontcfg` when a font's `.import` file can hold the names of its faces. `.y_simple_scene` was replaced by `.y_scene`.
 - **Unified canonical text format (`ytext`)** (owner, 2026-12-25): Godot-style `[section]` blocks (`[ext_resource]`, `[sub_resource]`, `[settings]`, `[entity]`) with sorted `key = value` and inline `{ ... }` / `[ ... ]` literals, omitted defaults, and UTF-8/LF — shared by `.import`, `.y_material`, `.y_scene`, and `project.yproj`.
 - **Package-scoped VFS mounts & `yname`** (owner, 2026-12-25): named mounts (`engine://`, `res://`, plugins, `.ypak` overlays) over one VFS layer, plus interned `u64` `yname` (Kohi `kname`-style) for runtime node/bone/sub-asset/parameter names while assets use 128-bit `ASSET_ID` + `res://` path hints.
 - **Runtime importers enabled by default, optional to exclude** (owner, 2026-12-25): core importers share the `ASSET_DOC` pipeline and stay in the engine by default (`-Druntime-importers=true`) so apps can import `.glb`/images dynamically at runtime (like Godot); `-Druntime-importers=false` (automatic on `YPLATFORM_NONE`) strips them for lean cooked-only builds.

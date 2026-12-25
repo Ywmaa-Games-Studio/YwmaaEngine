@@ -52,7 +52,7 @@ static TEXTURE_SYSTEM_STATE* state_ptr = 0;
 static b8 create_default_textures(TEXTURE_SYSTEM_STATE* state);
 static void destroy_default_textures(TEXTURE_SYSTEM_STATE* state);
 static b8 load_texture(const char* texture_name, TEXTURE* t);
-static b8 load_cube_textures(const char* name, const char texture_names[6][TEXTURE_NAME_MAX_LENGTH], TEXTURE* t);
+static b8 load_cube_textures(const char* name, TEXTURE* t);
 static void destroy_texture(TEXTURE* t);
 static b8 process_texture_reference(const char* name, E_TEXTURE_TYPE type, i8 reference_diff, b8 auto_release, b8 skip_load, u32* out_texture_id);
 
@@ -461,7 +461,10 @@ static void destroy_default_textures(TEXTURE_SYSTEM_STATE* state) {
     }
 }
 
-static b8 load_cube_textures(const char* name, const char texture_names[6][TEXTURE_NAME_MAX_LENGTH], TEXTURE* t) {
+static b8 load_cube_textures(const char* name, TEXTURE* t) {
+    RESOURCE sky;
+    if (!resource_system_load(name, RESOURCE_TYPE_SKY, 0, &sky)) return false;
+    const SKY_CONFIG* config = sky.data;
     u8* pixels = 0;
     u64 image_size = 0;
     for (u8 i = 0; i < 6; ++i) {
@@ -470,8 +473,10 @@ static b8 load_cube_textures(const char* name, const char texture_names[6][TEXTU
         params.generate_mips = false;
 
         RESOURCE img_resource;
-        if (!resource_system_load(texture_names[i], RESOURCE_TYPE_IMAGE, &params, &img_resource)) {
-            PRINT_ERROR("load_cube_textures() - Failed to load image resource for texture '%s'", texture_names[i]);
+        if (!resource_system_load(config->faces[i], RESOURCE_TYPE_IMAGE, &params, &img_resource)) {
+            PRINT_ERROR("load_cube_textures() - Failed to load image resource for texture '%s'", config->faces[i]);
+            if (pixels) yfree(pixels);
+            resource_system_unload(&sky);
             return false;
         }
 
@@ -493,8 +498,9 @@ static b8 load_cube_textures(const char* name, const char texture_names[6][TEXTU
             // Verify all textures are the same size.
             if (t->width != resource_data->width || t->height != resource_data->height || t->channel_count != resource_data->channel_count) {
                 PRINT_ERROR("load_cube_textures - All textures must be the same resolution and bit depth.");
+                resource_system_unload(&img_resource);
+                resource_system_unload(&sky);
                 yfree(pixels);
-                pixels = 0;
                 return false;
             }
         }
@@ -510,8 +516,7 @@ static b8 load_cube_textures(const char* name, const char texture_names[6][TEXTU
     renderer_texture_create(pixels, t);
 
     yfree(pixels);
-    pixels = 0;
-
+    resource_system_unload(&sky);
     return true;
 }
 
@@ -720,17 +725,7 @@ static b8 process_texture_reference(const char* name, E_TEXTURE_TYPE type, i8 re
 #endif
                         } else {
                             if (type == TEXTURE_TYPE_CUBE) {
-                                char texture_names[6][TEXTURE_NAME_MAX_LENGTH];
-
-                                // +X,-X,+Y,-Y,+Z,-Z in _cubemap_ space, which is LH y-down
-                                string_format(texture_names[0], "%s_r", name);  // Right texture
-                                string_format(texture_names[1], "%s_l", name);  // Left texture
-                                string_format(texture_names[2], "%s_u", name);  // Up texture
-                                string_format(texture_names[3], "%s_d", name);  // Down texture
-                                string_format(texture_names[4], "%s_f", name);  // Front texture
-                                string_format(texture_names[5], "%s_b", name);  // Back texture
-
-                                if (!load_cube_textures(name, texture_names, t)) {
+                                if (!load_cube_textures(name, t)) {
                                     *out_texture_id = INVALID_ID;
                                     PRINT_ERROR("Failed to load cube texture '%s'.", name);
                                     return false;

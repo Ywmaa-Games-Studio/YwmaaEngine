@@ -250,3 +250,14 @@ Completed alongside Step 1 of [roadmap-threading.md](roadmap-threading.md) ([thr
 - The picture tests show the same as before with the new files. Builds for Windows, the web and Android.
 - **Found by a test:** IDs of copies depended on how many there were. That is why each has a number.
 - **Not tried:** loading or saving on Windows, on a phone or in a browser.
+
+## The sky (2026-12-25)
+
+A sky is an asset of its own: a `.y_sky` file ([sky_loader.h](../engine/src/resources/loaders/sky_loader.h)) names its six pictures, and the `Sky` component refers to it by ID. The testbed's scenes have one each.
+
+- The pictures can have any names. Before, they had to end with `_r`, `_l`, `_u`, `_d`, `_f` and `_b`. Only the Android build still knows the testbed's sky by its names, to leave it uncompressed (`addCompressedTextures` in `build.zig`).
+- If a tree has several skies, one is shown until it is gone. With two trees in one `RENDER_SCENE`, the last sky that was set is shown, and stays when the other tree goes.
+- A sky that can't be loaded is tried once, and again when the component gets another one. If its file is repaired while the program runs, that isn't noticed.
+- `simple_scene.c`, `simple_scene_loader.c` and `render_scene_load_from_resource` are gone. Nothing used them.
+
+**Checked:** 62 pictures on Vulkan are the same as before, byte for byte, and all picture tests pass. Another kind of sky, such as a gradient for a stylized look, can become a field of the same file later.

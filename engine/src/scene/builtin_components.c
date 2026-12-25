@@ -36,6 +36,9 @@ YPROPERTY_STRUCT(CAMERA_COMP, CAMERA_COMP_DEFAULT,
     YPROPERTY_F32(CAMERA_COMP, far_clip, YPROP_ALL, .min = 0.001, .max = INFINITY),
     YPROPERTY_BOOL(CAMERA_COMP, is_active, YPROP_ALL, .label = "Active"));
 
+YPROPERTY_STRUCT(SKY_COMP, ((SKY_COMP){0}),
+    YPROPERTY_ASSET_ID(SKY_COMP, sky, YPROP_ALL, .asset_type = ASSET_TYPE_SKY));
+
 const BUILTIN_PROPERTIES builtin_properties = {
     .transform = YSTRUCT_OF(TRANSFORM_COMP),
     .name = YSTRUCT_OF(NAME_COMP),
@@ -43,4 +46,5 @@ const BUILTIN_PROPERTIES builtin_properties = {
     .directional_light = YSTRUCT_OF(DIRECTIONAL_LIGHT_COMP),
     .point_light = YSTRUCT_OF(POINT_LIGHT_COMP),
     .camera = YSTRUCT_OF(CAMERA_COMP),
+    .sky = YSTRUCT_OF(SKY_COMP),
 };

@@ -1,8 +1,12 @@
 !version = 1
 id = "ea254338-08d0-445e-a744-99265cda16ad"
-description = "Only a bright sun, for clear shadows. The testbed adds the sky and the characters of --characters=<N>."
+description = "Only a bright sun, for clear shadows. The testbed adds the characters of --characters=<N>."
+
+[ext_resource]
+1 = { id = "27cbfb84-0628-4c63-9047-95b6ed955835", path = "res://skies/skybox.y_sky" }
 
 [entity id="1" name="character_scene"]
+Sky = { sky = @ext(1) }
 
 [entity id="2" name="sun" parent="1"]
 DirectionalLight = { color = [3.0, 2.8, 2.4, 1.0] }

@@ -12,6 +12,7 @@ typedef enum E_ASSET_TYPE {
     ASSET_TYPE_MATERIAL,  // Also in models.
     ASSET_TYPE_SCENE,     // Also in models.
     ASSET_TYPE_PREFAB,
+    ASSET_TYPE_SKY,
     // Only in models.
     ASSET_TYPE_MESH,
     ASSET_TYPE_SKELETON,

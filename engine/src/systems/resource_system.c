@@ -14,7 +14,7 @@
 #include "resources/loaders/shader_loader.h"
 #include "resources/loaders/mesh_loader.h"
 #include "resources/loaders/system_font_loader.h"
-#include "resources/loaders/simple_scene_loader.h"
+#include "resources/loaders/sky_loader.h"
 
 typedef struct RESOURCE_SYSTEM_STATE {
     RESOURCE_SYSTEM_CONFIG config;
@@ -73,7 +73,7 @@ b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
     resource_system_loader_register(shader_resource_loader_create());
     resource_system_loader_register(mesh_resource_loader_create());
     resource_system_loader_register(system_font_resource_loader_create());
-    resource_system_loader_register(simple_scene_resource_loader_create());
+    resource_system_loader_register(sky_resource_loader_create());
 
     // Without it everything still loads by its path.
     state_ptr->registry = asset_registry_create();

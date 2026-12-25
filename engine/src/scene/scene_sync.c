@@ -58,17 +58,18 @@ static const char* entity_name(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
 }
 
 // What the renderer's systems call an asset. They still find files by name.
-static b8 resource_name_get(ASSET_ID id, E_ASSET_TYPE type, const char* folder, char out_name[RESOURCE_NAME_SIZE]) {
+// `user` and `use`: for messages.
+static b8 resource_name_get(ASSET_ID id, E_ASSET_TYPE type, const char* user, const char* use, const char* folder, char out_name[RESOURCE_NAME_SIZE]) {
     ASSET_INFO info;
     char id_text[UUID_TEXT_SIZE];
     asset_id_to_string(id, id_text);
     if (!resource_system_registry() || !asset_registry_get(resource_system_registry(), id, &info)) {
-        PRINT_ERROR("A MeshInstance uses the asset %s, which isn't there.", id_text);
+        PRINT_ERROR("A %s uses the asset %s, which isn't there.", user, id_text);
         return false;
     }
     if (asset_id_is_valid(info.file_id) && !asset_id_equal(info.file_id, info.id) && !asset_registry_get(resource_system_registry(), info.file_id, &info)) return false;
     if (info.type != type) {
-        PRINT_ERROR("A MeshInstance can't use '%s' as its %s.", info.path, type == ASSET_TYPE_MODEL ? "mesh" : "material");
+        PRINT_ERROR("A %s can't use '%s' as its %s.", user, info.path, use);
         return false;
     }
     return resource_name_from_path(folder, info.path, out_name, RESOURCE_NAME_SIZE);
@@ -76,7 +77,7 @@ static b8 resource_name_get(ASSET_ID id, E_ASSET_TYPE type, const char* folder, 
 
 static void material_show(const SCENE_SYNC* sync, RENDER_INSTANCE_HANDLE instance, ASSET_ID material) {
     char name[RESOURCE_NAME_SIZE] = "";
-    if (asset_id_is_valid(material) && !resource_name_get(material, ASSET_TYPE_MATERIAL, "materials", name)) name[0] = 0;
+    if (asset_id_is_valid(material) && !resource_name_get(material, ASSET_TYPE_MATERIAL, "MeshInstance", "material", "materials", name)) name[0] = 0;
     render_scene_instance_material_override_set(sync->render_scene, instance, name);
 }
 
@@ -84,7 +85,7 @@ static RENDER_MESH_INSTANCE_COMP mesh_show(const SCENE_SYNC* sync, const SCENE_T
     RENDER_MESH_INSTANCE_COMP result = {.shown = *mesh};
     char name[RESOURCE_NAME_SIZE] = RENDER_SCENE_BOX_RESOURCE_NAME;
     if (!asset_id_is_valid(mesh->mesh)) return result;  // Nothing chosen yet.
-    if (!asset_id_equal(mesh->mesh, SCENE_BOX_MESH) && !resource_name_get(mesh->mesh, ASSET_TYPE_MODEL, "models", name)) return result;
+    if (!asset_id_equal(mesh->mesh, SCENE_BOX_MESH) && !resource_name_get(mesh->mesh, ASSET_TYPE_MODEL, "MeshInstance", "mesh", "models", name)) return result;
     result.instance = render_scene_instance_add(sync->render_scene, entity_name(tree, entity), name, 0, transform_from_matrix(matrix));
     if (!render_instance_handle_is_valid(result.instance)) return result;
     if (asset_id_is_valid(mesh->material_override)) material_show(sync, result.instance, mesh->material_override);
@@ -210,6 +211,34 @@ static void sun_update(SCENE_SYNC* sync, const SCENE_TREE* tree) {
     }
 }
 
+// ---- The sky ----
+
+static void sky_release(SCENE_SYNC* sync) {
+    if (render_skybox_handle_is_valid(sync->skybox)) render_scene_skybox_remove(sync->render_scene, sync->skybox);
+    sync->skybox = RENDER_SKYBOX_HANDLE_INVALID;
+    sync->shown_sky = ASSET_ID_NONE;
+}
+
+// By its value, so nobody has to mark it as dirty.
+static void sky_update(SCENE_SYNC* sync, const SCENE_TREE* tree) {
+    const SKY_COMP* sky = yworld_get(tree->world, sync->sky, tree->sky);
+    if (!sky) {
+        YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->sky}});
+        sync->sky = yquery_next(&query) ? query.entities[0] : ENTITY_HANDLE_INVALID;
+        yquery_end(&query);
+        sky = yworld_get(tree->world, sync->sky, tree->sky);
+    }
+    const ASSET_ID wanted = sky ? sky->sky : ASSET_ID_NONE;
+    if (asset_id_equal(wanted, sync->shown_sky)) return;
+    sky_release(sync);
+    sync->shown_sky = wanted;
+    // With the whole path, because it is also the name of a texture.
+    char name[RESOURCE_NAME_SIZE];
+    if (asset_id_is_valid(wanted) && resource_name_get(wanted, ASSET_TYPE_SKY, "Sky", "sky", "", name)) {
+        sync->skybox = render_scene_skybox_set(sync->render_scene, entity_name(tree, sync->sky), name);
+    }
+}
+
 // ---- Cameras ----
 
 // The angles that Matrice4_euler_xyz makes the matrix's rotation from.
@@ -263,6 +292,7 @@ void scene_sync_update(SCENE_SYNC* sync, SCENE_TREE* tree) {
     meshes_update(sync, tree);
     point_lights_update(sync, tree);
     sun_update(sync, tree);
+    sky_update(sync, tree);
 }
 
 RENDER_INSTANCE_HANDLE scene_sync_instance_get(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity) {
@@ -285,5 +315,7 @@ b8 scene_sync_create(SCENE_SYNC* sync, SCENE_TREE* tree) {
 }
 
 void scene_sync_destroy(SCENE_SYNC* sync) {
-    if (sync->render_scene) sun_release(sync);
+    if (!sync->render_scene) return;
+    sun_release(sync);
+    sky_release(sync);
 }

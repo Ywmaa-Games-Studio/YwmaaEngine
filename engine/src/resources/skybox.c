@@ -63,6 +63,7 @@ b8 skybox_load(Skybox* sb) {
     }
 
     sb->cubemap.texture = texture_system_acquire_cube(sb->config.cubemap_name, true);
+    if (!sb->cubemap.texture) return false;
     if (!renderer_texture_map_resources_acquire(&sb->cubemap)) {
         PRINT_ERROR("Unable to acquire resources for cube map texture.");
         return false;

@@ -5,7 +5,6 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
-#include "data_structures/darray.h"
 #include "math/transform.h"
 #include "math/ymath.h"
 #include "memory/linear_allocator.h"
@@ -610,76 +609,6 @@ void render_scene_update(struct RENDER_SCENE* scene, f32 delta_seconds) {
     }
 }
 
-b8 render_scene_load_from_resource(struct RENDER_SCENE* scene, const char* resource_name) {
-    if (!scene || !resource_name) {
-        return false;
-    }
-    if (scene->world_loaded) {
-        render_scene_unload_world(scene);
-    }
-
-    RESOURCE scene_res;
-    yzero_memory(&scene_res, sizeof(RESOURCE));
-    if (!resource_system_load(resource_name, RESOURCE_TYPE_SIMPLE_SCENE, 0, &scene_res)) {
-        PRINT_ERROR("render_scene_load_from_resource: failed to load scene '%s'.", resource_name);
-        return false;
-    }
-
-    SIMPLE_SCENE_CONFIG* cfg = (SIMPLE_SCENE_CONFIG*)scene_res.data;
-    if (!cfg) {
-        resource_system_unload(&scene_res);
-        return false;
-    }
-
-    if (cfg->skybox_config.name && cfg->skybox_config.cubemap_name) {
-        render_scene_skybox_set(scene, cfg->skybox_config.name, cfg->skybox_config.cubemap_name);
-    }
-
-    if (cfg->directional_light_config.name) {
-        render_scene_directional_light_set(
-            scene,
-            cfg->directional_light_config.name,
-            cfg->directional_light_config.color,
-            cfg->directional_light_config.direction);
-    }
-
-    if (cfg->point_lights) {
-        u32 pl_count = darray_length(cfg->point_lights);
-        for (u32 i = 0; i < pl_count; ++i) {
-            RENDER_POINT_LIGHT_DESC desc = {0};
-            desc.color = cfg->point_lights[i].color;
-            desc.position = cfg->point_lights[i].position;
-            desc.constant_f = cfg->point_lights[i].constant_f;
-            desc.linear = cfg->point_lights[i].linear;
-            desc.quadratic = cfg->point_lights[i].quadratic;
-            desc.range = cfg->point_lights[i].range;
-            render_scene_point_light_add(scene, cfg->point_lights[i].name, desc);
-        }
-    }
-
-    if (cfg->meshes) {
-        u32 mesh_count = darray_length(cfg->meshes);
-        for (u32 i = 0; i < mesh_count; ++i) {
-            if (!cfg->meshes[i].name || !cfg->meshes[i].resource_name) {
-                PRINT_WARNING("render_scene: invalid mesh config; name and resource_name required.");
-                continue;
-            }
-            render_scene_instance_add(
-                scene,
-                cfg->meshes[i].name,
-                cfg->meshes[i].resource_name,
-                cfg->meshes[i].parent_name,
-                cfg->meshes[i].transform);
-        }
-        scene_link_instance_parents(scene);
-    }
-
-    resource_system_unload(&scene_res);
-    scene->world_loaded = true;
-    scene->deferred_world_unload = false;
-    return true;
-}
-
 void render_scene_unload_world(struct RENDER_SCENE* scene) {
     if (!scene) {
         return;
@@ -1092,15 +1021,15 @@ static void scene_animations_update(RENDER_SCENE* scene) {
 //END Skeletal animation
 
 //START Skybox
-RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const char* name, const char* cubemap_name) {
-    if (!scene || !cubemap_name) {
+RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const char* name, const char* sky_name) {
+    if (!scene || !sky_name) {
         return RENDER_SKYBOX_HANDLE_INVALID;
     }
     skybox_gpu_release(&scene->skybox);
     scene->skybox.active = true;
     scene->skybox.generation = bump_generation(scene->skybox.generation);
     string_ncopy(scene->skybox.name, name ? name : "skybox", RENDER_SCENE_NAME_MAX_LENGTH);
-    string_ncopy(scene->skybox.cubemap_name, cubemap_name, TEXTURE_NAME_MAX_LENGTH);
+    string_ncopy(scene->skybox.cubemap_name, sky_name, TEXTURE_NAME_MAX_LENGTH);
 
     if (scene->attach_gpu) {
         if (!skybox_gpu_hydrate(&scene->skybox)) {
@@ -1122,6 +1051,14 @@ void render_scene_skybox_clear(struct RENDER_SCENE* scene) {
     scene->skybox.name[0] = 0;
     scene->skybox.cubemap_name[0] = 0;
     scene->skybox.generation = bump_generation(scene->skybox.generation);
+}
+
+b8 render_scene_skybox_remove(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE handle) {
+    if (!scene || !scene->skybox.active || scene->skybox.generation != handle.generation) {
+        return false;
+    }
+    render_scene_skybox_clear(scene);
+    return true;
 }
 //END Skybox
 

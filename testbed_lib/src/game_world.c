@@ -65,7 +65,7 @@ static ENTITY_HANDLE entity_find(const SCENE_TREE* tree, ENTITY_HANDLE scene, co
     return ENTITY_HANDLE_INVALID;
 }
 
-// Makes a tree out of a .y_scene file. The sky isn't an entity yet.
+// Makes a tree out of a .y_scene file.
 static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
     GAME_WORLD* world = &state->world;
     game_world_destroy(state);
@@ -80,7 +80,6 @@ static b8 scene_load(TESTBED_GAME_STATE* state, const char* scene_name) {
         world->tree = 0;
         return false;
     }
-    render_scene_skybox_set(state->scene, "skybox_01", "skybox");
     world->sun = entity_find(world->tree, scene, "sun");
     world->point_light_1 = entity_find(world->tree, scene, "point_light_1");
     world->first_mesh = entity_find(world->tree, scene, "sponza");
@@ -165,7 +164,7 @@ void game_world_unload(TESTBED_GAME_STATE* state) {
 void game_world_destroy(TESTBED_GAME_STATE* state) {
     if (!state->world.tree) return;
     scene_tree_destroy(state->world.tree);
-    render_scene_unload_world(state->scene);  // The sky.
+    render_scene_unload_world(state->scene);  // Nothing is drawn without a world.
     state->world = (GAME_WORLD){0};
 }
 

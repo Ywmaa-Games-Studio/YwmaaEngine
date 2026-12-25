@@ -12,6 +12,9 @@ typedef struct SCENE_SYNC {
     ENTITY_HANDLE sun;
     RENDER_LIGHT_HANDLE sun_light;
     ENTITY_HANDLE active_camera;
+    ENTITY_HANDLE sky;
+    ASSET_ID shown_sky;  // Also if it can't be shown, so that it isn't tried every frame.
+    RENDER_SKYBOX_HANDLE skybox;
 } SCENE_SYNC;
 
 // render_scene and camera are set. False without memory.

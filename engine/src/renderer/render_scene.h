@@ -67,11 +67,10 @@ YAPI struct RENDER_SCENE* render_scene_create(b8 attach_gpu);
 YAPI void render_scene_destroy(struct RENDER_SCENE* scene);
 /** @param delta_seconds How far animations move on. */
 YAPI void render_scene_update(struct RENDER_SCENE* scene, f32 delta_seconds);
-YAPI b8 render_scene_load_from_resource(struct RENDER_SCENE* scene, const char* resource_name);
 YAPI void render_scene_unload_world(struct RENDER_SCENE* scene);
 YAPI void render_scene_unload_world_deferred(struct RENDER_SCENE* scene);
 YAPI b8 render_scene_is_world_loaded(const struct RENDER_SCENE* scene);
-/** @brief Shows what was added without render_scene_load_from_resource. A scene tree does this for the scene it is drawn in. */
+/** @brief Shows what was added. A scene tree does this for the scene it is drawn in. */
 YAPI void render_scene_world_loaded_set(struct RENDER_SCENE* scene);
 /** @brief Whether anything in it can be drawn. False for 0 too. */
 YAPI b8 render_scene_has_gpu(const struct RENDER_SCENE* scene);
@@ -120,7 +119,10 @@ YAPI const char* render_scene_instance_animation_name_get(const struct RENDER_SC
 //END Skeletal animation
 
 //START Skybox
-YAPI RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const char* name, const char* cubemap_name);
+/** @brief Shows a sky, in place of the one before. @param sky_name As resource_system_load finds it: "clouds" for res://skies/clouds.y_sky. */
+YAPI RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const char* name, const char* sky_name);
+/** @brief False if another one is shown by now. */
+YAPI b8 render_scene_skybox_remove(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE handle);
 YAPI void render_scene_skybox_clear(struct RENDER_SCENE* scene);
 //END Skybox
 

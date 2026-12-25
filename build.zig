@@ -1232,7 +1232,7 @@ fn addAssetInputs(b: *std.Build, io: std.Io, run: *std.Build.Step.Run) !void {
         if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = path });
         if (entry.kind != .file) continue;
         name_sum +%= std.hash.Wyhash.hash(0, entry.path);
-        for ([_][]const u8{ ".import", ".y_material", ".y_scene", ".y_prefab", ".yignore" }) |suffix| {
+        for ([_][]const u8{ ".import", ".y_material", ".y_scene", ".y_sky", ".y_prefab", ".yignore" }) |suffix| {
             if (std.mem.endsWith(u8, entry.basename, suffix)) run.addFileInput(b.path(path));
         }
     }

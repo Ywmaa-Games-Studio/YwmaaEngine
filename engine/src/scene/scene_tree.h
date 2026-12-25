@@ -46,6 +46,7 @@ typedef struct SCENE_TREE {
     COMPONENT_ID directional_light;
     COMPONENT_ID point_light;
     COMPONENT_ID camera;
+    COMPONENT_ID sky;
     /** @brief A sparse tag for entities whose components changed since the last update. */
     COMPONENT_ID dirty;
     // For scene_file.c.

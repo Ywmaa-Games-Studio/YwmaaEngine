@@ -42,7 +42,7 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 | [scene_sync.h](../engine/src/scene/scene_sync.h) | How a scene tree is shown in a `RENDER_SCENE`. Only for `scene_tree.c` |
 | [yecs.h](../engine/src/scene/yecs.h) | How a world stores them. Only for the files in `engine/src/scene` and their tests |
 | [render_scene.h](../engine/src/renderer/render_scene.h) | Flat render list with opaque generational handles (`RENDER_INSTANCE_HANDLE`, `RENDER_LIGHT_HANDLE`, `RENDER_SKYBOX_HANDLE`) and `attach_gpu = false` headless support |
-| [simple_scene_loader.c](../engine/src/resources/loaders/simple_scene_loader.c) | Read-only section-based `.y_simple_scene` parser (skybox, directional/point lights, flat mesh list); no entity IDs, hierarchy, or saving. Nothing uses it anymore. It can go when `.y_scene` has a sky |
+| [sky_loader.h](../engine/src/resources/loaders/sky_loader.h) | Skies as assets: `.y_sky` files. The `Sky` component refers to one |
 | `engine/src/math/transform.{h,c}` | Position/rotation/scale local transforms and parent pointer math |
 | [pool_allocator.h](../engine/src/memory/pool_allocator.h) | Paged fixed-size storage with 32-bit generational `POOL_HANDLE`s and bitmask iteration |
 | [yheap.h](../engine/src/memory/yheap.h) | Independent named TLSF heaps (fixed/multi-bank/growable) plugging into containers via `allocator_yheap()` |
@@ -127,7 +127,6 @@ Each step fits roughly one session.
 - **Scope:** Support `.y_scene` files referencing a base `.y_scene` or imported `.glb`/`.blend`/`.usd` sub-asset by `ASSET_ID` and storing only property overrides and added/removed children. Add runtime instantiation below any entity of a `SCENE_TREE` and revert-to-base helpers.
 - **Files:** `engine/src/scene/scene_inherit.{h,c}`, tests in `test/src/scene/`.
 - **From step 4:**
-  - **First, the sky** (decided, see below): a sky asset that names its six pictures, and a component that refers to it by `ASSET_ID`. The testbed sets the sky in code until then (`scene_load` in `game_world.c`). Afterwards `simple_scene_loader.c`, `simple_scene.c` and `render_scene_load_from_resource` can go.
   - A scene in another one is saved with everything in it for now. Its first entity has a `SceneFile` component with the file's ID, which is what a reference needs. `ids_write` in `scene_file.c` already makes the IDs of its entities out of their own ones and a number per copy, so overrides can name them by their own IDs.
   - `[entity]` attributes that aren't known are kept. An `instance = @ext(1)` attribute therefore survives in older versions.
   - What was kept for a component type isn't applied when the type is registered later, only when the scene is loaded again.

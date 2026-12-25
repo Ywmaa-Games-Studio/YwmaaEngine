@@ -1,5 +1,6 @@
 *.import text eol=lf
 *.y_material text eol=lf
 *.y_scene text eol=lf
+*.y_sky text eol=lf
 *.y_prefab text eol=lf
 *.yproj text eol=lf

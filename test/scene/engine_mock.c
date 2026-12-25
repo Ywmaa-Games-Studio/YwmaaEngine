@@ -50,6 +50,9 @@ b8 asset_registry_get(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_INFO* out_inf
     } else if (asset_id_equal(id, MOCK_MATERIAL)) {
         out_info->type = ASSET_TYPE_MATERIAL;
         out_info->path = "res://materials/fur.y_material";
+    } else if (asset_id_equal(id, MOCK_SKY) || asset_id_equal(id, MOCK_SKY_2)) {
+        out_info->type = ASSET_TYPE_SKY;
+        out_info->path = asset_id_equal(id, MOCK_SKY) ? "res://skies/clouds.y_sky" : "res://skies/night.y_sky";
     } else {
         return false;
     }
@@ -146,6 +149,24 @@ b8 render_scene_instance_material_override_set(struct RENDER_SCENE* scene, RENDE
     MOCK_INSTANCE* instance = instance_change(scene, handle);
     if (!instance) return false;
     snprintf(instance->material, sizeof(instance->material), "%s", material_name);
+    return true;
+}
+
+RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const char* name, const char* sky_name) {
+    (void)name;
+    ++scene->calls;
+    scene->sky[0] = 0;
+    ++scene->sky_generation;
+    if (scene->refuses) return RENDER_SKYBOX_HANDLE_INVALID;
+    snprintf(scene->sky, sizeof(scene->sky), "%s", sky_name);
+    return (RENDER_SKYBOX_HANDLE){0, scene->sky_generation};
+}
+
+b8 render_scene_skybox_remove(struct RENDER_SCENE* scene, RENDER_SKYBOX_HANDLE handle) {
+    ++scene->calls;
+    if (!scene->sky[0] || handle.generation != scene->sky_generation) return false;
+    scene->sky[0] = 0;
+    ++scene->sky_generation;
     return true;
 }
 

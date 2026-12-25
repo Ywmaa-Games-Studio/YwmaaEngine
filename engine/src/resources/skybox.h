@@ -6,7 +6,7 @@
 #include "systems/geometry_system.h"
 
 typedef struct SKYBOX_CONFIG {
-    /** @brief The name of the cubemap to be used for the skybox. */
+    /** @brief The name of its .y_sky file, as resource_system_load finds it. */
     const char* cubemap_name;
     GEOMETRY_CONFIG g_config;
 } SKYBOX_CONFIG;

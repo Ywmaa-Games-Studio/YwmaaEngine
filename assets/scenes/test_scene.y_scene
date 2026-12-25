@@ -1,14 +1,16 @@
 !version = 1
 id = "66e50557-0293-4d4e-8fbd-29f24138c355"
-description = "A simple test scene. The testbed adds the sky."
+description = "A simple test scene."
 
 [ext_resource]
 1 = { id = "45ce9d74-f60f-4c84-9f62-e366dfcaaf02", path = "res://models/sponza.obj" }
 2 = { id = "c39fb69f-bf4a-453e-863f-373354ccbb04", path = "res://models/falcon.obj" }
 3 = { id = "fd19f959-eaee-4323-a131-27758021b3de", path = "res://models/FlightHelmet.gltf" }
 4 = { id = "a7f3b607-a8d4-4bce-8f93-ac85c639e699", path = "res://models/Duck.glb" }
+5 = { id = "27cbfb84-0628-4c63-9047-95b6ed955835", path = "res://skies/skybox.y_sky" }
 
 [entity id="1" name="test_scene"]
+Sky = { sky = @ext(5) }
 
 [entity id="2" name="sun" parent="1"]
 DirectionalLight = { color = [0.4, 0.4, 0.2, 1.0] }

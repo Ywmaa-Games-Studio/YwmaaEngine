@@ -1,8 +1,12 @@
 !version = 1
 id = "1df5819e-8671-4e68-b649-28f398a0caa7"
-description = "Only a sun. The testbed adds the sky and the boxes of --meshes=<N>."
+description = "Only a sun. The testbed adds the boxes of --meshes=<N>."
+
+[ext_resource]
+1 = { id = "27cbfb84-0628-4c63-9047-95b6ed955835", path = "res://skies/skybox.y_sky" }
 
 [entity id="1" name="box_scene"]
+Sky = { sky = @ext(1) }
 
 [entity id="2" name="sun" parent="1"]
 DirectionalLight = { color = [0.4, 0.4, 0.2, 1.0] }

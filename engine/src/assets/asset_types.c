@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-// Not here: .shadercfg, .fontcfg and .y_simple_scene, which nothing refers to by ID (docs/assets-history.md), .lang,
+// Not here: .shadercfg and .fontcfg, which nothing refers to by ID (docs/assets-history.md), .lang,
 // and files that belong to others, such as .mtl and .bin.
 static const ASSET_FILE_TYPE file_types[] = {
     {".tga", ASSET_TYPE_TEXTURE, "image"},
@@ -16,6 +16,7 @@ static const ASSET_FILE_TYPE file_types[] = {
     {".ttc", ASSET_TYPE_FONT, "font"},
     {".wgsl", ASSET_TYPE_SHADER, "wgsl"},
     {".y_material", ASSET_TYPE_MATERIAL, 0},
+    {".y_sky", ASSET_TYPE_SKY, 0},
     {".y_scene", ASSET_TYPE_SCENE, 0},
     {".y_prefab", ASSET_TYPE_PREFAB, 0},
 };
@@ -33,7 +34,7 @@ static const struct {
 };
 
 const char* asset_type_name(E_ASSET_TYPE type) {
-    static const char* const names[ASSET_TYPE_COUNT] = {"none", "texture", "model", "font", "shader", "material", "scene", "prefab", "mesh", "skeleton", "animation"};
+    static const char* const names[ASSET_TYPE_COUNT] = {"none", "texture", "model", "font", "shader", "material", "scene", "prefab", "sky", "mesh", "skeleton", "animation"};
     return (u32)type < ASSET_TYPE_COUNT ? names[type] : names[0];
 }
 

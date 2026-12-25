@@ -79,6 +79,12 @@ typedef struct CAMERA_COMP {
     b8 is_active;
 } CAMERA_COMP;
 
+/** @brief "Sky": what is behind everything, and the light that comes from it. If there are several, one is used until it is gone. It needs no Transform. */
+typedef struct SKY_COMP {
+    /** @brief A .y_sky file (resources/loaders/sky_loader.h). */
+    ASSET_ID sky;
+} SKY_COMP;
+
 // What the components have when they are added without a value, and what files leave out. Start with these when setting only
 // some fields. The other components start with zeros.
 #define TRANSFORM_COMP_DEFAULT ((TRANSFORM_COMP){.rotation = {{{0, 0, 0, 1}}}, .scale = {{{1, 1, 1}}}})

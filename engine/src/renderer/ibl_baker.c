@@ -360,17 +360,17 @@ const u8* ibl_brdf_lut_get(void) {
 }
 
 static b8 sky_light_bake(const char* cubemap_name, IBL_SKY_LIGHT* out_light) {
-    const char* suffixes[6] = {"r", "l", "u", "d", "f", "b"};
+    RESOURCE sky;
+    if (!resource_system_load(cubemap_name, RESOURCE_TYPE_SKY, 0, &sky)) return false;
+    const SKY_CONFIG* config = sky.data;
     RESOURCE faces[6];
     yzero_memory(faces, sizeof(faces));
     const u8* face_pixels[6] = {0};
     const IMAGE_RESOURCE_DATA* first = 0;
     b8 ok = true;
     for (u32 f = 0; f < 6 && ok; ++f) {
-        char face_name[TEXTURE_NAME_MAX_LENGTH];
-        string_format(face_name, "%s_%s", cubemap_name, suffixes[f]);
         IMAGE_RESOURCE_PARAMS params = {.flip_y = false};
-        ok = resource_system_load(face_name, RESOURCE_TYPE_IMAGE, &params, &faces[f]) && faces[f].data;
+        ok = resource_system_load(config->faces[f], RESOURCE_TYPE_IMAGE, &params, &faces[f]) && faces[f].data;
         if (!ok) break;
         const IMAGE_RESOURCE_DATA* image = (const IMAGE_RESOURCE_DATA*)faces[f].data;
         if (!first) first = image;
@@ -381,6 +381,7 @@ static b8 sky_light_bake(const char* cubemap_name, IBL_SKY_LIGHT* out_light) {
     for (u32 f = 0; f < 6; ++f) {
         if (faces[f].data) resource_system_unload(&faces[f]);
     }
+    resource_system_unload(&sky);
     return ok;
 }
 

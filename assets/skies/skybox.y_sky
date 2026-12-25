@@ -1,0 +1,16 @@
+!version = 1
+id = "27cbfb84-0628-4c63-9047-95b6ed955835"
+back = @ext(1)
+down = @ext(2)
+front = @ext(3)
+left = @ext(4)
+right = @ext(5)
+up = @ext(6)
+
+[ext_resource]
+1 = { id = "3fabb5da-b1d3-4175-9415-3e2f033869e1", path = "res://textures/skybox_b.jpg" }
+2 = { id = "b18b97ae-c4d1-46d0-aa63-bf798ee61b5b", path = "res://textures/skybox_d.jpg" }
+3 = { id = "48d6ccaa-68cb-4418-8d1f-35eef04663da", path = "res://textures/skybox_f.jpg" }
+4 = { id = "6d70d36d-d794-46ac-81e3-f83d13b930b5", path = "res://textures/skybox_l.jpg" }
+5 = { id = "b9b0a0d2-bb52-405f-a310-2247f6783d49", path = "res://textures/skybox_r.jpg" }
+6 = { id = "9ac17ab8-2460-4bf4-9f51-885cfd5cc8ff", path = "res://textures/skybox_u.jpg" }

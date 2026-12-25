@@ -184,6 +184,51 @@ static u8 lights(void) {
     return true;
 }
 
+static u8 sky(void) {
+    MOCK_RENDER_SCENE* scene = mock_render_scene_create(true);
+    SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = scene});
+    YWORLD* world = tree->world;
+    // It needs no Transform.
+    const ENTITY_HANDLE day = yworld_spawn(world, &(COMPONENT_VALUE){tree->sky, &(SKY_COMP){MOCK_SKY}}, 1);
+    const ENTITY_HANDLE night = yworld_spawn(world, (COMPONENT_VALUE[]){{tree->transform, 0}, {tree->sky, &(SKY_COMP){MOCK_SKY_2}}}, 2);
+    expect_should_be(1, calls_of_update(tree, scene));
+    expect_to_be_true(strcmp(scene->sky, "clouds") == 0);
+    expect_should_be(0, calls_of_update(tree, scene));
+    // The next one takes over.
+    yworld_despawn(world, day);
+    scene_tree_update(tree);
+    expect_to_be_true(strcmp(scene->sky, "night") == 0);
+    // Another one, none, one that is missing, one of the wrong type, and one that can't be loaded. Each is tried once.
+    yworld_property_set(world, night, tree->sky, yname_hash("sky"), &MOCK_SKY);
+    scene_tree_update(tree);
+    expect_to_be_true(strcmp(scene->sky, "clouds") == 0);
+    const ASSET_ID wrong[] = {ASSET_ID_NONE, {99, 99}, MOCK_MATERIAL};
+    for (u32 i = 0; i < 3; ++i) {
+        yworld_property_set(world, night, tree->sky, yname_hash("sky"), &wrong[i]);
+        scene_tree_update(tree);
+        expect_to_be_true(!scene->sky[0]);
+        expect_should_be(0, calls_of_update(tree, scene));
+    }
+    scene->refuses = true;
+    yworld_property_set(world, night, tree->sky, yname_hash("sky"), &MOCK_SKY);
+    expect_should_be(1, calls_of_update(tree, scene));
+    expect_should_be(0, calls_of_update(tree, scene));
+    scene->refuses = false;
+    yworld_property_set(world, night, tree->sky, yname_hash("sky"), &MOCK_SKY_2);
+    scene_tree_update(tree);
+
+    // Another tree shows its own. That one stays when this one goes.
+    SCENE_TREE* other = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = scene});
+    yworld_spawn(other->world, &(COMPONENT_VALUE){other->sky, &(SKY_COMP){MOCK_SKY}}, 1);
+    scene_tree_update(other);
+    scene_tree_destroy(tree);
+    expect_to_be_true(strcmp(scene->sky, "clouds") == 0);
+    scene_tree_destroy(other);
+    expect_to_be_true(!scene->sky[0]);
+    mock_render_scene_destroy(scene);
+    return true;
+}
+
 static u8 headless(void) {
     MOCK_RENDER_SCENE* scene = mock_render_scene_create(false);
     SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = scene});
@@ -191,6 +236,7 @@ static u8 headless(void) {
     scene_tree_parent_set(tree, child, parent);
     yworld_add(tree->world, parent, tree->point_light, 0);
     yworld_add(tree->world, parent, tree->directional_light, 0);
+    yworld_add(tree->world, parent, tree->sky, &(SKY_COMP){MOCK_SKY});
     scene_tree_update(tree);
     expect_float_to_be(3.0f, ((WORLD_TRANSFORM_COMP*)yworld_get(tree->world, child, tree->world_transform))->matrix.data[12]);
     expect_to_be_false(render_instance_handle_is_valid(scene_tree_render_instance_get(tree, child)));
@@ -294,6 +340,7 @@ void scene_sync_register_tests(void) {
     test_manager_register_test(meshes, "Scene sync: meshes, and no calls for what didn't change");
     test_manager_register_test(meshes_that_fail, "Scene sync: meshes that can't be shown");
     test_manager_register_test(lights, "Scene sync: lights");
+    test_manager_register_test(sky, "Scene sync: the sky");
     test_manager_register_test(headless, "Scene sync: without a GPU nothing is called");
     test_manager_register_test(two_trees, "Scene sync: two trees in one RENDER_SCENE");
     test_manager_register_test(parallel_sync_parity, "Scene sync: parallel scene_tree_update matches single-threaded");

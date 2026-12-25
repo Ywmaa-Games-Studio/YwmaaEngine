@@ -113,10 +113,7 @@ Foveated rendering is built and off by default ([history](renderer-history.md#le
 - **Look for:** jagged edges that flicker at the edge of view while the head turns.
 
 ### 4. Materials and custom shaders: the design
-- **Decision needed:** this session ends with a proposal, not with code. Plan materials, custom shaders and the later node editor together, so the work isn't done twice.
-- **Questions:** how a material lists its values and textures; how a custom shader plugs into the world shader (like Godot's `fragment()` functions, in WGSL); how multi-draw handles materials with different shaders; how shaders are cached; what works on the web.
-- **Files to read:** `material_system.c`, `shader_system.c`, `shader_preprocessor.c`, `vulkan_mdi.c`, `shader.wgsl`.
-- **Done when:** the design is agreed and split into steps here.
+**Waiting for a decision:** the proposal is written, see [materials-proposal.md](materials-proposal.md). It ends with four questions. Once agreed, its steps replace this one and step 5.
 
 ### 5. Fuller materials
 Materials have color, specular and normal maps, a color and shininess. Metallic and roughness come from glTF textures or are guessed; their plain numbers and the transparency value are ignored.

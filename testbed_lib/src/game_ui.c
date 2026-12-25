@@ -164,6 +164,21 @@ static b8 graphics_picture_build(TESTBED_GAME_STATE* state, RENDERER_GRAPHICS_SE
         changed = true;
     }
 
+    if (input_xr_active()) {
+        gui_label(text_get("picture.foveation"));
+        if (renderer_device_capabilities_get()->supports_xr_foveation) {
+            const char* strengths[4] = {text_get("picture.foveation_off"), text_get("picture.foveation_low"), text_get("picture.foveation_medium"), text_get("picture.foveation_high")};
+            i32 strength = (i32)gfx->xr_foveation;
+            if (gui_dropdown("##gfx_foveation", &strength, strengths, 4)) {
+                gfx->xr_foveation = (u32)YMAX(strength, 0);
+                changed = true;
+            }
+            gui_tooltip(text_get("picture.foveation_help"));
+        } else {
+            gui_label(text_get("picture.foveation_missing"));
+        }
+    }
+
     char exp_label[96];
     gui_label(TEXT_FORMAT(exp_label, "picture.exposure", TEXT_NUMBER("value", gfx->tonemap_exposure)));
     if (gui_slider("##gfx_exposure", &gfx->tonemap_exposure, 0.2f, 3.0f)) {

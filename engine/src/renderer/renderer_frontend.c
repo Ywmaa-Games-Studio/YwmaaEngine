@@ -441,6 +441,7 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     settings.gpu_culling_enabled = false;
     settings.hiz_occlusion_enabled = false;
     settings.bindless_mdi_enabled = true;
+    settings.xr_foveation = 0;
     settings.ibl_intensity = 0.45f;
     settings.tonemap_mode = 0;
     settings.cube_stress_count = 0;
@@ -492,6 +493,7 @@ void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings) 
     if (clamped.cube_stress_count > 1000000u) {
         clamped.cube_stress_count = 1000000u;
     }
+    clamped.xr_foveation = YMIN(clamped.xr_foveation, 3u);
     clamped.ibl_intensity = YCLAMP(clamped.ibl_intensity, 0.0f, 2.0f);
     clamped.tonemap_exposure = YCLAMP(clamped.tonemap_exposure, 0.05f, 10.0f);
     clamped.tonemap_gamma = YCLAMP(clamped.tonemap_gamma, 0.2f, 4.0f);
@@ -1442,6 +1444,9 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
         }
     }
 
+    if (state_ptr->plugin.xr_foveation_set) {
+        state_ptr->plugin.xr_foveation_set(&state_ptr->plugin, state_ptr->graphics_settings.xr_foveation);
+    }
     u8 attachment_index = state_ptr->plugin.window_attachment_index_get(&state_ptr->plugin);
     if (!renderer_execute_views_via_graph(state_ptr, packet, view_count, attachment_index, true)) {
         PRINT_ERROR("Error rendering views for the eyes.");
@@ -1642,7 +1647,7 @@ void renderer_frame_stats_log(void) {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
     PRINT_INFO(
-        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f)",
+        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f)",
         api_name,
         gpu_name,
         gpu_type,
@@ -1650,6 +1655,7 @@ void renderer_frame_stats_log(void) {
         (u32)state_ptr->graphics_settings.culling_auto,
         (u32)state_ptr->graphics_settings.hiz_occlusion_enabled,
         (u32)renderer_graphics_settings_multi_draw(&state_ptr->graphics_settings, &state_ptr->capabilities),
+        state_ptr->capabilities.supports_xr_foveation ? state_ptr->graphics_settings.xr_foveation : 0u,
         state_ptr->graphics_settings.cube_stress_count,
         state_ptr->scene_analysis.mesh_count,
         state_ptr->scene_analysis.geometry_count,

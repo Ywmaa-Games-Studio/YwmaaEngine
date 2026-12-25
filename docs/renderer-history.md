@@ -764,3 +764,24 @@ Each time the pointer moved, the CPU waited until the GPU had finished everythin
 - **A rebuild of the renderer forgot where the pointer was.** The pick view is created again and now starts with its last place.
 - **The picture tests check it** in all four desktop modes: the building, the sky, both in a small picture, beside it, and a pixel that is on its way while the renderer is rebuilt. The answer came after 2 frames. A backend swap with a pixel on its way takes the same path but isn't tested.
 - **Fix in the picture tests:** a rebuild restarts the count of frames, so the "rebuilt" pictures were taken without waiting for 8 frames.
+
+### Less detail at the edge of view in VR
+
+The Quest's runtime says with a small picture (a density map, 53×55 for both eyes) how much detail each part of the eyes needs (`XR_FB_foveation`, `XR_FB_foveation_vulkan`). The sky and world pass now uses it with `VK_EXT_fragment_density_map`, although it draws into our own HDR image and not into the headset's: the Quest's driver allows that for normal images. So bloom, tonemapping and everything else read the image as before. `RENDERER_GRAPHICS_SETTINGS.xr_foveation` sets the strength (0 off, 1 low, 2 medium, 3 high), the graphics settings show it in VR, and `foveation=` is in the `[PERF]` line. Headsets without support draw as before, and the setting says so.
+
+Quest 3S, frame p50 in ms, 1,800 frames, without the UI unless it says so, two runs each in turns. The headset can't show more than 72 pictures per second, so 13.9 ms is the lowest possible:
+
+| Test | Main before | Off | Low | Medium | High |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sponza | 19.2, 19.3 | 19.4, 19.4 | 16.3, 16.2 | 14.0, 14.1 | 13.9, 13.9 |
+| World only, on the GPU | 17.5, 17.0 | 17.1, 17.5 | 14.4, 14.4 | 12.2, 12.2 | 11.5, 11.4 |
+| One moving object | | 22.3, 22.0 | | 16.4, 16.4 | 15.4, 15.5 |
+| 900 boxes | 24.9, 24.9 | 24.9, 25.1 | | 16.3, 16.4 | 16.3, 16.3 |
+| 3,000 boxes, GPU culling | | 27.9, 27.8 | | | 20.4 |
+| Sponza with a panel (one run) | 19.9 | 19.9 | | | 13.8 |
+
+- **Off costs nothing** beyond what two runs differ by, and the pictures look the same as before.
+- **How it looks:** in screenshots of the headset, the middle and a panel's text stay sharp in all strengths. From medium on, edges near the border of the view are jagged. Whether that is visible while moving the head has to be judged in the headset.
+- **Off by default** until then.
+- **Not used for tonemapping and the UI:** they take about 1.5 ms, and text has to stay sharp.
+- **Checked on the headset:** two rebuilds of the renderer with medium, and `--vulkan-legacy`, which goes on without it.

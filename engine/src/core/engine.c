@@ -101,6 +101,8 @@ static u32 character_stress_count = 0;
 static char character_model[64] = "Fox";
 static b8 pending_shadows_enabled = true;
 static b8 pending_shadow_lag_enabled = true;
+static b8 has_xr_foveation_override = false;
+static u32 pending_xr_foveation = 0;
 static b8 pending_sky_enabled = true;
 static char pictures_folder[256] = {0};
 static b8 has_bindless_mdi_override = false;
@@ -199,7 +201,7 @@ b8 engine_post_boot(void) {
         return false;
     }
 
-    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override || !pending_shadows_enabled || !pending_shadow_lag_enabled || !pending_sky_enabled) {
+    if (has_culling_override || pending_cube_stress_count > 0 || has_bindless_mdi_override || !pending_shadows_enabled || !pending_shadow_lag_enabled || !pending_sky_enabled || has_xr_foveation_override) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         if (has_culling_override) {
             gfx.culling_auto = false;
@@ -215,6 +217,9 @@ b8 engine_post_boot(void) {
         gfx.shadows_enabled = gfx.shadows_enabled && pending_shadows_enabled;
         gfx.shadow_lag_enabled = gfx.shadow_lag_enabled && pending_shadow_lag_enabled;
         gfx.sky_enabled = gfx.sky_enabled && pending_sky_enabled;
+        if (has_xr_foveation_override) {
+            gfx.xr_foveation = pending_xr_foveation;
+        }
         renderer_graphics_settings_set(&gfx);
     }
 
@@ -838,6 +843,16 @@ void engine_shadow_lag_set(b8 enabled) {
     if (engine_state) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         gfx.shadow_lag_enabled = enabled;
+        renderer_graphics_settings_set(&gfx);
+    }
+}
+
+void engine_xr_foveation_set(u32 strength) {
+    has_xr_foveation_override = true;
+    pending_xr_foveation = strength;
+    if (engine_state) {
+        RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
+        gfx.xr_foveation = strength;
         renderer_graphics_settings_set(&gfx);
     }
 }

@@ -176,6 +176,9 @@ b8 vulkan_graphics_pipeline_create(VULKAN_CONTEXT* context, const VULKAN_PIPELIN
         rendering_info.depthAttachmentFormat = config->renderpass->has_depth_attachment ? config->renderpass->depth_attachment_format : VK_FORMAT_UNDEFINED;
         rendering_info.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
         pipeline_create_info.pNext = &rendering_info;
+        if (config->renderpass->is_foveated) {
+            pipeline_create_info.flags |= VK_PIPELINE_CREATE_RENDERING_FRAGMENT_DENSITY_MAP_ATTACHMENT_BIT_EXT;
+        }
         pipeline_create_info.renderPass = VK_NULL_HANDLE;
     } else {
         pipeline_create_info.renderPass = config->renderpass->handle;

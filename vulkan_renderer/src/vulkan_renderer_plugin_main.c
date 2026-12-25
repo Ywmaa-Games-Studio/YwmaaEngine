@@ -65,6 +65,7 @@ b8 vulkan_renderer_create(void* out_interface) {
     out_renderer_backend->window_destroy = vulkan_renderer_window_destroy;
     out_renderer_backend->xr_eye_count_get = vulkan_renderer_xr_eye_count_get;
     out_renderer_backend->xr_eye_size_get = vulkan_renderer_xr_eye_size_get;
+    out_renderer_backend->xr_foveation_set = vulkan_renderer_xr_foveation_set;
     out_renderer_backend->xr_layer_create = vulkan_renderer_xr_layer_create;
     out_renderer_backend->xr_layer_destroy = vulkan_renderer_xr_layer_destroy;
     out_renderer_backend->xr_layer_copy = vulkan_renderer_xr_layer_copy;

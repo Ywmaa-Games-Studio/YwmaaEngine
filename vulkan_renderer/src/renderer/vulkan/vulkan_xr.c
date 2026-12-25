@@ -35,6 +35,10 @@
 
 #define XR_DECLARE_FUNCTION(name) static PFN_##name name = 0;
 XR_FUNCTIONS(XR_DECLARE_FUNCTION)
+// Of XR_FB_foveation, only loaded with it.
+XR_DECLARE_FUNCTION(xrCreateFoveationProfileFB)
+XR_DECLARE_FUNCTION(xrDestroyFoveationProfileFB)
+XR_DECLARE_FUNCTION(xrUpdateSwapchainFB)
 #undef XR_DECLARE_FUNCTION
 
 // Both eyes are drawn at once, each into its own layer of the images.
@@ -65,6 +69,10 @@ typedef struct VULKAN_XR_STATE {
     u32 eye_width;
     u32 eye_height;
     XrSwapchain swapchain;
+    // Less detail at the edge of view: how much each part of the eyes' images needs, by the image's index. The runtime owns them.
+    VkImageView density_views[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    b8 has_foveation;
+    u32 foveation;  // RENDERER_GRAPHICS_SETTINGS.xr_foveation
     // Eyes being rendered this frame, 0 when not rendering.
     u32 frame_eye_count;
 
@@ -233,6 +241,64 @@ static void eye_layers_set(TEXTURE* texture) {
     texture->layer_count = EYE_COUNT;
 }
 
+static b8 foveation_functions_load(void) {
+    XrInstance instance = platform_xr_instance_get();
+    PFN_xrGetInstanceProcAddr get_proc_addr = platform_xr_get_instance_proc_addr();
+    return XR_SUCCEEDED(get_proc_addr(instance, "xrCreateFoveationProfileFB", (PFN_xrVoidFunction*)&xrCreateFoveationProfileFB)) &&
+           XR_SUCCEEDED(get_proc_addr(instance, "xrDestroyFoveationProfileFB", (PFN_xrVoidFunction*)&xrDestroyFoveationProfileFB)) &&
+           XR_SUCCEEDED(get_proc_addr(instance, "xrUpdateSwapchainFB", (PFN_xrVoidFunction*)&xrUpdateSwapchainFB));
+}
+
+static void foveation_views_create(VULKAN_CONTEXT* context, const XrSwapchainImageFoveationVulkanFB* maps, u32 count) {
+    for (u32 i = 0; i < count && xr.has_foveation; ++i) {
+        VkImageViewCreateInfo view_info = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view_info.image = maps[i].image;
+        view_info.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        view_info.format = VK_FORMAT_R8G8_UNORM;
+        view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        view_info.subresourceRange.levelCount = 1;
+        view_info.subresourceRange.layerCount = EYE_COUNT;
+        xr.has_foveation = maps[i].image && vkCreateImageView(context->device.logical_device, &view_info, context->allocator, &xr.density_views[i]) == VK_SUCCESS;
+    }
+    if (xr.has_foveation) {
+        PRINT_INFO("OpenXR foveation: %u density maps of %ux%u.", count, maps[0].width, maps[0].height);
+    } else {
+        PRINT_WARNING("OpenXR foveation: the runtime gave no usable density maps, drawing without it.");
+    }
+}
+
+void vulkan_xr_foveation_set(u32 strength) {
+    if (!xr.has_foveation || strength == xr.foveation) {
+        return;
+    }
+    static const XrFoveationLevelFB levels[] = {XR_FOVEATION_LEVEL_NONE_FB, XR_FOVEATION_LEVEL_LOW_FB, XR_FOVEATION_LEVEL_MEDIUM_FB, XR_FOVEATION_LEVEL_HIGH_FB};
+    xr.foveation = strength;
+    XrFoveationLevelProfileCreateInfoFB level_info = {XR_TYPE_FOVEATION_LEVEL_PROFILE_CREATE_INFO_FB};
+    level_info.level = levels[YMIN(strength, 3u)];
+    level_info.dynamic = XR_FOVEATION_DYNAMIC_DISABLED_FB;
+    XrFoveationProfileCreateInfoFB profile_info = {XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB};
+    profile_info.next = &level_info;
+    XrFoveationProfileFB profile = XR_NULL_HANDLE;
+    if (xr_check(xrCreateFoveationProfileFB(platform_xr_session_get(), &profile_info, &profile), "xrCreateFoveationProfileFB")) {
+        XrSwapchainStateFoveationFB state = {XR_TYPE_SWAPCHAIN_STATE_FOVEATION_FB};
+        state.profile = profile;
+        if (!xr_check(xrUpdateSwapchainFB(xr.swapchain, (const XrSwapchainStateBaseHeaderFB*)&state), "xrUpdateSwapchainFB")) {
+            xr.foveation = 0;
+        }
+        xrDestroyFoveationProfileFB(profile);
+    } else {
+        xr.foveation = 0;
+    }
+}
+
+b8 vulkan_xr_has_foveation(void) {
+    return xr.has_foveation;
+}
+
+VkImageView vulkan_xr_foveation_view_get(const VULKAN_CONTEXT* context) {
+    return xr.has_foveation && xr.foveation ? xr.density_views[context->image_index] : VK_NULL_HANDLE;
+}
+
 b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
     XrGraphicsBindingVulkan2KHR binding = {XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR};
     binding.instance = context->instance;
@@ -260,17 +326,31 @@ b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
     swapchain_info.faceCount = 1;
     swapchain_info.arraySize = EYE_COUNT;
     swapchain_info.mipCount = 1;
+    xr.foveation = 0;
+    xr.has_foveation = context->device.supports_density_map && foveation_functions_load();
+    XrSwapchainCreateInfoFoveationFB foveation_info = {XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB};
+    foveation_info.flags = XR_SWAPCHAIN_CREATE_FOVEATION_FRAGMENT_DENSITY_MAP_BIT_FB;
+    if (xr.has_foveation) {
+        swapchain_info.next = &foveation_info;
+    }
     if (!xr_check(xrCreateSwapchain(session, &swapchain_info, &xr.swapchain), "xrCreateSwapchain")) {
         return false;
     }
 
     XrSwapchainImageVulkan2KHR images[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    XrSwapchainImageFoveationVulkanFB density_maps[VULKAN_MAX_SWAPCHAIN_IMAGES];
     for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
         images[i] = (XrSwapchainImageVulkan2KHR){XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR};
+        density_maps[i] = (XrSwapchainImageFoveationVulkanFB){XR_TYPE_SWAPCHAIN_IMAGE_FOVEATION_VULKAN_FB};
+        images[i].next = xr.has_foveation ? &density_maps[i] : 0;
     }
     u32 image_count = 0;
     if (!xr_check(xrEnumerateSwapchainImages(xr.swapchain, VULKAN_MAX_SWAPCHAIN_IMAGES, &image_count, (XrSwapchainImageBaseHeader*)images), "xrEnumerateSwapchainImages")) {
         return false;
+    }
+
+    if (xr.has_foveation) {
+        foveation_views_create(context, density_maps, image_count);
     }
 
     // Stand in for the window swapchain, so render targets get created from the eye images.
@@ -367,6 +447,12 @@ void vulkan_xr_swapchains_destroy(VULKAN_CONTEXT* context) {
 
     for (u32 i = 0; i < PLATFORM_XR_MAX_LAYERS; ++i) {
         vulkan_xr_layer_destroy(context, i);
+    }
+    for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+        if (xr.density_views[i]) {
+            vkDestroyImageView(context->device.logical_device, xr.density_views[i], context->allocator);
+            xr.density_views[i] = VK_NULL_HANDLE;
+        }
     }
     if (xr.swapchain) {
         xrDestroySwapchain(xr.swapchain);

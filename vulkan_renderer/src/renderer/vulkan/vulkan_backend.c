@@ -547,6 +547,7 @@ void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->supports_multi_draw_indirect = context->device.supports_multi_draw_indirect;
     const u32 vendor_qualcomm = 0x5143;
     out_caps->prefers_single_draws = vulkan_xr_enabled() && context->device.properties.vendorID == vendor_qualcomm;
+    out_caps->supports_xr_foveation = vulkan_xr_has_foveation();
     out_caps->supports_draw_indirect_count = context->device.supports_draw_indirect_count;
     out_caps->supports_timestamp_queries = (context->timestamp_query_pool != 0);
     string_ncopy(out_caps->device_name, context->device.properties.deviceName, sizeof(out_caps->device_name) - 1);
@@ -960,6 +961,13 @@ b8 vulkan_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
         rendering_info.colorAttachmentCount = color_count;
         rendering_info.pColorAttachments = color_count > 0 ? color_attachments : 0;
         rendering_info.pDepthAttachment = has_depth ? &depth_attachment : 0;
+
+        VkRenderingFragmentDensityMapAttachmentInfoEXT density_info = {VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_DENSITY_MAP_ATTACHMENT_INFO_EXT};
+        density_info.imageView = internal_data->is_foveated ? vulkan_xr_foveation_view_get(context) : VK_NULL_HANDLE;
+        density_info.imageLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+        if (density_info.imageView) {
+            rendering_info.pNext = &density_info;
+        }
 
         if (vkCmdBeginRendering) {
             vkCmdBeginRendering(command_buffer->handle, &rendering_info);
@@ -2636,6 +2644,9 @@ b8 vulkan_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
                     ? context->swapchain.image_format.format
                     : VK_FORMAT_R8G8B8A8_UNORM);
             internal_data->color_attachment_formats[internal_data->color_attachment_count++] = fmt;
+            // Only sky and world: they cost the most, and the UI stays sharp everywhere. The map is made for images of the eyes' size.
+            internal_data->is_foveated |= internal_data->view_mask && attachment_config->is_hdr && vulkan_xr_has_foveation() &&
+                                          attachment_config->source == RENDER_TARGET_ATTACHMENT_SOURCE_DEFAULT;
             if (attachment_config->present_after && !vulkan_xr_enabled()) {
                 internal_data->present_after = true;
             }
@@ -3029,6 +3040,11 @@ u8 vulkan_renderer_window_attachment_count_get(RENDERER_PLUGIN* plugin) {
 
 u8 vulkan_renderer_xr_eye_count_get(RENDERER_PLUGIN* plugin) {
     return vulkan_xr_eye_count();
+}
+
+void vulkan_renderer_xr_foveation_set(RENDERER_PLUGIN* plugin, u32 strength) {
+    (void)plugin;
+    vulkan_xr_foveation_set(strength);
 }
 
 b8 vulkan_renderer_xr_eye_size_get(RENDERER_PLUGIN* plugin, u32* out_width, u32* out_height) {

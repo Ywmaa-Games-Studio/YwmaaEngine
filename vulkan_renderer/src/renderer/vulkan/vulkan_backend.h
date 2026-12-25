@@ -65,6 +65,7 @@ u8 vulkan_renderer_window_attachment_index_get(RENDERER_PLUGIN* backend);
 u8 vulkan_renderer_window_attachment_count_get(RENDERER_PLUGIN* backend);
 
 u8 vulkan_renderer_xr_eye_count_get(RENDERER_PLUGIN* plugin);
+void vulkan_renderer_xr_foveation_set(RENDERER_PLUGIN* plugin, u32 strength);
 b8 vulkan_renderer_xr_eye_size_get(RENDERER_PLUGIN* plugin, u32* out_width, u32* out_height);
 b8 vulkan_renderer_xr_layer_create(RENDERER_PLUGIN* plugin, u32 width, u32 height, u32* out_layer);
 void vulkan_renderer_xr_layer_destroy(RENDERER_PLUGIN* plugin, u32 layer);

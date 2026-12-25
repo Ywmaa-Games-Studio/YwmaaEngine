@@ -82,6 +82,8 @@ YAPI XrInstance platform_xr_instance_get(void);
 YAPI XrSystemId platform_xr_system_id_get(void);
 YAPI XrSession platform_xr_session_get(void);
 YAPI PFN_xrGetInstanceProcAddr platform_xr_get_instance_proc_addr(void);
+/** @brief True if the runtime can say where the eyes see less detail, as a Vulkan density map (XR_FB_foveation and what it needs). */
+YAPI b8 platform_xr_has_foveation(void);
 
 /**
  * @brief Creates the session once the renderer has its device.

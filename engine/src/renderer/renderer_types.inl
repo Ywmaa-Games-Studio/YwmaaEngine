@@ -734,6 +734,12 @@ typedef struct RENDERER_PLUGIN {
      */
     b8 (*xr_eye_size_get)(struct RENDERER_PLUGIN* plugin, u32* out_width, u32* out_height);
 
+    /**
+     * @brief Sets how much less detail the eyes get at the edge of view, see RENDERER_GRAPHICS_SETTINGS.xr_foveation.
+     * Called before each XR frame is drawn. Optional, see RHI_CAPABILITIES.supports_xr_foveation.
+     */
+    void (*xr_foveation_set)(struct RENDERER_PLUGIN* plugin, u32 strength);
+
     // Pictures that the headset's compositor draws over the eyes. All optional, see renderer_xr_layer_*.
     b8 (*xr_layer_create)(struct RENDERER_PLUGIN* plugin, u32 width, u32 height, u32* out_layer);
     void (*xr_layer_destroy)(struct RENDERER_PLUGIN* plugin, u32 layer);

@@ -69,6 +69,8 @@ typedef struct VULKAN_DEVICE {
     b8 supports_bindless;
     b8 supports_timestamps;
     b8 supports_memory_budget;
+    /** @brief A density map can lower the detail of a normal image at its edge. Only asked for in XR. */
+    b8 supports_density_map;
     u32 hardware_gpu_count;
 
     VkFormat depth_format;
@@ -115,6 +117,8 @@ typedef struct VULKAN_RENDERPASS {
 
     // Multiview: a bit for each layer that every draw call goes to, 0b11 for both XR eyes. 0: just the attachment.
     u32 view_mask;
+    // Less detail at the edge of view: the headset's density map can be used in it, see vulkan_xr_foveation_view_get.
+    b8 is_foveated;
 
     //START Dynamic rendering metadata.
     u32 color_attachment_count;

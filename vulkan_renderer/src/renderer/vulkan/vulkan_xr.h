@@ -45,6 +45,13 @@ b8 vulkan_xr_frame_end(VULKAN_CONTEXT* context);
 u8 vulkan_xr_eye_count(void);
 b8 vulkan_xr_eye_size_get(u32* out_width, u32* out_height);
 
+/** @brief True if the eyes can be drawn with less detail at the edge of view. */
+b8 vulkan_xr_has_foveation(void);
+/** @brief How much less detail, see RENDERER_GRAPHICS_SETTINGS.xr_foveation. Takes effect in the frames that are drawn next. */
+void vulkan_xr_foveation_set(u32 strength);
+/** @brief The density map for this frame's eyes, or null for full detail everywhere. */
+VkImageView vulkan_xr_foveation_view_get(const VULKAN_CONTEXT* context);
+
 // Pictures shown by the compositor, see xr_layer_* in RENDERER_PLUGIN.
 b8 vulkan_xr_layer_create(VULKAN_CONTEXT* context, u32 width, u32 height, u32* out_layer);
 void vulkan_xr_layer_destroy(VULKAN_CONTEXT* context, u32 layer);

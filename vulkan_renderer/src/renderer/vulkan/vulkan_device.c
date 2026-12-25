@@ -1,6 +1,7 @@
 #include "vulkan_device.h"
 #include "vulkan_xr.h"
 #include "core/engine.h"
+#include "platform/xr/platform_xr.h"
 #include "core/logger.h"
 #include "math/ymath.h"
 #include "core/ystring.h"
@@ -636,6 +637,7 @@ void create_logical_device(VULKAN_CONTEXT* context){
     b8 has_descriptor_indexing_ext = false;
     b8 has_draw_indirect_count_ext = false;
     b8 has_memory_budget_ext = false;
+    b8 has_density_map_ext = false;
     u32 available_extension_count = 0;
     VkExtensionProperties* available_extensions = 0;
     VK_CHECK(vkEnumerateDeviceExtensionProperties(context->device.physical_device, 0, &available_extension_count, 0));
@@ -656,6 +658,8 @@ void create_logical_device(VULKAN_CONTEXT* context){
                 has_draw_indirect_count_ext = true;
             } else if (strings_equal(available_extensions[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
                 has_memory_budget_ext = true;
+            } else if (strings_equal(available_extensions[i].extensionName, VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME)) {
+                has_density_map_ext = true;
             }
         }
     }
@@ -796,6 +800,26 @@ void create_logical_device(VULKAN_CONTEXT* context){
         enabled_multiview.multiview = VK_TRUE;
         enabled_multiview.pNext = pnext_head;
         pnext_head = &enabled_multiview;
+    }
+
+    // The world is drawn into our own image, not the headset's, and read by shaders like any other. So the map has to work with
+    // normal images, not only with those that are stored in a smaller, "subsampled" way.
+    context->device.supports_density_map = false;
+    VkPhysicalDeviceFragmentDensityMapFeaturesEXT enabled_density_map = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT};
+    if (vulkan_xr_enabled() && platform_xr_has_foveation() && has_density_map_ext && context->device.supports_dynamic_rendering) {
+        VkPhysicalDeviceFragmentDensityMapFeaturesEXT supported = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT};
+        VkPhysicalDeviceFeatures2 features2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features2.pNext = &supported;
+        vkGetPhysicalDeviceFeatures2(context->device.physical_device, &features2);
+        PRINT_INFO("Density map: supported=%u, changes on the GPU=%u, normal images=%u.", supported.fragmentDensityMap, supported.fragmentDensityMapDynamic, supported.fragmentDensityMapNonSubsampledImages);
+        if (supported.fragmentDensityMap && supported.fragmentDensityMapNonSubsampledImages) {
+            extension_names[extension_count++] = VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME;
+            enabled_density_map.fragmentDensityMap = VK_TRUE;
+            enabled_density_map.fragmentDensityMapNonSubsampledImages = VK_TRUE;
+            enabled_density_map.pNext = pnext_head;
+            pnext_head = &enabled_density_map;
+            context->device.supports_density_map = true;
+        }
     }
 
     VkDeviceCreateInfo device_create_info = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};

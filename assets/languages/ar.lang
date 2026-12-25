@@ -143,6 +143,13 @@ picture.bloom = توهج HDR
 picture.bloom_help = تشغيل التوهج حول الأجزاء الساطعة من الصورة أو إيقافه
 picture.bloom_intensity = شدة التوهج: {value:.2}
 picture.bloom_threshold = عتبة التوهج: {value:.2}
+picture.foveation = تفاصيل أقل عند أطراف الرؤية
+picture.foveation_off = إيقاف
+picture.foveation_low = منخفض
+picture.foveation_medium = متوسط
+picture.foveation_high = مرتفع
+picture.foveation_help = يرسم أطراف الرؤية في الواقع الافتراضي ببكسلات أقل فتصبح الإطارات أسرع، ويبقى الوسط حادًا
+picture.foveation_missing = هذه النظارة لا تدعم ذلك
 
 geometry.culling = استبعاد غير المرئي
 geometry.automatic = تلقائي

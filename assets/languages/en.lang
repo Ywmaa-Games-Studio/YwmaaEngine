@@ -121,6 +121,13 @@ picture.bloom = HDR bloom
 picture.bloom_help = Toggle the glow around bright parts of the picture
 picture.bloom_intensity = Bloom intensity: {value:.2}
 picture.bloom_threshold = Bloom threshold: {value:.2}
+picture.foveation = Less detail at the edge of view
+picture.foveation_off = Off
+picture.foveation_low = Low
+picture.foveation_medium = Medium
+picture.foveation_high = High
+picture.foveation_help = Draws the edge of view in VR with fewer pixels, which makes frames faster. The middle stays sharp
+picture.foveation_missing = This headset does not support it
 
 geometry.culling = Culling
 geometry.automatic = Automatic

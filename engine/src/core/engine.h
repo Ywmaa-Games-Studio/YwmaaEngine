@@ -146,6 +146,8 @@ YAPI b8 engine_moving_object_get(void);
 YAPI void engine_shadows_set(b8 enabled);
 /** @brief Starts with distant shadows that may show moving objects a few frames late, or not (used by --no-shadow-lag). */
 YAPI void engine_shadow_lag_set(b8 enabled);
+/** @brief Starts with less detail at the edge of view in VR, see RENDERER_GRAPHICS_SETTINGS.xr_foveation (used by --foveation). */
+YAPI void engine_xr_foveation_set(u32 strength);
 /** @brief Starts with the sky drawn or not (used by --no-sky, to check that the picture tests notice). */
 YAPI void engine_sky_set(b8 enabled);
 /**

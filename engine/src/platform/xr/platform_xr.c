@@ -149,6 +149,7 @@ typedef struct PLATFORM_XR_STATE {
     b8 has_simultaneous;  // it can track a hand on one side and a controller on the other
     b8 has_detached;      // it tells controllers that aren't held apart
     b8 is_simultaneous;   // in this session
+    b8 has_foveation;     // it draws less detail at the edge of view, with a Vulkan density map
     XrHandTrackerEXT hand_trackers[XR_HAND_COUNT];
     XR_HAND_KEEPER hand_keepers[XR_HAND_COUNT];
     XrTime input_time;  // of the last update
@@ -258,12 +259,19 @@ static b8 create_instance(const char* application_name) {
     state_ptr->has_hand_source = state_ptr->has_hand_tracking && extension_available(extensions, extension_count, XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
     state_ptr->has_simultaneous = state_ptr->has_hand_tracking && extension_available(extensions, extension_count, XR_META_SIMULTANEOUS_HANDS_AND_CONTROLLERS_EXTENSION_NAME);
     state_ptr->has_detached = state_ptr->has_simultaneous && extension_available(extensions, extension_count, XR_META_DETACHED_CONTROLLERS_EXTENSION_NAME);
+    // XR_FB_FOVEATION_VULKAN_EXTENSION_NAME needs the Vulkan headers.
+    const char* foveation_extensions[] = {XR_FB_SWAPCHAIN_UPDATE_STATE_EXTENSION_NAME, XR_FB_FOVEATION_EXTENSION_NAME, XR_FB_FOVEATION_CONFIGURATION_EXTENSION_NAME, "XR_FB_foveation_vulkan"};
+    u32 foveation_count = sizeof(foveation_extensions) / sizeof(foveation_extensions[0]);
+    state_ptr->has_foveation = true;
+    for (u32 i = 0; i < foveation_count; ++i) {
+        state_ptr->has_foveation = state_ptr->has_foveation && extension_available(extensions, extension_count, foveation_extensions[i]);
+    }
     yfree(extensions);
     if (!all_found) {
         return false;
     }
 
-    const char* enabled_extensions[sizeof(required_extensions) / sizeof(required_extensions[0]) + 5];
+    const char* enabled_extensions[sizeof(required_extensions) / sizeof(required_extensions[0]) + 5 + sizeof(foveation_extensions) / sizeof(foveation_extensions[0])];
     u32 enabled_count = 0;
     for (; enabled_count < required_count; ++enabled_count) enabled_extensions[enabled_count] = required_extensions[enabled_count];
     if (state_ptr->has_hand_tracking) enabled_extensions[enabled_count++] = XR_EXT_HAND_TRACKING_EXTENSION_NAME;
@@ -271,6 +279,7 @@ static b8 create_instance(const char* application_name) {
     if (state_ptr->has_hand_source) enabled_extensions[enabled_count++] = XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME;
     if (state_ptr->has_simultaneous) enabled_extensions[enabled_count++] = XR_META_SIMULTANEOUS_HANDS_AND_CONTROLLERS_EXTENSION_NAME;
     if (state_ptr->has_detached) enabled_extensions[enabled_count++] = XR_META_DETACHED_CONTROLLERS_EXTENSION_NAME;
+    for (u32 i = 0; i < foveation_count && state_ptr->has_foveation; ++i) enabled_extensions[enabled_count++] = foveation_extensions[i];
 
     XrInstanceCreateInfo create_info = {XR_TYPE_INSTANCE_CREATE_INFO};
     string_ncopy(create_info.applicationInfo.applicationName, application_name ? application_name : "Ywmaa Engine", XR_MAX_APPLICATION_NAME_SIZE - 1);
@@ -294,9 +303,9 @@ static b8 create_instance(const char* application_name) {
 
     XrResult result = xrCreateInstance(&create_info, &state_ptr->instance);
     if (!XR_SUCCEEDED(result) && enabled_count > required_count) {
-        PRINT_WARNING("OpenXR: trying again without hand tracking (%d).", result);
+        PRINT_WARNING("OpenXR: trying again without hand tracking and foveation (%d).", result);
         state_ptr->has_hand_tracking = state_ptr->has_hand_aim = state_ptr->has_hand_source = false;
-        state_ptr->has_simultaneous = state_ptr->has_detached = false;
+        state_ptr->has_simultaneous = state_ptr->has_detached = state_ptr->has_foveation = false;
         create_info.enabledExtensionCount = required_count;
         result = xrCreateInstance(&create_info, &state_ptr->instance);
     }
@@ -586,6 +595,10 @@ XrSystemId platform_xr_system_id_get(void) {
 
 XrSession platform_xr_session_get(void) {
     return state_ptr ? state_ptr->session : XR_NULL_HANDLE;
+}
+
+b8 platform_xr_has_foveation(void) {
+    return state_ptr && state_ptr->has_foveation;
 }
 
 PFN_xrGetInstanceProcAddr platform_xr_get_instance_proc_addr(void) {
@@ -1094,6 +1107,7 @@ XrInstance platform_xr_instance_get(void) { return XR_NULL_HANDLE; }
 XrSystemId platform_xr_system_id_get(void) { return XR_NULL_SYSTEM_ID; }
 XrSession platform_xr_session_get(void) { return XR_NULL_HANDLE; }
 PFN_xrGetInstanceProcAddr platform_xr_get_instance_proc_addr(void) { return 0; }
+b8 platform_xr_has_foveation(void) { return false; }
 b8 platform_xr_session_create(const void* graphics_binding) { return false; }
 void platform_xr_session_destroy(void) {}
 E_PLATFORM_XR_FRAME_RESULT platform_xr_frame_begin(void) { return PLATFORM_XR_FRAME_SKIPPED; }

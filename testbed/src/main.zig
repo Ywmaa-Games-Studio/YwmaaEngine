@@ -23,6 +23,7 @@ extern fn engine_moving_camera_set(enabled: bool) void;
 extern fn engine_moving_object_set(enabled: bool) void;
 extern fn engine_shadows_set(enabled: bool) void;
 extern fn engine_shadow_lag_set(enabled: bool) void;
+extern fn engine_xr_foveation_set(strength: u32) void;
 extern fn engine_sky_set(enabled: bool) void;
 extern fn engine_pictures_set(folder: [*:0]const u8) void;
 extern fn engine_ui_set(names: [*:0]const u8) void;
@@ -96,6 +97,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("no_shadow_lag")) {
         engine_shadow_lag_set(false);
+    }
+    if (android_extra_u32("foveation")) |strength| {
+        engine_xr_foveation_set(strength);
     }
     if (android_extra_u32("benchmark")) |frames| {
         engine_benchmark_frames_set(frames);
@@ -258,6 +262,14 @@ pub fn main(init: std.process.Init) !void {
             engine_shadows_set(false);
         } else if (std.mem.eql(u8, arg, "--no-shadow-lag")) {
             engine_shadow_lag_set(false);
+        } else if (std.mem.startsWith(u8, arg, "--foveation=")) {
+            // Less detail at the edge of view in VR, 0 (off) to 3.
+            const value = arg["--foveation=".len..];
+            const strength = std.fmt.parseInt(u32, value, 10) catch {
+                std.debug.print("Invalid --foveation value: '{s}'.\n", .{value});
+                continue;
+            };
+            engine_xr_foveation_set(strength);
         } else if (std.mem.eql(u8, arg, "--no-sky")) {
             engine_sky_set(false);
         } else if (std.mem.startsWith(u8, arg, "--pictures=")) {

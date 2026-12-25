@@ -95,6 +95,7 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - `--moving-camera` walks through Sponza and looks around, the same in every run. On Android: `--es moving_camera 1`. `shadow_avg` in the line shows how many cascades were drawn per frame, and their GPU time, over about 256 frames.
 - `--moving-object` moves a box to and fro in front of the start position in Sponza, by frames too. `geometries` is 402 then. `--no-shadow-lag` never lets distant shadows be late. On Android: `--es moving_object 1` and `--es no_shadow_lag 1`.
 - `--meshes=N` (up to 4,096) draws a grid of boxes instead of Sponza, and `--no-shadows` turns shadows off. On Android: `--es meshes N` and `--es no_shadows 1`.
+- `--foveation=N` draws the edge of view in VR with less detail, from 0 (off) to 3 (high). On Android: `--es foveation N`. A picture from the Quest needs a long enough run (2,600 frames), because runs above 72 FPS end earlier.
 - `--characters=N` draws N animated foxes on a floor, and `--character-model=<name>` another model from `assets/models`. On Android: `--es characters N` and `--es character_model <name>`.
 - In VR, also take a picture of both eyes (`adb exec-out screencap -p`). A missing eye looks like a speedup.
 
@@ -106,11 +107,10 @@ Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks, wit
 
 Each step should fit in one session. Finished steps are removed, and the others keep their numbers, because other roadmaps refer to them.
 
-### 2. VR: less detail at the edge of view (foveated rendering)
-- **Scope:** use the headset's own support (`XR_FB_foveation` with a Vulkan density map), with a setting for its strength.
-- **Files:** `platform_xr.c`, `vulkan_xr.c`, `vulkan_device.c`.
-- **Watch out:** it works on the images the headset provides, but our world is drawn into an HDR image first. That one needs the density map.
-- **Done when:** Sponza is clearly faster on Quest, text in the middle stays sharp, and the setting can turn it off.
+### 2. VR: choose how much less detail at the edge of view
+Foveated rendering is built and off by default ([history](renderer-history.md#less-detail-at-the-edge-of-view-in-vr)).
+- **Decision needed:** try the strengths in the headset (the panel's **Graphics** tab, or `--es foveation 0` to `3`), then choose the default. Suggested: medium. High is only slightly faster, and low saves about half as much.
+- **Look for:** jagged edges that flicker at the edge of view while the head turns.
 
 ### 4. Materials and custom shaders: the design
 - **Decision needed:** this session ends with a proposal, not with code. Plan materials, custom shaders and the later node editor together, so the work isn't done twice.
@@ -284,6 +284,7 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 
 ## Gotchas
 
+- **Foveated rendering:** only render passes that draw both eyes into HDR images of their size use the headset's density map (`is_foveated`), so sky and world. Their pipelines need a flag for it, also while it is off. It needs dynamic rendering, so `--vulkan-legacy` goes without.
 - **Both eyes are drawn by one draw:** a value that differs per eye has to be an array of two in the uniform (`,per_eye` in the `.shadercfg`), which the shader reads with `view_index`. A shader for a render pass with `per_eye` needs a `MULTIVIEW` variant, and has to read the previous pass's image from the same layer. Leave `layerCount` at 1: `viewMask` chooses the layers.
 - **Look at panels and controller beams in VR, too:** the picture tests have the UI off. A beam once was missing in the right eye, only without Hi-Z, on an NVIDIA driver ([history](renderer-history.md#vr-both-eyes-at-once-multiview)).
 - **Run `--stress-swap` and `--stress-rebuild` one after the other:** six at once, in a Debug build, filled the graphics memory (`vkAllocateMemory` failed), and two of them crashed in `vulkan_image_create`.

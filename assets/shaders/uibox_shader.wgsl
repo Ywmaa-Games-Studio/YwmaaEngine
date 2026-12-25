@@ -89,8 +89,20 @@ fn rounded_box_blurred(p: vec2f, half_size: vec2f, radius: f32, sigma: f32) -> f
     return clamp(sum * step_size * 0.39894228 / sigma, 0.0, 1.0);
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+#ifdef SRGB_TARGET
+// Colours here are ready for the display (sRGB). The GPU converts what is written to an sRGB image, as headsets have, from
+// linear light to that, so undo it before.
+fn target_color(color: vec4f) -> vec4f {
+    let c = clamp(color.rgb, vec3f(0.0), vec3f(1.0));
+    return vec4f(select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)), color.a);
+}
+#else
+fn target_color(color: vec4f) -> vec4f {
+    return color;
+}
+#endif
+
+fn display_color(in: VertexOutput) -> vec4f {
     // Sample in uniform control flow, then pick the output by mode.
     let texel = textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
     let texture_size = vec2f(textureDimensions(diffuse_texture));
@@ -138,4 +150,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
         fill = vec4f(in.border_color.rgb * border_alpha, border_alpha) + fill * (1.0 - border_alpha);
     }
     return vec4f(fill.rgb / max(fill.a, 0.0001), fill.a * coverage);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    return target_color(display_color(in));
 }

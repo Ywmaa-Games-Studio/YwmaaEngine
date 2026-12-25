@@ -58,8 +58,20 @@ fn pointer_add(color: vec4f, pointer: vec4f, pixel: vec2f, pixel_size: f32) -> v
     return mix(rimmed, vec4f(inside, 1.0), dot);
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+#ifdef SRGB_TARGET
+// Colours here are ready for the display (sRGB). The GPU converts what is written to an sRGB image, as headsets have, from
+// linear light to that, so undo it before.
+fn target_color(color: vec4f) -> vec4f {
+    let c = clamp(color.rgb, vec3f(0.0), vec3f(1.0));
+    return vec4f(select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)), color.a);
+}
+#else
+fn target_color(color: vec4f) -> vec4f {
+    return color;
+}
+#endif
+
+fn display_color(in: VertexOutput) -> vec4f {
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
     let uv_step = max(abs(uv_dx) + abs(uv_dy), vec2f(0.000001));
@@ -99,4 +111,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // Blending multiplies the alpha in again.
     let coverage = clamp(edge.x + 0.5, 0.0, 1.0) * clamp(edge.y + 0.5, 0.0, 1.0);
     return vec4f(color.rgb / max(color.a, 0.001), color.a * coverage);
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+    return target_color(display_color(in));
 }

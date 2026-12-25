@@ -44,6 +44,8 @@ A complete overview of the features currently implemented in **YwmaaEngine** (AM
   - Desktop OpenXR via `--xr` runtime flag (`platform_xr.c`).
   - Standalone Android headset APKs (e.g., Meta Quest) via `-Dopenxr=true` with bundled Khronos `libopenxr_loader.so`.
   - Per-frame head pose and per-hand controller tracking.
+  - The same colors as on the desktop, highlights from each eye's own position, and GPU times per pass for both eyes together.
+  - On a Quest, going to its home and back pauses the app and goes on where it was.
 - **On-demand idle rendering:** Optional mode (`engine_idle_rendering_set` / `engine_request_redraw`) that skips redundant frames when nothing changes.
 
 ---

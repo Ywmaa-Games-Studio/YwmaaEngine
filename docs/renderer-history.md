@@ -1,6 +1,6 @@
 # Renderer History
 
-Finished phases, their commits and all benchmark results of YwmaaEngine's renderer, up to 2026-12-24. For the current state and what to do next, see [roadmap-renderer.md](roadmap-renderer.md).
+Finished phases, their commits and all benchmark results of YwmaaEngine's renderer, up to 2026-12-25. For the current state and what to do next, see [roadmap-renderer.md](roadmap-renderer.md).
 
 The sections below are kept as they were written at the time. Keep in mind when reading them:
 - Newer tables replace older ones. In particular, "WebGPU is about 10% faster than Vulkan in Sponza" on Mali-G610 is no longer true: since the swapchain fix both take about 35 ms.
@@ -648,3 +648,46 @@ Old and new builds only differ in this change, at least two runs each in turn. `
 **Picture tests:** a box also moves for 60 frames with lag, and 3 frames after it stops the picture has to match one with new shadows. A distant box must not redraw all four cascades. Three broken copies of the engine fail: one that ignores changed objects, one that forgets where an object was, and one whose farthest cascade never gets its turn (12 of 486 checks).
 
 **Checked:** 291 engine tests and 137 of the UI alone; validation in all modes, also in VR, with only the known messages; two backend swaps and two rebuilds without leaks, with a moving object; Windows, web, Android and Quest builds. Pictures of the moving box and the characters on the phone, and of both eyes on the Quest, look right.
+
+### VR bugs and follow-ups
+
+**Colors.** VR was too bright because colors were converted for the display twice: by the shaders, and by the GPU when it writes to the headset's sRGB images. Now shaders that write to an sRGB image undo it first (`SRGB_TARGET`, set by the Vulkan backend when it compiles a shader for such a render pass). The desktop and phones get the same shaders as before.
+
+- **Tried: a view without sRGB on the same image.** It gives the same picture, but cost 2.7 ms per frame on the Quest (`post` 4.3 instead of 1.6 ms). The image has to allow views with other formats then, and the Quest's runtime doesn't offer the extension that limits these to a list (`XR_KHR_vulkan_swapchain_format_list`). Probably the GPU can't compress such an image.
+- **Left over:** translucent UI in the eye images is blended in linear light, on the desktop it isn't, so it can look slightly different. The pictures of panels are drawn as on the desktop.
+
+**Shine.** The shaders now get the position of each eye instead of the camera's. The shadows still use one position for both eyes, the first eye's, so the second one never draws any.
+
+**GPU times per pass.** Each eye has its own timestamps, and the `[PERF]` line shows both added up (`vulkan_timing.c`, now shared by the window and VR). Measuring costs nothing noticeable.
+
+**The launch that ended right after `IDLE`.** On Android the app quit whenever its window was destroyed. In VR nothing is drawn to that window, and the headset takes it away when the app is paused. Now only OpenXR decides when to quit. With the old build, going to the Quest's home and back ended the app; now it goes on where it was. This is the likely cause of that one launch, but it never happened again, so it isn't proven.
+
+**The `yvar 'vsync'` error** came from asking for the variable before creating it. `yvar_int_exists()` asks without an error.
+
+Quest 3S, both eyes, 1,800 frames, `--es ui none`, lying on a table, CPU culling, old and new builds in turn. Several values are several runs. GPU times are from the last frame:
+
+| Test | Frame p50 before (ms) | Now (ms) | GPU now: shadow / world / post (ms) |
+| --- | ---: | ---: | ---: |
+| Sponza | 20.8, 20.7 | 20.9, 21.1 | 0 / 18.4–19.7 / 1.6–1.8 |
+| Sponza, view without sRGB (not used) | 20.8, 20.7 | 23.2–23.9 | 0 / 18.8–19.2 / 3.4–4.4 |
+| One moving object | 23.2 | 23.1 | 3.1 / 18.7 / 1.6 |
+| Also a moving camera | 23.6 | 23.4 | 2.7 / 19.3 / 2.4 |
+| 100 characters | 13.9 | 13.9 | 1.3 / 9.4 / 1.4 |
+
+Phone (Mali-G610, Vulkan, 600 frames, `--es ui none`): 23.5 and 22.7 ms before, 22.7 and 22.9 now.
+
+**Why multi-draw is slower on the Quest.** It still is, by about 2 ms, all of it in the world pass:
+
+| Sponza on Quest 3S | Frame p50 (ms) |
+| --- | ---: |
+| Multi-draw | 20.7, 21.1 |
+| The same commands, drawn one at a time | 20.9, 20.9 |
+| Single draws (`--no-mdi`) | 19.1, 19.1 |
+
+- **It isn't the draw call,** as the second row shows, and not the vertices: with a pixel shader that only shows the normals, both take the same GPU time (7.4 and 7.2 ms, one run each).
+- **It is the pixel shader.** Without the three material textures the difference shrinks from about 2 to about 1 ms (13.9 and 12.7 ms GPU time, one run each). So about half comes from picking textures by an index that is only known while drawing. The rest is elsewhere in that shader and wasn't found.
+- **Reading the material in the vertex shader** instead of for every pixel didn't help (23.6 ms, against 23.6 and 23.9, measured with the slower view).
+- Recording 200 single draws instead costs the CPU next to nothing in Sponza (`views` 0.6–0.7 instead of 0.5–1.0 ms).
+
+**Picture tests:** the pictures of VR were saved anew. A build with the old colors fails 12 of 486 checks. The desktop pictures didn't change.
+

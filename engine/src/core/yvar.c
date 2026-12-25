@@ -70,6 +70,15 @@ b8 yvar_int_create(const char* name, i32 value) {
     return false;
 }
 
+b8 yvar_int_exists(const char* name) {
+    for (u32 i = 0; state_ptr && name && i < YVAR_INT_MAX_COUNT; ++i) {
+        if (state_ptr->ints[i].name && strings_equali(name, state_ptr->ints[i].name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 b8 yvar_int_get(const char* name, i32* out_value) {
     if (!state_ptr || !name) {
         return false;

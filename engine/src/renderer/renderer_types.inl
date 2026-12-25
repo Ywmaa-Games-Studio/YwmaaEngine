@@ -1051,7 +1051,7 @@ typedef struct RENDER_VIEW_PACKET {
     Matrice4 view_matrix;
     /** @brief The current projection matrix. */
     Matrice4 projection_matrix;
-    /** @brief The current view position, if applicable. */
+    /** @brief The current view position, if applicable. In XR the eye's, not the camera's. */
     Vector3 view_position;
     /** @brief The current scene ambient color, if applicable. */
     Vector4 ambient_color;
@@ -1063,7 +1063,8 @@ typedef struct RENDER_VIEW_PACKET {
     const struct RENDER_OBJECT_LIST* objects;
     /** @brief World views only: which XR eye the matrices are for. 0 outside XR. */
     u8 eye;
-    /** @brief World views only: where the shadow cascades extend to. The same for both XR eyes, so they share the shadows. */
+    /** @brief World views only: where the shadow cascades are and extend to. The same for both XR eyes, so they share the shadows. */
+    Vector3 shadow_position;
     Vector3 shadow_forward;
     /** @brief World views only: the opaque objects to draw, or 0 if the GPU decides that. */
     u32* opaque_indices;

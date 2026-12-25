@@ -407,7 +407,8 @@ typedef struct VULKAN_COMPUTE_PIPELINE {
     b8 in_use;
 } VULKAN_COMPUTE_PIPELINE;
 
-#define VULKAN_TIMESTAMP_QUERIES_PER_FRAME (RHI_GPU_TIMING_SCOPE_COUNT * 2)
+#define VULKAN_TIMESTAMP_MAX_EYES 2
+#define VULKAN_TIMESTAMP_QUERIES_PER_FRAME (RHI_GPU_TIMING_SCOPE_COUNT * 2 * VULKAN_TIMESTAMP_MAX_EYES)
 
 // One per frame in flight, plus the one being recorded.
 #define VULKAN_UPLOAD_BATCH_COUNT (VULKAN_MAX_FRAMES_IN_FLIGHT + 1)
@@ -534,12 +535,13 @@ typedef struct VULKAN_CONTEXT {
     RENDER_BUFFER pick_readback_buffer;
     b8 pick_readback_buffer_created;
 
-    //START GPU timestamp query pool (zero-stall readback after fence wait).
+    //START GPU timestamps, see vulkan_timing.h.
     VkQueryPool timestamp_query_pool;
     u32 timestamp_started_mask[VULKAN_MAX_FRAMES_IN_FLIGHT];
     u32 timestamp_written_mask[VULKAN_MAX_FRAMES_IN_FLIGHT];
+    u32 timestamp_eye;
     RHI_GPU_FRAME_TIMINGS last_gpu_timings;
-    //END GPU timestamp query pool.
+    //END GPU timestamps.
 
     i32 (*find_memory_index)(struct VULKAN_CONTEXT* context, u32 type_filter, u32 property_flags);
 

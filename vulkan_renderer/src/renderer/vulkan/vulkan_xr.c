@@ -3,6 +3,7 @@
 #include "vulkan_command_buffer.h"
 #include "vulkan_device.h"
 #include "vulkan_image.h"
+#include "vulkan_timing.h"
 #include "vulkan_upload.h"
 #include "vulkan_utils.h"
 
@@ -202,6 +203,8 @@ static int64_t swapchain_format_choose(XrSession session) {
     }
 
     // sRGB is what headset compositors expect; the runtime lists formats in its own preferred order otherwise.
+    // The shaders that write to it leave out the conversion the GPU does then (SRGB_TARGET). A view without sRGB would do the
+    // same, but the image has to allow that, which cost 2.7 ms per frame on Quest 3S.
     const int64_t preferred[] = {VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM};
     int64_t chosen = format_count > 0 ? formats[0] : VK_FORMAT_R8G8B8A8_SRGB;
     for (u32 p = 0; p < sizeof(preferred) / sizeof(preferred[0]); ++p) {
@@ -400,28 +403,7 @@ b8 vulkan_xr_frame_begin(VULKAN_CONTEXT* context) {
         return false;
     }
 
-    //START Harvest completed stereo frame GPU timestamp (zero stall).
-    u32 ts_slot = context->current_frame % VULKAN_MAX_FRAMES_IN_FLIGHT;
-    if (context->timestamp_query_pool && (context->timestamp_written_mask[ts_slot] & (1u << (u32)RHI_GPU_TIMING_SCOPE_FRAME)) != 0) {
-        u64 results[4] = {0};
-        VkResult qres = vkGetQueryPoolResults(
-            context->device.logical_device,
-            context->timestamp_query_pool,
-            ts_slot * VULKAN_TIMESTAMP_QUERIES_PER_FRAME + (u32)RHI_GPU_TIMING_SCOPE_FRAME * 2,
-            2,
-            sizeof(results),
-            results,
-            sizeof(u64) * 2,
-            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-        if ((qres == VK_SUCCESS || qres == VK_NOT_READY) && results[1] != 0 && results[3] != 0 && results[2] >= results[0]) {
-            f64 ns_to_ms = (f64)context->device.properties.limits.timestampPeriod * 1e-6;
-            context->last_gpu_timings.frame_ms = (f64)(results[2] - results[0]) * ns_to_ms;
-            context->last_gpu_timings.valid = true;
-        }
-    }
-    context->timestamp_started_mask[ts_slot] = 0;
-    context->timestamp_written_mask[ts_slot] = 0;
-    //END Harvest completed stereo frame GPU timestamp.
+    vulkan_timing_harvest(context);
 
     u32 eye_count = YMIN(platform_xr_eye_count(), xr.eye_count);
     for (u32 eye = 0; eye < eye_count; ++eye) {
@@ -446,17 +428,7 @@ b8 vulkan_xr_frame_begin(VULKAN_CONTEXT* context) {
     VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
     vulkan_command_buffer_reset(command_buffer);
     vulkan_command_buffer_begin(command_buffer, false, false, false);
-
-    if (context->timestamp_query_pool) {
-        u32 base = ts_slot * VULKAN_TIMESTAMP_QUERIES_PER_FRAME;
-        vkCmdResetQueryPool(command_buffer->handle, context->timestamp_query_pool, base, VULKAN_TIMESTAMP_QUERIES_PER_FRAME);
-        vkCmdWriteTimestamp(
-            command_buffer->handle,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            context->timestamp_query_pool,
-            base + (u32)RHI_GPU_TIMING_SCOPE_FRAME * 2);
-        context->timestamp_started_mask[ts_slot] |= (1u << (u32)RHI_GPU_TIMING_SCOPE_FRAME);
-    }
+    vulkan_timing_frame_begin(context);
 
     context->image_index = xr.acquired_images[0];
     return true;
@@ -464,6 +436,7 @@ b8 vulkan_xr_frame_begin(VULKAN_CONTEXT* context) {
 
 u8 vulkan_xr_eye_begin(VULKAN_CONTEXT* context, u8 eye) {
     context->image_index = eye * xr.images_per_eye + xr.acquired_images[eye];
+    vulkan_timing_eye_set(context, eye);
 
     VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
     // Same flipped viewport as the window, so the engine's projections work unchanged.
@@ -480,19 +453,7 @@ u8 vulkan_xr_eye_begin(VULKAN_CONTEXT* context, u8 eye) {
 b8 vulkan_xr_frame_end(VULKAN_CONTEXT* context) {
     VULKAN_COMMAND_BUFFER* command_buffer = vulkan_command_buffer_current(context);
 
-    if (context->timestamp_query_pool) {
-        u32 ts_slot = context->current_frame % VULKAN_MAX_FRAMES_IN_FLIGHT;
-        if ((context->timestamp_started_mask[ts_slot] & (1u << (u32)RHI_GPU_TIMING_SCOPE_FRAME)) != 0) {
-            u32 base = ts_slot * VULKAN_TIMESTAMP_QUERIES_PER_FRAME;
-            vkCmdWriteTimestamp(
-                command_buffer->handle,
-                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                context->timestamp_query_pool,
-                base + (u32)RHI_GPU_TIMING_SCOPE_FRAME * 2 + 1);
-            context->timestamp_written_mask[ts_slot] |= (1u << (u32)RHI_GPU_TIMING_SCOPE_FRAME);
-        }
-    }
-
+    vulkan_timing_frame_end(context);
     vulkan_command_buffer_end(command_buffer);
 
     // The frame's draws read what was uploaded while it was built.

@@ -21,6 +21,7 @@
 #include "platform/platform_pen.h"
 #include "platform/platform_touch.h"
 #include "platform/android/gamepad_android.h"
+#include "platform/xr/platform_xr.h"
 
 #include <android_native_app_glue.h>
 #include <jni.h>
@@ -542,10 +543,15 @@ static void handle_app_cmd(struct android_app* app, int32_t cmd) {
             fire_resize_if_changed();
             break;
         case APP_CMD_TERM_WINDOW:
+            state_ptr->handle.window = 0;
+            // In XR nothing is drawn to it, and headsets take it away while they start, pause and resume an app. OpenXR says when to quit.
+            if (platform_xr_available()) {
+                PRINT_INFO("Native window destroyed, going on in XR.");
+                break;
+            }
             // TODO: The renderer has no way to recreate its surface yet, so losing the window
             // (e.g. the app going to the background) ends the app instead of suspending it.
             PRINT_WARNING("Native window destroyed, shutting down.");
-            state_ptr->handle.window = 0;
             state_ptr->quit_flagged = true;
             break;
         case APP_CMD_WINDOW_RESIZED:

@@ -39,6 +39,9 @@ void yvar_shutdown(void* state);
  */
 YAPI b8 yvar_int_create(const char* name, i32 value);
 
+/** @brief Whether there is an integer variable with that name. */
+YAPI b8 yvar_int_exists(const char* name);
+
 /**
  * @brief Attempts to obtain a variable value with the given
  * name. Returns false if not found.

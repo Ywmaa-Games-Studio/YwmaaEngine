@@ -223,9 +223,9 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     // Create the vsync kvar once (avoid firing EVENT_CODE_YVAR_CHANGED before backend init on rebuild).
     i32 existing_vsync = 0;
     i32 vsync_val = (renderer_config.flags & RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT) ? 1 : 0;
-    if (!yvar_int_get("vsync", &existing_vsync)) {
+    if (!yvar_int_exists("vsync")) {
         yvar_int_create("vsync", vsync_val);
-    } else if (!existing_vsync) {
+    } else if (yvar_int_get("vsync", &existing_vsync) && !existing_vsync) {
         renderer_config.flags &= ~RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT;
     }
 
@@ -1379,7 +1379,8 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
         camera_views[i] = packet->views[i].view_matrix;
     }
 
-    b8 has_shadow_forward = false;
+    b8 has_shadow_view = false;
+    Vector3 shadow_position = Vector3_zero();
     Vector3 shadow_forward = Vector3_zero();
     for (u8 eye = 0; eye < eye_count; ++eye) {
         // Each eye renders into its own images and per-image resources, so treat it as its own frame.
@@ -1400,11 +1401,15 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
                 view_packet->projection_matrix = xr_eye_projection(&xr_eye, XR_NEAR_CLIP, XR_FAR_CLIP);
                 view_packet->view_matrix = xr_eye_view(camera_views[i], &xr_eye);
                 view_packet->eye = eye;
+                Matrice4 eye_to_world = Matrice4_inverse(view_packet->view_matrix);
+                view_packet->view_position = (Vector3){{{eye_to_world.data[12], eye_to_world.data[13], eye_to_world.data[14]}}};
                 if (type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
-                    if (!has_shadow_forward) {
+                    if (!has_shadow_view) {
+                        shadow_position = view_packet->view_position;
                         shadow_forward = Matrice4_forward(view_packet->view_matrix);
-                        has_shadow_forward = true;
+                        has_shadow_view = true;
                     }
+                    view_packet->shadow_position = shadow_position;
                     view_packet->shadow_forward = shadow_forward;
                     // The packet was culled for the window's camera, which sees less and doesn't turn with the head.
                     render_view_world_packet_cull(view_packet);

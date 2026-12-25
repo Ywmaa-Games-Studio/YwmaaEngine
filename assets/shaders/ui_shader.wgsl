@@ -52,7 +52,20 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 	return out;
 }
 
+#ifdef SRGB_TARGET
+// Colours here are ready for the display (sRGB). The GPU converts what is written to an sRGB image, as headsets have, from
+// linear light to that, so undo it before.
+fn target_color(color: vec4f) -> vec4f {
+    let c = clamp(color.rgb, vec3f(0.0), vec3f(1.0));
+    return vec4f(select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)), color.a);
+}
+#else
+fn target_color(color: vec4f) -> vec4f {
+    return color;
+}
+#endif
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-    return object_ubo.diffuse_color * textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
+    return target_color(object_ubo.diffuse_color * textureSample(diffuse_texture, diffuse_sampler, in.tex_coord));
 }

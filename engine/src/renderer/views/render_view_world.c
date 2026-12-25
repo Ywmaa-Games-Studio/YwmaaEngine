@@ -789,6 +789,7 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
     out_packet->projection_matrix = internal_data->projection_matrix;
     out_packet->view_matrix = camera_view_get(internal_data->world_camera);
     out_packet->view_position = camera_position_get(internal_data->world_camera);
+    out_packet->shadow_position = out_packet->view_position;
     out_packet->shadow_forward = Matrice4_forward(out_packet->view_matrix);
     out_packet->ambient_color = internal_data->ambient_color;
     out_packet->objects = list;
@@ -884,7 +885,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         Vector3 light_dir = dir_light
             ? (Vector3){{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}}
             : (Vector3){{{-0.5f, -1.0f, -0.5f}}};
-        shadow_map_compute_cascades(light_dir, packet->view_position, packet->shadow_forward, &data->shadow_config, &cascades);
+        shadow_map_compute_cascades(light_dir, packet->shadow_position, packet->shadow_forward, &data->shadow_config, &cascades);
         // Both XR eyes use the same cascades, so the second one never has to draw any.
         u32 outdated = shadow_cache_outdated_cascades(&data->shadow_cache, &cascades, packet->eye == 0, gfx.shadow_lag_enabled);
         for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {

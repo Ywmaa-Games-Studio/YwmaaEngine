@@ -58,6 +58,8 @@ typedef struct RENDER_POINT_LIGHT_DESC {
     f32 constant_f;
     f32 linear;
     f32 quadratic;
+    /** @brief The light fades to nothing at this distance. A smaller range is faster to draw. 0: as far as it can be seen. */
+    f32 range;
 } RENDER_POINT_LIGHT_DESC;
 
 //START Lifecycle

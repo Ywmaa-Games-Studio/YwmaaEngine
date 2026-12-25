@@ -27,7 +27,7 @@
 #include "systems/resource_system.h"
 
 #define RENDER_SCENE_MAX_INSTANCES 4096
-#define RENDER_SCENE_MAX_POINT_LIGHTS 16
+#define RENDER_SCENE_MAX_POINT_LIGHTS MAX_POINT_LIGHTS
 #define RENDER_SCENE_MAX_UI_QUADS 64
 #define RENDER_SCENE_NAME_MAX_LENGTH 256
 #define RENDER_SCENE_MAX_ACTIVE_GPU_SCENES 16
@@ -421,7 +421,7 @@ static void point_light_sync_gpu_data(RENDER_SCENE_POINT_LIGHT_SLOT* slot) {
     slot->gpu_light.data.constant_f = slot->desc.constant_f;
     slot->gpu_light.data.linear = slot->desc.linear;
     slot->gpu_light.data.quadratic = slot->desc.quadratic;
-    slot->gpu_light.data.padding = 0.0f;
+    slot->gpu_light.data.range = slot->desc.range;
 }
 
 static void point_light_gpu_release(RENDER_SCENE_POINT_LIGHT_SLOT* slot) {
@@ -652,6 +652,7 @@ b8 render_scene_load_from_resource(struct RENDER_SCENE* scene, const char* resou
             desc.constant_f = cfg->point_lights[i].constant_f;
             desc.linear = cfg->point_lights[i].linear;
             desc.quadratic = cfg->point_lights[i].quadratic;
+            desc.range = cfg->point_lights[i].range;
             render_scene_point_light_add(scene, cfg->point_lights[i].name, desc);
         }
     }

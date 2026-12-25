@@ -54,14 +54,16 @@ struct global_uniform_object {
     // x = pbr_enabled, y = ibl_enabled, z = ibl_intensity, w = debug_shadow_cascades
     pbr_params: vec4f,
 #ifdef MDI
-    // Lights are the same for every draw, so they live here instead of in object_ubo.
+    // The same for every draw, so it lives here instead of in object_ubo.
     dir_light: directional_light,
-    p_lights: array<point_light, MAX_POINT_LIGHTS>,
-    num_p_lights: i32,
 #endif
 };
 
-const MAX_POINT_LIGHTS = 10;
+// Also in light_grid.h and light_system.h.
+const MAX_POINT_LIGHTS = 256;
+const LIGHT_GRID_SIZE = vec3i(16, 9, 24);
+const LIGHT_GRID_CELL_COUNT = 16 * 9 * 24;
+const LIGHT_GRID_MIN_LIGHTS = 5u;
 const PI: f32 = 3.14159265359;
 
 struct directional_light {
@@ -70,15 +72,25 @@ struct directional_light {
 };
 
 struct point_light {
-    color: vec4f,
+    // w: 1 / range². It fades to nothing at the range.
     position: vec4f,
-    // Usually 1, make sure denominator never gets smaller than 1
-    constant: f32,
-    // Reduces light intensity linearly
-    linear: f32,
-    // Makes the light fall off slower at longer distances.
-    quadratic: f32,
-    padding: f32,
+    color: vec4f,
+    // How much weaker it gets: x (usually 1) + y * distance + z * distance².
+    falloff: vec4f,
+};
+
+// The point lights, and which of them reach a cell of what is seen, see light_grid.h.
+struct light_grid_data {
+    from_world: mat4x4<f32>,
+    light_count: u32,
+    slice_scale: f32,
+    slice_bias: f32,
+    unused: u32,
+    // Lowest 20 bits: the first of the cell's lights in indices. The others: how many it has.
+    cells: array<u32, LIGHT_GRID_CELL_COUNT>,
+    lights: array<point_light, MAX_POINT_LIGHTS>,
+    // Two per number.
+    indices: array<u32>,
 };
 
 #ifdef MDI
@@ -99,13 +111,12 @@ struct object_uniform_object {
 #endif
     diffuse_color: vec4f,
     dir_light: directional_light,
-    p_lights: array<point_light, MAX_POINT_LIGHTS>,
-    num_p_lights: i32,
     shiness: f32,
 };
 #endif
 
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
+@group(0) @binding(1) var<storage, read> light_grid: light_grid_data;
 #ifdef MDI
 @group(0) @binding(6) var<storage, read> draws: array<draw_data>;
 @group(1) @binding(0) var bindless_samplers: binding_array<sampler, 2048>;
@@ -277,6 +288,35 @@ fn calculate_directional_light(diffuse_color: vec4f, material_shiness: f32, ligh
     return vec4f(max(ambient + (diffuse + specular) * (1.0 - shadow), vec3f(0.0)), clamp(diff_samp.a, 0.0, 1.0));
 }
 
+// The first of the lights that reach a position, and the end of them.
+fn find_lights(position: vec3f) -> vec2u {
+    if (light_grid.light_count < LIGHT_GRID_MIN_LIGHTS) {
+        return vec2u(0u, light_grid.light_count);
+    }
+    let at = light_grid.from_world * vec4f(position, 1.0);
+    let slice = i32(floor(log2(max(at.z, 1e-6)) * light_grid.slice_scale + light_grid.slice_bias));
+    if (slice >= LIGHT_GRID_SIZE.z) {
+        return vec2u(0u);
+    }
+    let tile = clamp(vec2i((at.xy / at.w * 0.5 + 0.5) * vec2f(LIGHT_GRID_SIZE.xy)), vec2i(0), LIGHT_GRID_SIZE.xy - 1);
+    let cell = light_grid.cells[(max(slice, 0) * LIGHT_GRID_SIZE.y + tile.y) * LIGHT_GRID_SIZE.x + tile.x];
+    let first = cell & 0xfffffu;
+    return vec2u(first, first + (cell >> 20u));
+}
+
+fn light_index(at: u32) -> u32 {
+    if (light_grid.light_count < LIGHT_GRID_MIN_LIGHTS) {
+        return at;
+    }
+    return (light_grid.indices[at >> 1u] >> ((at & 1u) * 16u)) & 0xffffu;
+}
+
+// distance_part: distance² / range².
+fn point_light_attenuation(falloff: vec3f, distance: f32, distance_part: f32) -> f32 {
+    let window = saturate(1.0 - distance_part * distance_part);
+    return window * window / max(falloff.x + (falloff.y + falloff.z * distance) * distance, 1e-4);
+}
+
 fn calculate_point_light(material_shiness: f32, light: point_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, frag_position: vec3f, view_direction: vec3f) -> vec4f {
     let light_vec: vec3f = light.position.xyz - frag_position;
     let distance: f32 = length(light_vec);
@@ -287,8 +327,7 @@ fn calculate_point_light(material_shiness: f32, light: point_light, normal: vec3
     let shiness: f32 = max(material_shiness, 1.0);
     let spec: f32 = pow(max(dot(view_direction, reflect_direction), 0.0), shiness);
 
-    // Calculate attenuation, or light falloff over distance.
-    let attenuation: f32 = 1.0 / max(light.constant + light.linear * distance + light.quadratic * (distance * distance), 1e-4);
+    let attenuation = point_light_attenuation(light.falloff.xyz, distance, dot(light_vec, light_vec) * light.position.w);
 
     var ambient: vec3f = ambient_color.rgb;
     var diffuse: vec3f = light.color.rgb * diff;
@@ -404,16 +443,19 @@ fn calculate_pbr(diffuse_color: vec4f, material_shiness: f32, normal: vec3f, vie
     lo += evaluate_pbr_light(dir_radiance, dir_l, normal, view_direction, albedo, metallic, roughness, f0) * (1.0 - shadow);
 
     // Point lights
-    for (var i = 0; i < (*lights).num_p_lights; i++) {
-        let light_vec = (*lights).p_lights[i].position.xyz - frag_position;
+    let near_lights = find_lights(frag_position);
+    for (var i = near_lights.x; i < near_lights.y; i++) {
+        let index = light_index(i);
+        let position = light_grid.lights[index].position;
+        let light_vec = position.xyz - frag_position;
+        let distance_part = dot(light_vec, light_vec) * position.w;
+        if (distance_part >= 1.0) {
+            continue;
+        }
         let dist = length(light_vec);
         let l = select(vec3f(0.0, 1.0, 0.0), light_vec / dist, dist > 1e-4);
-        let attenuation = 1.0 / max(
-            (*lights).p_lights[i].constant +
-            (*lights).p_lights[i].linear * dist +
-            (*lights).p_lights[i].quadratic * (dist * dist),
-            1e-4);
-        let radiance = max((*lights).p_lights[i].color.rgb, vec3f(0.0)) * 2.5 * attenuation;
+        let attenuation = point_light_attenuation(light_grid.lights[index].falloff.xyz, dist, distance_part);
+        let radiance = max(light_grid.lights[index].color.rgb, vec3f(0.0)) * 2.5 * attenuation;
         lo += evaluate_pbr_light(radiance, l, normal, view_direction, albedo, metallic, roughness, f0);
     }
 
@@ -552,8 +594,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             var total_rgb = dir_result.rgb;
 
             // Point lights add RGB radiance only so HDR alpha stays in [0, 1] for blending.
-            for (var i = 0; i < (*lights).num_p_lights; i++) {
-                total_rgb += calculate_point_light(shiness, (*lights).p_lights[i], normal, in.ambient, diff_samp, spec_samp, in.frag_position, view_direction).rgb;
+            let near_lights = find_lights(in.frag_position);
+            for (var i = near_lights.x; i < near_lights.y; i++) {
+                total_rgb += calculate_point_light(shiness, light_grid.lights[light_index(i)], normal, in.ambient, diff_samp, spec_samp, in.frag_position, view_direction).rgb;
             }
 
             color = vec4f(max(total_rgb, vec3f(0.0)), clamp(dir_result.a, 0.0, 1.0));

@@ -10,6 +10,7 @@
 #include "vulkan_image.h"
 #include "vulkan_pipeline.h"
 #include "vulkan_mdi.h"
+#include "vulkan_light_grid.h"
 #include "vulkan_timing.h"
 #include "vulkan_xr.h"
 #include "vulkan_upload.h"
@@ -440,6 +441,7 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
 
     // Bindless MDI world pipeline & descriptor resources
     vulkan_mdi_shutdown(context);
+    vulkan_light_grid_shutdown(context);
 
     vulkan_timing_destroy(context);
 
@@ -1742,9 +1744,11 @@ b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER* shader,
         }
     }
 
-    // For now, shaders will only ever have these 2 types of descriptor pools.
+    // For now, shaders will only ever have these 3 types of descriptor pools.
     internal_shader->config.pool_sizes[0] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1024};          // HACK: max number of ubo descriptor sets.
     internal_shader->config.pool_sizes[1] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096};  // HACK: max number of image sampler descriptor sets.
+    internal_shader->config.pool_sizes[2] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
+    internal_shader->config.light_grid_binding = INVALID_ID;
 
     // Global descriptor set config.
     if (internal_shader->global_uniform_count > 0 || internal_shader->global_uniform_sampler_count > 0) {
@@ -1776,6 +1780,20 @@ b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER* shader,
                 set_config->bindings[binding_index].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
                 set_config->binding_count++;
             }
+        }
+
+        if (config->light_grid) {
+            if (set_config->binding_count >= VULKAN_SHADER_MAX_BINDINGS) {
+                PRINT_ERROR("vulkan_renderer_shader_create: no global binding is left for the lights.");
+                return false;
+            }
+            u8 binding_index = set_config->binding_count;
+            internal_shader->config.light_grid_binding = binding_index;
+            set_config->bindings[binding_index].binding = binding_index;
+            set_config->bindings[binding_index].descriptorCount = 1;
+            set_config->bindings[binding_index].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            set_config->bindings[binding_index].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+            set_config->binding_count++;
         }
 
         // Increment the set counter.
@@ -1948,13 +1966,13 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
     // Descriptor pool. Size for VULKAN_MAX_SWAPCHAIN_IMAGES so shaders remain valid even if a driver
     // increases swapchain image count across a recreate (e.g. Android Mali creating 12 then 13 images).
     u32 image_count = VULKAN_MAX_SWAPCHAIN_IMAGES;
-    VkDescriptorPoolSize pool_sizes[2];
-    for (u32 i = 0; i < 2; ++i) {
+    VkDescriptorPoolSize pool_sizes[3];
+    for (u32 i = 0; i < 3; ++i) {
         pool_sizes[i] = internal_shader->config.pool_sizes[i];
         pool_sizes[i].descriptorCount = (pool_sizes[i].descriptorCount * image_count + 2) / 3;
     }
     VkDescriptorPoolCreateInfo pool_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pool_info.poolSizeCount = 2;
+    pool_info.poolSizeCount = 3;
     pool_info.pPoolSizes = pool_sizes;
     pool_info.maxSets = (internal_shader->config.max_descriptor_set_count * image_count + 2) / 3;
     pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
@@ -2104,6 +2122,23 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
             global_writes[i].pBufferInfo = &global_buffer_infos[i];
         }
         vkUpdateDescriptorSets(context->device.logical_device, VULKAN_MAX_SWAPCHAIN_IMAGES, global_writes, 0, 0);
+    }
+
+    // Each swapchain image has its own lights, always in the same place.
+    if (internal_shader->config.light_grid_binding != INVALID_ID) {
+        if (!vulkan_light_grid_buffer_ensure(plugin)) {
+            return false;
+        }
+        for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
+            VkDescriptorBufferInfo info = vulkan_light_grid_descriptor_get(context, i);
+            VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstSet = internal_shader->global_descriptor_sets[i];
+            write.dstBinding = internal_shader->config.light_grid_binding;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            write.pBufferInfo = &info;
+            vkUpdateDescriptorSets(context->device.logical_device, 1, &write, 0, 0);
+        }
     }
 
     return true;
@@ -3568,6 +3603,9 @@ static u32 vulkan_wgsl_bindings_get(SHADER* shader, YNAGA_BINDING* out_bindings,
     VULKAN_SHADER* internal = (VULKAN_SHADER*)shader->internal_data;
     u32 count = 0;
     u32 group = 0;
+    if (internal->config.light_grid_binding != INVALID_ID) {
+        out_bindings[count++] = (YNAGA_BINDING){group, 1, DESC_SET_INDEX_GLOBAL, internal->config.light_grid_binding};
+    }
     if (internal->global_uniform_count > 0) {
         out_bindings[count++] = (YNAGA_BINDING){group++, 0, DESC_SET_INDEX_GLOBAL, 0};
     }
@@ -3666,7 +3704,7 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, V
     b8 is_multiview = pass && pass->view_mask;
     const char* defined_names = is_srgb ? (is_multiview ? "VULKAN SRGB_TARGET MULTIVIEW" : "VULKAN SRGB_TARGET")
                                         : (is_multiview ? "VULKAN MULTIVIEW" : "VULKAN");
-    YNAGA_BINDING bindings[2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES];
+    YNAGA_BINDING bindings[3 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES];
     u32 binding_count = vulkan_wgsl_bindings_get(shader, bindings, 2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES);
     shader_stage->handle = vulkan_wgsl_module_create(context, config.file_name, is_vertex ? YNAGA_STAGE_VERTEX : YNAGA_STAGE_FRAGMENT, entry_point, defined_names, bindings, binding_count);
     if (!shader_stage->handle) {

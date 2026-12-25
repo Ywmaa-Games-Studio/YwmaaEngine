@@ -39,8 +39,6 @@ typedef struct MATERIAL_SHADER_UNIFORM_LOCATIONS {
     u16 model;
     u32 render_mode;
     u16 dir_light;
-    u16 p_lights;
-    u16 num_p_lights;
 } MATERIAL_SHADER_UNIFORM_LOCATIONS;
 
 typedef struct UI_SHADER_UNIFORM_LOCATIONS {
@@ -260,8 +258,6 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.model = shader_system_uniform_index(s, "model");
     state_ptr->material_locations.render_mode = shader_system_uniform_index(s, "mode");
     state_ptr->material_locations.dir_light = shader_system_uniform_index(s, "dir_light");
-    state_ptr->material_locations.p_lights = shader_system_uniform_index(s, "p_lights");
-    state_ptr->material_locations.num_p_lights = shader_system_uniform_index(s, "num_p_lights");
 
     s = shader_system_get("shader.builtin.ui");
     state_ptr->ui_shader_id = s->id;
@@ -549,21 +545,6 @@ b8 material_system_apply_instance(MATERIAL* m, b8 needs_update) {
                 DIRECTIONAL_LIGHT_DATA data = {0};
                 MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.dir_light, &data));
             }
-            // Point lights (stack arrays matching light_system MAX_POINT_LIGHTS).
-            u32 p_light_count = light_system_point_light_count();
-            if (p_light_count > 10) {
-                p_light_count = 10;
-            }
-            if (p_light_count) {
-                POINT_LIGHT p_lights[10];
-                POINT_LIGHT_DATA p_light_datas[10];
-                light_system_point_lights_get(p_lights);
-                for (u32 i = 0; i < p_light_count; ++i) {
-                    p_light_datas[i] = p_lights[i].data;
-                }
-                MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.p_lights, p_light_datas));
-            }
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.num_p_lights, &p_light_count));
         } else if (m->shader_id == state_ptr->ui_shader_id) {
             // UI shader
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.diffuse_color, &m->diffuse_color));
@@ -626,25 +607,6 @@ void material_system_world_globals_get(
         out_globals->dir_light_color = dir_light->data.color;
         out_globals->dir_light_direction = dir_light->data.direction;
     }
-
-    u32 p_light_count = light_system_point_light_count();
-    if (p_light_count > RHI_MDI_MAX_POINT_LIGHTS) {
-        p_light_count = RHI_MDI_MAX_POINT_LIGHTS;
-    }
-    if (p_light_count > 0) {
-        POINT_LIGHT p_lights[RHI_MDI_MAX_POINT_LIGHTS];
-        light_system_point_lights_get(p_lights);
-        for (u32 i = 0; i < p_light_count; ++i) {
-            out_globals->point_light_colors[i] = p_lights[i].data.color;
-            out_globals->point_light_positions[i] = p_lights[i].data.position;
-            out_globals->point_light_params[i] = (Vector4){{{
-                p_lights[i].data.constant_f,
-                p_lights[i].data.linear,
-                p_lights[i].data.quadratic,
-                p_lights[i].data.padding}}};
-        }
-    }
-    out_globals->num_point_lights = (i32)p_light_count;
 
     out_globals->shadow_map = state_ptr->shadow_map;
     TEXTURE_MAP* env_map = (state_ptr->env_cubemap && state_ptr->env_cubemap->texture && state_ptr->env_cubemap->internal_data)

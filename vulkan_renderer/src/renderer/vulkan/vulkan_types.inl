@@ -238,7 +238,9 @@ typedef struct VULKAN_SHADER_CONFIG {
     /** @brief  The configuration for every stage of this shader. */
     VULKAN_SHADER_STAGE_CONFIG stages[VULKAN_SHADER_MAX_STAGES];
     /** @brief An array of descriptor pool sizes. */
-    VkDescriptorPoolSize pool_sizes[2];
+    VkDescriptorPoolSize pool_sizes[3];
+    /** @brief Where light_grid is in the global set, or INVALID_ID. */
+    u32 light_grid_binding;
     /**
      * @brief The max number of descriptor sets that can be allocated from this shader.
      * Should typically be a decently high number.
@@ -545,6 +547,8 @@ typedef struct VULKAN_CONTEXT {
     //END Per-pass bound state cache.
 
     //START The pixel that is read without waiting (picking).
+    /** @brief A RENDER_LIGHT_GRID for each swapchain image, see vulkan_light_grid.h. */
+    RENDER_BUFFER light_grid_buffer;
     RENDER_BUFFER pick_readback_buffer;
     b8 pick_readback_buffer_created;
     b8 pixel_read_pending;

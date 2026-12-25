@@ -28,6 +28,8 @@ typedef struct DIRECTIONAL_LIGHT {
     DIRECTIONAL_LIGHT_DATA data;
 } DIRECTIONAL_LIGHT;
 
+#define MAX_POINT_LIGHTS 256
+
 typedef struct POINT_LIGHT_DATA {
     /** @brief The light color. */
     Vector4 color;
@@ -39,8 +41,8 @@ typedef struct POINT_LIGHT_DATA {
     f32 linear;
     /** @brief Makes the light fall off slower at longer distances. */
     f32 quadratic;
-    /** @brief Additional padding used for memory alignment purposes. Ignored. */
-    f32 padding;
+    /** @brief The light fades to nothing at this distance. A smaller range is faster to draw. 0: as far as it can be seen. */
+    f32 range;
 } POINT_LIGHT_DATA;
 
 /**
@@ -124,11 +126,11 @@ YAPI DIRECTIONAL_LIGHT* light_system_directional_light_get(void);
 YAPI u32 light_system_point_light_count(void);
 
 /**
- * @brief Fills in the required array of point lights within the system. Array
- * must already exist and have at least enough space as determined by a call to
- * light_system_point_light_count().
+ * @brief Copies the data of all point lights to out_lights, which needs space for MAX_POINT_LIGHTS.
  *
- * @param p_lights An array of point lights. These lights are *copies* of the original.
- * @return True on success; otherwise false.
+ * @return The number of lights.
  */
-YAPI b8 light_system_point_lights_get(POINT_LIGHT* p_lights);
+YAPI u32 light_system_point_lights_get(POINT_LIGHT_DATA* out_lights);
+
+/** @brief How far a light reaches: its range, or where it gets too dark to see if it has none. */
+YAPI f32 light_system_point_range(const POINT_LIGHT_DATA* light);

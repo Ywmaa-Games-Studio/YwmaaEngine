@@ -155,7 +155,7 @@ typedef struct WEBGPU_SHADER_CONFIG {
      */
     u8 bind_group_count;
     /** @brief bind sets, max of 3. Index 0=global, 1=instance, 2=local */
-    WGPUBindGroupLayoutEntry global_bind_group_entries[1];
+    WGPUBindGroupLayoutEntry global_bind_group_entries[2];
     WGPUBindGroupLayoutEntry instance_bind_group_entries[INSTANCE_BINDINGS_ENTRY_COUNT];
     WGPUBindGroupLayoutEntry textures_bind_group_entries[WEBGPU_SHADER_MAX_INSTANCE_TEXTURES];
    
@@ -337,6 +337,7 @@ typedef struct WEBGPU_CONTEXT {
     WGPUTextureFormat swapchain_format;
 
     //START The pixel that is read without waiting (picking).
+    WGPUBuffer light_grid_buffer;  // a RENDER_LIGHT_GRID
     WGPUBuffer pixel_read_buffer;
     WEBGPU_PIXEL_READ pixel_read;
     u8 pixel_read_rgba[4];

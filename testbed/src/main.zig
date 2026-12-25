@@ -18,6 +18,7 @@ extern fn engine_autoload_scene_set(enabled: bool) void;
 extern fn engine_bindless_mdi_set(enabled: bool) void;
 extern fn engine_mesh_stress_set(count: u32) void;
 extern fn engine_character_stress_set(count: u32) void;
+extern fn engine_light_stress_set(count: u32) void;
 extern fn engine_character_model_set(name: [*:0]const u8) void;
 extern fn engine_moving_camera_set(enabled: bool) void;
 extern fn engine_moving_object_set(enabled: bool) void;
@@ -82,6 +83,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_u32("characters")) |count| {
         engine_character_stress_set(count);
+    }
+    if (android_extra_u32("lights")) |count| {
+        engine_light_stress_set(count);
     }
     if (platform_android_get_launch_extra("character_model", &value_buffer, value_buffer.len)) {
         engine_character_model_set(@ptrCast(&value_buffer));
@@ -252,6 +256,14 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             };
             engine_character_stress_set(count);
+        } else if (std.mem.startsWith(u8, arg, "--lights=")) {
+            // N moving point lights in the main scene.
+            const value = arg["--lights=".len..];
+            const count = std.fmt.parseInt(u32, value, 10) catch {
+                std.debug.print("Invalid --lights value: '{s}'.\n", .{value});
+                return;
+            };
+            engine_light_stress_set(count);
         } else if (std.mem.startsWith(u8, arg, "--character-model=")) {
             engine_character_model_set(arg["--character-model=".len..]);
         } else if (std.mem.eql(u8, arg, "--moving-camera")) {

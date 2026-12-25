@@ -2,8 +2,11 @@
 
 #include "core/logger.h"
 #include "core/systems_manager.h"
+#include "math/ymath.h"
 
-#define MAX_POINT_LIGHTS 10
+// Of the brightness that a light without a range has at the end of the range it gets.
+#define DARKEST_VISIBLE 0.0025f
+#define LONGEST_RANGE 1000.0f
 
 typedef struct LIGHT_SYSTEM_STATE {
     DIRECTIONAL_LIGHT* dir_light;
@@ -98,17 +101,32 @@ u32 light_system_point_light_count(void) {
     return count;
 }
 
-b8 light_system_point_lights_get(POINT_LIGHT* p_lights) {
-    if (!p_lights) {
-        return false;
-    }
+u32 light_system_point_lights_get(POINT_LIGHT_DATA* out_lights) {
     LIGHT_SYSTEM_STATE* state = systems_manager_get_state(Y_SYSTEM_TYPE_LIGHT);
-    for (u32 i = 0, j = 0; i < MAX_POINT_LIGHTS; ++i) {
+    u32 count = 0;
+    for (u32 i = 0; i < MAX_POINT_LIGHTS; ++i) {
         if (state->p_lights[i]) {
-            p_lights[j] = *(state->p_lights[i]);
-            j++;
+            out_lights[count++] = state->p_lights[i]->data;
         }
     }
+    return count;
+}
 
-    return true;
+f32 light_system_point_range(const POINT_LIGHT_DATA* light) {
+    if (light->range > 0.0f) {
+        return light->range;
+    }
+    // Where brightness / (constant + linear * d + quadratic * d * d) is DARKEST_VISIBLE.
+    f32 brightness = YMAX(YMAX(light->color.r, light->color.g), light->color.b);
+    f32 rest = brightness / DARKEST_VISIBLE - light->constant_f;
+    if (rest <= 0.0f) {
+        return 0.0f;
+    }
+    f32 range = LONGEST_RANGE;
+    if (light->quadratic > 0.0f) {
+        range = (ysqrt(light->linear * light->linear + 4.0f * light->quadratic * rest) - light->linear) / (2.0f * light->quadratic);
+    } else if (light->linear > 0.0f) {
+        range = rest / light->linear;
+    }
+    return YMIN(range, LONGEST_RANGE);
 }

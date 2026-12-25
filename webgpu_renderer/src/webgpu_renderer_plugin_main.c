@@ -83,6 +83,7 @@ b8 webgpu_renderer_create(void* out_interface) {
     out_renderer_backend->compute_pipeline_create = webgpu_renderer_compute_pipeline_create;
     out_renderer_backend->compute_pipeline_destroy = webgpu_renderer_compute_pipeline_destroy;
     out_renderer_backend->compute_dispatch = webgpu_renderer_compute_dispatch;
+    out_renderer_backend->light_grid_set = webgpu_renderer_light_grid_set;
     out_renderer_backend->instanced_cubes_draw = webgpu_renderer_instanced_cubes_draw;
     out_renderer_backend->gpu_timing_scope_begin = webgpu_renderer_gpu_timing_scope_begin;
     out_renderer_backend->gpu_timing_scope_end = webgpu_renderer_gpu_timing_scope_end;

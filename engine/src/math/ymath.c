@@ -34,6 +34,14 @@ f32 ysqrt(f32 x) {
     return sqrtf(x);
 }
 
+f32 ylog2(f32 x) {
+    return log2f(x);
+}
+
+f32 ypow(f32 base, f32 exponent) {
+    return powf(base, exponent);
+}
+
 f32 yabs(f32 x) {
     return fabsf(x);
 }

@@ -93,6 +93,7 @@ b8 simple_scene_init(SIMPLE_SCENE* scene) {
             new_light.data.linear = scene->config->point_lights[i].linear;
             new_light.data.position = scene->config->point_lights[i].position;
             new_light.data.quadratic = scene->config->point_lights[i].quadratic;
+            new_light.data.range = scene->config->point_lights[i].range;
 
             darray_push(scene->point_lights, new_light);
         }

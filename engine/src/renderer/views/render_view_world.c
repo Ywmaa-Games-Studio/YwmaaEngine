@@ -16,6 +16,7 @@
 #include "renderer/renderer_frontend.h"
 #include "renderer/shadow_map.h"
 #include "renderer/gpu_driven.h"
+#include "renderer/light_grid.h"
 #include "renderer/render_objects.h"
 #include "renderer/skinning.h"
 #include "platform/xr/platform_xr.h"
@@ -67,6 +68,7 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     f32 near_clip;
     f32 far_clip;
     Matrice4 projection_matrix;
+    RENDER_LIGHT_GRID light_grid;
     Camera* world_camera;
     Vector4 ambient_color;
     u32 render_mode;
@@ -876,6 +878,11 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     u32 slot = (render_target_index < data->slot_count) ? (u32)render_target_index : 0;
     u64 commands_offset = slot * WORLD_COMMAND_SLOT_SIZE;
     u64 visibility_offset = slot * WORLD_VISIBILITY_SLOT_SIZE;
+
+    POINT_LIGHT_DATA lights[MAX_POINT_LIGHTS];
+    u32 light_count = light_system_point_lights_get(lights);
+    light_grid_build(&data->light_grid, &packet->eyes, lights, light_count);
+    renderer_light_grid_set(&data->light_grid);
 
     b8 objects_synced = world_objects_sync(data, list);
     if (!objects_synced && list && data->shadow_unsynced_revision != list->revision) {

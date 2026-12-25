@@ -479,6 +479,8 @@ typedef struct SHADER_CONFIG {
      * NOTE: This is ignored if depth_test is false.
      */
     b8 depth_write;
+    /** @brief Indicates if the shader reads the point lights: light_grid, in the globals' group after the uniforms. */
+    b8 light_grid;
 } SHADER_CONFIG;
 
 typedef struct SKYBOX_SIMPLE_SCENE_CONFIG {
@@ -499,6 +501,7 @@ typedef struct POINT_LIGHT_SIMPLE_SCENE_CONFIG {
     f32 constant_f;
     f32 linear;
     f32 quadratic;
+    f32 range;  // optional
 } POINT_LIGHT_SIMPLE_SCENE_CONFIG;
 
 typedef struct MESH_SIMPLE_SCENE_CONFIG {

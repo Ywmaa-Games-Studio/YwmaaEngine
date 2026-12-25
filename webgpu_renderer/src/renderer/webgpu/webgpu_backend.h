@@ -90,6 +90,7 @@ RHI_COMPUTE_PIPELINE webgpu_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
 void webgpu_renderer_compute_pipeline_destroy(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline);
 b8 webgpu_renderer_compute_dispatch(RENDERER_PLUGIN* plugin, RHI_COMPUTE_PIPELINE pipeline, const RHI_COMPUTE_BINDING* bindings, u32 binding_count, u32 group_count_x, u32 group_count_y, u32 group_count_z);
 
+b8 webgpu_renderer_light_grid_set(RENDERER_PLUGIN* plugin, const struct RENDER_LIGHT_GRID* grid);
 b8 webgpu_renderer_instanced_cubes_draw(
     RENDERER_PLUGIN* plugin,
     RENDERPASS* pass,

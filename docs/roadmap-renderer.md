@@ -31,7 +31,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
 - **VR is Vulkan only**, because OpenXR has no WebGPU support. The web can't read pixels back, so there is no picking there.
 - **Automatic choices** (such as culling) come from facts the mesh loader gathers, and the user can turn them off.
 - **Phones count:** more triangles, passes and stored images cost more there than on a PC.
-- **Limits:** 4,096 meshes and 4,096 geometries per scene, 16 point lights, a fixed vertex buffer of 2 million vertices (1 million on the web) and 2 million indices. No MSAA or other anti-aliasing yet.
+- **Limits:** 4,096 meshes and 4,096 geometries per scene, 256 point lights, a fixed vertex buffer of 2 million vertices (1 million on the web) and 2 million indices. No MSAA or other anti-aliasing yet.
 
 ## Key Files
 
@@ -95,6 +95,7 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - `--moving-camera` walks through Sponza and looks around, the same in every run. On Android: `--es moving_camera 1`. `shadow_avg` in the line shows how many cascades were drawn per frame, and their GPU time, over about 256 frames.
 - `--moving-object` moves a box to and fro in front of the start position in Sponza, by frames too. `geometries` is 402 then. `--no-shadow-lag` never lets distant shadows be late. On Android: `--es moving_object 1` and `--es no_shadow_lag 1`.
 - `--meshes=N` (up to 4,096) draws a grid of boxes instead of Sponza, and `--no-shadows` turns shadows off. On Android: `--es meshes N` and `--es no_shadows 1`.
+- `--lights=N` adds up to 253 point lights that fly in circles through Sponza, by frames too. The scene has 3 of its own. On Android: `--es lights N`.
 - `--foveation=N` draws the edge of view in VR with less detail, from 0 (off) to 3 (high). On Android: `--es foveation N`. A picture from the Quest needs a long enough run (2,600 frames), because runs above 72 FPS end earlier.
 - `--characters=N` draws N animated foxes on a floor, and `--character-model=<name>` another model from `assets/models`. On Android: `--es characters N` and `--es character_model <name>`.
 - In VR, also take a picture of both eyes (`adb exec-out screencap -p`). A missing eye looks like a speedup.
@@ -136,12 +137,6 @@ Textures are uploaded uncompressed (4 bytes per pixel).
 - **Watch out:** tonemapping and UI share a pass today, and FXAA has to read the tonemapped picture, so this splits it. Measure that on the phone.
 - **Done when:** edges are smoother on both backends, text stays sharp, and the cost on the phone is known. Off by default there if it is over 1 ms.
 
-### 8. Many lights
-- **Decision needed first:** clustered (3D grid) or tiled lights, and whether culling runs on the CPU or in compute. Bring a proposal.
-- **Scope of the first session:** lights in a storage buffer instead of 16 uniforms, clusters, the world shader reads only its cluster's lights. Shadows for point lights and spot lights are not included, but leave room for spot lights.
-- **Files:** `render_scene.c`, `render_view_world.c`, `shader.wgsl`, a new compute shader, both backends.
-- **Done when:** 256 moving lights in Sponza run on both backends, and 16 lights are not slower than today.
-
 ### 9. Ambient occlusion (GTAO)
 - **Scope:** half size, from the depth buffer, with a setting. It needs the depth to be stored, which costs memory bandwidth on phones.
 - **Files:** a new shader, `renderer_frontend.c`, `render_view_world.c`.
@@ -158,6 +153,8 @@ Textures are uploaded uncompressed (4 bytes per pixel).
 - **Debug lines & simple overlay shapes (for [Editor](roadmap-editor.md) gizmos, grid, bounds, physics):** zero-allocation per-frame batched unlit line/wireframe pass with two modes — depth-tested (editor grid, colliders, bounds) and depth-disabled overlay (Move/Rotate/Scale gizmos, selection outlines) — on both Vulkan and WebGPU.
 - **Keep the sky's baked light across a renderer rebuild:** the CPU bakes the same light again each time. On Quest that was about 13 of the 34 s a rebuild took (Debug build, from the log of one run); most of the rest is loading textures. Keep the baked pixels in memory and only upload them again; the same goes for a backend swap. Done when a rebuild on Quest doesn't bake, the picture is the same, and the extra memory is noted. Files: `skybox.c`, `ibl_baker.c`, `material_system.c` (the BRDF table is baked there).
 - **4,000 meshes, WebGPU against Vulkan on the phone:** the last numbers (43.5 against 46 ms) are from before the swapchain fix, so measure again before looking into it.
+- **Point lights, further steps:** fill the grid of lights in a compute shader once more than 256 are needed, and give each cell a tighter fit (cells have about 3 times the lights that reach a place in them). Measure first: filling it on the CPU takes 0.1 ms on the PC.
+- **Sponza's 3 lights cost 5.4 of 22.8 ms on the phone,** because without a range they reach through the whole building. A `range` in the scene file would save most of that, but changes the pictures.
 - **Positions-only vertex data for the shadow pass:** it reads whole 60-byte vertices today. Measure how much this saves before building it.
 - **Vertex and index buffers that grow** instead of the fixed size.
 - **HUD at the bottom of the phone screen:** the padding was too small at 2608×1220. The HUD was rebuilt since, so check whether it still happens.

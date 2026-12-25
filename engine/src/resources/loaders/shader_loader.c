@@ -148,6 +148,8 @@ static b8 shader_loader_load(struct RESOURCE_LOADER* self, const char* name, voi
             string_to_bool(trimmed_value, &resource_data->depth_test);
         } else if (strings_equali(trimmed_var_name, "depth_write")) {
             string_to_bool(trimmed_value, &resource_data->depth_write);
+        } else if (strings_equali(trimmed_var_name, "light_grid")) {
+            string_to_bool(trimmed_value, &resource_data->light_grid);
         } else if (strings_equali(trimmed_var_name, "attribute")) {
             // Parse attribute.
             char** fields = darray_create(char*);

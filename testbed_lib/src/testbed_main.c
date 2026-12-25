@@ -21,6 +21,7 @@
 
 // TODO: temp
 #include <math/transform.h>
+#include <systems/light_system.h>
 #include <systems/layers_system.h>
 #include "debug_console.h"
 #include "game_commands.h"
@@ -301,6 +302,37 @@ static void benchmark_object_update(TESTBED_GAME_STATE* state) {
     ++frame;
 }
 
+// Small lights that fly in circles through the scene, on several floors. Also by frames.
+static void benchmark_lights_update(TESTBED_GAME_STATE* state) {
+    static u32 frame = 0;
+    static RENDER_LIGHT_HANDLE lights[MAX_POINT_LIGHTS];
+    u32 count = engine_light_stress_get();
+    if (count == 0 || !render_scene_is_world_loaded(state->scene)) {
+        return;
+    }
+    for (u32 i = 0; i < YMIN(count, MAX_POINT_LIGHTS); ++i) {
+        // Spread by multiples of the golden ratio, which leaves no gaps and no rows.
+        f32 along = (f32)i * 0.618034f - (f32)(u32)((f32)i * 0.618034f);
+        f32 across = (f32)i * 0.754878f - (f32)(u32)((f32)i * 0.754878f);
+        f32 angle = (f32)frame * 0.02f + (f32)i;
+        RENDER_POINT_LIGHT_DESC desc = {
+            .color = {{{1.5f + ysin((f32)i * 2.1f), 1.5f + ysin((f32)i * 2.1f + 2.1f), 1.5f + ysin((f32)i * 2.1f + 4.2f), 1.0f}}},
+            .position = {{{along * 100.0f - 50.0f + ycos(angle) * 2.0f, 1.5f + (f32)(i % 4) * 6.0f, across * 44.0f - 22.0f + ysin(angle) * 2.0f, 0.0f}}},
+            .constant_f = 1.0f,
+            .linear = 0.35f,
+            .quadratic = 0.44f,
+            .range = 8.0f};
+        if (frame == 0) {
+            char name[32];
+            string_format(name, "benchmark_light_%u", i);
+            lights[i] = render_scene_point_light_add(state->scene, name, desc);
+        } else {
+            render_scene_point_light_update(state->scene, lights[i], desc);
+        }
+    }
+    frame = game_pictures_active() ? 1 : frame + 1;
+}
+
 b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_frame_data) {
 
     TESTBED_APPLICATION_FRAME_DATA* app_frame_data = (TESTBED_APPLICATION_FRAME_DATA*)p_frame_data->application_frame_data;
@@ -312,6 +344,7 @@ b8 application_update(APPLICATION* application_instance, struct FRAME_DATA* p_fr
 
     clock_start(&state->update_clock);
 
+    benchmark_lights_update(state);
     render_scene_update(state->scene, game_pictures_active() ? 0.0f : p_frame_data->delta_time);
 
     if (render_scene_is_world_loaded(state->scene) && render_light_handle_is_valid(state->p_light_1)) {

@@ -289,6 +289,15 @@ static b8 simple_scene_loader_load(struct RESOURCE_LOADER* self, const char* nam
                 } else {
                     PRINT_WARNING("Format warning: Cannot process quadratic in the current node.");
                 }
+            } else if (strings_equali(trimmed_var_name, "range")) {
+                if (mode == SIMPLE_SCENE_PARSE_MODE_POINT_LIGHT) {
+                    if (!string_to_f32(trimmed_value, &current_point_light_config.range)) {
+                        PRINT_WARNING("Error parsing point light range. It is found from the brightness instead.");
+                        current_point_light_config.range = 0.0f;
+                    }
+                } else {
+                    PRINT_WARNING("Format warning: Cannot process range in the current node.");
+                }
             }
         }
 

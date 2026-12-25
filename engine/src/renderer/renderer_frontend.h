@@ -197,6 +197,9 @@ YAPI b8 renderer_geometry_bind_shared_buffers(void);
  */
 YAPI b8 renderer_mdi_objects_update(RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision);
 
+/** @brief Makes these the point lights of the world shader in this frame. Call it outside a renderpass, before drawing. */
+YAPI b8 renderer_light_grid_set(const struct RENDER_LIGHT_GRID* grid);
+
 /**
  * @brief Issues a single bindless Multi-Draw Indirect call for opaque world objects (optional fast path).
  *

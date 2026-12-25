@@ -7,6 +7,7 @@ vulkan_stagefiles=shaders/shader.wgsl,shaders/shader.wgsl
 webgpu_stagefiles=shaders/shader.wgsl,shaders/shader.wgsl
 depth_test=1
 depth_write=1
+light_grid=1
 
 # Attributes: type,name
 attribute=vec3,in_position
@@ -35,8 +36,6 @@ uniform=samp,1,specular_texture
 uniform=samp,1,normal_texture
 uniform=vec4,1,diffuse_color
 uniform=struct32,1,dir_light
-uniform=struct480,1,p_lights
-uniform=i32,1,num_p_lights
 uniform=f32,1,shiness
 uniform=depth_array_samp,0,shadow_map
 uniform=cube_samp,0,env_cubemap

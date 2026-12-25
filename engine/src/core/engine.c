@@ -98,6 +98,7 @@ static b8 default_vsync_enabled = true;
 static b8 autoload_scene_enabled = false;
 static u32 mesh_stress_count = 0;
 static u32 character_stress_count = 0;
+static u32 light_stress_count = 0;
 static char character_model[64] = "Fox";
 static b8 pending_shadows_enabled = true;
 static b8 pending_shadow_lag_enabled = true;
@@ -803,6 +804,14 @@ void engine_character_stress_set(u32 count) {
 
 u32 engine_character_stress_get(void) {
     return character_stress_count;
+}
+
+void engine_light_stress_set(u32 count) {
+    light_stress_count = count;
+}
+
+u32 engine_light_stress_get(void) {
+    return light_stress_count;
 }
 
 void engine_character_model_set(const char* name) {

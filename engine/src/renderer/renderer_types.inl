@@ -10,6 +10,7 @@
 struct SHADER;
 struct SHADER_UNIFORM;
 struct FRAME_DATA;
+struct RENDER_LIGHT_GRID;
 
 typedef enum E_RENDERER_BACKEND_API {
     RENDERER_BACKEND_API_VULKAN,
@@ -256,7 +257,6 @@ typedef struct RHI_COMPUTE_BINDING {
     TEXTURE* texture;
 } RHI_COMPUTE_BINDING;
 
-#define RHI_MDI_MAX_POINT_LIGHTS 10
 
 /** @brief What a Multi-Draw Indirect backend keeps on the GPU for each world object. */
 typedef struct RHI_MDI_OBJECT {
@@ -303,10 +303,6 @@ typedef struct RHI_MDI_WORLD_GLOBALS {
     Vector4 pbr_params;
     Vector4 dir_light_color;
     Vector4 dir_light_direction;
-    Vector4 point_light_colors[RHI_MDI_MAX_POINT_LIGHTS];
-    Vector4 point_light_positions[RHI_MDI_MAX_POINT_LIGHTS];
-    Vector4 point_light_params[RHI_MDI_MAX_POINT_LIGHTS];
-    i32 num_point_lights;
     struct TEXTURE_MAP* shadow_map;
     struct TEXTURE_MAP* env_cubemap;
     struct TEXTURE_MAP* irradiance_map;
@@ -933,6 +929,9 @@ typedef struct RENDERER_PLUGIN {
      * all draw_count commands run, so unused ones must have no instances.
      */
     b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, RENDER_BUFFER* indirect_buffer, u64 indirect_offset, u32 draw_count, RENDER_BUFFER* count_buffer, u64 count_offset);
+
+    /** @brief Makes these the point lights of the world shader in this frame. Called outside a renderpass. */
+    b8 (*light_grid_set)(struct RENDERER_PLUGIN* plugin, const struct RENDER_LIGHT_GRID* grid);
 
     /** @brief Optional Multi-Draw Indirect shadow pass (Vulkan fast path). count_buffer as above. */
     b8 (*mdi_shadow_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_BUFFER* indirect_buffer, RENDER_BUFFER* count_buffer, const RHI_MDI_SHADOW_CASCADE_BATCH* cascades, u32 cascade_count);

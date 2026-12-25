@@ -19,6 +19,7 @@
 
 #include "renderer/renderer_frontend.h"
 #include "renderer/gpu_driven.h"
+#include "renderer/light_grid.h"
 #include "resources/image_mips.h"
 #include "platform/platform.h"
 
@@ -103,6 +104,34 @@ static void webgpu_shader_global_ring_destroy(RENDERER_PLUGIN* plugin, WEBGPU_SH
     //END Destroy global uniform ring.
 }
 
+static WGPUBuffer webgpu_light_grid_buffer_get(WEBGPU_CONTEXT* context) {
+    if (!context->light_grid_buffer) {
+        // Zeroed, so there are no lights until some are set.
+        WGPUBufferDescriptor desc = {0};
+        desc.label = (WGPUStringView){"light grid", sizeof("light grid") - 1};
+        desc.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
+        desc.size = sizeof(RENDER_LIGHT_GRID);
+        context->light_grid_buffer = wgpuDeviceCreateBuffer(context->device, &desc);
+    }
+    return context->light_grid_buffer;
+}
+
+b8 webgpu_renderer_light_grid_set(RENDERER_PLUGIN* plugin, const struct RENDER_LIGHT_GRID* grid) {
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    WGPUBuffer buffer = webgpu_light_grid_buffer_get(context);
+    if (!buffer) {
+        return false;
+    }
+    WGPUQueue queue = wgpuDeviceGetQueue(context->device);
+    wgpuQueueWriteBuffer(queue, buffer, 0, grid, light_grid_lights_end(grid));
+    if (grid->index_count > 0) {
+        // Sizes are multiples of 4.
+        wgpuQueueWriteBuffer(queue, buffer, offsetof(RENDER_LIGHT_GRID, indices), grid->indices, get_aligned(grid->index_count * sizeof(u16), 4));
+    }
+    wgpuQueueRelease(queue);
+    return true;
+}
+
 static b8 webgpu_shader_global_ring_create(RENDERER_PLUGIN* plugin, WEBGPU_SHADER* shader, u32 capacity) {
     //START Create global uniform ring.
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
@@ -125,19 +154,23 @@ static b8 webgpu_shader_global_ring_create(RENDERER_PLUGIN* plugin, WEBGPU_SHADE
     shader->global_ring_cursor = 0;
     shader->global_ring_needs_grow = false;
 
-    WGPUBindGroupEntry binding_entry = {0};
-    binding_entry.nextInChain = NULL;
-    binding_entry.binding = 0;
-    binding_entry.buffer = ((WEBGPU_BUFFER*)shader->global_ubo_buffer.internal_data)->handle;
-    binding_entry.offset = 0;
-    binding_entry.size = frontend->global_ubo_stride;
+    u32 entry_count = shader->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_GLOBAL].entryCount;
+    WGPUBindGroupEntry entries[2] = {0};
+    entries[0].binding = 0;
+    entries[0].buffer = ((WEBGPU_BUFFER*)shader->global_ubo_buffer.internal_data)->handle;
+    entries[0].size = frontend->global_ubo_stride;
+    if (entry_count > 1) {
+        entries[1].binding = 1;
+        entries[1].buffer = webgpu_light_grid_buffer_get(context);
+        entries[1].size = sizeof(RENDER_LIGHT_GRID);
+    }
 
     WGPUBindGroupDescriptor bind_group_desc = {0};
     bind_group_desc.nextInChain = NULL;
     bind_group_desc.label = (WGPUStringView){"global bind group", sizeof("global bind group") - 1};
     bind_group_desc.layout = shader->bind_group_layouts[BIND_GROUP_SET_INDEX_GLOBAL];
-    bind_group_desc.entryCount = 1;
-    bind_group_desc.entries = &binding_entry;
+    bind_group_desc.entryCount = entry_count;
+    bind_group_desc.entries = entries;
 
     shader->global_bind_group = wgpuDeviceCreateBindGroup(context->device, &bind_group_desc);
     if (!shader->global_bind_group) {
@@ -483,6 +516,10 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     }
     context->timestamp_readback_pending = false;
 
+    if (context->light_grid_buffer) {
+        wgpuBufferRelease(context->light_grid_buffer);
+        context->light_grid_buffer = 0;
+    }
     if (context->pixel_read_buffer) {
         wgpuBufferRelease(context->pixel_read_buffer);
         context->pixel_read_buffer = 0;
@@ -1177,6 +1214,14 @@ b8 webgpu_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER *shader,
 
         global_bind_group_layout_desc.entries = internal_shader->config.global_bind_group_entries;
         global_bind_group_layout_desc.entryCount += 1;
+        if (config->light_grid) {
+            WGPUBindGroupLayoutEntry* lights = &internal_shader->config.global_bind_group_entries[1];
+            webgpu_bind_layout_set_default(lights);
+            lights->binding = 1;
+            lights->buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+            lights->visibility = WGPUShaderStage_Fragment;
+            global_bind_group_layout_desc.entryCount += 1;
+        }
         // Increment the set counter.
         internal_shader->config.bind_group_layout_desc[BIND_GROUP_SET_INDEX_GLOBAL] = global_bind_group_layout_desc;
         internal_shader->config.bind_group_count++;

@@ -6,6 +6,7 @@
 #include "vulkan_pipeline.h"
 #include "vulkan_shader_compiler.h"
 #include "vulkan_utils.h"
+#include "vulkan_light_grid.h"
 
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -23,15 +24,9 @@
 #define VULKAN_MDI_MAX_BINDLESS_TEXTURES 2048u
 #define VULKAN_MDI_GLOBAL_UBO_STRIDE 1280u
 
-typedef struct VULKAN_MDI_POINT_LIGHT {
-    Vector4 color;
-    Vector4 position;
-    Vector4 params;
-} VULKAN_MDI_POINT_LIGHT;
-
 /**
  * @brief Parts of global_uniform_object in shader.wgsl (MDI), as std140 lays them out. What the shader is seen from is
- * before and between them, once per eye. 1040 bytes together with one eye, 1200 with two.
+ * before and between them, once per eye.
  */
 typedef struct VULKAN_MDI_GLOBAL_SHADOWS {
     Matrice4 light_spaces[4];
@@ -44,11 +39,6 @@ typedef struct VULKAN_MDI_GLOBAL_LIGHTS {
     Vector4 pbr_params;
     Vector4 dir_light_color;
     Vector4 dir_light_direction;
-    VULKAN_MDI_POINT_LIGHT point_lights[RHI_MDI_MAX_POINT_LIGHTS];
-    i32 num_point_lights;
-    f32 pad0;
-    f32 pad1;
-    f32 pad2;
 } VULKAN_MDI_GLOBAL_LIGHTS;
 
 // With two eyes, mode is alone in the last 16 bytes before the lights; with one it is where the position's w is.
@@ -131,16 +121,9 @@ static u64 global_ubo_write(const RHI_MDI_WORLD_GLOBALS* globals, u32 eye_count,
     shadows.ambient_color = globals->ambient_color;
 
     VULKAN_MDI_GLOBAL_LIGHTS lights;
-    yzero_memory(&lights, sizeof(lights));
     lights.pbr_params = globals->pbr_params;
     lights.dir_light_color = globals->dir_light_color;
     lights.dir_light_direction = globals->dir_light_direction;
-    for (u32 i = 0; i < RHI_MDI_MAX_POINT_LIGHTS; ++i) {
-        lights.point_lights[i].color = globals->point_light_colors[i];
-        lights.point_lights[i].position = globals->point_light_positions[i];
-        lights.point_lights[i].params = globals->point_light_params[i];
-    }
-    lights.num_point_lights = globals->num_point_lights;
 
     yzero_memory(out_bytes, VULKAN_MDI_GLOBAL_UBO_MAX_SIZE);
     const RENDER_EYES* eyes = &globals->eyes;
@@ -220,6 +203,7 @@ static const YNAGA_BINDING vulkan_mdi_world_bindings[] = {
     {2, 12, 0, 4}, {2, 13, 0, 4},  // prefilter_map
     {2, 14, 0, 5}, {2, 15, 0, 5},  // brdf_lut
     {1, 0, 1, 0}, {1, 1, 1, 0},    // bindless textures
+    {0, 1, 0, 7},                  // light_grid
 };
 
 static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
@@ -254,8 +238,8 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
         goto fail;
     }
 
-    // Set 0 layout: binding 0 UBO, bindings 1..5 combined image samplers, binding 6 SSBO.
-    VkDescriptorSetLayoutBinding global_bindings[7];
+    // Set 0 layout: binding 0 UBO, bindings 1..5 combined image samplers, bindings 6 and 7 SSBOs (draws and light_grid).
+    VkDescriptorSetLayoutBinding global_bindings[8];
     yzero_memory(global_bindings, sizeof(global_bindings));
     global_bindings[0].binding = 0;
     global_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -272,8 +256,12 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
     global_bindings[6].descriptorCount = 1;
     global_bindings[6].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
+    global_bindings[7] = global_bindings[6];
+    global_bindings[7].binding = 7;
+    global_bindings[7].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
     VkDescriptorSetLayoutCreateInfo global_layout_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    global_layout_info.bindingCount = 7;
+    global_layout_info.bindingCount = 8;
     global_layout_info.pBindings = global_bindings;
     if (!vulkan_result_is_success(vkCreateDescriptorSetLayout(device, &global_layout_info, alloc, &state->global_set_layout))) {
         PRINT_ERROR("vulkan_mdi: failed to create global descriptor set layout.");
@@ -306,7 +294,7 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
     VkDescriptorPoolSize global_pool_sizes[3] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VULKAN_MAX_SWAPCHAIN_IMAGES},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * VULKAN_MAX_SWAPCHAIN_IMAGES},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VULKAN_MAX_SWAPCHAIN_IMAGES},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * VULKAN_MAX_SWAPCHAIN_IMAGES},
     };
     VkDescriptorPoolCreateInfo global_pool_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     global_pool_info.poolSizeCount = 3;
@@ -699,7 +687,8 @@ b8 vulkan_renderer_mdi_world_draw(
     }
 
     VkDescriptorSet global_set = state->global_sets[set_index];
-    VkWriteDescriptorSet writes[7];
+    VkDescriptorBufferInfo light_info = vulkan_light_grid_descriptor_get(context, set_index);
+    VkWriteDescriptorSet writes[8];
     yzero_memory(writes, sizeof(writes));
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = global_set;
@@ -721,7 +710,10 @@ b8 vulkan_renderer_mdi_world_draw(
     writes[6].descriptorCount = 1;
     writes[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[6].pBufferInfo = &ssbo_info;
-    vkUpdateDescriptorSets(context->device.logical_device, 7, writes, 0, 0);
+    writes[7] = writes[6];
+    writes[7].dstBinding = 7;
+    writes[7].pBufferInfo = &light_info;
+    vkUpdateDescriptorSets(context->device.logical_device, 8, writes, 0, 0);
 
     // Bind pipeline, Set 0 + Set 1, and issue ONE Multi-Draw Indirect call!
     VULKAN_COMMAND_BUFFER* cmd = &context->graphics_command_buffers[context->command_buffer_index];

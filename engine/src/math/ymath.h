@@ -42,6 +42,8 @@ YAPI f32 ytan(f32 x);
 YAPI f32 yacos(f32 x);
 YAPI f32 yatan2(f32 y, f32 x);
 YAPI f32 ysqrt(f32 x);
+YAPI f32 ylog2(f32 x);
+YAPI f32 ypow(f32 base, f32 exponent);
 YAPI f32 yabs(f32 x);
 
 /**

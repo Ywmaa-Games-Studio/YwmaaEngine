@@ -2035,6 +2035,14 @@ b8 renderer_mdi_objects_update(RENDERPASS* pass, const RHI_MDI_OBJECT* objects, 
     return state_ptr->plugin.mdi_objects_update(&state_ptr->plugin, pass, objects, object_count, revision);
 }
 
+b8 renderer_light_grid_set(const struct RENDER_LIGHT_GRID* grid) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !state_ptr->plugin.light_grid_set) {
+        return false;
+    }
+    return state_ptr->plugin.light_grid_set(&state_ptr->plugin, grid);
+}
+
 b8 renderer_mdi_world_draw(
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,

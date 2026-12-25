@@ -34,6 +34,7 @@
 #include "renderer/renderer_boundary_tests.h"
 #include "renderer/render_scene_tests.h"
 #include "renderer/gpu_driven_tests.h"
+#include "renderer/light_grid_tests.h"
 #include "renderer/shader_preprocessor_tests.h"
 #include "resources/image_mips_tests.h"
 #include "resources/animation_tests.h"
@@ -89,6 +90,7 @@ int main() {
     renderer_boundary_register_tests();
     render_scene_register_tests();
     gpu_driven_register_tests();
+    light_grid_register_tests();
     shader_preprocessor_register_tests();
     image_mips_register_tests();
     animation_register_tests();

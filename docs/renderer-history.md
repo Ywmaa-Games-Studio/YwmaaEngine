@@ -785,3 +785,26 @@ Quest 3S, frame p50 in ms, 1,800 frames, without the UI unless it says so, two r
 - **Off by default** until then.
 - **Not used for tonemapping and the UI:** they take about 1.5 ms, and text has to stay sharp.
 - **Checked on the headset:** two rebuilds of the renderer with medium, and `--vulkan-legacy`, which goes on without it.
+
+### 256 point lights
+
+Each pixel calculated all point lights, at most 10. Now what is seen is divided into 16×9 tiles and 24 slices in depth, which get thicker with the distance (`light_grid.h`). The CPU lists the lights that reach each of these cells once per frame, and a pixel only calculates those of its cell. The lights, cells and lists are in one storage buffer, which all three ways of drawing the world share, and no longer in the uniforms of every material. In VR one grid covers what both eyes see.
+
+- **Range:** a light fades to nothing at its `range`, which is new and optional (`RENDER_POINT_LIGHT_DESC`, `range=` in scene files). Without one it reaches to where it has 0.25% of a brightness of 1, so the saved pictures didn't change. For many lights, set a smaller range.
+- **Too many lights in one place:** the lists have space for 65,536 entries. If that isn't enough, full cells leave out lights, with a warning.
+- **Up to 4 lights** are calculated without looking up a cell. The lookup made Sponza with its 3 lights 0.6 ms slower on the phone.
+- **How exact:** a cell lists about 3 times the lights that reach a place in it. The others only cost a comparison of distances. Filling the grid takes 0.1 ms for 256 lights on the PC's CPU. Unit tests check that no light is ever missing, for normal cameras, orthographic ones and both eyes.
+
+Sponza with its 3 lights, and with `--lights=13` and `253` added (range 8), frame p50 in ms without the UI, two runs each in turns, 1,800 frames on the PC (RTX 3070) and 1,200 on the phone (Mali-G610):
+
+| Test | Before, 3 lights | 3 lights | 16 lights | 256 lights |
+| --- | ---: | ---: | ---: | ---: |
+| PC, Vulkan | 1.70, 1.69 | 1.68, 1.72 | 1.72, 1.75 | 2.14, 2.21 |
+| PC, WebGPU | 2.07, 2.11 | 2.06, 2.05 | 2.13, 2.15 | 2.62, 2.58 |
+| Phone, Vulkan | 22.8, 22.9, 23.0 | 23.0, 22.9, 22.5 | 24.0, 23.8 | 34.5, 34.4 |
+| Phone, WebGPU (1 run) | | 23.0 | | 37.9 |
+
+- **On the PC,** 256 lights take 0.17 ms more of the GPU (world 0.59 instead of 0.42 ms). The rest is the CPU, which moves the lights and fills the grid.
+- **On the phone,** cells that follow the lights' round shape save 0.6 ms with 256 lights compared to boxes. Reading only a light's position before leaving it out helps too.
+- **Sponza's 3 lights alone take 5.4 ms on the phone.** They have no range and reach through the whole building.
+- **Not measured on the Quest,** which was locked.

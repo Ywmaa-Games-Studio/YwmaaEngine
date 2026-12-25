@@ -1510,22 +1510,24 @@ fn addJobProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
 fn addSceneTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) void {
     const scene_step = b.step("test-scene", "Run only the tests of worlds without the engine, which are part of test");
     test_step.dependOn(scene_step);
-    scene_step.dependOn(addSceneTest(b, "scene_test", target, .ReleaseSafe, false));
-    scene_step.dependOn(addSceneTest(b, "scene_test_debug", target, .Debug, true));
+    scene_step.dependOn(addSceneTest(b, "scene_test", target, .ReleaseSafe, false, false));
+    scene_step.dependOn(addSceneTest(b, "scene_test_debug", target, .Debug, true, false));
+    scene_step.dependOn(addSceneTest(b, "scene_test_nothreads", target, .ReleaseSafe, false, true));
+    scene_step.dependOn(addSceneTest(b, "scene_test_debug_nothreads", target, .Debug, true, true));
     if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
         const target_32 = b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl });
-        scene_step.dependOn(addSceneTest(b, "scene_test_32", target_32, .ReleaseSafe, false));
-        scene_step.dependOn(addSceneTest(b, "scene_test_debug_32", target_32, .Debug, true));
+        scene_step.dependOn(addSceneTest(b, "scene_test_32", target_32, .ReleaseSafe, false, false));
+        scene_step.dependOn(addSceneTest(b, "scene_test_debug_32", target_32, .Debug, true, false));
     }
     const benchmark_step = b.step("scene-benchmark", "What a world with 100,000 entities costs");
-    const run_benchmark = b.addRunArtifact(addSceneProgram(b, "scene_benchmark", "benchmark.c", target, .ReleaseFast, false));
+    const run_benchmark = b.addRunArtifact(addSceneProgram(b, "scene_benchmark", "benchmark.c", target, .ReleaseFast, false, false));
     run_benchmark.has_side_effects = true;
     benchmark_step.dependOn(&run_benchmark.step);
 }
 
 /// Runs the tests, with two versions of a game's library that they load one after the other (test/scene/reload_tests.c).
-fn addSceneTest(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, debug_memory: bool) *std.Build.Step {
-    const program = addSceneProgram(b, name, "main.c", target, optimize, debug_memory);
+fn addSceneTest(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, debug_memory: bool, no_threads: bool) *std.Build.Step {
+    const program = addSceneProgram(b, name, "main.c", target, optimize, debug_memory, no_threads);
     const run = b.addRunArtifact(program);
     // A 32-bit program can't load libraries here, so it has both in it.
     const is_static = target.result.abi == .musl or target.result.os.tag == .windows;
@@ -1549,22 +1551,47 @@ fn addSceneTest(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarge
     return &run.step;
 }
 
-fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, debug_memory: bool) *std.Build.Step.Compile {
+fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, debug_memory: bool, no_threads: bool) *std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
     });
     program.root_module.addIncludePath(b.path("engine/src"));
     program.root_module.addIncludePath(b.path("test/src"));
-    const flags = b.allocator.dupe([]const u8, &.{ "-DYEXPORT", "-Wall", "-Werror", "-Wno-missing-braces", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" }) catch @panic("OOM");
-    for ([_][]const u8{ "scene/yecs.c", "scene/yworld.c", "scene/builtin_components.c", "scene/scene_tree.c", "scene/scene_sync.c", "core/yreflect.c", "math/transform.c", "renderer/camera.c", "core/uuid.c", "core/yname.c", "core/ymemory.c", "memory/tlsf.c", "memory/yheap.c", "memory/linear_allocator.c", "memory/small_blocks.c" }) |path| {
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror", "-Wno-missing-braces", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" }) catch @panic("OOM");
+    if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    const flags = flags_list.items;
+    for ([_][]const u8{
+        "scene/yecs.c",
+        "scene/yworld.c",
+        "scene/yworld_jobs.c",
+        "scene/builtin_components.c",
+        "scene/scene_tree.c",
+        "scene/scene_sync.c",
+        "systems/job_system.c",
+        "core/ythread_park.c",
+        "data_structures/ring_queue.c",
+        "core/yreflect.c",
+        "math/transform.c",
+        "renderer/camera.c",
+        "core/uuid.c",
+        "core/yname.c",
+        "core/ymemory.c",
+        "memory/tlsf.c",
+        "memory/yheap.c",
+        "memory/linear_allocator.c",
+    }) |path| {
         program.root_module.addCSourceFile(.{ .file = b.path(b.fmt("engine/src/{s}", .{path})), .flags = flags });
+    }
+    if (!no_threads) {
+        program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
     }
     program.root_module.addCSourceFile(.{ .file = b.path("test/memory/platform.c"), .flags = flags });
     program.root_module.addCSourceFile(.{ .file = b.path(b.fmt("test/scene/{s}", .{main})), .flags = flags });
     program.root_module.addCSourceFile(.{ .file = b.path("test/scene/engine_mock.c"), .flags = flags });
     if (std.mem.eql(u8, main, "main.c")) {
-        for ([_][]const u8{ "test/src/core/yreflect_tests.c", "test/src/scene/yworld_tests.c", "test/src/scene/property_tests.c", "test/src/scene/scene_tree_tests.c", "test/scene/scene_sync_tests.c", "test/scene/reload_tests.c" }) |path| {
+        for ([_][]const u8{ "test/src/core/yreflect_tests.c", "test/src/scene/yworld_tests.c", "test/src/scene/yworld_jobs_tests.c", "test/src/scene/property_tests.c", "test/src/scene/scene_tree_tests.c", "test/scene/scene_sync_tests.c", "test/scene/reload_tests.c" }) |path| {
             program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
         }
     }

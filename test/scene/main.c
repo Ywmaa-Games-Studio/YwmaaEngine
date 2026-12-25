@@ -5,6 +5,7 @@
 #include "core/yreflect_tests.h"
 #include "scene/property_tests.h"
 #include "scene/scene_tree_tests.h"
+#include "scene/yworld_jobs_tests.h"
 #include "scene/yworld_tests.h"
 #include "engine_mock.h"
 #include "reload_tests.h"
@@ -19,7 +20,7 @@
 #include <scene/yworld_internal.h>
 #include <stdio.h>
 
-#define MAX_TESTS 64
+#define MAX_TESTS 128
 
 // The engine's test_manager.c needs the engine.
 static struct {
@@ -156,6 +157,7 @@ int main(int argc, char** argv) {
     yname_create("Foxy");  // Names are kept, so a test that makes one would leak.
     yreflect_register_tests();
     yworld_register_tests();
+    yworld_jobs_register_tests();
     property_register_tests();
     reload_register_tests(argc > 1 ? argv[1] : 0, argc > 2 ? argv[2] : 0);
     scene_tree_register_tests();

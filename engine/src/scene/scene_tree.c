@@ -3,7 +3,9 @@
 #include "builtin_properties.h"
 #include "core/logger.h"
 #include "scene_sync.h"
+#include "systems/job_system.h"
 #include "yworld_internal.h"
+#include "yworld_jobs.h"
 
 #include <math.h>
 #include <string.h>
@@ -394,8 +396,106 @@ static void entity_move(MOVING* moving, u32 index) {
     }
 }
 
+typedef struct PARALLEL_TREE_CTX {
+    SCENE_TREE* tree;
+    ECS_STORAGE* storage;
+    b8 mark_descendants;
+} PARALLEL_TREE_CTX;
+
+static void flat_transforms_chunk(YQUERY_CHUNK* chunk, void* user_data) {
+    const SCENE_TREE* tree = user_data;
+    const TRANSFORM_COMP* transforms = yquery_chunk_column_read(chunk, tree->transform);
+    WORLD_TRANSFORM_COMP* matrices = yquery_chunk_column_write(chunk, tree->world_transform);
+    for (u32 i = 0; i < chunk->count; ++i) local_matrix(&transforms[i], &matrices[i].matrix);
+}
+
+static b8 is_minimal_dirty_root(const SCENE_TREE* tree, const ECS_STORAGE* storage, ENTITY_HANDLE parent) {
+    COLUMNS columns = {0};
+    while (entity_handle_is_valid(parent)) {
+        if (ecs_tag_has(storage, tree->dirty, parent.index)) return false;
+        const ECS_SLOT* slot = columns_find(tree, storage, parent.index, &columns);
+        parent = ((const HIERARCHY_COMP*)ecs_component_at(columns.archetype, columns.hierarchy, slot->row))->parent;
+    }
+    return true;
+}
+
+static void subtree_transforms_chunk(YQUERY_CHUNK* chunk, void* user_data) {
+    const PARALLEL_TREE_CTX* ctx = user_data;
+    const SCENE_TREE* tree = ctx->tree;
+    const ECS_STORAGE* storage = ctx->storage;
+    const HIERARCHY_COMP* root_links_col = yquery_chunk_column_read(chunk, tree->hierarchy);
+    COLUMNS columns = {0};
+    COLUMNS parent_columns = {0};
+    ENTITY_HANDLE cached_parent = ENTITY_HANDLE_INVALID;
+    const Matrice4* cached_parent_matrix = 0;
+
+    for (u32 i = 0; i < chunk->count; ++i) {
+        if (!is_minimal_dirty_root(tree, storage, root_links_col[i].parent)) continue;
+        const ENTITY_HANDLE root = chunk->entities[i];
+        ENTITY_HANDLE cur = root;
+        for (;;) {
+            const ECS_SLOT* slot = columns_find(tree, storage, cur.index, &columns);
+            const HIERARCHY_COMP* links = ecs_component_at(columns.archetype, columns.hierarchy, slot->row);
+            if (cur.index != root.index && ctx->mark_descendants && !ecs_tag_has(storage, tree->dirty, cur.index)) {
+                yworld_add(tree->world, cur, tree->dirty, 0);
+            }
+            if (columns.world_transform) {
+                const TRANSFORM_COMP* transform = ecs_component_at(columns.archetype, columns.transform, slot->row);
+                Matrice4* matrix = &((WORLD_TRANSFORM_COMP*)ecs_component_at(columns.archetype, columns.world_transform, slot->row))->matrix;
+                if (!entity_handle_equals(links->parent, cached_parent)) {
+                    cached_parent = links->parent;
+                    cached_parent_matrix = parent_matrix(tree, storage, links->parent, &parent_columns);
+                }
+                if (cached_parent_matrix) {
+                    Matrice4 local;
+                    local_matrix(transform, &local);
+                    matrix_multiply(&local, cached_parent_matrix, matrix);
+                } else {
+                    local_matrix(transform, matrix);
+                }
+            }
+            if (entity_handle_is_valid(links->first_child)) {
+                cur = links->first_child;
+                continue;
+            }
+            while (!entity_handle_equals(cur, root)) {
+                if (entity_handle_is_valid(links->next_sibling)) {
+                    cur = links->next_sibling;
+                    break;
+                }
+                cur = links->parent;
+                slot = columns_find(tree, storage, cur.index, &columns);
+                links = ecs_component_at(columns.archetype, columns.hierarchy, slot->row);
+            }
+            if (entity_handle_equals(cur, root)) break;
+        }
+    }
+}
+
 static b8 transforms_update(SCENE_TREE* tree) {
     world_transforms_match(tree);
+
+    if (!job_system_is_single_threaded() && job_system_worker_count() > 0U) {
+        b8 ok = yworld_query_parallel(tree->world, &(YQUERY_PARALLEL_DESC){
+            .query = {.with = {tree->dirty, tree->transform, tree->world_transform}, .without = {tree->hierarchy}},
+            .reads = {tree->transform},
+            .writes = {tree->world_transform},
+        }, flat_transforms_chunk, tree);
+
+        if (ok) {
+            PARALLEL_TREE_CTX ctx = {
+                .tree = tree,
+                .storage = yworld_storage(tree->world),
+                .mark_descendants = tree->state->sync.render_scene != 0 || tree->state->sync.camera != 0,
+            };
+            ok = yworld_query_parallel(tree->world, &(YQUERY_PARALLEL_DESC){
+                .query = {.with = {tree->dirty, tree->hierarchy}},
+                .reads = {tree->transform, tree->hierarchy},
+                .writes = {tree->world_transform},
+            }, subtree_transforms_chunk, &ctx);
+        }
+        return ok;
+    }
 
     // Entities outside the tree.
     YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->dirty, tree->transform, tree->world_transform}, .without = {tree->hierarchy}});

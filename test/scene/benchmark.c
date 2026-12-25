@@ -5,7 +5,11 @@
 
 #include <core/ymemory.h>
 #include <memory/yheap.h>
+#include <platform/platform.h>
 #include <scene/scene_tree.h>
+#include <scene/yworld_internal.h>
+#include <scene/yworld_jobs.h>
+#include <systems/job_system.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -163,6 +167,215 @@ static void scene_tree_measure(b8 has_parents, MOCK_RENDER_SCENE* scene) {
     scene_tree_destroy(tree);
 }
 
+// ---- Parallel scaling benchmark (1 thread vs N threads, 100,000 entities) ----
+
+typedef struct PAR_MOVE_CTX {
+    COMPONENT_ID position;
+    COMPONENT_ID velocity;
+    COMPONENT_ID selected;
+    COMPONENT_ID extra;
+    u32 tick;
+    b8 with_cmds;
+} PAR_MOVE_CTX;
+
+static void par_move_chunk(YQUERY_CHUNK* chunk, void* user_data) {
+    const PAR_MOVE_CTX* ctx = user_data;
+    POSITION* restrict positions = yquery_chunk_column_write(chunk, ctx->position);
+    const VELOCITY* restrict velocities = yquery_chunk_column_read(chunk, ctx->velocity);
+    for (u32 i = 0; i < chunk->count; ++i) {
+        positions[i].x += velocities[i].x * 0.016f;
+        positions[i].y += velocities[i].y * 0.016f;
+        positions[i].z += velocities[i].z * 0.016f;
+    }
+    if (ctx->with_cmds) {
+        for (u32 i = 0; i < chunk->count; ++i) {
+            const u32 idx = chunk->entities[i].index;
+            if (((idx + ctx->tick) & 15U) == 0U) yworld_add(chunk->world, chunk->entities[i], ctx->selected, 0);
+            else if (((idx + ctx->tick) & 31U) == 1U) yworld_remove(chunk->world, chunk->entities[i], ctx->selected);
+            if (i == 0 && chunk->chunk_index < 16U) {
+                const ENTITY_HANDLE e = chunk->entities[0];
+                if (yworld_has(chunk->world, e, ctx->extra)) {
+                    yworld_cmd_remove(chunk->world, e, ctx->extra);
+                } else {
+                    const BURNING b = {(f32)ctx->tick};
+                    yworld_cmd_add(chunk->world, e, ctx->extra, &b);
+                }
+            }
+        }
+    }
+}
+
+static void bench_fnv(u64* h, const void* data, u64 size) {
+    const u8* b = data;
+    u64 v = *h;
+    for (u64 i = 0; i < size; ++i) {
+        v ^= (u64)b[i];
+        v *= 0x100000001B3ULL;
+    }
+    *h = v;
+}
+
+static u64 bench_world_checksum(YWORLD* world, COMPONENT_ID position) {
+    u64 hash = 0xCBF29CE484222325ULL;
+    const ECS_STORAGE* storage = yworld_storage(world);
+    for (u32 a = 0; a < storage->archetype_count; ++a) {
+        const ECS_ARCHETYPE* arch = storage->archetypes[a];
+        const ECS_COLUMN* col = ecs_column(arch, position);
+        if (!col) continue;
+        for (u32 r = 0; r < arch->entity_count; ++r) {
+            const u32 c = r / arch->chunk_capacity;
+            const u32 row = r % arch->chunk_capacity;
+            bench_fnv(&hash, arch->chunks[c] + col->offset + (size_t)row * col->size, col->size);
+        }
+    }
+    const u32 words = (storage->slot_count + 63U) / 64U;
+    for (u32 t = 0; t < storage->tag_count; ++t) {
+        const COMPONENT_ID id = storage->tag_ids[t];
+        for (u32 w = 0; w < words; ++w) bench_fnv(&hash, &storage->tags[id].bits[w], sizeof(u64));
+    }
+    return hash;
+}
+
+static u64 bench_tree_checksum(SCENE_TREE* tree) {
+    u64 hash = 0xCBF29CE484222325ULL;
+    const ECS_STORAGE* storage = yworld_storage(tree->world);
+    for (u32 i = 0; i < storage->slot_count; ++i) {
+        const ECS_SLOT* slot = ecs_slot_at(storage, i);
+        if (slot->state != ECS_SLOT_ALIVE) continue;
+        const WORLD_TRANSFORM_COMP* wt = yworld_get(tree->world, (ENTITY_HANDLE){i, slot->generation}, tree->world_transform);
+        if (wt) bench_fnv(&hash, wt->matrix.data, sizeof(wt->matrix.data));
+    }
+    return hash;
+}
+
+static void* bench_jobs_start(u8 frame_workers, b8 single_threaded) {
+    JOB_SYSTEM_CONFIG cfg = {.frame_worker_count = frame_workers, .io_worker_count = 1, .single_threaded = single_threaded};
+    u64 mem_req = 0;
+    if (!job_system_init(&mem_req, 0, &cfg)) return 0;
+    void* state = yallocate_aligned(mem_req, 64, MEMORY_TAG_ENGINE);
+    if (!state || !job_system_init(&mem_req, state, &cfg)) {
+        yfree(state);
+        return 0;
+    }
+    return state;
+}
+
+static void bench_parallel_scaling(void) {
+    const i32 cpus = platform_get_processor_count();
+    u8 workers = (cpus > 1) ? (u8)(cpus - 1) : 1;
+    if (workers > 8) workers = 8;
+
+    enum { P_CASES = 5 };
+    static const char* case_names[P_CASES] = {
+        "yworld_query_parallel: position += velocity * dt",
+        "yworld_query_parallel: without 5% sparse tag",
+        "yworld_query_parallel: move + sparse tags + yworld_cmd_* + flush",
+        "scene_tree_update: no parents, all move",
+        "scene_tree_update: groups of 10, all move",
+    };
+    f64 medians[2][P_CASES] = {0};
+    u64 checksums[2][P_CASES] = {0};
+    u64 alloc_deltas[2][P_CASES] = {0};
+
+    for (u32 mode = 0; mode < 2; ++mode) {
+        void* job_state = bench_jobs_start(mode ? workers : 0, mode == 0);
+        if (!job_state) return;
+
+        // ECS parallel cases.
+        {
+            YHEAP heap;
+            yheap_create(&(YHEAP_CONFIG){.name = "pbench", .initial_size = MEBIBYTES(32)}, &heap);
+            YWORLD* world = yworld_create(&(YWORLD_CONFIG){.allocator = allocator_yheap(&heap, 0)});
+            const COMPONENT_ID pos = yworld_component_register(world, &COMPONENT_DESC_OF(POSITION));
+            const COMPONENT_ID vel = yworld_component_register(world, &COMPONENT_DESC_OF(VELOCITY));
+            const COMPONENT_ID hp = yworld_component_register(world, &COMPONENT_DESC_OF(HEALTH));
+            const COMPONENT_ID burn = yworld_component_register(world, &COMPONENT_DESC_OF(BURNING));
+            const COMPONENT_ID sel = yworld_component_register(world, &COMPONENT_DESC_SPARSE_TAG(SELECTED));
+            const POSITION p = {1, 2, 3};
+            const VELOCITY v = {1, 1, 1};
+            const HEALTH h = {100, 100};
+            for (u32 i = 0; i < COUNT; ++i) {
+                entities[i] = yworld_spawn(world, (COMPONENT_VALUE[]){{pos, &p}, {vel, &v}, {hp, &h}}, 3);
+            }
+            for (u32 i = 0; i < SELECTED_COUNT; ++i) yworld_add(world, entities[order[i]], sel, 0);
+
+            for (u32 c = 0; c < 3; ++c) {
+                static f64 samples[ROUNDS];
+                YWORLD_STATS before, after;
+                PAR_MOVE_CTX ctx = {.position = pos, .velocity = vel, .selected = sel, .extra = burn, .with_cmds = (c == 2)};
+                for (i32 r = -16; r < ROUNDS; ++r) {
+                    if (r == 0) {
+                        yworld_stats(world, &before);
+                    }
+                    ctx.tick = (u32)(r + 16);
+                    const f64 t0 = now();
+                    yworld_query_parallel(world, &(YQUERY_PARALLEL_DESC){
+                        .query = {.with = {pos, vel}, .without = {c == 1 ? sel : 0}},
+                        .reads = {vel},
+                        .writes = {pos},
+                    }, par_move_chunk, &ctx);
+                    if (c == 2) yworld_flush(world);
+                    const f64 elapsed = now() - t0;
+                    if (r >= 0) samples[r] = elapsed;
+                }
+                yworld_stats(world, &after);
+                medians[mode][c] = median_of(samples);
+                checksums[mode][c] = bench_world_checksum(world, pos);
+                alloc_deltas[mode][c] = after.allocation_count - before.allocation_count;
+            }
+            yworld_destroy(world);
+            yheap_destroy(&heap);
+        }
+
+        // Parallel scene_tree_update cases (headless, no RENDER_SCENE).
+        for (u32 has_parents = 0; has_parents < 2; ++has_parents) {
+            YHEAP heap;
+            yheap_create(&(YHEAP_CONFIG){.name = "ptree", .initial_size = MEBIBYTES(48)}, &heap);
+            SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.allocator = allocator_yheap(&heap, 0)});
+            const COMPONENT_VALUE vals[] = {{tree->transform, 0}, {tree->world_transform, 0}, {tree->hierarchy, 0}};
+            for (u32 i = 0; i < COUNT; ++i) entities[i] = yworld_spawn(tree->world, vals, has_parents ? 3 : 2);
+            if (has_parents) {
+                for (u32 i = 0; i < COUNT; ++i) {
+                    const u32 place = i % 10;
+                    if (place) scene_tree_parent_set(tree, entities[i], entities[i - place + (place < 4 ? 0 : (place - 4) / 2 + 1)]);
+                }
+            }
+            scene_tree_update(tree);
+            static f64 samples[ROUNDS];
+            YWORLD_STATS before, after;
+            for (i32 r = -2; r < ROUNDS; ++r) {
+                moved_mark(tree, MOVED_ALL);
+                if (r == 0) yworld_stats(tree->world, &before);
+                const f64 t0 = now();
+                scene_tree_update(tree);
+                const f64 elapsed = now() - t0;
+                if (r >= 0) samples[r] = elapsed;
+            }
+            yworld_stats(tree->world, &after);
+            const u32 c = 3 + has_parents;
+            medians[mode][c] = median_of(samples);
+            checksums[mode][c] = bench_tree_checksum(tree);
+            alloc_deltas[mode][c] = after.allocation_count - before.allocation_count;
+            scene_tree_destroy(tree);
+            yheap_destroy(&heap);
+        }
+
+        job_system_shutdown(job_state);
+        yfree(job_state);
+    }
+
+    printf("\nParallel scaling (%u entities, median of %u rounds, 1 thread vs %u workers)\n\n", COUNT, ROUNDS, workers);
+    printf("| Case | 1 thread | %u workers | Speedup | Checksum | Steady allocs |\n|---|---:|---:|---:|---|---:|\n", workers);
+    for (u32 c = 0; c < P_CASES; ++c) {
+        const f64 t1 = medians[0][c] / 1e6;
+        const f64 tn = medians[1][c] / 1e6;
+        const b8 match = checksums[0][c] == checksums[1][c];
+        printf("| %s | %.3f ms | %.3f ms | %.2fx | %s | %llu |\n",
+               case_names[c], t1, tn, tn > 0.0 ? t1 / tn : 0.0, match ? "MATCH" : "MISMATCH",
+               alloc_deltas[0][c] + alloc_deltas[1][c]);
+    }
+}
+
 int main(void) {
     if (!memory_system_init((MEMORY_SYSTEM_CONFIG){0}) || !yname_system_init()) return 1;
     YHEAP heap;
@@ -270,6 +483,7 @@ int main(void) {
         if (scene->instance_count || scene->errors) printf("Something stayed in the RENDER_SCENE.\n");
         mock_render_scene_destroy(scene);
     }
+    bench_parallel_scaling();
     yname_system_shutdown();
     memory_system_shutdown(0);
     return 0;

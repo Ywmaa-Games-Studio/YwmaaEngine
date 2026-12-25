@@ -167,3 +167,39 @@ A component type can have a table of its fields ([yreflect.h](../engine/src/core
 - 36 errors put into the code on purpose. The tests found 27, and all 36 after more cases were added.
 - The picture tests are all the same (Vulkan, its two older ways of drawing, WebGPU and VR). Linux, Windows, Android and web build.
 - **Not tried:** reloading the testbed's library by hand, which has no component types of its own, and running it on Windows, on a phone or in a browser.
+
+## Step 7: thread-safe `YWORLD`, `yworld_query_parallel` & parallel `scene_tree_update` (2026-12-25)
+
+Completed alongside Step 1 of [roadmap-threading.md](roadmap-threading.md) ([threading-history.md](threading-history.md)).
+
+- **Thread-safe `YWORLD` ([yworld.c](../engine/src/scene/yworld.c), [yecs.h](../engine/src/scene/yecs.h)):**
+  - Atomic `query_depth` and `parallel_depth` (`-DYMEMORY_NO_THREADS` / `YPLATFORM_NONE` safe).
+  - Lazily allocated `YWORLD_PARALLEL_STATE` (zero overhead for single-threaded worlds, 4-byte inline `alloc_lock` spinlock for cold-path block growth only — no heap-allocated `YMUTEX`, so arena-rewind worlds stay leak-free).
+  - 32 cache-line-aligned worker slots (`0` = launcher, `1..16` = Frame-Compute workers, `17..31` = atomically claimed auxiliary slots for stealing external threads) holding per-worker `after_query`, `after_flush`, and compact 16-byte staged `WORKER_TAG_OP`s.
+  - Canonical `(chunk_index, local_seq)` barrier merge with `ECS_PLACEHOLDER_BIT` (`0x80000000U`) deferred placeholder handle resolution, producing bit-identical handles, archetype layouts, component bytes, sparse-tag bitsets, and `YWORLD_STATS` between 1 thread and N threads.
+- **Parallel queries & multi-world simulation ([yworld_jobs.h](../engine/src/scene/yworld_jobs.h), [yworld_jobs.c](../engine/src/scene/yworld_jobs.c)):**
+  - `yworld_query_parallel` over 16 KiB SoA chunks via `job_system` v2's `job_parallel_for`, with optional `reads[]`/`writes[]` access enforcement, smart popcount sparse-vs-dense sparse-tag dispatch, nested read-only inline fallback, and inline single-threaded fallback through the exact same canonical staging path.
+  - `YFIXED_STEPPER` (`init`, `advance`, `alpha` with spiral-of-death substep clamping) and `yworld_step_batch` for deterministic headless RTS/AI/robotics multi-world simulations.
+- **Parallel `scene_tree_update` ([scene_tree.c](../engine/src/scene/scene_tree.c)):**
+  - Hierarchy-free dirty entities update in parallel chunks via `yworld_query_parallel`.
+  - Hierarchy entities update across pairwise-disjoint minimal dirty root subtrees using iterative O(1)-stack parent-before-child DFS (staging descendant `dirty` marks per worker only when `render_scene` or `camera` is attached). `scene_sync_update` remains serialized on the caller thread.
+
+### Numbers
+
+`zig build scene-benchmark` (100,000 entities, median of 31 rounds, 1 thread vs. 8 Frame-Compute workers + caller thread):
+
+| Case | 1 thread | 8 workers | Speedup | Checksum | Steady allocs |
+|---|---:|---:|---:|---|---:|
+| `yworld_query_parallel`: `position += velocity * dt` | 0.041 ms | 0.037 ms | 1.09x | `MATCH` | 0 |
+| `yworld_query_parallel`: without 5% sparse tag | 0.284 ms | 0.076 ms | 3.76x | `MATCH` | 0 |
+| `yworld_query_parallel`: move + sparse tags + `yworld_cmd_*` + flush | 0.180 ms | 0.076 ms | 2.36x | `MATCH` | 1 *(cold-path worker block)* |
+| `scene_tree_update`: no parents, all move (headless) | 1.253 ms | 0.130 ms | 9.66x | `MATCH` | 0 |
+| `scene_tree_update`: groups of 10, all move (headless) | 4.182 ms | 0.421 ms | 9.93x | `MATCH` | 0 |
+
+### Checked
+
+- 7 new tests in [yworld_jobs_tests.c](../test/src/scene/yworld_jobs_tests.c) + `parallel_sync_parity` in [scene_sync_tests.c](../test/scene/scene_sync_tests.c), including 1-vs-2-vs-4 bit-exact checksums, zero steady-state allocations under `memory_system_lock(true)` + `yheap_lock` + `ymemory_checkpoint_end`, 8-world `yworld_step_batch` + 3 concurrent external threads, access/safety/placeholder guards, parallel `scene_tree_update`, fixed stepper, and single-threaded / `-DYMEMORY_NO_THREADS` fallback.
+- `zig build test-scene`: **52/52 passed** across 64-bit, `-DYMEMORY_NO_THREADS`, and 32-bit x86 musl (`ReleaseSafe` + `Debug` `YMEMORY_DEBUG=1`).
+- ThreadSanitizer (`-fsanitize=thread -O1 -g -Wall -Wpedantic -Werror`): **52/52 passed, 0 warnings, 0 data races**.
+- `zig build test` (Debug & ReleaseFast): **443 passed, 0 failed, 1 skipped**.
+- Builds for Linux, Windows, Web (`wasm32-emscripten`), and Android (`aarch64-linux-android`).

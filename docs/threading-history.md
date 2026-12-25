@@ -48,3 +48,43 @@ Replaced the legacy 10 ms `ythread_sleep` polling loop and per-job heap allocati
 | `zig build -Dtarget=x86_64-windows -Daccessibility=false` | **Exited 0** |
 | `zig build -Dtarget=wasm32-emscripten` | **Exited 0** |
 | `zig build -Dtarget=aarch64-linux-android` | **Exited 0** |
+
+---
+
+### Step 2 — Thread-Safe `YWORLD`, Per-Worker Command Buffers & `yworld_query_parallel`
+
+Upgraded `YWORLD` and `SCENE_TREE` for race-free, bit-exact deterministic chunk parallelism over `job_system` v2's Frame-Compute pool, also completing Step 7 of [roadmap-scenes.md](roadmap-scenes.md) ([scenes-history.md](scenes-history.md)).
+
+- **Added:**
+  - [yworld_jobs.h](../engine/src/scene/yworld_jobs.h) / [yworld_jobs.c](../engine/src/scene/yworld_jobs.c): `yworld_query_parallel` over 16 KiB SoA chunks via `job_parallel_for` with optional `reads[]`/`writes[]` component access enforcement, smart popcount sparse-vs-dense sparse-tag dispatch, nested read-only inline fallback, seamless inline single-threaded fallback (`-DYMEMORY_NO_THREADS`, `YPLATFORM_NONE`, Web without `SharedArrayBuffer`, `single_threaded = true`, or uninitialized `job_system`), plus `YFIXED_STEPPER` and `yworld_step_batch` for deterministic fixed-timestep multi-world headless simulation.
+  - [yworld_jobs_tests.h](../test/src/scene/yworld_jobs_tests.h) / [yworld_jobs_tests.c](../test/src/scene/yworld_jobs_tests.c) (7 tests registered in both `test/src/main.c` and `test/scene/main.c`) and `parallel_sync_parity` in [scene_sync_tests.c](../test/scene/scene_sync_tests.c).
+- **Updated:**
+  - [yecs.h](../engine/src/scene/yecs.h) / [yecs.c](../engine/src/scene/yecs.c): reserved `ECS_PLACEHOLDER_BIT` (`0x80000000U`) for deferred parallel spawn placeholder handles and guarded `ecs_slot_take` against collision.
+  - [yworld_internal.h](../engine/src/scene/yworld_internal.h), [yworld.h](../engine/src/scene/yworld.h), [yworld.c](../engine/src/scene/yworld.c): upgraded `query_depth` to atomic (`-DYMEMORY_NO_THREADS` safe) + added `parallel_depth`; lazily allocated `YWORLD_PARALLEL_STATE` with 32 cache-line-aligned worker slots (`0` = launcher, `1..16` = Frame-Compute workers, `17..31` = atomically claimed auxiliary slots for stealing external threads) and a 4-byte inline `alloc_lock` spinlock guarding only cold-path worker block growth (zero heap-allocated `YMUTEX`, preserving arena-rewind worlds); per-worker `after_query`, `after_flush`, and compact 16-byte staged `WORKER_TAG_OP`s (single-entity and chunk-range); canonical `(chunk_index, local_seq)` barrier merge with placeholder handle resolution; safe guards rejecting `*_now`, `yworld_flush`, `yworld_tag_clear`, `yworld_component_register`, `yworld_property_set/reset`, and `yworld_trim` during parallel queries.
+  - [scene_tree.c](../engine/src/scene/scene_tree.c): parallelized `transforms_update` across hierarchy-free dirty chunks and pairwise-disjoint minimal dirty root subtrees (iterative O(1)-stack parent-before-child DFS, descendant `dirty` marks staged per worker only when `render_scene` or `camera` is attached), keeping `scene_sync_update` serialized on the caller thread and preserving the single-threaded fallback.
+  - [test/scene/benchmark.c](../test/scene/benchmark.c), [test/scene/engine_mock.c](../test/scene/engine_mock.c), [build.zig](../build.zig): added 100k-entity 1-thread vs. N-thread scaling benchmarks with bit-exact checksum checks, POSIX thread/time shims and `-DYMEMORY_NO_THREADS` `ymutex` stubs for standalone scene binaries, and `scene_test_nothreads` / `scene_test_debug_nothreads` targets.
+
+**Measured (2026-12-25, Linux x86_64, `zig build scene-benchmark`, 100,000 entities, median of 31 rounds, 1 thread vs. 8 Frame-Compute workers + caller thread):**
+
+| Case | 1 thread | 8 workers | Speedup | Checksum | Steady allocs |
+|---|---:|---:|---:|---|---:|
+| `yworld_query_parallel`: `position += velocity * dt` | **0.041 ms** | **0.037 ms** | **1.09x** | `MATCH` | **0** |
+| `yworld_query_parallel`: without 5% sparse tag | **0.284 ms** | **0.076 ms** | **3.76x** | `MATCH` | **0** |
+| `yworld_query_parallel`: move + sparse tags + `yworld_cmd_*` + flush | **0.180 ms** | **0.076 ms** | **2.36x** | `MATCH` | 1 *(cold-path worker block)* |
+| `scene_tree_update`: no parents, all move (headless) | **1.253 ms** | **0.130 ms** | **9.66x** | `MATCH` | **0** |
+| `scene_tree_update`: groups of 10 on 3 levels, all move (headless) | **4.182 ms** | **0.421 ms** | **9.93x** | `MATCH` | **0** |
+
+*(Strict zero steady-state allocations — including `yworld_cmd_*`, staged sparse tags, and `yworld_flush` — is verified separately under `memory_system_lock(true)` + `yheap_lock` + `ymemory_checkpoint_end` in `yworld_jobs_zero_steady_allocs`. In the benchmark's Case 3, toggling `chunk_index < 16U` only exercises the first ~2 jobs, so one worker touched it for the first time during the measured rounds.)*
+
+**Verification Matrix:**
+
+| Check | Result |
+|---|---|
+| `zig build test-scene` (64-bit, `-DYMEMORY_NO_THREADS`, 32-bit x86 musl × `ReleaseSafe` + `Debug` `YMEMORY_DEBUG=1`) | **52/52 passed on all 6 targets** |
+| ThreadSanitizer (`zig cc -fsanitize=thread -O1 -g -Wall -Wpedantic -Werror -Wno-gnu -Wno-missing-braces`) | **52/52 passed, 0 warnings, 0 data races** |
+| `zig build test` (Debug, `YMEMORY_DEBUG=1`) | **443 passed, 0 failed, 1 skipped** (+ `test-jobs` 9/9, 9/9, 6/6, 6/6) |
+| `zig build test -Doptimize=ReleaseFast` | **443 passed, 0 failed, 1 skipped** |
+| `zig build` (Linux x86_64) | **Exited 0** |
+| `zig build -Dtarget=x86_64-windows` | **Exited 0** |
+| `zig build -Dtarget=wasm32-emscripten` | **Exited 0** |
+| `zig build -Dtarget=aarch64-linux-android` | **Exited 0** |

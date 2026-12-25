@@ -12,6 +12,12 @@
 #define ECS_PAGE_SHIFT 10
 #define ECS_PAGE_ENTITIES (1U << ECS_PAGE_SHIFT)
 #define ECS_PAGE_WORDS (ECS_PAGE_ENTITIES / 64)
+// High bit reserved for deferred placeholder handles emitted inside parallel queries.
+#define ECS_PLACEHOLDER_BIT 0x80000000U
+
+static inline b8 ecs_is_placeholder(ENTITY_HANDLE entity) {
+    return entity.generation != 0 && (entity.index & ECS_PLACEHOLDER_BIT) != 0;
+}
 
 static inline b8 component_set_has(const COMPONENT_SET* set, COMPONENT_ID component) {
     return (set->bits[component / 64] >> (component % 64)) & 1;

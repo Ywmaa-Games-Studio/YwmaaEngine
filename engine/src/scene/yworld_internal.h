@@ -30,3 +30,31 @@ b8 yworld_is_busy(const YWORLD* world);
 ENTITY_HANDLE yworld_callback_entity(const YWORLD* world, b8* out_is_despawning);
 
 ECS_STORAGE* yworld_storage(YWORLD* world);
+
+// ---- Parallel chunk iteration hooks (used by yworld_jobs.c and scene_tree.c) ----
+
+// Slot 0 = launcher thread, 1..16 = Frame-Compute workers, 17..31 = stealing external threads.
+#define YWORLD_MAX_WORKERS 32U
+
+typedef struct YWORLD_WORK_ITEM {
+    u32 archetype;
+    u32 chunk;
+    u32 row;
+    u32 count;
+} YWORLD_WORK_ITEM;
+
+u32 yworld_parallel_depth(const YWORLD* world);
+b8 yworld_component_is_valid(const YWORLD* world, COMPONENT_ID component);
+b8 yworld_component_is_sparse(const YWORLD* world, COMPONENT_ID component);
+b8 yworld_query_terms_parse(const YWORLD* world, const YQUERY_DESC* desc, COMPONENT_SET* out_with, COMPONENT_SET* out_without,
+                            COMPONENT_ID* out_tags_with, u32* out_tags_with_count, COMPONENT_ID* out_tags_without, u32* out_tags_without_count);
+
+YWORLD_WORK_ITEM* yworld_parallel_items_reserve(YWORLD* world, u32 count);
+b8 yworld_parallel_begin(YWORLD* world, u32 chunk_count, void** out_dispatch_token);
+void yworld_parallel_worker_enter(YWORLD* world, void* dispatch_token, u32 job_worker_index, u32* out_slot);
+void yworld_parallel_worker_leave(YWORLD* world, void* dispatch_token, u32 slot);
+void yworld_parallel_chunk_begin(YWORLD* world, u32 worker_slot, u32 chunk_index);
+void yworld_parallel_chunk_end(YWORLD* world, u32 worker_slot, u32 chunk_index);
+void yworld_parallel_tag_stage_entity(YWORLD* world, u32 worker_slot, u32 entity_index, COMPONENT_ID tag, b8 is_set);
+void yworld_parallel_tag_stage_range(YWORLD* world, u32 worker_slot, u32 archetype_index, u32 chunk_in_archetype, u32 row_offset, u32 count, COMPONENT_ID tag, b8 is_set);
+b8 yworld_parallel_end(YWORLD* world, void* dispatch_token, u32 chunk_count);

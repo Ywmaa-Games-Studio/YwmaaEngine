@@ -78,7 +78,7 @@ ENTITY_HANDLE ecs_slot_take(ECS_STORAGE* storage, ECS_SLOT_STATE state) {
         storage->first_free = slot->row;
     } else {
         index = storage->slot_count;
-        if (index == ECS_NONE) return ENTITY_HANDLE_INVALID;
+        if (index >= ECS_PLACEHOLDER_BIT) return ENTITY_HANDLE_INVALID;
         if ((index >> ECS_PAGE_SHIFT) == storage->page_count && !page_add(storage)) return ENTITY_HANDLE_INVALID;
         ++storage->slot_count;
         slot = ecs_slot_at(storage, index);

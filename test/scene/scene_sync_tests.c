@@ -5,8 +5,10 @@
 #include "expect.h"
 #include "test_manager.h"
 
+#include <core/ymemory.h>
 #include <core/yname.h>
 #include <scene/scene_tree.h>
+#include <systems/job_system.h>
 #include <string.h>
 
 static ENTITY_HANDLE spawn_mesh(SCENE_TREE* tree, f32 x, ASSET_ID mesh) {
@@ -220,10 +222,62 @@ static u8 two_trees(void) {
     return true;
 }
 
+static u8 parallel_sync_parity(void) {
+    enum { GROUPS = 100 };
+    u64 calls[2] = {0, 0};
+    f32 sums[2] = {0.0f, 0.0f};
+    for (u32 mode = 0; mode < 2; ++mode) {
+        JOB_SYSTEM_CONFIG cfg = {.frame_worker_count = mode ? 4 : 0, .io_worker_count = 1, .single_threaded = mode == 0};
+        u64 mem_req = 0;
+        expect_to_be_true(job_system_init(&mem_req, 0, &cfg));
+        void* job_state = yallocate_aligned(mem_req, 64, MEMORY_TAG_ENGINE);
+        expect_to_be_true(job_state != 0 && job_system_init(&mem_req, job_state, &cfg));
+
+        MOCK_RENDER_SCENE* scene = mock_render_scene_create(true);
+        SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = scene});
+        ENTITY_HANDLE nodes[GROUPS * 5];
+        for (u32 g = 0; g < GROUPS; ++g) {
+            for (u32 k = 0; k < 5; ++k) {
+                nodes[g * 5 + k] = spawn_mesh(tree, (f32)(k + 1), SCENE_BOX_MESH);
+                if (k) scene_tree_parent_set(tree, nodes[g * 5 + k], nodes[g * 5 + (k == 1 || k == 2 ? 0 : 1)]);
+            }
+        }
+        scene_tree_update(tree);
+        // Move only roots; descendants must still be staged dirty for serialized RENDER_SCENE sync.
+        const u64 before = scene->calls;
+        for (u32 g = 0; g < GROUPS; ++g) {
+            TRANSFORM_COMP* tr = yworld_get(tree->world, nodes[g * 5], tree->transform);
+            tr->position.x += 3.0f;
+            yworld_add(tree->world, nodes[g * 5], tree->dirty, 0);
+        }
+        scene_tree_update(tree);
+        calls[mode] = scene->calls - before;
+        f32 sum = 0.0f;
+        for (u32 i = 0; i < GROUPS * 5; ++i) {
+            const MOCK_INSTANCE* inst = shown(tree, scene, nodes[i]);
+            expect_to_be_true(inst != 0);
+            sum += inst->matrix.data[12];
+        }
+        sums[mode] = sum;
+        expect_should_be(0, calls_of_update(tree, scene));
+        scene_tree_destroy(tree);
+        expect_should_be(0, scene->instance_count);
+        expect_should_be(0, scene->errors);
+        mock_render_scene_destroy(scene);
+        job_system_shutdown(job_state);
+        yfree(job_state);
+    }
+    expect_should_be(GROUPS * 5, calls[0]);
+    expect_should_be(calls[0], calls[1]);
+    expect_float_to_be(sums[0], sums[1]);
+    return true;
+}
+
 void scene_sync_register_tests(void) {
     test_manager_register_test(meshes, "Scene sync: meshes, and no calls for what didn't change");
     test_manager_register_test(meshes_that_fail, "Scene sync: meshes that can't be shown");
     test_manager_register_test(lights, "Scene sync: lights");
     test_manager_register_test(headless, "Scene sync: without a GPU nothing is called");
     test_manager_register_test(two_trees, "Scene sync: two trees in one RENDER_SCENE");
+    test_manager_register_test(parallel_sync_parity, "Scene sync: parallel scene_tree_update matches single-threaded");
 }

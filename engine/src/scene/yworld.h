@@ -22,6 +22,10 @@
 //   yworld_spawn_now, ...                   At once. While a query runs they log an error and change nothing.
 //   yworld_cmd_spawn, ...                   Always wait for yworld_flush.
 // What waits is applied in the order of the calls. Changing the values of components is allowed at any time.
+// For parallel chunk iteration across job_system v2 workers, see scene/yworld_jobs.h (yworld_query_parallel). During a
+// parallel query, sparse-tag writes and structural edits stage per worker and merge deterministically in canonical
+// (chunk_index, local_seq) order at the barrier; placeholder handles returned by yworld_spawn / yworld_cmd_spawn inside
+// a parallel callback are valid for chaining commands in that callback, not after the barrier.
 
 #include "core/yname.h"
 #include "core/yreflect.h"

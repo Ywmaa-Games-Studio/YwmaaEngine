@@ -6,11 +6,60 @@
 
 #include <string.h>
 
+#if defined(YMEMORY_NO_THREADS) || defined(YPLATFORM_NONE)
+#define YWORLD_ATOMIC_U32 u32
+#define YWORLD_TLS static
+#define yworld_atomic_init(p, v) (*(p) = (v))
+#define yworld_atomic_load(p) (*(p))
+#define yworld_atomic_store(p, v) (*(p) = (v))
+#define yworld_atomic_fetch_add(p, v) ((*(p) += (v)) - (v))
+#define yworld_atomic_fetch_sub(p, v) ((*(p) -= (v)) + (v))
+#define yworld_atomic_exchange(p, v) (yworld_st_exchange_u32((p), (v)))
+static inline u32 yworld_st_exchange_u32(u32* p, u32 v) {
+    const u32 old = *p;
+    *p = v;
+    return old;
+}
+static inline void yworld_spin_lock(YWORLD_ATOMIC_U32* lock) { (void)lock; }
+static inline void yworld_spin_unlock(YWORLD_ATOMIC_U32* lock) { (void)lock; }
+#else
+#include <stdatomic.h>
+#define YWORLD_ATOMIC_U32 _Atomic u32
+#define YWORLD_TLS static _Thread_local
+#define yworld_atomic_init(p, v) atomic_init((p), (v))
+#define yworld_atomic_load(p) atomic_load_explicit((p), memory_order_acquire)
+#define yworld_atomic_store(p, v) atomic_store_explicit((p), (v), memory_order_release)
+#define yworld_atomic_fetch_add(p, v) atomic_fetch_add_explicit((p), (v), memory_order_acq_rel)
+#define yworld_atomic_fetch_sub(p, v) atomic_fetch_sub_explicit((p), (v), memory_order_acq_rel)
+#define yworld_atomic_exchange(p, v) atomic_exchange_explicit((p), (v), memory_order_acq_rel)
+static inline void yworld_spin_lock(YWORLD_ATOMIC_U32* lock) {
+    while (atomic_exchange_explicit(lock, 1U, memory_order_acquire) != 0U) {
+#if defined(__x86_64__) || defined(__i386__)
+        __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__) || defined(__arm__)
+        __asm__ volatile("yield" ::: "memory");
+#endif
+    }
+}
+static inline void yworld_spin_unlock(YWORLD_ATOMIC_U32* lock) {
+    atomic_store_explicit(lock, 0U, memory_order_release);
+}
+#endif
+
 #define DEFAULT_CHUNK_SIZE KIBIBYTES(16)
 #define MAX_CHUNK_SIZE KIBIBYTES(256)
 #define COMMAND_BLOCK_SIZE KIBIBYTES(16)
 #define COMMAND_ALIGNMENT 8
 #define MAX_BATCH 32  // Waiting components of one entity that are added at once.
+#define YWORLD_FRAME_WORKER_SLOTS 16U
+#define YWORLD_AUX_SLOT_START (1U + YWORLD_FRAME_WORKER_SLOTS)
+#define YWORLD_PLACEHOLDER_SLOT_SHIFT 26U
+#define YWORLD_PLACEHOLDER_SEQ_MASK ((1U << YWORLD_PLACEHOLDER_SLOT_SHIFT) - 1U)
+#define YWORLD_FIRST_TAG_OP_CAPACITY 256U
+#define YWORLD_FIRST_SPAWN_MAP_CAPACITY 64U
+
+STATIC_ASSERT(YWORLD_MAX_WORKERS <= 32U, "Worker slot must fit in 5 bits of placeholder index.");
+STATIC_ASSERT(MAX_CHUNK_SIZE / sizeof(ENTITY_HANDLE) <= 0xFFFFU, "Chunk row/count must fit in 16 bits.");
 
 typedef enum COMMAND_TYPE {
     COMMAND_SPAWN,
@@ -56,24 +105,101 @@ typedef struct COMPONENT_TYPE {
     u64 properties_size;
 } COMPONENT_TYPE;
 
+typedef struct WORKER_TAG_OP {
+    u32 a;  // is_range == 0: entity_index; is_range == 1: archetype_index
+    u32 b;  // is_range == 1: chunk_in_archetype
+    u32 c;  // is_range == 1: (row_offset << 16) | count
+    u16 tag;
+    u8 is_set;
+    u8 is_range;
+} WORKER_TAG_OP;
+
+typedef struct PARALLEL_SLICE {
+    COMMAND_BLOCK* start_block;
+    u32 start_offset;
+    u32 count;
+} PARALLEL_SLICE;
+
+typedef struct PARALLEL_TAG_SLICE {
+    u32 start;
+    u32 count;
+} PARALLEL_TAG_SLICE;
+
+typedef struct PARALLEL_CHUNK_RECORD {
+    _Alignas(64) u32 worker_slot;
+    PARALLEL_SLICE after_query;
+    PARALLEL_SLICE after_flush;
+    PARALLEL_TAG_SLICE tag_ops;
+} PARALLEL_CHUNK_RECORD;
+
+typedef struct YPARALLEL_TLS {
+    YWORLD* world;
+    void* dispatch_token;
+    u32 worker_slot;
+    u32 chunk_index;
+    b8 active;
+} YPARALLEL_TLS;
+
+typedef struct WORKER_BUFFER {
+    _Alignas(64) COMMAND_BUFFER after_query;
+    COMMAND_BUFFER after_flush;
+    WORKER_TAG_OP* tag_ops;
+    u32 tag_ops_count;
+    u32 tag_ops_capacity;
+    ENTITY_HANDLE* spawn_map;
+    u32 spawn_map_capacity;
+    u32 spawn_seq;
+    YWORLD_ATOMIC_U32 in_use;
+    b8 touched;
+    YPARALLEL_TLS saved_tls;
+} WORKER_BUFFER;
+
+typedef struct YWORLD_DISPATCH_TOKEN {
+    void* prev_launcher_token;
+    u32 chunk_count;
+} YWORLD_DISPATCH_TOKEN;
+
+typedef struct YWORLD_PARALLEL_STATE {
+    YWORLD_ATOMIC_U32 alloc_lock;  // Cold-path guard for worker block/array growth only.
+    YWORLD_WORK_ITEM* items;
+    u32 items_capacity;
+    PARALLEL_CHUNK_RECORD* chunk_records;
+    u32 chunk_record_capacity;
+    YWORLD_DISPATCH_TOKEN active_token;
+    WORKER_BUFFER workers[YWORLD_MAX_WORKERS];
+} YWORLD_PARALLEL_STATE;
+
 struct YWORLD {
     ECS_STORAGE storage;
     COMPONENT_TYPE types[YWORLD_MAX_COMPONENTS + 1];
     u32 type_count;
     COMPONENT_SET sparse_tags;
-    u32 query_depth;     // Running queries.
-    u32 callback_depth;  // In init or drop.
-    ENTITY_HANDLE callback_entity;  // See yworld_callback_entity.
+    YWORLD_ATOMIC_U32 query_depth;     // Running queries (sequential + parallel).
+    YWORLD_ATOMIC_U32 parallel_depth;  // Running parallel queries.
+    u32 callback_depth;                // In init or drop.
+    ENTITY_HANDLE callback_entity;     // See yworld_callback_entity.
     b8 is_despawning;
     b8 is_applying;
     b8 is_closing;
     COMMAND_BUFFER after_query;
     COMMAND_BUFFER after_flush;
     u64 skipped_command_count;
+    YWORLD_PARALLEL_STATE* parallel;   // Allocated lazily on first parallel query.
 };
 
+YWORLD_TLS YPARALLEL_TLS tls_parallel = {0};
+YWORLD_TLS void* tls_launcher_token = 0;
+
+static b8 is_parallel_active_on_this_thread(const YWORLD* world) {
+    return tls_parallel.active && tls_parallel.world == world;
+}
+
+static WORKER_BUFFER* active_worker_buffer(const YWORLD* world) {
+    return &world->parallel->workers[tls_parallel.worker_slot];
+}
+
 static b8 is_busy(const YWORLD* world) {
-    return world->query_depth || world->callback_depth;
+    return yworld_atomic_load(&world->query_depth) != 0U || world->callback_depth != 0U;
 }
 
 static b8 component_check(const YWORLD* world, COMPONENT_ID component) {
@@ -84,6 +210,21 @@ static b8 component_check(const YWORLD* world, COMPONENT_ID component) {
 
 static b8 is_sparse(const YWORLD* world, COMPONENT_ID component) {
     return component_set_has(&world->sparse_tags, component);
+}
+
+static ENTITY_HANDLE placeholder_make(u32 worker_slot, u32 spawn_id, b8 waits_for_flush) {
+    return (ENTITY_HANDLE){
+        .index = ECS_PLACEHOLDER_BIT | (worker_slot << YWORLD_PLACEHOLDER_SLOT_SHIFT) | (spawn_id & YWORLD_PLACEHOLDER_SEQ_MASK),
+        .generation = waits_for_flush ? 2U : 1U,
+    };
+}
+
+static u32 placeholder_slot(ENTITY_HANDLE entity) {
+    return (entity.index & ~ECS_PLACEHOLDER_BIT) >> YWORLD_PLACEHOLDER_SLOT_SHIFT;
+}
+
+static u32 placeholder_seq(ENTITY_HANDLE entity) {
+    return entity.index & YWORLD_PLACEHOLDER_SEQ_MASK;
 }
 
 // With the entity whose component it is, or ENTITY_HANDLE_INVALID.
@@ -115,7 +256,7 @@ static u8* block_data(COMMAND_BLOCK* block) {
 }
 
 // With room for a value, unless its size is 0.
-static COMMAND* command_add(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE type, ENTITY_HANDLE entity, COMPONENT_ID component, u32 value_size, u32 value_alignment) {
+static COMMAND* command_add(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE type, ENTITY_HANDLE entity, COMPONENT_ID component, u32 value_size, u32 value_alignment, b8 locked_alloc) {
     // Blocks and the longest alignment are the same, so offsets are as aligned as addresses.
     const u64 needed = sizeof(COMMAND) + (value_size ? value_size + (u64)value_alignment + COMMAND_ALIGNMENT : 0);
 
@@ -123,7 +264,9 @@ static COMMAND* command_add(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE 
     while (block && block->size - block->used < needed && block->next) block = block->next;
     if (!block || block->size - block->used < needed) {
         const u64 size = get_aligned(needed > COMMAND_BLOCK_SIZE ? needed : COMMAND_BLOCK_SIZE, YWORLD_MAX_COMPONENT_ALIGNMENT);
+        if (locked_alloc) yworld_spin_lock(&world->parallel->alloc_lock);
         COMMAND_BLOCK* added = ecs_allocate(&world->storage.memory, sizeof(COMMAND_BLOCK) + size, _Alignof(COMMAND_BLOCK));
+        if (locked_alloc) yworld_spin_unlock(&world->parallel->alloc_lock);
         if (!added) {
             PRINT_ERROR("No memory for a change that has to wait.");
             return 0;
@@ -159,13 +302,17 @@ static void* command_value(COMMAND* command) {
     return command->value_offset ? (u8*)command + command->value_offset : 0;
 }
 
-static COMMAND* command_push(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE type, ENTITY_HANDLE entity, COMPONENT_ID component, const void* value) {
+static COMMAND* command_push_ex(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE type, ENTITY_HANDLE entity, COMPONENT_ID component, const void* value, b8 locked_alloc) {
     if (world->is_closing) return 0;
     const COMPONENT_DESC* desc = &world->types[component].desc;
     const u32 size = !value ? 0 : (type == COMMAND_CALL ? sizeof(YWORLD_CALL) : desc->size);
-    COMMAND* command = command_add(world, buffer, type, entity, component, size, type == COMMAND_CALL ? _Alignof(YWORLD_CALL) : desc->alignment);
+    COMMAND* command = command_add(world, buffer, type, entity, component, size, type == COMMAND_CALL ? _Alignof(YWORLD_CALL) : desc->alignment, locked_alloc);
     if (command && size) memcpy(command_value(command), value, size);
     return command;
+}
+
+static COMMAND* command_push(YWORLD* world, COMMAND_BUFFER* buffer, COMMAND_TYPE type, ENTITY_HANDLE entity, COMPONENT_ID component, const void* value) {
+    return command_push_ex(world, buffer, type, entity, component, value, false);
 }
 
 // Where the cursor is, also if commands were added since. 0 at the end.
@@ -230,7 +377,7 @@ static b8 commands_convert(YWORLD* world, const COMMAND_BUFFER* buffer, COMPONEN
             if (!command_push(world, out, command->type, command->entity, command->component, command_value(command))) return false;
             continue;
         }
-        COMMAND* converted = command_add(world, out, command->type, command->entity, component, conversion->new_properties->size, conversion->new_properties->alignment);
+        COMMAND* converted = command_add(world, out, command->type, command->entity, component, conversion->new_properties->size, conversion->new_properties->alignment, false);
         if (!converted) return false;
         component_convert(conversion, command_value(command), command_value(converted));
     }
@@ -384,7 +531,7 @@ static void settle(YWORLD* world) {
 
 b8 yworld_flush(YWORLD* world) {
     if (is_busy(world) || world->is_applying) {
-        PRINT_ERROR("yworld_flush was called %s.", world->query_depth ? "while a query runs. Is a yquery_end missing after a break?" : "in a component's init or drop");
+        PRINT_ERROR("yworld_flush was called %s.", yworld_atomic_load(&world->query_depth) ? "while a query runs. Is a yquery_end missing after a break?" : "in a component's init or drop");
         return false;
     }
     commands_apply(world, &world->after_flush);
@@ -412,22 +559,41 @@ static CHANGE_ROUTE change_route(const YWORLD* world, CHANGE_FORM form) {
     if (!is_busy(world)) return ROUTE_NOW;
     if (form == CHANGE_USUAL) return ROUTE_AFTER_QUERY;
     PRINT_ERROR("Entities and components can't change at once %s. Use the function without _now.",
-                world->query_depth ? "while a query runs" : "in a component's init or drop");
+                yworld_atomic_load(&world->query_depth) ? "while a query runs" : "in a component's init or drop");
     return ROUTE_NONE;
 }
 
 // ROUTE_NONE if the entity is gone. A change to one that isn't alive yet goes to where its spawn is, so it comes after it.
 static CHANGE_ROUTE entity_route(const YWORLD* world, ENTITY_HANDLE entity, CHANGE_FORM form, b8 never_waits) {
+    if (ecs_is_placeholder(entity)) {
+        if (!is_parallel_active_on_this_thread(world)) return ROUTE_NONE;
+        if (placeholder_slot(entity) != tls_parallel.worker_slot) return ROUTE_NONE;
+        if (placeholder_seq(entity) >= active_worker_buffer(world)->spawn_seq) return ROUTE_NONE;
+        if (form == CHANGE_NOW) return ROUTE_NONE;
+        return entity.generation == 2U ? ROUTE_AFTER_FLUSH : ROUTE_AFTER_QUERY;
+    }
     const ECS_SLOT* slot = ecs_slot(&world->storage, entity);
     if (!slot) return ROUTE_NONE;
     if (slot->state != ECS_SLOT_ALIVE) {
         if (form == CHANGE_NOW) return ROUTE_NONE;
         return slot->state == ECS_SLOT_WAITS_FOR_QUERY ? ROUTE_AFTER_QUERY : ROUTE_AFTER_FLUSH;
     }
+    if (is_parallel_active_on_this_thread(world)) {
+        if (form == CHANGE_WAITS) return ROUTE_AFTER_FLUSH;
+        if (form == CHANGE_NOW) {
+            PRINT_ERROR("Entities and components can't change at once while a parallel query runs. Use the function without _now.");
+            return ROUTE_NONE;
+        }
+        return ROUTE_AFTER_QUERY;
+    }
     return never_waits && form != CHANGE_WAITS ? ROUTE_NOW : change_route(world, form);
 }
 
 static COMMAND_BUFFER* route_buffer(YWORLD* world, CHANGE_ROUTE route) {
+    if (is_parallel_active_on_this_thread(world)) {
+        WORKER_BUFFER* worker = active_worker_buffer(world);
+        return route == ROUTE_AFTER_QUERY ? &worker->after_query : &worker->after_flush;
+    }
     return route == ROUTE_AFTER_QUERY ? &world->after_query : &world->after_flush;
 }
 
@@ -437,8 +603,21 @@ static ENTITY_HANDLE spawn(YWORLD* world, const COMPONENT_VALUE* values, u32 val
     }
     const CHANGE_ROUTE route = change_route(world, form);
     if (route == ROUTE_NONE || world->is_closing) return ENTITY_HANDLE_INVALID;
-    const ENTITY_HANDLE entity = ecs_slot_take(&world->storage, route == ROUTE_AFTER_FLUSH ? ECS_SLOT_WAITS_FOR_FLUSH : ECS_SLOT_WAITS_FOR_QUERY);
-    if (!entity.generation) return entity;
+
+    const b8 parallel = is_parallel_active_on_this_thread(world);
+    ENTITY_HANDLE entity;
+    WORKER_BUFFER* worker = 0;
+    if (parallel) {
+        worker = active_worker_buffer(world);
+        if (worker->spawn_seq > YWORLD_PLACEHOLDER_SEQ_MASK) {
+            PRINT_ERROR("Too many spawns in one parallel query for a single worker.");
+            return ENTITY_HANDLE_INVALID;
+        }
+        entity = placeholder_make(tls_parallel.worker_slot, worker->spawn_seq++, route == ROUTE_AFTER_FLUSH);
+    } else {
+        entity = ecs_slot_take(&world->storage, route == ROUTE_AFTER_FLUSH ? ECS_SLOT_WAITS_FOR_FLUSH : ECS_SLOT_WAITS_FOR_QUERY);
+        if (!entity.generation) return entity;
+    }
 
     if (route == ROUTE_NOW) {
         if (!values_add(world, entity, values, value_count)) {
@@ -453,9 +632,9 @@ static ENTITY_HANDLE spawn(YWORLD* world, const COMPONENT_VALUE* values, u32 val
     COMMAND_BLOCK* old_block = buffer->current;
     const u32 old_used = old_block ? old_block->used : 0;
     const u32 old_count = buffer->count;
-    b8 is_pushed = command_push(world, buffer, COMMAND_SPAWN, entity, COMPONENT_ID_INVALID, 0) != 0;
+    b8 is_pushed = command_push_ex(world, buffer, COMMAND_SPAWN, entity, COMPONENT_ID_INVALID, 0, parallel) != 0;
     for (u32 i = 0; i < value_count && is_pushed; ++i) {
-        is_pushed = command_push(world, buffer, COMMAND_ADD, entity, values[i].component, values[i].value) != 0;
+        is_pushed = command_push_ex(world, buffer, COMMAND_ADD, entity, values[i].component, values[i].value, parallel) != 0;
     }
     if (is_pushed) return entity;
     // All or nothing.
@@ -463,14 +642,19 @@ static ENTITY_HANDLE spawn(YWORLD* world, const COMPONENT_VALUE* values, u32 val
     if (old_block) old_block->used = old_used;
     buffer->current = old_block ? old_block : buffer->first;
     buffer->count = old_count;
-    ecs_slot_free(&world->storage, entity.index);
+    if (parallel) {
+        --worker->spawn_seq;
+    } else {
+        ecs_slot_free(&world->storage, entity.index);
+    }
     return ENTITY_HANDLE_INVALID;
 }
 
 static b8 despawn(YWORLD* world, ENTITY_HANDLE entity, CHANGE_FORM form) {
     const CHANGE_ROUTE route = entity_route(world, entity, form, false);
     if (route == ROUTE_NONE) return false;
-    if (route != ROUTE_NOW) return command_push(world, route_buffer(world, route), COMMAND_DESPAWN, entity, COMPONENT_ID_INVALID, 0) != 0;
+    const b8 parallel = is_parallel_active_on_this_thread(world);
+    if (route != ROUTE_NOW) return command_push_ex(world, route_buffer(world, route), COMMAND_DESPAWN, entity, COMPONENT_ID_INVALID, 0, parallel) != 0;
     entity_remove(world, entity);
     settle(world);
     return true;
@@ -478,9 +662,21 @@ static b8 despawn(YWORLD* world, ENTITY_HANDLE entity, CHANGE_FORM form) {
 
 static b8 add(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, const void* value, CHANGE_FORM form) {
     if (!component_check(world, component)) return false;
-    const CHANGE_ROUTE route = entity_route(world, entity, form, is_sparse(world, component));
+    const b8 sparse = is_sparse(world, component);
+    const b8 parallel = is_parallel_active_on_this_thread(world);
+    if (parallel && sparse && form == CHANGE_USUAL && !ecs_is_placeholder(entity)) {
+        const ECS_SLOT* slot = ecs_slot(&world->storage, entity);
+        if (!slot || slot->state != ECS_SLOT_ALIVE) {
+            if (!slot) return false;
+            COMMAND_BUFFER* buffer = route_buffer(world, slot->state == ECS_SLOT_WAITS_FOR_QUERY ? ROUTE_AFTER_QUERY : ROUTE_AFTER_FLUSH);
+            return command_push_ex(world, buffer, COMMAND_ADD, entity, component, value, true) != 0;
+        }
+        yworld_parallel_tag_stage_entity(world, tls_parallel.worker_slot, entity.index, component, true);
+        return true;
+    }
+    const CHANGE_ROUTE route = entity_route(world, entity, form, sparse);
     if (route == ROUTE_NONE) return false;
-    if (route != ROUTE_NOW) return command_push(world, route_buffer(world, route), COMMAND_ADD, entity, component, value) != 0;
+    if (route != ROUTE_NOW) return command_push_ex(world, route_buffer(world, route), COMMAND_ADD, entity, component, value, parallel) != 0;
     if (!values_add(world, entity, &(COMPONENT_VALUE){component, value}, 1)) return false;
     settle(world);
     return true;
@@ -488,9 +684,21 @@ static b8 add(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, const
 
 static b8 remove_component(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, CHANGE_FORM form) {
     if (!component_check(world, component)) return false;
-    const CHANGE_ROUTE route = entity_route(world, entity, form, is_sparse(world, component));
+    const b8 sparse = is_sparse(world, component);
+    const b8 parallel = is_parallel_active_on_this_thread(world);
+    if (parallel && sparse && form == CHANGE_USUAL && !ecs_is_placeholder(entity)) {
+        const ECS_SLOT* slot = ecs_slot(&world->storage, entity);
+        if (!slot || slot->state != ECS_SLOT_ALIVE) {
+            if (!slot) return false;
+            COMMAND_BUFFER* buffer = route_buffer(world, slot->state == ECS_SLOT_WAITS_FOR_QUERY ? ROUTE_AFTER_QUERY : ROUTE_AFTER_FLUSH);
+            return command_push_ex(world, buffer, COMMAND_REMOVE, entity, component, 0, true) != 0;
+        }
+        yworld_parallel_tag_stage_entity(world, tls_parallel.worker_slot, entity.index, component, false);
+        return true;
+    }
+    const CHANGE_ROUTE route = entity_route(world, entity, form, sparse);
     if (route == ROUTE_NONE) return false;
-    if (route != ROUTE_NOW) return command_push(world, route_buffer(world, route), COMMAND_REMOVE, entity, component, 0) != 0;
+    if (route != ROUTE_NOW) return command_push_ex(world, route_buffer(world, route), COMMAND_REMOVE, entity, component, 0, parallel) != 0;
     if (!component_remove(world, entity, component)) return false;
     settle(world);
     return true;
@@ -534,18 +742,29 @@ b8 yworld_cmd_remove(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component
 }
 
 b8 yworld_call(YWORLD* world, const YWORLD_CALL* call, b8 waits_for_flush) {
+    const b8 parallel = is_parallel_active_on_this_thread(world);
     b8 waits = is_busy(world);
     for (u32 i = 0; i < YWORLD_CALL_ENTITIES; ++i) {
-        if (!entity_handle_is_valid(call->entities[i])) continue;
-        const ECS_SLOT* slot = ecs_slot(&world->storage, call->entities[i]);
+        const ENTITY_HANDLE entity = call->entities[i];
+        if (!entity_handle_is_valid(entity)) continue;
+        if (ecs_is_placeholder(entity)) {
+            if (!parallel || placeholder_slot(entity) != tls_parallel.worker_slot ||
+                placeholder_seq(entity) >= active_worker_buffer(world)->spawn_seq) {
+                return false;
+            }
+            if (entity.generation == 2U) waits_for_flush = true;
+            waits = true;
+            continue;
+        }
+        const ECS_SLOT* slot = ecs_slot(&world->storage, entity);
         if (!slot) return false;
         // After all of them are alive.
         if (slot->state == ECS_SLOT_WAITS_FOR_FLUSH) waits_for_flush = true;
         if (slot->state == ECS_SLOT_WAITS_FOR_QUERY) waits = true;
     }
     if (waits || waits_for_flush) {
-        COMMAND_BUFFER* buffer = waits_for_flush ? &world->after_flush : &world->after_query;
-        return command_push(world, buffer, COMMAND_CALL, call->entities[0], COMPONENT_ID_INVALID, call) != 0;
+        COMMAND_BUFFER* buffer = route_buffer(world, waits_for_flush ? ROUTE_AFTER_FLUSH : ROUTE_AFTER_QUERY);
+        return command_push_ex(world, buffer, COMMAND_CALL, call->entities[0], COMPONENT_ID_INVALID, call, parallel) != 0;
     }
     if (!call->run(call)) return false;
     settle(world);
@@ -566,6 +785,10 @@ ECS_STORAGE* yworld_storage(YWORLD* world) {
 }
 
 void yworld_tag_clear(YWORLD* world, COMPONENT_ID tag) {
+    if (yworld_atomic_load(&world->parallel_depth) != 0U) {
+        PRINT_ERROR("yworld_tag_clear can't be called while a parallel query runs.");
+        return;
+    }
     if (!component_check(world, tag)) return;
     if (!is_sparse(world, tag)) {
         PRINT_ERROR("yworld_tag_clear: '%s' isn't a sparse tag.", world->types[tag].desc.name);
@@ -602,6 +825,10 @@ void* yworld_get(const YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID compone
 
 // The default without a value.
 static b8 property_write(YWORLD* world, ENTITY_HANDLE entity, COMPONENT_ID component, yname name, const void* value) {
+    if (yworld_atomic_load(&world->parallel_depth) != 0U) {
+        PRINT_ERROR("yworld_property_set/reset can't be called while a parallel query runs.");
+        return false;
+    }
     void* place = yworld_get(world, entity, component);
     if (!place) return false;
     const COMPONENT_DESC* desc = &world->types[component].desc;
@@ -651,7 +878,7 @@ YQUERY yquery_begin(YWORLD* world, const YQUERY_DESC* desc) {
         return query;  // It finds nothing.
     }
     query.is_running = true;
-    ++world->query_depth;
+    yworld_atomic_fetch_add(&world->query_depth, 1U);
     return query;
 }
 
@@ -660,8 +887,7 @@ void yquery_end(YQUERY* query) {
     query->entities = 0;
     if (!query->is_running) return;
     query->is_running = false;
-    --query->world->query_depth;
-    settle(query->world);
+    if (yworld_atomic_fetch_sub(&query->world->query_depth, 1U) == 1U) settle(query->world);
 }
 
 static b8 query_matches(const YQUERY* query, const ECS_ARCHETYPE* archetype) {
@@ -782,6 +1008,10 @@ void yquery_tag_add(YQUERY* query, COMPONENT_ID tag) {
         PRINT_ERROR("yquery_tag_add: '%s' isn't a sparse tag.", query->world->types[tag].desc.name);
         return;
     }
+    if (is_parallel_active_on_this_thread(query->world)) {
+        yworld_parallel_tag_stage_range(query->world, tls_parallel.worker_slot, query->archetype, query->chunk, query->row, query->count, tag, true);
+        return;
+    }
     u64* bits = query->world->storage.tags[tag].bits;
     for (u32 i = 0; i < query->count; ++i) bits[query->entities[i].index / 64] |= 1ULL << (query->entities[i].index % 64);
 }
@@ -896,6 +1126,10 @@ static b8 type_change(YWORLD* world, COMPONENT_ID id, const COMPONENT_DESC* desc
 }
 
 COMPONENT_ID yworld_component_register(YWORLD* world, const COMPONENT_DESC* desc) {
+    if (yworld_atomic_load(&world->parallel_depth) != 0U) {
+        PRINT_ERROR("yworld_component_register can't be called while a parallel query runs.");
+        return COMPONENT_ID_INVALID;
+    }
     if (!desc_check(desc)) return COMPONENT_ID_INVALID;
     COMPONENT_ID id = type_find(world, yname_hash(desc->name));
     if (id != COMPONENT_ID_INVALID && strcmp(world->types[id].desc.name, desc->name) != 0) {
@@ -952,6 +1186,381 @@ u32 yworld_component_count(const YWORLD* world) {
     return world->type_count;
 }
 
+// ---- Parallel state, staging & canonical merge ----
+
+u32 yworld_parallel_depth(const YWORLD* world) {
+    return world ? yworld_atomic_load(&world->parallel_depth) : 0U;
+}
+
+b8 yworld_component_is_valid(const YWORLD* world, COMPONENT_ID component) {
+    return component_check(world, component);
+}
+
+b8 yworld_component_is_sparse(const YWORLD* world, COMPONENT_ID component) {
+    return is_sparse(world, component);
+}
+
+b8 yworld_query_terms_parse(const YWORLD* world, const YQUERY_DESC* desc, COMPONENT_SET* out_with, COMPONENT_SET* out_without,
+                            COMPONENT_ID* out_tags_with, u32* out_tags_with_count, COMPONENT_ID* out_tags_without, u32* out_tags_without_count) {
+    *out_with = (COMPONENT_SET){0};
+    *out_without = (COMPONENT_SET){0};
+    *out_tags_with_count = 0;
+    *out_tags_without_count = 0;
+    if (!desc) return true;
+    return query_terms(world, desc->with, out_with, out_tags_with, out_tags_with_count) &&
+           query_terms(world, desc->without, out_without, out_tags_without, out_tags_without_count);
+}
+
+static b8 parallel_state_ensure(YWORLD* world) {
+    if (world->parallel) return true;
+    YWORLD_PARALLEL_STATE* state = ecs_allocate(&world->storage.memory, sizeof(*state), _Alignof(YWORLD_PARALLEL_STATE));
+    if (!state) {
+        PRINT_ERROR("No memory for YWORLD parallel state.");
+        return false;
+    }
+    memset(state, 0, sizeof(*state));
+    yworld_atomic_init(&state->alloc_lock, 0U);
+    for (u32 i = 0; i < YWORLD_MAX_WORKERS; ++i) {
+        yworld_atomic_init(&state->workers[i].in_use, 0U);
+    }
+    world->parallel = state;
+    return true;
+}
+
+static void parallel_state_destroy(YWORLD* world) {
+    YWORLD_PARALLEL_STATE* state = world->parallel;
+    if (!state) return;
+    for (u32 i = 0; i < YWORLD_MAX_WORKERS; ++i) {
+        WORKER_BUFFER* worker = &state->workers[i];
+        commands_free(world, &worker->after_query);
+        commands_free(world, &worker->after_flush);
+        ecs_free(&world->storage.memory, worker->tag_ops, (u64)worker->tag_ops_capacity * sizeof(WORKER_TAG_OP));
+        ecs_free(&world->storage.memory, worker->spawn_map, (u64)worker->spawn_map_capacity * sizeof(ENTITY_HANDLE));
+    }
+    ecs_free(&world->storage.memory, state->chunk_records, (u64)state->chunk_record_capacity * sizeof(PARALLEL_CHUNK_RECORD));
+    ecs_free(&world->storage.memory, state->items, (u64)state->items_capacity * sizeof(YWORLD_WORK_ITEM));
+    ecs_free(&world->storage.memory, state, sizeof(*state));
+    world->parallel = 0;
+}
+
+YWORLD_WORK_ITEM* yworld_parallel_items_reserve(YWORLD* world, u32 count) {
+    if (!parallel_state_ensure(world)) return 0;
+    YWORLD_PARALLEL_STATE* state = world->parallel;
+    if (count > state->items_capacity) {
+        u32 capacity = state->items_capacity ? state->items_capacity : 64U;
+        while (capacity < count) capacity *= 2U;
+        YWORLD_WORK_ITEM* grown = ecs_reallocate(&world->storage.memory, state->items,
+                                                 (u64)state->items_capacity * sizeof(YWORLD_WORK_ITEM),
+                                                 (u64)capacity * sizeof(YWORLD_WORK_ITEM), _Alignof(YWORLD_WORK_ITEM));
+        if (!grown) {
+            PRINT_ERROR("No memory for YWORLD parallel work items.");
+            return 0;
+        }
+        state->items = grown;
+        state->items_capacity = capacity;
+    }
+    return state->items;
+}
+
+b8 yworld_parallel_begin(YWORLD* world, u32 chunk_count, void** out_dispatch_token) {
+    if (world->is_closing || world->is_applying || world->callback_depth) {
+        PRINT_ERROR("yworld_query_parallel was called in a component's init or drop, or while flushing.");
+        return false;
+    }
+    if (!parallel_state_ensure(world)) return false;
+    YWORLD_PARALLEL_STATE* state = world->parallel;
+    if (chunk_count > state->chunk_record_capacity) {
+        u32 capacity = state->chunk_record_capacity ? state->chunk_record_capacity : 64U;
+        while (capacity < chunk_count) capacity *= 2U;
+        PARALLEL_CHUNK_RECORD* grown = ecs_reallocate(&world->storage.memory, state->chunk_records,
+                                                      (u64)state->chunk_record_capacity * sizeof(PARALLEL_CHUNK_RECORD),
+                                                      (u64)capacity * sizeof(PARALLEL_CHUNK_RECORD), _Alignof(PARALLEL_CHUNK_RECORD));
+        if (!grown) {
+            PRINT_ERROR("No memory for YWORLD parallel chunk records.");
+            return false;
+        }
+        state->chunk_records = grown;
+        state->chunk_record_capacity = capacity;
+    }
+    if (chunk_count) memset(state->chunk_records, 0, (u64)chunk_count * sizeof(PARALLEL_CHUNK_RECORD));
+
+    state->active_token.prev_launcher_token = tls_launcher_token;
+    state->active_token.chunk_count = chunk_count;
+    tls_launcher_token = &state->active_token;
+    *out_dispatch_token = &state->active_token;
+
+    yworld_atomic_fetch_add(&world->query_depth, 1U);
+    yworld_atomic_fetch_add(&world->parallel_depth, 1U);
+    return true;
+}
+
+void yworld_parallel_worker_enter(YWORLD* world, void* dispatch_token, u32 job_worker_index, u32* out_slot) {
+    YWORLD_PARALLEL_STATE* state = world->parallel;
+    u32 slot;
+    if (job_worker_index > 0U && job_worker_index <= YWORLD_FRAME_WORKER_SLOTS) {
+        slot = job_worker_index;
+    } else if (dispatch_token == tls_launcher_token) {
+        slot = 0U;
+    } else {
+        // Stealing external thread: atomically claim an auxiliary slot in [17, YWORLD_MAX_WORKERS).
+        slot = YWORLD_AUX_SLOT_START;
+        for (;;) {
+            if (yworld_atomic_exchange(&state->workers[slot].in_use, 1U) == 0U) break;
+            ++slot;
+            if (slot >= YWORLD_MAX_WORKERS) {
+                slot = YWORLD_AUX_SLOT_START;
+#if !defined(YMEMORY_NO_THREADS) && !defined(YPLATFORM_NONE)
+#if defined(__x86_64__) || defined(__i386__)
+                __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__) || defined(__arm__)
+                __asm__ volatile("yield" ::: "memory");
+#endif
+#endif
+            }
+        }
+    }
+    WORKER_BUFFER* worker = &state->workers[slot];
+    worker->touched = true;
+    worker->saved_tls = tls_parallel;
+    tls_parallel = (YPARALLEL_TLS){.world = world, .dispatch_token = dispatch_token, .worker_slot = slot, .chunk_index = 0U, .active = true};
+    *out_slot = slot;
+}
+
+void yworld_parallel_worker_leave(YWORLD* world, void* dispatch_token, u32 slot) {
+    (void)dispatch_token;
+    WORKER_BUFFER* worker = &world->parallel->workers[slot];
+    tls_parallel = worker->saved_tls;
+    worker->saved_tls = (YPARALLEL_TLS){0};
+    if (slot >= YWORLD_AUX_SLOT_START) {
+        yworld_atomic_store(&worker->in_use, 0U);
+    }
+}
+
+void yworld_parallel_chunk_begin(YWORLD* world, u32 worker_slot, u32 chunk_index) {
+    WORKER_BUFFER* worker = &world->parallel->workers[worker_slot];
+    PARALLEL_CHUNK_RECORD* record = &world->parallel->chunk_records[chunk_index];
+    record->worker_slot = worker_slot;
+    record->after_query.start_block = worker->after_query.current;
+    record->after_query.start_offset = worker->after_query.current ? worker->after_query.current->used : 0U;
+    record->after_query.count = worker->after_query.count;
+    record->after_flush.start_block = worker->after_flush.current;
+    record->after_flush.start_offset = worker->after_flush.current ? worker->after_flush.current->used : 0U;
+    record->after_flush.count = worker->after_flush.count;
+    record->tag_ops.start = worker->tag_ops_count;
+    record->tag_ops.count = 0U;
+    tls_parallel.chunk_index = chunk_index;
+}
+
+static void slice_finalize(const COMMAND_BUFFER* buffer, PARALLEL_SLICE* slice) {
+    const u32 added = buffer->count - slice->count;
+    slice->count = added;
+    if (!added) {
+        slice->start_block = 0;
+        slice->start_offset = 0;
+        return;
+    }
+    if (!slice->start_block) {
+        slice->start_block = buffer->first;
+        slice->start_offset = 0U;
+    }
+}
+
+void yworld_parallel_chunk_end(YWORLD* world, u32 worker_slot, u32 chunk_index) {
+    WORKER_BUFFER* worker = &world->parallel->workers[worker_slot];
+    PARALLEL_CHUNK_RECORD* record = &world->parallel->chunk_records[chunk_index];
+    slice_finalize(&worker->after_query, &record->after_query);
+    slice_finalize(&worker->after_flush, &record->after_flush);
+    record->tag_ops.count = worker->tag_ops_count - record->tag_ops.start;
+}
+
+static b8 worker_tag_op_push(YWORLD* world, u32 worker_slot, WORKER_TAG_OP op) {
+    WORKER_BUFFER* worker = &world->parallel->workers[worker_slot];
+    if (worker->tag_ops_count == worker->tag_ops_capacity) {
+        const u32 new_cap = worker->tag_ops_capacity ? worker->tag_ops_capacity * 2U : YWORLD_FIRST_TAG_OP_CAPACITY;
+        yworld_spin_lock(&world->parallel->alloc_lock);
+        WORKER_TAG_OP* grown = ecs_reallocate(&world->storage.memory, worker->tag_ops,
+                                              (u64)worker->tag_ops_capacity * sizeof(WORKER_TAG_OP),
+                                              (u64)new_cap * sizeof(WORKER_TAG_OP), _Alignof(WORKER_TAG_OP));
+        yworld_spin_unlock(&world->parallel->alloc_lock);
+        if (!grown) {
+            PRINT_ERROR("No memory to stage a sparse tag change during a parallel query.");
+            return false;
+        }
+        worker->tag_ops = grown;
+        worker->tag_ops_capacity = new_cap;
+    }
+    worker->tag_ops[worker->tag_ops_count++] = op;
+    return true;
+}
+
+void yworld_parallel_tag_stage_entity(YWORLD* world, u32 worker_slot, u32 entity_index, COMPONENT_ID tag, b8 is_set) {
+    worker_tag_op_push(world, worker_slot, (WORKER_TAG_OP){.a = entity_index, .tag = (u16)tag, .is_set = (u8)(is_set != 0), .is_range = 0U});
+}
+
+void yworld_parallel_tag_stage_range(YWORLD* world, u32 worker_slot, u32 archetype_index, u32 chunk_in_archetype, u32 row_offset, u32 count, COMPONENT_ID tag, b8 is_set) {
+    if (!count) return;
+    worker_tag_op_push(world, worker_slot, (WORKER_TAG_OP){
+        .a = archetype_index,
+        .b = chunk_in_archetype,
+        .c = (row_offset << 16) | (count & 0xFFFFU),
+        .tag = (u16)tag,
+        .is_set = (u8)(is_set != 0),
+        .is_range = 1U,
+    });
+}
+
+static COMMAND* slice_peek(COMMAND_CURSOR* cursor) {
+    if (!cursor->block) return 0;
+    while (cursor->offset == cursor->block->used) {
+        cursor->block = cursor->block->next;
+        cursor->offset = 0;
+        if (!cursor->block) return 0;
+    }
+    return (COMMAND*)(block_data(cursor->block) + cursor->offset);
+}
+
+static ENTITY_HANDLE placeholder_resolve(const YWORLD_PARALLEL_STATE* state, ENTITY_HANDLE entity) {
+    if (!ecs_is_placeholder(entity)) return entity;
+    const u32 slot = placeholder_slot(entity);
+    const u32 seq = placeholder_seq(entity);
+    const WORKER_BUFFER* worker = &state->workers[slot];
+    return seq < worker->spawn_seq ? worker->spawn_map[seq] : ENTITY_HANDLE_INVALID;
+}
+
+static b8 parallel_merge_buffer(YWORLD* world, u32 chunk_count, b8 is_flush) {
+    YWORLD_PARALLEL_STATE* state = world->parallel;
+    COMMAND_BUFFER* dest = is_flush ? &world->after_flush : &world->after_query;
+    const ECS_SLOT_STATE slot_state = is_flush ? ECS_SLOT_WAITS_FOR_FLUSH : ECS_SLOT_WAITS_FOR_QUERY;
+    b8 ok = true;
+
+    for (u32 c = 0; c < chunk_count; ++c) {
+        const PARALLEL_CHUNK_RECORD* record = &state->chunk_records[c];
+        const PARALLEL_SLICE* slice = is_flush ? &record->after_flush : &record->after_query;
+        if (!slice->count) continue;
+        WORKER_BUFFER* worker = &state->workers[record->worker_slot];
+        COMMAND_CURSOR cursor = {.block = slice->start_block, .offset = slice->start_offset};
+
+        for (u32 k = 0; k < slice->count; ++k) {
+            COMMAND* cmd = slice_peek(&cursor);
+            if (!cmd) break;
+            cursor.offset += cmd->size;
+
+            ENTITY_HANDLE entity = cmd->entity;
+            if (cmd->type == COMMAND_SPAWN) {
+                const u32 seq = placeholder_seq(entity);
+                ENTITY_HANDLE real = ecs_slot_take(&world->storage, slot_state);
+                if (seq < worker->spawn_map_capacity) worker->spawn_map[seq] = real;
+                if (!entity_handle_is_valid(real)) {
+                    ok = false;
+                    continue;
+                }
+                entity = real;
+            } else if (cmd->type != COMMAND_CALL) {
+                entity = placeholder_resolve(state, entity);
+                if (!entity_handle_is_valid(entity)) {
+                    if (cmd->value_offset) component_drop(world, ENTITY_HANDLE_INVALID, cmd->component, command_value(cmd), 1);
+                    ++world->skipped_command_count;
+                    continue;
+                }
+            }
+
+            if (cmd->type == COMMAND_CALL) {
+                YWORLD_CALL resolved = *(const YWORLD_CALL*)command_value(cmd);
+                for (u32 i = 0; i < YWORLD_CALL_ENTITIES; ++i) {
+                    if (ecs_is_placeholder(resolved.entities[i])) {
+                        resolved.entities[i] = placeholder_resolve(state, resolved.entities[i]);
+                    }
+                }
+                if (!command_push_ex(world, dest, COMMAND_CALL, resolved.entities[0], COMPONENT_ID_INVALID, &resolved, false)) {
+                    ok = false;
+                }
+            } else {
+                void* val = command_value(cmd);
+                if (!command_push_ex(world, dest, cmd->type, entity, cmd->component, val, false)) {
+                    if (val) component_drop(world, ENTITY_HANDLE_INVALID, cmd->component, val, 1);
+                    if (cmd->type == COMMAND_SPAWN) {
+                        const u32 seq = placeholder_seq(cmd->entity);
+                        if (seq < worker->spawn_map_capacity) worker->spawn_map[seq] = ENTITY_HANDLE_INVALID;
+                        ecs_slot_free(&world->storage, entity.index);
+                    }
+                    ok = false;
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+b8 yworld_parallel_end(YWORLD* world, void* dispatch_token, u32 chunk_count) {
+    YWORLD_PARALLEL_STATE* state = world->parallel;
+    YWORLD_DISPATCH_TOKEN* token = dispatch_token;
+    tls_launcher_token = token->prev_launcher_token;
+    b8 ok = true;
+
+    // Pass 1: apply staged sparse-tag ops in canonical chunk order.
+    for (u32 c = 0; c < chunk_count; ++c) {
+        const PARALLEL_CHUNK_RECORD* record = &state->chunk_records[c];
+        if (!record->tag_ops.count) continue;
+        const WORKER_BUFFER* worker = &state->workers[record->worker_slot];
+        for (u32 k = 0; k < record->tag_ops.count; ++k) {
+            const WORKER_TAG_OP* op = &worker->tag_ops[record->tag_ops.start + k];
+            if (!op->is_range) {
+                ecs_tag_set(&world->storage, op->tag, op->a, op->is_set);
+                continue;
+            }
+            const ECS_ARCHETYPE* archetype = world->storage.archetypes[op->a];
+            const ENTITY_HANDLE* entities = (const ENTITY_HANDLE*)archetype->chunks[op->b] + (op->c >> 16);
+            const u32 count = op->c & 0xFFFFU;
+            u64* bits = world->storage.tags[op->tag].bits;
+            if (op->is_set) {
+                for (u32 i = 0; i < count; ++i) bits[entities[i].index / 64] |= 1ULL << (entities[i].index % 64);
+            } else {
+                for (u32 i = 0; i < count; ++i) bits[entities[i].index / 64] &= ~(1ULL << (entities[i].index % 64));
+            }
+        }
+    }
+
+    // Ensure spawn_map capacity for every touched worker before resolving placeholders.
+    for (u32 w = 0; w < YWORLD_MAX_WORKERS; ++w) {
+        WORKER_BUFFER* worker = &state->workers[w];
+        if (!worker->touched || !worker->spawn_seq) continue;
+        if (worker->spawn_seq > worker->spawn_map_capacity) {
+            u32 cap = worker->spawn_map_capacity ? worker->spawn_map_capacity : YWORLD_FIRST_SPAWN_MAP_CAPACITY;
+            while (cap < worker->spawn_seq) cap *= 2U;
+            ENTITY_HANDLE* grown = ecs_reallocate(&world->storage.memory, worker->spawn_map,
+                                                  (u64)worker->spawn_map_capacity * sizeof(ENTITY_HANDLE),
+                                                  (u64)cap * sizeof(ENTITY_HANDLE), _Alignof(ENTITY_HANDLE));
+            if (!grown) {
+                PRINT_ERROR("No memory for YWORLD parallel placeholder spawn map.");
+                ok = false;
+                continue;
+            }
+            worker->spawn_map = grown;
+            worker->spawn_map_capacity = cap;
+        }
+        memset(worker->spawn_map, 0, (u64)worker->spawn_seq * sizeof(ENTITY_HANDLE));
+    }
+
+    // Pass 2 & Pass 3: merge after_query then after_flush in canonical chunk order.
+    if (!parallel_merge_buffer(world, chunk_count, false)) ok = false;
+    if (!parallel_merge_buffer(world, chunk_count, true)) ok = false;
+
+    // Reset worker buffers while retaining allocated blocks for zero steady-state allocations.
+    for (u32 w = 0; w < YWORLD_MAX_WORKERS; ++w) {
+        WORKER_BUFFER* worker = &state->workers[w];
+        if (!worker->touched) continue;
+        commands_reset(&worker->after_query);
+        commands_reset(&worker->after_flush);
+        worker->tag_ops_count = 0U;
+        worker->spawn_seq = 0U;
+        worker->touched = false;
+    }
+
+    yworld_atomic_fetch_sub(&world->parallel_depth, 1U);
+    if (yworld_atomic_fetch_sub(&world->query_depth, 1U) == 1U) settle(world);
+    return ok;
+}
+
 // ---- The world ----
 
 YWORLD* yworld_create(const YWORLD_CONFIG* config) {
@@ -969,16 +1578,18 @@ YWORLD* yworld_create(const YWORLD_CONFIG* config) {
         ecs_free(&memory, world, sizeof(*world));
         return 0;
     }
+    yworld_atomic_init(&world->query_depth, 0U);
+    yworld_atomic_init(&world->parallel_depth, 0U);
     return world;
 }
 
 void yworld_destroy(YWORLD* world) {
     if (!world) return;
-    if (world->callback_depth || world->is_applying) {
-        PRINT_ERROR("yworld_destroy was called in a component's init or drop. The world stays.");
+    if (world->callback_depth || world->is_applying || yworld_atomic_load(&world->parallel_depth)) {
+        PRINT_ERROR("yworld_destroy was called in a component's init or drop, or while a parallel query runs. The world stays.");
         return;
     }
-    if (world->query_depth) PRINT_ERROR("yworld_destroy: a query of the world wasn't ended.");
+    if (yworld_atomic_load(&world->query_depth)) PRINT_ERROR("yworld_destroy: a query of the world wasn't ended.");
     world->is_closing = true;
     // A drop can still look at the world, but not change it.
     ++world->callback_depth;
@@ -994,6 +1605,7 @@ void yworld_destroy(YWORLD* world) {
             }
         }
     }
+    parallel_state_destroy(world);
     commands_free(world, &world->after_query);
     commands_free(world, &world->after_flush);
     for (COMPONENT_ID id = 1; id <= world->type_count; ++id) {
@@ -1005,7 +1617,7 @@ void yworld_destroy(YWORLD* world) {
 }
 
 void yworld_trim(YWORLD* world) {
-    if (world->callback_depth) return;  // The change that is going on may need a chunk.
+    if (world->callback_depth || yworld_atomic_load(&world->parallel_depth)) return;  // The change that is going on may need a chunk.
     ecs_storage_trim(&world->storage);
 }
 

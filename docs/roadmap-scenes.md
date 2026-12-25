@@ -33,8 +33,9 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 
 | Part | What it does |
 |---|---|
-| [yworld.h](../engine/src/scene/yworld.h) | `YWORLD`: entities, components, sparse tags, queries, and changes that wait. How it is used is at the top of the file |
-| [scene_tree.h](../engine/src/scene/scene_tree.h) | `SCENE_TREE`: a `YWORLD` whose entities have parents and are drawn. How it is used is at the top of the file |
+| [yworld.h](../engine/src/scene/yworld.h) | `YWORLD`: entities, components, sparse tags, queries, and changes that wait (atomic query depth, lazy per-worker parallel buffers). How it is used is at the top of the file |
+| [yworld_jobs.h](../engine/src/scene/yworld_jobs.h) | `yworld_query_parallel` over 16 KiB SoA chunks via `job_system` v2, `YFIXED_STEPPER`, and `yworld_step_batch` for deterministic multi-world headless sims |
+| [scene_tree.h](../engine/src/scene/scene_tree.h) | `SCENE_TREE`: a `YWORLD` whose entities have parents and are drawn (parallel `scene_tree_update` across flat chunks & disjoint minimal dirty root subtrees, serialized `RENDER_SCENE` sync). How it is used is at the top of the file |
 | [builtin_components.h](../engine/src/scene/builtin_components.h) | The component types of every scene tree. Their property tables are in `builtin_components.c` |
 | [yreflect.h](../engine/src/core/yreflect.h) | Property tables of C structs, and working with their values. How they are written is at the top of the file |
 | [scene_sync.h](../engine/src/scene/scene_sync.h) | How a scene tree is shown in a `RENDER_SCENE`. Only for `scene_tree.c` |
@@ -156,15 +157,6 @@ Each step fits roughly one session.
 - **From step 2:** removing an entity removes everything below it, so save the whole subtree before (`scene_tree_next`). `scene_tree_parent_set_before` puts a child back to its place between its siblings.
 - **Watch out:** Restoring a destroyed entity must preserve its original persistent scene ID and child subtree (using serialized snapshot bytes inside the command buffer) so subsequent redo/undo steps remain valid.
 - **Done when:** Multi-step edit/reparent/spawn/delete sequences undo and redo cleanly back to byte-identical `.y_scene` output with zero leaks.
-
-### 7. Multi-World Scheduling, `job_system` Chunk Parallelism & Headless Benchmarks
-- **Scope:** Add parallel chunk iteration helpers (`yworld_query_parallel`) over `job_system` and a deterministic fixed-timestep runner usable for multi-world RTS, robotics, and AI simulations.
-- **Alignment:** Built on `job_system` v2's zero-alloc work-stealing Frame-Compute pool and canonical `(worker_index, seq)` command-buffer merge in [roadmap-threading.md](roadmap-threading.md) (replace today's 10 ms polling `job_system.c` before benchmarking frame-level parallelism).
-- **Files:** `engine/src/scene/yworld_jobs.{h,c}`, `test/scene/benchmark.c`.
-- **From the core:** extend `test/scene/benchmark.c`. A world belongs to one thread today: running queries are counted without atomics, 64 entities share a word of a sparse tag, and each thread needs a buffer of its own for changes that wait.
-- **From step 2:** entities without `Hierarchy` can move in parallel chunk by chunk. Below a moved entity, different roots are independent of each other. Most of the time with everything moving goes into the `RENDER_SCENE` calls, though, which are one per entity.
-- **Watch out:** Enforce read/write component access declarations per parallel system (no data races); ensure single-world/no-thread fallback compiles cleanly.
-- **Done when:** Benchmark measures 100k+ entities updating transforms + movement across multiple threads and compares single-threaded vs. parallel scaling with zero steady-state heap allocations.
 
 ## Decisions
 

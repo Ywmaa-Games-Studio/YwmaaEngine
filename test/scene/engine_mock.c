@@ -1,12 +1,25 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include "engine_mock.h"
 
 #include <assets/asset_registry.h>
 #include <math.h>
+#include <platform/platform.h>
+#ifndef YMEMORY_NO_THREADS
+#include <core/ythread.h>
+#include <pthread.h>
+#else
+#include <core/ymutex.h>
+#endif
 #include <resources/loaders/loader_utils.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <systems/resource_system.h>
+#include <time.h>
+#include <unistd.h>
 
 // ---- What scene_tree.c, camera.c and the tests need of ymath.c, the rest of which needs the platform ----
 
@@ -199,3 +212,104 @@ b8 render_scene_directional_light_color_set(struct RENDER_SCENE* scene, Vector4 
     scene->sun_color = color;
     return scene->has_sun;
 }
+
+// ---- Minimal thread/time shims so standalone scene tests & benchmark can drive job_system v2 ----
+
+f64 platform_get_absolute_time(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (f64)ts.tv_sec + (f64)ts.tv_nsec * 1e-9;
+}
+
+void platform_sleep(u64 ms) {
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000ULL);
+    ts.tv_nsec = (long)((ms % 1000ULL) * 1000000ULL);
+    nanosleep(&ts, 0);
+}
+
+i32 platform_get_processor_count(void) {
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (i32)n : 1;
+}
+
+#ifndef YMEMORY_NO_THREADS
+b8 ythread_create(PFN_THREAD_START start_function_ptr, void* params, b8 auto_detach, YTHREAD* out_thread) {
+    if (!start_function_ptr || !out_thread) return false;
+    pthread_t tid;
+    if (pthread_create(&tid, 0, (void* (*)(void*))start_function_ptr, params) != 0) return false;
+    out_thread->thread_id = (u64)tid;
+    if (!auto_detach) {
+        pthread_t* h = malloc(sizeof(pthread_t));
+        if (!h) {
+            pthread_detach(tid);
+            out_thread->internal_data = 0;
+            return false;
+        }
+        *h = tid;
+        out_thread->internal_data = h;
+    } else {
+        pthread_detach(tid);
+        out_thread->internal_data = 0;
+    }
+    return true;
+}
+
+void ythread_destroy(YTHREAD* thread) {
+    ythread_join(thread);
+}
+
+b8 ythread_join(YTHREAD* thread) {
+    if (!thread || !thread->internal_data) return false;
+    pthread_t tid = *(pthread_t*)thread->internal_data;
+    int rc = pthread_join(tid, 0);
+    free(thread->internal_data);
+    thread->internal_data = 0;
+    thread->thread_id = 0;
+    return rc == 0;
+}
+
+void ythread_detach(YTHREAD* thread) {
+    if (thread && thread->internal_data) {
+        pthread_detach(*(pthread_t*)thread->internal_data);
+        free(thread->internal_data);
+        thread->internal_data = 0;
+    }
+}
+
+void ythread_cancel(YTHREAD* thread) {
+    ythread_detach(thread);
+}
+
+b8 ythread_is_active(YTHREAD* thread) {
+    return thread && thread->internal_data != 0;
+}
+
+void ythread_sleep(YTHREAD* thread, u64 ms) {
+    (void)thread;
+    platform_sleep(ms);
+}
+
+u64 platform_current_thread_id(void) {
+    return (u64)pthread_self();
+}
+#else
+b8 ymutex_create(YMUTEX* out_mutex) {
+    if (out_mutex) out_mutex->internal_data = 0;
+    return true;
+}
+
+void ymutex_destroy(YMUTEX* mutex) {
+    (void)mutex;
+}
+
+b8 ymutex_lock(YMUTEX* mutex) {
+    (void)mutex;
+    return true;
+}
+
+b8 ymutex_unlock(YMUTEX* mutex) {
+    (void)mutex;
+    return true;
+}
+#endif

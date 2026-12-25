@@ -11,6 +11,7 @@
 #include "vulkan_pipeline.h"
 #include "vulkan_mdi.h"
 #include "vulkan_light_grid.h"
+#include "vulkan_materials.h"
 #include "vulkan_timing.h"
 #include "vulkan_xr.h"
 #include "vulkan_upload.h"
@@ -442,6 +443,7 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     // Bindless MDI world pipeline & descriptor resources
     vulkan_mdi_shutdown(context);
     vulkan_light_grid_shutdown(context);
+    vulkan_materials_shutdown(context);
 
     vulkan_timing_destroy(context);
 

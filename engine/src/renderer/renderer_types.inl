@@ -11,6 +11,7 @@ struct SHADER;
 struct SHADER_UNIFORM;
 struct FRAME_DATA;
 struct RENDER_LIGHT_GRID;
+struct RENDER_MATERIAL_BUFFER;
 
 typedef enum E_RENDERER_BACKEND_API {
     RENDERER_BACKEND_API_VULKAN,
@@ -263,11 +264,8 @@ typedef struct RHI_MDI_OBJECT {
     /** @brief When this object last changed. The backend only uploads objects newer than what it has. */
     u64 revision;
     Matrice4 model;
-    Vector4 diffuse_color;
-    f32 shininess;
-    struct TEXTURE_MAP* diffuse_map;
-    struct TEXTURE_MAP* specular_map;
-    struct TEXTURE_MAP* normal_map;
+    /** @brief The place of its material in the material buffer. */
+    u32 material;
 } RHI_MDI_OBJECT;
 
 #define RENDER_MAX_EYES 2
@@ -932,6 +930,18 @@ typedef struct RENDERER_PLUGIN {
 
     /** @brief Makes these the point lights of the world shader in this frame. Called outside a renderpass. */
     b8 (*light_grid_set)(struct RENDERER_PLUGIN* plugin, const struct RENDER_LIGHT_GRID* grid);
+
+    /**
+     * @brief Optional, for multi-draw: uploads what changed in the values of the materials since the last call.
+     * Called outside a renderpass.
+     */
+    b8 (*material_buffer_update)(struct RENDERER_PLUGIN* plugin, const struct RENDER_MATERIAL_BUFFER* materials);
+
+    /**
+     * @brief Optional, for bindless drawing: the number by which shaders find a texture. It stays the same until the
+     * texture or its sampler is replaced.
+     */
+    u32 (*texture_number_get)(struct RENDERER_PLUGIN* plugin, const struct TEXTURE_MAP* map);
 
     /** @brief Optional Multi-Draw Indirect shadow pass (Vulkan fast path). count_buffer as above. */
     b8 (*mdi_shadow_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, RENDER_BUFFER* indirect_buffer, RENDER_BUFFER* count_buffer, const RHI_MDI_SHADOW_CASCADE_BATCH* cascades, u32 cascade_count);

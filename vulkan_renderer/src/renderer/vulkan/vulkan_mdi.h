@@ -7,6 +7,7 @@ struct VULKAN_CONTEXT;
 
 void vulkan_mdi_shutdown(struct VULKAN_CONTEXT* context);
 
+u32 vulkan_renderer_texture_number_get(RENDERER_PLUGIN* plugin, const struct TEXTURE_MAP* map);
 b8 vulkan_renderer_mdi_objects_update(RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision);
 
 b8 vulkan_renderer_mdi_world_draw(

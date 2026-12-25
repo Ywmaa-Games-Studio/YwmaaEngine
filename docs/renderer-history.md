@@ -933,3 +933,25 @@ Sponza, frame p50 in ms, 1,800 frames on the PC (RTX 3070 Laptop) and 1,200 on t
 | PC, WebGPU | | 2.07, 2.13 | 2.04, 2.03 | 0.05 | 0.14 |
 | Phone, Vulkan | 22.4, 22.9, 23.0, 22.8 | 23.0, 22.8, 22.8, 22.9 | 27.7, 27.9, 27.9, 27.9 | 1.9 | 6.7 |
 | Quest 3S, Vulkan (both eyes) | | 20.0, 19.9 | 24.1, 23.9 | 2.1 | 5.5 |
+
+### One buffer for the values of materials
+
+Step 1 of the [materials proposal](materials-proposal.md#steps), with only the built-in material. The color and shininess of all materials are in one buffer of 256 KiB (`material_buffer.h`), directly followed by the numbers of the material's textures: 32 bytes per material. An object of a multi-draw only stores the number of its material, so it takes 80 bytes instead of 96. `material_system_value_set()` changes a value while the game runs. The CPU's copy remembers when each 16 bytes changed, so only those are uploaded, once to the copy of each swapchain image.
+
+**Only multi-draw reads that buffer.** The first version used it everywhere, and the Quest, which draws one by one, became slower. Now single draws and WebGPU get the same 32 bytes as a uniform buffer per material. The sun's light is no longer repeated for every material on any path.
+
+Sponza, frame p50 in ms, 1,800 frames, without the UI, old and new in turns:
+
+| | Before | Storage buffer everywhere | Uniforms for single draws and WebGPU |
+| --- | ---: | ---: | ---: |
+| PC (RTX 3070 Laptop), multi-draw | 1.67, 1.68, 1.67 | 1.64, 1.69, 1.68 | 1.65, 1.68, 1.97 \* |
+| PC, single draws | 1.68, 1.66, 1.68 | 1.68, 1.67, 1.67 | 1.65, 1.69, 1.65 |
+| PC, WebGPU | 2.11, 2.06, 2.07 | 2.03, 2.08, 2.07 | 2.10, 2.07, 2.00 |
+| Quest 3S, medium foveation | 14.55, 14.53, 14.58 | 15.90, 15.88, 15.93 | 14.63, 14.66, 14.66 |
+| Quest 3S, no foveation | 19.50, 19.48, 19.51 | 21.69, 21.67, 21.61 | 19.54, 19.52, 19.59 |
+
+\* Another program was busy during this run. The GPU took as long as in the others (0.43 ms).
+
+- **Not measured yet: the phone (Mali-G610).** It wasn't at hand. Multi-draw, its default, reads the new buffer, so compare that first, then `--es no_mdi 1` and `--es renderer WEBGPU`, which use uniforms as before. The commit before this one is the old version.
+- **The picture tests change a material's color** while the scene is drawn (`material-changed`), in all five modes. The first frame after it has to show the new color.
+- **Bugfix:** every Debug build stopped at start, because the job system's state needs an address that is a multiple of 64. All systems get one now (`systems_manager.c`).

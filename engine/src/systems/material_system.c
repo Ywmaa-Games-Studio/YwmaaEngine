@@ -6,6 +6,7 @@
 #include "math/ymath.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/ibl_baker.h"
+#include "renderer/material_buffer.h"
 
 #include "systems/texture_system.h"
 #include "systems/resource_system.h"
@@ -31,12 +32,11 @@ typedef struct MATERIAL_SHADER_UNIFORM_LOCATIONS {
     u16 pbr_params;
     u16 ambient_color;
     u16 view_position;
-    u16 shiness;
-    u16 diffuse_color;
     u16 diffuse_texture;
     u16 specular_texture;
     u16 normal_texture;
     u16 model;
+    u16 material_values;
     u32 render_mode;
     u16 dir_light;
 } MATERIAL_SHADER_UNIFORM_LOCATIONS;
@@ -49,8 +49,29 @@ typedef struct UI_SHADER_UNIFORM_LOCATIONS {
     u16 model;
 } UI_SHADER_UNIFORM_LOCATIONS;
 
+typedef struct MATERIAL_VALUE {
+    const char* name;
+    u32 offset;
+    /** @brief How many f32. */
+    u32 count;
+} MATERIAL_VALUE;
+
+// The values of the built-in material, laid out like material_values in shader.wgsl. The numbers of its textures follow
+// directly, as u32.
+static const MATERIAL_VALUE builtin_values[] = {{"diffuse_color", 0, 4}, {"shininess", 16, 1}};
+#define BUILTIN_VALUES_SIZE 20
+#define BUILTIN_TEXTURE_COUNT 3
+#define BUILTIN_DATA_SIZE (BUILTIN_VALUES_SIZE + BUILTIN_TEXTURE_COUNT * sizeof(u32))
+STATIC_ASSERT(BUILTIN_DATA_SIZE == 32, "The size of material_values in shader.builtin.material.shadercfg.");
+
 typedef struct MATERIAL_SYSTEM_STATE {
     MATERIAL_SYSTEM_CONFIG config;
+
+    RENDER_MATERIAL_BUFFER values;
+    /** @brief renderer_resources_revision_get() when the numbers of the textures were looked up. */
+    u64 textures_revision;
+    /** @brief No registered material from here on was ever used. */
+    u32 registered_end;
 
     MATERIAL default_material;
 
@@ -144,13 +165,12 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     yzero_memory(&state_ptr->brdf_lut_texture, sizeof(TEXTURE));
     yzero_memory(&state_ptr->brdf_lut_map, sizeof(TEXTURE_MAP));
     state_ptr->brdf_lut_created = false;
-    state_ptr->material_locations.diffuse_color = INVALID_ID_U16;
     state_ptr->material_locations.diffuse_texture = INVALID_ID_U16;
     state_ptr->material_locations.specular_texture = INVALID_ID_U16;
     state_ptr->material_locations.normal_texture = INVALID_ID_U16;
     state_ptr->material_locations.ambient_color = INVALID_ID_U16;
-    state_ptr->material_locations.shiness = INVALID_ID_U16;
     state_ptr->material_locations.model = INVALID_ID_U16;
+    state_ptr->material_locations.material_values = INVALID_ID_U16;
     state_ptr->material_locations.render_mode = INVALID_ID_U16;
 
     state_ptr->ui_shader_id = INVALID_ID;
@@ -241,12 +261,11 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.pbr_params = shader_system_uniform_index(s, "pbr_params");
     state_ptr->material_locations.ambient_color = shader_system_uniform_index(s, "ambient_color");
     state_ptr->material_locations.view_position = shader_system_uniform_index(s, "view_position");
-    state_ptr->material_locations.diffuse_color = shader_system_uniform_index(s, "diffuse_color");
     state_ptr->material_locations.diffuse_texture = shader_system_uniform_index(s, "diffuse_texture");
     state_ptr->material_locations.specular_texture = shader_system_uniform_index(s, "specular_texture");
     state_ptr->material_locations.normal_texture = shader_system_uniform_index(s, "normal_texture");
-    state_ptr->material_locations.shiness = shader_system_uniform_index(s, "shiness");
     state_ptr->material_locations.model = shader_system_uniform_index(s, "model");
+    state_ptr->material_locations.material_values = shader_system_uniform_index(s, "material_values");
     state_ptr->material_locations.render_mode = shader_system_uniform_index(s, "mode");
     state_ptr->material_locations.dir_light = shader_system_uniform_index(s, "dir_light");
 
@@ -332,6 +351,7 @@ MATERIAL* material_system_acquire_from_config(MATERIAL_CONFIG config) {
                     // A free slot has been found. Use its index as the handle.
                     ref.handle = i;
                     m = &state_ptr->registered_materials[i];
+                    state_ptr->registered_end = YMAX(state_ptr->registered_end, i + 1);
                     break;
                 }
             }
@@ -345,6 +365,7 @@ MATERIAL* material_system_acquire_from_config(MATERIAL_CONFIG config) {
             // Create new material.
             if (!load_material(config, m)) {
                 PRINT_ERROR("Failed to load material '%s'.", config.name);
+                m->id = INVALID_ID;  // The slot is free again. It has no place in the buffer.
                 return 0;
             }
 
@@ -427,6 +448,42 @@ MATERIAL* material_system_get_default(void) {
     return 0;
 }
 
+b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, u32 count) {
+    for (u32 i = 0; i < sizeof(builtin_values) / sizeof(builtin_values[0]); ++i) {
+        const MATERIAL_VALUE* value = &builtin_values[i];
+        if (strings_equal(value->name, name) && value->count == count) {
+            material_buffer_write(&state_ptr->values, m->place, value->offset, numbers, count * sizeof(f32));
+            return true;
+        }
+    }
+    PRINT_ERROR("Material '%s' has no value '%s' of %u numbers.", m->name, name, count);
+    return false;
+}
+
+// Textures get new numbers when they finish loading or are replaced.
+static void texture_numbers_write(MATERIAL* m) {
+    const TEXTURE_MAP* maps[BUILTIN_TEXTURE_COUNT] = {&m->diffuse_map, &m->specular_map, &m->normal_map};
+    u32 numbers[BUILTIN_TEXTURE_COUNT];
+    for (u32 i = 0; i < BUILTIN_TEXTURE_COUNT; ++i) {
+        numbers[i] = renderer_texture_number_get(maps[i]);
+    }
+    material_buffer_write(&state_ptr->values, m->place, BUILTIN_VALUES_SIZE, numbers, sizeof(numbers));
+}
+
+b8 material_system_upload(void) {
+    const u64 revision = renderer_resources_revision_get();
+    if (state_ptr->textures_revision != revision) {
+        state_ptr->textures_revision = revision;
+        texture_numbers_write(&state_ptr->default_material);
+        for (u32 i = 0; i < state_ptr->registered_end; ++i) {
+            if (state_ptr->registered_materials[i].id != INVALID_ID) {
+                texture_numbers_write(&state_ptr->registered_materials[i]);
+            }
+        }
+    }
+    return renderer_material_buffer_update(&state_ptr->values);
+}
+
 #define MATERIAL_APPLY_OR_FAIL(expr)                  \
     if (!expr) {                                      \
         PRINT_ERROR("Failed to apply material: %s", expr); \
@@ -503,6 +560,9 @@ b8 material_system_apply_global(u32 shader_id,\
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.ambient_color, ambient_color));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.view_position, eyes->positions));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.render_mode, &render_mode));
+        const DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
+        const DIRECTIONAL_LIGHT_DATA no_light = {0};
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.dir_light, dir_light ? &dir_light->data : &no_light));
     } else if (shader_id == state_ptr->ui_shader_id) {
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.projection, eyes->projections));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.view, eyes->views));
@@ -521,24 +581,14 @@ b8 material_system_apply_instance(MATERIAL* m, b8 needs_update) {
     MATERIAL_APPLY_OR_FAIL(shader_system_bind_instance(m->internal_id));
     if (needs_update) {
         if (m->shader_id == state_ptr->material_shader_id) {
-            // Material shader
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.diffuse_color, &m->diffuse_color));
+            // Material shader. This is for draws one by one, multi-draw reads all of it from the material buffer.
+            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.material_values, material_buffer_read(&state_ptr->values, m->place)));
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.diffuse_texture, &m->diffuse_map));
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.specular_texture, &m->specular_map));
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.normal_texture, &m->normal_map));
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.shiness, &m->shiness));
-
-            // Directional light.
-            DIRECTIONAL_LIGHT* dir_light = light_system_directional_light_get();
-            if (dir_light) {
-                MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.dir_light, &dir_light->data));
-            } else {
-                DIRECTIONAL_LIGHT_DATA data = {0};
-                MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.dir_light, &data));
-            }
         } else if (m->shader_id == state_ptr->ui_shader_id) {
             // UI shader
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.diffuse_color, &m->diffuse_color));
+            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.diffuse_color, material_buffer_read(&state_ptr->values, m->place)));
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.diffuse_texture, &m->diffuse_map));
         } else {
             PRINT_ERROR("material_system_apply_instance(): Unrecognized shader id '%d' on shader '%s'.", m->shader_id, m->name);
@@ -628,6 +678,16 @@ void material_system_dump(void) {
     }
 }
 
+static b8 values_create(MATERIAL* m, const Vector4* diffuse_color, f32 shininess) {
+    if (!material_buffer_acquire(&state_ptr->values, BUILTIN_DATA_SIZE, &m->place)) {
+        PRINT_ERROR("There is no room left for the values of material '%s'.", m->name);
+        return false;
+    }
+    // Its textures get their numbers with the next upload.
+    state_ptr->textures_revision = 0;
+    return material_system_value_set(m, "diffuse_color", diffuse_color->elements, 4) && material_system_value_set(m, "shininess", &shininess, 1);
+}
+
 b8 load_material(MATERIAL_CONFIG config, MATERIAL* m) {
     yzero_memory(m, sizeof(MATERIAL));
 
@@ -635,10 +695,6 @@ b8 load_material(MATERIAL_CONFIG config, MATERIAL* m) {
     string_ncopy(m->name, config.name, MATERIAL_NAME_MAX_LENGTH);
 
     m->shader_id = shader_system_get_id(config.shader_name);
-
-    // Diffuse color
-    m->diffuse_color = config.diffuse_color;
-    m->shiness = config.shiness;
 
     // Diffuse map
     // TODO: Make this configurable.
@@ -722,7 +778,7 @@ b8 load_material(MATERIAL_CONFIG config, MATERIAL* m) {
         return false;
     }
 
-    return true;
+    return values_create(m, &config.diffuse_color, config.shiness);
 }
 
 void destroy_material(MATERIAL* m) {
@@ -753,6 +809,8 @@ void destroy_material(MATERIAL* m) {
         m->shader_id = INVALID_ID;
     }
 
+    material_buffer_release(&state_ptr->values, m->place, BUILTIN_DATA_SIZE);
+
     // Zero it out, invalidate IDs.
     yzero_memory(m, sizeof(MATERIAL));
     m->id = INVALID_ID;
@@ -766,7 +824,6 @@ b8 create_default_material(MATERIAL_SYSTEM_STATE* state) {
     state->default_material.id = INVALID_ID;
     state->default_material.generation = INVALID_ID;
     string_ncopy(state->default_material.name, DEFAULT_MATERIAL_NAME, MATERIAL_NAME_MAX_LENGTH);
-    state->default_material.diffuse_color = Vector4_one();  // white
 
     state->default_material.diffuse_map.use = TEXTURE_USE_MAP_DIFFUSE;
     state->default_material.diffuse_map.texture = texture_system_get_default_texture();
@@ -806,5 +863,6 @@ b8 create_default_material(MATERIAL_SYSTEM_STATE* state) {
     // Make sure to assign the shader id.
     state->default_material.shader_id = s->id;
 
-    return true;
+    const Vector4 white = Vector4_one();
+    return values_create(&state->default_material, &white, 0.0f);
 }

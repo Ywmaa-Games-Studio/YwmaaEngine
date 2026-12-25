@@ -19,6 +19,21 @@ YAPI void material_system_release(const char* name);
 
 YAPI MATERIAL* material_system_get_default(void);
 
+/**
+ * @brief Changes one of a material's values, such as "diffuse_color" or "shininess". Everything drawn with the material
+ * shows it from the next frame on.
+ *
+ * @param count How many numbers the value has.
+ * @return False if the material has no such value.
+ */
+YAPI b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, u32 count);
+
+/**
+ * @brief Uploads the values that changed, for multi-draw. Call it once per frame outside a renderpass, before the world is
+ * drawn. Draws one by one get them with material_system_apply_instance() instead.
+ */
+YAPI b8 material_system_upload(void);
+
 struct RENDER_EYES;
 
 /**

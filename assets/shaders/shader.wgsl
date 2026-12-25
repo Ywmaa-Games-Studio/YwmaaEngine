@@ -25,7 +25,7 @@ struct VertexOutput {
     @location(6) tangent: vec3f,
     @location(7) view_depth: f32,
 #ifdef MDI
-    @location(8) @interpolate(flat) draw_id: u32,
+    @location(8) @interpolate(flat) material: u32,
 #endif
 };
 
@@ -53,10 +53,7 @@ struct global_uniform_object {
     mode: u32,
     // x = pbr_enabled, y = ibl_enabled, z = ibl_intensity, w = debug_shadow_cascades
     pbr_params: vec4f,
-#ifdef MDI
-    // The same for every draw, so it lives here instead of in object_ubo.
     dir_light: directional_light,
-#endif
 };
 
 // Also in light_grid.h and light_system.h.
@@ -93,15 +90,19 @@ struct light_grid_data {
     indices: array<u32>,
 };
 
+// The same offsets as builtin_values in material_system.c.
+struct material_values {
+    diffuse_color: vec4f,
+    shiness: f32,
+};
+
+// Multi-draw finds the values of all materials in one storage buffer. Draws one by one get those of their material as a
+// uniform, because reading them from a storage buffer is slower on the Quest.
 #ifdef MDI
 struct draw_data {
     model: mat4x4<f32>,
-    diffuse_color: vec4f,
-    // Indices into the bindless textures.
-    diffuse_tex: u32,
-    specular_tex: u32,
-    normal_tex: u32,
-    shiness: f32,
+    // Where the material is in material_buffer.
+    material: u32,
 };
 #else
 // model is a push constant on Vulkan. WebGPU keeps it in the same buffer as the instance uniforms.
@@ -109,15 +110,15 @@ struct object_uniform_object {
 #ifdef WEBGPU
     model: mat4x4<f32>,
 #endif
-    diffuse_color: vec4f,
-    dir_light: directional_light,
-    shiness: f32,
+    material: material_values,
 };
 #endif
 
 @group(0) @binding(0) var<uniform> global_ubo: global_uniform_object;
 @group(0) @binding(1) var<storage, read> light_grid: light_grid_data;
 #ifdef MDI
+// The values of all materials, each followed by the numbers of its textures.
+@group(0) @binding(2) var<storage, read> material_buffer: array<vec4u>;
 @group(0) @binding(6) var<storage, read> draws: array<draw_data>;
 @group(1) @binding(0) var bindless_samplers: binding_array<sampler, 2048>;
 @group(1) @binding(1) var bindless_textures: binding_array<texture_2d<f32>, 2048>;
@@ -147,6 +148,13 @@ var<immediate> model_ubo: push_constants;  // Push constants.
 @group(2) @binding(14) var brdf_lut_sampler: sampler;
 @group(2) @binding(15) var brdf_lut: texture_2d<f32>;
 
+
+#ifdef MDI
+fn read_material_values(place: u32) -> material_values {
+    let part = material_buffer[place + 1u];
+    return material_values(bitcast<vec4f>(material_buffer[place]), bitcast<f32>(part.x));
+}
+#endif
 
 fn select_shadow_cascade(view_depth: f32) -> i32 {
     if (view_depth < global_ubo.cascade_splits.x) {
@@ -427,19 +435,14 @@ fn calculate_pbr(diffuse_color: vec4f, material_shiness: f32, normal: vec3f, vie
         }
     }
 
-#ifdef MDI
-    let lights = &global_ubo;
-#else
-    let lights = &object_ubo;
-#endif
     let f0 = mix(vec3f(0.04), albedo, metallic);
-    let shadow = calculate_shadow(frag_position, view_depth, normal, (*lights).dir_light.direction.xyz);
+    let shadow = calculate_shadow(frag_position, view_depth, normal, global_ubo.dir_light.direction.xyz);
 
     var lo = vec3f(0.0);
     // Directional light
-    let dir_l_raw = -(*lights).dir_light.direction.xyz;
+    let dir_l_raw = -global_ubo.dir_light.direction.xyz;
     let dir_l = select(vec3f(0.0, 1.0, 0.0), normalize(dir_l_raw), dot(dir_l_raw, dir_l_raw) > 1e-6);
-    let dir_radiance = max((*lights).dir_light.color.rgb, vec3f(0.0)) * 2.5;
+    let dir_radiance = max(global_ubo.dir_light.color.rgb, vec3f(0.0)) * 2.5;
     lo += evaluate_pbr_light(dir_radiance, dir_l, normal, view_direction, albedo, metallic, roughness, f0) * (1.0 - shadow);
 
     // Point lights
@@ -506,7 +509,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 #endif
     var out: VertexOutput;
 #ifdef MDI
-    out.draw_id = draw_id;
+    out.material = draws[draw_id].material;
 #endif
 
 #ifdef MULTIVIEW
@@ -543,15 +546,14 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 #ifdef MDI
-    let draw = draws[in.draw_id];
-    let diffuse_color = draw.diffuse_color;
-    let shiness = draw.shiness;
-    let lights = &global_ubo;
+    let values = read_material_values(in.material);
+    // Diffuse, specular and normal.
+    let textures = material_buffer[in.material + 1u].yzw;
 #else
-    let diffuse_color = object_ubo.diffuse_color;
-    let shiness = object_ubo.shiness;
-    let lights = &object_ubo;
+    let values = object_ubo.material;
 #endif
+    let diffuse_color = values.diffuse_color;
+    let shiness = values.shiness;
     var TBN : mat3x3<f32>;
 
     var normal : vec3f = in.normal;
@@ -562,9 +564,9 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 
     // Sample maps once in uniform control flow before lighting calculations.
 #ifdef MDI
-    let normal_samp = textureSample(bindless_textures[draw.normal_tex], bindless_samplers[draw.normal_tex], in.tex_coord);
-    let diff_samp = textureSample(bindless_textures[draw.diffuse_tex], bindless_samplers[draw.diffuse_tex], in.tex_coord);
-    let spec_samp = textureSample(bindless_textures[draw.specular_tex], bindless_samplers[draw.specular_tex], in.tex_coord);
+    let normal_samp = textureSample(bindless_textures[textures.z], bindless_samplers[textures.z], in.tex_coord);
+    let diff_samp = textureSample(bindless_textures[textures.x], bindless_samplers[textures.x], in.tex_coord);
+    let spec_samp = textureSample(bindless_textures[textures.y], bindless_samplers[textures.y], in.tex_coord);
 #else
     let normal_samp = textureSample(normal_texture, normal_sampler, in.tex_coord);
     let diff_samp = textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
@@ -590,7 +592,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
             color = vec4f(clamp(pbr_rgb, vec3f(0.0), vec3f(65000.0)), clamp(diff_samp.a, 0.0, 1.0));
         } else {
             // Directional lighting calculation (preserves clamped diffuse alpha).
-            let dir_result = calculate_directional_light(diffuse_color, shiness, (*lights).dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.frag_position, in.view_depth);
+            let dir_result = calculate_directional_light(diffuse_color, shiness, global_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.frag_position, in.view_depth);
             var total_rgb = dir_result.rgb;
 
             // Point lights add RGB radiance only so HDR alpha stays in [0, 1] for blending.

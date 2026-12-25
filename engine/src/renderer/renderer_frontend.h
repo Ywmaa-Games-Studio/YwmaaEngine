@@ -205,6 +205,12 @@ YAPI b8 renderer_mdi_objects_update(RENDERPASS* pass, const RHI_MDI_OBJECT* obje
 /** @brief Makes these the point lights of the world shader in this frame. Call it outside a renderpass, before drawing. */
 YAPI b8 renderer_light_grid_set(const struct RENDER_LIGHT_GRID* grid);
 
+/** @brief Uploads what changed in the values of the materials, for multi-draw. Call it outside a renderpass, before drawing. */
+YAPI b8 renderer_material_buffer_update(const struct RENDER_MATERIAL_BUFFER* materials);
+
+/** @brief The number by which shaders find a texture with multi-draw, or 0 if the backend doesn't draw that way. */
+YAPI u32 renderer_texture_number_get(const struct TEXTURE_MAP* map);
+
 /**
  * @brief Issues a single bindless Multi-Draw Indirect call for opaque world objects (optional fast path).
  *

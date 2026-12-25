@@ -241,7 +241,8 @@ b8 systems_manager_register(
         }
 
         LINEAR_ALLOCATOR* target_allocator = is_gpu ? &state->gpu_systems_allocator : &state->systems_allocator;
-        sys->state = linear_allocator_allocate(target_allocator, sys->state_size);
+        // 64: some states keep values of different threads in separate cache lines.
+        sys->state = linear_allocator_allocate_aligned(target_allocator, sys->state_size, 64);
         if (!sys->state) {
             PRINT_ERROR("Failed to register system - out of arena memory (%llu bytes).", (unsigned long long)sys->state_size);
             yzero_memory(sys, sizeof(Y_SYSTEM));

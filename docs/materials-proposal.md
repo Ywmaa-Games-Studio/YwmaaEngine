@@ -1,15 +1,15 @@
 # Materials and Custom Shaders
 
-**Status: agreed (owner, 2026-12-25), not built yet.** The design for steps 4 and 5 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
+**Status: agreed (owner, 2026-12-25). [Step 1](#steps) is built.** The design for steps 4 and 5 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
 
 **In short:** a material is a list of named values and textures, plus a small WGSL function that says how the surface looks. A second, optional function says how light falls on it, for stylized looks. They matter as much as realism and speed, so they are there from the start. The engine puts these functions into the world shader, so shadows, many lights, VR and multi-draw work with it without the author doing anything. The built-in material becomes the first of these functions. The later node editor writes such a function too.
 
 ## How it is today
 
-- **A material is fixed:** color, shininess, and a color, specular and normal map (`MATERIAL` in `resource_types.h`). A new value means changing the struct, the loader, the material system, both backends and the shader.
+- **A material is fixed:** color, shininess, and a color, specular and normal map. Since step 1, a new value no longer needs changes in the backends, only in the loader, the table `builtin_values` in `material_system.c`, and the shader.
 - **Roughness and metallic are guessed.** The mesh loader stores `1 - roughness` as shininess, and `shader.wgsl` decides by the colors of the specular map whether it is a glTF metallic-roughness texture. A gray one is read wrongly.
 - **Every shader is known by name in C.** `material_system.c` has a branch for the world shader and one for the UI, and refuses any other.
-- **Multi-draw has one pipeline** for the whole world, and its data per draw contains the material's values (`draw_data`). Two boxes with the same material store it twice.
+- **Multi-draw has one pipeline** for the whole world.
 - **Shaders are compiled at every start,** and there is no Vulkan pipeline cache.
 
 ## What an author writes
@@ -74,7 +74,9 @@ fn ambient(a: ambient_input, s: surface) -> vec3f {
 
 **1. The shader is put together from text.** The engine takes `shader.wgsl`, inserts the author's file at a marked place, and writes three small parts itself: the function that reads `material_values`, one `sample_<name>()` per texture, and the calls of `fragment()`, `light()` and `ambient()`. The variants (`MDI`, `MULTIVIEW`, `WEBGPU`) stay in the engine's part, so an author's file never needs `#ifdef`. Errors show the author's own line numbers.
 
-**2. All materials' values are in one storage buffer.** Each material has a place in it, and a draw only stores the number of its material. Changing a value writes a few bytes, also while the game runs. Textures stay numbers into the bindless array with multi-draw, and bindings of a group per material elsewhere.
+**2. All materials' values are in one storage buffer** (built, `material_buffer.h`). Each material has a place in it, and a draw only stores the number of its material. Changing a value (`material_system_value_set()`) writes a few bytes, also while the game runs. The numbers of a material's textures in the bindless array follow directly behind its values.
+
+Only multi-draw reads the buffer. Single draws and WebGPU get the same bytes as a uniform buffer per material, and textures as bindings of a group per material, because the storage buffer made the Quest about 10% slower ([numbers](renderer-history.md#one-buffer-for-the-values-of-materials)). So the engine writes the function that reads `material_values` in two forms, and an author's struct has to fit the stricter rules of uniforms: in arrays, every element takes a multiple of 16 bytes.
 
 **3. Multi-draw makes one group per shader.** Draws are sorted by shader, then each group is one `vkCmdDrawIndexedIndirectCount` with its own pipeline. Sponza with only the built-in material stays exactly one call, as today. Ten custom shaders are ten calls. GPU culling then needs a counter per group.
 
@@ -100,7 +102,7 @@ Complete shaders stay possible for special passes, through `.shadercfg` as today
 
 ## Risks
 
-- **A storage buffer instead of uniforms** for WebGPU and single draws could be slower on the Mali phone and on the Quest. Measure this first, before anything else is built on it. If it is, those paths keep a uniform buffer per material, and authors don't notice.
+- **A storage buffer instead of uniforms** for WebGPU and single draws was slower on the Quest, so those paths keep a uniform buffer per material. Authors don't notice.
 - **Number of pipelines:** shader × opaque or cutout × one or both sides. Only those that are used are created.
 - **Pictures change** where roughness was guessed wrongly. Old and new pictures side by side will show where.
 - **`light()` runs for every light,** so an expensive one is slow with many lights. The four ready-made ones are measured with 256 lights on PC, phone and Quest.
@@ -109,7 +111,7 @@ Complete shaders stay possible for special passes, through `.shadercfg` as today
 
 Each fits in about one session and leaves the engine working.
 
-1. **One buffer for material values,** the built-in material only. No picture changes, and Sponza is measured on PC, phone and Quest.
+1. **Done: one buffer for material values,** the built-in material only. Results are in the [history](renderer-history.md#one-buffer-for-the-values-of-materials).
 2. **Fuller materials** (roadmap step 5): metallic, roughness, emissive and occlusion as values and textures, read from glTF instead of guessed; cutout, also in shadows; both sides. The new form of `.y_material`; the old form is no longer read, and the files in the repository are converted once.
 3. **Custom `fragment()`:** putting the shader together, groups in multi-draw, the fallback, errors with the right line. The built-in material becomes such a file.
 4. **`light()` and `ambient()`:** the four ready-made looks as files, `pbr_enabled` removed, and a toon object, a realistic one and an unlit one side by side in the testbed, with shadows and in VR.

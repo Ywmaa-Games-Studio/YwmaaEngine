@@ -44,6 +44,7 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
 | `engine/src/renderer/views/render_view_world.c` | World and shadow drawing, object uploads, GPU culling |
 | `engine/src/renderer/shadow_map.c` | Cascade sizes, matrices and culling planes, and which cascades are out of date (`SHADOW_CACHE`) |
 | `engine/src/renderer/gpu_driven.c` | Compute culling |
+| `engine/src/systems/material_system.c`, `engine/src/renderer/material_buffer.c` | Materials, and the buffer with the values of all of them |
 | `engine/src/systems/animation_system.c` | Skeletal animation: sampling, blending and joint matrices on the CPU |
 | `engine/src/renderer/skinning.c`, `builtin.skinning.compute.wgsl` | Bends skinned meshes on the GPU, boxes around their poses |
 | `engine/src/renderer/views/render_view_pick.c` | Object under the pointer |
@@ -70,7 +71,7 @@ zig build -Dtarget=aarch64-linux-android -Doptimize=ReleaseFast # phone; add -Do
 
 **Picture tests** (`zig build pictures`, about 65 s, 40 s longer the first time): draws Sponza from inside and outside with CPU, GPU and GPU + Hi-Z culling, on Vulkan (default, `--vulkan-legacy`, `--no-mdi`), on WebGPU, and in VR with both eyes, in Monado's simulator without a headset.
 
-- **Changes that need new shadows:** the sun turns, a box is added, moved, hidden, shown, moved for 60 frames and removed, shadows are switched off and on, a resize, a rebuild, the camera moves and turns for 60 frames. The first frame after each has to look the same as one whose shadows were certainly drawn anew. Distant shadows may not lag there, except for the box that moves for 60 frames: after it stops, they have 3 frames to catch up.
+- **Changes that need new shadows:** the sun turns, a box is added, moved, hidden, shown, given another color, moved for 60 frames and removed, shadows are switched off and on, a resize, a rebuild, the camera moves and turns for 60 frames. The first frame after each has to look the same as one whose shadows were certainly drawn anew. Distant shadows may not lag there, except for the box that moves for 60 frames: after it stops, they have 3 frames to catch up.
 - It also fails if the shadows are drawn again while nothing moves, twice in one frame (VR), all the time while the camera moves, or all four for a distant box.
 - Each picture is compared with Vulkan's (strictly) and with the small ones in `test/pictures/saved` (loosely, as GPUs differ). In VR the strict comparison is with CPU culling.
 - If it fails, `zig-out/pictures` has the full pictures, what differs (three times brighter) and the logs.
@@ -115,13 +116,13 @@ Each step should fit in one session. Finished steps are removed, and the others 
 
 ### 4. Materials and custom shaders
 The design is agreed: [materials-proposal.md](materials-proposal.md). Materials are values and textures plus an author's `fragment()`, and `light()` and `ambient()` for stylized looks, in plain WGSL.
-- **Start with its step 1,** one buffer for the values of all materials, and measure it on PC, phone and Quest, because the rest is built on it. Then step 5 below, then custom `fragment()`, `light()` and `ambient()`.
+- **Its step 1 is done:** one buffer for the values of all materials with multi-draw, and a uniform buffer per material for single draws and WebGPU ([history](renderer-history.md#one-buffer-for-the-values-of-materials)). **Still to do:** measure it on the phone, multi-draw above all. Next is step 5 below, then custom `fragment()`, `light()` and `ambient()`.
 - **Done when:** a toon, a realistic and an unlit object stand side by side with shadows, on both backends and in VR, and Sponza is not slower.
 
 ### 5. Fuller materials
 Materials have color, specular and normal maps, a color and shininess. Metallic and roughness come from glTF textures or are guessed; their plain numbers and the transparency value are ignored.
 - **Scope:** metallic, roughness, glow (emissive) and baked occlusion as values and textures, and alpha cutout for leaves and fences, also in the shadow pass. Follow the [design](materials-proposal.md), including the new form of `.y_material`; the old one is no longer read.
-- **Files:** `resource_types.h`, `mesh_loader.c`, `material_loader.c`, `material_system.c`, `shader.wgsl`, `shadow.wgsl`, `vulkan_mdi.c`.
+- **Files:** `resource_types.h`, `mesh_loader.c`, `material_loader.c`, `material_system.c` (`builtin_values`), `shader.builtin.material.shadercfg` (size of `material_values`), `shader.wgsl`, `shadow.wgsl`, `vulkan_mdi.c`.
 - **Watch out:** cutout makes shadows slower on phones, so only draw those objects that way.
 - **Done when:** the glTF sample models for these features look right on both backends, and Sponza is not slower.
 

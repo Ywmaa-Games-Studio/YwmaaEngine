@@ -2185,6 +2185,22 @@ b8 renderer_light_grid_set(const struct RENDER_LIGHT_GRID* grid) {
     return state_ptr->plugin.light_grid_set(&state_ptr->plugin, grid);
 }
 
+b8 renderer_material_buffer_update(const struct RENDER_MATERIAL_BUFFER* materials) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !state_ptr->plugin.material_buffer_update) {
+        return false;
+    }
+    return state_ptr->plugin.material_buffer_update(&state_ptr->plugin, materials);
+}
+
+u32 renderer_texture_number_get(const TEXTURE_MAP* map) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !state_ptr->plugin.texture_number_get) {
+        return 0;
+    }
+    return state_ptr->plugin.texture_number_get(&state_ptr->plugin, map);
+}
+
 b8 renderer_mdi_world_draw(
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,

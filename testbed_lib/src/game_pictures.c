@@ -17,6 +17,7 @@
 #include <renderer/renderer_picture.h>
 #include <renderer/views/render_view_pick.h>
 #include <systems/job_system.h>
+#include <systems/material_system.h>
 #include <systems/render_view_system.h>
 
 // Loading is done when nothing was loading for this many frames: finished meshes start loading their textures.
@@ -58,6 +59,8 @@ typedef enum PICTURE_CHANGE {
     PICTURE_CHANGE_BOX_MOVED,
     PICTURE_CHANGE_BOX_HIDDEN,
     PICTURE_CHANGE_BOX_SHOWN,
+    // The color of the box's material. Nothing is loaded or created for it.
+    PICTURE_CHANGE_MATERIAL_CHANGED,
     // In every frame for a while, with distant shadows that may lag. They have to catch up in time after it stops.
     PICTURE_CHANGE_BOX_MOVING,
     PICTURE_CHANGE_BOX_REMOVED,
@@ -75,7 +78,7 @@ typedef enum PICTURE_CHANGE {
 
 // Also in test/pictures/main.zig.
 static const char* change_names[PICTURE_CHANGE_COUNT] = {
-    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "box-moving", "box-removed", "shadows-off", "shadows-on", "lines-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
+    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "shadows-off", "shadows-on", "lines-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
 };
 #define CHANGE_VIEWPOINT 1
 // Close to walls, where all cascades are seen.
@@ -194,6 +197,12 @@ static void box_hidden_set(TESTBED_GAME_STATE* state, b8 is_hidden) {
     yworld_add(tree->world, state->world.pictures_box, tree->mesh_instance, &(MESH_INSTANCE_COMP){.mesh = SCENE_BOX_MESH, .is_hidden = is_hidden});
 }
 
+static void box_color_set(Vector4 color) {
+    MATERIAL* material = material_system_acquire("cobblestone");
+    material_system_value_set(material, "diffuse_color", color.elements, 4);
+    material_system_release("cobblestone");
+}
+
 static b8 is_loaded(const TESTBED_GAME_STATE* state) {
     b8 is_idle = game_world_is_loaded(&state->world) && job_system_is_idle();
     loaded_frames = is_idle ? loaded_frames + 1 : 0;
@@ -262,7 +271,11 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
         case PICTURE_CHANGE_BOX_SHOWN:
             box_hidden_set(state, change == PICTURE_CHANGE_BOX_HIDDEN);
             return false;
+        case PICTURE_CHANGE_MATERIAL_CHANGED:
+            box_color_set((Vector4){{{1.0f, 0.1f, 0.0f, 1.0f}}});
+            return false;
         case PICTURE_CHANGE_BOX_REMOVED:
+            box_color_set((Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}});
             yworld_despawn(state->world.tree->world, state->world.pictures_box);
             state->world.pictures_box = ENTITY_HANDLE_INVALID;
             return false;

@@ -7,6 +7,7 @@
 #include "vulkan_shader_compiler.h"
 #include "vulkan_utils.h"
 #include "vulkan_light_grid.h"
+#include "vulkan_materials.h"
 
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -46,14 +47,12 @@ typedef struct VULKAN_MDI_GLOBAL_LIGHTS {
     (sizeof(VULKAN_MDI_GLOBAL_SHADOWS) + sizeof(VULKAN_MDI_GLOBAL_LIGHTS) + RENDER_MAX_EYES * (2 * sizeof(Matrice4) + sizeof(Vector4)) + 16)
 STATIC_ASSERT(VULKAN_MDI_GLOBAL_UBO_MAX_SIZE <= VULKAN_MDI_GLOBAL_UBO_STRIDE, "VULKAN_MDI_GLOBAL_UBO_STRIDE is too small.");
 
-/** @brief Exact std430 match with draw_data in shader.wgsl (MDI) (96 bytes). */
+/** @brief Exact std430 match with draw_data in shader.wgsl (80 bytes). */
 typedef struct VULKAN_MDI_DRAW_DATA {
     Matrice4 model;
-    Vector4 diffuse_color;
-    u32 diffuse_tex;
-    u32 specular_tex;
-    u32 normal_tex;
-    f32 shininess;
+    /** @brief The place of the material in the material buffer. */
+    u32 material;
+    u32 unused[3];
 } VULKAN_MDI_DRAW_DATA;
 
 typedef struct VULKAN_MDI_BINDLESS_ENTRY {
@@ -83,6 +82,8 @@ typedef struct VULKAN_MDI_STATE {
     VULKAN_MDI_BINDLESS_ENTRY entries[VULKAN_MDI_MAX_BINDLESS_TEXTURES];
     u32 entry_count;
 
+    b8 textures_initialized;
+    b8 textures_failed;
     b8 initialized;
     b8 failed;
     b8 objects_failed;
@@ -194,33 +195,22 @@ static u32 vulkan_mdi_register_texture(VULKAN_CONTEXT* context, VULKAN_MDI_STATE
     return slot;
 }
 
-// Where the MDI variant of shader.wgsl finds its resources, see the set layouts in vulkan_mdi_init.
-static const YNAGA_BINDING vulkan_mdi_world_bindings[] = {
-    // {group, binding, set, vulkan_binding}: a sampler and its texture share one descriptor.
-    {2, 6, 0, 1}, {2, 7, 0, 1},    // shadow_map
-    {2, 8, 0, 2}, {2, 9, 0, 2},    // env_cubemap
-    {2, 10, 0, 3}, {2, 11, 0, 3},  // irradiance_map
-    {2, 12, 0, 4}, {2, 13, 0, 4},  // prefilter_map
-    {2, 14, 0, 5}, {2, 15, 0, 5},  // brdf_lut
-    {1, 0, 1, 0}, {1, 1, 1, 0},    // bindless textures
-    {0, 1, 0, 7},                  // light_grid
-};
-
-static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
+static VULKAN_MDI_STATE* vulkan_mdi_state_get(VULKAN_CONTEXT* context) {
     if (!context->mdi_state) {
         context->mdi_state = yallocate_aligned(sizeof(VULKAN_MDI_STATE), 8, MEMORY_TAG_VULKAN);
         yzero_memory(context->mdi_state, sizeof(VULKAN_MDI_STATE));
     }
-    VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
-    if (state->initialized) {
-        return true;
-    }
-    if (state->failed) {
-        return false;
-    }
+    return (VULKAN_MDI_STATE*)context->mdi_state;
+}
 
+// All textures of materials in one descriptor set, which shaders index by their numbers.
+static b8 vulkan_mdi_textures_init(VULKAN_CONTEXT* context, VULKAN_MDI_STATE* state) {
+    if (state->textures_initialized || state->textures_failed) {
+        return state->textures_initialized;
+    }
     VkDevice device = context->device.logical_device;
     VkAllocationCallbacks* alloc = context->allocator;
+    state->textures_failed = true;
 
     // Default fallback sampler.
     VkSamplerCreateInfo samp_info = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
@@ -235,40 +225,10 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
     samp_info.maxLod = VK_LOD_CLAMP_NONE;
     if (!vulkan_result_is_success(vkCreateSampler(device, &samp_info, alloc, &state->default_sampler))) {
         PRINT_ERROR("vulkan_mdi: failed to create default sampler.");
-        goto fail;
+        return false;
     }
 
-    // Set 0 layout: binding 0 UBO, bindings 1..5 combined image samplers, bindings 6 and 7 SSBOs (draws and light_grid).
-    VkDescriptorSetLayoutBinding global_bindings[8];
-    yzero_memory(global_bindings, sizeof(global_bindings));
-    global_bindings[0].binding = 0;
-    global_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    global_bindings[0].descriptorCount = 1;
-    global_bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    for (u32 i = 1; i <= 5; ++i) {
-        global_bindings[i].binding = i;
-        global_bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        global_bindings[i].descriptorCount = 1;
-        global_bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    }
-    global_bindings[6].binding = 6;
-    global_bindings[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    global_bindings[6].descriptorCount = 1;
-    global_bindings[6].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    global_bindings[7] = global_bindings[6];
-    global_bindings[7].binding = 7;
-    global_bindings[7].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    VkDescriptorSetLayoutCreateInfo global_layout_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    global_layout_info.bindingCount = 8;
-    global_layout_info.pBindings = global_bindings;
-    if (!vulkan_result_is_success(vkCreateDescriptorSetLayout(device, &global_layout_info, alloc, &state->global_set_layout))) {
-        PRINT_ERROR("vulkan_mdi: failed to create global descriptor set layout.");
-        goto fail;
-    }
-
-    // Set 1 layout: bindless sampled texture array (partially bound + update after bind).
+    // Bindless sampled texture array (partially bound + update after bind).
     VkDescriptorSetLayoutBinding bindless_binding = {0};
     bindless_binding.binding = 0;
     bindless_binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -287,6 +247,96 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
     bindless_layout_info.pBindings = &bindless_binding;
     if (!vulkan_result_is_success(vkCreateDescriptorSetLayout(device, &bindless_layout_info, alloc, &state->bindless_set_layout))) {
         PRINT_ERROR("vulkan_mdi: failed to create bindless descriptor set layout.");
+        return false;
+    }
+
+    // Bindless descriptor pool & single persistent set.
+    VkDescriptorPoolSize bindless_pool_size = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VULKAN_MDI_MAX_BINDLESS_TEXTURES};
+    VkDescriptorPoolCreateInfo bindless_pool_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    bindless_pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+    bindless_pool_info.poolSizeCount = 1;
+    bindless_pool_info.pPoolSizes = &bindless_pool_size;
+    bindless_pool_info.maxSets = 1;
+    if (!vulkan_result_is_success(vkCreateDescriptorPool(device, &bindless_pool_info, alloc, &state->bindless_pool))) {
+        PRINT_ERROR("vulkan_mdi: failed to create bindless descriptor pool.");
+        return false;
+    }
+
+    VkDescriptorSetAllocateInfo bindless_alloc = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    bindless_alloc.descriptorPool = state->bindless_pool;
+    bindless_alloc.descriptorSetCount = 1;
+    bindless_alloc.pSetLayouts = &state->bindless_set_layout;
+    if (!vulkan_result_is_success(vkAllocateDescriptorSets(device, &bindless_alloc, &state->bindless_set))) {
+        PRINT_ERROR("vulkan_mdi: failed to allocate bindless descriptor set.");
+        return false;
+    }
+
+    // Seed slot 0 with the default texture so index 0 is always valid.
+    vulkan_mdi_register_texture(context, state, 0);
+    state->textures_initialized = true;
+    state->textures_failed = false;
+    return true;
+}
+
+// Where the MDI variant of shader.wgsl finds its resources, see the set layouts in vulkan_mdi_init.
+static const YNAGA_BINDING vulkan_mdi_world_bindings[] = {
+    // {group, binding, set, vulkan_binding}: a sampler and its texture share one descriptor.
+    {2, 6, 0, 1}, {2, 7, 0, 1},    // shadow_map
+    {2, 8, 0, 2}, {2, 9, 0, 2},    // env_cubemap
+    {2, 10, 0, 3}, {2, 11, 0, 3},  // irradiance_map
+    {2, 12, 0, 4}, {2, 13, 0, 4},  // prefilter_map
+    {2, 14, 0, 5}, {2, 15, 0, 5},  // brdf_lut
+    {1, 0, 1, 0}, {1, 1, 1, 0},    // bindless textures
+    {0, 1, 0, 7},                  // light_grid
+    {0, 2, 0, 8},                  // material_buffer
+};
+
+static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
+    VULKAN_MDI_STATE* state = vulkan_mdi_state_get(context);
+    if (state->initialized) {
+        return true;
+    }
+    if (state->failed) {
+        return false;
+    }
+
+    VkDevice device = context->device.logical_device;
+    VkAllocationCallbacks* alloc = context->allocator;
+
+    if (!vulkan_mdi_textures_init(context, state)) {
+        goto fail;
+    }
+
+    // Set 0 layout: binding 0 UBO, bindings 1..5 combined image samplers, bindings 6 to 8 SSBOs (draws, light_grid and
+    // material_buffer).
+    VkDescriptorSetLayoutBinding global_bindings[9];
+    yzero_memory(global_bindings, sizeof(global_bindings));
+    global_bindings[0].binding = 0;
+    global_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    global_bindings[0].descriptorCount = 1;
+    global_bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    for (u32 i = 1; i <= 5; ++i) {
+        global_bindings[i].binding = i;
+        global_bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        global_bindings[i].descriptorCount = 1;
+        global_bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    global_bindings[6].binding = 6;
+    global_bindings[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    global_bindings[6].descriptorCount = 1;
+    global_bindings[6].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+
+    global_bindings[7] = global_bindings[6];
+    global_bindings[7].binding = 7;
+    global_bindings[7].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    global_bindings[8] = global_bindings[7];
+    global_bindings[8].binding = 8;
+
+    VkDescriptorSetLayoutCreateInfo global_layout_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    global_layout_info.bindingCount = 9;
+    global_layout_info.pBindings = global_bindings;
+    if (!vulkan_result_is_success(vkCreateDescriptorSetLayout(device, &global_layout_info, alloc, &state->global_set_layout))) {
+        PRINT_ERROR("vulkan_mdi: failed to create global descriptor set layout.");
         goto fail;
     }
 
@@ -294,7 +344,7 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
     VkDescriptorPoolSize global_pool_sizes[3] = {
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VULKAN_MAX_SWAPCHAIN_IMAGES},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5 * VULKAN_MAX_SWAPCHAIN_IMAGES},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * VULKAN_MAX_SWAPCHAIN_IMAGES},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * VULKAN_MAX_SWAPCHAIN_IMAGES},
     };
     VkDescriptorPoolCreateInfo global_pool_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     global_pool_info.poolSizeCount = 3;
@@ -315,27 +365,6 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
     global_alloc.pSetLayouts = global_layouts;
     if (!vulkan_result_is_success(vkAllocateDescriptorSets(device, &global_alloc, state->global_sets))) {
         PRINT_ERROR("vulkan_mdi: failed to allocate global descriptor sets.");
-        goto fail;
-    }
-
-    // Bindless descriptor pool & single persistent set.
-    VkDescriptorPoolSize bindless_pool_size = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VULKAN_MDI_MAX_BINDLESS_TEXTURES};
-    VkDescriptorPoolCreateInfo bindless_pool_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    bindless_pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
-    bindless_pool_info.poolSizeCount = 1;
-    bindless_pool_info.pPoolSizes = &bindless_pool_size;
-    bindless_pool_info.maxSets = 1;
-    if (!vulkan_result_is_success(vkCreateDescriptorPool(device, &bindless_pool_info, alloc, &state->bindless_pool))) {
-        PRINT_ERROR("vulkan_mdi: failed to create bindless descriptor pool.");
-        goto fail;
-    }
-
-    VkDescriptorSetAllocateInfo bindless_alloc = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    bindless_alloc.descriptorPool = state->bindless_pool;
-    bindless_alloc.descriptorSetCount = 1;
-    bindless_alloc.pSetLayouts = &state->bindless_set_layout;
-    if (!vulkan_result_is_success(vkAllocateDescriptorSets(device, &bindless_alloc, &state->bindless_set))) {
-        PRINT_ERROR("vulkan_mdi: failed to allocate bindless descriptor set.");
         goto fail;
     }
 
@@ -426,9 +455,6 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
         goto fail;
     }
 
-    // Seed slot 0 with the default texture so index 0 is always valid.
-    vulkan_mdi_register_texture(context, state, 0);
-
     state->initialized = true;
     PRINT_INFO("Vulkan bindless Multi-Draw Indirect world pipeline ready (max %u draws, %u textures).", VULKAN_MDI_MAX_DRAWS, VULKAN_MDI_MAX_BINDLESS_TEXTURES);
     return true;
@@ -515,11 +541,7 @@ void vulkan_mdi_shutdown(VULKAN_CONTEXT* context) {
 
 // The object buffer is shared by the world and shadow draws, which can each be unavailable on their own.
 static b8 vulkan_mdi_object_buffer_init(VULKAN_CONTEXT* context) {
-    if (!context->mdi_state) {
-        context->mdi_state = yallocate_aligned(sizeof(VULKAN_MDI_STATE), 8, MEMORY_TAG_VULKAN);
-        yzero_memory(context->mdi_state, sizeof(VULKAN_MDI_STATE));
-    }
-    VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
+    VULKAN_MDI_STATE* state = vulkan_mdi_state_get(context);
     if (state->draw_cpu_scratch) {
         return true;
     }
@@ -537,6 +559,15 @@ static b8 vulkan_mdi_object_buffer_init(VULKAN_CONTEXT* context) {
     return true;
 }
 
+u32 vulkan_renderer_texture_number_get(RENDERER_PLUGIN* plugin, const struct TEXTURE_MAP* map) {
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context->device.supports_bindless || !context->device.supports_multi_draw_indirect) {
+        return 0;
+    }
+    VULKAN_MDI_STATE* state = vulkan_mdi_state_get(context);
+    return vulkan_mdi_textures_init(context, state) ? vulkan_mdi_register_texture(context, state, map) : 0;
+}
+
 b8 vulkan_renderer_mdi_objects_update(RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision) {
     if (!plugin || !pass || !pass->internal_data || !objects || object_count == 0 || object_count > VULKAN_MDI_MAX_DRAWS) {
         return false;
@@ -545,8 +576,6 @@ b8 vulkan_renderer_mdi_objects_update(RENDERER_PLUGIN* plugin, RENDERPASS* pass,
     if (!context || !context->device.supports_multi_draw_indirect || !vulkan_mdi_object_buffer_init(context)) {
         return false;
     }
-    // Only the world draw uses textures. Without it, the shadow draw still needs the matrices.
-    b8 has_textures = context->device.supports_bindless && vulkan_mdi_init(context, (VULKAN_RENDERPASS*)pass->internal_data);
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
 
     u32 set_index = context->image_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->image_index : 0;
@@ -572,11 +601,7 @@ b8 vulkan_renderer_mdi_objects_update(RENDERER_PLUGIN* plugin, RENDERPASS* pass,
         for (u32 k = first; k < end; ++k) {
             VULKAN_MDI_DRAW_DATA* draw = &state->draw_cpu_scratch[k - first];
             draw->model = objects[k].model;
-            draw->diffuse_color = objects[k].diffuse_color;
-            draw->diffuse_tex = has_textures ? vulkan_mdi_register_texture(context, state, objects[k].diffuse_map) : 0;
-            draw->specular_tex = has_textures ? vulkan_mdi_register_texture(context, state, objects[k].specular_map) : 0;
-            draw->normal_tex = has_textures ? vulkan_mdi_register_texture(context, state, objects[k].normal_map) : 0;
-            draw->shininess = objects[k].shininess;
+            draw->material = objects[k].material;
         }
         if (!renderer_renderbuffer_load_range(
                 &state->draw_ssbo_buffer,
@@ -636,7 +661,7 @@ b8 vulkan_renderer_mdi_world_draw(
         return false;
     }
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
-    if (!state->draw_cpu_scratch) {
+    if (!state->draw_cpu_scratch || !vulkan_materials_ensure(plugin)) {
         return false;  // vulkan_renderer_mdi_objects_update comes first.
     }
 
@@ -688,7 +713,8 @@ b8 vulkan_renderer_mdi_world_draw(
 
     VkDescriptorSet global_set = state->global_sets[set_index];
     VkDescriptorBufferInfo light_info = vulkan_light_grid_descriptor_get(context, set_index);
-    VkWriteDescriptorSet writes[8];
+    VkDescriptorBufferInfo materials_info = vulkan_materials_descriptor_get(context, set_index);
+    VkWriteDescriptorSet writes[9];
     yzero_memory(writes, sizeof(writes));
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = global_set;
@@ -713,7 +739,10 @@ b8 vulkan_renderer_mdi_world_draw(
     writes[7] = writes[6];
     writes[7].dstBinding = 7;
     writes[7].pBufferInfo = &light_info;
-    vkUpdateDescriptorSets(context->device.logical_device, 8, writes, 0, 0);
+    writes[8] = writes[6];
+    writes[8].dstBinding = 8;
+    writes[8].pBufferInfo = &materials_info;
+    vkUpdateDescriptorSets(context->device.logical_device, 9, writes, 0, 0);
 
     // Bind pipeline, Set 0 + Set 1, and issue ONE Multi-Draw Indirect call!
     VULKAN_COMMAND_BUFFER* cmd = &context->graphics_command_buffers[context->command_buffer_index];
@@ -928,11 +957,7 @@ b8 vulkan_renderer_mdi_shadow_draw(
 }
 
 static b8 vulkan_instanced_cubes_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
-    if (!context->mdi_state) {
-        context->mdi_state = yallocate_aligned(sizeof(VULKAN_MDI_STATE), 8, MEMORY_TAG_VULKAN);
-        yzero_memory(context->mdi_state, sizeof(VULKAN_MDI_STATE));
-    }
-    VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
+    VULKAN_MDI_STATE* state = vulkan_mdi_state_get(context);
     if (state->cube_initialized) {
         return true;
     }

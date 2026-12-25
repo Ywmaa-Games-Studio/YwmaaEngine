@@ -396,11 +396,7 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
             RHI_MDI_OBJECT* mdi = &data->mdi_objects[i];
             mdi->revision = data->synced_revision;
             mdi->model = object->draw.model;
-            mdi->diffuse_color = m->diffuse_color;
-            mdi->shininess = m->shiness;
-            mdi->diffuse_map = &m->diffuse_map;
-            mdi->specular_map = &m->specular_map;
-            mdi->normal_map = &m->normal_map;
+            mdi->material = m->place;
 
             GPU_CULL_OBJECT* cull = &data->cull_objects[i];
             if (i < data->synced_count) {
@@ -926,7 +922,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     b8 can_mdi = objects_synced && data->all_support_mdi && renderer_graphics_settings_multi_draw(&gfx, caps) &&
                  self->renderpass_count > 0 &&
                  renderer_mdi_objects_update(&self->passes[0], data->mdi_objects, object_count, data->synced_revision);
-    b8 world_mdi = can_mdi && caps->supports_bindless;
+    b8 world_mdi = can_mdi && caps->supports_bindless && material_system_upload();
     b8 shadow_mdi = can_mdi && draw_shadows;
     // The packet has no opaque objects if the setting was on when it was built.
     b8 gpu_cull = objects_synced && data->gpu_cull_ready && !packet->opaque_indices;

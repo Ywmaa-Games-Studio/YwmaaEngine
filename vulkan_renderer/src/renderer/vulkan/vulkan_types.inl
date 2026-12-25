@@ -551,6 +551,9 @@ typedef struct VULKAN_CONTEXT {
     //START The pixel that is read without waiting (picking).
     /** @brief A RENDER_LIGHT_GRID for each swapchain image, see vulkan_light_grid.h. */
     RENDER_BUFFER light_grid_buffer;
+    /** @brief The values of all materials for each swapchain image, see vulkan_materials.h, and how new each copy is. */
+    RENDER_BUFFER materials_buffer;
+    u64 materials_revisions[VULKAN_MAX_SWAPCHAIN_IMAGES];
     RENDER_BUFFER pick_readback_buffer;
     b8 pick_readback_buffer_created;
     b8 pixel_read_pending;

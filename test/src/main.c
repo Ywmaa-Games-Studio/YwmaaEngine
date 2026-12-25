@@ -53,6 +53,7 @@
 #include "renderer/gpu_driven_tests.h"
 #include "renderer/ambient_occlusion_tests.h"
 #include "renderer/light_grid_tests.h"
+#include "renderer/material_buffer_tests.h"
 #include "renderer/debug_lines_tests.h"
 #include "renderer/shader_preprocessor_tests.h"
 #include "resources/image_mips_tests.h"
@@ -129,6 +130,7 @@ int main() {
     render_scene_register_tests();
     gpu_driven_register_tests();
     light_grid_register_tests();
+    material_buffer_register_tests();
     debug_lines_register_tests();
     ambient_occlusion_register_tests();
     shader_preprocessor_register_tests();

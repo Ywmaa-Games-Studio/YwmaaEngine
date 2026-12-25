@@ -11,7 +11,7 @@ struct VertexInput {
 // Multi-draw: the first instance of each indirect command selects the object. Same buffer as draw_data in shader.wgsl.
 struct draw_data {
     model: mat4x4<f32>,
-    material: array<vec4f, 2>,
+    material: u32,
 };
 struct push_constants {
     light_space: mat4x4<f32>,

@@ -199,12 +199,11 @@ typedef struct MATERIAL {
     u32 generation;
     u32 internal_id;
     char name[MATERIAL_NAME_MAX_LENGTH];
-    Vector4 diffuse_color;
+    /** @brief Where its values are in the material buffer. See material_system_value_set(). */
+    u32 place;
     TEXTURE_MAP diffuse_map;
     TEXTURE_MAP specular_map;
     TEXTURE_MAP normal_map;
-    /** @brief The material shiness, determines how concentrated the specular lighting is. */
-    f32 shiness;
 
     u32 shader_id;
 

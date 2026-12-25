@@ -2,6 +2,7 @@
 
 #include "renderer/vulkan/vulkan_backend.h"
 #include "renderer/vulkan/vulkan_light_grid.h"
+#include "renderer/vulkan/vulkan_materials.h"
 #include "renderer/vulkan/vulkan_mdi.h"
 #include "renderer/vulkan/vulkan_window.h"
 
@@ -94,6 +95,8 @@ b8 vulkan_renderer_create(void* out_interface) {
     out_renderer_backend->compute_dispatch = vulkan_renderer_compute_dispatch;
     out_renderer_backend->mdi_objects_update = vulkan_renderer_mdi_objects_update;
     out_renderer_backend->light_grid_set = vulkan_renderer_light_grid_set;
+    out_renderer_backend->material_buffer_update = vulkan_renderer_material_buffer_update;
+    out_renderer_backend->texture_number_get = vulkan_renderer_texture_number_get;
     out_renderer_backend->mdi_world_draw = vulkan_renderer_mdi_world_draw;
     out_renderer_backend->mdi_shadow_draw = vulkan_renderer_mdi_shadow_draw;
     out_renderer_backend->instanced_cubes_draw = vulkan_renderer_instanced_cubes_draw;

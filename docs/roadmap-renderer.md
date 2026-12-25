@@ -125,9 +125,8 @@ Materials have color, specular and normal maps, a color and shininess. Metallic 
 - **Watch out:** cutout makes shadows slower on phones, so only draw those objects that way.
 - **Done when:** the glTF sample models for these features look right on both backends, and Sponza is not slower.
 
-### 6. Compressed textures: measure on the Quest
-Built and measured on PC and phone ([history](renderer-history.md#compressed-textures)).
-- **Still to do:** memory, loading and frame time on the Quest: Sponza with and without `--es no_texture_compression 1`.
+### 6. Compressed textures: size of Android apps
+Built and measured on PC, phone and Quest ([history](renderer-history.md#compressed-textures)).
 - **Decision needed:** whether Android apps should leave out the images that they have compressed. With both, the testbed's app is 433 instead of 276 MB; without the images about 200 MB, but GPUs without ASTC would then have no textures.
 
 ### 7. Anti-aliasing (FXAA)

@@ -420,6 +420,12 @@ E_TEXTURE_FORMAT renderer_texture_format_get(void) {
     if (!caps || !engine_texture_compression_get()) {
         return TEXTURE_FORMAT_RGBA8;
     }
+#ifdef YPLATFORM_ANDROID
+    // Apps bring ASTC along. Some GPUs, such as the Quest's, also read BC7, but the device would have to compress it first.
+    if (caps->supports_astc) {
+        return TEXTURE_FORMAT_ASTC_4X4;
+    }
+#endif
     return caps->supports_bc7 ? TEXTURE_FORMAT_BC7 : (caps->supports_astc ? TEXTURE_FORMAT_ASTC_4X4 : TEXTURE_FORMAT_RGBA8);
 #endif
 }

@@ -889,9 +889,11 @@ Sponza with everything else in the scene, 1,800 frames, two runs each in turns:
 | PC, WebGPU (one run): world pass on the GPU | 0.406 ms | 0.370 ms |
 | Phone, loading textures | 2.48, 2.65 s | 0.66, 0.65 s |
 | Phone, frame p50 | 23.4, 23.3 ms | 23.0, 22.8 ms |
+| Quest 3S, loading textures | 2.06, 2.01 s | 0.76, 0.89 s |
+| Quest 3S, frame p50 | 20.7, 20.7 ms | 19.9, 19.8 ms |
 
 - **The first time takes longer** if nothing was compressed before: 4.6 s on the PC and 36 s on the phone. That is why Android apps bring them along.
 - **Quality:** on 58 of our textures 45.5 dB for BC7 (`bc7enc` 45.3 dB) and 48.1 dB for ASTC (`astcenc -fast` 51.1 dB). Pictures of Sponza differ from uncompressed ones by 45 to 55 dB, and the picture tests pass with the saved pictures. Opaque pixels may get an alpha of 254 of 255 in BC7.
 - **What stays uncompressed:** the sky, pictures of the UI, sizes that aren't a multiple of 4, GPUs without the formats, and the web, where a browser would have to compress again on every visit.
 - **The app gets bigger,** from 276 to 433 MB for the testbed, because the images are still in it.
-- **Not measured on the Quest yet:** it was locked.
+- **Android always takes ASTC if the GPU has it.** The Quest also reads BC7 and took that at first, so it ignored the ASTC files in the app and spent 21 s compressing on its first start.

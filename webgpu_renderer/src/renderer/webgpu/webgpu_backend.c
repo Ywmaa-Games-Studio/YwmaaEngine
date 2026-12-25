@@ -598,6 +598,7 @@ void webgpu_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->supports_sync2 = false;
     out_caps->supports_bindless = false;
     out_caps->supports_multi_draw_indirect = false;
+    out_caps->prefers_single_draws = false;
     out_caps->supports_timestamp_queries = (context->timestamp_query_set != 0);
     if (context->adapter_name[0]) {
         string_ncopy(out_caps->device_name, context->adapter_name, sizeof(out_caps->device_name) - 1);

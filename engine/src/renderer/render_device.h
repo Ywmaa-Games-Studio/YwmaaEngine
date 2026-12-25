@@ -186,6 +186,7 @@ typedef struct RHI_CAPABILITIES {
     b8 supports_anisotropy;
     b8 supports_bindless;
     b8 supports_multi_draw_indirect;
+    b8 prefers_single_draws;  // multi-draw works, but its pixel shader is slower: headsets with an Adreno GPU, such as the Quest
     b8 supports_draw_indirect_count;
     b8 supports_timestamp_queries;
     char device_name[128];

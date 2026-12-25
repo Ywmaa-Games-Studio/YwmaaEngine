@@ -721,3 +721,18 @@ Quest 3S, both eyes, 1,800 frames, `--es ui none`, lying on a table, CPU culling
 **The beam that was missing in the right eye.** At first the shader turned a controller's beam towards each eye. On an RTX 3070 it then vanished for the right eye, only without Hi-Z. The shader got a length near 0 where the CPU got 0.379 from the same values, so it is probably the driver, but that isn't proven. Now the CPU turns the beam to the middle between the eyes, which looks the same (at most 4 of 255 levels different).
 
 **Picture tests:** neither the desktop's nor the VR pictures changed. Builds that use the first eye's view, or the first layer, for both eyes fail in `vr/inside-*_right`.
+
+### Single draws on the Quest
+
+While the CPU culls, the automatic mode now uses single draws in headsets with an Adreno GPU, because multi-draw's pixel shader is slower there (see "Why multi-draw is slower on the Quest" above). GPU culling still uses multi-draw, from 1,000 geometries as before. If culling is chosen by hand, multi-draw stays as the setting says. The backend reports the preference (`RHI_CAPABILITIES.prefers_single_draws`), and `renderer_graphics_settings_multi_draw()` decides.
+
+Quest 3S, measured like the table above, CPU culling, the build with multiview:
+
+| Test | Multi-draw, frame p50 (ms) | Single draws (ms) | Single draws recorded for the world |
+| --- | ---: | ---: | ---: |
+| Sponza | 19.0, 19.1 | 17.9, 17.9 | 88 |
+| 500 boxes | 28.1, 28.1, 28.5 | 24.1, 24.0 | 133 |
+| 900 boxes | 29.7, 29.9, 30.0 | 25.0, 25.0 | about 243 |
+
+- **More draws don't take the advantage away:** recording about 243 of them costs the CPU about 0.2 ms more than multi-draw (`views` 0.46 instead of 0.21 ms).
+- **Not measured:** more than 1,000 geometries, and the automatic mode itself on the headset. The numbers are from `--no-mdi`.

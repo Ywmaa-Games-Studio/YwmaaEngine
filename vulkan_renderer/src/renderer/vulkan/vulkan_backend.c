@@ -542,6 +542,8 @@ void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->supports_anisotropy = context->device.features.samplerAnisotropy ? true : false;
     out_caps->supports_bindless = context->device.supports_bindless;
     out_caps->supports_multi_draw_indirect = context->device.supports_multi_draw_indirect;
+    const u32 vendor_qualcomm = 0x5143;
+    out_caps->prefers_single_draws = vulkan_xr_enabled() && context->device.properties.vendorID == vendor_qualcomm;
     out_caps->supports_draw_indirect_count = context->device.supports_draw_indirect_count;
     out_caps->supports_timestamp_queries = (context->timestamp_query_pool != 0);
     string_ncopy(out_caps->device_name, context->device.properties.deviceName, sizeof(out_caps->device_name) - 1);

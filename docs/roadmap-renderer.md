@@ -100,18 +100,18 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 
 **Where it stands** (Sponza, Mali-G610 phone, 2712×1220, frame p50): 24.8 ms on Vulkan and WebGPU while nothing moves, 25.3 ms with a moving camera, which redraws a cascade in about every fifth frame, and about 35.5 ms when all shadows are redrawn (`shadow_draws=4` in the `[PERF]` line). Of Vulkan's GPU time, redrawing shadows takes 11 ms, the world 21 ms, bloom, tonemapping and UI 2.8 ms. That was with the smaller settings panel from before `6aac595`. The new one covers most of the phone's screen, and with it bloom, tonemapping and UI take 5.2 ms and the frame about 27 ms. Leave the UI out with `--es ui none`, or measure old and new builds with the same one. Measured again later without the UI, on Vulkan: 22.9 ms while nothing moves, 29.0 ms with one moving object, which was 33.0 ms before distant shadows could lag.
 
-Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks, without the UI): 19.0 ms while nothing moves, of which the world takes about 16.6 ms and bloom and tonemapping about 1.7 ms. With one moving object it takes 21.6 ms, of which shadows take 2.5 ms. With single draws (`--no-mdi`) it is 17.9 and 20.4 ms. 100 characters reach 72 FPS. Measured with the headset on a table, so don't compare with the older 29.7 ms (CPU culling) and 32.1 ms (GPU + Hi-Z). 72 FPS needs 13.9 ms. Older, faster numbers don't count, because one eye was missing most of the scene ([history](renderer-history.md#culling-choice-on-quest-and-the-missing-eye)).
+Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks, without the UI): 17.9 ms while nothing moves, of which the world takes about 16 ms and bloom and tonemapping about 1.6 ms. With one moving object it takes 20.4 ms, of which shadows take 2.3 ms. That is with single draws, measured with `--no-mdi`, which the automatic mode now uses there. With multi-draw it is 19.0 and 21.6 ms. 100 characters reach 72 FPS. Measured with the headset on a table, so don't compare with the older 29.7 ms (CPU culling) and 32.1 ms (GPU + Hi-Z). 72 FPS needs 13.9 ms. Older, faster numbers don't count, because one eye was missing most of the scene ([history](renderer-history.md#culling-choice-on-quest-and-the-missing-eye)).
 
 ## Next Steps, by Priority
 
 Each step should fit in one session.
 
-### 1. VR: single draws or multi-draw on the Quest
-Both eyes are drawn at once now ([history](renderer-history.md#vr-both-eyes-at-once-multiview)). What is left is a choice.
-- **Measured:** in Sponza, single draws are still about 1.1 ms faster on the Quest than multi-draw, because of its pixel shader. 100 characters take about the same.
-- **Proposed rule:** in VR on Adreno GPUs, the automatic mode uses single draws while it culls on the CPU, and multi-draw once a scene is large enough for GPU culling. Not decided yet.
-- **Watch out:** the limit for GPU culling (1,000 geometries) counts on multi-draw, so it must not go up to 25,000 because of this rule. Measure `--meshes=500` and `--meshes=900` both ways first: there, recording single draws may cost the CPU more than the GPU saves.
-- **Done when:** the automatic mode is as fast as the better of the two in every scene measured.
+### 1. VR: from which size the Quest should cull on the GPU
+Small. Both eyes are drawn at once, and the automatic mode uses single draws on the Quest while it culls on the CPU ([history](renderer-history.md#single-draws-on-the-quest)).
+- **Open:** from 1,000 geometries it changes to GPU culling + Hi-Z with multi-draw. That limit is from before, when the CPU also used multi-draw. At 900 boxes, single draws are now 5 ms faster than multi-draw, so the limit may be too low there.
+- **Scope:** measure `--meshes=1000`, `2000` and `4000` with `--no-mdi` and in the automatic mode, and give the Quest its own limit if needed. Also check in the `[PERF]` line that the automatic mode has `mdi=0` in Sponza and `mdi=1` with 1,000 boxes: so far only unit tests check this.
+- **Also:** compare the phone before and after multiview. It draws one view as before, but shares some of the code.
+- **Done when:** the automatic mode is as fast as the best choice in every scene measured.
 
 ### 2. VR: less detail at the edge of view (foveated rendering)
 - **Scope:** use the headset's own support (`XR_FB_foveation` with a Vulkan density map), with a setting for its strength.
@@ -280,7 +280,7 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 ## Decisions and Reasons
 
 - **WGSL + `naga` instead of Slang or GLSL:** one language for both backends, no tools to install, and shaders can change at runtime. Slang worked in a pilot but adds a large compiler for no gain in speed.
-- **CPU culling for normal scenes, GPU + Hi-Z for large ones:** on the phone, CPU culling is slightly faster in Sponza. The GPU wins from about 1,000 meshes with multi-draw, or 25,000 objects without. Quest follows the same rule. Below 1,000 it depends on how much is hidden behind other things, which the scene analysis doesn't know: 400 boxes are faster with Hi-Z on phone and Quest, Sponza's 401 meshes are not.
+- **CPU culling for normal scenes, GPU + Hi-Z for large ones:** on the phone, CPU culling is slightly faster in Sponza. The GPU wins from about 1,000 meshes with multi-draw, or 25,000 objects without. Quest follows the same rule, but draws one at a time while the CPU culls. Below 1,000 it depends on how much is hidden behind other things, which the scene analysis doesn't know: 400 boxes are faster with Hi-Z on phone and Quest, Sponza's 401 meshes are not.
 - **Swapchain images:** `max(surface minimum, frames in flight + 1)`. One more made Mali 9% slower; why is unknown.
 - **Bloom at a quarter of the size:** 0.8 instead of 1.9 ms on the phone, and it looks the same.
 - **Skinning in a compute shader, as Godot does:** each mesh is bent once per frame, and everything that draws it (4 shadow cascades, both eyes, picking, multi-draw) works as with a static mesh. Bending in each vertex shader would repeat it for all of them. The price is memory: every character has its own vertices.

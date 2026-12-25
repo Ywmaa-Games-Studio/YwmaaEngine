@@ -374,6 +374,36 @@ static u8 test_culling_auto_resolution(void) {
     return true;
 }
 
+static u8 test_multi_draw_choice(void) {
+    RENDERER_GRAPHICS_SETTINGS s = renderer_graphics_settings_default();
+    RHI_CAPABILITIES caps = {0};
+    expect_to_be_false(renderer_graphics_settings_multi_draw(&s, 0));
+    expect_to_be_false(renderer_graphics_settings_multi_draw(&s, &caps));
+    caps.supports_bindless = true;
+    caps.supports_multi_draw_indirect = true;
+    expect_to_be_true(renderer_graphics_settings_multi_draw(&s, &caps));
+
+    // On a Quest, only scenes that are large enough for GPU culling, and that limit stays where it is.
+    caps.prefers_single_draws = true;
+    SCENE_ANALYSIS scene = {0};
+    scene.geometry_count = RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES - 1u;
+    renderer_graphics_settings_resolve_culling(&s, &scene, &caps);
+    expect_to_be_false(s.gpu_culling_enabled);
+    expect_to_be_false(renderer_graphics_settings_multi_draw(&s, &caps));
+    scene.geometry_count = RENDERER_AUTO_GPU_CULL_MIN_MULTI_DRAW_GEOMETRIES;
+    renderer_graphics_settings_resolve_culling(&s, &scene, &caps);
+    expect_to_be_true(s.gpu_culling_enabled);
+    expect_to_be_true(renderer_graphics_settings_multi_draw(&s, &caps));
+
+    // Manual choices are never overridden.
+    s.culling_auto = false;
+    s.gpu_culling_enabled = false;
+    expect_to_be_true(renderer_graphics_settings_multi_draw(&s, &caps));
+    s.bindless_mdi_enabled = false;
+    expect_to_be_false(renderer_graphics_settings_multi_draw(&s, &caps));
+    return true;
+}
+
 static u8 test_scene_analysis(void) {
     GEOMETRY_CONFIG small = {0};
     small.vertex_count = 4;
@@ -398,6 +428,7 @@ static u8 test_scene_analysis(void) {
 void gpu_driven_register_tests(void) {
     test_manager_register_test(test_scene_analysis, "Scene analysis: geometry facts are gathered and summed");
     test_manager_register_test(test_culling_auto_resolution, "GPU-driven: automatic culling follows the workload and respects manual choices");
+    test_manager_register_test(test_multi_draw_choice, "GPU-driven: single draws where a GPU prefers them, multi-draw for large scenes");
     test_manager_register_test(test_gpu_driven_struct_alignment, "GPU-driven: indirect command and std430/WGSL struct alignment");
     test_manager_register_test(test_gpu_driven_cull_cpu, "GPU-driven: culling switches each view's draw commands on and off");
     test_manager_register_test(test_view_planes_match_frustum, "GPU-driven: planes from a view projection match the camera frustum, also for XR eyes");

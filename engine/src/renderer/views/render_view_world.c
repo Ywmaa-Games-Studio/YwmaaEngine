@@ -921,7 +921,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
 
     skinning_dispatch(slot, data->slot_count);
 
-    b8 can_mdi = objects_synced && data->all_support_mdi && gfx.bindless_mdi_enabled && caps && caps->supports_multi_draw_indirect &&
+    b8 can_mdi = objects_synced && data->all_support_mdi && renderer_graphics_settings_multi_draw(&gfx, caps) &&
                  self->renderpass_count > 0 &&
                  renderer_mdi_objects_update(&self->passes[0], data->mdi_objects, object_count, data->synced_revision);
     b8 world_mdi = can_mdi && caps->supports_bindless;

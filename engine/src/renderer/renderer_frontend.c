@@ -454,6 +454,13 @@ void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* sett
     settings->hiz_occlusion_enabled = dense;
 }
 
+b8 renderer_graphics_settings_multi_draw(const RENDERER_GRAPHICS_SETTINGS* settings, const RHI_CAPABILITIES* caps) {
+    if (!settings || !settings->bindless_mdi_enabled || !caps || !caps->supports_multi_draw_indirect) {
+        return false;
+    }
+    return !(caps->prefers_single_draws && settings->culling_auto && !settings->gpu_culling_enabled);
+}
+
 RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_get(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr) {
@@ -1604,7 +1611,7 @@ void renderer_frame_stats_log(void) {
         state_ptr->graphics_settings.gpu_culling_enabled ? "gpu" : "cpu",
         (u32)state_ptr->graphics_settings.culling_auto,
         (u32)state_ptr->graphics_settings.hiz_occlusion_enabled,
-        (u32)state_ptr->graphics_settings.bindless_mdi_enabled,
+        (u32)renderer_graphics_settings_multi_draw(&state_ptr->graphics_settings, &state_ptr->capabilities),
         state_ptr->graphics_settings.cube_stress_count,
         state_ptr->scene_analysis.mesh_count,
         state_ptr->scene_analysis.geometry_count,

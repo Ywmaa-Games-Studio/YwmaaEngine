@@ -678,6 +678,11 @@ YAPI RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void);
  * @param caps What the renderer can do. Can be null if unknown.
  */
 YAPI void renderer_graphics_settings_resolve_culling(RENDERER_GRAPHICS_SETTINGS* settings, const SCENE_ANALYSIS* scene, const RHI_CAPABILITIES* caps);
+/**
+ * @brief Whether the scene is drawn with multi-draw. While culling_auto is set and the CPU culls, GPUs that prefer single draws
+ * (RHI_CAPABILITIES.prefers_single_draws) get those. GPU culling keeps multi-draw, and so does culling chosen by hand.
+ */
+YAPI b8 renderer_graphics_settings_multi_draw(const RENDERER_GRAPHICS_SETTINGS* settings, const RHI_CAPABILITIES* caps);
 /** @brief Tells the renderer what the current scene contains, and updates the automatic choices. Called every frame by the render scene. */
 YAPI void renderer_scene_analysis_set(const SCENE_ANALYSIS* scene);
 YAPI SCENE_ANALYSIS renderer_scene_analysis_get(void);

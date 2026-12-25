@@ -758,6 +758,35 @@ b8 small_blocks_get_info(const SMALL_BLOCKS* small, const void* block, u64* out_
     return true;
 }
 
+b8 small_blocks_is_slab(const SMALL_BLOCKS* small, const void* block) {
+    if (!block || ((uintptr_t)block & (SMALL_SLAB_SIZE - 1U)) != 0) return false;
+    return slab_lookup(small, block) == (const SMALL_SLAB*)block;
+}
+
+b8 small_blocks_contains_address(const SMALL_BLOCKS* small, const void* ptr) {
+    if (!ptr) return false;
+    return slab_lookup(small, ptr) != 0;
+}
+
+void small_blocks_visit(const SMALL_BLOCKS* small, void (*visit)(void* user, void* block, u64 slot_size, u8 tag), void* user) {
+    if (!small || !visit) return;
+    for (SMALL_SLAB* slab = small->slabs_head; slab; slab = slab->next) {
+        u32 free_mask = atomic_load_explicit(&slab->free_page_mask, memory_order_relaxed);
+        for (u32 p = 0; p < SMALL_PAGES_PER_SLAB; ++p) {
+            if (free_mask & (1U << p)) continue;
+            SMALL_PAGE* page = page_at(slab, p);
+            _Atomic u8* tags = page_tags(page);
+            u8* slots = page_slots(page);
+            for (u32 i = 0; i < page->slot_count; ++i) {
+                u8 tag_plus_1 = atomic_load_explicit(&tags[i], memory_order_acquire);
+                if (tag_plus_1) {
+                    visit(user, slots + i * (u32)page->slot_size, page->slot_size, (u8)(tag_plus_1 - 1U));
+                }
+            }
+        }
+    }
+}
+
 void small_blocks_stats(const SMALL_BLOCKS* small, SMALL_STATS* out_stats) {
     i64 used = small->base_used;
     i64 alloc_count = small->base_alloc_count;

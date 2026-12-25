@@ -110,6 +110,15 @@ SMALL_FREE_RESULT small_blocks_free(SMALL_BLOCKS* small, void* block);
 // Lock-free query for block size and tag. False if not an allocated small block.
 b8 small_blocks_get_info(const SMALL_BLOCKS* small, const void* block, u64* out_size, u8* out_tag);
 
+// Lock-free check whether `block` is the base address of a live 64 KiB slab owned by `small`.
+b8 small_blocks_is_slab(const SMALL_BLOCKS* small, const void* block);
+
+// Lock-free check whether `ptr` falls inside any live 64 KiB slab owned by `small`.
+b8 small_blocks_contains_address(const SMALL_BLOCKS* small, const void* ptr);
+
+// Must be called with `small->mutex` held. Invokes `visit` for every live slot across all slabs.
+void small_blocks_visit(const SMALL_BLOCKS* small, void (*visit)(void* user, void* block, u64 slot_size, u8 tag), void* user);
+
 // Must be called with `small->mutex` held. Aggregates base + all active thread deltas.
 void small_blocks_stats(const SMALL_BLOCKS* small, SMALL_STATS* out_stats);
 // Must be called with `small->mutex` held. Computes deltas since the previous call and advances the watermark.

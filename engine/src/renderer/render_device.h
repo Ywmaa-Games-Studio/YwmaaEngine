@@ -165,6 +165,13 @@ typedef struct RHI_GPU_FRAME_TIMINGS {
     f64 ui_ms;
     b8 valid;
 } RHI_GPU_FRAME_TIMINGS;
+
+typedef struct RHI_VRAM_BUDGET {
+    u64 usage_bytes;
+    u64 budget_bytes;
+    u64 total_local_bytes;
+    b8 valid;
+} RHI_VRAM_BUDGET;
 //END Portable GPU enums.
 
 //START Backend capabilities and descriptors.

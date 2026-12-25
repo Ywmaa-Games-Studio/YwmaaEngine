@@ -566,6 +566,45 @@ void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES*
     out_caps->hardware_gpu_count = context->device.hardware_gpu_count;
 }
 
+b8 vulkan_renderer_vram_budget_get(RENDERER_PLUGIN* plugin, RHI_VRAM_BUDGET* out_budget) {
+    if (!plugin || !out_budget) return false;
+    *out_budget = (RHI_VRAM_BUDGET){0};
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    if (!context || !context->device.physical_device) return false;
+
+    u64 total_local = 0;
+    for (u32 i = 0; i < context->device.memory.memoryHeapCount; ++i) {
+        if (context->device.memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            total_local += (u64)context->device.memory.memoryHeaps[i].size;
+        }
+    }
+    out_budget->total_local_bytes = total_local;
+
+    if (!context->device.supports_memory_budget || !vkGetPhysicalDeviceMemoryProperties2) {
+        return false;
+    }
+
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget_props = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 mem_props2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+    mem_props2.pNext = &budget_props;
+    vkGetPhysicalDeviceMemoryProperties2(context->device.physical_device, &mem_props2);
+
+    u64 usage = 0;
+    u64 budget = 0;
+    u32 count = mem_props2.memoryProperties.memoryHeapCount;
+    if (count > VK_MAX_MEMORY_HEAPS) count = VK_MAX_MEMORY_HEAPS;
+    for (u32 i = 0; i < count; ++i) {
+        if (mem_props2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+            usage += (u64)budget_props.heapUsage[i];
+            budget += (u64)budget_props.heapBudget[i];
+        }
+    }
+    out_budget->usage_bytes = usage;
+    out_budget->budget_bytes = budget;
+    out_budget->valid = (budget > 0);
+    return out_budget->valid;
+}
+
 void vulkan_renderer_gpu_timing_scope_begin(RENDERER_PLUGIN* plugin, E_RHI_GPU_TIMING_SCOPE scope) {
     vulkan_timing_scope_begin((VULKAN_CONTEXT*)plugin->internal_context, scope);
 }

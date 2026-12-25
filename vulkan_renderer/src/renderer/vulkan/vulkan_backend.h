@@ -11,6 +11,7 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* backend, const RENDERER_BACKEND
 void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* backend);
 void vulkan_renderer_wait_idle(RENDERER_PLUGIN* plugin);
 void vulkan_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES* out_caps);
+b8 vulkan_renderer_vram_budget_get(RENDERER_PLUGIN* plugin, RHI_VRAM_BUDGET* out_budget);
 
 void vulkan_renderer_backend_on_resized(RENDERER_PLUGIN* backend, u16 width, u16 height);
 

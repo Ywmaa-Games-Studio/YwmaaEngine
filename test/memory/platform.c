@@ -4,22 +4,42 @@
 
 #include "core/logger.h"
 #include "core/ymemory.h"
-#include "core/ymutex.h"
 #include "platform/platform.h"
 
+#ifndef YMEMORY_NO_THREADS
+#include "core/ymutex.h"
 #include <pthread.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 u32 platform_blocks = 0;
+u32 platform_alloc_calls = 0;
+i32 platform_fail_after = -1;
 b8 platform_refuses = false;
+u32 mutex_creates = 0;
 u32 logged_errors = 0;
+u32 logged_warnings = 0;
 b8 log_errors = true;
+b8 capture_logs = false;
+char log_capture_buf[8192];
+u32 log_capture_len = 0;
+
+void log_capture_reset(void) {
+    log_capture_len = 0;
+    log_capture_buf[0] = 0;
+}
 
 void* platform_allocate(u64 size, b8 aligned) {
+    (void)aligned;
+    platform_alloc_calls++;
     if (platform_refuses) return 0;
+    if (platform_fail_after >= 0) {
+        if (platform_fail_after == 0) return 0;
+        platform_fail_after--;
+    }
     void* block = malloc((size_t)size);
     if (block) platform_blocks++;
     return block;
@@ -43,9 +63,29 @@ void* platform_set_memory(void* dest, i32 value, u64 size) {
 }
 
 void log_output(E_LOG_LEVEL level, const char* message, ...) {
-    if (level != LOG_LEVEL_ERROR) return;
-    logged_errors++;
-    if (!log_errors) return;
+    if (level == LOG_LEVEL_ERROR) {
+        logged_errors++;
+    } else if (level == LOG_LEVEL_WARNING) {
+        logged_warnings++;
+    } else {
+        return;
+    }
+    if (capture_logs) {
+        va_list cap_args;
+        va_start(cap_args, message);
+        u32 avail = (u32)sizeof(log_capture_buf) - log_capture_len;
+        if (avail > 2) {
+            int n = vsnprintf(log_capture_buf + log_capture_len, avail - 1, message, cap_args);
+            if (n > 0) {
+                u32 written = (u32)n < avail - 2 ? (u32)n : avail - 2;
+                log_capture_len += written;
+                log_capture_buf[log_capture_len++] = '\n';
+                log_capture_buf[log_capture_len] = 0;
+            }
+        }
+        va_end(cap_args);
+    }
+    if (level != LOG_LEVEL_ERROR || !log_errors) return;
     va_list arguments;
     va_start(arguments, message);
     vprintf(message, arguments);
@@ -58,7 +98,9 @@ void report_assertion_failure(const char* expression, const char* message, const
     fflush(stdout);
 }
 
+#ifndef YMEMORY_NO_THREADS
 b8 ymutex_create(YMUTEX* out_mutex) {
+    mutex_creates++;
     out_mutex->internal_data = malloc(sizeof(pthread_mutex_t));
     return out_mutex->internal_data && !pthread_mutex_init(out_mutex->internal_data, 0);
 }
@@ -75,8 +117,13 @@ b8 ymutex_lock(YMUTEX* mutex) {
 b8 ymutex_unlock(YMUTEX* mutex) {
     return !pthread_mutex_unlock(mutex->internal_data);
 }
+#endif
+
+char* string_duplicate_debug(const char* text, const char* file, u32 line) {
+    char* copy = yallocate_debug(strlen(text) + 1, MEMORY_TAG_STRING, file, line);
+    return copy ? strcpy(copy, text) : 0;
+}
 
 char* string_duplicate(const char* text) {
-    char* copy = yallocate(strlen(text) + 1, MEMORY_TAG_STRING);
-    return copy ? strcpy(copy, text) : 0;
+    return string_duplicate_debug(text, "<unknown>", 0);
 }

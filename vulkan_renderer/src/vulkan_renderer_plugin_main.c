@@ -11,6 +11,7 @@ b8 vulkan_renderer_create(void* out_interface) {
     out_renderer_backend->shutdown = vulkan_renderer_backend_shutdown;
     out_renderer_backend->wait_idle = vulkan_renderer_wait_idle;
     out_renderer_backend->capabilities_get = vulkan_renderer_capabilities_get;
+    out_renderer_backend->vram_budget_get = vulkan_renderer_vram_budget_get;
     out_renderer_backend->frame_begin = vulkan_renderer_backend_frame_begin;
     out_renderer_backend->frame_end = vulkan_renderer_backend_frame_end;
     out_renderer_backend->viewport_set = vulkan_renderer_viewport_set;

@@ -345,6 +345,7 @@ typedef struct RENDERER_PLUGIN {
 
     void (*wait_idle)(struct RENDERER_PLUGIN* plugin);
     void (*capabilities_get)(struct RENDERER_PLUGIN* plugin, RHI_CAPABILITIES* out_caps);
+    b8 (*vram_budget_get)(struct RENDERER_PLUGIN* plugin, RHI_VRAM_BUDGET* out_budget);
 
     void (*resized)(struct RENDERER_PLUGIN* plugin, u16 width, u16 height);
 

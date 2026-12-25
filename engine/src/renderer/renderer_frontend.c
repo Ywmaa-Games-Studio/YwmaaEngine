@@ -400,6 +400,16 @@ const RHI_CAPABILITIES* renderer_device_capabilities_get(void) {
     return &state_ptr->capabilities;
 }
 
+b8 renderer_vram_budget_get(RHI_VRAM_BUDGET* out_budget) {
+    if (!out_budget) return false;
+    *out_budget = (RHI_VRAM_BUDGET){0};
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !state_ptr->plugin.vram_budget_get) {
+        return false;
+    }
+    return state_ptr->plugin.vram_budget_get(&state_ptr->plugin, out_budget);
+}
+
 RENDER_GRAPH* renderer_frame_graph_get(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr) {

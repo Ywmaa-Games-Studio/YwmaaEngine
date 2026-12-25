@@ -635,6 +635,7 @@ void create_logical_device(VULKAN_CONTEXT* context){
     b8 has_sync2_ext = false;
     b8 has_descriptor_indexing_ext = false;
     b8 has_draw_indirect_count_ext = false;
+    b8 has_memory_budget_ext = false;
     u32 available_extension_count = 0;
     VkExtensionProperties* available_extensions = 0;
     VK_CHECK(vkEnumerateDeviceExtensionProperties(context->device.physical_device, 0, &available_extension_count, 0));
@@ -653,16 +654,23 @@ void create_logical_device(VULKAN_CONTEXT* context){
                 has_descriptor_indexing_ext = true;
             } else if (strings_equal(available_extensions[i].extensionName, VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)) {
                 has_draw_indirect_count_ext = true;
+            } else if (strings_equal(available_extensions[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+                has_memory_budget_ext = true;
             }
         }
     }
     yfree(available_extensions);
 
-    const char* extension_names[12];
+    const char* extension_names[16];
     u32 extension_count = 0;
     extension_names[extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     if (portability_required) {
         extension_names[extension_count++] = "VK_KHR_portability_subset";
+    }
+    context->device.supports_memory_budget = false;
+    if (has_memory_budget_ext && vkGetPhysicalDeviceMemoryProperties2) {
+        extension_names[extension_count++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
+        context->device.supports_memory_budget = true;
     }
 
     // Keep feature structs at function scope so pointers chained into pNext stay valid for vkCreateDevice.

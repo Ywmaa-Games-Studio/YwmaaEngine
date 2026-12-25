@@ -13,15 +13,16 @@ typedef struct DARRAY_HEADER {
     u64 length;
     u64 stride;
     ALLOCATOR allocator;
+#if YMEMORY_DEBUG
+    const char* alloc_file;
+    u32 alloc_line;
+    u32 debug_pad;
+#endif
 } DARRAY_HEADER;
 
 STATIC_ASSERT(sizeof(DARRAY_HEADER) % DARRAY_ALIGNMENT == 0, "DARRAY_HEADER must preserve 16-byte alignment for elements.");
 
-void* _darray_create(u64 length, u64 stride) {
-    return _darray_create_with(length, stride, allocator_heap(MEMORY_TAG_DARRAY));
-}
-
-void* _darray_create_with(u64 length, u64 stride, ALLOCATOR allocator) {
+void* _darray_create_with_debug(u64 length, u64 stride, ALLOCATOR allocator, const char* file, u32 line) {
     if (stride > 0 && length > (UINT64_MAX - sizeof(DARRAY_HEADER)) / stride) {
         PRINT_ERROR("_darray_create_with - size overflow (length %llu, stride %llu).",
                     (unsigned long long)length, (unsigned long long)stride);
@@ -29,7 +30,7 @@ void* _darray_create_with(u64 length, u64 stride, ALLOCATOR allocator) {
     }
     u64 total_size = sizeof(DARRAY_HEADER) + length * stride;
     // allocator_allocate already returns zeroed memory.
-    DARRAY_HEADER* header = allocator_allocate(&allocator, total_size, DARRAY_ALIGNMENT, MEMORY_TAG_DARRAY);
+    DARRAY_HEADER* header = allocator_allocate_debug(&allocator, total_size, DARRAY_ALIGNMENT, MEMORY_TAG_DARRAY, file, line);
     if (!header) {
         return 0;
     }
@@ -37,7 +38,24 @@ void* _darray_create_with(u64 length, u64 stride, ALLOCATOR allocator) {
     header->length = 0;
     header->stride = stride;
     header->allocator = allocator;
+#if YMEMORY_DEBUG
+    header->alloc_file = file;
+    header->alloc_line = line;
+    header->debug_pad = 0;
+#endif
     return (void*)(header + 1);
+}
+
+void* _darray_create_debug(u64 length, u64 stride, const char* file, u32 line) {
+    return _darray_create_with_debug(length, stride, allocator_heap(MEMORY_TAG_DARRAY), file, line);
+}
+
+void* _darray_create(u64 length, u64 stride) {
+    return _darray_create_with_debug(length, stride, allocator_heap(MEMORY_TAG_DARRAY), "<unknown>", 0);
+}
+
+void* _darray_create_with(u64 length, u64 stride, ALLOCATOR allocator) {
+    return _darray_create_with_debug(length, stride, allocator, "<unknown>", 0);
 }
 
 void _darray_destroy(void* array) {
@@ -85,7 +103,11 @@ void* _darray_resize(void* array) {
     u64 old_total = sizeof(DARRAY_HEADER) + old_cap * stride;
     u64 new_total = sizeof(DARRAY_HEADER) + new_cap * stride;
     ALLOCATOR alloc = header->allocator;
+#if YMEMORY_DEBUG
+    DARRAY_HEADER* resized = allocator_reallocate_debug(&alloc, header, old_total, new_total, DARRAY_ALIGNMENT, MEMORY_TAG_DARRAY, header->alloc_file, header->alloc_line);
+#else
     DARRAY_HEADER* resized = allocator_reallocate(&alloc, header, old_total, new_total, DARRAY_ALIGNMENT, MEMORY_TAG_DARRAY);
+#endif
     if (!resized) {
         PRINT_ERROR("_darray_resize - failed to resize darray from %llu to %llu elements.",
                     (unsigned long long)old_cap, (unsigned long long)new_cap);

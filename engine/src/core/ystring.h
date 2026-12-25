@@ -30,6 +30,11 @@ YAPI b8 bytes_to_codepoint(const char* bytes, u32 offset, i32* out_codepoint, u8
 
 
 YAPI char* string_duplicate(const char* str);
+YAPI char* string_duplicate_debug(const char* str, const char* file, u32 line);
+
+#if !defined(YSTRING_NO_DEBUG_MACROS) && ((defined(YMEMORY_DEBUG) && YMEMORY_DEBUG) || (!defined(YMEMORY_DEBUG) && defined(_DEBUG) && !defined(YPLATFORM_NONE)))
+#define string_duplicate(str) string_duplicate_debug((str), __FILE__, (u32)__LINE__)
+#endif
 
 /**
  * @brief Frees the memory of the given string.

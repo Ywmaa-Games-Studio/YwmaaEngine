@@ -1,9 +1,9 @@
 #include "pool_allocator.h"
 
 #include "core/logger.h"
-#include "platform/platform.h"
 
 #include <stdint.h>
+#include <string.h>
 
 #define POOL_DEFAULT_PAGE_CAPACITY 256U
 #define POOL_INITIAL_DIR_CAPACITY 8U
@@ -144,7 +144,7 @@ b8 pool_allocator_create(const POOL_ALLOCATOR_CONFIG* config, POOL_ALLOCATOR* ou
     }
     u64 page_alloc_size = elem_offset + (u64)page_cap * stride;
 
-    platform_zero_memory(out_pool, sizeof(POOL_ALLOCATOR));
+    memset(out_pool, 0, sizeof(POOL_ALLOCATOR));
     out_pool->allocator = config->allocator;
     out_pool->max_pages = config->max_pages;
     out_pool->page_capacity = page_cap;
@@ -167,7 +167,7 @@ void pool_allocator_destroy(POOL_ALLOCATOR* pool) {
         allocator_free(&pool->allocator, pool->pages[i], pool->page_alloc_size);
     }
     allocator_free(&pool->allocator, pool->pages, (u64)pool->page_dir_capacity * sizeof(POOL_PAGE*));
-    platform_zero_memory(pool, sizeof(POOL_ALLOCATOR));
+    memset(pool, 0, sizeof(POOL_ALLOCATOR));
 }
 
 POOL_HANDLE pool_allocator_allocate(POOL_ALLOCATOR* pool, void** out_ptr) {
@@ -208,7 +208,7 @@ POOL_HANDLE pool_allocator_allocate(POOL_ALLOCATOR* pool, void** out_ptr) {
     }
 
     void* ptr = page->elements + (u64)slot * pool->element_stride;
-    platform_zero_memory(ptr, pool->element_size);
+    memset(ptr, 0, (size_t)pool->element_size);
     if (out_ptr) {
         *out_ptr = ptr;
     }

@@ -67,6 +67,7 @@ typedef struct VULKAN_DEVICE {
     b8 supports_draw_indirect_count;
     b8 supports_bindless;
     b8 supports_timestamps;
+    b8 supports_memory_budget;
     u32 hardware_gpu_count;
 
     VkFormat depth_format;

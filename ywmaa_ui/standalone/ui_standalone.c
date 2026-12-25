@@ -4,6 +4,7 @@
 
 #include "ui_standalone.h"
 
+#define YMEMORY_NO_DEBUG_MACROS
 #include "core/ymemory.h"
 #include "core/ystring.h"
 #include "math/ymath.h"
@@ -54,6 +55,18 @@ void* yallocate_aligned(u64 size, u16 alignment, E_MEMORY_TAG tag) {
     void* block = size && size <= SIZE_MAX ? calloc(1, (size_t)size) : 0;
     if (!block) PRINT_ERROR("Allocation failed for size %llu", size);
     return block;
+}
+
+void* yallocate_debug(u64 size, E_MEMORY_TAG tag, const char* file, u32 line) {
+    (void)file;
+    (void)line;
+    return yallocate(size, tag);
+}
+
+void* yallocate_aligned_debug(u64 size, u16 alignment, E_MEMORY_TAG tag, const char* file, u32 line) {
+    (void)file;
+    (void)line;
+    return yallocate_aligned(size, alignment, tag);
 }
 
 void yfree(void* block) {

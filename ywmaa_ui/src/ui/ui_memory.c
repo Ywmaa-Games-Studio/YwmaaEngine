@@ -13,37 +13,21 @@ typedef struct CHUNK {
     size_t is_used;
 } CHUNK;
 
-static size_t round_up(size_t size) {
-    return (size + sizeof(CHUNK) - 1) & ~(sizeof(CHUNK) - 1);
-}
-
-static CHUNK* chunk_next(CHUNK* chunk) {
-    return (CHUNK*)((u8*)(chunk + 1) + chunk->size);
-}
-
-static u8* block_end(const UI_MEMORY* memory) {
-    return (u8*)memory->config.block + memory->config.block_size;
-}
-
 b8 ui_memory_create(const UI_MEMORY_CONFIG* config, UI_MEMORY* out_memory) {
     if (!out_memory) return false;
     *out_memory = (UI_MEMORY){0};
     if (config) out_memory->config = *config;
     UI_MEMORY_CONFIG* own = &out_memory->config;
     if (!own->block) return true;
-    // The chunks start at a multiple of their own size.
-    size_t skipped = round_up((uintptr_t)own->block) - (uintptr_t)own->block;
-    u64 size = own->block_size > skipped ? own->block_size - skipped : 0;
+    u64 size = own->block_size;
     if (size > SIZE_MAX / 2) size = SIZE_MAX / 2;
-    size &= ~(u64)(sizeof(CHUNK) - 1);
-    if (size < sizeof(CHUNK) * 2) {
+    tlsf_create(&out_memory->heap);
+    if (!size || !tlsf_add_region(&out_memory->heap, own->block, size)) {
         PRINT_ERROR("ui_memory: a block of %llu bytes is too small.", (unsigned long long)own->block_size);
         *out_memory = (UI_MEMORY){0};
         return false;
     }
-    own->block = (u8*)own->block + skipped;
     own->block_size = size;
-    *(CHUNK*)own->block = (CHUNK){.size = (size_t)size - sizeof(CHUNK)};
     return true;
 }
 
@@ -55,26 +39,6 @@ b8 ui_memory_is_locked(const UI_MEMORY* memory) {
     return memory && memory->is_locked;
 }
 
-// The first free chunk that is big enough. Free neighbours become one on the way.
-static CHUNK* block_allocate(UI_MEMORY* memory, size_t size) {
-    size = round_up(size);
-    u8* end = block_end(memory);
-    for (CHUNK* chunk = memory->config.block; (u8*)chunk < end; chunk = chunk_next(chunk)) {
-        if (chunk->is_used) continue;
-        for (CHUNK* next = chunk_next(chunk); (u8*)next < end && !next->is_used; next = chunk_next(chunk)) chunk->size += sizeof(CHUNK) + next->size;
-        if (chunk->size < size) continue;
-        if (chunk->size - size >= sizeof(CHUNK) * 2) {
-            size_t rest = chunk->size - size - sizeof(CHUNK);
-            chunk->size = size;
-            *chunk_next(chunk) = (CHUNK){.size = rest};
-        }
-        u64 needed = (u64)((u8*)chunk_next(chunk) - (u8*)memory->config.block);
-        if (needed > memory->peak) memory->peak = needed;
-        return chunk;
-    }
-    return 0;
-}
-
 static void refuse(UI_MEMORY* memory, u64 size) {
     u32 count = ++memory->refused_count;
     if (count & (count - 1)) return;  // it may be asked again every frame
@@ -83,22 +47,37 @@ static void refuse(UI_MEMORY* memory, u64 size) {
 
 void* ui_memory_allocate(UI_MEMORY* memory, u64 size) {
     if (!memory) return yallocate_aligned(size, 16, MEMORY_TAG_UI);
+    if (memory->config.block) {
+        void* block = 0;
+        if (!memory->is_locked && size && size < SIZE_MAX / 2) {
+            block = tlsf_allocate(&memory->heap, size, TLSF_ALIGNMENT, MEMORY_TAG_UI);
+        }
+        if (!block) {
+            refuse(memory, size);
+            return 0;
+        }
+        u64 bsize = tlsf_block_size(block);
+        memory->used += 8 + bsize;
+        u64 needed = (u64)((u8*)block + bsize + 8 - (u8*)memory->config.block);
+        if (needed > memory->peak) memory->peak = needed;
+        memory->allocation_count++;
+        return yzero_memory(block, size);
+    }
     CHUNK* chunk = 0;
     if (!memory->is_locked && size && size < SIZE_MAX / 2) {
         const UI_MEMORY_CONFIG* config = &memory->config;
         u64 total = size + sizeof(CHUNK);
-        if (config->block) chunk = block_allocate(memory, (size_t)size);
-        else if (config->allocate && config->free) chunk = config->allocate(config->user_data, total);
+        if (config->allocate && config->free) chunk = config->allocate(config->user_data, total);
         else chunk = yallocate_aligned(total, 16, MEMORY_TAG_UI);
     }
     if (!chunk) {
         refuse(memory, size);
         return 0;
     }
-    if (!memory->config.block) chunk->size = (size_t)size;
+    chunk->size = (size_t)size;
     chunk->is_used = 1;
     memory->used += sizeof(CHUNK) + chunk->size;
-    if (!memory->config.block && memory->used > memory->peak) memory->peak = memory->used;
+    if (memory->used > memory->peak) memory->peak = memory->used;
     memory->allocation_count++;
     return yzero_memory(chunk + 1, size);
 }
@@ -109,11 +88,17 @@ void ui_memory_free(UI_MEMORY* memory, void* allocation) {
         yfree(allocation);
         return;
     }
+    const UI_MEMORY_CONFIG* config = &memory->config;
+    if (config->block) {
+        TLSF_FREE_RESULT result;
+        if (tlsf_free(&memory->heap, allocation, &result)) {
+            memory->used -= 8 + result.size;
+        }
+        return;
+    }
     CHUNK* chunk = (CHUNK*)allocation - 1;
     memory->used -= sizeof(CHUNK) + chunk->size;
     chunk->is_used = 0;
-    const UI_MEMORY_CONFIG* config = &memory->config;
-    if (config->block) return;
     if (config->allocate && config->free) config->free(config->user_data, chunk);
     else yfree(chunk);
 }

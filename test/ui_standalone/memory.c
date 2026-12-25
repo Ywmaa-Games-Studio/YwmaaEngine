@@ -716,7 +716,8 @@ static void test_block(void) {
     ui_memory_lock(&memory, false);
     ui_memory_free(&memory, c);
     CHECK(memory.used == 0);
-    CHECK(ui_memory_allocate(&memory, sizeof(block) - header) != 0 && memory.peak == sizeof(block));
+    // TLSF aligns blocks to TLSF_ALIGNMENT, keeps an 8-byte end sentinel, and rounds search size up to a list step (16 B at 1 KiB).
+    CHECK(ui_memory_allocate(&memory, sizeof(block) - (sizeof(void*) == 8 ? 40 : 32)) != 0 && memory.peak == sizeof(block));
     CHECK(!ui_memory_allocate(&memory, 0));
     CHECK(!ui_memory_allocate(&memory, ~(u64)0));
 

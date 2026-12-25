@@ -22,6 +22,7 @@
 #include "renderer/render_scene.h"
 #include "systems/job_system.h"
 #include "memory/linear_allocator.h"
+#include "memory/scratch_arena.h"
 
 // systems
 #include "core/systems_manager.h"
@@ -66,6 +67,7 @@ typedef struct ENGINE_STATE_T {
     u64 steady_frame_heap_allocs_total;
     u64 steady_frame_heap_allocs_max;
     u32 steady_frame_count;
+    f64 memory_history_accum;
 } ENGINE_STATE_T;
 
 static ENGINE_STATE_T* engine_state;
@@ -357,6 +359,12 @@ b8 render_loop(void) {
             engine_state->steady_frame_count++;
         }
 
+        engine_state->memory_history_accum += delta;
+        if (ymemory_history_count() == 0 || engine_state->memory_history_accum >= 0.25) {
+            ymemory_history_record();
+            engine_state->memory_history_accum = 0.0;
+        }
+
         // Handle deferred mid-game renderer rebuild request.
         if (engine_state->rebuild_requested) {
             engine_state->rebuild_requested = false;
@@ -530,6 +538,7 @@ void post_render_shutdown(void) {
     engine_state->p_frame_data.application_frame_data = 0;
 
     // Shut down all systems.
+    scratch_arena_shutdown();
     platform_gamepads_shutdown();
     systems_manager_shutdown(&engine_state->sys_manager_state);
 

@@ -1,3 +1,4 @@
+#define YSTRING_NO_DEBUG_MACROS
 #include "core/ystring.h"
 #include "core/ymemory.h"
 #include "core/logger.h"
@@ -94,7 +95,7 @@ b8 bytes_to_codepoint(const char* bytes, u32 offset, i32* out_codepoint, u8* out
     }
 }
 
-char* string_duplicate(const char* str) {
+char* string_duplicate_debug(const char* str, const char* file, u32 line) {
     if (!str) {
         PRINT_WARNING("string_duplicate called with an empty string. 0/null will be returned.");
         return 0;
@@ -102,10 +103,14 @@ char* string_duplicate(const char* str) {
     u64 length = string_length(str);
     // Rounded up to the next multiple of 64, always with room for the null terminator.
     u64 length_rounded = ((length / 64) + 1) * 64;
-    char* copy = yallocate(length_rounded, MEMORY_TAG_STRING);
+    char* copy = yallocate_debug(length_rounded, MEMORY_TAG_STRING, file, line);
     ycopy_memory(copy, str, length);
     copy[length] = 0;
     return copy;
+}
+
+char* string_duplicate(const char* str) {
+    return string_duplicate_debug(str, "<unknown>", 0);
 }
 
 void string_free(char* str) {

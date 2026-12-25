@@ -1,8 +1,11 @@
 #include "linear_allocator.h"
 #include "memory/allocator.h"
-#include "platform/platform.h"
 #include "core/ymemory.h"
 #include "core/logger.h"
+
+#ifndef YPLATFORM_NONE
+#include "platform/platform.h"
+#endif
 
 #include <stdint.h>
 #include <string.h>
@@ -74,13 +77,18 @@ void linear_allocator_create(u64 total_size, void* memory, LINEAR_ALLOCATOR* out
     if (!out_allocator) {
         return;
     }
-    platform_zero_memory(out_allocator, sizeof(LINEAR_ALLOCATOR));
+    memset(out_allocator, 0, sizeof(LINEAR_ALLOCATOR));
     out_allocator->total_size = total_size;
     out_allocator->reserved = total_size;
     out_allocator->owns_memory = memory == 0;
     if (memory) {
         out_allocator->memory = memory;
     } else if (total_size > 0) {
+#ifdef YPLATFORM_NONE
+        out_allocator->total_size = 0;
+        out_allocator->reserved = 0;
+        PRINT_ERROR("linear_allocator_create - memory block is required on YPLATFORM_NONE.");
+#else
         out_allocator->memory = platform_allocate(total_size, true);
         if (out_allocator->memory) {
             yallocate_report(total_size, MEMORY_TAG_LINEAR_ALLOCATOR);
@@ -89,6 +97,7 @@ void linear_allocator_create(u64 total_size, void* memory, LINEAR_ALLOCATOR* out
             out_allocator->reserved = 0;
             PRINT_ERROR("linear_allocator_create - failed to allocate %lluB.", (unsigned long long)total_size);
         }
+#endif
     }
 }
 
@@ -109,15 +118,21 @@ void linear_allocator_destroy(LINEAR_ALLOCATOR* allocator) {
     while (chunk) {
         LINEAR_ALLOCATOR_CHUNK* next = chunk->next;
         u64 alloc_size = chunk->alloc_size;
+#ifndef YPLATFORM_NONE
         platform_free(chunk, true);
         yfree_report(alloc_size, MEMORY_TAG_LINEAR_ALLOCATOR);
+#else
+        (void)alloc_size;
+#endif
         chunk = next;
     }
     if (allocator->owns_memory && allocator->memory) {
+#ifndef YPLATFORM_NONE
         platform_free(allocator->memory, true);
         yfree_report(allocator->total_size, MEMORY_TAG_LINEAR_ALLOCATOR);
+#endif
     }
-    platform_zero_memory(allocator, sizeof(LINEAR_ALLOCATOR));
+    memset(allocator, 0, sizeof(LINEAR_ALLOCATOR));
 }
 
 void* linear_allocator_allocate(LINEAR_ALLOCATOR* allocator, u64 size) {
@@ -194,6 +209,11 @@ void* linear_allocator_allocate_aligned(LINEAR_ALLOCATOR* allocator, u64 size, u
                 return 0;
             }
             u64 total_alloc = header_size + payload;
+#ifdef YPLATFORM_NONE
+            (void)total_alloc;
+            PRINT_ERROR("linear_allocator_allocate_aligned - cannot grow on YPLATFORM_NONE.");
+            return 0;
+#else
             void* raw = platform_allocate(total_alloc, true);
             if (!raw) {
                 PRINT_ERROR("linear_allocator_allocate_aligned - failed to grow by %lluB.", (unsigned long long)total_alloc);
@@ -228,11 +248,12 @@ void* linear_allocator_allocate_aligned(LINEAR_ALLOCATOR* allocator, u64 size, u
                 PRINT_ERROR("linear_allocator_allocate_aligned - internal error placing %lluB in new chunk.", (unsigned long long)size);
                 return 0;
             }
+#endif
         }
     }
 
     if (size) {
-        platform_zero_memory(block, size);
+        memset(block, 0, (size_t)size);
     }
     u64 total_used = allocator->prior_allocated + (allocator->current_chunk ? allocator->current_chunk->allocated : allocator->allocated);
     if (total_used > allocator->peak) {
@@ -274,7 +295,7 @@ b8 linear_allocator_resize_in_place(LINEAR_ALLOCATOR* allocator, void* block, u6
     }
     *used_ptr = block_offset + new_size;
     if (new_size > old_size) {
-        platform_zero_memory((u8*)block + old_size, new_size - old_size);
+        memset((u8*)block + old_size, 0, (size_t)(new_size - old_size));
         u64 total_used = allocator->prior_allocated + *used_ptr;
         if (total_used > allocator->peak) {
             allocator->peak = total_used;

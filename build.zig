@@ -185,6 +185,9 @@ pub fn build(b: *std.Build) !void {
     if (use_malloc) try engine_flags.append("-DYMEMORY_MALLOC");
     var testbed_flags = std.array_list.Managed([]const u8).init(b.allocator);
     try testbed_flags.append("-DYIMPORT");
+    if (is_debug) {
+        try testbed_flags.append("-D_DEBUG");
+    }
     // Tells the program which UIs it may call directly.
     if (ui_ywmaa) {
         try engine_flags.append("-DYUI_YWMAA");
@@ -202,6 +205,11 @@ pub fn build(b: *std.Build) !void {
     const ui_capacities = b.option([]const u8, "ui-capacities", "Only for ui-library: a header with shorter lists, such as ui/ui_capacities_small.h");
     const ui_library = try addUiLibrary(b, io, .static, target, optimize, engine_flags.items, ui_capacities);
     ui_library_step.dependOn(&b.addInstallArtifact(ui_library, .{}).step);
+
+    // Standalone memory library (TLSF, YHEAP, lockless ymemory, linear/pool/freelist, darray).
+    const memory_library_step = b.step("memory-library", "Build the standalone memory library (lockless on freestanding targets)");
+    const memory_library = addMemoryLibrary(b, target, optimize, engine_flags.items);
+    memory_library_step.dependOn(&b.addInstallArtifact(memory_library, .{}).step);
 
     // Language files: checked against each other and the code, or written as C files (docs/UISystem.md, section 13).
     const language_tool = addLanguageTool(b);
@@ -237,8 +245,13 @@ pub fn build(b: *std.Build) !void {
     }
     if (target.result.os.tag == .freestanding) {
         // Zig has no C library for microcontrollers.
-        const c_headers = b.option([]const u8, "c-headers", "Without an operating system: folder with the C library's headers, such as newlib's");
-        if (c_headers) |path| ui_library.root_module.addSystemIncludePath(.{ .cwd_relative = path });
+        const c_headers = b.option([]const []const u8, "c-headers", "Without an operating system: folder(s) with the C library's headers, such as newlib's");
+        if (c_headers) |paths| {
+            for (paths) |path| {
+                ui_library.root_module.addSystemIncludePath(.{ .cwd_relative = path });
+                memory_library.root_module.addSystemIncludePath(.{ .cwd_relative = path });
+            }
+        }
         return; // the engine can't be built for it
     }
 
@@ -1079,6 +1092,40 @@ fn addUiLibrary(b: *std.Build, io: std.Io, linkage: std.builtin.LinkMode, target
     for ([_][]const u8{ "language.c", "language_parse.c", "language_plural.c" }) |name| {
         library.root_module.addCSourceFile(.{ .file = b.path(b.fmt("engine/src/core/{s}", .{name})), .flags = flags });
     }
+    library.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/tlsf.c"), .flags = flags });
+    return library;
+}
+
+/// Standalone memory library: TLSF, YHEAP, ymemory, linear/pool/freelist, darray.
+fn addMemoryLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, base_flags: []const []const u8) *std.Build.Step.Compile {
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    flags_list.appendSlice(b.allocator, base_flags) catch @panic("OOM");
+    if (target.result.os.tag == .freestanding) {
+        flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    }
+    const flags = flags_list.items;
+    const library = b.addLibrary(.{
+        .linkage = .static,
+        .name = "ywmaa_memory",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = target.result.os.tag != .freestanding,
+        }),
+    });
+    library.root_module.addIncludePath(b.path("engine/src"));
+    for ([_][]const u8{
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/pool_allocator.c",
+        "engine/src/memory/scratch_arena.c",
+        "engine/src/memory/freelist.c",
+        "engine/src/data_structures/darray.c",
+    }) |path| {
+        library.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
     return library;
 }
 
@@ -1239,28 +1286,41 @@ fn addUiPicturesTest(b: *std.Build, io: std.Io, language_tool: *std.Build.Step.C
 fn addMemoryTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !void {
     const memory_step = b.step("test-memory", "Run only the memory system's tests, which are part of test");
     test_step.dependOn(memory_step);
-    memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test", "main.c", target, .ReleaseSafe, false)).step);
-    memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_malloc", "main.c", target, .ReleaseSafe, true)).step);
+    memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test", "main.c", target, .ReleaseSafe, false, false, false)).step);
+    memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_malloc", "main.c", target, .ReleaseSafe, true, false, false)).step);
+    memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_nothreads", "main.c", target, .ReleaseSafe, false, true, false)).step);
+    memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_debug", "main.c", target, .ReleaseSafe, false, false, true)).step);
+    memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_debug_malloc", "main.c", target, .ReleaseSafe, true, false, true)).step);
+    memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_debug_nothreads", "main.c", target, .ReleaseSafe, false, true, true)).step);
     if (target.query.isNative() and target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux) {
         const target_32 = b.resolveTargetQuery(.{ .cpu_arch = .x86, .os_tag = .linux, .abi = .musl });
-        memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_32", "main.c", target_32, .ReleaseSafe, false)).step);
+        memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_32", "main.c", target_32, .ReleaseSafe, false, false, false)).step);
+        memory_step.dependOn(&b.addRunArtifact(addMemoryProgram(b, "memory_test_debug_32", "main.c", target_32, .ReleaseSafe, false, false, true)).step);
     }
     const benchmark_step = b.step("memory-benchmark", "Compare the engine's heap with malloc");
-    const run_benchmark = b.addRunArtifact(addMemoryProgram(b, "memory_benchmark", "benchmark.c", target, .ReleaseFast, false));
+    const run_benchmark = b.addRunArtifact(addMemoryProgram(b, "memory_benchmark", "benchmark.c", target, .ReleaseFast, false, false, false));
     run_benchmark.addPassthruArgs();
     run_benchmark.has_side_effects = true;
     benchmark_step.dependOn(&run_benchmark.step);
 }
 
-fn addMemoryProgram(b: *std.Build, name: []const u8, main: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, use_malloc: bool) *std.Build.Step.Compile {
+fn addMemoryProgram(b: *std.Build, name: []const u8, main: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, use_malloc: bool, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
     });
     program.root_module.addIncludePath(b.path("engine/src"));
-    const flags: []const []const u8 = if (use_malloc) &.{ "-DYEXPORT", "-DYMEMORY_MALLOC", "-Wall", "-Werror" } else &.{ "-DYEXPORT", "-Wall", "-Werror" };
-    for ([_][]const u8{ b.fmt("test/memory/{s}", .{main}), "test/memory/platform.c", "engine/src/core/ymemory.c", "engine/src/memory/tlsf.c", "engine/src/memory/small_blocks.c", "engine/src/memory/freelist.c", "engine/src/memory/linear_allocator.c", "engine/src/memory/pool_allocator.c", "engine/src/data_structures/darray.c" }) |path| {
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror" }) catch @panic("OOM");
+    if (use_malloc) flags_list.append(b.allocator, "-DYMEMORY_MALLOC") catch @panic("OOM");
+    if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    if (debug_memory) flags_list.append(b.allocator, "-DYMEMORY_DEBUG=1") catch @panic("OOM");
+    const flags = flags_list.items;
+    for ([_][]const u8{ b.fmt("test/memory/{s}", .{main}), "test/memory/platform.c", "engine/src/core/ymemory.c", "engine/src/memory/tlsf.c", "engine/src/memory/yheap.c", "engine/src/memory/freelist.c", "engine/src/memory/linear_allocator.c", "engine/src/memory/pool_allocator.c", "engine/src/memory/scratch_arena.c", "engine/src/data_structures/darray.c" }) |path| {
         program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    if (!no_threads) {
+        program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
     }
     return program;
 }

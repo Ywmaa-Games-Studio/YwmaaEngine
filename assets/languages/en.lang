@@ -37,6 +37,7 @@ general.widgets = Widgets
 general.gestures = Gestures
 general.color_picker = Color picker
 general.inspector = Inspector
+general.memory = Memory
 general.editor = Editor mockup
 general.panels = World panels
 general.stress = Stress test

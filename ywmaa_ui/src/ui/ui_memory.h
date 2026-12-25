@@ -14,6 +14,7 @@
 // One UI_MEMORY must not be used by two threads at the same time.
 
 #include "defines.h"
+#include "memory/tlsf.h"
 
 typedef struct LINEAR_ALLOCATOR LINEAR_ALLOCATOR;
 
@@ -28,8 +29,9 @@ typedef struct UI_MEMORY_CONFIG {
 
 typedef struct UI_MEMORY {
     UI_MEMORY_CONFIG config;
+    TLSF_HEAP heap;
     b8 is_locked;
-    u64 used;   // bytes, with 8 (32-bit) or 16 (64-bit) of its own for each allocation
+    u64 used;   // bytes, with 8 (block/32-bit) or 16 (64-bit external) of its own for each allocation
     u64 peak;   // the most it was. With a block: how big the block has to be
     u32 allocation_count;  // so far, also those that are freed again
     u32 refused_count;     // there was no room, or it was locked. Logged the 1st, 2nd, 4th, 8th... time

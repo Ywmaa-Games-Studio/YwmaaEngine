@@ -12,6 +12,8 @@ typedef struct MEMORY_SYSTEM_CONFIG {
     u64 max_size;
     /** @brief Memory of the program with initial_size bytes, used instead of asking the platform. It has to stay. It only grows beyond this if max_size is set. */
     void* block;
+    /** @brief Skip mutex creation/locking and small-block caches (no thread synchronization). Automatically true when built with YMEMORY_NO_THREADS or YPLATFORM_NONE. */
+    b8 single_threaded;
 } MEMORY_SYSTEM_CONFIG;
 
 #define MEMORY_DEFAULT_INITIAL_SIZE MEBIBYTES(64)
@@ -77,6 +79,58 @@ typedef enum E_MEMORY_TAG {
 b8 memory_system_init(MEMORY_SYSTEM_CONFIG config);
 void memory_system_shutdown(void* state);
 
+// While locked, every allocation/reallocation fails (returns 0) and logs cleanly (rate-limited). Frees still work.
+YAPI void memory_system_lock(b8 is_locked);
+YAPI b8 memory_system_is_locked(void);
+
+// Optional byte cap per tag. 0 removes the cap (unlimited).
+YAPI void ymemory_set_tag_budget(E_MEMORY_TAG tag, u64 max_bytes);
+YAPI u64 ymemory_get_tag_budget(E_MEMORY_TAG tag);
+
+#ifndef YMEMORY_DEBUG
+#if defined(_DEBUG) && !defined(YPLATFORM_NONE)
+#define YMEMORY_DEBUG 1
+#else
+#define YMEMORY_DEBUG 0
+#endif
+#endif
+
+#ifndef YMEMORY_HISTORY_CAPACITY
+#ifdef YPLATFORM_NONE
+#define YMEMORY_HISTORY_CAPACITY 0U
+#else
+#define YMEMORY_HISTORY_CAPACITY 120U
+#endif
+#endif
+
+typedef struct YMEMORY_LEAK_ENTRY {
+    void* block;
+    u64 size;
+    const char* file;
+    u32 line;
+    u8 tag;
+} YMEMORY_LEAK_ENTRY;
+
+typedef struct YMEMORY_LEAK_SUMMARY {
+    u64 leak_count;
+    u64 leak_bytes;
+    u64 tag_bytes[MEMORY_TAG_MAX_TAGS];
+    u32 tag_counts[MEMORY_TAG_MAX_TAGS];
+} YMEMORY_LEAK_SUMMARY;
+
+typedef struct YMEMORY_CHECKPOINT {
+    u32 seq;
+    u64 alloc_count;
+    u64 used_bytes;
+} YMEMORY_CHECKPOINT;
+
+typedef struct YMEMORY_SNAPSHOT {
+    u64 total_used;
+    u64 total_peak;
+    u64 total_reserved;
+    u64 tag_used[MEMORY_TAG_MAX_TAGS];
+} YMEMORY_SNAPSHOT;
+
 // Memory is always cleared, and aligned like malloc's (16 bytes on 64-bit, 8 on 32-bit) or as asked for.
 // 0 if there is none left.
 YAPI void* yallocate(u64 size, E_MEMORY_TAG tag);
@@ -87,6 +141,19 @@ YAPI void* yallocate_aligned(u64 size, u16 alignment, E_MEMORY_TAG tag);
 YAPI void* yreallocate(void* block, u64 old_size, u64 new_size, E_MEMORY_TAG tag);
 
 YAPI void* yreallocate_aligned(void* block, u64 old_size, u64 new_size, u16 alignment, E_MEMORY_TAG tag);
+
+// Always exported for ABI stability across debug/release and shared libraries.
+YAPI void* yallocate_debug(u64 size, E_MEMORY_TAG tag, const char* file, u32 line);
+YAPI void* yallocate_aligned_debug(u64 size, u16 alignment, E_MEMORY_TAG tag, const char* file, u32 line);
+YAPI void* yreallocate_debug(void* block, u64 old_size, u64 new_size, E_MEMORY_TAG tag, const char* file, u32 line);
+YAPI void* yreallocate_aligned_debug(void* block, u64 old_size, u64 new_size, u16 alignment, E_MEMORY_TAG tag, const char* file, u32 line);
+
+#if YMEMORY_DEBUG && !defined(YMEMORY_NO_DEBUG_MACROS)
+#define yallocate(size, tag) yallocate_debug((size), (tag), __FILE__, (u32)__LINE__)
+#define yallocate_aligned(size, alignment, tag) yallocate_aligned_debug((size), (alignment), (tag), __FILE__, (u32)__LINE__)
+#define yreallocate(block, old_size, new_size, tag) yreallocate_debug((block), (old_size), (new_size), (tag), __FILE__, (u32)__LINE__)
+#define yreallocate_aligned(block, old_size, new_size, alignment, tag) yreallocate_aligned_debug((block), (old_size), (new_size), (alignment), (tag), __FILE__, (u32)__LINE__)
+#endif
 
 // 0 is allowed.
 YAPI void yfree(void* block);
@@ -105,6 +172,32 @@ YAPI void ymemory_heap_stats(MEMORY_HEAP_STATS* out_stats);
 
 // Goes through the whole heap. False if something wrote where it shouldn't.
 YAPI b8 ymemory_check(void);
+
+// In Debug (YMEMORY_DEBUG), walks live allocations (TLSF + small_blocks, or malloc list),
+// fills out_summary and up to max_entries entries, and returns entries written.
+// In Release (!YMEMORY_DEBUG), fills out_summary from aggregate stats and returns 0.
+YAPI u32 ymemory_collect_leaks(YMEMORY_LEAK_SUMMARY* out_summary, YMEMORY_LEAK_ENTRY* out_entries, u32 max_entries);
+
+// Leak checkpoints: capture current allocation sequence and diff surviving blocks allocated afterwards.
+YAPI YMEMORY_CHECKPOINT ymemory_checkpoint_begin(void);
+YAPI u32 ymemory_checkpoint_diff(const YMEMORY_CHECKPOINT* checkpoint, YMEMORY_LEAK_SUMMARY* out_summary, YMEMORY_LEAK_ENTRY* out_entries, u32 max_entries);
+YAPI b8 ymemory_checkpoint_end(const YMEMORY_CHECKPOINT* checkpoint, const char* label);
+
+// Debug UAF poison (0xDD) and bounded quarantine ring controls (no-op in Release).
+YAPI void ymemory_quarantine_flush(void);
+YAPI void ymemory_set_quarantine_enabled(b8 enabled);
+YAPI b8 ymemory_is_quarantine_enabled(void);
+
+YAPI const char* ymemory_tag_name(E_MEMORY_TAG tag);
+YAPI u64 ymemory_get_tag_peak(E_MEMORY_TAG tag);
+
+// Lightweight fixed-size ring buffer of per-tag and total heap snapshots (zero heap allocations).
+YAPI void ymemory_history_record(void);
+YAPI void ymemory_history_clear(void);
+YAPI u32 ymemory_history_count(void);
+YAPI u32 ymemory_history_capacity(void);
+YAPI b8 ymemory_history_get(u32 index, YMEMORY_SNAPSHOT* out_snapshot);
+YAPI u32 ymemory_history_copy(YMEMORY_SNAPSHOT* out_snapshots, u32 max_count);
 
 YAPI void* yzero_memory(void* block, u64 size);
 

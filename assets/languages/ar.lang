@@ -48,6 +48,7 @@ general.widgets = العناصر
 general.gestures = الإيماءات
 general.color_picker = منتقي الألوان
 general.inspector = الفاحص
+general.memory = الذاكرة
 general.editor = نموذج المحرر
 general.panels = لوحات في العالم
 general.stress = اختبار التحمّل

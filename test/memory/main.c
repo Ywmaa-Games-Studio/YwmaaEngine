@@ -2,15 +2,20 @@
 #include "platform.h"
 
 #include "core/ymemory.h"
+#include "core/ystring.h"
 #include "data_structures/darray.h"
 #include "memory/allocator.h"
 #include "memory/freelist.h"
 #include "memory/linear_allocator.h"
 #include "memory/pool_allocator.h"
+#include "memory/scratch_arena.h"
 #include "memory/tlsf.h"
+#include "memory/yheap.h"
 
+#ifndef YMEMORY_NO_THREADS
 #include <pthread.h>
 #include <stdatomic.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -487,6 +492,7 @@ static b8 test_small_blocks(void) {
     return true;
 }
 
+#ifndef YMEMORY_NO_THREADS
 #define RING_SIZE 1024U
 typedef struct PC_RING {
     _Atomic u32 head;
@@ -654,6 +660,7 @@ static b8 test_heap_threads(void) {
     CHECK(platform_blocks == 0);
     return true;
 }
+#endif  // YMEMORY_NO_THREADS
 
 static u32 mock_alloc_calls;
 static u32 mock_free_calls;
@@ -960,6 +967,1161 @@ static b8 test_pool_allocator(void) {
     return true;
 }
 
+typedef struct FAIL_AFTER_CTX {
+    YHEAP* heap;
+    i32 remaining;
+    u32 attempts;
+    u32 failures;
+} FAIL_AFTER_CTX;
+
+static void* fail_after_alloc(void* ctx, u64 size, u64 alignment, u8 tag) {
+    FAIL_AFTER_CTX* f = (FAIL_AFTER_CTX*)ctx;
+    f->attempts++;
+    if (f->remaining <= 0) {
+        f->failures++;
+        return 0;
+    }
+    f->remaining--;
+    return yheap_allocate(f->heap, size, alignment, tag);
+}
+
+static void* fail_after_realloc(void* ctx, void* block, u64 old_size, u64 new_size, u64 alignment, u8 tag) {
+    FAIL_AFTER_CTX* f = (FAIL_AFTER_CTX*)ctx;
+    f->attempts++;
+    if (f->remaining <= 0) {
+        f->failures++;
+        return 0;
+    }
+    f->remaining--;
+    return yheap_reallocate(f->heap, block, old_size, new_size, alignment, tag);
+}
+
+static void fail_after_free(void* ctx, void* block, u64 old_size) {
+    (void)old_size;
+    FAIL_AFTER_CTX* f = (FAIL_AFTER_CTX*)ctx;
+    yheap_free(f->heap, block);
+}
+
+static const ALLOCATOR_VTABLE fail_after_vtable = {
+    .allocate = fail_after_alloc,
+    .reallocate = fail_after_realloc,
+    .free = fail_after_free,
+};
+
+#ifndef YMEMORY_MALLOC
+// Full workload in a 32 KiB fixed block (no platform allocations).
+static b8 test_heap_32k_fixed(void) {
+    static _Alignas(16) u8 block[32 * 1024];
+    u32 start_calls = platform_alloc_calls;
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){.initial_size = sizeof(block), .block = block}));
+    CHECK(platform_alloc_calls == start_calls);
+
+    u8* aligned = yallocate_aligned(128, 256, MEMORY_TAG_ARRAY);
+    CHECK(aligned && ((uintptr_t)aligned & 255) == 0);
+    CHECK(aligned >= block && aligned + 128 <= block + sizeof(block));
+    memset(aligned, 0xA5, 128);
+
+    u8* grown = yreallocate(aligned, 128, 512, MEMORY_TAG_ARRAY);
+    CHECK(grown && grown >= block && grown + 512 <= block + sizeof(block));
+    for (u32 i = 0; i < 128; ++i) CHECK(grown[i] == 0xA5);
+    for (u32 i = 128; i < 512; ++i) CHECK(grown[i] == 0);
+
+    u32* arr = darray_create(u32);
+    CHECK(arr && (u8*)arr >= block && (u8*)arr < block + sizeof(block));
+    for (u32 i = 0; i < 64; ++i) darray_push(arr, i * 3U);
+    CHECK(darray_length(arr) == 64);
+    for (u32 i = 0; i < 64; ++i) CHECK(arr[i] == i * 3U);
+
+    POOL_ALLOCATOR pool;
+    CHECK(pool_allocator_create(&(POOL_ALLOCATOR_CONFIG){
+        .element_size = 32,
+        .page_capacity = 16,
+        .max_pages = 2,
+    }, &pool));
+    POOL_HANDLE handles[32];
+    for (u32 i = 0; i < 32; ++i) {
+        void* p = 0;
+        handles[i] = pool_allocator_allocate(&pool, &p);
+        CHECK(pool_handle_is_valid(handles[i]) && p && (u8*)p >= block && (u8*)p + 32 <= block + sizeof(block));
+    }
+
+    u8 arena_buf[2048];
+    LINEAR_ALLOCATOR arena;
+    linear_allocator_create(sizeof(arena_buf), arena_buf, &arena);
+    void* a0 = linear_allocator_allocate_aligned(&arena, 256, 32);
+    CHECK(a0 && ((uintptr_t)a0 & 31) == 0);
+    linear_allocator_destroy(&arena);
+
+    // Exhaust remaining space and recover.
+    log_errors = false;
+    void* extra[64];
+    u32 extra_count = 0;
+    while (extra_count < 64 && (extra[extra_count] = yallocate(1024, MEMORY_TAG_GAME))) extra_count++;
+    CHECK(extra_count > 0);
+    CHECK(!yallocate(1024, MEMORY_TAG_GAME));
+    log_errors = true;
+    for (u32 i = 0; i < extra_count; ++i) yfree(extra[i]);
+
+    for (u32 i = 0; i < 32; ++i) CHECK(pool_allocator_free(&pool, handles[i]));
+    pool_allocator_destroy(&pool);
+    darray_destroy(arr);
+    yfree(grown);
+
+    CHECK(ymemory_check());
+    CHECK(get_memory_alloc_count() == 0);
+    CHECK(platform_alloc_calls == start_calls && platform_blocks == 0);
+    memory_system_shutdown(0);
+    return true;
+}
+#endif
+
+// Survive allocation failure after each allocation N in turn.
+static b8 test_allocation_fail_after_n(void) {
+    // Part A: fail-after-N ALLOCATOR over a fixed YHEAP running containers and reallocs.
+    static _Alignas(16) u8 buf[64 * 1024];
+    b8 completed = false;
+    u32 n = 0;
+    for (; n < 100 && !completed; ++n) {
+        YHEAP heap;
+        CHECK(yheap_create(&(YHEAP_CONFIG){
+            .name = "fail_test",
+            .block = buf,
+            .initial_size = sizeof(buf),
+        }, &heap));
+        FAIL_AFTER_CTX fctx = {.heap = &heap, .remaining = (i32)n};
+        ALLOCATOR alloc = {.vtable = &fail_after_vtable, .context = &fctx, .default_tag = MEMORY_TAG_GAME};
+
+        log_errors = false;
+        u32* arr = darray_create_with(u32, alloc);
+        if (arr) {
+            for (u32 i = 0; i < 40; ++i) {
+                darray_push(arr, i + 1U);
+            }
+            for (u64 i = 0; i < darray_length(arr); ++i) {
+                CHECK(arr[i] == (u32)(i + 1U));
+            }
+        }
+
+        POOL_ALLOCATOR pool;
+        POOL_HANDLE handles[20];
+        u32 hcount = 0;
+        if (pool_allocator_create(&(POOL_ALLOCATOR_CONFIG){
+            .element_size = 24,
+            .page_capacity = 8,
+            .max_pages = 3,
+            .allocator = alloc,
+        }, &pool)) {
+            for (u32 i = 0; i < 20; ++i) {
+                void* p = 0;
+                POOL_HANDLE h = pool_allocator_allocate(&pool, &p);
+                if (pool_handle_is_valid(h)) {
+                    CHECK(p != 0);
+                    handles[hcount++] = h;
+                }
+            }
+            for (u32 i = 0; i < hcount; ++i) CHECK(pool_allocator_free(&pool, handles[i]));
+            pool_allocator_destroy(&pool);
+        }
+
+        u8* blk = allocator_allocate(&alloc, 64, 16, MEMORY_TAG_ARRAY);
+        if (blk) {
+            memset(blk, 0x55, 64);
+            u8* blk2 = allocator_reallocate(&alloc, blk, 64, 512, 16, MEMORY_TAG_ARRAY);
+            if (blk2) {
+                for (u32 i = 0; i < 64; ++i) CHECK(blk2[i] == 0x55);
+                for (u32 i = 64; i < 512; ++i) CHECK(blk2[i] == 0);
+                blk = blk2;
+            } else {
+                // Failed realloc must leave original block intact.
+                for (u32 i = 0; i < 64; ++i) CHECK(blk[i] == 0x55);
+            }
+            allocator_free(&alloc, blk, 64);
+        }
+        if (arr) darray_destroy(arr);
+        log_errors = true;
+
+        YHEAP_STATS stats;
+        yheap_stats(&heap, &stats);
+        CHECK(stats.used == 0 && stats.alloc_count == 0);
+        CHECK(yheap_check(&heap));
+        completed = (fctx.failures == 0);
+        yheap_destroy(&heap);
+    }
+    CHECK(completed && n > 5);
+
+#ifndef YMEMORY_MALLOC
+    // Part B: fail-after-N platform growth allocations.
+    b8 plat_done = false;
+    u32 pn = 0;
+    for (; pn < 32 && !plat_done; ++pn) {
+        platform_fail_after = (i32)pn;
+        log_errors = false;
+        b8 init_ok = memory_system_init((MEMORY_SYSTEM_CONFIG){
+            .initial_size = KIBIBYTES(16),
+            .growth_size = KIBIBYTES(16),
+            .max_size = KIBIBYTES(256),
+        });
+        if (init_ok) {
+            void* blocks[12] = {0};
+            b8 all_ok = true;
+            for (u32 i = 0; i < 12; ++i) {
+                blocks[i] = yallocate(KIBIBYTES(12), MEMORY_TAG_GAME);
+                if (!blocks[i]) {
+                    all_ok = false;
+                    break;
+                }
+                memset(blocks[i], (u8)(i + 1), KIBIBYTES(12));
+            }
+            void* moved = yreallocate(blocks[0], KIBIBYTES(12), KIBIBYTES(24), MEMORY_TAG_GAME);
+            if (moved) {
+                blocks[0] = moved;
+            } else {
+                all_ok = false;
+            }
+            for (u32 i = 0; i < 12; ++i) yfree(blocks[i]);
+            CHECK(get_memory_alloc_count() == 0);
+            CHECK(ymemory_check());
+            memory_system_shutdown(0);
+            plat_done = all_ok;
+        }
+        log_errors = true;
+        platform_fail_after = -1;
+        CHECK(platform_blocks == 0);
+    }
+    CHECK(plat_done && pn > 2);
+#endif
+    return true;
+}
+
+static b8 test_memory_lock(void) {
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){0}));
+    CHECK(!memory_system_is_locked());
+
+    u8* small_blk = yallocate(48, MEMORY_TAG_STRING);
+    u8* large_blk = yallocate(1024, MEMORY_TAG_TEXTURE);
+    CHECK(small_blk && large_blk);
+    memset(small_blk, 0x11, 48);
+    memset(large_blk, 0x22, 1024);
+
+    memory_system_lock(true);
+    CHECK(memory_system_is_locked());
+
+    log_errors = false;
+    u32 errors_before = logged_errors;
+    for (u32 i = 0; i < 50; ++i) {
+        CHECK(!yallocate(32, MEMORY_TAG_STRING));
+    }
+    CHECK(logged_errors == errors_before + 6);  // 1st, 2nd, 4th, 8th, 16th, 32nd
+    CHECK(!yallocate(2048, MEMORY_TAG_TEXTURE));
+    CHECK(!yallocate_aligned(128, 64, MEMORY_TAG_ARRAY));
+    CHECK(!yreallocate(small_blk, 48, 96, MEMORY_TAG_STRING));
+    CHECK(!yreallocate(large_blk, 1024, 2048, MEMORY_TAG_TEXTURE));
+    log_errors = true;
+
+    // Original blocks remain intact and frees still succeed while locked.
+    for (u32 i = 0; i < 48; ++i) CHECK(small_blk[i] == 0x11);
+    for (u32 i = 0; i < 1024; ++i) CHECK(large_blk[i] == 0x22);
+    yfree(small_blk);
+    yfree(large_blk);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_STRING) == 0);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_TEXTURE) == 0);
+    CHECK(ymemory_check());
+
+    // Unlocking restores allocations.
+    memory_system_lock(false);
+    CHECK(!memory_system_is_locked());
+    void* after = yallocate(64, MEMORY_TAG_STRING);
+    CHECK(after != 0);
+    yfree(after);
+    CHECK(ymemory_check());
+
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == 0);
+    return true;
+}
+
+static b8 test_tag_budgets(void) {
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){0}));
+
+    // Existing small block counts toward budget when cap is set.
+    u8* pre_small = yallocate(64, MEMORY_TAG_TEXTURE);
+    CHECK(pre_small != 0);
+    u64 pre_usage = ymemory_get_tag_usage(MEMORY_TAG_TEXTURE);
+    CHECK(pre_usage >= 64);
+
+    u64 budget = pre_usage + 2048;
+    ymemory_set_tag_budget(MEMORY_TAG_TEXTURE, budget);
+    CHECK(ymemory_get_tag_budget(MEMORY_TAG_TEXTURE) == budget);
+
+    // Small allocation fits within budget (and respects cap).
+    u8* small_fit = yallocate(32, MEMORY_TAG_TEXTURE);
+    CHECK(small_fit != 0);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_TEXTURE) <= budget);
+
+    // Large allocation fits within remaining budget.
+    u8* big_fit = yallocate(1024, MEMORY_TAG_TEXTURE);
+    CHECK(big_fit != 0);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_TEXTURE) <= budget);
+    memset(big_fit, 0x7E, 1024);
+
+    // Allocations exceeding budget fail cleanly with rate-limited logs.
+    log_errors = false;
+    u32 errors_before = logged_errors;
+    for (u32 i = 0; i < 16; ++i) {
+        CHECK(!yallocate(2048, MEMORY_TAG_TEXTURE));
+    }
+    CHECK(logged_errors == errors_before + 5);  // 1st, 2nd, 4th, 8th, 16th
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_TEXTURE) <= budget);
+
+    // Over-budget realloc fails and leaves original block untouched.
+    CHECK(!yreallocate(big_fit, 1024, 4096, MEMORY_TAG_TEXTURE));
+    for (u32 i = 0; i < 1024; ++i) CHECK(big_fit[i] == 0x7E);
+    log_errors = true;
+
+    // Shrinking realloc succeeds.
+    big_fit = yreallocate(big_fit, 1024, 512, MEMORY_TAG_TEXTURE);
+    CHECK(big_fit != 0);
+    for (u32 i = 0; i < 512; ++i) CHECK(big_fit[i] == 0x7E);
+
+    // Other tags are unaffected by MEMORY_TAG_TEXTURE's budget.
+    void* other = yallocate(8192, MEMORY_TAG_GAME);
+    CHECK(other != 0);
+    yfree(other);
+
+    // Freeing re-opens budget space.
+    yfree(big_fit);
+    yfree(small_fit);
+    yfree(pre_small);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_TEXTURE) == 0);
+    void* reopened = yallocate(1500, MEMORY_TAG_TEXTURE);
+    CHECK(reopened != 0);
+
+    // Setting budget to 0 removes the cap.
+    ymemory_set_tag_budget(MEMORY_TAG_TEXTURE, 0);
+    CHECK(ymemory_get_tag_budget(MEMORY_TAG_TEXTURE) == 0);
+    void* huge = yallocate(16384, MEMORY_TAG_TEXTURE);
+    CHECK(huge != 0);
+    yfree(huge);
+    yfree(reopened);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_TEXTURE) == 0);
+    CHECK(ymemory_check());
+
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == 0);
+    return true;
+}
+
+static u32 grow_cb_blocks;
+static void* custom_grow_alloc(void* user_data, u64 size) {
+    (void)user_data;
+    void* p = malloc((size_t)size);
+    if (p) grow_cb_blocks++;
+    return p;
+}
+static void custom_grow_free(void* user_data, void* memory, u64 size) {
+    (void)user_data;
+    (void)size;
+    if (memory) grow_cb_blocks--;
+    free(memory);
+}
+
+static b8 test_yheap_named_areas(void) {
+    static _Alignas(16) u8 fast_ram[16 * 1024];
+    static _Alignas(16) u8 fast_bank2[8 * 1024];
+    static _Alignas(16) u8 slow_ram[64 * 1024];
+
+    u32 start_calls = platform_alloc_calls;
+    u32 start_mutexes = mutex_creates;
+
+    YHEAP fast_heap, slow_heap;
+    CHECK(yheap_create(&(YHEAP_CONFIG){
+        .name = "fast_sram",
+        .block = fast_ram,
+        .initial_size = sizeof(fast_ram),
+    }, &fast_heap));
+    CHECK(yheap_create(&(YHEAP_CONFIG){
+        .name = "slow_sdram",
+        .block = slow_ram,
+        .initial_size = sizeof(slow_ram),
+    }, &slow_heap));
+    CHECK(platform_alloc_calls == start_calls && mutex_creates == start_mutexes);
+
+    CHECK(strcmp(yheap_name(&fast_heap), "fast_sram") == 0);
+    CHECK(yheap_register(&fast_heap));
+    CHECK(yheap_register(&slow_heap));
+    log_errors = false;
+    CHECK(!yheap_register(&slow_heap) || yheap_find("slow_sdram") == &slow_heap);
+    YHEAP dup_heap;
+    CHECK(yheap_create(&(YHEAP_CONFIG){.name = "fast_sram", .block = fast_bank2, .initial_size = sizeof(fast_bank2)}, &dup_heap));
+    CHECK(!yheap_register(&dup_heap));
+    log_errors = true;
+    yheap_destroy(&dup_heap);
+    CHECK(yheap_find("fast_sram") == &fast_heap);
+    CHECK(yheap_find("slow_sdram") == &slow_heap);
+    CHECK(!yheap_find("missing"));
+
+    // Plug named areas into darray and pool_allocator unchanged via ALLOCATOR.
+    ALLOCATOR fast_alloc = allocator_yheap(&fast_heap, MEMORY_TAG_ARRAY);
+    ALLOCATOR slow_alloc = allocator_yheap(&slow_heap, MEMORY_TAG_POOL);
+    u32* fast_arr = darray_create_with(u32, fast_alloc);
+    CHECK(fast_arr && (u8*)fast_arr >= fast_ram && (u8*)fast_arr < fast_ram + sizeof(fast_ram));
+    for (u32 i = 0; i < 64; ++i) darray_push(fast_arr, i * 11U);
+    for (u32 i = 0; i < 64; ++i) CHECK(fast_arr[i] == i * 11U);
+
+    POOL_ALLOCATOR slow_pool;
+    CHECK(pool_allocator_create(&(POOL_ALLOCATOR_CONFIG){
+        .element_size = 64,
+        .page_capacity = 16,
+        .allocator = slow_alloc,
+    }, &slow_pool));
+    void* slow_item = 0;
+    POOL_HANDLE sh = pool_allocator_allocate(&slow_pool, &slow_item);
+    CHECK(pool_handle_is_valid(sh) && (u8*)slow_item >= slow_ram && (u8*)slow_item < slow_ram + sizeof(slow_ram));
+
+    // Add second discontiguous SRAM bank.
+    CHECK(yheap_add_region(&fast_heap, fast_bank2, sizeof(fast_bank2)));
+    void* fill = yheap_allocate(&fast_heap, 14 * 1024, 16, MEMORY_TAG_GAME);
+    CHECK(fill != 0);
+    void* in_bank2 = yheap_allocate(&fast_heap, 4 * 1024, 16, MEMORY_TAG_GAME);
+    CHECK(in_bank2 && (u8*)in_bank2 >= fast_bank2 && (u8*)in_bank2 + 4 * 1024 <= fast_bank2 + sizeof(fast_bank2));
+
+    // Lock / unlock on YHEAP.
+    yheap_lock(&fast_heap, true);
+    CHECK(yheap_is_locked(&fast_heap));
+    log_errors = false;
+    CHECK(!yheap_allocate(&fast_heap, 64, 16, MEMORY_TAG_GAME));
+    log_errors = true;
+    yheap_free(&fast_heap, in_bank2);
+    yheap_free(&fast_heap, fill);
+    yheap_lock(&fast_heap, false);
+    CHECK(!yheap_is_locked(&fast_heap));
+
+    darray_destroy(fast_arr);
+    CHECK(pool_allocator_free(&slow_pool, sh));
+    pool_allocator_destroy(&slow_pool);
+    CHECK(yheap_check(&fast_heap) && yheap_check(&slow_heap));
+
+    // Destroy auto-unregisters.
+    yheap_destroy(&fast_heap);
+    yheap_destroy(&slow_heap);
+    CHECK(!yheap_find("fast_sram") && !yheap_find("slow_sdram"));
+    CHECK(platform_alloc_calls == start_calls && mutex_creates == start_mutexes);
+
+    // Growable YHEAP via custom callbacks.
+    grow_cb_blocks = 0;
+    YHEAP grow_heap;
+    CHECK(yheap_create(&(YHEAP_CONFIG){
+        .name = "custom_grow",
+        .initial_size = KIBIBYTES(8),
+        .growth_size = KIBIBYTES(8),
+        .grow_allocate = custom_grow_alloc,
+        .grow_free = custom_grow_free,
+#ifndef YMEMORY_NO_THREADS
+        .thread_safe = true,
+#endif
+    }, &grow_heap));
+    void* g0 = yheap_allocate(&grow_heap, 6000, 16, MEMORY_TAG_GAME);
+    void* g1 = yheap_allocate(&grow_heap, 6000, 16, MEMORY_TAG_GAME);
+    void* g2 = yheap_allocate(&grow_heap, 6000, 16, MEMORY_TAG_GAME);
+    CHECK(g0 && g1 && g2);
+    YHEAP_STATS gstats;
+    yheap_stats(&grow_heap, &gstats);
+    CHECK(gstats.growth_count >= 2 && yheap_check(&grow_heap));
+    yheap_free(&grow_heap, g2);
+    yheap_free(&grow_heap, g1);
+    yheap_free(&grow_heap, g0);
+    yheap_destroy(&grow_heap);
+    CHECK(grow_cb_blocks == 0);
+    return true;
+}
+
+static b8 test_lockless_zero_alloc(void) {
+#ifndef YMEMORY_MALLOC
+    static _Alignas(16) u8 sys_block[32 * 1024];
+    u32 start_calls = platform_alloc_calls;
+    u32 start_mutexes = mutex_creates;
+
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){
+        .initial_size = sizeof(sys_block),
+        .block = sys_block,
+        .single_threaded = true,
+    }));
+    u32* arr = darray_create(u32);
+    for (u32 i = 0; i < 32; ++i) darray_push(arr, i);
+    void* p = yallocate_aligned(256, 64, MEMORY_TAG_ARRAY);
+    CHECK(p && ((uintptr_t)p & 63) == 0);
+    p = yreallocate(p, 256, 512, MEMORY_TAG_ARRAY);
+    CHECK(p);
+    yfree(p);
+    darray_destroy(arr);
+    CHECK(get_memory_alloc_count() == 0 && ymemory_check());
+    memory_system_shutdown(0);
+
+    static _Alignas(16) u8 area_block[16 * 1024];
+    YHEAP heap;
+    CHECK(yheap_create(&(YHEAP_CONFIG){
+        .name = "lockless",
+        .block = area_block,
+        .initial_size = sizeof(area_block),
+        .thread_safe = false,
+    }, &heap));
+    ALLOCATOR a = allocator_yheap(&heap, MEMORY_TAG_GAME);
+    void* b = allocator_allocate(&a, 128, 16, MEMORY_TAG_GAME);
+    CHECK(b);
+    b = allocator_reallocate(&a, b, 128, 256, 16, MEMORY_TAG_GAME);
+    CHECK(b);
+    allocator_free(&a, b, 256);
+    CHECK(yheap_check(&heap));
+    yheap_destroy(&heap);
+
+    CHECK(platform_alloc_calls == start_calls);
+    CHECK(platform_blocks == 0);
+    CHECK(mutex_creates == start_mutexes);
+#endif
+    return true;
+}
+
+static b8 test_debug_leaks_and_guards(void) {
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){0}));
+#if YMEMORY_DEBUG
+    // 1. Leak tracking with file:line across small, large, and over-aligned blocks.
+    u32 line_small = (u32)(__LINE__ + 1);
+    u8* leak_small = yallocate(32, MEMORY_TAG_STRING);
+    u32 line_large = (u32)(__LINE__ + 1);
+    u8* leak_large = yallocate(1024, MEMORY_TAG_TEXTURE);
+    u32 line_aligned = (u32)(__LINE__ + 1);
+    u8* leak_aligned = yallocate_aligned(300, 256, MEMORY_TAG_ARRAY);
+    CHECK(leak_small && leak_large && leak_aligned);
+    CHECK(((uintptr_t)leak_aligned & 255U) == 0);
+
+    YMEMORY_LEAK_SUMMARY summary;
+    YMEMORY_LEAK_ENTRY entries[16];
+    u32 entry_count = ymemory_collect_leaks(&summary, entries, 16);
+    CHECK(summary.leak_count == 3);
+    CHECK(summary.leak_bytes == 32 + 1024 + 300);
+    CHECK(entry_count == 3);
+    CHECK(summary.tag_counts[MEMORY_TAG_STRING] == 1 && summary.tag_bytes[MEMORY_TAG_STRING] == 32);
+    CHECK(summary.tag_counts[MEMORY_TAG_TEXTURE] == 1 && summary.tag_bytes[MEMORY_TAG_TEXTURE] == 1024);
+    CHECK(summary.tag_counts[MEMORY_TAG_ARRAY] == 1 && summary.tag_bytes[MEMORY_TAG_ARRAY] == 300);
+
+    b8 found_small = false, found_large = false, found_aligned = false;
+    for (u32 i = 0; i < entry_count; ++i) {
+        CHECK(entries[i].file && strstr(entries[i].file, "main.c") != 0);
+        if (entries[i].block == leak_small) {
+            found_small = (entries[i].line == line_small && entries[i].size == 32 && entries[i].tag == MEMORY_TAG_STRING);
+        } else if (entries[i].block == leak_large) {
+            found_large = (entries[i].line == line_large && entries[i].size == 1024 && entries[i].tag == MEMORY_TAG_TEXTURE);
+        } else if (entries[i].block == leak_aligned) {
+            found_aligned = (entries[i].line == line_aligned && entries[i].size == 300 && entries[i].tag == MEMORY_TAG_ARRAY);
+        }
+    }
+    CHECK(found_small && found_large && found_aligned);
+
+    // Shutdown logs summary + file:line + tag + size (and caps > 32 leaks).
+    for (u32 i = 0; i < 35; ++i) {
+        CHECK(yallocate(24, MEMORY_TAG_ROPE) != 0);
+    }
+    log_capture_reset();
+    capture_logs = true;
+    u32 warns_before = logged_warnings;
+    memory_system_shutdown(0);
+    capture_logs = false;
+    CHECK(logged_warnings > warns_before);
+    CHECK(strstr(log_capture_buf, "Leak report: 38 unfreed allocation(s)") != 0);
+    CHECK(strstr(log_capture_buf, "omitted") != 0);
+    CHECK(strstr(log_capture_buf, "STRING") != 0 && strstr(log_capture_buf, "TEXTURE") != 0 && strstr(log_capture_buf, "ARRAY") != 0);
+    char expected_loc[64];
+    snprintf(expected_loc, sizeof(expected_loc), "main.c:%u", line_small);
+    CHECK(strstr(log_capture_buf, expected_loc) != 0 || strstr(log_capture_buf, "main.c:") != 0);
+#ifndef YMEMORY_MALLOC
+    CHECK(platform_blocks == 0);
+#endif
+
+    // Re-init for exact 1-leak shutdown report (none omitted) and guard byte tests.
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){0}));
+    u32 exact_line = (u32)(__LINE__ + 1);
+    u8* exact_leak = yallocate(77, MEMORY_TAG_GAME);
+    CHECK(exact_leak != 0);
+    log_capture_reset();
+    capture_logs = true;
+    warns_before = logged_warnings;
+    memory_system_shutdown(0);
+    capture_logs = false;
+    CHECK(logged_warnings > warns_before);
+    snprintf(expected_loc, sizeof(expected_loc), "main.c:%u", exact_line);
+    CHECK(strstr(log_capture_buf, expected_loc) != 0);
+    CHECK(strstr(log_capture_buf, "77 bytes") != 0);
+    CHECK(strstr(log_capture_buf, "GAME") != 0);
+    CHECK(strstr(log_capture_buf, "omitted") == 0);
+#ifndef YMEMORY_MALLOC
+    CHECK(platform_blocks == 0);
+#endif
+
+    // 2. Guard byte overwrite detection: small blocks.
+    u32 guard_start_blocks = platform_blocks;
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){0}));
+
+    // 2a. Small block rear guard overwrite.
+    u32 sg_rear_line = (u32)(__LINE__ + 1);
+    u8* sg_rear = yallocate(32, MEMORY_TAG_STRING);
+    CHECK(sg_rear != 0);
+    sg_rear[32] ^= 0xFF;
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    CHECK(!ymemory_check());
+    capture_logs = false;
+    log_errors = true;
+    snprintf(expected_loc, sizeof(expected_loc), "main.c:%u", sg_rear_line);
+    CHECK(strstr(log_capture_buf, "rear guard") != 0);
+    CHECK(strstr(log_capture_buf, expected_loc) != 0);
+    CHECK(strstr(log_capture_buf, "STRING") != 0);
+    CHECK(strstr(log_capture_buf, "32 bytes") != 0);
+
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    yfree(sg_rear);
+    capture_logs = false;
+    log_errors = true;
+    CHECK(strstr(log_capture_buf, "rear guard") != 0);
+    CHECK(strstr(log_capture_buf, expected_loc) != 0);
+    CHECK(ymemory_check());
+
+    // 2b. Small block front guard overwrite.
+    u32 sg_front_line = (u32)(__LINE__ + 1);
+    u8* sg_front = yallocate(32, MEMORY_TAG_DICT);
+    CHECK(sg_front != 0);
+    sg_front[-1] ^= 0xFF;
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    CHECK(!ymemory_check());
+    capture_logs = false;
+    log_errors = true;
+    snprintf(expected_loc, sizeof(expected_loc), "main.c:%u", sg_front_line);
+    CHECK(strstr(log_capture_buf, "front guard") != 0);
+    CHECK(strstr(log_capture_buf, expected_loc) != 0);
+    CHECK(strstr(log_capture_buf, "DICT") != 0);
+
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    yfree(sg_front);
+    capture_logs = false;
+    log_errors = true;
+    CHECK(strstr(log_capture_buf, "front guard") != 0);
+    CHECK(ymemory_check());
+
+    // 2c. Small block yreallocate on corrupted block (same-class in-place + move).
+    u8* sg_re = yallocate(16, MEMORY_TAG_ROPE);
+    CHECK(sg_re != 0);
+    sg_re[16] ^= 0x55;
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    sg_re = yreallocate(sg_re, 16, 20, MEMORY_TAG_ROPE);
+    capture_logs = false;
+    log_errors = true;
+    CHECK(sg_re != 0);
+    CHECK(strstr(log_capture_buf, "rear guard") != 0);
+    CHECK(ymemory_check());  // rear guard restored on realloc
+    sg_re[-1] ^= 0xAA;
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    sg_re = yreallocate(sg_re, 20, 512, MEMORY_TAG_ROPE);
+    capture_logs = false;
+    log_errors = true;
+    CHECK(sg_re != 0);
+    CHECK(strstr(log_capture_buf, "front guard") != 0);
+    CHECK(ymemory_check());
+    yfree(sg_re);
+
+    // 3. Guard byte overwrite detection: large & over-aligned blocks.
+    u32 lg_rear_line = (u32)(__LINE__ + 1);
+    u8* lg_rear = yallocate(512, MEMORY_TAG_TEXTURE);
+    CHECK(lg_rear != 0);
+    lg_rear[512] ^= 0xFF;
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    CHECK(!ymemory_check());
+    capture_logs = false;
+    log_errors = true;
+    snprintf(expected_loc, sizeof(expected_loc), "main.c:%u", lg_rear_line);
+    CHECK(strstr(log_capture_buf, "rear guard") != 0);
+    CHECK(strstr(log_capture_buf, expected_loc) != 0);
+    CHECK(strstr(log_capture_buf, "TEXTURE") != 0);
+    CHECK(strstr(log_capture_buf, "512 bytes") != 0);
+
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    yfree(lg_rear);
+    capture_logs = false;
+    log_errors = true;
+    CHECK(strstr(log_capture_buf, "rear guard") != 0);
+    CHECK(ymemory_check());
+
+    // 3b. Over-aligned large block front guard overwrite + yreallocate check.
+    u32 lg_align_line = (u32)(__LINE__ + 1);
+    u8* lg_align = yallocate_aligned(300, 256, MEMORY_TAG_ARRAY);
+    CHECK(lg_align && ((uintptr_t)lg_align & 255U) == 0);
+    lg_align[-1] ^= 0xFF;
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    CHECK(!ymemory_check());
+    capture_logs = false;
+    log_errors = true;
+    snprintf(expected_loc, sizeof(expected_loc), "main.c:%u", lg_align_line);
+    CHECK(strstr(log_capture_buf, "front guard") != 0);
+    CHECK(strstr(log_capture_buf, expected_loc) != 0);
+    CHECK(strstr(log_capture_buf, "ARRAY") != 0);
+    CHECK(strstr(log_capture_buf, "300 bytes") != 0);
+
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    lg_align = yreallocate(lg_align, 300, 600, MEMORY_TAG_ARRAY);
+    capture_logs = false;
+    log_errors = true;
+    CHECK(lg_align != 0);
+    CHECK(strstr(log_capture_buf, "front guard") != 0);
+    CHECK(ymemory_check());
+    yfree(lg_align);
+
+    // 3c. Large block rear guard overwrite detected on yreallocate (shrink/grow).
+    u8* lg_re = yallocate(1024, MEMORY_TAG_RESOURCE);
+    CHECK(lg_re != 0);
+    lg_re[1024] ^= 0x33;
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    lg_re = yreallocate(lg_re, 1024, 2048, MEMORY_TAG_RESOURCE);
+    capture_logs = false;
+    log_errors = true;
+    CHECK(lg_re != 0);
+    CHECK(strstr(log_capture_buf, "rear guard") != 0);
+    CHECK(ymemory_check());
+    yfree(lg_re);
+
+    CHECK(get_memory_alloc_count() == 0);
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == guard_start_blocks);
+    return true;
+#else
+    void* p = yallocate(64, MEMORY_TAG_GAME);
+    CHECK(p != 0);
+    YMEMORY_LEAK_SUMMARY summary;
+    YMEMORY_LEAK_ENTRY entries[4];
+    u32 count = ymemory_collect_leaks(&summary, entries, 4);
+    CHECK(count == 0 && summary.leak_count == 1 && summary.tag_bytes[MEMORY_TAG_GAME] >= 64);
+    yfree(p);
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == 0);
+    return true;
+#endif
+}
+
+static b8 test_memory_history_ring(void) {
+    u32 start_blocks = platform_blocks;
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){0}));
+    CHECK(strcmp(ymemory_tag_name(MEMORY_TAG_TEXTURE), "TEXTURE") == 0);
+    CHECK(strcmp(ymemory_tag_name(MEMORY_TAG_MAX_TAGS), "UNKNOWN") == 0);
+    u32 cap = ymemory_history_capacity();
+    CHECK(cap == YMEMORY_HISTORY_CAPACITY);
+    CHECK(ymemory_history_count() == 0);
+
+    if (cap > 0) {
+        u32 alloc_calls_before = platform_alloc_calls;
+        void* tex = yallocate(1024, MEMORY_TAG_TEXTURE);
+        void* str = yallocate(32, MEMORY_TAG_STRING);
+        CHECK(tex && str);
+        u64 tex_size = ymemory_get_tag_usage(MEMORY_TAG_TEXTURE);
+        u64 str_size = ymemory_get_tag_usage(MEMORY_TAG_STRING);
+        CHECK(tex_size >= 1024 && str_size >= 32);
+
+        ymemory_history_record();
+        CHECK(ymemory_history_count() == 1);
+        YMEMORY_SNAPSHOT snap;
+        CHECK(ymemory_history_get(0, &snap));
+        CHECK(snap.tag_used[MEMORY_TAG_TEXTURE] == tex_size);
+        CHECK(snap.tag_used[MEMORY_TAG_STRING] == str_size);
+        CHECK(snap.total_used >= tex_size + str_size);
+
+        yfree(tex);
+        yfree(str);
+        CHECK(ymemory_get_tag_usage(MEMORY_TAG_TEXTURE) == 0);
+        CHECK(ymemory_get_tag_peak(MEMORY_TAG_TEXTURE) >= tex_size);
+        CHECK(ymemory_get_tag_peak(MEMORY_TAG_STRING) >= str_size);
+
+        // Wrap past capacity with zero platform allocations.
+        u32 calls_before_ring = platform_alloc_calls;
+        for (u32 i = 0; i < cap + 30; ++i) {
+            void* b = yallocate(16 + (i % 64) * 16, MEMORY_TAG_GAME);
+            CHECK(b != 0);
+            ymemory_history_record();
+            yfree(b);
+        }
+        CHECK(ymemory_history_count() == cap);
+        YMEMORY_SNAPSHOT copy[YMEMORY_HISTORY_CAPACITY > 0 ? YMEMORY_HISTORY_CAPACITY : 1];
+        u32 copied = ymemory_history_copy(copy, cap);
+        CHECK(copied == cap);
+        for (u32 i = 0; i < cap; ++i) {
+            YMEMORY_SNAPSHOT s;
+            CHECK(ymemory_history_get(i, &s));
+            CHECK(s.total_used == copy[i].total_used);
+            CHECK(s.tag_used[MEMORY_TAG_GAME] == copy[i].tag_used[MEMORY_TAG_GAME]);
+        }
+        // Oldest sample corresponds to iteration 30 (since snap #0 + 150 iterations = 151 total, keeping last 120 = #31..#150).
+        // Verify newest matches the last iteration (i = cap + 29).
+        u32 last_iter = cap + 29;
+        u64 expected_min = 16 + (last_iter % 64) * 16;
+        CHECK(copy[cap - 1].tag_used[MEMORY_TAG_GAME] >= expected_min);
+        // Verify strictly no growth/platform allocations happened purely from history calls.
+        u32 calls_before_ops = platform_alloc_calls;
+        ymemory_history_record();
+        (void)ymemory_history_copy(copy, cap);
+        CHECK(platform_alloc_calls == calls_before_ops);
+        (void)alloc_calls_before;
+        (void)calls_before_ring;
+
+        ymemory_history_clear();
+        CHECK(ymemory_history_count() == 0);
+        CHECK(!ymemory_history_get(0, &snap));
+    }
+
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == start_blocks);
+    return true;
+}
+
+static b8 test_wrapper_file_line_and_checkpoints(void) {
+    u32 start_blocks = platform_blocks;
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){0}));
+
+    // Pre-checkpoint darray that will be resized inside the checkpoint.
+    u32 pre_arr_line = (u32)(__LINE__ + 1);
+    u32* pre_arr = darray_create(u32);
+    CHECK(pre_arr != 0);
+    darray_push(pre_arr, 1U);
+
+    YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
+
+    // Force resize of pre-checkpoint darray; it must preserve its original alloc_seq and file:line.
+    for (u32 i = 2; i <= 32; ++i) darray_push(pre_arr, i);
+
+    u32 post_small_line = (u32)(__LINE__ + 1);
+    char* dup = string_duplicate("hello world");
+    ALLOCATOR heap_alloc = allocator_heap(MEMORY_TAG_ARRAY);
+    u32 post_large_line = (u32)(__LINE__ + 1);
+    u8* via_alloc = allocator_allocate(&heap_alloc, 512, 32, MEMORY_TAG_ARRAY);
+    u32 post_arr_line = (u32)(__LINE__ + 1);
+    u64* post_arr = darray_create(u64);
+    for (u64 i = 0; i < 16; ++i) darray_push(post_arr, i);
+    CHECK(dup && via_alloc && post_arr);
+
+    YMEMORY_LEAK_SUMMARY sum;
+    YMEMORY_LEAK_ENTRY entries[16];
+    u32 n = ymemory_checkpoint_diff(&cp, &sum, entries, 16);
+#if YMEMORY_DEBUG
+    CHECK(sum.leak_count == 3);
+    CHECK(n == 3);
+    b8 saw_dup = false, saw_alloc = false, saw_post_arr = false;
+    for (u32 i = 0; i < n; ++i) {
+        CHECK(entries[i].file && strstr(entries[i].file, "main.c") != 0);
+        if (entries[i].block == dup) saw_dup = (entries[i].line == post_small_line);
+        else if (entries[i].block == via_alloc) saw_alloc = (entries[i].line == post_large_line);
+        else saw_post_arr = (entries[i].line == post_arr_line && entries[i].tag == MEMORY_TAG_DARRAY);
+    }
+    CHECK(saw_dup && saw_alloc && saw_post_arr);
+
+    // Also verify pre_arr kept its original caller line after resize.
+    YMEMORY_LEAK_SUMMARY all_sum;
+    YMEMORY_LEAK_ENTRY all_entries[16];
+    u32 all_n = ymemory_collect_leaks(&all_sum, all_entries, 16);
+    b8 saw_pre_arr = false;
+    for (u32 i = 0; i < all_n; ++i) {
+        if (all_entries[i].file && strstr(all_entries[i].file, "main.c") && all_entries[i].line == pre_arr_line) {
+            saw_pre_arr = true;
+        }
+    }
+    CHECK(saw_pre_arr);
+
+    log_capture_reset();
+    capture_logs = true;
+    CHECK(!ymemory_checkpoint_end(&cp, "test_scope"));
+    capture_logs = false;
+    CHECK(strstr(log_capture_buf, "test_scope") != 0);
+    CHECK(strstr(log_capture_buf, "leaked 3 allocation(s)") != 0);
+#else
+    (void)pre_arr_line;
+    (void)post_small_line;
+    (void)post_large_line;
+    (void)post_arr_line;
+    CHECK(n == 0 && sum.leak_count == 3);
+#endif
+
+    darray_destroy(post_arr);
+    allocator_free(&heap_alloc, via_alloc, 512);
+    yfree(dup);
+    CHECK(ymemory_checkpoint_end(&cp, "clean_scope"));
+
+    darray_destroy(pre_arr);
+    CHECK(ymemory_check());
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == start_blocks);
+    return true;
+}
+
+static b8 test_uaf_poison_and_quarantine(void) {
+    u32 start_blocks = platform_blocks;
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){0}));
+#if YMEMORY_DEBUG
+    CHECK(ymemory_is_quarantine_enabled());
+    u32 small_line = (u32)(__LINE__ + 1);
+    u8* s = yallocate(48, MEMORY_TAG_STRING);
+    u32 large_line = (u32)(__LINE__ + 1);
+    u8* l = yallocate(512, MEMORY_TAG_TEXTURE);
+    CHECK(s && l);
+    memset(s, 0xAA, 48);
+    memset(l, 0xBB, 512);
+
+    yfree(s);
+    yfree(l);
+    CHECK(get_memory_alloc_count() == 0);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_STRING) == 0);
+    CHECK(ymemory_get_tag_usage(MEMORY_TAG_TEXTURE) == 0);
+    // Payloads are poisoned with 0xDD while in quarantine.
+    for (u32 i = 0; i < 48; ++i) CHECK(s[i] == 0xDD);
+    for (u32 i = 0; i < 512; ++i) CHECK(l[i] == 0xDD);
+    CHECK(ymemory_check());
+
+    // Double-free of quarantined blocks is caught cleanly.
+    log_errors = false;
+    u32 errs = logged_errors;
+    yfree(s);
+    yfree(l);
+    log_errors = true;
+    CHECK(logged_errors == errs + 2);
+
+    // Use-after-free write on quarantined small and large blocks is detected by ymemory_check().
+    s[12] = 0x42;
+    l[200] = 0x99;
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    CHECK(!ymemory_check());
+    capture_logs = false;
+    log_errors = true;
+    char loc_s[64], loc_l[64];
+    snprintf(loc_s, sizeof(loc_s), "main.c:%u", small_line);
+    snprintf(loc_l, sizeof(loc_l), "main.c:%u", large_line);
+    CHECK(strstr(log_capture_buf, "use-after-free write") != 0);
+    CHECK(strstr(log_capture_buf, loc_s) != 0);
+    CHECK(strstr(log_capture_buf, loc_l) != 0);
+
+    // Flushing quarantine also reports the UAF writes and leaves the heap clean.
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    ymemory_quarantine_flush();
+    capture_logs = false;
+    log_errors = true;
+    CHECK(strstr(log_capture_buf, "use-after-free write") != 0);
+    CHECK(ymemory_check());
+    CHECK(get_memory_alloc_count() == 0);
+
+    // Quarantine toggle.
+    ymemory_set_quarantine_enabled(false);
+    CHECK(!ymemory_is_quarantine_enabled());
+    u8* t = yallocate(64, MEMORY_TAG_GAME);
+    CHECK(t != 0);
+    yfree(t);
+    CHECK(ymemory_check());
+    ymemory_set_quarantine_enabled(true);
+    CHECK(ymemory_is_quarantine_enabled());
+#else
+    CHECK(!ymemory_is_quarantine_enabled());
+    ymemory_quarantine_flush();
+    ymemory_set_quarantine_enabled(true);
+    CHECK(!ymemory_is_quarantine_enabled());
+#endif
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == start_blocks);
+    return true;
+}
+
+#ifndef YMEMORY_NO_THREADS
+static void* scratch_worker_main(void* arg) {
+    (void)arg;
+    for (u32 iter = 0; iter < 100; ++iter) {
+        SCRATCH_SCOPE s1 = scratch_arena_begin(0);
+        if (!s1.arena) return (void*)1;
+        u8* b1 = scratch_allocate_aligned(&s1, 256, 32);
+        if (!b1 || ((uintptr_t)b1 & 31U) != 0) return (void*)1;
+        memset(b1, (u8)iter, 256);
+
+        SCRATCH_SCOPE s2 = scratch_arena_begin(s1.arena);
+        if (!s2.arena || s2.arena == s1.arena) return (void*)1;
+        u8* b2 = scratch_allocate(&s2, 128);
+        if (!b2) return (void*)1;
+        memset(b2, 0xCC, 128);
+        scratch_arena_end(s2);
+
+        for (u32 i = 0; i < 256; ++i) {
+            if (b1[i] != (u8)iter) return (void*)1;
+        }
+        scratch_arena_end(s1);
+    }
+    return 0;
+}
+#endif
+
+static b8 test_scratch_arena(void) {
+    u32 start_blocks = platform_blocks;
+    CHECK(memory_system_init((MEMORY_SYSTEM_CONFIG){0}));
+    scratch_arena_set_default_size(KIBIBYTES(4));
+
+    SCRATCH_SCOPE s1 = scratch_arena_begin(0);
+    CHECK(s1.arena != 0);
+    u8* a = scratch_allocate_aligned(&s1, 100, 64);
+    CHECK(a && ((uintptr_t)a & 63U) == 0);
+    memset(a, 0x55, 100);
+
+    SCRATCH_SCOPE s2 = scratch_arena_begin(s1.arena);
+    CHECK(s2.arena != 0 && s2.arena != s1.arena);
+    u32* tmp = darray_create_with(u32, scratch_allocator(&s2));
+    for (u32 i = 0; i < 64; ++i) darray_push(tmp, i * 3U);
+    for (u32 i = 0; i < 64; ++i) CHECK(tmp[i] == i * 3U);
+    darray_destroy(tmp);
+    scratch_arena_end(s2);
+
+    // Outer scope memory untouched.
+    for (u32 i = 0; i < 100; ++i) CHECK(a[i] == 0x55);
+    scratch_arena_end(s1);
+
+    // Steady-state reuse performs zero new heap allocations.
+    u64 allocs_before = get_memory_alloc_count();
+    for (u32 i = 0; i < 100; ++i) {
+        SCRATCH_SCOPE s = scratch_arena_begin(0);
+        void* p = scratch_allocate(&s, 256);
+        CHECK(p != 0);
+        scratch_arena_end(s);
+    }
+    CHECK(get_memory_alloc_count() == allocs_before);
+
+#ifndef YMEMORY_NO_THREADS
+    pthread_t workers[4];
+    for (u32 t = 0; t < 4; ++t) CHECK(!pthread_create(&workers[t], 0, scratch_worker_main, 0));
+    b8 ok = true;
+    for (u32 t = 0; t < 4; ++t) {
+        void* res = 0;
+        pthread_join(workers[t], &res);
+        if (res) ok = false;
+    }
+    CHECK(ok);
+#endif
+
+    scratch_arena_shutdown();
+    scratch_arena_set_default_size(SCRATCH_DEFAULT_CHUNK_SIZE);
+    CHECK(get_memory_alloc_count() == 0 && ymemory_check());
+    memory_system_shutdown(0);
+    CHECK(platform_blocks == start_blocks);
+    return true;
+}
+
+static b8 test_yheap_debug_guards_and_leaks(void) {
+    static _Alignas(16) u8 buf[64 * 1024];
+    YHEAP heap;
+    CHECK(yheap_create(&(YHEAP_CONFIG){
+        .name = "dbg_area",
+        .block = buf,
+        .initial_size = sizeof(buf),
+    }, &heap));
+
+#if YMEMORY_DEBUG
+    u32 alloc_line = (u32)(__LINE__ + 1);
+    u8* blk = yheap_allocate(&heap, 128, 16, MEMORY_TAG_GAME);
+    u32 align_line = (u32)(__LINE__ + 1);
+    u8* ablk = yheap_allocate(&heap, 200, 256, MEMORY_TAG_ARRAY);
+    CHECK(blk && ablk && ((uintptr_t)ablk & 255U) == 0);
+    u32 arr_line = (u32)(__LINE__ + 1);
+    u32* arr = darray_create_with(u32, allocator_yheap(&heap, MEMORY_TAG_DARRAY));
+    for (u32 i = 0; i < 16; ++i) darray_push(arr, i + 1U);
+
+    // Leak inspection reports exact caller file:line.
+    YMEMORY_LEAK_SUMMARY sum;
+    YMEMORY_LEAK_ENTRY entries[8];
+    u32 n = yheap_collect_leaks(&heap, &sum, entries, 8);
+    CHECK(sum.leak_count == 3 && n == 3);
+    b8 saw_blk = false, saw_ablk = false, saw_arr = false;
+    for (u32 i = 0; i < n; ++i) {
+        CHECK(entries[i].file && strstr(entries[i].file, "main.c") != 0);
+        if (entries[i].block == blk) saw_blk = (entries[i].line == alloc_line);
+        else if (entries[i].block == ablk) saw_ablk = (entries[i].line == align_line);
+        else saw_arr = (entries[i].line == arr_line);
+    }
+    CHECK(saw_blk && saw_ablk && saw_arr);
+
+    // Rear guard overwrite caught by yheap_check and yheap_free.
+    blk[128] ^= 0xFF;
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    CHECK(!yheap_check(&heap));
+    capture_logs = false;
+    log_errors = true;
+    char loc[64];
+    snprintf(loc, sizeof(loc), "main.c:%u", alloc_line);
+    CHECK(strstr(log_capture_buf, "rear guard") != 0 && strstr(log_capture_buf, loc) != 0);
+    log_errors = false;
+    yheap_free(&heap, blk);
+    log_errors = true;
+    // Freed payload is poisoned with 0xDD.
+    for (u32 i = 0; i < 128; ++i) CHECK(blk[i] == 0xDD);
+    CHECK(yheap_check(&heap));
+
+    // Front guard overwrite on over-aligned block caught by yheap_check and yheap_reallocate.
+    ablk[-1] ^= 0xFF;
+    log_capture_reset();
+    capture_logs = true;
+    log_errors = false;
+    CHECK(!yheap_check(&heap));
+    ablk = yheap_reallocate(&heap, ablk, 200, 300, 256, MEMORY_TAG_ARRAY);
+    capture_logs = false;
+    log_errors = true;
+    CHECK(ablk != 0);
+    CHECK(strstr(log_capture_buf, "front guard") != 0);
+    CHECK(yheap_check(&heap));
+    yheap_free(&heap, ablk);
+
+    // yheap_destroy logs remaining unfreed darray with heap name and file:line.
+    log_capture_reset();
+    capture_logs = true;
+    u32 warns_before = logged_warnings;
+    yheap_destroy(&heap);
+    capture_logs = false;
+    CHECK(logged_warnings > warns_before);
+    CHECK(strstr(log_capture_buf, "dbg_area") != 0);
+    snprintf(loc, sizeof(loc), "main.c:%u", arr_line);
+    CHECK(strstr(log_capture_buf, loc) != 0);
+    (void)arr;
+#else
+    void* p = yheap_allocate(&heap, 64, 16, MEMORY_TAG_GAME);
+    CHECK(p != 0);
+    YMEMORY_LEAK_SUMMARY sum;
+    YMEMORY_LEAK_ENTRY entries[4];
+    CHECK(yheap_collect_leaks(&heap, &sum, entries, 4) == 0);
+    CHECK(sum.leak_count == 1 && sum.leak_bytes >= 64);
+    yheap_free(&heap, p);
+    yheap_destroy(&heap);
+#endif
+    return true;
+}
+
 int main(void) {
     struct {
         const char* name;
@@ -971,15 +2133,31 @@ int main(void) {
         {"freelist", test_freelist},
         {"heap, blocks", test_heap_blocks},
         {"small blocks", test_small_blocks},
+#ifndef YMEMORY_NO_THREADS
         {"small blocks, cross-thread", test_small_cross_thread},
+#endif
 #ifndef YMEMORY_MALLOC
         {"heap, growth", test_heap_growth},
         {"heap, fixed size", test_heap_fixed},
+        {"heap, 32 KiB fixed", test_heap_32k_fixed},
 #endif
+#ifndef YMEMORY_NO_THREADS
         {"heap, threads", test_heap_threads},
+#endif
         {"linear allocator", test_linear_allocator},
         {"allocator and darray", test_allocator_and_darray},
         {"pool allocator", test_pool_allocator},
+        {"allocation fail after N", test_allocation_fail_after_n},
+        {"memory lock", test_memory_lock},
+        {"tag budgets", test_tag_budgets},
+        {"yheap named areas", test_yheap_named_areas},
+        {"lockless zero alloc", test_lockless_zero_alloc},
+        {"debug leaks and guards", test_debug_leaks_and_guards},
+        {"memory history ring", test_memory_history_ring},
+        {"wrapper file:line and checkpoints", test_wrapper_file_line_and_checkpoints},
+        {"uaf poison and quarantine", test_uaf_poison_and_quarantine},
+        {"scratch arena", test_scratch_arena},
+        {"yheap debug guards and leaks", test_yheap_debug_guards_and_leaks},
     };
     u32 count = sizeof(tests) / sizeof(tests[0]), failed = 0;
     for (u32 i = 0; i < count; ++i) {

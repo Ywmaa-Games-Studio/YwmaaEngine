@@ -117,3 +117,107 @@ Upgraded `LINEAR_ALLOCATOR`, added the lightweight `ALLOCATOR` handle interface 
   - `zig build test`: **316 passed, 0 failed, 1 skipped**; UI standalone **159 passed**; UI pictures **24/24**; 32-bit 64 KiB UI memory tests all passed (57,596 B English, 52,388 B painted, 38,276 B font-in-program, 46,996 B Arabic).
   - Full `zig build`: exited 0.
   - Sponza testbed (`./testbed --load-scene --benchmark=30` inside `nix-shell`): exited 0, 0 arena growths, 0 steady-state per-frame heap allocations.
+
+---
+
+### Step 5 — Small devices
+
+Added lock mode, per-tag budgets, named memory areas (`YHEAP`), lockless / `YMEMORY_NO_THREADS` / `YPLATFORM_NONE` support, TLSF-backed `ui_memory`, a standalone `memory-library` build target, and Cortex-M7 / RISC-V 32 freestanding cross-build checks.
+
+- **Design:**
+  - [ymemory.h](../engine/src/core/ymemory.h) / [ymemory.c](../engine/src/core/ymemory.c):
+    - `memory_system_lock(b8)` / `memory_system_is_locked()`: once locked, all allocations and reallocations fail (returning `0`) with power-of-two rate-limited logging **outside** any lock, while `yfree` continues to work.
+    - `ymemory_set_tag_budget(tag, max_bytes)` / `ymemory_get_tag_budget(tag)`: optional per-tag byte caps (`0` = unlimited). Enforced across TLSF, small blocks (unbudgeted tags stay on the lock-free fast path), and `yreallocate_aligned` (shrinking back if TLSF rounding would push a tag over budget), logging rate-limited outside the lock.
+    - `single_threaded` config field and `-DYMEMORY_NO_THREADS` / `YPLATFORM_NONE` compile-time modes: omit mutex creation/locking, disable `small_blocks`, use plain loads/stores (no `<stdatomic.h>`), and remove all `platform_allocate` / `platform_free` / `early_blocks` dependencies on `YPLATFORM_NONE`.
+    - Added `TLSF_ALIGNMENT` guard in `heap_free`, `heap_resize`, and `heap_block_info` so interior/unaligned pointers are cleanly rejected when `small_blocks` is disabled (caught by `memory_test_nothreads` under ReleaseSafe UBSan).
+  - [yheap.h](../engine/src/memory/yheap.h) / [yheap.c](../engine/src/memory/yheap.c) + [allocator.h](../engine/src/memory/allocator.h):
+    - Independent TLSF heaps supporting fixed caller blocks, additional discontiguous regions (`yheap_add_region`), custom growth callbacks, or platform growth; lockless by default with optional `thread_safe` mutex.
+    - Static fixed-size named area registry (`yheap_register`, `yheap_unregister`, `yheap_find`) with zero allocations, auto-unregistered on `yheap_destroy`.
+    - `allocator_yheap(YHEAP*, E_MEMORY_TAG)` plugs directly into `darray`, `pool_allocator`, and future containers using a file-static `ALLOCATOR_VTABLE`.
+  - [linear_allocator.c](../engine/src/memory/linear_allocator.c) / [pool_allocator.c](../engine/src/memory/pool_allocator.c): guarded `platform_allocate`/`platform_free` and replaced `platform_zero_memory` with `memset` for clean `YPLATFORM_NONE` builds.
+  - [ui_memory.h](../ywmaa_ui/src/ui/ui_memory.h) / [ui_memory.c](../ywmaa_ui/src/ui/ui_memory.c): replaced the internal first-fit block allocator with `TLSF_HEAP`, keeping the public `UI_MEMORY` API, locking, stats (`peak` includes TLSF trailing 8-byte sentinel), and external callback/engine paths unchanged.
+  - `build.zig`: added `tlsf.c` to `addUiLibrary`, added the standalone `memory-library` (`libywmaa_memory.a`) step, changed `-Dc-headers` to accept multiple directories on freestanding targets (for split musl target/generic headers), and added `memory_test_nothreads` (`-DYMEMORY_NO_THREADS`, omitting `small_blocks.c`) to `zig build test-memory`.
+
+**Measured (2026-12-25):**
+
+| Metric | Value |
+|---|---|
+| `TLSF_HEAP` size (32-bit / 64-bit) | **3,176 B / 8,328 B** |
+| `YHEAP` size (32-bit / 64-bit) | **3,844 B / 9,288 B** |
+| `UI_MEMORY` size (32-bit / 64-bit) | **3,228 B / 8,400 B** |
+| 32-bit UI panel, English TrueType (limit 65,536 B) | **60,788 B** (was 57,596 B) |
+| 32-bit UI panel, English painted (limit 65,536 B) | **55,580 B** (was 52,388 B) |
+| 32-bit UI panel, font-in-program English (limit 65,536 B) | **41,460 B** |
+| 32-bit UI panel, font-in-program Arabic (limit 65,536 B) | **50,180 B** |
+| Cortex-M7 `ReleaseSmall` (`libywmaa_memory.a` / `libywmaa_ui_standalone.a`) | **51,434 B / 400,984 B** |
+| RISC-V 32 `ReleaseSmall` (`libywmaa_memory.a` / `libywmaa_ui_standalone.a`) | **63,558 B / 518,728 B** |
+
+- **Freestanding symbol check:** zero `ymutex_*`, `platform_allocate`, `platform_free`, `pthread_*`, or `__atomic_*` references in both Cortex-M7 and RISC-V 32 `libywmaa_memory.a`.
+- **What was checked:**
+  - `zig build test-memory`: 64-bit **19/19**, `-Dmalloc` **16/16**, `-DYMEMORY_NO_THREADS` **17/17**, 32-bit musl **19/19** (added tests for 32 KiB fixed block, fail-after-N on both `YHEAP` containers and platform growth, `memory_system_lock` with rate-limited refusal and working frees, per-tag budget enforcement across small/large/realloc, named `YHEAP` areas plugged into `darray`/`pool_allocator` with multi-bank + lock + custom growth, and lockless zero-mutex/zero-platform allocations).
+  - `zig build test`: **77/77 steps succeeded** (engine unit tests **316 passed, 0 failed, 1 skipped**; UI standalone **159 passed**; UI pictures **24/24**; all 64-bit and 32-bit 64 KiB standalone UI memory tests passed).
+  - `zig build`: **19/19 steps succeeded**.
+  - Cortex-M7 (`thumb-freestanding-eabihf`, `-mcpu=cortex_m7`) and RISC-V 32 (`riscv32-freestanding-none`, `-mcpu=generic_rv32+m+a+c`) `ui-library` + `memory-library` cross-builds both exited 0 with `-Wall -Wpedantic -Werror`.
+
+---
+
+### Step 6 — Finding mistakes
+
+Added Debug (`_DEBUG` / `-DYMEMORY_DEBUG=1`) leak tracking with `file:line`, front/rear guard bytes around allocations, a zero-allocation per-tag snapshot ring buffer, and a toggleable **F9** memory-per-tag debug UI overlay.
+
+- **Design:**
+  - [small_blocks.h](../engine/src/memory/small_blocks.h) / [small_blocks.c](../engine/src/memory/small_blocks.c): added `small_blocks_is_slab`, `small_blocks_contains_address`, and `small_blocks_visit` (zero allocation, zero logging) so `ymemory.c` can walk live small slots and skip 64 KiB internal slabs when walking TLSF regions.
+  - [ymemory.h](../engine/src/core/ymemory.h) / [ymemory.c](../engine/src/core/ymemory.c):
+    - **Debug ABI-safe tracking (`YMEMORY_DEBUG`):** off by default in Release and on `YPLATFORM_NONE`, on under `_DEBUG` on hosted targets (override with `-DYMEMORY_DEBUG=0|1`). Both base and `*_debug` functions are always exported.
+    - **Inline header & guard bytes:** `YMEM_DEBUG_HEADER` (48 B on 64-bit, 40 B on 32-bit; `magic` placed past free-list link bytes) stores `raw_block`, `file`, `requested_size`, `line`, `tag`, and an 8-byte `front_guard`; an 8-byte `rear_guard` sits immediately after `requested_size` bytes. Over-aligned allocations insert a `YMEM_DEBUG_PAD` offset header and zero intermediate padding.
+    - **Corruption & leak reporting (outside locks):** guards are validated on `yfree`, `yreallocate*`, and `ymemory_check()` across TLSF, `small_blocks`, and `-Dmalloc` (which maintains an intrusive `malloc_head` list under `YMEMORY_DEBUG`). `ymemory_collect_leaks()` walks live allocations into caller-provided buffers; `memory_system_shutdown()` logs a summary, per-tag breakdown, and up to 32 unfreed entries with `file:line`, tag, and size (reporting the omitted count if capped).
+    - **Per-tag peaks & history ring buffer:** added `ymemory_tag_name`, `ymemory_get_tag_peak`, and a fixed 120-snapshot ring buffer (`YMEMORY_HISTORY_CAPACITY = 0` on `YPLATFORM_NONE`, zero heap allocations) with `ymemory_history_record`, `ymemory_history_clear`, `ymemory_history_count`, `ymemory_history_capacity`, `ymemory_history_get`, and `ymemory_history_copy`.
+  - [engine.c](../engine/src/core/engine.c): samples `ymemory_history_record()` on the first frame and every 0.25 s (zero heap allocations).
+  - [game_memory_overlay.h](../testbed_lib/src/game_memory_overlay.h) / [game_memory_overlay.c](../testbed_lib/src/game_memory_overlay.c), [game_ui.c](../testbed_lib/src/game_ui.c), [en.lang](../assets/languages/en.lang) / [ar.lang](../assets/languages/ar.lang): toggleable **F9** memory overlay built with `gui_*` (works in both `ywmaa_ui` via `ui_custom_canvas` / `UI_PAINT_LIST` and `imgui_ui` via `igPlotLines_FloatPtr`, no-op with `-Dui=none`). Shows heap used/peak/reserved, region/growth/alloc counts, lock & tracking state, Sample/Clear/Check controls, a series selector dropdown, history graph with optional budget line, and a scrollable per-tag breakdown with current/peak/budget.
+  - [ui_standalone.c](../ywmaa_ui/standalone/ui_standalone.c): added `#define YMEMORY_NO_DEBUG_MACROS` and `yallocate_debug` / `yallocate_aligned_debug` forwarding stubs for standalone Debug builds.
+  - `build.zig`: passed `-D_DEBUG` in `testbed_flags` for Debug builds and added Debug memory test binaries (`memory_test_debug`, `memory_test_debug_malloc`, `memory_test_debug_nothreads`, `memory_test_debug_32`) to `test-memory`.
+
+**Measured (2026-12-25):**
+
+| Metric | Value |
+|---|---|
+| `zig build test-memory` (Release / Debug) | 64-bit **21/21 / 21/21**, `-Dmalloc` **18/18 / 18/18**, `-DYMEMORY_NO_THREADS` **19/19 / 19/19**, 32-bit musl **21/21 / 21/21** |
+| `zig build test` (engine tests under `YMEMORY_DEBUG=1`) | **316 passed, 0 failed, 1 skipped**; UI standalone **159 passed**; UI pictures **24/24** |
+| 32-bit UI panel, English TrueType / painted (limit 65,536 B) | **60,788 B / 55,580 B** (unchanged) |
+| 32-bit UI panel, font-in-program English / Arabic (limit 65,536 B) | **41,460 B / 50,180 B** (unchanged) |
+| Cortex-M7 `ReleaseSmall` (`libywmaa_memory.a` / `libywmaa_ui_standalone.a`) | **53,710 B / 402,262 B** |
+| RISC-V 32 `ReleaseSmall` (`libywmaa_memory.a` / `libywmaa_ui_standalone.a`) | **66,986 B / 520,914 B** |
+| `memory-benchmark` (ReleaseFast, no regression) | 1 GiB start **0.078 ms / 0.3 MiB RSS**; 1,000 live ≤ 64 KiB **2,394.1 ns** (`calloc` 2,702.3 ns); 20,000 live ≤ 64 B **61.1 ns** (`calloc` 33.1 ns); 1 thread **45.1 ns**, 8 threads **113.5 ns**; fragmentation **105.9 MiB asked / 106.3 MiB blocks / 116.4 MiB reserved** (13 regions) |
+
+- **Freestanding symbol check:** zero `ymutex_*`, `platform_allocate`, `platform_free`, `pthread_*`, or `__atomic_*` references in both Cortex-M7 and RISC-V 32 `libywmaa_memory.a`.
+- **UI build modes:** `zig build` (`-Dui=ywmaa`), `zig build -Dui=none`, and `zig build -Dui=ywmaa,imgui` all exited 0 with `-Wall -Wpedantic -Werror`.
+
+### Step 6b — Diagnostics, scratch arenas, `YHEAP` debug & VRAM budget expansion
+
+Expanded Step 6 with wrapper `file:line` propagation, scoped leak checkpoints, `0xDD` UAF payload poisoning with bounded Debug quarantine, thread-local scratch arenas, `YHEAP` debug guards/leaks, Vulkan `VK_EXT_memory_budget` VRAM reporting in the **F9** overlay, and memory console commands.
+
+- **Design:**
+  - **Leak checkpoints & UAF quarantine ([ymemory.h](../engine/src/core/ymemory.h), [ymemory.c](../engine/src/core/ymemory.c)):**
+    - Replaced `pad[6]` in `YMEM_DEBUG_HEADER` with `pad[2]; u32 alloc_seq;` (keeping 48 B / 40 B header size) and preserved `alloc_seq` across `yreallocate_aligned_debug` (both in-place and move fallback).
+    - Added `YMEMORY_CHECKPOINT`, `ymemory_checkpoint_begin`, `ymemory_checkpoint_diff`, `ymemory_checkpoint_end` (filters live blocks with wrap-safe `alloc_seq - min_seq`).
+    - Added `0xDD` payload poisoning (`YMEM_POISON_BYTE`) and a bounded Debug quarantine (`64` slots, max `4,096 B` per block, max `65,536 B` total) with `ymemory_quarantine_flush`, `ymemory_set_quarantine_enabled`, and `ymemory_is_quarantine_enabled`. Clean freed blocks only are quarantined (preventing duplicate stale reports on subsequent `ymemory_check()`), small-block quarantine bytes/counts are subtracted from live stats, evicted small blocks are collected into a stack array and freed outside `state.mutex`, and TLSF quarantine flushes on OOM/growth retry, empty-heap region shrink, and shutdown (before leak collection).
+  - **Wrapper `file:line` propagation ([allocator.h](../engine/src/memory/allocator.h), [darray.h](../engine/src/data_structures/darray.h)/[darray.c](../engine/src/data_structures/darray.c), [ystring.h](../engine/src/core/ystring.h)/[ystring.c](../engine/src/core/ystring.c)):** added optional `allocate_debug` / `reallocate_debug` to `ALLOCATOR_VTABLE` with inline helpers/macros, `_darray_create_debug` / `_darray_create_with_debug` (storing `alloc_file` / `alloc_line` in `DARRAY_HEADER` under `YMEMORY_DEBUG` and forwarding on resize), and `string_duplicate_debug` (`#define YSTRING_NO_DEBUG_MACROS` in `ystring.c`).
+  - **Thread-local scratch arenas ([scratch_arena.h](../engine/src/memory/scratch_arena.h), [scratch_arena.c](../engine/src/memory/scratch_arena.c)):** 2 lazily-created growable `LINEAR_ALLOCATOR`s per thread (`SCRATCH_MAX_THREADS = 64`, `1` under `YMEMORY_NO_THREADS` / `YPLATFORM_NONE`), conflict-avoiding `scratch_arena_begin(conflict)` / `scratch_arena_end`, `scratch_allocate` / `scratch_allocate_aligned` / `scratch_allocator`, `scratch_arena_set_default_size`, and pthread/FLS thread-exit cleanup with a generation counter. Wired `scratch_arena_shutdown()` into [engine.c](../engine/src/core/engine.c) and `scratch_arena.c` into `build.zig` (`addMemoryLibrary` and `addMemoryProgram`).
+  - **`YHEAP` debug guards & leaks ([yheap.h](../engine/src/memory/yheap.h), [yheap.c](../engine/src/memory/yheap.c)):** added `yheap_allocate_debug`, `yheap_reallocate_debug`, `yheap_collect_leaks`, and debug macros; under `YMEMORY_DEBUG`, inline `YHEAP_DEBUG_HEADER` / `YHEAP_DEBUG_PAD`, front/rear guards, `0xDD` payload poisoning on free, guard validation on `yheap_free` / `yheap_reallocate_debug` / `yheap_check` (all corruption logs emitted outside mutex), leak report on `yheap_destroy`, and `yheap_vtable.{allocate_debug,reallocate_debug}`.
+  - **GPU VRAM budget reporting ([render_device.h](../engine/src/renderer/render_device.h), [renderer_types.inl](../engine/src/renderer/renderer_types.inl), [renderer_frontend.h](../engine/src/renderer/renderer_frontend.h)/[renderer_frontend.c](../engine/src/renderer/renderer_frontend.c), [vulkan_device.c](../vulkan_renderer/src/renderer/vulkan/vulkan_device.c), [vulkan_backend.c](../vulkan_renderer/src/renderer/vulkan/vulkan_backend.c), [vulkan_renderer_plugin_main.c](../vulkan_renderer/src/vulkan_renderer_plugin_main.c)):** added `RHI_VRAM_BUDGET` and `renderer_vram_budget_get()`, probing and enabling `VK_EXT_memory_budget` when `vkGetPhysicalDeviceMemoryProperties2` is present.
+  - **Console commands & F9 overlay ([game_commands.c](../testbed_lib/src/game_commands.c), [game_memory_overlay.h](../testbed_lib/src/game_memory_overlay.h)/[game_memory_overlay.c](../testbed_lib/src/game_memory_overlay.c)):** added `mem_check`, `mem_leaks`, `mem_budget <tag> <size>` (case-insensitive tag names/indices and `B`/`K`/`M`/`G` suffixes), and `mem_overlay`; added Checkpoint/Reset CP (up to 8 surviving `file:line` entries), Flush Q (Debug), and VRAM readout (polled every 15 open frames with `GPU_LOCAL`/`VULKAN`/`TEXTURE` tag fallback) to the **F9** overlay.
+
+**Measured (2026-12-25):**
+
+| Metric | Value |
+|---|---|
+| `zig build test-memory` (Release / Debug) | 64-bit **25/25 / 25/25**, `-Dmalloc` **22/22 / 22/22**, `-DYMEMORY_NO_THREADS` **23/23 / 23/23**, 32-bit musl **25/25 / 25/25** |
+| `zig build test` (engine tests under `YMEMORY_DEBUG=1` + quarantine) | **316 passed, 0 failed, 1 skipped**; UI standalone **159 passed**; UI pictures **24/24** |
+| 32-bit UI panel, English TrueType / painted (limit 65,536 B) | **60,788 B / 55,580 B** (unchanged) |
+| 32-bit UI panel, font-in-program English / Arabic (limit 65,536 B) | **41,460 B / 50,180 B** (unchanged) |
+| Cortex-M7 `ReleaseSmall` (`libywmaa_memory.a` / `libywmaa_ui_standalone.a`) | **58,540 B / 402,262 B** |
+| RISC-V 32 `ReleaseSmall` (`libywmaa_memory.a` / `libywmaa_ui_standalone.a`) | **72,908 B / 520,914 B** |
+| `memory-benchmark` (ReleaseFast) | 1 GiB start **0.085 ms / 0.3 MiB RSS**; 1,000 live ≤ 1 KiB **97.0 ns** (`calloc` 40.6 ns); 5,000 live ≤ 1 KiB **101.5 ns** (`calloc` 49.9 ns); 20,000 live ≤ 1 KiB **272.8 ns** (`calloc` 73.2 ns); 100,000 live ≤ 1 KiB **311.4 ns** (`calloc` 428.9 ns); 20,000 live ≤ 64 B **67.3 ns** (`calloc` 24.4 ns); 1,000 live ≤ 64 KiB **2,376.8 ns** (`calloc` 2,168.5 ns); 1 thread **27.1 ns** (`calloc` 12.5 ns), 2 threads **28.7 ns**, 4 threads **30.9 ns**, 8 threads **36.7 ns** (`calloc` 19.0 ns); fragmentation **105.9 MiB asked / 106.3 MiB blocks / 106.8 MiB peak / 116.4 MiB reserved** (13 regions) |
+
+- **Freestanding symbol check:** zero `ymutex_*`, `platform_allocate`, `platform_free`, `pthread_*`, or `__atomic_*` references in both Cortex-M7 and RISC-V 32 `libywmaa_memory.a`.
+- **UI build modes:** `zig build` (`-Dui=ywmaa`), `zig build -Dui=none`, and `zig build -Dui=ywmaa,imgui` all exited 0.

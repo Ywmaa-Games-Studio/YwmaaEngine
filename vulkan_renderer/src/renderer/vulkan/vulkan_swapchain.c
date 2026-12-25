@@ -379,6 +379,7 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
             image,
             &context->swapchain.depth_textures[i]);
         context->swapchain.depth_textures[i].flags |= TEXTURE_FLAG_DEPTH;
+        context->swapchain.depth_textures[i].generation = ++context->depth_texture_generation;
     }
 
     PRINT_INFO("Swapchain created successfully.");

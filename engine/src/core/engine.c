@@ -19,6 +19,7 @@
 
 #include "data_structures/darray.h"
 
+#include "renderer/debug_lines.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/render_scene.h"
 #include "renderer/views/render_view_ui_windows.h"
@@ -94,6 +95,7 @@ static u32 pending_cube_stress_count = 0;
 static u32 benchmark_target_frames = 0;
 static b8 moving_camera_enabled = false;
 static b8 moving_object_enabled = false;
+static b8 debug_lines_enabled = false;
 static b8 default_vsync_enabled = true;
 static b8 autoload_scene_enabled = false;
 static u32 mesh_stress_count = 0;
@@ -334,6 +336,7 @@ b8 render_loop(void) {
         // update metrics
         metrics_update(frame_elapsed_time);
 
+        debug_lines_clear();
         if (!engine_state->game_instance->update(engine_state->game_instance, &engine_state->p_frame_data)) {
             PRINT_ERROR("Game update failed, shutting down.");
             engine_state->is_running = false;
@@ -828,6 +831,14 @@ void engine_moving_camera_set(b8 enabled) {
 
 b8 engine_moving_camera_get(void) {
     return moving_camera_enabled;
+}
+
+void engine_debug_lines_set(b8 enabled) {
+    debug_lines_enabled = enabled;
+}
+
+b8 engine_debug_lines_get(void) {
+    return debug_lines_enabled;
 }
 
 void engine_moving_object_set(b8 enabled) {

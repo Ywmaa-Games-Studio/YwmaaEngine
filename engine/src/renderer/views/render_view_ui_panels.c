@@ -12,7 +12,6 @@
 
 #define SHADER_NAME "shader.builtin.uipanel"
 #define PICTURE_ID_FIRST 0x7C000000u  // the renderer's own textures have IDs that the texture system never gives
-#define DEPTH_ID_FIRST 0x7B000000u
 #define PICTURE_MAX_SIZE 8192
 #define POINTER_CELL 64  // of the pointers' picture, in pixels
 #define POINTER_RIM 1.35f  // as in uipanel_shader.wgsl
@@ -324,7 +323,8 @@ static b8 layer_show(RENDER_VIEW_UI_PANELS* panels, const UI_HOST* host, UI_WORL
 //END Layers of the headset's compositor
 
 //START Life
-static b8 resources_create(RENDER_VIEW_UI_PANELS* panels) {
+static b8 resources_create(RENDER_VIEW_UI_PANELS* panels, RENDER_VIEW_UI_DEPTH* depth) {
+    if (!render_view_ui_depth_ensure(depth)) return false;
     RENDER_TARGET_ATTACHMENT_CONFIG attachment = {0};
     attachment.type = RENDER_TARGET_ATTACHMENT_TYPE_COLOR;
     attachment.source = RENDER_TARGET_ATTACHMENT_SOURCE_VIEW;
@@ -360,14 +360,6 @@ static b8 resources_create(RENDER_VIEW_UI_PANELS* panels) {
     white->repeat_u = white->repeat_v = white->repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
     TEXTURE_MAP* maps[1] = {white};
     if (!renderer_texture_map_resources_acquire(white) || !renderer_shader_instance_resources_acquire(panels->shader, maps, &panels->white_instance)) return false;
-    for (u32 i = 0; i < UI_PANELS_MAX_ATTACHMENTS; ++i) {
-        TEXTURE_MAP* map = &panels->depth_maps[i];
-        map->texture = &panels->depth_textures[i];
-        map->use = TEXTURE_USE_UNKNOWN;
-        map->filter_minify = map->filter_magnify = TEXTURE_FILTER_MODE_NEAREST;
-        map->repeat_u = map->repeat_v = map->repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-        if (!renderer_texture_map_resources_acquire(map)) return false;
-    }
 
     const Vector2 corners[6] = {{{{-0.5f, -0.5f}}}, {{{0.5f, -0.5f}}}, {{{0.5f, 0.5f}}}, {{{-0.5f, -0.5f}}}, {{{0.5f, 0.5f}}}, {{{-0.5f, 0.5f}}}};
     return renderer_renderbuffer_create(RENDERBUFFER_TYPE_VERTEX, sizeof(corners), false, &panels->vertex_buffer) &&
@@ -388,16 +380,11 @@ void render_view_ui_panels_destroy(RENDER_VIEW_UI_PANELS* panels) {
     if (panels->created) {
         renderer_shader_instance_resources_release(panels->shader, panels->white_instance);
         renderer_texture_map_resources_release(&panels->white_map);
-        for (u32 i = 0; i < UI_PANELS_MAX_ATTACHMENTS; ++i) renderer_texture_map_resources_release(&panels->depth_maps[i]);
         renderer_renderbuffer_destroy(&panels->vertex_buffer);
         ui_drawer_destroy(&panels->drawer);
         renderer_renderpass_destroy(&panels->picture_pass);
     }
     yzero_memory(panels, sizeof(RENDER_VIEW_UI_PANELS));
-}
-
-void render_view_ui_panels_targets_changed(RENDER_VIEW_UI_PANELS* panels) {
-    panels->depth_generation++;
 }
 
 void render_view_ui_panels_texture_forget(RENDER_VIEW_UI_PANELS* panels, const TEXTURE_MAP* map) {
@@ -406,22 +393,13 @@ void render_view_ui_panels_texture_forget(RENDER_VIEW_UI_PANELS* panels, const T
 //END Life
 
 //START Frame
-// The world's depth buffer. Backends tell textures apart by ID and generation, which the window's have none of.
-static void depth_texture_update(RENDER_VIEW_UI_PANELS* panels, u8 attachment_index, const TEXTURE* depth) {
-    TEXTURE* copy = &panels->depth_textures[attachment_index];
-    if (copy->internal_data != depth->internal_data || copy->width != depth->width || copy->height != depth->height) panels->depth_generation++;
-    *copy = *depth;
-    copy->id = DEPTH_ID_FIRST + attachment_index;
-    copy->generation = panels->depth_generation & 0x7F;  // WebGPU keeps 8 bits, and the highest values mean invalid
-}
-
-void render_view_ui_panels_prepare(RENDER_VIEW_UI_PANELS* panels, u64 frame_number, u8 attachment_index) {
+b8 render_view_ui_panels_prepare(RENDER_VIEW_UI_PANELS* panels, RENDER_VIEW_UI_DEPTH* depth, u64 frame_number, u8 attachment_index) {
     panels->visible_count = 0;
     UI_HOST* host = ui_host_get_current();
     const RENDER_EYES* eyes = renderer_world_eyes_get();
-    if (!host || !host->panel_count || attachment_index >= UI_PANELS_MAX_ATTACHMENTS || !eyes) return;
-    TEXTURE* depth = renderer_depth_attachment_get(attachment_index);
-    if (!depth || !depth->internal_data) return;
+    if (!host || !host->panel_count || attachment_index >= RENDER_VIEW_UI_MAX_ATTACHMENTS || !eyes) return false;
+    const TEXTURE* texture = renderer_depth_attachment_get(attachment_index);
+    if (!texture || !texture->internal_data) return false;
 
     panels->eye = eyes_middle(eyes);
     ui_drawer_frame_begin(&panels->drawer, host->frame_count);
@@ -430,12 +408,12 @@ void render_view_ui_panels_prepare(RENDER_VIEW_UI_PANELS* panels, u64 frame_numb
         UI_WORLD_PANEL* panel = host->panels[i];
         if (!panel_visible(panel, eyes)) continue;
         if (!panels->created) {
-            if (panels->failed) return;
-            panels->created = resources_create(panels);
+            if (panels->failed) return false;
+            panels->created = resources_create(panels, depth);
             panels->failed = !panels->created;
             if (panels->failed) {
                 PRINT_ERROR("UI panels can't be drawn.");
-                return;
+                return false;
             }
         }
         if (!panel->picture) panel->picture = picture_create(panels, panel);
@@ -454,10 +432,7 @@ void render_view_ui_panels_prepare(RENDER_VIEW_UI_PANELS* panels, u64 frame_numb
         distances[at] = distance;
         panels->visible[at] = panel;
     }
-    if (!panels->visible_count) return;
-    depth_texture_update(panels, attachment_index, depth);
-    // Nobody needs it as it was: the next world clears it.
-    renderer_texture_transition(depth, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
+    return panels->visible_count > 0;
 }
 
 static void rectangle_draw(RENDER_VIEW_UI_PANELS* panels, TEXTURE_MAP* picture, u32 instance_id, b8 update, const PANEL_UNIFORM* uniform) {
@@ -468,14 +443,14 @@ static void rectangle_draw(RENDER_VIEW_UI_PANELS* panels, TEXTURE_MAP* picture, 
     renderer_renderbuffer_draw(&panels->vertex_buffer, 0, 6, false);
 }
 
-void render_view_ui_panels_draw(RENDER_VIEW_UI_PANELS* panels, u64 frame_number, u8 attachment_index) {
+void render_view_ui_panels_draw(RENDER_VIEW_UI_PANELS* panels, RENDER_VIEW_UI_DEPTH* depth, u64 frame_number, u8 attachment_index) {
     UI_HOST* host = ui_host_get_current();
     const RENDER_EYES* eyes = renderer_world_eyes_get();
     if (!host || !panels->visible_count || !eyes) return;
     if (!shader_system_use_by_id(panels->shader->id) || !renderer_shader_use(panels->shader)) return;
     shader_system_uniform_set_by_index(panels->projection_location, eyes->projections);
     shader_system_uniform_set_by_index(panels->view_location, eyes->views);
-    shader_system_uniform_set_by_index(panels->depth_location, &panels->depth_maps[attachment_index]);
+    shader_system_uniform_set_by_index(panels->depth_location, &depth->maps[attachment_index]);
     shader_system_apply_global();
 
     for (u32 i = 0; i < panels->visible_count; ++i) {

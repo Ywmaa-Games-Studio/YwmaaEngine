@@ -3164,6 +3164,7 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
         depth_image,
         context->depth_texture);
     context->depth_texture->flags |= TEXTURE_FLAG_DEPTH;
+    context->depth_texture->generation = ++context->depth_texture_generation;
 
     if (!context->depth_texture) {
         PRINT_ERROR("Failed to create depth texture view.");

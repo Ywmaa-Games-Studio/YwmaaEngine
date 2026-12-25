@@ -1,4 +1,5 @@
 #include "game_pictures.h"
+#include "debug_lines_demo.h"
 #include "game_state.h"
 #include "game_ui.h"
 
@@ -62,6 +63,8 @@ typedef enum PICTURE_CHANGE {
     PICTURE_CHANGE_BOX_REMOVED,
     PICTURE_CHANGE_SHADOWS_OFF,
     PICTURE_CHANGE_SHADOWS_ON,
+    // Debug lines, also in all changes after this one.
+    PICTURE_CHANGE_LINES_SHOWN,
     PICTURE_CHANGE_RESIZED,
     PICTURE_CHANGE_REBUILT,
     // The camera comes from elsewhere, so some shadows are from before it arrived.
@@ -72,7 +75,7 @@ typedef enum PICTURE_CHANGE {
 
 // Also in test/pictures/main.zig.
 static const char* change_names[PICTURE_CHANGE_COUNT] = {
-    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "box-moving", "box-removed", "shadows-off", "shadows-on", "resized", "rebuilt", "camera-moved", "camera-turned",
+    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "box-moving", "box-removed", "shadows-off", "shadows-on", "lines-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
 };
 #define CHANGE_VIEWPOINT 1
 // Close to walls, where all cascades are seen.
@@ -130,6 +133,7 @@ static b8 pointer_moved_at_rebuild;
 static u64 step_at_frame;
 static f64 started_at;
 static RENDER_INSTANCE_HANDLE box;
+static b8 lines_shown;
 static u32 travel_frame, travel_shadow_draws, change_shadow_draws;
 
 b8 game_pictures_active(void) {
@@ -241,6 +245,7 @@ static b8 pointer_check(const TESTBED_GAME_STATE* state, const PICTURE_POINT* po
 static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
     switch (change) {
         case PICTURE_CHANGE_SUN_TURNED:
+            lines_shown = false;
             sun_turn(state, 100.0f);
             return false;
         case PICTURE_CHANGE_BOX_ADDED:
@@ -264,6 +269,9 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
             sun_turn(state, 45.0f);
             shadows_set(true);
             return false;
+        case PICTURE_CHANGE_LINES_SHOWN:
+            lines_shown = true;
+            return false;
         case PICTURE_CHANGE_RESIZED:
             // The same size, but everything that depends on it is created again.
             renderer_on_resized(state->width, state->height);
@@ -279,10 +287,7 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
     }
 }
 
-void game_pictures_update(struct APPLICATION* game_instance) {
-    if (!game_pictures_active() || step == PICTURES_STEP_DONE) {
-        return;
-    }
+static void pictures_step(struct APPLICATION* game_instance) {
     TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)game_instance->state;
     // A rebuild of the renderer starts counting again.
     step_at_frame = YMIN(step_at_frame, renderer_frames_presented_get());
@@ -478,5 +483,15 @@ void game_pictures_update(struct APPLICATION* game_instance) {
 
         default:
             break;
+    }
+}
+
+void game_pictures_update(struct APPLICATION* game_instance) {
+    if (!game_pictures_active() || step == PICTURES_STEP_DONE) {
+        return;
+    }
+    pictures_step(game_instance);
+    if (lines_shown) {
+        debug_lines_demo();
     }
 }

@@ -1,5 +1,6 @@
 #include "renderer_frontend.h"
 #include "renderer/skinning.h"
+#include "renderer/debug_lines.h"
 #include "renderer/render_graph.h"
 #include "renderer/renderer_picture.h"
 #include "renderer/views/render_view_ui_panels.h"
@@ -616,7 +617,7 @@ static void renderer_post_timing_end(RENDERER_SYSTEM_STATE* state_ptr) {
     }
 }
 
-// The world's depth buffer is only needed after its pass to build the Hi-Z pyramid, and for UI panels in the world.
+// The world's depth buffer is only needed after its pass to build the Hi-Z pyramid, and for UI panels and lines in the world.
 static void renderer_view_depth_store_set(const RENDER_VIEW* view, u8 attachment_index, b8 store) {
     for (u32 p = 0; p < view->renderpass_count; ++p) {
         if (attachment_index >= view->passes[p].render_target_count) {
@@ -666,7 +667,7 @@ static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_i
     if (exec->view_packet->view->type == RENDERER_VIEW_KNOWN_TYPE_WORLD) {
         RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
         b8 store_depth = (gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled) ||
-                         render_view_ui_panels_visible(&exec->view_packet->eyes);
+                         debug_lines_need_depth() || render_view_ui_panels_visible(&exec->view_packet->eyes);
         renderer_view_depth_store_set(exec->view_packet->view, exec->attachment_index, store_depth);
         if (exec->first_packet) {
             renderer_view_depth_store_set(exec->first_packet->view, exec->attachment_index, store_depth);
@@ -2368,6 +2369,12 @@ TEXTURE* renderer_window_attachment_get(u8 index) {
 TEXTURE* renderer_depth_attachment_get(u8 index) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     return state_ptr->plugin.depth_attachment_get(&state_ptr->plugin, index);
+}
+
+void renderer_depth_texture_copy(TEXTURE* copy, const TEXTURE* depth, u32 id) {
+    *copy = *depth;
+    copy->id = id;
+    copy->generation = depth->generation & 0x7F;  // WebGPU keeps 8 bits, and the highest values mean invalid
 }
 
 TEXTURE* renderer_hdr_attachment_get(u8 index) {

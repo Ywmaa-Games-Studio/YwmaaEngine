@@ -145,6 +145,9 @@ YAPI b8 engine_moving_camera_get(void);
 /** @brief Asks the application to add a box to its main scene that moves the same way in every run (used by --moving-object). */
 YAPI void engine_moving_object_set(b8 enabled);
 YAPI b8 engine_moving_object_get(void);
+/** @brief Asks the application to show all kinds of debug lines (used by --debug-lines). */
+YAPI void engine_debug_lines_set(b8 enabled);
+YAPI b8 engine_debug_lines_get(void);
 /** @brief Starts with shadows on or off (used by --no-shadows). */
 YAPI void engine_shadows_set(b8 enabled);
 /** @brief Starts with distant shadows that may show moving objects a few frames late, or not (used by --no-shadow-lag). */

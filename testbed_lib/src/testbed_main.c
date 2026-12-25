@@ -24,6 +24,7 @@
 #include <systems/light_system.h>
 #include <systems/layers_system.h>
 #include "debug_console.h"
+#include "debug_lines_demo.h"
 #include "game_commands.h"
 #include "game_keybinds.h"
 #include "game_pictures.h"
@@ -467,6 +468,7 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
     benchmark_camera_update(state);
     benchmark_object_update(state);
     game_pictures_update(application_instance);
+    if (engine_debug_lines_get()) debug_lines_demo();
 
     clock_update(&state->update_clock);
     state->last_update_elapsed = state->update_clock.elapsed;

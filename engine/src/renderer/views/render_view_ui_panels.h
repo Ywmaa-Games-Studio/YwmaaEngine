@@ -8,9 +8,8 @@
 
 #include "defines.h"
 #include "renderer/render_ui_draw.h"
+#include "renderer/views/render_view_ui_depth.h"
 #include "ui/ui_world_panel.h"
-
-#define UI_PANELS_MAX_ATTACHMENTS 16
 
 typedef struct RENDER_VIEW_UI_PANELS {
     //START Drawing the pictures
@@ -26,9 +25,6 @@ typedef struct RENDER_VIEW_UI_PANELS {
     RENDER_BUFFER vertex_buffer;
     TEXTURE_MAP white_map;
     u32 white_instance;
-    TEXTURE depth_textures[UI_PANELS_MAX_ATTACHMENTS];  // copies, with IDs and generations of their own
-    TEXTURE_MAP depth_maps[UI_PANELS_MAX_ATTACHMENTS];
-    u32 depth_generation;
     UI_WORLD_PANEL* visible[UI_HOST_MAX_PANELS];  // in the current picture of the world, furthest first
     u32 visible_count;
     Vector3 eye;  // in XR the middle between them
@@ -42,10 +38,9 @@ typedef struct RENDER_VIEW_UI_PANELS {
 
 void render_view_ui_panels_create(RENDERPASS* screen_pass, RENDER_VIEW_UI_PANELS* out_panels);
 void render_view_ui_panels_destroy(RENDER_VIEW_UI_PANELS* panels);
-void render_view_ui_panels_prepare(RENDER_VIEW_UI_PANELS* panels, u64 frame_number, u8 attachment_index);
-void render_view_ui_panels_draw(RENDER_VIEW_UI_PANELS* panels, u64 frame_number, u8 attachment_index);
-// The window's depth buffers were made again.
-void render_view_ui_panels_targets_changed(RENDER_VIEW_UI_PANELS* panels);
+/** @brief Returns true if there is something to draw, and then the depth has to be ready for shaders. */
+b8 render_view_ui_panels_prepare(RENDER_VIEW_UI_PANELS* panels, RENDER_VIEW_UI_DEPTH* depth, u64 frame_number, u8 attachment_index);
+void render_view_ui_panels_draw(RENDER_VIEW_UI_PANELS* panels, RENDER_VIEW_UI_DEPTH* depth, u64 frame_number, u8 attachment_index);
 void render_view_ui_panels_texture_forget(RENDER_VIEW_UI_PANELS* panels, const struct TEXTURE_MAP* map);
 
 // Is a panel in this picture of the world? If so, its depth buffer is needed after the world's pass.

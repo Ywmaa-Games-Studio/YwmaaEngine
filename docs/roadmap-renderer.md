@@ -94,6 +94,7 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - Alternate old and new builds, and compare `p50`.
 - `--moving-camera` walks through Sponza and looks around, the same in every run. On Android: `--es moving_camera 1`. `shadow_avg` in the line shows how many cascades were drawn per frame, and their GPU time, over about 256 frames.
 - `--moving-object` moves a box to and fro in front of the start position in Sponza, by frames too. `geometries` is 402 then. `--no-shadow-lag` never lets distant shadows be late. On Android: `--es moving_object 1` and `--es no_shadow_lag 1`.
+- `--debug-lines` shows every kind of debug line, in Sponza and above it. On Android: `--es debug_lines 1`.
 - `--meshes=N` (up to 4,096) draws a grid of boxes instead of Sponza, and `--no-shadows` turns shadows off. On Android: `--es meshes N` and `--es no_shadows 1`.
 - `--lights=N` adds up to 253 point lights that fly in circles through Sponza, by frames too. The scene has 3 of its own. On Android: `--es lights N`.
 - `--foveation=N` draws the edge of view in VR with less detail, from 0 (off) to 3 (high). On Android: `--es foveation N`. A picture from the Quest needs a long enough run (2,600 frames), because runs above 72 FPS end earlier.
@@ -152,7 +153,6 @@ Textures are uploaded uncompressed (4 bytes per pixel).
 
 ### Smaller items
 - **Camera-to-texture offscreen viewport (for [Editor](roadmap-editor.md), portals, minimaps):** render a `RENDER_SCENE` + `Camera` into a resizable `TEXTURE` (`TEXTURE_FLAG_IS_WRITEABLE`) displayed by `ywmaa_ui` inside `UI_ROLE_VIEWPORT`, with picking mapped to viewport-local coordinates. Done when resizing, rebuilding, or swapping Vulkan ↔ WebGPU leaves zero leaks or validation errors.
-- **Debug lines & simple overlay shapes (for [Editor](roadmap-editor.md) gizmos, grid, bounds, physics):** zero-allocation per-frame batched unlit line/wireframe pass with two modes — depth-tested (editor grid, colliders, bounds) and depth-disabled overlay (Move/Rotate/Scale gizmos, selection outlines) — on both Vulkan and WebGPU.
 - **4,000 meshes, WebGPU against Vulkan on the phone:** the last numbers (43.5 against 46 ms) are from before the swapchain fix, so measure again before looking into it.
 - **Point lights, further steps:** fill the grid of lights in a compute shader once more than 256 are needed, and give each cell a tighter fit (cells have about 3 times the lights that reach a place in them). Measure first: filling it on the CPU takes 0.1 ms on the PC.
 - **Sponza's 3 lights cost 5.4 of 22.8 ms on the phone,** because without a range they reach through the whole building. A `range` in the scene file would save most of that, but changes the pictures.

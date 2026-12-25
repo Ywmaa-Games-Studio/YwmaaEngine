@@ -22,6 +22,7 @@ extern fn engine_light_stress_set(count: u32) void;
 extern fn engine_character_model_set(name: [*:0]const u8) void;
 extern fn engine_moving_camera_set(enabled: bool) void;
 extern fn engine_moving_object_set(enabled: bool) void;
+extern fn engine_debug_lines_set(enabled: bool) void;
 extern fn engine_shadows_set(enabled: bool) void;
 extern fn engine_shadow_lag_set(enabled: bool) void;
 extern fn engine_xr_foveation_set(strength: u32) void;
@@ -92,6 +93,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("moving_camera")) {
         engine_moving_camera_set(true);
+    }
+    if (android_extra_bool("debug_lines")) {
+        engine_debug_lines_set(true);
     }
     if (android_extra_bool("moving_object")) {
         engine_moving_object_set(true);
@@ -268,6 +272,8 @@ pub fn main(init: std.process.Init) !void {
             engine_character_model_set(arg["--character-model=".len..]);
         } else if (std.mem.eql(u8, arg, "--moving-camera")) {
             engine_moving_camera_set(true);
+        } else if (std.mem.eql(u8, arg, "--debug-lines")) {
+            engine_debug_lines_set(true);
         } else if (std.mem.eql(u8, arg, "--moving-object")) {
             engine_moving_object_set(true);
         } else if (std.mem.eql(u8, arg, "--no-shadows")) {

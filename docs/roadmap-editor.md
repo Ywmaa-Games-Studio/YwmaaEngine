@@ -61,7 +61,7 @@ game_lib = "my_game_lib"
 - **Prerequisites from sibling roadmaps:**
   - **Assets Steps 1–3** ([roadmap-assets.md](roadmap-assets.md)): VFS, `ASSET_ID`, `yname`, `ytext`, `.import`, `asset_registry`, `ASSET_DOC` cooker & memory footprints.
   - **Scenes Steps 1–6** ([roadmap-scenes.md](roadmap-scenes.md)): `YWORLD`, Archetype ECS, `Hierarchy`, `YPROPERTY_DESC`, `.y_scene`/`.y_prefab`, and shared `yundo`.
-  - **Renderer Editor Primitives** ([roadmap-renderer.md](roadmap-renderer.md)): Async Picking (done: `render_view_pick_viewport_set` for a world shown in a part of the window), Camera-to-Texture offscreen viewport, and Debug Lines/Shapes overlay pass.
+  - **Renderer Editor Primitives** ([roadmap-renderer.md](roadmap-renderer.md)): Async Picking (done: `render_view_pick_viewport_set` for a world shown in a part of the window), Camera-to-Texture offscreen viewport, and debug lines (done: `renderer/debug_lines.h`).
 
 ## What's already in place
 

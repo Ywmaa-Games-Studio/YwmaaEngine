@@ -470,6 +470,8 @@ typedef struct VULKAN_CONTEXT {
     // The generation of the framebuffer when it was last created. Set to framebuffer_size_generation
     // when updated.
     u64 framebuffer_size_last_generation;
+    // Counts created depth attachments, so that shaders that read them notice new ones.
+    u32 depth_texture_generation;
 
     /** @brief The viewport rectangle. */
     Vector4 viewport_rect;

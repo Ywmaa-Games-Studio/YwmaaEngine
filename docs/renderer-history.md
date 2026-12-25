@@ -829,3 +829,23 @@ The shadow pass reads 60-byte vertices and needs only the 12 bytes of the positi
 - **Not worth it:** 0.5 ms of a 28.5 ms frame on the phone, and only while something moves. It would take 24 MB more memory, and every way of drawing shadows and of bending skinned meshes would have to keep the second buffer up to date.
 - **Fewer triangles** in distant cascades would save more (simpler meshes in the [roadmap](roadmap-renderer.md)).
 - Not measured on the Quest, which was locked.
+
+### Debug lines
+
+`debug_lines.h` draws lines, boxes, circles, spheres, arrows, axes and grids in the world, for tools and to see what code does. Whoever wants to see them adds them again in every update. They go into a fixed list of 16,384 lines, so nothing is allocated.
+
+- **How:** the GPU gets the list once per frame and draws each line as a thin rectangle, with a width in pixels and smooth edges, in one draw for all of them. This happens in the UI pass, after tonemapping, so their colours are exactly as given.
+- **Hidden by the world or not:** the shader reads the world's depth buffer, as UI panels in the world do, and both now share the code for it (`render_view_ui_depth.h`). Lines with `overlay` skip that and show over everything.
+- **UI panels are always in front of lines,** also when a line is nearer.
+- **A bug found on the way:** WebGPU could go on reading a depth buffer that no longer existed after a resize, if the new one had the same size and address. This could also hit UI panels. Now the backends count the depth buffers they create.
+
+Sponza with `--debug-lines` (266 lines), frame p50 in ms, runs in turns, 1,800 frames on the PC and 1,200 on the phone:
+
+| | Without | With lines |
+| --- | ---: | ---: |
+| PC (RTX 3070 Laptop), Vulkan | 1.68, 1.69 | 1.65, 1.70 |
+| PC, WebGPU (1 run) | 2.08 | 2.10 |
+| Phone (Mali-G610), Vulkan | 22.95, 22.89, 22.92 | 22.80, 22.86, 22.89 |
+
+- **Checked:** the picture tests have a new change, `lines-shown`, which stays through a resize and a rebuild. All modes agree, also both eyes in VR. In a headless browser the shader is created without errors.
+- **Not measured on the Quest,** which was locked, nor with thousands of lines.

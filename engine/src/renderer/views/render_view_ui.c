@@ -1,4 +1,6 @@
 #include "render_view_ui.h"
+#include "render_view_ui_depth.h"
+#include "render_view_ui_lines.h"
 #include "render_view_ui_panels.h"
 #include "render_view_ui_windows.h"
 
@@ -27,6 +29,8 @@ typedef struct RENDER_VIEW_UI_INTERNAL_DATA {
     Matrice4 view_matrix;
     UI_DRAWER drawer;              // of the screen
     RENDER_VIEW_UI_PANELS panels;  // in the world
+    RENDER_VIEW_UI_LINES lines;    // in the world, too
+    RENDER_VIEW_UI_DEPTH depth;    // of the world, for both
 } RENDER_VIEW_UI_INTERNAL_DATA;
 
 // The view whose shader instances sample the UIs' textures.
@@ -62,7 +66,6 @@ static b8 render_view_on_event(u16 code, void* sender, void* listener_inst, EVEN
     switch (code) {
         case EVENT_CODE_DEFAULT_RENDERTARGET_REFRESH_REQUIRED:
             render_view_system_render_targets_regenerate(self);
-            render_view_ui_panels_targets_changed(&((RENDER_VIEW_UI_INTERNAL_DATA*)self->internal_data)->panels);
             // This needs to be consumed by other views, so consider it _not_ handled.
             return false;
     }
@@ -97,6 +100,7 @@ b8 render_view_ui_on_create(struct RENDER_VIEW* self) {
         ui_drawer_create(&(UI_DRAWER_CONFIG){.pass = &self->passes[0], .shader_name_suffix = "", .max_quads = 16384,
                                              .max_mesh_vertices = 128 * 1024, .max_mesh_indices = 384 * 1024}, &data->drawer);
         render_view_ui_panels_create(&self->passes[0], &data->panels);
+        render_view_ui_lines_create(&self->passes[0], &data->lines);
         render_view_ui_windows_create();
         active_data = data;
         // TODO: Set from configuration.
@@ -126,6 +130,8 @@ void render_view_ui_on_destroy(struct RENDER_VIEW* self) {
         RENDER_VIEW_UI_INTERNAL_DATA* data = self->internal_data;
         render_view_ui_windows_destroy();
         render_view_ui_panels_destroy(&data->panels);
+        render_view_ui_lines_destroy(&data->lines);
+        render_view_ui_depth_destroy(&data->depth);
         ui_drawer_destroy(&data->drawer);
         if (active_data == data) active_data = 0;
         yfree(self->internal_data);
@@ -198,7 +204,9 @@ void render_view_ui_on_packet_destroy(const struct RENDER_VIEW* self, struct REN
 b8 render_view_ui_on_prepare(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index) {
     (void)packet;
     RENDER_VIEW_UI_INTERNAL_DATA* data = self->internal_data;
-    render_view_ui_panels_prepare(&data->panels, frame_number, (u8)render_target_index);
+    b8 depth_needed = render_view_ui_panels_prepare(&data->panels, &data->depth, frame_number, (u8)render_target_index);
+    depth_needed |= render_view_ui_lines_prepare(&data->lines, &data->depth, (u8)render_target_index);
+    if (depth_needed) render_view_ui_depth_prepare(&data->depth, (u8)render_target_index);
     return true;
 }
 
@@ -217,7 +225,8 @@ b8 render_view_ui_on_render(const struct RENDER_VIEW* self, const struct RENDER_
         renderer_viewport_reset();
         renderer_scissor_reset();
         ui_drawer_pass_begin(&data->drawer);
-        render_view_ui_panels_draw(&data->panels, frame_number, (u8)render_target_index);
+        render_view_ui_lines_draw(&data->lines, &data->depth, (u8)render_target_index);
+        render_view_ui_panels_draw(&data->panels, &data->depth, frame_number, (u8)render_target_index);
 
         if (!shader_system_use_by_id(shader_id)) {
             PRINT_ERROR("Failed to use material shader. Render frame failed.");

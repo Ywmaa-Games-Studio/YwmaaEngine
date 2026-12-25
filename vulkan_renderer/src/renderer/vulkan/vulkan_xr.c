@@ -409,6 +409,7 @@ b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
         texture_system_wrap_internal("__ywmaaengine_default_xr_depth_texture__", xr.eye_width, xr.eye_height, context->device.depth_channel_count, false, true, false, depth_image, &swapchain->depth_textures[slot]);
         eye_layers_set(&swapchain->depth_textures[slot]);
         swapchain->depth_textures[slot].flags |= TEXTURE_FLAG_DEPTH;
+        swapchain->depth_textures[slot].generation = ++context->depth_texture_generation;
     }
 
     PRINT_INFO("OpenXR swapchain created: %u images, with a layer for each eye.", image_count);

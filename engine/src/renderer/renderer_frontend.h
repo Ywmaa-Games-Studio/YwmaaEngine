@@ -420,6 +420,11 @@ YAPI TEXTURE* renderer_window_attachment_get(u8 index);
  * @return A pointer to a texture attachment if successful; otherwise 0.
  */
 YAPI TEXTURE* renderer_depth_attachment_get(u8 index);
+/**
+ * @brief Prepares a copy of a depth attachment for a shader to read. Backends tell textures apart by ID, which the
+ * window's have none of, and by generation, which they count up for every depth attachment they create.
+ */
+void renderer_depth_texture_copy(TEXTURE* copy, const TEXTURE* depth, u32 id);
 
 /**
  * @brief Gets what the world is seen from in the picture that is being drawn, which in a headset is both eyes.

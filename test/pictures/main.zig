@@ -44,6 +44,7 @@ const changes = [_]Change{
     .{ .name = "box-removed" },
     .{ .name = "shadows-off" },
     .{ .name = "shadows-on" },
+    .{ .name = "lines-shown" },
     .{ .name = "resized", .visible = false },
     .{ .name = "rebuilt", .visible = false },
     .{ .name = "camera-moved", .visible = false },

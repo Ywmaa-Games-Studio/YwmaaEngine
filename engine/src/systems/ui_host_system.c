@@ -10,6 +10,7 @@
 #include "math/ymath.h"
 #include "platform/platform.h"
 #include "platform/platform_access.h"
+#include "platform/platform_file_drop.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/views/render_view_ui.h"
 #include "renderer/views/render_view_ui_panels.h"
@@ -44,6 +45,9 @@ typedef struct UI_HOST_SYSTEM_STATE {
     UI_XR_RAY xr_rays[XR_HAND_COUNT];
     UI_GAMEPAD gamepad;
     const char* title;
+    b8 files_dropped;        // since the last frame
+    Vector2 files_position;
+    const char** file_paths;  // of the last drop, for UI_FILES
 } UI_HOST_SYSTEM_STATE;
 
 static UI_HOST_SYSTEM_STATE* state_ptr = 0;
@@ -279,7 +283,7 @@ static void size_set(UI_HOST_SYSTEM_STATE* state, u16 width, u16 height) {
 static const u16 listened_events[] = {
     EVENT_CODE_MOUSE_WHEEL, EVENT_CODE_RESIZED, EVENT_CODE_BUTTON_PRESSED, EVENT_CODE_INPUT_CANCELLED,
     EVENT_CODE_TOUCH_PRESSED, EVENT_CODE_KEY_PRESSED, EVENT_CODE_KEY_REPEATED, EVENT_CODE_KEY_RELEASED,
-    EVENT_CODE_KEY_CHAR, EVENT_CODE_CLIPBOARD_TEXT, EVENT_CODE_TOUCHPAD_PINCH};
+    EVENT_CODE_KEY_CHAR, EVENT_CODE_CLIPBOARD_TEXT, EVENT_CODE_TOUCHPAD_PINCH, EVENT_CODE_FILES_DROPPED};
 
 static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
     (void)sender;
@@ -297,6 +301,10 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
             break;
         case EVENT_CODE_TOUCHPAD_PINCH:
             state->zoom = (state->zoom > 0.0f ? state->zoom : 1.0f) * context.data.f32[2];
+            break;
+        case EVENT_CODE_FILES_DROPPED:
+            state->files_dropped = true;
+            state->files_position = (Vector2){{{context.data.f32[0], context.data.f32[1]}}};
             break;
         case EVENT_CODE_BUTTON_PRESSED:
             if (context.data.u16[0] < BUTTON_MAX_BUTTONS) state->buttons_latched[context.data.u16[0]] = true;
@@ -513,6 +521,8 @@ void ui_host_system_shutdown(void* memory) {
     input_gamepads_suspend(false);
     platform_access_shutdown();
     ui_host_destroy(&state->host);
+    if (state->file_paths) api_free(state->file_paths);
+    state->file_paths = 0;
     api_free(state->paste);
     state_ptr = 0;
 }
@@ -530,6 +540,22 @@ static void shown_events_drop(UI_HOST_SYSTEM_STATE* state) {
     state->paste_length -= state->shown_paste_length;
     for (u32 i = 0; i < state->paste_length; ++i) state->paste[i] = state->paste[state->shown_paste_length + i];
     state->shown_event_count = state->shown_paste_length = 0;
+}
+
+// Files that are over the window, or were dropped on it.
+static UI_FILES files_collect(UI_HOST_SYSTEM_STATE* state) {
+    UI_FILES files = {0};
+    if (!state->files_dropped) {
+        files.is_over = platform_file_drag_get(&files.position.x, &files.position.y);
+        return files;
+    }
+    state->files_dropped = false;
+    if (state->file_paths) api_free(state->file_paths);
+    const u32 count = platform_dropped_file_count();
+    state->file_paths = count ? api_allocate(sizeof(char*) * count) : 0;
+    if (!state->file_paths) return files;
+    for (u32 i = 0; i < count; ++i) state->file_paths[i] = platform_dropped_file_get(i);
+    return (UI_FILES){.is_dropped = true, .position = state->files_position, .paths = state->file_paths, .count = count};
 }
 
 b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
@@ -563,6 +589,7 @@ b8 ui_host_system_update(void* memory, const struct FRAME_DATA* p_frame_data) {
     input.events = state->events;
     input.event_count = state->event_count;
     input.pointers_cancelled = state->cancelled;
+    input.files = files_collect(state);
     input.width = state->width;
     input.height = state->height;
     // In XR it is drawn into the eyes' pictures, not on the screen.

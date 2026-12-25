@@ -28,7 +28,8 @@ Module['uiDom'] = (function () {
     const EVENT_CLICK = 1, EVENT_TEXT_CHANGED = 2, EVENT_FOCUS = 3, EVENT_BLUR = 4, EVENT_SUBMIT = 5,
           EVENT_VALUE_CHANGED = 6, EVENT_SCROLL = 7, EVENT_OUTSIDE_CLICK = 8, EVENT_DRAG = 9, EVENT_POINTER = 10, EVENT_RECT = 11, EVENT_WHEEL = 12,
           EVENT_EXTRA_CLICK = 13, EVENT_CONTEXT_MENU = 14, EVENT_STEP = 15, EVENT_PRESS = 16, EVENT_HOVER = 17, EVENT_KEY = 18,
-          EVENT_POPUP_CANCEL = 19, EVENT_RELEASE = 20, EVENT_ZOOM_OVER = 21, EVENT_INSPECT = 22;
+          EVENT_POPUP_CANCEL = 19, EVENT_RELEASE = 20, EVENT_ZOOM_OVER = 21, EVENT_INSPECT = 22, EVENT_FILES = 23, EVENT_SOURCE = 24;
+    const SOURCE_MOVED = 0, SOURCE_HELD = 1, SOURCE_RELEASED = 2, SOURCE_CANCELLED = 3;  // E_UI_SOURCE_EVENT
     const INSPECT_PICKING = 2;  // E_UI_HTML_INSPECT
     // E_UI_KEY
     const KEYS = { ArrowLeft: 1, ArrowRight: 2, ArrowUp: 3, ArrowDown: 4 }, KEY_ENTER = 9, KEY_ESCAPE = 10, KEY_PAGE_UP = 13, KEY_PAGE_DOWN = 14;
@@ -39,7 +40,7 @@ Module['uiDom'] = (function () {
     const EXTRA_RIGHT = 0, EXTRA_MIDDLE = 1, EXTRA_DOUBLE = 2;
     // E_UI_BOX_FLAGS
     const FLAG_FOCUSABLE = 0x02, FLAG_DISABLED = 0x40, FLAG_DRAGGABLE = 0x80, FLAG_MODAL = 0x100, FLAG_POPUP = 0x200, FLAG_CONTEXT_MENU = 0x800, FLAG_READ_ONLY = 0x2000, FLAG_WINDOW = 0x8000;
-    const FLAG_TABS = 0x01, FLAG_ZOOM = 0x04, FLAG_TOOL = 0x08;  // UI_HTML_FLAG_*
+    const FLAG_TABS = 0x01, FLAG_ZOOM = 0x04, FLAG_TOOL = 0x08, FLAG_SOURCE = 0x10, FLAG_FILES_OVER = 0x20;  // UI_HTML_FLAG_*
     // In the flags from these bits up (UI_HTML_FLAGS_*_SHIFT): E_UI_FLOAT_ANCHOR, and E_UI_FLOAT_SIDE for x and y
     const ANCHOR_SHIFT = 16, FLOAT_X_SHIFT = 18, FLOAT_Y_SHIFT = 21;
     const ANCHOR_BELOW = 1, ANCHOR_WINDOW = 2, ANCHOR_BESIDE = 3;
@@ -81,6 +82,10 @@ Module['uiDom'] = (function () {
 .ui-box { all: unset; box-sizing: border-box; position: relative; display: flex; flex-direction: column; font: inherit; color: inherit; }
 .ui-box[popover] { margin: 0; right: auto; bottom: auto; pointer-events: auto; }
 [data-ui-draggable] { touch-action: none; }
+[data-ui-source] { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.ui-files-over { outline: 2px solid var(--ui-accent) !important; outline-offset: -2px !important; }
+.ui-files-over:not(.ui-files-scroll)::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--ui-accent); opacity: 0.16; pointer-events: none; }
+.ui-files-scroll { background-image: linear-gradient(color-mix(in srgb, var(--ui-accent) 16%, transparent) 0 0) !important; }
 .ui-theme { color: var(--ui-text); }
 .ui-text { user-select: text; -webkit-user-select: text; unicode-bidi: plaintext; }
 .ui-button { cursor: pointer; user-select: none; -webkit-user-select: none; unicode-bidi: plaintext; text-align: start; transition: background-color 120ms ease, border-color 120ms ease, filter 120ms ease, opacity 120ms ease; }
@@ -152,6 +157,11 @@ Module['uiDom'] = (function () {
         document.addEventListener('pointercancel', onPointerUp, { passive: true });
         document.addEventListener('pointerleave', onPointerLeave, { passive: true });
         root.addEventListener('scroll', placePopups, { capture: true, passive: true });
+        document.addEventListener('dragover', onFilesOver, { passive: true });
+        document.addEventListener('drop', onFilesDrop, { passive: true });
+        document.addEventListener('dragleave', onFilesLeave, { passive: true });
+        window.addEventListener('mousedown', (e) => { pressTarget = e.button === 0 ? e.target : null; }, { capture: true, passive: true });
+        window.addEventListener('mouseup', clickFocusEnd, { passive: true });
         window.addEventListener('blur', onPointerUp);
         window.addEventListener('resize', placePopups, { passive: true });
         return root;
@@ -160,7 +170,109 @@ Module['uiDom'] = (function () {
     let dragHandle = 0, dragLastX = 0, dragLastY = 0;
     let pressIsTouch = false;  // a finger was the last to do something, not a mouse, key or gamepad
 
+    //START Files dragged from other programs. platform_web.c reads them; here it is only found what they are over
+    let filesOver = null;  // as C was told last
+
+    function onFilesOver(e) {
+        if (!e.dataTransfer || !Array.from(e.dataTransfer.types).includes('Files')) return;
+        // There are no pointer events while the browser drags.
+        pointerOver = !!root && e.target !== root && root.contains(e.target);
+        const box = pointerOver && e.target.closest ? e.target.closest('.ui-box') : null;
+        const handle = box ? box._uiHandle : 0, key = handle + ' ' + pointerOver;
+        if (key === filesOver) return;
+        filesOver = key;
+        pushEventBytes(EVENT_FILES, handle, new Uint8Array([pointerOver ? 1 : 0, 0, 0, 0]));
+    }
+
+    // C keeps what they were over: it gets the files once the page has read them.
+    function onFilesDrop(e) {
+        onFilesOver(e);
+        filesOver = null;
+    }
+
+    function onFilesLeave(e) {
+        if (e.relatedTarget || filesOver === null) return;
+        filesOver = null;
+        pointerOver = false;
+    }
+    //END Files dragged from other programs
+
+    //START Drag sources (ui_drag_source). C picks them up and shows the preview. The page says where the pointer is
+    const HOLD_TIME = 500;  // UI_LONG_PRESS_TIME
+    let source = null;      // { id, el, x, y, isTouch, isMine, timer }
+
+    function pushSource(event, x, y, over) {
+        const view = new DataView(new ArrayBuffer(12));
+        view.setFloat32(0, x, true);
+        view.setFloat32(4, y, true);
+        view.setUint32(8, event, true);
+        pushEventBytes(EVENT_SOURCE, over, new Uint8Array(view.buffer));
+    }
+
+    function hasContextMenu(el) {
+        for (; el && el !== root; el = el.parentElement) if (el._uiContextMenu) return true;
+        return false;
+    }
+
+    function sourceBegin(el, e) {
+        const isTouch = e.pointerType === 'touch';
+        // A finger may still want to scroll, or open a menu.
+        source = { id: e.pointerId, el, x: e.clientX, y: e.clientY, isTouch, isMine: !isTouch, timer: 0 };
+        if (isTouch && !hasContextMenu(el)) {
+            source.timer = setTimeout(() => {
+                if (!source || source.isMine) return;
+                source.isMine = true;
+                pushSource(SOURCE_HELD, source.x, source.y, 0);
+            }, HOLD_TIME);
+        }
+    }
+
+    function sourceTrack(e) {
+        if (!source || e.pointerId !== source.id) return;
+        if (source.isMine) pushSource(SOURCE_MOVED, e.clientX, e.clientY, 0);
+        else if (Math.abs(e.clientX - source.x) + Math.abs(e.clientY - source.y) > 8) clearTimeout(source.timer);
+    }
+
+    // The first move of a finger decides whether it scrolls or drags. Where nothing scrolls, it drags.
+    function onSourceTouchMove(e) {
+        if (!source || !source.isTouch || !e.cancelable) return;
+        if (!source.isMine) {
+            const dx = Math.abs(e.touches[0].clientX - source.x), dy = Math.abs(e.touches[0].clientY - source.y);
+            if (e.touches.length > 1 || dx + dy < 3) return;
+            for (let el = source.el; el && el !== root; el = el.parentElement) if (canScroll(el, dx > dy)) return;
+            clearTimeout(source.timer);
+            source.isMine = true;
+        }
+        e.preventDefault();
+    }
+
+    function sourceEnd(e) {
+        if (!source || (e.pointerId !== undefined && e.pointerId !== source.id)) return;
+        clearTimeout(source.timer);
+        source = null;
+        if (e.type !== 'pointerup') {
+            pushSource(SOURCE_CANCELLED, 0, 0, 0);
+            return;
+        }
+        const over = document.elementFromPoint(e.clientX, e.clientY);
+        const box = over && root.contains(over) ? over.closest('.ui-box') : null;
+        pushSource(SOURCE_RELEASED, e.clientX, e.clientY, box ? box._uiHandle : 0);
+    }
+    //END Drag sources
+
+    // A click doesn't keep the keyboard, so that the game's keys go on working. Text fields do, and so does what had it
+    // before. Afterwards Tab goes on from there.
+    let pressTarget = null, focusAtPress = null;
+
+    function clickFocusEnd() {
+        const el = document.activeElement;
+        if (!pressTarget || !root || el === focusAtPress || !root.contains(el) || el.matches('textarea,input[type="text"]')) return;
+        const label = el.closest('label');
+        if (el.contains(pressTarget) || (label && label.contains(pressTarget))) el.blur();
+    }
+
     function onPointerTrack(e) {
+        sourceTrack(e);
         pointerOver = !!root && e.target !== root && root.contains(e.target);
         hoverUpdate(e);
         if (dragHandle) {
@@ -189,13 +301,18 @@ Module['uiDom'] = (function () {
 
     function onPointerDown(e) {
         pressIsTouch = e.pointerType === 'touch';
+        focusAtPress = document.activeElement;
         pointerOver = !!root && e.target !== root && root.contains(e.target);
         if (inspectMode === INSPECT_PICKING && !pointerOver) return;  // it picks what the engine draws
         focusBeforePopup = null;
         // A press on the game gives it the keyboard back. The canvas cancels mousedown, so the browser
         // doesn't take focus from the UI element itself.
         if (root && !pointerOver && root.contains(document.activeElement)) document.activeElement.blur();
-        const dragEl = e.target && e.target.closest ? e.target.closest('[data-ui-draggable="1"]') : null;
+        const sourceEl = e.button === 0 && e.isPrimary && e.target && e.target.closest ? e.target.closest('[data-ui-draggable="1"],[data-ui-source="1"]') : null;
+        const isSource = !!sourceEl && !!sourceEl.dataset.uiSource && root.contains(sourceEl) && !sourceEl.disabled;
+        const pressedInside = isSource ? e.target.closest('button,input,textarea,canvas,label') : null;  // it has a use of its own
+        if (isSource && (!pressedInside || pressedInside.contains(sourceEl))) sourceBegin(sourceEl, e);
+        const dragEl = !isSource && e.target && e.target.closest ? e.target.closest('[data-ui-draggable="1"]') : null;
         const pressedButton = dragEl ? e.target.closest('.ui-button') : null;
         if (dragEl && root && root.contains(dragEl) && (!pressedButton || pressedButton === dragEl)) {
             // Where things are is only reported when their size changes, and a drag may be over any of them.
@@ -221,7 +338,7 @@ Module['uiDom'] = (function () {
 
     // Brings the window to the front. A drag also starts with it.
     function pushPress(target, x, y, isTouch) {
-        const el = target && target.closest && root ? target.closest('[data-ui-draggable="1"],[data-ui-window="1"]') : null;
+        const el = target && target.closest && root ? target.closest(source ? '[data-ui-source="1"]' : '[data-ui-draggable="1"],[data-ui-window="1"]') : null;
         if (el && root.contains(el)) pushPressEvent(el, x, y, isTouch);
     }
 
@@ -426,6 +543,7 @@ Module['uiDom'] = (function () {
 
     function onPointerUp(e) {
         // Also when the window loses focus: then what was dragged stays where it was.
+        sourceEnd(e);
         if (dragHandle) pushEventBytes(EVENT_RELEASE, dragHandle, new Uint8Array([e.type === 'pointerup' ? 0 : 1, 0, 0, 0]));
         dragHandle = 0;
     }
@@ -499,7 +617,7 @@ Module['uiDom'] = (function () {
         });
         if (!boxes[0] || boxes[0] !== boxes[1]) return;
         e.preventDefault();
-        if (dragHandle) onPointerUp({ type: 'pointercancel' });  // what the first one dragged stays where it is
+        if (dragHandle || source) onPointerUp({ type: 'pointercancel' });  // what the first one dragged stays where it is
         fingers = { list, box: boxes[0], last: null };
         // On what they landed on: it still gets their events after it was removed, like a node that leaves the graph.
         for (const f of list) {
@@ -573,7 +691,7 @@ Module['uiDom'] = (function () {
     }
 
     function pushEventBytes(type, handle, bytes) {
-        if (!eventsPointer || (!handle && type !== EVENT_OUTSIDE_CLICK && type !== EVENT_WHEEL && type !== EVENT_HOVER && type !== EVENT_POPUP_CANCEL && type !== EVENT_INSPECT)) return;
+        if (!eventsPointer || (!handle && type !== EVENT_OUTSIDE_CLICK && type !== EVENT_WHEEL && type !== EVENT_HOVER && type !== EVENT_POPUP_CANCEL && type !== EVENT_INSPECT && type !== EVENT_FILES && type !== EVENT_SOURCE)) return;
         const length = bytes ? bytes.length : 0;
         const words = 3 + ((length + 3) >> 2);
         const heap = HEAPU32, base = eventsPointer >> 2;
@@ -1145,6 +1263,7 @@ Module['uiDom'] = (function () {
     }
 
     function onClick(e) {
+        if (e.detail > 0) setTimeout(clickFocusEnd, 0);  // a finger's focus comes after it lifted, and a label's after its click
         const link = e.target.closest('.ui-link');
         if (link && !String(getSelection())) {
             pushLink(link);
@@ -1178,7 +1297,7 @@ Module['uiDom'] = (function () {
             if (!el._uiContextMenu || !root.contains(el)) continue;
             // Chrome vibrates by itself for a long press that is handled here.
             e.preventDefault();
-            if (dragHandle && e.pointerType === 'touch') onPointerUp({ type: 'pointercancel' });  // the menu, not a drag
+            if ((dragHandle || source) && e.pointerType === 'touch') onPointerUp({ type: 'pointercancel' });  // the menu, not a drag
             let x = e.clientX, y = e.clientY;
             if (!x && !y) {  // from the keyboard, in some browsers
                 const r = e.target.getBoundingClientRect();
@@ -1188,6 +1307,7 @@ Module['uiDom'] = (function () {
             pushFloatEvent(EVENT_CONTEXT_MENU, el._uiHandle, x, y);
             return;
         }
+        if (source && source.isTouch) e.preventDefault();  // it is being picked up
     }
 
     function pushPointerEvent(handle, x, y, buttons, phase) {
@@ -1542,6 +1662,17 @@ Module['uiDom'] = (function () {
         } else {
             delete el.dataset.uiZoom;
         }
+        if (flags & FLAG_SOURCE) {
+            el.dataset.uiSource = '1';
+            if (!el._uiSourceBound) el.addEventListener('touchmove', onSourceTouchMove, { passive: false });
+            el._uiSourceBound = true;
+        } else {
+            delete el.dataset.uiSource;
+        }
+        const isFilesOver = (flags & FLAG_FILES_OVER) !== 0;
+        el.classList.toggle('ui-files-over', isFilesOver);
+        // What is placed in an element that scrolls would scroll with it.
+        el.classList.toggle('ui-files-scroll', isFilesOver && /auto|scroll/.test(el.style.overflowX + el.style.overflowY));
         if (flags & FLAG_WINDOW) {
             el.dataset.uiWindow = '1';
             observeRect(el);  // resizing starts from its size

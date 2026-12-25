@@ -160,6 +160,7 @@ b8 ui_world_panel_begin(UI_WORLD_PANEL* panel) {
     input.events = host->events;
     input.event_count = ui_host_events_for(host, &panel->entry, 0);
     if (panel->entry.id != host->keyboard_owner) input.composition_length = input.composition_cursor = 0;
+    input.files = (UI_FILES){0};
     input.width = (f32)panel->config.width;
     input.height = (f32)panel->config.height;
     input.scale = panel->config.scale;

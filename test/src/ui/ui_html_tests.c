@@ -683,6 +683,127 @@ u8 ui_html_viewport_rect_sync() {
     return true;
 }
 
+//START Drag sources and files
+static UI_BOX *g_source, *g_target, *g_target_text;
+static b8 g_source_dropped;
+static u32 g_target_files;
+static UI_FILES g_target_got;
+
+static COMMAND_COUNTS source_frame(UI_FILES files) {
+    UI_INPUT input = {.delta_time = 0.016f, .files = files};
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    ui_panel_begin("p", 0);
+    g_source = ui_box_make("source", UI_BOX_FLAG_CLICKABLE);
+    ui_drag_source(g_source, 1, 7, "سبعة");
+    g_target = ui_box_begin("target", 0);
+    g_target_text = ui_label("text in it");
+    ui_box_end();
+    u64 id = 0;
+    g_source_dropped = ui_drop_target(g_target, 1, &id) && id == 7;
+    g_target_files = ui_file_target(g_target, &g_target_got);
+    ui_panel_end();
+    ui_drag_preview();
+    ui_end_frame();
+    return commands_read(&g_html, ui_html_diff(&g_html, &g_html_context));
+}
+
+static u32 handle_of(const UI_BOX* box) { return (u32)(box - g_html_context.boxes); }
+
+// As web/ui_dom.js writes it.
+static void page_event(u32 type, u32 handle, f32 x, f32 y, u32 last) {
+    u32 events[UI_HTML_EVENT_HEADER_WORDS + 6] = {6, 6, type, handle, 12, 0, 0, last};
+    const f32 point[2] = {x, y};
+    ycopy_memory(&events[5], point, sizeof(point));
+    ui_html_events_apply(&g_html, events);
+}
+
+static const UI_BOX* preview_box(void) {
+    for (u32 i = 1; i < g_html_context.box_capacity; ++i) {
+        const UI_BOX* box = &g_html_context.boxes[i];
+        if (box->id && box->label && !strcmp(box->label, "##drag_preview") && box->last_frame_touched == g_html_context.frame_index) return box;
+    }
+    return 0;
+}
+
+u8 ui_html_drag_source() {
+    const UI_FILES none = {0};
+    html_begin();
+    source_frame(none);
+    expect_to_be_true(g_html.nodes[handle_of(g_source)].flags & UI_HTML_FLAG_SOURCE);
+    expect_to_be_false(g_html.nodes[handle_of(g_target)].flags & UI_HTML_FLAG_SOURCE);
+    source_frame(none);
+    // 0: dropped on a text in the target, 1: next to it, 2: cancelled, 3: a finger that holds still.
+    for (u32 round = 0; round < 4; ++round) {
+        page_event(UI_HTML_EVENT_PRESS, handle_of(g_source), 20.0f, 20.0f, round == 3);
+        source_frame(none);
+        expect_to_be_true(ui_drag_active() == 0);
+        if (round == 3) page_event(UI_HTML_EVENT_SOURCE, 0, 20.0f, 20.0f, UI_SOURCE_HELD);
+        else page_event(UI_HTML_EVENT_SOURCE, 0, 60.0f, 90.0f, UI_SOURCE_MOVED);
+        source_frame(none);
+        expect_to_be_true(ui_drag_active() != 0);
+        const UI_BOX* preview = preview_box();
+        expect_to_be_true(preview != 0);
+        expect_float_to_be((round == 3 ? 32.0f : 72.0f), preview->layout.float_offset.x);
+        expect_float_to_be((round == 3 ? 36.0f : 106.0f), preview->layout.float_offset.y);
+        expect_to_be_true(g_html.nodes[handle_of(preview)].live);  // an element of the page
+        // Moving it changes only its place.
+        page_event(UI_HTML_EVENT_SOURCE, 0, 70.0f, 95.0f, UI_SOURCE_MOVED);
+        COMMAND_COUNTS moved = source_frame(none);
+        expect_should_be(1, moved.total);
+        expect_should_be(1, moved.ops[UI_HTML_OP_SET_STYLE]);
+        expect_float_to_be(82.0f, preview_box()->layout.float_offset.x);
+        page_event(UI_HTML_EVENT_SOURCE, round == 1 ? handle_of(g_source) : handle_of(g_target_text), 70.0f, 95.0f, round == 2 ? UI_SOURCE_CANCELLED : UI_SOURCE_RELEASED);
+        source_frame(none);
+        expect_should_be((round == 0 || round == 3), g_source_dropped);
+        expect_to_be_true(ui_drag_active() == 0 && preview_box() == 0);
+        source_frame(none);
+        expect_to_be_false(g_source_dropped);
+    }
+    // Pressed and let go within one frame, and a move of nothing afterwards: no drag.
+    page_event(UI_HTML_EVENT_PRESS, handle_of(g_source), 20.0f, 20.0f, 0);
+    page_event(UI_HTML_EVENT_SOURCE, handle_of(g_source), 20.0f, 20.0f, UI_SOURCE_RELEASED);
+    source_frame(none);
+    page_event(UI_HTML_EVENT_SOURCE, 0, 200.0f, 90.0f, UI_SOURCE_MOVED);
+    source_frame(none);
+    expect_to_be_true(ui_drag_active() == 0);
+    html_end();
+    return true;
+}
+
+u8 ui_html_files() {
+    static const char* const paths[] = {"/dropped/1/a.png"};
+    const UI_FILES none = {0}, over = {.is_over = true}, dropped = {.is_dropped = true, .paths = paths, .count = 1};
+    html_begin();
+    source_frame(none);
+    source_frame(none);
+    u32 events[UI_HTML_EVENT_HEADER_WORDS + 4] = {4, 4, UI_HTML_EVENT_FILES, handle_of(g_target_text), 4, 1};
+    ui_html_events_apply(&g_html, events);
+    COMMAND_COUNTS first = source_frame(over);
+    expect_should_be(UI_FILES_OVER, g_target_files);
+    expect_should_be(1, first.total);
+    expect_should_be(1, first.ops[UI_HTML_OP_SET_FLAGS]);
+    expect_to_be_true(g_html.nodes[handle_of(g_target)].flags & UI_HTML_FLAG_FILES_OVER);
+    expect_should_be(0, source_frame(over).total);
+    // The page reads the files first, so there are frames in between.
+    source_frame(none);
+    expect_should_be(0, g_target_files);
+    expect_to_be_false(g_html.nodes[handle_of(g_target)].flags & UI_HTML_FLAG_FILES_OVER);
+    source_frame(dropped);
+    expect_should_be(UI_FILES_DROPPED, g_target_files);
+    expect_to_be_true(strcmp(g_target_got.paths[0], paths[0]) == 0);
+    source_frame(none);
+    expect_should_be(0, g_target_files);
+    // On an element that takes none.
+    u32 other[UI_HTML_EVENT_HEADER_WORDS + 4] = {4, 4, UI_HTML_EVENT_FILES, handle_of(g_source), 4, 1};
+    ui_html_events_apply(&g_html, other);
+    source_frame(over);
+    expect_should_be(0, g_target_files);
+    html_end();
+    return true;
+}
+//END Drag sources and files
+
 // Two graphs, and what the engine sees of the mouse.
 static void html_graphs_build(UI_GRAPH_STATE graphs[2], UI_BOX* boxes[2]);
 
@@ -1212,6 +1333,8 @@ void ui_html_register_tests() {
     test_manager_register_test(ui_html_image_tree_window_nineslice, "UI HTML: image, tree, window and nine-slice");
     test_manager_register_test(ui_paint_and_html_canvas, "UI paint: hashing, HTML idle and RENDERED quads");
     test_manager_register_test(ui_html_viewport_rect_sync, "UI HTML: viewport ResizeObserver rect sync");
+    test_manager_register_test(ui_html_drag_source, "UI HTML: drags the page reports, with a preview, dropped on an element");
+    test_manager_register_test(ui_html_files, "UI HTML: files over an element of the page");
     test_manager_register_test(ui_html_zoom, "UI HTML: pinches zoom the element the page reports");
     test_manager_register_test(ui_html_popup_and_modal_zindex, "UI HTML: popup/modal flags and z-index tiers");
     test_manager_register_test(ui_html_popup_anchor_and_dismiss, "UI HTML: popup anchor, closed by presses the page reports");

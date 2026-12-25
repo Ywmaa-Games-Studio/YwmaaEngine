@@ -402,6 +402,25 @@ const UI_HOST_RAY* ui_host_ray_get(u32 pointer_id) {
     return 0;
 }
 
+// The index of the plugin that the files are for, or -1.
+static i32 files_route(UI_HOST* host, const UI_FILES* files) {
+    if (!files->is_over && !files->is_dropped) return -1;
+    // Reading them can take a while on web, and the pointer moves on. So they are for the one that they were over.
+    const b8 is_known = files->is_dropped && host->files_owner && files->position.x == host->files_position.x && files->position.y == host->files_position.y;
+    i32 index = -1;
+    for (u32 i = 0; i < host->plugin_count && is_known; ++i) {
+        if (host->plugins[i]->id == host->files_owner) index = (i32)i;
+    }
+    // A UI above it doesn't know that HTML covers it.
+    for (u32 i = 0; i < host->plugin_count && index < 0; ++i) {
+        if (plugin_wants(host->plugins[i]) & UI_WANT_PAGE) index = (i32)i;
+    }
+    if (index < 0) index = plugin_at(host, files->position);
+    host->files_owner = files->is_over && index >= 0 ? host->plugins[index]->id : 0;
+    host->files_position = files->position;
+    return index;
+}
+
 void ui_host_frame_begin(const UI_FRAME_INPUT* input) {
     UI_HOST* host = g_host;
     if (!host || !input || !entry_count(host)) return;
@@ -441,9 +460,12 @@ void ui_host_frame_begin(const UI_FRAME_INPUT* input) {
         if (plugin_wants(host->plugins[i - 1]) & UI_WANT_TAB) tab_target = host->plugins[i - 1]->id;
     }
 
+    const i32 files_target = files_route(host, &input->files);
+
     for (u32 i = 0; i < host->plugin_count; ++i) {
         UI_HOST_PLUGIN* entry = host->plugins[i];
         UI_FRAME_INPUT own = *input;
+        if ((i32)i != files_target) own.files = (UI_FILES){0};
         own.pointers = host->pointers;
         own.pointer_count = 0;
         for (u32 p = 0; p < pointer_count; ++p) {
@@ -521,6 +543,10 @@ b8 ui_host_wants_keyboard(void) {
         if (plugin_wants(&g_host->panels[i]->entry) & UI_WANT_KEYBOARD) return true;
     }
     return false;
+}
+
+b8 ui_host_wants_files(void) {
+    return any_wants(UI_WANT_FILES);
 }
 
 b8 ui_host_contains_point(f32 x, f32 y) {

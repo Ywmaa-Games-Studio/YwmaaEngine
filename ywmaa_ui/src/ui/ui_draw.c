@@ -61,6 +61,13 @@ static UI_RECT scissor_from_clip(UI_RECT clip, f32 viewport_w, f32 viewport_h) {
     return (UI_RECT){x0, y0, x1 > x0 ? x1 - x0 : 0.0f, y1 > y0 ? y1 - y0 : 0.0f};
 }
 
+static b8 is_within(const UI_CONTEXT* context, u32 index, u32 ancestor) {
+    for (; index != UI_INDEX_NONE; index = context->boxes[index].parent) {
+        if (index == ancestor) return true;
+    }
+    return false;
+}
+
 // Everything the current box has drawn so far.
 static void box_fade(UI_DRAW_LIST* list) {
     f32 opacity = list->box_opacity;
@@ -548,6 +555,26 @@ static void draw_focus_ring(UI_DRAW_LIST* list, const UI_BOX* box, f32 scale, Co
     quad_write(v, r.x, r.y, r.x + r.w, r.y + r.h, 0.0f, 0.0f, 0.0f, 0.0f, fill, params, color);
 }
 
+// Over a box that would take the files that are dragged over it, and over what is in it. web/ui_dom.js has the same.
+static void draw_files_over(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_CONTEXT* context, const UI_DRAW_ITEM* item, f32 scale, const UI_THEME* default_theme) {
+    const UI_BOX* box = &context->boxes[item->box];
+    const Color color = box->theme ? box->theme->accent : default_theme->accent;
+    UI_RECT scissor = scissor_from_clip(rect_scale(item->clip, scale), config->viewport_width, config->viewport_height);
+    if (config->clip.w > 0.0f && config->clip.h > 0.0f) scissor = rect_intersect(scissor, config->clip);
+    if (scissor.w <= 0.0f || scissor.h <= 0.0f) return;
+    list->box_first_quad = list->quad_count;
+    list->box_opacity = box->opacity;
+    const UI_RECT r = rect_scale(box->rect, scale);
+    if (!rects_overlap(r, scissor)) return;
+    UI_VERTEX* v = quad_push(list, 0, scissor);
+    if (!v) return;
+    const f32 max_radius = (r.w < r.h ? r.w : r.h) * 0.5f, radius = box->style.corner_radius * scale;
+    const Color fill = ui_color_fade(color, 0.16f);
+    const Vector4 params = {{{ui_clamp(radius, 0.0f, max_radius), 2.0f * scale, (f32)UI_VERTEX_MODE_BOX, 0.0f}}};
+    quad_write(v, r.x, r.y, r.x + r.w, r.y + r.h, 0.0f, 0.0f, 0.0f, 0.0f, fill, params, color);
+    box_fade(list);
+}
+
 static void draw_checkbox(UI_DRAW_LIST* list, const UI_DRAW_CONFIG* config, const UI_BOX* box, f32 scale, UI_RECT scissor) {
     f32 font_size = box->style.font_size > 0.0f ? box->style.font_size : 16.0f;
     f32 indicator = font_size * 1.05f * scale;
@@ -815,9 +842,15 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
     f32 scale = config->scale > 0.0f ? config->scale : 1.0f;
     const UI_THEME default_theme = config->theme ? *config->theme : ui_theme_default_dark();
 
+    const UI_DRAW_ITEM* files_item = 0;  // files are over it: its highlight comes after everything in it
     for (u32 i = 0; i < context->draw_order_count; ++i) {
         const UI_DRAW_ITEM* item = &context->draw_order[i];
         const UI_BOX* box = &context->boxes[item->box];
+        if (files_item && ((box->flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_OVERLAY)) || !is_within(context, item->box, files_item->box))) {
+            draw_files_over(list, config, context, files_item, scale, &default_theme);
+            files_item = 0;
+        }
+        if (context->files_over_id != UI_ID_NONE && box->id == context->files_over_id) files_item = item;
         UI_RECT scissor = scissor_from_clip(rect_scale(item->clip, scale), config->viewport_width, config->viewport_height);
         if (scissor.w <= 0.0f || scissor.h <= 0.0f) continue;
         const b8 is_in_view = rects_overlap(rect_scale(box->rect, scale), scissor);
@@ -862,6 +895,7 @@ void ui_draw_build(UI_CONTEXT* context, const UI_DRAW_CONFIG* config, UI_DRAW_LI
         draw_focus_ring(list, box, scale, theme->focus_ring, scissor);
         box_fade(list);
     }
+    if (files_item) draw_files_over(list, config, context, files_item, scale, &default_theme);
     list->box_opacity = 1.0f;
     if (list->flush) list_flush(list);
 }

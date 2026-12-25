@@ -626,14 +626,13 @@ b8 ui_tabs(const char* label, i32* active_tab, const char* const* labels, u32 co
     return changed;
 }
 
-// A small text box next to the pointer, moved to stay inside the window.
-static void pointer_text(const char* label, const char* text, const UI_THEME* theme) {
+// A small text box next to the pointer, moved to stay inside the window. In HTML the page places it, too.
+static void pointer_text(const char* label, const char* text, const UI_THEME* theme, Vector2 pointer, b8 is_html) {
     UI_CONTEXT* context = ui_context_get_current();
     // Measured now rather than read from last frame, so it is placed right on its first frame.
     const f32 max_width = 320.0f, pad_x = 8.0f, pad_y = 5.0f;
     f32 font_size = theme->font_size * 0.88f;
     f32 inset_x = (pad_x + theme->border_width) * 2.0f, inset_y = (pad_y + theme->border_width) * 2.0f;
-    Vector2 pointer = context->pointer.position;
     f32 x = pointer.x + 12.0f, y = pointer.y + 16.0f;
     UI_BOX* root = ui_box_root();
     if (root && context->config.measure_text) {
@@ -651,7 +650,16 @@ static void pointer_text(const char* label, const char* text, const UI_THEME* th
 
     u32 last_box = context->last_box;
     ui_theme_push(theme);
-    UI_BOX* tip = ui_overlay_begin(label);
+    UI_BOX* tip = 0;
+    if (is_html) {
+        ui_root_scope_begin();
+        ui_html_scope_begin();
+        tip = ui_box_begin(label, UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_TOPMOST | UI_BOX_FLAG_PASS_THROUGH);
+        tip->layout.float_anchor = UI_FLOAT_WINDOW;
+        tip->aria = UI_ARIA_HIDDEN;
+    } else {
+        tip = ui_overlay_begin(label);
+    }
     if (!tip) {
         ui_theme_pop();
         return;
@@ -670,7 +678,13 @@ static void pointer_text(const char* label, const char* text, const UI_THEME* th
     tip_text->style.text_color = theme->text;
     tip_text->style.font_size = font_size;
     ui_box_text_set(tip_text, text);
-    ui_overlay_end();
+    if (is_html) {
+        ui_box_end();
+        ui_html_scope_end();
+        ui_root_scope_end();
+    } else {
+        ui_overlay_end();
+    }
     ui_theme_pop();
     context->last_box = last_box;
 }
@@ -683,7 +697,7 @@ void ui_tooltip(const char* text) {
     if (ui_in_html_scope()) return;  // HTML renders native/DOM tooltip via OP_SET_TOOLTIP
     if (!ui_box_signal(target).hovered || context->dragging) return;
     if (ui_popup_is_open(context->boxes[target->parent].id)) return;  // an open dropdown's menu is there
-    pointer_text("##tooltip", text, target->theme ? target->theme : program_theme_get());  // like the widget, also after ui_theme_pop
+    pointer_text("##tooltip", text, target->theme ? target->theme : program_theme_get(), context->pointer.position, false);  // like the widget, also after ui_theme_pop
 }
 
 void ui_accessible_name(const char* name) {
@@ -700,7 +714,8 @@ void ui_drag_preview(void) {
     const UI_DRAG_PAYLOAD* payload = ui_drag_active();
     if (!payload || !payload->preview[0]) return;
     const UI_CONTEXT* context = ui_context_get_current();
-    pointer_text("##drag_preview", payload->preview, context->has_drag_theme ? &context->drag_theme : program_theme_get());
+    pointer_text("##drag_preview", payload->preview, context->has_drag_theme ? &context->drag_theme : program_theme_get(),
+                 context->drag_is_page ? context->drag_position : context->pointer.position, context->drag_is_page);
 }
 
 UI_VLIST_RANGE ui_vlist_begin(const char* label, u32 item_count, f32 item_height, f32 viewport_height) {

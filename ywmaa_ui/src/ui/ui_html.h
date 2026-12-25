@@ -19,6 +19,8 @@
 #define UI_HTML_FLAG_TABS 0x01  // UI_BOX_FLAG_TABS, whose own bit is one of the anchor's
 #define UI_HTML_FLAG_ZOOM 0x04  // the same for UI_BOX_FLAG_ZOOM
 #define UI_HTML_FLAG_TOOL 0x08  // the window of UI_WINDOW_CONFIG.is_tool
+#define UI_HTML_FLAG_SOURCE 0x10      // UI_BOX_FLAG_DRAG_SOURCE
+#define UI_HTML_FLAG_FILES_OVER 0x20  // it takes the files that are dragged over it: highlighted
 
 typedef enum E_UI_HTML_OP {
     UI_HTML_OP_CREATE = 1,  // handle, role (E_UI_ROLE) and UI_HTML_CREATE_* bits
@@ -71,7 +73,9 @@ typedef enum E_UI_HTML_EVENT {
     UI_HTML_EVENT_RELEASE = 20,   // 4-byte u32 payload, 1: cancelled. The end of a drag
     UI_HTML_EVENT_ZOOM_OVER = 21, // the wheel or pinch of this frame is over this UI_BOX_FLAG_ZOOM box
     UI_HTML_EVENT_INSPECT = 22,   // 4-byte u32 payload, 1: pressed. For the inspector: the element under the pointer. Handle 0: none
-    UI_HTML_EVENT_PRESS = 16      // 12-byte {f32 x, f32 y, u32 is_touch} payload in window coordinates: the pointer went down in a window or on a draggable element, or focus went into a window
+    UI_HTML_EVENT_FILES = 23,     // 4-byte u32 payload, 1: over the UI. Files are dragged over this element, the topmost one. Handle 0: over none
+    UI_HTML_EVENT_SOURCE = 24,    // 12-byte {f32 x, f32 y, u32 E_UI_SOURCE_EVENT} payload in window coordinates. The handle is what the drag was dropped on, or 0
+    UI_HTML_EVENT_PRESS = 16      // 12-byte {f32 x, f32 y, u32 is_touch} payload in window coordinates: the pointer went down in a window or on a draggable element or drag source, or focus went into a window
 } E_UI_HTML_EVENT;
 
 #define UI_HTML_EVENT_HEADER_WORDS 2

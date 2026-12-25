@@ -723,6 +723,8 @@ static void diff_visit(UI_HTML_STATE* state, const UI_CONTEXT* context, u32 inde
     if (box->flags & UI_BOX_FLAG_TABS) flags |= UI_HTML_FLAG_TABS;
     if (box->flags & UI_BOX_FLAG_ZOOM) flags |= UI_HTML_FLAG_ZOOM;
     if (box->id == context->tool_id) flags |= UI_HTML_FLAG_TOOL;
+    if (box->flags & UI_BOX_FLAG_DRAG_SOURCE) flags |= UI_HTML_FLAG_SOURCE;
+    if (box->id == context->files_over_id && box->id != UI_ID_NONE) flags |= UI_HTML_FLAG_FILES_OVER;
     if (flags != node->flags) {
         u32 words[3] = {UI_HTML_OP_SET_FLAGS, index, flags};
         command_words(state, words, 3);
@@ -845,6 +847,20 @@ void ui_html_events_apply(const UI_HTML_STATE* state, u32* buffer) {
         }
         if (type == UI_HTML_EVENT_INSPECT) {
             ui_event_tool_pointer(ui_html_handle_id(state, handle), length >= 4 && records[i + 3] != 0);
+            i += words;
+            continue;
+        }
+        if (type == UI_HTML_EVENT_FILES) {
+            if (length >= 4) ui_event_files(ui_html_handle_id(state, handle), records[i + 3] != 0);
+            i += words;
+            continue;
+        }
+        if (type == UI_HTML_EVENT_SOURCE) {
+            if (length >= 12) {
+                Vector2 point = {0};
+                ycopy_memory(&point, text, 8);
+                ui_event_source((E_UI_SOURCE_EVENT)records[i + 5], ui_html_handle_id(state, handle), point);
+            }
             i += words;
             continue;
         }

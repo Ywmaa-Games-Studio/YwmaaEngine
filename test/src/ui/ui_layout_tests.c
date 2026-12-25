@@ -8,7 +8,9 @@
 #include <core/ymemory.h>
 #include <core/ystring.h>
 #include <ui/ui_color_picker.h>
+#include <string.h>
 #include <ui/ui_core.h>
+#include <ui/ui_draw.h>
 #include <ui/ui_dock.h>
 #include <ui/ui_graph.h>
 #include <ui/ui_widgets.h>
@@ -2048,6 +2050,93 @@ u8 ui_frame_delay() {
     return true;
 }
 
+// A panel at 0..200 that takes files, with a button at 0..100, 0..40 that takes them itself, a disabled one below it,
+// and a floating box in front at 150..200, 0..40 that doesn't.
+static u32 g_panel_files, g_button_files, g_disabled_files;
+static UI_FILES g_files_got;
+static u32 g_files_quads;
+static b8 g_files_wanted;
+
+static void files_frame(b8 is_over, b8 is_dropped, f32 x, f32 y, b8 has_popup) {
+    static const char* const paths[] = {"/home/me/a b.png", "/home/me/صورة.png"};
+    UI_INPUT input = {.delta_time = 0.016f};
+    input.files = (UI_FILES){.is_over = is_over, .is_dropped = is_dropped, .position = {{{x, y}}}, .paths = is_dropped ? paths : 0, .count = is_dropped ? 2 : 0};
+    ui_input_set(&input);
+    ui_begin_frame(800, 600);
+    UI_BOX* panel = ui_box_begin("panel", UI_BOX_FLAG_CLIP);  // it shows nothing itself
+    panel->layout.axis = UI_AXIS_Y;
+    panel->size[UI_AXIS_X] = panel->size[UI_AXIS_Y] = UI_FIXED(200);
+    UI_BOX* button = ui_box_make("button", UI_BOX_FLAG_CLICKABLE);
+    button->size[UI_AXIS_X] = UI_FIXED(100);
+    button->size[UI_AXIS_Y] = UI_FIXED(40);
+    UI_BOX* disabled = ui_box_make("disabled", UI_BOX_FLAG_CLICKABLE | UI_BOX_FLAG_DISABLED);
+    disabled->size[UI_AXIS_X] = UI_FIXED(100);
+    disabled->size[UI_AXIS_Y] = UI_FIXED(40);
+    UI_BOX* front = ui_box_make("front", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_CLICKABLE | (has_popup ? UI_BOX_FLAG_POPUP : 0));
+    front->layout.float_offset = (Vector2){{{150.0f, 0.0f}}};
+    front->size[UI_AXIS_X] = UI_FIXED(50);
+    front->size[UI_AXIS_Y] = UI_FIXED(40);
+    ui_box_end();
+    UI_FILES files;
+    g_files_got = (UI_FILES){0};
+    g_button_files = ui_file_target(button, &files);
+    if (g_button_files) g_files_got = files;
+    g_disabled_files = ui_file_target(disabled, 0);
+    g_panel_files = ui_file_target(panel, &files);
+    if (g_panel_files) g_files_got = files;
+    g_files_wanted = ui_wants_files();
+    ui_end_frame();
+    UI_DRAW_LIST list = {0};
+    ui_draw_list_create(64, &list);
+    const UI_DRAW_CONFIG config = {.viewport_width = 800, .viewport_height = 600, .scale = 1.0f};
+    ui_draw_build(&g_test_context, &config, &list);
+    g_files_quads = list.quad_count;
+    ui_draw_list_destroy(&list);
+}
+
+u8 ui_file_targets() {
+    test_ui_begin(0);
+    files_frame(false, false, 0, 0, false);
+    const u32 quads = g_files_quads;
+    expect_should_be(0, (g_button_files | g_panel_files));
+    expect_to_be_false(g_files_wanted);
+    // The innermost one, with one more quad for the highlight.
+    files_frame(true, false, 50, 20, false);
+    expect_should_be(UI_FILES_OVER, g_button_files);
+    expect_should_be(0, g_panel_files);
+    expect_should_be((quads + 1), g_files_quads);
+    expect_to_be_true(g_files_wanted);
+    expect_should_be(0, g_files_got.count);  // nobody knows them yet
+    // Where the panel shows nothing, over a disabled target, and over a widget in it that takes none.
+    files_frame(true, false, 50, 150, false);
+    expect_should_be(UI_FILES_OVER, g_panel_files);
+    files_frame(true, false, 50, 60, false);
+    expect_should_be(0, g_disabled_files);
+    expect_should_be(UI_FILES_OVER, g_panel_files);
+    files_frame(true, false, 170, 20, true);
+    expect_should_be(UI_FILES_OVER, g_panel_files);
+    // Now it was a popup: what is behind it isn't meant.
+    files_frame(true, false, 170, 20, true);
+    expect_should_be(0, g_panel_files);
+    expect_to_be_false(g_files_wanted);
+    // Next to it.
+    files_frame(true, false, 300, 20, false);
+    expect_should_be(0, (g_button_files | g_panel_files));
+    expect_should_be(quads, g_files_quads);
+    // Dropped: the names, in one frame, and no highlight.
+    files_frame(false, true, 50, 20, false);
+    expect_should_be(UI_FILES_DROPPED, g_button_files);
+    expect_should_be(2, g_files_got.count);
+    expect_to_be_true(strcmp(g_files_got.paths[1], "/home/me/صورة.png") == 0);
+    expect_to_be_true(g_files_wanted);
+    expect_should_be(quads, g_files_quads);
+    files_frame(false, false, 50, 20, false);
+    expect_should_be(0, g_button_files);
+    expect_to_be_false(g_files_wanted);
+    test_ui_end();
+    return true;
+}
+
 u8 ui_drag_preview_follows_pointer() {
     test_ui_begin(0);
     static const f32 xs[4] = {20.0f, 20.0f, 200.0f, 200.0f};
@@ -2303,6 +2392,7 @@ void ui_layout_register_tests() {
     test_manager_register_test(ui_popup_arrow_keys, "UI popup: arrow keys, Home, End, and focus given back");
     test_manager_register_test(ui_focus_scrolls_into_view, "UI focus: scrolled into view through nested scroll areas");
     test_manager_register_test(ui_frame_delay, "UI: frames needed by transitions and the caret");
+    test_manager_register_test(ui_file_targets, "UI files: the innermost box that takes them, highlighted, with their names");
     test_manager_register_test(ui_drag_preview_follows_pointer, "UI drag: the preview follows the pointer");
     test_manager_register_test(ui_layout_fixed_fit_grow, "UI layout: fixed, fit and grow");
     test_manager_register_test(ui_layout_grow_weights, "UI layout: grow weights");

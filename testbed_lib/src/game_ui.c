@@ -341,6 +341,31 @@ static void dropped_files_build(void) {
     }
 }
 
+// A box that takes files itself, next to dropped_files_build, which shows them wherever they were dropped.
+static void file_box_build(TESTBED_GAME_STATE* state) {
+    const UI_THEME* theme = ui_theme_get();
+    UI_BOX* box = ui_column_begin("file_box");
+    box->size[UI_AXIS_X] = UI_GROW(1);
+    box->layout.padding = UI_EDGES_ALL(10);
+    box->style.background = theme->button;
+    box->style.corner_radius = theme->corner_radius;
+    UI_FILES files;
+    const u32 result = ui_file_target(box, &files);
+    if ((result & UI_FILES_DROPPED) && files.count) {
+        // Only the name: a path is long, and on web it is one inside the page.
+        const char* name = files.paths[0];
+        for (const char* c = name; *c; ++c) if ((*c == '/' || *c == '\\') && c[1]) name = c + 1;
+        string_ncopy(state->ui_file_name, name, sizeof(state->ui_file_name) - 1);
+        state->ui_file_count = files.count;
+    }
+    char text[384];
+    if (result & UI_FILES_OVER) ui_paragraph(text_get("general.file_box_over"));
+    else if (state->ui_file_count == 1) ui_paragraph(TEXT_FORMAT(text, "general.file_box_one", TEXT_STRING("name", state->ui_file_name)));
+    else if (state->ui_file_count) ui_paragraph(TEXT_FORMAT(text, "general.file_box_more", TEXT_STRING("name", state->ui_file_name), TEXT_COUNT("count", state->ui_file_count - 1)));
+    else ui_paragraph(text_get("general.file_box"));
+    ui_column_end();
+}
+
 //START Settings
 // Cards next to each other where there is room for it, otherwise below each other.
 static void sections_begin(const char* label) {
@@ -425,6 +450,7 @@ static void general_tab(TESTBED_GAME_STATE* state) {
     }
     if (ui_button_key(TEXT_KEY("general.apply"))) state->ui_apply_count++;
     ui_tooltip(text_get("general.apply_help"));
+    file_box_build(state);
     dropped_files_build();
     section_end();
 

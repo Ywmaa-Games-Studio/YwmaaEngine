@@ -409,6 +409,41 @@ static void drawing_build(void) {
     ui_panel_end();
 }
 
+// What takes files: a box with a text and a button in it, a picture, and a button.
+static void files_build(void) {
+    const b8 is_arabic = language_current() == &language_ar;
+    static const UI_SIZE column = {.kind = UI_SIZE_GROW, .value = 1};
+    panel_begin(320, 200)->layout.direction = is_arabic ? UI_DIRECTION_RTL : UI_DIRECTION_LTR;
+    UI_BOX* box = ui_column_begin("box");
+    box->size[UI_AXIS_X] = column;
+    box->layout.padding = UI_EDGES_ALL(10);
+    box->style.background = ui_theme_get()->button;
+    box->style.corner_radius = 8.0f;
+    ui_label(is_arabic ? "أفلت الملفات هنا" : "Drop files here");
+    ui_button(is_arabic ? "اختر ملفًا" : "Choose a file");
+    ui_column_end();
+    ui_row_begin("row");
+    ui_image("image", ui_picture_texture(&image_picture), 0, 48, 48);
+    ui_file_target(ui_last_box(), 0);
+    ui_button(is_arabic ? "الخامة" : "Texture");
+    ui_file_target(ui_last_box(), 0);
+    ui_row_end();
+    ui_file_target(box, 0);
+    ui_panel_end();
+}
+
+static void files_at(UI_INPUT* input, const char* name) {
+    point_at(input, name, 0);
+    input->files = (UI_FILES){.is_over = true, .position = input->pointers[0].position};
+    input->pointers[0].position = (Vector2){{{-10.0f, -10.0f}}};
+}
+static void files_box_use(u32 now, UI_INPUT* input) { files_at(input, "box"); }
+static void files_image_use(u32 now, UI_INPUT* input) { files_at(input, "image"); }
+static void files_arabic_use(u32 now, UI_INPUT* input) {
+    language_set("ar");
+    files_at(input, "box");
+}
+
 // Next to the settings, with a button held in it.
 static void inspector_build(void) {
     static u8 block[16 * 1024];
@@ -466,6 +501,9 @@ static const SCREEN screens[] = {
     {"graph", 420, 260, graph_build},
     {"boxes", 320, 200, boxes_build},
     {"drawing", 320, 220, drawing_build},
+    {"files-box", 320, 200, files_build, files_box_use},
+    {"files-image", 320, 200, files_build, files_image_use, .is_light = true},
+    {"files-arabic", 320, 200, files_build, files_arabic_use},
     {"inspector", 720, 640, inspector_build, inspector_use},
     {"inspector-arabic", 720, 640, inspector_build, inspector_arabic_use},
 };

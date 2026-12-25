@@ -11,7 +11,7 @@
 typedef struct GAME_NOTES_STATE {
     b8 open;
     b8 initialized;
-    Vector2 position;
+    Vector2 position, size;  // as high as its content until it is resized
     i32 tab;
     char notes[GAME_NOTES_COUNT][GAME_NOTES_CAPACITY];
     i32 title_size;

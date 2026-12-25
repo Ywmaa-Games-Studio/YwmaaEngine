@@ -19,6 +19,8 @@ typedef struct FAKE_UI {
     b8 focused;
     b8 can_tab;
     b8 can_nav;
+    b8 takes_files;
+    b8 is_on_page;
     b8 goes_back;  // UI_NAV_CANCEL ends it
     b8 pressed;  // on the rectangle
     b8 was_down;
@@ -96,7 +98,7 @@ static const UI_DRAW_DATA* fake_draw(UI_PLUGIN* self) {
 static u32 fake_wants(UI_PLUGIN* self) {
     FAKE_UI* ui = self->state;
     b8 over = ui->input.pointer_count && fake_contains(self, ui->pointers[0].position);
-    return (over || ui->pressed ? UI_WANT_POINTER : 0) | (ui->focused ? UI_WANT_KEYBOARD : 0) | (ui->can_tab && !ui->focused ? UI_WANT_TAB : 0) | (ui->can_nav ? UI_WANT_NAV : 0);
+    return (over || ui->pressed ? UI_WANT_POINTER : 0) | (ui->focused ? UI_WANT_KEYBOARD : 0) | (ui->can_tab && !ui->focused ? UI_WANT_TAB : 0) | (ui->can_nav ? UI_WANT_NAV : 0) | (ui->takes_files ? UI_WANT_FILES : 0) | (ui->is_on_page ? UI_WANT_PAGE : 0);
 }
 
 static void fake_keyboard_release(UI_PLUGIN* self) {
@@ -203,6 +205,52 @@ static u8 host_layer_order(void) {
     lower.rect.w = 0.0f;
     frame(300.0f, false);
     expect_should_be(1, ui_host_draw_layers_get()->count);
+    host_end();
+    return true;
+}
+
+static void files_frame(f32 x, b8 is_over, b8 is_dropped) {
+    static const char* const paths[] = {"/a.png"};
+    UI_FRAME_INPUT input = {.width = 800, .height = 600, .scale = 1.0f, .delta_time = 0.016f};
+    input.files = (UI_FILES){.is_over = is_over, .is_dropped = is_dropped, .position = {{{x, 50.0f}}}, .paths = is_dropped ? paths : 0, .count = is_dropped};
+    ui_host_frame_begin(&input);
+    ui_host_frame_end(1.0);
+}
+
+static u8 host_files(void) {
+    host_begin();
+    add_both();
+    // Only the topmost one there gets them.
+    files_frame(75.0f, true, false);
+    expect_to_be_true(upper.input.files.is_over && !lower.input.files.is_over);
+    files_frame(10.0f, true, false);
+    expect_to_be_true(!upper.input.files.is_over && lower.input.files.is_over);
+    files_frame(300.0f, true, false);
+    expect_to_be_true(!upper.input.files.is_over && !lower.input.files.is_over);
+    // Dropped without having been dragged there, as on Windows.
+    files_frame(75.0f, false, true);
+    expect_to_be_true(upper.input.files.is_dropped && !lower.input.files.is_dropped);
+    expect_should_be(1, upper.input.files.count);
+    // They belong to the one they were over, also if they arrive later and the UI has moved on.
+    files_frame(75.0f, true, false);
+    files_frame(75.0f, false, false);
+    upper.rect.x = 400.0f;
+    files_frame(75.0f, false, true);
+    expect_to_be_true(upper.input.files.is_dropped && !lower.input.files.is_dropped);
+    // That was used up.
+    files_frame(75.0f, false, true);
+    expect_to_be_true(!upper.input.files.is_dropped && lower.input.files.is_dropped);
+    // HTML of the lower one covers what the engine draws of the upper one.
+    upper.rect.x = 50.0f;
+    lower.is_on_page = true;
+    files_frame(75.0f, true, false);
+    expect_to_be_true(!upper.input.files.is_over && lower.input.files.is_over);
+    lower.is_on_page = false;
+    files_frame(75.0f, true, false);
+    expect_to_be_true(upper.input.files.is_over && !lower.input.files.is_over);
+    expect_to_be_false(ui_host_wants_files());
+    lower.takes_files = true;
+    expect_to_be_true(ui_host_wants_files());
     host_end();
     return true;
 }
@@ -823,5 +871,6 @@ void ui_host_register_tests() {
     test_manager_register_test(world_panel_input, "World panel: mouse, keyboard, hiding and time");
     test_manager_register_test(world_panel_rays, "World panel: two controllers on two panels");
     test_manager_register_test(world_panel_redraw, "World panel: drawn only when it changes");
+    test_manager_register_test(host_files, "UI host: files go to the topmost UI under them");
     test_manager_register_test(plugin_loader_builtin, "Plugin loader: compiled-in plugins");
 }

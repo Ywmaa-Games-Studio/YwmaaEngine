@@ -11,6 +11,7 @@
 //     while another taps a button.
 //   - One plugin at a time has the keyboard. It is told to let go when another takes it, or when a press
 //     lands anywhere else.
+//   - Files dragged onto the window go to the topmost plugin at their position. The program hears about them, too.
 //   - Gamepads belong to the game until it calls ui_host_nav_begin. Then one plugin on the screen has them, until the
 //     player goes back from it, a press lands anywhere else, or nothing in it can have focus.
 //
@@ -74,6 +75,8 @@ typedef struct UI_HOST {
     u32 keyboard_owner;  // UI_HOST_PLUGIN.id, or 0
     u64 access_salt;     // of the plugin that ends its frame: mixed into its nodes' IDs, so that two can use the same
     u32 nav_owner;       // the one a gamepad navigates: UI_HOST_PLUGIN.id, or 0 for the game
+    u32 files_owner;         // the UI that files were last dragged over: UI_HOST_PLUGIN.id, or 0
+    Vector2 files_position;  // and where
     b8 in_frame;
     u64 frame_count;
     E_UI_CURSOR cursor;  // asked for this frame
@@ -135,6 +138,10 @@ YAPI const UI_DRAW_LAYERS* ui_host_draw_layers_get(void);
 YAPI b8 ui_host_wants_pointer(void);
 // A UI has keyboard focus: typing belongs to it.
 YAPI b8 ui_host_wants_keyboard(void);
+// A widget takes the files that are being dragged over it, or that were dropped on it since the last frame. A program
+// that also opens files dropped anywhere should ignore those. The events of platform_file_drop.h come before the UI is
+// built, so remember the drop, and ask after building the UI of that frame.
+YAPI b8 ui_host_wants_files(void);
 //START Gamepads
 // Gives gamepads to a UI on the screen: it shows what has focus, and the game's gamepad actions stop. name: a plugin's,
 // or 0 for the one with the keyboard, or else the topmost with something to focus. False if there is none. Until the

@@ -61,6 +61,8 @@ typedef struct TESTBED_GAME_STATE {
 
     // UI system demo (game_ui.c).
     u32 ui_apply_count;
+    char ui_file_name[256];  // of the first file dropped on the box for them
+    u32 ui_file_count;
     b8 ui_stress_test;
     char ui_name[64];        // the settings panel's text field
     u32 ui_name_submits;

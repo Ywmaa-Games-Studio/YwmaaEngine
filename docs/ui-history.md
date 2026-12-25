@@ -169,6 +169,15 @@ Checked on a Quest 3S, by the owner:
   - **Checked with deliberate changes:** the button's green 0.25 -> 0.27 (5 of 255) fails 13 screens, corners of 5 instead of 6 units fail 16, each with a picture of the difference. A missing saved picture fails, and so does one that belongs to no screen.
   - **The same pixels** come out when built for this processor and for a plain x86_64. Other systems and processors weren't tried.
   - **Cost:** 0.2 s to run, and 288 KB in the repository. No new dependency: `stb_image` reads the PNGs, and Zig's library compresses them.
+- [x] **Small steps: dropped files, HTML drags, Notes, focus** (2026-12-25). How they work: UISystem.md, sections 7 and 8, "Interaction". `UI_PLUGIN_API_VERSION` is 13, for `UI_FRAME_INPUT.files`, `UI_WANT_FILES` and `UI_WANT_PAGE`.
+  - **Dropped files:** `ui_file_target`, in the testbed under General > You.
+  - **HTML drag sources** didn't work at all before, not only their preview: the page never told C about the press. A finger scrolls a list by moving along it, and picks a row up by moving across or holding still.
+  - **Notes window:** resizable, and its text area grows with it.
+  - **Focus after a click** in HTML goes back to the game.
+  - **Fixed on the way:** in right-to-left, a window's left and right edges were swapped and couldn't be resized properly, in every backend. That was so for all resizable windows, such as those of docking.
+  - **Found while checking:** files over HTML went to Dear ImGui if one of its windows was behind the page there. That is what `UI_WANT_PAGE` is for.
+  - **Checked** in English and Arabic: on Vulkan and WebGPU under X11, with files from a real Xdnd source, also after a rebuild and a swap, without validation messages; in HTML in headless Brave, with the browser's own simulated files, mouse and fingers. Not tried: Wayland, macOS and Windows with real files, and a real phone.
+  - **Tests:** `host_files`, `ui_file_targets`, `ui_html_files`, `ui_html_drag_source`, `ui_window_resize_rtl`, and three pictures. The 24 older pictures are unchanged.
 
 ### M13: Layout and style — **Done** (2026-12-24)
 - [x] **13.1 Wrapping rows:** `UI_LAYOUT.wrap` and `line_gap`, right-to-left too. How it works: UISystem.md, section 4. The testbed's Widgets window uses it for its button rows.

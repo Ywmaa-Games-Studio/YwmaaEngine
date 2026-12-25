@@ -534,6 +534,7 @@ typedef struct UI_POINTER {
 
 - UI units are CSS pixels on web, and logical pixels times a scale factor on native.
 - Focus moves with Tab, and with a gamepad. RENDERED panels do this in the core; HTML panels get Tab from the browser.
+- **After a click** with the mouse or a finger, the keys belong to the game again, as in RENDERED panels. In HTML, `web/ui_dom.js` takes the focus the browser gave. Only text and number fields keep it, and so does a widget that Tab, a key or a gamepad had focused before. A menu or dropdown opened by a click still takes arrows and Enter while it is open.
 
 ### Gamepads
 
@@ -586,7 +587,19 @@ Panels are UIs in the 3D world. They also work without a headset: on a PC or pho
 
 ### Interaction
 - Pointer capture: a pressed box keeps the pointer until release, even outside its rectangle.
-- Drag and drop with a typed payload, a preview and drop targets, owned by the core. Don't use the browser's HTML5 drag API.
+- Drag and drop with a typed payload, a preview and drop targets, owned by the core. Don't use the browser's HTML5 drag API. In HTML, the page reports where the pointer is and which box it is over, and C does the rest; the preview is an HTML element beside the pointer.
+- **Files from other programs:** `ui_file_target(box, &files)` makes any box take them.
+
+  ```c
+  UI_FILES files;
+  u32 state = ui_file_target(box, &files);
+  if (state == UI_FILES_DROPPED) image_open(files.paths[0]);  // files.count of them, valid in this frame
+  ```
+  - **Look:** a box they are over (`UI_FILES_OVER`) gets a border and a tint in the accent colour. Of boxes inside each other, the innermost takes them.
+  - **What they are** is only known after the drop, on every platform, so a box can't refuse a kind of file while they are over it.
+  - **The program** gets the events of `platform_file_drop.h` as before. If it opens files dropped anywhere, it should ask `ui_host_wants_files()` after building the UI, and leave those to the widget.
+  - **By platform:** Wayland, X11, macOS and web report the position while dragging. Windows only reports the drop, so the box takes the files but isn't highlighted before. Android has no file drops.
+  - **Not in the world:** only UIs on the screen get files, not panels in the world.
 - Popups, menus and modals: layer order, outside-click dismissal, focus trap and restore, and flipping at screen edges.
 - Undo belongs to the application's command system. Widgets report edit begin, change and commit, so one slider drag is one undo step.
 
@@ -668,7 +681,7 @@ typedef struct UI_PLUGIN {
     void (*frame_end)(struct UI_PLUGIN* self);
     // What to draw this frame, or 0. A UI that shows itself (HTML) has nothing to draw.
     const UI_DRAW_DATA* (*draw_data_get)(struct UI_PLUGIN* self);
-    u32 (*wants)(struct UI_PLUGIN* self);       // pointer, keyboard, Tab
+    u32 (*wants)(struct UI_PLUGIN* self);       // pointer, keyboard, Tab, files
     b8 (*contains_point)(struct UI_PLUGIN* self, Vector2 point);  // who a new press belongs to
     void (*keyboard_release)(struct UI_PLUGIN* self);
     // Around a renderer rebuild or a Vulkan/WebGPU swap. UI state survives; GPU resources don't.
@@ -680,7 +693,7 @@ typedef struct UI_PLUGIN {
 ```
 
 - **`UI_HOST_API`** holds the services a UI may use: allocate, log, clipboard, create/update/destroy a texture, load font files, mouse cursor shape, request a redraw, the on-screen keyboard or input method, nodes for screen readers (`accessibility_wanted`, `accessibility_set`), and vibration (`haptic`, optional). A plugin uses these instead of including engine systems, so it can also run outside this engine.
-- **`UI_FRAME_INPUT`** is one frame's pointers (`UI_POINTER`, section 7), key and character events, size, scale and delta time. It must have several pointers from the start, because XR and multi-touch need them.
+- **`UI_FRAME_INPUT`** is one frame's pointers (`UI_POINTER`, section 7), key and character events, size, scale and delta time. It must have several pointers from the start, because XR and multi-touch need them. `files` are the ones dragged over the window or dropped, for the topmost UI under them. HTML is above all that the engine draws, so a UI says with `UI_WANT_PAGE` that the pointer is over its HTML.
 - **`UI_DRAW_DATA`** is vertices, indices and a list of commands (texture handle, scissor, index range). It supports two vertex formats: `UI_VERTEX` for this UI's rounded boxes, and position + texture coordinate + colour, which is what ImGui produces. Textures are opaque handles, never `TEXTURE_MAP*`.
 
 ### Common widgets
@@ -768,10 +781,6 @@ Each step fits in one session. Finish and check it before starting the next, and
 - **Done when:** a docked tab dragged out of the main window becomes its own window, works, and goes back.
 
 ### Smaller, any time
-- Files dropped on a widget.
-- Drag previews for HTML drag sources.
-- A resizable Notes window in the testbed.
-- After a click, HTML buttons and sliders keep keyboard focus. Whether they should give it back is open.
 - Input methods on Windows and macOS: the UI's side is done, the platforms are steps in [roadmap-input.md](roadmap-input.md). Wayland, X11, Android and the browser work.
 
 ### Notes on Current Implementation
@@ -818,7 +827,7 @@ zig build -Dui=ywmaa,imgui -Dtarget=aarch64-linux-android [-Dopenxr=true]   # tr
 ./testbed --renderer=VULKAN|WEBGPU [--vulkan-legacy] --ui=ywmaa,imgui [--stress-rebuild=50]
 ```
 
-**Picture tests:** `test/ui_pictures` draws 24 screens with the software painter, without a GPU or a window, and compares them with `test/ui_pictures/saved`. A screen fails if more than 4 of its pixels differ by more than 2 of 255 in a colour.
+**Picture tests:** `test/ui_pictures` draws 27 screens with the software painter, without a GPU or a window, and compares them with `test/ui_pictures/saved`. A screen fails if more than 4 of its pixels differ by more than 2 of 255 in a colour.
 - **If one fails:** `zig-out/ui-pictures/<name>-difference.png` has the saved picture, the new one, and what differs in red.
 - **After a wanted change:** look at those pictures, then save the new ones and commit them. The tests themselves never save anything.
 
@@ -880,6 +889,8 @@ XR_RUNTIME_JSON=<monado>/share/openxr/1/openxr_monado.json ./testbed --xr --rend
 Web builds start with 256 MB of memory and grow (since 2026-12-25; it was 1.5 GB, which is likely to fail on many phones).
 
 14. **Inspector: decided (2026-12-25).** One window on the screen that looks into every instance; picking with hover and click, where a click never presses the widget; only showing, no editing; in HTML the page is asked; keys and texts from the frame's memory, pushed numbers found by trying; in the library, but left out by the linker; F8 in the testbed, always English; it replaces the testbed's demo window of that name.
+
+15. **Dropped files and focus after clicks: decided (2026-12-25).** Files travel in `UI_FRAME_INPUT` to the topmost UI on the screen; any box can take them, with a look of its own; the program still hears of every drop. In HTML, a click gives the keyboard back to the game, except from text and number fields.
 
 ## 12. Instructions for Claude Code
 

@@ -277,9 +277,25 @@ typedef struct UI_CONTEXT {
     UI_THEME drag_theme;
     Vector2 drag_start_pos;
     b8 drop_occurred;
+    b8 drag_is_page;       // its events come from the page: ui_event_source
+    Vector2 drag_position;  // then, where it is now
+    b8 drag_held;          // then, a finger was held still long enough this frame
+    UI_ID pending_source_id;     // pressed since the last frame
+    Vector2 pending_source_point, pending_source_position, pending_release_point;
+    b8 pending_source_moved, pending_source_held, pending_source_released, pending_source_cancelled;
+    UI_ID pending_drop_id;
+    b8 drop_is_page;
+    UI_ID drop_box_id;     // then, the topmost box it was dropped on
+    Vector2 drop_position;
     UI_ID dropped_source_id;
     u32 dropped_type;
     u64 dropped_id;
+    // Files from other programs: UI_INPUT.files
+    UI_ID files_box_id;    // the innermost UI_BOX_FLAG_FILE_TARGET they are on
+    UI_ID files_over_id;   // the same once it was built this frame, until they are dropped: it is highlighted
+    b8 files_taken;        // it was built this frame, also when they were dropped
+    b8 files_on_page;      // over the page's elements, which only the page can find
+    UI_ID files_page_id;   // then, the topmost one
     // Per-context widget state (so multiple contexts / XR panels never collide)
     // Scrolling by dragging with a finger.
     Vector2 touch_origin;   // where the finger landed
@@ -557,9 +573,33 @@ static inline b8 ui_pointer_drags_content(const UI_POINTER* pointer) {
 }
 // Core-owned drag and drop with typed payloads.
 // A finger picks it up by moving, or by holding still. Where it would scroll, moving scrolls instead.
-YAPI b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label);
+YAPI b8 ui_drag_source(UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label);
 YAPI b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id);
 YAPI const UI_DRAG_PAYLOAD* ui_drag_active(void);
+// The page reports what happens to a UI_BOX_FLAG_DRAG_SOURCE box after ui_event_press, in window coordinates.
+typedef enum E_UI_SOURCE_EVENT {
+    UI_SOURCE_MOVED = 0,
+    UI_SOURCE_HELD,      // a finger was held still, so it is picked up
+    UI_SOURCE_RELEASED,  // over: the topmost box there, or UI_ID_NONE
+    UI_SOURCE_CANCELLED
+} E_UI_SOURCE_EVENT;
+YAPI void ui_event_source(E_UI_SOURCE_EVENT event, UI_ID over, Vector2 point);
+
+typedef enum E_UI_FILE_TARGET {
+    UI_FILES_OVER = 0x01,    // files are being dragged over it
+    UI_FILES_DROPPED = 0x02  // they were dropped on it this frame
+} E_UI_FILE_TARGET;
+// Makes a box take files that are dragged from another program, such as a file manager. Call it every frame, after the
+// widget: ui_file_target(ui_last_box(), &files). A box with others in it takes them for all of these; the innermost one
+// gets them. While they are over it, it has a border and a tint in the accent color.
+// Returns E_UI_FILE_TARGET flags. out_files may be 0; when they were dropped it has their paths, valid until
+// ui_end_frame. Nobody knows the names earlier, so check then whether they are of the right kind.
+YAPI u32 ui_file_target(UI_BOX* box, UI_FILES* out_files);
+// True once a widget took the files of this frame's UI_INPUT, dragged or dropped.
+YAPI b8 ui_wants_files(void);
+// For a backend that does its own hit-testing: the topmost box under the files that are being dragged, and whether they are
+// over its UI at all.
+YAPI void ui_event_files(UI_ID over, b8 is_on_ui);
 // Answers what the pointer did with a short vibration, if it is a finger. For custom widgets: long presses that open a
 // context menu or select a word, ui_drag_source, ui_drop_target, docking tabs, ui_slider_steps and ui_number_input do
 // it themselves. At most one per frame, the strongest.

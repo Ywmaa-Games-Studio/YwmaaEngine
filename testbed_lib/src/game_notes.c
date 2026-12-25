@@ -15,6 +15,7 @@ static const char* const START_NOTES[GAME_NOTES_COUNT] = {
 static void notes_init(GAME_NOTES_STATE* state) {
     for (u32 i = 0; i < GAME_NOTES_COUNT; ++i) string_ncopy(state->notes[i], START_NOTES[i], GAME_NOTES_CAPACITY - 1);
     state->position = (Vector2){{{720.0f, 24.0f}}};
+    state->size = (Vector2){{{540.0f, 0.0f}}};
     state->title_size = 34;
     state->opacity = 1.0f;
     state->pixel_font = ui_system_font_add(&(UI_FONT_CONFIG){.name = "fonts/UbuntuMono21px.fnt", .kind = UI_FONT_KIND_BITMAP, .web_family = "monospace"});
@@ -25,13 +26,15 @@ void game_notes_build(GAME_NOTES_STATE* state) {
     if (!state->open) return;
     if (!state->initialized) notes_init(state);
 
-    Vector2 size = {{{540.0f, 0.0f}}};
-    if (!ui_window_begin("Notes", &state->position, &size, &state->open)) return;
+    UI_WINDOW_CONFIG config = {.position = &state->position, .size = &state->size, .open = &state->open, .is_resizable = true, .min_size = {{{280.0f, 200.0f}}}};
+    if (!ui_window_begin_ex("Notes", &config)) return;
 
     const char* tabs[GAME_NOTES_COUNT] = {"English", "العربية", "中文"};
     ui_tabs("notes_tabs", &state->tab, tabs, GAME_NOTES_COUNT);
     ui_push_id_u64((u64)state->tab);  // every note keeps its own scroll position
-    ui_text_area("note", state->notes[state->tab], GAME_NOTES_CAPACITY, 210.0f);
+    // In a window with its own height it takes the space that is left.
+    ui_text_area("note", state->notes[state->tab], GAME_NOTES_CAPACITY, state->size.y > 0.0f ? 0.0f : 210.0f);
+    if (state->size.y > 0.0f) ui_last_box()->size[UI_AXIS_Y].min = 120.0f;
     ui_accessible_name("Note");
     ui_pop_id();
 

@@ -62,6 +62,7 @@ static void resize_handles_build(UI_CONTEXT* context, const UI_WINDOW_CONFIG* co
     UI_BOX* cells = ui_box_begin("##resize", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH);
     if (!cells) return;
     cells->layout.axis = UI_AXIS_Y;
+    cells->layout.direction = UI_DIRECTION_LTR;  // x is left and right, also in an Arabic window
     cells->size[UI_AXIS_X] = cells->size[UI_AXIS_Y] = UI_GROW(1);
     for (i32 y = -1; y <= 1; ++y) {
         UI_BOX* row = ui_box_begin(0, UI_BOX_FLAG_PASS_THROUGH);

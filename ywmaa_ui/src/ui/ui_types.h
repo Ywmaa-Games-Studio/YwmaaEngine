@@ -96,7 +96,9 @@ typedef enum E_UI_BOX_FLAGS {  // behaviour and drawing
     UI_BOX_FLAG_TOPMOST = 0x10000,     // a floating child of the root above windows and popups. Unlike OVERLAY, it gets the pointer; with it, only its place
     UI_BOX_FLAG_PASS_THROUGH = 0x20000, // the pointer goes through it, but not through its children
     UI_BOX_FLAG_TABS = 0x40000,        // a row of tabs: gets UI_KEY_PAGE_UP and PAGE_DOWN when a gamepad changes the tab
-    UI_BOX_FLAG_ZOOM = 0x80000         // zooms what it shows, see ui_box_zoom. In HTML panels only these get touchpad pinches and Ctrl+wheel
+    UI_BOX_FLAG_ZOOM = 0x80000,        // zooms what it shows, see ui_box_zoom. In HTML panels only these get touchpad pinches and Ctrl+wheel
+    UI_BOX_FLAG_FILE_TARGET = 0x100000, // takes files; set by ui_file_target
+    UI_BOX_FLAG_DRAG_SOURCE = 0x200000  // in HTML panels: the page reports drags that start on it; set by ui_drag_source
 } E_UI_BOX_FLAGS;
 
 typedef enum E_UI_AXIS {
@@ -364,6 +366,7 @@ typedef struct UI_INPUT {
     UI_POINTER pointers[UI_MAX_POINTERS];
     u32 pointer_count;
     f32 delta_time;  // seconds, for hover/press animations
+    UI_FILES files;  // dragged from another program over this UI, or dropped on it, position in UI units
 } UI_INPUT;
 
 // What happened to a box this frame, from hit-testing last frame's layout.

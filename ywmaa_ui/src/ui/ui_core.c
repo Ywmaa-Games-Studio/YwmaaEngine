@@ -680,6 +680,31 @@ static u32 box_at_point(const UI_CONTEXT* context, Vector2 point) {
     return UI_INDEX_NONE;
 }
 
+// The innermost box that takes files at a point, or UI_ID_NONE. One that shows nothing itself counts, too.
+static UI_ID file_target_find(const UI_CONTEXT* context, Vector2 point) {
+    u32 index = UI_INDEX_NONE;
+    if (context->files_on_page) {
+        index = map_find(&context->map, context->files_page_id);
+        if (!index) return UI_ID_NONE;
+    } else {
+        const UI_ID modal_id = active_modal_id(context);
+        for (u32 i = context->draw_order_count; i > 0 && index == UI_INDEX_NONE; --i) {
+            const UI_DRAW_ITEM* item = &context->draw_order[i - 1];
+            const UI_BOX* box = &context->boxes[item->box];
+            if (item->box == context->root || box->id == UI_ID_NONE || (box->flags & UI_BOX_FLAG_OVERLAY)) continue;
+            if (!rect_contains(box->rect, point) || !rect_contains(item->clip, point)) continue;
+            if (modal_id != UI_ID_NONE && !is_in_subtree(context, item->box, modal_id)) continue;
+            if (box_is_opaque(box) || (box->flags & UI_BOX_FLAG_FILE_TARGET)) index = item->box;
+        }
+    }
+    for (u32 b = index; b != UI_INDEX_NONE; b = context->boxes[b].parent) {
+        const UI_BOX* box = &context->boxes[b];
+        if ((box->flags & UI_BOX_FLAG_FILE_TARGET) && !(box->flags & UI_BOX_FLAG_DISABLED)) return box->id;
+        if (box->flags & (UI_BOX_FLAG_POPUP | UI_BOX_FLAG_MODAL)) break;  // not what is behind it
+    }
+    return UI_ID_NONE;
+}
+
 b8 ui_contains_point(Vector2 point) {
     UI_CONTEXT* context = g_ui_context;
     return context && box_at_point(context, point) != UI_INDEX_NONE;
@@ -1060,15 +1085,16 @@ static void interaction_update(UI_CONTEXT* context) {
             ui_focus_set(UI_ID_NONE);
         }
     } else if (!down && context->pointer_was_down) {
-        if (context->dragging) {
+        if (context->dragging && !context->drag_is_page) {
             context->drop_occurred = true;
+            context->drop_is_page = false;
             context->dropped_type = context->drag_payload.type;
             context->dropped_id = context->drag_payload.id;
             context->dropped_source_id = context->drag_source_id;
             context->dragging = false;
             context->drag_source_id = UI_ID_NONE;
         }
-        context->drag_candidate_id = UI_ID_NONE;
+        if (!context->drag_is_page) context->drag_candidate_id = UI_ID_NONE;
         if (context->active_id != UI_ID_NONE && context->active_id == context->hot_id && !context->touch_scrolling && context->scrollbar_drag_id == UI_ID_NONE) {
             context->clicked_id = context->active_id;
             if (context->clicked_id == context->last_click_id && context->time - context->last_click_time <= UI_DOUBLE_CLICK_TIME &&
@@ -1416,10 +1442,34 @@ void ui_event_press(UI_ID id, Vector2 point, b8 is_touch) {
     const UI_BOX* box = ui_box_from_id(id);
     if (!box) return;
     ui_window_raise_id(id);
+    if (box->flags & (UI_BOX_FLAG_DRAGGABLE | UI_BOX_FLAG_DRAG_SOURCE)) context->press_is_touch = is_touch;
+    if (box->flags & UI_BOX_FLAG_DRAG_SOURCE) {
+        context->pending_source_id = id;
+        context->pending_source_point = context->pending_source_position = point;
+        context->pending_source_moved = context->pending_source_held = false;
+    }
     if (!(box->flags & UI_BOX_FLAG_DRAGGABLE)) return;
     context->pending_press_id = id;
     context->pending_press_point = point;
-    context->press_is_touch = is_touch;
+}
+
+void ui_event_source(E_UI_SOURCE_EVENT event, UI_ID over, Vector2 point) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    if (event == UI_SOURCE_MOVED) {
+        context->pending_source_moved = true;
+        context->pending_source_position = point;
+    } else if (event == UI_SOURCE_HELD) {
+        context->pending_source_held = true;
+    } else if (context->pending_source_id != UI_ID_NONE) {
+        context->pending_source_id = UI_ID_NONE;  // pressed and let go within one frame: a click
+    } else if (event == UI_SOURCE_RELEASED) {
+        context->pending_source_released = true;
+        context->pending_drop_id = over;
+        context->pending_release_point = point;
+    } else {
+        context->pending_source_cancelled = true;
+    }
 }
 
 void ui_event_release(UI_ID id, b8 is_cancelled) {
@@ -1528,21 +1578,58 @@ b8 ui_box_zoom(const UI_BOX* box, UI_ZOOM* out_zoom) {
     return zoom.factor != 1.0f || zoom.pan.x != 0.0f || zoom.pan.y != 0.0f;
 }
 
-b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label) {
+// The drags that start in an HTML panel. What ended comes first: a new one may have begun since.
+static void page_drag_update(UI_CONTEXT* context) {
+    if (context->drag_is_page) {
+        if (context->pending_source_released || context->pending_source_cancelled) {
+            if (context->dragging && !context->pending_source_cancelled) {
+                context->drop_occurred = true;
+                context->drop_is_page = true;
+                context->drop_box_id = context->pending_drop_id;
+                context->drop_position = context->pending_release_point;
+                context->dropped_type = context->drag_payload.type;
+                context->dropped_id = context->drag_payload.id;
+                context->dropped_source_id = context->drag_source_id;
+            }
+            context->dragging = false;
+            context->drag_source_id = context->drag_candidate_id = UI_ID_NONE;
+            context->drag_is_page = false;
+        } else if (context->pending_source_moved) {
+            context->drag_position = context->pending_source_position;
+        }
+    }
+    if (context->pending_source_id != UI_ID_NONE) {
+        context->dragging = false;
+        context->drag_is_page = true;
+        context->drag_candidate_id = context->pending_source_id;
+        context->drag_start_pos = context->pending_source_point;
+        context->drag_position = context->pending_source_position;
+    }
+    context->drag_held = context->drag_is_page && context->pending_source_held;
+    context->pending_source_id = UI_ID_NONE;
+    context->pending_source_moved = context->pending_source_held = false;
+    context->pending_source_released = context->pending_source_cancelled = false;
+}
+
+b8 ui_drag_source(UI_BOX* box, u32 payload_type, u64 item_id, const char* preview_label) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || !box || box->id == UI_ID_NONE) return false;
     UI_SIGNAL sig = ui_box_signal(box);
+    if (ui_in_html_scope()) box->flags |= UI_BOX_FLAG_DRAG_SOURCE;
     if (sig.press_started) {
+        context->drag_is_page = false;
         context->drag_candidate_id = box->id;
         context->drag_start_pos = context->pointer.position;
     }
-    if (!context->dragging && context->drag_candidate_id == box->id && sig.pressed) {
-        const f32 dx = yabs(context->pointer.position.x - context->drag_start_pos.x);
-        const f32 dy = yabs(context->pointer.position.y - context->drag_start_pos.y);
-        const b8 is_touch = ui_pointer_drags_content(&context->pointer);
+    if (!context->dragging && context->drag_candidate_id == box->id && (sig.pressed || context->drag_is_page)) {
+        const Vector2 position = context->drag_is_page ? context->drag_position : context->pointer.position;
+        const f32 dx = yabs(position.x - context->drag_start_pos.x);
+        const f32 dy = yabs(position.y - context->drag_start_pos.y);
+        // The page only reports the moves of a finger that doesn't scroll.
+        const b8 is_touch = !context->drag_is_page && ui_pointer_drags_content(&context->pointer);
         b8 is_picked_up = dx + dy >= (is_touch ? scroll_start_distance(context) : UI_DRAG_START);
         if (is_touch && context->touch_scroll_ids[dx > dy ? UI_AXIS_X : UI_AXIS_Y] != UI_ID_NONE) is_picked_up = false;
-        if (is_picked_up || sig.long_pressed) {
+        if (is_picked_up || sig.long_pressed || context->drag_held) {
             ui_haptic(UI_HAPTIC_LONG_PRESS);
             context->touch_scroll_ids[UI_AXIS_X] = context->touch_scroll_ids[UI_AXIS_Y] = UI_ID_NONE;
             context->dragging = true;
@@ -1567,7 +1654,11 @@ b8 ui_drag_source(const UI_BOX* box, u32 payload_type, u64 item_id, const char* 
 b8 ui_drop_target(const UI_BOX* box, u32 accepted_type, u64* out_dropped_id) {
     UI_CONTEXT* context = g_ui_context;
     if (!context || !box) return false;
-    if (context->drop_occurred && context->dropped_type == accepted_type && rect_contains(box->rect, context->pointer.position)) {
+    if (!context->drop_occurred || context->dropped_type != accepted_type) return false;
+    b8 is_here = context->drop_is_page && context->drop_box_id != UI_ID_NONE;
+    if (is_here) is_here = ui_box_is_inside(context->drop_box_id, box->id);
+    else is_here = rect_contains(box->rect, context->drop_is_page ? context->drop_position : context->pointer.position);
+    if (is_here) {
         if (out_dropped_id) *out_dropped_id = context->dropped_id;
         context->drop_occurred = false;
         if (box->id != context->dropped_source_id) ui_haptic(UI_HAPTIC_PRESS);  // not when it is back where it was
@@ -1580,6 +1671,33 @@ const UI_DRAG_PAYLOAD* ui_drag_active(void) {
     UI_CONTEXT* context = g_ui_context;
     return context && context->dragging ? &context->drag_payload : 0;
 }
+
+//START Files from other programs
+void ui_event_files(UI_ID over, b8 is_on_ui) {
+    UI_CONTEXT* context = g_ui_context;
+    if (!context) return;
+    context->files_page_id = over;
+    context->files_on_page = is_on_ui;
+}
+
+u32 ui_file_target(UI_BOX* box, UI_FILES* out_files) {
+    UI_CONTEXT* context = g_ui_context;
+    if (out_files) *out_files = (UI_FILES){0};
+    if (!context || !box || box->id == UI_ID_NONE) return 0;
+    box->flags |= UI_BOX_FLAG_FILE_TARGET;
+    if (box->id != context->files_box_id) return 0;
+    context->files_taken = true;
+    if (out_files) *out_files = context->input.files;
+    if (context->input.files.is_dropped) return UI_FILES_DROPPED;
+    context->files_over_id = box->id;
+    return UI_FILES_OVER;
+}
+
+b8 ui_wants_files(void) {
+    const UI_CONTEXT* context = g_ui_context;
+    return context && context->files_taken;
+}
+//END Files from other programs
 
 //START Keyboard
 static UI_KEY_QUEUE* key_queue_pending(UI_CONTEXT* context) {
@@ -2469,6 +2587,11 @@ void ui_begin_frame(f32 width, f32 height) {
     context->pending_context_menu_id = UI_ID_NONE;
     // Before any box is rebuilt: hit-test what was drawn last frame.
     interaction_update(context);
+    page_drag_update(context);
+    const UI_FILES* files = &context->input.files;
+    context->files_box_id = files->is_over || files->is_dropped ? file_target_find(context, files->position) : UI_ID_NONE;
+    context->files_over_id = UI_ID_NONE;
+    context->files_taken = false;
     context->external_extra_click_count = context->pending_extra_click_count;
     for (u32 i = 0; i < context->pending_extra_click_count; ++i) context->external_extra_clicks[i] = context->pending_extra_clicks[i];
     context->pending_extra_click_count = 0;

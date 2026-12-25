@@ -508,6 +508,9 @@ static void plugin_frame_begin(UI_PLUGIN* self, const UI_FRAME_INPUT* frame) {
         input.pointers[i].position.y /= state->scale;
         input.pointer_count++;
     }
+    input.files = frame->files;
+    input.files.position.x /= state->scale;
+    input.files.position.y /= state->scale;
     ui_input_set(&input);
     if (!state->html_enabled) {
         ui_event_composition(frame->composition, frame->composition_length, frame->composition_cursor);
@@ -600,8 +603,10 @@ static u32 plugin_wants(UI_PLUGIN* self) {
     if (ui_wants_keyboard()) wants |= UI_WANT_KEYBOARD;
     else if (ui_has_focusable()) wants |= UI_WANT_TAB;
     if (ui_has_focusable()) wants |= UI_WANT_NAV;
+    if (ui_wants_files()) wants |= UI_WANT_FILES;
 #ifdef YPLATFORM_WEB
     if (current->html_enabled && ui_dom_has_focusable()) wants |= UI_WANT_NAV;
+    if (current->html_enabled && ui_dom_wants_pointer()) wants |= UI_WANT_PAGE;
 #endif
     instance_enter(before);
     return wants;

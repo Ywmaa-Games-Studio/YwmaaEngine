@@ -13,7 +13,7 @@
 #include "math/math_types.h"
 
 // Raised whenever a struct in this file changes, or what its values mean. The host refuses plugins built for another version.
-#define UI_PLUGIN_API_VERSION 12
+#define UI_PLUGIN_API_VERSION 13
 
 //START Input
 #define UI_MAX_POINTERS 16
@@ -101,7 +101,16 @@ typedef struct UI_FRAME_EVENT {
     u32 text_length;   // bytes
 } UI_FRAME_EVENT;
 
-// The host gives each plugin its own copy: only the pointers and events meant for it.
+// Files dragged from another program onto the window, for the UI that is there.
+typedef struct UI_FILES {
+    b8 is_over;     // they are being dragged over this UI. What they are is only known once they are dropped
+    b8 is_dropped;  // they were dropped on this UI since the last frame
+    Vector2 position;  // framebuffer pixels
+    const char* const* paths;  // of the dropped files and folders, UTF-8. Valid until frame_end
+    u32 count;
+} UI_FILES;
+
+// The host gives each plugin its own copy: only the pointers, events and files meant for it.
 typedef struct UI_FRAME_INPUT {
     const UI_POINTER* pointers;
     u32 pointer_count;
@@ -120,6 +129,7 @@ typedef struct UI_FRAME_INPUT {
     u32 composition_length, composition_cursor;  // bytes
     // The stick that scrolls around the focus, -1..1, right and up positive. Only for the UI that a gamepad navigates.
     Vector2 nav_scroll;
+    UI_FILES files;     // only for a UI on the screen, never for a panel in the world
     f32 delta_time;     // seconds
     // The same for all UIs of one frame, and never 0 from the host. Several instances of a plugin that share
     // something, such as a glyph atlas, may only throw it away when this changes.
@@ -401,7 +411,9 @@ typedef enum E_UI_WANT {
     UI_WANT_POINTER = 0x01,   // the pointer is over this UI, or dragging from it: the game should ignore it
     UI_WANT_KEYBOARD = 0x02,  // something here has keyboard focus: typing belongs to it
     UI_WANT_TAB = 0x04,       // nothing has focus, but Tab can give it to something here
-    UI_WANT_NAV = 0x08        // there is something a gamepad can move to, focused or not
+    UI_WANT_NAV = 0x08,       // there is something a gamepad can move to, focused or not
+    UI_WANT_FILES = 0x10,     // a widget here takes the files of UI_FRAME_INPUT.files. Known once the frame was built
+    UI_WANT_PAGE = 0x20       // the pointer is over an HTML element of this UI, which covers all that the engine draws
 } E_UI_WANT;
 
 // Filled by the plugin's entry point: <name>_create(UI_PLUGIN*). Functions marked optional may be 0.

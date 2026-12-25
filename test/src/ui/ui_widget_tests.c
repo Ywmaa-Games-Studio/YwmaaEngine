@@ -223,6 +223,30 @@ static u8 ui_window_order(void) {
     return true;
 }
 
+static u8 ui_window_resize_rtl(void) {
+    windows_begin(UI_BACKEND_RENDERED, true);
+    ui_direction_set(UI_DIRECTION_RTL);
+    frame(build_windows);
+    frame(build_windows);
+    // Every edge is still where it is seen: the right one keeps the left one in place.
+    press(build_windows, 401.0f, 250.0f);
+    expect_should_be(UI_CURSOR_RESIZE_HORIZONTAL, ui_cursor_get());
+    press(build_windows, 441.0f, 250.0f);
+    release(build_windows);
+    expect_float_to_be(240.0f, g_sizes[1].x);
+    expect_float_to_be(200.0f, g_positions[1].x);
+    press(build_windows, 200.0f, 299.0f);
+    expect_should_be(UI_CURSOR_RESIZE_NESW, ui_cursor_get());
+    press(build_windows, 170.0f, 319.0f);
+    release(build_windows);
+    expect_float_to_be(170.0f, g_positions[1].x);
+    expect_float_to_be(270.0f, g_sizes[1].x);
+    expect_float_to_be(170.0f, g_sizes[1].y);
+    ui_direction_set(UI_DIRECTION_LTR);
+    widgets_end();
+    return true;
+}
+
 static u8 ui_window_resize(void) {
     windows_begin(UI_BACKEND_RENDERED, true);
     // The right edge.
@@ -1714,6 +1738,7 @@ void ui_widget_register_tests() {
     test_manager_register_test(ui_busy_controls_redraw, "UI widgets: something busy asks for frames");
     test_manager_register_test(ui_window_order, "UI windows: the pressed one is in front");
     test_manager_register_test(ui_window_resize, "UI windows: resizing by edges and corners");
+    test_manager_register_test(ui_window_resize_rtl, "UI window: resizing in right-to-left");
     test_manager_register_test(ui_html_windows, "UI windows: order and resizing on HTML");
     test_manager_register_test(ui_window_stays_on_screen, "UI windows: stay on a small screen, and go back");
     test_manager_register_test(ui_controls_for_fingers, "UI controls: least height, tabs on several lines");

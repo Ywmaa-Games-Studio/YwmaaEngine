@@ -329,7 +329,7 @@ static const char* const role_names[] = {"box", "text", "button", "checkbox", "s
 static const char* const aria_names[] = {"none", "hidden", "tab list", "tab", "combo box", "list box", "option", "menu bar", "menu", "menu item", "tree", "tree group",
                                          "tree item", "table", "row group", "table row", "column header", "cell", "radio", "switch", "progress", "dialog", "separator", "status", "alert"};
 static const char* const flag_names[] = {"clickable", "focusable", "scrolls x", "scrolls y", "clips", "floating", "disabled", "draggable", "modal", "popup", "overlay",
-                                         "context menu", "several lines", "read only", "selectable", "window", "topmost", "pass through", "tabs", "zoom"};
+                                         "context menu", "several lines", "read only", "selectable", "window", "topmost", "pass through", "tabs", "zoom", "takes files", "drag source"};
 static const char* const align_names[] = {"start", "center", "end"};
 static const char* const direction_names[] = {"from parent", "left to right", "right to left"};
 static const char* const anchor_names[] = {"parent", "below parent", "window", "beside parent"};

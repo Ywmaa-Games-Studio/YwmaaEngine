@@ -10,6 +10,7 @@
 #include "platform/file_drop_tests.h"
 #include "platform/pen_tests.h"
 #include "platform/text_input_tests.h"
+#include "platform/window_tests.h"
 #include "platform/x11_pointer_tests.h"
 #include "platform/xr_hand_tests.h"
 #include "ui/ui_access_tests.h"
@@ -65,6 +66,7 @@ int main() {
     pen_register_tests();
     xr_hand_register_tests();
     x11_pointer_register_tests();
+    window_register_tests();
 #ifdef YUI_YWMAA
     ui_layout_register_tests();
     ui_browser_page_register_tests();

@@ -28,6 +28,7 @@
 #include "game_pictures.h"
 #include "game_xr_controls.h"
 #include "game_ui.h"
+#include "game_windows.h"
 #include <systems/ui_host_system.h>
 #ifdef YUI_YWMAA
 #include <ywmaa_ui_plugin_main.h>
@@ -153,6 +154,7 @@ b8 application_boot(struct APPLICATION* application_instance) {
     game_actions_setup(application_instance);
     // Console commands
     game_setup_commands(application_instance);
+    game_windows_setup(application_instance);
 
     return true;
 }
@@ -471,6 +473,7 @@ void application_lib_on_unload(struct APPLICATION* application_instance) {
     application_unregister_events(application_instance);
     debug_console_on_lib_unload(&((TESTBED_GAME_STATE*)application_instance->state)->debug_console);
     game_remove_commands(application_instance);
+    game_windows_remove(application_instance);
     game_remove_keymaps(application_instance);
 }
 
@@ -481,6 +484,7 @@ void application_lib_on_load(struct APPLICATION* application_instance) {
     }
     if (application_instance->stage >= APPLICATION_STAGE_BOOT_COMPLETE) {
         game_setup_commands(application_instance);
+        game_windows_setup(application_instance);
         game_setup_keymaps(application_instance);
         game_actions_setup(application_instance);
     }

@@ -13,6 +13,7 @@
 **/
 
 #include "../platform.h"
+#include "../platform_window.h"
 
 // Web platform layer
 #if defined(YPLATFORM_WEB)
@@ -658,11 +659,13 @@ bool key_callback(int eventType, const EmscriptenKeyboardEvent *e, void *userDat
 // The page lost focus (another window or tab): key releases won't reach it.
 static bool blur_callback(int eventType, const EmscriptenFocusEvent *e, void *userData) {
     control_held = false;
+    platform_window_focus_changed(0, false);
     input_process_focus_lost();
     return false;
 }
 
 static bool focus_callback(int eventType, const EmscriptenFocusEvent *e, void *userData) {
+    platform_window_focus_changed(0, true);
     input_process_focus_gained();
     return false;
 }
@@ -673,10 +676,7 @@ bool resize_callback(int eventType, const EmscriptenUiEvent *e, void *userData) 
     //e->windowInnerWidth, e->windowInnerHeight, e->scrollTop, e->scrollLeft);
 
     canvas_fit(state_ptr->width, state_ptr->height);
-    EVENT_CONTEXT context;
-    context.data.u16[0] = (u16)state_ptr->width;
-    context.data.u16[1] = (u16)state_ptr->height;
-    event_fire(EVENT_CODE_RESIZED, 0, context);
+    platform_window_resized(0, (u32)state_ptr->width, (u32)state_ptr->height, platform_display_scale_get());
 
   return 0;
 }
@@ -694,6 +694,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
 #pragma clang diagnostic pop
     // in web it is started already
     state_ptr = state;
+    platform_windows_start(0);
     web_clipboard_init();
     web_drop_init();
     // Get the canvas element
@@ -727,15 +728,12 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     web_pen_init();
 
     // Fire initial resize event
-    EVENT_CONTEXT context;
-    context.data.u16[0] = state_ptr->width;
-    context.data.u16[1] = state_ptr->height;
-    event_fire(EVENT_CODE_RESIZED, 0, context);
+    platform_window_resized(0, (u32)state_ptr->width, (u32)state_ptr->height, platform_display_scale_get());
     return true;
 }
 
 void platform_system_shutdown(void* platform_state){
-
+    platform_windows_stop();
 }
 
 b8 platform_pump_messages(void){

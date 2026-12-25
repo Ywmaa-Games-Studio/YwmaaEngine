@@ -209,6 +209,7 @@ typedef xcb_intern_atom_cookie_t (* PFN_xcb_intern_atom) (xcb_connection_t*, uin
 typedef xcb_intern_atom_reply_t* (* PFN_xcb_intern_atom_reply) (xcb_connection_t*, xcb_intern_atom_cookie_t, xcb_generic_error_t**);
 typedef xcb_void_cookie_t (* PFN_xcb_map_window) (xcb_connection_t*, xcb_window_t);
 typedef xcb_void_cookie_t (* PFN_xcb_destroy_window) (xcb_connection_t*, xcb_window_t);
+typedef xcb_void_cookie_t (* PFN_xcb_configure_window) (xcb_connection_t*, xcb_window_t, uint16_t, const void*);
 typedef int (* PFN_xcb_flush) (xcb_connection_t*);
 
 // Keyboard: report held keys once, not as release/press pairs.
@@ -367,6 +368,7 @@ extern PFN_xcb_intern_atom_reply loader_xcb_intern_atom_reply;
 extern PFN_xcb_map_window loader_xcb_map_window;
 extern PFN_xcb_flush loader_xcb_flush;
 extern PFN_xcb_destroy_window loader_xcb_destroy_window;
+extern PFN_xcb_configure_window loader_xcb_configure_window;
 
 extern PFN_XkbSetDetectableAutoRepeat_live loader_XkbSetDetectableAutoRepeat;
 extern PFN_xcb_set_selection_owner loader_xcb_set_selection_owner;

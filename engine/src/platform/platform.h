@@ -37,7 +37,8 @@ typedef enum E_PLATFORM_ERROR_CODE {
     PLATFORM_ERROR_FILE_NOT_FOUND = 2,
     PLATFORM_ERROR_FILE_LOCKED = 3,
     PLATFORM_ERROR_FILE_EXISTS = 4,
-    PLATFORM_ERROR_UNSUPPORTED = 5
+    PLATFORM_ERROR_UNSUPPORTED = 5,
+    PLATFORM_ERROR_LIMIT_REACHED = 6
 } E_PLATFORM_ERROR_CODE;
 
 b8 platform_system_startup(u64* memory_requirement, void* state, void* config);
@@ -68,7 +69,7 @@ YAPI void platform_sleep(u64 ms);
  */
 i32 platform_get_processor_count(void);
 /**
- * @brief Obtains the required memory amount for platform-specific handle data,
+ * @brief Obtains the required memory amount for the main window's platform-specific handle data,
  * and optionally obtains a copy of that data. Call twice, once with memory=0
  * to obtain size, then a second time where memory = allocated block.
  *
@@ -216,9 +217,74 @@ YAPI void platform_text_input_cancel(void);
 YAPI u32 platform_keyboard_inset_get(void);
 //END Text input
 
+//START Windows
+// The main window is there from the start; these open more, where the platform can (Linux so far). Only on the main thread.
+// Until the renderers can draw into them they are empty, and mouse and keyboard input in them goes nowhere.
+
+/** @brief A window. Once it is closed, the functions below return false for it and do nothing. */
+typedef struct PLATFORM_WINDOW {
+    u32 index;
+    u32 generation;  // never 0 for a window
+} PLATFORM_WINDOW;
+
+#define PLATFORM_WINDOW_NONE ((PLATFORM_WINDOW){0, 0})
+
+static inline b8 platform_window_equal(PLATFORM_WINDOW a, PLATFORM_WINDOW b) {
+    return a.index == b.index && a.generation == b.generation;
+}
+
+typedef struct PLATFORM_WINDOW_CONFIG {
+    const char* title;  // UTF-8
+    /** @brief In UI units, so it is as big to the eye on every screen. 0: 640 x 480. */
+    i32 width, height;
+    /** @brief The user can't make it smaller, in UI units. 0: no limit. */
+    i32 min_width, min_height;
+    /** @brief Whether x and y are used. Only a wish, and Wayland ignores it. */
+    b8 has_position;
+    i32 x, y;
+} PLATFORM_WINDOW_CONFIG;
+
+typedef struct PLATFORM_WINDOW_INFO {
+    /** @brief In framebuffer pixels. 0 while minimized, on Windows and macOS. */
+    u32 width, height;
+    /** @brief Framebuffer pixels per UI unit, for the screen it is on. */
+    f32 scale;
+    /** @brief Whether x and y are known: never on Wayland, and so far only on X11. */
+    b8 position_known;
+    /** @brief Top left of what the program draws, in the desktop's pixels. */
+    i32 x, y;
+    b8 has_focus;
+    /** @brief False where the system doesn't tell, as on Wayland. */
+    b8 is_minimized;
+} PLATFORM_WINDOW_INFO;
+
+/** @brief Whether platform_window_open can work: not on the web, on phones, in VR or without a window system. */
+YAPI b8 platform_windows_supported(void);
+YAPI PLATFORM_WINDOW platform_window_main_get(void);
+/**
+ * @brief Opens a window. Its size and scale may still change right after, which EVENT_CODE_WINDOW_RESIZED tells.
+ * @return PLATFORM_ERROR_UNSUPPORTED, PLATFORM_ERROR_LIMIT_REACHED (16 windows, with the main one), or PLATFORM_ERROR_UNKNOWN
+ * if the system refused. out_window is PLATFORM_WINDOW_NONE then.
+ */
+YAPI E_PLATFORM_ERROR_CODE platform_window_open(const PLATFORM_WINDOW_CONFIG* config, PLATFORM_WINDOW* out_window);
+/** @brief Closes it at once and sends EVENT_CODE_WINDOW_CLOSED. Not the main window: send EVENT_CODE_APPLICATION_QUIT. */
+YAPI b8 platform_window_close(PLATFORM_WINDOW window);
+YAPI b8 platform_window_is_open(PLATFORM_WINDOW window);
+/** @brief Asks the system on X11, so rather once per frame than for every widget. */
+YAPI b8 platform_window_info_get(PLATFORM_WINDOW window, PLATFORM_WINDOW_INFO* out_info);
+YAPI b8 platform_window_title_set(PLATFORM_WINDOW window, const char* title);
+/**
+ * @brief In UI units, and not below the minimum. EVENT_CODE_WINDOW_RESIZED follows, unless the system refuses.
+ * @return False also when it can't be resized now, such as while it is maximized on Wayland.
+ */
+YAPI b8 platform_window_size_set(PLATFORM_WINDOW window, i32 width, i32 height);
+/** @brief In what PLATFORM_WINDOW_INFO gives, to put a window back. False on Wayland. */
+YAPI b8 platform_window_position_set(PLATFORM_WINDOW window, i32 x, i32 y);
+//END Windows
+
 //START Display
 /**
- * @brief Framebuffer pixels per UI unit, as the user set it for the screen the window is on: 1 on an
+ * @brief Framebuffer pixels per UI unit, as the user set it for the screen the main window is on: 1 on an
  * ordinary monitor, 2 on a dense one. Cheap. When it changes, EVENT_CODE_RESIZED follows.
  */
 YAPI f32 platform_display_scale_get(void);

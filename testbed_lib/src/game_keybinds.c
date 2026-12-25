@@ -11,6 +11,7 @@
 #include <core/frame_data.h>
 #include <renderer/renderer_frontend.h>
 #include "debug_console.h"
+#include "game_windows.h"
 
 void game_on_escape_callback(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
     PRINT_DEBUG("game_on_escape_callback");
@@ -127,6 +128,10 @@ void game_on_debug_vsync_toggle(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMA
     console_command_execute(cmd);
 }
 
+void game_on_second_window(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
+    game_windows_toggle((APPLICATION*)user_data);
+}
+
 #ifndef YPLATFORM_WEB
 void game_on_renderer_rebuild(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE type, KEYMAP_MODIFIER modifiers, void* user_data) {
     (void)key; (void)type; (void)modifiers; (void)user_data;
@@ -191,6 +196,7 @@ void game_setup_keymaps(APPLICATION* game_instance) {
     keymap_binding_add(&testbed_keymap, KEY_P, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_cam_position);
     keymap_binding_add(&testbed_keymap, KEY_V, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_vsync_toggle);
     keymap_binding_add(&testbed_keymap, KEY_M, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_print_memory_metrics);
+    keymap_binding_add(&testbed_keymap, KEY_N, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_second_window);
 #ifndef YPLATFORM_WEB
     keymap_binding_add(&testbed_keymap, KEY_R, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_renderer_rebuild);
     keymap_binding_add(&testbed_keymap, KEY_B, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_renderer_backend_swap);

@@ -1,4 +1,5 @@
 #include "platform/platform.h"
+#include "platform/platform_window.h"
 
 #if defined(YPLATFORM_APPLE)
 
@@ -385,6 +386,7 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 }
 
 - (BOOL)windowShouldClose:(id)sender {
+    if (!platform_window_close_requested(0)) return NO;
     state_ptr->quit_flagged = true;
 
     EVENT_CONTEXT data = {0};
@@ -394,15 +396,12 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 }
 
 - (void)windowDidResize:(NSNotification *)notification {
-    EVENT_CONTEXT context;
     CGSize viewSize = state_ptr->view.bounds.size;
     NSSize newDrawableSize = [state_ptr->view convertSizeToBacking:viewSize];
     state_ptr->handle.layer.drawableSize = newDrawableSize;
     state_ptr->handle.layer.contentsScale = state_ptr->view.window.backingScaleFactor;
 
-    context.data.u16[0] = (u16)newDrawableSize.width;
-    context.data.u16[1] = (u16)newDrawableSize.height;
-    event_fire(EVENT_CODE_RESIZED, 0, context);
+    platform_window_resized(0, (u32)newDrawableSize.width, (u32)newDrawableSize.height, platform_display_scale_get());
 }
 
 // Moved to a screen with another density.
@@ -411,35 +410,31 @@ static const NSRange kEmptyRange = { NSNotFound, 0 };
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
+    platform_window_focus_changed(0, true);
     input_process_focus_gained();
 }
 
 - (void)windowDidResignKey:(NSNotification *)notification {
     // Modifiers held now are reported again on the next flags change.
     state_ptr->modifier_key_states = 0;
+    platform_window_focus_changed(0, false);
     input_process_focus_lost();
 }
 
 - (void)windowDidMiniaturize:(NSNotification *)notification {
     // Send a size of 0, which tells the application it was minimized.
-    EVENT_CONTEXT context;
-    context.data.u16[0] = 0;
-    context.data.u16[1] = 0;
-    event_fire(EVENT_CODE_RESIZED, 0, context);
+    platform_window_resized(0, 0, 0, platform_display_scale_get());
 
     [state_ptr->window miniaturize:nil];
 }
 
 - (void)windowDidDeminiaturize:(NSNotification *)notification {
-    EVENT_CONTEXT context;
     CGSize viewSize = state_ptr->view.bounds.size;
     NSSize newDrawableSize = [state_ptr->view convertSizeToBacking:viewSize];
     state_ptr->handle.layer.drawableSize = newDrawableSize;
     state_ptr->handle.layer.contentsScale = state_ptr->view.window.backingScaleFactor;
 
-    context.data.u16[0] = (u16)newDrawableSize.width;
-    context.data.u16[1] = (u16)newDrawableSize.height;
-    event_fire(EVENT_CODE_RESIZED, 0, context);
+    platform_window_resized(0, (u32)newDrawableSize.width, (u32)newDrawableSize.height, platform_display_scale_get());
 
     [state_ptr->window deminiaturize:nil];
 }
@@ -465,6 +460,7 @@ b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
         return true;
     }
 
+    platform_windows_start(0);
     state_ptr = state;
 
     @autoreleasepool {
@@ -550,10 +546,8 @@ b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
 
     // Fire off a resize event to make sure the framebuffer is the right size.
     // Again, this should be the actual backing framebuffer size (taking into account pixel density).
-    EVENT_CONTEXT context;
-    context.data.u16[0] = (u16)state_ptr->handle.layer.drawableSize.width;
-    context.data.u16[1] = (u16)state_ptr->handle.layer.drawableSize.height;
-    event_fire(EVENT_CODE_RESIZED, 0, context);
+    const NSSize drawable_size = state_ptr->handle.layer.drawableSize;
+    platform_window_resized(0, (u32)drawable_size.width, (u32)drawable_size.height, platform_display_scale_get());
 
     return true;
 
@@ -561,6 +555,7 @@ b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
 }
 
 void platform_system_shutdown(void* platform_state) {
+    platform_windows_stop();
     if (state_ptr) {
     @autoreleasepool {
 

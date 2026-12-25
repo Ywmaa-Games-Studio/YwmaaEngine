@@ -1076,7 +1076,7 @@ static b8 engine_on_event(u16 code, void* sender, void* listener_instance, EVENT
 }
 
 static b8 engine_on_resized(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT context) {
-    if (code == EVENT_CODE_RESIZED) {
+    if (code == EVENT_CODE_RESIZED && engine_state) {
         u16 width = context.data.u16[0];
         u16 height = context.data.u16[1];
 

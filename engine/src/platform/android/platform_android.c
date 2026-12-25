@@ -6,6 +6,7 @@
 **/
 
 #include "../platform.h"
+#include "../platform_window.h"
 #include "platform_android.h"
 
 #if defined(YPLATFORM_ANDROID)
@@ -350,6 +351,7 @@ b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
         return false;
     }
 
+    platform_windows_start(0);
     state_ptr = (PLATFORM_STATE*)state;
     yzero_memory(state_ptr, sizeof(PLATFORM_STATE));
     state_ptr->app = android_app_ptr;
@@ -380,6 +382,7 @@ b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
 }
 
 void platform_system_shutdown(void* platform_state) {
+    platform_windows_stop();
     if (!state_ptr) {
         return;
     }
@@ -528,10 +531,7 @@ static void fire_resize_if_changed(void) {
     state_ptr->width = width;
     state_ptr->height = height;
 
-    EVENT_CONTEXT context;
-    context.data.u16[0] = (u16)width;
-    context.data.u16[1] = (u16)height;
-    event_fire(EVENT_CODE_RESIZED, 0, context);
+    platform_window_resized(0, (u32)width, (u32)height, platform_display_scale_get());
 }
 
 static void handle_app_cmd(struct android_app* app, int32_t cmd) {
@@ -570,9 +570,11 @@ static void handle_app_cmd(struct android_app* app, int32_t cmd) {
         case APP_CMD_LOST_FOCUS:
             state_ptr->mouse_button_state = 0;
             platform_android_gamepads_release();  // what happens to them now isn't sent here
+            platform_window_focus_changed(0, false);
             input_process_focus_lost();
             break;
         case APP_CMD_GAINED_FOCUS:
+            platform_window_focus_changed(0, true);
             input_process_focus_gained();
             break;
         case APP_CMD_LOW_MEMORY:

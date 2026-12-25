@@ -76,6 +76,7 @@ int x11_initialize(void)
 	loader_xcb_map_window = (PFN_xcb_map_window)dlsym(libxcb_module, "xcb_map_window");	
 	loader_xcb_flush = (PFN_xcb_flush)dlsym(libxcb_module, "xcb_flush");
 	loader_xcb_destroy_window = (PFN_xcb_destroy_window)dlsym(libxcb_module, "xcb_destroy_window");	
+	loader_xcb_configure_window = (PFN_xcb_configure_window)dlsym(libxcb_module, "xcb_configure_window");
 	loader_xcb_set_selection_owner = (PFN_xcb_set_selection_owner)dlsym(libxcb_module, "xcb_set_selection_owner");
 	loader_xcb_convert_selection = (PFN_xcb_convert_selection)dlsym(libxcb_module, "xcb_convert_selection");
 	loader_xcb_send_event = (PFN_xcb_send_event)dlsym(libxcb_module, "xcb_send_event");
@@ -210,6 +211,7 @@ PFN_xcb_intern_atom_reply loader_xcb_intern_atom_reply;
 PFN_xcb_map_window loader_xcb_map_window;
 PFN_xcb_flush loader_xcb_flush;
 PFN_xcb_destroy_window loader_xcb_destroy_window;
+PFN_xcb_configure_window loader_xcb_configure_window;
 
 PFN_XkbSetDetectableAutoRepeat_live loader_XkbSetDetectableAutoRepeat;
 PFN_xcb_set_selection_owner loader_xcb_set_selection_owner;

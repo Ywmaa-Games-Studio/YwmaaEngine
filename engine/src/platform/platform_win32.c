@@ -1,4 +1,5 @@
 #include "platform/platform.h"
+#include "platform/platform_window.h"
 
 // Windows Platform Layer.
 #if YPLATFORM_WINDOWS
@@ -108,6 +109,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
     if (state == 0) {
         return true;
     }
+    platform_windows_start(0);
     state_ptr = state;
     state_ptr->handle.h_instance = GetModuleHandleA(0);
 
@@ -206,6 +208,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
 
 
 void platform_system_shutdown(void *plat_state) {
+    platform_windows_stop();
     if (state_ptr && state_ptr->handle.hwnd) {
         platform_access_shutdown();
         win32_input_method_stop();
@@ -819,11 +822,7 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             cursor_apply();
             return TRUE;
         case WM_CLOSE:
-            // TODO: Fire an event for the application to quit.
-            {
-                EVENT_CONTEXT data = {0};
-                event_fire(EVENT_CODE_APPLICATION_QUIT, 0, data);
-            }
+            if (platform_window_close_requested(0)) event_fire(EVENT_CODE_APPLICATION_QUIT, 0, (EVENT_CONTEXT){0});
             return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
@@ -843,10 +842,7 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
 
             // Fire the event. The application layer should pick this up, but not handle it
             // as it shouldn be visible to other parts of the application.
-            EVENT_CONTEXT context;
-            context.data.u16[0] = (u16)width;
-            context.data.u16[1] = (u16)height;
-            event_fire(EVENT_CODE_RESIZED, 0, context);
+            platform_window_resized(0, width, height, display_scale);
         } break;
         case WM_CHAR: {
             // UTF-16 code units; a character outside the BMP comes as a surrogate pair.
@@ -926,9 +922,11 @@ LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARA
             if (platform_access_wm_getobject(w_param, l_param, &result)) return (LRESULT)result;
         } break;
         case WM_SETFOCUS:
+            platform_window_focus_changed(0, true);
             input_process_focus_gained();
             return 0;
         case WM_KILLFOCUS:
+            platform_window_focus_changed(0, false);
             input_process_focus_lost();
             return 0;
         case WM_MOUSEMOVE: {

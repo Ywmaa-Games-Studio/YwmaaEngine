@@ -103,7 +103,7 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_MOUSE_WHEEL = 0x07,
 
-    // Resized/resolution changed from the OS.
+    // Resized/resolution changed from the OS. Only the main window; see EVENT_CODE_WINDOW_RESIZED.
     /* Context usage:
      * u16 width = data.data.u16[0];
      * u16 height = data.data.u16[1];
@@ -264,6 +264,29 @@ typedef enum E_SYSTEM_EVENT_CODE {
      * f32 rotation = context.data.f32[3];
      */
     EVENT_CODE_TOUCHPAD_PINCH = 0x2A,
+
+    /**
+     * @brief The user wants to close a window. Return true to keep it open, for example to ask about unsaved changes first.
+     * Otherwise it closes, and with the main window the program ends.
+     * Context usage, for this and the next two:
+     * PLATFORM_WINDOW window = {context.data.u32[0], context.data.u32[1]};
+     */
+    EVENT_CODE_WINDOW_CLOSE_REQUESTED = 0x2B,
+
+    /**
+     * @brief A window was closed, by the user or the program, and its handle is stale: only compare it. Not sent for the main
+     * window, or when the program ends.
+     */
+    EVENT_CODE_WINDOW_CLOSED = 0x2C,
+
+    /**
+     * @brief A window's size or scale changed. The main window also sends EVENT_CODE_RESIZED.
+     * Context usage, after the window:
+     * u16 width = context.data.u16[4]; framebuffer pixels
+     * u16 height = context.data.u16[5];
+     * f32 scale = context.data.f32[3]; framebuffer pixels per UI unit
+     */
+    EVENT_CODE_WINDOW_RESIZED = 0x2D,
 
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

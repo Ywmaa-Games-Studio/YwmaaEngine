@@ -78,7 +78,7 @@ None of these exist yet unless noted. For each one, plan first: what the first v
 
 ### Windows and system
 
-- Several windows **(G)**: planned [below](#several-windows)
+- Several windows **(G)**: part 1 of 5 done (more windows on Linux, still empty), the rest planned [below](#several-windows)
 - File dialogs, notifications, tray icon **(G)**
 - iOS, consoles, and shop features such as purchases and achievements
 
@@ -86,33 +86,37 @@ None of these exist yet unless noted. For each one, plan first: what the first v
 
 A program opens more windows of the system: tool windows of an editor on a second screen, or a settings window of an app. It is here because it goes through the platform layer, both renderers, input and the UI.
 
-**Today** there is exactly one of everything: `platform_system_startup` makes the window, `platform.h` has no other function for windows, each renderer has one surface, the engine one size, and events and input don't say which window they are for.
+**Today** the platform layer can open more windows on Linux (part 1), but they are empty: each renderer has one surface, the engine one size, and events and input don't say which window they are for.
 
 **First version:** more windows show only UI, which may contain pictures of the 3D world (`ui_viewport`). One GPU device, one thread, one frame for all windows. Linux first, then Windows, then macOS (needs a Mac). On the web, on phones, in VR and without a window, asking for one fails, and the UI keeps the panel floating inside the main window.
 
 Each part fits about one session and leaves everything working with one window:
 
-1. **The interface and platform layer.** Create, close, title, size, position, and the display scale of each window, by a handle that goes stale when the window closes. The main window is one of them.
-   - **Files:** `platform.h`, `platform_linux.c`; the other platforms say that they can't.
-   - **Done when:** the testbed opens and closes a second, empty window on Wayland and X11, and closing it doesn't end the program.
+1. **The interface and platform layer: done.** `platform_window_open` and the functions after it in `platform.h`, and three events in `event.h`: a window is about to close (a listener can refuse), was closed, or has another size or scale. What all platforms share is in `platform_window.c`; a platform only fills in `PLATFORM_WINDOW_BACKEND`. In the testbed, N opens and closes a second window, and so do `window_open` and `window_close` in its console.
 2. **Renderers.** A surface and swapchain per window, each with its own size, resizing and loss.
+   - **From part 1:** the platform fills the window with one color, as Wayland shows none without a picture (`wayland_window_empty_show`). It has to stop once a renderer draws into the window. `platform_get_handle_info` only knows the main window, so it needs a version that takes a window.
    - **Files:** `renderer_types.inl`, `renderer_frontend.c`, `vulkan_swapchain.c`, `vulkan_backend.c`, `webgpu_backend.c`.
    - **Done when:** both windows show UI on Vulkan and WebGPU, also after resizing, minimizing and swapping the renderer while running, without validation errors, and one window costs as much as before.
 3. **Input and events.** Every event names its window; the mouse, touches, focus, text input, cursor shape, clipboard and dropped files belong to one.
+   - **From part 1:** input in the other windows is dropped. Wayland compares surfaces in the enter handlers, and X11 doesn't ask for those events.
    - **Files:** `event.h`, `input.c`, `platform_linux.c`.
    - **Done when:** typing and clicking reach only the window they are in, a drag that leaves a window still ends, and a key held while the focus changes isn't stuck.
 4. **UI and docking.** A UI for each window, and tabs that move between them.
    - **Files:** `ui_host.{h,c}`, `ui_host_system.c`, `ui_dock.c`.
    - **Done when:** see step 15.7 in [UISystem.md](UISystem.md).
-5. **Windows**, then macOS: part 1 and 3 for `platform_win32.c` and `platform_macos.m`.
+5. **Windows**, then macOS: part 1 and 3 for `platform_win32.c` and `platform_macos.m`. Their main window already has a handle and sends the new events.
 
 **Watch out for:**
 - **Wayland** doesn't tell a program where its windows are and doesn't let it place them, so saved positions and finding the window under a dragged tab need another way (`xdg_toplevel_drag_v1`, where the compositor has it).
-- **Waiting for the screen:** a window that is hidden may never get its next image, which would stop all the others. Screens may also have different refresh rates.
+- **Title bars on Wayland:** the compositor is asked to draw one for every window but the main one. KDE and sway do, GNOME and niri don't, so there a window has no close button until the UI draws one.
+- **Waiting for the screen:** a window that is hidden may never get its next image, which would stop all the others. Wayland tells when a window is hidden only from `xdg_wm_base` 6 on, and the platform layer uses 1. Screens may also have different refresh rates.
 - **Idle rendering:** only windows that changed should be drawn.
 - **Several UIs in one frame:** `draw_data_get` is only valid until another one begins its frame. Panels in the world already live with that.
 
-**To decide first:** whether each window gets its own UI instance (as panels in the world do), or one instance draws into all windows. With one, dragging tabs and popups between windows is simpler; with several, `ui_core` stays as it is.
+**Decided (2026-12-25): each window gets its own UI instance**, run by the one `ui_host`, as panels in the world are.
+- Each window can have its own scale, and unchanged ones aren't drawn again. One instance for all would need a scale and a coordinate space for every box, and to know where the windows are, which Wayland doesn't tell.
+- `ui_core` stays mostly as it is, and other UI plugins can work the same way.
+- The price: dragging a tab to another window needs a handover in `ui_host`, a moved pane loses its scroll position and caret unless they are copied, and each window needs memory of its own.
 
 ### Tools for developers
 

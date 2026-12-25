@@ -48,6 +48,8 @@ typedef struct TESTBED_GAME_STATE {
 
     TOUCH_CONTROLS_STATE touch_controls;
 
+    PLATFORM_WINDOW second_window;  // game_windows.c
+
     // The unique identifier of the currently hovered-over object.
     u32 hovered_object_id;
 

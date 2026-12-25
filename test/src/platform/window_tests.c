@@ -18,6 +18,9 @@ static struct {
     b8 refuses;
     PLATFORM_WINDOW_CONFIG config;
     i32 width, height;
+    u32 frame_requests, frame_cancels;
+    b8 is_silent;  // doesn't tell when a picture was shown
+    u32 last_closed;
 } fake;
 
 static b8 fake_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
@@ -28,6 +31,7 @@ static b8 fake_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
 }
 static void fake_close(u32 index) {
     fake.open_count--;
+    fake.last_closed = index;
 }
 static void fake_title_set(u32 index, const char* title) {}
 static b8 fake_size_set(u32 index, i32 width, i32 height) {
@@ -38,7 +42,19 @@ static b8 fake_size_set(u32 index, i32 width, i32 height) {
 static b8 fake_position_set(u32 index, i32 x, i32 y) {
     return false;
 }
-static const PLATFORM_WINDOW_BACKEND fake_backend = {fake_open, fake_close, fake_title_set, fake_size_set, fake_position_set, 0};
+static void fake_handle_info_get(u32 index, u64* out_size, void* memory) {
+    *out_size = sizeof(u32);
+    if (memory) *(u32*)memory = 100 + index;
+}
+static b8 fake_frame_request(u32 index) {
+    fake.frame_requests++;
+    return !fake.is_silent;
+}
+static void fake_frame_cancel(u32 index) {
+    fake.frame_cancels++;
+}
+static const PLATFORM_WINDOW_BACKEND fake_backend = {fake_open, fake_close, fake_title_set, fake_size_set, fake_position_set, 0,
+                                                     fake_handle_info_get, fake_frame_request, fake_frame_cancel};
 //END A window system that only counts
 
 static struct {
@@ -535,6 +551,147 @@ static u8 test_input_pointers(void) {
 }
 //END Input
 
+//START Drawing
+static u8 test_drawing_waits(void) {
+    windows_begin(&fake_backend);
+    const PLATFORM_WINDOW main_window = platform_window_main_get();
+    platform_window_resized(0, 800, 600, 1.0f);
+    expect_should_be(1, platform_windows_open_count());
+    // Alone, the main window is always drawn, and the system isn't asked.
+    platform_window_present_begin(main_window);
+    platform_window_hidden_set(0, true);
+    expect_should_be(0, fake.frame_requests);
+    expect_to_be_true(platform_window_can_draw(main_window));
+
+    PLATFORM_WINDOW other;
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){.width = 300, .height = 200}, &other);
+    expect_should_be(2, platform_windows_open_count());
+    expect_to_be_false(platform_window_can_draw(main_window));
+    platform_window_hidden_set(0, false);
+    expect_to_be_true(platform_window_can_draw(main_window));
+
+    // Until the system has shown a picture, it wants no other one.
+    expect_to_be_true(platform_window_can_draw(other));
+    platform_window_present_begin(other);
+    expect_to_be_false(platform_window_can_draw(other));
+    expect_to_be_true(platform_window_can_draw(main_window));
+    const u32 shown = platform_windows_shown_count();
+    platform_window_frame_shown(other.index);
+    expect_to_be_true(platform_windows_shown_count() != shown);
+    expect_to_be_true(platform_window_can_draw(other));
+
+    // One that never got there isn't waited for.
+    platform_window_present_begin(other);
+    platform_window_present_failed(other);
+    expect_should_be(1, fake.frame_cancels);
+    expect_to_be_true(platform_window_can_draw(other));
+    fake.is_silent = true;
+    platform_window_present_begin(other);
+    expect_to_be_true(platform_window_can_draw(other));
+
+    const u32 lost = platform_window_lost_count(other.index), main_lost = platform_window_lost_count(0);
+    platform_window_picture_lost(other.index);
+    expect_to_be_true(platform_window_lost_count(other.index) != lost);
+    expect_should_be(main_lost, platform_window_lost_count(0));
+    platform_window_resized(other.index, 0, 0, 1.0f);
+    expect_to_be_false(platform_window_can_draw(other));
+    platform_window_resized(other.index, 300, 200, 1.0f);
+    expect_to_be_true(platform_window_can_draw(other));
+    platform_window_close(other);
+    expect_to_be_false(platform_window_can_draw(other));
+    platform_window_hidden_set(0, true);
+    expect_to_be_true(platform_window_can_draw(main_window));
+    windows_end();
+    return true;
+}
+
+static u8 test_drawing_new_window(void) {
+    // Whoever gets the place of a window doesn't inherit that it waited.
+    windows_begin(&fake_backend);
+    PLATFORM_WINDOW first, second;
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){.width = 300, .height = 200}, &first);
+    platform_window_present_begin(first);
+    platform_window_hidden_set(first.index, true);
+    platform_window_close(first);
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){.width = 300, .height = 200}, &second);
+    expect_should_be(first.index, second.index);
+    expect_to_be_true(platform_window_can_draw(second));
+
+    u32 width = 1, height = 1, handle = 0;
+    u64 size = 0;
+    expect_to_be_true(platform_window_size_get(second, &width, &height));
+    expect_should_be(300, width);
+    expect_should_be(200, height);
+    expect_to_be_false(platform_window_size_get(first, &width, &height));
+    expect_should_be(0, width);
+    expect_to_be_true(platform_window_handle_info_get(second, &size, 0));
+    expect_should_be(sizeof(u32), size);
+    expect_to_be_true(platform_window_handle_info_get(second, &size, &handle));
+    expect_should_be(100 + second.index, handle);
+    expect_to_be_false(platform_window_handle_info_get(first, &size, 0));
+    expect_should_be(0, size);
+    windows_end();
+    return true;
+}
+
+static struct {
+    u32 count;
+    u32 open_count;  // of the system's windows then
+    PLATFORM_WINDOW window;
+} released;
+
+static void on_release(PLATFORM_WINDOW window) {
+    released.count++;
+    released.open_count = fake.open_count;
+    released.window = window;
+}
+
+static u8 test_drawing_released(void) {
+    windows_begin(&fake_backend);
+    yzero_memory(&released, sizeof(released));
+    platform_windows_release_set(on_release);
+    PLATFORM_WINDOW first, second, third;
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){0}, &first);
+    platform_window_close(first);
+    expect_should_be(1, released.count);
+    expect_should_be(1, released.open_count);  // before the system's window went away
+    expect_should_be(0, fake.open_count);
+    expect_to_be_true(platform_window_equal(released.window, first));
+
+    // In the middle of a frame the system's window stays, and nobody else gets its place.
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){0}, &first);
+    platform_windows_hold(true);
+    expect_to_be_true(platform_window_close(first));
+    expect_should_be(2, seen.closed);
+    expect_to_be_false(platform_window_is_open(first));
+    expect_to_be_false(platform_window_close(first));
+    expect_should_be(1, released.count);
+    expect_should_be(1, fake.open_count);
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){0}, &second);
+    expect_to_be_true(second.index != first.index);
+    platform_windows_hold(false);
+    expect_should_be(2, released.count);
+    expect_to_be_true(platform_window_equal(released.window, first));
+    expect_should_be(first.index, fake.last_closed);
+    expect_should_be(1, fake.open_count);
+    platform_windows_hold(true);
+    platform_windows_hold(false);
+    expect_should_be(2, released.count);
+    platform_window_open(&(PLATFORM_WINDOW_CONFIG){0}, &third);
+    expect_should_be(first.index, third.index);
+
+    // The program ends in the middle of one.
+    platform_windows_hold(true);
+    platform_window_close(third);
+    platform_windows_stop();
+    expect_should_be(4, released.count);
+    expect_should_be(0, fake.open_count);
+    platform_windows_release_set(0);
+    windows_end();
+    return true;
+}
+//END Drawing
+
 void window_register_tests(void) {
     test_manager_register_test(test_handles, "Windows: handles go stale when a window closes, also when another takes its place");
     test_manager_register_test(test_failures, "Windows: opening fails at the limit, when the system refuses, and where there can be only one");
@@ -544,4 +701,7 @@ void window_register_tests(void) {
     test_manager_register_test(test_input_closing, "Windows: one that closes from its own key press leaves nothing behind");
     test_manager_register_test(test_input_shortcuts, "Windows: keymaps work in all windows only if they say so");
     test_manager_register_test(test_input_pointers, "Windows: fingers, a pen and dropped files belong to one");
+    test_manager_register_test(test_drawing_waits, "Windows: only those that the system wants pictures of are drawn");
+    test_manager_register_test(test_drawing_new_window, "Windows: a new one doesn't wait for the pictures of the one before");
+    test_manager_register_test(test_drawing_released, "Windows: the renderer lets go of one before it closes, and not during a frame");
 }

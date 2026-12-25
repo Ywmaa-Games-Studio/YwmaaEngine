@@ -256,11 +256,6 @@ b8 post_device_request(WEBGPU_CONTEXT* context){
 
     PRINT_INFO("Queues obtained.");
     wgpuQueueOnSubmittedWorkDone(context->queue, (WGPUQueueWorkDoneCallbackInfo) {NULL, WGPUCallbackMode_AllowSpontaneous, on_queue_work_done});
-#ifdef _DEBUG
-    PRINT_DEBUG("Destroying WebGPU Adapter...");
-#endif
-    wgpuAdapterRelease(context->adapter);
-
     return context->device != NULL;
 }
 
@@ -276,6 +271,11 @@ void webgpu_device_destroy(WEBGPU_CONTEXT* context){
     if (context->device) {
         PRINT_DEBUG("Destroying WebGPU Device...");
         wgpuDeviceRelease(context->device);
+    }
+    // Kept until now for the surfaces of other windows.
+    if (context->adapter) {
+        PRINT_DEBUG("Destroying WebGPU Adapter...");
+        wgpuAdapterRelease(context->adapter);
     }
 }
 b8 webgpu_device_detect_depth_format(WEBGPU_CONTEXT* context, b8 need_stencil) {

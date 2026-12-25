@@ -92,7 +92,7 @@ Planned in [roadmap-assets.md](roadmap-assets.md) (UUIDs, `.import` sidecars, su
 
 ### Windows and system
 
-- Several windows **(G)**: parts 1 and 3 of 5 done (more windows on Linux, with input, still empty), the rest planned [below](#several-windows)
+- Several windows **(G)**: parts 1 to 3 of 5 done (more windows on Linux, with input, and drawn by both renderers), the rest planned [below](#several-windows)
 - File dialogs, notifications, tray icon **(G)**
 - iOS, consoles, and shop features such as purchases and achievements
 
@@ -100,17 +100,20 @@ Planned in [roadmap-assets.md](roadmap-assets.md) (UUIDs, `.import` sidecars, su
 
 A program opens more windows of the system: tool windows of an editor on a second screen, or a settings window of an app. It is here because it goes through the platform layer, both renderers, input and the UI.
 
-**Today** the platform layer can open more windows on Linux (part 1), and each has its own input (part 3), but they are empty: each renderer has one surface, and the engine one size.
+**Today** the platform layer can open more windows on Linux (part 1), draw into them on Vulkan and WebGPU (part 2), and each has its own input (part 3). What they show is up to the program: the UI plugins still have only the main window.
 
 **First version:** more windows show only UI, which may contain pictures of the 3D world (`ui_viewport`). One GPU device, one thread, one frame for all windows. Linux first, then Windows, then macOS (needs a Mac). On the web, on phones, in VR and without a window, asking for one fails, and the UI keeps the panel floating inside the main window.
 
 Each part fits about one session and leaves everything working with one window:
 
 1. **The interface and platform layer: done.** `platform_window_open` and the functions after it in `platform.h`, and three events in `event.h`: a window is about to close (a listener can refuse), was closed, or has another size or scale. What all platforms share is in `platform_window.c`; a platform only fills in `PLATFORM_WINDOW_BACKEND`. In the testbed, N opens and closes a second window, and so do `window_open` and `window_close` in its console.
-2. **Renderers.** A surface and swapchain per window, each with its own size, resizing and loss.
-   - **From part 1:** the platform fills the window with one color, as Wayland shows none without a picture (`wayland_window_empty_show`). It has to stop once a renderer draws into the window. `platform_get_handle_info` only knows the main window, so it needs a version that takes a window.
-   - **Files:** `renderer_types.inl`, `renderer_frontend.c`, `vulkan_swapchain.c`, `vulkan_backend.c`, `webgpu_backend.c`.
-   - **Done when:** both windows show UI on Vulkan and WebGPU, also after resizing, minimizing and swapping the renderer while running, without validation errors, and one window costs as much as before.
+2. **Renderers: done.** A program puts what its windows show into `RENDER_PACKET.windows` in every frame: a list of UI layers and a background colour for each, and whether they changed. Each window has a surface and swapchain of its own (`vulkan_window.c`, `webgpu_window.c`), and all share the device, the thread and one submit per frame. `render_view_ui_windows.c` draws them after the main window. The testbed's second window shows a few boxes that react to the mouse (`game_windows.c`).
+   - **Waiting:** no window waits for another. Only those are drawn that changed and that the system wants a picture of (`platform_window_can_draw`): on Wayland once it has shown the last one, on X11 while they aren't minimized. The others stay marked for a later frame. The main window follows the same rule, but only while others are open, so one window works as before.
+   - **Idle rendering:** input in another window doesn't draw the main one. `engine_request_frame` does the same for a program that changes a window by itself.
+   - **Closing:** the renderer waits for the GPU and frees its part before the system's window goes away. If a window closes while a frame is being recorded, that waits until the end of the frame (`platform_windows_hold`).
+   - **For part 5:** a platform fills in `handle_info_get`, and calls `platform_window_hidden_set` and `platform_window_picture_lost`. When the main window is minimized on Windows and macOS, the engine stops completely (`is_suspended`), and with it the other windows.
+   - **Not possible:** a window whose surface doesn't have the main one's colour format stays empty, with an error in the log.
+   - **Not tried on real devices:** screens with different refresh rates, a lost surface, and AMD and Intel GPUs.
 3. **Input and events: done.** Each other window has an `INPUT_STATE` of its own, which the engine updates together with the main one. Its events come as `EVENT_CODE_WINDOW_INPUT`, so what listens for the main window's never sees them. The mouse, touches, focus, text input, cursor shape, clipboard answers and dropped files belong to the window whose state is current. How to use it is in [Input.MD](Input.MD#several-windows).
    - **In a platform layer:** call `platform_window_input_use` with the event's window before any `input_process_*`, and go back to state 0 at the end.
    - **Not tried on real devices:** fingers and pens in a second window. Tests cover the shared code.
@@ -123,8 +126,6 @@ Each part fits about one session and leaves everything working with one window:
 **Watch out for:**
 - **Wayland** doesn't tell a program where its windows are and doesn't let it place them, so saved positions and finding the window under a dragged tab need another way (`xdg_toplevel_drag_v1`, where the compositor has it).
 - **Title bars on Wayland:** the compositor is asked to draw one for every window but the main one. KDE and sway do, GNOME and niri don't, so there a window has no close button until the UI draws one.
-- **Waiting for the screen:** a window that is hidden may never get its next image, which would stop all the others. Wayland tells when a window is hidden only from `xdg_wm_base` 6 on, and the platform layer uses 1. Screens may also have different refresh rates.
-- **Idle rendering:** only windows that changed should be drawn.
 - **Several UIs in one frame:** `draw_data_get` is only valid until another one begins its frame. Panels in the world already live with that.
 
 **Decided (2026-12-25): each window gets its own UI instance**, run by the one `ui_host`, as panels in the world are.

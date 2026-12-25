@@ -15,7 +15,7 @@ b8 vulkan_renderer_vram_budget_get(RENDERER_PLUGIN* plugin, RHI_VRAM_BUDGET* out
 
 void vulkan_renderer_backend_on_resized(RENDERER_PLUGIN* backend, u16 width, u16 height);
 
-b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* backend, const struct FRAME_DATA* p_frame_data);
+b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* backend, const struct FRAME_DATA* p_frame_data, b8 has_main_window);
 b8 vulkan_renderer_backend_frame_end(RENDERER_PLUGIN* backend, const struct FRAME_DATA* p_frame_data);
 void vulkan_renderer_viewport_set(RENDERER_PLUGIN* backend, Vector4 rect);
 void vulkan_renderer_viewport_reset(RENDERER_PLUGIN* backend);

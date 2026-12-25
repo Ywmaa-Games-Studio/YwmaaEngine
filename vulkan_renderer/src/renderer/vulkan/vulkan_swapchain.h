@@ -27,6 +27,17 @@ b8 vulkan_swapchain_acquire_next_image_index(
     VkFence fence,
     u32* out_image_index);
 
+/**
+ * @brief How to make a swapchain for a surface: size, number of images, usage and so on. The format and the present mode are
+ * left to the caller.
+ */
+VkSwapchainCreateInfoKHR vulkan_swapchain_info_get(
+    const VULKAN_CONTEXT* context,
+    VkSurfaceKHR surface,
+    const VkSurfaceCapabilitiesKHR* capabilities,
+    u32 width,
+    u32 height);
+
 void vulkan_swapchain_present(
     VULKAN_CONTEXT* context,
     VULKAN_SWAPCHAIN* swapchain,

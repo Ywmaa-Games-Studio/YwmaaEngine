@@ -142,6 +142,7 @@ extern void WAYLAND_UnloadSymbols(void);
 
 #define wl_seat_interface                (*WAYLAND_wl_seat_interface)
 #define wl_surface_interface             (*WAYLAND_wl_surface_interface)
+#define wl_callback_interface            (*WAYLAND_wl_callback_interface)
 #define wl_shm_pool_interface            (*WAYLAND_wl_shm_pool_interface)
 #define wl_buffer_interface              (*WAYLAND_wl_buffer_interface)
 #define wl_registry_interface            (*WAYLAND_wl_registry_interface)

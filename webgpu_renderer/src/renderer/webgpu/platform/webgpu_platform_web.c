@@ -11,7 +11,7 @@ const char* web_canvas_name_hash = "#RenderingSurface";
 #include "renderer/webgpu/webgpu_types.inl"
    
 // Surface creation for WebGPU
-b8 platform_create_webgpu_surface(struct WEBGPU_CONTEXT* context) {
+b8 platform_create_webgpu_surface(WEBGPU_CONTEXT* context, PLATFORM_WINDOW window, WGPUSurface* out_surface) {
     if (!context) {
         return false;
     }
@@ -27,7 +27,7 @@ b8 platform_create_webgpu_surface(struct WEBGPU_CONTEXT* context) {
     surface_desc.nextInChain = (WGPUChainedStruct*)&canvas_desc;
     //surface_desc.label = NULL;
     
-    context->surface = wgpuInstanceCreateSurface(context->instance, &surface_desc);
+    *out_surface = wgpuInstanceCreateSurface(context->instance, &surface_desc);
 
     return true;
 }

@@ -776,7 +776,7 @@ Each step fits in one session. Finish and check it before starting the next, and
 **Milestone done when:** the testbed's settings can be used with only a gamepad (done, step 15.1), and with a screen reader on web (done, step 15.2; not yet heard with a real one) and on the desktop (done, step 15.3; heard with Orca on Linux, not yet tried on Windows).
 
 #### 15.7 Several OS windows
-- **Scope:** a floating tool window becomes a window of the system. This is the UI's part (4) of [Several windows](roadmap-engine.md#several-windows), which needs the platform layer, renderers and input first.
+- **Scope:** a floating tool window becomes a window of the system. This is the UI's part (4) of [Several windows](roadmap-engine.md#several-windows). The platform layer, renderers and input are ready on Linux (parts 1 to 3).
 - **Files:** `ui_host.{h,c}`, `ui_host_system.c`, `ui_dock.c`.
 - **Done when:** a docked tab dragged out of the main window becomes its own window, works, and goes back.
 

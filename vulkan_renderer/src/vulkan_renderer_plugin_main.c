@@ -2,6 +2,7 @@
 
 #include "renderer/vulkan/vulkan_backend.h"
 #include "renderer/vulkan/vulkan_mdi.h"
+#include "renderer/vulkan/vulkan_window.h"
 
 b8 vulkan_renderer_create(void* out_interface) {
     RENDERER_PLUGIN* out_renderer_backend = out_interface;
@@ -59,6 +60,8 @@ b8 vulkan_renderer_create(void* out_interface) {
     out_renderer_backend->depth_attachment_get = vulkan_renderer_depth_attachment_get;
     out_renderer_backend->window_attachment_index_get = vulkan_renderer_window_attachment_index_get;
     out_renderer_backend->window_attachment_count_get = vulkan_renderer_window_attachment_count_get;
+    out_renderer_backend->window_begin = vulkan_renderer_window_begin;
+    out_renderer_backend->window_destroy = vulkan_renderer_window_destroy;
     out_renderer_backend->xr_eye_count_get = vulkan_renderer_xr_eye_count_get;
     out_renderer_backend->xr_eye_size_get = vulkan_renderer_xr_eye_size_get;
     out_renderer_backend->xr_layer_create = vulkan_renderer_xr_layer_create;

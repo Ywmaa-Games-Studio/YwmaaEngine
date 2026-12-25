@@ -1,5 +1,6 @@
 #include "render_view_ui.h"
 #include "render_view_ui_panels.h"
+#include "render_view_ui_windows.h"
 
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -35,6 +36,7 @@ void render_view_ui_texture_forget(const TEXTURE_MAP* map) {
     if (!active_data) return;
     ui_drawer_texture_forget(&active_data->drawer, map);
     render_view_ui_panels_texture_forget(&active_data->panels, map);
+    render_view_ui_windows_texture_forget(map);
 }
 
 static void layers_draw(RENDER_VIEW_UI_INTERNAL_DATA* data, const UI_DRAW_LAYERS* layers, const Matrice4* projection, const Matrice4* view, u64 frame_number) {
@@ -95,6 +97,7 @@ b8 render_view_ui_on_create(struct RENDER_VIEW* self) {
         ui_drawer_create(&(UI_DRAWER_CONFIG){.pass = &self->passes[0], .shader_name_suffix = "", .max_quads = 16384,
                                              .max_mesh_vertices = 128 * 1024, .max_mesh_indices = 384 * 1024}, &data->drawer);
         render_view_ui_panels_create(&self->passes[0], &data->panels);
+        render_view_ui_windows_create();
         active_data = data;
         // TODO: Set from configuration.
         data->near_clip = -100.0f;
@@ -121,6 +124,7 @@ void render_view_ui_on_destroy(struct RENDER_VIEW* self) {
         event_unregister(EVENT_CODE_DEFAULT_RENDERTARGET_REFRESH_REQUIRED, self, render_view_on_event);
 
         RENDER_VIEW_UI_INTERNAL_DATA* data = self->internal_data;
+        render_view_ui_windows_destroy();
         render_view_ui_panels_destroy(&data->panels);
         ui_drawer_destroy(&data->drawer);
         if (active_data == data) active_data = 0;

@@ -13,6 +13,7 @@
 **/
 
 #include "../platform.h"
+#include "input/input.h"
 #include "../platform_window.h"
 #include "platform_linux.h"
 #include "platform/platform_touch.h"
@@ -985,7 +986,8 @@ static f32 x11_scale_read(PLATFORM_STATE* state) {
 
 //START X11 windows
 #define X11_INPUT_EVENTS (XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE | XCB_EVENT_MASK_KEY_PRESS | XCB_EVENT_MASK_KEY_RELEASE | \
-                          XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_FOCUS_CHANGE | XCB_EVENT_MASK_KEYMAP_STATE)
+                          XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_FOCUS_CHANGE | XCB_EVENT_MASK_KEYMAP_STATE | \
+                          XCB_EVENT_MASK_PROPERTY_CHANGE)
 
 static u32 x11_window_find(const PLATFORM_STATE* state, Window id) {
     for (u32 i = 0; id && i < PLATFORM_WINDOWS_MAX; ++i) {
@@ -1042,7 +1044,7 @@ static b8 x11_window_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
         return false;
     }
     x11_window_create(state, index, config->title, config->x, config->y, x11_pixels(config->width), x11_pixels(config->height),
-                      WINDOW_EMPTY_COLOR & 0xFFFFFF, X11_INPUT_EVENTS);
+                      WINDOW_EMPTY_COLOR & 0xFFFFFF, X11_INPUT_EVENTS | XCB_EVENT_MASK_EXPOSURE);
     window_requests_clear(index);
     state->window_min[index][0] = x11_pixels(config->min_width);
     state->window_min[index][1] = x11_pixels(config->min_height);
@@ -1094,6 +1096,26 @@ static b8 x11_window_position_set(u32 index, i32 x, i32 y) {
     return true;
 }
 
+static b8 x11_window_state_is_iconic(xcb_get_property_reply_t* shown) {
+    const u32 iconic_state = 3;
+    return shown && shown->format == 32 && loader_xcb_get_property_value_length(shown) >= 4 && *(const u32*)loader_xcb_get_property_value(shown) == iconic_state;
+}
+
+// Some window managers unmap a minimized window, others only say so in WM_STATE.
+static void x11_window_hidden_update(PLATFORM_STATE* state, u32 index) {
+    xcb_connection_t* connection = state->handle.connection;
+    xcb_get_property_cookie_t cookie = loader_xcb_get_property(connection, 0, state->windows[index], state->atom_wm_state, XCB_GET_PROPERTY_TYPE_ANY, 0, 1);
+    xcb_get_property_reply_t* shown = loader_xcb_get_property_reply(connection, cookie, NULL);
+    platform_window_hidden_set(index, x11_window_state_is_iconic(shown));
+    free(shown);
+}
+
+static void x11_window_handle_info_get(u32 index, u64* out_size, void* memory) {
+    const PLATFORM_STATE* state = (const PLATFORM_STATE*)state_ptr;
+    *out_size = sizeof(X11_HANDLE_INFO);
+    if (memory) *(X11_HANDLE_INFO*)memory = (X11_HANDLE_INFO){.connection = state->handle.connection, .window = state->windows[index]};
+}
+
 static void x11_window_info_update(u32 index, PLATFORM_WINDOW_INFO* info) {
     PLATFORM_STATE* state = (PLATFORM_STATE*)state_ptr;
     xcb_connection_t* connection = state->handle.connection;
@@ -1109,9 +1131,7 @@ static void x11_window_info_update(u32 index, PLATFORM_WINDOW_INFO* info) {
     }
     free(position);
     xcb_get_property_reply_t* shown = loader_xcb_get_property_reply(connection, state_cookie, NULL);
-    const u32 iconic_state = 3;
-    info->is_minimized = shown && shown->format == 32 && loader_xcb_get_property_value_length(shown) >= 4 &&
-                         *(const u32*)loader_xcb_get_property_value(shown) == iconic_state;
+    info->is_minimized = x11_window_state_is_iconic(shown);
     free(shown);
 }
 
@@ -1122,6 +1142,7 @@ const PLATFORM_WINDOW_BACKEND x11_window_backend = {
     .size_set = x11_window_size_set,
     .position_set = x11_window_position_set,
     .info_update = x11_window_info_update,
+    .handle_info_get = x11_window_handle_info_get,
 };
 //END X11 windows
 
@@ -1557,6 +1578,23 @@ b8 platform_x11_pump_messages(void) {
                     platform_window_resized(index, (u32)configure_event->width, (u32)configure_event->height, display_scale);
                 } break;
 
+                case Expose: {
+                    const u32 index = event.xexpose.count == 0 ? x11_window_find(state, event.xexpose.window) : INVALID_ID;
+                    if (index != INVALID_ID) platform_window_picture_lost(index);
+                } break;
+                case MapNotify: {
+                    const u32 index = x11_window_find(state, event.xmap.window);
+                    if (index != INVALID_ID) platform_window_hidden_set(index, false);
+                } break;
+                case UnmapNotify: {
+                    const u32 index = x11_window_find(state, event.xunmap.window);
+                    if (index != INVALID_ID) platform_window_hidden_set(index, true);
+                } break;
+                case PropertyNotify: {
+                    const u32 index = x11_window_find(state, event.xproperty.window);
+                    if (index != INVALID_ID && event.xproperty.atom == state->atom_wm_state) x11_window_hidden_update(state, index);
+                } break;
+
                 case ClientMessage: {
                     const XClientMessageEvent* message = &event.xclient;
                     xcb_client_message_event_t cm = {.format = (u8)message->format, .window = (u32)message->window, .type = (u32)message->message_type};
@@ -1958,6 +1996,8 @@ typedef struct WAYLAND_WINDOW {
     // What is shown while nothing draws into it. Not for the main window.
     struct wl_buffer* empty_picture;
     b8 has_picture;
+    b8 is_drawn;  // a renderer has it, and only that may attach pictures from then on
+    struct wl_callback* frame_callback;  // 0: nothing is waiting to be shown
 
     i32 width;  // in Wayland's units, not pixels
     i32 height;
@@ -2112,7 +2152,7 @@ static void wayland_window_empty_show(WAYLAND_PLATFORM_STATE* state, WAYLAND_WIN
 static void wayland_size_send(WAYLAND_WINDOW* window) {
     window->resized = false;
     if (window->viewport) wp_viewport_set_destination(window->viewport, window->width, window->height);
-    if (window->index != 0) wayland_window_empty_show((WAYLAND_PLATFORM_STATE*)state_ptr, window);
+    if (window->index != 0 && !window->is_drawn) wayland_window_empty_show((WAYLAND_PLATFORM_STATE*)state_ptr, window);
     platform_window_resized(window->index, (u32)((f32)window->width * window->scale + 0.5f), (u32)((f32)window->height * window->scale + 0.5f), window->scale);
 }
 
@@ -2145,6 +2185,7 @@ static void xdg_surface_handle_configure(void* data, struct xdg_surface* xdg_sur
     xdg_surface_ack_configure(xdg_surface, serial);
     const b8 is_first = !window->configured;
     window->configured = true;
+    if (is_first) platform_window_hidden_set(window->index, false);
     if (window->resized || (is_first && window->index != 0)) wayland_size_send(window);
 }
 
@@ -2183,7 +2224,42 @@ static const struct xdg_toplevel_listener xdg_toplevel_listener = {
 };
 
 //START Wayland windows
+static void wayland_window_frame_cancel(u32 index) {
+    WAYLAND_WINDOW* window = &((WAYLAND_PLATFORM_STATE*)state_ptr)->windows[index];
+    if (window->frame_callback) wl_callback_destroy(window->frame_callback);
+    window->frame_callback = 0;
+}
+
+static void frame_callback_handle_done(void* data, struct wl_callback* callback, uint32_t time) {
+    WAYLAND_WINDOW* window = (WAYLAND_WINDOW*)data;
+    wayland_window_frame_cancel(window->index);
+    platform_window_frame_shown(window->index);
+}
+static const struct wl_callback_listener frame_callback_listener = {
+    .done = frame_callback_handle_done,
+};
+
+// Goes with the renderer's next commit. The compositor answers when it is time for another picture: at the rate of the
+// screen the window is on, and not at all while nobody can see it.
+static b8 wayland_window_frame_request(u32 index) {
+    WAYLAND_WINDOW* window = &((WAYLAND_PLATFORM_STATE*)state_ptr)->windows[index];
+    if (window->frame_callback) return true;
+    window->frame_callback = wl_surface_frame(window->surface);
+    if (!window->frame_callback) return false;
+    wl_callback_add_listener(window->frame_callback, &frame_callback_listener, window);
+    return true;
+}
+
+static void wayland_window_handle_info_get(u32 index, u64* out_size, void* memory) {
+    WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
+    *out_size = sizeof(WAYLAND_HANDLE_INFO);
+    if (!memory) return;
+    *(WAYLAND_HANDLE_INFO*)memory = (WAYLAND_HANDLE_INFO){.display = state->handle.display, .surface = state->windows[index].surface};
+    state->windows[index].is_drawn = true;
+}
+
 static void wayland_window_destroy(WAYLAND_WINDOW* window) {
+    if (window->frame_callback) wl_callback_destroy(window->frame_callback);
     fractional_scale_object_destroy(window->fractional_scale);
     fractional_scale_object_destroy(window->viewport);
     decoration_object_destroy(window->decoration);
@@ -2246,6 +2322,7 @@ static b8 wayland_window_open(u32 index, const PLATFORM_WINDOW_CONFIG* config) {
     WAYLAND_PLATFORM_STATE* state = (WAYLAND_PLATFORM_STATE*)state_ptr;
     window_requests_clear(index);
     if (!wayland_window_create(state, index, config->title, config->width, config->height, config->min_width, config->min_height)) return false;
+    platform_window_hidden_set(index, true);  // nothing may be attached before the first configure
     WAYLAND_wl_display_flush(state->handle.display);
     return true;
 }
@@ -2284,6 +2361,9 @@ const PLATFORM_WINDOW_BACKEND wayland_window_backend = {
     .title_set = wayland_window_title_set,
     .size_set = wayland_window_size_set,
     .position_set = wayland_window_position_set,
+    .handle_info_get = wayland_window_handle_info_get,
+    .frame_request = wayland_window_frame_request,
+    .frame_cancel = wayland_window_frame_cancel,
 };
 //END Wayland windows
 

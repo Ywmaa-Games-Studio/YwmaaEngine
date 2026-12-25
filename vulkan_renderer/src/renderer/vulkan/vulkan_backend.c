@@ -4,6 +4,7 @@
 #include "platform/vulkan_platform.h"
 #include "vulkan_device.h"
 #include "vulkan_swapchain.h"
+#include "vulkan_window.h"
 #include "vulkan_command_buffer.h"
 #include "vulkan_utils.h"
 #include "vulkan_image.h"
@@ -333,7 +334,7 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
     // XR renders into the headset's swapchains, not the window.
     if (!use_xr) {
         PRINT_DEBUG("Creating Vulkan surface...");
-        if (!platform_create_vulkan_surface(context)) {
+        if (!platform_create_vulkan_surface(context, platform_window_main_get(), &context->surface)) {
             PRINT_ERROR("Failed to create platform surface!");
             return false;
         }
@@ -415,6 +416,7 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     vulkan_uploads_shutdown(context);
 
     // Destroy in the opposite order of creation.
+    vulkan_windows_destroy(plugin);
 
     // Persistent pick readback buffer
     if (context->pick_readback_buffer_created) {
@@ -644,7 +646,7 @@ void vulkan_renderer_backend_on_resized(RENDERER_PLUGIN* plugin, u16 width, u16 
     PRINT_INFO("Vulkan renderer plugin->resized: w/h/gen: %i/%i/%llu", width, height, context->framebuffer_size_generation);
 }
 
-b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data) {
+b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data, b8 has_main_window) {
     // cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_DEVICE* device = &context->device;
@@ -653,8 +655,10 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
         return vulkan_xr_frame_begin(context);
     }
 
+    context->has_window_image = false;
+
     // Check if recreating swap chain and boot out.
-    if (context->recreating_swapchain) {
+    if (has_main_window && context->recreating_swapchain) {
         VkResult result = vkDeviceWaitIdle(device->logical_device);
         if (!vulkan_result_is_success(result)) {
             PRINT_ERROR("vulkan_renderer_backend_frame_begin vkDeviceWaitIdle (1) failed: '%s'", vulkan_result_string(result, true));
@@ -666,7 +670,7 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
 
     // Check if the framebuffer has been resized. If so, a new swapchain must be created.
     // Also include a vsync changed check.
-    if (context->framebuffer_size_generation != context->framebuffer_size_last_generation || context->render_flag_changed) {
+    if (has_main_window && (context->framebuffer_size_generation != context->framebuffer_size_last_generation || context->render_flag_changed)) {
         VkResult result = vkDeviceWaitIdle(device->logical_device);
         if (!vulkan_result_is_success(result)) {
             PRINT_ERROR("vulkan_renderer_backend_frame_begin vkDeviceWaitIdle (2) failed: '%s'", vulkan_result_string(result, true));
@@ -698,15 +702,21 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
 
     // Acquire the next image from the swap chain. Pass along the semaphore that should signaled when this completes.
     // This same semaphore will later be waited on by the queue submission to ensure this image is available.
-    if (!vulkan_swapchain_acquire_next_image_index(
-            context,
-            &context->swapchain,
-            UINT64_MAX,
-            context->image_available_semaphores[context->current_frame],
-            0,
-            &context->image_index)) {
-        PRINT_ERROR("Failed to acquire next image index, booting.");
-        return false;
+    if (has_main_window) {
+        if (!vulkan_swapchain_acquire_next_image_index(
+                context,
+                &context->swapchain,
+                UINT64_MAX,
+                context->image_available_semaphores[context->current_frame],
+                0,
+                &context->image_index)) {
+            PRINT_ERROR("Failed to acquire next image index, booting.");
+            return false;
+        }
+        context->has_window_image = true;
+    } else {
+        // Only for what is stored per image. The one that was used longest ago is probably free.
+        context->image_index = (context->image_index + 1) % context->swapchain.image_count;
     }
 
     // Everything stored per image (command buffer, uniforms, descriptors, object data) is written from here on,
@@ -759,23 +769,33 @@ b8 vulkan_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
     // Begin queue submission
     VkSubmitInfo submit_info = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
 
+    // The images of all windows drawn in this frame.
+    VkSemaphore wait_semaphores[PLATFORM_WINDOWS_MAX], signal_semaphores[PLATFORM_WINDOWS_MAX];
+    // Each semaphore waits on the corresponding pipeline stage to complete. 1:1 ratio.
+    // VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT prevents subsequent color attachment
+    // writes from executing until the semaphore signals (i.e. one frame is presented at a time)
+    VkPipelineStageFlags wait_stages[PLATFORM_WINDOWS_MAX];
+    u32 semaphore_count = 0;
+    if (context->has_window_image) {
+        wait_semaphores[0] = context->image_available_semaphores[context->current_frame];
+        signal_semaphores[0] = context->queue_complete_semaphores[context->image_index];
+        semaphore_count = 1;
+    }
+    semaphore_count += vulkan_windows_semaphores_get(context, wait_semaphores + semaphore_count, signal_semaphores + semaphore_count);
+    for (u32 i = 0; i < semaphore_count; ++i) wait_stages[i] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+
     // Command buffer(s) to be executed.
     submit_info.commandBufferCount = 1;
     submit_info.pCommandBuffers = &command_buffer->handle;
 
     // The semaphore(s) to be signaled when the queue is complete.
-    submit_info.signalSemaphoreCount = 1;
-    submit_info.pSignalSemaphores = &context->queue_complete_semaphores[context->image_index];
+    submit_info.signalSemaphoreCount = semaphore_count;
+    submit_info.pSignalSemaphores = signal_semaphores;
 
     // Wait semaphore ensures that the operation cannot begin until the image is available.
-    submit_info.waitSemaphoreCount = 1;
-    submit_info.pWaitSemaphores = &context->image_available_semaphores[context->current_frame];
-
-    // Each semaphore waits on the corresponding pipeline stage to complete. 1:1 ratio.
-    // VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT prevents subsequent color attachment
-    // writes from executing until the semaphore signals (i.e. one frame is presented at a time)
-    VkPipelineStageFlags flags[1] = {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
-    submit_info.pWaitDstStageMask = flags;
+    submit_info.waitSemaphoreCount = semaphore_count;
+    submit_info.pWaitSemaphores = wait_semaphores;
+    submit_info.pWaitDstStageMask = wait_stages;
 
     VkResult result = vkQueueSubmit(
         context->device.graphics_queue,
@@ -790,15 +810,20 @@ b8 vulkan_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
     vulkan_command_buffer_update_submitted(command_buffer);
     // End queue submission
 
-    // Give the image back to the swapchain.
-    vulkan_swapchain_present(
-        context,
-        &context->swapchain,
-        context->device.present_queue,
-        context->queue_complete_semaphores[context->image_index],
-        context->image_index);
+    // Give the images back to the swapchains.
+    if (context->has_window_image) {
+        vulkan_swapchain_present(
+            context,
+            &context->swapchain,
+            context->device.present_queue,
+            context->queue_complete_semaphores[context->image_index],
+            context->image_index);
+        context->has_window_image = false;
+    }
+    vulkan_windows_present(context);
 
-
+    // Increment (and loop) the index.
+    context->current_frame = (context->current_frame + 1) % context->swapchain.max_frames_in_flight;
 
     return true;
 }

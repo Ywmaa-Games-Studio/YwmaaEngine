@@ -17,11 +17,11 @@ typedef struct X11_HANDLE_INFO {
 } X11_HANDLE_INFO;
 
 // X11-specific WebGPU surface creation
-b8 platform_x11_create_webgpu_surface(WEBGPU_CONTEXT* context) {
+b8 platform_x11_create_webgpu_surface(WEBGPU_CONTEXT* context, PLATFORM_WINDOW window, WGPUSurface* out_surface) {
     u64 size = 0;
-    platform_get_handle_info(&size, 0);
+    if (!platform_window_handle_info_get(window, &size, 0)) return false;
     void *block = yallocate_aligned(size, 8, MEMORY_TAG_RENDERER);
-    platform_get_handle_info(&size, block);
+    platform_window_handle_info_get(window, &size, block);
 
     X11_HANDLE_INFO* handle = (X11_HANDLE_INFO*)block;
     
@@ -37,7 +37,7 @@ b8 platform_x11_create_webgpu_surface(WEBGPU_CONTEXT* context) {
     descriptor.nextInChain = (const WGPUChainedStruct*)&xcbDesc;
     //descriptor.label = NULL;
     
-    context->surface = wgpuInstanceCreateSurface(context->instance, &descriptor);
+    *out_surface = wgpuInstanceCreateSurface(context->instance, &descriptor);
 
     return true;
 }
@@ -49,11 +49,11 @@ typedef struct WAYLAND_HANDLE_INFO {
 } WAYLAND_HANDLE_INFO;
 
 // Wayland-specific WebGPU surface creation
-b8 platform_wayland_create_webgpu_surface(WEBGPU_CONTEXT* context) {
+b8 platform_wayland_create_webgpu_surface(WEBGPU_CONTEXT* context, PLATFORM_WINDOW window, WGPUSurface* out_surface) {
     u64 size = 0;
-    platform_get_handle_info(&size, 0);
+    if (!platform_window_handle_info_get(window, &size, 0)) return false;
     void *block = yallocate_aligned(size, 8, MEMORY_TAG_RENDERER);
-    platform_get_handle_info(&size, block);
+    platform_window_handle_info_get(window, &size, block);
 
     WAYLAND_HANDLE_INFO* handle = (WAYLAND_HANDLE_INFO*)block;
     
@@ -68,13 +68,13 @@ b8 platform_wayland_create_webgpu_surface(WEBGPU_CONTEXT* context) {
     descriptor.nextInChain = (const WGPUChainedStruct*)&waylandDesc;
     //descriptor.label = NULL;
     
-    context->surface = wgpuInstanceCreateSurface(context->instance, &descriptor);
+    *out_surface = wgpuInstanceCreateSurface(context->instance, &descriptor);
 
     return true;
 }
 #endif
 // WebGPU surface creation based on active backend
-b8 platform_create_webgpu_surface(struct WEBGPU_CONTEXT* context) {
+b8 platform_create_webgpu_surface(WEBGPU_CONTEXT* context, PLATFORM_WINDOW window, WGPUSurface* out_surface) {
     if (!context) {
         return false;
     }
@@ -82,13 +82,13 @@ b8 platform_create_webgpu_surface(struct WEBGPU_CONTEXT* context) {
     switch (platform_get_linux_active_display_protocol()) {
         case PLATFORM_BACKEND_WAYLAND:
             #ifdef WAYLAND_ENABLED
-            return platform_wayland_create_webgpu_surface(context);
+            return platform_wayland_create_webgpu_surface(context, window, out_surface);
             #endif
             break;
             
         case PLATFORM_BACKEND_X11:
         default:
-            return platform_x11_create_webgpu_surface(context);
+            return platform_x11_create_webgpu_surface(context, window, out_surface);
             break;
     }
     

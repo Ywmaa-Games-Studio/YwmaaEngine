@@ -7,7 +7,6 @@
  */
 #pragma once
 
-#include "input/input.h"
 #include "platform.h"
 
 #define PLATFORM_WINDOWS_MAX 16
@@ -23,6 +22,14 @@ typedef struct PLATFORM_WINDOW_BACKEND {
     b8 (*position_set)(u32 index, i32 x, i32 y);
     /** @brief Fills in what the platform isn't told by events. May be 0. */
     void (*info_update)(u32 index, PLATFORM_WINDOW_INFO* info);
+    /** @brief As platform_get_handle_info, for the other windows. The renderer draws into it from now on. */
+    void (*handle_info_get)(u32 index, u64* out_size, void* memory);
+    /**
+     * @brief A picture is about to be presented: ask the system to tell when it wants the next one, with
+     * platform_window_frame_shown. False: it doesn't tell. May be 0, together with frame_cancel.
+     */
+    b8 (*frame_request)(u32 index);
+    void (*frame_cancel)(u32 index);
 } PLATFORM_WINDOW_BACKEND;
 
 /**
@@ -54,3 +61,38 @@ YAPI b8 platform_window_input_event(u16 code, EVENT_CONTEXT data);
  * @return True if it was the main window and the program should end.
  */
 YAPI b8 platform_window_close_requested(u32 index);
+
+//START When to draw
+// A hidden window may never get its next image, and waiting for one would stop all the others. So with several windows
+// open, only those that can be drawn are, and each at the rate of its own screen.
+/** @brief The system showed the last picture, or is about to, and wants another one. */
+YAPI void platform_window_frame_shown(u32 index);
+/** @brief The user can't see any of it: it is minimized, or on another workspace. */
+YAPI void platform_window_hidden_set(u32 index, b8 is_hidden);
+/** @brief The system lost what the window showed, as X11 does with what was covered or minimized. */
+YAPI void platform_window_picture_lost(u32 index);
+/** @brief Counts platform_window_picture_lost for a window: if it changed, the same has to be drawn again. */
+YAPI u32 platform_window_lost_count(u32 index);
+/** @brief Whether the system wants a picture of it now. Always true for the main window while it is the only one. */
+YAPI b8 platform_window_can_draw(PLATFORM_WINDOW window);
+/** @brief Right before a renderer presents a picture. */
+YAPI void platform_window_present_begin(PLATFORM_WINDOW window);
+/** @brief Presenting failed, so the system won't tell when the picture was shown. */
+YAPI void platform_window_present_failed(PLATFORM_WINDOW window);
+/** @brief Changes with every platform_window_frame_shown. */
+YAPI u32 platform_windows_shown_count(void);
+/** @brief With the main one. */
+YAPI u32 platform_windows_open_count(void);
+/** @brief In framebuffer pixels, without asking the system. False if it is closed. */
+YAPI b8 platform_window_size_get(PLATFORM_WINDOW window, u32* out_width, u32* out_height);
+//END When to draw
+
+//START For the renderer
+/** @brief Called before the system's window goes away, to destroy what draws into it. 0: nobody. */
+YAPI void platform_windows_release_set(void (*release)(PLATFORM_WINDOW window));
+/**
+ * @brief While a frame is being recorded. A window that closes meanwhile is closed for everyone else at once, but the
+ * system's stays until this is set to false.
+ */
+YAPI void platform_windows_hold(b8 is_held);
+//END For the renderer

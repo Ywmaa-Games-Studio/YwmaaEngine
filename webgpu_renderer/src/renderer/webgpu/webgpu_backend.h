@@ -11,12 +11,14 @@ struct FRAME_DATA;
 b8 webgpu_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_CONFIG* config, u8* out_window_render_target_count);
 b8 webgpu_renderer_backend_post_device_init(WEBGPU_CONTEXT* context);
 void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin);
+/** @brief Waits until the GPU is done. */
+b8 webgpu_device_poll(WEBGPU_CONTEXT* context);
 void webgpu_renderer_wait_idle(RENDERER_PLUGIN* plugin);
 void webgpu_renderer_capabilities_get(RENDERER_PLUGIN* plugin, RHI_CAPABILITIES* out_caps);
 
 void webgpu_renderer_backend_on_resized(RENDERER_PLUGIN* plugin, u16 width, u16 height);
 
-b8 webgpu_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data);
+b8 webgpu_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data, b8 has_main_window);
 b8 webgpu_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data);
 void webgpu_renderer_viewport_set(RENDERER_PLUGIN* plugin, Vector4 rect);
 void webgpu_renderer_viewport_reset(RENDERER_PLUGIN* plugin);

@@ -4,6 +4,7 @@
 #include "version.h"
 
 #include "platform/platform.h"
+#include "platform/platform_window.h"
 #include "platform/xr/platform_xr.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -20,6 +21,7 @@
 
 #include "renderer/renderer_frontend.h"
 #include "renderer/render_scene.h"
+#include "renderer/views/render_view_ui_windows.h"
 #include "systems/job_system.h"
 #include "memory/linear_allocator.h"
 #include "memory/scratch_arena.h"
@@ -44,6 +46,12 @@ typedef struct ENGINE_STATE_T {
     FRAME_DATA p_frame_data;
     b8 idle_rendering;
     u32 redraw_frames;
+    u32 other_frames;  // to run for windows besides the main one, see engine_request_frame
+    u32 lost_count;  // platform_window_lost_count of the main window
+    //START When the last frame ran, with several windows open
+    u32 windows_shown;
+    f64 windows_time;
+    //END When the last frame ran, with several windows open
     b8 rebuild_requested;
     u32 rebuild_test_requested_count;
     b8 swap_requested;
@@ -237,6 +245,45 @@ f64 running_time = 0;
 f64 target_frame_seconds = 1.0f / 60;
 f64 frame_elapsed_time = 0;
 
+//START Which frames to run
+typedef enum E_FRAME_NEED {
+    FRAME_NEED_NONE,   // nothing changed
+    FRAME_NEED_LATER,  // something did, but no window is ready for its picture
+    FRAME_NEED_OTHERS, // the main window isn't drawn
+    FRAME_NEED_ALL
+} E_FRAME_NEED;
+
+static E_FRAME_NEED frame_need_get(void) {
+    ENGINE_STATE_T* state = engine_state;
+    if (state->lost_count != platform_window_lost_count(0)) {
+        state->lost_count = platform_window_lost_count(0);
+        engine_request_redraw();
+    }
+    const b8 is_idle = state->idle_rendering && state->redraw_frames == 0 && !input_needs_frame() && !ui_host_system_needs_frame();
+    if (platform_windows_open_count() <= 1) {
+        state->other_frames = 0;
+        return is_idle ? FRAME_NEED_NONE : FRAME_NEED_ALL;
+    }
+    // With several windows none waits for another. The program runs when any of them wants a picture, and at 60 Hz when none
+    // does: hidden windows never do.
+    const b8 is_main_ready = renderer_main_window_ready();
+    const b8 has_others = state->other_frames > 0 || render_view_ui_windows_waiting();
+    E_FRAME_NEED need = FRAME_NEED_ALL;
+    if (is_idle || !is_main_ready) {
+        need = has_others ? FRAME_NEED_OTHERS : is_idle ? FRAME_NEED_NONE : FRAME_NEED_LATER;
+        if (need == FRAME_NEED_LATER && state->idle_rendering) return need;  // redraw_frames waits for the main window
+        if (need == FRAME_NEED_NONE) return need;
+        const b8 is_due = platform_windows_shown_count() != state->windows_shown || platform_get_absolute_time() - state->windows_time >= 1.0 / 60.0;
+        if (!is_due) return FRAME_NEED_LATER;
+        need = FRAME_NEED_OTHERS;
+    }
+    state->windows_shown = platform_windows_shown_count();
+    state->windows_time = platform_get_absolute_time();
+    if (state->other_frames > 0) state->other_frames--;
+    return need;
+}
+//END Which frames to run
+
 b8 render_loop(void) {
     // The platform feeds the engine's own input state, whatever the game left current.
     input_state_set_current(0);
@@ -248,13 +295,14 @@ b8 render_loop(void) {
     input_mouse_lock_update();
 
     if(!engine_state->is_suspended) {
-        if (engine_state->idle_rendering && engine_state->redraw_frames == 0 && !input_needs_frame() && !ui_host_system_needs_frame()) {
+        const E_FRAME_NEED need = frame_need_get();
+        if (need == FRAME_NEED_NONE || need == FRAME_NEED_LATER) {
             #ifndef YPLATFORM_WEB
-            platform_sleep(8);
+            platform_sleep(need == FRAME_NEED_NONE ? 8 : 1);
             #endif
             return true;
         }
-        if (engine_state->redraw_frames > 0) engine_state->redraw_frames--;
+        if (need == FRAME_NEED_ALL && engine_state->redraw_frames > 0) engine_state->redraw_frames--;
         // Update clock and get delta time.
         clock_update(&engine_state->clock);
         f64 current_time = engine_state->clock.elapsed;
@@ -299,6 +347,7 @@ b8 render_loop(void) {
             return false;
         }
 
+        packet.skips_main_window = need == FRAME_NEED_OTHERS;
         u64 before_presented = renderer_frames_presented_get();
         if (renderer_draw_frame(&packet, &engine_state->p_frame_data) &&
             renderer_frames_presented_get() > before_presented) {
@@ -623,6 +672,12 @@ static b8 engine_on_input_redraw(u16 code, void* sender, void* listener_inst, EV
     return false;
 }
 
+static b8 engine_on_window_event(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT context) {
+    (void)code; (void)sender; (void)listener_inst; (void)context;
+    engine_request_frame();
+    return false;
+}
+
 void engine_idle_rendering_set(b8 enabled) {
     if (engine_state) {
         engine_state->idle_rendering = enabled;
@@ -633,6 +688,12 @@ void engine_idle_rendering_set(b8 enabled) {
 void engine_request_redraw(void) {
     if (engine_state && engine_state->redraw_frames < 2) {
         engine_state->redraw_frames = 2;
+    }
+}
+
+void engine_request_frame(void) {
+    if (engine_state && engine_state->other_frames < 2) {
+        engine_state->other_frames = 2;
     }
 }
 
@@ -1057,7 +1118,8 @@ void engine_on_event_system_initialized(void) {
     event_register(EVENT_CODE_TOUCH_PRESSED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_TOUCH_MOVED, 0, engine_on_input_redraw);
     event_register(EVENT_CODE_TOUCH_RELEASED, 0, engine_on_input_redraw);
-    event_register(EVENT_CODE_WINDOW_INPUT, 0, engine_on_input_redraw);
+    event_register(EVENT_CODE_WINDOW_INPUT, 0, engine_on_window_event);
+    event_register(EVENT_CODE_WINDOW_RESIZED, 0, engine_on_window_event);
 }
 
 const struct FRAME_DATA* engine_frame_data_get(struct APPLICATION* game_instance) {

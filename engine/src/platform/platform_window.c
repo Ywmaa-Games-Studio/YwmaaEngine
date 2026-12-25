@@ -4,6 +4,7 @@
 
 #include "core/event.h"
 #include "core/logger.h"
+#include "input/input.h"
 #include "platform/xr/platform_xr.h"
 
 // In UI units; more than any screen, and few enough pixels for X11 at every scale.
@@ -11,7 +12,11 @@
 
 typedef struct WINDOW_SLOT {
     b8 is_open;
+    b8 is_closing;       // closed, but the system's window waits for platform_windows_hold(false)
+    b8 is_frame_pending; // a picture was presented and not shown yet
+    b8 is_hidden;
     u32 generation;  // of the handle to it, or of the last one
+    u32 lost_count;
     i32 min_width, min_height;
     PLATFORM_WINDOW_INFO info;
     INPUT_STATE* input;  // 0 for the main window, which has the engine's own
@@ -19,6 +24,9 @@ typedef struct WINDOW_SLOT {
 
 static WINDOW_SLOT slots[PLATFORM_WINDOWS_MAX];
 static const PLATFORM_WINDOW_BACKEND* backend = 0;
+static void (*release_callback)(PLATFORM_WINDOW window) = 0;
+static b8 is_held = false;
+static u32 shown_count = 0;
 
 static PLATFORM_WINDOW handle_of(u32 index) {
     return (PLATFORM_WINDOW){index, slots[index].generation};
@@ -32,6 +40,7 @@ static WINDOW_SLOT* slot_get(PLATFORM_WINDOW window) {
 
 static void slot_take(WINDOW_SLOT* slot, const PLATFORM_WINDOW_INFO* info) {
     slot->is_open = true;
+    slot->is_frame_pending = slot->is_hidden = false;
     if (++slot->generation == 0) slot->generation = 1;
     slot->min_width = slot->min_height = 0;
     slot->info = *info;
@@ -49,6 +58,13 @@ static b8 window_event(u16 code, PLATFORM_WINDOW window, const PLATFORM_WINDOW_I
     return event_fire(code, 0, context);
 }
 
+// The renderer's part of it goes first.
+static void system_window_close(u32 index) {
+    slots[index].is_closing = false;
+    if (release_callback) release_callback(handle_of(index));
+    backend->close(index);
+}
+
 static i32 size_limit(i32 size, i32 min) {
     if (size < min) size = min;
     if (size < 1) size = 1;
@@ -64,12 +80,13 @@ void platform_windows_start(const PLATFORM_WINDOW_BACKEND* new_backend) {
 
 void platform_windows_stop(void) {
     for (u32 i = 0; i < PLATFORM_WINDOWS_MAX; ++i) {
-        if (slots[i].is_open && i > 0) backend->close(i);
+        if ((slots[i].is_open || slots[i].is_closing) && i > 0) system_window_close(i);
         slots[i].is_open = false;
         input_state_window_close(slots[i].input);
         slots[i].input = 0;
     }
     backend = 0;
+    is_held = false;
 }
 
 void platform_window_resized(u32 index, u32 width, u32 height, f32 scale) {
@@ -124,7 +141,84 @@ b8 platform_window_close_requested(u32 index) {
     platform_window_close(window);
     return false;
 }
+
+void platform_window_frame_shown(u32 index) {
+    slots[index].is_frame_pending = false;
+    shown_count++;
+}
+
+void platform_window_hidden_set(u32 index, b8 is_hidden) {
+    slots[index].is_hidden = is_hidden;
+}
+
+void platform_window_picture_lost(u32 index) {
+    slots[index].lost_count++;
+}
 //END For the platforms
+
+//START For the renderer
+b8 platform_window_can_draw(PLATFORM_WINDOW window) {
+    const WINDOW_SLOT* slot = slot_get(window);
+    if (!slot) return false;
+    if (window.index == 0 && platform_windows_open_count() == 1) return true;
+    return !slot->is_frame_pending && !slot->is_hidden && slot->info.width > 0 && slot->info.height > 0;
+}
+
+void platform_window_present_begin(PLATFORM_WINDOW window) {
+    WINDOW_SLOT* slot = slot_get(window);
+    if (!slot || !backend || !backend->frame_request) return;
+    // Nobody asks then.
+    if (window.index == 0 && platform_windows_open_count() == 1) return;
+    slot->is_frame_pending = backend->frame_request(window.index);
+}
+
+void platform_window_present_failed(PLATFORM_WINDOW window) {
+    WINDOW_SLOT* slot = slot_get(window);
+    if (!slot || !slot->is_frame_pending) return;
+    slot->is_frame_pending = false;
+    backend->frame_cancel(window.index);
+}
+
+u32 platform_window_lost_count(u32 index) {
+    return slots[index].lost_count;
+}
+
+u32 platform_windows_shown_count(void) {
+    return shown_count;
+}
+
+u32 platform_windows_open_count(void) {
+    u32 count = 0;
+    for (u32 i = 0; i < PLATFORM_WINDOWS_MAX; ++i) count += slots[i].is_open;
+    return count;
+}
+
+b8 platform_window_size_get(PLATFORM_WINDOW window, u32* out_width, u32* out_height) {
+    const WINDOW_SLOT* slot = slot_get(window);
+    *out_width = slot ? slot->info.width : 0;
+    *out_height = slot ? slot->info.height : 0;
+    return slot != 0;
+}
+
+b8 platform_window_handle_info_get(PLATFORM_WINDOW window, u64* out_size, void* memory) {
+    *out_size = 0;
+    if (!slot_get(window)) return false;
+    if (window.index == 0) platform_get_handle_info(out_size, memory);
+    else if (backend && backend->handle_info_get) backend->handle_info_get(window.index, out_size, memory);
+    return *out_size > 0;
+}
+
+void platform_windows_release_set(void (*release)(PLATFORM_WINDOW window)) {
+    release_callback = release;
+}
+
+void platform_windows_hold(b8 hold) {
+    is_held = hold;
+    for (u32 i = 1; i < PLATFORM_WINDOWS_MAX && !is_held; ++i) {
+        if (slots[i].is_closing) system_window_close(i);
+    }
+}
+//END For the renderer
 
 b8 platform_windows_supported(void) {
     return backend != 0 && !platform_xr_requested();
@@ -138,7 +232,7 @@ E_PLATFORM_ERROR_CODE platform_window_open(const PLATFORM_WINDOW_CONFIG* config,
     *out_window = PLATFORM_WINDOW_NONE;
     if (!platform_windows_supported()) return PLATFORM_ERROR_UNSUPPORTED;
     u32 index = 1;
-    while (index < PLATFORM_WINDOWS_MAX && slots[index].is_open) ++index;
+    while (index < PLATFORM_WINDOWS_MAX && (slots[index].is_open || slots[index].is_closing)) ++index;
     if (index == PLATFORM_WINDOWS_MAX) {
         PRINT_WARNING("No more than %u windows can be open.", PLATFORM_WINDOWS_MAX);
         return PLATFORM_ERROR_LIMIT_REACHED;
@@ -180,7 +274,8 @@ b8 platform_window_close(PLATFORM_WINDOW window) {
         return false;
     }
     slot->is_open = false;
-    backend->close(window.index);
+    if (is_held) slot->is_closing = true;
+    else system_window_close(window.index);
     // Kept until the next frame: this can be called from one of the window's own input events.
     input_state_window_close(slot->input);
     slot->input = 0;

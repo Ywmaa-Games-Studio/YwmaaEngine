@@ -19,11 +19,11 @@ typedef struct WIN32_HANDLE_INFO {
 
    
 // Surface creation for WebGPU
-b8 platform_create_webgpu_surface(WEBGPU_CONTEXT *context) {
+b8 platform_create_webgpu_surface(WEBGPU_CONTEXT* context, PLATFORM_WINDOW window, WGPUSurface* out_surface) {
     u64 size = 0;
-    platform_get_handle_info(&size, 0);
+    if (!platform_window_handle_info_get(window, &size, 0)) return false;
     void *block = yallocate_aligned(size, 8, MEMORY_TAG_RENDERER);
-    platform_get_handle_info(&size, block);
+    platform_window_handle_info_get(window, &size, block);
 
     WIN32_HANDLE_INFO *handle = (WIN32_HANDLE_INFO *)block;
 
@@ -36,12 +36,13 @@ b8 platform_create_webgpu_surface(WEBGPU_CONTEXT *context) {
     fromWindowsHWND.chain.sType = WGPUSType_SurfaceSourceWindowsHWND;
     fromWindowsHWND.hinstance = handle->h_instance;
     fromWindowsHWND.hwnd = handle->hwnd;
+    yfree(block);
 
     WGPUSurfaceDescriptor surfaceDescriptor = {0};
     surfaceDescriptor.nextInChain = &fromWindowsHWND.chain;
     surfaceDescriptor.label = (WGPUStringView){"Windows Surface", sizeof("Windows Surface")};
 
-    context->surface = wgpuInstanceCreateSurface(context->instance, &surfaceDescriptor);
+    *out_surface = wgpuInstanceCreateSurface(context->instance, &surfaceDescriptor);
 
     return true;
 }

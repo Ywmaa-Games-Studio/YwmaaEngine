@@ -222,7 +222,7 @@ YAPI u32 platform_keyboard_inset_get(void);
 
 //START Windows
 // The main window is there from the start; these open more, where the platform can (Linux so far). Only on the main thread.
-// Until the renderers can draw into them they are empty.
+// They have one plain color until the program draws into them, with RENDER_PACKET.windows.
 //
 // Each has an input state of its own (input.h), with its own mouse position, held keys and keymaps. platform_cursor_set,
 // platform_text_input_*, platform_clipboard_request_text and platform_file_drag_get are about the window whose state is
@@ -302,6 +302,8 @@ YAPI b8 platform_window_title_set(PLATFORM_WINDOW window, const char* title);
 YAPI b8 platform_window_size_set(PLATFORM_WINDOW window, i32 width, i32 height);
 /** @brief In what PLATFORM_WINDOW_INFO gives, to put a window back. False on Wayland. */
 YAPI b8 platform_window_position_set(PLATFORM_WINDOW window, i32 x, i32 y);
+/** @brief platform_get_handle_info for any window. For renderers: from then on the window shows only what they draw. */
+YAPI b8 platform_window_handle_info_get(PLATFORM_WINDOW window, u64* out_size, void* memory);
 //END Windows
 
 //START Display

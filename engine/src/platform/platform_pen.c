@@ -3,6 +3,7 @@
 #include <math.h>
 
 #include "platform/platform_touch.h"
+#include "input/input.h"
 #include "platform/platform_window.h"
 
 static INPUT_PEN_SAMPLE last_sample;

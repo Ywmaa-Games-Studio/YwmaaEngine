@@ -96,6 +96,8 @@ void vulkan_swapchain_present(
     VkSemaphore render_complete_semaphore,
     u32 present_image_index) {
 
+    platform_window_present_begin(platform_window_main_get());
+
     // Return the image to the swapchain for presentation.
     VkPresentInfoKHR present_info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present_info.waitSemaphoreCount = 1;
@@ -106,20 +108,87 @@ void vulkan_swapchain_present(
     present_info.pResults = 0;
 
     VkResult result = vkQueuePresentKHR(present_queue, &present_info);
-    if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
-        // Swapchain is out of date, suboptimal or a framebuffer resize has occurred. Trigger swapchain recreation.
-        //vulkan_swapchain_recreate(context, context->framebuffer_width, context->framebuffer_height, swapchain);
-    } else if (result != VK_SUCCESS) {
-        PRINT_ERROR("Failed to present swap chain image!");
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+        platform_window_present_failed(platform_window_main_get());
+        // Out of date: the next frame notices, and makes a new swapchain.
+        if (result != VK_ERROR_OUT_OF_DATE_KHR) PRINT_ERROR("Failed to present swap chain image!");
+    }
+}
+
+VkSwapchainCreateInfoKHR vulkan_swapchain_info_get(
+    const VULKAN_CONTEXT* context,
+    VkSurfaceKHR surface,
+    const VkSurfaceCapabilitiesKHR* capabilities,
+    u32 width,
+    u32 height) {
+    VkSwapchainCreateInfoKHR info = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    info.surface = surface;
+
+    // The surface decides, unless it has no size of its own. Clamp to the value allowed by the GPU.
+    VkExtent2D extent = {width, height};
+    if (capabilities->currentExtent.width != UINT32_MAX) {
+        extent = capabilities->currentExtent;
+    }
+    info.imageExtent.width = YCLAMP(extent.width, capabilities->minImageExtent.width, capabilities->maxImageExtent.width);
+    info.imageExtent.height = YCLAMP(extent.height, capabilities->minImageExtent.height, capabilities->maxImageExtent.height);
+
+    // One image more than frames in flight, or what the surface needs if that is more. Asking for further images
+    // made Sponza 3.5 ms per frame slower on a Mali-G610.
+    u32 image_count = YMAX(capabilities->minImageCount, VULKAN_MAX_FRAMES_IN_FLIGHT + 1);
+    if (capabilities->maxImageCount > 0 && image_count > capabilities->maxImageCount) {
+        image_count = capabilities->maxImageCount;
     }
 
-    // Increment (and loop) the index.
-    context->current_frame = (context->current_frame + 1) % swapchain->max_frames_in_flight;
+    // Per-image arrays in vulkan_types.inl are sized for at most VULKAN_MAX_SWAPCHAIN_IMAGES.
+    if (image_count > VULKAN_MAX_SWAPCHAIN_IMAGES) {
+        image_count = YMAX(capabilities->minImageCount, VULKAN_MAX_SWAPCHAIN_IMAGES);
+    }
+
+    info.minImageCount = image_count;
+
+    info.imageArrayLayers = 1;
+    info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+
+    // Setup the queue family indices
+    if (context->device.graphics_queue_index != context->device.present_queue_index) {
+        static u32 families[2];  // outlives this function
+        families[0] = (u32)context->device.graphics_queue_index;
+        families[1] = (u32)context->device.present_queue_index;
+        info.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
+        info.queueFamilyIndexCount = 2;
+        info.pQueueFamilyIndices = families;
+    } else {
+        info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        info.queueFamilyIndexCount = 0;
+        info.pQueueFamilyIndices = 0;
+    }
+
+    // Rendering isn't pre-rotated, so prefer identity and let the compositor rotate if needed
+    // (on Android, currentTransform follows the device orientation).
+    if (capabilities->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
+        info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    } else {
+        info.preTransform = capabilities->currentTransform;
+    }
+
+    // Prefer opaque, falling back to whatever the surface supports (Android often only has inherit).
+    const VkCompositeAlphaFlagBitsKHR composite_alpha_candidates[] = {
+        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+        VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR};
+    info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    for (u32 i = 0; i < sizeof(composite_alpha_candidates) / sizeof(composite_alpha_candidates[0]); ++i) {
+        if (capabilities->supportedCompositeAlpha & composite_alpha_candidates[i]) {
+            info.compositeAlpha = composite_alpha_candidates[i];
+            break;
+        }
+    }
+    info.clipped = VK_TRUE;
+    return info;
 }
 
 static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONFIG_FLAGS flags, VULKAN_SWAPCHAIN* swapchain) {
-    VkExtent2D swapchain_extent = {width, height};
-
     // Choose a swap surface format.
     b8 found = false;
     for (u32 i = 0; i < context->device.swapchain_support.format_count; ++i) {
@@ -181,86 +250,22 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
         context->surface,
         &context->device.swapchain_support);
 
-    // Swapchain extent
-    if (context->device.swapchain_support.capabilities.currentExtent.width != UINT32_MAX) {
-        swapchain_extent = context->device.swapchain_support.capabilities.currentExtent;
-    }
-
-    // Clamp to the value allowed by the GPU.
-    VkExtent2D min = context->device.swapchain_support.capabilities.minImageExtent;
-    VkExtent2D max = context->device.swapchain_support.capabilities.maxImageExtent;
-    swapchain_extent.width = YCLAMP(swapchain_extent.width, min.width, max.width);
-    swapchain_extent.height = YCLAMP(swapchain_extent.height, min.height, max.height);
-
-    // One image more than frames in flight, or what the surface needs if that is more. Asking for further images
-    // made Sponza 3.5 ms per frame slower on a Mali-G610.
-    u32 image_count = YMAX(context->device.swapchain_support.capabilities.minImageCount, VULKAN_MAX_FRAMES_IN_FLIGHT + 1);
-    if (context->device.swapchain_support.capabilities.maxImageCount > 0 && image_count > context->device.swapchain_support.capabilities.maxImageCount) {
-        image_count = context->device.swapchain_support.capabilities.maxImageCount;
-    }
-
-    // Per-image arrays in vulkan_types.inl are sized for at most VULKAN_MAX_SWAPCHAIN_IMAGES.
-    if (image_count > VULKAN_MAX_SWAPCHAIN_IMAGES) {
-        image_count = YMAX(context->device.swapchain_support.capabilities.minImageCount, VULKAN_MAX_SWAPCHAIN_IMAGES);
-    }
+    VkSwapchainCreateInfoKHR swapchain_create_info = vulkan_swapchain_info_get(
+        context, context->surface, &context->device.swapchain_support.capabilities, width, height);
+    const VkExtent2D swapchain_extent = swapchain_create_info.imageExtent;
+    const u32 image_count = swapchain_create_info.minImageCount;
 
     // Frames in flight are independent of the image count (some Android drivers require 6+ images).
     swapchain->max_frames_in_flight = YMIN(image_count - 1, VULKAN_MAX_FRAMES_IN_FLIGHT);
 
-    // Swapchain create info
-    VkSwapchainCreateInfoKHR swapchain_create_info = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-    swapchain_create_info.surface = context->surface;
-    swapchain_create_info.minImageCount = image_count;
     swapchain_create_info.imageFormat = swapchain->image_format.format;
     swapchain_create_info.imageColorSpace = swapchain->image_format.colorSpace;
-    swapchain_create_info.imageExtent = swapchain_extent;
-    swapchain_create_info.imageArrayLayers = 1;
-    swapchain_create_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     context->can_copy_pictures = engine_pictures_get() && (context->device.swapchain_support.capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (context->can_copy_pictures) {
         swapchain_create_info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     }
 
-    // Setup the queue family indices
-    if (context->device.graphics_queue_index != context->device.present_queue_index) {
-        u32 queueFamilyIndices[] = {
-            (u32)context->device.graphics_queue_index,
-            (u32)context->device.present_queue_index};
-        swapchain_create_info.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
-        swapchain_create_info.queueFamilyIndexCount = 2;
-        swapchain_create_info.pQueueFamilyIndices = queueFamilyIndices;
-    } else {
-        swapchain_create_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        swapchain_create_info.queueFamilyIndexCount = 0;
-        swapchain_create_info.pQueueFamilyIndices = 0;
-    }
-
-    const VkSurfaceCapabilitiesKHR* capabilities = &context->device.swapchain_support.capabilities;
-
-    // Rendering isn't pre-rotated, so prefer identity and let the compositor rotate if needed
-    // (on Android, currentTransform follows the device orientation).
-    if (capabilities->supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
-        swapchain_create_info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-    } else {
-        swapchain_create_info.preTransform = capabilities->currentTransform;
-    }
-
-    // Prefer opaque, falling back to whatever the surface supports (Android often only has inherit).
-    const VkCompositeAlphaFlagBitsKHR composite_alpha_candidates[] = {
-        VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-        VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
-        VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
-        VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR};
-    swapchain_create_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    for (u32 i = 0; i < sizeof(composite_alpha_candidates) / sizeof(composite_alpha_candidates[0]); ++i) {
-        if (capabilities->supportedCompositeAlpha & composite_alpha_candidates[i]) {
-            swapchain_create_info.compositeAlpha = composite_alpha_candidates[i];
-            break;
-        }
-    }
     swapchain_create_info.presentMode = present_mode;
-    swapchain_create_info.clipped = VK_TRUE;
-    swapchain_create_info.oldSwapchain = 0;
 
     VK_CHECK(vkCreateSwapchainKHR(context->device.logical_device, &swapchain_create_info, context->allocator, &swapchain->handle));
 

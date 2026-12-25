@@ -452,6 +452,7 @@ b8 application_render(APPLICATION* application_instance, struct RENDER_PACKET* p
         PRINT_ERROR("Failed to build render packet from scene.");
         return false;
     }
+    game_windows_draw(application_instance, packet);
 
     clock_update(&state->render_clock);
 

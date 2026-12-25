@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "platform/webgpu_platform.h"
 #include "webgpu_swapchain.h"
+#include "webgpu_window.h"
 #include "webgpu_device.h"
 #include "webgpu_image.h"
 #include "webgpu_shader_utils.h"
@@ -292,7 +293,7 @@ b8 webgpu_renderer_backend_init(RENDERER_PLUGIN* plugin, const  RENDERER_BACKEND
 
     //START Surface
     PRINT_DEBUG("Creating WebGPU surface...");
-    if (!platform_create_webgpu_surface(context)) {
+    if (!platform_create_webgpu_surface(context, platform_window_main_get(), &context->surface)) {
         PRINT_ERROR("Failed to create platform surface!");
         return false;
     }
@@ -526,6 +527,7 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
         webgpu_device_poll(context);
     }
 
+    webgpu_windows_destroy(context);
     webgpu_swapchain_destroy(context);
 
     if (context->depth_texture) {
@@ -655,11 +657,12 @@ void webgpu_renderer_backend_on_resized(RENDERER_PLUGIN* plugin, u16 width, u16 
     PRINT_INFO("WebGPU renderer backend->resized: w/h/gen: %i/%i/%llu", width, height, context->framebuffer_size_generation);
 }
 
-b8 webgpu_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data) {
+b8 webgpu_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data, b8 has_main_window) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     wgpuInstanceProcessEvents(context->instance);
+    context->has_window_image = false;
     // Check if recreating swap chain and boot out.
-    if (context->recreating_swapchain) {
+    if (has_main_window && context->recreating_swapchain) {
         b8 result = webgpu_device_poll(context);
         if (!result) {
             PRINT_ERROR("webgpu_renderer_backend_frame_begin wgpuDevicePoll failed");
@@ -671,7 +674,7 @@ b8 webgpu_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
 
     // Check if the framebuffer has been resized. If so, a new swapchain must be created.
     // Also include a vsync changed check.
-    if (context->framebuffer_size_generation != context->framebuffer_size_last_generation || context->render_flag_changed) {
+    if (has_main_window && (context->framebuffer_size_generation != context->framebuffer_size_last_generation || context->render_flag_changed)) {
         b8 result = webgpu_device_poll(context);
         if (!result) {
             PRINT_ERROR("webgpu_renderer_backend_frame_begin wgpuDevicePoll failed");
@@ -692,14 +695,17 @@ b8 webgpu_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
         return false;
     }
     // Render Texture View
-    WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)context->render_texture->internal_data;
-    image->handle = NULL;
-    image->width = context->framebuffer_width;
-    image->height = context->framebuffer_height;
-    image->view = get_next_surface_texture_view(context);
-    if (!image->view) {
-        PRINT_ERROR("Failed to create surface/render texture view.");
-        return false;
+    if (has_main_window) {
+        WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)context->render_texture->internal_data;
+        image->handle = NULL;
+        image->width = context->framebuffer_width;
+        image->height = context->framebuffer_height;
+        image->view = get_next_surface_texture_view(context);
+        if (!image->view) {
+            PRINT_ERROR("Failed to create surface/render texture view.");
+            return false;
+        }
+        context->has_window_image = true;
     }
 
     //START Prepare dynamic uniform rings for this frame.
@@ -811,10 +817,17 @@ b8 webgpu_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
 
 #ifndef YPLATFORM_WEB
     //Present Texture
-    wgpuSurfacePresent(context->surface);
+    if (context->has_window_image) {
+        platform_window_present_begin(platform_window_main_get());
+        if (wgpuSurfacePresent(context->surface) != WGPUStatus_Success) platform_window_present_failed(platform_window_main_get());
+    }
 #else
     //emscripten_request_animation_frame(frame, NULL);
 #endif
+
+    webgpu_windows_present(context);
+    if (!context->has_window_image) return true;
+    context->has_window_image = false;
 
     // Render Texture View
     WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)context->render_texture->internal_data;
@@ -934,6 +947,7 @@ b8 webgpu_renderer_renderpass_begin(RENDERER_PLUGIN* plugin, RENDERPASS* pass, R
     for (u32 i = 0; i < target->attachment_count; ++i) {
         if (target->attachments[i].type == RENDER_TARGET_ATTACHMENT_TYPE_COLOR) {
             WGPURenderPassColorAttachment* color_attachment = (WGPURenderPassColorAttachment*)(internal_data->descriptor.colorAttachments);
+            color_attachment[color_idx].clearValue = (WGPUColor){pass->clear_color.r, pass->clear_color.g, pass->clear_color.b, pass->clear_color.a};
             color_attachment[color_idx++].view = attachment_views[i];
         }
     }
@@ -1849,12 +1863,6 @@ b8 webgpu_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
             #ifdef YPLATFORM_WEB
             render_pass_color_attachment.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
             #endif
-            WGPUColor color = {0};
-            color.r = out_renderpass->clear_color.r;
-            color.g = out_renderpass->clear_color.g;
-            color.b = out_renderpass->clear_color.b;
-            color.a = out_renderpass->clear_color.a;
-            render_pass_color_attachment.clearValue = color;
 
             // Determine which load operation to use.
             if (attachment_config->load_operation == RENDER_TARGET_ATTACHMENT_LOAD_OPERATION_DONT_CARE) {

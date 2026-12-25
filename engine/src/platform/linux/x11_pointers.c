@@ -9,6 +9,7 @@
 
 #include "math/ymath.h"
 #include "platform/platform_touch.h"
+#include "input/input.h"
 #include "platform/platform_window.h"
 
 static X11_POINTER_DEVICE* device_find(X11_POINTERS* pointers, i32 id) {

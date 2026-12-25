@@ -3,6 +3,7 @@
 #include "renderer/render_graph.h"
 #include "renderer/renderer_picture.h"
 #include "renderer/views/render_view_ui_panels.h"
+#include "renderer/views/render_view_ui_windows.h"
 #include "renderer/views/render_view_world.h"
 #include <stdint.h>
 
@@ -15,6 +16,7 @@
 #include "core/ystring.h"
 #include "math/ymath.h"
 #include "platform/platform.h"
+#include "platform/platform_window.h"
 
 #include "resources/resource_types.h"
 #include "core/systems_manager.h"
@@ -148,6 +150,12 @@ static void renderer_pass_state_reset(RENDERER_SYSTEM_STATE* state_ptr) {
     state_ptr->scissor_valid = false;
 }
 
+// A window closes: the backend frees its part first.
+static void window_release(PLATFORM_WINDOW window) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr && state_ptr->plugin.window_destroy) state_ptr->plugin.window_destroy(&state_ptr->plugin, window);
+}
+
 b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     RENDERER_SYSTEM_CONFIG* typed_config = (RENDERER_SYSTEM_CONFIG*)config;
     *memory_requirement = sizeof(RENDERER_SYSTEM_STATE);
@@ -234,6 +242,7 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
         PRINT_ERROR("Renderer backend failed to initialize. Shutting down.");
         return false;
     }
+    platform_windows_release_set(window_release);
 
     return true;
 }
@@ -377,6 +386,7 @@ void renderer_system_shutdown(void* state) {
             renderer_renderbuffer_destroy(&typed_state->object_index_buffer);
             typed_state->device_initialized = false;
         }
+        platform_windows_release_set(0);
         typed_state->plugin.shutdown(&typed_state->plugin);
     }
 }
@@ -1442,9 +1452,19 @@ static b8 render_xr_eyes(RENDERER_SYSTEM_STATE* state_ptr, RENDER_PACKET* packet
     return true;
 }
 
-b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_data) {
+b8 renderer_main_window_ready(void) {
+    return !renderer_flag_enabled_get(RENDERER_CONFIG_FLAG_VSYNC_ENABLED_BIT) || platform_window_can_draw(platform_window_main_get());
+}
+
+RENDER_TARGET* renderer_window_begin(PLATFORM_WINDOW window, u32 width, u32 height, RENDERPASS* pass) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr->plugin.window_begin ? state_ptr->plugin.window_begin(&state_ptr->plugin, window, width, height, pass) : 0;
+}
+
+static b8 draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_data) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->plugin.frame_number++;
+    b8 has_main_window = !packet->skips_main_window;
     // Make sure the window is not currently being resized by waiting a designated
     // number of frames after the last resize operation before performing the backend updates.
     if (state_ptr->resizing) {
@@ -1472,10 +1492,13 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
             state_ptr->frames_since_resize = 0;
             state_ptr->resizing = false;
         } else {
-            // Skip rendering the frame and try again next time.
-            return true;
+            // Not drawn in this frame, try again next time, also with idle rendering.
+            has_main_window = false;
+            engine_request_redraw();
         }
     }
+    const b8 has_windows = packet->window_count > 0 && render_view_ui_windows_prepare(packet);
+    if (!has_main_window && !has_windows) return true;
 
     const RENDER_VIEW_PACKET* world = world_packet_find(packet);
     state_ptr->has_camera_matrices = world != 0;
@@ -1491,20 +1514,25 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
     yzero_memory(&state_ptr->current_frame_stats, sizeof(RENDERER_FRAME_STATS));
     state_ptr->post_timing_open = false;
     f64 t_total_start = platform_get_absolute_time();
-    if (state_ptr->plugin.frame_begin(&state_ptr->plugin, p_frame_data)) {
+    if (state_ptr->plugin.frame_begin(&state_ptr->plugin, p_frame_data, has_main_window)) {
         f64 t_after_begin = platform_get_absolute_time();
         state_ptr->current_frame_stats.cpu_frame_begin_ms = (t_after_begin - t_total_start) * 1000.0;
 
         u8 eye_count = state_ptr->plugin.xr_eye_count_get ? state_ptr->plugin.xr_eye_count_get(&state_ptr->plugin) : 0;
-        if (eye_count == 0) {
+        if (eye_count == 0 && has_main_window) {
             u8 attachment_index = state_ptr->plugin.window_attachment_index_get(&state_ptr->plugin);
             if (!renderer_execute_views_via_graph(state_ptr, packet, packet->view_count, attachment_index, false)) {
                 PRINT_ERROR("Error executing frame render graph.");
                 return false;
             }
             renderer_picture_on_drawn(&state_ptr->plugin, attachment_index, 0, 0);
-        } else if (!render_xr_eyes(state_ptr, packet, eye_count)) {
+        } else if (eye_count > 0 && !render_xr_eyes(state_ptr, packet, eye_count)) {
             return false;
+        }
+        if (has_windows) {
+            renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_UI);
+            render_view_ui_windows_draw(packet, state_ptr->plugin.frame_number);
+            renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_UI);
         }
 
         f64 t_after_views = platform_get_absolute_time();
@@ -1521,6 +1549,7 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
             PRINT_ERROR("renderer_end_frame failed. Application shutting down...");
             return false;
         }
+        if (!has_main_window) return true;
         renderer_picture_on_submitted(&state_ptr->plugin);
         if (state_ptr->plugin.gpu_timings_get) {
             RHI_GPU_FRAME_TIMINGS gpu_timings = {0};
@@ -1541,6 +1570,14 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
     }
 
     return true;
+}
+
+b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_data) {
+    // A window that closes meanwhile stays until its picture is submitted.
+    platform_windows_hold(true);
+    const b8 is_drawn = draw_frame(packet, p_frame_data);
+    platform_windows_hold(false);
+    return is_drawn;
 }
 
 u64 renderer_frames_presented_get(void) {

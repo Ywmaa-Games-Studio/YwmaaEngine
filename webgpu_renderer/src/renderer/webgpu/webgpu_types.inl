@@ -1,6 +1,7 @@
 #pragma once
 #include "renderer/renderer_types.inl"
 #include "defines.h"
+#include "platform/platform_window.h"
 #include "data_structures/hashtable.h"
 #define WGPU_SHARED_LIBRARY
 #ifdef YPLATFORM_WEB
@@ -319,6 +320,10 @@ typedef struct WEBGPU_CONTEXT {
     u32 current_target_height;
 
     WGPUSurfaceTexture current_surface_texture;
+    /** @brief Whether this frame draws the main window. */
+    b8 has_window_image;
+    /** @brief The other windows that were drawn to, by index (webgpu_window.c). */
+    struct WEBGPU_WINDOW* windows[PLATFORM_WINDOWS_MAX];
     TEXTURE* render_texture;
     TEXTURE* depth_texture;
     WGPUTextureFormat swapchain_format;

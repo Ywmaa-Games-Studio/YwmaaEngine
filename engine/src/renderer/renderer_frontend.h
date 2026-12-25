@@ -23,6 +23,10 @@ YAPI struct RENDER_GRAPH* renderer_frame_graph_get(void);
 YAPI void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats);
 /** @brief Returns the number of frames actually rendered and presented (excludes skipped resize frames). */
 YAPI u64 renderer_frames_presented_get(void);
+/** @brief Whether drawing the main window won't make the others wait: with VSync, only once the system wants its next picture. */
+YAPI b8 renderer_main_window_ready(void);
+/** @brief RENDERER_PLUGIN.window_begin; 0 also if the renderer can't draw into other windows. */
+YAPI RENDER_TARGET* renderer_window_begin(PLATFORM_WINDOW window, u32 width, u32 height, RENDERPASS* pass);
 YAPI void renderer_frame_stats_log(void);
 /** @brief Adds to this frame's count of world objects uploaded to the GPU. */
 YAPI void renderer_object_updates_add(u32 count);

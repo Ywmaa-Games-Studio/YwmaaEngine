@@ -84,6 +84,11 @@ YAPI const struct FRAME_DATA* engine_frame_data_get(struct APPLICATION* game_ins
 YAPI void engine_idle_rendering_set(b8 enabled);
 /** @brief Requests redraw frames when idle rendering is enabled. */
 YAPI void engine_request_redraw(void);
+/**
+ * @brief With idle rendering and several windows: runs the next frames without drawing the main window, so that the others
+ * can change (RENDER_WINDOW_PACKET). Input in one of them does this by itself.
+ */
+YAPI void engine_request_frame(void);
 /** @brief Schedules a mid-game same-backend renderer rebuild at the end of the current frame. */
 YAPI void engine_renderer_rebuild_request(void);
 /** @brief Synchronously tears down and rebuilds GPU systems on the active backend. */

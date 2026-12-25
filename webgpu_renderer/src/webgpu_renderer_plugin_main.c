@@ -1,6 +1,7 @@
 #include "webgpu_renderer_plugin_main.h"
 
 #include "renderer/webgpu/webgpu_backend.h"
+#include "renderer/webgpu/webgpu_window.h"
 
 b8 webgpu_renderer_create(void* out_interface) {
     RENDERER_PLUGIN* out_renderer_backend = out_interface;
@@ -12,6 +13,8 @@ b8 webgpu_renderer_create(void* out_interface) {
     out_renderer_backend->capabilities_get = webgpu_renderer_capabilities_get;
     out_renderer_backend->frame_begin = webgpu_renderer_backend_frame_begin;
     out_renderer_backend->frame_end = webgpu_renderer_backend_frame_end;
+    out_renderer_backend->window_begin = webgpu_renderer_window_begin;
+    out_renderer_backend->window_destroy = webgpu_renderer_window_destroy;
     out_renderer_backend->viewport_set = webgpu_renderer_viewport_set;
     out_renderer_backend->viewport_reset = webgpu_renderer_viewport_reset;
     out_renderer_backend->scissor_set = webgpu_renderer_scissor_set;

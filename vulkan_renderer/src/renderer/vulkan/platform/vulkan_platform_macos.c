@@ -25,21 +25,22 @@ void platform_get_required_extension_names(const char ***names_darray) {
     darray_push(*names_darray, &VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
 }
 
-b8 platform_create_vulkan_surface(VULKAN_CONTEXT *context) {
+b8 platform_create_vulkan_surface(VULKAN_CONTEXT* context, PLATFORM_WINDOW window, VkSurfaceKHR* out_surface) {
     u64 size = 0;
-    platform_get_handle_info(&size, 0);
+    if (!platform_window_handle_info_get(window, &size, 0)) return false;
     void *block = yallocate_aligned(size, 8, MEMORY_TAG_RENDERER);
-    platform_get_handle_info(&size, block);
+    platform_window_handle_info_get(window, &size, block);
 
 
     VkMetalSurfaceCreateInfoEXT create_info = {VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT};
     create_info.pLayer = ((MACOS_HANDLE_INFO*)block)->layer;
+    yfree(block);
 
     VkResult result = vkCreateMetalSurfaceEXT(
         context->instance, 
         &create_info,
         context->allocator,
-        &context->surface);
+        out_surface);
     if (result != VK_SUCCESS) {
         PRINT_ERROR("Vulkan surface creation failed.");
         return false;

@@ -112,6 +112,7 @@ WAYLAND_SYM(int, wl_display_reconnect, (struct wl_display*))
 
 WAYLAND_INTERFACE(wl_seat_interface)
 WAYLAND_INTERFACE(wl_surface_interface)
+WAYLAND_INTERFACE(wl_callback_interface)
 WAYLAND_INTERFACE(wl_shm_pool_interface)
 WAYLAND_INTERFACE(wl_buffer_interface)
 WAYLAND_INTERFACE(wl_registry_interface)

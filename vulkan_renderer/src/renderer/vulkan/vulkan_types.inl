@@ -1,5 +1,6 @@
 #pragma once
 
+#include "platform/platform_window.h"
 #include "defines.h"
 #include "core/asserts.h"
 #include "core/logger.h"
@@ -476,6 +477,11 @@ typedef struct VULKAN_CONTEXT {
     VULKAN_DEVICE device;
 
     VULKAN_SWAPCHAIN swapchain;
+
+    /** @brief Whether this frame draws into an image of the main window. */
+    b8 has_window_image;
+    /** @brief The other windows by their index (vulkan_window.h), 0: nothing was drawn into it yet. */
+    struct VULKAN_WINDOW* windows[PLATFORM_WINDOWS_MAX];
 
     // darray
     VULKAN_COMMAND_BUFFER* graphics_command_buffers;

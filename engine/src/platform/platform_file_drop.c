@@ -1,6 +1,7 @@
 #include "platform/platform_file_drop.h"
 
 #include "core/event.h"
+#include "input/input.h"
 #include "platform/platform_window.h"
 
 #include <stdlib.h>

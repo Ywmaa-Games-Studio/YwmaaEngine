@@ -5,6 +5,7 @@
 #include "resources/resource_types.h"
 #include "memory/freelist.h"
 #include "renderer/render_device.h"
+#include "platform/platform.h"
 
 struct SHADER;
 struct SHADER_UNIFORM;
@@ -379,7 +380,11 @@ typedef struct RENDERER_PLUGIN {
 
     void (*resized)(struct RENDERER_PLUGIN* plugin, u16 width, u16 height);
 
-    b8 (*frame_begin)(struct RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data);
+    /**
+     * @param has_main_window False: only other windows are drawn in this frame, with window_begin. The main one keeps its
+     * picture, and its attachments can't be used. Ignored in XR.
+     */
+    b8 (*frame_begin)(struct RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data, b8 has_main_window);
     b8 (*frame_end)(struct RENDERER_PLUGIN* plugin, const struct FRAME_DATA* p_frame_data);
 
     /**
@@ -689,6 +694,20 @@ typedef struct RENDERER_PLUGIN {
      * @param plugin A pointer to the renderer plugin interface.
      */
     u8 (*window_attachment_count_get)(struct RENDERER_PLUGIN* plugin);
+
+    //START Windows besides the main one. Optional
+    /**
+     * @brief Gets the next image of a window, between frame_begin and frame_end, which presents it. Makes what the window
+     * needs, also again when its size changed. Never waits for an image if the system allows that.
+     *
+     * @param width The window's size in pixels. The attachment's can differ while it is being resized.
+     * @param pass The pass that will draw into it: the same for all windows, with one color attachment.
+     * @return What to draw into, or 0 if there is no image now: try again in the next frame.
+     */
+    RENDER_TARGET* (*window_begin)(struct RENDERER_PLUGIN* plugin, PLATFORM_WINDOW window, u32 width, u32 height, RENDERPASS* pass);
+    /** @brief Waits for the GPU and frees what window_begin made, before the system's window goes away. Not during a frame. */
+    void (*window_destroy)(struct RENDERER_PLUGIN* plugin, PLATFORM_WINDOW window);
+    //END Windows besides the main one
 
     /**
      * @brief Returns the number of XR eyes to render this frame, or 0 when not rendering in XR. They are drawn at once,
@@ -1130,9 +1149,25 @@ typedef struct SKYBOX_PACKET_DATA {
  * to the renderer to render a given frame. Consists of any data required,
  * such as delta time and a collection of views to be rendered.
  */
+/** @brief What a window besides the main one shows (platform_window_open): only UI, which can contain pictures of the world. */
+typedef struct RENDER_WINDOW_PACKET {
+    PLATFORM_WINDOW window;
+    /** @brief In the window's framebuffer pixels. All of it, also when it didn't change: it may have to be drawn again. */
+    const struct UI_DRAW_LAYERS* ui_layers;
+    /** @brief Behind the UI. */
+    Vector4 clear_color;
+    /** @brief False: the same as in the last frame, so the window isn't drawn unless its size changed. */
+    b8 is_changed;
+} RENDER_WINDOW_PACKET;
+
 typedef struct RENDER_PACKET {
     /** The number of views to be rendered. */
     u16 view_count;
     /** An array of views to be rendered. */
     RENDER_VIEW_PACKET* views;
+    /** @brief The other windows, in any order. One that isn't here keeps its picture. Must stay valid until the frame is drawn. */
+    u32 window_count;
+    const RENDER_WINDOW_PACKET* windows;
+    /** @brief Set by the engine: the main window keeps its picture, because it didn't change or nobody can see it. */
+    b8 skips_main_window;
 } RENDER_PACKET;

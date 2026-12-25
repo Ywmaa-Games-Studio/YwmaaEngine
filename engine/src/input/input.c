@@ -3,6 +3,7 @@
 #include "core/ymemory.h"
 #include "core/logger.h"
 #include "input/keymap.h"
+#include "core/engine.h"
 #include "core/frame_data.h"
 #include "data_structures/stack.h"
 #include "platform/platform.h"
@@ -905,6 +906,8 @@ void input_process_button(E_BUTTONS button, b8 pressed) {
 void input_process_mouse_move(i16 x, i16 y) {
     INPUT_STATE* state_ptr = state_for_input();
     if (!state_ptr) return;
+    // Picture tests move the pointer themselves. Someone who uses the computer meanwhile would spoil them.
+    if (engine_pictures_get()) return;
     // Only process if actually different
     if (state_ptr->mouse_current.x != x || state_ptr->mouse_current.y != y) {
         // NOTE: Enable this if debugging.

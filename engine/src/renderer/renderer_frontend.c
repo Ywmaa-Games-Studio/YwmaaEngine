@@ -471,7 +471,7 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_default(void) {
     settings.gpu_culling_enabled = false;
     settings.hiz_occlusion_enabled = false;
     settings.bindless_mdi_enabled = true;
-    settings.xr_foveation = 0;
+    settings.xr_foveation = 2;
     settings.antialiasing = 0;
     settings.ambient_occlusion_enabled = false;
     settings.ibl_intensity = 0.45f;

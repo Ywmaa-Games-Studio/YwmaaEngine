@@ -100,7 +100,7 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - `--lights=N` adds up to 253 point lights that fly in circles through Sponza, by frames too. The scene has 3 of its own. On Android: `--es lights N`.
 - `--no-texture-compression` keeps the textures of materials uncompressed. On Android: `--es no_texture_compression 1`. `textures(...)` in the `[PERF]` line has their number, memory and loading time. Compressed ones are kept in `.ywmaa/cache/textures` beside the assets folder, which can be deleted.
 - `--fxaa` smooths edges. On Android: `--es fxaa 1`. `aa=` in the `[PERF]` line says whether it is on.
-- `--foveation=N` draws the edge of view in VR with less detail, from 0 (off) to 3 (high). On Android: `--es foveation N`. A picture from the Quest needs a long enough run (2,600 frames), because runs above 72 FPS end earlier.
+- `--foveation=N` draws the edge of view in VR with less detail, from 0 (off) to 3 (high), 2 (medium) if not given. On Android: `--es foveation N`. A picture from the Quest needs a long enough run (2,600 frames), because runs above 72 FPS end earlier.
 - `--ao` turns ambient occlusion on. On Android: `--es ao 1`. `ao=` in the `[PERF]` line says whether it was drawn.
 - `--characters=N` draws N animated foxes on a floor, and `--character-model=<name>` another model from `assets/models`. On Android: `--es characters N` and `--es character_model <name>`.
 - In VR, also take a picture of both eyes (`adb exec-out screencap -p`). A missing eye looks like a speedup.
@@ -112,11 +112,6 @@ Quest 3S (both eyes, frame p50, CPU culling, which the automatic mode picks, wit
 ## Next Steps, by Priority
 
 Each step should fit in one session. Finished steps are removed, and the others keep their numbers, because other roadmaps refer to them.
-
-### 2. VR: choose how much less detail at the edge of view
-Foveated rendering is built and off by default ([history](renderer-history.md#less-detail-at-the-edge-of-view-in-vr)).
-- **Decision needed:** try the strengths in the headset (the panel's **Graphics** tab, or `--es foveation 0` to `3`), then choose the default. Suggested: medium. High is only slightly faster, and low saves about half as much.
-- **Look for:** jagged edges that flicker at the edge of view while the head turns.
 
 ### 4. Materials and custom shaders: the design
 **Waiting for a decision:** the proposal is written, see [materials-proposal.md](materials-proposal.md). It ends with four questions. Once agreed, its steps replace this one and step 5.

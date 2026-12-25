@@ -781,8 +781,8 @@ Quest 3S, frame p50 in ms, 1,800 frames, without the UI unless it says so, two r
 | Sponza with a panel (one run) | 19.9 | 19.9 | | | 13.8 |
 
 - **Off costs nothing** beyond what two runs differ by, and the pictures look the same as before.
-- **How it looks:** in screenshots of the headset, the middle and a panel's text stay sharp in all strengths. From medium on, edges near the border of the view are jagged. Whether that is visible while moving the head has to be judged in the headset.
-- **Off by default** until then.
+- **How it looks:** in screenshots of the headset, the middle and a panel's text stay sharp in all strengths. From medium on, edges near the border of the view are jagged.
+- **Medium is the default,** chosen after trying the strengths in the headset. Measurements above and in later sections are without it, unless they say so.
 - **Not used for tonemapping and the UI:** they take about 1.5 ms, and text has to stay sharp.
 - **Checked on the headset:** two rebuilds of the renderer with medium, and `--vulkan-legacy`, which goes on without it.
 

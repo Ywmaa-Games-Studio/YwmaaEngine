@@ -74,3 +74,40 @@ YAPI void animation_player_update(ANIMATION_PLAYER* player, const SKELETON* skel
 
 /** @brief The pose to show now. scratch and out_pose are two different arrays. */
 YAPI void animation_player_pose(const ANIMATION_PLAYER* player, const SKELETON* skeleton, JOINT_POSE* scratch, JOINT_POSE* out_pose);
+
+/** @brief Default job_system owner tag for parallel animation evaluation (used with job_system_quiesce). */
+#define ANIMATION_JOB_OWNER_TAG 0x414E494DU
+
+/** @brief Default minimum character count per parallel chunk. Batches <= grain run inline. */
+#define ANIMATION_BATCH_DEFAULT_GRAIN 4U
+
+/**
+ * @brief One character's animation evaluation entry in a parallel batch.
+ *
+ * Entries may share the same read-only SKELETON, but each entry must reference a distinct
+ * ANIMATION_PLAYER and distinct output buffers.
+ */
+typedef struct ANIMATION_BATCH_ITEM {
+    const SKELETON* skeleton;
+    ANIMATION_PLAYER* player;
+    Matrice4* out_joint_matrices;  // optional (skeleton->joint_count long)
+    Matrice4* out_skin_matrices;   // optional (skeleton->joint_count long)
+    JOINT_POSE* out_pose;          // optional (skeleton->joint_count long)
+    b8 force_evaluate;             // evaluate even if !is_moving
+    b8 evaluated;                  // output: true if pose/matrices were evaluated
+} ANIMATION_BATCH_ITEM;
+
+/**
+ * @brief Evaluates a batch of skeletal animations across job_system v2's Frame-Compute pool
+ * (job_parallel_for), using per-worker stack/thread-local scratch_arena buffers with zero
+ * steady-state heap allocations and bit-exact 1-thread vs N-thread results.
+ *
+ * Falls back inline when count <= grain, threading is disabled (-DYMEMORY_NO_THREADS /
+ * YPLATFORM_NONE / Web without SAB / single_threaded = true), or job_system is uninitialized.
+ */
+YAPI void animation_batch_evaluate(
+    ANIMATION_BATCH_ITEM* items,
+    u32 count,
+    f32 delta_seconds,
+    u32 grain,
+    u32 owner_tag);

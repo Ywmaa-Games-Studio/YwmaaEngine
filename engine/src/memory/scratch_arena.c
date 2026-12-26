@@ -7,7 +7,6 @@
 #endif
 
 #if !defined(YMEMORY_NO_THREADS)
-#include "core/ymutex.h"
 #include <stdatomic.h>
 #if defined(YPLATFORM_WINDOWS)
 #include <windows.h>
@@ -26,26 +25,27 @@ typedef struct SCRATCH_THREAD_STATE {
 } SCRATCH_THREAD_STATE;
 
 static SCRATCH_THREAD_STATE scratch_slots[SCRATCH_MAX_THREADS];
-static u64 scratch_default_size = SCRATCH_DEFAULT_CHUNK_SIZE;
 
 #ifndef YMEMORY_NO_THREADS
-static YMUTEX scratch_mutex;
-static b8 scratch_mutex_initialized;
+static _Atomic u64 scratch_default_size = SCRATCH_DEFAULT_CHUNK_SIZE;
+static _Atomic u32 scratch_spinlock = 0U;
 static _Atomic u32 scratch_generation = 1U;
 static u32 scratch_generation_counter = 1U;
 static _Thread_local SCRATCH_THREAD_STATE* scratch_tls_slot;
 static _Thread_local u32 scratch_tls_gen;
 
-static b8 scratch_lock(void) {
-    if (!scratch_mutex_initialized) {
-        if (!ymutex_create(&scratch_mutex)) return false;
-        scratch_mutex_initialized = true;
+static void scratch_lock(void) {
+    while (atomic_exchange_explicit(&scratch_spinlock, 1U, memory_order_acquire) != 0U) {
+#if defined(__x86_64__) || defined(__i386__)
+        __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__) || defined(__arm__)
+        __asm__ volatile("yield" ::: "memory");
+#endif
     }
-    return ymutex_lock(&scratch_mutex);
 }
 
 static void scratch_unlock(void) {
-    if (scratch_mutex_initialized) ymutex_unlock(&scratch_mutex);
+    atomic_store_explicit(&scratch_spinlock, 0U, memory_order_release);
 }
 
 static void slot_destroy_locked(SCRATCH_THREAD_STATE* slot) {
@@ -66,7 +66,7 @@ static void on_scratch_thread_exit(void* unused) {
     scratch_tls_gen = 0;
     if (!slot || !gen) return;
     if (gen != atomic_load_explicit(&scratch_generation, memory_order_acquire)) return;
-    if (!scratch_lock()) return;
+    scratch_lock();
     if (slot->in_use && slot->generation == gen) {
         slot_destroy_locked(slot);
     }
@@ -114,7 +114,7 @@ static SCRATCH_THREAD_STATE* thread_slot_get(void) {
     if (scratch_tls_slot && scratch_tls_gen == cur_gen) {
         return scratch_tls_slot;
     }
-    if (!scratch_lock()) return 0;
+    scratch_lock();
     cur_gen = atomic_load_explicit(&scratch_generation, memory_order_relaxed);
     SCRATCH_THREAD_STATE* found = 0;
     for (u32 i = 0; i < SCRATCH_MAX_THREADS; ++i) {
@@ -134,6 +134,8 @@ static SCRATCH_THREAD_STATE* thread_slot_get(void) {
     return found;
 }
 #else
+static u64 scratch_default_size = SCRATCH_DEFAULT_CHUNK_SIZE;
+
 static SCRATCH_THREAD_STATE* thread_slot_get(void) {
     scratch_slots[0].in_use = true;
     return &scratch_slots[0];
@@ -141,7 +143,13 @@ static SCRATCH_THREAD_STATE* thread_slot_get(void) {
 #endif
 
 void scratch_arena_set_default_size(u64 chunk_size) {
-    if (chunk_size > 0) scratch_default_size = chunk_size;
+    if (chunk_size > 0) {
+#ifndef YMEMORY_NO_THREADS
+        atomic_store_explicit(&scratch_default_size, chunk_size, memory_order_relaxed);
+#else
+        scratch_default_size = chunk_size;
+#endif
+    }
 }
 
 SCRATCH_SCOPE scratch_arena_begin(const LINEAR_ALLOCATOR* conflict) {
@@ -151,7 +159,12 @@ SCRATCH_SCOPE scratch_arena_begin(const LINEAR_ALLOCATOR* conflict) {
     u32 idx = (conflict == &slot->arenas[0]) ? 1U : 0U;
     LINEAR_ALLOCATOR* arena = &slot->arenas[idx];
     if (!arena->chunks_head && arena->reserved == 0) {
-        u64 chunk = scratch_default_size ? scratch_default_size : SCRATCH_DEFAULT_CHUNK_SIZE;
+#ifndef YMEMORY_NO_THREADS
+        u64 chunk = atomic_load_explicit(&scratch_default_size, memory_order_relaxed);
+#else
+        u64 chunk = scratch_default_size;
+#endif
+        if (!chunk) chunk = SCRATCH_DEFAULT_CHUNK_SIZE;
         linear_allocator_create_growable(chunk, chunk, arena);
     }
     scope.arena = arena;
@@ -180,8 +193,7 @@ ALLOCATOR scratch_allocator(SCRATCH_SCOPE* scope) {
 
 void scratch_arena_shutdown(void) {
 #ifndef YMEMORY_NO_THREADS
-    if (!scratch_mutex_initialized) return;
-    if (!ymutex_lock(&scratch_mutex)) return;
+    scratch_lock();
     scratch_generation_counter++;
     if (!scratch_generation_counter) scratch_generation_counter = 1U;
     atomic_store_explicit(&scratch_generation, scratch_generation_counter, memory_order_release);
@@ -190,9 +202,7 @@ void scratch_arena_shutdown(void) {
             slot_destroy_locked(&scratch_slots[i]);
         }
     }
-    ymutex_unlock(&scratch_mutex);
-    ymutex_destroy(&scratch_mutex);
-    scratch_mutex_initialized = false;
+    scratch_unlock();
     scratch_tls_slot = 0;
     scratch_tls_gen = 0;
 #else

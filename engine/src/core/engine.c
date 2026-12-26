@@ -114,6 +114,7 @@ static b8 pending_sky_enabled = true;
 static char pictures_folder[256] = {0};
 static b8 has_bindless_mdi_override = false;
 static b8 pending_bindless_mdi_enabled = true;
+static i32 job_threads_override = -1;
 
 // Event handlers
 static b8 engine_on_event(u16 code, void* sender, void* listener_instance, EVENT_CONTEXT context);
@@ -980,6 +981,14 @@ void engine_bindless_mdi_set(b8 enabled) {
         gfx.bindless_mdi_enabled = enabled;
         renderer_graphics_settings_set(&gfx);
     }
+}
+
+void engine_job_threads_set(i32 count) {
+    job_threads_override = count;
+}
+
+i32 engine_job_threads_get(void) {
+    return job_threads_override;
 }
 
 void engine_hiz_occlusion_set(b8 enabled) {

@@ -67,9 +67,6 @@ typedef struct RENDER_SCENE_ANIMATION {
     b8 request_loop;
     f32 request_time;
     // One element per joint. Only there while the mesh is loaded and has a skeleton.
-    JOINT_POSE* pose;
-    JOINT_POSE* scratch_pose;
-    Matrice4* joint_matrices;
     Matrice4* skin_matrices;
     b8 pose_changed;
     u64 batch;  // of skinning, that the last pose went into
@@ -157,6 +154,9 @@ typedef struct RENDER_SCENE {
     u32 parented_count;
     u32* skinned_instances;  // slot indices of what is visible and has a skeleton
     u32 skinned_count;
+    ANIMATION_BATCH_ITEM* animation_batch;
+    u32* animation_batch_slots;
+    u32 animation_batch_capacity;
     f32 animation_delta;     // seconds to move the animations by with the next frame
     //END World objects
 } RENDER_SCENE;
@@ -255,15 +255,9 @@ static void instance_apply_material_override_gpu(RENDER_SCENE_INSTANCE_SLOT* slo
 }
 
 static void instance_animation_arrays_free(RENDER_SCENE_ANIMATION* animation) {
-    if (animation->pose) {
-        yfree(animation->pose);
-        yfree(animation->scratch_pose);
-        yfree(animation->joint_matrices);
+    if (animation->skin_matrices) {
         yfree(animation->skin_matrices);
     }
-    animation->pose = 0;
-    animation->scratch_pose = 0;
-    animation->joint_matrices = 0;
     animation->skin_matrices = 0;
 }
 
@@ -582,6 +576,15 @@ void render_scene_destroy(struct RENDER_SCENE* scene) {
     yfree(scene->moved_instances);
     yfree(scene->parented_instances);
     yfree(scene->skinned_instances);
+    if (scene->animation_batch) {
+        yfree(scene->animation_batch);
+        scene->animation_batch = 0;
+    }
+    if (scene->animation_batch_slots) {
+        yfree(scene->animation_batch_slots);
+        scene->animation_batch_slots = 0;
+    }
+    scene->animation_batch_capacity = 0;
     if (scene->instances) {
         yfree(scene->instances);
         scene->instances = 0;
@@ -964,11 +967,8 @@ static void instance_animation_prepare(RENDER_SCENE* scene, u32 index) {
     if (!skeleton) {
         return;
     }
-    if (!animation->pose) {
+    if (!animation->skin_matrices) {
         u32 count = skeleton->joint_count;
-        animation->pose = yallocate_aligned(sizeof(JOINT_POSE) * count, 16, MEMORY_TAG_SCENE);
-        animation->scratch_pose = yallocate_aligned(sizeof(JOINT_POSE) * count, 16, MEMORY_TAG_SCENE);
-        animation->joint_matrices = yallocate_aligned(sizeof(Matrice4) * count, 16, MEMORY_TAG_SCENE);
         animation->skin_matrices = yallocate_aligned(sizeof(Matrice4) * count, 16, MEMORY_TAG_SCENE);
         // The file can have changed since the player was used with it.
         if (animation->player.current.clip >= (i32)skeleton->clip_count || animation->player.previous.clip >= (i32)skeleton->clip_count) {
@@ -981,31 +981,92 @@ static void instance_animation_prepare(RENDER_SCENE* scene, u32 index) {
     scene->skinned_instances[scene->skinned_count++] = index;
 }
 
-// Moves the animations on, and hands every pose that is new to skinning.
+static void scene_animation_batch_reserve(RENDER_SCENE* scene, u32 needed) {
+    if (needed <= scene->animation_batch_capacity) {
+        return;
+    }
+    u32 new_capacity = scene->animation_batch_capacity ? scene->animation_batch_capacity : 16U;
+    while (new_capacity < needed) {
+        new_capacity *= 2U;
+    }
+    ANIMATION_BATCH_ITEM* new_batch = yallocate_aligned(sizeof(ANIMATION_BATCH_ITEM) * new_capacity, 16, MEMORY_TAG_SCENE);
+    u32* new_slots = yallocate_aligned(sizeof(u32) * new_capacity, 16, MEMORY_TAG_SCENE);
+    if (!new_batch || !new_slots) {
+        if (new_batch) {
+            yfree(new_batch);
+        }
+        if (new_slots) {
+            yfree(new_slots);
+        }
+        return;
+    }
+    if (scene->animation_batch) {
+        yfree(scene->animation_batch);
+    }
+    if (scene->animation_batch_slots) {
+        yfree(scene->animation_batch_slots);
+    }
+    scene->animation_batch = new_batch;
+    scene->animation_batch_slots = new_slots;
+    scene->animation_batch_capacity = new_capacity;
+}
+
+// Moves the animations on in parallel across job_system v2's Frame-Compute pool,
+// then hands every pose that is new to skinning serially on the calling thread.
 static void scene_animations_update(RENDER_SCENE* scene) {
     f32 delta = scene->animation_delta;
     scene->animation_delta = 0.0f;
     skinning_begin();
-    for (u32 i = 0; i < scene->skinned_count; ++i) {
-        RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[scene->skinned_instances[i]];
+    if (scene->skinned_count == 0) {
+        return;
+    }
+
+    // Pass 1 (Main thread): filter active/dirty skinned instances into the reusable batch buffer.
+    u32 batch_count = 0;
+    for (u32 i = 0; i < scene->skinned_count && batch_count < scene->animation_batch_capacity; ++i) {
+        u32 slot_index = scene->skinned_instances[i];
+        RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[slot_index];
         RENDER_SCENE_ANIMATION* animation = &slot->animation;
         const SKELETON* skeleton = slot->gpu_mesh.skeleton;
         ANIMATION_PLAYER* player = &animation->player;
 
-        b8 is_moving = delta != 0.0f && ((player->current.clip >= 0 && player->speed != 0.0f) || player->fade_time < player->fade_duration);
-        if (is_moving) {
-            f32 time_before = player->current.time;
-            b8 is_fading = player->fade_time < player->fade_duration;
-            animation_player_update(player, skeleton, delta);
-            // An animation that doesn't loop stands still at its end.
-            is_moving = is_fading || player->current.time != time_before;
-        }
-        if (!is_moving && !animation->pose_changed && skinning_is_done(animation->batch)) {
+        b8 might_move = delta != 0.0f &&
+                        ((player->current.clip >= 0 && player->speed != 0.0f) || player->fade_time < player->fade_duration);
+        b8 force_eval = animation->pose_changed || !skinning_is_done(animation->batch);
+        if (!might_move && !force_eval) {
             continue;
         }
 
-        animation_player_pose(player, skeleton, animation->scratch_pose, animation->pose);
-        animation_pose_matrices(skeleton, animation->pose, animation->joint_matrices, animation->skin_matrices);
+        scene->animation_batch_slots[batch_count] = slot_index;
+        scene->animation_batch[batch_count] = (ANIMATION_BATCH_ITEM){
+            .skeleton = skeleton,
+            .player = player,
+            .out_joint_matrices = 0,
+            .out_skin_matrices = animation->skin_matrices,
+            .out_pose = 0,
+            .force_evaluate = force_eval,
+            .evaluated = false,
+        };
+        batch_count++;
+    }
+
+    if (batch_count == 0) {
+        return;
+    }
+
+    // Parallel Pass (Frame-Compute pool): CPU sampling & pose-to-skin-matrix evaluation only.
+    animation_batch_evaluate(scene->animation_batch, batch_count, delta, ANIMATION_BATCH_DEFAULT_GRAIN, ANIMATION_JOB_OWNER_TAG);
+
+    // Pass 2 (Main thread, post-barrier, canonical instance order): GPU skinning uploads & object list updates.
+    u64 current_batch = skinning_batch_get();
+    for (u32 i = 0; i < batch_count; ++i) {
+        if (!scene->animation_batch[i].evaluated) {
+            continue;
+        }
+        RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[scene->animation_batch_slots[i]];
+        RENDER_SCENE_ANIMATION* animation = &slot->animation;
+        const SKELETON* skeleton = slot->gpu_mesh.skeleton;
+
         u32 joint_first = skinning_joints_push(animation->skin_matrices, skeleton->joint_count);
         for (u32 j = 0; j < slot->object_count; ++j) {
             GEOMETRY* geometry = scene->objects.objects[slot->first_object + j].draw.geometry;
@@ -1015,7 +1076,7 @@ static void scene_animations_update(RENDER_SCENE* scene) {
             }
         }
         animation->pose_changed = false;
-        animation->batch = skinning_batch_get();
+        animation->batch = current_batch;
     }
 }
 //END Skeletal animation
@@ -1386,6 +1447,9 @@ static void scene_objects_rebuild(RENDER_SCENE* scene, b8 mark_all) {
         slot->object_count = scene->objects.count - slot->first_object;
     }
     render_object_list_end(&scene->objects);
+    if (scene->skinned_count > scene->animation_batch_capacity) {
+        scene_animation_batch_reserve(scene, scene->skinned_count);
+    }
 }
 
 static void scene_instance_move_objects(RENDER_SCENE* scene, u32 index) {

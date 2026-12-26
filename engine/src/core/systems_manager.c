@@ -370,6 +370,11 @@ static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICAT
 
     // This is really a core count. Subtract 1 to account for the main thread already being in use.
     i32 thread_count = platform_get_processor_count() - 1;
+    i32 thread_override = engine_job_threads_get();
+    if (thread_override >= 0) {
+        thread_count = thread_override;
+        PRINT_INFO("Job thread count overridden via config/CLI: %i", thread_count);
+    }
     if (thread_count < 1) {
         PRINT_DEBUG("Platform reported %i logical core(s); job system will use inline fallback.", thread_count + 1);
         thread_count = 0;

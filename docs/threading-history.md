@@ -116,3 +116,45 @@ Implemented the standalone Bevy-style declarative parallel frame schedule in [pl
 | `zig build -Dtarget=x86_64-windows` | **Exited 0** |
 | `zig build -Dtarget=wasm32-emscripten` (`libengine.a` compiled; `emcc` linked cleanly with `EMSDK_PYTHON`) | **Exited 0** |
 | `zig build -Dtarget=aarch64-linux-android` | **Exited 0** |
+
+---
+
+### Step 4 (Partial) — Parallel CPU Skeletal Animation Sampling (`animation_system.{h,c}`, `render_scene.c`, `scratch_arena.c`)
+
+Parallelized per-character CPU skeletal animation evaluation (`animation_player_update`, `animation_player_pose`, and `animation_pose_matrices`) across `job_system` v2's Frame-Compute pool (`job_parallel_for`), eliminating per-instance scratch heap arrays, preserving bit-exact 1-thread vs. N-thread results, keeping zero steady-state heap allocations, and serializing all GPU skinning uploads and `RENDER_SCENE` mutations after the barrier. Jolt Physics (`physics_jolt/`), ORCA/Flow Fields (`engine/src/nav/`), and Terrain CDLOD (`plugins/terrain/`) remain pending their respective roadmaps.
+
+- **Fixed pre-existing race in [scratch_arena.c](../engine/src/memory/scratch_arena.c):**
+  - Replaced lazy non-atomic `YMUTEX` initialization (`scratch_mutex_initialized`) with an inline zero-allocation `_Atomic u32 scratch_spinlock` (acquire/release `atomic_exchange_explicit` + `pause`/`yield` backoff, matching `yworld.c`), and changed `scratch_default_size` to `_Atomic u64` in threaded builds. Eliminates cold-start data races when Frame-Compute workers acquire `scratch_arena` concurrently.
+- **Added / Updated:**
+  - [animation_system.h](../engine/src/systems/animation_system.h) & [animation_system.c](../engine/src/systems/animation_system.c): added `ANIMATION_JOB_OWNER_TAG` (`0x414E494D`), `ANIMATION_BATCH_DEFAULT_GRAIN` (`4`), `ANIMATION_BATCH_ITEM`, and `animation_batch_evaluate(items, count, delta_seconds, grain, owner_tag)` over `job_parallel_for`. Skeletons with `≤ 128` joints (`ANIMATION_STACK_MAX_JOINTS`) use per-worker stack buffers (~18 KiB, zero heap allocations even on cold workers); larger skeletons seamlessly fall back to thread-local `scratch_arena_begin(0)` / `scratch_allocate_aligned(..., 16)` / `scratch_arena_end()`. Preserves exact inline single-threaded fallback (`-DYMEMORY_NO_THREADS`, `YPLATFORM_NONE`, Web without `SharedArrayBuffer`, `single_threaded = true`, uninitialized `job_system`, or `count <= grain`).
+  - [render_scene.c](../engine/src/renderer/render_scene.c): removed per-instance `pose`, `scratch_pose`, and `joint_matrices` heap arrays from `RENDER_SCENE_ANIMATION` (keeping only `skin_matrices`). Added lazily grown reusable `animation_batch` / `animation_batch_slots` arrays (0 bytes when no skinned meshes exist, 0 allocs in steady state). Refactored `scene_animations_update()` into: (1) main-thread filter (returns immediately on idle frames with zero worker wakeups), (2) parallel `animation_batch_evaluate()` pass, and (3) post-barrier serialized main-thread `skinning_joints_push()` / `skinning_geometry_push()` / `render_object_list_shape_changed()` in canonical instance order.
+  - [engine.h](../engine/src/core/engine.h), [engine.c](../engine/src/core/engine.c), [systems_manager.c](../engine/src/core/systems_manager.c), & [testbed/src/main.zig](../testbed/src/main.zig): added `engine_job_threads_set/get` wired to `--job-threads=<N>` (and Android `job_threads` Intent extra) for repeatable 1-thread vs. N-thread benchmarks (`-1` = auto, `0` = inline single-threaded).
+  - [animation_tests.c](../test/src/resources/animation_tests.c), [test/animation/main.c](../test/animation/main.c), & [build.zig](../build.zig): added 4 parallel animation tests (unit/edge cases + `owner_tag` quiesce, 128-character 1-vs-2-vs-4-vs-8 bit-exact determinism across `memcmp` & FNV-1a checksums for 24- and 192-joint skeletons with fading linear/step/cubic clips, cold-stack + warm-`scratch_arena` zero-steady-state-alloc tests under `memory_system_lock(true)`, and 256-character `grain=1` TSan stress + 100-character CPU scaling benchmark) plus standalone `zig build test-animation` (4 targets: `ReleaseSafe`, `Debug` `YMEMORY_DEBUG=1`, and `-DYMEMORY_NO_THREADS` × 2, hooked into `zig build test`).
+
+**Measured (2026-12-26, Linux x86_64, 16-core host, NVIDIA GeForce RTX 3070 Laptop GPU):**
+
+| Benchmark / Case | 1 thread (inline) | N threads | Speedup / Delta | Checksum / Result | Steady allocs |
+|---|---:|---:|---:|---|---:|
+| CPU batch (`ReleaseFast`, `test`): 100 chars × 24 joints | **0.288 ms** | **0.059 ms** (`8W+caller`) | **4.86x** | `MATCH` | **0** |
+| CPU batch (`ReleaseFast`, `test`): 100 chars × 64 joints | **0.750 ms** | **0.132 ms** (`8W+caller`) | **5.67x** | `MATCH` | **0** |
+| CPU batch (`ReleaseSafe`, `test-animation`): 100 chars × 24 joints | **0.346 ms** | **0.068 ms** (`8W+caller`) | **5.10x** | `MATCH` | **0** |
+| CPU batch (`ReleaseSafe`, `test-animation`): 100 chars × 64 joints | **0.922 ms** | **0.168 ms** (`8W+caller`) | **5.48x** | `MATCH` | **0** |
+| CPU batch (`Debug`, `test`): 100 chars × 24 joints | **5.995 ms** | **0.906 ms** (`8W+caller`) | **6.61x** | `MATCH` | **0** |
+| CPU batch (`Debug`, `test`): 100 chars × 64 joints | **15.839 ms** | **2.602 ms** (`8W+caller`) | **6.09x** | `MATCH` | **0** |
+| Full app (`ReleaseFast`, Vulkan): `--characters=100 --no-vsync --benchmark=300` | `fps=321.0`, `frame_ms` avg **2.47** / p50 **2.44** | `fps=433.7`, `frame_ms` avg **2.31** / p50 **2.21** (`13F+2IO`) | **−0.23 ms p50** (`gpu_ms=0.464`) | Identical render | **0** (291 frames) |
+
+**Verification Matrix (2026-12-26, Linux x86_64):**
+
+| Check | Result |
+|---|---|
+| `zig build test-animation` (`ReleaseSafe`, `Debug` `YMEMORY_DEBUG=1`, `-DYMEMORY_NO_THREADS` × 2) | **4/4 passed on all 4 targets** |
+| `zig build test-memory` (8 targets incl. `-Dmalloc`, `-DYMEMORY_NO_THREADS`, 32-bit musl × Release/Debug) | **All 8 targets passed** (`23/23, 23/23, 22/22, 25/25, 22/22, 25/25, 25/25, 25/25`) |
+| ThreadSanitizer (`zig cc -fsanitize=thread -O1 -g -Wall -Wpedantic -Werror -Wno-gnu -Wno-missing-braces`) | **4/4 passed, 0 warnings, 0 data races** |
+| `zig build test` (Debug, `YMEMORY_DEBUG=1`) | **503 passed, 0 failed, 1 skipped** (+ UI pictures 34/34, all standalone suites) |
+| `zig build test -Doptimize=ReleaseFast` | **503 passed, 0 failed, 1 skipped** (+ UI pictures 34/34, all standalone suites) |
+| `zig build pictures -Doptimize=ReleaseFast` (Vulkan, legacy, no-MDI, WebGPU, VR) | **PICTURES: all the same** (5/5 modes passed) |
+| `zig build pictures -Doptimize=ReleaseFast -- --characters=9` (cross-mode parity) | **0 cross-mode diffs** (96/558 reported diffs were solely vs. Sponza saved PNGs / roof box) |
+| `zig build` (Linux x86_64) | **Exited 0** |
+| `zig build -Dtarget=x86_64-windows` | **Exited 0** |
+| `zig build -Dtarget=aarch64-linux-android` | **Exited 0** |
+| `zig build -Dtarget=wasm32-emscripten` (full `emcc` link) | **Exited 0** |

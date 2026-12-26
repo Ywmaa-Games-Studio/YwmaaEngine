@@ -2,8 +2,12 @@
 
 #include "core/ymemory.h"
 #include "math/ymath.h"
+#include "memory/scratch_arena.h"
+#include "systems/job_system.h"
 
 #include <math.h>  // fmodf
+
+#define ANIMATION_STACK_MAX_JOINTS 128U
 
 void skeleton_destroy(SKELETON* skeleton) {
     if (!skeleton) {
@@ -201,4 +205,132 @@ void animation_player_pose(const ANIMATION_PLAYER* player, const SKELETON* skele
         layer_pose(&player->previous, skeleton, scratch);
         animation_pose_blend(skeleton->joint_count, scratch, out_pose, player->fade_time / player->fade_duration, out_pose);
     }
+}
+
+typedef struct ANIMATION_BATCH_CTX {
+    ANIMATION_BATCH_ITEM* items;
+    f32 delta_seconds;
+} ANIMATION_BATCH_CTX;
+
+static void animation_item_evaluate(
+    ANIMATION_BATCH_ITEM* item,
+    f32 delta_seconds,
+    JOINT_POSE* stack_pose,
+    JOINT_POSE* stack_scratch,
+    Matrice4* stack_joints) {
+    const SKELETON* skeleton = item->skeleton;
+    ANIMATION_PLAYER* player = item->player;
+    if (!skeleton || !player || skeleton->joint_count == 0) {
+        item->evaluated = false;
+        return;
+    }
+
+    b8 is_moving = delta_seconds != 0.0f &&
+                   ((player->current.clip >= 0 && player->speed != 0.0f) || player->fade_time < player->fade_duration);
+    if (is_moving) {
+        f32 time_before = player->current.time;
+        b8 is_fading = player->fade_time < player->fade_duration;
+        animation_player_update(player, skeleton, delta_seconds);
+        // An animation that doesn't loop stands still at its end.
+        is_moving = is_fading || player->current.time != time_before;
+    }
+    if (!is_moving && !item->force_evaluate) {
+        item->evaluated = false;
+        return;
+    }
+
+    u32 joint_count = skeleton->joint_count;
+    b8 need_pose_buf = (item->out_pose == 0);
+    b8 need_scratch_buf = (player->fade_time < player->fade_duration);
+    b8 need_matrices = (item->out_joint_matrices != 0 || item->out_skin_matrices != 0);
+    b8 need_joint_mat_buf = (need_matrices && item->out_joint_matrices == 0);
+
+    JOINT_POSE* pose = item->out_pose;
+    JOINT_POSE* scratch = 0;
+    Matrice4* joint_matrices = item->out_joint_matrices;
+    SCRATCH_SCOPE scope = {0};
+
+    if (need_pose_buf || need_scratch_buf || need_joint_mat_buf) {
+        if (joint_count <= ANIMATION_STACK_MAX_JOINTS) {
+            if (need_pose_buf) {
+                pose = stack_pose;
+            }
+            if (need_scratch_buf) {
+                scratch = stack_scratch;
+            }
+            if (need_joint_mat_buf) {
+                joint_matrices = stack_joints;
+            }
+        } else {
+            scope = scratch_arena_begin(0);
+            if (!scope.arena) {
+                item->evaluated = false;
+                return;
+            }
+            if (need_pose_buf) {
+                pose = scratch_allocate_aligned(&scope, (u64)sizeof(JOINT_POSE) * joint_count, 16);
+                if (!pose) {
+                    scratch_arena_end(scope);
+                    item->evaluated = false;
+                    return;
+                }
+            }
+            if (need_scratch_buf) {
+                scratch = scratch_allocate_aligned(&scope, (u64)sizeof(JOINT_POSE) * joint_count, 16);
+                if (!scratch) {
+                    scratch_arena_end(scope);
+                    item->evaluated = false;
+                    return;
+                }
+            }
+            if (need_joint_mat_buf) {
+                joint_matrices = scratch_allocate_aligned(&scope, (u64)sizeof(Matrice4) * joint_count, 16);
+                if (!joint_matrices) {
+                    scratch_arena_end(scope);
+                    item->evaluated = false;
+                    return;
+                }
+            }
+        }
+    }
+
+    animation_player_pose(player, skeleton, scratch, pose);
+    if (need_matrices) {
+        animation_pose_matrices(skeleton, pose, joint_matrices, item->out_skin_matrices);
+    }
+
+    if (scope.arena) {
+        scratch_arena_end(scope);
+    }
+    item->evaluated = true;
+}
+
+static void animation_batch_range(u32 start, u32 end, void* ctx_ptr, u32 worker_index) {
+    (void)worker_index;
+    ANIMATION_BATCH_CTX* ctx = (ANIMATION_BATCH_CTX*)ctx_ptr;
+    JOINT_POSE stack_pose[ANIMATION_STACK_MAX_JOINTS];
+    JOINT_POSE stack_scratch[ANIMATION_STACK_MAX_JOINTS];
+    Matrice4 stack_joints[ANIMATION_STACK_MAX_JOINTS];
+
+    for (u32 i = start; i < end; ++i) {
+        animation_item_evaluate(&ctx->items[i], ctx->delta_seconds, stack_pose, stack_scratch, stack_joints);
+    }
+}
+
+void animation_batch_evaluate(
+    ANIMATION_BATCH_ITEM* items,
+    u32 count,
+    f32 delta_seconds,
+    u32 grain,
+    u32 owner_tag) {
+    if (!items || count == 0) {
+        return;
+    }
+    u32 g = grain ? grain : ANIMATION_BATCH_DEFAULT_GRAIN;
+    u32 tag = owner_tag ? owner_tag : ANIMATION_JOB_OWNER_TAG;
+    ANIMATION_BATCH_CTX ctx = {
+        .items = items,
+        .delta_seconds = delta_seconds,
+    };
+    job_parallel_for(count, g, animation_batch_range, &ctx, tag);
 }

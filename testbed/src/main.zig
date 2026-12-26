@@ -17,6 +17,7 @@ extern fn engine_benchmark_frames_set(frames: u32) void;
 extern fn engine_vsync_default_set(enabled: bool) void;
 extern fn engine_autoload_scene_set(enabled: bool) void;
 extern fn engine_bindless_mdi_set(enabled: bool) void;
+extern fn engine_job_threads_set(count: i32) void;
 extern fn engine_mesh_stress_set(count: u32) void;
 extern fn engine_character_stress_set(count: u32) void;
 extern fn engine_light_stress_set(count: u32) void;
@@ -138,6 +139,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_bool("no_mdi")) {
         engine_bindless_mdi_set(false);
+    }
+    if (android_extra_u32("job_threads")) |count| {
+        engine_job_threads_set(@intCast(count));
     }
     if (android_extra_bool("vulkan_legacy")) {
         engine_vulkan_legacy_set(true);
@@ -316,6 +320,13 @@ pub fn main(init: std.process.Init) !void {
             engine_ui_set("none");
         } else if (std.mem.eql(u8, arg, "--no-mdi")) {
             engine_bindless_mdi_set(false);
+        } else if (std.mem.startsWith(u8, arg, "--job-threads=")) {
+            const value = arg["--job-threads=".len..];
+            const count = std.fmt.parseInt(i32, value, 10) catch {
+                std.debug.print("Invalid --job-threads value: '{s}'.\n", .{value});
+                continue;
+            };
+            engine_job_threads_set(count);
         }
     }
 

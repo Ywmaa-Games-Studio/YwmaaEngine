@@ -173,6 +173,10 @@ YAPI void engine_pictures_set(const char* folder);
 YAPI const char* engine_pictures_get(void);
 /** @brief Overrides bindless MDI enablement (used by --no-mdi). */
 YAPI void engine_bindless_mdi_set(b8 enabled);
+/** @brief Overrides job_system worker thread count (-1 = auto, 0 = single-threaded inline, 1..15 = explicit budget). */
+YAPI void engine_job_threads_set(i32 count);
+/** @brief Returns the configured job_system worker thread override (-1 = auto). */
+YAPI i32 engine_job_threads_get(void);
 /** @brief Enables or disables Hi-Z occlusion culling, turning automatic culling off (used by --hiz). */
 YAPI void engine_hiz_occlusion_set(b8 enabled);
 /** @brief Retrieves the outcome of the most recent rebuild/swap run, if any. */

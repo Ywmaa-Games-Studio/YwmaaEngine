@@ -1012,6 +1012,7 @@ pub fn build(b: *std.Build) !void {
         test_step.dependOn(&(try addAssetCheck(b, io, asset_tool)).step);
         try addMemoryTests(b, test_step, target);
         addJobTests(b, test_step, target);
+        addAnimationTests(b, test_step, target);
         addScheduleTests(b, test_step, target);
         addSceneTests(b, test_step, target);
 
@@ -1467,6 +1468,57 @@ fn addJobTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.Reso
     jobs_step.dependOn(&b.addRunArtifact(addJobProgram(b, "job_test_debug", target, .Debug, false, true)).step);
     jobs_step.dependOn(&b.addRunArtifact(addJobProgram(b, "job_test_nothreads", target, .ReleaseSafe, true, false)).step);
     jobs_step.dependOn(&b.addRunArtifact(addJobProgram(b, "job_test_debug_nothreads", target, .Debug, true, true)).step);
+}
+
+/// Parallel skeletal animation standalone tests: `zig build test-animation` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug).
+fn addAnimationTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) void {
+    const anim_step = b.step("test-animation", "Run only the parallel animation tests (threaded + no-threads, ReleaseSafe + Debug)");
+    test_step.dependOn(anim_step);
+    anim_step.dependOn(&b.addRunArtifact(addAnimationProgram(b, "animation_test", target, .ReleaseSafe, false, false)).step);
+    anim_step.dependOn(&b.addRunArtifact(addAnimationProgram(b, "animation_test_debug", target, .Debug, false, true)).step);
+    anim_step.dependOn(&b.addRunArtifact(addAnimationProgram(b, "animation_test_nothreads", target, .ReleaseSafe, true, false)).step);
+    anim_step.dependOn(&b.addRunArtifact(addAnimationProgram(b, "animation_test_debug_nothreads", target, .Debug, true, true)).step);
+}
+
+fn addAnimationProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {
+    const program = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    program.root_module.addIncludePath(b.path("engine/src"));
+    program.root_module.addIncludePath(b.path("test/src"));
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-DYANIM_STANDALONE", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
+    if (optimize == .debug) flags_list.append(b.allocator, "-D_DEBUG") catch @panic("OOM");
+    if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
+    const flags = flags_list.items;
+    for ([_][]const u8{
+        "test/animation/main.c",
+        "test/jobs/platform.c",
+        "test/src/test_manager.c",
+        "test/src/resources/animation_tests.c",
+        "engine/src/systems/animation_system.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/memory/scratch_arena.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/core/clock.c",
+        "engine/src/core/ystring.c",
+    }) |path| {
+        program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    if (!no_threads) {
+        program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
+    }
+    return program;
 }
 
 /// Parallel schedule DAG standalone tests: `zig build test-schedule` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug).

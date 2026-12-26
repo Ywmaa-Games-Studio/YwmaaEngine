@@ -26,6 +26,7 @@
 #include "renderer/debug_lines.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/render_scene.h"
+#include "renderer/views/render_view_pick.h"
 #include "renderer/views/render_view_ui_windows.h"
 #include "systems/job_system.h"
 #include "memory/linear_allocator.h"
@@ -63,6 +64,7 @@ typedef struct ENGINE_STATE_T {
     E_RENDERER_BACKEND_API swap_target_api;
     u32 frame_count;
     u32 drawn_frames;
+    u64 last_presented_frames;
     u32 stress_rebuild_target;
     u32 stress_rebuild_post_frames;
     b8 stress_rebuild_done;
@@ -119,6 +121,7 @@ static char pictures_folder[256] = {0};
 static b8 has_bindless_mdi_override = false;
 static b8 pending_bindless_mdi_enabled = true;
 static i32 job_threads_override = -1;
+static u32 render_thread_mode = 0;  // 0 = auto, 1 = on, 2 = off
 
 // Event handlers
 static b8 engine_on_event(u16 code, void* sender, void* listener_instance, EVENT_CONTEXT context);
@@ -164,6 +167,7 @@ b8 engine_create(APPLICATION* game_instance) {
     engine_state->swap_target_api = RENDERER_BACKEND_API_UNKNOWN;
     engine_state->frame_count = 0;
     engine_state->drawn_frames = 0;
+    engine_state->last_presented_frames = 0;
     engine_state->stress_rebuild_target = pending_stress_rebuild_count;
     engine_state->stress_rebuild_post_frames = 0;
     engine_state->stress_rebuild_done = false;
@@ -355,8 +359,10 @@ static b8 frame_run(void) {
 
         // Update systems.
         systems_manager_update(&engine_state->sys_manager_state, &engine_state->p_frame_data);
-        // Log lines written by job threads since the last frame.
+        // Log lines written by job/render threads since the last frame.
         console_flush_pending();
+        // Deliver hover ID events published by the Render Thread on the Main Thread.
+        render_view_pick_flush_events();
 
         // update metrics
         metrics_update(frame_elapsed_time);
@@ -383,10 +389,15 @@ static b8 frame_run(void) {
 
         ui_host_system_windows_add(&packet);
         packet.skips_main_window = need == FRAME_NEED_OTHERS;
-        u64 before_presented = renderer_frames_presented_get();
-        if (renderer_draw_frame(&packet, &engine_state->p_frame_data) &&
-            renderer_frames_presented_get() > before_presented) {
-            engine_state->drawn_frames++;
+        if (renderer_draw_frame(&packet, &engine_state->p_frame_data)) {
+            u64 now_presented = renderer_frames_presented_get();
+            if (now_presented < engine_state->last_presented_frames) {
+                engine_state->last_presented_frames = 0;
+            }
+            if (now_presented > engine_state->last_presented_frames) {
+                engine_state->drawn_frames += (u32)(now_presented - engine_state->last_presented_frames);
+                engine_state->last_presented_frames = now_presented;
+            }
         }
 
         // Cleanup the packet.
@@ -611,7 +622,9 @@ void post_render_shutdown(void) {
     engine_state->is_running = false;
     engine_state->game_instance->stage = APPLICATION_STAGE_SHUTTING_DOWN;
 
-    // Loading jobs write into the game's and the systems' memory, so they have to end first.
+    // Quiesce Render Thread & loading jobs before shutting down the game.
+    renderer_render_thread_flush();
+    render_view_pick_flush_events();
     job_system_stop();
 
     // Shut down the game.
@@ -1009,6 +1022,14 @@ i32 engine_job_threads_get(void) {
     return job_threads_override;
 }
 
+void engine_render_thread_mode_set(u32 mode) {
+    render_thread_mode = mode <= 2u ? mode : 0u;
+}
+
+u32 engine_render_thread_mode_get(void) {
+    return render_thread_mode;
+}
+
 void engine_hiz_occlusion_set(b8 enabled) {
     pending_hiz_occlusion_enabled = enabled;
     if (enabled) {
@@ -1084,7 +1105,9 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
 
     APPLICATION* app = engine_state->game_instance;
 
-    // 1. Quiesce GPU and drain async jobs.
+    // 1. Quiesce Render Thread, GPU, and drain async jobs.
+    renderer_render_thread_flush();
+    render_view_pick_flush_events();
     renderer_device_wait_idle();
     job_system_drain();
 
@@ -1101,6 +1124,7 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
         PRINT_ERROR("engine_renderer_backend_swap_now: failed to shut down GPU systems.");
         return false;
     }
+    engine_state->last_presented_frames = 0;
 
     // 5. Measure leaked renderer-tagged bytes after full GPU teardown.
     u64 leaked = ymemory_get_renderer_usage();
@@ -1169,7 +1193,9 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
         return false;
     }
 
-    // 1. Quiesce GPU and drain async resource/GPU jobs.
+    // 1. Quiesce Render Thread, GPU, and drain async resource/GPU jobs.
+    renderer_render_thread_flush();
+    render_view_pick_flush_events();
     renderer_device_wait_idle();
     job_system_drain();
 
@@ -1186,6 +1212,7 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
         PRINT_ERROR("engine_renderer_rebuild_now: failed to shut down GPU systems.");
         return false;
     }
+    engine_state->last_presented_frames = 0;
 
     // 5. Measure leaked renderer-tagged bytes after full GPU teardown.
     u64 leaked = ymemory_get_renderer_usage();

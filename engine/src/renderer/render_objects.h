@@ -33,6 +33,8 @@ typedef struct RENDER_OBJECT_LIST {
     u32 max_unique_id;
     // The highest revision of any change, including removed objects.
     u64 revision;
+    // Stable identity preserved across double-buffered extract snapshots.
+    u64 source_id;
 
     // Only used between begin and end.
     u32 previous_count;

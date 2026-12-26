@@ -34,6 +34,13 @@ YAPI b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numb
  */
 YAPI b8 material_system_upload(void);
 
+struct RENDER_EXTRACT_MATERIAL_SNAPSHOT;
+/**
+ * @brief Refreshes bindless texture numbers on the Main Thread (flushing RT only on cold frames when
+ * resources_revision changed) and incrementally copies dirty material buffer units into dst.
+ */
+YAPI void material_system_extract_snapshot(struct RENDER_EXTRACT_MATERIAL_SNAPSHOT* dst);
+
 struct RENDER_EYES;
 
 /**

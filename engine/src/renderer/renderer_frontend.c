@@ -3,12 +3,38 @@
 #include "renderer/ambient_occlusion.h"
 #include "renderer/skinning.h"
 #include "renderer/debug_lines.h"
+#include "renderer/render_extract.h"
 #include "renderer/render_graph.h"
 #include "renderer/renderer_picture.h"
 #include "renderer/views/render_view_ui_panels.h"
 #include "renderer/views/render_view_ui_windows.h"
 #include "renderer/views/render_view_world.h"
 #include <stdint.h>
+
+#if defined(RENDER_EXTRACT_NO_THREADS)
+#define RF_LOAD_ACQUIRE(p) (*(p))
+#define RF_STORE_RELEASE(p, v) (*(p) = (v))
+#define RF_FETCH_ADD(p, v) ((*(p)) += (v))
+static void rf_stats_lock(u32* lock) { (void)lock; }
+static void rf_stats_unlock(u32* lock) { (void)lock; }
+#else
+#include <stdatomic.h>
+#define RF_LOAD_ACQUIRE(p) atomic_load_explicit((p), memory_order_acquire)
+#define RF_STORE_RELEASE(p, v) atomic_store_explicit((p), (v), memory_order_release)
+#define RF_FETCH_ADD(p, v) atomic_fetch_add_explicit((p), (v), memory_order_acq_rel)
+static void rf_stats_lock(_Atomic u32* lock) {
+    while (atomic_exchange_explicit(lock, 1u, memory_order_acquire) != 0u) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+        __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__) || defined(__arm__)
+        __asm__ volatile("yield" ::: "memory");
+#endif
+    }
+}
+static void rf_stats_unlock(_Atomic u32* lock) {
+    atomic_store_explicit(lock, 0u, memory_order_release);
+}
+#endif
 
 #include "core/logger.h"
 #include "core/engine.h"
@@ -29,8 +55,10 @@
 #include "systems/material_system.h"
 #include "systems/shader_system.h"
 #include "systems/camera_system.h"
+#include "systems/light_system.h"
 #include "systems/render_view_system.h"
 #include "systems/layers_system.h"
+#include "ui/ui_host.h"
 #include "platform/xr/platform_xr.h"
 
 // Max number of simultaneously uploaded geometries
@@ -73,10 +101,19 @@ typedef struct RENDERER_SYSTEM_STATE {
     u32 sampler_cache_count;
     RENDERER_FRAME_STATS current_frame_stats;
     RENDERER_FRAME_STATS last_frame_stats;
+#if defined(RENDER_EXTRACT_NO_THREADS)
+    u32 stats_lock;
+    u64 presented_frames;
+#else
+    _Atomic u32 stats_lock;
+    _Atomic u64 presented_frames;
+#endif
     // Of about the last 256 frames. A moving camera needs new shadows only now and then.
     f32 average_shadow_draws;
     f32 average_gpu_shadow_ms;
     RENDER_GRAPH frame_graph;
+    RENDER_EXTRACT_PIPELINE extract_pipeline;
+    b8 render_flag_changed;
     //START HDR offscreen color targets & ACES tone-mapping pass.
     TEXTURE hdr_color_textures[RENDERER_MAX_HDR_TARGETS];
     b8 hdr_color_created[RENDERER_MAX_HDR_TARGETS];
@@ -96,7 +133,6 @@ typedef struct RENDERER_SYSTEM_STATE {
     u32 tonemap_target_generations[RENDERER_MAX_HDR_TARGETS];  // of the window's texture: a new swapchain can have the old size
     RENDERER_GRAPHICS_SETTINGS graphics_settings;
     SCENE_ANALYSIS scene_analysis;
-    u64 presented_frames;
     u8 tonemap_target_count;
     b8 tonemap_initialized;
     b8 tonemap_failed;
@@ -161,8 +197,31 @@ static void renderer_pass_state_reset(RENDERER_SYSTEM_STATE* state_ptr) {
     state_ptr->scissor_valid = false;
 }
 
+static b8 draw_frame_from_extract(RENDER_EXTRACT_FRAME* extract, void* ctx);
+
+static void renderer_flush_if_main(void) {
+    if (render_extract_is_render_thread()) {
+        return;
+    }
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr && state_ptr->extract_pipeline.initialized) {
+        render_extract_pipeline_flush(&state_ptr->extract_pipeline);
+    }
+}
+
+void renderer_render_thread_flush(void) {
+    renderer_flush_if_main();
+}
+
+b8 renderer_render_thread_is_overlapped(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr && state_ptr->extract_pipeline.initialized &&
+           state_ptr->extract_pipeline.mode == RENDER_EXTRACT_MODE_OVERLAPPED;
+}
+
 // A window closes: the backend frees its part first.
 static void window_release(PLATFORM_WINDOW window) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (state_ptr && state_ptr->plugin.window_destroy) state_ptr->plugin.window_destroy(&state_ptr->plugin, window);
 }
@@ -327,12 +386,33 @@ b8 renderer_post_device_init(void) {
     //END Initialize shared geometry vertex/index buffers.
 
     state_ptr->device_initialized = true;
+
+    E_RENDER_EXTRACT_MODE extract_mode = render_extract_resolve_mode(
+        engine_render_thread_mode_get(),
+        platform_xr_requested(),
+#ifdef YPLATFORM_WEB
+        true,
+#else
+        false,
+#endif
+        platform_get_processor_count());
+    if (!render_extract_pipeline_init(&state_ptr->extract_pipeline, extract_mode, draw_frame_from_extract, state_ptr)) {
+        PRINT_ERROR("Failed to initialize render extract pipeline.");
+        return false;
+    }
+    PRINT_INFO("Render thread mode: %s (requested=%d, cores=%d, xr=%u).",
+               state_ptr->extract_pipeline.mode == RENDER_EXTRACT_MODE_OVERLAPPED ? "1-frame overlapped" : "0-lag inline",
+               (int)engine_render_thread_mode_get(),
+               platform_get_processor_count(),
+               (u32)platform_xr_requested());
     return true;
 }
 
 void renderer_system_shutdown(void* state) {
     if (state) {
         RENDERER_SYSTEM_STATE* typed_state = (RENDERER_SYSTEM_STATE*)state;
+        // Stop Render Thread BEFORE touching device wait_idle or freeing any GPU resources.
+        render_extract_pipeline_shutdown(&typed_state->extract_pipeline);
         if (typed_state->device_initialized) {
             if (typed_state->plugin.wait_idle) {
                 typed_state->plugin.wait_idle(&typed_state->plugin);
@@ -403,6 +483,7 @@ void renderer_system_shutdown(void* state) {
 }
 
 void renderer_device_wait_idle(void) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (state_ptr && state_ptr->plugin.wait_idle) {
         state_ptr->plugin.wait_idle(&state_ptr->plugin);
@@ -443,6 +524,7 @@ E_TEXTURE_FORMAT renderer_texture_format_get(void) {
 b8 renderer_vram_budget_get(RHI_VRAM_BUDGET* out_budget) {
     if (!out_budget) return false;
     *out_budget = (RHI_VRAM_BUDGET){0};
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr || !state_ptr->device_initialized || !state_ptr->plugin.vram_budget_get) {
         return false;
@@ -506,6 +588,10 @@ b8 renderer_graphics_settings_multi_draw(const RENDERER_GRAPHICS_SETTINGS* setti
 }
 
 RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_get(void) {
+    const RENDER_EXTRACT_FRAME* active = render_extract_active_get();
+    if (active) {
+        return active->graphics_settings;
+    }
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr) {
         return renderer_graphics_settings_default();
@@ -570,6 +656,7 @@ E_RENDERER_BACKEND_API renderer_get_backend_api(void) {
 }
 
 void renderer_on_resized(u16 width, u16 height) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (state_ptr) {
         // In XR, views render at the headset's eye image size, not the window's.
@@ -1620,16 +1707,6 @@ static b8 draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_dat
     const b8 has_windows = packet->window_count > 0 && render_view_ui_windows_prepare(packet);
     if (!has_main_window && !has_windows) return true;
 
-    const RENDER_VIEW_PACKET* world = world_packet_find(packet);
-    state_ptr->has_camera_matrices = world != 0;
-    if (world) {
-        state_ptr->camera_view = world->eyes.views[0];
-        state_ptr->camera_projection = world->eyes.projections[0];
-    }
-
-    // call layers render before executing the frame
-    layers_system_render(p_frame_data);
-
     // If the begin frame returned successfully, mid-frame operations may continue.
     yzero_memory(&state_ptr->current_frame_stats, sizeof(RENDERER_FRAME_STATS));
     state_ptr->post_timing_open = false;
@@ -1682,27 +1759,101 @@ static b8 draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_dat
                 state_ptr->current_frame_stats.gpu_timing_valid = gpu_timings.valid;
             }
         }
-        state_ptr->presented_frames++;
+        u64 presented = RF_FETCH_ADD(&state_ptr->presented_frames, 1u) + 1u;
+        rf_stats_lock(&state_ptr->stats_lock);
         state_ptr->last_frame_stats = state_ptr->current_frame_stats;
-        f32 weight = 1.0f / (f32)YMIN(state_ptr->presented_frames, 256u);
+        f32 weight = 1.0f / (f32)YMIN(presented, 256u);
         state_ptr->average_shadow_draws += ((f32)state_ptr->last_frame_stats.shadow_draws - state_ptr->average_shadow_draws) * weight;
         state_ptr->average_gpu_shadow_ms += ((f32)state_ptr->last_frame_stats.gpu_shadow_ms - state_ptr->average_gpu_shadow_ms) * weight;
+        rf_stats_unlock(&state_ptr->stats_lock);
+    } else if (render_extract_is_render_thread()) {
+        // Swapchain recreation must execute on the Main Thread (fires events).
+        render_extract_pipeline_request_main_sync(&state_ptr->extract_pipeline);
     }
 
     return true;
 }
 
+static b8 draw_frame_from_extract(RENDER_EXTRACT_FRAME* extract, void* ctx) {
+    (void)ctx;
+    return draw_frame(&extract->packet, &extract->frame_data);
+}
+
 b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_data) {
-    // A window that closes meanwhile stays until its picture is submitted.
-    platform_windows_hold(true);
-    const b8 is_drawn = draw_frame(packet, p_frame_data);
-    platform_windows_hold(false);
-    return is_drawn;
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !packet || !p_frame_data) {
+        return false;
+    }
+
+    // Update camera matrices on Main Thread before handing off to Render Thread.
+    const RENDER_VIEW_PACKET* world = world_packet_find(packet);
+    state_ptr->has_camera_matrices = world != 0;
+    if (world) {
+        state_ptr->camera_view = world->eyes.views[0];
+        state_ptr->camera_projection = world->eyes.projections[0];
+    }
+
+    // Run application layer render callbacks on Main Thread (may mutate game/UI state).
+    layers_system_render(p_frame_data);
+
+    const UI_HOST* ui_host = ui_host_get_current();
+    const b8 has_panels = ui_host && ui_host->panel_count > 0;
+    const b8 overlapped = state_ptr->extract_pipeline.mode == RENDER_EXTRACT_MODE_OVERLAPPED;
+    const b8 sync_requested = render_extract_pipeline_take_main_sync(&state_ptr->extract_pipeline);
+    const b8 must_sync_main = !overlapped ||
+                              state_ptr->resizing ||
+                              state_ptr->render_flag_changed ||
+                              sync_requested ||
+                              renderer_picture_is_pending() ||
+                              packet->window_count > 0 ||
+                              has_panels ||
+                              platform_xr_requested();
+
+    RENDER_EXTRACT_FRAME* extract = render_extract_pipeline_begin_slot(&state_ptr->extract_pipeline);
+    if (!extract) {
+        return false;
+    }
+
+    extract->frame_data.delta_time = p_frame_data->delta_time;
+    extract->frame_data.total_time = p_frame_data->total_time;
+    extract->frame_data.drawn_mesh_count = p_frame_data->drawn_mesh_count;
+    extract->frame_data.application_frame_data = p_frame_data->application_frame_data;
+    extract->graphics_settings = state_ptr->graphics_settings;
+    extract->has_world_camera = state_ptr->has_camera_matrices;
+    extract->camera_view = state_ptr->camera_view;
+    extract->camera_projection = state_ptr->camera_projection;
+    extract->sync_after = renderer_picture_is_pending();
+
+    // STAGE_RENDER_EXTRACT: snapshot all inputs read by renderer_draw_frame.
+    light_system_extract_snapshot(&extract->lights);
+    material_system_extract_snapshot(&extract->materials);
+    skinning_extract_snapshot(&extract->skinning);
+    u32 line_count = 0;
+    b8 lines_need_depth = false;
+    const DEBUG_LINE_VERTEX* line_verts = 0;
+    debug_lines_raw_snapshot(&line_count, &lines_need_depth, &line_verts);
+    render_extract_copy_debug_lines(extract, line_count, lines_need_depth, line_verts);
+    if (!render_extract_frame_copy_packet(extract, packet)) {
+        PRINT_ERROR("renderer_draw_frame: failed to snapshot frame packet.");
+        return false;
+    }
+
+    if (must_sync_main) {
+        renderer_flush_if_main();
+        state_ptr->render_flag_changed = false;
+        // A window that closes meanwhile stays until its picture is submitted.
+        platform_windows_hold(true);
+        const b8 is_drawn = render_extract_pipeline_submit(&state_ptr->extract_pipeline, extract, true);
+        platform_windows_hold(false);
+        return is_drawn;
+    }
+
+    return render_extract_pipeline_submit(&state_ptr->extract_pipeline, extract, false);
 }
 
 u64 renderer_frames_presented_get(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    return state_ptr ? state_ptr->presented_frames : 0;
+    return state_ptr ? RF_LOAD_ACQUIRE(&state_ptr->presented_frames) : 0;
 }
 
 void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats) {
@@ -1714,7 +1865,9 @@ void renderer_frame_stats_get(RENDERER_FRAME_STATS* out_stats) {
         yzero_memory(out_stats, sizeof(RENDERER_FRAME_STATS));
         return;
     }
+    rf_stats_lock(&state_ptr->stats_lock);
     *out_stats = state_ptr->last_frame_stats;
+    rf_stats_unlock(&state_ptr->stats_lock);
 }
 
 void renderer_gpu_timing_scope_begin(E_RHI_GPU_TIMING_SCOPE scope) {
@@ -1740,7 +1893,14 @@ void renderer_frame_stats_log(void) {
     metrics_frame_stats(&ms);
     TEXTURE_SYSTEM_STATS textures;
     texture_system_stats_get(&textures);
-    const RENDERER_FRAME_STATS* rs = &state_ptr->last_frame_stats;
+    RENDERER_FRAME_STATS rs_copy;
+    f32 avg_shadow_draws, avg_gpu_shadow_ms;
+    rf_stats_lock(&state_ptr->stats_lock);
+    rs_copy = state_ptr->last_frame_stats;
+    avg_shadow_draws = state_ptr->average_shadow_draws;
+    avg_gpu_shadow_ms = state_ptr->average_gpu_shadow_ms;
+    rf_stats_unlock(&state_ptr->stats_lock);
+    const RENDERER_FRAME_STATS* rs = &rs_copy;
     const RHI_CAPABILITIES* caps = &state_ptr->capabilities;
     const char* api_name = state_ptr->plugin.backend_api == RENDERER_BACKEND_API_VULKAN ? "vulkan"
         : (state_ptr->plugin.backend_api == RENDERER_BACKEND_API_WEBGPU ? "webgpu" : "unknown");
@@ -1763,8 +1923,9 @@ void renderer_frame_stats_log(void) {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
     PRINT_INFO(
-        "[PERF] api=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u aa=%u ao=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f) textures(count=%u compressed=%u mib=%.1f load_s=%.2f)",
+        "[PERF] api=%s render_thread=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u aa=%u ao=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f) textures(count=%u compressed=%u mib=%.1f load_s=%.2f)",
         api_name,
+        state_ptr->extract_pipeline.mode == RENDER_EXTRACT_MODE_OVERLAPPED ? "1-frame" : "0-lag",
         gpu_name,
         gpu_type,
         state_ptr->graphics_settings.gpu_culling_enabled ? "gpu" : "cpu",
@@ -1788,7 +1949,7 @@ void renderer_frame_stats_log(void) {
         (unsigned long long)rs->triangles,
         rs->shader_binds, rs->shader_global_applies, rs->shader_instance_applies, rs->uniform_sets,
         rs->viewport_sets, rs->scissor_sets, rs->texture_transitions, rs->object_updates, rs->shadow_draws,
-        state_ptr->average_shadow_draws, state_ptr->average_gpu_shadow_ms,
+        avg_shadow_draws, avg_gpu_shadow_ms,
         textures.count, textures.compressed_count, (f64)textures.bytes / MEBIBYTES(1), textures.loading_seconds);
 }
 
@@ -1840,10 +2001,14 @@ void renderer_scissor_reset(void) {
     state_ptr->plugin.scissor_reset(&state_ptr->plugin);
 }
 
+#if defined(RENDER_EXTRACT_NO_THREADS)
 static u64 resources_revision = 1;
+#else
+static _Atomic u64 resources_revision = 1;
+#endif
 
 u64 renderer_resources_revision_get(void) {
-    return resources_revision;
+    return RF_LOAD_ACQUIRE(&resources_revision);
 }
 
 void renderer_object_updates_add(u32 count) {
@@ -1861,32 +2026,37 @@ void renderer_shadow_draws_add(u32 count) {
 }
 
 void renderer_texture_create(const u8* pixels, struct TEXTURE* texture) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    resources_revision++;
+    RF_FETCH_ADD(&resources_revision, 1u);
     state_ptr->plugin.texture_create(&state_ptr->plugin, pixels, texture);
 }
 
 void renderer_texture_destroy(struct TEXTURE* texture) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr) {
         return;
     }
-    resources_revision++;
+    RF_FETCH_ADD(&resources_revision, 1u);
     state_ptr->plugin.texture_destroy(&state_ptr->plugin, texture);
 }
 
 void renderer_texture_create_writeable(TEXTURE* t) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    resources_revision++;
+    RF_FETCH_ADD(&resources_revision, 1u);
     state_ptr->plugin.texture_create_writeable(&state_ptr->plugin, t);
 }
 
 void renderer_texture_write_data(TEXTURE* t, u32 offset, u32 size, const u8* pixels) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->plugin.texture_write_data(&state_ptr->plugin, t, offset, size, pixels);
 }
 
 void renderer_texture_read_data(TEXTURE* t, u32 offset, u32 size, void** out_memory) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->plugin.texture_read_data(&state_ptr->plugin, t, offset, size, out_memory);
 }
@@ -1932,8 +2102,9 @@ b8 renderer_xr_layer_show(u32 layer, const RENDERER_XR_LAYER* placement) {
 }
 
 void renderer_texture_resize(TEXTURE* t, u32 new_width, u32 new_height) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    resources_revision++;
+    RF_FETCH_ADD(&resources_revision, 1u);
     state_ptr->plugin.texture_resize(&state_ptr->plugin, t, new_width, new_height);
 }
 
@@ -1961,6 +2132,7 @@ static b8 geometry_allocate(RENDERER_SYSTEM_STATE* state_ptr, RENDER_BUFFER* buf
 }
 
 b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr || !state_ptr->device_initialized) {
         PRINT_ERROR("renderer_geometry_create called before renderer device initialization.");
@@ -1971,7 +2143,7 @@ b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_coun
         return false;
     }
 
-    resources_revision++;
+    RF_FETCH_ADD(&resources_revision, 1u);
 
     // Check if this is a re-upload. If it is, free the old range afterward.
     b8 is_reupload = geometry->internal_id != INVALID_ID;
@@ -2053,12 +2225,13 @@ b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_coun
 }
 
 void renderer_geometry_destroy(GEOMETRY* geometry) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr || !state_ptr->device_initialized) {
         return;
     }
     if (geometry && geometry->internal_id != INVALID_ID) {
-        resources_revision++;
+        RF_FETCH_ADD(&resources_revision, 1u);
         renderer_device_wait_idle();
         RENDERER_GEOMETRY_DATA* internal_data = &state_ptr->geometries[geometry->internal_id];
 
@@ -2352,16 +2525,19 @@ b8 renderer_renderpass_end(RENDERPASS* pass) {
 }
 
 b8 renderer_shader_create(SHADER* s, const SHADER_CONFIG* config, RENDERPASS* pass, u8 stage_count, const char** stage_filenames, E_SHADER_STAGE* stages) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     return state_ptr->plugin.shader_create(&state_ptr->plugin, s, config, pass, stage_count, stage_filenames, stages);
 }
 
 void renderer_shader_destroy(SHADER* s) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->plugin.shader_destroy(&state_ptr->plugin, s);
 }
 
 b8 renderer_shader_init(SHADER* s) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     return state_ptr->plugin.shader_init(&state_ptr->plugin, s);
 }
@@ -2407,11 +2583,13 @@ b8 renderer_shader_apply_instance(SHADER* s, b8 needs_update) {
 }
 
 b8 renderer_shader_instance_resources_acquire(SHADER* s, TEXTURE_MAP** maps, u32* out_instance_id) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     return state_ptr->plugin.shader_instance_resources_acquire(&state_ptr->plugin, s, maps, out_instance_id);
 }
 
 b8 renderer_shader_instance_resources_release(SHADER* s, u32 instance_id) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     return state_ptr->plugin.shader_instance_resources_release(&state_ptr->plugin, s, instance_id);
 }
@@ -2445,11 +2623,12 @@ void renderer_sampler_destroy(RHI_SAMPLER sampler) {
 }
 
 b8 renderer_texture_map_resources_acquire(struct TEXTURE_MAP* map) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr || !map) {
         return false;
     }
-    resources_revision++;
+    RF_FETCH_ADD(&resources_revision, 1u);
 
     RHI_SAMPLER_DESC desc = {0};
     desc.min_filter = map->filter_minify;
@@ -2502,18 +2681,21 @@ b8 renderer_texture_map_resources_acquire(struct TEXTURE_MAP* map) {
 
 void renderer_texture_map_resources_release(struct TEXTURE_MAP* map) {
     if (map) {
+        renderer_flush_if_main();
         // Shared samplers are owned by the renderer sampler cache and destroyed on shutdown.
         map->internal_data = 0;
-        resources_revision++;
+        RF_FETCH_ADD(&resources_revision, 1u);
     }
 }
 
 void renderer_render_target_create(u8 attachment_count, RENDER_TARGET_ATTACHMENT* attachments, RENDERPASS* pass, u32 width, u32 height, RENDER_TARGET* out_target) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->plugin.render_target_create(&state_ptr->plugin, attachment_count, attachments, pass, width, height, out_target);
 }
 
 void renderer_render_target_destroy(RENDER_TARGET* target, b8 free_internal_memory) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->plugin.render_target_destroy(&state_ptr->plugin, target, free_internal_memory);
 
@@ -2580,6 +2762,7 @@ u8 renderer_window_attachment_count_get(void) {
 }
 
 b8 renderer_renderpass_create(const RENDERPASS_CONFIG* config, RENDERPASS* out_renderpass) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!config) {
         PRINT_ERROR("Renderpass config is required.");
@@ -2630,6 +2813,7 @@ b8 renderer_renderpass_create(const RENDERPASS_CONFIG* config, RENDERPASS* out_r
 }
 
 void renderer_renderpass_destroy(RENDERPASS* pass) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     // Destroy its rendertargets.
     for (u32 i = 0; i < pass->render_target_count; ++i) {
@@ -2660,12 +2844,17 @@ b8 renderer_flag_enabled_get(RENDERER_CONFIG_FLAGS flag) {
 }
 
 void renderer_flag_enabled_set(RENDERER_CONFIG_FLAGS flag, b8 enabled) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr->plugin.flag_enabled_get(&state_ptr->plugin, flag) != enabled) {
+        state_ptr->render_flag_changed = true;
+    }
     state_ptr->plugin.flag_enabled_set(&state_ptr->plugin, flag, enabled);
 }
 
 
 b8 renderer_renderbuffer_create(E_RENDERBUFFER_TYPE type, u64 total_size, b8 use_freelist, RENDER_BUFFER* out_buffer) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!out_buffer) {
         PRINT_ERROR("renderer_renderbuffer_create requires a valid pointer to hold the created buffer.");
@@ -2694,6 +2883,7 @@ b8 renderer_renderbuffer_create(E_RENDERBUFFER_TYPE type, u64 total_size, b8 use
 }
 
 void renderer_renderbuffer_destroy(RENDER_BUFFER* buffer) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (buffer) {
         if (buffer->freelist_memory_requirement > 0) {
@@ -2744,6 +2934,7 @@ b8 renderer_renderbuffer_read(RENDER_BUFFER* buffer, u64 offset, u64 size, void*
 }
 
 b8 renderer_renderbuffer_resize(RENDER_BUFFER* buffer, u64 new_total_size) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     // Sanity check.
     if (new_total_size <= buffer->total_size) {
@@ -2840,6 +3031,7 @@ b8 renderer_draw_indexed_indirect(RENDER_BUFFER* indirect_buffer, u64 offset, u3
 }
 
 RHI_COMPUTE_PIPELINE renderer_compute_pipeline_create(const RHI_COMPUTE_PIPELINE_DESC* desc) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     RHI_COMPUTE_PIPELINE invalid = {RHI_HANDLE_INVALID_ID};
     if (!state_ptr || !desc || !desc->shader_path_base || !state_ptr->plugin.compute_pipeline_create) {
@@ -2849,6 +3041,7 @@ RHI_COMPUTE_PIPELINE renderer_compute_pipeline_create(const RHI_COMPUTE_PIPELINE
 }
 
 void renderer_compute_pipeline_destroy(RHI_COMPUTE_PIPELINE pipeline) {
+    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr || !RHI_HANDLE_IS_VALID(pipeline) || !state_ptr->plugin.compute_pipeline_destroy) {
         return;

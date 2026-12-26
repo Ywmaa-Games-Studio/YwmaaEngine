@@ -2,6 +2,7 @@
 
 #include "core/logger.h"
 #include "math/ymath.h"
+#include "renderer/render_extract.h"
 
 #define CIRCLE_SEGMENTS 32
 #define DEFAULT_WIDTH 1.5f
@@ -17,16 +18,25 @@ void debug_lines_clear(void) {
     needs_depth = false;
 }
 
+void debug_lines_raw_snapshot(u32* out_count, b8* out_needs_depth, const DEBUG_LINE_VERTEX** out_vertices) {
+    if (out_count) *out_count = line_count;
+    if (out_needs_depth) *out_needs_depth = needs_depth;
+    if (out_vertices) *out_vertices = vertices;
+}
+
 u32 debug_lines_count(void) {
-    return line_count;
+    const RENDER_EXTRACT_FRAME* active = render_extract_active_get();
+    return active ? active->debug_lines.line_count : line_count;
 }
 
 b8 debug_lines_need_depth(void) {
-    return needs_depth;
+    const RENDER_EXTRACT_FRAME* active = render_extract_active_get();
+    return active ? active->debug_lines.needs_depth : needs_depth;
 }
 
 const DEBUG_LINE_VERTEX* debug_lines_vertices(void) {
-    return vertices;
+    const RENDER_EXTRACT_FRAME* active = render_extract_active_get();
+    return active ? active->debug_lines.vertices : vertices;
 }
 
 static u32 color_pack(Vector4 color) {

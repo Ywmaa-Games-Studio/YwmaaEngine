@@ -9,6 +9,26 @@
 // TODO: temporary
 #include <stdarg.h>
 
+#if defined(YMEMORY_NO_THREADS) || defined(YPLATFORM_NONE) || (defined(YPLATFORM_WEB) && !defined(YJOB_WEB_THREADS))
+static void log_lock(void) {}
+static void log_unlock(void) {}
+#else
+#include <stdatomic.h>
+static _Atomic u32 log_spinlock = 0;
+static void log_lock(void) {
+    while (atomic_exchange_explicit(&log_spinlock, 1u, memory_order_acquire) != 0u) {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+        __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__) || defined(__arm__)
+        __asm__ volatile("yield" ::: "memory");
+#endif
+    }
+}
+static void log_unlock(void) {
+    atomic_store_explicit(&log_spinlock, 0u, memory_order_release);
+}
+#endif
+
 typedef struct LOGGER_SYSTEM_STATE {
     FILE_HANDLE log_file_handle;
 } LOGGER_SYSTEM_STATE;
@@ -76,10 +96,12 @@ void log_output(E_LOG_LEVEL level, const char* message, ...) {
     // Pass along to console consumers.
     console_write_line(level, out_message);
 
+    log_lock();
     platform_console_write(out_message, level);
 
     // Queue a copy to be written to the log file.
     append_to_log_file(out_message);
+    log_unlock();
 }
 
 void report_assertion_failure(const char* expression, const char* message, const char* file, i32 line) {

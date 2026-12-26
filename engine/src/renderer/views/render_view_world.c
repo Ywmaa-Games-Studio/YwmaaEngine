@@ -6,6 +6,7 @@
 #include "math/ymath.h"
 #include "math/transform.h"
 #include "memory/linear_allocator.h"
+#include "memory/scratch_arena.h"
 #include "data_structures/darray.h"
 #include "systems/resource_system.h"
 #include "systems/material_system.h"
@@ -14,6 +15,7 @@
 #include "systems/camera_system.h"
 #include "systems/light_system.h"
 #include "renderer/renderer_frontend.h"
+#include "renderer/render_extract.h"
 #include "renderer/shadow_map.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/light_grid.h"
@@ -101,7 +103,7 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     u64 slot_commands_revision[WORLD_MAX_SLOTS];  // of the solo commands; 0 when others have replaced them
 
     // CPU copies of what goes into the buffers, kept in step with the scene's object list.
-    const RENDER_OBJECT_LIST* synced_list;
+    u64 synced_list_id;
     u64 synced_list_revision;
     u32 synced_count;
     u64 synced_revision;                               // the newest revision in mdi_objects
@@ -110,6 +112,7 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     RHI_DRAW_INDEXED_INDIRECT_COMMAND* mdi_commands;   // for one draw call over the shared vertex and index buffers
     RHI_DRAW_INDEXED_INDIRECT_COMMAND* solo_commands;  // for one draw call per object
     RHI_DRAW_INDEXED_INDIRECT_COMMAND* scratch_commands;
+    u32* shadow_caster_indices;
     b8 all_support_mdi;
     // How many objects each list of the culling has, see GPU_CULL_CAMERA_LISTS.
     u32 camera_list_counts[GPU_CULL_CAMERA_LISTS];
@@ -334,6 +337,7 @@ static void world_objects_destroy(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
         (void**)&data->mdi_commands,
         (void**)&data->solo_commands,
         (void**)&data->scratch_commands,
+        (void**)&data->shadow_caster_indices,
     };
     for (u32 i = 0; i < sizeof(arrays) / sizeof(arrays[0]); ++i) {
         if (*arrays[i]) {
@@ -360,6 +364,7 @@ static void world_objects_create(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
     data->mdi_commands = yallocate_aligned(WORLD_COMMAND_RANGE_SIZE, 8, MEMORY_TAG_RENDERER);
     data->solo_commands = yallocate_aligned(WORLD_COMMAND_RANGE_SIZE, 8, MEMORY_TAG_RENDERER);
     data->scratch_commands = yallocate_aligned(WORLD_COMMAND_RANGE_SIZE, 8, MEMORY_TAG_RENDERER);
+    data->shadow_caster_indices = yallocate_aligned(count * sizeof(u32), 8, MEMORY_TAG_RENDERER);
     data->objects_ready = true;
 
     data->gpu_cull_ready = gpu_driven_culler_create(&data->gpu_culler) &&
@@ -379,7 +384,7 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
     if (!data->objects_ready || !list || list->count == 0 || list->count > RENDER_OBJECT_MAX_COUNT) {
         return false;
     }
-    b8 same_list = data->synced_list == list;
+    b8 same_list = data->synced_list_id != 0 && data->synced_list_id == list->source_id;
     if (same_list && data->synced_list_revision == list->revision) {
         return true;
     }
@@ -444,7 +449,7 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
     for (u32 i = list->count; i < data->synced_count; ++i) {
         shadow_cache_box_changed(&data->shadow_cache, data->cull_objects[i].center, data->cull_objects[i].half_extents);
     }
-    data->synced_list = list;
+    data->synced_list_id = list->source_id;
     data->synced_list_revision = list->revision;
     data->synced_count = list->count;
     return true;
@@ -798,20 +803,14 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
 
     out_packet->view = self;
 
-    // Set matrices, etc.
+    // Set matrices, etc. (Do not mutate internal_data->projection_matrix or hiz_history here;
+    // the Render Thread compares projections and resets hiz_history in on_prepare.)
     Matrice4 view = camera_view_get(internal_data->world_camera);
     const f32 aspect = self->width > 0 && self->height > 0 ? (f32)self->width / self->height : 1280 / 720.0f;
     const Matrice4 projection = camera_projection_get(internal_data->world_camera, aspect);
-    for (u32 i = 0; i < 16; ++i) {
-        if (projection.data[i] == internal_data->projection_matrix.data[i]) continue;
-        // Another window size or lens.
-        internal_data->projection_matrix = projection;
-        yzero_memory(&internal_data->hiz_history, sizeof(internal_data->hiz_history));
-        break;
-    }
     out_packet->shadow_position = camera_position_get(internal_data->world_camera);
     out_packet->shadow_forward = Matrice4_forward(view);
-    out_packet->eyes = render_eyes_single(internal_data->projection_matrix, view, out_packet->shadow_position);
+    out_packet->eyes = render_eyes_single(projection, view, out_packet->shadow_position);
     out_packet->ambient_color = internal_data->ambient_color;
     out_packet->objects = list;
     if (!list || list->count == 0) {
@@ -861,21 +860,28 @@ void render_view_world_packet_cull(struct RENDER_VIEW_PACKET* packet) {
         view_position = Vector3_add(view_position, (Vector3){{{position->x, position->y, position->z}}});
     }
     view_position = Vector3_multiply_scalar(view_position, 1.0f / (f32)packet->eyes.count);
-    static GEOMETRY_DISTANCE distances[RENDER_OBJECT_MAX_COUNT];
-    u32 count = 0;
-    for (u32 i = 0; packet->transparent_indices && i < list->transparent_count && count < RENDER_OBJECT_MAX_COUNT; ++i) {
-        const RENDER_OBJECT* object = &list->objects[list->transparent_indices[i]];
-        if (gpu_driven_aabb_in_planes(planes, object->center, object->half_extents)) {
-            distances[count].index = list->transparent_indices[i];
-            distances[count].distance = Vector3_distance(object->center, view_position);
-            count++;
+    if (packet->transparent_indices && list->transparent_count > 0) {
+        SCRATCH_SCOPE scratch = scratch_arena_begin(0);
+        u32 cap = YMIN(list->transparent_count, RENDER_OBJECT_MAX_COUNT);
+        GEOMETRY_DISTANCE* distances = scratch_allocate_aligned(&scratch, sizeof(GEOMETRY_DISTANCE) * cap, 8);
+        u32 count = 0;
+        if (distances) {
+            for (u32 i = 0; i < cap; ++i) {
+                const RENDER_OBJECT* object = &list->objects[list->transparent_indices[i]];
+                if (gpu_driven_aabb_in_planes(planes, object->center, object->half_extents)) {
+                    distances[count].index = list->transparent_indices[i];
+                    distances[count].distance = Vector3_distance(object->center, view_position);
+                    count++;
+                }
+            }
+            quick_sort(distances, 0, (i32)count - 1, false);
+            for (u32 i = 0; i < count; ++i) {
+                packet->transparent_indices[i] = distances[i].index;
+            }
         }
+        packet->transparent_count = count;
+        scratch_arena_end(scratch);
     }
-    quick_sort(distances, 0, (i32)count - 1, false);
-    for (u32 i = 0; i < count; ++i) {
-        packet->transparent_indices[i] = distances[i].index;
-    }
-    packet->transparent_count = count;
 }
 
 void render_view_world_on_packet_destroy(const struct RENDER_VIEW* self, struct RENDER_VIEW_PACKET* packet) {
@@ -932,16 +938,28 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     light_grid_build(&data->light_grid, &packet->eyes, lights, light_count);
     renderer_light_grid_set(&data->light_grid);
 
+    const RENDER_EXTRACT_FRAME* active_extract = render_extract_active_get();
+    for (u32 i = 0; i < 16; ++i) {
+        if (packet->eyes.projections[0].data[i] == data->projection_matrix.data[i]) continue;
+        // Another window size or lens.
+        data->projection_matrix = packet->eyes.projections[0];
+        yzero_memory(&data->hiz_history, sizeof(data->hiz_history));
+        break;
+    }
+
     b8 objects_synced = world_objects_sync(data, list);
     if (!objects_synced && list && data->shadow_unsynced_revision != list->revision) {
         // Which objects changed is not known then, neither now nor when it works again.
         data->shadow_unsynced_revision = list->revision;
-        data->synced_list = 0;
+        data->synced_list_id = 0;
         data->shadow_cache = (SHADOW_CACHE){0};
     }
 
-    if (data->shadow_material_revision != material_system_shadow_revision_get()) {
-        data->shadow_material_revision = material_system_shadow_revision_get();
+    u64 shadow_material_rev = (active_extract && active_extract->materials.valid)
+        ? active_extract->materials.shadow_revision
+        : material_system_shadow_revision_get();
+    if (data->shadow_material_revision != shadow_material_rev) {
+        data->shadow_material_revision = shadow_material_rev;
         data->shadow_cache = (SHADOW_CACHE){0};
     }
 
@@ -1066,7 +1084,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         const Vector4 scissor = {{{0.0f, 0.0f, shadow_size, shadow_size}}};
 
         // Shadow casters per cascade, for whatever the GPU doesn't cull.
-        static u32 caster_indices[RENDER_OBJECT_MAX_COUNT];
+        u32* caster_indices = data->shadow_caster_indices;
         // Per cascade: casters without holes, and those with.
         RHI_MDI_SHADOW_CASCADE_BATCH batches[SHADOW_MAP_CASCADE_COUNT][2];
         for (u32 d = 0; d < drawn_cascade_count && shadow_mdi; ++d) {

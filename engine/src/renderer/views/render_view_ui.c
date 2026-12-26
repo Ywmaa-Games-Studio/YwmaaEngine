@@ -176,11 +176,6 @@ b8 render_view_ui_on_packet_build(const struct RENDER_VIEW* self, struct LINEAR_
     // Set matrices, etc.
     out_packet->eyes = render_eyes_single(internal_data->projection_matrix, internal_data->view_matrix, Vector3_zero());
 
-    // Made here, before the frame's commands are recorded.
-    for (u32 i = 0; packet_data->ui_layers && i < packet_data->ui_layers->count; ++i) {
-        ui_drawer_prepare(&internal_data->drawer, packet_data->ui_layers->layers[i]->format);
-    }
-
     // Obtain all geometries from the current scene.
     // Iterate all meshes and add them to the packet's geometries collection
     for (u32 i = 0; i < packet_data->mesh_data.mesh_count; ++i) {
@@ -202,8 +197,12 @@ void render_view_ui_on_packet_destroy(const struct RENDER_VIEW* self, struct REN
 }
 
 b8 render_view_ui_on_prepare(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index) {
-    (void)packet;
     RENDER_VIEW_UI_INTERNAL_DATA* data = self->internal_data;
+    const UI_PACKET_DATA* packet_data = (const UI_PACKET_DATA*)packet->extended_data;
+    // Prepare UI drawer pipelines here (Render Thread safe, outside any active renderpass).
+    for (u32 i = 0; packet_data && packet_data->ui_layers && i < packet_data->ui_layers->count; ++i) {
+        ui_drawer_prepare(&data->drawer, packet_data->ui_layers->layers[i]->format);
+    }
     b8 depth_needed = render_view_ui_panels_prepare(&data->panels, &data->depth, frame_number, (u8)render_target_index);
     depth_needed |= render_view_ui_lines_prepare(&data->lines, &data->depth, (u8)render_target_index);
     if (depth_needed) render_view_ui_depth_prepare(&data->depth, (u8)render_target_index);

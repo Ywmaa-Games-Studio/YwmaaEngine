@@ -3,7 +3,17 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "math/ymath.h"
+#include "renderer/render_extract.h"
 #include "renderer/renderer_frontend.h"
+
+#if defined(RENDER_EXTRACT_NO_THREADS)
+#define SKIN_LOAD_ACQUIRE(p) (*(p))
+#define SKIN_STORE_RELEASE(p, v) (*(p) = (v))
+#else
+#include <stdatomic.h>
+#define SKIN_LOAD_ACQUIRE(p) atomic_load_explicit((p), memory_order_acquire)
+#define SKIN_STORE_RELEASE(p, v) atomic_store_explicit((p), (v), memory_order_release)
+#endif
 
 STATIC_ASSERT(sizeof(SKIN_SOURCE_VERTEX) == 52, "The skinning shader expects 13 numbers per source vertex.");
 STATIC_ASSERT(sizeof(Vertex3D) == 60, "The skinning shader expects 15 floats per vertex.");
@@ -46,7 +56,11 @@ typedef struct SKINNING_STATE {
     u32 chunk_count;
     u32 chunk_capacity;
     u64 batch;
+#if defined(RENDER_EXTRACT_NO_THREADS)
     u64 done_batch;
+#else
+    _Atomic u64 done_batch;
+#endif
 } SKINNING_STATE;
 
 static SKINNING_STATE state;
@@ -207,6 +221,9 @@ b8 skinning_geometry_add(GEOMETRY* geometry, u32 vertex_count, const Vertex3D* v
     if (!geometry || !vertex_count || !vertices || !skin) {
         return false;
     }
+    if (!render_extract_is_render_thread()) {
+        renderer_render_thread_flush();
+    }
     u32 index_count, first_index;
     i32 vertex_offset;
     if (!renderer_geometry_mdi_info_get(geometry, &index_count, &first_index, &vertex_offset)) {
@@ -234,6 +251,9 @@ b8 skinning_geometry_add(GEOMETRY* geometry, u32 vertex_count, const Vertex3D* v
 void skinning_geometry_remove(GEOMETRY* geometry) {
     if (!geometry || !geometry->skin) {
         return;
+    }
+    if (!render_extract_is_render_thread()) {
+        renderer_render_thread_flush();
     }
     SKIN_SOURCE* source = geometry->skin;
     geometry->skin = 0;
@@ -334,7 +354,14 @@ u64 skinning_batch_get(void) {
 }
 
 b8 skinning_is_done(u64 batch) {
-    return batch <= state.done_batch;
+    return batch <= SKIN_LOAD_ACQUIRE(&state.done_batch);
+}
+
+b8 skinning_extract_snapshot(RENDER_EXTRACT_SKINNING* dst) {
+    if (!dst) {
+        return false;
+    }
+    return render_extract_copy_skinning(dst, state.joints, state.joint_count, state.chunks, state.chunk_count, state.batch);
 }
 //END Poses
 
@@ -371,8 +398,8 @@ static b8 pipeline_ensure(void) {
     return true;
 }
 
-static b8 pose_buffers_ensure(u32 slot_count) {
-    if (state.slot_count == slot_count && state.joints_per_slot >= state.joint_count && state.chunks_per_slot >= state.chunk_count) {
+static b8 pose_buffers_ensure(u32 slot_count, u32 needed_joints, u32 needed_chunks) {
+    if (state.slot_count == slot_count && state.joints_per_slot >= needed_joints && state.chunks_per_slot >= needed_chunks) {
         return true;
     }
     if (state.slot_count) {
@@ -382,11 +409,11 @@ static b8 pose_buffers_ensure(u32 slot_count) {
     }
     state.slot_count = 0;
     u32 joints = state.joints_per_slot ? state.joints_per_slot : SKINNING_MIN_JOINTS;
-    while (joints < state.joint_count) {
+    while (joints < needed_joints) {
         joints *= 2;
     }
     u32 chunks = state.chunks_per_slot ? state.chunks_per_slot : SKINNING_MIN_CHUNKS;
-    while (chunks < state.chunk_count) {
+    while (chunks < needed_chunks) {
         chunks *= 2;
     }
     if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_STORAGE, (u64)joints * slot_count * sizeof(SKIN_JOINT_ROWS), false, &state.joints_buffer) ||
@@ -405,23 +432,31 @@ static b8 pose_buffers_ensure(u32 slot_count) {
 }
 
 b8 skinning_dispatch(u32 slot, u32 slot_count) {
-    if (state.batch == state.done_batch) {
+    const RENDER_EXTRACT_FRAME* active = render_extract_active_get();
+    const b8 use_extract = active && active->skinning.has_data;
+    const SKIN_JOINT_ROWS* joints = use_extract ? active->skinning.joints : state.joints;
+    const u32 joint_count = use_extract ? active->skinning.joint_count : state.joint_count;
+    const SKIN_CHUNK* chunks = use_extract ? active->skinning.chunks : state.chunks;
+    const u32 chunk_count = use_extract ? active->skinning.chunk_count : state.chunk_count;
+    const u64 batch = use_extract ? active->skinning.batch : state.batch;
+
+    if (batch == SKIN_LOAD_ACQUIRE(&state.done_batch)) {
         return true;
     }
-    if (state.chunk_count == 0) {
-        state.done_batch = state.batch;
+    if (chunk_count == 0) {
+        SKIN_STORE_RELEASE(&state.done_batch, batch);
         return true;
     }
-    if (slot >= slot_count || !pipeline_ensure() || !pose_buffers_ensure(slot_count)) {
+    if (slot >= slot_count || !pipeline_ensure() || !pose_buffers_ensure(slot_count, joint_count, chunk_count)) {
         return false;
     }
 
     u64 joints_offset = (u64)slot * state.joints_per_slot * sizeof(SKIN_JOINT_ROWS);
-    u64 joints_size = (u64)state.joint_count * sizeof(SKIN_JOINT_ROWS);
+    u64 joints_size = (u64)joint_count * sizeof(SKIN_JOINT_ROWS);
     u64 chunks_offset = (u64)slot * state.chunks_per_slot * sizeof(SKIN_CHUNK);
-    u64 chunks_size = (u64)state.chunk_count * sizeof(SKIN_CHUNK);
-    if (!renderer_renderbuffer_load_range(&state.joints_buffer, joints_offset, joints_size, state.joints) ||
-        !renderer_renderbuffer_load_range(&state.chunks_buffer, chunks_offset, chunks_size, state.chunks)) {
+    u64 chunks_size = (u64)chunk_count * sizeof(SKIN_CHUNK);
+    if (!renderer_renderbuffer_load_range(&state.joints_buffer, joints_offset, joints_size, joints) ||
+        !renderer_renderbuffer_load_range(&state.chunks_buffer, chunks_offset, chunks_size, chunks)) {
         return false;
     }
     RHI_COMPUTE_BINDING bindings[4] = {
@@ -430,10 +465,10 @@ b8 skinning_dispatch(u32 slot, u32 slot_count) {
         {2, &state.joints_buffer, joints_offset, joints_size, 0},
         {3, renderer_geometry_vertex_buffer_get(), 0, 0, 0},
     };
-    if (!renderer_compute_dispatch(state.pipeline, bindings, 4, state.chunk_count, 1, 1)) {
+    if (!renderer_compute_dispatch(state.pipeline, bindings, 4, chunk_count, 1, 1)) {
         return false;
     }
-    state.done_batch = state.batch;
+    SKIN_STORE_RELEASE(&state.done_batch, batch);
     return true;
 }
 
@@ -458,7 +493,7 @@ void skinning_shutdown(void) {
     SKIN_SOURCE* sources = state.sources;
     yzero_memory(&state, sizeof(state));
     state.batch = batch;
-    state.done_batch = batch;
+    SKIN_STORE_RELEASE(&state.done_batch, batch);
     state.sources = sources;
 }
 //END GPU

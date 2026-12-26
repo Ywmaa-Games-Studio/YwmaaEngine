@@ -8,6 +8,7 @@
 //START Persistent world objects
 // Shared by all lists: an object from another list can never look older than what a copy already holds.
 static u64 last_revision = 0;
+static u64 next_source_id = 0;
 
 static b8 model_equal(const Matrice4* a, const Matrice4* b) {
     for (u32 i = 0; i < 16; ++i) {
@@ -28,6 +29,9 @@ static void* array_grow(void* old, u64 old_size, u64 new_size) {
 }
 
 void render_object_list_begin(RENDER_OBJECT_LIST* list, b8 mark_all) {
+    if (list->source_id == 0) {
+        list->source_id = ++next_source_id;
+    }
     list->previous_count = list->count;
     list->count = 0;
     list->transparent_count = 0;

@@ -48,3 +48,5 @@ YAPI u32 debug_lines_count(void);
 YAPI b8 debug_lines_need_depth(void);
 /** @brief Four for each line. */
 YAPI const DEBUG_LINE_VERTEX* debug_lines_vertices(void);
+/** @brief Reads the Main Thread's live debug line buffer (for STAGE_RENDER_EXTRACT snapshotting). */
+YAPI void debug_lines_raw_snapshot(u32* out_count, b8* out_needs_depth, const DEBUG_LINE_VERTEX** out_vertices);

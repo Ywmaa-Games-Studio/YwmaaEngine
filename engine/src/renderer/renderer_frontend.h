@@ -17,6 +17,10 @@ YAPI b8 renderer_post_device_init(void);
 YAPI void renderer_system_shutdown(void* state);
 
 YAPI void renderer_device_wait_idle(void);
+/** @brief Waits for any in-flight Render Thread frame to finish and drains ready retired resources. */
+YAPI void renderer_render_thread_flush(void);
+/** @brief Returns true if the renderer is running in 1-frame overlapped Render Thread mode. */
+YAPI b8 renderer_render_thread_is_overlapped(void);
 YAPI const RHI_CAPABILITIES* renderer_device_capabilities_get(void);
 /** @brief How textures of materials should be stored on this GPU: compressed, if it can and engine_texture_compression_set() allows it. */
 YAPI E_TEXTURE_FORMAT renderer_texture_format_get(void);

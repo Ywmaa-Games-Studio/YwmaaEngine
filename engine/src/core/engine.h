@@ -180,6 +180,10 @@ YAPI void engine_bindless_mdi_set(b8 enabled);
 YAPI void engine_job_threads_set(i32 count);
 /** @brief Returns the configured job_system worker thread override (-1 = auto). */
 YAPI i32 engine_job_threads_get(void);
+/** @brief Configures Render Thread mode: 0 = auto, 1 = on (1-frame overlapped), 2 = off (0-lag inline). */
+YAPI void engine_render_thread_mode_set(u32 mode);
+/** @brief Returns the configured Render Thread mode (0 = auto, 1 = on, 2 = off). */
+YAPI u32 engine_render_thread_mode_get(void);
 /** @brief Enables or disables Hi-Z occlusion culling, turning automatic culling off (used by --hiz). */
 YAPI void engine_hiz_occlusion_set(b8 enabled);
 /** @brief Retrieves the outcome of the most recent rebuild/swap run, if any. */

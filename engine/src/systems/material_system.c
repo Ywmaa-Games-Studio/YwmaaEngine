@@ -5,6 +5,7 @@
 #include "data_structures/hashtable.h"
 #include "math/ymath.h"
 #include "renderer/renderer_frontend.h"
+#include "renderer/render_extract.h"
 #include "renderer/ibl_baker.h"
 #include "renderer/material_buffer.h"
 #include "resources/loaders/material_loader.h"
@@ -382,6 +383,9 @@ MATERIAL* material_system_acquire_from_config(MATERIAL_CONFIG config) {
         }
         ref.reference_count++;
         if (ref.handle == INVALID_ID) {
+            if (!render_extract_is_render_thread()) {
+                renderer_render_thread_flush();
+            }
             // This means no material exists here. Find a free index first.
             u32 count = state_ptr->config.max_material_count;
             MATERIAL* m = 0;
@@ -515,9 +519,20 @@ static void texture_numbers_write(MATERIAL* m) {
     material_buffer_write(&state_ptr->values, m->place, sizeof(MATERIAL_BUILTIN_VALUES), numbers, sizeof(numbers));
 }
 
-b8 material_system_upload(void) {
+static const RENDER_MATERIAL_BUFFER* material_buffer_active_get(void) {
+    const RENDER_EXTRACT_FRAME* active = render_extract_active_get();
+    if (active && active->materials.valid && active->materials.buffer) {
+        return active->materials.buffer;
+    }
+    return &state_ptr->values;
+}
+
+static void textures_numbers_refresh_if_needed(void) {
     const u64 revision = renderer_resources_revision_get();
     if (state_ptr->textures_revision != revision) {
+        if (!render_extract_is_render_thread()) {
+            renderer_render_thread_flush();
+        }
         state_ptr->textures_revision = revision;
         texture_numbers_write(&state_ptr->default_material);
         for (u32 i = 0; i < state_ptr->registered_end; ++i) {
@@ -526,6 +541,22 @@ b8 material_system_upload(void) {
             }
         }
     }
+}
+
+void material_system_extract_snapshot(RENDER_EXTRACT_MATERIAL_SNAPSHOT* dst) {
+    if (!dst || !state_ptr) {
+        return;
+    }
+    textures_numbers_refresh_if_needed();
+    render_extract_copy_materials(dst, &state_ptr->values, state_ptr->shadow_revision);
+}
+
+b8 material_system_upload(void) {
+    const RENDER_EXTRACT_FRAME* active = render_extract_active_get();
+    if (active && active->materials.valid && active->materials.buffer) {
+        return renderer_material_buffer_update(active->materials.buffer);
+    }
+    textures_numbers_refresh_if_needed();
     return renderer_material_buffer_update(&state_ptr->values);
 }
 
@@ -625,15 +656,16 @@ b8 material_system_apply_instance(MATERIAL* m, b8 needs_update) {
     // Apply instance-level uniforms.
     MATERIAL_APPLY_OR_FAIL(shader_system_bind_instance(m->internal_id));
     if (needs_update) {
+        const RENDER_MATERIAL_BUFFER* values = material_buffer_active_get();
         if (m->shader_id == state_ptr->material_shader_id) {
             // Material shader. This is for draws one by one, multi-draw reads all of it from the material buffer.
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.material_values, material_buffer_read(&state_ptr->values, m->place)));
+            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.material_values, material_buffer_read(values, m->place)));
             for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) {
                 MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.textures[i], &m->maps[i]));
             }
         } else if (m->shader_id == state_ptr->ui_shader_id) {
             // UI shader
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.diffuse_color, material_buffer_read(&state_ptr->values, m->place)));
+            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.diffuse_color, material_buffer_read(values, m->place)));
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.diffuse_texture, &m->maps[MATERIAL_MAP_ALBEDO]));
         } else {
             PRINT_ERROR("material_system_apply_instance(): Unrecognized shader id '%d' on shader '%s'.", m->shader_id, m->name);
@@ -649,7 +681,8 @@ b8 material_system_apply_shadow(MATERIAL* m, u64 renderer_frame_number) {
     const b8 needs_update = m->shadow_frame_number != (u32)renderer_frame_number;
     MATERIAL_APPLY_OR_FAIL(shader_system_bind_instance(m->shadow_internal_id));
     if (needs_update) {
-        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->shadow_values_location, material_buffer_read(&state_ptr->values, m->place)));
+        const RENDER_MATERIAL_BUFFER* values = material_buffer_active_get();
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->shadow_values_location, material_buffer_read(values, m->place)));
         MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->shadow_albedo_location, &m->maps[MATERIAL_MAP_ALBEDO]));
     }
     MATERIAL_APPLY_OR_FAIL(shader_system_apply_instance(needs_update));
@@ -839,6 +872,9 @@ void destroy_material(MATERIAL* m) {
 #ifdef DEBUG_LOG
     PRINT_TRACE("Destroying material '%s'...", m->name);
 #endif
+    if (!render_extract_is_render_thread()) {
+        renderer_render_thread_flush();
+    }
 
     for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) {
         if (m->maps[i].texture) texture_system_release(m->maps[i].texture->name);

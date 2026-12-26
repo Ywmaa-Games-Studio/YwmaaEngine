@@ -5,6 +5,7 @@ extern fn engine_main(backend: RendererBackend) i32;
 extern fn engine_project_set(path: [*:0]const u8) void;
 extern fn engine_benchmark_frames_set(frames: u32) void;
 extern fn engine_vsync_default_set(enabled: bool) void;
+extern fn engine_render_thread_mode_set(mode: u32) void;
 
 // As E_RENDERER_BACKEND_API.
 const RendererBackend = enum(c_int) { VULKAN, WEBGPU };
@@ -14,6 +15,7 @@ const usage =
     \\
     \\  project                      a folder with a project.yproj, or that file. Without: the last one
     \\  --renderer=VULKAN|WEBGPU     what the editor itself draws with
+    \\  --render-thread=auto|on|off  pipelined render thread mode
     \\  --benchmark=<frames>         draws this many frames and quits
     \\  --no-vsync
     \\
@@ -33,6 +35,17 @@ pub fn main(init: std.process.Init) !u8 {
             engine_benchmark_frames_set(std.fmt.parseInt(u32, arg["--benchmark=".len..], 10) catch return fail(arg));
         } else if (std.mem.eql(u8, arg, "--no-vsync")) {
             engine_vsync_default_set(false);
+        } else if (std.mem.startsWith(u8, arg, "--render-thread=")) {
+            const value = arg["--render-thread=".len..];
+            if (std.mem.eql(u8, value, "auto")) {
+                engine_render_thread_mode_set(0);
+            } else if (std.mem.eql(u8, value, "on")) {
+                engine_render_thread_mode_set(1);
+            } else if (std.mem.eql(u8, value, "off")) {
+                engine_render_thread_mode_set(2);
+            } else {
+                return fail(arg);
+            }
         } else if (std.mem.eql(u8, arg, "--help")) {
             std.debug.print("{s}", .{usage});
             return 0;

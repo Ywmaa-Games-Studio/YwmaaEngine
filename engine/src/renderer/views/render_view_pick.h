@@ -30,4 +30,7 @@ YAPI void render_view_pick_viewport_set(struct RENDER_VIEW* self, Vector4 rect);
  */
 YAPI b8 render_view_pick_pixel_get(Vector4 viewport, i32 pointer_x, i32 pointer_y, u32 width, u32 height, u16* out_x, u16* out_y);
 
+/** @brief Fires any pending EVENT_CODE_OBJECT_HOVER_ID_CHANGED published by the Render Thread. Call on Main Thread. */
+YAPI void render_view_pick_flush_events(void);
+
 b8 render_view_pick_attachment_target_regenerate(struct RENDER_VIEW* self, u32 pass_index, struct RENDER_TARGET_ATTACHMENT* attachment);

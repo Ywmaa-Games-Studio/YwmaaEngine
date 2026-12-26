@@ -6,6 +6,15 @@
 #include "renderer/renderer_frontend.h"
 #include "resources/image_png.h"
 
+#if defined(YMEMORY_NO_THREADS) || defined(YPLATFORM_NONE) || (defined(YPLATFORM_WEB) && !defined(YJOB_WEB_THREADS))
+#define PIC_LOAD_ACQUIRE(p) (*(p))
+#define PIC_STORE_RELEASE(p, v) (*(p) = (v))
+#else
+#include <stdatomic.h>
+#define PIC_LOAD_ACQUIRE(p) atomic_load_explicit((p), memory_order_acquire)
+#define PIC_STORE_RELEASE(p, v) atomic_store_explicit((p), (v), memory_order_release)
+#endif
+
 #define PICTURE_MAX_EYES 2
 
 typedef struct PICTURE_COPY {
@@ -15,26 +24,32 @@ typedef struct PICTURE_COPY {
     b8 is_copied;
 } PICTURE_COPY;
 
+#if defined(YMEMORY_NO_THREADS) || defined(YPLATFORM_NONE) || (defined(YPLATFORM_WEB) && !defined(YJOB_WEB_THREADS))
 static b8 pending;
+#else
+static _Atomic b8 pending;
+#endif
 static char pending_path[512];
 static u8 pending_eye_count;
 static PICTURE_COPY copies[PICTURE_MAX_EYES];
 
 b8 renderer_picture_save(const char* path) {
-    if (pending || !path || string_length(path) + 16 > sizeof(pending_path)) {
+    // Flush any in-flight Render Thread frame so it cannot hijack the pending capture.
+    renderer_render_thread_flush();
+    if (PIC_LOAD_ACQUIRE(&pending) || !path || string_length(path) + 16 > sizeof(pending_path)) {
         return false;
     }
     string_ncopy(pending_path, path, sizeof(pending_path));
-    pending = true;
+    PIC_STORE_RELEASE(&pending, true);
     return true;
 }
 
 b8 renderer_picture_is_pending(void) {
-    return pending;
+    return PIC_LOAD_ACQUIRE(&pending);
 }
 
 void renderer_picture_on_drawn(RENDERER_PLUGIN* plugin, u8 attachment_index, u8 eye, u8 eye_count) {
-    if (!pending || eye >= PICTURE_MAX_EYES) {
+    if (!PIC_LOAD_ACQUIRE(&pending) || eye >= PICTURE_MAX_EYES) {
         return;
     }
     pending_eye_count = eye_count;
@@ -85,10 +100,9 @@ static b8 picture_write(PICTURE_COPY* copy, const char* suffix) {
 }
 
 void renderer_picture_on_submitted(RENDERER_PLUGIN* plugin) {
-    if (!pending) {
+    if (!PIC_LOAD_ACQUIRE(&pending)) {
         return;
     }
-    pending = false;
     renderer_device_wait_idle();
 
     static const char* eye_suffixes[PICTURE_MAX_EYES] = {"_left", "_right"};
@@ -103,4 +117,6 @@ void renderer_picture_on_submitted(RENDERER_PLUGIN* plugin) {
             PRINT_ERROR("Couldn't save the picture '%s'.", pending_path);
         }
     }
+    // Clear pending LAST so Main Thread only sees pending==false after PNG write and buffer destroy finish.
+    PIC_STORE_RELEASE(&pending, false);
 }

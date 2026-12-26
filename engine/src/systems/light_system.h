@@ -134,3 +134,7 @@ YAPI u32 light_system_point_lights_get(POINT_LIGHT_DATA* out_lights);
 
 /** @brief How far a light reaches: its range, or where it gets too dark to see if it has none. */
 YAPI f32 light_system_point_range(const POINT_LIGHT_DATA* light);
+
+struct RENDER_EXTRACT_LIGHT_SNAPSHOT;
+/** @brief Captures the current directional and point lights into a double-buffered extract snapshot. */
+YAPI void light_system_extract_snapshot(struct RENDER_EXTRACT_LIGHT_SNAPSHOT* dst);

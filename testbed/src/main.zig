@@ -18,6 +18,7 @@ extern fn engine_vsync_default_set(enabled: bool) void;
 extern fn engine_autoload_scene_set(enabled: bool) void;
 extern fn engine_bindless_mdi_set(enabled: bool) void;
 extern fn engine_job_threads_set(count: i32) void;
+extern fn engine_render_thread_mode_set(mode: u32) void;
 extern fn engine_mesh_stress_set(count: u32) void;
 extern fn engine_character_stress_set(count: u32) void;
 extern fn engine_light_stress_set(count: u32) void;
@@ -143,6 +144,16 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     }
     if (android_extra_u32("job_threads")) |count| {
         engine_job_threads_set(@intCast(count));
+    }
+    if (platform_android_get_launch_extra("render_thread", &value_buffer, value_buffer.len)) {
+        const value = std.mem.sliceTo(&value_buffer, 0);
+        if (std.mem.eql(u8, value, "auto")) {
+            engine_render_thread_mode_set(0);
+        } else if (std.mem.eql(u8, value, "on")) {
+            engine_render_thread_mode_set(1);
+        } else if (std.mem.eql(u8, value, "off")) {
+            engine_render_thread_mode_set(2);
+        }
     }
     if (android_extra_bool("vulkan_legacy")) {
         engine_vulkan_legacy_set(true);
@@ -331,6 +342,17 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             };
             engine_job_threads_set(count);
+        } else if (std.mem.startsWith(u8, arg, "--render-thread=")) {
+            const value = arg["--render-thread=".len..];
+            if (std.mem.eql(u8, value, "auto")) {
+                engine_render_thread_mode_set(0);
+            } else if (std.mem.eql(u8, value, "on")) {
+                engine_render_thread_mode_set(1);
+            } else if (std.mem.eql(u8, value, "off")) {
+                engine_render_thread_mode_set(2);
+            } else {
+                std.debug.print("Invalid --render-thread value: '{s}' (expected auto|on|off).\n", .{value});
+            }
         }
     }
 

@@ -166,3 +166,57 @@ The test "owner_tag scoped job_system_quiesce" failed in 30 of 400 runs on a ver
 - **Cause:** a finished job lowered its owner's count first, then the count of all running jobs, then its `YJOB_COUNTER`. So `job_system_quiesce` could return in between: `job_system_is_idle` was still false, and the worker still had to touch the counter, which the caller may have freed by then.
 - **Now** the owner's count comes last ([job_system.c](../engine/src/systems/job_system.c)). Waiting threads are woken as before.
 - **Checked:** a new test asks 6,000 times whether everything is idle right after a quiesce. Without the fix that was wrong about 500 times, also on a quiet computer. With it, 800 runs of all job tests on a busy computer had no failure.
+
+---
+
+### Step 5 — Double-Buffered `STAGE_RENDER_EXTRACT` & Configurable Pipelined Render Thread (`--render-thread=auto|on|off`)
+
+Implemented compact double-buffered `RENDER_EXTRACT_FRAME` snapshotting and a configurable `ythread` + `ythread_park` Render Thread supporting both **`0-lag` inline** (default on OpenXR VR, Web, `-DYMEMORY_NO_THREADS`, `YPLATFORM_NONE`, and single-core hosts) and **`1-frame overlapped`** (multi-core Desktop & Mobile throughput).
+
+- **Added:**
+  - [render_extract.h](../engine/src/renderer/render_extract.h) / [render_extract.c](../engine/src/renderer/render_extract.c): 2-slot `MEMORY_TAG_ENGINE` double-buffered `RENDER_EXTRACT_FRAME` (object list with stable `u64 source_id` & incremental copy, incremental dirty-unit `RENDER_MATERIAL_BUFFER` via `material_buffer_next_change`, directional + point lights, debug lines, skinning joint/chunk arrays, UI draw layers, graphics settings, `PICK_PACKET_DATA`), growable per-slot `LINEAR_ALLOCATOR` arena, bounded 256-entry frame-fenced `RENDER_RETIRE_QUEUE`, zero-spin `ythread_park` Render Thread loop with completion ordering (`slot_state = FREE` → `completed_seq = seq` → `wake_all(&done_park)`), thread-local `tls_active_extract` / `tls_is_render_thread`, and inline fallback under `-DYMEMORY_NO_THREADS`, `YPLATFORM_NONE`, and Web.
+  - [render_extract_tests.h](../test/src/renderer/render_extract_tests.h) / [render_extract_tests.c](../test/src/renderer/render_extract_tests.c) (7 tests: mode resolution, 500-frame handoff & poisoned-source isolation, `source_id` & incremental copy, zero steady-state allocs under `memory_system_lock(true)`, `RENDER_RETIRE_QUEUE`, zero-spin idle park + 20× restart/join, 1000-frame contention stress) and standalone runner [test/render_extract/main.c](../test/render_extract/main.c) via `zig build test-render-extract` (4 targets, hooked into `zig build test`).
+- **Updated:**
+  - [render_objects.h](../engine/src/renderer/render_objects.h) / [render_objects.c](../engine/src/renderer/render_objects.c): monotonic `u64 source_id` assigned on first `render_object_list_begin()`.
+  - [renderer_types.inl](../engine/src/renderer/renderer_types.inl), [render_view_pick.h](../engine/src/renderer/views/render_view_pick.h) / [render_view_pick.c](../engine/src/renderer/views/render_view_pick.c): replaced `pick_dirty` with `_Atomic u64 pick_request_seq` + RT-owned `handled_pick_seq`, snapshotted camera/viewport/pointer/seq into `PICK_PACKET_DATA`, made `on_render()` read exclusively from `packet_data`, published hover ID atomically with Main-Thread `render_view_pick_flush_events()` (plus `#else` stub under `YPLATFORM_WEB`).
+  - [render_view_world.c](../engine/src/renderer/views/render_view_world.c) & [render_view_ui.c](../engine/src/renderer/views/render_view_ui.c): switched `synced_list` pointer → `u64 synced_list_id`, moved projection-change/`hiz_history` reset and `ui_drawer_prepare()` from `on_packet_build()` → `on_prepare()`, replaced `static GEOMETRY_DISTANCE distances[]` with `SCRATCH_SCOPE` (`scratch_arena`) and `static u32 caster_indices[]` with `data->shadow_caster_indices`, and read `shadow_material_revision` from `active_extract->materials.shadow_revision`.
+  - [light_system.h](../engine/src/systems/light_system.h) / [light_system.c](../engine/src/systems/light_system.c), [material_system.h](../engine/src/systems/material_system.h) / [material_system.c](../engine/src/systems/material_system.c), [skinning.h](../engine/src/renderer/skinning.h) / [skinning.c](../engine/src/renderer/skinning.c), [debug_lines.h](../engine/src/renderer/debug_lines.h) / [debug_lines.c](../engine/src/renderer/debug_lines.c): added extract snapshot helpers and routed Render-Thread getters through `render_extract_active_get()`, with cold-path RT flushes on resource/material/geometry/skinning mutations.
+  - [renderer_picture.c](../engine/src/renderer/renderer_picture.c): atomic `pending` cleared after PNG write and buffer destroy; `renderer_picture_save()` flushes any in-flight Render Thread frame first so earlier frames never hijack a pending capture.
+  - [logger.c](../engine/src/core/logger.c): inline `_Atomic u32 log_spinlock` around `platform_console_write()` + `append_to_log_file()`.
+  - [renderer_frontend.h](../engine/src/renderer/renderer_frontend.h) / [renderer_frontend.c](../engine/src/renderer/renderer_frontend.c): `STAGE_RENDER_EXTRACT`, `renderer_render_thread_flush()`, `renderer_render_thread_is_overlapped()`, atomic `presented_frames` & `resources_revision`, inline `stats_lock` (with `u32*` signature in no-threads builds), synchronous Main-Thread fallback for `resizing`, `render_flag_changed`, `take_main_sync`, `renderer_picture_is_pending()`, secondary windows (`window_count > 0`), 3D UI panels (`panel_count > 0`), XR, or `ZERO_LAG`, and `render_thread=0-lag|1-frame` in `[PERF]`.
+  - [engine.h](../engine/src/core/engine.h) / [engine.c](../engine/src/core/engine.c), [testbed/src/main.zig](../testbed/src/main.zig), [editor/src/main.zig](../editor/src/main.zig): `engine_render_thread_mode_set/get(u32)` (`0=auto, 1=on, 2=off`), `--render-thread=auto|on|off` CLI flag + Android Intent extra `render_thread`, `last_presented_frames` delta tracking for `drawn_frames`, and clean RT flush + pick event flush before rebuild, backend swap, and shutdown.
+- **Bugs caught & fixed during verification:**
+  - `render_view_world.c`: `SCRATCH_ARENA_SCOPE` → `SCRATCH_SCOPE` and `scratch_arena_end(&scratch)` → `scratch_arena_end(scratch)`.
+  - `renderer_picture.c` / `renderer_frontend.c`: flushing in-flight RT frames in `renderer_picture_save()` and running pending captures synchronously eliminated `--render-thread=on` screenshot races (`sun-turned`, `box-added`, `box-moved`).
+  - `render_extract.c`: preserving full `opaque_indices` / `transparent_indices` source capacity when copying packets fixed VR SEGV when OpenXR re-runs `render_view_world_packet_cull()` after acquiring the headset pose.
+  - `renderer_frontend.c` / `render_view_pick.c`: fixed `rf_stats_lock` no-threads pointer type and `YPLATFORM_WEB` unused vars / missing `render_view_pick_flush_events()` stub.
+
+**Measured (2026-12-26, Linux x86_64, 16-core host, NVIDIA GeForce RTX 3070 Laptop GPU, `ReleaseFast --no-vsync --benchmark=300`):**
+
+| Scene | Mode | `frame_ms` avg / p50 / p95 / p99 | `cpu_render_ms` | `gpu_ms` | Avg delta | Steady allocs (291 frames) |
+|---|---|---:|---:|---:|---:|---:|
+| `--characters=100` | `0-lag` (`off`) | 2.48 / 2.38 / 3.40 / 3.59 | 1.768 | 0.472 | — | **0** |
+| `--characters=100` | `1-frame` (`on`) | **1.94 / 1.75 / 2.79** / 4.35 | 1.738 | 0.474 | **−21.8%** | **0** |
+| `--meshes=1000` | `0-lag` (`off`) | 2.83 / 2.78 / 3.42 / 4.01 | 2.630 | 0.895 | — | **0** |
+| `--meshes=1000` | `1-frame` (`on`) | **2.17 / 2.01 / 3.05 / 3.26** | 1.979 | 0.737 | **−23.3%** | **0** |
+| `--cubes=100000` | `0-lag` (`off`) | 2.42 / 2.32 / 3.17 / 3.33 | 1.881 | 0.545 | — | **0** |
+| `--cubes=100000` | `1-frame` (`on`) | **2.01 / 1.85 / 2.88** / 4.34 | 1.851 | 0.557 | **−16.9%** | **0** |
+
+**Verification Matrix (2026-12-26, Linux x86_64):**
+
+| Check | Result |
+|---|---|
+| `zig build test-render-extract` (`ReleaseSafe`, `Debug` `YMEMORY_DEBUG=1`, `-DYMEMORY_NO_THREADS` × 2) | **7/7 on all 4 targets** (idle CPU over 50 ms: 0.025–0.051 ms) |
+| ThreadSanitizer (`zig cc -fsanitize=thread -O1 -g -Wall -Wpedantic -Werror -Wno-gnu -Wno-missing-braces`) | **7/7 passed, 0 warnings, 0 data races** (idle CPU: 0.037 ms) |
+| `zig build test` (Debug, `YMEMORY_DEBUG=1`) | **554 passed, 0 failed, 1 skipped** (idle CPU: 0.018 ms; + all standalone suites) |
+| `zig build test -Doptimize=ReleaseFast` | **554 passed, 0 failed, 1 skipped** (+ all standalone suites) |
+| `zig build pictures -Doptimize=ReleaseFast -- --render-thread=off` (Vulkan, legacy, no-MDI, WebGPU, VR) | **PICTURES: all the same** (`8.7s / 8.5s / 8.1s / 6.2s / 37.3s`) |
+| `zig build pictures -Doptimize=ReleaseFast -- --render-thread=on` (Vulkan, legacy, no-MDI, WebGPU, VR) | **PICTURES: all the same** (`8.2s / 8.5s / 8.5s / 6.5s / 37.3s`) |
+| `--stress-rebuild=20` (`--render-thread=on`) | `STRESS_REBUILD_RESULT count=20 failures=0 max_leaked=0` |
+| `--stress-swap=10` (`--render-thread=on`) | `STRESS_SWAP_RESULT count=10 failures=0 max_leaked=0` |
+| `zig build` (Linux x86_64) | **Exited 0** |
+| `zig build -Dtarget=x86_64-windows` | **Exited 0** |
+| `zig build -Dtarget=wasm32-emscripten` (full `emcc` link) | **Exited 0** |
+| `zig build -Dtarget=aarch64-linux-android` | **Exited 0** |
+
+*(Android Mali-G610 runtime benchmark remains pending device access.)*

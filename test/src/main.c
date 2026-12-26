@@ -54,6 +54,7 @@
 #include "scene/yworld_jobs_tests.h"
 #include "scene/yworld_tests.h"
 #include "renderer/render_graph_tests.h"
+#include "renderer/render_extract_tests.h"
 #include "renderer/shadow_map_tests.h"
 #include "renderer/skinning_tests.h"
 #include "renderer/ibl_baker_tests.h"
@@ -144,6 +145,7 @@ int main() {
     yundo_register_tests();
     scene_undo_register_tests();
     render_graph_register_tests();
+    render_extract_register_tests();
     shadow_map_register_tests();
     ibl_baker_register_tests();
     renderer_boundary_register_tests();

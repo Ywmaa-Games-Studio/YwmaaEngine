@@ -83,6 +83,10 @@ void skinning_geometry_push(GEOMETRY* geometry, u32 joint_first, const Matrice4*
 u64 skinning_batch_get(void);
 b8 skinning_is_done(u64 batch);
 
+struct RENDER_EXTRACT_SKINNING;
+/** @brief Copies the currently staged skinning joints/chunks into a double-buffered extract snapshot. */
+b8 skinning_extract_snapshot(struct RENDER_EXTRACT_SKINNING* dst);
+
 /**
  * @brief Poses everything that was pushed. Call it outside any renderpass. Does nothing if there is nothing new.
  *

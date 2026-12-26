@@ -1178,6 +1178,20 @@ typedef struct PICK_PACKET_DATA {
     const struct RENDER_OBJECT_LIST* objects;
     MESH_PACKET_DATA ui_mesh_data;
     u32 ui_geometry_count;
+    // Snapshot of camera, viewport, and pointer state captured on the Main Thread during extract.
+    Matrice4 world_view;
+    Matrice4 world_projection;
+    Vector3 camera_position;
+    Vector3 camera_forward;
+    Vector3 camera_right;
+    Vector3 camera_up;
+    f32 camera_fov;
+    f32 world_aspect;
+    Vector4 viewport;
+    b8 has_viewport;
+    i16 mouse_x;
+    i16 mouse_y;
+    u64 pick_request_seq;
 } PICK_PACKET_DATA;
 
 struct Skybox;

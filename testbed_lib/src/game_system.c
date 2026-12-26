@@ -89,7 +89,11 @@ static void dialog_open(TESTBED_GAME_STATE* state, E_PLATFORM_FILE_DIALOG kind, 
         .title = is_save ? text_get("system.save") : kind == PLATFORM_FILE_DIALOG_FOLDER ? text_get("system.folder") : text_get("system.open"),
         .file_name = is_save ? text_get("system.file_name") : 0,
         .filters = is_save ? save_filters : open_filters,
+#if defined(YPLATFORM_ANDROID)  // its dialog has no list of filters: with "all files" among them it would show them all
+        .filter_count = kind == PLATFORM_FILE_DIALOG_FOLDER ? 0 : 1,
+#else
         .filter_count = kind == PLATFORM_FILE_DIALOG_FOLDER ? 0 : 2,
+#endif
         .is_multiple = is_multiple,
         .is_own = system->wants_own,
         .purpose = PURPOSE_FIRST + kind,

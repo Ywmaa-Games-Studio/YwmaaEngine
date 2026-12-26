@@ -412,7 +412,7 @@ What is built between `ui_theme_push` and `ui_theme_pop` has the pushed theme. `
 
 - **Least height:** `UI_THEME.control_height` is the least height of everything that can be pressed: buttons, checkboxes, switches, sliders, text fields, tabs, and rows of menus, dropdowns, tables and trees. The default themes have 0, which means as high as the text. The testbed uses 44.
 - **Windows stay on the screen:** a window is shown no wider than the screen and not beside it. Its top stays high enough that some of its content is visible. `UI_WINDOW_CONFIG.position` and `size` keep the program's values until the user drags or resizes, so the window goes back to its place when the screen gets bigger. Dragging starts where it is shown.
-- **`ui_file_picker`** fills its parent, with files from a `UI_FILE_SOURCE`: `io/folder_view.h` for those of the disk. To only ask for a file, use `platform_file_dialog_open`, which prefers the system's dialog.
+- **`ui_file_picker`** fills its parent, with files from a `UI_FILE_SOURCE`: `io/folder_view.h` for those of the disk. To only ask for a file, use `platform_file_dialog_open`, which prefers the system's dialog. On web and Android it always opens the system's one, and gives `picked://` addresses that `io/filesystem.h` opens.
 - **`ui_modal_begin`** makes a dialog of at most 380 units. It gets narrower with the screen, and scrolls when it is too high.
 - **`ui_tabs`** and the rows of `gui_*` wrap. A row of `ui_row_begin` only does with `layout.wrap`.
 - **Scrollbars** are at the left in right-to-left layouts, as in browsers. Set the direction on a parent of the scroll box: the widgets leave room on the side that is right when they are built.

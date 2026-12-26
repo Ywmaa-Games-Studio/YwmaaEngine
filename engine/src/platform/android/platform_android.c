@@ -12,6 +12,7 @@
 #if defined(YPLATFORM_ANDROID)
 
 #include "core/logger.h"
+#include "core/engine.h"
 #include "core/event.h"
 #include "input/input.h"
 #include "core/ythread.h"
@@ -90,7 +91,6 @@ typedef struct PLATFORM_STATE {
     i32 height;
     // Mouse buttons held during the last mouse motion event, to detect press/release changes.
     i32 mouse_button_state;
-    b8 quit_flagged;
 
     // Android input is read on its own thread and acknowledged right away, so a long frame
     // (e.g. loading a scene) can't make Android report the app as not responding.
@@ -106,6 +106,11 @@ typedef struct PLATFORM_STATE {
 // Set from android_main before the engine starts.
 static struct android_app* android_app_ptr = 0;
 static PLATFORM_STATE* state_ptr = 0;
+
+// Android destroys the input queue on its own thread, perhaps while the input thread reads it.
+static pthread_mutex_t queue_mutex = PTHREAD_MUTEX_INITIALIZER;
+static AInputQueue* gone_queue;
+static void (*queue_destroyed)(ANativeActivity*, AInputQueue*);  // the glue's
 
 static void pump_looper(i32 timeout_ms);
 static void handle_app_cmd(struct android_app* app, int32_t cmd);
@@ -368,6 +373,8 @@ b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
         return false;
     }
 
+    platform_android_dialogs_resume();
+
     // The renderer needs a window to create its surface, and Android hands it over asynchronously.
     PRINT_INFO("Waiting for the native window...");
     while (!state_ptr->handle.window) {
@@ -413,11 +420,14 @@ b8 platform_pump_messages(void) {
         return false;
     }
 
-    pump_looper(0);
+    // Without a window there is nothing to draw. Android wakes this when something happens; answers from other threads,
+    // such as of a file dialog, wait until the time is over.
+    const b8 is_waiting = !state_ptr->handle.window && !platform_xr_available();
+    pump_looper(is_waiting ? 100 : 0);
     process_buffered_input();
     platform_android_text_update();
 
-    return !state_ptr->quit_flagged && !state_ptr->app->destroyRequested;
+    return !state_ptr->app->destroyRequested;
 }
 
 void* platform_allocate(u64 size, b8 aligned) {
@@ -549,10 +559,10 @@ static void handle_app_cmd(struct android_app* app, int32_t cmd) {
                 PRINT_INFO("Native window destroyed, going on in XR.");
                 break;
             }
-            // TODO: The renderer has no way to recreate its surface yet, so losing the window
-            // (e.g. the app going to the background) ends the app instead of suspending it.
-            PRINT_WARNING("Native window destroyed, shutting down.");
-            state_ptr->quit_flagged = true;
+            // The app went to the background, or another one covers it, such as a file dialog.
+            PRINT_INFO("Native window destroyed, waiting for the next one.");
+            state_ptr->width = state_ptr->height = 0;
+            engine_window_lost();
             break;
         case APP_CMD_WINDOW_RESIZED:
         case APP_CMD_CONTENT_RECT_CHANGED:
@@ -563,6 +573,9 @@ static void handle_app_cmd(struct android_app* app, int32_t cmd) {
         case APP_CMD_INPUT_CHANGED:
             // The glue attached the new queue to this thread's looper, move it to the input thread.
             if (app->inputQueue) {
+                pthread_mutex_lock(&queue_mutex);
+                gone_queue = 0;  // a new one can be at the old one's address
+                pthread_mutex_unlock(&queue_mutex);
                 AInputQueue_detachLooper(app->inputQueue);
                 AInputQueue_attachLooper(app->inputQueue, state_ptr->input_looper, ALOOPER_POLL_CALLBACK, input_queue_callback, app->inputQueue);
             }
@@ -822,6 +835,11 @@ static b8 buffer_input_event(const AInputEvent* event) {
 static int input_queue_callback(int fd, int events, void* data) {
     AInputQueue* queue = (AInputQueue*)data;
     AInputEvent* event = 0;
+    pthread_mutex_lock(&queue_mutex);
+    if (queue == gone_queue) {
+        pthread_mutex_unlock(&queue_mutex);
+        return 1;  // the engine's thread takes it off this looper
+    }
     while (AInputQueue_getEvent(queue, &event) >= 0) {
         // Not a gamepad's buttons: some on-screen keyboards keep them while they are open.
         b8 is_for_input_method = AInputEvent_getType(event) != AINPUT_EVENT_TYPE_KEY ||
@@ -831,8 +849,17 @@ static int input_queue_callback(int fd, int events, void* data) {
         }
         AInputQueue_finishEvent(queue, event, buffer_input_event(event));
     }
+    pthread_mutex_unlock(&queue_mutex);
     // Keep receiving callbacks.
     return 1;
+}
+
+// On Android's main thread.
+static void input_queue_destroyed(ANativeActivity* activity, AInputQueue* queue) {
+    pthread_mutex_lock(&queue_mutex);
+    gone_queue = queue;
+    pthread_mutex_unlock(&queue_mutex);
+    queue_destroyed(activity, queue);
 }
 
 static void* input_thread_main(void* params) {
@@ -855,6 +882,8 @@ static void* input_thread_main(void* params) {
 static b8 input_thread_start(void) {
     pthread_mutex_init(&state_ptr->input_mutex, 0);
     pthread_cond_init(&state_ptr->input_looper_ready, 0);
+    queue_destroyed = state_ptr->app->activity->callbacks->onInputQueueDestroyed;
+    state_ptr->app->activity->callbacks->onInputQueueDestroyed = input_queue_destroyed;
     state_ptr->input_thread_running = true;
     if (pthread_create(&state_ptr->input_thread, 0, input_thread_main, 0) != 0) {
         PRINT_ERROR("Failed to create the input thread.");

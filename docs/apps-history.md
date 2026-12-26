@@ -96,6 +96,40 @@ The same request and the same event as on Linux and Windows. In the testbed: Gen
 - **Not tried:** Safari, browsers on phones, a page inside another site's page.
 - **Tests:** `test/src/io/picked_tests.c`, `shell_tests.c`.
 
+## The system's file dialogs on Android (2026-12-26)
+
+The same request, the same event and the same `picked://` addresses as on web. In the testbed: General > System. No new permission and no new library.
+
+- **Reading, one or several:** any thread can open a chosen file, also a big one: it is read straight from where it is.
+- **Saving:** the chosen file gets its content after `filesystem_close`, on another thread. `EVENT_CODE_FILE_SAVED` says whether it worked.
+- **A folder** can be listed, read and written, with what is in it.
+- **If Android stops the app while the dialog is open,** it is started again when the user has chosen, and gets the answer as usual. The program knows it only by the request's `purpose`, so give it one.
+- **In the background the app now goes on living,** also without a dialog. Before, it ended as soon as another app covered it. The renderer is rebuilt when it comes back (`engine_window_lost`), and nothing is drawn or updated until then.
+
+**Rules:**
+- The dialog has no list of filters to choose from, so it shows the files of all of them. With "all files" among them, or an ending that Android doesn't know, it shows everything.
+- When the name for saving is taken, Android adds a number to it: `My notes (1).txt`.
+- The user can't choose everything as a folder: Android refuses `Download` itself and the top of the storage, but not folders in them.
+- Starting the app again from its icon while the dialog is open closes it. The answer is cancelled.
+- Access ends with the program.
+- Of a folder with a great many files, those that were found within 3 seconds (at most 10,000) are known at the start. The other folders are read when they are asked for.
+
+**How it works:**
+- `android/src/FileDialogs.java` opens each dialog from a fragment without a view. Android brings that back with the app and gives it the answer. `shell_android.c` keeps answers until the engine is ready. A small file in the app's own folder says that there was a dialog.
+- What is written goes to a file of the app first, so the chosen one is never half written because the program stopped. Files that can't jump, such as some from a cloud, are copied before they are read.
+
+**Decided by the owner:** see web. The loaders and `io/filesystem.h` are the same for both.
+
+**Checked** on a phone (Redmi Note 13 Pro+, Mali-G610), with real taps in Android's own dialog:
+- One file, two at once, saving, cancelling, a folder, and a file written into it, with spaces and Arabic in names, and the testbed in Arabic. Checksums are those of the files on the phone, and what was saved was read outside the app.
+- 200 MB read in 1.5 s with `filesystem_read_async`.
+- The app was stopped with the dialog open: a new process got the answer and read the file.
+- Three taps at once open one dialog. Home and the app's icon while it is open: cancelled, once.
+- Home and back, 3 times slowly and once very quickly, each with Vulkan, WebGPU, and the Render Thread forced on. The renderer is back after about 0.5 s. In the background the app uses 0.1% of a core.
+- **Cost while unused,** the testbed with and without this, in turns: start until the renderer is ready 0.70 and 0.74 s (single runs differ by 0.1 s), memory 843.8 and 844.8 MB, the APK 25 KB bigger. An APK that was signed by hand reads 2 to 3 MB lower than one from the build, because Android prepares its Java code differently: compare only APKs signed in the same way.
+- **Not tried:** files in a cloud, an SD card, other phones and Android versions, turning the phone while the dialog is open, `platform_file_dialog_cancel` by the program, and the headset, where the code is the same but the dialog is a window in the room.
+- **Tests:** `test/src/io/picked_tests.c`, `shell_tests.c`, with a made-up system.
+
 ## The system's theme and reduced motion (2026-12-26)
 
 A program looks as the user chose for the whole desktop, and changes with it while it runs. On Linux and Windows. In the testbed: General > System > Follow the system.

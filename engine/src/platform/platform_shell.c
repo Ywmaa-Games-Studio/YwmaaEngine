@@ -28,7 +28,7 @@ static struct {
     char name[128];
 } shell = {.name = "YwmaaEngine"};
 
-#if defined(YPLATFORM_APPLE) || defined(YPLATFORM_ANDROID)
+#if defined(YPLATFORM_APPLE)
 const PLATFORM_SHELL_BACKEND* platform_shell_backend_get(void) {
     return 0;
 }

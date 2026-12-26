@@ -44,6 +44,7 @@ typedef struct ENGINE_STATE_T {
     APPLICATION* game_instance;
     b8 is_running;
     b8 is_minimized;  // the main window
+    b8 is_window_lost;  // the renderer still has the old one, see engine_window_lost
     i16 width;
     i16 height;
     native_clock clock;
@@ -347,6 +348,17 @@ static b8 frame_run(void) {
     audio_system_update(is_suspended);
     if (is_suspended) frame_skip(8);
     if (!is_suspended) {
+        if (engine_state->is_window_lost && !engine_state->is_minimized) {
+            engine_state->is_window_lost = false;
+            const f64 start = platform_get_absolute_time();
+            if (!engine_renderer_rebuild_now(0)) {
+                PRINT_ERROR("The renderer couldn't start again in the new window.");
+                return false;
+            }
+            PRINT_INFO("The renderer is in the new window, after %.0f ms.", (platform_get_absolute_time() - start) * 1000.0);
+            clock_update(&engine_state->clock);
+            engine_state->last_time = engine_state->clock.elapsed;  // the program didn't live through the time without a window
+        }
         const E_FRAME_NEED need = frame_need_get();
         if (need == FRAME_NEED_NONE || need == FRAME_NEED_LATER) {
             frame_skip(need == FRAME_NEED_NONE ? 8 : 1);
@@ -1195,6 +1207,13 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
     PRINT_INFO("Swapped renderer backend to '%s'.", plugin_name);
     return ok;
 #endif
+}
+
+void engine_window_lost(void) {
+    if (!engine_state || !engine_state->is_running) return;
+    renderer_device_wait_idle();
+    engine_state->is_window_lost = true;
+    platform_window_resized(0, 0, 0, platform_display_scale_get());
 }
 
 b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {

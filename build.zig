@@ -158,6 +158,8 @@ pub fn build(b: *std.Build) !void {
         apk.addJavaSourceFile(.{ .file = b.path("android/src/Vibration.java") });
         // See platform_gamepad_android.c.
         apk.addJavaSourceFile(.{ .file = b.path("android/src/Gamepads.java") });
+        // See shell_android.c.
+        apk.addJavaSourceFile(.{ .file = b.path("android/src/FileDialogs.java") });
         if (android_validation_layer) |layer_path| {
             switch (target.result.cpu.arch) {
                 .aarch64 => apk.addLibraryFile(.arm64_v8a, .{ .cwd_relative = layer_path }),

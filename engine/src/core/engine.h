@@ -89,6 +89,12 @@ YAPI void engine_request_redraw(void);
  * can change (RENDER_WINDOW_PACKET). Input in one of them does this by itself.
  */
 YAPI void engine_request_frame(void);
+/**
+ * @brief For platforms that take the main window away while the program goes on, and give another one later, such as
+ * Android. Until then nothing is drawn or updated, but requests to the system are still answered. The renderer is rebuilt
+ * for the new window, after platform_window_resized has told its size.
+ */
+void engine_window_lost(void);
 /** @brief Schedules a mid-game same-backend renderer rebuild at the end of the current frame. */
 YAPI void engine_renderer_rebuild_request(void);
 /** @brief Synchronously tears down and rebuilds GPU systems on the active backend. */

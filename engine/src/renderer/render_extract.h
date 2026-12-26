@@ -5,6 +5,7 @@
 #include "core/ythread.h"
 #include "core/ythread_park.h"
 #include "memory/linear_allocator.h"
+#include "platform/cpu_topology.h"
 #include "renderer/debug_lines.h"
 #include "renderer/material_buffer.h"
 #include "renderer/render_objects.h"
@@ -159,6 +160,17 @@ YAPI E_RENDER_EXTRACT_MODE render_extract_resolve_mode(
     b8 is_xr,
     b8 is_web,
     i32 processor_count);
+
+/**
+ * @brief Resolves requested Render Thread mode using detected hybrid/big.LITTLE topology.
+ * On heterogeneous CPUs, AUTO enables 1-frame overlap when p_core_count >= 3 (avoiding
+ * contention on 2P+6E mobile SoCs like Mali-G610).
+ */
+YAPI E_RENDER_EXTRACT_MODE render_extract_resolve_mode_for_topology(
+    E_RENDER_THREAD_MODE requested,
+    b8 is_xr,
+    b8 is_web,
+    const CPU_TOPOLOGY* topology);
 
 /** @brief Initializes double-buffered snapshot slots and spawns the Render Thread in OVERLAPPED mode. */
 YAPI b8 render_extract_pipeline_init(

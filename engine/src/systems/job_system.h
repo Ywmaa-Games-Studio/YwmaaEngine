@@ -1,6 +1,7 @@
 #pragma once
 
 #include "defines.h"
+#include "platform/cpu_topology.h"
 
 #if defined(__cplusplus)
 #include <atomic>
@@ -201,6 +202,14 @@ typedef struct JOB_SYSTEM_CONFIG {
     u8 io_worker_count;
     /** @brief Force inline single-threaded execution even on multi-core hosts. */
     b8 single_threaded;
+    /** @brief Optional: pin Frame-Compute workers to frame_affinity (Linux/Android/Windows). */
+    b8 pin_frame_workers;
+    /** @brief Optional: pin Background/I/O workers to io_affinity (Linux/Android/Windows). */
+    b8 pin_io_workers;
+    /** @brief Optional: CPU affinity mask for Frame-Compute workers when pin_frame_workers is true. */
+    CPU_AFFINITY_MASK frame_affinity;
+    /** @brief Optional: CPU affinity mask for Background/I/O workers when pin_io_workers is true. */
+    CPU_AFFINITY_MASK io_affinity;
 } JOB_SYSTEM_CONFIG;
 
 /**

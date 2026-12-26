@@ -10,10 +10,12 @@
 #include "core/yvar.h"
 #include "core/event.h"
 #include "input/input.h"
+#include "platform/cpu_topology.h"
 #include "platform/platform.h"
 #include "io/vfs.h"
 #include "core/yname.h"
 #include "platform/xr/platform_xr.h"
+#include "renderer/render_extract.h"
 #include "systems/resource_system.h"
 #include "systems/shader_system.h"
 #include "renderer/renderer_frontend.h"
@@ -369,31 +371,45 @@ static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICAT
         return false;
     }
 
-    // This is really a core count. Subtract 1 to account for the main thread already being in use.
-    i32 thread_count = platform_get_processor_count() - 1;
-    i32 thread_override = engine_job_threads_get();
-    if (thread_override >= 0) {
-        thread_count = thread_override;
-        PRINT_INFO("Job thread count overridden via config/CLI: %i", thread_count);
-    }
-    if (thread_count < 1) {
-        PRINT_DEBUG("Platform reported %i logical core(s); job system will use inline fallback.", thread_count + 1);
-        thread_count = 0;
-    } else {
-        PRINT_TRACE("Available threads: %i", thread_count);
-    }
+    const CPU_TOPOLOGY* topo = cpu_topology_get();
+#ifdef YPLATFORM_WEB
+    const b8 is_web_build = true;
+#else
+    const b8 is_web_build = false;
+#endif
+    const b8 is_xr = platform_xr_requested();
+    const b8 overlapped_rt = render_extract_resolve_mode_for_topology(
+                                 (E_RENDER_THREAD_MODE)engine_render_thread_mode_get(),
+                                 is_xr,
+                                 is_web_build,
+                                 topo) == RENDER_EXTRACT_MODE_OVERLAPPED;
 
-    // Cap the thread count.
-    const i32 max_thread_count = 15;
-    if (thread_count > max_thread_count) {
-        PRINT_TRACE("Available threads on the system is %i, but will be capped at %i.", thread_count, max_thread_count);
-        thread_count = max_thread_count;
-    }
+    CPU_WORKER_BUDGET budget;
+    cpu_topology_compute_budget(topo, engine_job_threads_get(), is_xr, overlapped_rt, &budget);
 
-    // Initialize the job system (v2 automatically splits Frame-Compute and Background/I/O pools).
+    PRINT_INFO(
+        "[CPU] Topology: %u cores (%uP + %uE, clusters=%u, hetero=%u, hw=%u) -> job_system: %u Frame-Compute (pin=%u), %u Background/I/O (pin=%u)%s.",
+        topo->total_core_count,
+        topo->p_core_count,
+        topo->e_core_count,
+        topo->cluster_count,
+        (u32)topo->is_heterogeneous,
+        (u32)topo->detected_from_hw,
+        (u32)budget.frame_worker_count,
+        (u32)budget.pin_frame_workers,
+        (u32)budget.io_worker_count,
+        (u32)budget.pin_io_workers,
+        budget.single_threaded ? " [inline]" : "");
+
+    // Initialize the job system (v2 splits Frame-Compute and Background/I/O pools).
     JOB_SYSTEM_CONFIG job_sys_config = {0};
-    job_sys_config.max_job_thread_count = (u8)thread_count;
-    job_sys_config.single_threaded = (thread_count == 0);
+    job_sys_config.frame_worker_count = budget.frame_worker_count;
+    job_sys_config.io_worker_count = budget.io_worker_count;
+    job_sys_config.single_threaded = budget.single_threaded;
+    job_sys_config.pin_frame_workers = budget.pin_frame_workers;
+    job_sys_config.pin_io_workers = budget.pin_io_workers;
+    job_sys_config.frame_affinity = budget.frame_affinity;
+    job_sys_config.io_affinity = budget.io_affinity;
     if (!systems_manager_register(state, Y_SYSTEM_TYPE_JOB, job_system_init, job_system_shutdown, job_system_update, &job_sys_config)) {
         PRINT_ERROR("Failed to register job system.");
         return false;

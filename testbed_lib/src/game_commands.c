@@ -117,6 +117,12 @@ static void game_command_mem_overlay(CONSOLE_COMMAND_CONTEXT context) {
     g_cmd_game_state->memory_overlay.open = !g_cmd_game_state->memory_overlay.open;
 }
 
+static void game_command_profiler(CONSOLE_COMMAND_CONTEXT context) {
+    (void)context;
+    if (!g_cmd_game_state) return;
+    g_cmd_game_state->profiler_overlay.open = !g_cmd_game_state->profiler_overlay.open;
+}
+
 void game_setup_commands(APPLICATION* game_instance) {
     g_cmd_game_state = game_instance ? (TESTBED_GAME_STATE*)game_instance->state : 0;
     console_command_register("exit", 0, game_command_exit);
@@ -126,6 +132,7 @@ void game_setup_commands(APPLICATION* game_instance) {
     console_command_register("mem_leaks", 0, game_command_mem_leaks);
     console_command_register("mem_budget", 2, game_command_mem_budget);
     console_command_register("mem_overlay", 0, game_command_mem_overlay);
+    console_command_register("profiler", 0, game_command_profiler);
 }
 
 void game_remove_commands(APPLICATION* game_instance) {
@@ -138,4 +145,5 @@ void game_remove_commands(APPLICATION* game_instance) {
     console_command_unregister("mem_leaks");
     console_command_unregister("mem_budget");
     console_command_unregister("mem_overlay");
+    console_command_unregister("profiler");
 }

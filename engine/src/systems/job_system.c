@@ -2,6 +2,7 @@
 
 #include "core/frame_data.h"
 #include "core/logger.h"
+#include "core/thread_profiler.h"
 #include "core/ymemory.h"
 #include "core/ythread_park.h"
 #include "data_structures/ring_queue.h"
@@ -765,6 +766,10 @@ typedef struct JOB_SYSTEM_STATE {
 
     u8 frame_worker_count;
     u8 io_worker_count;
+    b8 pin_frame_workers;
+    b8 pin_io_workers;
+    CPU_AFFINITY_MASK frame_affinity;
+    CPU_AFFINITY_MASK io_affinity;
 
     YJOB_WORKER_THREAD frame_workers[YJOB_MAX_FRAME_WORKERS];
     YJOB_IO_THREAD io_workers[YJOB_MAX_IO_WORKERS];
@@ -1084,7 +1089,10 @@ static b8 frame_try_steal(i32 self_slot, YJOB_DESC* out_desc) {
     return false;
 }
 
-static b8 frame_try_pop_work(i32 self_slot, u32* local_pop_streak, YJOB_DESC* out_desc) {
+static b8 frame_try_pop_work_ex(i32 self_slot, u32* local_pop_streak, YJOB_DESC* out_desc, b8* out_stolen) {
+    if (out_stolen) {
+        *out_stolen = false;
+    }
     // Anti-starvation: check global injection queue every 32 local pops.
     if (self_slot >= 0 && local_pop_streak && *local_pop_streak >= 32U) {
         *local_pop_streak = 0;
@@ -1106,7 +1114,17 @@ static b8 frame_try_pop_work(i32 self_slot, u32* local_pop_streak, YJOB_DESC* ou
     if (mpmc_pop(&state_ptr->frame_inject, out_desc)) {
         return true;
     }
-    return frame_try_steal(self_slot, out_desc);
+    if (frame_try_steal(self_slot, out_desc)) {
+        if (out_stolen) {
+            *out_stolen = true;
+        }
+        return true;
+    }
+    return false;
+}
+
+static b8 frame_try_pop_work(i32 self_slot, u32* local_pop_streak, YJOB_DESC* out_desc) {
+    return frame_try_pop_work_ex(self_slot, local_pop_streak, out_desc, 0);
 }
 
 static void lower_current_thread_priority(void) {
@@ -1296,14 +1314,44 @@ static u32 frame_worker_main(void* params) {
     u32 index = *(u8*)params;
     tls_frame_worker_slot = (i32)index;
     u32 worker_index = index + 1U;
+    u32 track_id = THREAD_TRACK_FRAME_BASE + index;
     u32 local_pop_streak = 0;
+    b8 in_burst = false;
+    u64 burst_jobs = 0ULL;
+    u64 burst_steals = 0ULL;
+
+    if (state_ptr->pin_frame_workers) {
+        cpu_topology_set_current_thread_affinity(&state_ptr->frame_affinity);
+    }
+    cpu_topology_set_current_thread_qos(CPU_CORE_CLASS_PERFORMANCE);
 
     while (atomic_load_explicit(&state_ptr->running, memory_order_acquire)) {
         YJOB_DESC desc;
-        if (frame_try_pop_work((i32)index, &local_pop_streak, &desc)) {
+        b8 stolen = false;
+        if (frame_try_pop_work_ex((i32)index, &local_pop_streak, &desc, &stolen)) {
+            if (!in_burst) {
+                thread_profiler_work_begin(track_id);
+                in_burst = true;
+            }
             execute_desc(&desc, worker_index);
             complete_frame_desc(&desc);
+            burst_jobs++;
+            if (stolen) {
+                burst_steals++;
+            }
+            if (burst_jobs >= 32ULL) {
+                thread_profiler_work_checkpoint(track_id, burst_jobs, burst_steals);
+                burst_jobs = 0ULL;
+                burst_steals = 0ULL;
+            }
             continue;
+        }
+
+        if (in_burst) {
+            thread_profiler_work_end(track_id, burst_jobs, burst_steals);
+            in_burst = false;
+            burst_jobs = 0ULL;
+            burst_steals = 0ULL;
         }
 
         // Dekker park protocol: load epoch BEFORE publishing sleeping flag.
@@ -1315,8 +1363,14 @@ static u32 frame_worker_main(void* params) {
             continue;
         }
 
+        thread_profiler_park_begin(track_id);
         ythread_park_wait(&state_ptr->frame_park, epoch);
+        thread_profiler_park_end(track_id);
         atomic_fetch_sub_explicit(&state_ptr->frame_sleeping, 1U, memory_order_relaxed);
+    }
+
+    if (in_burst) {
+        thread_profiler_work_end(track_id, burst_jobs, burst_steals);
     }
 
     tls_frame_worker_slot = -1;
@@ -1324,21 +1378,53 @@ static u32 frame_worker_main(void* params) {
 }
 
 static u32 io_worker_main(void* params) {
-    (void)params;
+    u32 index = *(u8*)params;
+    u32 track_id = THREAD_TRACK_IO_BASE + index;
+    b8 in_burst = false;
+    u64 burst_jobs = 0ULL;
+
     lower_current_thread_priority();
+    cpu_topology_set_current_thread_qos(CPU_CORE_CLASS_EFFICIENCY);
+    if (state_ptr->pin_io_workers) {
+        cpu_topology_set_current_thread_affinity(&state_ptr->io_affinity);
+    }
 
     while (atomic_load_explicit(&state_ptr->running, memory_order_acquire)) {
         YJOB_DESC io_desc;
         if (mpmc_pop(&state_ptr->io_queue, &io_desc)) {
+            if (!in_burst) {
+                thread_profiler_work_begin(track_id);
+                in_burst = true;
+            }
             execute_desc(&io_desc, 0);
             complete_io_desc(&io_desc);
+            burst_jobs++;
+            if (burst_jobs >= 8ULL) {
+                thread_profiler_work_checkpoint(track_id, burst_jobs, 0ULL);
+                burst_jobs = 0ULL;
+            }
             continue;
         }
 
         JOB_INFO legacy_info;
         if (dequeue_any_legacy_job(&legacy_info)) {
+            if (!in_burst) {
+                thread_profiler_work_begin(track_id);
+                in_burst = true;
+            }
             execute_legacy_job_worker(&legacy_info);
+            burst_jobs++;
+            if (burst_jobs >= 8ULL) {
+                thread_profiler_work_checkpoint(track_id, burst_jobs, 0ULL);
+                burst_jobs = 0ULL;
+            }
             continue;
+        }
+
+        if (in_burst) {
+            thread_profiler_work_end(track_id, burst_jobs, 0ULL);
+            in_burst = false;
+            burst_jobs = 0ULL;
         }
 
         // Dekker park protocol: load epoch BEFORE publishing sleeping flag.
@@ -1352,8 +1438,14 @@ static u32 io_worker_main(void* params) {
             continue;
         }
 
+        thread_profiler_park_begin(track_id);
         ythread_park_wait(&state_ptr->io_park, epoch);
+        thread_profiler_park_end(track_id);
         atomic_fetch_sub_explicit(&state_ptr->io_sleeping, 1U, memory_order_relaxed);
+    }
+
+    if (in_burst) {
+        thread_profiler_work_end(track_id, burst_jobs, 0ULL);
     }
 
     return 0;
@@ -1585,6 +1677,25 @@ static void determine_pool_sizes(const JOB_SYSTEM_CONFIG* cfg, u8* out_frame, u8
     *out_single = false;
 }
 
+static void format_worker_track_name(char out[THREAD_PROFILER_NAME_MAX], const char* prefix, u32 idx) {
+    u32 pos = 0U;
+    while (prefix[pos] && pos + 1U < THREAD_PROFILER_NAME_MAX) {
+        out[pos] = prefix[pos];
+        pos++;
+    }
+    char digits[12];
+    u32 n = 0U;
+    u32 v = idx;
+    do {
+        digits[n++] = (char)('0' + (v % 10U));
+        v /= 10U;
+    } while (v > 0U && n < sizeof(digits));
+    while (n > 0U && pos + 1U < THREAD_PROFILER_NAME_MAX) {
+        out[pos++] = digits[--n];
+    }
+    out[pos] = '\0';
+}
+
 b8 job_system_init(u64* job_system_memory_requirement, void* state, void* config) {
     *job_system_memory_requirement = sizeof(JOB_SYSTEM_STATE);
     if (!state) {
@@ -1603,6 +1714,12 @@ b8 job_system_init(u64* job_system_memory_requirement, void* state, void* config
     state_ptr->frame_worker_count = frame_count;
     state_ptr->io_worker_count = io_count;
     state_ptr->single_threaded = single_threaded;
+    if (typed_config) {
+        state_ptr->pin_frame_workers = typed_config->pin_frame_workers && !cpu_affinity_mask_is_empty(&typed_config->frame_affinity);
+        state_ptr->pin_io_workers = typed_config->pin_io_workers && !cpu_affinity_mask_is_empty(&typed_config->io_affinity);
+        state_ptr->frame_affinity = typed_config->frame_affinity;
+        state_ptr->io_affinity = typed_config->io_affinity;
+    }
     atomic_init(&state_ptr->running, true);
     atomic_init(&state_ptr->stopping, false);
     atomic_init(&state_ptr->frame_sleeping, 0U);
@@ -1669,7 +1786,16 @@ b8 job_system_init(u64* job_system_memory_requirement, void* state, void* config
     PRINT_DEBUG("job_system v2 initialized: %u Frame-Compute worker(s), %u Background/I/O worker(s).", frame_count, io_count);
 
     for (u8 i = 0; i < frame_count; ++i) {
+        char track_name[THREAD_PROFILER_NAME_MAX];
+        format_worker_track_name(track_name, "Frame W", (u32)i);
+        thread_profiler_track_register(
+            THREAD_TRACK_FRAME_BASE + (u32)i,
+            THREAD_TRACK_KIND_FRAME_WORKER,
+            state_ptr->pin_frame_workers ? CPU_CORE_CLASS_PERFORMANCE : CPU_CORE_CLASS_UNKNOWN,
+            false,
+            track_name);
         if (!ythread_create(frame_worker_main, &state_ptr->frame_workers[i].index, false, &state_ptr->frame_workers[i].thread)) {
+            thread_profiler_track_unregister(THREAD_TRACK_FRAME_BASE + (u32)i);
             PRINT_ERROR("job_system_init: failed to spawn Frame-Compute worker #%u.", i);
             return false;
         }
@@ -1677,7 +1803,16 @@ b8 job_system_init(u64* job_system_memory_requirement, void* state, void* config
 
     for (u8 i = 0; i < io_count; ++i) {
         state_ptr->io_workers[i].index = i;
+        char track_name[THREAD_PROFILER_NAME_MAX];
+        format_worker_track_name(track_name, "I/O W", (u32)i);
+        thread_profiler_track_register(
+            THREAD_TRACK_IO_BASE + (u32)i,
+            THREAD_TRACK_KIND_IO_WORKER,
+            state_ptr->pin_io_workers ? CPU_CORE_CLASS_EFFICIENCY : CPU_CORE_CLASS_UNKNOWN,
+            false,
+            track_name);
         if (!ythread_create(io_worker_main, &state_ptr->io_workers[i].index, false, &state_ptr->io_workers[i].thread)) {
+            thread_profiler_track_unregister(THREAD_TRACK_IO_BASE + (u32)i);
             PRINT_ERROR("job_system_init: failed to spawn Background/I/O worker #%u.", i);
             return false;
         }
@@ -1703,12 +1838,14 @@ void job_system_shutdown(void* state) {
             if (state_ptr->frame_workers[i].thread.internal_data) {
                 ythread_join(&state_ptr->frame_workers[i].thread);
             }
+            thread_profiler_track_unregister(THREAD_TRACK_FRAME_BASE + (u32)i);
             deque_destroy(&state_ptr->frame_workers[i].deque);
         }
         for (u8 i = 0; i < state_ptr->io_worker_count; ++i) {
             if (state_ptr->io_workers[i].thread.internal_data) {
                 ythread_join(&state_ptr->io_workers[i].thread);
             }
+            thread_profiler_track_unregister(THREAD_TRACK_IO_BASE + (u32)i);
         }
 
         mpmc_destroy(&state_ptr->frame_inject);

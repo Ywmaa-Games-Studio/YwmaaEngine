@@ -4,6 +4,7 @@
 #include "editor_console.h"
 #include "editor_memory_overlay.h"
 #include "editor_settings.h"
+#include "panel_profiler.h"
 
 #include <input/input.h>
 #include <ui/ui_dock.h>
@@ -12,6 +13,7 @@
 typedef enum E_EDITOR_PANE {
     EDITOR_PANE_PROJECT = 0,
     EDITOR_PANE_CONSOLE,
+    EDITOR_PANE_PROFILER,
     EDITOR_PANE_COUNT
 } E_EDITOR_PANE;
 
@@ -44,6 +46,7 @@ struct EDITOR {
 
     EDITOR_CONSOLE console;
     EDITOR_MEMORY_OVERLAY_STATE memory_overlay;
+    PANEL_PROFILER_STATE profiler;
 };
 
 void editor_project_pane_build(EDITOR* editor);

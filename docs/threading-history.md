@@ -231,3 +231,65 @@ Implemented compact double-buffered `RENDER_EXTRACT_FRAME` snapshotting and a co
 | `cubes=100000` | `1-frame` (`on`) | 28.67 / 28.60 / 31.12 / 31.68 | 26.894 | 25.079 | 35.0 | +5.0% | **0** |
 
 *(On Mali-G610 MC4, all three testbed stress scenes are **GPU-bound** — `gpu_ms` accounts for ~90–98% of `frame_ms` — so overlapping CPU work yields no FPS gain here and adds ~0.8–1.8 ms of Render Thread handoff/scheduling overhead (`characters=100` `on` also saw `post=4.67` vs `2.70 ms`, `draws=24` vs `11`, and `cubes=100000` `off` finished async Sponza loading mid-run: `textures=1` vs `84`). Keep `--render-thread=auto` and revisit P-core placement during Step 6 big.LITTLE core budgeting.)*
+
+---
+
+### Step 6 — Hybrid PC + Big.LITTLE Core Budgeting, Thread Profiler Tracks & Race/Determinism CI
+
+Implemented cross-platform hybrid PC + mobile big.LITTLE CPU topology detection and worker core budgeting, zero-allocation per-thread profiler tracks (`[PERF]` / `[PERF][THREADS]` + Editor pane / `F10` overlay), first-class `zig build test-tsan` across all 8 multithreaded standalone suites (including TSan-instrumented Jolt), and automated `zig build test-determinism` covering multi-subsystem bit-exact 1-vs-N determinism and combined zero-spin idle verification.
+
+- **Added:**
+  - [cpu_topology.h](../engine/src/platform/cpu_topology.h) / [cpu_topology.c](../engine/src/platform/cpu_topology.c): placed in `engine/src/platform/` to cover both hybrid PC CPUs and Android/Quest big.LITTLE SoCs. Detects P-core vs. E-core counts, clusters, heterogeneity (`< 80%` capacity/perf ratio threshold), and core affinity masks via Linux/Android sysfs (`cpu_capacity`, `cpuinfo_max_freq`, Intel hybrid PMU `cpu_core`/`cpu_atom`, AMD ACPI CPPC `highest_perf`), Windows (`GetLogicalProcessorInformationEx` `EfficiencyClass`), macOS (`hw.perflevel*` + QoS), and graceful Web/`YPLATFORM_NONE` fallbacks.
+  - [thread_profiler.h](../engine/src/core/thread_profiler.h) / [thread_profiler.c](../engine/src/core/thread_profiler.c): zero-allocation static BSS telemetry with 22 cache-line-aligned tracks (Main `0`, Render `1`, Frame W0–W15 `2..17`, I/O W0–W3 `18..21`), 120-frame rolling history, burst-batched job timing, steal counts, and continuous `park_since_ns` idle-park ratio.
+  - [panel_profiler.h](../editor_lib/src/panel_profiler.h) / [panel_profiler.c](../editor_lib/src/panel_profiler.c): UI-agnostic (`ui/gui.h`) thread profiler panel with `ui_paint_list_begin` / `ui_custom_canvas` (`ywmaa_ui`) and `igPlotLines_FloatPtr` (`imgui_ui`) sparklines, zero heap allocations.
+  - [threading_determinism_tests.h](../test/src/core/threading_determinism_tests.h), [threading_determinism_tests.c](../test/src/core/threading_determinism_tests.c) (including `PFN_DETERMINISM_EXTRA_STAGE` hook for future nav/terrain), and standalone runner [test/determinism/main.c](../test/determinism/main.c) (registered in [test/src/main.c](../test/src/main.c)).
+- **Updated:**
+  - [job_system.h](../engine/src/systems/job_system.h), [job_system.c](../engine/src/systems/job_system.c), [systems_manager.c](../engine/src/core/systems_manager.c): added `pin_frame_workers`, `pin_io_workers`, `frame_affinity`, and `io_affinity` to `JOB_SYSTEM_CONFIG`, applied affinity/QoS on worker startup, computed budgets from `cpu_topology_get()` + `cpu_topology_compute_budget()`, logged `[CPU] Topology: ...`, and instrumented burst checkpoints (every 32 Frame jobs / 8 I/O jobs), steals, and `park_begin/end` around `ythread_park_wait`.
+  - [render_extract.h](../engine/src/renderer/render_extract.h), [render_extract.c](../engine/src/renderer/render_extract.c), [renderer_frontend.c](../engine/src/renderer/renderer_frontend.c), [engine.c](../engine/src/core/engine.c): added `render_extract_resolve_mode_for_topology()` so on heterogeneous CPUs `AUTO` requires `p_core_count >= 3` for `1-frame overlapped` (resolving `2P+6E` Mali-G610 phones to `0-lag`); pins the Render Thread to P-core mask + `PERFORMANCE` QoS when overlapped on heterogeneous CPUs; instrumented `THREAD_TRACK_MAIN`, `THREAD_TRACK_RENDER` (overlapped & `0-lag` inline), and `thread_profiler_frame_end()`; extended `renderer_frame_stats_log()` to append `cpu(...) workers(...) threads(...)` to `[PERF]` and emit `[PERF][THREADS]`.
+  - [editor_internal.h](../editor_lib/src/editor_internal.h), [editor.c](../editor_lib/src/editor.c), [game_state.h](../testbed_lib/src/game_state.h), [game_ui.c](../testbed_lib/src/game_ui.c), [game_commands.c](../testbed_lib/src/game_commands.c): wired `EDITOR_PANE_PROFILER` docked pane, View menu / Tools → Thread Profiler (`F10`), floating overlay in Editor (`!is_embedded`) and Testbed (`F10` / ImGui checkbox / `profiler` console command).
+  - [build.zig](../build.zig): added `cpu_topology.c` & `thread_profiler.c` to all standalone test builders; added `collectJoltSources`, `addDeterminismTests` (`zig build test-determinism`, hooked into `zig build test`, 4 configs), and `addTsanTests` (`zig build test-tsan`, 8 suites + TSan-instrumented `libjolt_tsan.a`, `-fsanitize=thread -O1 -g -Wall -Wpedantic -Werror`).
+
+**Verification Matrix (2026-12-26, Linux x86_64, 16-core host):**
+
+| Check | Result |
+|---|---|
+| TSan data-race probe (`zig cc -fsanitize=thread -O1 -g`) | **Confirmed active** (exit `66`, `WARNING: ThreadSanitizer: data race`) |
+| `zig build test-tsan` (`job_test_tsan`, `scene_test_tsan`, `schedule_test_tsan`, `animation_test_tsan`, `render_extract_test_tsan`, `audio_test_tsan`, `physics_test_tsan` + `libjolt_tsan.a`, `determinism_test_tsan`) | **8/8 suites passed, 0 warnings, 0 data races** |
+| `zig build test-determinism` (`ReleaseSafe`, `Debug`, `-DYMEMORY_NO_THREADS` × 2) | **3/3 passed on all 4 targets** |
+| `zig build test-scene` (6 targets) / `test-schedule` (4 targets) / `test-jobs` (4 targets) / `test-render-extract` (4 targets) / `test-animation` (4 targets) / `test-physics` (4 + 1 none) / `test-audio` (4 targets) | **90/90 × 6**, **10/10 × 4**, **10/10 × 2 + 6/6 × 2**, **7/7 × 4**, **4/4 × 4**, **6/6 × 4 + 1/1**, **13/13 × 4** |
+| `zig build test` (Debug, `YMEMORY_DEBUG=1`) | **557 passed, 0 failed, 1 skipped** (+ UI standalone 164/164, UI pictures 34/34, all standalone suites) |
+| `zig build test -Doptimize=ReleaseFast` | **557 passed, 0 failed, 1 skipped** (+ all standalone suites) |
+| `zig build -Doptimize=ReleaseFast` & `-Deditor=true -Doptimize=ReleaseFast` | **Exited 0** |
+| `zig build pictures -Doptimize=ReleaseFast` (Vulkan, legacy, no-MDI, WebGPU, VR) | **PICTURES: all the same** (`66.0s / 8.4s / 8.5s / 6.5s / 37.4s`) |
+| `zig build -Dtarget=x86_64-windows` | **Exited 0** |
+| `zig build -Dtarget=wasm32-emscripten` (full `emcc` link) | **Exited 0** |
+| `zig build -Dtarget=aarch64-linux-android -Doptimize=ReleaseFast` | **Exited 0** (`YwmaaEngine.apk`) |
+| `zig build -Dtarget=aarch64-linux-android -Dopenxr=true -Doptimize=ReleaseFast` | **Exited 0** (`YwmaaEngineXR.apk`) |
+
+**Key Automated Telemetry & Determinism Output:**
+- **CPU probe (host):** `16 cores (16P + 0E, clusters=1, hetero=0, hw=1)` → `workers(frame=13 io=2)`.
+- **Bit-exact 1T == 2W == 4W == 8W:** `world=f44cd7d23823cb28 tree=15e131d308f86325 phys=96d0699430622f8e anim=7d76e1a21a1b83a5` (`combined=6148ee8b2f8b65a6`).
+- **Combined zero-spin idle (`job_system(4F+2IO)` + Render Thread):** `CPU=0.021 ms / 100 ms wall, tracks=8, idle_park=100.0%`.
+- **Standalone `job_system` idle:** `ReleaseSafe` wakeup `median=4.3 µs, max=7.1 µs`, idle CPU `0.021 ms / 50 ms`; `Debug` wakeup `median=12.0 µs, max=27.1 µs`, idle CPU `0.018 ms / 50 ms`; `render_extract` idle CPU `0.023–0.046 ms / 50 ms`.
+- **Desktop (`ReleaseFast --characters=100 --no-vsync --benchmark=300`):** **564.6 FPS**, `frame_ms` avg **1.77** / p50 **1.76** / p95 **1.82** / p99 **1.84**, `cpu_render_ms=1.760`, `gpu_ms=0.489`, `threads(main=97.7% render=99.8% frame_avg=3.1% io_avg=0.0% idle_park=91.0%)`, **0 steady-state allocs** over 291 frames.
+
+**On-Device Verification — Android `23090RA98G` (`IZZ9HUMRPV99YDVC`, Dimensity 7200-Ultra, Mali-G610 MC4, `ReleaseFast --es no_vsync 1 --es benchmark 300`):**
+- **Detected topology:** `8 cores (2P + 6E, clusters=2, hetero=1, hw=1)` (`cpu0..5` `cpu_capacity=236` / `2.0 GHz`, `cpu6..7` `cpu_capacity=1024` / `2.8 GHz`).
+- **Budget & pinning:** `1 Frame-Compute (pin=1), 2 Background/I/O (pin=1)` — `[PERF][THREADS]` confirmed `Main[P]`, `Render[P]`, `Frame W0[P]`, `I/O W0[E]`, `I/O W1[E]`.
+- **`render_thread=auto`:** resolved to **`0-lag inline`** (`p_core_count=2 < 3`).
+
+| Scene | Mode | `frame_ms` avg / p50 / p95 / p99 | `cpu_render_ms` | `gpu_ms` | `fps` | `idle_park` | Steady allocs |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `characters=100` | `auto` (`0-lag`) | **22.75 / 22.71 / 23.76 / 24.40** | 19.117 | 22.584 | **44.0** | **99.2%** | **0** |
+| `characters=100` | `on` (`1-frame`) | 22.85 / 22.73 / 24.71 / 26.26 | 22.809 | 23.768 | 43.0 | 73.1% | **0** |
+| `meshes=1000` | `auto` (`0-lag`) | **46.01 / 45.87 / 47.33 / 47.84** | 46.017 | 45.177 | **22.0** | **100.0%** | **0** |
+| `meshes=1000` | `on` (`1-frame`) | 46.14 / 46.12 / 47.67 / 48.72 | 45.507 | 45.511 | 21.0 | 75.0% | **0** |
+| `cubes=100000` | `auto` (`0-lag`) | **15.35 / 15.45 / 16.18 / 16.31** | 14.632 | 14.783 | **66.0** | **100.0%** | **0** |
+| `cubes=100000` | `on` (`1-frame`) | 15.57 / 15.46 / 16.41 / 16.51 | 16.533 | 15.463 | 65.0 | 75.0% | **0** |
+
+*(Pinning the overlapped Render Thread to P-cores narrowed the `1-frame` vs. `0-lag` avg frame overhead from +1.7%–8.7% in Step 5 down to **+0.3%–1.4%**, while `auto` (`0-lag`) consistently won every scene with better p95/p99 tail latency and higher FPS on this GPU-bound Mali-G610 MC4 device. Note `cubes=100000` ran without Sponza textures (`textures=0`) and `idle_park=75%` vs `100%` reflects the extra non-parked Render Thread among the 4 tracked worker/RT threads.)*
+
+**On-Device Verification — Meta Quest 3S (`340YC10GCT01XX`, `panther`, Snapdragon XR2 Gen 2, `Adreno (TM) 740`, OpenXR):**
+- **Detected topology:** `6 cores (6P + 0E, clusters=2, hetero=0, hw=1)` (`cpu0..1` `848/1024 = 82.8% >= 80%`, `cpu2..5` `1024`, avoiding an artificial 2-tier split).
+- **Budget & mode:** `4 Frame-Compute (pin=0), 1 Background/I/O (pin=0)` (OpenXR cap) and `Render thread mode: 0-lag inline (requested=0, cores=6 [6P+0E, hetero=0], xr=1)`.
+- **Runtime:** OpenXR session created & started (`2 eyes at 1680x1760`, foveation enabled), first frame submitted to compositor, hand tracking active, zero errors.

@@ -17,6 +17,7 @@
 #include "game_touch_controls.h"
 #include "game_actions.h"
 #include "editor_memory_overlay.h"
+#include "panel_profiler.h"
 #include "game_panels.h"
 #include "game_world.h"
 #include "game_system.h"
@@ -87,6 +88,7 @@ typedef struct TESTBED_GAME_STATE {
     GAME_SYSTEM_STATE system;
     GAME_PANELS_STATE panels;
     EDITOR_MEMORY_OVERLAY_STATE memory_overlay;
+    PANEL_PROFILER_STATE profiler_overlay;
 #ifdef YEDITOR
     struct EDITOR* editor;  // game_editor.c
     KEYMAP editor_keymap;

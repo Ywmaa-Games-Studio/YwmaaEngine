@@ -7,6 +7,7 @@
 #include "core/language_tests.h"
 #include "core/plugin_schedule_tests.h"
 #include "core/project_tests.h"
+#include "core/threading_determinism_tests.h"
 #include "core/yname_tests.h"
 #include "core/ystring_tests.h"
 #include "core/ytext_tests.h"
@@ -93,6 +94,7 @@ int main() {
     job_system_register_tests();
     yphysics_register_tests();
     plugin_schedule_register_tests();
+    threading_determinism_register_tests();
     yname_register_tests();
     ystring_register_tests();
     vfs_register_tests();

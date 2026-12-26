@@ -38,12 +38,14 @@ static void rf_stats_unlock(_Atomic u32* lock) {
 
 #include "core/logger.h"
 #include "core/engine.h"
+#include "core/thread_profiler.h"
 #include "core/ymemory.h"
 #include "core/yvar.h"
 #include "core/metrics.h"
 #include "core/frame_data.h"
 #include "core/ystring.h"
 #include "math/ymath.h"
+#include "platform/cpu_topology.h"
 #include "platform/platform.h"
 #include "platform/platform_window.h"
 
@@ -55,6 +57,7 @@ static void rf_stats_unlock(_Atomic u32* lock) {
 #include "systems/material_system.h"
 #include "systems/shader_system.h"
 #include "systems/camera_system.h"
+#include "systems/job_system.h"
 #include "systems/light_system.h"
 #include "systems/render_view_system.h"
 #include "systems/layers_system.h"
@@ -387,7 +390,8 @@ b8 renderer_post_device_init(void) {
 
     state_ptr->device_initialized = true;
 
-    E_RENDER_EXTRACT_MODE extract_mode = render_extract_resolve_mode(
+    const CPU_TOPOLOGY* topo = cpu_topology_get();
+    E_RENDER_EXTRACT_MODE extract_mode = render_extract_resolve_mode_for_topology(
         engine_render_thread_mode_get(),
         platform_xr_requested(),
 #ifdef YPLATFORM_WEB
@@ -395,15 +399,18 @@ b8 renderer_post_device_init(void) {
 #else
         false,
 #endif
-        platform_get_processor_count());
+        topo);
     if (!render_extract_pipeline_init(&state_ptr->extract_pipeline, extract_mode, draw_frame_from_extract, state_ptr)) {
         PRINT_ERROR("Failed to initialize render extract pipeline.");
         return false;
     }
-    PRINT_INFO("Render thread mode: %s (requested=%d, cores=%d, xr=%u).",
+    PRINT_INFO("Render thread mode: %s (requested=%d, cores=%u [%uP+%uE, hetero=%u], xr=%u).",
                state_ptr->extract_pipeline.mode == RENDER_EXTRACT_MODE_OVERLAPPED ? "1-frame overlapped" : "0-lag inline",
                (int)engine_render_thread_mode_get(),
-               platform_get_processor_count(),
+               topo->total_core_count,
+               topo->p_core_count,
+               topo->e_core_count,
+               (u32)topo->is_heterogeneous,
                (u32)platform_xr_requested());
     return true;
 }
@@ -1922,8 +1929,11 @@ void renderer_frame_stats_log(void) {
     } else {
         string_format(gpu_time_str, "gpu_ms=n/a");
     }
+    const CPU_TOPOLOGY* topo = cpu_topology_get();
+    THREAD_PROFILER_SNAPSHOT tp;
+    thread_profiler_snapshot(&tp);
     PRINT_INFO(
-        "[PERF] api=%s render_thread=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u aa=%u ao=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f) textures(count=%u compressed=%u mib=%.1f load_s=%.2f)",
+        "[PERF] api=%s render_thread=%s gpu=\"%s (%s)\" cull=%s auto=%u hiz=%u mdi=%u foveation=%u aa=%u ao=%u cubes=%u scene(meshes=%u geometries=%u tris=%llu max_tris=%u) fps=%.1f frame_ms(avg=%.2f p50=%.2f p95=%.2f p99=%.2f) cpu_render_ms(total=%.3f begin=%.3f views=%.3f end=%.3f) %s passes=%u draws=%u(idx=%u) tris=%llu shaders=%u glob=%u inst=%u unif=%u vp=%u sc=%u trans=%u obj_updates=%u shadow_draws=%u shadow_avg(draws=%.2f gpu_ms=%.3f) textures(count=%u compressed=%u mib=%.1f load_s=%.2f) cpu(total=%u P=%u E=%u hetero=%u) workers(frame=%u io=%u) threads(main=%.1f%% render=%.1f%% frame_avg=%.1f%% io_avg=%.1f%% idle_park=%.1f%%)",
         api_name,
         state_ptr->extract_pipeline.mode == RENDER_EXTRACT_MODE_OVERLAPPED ? "1-frame" : "0-lag",
         gpu_name,
@@ -1950,7 +1960,36 @@ void renderer_frame_stats_log(void) {
         rs->shader_binds, rs->shader_global_applies, rs->shader_instance_applies, rs->uniform_sets,
         rs->viewport_sets, rs->scissor_sets, rs->texture_transitions, rs->object_updates, rs->shadow_draws,
         avg_shadow_draws, avg_gpu_shadow_ms,
-        textures.count, textures.compressed_count, (f64)textures.bytes / MEBIBYTES(1), textures.loading_seconds);
+        textures.count, textures.compressed_count, (f64)textures.bytes / MEBIBYTES(1), textures.loading_seconds,
+        topo->total_core_count, topo->p_core_count, topo->e_core_count, (u32)topo->is_heterogeneous,
+        job_system_worker_count(), job_system_io_worker_count(),
+        tp.main_util_pct, tp.render_util_pct, tp.frame_avg_util_pct, tp.io_avg_util_pct, tp.idle_park_ratio_pct);
+    if (tp.active_track_count > 0U) {
+        char tracks_buf[1024];
+        tracks_buf[0] = '\0';
+        u64 offset = 0ULL;
+        for (u32 i = 0U; i < THREAD_PROFILER_MAX_TRACKS; ++i) {
+            const THREAD_TRACK_SNAPSHOT* tr = &tp.tracks[i];
+            if (!tr->active) {
+                continue;
+            }
+            const char* cls = tr->core_class == CPU_CORE_CLASS_PERFORMANCE ? "P"
+                : (tr->core_class == CPU_CORE_CLASS_EFFICIENCY ? "E" : "A");
+            char item[96];
+            string_format(
+                item,
+                " %s[%s]:%.2fms/%.1f%%/park=%.1f%%/j=%llu",
+                tr->name, cls, tr->busy_ms, tr->util_pct, tr->park_pct, (unsigned long long)tr->jobs_last_frame);
+            u64 item_len = string_length(item);
+            if (offset + item_len + 1ULL >= sizeof(tracks_buf)) {
+                break;
+            }
+            ycopy_memory(tracks_buf + offset, item, item_len);
+            offset += item_len;
+            tracks_buf[offset] = '\0';
+        }
+        PRINT_INFO("[PERF][THREADS]%s", tracks_buf);
+    }
 }
 
 void renderer_viewport_set(Vector4 rect) {

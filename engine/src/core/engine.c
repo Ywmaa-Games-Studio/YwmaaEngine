@@ -4,6 +4,7 @@
 
 #include "version.h"
 
+#include "platform/cpu_topology.h"
 #include "platform/platform.h"
 #include "io/file_read_async.h"
 #include "io/picked.h"
@@ -19,6 +20,7 @@
 #include "core/ystring.h"
 #include "core/yname.h"
 #include "core/metrics.h"
+#include "core/thread_profiler.h"
 #include "core/frame_data.h"
 
 #include "data_structures/darray.h"
@@ -144,8 +146,15 @@ b8 engine_create(APPLICATION* game_instance) {
         return false;
     }
 
-    // Metrics
+    // Metrics & per-thread profiler track
     metrics_init();
+    const CPU_TOPOLOGY* topo = cpu_topology_get();
+    thread_profiler_track_register(
+        THREAD_TRACK_MAIN,
+        THREAD_TRACK_KIND_MAIN,
+        (topo && topo->is_heterogeneous) ? CPU_CORE_CLASS_PERFORMANCE : CPU_CORE_CLASS_UNKNOWN,
+        false,
+        "Main");
 
     // Allocate the game state.
     // TODO:
@@ -319,7 +328,11 @@ static b8 in_system_loop = false;
 // Nothing to do: gives the time back. The system's own loop does that itself, and would only become slower.
 static void frame_skip(u64 ms) {
 #ifndef YPLATFORM_WEB
-    if (!in_system_loop) platform_sleep(ms);
+    if (!in_system_loop) {
+        thread_profiler_park_begin(THREAD_TRACK_MAIN);
+        platform_sleep(ms);
+        thread_profiler_park_end(THREAD_TRACK_MAIN);
+    }
 #endif
 }
 
@@ -340,6 +353,7 @@ static b8 frame_run(void) {
             return true;
         }
         if (need == FRAME_NEED_ALL && engine_state->redraw_frames > 0) engine_state->redraw_frames--;
+        thread_profiler_work_begin(THREAD_TRACK_MAIN);
         // Update clock and get delta time.
         clock_update(&engine_state->clock);
         f64 current_time = engine_state->clock.elapsed;
@@ -410,6 +424,8 @@ static b8 frame_run(void) {
         f64 frame_end_time = platform_get_absolute_time();
         frame_elapsed_time = frame_end_time - frame_start_time;
     #endif
+        thread_profiler_work_end(THREAD_TRACK_MAIN, 1ULL, 0ULL);
+        thread_profiler_frame_end(frame_elapsed_time);
         running_time += frame_elapsed_time;
         f64 remaining_seconds = target_frame_seconds - frame_elapsed_time;
 

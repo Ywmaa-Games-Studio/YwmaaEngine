@@ -641,6 +641,7 @@ static void imgui_window_build(TESTBED_GAME_STATE* state) {
     if (gui_window_begin("Graphics (Dear ImGui)", &window, 0)) {
         gui_checkbox("Dear ImGui demo window", &state->imgui_demo_open);
         gui_checkbox("Memory overlay (F9)", &state->memory_overlay.open);
+        gui_checkbox("Thread profiler (F10)", &state->profiler_overlay.open);
         igSeparatorText("Graphics");
         // Dear ImGui can't join Arabic letters or lay out from right to left.
         language_push("en");
@@ -694,6 +695,7 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         state->sun_elevation_deg = 35.264f;
         state->sun_auto_rotate = false;
         editor_memory_overlay_init(&state->memory_overlay);
+        panel_profiler_init(&state->profiler_overlay);
         // Missing files aren't fatal: the keys are shown instead.
         static const char* const languages[] = {"en", "ar"};
         for (u32 i = 0; i < sizeof(languages) / sizeof(languages[0]); ++i) {
@@ -723,6 +725,9 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
     if (any_ui_running && input_is_key_just_pressed(KEY_F9)) {
         state->memory_overlay.open = !state->memory_overlay.open;
     }
+    if (any_ui_running && input_is_key_just_pressed(KEY_F10)) {
+        state->profiler_overlay.open = !state->profiler_overlay.open;
+    }
 #endif
 #ifdef YUI_YWMAA
     // Built in, but --ui= may have left it out.
@@ -741,7 +746,10 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
     if (windows_shown && imgui_ui_running()) imgui_window_build(state);
 #endif
 #if defined(YUI_YWMAA) || defined(YUI_IMGUI)
-    if (windows_shown && any_ui_running) editor_memory_overlay_build(&state->memory_overlay);
+    if (windows_shown && any_ui_running) {
+        editor_memory_overlay_build(&state->memory_overlay);
+        panel_profiler_overlay_build(&state->profiler_overlay);
+    }
 #endif
     game_panels_build(state);
 #if !defined(YUI_YWMAA) && !defined(YUI_IMGUI)

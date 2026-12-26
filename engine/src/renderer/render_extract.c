@@ -1,7 +1,9 @@
 #include "render_extract.h"
 
 #include "core/logger.h"
+#include "core/thread_profiler.h"
 #include "core/ymemory.h"
+#include "platform/cpu_topology.h"
 
 #if defined(RENDER_EXTRACT_NO_THREADS)
 static const RENDER_EXTRACT_FRAME* tls_active_extract = 0;
@@ -66,6 +68,37 @@ static b8 slot_init(RENDER_EXTRACT_FRAME* slot) {
     }
     yzero_memory(slot->materials.buffer, sizeof(RENDER_MATERIAL_BUFFER));
     return true;
+}
+
+E_RENDER_EXTRACT_MODE render_extract_resolve_mode_for_topology(
+    E_RENDER_THREAD_MODE requested,
+    b8 is_xr,
+    b8 is_web,
+    const CPU_TOPOLOGY* topology) {
+#if defined(RENDER_EXTRACT_NO_THREADS)
+    (void)requested;
+    (void)is_xr;
+    (void)is_web;
+    (void)topology;
+    return RENDER_EXTRACT_MODE_ZERO_LAG;
+#else
+    if (is_xr || is_web) {
+        return RENDER_EXTRACT_MODE_ZERO_LAG;
+    }
+    if (requested == RENDER_THREAD_MODE_OFF) {
+        return RENDER_EXTRACT_MODE_ZERO_LAG;
+    }
+    if (requested == RENDER_THREAD_MODE_ON) {
+        return RENDER_EXTRACT_MODE_OVERLAPPED;
+    }
+    if (!topology || topology->total_core_count <= 1U) {
+        return RENDER_EXTRACT_MODE_ZERO_LAG;
+    }
+    if (topology->is_heterogeneous) {
+        return topology->p_core_count >= 3U ? RENDER_EXTRACT_MODE_OVERLAPPED : RENDER_EXTRACT_MODE_ZERO_LAG;
+    }
+    return RENDER_EXTRACT_MODE_OVERLAPPED;
+#endif
 }
 
 E_RENDER_EXTRACT_MODE render_extract_resolve_mode(
@@ -211,6 +244,13 @@ static u32 render_thread_proc(void* params) {
     RENDER_EXTRACT_PIPELINE* p = (RENDER_EXTRACT_PIPELINE*)params;
     p->render_thread_id = platform_current_thread_id();
     tls_is_render_thread = true;
+
+    const CPU_TOPOLOGY* topo = cpu_topology_get();
+    if (topo && topo->is_heterogeneous && topo->p_core_count >= 2U && !cpu_affinity_mask_is_empty(&topo->p_core_mask)) {
+        cpu_topology_set_current_thread_affinity(&topo->p_core_mask);
+    }
+    cpu_topology_set_current_thread_qos(CPU_CORE_CLASS_PERFORMANCE);
+
     EXTRACT_STORE_RELEASE(&p->thread_running, true);
     ythread_park_wake_all(&p->done_park);
 
@@ -222,7 +262,9 @@ static u32 render_thread_proc(void* params) {
             if (EXTRACT_LOAD_ACQUIRE(&p->stop_requested)) {
                 break;
             }
+            thread_profiler_park_begin(THREAD_TRACK_RENDER);
             ythread_park_wait(&p->work_park, epoch);
+            thread_profiler_park_end(THREAD_TRACK_RENDER);
             continue;
         }
 
@@ -232,7 +274,9 @@ static u32 render_thread_proc(void* params) {
 
         RENDER_EXTRACT_FRAME* frame = &p->slots[s];
         tls_active_extract = frame;
+        thread_profiler_work_begin(THREAD_TRACK_RENDER);
         b8 ok = p->execute_cb ? p->execute_cb(frame, p->execute_ctx) : true;
+        thread_profiler_work_end(THREAD_TRACK_RENDER, 1ULL, 0ULL);
         tls_active_extract = 0;
 
         EXTRACT_STORE_RELEASE(&p->last_frame_ok, ok);
@@ -305,6 +349,15 @@ b8 render_extract_pipeline_init(
     }
 #endif
 
+    const CPU_TOPOLOGY* topo = cpu_topology_get();
+    E_CPU_CORE_CLASS render_core_class = (topo && topo->is_heterogeneous) ? CPU_CORE_CLASS_PERFORMANCE : CPU_CORE_CLASS_UNKNOWN;
+    thread_profiler_track_register(
+        THREAD_TRACK_RENDER,
+        THREAD_TRACK_KIND_RENDER,
+        render_core_class,
+        pipeline->mode == RENDER_EXTRACT_MODE_ZERO_LAG,
+        pipeline->mode == RENDER_EXTRACT_MODE_OVERLAPPED ? "Render" : "Render (0-lag)");
+
     pipeline->initialized = true;
     return true;
 }
@@ -344,6 +397,7 @@ void render_extract_pipeline_shutdown(RENDER_EXTRACT_PIPELINE* pipeline) {
         ythread_join(&pipeline->thread);
     }
 #endif
+    thread_profiler_track_unregister(THREAD_TRACK_RENDER);
 
     render_retire_drain(&pipeline->retire_queue, EXTRACT_LOAD_ACQUIRE(&pipeline->completed_seq), true);
     ythread_park_destroy(&pipeline->work_park);
@@ -757,7 +811,9 @@ b8 render_extract_pipeline_submit(RENDER_EXTRACT_PIPELINE* pipeline, RENDER_EXTR
         u32 s = (u32)((seq - 1u) % RENDER_EXTRACT_SLOT_COUNT);
         EXTRACT_STORE_RELEASE(&pipeline->slot_state[s], RENDER_EXTRACT_SLOT_EXECUTING);
         tls_active_extract = frame;
+        thread_profiler_work_begin(THREAD_TRACK_RENDER);
         b8 ok = pipeline->execute_cb ? pipeline->execute_cb(frame, pipeline->execute_ctx) : true;
+        thread_profiler_work_end(THREAD_TRACK_RENDER, 1ULL, 0ULL);
         tls_active_extract = 0;
         EXTRACT_STORE_RELEASE(&pipeline->last_frame_ok, ok);
         EXTRACT_STORE_RELEASE(&pipeline->slot_state[s], RENDER_EXTRACT_SLOT_FREE);

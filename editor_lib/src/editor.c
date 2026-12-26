@@ -23,7 +23,7 @@
 
 #define SETTINGS_PATH "user://editor.cfg"
 
-static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console"};
+static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler"};
 
 //START Layout
 static void layout_reset(EDITOR* editor) {
@@ -217,6 +217,7 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     editor->is_embedded = config->is_embedded;
     editor_console_create(&editor->console);
     editor_memory_overlay_init(&editor->memory_overlay);
+    panel_profiler_init(&editor->profiler);
     if (!editor->is_embedded) {
         events_listen(editor, true);
         editor_settings_load(SETTINGS_PATH, &editor->settings);
@@ -256,6 +257,7 @@ static void pane_build(u32 pane, void* user_data) {
     EDITOR* editor = user_data;
     if (pane == EDITOR_PANE_PROJECT) editor_project_pane_build(editor);
     else if (pane == EDITOR_PANE_CONSOLE) editor_console_build(&editor->console);
+    else if (pane == EDITOR_PANE_PROFILER) panel_profiler_draw_contents(&editor->profiler);
 }
 
 static void quit(void) {
@@ -303,6 +305,7 @@ static void menus_build(EDITOR* editor) {
         if (ui_menu_item_ex("UI Inspector", &(UI_MENU_ITEM_CONFIG){.shortcut = "F8", .is_checked = is_inspecting})) ui_system_inspector_set(!is_inspecting);
         // A game has its own.
         if (!editor->is_embedded && ui_menu_item_ex("Memory", &(UI_MENU_ITEM_CONFIG){.shortcut = "F9", .is_checked = editor->memory_overlay.open})) editor->memory_overlay.open = !editor->memory_overlay.open;
+        if (!editor->is_embedded && ui_menu_item_ex("Thread Profiler", &(UI_MENU_ITEM_CONFIG){.shortcut = "F10", .is_checked = editor->profiler.open})) editor->profiler.open = !editor->profiler.open;
         ui_submenu_end();
     }
     ui_menu_bar_end();
@@ -329,6 +332,7 @@ static void shortcuts_update(EDITOR* editor) {
     if (editor->is_embedded) return;
     if (input_is_key_just_pressed(KEY_F8)) ui_system_inspector_set(!ui_system_inspector_is_open());
     if (input_is_key_just_pressed(KEY_F9)) editor->memory_overlay.open = !editor->memory_overlay.open;
+    if (input_is_key_just_pressed(KEY_F10)) editor->profiler.open = !editor->profiler.open;
     if (editor->shortcut == KEY_O && !editor->dialog) dialog_open(editor, false);
     if (editor->shortcut == KEY_Q) quit();
     editor->shortcut = (E_KEYS)0;
@@ -359,7 +363,10 @@ void editor_build(EDITOR* editor) {
         start_screen_build(editor);
     }
     ui_panel_end();
-    if (!editor->is_embedded) editor_memory_overlay_build(&editor->memory_overlay);
+    if (!editor->is_embedded) {
+        editor_memory_overlay_build(&editor->memory_overlay);
+        panel_profiler_overlay_build(&editor->profiler);
+    }
 
     // A text is saved when its field is left, everything else right away.
     if (editor->has_project && !ui_wants_keyboard()) project_save_changes(editor);

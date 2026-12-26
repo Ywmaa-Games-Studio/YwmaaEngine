@@ -1113,7 +1113,9 @@ pub fn build(b: *std.Build) !void {
         // Without audio, nothing of miniaudio is left in the engine.
         if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_", "-stb_vorbis_" });
         addSceneTests(b, test_step, target);
-        try addPhysicsTests(b, io, test_step, target);
+        const jolt_test_lib = try addPhysicsTests(b, io, test_step, target);
+        try addDeterminismTests(b, test_step, target, jolt_test_lib);
+        try addTsanTests(b, io, target);
 
         // The UI's tests again, with its library instead of the engine.
         if (ui_ywmaa) {
@@ -1599,6 +1601,8 @@ fn addAnimationProgram(b: *std.Build, name: []const u8, target: std.Build.Resolv
         "test/src/resources/animation_tests.c",
         "engine/src/systems/animation_system.c",
         "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
         "engine/src/core/ythread_park.c",
         "engine/src/data_structures/ring_queue.c",
         "engine/src/data_structures/darray.c",
@@ -1651,6 +1655,8 @@ fn addRenderExtractProgram(b: *std.Build, name: []const u8, target: std.Build.Re
         "engine/src/renderer/render_extract.c",
         "engine/src/renderer/render_objects.c",
         "engine/src/renderer/material_buffer.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
         "engine/src/core/ythread_park.c",
         "engine/src/data_structures/darray.c",
         "engine/src/memory/linear_allocator.c",
@@ -1705,6 +1711,8 @@ fn addScheduleProgram(b: *std.Build, name: []const u8, target: std.Build.Resolve
         "engine/src/scene/yworld.c",
         "engine/src/scene/yworld_jobs.c",
         "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
         "engine/src/core/ythread_park.c",
         "engine/src/data_structures/ring_queue.c",
         "engine/src/core/ymemory.c",
@@ -1764,6 +1772,8 @@ fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTa
         "engine/src/io/filesystem.c",
         "engine/src/io/vfs.c",
         "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
         "engine/src/core/ythread_park.c",
         "engine/src/data_structures/ring_queue.c",
         "engine/src/audio/audio_backend_none.c",
@@ -1810,6 +1820,8 @@ fn addJobProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
         "test/src/test_manager.c",
         "test/src/core/job_system_tests.c",
         "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
         "engine/src/core/ythread_park.c",
         "engine/src/data_structures/ring_queue.c",
         "engine/src/data_structures/darray.c",
@@ -1893,9 +1905,9 @@ fn joltFlags(b: *std.Build, flags: *std.ArrayList([]const u8), checks: bool) !vo
     try flags.append(b.allocator, if (checks) "-DJPH_ENABLE_ASSERTS" else "-DNDEBUG");
 }
 
-fn addJoltSources(b: *std.Build, io: std.Io, module: *std.Build.Module, flags: []const []const u8) !void {
+fn collectJoltSources(b: *std.Build, io: std.Io) ![][]const u8 {
     const dir_path = "physics_jolt/thirdparty/jolt/Jolt";
-    module.addSystemIncludePath(b.path("physics_jolt/thirdparty/jolt"));
+    var list: std.ArrayList([]const u8) = .empty;
     var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(b.allocator);
@@ -1911,6 +1923,14 @@ fn addJoltSources(b: *std.Build, io: std.Io, module: *std.Build.Module, flags: [
             if (std.mem.eql(u8, parent, name)) break true;
         } else false;
         if (is_unused and !std.mem.eql(u8, entry.basename, "SerializableObject.cpp")) continue;
+        try list.append(b.allocator, path);
+    }
+    return list.items;
+}
+
+fn addJoltSources(b: *std.Build, io: std.Io, module: *std.Build.Module, flags: []const []const u8) !void {
+    module.addSystemIncludePath(b.path("physics_jolt/thirdparty/jolt"));
+    for (try collectJoltSources(b, io)) |path| {
         module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
     }
 }
@@ -1924,7 +1944,7 @@ fn addJoltPluginSources(b: *std.Build, module: *std.Build.Module, flags: []const
 }
 
 /// Physics without the engine: `zig build test-physics` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug, and none).
-fn addPhysicsTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !void {
+fn addPhysicsTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !?*std.Build.Step.Compile {
     const physics_step = b.step("test-physics", "Run only the physics tests without the engine, which are part of test");
     test_step.dependOn(physics_step);
     // Jolt with its checks, once for all of them.
@@ -1945,6 +1965,412 @@ fn addPhysicsTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target
     const none = try addPhysicsProgram(b, "physics_test_none", target, null, false, true);
     physics_step.dependOn(&b.addRunArtifact(none).step);
     if (target.result.ofmt == .elf) addSymbolCheck(b, physics_step, none, &.{ "+yphysics_world_create", "-physics_jolt_", "-_ZN3JPH" });
+    return jolt;
+}
+
+/// Multi-subsystem 1T vs N-thread determinism, CPU topology, and combined zero-spin idle tests: `zig build test-determinism`.
+fn addDeterminismTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile) !void {
+    const det_step = b.step("test-determinism", "Run CPU topology, 1-vs-N determinism & combined idle tests (threaded + no-threads, ReleaseSafe + Debug)");
+    test_step.dependOn(det_step);
+    for ([_]bool{ false, true }) |no_threads| {
+        for ([_]bool{ false, true }) |debug_memory| {
+            const name = b.fmt("determinism_test{s}{s}", .{ if (debug_memory) "_debug" else "", if (no_threads) "_nothreads" else "" });
+            det_step.dependOn(&b.addRunArtifact(try addDeterminismProgram(b, name, target, jolt, no_threads, debug_memory)).step);
+        }
+    }
+}
+
+const determinism_c_base = [_][]const u8{
+    "test/determinism/main.c",
+    "test/memory/platform.c",
+    "test/scene/engine_mock.c",
+    "test/src/core/threading_determinism_tests.c",
+    "engine/src/platform/cpu_topology.c",
+    "engine/src/core/thread_profiler.c",
+    "engine/src/core/plugin_schedule.c",
+    "engine/src/core/plugin_loader.c",
+    "engine/src/core/yname.c",
+    "engine/src/core/yreflect.c",
+    "engine/src/core/yundo.c",
+    "engine/src/core/ytext.c",
+    "engine/src/core/uuid.c",
+    "engine/src/core/ymemory.c",
+    "engine/src/core/clock.c",
+    "engine/src/core/ythread_park.c",
+    "engine/src/assets/asset_types.c",
+    "engine/src/io/filesystem.c",
+    "engine/src/io/vfs.c",
+    "engine/src/math/transform.c",
+    "engine/src/renderer/camera.c",
+    "engine/src/renderer/render_extract.c",
+    "engine/src/renderer/render_objects.c",
+    "engine/src/renderer/material_buffer.c",
+    "engine/src/scene/yecs.c",
+    "engine/src/scene/yworld.c",
+    "engine/src/scene/yworld_jobs.c",
+    "engine/src/scene/builtin_components.c",
+    "engine/src/scene/scene_tree.c",
+    "engine/src/scene/scene_sync.c",
+    "engine/src/scene/scene_text.c",
+    "engine/src/scene/scene_source.c",
+    "engine/src/scene/scene_read.c",
+    "engine/src/scene/scene_file.c",
+    "engine/src/scene/scene_inherit.c",
+    "engine/src/scene/scene_undo.c",
+    "engine/src/systems/animation_system.c",
+    "engine/src/systems/job_system.c",
+    "engine/src/data_structures/ring_queue.c",
+    "engine/src/data_structures/darray.c",
+    "engine/src/memory/linear_allocator.c",
+    "engine/src/memory/scratch_arena.c",
+    "engine/src/memory/tlsf.c",
+    "engine/src/memory/yheap.c",
+    "engine/src/physics/yphysics.c",
+};
+
+const determinism_c_threaded = determinism_c_base ++ [_][]const u8{"engine/src/memory/small_blocks.c"};
+
+fn determinismCSources(no_threads: bool) []const []const u8 {
+    return if (no_threads) &determinism_c_base else &determinism_c_threaded;
+}
+
+fn addDeterminismProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool) !*std.Build.Step.Compile {
+    const program = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .target = target, .optimize = if (debug_memory) .Debug else .ReleaseSafe, .link_libc = true, .link_libcpp = if (jolt != null) true else null }),
+    });
+    const module = program.root_module;
+    module.addIncludePath(b.path("engine/src"));
+    module.addIncludePath(b.path("test/src"));
+    var shared: std.ArrayList([]const u8) = .empty;
+    try shared.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" });
+    if (debug_memory) try shared.append(b.allocator, "-D_DEBUG");
+    if (no_threads) try shared.append(b.allocator, "-DYMEMORY_NO_THREADS");
+    if (jolt) |library| {
+        var flags: std.ArrayList([]const u8) = .empty;
+        try joltFlags(b, &flags, true);
+        try flags.appendSlice(b.allocator, shared.items);
+        module.addIncludePath(b.path("physics_jolt/src"));
+        addJoltPluginSources(b, module, flags.items);
+        module.linkLibrary(library);
+    } else {
+        try shared.append(b.allocator, "-DYPHYSICS_NONE");
+    }
+    try shared.appendSlice(b.allocator, &.{ "-Wpedantic", "-Wno-gnu", "-Wno-missing-braces" });
+    for (determinismCSources(no_threads)) |path| {
+        module.addCSourceFile(.{ .file = b.path(path), .flags = shared.items });
+    }
+    return program;
+}
+
+fn addTsanRunBinary(
+    b: *std.Build,
+    tsan_step: *std.Build.Step,
+    name: []const u8,
+    use_cpp: bool,
+    c_sources: []const []const u8,
+    extra_c_flags: []const []const u8,
+    cpp_sources: []const []const u8,
+    jolt_archive: ?std.Build.LazyPath,
+) void {
+    const compile = b.addSystemCommand(&.{ b.graph.zig_exe, if (use_cpp) "c++" else "cc" });
+    compile.addArgs(&.{ "-fsanitize=thread", "-O1", "-g", "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-Iengine/src", "-Itest/src" });
+    if (use_cpp) {
+        compile.addArgs(&.{ "-Iphysics_jolt/src", "-Iphysics_jolt/thirdparty/jolt" });
+    }
+    compile.addArgs(extra_c_flags);
+    for (c_sources) |src| {
+        compile.addFileInput(b.path(src));
+        compile.addArg(src);
+    }
+    if (cpp_sources.len > 0) {
+        for (cpp_sources, 0..) |src, idx| {
+            const cpp_obj_cmd = b.addSystemCommand(&.{
+                b.graph.zig_exe, "c++", "-c", "-fsanitize=thread", "-O1", "-g",
+                "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fvisibility=hidden", "-fno-c++-static-destructors",
+                "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-DJPH_ENABLE_ASSERTS", "-Wall", "-Werror",
+                "-Iengine/src", "-Iphysics_jolt/src", "-Iphysics_jolt/thirdparty/jolt",
+            });
+            cpp_obj_cmd.addFileInput(b.path(src));
+            cpp_obj_cmd.addArg(src);
+            cpp_obj_cmd.addArg("-o");
+            const cpp_obj = cpp_obj_cmd.addOutputFileArg(b.fmt("{s}_cpp_{d}.o", .{ name, idx }));
+            compile.addFileArg(cpp_obj);
+        }
+    }
+    if (jolt_archive) |arch| {
+        compile.addFileArg(arch);
+    }
+    compile.addArg("-o");
+    const bin = compile.addOutputFileArg(name);
+    compile.expectExitCode(0);
+
+    const run = std.Build.Step.Run.create(b, b.fmt("run {s}", .{name}));
+    run.addFileArg(bin);
+    run.setEnvironmentVariable("TSAN_OPTIONS", "halt_on_error=1:second_deadlock_stack=1:exitcode=66");
+    run.expectExitCode(0);
+    tsan_step.dependOn(&run.step);
+}
+
+/// ThreadSanitizer CI suite: `zig build test-tsan` across all multithreaded standalone suites + TSan-instrumented Jolt.
+fn addTsanTests(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget) !void {
+    const tsan_step = b.step("test-tsan", "Run ThreadSanitizer (-fsanitize=thread) across all multithreaded standalone suites");
+    const os_tag = target.result.os.tag;
+    if (!target.query.isNative() or (os_tag != .linux and os_tag != .macos)) {
+        return;
+    }
+
+    const job_tsan_srcs = [_][]const u8{
+        "test/jobs/main.c",
+        "test/jobs/platform.c",
+        "test/src/test_manager.c",
+        "test/src/core/job_system_tests.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/core/clock.c",
+        "engine/src/core/ystring.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/small_blocks.c",
+    };
+    addTsanRunBinary(b, tsan_step, "job_test_tsan", false, &job_tsan_srcs, &.{}, &.{}, null);
+
+    const anim_tsan_srcs = [_][]const u8{
+        "test/animation/main.c",
+        "test/jobs/platform.c",
+        "test/src/test_manager.c",
+        "test/src/resources/animation_tests.c",
+        "engine/src/systems/animation_system.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/memory/scratch_arena.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/core/clock.c",
+        "engine/src/core/ystring.c",
+        "engine/src/memory/small_blocks.c",
+    };
+    addTsanRunBinary(b, tsan_step, "animation_test_tsan", false, &anim_tsan_srcs, &.{"-DYANIM_STANDALONE"}, &.{}, null);
+
+    const extract_tsan_srcs = [_][]const u8{
+        "test/render_extract/main.c",
+        "test/jobs/platform.c",
+        "test/src/test_manager.c",
+        "test/src/renderer/render_extract_tests.c",
+        "engine/src/renderer/render_extract.c",
+        "engine/src/renderer/render_objects.c",
+        "engine/src/renderer/material_buffer.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/core/clock.c",
+        "engine/src/core/ystring.c",
+        "engine/src/memory/small_blocks.c",
+    };
+    addTsanRunBinary(b, tsan_step, "render_extract_test_tsan", false, &extract_tsan_srcs, &.{}, &.{}, null);
+
+    const schedule_tsan_srcs = [_][]const u8{
+        "test/schedule/main.c",
+        "test/memory/platform.c",
+        "test/scene/engine_mock.c",
+        "test/src/core/plugin_schedule_tests.c",
+        "engine/src/core/plugin_schedule.c",
+        "engine/src/core/yname.c",
+        "engine/src/core/yreflect.c",
+        "engine/src/scene/yecs.c",
+        "engine/src/scene/yworld.c",
+        "engine/src/scene/yworld_jobs.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/small_blocks.c",
+    };
+    addTsanRunBinary(b, tsan_step, "schedule_test_tsan", false, &schedule_tsan_srcs, &.{}, &.{}, null);
+
+    const audio_tsan_srcs = [_][]const u8{
+        "test/jobs/platform.c",
+        "test/audio/main.c",
+        "test/src/test_manager.c",
+        "test/src/audio/yaudio_tests.c",
+        "engine/src/audio/yaudio.c",
+        "engine/src/audio/yaudio_ring.c",
+        "engine/src/audio/yaudio_clip.c",
+        "engine/src/audio/yaudio_stream.c",
+        "engine/src/audio/yaudio_decoder.c",
+        "engine/src/audio/yaudio_memory.c",
+        "engine/src/io/filesystem.c",
+        "engine/src/io/vfs.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/audio/audio_backend_none.c",
+        "engine/src/audio/audio_backend_miniaudio.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/core/ystring.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/core/clock.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/small_blocks.c",
+    };
+    addTsanRunBinary(b, tsan_step, "audio_test_tsan", false, &audio_tsan_srcs, &.{}, &.{}, null);
+
+    // scene_test_tsan compiles reload_library.c twice statically so dlopen never mixes runtimes.
+    const reload_v1 = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-c", "-fsanitize=thread", "-O1", "-g", "-DYIMPORT", "-DRELOAD_VERSION=1", "-DRELOAD_FUNCTION=turret_desc_1", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-Iengine/src" });
+    reload_v1.addFileInput(b.path("test/scene/reload_library.c"));
+    reload_v1.addArg("test/scene/reload_library.c");
+    reload_v1.addArg("-o");
+    const reload_v1_obj = reload_v1.addOutputFileArg("reload_v1_tsan.o");
+
+    const reload_v2 = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-c", "-fsanitize=thread", "-O1", "-g", "-DYIMPORT", "-DRELOAD_VERSION=2", "-DRELOAD_FUNCTION=turret_desc_2", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-Iengine/src" });
+    reload_v2.addFileInput(b.path("test/scene/reload_library.c"));
+    reload_v2.addArg("test/scene/reload_library.c");
+    reload_v2.addArg("-o");
+    const reload_v2_obj = reload_v2.addOutputFileArg("reload_v2_tsan.o");
+
+    const scene_compile = b.addSystemCommand(&.{ b.graph.zig_exe, "cc", "-fsanitize=thread", "-O1", "-g", "-DYEXPORT", "-DYMEMORY_DEBUG=0", "-DRELOAD_STATIC", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces", "-Iengine/src", "-Itest/src" });
+    const scene_tsan_srcs = [_][]const u8{
+        "engine/src/scene/yecs.c",
+        "engine/src/scene/yworld.c",
+        "engine/src/scene/yworld_jobs.c",
+        "engine/src/scene/builtin_components.c",
+        "engine/src/scene/scene_tree.c",
+        "engine/src/scene/scene_sync.c",
+        "engine/src/scene/scene_text.c",
+        "engine/src/scene/scene_source.c",
+        "engine/src/scene/scene_read.c",
+        "engine/src/scene/scene_file.c",
+        "engine/src/scene/scene_inherit.c",
+        "engine/src/scene/scene_undo.c",
+        "engine/src/core/yundo.c",
+        "engine/src/assets/asset_types.c",
+        "engine/src/core/ytext.c",
+        "engine/src/io/filesystem.c",
+        "engine/src/io/vfs.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/core/yreflect.c",
+        "engine/src/math/transform.c",
+        "engine/src/renderer/camera.c",
+        "engine/src/core/uuid.c",
+        "engine/src/core/yname.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/small_blocks.c",
+        "test/memory/platform.c",
+        "test/scene/main.c",
+        "test/scene/engine_mock.c",
+        "test/src/core/yreflect_tests.c",
+        "test/src/scene/yworld_tests.c",
+        "test/src/scene/yworld_jobs_tests.c",
+        "test/src/scene/property_tests.c",
+        "test/src/scene/scene_tree_tests.c",
+        "test/src/scene/scene_file_tests.c",
+        "test/src/scene/scene_inherit_tests.c",
+        "test/src/scene/scene_undo_tests.c",
+        "test/src/core/yundo_tests.c",
+        "test/scene/scene_sync_tests.c",
+        "test/scene/reload_tests.c",
+    };
+    for (scene_tsan_srcs) |src| {
+        scene_compile.addFileInput(b.path(src));
+        scene_compile.addArg(src);
+    }
+    scene_compile.addFileArg(reload_v1_obj);
+    scene_compile.addFileArg(reload_v2_obj);
+    scene_compile.addArg("-o");
+    const scene_bin = scene_compile.addOutputFileArg("scene_test_tsan");
+    scene_compile.expectExitCode(0);
+    const scene_run = std.Build.Step.Run.create(b, "run scene_test_tsan");
+    scene_run.addFileArg(scene_bin);
+    scene_run.setEnvironmentVariable("TSAN_OPTIONS", "halt_on_error=1:second_deadlock_stack=1:exitcode=66");
+    scene_run.expectExitCode(0);
+    tsan_step.dependOn(&scene_run.step);
+
+    // Build a shared TSan-instrumented Jolt static archive in parallel for physics & determinism suites.
+    const jolt_sources = try collectJoltSources(b, io);
+    const jolt_ar = b.addSystemCommand(&.{ b.graph.zig_exe, "ar", "rcs" });
+    const jolt_tsan_archive = jolt_ar.addOutputFileArg("libjolt_tsan.a");
+    for (jolt_sources, 0..) |src, idx| {
+        const obj_cmd = b.addSystemCommand(&.{
+            b.graph.zig_exe, "c++", "-c", "-fsanitize=thread", "-O1", "-g",
+            "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fvisibility=hidden", "-fno-c++-static-destructors",
+            "-DJPH_ENABLE_ASSERTS", "-Iphysics_jolt/thirdparty/jolt",
+        });
+        obj_cmd.addFileInput(b.path(src));
+        obj_cmd.addArg(src);
+        obj_cmd.addArg("-o");
+        const obj = obj_cmd.addOutputFileArg(b.fmt("jolt_tsan_{d}.o", .{idx}));
+        jolt_ar.addFileArg(obj);
+    }
+
+    const jolt_plugin_cpp = [_][]const u8{
+        "physics_jolt/src/jolt_runtime.cpp",
+        "physics_jolt/src/physics_jolt_plugin_main.cpp",
+    };
+
+    const physics_tsan_srcs = [_][]const u8{
+        "test/physics/main.c",
+        "test/jobs/platform.c",
+        "test/src/physics/yphysics_tests.c",
+        "engine/src/physics/yphysics.c",
+        "engine/src/core/plugin_loader.c",
+        "engine/src/core/ystring.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/core/thread_profiler.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/memory/small_blocks.c",
+    };
+    addTsanRunBinary(b, tsan_step, "physics_test_tsan", true, &physics_tsan_srcs, &.{}, &jolt_plugin_cpp, jolt_tsan_archive);
+    addTsanRunBinary(b, tsan_step, "determinism_test_tsan", true, determinismCSources(false), &.{}, &jolt_plugin_cpp, jolt_tsan_archive);
 }
 
 fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool) !*std.Build.Step.Compile {
@@ -1976,6 +2402,8 @@ fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.Resolved
         "engine/src/physics/yphysics.c",
         "engine/src/core/plugin_loader.c",
         "engine/src/core/ystring.c",
+        "engine/src/platform/cpu_topology.c",
+        "engine/src/core/thread_profiler.c",
         "engine/src/core/ythread_park.c",
         "engine/src/core/ymemory.c",
         "engine/src/data_structures/darray.c",
@@ -2068,6 +2496,8 @@ fn addSceneProgram(b: *std.Build, name: []const u8, main: []const u8, target: st
         "io/filesystem.c",
         "io/vfs.c",
         "systems/job_system.c",
+        "platform/cpu_topology.c",
+        "core/thread_profiler.c",
         "core/ythread_park.c",
         "data_structures/ring_queue.c",
         "core/yreflect.c",

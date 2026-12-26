@@ -17,6 +17,8 @@ typedef enum E_ASSET_TYPE {
     ASSET_TYPE_MESH,
     ASSET_TYPE_SKELETON,
     ASSET_TYPE_ANIMATION,
+    // Files again. At the end, so the numbers in older lists stay right.
+    ASSET_TYPE_AUDIO,
     ASSET_TYPE_COUNT
 } E_ASSET_TYPE;
 

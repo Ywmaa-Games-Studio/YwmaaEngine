@@ -520,8 +520,8 @@ static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICA
         return false;
     }
 
-    // Audio. The output is opened by the first one who wants to play something.
-    if (!systems_manager_register(state, Y_SYSTEM_TYPE_AUDIO, audio_system_init, audio_system_shutdown, audio_system_update, 0)) {
+    // Audio. The output is opened by the first one who wants to play something. The main loop updates it, also without frames.
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_AUDIO, audio_system_init, audio_system_shutdown, 0, 0)) {
         PRINT_ERROR("Failed to register audio system.");
         return false;
     }

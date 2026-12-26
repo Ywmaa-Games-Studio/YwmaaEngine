@@ -15,6 +15,10 @@ static const ASSET_FILE_TYPE file_types[] = {
     {".ttf", ASSET_TYPE_FONT, "font"},
     {".ttc", ASSET_TYPE_FONT, "font"},
     {".wgsl", ASSET_TYPE_SHADER, "wgsl"},
+    {".wav", ASSET_TYPE_AUDIO, "audio"},
+    {".flac", ASSET_TYPE_AUDIO, "audio"},
+    {".mp3", ASSET_TYPE_AUDIO, "audio"},
+    {".ogg", ASSET_TYPE_AUDIO, "audio"},
     {".y_material", ASSET_TYPE_MATERIAL, 0},
     {".y_sky", ASSET_TYPE_SKY, 0},
     {".y_scene", ASSET_TYPE_SCENE, 0},
@@ -34,7 +38,7 @@ static const struct {
 };
 
 const char* asset_type_name(E_ASSET_TYPE type) {
-    static const char* const names[ASSET_TYPE_COUNT] = {"none", "texture", "model", "font", "shader", "material", "scene", "prefab", "sky", "mesh", "skeleton", "animation"};
+    static const char* const names[ASSET_TYPE_COUNT] = {"none", "texture", "model", "font", "shader", "material", "scene", "prefab", "sky", "mesh", "skeleton", "animation", "audio"};
     return (u32)type < ASSET_TYPE_COUNT ? names[type] : names[0];
 }
 

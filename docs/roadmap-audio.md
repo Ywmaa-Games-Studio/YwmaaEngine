@@ -61,8 +61,8 @@ Named buses (`Master`, `Music`, `SFX`, `Voice`, `UI`) are designated sub-mix nod
 ### Streaming & Memory Footprints
 
 - Short SFX decode fully into RAM.
-- Long music/ambience streams from `vfs` on `job_system` workers feeding lock-free PCM ring buffers (never reading disk on the audio thread).
-- Cooked audio byte counts feed directly into `ASSET_MEMORY_FOOTPRINT` / `LEVEL_MEMORY_MANIFEST` ([roadmap-assets.md](roadmap-assets.md)).
+- Long music/ambience streams from `vfs` on `job_system` workers feeding lock-free PCM ring buffers (never reading disk on the audio thread). OGG files stay in memory in their compressed form, because their decoder can only seek there.
+- `yaudio_clip_info` gives the exact bytes of a loaded clip. Once assets are cooked, they feed into `ASSET_MEMORY_FOOTPRINT` / `LEVEL_MEMORY_MANIFEST` ([roadmap-assets.md](roadmap-assets.md)).
 
 ### Microphone Capture & Voice-Chat Hook
 
@@ -71,14 +71,7 @@ Named buses (`Master`, `Music`, `SFX`, `Voice`, `UI`) are designated sub-mix nod
 
 ## Steps
 
-Each step fits roughly one session. Step 1 (the core, offline mixing, devices through `miniaudio`, and `-Daudio=none`) is done, see [audio-history.md](audio-history.md).
-
-### 2. Clip Loading, Decoding, Streaming Ring Buffers & `ASSET_DOC` Integration
-- **Scope:** Decode WAV/FLAC/OGG/MP3 off-thread (`job_system`), distinguish RAM-resident SFX clips from streaming music/ambience via lock-free PCM ring buffers reading through `vfs`, support looping/pitch/seek/sample-rate conversion, and report exact RAM sizes to `ASSET_MEMORY_FOOTPRINT`.
-- **Files:** `engine/src/audio/{yaudio_clip,yaudio_stream}.{h,c}`, `engine/src/assets/`, tests in `test/src/audio/`.
-- **Also:** Turn miniaudio's decoders on (`MA_NO_DECODING` in `vendor/miniaudio_config.h`), and close the output while an Android app is in the background.
-- **Watch out:** Handle EOF, loop wrap-around, and seek flushes cleanly across the producer (`job_system`) and consumer (audio thread) without clicking or locking.
-- **Done when:** Multiple SFX play simultaneously alongside a looping streamed music track with zero audio-thread allocations, smooth seeking, and zero leaks under `YMEMORY_DEBUG=1`.
+Each step fits roughly one session. Steps 1 (the core, offline mixing, devices through `miniaudio`, and `-Daudio=none`) and 2 (clips from files, in memory and streamed) are done, see [audio-history.md](audio-history.md).
 
 ### 3. Lock-Free DSP Node Graph Engine (`YAUDIO_GRAPH`) & Named Mixer Buses
 - **Scope:** Implement the fixed-block (64/128-frame) DSP graph runtime: node registration/vtable, Kahn topological compiler with cycle detection, flat execution buffer pool, atomic zero-click graph swap with deferred main-thread retirement, named buses (`Master`, `Music`, `SFX`, `Voice`, `UI`) with mute/solo/gain, live peak/RMS meters, and a custom DSP callback node.

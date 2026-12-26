@@ -13,7 +13,10 @@ YAPI YAUDIO_CONTEXT* yaudio_create(const YAUDIO_CONFIG* config);
 /** @brief Stops the device first. 0 is allowed. */
 YAPI void yaudio_destroy(YAUDIO_CONTEXT* context);
 
-/** @brief Gives voices that ended back. Call it once per frame. */
+/**
+ * @brief Gives voices that ended back, starts the ones whose clip is loaded now, and has streamed files decoded further. Call it
+ * once per frame. If it isn't called for more than a second, streamed voices have to wait.
+ */
 YAPI void yaudio_update(YAUDIO_CONTEXT* context);
 
 /** @brief Opens the system's default output and plays into it. False without one, or if built with -Daudio=none. */
@@ -37,6 +40,14 @@ YAPI b8 yaudio_voice_stop(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice);
 YAPI b8 yaudio_voice_gain_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 gain);
 YAPI b8 yaudio_voice_pan_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 pan);
 YAPI b8 yaudio_voice_frequency_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 frequency);
+/** @brief Only for clips, from YAUDIO_PITCH_MIN to YAUDIO_PITCH_MAX. */
+YAPI b8 yaudio_voice_pitch_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, f32 pitch);
+/** @brief Only for clips. A streamed one that is in its last second may already be past the point where this helps. */
+YAPI b8 yaudio_voice_looping_set(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, b8 is_looping);
+/** @brief Only for clips. Goes to another place, in frames of the clip, without a click. */
+YAPI b8 yaudio_voice_seek(YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice, u64 frame);
+/** @brief Where a clip is, in its frames. 0 before it has started, and for sines. */
+YAPI u64 yaudio_voice_position(const YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice);
 /** @brief False once yaudio_update has seen its end. */
 YAPI b8 yaudio_voice_is_active(const YAUDIO_CONTEXT* context, YAUDIO_VOICE_HANDLE voice);
 

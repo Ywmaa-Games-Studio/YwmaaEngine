@@ -215,6 +215,7 @@ pub fn build(b: *std.Build) !void {
     if (is_debug) {
         try testbed_flags.append("-D_DEBUG");
     }
+    if (audio == .miniaudio) try testbed_flags.append("-DYAUDIO_MINIAUDIO");
     // Tells the program which UIs it may call directly.
     if (ui_ywmaa) {
         try engine_flags.append("-DYUI_YWMAA");
@@ -340,7 +341,7 @@ pub fn build(b: *std.Build) !void {
                 if (std.mem.eql(u8, ext, e)) break true;
             } else false;
             // Built with flags of its own, below.
-            if (std.mem.eql(u8, entry.basename, "miniaudio.c")) continue;
+            if (std.mem.eql(u8, entry.basename, "miniaudio.c") or std.mem.eql(u8, entry.basename, "stb_vorbis.c")) continue;
             if (include_file) {
                 std.debug.print("Engine: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
                 libengine.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "engine/src", entry.path })), .flags = engine_flags.items });
@@ -1086,7 +1087,7 @@ pub fn build(b: *std.Build) !void {
         addScheduleTests(b, test_step, target);
         addAudioTests(b, test_step, target, audio == .miniaudio);
         // Without audio, nothing of miniaudio is left in the engine.
-        if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_" });
+        if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_", "-stb_vorbis_" });
         addSceneTests(b, test_step, target);
 
         // The UI's tests again, with its library instead of the engine.
@@ -1656,16 +1657,16 @@ fn addMiniaudio(b: *std.Build, module: *std.Build.Module) void {
 fn addAudioTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, has_device: bool) void {
     const audio_step = b.step("test-audio", "Run only the audio tests, without a device (ReleaseSafe + Debug)");
     test_step.dependOn(audio_step);
-    audio_step.dependOn(&b.addRunArtifact(addAudioProgram(b, "audio_test", target, .ReleaseSafe, false, false)).step);
-    audio_step.dependOn(&b.addRunArtifact(addAudioProgram(b, "audio_test_debug", target, .Debug, true, false)).step);
+    audio_step.dependOn(&b.addRunArtifact(addAudioProgram(b, "audio_test", target, .ReleaseSafe, false, has_device, false)).step);
+    audio_step.dependOn(&b.addRunArtifact(addAudioProgram(b, "audio_test_debug", target, .Debug, true, has_device, false)).step);
     if (has_device) {
-        const tone = b.addRunArtifact(addAudioProgram(b, "audio_tone", target, .Debug, true, true));
+        const tone = b.addRunArtifact(addAudioProgram(b, "audio_tone", target, .Debug, true, true, true));
         tone.has_side_effects = true;
         b.step("audio-tone", "Play three tones through the default output: left, middle, right").dependOn(&tone.step);
     }
 }
 
-fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, debug_memory: bool, is_tone: bool) *std.Build.Step.Compile {
+fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, debug_memory: bool, has_miniaudio: bool, is_tone: bool) *std.Build.Step.Compile {
     const program = b.addExecutable(.{
         .name = name,
         .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
@@ -1675,12 +1676,21 @@ fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTa
     var flags_list: std.ArrayList([]const u8) = .empty;
     flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
     flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
-    if (is_tone) flags_list.append(b.allocator, "-DYAUDIO_MINIAUDIO") catch @panic("OOM");
+    if (has_miniaudio) flags_list.append(b.allocator, "-DYAUDIO_MINIAUDIO") catch @panic("OOM");
     const flags = flags_list.items;
     for ([_][]const u8{
         "test/jobs/platform.c",
         "engine/src/audio/yaudio.c",
         "engine/src/audio/yaudio_ring.c",
+        "engine/src/audio/yaudio_clip.c",
+        "engine/src/audio/yaudio_stream.c",
+        "engine/src/audio/yaudio_decoder.c",
+        "engine/src/audio/yaudio_memory.c",
+        "engine/src/io/filesystem.c",
+        "engine/src/io/vfs.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
         "engine/src/audio/audio_backend_none.c",
         "engine/src/audio/audio_backend_miniaudio.c",
         "engine/src/core/ymemory.c",
@@ -1698,12 +1708,12 @@ fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTa
     }
     if (is_tone) {
         program.root_module.addCSourceFile(.{ .file = b.path("test/audio/tone.c"), .flags = flags });
-        addMiniaudio(b, program.root_module);
     } else {
         for ([_][]const u8{ "test/audio/main.c", "test/src/test_manager.c", "test/src/audio/yaudio_tests.c" }) |path| {
             program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
         }
     }
+    if (has_miniaudio) addMiniaudio(b, program.root_module);
     return program;
 }
 

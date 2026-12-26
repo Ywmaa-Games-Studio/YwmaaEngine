@@ -1,3 +1,4 @@
+#include "audio/audio_system.h"
 #include "engine.h"
 #include "application_types.h"
 
@@ -321,6 +322,8 @@ static b8 frame_run(void) {
     platform_shell_update();
     // With other windows open, those go on, and only the main one isn't drawn.
     const b8 is_suspended = engine_state->is_minimized && platform_windows_open_count() <= 1;
+    // Music goes on while nothing is drawn.
+    audio_system_update(is_suspended);
     if (is_suspended) frame_skip(8);
     if (!is_suspended) {
         const E_FRAME_NEED need = frame_need_get();

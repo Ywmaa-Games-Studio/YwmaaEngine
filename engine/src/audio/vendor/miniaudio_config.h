@@ -1,8 +1,8 @@
 #pragma once
 // miniaudio 0.11.26 (https://github.com/mackron/miniaudio, public domain or MIT-0), unchanged. Include this instead of
-// miniaudio.h, so every file sees the same options. Only devices are used: mixing and effects are the engine's own.
+// miniaudio.h, so every file sees the same options. Only devices and decoders are used: mixing and effects are the engine's
+// own. OGG Vorbis is decoded by stb_vorbis 1.25 (https://github.com/nothings/stb, public domain or MIT), also unchanged.
 
-#define MA_NO_DECODING  // clips will need it
 #define MA_NO_ENCODING
 #define MA_NO_GENERATION
 #define MA_NO_RESOURCE_MANAGER

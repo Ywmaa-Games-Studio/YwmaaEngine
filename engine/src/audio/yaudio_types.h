@@ -11,6 +11,13 @@ typedef struct YAUDIO_VOICE_HANDLE {
 
 #define YAUDIO_INVALID_VOICE ((YAUDIO_VOICE_HANDLE){0, 0})
 
+typedef struct YAUDIO_CLIP_HANDLE {
+    u32 index;
+    u32 generation;
+} YAUDIO_CLIP_HANDLE;
+
+#define YAUDIO_INVALID_CLIP ((YAUDIO_CLIP_HANDLE){0, 0})
+
 /** @brief All zero is fine: every 0 is replaced by its default. */
 typedef struct YAUDIO_CONFIG {
     /** @brief Frames per second. 0: 48000. A device with another rate gets it converted. */
@@ -23,30 +30,47 @@ typedef struct YAUDIO_CONFIG {
     u32 command_capacity;
     /** @brief Events that fit between two calls of yaudio_update, rounded up to a power of two. 0: 256. */
     u32 event_capacity;
+    /** @brief How many clips can be loaded at once. 0: 256. */
+    u32 max_clips;
+    /** @brief How many voices can play streamed clips at once. Each takes 256 KiB from its first use on. 0: 8. */
+    u32 max_streams;
 } YAUDIO_CONFIG;
 
 #define YAUDIO_DEFAULT_SAMPLE_RATE 48000U
 #define YAUDIO_DEFAULT_MAX_VOICES 64U
 #define YAUDIO_DEFAULT_COMMAND_CAPACITY 1024U
 #define YAUDIO_DEFAULT_EVENT_CAPACITY 256U
+#define YAUDIO_DEFAULT_MAX_CLIPS 256U
+#define YAUDIO_DEFAULT_MAX_STREAMS 8U
 
 /** @brief Commands take effect at the beginning of a block of this many frames. */
 #define YAUDIO_BLOCK_FRAMES 128U
 /** @brief Changes of volume are spread over this many frames (about 5 ms), so they don't click. */
 #define YAUDIO_RAMP_FRAMES 256U
+#define YAUDIO_PITCH_MIN 0.0625f
+#define YAUDIO_PITCH_MAX 8.0f
 
 typedef enum E_YAUDIO_SOURCE {
     YAUDIO_SOURCE_SINE = 0,
+    YAUDIO_SOURCE_CLIP,
     YAUDIO_SOURCE_MAX
 } E_YAUDIO_SOURCE;
 
 typedef struct YAUDIO_VOICE_DESC {
     E_YAUDIO_SOURCE source;
-    /** @brief Hz. Has to be over 0 and at most half of the sample rate. */
+    /** @brief For YAUDIO_SOURCE_CLIP, see yaudio_clip.h. */
+    YAUDIO_CLIP_HANDLE clip;
+    /** @brief Clips: how fast and high. 2 is an octave higher, in half the time. 0 is the same as 1. */
+    f32 pitch;
+    /** @brief Clips: where to begin, in frames of the clip. */
+    u64 start_frame;
+    /** @brief Clips: from the beginning again after the end. */
+    b8 is_looping;
+    /** @brief Sines: Hz. Has to be over 0 and at most half of the sample rate. */
     f32 frequency;
     /** @brief 1 is full volume. 0 is silent. */
     f32 gain;
-    /** @brief -1 is left, 0 the middle, 1 right. Ignored with one channel. */
+    /** @brief -1 is left, 0 the middle, 1 right. Stereo clips get quieter on the other side. Ignored with one channel. */
     f32 pan;
     /** @brief The voice ends by itself after this many frames, faded out. 0: it plays until it is stopped. */
     u64 duration_frames;
@@ -58,4 +82,6 @@ typedef struct YAUDIO_STATS {
     u32 voices_used;
     /** @brief Commands that found the ring full, so far. */
     u32 commands_dropped;
+    /** @brief How often a streamed voice had to wait for its file, so far. */
+    u32 stream_gaps;
 } YAUDIO_STATS;

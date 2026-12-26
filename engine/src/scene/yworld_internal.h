@@ -61,3 +61,34 @@ void yworld_parallel_chunk_end(YWORLD* world, u32 worker_slot, u32 chunk_index);
 void yworld_parallel_tag_stage_entity(YWORLD* world, u32 worker_slot, u32 entity_index, COMPONENT_ID tag, b8 is_set);
 void yworld_parallel_tag_stage_range(YWORLD* world, u32 worker_slot, u32 archetype_index, u32 chunk_in_archetype, u32 row_offset, u32 count, COMPONENT_ID tag, b8 is_set);
 b8 yworld_parallel_end(YWORLD* world, void* dispatch_token, u32 chunk_count);
+
+// ---- Parallel schedule staging & Debug access-check hooks (used by core/plugin_schedule.c) ----
+
+typedef void (*PFN_YWORLD_ACCESS_VIOLATION)(const YWORLD* world, COMPONENT_ID component, b8 is_write, void* user_data);
+
+typedef struct YWORLD_ACCESS_GUARD {
+    const COMPONENT_SET* reads;
+    const COMPONENT_SET* writes;
+    PFN_YWORLD_ACCESS_VIOLATION on_violation;
+    void* violation_user_data;
+} YWORLD_ACCESS_GUARD;
+
+typedef struct YWORLD_SCHEDULE_SYSTEM_TOKEN {
+    void* prev_tls_world;
+    void* prev_tls_dispatch_token;
+    u32 prev_tls_slot;
+    u32 prev_tls_chunk_index;
+    b8 prev_tls_active;
+    b8 prev_tls_is_schedule;
+    YWORLD_ACCESS_GUARD prev_guard;
+    const YWORLD* prev_guard_world;
+    b8 prev_guard_active;
+} YWORLD_SCHEDULE_SYSTEM_TOKEN;
+
+u32 yworld_schedule_depth(const YWORLD* world);
+u32 yworld_current_parallel_slot(const YWORLD* world);
+b8 yworld_schedule_begin(YWORLD* world, u32 system_count);
+void yworld_schedule_system_enter(YWORLD* world, u32 system_slot, b8 staging_active, const YWORLD_ACCESS_GUARD* debug_guard, YWORLD_SCHEDULE_SYSTEM_TOKEN* out_token);
+void yworld_schedule_system_leave(YWORLD* world, const YWORLD_SCHEDULE_SYSTEM_TOKEN* token);
+b8 yworld_schedule_end(YWORLD* world, u32 system_count);
+void yworld_debug_check_component_access(const YWORLD* world, COMPONENT_ID component, b8 is_write);

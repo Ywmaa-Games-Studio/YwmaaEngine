@@ -1012,6 +1012,7 @@ pub fn build(b: *std.Build) !void {
         test_step.dependOn(&(try addAssetCheck(b, io, asset_tool)).step);
         try addMemoryTests(b, test_step, target);
         addJobTests(b, test_step, target);
+        addScheduleTests(b, test_step, target);
         addSceneTests(b, test_step, target);
 
         // The UI's tests again, with its library instead of the engine.
@@ -1466,6 +1467,56 @@ fn addJobTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.Reso
     jobs_step.dependOn(&b.addRunArtifact(addJobProgram(b, "job_test_debug", target, .Debug, false, true)).step);
     jobs_step.dependOn(&b.addRunArtifact(addJobProgram(b, "job_test_nothreads", target, .ReleaseSafe, true, false)).step);
     jobs_step.dependOn(&b.addRunArtifact(addJobProgram(b, "job_test_debug_nothreads", target, .Debug, true, true)).step);
+}
+
+/// Parallel schedule DAG standalone tests: `zig build test-schedule` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug).
+fn addScheduleTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) void {
+    const schedule_step = b.step("test-schedule", "Run only the parallel schedule DAG tests (threaded + no-threads, ReleaseSafe + Debug)");
+    test_step.dependOn(schedule_step);
+    schedule_step.dependOn(&b.addRunArtifact(addScheduleProgram(b, "schedule_test", target, .ReleaseSafe, false, false)).step);
+    schedule_step.dependOn(&b.addRunArtifact(addScheduleProgram(b, "schedule_test_debug", target, .Debug, false, true)).step);
+    schedule_step.dependOn(&b.addRunArtifact(addScheduleProgram(b, "schedule_test_nothreads", target, .ReleaseSafe, true, false)).step);
+    schedule_step.dependOn(&b.addRunArtifact(addScheduleProgram(b, "schedule_test_debug_nothreads", target, .Debug, true, true)).step);
+}
+
+fn addScheduleProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {
+    const program = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    program.root_module.addIncludePath(b.path("engine/src"));
+    program.root_module.addIncludePath(b.path("test/src"));
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
+    if (optimize == .debug) flags_list.append(b.allocator, "-D_DEBUG") catch @panic("OOM");
+    if (no_threads) flags_list.append(b.allocator, "-DYMEMORY_NO_THREADS") catch @panic("OOM");
+    flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
+    const flags = flags_list.items;
+    for ([_][]const u8{
+        "test/schedule/main.c",
+        "test/memory/platform.c",
+        "test/scene/engine_mock.c",
+        "test/src/core/plugin_schedule_tests.c",
+        "engine/src/core/plugin_schedule.c",
+        "engine/src/core/yname.c",
+        "engine/src/core/yreflect.c",
+        "engine/src/scene/yecs.c",
+        "engine/src/scene/yworld.c",
+        "engine/src/scene/yworld_jobs.c",
+        "engine/src/systems/job_system.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/memory/linear_allocator.c",
+    }) |path| {
+        program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    if (!no_threads) {
+        program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
+    }
+    return program;
 }
 
 fn addJobProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, no_threads: bool, debug_memory: bool) *std.Build.Step.Compile {

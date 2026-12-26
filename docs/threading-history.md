@@ -88,3 +88,31 @@ Upgraded `YWORLD` and `SCENE_TREE` for race-free, bit-exact deterministic chunk 
 | `zig build -Dtarget=x86_64-windows` | **Exited 0** |
 | `zig build -Dtarget=wasm32-emscripten` | **Exited 0** |
 | `zig build -Dtarget=aarch64-linux-android` | **Exited 0** |
+
+---
+
+### Step 3 — Bevy-Style Parallel Access DAG (`plugin_schedule.{h,c}`)
+
+Implemented the standalone Bevy-style declarative parallel frame schedule in [plugin_schedule.h](../engine/src/core/plugin_schedule.h) / [plugin_schedule.c](../engine/src/core/plugin_schedule.c) (ready for future `plugin_manager` / `yplugin_sdk.h` integration) with conflict-free DAG compilation, deterministic `YWORLD` stage-barrier command merging, Debug undeclared-access checks, and zero steady-state heap allocations.
+
+- **Added:**
+  - [plugin_schedule.h](../engine/src/core/plugin_schedule.h) / [plugin_schedule.c](../engine/src/core/plugin_schedule.c): 7 declarative stages (`STAGE_INPUT` → `STAGE_RENDER_EXTRACT`), `COMPONENT_ID` and `yname` resource `reads[]`/`writes[]` declarations, `before`/`after` ordering tags (strings + `yname`), `MAIN_THREAD_ONLY` and `EXCLUSIVE_WORLD` flags, generational handles, `owner_tag` bulk removal marking only affected stages dirty, deterministic Kahn's topological sort with clear cycle diagnostics (self, 2-node, and multi-node cycles), reachability closure & transitive reduction, wave/parallelism stats, zero-alloc flat runtime dispatch over `job_system` v2's Frame-Compute pool (`job_dispatch_inline` + `YJOB_COUNTER` wait-while-helping + lock-free `main_ready_words` handoff for `MAIN_THREAD_ONLY` systems), Debug violation reporting (`plugin_schedule_set_violation_handler` + `plugin_schedule_check_{component,resource}_{read,write}`), and clean single-threaded fallback (`-DYMEMORY_NO_THREADS`, `YPLATFORM_NONE`, `single_threaded = true`, or uninitialized `job_system`).
+  - [plugin_schedule_tests.h](../test/src/core/plugin_schedule_tests.h) / [plugin_schedule_tests.c](../test/src/core/plugin_schedule_tests.c) (10 tests registered in [test/src/main.c](../test/src/main.c)) and standalone runner [test/schedule/main.c](../test/schedule/main.c) via `zig build test-schedule` (hooked into `zig build test` in [build.zig](../build.zig)).
+- **Updated:**
+  - [yworld_internal.h](../engine/src/scene/yworld_internal.h) & [yworld.c](../engine/src/scene/yworld.c): upgraded parallel placeholder encoding to store worker/system slot in `generation` (`((slot + 1U) << 1) | (waits_for_flush ? 1U : 0U)`) and a 31-bit `spawn_id` in `index`, lifting the 32-slot cap; added lazily allocated `YWORLD_SCHEDULE_STATE` with `yworld_schedule_{begin,system_enter,system_leave,end}` sharing `merge_command_slice` / `apply_tag_op` / `ensure_spawn_maps` / `reset_touched_slots` for canonical topological barrier merging and zero steady-state allocations; added `schedule_depth` busy guards; added Debug `tls_access_guard` component checks in `yworld_has`, `yworld_get`, `yquery_column`, and `yquery_tag_add`.
+  - [yworld_jobs.c](../engine/src/scene/yworld_jobs.c): routed `yworld_query_parallel` calls made inside a parallel schedule stage into the system's dedicated schedule slot (`is_readonly = false`) so declared writes and staged commands work seamlessly without races, and wired Debug component access checks into `yworld_query_parallel`, `chunk_column_raw`, and `yquery_chunk_tag_{add,remove}`.
+
+**Verification Matrix (2026-12-26, Linux x86_64):**
+
+| Check | Result |
+|---|---|
+| `zig build test-schedule` (`ReleaseSafe`, `Debug` `YMEMORY_DEBUG=1`, `-DYMEMORY_NO_THREADS` × 2) | **10/10 on all 4 targets** |
+| `zig build test-scene` (64-bit, `-DYMEMORY_NO_THREADS`, 32-bit x86 musl × `ReleaseSafe` + `Debug`) | **76/76 on all 6 targets** |
+| `zig build test-jobs` (threaded + `-DYMEMORY_NO_THREADS`, `ReleaseSafe` + `Debug`) | **9/9, 9/9, 6/6, 6/6 passed** |
+| ThreadSanitizer (`zig cc -fsanitize=thread -O1 -g -Wall -Wpedantic -Werror -Wno-gnu -Wno-missing-braces`) | **10/10 passed, 0 warnings, 0 data races** |
+| `zig build test` (Debug, `YMEMORY_DEBUG=1`) | **499 passed, 0 failed, 1 skipped** (+ UI standalone 164/164, UI pictures 34/34, all memory tests) |
+| `zig build test -Doptimize=ReleaseFast` | **499 passed, 0 failed, 1 skipped** |
+| `zig build` (Linux x86_64) | **Exited 0** |
+| `zig build -Dtarget=x86_64-windows` | **Exited 0** |
+| `zig build -Dtarget=wasm32-emscripten` (`libengine.a` compiled; `emcc` linked cleanly with `EMSDK_PYTHON`) | **Exited 0** |
+| `zig build -Dtarget=aarch64-linux-android` | **Exited 0** |

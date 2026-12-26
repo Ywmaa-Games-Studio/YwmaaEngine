@@ -245,12 +245,15 @@ static void pquery_range_fn(u32 start, u32 end, void* ctx, u32 job_worker_index)
     yworld_parallel_worker_leave(d->world, d->token, worker_slot);
 }
 
-// Nested same-world yworld_query_parallel fallback: inline read-only without touching outer dispatch state.
+// Nested same-world yworld_query_parallel fallback: inline without touching outer dispatch state.
+// Inside an outer parallel query it is read-only; inside a parallel schedule stage it allows declared writes
+// and stages commands/sparse tags into the system's dedicated schedule slot.
 static b8 run_nested_inline(YWORLD* world, const COMPONENT_SET* with, const COMPONENT_SET* without,
                             const COMPONENT_ID* tags_with, u32 tags_with_count,
                             const COMPONENT_ID* tags_without, u32 tags_without_count,
-                            YPARALLEL_ACCESS access, PFN_YQUERY_CHUNK callback, void* user_data) {
-    access.is_nested_readonly = true;
+                            YPARALLEL_ACCESS access, b8 is_readonly, u32 worker_slot,
+                            PFN_YQUERY_CHUNK callback, void* user_data) {
+    access.is_nested_readonly = is_readonly;
     YPARALLEL_DISPATCH d = {
         .world = world,
         .tags_with_count = tags_with_count,
@@ -272,7 +275,7 @@ static b8 run_nested_inline(YWORLD* world, const COMPONENT_SET* with, const COMP
             const u32 before = c * arch->chunk_capacity;
             const u32 count = YMIN(arch->chunk_capacity, arch->entity_count - before);
             const YWORLD_WORK_ITEM item = {.archetype = a, .chunk = c, .row = 0U, .count = count};
-            dispatch_item_slice(&d, chunk_index++, 0U, &item);
+            dispatch_item_slice(&d, chunk_index++, worker_slot, &item);
         }
     }
     return true;
@@ -301,8 +304,16 @@ b8 yworld_query_parallel(YWORLD* world, const YQUERY_PARALLEL_DESC* desc, PFN_YQ
         return false;
     }
 
+    for (u32 i = 0; i < YQUERY_MAX_TERMS; ++i) {
+        if (desc->reads[i] != COMPONENT_ID_INVALID) yworld_debug_check_component_access(world, desc->reads[i], false);
+        if (desc->writes[i] != COMPONENT_ID_INVALID) yworld_debug_check_component_access(world, desc->writes[i], true);
+    }
+
     if (yworld_parallel_depth(world) > 0U) {
-        return run_nested_inline(world, &with, &without, tags_with, tags_with_count, tags_without, tags_without_count, access, callback, user_data);
+        return run_nested_inline(world, &with, &without, tags_with, tags_with_count, tags_without, tags_without_count, access, true, 0U, callback, user_data);
+    }
+    if (yworld_schedule_depth(world) > 0U) {
+        return run_nested_inline(world, &with, &without, tags_with, tags_with_count, tags_without, tags_without_count, access, false, yworld_current_parallel_slot(world), callback, user_data);
     }
 
     const ECS_STORAGE* storage = yworld_storage(world);
@@ -364,6 +375,7 @@ b8 yworld_query_parallel(YWORLD* world, const YQUERY_PARALLEL_DESC* desc, PFN_YQ
 
 static void* chunk_column_raw(const YQUERY_CHUNK* chunk, COMPONENT_ID component, b8 for_write) {
     if (!chunk || !chunk->count || !chunk->world || !yworld_component_is_valid(chunk->world, component)) return 0;
+    yworld_debug_check_component_access(chunk->world, component, for_write);
     const YPARALLEL_ACCESS* access = chunk->internal_access;
     if (access) {
         if (for_write && access->is_nested_readonly) {
@@ -405,6 +417,7 @@ void* yquery_chunk_column(YQUERY_CHUNK* chunk, COMPONENT_ID component) {
 
 void yquery_chunk_tag_add(YQUERY_CHUNK* chunk, COMPONENT_ID tag) {
     if (!chunk || !chunk->count || !chunk->world || !yworld_component_is_valid(chunk->world, tag)) return;
+    yworld_debug_check_component_access(chunk->world, tag, true);
     if (!yworld_component_is_sparse(chunk->world, tag)) {
         PRINT_ERROR("yquery_chunk_tag_add: component %u isn't a sparse tag.", tag);
         return;
@@ -419,6 +432,7 @@ void yquery_chunk_tag_add(YQUERY_CHUNK* chunk, COMPONENT_ID tag) {
 
 void yquery_chunk_tag_remove(YQUERY_CHUNK* chunk, COMPONENT_ID tag) {
     if (!chunk || !chunk->count || !chunk->world || !yworld_component_is_valid(chunk->world, tag)) return;
+    yworld_debug_check_component_access(chunk->world, tag, true);
     if (!yworld_component_is_sparse(chunk->world, tag)) {
         PRINT_ERROR("yquery_chunk_tag_remove: component %u isn't a sparse tag.", tag);
         return;

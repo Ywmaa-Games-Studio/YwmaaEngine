@@ -144,4 +144,6 @@ Finished steps of the [asset system roadmap](roadmap-assets.md), what was learne
 - 593 unit tests. The new ones cover what is cooked for each use and target, and the memory of models and of one with a skeleton.
 - Picture tests in all five modes, with and without importers, in Release, and with importers in Debug. `--stress-swap=2` and `--stress-rebuild=2` in Debug.
 - Builds for Windows, web, Android and Quest, with and without importers. The web page showed Sponza in a browser both ways, the same but for 10 of 168,000 pixels.
-- **Not tried:** the new textures on a phone or a Quest, and running on Windows or macOS.
+- On the phone (Mali-G610, Vulkan), the old and the new version in turns: the pictures differ no more than those of two runs of one version, and the frame p50 is the same (22.4 and 22.2 ms before, 22.4 and 22.3 ms now). Textures load in 0.37 to 0.39 s before and 0.40 to 0.45 s now, and right after an install in 0.47 and 0.63 s. Without importers it looks and runs the same, also on WebGPU.
+- On the Quest 3S, the old version and the new one without importers show the same scene in both eyes. Speed there wasn't compared, because the headset was worn and each run looked elsewhere. The new version with importers wasn't run on it.
+- **Not tried:** running on Windows or macOS.

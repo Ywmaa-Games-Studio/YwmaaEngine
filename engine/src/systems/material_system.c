@@ -7,11 +7,15 @@
 #include "renderer/renderer_frontend.h"
 #include "renderer/ibl_baker.h"
 #include "renderer/material_buffer.h"
+#include "resources/loaders/material_loader.h"
 
 #include "systems/texture_system.h"
 #include "systems/resource_system.h"
 #include "systems/shader_system.h"
 #include "systems/light_system.h"
+
+#include <stddef.h>
+#include <string.h>
 
 // enable debug logging for this file
 //#define DEBUG_LOG 1
@@ -32,9 +36,7 @@ typedef struct MATERIAL_SHADER_UNIFORM_LOCATIONS {
     u16 pbr_params;
     u16 ambient_color;
     u16 view_position;
-    u16 diffuse_texture;
-    u16 specular_texture;
-    u16 normal_texture;
+    u16 textures[MATERIAL_MAP_COUNT];
     u16 model;
     u16 material_values;
     u32 render_mode;
@@ -56,13 +58,37 @@ typedef struct MATERIAL_VALUE {
     u32 count;
 } MATERIAL_VALUE;
 
-// The values of the built-in material, laid out like material_values in shader.wgsl. The numbers of its textures follow
-// directly, as u32.
-static const MATERIAL_VALUE builtin_values[] = {{"diffuse_color", 0, 4}, {"shininess", 16, 1}};
-#define BUILTIN_VALUES_SIZE 20
-#define BUILTIN_TEXTURE_COUNT 3
-#define BUILTIN_DATA_SIZE (BUILTIN_VALUES_SIZE + BUILTIN_TEXTURE_COUNT * sizeof(u32))
-STATIC_ASSERT(BUILTIN_DATA_SIZE == 32, "The size of material_values in shader.builtin.material.shadercfg.");
+/** @brief The values of the built-in material, laid out like material_values in shader.wgsl. It has to fit both buffers and uniforms. */
+typedef struct MATERIAL_BUILTIN_VALUES {
+    Vector4 albedo;
+    Vector3 emissive;
+    f32 emissive_strength;
+    f32 metallic;
+    f32 roughness;
+    Vector2 roughness_range;
+    f32 normal_scale;
+    f32 occlusion;
+    f32 alpha_cutoff;
+    /** @brief MATERIAL_FLAG_*, for what a shader can skip. */
+    u32 flags;
+} MATERIAL_BUILTIN_VALUES;
+STATIC_ASSERT(sizeof(MATERIAL_BUILTIN_VALUES) == 64, "The size of material_values in shader.builtin.material.shadercfg.");
+
+// Also in shader.wgsl.
+#define MATERIAL_FLAG_EMISSIVE_MAP 0x1u
+#define MATERIAL_FLAG_OCCLUSION_MAP 0x2u
+/** @brief The occlusion is in the same texture as metallic and roughness, so it needs no reading of its own. */
+#define MATERIAL_FLAG_OCCLUSION_PACKED 0x4u
+#define MATERIAL_FLAG_BLEND 0x8u
+
+#define BUILTIN_VALUE(name, count) {#name, offsetof(MATERIAL_BUILTIN_VALUES, name), count}
+static const MATERIAL_VALUE builtin_values[] = {
+    BUILTIN_VALUE(albedo, 4), BUILTIN_VALUE(emissive, 3), BUILTIN_VALUE(emissive_strength, 1), BUILTIN_VALUE(metallic, 1),
+    BUILTIN_VALUE(roughness, 1), BUILTIN_VALUE(roughness_range, 2), BUILTIN_VALUE(normal_scale, 1), BUILTIN_VALUE(occlusion, 1),
+    BUILTIN_VALUE(alpha_cutoff, 1)};
+
+// In the buffer, the numbers of the textures follow directly.
+#define BUILTIN_DATA_SIZE (sizeof(MATERIAL_BUILTIN_VALUES) + MATERIAL_MAP_COUNT * sizeof(u32))
 
 typedef struct MATERIAL_SYSTEM_STATE {
     MATERIAL_SYSTEM_CONFIG config;
@@ -74,6 +100,13 @@ typedef struct MATERIAL_SYSTEM_STATE {
     u32 registered_end;
 
     MATERIAL default_material;
+
+    // Draws the shadows of cutout materials one by one. INVALID_ID if there are no shadows.
+    u32 shadow_shader_id;
+    u16 shadow_values_location;
+    u16 shadow_albedo_location;
+    /** @brief See material_system_shadow_revision_get(). */
+    u64 shadow_revision;
 
     // Array of registered materials.
     MATERIAL* registered_materials;
@@ -165,9 +198,7 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     yzero_memory(&state_ptr->brdf_lut_texture, sizeof(TEXTURE));
     yzero_memory(&state_ptr->brdf_lut_map, sizeof(TEXTURE_MAP));
     state_ptr->brdf_lut_created = false;
-    state_ptr->material_locations.diffuse_texture = INVALID_ID_U16;
-    state_ptr->material_locations.specular_texture = INVALID_ID_U16;
-    state_ptr->material_locations.normal_texture = INVALID_ID_U16;
+    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) state_ptr->material_locations.textures[i] = INVALID_ID_U16;
     state_ptr->material_locations.ambient_color = INVALID_ID_U16;
     state_ptr->material_locations.model = INVALID_ID_U16;
     state_ptr->material_locations.material_values = INVALID_ID_U16;
@@ -203,7 +234,16 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
         state_ptr->registered_materials[i].id = INVALID_ID;
         state_ptr->registered_materials[i].generation = INVALID_ID;
         state_ptr->registered_materials[i].internal_id = INVALID_ID;
+        state_ptr->registered_materials[i].shadow_internal_id = INVALID_ID;
         state_ptr->registered_materials[i].render_frame_number = INVALID_ID;
+        state_ptr->registered_materials[i].shadow_frame_number = INVALID_ID;
+    }
+
+    SHADER* shadow_shader = shader_system_get("shader.builtin.shadow_cutout");
+    state_ptr->shadow_shader_id = shadow_shader ? shadow_shader->id : INVALID_ID;
+    if (shadow_shader) {
+        state_ptr->shadow_values_location = shader_system_uniform_index(shadow_shader, "material_values");
+        state_ptr->shadow_albedo_location = shader_system_uniform_index(shadow_shader, "albedo_texture");
     }
 
     if (!create_default_material(state_ptr)) {
@@ -261,9 +301,8 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->material_locations.pbr_params = shader_system_uniform_index(s, "pbr_params");
     state_ptr->material_locations.ambient_color = shader_system_uniform_index(s, "ambient_color");
     state_ptr->material_locations.view_position = shader_system_uniform_index(s, "view_position");
-    state_ptr->material_locations.diffuse_texture = shader_system_uniform_index(s, "diffuse_texture");
-    state_ptr->material_locations.specular_texture = shader_system_uniform_index(s, "specular_texture");
-    state_ptr->material_locations.normal_texture = shader_system_uniform_index(s, "normal_texture");
+    static const char* const texture_names[MATERIAL_MAP_COUNT] = {"albedo_texture", "metallic_roughness_texture", "normal_texture", "occlusion_texture", "emissive_texture"};
+    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) state_ptr->material_locations.textures[i] = shader_system_uniform_index(s, texture_names[i]);
     state_ptr->material_locations.model = shader_system_uniform_index(s, "model");
     state_ptr->material_locations.material_values = shader_system_uniform_index(s, "material_values");
     state_ptr->material_locations.render_mode = shader_system_uniform_index(s, "mode");
@@ -452,6 +491,9 @@ b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, 
     for (u32 i = 0; i < sizeof(builtin_values) / sizeof(builtin_values[0]); ++i) {
         const MATERIAL_VALUE* value = &builtin_values[i];
         if (strings_equal(value->name, name) && value->count == count) {
+            const u8* old = (const u8*)material_buffer_read(&state_ptr->values, m->place) + value->offset;
+            const b8 has_holes = m->alpha == MATERIAL_ALPHA_CUTOUT && (value->offset == offsetof(MATERIAL_BUILTIN_VALUES, albedo) || value->offset == offsetof(MATERIAL_BUILTIN_VALUES, alpha_cutoff));
+            if (has_holes && memcmp(old, numbers, count * sizeof(f32)) != 0) state_ptr->shadow_revision++;
             material_buffer_write(&state_ptr->values, m->place, value->offset, numbers, count * sizeof(f32));
             return true;
         }
@@ -460,14 +502,17 @@ b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, 
     return false;
 }
 
+u64 material_system_shadow_revision_get(void) {
+    return state_ptr ? state_ptr->shadow_revision : 0;
+}
+
 // Textures get new numbers when they finish loading or are replaced.
 static void texture_numbers_write(MATERIAL* m) {
-    const TEXTURE_MAP* maps[BUILTIN_TEXTURE_COUNT] = {&m->diffuse_map, &m->specular_map, &m->normal_map};
-    u32 numbers[BUILTIN_TEXTURE_COUNT];
-    for (u32 i = 0; i < BUILTIN_TEXTURE_COUNT; ++i) {
-        numbers[i] = renderer_texture_number_get(maps[i]);
+    u32 numbers[MATERIAL_MAP_COUNT];
+    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) {
+        numbers[i] = renderer_texture_number_get(&m->maps[i]);
     }
-    material_buffer_write(&state_ptr->values, m->place, BUILTIN_VALUES_SIZE, numbers, sizeof(numbers));
+    material_buffer_write(&state_ptr->values, m->place, sizeof(MATERIAL_BUILTIN_VALUES), numbers, sizeof(numbers));
 }
 
 b8 material_system_upload(void) {
@@ -583,13 +628,13 @@ b8 material_system_apply_instance(MATERIAL* m, b8 needs_update) {
         if (m->shader_id == state_ptr->material_shader_id) {
             // Material shader. This is for draws one by one, multi-draw reads all of it from the material buffer.
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.material_values, material_buffer_read(&state_ptr->values, m->place)));
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.diffuse_texture, &m->diffuse_map));
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.specular_texture, &m->specular_map));
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.normal_texture, &m->normal_map));
+            for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) {
+                MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->material_locations.textures[i], &m->maps[i]));
+            }
         } else if (m->shader_id == state_ptr->ui_shader_id) {
             // UI shader
             MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.diffuse_color, material_buffer_read(&state_ptr->values, m->place)));
-            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.diffuse_texture, &m->diffuse_map));
+            MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->ui_locations.diffuse_texture, &m->maps[MATERIAL_MAP_ALBEDO]));
         } else {
             PRINT_ERROR("material_system_apply_instance(): Unrecognized shader id '%d' on shader '%s'.", m->shader_id, m->name);
             return false;
@@ -597,6 +642,18 @@ b8 material_system_apply_instance(MATERIAL* m, b8 needs_update) {
     }
     MATERIAL_APPLY_OR_FAIL(shader_system_apply_instance(needs_update));
 
+    return true;
+}
+
+b8 material_system_apply_shadow(MATERIAL* m, u64 renderer_frame_number) {
+    const b8 needs_update = m->shadow_frame_number != (u32)renderer_frame_number;
+    MATERIAL_APPLY_OR_FAIL(shader_system_bind_instance(m->shadow_internal_id));
+    if (needs_update) {
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->shadow_values_location, material_buffer_read(&state_ptr->values, m->place)));
+        MATERIAL_APPLY_OR_FAIL(shader_system_uniform_set_by_index(state_ptr->shadow_albedo_location, &m->maps[MATERIAL_MAP_ALBEDO]));
+    }
+    MATERIAL_APPLY_OR_FAIL(shader_system_apply_instance(needs_update));
+    m->shadow_frame_number = (u32)renderer_frame_number;
     return true;
 }
 
@@ -678,107 +735,104 @@ void material_system_dump(void) {
     }
 }
 
-static b8 values_create(MATERIAL* m, const Vector4* diffuse_color, f32 shininess) {
+static const E_TEXTURE_USE map_uses[MATERIAL_MAP_COUNT] = {
+    TEXTURE_USE_MAP_DIFFUSE, TEXTURE_USE_MAP_METALLIC_ROUGHNESS, TEXTURE_USE_MAP_NORMAL, TEXTURE_USE_MAP_OCCLUSION, TEXTURE_USE_MAP_EMISSIVE};
+
+// Without a name, the texture is one that changes nothing.
+static b8 map_create(TEXTURE_MAP* map, E_MATERIAL_MAP type, const char* texture_name, const char* material_name) {
+    // TODO: Make this configurable.
+    map->filter_minify = map->filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+    map->repeat_u = map->repeat_v = map->repeat_w = TEXTURE_REPEAT_REPEAT;
+    map->use = map_uses[type];
+    map->texture = type == MATERIAL_MAP_NORMAL ? texture_system_get_default_normal_texture() : texture_system_get_default_diffuse_texture();
+    if (texture_name[0]) {
+        TEXTURE* texture = texture_system_acquire(texture_name, true);
+        if (texture) {
+            map->texture = texture;
+        } else {
+            // Configured, but not found.
+            PRINT_WARNING("Unable to load texture '%s' for material '%s', using default.", texture_name, material_name);
+            if (type == MATERIAL_MAP_ALBEDO) map->texture = texture_system_get_default_texture();
+            if (type == MATERIAL_MAP_EMISSIVE) map->texture = texture_system_get_default_black_texture();
+        }
+    }
+    if (!renderer_texture_map_resources_acquire(map)) {
+        PRINT_ERROR("Unable to acquire resources for a texture map of material '%s'.", material_name);
+        return false;
+    }
+    return true;
+}
+
+static b8 values_create(MATERIAL* m, const MATERIAL_CONFIG* config) {
     if (!material_buffer_acquire(&state_ptr->values, BUILTIN_DATA_SIZE, &m->place)) {
         PRINT_ERROR("There is no room left for the values of material '%s'.", m->name);
         return false;
     }
     // Its textures get their numbers with the next upload.
     state_ptr->textures_revision = 0;
-    return material_system_value_set(m, "diffuse_color", diffuse_color->elements, 4) && material_system_value_set(m, "shininess", &shininess, 1);
+
+    const char* occlusion_map = config->map_names[MATERIAL_MAP_OCCLUSION];
+    MATERIAL_BUILTIN_VALUES values = {
+        .albedo = config->albedo,
+        .emissive = config->emissive,
+        .emissive_strength = config->emissive_strength,
+        .metallic = config->metallic,
+        .roughness = config->roughness,
+        .roughness_range = config->roughness_range,
+        .normal_scale = config->normal_scale,
+        .occlusion = config->occlusion,
+        .alpha_cutoff = config->alpha_cutoff};
+    if (config->map_names[MATERIAL_MAP_EMISSIVE][0]) values.flags |= MATERIAL_FLAG_EMISSIVE_MAP;
+    if (occlusion_map[0]) {
+        const b8 is_packed = strings_equal(occlusion_map, config->map_names[MATERIAL_MAP_METALLIC_ROUGHNESS]);
+        values.flags |= is_packed ? MATERIAL_FLAG_OCCLUSION_PACKED : MATERIAL_FLAG_OCCLUSION_MAP;
+    }
+    if (config->alpha == MATERIAL_ALPHA_BLEND) values.flags |= MATERIAL_FLAG_BLEND;
+    material_buffer_write(&state_ptr->values, m->place, 0, &values, sizeof(values));
+    return true;
 }
 
 b8 load_material(MATERIAL_CONFIG config, MATERIAL* m) {
     yzero_memory(m, sizeof(MATERIAL));
+    m->shadow_internal_id = INVALID_ID;
 
     // name
     string_ncopy(m->name, config.name, MATERIAL_NAME_MAX_LENGTH);
 
-    m->shader_id = shader_system_get_id(config.shader_name);
-
-    // Diffuse map
-    // TODO: Make this configurable.
-    // TODO: DRY
-    m->diffuse_map.filter_minify = m->diffuse_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-    m->diffuse_map.repeat_u = m->diffuse_map.repeat_v = m->diffuse_map.repeat_w = TEXTURE_REPEAT_REPEAT;
-    if (string_length(config.diffuse_map_name) > 0) {
-        m->diffuse_map.use = TEXTURE_USE_MAP_DIFFUSE;
-        m->diffuse_map.texture = texture_system_acquire(config.diffuse_map_name, true);
-        if (!m->diffuse_map.texture) {
-            // Configured, but not found.
-            PRINT_WARNING("Unable to load diffuse texture '%s' for material '%s', using default.", config.diffuse_map_name, m->name);
-            m->diffuse_map.texture = texture_system_get_default_texture();
-        }
-    } else {
-        // This is done when a texture is not configured, as opposed to when it is configured and not found (above).
-        m->diffuse_map.use = TEXTURE_USE_MAP_DIFFUSE;
-        m->diffuse_map.texture = texture_system_get_default_diffuse_texture();
-    }
-
-    if (!renderer_texture_map_resources_acquire(&m->diffuse_map)) {
-        PRINT_ERROR("Unable to acquire resources for diffuse texture map.");
-        return false;
-    }
-
-    // Specular map
-    // TODO: Make this configurable.
-    m->specular_map.filter_minify = m->specular_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-    m->specular_map.repeat_u = m->specular_map.repeat_v = m->specular_map.repeat_w = TEXTURE_REPEAT_REPEAT;
-    if (string_length(config.specular_map_name) > 0) {
-        m->specular_map.use = TEXTURE_USE_MAP_SPECULAR;
-        m->specular_map.texture = texture_system_acquire(config.specular_map_name, true);
-        if (!m->specular_map.texture) {
-            PRINT_WARNING("Unable to load specular texture '%s' for material '%s', using default.", config.specular_map_name, m->name);
-            m->specular_map.texture = texture_system_get_default_specular_texture();
-        }
-    } else {
-        // NOTE: Only set for clarity, as call to kzero_memory above does this already.
-        m->specular_map.use = TEXTURE_USE_MAP_SPECULAR;
-        m->specular_map.texture = texture_system_get_default_specular_texture();
-    }
-    if (!renderer_texture_map_resources_acquire(&m->specular_map)) {
-        PRINT_ERROR("Unable to acquire resources for specular texture map.");
-        return false;
-    }
-
-    // Normal map
-    // TODO: Make this configurable.
-    m->normal_map.filter_minify = m->normal_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-    m->normal_map.repeat_u = m->normal_map.repeat_v = m->normal_map.repeat_w = TEXTURE_REPEAT_REPEAT;
-    if (string_length(config.normal_map_name) > 0) {
-        m->normal_map.use = TEXTURE_USE_MAP_NORMAL;
-        m->normal_map.texture = texture_system_acquire(config.normal_map_name, true);
-        if (!m->normal_map.texture) {
-            PRINT_WARNING("Unable to load normal texture '%s' for material '%s', using default.", config.normal_map_name, m->name);
-            m->normal_map.texture = texture_system_get_default_normal_texture();
-        }
-    } else {
-        // Use default
-        m->normal_map.use = TEXTURE_USE_MAP_NORMAL;
-        m->normal_map.texture = texture_system_get_default_normal_texture();
-    }
-    if (!renderer_texture_map_resources_acquire(&m->normal_map)) {
-        PRINT_ERROR("Unable to acquire resources for normal texture map.");
-        return false;
-    }
-
-    // TODO: other maps
-
-    // Send it off to the renderer to acquire resources.
     SHADER* s = shader_system_get(config.shader_name);
     if (!s) {
         PRINT_ERROR("Unable to load material because its shader was not found: '%s'. This is likely a problem with the material asset.", config.shader_name);
         return false;
     }
+    m->shader_id = s->id;
 
-    // Gather a list of pointers to texture maps;
-    TEXTURE_MAP* maps[3] = {&m->diffuse_map, &m->specular_map, &m->normal_map};
+    TEXTURE_MAP* maps[MATERIAL_MAP_COUNT];
+    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) {
+        maps[i] = &m->maps[i];
+        if (!map_create(maps[i], (E_MATERIAL_MAP)i, config.map_names[i], m->name)) return false;
+    }
+
+    // Send it off to the renderer to acquire resources.
     if (!renderer_shader_instance_resources_acquire(s, maps, &m->internal_id)) {
         PRINT_ERROR("Failed to acquire renderer resources for material '%s'.", m->name);
         return false;
     }
 
-    return values_create(m, &config.diffuse_color, config.shiness);
+    // Only the built-in shader has variants.
+    SHADER* builtin = shader_system_get("shader.builtin.material");
+    if (s == builtin) {
+        m->alpha = config.alpha;
+        m->variant = (config.alpha == MATERIAL_ALPHA_CUTOUT ? SHADER_VARIANT_CUTOUT : 0) | (config.double_sided ? SHADER_VARIANT_DOUBLE_SIDED : 0);
+    }
+    if (m->alpha == MATERIAL_ALPHA_CUTOUT && state_ptr->shadow_shader_id != INVALID_ID) {
+        SHADER* shadow = shader_system_get_by_id(state_ptr->shadow_shader_id);
+        if (!renderer_shader_instance_resources_acquire(shadow, maps, &m->shadow_internal_id)) {
+            PRINT_WARNING("Material '%s' has no shadows: there are no resources left.", m->name);
+            m->shadow_internal_id = INVALID_ID;
+        }
+    }
+
+    return values_create(m, &config);
 }
 
 void destroy_material(MATERIAL* m) {
@@ -786,24 +840,15 @@ void destroy_material(MATERIAL* m) {
     PRINT_TRACE("Destroying material '%s'...", m->name);
 #endif
 
-    // Release texture references.
-    if (m->diffuse_map.texture) {
-        texture_system_release(m->diffuse_map.texture->name);
+    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) {
+        if (m->maps[i].texture) texture_system_release(m->maps[i].texture->name);
+        renderer_texture_map_resources_release(&m->maps[i]);
     }
-    if (m->specular_map.texture) {
-        texture_system_release(m->specular_map.texture->name);
-    }
-
-    if (m->normal_map.texture) {
-        texture_system_release(m->normal_map.texture->name);
-    }
-
-    // Release texture map resources.
-    renderer_texture_map_resources_release(&m->diffuse_map);
-    renderer_texture_map_resources_release(&m->specular_map);
-    renderer_texture_map_resources_release(&m->normal_map);
 
     // Release renderer resources.
+    if (m->shadow_internal_id != INVALID_ID && state_ptr->shadow_shader_id != INVALID_ID) {
+        renderer_shader_instance_resources_release(shader_system_get_by_id(state_ptr->shadow_shader_id), m->shadow_internal_id);
+    }
     if (m->shader_id != INVALID_ID && m->internal_id != INVALID_ID) {
         renderer_shader_instance_resources_release(shader_system_get_by_id(m->shader_id), m->internal_id);
         m->shader_id = INVALID_ID;
@@ -816,53 +861,21 @@ void destroy_material(MATERIAL* m) {
     m->id = INVALID_ID;
     m->generation = INVALID_ID;
     m->internal_id = INVALID_ID;
+    m->shadow_internal_id = INVALID_ID;
     m->render_frame_number = INVALID_ID;
+    m->shadow_frame_number = INVALID_ID;
 }
 
 b8 create_default_material(MATERIAL_SYSTEM_STATE* state) {
-    yzero_memory(&state->default_material, sizeof(MATERIAL));
-    state->default_material.id = INVALID_ID;
-    state->default_material.generation = INVALID_ID;
-    string_ncopy(state->default_material.name, DEFAULT_MATERIAL_NAME, MATERIAL_NAME_MAX_LENGTH);
-
-    state->default_material.diffuse_map.use = TEXTURE_USE_MAP_DIFFUSE;
-    state->default_material.diffuse_map.texture = texture_system_get_default_texture();
-    state->default_material.diffuse_map.filter_minify = state->default_material.diffuse_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-    state->default_material.diffuse_map.repeat_u = state->default_material.diffuse_map.repeat_v = state->default_material.diffuse_map.repeat_w = TEXTURE_REPEAT_REPEAT;
-    if (!renderer_texture_map_resources_acquire(&state->default_material.diffuse_map)) {
-        PRINT_ERROR("Unable to acquire resources for default diffuse texture map.");
+    MATERIAL* m = &state->default_material;
+    MATERIAL_CONFIG config = material_config_default();
+    config.shader_name = "shader.builtin.material";
+    string_ncopy(config.name, DEFAULT_MATERIAL_NAME, MATERIAL_NAME_MAX_LENGTH);
+    if (!load_material(config, m)) {
+        PRINT_ERROR("Failed to acquire renderer resources for the default material. Application cannot continue.");
         return false;
     }
-
-    state->default_material.specular_map.use = TEXTURE_USE_MAP_SPECULAR;
-    state->default_material.specular_map.texture = texture_system_get_default_specular_texture();
-    state->default_material.specular_map.filter_minify = state->default_material.specular_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-    state->default_material.specular_map.repeat_u = state->default_material.specular_map.repeat_v = state->default_material.specular_map.repeat_w = TEXTURE_REPEAT_REPEAT;
-    if (!renderer_texture_map_resources_acquire(&state->default_material.specular_map)) {
-        PRINT_ERROR("Unable to acquire resources for default specular texture map.");
-        return false;
-    }
-
-    state->default_material.normal_map.use = TEXTURE_USE_MAP_NORMAL;
-    state->default_material.normal_map.texture = texture_system_get_default_normal_texture();
-    state->default_material.normal_map.filter_minify = state->default_material.normal_map.filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-    state->default_material.normal_map.repeat_u = state->default_material.normal_map.repeat_v = state->default_material.normal_map.repeat_w = TEXTURE_REPEAT_REPEAT;
-    if (!renderer_texture_map_resources_acquire(&state->default_material.normal_map)) {
-        PRINT_ERROR("Unable to acquire resources for default normal texture map.");
-        return false;
-    }
-
-    TEXTURE_MAP* maps[3] = {&state->default_material.diffuse_map, &state->default_material.specular_map, &state->default_material.normal_map};
-
-    SHADER* s = shader_system_get("shader.builtin.material");
-    if (!renderer_shader_instance_resources_acquire(s, maps, &state->default_material.internal_id)) {
-        PRINT_ERROR("Failed to acquire renderer resources for default texture. Application cannot continue.");
-        return false;
-    }
-
-    // Make sure to assign the shader id.
-    state->default_material.shader_id = s->id;
-
-    const Vector4 white = Vector4_one();
-    return values_create(&state->default_material, &white, 0.0f);
+    m->id = INVALID_ID;
+    m->generation = INVALID_ID;
+    return true;
 }

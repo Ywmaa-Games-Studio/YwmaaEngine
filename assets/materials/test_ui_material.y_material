@@ -1,6 +1,6 @@
 !version = 1
 id = "74a87286-0268-4a29-b8f7-c12f5535c103"
-diffuse_map = @ext(1)
+albedo_map = @ext(1)
 shader = "shader.builtin.ui"
 
 [ext_resource]

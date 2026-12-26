@@ -64,6 +64,11 @@ typedef enum PICTURE_CHANGE {
     // In every frame for a while, with distant shadows that may lag. They have to catch up in time after it stops.
     PICTURE_CHANGE_BOX_MOVING,
     PICTURE_CHANGE_BOX_REMOVED,
+    // A shining box with holes, also in its shadow, whose inside is seen through them.
+    PICTURE_CHANGE_HOLES_ADDED,
+    // Without loading anything, but its shadow has to change too.
+    PICTURE_CHANGE_HOLES_FILLED,
+    PICTURE_CHANGE_HOLES_REMOVED,
     PICTURE_CHANGE_SHADOWS_OFF,
     PICTURE_CHANGE_SHADOWS_ON,
     // Debug lines, also in all changes after this one.
@@ -78,8 +83,9 @@ typedef enum PICTURE_CHANGE {
 
 // Also in test/pictures/main.zig.
 static const char* change_names[PICTURE_CHANGE_COUNT] = {
-    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "shadows-off", "shadows-on", "lines-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
+    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shadows-off", "shadows-on", "lines-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
 };
+#define HOLES_MATERIAL "pictures_holes"
 #define CHANGE_VIEWPOINT 1
 // Close to walls, where all cascades are seen.
 #define TRAVEL_VIEWPOINT 0
@@ -199,8 +205,24 @@ static void box_hidden_set(TESTBED_GAME_STATE* state, b8 is_hidden) {
 
 static void box_color_set(Vector4 color) {
     MATERIAL* material = material_system_acquire("cobblestone");
-    material_system_value_set(material, "diffuse_color", color.elements, 4);
+    material_system_value_set(material, "albedo", color.elements, 4);
     material_system_release("cobblestone");
+}
+
+static void holes_place(TESTBED_GAME_STATE* state) {
+    game_world_box_place(&state->world, &state->world.pictures_box, "pictures_box", (Vector3){{{-22.0f, 85.0f, 45.0f}}}, (Vector3){{{24.0f, 24.0f, 24.0f}}});
+    game_world_material_set(&state->world, state->world.pictures_box, HOLES_MATERIAL);
+}
+
+static void holes_cutoff_set(f32 cutoff) {
+    MATERIAL* material = material_system_acquire(HOLES_MATERIAL);
+    material_system_value_set(material, "alpha_cutoff", &cutoff, 1);
+    material_system_release(HOLES_MATERIAL);
+}
+
+static void box_remove(TESTBED_GAME_STATE* state) {
+    yworld_despawn(state->world.tree->world, state->world.pictures_box);
+    state->world.pictures_box = ENTITY_HANDLE_INVALID;
 }
 
 static b8 is_loaded(const TESTBED_GAME_STATE* state) {
@@ -276,8 +298,17 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
             return false;
         case PICTURE_CHANGE_BOX_REMOVED:
             box_color_set((Vector4){{{1.0f, 1.0f, 1.0f, 1.0f}}});
-            yworld_despawn(state->world.tree->world, state->world.pictures_box);
-            state->world.pictures_box = ENTITY_HANDLE_INVALID;
+            box_remove(state);
+            return false;
+        case PICTURE_CHANGE_HOLES_ADDED:
+            holes_place(state);
+            return true;
+        case PICTURE_CHANGE_HOLES_FILLED:
+            holes_cutoff_set(0.0f);
+            return false;
+        case PICTURE_CHANGE_HOLES_REMOVED:
+            holes_cutoff_set(0.5f);
+            box_remove(state);
             return false;
         case PICTURE_CHANGE_SHADOWS_OFF:
             shadows_set(false);

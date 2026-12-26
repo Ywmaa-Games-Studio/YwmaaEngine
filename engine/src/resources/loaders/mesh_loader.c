@@ -12,12 +12,14 @@
 #include "math/ymath.h"
 #include "math/geometry_utils.h"
 #include "assets/asset_model.h"
+#include "image_loader.h"
 #include "loader_utils.h"
 #include "material_loader.h"
 
 #include "io/filesystem.h"
 #include "io/vfs.h"
 
+#include <math.h>
 #include <stdio.h>   // sscanf
 #include <stdlib.h>  // free
 #include "vendor/cgltf.h"
@@ -79,6 +81,21 @@ static b8 write_y_material_file(const MATERIAL_CONFIG* config);
 // would all import it, and could read the .y_mesh file another one is still writing.
 static YMUTEX import_mutex;
 
+// .y_mesh versions: 4 is a static mesh, 5 adds skin vertices and a skeleton. 2 and 3 were the same, but the materials
+// that were imported with them have an old form. They are imported again.
+#define Y_MESH_VERSION_STATIC 0x0004U
+#define Y_MESH_VERSION_SKINNED 0x0005U
+
+static b8 y_mesh_is_foreign(const char* path) {
+    FILE_HANDLE f;
+    u16 version = 0;
+    u64 bytes_read = 0;
+    if (!filesystem_open(path, FILE_MODE_READ, true, &f)) return false;
+    filesystem_read(&f, sizeof(u16), &version, &bytes_read);
+    filesystem_close(&f);
+    return version != Y_MESH_VERSION_STATIC && version != Y_MESH_VERSION_SKINNED;
+}
+
 static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void* params, RESOURCE* out_resource) {
     if (!self || !name || !out_resource) {
         return false;
@@ -105,6 +122,10 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
     for (u32 i = 0; i < SUPPORTED_FILETYPE_COUNT; ++i) {
         // If the file exists, open it and stop looking.
         if (resource_path_find(self, name, supported_filetypes[i].extension, full_file_path) && filesystem_exists(full_file_path)) {
+            if (supported_filetypes[i].type == MESH_FILE_TYPE_YMESH && y_mesh_is_foreign(full_file_path)) {
+                PRINT_INFO("'%s' has another version, so its model is imported again.", full_file_path);
+                continue;
+            }
             if (filesystem_open(full_file_path, FILE_MODE_READ, supported_filetypes[i].is_binary, &f)) {
                 type = supported_filetypes[i].type;
                 break;
@@ -207,9 +228,6 @@ static void mesh_loader_unload(struct RESOURCE_LOADER* self, RESOURCE* resource)
     resource->data_size = 0;
 }
 
-// .y_mesh versions: 2 is a static mesh, 3 adds skin vertices and a skeleton.
-#define Y_MESH_VERSION_STATIC 0x0002U
-#define Y_MESH_VERSION_SKINNED 0x0003U
 
 // More keys than any real channel has, to reject broken files before allocating for them.
 #define Y_MESH_MAX_KEYS (1U << 24)
@@ -1039,6 +1057,11 @@ static void gltf_buffer_release(const cgltf_memory_options* memory_options, cons
     if (data) yfree(data);
 }
 
+// glTF has linear color factors, materials have colors as on the screen.
+static void gltf_color_get(const f32 factors[3], f32 out_color[3]) {
+    for (u32 i = 0; i < 3; ++i) out_color[i] = powf(factors[i], 1.0f / 2.2f);
+}
+
 static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char* out_y_mesh_filename, GEOMETRY_CONFIG** out_geometries_darray, b8 is_binary, SKELETON** out_skeleton) {
     // read the file and parse it.
     if (!gltf_file || !out_y_mesh_filename || !out_geometries_darray) {
@@ -1260,7 +1283,7 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
             if (primitive->material) {
                 gltf_material_name(data, primitive->material, path, new_data.material_name);
             } else {
-                string_ncopy(new_data.material_name, "DefaultMaterial", 255);
+                string_ncopy(new_data.material_name, "default", 255);
             }
             // Add the geometry config to the output array.
             darray_push(*out_geometries_darray, new_data);
@@ -1331,46 +1354,39 @@ static b8 import_gltf_file(FILE_HANDLE* gltf_file, const char* path, const char*
     for (u32 i = 0; i < data->materials_count; ++i) {
         const cgltf_material* material = &data->materials[i];
 
-        MATERIAL_CONFIG m;
-        yzero_memory(&m, sizeof(MATERIAL_CONFIG));
-
+        MATERIAL_CONFIG m = material_config_default();
         gltf_material_name(data, material, path, m.name);
-
-        // shader
         m.shader_name = "shader.builtin.material";
 
-        // Without a description of its surface, a glTF material is white.
-        m.diffuse_color = (Vector4){.r = 1.0f, .g = 1.0f, .b = 1.0f, .a = 1.0f};
-        m.shiness = 8.0f;
+        // What a glTF material leaves out makes it white, rough metal.
+        m.metallic = 1.0f;
         if (material->has_pbr_metallic_roughness) {
             const cgltf_pbr_metallic_roughness* pbr = &material->pbr_metallic_roughness;
-            m.diffuse_color.r = pbr->base_color_factor[0];
-            m.diffuse_color.g = pbr->base_color_factor[1];
-            m.diffuse_color.b = pbr->base_color_factor[2];
-            // NOTE: This is only used by the color shader, and will set to max_norm by default.
-            // Transparency could be added as a material property all its own at a later time.
-            //m.diffuse_color.a = pbr->base_color_factor[3];
-            m.diffuse_color.a = 1.0f;
-
-            // NOTE: Using metallic-roughness factor as a base for shininess.
-            // This will likely need to be adjusted.
-            f32 roughness = pbr->roughness_factor;
-            // Inversely related.
-            m.shiness = 1.0f - roughness;
-
-            if (m.shiness <= 0.0f) {
-                m.shiness = 8.0f;
-            }
-
-            // Diffuse map
-            if (pbr->base_color_texture.texture) import_gltf_texture(data, pbr->base_color_texture.texture->image, path, m.diffuse_map_name);
-
-            // Specular map (metallic roughness)
-            if (pbr->metallic_roughness_texture.texture) import_gltf_texture(data, pbr->metallic_roughness_texture.texture->image, path, m.specular_map_name);
+            gltf_color_get(pbr->base_color_factor, m.albedo.elements);
+            m.albedo.a = pbr->base_color_factor[3];
+            m.metallic = pbr->metallic_factor;
+            m.roughness = pbr->roughness_factor;
+            if (pbr->base_color_texture.texture) import_gltf_texture(data, pbr->base_color_texture.texture->image, path, m.map_names[MATERIAL_MAP_ALBEDO]);
+            if (pbr->metallic_roughness_texture.texture) import_gltf_texture(data, pbr->metallic_roughness_texture.texture->image, path, m.map_names[MATERIAL_MAP_METALLIC_ROUGHNESS]);
         }
-
-        // Normal map
-        if (material->normal_texture.texture) import_gltf_texture(data, material->normal_texture.texture->image, path, m.normal_map_name);
+        if (material->normal_texture.texture) {
+            import_gltf_texture(data, material->normal_texture.texture->image, path, m.map_names[MATERIAL_MAP_NORMAL]);
+            m.normal_scale = material->normal_texture.scale;
+        }
+        if (material->occlusion_texture.texture) {
+            import_gltf_texture(data, material->occlusion_texture.texture->image, path, m.map_names[MATERIAL_MAP_OCCLUSION]);
+            m.occlusion = material->occlusion_texture.scale;
+        }
+        gltf_color_get(material->emissive_factor, m.emissive.elements);
+        if (material->emissive_texture.texture) import_gltf_texture(data, material->emissive_texture.texture->image, path, m.map_names[MATERIAL_MAP_EMISSIVE]);
+        if (material->has_emissive_strength) m.emissive_strength = material->emissive_strength.emissive_strength;
+        if (material->alpha_mode == cgltf_alpha_mode_mask) {
+            m.alpha = MATERIAL_ALPHA_CUTOUT;
+            m.alpha_cutoff = material->alpha_cutoff;
+        } else if (material->alpha_mode == cgltf_alpha_mode_blend) {
+            m.alpha = MATERIAL_ALPHA_BLEND;
+        }
+        m.double_sided = material->double_sided;
 
         // Write the material file.
         if (!write_y_material_file(&m)) {
@@ -1497,6 +1513,40 @@ static void process_subobject(Vector3* positions, Vector3* normals, Vector2* tex
 // existing material name would be used, which would visually be wrong and serve as additional
 // reinforcement of the message for material uniqueness.
 // Material configs should not be returned or used here.
+/** @brief A material of a .mtl file, as far as it was read. */
+typedef struct MTL_MATERIAL {
+    MATERIAL_CONFIG config;
+    f32 shininess;     // Ns, or 0 without one
+    b8 has_roughness;  // Pr
+} MTL_MATERIAL;
+
+static MTL_MATERIAL mtl_material_begin(const char* name) {
+    MTL_MATERIAL material = {.config = material_config_default()};
+    material.config.shader_name = "shader.builtin.material";
+    string_ncopy(material.config.name, name, MATERIAL_NAME_MAX_LENGTH);
+    return material;
+}
+
+// These files describe highlights, not how rough a surface is, so that is worked out from them.
+static b8 mtl_material_write(MTL_MATERIAL* material) {
+    MATERIAL_CONFIG* config = &material->config;
+    if (config->map_names[MATERIAL_MAP_METALLIC_ROUGHNESS][0]) {
+        // A specular map: its bright places are smooth.
+        if (!material->has_roughness) config->roughness = 1.0f;
+        config->roughness_range = (Vector2){{{1.0f, 0.25f}}};
+    } else if (!material->has_roughness) {
+        const f32 shininess = material->shininess > 0.0f ? material->shininess : 8.0f;
+        config->roughness = YCLAMP(ysqrt(2.0f / (shininess + 2.0f)), 0.15f, 0.92f);
+        if (shininess <= 1.0f) config->roughness = YCLAMP(1.0f - shininess, 0.08f, 0.95f);
+    }
+    if (config->map_names[MATERIAL_MAP_EMISSIVE][0] && config->emissive.r + config->emissive.g + config->emissive.b == 0.0f) {
+        config->emissive = (Vector3){{{1.0f, 1.0f, 1.0f}}};
+    }
+    const char* albedo_map = config->map_names[MATERIAL_MAP_ALBEDO];
+    if (config->albedo.a < 1.0f || (albedo_map[0] && image_resource_has_transparency(albedo_map))) config->alpha = MATERIAL_ALPHA_BLEND;
+    return write_y_material_file(config);
+}
+
 static b8 import_obj_material_library_file(const char* mtl_file_path) {
     PRINT_DEBUG("Importing obj .mtl file '%s'...", mtl_file_path);
     // Grab the .mtl file, if it exists, and read the material information.
@@ -1506,8 +1556,7 @@ static b8 import_obj_material_library_file(const char* mtl_file_path) {
         return false;
     }
 
-    MATERIAL_CONFIG current_config;
-    yzero_memory(&current_config, sizeof(current_config));
+    MTL_MATERIAL material = mtl_material_begin("");
 
     b8 hit_name = false;
 
@@ -1546,15 +1595,14 @@ static b8 import_obj_material_library_file(const char* mtl_file_path) {
                             line,
                             "%s %f %f %f",
                             t,
-                            &current_config.diffuse_color.r,
-                            &current_config.diffuse_color.g,
-                            &current_config.diffuse_color.b);
-
-                        // NOTE: This is only used by the color shader, and will set to max_norm by default.
-                        // Transparency could be added as a material property all its own at a later time.
-                        current_config.diffuse_color.a = 1.0f;
+                            &material.config.albedo.r,
+                            &material.config.albedo.g,
+                            &material.config.albedo.b);
 
                     } break;
+                    case 'e':
+                        sscanf(line, "%*s %f %f %f", &material.config.emissive.r, &material.config.emissive.g, &material.config.emissive.b);
+                        break;
                     case 's': {
                         // Specular color
                         char t[2];
@@ -1578,10 +1626,19 @@ static b8 import_obj_material_library_file(const char* mtl_file_path) {
                         // Specular exponent
                         char t[2];
 
-                        sscanf(line, "%s %f", t, &current_config.shiness);
+                        sscanf(line, "%s %f", t, &material.shininess);
                     } break;
                 }
             } break;
+            case 'P':
+                // Physically based values, which some programs add.
+                if (line[1] == 'r' && sscanf(line, "%*s %f", &material.config.roughness) == 1) material.has_roughness = true;
+                if (line[1] == 'm') sscanf(line, "%*s %f", &material.config.metallic);
+                break;
+            case 'd':
+                // How opaque it is.
+                sscanf(line, "%*s %f", &material.config.albedo.a);
+                break;
             case 'm': {
                 // map
                 char substr[10];
@@ -1596,13 +1653,15 @@ static b8 import_obj_material_library_file(const char* mtl_file_path) {
                 //
                 if (strings_nequali(substr, "map_Kd", 6)) {
                     // Is a diffuse texture map
-                    string_filename_no_extension_from_path(current_config.diffuse_map_name, texture_file_name);
+                    string_filename_no_extension_from_path(material.config.map_names[MATERIAL_MAP_ALBEDO], texture_file_name);
                 } else if (strings_nequali(substr, "map_Ks", 6)) {
                     // Is a specular texture map
-                    string_filename_no_extension_from_path(current_config.specular_map_name, texture_file_name);
+                    string_filename_no_extension_from_path(material.config.map_names[MATERIAL_MAP_METALLIC_ROUGHNESS], texture_file_name);
+                } else if (strings_nequali(substr, "map_Ke", 6)) {
+                    string_filename_no_extension_from_path(material.config.map_names[MATERIAL_MAP_EMISSIVE], texture_file_name);
                 } else if (strings_nequali(substr, "map_bump", 8)) {
                     // Is a bump texture map
-                    string_filename_no_extension_from_path(current_config.normal_map_name, texture_file_name);
+                    string_filename_no_extension_from_path(material.config.map_names[MATERIAL_MAP_NORMAL], texture_file_name);
                 }
             } break;
             case 'b': {
@@ -1617,7 +1676,7 @@ static b8 import_obj_material_library_file(const char* mtl_file_path) {
                     texture_file_name);
                 if (strings_nequali(substr, "bump", 4)) {
                     // Is a bump (normal) texture map
-                    string_filename_no_extension_from_path(current_config.normal_map_name, texture_file_name);
+                    string_filename_no_extension_from_path(material.config.map_names[MATERIAL_MAP_NORMAL], texture_file_name);
                 }
             }
             case 'n': {
@@ -1633,28 +1692,17 @@ static b8 import_obj_material_library_file(const char* mtl_file_path) {
                 if (strings_nequali(substr, "newmtl", 6)) {
                     // Is a material name.
 
-                    // NOTE: Hardcoding default material shader name because all objects imported this way
-                    // will be treated the same.
-                    current_config.shader_name = "shader.builtin.material";
-                    // NOTE: Shininess of 0 will cause problems in the shader. Use a default
-                    // if this is the case.
-                    if (current_config.shiness == 0.0f) {
-                        current_config.shiness = 8.0f;
-                    }
                     if (hit_name) {
                         //  Write out a y_material file and move on.
-                        if (!write_y_material_file(&current_config)) {
+                        if (!mtl_material_write(&material)) {
                             PRINT_ERROR("Unable to write y_material file.");
                             return false;
                         }
-
-                        // Reset the material for the next round.
-                        yzero_memory(&current_config, sizeof(current_config));
                     }
 
                     hit_name = true;
 
-                    string_ncopy(current_config.name, material_name, 256);
+                    material = mtl_material_begin(material_name);
                 }
             }
         }
@@ -1662,15 +1710,7 @@ static b8 import_obj_material_library_file(const char* mtl_file_path) {
     }  // each line
 
     // Write out the remaining y_material file.
-    // NOTE: Hardcoding default material shader name because all objects imported this way
-    // will be treated the same.
-    current_config.shader_name = "shader.builtin.material";
-    // NOTE: Shininess of 0 will cause problems in the shader. Use a default
-    // if this is the case.
-    if (current_config.shiness == 0.0f) {
-        current_config.shiness = 8.0f;
-    }
-    if (!write_y_material_file(&current_config)) {
+    if (!mtl_material_write(&material)) {
         PRINT_ERROR("Unable to write y_material file.");
         return false;
     }

@@ -190,14 +190,14 @@ void game_world_sun_direction_set(GAME_WORLD* world, Vector3 direction) {
     yworld_add(world->tree->world, world->sun, world->tree->transform, &turned);
 }
 
-void game_world_first_material_set(GAME_WORLD* world, const char* material_name) {
+void game_world_material_set(GAME_WORLD* world, ENTITY_HANDLE entity, const char* material_name) {
     if (!world->tree) return;
-    const MESH_INSTANCE_COMP* mesh = yworld_get(world->tree->world, world->first_mesh, world->tree->mesh_instance);
+    const MESH_INSTANCE_COMP* mesh = yworld_get(world->tree->world, entity, world->tree->mesh_instance);
     if (!mesh) return;
     static const char* const extensions[] = {".y_material"};
     MESH_INSTANCE_COMP changed = *mesh;
     changed.material_override = asset_find("materials", material_name, extensions, 1);
-    yworld_add(world->tree->world, world->first_mesh, world->tree->mesh_instance, &changed);
+    yworld_add(world->tree->world, entity, world->tree->mesh_instance, &changed);
 }
 
 static void point_light_1_animate(GAME_WORLD* world, f32 time) {

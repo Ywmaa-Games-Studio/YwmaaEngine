@@ -17,7 +17,26 @@
 #include <string.h>
 
 #define DEFAULT_SHADER_NAME "shader.builtin.material"
-#define DEFAULT_SHININESS 32.0f
+
+static const char* const map_keys[MATERIAL_MAP_COUNT] = {"albedo_map", "metallic_roughness_map", "normal_map", "occlusion_map", "emissive_map"};
+static const char* const alpha_names[] = {"opaque", "cutout", "blend"};
+
+MATERIAL_CONFIG material_config_default(void) {
+    return (MATERIAL_CONFIG){
+        .albedo = Vector4_one(),
+        .roughness = 1.0f,
+        .roughness_range = {{{0.0f, 1.0f}}},
+        .emissive_strength = 1.0f,
+        .normal_scale = 1.0f,
+        .occlusion = 1.0f,
+        .alpha_cutoff = 0.5f};
+}
+
+// Without these, a texture alone would change nothing.
+static void map_defaults_set(MATERIAL_CONFIG* config) {
+    if (config->map_names[MATERIAL_MAP_METALLIC_ROUGHNESS][0]) config->metallic = 1.0f;
+    if (config->map_names[MATERIAL_MAP_EMISSIVE][0]) config->emissive = (Vector3){{{1.0f, 1.0f, 1.0f}}};
+}
 
 //START ytext files
 static void shader_name_set(MATERIAL_CONFIG* config, const char* name) {
@@ -25,7 +44,7 @@ static void shader_name_set(MATERIAL_CONFIG* config, const char* name) {
     config->shader_name = string_duplicate(name);
 }
 
-// "diffuse_map = @ext(1)", or a text with the name or path of a texture.
+// "albedo_map = @ext(1)", or a text with the name or path of a texture.
 static void map_read(YTEXT* text, const char* key, const char* path, char* out_name) {
     const YTEXT_VALUE* value = ytext_get(ytext_root(text), key);
     if (!value) return;
@@ -42,119 +61,94 @@ static void map_read(YTEXT* text, const char* key, const char* path, char* out_n
     }
 }
 
+static void numbers_read(const YTEXT_TABLE* root, const char* key, const char* path, f32* numbers, u32 count) {
+    f32 read[4];
+    if (!ytext_get(root, key)) return;
+    if (ytext_get_f32s(root, key, read, count)) {
+        ycopy_memory(numbers, read, count * sizeof(f32));
+    } else {
+        PRINT_WARNING("'%s': %s has to be a list of %u numbers.", path, key, count);
+    }
+}
+
 static b8 material_read(const char* bytes, u64 size, const char* path, MATERIAL_CONFIG* config) {
     YTEXT* text = ytext_parse(bytes, size, path, false);
     if (!text) return false;
     const YTEXT_TABLE* root = ytext_root(text);
 
-    static const char* const known_keys[] = {"id", "diffuse_color", "diffuse_map", "normal_map", "shader", "shininess", "specular_map"};
+    static const char* const known_keys[] = {"id", "shader", "albedo", "metallic", "roughness", "roughness_range", "normal_scale", "occlusion",
+                                             "emissive", "emissive_strength", "alpha", "alpha_cutoff", "double_sided"};
     for (u32 i = 0; i < root->count; ++i) {
         b8 is_known = false;
         for (u32 k = 0; k < sizeof(known_keys) / sizeof(known_keys[0]); ++k) is_known = is_known || strcmp(root->entries[i].key, known_keys[k]) == 0;
+        for (u32 k = 0; k < MATERIAL_MAP_COUNT; ++k) is_known = is_known || strcmp(root->entries[i].key, map_keys[k]) == 0;
         if (!is_known) PRINT_WARNING("'%s': materials have no '%s'.", path, root->entries[i].key);
     }
 
-    if (ytext_get(root, "diffuse_color") && !ytext_get_f32s(root, "diffuse_color", config->diffuse_color.elements, 4)) {
-        PRINT_WARNING("'%s': diffuse_color has to be a list of four numbers.", path);
-    }
-    config->shiness = (f32)ytext_get_f64(root, "shininess", config->shiness);
     shader_name_set(config, ytext_get_string(root, "shader", DEFAULT_SHADER_NAME));
-    map_read(text, "diffuse_map", path, config->diffuse_map_name);
-    map_read(text, "specular_map", path, config->specular_map_name);
-    map_read(text, "normal_map", path, config->normal_map_name);
+    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) map_read(text, map_keys[i], path, config->map_names[i]);
+    map_defaults_set(config);
+
+    numbers_read(root, "albedo", path, config->albedo.elements, 4);
+    numbers_read(root, "roughness_range", path, config->roughness_range.elements, 2);
+    numbers_read(root, "emissive", path, config->emissive.elements, 3);
+    config->metallic = (f32)ytext_get_f64(root, "metallic", config->metallic);
+    config->roughness = (f32)ytext_get_f64(root, "roughness", config->roughness);
+    config->normal_scale = (f32)ytext_get_f64(root, "normal_scale", config->normal_scale);
+    config->occlusion = (f32)ytext_get_f64(root, "occlusion", config->occlusion);
+    config->emissive_strength = (f32)ytext_get_f64(root, "emissive_strength", config->emissive_strength);
+    config->alpha_cutoff = (f32)ytext_get_f64(root, "alpha_cutoff", config->alpha_cutoff);
+    config->double_sided = ytext_get_b8(root, "double_sided", config->double_sided);
+    const char* alpha = ytext_get_string(root, "alpha", alpha_names[config->alpha]);
+    b8 is_alpha_known = false;
+    for (u32 i = 0; i < sizeof(alpha_names) / sizeof(alpha_names[0]); ++i) {
+        if (strcmp(alpha, alpha_names[i]) != 0) continue;
+        config->alpha = (E_MATERIAL_ALPHA)i;
+        is_alpha_known = true;
+    }
+    if (!is_alpha_known) PRINT_WARNING("'%s': alpha can be opaque, cutout or blend, not '%s'.", path, alpha);
     ytext_destroy(text);
     return true;
 }
 
+static void numbers_write(YTEXT* text, const char* key, const f32* numbers, const f32* defaults, u32 count) {
+    b8 is_default = true;
+    for (u32 i = 0; i < count; ++i) is_default = is_default && numbers[i] == defaults[i];
+    if (is_default) return;
+    if (count == 1) {
+        ytext_set_f32(text, ytext_root(text), key, numbers[0]);
+    } else {
+        ytext_set_f32s(text, ytext_root(text), key, numbers, count);
+    }
+}
+
 b8 material_config_save(const MATERIAL_CONFIG* config, const char* path) {
+    MATERIAL_CONFIG defaults = material_config_default();
+    ycopy_memory(defaults.map_names, config->map_names, sizeof(defaults.map_names));
+    map_defaults_set(&defaults);
+
     YTEXT* text = ytext_create();
     YTEXT_TABLE* root = ytext_root(text);
-    const Vector4 color = config->diffuse_color;
-    if (color.r != 1.0f || color.g != 1.0f || color.b != 1.0f || color.a != 1.0f) ytext_set_f32s(text, root, "diffuse_color", color.elements, 4);
-    if (config->shiness != DEFAULT_SHININESS) ytext_set_f32(text, root, "shininess", config->shiness);
-    if (config->diffuse_map_name[0]) ytext_set_string(text, root, "diffuse_map", config->diffuse_map_name);
-    if (config->specular_map_name[0]) ytext_set_string(text, root, "specular_map", config->specular_map_name);
-    if (config->normal_map_name[0]) ytext_set_string(text, root, "normal_map", config->normal_map_name);
+    numbers_write(text, "albedo", config->albedo.elements, defaults.albedo.elements, 4);
+    numbers_write(text, "metallic", &config->metallic, &defaults.metallic, 1);
+    numbers_write(text, "roughness", &config->roughness, &defaults.roughness, 1);
+    numbers_write(text, "roughness_range", config->roughness_range.elements, defaults.roughness_range.elements, 2);
+    numbers_write(text, "normal_scale", &config->normal_scale, &defaults.normal_scale, 1);
+    numbers_write(text, "occlusion", &config->occlusion, &defaults.occlusion, 1);
+    numbers_write(text, "emissive", config->emissive.elements, defaults.emissive.elements, 3);
+    numbers_write(text, "emissive_strength", &config->emissive_strength, &defaults.emissive_strength, 1);
+    numbers_write(text, "alpha_cutoff", &config->alpha_cutoff, &defaults.alpha_cutoff, 1);
+    if (config->alpha != defaults.alpha) ytext_set_string(text, root, "alpha", alpha_names[config->alpha]);
+    if (config->double_sided) ytext_set_b8(text, root, "double_sided", true);
+    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) {
+        if (config->map_names[i][0]) ytext_set_string(text, root, map_keys[i], config->map_names[i]);
+    }
     if (config->shader_name && strcmp(config->shader_name, DEFAULT_SHADER_NAME) != 0) ytext_set_string(text, root, "shader", config->shader_name);
     const b8 result = ytext_save(text, path, 0);
     ytext_destroy(text);
     return result;
 }
 //END ytext files
-
-
-// The lines "name=value" from before ytext, which older imported materials still have. They are only read.
-static void material_read_old(FILE_HANDLE* f, const char* path, MATERIAL_CONFIG* config) {
-    char line_buf[512] = "";
-    char* p = &line_buf[0];
-    u64 line_length = 0;
-    u32 line_number = 1;
-    while (filesystem_read_line(f, 511, &p, &line_length)) {
-        // Trim the string.
-        char* trimmed = string_trim(line_buf);
-
-        // Get the trimmed length.
-        line_length = string_length(trimmed);
-
-        // Skip blank lines and comments.
-        if (line_length < 1 || trimmed[0] == '#') {
-            line_number++;
-            continue;
-        }
-
-        // Split into var/value
-        i32 equal_index = string_index_of(trimmed, '=');
-        if (equal_index == -1) {
-            PRINT_WARNING("Potential formatting issue found in file '%s': '=' token not found. Skipping line %ui.", path, line_number);
-            line_number++;
-            continue;
-        }
-
-        // Assume a max of 64 characters for the variable name.
-        char raw_var_name[64];
-        yzero_memory(raw_var_name, sizeof(char) * 64);
-        string_mid(raw_var_name, trimmed, 0, equal_index);
-        char* trimmed_var_name = string_trim(raw_var_name);
-
-        // Assume a max of 511-65 (446) for the max length of the value to account for the variable name and the '='.
-        char raw_value[446];
-        yzero_memory(raw_value, sizeof(char) * 446);
-        string_mid(raw_value, trimmed, equal_index + 1, -1);  // Read the rest of the line
-        char* trimmed_value = string_trim(raw_value);
-
-        // Process the variable.
-        if (strings_equali(trimmed_var_name, "version")) {
-            // TODO: version
-        } else if (strings_equali(trimmed_var_name, "name")) {
-            string_ncopy(config->name, trimmed_value, MATERIAL_NAME_MAX_LENGTH);
-        } else if (strings_equali(trimmed_var_name, "diffuse_map_name")) {
-            string_ncopy(config->diffuse_map_name, trimmed_value, TEXTURE_NAME_MAX_LENGTH);
-        } else if (strings_equali(trimmed_var_name, "specular_map_name")) {
-            string_ncopy(config->specular_map_name, trimmed_value, TEXTURE_NAME_MAX_LENGTH);
-        } else if (strings_equali(trimmed_var_name, "normal_map_name")) {
-            string_ncopy(config->normal_map_name, trimmed_value, TEXTURE_NAME_MAX_LENGTH);
-        } else if (strings_equali(trimmed_var_name, "diffuse_color")) {
-            // Parse the color
-            if (!string_to_vector4(trimmed_value, &config->diffuse_color)) {
-                PRINT_WARNING("Error parsing diffuse_color in file '%s'. Using default of white instead.", path);
-                // NOTE: already assigned above, no need to have it here.
-            }
-        } else if (strings_equali(trimmed_var_name, "shader")) {
-            shader_name_set(config, trimmed_value);
-        } else if (strings_equali(trimmed_var_name, "shiness")) {
-            if(!string_to_f32(trimmed_value, &config->shiness)) {
-                PRINT_WARNING("Error parsing shiness in file '%s'. Using default of 32.0 instead.", path);
-                config->shiness = 32.0f;
-            }
-        }
-
-        // TODO: more fields.
-
-        // Clear the line buffer.
-        yzero_memory(line_buf, sizeof(char) * 512);
-        line_number++;
-    }
-}
 
 static b8 material_loader_load(RESOURCE_LOADER* self, const char* name, void* params, RESOURCE* out_resource) {
     if (!self || !name || !out_resource) {
@@ -169,21 +163,12 @@ static b8 material_loader_load(RESOURCE_LOADER* self, const char* name, void* pa
 
     // TODO: Should be using an allocator here.
     MATERIAL_CONFIG* config = yallocate_aligned(sizeof(MATERIAL_CONFIG), 8, MEMORY_TAG_MATERIAL_INSTANCE);
-    yzero_memory(config, sizeof(MATERIAL_CONFIG));
+    *config = material_config_default();
     config->auto_release = true;
-    config->diffuse_color = Vector4_one();  // white.
-    config->shiness = DEFAULT_SHININESS;
     snprintf(config->name, sizeof(config->name), "%s", name);
     shader_name_set(config, DEFAULT_SHADER_NAME);
 
-    b8 result = true;
-    FILE_HANDLE f;
-    if (ytext_is(bytes, size)) {
-        result = material_read(bytes, size, path, config);
-    } else if ((result = filesystem_open(path, FILE_MODE_READ, false, &f))) {
-        material_read_old(&f, path, config);
-        filesystem_close(&f);
-    }
+    const b8 result = material_read(bytes, size, path, config);
     yfree(bytes);
     if (!result) {
         string_free(config->shader_name);

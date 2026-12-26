@@ -55,7 +55,7 @@ Runtime (Game / Phone / Quest / Web / Headless)
 | [resource_types.h](../engine/src/resources/resource_types.h) | `RESOURCE_MAGIC` (`0xcafef00d`), `RESOURCE_HEADER`, and `E_RESOURCE_TYPE` enum |
 | [mesh_loader.c](../engine/src/resources/loaders/mesh_loader.c) | Imports `.obj`/`.gltf`/`.glb` (vendored `cgltf.h`) at runtime under `import_mutex` and writes `.y_mesh` / `.y_material` beside source files |
 | [image_loader.c](../engine/src/resources/loaders/image_loader.c) | Decodes images via `stb_image` and generates mipmaps at runtime |
-| [material_loader.c](../engine/src/resources/loaders/material_loader.c) | Reads `.y_material` files (`ytext`, and the older form): shader, diffuse color, shininess, diffuse/specular/normal maps |
+| [material_loader.c](../engine/src/resources/loaders/material_loader.c) | Reads and writes `.y_material` files (`ytext`): shader, color, metallic, roughness, normal, occlusion, emissive, opaque/cutout/blend, both sides |
 | [shader_loader.c](../engine/src/resources/loaders/shader_loader.c) | Loads `.shadercfg` and `.wgsl`/`.spv` sources |
 | [sky_loader.h](../engine/src/resources/loaders/sky_loader.h) | Reads `.y_sky` files, which name the six pictures of a sky |
 | [system_font_loader.c](../engine/src/resources/loaders/system_font_loader.c) | Loads TrueType / bitmap font assets |

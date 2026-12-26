@@ -20,7 +20,7 @@ YAPI void material_system_release(const char* name);
 YAPI MATERIAL* material_system_get_default(void);
 
 /**
- * @brief Changes one of a material's values, such as "diffuse_color" or "shininess". Everything drawn with the material
+ * @brief Changes one of a material's values, such as "albedo" or "roughness": all numbers of a .y_material file. Everything drawn with the material
  * shows it from the next frame on.
  *
  * @param count How many numbers the value has.
@@ -65,6 +65,18 @@ YAPI void material_system_ibl_maps_set(TEXTURE_MAP* env_cubemap, TEXTURE_MAP* ir
  * @return True on success; otherwise false.
  */
 YAPI b8 material_system_apply_instance(MATERIAL* m, b8 needs_update);
+
+/**
+ * @brief Changes when a value does that shadows depend on: the alpha of a cutout material, or where it is cut off. Then
+ * all shadows have to be drawn again.
+ */
+YAPI u64 material_system_shadow_revision_get(void);
+
+/**
+ * @brief Applies a cutout material for drawing its shadow with shader.builtin.shadow_cutout, which has to be in use.
+ * @return False if that failed, and the caster can't be drawn.
+ */
+YAPI b8 material_system_apply_shadow(MATERIAL* m, u64 renderer_frame_number);
 
 /**
  * @brief Applies local-level material data (typically just model matrix).

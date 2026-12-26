@@ -1,5 +1,6 @@
 #include "vulkan_backend.h"
 #include <stdint.h>
+#include <stdio.h>
 #include "vulkan_types.inl"
 #include "platform/vulkan_platform.h"
 #include "vulkan_device.h"
@@ -88,7 +89,7 @@ static i32 find_memory_index(VULKAN_CONTEXT* context, u32 type_filter, u32 prope
 
 static void create_command_buffers(VULKAN_CONTEXT* context);
 static b8 recreate_swapchain(VULKAN_CONTEXT* context);
-static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, VULKAN_SHADER_STAGE_CONFIG config, VULKAN_SHADER_STAGE* shader_stage);
+static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, VULKAN_SHADER_STAGE_CONFIG config, u32 variant, VULKAN_SHADER_STAGE* shader_stage);
 static b8 vulkan_buffer_copy_range_internal(VULKAN_CONTEXT* context, VkBuffer source, u64 source_offset, VkBuffer dest, u64 dest_offset, u64 size);
 
 #if YVULKAN_USE_CUSTOM_ALLOCATOR == 1
@@ -1764,7 +1765,7 @@ b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER* shader,
 
     // For now, shaders will only ever have these 3 types of descriptor pools.
     internal_shader->config.pool_sizes[0] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1024};          // HACK: max number of ubo descriptor sets.
-    internal_shader->config.pool_sizes[1] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096};  // HACK: max number of image sampler descriptor sets.
+    internal_shader->config.pool_sizes[1] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192};  // HACK: max number of image sampler descriptor sets.
     internal_shader->config.pool_sizes[2] = (VkDescriptorPoolSize){VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
     internal_shader->config.light_grid_binding = INVALID_ID;
 
@@ -1863,6 +1864,7 @@ b8 vulkan_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER* shader,
 
     // Keep a copy of the cull mode.
     internal_shader->config.cull_mode = config->cull_mode;
+    string_ncopy(internal_shader->config.defines, config->defines, sizeof(internal_shader->config.defines));
 
     return true;
 }
@@ -1897,8 +1899,9 @@ void vulkan_renderer_shader_destroy(RENDERER_PLUGIN* plugin, SHADER* s) {
         shader->mapped_uniform_buffer_block = 0;
         renderer_renderbuffer_destroy(&shader->uniform_buffer);
 
-        // Pipeline
+        // Pipelines
         vulkan_pipeline_destroy(context, &shader->pipeline);
+        for (u32 i = 0; i < SHADER_VARIANT_COUNT; ++i) vulkan_pipeline_destroy(context, &shader->variants[i]);
 
         // Shader modules
         for (u32 i = 0; i < shader->config.stage_count; ++i) {
@@ -1932,6 +1935,51 @@ void vulkan_renderer_shader_destroy(RENDERER_PLUGIN* plugin, SHADER* s) {
     }
 }
 
+static b8 shader_pipeline_create(VULKAN_CONTEXT* context, SHADER* shader, const VULKAN_SHADER_STAGE* stages, E_FACE_CULL_MODE cull_mode, VULKAN_PIPELINE* out_pipeline) {
+    VULKAN_SHADER* internal_shader = (VULKAN_SHADER*)shader->internal_data;
+    // TODO: This feels wrong to have these here, at least in this fashion. Should probably
+    // Be configured to pull from someplace instead.
+    // Viewport.
+    VkViewport viewport;
+    viewport.x = 0.0f;
+    viewport.y = (f32)context->framebuffer_height;
+    viewport.width = (f32)context->framebuffer_width;
+    viewport.height = -(f32)context->framebuffer_height;
+    viewport.minDepth = 0.0f;
+    viewport.maxDepth = 1.0f;
+
+    // Scissor
+    VkRect2D scissor;
+    scissor.offset.x = scissor.offset.y = 0;
+    scissor.extent.width = context->framebuffer_width;
+    scissor.extent.height = context->framebuffer_height;
+
+    VkPipelineShaderStageCreateInfo stage_create_infos[VULKAN_SHADER_MAX_STAGES];
+    yzero_memory(stage_create_infos, sizeof(VkPipelineShaderStageCreateInfo) * VULKAN_SHADER_MAX_STAGES);
+    for (u32 i = 0; i < internal_shader->config.stage_count; ++i) {
+        stage_create_infos[i] = stages[i].shader_stage_create_info;
+    }
+
+    VULKAN_PIPELINE_CONFIG pipeline_config = {0};
+    pipeline_config.renderpass = internal_shader->renderpass;
+    pipeline_config.stride = shader->attribute_stride;
+    pipeline_config.attribute_count = darray_length(shader->attributes);
+    pipeline_config.attributes = internal_shader->config.attributes;  // shader->attributes,
+    pipeline_config.descriptor_set_layout_count = internal_shader->config.descriptor_set_count;
+    pipeline_config.descriptor_set_layouts = internal_shader->descriptor_set_layouts;
+    pipeline_config.stage_count = internal_shader->config.stage_count;
+    pipeline_config.stages = stage_create_infos;
+    pipeline_config.viewport = viewport;
+    pipeline_config.scissor = scissor;
+    pipeline_config.cull_mode = cull_mode;
+    pipeline_config.is_wireframe = false;
+    pipeline_config.shader_flags = shader->flags;
+    pipeline_config.push_constant_range_count = shader->push_constant_range_count;
+    pipeline_config.push_constant_ranges = shader->push_constant_ranges;
+
+    return vulkan_graphics_pipeline_create(context, &pipeline_config, out_pipeline);
+}
+
 b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VkDevice logical_device = context->device.logical_device;
@@ -1941,7 +1989,7 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
     // Create a module for each stage.
     yzero_memory(internal_shader->stages, sizeof(VULKAN_SHADER_STAGE) * VULKAN_SHADER_MAX_STAGES);
     for (u32 i = 0; i < internal_shader->config.stage_count; ++i) {
-        if (!vulkan_create_shader_module(context, shader, internal_shader->config.stages[i], &internal_shader->stages[i])) {
+        if (!vulkan_create_shader_module(context, shader, internal_shader->config.stages[i], 0, &internal_shader->stages[i])) {
             PRINT_ERROR("Unable to create %s shader module for '%s'. Shader will be destroyed.", internal_shader->config.stages[i].file_name, shader->name);
             return false;
         }
@@ -2015,49 +2063,7 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
         }
     }
 
-    // TODO: This feels wrong to have these here, at least in this fashion. Should probably
-    // Be configured to pull from someplace instead.
-    // Viewport.
-    VkViewport viewport;
-    viewport.x = 0.0f;
-    viewport.y = (f32)context->framebuffer_height;
-    viewport.width = (f32)context->framebuffer_width;
-    viewport.height = -(f32)context->framebuffer_height;
-    viewport.minDepth = 0.0f;
-    viewport.maxDepth = 1.0f;
-
-    // Scissor
-    VkRect2D scissor;
-    scissor.offset.x = scissor.offset.y = 0;
-    scissor.extent.width = context->framebuffer_width;
-    scissor.extent.height = context->framebuffer_height;
-
-    VkPipelineShaderStageCreateInfo stage_create_infos[VULKAN_SHADER_MAX_STAGES];
-    yzero_memory(stage_create_infos, sizeof(VkPipelineShaderStageCreateInfo) * VULKAN_SHADER_MAX_STAGES);
-    for (u32 i = 0; i < internal_shader->config.stage_count; ++i) {
-        stage_create_infos[i] = internal_shader->stages[i].shader_stage_create_info;
-    }
-
-    VULKAN_PIPELINE_CONFIG pipeline_config = {0};
-    pipeline_config.renderpass = internal_shader->renderpass;
-    pipeline_config.stride = shader->attribute_stride;
-    pipeline_config.attribute_count = darray_length(shader->attributes);
-    pipeline_config.attributes = internal_shader->config.attributes;  // shader->attributes,
-    pipeline_config.descriptor_set_layout_count = internal_shader->config.descriptor_set_count;
-    pipeline_config.descriptor_set_layouts = internal_shader->descriptor_set_layouts;
-    pipeline_config.stage_count = internal_shader->config.stage_count;
-    pipeline_config.stages = stage_create_infos;
-    pipeline_config.viewport = viewport;
-    pipeline_config.scissor = scissor;
-    pipeline_config.cull_mode = internal_shader->config.cull_mode;
-    pipeline_config.is_wireframe = false;
-    pipeline_config.shader_flags = shader->flags;
-    pipeline_config.push_constant_range_count = shader->push_constant_range_count;
-    pipeline_config.push_constant_ranges = shader->push_constant_ranges;
-
-    b8 pipeline_result = vulkan_graphics_pipeline_create(context, &pipeline_config, &internal_shader->pipeline);
-
-    if (!pipeline_result) {
+    if (!shader_pipeline_create(context, shader, internal_shader->stages, internal_shader->config.cull_mode, &internal_shader->pipeline)) {
         PRINT_ERROR("Failed to load graphics pipeline for object shader.");
         return false;
     }
@@ -2186,6 +2192,40 @@ b8 vulkan_renderer_shader_use(RENDERER_PLUGIN* plugin, SHADER* shader) {
     return true;
 }
 
+static b8 shader_variant_create(VULKAN_CONTEXT* context, SHADER* shader, u32 variant) {
+    VULKAN_SHADER* internal = shader->internal_data;
+    VULKAN_SHADER_STAGE stages[VULKAN_SHADER_MAX_STAGES];
+    yzero_memory(stages, sizeof(stages));
+    b8 result = true;
+    for (u32 i = 0; i < internal->config.stage_count && result; ++i) {
+        result = vulkan_create_shader_module(context, shader, internal->config.stages[i], variant, &stages[i]);
+    }
+    const E_FACE_CULL_MODE cull_mode = (variant & SHADER_VARIANT_DOUBLE_SIDED) ? FACE_CULL_MODE_NONE : internal->config.cull_mode;
+    result = result && shader_pipeline_create(context, shader, stages, cull_mode, &internal->variants[variant]);
+    for (u32 i = 0; i < internal->config.stage_count; ++i) {
+        if (stages[i].handle) vkDestroyShaderModule(context->device.logical_device, stages[i].handle, context->allocator);
+    }
+    if (!result) PRINT_ERROR("Variant %u of shader '%s' could not be made.", variant, shader->name);
+    return result;
+}
+
+b8 vulkan_renderer_shader_variant_use(RENDERER_PLUGIN* plugin, SHADER* shader, u32 variant) {
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
+    VULKAN_SHADER* internal = shader->internal_data;
+    VULKAN_PIPELINE* pipeline = variant ? &internal->variants[variant] : &internal->pipeline;
+    if (!pipeline->handle) {
+        if (internal->variant_failed[variant]) return false;
+        internal->variant_failed[variant] = !shader_variant_create(context, shader, variant);
+        if (internal->variant_failed[variant]) return false;
+    }
+    // The layouts of all variants are the same, so descriptor sets stay bound.
+    if (context->bound_pipeline != pipeline->handle) {
+        vulkan_pipeline_bind(vulkan_command_buffer_current(context), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        context->bound_pipeline = pipeline->handle;
+    }
+    return true;
+}
+
 b8 vulkan_renderer_shader_bind_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
     if (!s) {
         return false;
@@ -2234,27 +2274,7 @@ b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
             TEXTURE* t = (map && map->texture) ? map->texture : texture_system_get_default_texture();
 
             if (t->generation == INVALID_ID) {
-                if (map) {
-                    switch (map->use) {
-                        case TEXTURE_USE_MAP_DIFFUSE:
-                            t = texture_system_get_default_diffuse_texture();
-                            break;
-                        case TEXTURE_USE_MAP_SPECULAR:
-                            t = texture_system_get_default_specular_texture();
-                            break;
-                        case TEXTURE_USE_MAP_NORMAL:
-                            t = texture_system_get_default_normal_texture();
-                            break;
-                        case TEXTURE_USE_MAP_CUBEMAP:
-                            t = texture_system_get_default_cube_texture();
-                            break;
-                        default:
-                            t = texture_system_get_default_texture();
-                            break;
-                    }
-                } else {
-                    t = texture_system_get_default_texture();
-                }
+                t = map ? texture_system_get_default_for_use(map->use) : texture_system_get_default_texture();
             }
 
             u32 tex_id = t->id;
@@ -2363,21 +2383,7 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
 
                 // Ensure the texture is valid.
                 if (t->generation == INVALID_ID) {
-                    switch (map->use) {
-                        case TEXTURE_USE_MAP_DIFFUSE:
-                            t = texture_system_get_default_diffuse_texture();
-                            break;
-                        case TEXTURE_USE_MAP_SPECULAR:
-                            t = texture_system_get_default_specular_texture();
-                            break;
-                        case TEXTURE_USE_MAP_NORMAL:
-                            t = texture_system_get_default_normal_texture();
-                            break;
-                        default:
-                            PRINT_WARNING("Undefined texture use %d", map->use);
-                            t = texture_system_get_default_texture();
-                            break;
-                    }
+                    t = texture_system_get_default_for_use(map->use);
                 }
 
                 u32 tex_id = t->id;
@@ -3697,7 +3703,7 @@ static void vulkan_shader_stage_info_set(VULKAN_SHADER_STAGE* shader_stage, VkSh
     shader_stage->shader_stage_create_info.pName = entry_point;
 }
 
-static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, VULKAN_SHADER_STAGE_CONFIG config, VULKAN_SHADER_STAGE* shader_stage) {
+static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, VULKAN_SHADER_STAGE_CONFIG config, u32 variant, VULKAN_SHADER_STAGE* shader_stage) {
     if (vulkan_is_spirv_file(config.file_name)) {
         if (!vulkan_create_shader_module_from_spirv(context, config.file_name, shader_stage)) {
             return false;
@@ -3721,8 +3727,11 @@ static b8 vulkan_create_shader_module(VULKAN_CONTEXT* context, SHADER* shader, V
     VkFormat target = pass && pass->color_attachment_count > 0 ? pass->color_attachment_formats[0] : VK_FORMAT_UNDEFINED;
     b8 is_srgb = target == VK_FORMAT_R8G8B8A8_SRGB || target == VK_FORMAT_B8G8R8A8_SRGB;
     b8 is_multiview = pass && pass->view_mask;
-    const char* defined_names = is_srgb ? (is_multiview ? "VULKAN SRGB_TARGET MULTIVIEW" : "VULKAN SRGB_TARGET")
-                                        : (is_multiview ? "VULKAN MULTIVIEW" : "VULKAN");
+    char defined_names[160];
+    snprintf(defined_names, sizeof(defined_names), "VULKAN%s%s%s%s %s",
+             is_srgb ? " SRGB_TARGET" : "", is_multiview ? " MULTIVIEW" : "",
+             (variant & SHADER_VARIANT_CUTOUT) ? " CUTOUT" : "", (variant & SHADER_VARIANT_DOUBLE_SIDED) ? " DOUBLE_SIDED" : "",
+             ((VULKAN_SHADER*)shader->internal_data)->config.defines);
     YNAGA_BINDING bindings[3 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES];
     u32 binding_count = vulkan_wgsl_bindings_get(shader, bindings, 2 + 2 * VULKAN_SHADER_MAX_GLOBAL_TEXTURES);
     shader_stage->handle = vulkan_wgsl_module_create(context, config.file_name, is_vertex ? YNAGA_STAGE_VERTEX : YNAGA_STAGE_FRAGMENT, entry_point, defined_names, bindings, binding_count);

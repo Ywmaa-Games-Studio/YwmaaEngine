@@ -41,6 +41,7 @@ b8 vulkan_renderer_create(void* out_interface) {
     out_renderer_backend->shader_uniform_set = vulkan_renderer_uniform_set;
     out_renderer_backend->shader_init = vulkan_renderer_shader_init;
     out_renderer_backend->shader_use = vulkan_renderer_shader_use;
+    out_renderer_backend->shader_variant_use = vulkan_renderer_shader_variant_use;
     out_renderer_backend->shader_bind_globals = vulkan_renderer_shader_bind_globals;
     out_renderer_backend->shader_bind_instance = vulkan_renderer_shader_bind_instance;
 

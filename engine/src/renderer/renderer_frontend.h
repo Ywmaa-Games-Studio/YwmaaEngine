@@ -212,7 +212,8 @@ YAPI b8 renderer_material_buffer_update(const struct RENDER_MATERIAL_BUFFER* mat
 YAPI u32 renderer_texture_number_get(const struct TEXTURE_MAP* map);
 
 /**
- * @brief Issues a single bindless Multi-Draw Indirect call for opaque world objects (optional fast path).
+ * @brief Issues one bindless Multi-Draw Indirect call per range for world objects that aren't see-through (optional fast
+ * path). It draws all of them or, when it returns false, none.
  *
  * @param count_buffer Optional: the GPU reads the number of draws from it, up to draw_count. Devices that can't do that
  * run all draw_count commands, so the unused ones must have no instances.
@@ -221,13 +222,12 @@ YAPI b8 renderer_mdi_world_draw(
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,
     RENDER_BUFFER* indirect_buffer,
-    u64 indirect_offset,
-    u32 draw_count,
     RENDER_BUFFER* count_buffer,
-    u64 count_offset);
+    const RHI_MDI_DRAW_RANGE* ranges,
+    u32 range_count);
 
 /**
- * @brief Issues one Multi-Draw Indirect call per shadow cascade (optional fast path). count_buffer works as above.
+ * @brief Issues one Multi-Draw Indirect call per batch of shadow casters (optional fast path). count_buffer works as above.
  */
 YAPI b8 renderer_mdi_shadow_draw(
     RENDERPASS* pass,
@@ -312,6 +312,12 @@ YAPI b8 renderer_shader_init(struct SHADER* s);
  * @return True on success; otherwise false.
  */
 YAPI b8 renderer_shader_use(struct SHADER* s);
+
+/**
+ * @brief Draws with a variant of the shader in use from now on, see E_SHADER_VARIANT. Go back to 0 afterwards.
+ * @return False if it can't be made. Then nothing changes.
+ */
+YAPI b8 renderer_shader_variant_use(struct SHADER* s, u32 variant);
 
 /**
  * @brief Binds global resources for use and updating.

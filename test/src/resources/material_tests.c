@@ -5,6 +5,8 @@
 #include <core/ymemory.h>
 #include <io/filesystem.h>
 #include <io/vfs.h>
+#include <math/ymath.h>
+#include <resources/loaders/material_loader.h>
 #include <resources/resource_types.h>
 #include <string.h>
 #include <systems/geometry_system.h>
@@ -22,8 +24,14 @@ static const char* const model =
     "\"images\":[{\"uri\":\"data:image/jpeg;base64,YWJj\"},{\"uri\":\"pictures/my%20bark.png\"},{\"uri\":\"gone.png\"},{\"name\":\"in/side\",\"uri\":\"data:image/png;base64,YWI=\"}],"
     "\"textures\":[{\"source\":0},{\"source\":1},{\"source\":2},{\"source\":3}],"
     "\"materials\":[{\"name\":\"Skin\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},\"baseColorFactor\":[0.5,1,1,1]}},"
-    "{\"name\":\"Skin\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":1}}},{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":2}}},"
-    "{\"name\":\"a/b\",\"normalTexture\":{\"index\":3}}]}";
+    "{\"name\":\"Skin\",\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":1},\"metallicFactor\":0,\"roughnessFactor\":0.25,\"metallicRoughnessTexture\":{\"index\":3}},"
+    "\"occlusionTexture\":{\"index\":3,\"strength\":0.5},\"emissiveFactor\":[1,0.5,0],\"extensions\":{\"KHR_materials_emissive_strength\":{\"emissiveStrength\":3}},"
+    "\"alphaMode\":\"MASK\",\"alphaCutoff\":0.4,\"doubleSided\":true},{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":2}},\"alphaMode\":\"BLEND\"},"
+    "{\"name\":\"a/b\",\"normalTexture\":{\"index\":3,\"scale\":0.5}}]}";
+
+static const char* const box = "mtllib Box.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl plain\nf 1 2 3\n";
+static const char* const box_materials =
+    "newmtl plain\nNs 6\nKd 1 0.5 1\nKe 1 0 0\nd 1\n\nnewmtl glass\nNs 10\nKd 1 1 1\nd 0.5\nmap_Ks textures\\shine.tga\n";
 
 static b8 write_file(const char* path, const char* text) {
     return filesystem_write_file(path, text, strlen(text));
@@ -39,22 +47,62 @@ static b8 file_is(const char* path, const char* expected) {
 }
 
 // Loads a material and compares it.
-static b8 material_is(const char* name, f32 red, f32 shininess, const char* diffuse, const char* normal, const char* shader) {
+static b8 material_is(const char* name, const MATERIAL_CONFIG* expected) {
     RESOURCE resource;
     if (!resource_system_load(name, RESOURCE_TYPE_MATERIAL, 0, &resource)) return false;
     const MATERIAL_CONFIG* config = resource.data;
-    const b8 result = strcmp(config->name, name) == 0 && config->diffuse_color.r == red && config->diffuse_color.a == 1.0f && config->shiness == shininess &&
-                      strcmp(config->diffuse_map_name, diffuse) == 0 && strcmp(config->normal_map_name, normal) == 0 && strcmp(config->shader_name, shader) == 0;
-    if (!result) PRINT_ERROR("Material '%s' has %f, %f, '%s', '%s', '%s'.", name, config->diffuse_color.r, config->shiness, config->diffuse_map_name, config->normal_map_name, config->shader_name);
+    b8 result = strcmp(config->name, name) == 0 && strcmp(config->shader_name, expected->shader_name) == 0 && config->alpha == expected->alpha &&
+                config->double_sided == expected->double_sided;
+    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) result = result && strcmp(config->map_names[i], expected->map_names[i]) == 0;
+    const f32 numbers[2][15] = {
+        {config->albedo.r, config->albedo.g, config->albedo.b, config->albedo.a, config->metallic, config->roughness, config->roughness_range.x, config->roughness_range.y,
+         config->emissive.r, config->emissive.g, config->emissive.b, config->emissive_strength, config->normal_scale, config->occlusion, config->alpha_cutoff},
+        {expected->albedo.r, expected->albedo.g, expected->albedo.b, expected->albedo.a, expected->metallic, expected->roughness, expected->roughness_range.x, expected->roughness_range.y,
+         expected->emissive.r, expected->emissive.g, expected->emissive.b, expected->emissive_strength, expected->normal_scale, expected->occlusion, expected->alpha_cutoff}};
+    for (u32 i = 0; i < 15; ++i) {
+        if (yabs(numbers[0][i] - numbers[1][i]) < 0.001f) continue;
+        PRINT_ERROR("Number %u of material '%s' is %f, not %f.", i, name, numbers[0][i], numbers[1][i]);
+        result = false;
+    }
+    if (!result) PRINT_ERROR("Material '%s' is wrong.", name);
     resource_system_unload(&resource);
     return result;
 }
 
+static MATERIAL_CONFIG material_expected(f32 metallic, const char* albedo_map) {
+    MATERIAL_CONFIG config = material_config_default();
+    config.shader_name = "shader.builtin.material";
+    config.metallic = metallic;
+    strcpy(config.map_names[MATERIAL_MAP_ALBEDO], albedo_map);
+    return config;
+}
+
 static b8 materials_check(void) {
-    // Those of a person, in the format of today and the one before. The first one's texture was moved since.
-    b8 ok = material_is("hand", 0.25f, 5.0f, "moved/bark", "res://models/pictures/my bark", "shader.builtin.ui");
-    ok = material_is("empty", 1.0f, 32.0f, "", "", "shader.builtin.material") && ok;
-    ok = material_is("old", 0.5f, 7.0f, "bark", "", "shader.x") && ok;
+    // Those of a person. The first one's texture was moved since.
+    MATERIAL_CONFIG expected = material_expected(0.25f, "moved/bark");
+    expected.albedo = (Vector4){{{0.25f, 1.0f, 1.0f, 0.5f}}};
+    expected.roughness = 0.5f;
+    expected.roughness_range = (Vector2){{{1.0f, 0.25f}}};
+    expected.emissive = (Vector3){{{1.0f, 0.5f, 0.0f}}};
+    expected.emissive_strength = 4.0f;
+    expected.normal_scale = 2.0f;
+    expected.occlusion = 0.75f;
+    expected.alpha = MATERIAL_ALPHA_CUTOUT;
+    expected.alpha_cutoff = 0.3f;
+    expected.double_sided = true;
+    strcpy(expected.map_names[MATERIAL_MAP_NORMAL], "res://models/pictures/my bark");
+    strcpy(expected.map_names[MATERIAL_MAP_METALLIC_ROUGHNESS], "rough");
+    b8 ok = material_is("hand", &expected);
+    // Saved and read again, nothing is lost.
+    ok = material_config_save(&expected, "res://materials/saved.y_material") && material_is("saved", &expected) && ok;
+    expected = material_expected(0.0f, "");
+    ok = material_is("empty", &expected) && ok;
+    // Textures alone are shown as they are.
+    expected.metallic = 1.0f;
+    expected.emissive = (Vector3){{{1.0f, 1.0f, 1.0f}}};
+    strcpy(expected.map_names[MATERIAL_MAP_METALLIC_ROUGHNESS], "rough");
+    strcpy(expected.map_names[MATERIAL_MAP_EMISSIVE], "glow");
+    ok = material_is("textures", &expected) && ok;
     RESOURCE resource;
     ok = !resource_system_load("broken", RESOURCE_TYPE_MATERIAL, 0, &resource) && ok;
 
@@ -69,11 +117,51 @@ static b8 materials_check(void) {
         yfree(resource.full_path);
         resource_system_unload(&resource);
         ok = file_is("res://textures/Tree_texture_0.jpg", "abc") && file_is("res://textures/in_side.png", "ab") && ok;
-        ok = material_is("Skin", 0.5f, 8.0f, "Tree_texture_0", "", "shader.builtin.material") && ok;
-        ok = material_is("Skin#2", 1.0f, 8.0f, "res://models/pictures/my bark", "", "shader.builtin.material") && ok;
-        ok = material_is("Tree_material_2", 1.0f, 8.0f, "gone", "", "shader.builtin.material") && ok;
-        ok = material_is("a_b", 1.0f, 8.0f, "", "in_side", "shader.builtin.material") && ok;
+        // What a glTF file leaves out makes a material metal. Its factors are linear, ours are as on the screen.
+        expected = material_expected(1.0f, "Tree_texture_0");
+        expected.albedo.r = 0.7297f;
+        ok = material_is("Skin", &expected) && ok;
+        expected = material_expected(0.0f, "res://models/pictures/my bark");
+        expected.roughness = 0.25f;
+        expected.emissive = (Vector3){{{1.0f, 0.7297f, 0.0f}}};
+        expected.emissive_strength = 3.0f;
+        expected.occlusion = 0.5f;
+        expected.alpha = MATERIAL_ALPHA_CUTOUT;
+        expected.alpha_cutoff = 0.4f;
+        expected.double_sided = true;
+        strcpy(expected.map_names[MATERIAL_MAP_METALLIC_ROUGHNESS], "in_side");
+        strcpy(expected.map_names[MATERIAL_MAP_OCCLUSION], "in_side");
+        ok = material_is("Skin#2", &expected) && ok;
+        expected = material_expected(1.0f, "gone");
+        expected.alpha = MATERIAL_ALPHA_BLEND;
+        ok = material_is("Tree_material_2", &expected) && ok;
+        expected = material_expected(1.0f, "");
+        expected.normal_scale = 0.5f;
+        strcpy(expected.map_names[MATERIAL_MAP_NORMAL], "in_side");
+        ok = material_is("a_b", &expected) && ok;
     }
+
+    // Meshes from before the materials changed are imported again.
+    filesystem_write_file("res://models/Tree.y_mesh", "\2\0", 2);
+    ok = resource_system_load("Tree", RESOURCE_TYPE_MESH, 0, &resource) && resource.data_size == 4 && ok;
+    yfree(resource.full_path);
+    resource_system_unload(&resource);
+
+    // A .mtl file: shininess and specular maps become roughness.
+    if (!resource_system_load("Box", RESOURCE_TYPE_MESH, 0, &resource)) return false;
+    yfree(resource.full_path);
+    resource_system_unload(&resource);
+    expected = material_expected(0.0f, "");
+    expected.albedo.g = 0.5f;
+    expected.roughness = 0.5f;
+    expected.emissive.r = 1.0f;
+    ok = material_is("plain", &expected) && ok;
+    expected = material_expected(0.0f, "");
+    expected.albedo.a = 0.5f;
+    expected.alpha = MATERIAL_ALPHA_BLEND;
+    expected.roughness_range = (Vector2){{{1.0f, 0.25f}}};
+    strcpy(expected.map_names[MATERIAL_MAP_METALLIC_ROUGHNESS], "shine");
+    ok = material_is("glass", &expected) && ok;
     return ok;
 }
 
@@ -82,10 +170,12 @@ static u8 materials_and_their_textures(void) {
     expect_to_be_true(write_file("mtest://models/Tree.gltf", model) && write_file("mtest://models/pictures/my bark.png", "x") && write_file("mtest://textures/moved/bark.png", "x"));
     expect_to_be_true(write_file("mtest://textures/moved/bark.png.import", "!version = 1\nid = \"711f9e37-b8ad-43cf-a297-127a25360e90\"\nimporter = \"image\"\ntype = \"texture\"\n"));
     expect_to_be_true(write_file("mtest://materials/hand.y_material",
-                                 "!version = 1\ndiffuse_color = [0.25, 1, 1, 1]\ndiffuse_map = @ext(1)\nnormal_map = @ext(2)\nshader = \"shader.builtin.ui\"\nshininess = 5\n"
+                                 "!version = 1\nalbedo = [0.25, 1, 1, 0.5]\nalbedo_map = @ext(1)\nnormal_map = @ext(2)\nmetallic_roughness_map = \"rough\"\nmetallic = 0.25\nroughness = 0.5\n"
+                                 "roughness_range = [1, 0.25]\nemissive = [1, 0.5, 0]\nemissive_strength = 4\nnormal_scale = 2\nocclusion = 0.75\nalpha = \"cutout\"\nalpha_cutoff = 0.3\ndouble_sided = true\n"
                                  "[ext_resource]\n1 = { id = \"711f9e37-b8ad-43cf-a297-127a25360e90\", path = \"res://textures/bark.png\" }\n2 = { path = \"res://models/pictures/my bark.png\" }\n"));
     expect_to_be_true(write_file("mtest://materials/empty.y_material", "!version = 1\n") && write_file("mtest://materials/broken.y_material", "!version = 1\nx\n"));
-    expect_to_be_true(write_file("mtest://materials/old.y_material", "# old\n\nversion=0.1\nname=old\ndiffuse_color=0.5 1.0 1.0 1.0\nshiness=7.0\ndiffuse_map_name=bark\nshader=shader.x\n"));
+    expect_to_be_true(write_file("mtest://materials/textures.y_material", "!version = 1\nmetallic_roughness_map = \"rough\"\nemissive_map = \"glow\"\n"));
+    expect_to_be_true(write_file("mtest://models/Box.obj", box) && write_file("mtest://models/Box.mtl", box_materials));
     vfs_unmount("mtest");
 
     RESOURCE_SYSTEM_CONFIG config = {.max_loader_count = 16, .asset_base_path = TEST_FOLDER};

@@ -2,6 +2,7 @@
 
 #include "webgpu_backend.h"
 #include <stdint.h>
+#include <stdio.h>
 #include "platform/webgpu_platform.h"
 #include "webgpu_swapchain.h"
 #include "webgpu_window.h"
@@ -1277,6 +1278,7 @@ b8 webgpu_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER *shader,
 
     // Keep a copy of the cull mode.
     internal_shader->config.cull_mode = config->cull_mode;
+    string_ncopy(internal_shader->config.defines, config->defines, sizeof(internal_shader->config.defines));
 
     return true;
 }
@@ -1336,8 +1338,11 @@ void webgpu_renderer_shader_destroy(RENDERER_PLUGIN* plugin, struct SHADER *s)
             }
         }
 
-        // Pipeline
+        // Pipelines
         webgpu_pipeline_destroy(context, &shader->pipeline);
+        for (u32 i = 0; i < SHADER_VARIANT_COUNT; ++i) {
+            if (shader->variants[i].handle) webgpu_pipeline_destroy(context, &shader->variants[i]);
+        }
 
         // Shader modules
         for (u32 i = 0; i < shader->config.stage_count; ++i) {
@@ -1354,22 +1359,107 @@ void webgpu_renderer_shader_destroy(RENDERER_PLUGIN* plugin, struct SHADER *s)
 
 }
 
-b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
-{
-    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-
+// variant: E_SHADER_VARIANT bits. The modules are the caller's to release.
+static b8 shader_pipeline_create(WEBGPU_CONTEXT* context, struct SHADER* shader, u32 variant, WGPUShaderModule out_modules[WEBGPU_SHADER_MAX_STAGES], WEBGPU_PIPELINE* out_pipeline) {
     WEBGPU_SHADER* shader_internal_data = (WEBGPU_SHADER*)shader->internal_data;
+    char defined_names[128];
+    snprintf(defined_names, sizeof(defined_names), "WEBGPU%s%s %s", (variant & SHADER_VARIANT_CUTOUT) ? " CUTOUT" : "",
+             (variant & SHADER_VARIANT_DOUBLE_SIDED) ? " DOUBLE_SIDED" : "", shader_internal_data->config.defines);
 
-    // TODO: should check if we are loading the same shader module
     // Create a module for each stage.
-    yzero_memory(shader_internal_data->shader_module, sizeof(WGPUShaderModule) * WEBGPU_SHADER_MAX_STAGES);
+    yzero_memory(out_modules, sizeof(WGPUShaderModule) * WEBGPU_SHADER_MAX_STAGES);
     for (u32 i = 0; i < shader_internal_data->config.stage_count; ++i) {
-        if (!webgpu_create_shader_module(context, &shader_internal_data->shader_module[i], shader_internal_data->config.stages[i].file_name)) {
+        if (!webgpu_create_shader_module(context, &out_modules[i], shader_internal_data->config.stages[i].file_name, defined_names)) {
             PRINT_ERROR("Unable to create %s shader module for '%s'. Shader will be destroyed.", shader_internal_data->config.stages[i].file_name, shader->name);
             return false;
         }
     }
 
+    WGPUVertexBufferLayout vertex_buffer_layout = {0};
+    vertex_buffer_layout.attributeCount = darray_length(shader->attributes);
+    vertex_buffer_layout.attributes = shader_internal_data->config.attributes;
+    vertex_buffer_layout.arrayStride = shader->attribute_stride;
+    vertex_buffer_layout.stepMode = WGPUVertexStepMode_Vertex;
+
+    WGPUVertexState vertex_stage_desc = {0};
+    WGPUFragmentState fragment_stage_desc = {0};
+    for (u32 i = 0; i < shader_internal_data->config.stage_count; ++i) {
+        WGPUShaderStage stage = shader_internal_data->config.stages[i].stage;
+        switch (stage)
+        {
+        case WGPUShaderStage_Vertex:
+            vertex_stage_desc.module = out_modules[i];
+            break;
+        case WGPUShaderStage_Fragment:
+            fragment_stage_desc.module = out_modules[i];
+            break;
+
+        default:
+            PRINT_ERROR("webgpu_renderer_shader_init stage not supported");
+            break;
+        }
+
+    }
+    if (!vertex_stage_desc.module){
+        PRINT_ERROR("webgpu_renderer_shader_init cannot init without vertex stage in graphics pipeline");
+        return false;
+    }
+
+    //START Vertex stage setup
+    vertex_stage_desc.bufferCount = 1;
+    vertex_stage_desc.buffers = &vertex_buffer_layout;
+    vertex_stage_desc.entryPoint = (WGPUStringView){ "vs_main", 7 };
+    vertex_stage_desc.constantCount = 0;
+    vertex_stage_desc.constants = 0;
+    //END Vertex stage setup
+
+    //START Fragment stage setup
+    b8 has_fragment_stage = fragment_stage_desc.module != 0;
+    WGPUBlendState blend_state = {0};
+    WGPUColorTargetState color_target = {0};
+    if (has_fragment_stage) {
+        fragment_stage_desc.entryPoint = (WGPUStringView){ "fs_main", 7 };
+        fragment_stage_desc.constantCount = 0;
+        fragment_stage_desc.constants = 0;
+        // Configure color blending equation
+        blend_state.color.srcFactor = WGPUBlendFactor_SrcAlpha;
+        blend_state.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
+        blend_state.color.operation = WGPUBlendOperation_Add;
+        // Configure alpha blending equation
+        // So that what is drawn into a transparent picture keeps its opacity, for drawing that somewhere else.
+        blend_state.alpha.srcFactor = WGPUBlendFactor_One;
+        blend_state.alpha.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
+        blend_state.alpha.operation = WGPUBlendOperation_Add;
+        color_target.format = shader_internal_data->renderpass->color_format;
+        color_target.blend = &blend_state;
+        color_target.writeMask = WGPUColorWriteMask_All; // We could write to only some of the color channels.
+
+        // One target, or none in a pass that only has depth.
+        fragment_stage_desc.targetCount = color_target.format != WGPUTextureFormat_Undefined ? 1 : 0;
+        fragment_stage_desc.targets = &color_target;
+    }
+    //END Fragment stage setup
+
+    WEBGPU_PIPELINE_CONFIG pipeline_config = {0};
+    pipeline_config.bind_group_layout_count = shader_internal_data->config.bind_group_count;
+    pipeline_config.bind_group_layouts = shader_internal_data->bind_group_layouts;
+    pipeline_config.vertex_stage = &vertex_stage_desc;
+    pipeline_config.fragment_stage = has_fragment_stage ? &fragment_stage_desc : NULL;
+    pipeline_config.cull_mode = (variant & SHADER_VARIANT_DOUBLE_SIDED) ? FACE_CULL_MODE_NONE : shader_internal_data->config.cull_mode;
+    pipeline_config.is_wireframe = false;
+    pipeline_config.shader_flags = shader->flags;
+    pipeline_config.pass_has_depth = shader_internal_data->renderpass->descriptor.depthStencilAttachment != NULL;
+    pipeline_config.push_constant_range_count = shader->push_constant_range_count;
+    pipeline_config.push_constant_ranges = shader->push_constant_ranges;
+
+    return webgpu_pipeline_create(context, &pipeline_config, out_pipeline) && out_pipeline->handle;
+}
+
+b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
+{
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+
+    WEBGPU_SHADER* shader_internal_data = (WEBGPU_SHADER*)shader->internal_data;
 
     // Static lookup table for our types->WebGPU ones.
     static WGPUVertexFormat* types = 0;
@@ -1403,12 +1493,6 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
 
         offset += shader->attributes[i].size;
     }
-
-    WGPUVertexBufferLayout vertex_buffer_layout = {0};
-    vertex_buffer_layout.attributeCount = attribute_count;
-    vertex_buffer_layout.attributes = shader_internal_data->config.attributes;
-    vertex_buffer_layout.arrayStride = shader->attribute_stride;
-    vertex_buffer_layout.stepMode = WGPUVertexStepMode_Vertex;
 
     // Process uniforms.
     u32 uniform_count = darray_length(shader->uniforms);
@@ -1463,83 +1547,7 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
         }
     }
 
-    WGPUVertexState vertex_stage_desc = {0};
-    WGPUFragmentState fragment_stage_desc = {0};
-    for (u32 i = 0; i < shader_internal_data->config.stage_count; ++i) {
-        WGPUShaderStage stage = shader_internal_data->config.stages[i].stage;
-        switch (stage)
-        {
-        case WGPUShaderStage_Vertex:
-            vertex_stage_desc.module = shader_internal_data->shader_module[i];
-            break;
-        case WGPUShaderStage_Fragment:
-            fragment_stage_desc.module = shader_internal_data->shader_module[i];
-            break;
-
-        default:
-            PRINT_ERROR("webgpu_renderer_shader_init stage not supported");
-            break;
-        }
-
-    }
-    if (!vertex_stage_desc.module){
-        PRINT_ERROR("webgpu_renderer_shader_init cannot init without vertex stage in graphics pipeline");
-        return false;
-    }
-
-    //START Vertex stage setup
-    vertex_stage_desc.bufferCount = 1;
-    vertex_stage_desc.buffers = &vertex_buffer_layout;
-    vertex_stage_desc.entryPoint = (WGPUStringView){ "vs_main", 7 };
-    vertex_stage_desc.constantCount = 0;
-    vertex_stage_desc.constants = 0;
-    //END Vertex stage setup
-
-    //START Fragment stage setup
-    b8 has_fragment_stage = fragment_stage_desc.module != 0;
-    WGPUBlendState blend_state = {0};
-    WGPUColorTargetState color_target = {0};
-    if (has_fragment_stage) {
-        fragment_stage_desc.entryPoint = (WGPUStringView){ "fs_main", 7 };
-        fragment_stage_desc.constantCount = 0;
-        fragment_stage_desc.constants = 0;
-        // Configure color blending equation
-        blend_state.color.srcFactor = WGPUBlendFactor_SrcAlpha;
-        blend_state.color.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
-        blend_state.color.operation = WGPUBlendOperation_Add;
-        // Configure alpha blending equation
-        // So that what is drawn into a transparent picture keeps its opacity, for drawing that somewhere else.
-        blend_state.alpha.srcFactor = WGPUBlendFactor_One;
-        blend_state.alpha.dstFactor = WGPUBlendFactor_OneMinusSrcAlpha;
-        blend_state.alpha.operation = WGPUBlendOperation_Add;
-        color_target.format = (shader_internal_data->renderpass && shader_internal_data->renderpass->color_format != WGPUTextureFormat_Undefined)
-            ? shader_internal_data->renderpass->color_format
-            : context->swapchain_format;
-        color_target.blend = &blend_state;
-        color_target.writeMask = WGPUColorWriteMask_All; // We could write to only some of the color channels.
-
-        // We have only one target because our render pass has only one output color
-        // attachment.
-        fragment_stage_desc.targetCount = 1;
-        fragment_stage_desc.targets = &color_target;
-    }
-    //END Fragment stage setup
-
-    WEBGPU_PIPELINE_CONFIG pipeline_config = {0};
-    pipeline_config.bind_group_layout_count = shader_internal_data->config.bind_group_count;
-    pipeline_config.bind_group_layouts = shader_internal_data->bind_group_layouts;
-    pipeline_config.vertex_stage = &vertex_stage_desc;
-    pipeline_config.fragment_stage = has_fragment_stage ? &fragment_stage_desc : NULL;
-    pipeline_config.cull_mode = shader_internal_data->config.cull_mode;
-    pipeline_config.is_wireframe = false;
-    pipeline_config.shader_flags = shader->flags;
-    pipeline_config.pass_has_depth = shader_internal_data->renderpass->descriptor.depthStencilAttachment != NULL;
-    pipeline_config.push_constant_range_count = shader->push_constant_range_count;
-    pipeline_config.push_constant_ranges = shader->push_constant_ranges;
-
-    b8 pipeline_result = webgpu_pipeline_create(context, &pipeline_config, &shader_internal_data->pipeline);
-
-    if (!pipeline_result) {
+    if (!shader_pipeline_create(context, shader, 0, shader_internal_data->shader_module, &shader_internal_data->pipeline)) {
         PRINT_ERROR("Failed to load graphics pipeline for object shader.");
         return false;
     }
@@ -1592,6 +1600,31 @@ b8 webgpu_renderer_shader_use(RENDERER_PLUGIN* plugin, struct SHADER *shader)
         wgpuRenderPassEncoderSetPipeline(internal_shader->renderpass->handle, internal_shader->pipeline.handle);
         context->bound_pipeline = internal_shader->pipeline.handle;
         internal_shader->instance_draw_dirty = true;
+    }
+    return true;
+}
+
+b8 webgpu_renderer_shader_variant_use(RENDERER_PLUGIN* plugin, struct SHADER* shader, u32 variant)
+{
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
+    WEBGPU_SHADER* internal = shader->internal_data;
+    WEBGPU_PIPELINE* pipeline = variant ? &internal->variants[variant] : &internal->pipeline;
+    if (!pipeline->handle) {
+        if (internal->variant_failed[variant]) return false;
+        WGPUShaderModule modules[WEBGPU_SHADER_MAX_STAGES] = {0};
+        internal->variant_failed[variant] = !shader_pipeline_create(context, shader, variant, modules, pipeline);
+        for (u32 i = 0; i < WEBGPU_SHADER_MAX_STAGES; ++i) {
+            if (modules[i]) wgpuShaderModuleRelease(modules[i]);
+        }
+        if (internal->variant_failed[variant]) {
+            PRINT_ERROR("Variant %u of shader '%s' could not be made.", variant, shader->name);
+            return false;
+        }
+    }
+    // The layouts of all variants are the same, so bind groups stay bound.
+    if (context->bound_pipeline != pipeline->handle) {
+        wgpuRenderPassEncoderSetPipeline(internal->renderpass->handle, pipeline->handle);
+        context->bound_pipeline = pipeline->handle;
     }
     return true;
 }
@@ -1700,24 +1733,7 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
 
                 // Ensure the texture is valid.
                 if (t->generation == INVALID_ID) {
-                    switch (map->use) {
-                        case TEXTURE_USE_MAP_DIFFUSE:
-                            t = texture_system_get_default_diffuse_texture();
-                            break;
-                        case TEXTURE_USE_MAP_SPECULAR:
-                            t = texture_system_get_default_specular_texture();
-                            break;
-                        case TEXTURE_USE_MAP_NORMAL:
-                            t = texture_system_get_default_normal_texture();
-                            break;
-                        case TEXTURE_USE_MAP_CUBEMAP:
-                            t = texture_system_get_default_cube_texture();
-                            break;
-                        default:
-                            PRINT_WARNING("Undefined texture use %d", map->use);
-                            t = texture_system_get_default_texture();
-                            break;
-                    }
+                    t = texture_system_get_default_for_use(map->use);
                 }
 
                 if (!t || !t->internal_data) {
@@ -2544,7 +2560,7 @@ RHI_COMPUTE_PIPELINE webgpu_renderer_compute_pipeline_create(RENDERER_PLUGIN* pl
     string_format(file_name, "%s.wgsl", desc->shader_path_base);
 
     WGPUShaderModule shader_module = 0;
-    if (!webgpu_create_shader_module(context, &shader_module, file_name) || !shader_module) {
+    if (!webgpu_create_shader_module(context, &shader_module, file_name, "WEBGPU") || !shader_module) {
         PRINT_ERROR("Failed to create WebGPU compute shader module: %s.", file_name);
         return invalid;
     }
@@ -2773,7 +2789,7 @@ static b8 webgpu_instanced_cubes_init(WEBGPU_CONTEXT* context, WEBGPU_RENDERPASS
     }
 
     WGPUShaderModule module = 0;
-    if (!webgpu_create_shader_module(context, &module, "shaders/builtin.cube_instanced.wgsl") || !module) {
+    if (!webgpu_create_shader_module(context, &module, "shaders/builtin.cube_instanced.wgsl", "WEBGPU") || !module) {
         PRINT_ERROR("webgpu_cubes: failed to create shader module.");
         goto fail;
     }

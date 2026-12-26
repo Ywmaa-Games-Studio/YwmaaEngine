@@ -50,7 +50,8 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
 | `engine/src/renderer/views/render_view_pick.c` | Object under the pointer |
 | `vulkan_renderer/src/renderer/vulkan/` | `vulkan_backend.c`, `vulkan_mdi.c` (multi-draw), `vulkan_upload.c`, `vulkan_timing.c` (GPU times), `vulkan_xr.c` (VR) |
 | `webgpu_renderer/src/renderer/webgpu/webgpu_backend.c` | WebGPU backend |
-| `assets/shaders/shader.wgsl`, `shadow.wgsl` | World material (also samples the shadows), shadow pass |
+| `assets/shaders/shader.wgsl`, `shadow.wgsl` | World material (also samples the shadows), shadow pass. Both have variants: `CUTOUT`, and the world also `DOUBLE_SIDED` |
+| `builtin.cull.compute.wgsl`, `builtin.cull_pack.compute.wgsl` | GPU culling: what is visible, then one list of draws per pipeline |
 | `testbed/src/main.zig` | All command line flags and Android extras |
 | `test/pictures/main.zig`, `testbed_lib/src/game_pictures.c` | Picture tests: comparing, and taking the pictures |
 
@@ -116,15 +117,8 @@ Each step should fit in one session. Finished steps are removed, and the others 
 
 ### 4. Materials and custom shaders
 The design is agreed: [materials-proposal.md](materials-proposal.md). Materials are values and textures plus an author's `fragment()`, and `light()` and `ambient()` for stylized looks, in plain WGSL.
-- **Its step 1 is done:** one buffer for the values of all materials with multi-draw, and a uniform buffer per material for single draws and WebGPU ([history](renderer-history.md#one-buffer-for-the-values-of-materials)). **Still to do:** measure it on the phone, multi-draw above all. Next is step 5 below, then custom `fragment()`, `light()` and `ambient()`.
+- **Its steps 1 and 2 are done:** one buffer for the values of all materials with multi-draw, and a uniform buffer per material for single draws and WebGPU ([history](renderer-history.md#one-buffer-for-the-values-of-materials)); then metallic, roughness, emissive, occlusion, cutout and both sides ([history](renderer-history.md#fuller-materials)). Next is its step 3, custom `fragment()`, then `light()` and `ambient()`.
 - **Done when:** a toon, a realistic and an unlit object stand side by side with shadows, on both backends and in VR, and Sponza is not slower.
-
-### 5. Fuller materials
-Materials have color, specular and normal maps, a color and shininess. Metallic and roughness come from glTF textures or are guessed; their plain numbers and the transparency value are ignored.
-- **Scope:** metallic, roughness, glow (emissive) and baked occlusion as values and textures, and alpha cutout for leaves and fences, also in the shadow pass. Follow the [design](materials-proposal.md), including the new form of `.y_material`; the old one is no longer read.
-- **Files:** `resource_types.h`, `mesh_loader.c`, `material_loader.c`, `material_system.c` (`builtin_values`), `shader.builtin.material.shadercfg` (size of `material_values`), `shader.wgsl`, `shadow.wgsl`, `vulkan_mdi.c`.
-- **Watch out:** cutout makes shadows slower on phones, so only draw those objects that way.
-- **Done when:** the glTF sample models for these features look right on both backends, and Sponza is not slower.
 
 ### 6. Compressed textures: size of Android apps
 Built and measured on PC, phone and Quest ([history](renderer-history.md#compressed-textures)).
@@ -159,6 +153,8 @@ Ambient occlusion is built and off by default ([history](renderer-history.md#amb
 - **Automatic culling on WebGPU uses the CPU up to 25,000 objects.** That is right on a PC, but with 4,000 meshes on the phone GPU + Hi-Z takes 46.8 instead of 60.4 ms, as fast as Vulkan (47.2 ms). Other phones and numbers of meshes have to be measured before a rule for it ([numbers](renderer-history.md#4000-meshes-on-the-phone-webgpu-against-vulkan)).
 - **Point lights, further steps:** fill the grid of lights in a compute shader once more than 256 are needed, and give each cell a tighter fit (cells have about 3 times the lights that reach a place in them). Measure first: filling it on the CPU takes 0.1 ms on the PC.
 - **Sponza's 3 lights cost 5.4 of 22.8 ms on the phone,** because without a range they reach through the whole building. A `range` in the scene file would save most of that, but changes the pictures.
+- **Importing large models is slow:** `geometry_deduplicate_vertices` compares every vertex with all others. One with 184,000 vertices takes minutes, only the first time. A hash table would fix it.
+- **Sponza's plants and chains are drawn as *blend*,** as before, because their textures have an alpha channel. Cutout would sort them right and give their shadows holes, but changes the pictures.
 - **Tonemapping as a subpass (low priority):** see "Tried" below.
 
 ## Renderer Backlog
@@ -292,6 +288,8 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 - **Android signing key:** the build silently makes a new one if `.zig-cache` was cleared, and the APK then no longer installs over the old one. Save `.zig-cache/o/bc1f7e04f2bc572724ba1eca2726fdd9/zig-generated.keystore` first. A new worktree also makes its own: build once, copy the project's key over it, and build again. A key that is there before the first build makes `keytool` fail.
 - **`apksigner`:** two at the same time can crash.
 - **Meshes imported before 2026-12-24 from glTF** have upside down textures, and wrong light if the file has no normals. Delete their `.y_mesh` files, so they are imported again.
+- **A model's `.y_mesh` holds how its materials were read.** After changes to that in `mesh_loader.c`, raise the version of the file, so that all models are imported again.
+- **A change that shadows depend on** (`alpha_cutoff`, the color's alpha, cutout itself) has to raise `material_system_shadow_revision_get()`, or the shadow cache shows the old one.
 - **WGSL:** `select()` evaluates both sides, so branch around texture samples. Browsers are stricter than `naga`, so check new shaders in one.
 - **Testing on Quest:** the headset pauses the app or goes to sleep when it is taken off. To compare builds, don't wear it, because each run then looks elsewhere. Put it on a table, keep it awake with `adb shell am broadcast -a com.oculus.vrpowermanager.prox_close`, and afterwards go back to normal with `... -a com.oculus.vrpowermanager.automation_disable`. If it shows "Press the power button to enable cameras and microphones", no VR app starts until someone presses it. Compare a screenshot of each run. Connecting the phone at the same time makes `adb` fail with "more than one device", so use `adb -s`.
 

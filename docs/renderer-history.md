@@ -952,6 +952,43 @@ Sponza, frame p50 in ms, 1,800 frames, without the UI, old and new in turns:
 
 \* Another program was busy during this run. The GPU took as long as in the others (0.43 ms).
 
-- **Not measured yet: the phone (Mali-G610).** It wasn't at hand. Multi-draw, its default, reads the new buffer, so compare that first, then `--es no_mdi 1` and `--es renderer WEBGPU`, which use uniforms as before. The commit before this one is the old version.
+- **The phone (Mali-G610) isn't slower either,** measured later with 1,200 frames. Before and after: multi-draw, which reads the new buffer, 22.69, 22.65 and 22.48, 22.54; single draws 21.79, 21.88 and 21.73, 21.62; WebGPU 22.95, 22.74 and 22.83, 23.06.
 - **The picture tests change a material's color** while the scene is drawn (`material-changed`), in all five modes. The first frame after it has to show the new color.
 - **Bugfix:** every Debug build stopped at start, because the job system's state needs an address that is a multiple of 64. All systems get one now (`systems_manager.c`).
+
+### Fuller materials
+
+Step 2 of the [materials proposal](materials-proposal.md#steps). A material has the values and textures of glTF: color, metallic, roughness, normal, occlusion and emissive, with a strength above 1 for things that glow. It is opaque, cutout or blend, and shows one or both sides. All of it is read from the file instead of guessed.
+
+- **Values:** 64 bytes, followed by the numbers of 5 textures (`MATERIAL_BUILTIN_VALUES` in `material_system.c`). As before, multi-draw reads them from the storage buffer, single draws and WebGPU as a uniform per material. Emissive and a separate occlusion texture are only read by materials that have them.
+- **`.y_material` has a new form,** described in `material_loader.h`. The old one is no longer read, and the five files in the repository are converted. Models that were imported before are imported again by themselves (`.y_mesh` versions 4 and 5).
+- **OBJ files** have specular maps, whose bright places are smooth. `roughness_range = [1.0, 0.25]` says so in the material, where the shader used to guess by the color of each pixel.
+- **Cutout and both sides are variants of the world shader** (`CUTOUT`, `DOUBLE_SIDED`), made when the first material needs them. Multi-draw makes one call per variant that is in use. GPU culling writes one list of draws with its own counter for each: 4 for the camera, 2 per shadow cascade.
+- **Shadows:** casters with holes have a list and a pixel shader of their own. All others are drawn without one, as before. Changing `alpha_cutoff` or the color's alpha draws the shadows again.
+
+**What changed in the pictures:**
+- The roof, curtains and plants of Sponza lost a shine and white sparkles. Black places in their specular maps were read as roughness 0.41 instead of 1, and colored maps as metal.
+- The duck has a stronger yellow: its file says fully rough.
+- The goggles of the flight helmet are opaque, as their file says. The alpha channel of the texture used to decide.
+
+**Checked with Khronos' sample models** on Vulkan (multi-draw, legacy, single draws), WebGPU and in VR, and all five draw the same: MetalRoughSpheres with and without textures, AlphaBlendModeTest, NormalTangentTest, EmissiveStrengthTest, DamagedHelmet, BoomBox, TwoSidedPlane, and the Compare models for roughness, metallic, occlusion, emissive strength and alpha coverage. The importer ignores where a glTF file places its parts, so that was applied to the files beforehand.
+
+**The picture tests have a shining box with holes** (`holes-added`, `holes-filled`, `holes-removed`). Its inside is seen through them, and its shadow has to change with `alpha_cutoff`.
+
+Sponza, frame p50 in ms, 1,800 frames, without the UI, old and new in turns. It is still a single multi-draw call.
+
+| | Before | Fuller materials |
+| --- | ---: | ---: |
+| PC (RTX 3070 Laptop), multi-draw | 1.66, 1.69, 1.67 | 1.65, 1.64, 1.65 |
+| PC, single draws | 1.67, 1.67, 1.65 | 1.66, 1.63, 1.65 |
+| PC, WebGPU | 1.98, 2.07, 2.02 | 2.05, 2.00, 2.04 |
+| Quest 3S, medium foveation | 14.36, 14.37 | 14.21, 14.25 |
+| Quest 3S, no foveation | 19.29, 19.45 | 18.78, 18.91 |
+| Phone (Mali-G610), multi-draw \* | 22.50, 22.45 | 22.08, 22.25 |
+| Phone, single draws \* | 21.96, 21.64 | 21.13, 21.08 |
+| Phone, WebGPU \* | 23.07, 22.81 | 22.94, 22.67 |
+
+\* 1,200 frames
+
+- **Materials that don't glow skip all of the emissive calculation,** and draws without multi-draw skip the texture derivatives that only multi-draw needs. The first version always did both, and one of its three rounds on the Quest was 0.3 to 0.4 ms slower than the old version.
+- **Bugfix:** parts of a model without a material showed a blue checkerboard with multi-draw and white otherwise. Now they are white everywhere.

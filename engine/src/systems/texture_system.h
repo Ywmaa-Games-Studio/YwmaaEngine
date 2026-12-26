@@ -9,8 +9,8 @@ typedef struct TEXTURE_SYSTEM_CONFIG {
 #define DEFAULT_TEXTURE_NAME "default"
 /** @brief The default texture name. */
 #define DEFAULT_DIFFUSE_TEXTURE_NAME "default_DIFF"
-/** @brief The default specular texture name. */
-#define DEFAULT_SPECULAR_TEXTURE_NAME "default_SPEC"
+/** @brief The name of a texture that is all black. */
+#define DEFAULT_BLACK_TEXTURE_NAME "default_BLACK"
 /** @brief The default normal texture name. */
 #define DEFAULT_NORMAL_TEXTURE_NAME "default_NORM"
 /** @brief The default cubemap texture name. */
@@ -104,9 +104,12 @@ YAPI b8 texture_system_write_data(TEXTURE* t, u32 offset, u32 size, void* data);
 
 YAPI TEXTURE* texture_system_get_default_texture(void);
 YAPI TEXTURE* texture_system_get_default_diffuse_texture(void);
-YAPI TEXTURE* texture_system_get_default_specular_texture(void);
+YAPI TEXTURE* texture_system_get_default_black_texture(void);
 YAPI TEXTURE* texture_system_get_default_normal_texture(void);
 YAPI TEXTURE* texture_system_get_default_cube_texture(void);
+
+/** @brief What to draw with while a texture is missing or still loading. */
+YAPI TEXTURE* texture_system_get_default_for_use(E_TEXTURE_USE use);
 
 /** @brief What the textures that were loaded from images need. */
 typedef struct TEXTURE_SYSTEM_STATS {

@@ -133,9 +133,11 @@ typedef struct TEXTURE {
 typedef enum E_TEXTURE_USE {
     TEXTURE_USE_UNKNOWN = 0x00,
     TEXTURE_USE_MAP_DIFFUSE = 0x01,
-    TEXTURE_USE_MAP_SPECULAR = 0x02,
+    TEXTURE_USE_MAP_METALLIC_ROUGHNESS = 0x02,
     TEXTURE_USE_MAP_NORMAL = 0x03,
     TEXTURE_USE_MAP_CUBEMAP = 0x04,
+    TEXTURE_USE_MAP_OCCLUSION = 0x05,
+    TEXTURE_USE_MAP_EMISSIVE = 0x06,
 } E_TEXTURE_USE;
 
 /** @brief Represents supported texture filtering modes. */
@@ -182,17 +184,64 @@ typedef struct SYSTEM_FONT_RESOURCE_DATA {
 } SYSTEM_FONT_RESOURCE_DATA;
 
 #define MATERIAL_NAME_MAX_LENGTH 256
+
+/** @brief How a material treats the alpha of its color: `alpha` in a .y_material file. */
+typedef enum E_MATERIAL_ALPHA {
+    /** @brief Alpha is ignored. */
+    MATERIAL_ALPHA_OPAQUE,
+    /** @brief Nothing is drawn where alpha is below alpha_cutoff, for leaves and fences. Shadows have the same holes. */
+    MATERIAL_ALPHA_CUTOUT,
+    /** @brief See-through. Such objects are sorted and drawn one by one after the others. */
+    MATERIAL_ALPHA_BLEND
+} E_MATERIAL_ALPHA;
+
+/** @brief The textures of the built-in material, in the order in which shaders find them. */
+typedef enum E_MATERIAL_MAP {
+    MATERIAL_MAP_ALBEDO,
+    /** @brief As in glTF: roughness is in green, metallic in blue. */
+    MATERIAL_MAP_METALLIC_ROUGHNESS,
+    MATERIAL_MAP_NORMAL,
+    /** @brief How much light from all around reaches a place, in red. */
+    MATERIAL_MAP_OCCLUSION,
+    MATERIAL_MAP_EMISSIVE,
+    MATERIAL_MAP_COUNT
+} E_MATERIAL_MAP;
+
+/** @brief What is in a .y_material file. material_config_default() has the values of what a file leaves out. */
 typedef struct MATERIAL_CONFIG {
     char name[MATERIAL_NAME_MAX_LENGTH];
     char* shader_name;
     b8 auto_release;
-    Vector4 diffuse_color;
-    /** @brief The shiness of the material. */
-    f32 shiness;
-    char diffuse_map_name[TEXTURE_NAME_MAX_LENGTH];
-    char specular_map_name[TEXTURE_NAME_MAX_LENGTH];
-    char normal_map_name[TEXTURE_NAME_MAX_LENGTH];
+    /** @brief Colors are as on the screen (sRGB). All values are multiplied with their texture. */
+    Vector4 albedo;
+    f32 metallic;
+    f32 roughness;
+    /**
+     * @brief What black and white in the texture mean for roughness, usually 0 and 1. {1, 0.25} reads a specular map, whose
+     * bright places are smooth.
+     */
+    Vector2 roughness_range;
+    Vector3 emissive;
+    /** @brief Makes emissive brighter than the screen can show, so that it blooms. */
+    f32 emissive_strength;
+    f32 normal_scale;
+    /** @brief How much of the occlusion texture is applied, 0 to 1. */
+    f32 occlusion;
+    E_MATERIAL_ALPHA alpha;
+    f32 alpha_cutoff;
+    b8 double_sided;
+    /** @brief By E_MATERIAL_MAP, empty where the material has no texture. */
+    char map_names[MATERIAL_MAP_COUNT][TEXTURE_NAME_MAX_LENGTH];
 } MATERIAL_CONFIG;
+
+/** @brief What is compiled into a shader's pipeline for some of its materials only, so that others don't pay for it. */
+typedef enum E_SHADER_VARIANT {
+    /** @brief Throws pixels away. Defines CUTOUT. */
+    SHADER_VARIANT_CUTOUT = 0x1,
+    /** @brief Draws back faces too. Defines DOUBLE_SIDED. */
+    SHADER_VARIANT_DOUBLE_SIDED = 0x2,
+    SHADER_VARIANT_COUNT = 4
+} E_SHADER_VARIANT;
 
 typedef struct MATERIAL {
     u32 id;
@@ -201,14 +250,19 @@ typedef struct MATERIAL {
     char name[MATERIAL_NAME_MAX_LENGTH];
     /** @brief Where its values are in the material buffer. See material_system_value_set(). */
     u32 place;
-    TEXTURE_MAP diffuse_map;
-    TEXTURE_MAP specular_map;
-    TEXTURE_MAP normal_map;
+    TEXTURE_MAP maps[MATERIAL_MAP_COUNT];
+    E_MATERIAL_ALPHA alpha;
+    /** @brief E_SHADER_VARIANT bits. */
+    u32 variant;
 
     u32 shader_id;
+    /** @brief Its instance of the shader that draws shadows with holes one by one, or INVALID_ID. Only for cutout. */
+    u32 shadow_internal_id;
 
     /** @brief Synced to the renderer's current frame number when the material has been applied that frame. */
     u32 render_frame_number;
+    /** @brief The same for its shadows. */
+    u32 shadow_frame_number;
 } MATERIAL;
 
 
@@ -457,6 +511,9 @@ typedef struct SHADER_UNIFORM_CONFIG {
 typedef struct SHADER_CONFIG {
     /** @brief The name of the shader to be created. */
     char* name;
+
+    /** @brief Names that are defined in its WGSL files, separated by spaces. */
+    char defines[64];
 
     /** @brief The face cull mode to be used. Default is BACK if not supplied. */
     E_FACE_CULL_MODE cull_mode;

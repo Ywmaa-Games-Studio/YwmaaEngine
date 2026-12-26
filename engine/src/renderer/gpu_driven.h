@@ -7,12 +7,24 @@
 //START GPU-driven object flags
 #define GPU_CULL_OBJECT_FLAG_CAMERA 0x1u  // drawn in the camera view
 #define GPU_CULL_OBJECT_FLAG_SHADOW 0x2u  // drawn in the shadow views
+// E_SHADER_VARIANT bits of the object's material, so objects with the same ones are drawn together.
+#define GPU_CULL_OBJECT_VARIANT_SHIFT 2u
 //END GPU-driven object flags
 
 // View 0 is the camera, the rest are shadow cascades.
 #define GPU_CULL_MAX_VIEWS 5u
 // The shaders have this number written in them as well.
 #define GPU_CULL_MAX_OBJECTS 4096u
+// Packed commands are in lists of objects that need the same pipeline. The camera has one per E_SHADER_VARIANT. Shadow
+// casters only differ in having holes (cutout), so each cascade has two.
+#define GPU_CULL_CAMERA_LISTS 4u
+#define GPU_CULL_MAX_LISTS (GPU_CULL_CAMERA_LISTS + (GPU_CULL_MAX_VIEWS - 1u) * 2u)
+
+/** @brief The list of an object with these flags in a view. */
+YINLINE u32 gpu_cull_list(u32 view, u32 flags) {
+    const u32 variant = (flags >> GPU_CULL_OBJECT_VARIANT_SHIFT) & (GPU_CULL_CAMERA_LISTS - 1u);
+    return view == 0 ? variant : GPU_CULL_CAMERA_LISTS + (view - 1u) * 2u + (variant & 1u);
+}
 
 //START std430 / WGSL 16-byte-aligned structs
 /** @brief What the culling shaders know about an object (48 bytes). */
@@ -28,10 +40,10 @@ typedef struct GPU_CULL_OBJECT {
     u32 pad1;
 } GPU_CULL_OBJECT;
 
-/** @brief What the culling shader leaves for the packing shader, and how many commands that one wrote (2592 bytes). */
+/** @brief What the culling shader leaves for the packing shader, and how many commands that one wrote (6208 bytes). */
 typedef struct GPU_CULL_VISIBILITY {
-    u32 draw_counts[8];                                           // per view; only GPU_CULL_MAX_VIEWS are used
-    u32 bits[GPU_CULL_MAX_VIEWS][GPU_CULL_MAX_OBJECTS / 32];  // one bit per object
+    u32 draw_counts[16];                                          // per list; only GPU_CULL_MAX_LISTS are used
+    u32 bits[GPU_CULL_MAX_LISTS][GPU_CULL_MAX_OBJECTS / 32];  // one bit per object
 } GPU_CULL_VISIBILITY;
 
 /** @brief Hi-Z depth pyramid constants (256x128, 9 mips, 256-byte-aligned float slot). */
@@ -48,7 +60,13 @@ typedef struct GPU_HIZ_BUILD_UNIFORM {
     u32 pad0;
 } GPU_HIZ_BUILD_UNIFORM;
 
-/** @brief Input for culling all objects against all views in one dispatch (640 bytes). */
+/** @brief Input for culling all objects against all views in one dispatch (832 bytes). */
+typedef struct GPU_CULL_LIST {
+    u32 first;  // command of the list, from the start of all views
+    u32 count;  // how many objects are in it, visible or not
+    u32 unused[2];
+} GPU_CULL_LIST;
+
 typedef struct GPU_CULL_UNIFORM {
     u32 object_count;
     u32 view_count;
@@ -59,6 +77,7 @@ typedef struct GPU_CULL_UNIFORM {
     u32 hiz_slot_offset_floats;
     u32 hiz_width;
     u32 hiz_height;
+    GPU_CULL_LIST lists[GPU_CULL_MAX_LISTS];  // for pack_commands, see gpu_driven_lists_set()
     Matrice4 prev_view_proj;
     Vector4 planes[GPU_CULL_MAX_VIEWS * 6];  // xyz = inward normal, w = plane distance (dot(n, p) - w >= 0 inside)
     Matrice4 prev_view_proj_right;           // of the right eye in XR, where prev_view_proj is the left one's
@@ -85,12 +104,20 @@ YAPI void gpu_driven_eyes_planes(const Matrice4* view_projections, u32 count, Ve
 YAPI b8 gpu_driven_aabb_in_planes(const Vector4 planes[6], Vector3 center, Vector3 half_extents);
 
 /**
+ * @brief Gives each list its room in the commands of its view, from the number of objects in it.
+ * @param camera_counts Objects with GPU_CULL_OBJECT_FLAG_CAMERA, by variant.
+ * @param shadow_counts Objects with GPU_CULL_OBJECT_FLAG_SHADOW: without and with holes.
+ */
+YAPI void gpu_driven_lists_set(GPU_CULL_UNIFORM* uniform, const u32 camera_counts[GPU_CULL_CAMERA_LISTS], const u32 shadow_counts[2]);
+
+/**
  * @brief CPU reference for the culling shader, without occlusion culling.
  * Each view's commands start at out_commands[view * command_stride].
- * With pack_commands, the visible objects' commands come first, in object order, and the rest have no instances.
+ * With pack_commands, the commands of each list's visible objects come first in its room, in object order, and the rest
+ * have no instances.
  * Otherwise there is one command per object, and only instance_count is written: 1 if the view sees the object, else 0.
  *
- * @param out_draw_counts Optional, how many objects each view sees (GPU_CULL_MAX_VIEWS values).
+ * @param out_draw_counts Optional, how many objects are visible per list (GPU_CULL_MAX_LISTS values).
  * @return How many objects are visible in all views together.
  */
 YAPI u32 gpu_driven_cull_cpu(const GPU_CULL_UNIFORM* uniform, const GPU_CULL_OBJECT* objects, RHI_DRAW_INDEXED_INDIRECT_COMMAND* out_commands, u32* out_draw_counts);
@@ -107,7 +134,7 @@ YAPI void gpu_driven_culler_destroy(GPU_DRIVEN_CULLER* culler);
 
 /**
  * @brief Culls all objects for all views, and writes their draw commands (see pack_commands in GPU_CULL_UNIFORM).
- * With pack_commands, the number of commands per view is in GPU_CULL_VISIBILITY.draw_counts of visibility_buf.
+ * With pack_commands, the number of commands per list is in GPU_CULL_VISIBILITY.draw_counts of visibility_buf.
  * Dispatch at most once per frame. hiz_ssbo must be a valid storage buffer even when occlusion culling is off.
  */
 YAPI b8 gpu_driven_culler_dispatch(

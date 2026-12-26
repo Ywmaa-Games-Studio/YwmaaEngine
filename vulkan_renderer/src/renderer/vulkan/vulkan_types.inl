@@ -261,6 +261,9 @@ typedef struct VULKAN_SHADER_CONFIG {
     /** @brief Face culling mode, provided by the front end. */
     E_FACE_CULL_MODE cull_mode;
 
+    /** @brief SHADER_CONFIG.defines. */
+    char defines[64];
+
 } VULKAN_SHADER_CONFIG;
 
 /**
@@ -386,6 +389,9 @@ typedef struct VULKAN_SHADER {
 
     /** @brief The pipeline associated with this shader. */
     VULKAN_PIPELINE pipeline;
+    /** @brief Those of its other variants, by E_SHADER_VARIANT bits. Made on first use. [0] is not used. */
+    VULKAN_PIPELINE variants[SHADER_VARIANT_COUNT];
+    b8 variant_failed[SHADER_VARIANT_COUNT];
 
     /** @brief The instance states for all instances. @todo TODO: make dynamic */
     u32 instance_count;

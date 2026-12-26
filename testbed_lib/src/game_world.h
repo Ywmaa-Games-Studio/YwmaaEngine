@@ -38,7 +38,7 @@ void game_world_update(struct TESTBED_GAME_STATE* state);
 
 /** @brief Turns the sun, if it doesn't shine in that direction already. */
 void game_world_sun_direction_set(GAME_WORLD* world, Vector3 direction);
-/** @brief Another material for the first model. */
-void game_world_first_material_set(GAME_WORLD* world, const char* material_name);
+/** @brief Another material for everything that an entity shows. */
+void game_world_material_set(GAME_WORLD* world, ENTITY_HANDLE entity, const char* material_name);
 /** @brief Adds a box, or moves the one that is there. */
 void game_world_box_place(GAME_WORLD* world, ENTITY_HANDLE* box, const char* name, Vector3 position, Vector3 scale);

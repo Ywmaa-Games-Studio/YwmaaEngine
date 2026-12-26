@@ -308,8 +308,19 @@ typedef struct RHI_MDI_WORLD_GLOBALS {
     struct TEXTURE_MAP* brdf_lut;
 } RHI_MDI_WORLD_GLOBALS;
 
+/** @brief The draw commands of all objects that need the same pipeline, one after another. */
+typedef struct RHI_MDI_DRAW_RANGE {
+    /** @brief E_SHADER_VARIANT bits. */
+    u32 variant;
+    u32 draw_count;
+    u64 indirect_offset;
+    u64 count_offset;  // where the number of draws is, if the draw call gets a count buffer
+} RHI_MDI_DRAW_RANGE;
+
 /** @brief Per-cascade indirect batch for a Multi-Draw Indirect shadow pass. */
 typedef struct RHI_MDI_SHADOW_CASCADE_BATCH {
+    /** @brief The materials have holes, which only a pixel shader can leave open. Needs a device with bindless textures. */
+    b8 cutout;
     Matrice4 light_space;
     Vector4 viewport;
     Vector4 scissor;
@@ -533,6 +544,13 @@ typedef struct RENDERER_PLUGIN {
      * @return True on success; otherwise false.
      */
     b8 (*shader_use)(struct RENDERER_PLUGIN* plugin, struct SHADER* shader);
+
+    /**
+     * @brief Draws with a variant of the shader in use from now on. It is made when it is needed for the first time, and
+     * keeps what is bound.
+     * @param variant E_SHADER_VARIANT bits, 0 for the shader itself.
+     */
+    b8 (*shader_variant_use)(struct RENDERER_PLUGIN* plugin, struct SHADER* shader, u32 variant);
 
     /**
      * @brief Binds global resources for use and updating.
@@ -922,11 +940,11 @@ typedef struct RENDERER_PLUGIN {
     b8 (*mdi_objects_update)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision);
 
     /**
-     * @brief Optional bindless Multi-Draw Indirect opaque world draw (Vulkan fast path).
+     * @brief Optional bindless Multi-Draw Indirect world draw, one call per range (Vulkan fast path). Draws all or nothing.
      * With count_buffer, the GPU reads the number of draws from it, up to draw_count. Without device support for that,
      * all draw_count commands run, so unused ones must have no instances.
      */
-    b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, RENDER_BUFFER* indirect_buffer, u64 indirect_offset, u32 draw_count, RENDER_BUFFER* count_buffer, u64 count_offset);
+    b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, RENDER_BUFFER* indirect_buffer, RENDER_BUFFER* count_buffer, const RHI_MDI_DRAW_RANGE* ranges, u32 range_count);
 
     /** @brief Makes these the point lights of the world shader in this frame. Called outside a renderpass. */
     b8 (*light_grid_set)(struct RENDERER_PLUGIN* plugin, const struct RENDER_LIGHT_GRID* grid);

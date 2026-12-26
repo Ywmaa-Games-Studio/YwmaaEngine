@@ -1,6 +1,7 @@
 #include "vulkan_mdi.h"
 
 #include <stddef.h>
+#include <stdio.h>
 
 #include "vulkan_types.inl"
 #include "vulkan_pipeline.h"
@@ -62,9 +63,21 @@ typedef struct VULKAN_MDI_BINDLESS_ENTRY {
     u32 tex_gen;
 } VULKAN_MDI_BINDLESS_ENTRY;
 
+/** @brief What shadow casters are drawn with, either those with holes or all others. */
+typedef struct VULKAN_MDI_SHADOW {
+    VULKAN_PIPELINE pipeline;
+    VkDescriptorSetLayout set_layout;
+    VkDescriptorPool pool;
+    VkDescriptorSet sets[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    b8 initialized;
+    b8 failed;
+} VULKAN_MDI_SHADOW;
+
 // Descriptor sets and buffer slots go by image_index.
 typedef struct VULKAN_MDI_STATE {
-    VULKAN_PIPELINE pipeline;
+    // By E_SHADER_VARIANT bits, made when they are needed. Their layouts are the same.
+    VULKAN_PIPELINE pipelines[SHADER_VARIANT_COUNT];
+    b8 pipeline_failed[SHADER_VARIANT_COUNT];
     VkDescriptorSetLayout global_set_layout;
     VkDescriptorSetLayout bindless_set_layout;
     VkDescriptorPool global_pool;
@@ -88,13 +101,8 @@ typedef struct VULKAN_MDI_STATE {
     b8 failed;
     b8 objects_failed;
 
-    // Shadow MDI pipeline & SSBO state (independent of bindless world state).
-    VULKAN_PIPELINE shadow_pipeline;
-    VkDescriptorSetLayout shadow_set_layout;
-    VkDescriptorPool shadow_pool;
-    VkDescriptorSet shadow_sets[VULKAN_MAX_SWAPCHAIN_IMAGES];
-    b8 shadow_initialized;
-    b8 shadow_failed;
+    // [0] works without bindless textures. [1] is for casters with holes, only made when there are some.
+    VULKAN_MDI_SHADOW shadows[2];
 
     // Instanced cubes pipeline & geometry state (works on both modern & legacy Vulkan).
     VULKAN_PIPELINE cube_pipeline;
@@ -150,7 +158,8 @@ static VkSampler vulkan_mdi_resolve_sampler(VULKAN_CONTEXT* context, VULKAN_MDI_
 }
 
 static u32 vulkan_mdi_register_texture(VULKAN_CONTEXT* context, VULKAN_MDI_STATE* state, const TEXTURE_MAP* map) {
-    TEXTURE* tex = (map && map->texture && map->texture->internal_data) ? map->texture : texture_system_get_default_texture();
+    TEXTURE* tex = map ? map->texture : 0;
+    if (!tex || !tex->internal_data) tex = map ? texture_system_get_default_for_use(map->use) : texture_system_get_default_texture();
     if (!tex || !tex->internal_data) {
         return 0;
     }
@@ -281,17 +290,101 @@ static b8 vulkan_mdi_textures_init(VULKAN_CONTEXT* context, VULKAN_MDI_STATE* st
 // Where the MDI variant of shader.wgsl finds its resources, see the set layouts in vulkan_mdi_init.
 static const YNAGA_BINDING vulkan_mdi_world_bindings[] = {
     // {group, binding, set, vulkan_binding}: a sampler and its texture share one descriptor.
-    {2, 6, 0, 1}, {2, 7, 0, 1},    // shadow_map
-    {2, 8, 0, 2}, {2, 9, 0, 2},    // env_cubemap
-    {2, 10, 0, 3}, {2, 11, 0, 3},  // irradiance_map
-    {2, 12, 0, 4}, {2, 13, 0, 4},  // prefilter_map
-    {2, 14, 0, 5}, {2, 15, 0, 5},  // brdf_lut
+    {2, 10, 0, 1}, {2, 11, 0, 1},   // shadow_map
+    {2, 12, 0, 2}, {2, 13, 0, 2},   // env_cubemap
+    {2, 14, 0, 3}, {2, 15, 0, 3},  // irradiance_map
+    {2, 16, 0, 4}, {2, 17, 0, 4},  // prefilter_map
+    {2, 18, 0, 5}, {2, 19, 0, 5},  // brdf_lut
     {1, 0, 1, 0}, {1, 1, 1, 0},    // bindless textures
     {0, 1, 0, 7},                  // light_grid
     {0, 2, 0, 8},                  // material_buffer
 };
 
-static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
+static void vertex_attributes_get(VkVertexInputAttributeDescription out_attributes[5]) {
+    const u32 offsets[5] = {offsetof(Vertex3D, position), offsetof(Vertex3D, normal), offsetof(Vertex3D, texcoord), offsetof(Vertex3D, color), offsetof(Vertex3D, tangent)};
+    const VkFormat formats[5] = {VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32B32_SFLOAT};
+    for (u32 i = 0; i < 5; ++i) {
+        out_attributes[i] = (VkVertexInputAttributeDescription){.location = i, .format = formats[i], .offset = offsets[i]};
+    }
+}
+
+static b8 vulkan_mdi_pipeline_ensure(VULKAN_CONTEXT* context, VULKAN_MDI_STATE* state, VULKAN_RENDERPASS* pass, u32 variant) {
+    if (state->pipelines[variant].handle || state->pipeline_failed[variant]) {
+        return !state->pipeline_failed[variant];
+    }
+    VkDevice device = context->device.logical_device;
+    VkAllocationCallbacks* alloc = context->allocator;
+    state->pipeline_failed[variant] = true;
+
+    u32 binding_count = sizeof(vulkan_mdi_world_bindings) / sizeof(vulkan_mdi_world_bindings[0]);
+    char defined_names[64];
+    snprintf(defined_names, sizeof(defined_names), "VULKAN MDI%s%s%s", pass->view_mask ? " MULTIVIEW" : "",
+             (variant & SHADER_VARIANT_CUTOUT) ? " CUTOUT" : "", (variant & SHADER_VARIANT_DOUBLE_SIDED) ? " DOUBLE_SIDED" : "");
+    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/shader.wgsl", YNAGA_STAGE_VERTEX, "vs_main", defined_names, vulkan_mdi_world_bindings, binding_count);
+    VkShaderModule frag_mod = vulkan_wgsl_module_create(context, "shaders/shader.wgsl", YNAGA_STAGE_FRAGMENT, "fs_main", defined_names, vulkan_mdi_world_bindings, binding_count);
+    if (!vert_mod || !frag_mod) {
+        if (vert_mod) {
+            vkDestroyShaderModule(device, vert_mod, alloc);
+        }
+        if (frag_mod) {
+            vkDestroyShaderModule(device, frag_mod, alloc);
+        }
+        return false;
+    }
+
+    VkPipelineShaderStageCreateInfo stages[2];
+    yzero_memory(stages, sizeof(stages));
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vert_mod;
+    stages[0].pName = "vs_main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = frag_mod;
+    stages[1].pName = "fs_main";
+
+    VkVertexInputAttributeDescription attrs[5];
+    vertex_attributes_get(attrs);
+
+    VkDescriptorSetLayout set_layouts[2] = {state->global_set_layout, state->bindless_set_layout};
+
+    VkViewport viewport = {0};
+    viewport.width = (f32)(context->framebuffer_width > 0 ? context->framebuffer_width : 1280);
+    viewport.height = (f32)(context->framebuffer_height > 0 ? context->framebuffer_height : 720);
+    viewport.maxDepth = 1.0f;
+    VkRect2D scissor = {0};
+    scissor.extent.width = (u32)viewport.width;
+    scissor.extent.height = (u32)viewport.height;
+
+    VULKAN_PIPELINE_CONFIG pipe_cfg = {0};
+    pipe_cfg.renderpass = pass;
+    pipe_cfg.stride = sizeof(Vertex3D);
+    pipe_cfg.attribute_count = 5;
+    pipe_cfg.attributes = attrs;
+    pipe_cfg.descriptor_set_layout_count = 2;
+    pipe_cfg.descriptor_set_layouts = set_layouts;
+    pipe_cfg.stage_count = 2;
+    pipe_cfg.stages = stages;
+    pipe_cfg.viewport = viewport;
+    pipe_cfg.scissor = scissor;
+    pipe_cfg.cull_mode = (variant & SHADER_VARIANT_DOUBLE_SIDED) ? FACE_CULL_MODE_NONE : FACE_CULL_MODE_BACK;
+    pipe_cfg.is_wireframe = false;
+    pipe_cfg.shader_flags = SHADER_FLAG_DEPTH_TEST | SHADER_FLAG_DEPTH_WRITE;
+    pipe_cfg.push_constant_range_count = 0;
+    pipe_cfg.push_constant_ranges = 0;
+
+    b8 pipe_ok = vulkan_graphics_pipeline_create(context, &pipe_cfg, &state->pipelines[variant]);
+    vkDestroyShaderModule(device, vert_mod, alloc);
+    vkDestroyShaderModule(device, frag_mod, alloc);
+    if (!pipe_ok) {
+        PRINT_ERROR("vulkan_mdi: failed to create graphics pipeline.");
+        return false;
+    }
+    state->pipeline_failed[variant] = false;
+    return true;
+}
+
+static b8 vulkan_mdi_init(VULKAN_CONTEXT* context) {
     VULKAN_MDI_STATE* state = vulkan_mdi_state_get(context);
     if (state->initialized) {
         return true;
@@ -368,85 +461,6 @@ static b8 vulkan_mdi_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
         goto fail;
     }
 
-    // Compile shaders & build graphics pipeline.
-    u32 binding_count = sizeof(vulkan_mdi_world_bindings) / sizeof(vulkan_mdi_world_bindings[0]);
-    const char* defined_names = pass->view_mask ? "VULKAN MDI MULTIVIEW" : "VULKAN MDI";
-    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/shader.wgsl", YNAGA_STAGE_VERTEX, "vs_main", defined_names, vulkan_mdi_world_bindings, binding_count);
-    VkShaderModule frag_mod = vulkan_wgsl_module_create(context, "shaders/shader.wgsl", YNAGA_STAGE_FRAGMENT, "fs_main", defined_names, vulkan_mdi_world_bindings, binding_count);
-    if (!vert_mod || !frag_mod) {
-        if (vert_mod) {
-            vkDestroyShaderModule(device, vert_mod, alloc);
-        }
-        if (frag_mod) {
-            vkDestroyShaderModule(device, frag_mod, alloc);
-        }
-        goto fail;
-    }
-
-    VkPipelineShaderStageCreateInfo stages[2];
-    yzero_memory(stages, sizeof(stages));
-    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vert_mod;
-    stages[0].pName = "vs_main";
-    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = frag_mod;
-    stages[1].pName = "fs_main";
-
-    VkVertexInputAttributeDescription attrs[5];
-    yzero_memory(attrs, sizeof(attrs));
-    attrs[0].location = 0;
-    attrs[0].format = VK_FORMAT_R32G32B32_SFLOAT;
-    attrs[0].offset = (u32)offsetof(Vertex3D, position);
-    attrs[1].location = 1;
-    attrs[1].format = VK_FORMAT_R32G32B32_SFLOAT;
-    attrs[1].offset = (u32)offsetof(Vertex3D, normal);
-    attrs[2].location = 2;
-    attrs[2].format = VK_FORMAT_R32G32_SFLOAT;
-    attrs[2].offset = (u32)offsetof(Vertex3D, texcoord);
-    attrs[3].location = 3;
-    attrs[3].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-    attrs[3].offset = (u32)offsetof(Vertex3D, color);
-    attrs[4].location = 4;
-    attrs[4].format = VK_FORMAT_R32G32B32_SFLOAT;
-    attrs[4].offset = (u32)offsetof(Vertex3D, tangent);
-
-    VkDescriptorSetLayout set_layouts[2] = {state->global_set_layout, state->bindless_set_layout};
-
-    VkViewport viewport = {0};
-    viewport.width = (f32)(context->framebuffer_width > 0 ? context->framebuffer_width : 1280);
-    viewport.height = (f32)(context->framebuffer_height > 0 ? context->framebuffer_height : 720);
-    viewport.maxDepth = 1.0f;
-    VkRect2D scissor = {0};
-    scissor.extent.width = (u32)viewport.width;
-    scissor.extent.height = (u32)viewport.height;
-
-    VULKAN_PIPELINE_CONFIG pipe_cfg = {0};
-    pipe_cfg.renderpass = pass;
-    pipe_cfg.stride = sizeof(Vertex3D);
-    pipe_cfg.attribute_count = 5;
-    pipe_cfg.attributes = attrs;
-    pipe_cfg.descriptor_set_layout_count = 2;
-    pipe_cfg.descriptor_set_layouts = set_layouts;
-    pipe_cfg.stage_count = 2;
-    pipe_cfg.stages = stages;
-    pipe_cfg.viewport = viewport;
-    pipe_cfg.scissor = scissor;
-    pipe_cfg.cull_mode = FACE_CULL_MODE_BACK;
-    pipe_cfg.is_wireframe = false;
-    pipe_cfg.shader_flags = SHADER_FLAG_DEPTH_TEST | SHADER_FLAG_DEPTH_WRITE;
-    pipe_cfg.push_constant_range_count = 0;
-    pipe_cfg.push_constant_ranges = 0;
-
-    b8 pipe_ok = vulkan_graphics_pipeline_create(context, &pipe_cfg, &state->pipeline);
-    vkDestroyShaderModule(device, vert_mod, alloc);
-    vkDestroyShaderModule(device, frag_mod, alloc);
-    if (!pipe_ok) {
-        PRINT_ERROR("vulkan_mdi: failed to create graphics pipeline.");
-        goto fail;
-    }
-
     // Create & bind the host-visible UBO (one slice per swapchain slot).
     u64 ubo_total = (u64)VULKAN_MAX_SWAPCHAIN_IMAGES * VULKAN_MDI_GLOBAL_UBO_STRIDE;
     if (!renderer_renderbuffer_create(RENDERBUFFER_TYPE_UNIFORM, ubo_total, false, &state->global_ubo_buffer) ||
@@ -484,9 +498,7 @@ void vulkan_mdi_shutdown(VULKAN_CONTEXT* context) {
         renderer_renderbuffer_unbind(&state->global_ubo_buffer);
         renderer_renderbuffer_destroy(&state->global_ubo_buffer);
     }
-    if (state->pipeline.handle || state->pipeline.pipeline_layout) {
-        vulkan_pipeline_destroy(context, &state->pipeline);
-    }
+    for (u32 i = 0; i < SHADER_VARIANT_COUNT; ++i) vulkan_pipeline_destroy(context, &state->pipelines[i]);
     if (state->bindless_pool) {
         vkDestroyDescriptorPool(device, state->bindless_pool, alloc);
     }
@@ -503,14 +515,11 @@ void vulkan_mdi_shutdown(VULKAN_CONTEXT* context) {
         vkDestroySampler(device, state->default_sampler, alloc);
     }
 
-    if (state->shadow_pipeline.handle || state->shadow_pipeline.pipeline_layout) {
-        vulkan_pipeline_destroy(context, &state->shadow_pipeline);
-    }
-    if (state->shadow_pool) {
-        vkDestroyDescriptorPool(device, state->shadow_pool, alloc);
-    }
-    if (state->shadow_set_layout) {
-        vkDestroyDescriptorSetLayout(device, state->shadow_set_layout, alloc);
+    for (u32 i = 0; i < 2; ++i) {
+        VULKAN_MDI_SHADOW* shadow = &state->shadows[i];
+        vulkan_pipeline_destroy(context, &shadow->pipeline);
+        if (shadow->pool) vkDestroyDescriptorPool(device, shadow->pool, alloc);
+        if (shadow->set_layout) vkDestroyDescriptorSetLayout(device, shadow->set_layout, alloc);
     }
 
     if (state->cube_vb.internal_data) {
@@ -642,25 +651,26 @@ b8 vulkan_renderer_mdi_world_draw(
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,
     RENDER_BUFFER* indirect_buffer,
-    u64 indirect_offset,
-    u32 draw_count,
     RENDER_BUFFER* count_buffer,
-    u64 count_offset) {
-    if (!plugin || !pass || !pass->internal_data || !globals || draw_count == 0 || !indirect_buffer || !indirect_buffer->internal_data) {
+    const RHI_MDI_DRAW_RANGE* ranges,
+    u32 range_count) {
+    if (!plugin || !pass || !pass->internal_data || !globals || range_count == 0 || !indirect_buffer || !indirect_buffer->internal_data) {
         return false;
     }
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     if (!context || !context->device.supports_bindless || !context->device.supports_multi_draw_indirect) {
         return false;
     }
-    if (draw_count > VULKAN_MDI_MAX_DRAWS) {
-        return false;
-    }
-
-    if (!vulkan_mdi_init(context, (VULKAN_RENDERPASS*)pass->internal_data)) {
+    if (!vulkan_mdi_init(context)) {
         return false;
     }
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
+    // All of them first, because this has to draw everything or nothing.
+    for (u32 i = 0; i < range_count; ++i) {
+        if (ranges[i].draw_count > VULKAN_MDI_MAX_DRAWS || !vulkan_mdi_pipeline_ensure(context, state, (VULKAN_RENDERPASS*)pass->internal_data, ranges[i].variant)) {
+            return false;
+        }
+    }
     if (!state->draw_cpu_scratch || !vulkan_materials_ensure(plugin)) {
         return false;  // vulkan_renderer_mdi_objects_update comes first.
     }
@@ -744,13 +754,14 @@ b8 vulkan_renderer_mdi_world_draw(
     writes[8].pBufferInfo = &materials_info;
     vkUpdateDescriptorSets(context->device.logical_device, 9, writes, 0, 0);
 
-    // Bind pipeline, Set 0 + Set 1, and issue ONE Multi-Draw Indirect call!
+    // One call for each pipeline that is needed. Usually that is a single one.
     VULKAN_COMMAND_BUFFER* cmd = &context->graphics_command_buffers[context->command_buffer_index];
-    vkCmdBindPipeline(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->pipeline.handle);
     VkDescriptorSet sets[2] = {global_set, state->bindless_set};
-    vkCmdBindDescriptorSets(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->pipeline.pipeline_layout, 0, 2, sets, 0, 0);
-
-    vulkan_mdi_draw(context, cmd->handle, indirect_buffer, indirect_offset, draw_count, count_buffer, count_offset);
+    vkCmdBindDescriptorSets(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->pipelines[ranges[0].variant].pipeline_layout, 0, 2, sets, 0, 0);
+    for (u32 i = 0; i < range_count; ++i) {
+        vkCmdBindPipeline(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->pipelines[ranges[i].variant].handle);
+        vulkan_mdi_draw(context, cmd->handle, indirect_buffer, ranges[i].indirect_offset, ranges[i].draw_count, count_buffer, ranges[i].count_offset);
+    }
 
     // Invalidate cached regular-shader state so subsequent transparent/fallback draws rebind cleanly.
     context->bound_pipeline = VK_NULL_HANDLE;
@@ -760,54 +771,57 @@ b8 vulkan_renderer_mdi_world_draw(
     return true;
 }
 
-static b8 vulkan_mdi_shadow_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pass) {
+static b8 vulkan_mdi_shadow_init(RENDERER_PLUGIN* plugin, VULKAN_RENDERPASS* pass, b8 cutout) {
+    VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
     if (!state || !state->draw_cpu_scratch) {
         return false;  // vulkan_renderer_mdi_objects_update comes first.
     }
-    if (state->shadow_initialized) {
-        return true;
+    VULKAN_MDI_SHADOW* shadow = &state->shadows[cutout ? 1 : 0];
+    if (shadow->initialized || shadow->failed) {
+        return shadow->initialized;
     }
-    if (state->shadow_failed) {
+    // Casters with holes also need the values and textures of their materials.
+    if (cutout && (!context->device.supports_bindless || !vulkan_mdi_textures_init(context, state) || !vulkan_materials_ensure(plugin))) {
+        shadow->failed = true;
         return false;
     }
+    const u32 buffer_count = cutout ? 2 : 1;
 
     VkDevice device = context->device.logical_device;
     VkAllocationCallbacks* alloc = context->allocator;
 
-    VkDescriptorSetLayoutBinding binding = {0};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-
+    // draws and material_buffer.
+    const VkDescriptorSetLayoutBinding buffer_bindings[2] = {
+        {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, 0},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0}};
     VkDescriptorSetLayoutCreateInfo layout_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layout_info.bindingCount = 1;
-    layout_info.pBindings = &binding;
-    if (!vulkan_result_is_success(vkCreateDescriptorSetLayout(device, &layout_info, alloc, &state->shadow_set_layout))) {
+    layout_info.bindingCount = buffer_count;
+    layout_info.pBindings = buffer_bindings;
+    if (!vulkan_result_is_success(vkCreateDescriptorSetLayout(device, &layout_info, alloc, &shadow->set_layout))) {
         PRINT_ERROR("vulkan_mdi_shadow: failed to create descriptor set layout.");
         goto fail;
     }
 
-    VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VULKAN_MAX_SWAPCHAIN_IMAGES};
+    VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, buffer_count * VULKAN_MAX_SWAPCHAIN_IMAGES};
     VkDescriptorPoolCreateInfo pool_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool_info.poolSizeCount = 1;
     pool_info.pPoolSizes = &pool_size;
     pool_info.maxSets = VULKAN_MAX_SWAPCHAIN_IMAGES;
-    if (!vulkan_result_is_success(vkCreateDescriptorPool(device, &pool_info, alloc, &state->shadow_pool))) {
+    if (!vulkan_result_is_success(vkCreateDescriptorPool(device, &pool_info, alloc, &shadow->pool))) {
         PRINT_ERROR("vulkan_mdi_shadow: failed to create descriptor pool.");
         goto fail;
     }
 
     VkDescriptorSetLayout layouts[VULKAN_MAX_SWAPCHAIN_IMAGES];
     for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
-        layouts[i] = state->shadow_set_layout;
+        layouts[i] = shadow->set_layout;
     }
     VkDescriptorSetAllocateInfo alloc_info = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    alloc_info.descriptorPool = state->shadow_pool;
+    alloc_info.descriptorPool = shadow->pool;
     alloc_info.descriptorSetCount = VULKAN_MAX_SWAPCHAIN_IMAGES;
     alloc_info.pSetLayouts = layouts;
-    if (!vulkan_result_is_success(vkAllocateDescriptorSets(device, &alloc_info, state->shadow_sets))) {
+    if (!vulkan_result_is_success(vkAllocateDescriptorSets(device, &alloc_info, shadow->sets))) {
         PRINT_ERROR("vulkan_mdi_shadow: failed to allocate descriptor sets.");
         goto fail;
     }
@@ -815,43 +829,42 @@ static b8 vulkan_mdi_shadow_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pas
     // Written once: the shadows can take several passes in one frame, and a set must not change once it is bound.
     for (u32 i = 0; i < VULKAN_MAX_SWAPCHAIN_IMAGES; ++i) {
         const u64 slot_size = (u64)VULKAN_MDI_MAX_DRAWS * sizeof(VULKAN_MDI_DRAW_DATA);
-        VkDescriptorBufferInfo buf_info = {((VULKAN_BUFFER*)state->draw_ssbo_buffer.internal_data)->handle, i * slot_size, slot_size};
-        VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet = state->shadow_sets[i];
-        write.dstBinding = 0;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        write.pBufferInfo = &buf_info;
-        vkUpdateDescriptorSets(device, 1, &write, 0, 0);
+        VkDescriptorBufferInfo buf_infos[2] = {{((VULKAN_BUFFER*)state->draw_ssbo_buffer.internal_data)->handle, i * slot_size, slot_size}};
+        if (cutout) buf_infos[1] = vulkan_materials_descriptor_get(context, i);
+        VkWriteDescriptorSet writes[2];
+        for (u32 b = 0; b < buffer_count; ++b) {
+            writes[b] = (VkWriteDescriptorSet){
+                .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = shadow->sets[i],
+                .dstBinding = b,
+                .descriptorCount = 1,
+                .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .pBufferInfo = &buf_infos[b]};
+        }
+        vkUpdateDescriptorSets(device, buffer_count, writes, 0, 0);
     }
 
-    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/shadow.wgsl", YNAGA_STAGE_VERTEX, "vs_main", "VULKAN MDI", 0, 0);
-    if (!vert_mod) {
+    const YNAGA_BINDING bindings[] = {{1, 0, 1, 0}, {1, 1, 1, 0}};  // as in vulkan_mdi_world_bindings
+    const char* defined_names = cutout ? "VULKAN MDI CUTOUT" : "VULKAN MDI";
+    VkShaderModule vert_mod = vulkan_wgsl_module_create(context, "shaders/shadow.wgsl", YNAGA_STAGE_VERTEX, "vs_main", defined_names, bindings, cutout ? 2 : 0);
+    VkShaderModule frag_mod = cutout ? vulkan_wgsl_module_create(context, "shaders/shadow.wgsl", YNAGA_STAGE_FRAGMENT, "fs_main", defined_names, bindings, 2) : 0;
+    if (!vert_mod || (cutout && !frag_mod)) {
+        if (vert_mod) vkDestroyShaderModule(device, vert_mod, alloc);
+        if (frag_mod) vkDestroyShaderModule(device, frag_mod, alloc);
         goto fail;
     }
 
-    VkPipelineShaderStageCreateInfo stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
-    stage.stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stage.module = vert_mod;
-    stage.pName = "vs_main";
+    VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vert_mod;
+    stages[0].pName = "vs_main";
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = frag_mod;
+    stages[1].pName = "fs_main";
 
     VkVertexInputAttributeDescription attrs[5];
-    yzero_memory(attrs, sizeof(attrs));
-    attrs[0].location = 0;
-    attrs[0].format = VK_FORMAT_R32G32B32_SFLOAT;
-    attrs[0].offset = (u32)offsetof(Vertex3D, position);
-    attrs[1].location = 1;
-    attrs[1].format = VK_FORMAT_R32G32B32_SFLOAT;
-    attrs[1].offset = (u32)offsetof(Vertex3D, normal);
-    attrs[2].location = 2;
-    attrs[2].format = VK_FORMAT_R32G32_SFLOAT;
-    attrs[2].offset = (u32)offsetof(Vertex3D, texcoord);
-    attrs[3].location = 3;
-    attrs[3].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-    attrs[3].offset = (u32)offsetof(Vertex3D, color);
-    attrs[4].location = 4;
-    attrs[4].format = VK_FORMAT_R32G32B32_SFLOAT;
-    attrs[4].offset = (u32)offsetof(Vertex3D, tangent);
+    vertex_attributes_get(attrs);
+    const VkDescriptorSetLayout set_layouts[2] = {shadow->set_layout, state->bindless_set_layout};
 
     range pc_range = {0, sizeof(Matrice4)};
     VkViewport viewport = {0, 0, 2048.0f, 2048.0f, 0.0f, 1.0f};
@@ -862,10 +875,10 @@ static b8 vulkan_mdi_shadow_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pas
     pipe_cfg.stride = sizeof(Vertex3D);
     pipe_cfg.attribute_count = 5;
     pipe_cfg.attributes = attrs;
-    pipe_cfg.descriptor_set_layout_count = 1;
-    pipe_cfg.descriptor_set_layouts = &state->shadow_set_layout;
-    pipe_cfg.stage_count = 1;
-    pipe_cfg.stages = &stage;
+    pipe_cfg.descriptor_set_layout_count = cutout ? 2 : 1;
+    pipe_cfg.descriptor_set_layouts = (VkDescriptorSetLayout*)set_layouts;
+    pipe_cfg.stage_count = cutout ? 2 : 1;
+    pipe_cfg.stages = stages;
     pipe_cfg.viewport = viewport;
     pipe_cfg.scissor = scissor;
     pipe_cfg.cull_mode = FACE_CULL_MODE_NONE;
@@ -874,19 +887,20 @@ static b8 vulkan_mdi_shadow_init(VULKAN_CONTEXT* context, VULKAN_RENDERPASS* pas
     pipe_cfg.push_constant_range_count = 1;
     pipe_cfg.push_constant_ranges = &pc_range;
 
-    b8 ok = vulkan_graphics_pipeline_create(context, &pipe_cfg, &state->shadow_pipeline);
+    b8 ok = vulkan_graphics_pipeline_create(context, &pipe_cfg, &shadow->pipeline);
     vkDestroyShaderModule(device, vert_mod, alloc);
+    if (frag_mod) vkDestroyShaderModule(device, frag_mod, alloc);
     if (!ok) {
         PRINT_ERROR("vulkan_mdi_shadow: failed to create graphics pipeline.");
         goto fail;
     }
 
-    state->shadow_initialized = true;
-    PRINT_INFO("Vulkan Multi-Draw Indirect shadow pipeline ready (max %u casters).", VULKAN_MDI_MAX_DRAWS);
+    shadow->initialized = true;
+    PRINT_INFO("Vulkan Multi-Draw Indirect shadow pipeline ready%s (max %u casters).", cutout ? " for casters with holes" : "", VULKAN_MDI_MAX_DRAWS);
     return true;
 
 fail:
-    state->shadow_failed = true;
+    shadow->failed = true;
     return false;
 }
 
@@ -904,22 +918,25 @@ b8 vulkan_renderer_mdi_shadow_draw(
     if (!context || !context->device.supports_multi_draw_indirect) {
         return false;
     }
-    if (!vulkan_mdi_shadow_init(context, (VULKAN_RENDERPASS*)pass->internal_data)) {
-        return false;
+    for (u32 c = 0; c < cascade_count; ++c) {
+        if (cascades[c].draw_count > 0 && !vulkan_mdi_shadow_init(plugin, (VULKAN_RENDERPASS*)pass->internal_data, cascades[c].cutout)) {
+            return false;
+        }
     }
     VULKAN_MDI_STATE* state = (VULKAN_MDI_STATE*)context->mdi_state;
 
     u32 set_index = context->image_index < VULKAN_MAX_SWAPCHAIN_IMAGES ? context->image_index : 0;
-    VkDescriptorSet dst_set = state->shadow_sets[set_index];
 
     VULKAN_COMMAND_BUFFER* cmd = &context->graphics_command_buffers[context->command_buffer_index];
-    vkCmdBindPipeline(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->shadow_pipeline.handle);
-    vkCmdBindDescriptorSets(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, state->shadow_pipeline.pipeline_layout, 0, 1, &dst_set, 0, 0);
 
     for (u32 c = 0; c < cascade_count; ++c) {
         if (cascades[c].draw_count == 0) {
             continue;
         }
+        const VULKAN_MDI_SHADOW* shadow = &state->shadows[cascades[c].cutout ? 1 : 0];
+        const VkDescriptorSet sets[2] = {shadow->sets[set_index], state->bindless_set};
+        vkCmdBindPipeline(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow->pipeline.handle);
+        vkCmdBindDescriptorSets(cmd->handle, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow->pipeline.pipeline_layout, 0, cascades[c].cutout ? 2 : 1, sets, 0, 0);
         VkViewport vp = {
             cascades[c].viewport.x,
             cascades[c].viewport.y,
@@ -934,7 +951,7 @@ b8 vulkan_renderer_mdi_shadow_draw(
         vkCmdSetScissor(cmd->handle, 0, 1, &sc);
         vkCmdPushConstants(
             cmd->handle,
-            state->shadow_pipeline.pipeline_layout,
+            shadow->pipeline.pipeline_layout,
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
             0,
             sizeof(Matrice4),

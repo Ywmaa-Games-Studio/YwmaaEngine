@@ -1440,8 +1440,7 @@ static void scene_objects_rebuild(RENDER_SCENE* scene, b8 mark_all) {
             scene_analysis_add_geometry(&scene->analysis, &draw.geometry->analysis);
             const MATERIAL* material = draw.geometry->material;
             // TODO: Add something to material to check for transparency.
-            b8 transparent = material && material->diffuse_map.texture &&
-                             (material->diffuse_map.texture->flags & TEXTURE_FLAG_HAS_TRANSPARENCY) != 0;
+            b8 transparent = material && material->alpha == MATERIAL_ALPHA_BLEND;
             render_object_list_push(&scene->objects, &draw, transparent);
         }
         slot->object_count = scene->objects.count - slot->first_object;

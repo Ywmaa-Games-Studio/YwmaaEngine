@@ -1,15 +1,14 @@
 # Materials and Custom Shaders
 
-**Status: agreed (owner, 2026-12-25). [Step 1](#steps) is built.** The design for steps 4 and 5 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
+**Status: agreed (owner, 2026-12-25). [Steps 1 and 2](#steps) are built.** The design for step 4 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
 
 **In short:** a material is a list of named values and textures, plus a small WGSL function that says how the surface looks. A second, optional function says how light falls on it, for stylized looks. They matter as much as realism and speed, so they are there from the start. The engine puts these functions into the world shader, so shadows, many lights, VR and multi-draw work with it without the author doing anything. The built-in material becomes the first of these functions. The later node editor writes such a function too.
 
 ## How it is today
 
-- **A material is fixed:** color, shininess, and a color, specular and normal map. Since step 1, a new value no longer needs changes in the backends, only in the loader, the table `builtin_values` in `material_system.c`, and the shader.
-- **Roughness and metallic are guessed.** The mesh loader stores `1 - roughness` as shininess, and `shader.wgsl` decides by the colors of the specular map whether it is a glTF metallic-roughness texture. A gray one is read wrongly.
+- **A material is fixed:** the values and textures of glTF, which are color, metallic, roughness, normal, occlusion and emissive, and opaque, cutout or blend, on one or both sides. A new value needs changes only in the loader, the table `builtin_values` in `material_system.c`, and the shader.
 - **Every shader is known by name in C.** `material_system.c` has a branch for the world shader and one for the UI, and refuses any other.
-- **Multi-draw has one pipeline** for the whole world.
+- **Multi-draw has one pipeline per variant:** with or without cutout, one or both sides. All use the same shader.
 - **Shaders are compiled at every start,** and there is no Vulkan pipeline cache.
 
 ## What an author writes
@@ -78,9 +77,9 @@ fn ambient(a: ambient_input, s: surface) -> vec3f {
 
 Only multi-draw reads the buffer. Single draws and WebGPU get the same bytes as a uniform buffer per material, and textures as bindings of a group per material, because the storage buffer made the Quest about 10% slower ([numbers](renderer-history.md#one-buffer-for-the-values-of-materials)). So the engine writes the function that reads `material_values` in two forms, and an author's struct has to fit the stricter rules of uniforms: in arrays, every element takes a multiple of 16 bytes.
 
-**3. Multi-draw makes one group per shader.** Draws are sorted by shader, then each group is one `vkCmdDrawIndexedIndirectCount` with its own pipeline. Sponza with only the built-in material stays exactly one call, as today. Ten custom shaders are ten calls. GPU culling then needs a counter per group.
+**3. Multi-draw makes one group per shader.** Draws are sorted by shader, then each group is one `vkCmdDrawIndexedIndirectCount` with its own pipeline. Sponza with only the built-in material stays exactly one call, as today. Ten custom shaders are ten calls. GPU culling already writes one list with its own counter per variant (built in step 2, `gpu_cull_list`), so shaders need more lists, not another way.
 
-**4. Alpha.** *Opaque* works as today. *Cutout* throws pixels away, which slows down phones, so those objects are groups of their own, also in the shadow pass; everything else keeps the shadow pass without a pixel shader. *Blend* keeps today's sorted path.
+**4. Alpha.** *Opaque* works as today. *Cutout* throws pixels away, which slows down phones, so those objects are groups of their own, also in the shadow pass; everything else keeps the shadow pass without a pixel shader (built in step 2). *Blend* keeps today's sorted path.
 
 **5. Caching.** The SPIR-V of each variant goes into `.ywmaa/cache/`, named after a hash of the complete text, and Vulkan gets a pipeline cache file. An exported game can ship the SPIR-V. On the web the browser does its own caching.
 
@@ -104,7 +103,6 @@ Complete shaders stay possible for special passes, through `.shadercfg` as today
 
 - **A storage buffer instead of uniforms** for WebGPU and single draws was slower on the Quest, so those paths keep a uniform buffer per material. Authors don't notice.
 - **Number of pipelines:** shader × opaque or cutout × one or both sides. Only those that are used are created.
-- **Pictures change** where roughness was guessed wrongly. Old and new pictures side by side will show where.
 - **`light()` runs for every light,** so an expensive one is slow with many lights. The four ready-made ones are measured with 256 lights on PC, phone and Quest.
 
 ## Steps
@@ -112,7 +110,7 @@ Complete shaders stay possible for special passes, through `.shadercfg` as today
 Each fits in about one session and leaves the engine working.
 
 1. **Done: one buffer for material values,** the built-in material only. Results are in the [history](renderer-history.md#one-buffer-for-the-values-of-materials).
-2. **Fuller materials** (roadmap step 5): metallic, roughness, emissive and occlusion as values and textures, read from glTF instead of guessed; cutout, also in shadows; both sides. The new form of `.y_material`; the old form is no longer read, and the files in the repository are converted once.
+2. **Done: fuller materials,** with the new form of `.y_material`, cutout also in shadows, and both sides. Results are in the [history](renderer-history.md#fuller-materials).
 3. **Custom `fragment()`:** putting the shader together, groups in multi-draw, the fallback, errors with the right line. The built-in material becomes such a file.
 4. **`light()` and `ambient()`:** the four ready-made looks as files, `pbr_enabled` removed, and a toon object, a realistic one and an unlit one side by side in the testbed, with shadows and in VR.
 5. **`vertex()`, caching and reloading** while the game runs.

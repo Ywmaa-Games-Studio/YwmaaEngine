@@ -1,5 +1,6 @@
 #include "gpu_driven.h"
 
+#include "core/ymemory.h"
 #include "math/ymath.h"
 #include "renderer/renderer_frontend.h"
 
@@ -93,33 +94,48 @@ b8 gpu_driven_aabb_in_planes(const Vector4 planes[6], Vector3 center, Vector3 ha
     return true;
 }
 
+void gpu_driven_lists_set(GPU_CULL_UNIFORM* uniform, const u32 camera_counts[GPU_CULL_CAMERA_LISTS], const u32 shadow_counts[2]) {
+    for (u32 view = 0, list = 0; view < GPU_CULL_MAX_VIEWS; ++view) {
+        const u32* counts = view == 0 ? camera_counts : shadow_counts;
+        const u32 list_count = view == 0 ? GPU_CULL_CAMERA_LISTS : 2u;
+        u32 first = view * uniform->command_stride;
+        for (u32 i = 0; i < list_count; ++i, ++list) {
+            uniform->lists[list] = (GPU_CULL_LIST){.first = first, .count = counts[i]};
+            first += counts[i];
+        }
+    }
+}
+
 u32 gpu_driven_cull_cpu(const GPU_CULL_UNIFORM* uniform, const GPU_CULL_OBJECT* objects, RHI_DRAW_INDEXED_INDIRECT_COMMAND* out_commands, u32* out_draw_counts) {
     if (!uniform || !objects || !out_commands) {
         return 0;
     }
     u32 total_visible = 0;
-    for (u32 view = 0; view < uniform->view_count && view < GPU_CULL_MAX_VIEWS; ++view) {
+    u32 counts[GPU_CULL_MAX_LISTS] = {0};
+    const u32 view_count = YMIN(uniform->view_count, GPU_CULL_MAX_VIEWS);
+    for (u32 view = 0; view < view_count; ++view) {
         u32 flag = view == 0 ? GPU_CULL_OBJECT_FLAG_CAMERA : GPU_CULL_OBJECT_FLAG_SHADOW;
-        RHI_DRAW_INDEXED_INDIRECT_COMMAND* commands = &out_commands[view * uniform->command_stride];
-        u32 view_visible = 0;
         for (u32 i = 0; i < uniform->object_count; ++i) {
             b8 visible = (objects[i].flags & flag) != 0 &&
                          gpu_driven_aabb_in_planes(&uniform->planes[view * 6], objects[i].center, objects[i].half_extents);
+            const u32 list = gpu_cull_list(view, objects[i].flags);
             if (!uniform->pack_commands) {
-                commands[i].instance_count = visible ? 1u : 0u;
+                out_commands[view * uniform->command_stride + i].instance_count = visible ? 1u : 0u;
             } else if (visible) {
-                commands[view_visible] = (RHI_DRAW_INDEXED_INDIRECT_COMMAND){
+                out_commands[uniform->lists[list].first + counts[list]] = (RHI_DRAW_INDEXED_INDIRECT_COMMAND){
                     objects[i].index_count, 1u, objects[i].first_index, objects[i].vertex_offset, i};
             }
-            view_visible += visible ? 1u : 0u;
+            counts[list] += visible ? 1u : 0u;
+            total_visible += visible ? 1u : 0u;
         }
-        for (u32 i = view_visible; uniform->pack_commands && i < uniform->object_count; ++i) {
-            commands[i].instance_count = 0;
+    }
+    for (u32 list = 0; uniform->pack_commands && view_count > 0 && list < GPU_CULL_CAMERA_LISTS + (view_count - 1u) * 2u; ++list) {
+        for (u32 i = counts[list]; i < uniform->lists[list].count; ++i) {
+            out_commands[uniform->lists[list].first + i].instance_count = 0;
         }
-        if (out_draw_counts) {
-            out_draw_counts[view] = view_visible;
-        }
-        total_visible += view_visible;
+    }
+    if (out_draw_counts) {
+        ycopy_memory(out_draw_counts, counts, sizeof(counts));
     }
     return total_visible;
 }

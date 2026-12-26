@@ -1,8 +1,10 @@
 !version = 1
 id = "c3ef918a-2fdc-4b4a-a103-c99e7c72300a"
-diffuse_map = @ext(1)
-specular_map = @ext(1)
-shininess = 64.0
+albedo_map = @ext(1)
+metallic_roughness_map = @ext(1)
+roughness_range = [1.0, 0.25]
+metallic = 0.0
+alpha = "blend"
 
 [ext_resource]
 1 = { id = "a212e18b-82b5-4601-92e5-46139317527a", path = "res://textures/transparent_test.png" }

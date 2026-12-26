@@ -1,5 +1,6 @@
 // World material: PBR and Blinn-Phong lighting, cascaded shadows and image based lighting.
 // Used by WebGPU, by Vulkan's per-object path (VULKAN) and by Vulkan's bindless multi-draw path (VULKAN MDI).
+// Variants for some materials only: CUTOUT throws pixels away, DOUBLE_SIDED is also drawn from behind.
 // MULTIVIEW, here and in other shaders: both XR eyes are drawn at once, and view_index says which one it is.
 
 struct VertexInput {
@@ -90,11 +91,24 @@ struct light_grid_data {
     indices: array<u32>,
 };
 
-// The same offsets as builtin_values in material_system.c.
+// MATERIAL_BUILTIN_VALUES in material_system.c, which explains the flags.
 struct material_values {
-    diffuse_color: vec4f,
-    shiness: f32,
+    albedo: vec4f,
+    emissive: vec3f,
+    emissive_strength: f32,
+    metallic: f32,
+    roughness: f32,
+    // What black and white in the texture mean.
+    roughness_range: vec2f,
+    normal_scale: f32,
+    occlusion: f32,
+    alpha_cutoff: f32,
+    flags: u32,
 };
+const FLAG_EMISSIVE_MAP = 1u;
+const FLAG_OCCLUSION_MAP = 2u;
+const FLAG_OCCLUSION_PACKED = 4u;
+const FLAG_BLEND = 8u;
 
 // Multi-draw finds the values of all materials in one storage buffer. Draws one by one get those of their material as a
 // uniform, because reading them from a storage buffer is slower on the Quest.
@@ -130,31 +144,51 @@ struct push_constants {
 };
 var<immediate> model_ubo: push_constants;  // Push constants.
 #endif
-@group(2) @binding(0) var diffuse_sampler: sampler;
-@group(2) @binding(1) var diffuse_texture: texture_2d<f32>;
-@group(2) @binding(2) var specular_sampler: sampler;
-@group(2) @binding(3) var specular_texture: texture_2d<f32>;
+@group(2) @binding(0) var albedo_sampler: sampler;
+@group(2) @binding(1) var albedo_texture: texture_2d<f32>;
+@group(2) @binding(2) var metallic_roughness_sampler: sampler;
+@group(2) @binding(3) var metallic_roughness_texture: texture_2d<f32>;
 @group(2) @binding(4) var normal_sampler: sampler;
 @group(2) @binding(5) var normal_texture: texture_2d<f32>;
+@group(2) @binding(6) var occlusion_sampler: sampler;
+@group(2) @binding(7) var occlusion_texture: texture_2d<f32>;
+@group(2) @binding(8) var emissive_sampler: sampler;
+@group(2) @binding(9) var emissive_texture: texture_2d<f32>;
 #endif
-@group(2) @binding(6) var shadow_sampler: sampler;
-@group(2) @binding(7) var shadow_map: texture_depth_2d_array;
-@group(2) @binding(8) var env_sampler: sampler;
-@group(2) @binding(9) var env_cubemap: texture_cube<f32>;
-@group(2) @binding(10) var irradiance_sampler: sampler;
-@group(2) @binding(11) var irradiance_map: texture_cube<f32>;
-@group(2) @binding(12) var prefilter_sampler: sampler;
-@group(2) @binding(13) var prefilter_map: texture_cube<f32>;
-@group(2) @binding(14) var brdf_lut_sampler: sampler;
-@group(2) @binding(15) var brdf_lut: texture_2d<f32>;
+@group(2) @binding(10) var shadow_sampler: sampler;
+@group(2) @binding(11) var shadow_map: texture_depth_2d_array;
+@group(2) @binding(12) var env_sampler: sampler;
+@group(2) @binding(13) var env_cubemap: texture_cube<f32>;
+@group(2) @binding(14) var irradiance_sampler: sampler;
+@group(2) @binding(15) var irradiance_map: texture_cube<f32>;
+@group(2) @binding(16) var prefilter_sampler: sampler;
+@group(2) @binding(17) var prefilter_map: texture_cube<f32>;
+@group(2) @binding(18) var brdf_lut_sampler: sampler;
+@group(2) @binding(19) var brdf_lut: texture_2d<f32>;
 
 
 #ifdef MDI
 fn read_material_values(place: u32) -> material_values {
-    let part = material_buffer[place + 1u];
-    return material_values(bitcast<vec4f>(material_buffer[place]), bitcast<f32>(part.x));
+    let emissive = bitcast<vec4f>(material_buffer[place + 1u]);
+    let surface = bitcast<vec4f>(material_buffer[place + 2u]);
+    let last = material_buffer[place + 3u];
+    let rest = bitcast<vec3f>(last.xyz);
+    return material_values(
+        bitcast<vec4f>(material_buffer[place]), emissive.xyz, emissive.w,
+        surface.x, surface.y, surface.zw, rest.x, rest.y, rest.z, last.w);
 }
 #endif
+
+// What the textures and values of the material say about one place of it.
+struct surface {
+    // As on the screen (sRGB).
+    color: vec3f,
+    metallic: f32,
+    roughness: f32,
+    occlusion: f32,
+    // Linear.
+    emissive: vec3f,
+};
 
 fn select_shadow_cascade(view_depth: f32) -> i32 {
     if (view_depth < global_ubo.cascade_splits.x) {
@@ -274,26 +308,27 @@ fn calculate_shadow(frag_position: vec3f, view_depth: f32, normal: vec3f, light_
     return s0;
 }
 
-fn calculate_directional_light(diffuse_color: vec4f, material_shiness: f32, light: directional_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, view_direction: vec3f, frag_position: vec3f, view_depth: f32) -> vec4f {
+// How strong and how sharp highlights are without PBR.
+fn blinn_specular(material: surface) -> vec4f {
+    let r2 = material.roughness * material.roughness;
+    let strength = (1.0 - material.roughness) * mix(vec3f(1.0), material.color, material.metallic);
+    return vec4f(strength, max(2.0 / (r2 * r2) - 2.0, 1.0));
+}
+
+fn calculate_directional_light(material: surface, light: directional_light, normal: vec3f, ambient_color: vec4f, view_direction: vec3f, frag_position: vec3f, view_depth: f32) -> vec3f {
     let diffuse_factor: f32 = max(dot(normal, -light.direction.xyz), 0.0);
 
     let half_raw: vec3f = view_direction - light.direction.xyz;
     let half_direction: vec3f = select(normal, normalize(half_raw), dot(half_raw, half_raw) > 1e-6);
-    let shiness: f32 = max(material_shiness, 1.0);
-    let specular_factor: f32 = pow(max(dot(half_direction, normal), 0.0), shiness);
+    let highlight = blinn_specular(material);
+    let specular_factor: f32 = pow(max(dot(half_direction, normal), 0.0), highlight.w);
 
-    var ambient: vec3f = ambient_color.rgb * diffuse_color.rgb;
-    var diffuse: vec3f = light.color.rgb * diffuse_factor;
-    var specular: vec3f = light.color.rgb * specular_factor;
-    
-    if (global_ubo.mode == 0) {
-        diffuse *= diff_samp.rgb;
-        ambient *= diff_samp.rgb;
-        specular *= spec_samp.rgb;
-    }
+    let ambient = ambient_color.rgb * material.color * material.occlusion;
+    let diffuse = light.color.rgb * diffuse_factor * material.color;
+    let specular = light.color.rgb * specular_factor * highlight.rgb;
 
     let shadow = calculate_shadow(frag_position, view_depth, normal, light.direction.xyz);
-    return vec4f(max(ambient + (diffuse + specular) * (1.0 - shadow), vec3f(0.0)), clamp(diff_samp.a, 0.0, 1.0));
+    return max(ambient + (diffuse + specular) * (1.0 - shadow), vec3f(0.0));
 }
 
 // The first of the lights that reach a position, and the end of them.
@@ -325,29 +360,22 @@ fn point_light_attenuation(falloff: vec3f, distance: f32, distance_part: f32) ->
     return window * window / max(falloff.x + (falloff.y + falloff.z * distance) * distance, 1e-4);
 }
 
-fn calculate_point_light(material_shiness: f32, light: point_light, normal: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec4f, frag_position: vec3f, view_direction: vec3f) -> vec4f {
+fn calculate_point_light(material: surface, light: point_light, normal: vec3f, ambient_color: vec4f, frag_position: vec3f, view_direction: vec3f) -> vec3f {
     let light_vec: vec3f = light.position.xyz - frag_position;
     let distance: f32 = length(light_vec);
     let light_direction: vec3f = select(vec3f(0.0, 1.0, 0.0), light_vec / distance, distance > 1e-4);
     let diff: f32 = max(dot(normal, light_direction), 0.0);
 
     let reflect_direction: vec3f = reflect(-light_direction, normal);
-    let shiness: f32 = max(material_shiness, 1.0);
-    let spec: f32 = pow(max(dot(view_direction, reflect_direction), 0.0), shiness);
+    let highlight = blinn_specular(material);
+    let spec: f32 = pow(max(dot(view_direction, reflect_direction), 0.0), highlight.w);
 
     let attenuation = point_light_attenuation(light.falloff.xyz, distance, dot(light_vec, light_vec) * light.position.w);
 
-    var ambient: vec3f = ambient_color.rgb;
-    var diffuse: vec3f = light.color.rgb * diff;
-    var specular: vec3f = light.color.rgb * spec;
-    
-    if (global_ubo.mode == 0) {
-        diffuse *= diff_samp.rgb;
-        ambient *= diff_samp.rgb;
-        specular *= spec_samp.rgb;
-    }
-
-    return vec4f(max((ambient + diffuse + specular) * attenuation, vec3f(0.0)), 0.0);
+    let ambient = ambient_color.rgb * material.color * material.occlusion;
+    let diffuse = light.color.rgb * diff * material.color;
+    let specular = light.color.rgb * spec * highlight.rgb;
+    return max((ambient + diffuse + specular) * attenuation, vec3f(0.0));
 }
 
 fn distribution_ggx(n: vec3f, h: vec3f, roughness: f32) -> f32 {
@@ -408,32 +436,11 @@ fn evaluate_pbr_light(radiance: vec3f, l: vec3f, n: vec3f, v: vec3f, albedo: vec
     return (kd * albedo / PI + specular) * radiance * ndotl;
 }
 
-fn calculate_pbr(diffuse_color: vec4f, material_shiness: f32, normal: vec3f, view_direction: vec3f, ambient_color: vec4f, diff_samp: vec4f, spec_samp: vec3f, frag_position: vec3f, view_depth: f32) -> vec3f {
-    let base_srgb = select(vec3f(0.8), diff_samp.rgb * diffuse_color.rgb, global_ubo.mode == 0);
-    let albedo = pow(max(base_srgb, vec3f(0.0)), vec3f(2.2));
-
-    var roughness: f32 = 0.65;
-    var metallic: f32 = 0.0;
-    var ao: f32 = 1.0;
-
-    let is_packed_orm = (abs(spec_samp.g - spec_samp.b) > 0.02 || abs(spec_samp.r - spec_samp.g) > 0.02);
-    if (global_ubo.mode == 0) {
-        if (is_packed_orm) {
-            roughness = clamp(spec_samp.g, 0.05, 1.0);
-            metallic = clamp(spec_samp.b, 0.0, 1.0);
-            ao = select(1.0, clamp(spec_samp.r, 0.05, 1.0), spec_samp.r > 0.01);
-        } else {
-            metallic = 0.0;
-            ao = 1.0;
-            let spec_max = max(spec_samp.r, max(spec_samp.g, spec_samp.b));
-            if (spec_max < 0.01) {
-                let s = max(material_shiness, 0.0);
-                roughness = select(clamp(sqrt(2.0 / (s + 2.0)), 0.15, 0.92), clamp(1.0 - s, 0.08, 0.95), s <= 1.0);
-            } else {
-                roughness = clamp(1.0 - spec_samp.g * 0.75, 0.12, 0.92);
-            }
-        }
-    }
+fn calculate_pbr(material: surface, normal: vec3f, view_direction: vec3f, ambient_color: vec4f, frag_position: vec3f, view_depth: f32) -> vec3f {
+    let albedo = pow(max(material.color, vec3f(0.0)), vec3f(2.2));
+    let roughness = material.roughness;
+    let metallic = material.metallic;
+    let ao = material.occlusion;
 
     let f0 = mix(vec3f(0.04), albedo, metallic);
     let shadow = calculate_shadow(frag_position, view_depth, normal, global_ubo.dir_light.direction.xyz);
@@ -491,7 +498,7 @@ fn calculate_pbr(diffuse_color: vec4f, material_shiness: f32, normal: vec3f, vie
         ambient = pow(max(ambient_color.rgb, vec3f(0.0)), vec3f(2.2)) * albedo * ao;
     }
 
-    let linear_hdr = clamp(ambient + lo, vec3f(0.0), vec3f(65000.0));
+    let linear_hdr = clamp(ambient + lo + material.emissive, vec3f(0.0), vec3f(65000.0));
     return pow(max(linear_hdr, vec3f(0.0)), vec3f(1.0 / 2.2));
 }
 
@@ -544,36 +551,70 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 }
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
-#ifdef MDI
-    let values = read_material_values(in.material);
-    // Diffuse, specular and normal.
-    let textures = material_buffer[in.material + 1u].yzw;
+#ifdef DOUBLE_SIDED
+fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4f {
 #else
-    let values = object_ubo.material;
+fn fs_main(in: VertexOutput) -> @location(0) vec4f {
 #endif
-    let diffuse_color = values.diffuse_color;
-    let shiness = values.shiness;
-    var TBN : mat3x3<f32>;
-
-    var normal : vec3f = in.normal;
-    var tangent : vec3f = in.tangent;
-    tangent = (tangent - dot(tangent, normal) *  normal);
-    var bitangent : vec3f = cross(in.normal, in.tangent);
-    TBN = mat3x3<f32>(tangent, bitangent, normal);
-
     // Sample maps once in uniform control flow before lighting calculations.
 #ifdef MDI
+    let values = read_material_values(in.material);
+    // Albedo, metallic and roughness, normal, occlusion. Emissive is the first of the next four.
+    let textures = material_buffer[in.material + 4u];
+    let albedo_samp = textureSample(bindless_textures[textures.x], bindless_samplers[textures.x], in.tex_coord);
+    let surface_samp = textureSample(bindless_textures[textures.y], bindless_samplers[textures.y], in.tex_coord);
     let normal_samp = textureSample(bindless_textures[textures.z], bindless_samplers[textures.z], in.tex_coord);
-    let diff_samp = textureSample(bindless_textures[textures.x], bindless_samplers[textures.x], in.tex_coord);
-    let spec_samp = textureSample(bindless_textures[textures.y], bindless_samplers[textures.y], in.tex_coord);
 #else
+    let values = object_ubo.material;
+    let albedo_samp = textureSample(albedo_texture, albedo_sampler, in.tex_coord);
+    let surface_samp = textureSample(metallic_roughness_texture, metallic_roughness_sampler, in.tex_coord);
     let normal_samp = textureSample(normal_texture, normal_sampler, in.tex_coord);
-    let diff_samp = textureSample(diffuse_texture, diffuse_sampler, in.tex_coord);
-    let spec_samp = textureSample(specular_texture, specular_sampler, in.tex_coord);
 #endif
-    let local_normal = 2.0 * normal_samp.rgb - 1.0;
-    let mapped_normal : vec3f = TBN * local_normal;
+
+    // Few materials have these, so the others don't pay for them.
+#ifdef MDI
+    // What a pixel needs to pick the level of a texture is worked out before the branches, because neighbors can go
+    // another way. Without multi-draw, a draw has only one material, so they all go the same way.
+    let uv_dx = dpdx(in.tex_coord);
+    let uv_dy = dpdy(in.tex_coord);
+#endif
+    var occlusion_samp = select(1.0, surface_samp.r, (values.flags & FLAG_OCCLUSION_PACKED) != 0u);
+    if ((values.flags & FLAG_OCCLUSION_MAP) != 0u) {
+#ifdef MDI
+        occlusion_samp = textureSampleGrad(bindless_textures[textures.w], bindless_samplers[textures.w], in.tex_coord, uv_dx, uv_dy).r;
+#else
+        occlusion_samp = textureSample(occlusion_texture, occlusion_sampler, in.tex_coord).r;
+#endif
+    }
+    var emissive = vec3f(0.0);  // Linear.
+    if (any(values.emissive > vec3f(0.0))) {
+        var glow = values.emissive;
+        if ((values.flags & FLAG_EMISSIVE_MAP) != 0u) {
+#ifdef MDI
+            let number = material_buffer[in.material + 5u].x;
+            glow *= textureSampleGrad(bindless_textures[number], bindless_samplers[number], in.tex_coord, uv_dx, uv_dy).rgb;
+#else
+            glow *= textureSample(emissive_texture, emissive_sampler, in.tex_coord).rgb;
+#endif
+        }
+        emissive = pow(max(glow, vec3f(0.0)), vec3f(2.2)) * values.emissive_strength;
+    }
+
+    var alpha = albedo_samp.a * values.albedo.a;
+#ifdef CUTOUT
+    if (alpha < values.alpha_cutoff) {
+        discard;
+    }
+#endif
+    // Whatever isn't see-through covers all of what is behind it, whatever its texture says.
+    alpha = select(1.0, clamp(alpha, 0.0, 1.0), (values.flags & FLAG_BLEND) != 0u);
+
+    var normal: vec3f = in.normal;
+    let tangent: vec3f = in.tangent - dot(in.tangent, normal) * normal;
+    let bitangent: vec3f = cross(in.normal, in.tangent);
+    var local_normal = 2.0 * normal_samp.rgb - 1.0;
+    local_normal = vec3f(local_normal.xy * values.normal_scale, local_normal.z);
+    let mapped_normal: vec3f = mat3x3<f32>(tangent, bitangent, normal) * local_normal;
     if (dot(mapped_normal, mapped_normal) > 1e-6) {
         normal = normalize(mapped_normal);
     } else if (dot(in.normal, in.normal) > 1e-6) {
@@ -581,27 +622,34 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     } else {
         normal = vec3f(0.0, 1.0, 0.0);
     }
+#ifdef DOUBLE_SIDED
+    normal = select(-normal, normal, is_front);
+#endif
 
     var color = vec4f(1.0);
     if (global_ubo.mode == 0 || global_ubo.mode == 1) {
         let view_dir_raw: vec3f = in.view_position - in.frag_position;
         let view_direction: vec3f = select(vec3f(0.0, 0.0, 1.0), normalize(view_dir_raw), dot(view_dir_raw, view_dir_raw) > 1e-6);
 
-        if (global_ubo.pbr_params.x >= 0.5) {
-            let pbr_rgb = calculate_pbr(diffuse_color, shiness, normal, view_direction, in.ambient, diff_samp, spec_samp.rgb, in.frag_position, in.view_depth);
-            color = vec4f(clamp(pbr_rgb, vec3f(0.0), vec3f(65000.0)), clamp(diff_samp.a, 0.0, 1.0));
-        } else {
-            // Directional lighting calculation (preserves clamped diffuse alpha).
-            let dir_result = calculate_directional_light(diffuse_color, shiness, global_ubo.dir_light, normal, in.ambient, diff_samp, spec_samp, view_direction, in.frag_position, in.view_depth);
-            var total_rgb = dir_result.rgb;
+        // Mode 1 shows only the light, on a plain grey.
+        var material = surface(vec3f(0.8), 0.0, 0.65, 1.0, vec3f(0.0));
+        if (global_ubo.mode == 0) {
+            material.color = albedo_samp.rgb * values.albedo.rgb;
+            material.metallic = clamp(values.metallic * surface_samp.b, 0.0, 1.0);
+            material.roughness = clamp(values.roughness * mix(values.roughness_range.x, values.roughness_range.y, surface_samp.g), 0.05, 1.0);
+            material.occlusion = mix(1.0, occlusion_samp, values.occlusion);
+            material.emissive = emissive;
+        }
 
-            // Point lights add RGB radiance only so HDR alpha stays in [0, 1] for blending.
+        if (global_ubo.pbr_params.x >= 0.5) {
+            color = vec4f(calculate_pbr(material, normal, view_direction, in.ambient, in.frag_position, in.view_depth), alpha);
+        } else {
+            var total_rgb = calculate_directional_light(material, global_ubo.dir_light, normal, in.ambient, view_direction, in.frag_position, in.view_depth);
             let near_lights = find_lights(in.frag_position);
             for (var i = near_lights.x; i < near_lights.y; i++) {
-                total_rgb += calculate_point_light(shiness, light_grid.lights[light_index(i)], normal, in.ambient, diff_samp, spec_samp, in.frag_position, view_direction).rgb;
+                total_rgb += calculate_point_light(material, light_grid.lights[light_index(i)], normal, in.ambient, in.frag_position, view_direction);
             }
-
-            color = vec4f(max(total_rgb, vec3f(0.0)), clamp(dir_result.a, 0.0, 1.0));
+            color = vec4f(total_rgb + pow(material.emissive, vec3f(1.0 / 2.2)), alpha);
         }
 
         if (global_ubo.pbr_params.w >= 0.5) {
@@ -619,6 +667,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     } else if (global_ubo.mode == 2) {
         color = vec4f(abs(normal), 1.0);
     }
-    
+
     return color;
 }

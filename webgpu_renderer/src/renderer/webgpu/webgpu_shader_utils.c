@@ -7,7 +7,7 @@
 #include "renderer/shader_preprocessor.h"
 #include "systems/resource_system.h"
 
-b8 webgpu_create_shader_module(WEBGPU_CONTEXT* context, WGPUShaderModule* shader_module, const char* name) {
+b8 webgpu_create_shader_module(WEBGPU_CONTEXT* context, WGPUShaderModule* shader_module, const char* name, const char* defined_names) {
 
     WGPUShaderModuleDescriptor shaderDesc = {0};
 
@@ -26,7 +26,7 @@ b8 webgpu_create_shader_module(WEBGPU_CONTEXT* context, WGPUShaderModule* shader
         return false;
     }
 
-    if (!shader_preprocess(text_resource.data, text_resource.data_size, "WEBGPU")) {
+    if (!shader_preprocess(text_resource.data, text_resource.data_size, defined_names)) {
         PRINT_ERROR("Unable to preprocess shader module: %s.", file_name);
         resource_system_unload(&text_resource);
         return false;

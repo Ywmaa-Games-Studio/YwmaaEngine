@@ -70,7 +70,7 @@ b8 application_on_debug_event(u16 code, void* sender, void* listener_inst, EVENT
         choice++;
         choice %= 3;
 
-        game_world_first_material_set(&state->world, names[choice]);
+        game_world_material_set(&state->world, state->world.first_mesh, names[choice]);
         return true;
     } else if (code == EVENT_CODE_DEBUG1) {
         if (!game_world_is_loaded(&state->world)) {

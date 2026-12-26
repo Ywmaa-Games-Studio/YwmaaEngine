@@ -17,7 +17,7 @@ typedef struct TEXTURE_SYSTEM_STATE {
     TEXTURE_SYSTEM_CONFIG config;
     TEXTURE default_texture;
     TEXTURE default_diffuse_texture;
-    TEXTURE default_specular_texture;
+    TEXTURE default_black_texture;
     TEXTURE default_normal_texture;
     TEXTURE default_cube_texture;
 
@@ -295,8 +295,8 @@ TEXTURE* texture_system_get_default_diffuse_texture(void) {
 }
 
 
-TEXTURE* texture_system_get_default_specular_texture(void) {
-    RETURN_TEXT_PTR_OR_NULL(state_ptr->default_specular_texture, "texture_system_get_default_specular_texture");
+TEXTURE* texture_system_get_default_black_texture(void) {
+    RETURN_TEXT_PTR_OR_NULL(state_ptr->default_black_texture, "texture_system_get_default_black_texture");
 }
 
 TEXTURE* texture_system_get_default_normal_texture(void) {
@@ -305,6 +305,23 @@ TEXTURE* texture_system_get_default_normal_texture(void) {
 
 TEXTURE* texture_system_get_default_cube_texture(void) {
     RETURN_TEXT_PTR_OR_NULL(state_ptr->default_cube_texture, "texture_system_get_default_cube_texture");
+}
+
+TEXTURE* texture_system_get_default_for_use(E_TEXTURE_USE use) {
+    switch (use) {
+        case TEXTURE_USE_MAP_DIFFUSE:
+        case TEXTURE_USE_MAP_METALLIC_ROUGHNESS:
+        case TEXTURE_USE_MAP_OCCLUSION:
+            return texture_system_get_default_diffuse_texture();
+        case TEXTURE_USE_MAP_NORMAL:
+            return texture_system_get_default_normal_texture();
+        case TEXTURE_USE_MAP_EMISSIVE:
+            return texture_system_get_default_black_texture();
+        case TEXTURE_USE_MAP_CUBEMAP:
+            return texture_system_get_default_cube_texture();
+        default:
+            return texture_system_get_default_texture();
+    }
 }
 
 void texture_system_stats_get(TEXTURE_SYSTEM_STATS* out_stats) {
@@ -384,23 +401,23 @@ static b8 create_default_textures(TEXTURE_SYSTEM_STATE* state) {
     renderer_texture_create(diff_pixels, &state->default_diffuse_texture);
     // Manually set the texture generation to invalid since this is a default texture.
     state->default_diffuse_texture.generation = INVALID_ID;
-    // Specular texture.
+    // Black texture.
 #ifdef DEBUG_LOG
-    PRINT_TRACE("Creating default specular texture...");
+    PRINT_TRACE("Creating default black texture...");
 #endif
-    u8 spec_pixels[16 * 16 * 4];
-    // Default spec map is black (no specular)
-    yset_memory(spec_pixels, 0, sizeof(u8) * 16 * 16 * 4);
-    string_ncopy(state->default_specular_texture.name, DEFAULT_SPECULAR_TEXTURE_NAME, TEXTURE_NAME_MAX_LENGTH);
-    state->default_specular_texture.width = 16;
-    state->default_specular_texture.height = 16;
-    state->default_specular_texture.channel_count = 4;
-    state->default_specular_texture.generation = INVALID_ID;
-    state->default_specular_texture.flags = 0;
-    state->default_specular_texture.type = TEXTURE_TYPE_2D;
-    renderer_texture_create(spec_pixels, &state->default_specular_texture);
+    u8 black_pixels[16 * 16 * 4];
+    // All black, also its alpha.
+    yset_memory(black_pixels, 0, sizeof(u8) * 16 * 16 * 4);
+    string_ncopy(state->default_black_texture.name, DEFAULT_BLACK_TEXTURE_NAME, TEXTURE_NAME_MAX_LENGTH);
+    state->default_black_texture.width = 16;
+    state->default_black_texture.height = 16;
+    state->default_black_texture.channel_count = 4;
+    state->default_black_texture.generation = INVALID_ID;
+    state->default_black_texture.flags = 0;
+    state->default_black_texture.type = TEXTURE_TYPE_2D;
+    renderer_texture_create(black_pixels, &state->default_black_texture);
     // Manually set the texture generation to invalid since this is a default texture.
-    state->default_specular_texture.generation = INVALID_ID;
+    state->default_black_texture.generation = INVALID_ID;
 
     // Normal texture.
 #ifdef DEBUG_LOG
@@ -463,7 +480,7 @@ static void destroy_default_textures(TEXTURE_SYSTEM_STATE* state) {
     if (state) {
         destroy_texture(&state->default_texture);
         destroy_texture(&state->default_diffuse_texture);
-        destroy_texture(&state->default_specular_texture);
+        destroy_texture(&state->default_black_texture);
         destroy_texture(&state->default_normal_texture);
         destroy_texture(&state->default_cube_texture);
     }

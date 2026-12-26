@@ -3,6 +3,7 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
+#include "renderer/renderer_frontend.h"
 #include "resources/image_mips.h"
 #include "resources/resource_types.h"
 #include "resources/texture_file.h"
@@ -195,4 +196,22 @@ RESOURCE_LOADER image_resource_loader_create(void) {
     loader.type_path = "textures";
 
     return loader;
+}
+
+b8 image_resource_has_transparency(const char* name) {
+    char path[VFS_PATH_MAX];
+    const E_TEXTURE_FORMAT format = renderer_texture_format_get();
+    IMAGE_RESOURCE_DATA shipped;
+    texture_file_path(path, sizeof(path), TEXTURE_SHIPPED_FOLDER, name, format);
+    if (format != TEXTURE_FORMAT_RGBA8 && texture_file_read(path, format, 0, &shipped)) {
+        const b8 result = shipped.has_transparency;
+        stbi_image_free(shipped.pixels);
+        return result;
+    }
+    IMAGE_RESOURCE_PARAMS params = {.format = TEXTURE_FORMAT_RGBA8};
+    RESOURCE image;
+    if (!resource_system_load(name, RESOURCE_TYPE_IMAGE, &params, &image)) return false;
+    const b8 result = ((IMAGE_RESOURCE_DATA*)image.data)->has_transparency;
+    resource_system_unload(&image);
+    return result;
 }

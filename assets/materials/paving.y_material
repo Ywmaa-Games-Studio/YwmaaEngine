@@ -1,8 +1,11 @@
 !version = 1
 id = "69c216bb-d048-4762-aa2b-614311ecbb6b"
-diffuse_map = @ext(1)
+albedo_map = @ext(1)
 normal_map = @ext(2)
-specular_map = @ext(3)
+# A specular map: its bright places are smooth.
+metallic_roughness_map = @ext(3)
+roughness_range = [1.0, 0.25]
+metallic = 0.0
 
 [ext_resource]
 1 = { id = "711f9e37-b8ad-43cf-a297-127a25360e90", path = "res://textures/paving.png" }

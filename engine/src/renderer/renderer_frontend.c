@@ -2205,12 +2205,11 @@ b8 renderer_mdi_world_draw(
     RENDERPASS* pass,
     const RHI_MDI_WORLD_GLOBALS* globals,
     RENDER_BUFFER* indirect_buffer,
-    u64 indirect_offset,
-    u32 draw_count,
     RENDER_BUFFER* count_buffer,
-    u64 count_offset) {
+    const RHI_MDI_DRAW_RANGE* ranges,
+    u32 range_count) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    if (!state_ptr || !state_ptr->device_initialized || !pass || !globals || !indirect_buffer || draw_count == 0) {
+    if (!state_ptr || !state_ptr->device_initialized || !pass || !globals || !indirect_buffer || range_count == 0) {
         return false;
     }
     if (!state_ptr->plugin.mdi_world_draw) {
@@ -2223,10 +2222,10 @@ b8 renderer_mdi_world_draw(
     if (!renderer_geometry_bind_shared_buffers()) {
         return false;
     }
-    b8 ok = state_ptr->plugin.mdi_world_draw(&state_ptr->plugin, pass, globals, indirect_buffer, indirect_offset, draw_count, count_buffer, count_offset);
+    b8 ok = state_ptr->plugin.mdi_world_draw(&state_ptr->plugin, pass, globals, indirect_buffer, count_buffer, ranges, range_count);
     if (ok) {
-        state_ptr->current_frame_stats.draw_calls += 1;
-        state_ptr->current_frame_stats.indexed_draw_calls += 1;
+        state_ptr->current_frame_stats.draw_calls += range_count;
+        state_ptr->current_frame_stats.indexed_draw_calls += range_count;
     }
     return ok;
 }
@@ -2378,6 +2377,11 @@ b8 renderer_shader_use(SHADER* s) {
         state_ptr->bound_shader = s;
     }
     return result;
+}
+
+b8 renderer_shader_variant_use(SHADER* s, u32 variant) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr->plugin.shader_variant_use(&state_ptr->plugin, s, variant);
 }
 
 b8 renderer_shader_bind_globals(SHADER* s) {

@@ -1,10 +1,19 @@
 // Culls every world object for all views in one dispatch: view 0 is the camera, the others are shadow cascades.
-// With pack_commands it stores one bit per object and view, and builtin.cull_pack.compute.wgsl turns those into draw
+// With pack_commands it stores one bit per object and list, and builtin.cull_pack.compute.wgsl turns those into draw
 // commands. Otherwise there is one draw command per object already, and this switches each one on or off.
 
 const MAX_VIEWS: u32 = 5u;
 const OBJECT_FLAG_CAMERA: u32 = 1u;
 const OBJECT_FLAG_SHADOW: u32 = 2u;
+// As in gpu_driven.h: objects that need the same pipeline are in one list.
+const CAMERA_LISTS: u32 = 4u;
+const MAX_LISTS: u32 = 12u;
+
+struct CullList {
+    first: u32,  // Command.
+    count: u32,  // Objects in it, visible or not.
+    unused: vec2<u32>,
+};
 
 struct CullUniform {
     object_count: u32,
@@ -15,6 +24,7 @@ struct CullUniform {
     hiz_slot_offset_floats: u32,
     hiz_width: u32,
     hiz_height: u32,
+    lists: array<CullList, MAX_LISTS>,
     prev_view_proj: mat4x4<f32>,
     planes: array<vec4<f32>, 30>,  // Six per view, pointing inwards.
 #ifdef MULTIVIEW
@@ -35,8 +45,8 @@ struct CullObject {
 
 // Matches GPU_CULL_VISIBILITY.
 struct Visibility {
-    draw_counts: array<u32, 8>,
-    bits: array<u32, 640>,  // 128 words per view, one bit per object.
+    draw_counts: array<u32, 16>,
+    bits: array<u32, 1536>,  // 128 words per list, one bit per object.
 };
 
 struct DrawIndexedIndirectCommand {
@@ -53,8 +63,8 @@ struct DrawIndexedIndirectCommand {
 @group(0) @binding(3) var<storage, read> hiz_data: array<f32>;
 @group(0) @binding(4) var<storage, read_write> visibility: Visibility;
 
-// A workgroup handles 64 objects, so two words per view.
-var<workgroup> group_bits: array<atomic<u32>, 10>;
+// A workgroup handles 64 objects, so two words per list.
+var<workgroup> group_bits: array<atomic<u32>, 24>;
 
 const HIZ_MIP_OFFSETS = array<u32, 9>(
     0u, 32768u, 40960u, 43008u, 43520u, 43648u, 43680u, 43688u, 43690u
@@ -142,7 +152,7 @@ fn main(
     let idx = global_id.x;
     let view_count = min(cull.view_count, MAX_VIEWS);
     // Vulkan doesn't clear workgroup memory.
-    if (local < 10u) {
+    if (local < 24u) {
         atomicStore(&group_bits[local], 0u);
     }
     workgroupBarrier();
@@ -150,13 +160,14 @@ fn main(
         cull_object(idx, local, view_count);
     }
     workgroupBarrier();
-    if (cull.pack_commands != 0u && local < view_count * 2u) {
+    if (cull.pack_commands != 0u && local < (CAMERA_LISTS + (view_count - 1u) * 2u) * 2u) {
         visibility.bits[(local / 2u) * 128u + group.x * 2u + (local & 1u)] = atomicLoad(&group_bits[local]);
     }
 }
 
 fn cull_object(idx: u32, local: u32, view_count: u32) {
     let object = objects[idx];
+    let variant = (object.flags >> 2u) & 3u;
     for (var view: u32 = 0u; view < view_count; view = view + 1u) {
         let flag = select(OBJECT_FLAG_SHADOW, OBJECT_FLAG_CAMERA, view == 0u);
         var visible = (object.flags & flag) != 0u && aabb_in_view(view, object.center, object.half_extents);
@@ -166,7 +177,8 @@ fn cull_object(idx: u32, local: u32, view_count: u32) {
         if (cull.pack_commands == 0u) {
             commands[view * cull.command_stride + idx].instance_count = select(0u, 1u, visible);
         } else if (visible) {
-            atomicOr(&group_bits[view * 2u + local / 32u], 1u << (local & 31u));
+            let list = select(CAMERA_LISTS + (view - 1u) * 2u + (variant & 1u), variant, view == 0u);
+            atomicOr(&group_bits[list * 2u + local / 32u], 1u << (local & 31u));
         }
     }
 }

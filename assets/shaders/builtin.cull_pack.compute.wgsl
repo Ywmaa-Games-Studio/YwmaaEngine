@@ -1,15 +1,29 @@
-// Runs after builtin.cull.compute.wgsl: writes a draw command for every visible object, packed together per view,
-// and counts them. Hidden objects get no command at all, because some GPUs spend time even on empty draws.
+// Runs after builtin.cull.compute.wgsl: writes a draw command for every visible object, packed together per list,
+// and counts them. A list has the objects that one view draws with the same pipeline. Hidden objects get no command at all, because some GPUs spend time even on empty draws.
 // Objects keep their order, so surfaces at the same depth don't flicker.
 
 const MAX_VIEWS: u32 = 5u;
-const WORDS_PER_VIEW: u32 = 128u;
+const WORDS_PER_LIST: u32 = 128u;
+// As in gpu_driven.h.
+const CAMERA_LISTS: u32 = 4u;
+const MAX_LISTS: u32 = 12u;
+
+struct CullList {
+    first: u32,  // Command.
+    count: u32,  // Objects in it, visible or not.
+    unused: vec2<u32>,
+};
 
 struct CullUniform {
     object_count: u32,
     view_count: u32,
     command_stride: u32,  // Commands from one view's range to the next.
     pack_commands: u32,
+    hiz_enabled: u32,
+    hiz_slot_offset_floats: u32,
+    hiz_width: u32,
+    hiz_height: u32,
+    lists: array<CullList, MAX_LISTS>,
     // The rest is only for the culling shader.
 };
 
@@ -26,8 +40,8 @@ struct CullObject {
 
 // Matches GPU_CULL_VISIBILITY.
 struct Visibility {
-    draw_counts: array<u32, 8>,
-    bits: array<u32, 640>,  // 128 words per view, one bit per object.
+    draw_counts: array<u32, 16>,
+    bits: array<u32, 1536>,  // 128 words per list, one bit per object.
 };
 
 struct DrawIndexedIndirectCommand {
@@ -43,9 +57,9 @@ struct DrawIndexedIndirectCommand {
 @group(0) @binding(2) var<storage, read_write> commands: array<DrawIndexedIndirectCommand>;
 @group(0) @binding(3) var<storage, read_write> visibility: Visibility;
 
-// Per view: visible objects before this workgroup's, and in total.
-var<workgroup> visible_before: array<u32, 5>;
-var<workgroup> visible_total: array<u32, 5>;
+// Per list: visible objects before this workgroup's, and in total.
+var<workgroup> visible_before: array<u32, 12>;
+var<workgroup> visible_total: array<u32, 12>;
 
 @compute @workgroup_size(64, 1, 1)
 fn main(
@@ -56,15 +70,16 @@ fn main(
     let view_count = min(cull.view_count, MAX_VIEWS);
     let first_word = group.x * 2u;  // A workgroup handles 64 objects.
 
-    if (local < view_count) {
-        let word_count = min((cull.object_count + 31u) / 32u, WORDS_PER_VIEW);
+    let list_count = CAMERA_LISTS + (view_count - 1u) * 2u;
+    if (local < list_count && cull.lists[local].count > 0u) {
+        let word_count = min((cull.object_count + 31u) / 32u, WORDS_PER_LIST);
         var before = 0u;
         var total = 0u;
         for (var word: u32 = 0u; word < word_count; word = word + 1u) {
             if (word == first_word) {
                 before = total;
             }
-            total = total + countOneBits(visibility.bits[local * WORDS_PER_VIEW + word]);
+            total = total + countOneBits(visibility.bits[local * WORDS_PER_LIST + word]);
         }
         visible_before[local] = before;
         visible_total[local] = total;
@@ -79,23 +94,26 @@ fn main(
         return;
     }
     let object = objects[idx];
+    let variant = (object.flags >> 2u) & 3u;
     let bit = 1u << (local & 31u);
     for (var view: u32 = 0u; view < view_count; view = view + 1u) {
-        let range = view * cull.command_stride;
-        let words = view * WORDS_PER_VIEW + first_word;
+        let list = select(CAMERA_LISTS + (view - 1u) * 2u + (variant & 1u), variant, view == 0u);
+        let words = list * WORDS_PER_LIST + first_word;
         let word = visibility.bits[words + local / 32u];
         if ((word & bit) != 0u) {
-            var slot = visible_before[view] + countOneBits(word & (bit - 1u));
+            var slot = visible_before[list] + countOneBits(word & (bit - 1u));
             if (local >= 32u) {
                 slot = slot + countOneBits(visibility.bits[words]);
             }
-            commands[range + slot] = DrawIndexedIndirectCommand(
+            commands[cull.lists[list].first + slot] = DrawIndexedIndirectCommand(
                 object.index_count, 1u, object.first_index, object.vertex_offset, idx
             );
         }
-        // For devices that can't read the count from a buffer and run all commands.
-        if (idx >= visible_total[view]) {
-            commands[range + idx].instance_count = 0u;
+    }
+    // For devices that can't read the count from a buffer and run all commands.
+    for (var list: u32 = 0u; list < list_count; list = list + 1u) {
+        if (idx >= visible_total[list] && idx < cull.lists[list].count) {
+            commands[cull.lists[list].first + idx].instance_count = 0u;
         }
     }
 }

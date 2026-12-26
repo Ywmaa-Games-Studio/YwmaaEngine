@@ -16,8 +16,8 @@
 static u8 test_gpu_driven_struct_alignment(void) {
     expect_should_be(20, sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
     expect_should_be(48, sizeof(GPU_CULL_OBJECT));
-    expect_should_be(2592, sizeof(GPU_CULL_VISIBILITY));
-    expect_should_be(640, sizeof(GPU_CULL_UNIFORM));
+    expect_should_be(6208, sizeof(GPU_CULL_VISIBILITY));
+    expect_should_be(832, sizeof(GPU_CULL_UNIFORM));
     expect_should_be(0, sizeof(GPU_CULL_UNIFORM) % 16);
     expect_should_be(256, sizeof(GPU_CUBE_CULL_UNIFORM));
     expect_should_be(208, sizeof(GPU_CUBE_DRAW_UNIFORM));
@@ -68,12 +68,13 @@ static u8 test_gpu_driven_cull_cpu(void) {
     }
 
     // Packed: only the visible objects, in order, then commands without instances.
-    u32 counts[GPU_CULL_MAX_VIEWS] = {9, 9, 9, 9, 9};
+    u32 counts[GPU_CULL_MAX_LISTS];
     uniform.pack_commands = 1;
+    gpu_driven_lists_set(&uniform, (const u32[]){3, 0, 0, 0}, (const u32[]){4, 0});
     expect_should_be(4, gpu_driven_cull_cpu(&uniform, objects, commands, counts));
     expect_should_be(1, counts[0]);
-    expect_should_be(3, counts[1]);
-    expect_should_be(9, counts[2]);
+    expect_should_be(3, counts[gpu_cull_list(1, 0)]);
+    expect_should_be(0, counts[gpu_cull_list(2, 0)]);
     const u32 packed[10] = {1, 0, 0, 0, 7, 1, 1, 1, 0, 7};
     for (u32 i = 0; i < 10; ++i) {
         expect_should_be(packed[i], commands[i].instance_count);
@@ -83,6 +84,34 @@ static u8 test_gpu_driven_cull_cpu(void) {
     expect_should_be(39, commands[7].index_count);
     expect_should_be(400, commands[7].first_index);
     expect_should_be(8, commands[7].vertex_offset);
+    return true;
+}
+
+// Objects that need the same pipeline are drawn together, and those lists don't get in each other's way.
+static u8 test_gpu_driven_lists(void) {
+    const Vector3 one = {{{1.0f, 1.0f, 1.0f}}};
+    const u32 variants[6] = {SHADER_VARIANT_CUTOUT, 0, SHADER_VARIANT_DOUBLE_SIDED, SHADER_VARIANT_CUTOUT | SHADER_VARIANT_DOUBLE_SIDED, 0, SHADER_VARIANT_CUTOUT};
+    GPU_CULL_OBJECT objects[6];
+    GPU_CULL_UNIFORM uniform = {.object_count = 6, .view_count = 2, .command_stride = 6, .pack_commands = 1};
+    for (u32 i = 0; i < 6; ++i) {
+        objects[i] = (GPU_CULL_OBJECT){{{{i == 4 ? 100.0f : 0.0f, 0.0f, 0.0f}}}, GPU_CULL_OBJECT_FLAG_CAMERA | GPU_CULL_OBJECT_FLAG_SHADOW | (variants[i] << GPU_CULL_OBJECT_VARIANT_SHIFT), one, 3, i, 0, 0, 0};
+    }
+    // Both views see what is left of x = 50.
+    uniform.planes[0] = uniform.planes[6] = (Vector4){{{-1.0f, 0.0f, 0.0f, -50.0f}}};
+    gpu_driven_lists_set(&uniform, (const u32[]){2, 2, 1, 1}, (const u32[]){3, 3});
+
+    RHI_DRAW_INDEXED_INDIRECT_COMMAND commands[12];
+    for (u32 i = 0; i < 12; ++i) commands[i] = (RHI_DRAW_INDEXED_INDIRECT_COMMAND){.instance_count = 7, .first_instance = 99};
+    u32 counts[GPU_CULL_MAX_LISTS];
+    expect_should_be(10, gpu_driven_cull_cpu(&uniform, objects, commands, counts));
+    const u32 expected_counts[GPU_CULL_MAX_LISTS] = {1, 2, 1, 1, 2, 3};
+    for (u32 i = 0; i < GPU_CULL_MAX_LISTS; ++i) expect_should_be(expected_counts[i], counts[i]);
+    // The camera's by variant, then the shadow casters without and with holes. 99: nothing is drawn there.
+    const u32 expected[12] = {1, 99, 0, 5, 2, 3, 1, 2, 99, 0, 3, 5};
+    for (u32 i = 0; i < 12; ++i) {
+        expect_should_be(expected[i], commands[i].first_instance);
+        expect_should_be(expected[i] == 99 ? 0 : 1, commands[i].instance_count);
+    }
     return true;
 }
 
@@ -465,6 +494,7 @@ void gpu_driven_register_tests(void) {
     test_manager_register_test(test_multi_draw_choice, "GPU-driven: single draws where a GPU prefers them, multi-draw for large scenes");
     test_manager_register_test(test_gpu_driven_struct_alignment, "GPU-driven: indirect command and std430/WGSL struct alignment");
     test_manager_register_test(test_gpu_driven_cull_cpu, "GPU-driven: culling switches each view's draw commands on and off");
+    test_manager_register_test(test_gpu_driven_lists, "GPU-driven: draw commands are in lists by what their materials need");
     test_manager_register_test(test_view_planes_match_frustum, "GPU-driven: planes from a view projection match the camera frustum, also for XR eyes");
     test_manager_register_test(test_eyes_planes, "GPU-driven: planes for both XR eyes keep what one of them sees, and little else");
     test_manager_register_test(test_shadow_planes_match_light_space, "GPU-driven: shadow cascade planes agree with the light-space test");

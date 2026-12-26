@@ -1,0 +1,13 @@
+!version = 1
+id = "1a4decb4-4fe2-41e3-a4ac-38f80137a02c"
+# For the picture tests: something with holes, whose inside can be seen through them, and which shines.
+albedo_map = @ext(1)
+metallic = 1.0
+roughness = 0.5
+emissive = [0.5, 0.2, 0.0]
+emissive_strength = 0.5
+alpha = "cutout"
+double_sided = true
+
+[ext_resource]
+1 = { id = "4bf622c0-f42d-4a1d-a6e7-870fdef34205", path = "res://textures/chain_texture.tga" }

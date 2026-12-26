@@ -1,8 +1,11 @@
 !version = 1
 id = "f799e970-6fc2-4b4f-b0a8-39024b5f09a5"
-diffuse_map = @ext(1)
+albedo_map = @ext(1)
 normal_map = @ext(2)
-specular_map = @ext(3)
+# A specular map: its bright places are smooth.
+metallic_roughness_map = @ext(3)
+roughness_range = [1.0, 0.25]
+metallic = 0.0
 
 [ext_resource]
 1 = { id = "05f78145-1c52-4031-a261-bba13daf8bc3", path = "res://textures/cobblestone.png" }

@@ -1,5 +1,7 @@
 #include "shader_loader.h"
 
+#include <stdio.h>
+
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
@@ -37,6 +39,7 @@ static b8 shader_loader_load(struct RESOURCE_LOADER* self, const char* name, voi
     resource_data->stage_count = 0;
     resource_data->stages = darray_create(E_SHADER_STAGE);
     resource_data->cull_mode = FACE_CULL_MODE_BACK;
+    resource_data->defines[0] = 0;
     resource_data->stage_count = 0;
     resource_data->stage_names = darray_create(char*);
     resource_data->vulkan_stage_filenames = darray_create(char*);
@@ -144,6 +147,10 @@ static b8 shader_loader_load(struct RESOURCE_LOADER* self, const char* name, voi
                 resource_data->cull_mode = FACE_CULL_MODE_NONE;
             }
             // Any other value will use the default of BACK.
+        } else if (strings_equali(trimmed_var_name, "defines")) {
+            if (snprintf(resource_data->defines, sizeof(resource_data->defines), "%s", trimmed_value) >= (i32)sizeof(resource_data->defines)) {
+                PRINT_WARNING("'%s' defines too much.", full_file_path);
+            }
         } else if (strings_equali(trimmed_var_name, "depth_test")) {
             string_to_bool(trimmed_value, &resource_data->depth_test);
         } else if (strings_equali(trimmed_var_name, "depth_write")) {

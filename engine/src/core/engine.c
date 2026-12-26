@@ -10,6 +10,7 @@
 #include "io/file_read_async.h"
 #include "io/file_watch.h"
 #include "io/picked.h"
+#include "io/vfs.h"
 #include "platform/platform_shell.h"
 #include "platform/platform_window.h"
 #include "platform/xr/platform_xr.h"
@@ -31,9 +32,11 @@
 #include "renderer/debug_lines.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/camera_texture.h"
+#include "renderer/render_commands.h"
 #include "renderer/render_scene.h"
 #include "renderer/views/render_view_pick.h"
 #include "renderer/views/render_view_ui_windows.h"
+#include "systems/asset_system.h"
 #include "systems/job_system.h"
 #include "memory/linear_allocator.h"
 #include "memory/scratch_arena.h"
@@ -95,6 +98,18 @@ typedef struct ENGINE_STATE_T {
 static ENGINE_STATE_T* engine_state;
 static u32 pending_stress_rebuild_count = 0;
 static u32 pending_stress_swap_count = 0;
+static struct {
+    u32 target;
+    u32 rounds;        // started so far
+    u32 quiet_frames;  // since the last one was done
+    u64 used_at_first;
+    f64 longest_frame;
+    // Afterwards one after the other.
+    b8 is_one_by_one;
+    u32 place;
+    f64 longest_frame_of_one, normal_frame;
+    char longest_path[VFS_PATH_MAX];
+} stress_reload;
 static b8 has_culling_override = false;
 static b8 pending_gpu_cull_enabled = false;
 static b8 pending_hiz_occlusion_enabled = false;
@@ -341,6 +356,48 @@ static void frame_skip(u64 ms) {
 #endif
 }
 
+static void stress_reload_update(void) {
+    ASSET_USE last;
+    if (stress_reload.is_one_by_one) {
+        if (stress_reload.quiet_frames) stress_reload.normal_frame = YMAX(stress_reload.normal_frame, frame_elapsed_time);
+        if (frame_elapsed_time > stress_reload.longest_frame_of_one && stress_reload.place && asset_system_place_get(stress_reload.place - 1, &last)) {
+            stress_reload.longest_frame_of_one = frame_elapsed_time;
+            string_ncopy(stress_reload.longest_path, last.path, VFS_PATH_MAX - 1);
+        }
+    } else if (stress_reload.rounds) {
+        stress_reload.longest_frame = YMAX(stress_reload.longest_frame, frame_elapsed_time);
+    }
+    b8 is_quiet = job_system_is_idle() && !render_retired_update();
+    ASSET_USE use;
+    for (u32 i = 0; i < asset_system_place_count(); ++i) {
+        if (asset_system_place_get(i, &use) && use.state == ASSET_STATE_LOADING) is_quiet = false;
+    }
+    stress_reload.quiet_frames = is_quiet ? stress_reload.quiet_frames + 1 : 0;
+    if (stress_reload.quiet_frames < 10) return;
+    stress_reload.quiet_frames = 0;
+    MEMORY_HEAP_STATS heap;
+    ymemory_heap_stats(&heap);
+    // The first one makes some lists longer.
+    if (stress_reload.rounds == 1) stress_reload.used_at_first = heap.used;
+    if (stress_reload.rounds <= stress_reload.target) {
+        ++stress_reload.rounds;
+        for (u32 i = 0; i < asset_system_place_count(); ++i) {
+            if (asset_system_place_get(i, &use)) asset_system_reload(use.handle);
+        }
+        return;
+    }
+    stress_reload.is_one_by_one = true;
+    while (stress_reload.place < asset_system_place_count()) {
+        if (!asset_system_place_get(stress_reload.place++, &use)) continue;
+        asset_system_reload(use.handle);
+        return;
+    }
+    PRINT_INFO("STRESS_RELOAD_RESULT count=%u more_memory=%lld longest_frame=%.1f ms, one by one %.1f ms (%s), otherwise %.1f ms", stress_reload.target,
+               (long long)(heap.used - stress_reload.used_at_first), stress_reload.longest_frame * 1000.0, stress_reload.longest_frame_of_one * 1000.0, stress_reload.longest_path,
+               stress_reload.normal_frame * 1000.0);
+    engine_state->is_running = false;
+}
+
 // False if the program should end.
 static b8 frame_run(void) {
     platform_shell_update();
@@ -348,6 +405,9 @@ static b8 frame_run(void) {
     file_reads_update();
     file_watch_update();
     platform_process_update();
+    asset_system_update();
+    // What pictures still use goes after a few more of them.
+    if (render_retired_update()) engine_request_redraw();
     // With other windows open, those go on, and only the main one isn't drawn.
     const b8 is_suspended = engine_state->is_minimized && platform_windows_open_count() <= 1;
     // Music goes on while nothing is drawn.
@@ -367,6 +427,9 @@ static b8 frame_run(void) {
         }
         const E_FRAME_NEED need = frame_need_get();
         if (need == FRAME_NEED_NONE || need == FRAME_NEED_LATER) {
+            // What was loaded meanwhile asks for a picture once it is ready.
+            job_system_update(0, 0);
+            renderer_idle_update();
             frame_skip(need == FRAME_NEED_NONE ? 8 : 1);
             return true;
         }
@@ -618,6 +681,8 @@ static b8 frame_run(void) {
             }
         }
 
+        if (stress_reload.target) stress_reload_update();
+
         // Handle automated --benchmark=<N> run (logs [PERF] summary and exits).
         if (benchmark_target_frames > 0 && engine_state->drawn_frames >= benchmark_target_frames) {
             renderer_frame_stats_log();
@@ -840,6 +905,10 @@ void engine_stress_rebuild_set(u32 count) {
     }
 }
 
+void engine_stress_reload_set(u32 count) {
+    stress_reload.target = count;
+}
+
 void engine_stress_swap_set(u32 count) {
     pending_stress_swap_count = count;
     if (engine_state) {
@@ -951,6 +1020,16 @@ void engine_character_model_set(const char* name) {
 
 const char* engine_character_model_get(void) {
     return character_model;
+}
+
+static char assets_folder[VFS_PATH_MAX] = "assets";
+
+void engine_assets_folder_set(const char* path) {
+    string_ncopy(assets_folder, path, sizeof(assets_folder) - 1);
+}
+
+const char* engine_assets_folder_get(void) {
+    return assets_folder;
 }
 
 void engine_project_set(const char* path) {
@@ -1167,6 +1246,8 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
     render_scene_gpu_release_all();
     camera_textures_gpu_release_all();
     ui_host_gpu_release();
+    asset_system_gpu_release();
+    renderer_retired_run_all();
 
     // 4. Shut down GPU-lifetime systems and reset gpu_systems_allocator.
     if (!systems_manager_shutdown_gpu_systems(&engine_state->sys_manager_state)) {
@@ -1215,6 +1296,7 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
     renderer_on_resized((u16)engine_state->width, (u16)engine_state->height);
 
     // 9. Re-hydrate CPU-persistent resource owners and drain newly queued GPU jobs.
+    asset_system_gpu_restore();
     b8 ok = true;
     if (!ui_host_gpu_rebuild()) {
         ok = false;
@@ -1263,6 +1345,8 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
     render_scene_gpu_release_all();
     camera_textures_gpu_release_all();
     ui_host_gpu_release();
+    asset_system_gpu_release();
+    renderer_retired_run_all();
 
     // 4. Shut down GPU-lifetime systems and reset gpu_systems_allocator.
     if (!systems_manager_shutdown_gpu_systems(&engine_state->sys_manager_state)) {
@@ -1303,6 +1387,7 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
     renderer_on_resized((u16)engine_state->width, (u16)engine_state->height);
 
     // 8. Re-hydrate CPU-persistent resource owners and drain newly queued GPU jobs.
+    asset_system_gpu_restore();
     b8 ok = true;
     if (!ui_host_gpu_rebuild()) {
         ok = false;

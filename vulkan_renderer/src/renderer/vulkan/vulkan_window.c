@@ -176,7 +176,7 @@ static b8 swapchain_create(RENDERER_PLUGIN* plugin, VULKAN_WINDOW* window, u32 w
         view.format = info.imageFormat;
         view.subresourceRange = (VkImageSubresourceRange){.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1};
         VK_CHECK(vkCreateImageView(device, &view, context->allocator, &image->image.view));
-        texture_system_wrap_internal("__window_image__", info.imageExtent.width, info.imageExtent.height, 4, false, true, false, &image->image, &image->texture);
+        texture_system_wrap_internal("__window_image__", info.imageExtent.width, info.imageExtent.height, 4, false, true, &image->image, &image->texture);
 
         RENDER_TARGET_ATTACHMENT attachment = pass->targets[0].attachments[0];
         attachment.texture = &image->texture;

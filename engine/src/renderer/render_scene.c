@@ -16,17 +16,18 @@
 #include "renderer/renderer_frontend.h"
 #include "renderer/renderer_types.inl"
 #include "renderer/skinning.h"
-#include "resources/mesh.h"
 #include "resources/resource_types.h"
 #include "resources/skybox.h"
+
+#include <stdint.h>
 #include "ui/ui_host.h"
 #include "systems/animation_system.h"
+#include "systems/asset_system.h"
 #include "systems/geometry_system.h"
-#include "systems/job_system.h"
 #include "systems/light_system.h"
 #include "systems/material_system.h"
+#include "systems/model_system.h"
 #include "systems/render_view_system.h"
-#include "systems/resource_system.h"
 
 #define RENDER_SCENE_MAX_INSTANCES 4096
 #define RENDER_SCENE_MAX_POINT_LIGHTS MAX_POINT_LIGHTS
@@ -69,6 +70,8 @@ typedef struct RENDER_SCENE_ANIMATION {
     char request_name[SKELETON_NAME_MAX_LENGTH];  // empty: the first one
     b8 request_loop;
     f32 request_time;
+    // Of the current clip. The model can come back with its clips in another order.
+    char clip_name[SKELETON_NAME_MAX_LENGTH];
     // One element per joint. Only there while the mesh is loaded and has a skeleton.
     Matrice4* skin_matrices;
     b8 pose_changed;
@@ -79,15 +82,20 @@ typedef struct RENDER_SCENE_INSTANCE_SLOT {
     u32 generation;
     b8 active;
     b8 visible;
-    b8 gpu_loaded;
+    b8 is_box;  // Its model is still loading, and a box of the same size stands there.
     u32 unique_id;
     char name[RENDER_SCENE_NAME_MAX_LENGTH];
     char resource_name[RENDER_SCENE_NAME_MAX_LENGTH];
     char parent_name[RENDER_SCENE_NAME_MAX_LENGTH];
     char material_override[MATERIAL_NAME_MAX_LENGTH];
-    char applied_material_override[MATERIAL_NAME_MAX_LENGTH];
     Transform transform;
-    Mesh gpu_mesh;
+    MODEL_HANDLE model;
+    MATERIAL_HANDLE override_material;
+    // MODEL.number of what the rest is for, or 0.
+    u64 shown_model;
+    // One per part of the model, 0 for those that no skeleton moves. The array is 0 if there are none.
+    GEOMETRY** posed;
+    u32 posed_count;
     // This instance's range in the scene's object list.
     u32 first_object;
     u32 object_count;
@@ -98,10 +106,8 @@ typedef struct RENDER_SCENE_INSTANCE_SLOT {
 typedef struct RENDER_SCENE_SKYBOX_SLOT {
     u32 generation;
     b8 active;
-    b8 gpu_loaded;
     char name[RENDER_SCENE_NAME_MAX_LENGTH];
-    char cubemap_name[TEXTURE_NAME_MAX_LENGTH];
-    Skybox* gpu_skybox;
+    SKY_HANDLE sky;
 } RENDER_SCENE_SKYBOX_SLOT;
 
 typedef struct RENDER_SCENE_DIR_LIGHT_SLOT {
@@ -125,14 +131,14 @@ typedef struct RENDER_SCENE_POINT_LIGHT_SLOT {
 typedef struct RENDER_SCENE_UI_QUAD_SLOT {
     u32 generation;
     b8 active;
-    b8 gpu_loaded;
     u32 unique_id;
     char name[GEOMETRY_NAME_MAX_LENGTH];
     char material_name[MATERIAL_NAME_MAX_LENGTH];
     f32 width;
     f32 height;
     Transform transform;
-    Mesh gpu_mesh;
+    MATERIAL_HANDLE material;
+    GEOMETRY* geometry;
 } RENDER_SCENE_UI_QUAD_SLOT;
 
 typedef struct RENDER_SCENE {
@@ -149,8 +155,8 @@ typedef struct RENDER_SCENE {
     RENDER_OBJECT_LIST objects;
     SCENE_ANALYSIS analysis;
     b8 objects_dirty;       // objects were added, removed or hidden
-    b8 materials_dirty;     // a material was replaced
     u64 resources_revision; // renderer_resources_revision_get() when the list was filled
+    u64 assets_revision;    // asset_system_revision_get() then
     u32* moved_instances;   // slot indices
     u32 moved_count;
     u32* parented_instances;  // slot indices. Their parent can move without telling us, so these are checked every frame
@@ -228,165 +234,87 @@ static RENDER_SCENE_UI_QUAD_SLOT* ui_quad_slot_get(RENDER_SCENE* scene, RENDER_U
     return slot;
 }
 
-static void instance_apply_material_override_gpu(RENDER_SCENE_INSTANCE_SLOT* slot) {
-    if (!slot->gpu_loaded || !slot->gpu_mesh.geometries || slot->gpu_mesh.geometry_count == 0) {
-        return;
+static b8 are_loading_boxes_shown = true;
+
+void render_scene_loading_boxes_set(b8 are_shown) {
+    are_loading_boxes_shown = are_shown;
+    for (u32 i = 0; i < RENDER_SCENE_MAX_ACTIVE_GPU_SCENES; ++i) {
+        if (active_gpu_scenes[i]) active_gpu_scenes[i]->objects_dirty = true;
     }
-    GEOMETRY* g = slot->gpu_mesh.geometries[0];
-    if (!g) {
-        return;
+}
+
+// Index of an animation, or -1 if the skeleton has none with that name. Without a name, the first one.
+static i32 skeleton_clip_find(const SKELETON* skeleton, const char* name) {
+    if (!name || !name[0]) {
+        return skeleton->clip_count > 0 ? 0 : -1;
     }
-    if (slot->material_override[0] == 0) {
-        if (slot->applied_material_override[0] != 0) {
-            material_system_release(slot->applied_material_override);
-            slot->applied_material_override[0] = 0;
+    for (u32 i = 0; i < skeleton->clip_count; ++i) {
+        if (strings_equal(skeleton->clips[i].name, name)) {
+            return (i32)i;
         }
-        return;
     }
-    if (strings_equal(slot->material_override, slot->applied_material_override)) {
-        return;
-    }
-    MATERIAL* new_mat = material_system_acquire(slot->material_override);
-    if (!new_mat) {
-        PRINT_WARNING("render_scene: material '%s' not found; using default material.", slot->material_override);
-        new_mat = material_system_get_default();
-    }
-    g->material = new_mat;
-    if (slot->applied_material_override[0] != 0) {
-        material_system_release(slot->applied_material_override);
-    }
-    string_ncopy(slot->applied_material_override, slot->material_override, MATERIAL_NAME_MAX_LENGTH);
+    return -1;
 }
 
-static void instance_animation_arrays_free(RENDER_SCENE_ANIMATION* animation) {
-    if (animation->skin_matrices) {
-        yfree(animation->skin_matrices);
-    }
-    animation->skin_matrices = 0;
+// What the instance made of its model for itself.
+static void instance_parts_free(RENDER_SCENE_INSTANCE_SLOT* slot) {
+    for (u32 i = 0; i < slot->posed_count; ++i) geometry_system_destroy(slot->posed[i]);
+    if (slot->posed) yfree(slot->posed);
+    if (slot->animation.skin_matrices) yfree(slot->animation.skin_matrices);
+    slot->posed = 0;
+    slot->posed_count = 0;
+    slot->animation.skin_matrices = 0;
+    slot->shown_model = 0;
 }
 
-static void instance_gpu_release(RENDER_SCENE_INSTANCE_SLOT* slot) {
-    if (!slot->gpu_loaded) {
-        return;
-    }
-    // Mesh and texture jobs write into what is freed here.
-    job_system_drain();
-    if (slot->applied_material_override[0] != 0) {
-        material_system_release(slot->applied_material_override);
-        slot->applied_material_override[0] = 0;
-    }
-    // Save owned string pointers before mesh_unload zeroes the Mesh struct.
-    char* m_name = slot->gpu_mesh.name;
-    char* cfg_name = slot->gpu_mesh.config.name;
-    char* cfg_res = slot->gpu_mesh.config.resource_name;
-    char* cfg_parent = slot->gpu_mesh.config.parent_name;
-    instance_animation_arrays_free(&slot->animation);
-    mesh_unload(&slot->gpu_mesh);
-    if (m_name) {
-        yfree(m_name);
-    }
-    if (cfg_name) {
-        yfree(cfg_name);
-    }
-    if (cfg_res) {
-        yfree(cfg_res);
-    }
-    if (cfg_parent) {
-        yfree(cfg_parent);
-    }
-    slot->gpu_mesh.generation = INVALID_ID_U8;
-    slot->gpu_loaded = false;
+// The model of an instance, or 0 while it is loading. It may be another one than the last time.
+static const MODEL* instance_model_get(RENDER_SCENE_INSTANCE_SLOT* slot) {
+    const MODEL* model = model_get(slot->model);
+    if (!model || model->number == slot->shown_model) return model;
+    instance_parts_free(slot);
+    slot->shown_model = model->number;
+    const SKELETON* skeleton = model->skeleton;
+    if (!skeleton) return model;
+
+    slot->posed_count = model->part_count;
+    slot->posed = yallocate_aligned(sizeof(GEOMETRY*) * model->part_count, 8, MEMORY_TAG_SCENE);
+    for (u32 i = 0; i < model->part_count; ++i) slot->posed[i] = model->parts[i].config.skin_vertices ? geometry_system_create(&model->parts[i].config) : 0;
+    slot->animation.skin_matrices = yallocate_aligned(sizeof(Matrice4) * skeleton->joint_count, 16, MEMORY_TAG_SCENE);
+    slot->animation.pose_changed = true;
+    // It goes on with the same animation, if that is still there.
+    ANIMATION_PLAYER* player = &slot->animation.player;
+    const ANIMATION_LAYER current = player->current;
+    const f32 speed = player->speed;
+    animation_player_init(player);
+    player->speed = speed;
+    const i32 clip = current.clip >= 0 && slot->animation.clip_name[0] ? skeleton_clip_find(skeleton, slot->animation.clip_name) : -1;
+    if (clip >= 0) player->current = (ANIMATION_LAYER){.clip = clip, .time = current.time, .loop = current.loop};
+    return model;
 }
 
-static b8 instance_gpu_hydrate(RENDER_SCENE_INSTANCE_SLOT* slot) {
-    if (slot->gpu_loaded) {
-        return true;
-    }
-    MESH_CONFIG cfg = {0};
-    cfg.name = string_duplicate(slot->name);
-    GEOMETRY_CONFIG box;
-    if (strings_equal(slot->resource_name, RENDER_SCENE_BOX_RESOURCE_NAME)) {
-        box = geometry_system_generate_cube_config(1.0f, 1.0f, 1.0f, 1.0f, 1.0f, slot->name, "cobblestone");
-        cfg.geometry_count = 1;
-        cfg.g_configs = &box;
-    } else {
-        cfg.resource_name = string_duplicate(slot->resource_name);
-    }
-    if (slot->parent_name[0] != 0) {
-        cfg.parent_name = string_duplicate(slot->parent_name);
-    }
-    if (!mesh_create(cfg, &slot->gpu_mesh)) {
-        PRINT_ERROR("render_scene: failed to create GPU mesh for instance '%s'.", slot->name);
-        yfree(cfg.name);
-        if (cfg.resource_name) {
-            yfree(cfg.resource_name);
-        }
-        if (cfg.parent_name) {
-            yfree(cfg.parent_name);
-        }
-        return false;
-    }
-    slot->gpu_mesh.transform = slot->transform;
-    if (!mesh_init(&slot->gpu_mesh)) {
-        PRINT_ERROR("render_scene: failed to init GPU mesh for instance '%s'.", slot->name);
-        instance_gpu_release(slot);
-        return false;
-    }
-    if (!mesh_load(&slot->gpu_mesh)) {
-        PRINT_ERROR("render_scene: failed to load GPU mesh for instance '%s'.", slot->name);
-        instance_gpu_release(slot);
-        return false;
-    }
-    // Everything in it is on the GPU now.
-    slot->gpu_mesh.config.g_configs = 0;
-    // Preserve stable CPU picking ID across GPU rebuilds.
-    slot->gpu_mesh.unique_id = slot->unique_id;
-    slot->gpu_loaded = true;
-    return true;
+static void instance_override_set(RENDER_SCENE_INSTANCE_SLOT* slot, b8 has_gpu) {
+    const MATERIAL_HANDLE old = slot->override_material;
+    slot->override_material = has_gpu && slot->material_override[0] ? material_acquire(slot->material_override) : (MATERIAL_HANDLE){0};
+    material_release(old);
 }
 
-static void skybox_gpu_release(RENDER_SCENE_SKYBOX_SLOT* slot) {
-    if (!slot->gpu_loaded) {
-        return;
-    }
-    if (slot->gpu_skybox) {
-        skybox_destroy(slot->gpu_skybox);
-        yfree(slot->gpu_skybox);
-        slot->gpu_skybox = 0;
-    }
-    slot->gpu_loaded = false;
+static void instance_free(RENDER_SCENE_INSTANCE_SLOT* slot) {
+    instance_parts_free(slot);
+    model_release(slot->model);
+    material_release(slot->override_material);
+    slot->model = (MODEL_HANDLE){0};
+    slot->override_material = (MATERIAL_HANDLE){0};
+    slot->active = false;
+    slot->visible = false;
+    slot->name[0] = 0;
+    slot->resource_name[0] = 0;
+    slot->parent_name[0] = 0;
+    slot->material_override[0] = 0;
+    slot->generation = bump_generation(slot->generation);
 }
 
-static b8 skybox_gpu_hydrate(RENDER_SCENE_SKYBOX_SLOT* slot) {
-    if (slot->gpu_loaded || !slot->active) {
-        return true;
-    }
-    SKYBOX_CONFIG sb_config = {0};
-    sb_config.cubemap_name = slot->cubemap_name;
-    slot->gpu_skybox = yallocate_aligned(sizeof(Skybox), 8, MEMORY_TAG_SCENE);
-    yzero_memory(slot->gpu_skybox, sizeof(Skybox));
-    if (!skybox_create(sb_config, slot->gpu_skybox)) {
-        PRINT_WARNING("render_scene: failed to create skybox '%s'.", slot->name);
-        yfree(slot->gpu_skybox);
-        slot->gpu_skybox = 0;
-        return false;
-    }
-    if (!skybox_init(slot->gpu_skybox)) {
-        PRINT_ERROR("render_scene: failed to init skybox '%s'.", slot->name);
-        skybox_destroy(slot->gpu_skybox);
-        yfree(slot->gpu_skybox);
-        slot->gpu_skybox = 0;
-        return false;
-    }
-    if (!skybox_load(slot->gpu_skybox)) {
-        PRINT_ERROR("render_scene: failed to load skybox '%s'.", slot->name);
-        skybox_destroy(slot->gpu_skybox);
-        yfree(slot->gpu_skybox);
-        slot->gpu_skybox = 0;
-        return false;
-    }
-    slot->gpu_loaded = true;
-    return true;
+static Skybox* scene_sky_get(const RENDER_SCENE* scene) {
+    return scene->world_loaded && scene->skybox.active ? sky_get(scene->skybox.sky) : 0;
 }
 
 static void dir_light_gpu_release(RENDER_SCENE_DIR_LIGHT_SLOT* slot) {
@@ -443,71 +371,28 @@ static b8 point_light_gpu_hydrate(RENDER_SCENE_POINT_LIGHT_SLOT* slot) {
 }
 
 static void ui_quad_gpu_release(RENDER_SCENE_UI_QUAD_SLOT* slot) {
-    if (!slot->gpu_loaded) {
-        return;
-    }
-    if (slot->gpu_mesh.geometries) {
-        for (u32 i = 0; i < slot->gpu_mesh.geometry_count; ++i) {
-            if (slot->gpu_mesh.geometries[i]) {
-                geometry_system_release(slot->gpu_mesh.geometries[i]);
-            }
-        }
-        yfree(slot->gpu_mesh.geometries);
-    }
-    yzero_memory(&slot->gpu_mesh, sizeof(Mesh));
-    slot->gpu_mesh.generation = INVALID_ID_U8;
-    slot->gpu_loaded = false;
+    geometry_system_destroy(slot->geometry);
+    slot->geometry = 0;
 }
 
 static b8 ui_quad_gpu_hydrate(RENDER_SCENE_UI_QUAD_SLOT* slot) {
-    if (slot->gpu_loaded || !slot->active) {
-        return true;
-    }
-    GEOMETRY_CONFIG ui_config;
-    yzero_memory(&ui_config, sizeof(GEOMETRY_CONFIG));
-    ui_config.vertex_size = sizeof(Vertex2D);
-    ui_config.vertex_count = 4;
-    ui_config.index_size = sizeof(u32);
-    ui_config.index_count = 6;
-    string_ncopy(ui_config.material_name, slot->material_name, MATERIAL_NAME_MAX_LENGTH);
-    string_ncopy(ui_config.name, slot->name, GEOMETRY_NAME_MAX_LENGTH);
-
-    const f32 w = slot->width;
-    const f32 h = slot->height;
-    Vertex2D uiverts[4];
-    uiverts[0].position.x = 0.0f;
-    uiverts[0].position.y = 0.0f;
-    uiverts[0].texcoord.x = 0.0f;
-    uiverts[0].texcoord.y = 0.0f;
-
-    uiverts[1].position.x = w;
-    uiverts[1].position.y = h;
-    uiverts[1].texcoord.x = 1.0f;
-    uiverts[1].texcoord.y = 1.0f;
-
-    uiverts[2].position.x = 0.0f;
-    uiverts[2].position.y = h;
-    uiverts[2].texcoord.x = 0.0f;
-    uiverts[2].texcoord.y = 1.0f;
-
-    uiverts[3].position.x = w;
-    uiverts[3].position.y = 0.0f;
-    uiverts[3].texcoord.x = 1.0f;
-    uiverts[3].texcoord.y = 0.0f;
-    ui_config.vertices = uiverts;
-
-    u32 uiindices[6] = {2, 1, 0, 3, 0, 1};
-    ui_config.indices = uiindices;
-
-    yzero_memory(&slot->gpu_mesh, sizeof(Mesh));
-    slot->gpu_mesh.unique_id = slot->unique_id;
-    slot->gpu_mesh.geometry_count = 1;
-    slot->gpu_mesh.geometries = yallocate_aligned(sizeof(GEOMETRY*), 8, MEMORY_TAG_ARRAY);
-    slot->gpu_mesh.geometries[0] = geometry_system_acquire_from_config(ui_config, true);
-    slot->gpu_mesh.transform = slot->transform;
-    slot->gpu_mesh.generation = 0;
-    slot->gpu_loaded = true;
-    return true;
+    if (slot->geometry || !slot->active) return true;
+    const f32 w = slot->width, h = slot->height;
+    const Vertex2D vertices[4] = {
+        {.position = {{{0.0f, 0.0f}}}, .texcoord = {{{0.0f, 0.0f}}}},
+        {.position = {{{w, h}}}, .texcoord = {{{1.0f, 1.0f}}}},
+        {.position = {{{0.0f, h}}}, .texcoord = {{{0.0f, 1.0f}}}},
+        {.position = {{{w, 0.0f}}}, .texcoord = {{{1.0f, 0.0f}}}}};
+    const u32 indices[6] = {2, 1, 0, 3, 0, 1};
+    GEOMETRY_CONFIG config = {.vertex_size = sizeof(Vertex2D), .vertex_count = 4, .index_size = sizeof(u32), .index_count = 6};
+    config.vertices = yallocate(sizeof(vertices), MEMORY_TAG_ARRAY);
+    config.indices = yallocate(sizeof(indices), MEMORY_TAG_ARRAY);
+    ycopy_memory(config.vertices, vertices, sizeof(vertices));
+    ycopy_memory(config.indices, indices, sizeof(indices));
+    string_ncopy(config.name, slot->name, GEOMETRY_NAME_MAX_LENGTH - 1);
+    slot->geometry = geometry_system_create(&config);
+    geometry_system_config_dispose_later(&config);
+    return slot->geometry != 0;
 }
 
 static void scene_link_instance_parents(RENDER_SCENE* scene) {
@@ -540,7 +425,6 @@ struct RENDER_SCENE* render_scene_create(b8 attach_gpu) {
     yzero_memory(scene->instances, sizeof(RENDER_SCENE_INSTANCE_SLOT) * RENDER_SCENE_MAX_INSTANCES);
     for (u32 i = 0; i < RENDER_SCENE_MAX_INSTANCES; ++i) {
         scene->instances[i].generation = 1;
-        scene->instances[i].gpu_mesh.generation = INVALID_ID_U8;
     }
 
     scene->moved_instances = yallocate_aligned(sizeof(u32) * RENDER_SCENE_MAX_INSTANCES, 8, MEMORY_TAG_SCENE);
@@ -558,7 +442,6 @@ struct RENDER_SCENE* render_scene_create(b8 attach_gpu) {
     yzero_memory(scene->ui_quads, sizeof(RENDER_SCENE_UI_QUAD_SLOT) * RENDER_SCENE_MAX_UI_QUADS);
     for (u32 i = 0; i < RENDER_SCENE_MAX_UI_QUADS; ++i) {
         scene->ui_quads[i].generation = 1;
-        scene->ui_quads[i].gpu_mesh.generation = INVALID_ID_U8;
     }
 
     if (attach_gpu) {
@@ -575,7 +458,11 @@ void render_scene_destroy(struct RENDER_SCENE* scene) {
     if (scene->attach_gpu) {
         unregister_active_gpu_scene(scene);
     }
-    render_scene_gpu_release(scene);
+    render_scene_unload_world(scene);
+    for (u32 i = 0; i < RENDER_SCENE_MAX_UI_QUADS; ++i) {
+        ui_quad_gpu_release(&scene->ui_quads[i]);
+        material_release(scene->ui_quads[i].material);
+    }
     render_object_list_destroy(&scene->objects);
     yfree(scene->moved_instances);
     yfree(scene->parented_instances);
@@ -609,8 +496,7 @@ void render_scene_update(struct RENDER_SCENE* scene, f32 delta_seconds) {
         return;
     }
     scene->animation_delta += delta_seconds;
-    // Unloading has to wait for loading to finish. Doing it here, over several frames, keeps the app responsive.
-    if (scene->deferred_world_unload && job_system_is_idle()) {
+    if (scene->deferred_world_unload) {
         scene->deferred_world_unload = false;
         render_scene_unload_world(scene);
     }
@@ -641,17 +527,7 @@ void render_scene_unload_world(struct RENDER_SCENE* scene) {
 
     for (u32 i = 0; i < RENDER_SCENE_MAX_INSTANCES; ++i) {
         RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[i];
-        if (slot->active) {
-            instance_gpu_release(slot);
-            slot->active = false;
-            slot->visible = false;
-            slot->name[0] = 0;
-            slot->resource_name[0] = 0;
-            slot->parent_name[0] = 0;
-            slot->material_override[0] = 0;
-            slot->applied_material_override[0] = 0;
-            slot->generation = bump_generation(slot->generation);
-        }
+        if (slot->active) instance_free(slot);
     }
 
     scene->world_loaded = false;
@@ -707,7 +583,6 @@ RENDER_INSTANCE_HANDLE render_scene_instance_add(
     scene->objects_dirty = true;
     slot->active = true;
     slot->visible = true;
-    slot->gpu_loaded = false;
     slot->unique_id = identifier_aquire_new_id(slot);
     string_ncopy(slot->name, name, RENDER_SCENE_NAME_MAX_LENGTH);
     string_ncopy(slot->resource_name, resource_name, RENDER_SCENE_NAME_MAX_LENGTH);
@@ -717,21 +592,11 @@ RENDER_INSTANCE_HANDLE render_scene_instance_add(
         slot->parent_name[0] = 0;
     }
     slot->material_override[0] = 0;
-    slot->applied_material_override[0] = 0;
     slot->transform = transform;
-    yzero_memory(&slot->gpu_mesh, sizeof(Mesh));
-    slot->gpu_mesh.generation = INVALID_ID_U8;
     yzero_memory(&slot->animation, sizeof(slot->animation));
     animation_player_init(&slot->animation.player);
 
-    if (scene->attach_gpu) {
-        if (!instance_gpu_hydrate(slot)) {
-            slot->active = false;
-            slot->visible = false;
-            slot->generation = bump_generation(slot->generation);
-            return RENDER_INSTANCE_HANDLE_INVALID;
-        }
-    }
+    if (scene->attach_gpu) slot->model = model_acquire(slot->resource_name);
 
     RENDER_INSTANCE_HANDLE handle = {idx, slot->generation};
     return handle;
@@ -743,15 +608,7 @@ b8 render_scene_instance_remove(struct RENDER_SCENE* scene, RENDER_INSTANCE_HAND
         return false;
     }
     scene->objects_dirty = true;
-    instance_gpu_release(slot);
-    slot->active = false;
-    slot->visible = false;
-    slot->name[0] = 0;
-    slot->resource_name[0] = 0;
-    slot->parent_name[0] = 0;
-    slot->material_override[0] = 0;
-    slot->applied_material_override[0] = 0;
-    slot->generation = bump_generation(slot->generation);
+    instance_free(slot);
     return true;
 }
 
@@ -764,9 +621,6 @@ b8 render_scene_instance_transform_set(struct RENDER_SCENE* scene, RENDER_INSTAN
         scene->objects_dirty = true;
     }
     slot->transform = transform;
-    if (slot->gpu_loaded) {
-        slot->gpu_mesh.transform = transform;
-    }
     if (!slot->moved) {
         slot->moved = true;
         scene->moved_instances[scene->moved_count++] = handle.index;
@@ -809,10 +663,8 @@ b8 render_scene_instance_material_override_set(struct RENDER_SCENE* scene, RENDE
     } else {
         slot->material_override[0] = 0;
     }
-    scene->materials_dirty = true;
-    if (scene->attach_gpu && slot->gpu_loaded) {
-        instance_apply_material_override_gpu(slot);
-    }
+    scene->objects_dirty = true;
+    instance_override_set(slot, scene->attach_gpu);
     return true;
 }
 
@@ -844,21 +696,10 @@ RENDER_INSTANCE_HANDLE render_scene_instance_first(const struct RENDER_SCENE* sc
 //END World instances
 
 //START Skeletal animation
-// Index of an animation, or -1 if the skeleton has none with that name. Without a name, the first one.
-static i32 skeleton_clip_find(const SKELETON* skeleton, const char* name) {
-    if (!name || !name[0]) {
-        return skeleton->clip_count > 0 ? 0 : -1;
-    }
-    for (u32 i = 0; i < skeleton->clip_count; ++i) {
-        if (strings_equal(skeleton->clips[i].name, name)) {
-            return (i32)i;
-        }
-    }
-    return -1;
-}
-
-static b8 instance_mesh_is_loaded(const RENDER_SCENE_INSTANCE_SLOT* slot) {
-    return slot->gpu_loaded && slot->gpu_mesh.generation != INVALID_ID_U8;
+static void instance_clip_play(RENDER_SCENE_ANIMATION* animation, const SKELETON* skeleton, i32 clip, b8 loop, f32 fade_seconds) {
+    animation->clip_name[0] = 0;
+    if (clip >= 0) string_ncopy(animation->clip_name, skeleton->clips[clip].name, SKELETON_NAME_MAX_LENGTH - 1);
+    animation_player_play(&animation->player, skeleton, clip, loop, fade_seconds);
 }
 
 b8 render_scene_instance_animation_play(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const char* animation_name, b8 loop, f32 fade_seconds) {
@@ -867,15 +708,17 @@ b8 render_scene_instance_animation_play(struct RENDER_SCENE* scene, RENDER_INSTA
         return false;
     }
     RENDER_SCENE_ANIMATION* animation = &slot->animation;
-    if (instance_mesh_is_loaded(slot)) {
-        const SKELETON* skeleton = slot->gpu_mesh.skeleton;
+    const MODEL* model = instance_model_get(slot);
+    if (model) {
+        const SKELETON* skeleton = model->skeleton;
         i32 clip = skeleton ? skeleton_clip_find(skeleton, animation_name) : -1;
         if (clip < 0) {
             return false;
         }
         animation->request = ANIMATION_REQUEST_NONE;
         animation->pose_changed = true;
-        return animation_player_play(&animation->player, skeleton, clip, loop, fade_seconds);
+        instance_clip_play(animation, skeleton, clip, loop, fade_seconds);
+        return true;
     }
     animation->request = ANIMATION_REQUEST_PLAY;
     animation->request_name[0] = 0;
@@ -893,16 +736,18 @@ b8 render_scene_instance_animation_stop(struct RENDER_SCENE* scene, RENDER_INSTA
     if (!slot) {
         return false;
     }
-    if (!instance_mesh_is_loaded(slot)) {
+    const MODEL* model = instance_model_get(slot);
+    if (!model) {
         slot->animation.request = ANIMATION_REQUEST_STOP;
         return true;
     }
-    if (!slot->gpu_mesh.skeleton) {
+    if (!model->skeleton) {
         return false;
     }
     slot->animation.request = ANIMATION_REQUEST_NONE;
     slot->animation.pose_changed = true;
-    return animation_player_play(&slot->animation.player, slot->gpu_mesh.skeleton, -1, false, fade_seconds);
+    instance_clip_play(&slot->animation, model->skeleton, -1, false, fade_seconds);
+    return true;
 }
 
 b8 render_scene_instance_animation_speed_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, f32 speed) {
@@ -930,24 +775,24 @@ b8 render_scene_instance_animation_time_set(struct RENDER_SCENE* scene, RENDER_I
 
 u32 render_scene_instance_animation_count_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle) {
     const RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get_const(scene, handle);
-    return slot && slot->gpu_mesh.skeleton ? slot->gpu_mesh.skeleton->clip_count : 0;
+    const MODEL* model = slot ? model_get(slot->model) : 0;
+    return model && model->skeleton ? model->skeleton->clip_count : 0;
 }
 
 const char* render_scene_instance_animation_name_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, u32 index) {
     return index < render_scene_instance_animation_count_get(scene, handle)
-        ? instance_slot_get_const(scene, handle)->gpu_mesh.skeleton->clips[index].name
+        ? model_get(instance_slot_get_const(scene, handle)->model)->skeleton->clips[index].name
         : 0;
 }
 
 // Starts what was asked for while the mesh was loading.
-static void instance_animation_request_apply(RENDER_SCENE_INSTANCE_SLOT* slot) {
+static void instance_animation_request_apply(RENDER_SCENE_INSTANCE_SLOT* slot, const SKELETON* skeleton) {
     RENDER_SCENE_ANIMATION* animation = &slot->animation;
     E_ANIMATION_REQUEST request = animation->request;
     animation->request = ANIMATION_REQUEST_NONE;
     if (request == ANIMATION_REQUEST_NONE) {
         return;
     }
-    const SKELETON* skeleton = slot->gpu_mesh.skeleton;
     i32 clip = -1;
     if (request == ANIMATION_REQUEST_PLAY) {
         clip = skeleton ? skeleton_clip_find(skeleton, animation->request_name) : -1;
@@ -957,31 +802,19 @@ static void instance_animation_request_apply(RENDER_SCENE_INSTANCE_SLOT* slot) {
         }
     }
     if (skeleton) {
-        animation_player_play(&animation->player, skeleton, clip, animation->request_loop, 0.0f);
+        instance_clip_play(animation, skeleton, clip, animation->request_loop, 0.0f);
         animation->player.current.time = animation->request_time;
     }
 }
 
 // Called for every visible, loaded instance when the object list is filled.
-static void instance_animation_prepare(RENDER_SCENE* scene, u32 index) {
+static void instance_animation_prepare(RENDER_SCENE* scene, u32 index, const SKELETON* skeleton) {
     RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[index];
-    RENDER_SCENE_ANIMATION* animation = &slot->animation;
-    instance_animation_request_apply(slot);
-    const SKELETON* skeleton = slot->gpu_mesh.skeleton;
+    instance_animation_request_apply(slot, skeleton);
     if (!skeleton) {
         return;
     }
-    if (!animation->skin_matrices) {
-        u32 count = skeleton->joint_count;
-        animation->skin_matrices = yallocate_aligned(sizeof(Matrice4) * count, 16, MEMORY_TAG_SCENE);
-        // The file can have changed since the player was used with it.
-        if (animation->player.current.clip >= (i32)skeleton->clip_count || animation->player.previous.clip >= (i32)skeleton->clip_count) {
-            f32 speed = animation->player.speed;
-            animation_player_init(&animation->player);
-            animation->player.speed = speed;
-        }
-    }
-    animation->pose_changed = true;
+    slot->animation.pose_changed = true;
     scene->skinned_instances[scene->skinned_count++] = index;
 }
 
@@ -1031,7 +864,7 @@ static void scene_animations_update(RENDER_SCENE* scene) {
         u32 slot_index = scene->skinned_instances[i];
         RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[slot_index];
         RENDER_SCENE_ANIMATION* animation = &slot->animation;
-        const SKELETON* skeleton = slot->gpu_mesh.skeleton;
+        const SKELETON* skeleton = model_get(slot->model)->skeleton;
         ANIMATION_PLAYER* player = &animation->player;
 
         b8 might_move = delta != 0.0f &&
@@ -1069,7 +902,7 @@ static void scene_animations_update(RENDER_SCENE* scene) {
         }
         RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[scene->animation_batch_slots[i]];
         RENDER_SCENE_ANIMATION* animation = &slot->animation;
-        const SKELETON* skeleton = slot->gpu_mesh.skeleton;
+        const SKELETON* skeleton = scene->animation_batch[i].skeleton;
 
         u32 joint_first = skinning_joints_push(animation->skin_matrices, skeleton->joint_count);
         for (u32 j = 0; j < slot->object_count; ++j) {
@@ -1090,18 +923,13 @@ RENDER_SKYBOX_HANDLE render_scene_skybox_set(struct RENDER_SCENE* scene, const c
     if (!scene || !sky_name) {
         return RENDER_SKYBOX_HANDLE_INVALID;
     }
-    skybox_gpu_release(&scene->skybox);
+    // The old one last, so that the same one isn't loaded again.
+    const SKY_HANDLE old = scene->skybox.sky;
+    scene->skybox.sky = scene->attach_gpu ? sky_acquire(sky_name) : (SKY_HANDLE){0};
+    sky_release(old);
     scene->skybox.active = true;
     scene->skybox.generation = bump_generation(scene->skybox.generation);
     string_ncopy(scene->skybox.name, name ? name : "skybox", RENDER_SCENE_NAME_MAX_LENGTH);
-    string_ncopy(scene->skybox.cubemap_name, sky_name, TEXTURE_NAME_MAX_LENGTH);
-
-    if (scene->attach_gpu) {
-        if (!skybox_gpu_hydrate(&scene->skybox)) {
-            scene->skybox.active = false;
-            return RENDER_SKYBOX_HANDLE_INVALID;
-        }
-    }
 
     RENDER_SKYBOX_HANDLE h = {0, scene->skybox.generation};
     return h;
@@ -1111,10 +939,10 @@ void render_scene_skybox_clear(struct RENDER_SCENE* scene) {
     if (!scene) {
         return;
     }
-    skybox_gpu_release(&scene->skybox);
+    sky_release(scene->skybox.sky);
+    scene->skybox.sky = (SKY_HANDLE){0};
     scene->skybox.active = false;
     scene->skybox.name[0] = 0;
-    scene->skybox.cubemap_name[0] = 0;
     scene->skybox.generation = bump_generation(scene->skybox.generation);
 }
 
@@ -1277,18 +1105,18 @@ RENDER_UI_QUAD_HANDLE render_scene_ui_quad_add(
 
     RENDER_SCENE_UI_QUAD_SLOT* slot = &scene->ui_quads[idx];
     slot->active = true;
-    slot->gpu_loaded = false;
     slot->unique_id = identifier_aquire_new_id(slot);
     string_ncopy(slot->name, name, GEOMETRY_NAME_MAX_LENGTH);
     string_ncopy(slot->material_name, material_name, MATERIAL_NAME_MAX_LENGTH);
     slot->width = width;
     slot->height = height;
     slot->transform = transform;
-    yzero_memory(&slot->gpu_mesh, sizeof(Mesh));
-    slot->gpu_mesh.generation = INVALID_ID_U8;
 
     if (scene->attach_gpu) {
+        slot->material = material_acquire(material_name);
         if (!ui_quad_gpu_hydrate(slot)) {
+            material_release(slot->material);
+            slot->material = (MATERIAL_HANDLE){0};
             slot->active = false;
             slot->generation = bump_generation(slot->generation);
             return RENDER_UI_QUAD_HANDLE_INVALID;
@@ -1305,9 +1133,6 @@ b8 render_scene_ui_quad_transform_set(struct RENDER_SCENE* scene, RENDER_UI_QUAD
         return false;
     }
     slot->transform = transform;
-    if (slot->gpu_loaded) {
-        slot->gpu_mesh.transform = transform;
-    }
     return true;
 }
 
@@ -1317,6 +1142,8 @@ b8 render_scene_ui_quad_remove(struct RENDER_SCENE* scene, RENDER_UI_QUAD_HANDLE
         return false;
     }
     ui_quad_gpu_release(slot);
+    material_release(slot->material);
+    slot->material = (MATERIAL_HANDLE){0};
     slot->active = false;
     slot->name[0] = 0;
     slot->material_name[0] = 0;
@@ -1331,14 +1158,13 @@ void render_scene_gpu_release(struct RENDER_SCENE* scene) {
         return;
     }
     scene->objects_dirty = true;
-    skybox_gpu_release(&scene->skybox);
     dir_light_gpu_release(&scene->dir_light);
 
     for (u32 i = 0; i < RENDER_SCENE_MAX_POINT_LIGHTS; ++i) {
         point_light_gpu_release(&scene->point_lights[i]);
     }
     for (u32 i = 0; i < RENDER_SCENE_MAX_INSTANCES; ++i) {
-        instance_gpu_release(&scene->instances[i]);
+        instance_parts_free(&scene->instances[i]);
     }
     for (u32 i = 0; i < RENDER_SCENE_MAX_UI_QUADS; ++i) {
         ui_quad_gpu_release(&scene->ui_quads[i]);
@@ -1354,11 +1180,6 @@ b8 render_scene_gpu_rebuild(struct RENDER_SCENE* scene) {
     }
 
     b8 ok = true;
-    if (scene->skybox.active) {
-        if (!skybox_gpu_hydrate(&scene->skybox)) {
-            ok = false;
-        }
-    }
     if (scene->dir_light.active) {
         if (!dir_light_gpu_hydrate(&scene->dir_light)) {
             ok = false;
@@ -1367,13 +1188,6 @@ b8 render_scene_gpu_rebuild(struct RENDER_SCENE* scene) {
     for (u32 i = 0; i < RENDER_SCENE_MAX_POINT_LIGHTS; ++i) {
         if (scene->point_lights[i].active) {
             if (!point_light_gpu_hydrate(&scene->point_lights[i])) {
-                ok = false;
-            }
-        }
-    }
-    for (u32 i = 0; i < RENDER_SCENE_MAX_INSTANCES; ++i) {
-        if (scene->instances[i].active) {
-            if (!instance_gpu_hydrate(&scene->instances[i])) {
                 ok = false;
             }
         }
@@ -1411,6 +1225,31 @@ b8 render_scene_gpu_rebuild_all(void) {
 //END GPU teardown / re-hydration
 
 //START World object list
+// Where the objects of an instance are. The box that stands there for a model has sides of length 1.
+static Matrice4 instance_matrix_get(RENDER_SCENE_INSTANCE_SLOT* slot) {
+    const Matrice4 world = transform_world_get(&slot->transform);
+    Extents3D box;
+    if (!slot->is_box || !model_box_get(slot->model, &box)) return world;
+    Vector3 size, center;
+    for (u32 i = 0; i < 3; ++i) {
+        size.elements[i] = YMAX(box.max.elements[i] - box.min.elements[i], 1e-4f);
+        center.elements[i] = (box.max.elements[i] + box.min.elements[i]) * 0.5f;
+    }
+    return Matrice4_multiply(Matrice4_multiply(Matrice4_scale(size), Matrice4_translation(center)), world);
+}
+
+static void object_push(RENDER_SCENE* scene, const GEOMETRY_RENDER_DATA* draw) {
+    if (scene->objects.count >= RENDER_OBJECT_MAX_COUNT) {
+        static b8 has_warned = false;
+        if (!has_warned) PRINT_ERROR("A scene can show %u parts of models, not more. The others are missing.", RENDER_OBJECT_MAX_COUNT);
+        has_warned = true;
+        return;
+    }
+    scene_analysis_add_geometry(&scene->analysis, &draw->geometry->analysis);
+    // TODO: Add something to material to check for transparency.
+    render_object_list_push(&scene->objects, draw, draw->material && draw->material->alpha == MATERIAL_ALPHA_BLEND);
+}
+
 static void scene_objects_rebuild(RENDER_SCENE* scene, b8 mark_all) {
     yzero_memory(&scene->analysis, sizeof(SCENE_ANALYSIS));
     scene->parented_count = 0;
@@ -1421,31 +1260,35 @@ static void scene_objects_rebuild(RENDER_SCENE* scene, b8 mark_all) {
         slot->moved = false;
         slot->first_object = scene->objects.count;
         slot->object_count = 0;
-        if (!slot->active || !slot->visible || !slot->gpu_loaded || slot->gpu_mesh.generation == INVALID_ID_U8) {
-            continue;
-        }
-        if (slot->material_override[0] != 0 && !strings_equal(slot->material_override, slot->applied_material_override)) {
-            instance_apply_material_override_gpu(slot);
-        }
+        slot->is_box = false;
+        if (!slot->active || !slot->visible) continue;
+        const MODEL* model = instance_model_get(slot);
+        Extents3D box;
+        slot->is_box = !model && are_loading_boxes_shown && geometry_system_is_running() && asset_system_state_get(slot->model.asset) == ASSET_STATE_LOADING && model_box_get(slot->model, &box);
+        if (!model && !slot->is_box) continue;
         if (slot->transform.parent) {
             scene->parented_instances[scene->parented_count++] = i;
         }
-        instance_animation_prepare(scene, i);
+        if (model) instance_animation_prepare(scene, i, model->skeleton);
 
-        GEOMETRY_RENDER_DATA draw = {0};
-        draw.model = transform_world_get(&slot->transform);
-        draw.unique_id = slot->unique_id;
+        GEOMETRY_RENDER_DATA draw = {.model = instance_matrix_get(slot), .unique_id = slot->unique_id};
         scene->analysis.mesh_count++;
-        for (u32 j = 0; j < slot->gpu_mesh.geometry_count; ++j) {
-            draw.geometry = slot->gpu_mesh.geometries[j];
-            if (!draw.geometry) {
-                continue;
+        if (slot->is_box) {
+            draw.geometry = geometry_system_get_box();
+            draw.material = material_system_get_placeholder();
+            object_push(scene, &draw);
+        }
+        for (u32 j = 0; model && j < model->part_count; ++j) {
+            const MODEL_PART* part = &model->parts[j];
+            draw.geometry = slot->posed && slot->posed[j] ? slot->posed[j] : part->geometry;
+            if (!draw.geometry) continue;
+            draw.material = material_get(part->material);
+            // The first part gets another material. Until that is loaded it keeps its own.
+            if (j == 0 && asset_handle_is_set(slot->override_material.asset)) {
+                MATERIAL* override = material_get(slot->override_material);
+                if (override || asset_system_state_get(slot->override_material.asset) == ASSET_STATE_FAILED) draw.material = override;
             }
-            scene_analysis_add_geometry(&scene->analysis, &draw.geometry->analysis);
-            const MATERIAL* material = draw.geometry->material;
-            // TODO: Add something to material to check for transparency.
-            b8 transparent = material && material->alpha == MATERIAL_ALPHA_BLEND;
-            render_object_list_push(&scene->objects, &draw, transparent);
+            object_push(scene, &draw);
         }
         slot->object_count = scene->objects.count - slot->first_object;
     }
@@ -1461,7 +1304,7 @@ static void scene_instance_move_objects(RENDER_SCENE* scene, u32 index) {
     if (slot->object_count == 0) {
         return;
     }
-    Matrice4 model = transform_world_get(&slot->transform);
+    Matrice4 model = instance_matrix_get(slot);
     for (u32 i = 0; i < slot->object_count; ++i) {
         render_object_list_model_set(&scene->objects, slot->first_object + i, &model);
     }
@@ -1470,14 +1313,15 @@ static void scene_instance_move_objects(RENDER_SCENE* scene, u32 index) {
 // Brings the object list up to date. Costs next to nothing when the scene hasn't changed.
 static void scene_objects_refresh(RENDER_SCENE* scene) {
     // Meshes and textures finish loading at any time, and all of them create something in the renderer.
-    // Read first: applying a material override can create more, which the next frame then picks up.
+    // Read first: an instance can create more, which the next frame then picks up.
     u64 resources_revision = renderer_resources_revision_get();
-    b8 resources_changed = scene->materials_dirty || scene->resources_revision != resources_revision;
-    if (scene->objects_dirty || resources_changed) {
+    const u64 assets_revision = asset_system_revision_get();
+    b8 resources_changed = scene->resources_revision != resources_revision;
+    if (scene->objects_dirty || resources_changed || scene->assets_revision != assets_revision) {
         scene_objects_rebuild(scene, resources_changed);
         scene->resources_revision = resources_revision;
+        scene->assets_revision = assets_revision;
         scene->objects_dirty = false;
-        scene->materials_dirty = false;
     } else {
         for (u32 i = 0; i < scene->moved_count; ++i) {
             scene_instance_move_objects(scene, scene->moved_instances[i]);
@@ -1493,21 +1337,23 @@ static void scene_objects_refresh(RENDER_SCENE* scene) {
 //START Asking about instances
 b8 render_scene_instance_box_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Extents3D* out_box, Matrice4* out_transform) {
     const RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get_const(scene, handle);
-    if (!slot || !slot->gpu_loaded || slot->gpu_mesh.generation == INVALID_ID_U8 || !slot->gpu_mesh.geometry_count) return false;
-    b8 has_box = false;
-    for (u32 i = 0; i < slot->gpu_mesh.geometry_count; ++i) {
-        const GEOMETRY* geometry = slot->gpu_mesh.geometries[i];
+    if (!slot || !model_box_get(slot->model, out_box)) return false;
+    Transform transform = slot->transform;
+    *out_transform = transform_world_get(&transform);
+    // A skeleton moves it.
+    const MODEL* model = model_get(slot->model);
+    b8 has_posed = false;
+    for (u32 i = 0; model && slot->posed && model->number == slot->shown_model && i < model->part_count; ++i) {
+        const GEOMETRY* geometry = slot->posed[i] ? slot->posed[i] : model->parts[i].geometry;
         if (!geometry) continue;
-        if (!has_box) *out_box = geometry->extents;
+        if (!has_posed) *out_box = geometry->extents;
         for (u32 axis = 0; axis < 3; ++axis) {
             out_box->min.elements[axis] = YMIN(out_box->min.elements[axis], geometry->extents.min.elements[axis]);
             out_box->max.elements[axis] = YMAX(out_box->max.elements[axis], geometry->extents.max.elements[axis]);
         }
-        has_box = true;
+        has_posed = true;
     }
-    Transform transform = slot->transform;
-    *out_transform = transform_world_get(&transform);
-    return has_box;
+    return true;
 }
 
 RENDER_INSTANCE_HANDLE render_scene_instance_from_pick(const struct RENDER_SCENE* scene, u32 pick_id) {
@@ -1545,8 +1391,9 @@ u32 render_scene_box_hit_by_ray(const struct RENDER_SCENE* scene, Vector3 origin
 
 //START One-way frame packet submission
 static b8 sky_packet_build(RENDER_SCENE* scene, struct Camera* camera, f32 aspect, FRAME_DATA* frame_data, RENDER_VIEW_PACKET* out_packet) {
-    if (!scene->world_loaded || !scene->skybox.active || !scene->skybox.gpu_loaded || !scene->skybox.gpu_skybox) return true;
-    SKYBOX_PACKET_DATA data = {.sb = scene->skybox.gpu_skybox, .camera = camera, .aspect = aspect};
+    Skybox* sky = scene_sky_get(scene);
+    if (!sky) return true;
+    SKYBOX_PACKET_DATA data = {.sb = sky, .camera = camera, .aspect = aspect};
     if (render_view_system_packet_build(out_packet->view, frame_data->frame_allocator, &data, out_packet)) return true;
     PRINT_ERROR("Failed to build the packet for view 'skybox'.");
     return false;
@@ -1575,7 +1422,7 @@ u64 render_scene_picture_revision_get(struct RENDER_SCENE* scene) {
             }
         }
     }
-    const Skybox* sky = scene->world_loaded && scene->skybox.active && scene->skybox.gpu_loaded ? scene->skybox.gpu_skybox : 0;
+    const Skybox* sky = scene_sky_get(scene);
     return scene->objects.revision + scene->picture_revision * 0x9E3779B97F4A7C15ull + (u64)(uintptr_t)sky * 31u + (sky && sky->ibl_baked ? 1u : 0u);
 }
 
@@ -1626,17 +1473,13 @@ b8 render_scene_build_packet(
 
     // UI view
     UI_PACKET_DATA ui_packet = {0};
-    Mesh** ui_meshes = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(Mesh*) * RENDER_SCENE_MAX_UI_QUADS);
-    u32 ui_mesh_count = 0;
+    ui_packet.quads.draws = linear_allocator_allocate_aligned(p_frame_data->frame_allocator, sizeof(GEOMETRY_RENDER_DATA) * RENDER_SCENE_MAX_UI_QUADS, 16);
     for (u32 i = 0; scene && i < RENDER_SCENE_MAX_UI_QUADS; ++i) {
         RENDER_SCENE_UI_QUAD_SLOT* slot = &scene->ui_quads[i];
-        if (slot->active && slot->gpu_loaded && slot->gpu_mesh.generation != INVALID_ID_U8) {
-            slot->gpu_mesh.transform = slot->transform;
-            ui_meshes[ui_mesh_count++] = &slot->gpu_mesh;
-        }
+        MATERIAL* material = slot->active && slot->geometry ? material_get(slot->material) : 0;
+        if (!material) continue;
+        ui_packet.quads.draws[ui_packet.quads.count++] = (GEOMETRY_RENDER_DATA){.model = transform_world_get(&slot->transform), .geometry = slot->geometry, .material = material, .unique_id = slot->unique_id};
     }
-    ui_packet.mesh_data.mesh_count = ui_mesh_count;
-    ui_packet.mesh_data.meshes = ui_meshes;
     ui_packet.ui_layers = ui_layers;
     if (!render_view_system_packet_build(ui_view->view, p_frame_data->frame_allocator, &ui_packet, ui_view)) {
         PRINT_ERROR("render_scene_build_packet: failed to build packet for view 'ui'.");
@@ -1645,7 +1488,7 @@ b8 render_scene_build_packet(
 
     // Pick view (uses both world and UI data)
     PICK_PACKET_DATA pick_packet = {0};
-    pick_packet.ui_mesh_data = ui_packet.mesh_data;
+    pick_packet.ui_quads = ui_packet.quads;
     pick_packet.objects = scene ? out_packet->views[1].objects : 0;
     // Someone asked about a picture. A frame has the objects of one scene only, so another scene has to wait.
     RENDER_SCENE* picked = render_view_pick_requested_scene_get();

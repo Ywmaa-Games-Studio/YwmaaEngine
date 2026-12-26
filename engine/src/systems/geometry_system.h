@@ -32,23 +32,18 @@ typedef struct GEOMETRY_CONFIG {
 
 b8 geometry_system_init(u64* memory_requirement, void* state, void* config);
 void geometry_system_shutdown(void* state);
+/** @brief False without a renderer: then there is nothing to put geometries on. */
+YAPI b8 geometry_system_is_running(void);
 
 /**
- * @brief Acquires an existing geometry by id.
- * 
- * @param id The geometry identifier to acquire by.
- * @return A pointer to the acquired geometry or nullptr if failed.
+ * @brief Puts a geometry on the GPU, before the next picture. Whoever asked for it destroys it.
+ *
+ * @param config Its vertices and indices have to stay as long as geometry_system_config_dispose_later() keeps them, or longer.
+ * @return 0 if there is no room.
  */
-YAPI GEOMETRY* geometry_system_acquire_by_id(u32 id);
-
-/**
- * @brief Registers and acquires a new geometry using the given config.
- * 
- * @param config The geometry configuration.
- * @param auto_release Indicates if the acquired geometry should be unloaded when its reference count reaches 0.
- * @return A pointer to the acquired geometry or nullptr if failed. 
- */
-YAPI GEOMETRY* geometry_system_acquire_from_config(GEOMETRY_CONFIG config, b8 auto_release);
+YAPI GEOMETRY* geometry_system_create(const GEOMETRY_CONFIG* config);
+/** @brief Frees it once no picture uses it any more. */
+YAPI void geometry_system_destroy(GEOMETRY* geometry);
 
 /**
  * @brief Frees resources held by the provided configuration.
@@ -56,6 +51,8 @@ YAPI GEOMETRY* geometry_system_acquire_from_config(GEOMETRY_CONFIG config, b8 au
  * @param config A pointer to the configuration to be disposed.
  */
 YAPI void geometry_system_config_dispose(GEOMETRY_CONFIG* config);
+/** @brief The same once the geometries that were made before are on the GPU. */
+YAPI void geometry_system_config_dispose_later(GEOMETRY_CONFIG* config);
 
 /**
  * @brief Fills config->analysis from its vertices and indices. Safe to call from a job thread.
@@ -66,13 +63,6 @@ YAPI void geometry_config_analyze(GEOMETRY_CONFIG* config);
  * @brief Adds one visible geometry to a scene's totals.
  */
 YAPI void scene_analysis_add_geometry(SCENE_ANALYSIS* scene, const GEOMETRY_ANALYSIS* geometry);
-
-/**
- * @brief Releases a reference to the provided geometry.
- * 
- * @param geometry The geometry to be released.
- */
-YAPI void geometry_system_release(GEOMETRY* geometry);
 
 /**
  * @brief Obtains a pointer to the default geometry.
@@ -88,6 +78,9 @@ YAPI GEOMETRY* geometry_system_get_default(void);
  */
 YAPI GEOMETRY* geometry_system_get_default_2d(void);
 
+/** @brief A box with sides of length 1 around the origin. */
+YAPI GEOMETRY* geometry_system_get_box(void);
+
 
 /**
  * @brief Generates configuration for plane geometries given the provided parameters.
@@ -102,7 +95,7 @@ YAPI GEOMETRY* geometry_system_get_default_2d(void);
  * @param tile_y The number of times the texture should tile across the plane on the y-axis. Must be non-zero.
  * @param name The name of the generated geometry.
  * @param material_name The name of the material to be used.
- * @return A geometry configuration which can then be fed into geometry_system_acquire_from_config().
+ * @return A geometry configuration which can then be fed into geometry_system_create().
  */
 YAPI GEOMETRY_CONFIG geometry_system_generate_plane_config(f32 width, f32 height, u32 x_segment_count, u32 y_segment_count, f32 tile_x, f32 tile_y, const char* name, const char* material_name);
 

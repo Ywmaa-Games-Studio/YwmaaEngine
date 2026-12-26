@@ -76,6 +76,9 @@ YAPI void asset_registry_cooked_update(ASSET_REGISTRY* registry, ASSET_ID model,
 YAPI b8 asset_registry_index_write(ASSET_REGISTRY* registry, const char* path, b8 (*is_there)(const char* cooked_path, void* user), void* user);
 YAPI b8 asset_registry_index_read(ASSET_REGISTRY* registry, const char* path);
 
+/** @brief Another number after each scan, or index that was read. */
+YAPI u64 asset_registry_revision_get(ASSET_REGISTRY* registry);
+
 /** @brief Files and parts, in the order of their paths. */
 YAPI u32 asset_registry_count(ASSET_REGISTRY* registry);
 YAPI b8 asset_registry_at(ASSET_REGISTRY* registry, u32 index, ASSET_INFO* out_info);

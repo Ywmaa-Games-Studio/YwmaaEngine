@@ -43,6 +43,30 @@ typedef struct YAUDIO_CLIP_INFO {
  */
 YAPI b8 yaudio_clip_load(YAUDIO_CONTEXT* context, const char* path, E_YAUDIO_CLIP_MODE mode, YAUDIO_CLIP_HANDLE* out_clip);
 
+/** @brief What a file has in it, for yaudio_clip_set(). */
+typedef struct YAUDIO_CLIP_DATA {
+    /** @brief 0 if it is streamed. */
+    i16* samples;
+    u64 frame_count;
+    u32 channel_count, sample_rate;
+    /** @brief What each voice keeps in memory of the file, if it is streamed. */
+    u64 file_bytes;
+} YAUDIO_CLIP_DATA;
+
+/** @brief Reads and decodes a file here, on any thread but the audio one. @param sample_rate The context's. */
+YAPI b8 yaudio_clip_data_load(const char* path, E_YAUDIO_CLIP_MODE mode, u32 sample_rate, YAUDIO_CLIP_DATA* out_data);
+YAPI void yaudio_clip_data_free(YAUDIO_CLIP_DATA* data);
+
+/** @brief Makes a clip that is loading until yaudio_clip_set(). Voices can be started already. */
+YAPI b8 yaudio_clip_add(YAUDIO_CONTEXT* context, YAUDIO_CLIP_HANDLE* out_clip);
+/**
+ * @brief Gives a clip of yaudio_clip_add() its samples, and later on others in their place: the handle stays the same. Voices that
+ * play it go on with the old samples to the end, those that start afterwards have the new ones.
+ * @param data Is taken, and empty afterwards. 0 if loading failed: a clip that is ready stays as it is then.
+ * @returns False if the clip isn't there, or has no room for another version while the old one is played.
+ */
+YAPI b8 yaudio_clip_set(YAUDIO_CONTEXT* context, YAUDIO_CLIP_HANDLE clip, const char* path, YAUDIO_CLIP_DATA* data);
+
 /** @brief Makes a clip of samples (one frame after the other), which are copied. It is ready at once. */
 YAPI b8 yaudio_clip_create(YAUDIO_CONTEXT* context, const i16* samples, u32 frame_count, u32 channel_count, u32 sample_rate, YAUDIO_CLIP_HANDLE* out_clip);
 

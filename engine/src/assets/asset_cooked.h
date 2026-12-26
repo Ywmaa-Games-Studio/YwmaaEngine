@@ -29,7 +29,7 @@ struct GEOMETRY_CONFIG;
 #define ASSET_COOKED_EXTENSION ".y_model"
 #define ASSET_COOKED_TEXTURE_EXTENSION ".y_texture"
 /** @brief Raise it when the form of the file, or what the cooker does with a document, changes. Files are then made again. */
-#define ASSET_COOKED_VERSION 2
+#define ASSET_COOKED_VERSION 3
 
 /** @brief What the files are for. Models are the same for all of them so far. Pictures are BC7 on PCs, ASTC on Android and Quest,
  * and as they are on the web. Without a screen they have no pixels, only their size. */
@@ -149,6 +149,8 @@ typedef struct COOKED_HEADER {
     u32 output_count;
     u32 chunk_count;
     u32 text_size;
+    f32 box_min[3];  // Around the whole model as it stands before anything moves it. Not in files of parts and textures.
+    f32 box_max[3];
 } COOKED_HEADER;
 
 #define COOKED_NONE 0xFFFFFFFFu

@@ -13,11 +13,25 @@ typedef struct MATERIAL_SYSTEM_CONFIG {
 b8 material_system_init(u64* memory_requirement, void* state, void* config);
 void material_system_shutdown(void* state);
 
+/**
+ * @brief Takes part in a material (systems/asset_system.h).
+ * @param name "bricks" for res://materials/bricks.y_material, a path, or "asset://<ID>". For DEFAULT_MATERIAL_NAME the handle is unset.
+ */
+YAPI MATERIAL_HANDLE material_acquire(const char* name);
+YAPI void material_release(MATERIAL_HANDLE handle);
+/**
+ * @brief The material, or 0 as long as it isn't loaded. Ask again each time: it is another one after its file changed.
+ * material_system_drawn_get() has one to draw with, also for 0.
+ */
+YAPI MATERIAL* material_get(MATERIAL_HANDLE handle);
+
+/** @brief As material_acquire(), but waits until it is loaded. 0 if that fails. For code that has only the name. */
 YAPI MATERIAL* material_system_acquire(const char* name);
-YAPI MATERIAL* material_system_acquire_from_config(MATERIAL_CONFIG config);
 YAPI void material_system_release(const char* name);
 
 YAPI MATERIAL* material_system_get_default(void);
+/** @brief What the boxes have that stand where models are still loading. */
+YAPI MATERIAL* material_system_get_placeholder(void);
 
 /**
  * @brief Changes one of a material's values, such as "albedo" or "roughness": all numbers of a .y_material file, also those
@@ -51,8 +65,7 @@ YAPI b8 material_system_upload(void);
 
 struct RENDER_EXTRACT_MATERIAL_SNAPSHOT;
 /**
- * @brief Refreshes bindless texture numbers on the Main Thread (flushing RT only on cold frames when
- * resources_revision changed) and incrementally copies dirty material buffer units into dst.
+ * @brief Looks up the numbers of the textures again if they may have changed, and copies what is new in the values into dst.
  */
 YAPI void material_system_extract_snapshot(struct RENDER_EXTRACT_MATERIAL_SNAPSHOT* dst);
 
@@ -127,8 +140,3 @@ YAPI void material_system_world_globals_get(
     const Vector4* ambient_color,
     u32 render_mode,
     struct RHI_MDI_WORLD_GLOBALS* out_globals);
-
-/**
- * @brief Dumps all of the registered materials and their reference counts/handles.
- */
-YAPI void material_system_dump(void);

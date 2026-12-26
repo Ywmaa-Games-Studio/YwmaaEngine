@@ -5,31 +5,23 @@
 #include "core/ystring.h"
 #include "math/geometry_utils.h"
 #include "systems/material_system.h"
+#include "renderer/render_commands.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/skinning.h"
-#include "math/geometry_utils.h"
-
-typedef struct GEOMETRY_REFERENCE {
-    u64 reference_count;
-    GEOMETRY geometry;
-    b8 auto_release;
-} GEOMETRY_REFERENCE;
 
 typedef struct GEOMETRY_SYSTEM_STATE {
     GEOMETRY_SYSTEM_CONFIG config;
 
     GEOMETRY default_geometry;
     GEOMETRY default_2d_geometry;
+    GEOMETRY box;
 
-    // Array of registered meshes.
-    GEOMETRY_REFERENCE* registered_geometries;
+    GEOMETRY* geometries;
 } GEOMETRY_SYSTEM_STATE;
 
 static GEOMETRY_SYSTEM_STATE* state_ptr = 0;
 
 static b8 create_default_geometries(GEOMETRY_SYSTEM_STATE* state);
-static b8 create_geometry(GEOMETRY_SYSTEM_STATE* state, GEOMETRY_CONFIG config, GEOMETRY* g);
-static void destroy_geometry(GEOMETRY_SYSTEM_STATE* state, GEOMETRY* g);
 
 b8 geometry_system_init(u64* memory_requirement, void* state, void* config) {
     GEOMETRY_SYSTEM_CONFIG* typed_config = (GEOMETRY_SYSTEM_CONFIG*)config;
@@ -38,9 +30,9 @@ b8 geometry_system_init(u64* memory_requirement, void* state, void* config) {
         return false;
     }
 
-    // Block of memory will contain state structure, then block for array, then block for hashtable.
+    // Block of memory will contain state structure, then block for array.
     u64 struct_requirement = sizeof(GEOMETRY_SYSTEM_STATE);
-    u64 array_requirement = sizeof(GEOMETRY_REFERENCE) * typed_config->max_geometry_count;
+    u64 array_requirement = sizeof(GEOMETRY) * typed_config->max_geometry_count;
     *memory_requirement = struct_requirement + array_requirement;
 
     if (!state) {
@@ -52,14 +44,12 @@ b8 geometry_system_init(u64* memory_requirement, void* state, void* config) {
 
     // The array block is after the state. Already allocated, so just set the pointer.
     void* array_block = state + struct_requirement;
-    state_ptr->registered_geometries = array_block;
+    state_ptr->geometries = array_block;
 
     // Invalidate all geometries in the array.
     u32 count = state_ptr->config.max_geometry_count;
     for (u32 i = 0; i < count; ++i) {
-        state_ptr->registered_geometries[i].geometry.id = INVALID_ID;
-        state_ptr->registered_geometries[i].geometry.internal_id = INVALID_ID;
-        state_ptr->registered_geometries[i].geometry.generation = INVALID_ID_U16;
+        state_ptr->geometries[i] = (GEOMETRY){.id = INVALID_ID, .internal_id = INVALID_ID, .generation = INVALID_ID_U16};
     }
 
     if (!create_default_geometries(state_ptr)) {
@@ -71,44 +61,64 @@ b8 geometry_system_init(u64* memory_requirement, void* state, void* config) {
 }
 
 void geometry_system_shutdown(void* state) {
-    // NOTE: nothing to do here.
+    (void)state;
+    // What is on the GPU goes with the buffers of the renderer.
+    state_ptr = 0;
 }
 
-GEOMETRY* geometry_system_acquire_by_id(u32 id) {
-    if (id != INVALID_ID && state_ptr->registered_geometries[id].geometry.id != INVALID_ID) {
-        state_ptr->registered_geometries[id].reference_count++;
-        return &state_ptr->registered_geometries[id].geometry;
-    }
-
-    // NOTE: Should return default geometry instead?
-    PRINT_ERROR("geometry_system_acquire_by_id cannot load invalid geometry id. Returning nullptr.");
-    return 0;
+b8 geometry_system_is_running(void) {
+    return state_ptr != 0;
 }
 
-GEOMETRY* geometry_system_acquire_from_config(GEOMETRY_CONFIG config, b8 auto_release) {
-    GEOMETRY* g = 0;
-    for (u32 i = 0; i < state_ptr->config.max_geometry_count; ++i) {
-        if (state_ptr->registered_geometries[i].geometry.id == INVALID_ID) {
-            // Found empty slot.
-            state_ptr->registered_geometries[i].auto_release = auto_release;
-            state_ptr->registered_geometries[i].reference_count = 1;
-            g = &state_ptr->registered_geometries[i].geometry;
-            g->id = i;
-            break;
-        }
-    }
-
-    if (!g) {
-        PRINT_ERROR("Unable to obtain free slot for geometry. Adjust configuration to allow more space. Returning nullptr.");
+GEOMETRY* geometry_system_create(const GEOMETRY_CONFIG* config) {
+    u32 id = 0;
+    while (id < state_ptr->config.max_geometry_count && state_ptr->geometries[id].id != INVALID_ID) ++id;
+    if (id == state_ptr->config.max_geometry_count) {
+        PRINT_ERROR("There is no room for more than %u geometries.", id);
         return 0;
     }
-
-    if (!create_geometry(state_ptr, config, g)) {
-        PRINT_ERROR("Failed to create geometry. Returning nullptr.");
+    GEOMETRY* g = &state_ptr->geometries[id];
+    *g = (GEOMETRY){.id = INVALID_ID, .internal_id = INVALID_ID, .generation = INVALID_ID_U16};
+    if (!renderer_geometry_create_later(g, config->vertex_size, config->vertex_count, config->vertices, config->index_size, config->index_count, config->indices)) {
+        PRINT_ERROR("Failed to create the geometry '%s'.", config->name);
         return 0;
     }
-
+    g->id = id;
+    g->generation = 0;
+    g->center = config->center;
+    g->extents = (Extents3D){.min = config->min_extents, .max = config->max_extents};
+    // What code made didn't go through the mesh loader.
+    g->analysis = config->analysis.triangle_count ? config->analysis : (GEOMETRY_ANALYSIS){.vertex_count = config->vertex_count, .triangle_count = config->index_count / 3};
+    if (config->skin_vertices && config->vertex_size == sizeof(Vertex3D)) skinning_geometry_add(g, config->vertex_count, config->vertices, config->skin_vertices);
     return g;
+}
+
+static void geometry_unused(const void* data) {
+    GEOMETRY* g = *(GEOMETRY* const*)data;
+    skinning_geometry_remove(g);
+    renderer_geometry_free_unused(g);
+    *g = (GEOMETRY){.id = INVALID_ID, .internal_id = INVALID_ID, .generation = INVALID_ID_U16};
+}
+
+void geometry_system_destroy(GEOMETRY* geometry) {
+    if (geometry) render_retire_add(geometry_unused, &geometry, sizeof(geometry));
+}
+
+typedef struct GEOMETRY_CONFIG_MEMORY {
+    void* parts[3];
+} GEOMETRY_CONFIG_MEMORY;
+
+static void config_memory_free(const void* data) {
+    const GEOMETRY_CONFIG_MEMORY* memory = data;
+    for (u32 i = 0; i < 3; ++i) {
+        if (memory->parts[i]) yfree(memory->parts[i]);
+    }
+}
+
+void geometry_system_config_dispose_later(GEOMETRY_CONFIG* config) {
+    render_command_add(config_memory_free, &(GEOMETRY_CONFIG_MEMORY){{config->vertices, config->indices, config->skin_vertices}}, sizeof(GEOMETRY_CONFIG_MEMORY));
+    config->vertices = config->indices = 0;
+    config->skin_vertices = 0;
 }
 
 void geometry_system_config_dispose(GEOMETRY_CONFIG* config) {
@@ -116,7 +126,7 @@ void geometry_system_config_dispose(GEOMETRY_CONFIG* config) {
         if (config->vertices) {
             yfree(config->vertices);
         }
-        if (config->vertices) {
+        if (config->indices) {
             yfree(config->indices);
         }
         if (config->skin_vertices) {
@@ -142,32 +152,6 @@ void scene_analysis_add_geometry(SCENE_ANALYSIS* scene, const GEOMETRY_ANALYSIS*
     }
 }
 
-void geometry_system_release(GEOMETRY* geometry) {
-    if (geometry && geometry->id != INVALID_ID) {
-        GEOMETRY_REFERENCE* ref = &state_ptr->registered_geometries[geometry->id];
-
-        // Take a copy of the id;
-        //u32 id = geometry->id;
-        if (ref->geometry.id == geometry->id) {
-            if (ref->reference_count > 0) {
-                ref->reference_count--;
-            }
-
-            // Also blanks out the geometry id.
-            if (ref->reference_count < 1 && ref->auto_release) {
-                destroy_geometry(state_ptr, &ref->geometry);
-                ref->reference_count = 0;
-                ref->auto_release = false;
-            }
-        } else {
-            PRINT_ERROR("Geometry id mismatch. Check registration logic, as this should never occur.");
-        }
-        return;
-    }
-
-    PRINT_WARNING("geometry_system_release cannot release invalid geometry id. Nothing was done.");
-}
-
 GEOMETRY* geometry_system_get_default(void) {
     if (state_ptr) {
         return &state_ptr->default_geometry;
@@ -177,6 +161,10 @@ GEOMETRY* geometry_system_get_default(void) {
     return 0;
 }
 
+GEOMETRY* geometry_system_get_box(void) {
+    return state_ptr ? &state_ptr->box : 0;
+}
+
 GEOMETRY* geometry_system_get_default_2d(void) {
     if (state_ptr) {
         return &state_ptr->default_2d_geometry;
@@ -184,62 +172,6 @@ GEOMETRY* geometry_system_get_default_2d(void) {
 
     PRINT_ERROR("geometry_system_get_default_2d called before system was initialized. Returning nullptr.");
     return 0;
-}
-
-static b8 create_geometry(GEOMETRY_SYSTEM_STATE* state, GEOMETRY_CONFIG config, GEOMETRY* g) {
-    // Send the geometry off to the renderer to be uploaded to the GPU.
-    if (!renderer_geometry_create(g, config.vertex_size, config.vertex_count, config.vertices, config.index_size, config.index_count, config.indices)) {
-        // Invalidate the entry.
-        state->registered_geometries[g->id].reference_count = 0;
-        state->registered_geometries[g->id].auto_release = false;
-        g->id = INVALID_ID;
-        g->generation = INVALID_ID_U16;
-        g->internal_id = INVALID_ID;
-
-        return false;
-    }
-
-    g->skin = 0;
-    if (config.skin_vertices && config.vertex_size == sizeof(Vertex3D)) {
-        skinning_geometry_add(g, config.vertex_count, config.vertices, config.skin_vertices);
-    }
-
-    // Copy over extents, center, etc.
-    g->center = config.center;
-    g->extents.min = config.min_extents;
-    g->extents.max = config.max_extents;
-    if (config.analysis.triangle_count == 0) {
-        // Made in code, so it did not go through the mesh loader.
-        geometry_config_analyze(&config);
-    }
-    g->analysis = config.analysis;
-    g->generation++;
-
-    // Acquire the material
-    if (string_length(config.material_name) > 0) {
-        g->material = material_system_acquire(config.material_name);
-        if (!g->material) {
-            g->material = material_system_get_default();
-        }
-    }
-
-    return true;
-}
-
-static void destroy_geometry(GEOMETRY_SYSTEM_STATE* state, GEOMETRY* g) {
-    skinning_geometry_remove(g);
-    renderer_geometry_destroy(g);
-    g->internal_id = INVALID_ID;
-    g->generation = INVALID_ID_U16;
-    g->id = INVALID_ID;
-
-    string_empty(g->name);
-
-    // Release the material.
-    if (g->material && string_length(g->material->name) > 0) {
-        material_system_release(g->material->name);
-        g->material = 0;
-    }
 }
 
 static b8 create_default_geometries(GEOMETRY_SYSTEM_STATE* state) {
@@ -277,9 +209,6 @@ static b8 create_default_geometries(GEOMETRY_SYSTEM_STATE* state) {
         return false;
     }
 
-    // Acquire the default material.
-    state->default_geometry.material = material_system_get_default();
-
     // Create default 2d geometry.
     Vertex2D verts2d[4];
     yzero_memory(verts2d, sizeof(Vertex2D) * 4);
@@ -312,9 +241,12 @@ static b8 create_default_geometries(GEOMETRY_SYSTEM_STATE* state) {
         return false;
     }
 
-    // Acquire the default material.
-    state->default_2d_geometry.material = material_system_get_default();
-
+    GEOMETRY_CONFIG box = geometry_system_generate_cube_config(1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0, 0);
+    state->box = (GEOMETRY){.id = INVALID_ID, .internal_id = INVALID_ID, .generation = INVALID_ID_U16, .extents = {.min = box.min_extents, .max = box.max_extents}};
+    const b8 has_box = renderer_geometry_create(&state->box, box.vertex_size, box.vertex_count, box.vertices, box.index_size, box.index_count, box.indices);
+    state->box.analysis = (GEOMETRY_ANALYSIS){.vertex_count = box.vertex_count, .triangle_count = box.index_count / 3};
+    geometry_system_config_dispose(&box);
+    if (!has_box) return false;
 
     return true;
 }

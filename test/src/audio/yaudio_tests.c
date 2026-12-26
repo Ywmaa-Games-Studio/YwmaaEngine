@@ -242,6 +242,61 @@ static u8 clip_from_samples(void) {
     return true;
 }
 
+static YAUDIO_CLIP_DATA level_data(u32 frame_count, i16 level) {
+    YAUDIO_CLIP_DATA data = {.samples = yallocate(sizeof(i16) * frame_count, MEMORY_TAG_AUDIO), .frame_count = frame_count, .channel_count = 1, .sample_rate = RATE};
+    for (u32 i = 0; i < frame_count; ++i) data.samples[i] = level;
+    return data;
+}
+
+// What plays goes on with the old samples, the next voice has the new ones, and the handle stays.
+static u8 clip_gets_new_samples(void) {
+    YAUDIO_CONTEXT* audio = yaudio_create(&(YAUDIO_CONFIG){.sample_rate = RATE, .channel_count = 1, .max_clips = 3});
+    YAUDIO_CLIP_HANDLE clip;
+    YAUDIO_VOICE_HANDLE early, late;
+    expect_to_be_true(yaudio_clip_add(audio, &clip) && yaudio_clip_state(audio, clip) == YAUDIO_CLIP_LOADING);
+    const YAUDIO_VOICE_DESC desc = clip_desc(clip);
+    expect_to_be_true(yaudio_voice_play(audio, &desc, &early));
+    yaudio_update(audio);
+    expect_to_be_true(yaudio_render_frames(audio, samples, 100) && loudest(samples, 100) == 0.0f);
+    YAUDIO_CLIP_DATA data = level_data(1000, 8192);
+    expect_to_be_true(yaudio_clip_set(audio, clip, "first", &data) && !data.samples);
+    yaudio_update(audio);
+    expect_to_be_true(yaudio_render_frames(audio, samples, 400) && samples[0] == 0.25f && samples[399] == 0.25f);
+
+    data = level_data(2000, 4096);
+    expect_to_be_true(yaudio_clip_set(audio, clip, "second", &data) && yaudio_clip_state(audio, clip) == YAUDIO_CLIP_READY);
+    expect_to_be_true(yaudio_voice_play(audio, &desc, &late));
+    expect_to_be_true(yaudio_render_frames(audio, samples, 700));
+    expect_to_be_true(samples[0] == 0.375f && samples[599] == 0.375f && samples[600] == 0.125f);
+    yaudio_update(audio);
+    expect_to_be_true(!yaudio_voice_is_active(audio, early) && yaudio_voice_is_active(audio, late));
+    // One that failed leaves it as it is.
+    expect_to_be_true(!yaudio_clip_set(audio, clip, "third", 0) && yaudio_clip_state(audio, clip) == YAUDIO_CLIP_READY);
+
+    // Its end is the end of old ones too, also when there is no place for one more.
+    data = level_data(3000, 2048);
+    expect_to_be_true(yaudio_clip_set(audio, clip, "fourth", &data) && yaudio_voice_play(audio, &desc, 0));
+    data = level_data(3000, 1024);
+    expect_to_be_true(yaudio_clip_set(audio, clip, "fifth", &data) && yaudio_voice_play(audio, &desc, 0));
+    data = level_data(3000, 512);
+    expect_to_be_true(!yaudio_clip_set(audio, clip, "sixth", &data) && !data.samples);
+    yaudio_clip_unload(audio, clip);
+    expect_to_be_true(yaudio_render_frames(audio, samples, 2 * YAUDIO_RAMP_FRAMES));
+    yaudio_update(audio);
+    expect_to_be_true(yaudio_render_frames(audio, samples, 100) && loudest(samples, 100) == 0.0f);
+    expect_to_be_false(yaudio_voice_is_active(audio, late));
+
+    // Unloaded before it got any, and one that never gets any.
+    expect_to_be_true(yaudio_clip_add(audio, &clip) && yaudio_voice_play(audio, &(YAUDIO_VOICE_DESC){.source = YAUDIO_SOURCE_CLIP, .clip = clip, .gain = 1.0f}, &early));
+    yaudio_clip_unload(audio, clip);
+    yaudio_update(audio);
+    expect_to_be_false(yaudio_voice_is_active(audio, early));
+    expect_to_be_true(yaudio_clip_add(audio, &clip) && !yaudio_clip_set(audio, clip, "none", 0) && yaudio_clip_state(audio, clip) == YAUDIO_CLIP_FAILED);
+    yaudio_destroy(audio);
+    expect_should_be(0ULL, ymemory_get_tag_usage(MEMORY_TAG_AUDIO));
+    return true;
+}
+
 // A clip of another rate, slower and faster than it was recorded, is still the same sine.
 static u8 clip_pitch_and_rate(void) {
     static i16 sine[24000];
@@ -565,6 +620,7 @@ void yaudio_register_tests(void) {
     test_manager_register_test(full_rings, "Audio: full rings lose nothing.");
     test_manager_register_test(two_threads, "Audio: voices are changed while another thread mixes.");
     test_manager_register_test(clip_from_samples, "Audio: a clip plays its samples exactly, once, in a loop and faster.");
+    test_manager_register_test(clip_gets_new_samples, "Audio: a clip gets other samples while it plays.");
     test_manager_register_test(clip_pitch_and_rate, "Audio: pitch and sample rates.");
     test_manager_register_test(clip_jumps_do_not_click, "Audio: jumping in a clip and unloading it doesn't click.");
 #ifdef YAUDIO_MINIAUDIO

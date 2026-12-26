@@ -141,7 +141,7 @@ RENDER_TARGET* webgpu_renderer_window_begin(RENDERER_PLUGIN* plugin, PLATFORM_WI
     window->image.view = wgpuTextureCreateView(window->current.texture, &view);
     window->image.width = wgpuTextureGetWidth(window->current.texture);
     window->image.height = wgpuTextureGetHeight(window->current.texture);
-    texture_system_wrap_internal("__window_image__", window->image.width, window->image.height, 4, false, true, false, &window->image, &window->texture);
+    texture_system_wrap_internal("__window_image__", window->image.width, window->image.height, 4, false, true, &window->image, &window->texture);
 
     window->attachment = pass->targets[0].attachments[0];
     window->attachment.texture = &window->texture;

@@ -211,10 +211,20 @@ static void box_hidden_set(TESTBED_GAME_STATE* state, b8 is_hidden) {
     yworld_add(tree->world, state->world.pictures_box, tree->mesh_instance, &(MESH_INSTANCE_COMP){.mesh = SCENE_BOX_MESH, .is_hidden = is_hidden});
 }
 
+// Something in the scene shows the material, so it is loaded.
+static void material_values_set(const char* material_name, const char* name, const f32* values, u32 count) {
+    const MATERIAL_HANDLE handle = material_acquire(material_name);
+    MATERIAL* material = material_get(handle);
+    if (material) {
+        material_system_value_set(material, name, values, count);
+    } else {
+        PRINT_ERROR("Pictures: the material '%s' isn't loaded.", material_name);
+    }
+    material_release(handle);
+}
+
 static void box_color_set(Vector4 color) {
-    MATERIAL* material = material_system_acquire("cobblestone");
-    material_system_value_set(material, "albedo", color.elements, 4);
-    material_system_release("cobblestone");
+    material_values_set("cobblestone", "albedo", color.elements, 4);
 }
 
 static void holes_place(TESTBED_GAME_STATE* state, const char* material) {
@@ -223,9 +233,7 @@ static void holes_place(TESTBED_GAME_STATE* state, const char* material) {
 }
 
 static void material_number_set(const char* material_name, const char* name, f32 number) {
-    MATERIAL* material = material_system_acquire(material_name);
-    material_system_value_set(material, name, &number, 1);
-    material_system_release(material_name);
+    material_values_set(material_name, name, &number, 1);
 }
 
 static void box_remove(TESTBED_GAME_STATE* state) {

@@ -3239,7 +3239,6 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
             4,
             false,
             true,
-            false,
             internal_data,
             context->render_texture);
         if (!context->render_texture) {
@@ -3288,7 +3287,6 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
         context->depth_channel_count,
         false,
         true,
-        false,
         depth_image,
         context->depth_texture);
     context->depth_texture->flags |= TEXTURE_FLAG_DEPTH;

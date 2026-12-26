@@ -17,6 +17,9 @@
 
 // A triangle for each of four materials: two with the same name, one without, and one whose name looks like a path. The
 // textures are inside the file (one without a name), beside it, and nowhere.
+// Textures with an ID are found by it, wherever they are.
+#define BARK_NAME "asset://711f9e37-b8ad-43cf-a297-127a25360e90"
+
 static const char* const model =
     "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],"
     "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
@@ -95,7 +98,7 @@ static b8 custom_material_is_right(const char* name) {
         u32 count;
         f64 numbers[4];
         const char* texture;
-    } expected[] = {{"count", 1, {-3}, ""}, {"is_calm", 1, {1}, ""}, {"ripples", 0, {0}, "moved/bark"}, {"rows", 4, {1, 2, 3, 4.5}, ""}, {"tint", 3, {0.5, 1, 0}, ""}};
+    } expected[] = {{"count", 1, {-3}, ""}, {"is_calm", 1, {1}, ""}, {"ripples", 0, {0}, BARK_NAME}, {"rows", 4, {1, 2, 3, 4.5}, ""}, {"tint", 3, {0.5, 1, 0}, ""}};
     b8 result = material_config_is_custom(config) && strcmp(config->shader_name, "res://shaders/moved/water.y_shader.wgsl") == 0 && config->alpha == MATERIAL_ALPHA_CUTOUT &&
                 yabs(config->alpha_cutoff - 0.25f) < 0.001f && config->double_sided && config->custom_value_count == 5;
     for (u32 i = 0; i < 5 && result; ++i) {
@@ -112,7 +115,7 @@ static b8 custom_material_is_right(const char* name) {
 
 static b8 materials_check(void) {
     // Those of a person. The first one's texture was moved since.
-    MATERIAL_CONFIG expected = material_expected(0.25f, "moved/bark");
+    MATERIAL_CONFIG expected = material_expected(0.25f, BARK_NAME);
     expected.albedo = (Vector4){{{0.25f, 1.0f, 1.0f, 0.5f}}};
     expected.roughness = 0.5f;
     expected.roughness_range = (Vector2){{{1.0f, 0.25f}}};

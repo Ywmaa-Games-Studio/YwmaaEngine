@@ -69,17 +69,20 @@ Runtime (Game / Phone / Quest / Web / Headless)
 | [ytext.h](../engine/src/core/ytext.h) | The text format of `.import` and `.y_material` files, later of scenes, prefabs and projects |
 | [asset_import.h](../engine/src/assets/asset_import.h) | `.import` files: the IDs of a file and its parts. `zig build assets` writes the missing ones |
 | [asset_registry.h](../engine/src/assets/asset_registry.h) | Finds assets and parts by ID or path, and what uses them. Scans the folders on PCs, reads `asset_index.bin` on Android and the web |
+| [asset_system.h](../engine/src/systems/asset_system.h) | Everything loaded from a file, once for all who use it: handles, counting, loading on worker threads, and loading again when files change. Knows no kind of asset and not the renderer |
+| [asset_handle.h](../engine/src/assets/asset_handle.h) | `TEXTURE_HANDLE`, `MATERIAL_HANDLE`, `MODEL_HANDLE`, `SKY_HANDLE`, `SOUND_HANDLE`: what code keeps instead of pointers |
+| [model_system.h](../engine/src/systems/model_system.h), [skybox.h](../engine/src/resources/skybox.h), [audio_system.h](../engine/src/audio/audio_system.h) | Models, skies and sounds as assets. Models load without a renderer too |
+| [render_commands.h](../engine/src/renderer/render_commands.h) | Work for the GPU from the main thread that doesn't wait for the Render Thread, and what is freed once no picture uses it |
 | [yname.h](../engine/src/core/yname.h) | `yname`: a text as a `u64`, the same in every run. Nothing uses it yet |
-| `engine/src/systems/{texture,material,geometry,shader,animation}_system.{h,c}` | String-keyed refcounted runtime resource caches |
+| `engine/src/systems/{texture,material,geometry,shader,animation}_system.{h,c}` | Textures and materials as assets, with old functions by name that pass on to them. Geometries, shaders and animations: what the GPU needs, without files |
 
 **What's missing for an Editor:**
-- Assets have IDs, but the loaders and systems still find files by name, so moving a file still breaks what uses its name.
+- Shaders and fonts are still found by name. A `.y_material` finds its shader by ID when it is loaded, but not one that is moved while the program runs.
+- Fonts aren't loaded again when they change.
 - Of `[settings]` and `[sub_asset_overrides]` in `.import` files, only those of the example below are applied. Loops of animations, for one, aren't.
-- Models share nothing yet: two entities with the same model load and upload it twice. The IDs of the cooked parts are what step 4 can share them by.
 - Without importers, a GPU that can't read the compressed textures shows none: nothing unpacks them.
 - No `.ypak` archive packaging for shipped builds.
 - `res://` and `engine://` still show the same folder, `assets/`. The engine's shaders and fonts can move to their own without changing any loader; the build script then has to copy both.
-- No file-watcher hot-reload or in-place GPU/resource swap.
 - No DCC export path (glTF / USD) from scenes or assets.
 
 ## Core Design
@@ -218,15 +221,9 @@ Because cooking already inspects every vertex, texture mip, skeleton, animation,
 
 ## Steps
 
-Each step fits roughly one session. Finished steps are in [assets-history.md](assets-history.md): 1 (paths with mounts, `ASSET_ID`, `yname`), 2 (`ytext`, `.import` files, parts, registry) and 3 (`ASSET_DOC`, cooker for models and textures, memory footprints, builds without importers).
+Each step fits roughly one session. Finished steps are in [assets-history.md](assets-history.md): 1 (paths with mounts, `ASSET_ID`, `yname`), 2 (`ytext`, `.import` files, parts, registry), 3 (`ASSET_DOC`, cooker for models and textures, memory footprints, builds without importers) and 4 (handles, shared models, loading in the background, hot reload).
 
-**Order:** [scenes](roadmap-scenes.md) are done, so step 4 and on.
-
-### 4. Typed generational `ASSET_HANDLE`s, async loading, and hot-reload
-- **Scope:** Wrap runtime assets in typed generational handles (`ASSET_HANDLE` / `MESH_HANDLE` / `TEXTURE_HANDLE` / `MATERIAL_HANDLE`) backed by `POOL_ALLOCATOR`, refcounting, placeholder fallback assets while `job_system` streams asynchronously, and safe in-place replacement when a file changes on disk (file watcher triggers re-cook → swap).
-- **Files:** `engine/src/systems/asset_system.{h,c}`, `engine/src/systems/{texture,material,geometry}_system.c`, platform file-watcher hook, `test/src/assets/`.
-- **Watch out:** Handle replacement must never free GPU/CPU resources while a frame is still referencing them (defer via frame fence/retirement queue). Keep steady-state frame allocations at zero.
-- **Done when:** Modifying a texture or `.y_material` while the testbed runs re-cooks and updates visibly without restart, leaks, or validation errors, and stale handles fail safely.
+**Order:** step 5 is next. The [asset browser](roadmap-editor.md) doesn't need it.
 
 ### 5. Dependency graph, `.ypak` packaging, level memory manifests, and game export
 - **Scope:** Record `ASSET_ID` dependency edges in `asset_registry` (scene → mesh → material → texture, prefab → nested prefab). Walk the deduplicated dependency DAG to classify level-exclusive vs. shared assets and emit a `LEVEL_MEMORY_MANIFEST` per scene/level (CPU arena size, peak load scratch, VRAM buckets, slot counts) into the cooked `.y_scene` / `.ypak`. Add a `.ypak` archive format (header + binary `ASSET_ID` table + manifests + compressed/stored cooked blobs) mounted by VFS at runtime. Expose packing both inside the Editor/CLI (`ywmaa export`, zero `zig` required) and via `zig build assets -- --pack --target=<pc|android|quest|web>` to emit only reachable assets and the runtime index.
@@ -271,6 +268,10 @@ Each step fits roughly one session. Finished steps are in [assets-history.md](as
 | **Bevy** | `AssetServer` + typed generational `Handle<T>` + `AssetProcessor` + `.meta` files | Typed handles, async loading, and clean hot-reload semantics |
 
 ## Decisions
+
+- **One system for names, counting and loading** (owner, 2026-12-26): `asset_system` does it for all kinds, and the systems for textures, materials and geometries below it only do what the GPU needs. New kinds of assets, also those that aren't drawn, only add a table of functions.
+- **Replacing an asset doesn't make the main thread wait** (owner, 2026-12-26): work for the GPU goes through a list to the Render Thread, and old versions are freed after some more pictures.
+- **Sounds are loaded again too** (owner, 2026-12-26): voices that play go on with the old samples, the next ones have the new.
 
 - **Cooked models are one file, their parts by choice** (owner, 2026-12-26): nodes, meshes, skeletons and animations are together in one `.y_model`, each part with its ID. `separate_parts = true` in the `.import` file makes each its own file, in the same form. Materials and pictures are always files of their own.
 - **`ASSET_DOC` is open structs** (owner, 2026-12-26): lists in one arena that refer to each other by index, a list per vertex attribute, and plugins as small tables of functions.

@@ -186,17 +186,9 @@ b8 render_view_ui_on_packet_build(const struct RENDER_VIEW* self, struct LINEAR_
     // Set matrices, etc.
     out_packet->eyes = render_eyes_single(internal_data->projection_matrix, internal_data->view_matrix, Vector3_zero());
 
-    // Obtain all geometries from the current scene.
-    // Iterate all meshes and add them to the packet's geometries collection
-    for (u32 i = 0; i < packet_data->mesh_data.mesh_count; ++i) {
-        Mesh* m = packet_data->mesh_data.meshes[i];
-        for (u32 j = 0; j < m->geometry_count; ++j) {
-            GEOMETRY_RENDER_DATA render_data;
-            render_data.geometry = m->geometries[j];
-            render_data.model = transform_world_get(&m->transform);
-            darray_push(out_packet->geometries, render_data);
-            out_packet->geometry_count++;
-        }
+    for (u32 i = 0; i < packet_data->quads.count; ++i) {
+        darray_push(out_packet->geometries, packet_data->quads.draws[i]);
+        out_packet->geometry_count++;
     }
 
     return true;
@@ -251,12 +243,7 @@ b8 render_view_ui_on_render(const struct RENDER_VIEW* self, const struct RENDER_
         // Draw geometries.
         u32 count = packet->geometry_count;
         for (u32 i = 0; i < count; ++i) {
-            MATERIAL* m = 0;
-            if (packet->geometries[i].geometry->material) {
-                m = packet->geometries[i].geometry->material;
-            } else {
-                m = material_system_get_default();
-            }
+            MATERIAL* m = packet->geometries[i].material;
 
             // Update the material if it hasn't already been this frame. This keeps the
             // same material from being updated multiple times. It still needs to be bound

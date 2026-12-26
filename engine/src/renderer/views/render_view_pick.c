@@ -480,18 +480,11 @@ b8 render_view_pick_on_packet_build(const struct RENDER_VIEW* self, struct LINEA
     }
     (void)world_projection_update;
 
-    // Iterate all meshes in UI data. World objects are read straight from their list.
-    for (u32 i = 0; i < packet_data->ui_mesh_data.mesh_count; ++i) {
-        Mesh* m = packet_data->ui_mesh_data.meshes[i];
-        for (u32 j = 0; j < m->geometry_count; ++j) {
-            GEOMETRY_RENDER_DATA render_data;
-            render_data.geometry = m->geometries[j];
-            render_data.model = transform_world_get(&m->transform);
-            render_data.unique_id = m->unique_id;
-            darray_push(out_packet->geometries, render_data);
-            out_packet->geometry_count++;
-            packet_data->ui_geometry_count++;
-        }
+    // World objects are read straight from their list.
+    for (u32 i = 0; i < packet_data->ui_quads.count; ++i) {
+        darray_push(out_packet->geometries, packet_data->ui_quads.draws[i]);
+        out_packet->geometry_count++;
+        packet_data->ui_geometry_count++;
     }
 
     // Copy over the packet data.

@@ -52,6 +52,7 @@ void render_object_list_push(RENDER_OBJECT_LIST* list, const GEOMETRY_RENDER_DAT
     RENDER_OBJECT* object = &list->objects[index];
     if (list->mark_all || index >= list->previous_count ||
         object->draw.geometry != draw->geometry ||
+        object->draw.material != draw->material ||
         object->draw.unique_id != draw->unique_id ||
         object->transparent != transparent ||
         !model_equal(&object->draw.model, &draw->model)) {

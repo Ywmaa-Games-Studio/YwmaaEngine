@@ -66,11 +66,11 @@ YAPI Extents3D skinning_posed_extents(u32 box_count, const SKIN_JOINT_BOX* boxes
 //END Parts that need no renderer
 
 /**
- * @brief Keeps the mesh as it was bound, so it can be posed. The geometry has to be uploaded already.
+ * @brief Keeps the mesh as it was bound, so it can be posed. The geometry has to have its place on the GPU already.
  * If it fails, the geometry is drawn as it was bound.
  */
 b8 skinning_geometry_add(GEOMETRY* geometry, u32 vertex_count, const Vertex3D* vertices, const SKIN_VERTEX* skin);
-/** @brief Has to come before the geometry itself is destroyed. */
+/** @brief Has to come before the geometry itself is freed. No picture may use it any more. */
 void skinning_geometry_remove(GEOMETRY* geometry);
 
 /** @brief Starts collecting poses. Drops those that were pushed before but never dispatched. */

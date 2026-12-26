@@ -2,6 +2,7 @@
 
 #include "assets/asset_cooker_tests.h"
 #include "assets/asset_registry_tests.h"
+#include "assets/asset_system_tests.h"
 #include "audio/yaudio_tests.h"
 #include "core/asset_id_tests.h"
 #include "core/job_system_tests.h"
@@ -71,6 +72,7 @@
 #include "renderer/material_buffer_tests.h"
 #include "renderer/material_shader_tests.h"
 #include "renderer/debug_lines_tests.h"
+#include "renderer/render_commands_tests.h"
 #include "renderer/shader_preprocessor_tests.h"
 #include "resources/image_mips_tests.h"
 #include "resources/texture_compress_tests.h"
@@ -83,11 +85,11 @@
 #include <core/ymemory.h>
 
 int main(int argument_count, char** arguments) {
+    const int first = argument_count > 1 && test_manager_part_set(arguments[1]) ? 2 : 1;
 #ifdef YUI_YWMAA
-    editor_file_libraries_set(argument_count - 1, arguments + 1);
+    editor_file_libraries_set(argument_count - first, arguments + first);
 #else
-    (void)argument_count;
-    (void)arguments;
+    (void)first;
 #endif
     // The memory system must be up before anything allocates, test manager included.
     MEMORY_SYSTEM_CONFIG memory_config = {0};
@@ -99,87 +101,89 @@ int main(int argument_count, char** arguments) {
     test_manager_init();
 
     // TODO: add test registrations here.
-    linear_allocator_register_tests();
-    language_register_tests();
-    asset_id_register_tests();
-    job_system_register_tests();
-    yphysics_register_tests();
-    plugin_schedule_register_tests();
-    threading_determinism_register_tests();
-    yname_register_tests();
-    ystring_register_tests();
-    vfs_register_tests();
-    folder_view_register_tests();
-    picked_register_tests();
-    ytext_register_tests();
-    yreflect_register_tests();
-    property_register_tests();
-    asset_registry_register_tests();
-    asset_cooker_register_tests();
-    project_register_tests();
+    test_manager_group(linear_allocator_register_tests);
+    test_manager_group(language_register_tests);
+    test_manager_group(asset_id_register_tests);
+    test_manager_group(job_system_register_tests);
+    test_manager_group(yphysics_register_tests);
+    test_manager_group(plugin_schedule_register_tests);
+    test_manager_group(threading_determinism_register_tests);
+    test_manager_group(yname_register_tests);
+    test_manager_group(ystring_register_tests);
+    test_manager_group(vfs_register_tests);
+    test_manager_group(folder_view_register_tests);
+    test_manager_group(picked_register_tests);
+    test_manager_group(ytext_register_tests);
+    test_manager_group(yreflect_register_tests);
+    test_manager_group(property_register_tests);
+    test_manager_group(asset_registry_register_tests);
+    test_manager_group(asset_cooker_register_tests);
+    test_manager_group(asset_system_register_tests);
+    test_manager_group(project_register_tests);
 
-    yaudio_register_tests();
-    hashtable_register_tests();
-    input_register_tests();
-    input_action_register_tests();
-    input_gamepad_register_tests();
-    input_gesture_register_tests();
-    file_drop_register_tests();
-    text_input_register_tests();
-    pen_register_tests();
-    xr_hand_register_tests();
-    x11_pointer_register_tests();
-    window_register_tests();
-    shell_register_tests();
+    test_manager_group(yaudio_register_tests);
+    test_manager_group(hashtable_register_tests);
+    test_manager_group(input_register_tests);
+    test_manager_group(input_action_register_tests);
+    test_manager_group(input_gamepad_register_tests);
+    test_manager_group(input_gesture_register_tests);
+    test_manager_group(file_drop_register_tests);
+    test_manager_group(text_input_register_tests);
+    test_manager_group(pen_register_tests);
+    test_manager_group(xr_hand_register_tests);
+    test_manager_group(x11_pointer_register_tests);
+    test_manager_group(window_register_tests);
+    test_manager_group(shell_register_tests);
 #ifdef YUI_YWMAA
-    ui_layout_register_tests();
-    ui_browser_page_register_tests();
-    ui_text_layout_register_tests();
-    ui_text_register_tests();
-    ui_html_register_tests();
-    ui_text_edit_register_tests();
-    ui_widget_register_tests();
-    ui_file_picker_register_tests();
-    ui_theme_register_tests();
-    ui_dock_window_register_tests();
-    ui_drag_out_register_tests();
-    ui_inspector_register_tests();
-    ui_access_register_tests();
-    ui_language_register_tests();
-    editor_settings_register_tests();
-    editor_scene_register_tests();
-    editor_file_register_tests();
-    editor_viewport_register_tests();
+    test_manager_group(ui_layout_register_tests);
+    test_manager_group(ui_browser_page_register_tests);
+    test_manager_group(ui_text_layout_register_tests);
+    test_manager_group(ui_text_register_tests);
+    test_manager_group(ui_html_register_tests);
+    test_manager_group(ui_text_edit_register_tests);
+    test_manager_group(ui_widget_register_tests);
+    test_manager_group(ui_file_picker_register_tests);
+    test_manager_group(ui_theme_register_tests);
+    test_manager_group(ui_dock_window_register_tests);
+    test_manager_group(ui_drag_out_register_tests);
+    test_manager_group(ui_inspector_register_tests);
+    test_manager_group(ui_access_register_tests);
+    test_manager_group(ui_language_register_tests);
+    test_manager_group(editor_settings_register_tests);
+    test_manager_group(editor_scene_register_tests);
+    test_manager_group(editor_file_register_tests);
+    test_manager_group(editor_viewport_register_tests);
 #endif
-    ui_host_register_tests();
-    ui_gui_register_tests();
-    ui_nav_register_tests();
-    yworld_register_tests();
-    yworld_jobs_register_tests();
-    scene_tree_register_tests();
-    scene_file_register_tests();
-    scene_inherit_register_tests();
-    yundo_register_tests();
-    scene_undo_register_tests();
-    render_graph_register_tests();
-    render_extract_register_tests();
-    shadow_map_register_tests();
-    ibl_baker_register_tests();
-    renderer_boundary_register_tests();
-    render_scene_register_tests();
-    gpu_driven_register_tests();
-    light_grid_register_tests();
-    material_buffer_register_tests();
-    material_shader_register_tests();
-    debug_lines_register_tests();
-    ambient_occlusion_register_tests();
-    shader_preprocessor_register_tests();
-    image_mips_register_tests();
-    texture_compress_register_tests();
-    animation_register_tests();
-    skinning_register_tests();
-    image_png_register_tests();
-    material_register_tests();
+    test_manager_group(ui_host_register_tests);
+    test_manager_group(ui_gui_register_tests);
+    test_manager_group(ui_nav_register_tests);
+    test_manager_group(yworld_register_tests);
+    test_manager_group(yworld_jobs_register_tests);
+    test_manager_group(scene_tree_register_tests);
+    test_manager_group(scene_file_register_tests);
+    test_manager_group(scene_inherit_register_tests);
+    test_manager_group(yundo_register_tests);
+    test_manager_group(scene_undo_register_tests);
+    test_manager_group(render_graph_register_tests);
+    test_manager_group(render_extract_register_tests);
+    test_manager_group(shadow_map_register_tests);
+    test_manager_group(ibl_baker_register_tests);
+    test_manager_group(renderer_boundary_register_tests);
+    test_manager_group(render_scene_register_tests);
+    test_manager_group(gpu_driven_register_tests);
+    test_manager_group(light_grid_register_tests);
+    test_manager_group(material_buffer_register_tests);
+    test_manager_group(material_shader_register_tests);
+    test_manager_group(debug_lines_register_tests);
+    test_manager_group(render_commands_register_tests);
+    test_manager_group(ambient_occlusion_register_tests);
+    test_manager_group(shader_preprocessor_register_tests);
+    test_manager_group(image_mips_register_tests);
+    test_manager_group(texture_compress_register_tests);
+    test_manager_group(animation_register_tests);
+    test_manager_group(skinning_register_tests);
+    test_manager_group(image_png_register_tests);
+    test_manager_group(material_register_tests);
 
 
     PRINT_DEBUG("Starting tests...");

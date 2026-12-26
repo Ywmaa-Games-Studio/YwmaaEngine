@@ -15,7 +15,7 @@ YAPI void ibl_bake_brdf_lut(u32 size, u32 sample_count, u8* out_rgba8);
 
 /**
  * @brief Bakes a diffuse irradiance cubemap and a prefiltered specular cubemap from 6 skybox face images.
- * Face order matches texture_system_acquire_cube(): +X(right), -X(left), +Y(up), -Y(down), +Z(front), -Z(back).
+ * The order of the faces is that of cubemaps: +X(right), -X(left), +Y(up), -Y(down), +Z(front), -Z(back).
  *
  * @param faces_rgba8 Array of 6 pointers to source face pixel buffers.
  * @param src_w Source face width in pixels.
@@ -43,19 +43,6 @@ YAPI b8 ibl_bake_cubemaps_from_faces(
 #define IBL_IRRADIANCE_SIZE 16
 #define IBL_PREFILTER_SIZE 32
 
-/** @brief The light that comes from a sky, as pixels (RGBA8) of two cubemaps. */
-typedef struct IBL_SKY_LIGHT {
-    char cubemap_name[TEXTURE_NAME_MAX_LENGTH];
-    u8 irradiance[IBL_IRRADIANCE_SIZE * IBL_IRRADIANCE_SIZE * 4 * 6];
-    u8 prefilter[IBL_PREFILTER_SIZE * IBL_PREFILTER_SIZE * 4 * 6];
-} IBL_SKY_LIGHT;
-
 /** @brief The BRDF integration LUT with IBL_BRDF_LUT_SIZE. Baked the first time and then kept, also when the renderer is rebuilt or swapped. */
 YAPI const u8* ibl_brdf_lut_get(void);
-/**
- * @brief The light of a sky, from the pictures of its .y_sky file. The last one is kept, also when the renderer is rebuilt or
- * swapped, so changed images are only noticed after a restart, or after another sky. Only for the main thread.
- * @return 0 if the images can't be read. Valid until the next call.
- */
-YAPI const IBL_SKY_LIGHT* ibl_sky_light_get(const char* cubemap_name);
 //END Precomputed IBL baking helpers (CPU-portable across Vulkan and WebGPU).

@@ -13,6 +13,8 @@ typedef struct CLIP {
     u32 voice_count;
     b8 is_used;
     b8 is_unloading;
+    b8 is_from_outside;       // yaudio_clip_set gives it its samples, not a job
+    struct CLIP* new_version;  // This is the old one, which voices still play to their end. No handle leads here.
     char* path;
     E_YAUDIO_CLIP_MODE mode;
     u32 wanted_rate;

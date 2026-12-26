@@ -65,6 +65,8 @@ typedef struct UI_SHADER_INSTANCE_UBO {
 typedef struct GEOMETRY_RENDER_DATA {
     Matrice4 model;
     GEOMETRY* geometry;
+    /** @brief 0 for the default one. Pass it through material_system_drawn_get(). */
+    MATERIAL* material;
     u32 unique_id;
 } GEOMETRY_RENDER_DATA;
 
@@ -1195,10 +1197,10 @@ typedef struct RENDER_VIEW_PACKET {
     void* extended_data;
 } RENDER_VIEW_PACKET;
 
-typedef struct MESH_PACKET_DATA {
-    u32 mesh_count;
-    Mesh** meshes;
-} MESH_PACKET_DATA;
+typedef struct UI_QUADS_PACKET_DATA {
+    u32 count;
+    GEOMETRY_RENDER_DATA* draws;
+} UI_QUADS_PACKET_DATA;
 
 typedef struct WORLD_PACKET_DATA {
     /** @brief All objects of the scene. Must stay alive until the frame is rendered. */
@@ -1210,15 +1212,15 @@ typedef struct WORLD_PACKET_DATA {
 } WORLD_PACKET_DATA;
 
 typedef struct UI_PACKET_DATA {
-    MESH_PACKET_DATA mesh_data;
-    // What the UI plugins draw (ui_host_draw_layers_get), after the meshes. Optional.
+    UI_QUADS_PACKET_DATA quads;
+    // What the UI plugins draw (ui_host_draw_layers_get), after the quads. Optional.
     const struct UI_DRAW_LAYERS* ui_layers;
 } UI_PACKET_DATA;
 
 typedef struct PICK_PACKET_DATA {
     // The world's objects, or 0.
     const struct RENDER_OBJECT_LIST* objects;
-    MESH_PACKET_DATA ui_mesh_data;
+    UI_QUADS_PACKET_DATA ui_quads;
     u32 ui_geometry_count;
     // Snapshot of camera, viewport, and pointer state captured on the Main Thread during extract.
     Matrice4 world_view;

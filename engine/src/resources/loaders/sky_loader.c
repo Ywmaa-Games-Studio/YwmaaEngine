@@ -1,6 +1,5 @@
 #include "sky_loader.h"
 
-#include "assets/asset_registry.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
@@ -34,10 +33,8 @@ static b8 sky_loader_load(RESOURCE_LOADER* self, const char* name, void* params,
     b8 ok = true;
     for (u32 i = 0; i < 6; ++i) {
         YTEXT_ASSET asset;
-        char picture[VFS_PATH_MAX];
         const YTEXT_VALUE* value = ytext_get(root, face_keys[i]);
-        if (value && ytext_value_asset(text, value, &asset) && asset_registry_resolve(resource_system_registry(), asset, picture) &&
-            resource_name_from_path("textures", picture, config->faces[i], TEXTURE_NAME_MAX_LENGTH)) continue;
+        if (value && ytext_value_asset(text, value, &asset) && resource_name_from_asset("textures", asset, config->faces[i], TEXTURE_NAME_MAX_LENGTH)) continue;
         PRINT_ERROR("'%s': the picture of '%s' is unknown.", path, face_keys[i]);
         ok = false;
     }

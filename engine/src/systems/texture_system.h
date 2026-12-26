@@ -1,6 +1,12 @@
 #pragma once
 
+#include "assets/asset_handle.h"
 #include "renderer/renderer_types.inl"
+
+/**
+ * The textures on the GPU. Those of files are assets (systems/asset_system.h): texture_acquire() takes part in one, and the last
+ * one to release it frees it. Others belong to who made them.
+ */
 
 typedef struct TEXTURE_SYSTEM_CONFIG {
     u32 max_texture_count;
@@ -19,42 +25,24 @@ typedef struct TEXTURE_SYSTEM_CONFIG {
 b8 texture_system_init(u64* memory_requirement, void* state, void* config);
 void texture_system_shutdown(void* state);
 
+//START Textures of files
+/** @brief @param name "paving" for res://textures/paving.png, a path, or "asset://<ID>". */
+YAPI TEXTURE_HANDLE texture_acquire(const char* name);
+YAPI void texture_release(TEXTURE_HANDLE handle);
+/**
+ * @brief The texture to draw with. Its address stays the same as long as somebody uses it, also when its file changes. Until it
+ * is loaded, the renderer shows texture_system_get_default_for_use() in its place.
+ * @returns That one if the handle isn't of a texture that is there.
+ */
+YAPI TEXTURE* texture_get(TEXTURE_HANDLE handle, E_TEXTURE_USE use);
+
+/** @brief As texture_acquire(), for code that has only the name. @param auto_release False keeps it until the program ends. */
 YAPI TEXTURE* texture_system_acquire(const char* name, b8 auto_release);
-
-/**
- * @brief Attempts to acquire a cubemap texture with the given name. If it has not yet been loaded,
- * this triggers it to load. If the texture is not found, a pointer to the default texture
- * is returned. If the texture _is_ found and loaded, its reference counter is incremented.
- *
- * @param name The name of its .y_sky file (resources/loaders/sky_loader.h), as resource_system_load finds it.
- * @param auto_release Indicates if the texture should auto-release when its reference count is 0.
- * Only takes effect the first time the texture is acquired.
- * @return A pointer to the loaded texture. Can be a pointer to the default texture if not found.
- */
-YAPI TEXTURE* texture_system_acquire_cube(const char* name, b8 auto_release);
-
-/**
- * @brief Attempts to acquire a writeable texture with the given name. This does not point to
- * nor attempt to load a texture file. Does also increment the reference counter.
- * NOTE: Writeable textures are not auto-released.
- *
- * @param name The name of the texture to acquire.
- * @param width The texture width in pixels.
- * @param height The texture height in pixels.
- * @param channel_count The number of channels in the texture (typically 4 for RGBA)
- * @param has_transparency Indicates if the texture will have transparency.
- * @return A pointer to the generated texture.
- */
-YAPI TEXTURE* texture_system_aquire_writeable(const char* name, u32 width, u32 height, u8 channel_count, b8 has_transparency);
-
 YAPI void texture_system_release(const char* name);
+//END Textures of files
 
 /**
- * @brief Wraps the provided internal data in a texture structure using the parameters
- * provided. This is best used for when the renderer system creates internal resources
- * and they should be passed off to the texture system. Can be looked up by name via
- * the acquire methods.
- * NOTE: Wrapped textures are not auto-released.
+ * @brief Makes a texture of an image that belongs to somebody else, such as a window.
  *
  * @param name The name of the texture.
  * @param width The texture width in pixels.
@@ -63,10 +51,9 @@ YAPI void texture_system_release(const char* name);
  * @param has_transparency Indicates if the texture will have transparency.
  * @param is_writeable Indicates if the texture is writeable.
  * @param internal_data A pointer to the internal data to be set on the texture.
- * @param register_texture Indicates if the texture should be registered with the system.
- * @param out_texture An optional pointer to hold the wrapped texture. If null, a new pointer is allocated and returned instead.
+ * @param out_texture Holds the wrapped texture.
  */
-YAPI void texture_system_wrap_internal(const char* name, u32 width, u32 height, u8 channel_count, b8 has_transparency, b8 is_writeable, b8 register_texture, void* internal_data, TEXTURE* out_texture);
+YAPI void texture_system_wrap_internal(const char* name, u32 width, u32 height, u8 channel_count, b8 has_transparency, b8 is_writeable, void* internal_data, TEXTURE* out_texture);
 
 /**
  * @brief Sets the internal data of a texture. Useful for replacing internal data from within the
@@ -89,18 +76,6 @@ YAPI b8 texture_system_set_internal(TEXTURE* t, void* internal_data);
  * @return True on success; otherwise false.
  */
 YAPI b8 texture_system_resize(TEXTURE* t, u32 width, u32 height, b8 regenerate_internal_data);
-
-/**
- * @brief Writes the given data to the provided texture. May only be used on
- * writeable textures.
- *
- * @param t A pointer to the texture to be written to.
- * @param offset The offset in bytes from the beginning of the data to be written.
- * @param size The number of bytes to be written.
- * @param data A pointer to the data to be written.
- * @return True on success; otherwise false.
- */
-YAPI b8 texture_system_write_data(TEXTURE* t, u32 offset, u32 size, void* data);
 
 YAPI TEXTURE* texture_system_get_default_texture(void);
 YAPI TEXTURE* texture_system_get_default_diffuse_texture(void);

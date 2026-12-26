@@ -3,6 +3,7 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "math/ymath.h"
+#include "renderer/render_commands.h"
 #include "renderer/render_extract.h"
 #include "renderer/renderer_frontend.h"
 
@@ -176,6 +177,10 @@ static u64 hash_words(u64 hash, const void* data, u64 size) {
     return hash;
 }
 
+static void packed_free(const void* data) {
+    yfree(*(void* const*)data);
+}
+
 static SKIN_SOURCE* source_create(u64 hash, u32 vertex_count, const Vertex3D* vertices, const SKIN_VERTEX* skin) {
     if (!state.source_buffer.internal_data) {
         // A vertex buffer, because those are uploaded without waiting for the GPU.
@@ -196,12 +201,8 @@ static SKIN_SOURCE* source_create(u64 hash, u32 vertex_count, const Vertex3D* ve
     for (u32 i = 0; i < vertex_count; ++i) {
         skinning_source_vertex_pack(&vertices[i], &skin[i], &packed[i]);
     }
-    b8 uploaded = renderer_renderbuffer_load_range(&state.source_buffer, offset, size, packed);
-    yfree(packed);
-    if (!uploaded) {
-        renderer_renderbuffer_free(&state.source_buffer, size, offset);
-        return 0;
-    }
+    renderer_renderbuffer_load_range_later(&state.source_buffer, offset, size, packed);
+    render_command_add(packed_free, &packed, sizeof(packed));
 
     SKIN_SOURCE* source = yallocate_aligned(sizeof(SKIN_SOURCE), 8, MEMORY_TAG_RENDERER);
     source->hash = hash;
@@ -220,9 +221,6 @@ static SKIN_SOURCE* source_create(u64 hash, u32 vertex_count, const Vertex3D* ve
 b8 skinning_geometry_add(GEOMETRY* geometry, u32 vertex_count, const Vertex3D* vertices, const SKIN_VERTEX* skin) {
     if (!geometry || !vertex_count || !vertices || !skin) {
         return false;
-    }
-    if (!render_extract_is_render_thread()) {
-        renderer_render_thread_flush();
     }
     u32 index_count, first_index;
     i32 vertex_offset;
@@ -251,9 +249,6 @@ b8 skinning_geometry_add(GEOMETRY* geometry, u32 vertex_count, const Vertex3D* v
 void skinning_geometry_remove(GEOMETRY* geometry) {
     if (!geometry || !geometry->skin) {
         return;
-    }
-    if (!render_extract_is_render_thread()) {
-        renderer_render_thread_flush();
     }
     SKIN_SOURCE* source = geometry->skin;
     geometry->skin = 0;

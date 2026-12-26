@@ -1040,6 +1040,8 @@ pub fn build(b: *std.Build) !void {
         run_cmd.setCwd(b.graph.path(.install_bin, ""));
         run_cmd.step.dependOn(b.getInstallStep());
 
+        // Not the installed copy, so that files changed here are loaded again while it runs.
+        if (runtime_importers) run_cmd.addPrefixedDirectoryArg("--assets=", b.path("assets"));
         if (editor_in_game) run_cmd.addPrefixedDirectoryArg("--project=", b.path("."));
         // zig build run -- --renderer=WEBGPU
         run_cmd.addPassthruArgs();
@@ -1116,7 +1118,12 @@ pub fn build(b: *std.Build) !void {
             unit_tests.root_module.linkLibrary(plugin);
         }
 
-        const run_unit_tests = b.addRunArtifact(unit_tests);
+        // The groups of tests are shared by several processes, see test/src/test_manager.h.
+        var run_unit_tests: [4]*std.Build.Step.Run = undefined;
+        for (&run_unit_tests, 1..) |*run, part| {
+            run.* = b.addRunArtifact(unit_tests);
+            run.*.addArg(b.fmt("--part={d}/{d}", .{ part, run_unit_tests.len }));
+        }
         // A project's library in several versions, which the editor loads one after another.
         if (ui_ywmaa) for (1..10) |version| {
             const game_lib = b.addLibrary(.{
@@ -1128,13 +1135,14 @@ pub fn build(b: *std.Build) !void {
             game_lib.root_module.addCSourceFile(.{ .file = b.path("test/game_lib/game_lib.c"), .flags = &.{ "-DYIMPORT", b.fmt("-DVERSION={d}", .{version}) } });
             // The engine is there already, in the program that loads it.
             if (target.result.os.tag == .windows) game_lib.root_module.linkLibrary(libengine) else game_lib.linker_allow_shlib_undefined = true;
-            run_unit_tests.addArtifactArg(game_lib);
+            for (run_unit_tests) |run| run.addArtifactArg(game_lib);
         };
         const test_step = b.step("test", "Run unit tests");
         if (!runtime_importers) test_step.dependOn(&b.addFail("The tests need the importers. test-cooked-only checks a build without them.").step);
         if (!runtime_importers and target.result.ofmt == .elf) addSymbolCheck(b, b.step("test-cooked-only", "Check that nothing of the importers is left in the engine"), libengine, &.{ "+asset_cooked_model_load", "-cgltf_", "-stbi_", "-asset_cook_", "-asset_importer_", "-texture_compress_block" });
-        test_step.dependOn(&run_unit_tests.step);
-        b.step("test-unit", "Run only the unit tests, which are part of test").dependOn(&run_unit_tests.step);
+        const unit_test_step = b.step("test-unit", "Run only the unit tests, which are part of test");
+        for (run_unit_tests) |run| unit_test_step.dependOn(&run.step);
+        test_step.dependOn(unit_test_step);
         test_step.dependOn(language_check);
         test_step.dependOn(&(try addAssetCheck(b, io, asset_tool)).step);
         try addMemoryTests(b, test_step, target);

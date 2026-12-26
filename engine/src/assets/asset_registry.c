@@ -35,6 +35,7 @@ struct ASSET_REGISTRY {
     YMUTEX mutex;
     E_ASSET_TARGET target;
     CONTENT content;
+    u64 revision;
 };
 
 //START Content
@@ -425,8 +426,16 @@ static void content_replace(ASSET_REGISTRY* registry, CONTENT* content) {
     ymutex_lock(&registry->mutex);
     CONTENT old = registry->content;
     registry->content = *content;
+    ++registry->revision;
     ymutex_unlock(&registry->mutex);
     content_destroy(&old);
+}
+
+u64 asset_registry_revision_get(ASSET_REGISTRY* registry) {
+    ymutex_lock(&registry->mutex);
+    const u64 revision = registry->revision;
+    ymutex_unlock(&registry->mutex);
+    return revision;
 }
 
 b8 asset_registry_scan(ASSET_REGISTRY* registry, b8 write_ids, ASSET_SCAN_RESULT* out_result) {

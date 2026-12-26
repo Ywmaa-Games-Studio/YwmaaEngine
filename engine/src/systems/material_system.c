@@ -4,15 +4,17 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/ystring.h"
-#include "data_structures/hashtable.h"
 #include "math/ymath.h"
 #include "platform/platform.h"
 #include "renderer/renderer_frontend.h"
+#include "renderer/render_commands.h"
 #include "renderer/render_extract.h"
 #include "renderer/ibl_baker.h"
 #include "renderer/material_buffer.h"
+#include "resources/loaders/loader_utils.h"
 #include "resources/loaders/material_loader.h"
 
+#include "systems/asset_system.h"
 #include "systems/material_shader_system.h"
 #include "systems/texture_system.h"
 #include "systems/resource_system.h"
@@ -79,6 +81,8 @@ typedef struct MATERIAL_SYSTEM_STATE {
     u32 registered_end;
 
     MATERIAL default_material;
+    MATERIAL placeholder_material;
+    u32 kind;
 
     /** @brief See material_system_shadow_revision_get(). */
     u64 shadow_revision;
@@ -89,9 +93,6 @@ typedef struct MATERIAL_SYSTEM_STATE {
 
     // Array of registered materials.
     MATERIAL* registered_materials;
-
-    // Hashtable for material lookups.
-    HASHTABLE registered_material_table;
 
     // Known locations for the material shader.
     MATERIAL_SHADER_UNIFORM_LOCATIONS material_locations;
@@ -116,17 +117,85 @@ typedef struct MATERIAL_SYSTEM_STATE {
     b8 brdf_lut_created;
 } MATERIAL_SYSTEM_STATE;
 
-typedef struct MATERIAL_REFERENCE {
-    u64 reference_count;
-    u32 handle;
-    b8 auto_release;
-} MATERIAL_REFERENCE;
-
 static MATERIAL_SYSTEM_STATE* state_ptr = 0;
 
-b8 create_default_material(MATERIAL_SYSTEM_STATE* state);
-b8 load_material(MATERIAL_CONFIG config, MATERIAL* m);
-void destroy_material(MATERIAL* m);
+static b8 fixed_material_create(MATERIAL* m, const char* name, Vector4 albedo);
+static b8 load_material(const MATERIAL_CONFIG* config, MATERIAL* m);
+static void destroy_material(MATERIAL* m);
+static void material_clear(MATERIAL* m);
+
+//START Materials as assets
+typedef struct MATERIAL_LOADED {
+    RESOURCE file;
+    b8 has_file;
+} MATERIAL_LOADED;
+
+static b8 material_asset_load(ASSET_LOAD* load) {
+    MATERIAL_LOADED* loaded = load->data;
+    resource_sources_add(load, load->name, 0);
+    loaded->has_file = resource_system_load(load->name, RESOURCE_TYPE_MATERIAL, 0, &loaded->file);
+    return loaded->has_file;
+}
+
+// A new one each time: pictures that are under way are still drawn with the old one.
+static void* material_asset_finish(ASSET_LOAD* load, void* old_value) {
+    const MATERIAL* old = old_value;
+    const MATERIAL_LOADED* loaded = load->data;
+    u32 place = 0;
+    while (place < state_ptr->config.max_material_count && state_ptr->registered_materials[place].id != INVALID_ID) ++place;
+    if (place == state_ptr->config.max_material_count) {
+        PRINT_ERROR("There is no room for more than %u materials.", place);
+        return 0;
+    }
+    MATERIAL* m = &state_ptr->registered_materials[place];
+    if (!load_material(loaded->file.data, m)) {
+        PRINT_ERROR("Failed to load material '%s'.", load->name);
+        material_clear(m);
+        return 0;
+    }
+    m->id = place;
+    m->generation = 0;
+    for (u32 i = 0; old && i < old->map_count; ++i) asset_system_part_reload(old->textures[i].asset);
+    state_ptr->registered_end = YMAX(state_ptr->registered_end, place + 1);
+    state_ptr->revision++;
+    return m;
+}
+
+// Also when its shader is wrong: the shader is read again when it changes, and then the material can be used.
+static E_ASSET_USABLE material_asset_usable(void* value) {
+    return ((const MATERIAL*)value)->is_ready ? ASSET_USABLE_YES : ASSET_USABLE_LATER;
+}
+
+static void material_asset_discard(void* data) {
+    MATERIAL_LOADED* loaded = data;
+    if (loaded->has_file) resource_system_unload(&loaded->file);
+}
+
+static void material_unused(const void* data) {
+    destroy_material(*(MATERIAL* const*)data);
+}
+
+static void material_asset_destroy(void* value) {
+    const MATERIAL* m = value;
+    // Another one is drawn in its place from now on.
+    state_ptr->revision++;
+    if (m->alpha == MATERIAL_ALPHA_CUTOUT) state_ptr->shadow_revision++;
+    render_retire_add(material_unused, &value, sizeof(value));
+}
+
+static const char* const material_extensions[] = {".y_material", 0};
+static const ASSET_KIND material_kind = {
+    .name = "material",
+    .folder = "materials",
+    .extensions = material_extensions,
+    .data_size = sizeof(MATERIAL_LOADED),
+    .uses_gpu = true,
+    .load = material_asset_load,
+    .finish = material_asset_finish,
+    .usable = material_asset_usable,
+    .discard = material_asset_discard,
+    .destroy = material_asset_destroy};
+//END Materials as assets
 
 b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     MATERIAL_SYSTEM_CONFIG* typed_config = (MATERIAL_SYSTEM_CONFIG*)config;
@@ -135,11 +204,10 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
         return false;
     }
 
-    // Block of memory will contain state structure, then block for array, then block for hashtable.
+    // Block of memory will contain state structure, then block for array.
     u64 struct_requirement = sizeof(MATERIAL_SYSTEM_STATE);
     u64 array_requirement = sizeof(MATERIAL) * typed_config->max_material_count;
-    u64 hashtable_requirement = sizeof(MATERIAL_REFERENCE) * typed_config->max_material_count;
-    *memory_requirement = struct_requirement + array_requirement + hashtable_requirement;
+    *memory_requirement = struct_requirement + array_requirement;
 
     if (!state) {
         return true;
@@ -191,28 +259,10 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     void* array_block = state + struct_requirement;
     state_ptr->registered_materials = array_block;
 
-    // Hashtable block is after array.
-    void* hashtable_block = array_block + array_requirement;
-
-    // Create a hashtable for MATERIAL lookups.
-    hashtable_create(sizeof(MATERIAL_REFERENCE), typed_config->max_material_count, hashtable_block, false, &state_ptr->registered_material_table);
-
-    // Fill the hashtable with invalid references to use as a default.
-    MATERIAL_REFERENCE invalid_ref;
-    invalid_ref.auto_release = false;
-    invalid_ref.handle = INVALID_ID;  // Primary reason for needing default values.
-    invalid_ref.reference_count = 0;
-    hashtable_fill(&state_ptr->registered_material_table, &invalid_ref);
-
     // Invalidate all materials in the array.
     u32 count = state_ptr->config.max_material_count;
     for (u32 i = 0; i < count; ++i) {
-        state_ptr->registered_materials[i].id = INVALID_ID;
-        state_ptr->registered_materials[i].generation = INVALID_ID;
-        state_ptr->registered_materials[i].internal_id = INVALID_ID;
-        state_ptr->registered_materials[i].shadow_internal_id = INVALID_ID;
-        state_ptr->registered_materials[i].render_frame_number = INVALID_ID;
-        state_ptr->registered_materials[i].shadow_frame_number = INVALID_ID;
+        material_clear(&state_ptr->registered_materials[i]);
     }
 
     const MATERIAL_SHADER_VERSION* builtin = material_shader_get(MATERIAL_SHADER_BUILTIN);
@@ -223,7 +273,8 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
 
     state_ptr->ui_shader_id = shader_system_get("shader.builtin.ui")->id;
 
-    if (!create_default_material(state_ptr)) {
+    if (!fixed_material_create(&state_ptr->default_material, DEFAULT_MATERIAL_NAME, Vector4_one()) ||
+        !fixed_material_create(&state_ptr->placeholder_material, "placeholder", (Vector4){{{0.5f, 0.5f, 0.5f, 1.0f}}})) {
         PRINT_ERROR("Failed to create default material. Application cannot continue.");
         return false;
     }
@@ -289,6 +340,7 @@ b8 material_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->ui_locations.diffuse_texture = shader_system_uniform_index(s, "diffuse_texture");
     state_ptr->ui_locations.model = shader_system_uniform_index(s, "model");
 
+    state_ptr->kind = asset_system_kind_add(&material_kind);
     return true;
 }
 
@@ -303,8 +355,8 @@ void material_system_shutdown(void* state) {
             }
         }
 
-        // Destroy the default material.
         destroy_material(&s->default_material);
+        destroy_material(&s->placeholder_material);
 
         renderer_texture_map_resources_release(&s->default_env_cubemap);
         if (s->brdf_lut_created) {
@@ -319,141 +371,34 @@ void material_system_shutdown(void* state) {
     state_ptr = 0;
 }
 
+MATERIAL_HANDLE material_acquire(const char* name) {
+    if (!state_ptr || !name || strings_equali(name, DEFAULT_MATERIAL_NAME)) return (MATERIAL_HANDLE){0};
+    return (MATERIAL_HANDLE){asset_system_acquire(state_ptr->kind, name)};
+}
+
+void material_release(MATERIAL_HANDLE handle) {
+    asset_system_release(handle.asset);
+}
+
+MATERIAL* material_get(MATERIAL_HANDLE handle) {
+    return state_ptr ? asset_system_value_get(handle.asset, state_ptr->kind) : 0;
+}
+
 MATERIAL* material_system_acquire(const char* name) {
-    // Load material configuration from resource;
-    RESOURCE material_resource;
-    if (!resource_system_load(name, RESOURCE_TYPE_MATERIAL, 0, &material_resource)) {
-        PRINT_ERROR("Failed to load material resource, returning nullptr.");
-        return 0;
-    }
-
-    // Now acquire from loaded config.
-    MATERIAL* m = NULL;
-    if (material_resource.data) {
-        m = material_system_acquire_from_config(*(MATERIAL_CONFIG*)material_resource.data);
-    }
-
-    // Clean up
-    resource_system_unload(&material_resource);
-
-    if (!m) {
-        PRINT_ERROR("Failed to load material resource, returning nullptr.");
-    }
-
+    if (name && strings_equali(name, DEFAULT_MATERIAL_NAME)) return material_system_get_default();
+    const MATERIAL_HANDLE handle = material_acquire(name);
+    asset_system_wait(handle.asset);
+    MATERIAL* m = material_get(handle);
+    if (!m) material_release(handle);
     return m;
 }
 
-MATERIAL* material_system_acquire_from_config(MATERIAL_CONFIG config) {
-    // Return default material.
-    if (strings_equali(config.name, DEFAULT_MATERIAL_NAME)) {
-        return &state_ptr->default_material;
-    }
-
-    MATERIAL_REFERENCE ref;
-    if (state_ptr && hashtable_get(&state_ptr->registered_material_table, config.name, &ref)) {
-        // This can only be changed the first time a material is loaded.
-        if (ref.reference_count == 0) {
-            ref.auto_release = config.auto_release;
-        }
-        ref.reference_count++;
-        if (ref.handle == INVALID_ID) {
-            if (!render_extract_is_render_thread()) {
-                renderer_render_thread_flush();
-            }
-            // This means no material exists here. Find a free index first.
-            u32 count = state_ptr->config.max_material_count;
-            MATERIAL* m = 0;
-            for (u32 i = 0; i < count; ++i) {
-                if (state_ptr->registered_materials[i].id == INVALID_ID) {
-                    // A free slot has been found. Use its index as the handle.
-                    ref.handle = i;
-                    m = &state_ptr->registered_materials[i];
-                    state_ptr->registered_end = YMAX(state_ptr->registered_end, i + 1);
-                    break;
-                }
-            }
-
-            // Make sure an empty slot was actually found.
-            if (!m || ref.handle == INVALID_ID) {
-                PRINT_ERROR("material_system_acquire - Material system cannot hold anymore materials. Adjust configuration to allow more.");
-                return 0;
-            }
-
-            // Create new material.
-            if (!load_material(config, m)) {
-                PRINT_ERROR("Failed to load material '%s'.", config.name);
-                m->id = INVALID_ID;  // The slot is free again. It has no place in the buffer.
-                return 0;
-            }
-
-            if (m->generation == INVALID_ID) {
-                m->generation = 0;
-            } else {
-                m->generation++;
-            }
-
-            // Also use the handle as the material id.
-            m->id = ref.handle;
-#ifdef DEBUG_LOG
-            PRINT_TRACE("Material '%s' does not yet exist. Created, and ref_count is now %i.", config.name, ref.reference_count);
-#endif
-        } else {
-#ifdef DEBUG_LOG
-            PRINT_TRACE("Material '%s' already exists, ref_count increased to %i.", config.name, ref.reference_count);
-#endif
-        }
-
-        // Update the entry.
-        hashtable_set(&state_ptr->registered_material_table, config.name, &ref);
-        return &state_ptr->registered_materials[ref.handle];
-    }
-
-    // NOTE: This would only happen in the event something went wrong with the state.
-    PRINT_ERROR("material_system_acquire_from_config failed to acquire material '%s'. Null pointer will be returned.", config.name);
-    return 0;
+void material_system_release(const char* name) {
+    if (state_ptr && !strings_equali(name, DEFAULT_MATERIAL_NAME)) asset_system_release(asset_system_find(state_ptr->kind, name));
 }
 
-void material_system_release(const char* name) {
-    // Ignore release requests for the default material.
-    if (strings_equali(name, DEFAULT_MATERIAL_NAME)) {
-        return;
-    }
-    MATERIAL_REFERENCE ref;
-    if (state_ptr && hashtable_get(&state_ptr->registered_material_table, name, &ref)) {
-        if (ref.reference_count == 0) {
-            PRINT_WARNING("Tried to release non-existent material: '%s'", name);
-            return;
-        }
-
-        // Take a copy of the name since it would be wiped out if destroyed,
-        // (as passed in name is generally a pointer to the actual material's name).
-        char name_copy[MATERIAL_NAME_MAX_LENGTH];
-        string_ncopy(name_copy, name, MATERIAL_NAME_MAX_LENGTH);
-
-        ref.reference_count--;
-        if (ref.reference_count == 0 && ref.auto_release) {
-            MATERIAL* m = &state_ptr->registered_materials[ref.handle];
-
-            // Destroy/reset material.
-            destroy_material(m);
-
-            // Reset the reference.
-            ref.handle = INVALID_ID;
-            ref.auto_release = false;
-#ifdef DEBUG_LOG
-            PRINT_TRACE("Released material '%s'., Material unloaded because reference count=0 and auto_release=true.", name_copy);
-#endif
-        } else {
-#ifdef DEBUG_LOG
-            PRINT_TRACE("Released material '%s', now has a reference count of '%i' (auto_release=%s).", name_copy, ref.reference_count, ref.auto_release ? "true" : "false");
-#endif
-        }
-
-        // Update the entry.
-        hashtable_set(&state_ptr->registered_material_table, name_copy, &ref);
-    } else {
-        PRINT_ERROR("material_system_release failed to release material '%s'.", name);
-    }
+MATERIAL* material_system_get_placeholder(void) {
+    return state_ptr ? &state_ptr->placeholder_material : 0;
 }
 
 MATERIAL* material_system_get_default(void) {
@@ -548,11 +493,9 @@ static const RENDER_MATERIAL_BUFFER* material_buffer_active_get(void) {
 static void textures_numbers_refresh_if_needed(void) {
     const u64 revision = renderer_resources_revision_get();
     if (state_ptr->textures_revision != revision) {
-        if (!render_extract_is_render_thread()) {
-            renderer_render_thread_flush();
-        }
         state_ptr->textures_revision = revision;
         texture_numbers_write(&state_ptr->default_material);
+        texture_numbers_write(&state_ptr->placeholder_material);
         for (u32 i = 0; i < state_ptr->registered_end; ++i) {
             if (state_ptr->registered_materials[i].id != INVALID_ID) {
                 texture_numbers_write(&state_ptr->registered_materials[i]);
@@ -784,36 +727,17 @@ void material_system_world_globals_get(
     out_globals->brdf_lut = &state_ptr->brdf_lut_map;
 }
 
-void material_system_dump(void) {
-    MATERIAL_REFERENCE* refs = (MATERIAL_REFERENCE*)state_ptr->registered_material_table.memory;
-    for (u32 i = 0; i < state_ptr->registered_material_table.element_count; ++i) {
-        MATERIAL_REFERENCE* r = &refs[i];
-        if (r->reference_count > 0 || r->handle != INVALID_ID) {
-            PRINT_DEBUG("Found material ref (handle/refCount): (%u/%u)", r->handle, r->reference_count);
-            if (r->handle != INVALID_ID) {
-                PRINT_TRACE("Material name: %s", state_ptr->registered_materials[r->handle].name);
-            }
-        }
-    }
-}
-
 // Without a name, the texture is one that changes nothing.
-static b8 map_create(TEXTURE_MAP* map, E_TEXTURE_USE use, const char* texture_name, const char* material_name) {
+static b8 map_create(TEXTURE_MAP* map, TEXTURE_HANDLE* out_texture, E_TEXTURE_USE use, const char* texture_name, const char* material_name) {
     // TODO: Make this configurable.
     map->filter_minify = map->filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
     map->repeat_u = map->repeat_v = map->repeat_w = TEXTURE_REPEAT_REPEAT;
     map->use = use;
     map->texture = use == TEXTURE_USE_MAP_NORMAL ? texture_system_get_default_normal_texture() : texture_system_get_default_diffuse_texture();
     if (texture_name[0]) {
-        TEXTURE* texture = texture_system_acquire(texture_name, true);
-        if (texture) {
-            map->texture = texture;
-        } else {
-            // Configured, but not found.
-            PRINT_WARNING("Unable to load texture '%s' for material '%s', using default.", texture_name, material_name);
-            if (use == TEXTURE_USE_MAP_DIFFUSE) map->texture = texture_system_get_default_texture();
-            if (use == TEXTURE_USE_MAP_EMISSIVE) map->texture = texture_system_get_default_black_texture();
-        }
+        // If it can't be loaded, the log says so, and the renderer shows the default one for this use.
+        *out_texture = texture_acquire(texture_name);
+        map->texture = texture_get(*out_texture, use);
     }
     if (!renderer_texture_map_resources_acquire(map)) {
         PRINT_ERROR("Unable to acquire resources for a texture map of material '%s'.", material_name);
@@ -890,14 +814,15 @@ static b8 values_create(MATERIAL* m, const MATERIAL_CONFIG* config, const MATERI
 
 static void maps_release(MATERIAL* m) {
     for (u32 i = 0; i < m->map_count; ++i) {
-        if (m->maps[i].texture) texture_system_release(m->maps[i].texture->name);
+        texture_release(m->textures[i]);
+        m->textures[i] = (TEXTURE_HANDLE){0};
         renderer_texture_map_resources_release(&m->maps[i]);
     }
     yzero_memory(m->maps, sizeof(m->maps));
     m->map_count = 0;
 }
 
-// Gives back what material_bind() took.
+// Gives back what material_bind() took. No picture may be drawn with it any more.
 static void material_unbind(MATERIAL* m) {
     // Its shader may go too, and then nothing may still be drawn with it.
     if (m->is_ready && m->config) state_ptr->revision++;
@@ -906,10 +831,10 @@ static void material_unbind(MATERIAL* m) {
     const MATERIAL_SHADER_VERSION* version = version_get(m);
     maps_release(m);
     if (m->shadow_internal_id != INVALID_ID) {
-        renderer_shader_instance_resources_release(shader_system_get_by_id(version->shadow_shader), m->shadow_internal_id);
+        renderer_shader_instance_resources_free_unused(shader_system_get_by_id(version->shadow_shader), m->shadow_internal_id);
     }
     if (m->internal_id != INVALID_ID) {
-        renderer_shader_instance_resources_release(shader_system_get_by_id(m->shader_id), m->internal_id);
+        renderer_shader_instance_resources_free_unused(shader_system_get_by_id(m->shader_id), m->internal_id);
     }
     material_buffer_release(&state_ptr->values, m->place, material_shader_data_size(&version->info));
     m->internal_id = INVALID_ID;
@@ -934,7 +859,7 @@ static b8 material_bind(MATERIAL* m, const MATERIAL_CONFIG* config) {
         names[i] = !m->config ? config->map_names[i] : (custom ? custom->texture_name : "");
         maps[i] = &m->maps[i];
         m->map_count = i + 1;
-        result = map_create(maps[i], version->info.textures[i].use, names[i], m->name);
+        result = map_create(maps[i], &m->textures[i], version->info.textures[i].use, names[i], m->name);
     }
     if (!result || !renderer_shader_instance_resources_acquire(shader, maps, &m->internal_id)) {
         PRINT_ERROR("Failed to acquire renderer resources for material '%s'.", m->name);
@@ -943,7 +868,7 @@ static b8 material_bind(MATERIAL* m, const MATERIAL_CONFIG* config) {
         return false;
     }
     if (!values_create(m, config, &version->info, names)) {
-        renderer_shader_instance_resources_release(shader, m->internal_id);
+        renderer_shader_instance_resources_free_unused(shader, m->internal_id);
         maps_release(m);
         m->internal_id = INVALID_ID;
         return false;
@@ -1007,73 +932,52 @@ void material_system_update(void) {
 }
 //END Binding a material to a version of its shader
 
-b8 load_material(MATERIAL_CONFIG config, MATERIAL* m) {
-    yzero_memory(m, sizeof(MATERIAL));
-    m->shader_id = INVALID_ID;
-    m->material_shader = INVALID_ID;
-    m->internal_id = INVALID_ID;
-    m->shadow_internal_id = INVALID_ID;
-    m->render_frame_number = INVALID_ID;
-    m->shadow_frame_number = INVALID_ID;
-    string_ncopy(m->name, config.name, MATERIAL_NAME_MAX_LENGTH);
+static void material_clear(MATERIAL* m) {
+    *m = (MATERIAL){.id = INVALID_ID, .generation = INVALID_ID, .shader_id = INVALID_ID, .material_shader = INVALID_ID, .internal_id = INVALID_ID,
+                    .shadow_internal_id = INVALID_ID, .render_frame_number = INVALID_ID, .shadow_frame_number = INVALID_ID};
+}
 
-    if (config.shader_name && strings_equal(config.shader_name, "shader.builtin.ui")) {
+static b8 load_material(const MATERIAL_CONFIG* config, MATERIAL* m) {
+    material_clear(m);
+    string_ncopy(m->name, config->name, MATERIAL_NAME_MAX_LENGTH - 1);
+
+    if (config->shader_name && strings_equal(config->shader_name, "shader.builtin.ui")) {
         m->shader_id = state_ptr->ui_shader_id;
-        m->is_ready = material_bind(m, &config);
+        m->is_ready = material_bind(m, config);
         return m->is_ready;
     }
 
-    m->alpha = config.alpha;
-    m->variant = (config.alpha == MATERIAL_ALPHA_CUTOUT ? SHADER_VARIANT_CUTOUT : 0) | (config.double_sided ? SHADER_VARIANT_DOUBLE_SIDED : 0);
-    if (!material_config_is_custom(&config)) {
+    m->alpha = config->alpha;
+    m->variant = (config->alpha == MATERIAL_ALPHA_CUTOUT ? SHADER_VARIANT_CUTOUT : 0) | (config->double_sided ? SHADER_VARIANT_DOUBLE_SIDED : 0);
+    if (!material_config_is_custom(config)) {
         m->material_shader = MATERIAL_SHADER_BUILTIN;
-        if (!material_bind(m, &config)) return false;
+        if (!material_bind(m, config)) return false;
         readiness_update(m);
         return true;
     }
 
     // Without a shader that works, it is drawn like the default material until there is one.
-    m->material_shader = material_shader_acquire(config.shader_name, m->variant);
-    m->config = material_config_copy(&config);
+    m->material_shader = material_shader_acquire(config->shader_name, m->variant);
+    m->config = material_config_copy(config);
     if (material_shader_get(m->material_shader) && material_bind(m, m->config)) readiness_update(m);
     return true;
 }
 
-void destroy_material(MATERIAL* m) {
-#ifdef DEBUG_LOG
-    PRINT_TRACE("Destroying material '%s'...", m->name);
-#endif
-    if (!render_extract_is_render_thread()) {
-        renderer_render_thread_flush();
-    }
-
+// Frees what no picture is drawn with any more.
+static void destroy_material(MATERIAL* m) {
     material_unbind(m);
     if (m->material_shader != INVALID_ID) material_shader_release(m->material_shader, m->variant);
     if (m->config) {
         material_config_free(m->config);
         yfree(m->config);
     }
-
-    // Zero it out, invalidate IDs.
-    yzero_memory(m, sizeof(MATERIAL));
-    m->id = INVALID_ID;
-    m->generation = INVALID_ID;
-    m->internal_id = INVALID_ID;
-    m->shadow_internal_id = INVALID_ID;
-    m->render_frame_number = INVALID_ID;
-    m->shadow_frame_number = INVALID_ID;
+    material_clear(m);
 }
 
-b8 create_default_material(MATERIAL_SYSTEM_STATE* state) {
-    MATERIAL* m = &state->default_material;
+static b8 fixed_material_create(MATERIAL* m, const char* name, Vector4 albedo) {
     MATERIAL_CONFIG config = material_config_default();
     config.shader_name = MATERIAL_SHADER_BUILTIN_NAME;
-    string_ncopy(config.name, DEFAULT_MATERIAL_NAME, MATERIAL_NAME_MAX_LENGTH);
-    if (!load_material(config, m)) {
-        PRINT_ERROR("Failed to acquire renderer resources for the default material. Application cannot continue.");
-        return false;
-    }
-    m->id = INVALID_ID;
-    m->generation = INVALID_ID;
-    return true;
+    config.albedo = albedo;
+    string_ncopy(config.name, name, MATERIAL_NAME_MAX_LENGTH - 1);
+    return load_material(&config, m);
 }

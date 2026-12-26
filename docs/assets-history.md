@@ -147,3 +147,54 @@ Finished steps of the [asset system roadmap](roadmap-assets.md), what was learne
 - On the phone (Mali-G610, Vulkan), the old and the new version in turns: the pictures differ no more than those of two runs of one version, and the frame p50 is the same (22.4 and 22.2 ms before, 22.4 and 22.3 ms now). Textures load in 0.37 to 0.39 s before and 0.40 to 0.45 s now, and right after an install in 0.47 and 0.63 s. Without importers it looks and runs the same, also on WebGPU.
 - On the Quest 3S, the old version and the new one without importers show the same scene in both eyes. Speed there wasn't compared, because the headset was worn and each run looked elsewhere. The new version with importers wasn't run on it.
 - **Not tried:** running on Windows or macOS.
+
+## Step 4: handles, shared models, loading in the background, and hot reload (2026-12-26)
+
+**In short:** [asset_system.h](../engine/src/systems/asset_system.h) loads textures, materials, models, skies and sounds once for all who use them, on worker threads, and gives out handles. When a file changes on disk, the asset is cooked again and takes the place of the old one in the running scene. The main thread doesn't wait for the Render Thread or the GPU for it.
+
+**Finding assets.** Scenes, materials and models give the loaders an `ASSET_ID` (`asset://<ID>` as a name), and the path is only a hint. So a file can be renamed or moved with its `.import` file, also while the program runs. Names (`"fox"`) and paths still work, and all of them lead to the same asset.
+
+**Handles.** An index and a generation, one type per kind of asset. They stay the same when the asset is loaded again. One that is gone gives a placeholder or 0, and releasing it once too often only writes a warning. Without users an asset goes with the next update.
+
+**While something loads:**
+
+| Kind | Shown until then |
+|---|---|
+| Textures | White, black or a flat normal, by what they are for |
+| Materials | A plain grey one |
+| Models | A grey box of the real size. The size is at the start of the cooked file, so it is known before the rest. `render_scene_loading_boxes_set` turns the boxes off |
+| Sounds | A voice can be started already, and begins when the sound is there |
+
+**Hot reload:**
+
+- Only the files of loaded assets are watched: the file, its `.import`, and what a model or sky is made of besides, such as `.bin` files and pictures.
+- The new version is complete before it takes the old one's place. If it can't be loaded, the old one stays and the log says why.
+- **Sounds** keep their clip. Voices that play go on with the old samples to the end, so a sound in a loop changes when it is started again.
+- `zig build run` now runs with the assets of the source folder (`--assets=<folder>`), not with the installed copy, so that changes there are seen.
+- Not on Android and the web, and not in builds without importers.
+
+**Shared models** ([model_system.h](../engine/src/systems/model_system.h)): geometries, skeleton and animations are there once. Another material for one entity belongs to the entity now; before, it was written into the geometry. Entities with a skeleton only have their own moved vertices.
+
+**The renderer** ([render_commands.h](../engine/src/renderer/render_commands.h)): what the main thread makes for the GPU goes into a list that the thread that draws works through before the next picture. What is replaced waits for six more pictures before it is freed, so nothing waits for the GPU to be idle. The list of textures grows in blocks of 256 that don't move, where 65,536 places were reserved before: the memory of the systems for the GPU went from 39 to 4.4 MiB.
+
+**What it fixed on the way:** removing one entity waited for all jobs, and each freed geometry, texture and instance waited for the GPU.
+
+**Limits:**
+
+- The sky is the largest single asset, with six big pictures. Replacing it takes one frame of 113 ms on the PC with Vulkan and 71 ms with WebGPU. All others are faster. Reading and decoding isn't part of that.
+- Uploading a texture with Vulkan still waits for the queue, but on the Render Thread.
+- Values that code set with `material_system_value_set` are gone when the material's file changes.
+- A shader file that is moved while the program runs is only found when its material is loaded again.
+- Fonts aren't loaded again.
+
+**New checks:** `--stress-reload=<N>` loads everything N times while the scene is drawn, then each asset alone, and logs the longest frames and how much more memory is used. The unit tests run in four processes (`--part=2/4`).
+
+**Checked:**
+
+- 596 unit tests, among them a model and a sound that load and are loaded again without a renderer, files that are moved, broken files, and that loaded assets need no allocations. All tests with both UIs, and ThreadSanitizer.
+- Picture tests in all five modes, in Release and Debug: all the same.
+- `--stress-reload` with Sponza on Vulkan and WebGPU, and with characters in Debug with validation: no errors, and the same memory after 3 and after 12 times. `--stress-swap=2` and `--stress-rebuild=2` with Sponza and with characters.
+- Real edits while the testbed ran: another picture, another color in a `.y_material`, a broken one, and a picture that was moved and then changed.
+- Builds for Windows, web, Android and Quest, and for PC and Windows without importers. The web page showed Sponza in a browser and loaded everything again there.
+- On the phone (Mali-G610, Vulkan, Sponza), the old and the new version in turns, three runs of 1,200 frames each: the same picture, and a frame p50 of 25.2 to 27.1 ms before and 24.6 to 25.5 ms now. Textures load in 0.52 to 0.66 s before and 0.40 to 0.54 s now. `--stress-reload` on Vulkan and WebGPU, `--stress-swap=2` and `--stress-rebuild=2`: no errors and nothing leaked. The longest frame when assets are loaded again one by one is the sky's, 66 ms on Vulkan and 59 ms on WebGPU; all at once it is 363 and 82 ms.
+- On the Quest 3S (Vulkan, Sponza), worn, runs of 1,800 frames: both versions show the same scene in both eyes, without errors. The frame p50 was 14.5, 14.7, 15.5 and 16.8 ms before and 14.9 and 16.0 ms now. Runs of one version differ by up to 2 ms, because the view follows the head, so only a larger change would have shown. Textures load in 0.41 to 0.46 s before and 0.41 to 0.42 s now. `--stress-reload` ran once without errors: 192 ms for the longest frame when everything is loaded again at once, 64 ms for the sky alone, and 27 ms at most for any other asset.

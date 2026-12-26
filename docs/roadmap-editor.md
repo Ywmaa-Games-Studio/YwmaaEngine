@@ -84,12 +84,12 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 3 and 5 are done: [editor-history.md](editor-history.md). Step 4 can start: the asset cooker is done ([assets-history.md](assets-history.md)). The memory footprints it shows are there too: `asset_registry_footprint` gives them by ID.
+Each step fits roughly one session. Steps 1 to 3 and 5 are done: [editor-history.md](editor-history.md). Step 4 can start: the asset cooker, handles and hot reload are done ([assets-history.md](assets-history.md)). The memory footprints it shows are there too: `asset_registry_footprint` gives them by ID.
 
 ### 4. Asset Browser & `.import` Inspector
 - **Scope:** Build the Asset Browser panel reading `asset_registry` (folder tree + filterable grid/list, search, rename/move preserving `ASSET_ID`, duplicate-UUID warning/fix, "used by" dependency warning before delete). Clicking an asset shows its `.import` settings, `[sub_asset_overrides]`, and cook-time per-target `ASSET_MEMORY_FOOTPRINT` (CPU + PC BC7 / Quest ASTC VRAM) in the Inspector with a **Reimport** button. Support dragging `ASSET_ID` payloads into the Scene Tree, Viewport (spawn prefab/model at hit point), and Inspector slots.
 - **Files:** `editor_lib/src/{panel_asset_browser,editor_asset_inspector}.{h,c}`.
-- **Already there:** `editor_scene_add` puts a scene or model into the open scene, and `io/file_watch.h` can watch models, which nothing does yet: `asset_cook_path` with `resource_system_cooker` cooks a changed one again.
+- **Already there:** `editor_scene_add` puts a scene or model into the open scene, and files that change on disk are cooked and shown again by themselves ([asset_system.h](../engine/src/systems/asset_system.h)), also after they are renamed or moved with their `.import` file. **Reimport** is `asset_system_reload`, and `asset_system_place_get` lists what is loaded and how many use it.
 - **Watch out:** Respect `.yignore` folders; keep `.import` writes canonical (zero diff on no-op save).
 - **Done when:** Users can browse, rename, reimport, inspect footprints, and drag-and-drop a `.glb`/`.y_scene`/`.y_material` into the live scene without breaking references.
 

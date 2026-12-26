@@ -107,6 +107,17 @@ u64 asset_id_hash(ASSET_ID id) {
     return hash ^ (hash >> 31);
 }
 
+ASSET_ID asset_id_from_text(ASSET_ID base, const char* text) {
+    u64 lo = asset_id_hash(base) ^ 0xCBF29CE484222325ULL, hi = base.lo + 0x84222325CBF29CE4ULL;
+    for (; *text; ++text) {
+        lo = (lo ^ (u8)*text) * 0x100000001B3ULL;
+        hi = (hi + (u8)*text + 1) * 0x9E3779B97F4A7C15ULL;
+        hi ^= hi >> 32;
+    }
+    const u64 high = asset_id_hash((ASSET_ID){.lo = lo, .hi = hi}), low = asset_id_hash((ASSET_ID){.lo = hi, .hi = lo + 1});
+    return (ASSET_ID){.hi = (high & ~0xF000ULL) | 0x8000ULL, .lo = (low & ~(3ULL << 62)) | (2ULL << 62)};
+}
+
 i32 asset_id_compare(ASSET_ID a, ASSET_ID b) {
     if (a.hi != b.hi) return a.hi < b.hi ? -1 : 1;
     if (a.lo != b.lo) return a.lo < b.lo ? -1 : 1;

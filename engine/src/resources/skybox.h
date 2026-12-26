@@ -1,47 +1,36 @@
 #pragma once
 
+#include "assets/asset_handle.h"
 #include "math/math_types.h"
+#include "renderer/ibl_baker.h"
 #include "resources/resource_types.h"
-#include "renderer/renderer_types.inl"
-#include "systems/geometry_system.h"
 
-typedef struct SKYBOX_CONFIG {
-    /** @brief The name of its .y_sky file, as resource_system_load finds it. */
-    const char* cubemap_name;
-    GEOMETRY_CONFIG g_config;
-} SKYBOX_CONFIG;
+/** @brief What is around the world, and the light that comes from it. An asset (systems/asset_system.h), of a .y_sky file. */
 typedef struct Skybox {
-    SKYBOX_CONFIG config;
+    TEXTURE cubemap_texture;
     TEXTURE_MAP cubemap;
     TEXTURE irradiance_texture;
     TEXTURE_MAP irradiance_map;
     TEXTURE prefilter_texture;
     TEXTURE_MAP prefilter_map;
+    /** @brief Whether it has the last two, for the light. */
     b8 ibl_baked;
+    /** @brief A box to see the sky on. */
     GEOMETRY* g;
     u32 instance_id;
+    /** @brief What its six pictures need on the GPU. */
+    u64 picture_bytes;
     /** @brief Synced to the renderer's current frame number when the material has been applied that frame. */
     u64 render_frame_number;
 } Skybox;
 
-/**
- * @brief Attempts to create a skybox using the specified parameters.
- * 
- * @param config The configuration to be used when creating the skybox.
- * @param out_skybox A pointer to hold the newly-created skybox.
- * @return True on success; otherwise false.
- */
-YAPI b8 skybox_create(SKYBOX_CONFIG config, Skybox* out_skybox);
+/** @brief Call it once the asset system runs. */
+void sky_system_init(void);
+/** @brief Memory on the GPU for the pictures of all skies. */
+u64 sky_system_picture_bytes(u32* out_count);
 
-YAPI b8 skybox_init(Skybox* sb);
-
-YAPI b8 skybox_load(Skybox* sb);
-
-YAPI b8 skybox_unload(Skybox* sb);
-
-/**
- * @brief Destroys the provided skybox.
- * 
- * @param sb A pointer to the skybox to be destroyed.
- */
-YAPI void skybox_destroy(Skybox* sb);
+/** @brief Takes part in a sky. @param name "clouds" for res://skies/clouds.y_sky, a path, or "asset://<ID>". */
+YAPI SKY_HANDLE sky_acquire(const char* name);
+YAPI void sky_release(SKY_HANDLE handle);
+/** @brief The sky, or 0 as long as it isn't loaded. Ask again each time: it is another one after a file of it changed. */
+YAPI Skybox* sky_get(SKY_HANDLE handle);

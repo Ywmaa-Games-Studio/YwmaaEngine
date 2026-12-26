@@ -57,7 +57,7 @@ static const char* entity_name(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
     return text[0] ? text : "entity";
 }
 
-// What the renderer's systems call an asset. They still find files by name.
+// What the renderer finds an asset with: its ID, so that its file can move.
 // `user` and `use`: for messages.
 static b8 resource_name_get(ASSET_ID id, E_ASSET_TYPE type, const char* user, const char* use, const char* folder, char out_name[RESOURCE_NAME_SIZE]) {
     ASSET_INFO info;
@@ -72,7 +72,7 @@ static b8 resource_name_get(ASSET_ID id, E_ASSET_TYPE type, const char* user, co
         PRINT_ERROR("A %s can't use '%s' as its %s.", user, info.path, use);
         return false;
     }
-    return resource_name_from_path(folder, info.path, out_name, RESOURCE_NAME_SIZE);
+    return resource_name_from_asset(folder, (YTEXT_ASSET){info.id, info.path}, out_name, RESOURCE_NAME_SIZE);
 }
 
 static void material_show(const SCENE_SYNC* sync, RENDER_INSTANCE_HANDLE instance, ASSET_ID material) {

@@ -464,6 +464,65 @@ static ASSET_MEMORY_FOOTPRINT footprint_make(const COOK* cook) {
     return result;
 }
 
+static Matrice4 node_local_get(const ASSET_DOC_NODE* node) {
+    if (node->has_matrix) return node->matrix;
+    return Matrice4_multiply(Matrice4_multiply(Matrice4_scale(node->scale), Quaternion_to_Matrice4(node->rotation)), Matrice4_translation(node->translation));
+}
+
+static Vector3 point_move(const Matrice4* matrix, Vector3 p) {
+    const f32* m = matrix->data;
+    Vector3 result;
+    for (u32 i = 0; i < 3; ++i) result.elements[i] = p.x * m[i] + p.y * m[4 + i] + p.z * m[8 + i] + m[12 + i];
+    return result;
+}
+
+// Around all that asset_cooked_model_load() makes of it, with the skeleton as it rests.
+static void box_make(const COOK* cook, COOKED_HEADER* header) {
+    const ASSET_DOC* doc = cook->model->doc;
+    if (!doc->node_count) return;
+    const COOK_PART *skeletons = cook->parts + 1, *meshes = skeletons + doc->skeleton_count;
+    Matrice4* worlds = yallocate_aligned(sizeof(Matrice4) * doc->node_count, 16, MEMORY_TAG_RESOURCE);
+    u32 skeleton = ASSET_DOC_NONE;
+    for (u32 i = 0; i < doc->node_count; ++i) {
+        const ASSET_DOC_NODE* node = &doc->nodes[i];
+        const Matrice4 local = node_local_get(node);
+        worlds[i] = node->parent == ASSET_DOC_NONE ? local : Matrice4_multiply(local, worlds[node->parent]);
+        if (skeleton == ASSET_DOC_NONE && node->mesh != ASSET_DOC_NONE && node_is_drawn(doc, node)) skeleton = node->skeleton;
+    }
+    Matrice4* skin_matrices = 0;
+    if (skeleton != ASSET_DOC_NONE) {
+        const COOKED_JOINT* joints = (const COOKED_JOINT*)(skeletons[skeleton].bytes + 16);
+        const u32 joint_count = doc->skeletons[skeleton].joint_count;
+        skin_matrices = yallocate_aligned(sizeof(Matrice4) * (joint_count + 1ULL), 16, MEMORY_TAG_RESOURCE);
+        for (u32 i = 0; i < joint_count; ++i) skin_matrices[i] = Matrice4_multiply(joints[i].joint.inverse_bind, worlds[joints[i].node]);
+    }
+    b8 is_empty = true;
+    for (u32 i = 0; i < doc->node_count; ++i) {
+        const ASSET_DOC_NODE* node = &doc->nodes[i];
+        if (node->mesh == ASSET_DOC_NONE || !node_is_drawn(doc, node)) continue;
+        const u8* bytes = meshes[node->mesh].bytes;
+        const COOKED_PRIMITIVE* primitives = (const COOKED_PRIMITIVE*)(bytes + 16);
+        for (u32 p = 0; p < *(const u32*)bytes; ++p) {
+            const Vertex3D* vertices = (const Vertex3D*)(bytes + primitives[p].vertices);
+            const b8 is_skinned = primitives[p].skin && skin_matrices && node->skeleton == skeleton;
+            const SKIN_VERTEX* skin = is_skinned ? (const SKIN_VERTEX*)(bytes + primitives[p].skin) : 0;
+            for (u32 v = 0; v < primitives[p].vertex_count; ++v) {
+                Vector3 point = skin ? Vector3_zero() : point_move(&worlds[i], vertices[v].position);
+                for (u32 j = 0; skin && j < SKIN_JOINTS_PER_VERTEX; ++j) {
+                    if (skin[v].weights[j] > 0.0f) point = Vector3_add(point, Vector3_multiply_scalar(point_move(&skin_matrices[skin[v].joints[j]], vertices[v].position), skin[v].weights[j]));
+                }
+                for (u32 axis = 0; axis < 3; ++axis) {
+                    header->box_min[axis] = is_empty ? point.elements[axis] : YMIN(header->box_min[axis], point.elements[axis]);
+                    header->box_max[axis] = is_empty ? point.elements[axis] : YMAX(header->box_max[axis], point.elements[axis]);
+                }
+                is_empty = false;
+            }
+        }
+    }
+    if (skin_matrices) yfree(skin_matrices);
+    yfree(worlds);
+}
+
 /**
  * @param texts The names of nodes. Gets the others. Destroyed here.
  * @param is_whole With the sources, the outputs and empty chunks for the parts that have their own file.
@@ -487,6 +546,7 @@ static b8 file_write(COOK* cook, const char* path, const COOK_PART* parts, u32 p
         const u64 scratch = file.header.footprint.cpu_load_scratch_bytes;
         asset_footprint_add(&file.header.footprint, &cook->textures_footprint);
         file.header.footprint.cpu_load_scratch_bytes = scratch;
+        box_make(cook, &file.header);
     } else {
         file.header.footprint = parts[0].chunk.footprint;
     }

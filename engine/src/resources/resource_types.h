@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/asset_handle.h"
 #include "math/math_types.h"
 #include "resources/texture_compress.h"
 
@@ -228,7 +229,6 @@ typedef struct MATERIAL_CUSTOM_VALUE {
 typedef struct MATERIAL_CONFIG {
     char name[MATERIAL_NAME_MAX_LENGTH];
     char* shader_name;
-    b8 auto_release;
     /** @brief Colors are as on the screen (sRGB). All values are multiplied with their texture. */
     Vector4 albedo;
     f32 metallic;
@@ -273,6 +273,8 @@ typedef struct MATERIAL {
     u32 place;
     /** @brief In the order of its shader: E_MATERIAL_MAP for the built-in one. */
     TEXTURE_MAP maps[MATERIAL_MAX_TEXTURES];
+    /** @brief What the maps show. Unset where there is no picture. */
+    TEXTURE_HANDLE textures[MATERIAL_MAX_TEXTURES];
     u32 map_count;
     E_MATERIAL_ALPHA alpha;
     /** @brief E_SHADER_VARIANT bits. */
@@ -383,10 +385,6 @@ typedef struct MESH_RESOURCE_PARAMS {
 #define GEOMETRY_NAME_MAX_LENGTH 256
 
 /**
- * @brief Represents actual geometry in the world.
- * Typically (but not always, depending on use) paired with a material.
- */
-/**
  * @brief Facts about a geometry, gathered once when it is loaded (see geometry_config_analyze()).
  * Automatic systems read these to pick a rendering path: culling today, meshlets later.
  */
@@ -403,6 +401,7 @@ typedef struct SCENE_ANALYSIS {
     u64 triangle_count;
 } SCENE_ANALYSIS;
 
+/** @brief Triangles on the GPU. What they are drawn with is said for each draw. */
 typedef struct GEOMETRY {
     u32 id;
     u32 internal_id;
@@ -411,33 +410,10 @@ typedef struct GEOMETRY {
     Vector3 center;
     /** @brief The extents of the geometry in local coordinates. */
     Extents3D extents;
-    char name[GEOMETRY_NAME_MAX_LENGTH];
-    MATERIAL* material;
     GEOMETRY_ANALYSIS analysis;
     /** @brief Set for geometry that a skeleton can pose, see renderer/skinning.h. Its extents follow the pose. */
     struct SKIN_SOURCE* skin;
 } GEOMETRY;
-
-struct GEOMETRY_CONFIG;
-typedef struct MESH_CONFIG {
-    char* name;
-    char* parent_name;
-    char* resource_name;
-    u16 geometry_count;
-    struct GEOMETRY_CONFIG* g_configs;
-} MESH_CONFIG;
-
-typedef struct Mesh {
-    char* name;
-    MESH_CONFIG config;
-    u32 unique_id;
-    u8 generation;
-    u16 geometry_count;
-    GEOMETRY** geometries;
-    /** @brief The mesh's joints and animations, or 0. Freed with the mesh. */
-    SKELETON* skeleton;
-    Transform transform;
-} Mesh;
 
 /** @brief Shader stages available in the system. */
 typedef enum E_SHADER_STAGE {

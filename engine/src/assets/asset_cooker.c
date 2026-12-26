@@ -61,13 +61,6 @@ static const COOKED_HASH hash_start = {0xcbf29ce484222325ULL, 0x84222325cbf29ce4
 static b8 hash_same(COOKED_HASH a, COOKED_HASH b) {
     return a.lo == b.lo && a.hi == b.hi;
 }
-
-// The same ID each time for something that has none in a .import file. UUIDs of version 8 are for such numbers.
-static ASSET_ID id_from_text(ASSET_ID base, const char* text) {
-    COOKED_HASH hash = hash_add(hash_start, &base, sizeof(base));
-    hash = hash_add(hash, text, strlen(text));
-    return (ASSET_ID){.hi = (hash.hi & ~0xF000ULL) | 0x8000ULL, .lo = (hash.lo & ~(3ULL << 62)) | (2ULL << 62)};
-}
 //END Hashes
 
 //START Sources
@@ -186,14 +179,14 @@ static ASSET_ID part_id(void* user, const char* key) {
     if (asset_id_is_valid(id)) return id;
     ASSET_INFO info;
     if (job->cooker->config.registry && asset_registry_find(job->cooker->config.registry, job->path, key, &info)) return info.id;
-    return id_from_text(job->id, key);
+    return asset_id_from_text(job->id, key);
 }
 
 static ASSET_ID file_id(const ASSET_COOKER* cooker, const char* path, YTEXT* import) {
     ASSET_INFO info;
     if (cooker->config.registry && asset_registry_find(cooker->config.registry, path, "", &info)) return info.id;
     const ASSET_ID id = import ? ytext_get_id(ytext_root(import), "id") : ASSET_ID_NONE;
-    return asset_id_is_valid(id) ? id : id_from_text(ASSET_ID_NONE, path);
+    return asset_id_is_valid(id) ? id : asset_id_from_text(ASSET_ID_NONE, path);
 }
 
 static const YTEXT_TABLE* section_values(YTEXT* text, const char* name) {

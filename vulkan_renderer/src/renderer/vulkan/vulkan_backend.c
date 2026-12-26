@@ -434,16 +434,16 @@ static void retired_destroy(VULKAN_CONTEXT* context, u64 finished_submission) {
     context->retired_count = kept;
 }
 
+// The picture that is recorded now can use it, and with multi-draw also the next one: its materials have the number of a texture
+// that they had when it was put together.
 static VULKAN_RETIRED* retired_add(VULKAN_CONTEXT* context) {
-    if (context->retired_count == VULKAN_MAX_RETIRED) {
-        PRINT_WARNING("Too many retired images, waiting for the GPU.");
-        // Not what the frame that is being recorded uses.
-        vkDeviceWaitIdle(context->device.logical_device);
-        retired_destroy(context, context->submission_count);
-        if (context->retired_count == VULKAN_MAX_RETIRED) return 0;
+    if (context->retired_count == context->retired_capacity) {
+        const u32 capacity = context->retired_capacity ? context->retired_capacity * 2 : 64;
+        context->retired = yreallocate(context->retired, sizeof(VULKAN_RETIRED) * context->retired_capacity, sizeof(VULKAN_RETIRED) * capacity, MEMORY_TAG_VULKAN);
+        context->retired_capacity = capacity;
     }
     VULKAN_RETIRED* retired = &context->retired[context->retired_count++];
-    *retired = (VULKAN_RETIRED){.submission = context->submission_count + 1};
+    *retired = (VULKAN_RETIRED){.submission = context->submission_count + 3};
     return retired;
 }
 
@@ -453,6 +453,9 @@ void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     vkDeviceWaitIdle(context->device.logical_device);
     vulkan_uploads_shutdown(context);
     retired_destroy(context, UINT64_MAX);
+    if (context->retired) yfree(context->retired);
+    context->retired = 0;
+    context->retired_capacity = 0;
 
     // Destroy in the opposite order of creation.
     vulkan_windows_destroy(plugin);
@@ -2664,10 +2667,7 @@ b8 vulkan_renderer_shader_instance_resources_release(RENDERER_PLUGIN* plugin, SH
     VULKAN_SHADER* internal = s->internal_data;
     VULKAN_SHADER_INSTANCE_STATE* instance_state = &internal->instance_states[instance_id];
 
-    // Wait for any pending operations using the descriptor set to finish.
-    vkDeviceWaitIdle(context->device.logical_device);
-
-    // Free the descriptor sets (one per possible swapchain image)
+    // Free the descriptor sets (one per possible swapchain image). The frontend waited until nothing uses them.
     VkResult result = vkFreeDescriptorSets(
         context->device.logical_device,
         internal->descriptor_pool,

@@ -84,6 +84,29 @@ YAPI void renderer_scissor_reset(void);
 YAPI void renderer_texture_create(const u8* pixels, struct TEXTURE* texture);
 YAPI void renderer_texture_destroy(struct TEXTURE* texture);
 
+//START Without waiting for the Render Thread, see renderer/render_commands.h
+/**
+ * @brief Before the next picture, `target` gets the pixels and becomes `texture`, but keeps its ID. What it showed before goes
+ * once nothing uses it.
+ * @param pixels Has to stay until `done` is called, which can be on the Render Thread.
+ */
+YAPI void renderer_texture_replace_later(TEXTURE* target, const TEXTURE* texture, const u8* pixels, void (*done)(void* user), void* user);
+/** @brief Frees the image of a texture that no picture uses any more: for render_retire_add(). The texture itself isn't needed after. */
+YAPI void renderer_texture_free_unused(TEXTURE* texture);
+/** @brief As renderer_geometry_create() for a new one. The vertices and indices have to stay until a render command that is added after this. */
+YAPI b8 renderer_geometry_create_later(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices);
+/** @brief As renderer_geometry_destroy(), for one that no picture uses any more. */
+YAPI void renderer_geometry_free_unused(GEOMETRY* geometry);
+/** @brief As renderer_renderbuffer_load_range(). The data has to stay until a render command that is added after this. */
+YAPI void renderer_renderbuffer_load_range_later(RENDER_BUFFER* buffer, u64 offset, u64 size, const void* data);
+/** @brief As renderer_shader_instance_resources_release(), for one that no picture uses any more. */
+YAPI b8 renderer_shader_instance_resources_free_unused(struct SHADER* s, u32 instance_id);
+/** @brief Waits for the GPU and runs all that waits, before the systems for the GPU end. */
+YAPI void renderer_retired_run_all(void);
+/** @brief In turns without a picture: what is loaded meanwhile still goes to the GPU. @returns Whether something did. */
+YAPI b8 renderer_idle_update(void);
+//END Without waiting for the Render Thread
+
 /**
  * @brief Creates a new writeable texture with no data written to it.
  *

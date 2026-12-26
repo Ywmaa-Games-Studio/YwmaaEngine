@@ -21,6 +21,9 @@
 #include "renderer/renderer_frontend.h"
 #include "systems/job_system.h"
 #include "systems/texture_system.h"
+#include "systems/asset_system.h"
+#include "systems/model_system.h"
+#include "resources/skybox.h"
 #include "systems/camera_system.h"
 #include "systems/render_view_system.h"
 #include "systems/material_system.h"
@@ -57,7 +60,7 @@ b8 systems_manager_init(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_co
     // Right-sized from Sponza peaks (systems ~356 KiB, gpu_systems ~39.02 MiB). Growable by chaining
     // chunks so pointers returned to systems stay stable if more systems are registered.
     linear_allocator_create_growable(KIBIBYTES(512), KIBIBYTES(256), &state->systems_allocator);
-    linear_allocator_create_growable(MEBIBYTES(42), MEBIBYTES(4), &state->gpu_systems_allocator);
+    linear_allocator_create_growable(MEBIBYTES(8), MEBIBYTES(4), &state->gpu_systems_allocator);
 
     g_state = state;
 
@@ -334,7 +337,7 @@ static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICAT
 
     // Resource system.
     RESOURCE_SYSTEM_CONFIG resource_sys_config;
-    resource_sys_config.asset_base_path = "assets";  // TODO: The application should probably configure this.
+    resource_sys_config.asset_base_path = engine_assets_folder_get();
     resource_sys_config.max_loader_count = 32;
     if (!systems_manager_register(state, Y_SYSTEM_TYPE_RESOURCE, resource_system_init, resource_system_shutdown, 0, &resource_sys_config)) {
         PRINT_ERROR("Failed to register resource system.");
@@ -414,6 +417,12 @@ static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICAT
         return false;
     }
 
+    // Before the systems that add their kinds of assets. The main loop updates it, also without frames.
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_ASSET, asset_system_init, asset_system_shutdown, 0, 0)) {
+        PRINT_ERROR("Failed to register asset system.");
+        return false;
+    }
+
     return true;
 }
 
@@ -421,10 +430,13 @@ static void shutdown_known_systems(SYSTEMS_MANAGER_STATE* state) {
     state->systems[Y_SYSTEM_TYPE_LAYERS].shutdown(state->systems[Y_SYSTEM_TYPE_LAYERS].state);
     state->systems[Y_SYSTEM_TYPE_UI].shutdown(state->systems[Y_SYSTEM_TYPE_UI].state);
 
-    state->systems[Y_SYSTEM_TYPE_AUDIO].shutdown(state->systems[Y_SYSTEM_TYPE_AUDIO].state);
     state->systems[Y_SYSTEM_TYPE_CAMERA].shutdown(state->systems[Y_SYSTEM_TYPE_CAMERA].state);
 
     state->systems[Y_SYSTEM_TYPE_RENDER_VIEW].shutdown(state->systems[Y_SYSTEM_TYPE_RENDER_VIEW].state);
+    // After those who use assets, and before the systems that assets are made with.
+    state->systems[Y_SYSTEM_TYPE_ASSET].shutdown(state->systems[Y_SYSTEM_TYPE_ASSET].state);
+    renderer_retired_run_all();
+    state->systems[Y_SYSTEM_TYPE_AUDIO].shutdown(state->systems[Y_SYSTEM_TYPE_AUDIO].state);
     state->systems[Y_SYSTEM_TYPE_GEOMETRY].shutdown(state->systems[Y_SYSTEM_TYPE_GEOMETRY].state);
     state->systems[Y_SYSTEM_TYPE_MATERIAL].shutdown(state->systems[Y_SYSTEM_TYPE_MATERIAL].state);
     state->systems[Y_SYSTEM_TYPE_TEXTURE].shutdown(state->systems[Y_SYSTEM_TYPE_TEXTURE].state);
@@ -526,6 +538,10 @@ static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICA
         PRINT_ERROR("Failed to register geometry system.");
         return false;
     }
+
+    // In this order: what uses others comes after them.
+    model_system_init();
+    sky_system_init();
 
     // Light system.
     if (!systems_manager_register(state, Y_SYSTEM_TYPE_LIGHT, light_system_init, light_system_shutdown, 0, 0)) {

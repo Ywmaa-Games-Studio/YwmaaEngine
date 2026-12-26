@@ -388,7 +388,7 @@ b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
 
         char name[64];
         string_format(name, "__internal_vulkan_xr_image_%u__", slot);
-        texture_system_wrap_internal(name, xr.eye_width, xr.eye_height, 4, false, true, false, image, &swapchain->render_textures[slot]);
+        texture_system_wrap_internal(name, xr.eye_width, xr.eye_height, 4, false, true, image, &swapchain->render_textures[slot]);
         eye_layers_set(&swapchain->render_textures[slot]);
 
         VULKAN_IMAGE* depth_image = yallocate_aligned(sizeof(VULKAN_IMAGE), 8, MEMORY_TAG_TEXTURE);
@@ -406,7 +406,7 @@ b8 vulkan_xr_swapchains_create(VULKAN_CONTEXT* context) {
             true,
             VK_IMAGE_ASPECT_DEPTH_BIT,
             depth_image);
-        texture_system_wrap_internal("__ywmaaengine_default_xr_depth_texture__", xr.eye_width, xr.eye_height, context->device.depth_channel_count, false, true, false, depth_image, &swapchain->depth_textures[slot]);
+        texture_system_wrap_internal("__ywmaaengine_default_xr_depth_texture__", xr.eye_width, xr.eye_height, context->device.depth_channel_count, false, true, depth_image, &swapchain->depth_textures[slot]);
         eye_layers_set(&swapchain->depth_textures[slot]);
         swapchain->depth_textures[slot].flags |= TEXTURE_FLAG_DEPTH;
         swapchain->depth_textures[slot].generation = ++context->depth_texture_generation;

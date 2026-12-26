@@ -7,6 +7,7 @@ pub extern fn engine_main(backend: RendererBackend) i32;
 extern fn platform_xr_request() void;
 extern fn engine_stress_rebuild_set(count: u32) void;
 extern fn engine_stress_swap_set(count: u32) void;
+extern fn engine_stress_reload_set(count: u32) void;
 extern fn engine_gpu_cull_set(enabled: bool) void;
 extern fn engine_hiz_occlusion_set(enabled: bool) void;
 extern fn engine_vulkan_legacy_set(enabled: bool) void;
@@ -35,6 +36,7 @@ extern fn engine_sky_set(enabled: bool) void;
 extern fn engine_pictures_set(folder: [*:0]const u8) void;
 extern fn engine_ui_set(names: [*:0]const u8) void;
 extern fn engine_project_set(path: [*:0]const u8) void;
+extern fn engine_assets_folder_set(path: [*:0]const u8) void;
 
 // The main entry point of the application.
 
@@ -178,6 +180,9 @@ fn android_main(app: *anyopaque) callconv(.c) void {
     if (android_extra_u32("stress_swap")) |count| {
         engine_stress_swap_set(count);
     }
+    if (android_extra_u32("stress_reload")) |count| {
+        engine_stress_reload_set(count);
+    }
     // Headset builds (-Dopenxr=true) always run in VR, which needs Vulkan.
     if (build_options.openxr) {
         platform_xr_request();
@@ -234,6 +239,13 @@ pub fn main(init: std.process.Init) !void {
                 continue;
             };
             engine_stress_swap_set(count);
+        } else if (std.mem.startsWith(u8, arg, "--stress-reload=")) {
+            const value = arg["--stress-reload=".len..];
+            const count = std.fmt.parseInt(u32, value, 10) catch {
+                std.debug.print("Invalid --stress-reload value: '{s}'.\n", .{value});
+                continue;
+            };
+            engine_stress_reload_set(count);
         } else if (std.mem.eql(u8, arg, "--cpu-cull")) {
             engine_gpu_cull_set(false);
         } else if (std.mem.eql(u8, arg, "--gpu-cull")) {
@@ -245,6 +257,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.startsWith(u8, arg, "--ui=")) {
             // Which of the built UIs to run: ywmaa, imgui, both separated by a comma, or none.
             engine_ui_set(arg["--ui=".len..]);
+        } else if (std.mem.startsWith(u8, arg, "--assets=")) {
+            // Another folder than the one beside the program, such as that of the source.
+            engine_assets_folder_set(arg["--assets=".len..]);
         } else if (std.mem.startsWith(u8, arg, "--project=")) {
             // What the editor in the game (F7, only with -Deditor=true) opens: a folder with a project.yproj, or that file.
             engine_project_set(arg["--project=".len..]);

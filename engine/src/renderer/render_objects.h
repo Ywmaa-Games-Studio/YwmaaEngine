@@ -4,7 +4,7 @@
 #include "math/math_types.h"
 #include "renderer/renderer_types.inl"
 
-// Most objects the GPU buffers hold. Matches the renderer's geometry limit, as every object has its own geometry.
+// Most objects the GPU buffers hold.
 #define RENDER_OBJECT_MAX_COUNT 4096u
 
 //START Persistent world objects

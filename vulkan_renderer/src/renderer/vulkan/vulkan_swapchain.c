@@ -299,7 +299,6 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
                 4,
                 false,
                 true,
-                false,
                 internal_data,
                 &swapchain->render_textures[i]);
             if (!swapchain->render_textures[i].internal_data) {
@@ -374,7 +373,6 @@ static void create(VULKAN_CONTEXT* context, u32 width, u32 height, RENDERER_CONF
             context->device.depth_channel_count,
             false,
             true,
-            false,
             image,
             &context->swapchain.depth_textures[i]);
         context->swapchain.depth_textures[i].flags |= TEXTURE_FLAG_DEPTH;

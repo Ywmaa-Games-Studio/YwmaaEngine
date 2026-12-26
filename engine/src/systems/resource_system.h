@@ -5,7 +5,7 @@
 typedef struct RESOURCE_SYSTEM_CONFIG {
     u32 max_loader_count;
     // The folder that engine:// shows (io/vfs.h), and res:// until resource_system_assets_folder_set.
-    char* asset_base_path;
+    const char* asset_base_path;
 } RESOURCE_SYSTEM_CONFIG;
 
 typedef struct RESOURCE_LOADER {

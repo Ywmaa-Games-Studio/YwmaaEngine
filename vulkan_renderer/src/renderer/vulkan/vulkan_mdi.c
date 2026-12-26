@@ -17,6 +17,7 @@
 #include "renderer/gpu_driven.h"
 #include "renderer/render_objects.h"
 #include "renderer/renderer_frontend.h"
+#include "renderer/render_commands.h"
 #include "renderer/shader_source.h"
 #include "systems/resource_system.h"
 #include "systems/shader_system.h"
@@ -228,22 +229,27 @@ static u32 vulkan_mdi_register_texture(VULKAN_CONTEXT* context, VULKAN_MDI_STATE
 }
 
 void vulkan_mdi_image_forget(VULKAN_CONTEXT* context, u32 image_serial) {
+    render_resources_lock();
     VULKAN_MDI_STATE* state = context->mdi_state;
     for (u32 i = 0; state && image_serial && i < state->entry_count; ++i) {
         if (state->entries[i].image_serial == image_serial) state->entries[i] = (VULKAN_MDI_BINDLESS_ENTRY){0};
     }
+    render_resources_unlock();
 }
 
 static VULKAN_MDI_STATE* vulkan_mdi_state_get(VULKAN_CONTEXT* context) {
+    render_resources_lock();
     if (!context->mdi_state) {
         context->mdi_state = yallocate_aligned(sizeof(VULKAN_MDI_STATE), 8, MEMORY_TAG_VULKAN);
         yzero_memory(context->mdi_state, sizeof(VULKAN_MDI_STATE));
     }
-    return (VULKAN_MDI_STATE*)context->mdi_state;
+    VULKAN_MDI_STATE* state = context->mdi_state;
+    render_resources_unlock();
+    return state;
 }
 
 // All textures of materials in one descriptor set, which shaders index by their numbers.
-static b8 vulkan_mdi_textures_init(VULKAN_CONTEXT* context, VULKAN_MDI_STATE* state) {
+static b8 mdi_textures_init_locked(VULKAN_CONTEXT* context, VULKAN_MDI_STATE* state) {
     if (state->textures_initialized || state->textures_failed) {
         return state->textures_initialized;
     }
@@ -315,6 +321,14 @@ static b8 vulkan_mdi_textures_init(VULKAN_CONTEXT* context, VULKAN_MDI_STATE* st
     state->textures_initialized = true;
     state->textures_failed = false;
     return true;
+}
+
+// The main thread looks up numbers while the Render Thread draws.
+static b8 vulkan_mdi_textures_init(VULKAN_CONTEXT* context, VULKAN_MDI_STATE* state) {
+    render_resources_lock();
+    const b8 result = mdi_textures_init_locked(context, state);
+    render_resources_unlock();
+    return result;
 }
 
 // Where the MDI variant of shader.wgsl finds its resources, see the set layouts in vulkan_mdi_init.
@@ -629,7 +643,10 @@ u32 vulkan_renderer_texture_number_get(RENDERER_PLUGIN* plugin, const struct TEX
         return 0;
     }
     VULKAN_MDI_STATE* state = vulkan_mdi_state_get(context);
-    return vulkan_mdi_textures_init(context, state) ? vulkan_mdi_register_texture(context, state, map) : 0;
+    render_resources_lock();
+    const u32 number = mdi_textures_init_locked(context, state) ? vulkan_mdi_register_texture(context, state, map) : 0;
+    render_resources_unlock();
+    return number;
 }
 
 b8 vulkan_renderer_mdi_objects_update(RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_OBJECT* objects, u32 object_count, u64 revision) {

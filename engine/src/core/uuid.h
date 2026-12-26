@@ -42,6 +42,12 @@ YAPI b8 asset_id_from_string(const char* text, ASSET_ID* out_id);
 /** @brief Writes an ID as a UUID in lower case. */
 YAPI void asset_id_to_string(ASSET_ID id, char out_text[UUID_TEXT_SIZE]);
 
+/**
+ * @brief The same ID each time for something that has none of its own: a file, or a part of one. As UUID it is of version 8.
+ * @param base What it is a part of, or ASSET_ID_NONE.
+ */
+YAPI ASSET_ID asset_id_from_text(ASSET_ID base, const char* text);
+
 /** @brief A number for hash tables. */
 YAPI u64 asset_id_hash(ASSET_ID id);
 

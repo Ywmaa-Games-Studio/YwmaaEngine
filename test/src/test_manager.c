@@ -5,6 +5,7 @@
 #include <core/logger.h>
 #include <core/ystring.h>
 #include <core/clock.h>
+#include <stdio.h>
 
 typedef struct test_entry {
     PFN_test func;
@@ -15,6 +16,23 @@ static test_entry* tests;
 
 void test_manager_init(void) {
     tests = darray_create(test_entry);
+}
+
+static u32 part_number = 1, part_count = 1;
+
+b8 test_manager_part_set(const char* argument) {
+    u32 number, count;
+    if (sscanf(argument, "--part=%u/%u", &number, &count) != 2 || !count) return false;
+    part_number = number;
+    part_count = count;
+    return true;
+}
+
+void test_manager_group(void (*register_tests)(void)) {
+    static u32 group;
+    const u32 first = darray_length(tests);
+    register_tests();
+    if (group++ % part_count != part_number - 1) darray_length_set(tests, first);
 }
 
 void test_manager_register_test(u8 (*PFN_test)(void), char* desc) {

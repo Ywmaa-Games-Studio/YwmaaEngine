@@ -1,18 +1,19 @@
 #include "texture_system.h"
 
 #include "core/logger.h"
-#include "core/ystring.h"
 #include "core/ymemory.h"
-#include "data_structures/hashtable.h"
-
-#include "renderer/renderer_frontend.h"
-
-#include "systems/resource_system.h"
-#include "systems/job_system.h"
+#include "core/ystring.h"
 #include "platform/platform.h"
+#include "renderer/render_commands.h"
+#include "renderer/renderer_frontend.h"
+#include "resources/loaders/loader_utils.h"
+#include "resources/skybox.h"
+#include "systems/asset_system.h"
+#include "systems/resource_system.h"
 
-// enable debug logging for this file
-//#define DEBUG_LOG 1
+// Textures are pointed to, so they never move. Memory for more of them comes when they are needed.
+#define TEXTURES_PER_BLOCK 256u
+
 typedef struct TEXTURE_SYSTEM_STATE {
     TEXTURE_SYSTEM_CONFIG config;
     TEXTURE default_texture;
@@ -21,44 +22,128 @@ typedef struct TEXTURE_SYSTEM_STATE {
     TEXTURE default_normal_texture;
     TEXTURE default_cube_texture;
 
-    // Array of registered textures.
-    TEXTURE* registered_textures;
+    TEXTURE** blocks;
+    u32 block_count;
+    u32* free_places;  // As many as the blocks have room for.
+    u32 free_count;
+    u32 kind;
 
-    // Hashtable for texture lookups.
-    HASHTABLE registered_texture_table;
-
-    // Per-slot monotonic async load token (0 = no active load) to drop stale uploads after release/reuse.
-    u64* slot_load_tokens;
-    u64 next_load_token;
-
-    // Loading, for texture_system_stats_get().
+    // Loading, for texture_system_stats_get(). Behind render_resources_lock().
     u32 loading_count;
     f64 loading_start_time;
     f32 loading_seconds;
 } TEXTURE_SYSTEM_STATE;
 
-typedef struct TEXTURE_REFERENCE {
-    u64 reference_count;
-    u32 handle;
-    b8 auto_release;
-} TEXTURE_REFERENCE;
-
-// Also used as result_data from job.
-typedef struct TEXTURE_LOAD_PARAMS {
-    u32 slot_id;
-    u64 load_token;
-    TEXTURE temp_texture;  // has the name: nothing here is allocated, as jobs can be dropped when the program ends
-    u32 current_generation;
-    RESOURCE image_resource;
-} TEXTURE_LOAD_PARAMS;
-
 static TEXTURE_SYSTEM_STATE* state_ptr = 0;
 static b8 create_default_textures(TEXTURE_SYSTEM_STATE* state);
-static void destroy_default_textures(TEXTURE_SYSTEM_STATE* state);
-static b8 load_texture(const char* texture_name, u32 slot_id, TEXTURE* t);
-static b8 load_cube_textures(const char* name, TEXTURE* t);
-static void destroy_texture(TEXTURE* t);
-static b8 process_texture_reference(const char* name, E_TEXTURE_TYPE type, i8 reference_diff, b8 auto_release, b8 skip_load, u32* out_texture_id);
+
+//START Places for textures
+static TEXTURE* place_take(void) {
+    if (!state_ptr->free_count) {
+        const u32 first = state_ptr->block_count * TEXTURES_PER_BLOCK;
+        if (first >= state_ptr->config.max_texture_count) {
+            PRINT_ERROR("There is no room for more than %u textures.", state_ptr->config.max_texture_count);
+            return 0;
+        }
+        TEXTURE* block = yallocate_aligned(sizeof(TEXTURE) * TEXTURES_PER_BLOCK, 8, MEMORY_TAG_TEXTURE);
+        state_ptr->blocks[state_ptr->block_count++] = block;
+        if (state_ptr->free_places) yfree(state_ptr->free_places);
+        state_ptr->free_places = yallocate_aligned(sizeof(u32) * state_ptr->block_count * TEXTURES_PER_BLOCK, 8, MEMORY_TAG_TEXTURE);
+        for (u32 i = TEXTURES_PER_BLOCK; i-- > 0;) {
+            block[i] = (TEXTURE){.id = INVALID_ID, .generation = INVALID_ID};
+            state_ptr->free_places[state_ptr->free_count++] = first + i;
+        }
+    }
+    const u32 place = state_ptr->free_places[--state_ptr->free_count];
+    TEXTURE* texture = &state_ptr->blocks[place / TEXTURES_PER_BLOCK][place % TEXTURES_PER_BLOCK];
+    *texture = (TEXTURE){.id = place, .generation = INVALID_ID, .type = TEXTURE_TYPE_2D};
+    return texture;
+}
+
+static void place_free(TEXTURE* texture) {
+    const u32 place = texture->id;
+    renderer_texture_free_unused(texture);
+    *texture = (TEXTURE){.id = INVALID_ID, .generation = INVALID_ID};
+    state_ptr->free_places[state_ptr->free_count++] = place;
+}
+//END Places for textures
+
+//START Textures as assets
+typedef struct TEXTURE_LOADED {
+    RESOURCE image;
+    b8 has_image;
+    b8 is_counted;
+} TEXTURE_LOADED;
+
+static void* texture_asset_create(const char* name) {
+    TEXTURE* texture = place_take();
+    if (texture) string_ncopy(texture->name, name, TEXTURE_NAME_MAX_LENGTH - 1);
+    return texture;
+}
+
+static b8 texture_asset_load(ASSET_LOAD* load) {
+    TEXTURE_LOADED* loaded = load->data;
+    render_resources_lock();
+    if (state_ptr->loading_count++ == 0) state_ptr->loading_start_time = platform_get_absolute_time();
+    render_resources_unlock();
+    loaded->is_counted = true;
+    resource_sources_add(load, load->name, 0);
+    IMAGE_RESOURCE_PARAMS params = {.flip_y = true, .generate_mips = true, .format = renderer_texture_format_get()};
+    loaded->has_image = resource_system_load(load->name, RESOURCE_TYPE_IMAGE, &params, &loaded->image);
+    return loaded->has_image;
+}
+
+static void image_done(void* user) {
+    resource_system_unload(user);
+    yfree(user);
+}
+
+static void* texture_asset_finish(ASSET_LOAD* load, void* old) {
+    TEXTURE_LOADED* loaded = load->data;
+    TEXTURE* texture = old;
+    if (!texture) return 0;
+    const IMAGE_RESOURCE_DATA* image = loaded->image.data;
+    TEXTURE next = {.type = TEXTURE_TYPE_2D, .width = image->width, .height = image->height, .channel_count = image->channel_count,
+                    .mip_levels = (u8)image->mip_levels, .format = image->format, .flags = image->has_transparency ? TEXTURE_FLAG_HAS_TRANSPARENCY : 0};
+    string_ncopy(next.name, texture->name, TEXTURE_NAME_MAX_LENGTH - 1);
+    // The pixels are needed until they are on the GPU.
+    RESOURCE* kept = yallocate_aligned(sizeof(RESOURCE), 8, MEMORY_TAG_TEXTURE);
+    *kept = loaded->image;
+    loaded->has_image = false;
+    renderer_texture_replace_later(texture, &next, image->pixels, image_done, kept);
+    return texture;
+}
+
+static void texture_asset_discard(void* data) {
+    TEXTURE_LOADED* loaded = data;
+    if (loaded->has_image) resource_system_unload(&loaded->image);
+    if (!loaded->is_counted || !state_ptr) return;
+    render_resources_lock();
+    if (state_ptr->loading_count && --state_ptr->loading_count == 0) state_ptr->loading_seconds += (f32)(platform_get_absolute_time() - state_ptr->loading_start_time);
+    render_resources_unlock();
+}
+
+static void texture_unused(const void* data) {
+    place_free(*(TEXTURE* const*)data);
+}
+
+static void texture_asset_destroy(void* value) {
+    render_retire_add(texture_unused, &value, sizeof(value));
+}
+
+static const char* const texture_extensions[] = {".tga", ".png", ".jpg", ".bmp", 0};
+static const ASSET_KIND texture_kind = {
+    .name = "texture",
+    .folder = "textures",
+    .extensions = texture_extensions,
+    .data_size = sizeof(TEXTURE_LOADED),
+    .uses_gpu = true,
+    .create = texture_asset_create,
+    .load = texture_asset_load,
+    .finish = texture_asset_finish,
+    .discard = texture_asset_discard,
+    .destroy = texture_asset_destroy};
+//END Textures as assets
 
 b8 texture_system_init(u64* memory_requirement, void* state, void* config) {
     TEXTURE_SYSTEM_CONFIG* typed_config = (TEXTURE_SYSTEM_CONFIG*)config;
@@ -66,166 +151,58 @@ b8 texture_system_init(u64* memory_requirement, void* state, void* config) {
         PRINT_ERROR("texture_system_initialize - typed_config->max_texture_count must be > 0.");
         return false;
     }
+    const u32 max_blocks = (typed_config->max_texture_count + TEXTURES_PER_BLOCK - 1) / TEXTURES_PER_BLOCK;
+    const u64 struct_size = get_aligned(sizeof(TEXTURE_SYSTEM_STATE), 8);
+    *memory_requirement = struct_size + sizeof(TEXTURE*) * max_blocks;
+    if (!state) return true;
 
-    // Single block layout: state struct, texture array, reference hashtable, per-slot load tokens.
-    u64 struct_req = get_aligned(sizeof(TEXTURE_SYSTEM_STATE), 8);
-    u64 array_req = get_aligned(sizeof(TEXTURE) * typed_config->max_texture_count, 8);
-    u64 table_req = get_aligned(sizeof(TEXTURE_REFERENCE) * typed_config->max_texture_count, 8);
-    u64 tokens_req = sizeof(u64) * typed_config->max_texture_count;
-    *memory_requirement = struct_req + array_req + table_req + tokens_req;
-    if (!state) {
-        return true;
-    }
-
-    u8* base = (u8*)state;
-    state_ptr = (TEXTURE_SYSTEM_STATE*)base;
+    state_ptr = state;
+    yzero_memory(state_ptr, *memory_requirement);
     state_ptr->config = *typed_config;
-    state_ptr->loading_count = 0;
-    state_ptr->loading_seconds = 0;
-    state_ptr->next_load_token = 1ULL;
-
-    u8* array_block = base + struct_req;
-    state_ptr->registered_textures = (TEXTURE*)array_block;
-
-    u8* hashtable_block = array_block + array_req;
-    state_ptr->slot_load_tokens = (u64*)(hashtable_block + table_req);
-    yzero_memory(state_ptr->slot_load_tokens, tokens_req);
-
-    // Create a hashtable for texture lookups.
-    hashtable_create(sizeof(TEXTURE_REFERENCE), typed_config->max_texture_count, hashtable_block, false, &state_ptr->registered_texture_table);
-
-    // Fill the hashtable with invalid references to use as a default.
-    TEXTURE_REFERENCE invalid_ref;
-    invalid_ref.auto_release = false;
-    invalid_ref.handle = INVALID_ID;  // Primary reason for needing default values.
-    invalid_ref.reference_count = 0;
-    hashtable_fill(&state_ptr->registered_texture_table, &invalid_ref);
-
-    // Invalidate all textures in the array.
-    u32 count = state_ptr->config.max_texture_count;
-    for (u32 i = 0; i < count; ++i) {
-        state_ptr->registered_textures[i].id = INVALID_ID;
-        state_ptr->registered_textures[i].generation = INVALID_ID;
-        state_ptr->registered_textures[i].internal_data = NULL;
-    }
-
-    // Create default textures for use in the system.
+    state_ptr->blocks = (TEXTURE**)((u8*)state + struct_size);
     create_default_textures(state_ptr);
-
+    state_ptr->kind = asset_system_kind_add(&texture_kind);
     return true;
 }
 
 void texture_system_shutdown(void* state) {
-    if (state_ptr) {
-        // Destroy all loaded textures.
-        for (u32 i = 0; i < state_ptr->config.max_texture_count; ++i) {
-            TEXTURE* t = &state_ptr->registered_textures[i];
-            if (t->generation != INVALID_ID) {
-                renderer_texture_destroy(t);
-            }
-        }
+    (void)state;
+    if (!state_ptr) return;
+    // The assets are gone by now, and with them what the blocks had.
+    TEXTURE* defaults[] = {&state_ptr->default_texture, &state_ptr->default_diffuse_texture, &state_ptr->default_black_texture, &state_ptr->default_normal_texture, &state_ptr->default_cube_texture};
+    for (u32 i = 0; i < sizeof(defaults) / sizeof(defaults[0]); ++i) renderer_texture_destroy(defaults[i]);
+    for (u32 i = 0; i < state_ptr->block_count; ++i) yfree(state_ptr->blocks[i]);
+    if (state_ptr->free_places) yfree(state_ptr->free_places);
+    state_ptr = 0;
+}
 
-        destroy_default_textures(state_ptr);
+TEXTURE_HANDLE texture_acquire(const char* name) {
+    return (TEXTURE_HANDLE){state_ptr ? asset_system_acquire(state_ptr->kind, name) : (ASSET_HANDLE){0}};
+}
 
-        state_ptr = 0;
-    }
+void texture_release(TEXTURE_HANDLE handle) {
+    asset_system_release(handle.asset);
+}
+
+TEXTURE* texture_get(TEXTURE_HANDLE handle, E_TEXTURE_USE use) {
+    TEXTURE* texture = state_ptr ? asset_system_value_get(handle.asset, state_ptr->kind) : 0;
+    return texture ? texture : texture_system_get_default_for_use(use);
 }
 
 TEXTURE* texture_system_acquire(const char* name, b8 auto_release) {
-    // Return default texture, but warn about it since this should be returned via get_default_texture();
-    // TODO: Check against other default texture names?
-    if (strings_equali(name, DEFAULT_TEXTURE_NAME)) {
-        PRINT_WARNING("texture_system_acquire called for default texture. Use texture_system_get_default_texture for texture 'default'.");
-        return &state_ptr->default_texture;
-    }
-
-    u32 id = INVALID_ID;
-    // NOTE: Increments reference count, or creates new entry.
-    if (!process_texture_reference(name, TEXTURE_TYPE_2D, 1, auto_release, false, &id)) {
-        PRINT_ERROR("texture_system_acquire failed to obtain a new texture id.");
-        return 0;
-    }
-    return &state_ptr->registered_textures[id];
-}
-
-TEXTURE* texture_system_acquire_cube(const char* name, b8 auto_release) {
-    // Return default texture, but warn about it since this should be returned via get_default_texture();
-    // TODO: Check against other default texture names?
-    if (strings_equali(name, DEFAULT_TEXTURE_NAME)) {
-        PRINT_WARNING("texture_system_acquire_cube called for default texture. Use texture_system_get_default_texture for texture 'default'.");
-        return &state_ptr->default_texture;
-    }
-
-    u32 id = INVALID_ID;
-    // NOTE: Increments reference count, or creates new entry.
-    if (!process_texture_reference(name, TEXTURE_TYPE_CUBE, 1, auto_release, false, &id)) {
-        PRINT_ERROR("texture_system_acquire_cube failed to obtain a new texture id.");
-        return 0;
-    }
-
-    return &state_ptr->registered_textures[id];
-}
-
-TEXTURE* texture_system_aquire_writeable(const char* name, u32 width, u32 height, u8 channel_count, b8 has_transparency) {
-    u32 id = INVALID_ID;
-    // NOTE: Wrapped textures are never auto-released because it means that thier
-    // resources are created and managed somewhere within the renderer internals.
-    if (!process_texture_reference(name, TEXTURE_TYPE_2D, 1, false, true, &id)) {
-        PRINT_ERROR("texture_system_aquire_writeable failed to obtain a new texture id.");
-        return 0;
-    }
-
-    TEXTURE* t = &state_ptr->registered_textures[id];
-    t->id = id;
-    t->type = TEXTURE_TYPE_2D;
-    string_ncopy(t->name, name, TEXTURE_NAME_MAX_LENGTH);
-    t->width = width;
-    t->height = height;
-    t->channel_count = channel_count;
-    t->generation = INVALID_ID;
-    t->flags |= has_transparency ? TEXTURE_FLAG_HAS_TRANSPARENCY : 0;
-    t->flags |= TEXTURE_FLAG_IS_WRITEABLE;
-    t->internal_data = 0;
-    renderer_texture_create_writeable(t);
-    return t;
+    if (strings_equali(name, DEFAULT_TEXTURE_NAME)) return texture_system_get_default_texture();
+    const TEXTURE_HANDLE handle = texture_acquire(name);
+    if (!auto_release) asset_system_reference_add(handle.asset);
+    return texture_get(handle, TEXTURE_USE_UNKNOWN);
 }
 
 void texture_system_release(const char* name) {
-    // Ignore release requests for the default texture.
-    // TODO: Check against other default texture names as well?
-    if (strings_equali(name, DEFAULT_TEXTURE_NAME)) {
-        return;
-    }
-    u32 id = INVALID_ID;
-    // NOTE: Decrement the reference count.
-    if (!process_texture_reference(name, TEXTURE_TYPE_2D, -1, false, false, &id)) {
-        PRINT_ERROR("texture_system_release failed to release texture '%s' properly.", name);
-    }
+    if (state_ptr && !strings_equali(name, DEFAULT_TEXTURE_NAME)) asset_system_release(asset_system_find(state_ptr->kind, name));
 }
 
-void texture_system_wrap_internal(const char* name, u32 width, u32 height, u8 channel_count, b8 has_transparency, b8 is_writeable, b8 register_texture, void* internal_data, TEXTURE* out_texture) {
-    u32 id = INVALID_ID;
-    TEXTURE* t = 0;
-    if (register_texture) {
-        // NOTE: Wrapped textures are never auto-released because it means that their
-        // resources are created and managed somewhere within the renderer internals.
-        if (!process_texture_reference(name, TEXTURE_TYPE_2D, 1, false, true, &id)) {
-            PRINT_ERROR("texture_system_wrap_internal failed to obtain a new texture id.");
-            return;
-        }
-        t = &state_ptr->registered_textures[id];
-    } else {
-        if (out_texture) {
-            t = out_texture;
-        } else {
-            t = yallocate_aligned(sizeof(TEXTURE), 8, MEMORY_TAG_TEXTURE);
-            #ifdef DEBUG_LOG
-            // PRINT_TRACE("texture_system_wrap_internal created texture '%s', but not registering, resulting in an allocation. It is up to the caller to free this memory.", name);
-            #endif
-        }
-    }
-
-    t->id = id;
+void texture_system_wrap_internal(const char* name, u32 width, u32 height, u8 channel_count, b8 has_transparency, b8 is_writeable, void* internal_data, TEXTURE* out_texture) {
+    TEXTURE* t = out_texture;
+    t->id = INVALID_ID;
     t->type = TEXTURE_TYPE_2D;
     string_ncopy(t->name, name, TEXTURE_NAME_MAX_LENGTH);
     t->width = width;
@@ -265,14 +242,6 @@ b8 texture_system_resize(TEXTURE* t, u32 width, u32 height, b8 regenerate_intern
             return false;
         }
         t->generation++;
-        return true;
-    }
-    return false;
-}
-
-b8 texture_system_write_data(TEXTURE* t, u32 offset, u32 size, void* data) {
-    if (t) {
-        renderer_texture_write_data(t, offset, size, data);
         return true;
     }
     return false;
@@ -325,19 +294,20 @@ TEXTURE* texture_system_get_default_for_use(E_TEXTURE_USE use) {
 
 void texture_system_stats_get(TEXTURE_SYSTEM_STATS* out_stats) {
     *out_stats = (TEXTURE_SYSTEM_STATS){0};
-    if (!state_ptr) {
-        return;
-    }
+    if (!state_ptr) return;
+    render_resources_lock();
     out_stats->loading_seconds = state_ptr->loading_seconds;
-    for (u32 i = 0; i < state_ptr->config.max_texture_count; ++i) {
-        const TEXTURE* t = &state_ptr->registered_textures[i];
-        if (t->id == INVALID_ID || !t->internal_data || t->flags & TEXTURE_FLAG_IS_WRITEABLE) {
-            continue;
-        }
+    for (u32 i = 0; i < state_ptr->block_count * TEXTURES_PER_BLOCK; ++i) {
+        const TEXTURE* t = &state_ptr->blocks[i / TEXTURES_PER_BLOCK][i % TEXTURES_PER_BLOCK];
+        if (t->id == INVALID_ID || !t->internal_data) continue;
         out_stats->count++;
         out_stats->compressed_count += t->format != TEXTURE_FORMAT_RGBA8;
-        out_stats->bytes += texture_format_chain_size(t->format, t->width, t->height, YMAX(t->mip_levels, 1)) * (t->type == TEXTURE_TYPE_CUBE ? 6 : 1);
+        out_stats->bytes += texture_format_chain_size(t->format, t->width, t->height, YMAX(t->mip_levels, 1));
     }
+    render_resources_unlock();
+    u32 sky_count;
+    out_stats->bytes += sky_system_picture_bytes(&sky_count);
+    out_stats->count += sky_count;
 }
 
 static b8 create_default_textures(TEXTURE_SYSTEM_STATE* state) {
@@ -475,342 +445,3 @@ static b8 create_default_textures(TEXTURE_SYSTEM_STATE* state) {
     return true;
 }
 
-static void destroy_default_textures(TEXTURE_SYSTEM_STATE* state) {
-    if (state) {
-        destroy_texture(&state->default_texture);
-        destroy_texture(&state->default_diffuse_texture);
-        destroy_texture(&state->default_black_texture);
-        destroy_texture(&state->default_normal_texture);
-        destroy_texture(&state->default_cube_texture);
-    }
-}
-
-static b8 load_cube_textures(const char* name, TEXTURE* t) {
-    RESOURCE sky;
-    if (!resource_system_load(name, RESOURCE_TYPE_SKY, 0, &sky)) return false;
-    const SKY_CONFIG* config = sky.data;
-    u8* pixels = 0;
-    u64 image_size = 0;
-    for (u8 i = 0; i < 6; ++i) {
-        IMAGE_RESOURCE_PARAMS params = {0};
-        params.flip_y = false;
-        params.generate_mips = false;
-
-        RESOURCE img_resource;
-        if (!resource_system_load(config->faces[i], RESOURCE_TYPE_IMAGE, &params, &img_resource)) {
-            PRINT_ERROR("load_cube_textures() - Failed to load image resource for texture '%s'", config->faces[i]);
-            if (pixels) yfree(pixels);
-            resource_system_unload(&sky);
-            return false;
-        }
-
-        IMAGE_RESOURCE_DATA* resource_data = img_resource.data;
-        if (!pixels) {
-            t->width = resource_data->width;
-            t->height = resource_data->height;
-            t->channel_count = resource_data->channel_count;
-            t->flags = 0;
-            t->generation = 0;
-            // Take a copy of the name.
-            string_ncopy(t->name, name, TEXTURE_NAME_MAX_LENGTH);
-
-            image_size = t->width * t->height * t->channel_count;
-            // NOTE: no need for transparency in cube maps, so not checking for it.
-
-            pixels = yallocate(sizeof(u8) * image_size * 6, MEMORY_TAG_ARRAY);
-        } else {
-            // Verify all textures are the same size.
-            if (t->width != resource_data->width || t->height != resource_data->height || t->channel_count != resource_data->channel_count) {
-                PRINT_ERROR("load_cube_textures - All textures must be the same resolution and bit depth.");
-                resource_system_unload(&img_resource);
-                resource_system_unload(&sky);
-                yfree(pixels);
-                return false;
-            }
-        }
-
-        // Copy to the relevant portion of the array.
-        ycopy_memory(pixels + image_size * i, resource_data->pixels, image_size);
-
-        // Clean up data.
-        resource_system_unload(&img_resource);
-    }
-
-    // Acquire internal texture resources and upload to GPU.
-    renderer_texture_create(pixels, t);
-
-    yfree(pixels);
-    resource_system_unload(&sky);
-    return true;
-}
-
-static void texture_load_ended(void) {
-    if (state_ptr && state_ptr->loading_count > 0 && --state_ptr->loading_count == 0) {
-        state_ptr->loading_seconds += (f32)(platform_get_absolute_time() - state_ptr->loading_start_time);
-    }
-}
-
-static void texture_load_job_success(void* params) {
-    TEXTURE_LOAD_PARAMS* texture_params = (TEXTURE_LOAD_PARAMS*)params;
-
-    const b8 is_current = state_ptr &&
-                          texture_params->load_token != 0ULL &&
-                          texture_params->slot_id < state_ptr->config.max_texture_count &&
-                          state_ptr->slot_load_tokens[texture_params->slot_id] == texture_params->load_token &&
-                          state_ptr->registered_textures[texture_params->slot_id].id == texture_params->slot_id;
-    if (!is_current) {
-        PRINT_TRACE("Discarding stale async texture load for '%s' (slot %u).",
-                    texture_params->temp_texture.name,
-                    texture_params->slot_id);
-        texture_load_ended();
-        if (texture_params->image_resource.data) {
-            resource_system_unload(&texture_params->image_resource);
-        }
-        return;
-    }
-
-    state_ptr->slot_load_tokens[texture_params->slot_id] = 0ULL;
-    TEXTURE* target = &state_ptr->registered_textures[texture_params->slot_id];
-
-    // This also handles the GPU upload. Can't be jobified until the renderer is multithreaded.
-    IMAGE_RESOURCE_DATA* resource_data = (IMAGE_RESOURCE_DATA*)texture_params->image_resource.data;
-    renderer_texture_create(resource_data->pixels, &texture_params->temp_texture);
-
-    // Take a copy of the old texture.
-    TEXTURE old = *target;
-
-    // Assign the temp texture to the slot, preserving the slot id.
-    *target = texture_params->temp_texture;
-    target->id = old.id;
-
-    // Destroy the old texture.
-    renderer_texture_destroy(&old);
-    yzero_memory(&old, sizeof(TEXTURE));
-
-    if (texture_params->current_generation == INVALID_ID) {
-        target->generation = 0;
-    } else {
-        target->generation = texture_params->current_generation + 1;
-    }
-
-    PRINT_TRACE("Successfully loaded texture '%s'.", texture_params->temp_texture.name);
-    texture_load_ended();
-
-    // Clean up data.
-    resource_system_unload(&texture_params->image_resource);
-}
-
-static void texture_load_job_fail(void* params) {
-    TEXTURE_LOAD_PARAMS* texture_params = (TEXTURE_LOAD_PARAMS*)params;
-
-    if (state_ptr &&
-        texture_params->load_token != 0ULL &&
-        texture_params->slot_id < state_ptr->config.max_texture_count &&
-        state_ptr->slot_load_tokens[texture_params->slot_id] == texture_params->load_token) {
-        state_ptr->slot_load_tokens[texture_params->slot_id] = 0ULL;
-    }
-
-    PRINT_ERROR("Failed to load texture '%s'.", texture_params->temp_texture.name);
-    texture_load_ended();
-
-    if (texture_params->image_resource.data) {
-        resource_system_unload(&texture_params->image_resource);
-    }
-}
-
-static b8 texture_load_job_start(void* params, void* result_data) {
-    TEXTURE_LOAD_PARAMS* load_params = (TEXTURE_LOAD_PARAMS*)params;
-
-    IMAGE_RESOURCE_PARAMS resource_params = {0};
-    resource_params.flip_y = true;
-    resource_params.generate_mips = true;
-    resource_params.format = renderer_texture_format_get();
-
-    b8 result = resource_system_load(load_params->temp_texture.name, RESOURCE_TYPE_IMAGE, &resource_params, &load_params->image_resource);
-
-    IMAGE_RESOURCE_DATA* resource_data = load_params->image_resource.data;
-    if (!result || !resource_data) {
-        ycopy_memory(result_data, load_params, sizeof(TEXTURE_LOAD_PARAMS));
-        return false;
-    }
-
-    // Use a temporary texture to load into (never touch slot memory or state_ptr from the worker thread).
-    load_params->temp_texture.width = resource_data->width;
-    load_params->temp_texture.height = resource_data->height;
-    load_params->temp_texture.channel_count = resource_data->channel_count;
-    load_params->temp_texture.mip_levels = (u8)resource_data->mip_levels;
-    load_params->temp_texture.format = resource_data->format;
-
-    load_params->temp_texture.generation = INVALID_ID;
-    load_params->temp_texture.flags |= resource_data->has_transparency ? TEXTURE_FLAG_HAS_TRANSPARENCY : 0;
-
-    // NOTE: The load params are also used as the result data here, only the image_resource field is populated now.
-    ycopy_memory(result_data, load_params, sizeof(TEXTURE_LOAD_PARAMS));
-
-    return result;
-}
-
-static b8 load_texture(const char* texture_name, u32 slot_id, TEXTURE* t) {
-    // Kick off a texture loading job. Only handles loading from disk
-    // to CPU. GPU upload is handled after completion of this job.
-    u64 token = state_ptr->next_load_token++;
-    if (token == 0ULL) {
-        token = state_ptr->next_load_token++;
-    }
-    state_ptr->slot_load_tokens[slot_id] = token;
-
-    TEXTURE_LOAD_PARAMS params;
-    params.slot_id = slot_id;
-    params.load_token = token;
-    params.image_resource = (RESOURCE){0};
-    params.current_generation = t->generation;
-    params.temp_texture = (TEXTURE){0};
-    string_ncopy(params.temp_texture.name, texture_name, TEXTURE_NAME_MAX_LENGTH - 1);
-    // Mark slot generation invalid on the main thread before submitting so workers never mutate slot state.
-    t->generation = INVALID_ID;
-
-    if (state_ptr->loading_count++ == 0) {
-        state_ptr->loading_start_time = platform_get_absolute_time();
-    }
-    JOB_INFO job = job_create(texture_load_job_start, texture_load_job_success, texture_load_job_fail, &params, sizeof(TEXTURE_LOAD_PARAMS), sizeof(TEXTURE_LOAD_PARAMS));
-    job_system_submit(job);
-    return true;
-}
-
-static void destroy_texture(TEXTURE* t) {
-    if (state_ptr && t && t->id < state_ptr->config.max_texture_count) {
-        state_ptr->slot_load_tokens[t->id] = 0ULL;
-    }
-
-    // Clean up backend resources.
-    renderer_texture_destroy(t);
-
-    yzero_memory(t->name, sizeof(char) * TEXTURE_NAME_MAX_LENGTH);
-    yzero_memory(t, sizeof(TEXTURE));
-    t->id = INVALID_ID;
-    t->generation = INVALID_ID;
-}
-
-static b8 process_texture_reference(const char* name, E_TEXTURE_TYPE type, i8 reference_diff, b8 auto_release, b8 skip_load, u32* out_texture_id) {
-    *out_texture_id = INVALID_ID;
-    if (state_ptr) {
-        TEXTURE_REFERENCE ref;
-        if (hashtable_get(&state_ptr->registered_texture_table, name, &ref)) {
-            // If the reference count starts off at zero, one of two things can be
-            // true. If incrementing references, this means the entry is new. If
-            // decrementing, then the texture doesn't exist _if_ not auto-releasing.
-            if (ref.reference_count == 0 && reference_diff > 0) {
-                if (reference_diff > 0) {
-                    // This can only be changed the first time a texture is loaded.
-                    ref.auto_release = auto_release;
-                } else {
-                    if (ref.auto_release) {
-                        PRINT_WARNING("Tried to release non-existent texture: '%s'", name);
-                        return false;
-                    } else {
-                        PRINT_WARNING("Tried to release a texture where autorelease=false, but references was already 0.");
-                        // Still count this as a success, but warn about it.
-                        return true;
-                    }
-                }
-            }
-
-            ref.reference_count += reference_diff;
-
-            // Take a copy of the name since it would be wiped out if destroyed,
-            // (as passed in name is generally a pointer to the actual texture's name).
-            char name_copy[TEXTURE_NAME_MAX_LENGTH];
-            string_ncopy(name_copy, name, TEXTURE_NAME_MAX_LENGTH);
-
-            // If decrementing, this means a release.
-            if (reference_diff < 0) {
-                // Check if the reference count has reached 0. If it has, and the reference
-                // is set to auto-release, destroy the texture.
-                if (ref.reference_count == 0 && ref.auto_release) {
-                    TEXTURE* t = &state_ptr->registered_textures[ref.handle];
-
-                    // Destroy/reset texture.
-                    destroy_texture(t);
-
-                    // Reset the reference.
-                    ref.handle = INVALID_ID;
-                    ref.auto_release = false;
-#ifdef DEBUG_LOG
-                    PRINT_TRACE("Released texture '%s'., Texture unloaded because reference count=0 and auto_release=true.", name_copy);
-#endif
-                } else {
-#ifdef DEBUG_LOG
-                    PRINT_TRACE("Released texture '%s', now has a reference count of '%i' (auto_release=%s).", name_copy, ref.reference_count, ref.auto_release ? "true" : "false");
-#endif
-                }
-
-            } else {
-                // Incrementing. Check if the handle is new or not.
-                if (ref.handle == INVALID_ID) {
-                    // This means no texture exists here. Find a free index first.
-                    u32 count = state_ptr->config.max_texture_count;
-
-                    for (u32 i = 0; i < count; ++i) {
-                        if (state_ptr->registered_textures[i].id == INVALID_ID) {
-                            // A free slot has been found. Use its index as the handle.
-                            ref.handle = i;
-                            *out_texture_id = i;
-                            break;
-                        }
-                    }
-
-                    // An empty slot was not found, bleat about it and boot out.
-                    if (*out_texture_id == INVALID_ID) {
-                        PRINT_ERROR("process_texture_reference - Texture system cannot hold anymore textures. Adjust configuration to allow more.");
-                        return false;
-                    } else {
-                        TEXTURE* t = &state_ptr->registered_textures[ref.handle];
-                        t->type = type;
-                        // Create new texture.
-                        if (skip_load) {
-#ifdef DEBUG_LOG
-                            PRINT_TRACE("Load skipped for texture '%s'. This is expected behaviour.");
-#endif
-                        } else {
-                            t->id = ref.handle;
-                            if (type == TEXTURE_TYPE_CUBE) {
-                                if (!load_cube_textures(name, t)) {
-                                    t->id = INVALID_ID;
-                                    *out_texture_id = INVALID_ID;
-                                    PRINT_ERROR("Failed to load cube texture '%s'.", name);
-                                    return false;
-                                }
-                            } else {
-                                if (!load_texture(name, ref.handle, t)) {
-                                    t->id = INVALID_ID;
-                                    *out_texture_id = INVALID_ID;
-                                    PRINT_ERROR("Failed to load texture '%s'.", name);
-                                    return false;
-                                }
-                            }
-                        }
-#ifdef DEBUG_LOG
-                        PRINT_TRACE("Texture '%s' does not yet exist. Created, and ref_count is now %i.", name, ref.reference_count);
-#endif
-                    }
-                } else {
-                    *out_texture_id = ref.handle;
-#ifdef DEBUG_LOG
-                    PRINT_TRACE("Texture '%s' already exists, ref_count increased to %i.", name, ref.reference_count);
-#endif
-                }
-            }
-
-            // Either way, update the entry.
-            hashtable_set(&state_ptr->registered_texture_table, name_copy, &ref);
-            return true;
-        }
-
-        // NOTE: This would only happen in the event something went wrong with the state.
-        PRINT_ERROR("process_texture_reference failed to acquire id for name '%s'. INVALID_ID returned.", name);
-        return false;
-    }
-
-    PRINT_ERROR("process_texture_reference called before texture system is initialized.");
-    return false;
-}

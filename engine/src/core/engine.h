@@ -111,6 +111,11 @@ YAPI b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64*
 YAPI void engine_stress_rebuild_set(u32 count);
 /** @brief Configures an automated N-swap Vulkan<->WebGPU stress test run that logs results and exits cleanly. */
 YAPI void engine_stress_swap_set(u32 count);
+/**
+ * @brief Loads everything again N times while the scene is drawn, as if all files had changed, then logs the longest frame and
+ * how much more memory is used than after the first time, and ends the program.
+ */
+YAPI void engine_stress_reload_set(u32 count);
 /** @brief Forces GPU (true) or CPU (false) frustum culling, turning automatic culling off (can be called before engine_create for CLI flags). */
 YAPI void engine_gpu_cull_set(b8 enabled);
 /** @brief Forces Vulkan to skip 1.2/1.3 modern extensions/features to verify the legacy fallback path. */
@@ -145,6 +150,12 @@ YAPI u32 engine_character_stress_get(void);
 /** @brief Asks the application to add N moving point lights to its main scene (used by --lights, 0 = none). */
 YAPI void engine_light_stress_set(u32 count);
 YAPI u32 engine_light_stress_get(void);
+/**
+ * @brief Where res:// and engine:// are, before the engine starts (used by --assets). "assets" without it, beside the program.
+ * `zig build run` gives the folder of the source, so that files changed there are loaded again while the program runs.
+ */
+YAPI void engine_assets_folder_set(const char* path);
+YAPI const char* engine_assets_folder_get(void);
 /** @brief The project that the editor opens, a folder or a .yproj file (used by --project). "" without it. */
 YAPI void engine_project_set(const char* path);
 YAPI const char* engine_project_get(void);

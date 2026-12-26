@@ -101,14 +101,11 @@ static void shader_name_set(MATERIAL_CONFIG* config, const char* name) {
 // "albedo_map = @ext(1)", or a text with the name or path of a texture.
 static void map_value_read(YTEXT* text, const YTEXT_VALUE* value, const char* key, const char* path, char* out_name) {
     YTEXT_ASSET asset;
-    char texture_path[VFS_PATH_MAX];
     if (value->type == YTEXT_TYPE_STRING && !vfs_path_is(value->string)) {
         snprintf(out_name, TEXTURE_NAME_MAX_LENGTH, "%s", value->string);
     } else if (value->type == YTEXT_TYPE_STRING) {
         resource_name_from_path("textures", value->string, out_name, TEXTURE_NAME_MAX_LENGTH);
-    } else if (ytext_value_asset(text, value, &asset) && asset_registry_resolve(resource_system_registry(), asset, texture_path)) {
-        resource_name_from_path("textures", texture_path, out_name, TEXTURE_NAME_MAX_LENGTH);
-    } else {
+    } else if (!ytext_value_asset(text, value, &asset) || !resource_name_from_asset("textures", asset, out_name, TEXTURE_NAME_MAX_LENGTH)) {
         PRINT_WARNING("'%s': the texture of '%s' is unknown.", path, key);
     }
 }
@@ -305,7 +302,6 @@ static b8 material_loader_load(RESOURCE_LOADER* self, const char* name, void* pa
     // TODO: Should be using an allocator here.
     MATERIAL_CONFIG* config = yallocate_aligned(sizeof(MATERIAL_CONFIG), 8, MEMORY_TAG_MATERIAL_INSTANCE);
     *config = material_config_default();
-    config->auto_release = true;
     snprintf(config->name, sizeof(config->name), "%s", name);
     shader_name_set(config, DEFAULT_SHADER_NAME);
 

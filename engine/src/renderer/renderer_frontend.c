@@ -4,6 +4,7 @@
 #include "renderer/camera_texture.h"
 #include "renderer/skinning.h"
 #include "renderer/debug_lines.h"
+#include "renderer/render_commands.h"
 #include "renderer/render_extract.h"
 #include "renderer/render_graph.h"
 #include "renderer/renderer_picture.h"
@@ -254,6 +255,8 @@ static void renderer_flush_if_main(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (state_ptr && state_ptr->extract_pipeline.initialized) {
         render_extract_pipeline_flush(&state_ptr->extract_pipeline);
+        // So that whoever waited finds everything made. Not in the middle of a picture.
+        if (!render_extract_active_get()) render_commands_run();
     }
 }
 
@@ -467,6 +470,7 @@ void renderer_system_shutdown(void* state) {
         RENDERER_SYSTEM_STATE* typed_state = (RENDERER_SYSTEM_STATE*)state;
         // Stop Render Thread BEFORE touching device wait_idle or freeing any GPU resources.
         render_extract_pipeline_shutdown(&typed_state->extract_pipeline);
+        render_commands_shutdown();
         if (typed_state->device_initialized) {
             if (typed_state->plugin.wait_idle) {
                 typed_state->plugin.wait_idle(&typed_state->plugin);
@@ -1900,6 +1904,7 @@ static b8 draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_dat
             PRINT_ERROR("renderer_end_frame failed. Application shutting down...");
             return false;
         }
+        render_commands_picture_drawn();
         if (!has_main_window) return true;
         renderer_picture_on_submitted(&state_ptr->plugin);
         if (state_ptr->plugin.gpu_timings_get) {
@@ -1931,6 +1936,7 @@ static b8 draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_dat
 
 static b8 draw_frame_from_extract(RENDER_EXTRACT_FRAME* extract, void* ctx) {
     (void)ctx;
+    render_commands_run();
     return draw_frame(&extract->packet, &extract->frame_data);
 }
 
@@ -1979,6 +1985,8 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
     extract->camera_projection = state_ptr->camera_projection;
     extract->sync_after = renderer_picture_is_pending();
 
+    // What is new is there for a picture that is drawn right now, and has its numbers in the snapshots.
+    if (must_sync_main) renderer_flush_if_main();
     // May wait for the Render Thread: then it has nothing to do until this frame is submitted.
     material_system_update();
 
@@ -2244,6 +2252,75 @@ void renderer_texture_destroy(struct TEXTURE* texture) {
     state_ptr->plugin.texture_destroy(&state_ptr->plugin, texture);
 }
 
+//START Without waiting for the Render Thread
+typedef struct TEXTURE_REPLACEMENT {
+    TEXTURE* target;
+    TEXTURE texture;
+    const u8* pixels;
+    void (*done)(void* user);
+    void* user;
+} TEXTURE_REPLACEMENT;
+
+static void texture_retire(TEXTURE* texture) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (texture->internal_data) state_ptr->plugin.texture_retire(&state_ptr->plugin, texture);
+}
+
+static void texture_replace(const void* data) {
+    TEXTURE_REPLACEMENT* replacement = *(TEXTURE_REPLACEMENT* const*)data;
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    TEXTURE* texture = &replacement->texture;
+    state_ptr->plugin.texture_create(&state_ptr->plugin, replacement->pixels, texture);
+    render_resources_lock();
+    TEXTURE old = *replacement->target;
+    texture->id = old.id;
+    texture->generation = old.generation == INVALID_ID ? 0 : old.generation + 1;
+    *replacement->target = *texture;
+    render_resources_unlock();
+    RF_FETCH_ADD(&resources_revision, 1u);
+    // A picture that is being made can still have its number.
+    texture_retire(&old);
+    if (replacement->done) replacement->done(replacement->user);
+    yfree(replacement);
+    engine_request_redraw();
+}
+
+void renderer_texture_replace_later(TEXTURE* target, const TEXTURE* texture, const u8* pixels, void (*done)(void* user), void* user) {
+    TEXTURE_REPLACEMENT* replacement = yallocate_aligned(sizeof(TEXTURE_REPLACEMENT), 8, MEMORY_TAG_TEXTURE);
+    *replacement = (TEXTURE_REPLACEMENT){.target = target, .texture = *texture, .pixels = pixels, .done = done, .user = user};
+    replacement->texture.internal_data = 0;
+    replacement->texture.generation = INVALID_ID;
+    render_command_add(texture_replace, &replacement, sizeof(replacement));
+}
+
+static void texture_free(const void* data) {
+    TEXTURE* texture = *(TEXTURE* const*)data;
+    texture_retire(texture);
+    yfree(texture);
+}
+
+void renderer_texture_free_unused(TEXTURE* texture) {
+    if (!texture->internal_data) return;
+    TEXTURE* copy = yallocate_aligned(sizeof(TEXTURE), 8, MEMORY_TAG_TEXTURE);
+    *copy = *texture;
+    texture->internal_data = 0;
+    render_command_add(texture_free, &copy, sizeof(copy));
+}
+
+void renderer_retired_run_all(void) {
+    renderer_device_wait_idle();
+    render_retired_run_all();
+}
+
+b8 renderer_idle_update(void) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !state_ptr->device_initialized || !render_commands_are_waiting()) return false;
+    if (render_extract_pipeline_submitted_seq(&state_ptr->extract_pipeline) != render_extract_pipeline_completed_seq(&state_ptr->extract_pipeline)) return false;
+    renderer_flush_if_main();
+    return true;
+}
+//END Without waiting for the Render Thread
+
 void renderer_texture_create_writeable(TEXTURE* t) {
     renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
@@ -2329,13 +2406,28 @@ static b8 geometry_allocate(RENDERER_SYSTEM_STATE* state_ptr, RENDER_BUFFER* buf
             return false;
         }
         PRINT_DEBUG("%s buffer grows from %llu to %llu KiB.", buffer->type == RENDERBUFFER_TYPE_VERTEX ? "Vertex" : "Index", buffer->total_size / 1024, new_size / 1024);
+        renderer_flush_if_main();
         if (!renderer_renderbuffer_resize(buffer, new_size)) return false;
     }
     return renderer_renderbuffer_allocate(buffer, size, out_offset);
 }
 
-b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices) {
-    renderer_flush_if_main();
+typedef struct BUFFER_WRITE {
+    RENDER_BUFFER* buffer;
+    u64 offset, size;
+    const void* data;
+} BUFFER_WRITE;
+
+static void buffer_write(const void* data) {
+    const BUFFER_WRITE* write = data;
+    if (!renderer_renderbuffer_load_range(write->buffer, write->offset, write->size, write->data)) PRINT_ERROR("Failed to upload %llu bytes of a geometry.", write->size);
+}
+
+void renderer_renderbuffer_load_range_later(RENDER_BUFFER* buffer, u64 offset, u64 size, const void* data) {
+    render_command_add(buffer_write, &(BUFFER_WRITE){buffer, offset, size, data}, sizeof(BUFFER_WRITE));
+}
+
+static b8 geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices, b8 is_later) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr || !state_ptr->device_initialized) {
         PRINT_ERROR("renderer_geometry_create called before renderer device initialization.");
@@ -2382,7 +2474,9 @@ b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_coun
         return false;
     }
 
-    if (!renderer_renderbuffer_load_range(&state_ptr->object_vertex_buffer, internal_data->vertex_buffer_offset, total_size, vertices)) {
+    if (is_later) {
+        renderer_renderbuffer_load_range_later(&state_ptr->object_vertex_buffer, internal_data->vertex_buffer_offset, total_size, vertices);
+    } else if (!renderer_renderbuffer_load_range(&state_ptr->object_vertex_buffer, internal_data->vertex_buffer_offset, total_size, vertices)) {
         PRINT_ERROR("renderer_geometry_create failed to upload to the vertex buffer!");
         return false;
     }
@@ -2397,7 +2491,9 @@ b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_coun
             return false;
         }
 
-        if (!renderer_renderbuffer_load_range(&state_ptr->object_index_buffer, internal_data->index_buffer_offset, total_size, indices)) {
+        if (is_later) {
+            renderer_renderbuffer_load_range_later(&state_ptr->object_index_buffer, internal_data->index_buffer_offset, total_size, indices);
+        } else if (!renderer_renderbuffer_load_range(&state_ptr->object_index_buffer, internal_data->index_buffer_offset, total_size, indices)) {
             PRINT_ERROR("renderer_geometry_create failed to upload to the index buffer!");
             return false;
         }
@@ -2427,15 +2523,27 @@ b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_coun
     return true;
 }
 
-void renderer_geometry_destroy(GEOMETRY* geometry) {
+b8 renderer_geometry_create(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices) {
     renderer_flush_if_main();
+    return geometry_create(geometry, vertex_size, vertex_count, vertices, index_size, index_count, indices, false);
+}
+
+b8 renderer_geometry_create_later(GEOMETRY* geometry, u32 vertex_size, u32 vertex_count, const void* vertices, u32 index_size, u32 index_count, const void* indices) {
+    return geometry_create(geometry, vertex_size, vertex_count, vertices, index_size, index_count, indices, true);
+}
+
+void renderer_geometry_destroy(GEOMETRY* geometry) {
+    renderer_device_wait_idle();
+    renderer_geometry_free_unused(geometry);
+}
+
+void renderer_geometry_free_unused(GEOMETRY* geometry) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr || !state_ptr->device_initialized) {
         return;
     }
     if (geometry && geometry->internal_id != INVALID_ID) {
         RF_FETCH_ADD(&resources_revision, 1u);
-        renderer_device_wait_idle();
         RENDERER_GEOMETRY_DATA* internal_data = &state_ptr->geometries[geometry->internal_id];
 
         u64 vertex_bytes = (u64)internal_data->vertex_element_size * internal_data->vertex_count;
@@ -2803,14 +2911,18 @@ b8 renderer_shader_apply_instance(SHADER* s, b8 needs_update) {
     return state_ptr->plugin.shader_apply_instance(&state_ptr->plugin, s, needs_update);
 }
 
+// The Render Thread doesn't have to stop: it uses other instances, and makes some only for shaders of its own.
 b8 renderer_shader_instance_resources_acquire(SHADER* s, TEXTURE_MAP** maps, u32* out_instance_id) {
-    renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     return state_ptr->plugin.shader_instance_resources_acquire(&state_ptr->plugin, s, maps, out_instance_id);
 }
 
 b8 renderer_shader_instance_resources_release(SHADER* s, u32 instance_id) {
-    renderer_flush_if_main();
+    renderer_device_wait_idle();
+    return renderer_shader_instance_resources_free_unused(s, instance_id);
+}
+
+b8 renderer_shader_instance_resources_free_unused(SHADER* s, u32 instance_id) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     return state_ptr->plugin.shader_instance_resources_release(&state_ptr->plugin, s, instance_id);
 }
@@ -2843,13 +2955,7 @@ void renderer_sampler_destroy(RHI_SAMPLER sampler) {
     state_ptr->plugin.sampler_destroy(&state_ptr->plugin, sampler);
 }
 
-b8 renderer_texture_map_resources_acquire(struct TEXTURE_MAP* map) {
-    renderer_flush_if_main();
-    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    if (!state_ptr || !map) {
-        return false;
-    }
-    if (!state_ptr->is_drawing_camera) RF_FETCH_ADD(&resources_revision, 1u);
+static b8 sampler_find(RENDERER_SYSTEM_STATE* state_ptr, struct TEXTURE_MAP* map) {
 
     RHI_SAMPLER_DESC desc = {0};
     desc.min_filter = map->filter_minify;
@@ -2898,6 +3004,19 @@ b8 renderer_texture_map_resources_acquire(struct TEXTURE_MAP* map) {
     entry->handle = handle;
     map->internal_data = (void*)(uintptr_t)handle.id;
     return true;
+}
+
+b8 renderer_texture_map_resources_acquire(struct TEXTURE_MAP* map) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (!state_ptr || !map) {
+        return false;
+    }
+    // Only the thread that draws can say whether that is for a camera texture.
+    if (!render_extract_active_get() || !state_ptr->is_drawing_camera) RF_FETCH_ADD(&resources_revision, 1u);
+    render_resources_lock();
+    const b8 result = sampler_find(state_ptr, map);
+    render_resources_unlock();
+    return result;
 }
 
 void renderer_texture_map_resources_release(struct TEXTURE_MAP* map) {

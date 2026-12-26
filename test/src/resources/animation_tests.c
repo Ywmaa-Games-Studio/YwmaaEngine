@@ -34,7 +34,7 @@
 #ifndef YANIM_STANDALONE
 // The build folder, which exists wherever the tests are run from the project's root.
 #define TEST_DIR ".zig-cache/animation_test"
-#define TEST_GLTF_PATH TEST_DIR "/./animation_test.gltf"
+#define TEST_GLTF_PATH TEST_DIR "/models/animation_test.gltf"
 
 #define ROOT 0
 #define TIP 1
@@ -301,7 +301,6 @@ static u8 test_animation_import_and_poses(void) {
     expect_to_be_true(resource_system_init(&memory_requirement, state, &config));
 
     RESOURCE_LOADER loader = mesh_resource_loader_create();
-    loader.type_path = ".";
     // The first load cooks the glTF file, the second one finds it cooked.
     b8 imported = check_load(&loader);
     b8 reloaded = imported && check_load(&loader);

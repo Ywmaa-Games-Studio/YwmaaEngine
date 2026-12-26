@@ -78,8 +78,9 @@ YAPI b8 render_scene_has_gpu(const struct RENDER_SCENE* scene);
 //END Lifecycle
 
 //START World instances
-// A resource name for a box with sides of length 1, which needs no file.
+// A resource name for a box with sides of length 1, which needs no file: MODEL_BOX_NAME.
 #define RENDER_SCENE_BOX_RESOURCE_NAME "builtin.box"
+/** @param resource_name What to load the model by, see model_acquire() in systems/model_system.h. */
 YAPI RENDER_INSTANCE_HANDLE render_scene_instance_add(
     struct RENDER_SCENE* scene,
     const char* name,
@@ -92,13 +93,16 @@ YAPI b8 render_scene_instance_transform_set(struct RENDER_SCENE* scene, RENDER_I
 YAPI b8 render_scene_instance_matrix_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const Matrice4* matrix);
 YAPI b8 render_scene_instance_transform_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Transform* out_transform);
 YAPI b8 render_scene_instance_visible_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, b8 visible);
+/** @brief Another material for the first part of the model. @param material_name See material_acquire() in systems/material_system.h. */
 YAPI b8 render_scene_instance_material_override_set(struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, const char* material_name);
 YAPI RENDER_INSTANCE_HANDLE render_scene_instance_find(const struct RENDER_SCENE* scene, const char* name);
 YAPI RENDER_INSTANCE_HANDLE render_scene_instance_first(const struct RENDER_SCENE* scene);
+/** @brief Whether a grey box stands where a model is still loading, as soon as its size is known. On at first. For all scenes. */
+YAPI void render_scene_loading_boxes_set(b8 are_shown);
 //END World instances
 
 //START Asking about instances
-/** @brief The box around an instance's mesh, before its transform. False while the mesh is loading. */
+/** @brief The box around an instance's mesh, before its transform. False until that is known, a bit before the mesh is loaded. */
 YAPI b8 render_scene_instance_box_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Extents3D* out_box, Matrice4* out_transform);
 /** @brief The instance of an ID from render_view_pick.h. */
 YAPI RENDER_INSTANCE_HANDLE render_scene_instance_from_pick(const struct RENDER_SCENE* scene, u32 pick_id);

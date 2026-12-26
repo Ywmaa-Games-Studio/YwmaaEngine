@@ -453,7 +453,7 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
         const RENDER_OBJECT* object = &list->objects[i];
         if (!same_materials || object->revision > data->synced_list_revision) {
             GEOMETRY* g = object->draw.geometry;
-            MATERIAL* m = material_system_drawn_get(g->material);
+            MATERIAL* m = material_system_drawn_get(object->draw.material);
             const u32 camera_group = object->transparent ? 0 : world_camera_group_ensure(data, m);
             const u32 shadow_group = world_shadow_group_ensure(data, m);
             if (camera_group == INVALID_ID || shadow_group == INVALID_ID) {
@@ -948,7 +948,7 @@ static u32 world_shadow_groups_find(const RENDER_OBJECT_LIST* list, u32 out_grou
     u32 count = 0, known = 0;
     out_groups[count++] = INVALID_ID;
     for (u32 i = 0; i < list->count; ++i) {
-        const u32 shader = world_holes_shader_get(material_system_drawn_get(list->objects[i].draw.geometry->material));
+        const u32 shader = world_holes_shader_get(material_system_drawn_get(list->objects[i].draw.material));
         if (shader == INVALID_ID || (known & (1u << shader))) continue;
         known |= 1u << shader;
         out_groups[count++] = shader;
@@ -966,7 +966,7 @@ static b8 world_shadows_draw(
     b8 is_ready = false;
     for (u32 i = 0; i < list->count; ++i) {
         RENDER_OBJECT* object = &list->objects[i];
-        MATERIAL* m = material_system_drawn_get(object->draw.geometry->material);
+        MATERIAL* m = material_system_drawn_get(object->draw.material);
         if (world_holes_shader_get(m) != group) continue;
         if (!gpu_driven_aabb_in_planes(planes, object->center, object->half_extents)) continue;
         if (!is_ready) {
@@ -1008,7 +1008,7 @@ typedef struct WORLD_BINDINGS {
 static b8 world_object_draw(
     RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER_VIEW_PACKET* packet, WORLD_BINDINGS* bindings, u32 index, b8 use_commands, u64 frame_number) {
     RENDER_OBJECT* object = &packet->objects->objects[index];
-    MATERIAL* m = material_system_drawn_get(object->draw.geometry->material);
+    MATERIAL* m = material_system_drawn_get(object->draw.material);
     SHADER* shader = shader_system_get_by_id(m->shader_id);
     if (bindings->shader_id != m->shader_id) {
         // Also bound again if it was in use before multi-draw, which the shader system would skip.
@@ -1430,13 +1430,13 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
             u32 shaders = 0;
             for (u32 n = 0; n < opaque_count; ++n) {
                 const u32 index = packet->opaque_indices ? packet->opaque_indices[n] : n;
-                shaders |= 1u << material_system_drawn_get(list->objects[index].draw.geometry->material)->material_shader;
+                shaders |= 1u << material_system_drawn_get(list->objects[index].draw.material)->material_shader;
             }
             for (u32 s = 0; s < MATERIAL_SHADERS_MAX && are_drawn; ++s) {
                 if (!(shaders & (1u << s))) continue;
                 for (u32 n = 0; n < opaque_count && are_drawn; ++n) {
                     const u32 index = packet->opaque_indices ? packet->opaque_indices[n] : n;
-                    if (list->objects[index].transparent || material_system_drawn_get(list->objects[index].draw.geometry->material)->material_shader != s) continue;
+                    if (list->objects[index].transparent || material_system_drawn_get(list->objects[index].draw.material)->material_shader != s) continue;
                     // world_mdi: the commands are for a single call, so they can't be used here if that call failed.
                     are_drawn = world_object_draw(data, packet, &bindings, index, gpu_cull && !world_mdi, frame_number);
                 }

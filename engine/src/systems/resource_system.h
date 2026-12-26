@@ -22,6 +22,8 @@ YAPI void resource_system_shutdown(void* state);
 
 /** @brief Which assets there are, and where (assets/asset_registry.h). 0 while the system isn't running. */
 YAPI struct ASSET_REGISTRY* resource_system_registry(void);
+/** @brief Makes the cooked files of models (assets/asset_cooker.h). 0 while the system isn't running. */
+YAPI struct ASSET_COOKER* resource_system_cooker(void);
 
 /**
  * @brief Makes res:// show another folder, and looks which assets are in it. engine:// stays. For the editor, when it opens a

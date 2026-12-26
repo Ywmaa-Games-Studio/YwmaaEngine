@@ -1,7 +1,6 @@
 #include "asset_registry.h"
 
 #include "assets/asset_import.h"
-#include "assets/asset_model.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "core/ymutex.h"
@@ -33,6 +32,7 @@ typedef struct CONTENT {
 
 struct ASSET_REGISTRY {
     YMUTEX mutex;
+    E_ASSET_TARGET target;
     CONTENT content;
 };
 
@@ -152,7 +152,8 @@ typedef struct SCAN {
     // Kept only while scanning.
     LINEAR_ALLOCATOR arena;
     const char** files;    // darray, all files of a mount, sorted
-    const char** outputs;  // darray, what the importers make of models, sorted. Textures are without their extension
+    const char** cooked;   // darray, the names of all files in cooked://, sorted
+    E_ASSET_TARGET target;
     struct DEPENDENCY_PATH* dependency_paths;  // darray
 } SCAN;
 
@@ -225,28 +226,43 @@ static const char* without_extension(LINEAR_ALLOCATOR* arena, const char* path) 
     return text;
 }
 
-// Whether the mesh loader made this file. It belongs to a part of a model then, and gets no ID of its own.
-static b8 is_output(SCAN* scan, const char* path, E_ASSET_TYPE type) {
-    if (type == ASSET_TYPE_TEXTURE) path = without_extension(&scan->arena, path);
-    return texts_have(scan->outputs, path);
+static b8 cooked_is_there(const SCAN* scan, const char* path) {
+    // Without a scan, for one model.
+    if (!scan) return filesystem_exists(path);
+    return texts_have(scan->cooked, path + sizeof(ASSET_COOKED_MOUNT "://") - 1);
 }
 
-// "" if it isn't there yet.
-static const char* output_find(SCAN* scan, const char* output, E_ASSET_TYPE type) {
-    if (type != ASSET_TYPE_TEXTURE) return texts_have(scan->files, output) ? text_keep(&scan->content, output) : "";
-    static const char* const extensions[] = {".png", ".jpg", ".webp"};
-    for (u32 i = 0; i < 3; ++i) {
-        const char* path = join(&scan->arena, output, extensions[i], "");
-        if (texts_have(scan->files, path)) return text_keep(&scan->content, path);
+// The cooked file of an asset. False if there is none.
+static b8 cooked_find(const SCAN* scan, const ASSET_INFO* info, E_ASSET_TARGET target, char* out_path) {
+    if (info->type != ASSET_TYPE_MODEL && !info->key[0]) return false;
+    asset_cooked_path(info->id, info->type, target, out_path);
+    if (info->type == ASSET_TYPE_TEXTURE) {
+        static const char* const extensions[] = {".png", ".jpg", ".webp"};
+        const u64 length = strlen(out_path);
+        for (u32 i = 0; i < 3; ++i) {
+            strcpy(out_path + length, extensions[i]);
+            if (cooked_is_there(scan, out_path)) return true;
+        }
+        return false;
     }
-    return "";
+    if (cooked_is_there(scan, out_path)) return true;
+    if (info->type == ASSET_TYPE_MODEL || info->type == ASSET_TYPE_MATERIAL) return false;
+    // In the file of the whole model.
+    asset_cooked_path(info->file_id, ASSET_TYPE_MODEL, target, out_path);
+    return cooked_is_there(scan, out_path);
+}
+
+static void cooked_entry(const char* name, b8 is_folder, void* user) {
+    SCAN* scan = user;
+    if (is_folder) return;
+    const char* kept = join(&scan->arena, name, "", "");
+    darray_push(scan->cooked, kept);
 }
 
 // Files with a .import file.
 static void source_scan(SCAN* scan, const char* path, const ASSET_FILE_TYPE* type) {
     const char* import_path = join(&scan->arena, path, ASSET_IMPORT_EXTENSION, "");
     b8 has_import = texts_have(scan->files, import_path);
-    if (!has_import && is_output(scan, path, type->type)) return;
     // The parts of a model may have changed, so it is read again.
     if (scan->write_ids && (!has_import || type->type == ASSET_TYPE_MODEL)) {
         b8 changed = false;
@@ -272,10 +288,8 @@ static void source_scan(SCAN* scan, const char* path, const ASSET_FILE_TYPE* typ
         ytext_destroy(text);
         return;
     }
-    char output[VFS_PATH_MAX];
-    if (type->type == ASSET_TYPE_MODEL && asset_model_output_path(path, "scene:", output)) {
-        file.cooked_path = output_find(scan, output, ASSET_TYPE_MODEL);
-    }
+    char cooked[VFS_PATH_MAX];
+    if (cooked_find(scan, &file, scan->target, cooked)) file.cooked_path = text_keep(&scan->content, cooked);
     darray_push(scan->content.entries, file);
 
     const YTEXT_SECTION* parts = ytext_section(text, "sub_assets");
@@ -288,11 +302,7 @@ static void source_scan(SCAN* scan, const char* path, const ASSET_FILE_TYPE* typ
             continue;
         }
         part.key = text_keep(&scan->content, key);
-        if (asset_model_output_path(path, key, output)) {
-            part.cooked_path = output_find(scan, output, part.type);
-            const char* kept = join(&scan->arena, output, "", "");
-            darray_push(scan->outputs, kept);
-        }
+        if (cooked_find(scan, &part, scan->target, cooked)) part.cooked_path = strcmp(cooked, file.cooked_path) == 0 ? file.cooked_path : text_keep(&scan->content, cooked);
         darray_push(scan->content.entries, part);
     }
     ytext_destroy(text);
@@ -317,13 +327,9 @@ static void dependencies_scan(SCAN* scan, YTEXT* text, ASSET_INFO* info) {
 static void text_scan(SCAN* scan, const char* path, const ASSET_FILE_TYPE* type) {
     u64 size = 0;
     char* bytes = filesystem_read_file(path, &size);
-    const b8 is_made = is_output(scan, path, type->type);
     if (!bytes || !ytext_is(bytes, size)) {
-        // Those of the mesh loader are written again when the model is imported again.
-        if (!is_made) {
-            PRINT_WARNING("'%s' has the old format, so it has no ID.", path);
-            ++scan->result.missing_count;
-        }
+        PRINT_WARNING("'%s' has the old format, so it has no ID.", path);
+        ++scan->result.missing_count;
         if (bytes) yfree(bytes);
         return;
     }
@@ -331,7 +337,6 @@ static void text_scan(SCAN* scan, const char* path, const ASSET_FILE_TYPE* type)
     yfree(bytes);
     if (text && !ytext_get(ytext_root(text), "id")) {
         ytext_destroy(text);
-        if (is_made) return;
         b8 changed = false;
         if (!scan->write_ids) {
             PRINT_DEBUG("'%s' has no ID yet.", path);
@@ -360,20 +365,15 @@ static b8 mount_scan(SCAN* scan, const char* root) {
     const u32 count = (u32)darray_length(scan->files);
     if (count) qsort(scan->files, count, sizeof(const char*), compare_texts);
 
-    // Models first, to know which of the other files were made of them.
-    for (u32 pass = 0; pass < 2; ++pass) {
-        for (u32 i = 0; i < count; ++i) {
-            const char* path = scan->files[i];
-            const ASSET_FILE_TYPE* type = asset_file_type(path);
-            if (!type || (type->type == ASSET_TYPE_MODEL) != (pass == 0)) continue;
-            if (type->importer) {
-                source_scan(scan, path, type);
-            } else {
-                text_scan(scan, path, type);
-            }
+    for (u32 i = 0; i < count; ++i) {
+        const char* path = scan->files[i];
+        const ASSET_FILE_TYPE* type = asset_file_type(path);
+        if (!type) continue;
+        if (type->importer) {
+            source_scan(scan, path, type);
+        } else {
+            text_scan(scan, path, type);
         }
-        const u32 output_count = (u32)darray_length(scan->outputs);
-        if (output_count) qsort(scan->outputs, output_count, sizeof(const char*), compare_texts);
     }
 
     for (u32 i = 0; i < count; ++i) {
@@ -433,13 +433,16 @@ static void content_replace(ASSET_REGISTRY* registry, CONTENT* content) {
 }
 
 b8 asset_registry_scan(ASSET_REGISTRY* registry, b8 write_ids, ASSET_SCAN_RESULT* out_result) {
-    SCAN scan = {.write_ids = write_ids};
+    SCAN scan = {.write_ids = write_ids, .target = registry->target};
     content_create(&scan.content);
     linear_allocator_create_growable(ARENA_CHUNK_SIZE, ARENA_CHUNK_SIZE, &scan.arena);
     scan.files = darray_create(const char*);
-    scan.outputs = darray_create(const char*);
+    scan.cooked = darray_create(const char*);
     scan.dependency_paths = darray_create(DEPENDENCY_PATH);
 
+    if (vfs_mounts_same(ASSET_COOKED_MOUNT, ASSET_COOKED_MOUNT) && filesystem_exists(ASSET_COOKED_MOUNT "://")) filesystem_list(ASSET_COOKED_MOUNT "://", cooked_entry, &scan);
+    const u32 cooked_count = (u32)darray_length(scan.cooked);
+    if (cooked_count) qsort(scan.cooked, cooked_count, sizeof(const char*), compare_texts);
     b8 result = mount_scan(&scan, "res://");
     // A mount is the same as itself only if it is there.
     if (result && vfs_mounts_same("engine", "engine") && !vfs_mounts_same("res", "engine")) {
@@ -458,7 +461,7 @@ b8 asset_registry_scan(ASSET_REGISTRY* registry, b8 write_ids, ASSET_SCAN_RESULT
     }
     linear_allocator_destroy(&scan.arena);
     darray_destroy(scan.files);
-    darray_destroy(scan.outputs);
+    darray_destroy(scan.cooked);
     darray_destroy(scan.dependency_paths);
     if (out_result) *out_result = scan.result;
     return result;
@@ -603,8 +606,32 @@ ASSET_REGISTRY* asset_registry_create(void) {
         yfree(registry);
         return 0;
     }
+    registry->target = asset_target_current();
     content_create(&registry->content);
     return registry;
+}
+
+void asset_registry_target_set(ASSET_REGISTRY* registry, E_ASSET_TARGET target) {
+    ymutex_lock(&registry->mutex);
+    registry->target = target;
+    ymutex_unlock(&registry->mutex);
+}
+
+void asset_registry_cooked_update(ASSET_REGISTRY* registry, ASSET_ID model, E_ASSET_TARGET target) {
+    ymutex_lock(&registry->mutex);
+    CONTENT* content = &registry->content;
+    // The parts are behind their file.
+    const ASSET_INFO* file = content_get(content, model);
+    const u32 count = (u32)darray_length(content->entries);
+    for (u32 i = file ? (u32)(file - content->entries) : count; i < count; ++i) {
+        ASSET_INFO* info = &content->entries[i];
+        if (info != file && !asset_id_equal(info->file_id, model)) break;
+        char path[VFS_PATH_MAX];
+        if (!cooked_find(0, info, target, path)) path[0] = 0;
+        if (strcmp(path, info->cooked_path) == 0) continue;
+        info->cooked_path = info != file && strcmp(path, file->cooked_path) == 0 ? file->cooked_path : text_keep(content, path);
+    }
+    ymutex_unlock(&registry->mutex);
 }
 
 void asset_registry_destroy(ASSET_REGISTRY* registry) {

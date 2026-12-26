@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 extern fn engine_main(backend: RendererBackend) i32;
+extern fn asset_cook_project(path: [*:0]const u8, target: [*:0]const u8) i32;
 extern fn engine_project_set(path: [*:0]const u8) void;
 extern fn engine_benchmark_frames_set(frames: u32) void;
 extern fn engine_vsync_default_set(enabled: bool) void;
@@ -16,7 +17,9 @@ const RendererBackend = enum(c_int) { VULKAN, WEBGPU };
 
 const usage =
     \\ywmaa [project] [options]
+    \\ywmaa cook [project] [--target=pc|android|quest|web|headless]
     \\
+    \\  cook                         gives new assets their IDs and cooks what changed, without a window
     \\  project                      a folder with a project.yproj, or that file. Without: the last one
     \\  --renderer=VULKAN|WEBGPU     what the editor itself draws with
     \\  --render-thread=auto|on|off  pipelined render thread mode
@@ -35,7 +38,9 @@ pub fn main(init: std.process.Init) !u8 {
 
     var it = try std.process.Args.Iterator.initAllocator(init.minimal.args, allocator);
     _ = it.skip();
-    while (it.next()) |arg| {
+    var is_first = true;
+    while (it.next()) |arg| : (is_first = false) {
+        if (is_first and std.mem.eql(u8, arg, "cook")) return cook(allocator, &it);
         if (std.mem.startsWith(u8, arg, "--renderer=")) {
             backend = std.meta.stringToEnum(RendererBackend, arg["--renderer=".len..]) orelse return fail(arg);
         } else if (std.mem.startsWith(u8, arg, "--benchmark=")) {
@@ -77,6 +82,21 @@ pub fn main(init: std.process.Init) !u8 {
     // The engine's own assets are next to the program, wherever it was started from.
     try std.process.setCurrentPath(io, try std.process.executableDirPathAlloc(io, allocator));
     return if (engine_main(backend) == 0) 0 else 1;
+}
+
+fn cook(allocator: std.mem.Allocator, it: *std.process.Args.Iterator) !u8 {
+    var project: [:0]const u8 = ".";
+    var target: [:0]const u8 = "pc";
+    while (it.next()) |arg| {
+        if (std.mem.startsWith(u8, arg, "--target=")) {
+            target = try allocator.dupeSentinel(u8, arg["--target=".len..], 0);
+        } else if (std.mem.startsWith(u8, arg, "--")) {
+            return fail(arg);
+        } else {
+            project = try allocator.dupeSentinel(u8, arg, 0);
+        }
+    }
+    return if (asset_cook_project(project, target) == 0) 0 else 1;
 }
 
 fn fail(arg: []const u8) u8 {

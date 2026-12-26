@@ -65,3 +65,38 @@ Finished steps of the [asset system roadmap](roadmap-assets.md), what was learne
 - Sponza, falcon, FlightHelmet, Fox and Duck imported from nothing, twice: both gave the same files, and the `.y_mesh` files are the same, byte for byte, as before the change.
 - 378 unit tests, picture tests in all five modes, a Debug run (no new leaks), and builds for Windows, Android and the web. The index is in the Android app and the web page.
 - **Not tried:** running on Windows, macOS, a phone, the Quest or in a browser.
+
+## Step 3, part 1: `ASSET_DOC`, the cooker, and glTF through it (2026-12-26)
+
+**In short:** models are read into one document (`ASSET_DOC`), and one cooker makes the files that the engine loads. Nothing is written beside the sources any more.
+
+**The document** ([asset_doc.h](../engine/src/assets/asset_doc.h)): plain lists in one arena that refer to each other by index. Importers fill it and call `asset_doc_finish`, which gives the parts their keys and checks every index once. `asset_doc_normalize` makes it Y-up and in meters.
+
+**Importers** ([asset_plugin.h](../engine/src/assets/asset_plugin.h)) are a name, a version and a function. Programs can add one or replace one with `asset_cooker_importer_add`; a new version makes the files again.
+
+- **glTF:** all it had before, and now also nodes, cameras, lights and custom properties. The last three are only in the document so far.
+- **`.obj`:** a new reader, with faces of any number of corners and places counted from the end. Lines with a mistake are left out and counted in the log, and a file without one good face is an error.
+
+**The cooker** ([asset_cooker.h](../engine/src/assets/asset_cooker.h)) is the same code in three places: `zig build assets`, `ywmaa cook [project] [--target=]`, which needs no Zig, and the engine, when a model is loaded that isn't cooked or has changed.
+
+- Files are in `.ywmaa/cache/assets`, seen as `cooked://` ([asset_cooked.h](../engine/src/assets/asset_cooked.h)): `<id>.<target>.y_model` for a model, `<id>.y_material` for its materials, and its own pictures as they are.
+- `separate_parts = true` makes each mesh, skeleton and animation a file of its own. Files that are no longer needed are removed.
+- A model is cooked again if one of its sources, its `.import` file, the importer or the cooker changed. Times and sizes are compared first, then the contents, so a fresh checkout cooks nothing.
+- `scale`, `import_animations`, `separate_parts` and `mat:<name>.material` in `.import` files work now. `anim:<name>.loop` doesn't yet.
+- The builds for Android and the web cook the models and contain them, together with the sources. `asset_index.bin` lists them. On Android, the first line of the manifest has a hash of them, so an updated app unpacks them again.
+
+**Nodes place the meshes.** Before, glTF nodes were ignored for everything except skeletons. Now a mesh is where its node puts it, as often as nodes show it, also mirrored. The model stays one entity. **This changes how big and where some models are:** Duck's node makes it 100 times smaller, so its scale in `test_scene.y_scene` went from 0.025 to 2.5.
+
+**Much faster:** removing double vertices compared each one with all others. Now it looks only at those in the same place, with the same result byte for byte: cooking all five models takes 0.4 s instead of 51 s.
+
+**Fixed on the way:** the path of each loaded model was never freed.
+
+**Left over in old folders:** `.y_mesh`, `.y_material` and picture files that the old importer wrote beside the sources, such as in `zig-out/bin/assets`. Nothing reads the `.y_mesh` files any more, and they can be deleted.
+
+**Checked:**
+- The vertices, indices and bounds of Sponza (393 parts), falcon, FlightHelmet, Fox and Duck (before its node) are the same, byte for byte, as those of the old importer, and the values of their materials are the same. Fox's old file had no skeleton to compare; the animation tests cover those.
+- 575 unit tests. The new ones cover what is cooked again and what isn't, separate parts, placed and mirrored meshes, `.obj` files, an importer from outside that is Z-up and in centimeters, and cooked files that end early or have wrong numbers in them.
+- Picture tests in all five modes, and again on a folder made as for an app, which cooked nothing while running (two modes).
+- A Debug run with every leak listed: none from the cooker, the importers or the mesh loader. Older ones remain, most in the shader system.
+- Builds for Windows, Android, Quest and the web. The web page showed Sponza in a browser, from cooked files.
+- **Not tried:** running on Windows, macOS, a phone or the Quest.

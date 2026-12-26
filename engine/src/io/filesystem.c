@@ -213,6 +213,34 @@ b8 filesystem_file_size(const char* path, u64* out_size) {
     return is_known;
 }
 
+b8 filesystem_file_info(const char* path, u64* out_size, i64* out_modified) {
+    *out_size = 0;
+    *out_modified = 0;
+    if (is_picked(path)) return filesystem_file_size(path, out_size);
+    char system_path[VFS_PATH_MAX];
+    if (vfs_path_is(path)) {
+        if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
+        path = system_path;
+    }
+#ifdef _WIN32
+    wchar_t wide[WIDE_PATH_MAX];
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!path_to_wide(path, wide) || !GetFileAttributesExW(wide, GetFileExInfoStandard, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+    *out_size = (u64)info.nFileSizeHigh << 32 | info.nFileSizeLow;
+    *out_modified = (i64)((u64)info.ftLastWriteTime.dwHighDateTime << 32 | info.ftLastWriteTime.dwLowDateTime);
+#else
+    struct stat info;
+    if (stat(path, &info) != 0 || S_ISDIR(info.st_mode)) return false;
+    *out_size = (u64)info.st_size;
+#ifdef __APPLE__
+    *out_modified = (i64)info.st_mtimespec.tv_sec * 1000000000 + info.st_mtimespec.tv_nsec;
+#else
+    *out_modified = (i64)info.st_mtim.tv_sec * 1000000000 + info.st_mtim.tv_nsec;
+#endif
+#endif
+    return true;
+}
+
 b8 filesystem_is_picked(const char* path) {
     return path && strncmp(path, PICKED_PREFIX, sizeof(PICKED_PREFIX) - 1) == 0;
 }

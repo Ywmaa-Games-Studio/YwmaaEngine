@@ -144,8 +144,8 @@ Ambient occlusion is built and off by default ([history](renderer-history.md#amb
   - **Not chosen:** clusters as in Nanite, which need strong PCs and don't suit phones or headsets. They could follow later for PCs. Simpler meshes made by artists can follow too.
   - **Measured:** meshoptimizer (MIT, its simplifier and allocator are 3,139 lines of C++). It builds with our Zig for Linux, Windows, Android and the web, and needs no C++ library, only a 4-line `operator new` and `delete`. A program grows by about 30 KB; `libengine.so` has 6.3 MB.
   - Sponza goes from 262,267 to 132,365 triangles with at most 1% error, and to 26,076 with at most 5%, in 1.4 s on one core. How that looks and how much faster frames get wasn't checked: do that first, and leave it out if it doesn't help.
-- **Scope:** the loader creates them and saves them in `.y_mesh`; culling picks one by size on screen; far shadow cascades use the simpler ones.
-- **Files:** `mesh_loader.c`, `render_scene.c`, `gpu_driven.c`, `builtin.cull.compute.wgsl`.
+- **Scope:** the cooker creates them and saves them in `.y_model`; culling picks one by size on screen; far shadow cascades use the simpler ones.
+- **Files:** `asset_cook_model.c`, `asset_cooked_model.c`, `render_scene.c`, `gpu_driven.c`, `builtin.cull.compute.wgsl`.
 - **Done when:** Sponza's shadow triangles drop clearly without a visible difference.
 
 ### 11. Several camera textures per frame
@@ -269,7 +269,7 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 - **Swapchain images:** `max(surface minimum, frames in flight + 1)`. One more made Mali 9% slower; why is unknown.
 - **Bloom at a quarter of the size:** 0.8 instead of 1.9 ms on the phone, and it looks the same.
 - **Skinning in a compute shader, as Godot does:** each mesh is bent once per frame, and everything that draws it (4 shadow cascades, both eyes, picking, multi-draw) works as with a static mesh. Bending in each vertex shader would repeat it for all of them. The price is memory: every character has its own vertices.
-- **Skin data beside the vertices, not in them:** 24 bytes per vertex that static meshes, the large majority, don't pay. A `.y_mesh` without a skeleton is written as before (version 2), one with a skeleton is version 3.
+- **Skin data beside the vertices, not in them:** 24 bytes per vertex that static meshes, the large majority, don't pay.
 - **One skeleton per mesh file, 4 joints per vertex:** the first glTF skin and `JOINTS_0`. This covers a character per file without a way to name and share skeletons.
 
 ## Tried, Little or No Gain
@@ -295,8 +295,7 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 - **`adb install` without `--no-incremental`** can start the app before the APK has arrived. It then crashes with `SIGBUS` in `extract_assets`.
 - **Android signing key:** the build silently makes a new one if `.zig-cache` was cleared, and the APK then no longer installs over the old one. Save `.zig-cache/o/bc1f7e04f2bc572724ba1eca2726fdd9/zig-generated.keystore` first. A new worktree also makes its own: build once, copy the project's key over it, and build again. A key that is there before the first build makes `keytool` fail.
 - **`apksigner`:** two at the same time can crash.
-- **Meshes imported before 2026-12-24 from glTF** have upside down textures, and wrong light if the file has no normals. Delete their `.y_mesh` files, so they are imported again.
-- **A model's `.y_mesh` holds how its materials were read.** After changes to that in `mesh_loader.c`, raise the version of the file, so that all models are imported again.
+- **After changes to how models are read or cooked**, raise the importer's `version` or `ASSET_COOKED_VERSION`, so that all models are cooked again.
 - **A change that shadows depend on** (`alpha_cutoff`, the color's alpha, cutout itself) has to raise `material_system_shadow_revision_get()`, or the shadow cache shows the old one.
 - **WGSL:** `select()` evaluates both sides, so branch around texture samples. Browsers are stricter than `naga`, so check new shaders in one.
 - **Testing on Quest:** the headset pauses the app or goes to sleep when it is taken off. To compare builds, don't wear it, because each run then looks elsewhere. Put it on a table, keep it awake with `adb shell am broadcast -a com.oculus.vrpowermanager.prox_close`, and afterwards go back to normal with `... -a com.oculus.vrpowermanager.automation_disable`. If it shows "Press the power button to enable cameras and microphones", no VR app starts until someone presses it. Compare a screenshot of each run. Connecting the phone at the same time makes `adb` fail with "more than one device", so use `adb -s`.

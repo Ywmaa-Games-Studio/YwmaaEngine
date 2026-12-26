@@ -10,8 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
-//START glTF
-static void key_write(char out_key[ASSET_KEY_MAX], const char* prefix, const char* name, u32 index, u32 same_before) {
+void asset_key_make(char out_key[ASSET_KEY_MAX], const char* prefix, const char* name, u32 index, u32 same_before) {
     if (!name || !name[0]) {
         snprintf(out_key, ASSET_KEY_MAX, "%s#%u", prefix, index);
     } else if (same_before) {
@@ -21,6 +20,7 @@ static void key_write(char out_key[ASSET_KEY_MAX], const char* prefix, const cha
     }
 }
 
+//START glTF
 // How many before this one have the same name.
 #define SAME_BEFORE(array, index, out_count)                                                       \
     for (u32 same = 0; same < (index); ++same) {                                                   \
@@ -31,7 +31,7 @@ static void key_write(char out_key[ASSET_KEY_MAX], const char* prefix, const cha
     for (u32 index = 0; index < (u32)(array_count); ++index) {                \
         u32 same_before = 0;                                                  \
         SAME_BEFORE(array, index, same_before)                                \
-        key_write(key, prefix, (array)[index].name, index, same_before);      \
+        asset_key_make(key, prefix, (array)[index].name, index, same_before);      \
         ytext_set_b8(text, out_keys, key, true);                              \
     }
 
@@ -39,7 +39,7 @@ static b8 image_is_inside(const cgltf_image* image) {
     return image->buffer_view || (image->uri && strncmp(image->uri, "data:", 5) == 0);
 }
 
-b8 asset_gltf_image_key(const cgltf_data* data, const cgltf_image* image, char out_key[ASSET_KEY_MAX]) {
+static b8 image_key(const cgltf_data* data, const cgltf_image* image, char out_key[ASSET_KEY_MAX]) {
     if (!image_is_inside(image)) return false;
     const u32 index = (u32)(image - data->images);
     u32 same_before = 0;
@@ -47,15 +47,8 @@ b8 asset_gltf_image_key(const cgltf_data* data, const cgltf_image* image, char o
         const cgltf_image* other = &data->images[i];
         if (image_is_inside(other) && other->name && image->name && strcmp(other->name, image->name) == 0) ++same_before;
     }
-    key_write(out_key, "tex:", image->name, index, same_before);
+    asset_key_make(out_key, "tex:", image->name, index, same_before);
     return true;
-}
-
-void asset_gltf_material_key(const cgltf_data* data, const cgltf_material* material, char out_key[ASSET_KEY_MAX]) {
-    const u32 index = (u32)(material - data->materials);
-    u32 same_before = 0;
-    SAME_BEFORE(data->materials, index, same_before)
-    key_write(out_key, "mat:", material->name, index, same_before);
 }
 
 static b8 gltf_keys(const char* path, YTEXT* text, YTEXT_TABLE* out_keys) {
@@ -76,7 +69,7 @@ static b8 gltf_keys(const char* path, YTEXT* text, YTEXT_TABLE* out_keys) {
     KEYS_ADD(data->skins, data->skins_count, "skel:")
     KEYS_ADD(data->animations, data->animations_count, "anim:")
     for (u32 i = 0; i < data->images_count; ++i) {
-        if (asset_gltf_image_key(data, &data->images[i], key)) ytext_set_b8(text, out_keys, key, true);
+        if (image_key(data, &data->images[i], key)) ytext_set_b8(text, out_keys, key, true);
     }
     cgltf_free(data);
     yfree(bytes);
@@ -97,7 +90,7 @@ static void obj_key_add(YTEXT* text, YTEXT_TABLE* keys, const char* prefix, cons
     char key[ASSET_KEY_MAX];
     u32 same_before = 0;
     do {
-        key_write(key, prefix, name, 0, same_before++);
+        asset_key_make(key, prefix, name, 0, same_before++);
     } while (ytext_get(keys, key));
     ytext_set_b8(text, keys, key, true);
 }
@@ -151,30 +144,4 @@ b8 asset_model_keys(const char* path, YTEXT* text, YTEXT_TABLE* out_keys) {
     const ASSET_FILE_TYPE* type = asset_file_type(path);
     if (!type || type->type != ASSET_TYPE_MODEL) return false;
     return strcmp(type->importer, "obj") == 0 ? obj_keys(path, text, out_keys) : gltf_keys(path, text, out_keys);
-}
-
-b8 asset_model_output_path(const char* model_path, const char* key, char* out_path) {
-    const char* name = strrchr(model_path, '/');
-    name = name ? name + 1 : model_path;
-    const char* dot = strrchr(name, '.');
-    const i32 name_length = dot ? (i32)(dot - name) : (i32)strlen(name);
-
-    const E_ASSET_TYPE type = asset_key_type(key);
-    const char* folder = type == ASSET_TYPE_TEXTURE ? "res://textures/" : type == ASSET_TYPE_MATERIAL ? "res://materials/" : 0;
-    if (!folder) {
-        const i32 length = snprintf(out_path, VFS_PATH_MAX, "%.*s.y_mesh", (i32)(name - model_path) + name_length, model_path);
-        return length > 0 && length < VFS_PATH_MAX;
-    }
-
-    const b8 is_texture = type == ASSET_TYPE_TEXTURE;
-    const char* part = strchr(key, ':') + 1;
-    const char* extension = is_texture ? "" : ".y_material";
-    const i32 length = part[0] == '#' ? snprintf(out_path, VFS_PATH_MAX, "%s%.*s_%s_%s%s", folder, name_length, name, is_texture ? "texture" : "material", part + 1, extension)
-                                      : snprintf(out_path, VFS_PATH_MAX, "%s%s%s", folder, part, extension);
-    if (length < 0 || length >= VFS_PATH_MAX) return false;
-    // Names can be anything, also paths.
-    for (char* c = out_path + strlen(folder); *c; ++c) {
-        if ((u8)*c < 32 || strchr("/\\:*?\"<>|", *c)) *c = '_';
-    }
-    return true;
 }

@@ -180,13 +180,8 @@ pub fn build(b: *std.Build) !void {
             manifest = try addCompressedTextures(b, io, "assets/textures", compressed, manifest);
             apk.addAssetDirectory(compressed.getDirectory());
         }
-        const asset_index = b.addWriteFiles();
-        _ = asset_index.addCopyFile(try addAssetIndex(b, io, asset_tool), "asset_index.bin");
-        apk.addAssetDirectory(asset_index.getDirectory());
-        manifest = b.fmt("{s}asset_index.bin\n", .{manifest});
-        const asset_manifest = b.addWriteFiles();
-        _ = asset_manifest.add("asset_manifest.txt", manifest);
-        apk.addAssetDirectory(asset_manifest.getDirectory());
+        const manifest_file = b.addWriteFiles().add("asset_manifest.txt", manifest);
+        apk.addAssetDirectory(try addAppAssets(b, io, asset_tool, if (openxr) "quest" else "android", manifest_file));
 
         break :blk apk;
     };
@@ -209,6 +204,7 @@ pub fn build(b: *std.Build) !void {
         try engine_flags.append("-fno-sanitize=undefined");
     }
     if (accesskit_file != null) try engine_flags.append("-DYACCESSKIT");
+    if (is_android and openxr) try engine_flags.append("-DYASSET_TARGET_QUEST");
     if (audio == .miniaudio) try engine_flags.append("-DYAUDIO_MINIAUDIO");
     const editor_in_game = b.option(bool, "editor", "The editor inside the testbed, next to the running game (F7)") orelse false;
     if (editor_in_game and !ui_ywmaa) std.debug.panic("-Deditor=true needs the ywmaa UI.", .{});
@@ -238,7 +234,7 @@ pub fn build(b: *std.Build) !void {
     // Testbed Flag -DYIMPORT
 
     // The UI as a static library that doesn't need the engine (docs/UISystem.md, section 3).
-    const assets_step = b.step("assets", "Give new files in assets/ their IDs, or a copied one a new ID (-- --new-id <file>)");
+    const assets_step = b.step("assets", "Give new files in assets/ their IDs, and cook the models that changed (-- --target=pc). A copied file gets a new ID with -- --new-id <file>");
     const assets_run = b.addRunArtifact(asset_tool);
     assets_run.addArg("assets");
     assets_run.setCwd(b.path("."));
@@ -962,7 +958,7 @@ pub fn build(b: *std.Build) !void {
         emcc.addArg("--preload-file");
         const web_assets = b.addWriteFiles();
         _ = web_assets.addCopyDirectory(b.path("assets"), "", .{ .exclude_extensions = unused_assets.items });
-        _ = web_assets.addCopyFile(try addAssetIndex(b, io, asset_tool), "asset_index.bin");
+        _ = web_assets.addCopyDirectory(try addAppAssets(b, io, asset_tool, "web", null), "", .{});
         emcc.addDecoratedDirectoryArg("", web_assets.getDirectory(), "@/assets");
 
         if (ui_ywmaa) {
@@ -1287,31 +1283,47 @@ fn addAssetTool(b: *std.Build) *std.Build.Step.Compile {
     tool.root_module.addIncludePath(b.path("engine/src"));
     for ([_][]const u8{
         "engine/tools/asset_tool.c",
+        "engine/src/assets/asset_cook_model.c",
+        "engine/src/assets/asset_cooked.c",
+        "engine/src/assets/asset_cooker.c",
+        "engine/src/assets/asset_doc.c",
         "engine/src/assets/asset_import.c",
         "engine/src/assets/asset_model.c",
         "engine/src/assets/asset_registry.c",
         "engine/src/assets/asset_types.c",
+        "engine/src/assets/importers/importer_gltf.c",
+        "engine/src/assets/importers/importer_obj.c",
         "engine/src/core/uuid.c",
         "engine/src/core/ytext.c",
         "engine/src/data_structures/darray.c",
         "engine/src/io/filesystem.c",
         "engine/src/io/vfs.c",
+        "engine/src/math/geometry_utils.c",
+        "engine/src/math/ymath.c",
         "engine/src/memory/linear_allocator.c",
         "engine/src/resources/cgltf.c",
+        "engine/src/resources/image_alpha.c",
+        "engine/src/resources/image_mips.c",
     }) |path| {
-        tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror" } });
+        tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror", "-Wno-missing-braces" } });
     }
     return tool;
 }
 
-/// Makes the list of all assets, which apps have in place of the .import files (engine/src/assets/asset_registry.h).
-fn addAssetIndex(b: *std.Build, io: std.Io, tool: *std.Build.Step.Compile) !std.Build.LazyPath {
+/// What apps have besides the files in assets/: cooked models, and the list of all assets in place of the .import files. With
+/// a manifest, also that with these files in it. Zig keeps the result until one of the files changes.
+fn addAppAssets(b: *std.Build, io: std.Io, tool: *std.Build.Step.Compile, target_name: []const u8, manifest: ?std.Build.LazyPath) !std.Build.LazyPath {
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
-    run.addArgs(&.{ "assets", "--index" });
-    const index = run.addOutputFileArg("asset_index.bin");
-    try addAssetInputs(b, io, run);
-    return index;
+    run.addArgs(&.{ "assets", b.fmt("--target={s}", .{target_name}), "--app" });
+    const folder = run.addOutputDirectoryArg("app_assets");
+    if (manifest) |file| {
+        run.addArg("--manifest");
+        run.addFileArg(file);
+    }
+    // Models, what belongs to them, and the pictures: whether those have alpha counts for .obj files.
+    try addAssetInputs(b, io, run, &.{ ".glb", ".gltf", ".bin", ".obj", ".mtl", ".tga", ".png", ".jpg", ".bmp" });
+    return folder;
 }
 
 /// Fails if an asset has no ID, or two have the same.
@@ -1320,12 +1332,12 @@ fn addAssetCheck(b: *std.Build, io: std.Io, tool: *std.Build.Step.Compile) !*std
     run.setCwd(b.path("."));
     run.addArgs(&.{ "assets", "--check" });
     run.expectExitCode(0);
-    try addAssetInputs(b, io, run);
+    try addAssetInputs(b, io, run, &.{});
     return run;
 }
 
 /// Runs it again when a file was added, renamed or removed, or one that it reads has changed.
-fn addAssetInputs(b: *std.Build, io: std.Io, run: *std.Build.Step.Run) !void {
+fn addAssetInputs(b: *std.Build, io: std.Io, run: *std.Build.Step.Run, more_suffixes: []const []const u8) !void {
     var dir = try std.Io.Dir.cwd().openDir(io, "assets", .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(b.allocator);
@@ -1338,6 +1350,9 @@ fn addAssetInputs(b: *std.Build, io: std.Io, run: *std.Build.Step.Run) !void {
         if (entry.kind != .file) continue;
         name_sum +%= std.hash.Wyhash.hash(0, entry.path);
         for ([_][]const u8{ ".import", ".y_material", ".y_scene", ".y_sky", ".y_prefab", ".yignore" }) |suffix| {
+            if (std.mem.endsWith(u8, entry.basename, suffix)) run.addFileInput(b.path(path));
+        }
+        for (more_suffixes) |suffix| {
             if (std.mem.endsWith(u8, entry.basename, suffix)) run.addFileInput(b.path(path));
         }
     }

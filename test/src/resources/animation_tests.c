@@ -13,6 +13,7 @@
 
 #ifndef YANIM_STANDALONE
 #include <io/filesystem.h>
+#include <io/vfs.h>
 #include <resources/loaders/mesh_loader.h>
 #include <systems/geometry_system.h>
 #include <systems/resource_system.h>
@@ -34,7 +35,6 @@
 // The build folder, which exists wherever the tests are run from the project's root.
 #define TEST_DIR ".zig-cache/animation_test"
 #define TEST_GLTF_PATH TEST_DIR "/./animation_test.gltf"
-#define TEST_Y_MESH_PATH TEST_DIR "/./animation_test.y_mesh"
 
 #define ROOT 0
 #define TIP 1
@@ -276,25 +276,24 @@ static u8 check_poses(const SKELETON* skeleton) {
     return true;
 }
 
-static u8 check_load(RESOURCE_LOADER* loader, const char* expected_extension) {
+static u8 check_load(RESOURCE_LOADER* loader) {
     MESH_RESOURCE_PARAMS params = {0};
     RESOURCE resource = {0};
     expect_to_be_true(loader->load(loader, "animation_test", &params, &resource));
-    expect_to_be_true(strstr(resource.full_path, expected_extension) != 0);
+    expect_to_be_true(strstr(resource.full_path, "animation_test.gltf") != 0);
     expect_to_be_true(check_geometry(&resource));
     expect_to_be_true(check_poses(params.out_skeleton));
 
     skeleton_destroy(params.out_skeleton);
-    yfree(resource.full_path);
     loader->unload(loader, &resource);
     return true;
 }
 
 static u8 test_animation_import_and_poses(void) {
-    remove(TEST_Y_MESH_PATH);
     expect_to_be_true(filesystem_create_parent_folders(TEST_GLTF_PATH));
     expect_to_be_true(sample_model_write());
 
+    expect_to_be_true(vfs_mount("cache", TEST_DIR "/cache", false));
     RESOURCE_SYSTEM_CONFIG config = {.max_loader_count = 16, .asset_base_path = TEST_DIR};
     u64 memory_requirement = 0;
     resource_system_init(&memory_requirement, 0, &config);
@@ -303,14 +302,14 @@ static u8 test_animation_import_and_poses(void) {
 
     RESOURCE_LOADER loader = mesh_resource_loader_create();
     loader.type_path = ".";
-    // The first load imports the glTF file, the second one reads the .y_mesh file that wrote.
-    b8 imported = check_load(&loader, ".gltf");
-    b8 reloaded = imported && check_load(&loader, ".y_mesh");
+    // The first load cooks the glTF file, the second one finds it cooked.
+    b8 imported = check_load(&loader);
+    b8 reloaded = imported && check_load(&loader);
 
     resource_system_shutdown(state);
     yfree(state);
     remove(TEST_GLTF_PATH);
-    remove(TEST_Y_MESH_PATH);
+    vfs_unmount("cache");
     expect_to_be_true(imported);
     expect_to_be_true(reloaded);
     return true;

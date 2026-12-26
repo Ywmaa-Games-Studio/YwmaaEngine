@@ -1,5 +1,6 @@
 #pragma once
 
+#include "assets/asset_cooked.h"
 #include "assets/asset_types.h"
 #include "core/uuid.h"
 #include "core/ytext.h"
@@ -30,7 +31,7 @@ typedef struct ASSET_INFO {
     const char* path;
     /** @brief "mesh:Fox". "" for a file. */
     const char* key;
-    /** @brief What the importer made of it and the engine loads. "" if it wasn't imported yet, or is loaded itself. */
+    /** @brief What the cooker made of it and the engine loads (assets/asset_cooked.h). "" if it wasn't cooked yet, or is loaded itself. */
     const char* cooked_path;
     /** @brief The assets that a text file names in [ext_resource]. */
     const ASSET_ID* dependencies;
@@ -62,6 +63,12 @@ YAPI void asset_registry_destroy(ASSET_REGISTRY* registry);
  */
 YAPI b8 asset_registry_scan(ASSET_REGISTRY* registry, b8 write_ids, ASSET_SCAN_RESULT* out_result);
 
+/** @brief What the cooked files that it finds are for. Without this, what the program was built for. Call it before a scan. */
+YAPI void asset_registry_target_set(ASSET_REGISTRY* registry, E_ASSET_TARGET target);
+
+/** @brief Looks again for the cooked files of a model and its parts. The cooker does this. */
+YAPI void asset_registry_cooked_update(ASSET_REGISTRY* registry, ASSET_ID model, E_ASSET_TARGET target);
+
 /** @brief Saves what the registry knows as one file. */
 YAPI b8 asset_registry_index_write(ASSET_REGISTRY* registry, const char* path);
 YAPI b8 asset_registry_index_read(ASSET_REGISTRY* registry, const char* path);
@@ -81,6 +88,6 @@ YAPI u32 asset_registry_users(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_ID* o
  * @brief The file to load for an asset that a text file refers to: by its ID, or by its path if the ID is unknown.
  * @param registry Can be 0, then only the path counts.
  * @param out_path At least VFS_PATH_MAX bytes.
- * @returns False if neither is known, or it is a part of a model that wasn't imported yet.
+ * @returns False if neither is known, or it is a part of a model that wasn't cooked yet.
  */
 YAPI b8 asset_registry_resolve(ASSET_REGISTRY* registry, YTEXT_ASSET asset, char* out_path);

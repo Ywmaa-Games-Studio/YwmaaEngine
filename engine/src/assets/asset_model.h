@@ -3,10 +3,6 @@
 #include "core/ytext.h"
 #include "defines.h"
 
-struct cgltf_data;
-struct cgltf_image;
-struct cgltf_material;
-
 /**
  * What is in a model file, as keys that stay the same when it is exported again: "mesh:Body", "mat:Bark", "tex:Bark",
  * "skel:Armature", "anim:Run", "scene:Level". A part without a name has its number, "tex:#0", and so changes when parts
@@ -24,14 +20,11 @@ struct cgltf_material;
  */
 YAPI b8 asset_model_keys(const char* path, YTEXT* text, YTEXT_TABLE* out_keys);
 
-/** @brief The key of an image that is inside a glTF file. False if it is a file of its own. */
-YAPI b8 asset_gltf_image_key(const struct cgltf_data* data, const struct cgltf_image* image, char out_key[ASSET_KEY_MAX]);
-
-YAPI void asset_gltf_material_key(const struct cgltf_data* data, const struct cgltf_material* material, char out_key[ASSET_KEY_MAX]);
-
 /**
- * @brief The file that the mesh loader makes of a part of a model, without the extension for textures: they keep that of
- * the image. Step 3 of docs/roadmap-assets.md moves these files to cache://.
- * @param out_path At least VFS_PATH_MAX bytes.
+ * @brief The key of one part.
+ * @param prefix With the colon, "mesh:".
+ * @param name Its name in the file, 0 or "" without one.
+ * @param index Its number in the file, for those without a name.
+ * @param same_before How many parts of this kind before it have the same name.
  */
-YAPI b8 asset_model_output_path(const char* model_path, const char* key, char* out_path);
+YAPI void asset_key_make(char out_key[ASSET_KEY_MAX], const char* prefix, const char* name, u32 index, u32 same_before);

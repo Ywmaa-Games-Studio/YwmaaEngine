@@ -1,0 +1,328 @@
+#include "asset_cooker_tests.h"
+#include "../expect.h"
+#include "../test_manager.h"
+
+#include <assets/asset_cooker.h>
+#include <assets/asset_doc.h>
+#include <core/ymemory.h>
+#include <data_structures/darray.h>
+#include <io/filesystem.h>
+#include <io/vfs.h>
+#include <math/ymath.h>
+#include <stdio.h>
+#include <string.h>
+#include <systems/animation_system.h>
+#include <systems/geometry_system.h>
+
+#define TEST_FOLDER ".zig-cache/cooker_test"
+
+// A triangle with the corners 0 0 0, 1 0 0 and 0 1 0.
+#define TRIANGLE "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}]," \
+                 "\"bufferViews\":[{\"buffer\":0,\"byteLength\":36}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}],"
+#define MESH(name) "{\"name\":\"" name "\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}"
+
+static const char* const model = "{\"asset\":{\"version\":\"2.0\"}," TRIANGLE "\"meshes\":[" MESH("A") "," MESH("B") "],\"materials\":[{\"name\":\"Red\"}],\"nodes\":[{\"mesh\":0},{\"mesh\":1}]}";
+// A is shown twice, once mirrored and below another node. B is only in another scene.
+static const char* const placed = "{\"asset\":{\"version\":\"2.0\"}," TRIANGLE "\"meshes\":[" MESH("A") "," MESH("B") "],\"materials\":[{\"name\":\"Red\"}],"
+                                  "\"scene\":0,\"scenes\":[{\"nodes\":[1,2]},{\"nodes\":[3]}],\"nodes\":[{\"mesh\":0,\"scale\":[-2,2,2]},{\"mesh\":0,\"translation\":[5,0,0]},"
+                                  "{\"matrix\":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,7,1],\"children\":[0]},{\"mesh\":1}]}";
+
+static b8 write_file(const char* path, const char* text) {
+    return filesystem_write_file(path, text, strlen(text));
+}
+
+static void remove_entry(const char* name, b8 is_folder, void* user) {
+    char path[VFS_PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s", (const char*)user, name);
+    if (is_folder) {
+        filesystem_list(path, remove_entry, path);
+    } else {
+        filesystem_remove(path);
+    }
+}
+
+typedef struct TEST {
+    ASSET_REGISTRY* registry;
+    ASSET_COOKER* cooker;
+    ASSET_COOK_RESULT result;
+} TEST;
+
+static b8 test_begin(TEST* test, const char* path, const char* text) {
+    *test = (TEST){0};
+    filesystem_list(TEST_FOLDER, remove_entry, TEST_FOLDER);
+    if (!vfs_mount("res", TEST_FOLDER "/assets", false) || !vfs_mount("cooked", TEST_FOLDER "/cooked", false) || !write_file(path, text)) return false;
+    test->registry = asset_registry_create();
+    test->cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = test->registry, .target = asset_target_current()});
+    return asset_registry_scan(test->registry, true, 0);
+}
+
+static void test_end(TEST* test) {
+    asset_cooker_destroy(test->cooker);
+    asset_registry_destroy(test->registry);
+    vfs_unmount("cooked");
+    vfs_unmount("res");
+}
+
+// What a cook did: 'c'ooked, 'u'nchanged or 'f'ailed.
+static char cook(TEST* test, const char* path) {
+    test->result = (ASSET_COOK_RESULT){0};
+    const b8 ok = asset_cook_path(test->cooker, path, &test->result);
+    if (test->result.cooked_count + test->result.unchanged_count + test->result.failed_count != 1 || ok != !test->result.failed_count) return '?';
+    return test->result.cooked_count ? 'c' : test->result.unchanged_count ? 'u' : 'f';
+}
+
+static b8 setting(const char* path, const char* section, const char* key, const char* text, b8 is_true, f32 number) {
+    YTEXT* import = ytext_load(path, false);
+    if (!import) return false;
+    YTEXT_TABLE* values = &ytext_section_ensure(import, section)->values;
+    if (text) {
+        ytext_set_string(import, values, key, text);
+    } else if (number != 0.0f) {
+        ytext_set_f32(import, values, key, number);
+    } else {
+        ytext_set_b8(import, values, key, is_true);
+    }
+    const b8 ok = ytext_save(import, path, 0);
+    ytext_destroy(import);
+    return ok;
+}
+
+static void geometries_free(GEOMETRY_CONFIG* geometries) {
+    for (u32 i = 0; geometries && i < darray_length(geometries); ++i) geometry_system_config_dispose(&geometries[i]);
+    if (geometries) darray_destroy(geometries);
+}
+
+static GEOMETRY_CONFIG* load(const char* path) {
+    GEOMETRY_CONFIG* geometries = 0;
+    SKELETON* skeleton = 0;
+    if (!asset_cooked_model_load(path, &geometries, &skeleton)) return 0;
+    if (skeleton) skeleton_destroy(skeleton);
+    return geometries;
+}
+
+static b8 corner_is(const GEOMETRY_CONFIG* geometry, u32 index, f32 x, f32 y, f32 z) {
+    const Vertex3D* vertex = (const Vertex3D*)geometry->vertices + ((const u32*)geometry->indices)[index];
+    const b8 ok = Vector3_compare(vertex->position, Vector3_create(x, y, z), 0.0001f);
+    if (!ok) PRINT_ERROR("Corner %u is at %f %f %f.", index, vertex->position.x, vertex->position.y, vertex->position.z);
+    return ok;
+}
+
+// The face looks where its normals do.
+static b8 faces_outwards(const GEOMETRY_CONFIG* geometry) {
+    const Vertex3D* v = geometry->vertices;
+    const u32* i = geometry->indices;
+    const Vector3 face = Vector3_cross(Vector3_sub(v[i[1]].position, v[i[0]].position), Vector3_sub(v[i[2]].position, v[i[0]].position));
+    return Vector3_dot(face, v[i[0]].normal) > 0.0f;
+}
+
+static b8 geometries_same(const GEOMETRY_CONFIG* a, const GEOMETRY_CONFIG* b) {
+    if (!a || !b || darray_length(a) != darray_length(b)) return false;
+    for (u32 i = 0; i < darray_length(a); ++i) {
+        if (a[i].vertex_count != b[i].vertex_count || a[i].index_count != b[i].index_count || strcmp(a[i].name, b[i].name) != 0 || strcmp(a[i].material_name, b[i].material_name) != 0 ||
+            memcmp(a[i].vertices, b[i].vertices, sizeof(Vertex3D) * a[i].vertex_count) != 0 || memcmp(a[i].indices, b[i].indices, sizeof(u32) * a[i].index_count) != 0) return false;
+    }
+    return true;
+}
+
+static u8 only_changes_are_cooked(void) {
+    TEST test;
+    expect_to_be_true(test_begin(&test, "res://m.gltf", model));
+    expect_should_be('c', cook(&test, "res://m.gltf"));
+    expect_should_be('u', cook(&test, "res://m.gltf"));
+    ASSET_INFO mesh, material;
+    expect_to_be_true(asset_registry_find(test.registry, "res://m.gltf", "mesh:A", &mesh) && strcmp(mesh.cooked_path, test.result.path) == 0);
+    expect_to_be_true(asset_registry_find(test.registry, "res://m.gltf", "mat:Red", &material) && strncmp(material.cooked_path, "cooked://", 9) == 0);
+
+    // Other times alone are nothing.
+    expect_to_be_true(write_file("res://m.gltf", model));
+    expect_should_be('u', cook(&test, "res://m.gltf"));
+    expect_should_be('u', cook(&test, "res://m.gltf"));
+    // Another content in the same second, of the same size.
+    char* changed = yallocate(strlen(model) + 1, MEMORY_TAG_STRING);
+    strcpy(changed, model);
+    strstr(changed, "\"B\"")[1] = 'C';
+    expect_to_be_true(write_file("res://m.gltf", changed));
+    yfree(changed);
+    expect_should_be('c', cook(&test, "res://m.gltf"));
+    expect_to_be_true(write_file("res://m.gltf", model));
+    expect_should_be('c', cook(&test, "res://m.gltf"));
+    // Something that was made is gone.
+    char red[VFS_PATH_MAX];
+    snprintf(red, sizeof(red), "%s", material.cooked_path);
+    filesystem_remove(red);
+    expect_should_be('c', cook(&test, "res://m.gltf"));
+    expect_to_be_true(filesystem_exists(red));
+
+    // The settings are a source too.
+    GEOMETRY_CONFIG* together = load(test.result.path);
+    expect_to_be_true(together && darray_length(together) == 2 && corner_is(&together[0], 1, 1, 0, 0));
+    expect_to_be_true(setting("res://m.gltf.import", "settings", "separate_parts", 0, true, 0));
+    expect_should_be('c', cook(&test, "res://m.gltf"));
+    expect_should_be('u', cook(&test, "res://m.gltf"));
+    expect_to_be_true(asset_registry_find(test.registry, "res://m.gltf", "mesh:A", &mesh) && strcmp(mesh.cooked_path, test.result.path) != 0);
+    char part[VFS_PATH_MAX];
+    snprintf(part, sizeof(part), "%s", mesh.cooked_path);
+    GEOMETRY_CONFIG* separate = load(test.result.path);
+    expect_to_be_true(geometries_same(together, separate));
+    geometries_free(separate);
+    geometries_free(together);
+    // What isn't needed any more goes.
+    expect_to_be_true(filesystem_exists(part) && setting("res://m.gltf.import", "settings", "separate_parts", 0, false, 0));
+    expect_should_be('c', cook(&test, "res://m.gltf"));
+    expect_to_be_false(filesystem_exists(part));
+    expect_to_be_true(asset_registry_find(test.registry, "res://m.gltf", "mesh:A", &mesh) && strcmp(mesh.cooked_path, test.result.path) == 0);
+
+    expect_to_be_true(setting("res://m.gltf.import", "settings", "scale", 0, false, 2.0f));
+    expect_to_be_true(setting("res://m.gltf.import", "sub_asset_overrides", "mat:Red.material", "res://materials/mine.y_material", false, 0));
+    expect_should_be('c', cook(&test, "res://m.gltf"));
+    GEOMETRY_CONFIG* scaled = load(test.result.path);
+    expect_to_be_true(scaled && corner_is(&scaled[0], 1, 2, 0, 0) && strcmp(scaled[0].material_name, "mine") == 0);
+    geometries_free(scaled);
+
+    // A model that broke is told, and what was made of it stays.
+    expect_to_be_true(write_file("res://m.gltf", "{\"asset\":"));
+    expect_should_be('f', cook(&test, "res://m.gltf"));
+    expect_to_be_true((scaled = load(test.result.path)) != 0);
+    geometries_free(scaled);
+    expect_should_be('f', cook(&test, "res://gone.gltf"));
+
+    // For an app, the same sources give the same bytes.
+    expect_to_be_true(write_file("res://m.gltf", model));
+    ASSET_COOKER* app = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = test.registry, .target = ASSET_TARGET_WEB, .is_for_app = true});
+    ASSET_COOK_RESULT result = {0};
+    expect_to_be_true(asset_cook_all(app, &result) && result.cooked_count == 1);
+    u64 size[2] = {0};
+    void* first = filesystem_read_file(result.path, &size[0]);
+    expect_to_be_true(filesystem_remove(result.path) && write_file("res://m.gltf", model) && asset_cook_all(app, &result) && result.cooked_count == 2);
+    void* second = filesystem_read_file(result.path, &size[1]);
+    expect_to_be_true(first && second && size[0] == size[1] && memcmp(first, second, size[0]) == 0);
+    yfree(first);
+    yfree(second);
+    asset_cooker_destroy(app);
+    test_end(&test);
+    return true;
+}
+
+static u8 nodes_place_meshes(void) {
+    TEST test;
+    expect_to_be_true(test_begin(&test, "res://placed.gltf", placed));
+    expect_should_be('c', cook(&test, "res://placed.gltf"));
+    GEOMETRY_CONFIG* geometries = load(test.result.path);
+    expect_to_be_true(geometries != 0);
+    expect_should_be(2, darray_length(geometries));
+    u32 mirrored = geometries[0].min_extents.x < -1.0f ? 0 : 1;
+    expect_to_be_true(corner_is(&geometries[1 - mirrored], 0, 5, 0, 0) && corner_is(&geometries[1 - mirrored], 1, 6, 0, 0));
+    expect_to_be_true(faces_outwards(&geometries[0]) && faces_outwards(&geometries[1]));
+    expect_to_be_true(Vector3_compare(geometries[mirrored].min_extents, Vector3_create(-2, 0, 7), 0.0001f));
+    expect_to_be_true(Vector3_compare(geometries[mirrored].max_extents, Vector3_create(0, 2, 7), 0.0001f));
+    geometries_free(geometries);
+    test_end(&test);
+    return true;
+}
+
+static u8 obj_files(void) {
+    // A quad counted from the end, a face with five corners, and a group of its own.
+    TEST test;
+    expect_to_be_true(test_begin(&test, "res://o.obj",
+                                 "# Text\r\nv 0 0 0\r\nv 1 0 0\r\nv 1 1 0\r\nv 0 1 0\r\nvt 0 0\r\nvn 0 0 1\r\ng quad\r\nf -4/1/1 -3/1/1 -2/1/1 -1/1/1\r\n"
+                                 "g five\nv 2 0 0\nv 3 0 0\nv 3 1 0\nv 2.5 2 0\nv 2 1 0\nf 5 6 7 8 9\n"));
+    expect_should_be('c', cook(&test, "res://o.obj"));
+    GEOMETRY_CONFIG* geometries = load(test.result.path);
+    expect_to_be_true(geometries != 0);
+    expect_should_be(2, darray_length(geometries));
+    expect_should_be(6, geometries[0].index_count);
+    expect_should_be(4, geometries[0].vertex_count);
+    expect_should_be(9, geometries[1].index_count);
+    expect_should_be(5, geometries[1].vertex_count);
+    expect_to_be_true(strcmp(geometries[0].name, "quad") == 0 && strcmp(geometries[1].name, "five") == 0);
+    expect_to_be_true(faces_outwards(&geometries[0]) && faces_outwards(&geometries[1]));
+    geometries_free(geometries);
+    // Corners that aren't there.
+    expect_to_be_true(write_file("res://o.obj", "v 0 0 0\nf 1 2 3\n"));
+    expect_should_be('f', cook(&test, "res://o.obj"));
+    test_end(&test);
+    return true;
+}
+
+static b8 tower_import(const ASSET_IMPORT_REQUEST* request, ASSET_DOC* doc) {
+    doc->up_axis = ASSET_AXIS_Z;
+    doc->meters_per_unit = 0.01f;
+    doc->mesh_count = doc->node_count = 1;
+    doc->meshes = asset_doc_allocate(doc, sizeof(ASSET_DOC_MESH));
+    doc->nodes = asset_doc_allocate(doc, sizeof(ASSET_DOC_NODE));
+    doc->nodes[0] = asset_doc_node_default();
+    doc->nodes[0].mesh = 0;
+    ASSET_DOC_PRIMITIVE* primitive = asset_doc_allocate(doc, sizeof(ASSET_DOC_PRIMITIVE));
+    *primitive = (ASSET_DOC_PRIMITIVE){.material = ASSET_DOC_NONE, .vertex_count = 3, .positions = asset_doc_allocate(doc, sizeof(Vector3) * 3)};
+    primitive->positions[1].x = 100.0f;
+    primitive->positions[2].z = 300.0f;
+    doc->meshes[0] = (ASSET_DOC_MESH){.name = "tower", .primitives = primitive, .primitive_count = 1};
+    return asset_doc_finish(doc, request->path);
+}
+
+static u8 importers_can_be_added(void) {
+    TEST test;
+    expect_to_be_true(test_begin(&test, "res://t.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"));
+    expect_should_be('c', cook(&test, "res://t.obj"));
+    ASSET_IMPORTER_PLUGIN tower = {.api_version = ASSET_PLUGIN_API_VERSION + 1, .name = "obj", .version = 1000, .import = tower_import};
+    expect_to_be_false(asset_cooker_importer_add(test.cooker, &tower));
+    expect_should_be('u', cook(&test, "res://t.obj"));
+    // Another importer, or a new version of it, makes the files again.
+    tower.api_version = ASSET_PLUGIN_API_VERSION;
+    expect_to_be_true(asset_cooker_importer_add(test.cooker, &tower));
+    expect_should_be('c', cook(&test, "res://t.obj"));
+    GEOMETRY_CONFIG* geometries = load(test.result.path);
+    expect_to_be_true(geometries && corner_is(&geometries[0], 1, 1, 0, 0) && corner_is(&geometries[0], 2, 0, 3, 0) && faces_outwards(&geometries[0]));
+    geometries_free(geometries);
+
+    // A document that refers to something that isn't there is refused.
+    ASSET_DOC doc;
+    asset_doc_create(&doc);
+    expect_to_be_true(tower_import(&(ASSET_IMPORT_REQUEST){.path = "test"}, &doc));
+    doc.nodes[0].mesh = 1;
+    expect_to_be_false(asset_doc_finish(&doc, "test"));
+    doc.nodes[0].mesh = 0;
+    doc.nodes[0].parent = 0;
+    expect_to_be_false(asset_doc_finish(&doc, "test"));
+    doc.nodes[0].parent = ASSET_DOC_NONE;
+    doc.meshes[0].primitives[0].material = 0;
+    expect_to_be_false(asset_doc_finish(&doc, "test"));
+    asset_doc_destroy(&doc);
+    test_end(&test);
+    return true;
+}
+
+static u8 damaged_cooked_files(void) {
+    TEST test;
+    expect_to_be_true(test_begin(&test, "res://placed.gltf", placed));
+    expect_should_be('c', cook(&test, "res://placed.gltf"));
+    u64 size = 0;
+    u8* bytes = filesystem_read_file(test.result.path, &size);
+    for (u64 length = 0; length < size; length += 61) {
+        expect_to_be_true(filesystem_write_file("cooked://damaged.y_model", bytes, length));
+        expect_to_be_true(load("cooked://damaged.y_model") == 0);
+    }
+    // Wrong numbers anywhere: refused or not, but nothing outside of the file is read.
+    for (u64 at = 0; at + 4 <= size; at += 4) {
+        u8 kept[4];
+        memcpy(kept, bytes + at, 4);
+        memset(bytes + at, at % 8 ? 0xFF : 0x7F, 4);
+        expect_to_be_true(filesystem_write_file("cooked://damaged.y_model", bytes, size));
+        geometries_free(load("cooked://damaged.y_model"));
+        memcpy(bytes + at, kept, 4);
+    }
+    yfree(bytes);
+    // The cooker makes a broken one again.
+    expect_to_be_true(write_file(test.result.path, "broken"));
+    expect_should_be('c', cook(&test, "res://placed.gltf"));
+    test_end(&test);
+    return true;
+}
+
+void asset_cooker_register_tests(void) {
+    test_manager_register_test(only_changes_are_cooked, "Models are cooked again only if something changed");
+    test_manager_register_test(nodes_place_meshes, "Nodes of a model place its meshes, also mirrored and several times");
+    test_manager_register_test(obj_files, "Faces, groups and mistakes of .obj files");
+    test_manager_register_test(importers_can_be_added, "Importers can be added, and their documents are checked");
+    test_manager_register_test(damaged_cooked_files, "Damaged cooked models are refused");
+}

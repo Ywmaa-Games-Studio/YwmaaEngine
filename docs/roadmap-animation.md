@@ -38,7 +38,7 @@ Outputs
 |---|---|
 | [animation_system.h](../engine/src/systems/animation_system.h) | Caller-owned `JOINT_POSE`, `ANIMATION_LAYER`, and `ANIMATION_PLAYER` (2-clip crossfade, rest pose, clip sampling, pose blending, joint/skin matrix output) with zero per-frame allocations |
 | `engine/src/renderer/skinning.{h,c}` + `builtin.skinning.compute.wgsl` | GPU compute skinning (up to 4 joints per vertex) once per frame, working across Vulkan, WebGPU, Web, shadows, picking, MDI, and VR (100 animated foxes at ~45 FPS on Mali-G610) |
-| `mesh_loader.c` | Imports glTF skeletons and animation clips into `.y_mesh` |
+| `mesh_loader.c` | Loads skeletons and animation clips of glTF files, cooked into `.y_model` files ([assets](roadmap-assets.md)) |
 | `testbed_lib/src/game_editor_mockup.c` | Existing curve editor and `ui_graph.c` node-graph UI building blocks |
 
 **Missing today:** multi-clip state machines, 1D/2D blend trees, bone masks & additive layers, procedural IK, root motion, animation events/notifies, morph targets (blend shapes), unified property/UI/camera timelines, animation compression, and Editor authoring tools.

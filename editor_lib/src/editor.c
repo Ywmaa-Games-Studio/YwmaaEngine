@@ -399,7 +399,8 @@ static b8 assets_show(const PROJECT* project) {
     if (!project_path(project, "assets", assets) || !project_path(project, ".ywmaa/cache", cache)) return false;
     // Source control doesn't keep empty folders.
     if (!filesystem_exists(assets)) filesystem_folder_create(assets);
-    return resource_system_assets_folder_set(assets) && vfs_mount("cache", cache, false);
+    // The cooked files are in the cache.
+    return vfs_mount("cache", cache, false) && resource_system_assets_folder_set(assets);
 }
 
 b8 editor_project_open(EDITOR* editor, const char* path) {

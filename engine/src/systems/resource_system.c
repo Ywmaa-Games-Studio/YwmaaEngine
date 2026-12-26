@@ -2,6 +2,7 @@
 
 #include "core/logger.h"
 #include "core/ystring.h"
+#include "assets/asset_cooker.h"
 #include "assets/asset_registry.h"
 #include "io/filesystem.h"
 #include "io/vfs.h"
@@ -20,6 +21,7 @@ typedef struct RESOURCE_SYSTEM_STATE {
     RESOURCE_SYSTEM_CONFIG config;
     RESOURCE_LOADER* registered_loaders;
     ASSET_REGISTRY* registry;
+    ASSET_COOKER* cooker;
 } RESOURCE_SYSTEM_STATE;
 
 static RESOURCE_SYSTEM_STATE* state_ptr = 0;
@@ -34,6 +36,15 @@ static b8 registry_fill(ASSET_REGISTRY* registry) {
     PRINT_INFO("Assets: %u files with an ID, with %u parts.", result.file_count, result.part_count);
     if (result.missing_count) PRINT_WARNING("%u assets have no ID yet, so nothing can refer to them. `zig build assets` gives them one.", result.missing_count);
     return true;
+}
+
+// Where the assets are changed, so the registry and the cooker have to look again.
+static void assets_use(void) {
+    const b8 is_app = asset_cooked_mount();
+    // Without the registry everything still loads by its path.
+    if (!state_ptr->registry || !registry_fill(state_ptr->registry)) PRINT_ERROR("The IDs of the assets are unknown.");
+    asset_cooker_destroy(state_ptr->cooker);
+    state_ptr->cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = state_ptr->registry, .target = asset_target_current(), .is_app = is_app});
 }
 
 b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
@@ -75,9 +86,9 @@ b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
     resource_system_loader_register(system_font_resource_loader_create());
     resource_system_loader_register(sky_resource_loader_create());
 
-    // Without it everything still loads by its path.
     state_ptr->registry = asset_registry_create();
-    if (!state_ptr->registry || !registry_fill(state_ptr->registry)) PRINT_ERROR("The IDs of the assets are unknown.");
+    state_ptr->cooker = 0;
+    assets_use();
 
     PRINT_INFO("Resource system initialized with base path '%s'.", typed_config->asset_base_path);
 
@@ -86,9 +97,11 @@ b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
 
 void resource_system_shutdown(void* state) {
     if (state_ptr) {
+        asset_cooker_destroy(state_ptr->cooker);
         asset_registry_destroy(state_ptr->registry);
         vfs_unmount("res");
         vfs_unmount("engine");
+        vfs_unmount(ASSET_COOKED_MOUNT);
         state_ptr = 0;
     }
 }
@@ -105,8 +118,12 @@ b8 resource_system_assets_folder_set(const char* folder) {
         return false;
     }
     if (!vfs_mount("res", folder, false)) return false;
-    if (!state_ptr->registry || !registry_fill(state_ptr->registry)) PRINT_ERROR("The IDs of the assets are unknown.");
+    assets_use();
     return true;
+}
+
+ASSET_COOKER* resource_system_cooker(void) {
+    return state_ptr ? state_ptr->cooker : 0;
 }
 
 ASSET_REGISTRY* resource_system_registry(void) {

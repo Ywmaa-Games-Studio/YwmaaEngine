@@ -201,9 +201,6 @@ static u8 assets_dependencies_and_index(void) {
     expect_to_be_true(test_begin());
     ASSET_REGISTRY* registry = asset_registry_create();
     ASSET_SCAN_RESULT result;
-    // What the mesh loader makes gets no ID of its own, but is known as that of the part. An edited copy has one.
-    expect_to_be_true(write_file("res://models/Fox.y_mesh", "") && write_file("res://materials/Fur 1.y_material", "version=0.1\n") &&
-                      write_file("res://textures/Fox_texture_1.png", "") && write_file("res://textures/a_b.jpg", ""));
     // By ID, by path only, and one that is missing.
     expect_to_be_true(asset_id_ensure("res://textures/a.png", 0) && asset_registry_scan(registry, true, &result));
     ASSET_INFO texture, info, material;
@@ -217,14 +214,26 @@ static u8 assets_dependencies_and_index(void) {
     expect_should_be(0, result.error_count);
     expect_should_be(4, result.file_count);
     expect_should_be(1, result.missing_dependency_count);
-    expect_to_be_false(filesystem_exists("res://textures/Fox_texture_1.png.import"));
 
-    expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "mesh:Fox", &info) && strcmp(info.cooked_path, "res://models/Fox.y_mesh") == 0);
-    expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "mat:Fur 1", &info) && strcmp(info.cooked_path, "res://materials/Fur 1.y_material") == 0);
-    expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "tex:#1", &info) && strcmp(info.cooked_path, "res://textures/Fox_texture_1.png") == 0);
-    expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "tex:a/b", &info) && strcmp(info.cooked_path, "res://textures/a_b.jpg") == 0);
-    char path[VFS_PATH_MAX];
-    expect_to_be_true(asset_registry_resolve(registry, (YTEXT_ASSET){info.id, ""}, path) && strcmp(path, "res://textures/a_b.jpg") == 0);
+    // What the cooker made is found by the ID, with the target it was made for. Meshes can be in the file of their model.
+    expect_to_be_true(vfs_mount("cooked", TEST_FOLDER "/../asset_test_cooked", false));
+    char path[VFS_PATH_MAX], cooked[4][VFS_PATH_MAX];
+    asset_registry_target_set(registry, ASSET_TARGET_WEB);
+    const char* const cooked_keys[4] = {"", "mat:Fur 1", "tex:#1", "tex:a/b"};
+    for (u32 i = 0; i < 4; ++i) {
+        expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", cooked_keys[i], &info));
+        asset_cooked_path(info.id, info.type, ASSET_TARGET_WEB, cooked[i]);
+        snprintf(path, sizeof(path), "%s%s", cooked[i], i == 2 ? ".png" : i == 3 ? ".jpg" : "");
+        snprintf(cooked[i], VFS_PATH_MAX, "%s", path);
+        expect_to_be_true(write_file(cooked[i], ""));
+    }
+    expect_to_be_true(asset_registry_scan(registry, true, &result));
+    expect_should_be(4, result.file_count);
+    expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "mesh:Fox", &info) && strcmp(info.cooked_path, cooked[0]) == 0);
+    expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "mat:Fur 1", &info) && strcmp(info.cooked_path, cooked[1]) == 0);
+    expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "tex:#1", &info) && strcmp(info.cooked_path, cooked[2]) == 0);
+    expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "tex:a/b", &info) && strcmp(info.cooked_path, cooked[3]) == 0);
+    expect_to_be_true(asset_registry_resolve(registry, (YTEXT_ASSET){info.id, ""}, path) && strcmp(path, cooked[3]) == 0);
 
     expect_to_be_true(asset_registry_find(registry, "res://level.y_scene", "", &info) && info.dependency_count == 3 && info.type == ASSET_TYPE_SCENE);
     expect_to_be_true(asset_registry_get(registry, info.dependencies[1], &material) && material.type == ASSET_TYPE_MODEL);
@@ -263,6 +272,8 @@ static u8 assets_dependencies_and_index(void) {
     vfs_unmount("etest");
     vfs_unmount("engine");
 
+    for (u32 i = 0; i < 4; ++i) filesystem_remove(cooked[i]);
+    vfs_unmount("cooked");
     asset_registry_destroy(loaded);
     asset_registry_destroy(registry);
     vfs_unmount("res");

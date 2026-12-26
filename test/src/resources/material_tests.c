@@ -8,6 +8,7 @@
 #include <math/ymath.h>
 #include <resources/loaders/material_loader.h>
 #include <resources/resource_types.h>
+#include <stdio.h>
 #include <string.h>
 #include <systems/geometry_system.h>
 #include <systems/resource_system.h>
@@ -29,7 +30,7 @@ static const char* const model =
     "\"alphaMode\":\"MASK\",\"alphaCutoff\":0.4,\"doubleSided\":true},{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":2}},\"alphaMode\":\"BLEND\"},"
     "{\"name\":\"a/b\",\"normalTexture\":{\"index\":3,\"scale\":0.5}}]}";
 
-static const char* const box = "mtllib Box.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl plain\nf 1 2 3\n";
+static const char* const box = "mtllib Box.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl plain\nf 1 2 3\nusemtl glass\nf 1 2 3\n";
 static const char* const box_materials =
     "newmtl plain\nNs 6\nKd 1 0.5 1\nKe 1 0 0\nd 1\n\nnewmtl glass\nNs 10\nKd 1 1 1\nd 0.5\nmap_Ks textures\\shine.tga\n";
 
@@ -46,6 +47,14 @@ static b8 file_is(const char* path, const char* expected) {
     return result;
 }
 
+// A picture inside a model is a file named by its ID. Expected ones are ".jpg=abc": what the file ends with, and has in it.
+static b8 map_is(const char* name, const char* expected) {
+    if (expected[0] != '.') return strcmp(name, expected) == 0;
+    char path[VFS_PATH_MAX];
+    snprintf(path, sizeof(path), "%s%.4s", name, expected);
+    return strncmp(name, "cooked://", 9) == 0 && file_is(path, expected + 5);
+}
+
 // Loads a material and compares it.
 static b8 material_is(const char* name, const MATERIAL_CONFIG* expected) {
     RESOURCE resource;
@@ -53,7 +62,7 @@ static b8 material_is(const char* name, const MATERIAL_CONFIG* expected) {
     const MATERIAL_CONFIG* config = resource.data;
     b8 result = strcmp(config->name, name) == 0 && strcmp(config->shader_name, expected->shader_name) == 0 && config->alpha == expected->alpha &&
                 config->double_sided == expected->double_sided;
-    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) result = result && strcmp(config->map_names[i], expected->map_names[i]) == 0;
+    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) result = result && map_is(config->map_names[i], expected->map_names[i]);
     const f32 numbers[2][15] = {
         {config->albedo.r, config->albedo.g, config->albedo.b, config->albedo.a, config->metallic, config->roughness, config->roughness_range.x, config->roughness_range.y,
          config->emissive.r, config->emissive.g, config->emissive.b, config->emissive_strength, config->normal_scale, config->occlusion, config->alpha_cutoff},
@@ -106,62 +115,58 @@ static b8 materials_check(void) {
     RESOURCE resource;
     ok = !resource_system_load("broken", RESOURCE_TYPE_MATERIAL, 0, &resource) && ok;
 
-    // Imported twice, which has to give the same files.
+    // Cooked, then loaded as it is.
+    char names[4][MATERIAL_NAME_MAX_LENGTH];
     for (u32 i = 0; i < 2; ++i) {
-        filesystem_remove("res://models/Tree.y_mesh");
         if (!resource_system_load("Tree", RESOURCE_TYPE_MESH, 0, &resource)) return false;
         const GEOMETRY_CONFIG* parts = resource.data;
-        const char* const names[] = {"Skin", "Skin#2", "Tree_material_2", "a_b"};
         ok = resource.data_size == 4 && ok;
-        for (u32 p = 0; p < resource.data_size && p < 4; ++p) ok = strcmp(parts[p].material_name, names[p]) == 0 && ok;
-        yfree(resource.full_path);
+        for (u32 p = 0; p < resource.data_size && p < 4; ++p) {
+            ok = strncmp(parts[p].material_name, "cooked://", 9) == 0 && (i == 0 || strcmp(parts[p].material_name, names[p]) == 0) && ok;
+            strcpy(names[p], parts[p].material_name);
+        }
         resource_system_unload(&resource);
-        ok = file_is("res://textures/Tree_texture_0.jpg", "abc") && file_is("res://textures/in_side.png", "ab") && ok;
-        // What a glTF file leaves out makes a material metal. Its factors are linear, ours are as on the screen.
-        expected = material_expected(1.0f, "Tree_texture_0");
-        expected.albedo.r = 0.7297f;
-        ok = material_is("Skin", &expected) && ok;
-        expected = material_expected(0.0f, "res://models/pictures/my bark");
-        expected.roughness = 0.25f;
-        expected.emissive = (Vector3){{{1.0f, 0.7297f, 0.0f}}};
-        expected.emissive_strength = 3.0f;
-        expected.occlusion = 0.5f;
-        expected.alpha = MATERIAL_ALPHA_CUTOUT;
-        expected.alpha_cutoff = 0.4f;
-        expected.double_sided = true;
-        strcpy(expected.map_names[MATERIAL_MAP_METALLIC_ROUGHNESS], "in_side");
-        strcpy(expected.map_names[MATERIAL_MAP_OCCLUSION], "in_side");
-        ok = material_is("Skin#2", &expected) && ok;
-        expected = material_expected(1.0f, "gone");
-        expected.alpha = MATERIAL_ALPHA_BLEND;
-        ok = material_is("Tree_material_2", &expected) && ok;
-        expected = material_expected(1.0f, "");
-        expected.normal_scale = 0.5f;
-        strcpy(expected.map_names[MATERIAL_MAP_NORMAL], "in_side");
-        ok = material_is("a_b", &expected) && ok;
     }
-
-    // Meshes from before the materials changed are imported again.
-    filesystem_write_file("res://models/Tree.y_mesh", "\2\0", 2);
-    ok = resource_system_load("Tree", RESOURCE_TYPE_MESH, 0, &resource) && resource.data_size == 4 && ok;
-    yfree(resource.full_path);
-    resource_system_unload(&resource);
+    // What a glTF file leaves out makes a material metal. Its factors are linear, ours are as on the screen.
+    expected = material_expected(1.0f, ".jpg=abc");
+    expected.albedo.r = 0.7297f;
+    ok = material_is(names[0], &expected) && ok;
+    expected = material_expected(0.0f, "res://models/pictures/my bark");
+    expected.roughness = 0.25f;
+    expected.emissive = (Vector3){{{1.0f, 0.7297f, 0.0f}}};
+    expected.emissive_strength = 3.0f;
+    expected.occlusion = 0.5f;
+    expected.alpha = MATERIAL_ALPHA_CUTOUT;
+    expected.alpha_cutoff = 0.4f;
+    expected.double_sided = true;
+    strcpy(expected.map_names[MATERIAL_MAP_METALLIC_ROUGHNESS], ".png=ab");
+    strcpy(expected.map_names[MATERIAL_MAP_OCCLUSION], ".png=ab");
+    ok = material_is(names[1], &expected) && ok;
+    expected = material_expected(1.0f, "gone");
+    expected.alpha = MATERIAL_ALPHA_BLEND;
+    ok = material_is(names[2], &expected) && ok;
+    expected = material_expected(1.0f, "");
+    expected.normal_scale = 0.5f;
+    strcpy(expected.map_names[MATERIAL_MAP_NORMAL], ".png=ab");
+    ok = material_is(names[3], &expected) && ok;
 
     // A .mtl file: shininess and specular maps become roughness.
     if (!resource_system_load("Box", RESOURCE_TYPE_MESH, 0, &resource)) return false;
-    yfree(resource.full_path);
+    const GEOMETRY_CONFIG* parts = resource.data;
+    ok = resource.data_size == 2 && ok;
+    for (u32 p = 0; p < resource.data_size && p < 2; ++p) strcpy(names[p], parts[p].material_name);
     resource_system_unload(&resource);
     expected = material_expected(0.0f, "");
     expected.albedo.g = 0.5f;
     expected.roughness = 0.5f;
     expected.emissive.r = 1.0f;
-    ok = material_is("plain", &expected) && ok;
+    ok = material_is(names[0], &expected) && ok;
     expected = material_expected(0.0f, "");
     expected.albedo.a = 0.5f;
     expected.alpha = MATERIAL_ALPHA_BLEND;
     expected.roughness_range = (Vector2){{{1.0f, 0.25f}}};
     strcpy(expected.map_names[MATERIAL_MAP_METALLIC_ROUGHNESS], "shine");
-    ok = material_is("glass", &expected) && ok;
+    ok = material_is(names[1], &expected) && ok;
     return ok;
 }
 
@@ -178,6 +183,7 @@ static u8 materials_and_their_textures(void) {
     expect_to_be_true(write_file("mtest://models/Box.obj", box) && write_file("mtest://models/Box.mtl", box_materials));
     vfs_unmount("mtest");
 
+    expect_to_be_true(vfs_mount("cache", TEST_FOLDER "/cache", false));
     RESOURCE_SYSTEM_CONFIG config = {.max_loader_count = 16, .asset_base_path = TEST_FOLDER};
     u64 size = 0;
     resource_system_init(&size, 0, &config);
@@ -186,6 +192,7 @@ static u8 materials_and_their_textures(void) {
     const b8 ok = materials_check();
     resource_system_shutdown(state);
     yfree(state);
+    vfs_unmount("cache");
     expect_to_be_true(ok);
     return true;
 }

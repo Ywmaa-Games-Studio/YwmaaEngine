@@ -24,7 +24,7 @@ Authoring / Editor / CLI Cooker (`zig build assets`)  [+ default runtime when -D
   Cooker (normalize axes/units, tangents, LODs, BC7/ASTC compression per target,
           memory analyzer → ASSET_MEMORY_FOOTPRINT & LEVEL_MEMORY_MANIFEST)
         ▼
-  .ywmaa/cache/<uuid>.<target>  +  asset_registry index  (gitignored)
+  .ywmaa/cache/assets/<uuid>.<target>.y_model  +  asset_registry index  (gitignored)
 
 Runtime (Game / Phone / Quest / Web / Headless)
   Package-scoped VFS (engine://, res://, cache://, user://, plugin/DLC .ypak mounts)
@@ -53,14 +53,18 @@ Runtime (Game / Phone / Quest / Web / Headless)
 |---|---|
 | [resource_system.h](../engine/src/systems/resource_system.h) | Loader-by-type registry (`RESOURCE_LOADER`), loads by name from the type's folder in `res://`, then in `engine://` |
 | [resource_types.h](../engine/src/resources/resource_types.h) | `RESOURCE_MAGIC` (`0xcafef00d`), `RESOURCE_HEADER`, and `E_RESOURCE_TYPE` enum |
-| [mesh_loader.c](../engine/src/resources/loaders/mesh_loader.c) | Imports `.obj`/`.gltf`/`.glb` (vendored `cgltf.h`) at runtime under `import_mutex` and writes `.y_mesh` / `.y_material` beside source files |
+| [mesh_loader.c](../engine/src/resources/loaders/mesh_loader.c) | Finds the `.obj`, `.glb` or `.gltf` file of a model, has it cooked if that is necessary, and loads the cooked file |
+| [asset_doc.h](../engine/src/assets/asset_doc.h) | `ASSET_DOC`: a model as plain lists, in no format in particular. Importers fill it, the cooker and later exporters read it |
+| [asset_plugin.h](../engine/src/assets/asset_plugin.h) | What an importer or exporter is. Built in: [glTF](../engine/src/assets/importers/importer_gltf.c) and [`.obj`](../engine/src/assets/importers/importer_obj.c) |
+| [asset_cooker.h](../engine/src/assets/asset_cooker.h) | Makes the cooked files, only if something changed: in `zig build assets`, in `ywmaa cook`, and in the engine when a model is loaded |
+| [asset_cooked.h](../engine/src/assets/asset_cooked.h) | The form of the cooked files in `cooked://`, and what loads them |
 | [image_loader.c](../engine/src/resources/loaders/image_loader.c) | Decodes images via `stb_image` and generates mipmaps at runtime |
 | [material_loader.c](../engine/src/resources/loaders/material_loader.c) | Reads and writes `.y_material` files (`ytext`): shader, color, metallic, roughness, normal, occlusion, emissive, opaque/cutout/blend, both sides |
 | [shader_loader.c](../engine/src/resources/loaders/shader_loader.c) | Loads `.shadercfg` and `.wgsl`/`.spv` sources |
 | [sky_loader.h](../engine/src/resources/loaders/sky_loader.h) | Reads `.y_sky` files, which name the six pictures of a sky |
 | [system_font_loader.c](../engine/src/resources/loaders/system_font_loader.c) | Loads TrueType / bitmap font assets |
 | [filesystem.h](../engine/src/io/filesystem.h) | File I/O. Takes the system's paths and paths with a mount |
-| [vfs.h](../engine/src/io/vfs.h) | Mounts: `res://`, `engine://` (read only), `cache://`, `user://` and those of plugins. Each shows one folder; no archives (`.ypak`) yet |
+| [vfs.h](../engine/src/io/vfs.h) | Mounts: `res://`, `engine://` (read only), `cache://`, `cooked://` (in `cache://`, or in the assets of an app), `user://` and those of plugins. Each shows one folder; no archives (`.ypak`) yet |
 | [uuid.h](../engine/src/core/uuid.h) | `ASSET_ID` (a UUID in 16 bytes) from the system's random numbers, and to and from text |
 | [ytext.h](../engine/src/core/ytext.h) | The text format of `.import` and `.y_material` files, later of scenes, prefabs and projects |
 | [asset_import.h](../engine/src/assets/asset_import.h) | `.import` files: the IDs of a file and its parts. `zig build assets` writes the missing ones |
@@ -70,8 +74,9 @@ Runtime (Game / Phone / Quest / Web / Headless)
 
 **What's missing for an Editor:**
 - Assets have IDs, but the loaders and systems still find files by name, so moving a file still breaks what uses its name.
-- `[settings]` and `[sub_asset_overrides]` in `.import` files are kept, but nothing applies them yet.
-- Importing runs inside the runtime next to source files instead of an offline/editor cooker writing to a cache.
+- Of `[settings]` and `[sub_asset_overrides]` in `.import` files, only those of the example below are applied. Loops of animations, for one, aren't.
+- Models share nothing yet: two entities with the same model load and upload it twice. The IDs of the cooked parts are what step 4 can share them by.
+- Textures aren't cooked yet, see step 3.
 - No `.ypak` archive packaging for shipped builds.
 - `res://` and `engine://` still show the same folder, `assets/`. The engine's shaders and fonts can move to their own without changing any loader; the build script then has to copy both.
 - No file-watcher hot-reload or in-place GPU/resource swap.
@@ -85,7 +90,7 @@ Runtime (Game / Phone / Quest / Web / Headless)
 |---|---|---|
 | On disk | Imported into opaque binary `.uasset` files | Source files stay clean + tiny text `.import` sidecar + gitignored `.ywmaa/cache/` |
 | Git / diffs | Hard to diff/merge; needs binary redirectors on rename | Clean text diffs for `.import`, `.y_material`, `.y_scene` |
-| Fit for YwmaaEngine | Heavy serialization stack; fights minimal C/Zig design | **Chosen** — extends existing `.y_mesh` / `.y_material` / `RESOURCE_MAGIC` and `uuid.h` |
+| Fit for YwmaaEngine | Heavy serialization stack; fights minimal C/Zig design | **Chosen** — extends existing `.y_material` / `RESOURCE_MAGIC` and `uuid.h` |
 
 ### Asset Identity (`ASSET_ID`) & Sub-Assets
 
@@ -104,11 +109,9 @@ importer = "gltf"
 type = "model"
 
 [settings]
-extract_materials = false
-generate_lods = false
-generate_tangents = true
 import_animations = true
 scale = 1.0
+separate_parts = false
 
 [sub_assets]
 anim:Run = "5f607182-93a4-4bc5-d6e7-e8f90a1b2c3d"
@@ -118,7 +121,6 @@ scene:Fox = "1b2c3d4e-5f60-4781-92a3-b4c5d6e7e8f9"
 skel:Armature = "4e5f6071-8293-4ab4-c5d6-e7e8f90a1b2c"
 
 [sub_asset_overrides]
-anim:Run.loop = false
 mat:FoxMat.material = "res://materials/fox_fur.y_material"
 ```
 
@@ -152,7 +154,7 @@ Every file format and tool in the asset pipeline is designed so Git diffs stay t
   - Never write `mtime`, content hashes, absolute paths, usernames, or editor camera state into tracked files — re-saving an unchanged asset or editing a binary `.glb` produces a **zero-line diff**.
 - **Zero merge hotspots:**
   - Decentralized per-file `.import` sidecars (no central committed manifest like Kohi's `asset_manifest.kson`) — two people adding different assets never touch the same file.
-  - **Inherited scenes:** imported `.glb`/`.blend`/`.usd` models stay read-only base scenes; `fox.y_scene` inherits from `fox.glb` and stores only overrides and extra components so artist re-exports and gameplay edits don't collide. The scenes' side is done ([history](scenes-history.md#step-5-scenes-in-scenes-2026-12-26)): `instance=` can be a model, and a scene keeps its changes to one. A model is one entity until step 3 gives it parts, which then need IDs that stay the same when it is exported again.
+  - **Inherited scenes:** imported `.glb`/`.blend`/`.usd` models stay read-only base scenes; `fox.y_scene` inherits from `fox.glb` and stores only overrides and extra components so artist re-exports and gameplay edits don't collide. The scenes' side is done ([history](scenes-history.md#step-5-scenes-in-scenes-2026-12-26)): `instance=` can be a model, and a scene keeps its changes to one. A model is still one entity. Its cooked file has the tree of its nodes, for when it becomes several, which then need IDs that stay the same when it is exported again.
   - **Inline `[sub_resource]` promotion:** keep tiny one-off tweaks inline to avoid file spam, and promote to an external `ASSET_ID` with one click when reused.
 - **Readable diffs & safe file operations:**
   - Dual `id` + `path` in `[ext_resource]` gives reviewers human-readable diffs while keeping references safe across renames/moves.
@@ -175,7 +177,7 @@ Importers and exporters never convert straight from one file format to another. 
 All importers and exporters sit behind C plugin vtables (`ASSET_IMPORTER_PLUGIN` / `ASSET_EXPORTER_PLUGIN`) registered with the asset cooker / editor — mirroring the engine's existing renderer and UI plugin pattern:
 
 1. **glTF 2.0 (import + export) — built into the asset tool:**
-   - Reuses vendored `cgltf.h` for import and adds `cgltf_write.h` (or a small C writer) for export.
+   - Uses vendored `cgltf.h` for import (done) and adds `cgltf_write.h` (or a small C writer) for export.
    - Baseline interchange format for the cooker, automated round-trip tests, and DCC hand-offs.
 2. **`.blend` (import):**
    - **Phase A (primary):** headless Blender bridge (`blender --background --python export_gltf.py -- <in.blend> <out.glb>`), then feed the `.glb` into the glTF importer → `ASSET_DOC`. Version-proof across Blender 3.x/4.x/5.x, preserves modifiers, Geometry Nodes, Principled BSDF, armatures, and actions. Cache key includes both `.blend` hash and detected Blender version so Blender only runs when the file changes.
@@ -216,15 +218,16 @@ Because cooking already inspects every vertex, texture mip, skeleton, animation,
 
 ## Steps
 
-Each step fits roughly one session. Finished steps are in [assets-history.md](assets-history.md): 1 (paths with mounts, `ASSET_ID`, `yname`) and 2 (`ytext`, `.import` files, parts, registry).
+Each step fits roughly one session. Finished steps are in [assets-history.md](assets-history.md): 1 (paths with mounts, `ASSET_ID`, `yname`), 2 (`ytext`, `.import` files, parts, registry) and the first part of 3 (`ASSET_DOC`, cooker, glTF and `.obj` through it).
 
-**Order:** [scenes](roadmap-scenes.md) are done, so step 3 and on.
+**Order:** [scenes](roadmap-scenes.md) are done, so the rest of step 3 and on.
 
-### 3. `ASSET_DOC` interchange IR, Asset Cooker (`zig build assets` + in-process `ywmaa cook`), & optional runtime importers
-- **Scope:** Define `ASSET_DOC` and the `ASSET_IMPORTER_PLUGIN` / `ASSET_EXPORTER_PLUGIN` C ABI. Build a shared linkable cooker module (`engine/src/assets/`) embedded **in-process inside the `ywmaa` Editor/CLI binary** (`ywmaa cook`) *and* wrapped by the standalone CLI (`asset_tool` via `zig build assets`) so end users never need `zig` installed. It reads source files + `.import` sidecars, converts via importers into `ASSET_DOC`, normalizes coordinates/units, runs the memory analyzer to compute `ASSET_MEMORY_FOOTPRINT` per target, and writes versioned binary blobs (`RESOURCE_MAGIC` + footprint header) into `.ywmaa/cache/<uuid>.<target>` plus the registry index and cache hash manifest. Core lightweight importers (`.obj`, images, `.y_material`, and glTF/GLB in Step 6) are linked into the engine **by default** (`-Druntime-importers=true`, Godot-style dynamic runtime import) and compiled out cleanly with **`-Druntime-importers=false`** (automatic on `YPLATFORM_NONE`).
-- **Files:** `engine/src/assets/asset_doc.{h,c}`, `engine/src/assets/asset_plugin.h`, `tools/asset_cooker/`, `build.zig`.
-- **Watch out:** Store source content hash, `.import` settings hash, and tool/Blender version strictly in `.ywmaa/cache/` (never in committed `.import` files) so unchanged files skip re-cooking without dirtying Git. Ensure `-Druntime-importers=false` links with zero `cgltf`/`stb_image`/encoder symbols.
-- **Done when:** `zig build assets -- --target=pc` cooks Sponza and test models into `.ywmaa/cache/` with accurate per-asset `ASSET_MEMORY_FOOTPRINT` metadata incrementally (second run cooks 0 files); default runtime builds can load raw assets dynamically via `ASSET_DOC`; and `-Druntime-importers=false` builds and runs strictly from cooked blobs.
+### 3. Cooked textures, memory footprints and builds without importers
+The second part of this step. The first is done ([history](assets-history.md#step-3-part-1-asset_doc-the-cooker-and-gltf-through-it-2026-12-26)): `ASSET_DOC`, the cooker, and glTF and `.obj` models through it.
+- **Scope:** The cooker also makes textures: BC7 for PCs, ASTC for Android and Quest, plain pictures for the web, with their mipmaps, as `cooked://<id>.<target>.<extension>`. This replaces the separate tool behind `-Dcompress-textures` and the cache in `cache://textures`. It computes an `ASSET_MEMORY_FOOTPRINT` per asset and target, and writes it into the cooked files and the registry's index. **`-Druntime-importers=false`** (automatic on `YPLATFORM_NONE`) leaves the importers, `cgltf` and the picture decoders out, and apps then don't need the sources in their package.
+- **Files:** `engine/src/assets/asset_cook_texture.{h,c}`, `engine/src/assets/asset_cooker.c`, `asset_cooked.h`, `image_loader.c`, `texture_system.c`, `build.zig`.
+- **Watch out:** A texture is compressed by what it is used for (color, normal, roughness), which only its materials know. Pictures inside models are written as they are for now, as `cooked://<id>.png`, and need the same. Compressing is slow, so files have to be made on several threads.
+- **Done when:** `zig build assets -- --target=pc` cooks all models and textures with correct footprints, a second run cooks 0 files, and a build with `-Druntime-importers=false` runs from cooked files alone, without the symbols of `cgltf` and `stb_image`.
 
 ### 4. Typed generational `ASSET_HANDLE`s, async loading, and hot-reload
 - **Scope:** Wrap runtime assets in typed generational handles (`ASSET_HANDLE` / `MESH_HANDLE` / `TEXTURE_HANDLE` / `MATERIAL_HANDLE`) backed by `POOL_ALLOCATOR`, refcounting, placeholder fallback assets while `job_system` streams asynchronously, and safe in-place replacement when a file changes on disk (file watcher triggers re-cook → swap).
@@ -238,11 +241,11 @@ Each step fits roughly one session. Finished steps are in [assets-history.md](as
 - **Watch out:** Coordinate with **Memory Roadmap Step 4** (static `LEVEL_MEMORY_MANIFEST` sizes asset/level arenas deterministically, while runtime profiles cover dynamic gameplay/frame allocations) and support patch/DLC override mounts later by stacking `.ypak` priorities.
 - **Done when:** The testbed launches, pre-flight checks the manifest, loads Sponza strictly from a single `.ypak` archive into an exact-sized level `LINEAR_ALLOCATOR` with **0 heap growths**, unloads it cleanly in O(1) after the frame fence, and runs with zero loose files under `assets/`.
 
-### 6. Full glTF 2.0 import & export
-- **Scope:** Move full glTF/GLB import (including full PBR metallic-roughness, emissive, AO, alpha mode, cameras, lights, skins, animations, and sub-asset UUID preservation) into the `gltf` importer plugin targeting `ASSET_DOC`. Implement the `gltf` exporter plugin (`ASSET_DOC` → `.glb` / `.gltf` + `.bin`).
-- **Files:** `tools/asset_cooker/plugins/gltf_plugin.{h,c}`, `engine/src/assets/asset_doc.{h,c}`, round-trip tests.
+### 6. glTF 2.0 export, and the rest of the import
+- **Scope:** Import goes through `ASSET_DOC` since step 3, with cameras, lights and custom properties read into the document. What is left: cooking cameras and lights, vertex colors and second texture coordinates once the shaders use them, more than one moving skeleton per model, and models whose parts become entities of their own ([scenes](roadmap-scenes.md)). Then the exporter plugin (`ASSET_DOC` → `.glb` / `.gltf` + `.bin`).
+- **Files:** `engine/src/assets/importers/importer_gltf.c`, `engine/src/assets/exporters/exporter_gltf.c`, `engine/src/assets/asset_doc.{h,c}`, round-trip tests.
 - **Watch out:** Preserve original node/mesh/material names so sub-asset UUID keys in `.import` remain deterministic across DCC re-exports.
-- **Done when:** Sample glTF models (including animated characters and PBR materials) import into `.ywmaa/cache/`, and exporting an `ASSET_DOC` to `.glb` and re-importing produces matching hierarchy, geometry, materials, and animations.
+- **Done when:** Exporting an `ASSET_DOC` to `.glb` and importing it again produces matching hierarchy, geometry, materials, and animations.
 
 ### 7. `.blend` import via headless Blender bridge
 - **Scope:** Add a `blend` importer plugin that locates Blender (`PATH`, env var, or gitignored `.ywmaa/local.cfg` — never in tracked files), runs a small bundled Python script (`blender --background --python ...`) to export a temp `.glb`, and feeds it through the glTF importer into `ASSET_DOC`. Store the detected Blender version string in the `.ywmaa/cache/` key (not in `.import`).
@@ -276,6 +279,10 @@ Each step fits roughly one session. Finished steps are in [assets-history.md](as
 
 ## Decisions
 
+- **Cooked models are one file, their parts by choice** (owner, 2026-12-26): nodes, meshes, skeletons and animations are together in one `.y_model`, each part with its ID. `separate_parts = true` in the `.import` file makes each its own file, in the same form. Materials and pictures are always files of their own.
+- **`ASSET_DOC` is open structs** (owner, 2026-12-26): lists in one arena that refer to each other by index, a list per vertex attribute, and plugins as small tables of functions.
+- **Nodes of a model place its meshes** (owner, 2026-12-26): a model stays one entity, and looks as in other programs.
+- **Apps contain cooked models and their sources** (owner, 2026-12-26): until `-Druntime-importers=false` comes, together with cooked textures.
 - **Which files use `ytext`** (owner, 2026-12-25): `.y_material` now, `.shadercfg` with renderer step 4, `.fontcfg` when a font's `.import` file can hold the names of its faces. `.y_simple_scene` was replaced by `.y_scene`.
 - **Unified canonical text format (`ytext`)** (owner, 2026-12-25): Godot-style `[section]` blocks (`[ext_resource]`, `[sub_resource]`, `[settings]`, `[entity]`) with sorted `key = value` and inline `{ ... }` / `[ ... ]` literals, omitted defaults, and UTF-8/LF — shared by `.import`, `.y_material`, `.y_scene`, and `project.yproj`.
 - **Package-scoped VFS mounts & `yname`** (owner, 2026-12-25): named mounts (`engine://`, `res://`, plugins, `.ypak` overlays) over one VFS layer, plus interned `u64` `yname` (Kohi `kname`-style) for runtime node/bone/sub-asset/parameter names while assets use 128-bit `ASSET_ID` + `res://` path hints.

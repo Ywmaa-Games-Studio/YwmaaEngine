@@ -72,6 +72,12 @@ YAPI void filesystem_read_cancel(u32 request);
 
 /** @brief The size of a file that isn't open. Never waits for files the user chose. */
 YAPI b8 filesystem_file_size(const char* path, u64* out_size);
+/**
+ * @brief The size of a file, and when it was last changed. Doesn't open it.
+ * @param out_modified As exact as the system knows it. Only good for comparing. 0 if unknown.
+ * @returns False if there is no such file. Folders aren't files.
+ */
+YAPI b8 filesystem_file_info(const char* path, u64* out_size, i64* out_modified);
 /** @brief Whether a file or folder that exists can be written. Some browsers only let folders be read. */
 YAPI b8 filesystem_is_writable(const char* path);
 

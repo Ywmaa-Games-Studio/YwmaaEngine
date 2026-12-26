@@ -209,6 +209,25 @@ void layer2_destroy(void) {
     PRINT_INFO("LAYER2 destroy!")
 }
 
+static void layers_add(void) {
+    LAYER layer1 = {0};
+    LAYER layer2 = {0};
+    layer1.init = layer1_init;
+    layer1.update = layer1_update;
+    layer1.destroy = layer1_destroy;
+    layer2.init = layer2_init;
+    layer2.update = layer2_update;
+    layer2.destroy = layer2_destroy;
+    layers_system_push(&layer2);
+    layers_system_push(&layer1);
+}
+
+// The engine calls their functions, which are gone when this library is unloaded.
+static void layers_remove(void) {
+    layers_system_pop();
+    layers_system_pop();
+}
+
 b8 application_init(APPLICATION* application_instance) {
     PRINT_DEBUG("application_init() called!");
 
@@ -232,16 +251,7 @@ b8 application_init(APPLICATION* application_instance) {
 
     yzero_memory(&state->update_clock, sizeof(native_clock));
     yzero_memory(&state->render_clock, sizeof(native_clock));
-    LAYER layer1 = {0};
-    LAYER layer2 = {0};
-    layer1.init = layer1_init;
-    layer1.update = layer1_update;
-    layer1.destroy = layer1_destroy;
-    layer2.init = layer2_init;
-    layer2.update = layer2_update;
-    layer2.destroy = layer2_destroy;
-    layers_system_push(&layer2);
-    layers_system_push(&layer1);
+    layers_add();
 
     if (engine_character_stress_get() > 0) {
         game_world_load_characters(state, engine_character_stress_get());
@@ -457,6 +467,7 @@ void application_lib_on_unload(struct APPLICATION* application_instance) {
     game_windows_remove(application_instance);
     game_remove_keymaps(application_instance);
     game_editor_code_unload((TESTBED_GAME_STATE*)application_instance->state);
+    layers_remove();
 }
 
 void application_lib_on_load(struct APPLICATION* application_instance) {
@@ -471,6 +482,7 @@ void application_lib_on_load(struct APPLICATION* application_instance) {
         game_setup_keymaps(application_instance);
         game_actions_setup(application_instance);
         game_editor_code_load((TESTBED_GAME_STATE*)application_instance->state);
+        layers_add();
     }
 }
 

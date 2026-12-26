@@ -230,4 +230,4 @@ The leak report of Debug builds listed 65 allocations when the testbed closed an
 - **Also leaked while running:** fonts, names and passes of render views with every renderer rebuild, and console commands and key bindings with every reload of the game library.
 - **Texture loading jobs own no memory:** they can be dropped when the program ends while textures load.
 - **Checked in Debug:** testbed and editor on Vulkan, WebGPU, X11 and Wayland, with the scene, the editor in the game, a second window, a reload of the game library, `--stress-rebuild=2` and `--stress-swap=2`.
-- **Open:** reloading the game library can crash with `-Deditor=true`, also before this. Probably the testbed's demo layers, which still call the old library.
+- **Fixed after it:** reloading the game library could crash, seen with `-Deditor=true`. The testbed's two demo layers kept pointers to functions of the old library. Now they are removed before it is unloaded and added again after. Several reloads in a row work, also with the scene and the editor in the game.

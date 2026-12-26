@@ -31,7 +31,9 @@ void webgpu_image_create(
     out_image->height = height;
     out_image->mip_levels = mip_levels > 0 ? mip_levels : 1;
     out_image->layer_count = type == TEXTURE_TYPE_CUBE ? 6 : (type == TEXTURE_TYPE_2D_ARRAY ? YMIN(YMAX(layer_count, 1u), TEXTURE_MAX_LAYERS) : 1);
-    
+    static u32 last_serial = 0;
+    out_image->serial = ++last_serial;
+
     // Creation info.
     WGPUTextureDescriptor texture_desc = {0};
     texture_desc.nextInChain = NULL;
@@ -112,6 +114,7 @@ void webgpu_image_copy_from_buffer(
     const void* data,
     u8 bytes_per_pixel
     ) {
+    context->has_queued_uploads = true;
     // Arguments telling how the C side pixel memory is laid out
     WGPUTexelCopyBufferLayout source;
     source.offset = 0;
@@ -285,7 +288,7 @@ void webgpu_image_copy_pixel_to_buffer(
     }
 }
 
-void webgpu_image_destroy(WEBGPU_IMAGE* image, E_TEXTURE_FORMAT format, u8 channel_count, E_TEXTURE_TYPE type) {
+void webgpu_image_destroy(WEBGPU_CONTEXT* context, WEBGPU_IMAGE* image, E_TEXTURE_FORMAT format, u8 channel_count, E_TEXTURE_TYPE type) {
     if (!image) {
         PRINT_ERROR("webgpu_image_destroy: image is NULL.");
         return;
@@ -304,6 +307,14 @@ void webgpu_image_destroy(WEBGPU_IMAGE* image, E_TEXTURE_FORMAT format, u8 chann
     if (image->handle) {
         const u32 buffer_size = image_size_get(image, type, format, channel_count, YMAX(image->mip_levels, 1));
         yfree_report(buffer_size, MEMORY_TAG_GPU_LOCAL);
+#ifndef YPLATFORM_WEB
+        // wgpu-native refuses the next submit if a texture with a waiting upload is gone. Browsers allow that.
+        if (context->has_queued_uploads) {
+            WGPUCommandBuffer nothing = 0;
+            wgpuQueueSubmit(context->queue, 0, &nothing);
+            context->has_queued_uploads = false;
+        }
+#endif
         wgpuTextureDestroy(image->handle);
         wgpuTextureRelease(image->handle);
         image->handle = 0;

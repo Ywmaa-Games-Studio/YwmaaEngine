@@ -35,6 +35,8 @@ typedef struct WEBGPU_IMAGE {
     /** @brief 0 means the same as 1. */
     u32 mip_levels;
     u32 layer_count;
+    /** @brief No other image ever has the same. The IDs and generations of textures come again. */
+    u32 serial;
 } WEBGPU_IMAGE;
 
 typedef struct WEBGPU_PIPELINE {
@@ -88,9 +90,7 @@ typedef struct WEBGPU_RENDERPASS {
 
 
 typedef struct WEBGPU_BIND_GROUP_STATE {
-    // One per frame
-    u8 generations;
-    u32 ids;
+    u32 image_serial;
 } WEBGPU_BIND_GROUP_STATE;
 
 #define WEBGPU_MAX_SHADERS 192
@@ -107,7 +107,7 @@ typedef struct WEBGPU_SHADER_BIND_GROUP_SET_STATE {
     /** @brief The textures bind group for this instance. */
     WGPUBindGroup textures_bind_group;
 
-    /** @brief A bind state per binding, tracking texture id/generation. */
+    /** @brief A bind state per binding, tracking its image. */
     WEBGPU_BIND_GROUP_STATE bind_group_states[WEBGPU_SHADER_MAX_BINDINGS];
 } WEBGPU_SHADER_BIND_GROUP_SET_STATE;
 
@@ -341,6 +341,8 @@ typedef struct WEBGPU_CONTEXT {
     u8 depth_channel_count;
     WGPUSurface surface;
     WGPUQueue queue;
+    /** @brief Uploads of textures wait for the next submit. */
+    b8 has_queued_uploads;
     WGPUCommandEncoder encoder;
     struct SHADER* current_shader;
 

@@ -1046,3 +1046,13 @@ Sponza, frame p50 in ms, 1,800 frames, without the UI, old and new in turns:
 The phone drew 1,200 frames per run. Single draws on the phone (it uses multi-draw by default) are about 0.2 ms slower, 1%. With foveation, the Quest was 0.1 to 0.3 ms slower in the first four rounds and equal in the last two, which had the final version on a newer main. A trial that prepared the normal and the view direction later wasn't faster, so it was left out.
 
 **When the renderer is rebuilt on Android** (Home, then back), Sponza is there again after 1.6 instead of 1.2 seconds. Pipelines are now made while loading, not when the first object that needs them comes into view, which used to stop the picture for about 0.2 seconds.
+
+### Loading and unloading while textures load (2026-12-26)
+
+Loading and unloading Sponza every 20 frames, while its textures were still loading, crashed after a few rounds on Vulkan and WebGPU. There were three mistakes:
+
+- **A new image looked like a destroyed one.** Descriptor sets and bind groups were kept as long as the ID and generation of a texture were the same, but both start again when a texture is loaded again in the same place, so a set could point to an image that was gone. Now each image has a number that never comes again (`serial` in `VULKAN_IMAGE` and `WEBGPU_IMAGE`), and only that is compared.
+- **The texture list of multi-draw only grew.** After enough reloads its 2,048 places would have been used up, and all new textures drawn as the default one. A destroyed image now frees its places.
+- **WebGPU (native):** `wgpu-native` refuses a submit when a texture was destroyed whose upload is still waiting. The uploads are now sent off first.
+
+Checked with a temporary switch that loads and unloads the scene every 7, 13 or 20 frames: 20 to 80 rounds in 45 seconds each, without errors, on Vulkan (multi-draw, `--no-mdi`, `--vulkan-legacy`) and WebGPU, most of them in Debug with validation. All pictures stayed the same.

@@ -74,5 +74,5 @@ void webgpu_image_copy_pixel_to_buffer(
     WGPUCommandEncoder* command_encoder);
 
 
-void webgpu_image_destroy(WEBGPU_IMAGE* image, E_TEXTURE_FORMAT format, u8 channel_count, E_TEXTURE_TYPE type);
+void webgpu_image_destroy(WEBGPU_CONTEXT* context, WEBGPU_IMAGE* image, E_TEXTURE_FORMAT format, u8 channel_count, E_TEXTURE_TYPE type);
 

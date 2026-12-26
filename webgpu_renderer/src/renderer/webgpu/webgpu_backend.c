@@ -590,7 +590,7 @@ void webgpu_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
 
     if (context->depth_texture) {
         if (context->depth_texture->internal_data) {
-            webgpu_image_destroy((WEBGPU_IMAGE*)context->depth_texture->internal_data, TEXTURE_FORMAT_RGBA8, context->depth_texture->channel_count, context->depth_texture->type);
+            webgpu_image_destroy(context, (WEBGPU_IMAGE*)context->depth_texture->internal_data, TEXTURE_FORMAT_RGBA8, context->depth_texture->channel_count, context->depth_texture->type);
             yfree(context->depth_texture->internal_data);
             context->depth_texture->internal_data = 0;
         }
@@ -857,6 +857,7 @@ b8 webgpu_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
 
     // Finally submit the command queue
     wgpuQueueSubmit(context->queue, 1, &command);
+    context->has_queued_uploads = false;
 
     if (kick_ts_map) {
         context->timestamp_submit_time = platform_get_absolute_time();
@@ -1847,8 +1848,7 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
         b8 rebuild_textures = (object_state->instance_bind_state.textures_bind_group == 0);
         WGPUBindGroupEntry binding[WEBGPU_SHADER_MAX_INSTANCE_TEXTURES];
         yzero_memory(binding, sizeof(binding));
-        u32 resolved_ids[WEBGPU_SHADER_MAX_BINDINGS];
-        u8 resolved_gens[WEBGPU_SHADER_MAX_BINDINGS];
+        u32 image_serials[WEBGPU_SHADER_MAX_BINDINGS];
         u32 texture_count = 0;
 
         if (textures_total_bind_count > 1) {
@@ -1881,13 +1881,9 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
                     return false;
                 }
 
-                u32 tex_id = t->id;
-                u8 tex_gen = (u8)t->generation;
-                resolved_ids[texture_index] = tex_id;
-                resolved_gens[texture_index] = tex_gen;
-
-                WEBGPU_BIND_GROUP_STATE* tex_state = &object_state->instance_bind_state.bind_group_states[texture_index];
-                if (tex_state->ids != tex_id || tex_state->generations != tex_gen) {
+                WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
+                image_serials[texture_index] = image->serial;
+                if (object_state->instance_bind_state.bind_group_states[texture_index].image_serial != image->serial) {
                     rebuild_textures = true;
                 }
 
@@ -1896,7 +1892,6 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
                     PRINT_ERROR("webgpu_renderer_shader_apply_instance: sampler handle %u is invalid for shader '%s'.", (u32)(uintptr_t)map->internal_data, s->name);
                     return false;
                 }
-                WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
                 binding[i].binding = i;
                 binding[i].sampler = sampler;
                 binding[i].textureView = NULL;
@@ -1925,8 +1920,7 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
 
             object_state->instance_bind_state.textures_bind_group = wgpuDeviceCreateBindGroup(context->device, &instance_textures_bind_group_desc);
             for (u32 i = 0; i < texture_count; ++i) {
-                object_state->instance_bind_state.bind_group_states[i].ids = resolved_ids[i];
-                object_state->instance_bind_state.bind_group_states[i].generations = resolved_gens[i];
+                object_state->instance_bind_state.bind_group_states[i].image_serial = image_serials[i];
             }
         }
         //END Check whether the textures bind group must be built or rebuilt.
@@ -1979,10 +1973,6 @@ b8 webgpu_renderer_shader_instance_resources_acquire(RENDERER_PLUGIN* plugin, st
     WEBGPU_SHADER_BIND_GROUP_SET_STATE* set_state = &instance_state->instance_bind_state;
     set_state->textures_bind_group = 0;
     yzero_memory(set_state->bind_group_states, sizeof(WEBGPU_BIND_GROUP_STATE) * WEBGPU_SHADER_MAX_BINDINGS);
-    for (u32 i = 0; i < WEBGPU_SHADER_MAX_BINDINGS; ++i) {
-        set_state->bind_group_states[i].generations = INVALID_ID_U8;
-        set_state->bind_group_states[i].ids = INVALID_ID;
-    }
 
     return true;
 }
@@ -3273,7 +3263,7 @@ static b8 wgpu_recreate_swapchain(RENDERER_PLUGIN* plugin) {
         context->depth_texture->internal_data = yallocate_aligned(sizeof(WEBGPU_IMAGE), 8, MEMORY_TAG_TEXTURE);
         yzero_memory(context->depth_texture->internal_data, sizeof(WEBGPU_IMAGE));
     } else {
-        webgpu_image_destroy((WEBGPU_IMAGE*)context->depth_texture->internal_data, TEXTURE_FORMAT_RGBA8, context->depth_texture->channel_count, context->depth_texture->type);
+        webgpu_image_destroy(context, (WEBGPU_IMAGE*)context->depth_texture->internal_data, TEXTURE_FORMAT_RGBA8, context->depth_texture->channel_count, context->depth_texture->type);
     }
     WEBGPU_IMAGE* depth_image = (WEBGPU_IMAGE*)context->depth_texture->internal_data;
     webgpu_image_create(
@@ -3429,7 +3419,7 @@ void webgpu_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new
         // Data is not preserved because there's no reliable way to map the old data to the new
         // since the amount of data differs.
         WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)t->internal_data;
-        webgpu_image_destroy(image, t->format, t->channel_count, t->type);
+        webgpu_image_destroy(context, image, t->format, t->channel_count, t->type);
 
         WGPUTextureFormat image_format = webgpu_channel_count_to_format(t->channel_count, WGPUTextureFormat_RGBA8Unorm);
 
@@ -3563,11 +3553,11 @@ void webgpu_renderer_texture_destroy(RENDERER_PLUGIN* plugin, TEXTURE* texture){
 
 // WebGPU itself keeps what submitted frames use.
 void webgpu_renderer_texture_retire(RENDERER_PLUGIN* plugin, TEXTURE* texture) {
-    (void)plugin;
+    WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)texture->internal_data;
 
     if (image) {
-        webgpu_image_destroy(image, texture->format, texture->channel_count, texture->type);
+        webgpu_image_destroy(context, image, texture->format, texture->channel_count, texture->type);
         yzero_memory(image, sizeof(WEBGPU_IMAGE));
 
         yfree(texture->internal_data);

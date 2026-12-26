@@ -30,6 +30,9 @@ b8 vulkan_renderer_mdi_shadow_draw(
 b8 vulkan_renderer_mdi_shader_prepare(RENDERER_PLUGIN* plugin, RENDERPASS* pass, const char* shader, u32 variant, b8 is_shadow);
 void vulkan_renderer_mdi_shader_release(RENDERER_PLUGIN* plugin, const char* shader);
 
+/** @brief Its places in the list of textures are free for others. For an image that the GPU is done with. */
+void vulkan_mdi_image_forget(struct VULKAN_CONTEXT* context, u32 image_serial);
+
 b8 vulkan_renderer_instanced_cubes_draw(
     RENDERER_PLUGIN* plugin,
     RENDERPASS* pass,

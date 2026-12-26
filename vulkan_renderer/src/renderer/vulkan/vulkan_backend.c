@@ -2171,8 +2171,7 @@ b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* plugin, SHADER* shader) {
             MEMORY_TAG_ARRAY);
         for (u32 i = 0; i < internal_shader->global_uniform_sampler_count; ++i) {
             for (u32 j = 0; j < VULKAN_MAX_SWAPCHAIN_IMAGES; ++j) {
-                internal_shader->global_sampler_states[i].texture_ids[j] = INVALID_ID;
-                internal_shader->global_sampler_states[i].texture_generations[j] = INVALID_ID;
+                internal_shader->global_sampler_states[i].image_serials[j] = 0;
                 internal_shader->global_sampler_states[i].sampler_ids[j] = INVALID_ID;
             }
         }
@@ -2338,23 +2337,19 @@ b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, SHADER* s) {
                 t = map ? texture_system_get_default_for_use(map->use) : texture_system_get_default_texture();
             }
 
-            u32 tex_id = t->id;
-            u32 tex_gen = t->generation;
+            VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
             u32 samp_id = map ? (u32)(uintptr_t)map->internal_data : RHI_HANDLE_INVALID_ID;
 
             if (!internal->global_sampler_states ||
-                internal->global_sampler_states[i].texture_ids[image_index] != tex_id ||
-                internal->global_sampler_states[i].texture_generations[image_index] != tex_gen ||
+                internal->global_sampler_states[i].image_serials[image_index] != image->serial ||
                 internal->global_sampler_states[i].sampler_ids[image_index] != samp_id) {
                 samplers_dirty = true;
                 if (internal->global_sampler_states) {
-                    internal->global_sampler_states[i].texture_ids[image_index] = tex_id;
-                    internal->global_sampler_states[i].texture_generations[image_index] = tex_gen;
+                    internal->global_sampler_states[i].image_serials[image_index] = image->serial;
                     internal->global_sampler_states[i].sampler_ids[image_index] = samp_id;
                 }
             }
 
-            VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
             image_infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             image_infos[i].imageView = image->view;
             image_infos[i].sampler = vulkan_sampler_get(context, (RHI_SAMPLER){samp_id});
@@ -2447,23 +2442,19 @@ b8 vulkan_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, SHADER* s, b8 
                     t = texture_system_get_default_for_use(map->use);
                 }
 
-                u32 tex_id = t->id;
-                u32 tex_gen = t->generation;
+                VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
                 u32 samp_id = (u32)(uintptr_t)map->internal_data;
 
                 if (!object_state->sampler_states ||
-                    object_state->sampler_states[i].texture_ids[image_index] != tex_id ||
-                    object_state->sampler_states[i].texture_generations[image_index] != tex_gen ||
+                    object_state->sampler_states[i].image_serials[image_index] != image->serial ||
                     object_state->sampler_states[i].sampler_ids[image_index] != samp_id) {
                     samplers_dirty = true;
                     if (object_state->sampler_states) {
-                        object_state->sampler_states[i].texture_ids[image_index] = tex_id;
-                        object_state->sampler_states[i].texture_generations[image_index] = tex_gen;
+                        object_state->sampler_states[i].image_serials[image_index] = image->serial;
                         object_state->sampler_states[i].sampler_ids[image_index] = samp_id;
                     }
                 }
 
-                VULKAN_IMAGE* image = (VULKAN_IMAGE*)t->internal_data;
                 image_infos[i].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 image_infos[i].imageView = image->view;
                 image_infos[i].sampler = vulkan_sampler_get(context, (RHI_SAMPLER){samp_id});
@@ -2618,8 +2609,7 @@ b8 vulkan_renderer_shader_instance_resources_acquire(RENDERER_PLUGIN* plugin, SH
         instance_state->sampler_states = yallocate_aligned(sizeof(VULKAN_SAMPLER_DESCRIPTOR_STATE) * s->instance_texture_count, 8, MEMORY_TAG_ARRAY);
         for (u32 i = 0; i < s->instance_texture_count; ++i) {
             for (u32 j = 0; j < VULKAN_MAX_SWAPCHAIN_IMAGES; ++j) {
-                instance_state->sampler_states[i].texture_ids[j] = INVALID_ID;
-                instance_state->sampler_states[i].texture_generations[j] = INVALID_ID;
+                instance_state->sampler_states[i].image_serials[j] = 0;
                 instance_state->sampler_states[i].sampler_ids[j] = INVALID_ID;
             }
         }

@@ -1,6 +1,7 @@
 #include "vulkan_image.h"
 
 #include "vulkan_device.h"
+#include "vulkan_mdi.h"
 
 #include "core/ymemory.h"
 #include "core/logger.h"
@@ -35,7 +36,9 @@ void vulkan_image_create(
     out_image->mip_levels = mip_levels > 0 ? mip_levels : 1;
     out_image->layer_count = type == TEXTURE_TYPE_CUBE ? 6 : (type == TEXTURE_TYPE_2D_ARRAY ? YMIN(YMAX(layer_count, 1u), TEXTURE_MAX_LAYERS) : 1);
     out_image->memory_flags = memory_flags;
-    
+    static u32 last_serial = 0;
+    out_image->serial = ++last_serial;
+
     // Creation info.
     VkImageCreateInfo image_create_info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     switch (type) {
@@ -515,6 +518,8 @@ void vulkan_image_copy_pixel_to_buffer(
 }
 
 void vulkan_image_destroy(VULKAN_CONTEXT* context, VULKAN_IMAGE* image) {
+    vulkan_mdi_image_forget(context, image->serial);
+    image->serial = 0;
     if (image->view) {
         vkDestroyImageView(context->device.logical_device, image->view, context->allocator);
         image->view = 0;

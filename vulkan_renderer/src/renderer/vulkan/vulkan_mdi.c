@@ -69,10 +69,8 @@ typedef struct VULKAN_MDI_SHADOW_CONSTANTS {
 } VULKAN_MDI_SHADOW_CONSTANTS;
 
 typedef struct VULKAN_MDI_BINDLESS_ENTRY {
-    VkImageView view;
+    u32 image_serial;  // 0: the place is free
     VkSampler sampler;
-    u32 tex_id;
-    u32 tex_gen;
 } VULKAN_MDI_BINDLESS_ENTRY;
 
 /** @brief Variant of the pipelines for shadows. */
@@ -197,22 +195,20 @@ static u32 vulkan_mdi_register_texture(VULKAN_CONTEXT* context, VULKAN_MDI_STATE
     }
     VkSampler sampler = vulkan_mdi_resolve_sampler(context, state, map);
 
+    u32 slot = state->entry_count;
     for (u32 i = 0; i < state->entry_count; ++i) {
         const VULKAN_MDI_BINDLESS_ENTRY* e = &state->entries[i];
-        if (e->view == view && e->sampler == sampler && e->tex_id == tex->id && e->tex_gen == tex->generation) {
+        if (e->image_serial == img->serial && e->sampler == sampler) {
             return i;
         }
+        if (!e->image_serial && slot == state->entry_count) slot = i;
     }
 
-    if (state->entry_count >= VULKAN_MDI_MAX_BINDLESS_TEXTURES) {
+    if (slot >= VULKAN_MDI_MAX_BINDLESS_TEXTURES) {
         return 0;
     }
-
-    u32 slot = state->entry_count++;
-    state->entries[slot].view = view;
-    state->entries[slot].sampler = sampler;
-    state->entries[slot].tex_id = tex->id;
-    state->entries[slot].tex_gen = tex->generation;
+    if (slot == state->entry_count) state->entry_count++;
+    state->entries[slot] = (VULKAN_MDI_BINDLESS_ENTRY){.image_serial = img->serial, .sampler = sampler};
 
     VkDescriptorImageInfo img_info = {0};
     img_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -229,6 +225,13 @@ static u32 vulkan_mdi_register_texture(VULKAN_CONTEXT* context, VULKAN_MDI_STATE
     vkUpdateDescriptorSets(context->device.logical_device, 1, &write, 0, 0);
 
     return slot;
+}
+
+void vulkan_mdi_image_forget(VULKAN_CONTEXT* context, u32 image_serial) {
+    VULKAN_MDI_STATE* state = context->mdi_state;
+    for (u32 i = 0; state && image_serial && i < state->entry_count; ++i) {
+        if (state->entries[i].image_serial == image_serial) state->entries[i] = (VULKAN_MDI_BINDLESS_ENTRY){0};
+    }
 }
 
 static VULKAN_MDI_STATE* vulkan_mdi_state_get(VULKAN_CONTEXT* context) {

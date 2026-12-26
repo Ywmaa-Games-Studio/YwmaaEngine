@@ -94,6 +94,8 @@ typedef struct VULKAN_IMAGE {
     u32 mip_levels;
     /** @brief 0 means the same as 1, as for images that belong to a swapchain. */
     u32 layer_count;
+    /** @brief No other image ever has the same. Handles, and the IDs and generations of textures, come again. */
+    u32 serial;
 } VULKAN_IMAGE;
 
 typedef enum VULKAN_RENDER_PASS_STATE {
@@ -293,8 +295,7 @@ typedef struct VULKAN_SHADER_DESCRIPTOR_SET_STATE {
 } VULKAN_SHADER_DESCRIPTOR_SET_STATE;
 
 typedef struct VULKAN_SAMPLER_DESCRIPTOR_STATE {
-    u32 texture_ids[VULKAN_MAX_SWAPCHAIN_IMAGES];
-    u32 texture_generations[VULKAN_MAX_SWAPCHAIN_IMAGES];
+    u32 image_serials[VULKAN_MAX_SWAPCHAIN_IMAGES];
     u32 sampler_ids[VULKAN_MAX_SWAPCHAIN_IMAGES];
 } VULKAN_SAMPLER_DESCRIPTOR_STATE;
 

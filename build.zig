@@ -95,6 +95,9 @@ pub fn build(b: *std.Build) !void {
         else => null,
     };
 
+    // 3D physics (docs/roadmap-physics.md).
+    const physics_option = b.option(enum { jolt, none }, "physics", "3D physics: jolt, or none to leave it out [default: jolt]") orelse .jolt;
+
     if (is_android) {
         std.debug.print("Building for Android...\n", .{});
     }
@@ -224,6 +227,10 @@ pub fn build(b: *std.Build) !void {
     if (ui_imgui) {
         try engine_flags.append("-DYUI_IMGUI");
         try testbed_flags.append("-DYUI_IMGUI");
+    }
+    if (physics_option == .none) {
+        try engine_flags.append("-DYPHYSICS_NONE");
+        try testbed_flags.append("-DYPHYSICS_NONE");
     }
     // Engine Flag -DYEXPORT
     // Testbed Flag -DYIMPORT
@@ -507,6 +514,10 @@ pub fn build(b: *std.Build) !void {
     }
     //END ************ EDITOR ************//
 
+    // Loaded when the first physics world is created. On web it is a library that is linked into the program.
+    const physics_plugin: ?*std.Build.Step.Compile = if (physics_option == .jolt) try addPhysicsJolt(b, io, target, optimize, libengine, if (android_apk) |apk| apk.ndk.sysroot_path else null) else null;
+    if (is_web and physics_plugin != null) libengine.root_module.addIncludePath(b.path("physics_jolt/src"));
+
     //START ************ GAME LIB ************//
     const testbed_lib = b.addLibrary(.{ //addStaticLibrary/addSharedLibrary
         .linkage = .dynamic, // make it a shared library
@@ -766,6 +777,7 @@ pub fn build(b: *std.Build) !void {
             apk.addArtifact(webgpu_plugin);
             if (ywmaa_ui_plugin) |plugin| apk.addArtifact(plugin);
             if (imgui_ui_plugin) |plugin| apk.addArtifact(plugin);
+            if (physics_plugin) |plugin| apk.addArtifact(plugin);
             apk.addArtifact(testbed_lib);
         } else {
             b.installArtifact(vulkan_plugin); //use this when the vulkan_plugin is compiled as a shared library
@@ -774,6 +786,7 @@ pub fn build(b: *std.Build) !void {
             b.installArtifact(webgpu_plugin); //use this when the webgpu_plugin is compiled as a shared library
             if (ywmaa_ui_plugin) |plugin| b.installArtifact(plugin);
             if (imgui_ui_plugin) |plugin| b.installArtifact(plugin);
+            if (physics_plugin) |plugin| b.installArtifact(plugin);
             b.installArtifact(testbed_lib); //use this when the game is compiled as a shared library
             // The editor as a program of its own: `zig build editor -- <project>`.
             if (ywmaa_ui_plugin) |ui_plugin| {
@@ -958,6 +971,7 @@ pub fn build(b: *std.Build) !void {
 
         // Add the engine and testbed as inputs
         emcc.addFileArg(libengine.getEmittedBin());
+        if (physics_plugin) |plugin| emcc.addFileArg(plugin.getEmittedBin());
 
         //emcc.step.dependOn(&emcc_config.step);
         // Make sure the engine and testbed are built first
@@ -980,6 +994,10 @@ pub fn build(b: *std.Build) !void {
 
     if (android_apk) |apk| {
         const installed_apk = apk.addInstallApk();
+        // addInstallApk keeps debug information in all but the smallest builds: 29 MB of it for Jolt.
+        if (physics_plugin) |plugin| {
+            if (!is_debug) plugin.root_module.strip = true;
+        }
         b.getInstallStep().dependOn(&installed_apk.step);
 
         const run_step = b.step("run", "Install and run the app on a connected Android device");
@@ -1076,6 +1094,11 @@ pub fn build(b: *std.Build) !void {
             unit_tests.root_module.linkLibrary(plugin);
         }
 
+        if (physics_plugin) |plugin| {
+            unit_tests.root_module.addIncludePath(b.path("physics_jolt/src"));
+            unit_tests.root_module.linkLibrary(plugin);
+        }
+
         const run_unit_tests = b.addRunArtifact(unit_tests);
         const test_step = b.step("test", "Run unit tests");
         test_step.dependOn(&run_unit_tests.step);
@@ -1089,6 +1112,7 @@ pub fn build(b: *std.Build) !void {
         // Without audio, nothing of miniaudio is left in the engine.
         if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_", "-stb_vorbis_" });
         addSceneTests(b, test_step, target);
+        try addPhysicsTests(b, io, test_step, target);
 
         // The UI's tests again, with its library instead of the engine.
         if (ui_ywmaa) {
@@ -1752,6 +1776,169 @@ fn addJobProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarg
     if (!no_threads) {
         program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
     }
+    return program;
+}
+
+/// Jolt Physics as the plugin physics_jolt, the only C++ of the engine besides Dear ImGui.
+fn addPhysicsJolt(b: *std.Build, io: std.Io, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, engine: *std.Build.Step.Compile, ndk_sysroot: ?[]const u8) !*std.Build.Step.Compile {
+    const is_web = target.result.os.tag == .emscripten;
+    const is_debug = optimize == .debug;
+    const plugin = b.addLibrary(.{
+        .linkage = if (is_web) .static else .dynamic,
+        .name = "physics_jolt",
+        .root_module = b.createModule(.{
+            .target = if (is_web) engine.root_module.resolved_target.? else target,
+            // Without optimization it is too slow to be of use, so Debug only adds its checks.
+            .optimize = if (is_debug) .ReleaseSafe else optimize,
+            .link_libc = true,
+            // Web and Android have a C++ standard library of their own.
+            .link_libcpp = if (is_web or ndk_sysroot != null) null else true,
+            // Its debug information is ten times as big as the library, which would all be in the APK.
+            .strip = if (is_debug) null else true,
+            .sanitize_c = .off,
+        }),
+    });
+    const module = plugin.root_module;
+    var flags: std.ArrayList([]const u8) = .empty;
+    if (is_web) {
+        const include = "deps/emsdk/upstream/emscripten/cache/sysroot/include";
+        module.addIncludePath(.{ .cwd_relative = include ++ "/c++/v1" }); // before the C headers, also Zig's own
+        for ([_][]const u8{ include ++ "/compat", include }) |path| module.addSystemIncludePath(.{ .cwd_relative = path });
+        try flags.append(b.allocator, "-nostdinc++");
+    } else if (ndk_sysroot) |sysroot| {
+        const triple = switch (target.result.cpu.arch) {
+            .aarch64 => "aarch64-linux-android",
+            .arm => "arm-linux-androideabi",
+            .x86_64 => "x86_64-linux-android",
+            .x86 => "i686-linux-android",
+            else => return error.UnsupportedAndroidArch,
+        };
+        module.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "usr", "include", "c++", "v1" }) });
+        for ([_][]const u8{ "libc++_static.a", "libc++abi.a" }) |name| {
+            module.addObjectFile(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "usr", "lib", triple, name }) });
+        }
+        module.addObjectFile(.{ .cwd_relative = try findNdkLibUnwind(b, io, sysroot, target) });
+        try flags.append(b.allocator, "-nostdinc++");
+    }
+    try joltFlags(b, &flags, is_debug);
+    try addJoltSources(b, io, module, flags.items);
+
+    try flags.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror" });
+    if (is_debug) try flags.append(b.allocator, "-D_DEBUG");
+    addJoltPluginSources(b, module, flags.items);
+    if (!is_web) {
+        module.linkLibrary(engine);
+        module.addRPathSpecial("$ORIGIN");
+        module.addRPathSpecial("$ORIGIN/../lib");
+    }
+    return plugin;
+}
+
+/// Has to be the same for Jolt and what uses its headers.
+fn joltFlags(b: *std.Build, flags: *std.ArrayList([]const u8), checks: bool) !void {
+    try flags.appendSlice(b.allocator, &.{ "-std=c++17", "-fno-exceptions", "-fno-rtti", "-fvisibility=hidden" });
+    // They would run after the engine's heap is gone, if a world still exists when the program ends.
+    try flags.append(b.allocator, "-fno-c++-static-destructors");
+    try flags.append(b.allocator, if (checks) "-DJPH_ENABLE_ASSERTS" else "-DNDEBUG");
+}
+
+fn addJoltSources(b: *std.Build, io: std.Io, module: *std.Build.Module, flags: []const []const u8) !void {
+    const dir_path = "physics_jolt/thirdparty/jolt/Jolt";
+    module.addSystemIncludePath(b.path("physics_jolt/thirdparty/jolt"));
+    var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(b.allocator);
+    defer walker.deinit();
+    b.dependOnDirectoryContents(.{ .cwd_relative = dir_path });
+    while (try walker.next(io)) |entry| {
+        const path = b.pathJoin(&.{ dir_path, entry.path });
+        if (entry.kind == .directory) b.dependOnDirectoryContents(.{ .cwd_relative = path });
+        if (entry.kind != .file or !std.mem.eql(u8, std.fs.path.extension(entry.basename), ".cpp")) continue;
+        // Its GPU backends and object stream are left out, as its own CMake file does when they are off.
+        const parent = std.fs.path.basename(std.fs.path.dirname(path).?);
+        const is_unused = for ([_][]const u8{ "CPU", "DX12", "MTL", "VK", "Shaders", "ObjectStream" }) |name| {
+            if (std.mem.eql(u8, parent, name)) break true;
+        } else false;
+        if (is_unused and !std.mem.eql(u8, entry.basename, "SerializableObject.cpp")) continue;
+        module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+}
+
+fn addJoltPluginSources(b: *std.Build, module: *std.Build.Module, flags: []const []const u8) void {
+    module.addIncludePath(b.path("engine/src"));
+    module.addSystemIncludePath(b.path("physics_jolt/thirdparty/jolt"));
+    for ([_][]const u8{ "physics_jolt/src/jolt_runtime.cpp", "physics_jolt/src/physics_jolt_plugin_main.cpp" }) |path| {
+        module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+}
+
+/// Physics without the engine: `zig build test-physics` (threaded + -DYMEMORY_NO_THREADS, ReleaseSafe + Debug, and none).
+fn addPhysicsTests(b: *std.Build, io: std.Io, test_step: *std.Build.Step, target: std.Build.ResolvedTarget) !void {
+    const physics_step = b.step("test-physics", "Run only the physics tests without the engine, which are part of test");
+    test_step.dependOn(physics_step);
+    // Jolt with its checks, once for all of them.
+    const jolt = b.addLibrary(.{
+        .linkage = .static,
+        .name = "jolt_with_checks",
+        .root_module = b.createModule(.{ .target = target, .optimize = .ReleaseSafe, .link_libc = true, .link_libcpp = true, .sanitize_c = .off }),
+    });
+    var jolt_flags: std.ArrayList([]const u8) = .empty;
+    try joltFlags(b, &jolt_flags, true);
+    try addJoltSources(b, io, jolt.root_module, jolt_flags.items);
+    for ([_]bool{ false, true }) |no_threads| {
+        for ([_]bool{ false, true }) |debug_memory| {
+            const name = b.fmt("physics_test{s}{s}", .{ if (debug_memory) "_debug" else "", if (no_threads) "_nothreads" else "" });
+            physics_step.dependOn(&b.addRunArtifact(try addPhysicsProgram(b, name, target, jolt, no_threads, debug_memory)).step);
+        }
+    }
+    const none = try addPhysicsProgram(b, "physics_test_none", target, null, false, true);
+    physics_step.dependOn(&b.addRunArtifact(none).step);
+    if (target.result.ofmt == .elf) addSymbolCheck(b, physics_step, none, &.{ "+yphysics_world_create", "-physics_jolt_", "-_ZN3JPH" });
+}
+
+fn addPhysicsProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, jolt: ?*std.Build.Step.Compile, no_threads: bool, debug_memory: bool) !*std.Build.Step.Compile {
+    const program = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .target = target, .optimize = if (debug_memory) .Debug else .ReleaseSafe, .link_libc = true, .link_libcpp = if (jolt != null) true else null }),
+    });
+    const module = program.root_module;
+    module.addIncludePath(b.path("engine/src"));
+    module.addIncludePath(b.path("test/src"));
+    var shared: std.ArrayList([]const u8) = .empty;
+    try shared.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Werror", if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0" });
+    if (no_threads) try shared.append(b.allocator, "-DYMEMORY_NO_THREADS");
+    if (jolt) |library| {
+        var flags: std.ArrayList([]const u8) = .empty;
+        try joltFlags(b, &flags, true);
+        try flags.appendSlice(b.allocator, shared.items);
+        module.addIncludePath(b.path("physics_jolt/src"));
+        addJoltPluginSources(b, module, flags.items);
+        module.linkLibrary(library);
+    } else {
+        try shared.append(b.allocator, "-DYPHYSICS_NONE");
+    }
+    try shared.appendSlice(b.allocator, &.{ "-Wpedantic", "-Wno-gnu", "-Wno-missing-braces" });
+    for ([_][]const u8{
+        "test/physics/main.c",
+        "test/jobs/platform.c",
+        "test/src/physics/yphysics_tests.c",
+        "engine/src/physics/yphysics.c",
+        "engine/src/core/plugin_loader.c",
+        "engine/src/core/ystring.c",
+        "engine/src/core/ythread_park.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/data_structures/ring_queue.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/systems/job_system.c",
+    }) |path| {
+        module.addCSourceFile(.{ .file = b.path(path), .flags = shared.items });
+    }
+    if (!no_threads) module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = shared.items });
     return program;
 }
 

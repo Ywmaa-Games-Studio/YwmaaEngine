@@ -18,7 +18,11 @@ typedef double f64;
 
 // Boolean types
 typedef int b32;
+#ifdef __cplusplus
+typedef bool b8;
+#else
 typedef _Bool b8;
+#endif
 
 /** @brief A range, typically of memory */
 typedef struct range {

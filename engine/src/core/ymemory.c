@@ -86,7 +86,8 @@ static const char* memory_tag_strings[MEMORY_TAG_MAX_TAGS] = {
     "HASHTABLE  ",
     "UI         ",
     "POOL       ",
-    "AUDIO      "};
+    "AUDIO      ",
+    "PHYSICS    "};
 
 static const char* memory_tag_short_strings[MEMORY_TAG_MAX_TAGS] = {
     "UNKNOWN",
@@ -118,7 +119,8 @@ static const char* memory_tag_short_strings[MEMORY_TAG_MAX_TAGS] = {
     "HASHTABLE",
     "UI",
     "POOL",
-    "AUDIO"};
+    "AUDIO",
+    "PHYSICS"};
 
 #if YMEMORY_DEBUG
 #define YMEM_DEBUG_HEADER_MAGIC      0x594D4442U  // "YMDB"

@@ -68,6 +68,7 @@
 #include "resources/image_mips_tests.h"
 #include "resources/texture_compress_tests.h"
 #include "resources/animation_tests.h"
+#include "physics/yphysics_tests.h"
 #include "resources/image_png_tests.h"
 #include "resources/material_tests.h"
 
@@ -89,6 +90,7 @@ int main() {
     language_register_tests();
     asset_id_register_tests();
     job_system_register_tests();
+    yphysics_register_tests();
     plugin_schedule_register_tests();
     yname_register_tests();
     ystring_register_tests();

@@ -1,0 +1,231 @@
+#include "physics/yphysics.h"
+
+#ifdef YPHYSICS_NONE
+
+b8 yphysics_is_available(void) { return false; }
+b8 yphysics_world_create(const YPHYSICS_WORLD_CONFIG* config, YPHYSICS_WORLD* out_world) {
+    (void)config;
+    if (out_world) *out_world = (YPHYSICS_WORLD){0};
+    return false;
+}
+void yphysics_world_destroy(YPHYSICS_WORLD world) { (void)world; }
+b8 yphysics_world_is_valid(YPHYSICS_WORLD world) { (void)world; return false; }
+u32 yphysics_world_step(YPHYSICS_WORLD world, f32 dt, u32 collision_steps) {
+    (void)world; (void)dt; (void)collision_steps;
+    return YPHYSICS_STEP_FAILED;
+}
+b8 yphysics_world_gravity_set(YPHYSICS_WORLD world, Vector3 gravity) { (void)world; (void)gravity; return false; }
+b8 yphysics_world_stats(YPHYSICS_WORLD world, YPHYSICS_WORLD_STATS* out_stats) {
+    (void)world;
+    if (out_stats) *out_stats = (YPHYSICS_WORLD_STATS){0};
+    return false;
+}
+b8 yphysics_shape_create(YPHYSICS_WORLD world, const YPHYS_SHAPE_DESC* desc, YPHYS_SHAPE_HANDLE* out_shape) {
+    (void)world; (void)desc;
+    if (out_shape) *out_shape = (YPHYS_SHAPE_HANDLE){0};
+    return false;
+}
+b8 yphysics_shape_destroy(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape) { (void)world; (void)shape; return false; }
+b8 yphysics_body_create(YPHYSICS_WORLD world, const YPHYS_BODY_DESC* desc, YPHYS_BODY_HANDLE* out_body) {
+    (void)world; (void)desc;
+    if (out_body) *out_body = (YPHYS_BODY_HANDLE){0};
+    return false;
+}
+b8 yphysics_body_destroy(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body) { (void)world; (void)body; return false; }
+b8 yphysics_body_is_valid(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body) { (void)world; (void)body; return false; }
+b8 yphysics_body_state_get(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, YPHYS_BODY_STATE* out_state) {
+    (void)world; (void)body;
+    if (out_state) *out_state = (YPHYS_BODY_STATE){0};
+    return false;
+}
+b8 yphysics_body_transform_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 position, Quaternion rotation) {
+    (void)world; (void)body; (void)position; (void)rotation;
+    return false;
+}
+b8 yphysics_body_velocity_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 linear, Vector3 angular) {
+    (void)world; (void)body; (void)linear; (void)angular;
+    return false;
+}
+b8 yphysics_body_user_data_get(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u64* out_user_data) {
+    (void)world; (void)body;
+    if (out_user_data) *out_user_data = 0;
+    return false;
+}
+
+#else
+
+#include "core/logger.h"
+#include "core/plugin_loader.h"
+
+#include <stdatomic.h>
+
+#define DEFAULT_PLUGIN "physics_jolt"
+
+// Only finds worlds by their handles. What a world consists of is its own, so worlds don't share anything here.
+typedef struct WORLD_SLOT {
+    _Atomic u32 generation;  // odd while the world exists
+    _Atomic b8 is_taken;
+    void* world;
+    const YPHYSICS_PLUGIN* plugin;
+} WORLD_SLOT;
+
+static WORLD_SLOT slots[YPHYSICS_MAX_WORLDS];
+
+static YPHYSICS_PLUGIN default_plugin;
+static _Atomic b8 default_plugin_is_loaded;
+static atomic_flag default_plugin_lock = ATOMIC_FLAG_INIT;
+
+static b8 plugin_check(const YPHYSICS_PLUGIN* plugin) {
+    if (plugin->version == YPHYSICS_PLUGIN_VERSION) return true;
+    PRINT_ERROR("Physics plugin '%s' has version %u, but %u is needed.", plugin->name ? plugin->name : "?", plugin->version, YPHYSICS_PLUGIN_VERSION);
+    return false;
+}
+
+static const YPHYSICS_PLUGIN* default_plugin_get(void) {
+    if (atomic_load_explicit(&default_plugin_is_loaded, memory_order_acquire)) return &default_plugin;
+    // Two threads may create the first world at the same time.
+    while (atomic_flag_test_and_set_explicit(&default_plugin_lock, memory_order_acquire)) {
+    }
+    b8 is_loaded = atomic_load_explicit(&default_plugin_is_loaded, memory_order_relaxed);
+    if (!is_loaded) {
+        is_loaded = plugin_create_interface(DEFAULT_PLUGIN, &default_plugin, sizeof(YPHYSICS_PLUGIN)) && plugin_check(&default_plugin);
+        atomic_store_explicit(&default_plugin_is_loaded, is_loaded, memory_order_release);
+    }
+    atomic_flag_clear_explicit(&default_plugin_lock, memory_order_release);
+    return is_loaded ? &default_plugin : 0;
+}
+
+static WORLD_SLOT* slot_find(YPHYSICS_WORLD world) {
+    if (world.index >= YPHYSICS_MAX_WORLDS || !(world.generation & 1U)) return 0;
+    WORLD_SLOT* slot = &slots[world.index];
+    return atomic_load_explicit(&slot->generation, memory_order_acquire) == world.generation ? slot : 0;
+}
+
+b8 yphysics_is_available(void) {
+    return true;
+}
+
+b8 yphysics_world_create(const YPHYSICS_WORLD_CONFIG* config, YPHYSICS_WORLD* out_world) {
+    if (!out_world) return false;
+    *out_world = (YPHYSICS_WORLD){0};
+
+    YPHYSICS_WORLD_CONFIG filled = config ? *config : (YPHYSICS_WORLD_CONFIG){0};
+    if (!filled.plugin) {
+        filled.plugin = default_plugin_get();
+    } else if (!plugin_check(filled.plugin)) {
+        return false;
+    }
+    if (!filled.plugin) return false;
+    if (!filled.has_gravity) filled.gravity = (Vector3){.x = 0.0f, .y = -9.81f, .z = 0.0f};
+    if (!filled.max_bodies) filled.max_bodies = 1024;
+    if (!filled.max_shapes) filled.max_shapes = filled.max_bodies;
+    if (!filled.max_body_pairs) filled.max_body_pairs = filled.max_bodies * 4;
+    if (!filled.max_contact_constraints) filled.max_contact_constraints = filled.max_bodies * 2;
+
+    for (u32 i = 0; i < YPHYSICS_MAX_WORLDS; ++i) {
+        WORLD_SLOT* slot = &slots[i];
+        if (atomic_exchange_explicit(&slot->is_taken, true, memory_order_acquire)) continue;
+        slot->world = filled.plugin->world_create(&filled);
+        if (!slot->world) {
+            atomic_store_explicit(&slot->is_taken, false, memory_order_release);
+            return false;
+        }
+        slot->plugin = filled.plugin;
+        out_world->index = i;
+        out_world->generation = atomic_fetch_add_explicit(&slot->generation, 1U, memory_order_release) + 1U;
+        return true;
+    }
+    PRINT_ERROR("Can't create a physics world: there are %u already.", YPHYSICS_MAX_WORLDS);
+    return false;
+}
+
+void yphysics_world_destroy(YPHYSICS_WORLD world) {
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot) return;
+    atomic_fetch_add_explicit(&slot->generation, 1U, memory_order_acq_rel);
+    slot->plugin->world_destroy(slot->world);
+    slot->world = 0;
+    slot->plugin = 0;
+    atomic_store_explicit(&slot->is_taken, false, memory_order_release);
+}
+
+b8 yphysics_world_is_valid(YPHYSICS_WORLD world) {
+    return slot_find(world) != 0;
+}
+
+u32 yphysics_world_step(YPHYSICS_WORLD world, f32 dt, u32 collision_steps) {
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot || !(dt > 0.0f)) return YPHYSICS_STEP_FAILED;
+    return slot->plugin->world_step(slot->world, dt, collision_steps ? collision_steps : 1U);
+}
+
+b8 yphysics_world_gravity_set(YPHYSICS_WORLD world, Vector3 gravity) {
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot) return false;
+    slot->plugin->world_gravity_set(slot->world, gravity);
+    return true;
+}
+
+b8 yphysics_world_stats(YPHYSICS_WORLD world, YPHYSICS_WORLD_STATS* out_stats) {
+    if (!out_stats) return false;
+    *out_stats = (YPHYSICS_WORLD_STATS){0};
+    WORLD_SLOT* slot = slot_find(world);
+    if (!slot) return false;
+    slot->plugin->world_stats(slot->world, out_stats);
+    return true;
+}
+
+b8 yphysics_shape_create(YPHYSICS_WORLD world, const YPHYS_SHAPE_DESC* desc, YPHYS_SHAPE_HANDLE* out_shape) {
+    if (!out_shape) return false;
+    *out_shape = (YPHYS_SHAPE_HANDLE){0};
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && desc && slot->plugin->shape_create(slot->world, desc, out_shape);
+}
+
+b8 yphysics_shape_destroy(YPHYSICS_WORLD world, YPHYS_SHAPE_HANDLE shape) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->shape_destroy(slot->world, shape);
+}
+
+b8 yphysics_body_create(YPHYSICS_WORLD world, const YPHYS_BODY_DESC* desc, YPHYS_BODY_HANDLE* out_body) {
+    if (!out_body) return false;
+    *out_body = (YPHYS_BODY_HANDLE){0};
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && desc && slot->plugin->body_create(slot->world, desc, out_body);
+}
+
+b8 yphysics_body_destroy(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_destroy(slot->world, body);
+}
+
+b8 yphysics_body_is_valid(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_is_valid(slot->world, body);
+}
+
+b8 yphysics_body_state_get(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, YPHYS_BODY_STATE* out_state) {
+    if (!out_state) return false;
+    *out_state = (YPHYS_BODY_STATE){0};
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_state_get(slot->world, body, out_state);
+}
+
+b8 yphysics_body_transform_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 position, Quaternion rotation) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_transform_set(slot->world, body, position, rotation);
+}
+
+b8 yphysics_body_velocity_set(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, Vector3 linear, Vector3 angular) {
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_velocity_set(slot->world, body, linear, angular);
+}
+
+b8 yphysics_body_user_data_get(YPHYSICS_WORLD world, YPHYS_BODY_HANDLE body, u64* out_user_data) {
+    if (!out_user_data) return false;
+    *out_user_data = 0;
+    WORLD_SLOT* slot = slot_find(world);
+    return slot && slot->plugin->body_user_data_get(slot->world, body, out_user_data);
+}
+
+#endif

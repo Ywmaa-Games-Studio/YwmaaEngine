@@ -1,0 +1,121 @@
+#pragma once
+// Types of 3D physics that the engine and a backend such as physics_jolt share. Plain C: a backend's own
+// types, and C++, never get out of its library.
+
+#include "defines.h"
+#include "math/math_types.h"
+
+// Changes when YPHYSICS_PLUGIN or a struct it uses does, so that an old library isn't used by mistake.
+#define YPHYSICS_PLUGIN_VERSION 1U
+
+// Handles: once the object is gone, its handle stays invalid, also if the index is used again.
+// All zero is never valid.
+typedef struct YPHYSICS_WORLD {
+    u32 index;
+    u32 generation;
+} YPHYSICS_WORLD;
+
+typedef struct YPHYS_BODY_HANDLE {
+    u32 index;
+    u32 generation;
+} YPHYS_BODY_HANDLE;
+
+typedef struct YPHYS_SHAPE_HANDLE {
+    u32 index;
+    u32 generation;
+} YPHYS_SHAPE_HANDLE;
+
+typedef enum E_YPHYS_SHAPE_TYPE {
+    YPHYS_SHAPE_TYPE_BOX,
+    YPHYS_SHAPE_TYPE_SPHERE,
+} E_YPHYS_SHAPE_TYPE;
+
+typedef struct YPHYS_SHAPE_DESC {
+    E_YPHYS_SHAPE_TYPE type;
+    Vector3 half_extents;  // box, in meters
+    f32 radius;            // sphere, in meters
+    f32 density;           // kg/m³, 0 for 1000 (water)
+} YPHYS_SHAPE_DESC;
+
+typedef enum E_YPHYS_BODY_TYPE {
+    YPHYS_BODY_TYPE_STATIC,     // never moves
+    YPHYS_BODY_TYPE_KINEMATIC,  // moved by its velocity only, pushes dynamic ones
+    YPHYS_BODY_TYPE_DYNAMIC,    // moved by forces
+} E_YPHYS_BODY_TYPE;
+
+typedef struct YPHYS_BODY_DESC {
+    E_YPHYS_BODY_TYPE type;
+    YPHYS_SHAPE_HANDLE shape;
+    Vector3 position;
+    Quaternion rotation;  // all zero means not turned
+    Vector3 linear_velocity;
+    Vector3 angular_velocity;  // radians per second
+    f32 friction;              // from 0
+    f32 restitution;           // 0 doesn't bounce, 1 keeps all its speed
+    u64 user_data;
+} YPHYS_BODY_DESC;
+
+typedef struct YPHYS_BODY_STATE {
+    Vector3 position;
+    Quaternion rotation;
+    Vector3 linear_velocity;
+    Vector3 angular_velocity;
+    b8 is_awake;
+} YPHYS_BODY_STATE;
+
+struct YPHYSICS_PLUGIN;
+
+// All zero gives a world for a small game. Everything is allocated when the world is created.
+typedef struct YPHYSICS_WORLD_CONFIG {
+    const struct YPHYSICS_PLUGIN* plugin;  // the backend, 0 for the one that was built. It has to outlive the world
+    b8 has_gravity;                        // whether gravity below is used. Without, it is 9.81 m/s² down
+    Vector3 gravity;
+    u32 max_bodies;               // 0 for 1024
+    u32 max_shapes;               // 0 for as many as bodies
+    u32 max_body_pairs;           // bodies that may be close to each other, 0 for 4 per body
+    u32 max_contact_constraints;  // bodies that may touch each other, 0 for 2 per body
+    u64 scratch_size;             // for a step's own data, 0 to choose by the numbers above
+    // Steps run on the calling thread alone. For many small worlds, of which each is one job.
+    b8 single_threaded;
+} YPHYSICS_WORLD_CONFIG;
+
+typedef enum E_YPHYSICS_STEP_FLAGS {
+    YPHYSICS_STEP_OK = 0,
+    YPHYSICS_STEP_FAILED = 1 << 0,         // the world is gone, or dt isn't above 0
+    YPHYSICS_STEP_PAIRS_FULL = 1 << 1,     // some contacts were left out: raise max_body_pairs
+    YPHYSICS_STEP_CONTACTS_FULL = 1 << 2,  // the same with max_contact_constraints
+} E_YPHYSICS_STEP_FLAGS;
+
+typedef struct YPHYSICS_WORLD_STATS {
+    u32 body_count;
+    u32 awake_body_count;
+    u32 shape_count;
+    u64 scratch_size;
+    u64 scratch_peak;
+    u32 scratch_overflow_count;  // how often a step had to allocate, as scratch_size was too small
+} YPHYSICS_WORLD_STATS;
+
+// What a backend fills in its <name>_create, see core/plugin_loader.h. `world` is what world_create gave.
+// The frontend checks world handles; the backend checks those of bodies and shapes.
+typedef struct YPHYSICS_PLUGIN {
+    u32 version;  // YPHYSICS_PLUGIN_VERSION
+    const char* name;
+
+    // The numbers in the config are filled in already. 0 if it fails.
+    void* (*world_create)(const YPHYSICS_WORLD_CONFIG* config);
+    void (*world_destroy)(void* world);
+    u32 (*world_step)(void* world, f32 dt, u32 collision_steps);
+    void (*world_gravity_set)(void* world, Vector3 gravity);
+    void (*world_stats)(void* world, YPHYSICS_WORLD_STATS* out_stats);
+
+    b8 (*shape_create)(void* world, const YPHYS_SHAPE_DESC* desc, YPHYS_SHAPE_HANDLE* out_shape);
+    b8 (*shape_destroy)(void* world, YPHYS_SHAPE_HANDLE shape);
+
+    b8 (*body_create)(void* world, const YPHYS_BODY_DESC* desc, YPHYS_BODY_HANDLE* out_body);
+    b8 (*body_destroy)(void* world, YPHYS_BODY_HANDLE body);
+    b8 (*body_is_valid)(void* world, YPHYS_BODY_HANDLE body);
+    b8 (*body_state_get)(void* world, YPHYS_BODY_HANDLE body, YPHYS_BODY_STATE* out_state);
+    b8 (*body_transform_set)(void* world, YPHYS_BODY_HANDLE body, Vector3 position, Quaternion rotation);
+    b8 (*body_velocity_set)(void* world, YPHYS_BODY_HANDLE body, Vector3 linear, Vector3 angular);
+    b8 (*body_user_data_get)(void* world, YPHYS_BODY_HANDLE body, u64* out_user_data);
+} YPHYSICS_PLUGIN;

@@ -34,7 +34,7 @@ Integrations:
 - **Pure C boundary:** Zero C++ headers or types leak outside `physics_jolt/`. Engine code, games, and plugins call only the C ABI.
 - **Zero global world state:** Supports 100+ parallel headless worlds (RL/robotics batch sims, multi-room servers, Editor preview worlds) with independent lifetimes.
 - **Memory & job integration:** All backend allocations route through `ymemory` / `YHEAP` (`MEMORY_TAG_PHYSICS`), and parallel broadphase/solver jobs route through `job_system` (with single-threaded fallback on Web / no-threads). Physics runs **wide on `job_system` v2's Frame-Compute pool inside `STAGE_PHYSICS`** — not on a separate async physics thread — to avoid +1 frame input lag, broken sync raycasts, and thread oversubscription ([roadmap-threading.md](roadmap-threading.md)).
-- **Zero steady-state per-frame heap allocations:** Pre-allocated temp/contact scratch arenas (`LINEAR_ALLOCATOR` / Jolt `TempAllocator`).
+- **No memory kept by steps:** Pre-allocated temp/contact scratch arenas (`LINEAR_ALLOCATOR` / Jolt `TempAllocator`). Jolt itself still allocates short-lived blocks from `ymemory` when it rebuilds its broad-phase tree, and frees them in the same step; avoiding that would need a patched Jolt.
 - **Determinism & snapshot/restore:** Cross-platform deterministic stepping + binary state save/restore available per world.
 - **Clean opt-out & portability:** `-Dphysics=none` and `-Dphysics2d=none` (automatic on `YPLATFORM_NONE`) compile physics out completely; targets Linux, Windows, macOS, Android, Quest, and WebAssembly.
 
@@ -72,16 +72,10 @@ All physics objects use opaque generational handles (`{ u32 index; u32 generatio
 
 ## Steps
 
-Each step fits roughly one session.
-
-### 1. C Frontend ABI, `none` Stub, & Jolt Backend Integration
-- **Scope:** Define `YPHYSICS_PLUGIN` / `YPHYSICS_WORLD` pure-C headers, the `-Dphysics=jolt|none` build option (defaulting to `none` on `YPLATFORM_NONE`), and integrate vendored Jolt Physics (`extern "C"` wrapper) wired to `ymemory`/`YHEAP`, `LINEAR_ALLOCATOR`-backed `TempAllocator`, and `job_system`.
-- **Files:** `engine/src/physics/{yphysics,yphysics_types}.{h,c}`, `physics_jolt/`, `build.zig`, tests in `test/src/physics/`.
-- **Watch out:** Keep `JPH_*` compile flags identical between Jolt and wrapper units (especially `JPH_DOUBLE_PRECISION` and `JPH_CROSS_PLATFORM_DETERMINISTIC` flags). Verify zero leaks under `YMEMORY_DEBUG=1`.
-- **Done when:** A minimal Jolt falling-box test passes with `ymemory` tracking, Linux/Windows/Android/Web compile cleanly, and `-Dphysics=none` builds with zero Jolt symbols.
+Each step fits roughly one session. Step 1 (C interface, Jolt as the library `physics_jolt`, `-Dphysics=jolt|none`) is done, see [physics-history.md](physics-history.md).
 
 ### 2. Core Shapes, Rigid Bodies, Layers & Spatial Queries
-- **Scope:** Add Box, Sphere, Capsule, Cylinder, Convex Hull, Triangle Mesh, and Compound shapes; Static, Kinematic, and Dynamic rigid bodies (mass, friction, restitution, damping, CCD, sleeping, gravity factor); 32-bit collision layers/masks; raycasts, sphere/capsule/box sweeps, and overlap queries; plus debug-line wireframe emission.
+- **Scope:** Boxes and spheres, body types, friction and restitution are there since step 1. Add Box, Sphere, Capsule, Cylinder, Convex Hull, Triangle Mesh, and Compound shapes; Static, Kinematic, and Dynamic rigid bodies (mass, friction, restitution, damping, CCD, sleeping, gravity factor); 32-bit collision layers/masks; raycasts, sphere/capsule/box sweeps, and overlap queries; plus debug-line wireframe emission.
 - **Files:** `engine/src/physics/yphysics.h`, `physics_jolt/jolt_backend.cpp`, tests in `test/src/physics/`.
 - **Watch out:** Keep ray/sweep queries lock-safe and allocation-free (caller-provided hit arrays or fixed caps).
 - **Done when:** Unit tests cover all shape types, restitution/friction/CCD/sleep, layer filtering, ray/sweep/overlap hits, and debug wireframe rendering in the testbed.
@@ -113,7 +107,7 @@ Each step fits roughly one session.
 ### 7. Deterministic Mode, Binary Snapshot/Restore & Headless Benchmark
 - **Scope:** Enable `JPH_CROSS_PLATFORM_DETERMINISTIC` per-world mode and binary `yphysics_world_snapshot_save` / `restore` (pre-allocated buffer/ring). Test cross-tick rollback determinism (step N → snapshot → step K → restore → re-step K → bit-exact match) and benchmark 100 parallel headless worlds resetting rapidly (RL/robotics workload).
 - **Files:** `physics_jolt/jolt_snapshot.cpp`, `test/physics/benchmark.c`, tests in `test/src/physics/`.
-- **Watch out:** Include `TempAllocator` isolation and deterministic body/contact ordering in snapshot verification; measure snapshot size and save/restore microseconds.
+- **Watch out:** `JPH_CROSS_PLATFORM_DETERMINISTIC` is a compile flag of Jolt, so it can't be chosen per world: measure what it costs, then either always turn it on or make it a build option. Include `TempAllocator` isolation and deterministic body/contact ordering in snapshot verification; measure snapshot size and save/restore microseconds.
 - **Done when:** Rollback tests match bit-for-bit across restore/resimulate (and hook into [Networking Step 7](roadmap-networking.md)), and the 100-world headless benchmark reports step/reset throughput and peak memory.
 
 ### 8. 2D Physics (`YPHYSICS2D_WORLD` + Box2D v3)

@@ -186,6 +186,10 @@ An immediate-style API backed by a retained box pool, in the optional library `y
 - **Without a device:** `yaudio_render_frames` mixes into memory, the same way on each run. `-Daudio=none` builds only that, without miniaudio.
 - `zig build test-audio` needs no device. `zig build audio-tone` plays three tones without a window.
 
+### Physics
+
+- **3D physics (`yphysics.h`, library `physics_jolt`):** [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.7.0 behind a plain C interface, for now with boxes and spheres that are static, kinematic or dynamic. Up to 1,024 independent worlds, with handles that go stale safely. Steps run on the engine's jobs or on one thread, with the same result bit for bit, and take their memory from the engine's heap. `-Dphysics=none` leaves it out. Not yet part of scenes; next steps in [roadmap-physics.md](roadmap-physics.md).
+
 ---
 
 ## 6. Resources & Asset Pipeline

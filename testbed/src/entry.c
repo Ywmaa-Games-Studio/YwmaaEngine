@@ -17,6 +17,9 @@
 #ifdef YUI_IMGUI
 #include <imgui_ui_plugin_main.h>
 #endif
+#ifndef YPHYSICS_NONE
+#include <physics_jolt_plugin_main.h>
+#endif
 #endif
 
 // Android can't write next to its native libraries, so it loads the game lib directly (no hot-reload).
@@ -219,6 +222,9 @@ b8 create_application(APPLICATION* out_application) {
 #endif
 #ifdef YUI_IMGUI
     plugin_builtin_register("imgui_ui", imgui_ui_create);
+#endif
+#ifndef YPHYSICS_NONE
+    plugin_builtin_register("physics_jolt", physics_jolt_create);
 #endif
 #endif
 

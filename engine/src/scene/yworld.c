@@ -101,6 +101,7 @@ typedef struct COMPONENT_TYPE {
     yname name;
     yname old_name;
     u64 properties_size;
+    b8 is_detached;
 } COMPONENT_TYPE;
 
 typedef struct WORKER_TAG_OP {
@@ -1201,6 +1202,65 @@ COMPONENT_ID yworld_component_register(YWORLD* world, const COMPONENT_DESC* desc
     world->types[id] = type;
     ++world->registration_count;
     return id;
+}
+
+static ENTITY_HANDLE* entity_at(const ECS_ARCHETYPE* archetype, u32 row) {
+    return (ENTITY_HANDLE*)archetype->chunks[row / archetype->chunk_capacity] + row % archetype->chunk_capacity;
+}
+
+// Frees what the components own, and keeps what their properties say.
+static b8 components_cut(YWORLD* world, COMPONENT_ID id) {
+    const COMPONENT_DESC* desc = &world->types[id].desc;
+    void* kept = yallocate_aligned(desc->size, YWORLD_MAX_COMPONENT_ALIGNMENT, MEMORY_TAG_ENTITY);
+    if (!kept) return false;
+    // A drop can't change the world before this is done.
+    ++world->callback_depth;
+    ECS_STORAGE* storage = &world->storage;
+    for (u32 i = 0; i < storage->archetype_count; ++i) {
+        const ECS_ARCHETYPE* archetype = storage->archetypes[i];
+        const ECS_COLUMN* column = ecs_column(archetype, id);
+        for (u32 row = 0; column && row < archetype->entity_count; ++row) {
+            void* place = ecs_component_at(archetype, column, row);
+            ystruct_convert(desc->properties, place, desc->properties, kept);
+            component_drop(world, *entity_at(archetype, row), id, place, 1);
+            memcpy(place, kept, desc->size);
+        }
+    }
+    --world->callback_depth;
+    yfree(kept);
+    return true;
+}
+
+b8 yworld_component_detach(YWORLD* world, COMPONENT_ID id) {
+    if (!component_check(world, id)) return false;
+    COMPONENT_DESC* desc = &world->types[id].desc;
+    const b8 is_waiting = commands_have(&world->after_query, id) || commands_have(&world->after_flush, id);
+    if (is_busy(world) || world->is_applying || is_waiting) {
+        PRINT_ERROR("The component type '%s' can't be detached while a query runs, or while changes with it wait.", desc->name);
+        return false;
+    }
+    if (desc->size && !desc->properties) {
+        for (u32 i = 0; i < world->storage.archetype_count; ++i) {
+            ECS_ARCHETYPE* archetype = world->storage.archetypes[i];
+            if (!ecs_column(archetype, id)) continue;
+            while (archetype->entity_count) {
+                if (component_remove(world, *entity_at(archetype, archetype->entity_count - 1), id)) continue;
+                PRINT_ERROR("No memory to detach the component type '%s'.", desc->name);
+                return false;
+            }
+        }
+    } else if (desc->drop && !components_cut(world, id)) {
+        return false;
+    }
+    desc->init = desc->drop = desc->changed = 0;
+    desc->user_data = 0;
+    world->types[id].is_detached = true;
+    settle(world);
+    return true;
+}
+
+b8 yworld_component_is_detached(const YWORLD* world, COMPONENT_ID component) {
+    return component != COMPONENT_ID_INVALID && component <= world->type_count && world->types[component].is_detached;
 }
 
 COMPONENT_ID yworld_component_find(const YWORLD* world, yname name) {

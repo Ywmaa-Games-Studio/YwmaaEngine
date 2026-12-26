@@ -6,7 +6,9 @@
 
 #include "platform/cpu_topology.h"
 #include "platform/platform.h"
+#include "platform/platform_process.h"
 #include "io/file_read_async.h"
+#include "io/file_watch.h"
 #include "io/picked.h"
 #include "platform/platform_shell.h"
 #include "platform/platform_window.h"
@@ -343,6 +345,8 @@ static b8 frame_run(void) {
     platform_shell_update();
     picked_update();
     file_reads_update();
+    file_watch_update();
+    platform_process_update();
     // With other windows open, those go on, and only the main one isn't drawn.
     const b8 is_suspended = engine_state->is_minimized && platform_windows_open_count() <= 1;
     // Music goes on while nothing is drawn.
@@ -696,6 +700,8 @@ void post_render_shutdown(void) {
     platform_gamepads_shutdown();
     platform_shell_stop();  // before the UI, which may draw a dialog itself
     file_reads_stop();
+    file_watch_stop();
+    platform_process_stop_all();
     picked_stop();
     systems_manager_shutdown(&engine_state->sys_manager_state);
 

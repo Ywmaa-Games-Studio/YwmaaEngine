@@ -1,6 +1,7 @@
 #include "testbed_main.h"
 #include "game_state.h"
 
+#include <core/game_lib.h>
 #include <core/language.h>
 #include <core/logger.h>
 #include <core/ystring.h>
@@ -508,4 +509,15 @@ void application_unregister_events(struct APPLICATION* application_instance) {
     event_unregister(EVENT_CODE_YVAR_CHANGED, 0, application_on_yvar_changed);
 
     game_touch_controls_unregister_events(application_instance);
+}
+
+// project.yproj names this library, and the editor asks it for its component types (core/game_lib.h). It has none of its own.
+static b8 types_register(struct YWORLD* world) {
+    (void)world;
+    return true;
+}
+
+GAME_LIB_EXPORT b8 testbed_lib_create(GAME_LIB* out_library) {
+    *out_library = (GAME_LIB){.api_version = GAME_LIB_API_VERSION, .types_register = types_register};
+    return true;
 }

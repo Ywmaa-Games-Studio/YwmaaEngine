@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
 #include "platform/platform_access.h"
@@ -840,6 +841,27 @@ b8 platform_dynamic_library_load(const char *name, DYNAMIC_LIBRARY *out_library)
 
     out_library->functions = darray_create(DYNAMIC_LIBRARY_FUNCTION);
 
+    return true;
+}
+
+b8 platform_dynamic_library_open(const char* path, DYNAMIC_LIBRARY* out_library, char* out_error, u64 error_size) {
+    *out_library = (DYNAMIC_LIBRARY){0};
+    wchar_t* wide = wide_from_utf8(path);
+    // A broken file is an answer here, not a window with a message.
+    const UINT mode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    HMODULE library = wide ? LoadLibraryExW(wide, 0, LOAD_WITH_ALTERED_SEARCH_PATH) : 0;
+    const DWORD error = GetLastError();
+    SetErrorMode(mode);
+    free(wide);
+    if (!library) {
+        if (out_error) snprintf(out_error, error_size, "error %lu of Windows", error);
+        return false;
+    }
+    out_library->name = string_duplicate(path);
+    out_library->filename = string_duplicate(path);
+    out_library->internal_data_size = sizeof(HMODULE);
+    out_library->internal_data = library;
+    out_library->functions = darray_create(DYNAMIC_LIBRARY_FUNCTION);
     return true;
 }
 

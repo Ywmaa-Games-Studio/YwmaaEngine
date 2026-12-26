@@ -2643,6 +2643,16 @@ static void focus_nav_update(UI_CONTEXT* context) {
             ui_popup_close();
             continue;
         }
+        if (event->key == UI_KEY_ESCAPE && context->popup_depth > 0) {
+            const UI_ID modal_id = context->popup_stack[context->popup_depth - 1].id;
+            const UI_BOX* typing = ui_box_from_id(context->focused_id);
+            // A text field in it gives the keyboard back first.
+            if (!typing || typing->role != UI_ROLE_TEXT_INPUT || !is_in_subtree(context, (u32)(typing - context->boxes), modal_id)) {
+                context->external_key_id = modal_id;  // the modal closes itself
+                context->external_key = UI_KEY_ESCAPE;
+                continue;
+            }
+        }
         if (event->key == UI_KEY_UP && focus_move_in_popup(context, POPUP_MOVE_PREV)) continue;
         if (event->key == UI_KEY_DOWN && focus_move_in_popup(context, POPUP_MOVE_NEXT)) continue;
         if (event->key == UI_KEY_HOME && focus_move_in_popup(context, POPUP_MOVE_FIRST)) continue;

@@ -61,6 +61,10 @@ typedef struct PANEL_INSPECTOR_STATE {
     UI_COLOR_PICKER_STATE color_picker;
 #endif
 
+    // Which of a component's properties aren't as in the scene that the entity comes from. Grows only.
+    b8* overrides;
+    u32 override_capacity;
+
     // Collapsible section open states.
     INSPECTOR_FOLD_ENTRY* folds;
     u32 fold_count;

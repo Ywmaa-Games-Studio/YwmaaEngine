@@ -801,6 +801,7 @@ pub fn build(b: *std.Build) !void {
                 editor.root_module.linkLibrary(editor_lib.?);
                 editor.root_module.linkLibrary(libengine);
                 editor.root_module.linkLibrary(ui_plugin);
+                if (imgui_ui_plugin) |plugin| editor.root_module.linkLibrary(plugin);  // some panels can draw with it too
                 editor.root_module.addRPathSpecial("$ORIGIN/../lib");
                 editor.root_module.addRPathSpecial("$ORIGIN");
                 b.installArtifact(editor);
@@ -1098,8 +1099,22 @@ pub fn build(b: *std.Build) !void {
         }
 
         const run_unit_tests = b.addRunArtifact(unit_tests);
+        // A project's library in several versions, which the editor loads one after another.
+        if (ui_ywmaa) for (1..10) |version| {
+            const game_lib = b.addLibrary(.{
+                .linkage = .dynamic,
+                .name = b.fmt("test_game_{d}", .{version}),
+                .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+            });
+            game_lib.root_module.addIncludePath(b.path("engine/src"));
+            game_lib.root_module.addCSourceFile(.{ .file = b.path("test/game_lib/game_lib.c"), .flags = &.{ "-DYIMPORT", b.fmt("-DVERSION={d}", .{version}) } });
+            // The engine is there already, in the program that loads it.
+            if (target.result.os.tag == .windows) game_lib.root_module.linkLibrary(libengine) else game_lib.linker_allow_shlib_undefined = true;
+            run_unit_tests.addArtifactArg(game_lib);
+        };
         const test_step = b.step("test", "Run unit tests");
         test_step.dependOn(&run_unit_tests.step);
+        b.step("test-unit", "Run only the unit tests, which are part of test").dependOn(&run_unit_tests.step);
         test_step.dependOn(language_check);
         test_step.dependOn(&(try addAssetCheck(b, io, asset_tool)).step);
         try addMemoryTests(b, test_step, target);

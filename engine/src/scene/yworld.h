@@ -154,6 +154,16 @@ YAPI void yworld_stats(const YWORLD* world, YWORLD_STATS* out_stats);
  * @returns COMPONENT_ID_INVALID with an error in the log if that isn't possible. The world then stays as it is.
  */
 YAPI COMPONENT_ID yworld_component_register(YWORLD* world, const COMPONENT_DESC* desc);
+/**
+ * @brief Makes a type independent of the library that it came from, before that is unloaded for good or for a while. Entities
+ * keep their components, with the values of `properties`; what else a `drop` has to free is dropped now and starts with its
+ * default. Components without `properties` are removed, because nobody can say what is in them. Files, undo and the Inspector
+ * go on working. Registering the type again gives it its functions back.
+ * @returns False with an error in the log while a query runs, and nothing has changed.
+ */
+YAPI b8 yworld_component_detach(YWORLD* world, COMPONENT_ID component);
+/** @brief Whether the type was detached and not registered since. */
+YAPI b8 yworld_component_is_detached(const YWORLD* world, COMPONENT_ID component);
 /** @brief The type with this name, or else the one that had it before: yname_hash("POSITION"). COMPONENT_ID_INVALID if there is none. */
 YAPI COMPONENT_ID yworld_component_find(const YWORLD* world, yname name);
 /** @brief What the type was registered with, 0 if there is none. IDs go from 1 to yworld_component_count. Its names and properties are the world's own, until the type is registered again. */

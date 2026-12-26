@@ -8,6 +8,7 @@
 #include <data_structures/darray.h>
 #include <systems/resource_system.h>
 #include <ui/ui_core.h>
+#include <ui/ui_icons.h>
 #include <ui/ui_widgets.h>
 
 #include <string.h>
@@ -54,6 +55,25 @@ static void name_build(const char* name, const char* help) {
     if (help) ui_tooltip(help);
 }
 
+static void library_build(EDITOR* editor) {
+    EDITOR_GAME_LIB* lib = &editor->game_lib;
+    if (!lib->name[0] && !lib->can_build) return;
+    name_build("", 0);
+    UI_BOX* column = ui_column_begin("library_state");
+    column->size[UI_AXIS_X] = UI_GROW(1);
+    if (lib->message[0]) {
+        const b8 is_bad = lib->state == EDITOR_GAME_LIB_MISSING || lib->state == EDITOR_GAME_LIB_BROKEN;
+        ui_paragraph(lib->message)->style.text_color = is_bad ? ui_theme_get()->accent : ui_theme_get()->text_muted;
+    }
+    if (lib->process) {
+        ui_label("Building...");
+    } else if (lib->can_build) {
+        if (ui_button(UI_ICON_HAMMER " Build")) editor_game_lib_build(editor);
+        ui_tooltip("Runs zig build in the project's folder. The library is also loaded again when it is built elsewhere.");
+    }
+    ui_column_end();
+}
+
 void editor_project_pane_build(EDITOR* editor) {
     PROJECT* project = &editor->project;
     UI_BOX* scroll = ui_scroll_begin("project", 0.0f);
@@ -86,6 +106,7 @@ void editor_project_pane_build(EDITOR* editor) {
     name_build("Game library", "The library with the game's C or Zig code, without lib and .so. Empty: there is none");
     ui_text_input("##library", project->game_lib, sizeof(project->game_lib));
     ui_accessible_name("Game library");
+    if (!editor->is_embedded) library_build(editor);
 
     name_build("Folder", 0);
     ui_text_selectable(ui_paragraph(project->folder));

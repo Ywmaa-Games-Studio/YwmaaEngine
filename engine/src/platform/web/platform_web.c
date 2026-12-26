@@ -1247,6 +1247,13 @@ b8 platform_dynamic_library_load(const char *name, DYNAMIC_LIBRARY *out_library)
     return true;
 }
 
+b8 platform_dynamic_library_open(const char* path, DYNAMIC_LIBRARY* out_library, char* out_error, u64 error_size) {
+    (void)path;
+    *out_library = (DYNAMIC_LIBRARY){0};
+    if (out_error) snprintf(out_error, error_size, "not on the web");
+    return false;
+}
+
 b8 platform_dynamic_library_unload(DYNAMIC_LIBRARY *library) {
     if (!library) {
         return false;

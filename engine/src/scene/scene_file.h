@@ -90,3 +90,22 @@ YAPI char* scene_file_write(SCENE_TREE* tree, ENTITY_HANDLE root, u64* out_lengt
 YAPI ASSET_ID scene_file_id_get(const SCENE_TREE* tree, ENTITY_HANDLE root);
 /** @brief Another ID, for "save as": two files can't have the same one. ASSET_ID_NONE: a new one is made when saving. */
 YAPI b8 scene_file_id_set(SCENE_TREE* tree, ENTITY_HANDLE root, ASSET_ID id);
+
+/**
+ * @brief A number for an entity of a scene that stays the same when the scene is loaded again, also from scene_file_write's
+ * text: for what an editor keeps about it, such as the selection. 0 if it was never loaded or saved.
+ * @param root The scene's first entity.
+ */
+YAPI u64 scene_file_key_get(const SCENE_TREE* tree, ENTITY_HANDLE root, ENTITY_HANDLE entity);
+/** @brief The entity with this number. ENTITY_HANDLE_INVALID if there is none. */
+YAPI ENTITY_HANDLE scene_file_key_find(const SCENE_TREE* tree, ENTITY_HANDLE root, u64 key);
+
+/** @brief Calls the function for each scene file that something in the tree comes from, also for those that can't be read. No models. */
+YAPI void scene_file_used_visit(const SCENE_TREE* tree, void (*function)(const char* path, void* user), void* user);
+/**
+ * @brief Calls the function for everything that files say and nobody understands, such as the components of a library that
+ * isn't there. It stays in the files. To know whether loading the scene again would bring something, after registering types.
+ * @param entity Only what is kept for this one. ENTITY_HANDLE_INVALID: all, also of the files that the scene refers to.
+ * @param function `field` is 0 if all of the component is unknown.
+ */
+YAPI void scene_file_unknown_visit(SCENE_TREE* tree, ENTITY_HANDLE entity, void (*function)(const char* component, const char* field, void* user), void* user);

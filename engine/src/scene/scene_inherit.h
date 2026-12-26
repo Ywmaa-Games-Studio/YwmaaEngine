@@ -35,6 +35,24 @@ YAPI ENTITY_HANDLE scene_instance_root(SCENE_TREE* tree, ENTITY_HANDLE document,
 /** @brief Whether a property isn't what it is in the scene that the entity comes from. Always false for the document's own entities. */
 YAPI b8 scene_property_is_overridden(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component, yname property);
 
+typedef enum E_SCENE_OVERRIDE {
+    /** @brief As in the scene that the entity comes from. Also for the document's own entities, and if neither has it. */
+    SCENE_OVERRIDE_NONE,
+    /** @brief Some of its properties are different. */
+    SCENE_OVERRIDE_CHANGED,
+    /** @brief Only this entity has the component. */
+    SCENE_OVERRIDE_ADDED,
+    /** @brief Only the other scene has it. */
+    SCENE_OVERRIDE_REMOVED,
+} E_SCENE_OVERRIDE;
+/**
+ * @brief The same for a whole component at once.
+ * @param out_properties One for each of the type's `properties`: whether it is different. Can be 0.
+ */
+YAPI E_SCENE_OVERRIDE scene_component_override_get(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component, b8* out_properties);
+/** @brief The file of the scene or model that an entity of the document comes from. 0 if it is the document's own. Valid until the tree changes. */
+YAPI const char* scene_instance_path(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE entity);
+
 /** @brief The property gets the value of the other scene, and follows it from now on. False if there is none. */
 YAPI b8 scene_property_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component, yname property);
 /** @brief The same for a whole component. One that was removed comes back, one that was added goes. */

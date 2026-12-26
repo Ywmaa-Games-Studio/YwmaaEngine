@@ -15,7 +15,7 @@ Finished steps of [roadmap-editor.md](roadmap-editor.md), with how they work, wh
 - A project is a folder with a `project.yproj`. The engine reads it, not the editor, because a game without the editor will need it too.
 - Saving reads the file again and changes only its own values, so sections of plugins or of a newer editor stay. A file with a mistake is never written over.
 - New Project makes the file, an empty scene and a `.gitignore`. Files that are in the folder already stay.
-- The entry scene, renderer, start memory and game library can be edited and are saved, but **nothing uses them yet**. That comes with Play and the game library (steps 5 and 6).
+- The entry scene, renderer, start memory and game library can be edited and are saved, but only the entry scene and the game library are used so far. The others come with Play (step 6).
 
 **Which file has what:**
 
@@ -50,7 +50,7 @@ Finished steps of [roadmap-editor.md](roadmap-editor.md), with how they work, wh
 ## Scene Tree, Inspector, and undo/redo (2026-12-26)
 
 **Use:**
-- Standalone `ywmaa` automatically opens the project's `entry_scene` into a headless `SCENE_TREE` (falling back to an empty root entity if none is set or it fails to load). Full Open/Save/Save As comes in step 5.
+- Standalone `ywmaa` automatically opens the project's `entry_scene` into a headless `SCENE_TREE` (falling back to an empty root entity if none is set or it fails to load). Opening and saving: [below](#saving-scenes-in-scenes-and-the-games-library-2026-12-26).
 - Inside the testbed (`zig build run -Deditor=true`, **F7**), the editor attaches non-owningly to the game's live `SCENE_TREE` (showing `"No scene is open."` until a scene is loaded with **L**), and detaches cleanly before `scene_tree_destroy` on unload/switch/shutdown.
 - **Edit** menu and shortcuts: `Ctrl+Z` (undo), `Ctrl+Shift+Z` / `Ctrl+Y` (redo), `F2` (rename), `Delete` (delete selection). Dynamic menu labels show `"Undo <action>"` / `"Redo <action>"` via `yundo_undo_label` / `yundo_redo_label`. Text inputs keep `ywmaa_ui`'s character-level undo while focused and commit one `yundo` step on Enter or blur (Escape cancels).
 
@@ -67,8 +67,6 @@ Finished steps of [roadmap-editor.md](roadmap-editor.md), with how they work, wh
 - `on_key` captures `Ctrl` and `Shift` state when the key goes down (guarding undo/redo while a `UI_ROLE_TEXT_INPUT` has focus).
 
 **Known limits:**
-- No 3D viewport or gizmos yet (step 3).
-- No scene Save / Save As / Open dialog yet (step 5).
 - Embedded mode shares the live world without saving edits to disk; the testbed's own animated objects (`point_light_1`) update directly on the world while running.
 - Editor texts are English only.
 
@@ -117,3 +115,69 @@ Inside a game (**F7**) picking and the gizmos work in the game's own view, witho
 - **Pictures:** `zig build pictures -Doptimize=ReleaseFast`: all the same in the 5 modes. They don't show the editor.
 - **Builds:** `-Dui=none`, `-Dui=imgui`, Windows, Android and web.
 - **Not tried:** Windows, Wayland, a real mouse, a real desktop.
+
+## Saving, scenes in scenes, and the game's library (2026-12-26)
+
+**Use:**
+
+| | |
+|---|---|
+| New, open | **Ctrl+N**, **Ctrl+O**, or File → Open Scene with a list of the project's scenes |
+| Save, save as | **Ctrl+S**, **Ctrl+Shift+S** |
+| A scene based on another one | File → New Inherited Scene |
+| Put a scene or a model into this one | **+** → Scene or Model |
+| Make a scene out of an entity | right click → Save as Scene |
+| Open the scene that an entity comes from | right click → Open Its Scene, or the folder button in the Inspector |
+| Open a project | **Ctrl+Shift+O** (was **Ctrl+O**) |
+| Build the game's library | **Ctrl+B**, Tools → Build Game Library, or the button in the Project pane |
+
+### Scenes
+
+- **Unsaved changes** show as `*` in the tab and the window's title. It goes away when undo gets back to what was saved. New, open, another project, Quit and the window's close button ask first.
+- **Saving** writes a new file and then puts it in the place of the old one. If that fails, the old file is as it was, and the message has the system's reason. A scene without changes isn't written.
+- **Overrides:** what is different from the base scene has the accent color in the Inspector, with a button that reverts a field, a component or everything. Removed components are listed and can be brought back. All of it can be undone.
+- **Files that other programs change** are noticed within half a second. A changed base scene is loaded again, and what is different here stays. If the open scene's own file changed and there are unsaved changes, the editor asks which ones to keep. Models aren't watched yet.
+- After a scene was loaded again, the selection, what is folded, and the camera stay. **Undo doesn't**, and a message says so.
+
+### The game's library
+
+[game_lib.h](../engine/src/core/game_lib.h) has the interface and an example. The library has one function, `<name>_create`, which gives the interface's version and a function that registers the component types.
+
+- **Loading again** happens by itself when the file changes, whoever built it. Values, selection, undo and camera stay. The editor loads a copy (in `.ywmaa/cache/game_lib`), so the file can be built again.
+- **Before the old library goes**, the new one has to show that it works: the file is complete, the version fits, and its types can be registered in a world made only for that. If not, the old one stays in use, and the message says why.
+- **Another default** in the new library reaches everything whose file doesn't say a value.
+- **A type that is gone** stays with its entities and in the file as data, until somebody removes it. It comes back with a library that has it.
+- **A field that is gone** loses its values in the open scene, and the `*` shows. The file has them until it is saved.
+- **The scene is read again**, and undo is lost, only if a type with its own `drop` got another struct, or if the new library understands something in the file that nobody understood before.
+- **Building** needs a Zig compiler: `zig = "..."` under `[editor]` in `.ywmaa/local.cfg`, `.ywmaa/toolchain/zig`, or the one in PATH. Errors are in the console, the first one also in a message.
+
+### Inside a game (F7)
+
+**Save is off, and the menu says why:** the game owns the scene and moves things while it runs, so the file would get whatever was there at that moment. Godot never saves from a running game either. Unreal can keep chosen changes, which could be added later. The game also loads its own library.
+
+### New in the engine
+
+- `io/file_watch.h`: tells when a file changed and is complete. It looks 4 times a second and draws nothing.
+- `platform/platform_process.h`: starts another program, gives its output line by line, and stops it with everything it started. Linux, macOS and Windows. Play needs it too.
+- `yworld_component_detach`: a type without the functions of the library it came from.
+- `scene_component_override_get`: which fields are different from the base scene.
+- `platform_dynamic_library_open` gives the system's reason if a library can't be loaded.
+- **Escape closes dialogs of `ui_modal_begin`.** Before, only a gamepad could do that.
+- `-Dui=ywmaa,imgui` builds again.
+
+**Known limits:**
+- A crash in the library's own code (`types_register`, `init`, `drop`) ends the editor.
+- The library only brings types. Its systems don't run in the editor.
+- A file that is written by hand gets the editor's order of names in `[entity ...]` with the first save.
+
+**Checked:**
+- **Linux, on virtual X11 screens,** on Vulkan and WebGPU with validation, by script and screenshots, with copies of projects: everything in the table above, the questions, a save that fails, a changed base scene, and overrides with revert and undo. One changed value in `test_scene.y_scene` gives one changed line.
+- **A small project with its own library:** a field added with the Inspector open, a field and a type removed, a build that fails, half a file, and a build from a terminal.
+- **60 reloads in a Debug build:** the same memory, open files and loaded libraries after 20, 40 and 60. No validation errors.
+- **While nothing happens:** 0.7 to 0.9% of a core, with the files watched.
+- **In the testbed (F7):** the scene, the Inspector, and Save turned off.
+- **File dialogs:** the UI's own one. The system's weren't there on these screens, but they answer with the same event.
+- **Tests:** 7 new ones in [editor_file_tests.c](../test/src/editor/editor_file_tests.c), with 9 versions of a library ([game_lib.c](../test/game_lib/game_lib.c)). `zig build test`: 582 passed, 1 skipped, and all other suites passed. `zig build test-unit` runs only these.
+- **Pictures:** all the same in the 5 modes.
+- **Builds:** `-Dui=none`, `-Dui=imgui`, `-Dui=ywmaa,imgui`, Windows, Android and web.
+- **Not tried:** running on Windows, macOS and Wayland, and the system's own file dialogs.

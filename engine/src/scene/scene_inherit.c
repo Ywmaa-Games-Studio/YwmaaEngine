@@ -155,6 +155,47 @@ b8 scene_property_is_overridden(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY
     return is_other;
 }
 
+E_SCENE_OVERRIDE scene_component_override_get(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component, b8* out_properties) {
+    const COMPONENT_DESC* desc = yworld_component_desc(tree->world, component);
+    const YSTRUCT_DESC* properties = desc ? desc->properties : 0;
+    const u32 count = properties ? properties->property_count : 0;
+    for (u32 i = 0; i < count && out_properties; ++i) out_properties[i] = false;
+    if (!scene_component_is_in_files(tree, component, desc)) return SCENE_OVERRIDE_NONE;
+    const BASE base = base_find(tree, document, entity);
+    if (!base.entity) return SCENE_OVERRIDE_NONE;
+    const b8 is_there = yworld_has(tree->world, entity, component);
+    const PROTO_COMPONENT* was = scene_proto_component(base.entity, component);
+    if (!is_there) return was ? SCENE_OVERRIDE_REMOVED : SCENE_OVERRIDE_NONE;
+    if (!was) {
+        for (u32 i = 0; i < count && out_properties; ++i) out_properties[i] = true;
+        return SCENE_OVERRIDE_ADDED;
+    }
+    if (!desc->size) return SCENE_OVERRIDE_NONE;
+    const void* there = yworld_get(tree->world, entity, component);
+    const SCENE_ENTITY_COMP* scene_entity = yworld_get(tree->world, entity, tree->scene_entity);
+    void* made = was->has_handles ? value_make(&base, was, desc, 0) : 0;
+    const void* value = made ? made : was->value;
+    YTEXT* kept = has_kept(&base, scene_entity) ? kept_parse(scene_entity) : 0;
+    const YTEXT_VALUE* override = kept ? override_find(kept, desc->name) : 0;
+    E_SCENE_OVERRIDE state = SCENE_OVERRIDE_NONE;
+    for (u32 i = 0; i < count; ++i) {
+        const YPROPERTY_DESC* property = &properties->properties[i];
+        const b8 is_other = !yproperty_equals(property, yproperty_get(property, there), yproperty_get(property, value)) ||
+            (override && override->type == YTEXT_TYPE_TABLE && ytext_get(override->table, property->name));
+        if (!is_other) continue;
+        state = SCENE_OVERRIDE_CHANGED;
+        if (out_properties) out_properties[i] = true;
+    }
+    if (kept) ytext_destroy(kept);
+    if (made) yfree(made);
+    return state;
+}
+
+const char* scene_instance_path(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE entity) {
+    const BASE base = base_find(tree, document, entity);
+    return base.entity ? base.instance->source->path : 0;
+}
+
 static b8 can_change(const SCENE_TREE* tree) {
     if (!yworld_is_busy(tree->world)) return true;
     PRINT_ERROR("Overrides can't be reverted while a query runs, or in a component's init or drop.");

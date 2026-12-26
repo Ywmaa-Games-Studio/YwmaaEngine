@@ -29,6 +29,7 @@ typedef struct EDITOR_CONSOLE {
     char commands[EDITOR_CONSOLE_COMMANDS][512];  // the last ones, a ring
     u32 command_count;  // ever
     u32 command_back;   // how many of them the arrow keys went back
+    char first_error[512];  // since somebody emptied it, for messages that say why something failed
 } EDITOR_CONSOLE;
 
 void editor_console_create(EDITOR_CONSOLE* console);

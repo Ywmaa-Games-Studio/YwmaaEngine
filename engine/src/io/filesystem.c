@@ -5,6 +5,7 @@
 #include "io/picked.h"
 #include "io/vfs.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -310,7 +311,8 @@ b8 filesystem_open(const char* path, E_FILE_MODES mode, b8 binary, FILE_HANDLE* 
         file = system_open(system_path, mode_str);
     }
     if (!file) {
-        PRINT_ERROR("Error opening file: '%s'", path);
+        const char* reason = strerror(errno);
+        PRINT_ERROR("Error opening file: '%s' (%s)", path, reason);
         return false;
     }
 

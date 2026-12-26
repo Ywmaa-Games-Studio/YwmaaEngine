@@ -8,6 +8,8 @@
 #include <core/ystring.h>
 #include <input/input.h>
 #include <math/ymath.h>
+#include <scene/scene_file.h>
+#include <scene/scene_inherit.h>
 #include <scene/scene_undo.h>
 #include <systems/resource_system.h>
 #include <ui/ui_core.h>
@@ -16,6 +18,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 typedef struct PROP_PATH {
@@ -81,6 +84,7 @@ void panel_inspector_reset(PANEL_INSPECTOR_STATE* state) {
 void panel_inspector_destroy(PANEL_INSPECTOR_STATE* state) {
     if (state->prop_scratch) yfree(state->prop_scratch);
     if (state->folds) yfree(state->folds);
+    if (state->overrides) yfree(state->overrides);
     yzero_memory(state, sizeof(*state));
 }
 
@@ -287,6 +291,58 @@ static void reset_top_property(EDITOR* editor, COMPONENT_ID comp_id, yname prop_
     editor->inspector_panel.euler_valid = false;
 }
 
+static void revert_top_property(EDITOR* editor, COMPONENT_ID comp_id, yname prop_name) {
+    char label[96];
+    const COMPONENT_DESC* desc = yworld_component_desc(editor->scene_tree->world, comp_id);
+    const YPROPERTY_DESC* prop = desc && desc->properties ? ystruct_property_find(desc->properties, prop_name) : 0;
+    snprintf(label, sizeof(label), "Revert %s", prop ? prop_label(prop) : "Property");
+    yundo_group_begin(editor->undo_journal, label);
+    for (u32 i = 0; i < editor->selection.count; ++i) {
+        const ENTITY_HANDLE e = editor->selection.entities[i];
+        if (scene_property_is_overridden(editor->scene_tree, editor->scene_root, e, comp_id, prop_name)) {
+            scene_undo_property_revert(editor->scene_undo, editor->scene_root, e, comp_id, prop_name);
+        }
+    }
+    yundo_group_end(editor->undo_journal);
+    editor->inspector_panel.euler_valid = false;
+}
+
+static void revert_component(EDITOR* editor, COMPONENT_ID comp_id) {
+    char label[96];
+    const COMPONENT_DESC* desc = yworld_component_desc(editor->scene_tree->world, comp_id);
+    snprintf(label, sizeof(label), "Revert %s", desc ? desc->name : "Component");
+    yundo_group_begin(editor->undo_journal, label);
+    for (u32 i = 0; i < editor->selection.count; ++i) {
+        const ENTITY_HANDLE e = editor->selection.entities[i];
+        if (scene_component_override_get(editor->scene_tree, editor->scene_root, e, comp_id, 0) != SCENE_OVERRIDE_NONE) {
+            scene_undo_component_revert(editor->scene_undo, editor->scene_root, e, comp_id);
+        }
+    }
+    yundo_group_end(editor->undo_journal);
+    editor->inspector_panel.euler_valid = false;
+}
+
+// Of all selected entities together. Fills state->overrides for the type's properties.
+static E_SCENE_OVERRIDE overrides_find(EDITOR* editor, COMPONENT_ID comp_id, const COMPONENT_DESC* desc) {
+    PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
+    const u32 count = desc->properties ? desc->properties->property_count : 0;
+    if (count * 2u > state->override_capacity) {
+        if (state->overrides) yfree(state->overrides);
+        state->override_capacity = count * 4u;
+        state->overrides = yallocate(sizeof(b8) * state->override_capacity, MEMORY_TAG_GAME);
+    }
+    if (count) memset(state->overrides, 0, count * sizeof(b8));
+    if (!editor->owns_scene) return SCENE_OVERRIDE_NONE;
+    E_SCENE_OVERRIDE found = SCENE_OVERRIDE_NONE;
+    b8* one = state->overrides + count;
+    for (u32 i = 0; i < editor->selection.count; ++i) {
+        const E_SCENE_OVERRIDE is = scene_component_override_get(editor->scene_tree, editor->scene_root, editor->selection.entities[i], comp_id, count ? one : 0);
+        if (is != SCENE_OVERRIDE_NONE) found = is;
+        for (u32 k = 0; k < count && is == SCENE_OVERRIDE_CHANGED; ++k) state->overrides[k] |= one[k];
+    }
+    return found;
+}
+
 static b8 begin_or_continue_edit(PANEL_INSPECTOR_STATE* state, YUNDO* journal, const UI_BOX* box, const char* label) {
     if (!box) return false;
     UI_SIGNAL sig = ui_box_signal(box);
@@ -408,7 +464,29 @@ static void draw_buffered_text_prop(EDITOR* editor, const PROP_PATH* path, const
 //END Text field commit helper
 
 //START Type editors
-static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, b8 show_reset);
+typedef enum E_RESET {
+    RESET_NONE = 0,
+    RESET_DEFAULT,  // to the type's default
+    RESET_REVERT,   // to what the scene has that the entity comes from
+} E_RESET;
+
+static void reset_button_build(EDITOR* editor, const PROP_PATH* path, const char* display_name, E_RESET reset) {
+    const b8 is_revert = reset == RESET_REVERT;
+    if (ui_button(UI_ICON_ROTATE_CCW "##reset")) {
+        if (is_revert) revert_top_property(editor, path->comp_id, path->top_prop_name);
+        else reset_top_property(editor, path->comp_id, path->top_prop_name, display_name);
+    }
+    if (is_revert) ui_last_box()->style.text_color = ui_theme_get()->accent;
+    char text[VFS_PATH_MAX + 32] = "Reset to default";
+    if (is_revert) {
+        const char* from = scene_instance_path(editor->scene_tree, editor->scene_root, editor->selection.entities[0]);
+        snprintf(text, sizeof(text), "Revert to %s", from ? from : "the other scene");
+    }
+    ui_tooltip(text);
+    ui_accessible_name(text);
+}
+
+static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, E_RESET reset);
 
 static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const void* first_val, b8 is_mixed, b8 readonly) {
     PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
@@ -789,7 +867,7 @@ static void draw_scalar_value(EDITOR* editor, const PROP_PATH* path, const YPROP
     }
 }
 
-static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, b8 show_reset) {
+static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const YPROPERTY_DESC* prop, const char* display_name, E_RESET reset) {
     PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
     YWORLD* world = editor->scene_tree->world;
     const UI_THEME* theme = ui_theme_get();
@@ -797,6 +875,21 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
     const void* first_val = entity_subvalue(world, editor->selection.entities[0], path);
     if (!first_val) return;
     const b8 is_mixed = check_mixed(editor, path, prop, first_val);
+
+    // A container with a button next to it, which is for all of it.
+    const b8 is_container = (prop->type == YPROPERTY_TYPE_STRUCT && prop->structure) || ((prop->type == YPROPERTY_TYPE_ARRAY || prop->type == YPROPERTY_TYPE_LIST) && prop->element);
+    if (is_container && prop == path->top_prop && reset != RESET_NONE && !readonly) {
+        UI_BOX* whole = ui_row_begin("##container_row");
+        whole->size[UI_AXIS_X] = UI_GROW(1);
+        whole->layout.gap = 6.0f;
+        UI_BOX* content = ui_column_begin("##container");
+        content->size[UI_AXIS_X] = UI_GROW(1);
+        draw_property_recursive(editor, path, prop, display_name, RESET_NONE);
+        ui_column_end();
+        reset_button_build(editor, path, display_name, reset);
+        ui_row_end();
+        return;
+    }
 
     // Container types: STRUCT, ARRAY, LIST
     if (prop->type == YPROPERTY_TYPE_STRUCT && prop->structure) {
@@ -811,7 +904,7 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
                 child_path.rel_offset += child->offset;
                 child_path.is_readonly = readonly;
                 ui_push_id_str(child->name);
-                draw_property_recursive(editor, &child_path, child, prop_label(child), false);
+                draw_property_recursive(editor, &child_path, child, prop_label(child), RESET_NONE);
                 ui_pop_id();
             }
             ui_collapsible_end();
@@ -835,7 +928,7 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
                 char idx_label[24];
                 string_format(idx_label, "[%u]", i);
                 ui_push_id_u64(i);
-                draw_property_recursive(editor, &elem_path, prop->element, idx_label, false);
+                draw_property_recursive(editor, &elem_path, prop->element, idx_label, RESET_NONE);
                 ui_pop_id();
             }
             ui_collapsible_end();
@@ -867,7 +960,7 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
                 string_format(idx_label, "[%u]", i);
                 UI_BOX* content = ui_column_begin("##item_body");
                 content->size[UI_AXIS_X] = UI_GROW(1);
-                draw_property_recursive(editor, &elem_path, prop->element, idx_label, false);
+                draw_property_recursive(editor, &elem_path, prop->element, idx_label, RESET_NONE);
                 ui_column_end();
                 if (!readonly && ui_button(UI_ICON_X "##rm")) remove_idx = (i32)i;
                 ui_row_end();
@@ -940,7 +1033,7 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
         name_box->size[UI_AXIS_X] = UI_FIXED(104.0f);
         name_box->style.font_size = 13.0f;
         name_box->style.text_max_lines = 1;
-        name_box->style.text_color = readonly ? theme->text_muted : theme->text;
+        name_box->style.text_color = reset == RESET_REVERT ? theme->accent : readonly ? theme->text_muted : theme->text;
         if (prop->tooltip) ui_tooltip(prop->tooltip);
     }
 
@@ -949,12 +1042,8 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
     draw_scalar_value(editor, path, prop, first_val, is_mixed, readonly);
     ui_column_end();
 
-    if (show_reset && !readonly) {
-        if (ui_button(UI_ICON_ROTATE_CCW "##reset")) {
-            reset_top_property(editor, path->comp_id, path->top_prop_name, display_name);
-        }
-        ui_tooltip("Reset to default");
-        ui_accessible_name("Reset to default");
+    if (reset != RESET_NONE && !readonly) {
+        reset_button_build(editor, path, display_name, reset);
     } else if (prop == path->top_prop) {
         // Reserve reset-button width so X/Y/Z fields align vertically across rows.
         UI_BOX* sp = ui_box_make("##reset_sp", 0);
@@ -968,6 +1057,17 @@ static void draw_property_recursive(EDITOR* editor, const PROP_PATH* path, const
 //END Type editors
 
 //START Inspector build
+typedef struct UNKNOWN_NAMES {
+    char text[256];
+    u32 count;
+} UNKNOWN_NAMES;
+
+static void unknown_name_add(const char* component, const char* field, void* user) {
+    UNKNOWN_NAMES* names = user;
+    const u64 length = strlen(names->text);
+    snprintf(names->text + length, sizeof(names->text) - length, "%s%s%s%s", names->count++ ? ", " : "", component, field ? "." : "", field ? field : "");
+}
+
 void panel_inspector_build(EDITOR* editor) {
     PANEL_INSPECTOR_STATE* state = &editor->inspector_panel;
     SCENE_TREE* tree = editor->scene_tree;
@@ -1012,12 +1112,42 @@ void panel_inspector_build(EDITOR* editor) {
         string_format(header, "%u entities selected", editor->selection.count);
     }
     ui_label(header)->style.font_size = 15.0f;
+    const b8 is_one = editor->owns_scene && editor->selection.count == 1u;
+    const ENTITY_HANDLE instance_root = is_one ? scene_instance_root(tree, editor->scene_root, editor->selection.entities[0]) : ENTITY_HANDLE_INVALID;
+    const b8 is_instance = entity_handle_is_valid(instance_root);
+    b8 pending_revert_all = false;
+    if (is_instance) {
+        const char* from = scene_instance_path(tree, editor->scene_root, editor->selection.entities[0]);
+        UI_BOX* origin = ui_row_begin("##origin");
+        origin->size[UI_AXIS_X] = UI_GROW(1);
+        origin->layout.cross_align = UI_ALIGN_CENTER;
+        origin->layout.gap = 4.0f;
+        char text[VFS_PATH_MAX + 16];
+        snprintf(text, sizeof(text), UI_ICON_PACKAGE " %s", strncmp(from, "res://", 6) == 0 ? from + 6 : from);
+        UI_BOX* label = ui_label(text);
+        label->size[UI_AXIS_X] = UI_GROW(1);
+        label->style.text_max_lines = 1;
+        label->style.font_size = 13.0f;
+        label->style.text_color = theme->text_muted;
+        ui_tooltip("The scene that this entity comes from. What is different here has another color.");
+        const u64 length = strlen(from), ending = sizeof(EDITOR_SCENE_ENDING) - 1;
+        if (length > ending && strcmp(from + length - ending, EDITOR_SCENE_ENDING) == 0) {
+            if (ui_button(UI_ICON_FOLDER_OPEN "##origin_open")) editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, from);
+            ui_tooltip("Open its scene");
+            ui_accessible_name("Open its scene");
+        }
+        if (ui_button(UI_ICON_ROTATE_CCW "##origin_revert")) pending_revert_all = true;
+        ui_tooltip("Revert everything in it, also added and removed entities");
+        ui_accessible_name("Revert everything in it");
+        ui_row_end();
+    }
     ui_separator(0);
 
     // Re-query component tables every frame (supports hot-reload).
     const u32 comp_count = yworld_component_count(world);
     COMPONENT_ID pending_remove = COMPONENT_ID_INVALID;
     COMPONENT_ID pending_add = COMPONENT_ID_INVALID;
+    COMPONENT_ID pending_revert = COMPONENT_ID_INVALID;
     u32 missing_count = 0;
 
     for (COMPONENT_ID cid = 1; cid <= comp_count; ++cid) {
@@ -1032,9 +1162,29 @@ void panel_inspector_build(EDITOR* editor) {
             }
         }
         if (!all_have) {
-            missing_count++;
+            if (!yworld_component_is_detached(world, cid)) missing_count++;
+            if (is_instance && scene_component_override_get(tree, editor->scene_root, editor->selection.entities[0], cid, 0) == SCENE_OVERRIDE_REMOVED) {
+                ui_push_id_u64(cid);
+                UI_BOX* gone = ui_row_begin("##comp_removed");
+                gone->size[UI_AXIS_X] = UI_GROW(1);
+                gone->layout.cross_align = UI_ALIGN_CENTER;
+                gone->layout.padding = (UI_EDGES){12.0f, 0.0f, 6.0f, 0.0f};
+                char text[128];
+                snprintf(text, sizeof(text), "%.100s (removed here)", desc->name);
+                UI_BOX* label = ui_label(text);
+                label->size[UI_AXIS_X] = UI_GROW(1);
+                label->style.text_color = theme->accent;
+                if (ui_button(UI_ICON_ROTATE_CCW "##comp_restore")) pending_revert = cid;
+                ui_last_box()->style.text_color = theme->accent;
+                ui_tooltip("Bring the component back");
+                ui_accessible_name("Bring the component back");
+                ui_row_end();
+                ui_pop_id();
+            }
             continue;
         }
+        const E_SCENE_OVERRIDE override = overrides_find(editor, cid, desc);
+        const b8 is_detached = yworld_component_is_detached(world, cid);
 
         ui_push_id_u64(cid);
         UI_BOX* card = ui_column_begin("##comp_card");
@@ -1052,7 +1202,7 @@ void panel_inspector_build(EDITOR* editor) {
         hdr->layout.cross_align = UI_ALIGN_CENTER;
         hdr->layout.gap = 4.0f;
         char fold_label[128];
-        string_format(fold_label, "%s %s", *open ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_RIGHT, desc->name);
+        snprintf(fold_label, sizeof(fold_label), "%s %.80s%s", *open ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_RIGHT, desc->name, override == SCENE_OVERRIDE_ADDED ? " (added here)" : "");
         if (ui_button_key("##comp_toggle", fold_label)) *open = !*open;
         UI_BOX* toggle_btn = ui_last_box();
         if (toggle_btn) {
@@ -1061,6 +1211,13 @@ void panel_inspector_build(EDITOR* editor) {
             toggle_btn->style.border_width = 0.0f;
             toggle_btn->style.background = (Color){{{0, 0, 0, 0}}};
             toggle_btn->style.font_size = 14.0f;
+            if (override != SCENE_OVERRIDE_NONE) toggle_btn->style.text_color = theme->accent;
+        }
+        if (override == SCENE_OVERRIDE_CHANGED) {
+            if (ui_button(UI_ICON_ROTATE_CCW "##revert_comp")) pending_revert = cid;
+            ui_last_box()->style.text_color = theme->accent;
+            ui_tooltip("Revert the whole component");
+            ui_accessible_name("Revert the whole component");
         }
         if (ui_button(UI_ICON_TRASH_2 "##rm_comp")) pending_remove = cid;
         ui_tooltip("Remove component");
@@ -1071,6 +1228,11 @@ void panel_inspector_build(EDITOR* editor) {
             UI_BOX* body = ui_column_begin("##comp_body");
             body->size[UI_AXIS_X] = UI_GROW(1);
             body->layout.gap = 4.0f;
+            if (is_detached) {
+                UI_BOX* note = ui_paragraph("The game library doesn't have this type anymore. Its values stay until you remove it.");
+                note->style.text_color = theme->text_muted;
+                note->style.font_size = 13.0f;
+            }
             if (desc->size == 0) {
                 ui_label("(Tag)")->style.text_color = theme->text_muted;
             } else {
@@ -1086,9 +1248,11 @@ void panel_inspector_build(EDITOR* editor) {
                         .rel_offset = 0,
                         .is_readonly = (prop->flags & YPROP_READONLY) != 0,
                     };
-                    const b8 show_reset = check_top_any_non_default(editor, cid, st, prop);
+                    // What comes from another scene goes back to that, not to the default.
+                    const b8 has_base = is_instance && override != SCENE_OVERRIDE_ADDED;
+                    const E_RESET reset = state->overrides[p] ? RESET_REVERT : !has_base && check_top_any_non_default(editor, cid, st, prop) ? RESET_DEFAULT : RESET_NONE;
                     ui_push_id_str(prop->name);
-                    draw_property_recursive(editor, &path, prop, prop_label(prop), show_reset);
+                    draw_property_recursive(editor, &path, prop, prop_label(prop), reset);
                     ui_pop_id();
                 }
             }
@@ -1096,6 +1260,19 @@ void panel_inspector_build(EDITOR* editor) {
         }
         ui_column_end();
         ui_pop_id();
+    }
+
+    // What the files say about it, and no library explains.
+    if (is_one) {
+        UNKNOWN_NAMES unknown = {0};
+        scene_file_unknown_visit(tree, editor->selection.entities[0], unknown_name_add, &unknown);
+        if (unknown.count) {
+            char text[sizeof(unknown.text) + 96];
+            snprintf(text, sizeof(text), "Kept for a library that isn't loaded: %s", unknown.text);
+            UI_BOX* note = ui_paragraph(text);
+            note->style.text_color = theme->text_muted;
+            note->style.font_size = 13.0f;
+        }
     }
 
     // "+ Add Component" button and popup.
@@ -1119,7 +1296,7 @@ void panel_inspector_build(EDITOR* editor) {
                         break;
                     }
                 }
-                if (all_have) continue;
+                if (all_have || yworld_component_is_detached(world, cid)) continue;
                 if (ui_menu_item(desc->name)) pending_add = cid;
             }
         }
@@ -1129,6 +1306,8 @@ void panel_inspector_build(EDITOR* editor) {
     ui_scroll_end();
 
     // Deferred component add / remove (after UI loop).
+    if (pending_revert != COMPONENT_ID_INVALID) revert_component(editor, pending_revert);
+    if (pending_revert_all) editor_instance_revert(editor, instance_root);
     if (pending_remove != COMPONENT_ID_INVALID) {
         const COMPONENT_DESC* desc = yworld_component_desc(world, pending_remove);
         char label[96];

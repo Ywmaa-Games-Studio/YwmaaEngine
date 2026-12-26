@@ -91,6 +91,15 @@ YAPI void platform_get_handle_info(u64* out_size, void* memory);
 YAPI b8 platform_dynamic_library_load(const char* name, DYNAMIC_LIBRARY* out_library);
 
 /**
+ * @brief Loads a library from exactly this file, such as a copy that was made for it, also if one with the same name is
+ * loaded already. Its functions stay invisible to others.
+ * @param path A full path of the system.
+ * @param out_error What the system says if it fails. Can be 0.
+ * @return False on the web, and if it can't be loaded, without a message in the log.
+ */
+YAPI b8 platform_dynamic_library_open(const char* path, DYNAMIC_LIBRARY* out_library, char* out_error, u64 error_size);
+
+/**
  * @brief Unloads the given dynamic library.
  *
  * @param library A pointer to the loaded library. Required.

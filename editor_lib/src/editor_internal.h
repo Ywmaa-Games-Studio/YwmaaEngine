@@ -2,8 +2,10 @@
 
 #include "editor.h"
 #include "editor_console.h"
+#include "editor_game_lib.h"
 #include "editor_gizmo.h"
 #include "editor_memory_overlay.h"
+#include "editor_scene_io.h"
 #include "editor_settings.h"
 #include "panel_inspector.h"
 #include "panel_profiler.h"
@@ -28,6 +30,16 @@ typedef enum E_EDITOR_PANE {
 } E_EDITOR_PANE;
 
 #define EDITOR_DRAG_ENTITY 0x454E5454u  // "ENTT"
+
+typedef enum E_EDITOR_DIALOG {
+    EDITOR_DIALOG_PROJECT_OPEN = 0,
+    EDITOR_DIALOG_PROJECT_NEW,
+    EDITOR_DIALOG_SCENE_OPEN,
+    EDITOR_DIALOG_SCENE_INHERIT,
+    EDITOR_DIALOG_SCENE_ADD,
+    EDITOR_DIALOG_SCENE_SAVE,
+    EDITOR_DIALOG_BRANCH_SAVE,
+} E_EDITOR_DIALOG;
 
 typedef struct EDITOR_SCENE_LIST {
     char** paths;  // darrays
@@ -60,14 +72,19 @@ struct EDITOR {
     YUNDO* undo_journal;
     SCENE_UNDO* scene_undo;
     EDITOR_SELECTION selection;
+    EDITOR_SCENE_IO scene_io;
+    EDITOR_GAME_LIB game_lib;
+    char title[VFS_PATH_MAX];  // the window's, as it is shown
 
     UI_DOCK_SPACE dock;
     UI_DOCK_SPACE dock_seen;  // to notice changes cheaply
     char layout_saved[EDITOR_LAYOUT_MAX];
 
     u32 dialog;  // the file dialog that is open, or 0
-    b8 dialog_creates;
-    char pending_path[VFS_PATH_MAX];  // what it answered
+    E_EDITOR_DIALOG dialog_kind;
+    ENTITY_HANDLE dialog_entity;  // where a scene is added, or what becomes one
+    b8 is_answered;
+    char pending_path[VFS_PATH_MAX];  // what it answered, "" if it was cancelled
 
     E_KEYS shortcut;  // pressed with Ctrl since the last frame, or 0
     b8 shortcut_shift;
@@ -82,6 +99,14 @@ struct EDITOR {
 };
 
 void editor_project_pane_build(EDITOR* editor);
+/** @brief Makes a project in a folder and opens it. */
+void editor_project_create(EDITOR* editor, const char* folder);
+void editor_title_update(EDITOR* editor);
+void editor_scene_close(EDITOR* editor);
+/** @brief Asks for a file. False if there is no dialog now. */
+b8 editor_dialog_open(EDITOR* editor, E_EDITOR_DIALOG kind);
+/** @brief The project's scenes as menu items, and one that opens the dialog. @returns The path that was chosen, or 0. */
+const char* editor_scene_items_build(EDITOR* editor, E_EDITOR_DIALOG dialog);
 void editor_scenes_find(EDITOR* editor);
 void editor_scenes_clear(EDITOR* editor);
 
@@ -106,6 +131,8 @@ b8 editor_redo(EDITOR* editor);
 void editor_entity_display_name(const SCENE_TREE* tree, ENTITY_HANDLE entity, char* out_buf, u32 capacity);
 void editor_selection_delete(EDITOR* editor);
 void editor_selection_rename_begin(EDITOR* editor);
+/** @brief Everything as in the scene that the entity comes from, with undo. */
+b8 editor_instance_revert(EDITOR* editor, ENTITY_HANDLE instance_root);
 
 static inline u64 editor_pack_entity(ENTITY_HANDLE entity) {
     return ((u64)entity.generation << 32) | (u64)entity.index;

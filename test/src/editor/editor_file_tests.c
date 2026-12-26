@@ -1,0 +1,562 @@
+#ifdef YUI_YWMAA
+// Scenes as files in the editor, scenes in scenes, and the project's own library.
+#include "editor_file_tests.h"
+#include "../expect.h"
+#include "../test_manager.h"
+
+#include <core/ymemory.h>
+#include <core/yname.h>
+#include <core/ystring.h>
+#include <editor_internal.h>
+#include <io/file_watch.h>
+#include <io/filesystem.h>
+#include <io/vfs.h>
+#include <platform/platform.h>
+#include <platform/platform_process.h>
+#include <scene/scene_file.h>
+#include <scene/scene_inherit.h>
+#include <ui/ui_core.h>
+#include <ui/ui_widgets.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#define FOLDER ".zig-cache/editor_test/project"
+#define MAIN "res://main.y_scene"
+#define LAMP "res://lamp.y_scene"
+
+static int library_count;
+static char** libraries;
+
+void editor_file_libraries_set(int count, char** paths) {
+    library_count = count;
+    libraries = paths;
+}
+
+static Vector2 measure_text(void* user_data, const UI_TEXT_DESC* desc, f32 max_width) {
+    (void)user_data;
+    (void)max_width;
+    return (Vector2){{{(f32)desc->length * 8.0f, 18.0f}}};
+}
+
+static const char lamp_text[] =
+    "!version = 1\n"
+    "id = \"11111111-0000-4000-8000-000000000001\"\n\n"
+    "[entity id=\"1\" name=\"Lamp\"]\n"
+    "Transform = {}\n\n"
+    "[entity id=\"2\" name=\"Light\" parent=\"1\"]\n"
+    "PointLight = { range = 5.0 }\n"
+    "Transform = {}\n";
+
+static const char main_text[] =
+    "!version = 1\n"
+    "id = \"11111111-0000-4000-8000-000000000002\"\n\n"
+    "[ext_resource]\n"
+    "1 = { id = \"11111111-0000-4000-8000-000000000001\", path = \"res://lamp.y_scene\" }\n\n"
+    "[entity id=\"1\" name=\"Main\"]\n"
+    "Transform = {}\n\n"
+    "[entity id=\"e5\" name=\"Lamp\" parent=\"1\" instance=@ext(1)]\n\n"
+    "[entity id=\"e6\" name=\"Stone\" parent=\"1\"]\n"
+    "Transform = { position = [1.0, 2.0, 3.0] }\n"
+    "ENEMY = { health = 50.0, title = \"Rock\" }\n"
+    "TURRET = { range = 7.0 }\n";
+
+typedef struct TEST_EDITOR {
+    EDITOR* editor;
+    UI_CONTEXT ui;
+} TEST_EDITOR;
+
+static b8 text_write(const char* path, const char* text) {
+    return filesystem_write_file(path, text, strlen(text));
+}
+
+static b8 begin(TEST_EDITOR* test) {
+    if (!yname_system_init()) return false;
+    filesystem_create_parent_folders(FOLDER "/assets/x");
+    filesystem_create_parent_folders(FOLDER "/zig-out/lib/x");
+#ifdef _WIN32
+    filesystem_create_parent_folders(FOLDER "/zig-out/bin/x");
+#endif
+    if (!vfs_mount("res", FOLDER "/assets", false)) return false;
+    if (!text_write(LAMP, lamp_text) || !text_write(MAIN, main_text)) return false;
+    test->editor = yallocate_aligned(sizeof(EDITOR), 8, MEMORY_TAG_GAME);
+    memset(test->editor, 0, sizeof(EDITOR));
+    EDITOR* editor = test->editor;
+    snprintf(editor->project.folder, sizeof(editor->project.folder), "%s", FOLDER);
+    snprintf(editor->project.game_lib, sizeof(editor->project.game_lib), "test_game");
+    editor->project_saved = editor->project;
+    editor->has_project = editor->is_open = true;
+    panel_scene_tree_init(&editor->scene_tree_panel);
+    panel_inspector_init(&editor->inspector_panel);
+    panel_viewport_init(&editor->viewport, 0, 0);
+    editor_gizmo_init(&editor->gizmo);
+    ui_context_create(&(UI_CONFIG){.measure_text = measure_text, .default_backend = UI_BACKEND_RENDERED}, &test->ui);
+    ui_context_set_current(&test->ui);
+    return true;
+}
+
+static void end(TEST_EDITOR* test) {
+    EDITOR* editor = test->editor;
+    editor_scene_close(editor);
+    editor_game_lib_close(editor);
+    editor_scene_io_destroy(editor);
+    editor_selection_destroy(editor);
+    panel_scene_tree_destroy(&editor->scene_tree_panel);
+    panel_inspector_destroy(&editor->inspector_panel);
+    panel_viewport_destroy(&editor->viewport);
+    editor_gizmo_destroy(&editor->gizmo);
+    ui_context_destroy(&test->ui);
+    yfree(editor);
+    file_watch_stop();
+    vfs_unmount("res");
+}
+
+static void frame(TEST_EDITOR* test) {
+    ui_input_set(&(UI_INPUT){.delta_time = 0.016f});
+    ui_begin_frame(1280.0f, 720.0f);
+    UI_BOX* column = ui_column_begin("all");
+    column->size[UI_AXIS_X] = UI_FIXED(420.0f);
+    panel_scene_tree_build(test->editor);
+    panel_inspector_build(test->editor);
+    editor_project_pane_build(test->editor);
+    ui_column_end();
+    panel_inspector_popups_build(test->editor);
+    editor_scene_io_build(test->editor);
+    ui_end_frame();
+}
+
+static ENTITY_HANDLE named(const EDITOR* editor, const char* name) {
+    const SCENE_TREE* tree = editor->scene_tree;
+    for (ENTITY_HANDLE e = editor->scene_root; entity_handle_is_valid(e); e = scene_tree_next(tree, editor->scene_root, e)) {
+        const NAME_COMP* found = yworld_get(tree->world, e, tree->name);
+        if (found && strcmp(yname_string(found->name), name) == 0) return e;
+    }
+    return ENTITY_HANDLE_INVALID;
+}
+
+static b8 is_text(const char* path, const char* text) {
+    u64 size = 0;
+    char* bytes = filesystem_read_file(path, &size);
+    const b8 is_same = bytes && size == strlen(text) && memcmp(bytes, text, size) == 0;
+    if (bytes) yfree(bytes);
+    return is_same;
+}
+
+static b8 has_text(const char* path, const char* part) {
+    u64 size = 0;
+    char* bytes = filesystem_read_file(path, &size);
+    const b8 has = bytes && strstr(bytes, part);
+    if (bytes) yfree(bytes);
+    return has;
+}
+
+static void changes_take(TEST_EDITOR* test) {
+    EDITOR_SCENE_IO* io = &test->editor->scene_io;
+    for (u32 i = 0; i < io->file_count; ++i) editor_scene_file_changed(test->editor, io->files[i].watch);
+    frame(test);
+}
+
+static u8 scenes_are_saved(void) {
+    TEST_EDITOR test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    expect_to_be_false(editor_scene_is_unsaved(editor));
+    // Without a change, the file isn't touched, even if it could be written in a nicer way.
+    expect_to_be_true(editor_scene_save(editor));
+    expect_to_be_true(is_text(MAIN, main_text));
+
+    const ENTITY_HANDLE stone = named(editor, "Stone");
+    expect_to_be_true(panel_scene_tree_rename_commit(editor, stone, "Rock"));
+    expect_to_be_true(editor_scene_is_unsaved(editor));
+    expect_to_be_true(editor_undo(editor));
+    expect_to_be_false(editor_scene_is_unsaved(editor));
+    expect_to_be_true(editor_redo(editor));
+    expect_to_be_true(editor_scene_save(editor));
+    expect_to_be_false(editor_scene_is_unsaved(editor));
+    expect_to_be_true(has_text(MAIN, "name=\"Rock\""));
+    // What nobody understands without the library is still there.
+    expect_to_be_true(has_text(MAIN, "ENEMY = { health = 50.0, title = \"Rock\" }"));
+
+    // An entity can't get next to the first one, where it wouldn't be saved.
+    expect_to_be_true(panel_scene_tree_reparent(editor, stone, named(editor, "Light"), ENTITY_HANDLE_INVALID));
+    expect_to_be_true(panel_scene_tree_reparent(editor, stone, ENTITY_HANDLE_INVALID, ENTITY_HANDLE_INVALID));
+    const HIERARCHY_COMP* links = yworld_get(editor->scene_tree->world, stone, editor->scene_tree->hierarchy);
+    expect_to_be_true(entity_handle_equals(links->parent, editor->scene_root));
+
+    // Another file gets another ID, and is the open one from now on.
+    const ASSET_ID id = scene_file_id_get(editor->scene_tree, editor->scene_root);
+    expect_to_be_true(editor_scene_save_as(editor, "res://other"));
+    expect_to_be_true(strcmp(editor->scene_io.path, "res://other.y_scene") == 0 && !editor_scene_is_unsaved(editor));
+    expect_to_be_false(asset_id_equal(id, scene_file_id_get(editor->scene_tree, editor->scene_root)));
+    expect_to_be_true(asset_id_equal(id, scene_file_id_get(editor->scene_tree, editor->scene_root)) == false);
+
+    // It can't be written: the file stays, and so does everything here.
+    panel_scene_tree_rename_commit(editor, stone, "Pebble");
+    filesystem_create_parent_folders(FOLDER "/assets/folder.y_scene/x");
+    const ASSET_ID other = scene_file_id_get(editor->scene_tree, editor->scene_root);
+    expect_to_be_false(editor_scene_save_as(editor, "res://folder.y_scene"));
+    expect_to_be_true(editor->scene_io.error[0] && editor_scene_is_unsaved(editor));
+    expect_to_be_true(strcmp(editor->scene_io.path, "res://other.y_scene") == 0);
+    expect_to_be_true(asset_id_equal(other, scene_file_id_get(editor->scene_tree, editor->scene_root)));
+    expect_to_be_true(editor_scene_save(editor));
+    expect_to_be_true(has_text("res://other.y_scene", "name=\"Pebble\""));
+
+    // A scene that can't be opened leaves the one that is.
+    expect_to_be_true(text_write("res://broken.y_scene", "{{{"));
+    expect_to_be_false(editor_scene_open(editor, "res://broken.y_scene"));
+    expect_to_be_true(strcmp(editor->scene_io.path, "res://other.y_scene") == 0 && yworld_is_alive(editor->scene_tree->world, stone));
+    end(&test);
+    return true;
+}
+
+static u8 changes_are_asked_about(void) {
+    TEST_EDITOR test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    EDITOR_SCENE_IO* io = &editor->scene_io;
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    // Nothing to lose.
+    editor_request(editor, EDITOR_REQUEST_SCENE_NEW, 0);
+    frame(&test);
+    expect_to_be_true(!io->path[0] && !io->is_asking && !editor_scene_is_unsaved(editor));
+    editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, MAIN);
+    frame(&test);
+    expect_to_be_true(strcmp(io->path, MAIN) == 0);
+
+    panel_scene_tree_rename_commit(editor, named(editor, "Stone"), "Rock");
+    editor_request(editor, EDITOR_REQUEST_SCENE_OPEN, LAMP);
+    frame(&test);
+    expect_to_be_true(io->is_asking && strcmp(io->path, MAIN) == 0);
+    // Another request waits for the answer, also a click on the window's X.
+    editor_request(editor, EDITOR_REQUEST_QUIT, 0);
+    expect_to_be_true(io->request == EDITOR_REQUEST_SCENE_OPEN);
+    io->is_asking = false;
+    io->request = EDITOR_REQUEST_NONE;
+
+    // The file was changed by somebody else in the meantime: saving asks too.
+    char other[sizeof(main_text) + 8];
+    snprintf(other, sizeof(other), "%s", main_text);
+    memcpy(strstr(other, "Stone"), "Stick", 5);
+    expect_to_be_true(text_write(MAIN, other));
+    editor_request(editor, EDITOR_REQUEST_SAVE, 0);
+    frame(&test);
+    expect_to_be_true(io->is_asking_disk && is_text(MAIN, other));
+    io->is_asking_disk = io->saves_after_disk = false;
+    io->request = EDITOR_REQUEST_NONE;
+    // And when it is noticed.
+    changes_take(&test);
+    expect_to_be_true(io->is_asking_disk && entity_handle_is_valid(named(editor, "Rock")));
+    io->is_asking_disk = false;
+    // Without changes here, it is loaded.
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    expect_to_be_true(text_write(MAIN, main_text));
+    changes_take(&test);
+    expect_to_be_true(!io->is_asking_disk && entity_handle_is_valid(named(editor, "Stone")) && !editor_scene_is_unsaved(editor));
+    // Half a file, such as in the middle of a merge: what is open stays, and isn't taken for saved.
+    expect_to_be_true(text_write(MAIN, "<<<<<<< HEAD\n"));
+    changes_take(&test);
+    expect_to_be_true(entity_handle_is_valid(named(editor, "Stone")) && editor_scene_is_unsaved(editor));
+    end(&test);
+    return true;
+}
+
+static u8 scenes_in_scenes(void) {
+    TEST_EDITOR test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    SCENE_TREE* tree = editor->scene_tree;
+    ENTITY_HANDLE light = named(editor, "Light");
+    b8 overrides[32];
+    expect_to_be_true(scene_component_override_get(tree, editor->scene_root, light, tree->point_light, overrides) == SCENE_OVERRIDE_NONE);
+    expect_to_be_true(strcmp(scene_instance_path(tree, editor->scene_root, light), LAMP) == 0);
+    expect_to_be_true(scene_instance_path(tree, editor->scene_root, named(editor, "Stone")) == 0);
+
+    editor_selection_set(editor, light);
+    panel_scene_tree_collapse(&editor->scene_tree_panel, named(editor, "Lamp"));
+    const f32 range = 20.0f;
+    expect_to_be_true(scene_undo_property_set(editor->scene_undo, light, tree->point_light, yname_hash("range"), &range));
+    expect_to_be_true(scene_component_override_get(tree, editor->scene_root, light, tree->point_light, overrides) == SCENE_OVERRIDE_CHANGED);
+    const YSTRUCT_DESC* table = yworld_component_desc(tree->world, tree->point_light)->properties;
+    for (u32 i = 0; i < table->property_count; ++i) expect_to_be_true(overrides[i] == (strcmp(table->properties[i].name, "range") == 0));
+    frame(&test);
+    expect_to_be_true(scene_undo_component_remove(editor->scene_undo, light, tree->transform));
+    expect_to_be_true(scene_component_override_get(tree, editor->scene_root, light, tree->transform, 0) == SCENE_OVERRIDE_REMOVED);
+    expect_to_be_true(scene_undo_component_add(editor->scene_undo, light, tree->camera, 0));
+    expect_to_be_true(scene_component_override_get(tree, editor->scene_root, light, tree->camera, 0) == SCENE_OVERRIDE_ADDED);
+    frame(&test);
+
+    // The other scene changes: what is different here stays, everything else follows. Selection and folds stay too.
+    char changed[sizeof(lamp_text) + 64];
+    snprintf(changed, sizeof(changed), "%s", lamp_text);
+    char* at = strstr(changed, "range = 5.0");
+    memcpy(at, "range = 6.0", 11);
+    snprintf(strstr(changed, "Transform = {}\n\n"), 128, "Transform = { position = [0.0, 9.0, 0.0] }\n\n%s", strstr(lamp_text, "[entity id=\"2\""));
+    expect_to_be_true(text_write(LAMP, changed));
+    changes_take(&test);
+    tree = editor->scene_tree;
+    light = named(editor, "Light");
+    expect_to_be_true(entity_handle_is_valid(light) && editor_scene_is_unsaved(editor));
+    expect_to_be_true(((const POINT_LIGHT_COMP*)yworld_get(tree->world, light, tree->point_light))->range == 20.0f);
+    expect_to_be_true(((const TRANSFORM_COMP*)yworld_get(tree->world, named(editor, "Lamp"), tree->transform))->position.y == 9.0f);
+    expect_to_be_true(!yworld_has(tree->world, light, tree->transform) && yworld_has(tree->world, light, tree->camera));
+    expect_to_be_true(editor->selection.count == 1 && entity_handle_equals(editor->selection.primary, light));
+    expect_to_be_true(editor->scene_tree_panel.collapsed_count == 1 && entity_handle_equals(editor->scene_tree_panel.collapsed[0], named(editor, "Lamp")));
+
+    // Reverting, and undoing that.
+    expect_to_be_true(editor_instance_revert(editor, named(editor, "Lamp")));
+    expect_to_be_true(((const POINT_LIGHT_COMP*)yworld_get(tree->world, light, tree->point_light))->range == 5.0f);
+    expect_to_be_true(editor_undo(editor));
+    expect_to_be_true(((const POINT_LIGHT_COMP*)yworld_get(tree->world, light, tree->point_light))->range == 20.0f);
+    expect_to_be_true(editor_scene_save(editor));
+    expect_to_be_true(has_text(MAIN, "range = 20.0") && has_text(MAIN, "[entity id=\"e5/2\"]"));
+
+    // A part of the scene becomes one of its own, and another copy of it is added.
+    const ENTITY_HANDLE stone = named(editor, "Stone");
+    expect_to_be_true(editor_scene_branch_save(editor, stone, "res://stone"));
+    expect_to_be_true(editor_scene_is_unsaved(editor) && strcmp(scene_instance_path(tree, editor->scene_root, stone), "res://stone.y_scene") == 0);
+    expect_to_be_false(editor_scene_branch_save(editor, stone, "res://stone_2"));  // it has one already
+    expect_to_be_true(editor_scene_add(editor, "res://stone.y_scene", editor->scene_root));
+    expect_to_be_true(editor_scene_save(editor) && has_text(MAIN, "res://stone.y_scene"));
+    expect_to_be_true(editor_undo(editor) && editor_scene_is_unsaved(editor));
+    // Not a scene in itself.
+    expect_to_be_true(editor_scene_open(editor, LAMP));
+    expect_to_be_false(editor_scene_add(editor, MAIN, editor->scene_root));
+    expect_to_be_false(editor_scene_is_unsaved(editor));
+
+    // A new scene on top of another one has only the difference.
+    expect_to_be_true(editor_scene_inherit(editor, LAMP) && editor_scene_is_unsaved(editor));
+    expect_to_be_true(editor_scene_save_as(editor, "res://red_lamp.y_scene"));
+    expect_to_be_true(has_text("res://red_lamp.y_scene", "instance=@ext(1)") && !has_text("res://red_lamp.y_scene", "PointLight"));
+    end(&test);
+    return true;
+}
+
+static b8 library_put(u32 version) {
+    u64 size = 0;
+    char path[256];
+#ifdef _WIN32
+    snprintf(path, sizeof(path), FOLDER "/zig-out/bin/test_game.dll");
+#else
+    snprintf(path, sizeof(path), FOLDER "/zig-out/lib/libtest_game%s", platform_dynamic_library_extension());
+#endif
+    if (!version) return !filesystem_exists(path) || filesystem_remove(path);
+    void* bytes = filesystem_read_file(libraries[version - 1], &size);
+    const b8 ok = bytes && filesystem_write_file(path, bytes, size);
+    if (bytes) yfree(bytes);
+    return ok;
+}
+
+static const void* value_get(const EDITOR* editor, ENTITY_HANDLE entity, const char* type, const char* property) {
+    const YWORLD* world = editor->scene_tree->world;
+    const COMPONENT_ID component = yworld_component_find(world, yname_hash(type));
+    const void* found = component ? yworld_get(world, entity, component) : 0;
+    const YPROPERTY_DESC* of = found ? ystruct_property_find(yworld_component_desc(world, component)->properties, yname_hash(property)) : 0;
+    return of ? yproperty_get(of, found) : 0;
+}
+
+static f32 number_get(const EDITOR* editor, ENTITY_HANDLE entity, const char* type, const char* property) {
+    const f32* value = value_get(editor, entity, type, property);
+    return value ? *value : -1.0f;
+}
+
+static u8 libraries_are_exchanged(void) {
+    if (library_count < 9) return BYPASS;
+    TEST_EDITOR test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    EDITOR_GAME_LIB* lib = &editor->game_lib;
+    // Not built yet: the scene opens, and what it has isn't lost.
+    expect_to_be_true(library_put(0));
+    editor_game_lib_open(editor);
+    expect_to_be_true(lib->state == EDITOR_GAME_LIB_MISSING && lib->message[0]);
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    ENTITY_HANDLE stone = named(editor, "Stone");
+    editor_selection_set(editor, stone);
+    frame(&test);
+
+    // The first build brings the components to the open scene.
+    expect_to_be_true(library_put(1) && editor_game_lib_reload(editor));
+    stone = named(editor, "Stone");
+    expect_to_be_true(lib->state == EDITOR_GAME_LIB_LOADED && !editor_scene_is_unsaved(editor));
+    expect_to_be_true(number_get(editor, stone, "ENEMY", "health") == 50.0f && number_get(editor, stone, "TURRET", "range") == 7.0f);
+    expect_to_be_true(editor->selection.count == 1 && entity_handle_equals(editor->selection.primary, stone));
+    frame(&test);
+
+    // From here on, entities and undo stay.
+    const SCENE_TREE* tree = editor->scene_tree;
+    const COMPONENT_ID enemy = yworld_component_find(tree->world, yname_hash("ENEMY"));
+    const f32 health = 80.0f;
+    expect_to_be_true(scene_undo_property_set(editor->scene_undo, stone, enemy, yname_hash("health"), &health));
+    expect_to_be_true(library_put(2) && editor_game_lib_reload(editor));
+    expect_to_be_true(editor->scene_tree == tree && number_get(editor, stone, "ENEMY", "health") == 80.0f);
+    expect_to_be_true(value_get(editor, stone, "ENEMY", "armor") && strcmp(value_get(editor, stone, "ENEMY", "title"), "Rock") == 0);
+    frame(&test);
+    expect_to_be_true(editor_undo(editor) && number_get(editor, stone, "ENEMY", "health") == 50.0f && !editor_scene_is_unsaved(editor));
+
+    // Another default: only what the file doesn't say follows it, and nothing is unsaved.
+    const f32 none = 0.0f;
+    expect_to_be_true(scene_undo_property_set(editor->scene_undo, stone, enemy, yname_hash("health"), &none) && editor_scene_save(editor));
+    expect_to_be_true(library_put(9) && editor_game_lib_reload(editor));
+    expect_to_be_true(editor->scene_tree == tree && number_get(editor, stone, "ENEMY", "health") == 15.0f && !editor_scene_is_unsaved(editor));
+    expect_to_be_true(strcmp(value_get(editor, stone, "ENEMY", "title"), "Rock") == 0 && number_get(editor, stone, "TURRET", "range") == 7.0f);
+    expect_to_be_true(library_put(1) && editor_game_lib_reload(editor) && number_get(editor, stone, "ENEMY", "health") == 0.0f);
+    expect_to_be_true(editor_undo(editor) && number_get(editor, stone, "ENEMY", "health") == 50.0f && editor_scene_save(editor));
+
+    // A field goes: the scene isn't what is in the file anymore.
+    expect_to_be_true(library_put(3) && editor_game_lib_reload(editor));
+    expect_to_be_true(editor->scene_tree == tree && !value_get(editor, stone, "ENEMY", "health") && editor_scene_is_unsaved(editor));
+    expect_to_be_true(strcmp(value_get(editor, stone, "ENEMY", "title"), "Rock") == 0);
+    frame(&test);
+
+    // A type goes: it stays as data, is saved, and can be removed. Then it comes back.
+    expect_to_be_true(library_put(4) && editor_game_lib_reload(editor));
+    const COMPONENT_ID turret = yworld_component_find(tree->world, yname_hash("TURRET"));
+    expect_to_be_true(yworld_component_is_detached(tree->world, turret) && number_get(editor, stone, "TURRET", "range") == 7.0f);
+    frame(&test);
+    expect_to_be_true(editor_scene_save(editor) && has_text(MAIN, "TURRET = { range = 7.0 }"));
+    expect_to_be_true(scene_undo_component_remove(editor->scene_undo, stone, turret) && editor_undo(editor));
+    expect_to_be_true(library_put(1) && editor_game_lib_reload(editor));
+    expect_to_be_true(!yworld_component_is_detached(tree->world, turret) && number_get(editor, stone, "TURRET", "range") == 7.0f);
+
+    // Libraries that can't be used: everything stays.
+    for (u32 version = 6; version <= 8; ++version) {
+        expect_to_be_true(library_put(version));
+        expect_to_be_false(editor_game_lib_reload(editor));
+        expect_to_be_true(lib->state == EDITOR_GAME_LIB_BROKEN && lib->is_loaded && number_get(editor, stone, "TURRET", "range") == 7.0f);
+    }
+    u64 size = 0;
+    void* bytes = filesystem_read_file(libraries[0], &size);
+    const char* path = lib->places[0];
+#ifdef _WIN32
+    path = lib->places[1];
+#endif
+    expect_to_be_true(bytes && filesystem_write_file(path, bytes, size / 2));
+    yfree(bytes);
+    expect_to_be_false(editor_game_lib_reload(editor));
+    expect_to_be_true(text_write(path, "no library"));
+    expect_to_be_false(editor_game_lib_reload(editor));
+    expect_to_be_true(library_put(0));
+    expect_to_be_false(editor_game_lib_reload(editor));
+    expect_to_be_true(lib->is_loaded && number_get(editor, stone, "TURRET", "range") == 7.0f);
+    frame(&test);
+
+    // What owns memory can't be converted where it is, so the scene is read again.
+    expect_to_be_true(library_put(5) && editor_game_lib_reload(editor));
+    stone = named(editor, "Stone");
+    expect_to_be_true(number_get(editor, stone, "TURRET", "range") == 7.0f && strcmp(value_get(editor, stone, "ENEMY", "title"), "Rock") == 0);
+    expect_to_be_true(editor->selection.count == 1 && entity_handle_equals(editor->selection.primary, stone));
+    expect_to_be_true(library_put(1) && editor_game_lib_reload(editor));
+    end(&test);
+    return true;
+}
+
+static u8 reloading_keeps_memory(void) {
+    if (library_count < 9) return BYPASS;
+    TEST_EDITOR test;
+    expect_to_be_true(begin(&test));
+    EDITOR* editor = test.editor;
+    expect_to_be_true(library_put(1));
+    editor_game_lib_open(editor);
+    expect_to_be_true(editor_scene_open(editor, MAIN));
+    static const u32 versions[] = {2, 1, 4, 1, 5, 1};
+    MEMORY_HEAP_STATS before = {0}, after = {0};
+    YMEMORY_CHECKPOINT checkpoint = {0};
+    YMEMORY_LEAK_SUMMARY blocks_before = {0}, blocks_after = {0};
+    for (u32 round = 0; round < 60; ++round) {
+        expect_to_be_true(library_put(versions[round % 6]) && editor_game_lib_reload(editor));
+        frame(&test);
+        if (round != 23) continue;
+        ymemory_quarantine_flush();
+        ymemory_heap_stats(&before);
+        ymemory_collect_leaks(&blocks_before, 0, 0);
+        checkpoint = ymemory_checkpoint_begin();
+    }
+    ymemory_quarantine_flush();
+    ymemory_heap_stats(&after);
+    ymemory_collect_leaks(&blocks_after, 0, 0);
+    // The heap leaves up to 16 bytes with a block when they are too few for one of their own, so bytes can differ a little.
+    const b8 is_same = blocks_after.leak_count == blocks_before.leak_count && after.used < before.used + 36 * 16;
+    if (!is_same) {
+        static YMEMORY_LEAK_ENTRY entries[64];
+        const u32 entry_count = ymemory_checkpoint_diff(&checkpoint, 0, entries, 64);
+        PRINT_ERROR("%lld bytes more after 36 reloads. New blocks:", (long long)(after.used - before.used));
+        for (u32 i = 0; i < entry_count; ++i) PRINT_ERROR("  %llu bytes from %s:%u", (unsigned long long)entries[i].size, entries[i].file, entries[i].line);
+    }
+    expect_to_be_true(is_same);
+    expect_to_be_true(number_get(editor, named(editor, "Stone"), "ENEMY", "health") == 50.0f && !editor_scene_is_unsaved(editor));
+    end(&test);
+    return true;
+}
+
+static u32 lines;
+static i32 end_code;
+static char last_line[64];
+static void line_count(const char* line, void* user) {
+    (void)user;
+    ++lines;
+    snprintf(last_line, sizeof(last_line), "%s", line);
+}
+static void end_note(i32 code, void* user) {
+    (void)user;
+    end_code = code;
+}
+
+static u8 processes_run(void) {
+#ifdef _WIN32
+    const char* const shell = "cmd";
+    const char* const arguments_text = "/c";
+#else
+    const char* const shell = "sh";
+    const char* const arguments_text = "-c";
+#endif
+    char path[VFS_PATH_MAX];
+    if (!platform_process_find(shell, path)) return BYPASS;
+    expect_to_be_false(platform_process_find("no_such_program_here", (char[VFS_PATH_MAX]){0}));
+    const char* const arguments[] = {path, arguments_text, "echo one&& echo two words&& exit 3", 0};
+    const PLATFORM_PROCESS_CONFIG config = {.arguments = arguments, .on_line = line_count, .on_end = end_note};
+    lines = 0;
+    end_code = -1;
+    u32 process = 0;
+    expect_to_be_true(platform_process_start(&config, &process) == PLATFORM_ERROR_SUCCESS && process);
+    for (u32 i = 0; i < 500 && end_code < 0; ++i) {
+        platform_process_update();
+        platform_sleep(10);
+    }
+    expect_to_be_true(end_code == 3 && lines == 2 && strcmp(last_line, "two words") == 0);
+#ifndef _WIN32
+    // One that doesn't end by itself.
+    const char* const endless[] = {path, arguments_text, "while true; do sleep 1; done", 0};
+    end_code = -1;
+    expect_to_be_true(platform_process_start(&(PLATFORM_PROCESS_CONFIG){.arguments = endless, .on_end = end_note}, &process) == PLATFORM_ERROR_SUCCESS);
+    platform_process_stop(process);
+    platform_process_update();
+    expect_to_be_true(end_code == -1);
+#endif
+    return true;
+}
+
+static u8 files_are_watched(void) {
+    const char* path = ".zig-cache/editor_test/watched.txt";
+    filesystem_create_parent_folders(path);
+    expect_to_be_true(text_write(path, "1"));
+    const FILE_LOOK one = file_look_get(path);
+    expect_to_be_true(one.exists && one.size == 1 && file_look_is_same(one, file_look_get(path)));
+    platform_sleep(20);
+    expect_to_be_true(text_write(path, "2"));
+    expect_to_be_false(file_look_is_same(one, file_look_get(path)));
+    expect_to_be_true(filesystem_remove(path) && !file_look_get(path).exists);
+    return true;
+}
+
+void editor_file_register_tests(void) {
+    test_manager_register_test(scenes_are_saved, "Editor: scenes are opened and saved, without a change the file stays, and a failed save loses nothing");
+    test_manager_register_test(changes_are_asked_about, "Editor: unsaved changes and changed files are asked about");
+    test_manager_register_test(scenes_in_scenes, "Editor: overrides, a changed base scene, branches and inherited scenes");
+    test_manager_register_test(libraries_are_exchanged, "Editor: the game library is loaded again with other fields and types, and broken ones aren't");
+    test_manager_register_test(reloading_keeps_memory, "Editor: loading the game library again and again doesn't need more memory");
+    test_manager_register_test(processes_run, "Programs run and give their lines");
+    test_manager_register_test(files_are_watched, "Files are seen to change");
+}
+#endif  // YUI_YWMAA

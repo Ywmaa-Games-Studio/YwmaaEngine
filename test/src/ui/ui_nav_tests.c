@@ -448,6 +448,17 @@ static u8 nav_text_menu_modal() {
     expect_to_be_false(g_screen.modal_open);
     expect_to_be_true(has_focus(g_apply));
     expect_to_be_false(ui_nav_ended());
+
+    // The keyboard's Escape too, wherever the focus was before.
+    g_screen.modal_open = true;
+    ui_focus_set(g_number);
+    screen_frame();
+    screen_frame();
+    ui_event_key(UI_KEY_ESCAPE, 0);
+    screen_frame();
+    screen_frame();
+    expect_to_be_false(g_screen.modal_open);
+    expect_should_be(0, ui_popup_top());
     ui_context_destroy(&g_context);
     return true;
 }

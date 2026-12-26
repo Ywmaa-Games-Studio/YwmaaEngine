@@ -13,6 +13,7 @@
 #include "core/ystring_tests.h"
 #include "core/ytext_tests.h"
 #include "core/yreflect_tests.h"
+#include "editor/editor_file_tests.h"
 #include "editor/editor_scene_tests.h"
 #include "editor/editor_viewport_tests.h"
 #include "editor/editor_settings_tests.h"
@@ -80,7 +81,13 @@
 #include <core/logger.h>
 #include <core/ymemory.h>
 
-int main() {
+int main(int argument_count, char** arguments) {
+#ifdef YUI_YWMAA
+    editor_file_libraries_set(argument_count - 1, arguments + 1);
+#else
+    (void)argument_count;
+    (void)arguments;
+#endif
     // The memory system must be up before anything allocates, test manager included.
     MEMORY_SYSTEM_CONFIG memory_config = {0};
     if (!memory_system_init(memory_config)) {
@@ -140,6 +147,7 @@ int main() {
     ui_language_register_tests();
     editor_settings_register_tests();
     editor_scene_register_tests();
+    editor_file_register_tests();
     editor_viewport_register_tests();
 #endif
     ui_host_register_tests();

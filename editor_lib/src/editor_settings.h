@@ -33,3 +33,6 @@ b8 editor_layout_save(const PROJECT* project, b8 is_embedded, const char* layout
 /** @brief Where the Viewport's camera is, and its tools' settings. The same file. */
 b8 editor_view_load(const PROJECT* project, char out_view[256]);
 b8 editor_view_save(const PROJECT* project, const char* view);
+
+/** @brief The Zig that builds this project, on this computer: zig = "/path/to/zig" in [editor]. False: none is chosen. */
+b8 editor_zig_load(const PROJECT* project, char out_path[VFS_PATH_MAX]);

@@ -870,3 +870,55 @@ b8 scene_file_id_set(SCENE_TREE* tree, ENTITY_HANDLE root, ASSET_ID id) {
     if (scope) scope->id = id;
     return scope != 0;
 }
+
+// ---- For editors ----
+
+u64 scene_file_key_get(const SCENE_TREE* tree, ENTITY_HANDLE root, ENTITY_HANDLE entity) {
+    const SCENE_SCOPE* scope = scene_scope_of_root(tree, root);
+    const SCENE_ENTITY_COMP* scene_entity = yworld_get(tree->world, entity, tree->scene_entity);
+    return scope && scene_entity ? scene_key_of_entity(scene_entity, entity, scope) : 0;
+}
+
+ENTITY_HANDLE scene_file_key_find(const SCENE_TREE* tree, ENTITY_HANDLE root, u64 key) {
+    for (ENTITY_HANDLE entity = key ? root : ENTITY_HANDLE_INVALID; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity)) {
+        if (scene_file_key_get(tree, root, entity) == key) return entity;
+    }
+    return ENTITY_HANDLE_INVALID;
+}
+
+void scene_file_used_visit(const SCENE_TREE* tree, void (*function)(const char* path, void* user), void* user) {
+    for (const SCENE_SOURCE* source = tree->scene_sources->first; source; source = source->next) {
+        // One reference is the list's own.
+        if (source->refs > 1 && !source->is_model) function(source->path, user);
+    }
+}
+
+static void unknown_visit(const char* kept, u32 size, void (*function)(const char*, const char*, void*), void* user) {
+    YTEXT* text = kept ? kept_parse(kept, size) : 0;
+    if (!text) return;
+    const YTEXT_SECTION* whole = ytext_section(text, "entity");
+    for (u32 i = 0; whole && i < whole->values.count; ++i) function(whole->values.entries[i].key, 0, user);
+    const YTEXT_SECTION* fields = ytext_section(text, "fields");
+    for (u32 i = 0; fields && i < fields->values.count; ++i) {
+        const YTEXT_ENTRY* component = &fields->values.entries[i];
+        if (component->value.type != YTEXT_TYPE_TABLE) continue;
+        for (u32 k = 0; k < component->value.table->count; ++k) function(component->key, component->value.table->entries[k].key, user);
+    }
+    ytext_destroy(text);
+}
+
+void scene_file_unknown_visit(SCENE_TREE* tree, ENTITY_HANDLE entity, void (*function)(const char* component, const char* field, void* user), void* user) {
+    if (entity_handle_is_valid(entity)) {
+        const SCENE_ENTITY_COMP* scene_entity = yworld_get(tree->world, entity, tree->scene_entity);
+        if (scene_entity) unknown_visit(scene_entity->kept, scene_entity->kept_size, function, user);
+        return;
+    }
+    YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->scene_entity}});
+    while (yquery_next(&query)) {
+        const SCENE_ENTITY_COMP* entities = yquery_column(&query, tree->scene_entity);
+        for (u32 i = 0; i < query.count; ++i) unknown_visit(entities[i].kept, entities[i].kept_size, function, user);
+    }
+    for (const SCENE_SOURCE* source = tree->scene_sources->first; source; source = source->next) {
+        for (u32 i = 0; i < source->proto.entity_count && source->is_ready; ++i) unknown_visit(source->proto.entities[i].kept, source->proto.entities[i].kept_size, function, user);
+    }
+}

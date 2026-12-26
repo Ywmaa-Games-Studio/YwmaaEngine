@@ -86,3 +86,7 @@ b8 editor_view_load(const PROJECT* project, char out_view[256]) {
 b8 editor_view_save(const PROJECT* project, const char* view) {
     return local_text_save(project, "view", view);
 }
+
+b8 editor_zig_load(const PROJECT* project, char out_path[VFS_PATH_MAX]) {
+    return local_text_load(project, "zig", out_path, VFS_PATH_MAX);
+}

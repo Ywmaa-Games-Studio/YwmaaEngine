@@ -348,5 +348,12 @@ typedef enum E_SYSTEM_EVENT_CODE {
      */
     EVENT_CODE_FILE_READ = 0x36,
 
+    /**
+     * @brief A file of file_watch_add (io/file_watch.h) was written, made or removed.
+     * Context usage:
+     * u32 watch = context.data.u32[0];
+     */
+    EVENT_CODE_FILE_CHANGED = 0x37,
+
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

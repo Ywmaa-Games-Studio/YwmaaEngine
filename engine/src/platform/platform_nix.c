@@ -8,6 +8,7 @@
 #include "data_structures/darray.h"
 
 #include <dlfcn.h>
+#include <stdio.h>
 
 b8 platform_dynamic_library_load(const char *name, DYNAMIC_LIBRARY *out_library) {
     if (!out_library) {
@@ -54,6 +55,22 @@ b8 platform_dynamic_library_load(const char *name, DYNAMIC_LIBRARY *out_library)
 
     out_library->functions = darray_create(DYNAMIC_LIBRARY_FUNCTION);
 
+    return true;
+}
+
+b8 platform_dynamic_library_open(const char* path, DYNAMIC_LIBRARY* out_library, char* out_error, u64 error_size) {
+    *out_library = (DYNAMIC_LIBRARY){0};
+    void* library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!library) {
+        const char* reason = dlerror();
+        if (out_error) snprintf(out_error, error_size, "%s", reason ? reason : "unknown");
+        return false;
+    }
+    out_library->name = string_duplicate(path);
+    out_library->filename = string_duplicate(path);
+    out_library->internal_data_size = 8;
+    out_library->internal_data = library;
+    out_library->functions = darray_create(DYNAMIC_LIBRARY_FUNCTION);
     return true;
 }
 

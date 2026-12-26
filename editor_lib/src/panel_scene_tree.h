@@ -3,6 +3,7 @@
 // visibility eye toggle, drag-and-drop reparenting, inline rename, multi-selection, and preset creation.
 
 #include <defines.h>
+#include <io/vfs.h>
 #include <scene/scene_tree.h>
 
 struct EDITOR;
@@ -82,6 +83,11 @@ typedef struct PANEL_SCENE_TREE_STATE {
 
     b8 pending_delete;
 
+    // Scenes in this one, or to make one of a part of it.
+    ENTITY_HANDLE pending_revert;
+    char pending_add[VFS_PATH_MAX];
+    ENTITY_HANDLE pending_add_parent;
+
     // Add popup anchor (updated when '+' button is clicked).
     Vector2 add_popup_anchor;
 } PANEL_SCENE_TREE_STATE;
@@ -90,6 +96,8 @@ void panel_scene_tree_init(PANEL_SCENE_TREE_STATE* state);
 void panel_scene_tree_reset(PANEL_SCENE_TREE_STATE* state);
 void panel_scene_tree_destroy(PANEL_SCENE_TREE_STATE* state);
 void panel_scene_tree_remap(PANEL_SCENE_TREE_STATE* state, const struct SCENE_UNDO* undo);
+
+void panel_scene_tree_collapse(PANEL_SCENE_TREE_STATE* state, ENTITY_HANDLE entity);
 
 void panel_scene_tree_rename_begin(struct EDITOR* editor, ENTITY_HANDLE entity);
 void panel_scene_tree_delete_selection(struct EDITOR* editor);

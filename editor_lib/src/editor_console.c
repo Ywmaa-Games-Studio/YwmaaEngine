@@ -11,6 +11,7 @@
 #include <ui/ui_widgets.h>
 
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 
 #define LINE_HEIGHT 20.0f
@@ -35,6 +36,11 @@ static b8 on_log(void* instance, E_LOG_LEVEL level, const char* message) {
     while (*message) {
         const u64 length = strcspn(message, "\r\n");
         if (length) line_add(console, level, message, length);
+        if (length && level <= LOG_LEVEL_ERROR && !console->first_error[0]) {
+            static const char mark[] = "[ERROR]: ";
+            const u64 skipped = strncmp(message, mark, sizeof(mark) - 1) == 0 ? sizeof(mark) - 1 : 0;
+            snprintf(console->first_error, sizeof(console->first_error), "%.*s", (int)(length - skipped), message + skipped);
+        }
         message += length;
         message += strspn(message, "\r\n");
     }

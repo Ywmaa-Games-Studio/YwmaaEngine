@@ -307,6 +307,7 @@ typedef enum E_SYSTEM_EVENT_CODE {
      * u32 request = context.data.u32[0]; as platform_file_dialog_open gave
      * u32 result = context.data.u32[1]; (E_PLATFORM_FILE_DIALOG_RESULT)
      * u32 count = context.data.u32[2];
+     * u32 purpose = context.data.u32[3]; as in PLATFORM_FILE_DIALOG_CONFIG
      */
     EVENT_CODE_FILE_DIALOG = 0x30,
 
@@ -330,6 +331,22 @@ typedef enum E_SYSTEM_EVENT_CODE {
 
     /** @brief What platform_appearance_get gives has changed. No context. */
     EVENT_CODE_APPEARANCE = 0x34,
+
+    /**
+     * @brief A file the user chose was saved, or couldn't be (filesystem.h). filesystem_saved_path_get gives which one.
+     * Context usage:
+     * u32 result = context.data.u32[0]; (E_FILE_SAVE_RESULT)
+     */
+    EVENT_CODE_FILE_SAVED = 0x35,
+
+    /**
+     * @brief filesystem_read_async is done.
+     * Context usage:
+     * u32 request = context.data.u32[0];
+     * b8 is_read = context.data.u32[1]; false: the file isn't there, or can't be read
+     * u64 bytes = context.data.u64[1]; how many were read
+     */
+    EVENT_CODE_FILE_READ = 0x36,
 
     MAX_EVENT_CODE = 0xFF
 } E_SYSTEM_EVENT_CODE;

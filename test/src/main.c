@@ -14,6 +14,7 @@
 #include "editor/editor_settings_tests.h"
 #include "io/vfs_tests.h"
 #include "io/folder_view_tests.h"
+#include "io/picked_tests.h"
 #include "memory/linear_allocator_tests.h"
 #include "variants/hashtable_tests.h"
 #include "input/input_tests.h"
@@ -93,6 +94,7 @@ int main() {
     ystring_register_tests();
     vfs_register_tests();
     folder_view_register_tests();
+    picked_register_tests();
     ytext_register_tests();
     yreflect_register_tests();
     property_register_tests();

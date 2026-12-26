@@ -10,6 +10,8 @@
 //     cache://   what can be made again from other files, in .ywmaa/cache
 //     user://    settings and saved games, in the user's own folder. On the web it is gone when the page closes
 //
+// "picked://3/a.png" isn't a mount, but a file the user chose, see filesystem.h.
+//
 // Plugins and packages can add more. Names are case-sensitive on every platform, even where the system's files aren't.
 
 // The longest path, with its end, both before and after a mount's folder is put in its place.

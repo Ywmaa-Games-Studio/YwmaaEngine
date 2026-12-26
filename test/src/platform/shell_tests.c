@@ -56,7 +56,7 @@ static const PLATFORM_WINDOW_BACKEND fake_windows = {.open = fake_window_open, .
 //END A desktop that only takes notes
 
 static struct {
-    u32 answers, request, result, count;
+    u32 answers, request, result, count, purpose;
     char paths[4][64];
     u32 opens_another;  // from inside the answer
     E_PLATFORM_ERROR_CODE another;
@@ -72,6 +72,7 @@ static b8 on_shell(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     seen.request = context.data.u32[0];
     seen.result = context.data.u32[1];
     seen.count = context.data.u32[2];
+    seen.purpose = context.data.u32[3];
     for (u32 i = 0; i < seen.count && i < 4; ++i) strncpy(seen.paths[i], platform_file_dialog_path_get(i), 63);
     if (seen.opens_another) {
         seen.opens_another--;
@@ -144,6 +145,22 @@ static u8 test_answers(void) {
     platform_file_dialog_open(&config, &request);
     platform_shell_dialog_unavailable(request);
     expect_should_be(PLATFORM_FILE_DIALOG_FAILED, seen.result);
+
+    // The program's own number comes back, also when the program was ended meanwhile and knows no request.
+    config.purpose = 7;
+    platform_file_dialog_open(&config, &request);
+    expect_to_be_true(platform_shell_dialog_is_waited_for(request));
+    platform_file_dialog_cancel(request);
+    expect_should_be(7, seen.purpose);
+    expect_to_be_false(platform_shell_dialog_is_waited_for(request));
+    platform_shell_dialog_answered(request, PLATFORM_FILE_DIALOG_CHOSEN, paths, 1);
+    const u32 before = seen.answers;
+    platform_shell_dialog_answered_late(9, PLATFORM_FILE_DIALOG_CHOSEN, paths, 1);
+    expect_should_be(before + 1, seen.answers);
+    expect_should_be(9, seen.purpose);
+    expect_to_be_true(seen.request != 0 && seen.request != request);
+    expect_should_be(0, strcmp(seen.paths[0], "/a b/صورة.png"));
+    config.purpose = 0;
 
     // The next one from inside the answer.
     platform_file_dialog_open(&config, &request);

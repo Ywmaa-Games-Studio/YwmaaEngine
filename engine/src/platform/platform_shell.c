@@ -28,7 +28,7 @@ static struct {
     char name[128];
 } shell = {.name = "YwmaaEngine"};
 
-#if !defined(YPLATFORM_WINDOWS) && !(defined(YPLATFORM_LINUX) && !defined(YPLATFORM_ANDROID))
+#if defined(YPLATFORM_APPLE) || defined(YPLATFORM_ANDROID)
 const PLATFORM_SHELL_BACKEND* platform_shell_backend_get(void) {
     return 0;
 }
@@ -119,6 +119,12 @@ E_PLATFORM_SHELL_SUPPORT platform_shell_support_get(E_PLATFORM_SHELL_FEATURE fea
 }
 
 //START File dialogs
+b8 platform_file_dialog_has(E_PLATFORM_FILE_DIALOG kind) {
+    if (platform_shell_support_get(PLATFORM_SHELL_FILE_DIALOG) == PLATFORM_SHELL_UNSUPPORTED) return false;
+    if (shell.own || !shell.backend || !shell.backend->dialog_has) return true;
+    return shell.backend->dialog_has(kind);
+}
+
 static REQUEST* request_find(u32 id) {
     for (u32 i = 0; i < REQUESTS_MAX && id; ++i) {
         if (shell.requests[i].id == id) return &shell.requests[i];
@@ -126,11 +132,12 @@ static REQUEST* request_find(u32 id) {
     return 0;
 }
 
-static void request_event(u32 id, E_PLATFORM_FILE_DIALOG_RESULT result, const char* paths, u32 count) {
+static void request_event(u32 id, u32 purpose, E_PLATFORM_FILE_DIALOG_RESULT result, const char* paths, u32 count) {
     EVENT_CONTEXT context = {0};
     context.data.u32[0] = id;
     context.data.u32[1] = result;
     context.data.u32[2] = count;
+    context.data.u32[3] = purpose;
     shell.paths = paths;
     shell.path_count = count;
     event_fire(EVENT_CODE_FILE_DIALOG, 0, context);
@@ -184,20 +191,32 @@ void platform_file_dialog_cancel(u32 id) {
         return;
     }
     request->is_answered = true;
+    const u32 purpose = request->config->purpose;
     shell.backend->dialog_cancel(id);
-    request_event(id, PLATFORM_FILE_DIALOG_CANCELLED, 0, 0);
+    request_event(id, purpose, PLATFORM_FILE_DIALOG_CANCELLED, 0, 0);
 }
 
 void platform_shell_dialog_answered(u32 id, E_PLATFORM_FILE_DIALOG_RESULT result, const char* paths, u32 count) {
     REQUEST* request = request_find(id);
     if (!request) return;
     const b8 is_answered = request->is_answered;
+    const u32 purpose = request->config->purpose;
     free(request->config);
     *request = (REQUEST){0};
     if (is_answered) return;
     if (result == PLATFORM_FILE_DIALOG_CHOSEN && !count) result = PLATFORM_FILE_DIALOG_CANCELLED;
     if (result != PLATFORM_FILE_DIALOG_CHOSEN) count = 0;
-    request_event(id, result, count ? paths : 0, count);
+    request_event(id, purpose, result, count ? paths : 0, count);
+}
+
+b8 platform_shell_dialog_is_waited_for(u32 id) {
+    const REQUEST* request = request_find(id);
+    return request && !request->is_answered;
+}
+
+void platform_shell_dialog_answered_late(u32 purpose, E_PLATFORM_FILE_DIALOG_RESULT result, const char* paths, u32 count) {
+    if (result != PLATFORM_FILE_DIALOG_CHOSEN) count = 0;
+    request_event(id_next(), purpose, result, count ? paths : 0, count);
 }
 
 void platform_shell_dialog_unavailable(u32 id) {
@@ -240,7 +259,7 @@ E_PLATFORM_ERROR_CODE platform_notification_show(const PLATFORM_NOTIFICATION* no
 }
 
 void platform_notification_remove(u32 id) {
-    if (shell.is_used && shell.backend && id) shell.backend->notification_remove(id);
+    if (shell.is_used && shell.backend && shell.backend->notification_remove && id) shell.backend->notification_remove(id);
 }
 
 void platform_shell_notification_event(u32 id, E_PLATFORM_NOTIFICATION_EVENT event) {

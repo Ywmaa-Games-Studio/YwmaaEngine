@@ -56,6 +56,46 @@ Drawn by `ywmaa_ui`. It opens by itself where the system has no file dialog, suc
 - **Not tried:** inside the main window and in VR on a screen, network drives, macOS, and a real Windows.
 - **Tests:** `folder_view_tests.c`, `ui_file_picker_tests.c`, `shell_tests.c`, and the pictures `file-picker*`.
 
+## The system's file dialogs on web (2026-12-26)
+
+The same request and the same event as on Linux and Windows. In the testbed: General > System.
+
+- **What the program gets:** no path, but an address such as `picked://3/My photo.png`, because browsers don't tell where a file is. Everything in `io/filesystem.h` takes it. A chosen folder works like a mount: `picked://4/Pictures/2026/a.png`.
+- **Without waiting:** `filesystem_read_async` reads a part of any file, also one with a real path, and answers with `EVENT_CODE_FILE_READ`.
+- **Saving** ends after `filesystem_close`. `EVENT_CODE_FILE_SAVED` then says whether it worked. Real paths have no such event.
+- **Which dialogs there are:** `platform_file_dialog_has`. **Whether a folder can be written:** `filesystem_is_writable`.
+- **When the program is done with a file:** `filesystem_release` gives its memory back.
+
+| | Chromium | Firefox |
+|---|---|---|
+| Open one or several | yes | yes |
+| Save | where the user wants | a download: the program only hears that the browser has it |
+| Folder | read and write, after the browser asks | read only |
+
+**Rules:**
+- A browser only shows a dialog shortly after a click or a key. Otherwise the answer is "failed".
+- Files up to 256 MB for one dialog are in memory before the event, and any thread can open them. Bigger ones, and files in a folder, stay on the disk: only other threads than the main one can open them, because a browser doesn't let that one wait. `filesystem_read_async` works for all.
+- Access ends with the page.
+- An empty folder is answered as cancelled in Firefox, which says nothing else about it. In Chromium, so is "Don't allow" when it asks about changing files.
+- Only endings work as filters (`*.png`). With others, such as `report*.txt`, the user sees all files.
+- The program can't close the browser's dialog. After `platform_file_dialog_cancel`, what is chosen there is ignored.
+
+**How it works:**
+- `io/picked.c` keeps what was chosen, and each platform gives the streams (`PICKED_BACKEND`). `platform/web/shell_web.c` has the page's side.
+- Opening is an `<input type="file">`. Browsers that don't tell about cancelling are noticed by the next click or key in the page.
+- While something is being saved, the browser asks before the page is closed.
+
+**Decided by the owner:** addresses that the filesystem opens instead of handing over contents, plus one asynchronous call; the loaders stay as they are. The limit of 256 MB. Saving on close with an event. Access for this run only, and read-only folders in Firefox.
+
+**Checked** with real clicks in Chromium 159 and Firefox 162, each with a profile and screen of its own:
+- One file, several, saving, cancelling and folders, with spaces and Arabic in names, and the testbed in Arabic. Checksums of what was read and saved are those of the files on the disk.
+- 1.1 GB: read in 22 s, 4 MiB each time. Frames took 67 ms instead of 60 in the middle, the longest 214 ms, on a screen without a real GPU output. Opening it on the main thread fails with a message.
+- Saving 100 MB from the main thread and 300 MB from another one.
+- Made up in Chromium: no pickers, so that it has to be a download and a read-only folder; a browser that never tells about cancelling; a dialog without a click.
+- **Size:** app.js 257 to 271 KB, app.wasm 2,093 to 2,111 KB. **Memory:** the same until the first dialog.
+- **Not tried:** Safari, browsers on phones, a page inside another site's page.
+- **Tests:** `test/src/io/picked_tests.c`, `shell_tests.c`.
+
 ## The system's theme and reduced motion (2026-12-26)
 
 A program looks as the user chose for the whole desktop, and changes with it while it runs. On Linux and Windows. In the testbed: General > System > Follow the system.

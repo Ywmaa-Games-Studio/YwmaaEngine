@@ -29,6 +29,52 @@ typedef enum E_FILE_MODES {
         return false;                     \
     }
 
+//START Files the user chose
+/*
+ * On web and Android, a dialog (platform_shell.h) gives no path but an address such as "picked://3/My photo.png", and for a
+ * folder "picked://4/Pictures". Everything here takes them, also "picked://4/Pictures/2026/a.png". Other libraries don't,
+ * and other names can't be given (filesystem_rename). They are valid until filesystem_release or the program ends.
+ *
+ *   Reading on web: files that were chosen themselves are in memory, up to FILESYSTEM_PICKED_LOADED_MAX for all of one
+ *   dialog. Bigger ones and those in a folder can be opened on any thread but the main one, which a browser doesn't let wait.
+ *   filesystem_read_async works everywhere, and never stops a frame.
+ *
+ *   Writing: it is saved after filesystem_close or filesystem_write_file, and EVENT_CODE_FILE_SAVED tells how it went. What
+ *   they return only says that it was taken. Real paths have no such event: there it is saved when they return.
+ */
+#define FILESYSTEM_PICKED_LOADED_MAX (256ull * 1024 * 1024)
+
+typedef enum E_FILE_SAVE_RESULT {
+    FILE_SAVE_DONE = 0,
+    /** @brief It is a download now. The browser doesn't tell more, such as whether the user stopped it. */
+    FILE_SAVE_HANDED_OVER,
+    FILE_SAVE_FAILED
+} E_FILE_SAVE_RESULT;
+
+/** @brief During EVENT_CODE_FILE_SAVED: the address of the file. */
+YAPI const char* filesystem_saved_path_get(void);
+/** @brief Whether this is such an address. Then EVENT_CODE_FILE_SAVED comes after writing. */
+YAPI b8 filesystem_is_picked(const char* path);
+/** @brief The program is done with what was chosen: gives the memory back. Nothing for real paths and what is in a folder. */
+YAPI void filesystem_release(const char* path);
+//END Files the user chose
+
+/**
+ * @brief Reads a part of a file without waiting: it returns at once, and EVENT_CODE_FILE_READ comes when it is done. Takes
+ * every path. Only on the main thread.
+ * @param size Fewer bytes come if the file ends before.
+ * @param out Has to stay until the event, or filesystem_read_cancel. For a big file, ask for one part after the other.
+ * @param out_request What the event gives. May be 0.
+ */
+YAPI b8 filesystem_read_async(const char* path, u64 offset, u64 size, void* out, u32* out_request);
+/** @brief There will be no event, and nothing is written to its memory after this returns. */
+YAPI void filesystem_read_cancel(u32 request);
+
+/** @brief The size of a file that isn't open. Never waits for files the user chose. */
+YAPI b8 filesystem_file_size(const char* path, u64* out_size);
+/** @brief Whether a file or folder that exists can be written. Some browsers only let folders be read. */
+YAPI b8 filesystem_is_writable(const char* path);
+
 /**
  * Checks if a file with the given path exists.
  * Paths can name a mount, such as "res://textures/logo.png" (see io/vfs.h), here and in filesystem_open.

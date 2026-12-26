@@ -4,14 +4,19 @@
 #include <core/event.h>
 #include <core/language.h>
 #include <core/logger.h>
+#include <core/ymemory.h>
 #include <core/ystring.h>
 #include <io/filesystem.h>
+#include <platform/platform.h>
 #include <stdlib.h>
+#include <string.h>
 #include <ui/ui_host.h>
 #ifdef YUI_YWMAA
 #include <ywmaa_ui_plugin_main.h>
 #include "game_ui.h"
 #endif
+
+#define PURPOSE_FIRST 1  // PLATFORM_FILE_DIALOG_CONFIG.purpose, with the kind of dialog added
 
 typedef enum E_TRAY_ITEM { TRAY_DARK = 1, TRAY_NOTIFY, TRAY_QUIT, TRAY_NOTHING } E_TRAY_ITEM;
 
@@ -87,16 +92,95 @@ static void dialog_open(TESTBED_GAME_STATE* state, E_PLATFORM_FILE_DIALOG kind, 
         .filter_count = kind == PLATFORM_FILE_DIALOG_FOLDER ? 0 : 2,
         .is_multiple = is_multiple,
         .is_own = system->wants_own,
+        .purpose = PURPOSE_FIRST + kind,
     };
     u32 request;
     const E_PLATFORM_ERROR_CODE error = platform_file_dialog_open(&config, &request);
     system->message = error == PLATFORM_ERROR_SUCCESS ? 0 : error == PLATFORM_ERROR_UNSUPPORTED ? TEXT_ID("system.unsupported") : TEXT_ID("system.failed");
     if (error != PLATFORM_ERROR_SUCCESS) return;  // perhaps one is open already
     system->dialog = request;
-    system->is_saving = is_save;
-    system->has_answer = system->save_failed = false;
+    system->kind = kind;
+    system->has_answer = false;
 }
 #endif
+
+//START What was chosen
+#define READ_PART (4u * 1024 * 1024)
+
+static void read_stop(GAME_SYSTEM_STATE* system) {
+    filesystem_read_cancel(system->read_request);
+    if (system->read_path) yfree(system->read_path);
+    if (system->read_buffer) yfree(system->read_buffer);
+    system->read_path = 0;
+    system->read_buffer = 0;
+    system->read_request = 0;
+}
+
+static void read_next(GAME_SYSTEM_STATE* system) {
+    const u64 left = system->read_size - system->read_done;
+    system->read_failed = !filesystem_read_async(system->read_path, system->read_done, left < READ_PART ? left : READ_PART, system->read_buffer, &system->read_request);
+}
+
+static u64 sum_add(u64 sum, const u8* bytes, u64 count) {
+    for (u64 i = 0; i < count; ++i) sum = (sum ^ bytes[i]) * 1099511628211ull;  // FNV-1a
+    return sum;
+}
+
+// Part after part, so that a big file needs little memory and stops no frame.
+static void read_begin(GAME_SYSTEM_STATE* system, const char* path) {
+    const u64 length = strlen(path) + 1;
+    system->read_path = yallocate_aligned(length, 16, MEMORY_TAG_GAME);
+    system->read_buffer = yallocate_aligned(READ_PART, 16, MEMORY_TAG_GAME);
+    memcpy(system->read_path, path, length);
+    system->read_done = 0;
+    system->read_sum = 14695981039346656037ull;
+    system->read_start = platform_get_absolute_time();
+    system->read_failed = !filesystem_file_size(path, &system->read_size);
+    if (!system->read_failed) read_next(system);
+}
+
+static void read_go_on(GAME_SYSTEM_STATE* system, b8 is_read, u64 count) {
+    system->read_request = 0;
+    system->read_sum = sum_add(system->read_sum, system->read_buffer, count);
+    system->read_done += count;
+    system->read_failed = !is_read;
+    if (is_read && count && system->read_done < system->read_size) {
+        read_next(system);
+        return;
+    }
+    PRINT_INFO("%s %llu of %llu bytes in %.2f s, sum %016llx: %s", is_read ? "Read" : "Couldn't read all:", (unsigned long long)system->read_done,
+               (unsigned long long)system->read_size, platform_get_absolute_time() - system->read_start, (unsigned long long)system->read_sum, system->read_path);
+}
+
+static b8 folder_count(const FILESYSTEM_ENTRY* entry, void* user) {
+    GAME_SYSTEM_STATE* system = user;
+    if (entry->is_folder) system->folder_folders++;
+    else system->folder_files++;
+    if (system->folder_files + system->folder_folders <= 20) PRINT_INFO("  %s%s, %llu bytes", entry->name, entry->is_folder ? "/" : "", (unsigned long long)entry->size);
+    return true;
+}
+
+static void folder_look(GAME_SYSTEM_STATE* system, const char* path) {
+    system->folder_files = system->folder_folders = 0;
+    system->folder_is_writable = filesystem_is_writable(path);
+    system->read_failed = !filesystem_visit(path, folder_count, system);
+    PRINT_INFO("The folder has %u files and %u folders, and can%s be written.", system->folder_files, system->folder_folders, system->folder_is_writable ? "" : "'t");
+}
+
+static void save(GAME_SYSTEM_STATE* system, const char* path) {
+    static const char content[] = "Saved by the testbed.\n";
+    const b8 is_taken = filesystem_write_file(path, content, sizeof(content) - 1);
+    // Where the user's files have no paths, it is only saved when the event says so.
+    system->save = !is_taken ? GAME_SYSTEM_SAVE_FAILED : filesystem_is_picked(path) ? GAME_SYSTEM_SAVE_WAITING : GAME_SYSTEM_SAVE_DONE;
+}
+
+static void chosen_use(GAME_SYSTEM_STATE* system) {
+    const char* path = platform_file_dialog_path_get(0);
+    if (system->kind == PLATFORM_FILE_DIALOG_SAVE) save(system, path);
+    else if (system->kind == PLATFORM_FILE_DIALOG_FOLDER) folder_look(system, path);
+    else read_begin(system, path);
+}
+//END What was chosen
 
 static const char* const colors_names[] = {"no theme", "light", "dark"};
 static const char* const motion_names[] = {"no word on motion", "full motion", "reduced motion"};
@@ -106,7 +190,15 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     if (!state) return false;
     GAME_SYSTEM_STATE* system = &state->system;
     const u32 id = context.data.u32[0], what = context.data.u32[1];
-    if (code == EVENT_CODE_FILE_DIALOG && id == system->dialog) {
+    const u32 purpose = context.data.u32[3];
+    // Android may have ended the program while the dialog was open. Then only the purpose is known.
+    if (code == EVENT_CODE_FILE_DIALOG && purpose >= PURPOSE_FIRST && purpose <= PURPOSE_FIRST + PLATFORM_FILE_DIALOG_FOLDER) {
+        if (id != system->dialog) PRINT_INFO("This dialog was opened before the program was started again.");
+        read_stop(system);
+        for (u32 i = 0; i < system->path_count && i < GAME_SYSTEM_PATHS_SHOWN; ++i) filesystem_release(system->paths[i]);
+        system->kind = (E_PLATFORM_FILE_DIALOG)(purpose - PURPOSE_FIRST);
+        system->save = GAME_SYSTEM_SAVE_NONE;
+        system->read_failed = false;
         system->dialog = 0;
         system->has_answer = true;
         system->result = (E_PLATFORM_FILE_DIALOG_RESULT)what;
@@ -117,10 +209,13 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
             PRINT_INFO("  %s", path);
             if (i < GAME_SYSTEM_PATHS_SHOWN) string_format(system->paths[i], "%.500s", path);
         }
-        if (system->is_saving && system->path_count) {
-            static const char content[] = "Saved by the testbed.\n";
-            system->save_failed = !filesystem_write_file(platform_file_dialog_path_get(0), content, sizeof(content) - 1);
-        }
+        if (system->path_count) chosen_use(system);
+    } else if (code == EVENT_CODE_FILE_READ && id == system->read_request) {
+        read_go_on(system, what != 0, context.data.u64[1]);
+    } else if (code == EVENT_CODE_FILE_SAVED) {
+        static const char* const names[] = {"saved", "handed to the browser", "failed"};
+        PRINT_INFO("File %s: %s", names[id], filesystem_saved_path_get());
+        system->save = id == FILE_SAVE_DONE ? GAME_SYSTEM_SAVE_DONE : id == FILE_SAVE_HANDED_OVER ? GAME_SYSTEM_SAVE_HANDED_OVER : GAME_SYSTEM_SAVE_FAILED;
     } else if (code == EVENT_CODE_NOTIFICATION && id == system->notification) {
         static const char* const names[] = {"clicked", "closed", "failed"};
         PRINT_INFO("Notification: %s.", names[what]);
@@ -142,7 +237,7 @@ static b8 on_event(u16 code, void* sender, void* listener, EVENT_CONTEXT context
     return false;
 }
 
-static const u16 codes[] = {EVENT_CODE_FILE_DIALOG, EVENT_CODE_NOTIFICATION, EVENT_CODE_TRAY, EVENT_CODE_APPEARANCE};
+static const u16 codes[] = {EVENT_CODE_FILE_DIALOG, EVENT_CODE_NOTIFICATION, EVENT_CODE_TRAY, EVENT_CODE_APPEARANCE, EVENT_CODE_FILE_SAVED, EVENT_CODE_FILE_READ};
 
 void game_system_setup(APPLICATION* game_instance) {
     game = (TESTBED_GAME_STATE*)game_instance->state;
@@ -152,6 +247,7 @@ void game_system_setup(APPLICATION* game_instance) {
 
 void game_system_remove(APPLICATION* game_instance) {
     for (u32 i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i) event_unregister(codes[i], 0, on_event);
+    if (game) read_stop(&game->system);
     game = 0;
 }
 
@@ -230,18 +326,57 @@ void game_system_drag_build(void) {
 }
 //END Dragging out
 
-// Nothing here asks the system before a button is pressed, not even what it has.
+static const char* const save_texts[] = {0, TEXT_ID("system.saving"), TEXT_ID("system.saved"), TEXT_ID("system.handed_over"), TEXT_ID("system.save_failed")};
+
+static void chosen_build(GAME_SYSTEM_STATE* system) {
+    char text[256];
+    if (system->save) ui_paragraph(text_get(save_texts[system->save]));
+    if (system->kind != PLATFORM_FILE_DIALOG_SAVE) ui_paragraph(TEXT_FORMAT(text, "system.chosen", TEXT_COUNT("count", system->path_count)));
+    for (u32 i = 0; i < system->path_count && i < GAME_SYSTEM_PATHS_SHOWN; ++i) {
+        ui_push_id_u64(i);
+        ui_paragraph(system->paths[i]);
+        ui_pop_id();
+    }
+    if (system->read_failed) {
+        ui_paragraph(text_get("system.read_failed"));
+    } else if (system->kind == PLATFORM_FILE_DIALOG_OPEN && system->read_path) {
+        ui_paragraph(TEXT_FORMAT(text, "system.read", TEXT_NUMBER("done", system->read_done), TEXT_NUMBER("size", system->read_size)));
+        if (system->read_done < system->read_size) ui_progress("##read", (f32)((f64)system->read_done / (f64)system->read_size));
+    } else if (system->kind == PLATFORM_FILE_DIALOG_FOLDER) {
+        ui_paragraph(TEXT_FORMAT(text, "system.in_folder", TEXT_COUNT("count", system->folder_files + system->folder_folders)));
+        if (!system->folder_is_writable) {
+            ui_paragraph(text_get("system.read_only"));
+        } else if (ui_button_key(TEXT_KEY("system.save_in_folder"))) {
+            char path[1024];
+            string_format(path, "%.500s/%.200s", system->paths[0], text_get("system.file_name"));
+            save(system, path);
+        }
+    }
+}
+
+// Whether a button makes sense. Nothing here asks the system before one is pressed, not even what it has, because that
+// starts the connection to it on Linux. Web and Android know it without asking.
+#if defined(YPLATFORM_WEB) || defined(YPLATFORM_ANDROID)
+static b8 system_has(E_PLATFORM_SHELL_FEATURE feature) { return platform_shell_support_get(feature) != PLATFORM_SHELL_UNSUPPORTED; }
+static b8 dialog_has(E_PLATFORM_FILE_DIALOG kind) { return platform_file_dialog_has(kind); }
+#define HAS_OWN_DIALOG false
+#else
+static b8 system_has(E_PLATFORM_SHELL_FEATURE feature) { return true; }
+static b8 dialog_has(E_PLATFORM_FILE_DIALOG kind) { return true; }
+#define HAS_OWN_DIALOG true
+#endif
+
 void game_system_build(TESTBED_GAME_STATE* state) {
     GAME_SYSTEM_STATE* system = &state->system;
     appearance_build();
     UI_SIZE column = UI_GROW(1);
     column.min = 170.0f;
     ui_grid_begin("system_buttons", &column, 1)->layout.columns_repeat = true;
-    if (ui_button_key(TEXT_KEY("system.open"))) dialog_open(state, PLATFORM_FILE_DIALOG_OPEN, false);
-    if (ui_button_key(TEXT_KEY("system.open_several"))) dialog_open(state, PLATFORM_FILE_DIALOG_OPEN, true);
-    if (ui_button_key(TEXT_KEY("system.save"))) dialog_open(state, PLATFORM_FILE_DIALOG_SAVE, false);
-    if (ui_button_key(TEXT_KEY("system.folder"))) dialog_open(state, PLATFORM_FILE_DIALOG_FOLDER, false);
-    if (ui_button_key(TEXT_KEY("system.notify"))) notify(system, false);
+    if (dialog_has(PLATFORM_FILE_DIALOG_OPEN) && ui_button_key(TEXT_KEY("system.open"))) dialog_open(state, PLATFORM_FILE_DIALOG_OPEN, false);
+    if (dialog_has(PLATFORM_FILE_DIALOG_OPEN) && ui_button_key(TEXT_KEY("system.open_several"))) dialog_open(state, PLATFORM_FILE_DIALOG_OPEN, true);
+    if (dialog_has(PLATFORM_FILE_DIALOG_SAVE) && ui_button_key(TEXT_KEY("system.save"))) dialog_open(state, PLATFORM_FILE_DIALOG_SAVE, false);
+    if (dialog_has(PLATFORM_FILE_DIALOG_FOLDER) && ui_button_key(TEXT_KEY("system.folder"))) dialog_open(state, PLATFORM_FILE_DIALOG_FOLDER, false);
+    if (system_has(PLATFORM_SHELL_NOTIFICATION) && ui_button_key(TEXT_KEY("system.notify"))) notify(system, false);
     if (system->notification) {
         if (ui_button_key(TEXT_KEY("system.notify_replace"))) notify(system, true);
         if (ui_button_key(TEXT_KEY("system.notify_remove"))) {
@@ -249,13 +384,13 @@ void game_system_build(TESTBED_GAME_STATE* state) {
             system->notification = 0;
         }
     }
-    if (ui_switch_key(TEXT_KEY("system.tray"), &system->has_tray)) {
+    if (system_has(PLATFORM_SHELL_TRAY) && ui_switch_key(TEXT_KEY("system.tray"), &system->has_tray)) {
         if (system->has_tray) tray_update(state);
         else platform_tray_remove();
     }
     if (platform_window_is_open(state->second_window)) ui_switch_key(TEXT_KEY("system.second_window"), &system->for_second_window);
     else system->for_second_window = false;
-    ui_switch_key(TEXT_KEY("system.own_dialog"), &system->wants_own);
+    if (HAS_OWN_DIALOG) ui_switch_key(TEXT_KEY("system.own_dialog"), &system->wants_own);
     if (system->dialog && ui_button_key(TEXT_KEY("system.cancel"))) platform_file_dialog_cancel(system->dialog);
     ui_grid_end();
     game_system_drag_build();
@@ -267,13 +402,6 @@ void game_system_build(TESTBED_GAME_STATE* state) {
     if (!system->has_answer) return;
     if (system->result == PLATFORM_FILE_DIALOG_CANCELLED) ui_paragraph(text_get("system.cancelled"));
     if (system->result == PLATFORM_FILE_DIALOG_FAILED) ui_paragraph(text_get("system.failed"));
-    if (system->result != PLATFORM_FILE_DIALOG_CHOSEN) return;
-    if (system->is_saving) ui_paragraph(system->save_failed ? text_get("system.save_failed") : text_get("system.saved"));
-    else ui_paragraph(TEXT_FORMAT(text, "system.chosen", TEXT_COUNT("count", system->path_count)));
-    for (u32 i = 0; i < system->path_count && i < GAME_SYSTEM_PATHS_SHOWN; ++i) {
-        ui_push_id_u64(i);
-        ui_paragraph(system->paths[i]);
-        ui_pop_id();
-    }
+    if (system->result == PLATFORM_FILE_DIALOG_CHOSEN) chosen_build(system);
 }
 #endif

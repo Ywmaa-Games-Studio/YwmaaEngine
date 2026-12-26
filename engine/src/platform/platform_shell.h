@@ -7,7 +7,8 @@
  *
  * Where the system has no file dialog, the program's own one opens, if there is one (PLATFORM_OWN_DIALOG).
  *
- * Nothing is loaded or started before the first call here. Linux (over D-Bus) and Windows have them so far.
+ * Nothing is loaded or started before the first call here. Linux (over D-Bus) and Windows have all of it, web and Android the
+ * file dialogs.
  */
 #pragma once
 
@@ -65,6 +66,11 @@ typedef struct PLATFORM_FILE_DIALOG_CONFIG {
     b8 is_multiple;
     /** @brief Always the dialog that the program draws itself, also where the system has one. Without this it is only for systems without. */
     b8 is_own;
+    /**
+     * @brief The program's own number for what it asks this for. The event gives it back. Android may end a program while its
+     * dialog is open, and starts it again for the answer: that event has a request nobody knows, and this number.
+     */
+    u32 purpose;
 } PLATFORM_FILE_DIALOG_CONFIG;
 
 typedef enum E_PLATFORM_FILE_DIALOG_RESULT {
@@ -75,14 +81,24 @@ typedef enum E_PLATFORM_FILE_DIALOG_RESULT {
 } E_PLATFORM_FILE_DIALOG_RESULT;
 
 /**
+ * @brief Whether there is a dialog of this kind, for programs that hide what they can't do. Only some browsers have folders.
+ * As with platform_shell_support_get, asking starts the connection to the system on Linux.
+ */
+YAPI b8 platform_file_dialog_has(E_PLATFORM_FILE_DIALOG kind);
+/**
  * @brief Asks the user for files. Exactly one EVENT_CODE_FILE_DIALOG follows, unless the program ends first.
+ * On web only shortly after a click or a key, otherwise it fails. Browsers without a dialog for saving take the name in config,
+ * and make a download of what is saved.
  * @param out_request To tell the answers apart, never 0. May be 0 itself.
  * @return PLATFORM_ERROR_UNSUPPORTED, or PLATFORM_ERROR_LIMIT_REACHED if the window already has one open.
  */
 YAPI E_PLATFORM_ERROR_CODE platform_file_dialog_open(const PLATFORM_FILE_DIALOG_CONFIG* config, u32* out_request);
 /** @brief Closes it. The answer is PLATFORM_FILE_DIALOG_CANCELLED, and comes before this returns. */
 YAPI void platform_file_dialog_cancel(u32 request);
-/** @brief During EVENT_CODE_FILE_DIALOG: what was chosen, as full paths. 0 past the last. */
+/**
+ * @brief During EVENT_CODE_FILE_DIALOG: what was chosen, as full paths. 0 past the last. On web and Android these are
+ * addresses for the functions in io/filesystem.h, which has more about them.
+ */
 YAPI const char* platform_file_dialog_path_get(u32 index);
 /** @brief Whether a file name matches patterns as in PLATFORM_FILE_FILTER. */
 YAPI b8 platform_file_filter_matches(const char* patterns, const char* name);
@@ -203,6 +219,8 @@ typedef struct PLATFORM_SHELL_BACKEND {
     void (*stop)(void);
     /** @brief From the first call on, it tells about changes with platform_shell_appearance_changed, from inside update. */
     PLATFORM_APPEARANCE (*appearance_get)(void);
+    /** @brief 0: it has all kinds of dialogs. */
+    b8 (*dialog_has)(E_PLATFORM_FILE_DIALOG kind);
 } PLATFORM_SHELL_BACKEND;
 
 /**
@@ -226,6 +244,10 @@ YAPI void platform_shell_backend_set(const PLATFORM_SHELL_BACKEND* backend);
 
 /** @param paths One after another, each with its 0. */
 YAPI void platform_shell_dialog_answered(u32 request, E_PLATFORM_FILE_DIALOG_RESULT result, const char* paths, u32 count);
+/** @brief Whether the program still waits for the answer. If not, there is no use in making one. */
+YAPI b8 platform_shell_dialog_is_waited_for(u32 request);
+/** @brief An answer to a dialog from before the program was ended and started again. */
+YAPI void platform_shell_dialog_answered_late(u32 purpose, E_PLATFORM_FILE_DIALOG_RESULT result, const char* paths, u32 count);
 /** @brief The system can't show it after all. It goes to the program's own dialog, if there is one. */
 YAPI void platform_shell_dialog_unavailable(u32 request);
 YAPI void platform_shell_notification_event(u32 id, E_PLATFORM_NOTIFICATION_EVENT event);

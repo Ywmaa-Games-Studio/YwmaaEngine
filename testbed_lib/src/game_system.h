@@ -8,17 +8,29 @@ struct TESTBED_GAME_STATE;
 
 #define GAME_SYSTEM_PATHS_SHOWN 4
 
+typedef enum E_GAME_SYSTEM_SAVE { GAME_SYSTEM_SAVE_NONE = 0, GAME_SYSTEM_SAVE_WAITING, GAME_SYSTEM_SAVE_DONE, GAME_SYSTEM_SAVE_HANDED_OVER, GAME_SYSTEM_SAVE_FAILED } E_GAME_SYSTEM_SAVE;
+
 // What the "System" section of the settings shows: the system's file dialogs, notifications and tray icon.
 typedef struct GAME_SYSTEM_STATE {
     u32 dialog;  // 0: none is open
-    b8 is_saving;
+    E_PLATFORM_FILE_DIALOG kind;
     b8 for_second_window;
     b8 wants_own;  // the program's own dialog, also where the system has one
     b8 has_answer;
     E_PLATFORM_FILE_DIALOG_RESULT result;
     char paths[GAME_SYSTEM_PATHS_SHOWN][512];
     u32 path_count;
-    b8 save_failed;
+    E_GAME_SYSTEM_SAVE save;
+
+    // The first file that was chosen, read in parts. Or what is in the folder.
+    char* read_path;  // whole, 0: none
+    u8* read_buffer;
+    u32 read_request;
+    u64 read_size, read_done, read_sum;
+    f64 read_start;
+    b8 read_failed;
+    u32 folder_files, folder_folders;
+    b8 folder_is_writable;
 
     u32 notification, notification_count, notification_clicks;
     const char* message;  // the key of a text, 0: none

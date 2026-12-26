@@ -2,6 +2,7 @@
 
 #include "core/logger.h"
 #include "core/ymemory.h"
+#include "io/picked.h"
 #include "io/vfs.h"
 
 #include <stdio.h>
@@ -9,9 +10,11 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
+#include <io.h>
 #include <windows.h>
 #else
 #include <dirent.h>
+#include <unistd.h>
 #endif
 
 //START The system's functions
@@ -31,6 +34,11 @@ static b8 system_exists(const char* path) {
 static FILE* system_open(const char* path, const char* mode) {
     wchar_t wide[WIDE_PATH_MAX], wide_mode[8];
     return path_to_wide(path, wide) && path_to_wide(mode, wide_mode) ? _wfopen(wide, wide_mode) : 0;
+}
+
+static b8 system_is_writable(const char* path) {
+    wchar_t wide[WIDE_PATH_MAX];
+    return path_to_wide(path, wide) && _waccess(wide, 2) == 0;
 }
 
 static b8 system_folder_create(const char* path) {
@@ -53,13 +61,25 @@ static b8 system_exists(const char* path) {
     return stat(path, &info) == 0;
 }
 static FILE* system_open(const char* path, const char* mode) { return fopen(path, mode); }
+static b8 system_is_writable(const char* path) { return access(path, W_OK) == 0; }
 static b8 system_folder_create(const char* path) { return mkdir(path, 0755) == 0; }
 static b8 system_remove(const char* path) { return remove(path) == 0; }
 static b8 system_rename(const char* path, const char* new_path) { return rename(path, new_path) == 0; }
 #endif
 //END The system's functions
 
+static const PICKED_FILES* picked_files;  // 0 before the first dialog
+
+void filesystem_picked_set(const PICKED_FILES* files) {
+    picked_files = files;
+}
+
+static b8 is_picked(const char* path) {
+    return picked_files && filesystem_is_picked(path);
+}
+
 b8 filesystem_exists(const char* path) {
+    if (is_picked(path)) return picked_files->info(path, 0);
     char system_path[VFS_PATH_MAX];
     if (vfs_path_is(path)) {
         if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
@@ -69,6 +89,7 @@ b8 filesystem_exists(const char* path) {
 }
 
 b8 filesystem_visit(const char* path, PFN_filesystem_visit function, void* user) {
+    if (is_picked(path)) return picked_files->visit(path, function, user);
     char system_path[VFS_PATH_MAX];
     if (vfs_path_is(path)) {
         if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
@@ -131,6 +152,7 @@ b8 filesystem_list(const char* path, PFN_filesystem_entry function, void* user) 
 }
 
 b8 filesystem_folder_create(const char* path) {
+    if (is_picked(path)) return picked_files->folder_create(path);
     char system_path[VFS_PATH_MAX];
     if (vfs_path_is(path)) {
         if (!vfs_resolve(path, true, system_path, sizeof(system_path))) return false;
@@ -140,6 +162,7 @@ b8 filesystem_folder_create(const char* path) {
 }
 
 b8 filesystem_create_parent_folders(const char* file_path) {
+    if (is_picked(file_path)) return true;  // opening the file makes them
     char path[VFS_PATH_MAX];
     if (vfs_path_is(file_path)) {
         if (!vfs_resolve(file_path, true, path, sizeof(path))) return false;
@@ -165,7 +188,41 @@ b8 filesystem_create_parent_folders(const char* file_path) {
     return true;
 }
 
+b8 filesystem_is_writable(const char* path) {
+    if (is_picked(path)) return picked_files->is_writable(path);
+    char system_path[VFS_PATH_MAX];
+    if (vfs_path_is(path)) {
+        if (!vfs_resolve(path, false, system_path, sizeof(system_path))) return false;
+        path = system_path;
+    }
+    return system_is_writable(path);
+}
+
+b8 filesystem_file_size(const char* path, u64* out_size) {
+    *out_size = 0;
+    if (is_picked(path)) {
+        FILESYSTEM_ENTRY entry;
+        if (!picked_files->info(path, &entry) || entry.is_folder) return false;
+        *out_size = entry.size;
+        return true;
+    }
+    FILE_HANDLE file;
+    if (!filesystem_exists(path) || !filesystem_open(path, FILE_MODE_READ, true, &file)) return false;
+    const b8 is_known = filesystem_size(&file, out_size);
+    filesystem_close(&file);
+    return is_known;
+}
+
+b8 filesystem_is_picked(const char* path) {
+    return path && strncmp(path, PICKED_PREFIX, sizeof(PICKED_PREFIX) - 1) == 0;
+}
+
+void filesystem_release(const char* path) {
+    if (is_picked(path)) picked_files->release(path);
+}
+
 b8 filesystem_remove(const char* path) {
+    if (is_picked(path)) return picked_files->remove(path);
     char system_path[VFS_PATH_MAX];
     if (vfs_path_is(path)) {
         if (!vfs_resolve(path, true, system_path, sizeof(system_path))) return false;
@@ -175,6 +232,10 @@ b8 filesystem_remove(const char* path) {
 }
 
 b8 filesystem_rename(const char* path, const char* new_path) {
+    if (is_picked(path) || is_picked(new_path)) {
+        PRINT_ERROR("'%s' can't get another name: the user chose it.", path);
+        return false;
+    }
     char system_path[VFS_PATH_MAX], new_system_path[VFS_PATH_MAX];
     if (vfs_path_is(path)) {
         if (!vfs_resolve(path, true, system_path, sizeof(system_path))) return false;
@@ -205,6 +266,13 @@ b8 filesystem_open(const char* path, E_FILE_MODES mode, b8 binary, FILE_HANDLE* 
 
     // Attempt to open the file.
     const b8 is_writing = (mode & FILE_MODE_WRITE) != 0;
+    if (is_picked(path)) {
+        const b8 is_both = is_writing && (mode & FILE_MODE_READ) != 0;
+        out_handle->handle = is_both ? 0 : picked_files->open(path, is_writing);
+        out_handle->is_valid = out_handle->handle != 0;
+        if (!out_handle->is_valid) PRINT_ERROR(is_both ? "'%s' can't be read and written at once." : "Error opening file: '%s'", path);
+        return out_handle->is_valid;
+    }
     char system_path[VFS_PATH_MAX];
     const b8 is_mounted = vfs_path_is(path);
     if (is_mounted && !vfs_resolve(path, is_writing, system_path, sizeof(system_path))) return false;
@@ -234,8 +302,14 @@ void filesystem_close(FILE_HANDLE* handle) {
 
 b8 filesystem_size(FILE_HANDLE* handle, u64* out_size) {
     if (handle->handle) {
-        fseek((FILE*)handle->handle, 0, SEEK_END);
-        *out_size = ftell((FILE*)handle->handle);
+        // long has only 32 bits on Windows and the web.
+#ifdef _WIN32
+        _fseeki64((FILE*)handle->handle, 0, SEEK_END);
+        *out_size = (u64)_ftelli64((FILE*)handle->handle);
+#else
+        fseeko((FILE*)handle->handle, 0, SEEK_END);
+        *out_size = (u64)ftello((FILE*)handle->handle);
+#endif
         rewind((FILE*)handle->handle);
         return true;
     }
@@ -321,6 +395,15 @@ b8 filesystem_write(FILE_HANDLE* handle, u64 data_size, const void* data, u64* o
 }
 
 b8 filesystem_write_file(const char* path, const void* bytes, u64 size) {
+    if (is_picked(path)) {
+        // Nobody sees a half there anyway: the system gets it when it is closed.
+        FILE_HANDLE file;
+        if (!filesystem_open(path, FILE_MODE_WRITE, true, &file)) return false;
+        u64 written = 0;
+        const b8 is_written = filesystem_write(&file, size, bytes, &written);
+        filesystem_close(&file);
+        return is_written;
+    }
     // Under another name first. The address differs between the threads and, almost always, between programs.
     char temp_path[VFS_PATH_MAX];
     const i32 length = snprintf(temp_path, sizeof(temp_path), "%s.%llx.tmp", path, (unsigned long long)(u64)bytes);

@@ -1327,6 +1327,7 @@ b8 vulkan_setup_validation_layers(VkInstanceCreateInfo* create_info){
             // Android only has validation layers when they're packaged into the APK.
             PRINT_WARNING("Validation layer is missing: %s. Continuing without validation.", required_validation_layer_names[i]);
             darray_destroy(available_layers);
+            darray_destroy(required_validation_layer_names);
             return true;
 #else
             PRINT_ERROR("Required validation layer is missing: %s", required_validation_layer_names[i]);

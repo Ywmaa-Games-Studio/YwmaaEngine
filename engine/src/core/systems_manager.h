@@ -75,6 +75,7 @@ typedef enum E_Y_SYSTEM_TYPE {
     Y_SYSTEM_TYPE_UI,
     Y_SYSTEM_TYPE_LAYERS,
     Y_SYSTEM_TYPE_XR,
+    Y_SYSTEM_TYPE_AUDIO,
 
     // NOTE: Anything beyond this is in user space.
     Y_SYSTEM_TYPE_KNOWN_MAX = 255,

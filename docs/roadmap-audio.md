@@ -71,17 +71,12 @@ Named buses (`Master`, `Music`, `SFX`, `Voice`, `UI`) are designated sub-mix nod
 
 ## Steps
 
-Each step fits roughly one session.
-
-### 1. `YAUDIO` Core, Offline Render Mode, `miniaudio` Backend & `-Daudio=none`
-- **Scope:** Define the pure-C `YAUDIO` API, vendor `miniaudio.h` (MIT/Unlicense) behind `audio_backend_miniaudio.c`, add `-Daudio=miniaudio|none` (auto-`none` on `YPLATFORM_NONE`), implement bounded SPSC command/event rings, pre-allocated voice pool, and offline `yaudio_render_frames()` mode for hardware-free unit tests.
-- **Files:** `engine/src/audio/{yaudio,yaudio_types,yaudio_ring}.{h,c}`, `engine/src/audio/vendor/miniaudio.h`, `build.zig`, tests in `test/src/audio/`.
-- **Watch out:** Configure `miniaudio` to compile out unused backends/encoders and route its allocations through `ymemory` (`MEMORY_TAG_AUDIO`) at init only; verify zero allocations inside the audio callback using `memory_system_lock` / counter checks.
-- **Done when:** A sine-wave offline render test passes in `zig build test` with zero callback allocations, `-Daudio=none` links with zero `miniaudio` symbols, and Linux/Windows/Android/Web compile cleanly (playing a test tone on desktop).
+Each step fits roughly one session. Step 1 (the core, offline mixing, devices through `miniaudio`, and `-Daudio=none`) is done, see [audio-history.md](audio-history.md).
 
 ### 2. Clip Loading, Decoding, Streaming Ring Buffers & `ASSET_DOC` Integration
 - **Scope:** Decode WAV/FLAC/OGG/MP3 off-thread (`job_system`), distinguish RAM-resident SFX clips from streaming music/ambience via lock-free PCM ring buffers reading through `vfs`, support looping/pitch/seek/sample-rate conversion, and report exact RAM sizes to `ASSET_MEMORY_FOOTPRINT`.
 - **Files:** `engine/src/audio/{yaudio_clip,yaudio_stream}.{h,c}`, `engine/src/assets/`, tests in `test/src/audio/`.
+- **Also:** Turn miniaudio's decoders on (`MA_NO_DECODING` in `vendor/miniaudio_config.h`), and close the output while an Android app is in the background.
 - **Watch out:** Handle EOF, loop wrap-around, and seek flushes cleanly across the producer (`job_system`) and consumer (audio thread) without clicking or locking.
 - **Done when:** Multiple SFX play simultaneously alongside a looping streamed music track with zero audio-thread allocations, smooth seeking, and zero leaks under `YMEMORY_DEBUG=1`.
 

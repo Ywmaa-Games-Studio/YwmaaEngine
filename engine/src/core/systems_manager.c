@@ -26,6 +26,7 @@
 #include "systems/light_system.h"
 #include "systems/layers_system.h"
 #include "systems/ui_host_system.h"
+#include "audio/audio_system.h"
 
 static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_config);
 static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_config);
@@ -405,6 +406,7 @@ static void shutdown_known_systems(SYSTEMS_MANAGER_STATE* state) {
     state->systems[Y_SYSTEM_TYPE_LAYERS].shutdown(state->systems[Y_SYSTEM_TYPE_LAYERS].state);
     state->systems[Y_SYSTEM_TYPE_UI].shutdown(state->systems[Y_SYSTEM_TYPE_UI].state);
 
+    state->systems[Y_SYSTEM_TYPE_AUDIO].shutdown(state->systems[Y_SYSTEM_TYPE_AUDIO].state);
     state->systems[Y_SYSTEM_TYPE_CAMERA].shutdown(state->systems[Y_SYSTEM_TYPE_CAMERA].state);
 
     state->systems[Y_SYSTEM_TYPE_RENDER_VIEW].shutdown(state->systems[Y_SYSTEM_TYPE_RENDER_VIEW].state);
@@ -515,6 +517,12 @@ static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICA
     // Light system.
     if (!systems_manager_register(state, Y_SYSTEM_TYPE_LIGHT, light_system_init, light_system_shutdown, 0, 0)) {
         PRINT_ERROR("Failed to register light system.");
+        return false;
+    }
+
+    // Audio. The output is opened by the first one who wants to play something.
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_AUDIO, audio_system_init, audio_system_shutdown, audio_system_update, 0)) {
+        PRINT_ERROR("Failed to register audio system.");
         return false;
     }
 

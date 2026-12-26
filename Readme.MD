@@ -46,6 +46,8 @@ Build & Run + choosing renderer : ```zig build run -- --renderer=VULKAN/WEBGPU``
 
 Choosing the UI libraries : ```zig build -Dui=ywmaa,imgui``` builds the engine's own UI (`ywmaa`, the default), Dear ImGui (`imgui`), both, or neither (`none`). Add ```-- --ui=imgui``` to `zig build run` to load only some of the built ones.
 
+Building without sound output : ```zig build -Daudio=none```
+
 You can find the binaries in zig-out : ```zig-out/bin/ & zig-out/lib/```
 
 For Build info add ```--summary all``` ex: ```zig build --summary all```

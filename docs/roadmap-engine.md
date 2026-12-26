@@ -25,7 +25,7 @@ Planned in [roadmap-physics.md](roadmap-physics.md) (pure C plugin seams with Jo
 
 ### Audio
 
-Planned in [roadmap-audio.md](roadmap-audio.md) (vendored `miniaudio` device I/O + custom lock-free zero-alloc `YAUDIO` node-graph synth/FX engine, modular patch editor on `ui_graph.c`, named mixer buses, 3D spatial + optional VR HRTF plugin, mic capture ring buffer, `-Daudio=none` opt-out).
+Started: tones play on every platform ([audio-history.md](audio-history.md)). Planned in [roadmap-audio.md](roadmap-audio.md) (vendored `miniaudio` device I/O + custom lock-free zero-alloc `YAUDIO` node-graph synth/FX engine, modular patch editor on `ui_graph.c`, named mixer buses, 3D spatial + optional VR HRTF plugin, mic capture ring buffer, `-Daudio=none` opt-out).
 
 - Playing sounds and music on every platform, with volume, pitch and many sounds at once **(G)**
 - Sounds in 3D space, which VR needs most **(G)**; mixing groups and effects **(G)**

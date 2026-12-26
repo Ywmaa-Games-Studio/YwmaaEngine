@@ -1,6 +1,7 @@
 #include "test_manager.h"
 
 #include "assets/asset_registry_tests.h"
+#include "audio/yaudio_tests.h"
 #include "core/asset_id_tests.h"
 #include "core/job_system_tests.h"
 #include "core/language_tests.h"
@@ -93,6 +94,7 @@ int main() {
     property_register_tests();
     asset_registry_register_tests();
 
+    yaudio_register_tests();
     hashtable_register_tests();
     input_register_tests();
     input_action_register_tests();

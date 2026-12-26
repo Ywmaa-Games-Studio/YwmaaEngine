@@ -101,6 +101,9 @@ pub fn build(b: *std.Build) !void {
 
     const compress_textures = b.option(bool, "compress-textures", "Android: ship textures that are compressed for the GPU, next to their images. Without, the app does it when it is first started [default: true]") orelse true;
 
+    const AudioBackend = enum { miniaudio, none };
+    const audio = b.option(AudioBackend, "audio", "What plays sound: miniaudio, or none, which can still mix into memory [default: miniaudio]") orelse .miniaudio;
+
     const major = 0;
     const minor = 1;
 
@@ -201,6 +204,7 @@ pub fn build(b: *std.Build) !void {
         try engine_flags.append("-fno-sanitize=undefined");
     }
     if (accesskit_file != null) try engine_flags.append("-DYACCESSKIT");
+    if (audio == .miniaudio) try engine_flags.append("-DYAUDIO_MINIAUDIO");
     const use_malloc = b.option(bool, "malloc", "Every allocation of the engine from malloc, for tools like Valgrind") orelse false;
     if (use_malloc) try engine_flags.append("-DYMEMORY_MALLOC");
     var testbed_flags = std.array_list.Managed([]const u8).init(b.allocator);
@@ -332,12 +336,15 @@ pub fn build(b: *std.Build) !void {
             const include_file = for (allowed_exts) |e| {
                 if (std.mem.eql(u8, ext, e)) break true;
             } else false;
+            // Built with flags of its own, below.
+            if (std.mem.eql(u8, entry.basename, "miniaudio.c")) continue;
             if (include_file) {
                 std.debug.print("Engine: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
                 libengine.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "engine/src", entry.path })), .flags = engine_flags.items });
             }
         }
     }
+    if (audio == .miniaudio) addMiniaudio(b, libengine.root_module);
     if (target.result.os.tag == .macos) {
         libengine.root_module.linkFramework("Foundation", .{});
         libengine.root_module.linkFramework("Cocoa", .{});
@@ -1014,6 +1021,9 @@ pub fn build(b: *std.Build) !void {
         addJobTests(b, test_step, target);
         addAnimationTests(b, test_step, target);
         addScheduleTests(b, test_step, target);
+        addAudioTests(b, test_step, target, audio == .miniaudio);
+        // Without audio, nothing of miniaudio is left in the engine.
+        if (audio == .none and target.result.ofmt == .elf) addSymbolCheck(b, test_step, libengine, &.{ "+yaudio_render_frames", "-ma_" });
         addSceneTests(b, test_step, target);
 
         // The UI's tests again, with its library instead of the engine.
@@ -1567,6 +1577,69 @@ fn addScheduleProgram(b: *std.Build, name: []const u8, target: std.Build.Resolve
     }
     if (!no_threads) {
         program.root_module.addCSourceFile(.{ .file = b.path("engine/src/memory/small_blocks.c"), .flags = flags });
+    }
+    return program;
+}
+
+/// The library that opens audio devices. Not the engine's code, so without its warnings, and its functions stay inside.
+fn addMiniaudio(b: *std.Build, module: *std.Build.Module) void {
+    module.addCSourceFile(.{
+        .file = b.path("engine/src/audio/vendor/miniaudio.c"),
+        .flags = &.{ "-DYAUDIO_MINIAUDIO", "-w", "-fvisibility=hidden", "-fno-sanitize=undefined" },
+    });
+}
+
+/// Audio without the engine: `zig build test-audio`, which needs no device, and `zig build audio-tone` to hear it.
+fn addAudioTests(b: *std.Build, test_step: *std.Build.Step, target: std.Build.ResolvedTarget, has_device: bool) void {
+    const audio_step = b.step("test-audio", "Run only the audio tests, without a device (ReleaseSafe + Debug)");
+    test_step.dependOn(audio_step);
+    audio_step.dependOn(&b.addRunArtifact(addAudioProgram(b, "audio_test", target, .ReleaseSafe, false, false)).step);
+    audio_step.dependOn(&b.addRunArtifact(addAudioProgram(b, "audio_test_debug", target, .Debug, true, false)).step);
+    if (has_device) {
+        const tone = b.addRunArtifact(addAudioProgram(b, "audio_tone", target, .Debug, true, true));
+        tone.has_side_effects = true;
+        b.step("audio-tone", "Play three tones through the default output: left, middle, right").dependOn(&tone.step);
+    }
+}
+
+fn addAudioProgram(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, debug_memory: bool, is_tone: bool) *std.Build.Step.Compile {
+    const program = b.addExecutable(.{
+        .name = name,
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    program.root_module.addIncludePath(b.path("engine/src"));
+    program.root_module.addIncludePath(b.path("test/src"));
+    var flags_list: std.ArrayList([]const u8) = .empty;
+    flags_list.appendSlice(b.allocator, &.{ "-DYEXPORT", "-Wall", "-Wpedantic", "-Werror", "-Wno-gnu", "-Wno-missing-braces" }) catch @panic("OOM");
+    flags_list.append(b.allocator, if (debug_memory) "-DYMEMORY_DEBUG=1" else "-DYMEMORY_DEBUG=0") catch @panic("OOM");
+    if (is_tone) flags_list.append(b.allocator, "-DYAUDIO_MINIAUDIO") catch @panic("OOM");
+    const flags = flags_list.items;
+    for ([_][]const u8{
+        "test/jobs/platform.c",
+        "engine/src/audio/yaudio.c",
+        "engine/src/audio/yaudio_ring.c",
+        "engine/src/audio/audio_backend_none.c",
+        "engine/src/audio/audio_backend_miniaudio.c",
+        "engine/src/core/ymemory.c",
+        "engine/src/core/ystring.c",
+        "engine/src/math/ymath.c",
+        "engine/src/math/transform.c",
+        "engine/src/data_structures/darray.c",
+        "engine/src/core/clock.c",
+        "engine/src/memory/tlsf.c",
+        "engine/src/memory/yheap.c",
+        "engine/src/memory/linear_allocator.c",
+        "engine/src/memory/small_blocks.c",
+    }) |path| {
+        program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+    }
+    if (is_tone) {
+        program.root_module.addCSourceFile(.{ .file = b.path("test/audio/tone.c"), .flags = flags });
+        addMiniaudio(b, program.root_module);
+    } else {
+        for ([_][]const u8{ "test/audio/main.c", "test/src/test_manager.c", "test/src/audio/yaudio_tests.c" }) |path| {
+            program.root_module.addCSourceFile(.{ .file = b.path(path), .flags = flags });
+        }
     }
     return program;
 }

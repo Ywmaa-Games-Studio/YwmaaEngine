@@ -432,6 +432,8 @@ typedef struct RENDERER_PLUGIN {
 
     void (*texture_create)(struct RENDERER_PLUGIN* plugin, const u8* pixels, struct TEXTURE* texture);
     void (*texture_destroy)(struct RENDERER_PLUGIN* plugin, TEXTURE* texture);
+    /** @brief Like texture_destroy, without waiting: the GPU's part goes once the frames that use it are done. */
+    void (*texture_retire)(struct RENDERER_PLUGIN* plugin, TEXTURE* texture);
 
     /**
      * @brief Creates a new writeable texture with no data written to it.
@@ -655,6 +657,8 @@ typedef struct RENDERER_PLUGIN {
      * @param free_internal_memory Indicates if internal memory should be freed.
      */
     void (*render_target_destroy)(struct RENDERER_PLUGIN* plugin, RENDER_TARGET* target, b8 free_internal_memory);
+    /** @brief Like render_target_destroy, but frames on their way can still use it. Its attachments stay. */
+    void (*render_target_retire)(struct RENDERER_PLUGIN* plugin, RENDER_TARGET* target);
 
     /**
      * @brief Creates a new renderpass.
@@ -1145,6 +1149,8 @@ typedef struct RENDER_VIEW_PACKET {
     /** @brief World views only: where the shadow cascades are and extend to. Both XR eyes share the shadows, so this is the first one's. */
     Vector3 shadow_position;
     Vector3 shadow_forward;
+    /** @brief World views only: nothing in the picture may come from the frame before, neither what is hidden nor shadows. */
+    b8 is_exact;
     /** @brief World views only: the opaque objects to draw, or 0 if the GPU decides that. */
     u32* opaque_indices;
     u32 opaque_count;
@@ -1165,6 +1171,10 @@ typedef struct MESH_PACKET_DATA {
 typedef struct WORLD_PACKET_DATA {
     /** @brief All objects of the scene. Must stay alive until the frame is rendered. */
     const struct RENDER_OBJECT_LIST* objects;
+    /** @brief For a picture other than the window's (0: the default camera, in the window's shape). */
+    struct Camera* camera;
+    f32 aspect;
+    b8 is_exact;
 } WORLD_PACKET_DATA;
 
 typedef struct UI_PACKET_DATA {
@@ -1192,11 +1202,17 @@ typedef struct PICK_PACKET_DATA {
     i16 mouse_x;
     i16 mouse_y;
     u64 pick_request_seq;
+    // The number of a render_view_pick_request(), then the rest is about that one. 0: what the pointer is on.
+    // For building the packet: not 0 if the objects are those of the request.
+    u32 request_number;
 } PICK_PACKET_DATA;
 
 struct Skybox;
 typedef struct SKYBOX_PACKET_DATA {
     struct Skybox* sb;
+    /** @brief As in WORLD_PACKET_DATA. */
+    struct Camera* camera;
+    f32 aspect;
 } SKYBOX_PACKET_DATA;
 
 
@@ -1216,6 +1232,16 @@ typedef struct RENDER_WINDOW_PACKET {
     b8 is_changed;
 } RENDER_WINDOW_PACKET;
 
+/** @brief The camera texture to draw in a frame, see renderer/camera_texture.h. */
+typedef struct RENDER_CAMERA_PACKET {
+    struct CAMERA_TEXTURE* texture;  // 0: none
+    u32 width, height;
+    b8 shows_debug_lines;
+    /** @brief Of the sky and the world. */
+    u32 view_count;
+    RENDER_VIEW_PACKET* views;
+} RENDER_CAMERA_PACKET;
+
 typedef struct RENDER_PACKET {
     /** The number of views to be rendered. */
     u16 view_count;
@@ -1226,4 +1252,7 @@ typedef struct RENDER_PACKET {
     const RENDER_WINDOW_PACKET* windows;
     /** @brief Set by the engine: the main window keeps its picture, because it didn't change or nobody can see it. */
     b8 skips_main_window;
+    /** @brief The views have no world, only UI on black. */
+    b8 has_no_world;
+    RENDER_CAMERA_PACKET camera;
 } RENDER_PACKET;

@@ -14,6 +14,8 @@
 #include <defines.h>
 #include <core/project.h>
 
+struct Camera;
+struct RENDER_SCENE;
 struct SCENE_TREE;
 
 typedef struct EDITOR EDITOR;
@@ -26,6 +28,13 @@ typedef struct EDITOR_CONFIG {
      * rendering to the game, and can't open another project.
      */
     b8 is_embedded;
+    /**
+     * @brief Where the scene is drawn: one for the editor alone, for its Viewport pane, or the game's. It has to outlive the
+     * editor. 0: the scene can only be edited in the other panes.
+     */
+    struct RENDER_SCENE* render_scene;
+    /** @brief The game's, in whose view entities can be picked and moved. Only inside a game. */
+    struct Camera* camera;
 } EDITOR_CONFIG;
 
 EDITOR* editor_create(const EDITOR_CONFIG* config);

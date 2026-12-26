@@ -5,7 +5,6 @@
 #include <core/plugin_loader.h>
 #include <renderer/render_scene.h>
 #include <renderer/renderer_frontend.h>
-#include <systems/camera_system.h>
 #include <systems/ui_host_system.h>
 #include <ywmaa_ui_plugin_main.h>
 
@@ -13,8 +12,7 @@
 
 typedef struct EDITOR_PROGRAM {
     EDITOR* editor;
-    struct RENDER_SCENE* scene;  // empty: the window has only the UI so far
-    u32 width, height;
+    struct RENDER_SCENE* scene;  // what the editor's viewport shows
 } EDITOR_PROGRAM;
 
 static b8 boot(APPLICATION* application) {
@@ -30,7 +28,7 @@ static b8 boot(APPLICATION* application) {
 static b8 init(APPLICATION* application) {
     EDITOR_PROGRAM* program = application->state;
     program->scene = render_scene_create(true);
-    program->editor = editor_create(&(EDITOR_CONFIG){.project = engine_project_get()});
+    program->editor = editor_create(&(EDITOR_CONFIG){.project = engine_project_get(), .render_scene = program->scene});
     return program->scene && program->editor;
 }
 
@@ -42,16 +40,15 @@ static b8 update(APPLICATION* application, struct FRAME_DATA* frame) {
 }
 
 static b8 render(APPLICATION* application, struct RENDER_PACKET* packet, struct FRAME_DATA* frame) {
-    EDITOR_PROGRAM* program = application->state;
-    const f32 aspect = program->height ? (f32)program->width / (f32)program->height : 1.0f;
-    return render_scene_build_packet(program->scene, camera_system_get_default(), aspect, ui_host_draw_layers_get(), frame, packet);
+    (void)application;
+    // The window has only the UI. The scene is in a texture (renderer/camera_texture.h).
+    return render_scene_build_packet(0, 0, 1.0f, ui_host_draw_layers_get(), frame, packet);
 }
 
 static void on_resize(APPLICATION* application, u32 width, u32 height) {
-    EDITOR_PROGRAM* program = application->state;
-    if (!program) return;
-    program->width = width;
-    program->height = height;
+    (void)application;
+    (void)width;
+    (void)height;
 }
 
 static void shutdown(APPLICATION* application) {

@@ -6,6 +6,10 @@ extern fn engine_project_set(path: [*:0]const u8) void;
 extern fn engine_benchmark_frames_set(frames: u32) void;
 extern fn engine_vsync_default_set(enabled: bool) void;
 extern fn engine_render_thread_mode_set(mode: u32) void;
+extern fn engine_vulkan_legacy_set(enabled: bool) void;
+extern fn engine_bindless_mdi_set(enabled: bool) void;
+extern fn engine_stress_rebuild_set(count: u32) void;
+extern fn engine_stress_swap_set(count: u32) void;
 
 // As E_RENDERER_BACKEND_API.
 const RendererBackend = enum(c_int) { VULKAN, WEBGPU };
@@ -18,6 +22,9 @@ const usage =
     \\  --render-thread=auto|on|off  pipelined render thread mode
     \\  --benchmark=<frames>         draws this many frames and quits
     \\  --no-vsync
+    \\
+    \\For testing, as in the testbed:
+    \\  --vulkan-legacy  --no-mdi  --stress-rebuild=<times>  --stress-swap=<times>
     \\
 ;
 
@@ -35,6 +42,14 @@ pub fn main(init: std.process.Init) !u8 {
             engine_benchmark_frames_set(std.fmt.parseInt(u32, arg["--benchmark=".len..], 10) catch return fail(arg));
         } else if (std.mem.eql(u8, arg, "--no-vsync")) {
             engine_vsync_default_set(false);
+        } else if (std.mem.eql(u8, arg, "--vulkan-legacy")) {
+            engine_vulkan_legacy_set(true);
+        } else if (std.mem.eql(u8, arg, "--no-mdi")) {
+            engine_bindless_mdi_set(false);
+        } else if (std.mem.startsWith(u8, arg, "--stress-rebuild=")) {
+            engine_stress_rebuild_set(std.fmt.parseInt(u32, arg["--stress-rebuild=".len..], 10) catch return fail(arg));
+        } else if (std.mem.startsWith(u8, arg, "--stress-swap=")) {
+            engine_stress_swap_set(std.fmt.parseInt(u32, arg["--stress-swap=".len..], 10) catch return fail(arg));
         } else if (std.mem.startsWith(u8, arg, "--render-thread=")) {
             const value = arg["--render-thread=".len..];
             if (std.mem.eql(u8, value, "auto")) {

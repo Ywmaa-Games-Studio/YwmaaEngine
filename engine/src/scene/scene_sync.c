@@ -301,6 +301,19 @@ RENDER_INSTANCE_HANDLE scene_sync_instance_get(const SCENE_SYNC* sync, const SCE
     return render ? render->instance : RENDER_INSTANCE_HANDLE_INVALID;
 }
 
+ENTITY_HANDLE scene_sync_entity_from_instance(const SCENE_SYNC* sync, const SCENE_TREE* tree, RENDER_INSTANCE_HANDLE instance) {
+    ENTITY_HANDLE found = ENTITY_HANDLE_INVALID;
+    if (!sync->render_scene || !render_instance_handle_is_valid(instance)) return found;
+    YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {sync->render_mesh_instance}});
+    while (yquery_next(&query)) {
+        const RENDER_MESH_INSTANCE_COMP* meshes = yquery_column(&query, sync->render_mesh_instance);
+        for (u32 i = 0; i < query.count; ++i) {
+            if (meshes[i].instance.index == instance.index && meshes[i].instance.generation == instance.generation) found = query.entities[i];
+        }
+    }
+    return found;
+}
+
 b8 scene_sync_create(SCENE_SYNC* sync, SCENE_TREE* tree) {
     if (!sync->render_scene) return true;
     sync->render_mesh_instance = yworld_component_register(tree->world, &(COMPONENT_DESC){

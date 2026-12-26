@@ -27,6 +27,7 @@
 
 #include "renderer/debug_lines.h"
 #include "renderer/renderer_frontend.h"
+#include "renderer/camera_texture.h"
 #include "renderer/render_scene.h"
 #include "renderer/views/render_view_pick.h"
 #include "renderer/views/render_view_ui_windows.h"
@@ -1145,6 +1146,7 @@ b8 engine_renderer_backend_swap_now(E_RENDERER_BACKEND_API target_api, u64* out_
 
     // 3. Release GPU resources held by CPU-persistent owners.
     render_scene_gpu_release_all();
+    camera_textures_gpu_release_all();
     ui_host_gpu_release();
 
     // 4. Shut down GPU-lifetime systems and reset gpu_systems_allocator.
@@ -1240,6 +1242,7 @@ b8 engine_renderer_rebuild_now(u64* out_leaked_bytes) {
 
     // 3. Release GPU resources held by CPU-persistent owners (preserving handles & recipes).
     render_scene_gpu_release_all();
+    camera_textures_gpu_release_all();
     ui_host_gpu_release();
 
     // 4. Shut down GPU-lifetime systems and reset gpu_systems_allocator.

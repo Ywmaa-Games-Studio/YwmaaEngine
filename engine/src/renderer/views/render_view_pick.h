@@ -3,6 +3,9 @@
 #include "defines.h"
 #include "renderer/renderer_types.inl"
 
+struct Camera;
+struct RENDER_SCENE;
+
 struct LINEAR_ALLOCATOR;
 
 b8 render_view_pick_on_create(struct RENDER_VIEW* self);
@@ -29,6 +32,23 @@ YAPI void render_view_pick_viewport_set(struct RENDER_VIEW* self, Vector4 rect);
  * @return False if the pointer is outside.
  */
 YAPI b8 render_view_pick_pixel_get(Vector4 viewport, i32 pointer_x, i32 pointer_y, u32 width, u32 height, u16* out_x, u16* out_y);
+
+/**
+ * @brief Asks what is at a point of a picture of the world, whoever shows it: a camera texture or the window. The answer
+ * takes a few frames, without waiting for the GPU. A new request replaces one without an answer.
+ *
+ * @param camera What the picture was drawn with. It is copied.
+ * @param viewport x, y, width and height of the picture. x and y are the point, in the same units.
+ * @return The number to ask for the answer with, never 0.
+ */
+YAPI u32 render_view_pick_request(struct RENDER_SCENE* scene, struct Camera* camera, Vector4 viewport, i32 x, i32 y);
+/**
+ * @brief Call it every frame until it returns true.
+ * @param out_id Of the instance, for render_scene_instance_from_pick(), or INVALID_ID if there is nothing.
+ */
+YAPI b8 render_view_pick_answer_get(u32 request, u32* out_id);
+/** @brief The scene that a request is about which still needs a picture, or 0. */
+struct RENDER_SCENE* render_view_pick_requested_scene_get(void);
 
 /** @brief Fires any pending EVENT_CODE_OBJECT_HOVER_ID_CHANGED published by the Render Thread. Call on Main Thread. */
 YAPI void render_view_pick_flush_events(void);

@@ -535,6 +535,10 @@ RENDER_INSTANCE_HANDLE scene_tree_render_instance_get(const SCENE_TREE* tree, EN
     return scene_sync_instance_get(&tree->state->sync, tree, entity);
 }
 
+ENTITY_HANDLE scene_tree_entity_from_instance(const SCENE_TREE* tree, RENDER_INSTANCE_HANDLE instance) {
+    return scene_sync_entity_from_instance(&tree->state->sync, tree, instance);
+}
+
 // ---- Creating and destroying ----
 
 static b8 components_register(SCENE_TREE* tree) {

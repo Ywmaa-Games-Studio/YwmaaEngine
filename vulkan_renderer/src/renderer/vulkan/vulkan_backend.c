@@ -412,11 +412,40 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
     return true;
 }
 
+// Of what the GPU is done with: everything up to a submission.
+static void retired_destroy(VULKAN_CONTEXT* context, u64 finished_submission) {
+    u32 kept = 0;
+    for (u32 i = 0; i < context->retired_count; ++i) {
+        VULKAN_RETIRED* retired = &context->retired[i];
+        if (retired->submission > finished_submission) {
+            context->retired[kept++] = *retired;
+            continue;
+        }
+        if (retired->framebuffer) vkDestroyFramebuffer(context->device.logical_device, retired->framebuffer, context->allocator);
+        if (retired->image.handle) vulkan_image_destroy(context, &retired->image);
+    }
+    context->retired_count = kept;
+}
+
+static VULKAN_RETIRED* retired_add(VULKAN_CONTEXT* context) {
+    if (context->retired_count == VULKAN_MAX_RETIRED) {
+        PRINT_WARNING("Too many retired images, waiting for the GPU.");
+        // Not what the frame that is being recorded uses.
+        vkDeviceWaitIdle(context->device.logical_device);
+        retired_destroy(context, context->submission_count);
+        if (context->retired_count == VULKAN_MAX_RETIRED) return 0;
+    }
+    VULKAN_RETIRED* retired = &context->retired[context->retired_count++];
+    *retired = (VULKAN_RETIRED){.submission = context->submission_count + 1};
+    return retired;
+}
+
 void vulkan_renderer_backend_shutdown(RENDERER_PLUGIN* plugin) {
     // Cold-cast the context
     VULKAN_CONTEXT* context = (VULKAN_CONTEXT*)plugin->internal_context;
     vkDeviceWaitIdle(context->device.logical_device);
     vulkan_uploads_shutdown(context);
+    retired_destroy(context, UINT64_MAX);
 
     // Destroy in the opposite order of creation.
     vulkan_windows_destroy(plugin);
@@ -708,6 +737,10 @@ b8 vulkan_renderer_backend_frame_begin(RENDERER_PLUGIN* plugin, const struct FRA
         return false;
     }
 
+    // The fence belonged to the frame this many frames ago.
+    const u64 in_flight = context->swapchain.max_frames_in_flight;
+    if (context->retired_count && context->submission_count + 1 > in_flight) retired_destroy(context, context->submission_count + 1 - in_flight);
+
     vulkan_timing_harvest(context);
 
     // Acquire the next image from the swap chain. Pass along the semaphore that should signaled when this completes.
@@ -816,6 +849,7 @@ b8 vulkan_renderer_backend_frame_end(RENDERER_PLUGIN* plugin, const struct FRAME
         return false;
     }
 
+    context->submission_count++;
     vulkan_command_buffer_update_submitted(command_buffer);
     // End queue submission
 
@@ -1474,7 +1508,8 @@ void vulkan_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
     } else {
         usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         aspect = VK_IMAGE_ASPECT_COLOR_BIT;
-        image_format = vulkan_channel_count_to_format(t->channel_count, VK_FORMAT_R8G8B8A8_UNORM);
+        image_format = t->flags & TEXTURE_FLAG_WINDOW_FORMAT ? context->swapchain.image_format.format
+                                                             : vulkan_channel_count_to_format(t->channel_count, VK_FORMAT_R8G8B8A8_UNORM);
     }
 
     vulkan_image_create(context, t->type, t->width, t->height, 1, t->layer_count, image_format, VK_IMAGE_TILING_OPTIMAL, usage,
@@ -1633,6 +1668,14 @@ void vulkan_renderer_texture_destroy(RENDERER_PLUGIN* plugin, struct TEXTURE* te
 
         yfree(texture->internal_data);
     }
+    yzero_memory(texture, sizeof(struct TEXTURE));
+}
+
+void vulkan_renderer_texture_retire(RENDERER_PLUGIN* plugin, struct TEXTURE* texture) {
+    VULKAN_IMAGE* image = (VULKAN_IMAGE*)texture->internal_data;
+    VULKAN_RETIRED* retired = image ? retired_add((VULKAN_CONTEXT*)plugin->internal_context) : 0;
+    if (retired) retired->image = *image;
+    if (image) yfree(image);
     yzero_memory(texture, sizeof(struct TEXTURE));
 }
 
@@ -3012,6 +3055,12 @@ void vulkan_renderer_render_target_destroy(RENDERER_PLUGIN* plugin, RENDER_TARGE
             target->attachment_count = 0;
         }
     }
+}
+
+void vulkan_renderer_render_target_retire(RENDERER_PLUGIN* plugin, RENDER_TARGET* target) {
+    VULKAN_RETIRED* retired = target->internal_framebuffer ? retired_add((VULKAN_CONTEXT*)plugin->internal_context) : 0;
+    if (retired) retired->framebuffer = (VkFramebuffer)target->internal_framebuffer;
+    target->internal_framebuffer = 0;
 }
 
 TEXTURE* vulkan_renderer_window_attachment_get(RENDERER_PLUGIN* plugin, u8 index) {

@@ -1,0 +1,693 @@
+#include "panel_viewport.h"
+
+#ifdef YUI_YWMAA
+#include "editor_internal.h"
+
+#include <core/engine.h>
+#include <core/ystring.h>
+#include <math/ymath.h>
+#include <platform/platform.h>
+#include <renderer/camera_texture.h>
+#include <renderer/debug_lines.h>
+#include <renderer/render_scene.h>
+#include <renderer/views/render_view_pick.h>
+#include <ui/ui_core.h>
+#include <ui/ui_icons.h>
+#include <ui/ui_widgets.h>
+#include <ywmaa_ui_plugin_main.h>
+
+#include <math.h>
+#include <stdio.h>
+
+#define LOOK_SPEED 0.0035f   // radians per pixel
+#define ORBIT_SPEED 0.0075f
+#define CLICK_DISTANCE 4.0f  // UI units: farther is a drag
+#define SIGN_SIZE 20.0f      // UI units
+#define SIGNS_MAX 256
+#define DISTANCE_MIN 0.05f
+#define DISTANCE_MAX 10000.0f
+
+static const Vector4 selected_color = {{{1.0f, 0.62f, 0.15f, 1.0f}}};
+
+static void view_reset(PANEL_VIEWPORT_STATE* state) {
+    state->camera = camera_create();
+    camera_lens_set(&state->camera, deg_to_rad(60.0f), 0.05f, 4000.0f);
+    camera_position_set(&state->camera, (Vector3){{{6.0f, 4.5f, 8.0f}}});
+    camera_rotation_euler_set(&state->camera, (Vector3){{{deg_to_rad(-24.0f), deg_to_rad(37.0f), 0.0f}}});
+    state->distance = 11.0f;
+    state->fly_speed = 6.0f;
+    state->has_view = false;
+}
+
+void panel_viewport_init(PANEL_VIEWPORT_STATE* state, struct RENDER_SCENE* render_scene, Camera* game_camera) {
+    *state = (PANEL_VIEWPORT_STATE){.render_scene = render_scene, .game_camera = game_camera};
+    view_reset(state);
+}
+
+void panel_viewport_destroy(PANEL_VIEWPORT_STATE* state) {
+    camera_texture_destroy(state->texture);
+    state->texture = 0;
+}
+
+static void drag_end(PANEL_VIEWPORT_STATE* state) {
+    if (state->drag) {
+        input_mouse_lock(false);
+        state->drag_ended = true;
+    }
+    state->drag = VIEWPORT_DRAG_NONE;
+}
+
+void panel_viewport_scene_close(EDITOR* editor) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    editor_gizmo_finish(editor);
+    editor->gizmo.hovered = GIZMO_HANDLE_NONE;
+    drag_end(state);
+    state->pick_request = 0;
+    if (!editor->is_embedded) view_reset(state);
+}
+
+//START Camera
+static Camera* camera_get(PANEL_VIEWPORT_STATE* state) {
+    return state->game_camera ? state->game_camera : &state->camera;
+}
+
+static void camera_go(PANEL_VIEWPORT_STATE* state, Vector3 position) {
+    camera_position_set(camera_get(state), position);
+    state->has_view = true;
+}
+
+static Vector3 target_get(PANEL_VIEWPORT_STATE* state) {
+    Camera* camera = camera_get(state);
+    return Vector3_add(camera->position, Vector3_multiply_scalar(camera_forward(camera), state->distance));
+}
+
+static void target_set(PANEL_VIEWPORT_STATE* state, Vector3 target) {
+    camera_go(state, Vector3_sub(target, Vector3_multiply_scalar(camera_forward(camera_get(state)), state->distance)));
+}
+
+void panel_viewport_orbit(PANEL_VIEWPORT_STATE* state, f32 yaw, f32 pitch) {
+    const Vector3 target = target_get(state);
+    camera_yaw(camera_get(state), yaw);
+    camera_pitch(camera_get(state), pitch);
+    target_set(state, target);
+}
+
+void panel_viewport_zoom(PANEL_VIEWPORT_STATE* state, f32 factor) {
+    if (factor <= 0.0f) return;
+    const Vector3 target = target_get(state);
+    const f32 distance = state->distance / factor;
+    state->distance = YCLAMP(distance, DISTANCE_MIN, DISTANCE_MAX);
+    target_set(state, target);
+}
+
+static Vector3 matrix_position(const Matrice4* m) {
+    return (Vector3){{{m->data[12], m->data[13], m->data[14]}}};
+}
+
+static Vector3 matrix_axis(const Matrice4* m, u32 row) {
+    return Vector3_normalized((Vector3){{{m->data[row * 4], m->data[row * 4 + 1], m->data[row * 4 + 2]}}});
+}
+
+static b8 mesh_box_get(const EDITOR* editor, ENTITY_HANDLE entity, Extents3D* out_box, Matrice4* out_transform) {
+    if (!editor->viewport.render_scene || !yworld_has(editor->scene_tree->world, entity, editor->scene_tree->mesh_instance)) return false;
+    const RENDER_INSTANCE_HANDLE instance = scene_tree_render_instance_get(editor->scene_tree, entity);
+    return render_scene_instance_box_get(editor->viewport.render_scene, instance, out_box, out_transform);
+}
+
+static void extents_add(Extents3D* extents, b8* has_any, Vector3 point) {
+    if (!*has_any) *extents = (Extents3D){.min = point, .max = point};
+    *has_any = true;
+    for (u32 i = 0; i < 3; ++i) {
+        extents->min.elements[i] = YMIN(extents->min.elements[i], point.elements[i]);
+        extents->max.elements[i] = YMAX(extents->max.elements[i], point.elements[i]);
+    }
+}
+
+// An entity and everything below it. What has no mesh counts as a point.
+static void extents_add_entity(const EDITOR* editor, ENTITY_HANDLE root, b8 only_meshes, Extents3D* extents, b8* has_any) {
+    const SCENE_TREE* tree = editor->scene_tree;
+    for (ENTITY_HANDLE entity = root; entity_handle_is_valid(entity); entity = scene_tree_next(tree, root, entity)) {
+        Extents3D box;
+        Matrice4 transform;
+        if (mesh_box_get(editor, entity, &box, &transform)) {
+            for (u32 i = 0; i < 8; ++i) {
+                const Vector3 corner = {{{i & 1u ? box.max.x : box.min.x, i & 2u ? box.max.y : box.min.y, i & 4u ? box.max.z : box.min.z}}};
+                extents_add(extents, has_any, Vector3_transform(corner, transform));
+            }
+            continue;
+        }
+        const WORLD_TRANSFORM_COMP* world = yworld_get(tree->world, entity, tree->world_transform);
+        if (world && !only_meshes) extents_add(extents, has_any, matrix_position(&world->matrix));
+    }
+}
+
+void panel_viewport_focus(EDITOR* editor) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    if (!editor->scene_tree) return;
+    Extents3D extents;
+    b8 has_any = false;
+    for (u32 i = 0; i < editor->selection.count; ++i) extents_add_entity(editor, editor->selection.entities[i], false, &extents, &has_any);
+    if (!has_any && entity_handle_is_valid(editor->scene_root)) extents_add_entity(editor, editor->scene_root, true, &extents, &has_any);
+    if (!has_any) return;
+    const Vector3 center = Vector3_multiply_scalar(Vector3_add(extents.min, extents.max), 0.5f);
+    f32 radius = Vector3_length(Vector3_sub(extents.max, extents.min)) * 0.5f;
+    if (radius < 0.01f) radius = 1.0f;
+    const f32 distance = radius * 1.15f / ysin(camera_get(state)->fov * 0.5f);
+    state->distance = YCLAMP(distance, DISTANCE_MIN, DISTANCE_MAX);
+    target_set(state, center);
+    if (state->game_camera && state->view.size.x > 0.0f) {
+        // In the middle of what the editor's panel leaves free.
+        const EDITOR_VIEW view = editor_view_create(state->game_camera, state->view.size);
+        const f32 aside = editor_view_length(&view, center, editor_game_panel_width() * 0.5f * state->ui_scale);
+        camera_go(state, Vector3_sub(view.position, Vector3_multiply_scalar(view.right, aside)));
+    }
+    engine_request_redraw();
+}
+
+// Where the scene's own camera is, if it has one.
+static void view_choose(EDITOR* editor) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    if (state->has_view || !editor->scene_tree) return;
+    state->has_view = true;
+    const SCENE_TREE* tree = editor->scene_tree;
+    YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {tree->camera, tree->world_transform}});
+    while (yquery_next(&query)) {
+        const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
+        const Vector3 forward = Vector3_multiply_scalar(matrix_axis(&places[0].matrix, 2), -1.0f);
+        camera_position_set(&state->camera, matrix_position(&places[0].matrix));
+        camera_rotation_euler_set(&state->camera, (Vector3){{{asinf(YMAX(-0.999f, YMIN(forward.y, 0.999f))), yatan2(-forward.x, -forward.z), 0.0f}}});
+        yquery_end(&query);
+        break;
+    }
+}
+
+void panel_viewport_view_write(const EDITOR* editor, char out_text[256]) {
+    const PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    const EDITOR_GIZMO* gizmo = &editor->gizmo;
+    const Vector3 p = state->camera.position, r = state->camera.euler_rotation;
+    snprintf(out_text, 256, "%g %g %g %g %g %g %g %d %d %d %g %g %g", (f64)p.x, (f64)p.y, (f64)p.z, (f64)r.x, (f64)r.y, (f64)state->distance, (f64)state->fly_speed,
+             state->hides_grid, gizmo->is_local, gizmo->is_snapping, (f64)gizmo->snap_move, (f64)gizmo->snap_degrees, (f64)gizmo->snap_scale);
+}
+
+b8 panel_viewport_view_read(EDITOR* editor, const char* text) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    EDITOR_GIZMO* gizmo = &editor->gizmo;
+    f32 v[10];
+    i32 b[3];
+    if (sscanf(text, "%f %f %f %f %f %f %f %d %d %d %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &b[0], &b[1], &b[2], &v[7], &v[8], &v[9]) != 13) return false;
+    for (u32 i = 0; i < 10; ++i) if (!isfinite(v[i]) || (i >= 5 && v[i] <= 0.0f)) return false;
+    camera_position_set(&state->camera, (Vector3){{{v[0], v[1], v[2]}}});
+    camera_rotation_euler_set(&state->camera, (Vector3){{{v[3], v[4], 0.0f}}});
+    state->distance = YCLAMP(v[5], DISTANCE_MIN, DISTANCE_MAX);
+    state->fly_speed = v[6];
+    state->hides_grid = b[0] != 0;
+    gizmo->is_local = b[1] != 0;
+    gizmo->is_snapping = b[2] != 0;
+    gizmo->snap_move = v[7];
+    gizmo->snap_degrees = v[8];
+    gizmo->snap_scale = v[9];
+    state->has_view = true;
+    return true;
+}
+
+static b8 is_held(E_KEYS key) {
+    return input_is_key_pressed(key);
+}
+
+static b8 shift_is_held(void) { return is_held(KEY_LSHIFT) || is_held(KEY_RSHIFT); }
+static b8 control_is_held(void) { return is_held(KEY_LCONTROL) || is_held(KEY_RCONTROL); }
+static b8 alt_is_held(void) { return is_held(KEY_LALT) || is_held(KEY_RALT); }
+
+static void camera_drag(PANEL_VIEWPORT_STATE* state, f32 seconds) {
+    f32 x, y;
+    input_get_mouse_motion(&x, &y);
+    if (state->drag == VIEWPORT_DRAG_ORBIT) {
+        if (x != 0.0f || y != 0.0f) panel_viewport_orbit(state, -x * ORBIT_SPEED / state->ui_scale, -y * ORBIT_SPEED / state->ui_scale);
+    } else if (state->drag == VIEWPORT_DRAG_PAN) {
+        const f32 unit = state->distance * 2.0f * state->view.half_height / state->view.size.y;
+        if (x == 0.0f && y == 0.0f) return;
+        const Vector3 sideways = Vector3_multiply_scalar(state->view.right, -x * unit), upwards = Vector3_multiply_scalar(state->view.up, y * unit);
+        camera_go(state, Vector3_add(state->camera.position, Vector3_add(sideways, upwards)));
+    } else {
+        if (x != 0.0f || y != 0.0f) {
+            camera_yaw(&state->camera, -x * LOOK_SPEED / state->ui_scale);
+            camera_pitch(&state->camera, -y * LOOK_SPEED / state->ui_scale);
+            state->has_view = true;
+        }
+        const f32 ahead = (f32)is_held(KEY_W) - (f32)is_held(KEY_S), right = (f32)is_held(KEY_D) - (f32)is_held(KEY_A), up = (f32)is_held(KEY_E) - (f32)is_held(KEY_Q);
+        if (ahead == 0.0f && right == 0.0f && up == 0.0f) return;
+        const f32 way = state->fly_speed * seconds * (shift_is_held() ? 4.0f : 1.0f);
+        Vector3 to = Vector3_add(Vector3_multiply_scalar(camera_forward(&state->camera), ahead), Vector3_multiply_scalar(camera_right(&state->camera), right));
+        to.y += up;
+        camera_go(state, Vector3_add(state->camera.position, Vector3_multiply_scalar(to, way)));
+        engine_request_redraw();  // a held key makes no events
+    }
+}
+//END Camera
+
+//START Signs
+typedef enum E_SIGN { SIGN_NONE = 0, SIGN_SUN, SIGN_LAMP, SIGN_CAMERA } E_SIGN;
+
+// Which one an entity has, because nothing else shows where it is.
+static E_SIGN sign_get(const SCENE_TREE* tree, ENTITY_HANDLE entity) {
+    if (yworld_has(tree->world, entity, tree->directional_light)) return SIGN_SUN;
+    if (yworld_has(tree->world, entity, tree->point_light)) return SIGN_LAMP;
+    return yworld_has(tree->world, entity, tree->camera) ? SIGN_CAMERA : SIGN_NONE;
+}
+
+typedef struct SIGN_PLACE {
+    ENTITY_HANDLE entity;
+    E_SIGN sign;
+    Vector2 point;
+    f32 depth;
+    Color color;
+} SIGN_PLACE;
+
+static u32 signs_find(const EDITOR* editor, SIGN_PLACE out_signs[SIGNS_MAX]) {
+    const SCENE_TREE* tree = editor->scene_tree;
+    const EDITOR_VIEW* view = &editor->viewport.view;
+    const COMPONENT_ID types[3] = {tree->directional_light, tree->point_light, tree->camera};
+    u32 count = 0;
+    for (u32 type = 0; type < 3; ++type) {
+        YQUERY query = yquery_begin(tree->world, &(YQUERY_DESC){.with = {types[type], tree->world_transform}});
+        while (yquery_next(&query)) {
+            const WORLD_TRANSFORM_COMP* places = yquery_column(&query, tree->world_transform);
+            for (u32 i = 0; i < query.count && count < SIGNS_MAX; ++i) {
+                const E_SIGN sign = sign_get(tree, query.entities[i]);
+                const Vector3 position = matrix_position(&places[i].matrix);
+                Vector2 point;
+                // An entity with several of them has only its first one.
+                if (sign != (E_SIGN)(type + 1) || !editor_view_project(view, position, &point)) continue;
+                if (point.x < 0.0f || point.y < 0.0f || point.x > view->size.x || point.y > view->size.y) continue;
+                out_signs[count++] = (SIGN_PLACE){query.entities[i], sign, point, Vector3_dot(Vector3_sub(position, view->position), view->forward), {{{1, 1, 1, 1}}}};
+            }
+        }
+    }
+    for (u32 i = 0; i < count; ++i) {
+        const void* light = yworld_get(tree->world, out_signs[i].entity, types[out_signs[i].sign - 1]);
+        if (out_signs[i].sign == SIGN_SUN) out_signs[i].color = ((const DIRECTIONAL_LIGHT_COMP*)light)->color;
+        else if (out_signs[i].sign == SIGN_LAMP) out_signs[i].color = ((const POINT_LIGHT_COMP*)light)->color;
+    }
+    return count;
+}
+
+// Over the picture, whose corner is at x and y in the parent.
+static void signs_build(const EDITOR* editor, const SIGN_PLACE* signs, u32 count, f32 x, f32 y) {
+    static const char* const icons[] = {"", UI_ICON_SUN, UI_ICON_LIGHTBULB, UI_ICON_VIDEO};
+    const PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    const EDITOR_GIZMO* gizmo = &editor->gizmo;
+    const f32 scale = state->ui_scale;
+    UI_BOX* box = ui_box_make("##signs", UI_BOX_FLAG_FLOATING | UI_BOX_FLAG_PASS_THROUGH | UI_BOX_FLAG_CLIP);
+    if (!box) return;
+    box->role = UI_ROLE_CUSTOM;
+    box->layout.float_offset = (Vector2){{{x, y}}};
+    box->size[UI_AXIS_X] = UI_FIXED(state->view.size.x / scale);
+    box->size[UI_AXIS_Y] = UI_FIXED(state->view.size.y / scale);
+    if (!count && !gizmo->text[0]) return;
+    UI_PAINT_LIST* paint = ui_paint_list_begin(count * 2 + 2);
+    if (!paint) return;
+    for (u32 i = 0; i < count; ++i) {
+        const f32 px = signs[i].point.x / scale, py = signs[i].point.y / scale;
+        // Bright, whatever the light's strength.
+        Color color = signs[i].color;
+        const f32 brightest = YMAX(YMAX(color.r, color.g), YMAX(color.b, 0.001f));
+        color = (Color){{{0.35f + 0.65f * color.r / brightest, 0.35f + 0.65f * color.g / brightest, 0.35f + 0.65f * color.b / brightest, 1.0f}}};
+        if (editor_selection_contains(editor, signs[i].entity)) color = (Color){{{selected_color.x, selected_color.y, selected_color.z, 1.0f}}};
+        ui_paint_circle(paint, px, py, SIGN_SIZE * 0.72f, (Color){{{0.05f, 0.06f, 0.08f, 0.6f}}});
+        ui_paint_text(paint, px - SIGN_SIZE * 0.5f, py - SIGN_SIZE * 0.6f, SIGN_SIZE, color, icons[signs[i].sign]);
+    }
+    Vector2 center;
+    if (gizmo->text[0] && editor_view_project(&state->view, gizmo->pivot_now, &center)) {
+        const f32 px = center.x / scale + 18.0f, py = center.y / scale + 22.0f;
+        ui_paint_rect(paint, px - 7.0f, py - 4.0f, (f32)string_length(gizmo->text) * 7.6f + 14.0f, 24.0f, 5.0f, (Color){{{0.05f, 0.06f, 0.08f, 0.8f}}});
+        ui_paint_text(paint, px, py, 14.0f, (Color){{{1, 1, 1, 1}}}, gizmo->text);
+    }
+    box->paint = paint;
+}
+//END Signs
+
+//START Picking
+static void selection_pick(EDITOR* editor, ENTITY_HANDLE entity, b8 adds) {
+    if (!entity_handle_is_valid(entity)) {
+        if (!adds) editor_selection_clear(editor);
+    } else if (adds) {
+        editor_selection_toggle(editor, entity);
+    } else {
+        editor_selection_set(editor, entity);
+    }
+    engine_request_redraw();
+}
+
+static void pick_begin(EDITOR* editor, const SIGN_PLACE* signs, u32 sign_count, Vector2 point, b8 adds) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    // A new click is what the user wants now.
+    state->pick_request = 0;
+    const SIGN_PLACE* found = 0;
+    for (u32 i = 0; i < sign_count; ++i) {
+        const f32 x = signs[i].point.x - point.x, y = signs[i].point.y - point.y, reach = SIGN_SIZE * 0.72f * state->ui_scale;
+        if (x * x + y * y <= reach * reach && (!found || signs[i].depth < found->depth)) found = &signs[i];
+    }
+    if (found) {
+        selection_pick(editor, found->entity, adds);
+        return;
+    }
+    if (!state->render_scene) return;
+    state->pick_adds = adds;
+    const Vector4 viewport = {{{0.0f, 0.0f, state->view.size.x, state->view.size.y}}};
+    state->pick_request = render_view_pick_request(state->render_scene, camera_get(state), viewport, (i32)point.x, (i32)point.y);
+}
+
+static void pick_finish(EDITOR* editor) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    u32 id;
+    if (!state->pick_request || !render_view_pick_answer_get(state->pick_request, &id)) return;
+    state->pick_request = 0;
+    const RENDER_INSTANCE_HANDLE instance = render_scene_instance_from_pick(state->render_scene, id);
+    selection_pick(editor, scene_tree_entity_from_instance(editor->scene_tree, instance), state->pick_adds);
+}
+//END Picking
+
+//START Input
+typedef struct VIEW_POINTER {
+    Vector2 point;  // pixels of the picture
+    b8 is_over, is_pressed, is_down;
+} VIEW_POINTER;
+
+// Moves along the ground as the camera sees it, or up and down.
+static void nudge_update(EDITOR* editor) {
+    const f32 right = (f32)input_is_key_just_pressed(KEY_RIGHT) - (f32)input_is_key_just_pressed(KEY_LEFT);
+    const f32 ahead = (f32)input_is_key_just_pressed(KEY_UP) - (f32)input_is_key_just_pressed(KEY_DOWN);
+    const f32 up = (f32)input_is_key_just_pressed(KEY_PAGEUP) - (f32)input_is_key_just_pressed(KEY_PAGEDOWN);
+    if (right == 0.0f && ahead == 0.0f && up == 0.0f) return;
+    const EDITOR_VIEW* view = &editor->viewport.view;
+    const f32 step = editor->gizmo.snap_move * (shift_is_held() ? 10.0f : 1.0f);
+    // The axis that is nearest to the camera's right, and the other one of the ground.
+    const Vector3 r = view->right;
+    const Vector3 side = yabs(r.x) >= yabs(r.z) ? (Vector3){{{r.x < 0.0f ? -1.0f : 1.0f, 0, 0}}} : (Vector3){{{0, 0, r.z < 0.0f ? -1.0f : 1.0f}}};
+    const Vector3 front = Vector3_cross(Vector3_up(), side);
+    Vector3 distance = Vector3_add(Vector3_multiply_scalar(side, right * step), Vector3_multiply_scalar(front, ahead * step));
+    distance.y += up * step;
+    editor_gizmo_nudge(editor, distance);
+}
+
+static void keys_update(EDITOR* editor) {
+    EDITOR_GIZMO* gizmo = &editor->gizmo;
+    if (editor_is_typing() || control_is_held() || alt_is_held() || editor_gizmo_is_dragging(gizmo)) return;
+    // In a game, letters can still move its camera.
+    static const E_KEYS letters[EDITOR_TOOL_COUNT] = {KEY_Q, KEY_W, KEY_E, KEY_R};
+    for (u32 i = 0; i < EDITOR_TOOL_COUNT; ++i) {
+        if ((!editor->is_embedded && input_is_key_just_pressed(letters[i])) || (i && input_is_key_just_pressed((E_KEYS)(KEY_0 + i)))) gizmo->tool = (E_EDITOR_TOOL)i;
+    }
+    if (input_is_key_just_pressed(KEY_T)) gizmo->is_local = !gizmo->is_local;
+    if (input_is_key_just_pressed(KEY_Y)) gizmo->is_snapping = !gizmo->is_snapping;
+    if (input_is_key_just_pressed(KEY_F)) panel_viewport_focus(editor);
+    if (!editor->is_embedded && input_is_key_just_pressed(KEY_G)) editor->viewport.hides_grid = !editor->viewport.hides_grid;
+    if (!editor->is_embedded) nudge_update(editor);  // a game turns its camera with the arrows
+}
+
+// Gizmo and picking. The pointer is the gizmo's first.
+static void pointer_update(EDITOR* editor, const VIEW_POINTER* pointer, const SIGN_PLACE* signs, u32 sign_count) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    const EDITOR_GIZMO_INPUT input = {
+        .pointer = pointer->point,
+        .is_over = pointer->is_over && !state->drag,
+        .is_pressed = pointer->is_pressed && !state->drag,
+        .is_down = pointer->is_down,
+        .is_cancelled = input_is_key_just_pressed(KEY_ESCAPE) || !input_has_focus(),
+        .inverts_snap = control_is_held(),
+        .ui_scale = state->ui_scale};
+    const b8 is_taken = editor_gizmo_update(editor, &state->view, &input);
+    if (is_taken || state->drag) {
+        state->can_click = false;
+        return;
+    }
+    if (pointer->is_pressed && pointer->is_over) {
+        state->can_click = true;
+        state->press_point = pointer->point;
+    }
+    if (!state->can_click) return;
+    const f32 x = pointer->point.x - state->press_point.x, y = pointer->point.y - state->press_point.y, reach = CLICK_DISTANCE * state->ui_scale;
+    if (x * x + y * y > reach * reach) state->can_click = false;
+    if (pointer->is_down || !state->can_click) return;
+    state->can_click = false;
+    pick_begin(editor, signs, sign_count, state->press_point, shift_is_held());
+}
+//END Input
+
+//START Building
+static b8 tool_button(const char* key, const char* icon, const char* tip, b8 is_on) {
+    const b8 is_clicked = ui_button_key(key, icon);
+    UI_BOX* box = ui_last_box();
+    if (box && is_on) {
+        box->style.background = ui_selected_background();
+        box->style.border_color = ui_theme_get()->accent;
+    }
+    ui_tooltip(tip);
+    return is_clicked;
+}
+
+void panel_viewport_tools_build(EDITOR* editor) {
+    static const char* const icons[EDITOR_TOOL_COUNT] = {UI_ICON_MOUSE_POINTER_2, UI_ICON_MOVE_3D, UI_ICON_ROTATE_3D, UI_ICON_SCALE_3D};
+    static const char* const tips[EDITOR_TOOL_COUNT] = {"Select (Q)", "Move (W or 1)", "Rotate (E or 2)", "Scale (R or 3)"};
+    static const char* const game_tips[EDITOR_TOOL_COUNT] = {"Select", "Move (1)", "Rotate (2)", "Scale (3)"};
+    static const char* const keys[EDITOR_TOOL_COUNT] = {"tool_select", "tool_move", "tool_rotate", "tool_scale"};
+    EDITOR_GIZMO* gizmo = &editor->gizmo;
+    UI_BOX* row = ui_row_begin("viewport_tools");
+    if (row) {
+        row->size[UI_AXIS_X] = UI_GROW(1);
+        row->layout.gap = 4.0f;
+        row->layout.cross_align = UI_ALIGN_CENTER;
+        row->layout.wrap = 1;
+    }
+    for (u32 i = 0; i < EDITOR_TOOL_COUNT; ++i) {
+        if (!tool_button(keys[i], icons[i], editor->is_embedded ? game_tips[i] : tips[i], gizmo->tool == i)) continue;
+        editor_gizmo_finish(editor);
+        gizmo->tool = (E_EDITOR_TOOL)i;
+    }
+    if (tool_button("tool_space", gizmo->is_local ? UI_ICON_BOX " Local" : UI_ICON_GLOBE " World", "Along the entity's own axes or the world's (T)", false)) gizmo->is_local = !gizmo->is_local;
+    if (tool_button("tool_snap", UI_ICON_MAGNET, "In steps (Y). Ctrl turns it around while dragging", gizmo->is_snapping)) gizmo->is_snapping = !gizmo->is_snapping;
+    // The step of the tool that is chosen.
+    f32* step = gizmo->tool == EDITOR_TOOL_ROTATE ? &gizmo->snap_degrees : gizmo->tool == EDITOR_TOOL_SCALE ? &gizmo->snap_scale : &gizmo->snap_move;
+    static const char* const step_keys[EDITOR_TOOL_COUNT] = {"step_move", "step_move", "step_rotate", "step_scale"};
+    ui_number_input(step_keys[gizmo->tool], step, 0.001f, gizmo->tool == EDITOR_TOOL_ROTATE ? 180.0f : 1000.0f, gizmo->tool == EDITOR_TOOL_ROTATE ? 1.0f : 0.05f);
+    UI_BOX* field = ui_last_box();
+    if (field) field->size[UI_AXIS_X] = UI_FIXED(64.0f);
+    ui_tooltip(gizmo->tool == EDITOR_TOOL_ROTATE ? "Step in degrees" : "Step");
+    if (!editor->is_embedded && tool_button("tool_grid", UI_ICON_GRID_3X3, "Grid (G)", !editor->viewport.hides_grid)) editor->viewport.hides_grid = !editor->viewport.hides_grid;
+    if (tool_button("tool_focus", UI_ICON_FOCUS, "Look at the selection (F)", false)) panel_viewport_focus(editor);
+    ui_row_end();
+}
+
+static f32 seconds_get(PANEL_VIEWPORT_STATE* state) {
+    if (state->clock.start_time != 0.0) clock_update(&state->clock);
+    const f32 seconds = (f32)state->clock.elapsed;
+    clock_start(&state->clock);
+    return YMIN(seconds, 0.1f);  // it may have been idle
+}
+
+static void camera_input_update(PANEL_VIEWPORT_STATE* state, const UI_BOX* box, b8 is_over, b8* is_left_taken) {
+    const f32 seconds = seconds_get(state);
+    if (!state->drag && is_over) {
+        if (input_is_button_just_pressed(BUTTON_RIGHT)) state->drag = VIEWPORT_DRAG_FLY;
+        else if (input_is_button_just_pressed(BUTTON_MIDDLE)) state->drag = shift_is_held() ? VIEWPORT_DRAG_PAN : VIEWPORT_DRAG_ORBIT;
+        else if (alt_is_held() && input_is_button_just_pressed(BUTTON_LEFT)) state->drag = VIEWPORT_DRAG_ORBIT;
+        if (state->drag) {
+            input_mouse_lock(true);
+            ui_focus_set(box->id);  // what was typed elsewhere is done
+        }
+    }
+    if (state->drag) {
+        const b8 is_held_down = state->drag == VIEWPORT_DRAG_FLY ? input_is_button_pressed(BUTTON_RIGHT) : input_is_button_pressed(BUTTON_MIDDLE) || input_is_button_pressed(BUTTON_LEFT);
+        if (!is_held_down || !input_has_focus()) drag_end(state);
+        else camera_drag(state, seconds);
+    }
+    *is_left_taken = state->drag != VIEWPORT_DRAG_NONE;
+    UI_ZOOM zoom;
+    if (!ui_box_zoom(box, &zoom)) return;
+    if (state->drag == VIEWPORT_DRAG_FLY) {
+        const f32 speed = state->fly_speed * zoom.factor;
+        state->fly_speed = YCLAMP(speed, 0.05f, 2000.0f);
+    } else {
+        panel_viewport_zoom(state, zoom.factor);
+        if (zoom.pan.x != 0.0f || zoom.pan.y != 0.0f) panel_viewport_orbit(state, -zoom.pan.x * ORBIT_SPEED, -zoom.pan.y * ORBIT_SPEED);
+    }
+}
+
+void panel_viewport_build(EDITOR* editor) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    if (!editor->scene_tree || !state->render_scene) {
+        ui_paragraph("No scene is open.");
+        return;
+    }
+    if (!state->texture) {
+        state->texture = camera_texture_create(&(CAMERA_TEXTURE_CONFIG){.scene = state->render_scene, .camera = &state->camera, .shows_debug_lines = true});
+        if (!state->texture) return;
+    }
+    view_choose(editor);
+    pick_finish(editor);
+    panel_viewport_tools_build(editor);
+
+    UI_BOX* area = ui_column_begin("viewport_area");
+    if (!area) return;
+    area->size[UI_AXIS_X] = area->size[UI_AXIS_Y] = UI_GROW(1);
+    area->flags |= UI_BOX_FLAG_CLIP;
+    const f32 scale = state->ui_scale = ui_system_scale_get();
+    const UI_RECT rect = ui_viewport("viewport", camera_texture_ui_get(state->texture), 0.0f, 0.0f);
+    UI_BOX* box = ui_last_box();
+    box->flags |= UI_BOX_FLAG_CLICKABLE;
+    box->aria_label = "Scene";
+    const u32 width = (u32)(rect.w * scale + 0.5f), height = (u32)(rect.h * scale + 0.5f);
+    if (width && height) {
+        camera_texture_size_set(state->texture, width, height);
+        state->view = editor_view_create(&state->camera, (Vector2){{{(f32)width, (f32)height}}});
+        const UI_SIGNAL signal = ui_box_signal(box);
+        if (signal.press_started) ui_focus_set(box->id);
+        b8 is_left_taken;
+        camera_input_update(state, box, signal.hovered, &is_left_taken);
+        // The keys belong to the viewport while the pointer is over it, or after it was clicked.
+        if ((signal.hovered || signal.focused) && !state->drag) keys_update(editor);
+        // With where the camera is now.
+        state->view = editor_view_create(&state->camera, state->view.size);
+        state->is_shown = true;
+
+        static SIGN_PLACE signs[SIGNS_MAX];
+        const u32 sign_count = signs_find(editor, signs);
+        const Vector2 local = ui_box_local_pointer(box);
+        // A quick click can start and end in one frame.
+        const b8 is_pressed = signal.press_started || (signal.clicked && !signal.activated && !state->was_down);
+        state->was_down = signal.pressed;
+        const VIEW_POINTER pointer = {
+            .point = {{{local.x * scale, local.y * scale}}},
+            .is_over = signal.hovered && !is_left_taken,
+            .is_pressed = is_pressed && !is_left_taken,
+            .is_down = signal.pressed};
+        pointer_update(editor, &pointer, signs, sign_count);
+        signs_build(editor, signs, sign_count, 0.0f, 0.0f);
+    } else {
+        engine_request_redraw();  // its place is known after the first frame
+    }
+    ui_column_end();
+}
+
+void panel_viewport_game_build(EDITOR* editor) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    PLATFORM_WINDOW_INFO window;
+    if (!editor->scene_tree || !state->game_camera || !state->render_scene || !platform_window_info_get(platform_window_main_get(), &window) || !window.width || !window.height) return;
+    pick_finish(editor);
+    state->ui_scale = ui_system_scale_get();
+    state->view = editor_view_create(state->game_camera, (Vector2){{{(f32)window.width, (f32)window.height}}});
+    state->is_shown = true;
+    static SIGN_PLACE signs[SIGNS_MAX];
+    const u32 sign_count = signs_find(editor, signs);
+    i32 x, y;
+    input_get_mouse_position(&x, &y);
+    const b8 is_over = !ui_wants_pointer() && !input_mouse_locked();
+    if (is_over) keys_update(editor);
+    const VIEW_POINTER pointer = {
+        .point = {{{(f32)x, (f32)y}}},
+        .is_over = is_over,
+        .is_pressed = is_over && input_is_button_just_pressed(BUTTON_LEFT),
+        .is_down = input_is_button_pressed(BUTTON_LEFT)};
+    pointer_update(editor, &pointer, signs, sign_count);
+    signs_build(editor, signs, sign_count, 0.0f, 0.0f);
+}
+//END Building
+
+//START Lines
+static f32 fade_get(Vector2 way, f32 reach) {
+    const f32 t = 1.0f - ysqrt(way.x * way.x + way.y * way.y) / reach;
+    return t > 0.0f ? t * t : 0.0f;
+}
+
+// Squares of 1, 10, 100... units around the camera, that fade out before their edge can be seen. Farther up, larger ones appear.
+static void grid_draw(const PANEL_VIEWPORT_STATE* state) {
+    enum { CELLS = 40, PARTS = 10 };
+    const Vector3 eye = state->view.position;
+    const f32 height = YMAX(yabs(eye.y), 1.0f);
+    const f32 level = log10f(height / 4.0f), whole = floorf(YMAX(level, 0.0f));
+    const f32 cell = powf(10.0f, whole), blend = level > 0.0f ? level - whole : 0.0f;
+    for (u32 size_index = 0; size_index < 2; ++size_index) {
+        const f32 size = size_index ? cell * 10.0f : cell, reach = size * CELLS;
+        const f32 strength = size_index ? 0.65f : 0.45f * (1.0f - blend);
+        const f32 center_x = floorf(eye.x / size + 0.5f), center_z = floorf(eye.z / size + 0.5f);
+        for (i32 i = -CELLS; i <= CELLS; ++i) {
+            for (u32 direction = 0; direction < 2; ++direction) {
+                const f32 number = (direction ? center_x : center_z) + (f32)i;
+                // The larger squares have these lines.
+                if (!size_index && fmodf(number, 10.0f) == 0.0f) continue;
+                const b8 is_axis = number == 0.0f;
+                for (i32 part = -PARTS; part < PARTS; ++part) {
+                    const f32 fixed = number * size, step = reach / PARTS;
+                    const f32 start = (direction ? center_z : center_x) * size + (f32)part * step;
+                    const f32 middle = start + step * 0.5f;
+                    const f32 fade = fade_get(direction ? (Vector2){{{fixed - eye.x, middle - eye.z}}} : (Vector2){{{middle - eye.x, fixed - eye.z}}}, reach);
+                    const f32 alpha = (is_axis ? 0.8f : strength) * fade;
+                    if (alpha < 0.01f) continue;
+                    // z is left to right as seen along x.
+                    Vector4 color = {{{0.52f, 0.54f, 0.58f, alpha}}};
+                    if (is_axis) color = direction ? (Vector4){{{0.25f, 0.5f, 0.95f, alpha}}} : (Vector4){{{0.9f, 0.3f, 0.35f, alpha}}};
+                    const DEBUG_LINE_STYLE style = {.color = color, .width = (is_axis ? 2.0f : 1.0f) * state->ui_scale};
+                    if (direction) debug_line((Vector3){{{fixed, 0, start}}}, (Vector3){{{fixed, 0, start + step}}}, &style);
+                    else debug_line((Vector3){{{start, 0, fixed}}}, (Vector3){{{start + step, 0, fixed}}}, &style);
+                }
+            }
+        }
+    }
+}
+
+static void camera_lines_draw(const Matrice4* m, const CAMERA_COMP* camera, const DEBUG_LINE_STYLE* style) {
+    const Vector3 eye = matrix_position(m), right = matrix_axis(m, 0), up = matrix_axis(m, 1), back = matrix_axis(m, 2);
+    // Not to the far end, which can be kilometres away.
+    const f32 depth = YMIN(camera->far_clip, 2.0f), half = ytan(deg_to_rad(camera->fov_degrees) * 0.5f) * depth, half_width = half * 16.0f / 9.0f;
+    Vector3 corners[4];
+    for (u32 i = 0; i < 4; ++i) {
+        const f32 x = i == 0 || i == 3 ? -half_width : half_width, y = i < 2 ? -half : half;
+        corners[i] = Vector3_add(Vector3_sub(eye, Vector3_multiply_scalar(back, depth)), Vector3_add(Vector3_multiply_scalar(right, x), Vector3_multiply_scalar(up, y)));
+    }
+    for (u32 i = 0; i < 4; ++i) {
+        debug_line(eye, corners[i], style);
+        debug_line(corners[i], corners[(i + 1) % 4], style);
+    }
+    // Which side is up.
+    const Vector3 top = Vector3_multiply_scalar(Vector3_add(corners[2], corners[3]), 0.5f), tip = Vector3_add(top, Vector3_multiply_scalar(up, half * 0.4f));
+    debug_line(Vector3_add(top, Vector3_multiply_scalar(right, half * 0.3f)), tip, style);
+    debug_line(Vector3_sub(top, Vector3_multiply_scalar(right, half * 0.3f)), tip, style);
+}
+
+static void selected_draw(const EDITOR* editor, ENTITY_HANDLE entity) {
+    const SCENE_TREE* tree = editor->scene_tree;
+    const PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    // Bright where it can be seen, faint behind other things.
+    Vector4 faint = selected_color;
+    faint.w = 0.25f;
+    const DEBUG_LINE_STYLE styles[2] = {{.color = faint, .width = 1.5f * state->ui_scale, .overlay = true}, {.color = selected_color, .width = 2.0f * state->ui_scale}};
+    Extents3D box;
+    Matrice4 transform;
+    if (mesh_box_get(editor, entity, &box, &transform)) for (u32 i = 0; i < 2; ++i) debug_box(box, &transform, &styles[i]);
+
+    const WORLD_TRANSFORM_COMP* world = yworld_get(tree->world, entity, tree->world_transform);
+    if (!world) return;
+    const Vector3 position = matrix_position(&world->matrix), forward = Vector3_multiply_scalar(matrix_axis(&world->matrix, 2), -1.0f);
+    const POINT_LIGHT_COMP* lamp = yworld_get(tree->world, entity, tree->point_light);
+    if (lamp && lamp->range > 0.0f) for (u32 i = 0; i < 2; ++i) debug_sphere(position, lamp->range, &styles[i]);
+    if (yworld_has(tree->world, entity, tree->directional_light)) {
+        const f32 size = editor_view_length(&state->view, position, 26.0f * state->ui_scale);
+        debug_circle(position, forward, size, &styles[1]);
+        debug_arrow(position, Vector3_add(position, Vector3_multiply_scalar(forward, size * 4.5f)), &styles[1]);
+    }
+    const CAMERA_COMP* camera = yworld_get(tree->world, entity, tree->camera);
+    if (camera) camera_lines_draw(&world->matrix, camera, &styles[1]);
+}
+
+void panel_viewport_draw(EDITOR* editor) {
+    PANEL_VIEWPORT_STATE* state = &editor->viewport;
+    const b8 is_shown = state->is_shown;
+    state->is_shown = false;  // until it is built again
+    if (!is_shown || !editor->scene_tree) return;
+    if (!editor->is_embedded && !state->hides_grid) grid_draw(state);
+    // More would only be a tangle, and debug lines have a limit.
+    for (u32 i = 0; i < editor->selection.count && i < 200; ++i) selected_draw(editor, editor->selection.entities[i]);
+    editor_gizmo_draw(editor, &state->view, state->ui_scale);
+}
+//END Lines
+#endif  // YUI_YWMAA

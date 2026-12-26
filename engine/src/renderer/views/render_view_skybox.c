@@ -115,8 +115,8 @@ b8 render_view_skybox_on_packet_build(const struct RENDER_VIEW* self, struct LIN
     out_packet->view = self;
 
     // Set matrices, etc.
-    Camera* camera = internal_data->world_camera;
-    const f32 aspect = self->width > 0 && self->height > 0 ? (f32)self->width / self->height : 1280 / 720.0f;
+    Camera* camera = skybox_data->camera ? skybox_data->camera : internal_data->world_camera;
+    const f32 aspect = skybox_data->camera ? skybox_data->aspect : self->width > 0 && self->height > 0 ? (f32)self->width / self->height : 1280 / 720.0f;
     out_packet->eyes = render_eyes_single(camera_projection_get(camera, aspect), camera_view_get(camera), camera_position_get(camera));
 
     // Just set the extended data to the skybox data
@@ -138,7 +138,8 @@ b8 render_view_skybox_on_render(const struct RENDER_VIEW* self, const struct REN
 
     for (u32 p = 0; p < self->renderpass_count; ++p) {
         RENDERPASS* pass = &self->passes[p];
-        if (!renderer_renderpass_begin(pass, &pass->targets[render_target_index])) {
+        RENDER_TARGET* target = renderer_pass_target_get(pass, render_target_index);
+        if (!target || !renderer_renderpass_begin(pass, target)) {
             PRINT_ERROR("render_view_skybox_on_render pass index %u failed to start.", p);
             return false;
         }

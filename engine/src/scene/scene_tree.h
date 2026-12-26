@@ -94,3 +94,5 @@ YAPI ENTITY_HANDLE scene_tree_next(const SCENE_TREE* tree, ENTITY_HANDLE root, E
 
 /** @brief The instance that shows the entity's MeshInstance, for playing animations. Invalid before the next update, and if nothing is drawn. */
 YAPI RENDER_INSTANCE_HANDLE scene_tree_render_instance_get(const SCENE_TREE* tree, ENTITY_HANDLE entity);
+/** @brief The other way round, such as for what was clicked. ENTITY_HANDLE_INVALID if the tree has no such instance. */
+YAPI ENTITY_HANDLE scene_tree_entity_from_instance(const SCENE_TREE* tree, RENDER_INSTANCE_HANDLE instance);

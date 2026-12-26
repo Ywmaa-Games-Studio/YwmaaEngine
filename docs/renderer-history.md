@@ -992,3 +992,21 @@ Sponza, frame p50 in ms, 1,800 frames, without the UI, old and new in turns. It 
 
 - **Materials that don't glow skip all of the emissive calculation,** and draws without multi-draw skip the texture derivatives that only multi-draw needs. The first version always did both, and one of its three rounds on the Quest was 0.3 to 0.4 ms slower than the old version.
 - **Bugfix:** parts of a model without a material showed a blue checkerboard with multi-draw and white otherwise. Now they are white everywhere.
+
+### Cameras that draw into textures
+
+What a camera sees can be a texture that the UI shows: the editor's viewport, a mirror, a preview ([camera_texture.h](../engine/src/renderer/camera_texture.h)). There can be any number of them, each with its own camera, scene and size.
+
+- **One is drawn per frame, in turn,** and only if it is shown and something in it changed. The others keep their last picture. Shadows, culling lists and the HDR images exist once and are shared, which is why it is one. How to draw several is [a step in the roadmap](roadmap-renderer.md#11-several-camera-textures-per-frame), and the API stays the same.
+- **A frame shows a world in the window or draws a camera texture, not both.** A game whose window shows its world keeps the last pictures of its camera textures.
+- **While its place changes size,** the camera sees the new shape at once, and the picture gets its new number of pixels once the size has stayed the same for a few frames. Old images are destroyed when no frame uses them anymore, so nothing waits (0 calls to `vkDeviceWaitIdle` and `vkQueueWaitIdle` while resizing, `texture_retire`, `render_target_retire`).
+- **The texture has the window's format** and is written by the same tonemapping pass, so colors are the same as in a window.
+- **Picking in it** uses `render_view_pick_request`, which answers for the scene and camera of that texture. The web can't read pixels back, so there the nearest box under the pointer is the answer.
+
+**Known limits:**
+- Changed values of a material aren't noticed: call `camera_texture_redraw`.
+- Lights belong to all scenes together.
+- Not in VR.
+- Up to 4 sets of images for different sizes stay allocated.
+
+Checks and numbers: [editor history](editor-history.md#3d-viewport-picking-and-gizmos-2026-12-26).

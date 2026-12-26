@@ -1,11 +1,13 @@
 #include "renderer_frontend.h"
 
 #include "renderer/ambient_occlusion.h"
+#include "renderer/camera_texture.h"
 #include "renderer/skinning.h"
 #include "renderer/debug_lines.h"
 #include "renderer/render_extract.h"
 #include "renderer/render_graph.h"
 #include "renderer/renderer_picture.h"
+#include "renderer/views/render_view_ui.h"
 #include "renderer/views/render_view_ui_panels.h"
 #include "renderer/views/render_view_ui_windows.h"
 #include "renderer/views/render_view_world.h"
@@ -84,8 +86,30 @@ typedef struct RENDERER_GEOMETRY_DATA {
 // Max number of cached GPU samplers shared across texture maps.
 #define RENDERER_MAX_CACHED_SAMPLERS 64
 
-// Max number of per-swapchain-image HDR targets for tone mapping.
+// Everything between the world and a finished picture (HDR color, depth, bloom, ambient occlusion) exists once per output:
+// one for each image of the window, and a few that the camera textures share. Outputs are told apart by their index.
 #define RENDERER_MAX_HDR_TARGETS 16
+#define CAMERA_OUTPUT_COUNT 4
+#define CAMERA_OUTPUT_FIRST (RENDERER_MAX_HDR_TARGETS - CAMERA_OUTPUT_COUNT)
+#define CAMERA_OUTPUT_MAX_PASSES 4
+
+/** @brief The targets of a view's pass for a camera output. */
+typedef struct CAMERA_OUTPUT_TARGET {
+    const RENDERPASS* pass;
+    RENDER_TARGET target;
+    RENDER_TARGET_ATTACHMENT attachments[2];
+} CAMERA_OUTPUT_TARGET;
+
+/** @brief What camera textures are drawn with. They are drawn one after the other, so those of the same size share it. */
+typedef struct CAMERA_OUTPUT {
+    u32 width, height;                    // 0: never used
+    const struct CAMERA_TEXTURE* user;    // the last one
+    u64 used_frame;
+    TEXTURE depth;
+    u32 depth_generation;
+    CAMERA_OUTPUT_TARGET targets[CAMERA_OUTPUT_MAX_PASSES];
+    u32 target_count;
+} CAMERA_OUTPUT;
 
 typedef struct RENDERER_SAMPLER_CACHE_ENTRY {
     RHI_SAMPLER_DESC desc;
@@ -171,6 +195,15 @@ typedef struct RENDERER_SYSTEM_STATE {
     RENDERPASS* open_pass;
     RENDER_TARGET* current_target;
     b8 post_timing_open;
+    //START Camera textures
+    CAMERA_OUTPUT camera_outputs[CAMERA_OUTPUT_COUNT];
+    // While one is drawn. What it replaces is retired instead of waiting for the GPU.
+    b8 is_drawing_camera;
+    TEXTURE* camera_picture;
+    RENDER_TARGET* camera_target;
+    b8 camera_shows_lines;
+    Vector4 camera_viewport, camera_scissor;
+    //END Camera textures
     // Of the world view in the picture that is being drawn, and as the camera of the last frame had them (without a headset's eyes).
     b8 has_world_matrices, has_camera_matrices;
     RENDER_EYES world_eyes;
@@ -201,6 +234,18 @@ static void renderer_pass_state_reset(RENDERER_SYSTEM_STATE* state_ptr) {
 }
 
 static b8 draw_frame_from_extract(RENDER_EXTRACT_FRAME* extract, void* ctx);
+
+static void camera_output_release(CAMERA_OUTPUT* output) {
+    for (u32 i = 0; i < output->target_count; ++i) renderer_render_target_destroy(&output->targets[i].target, false);
+    output->target_count = 0;
+    if (output->depth.internal_data) renderer_texture_destroy(&output->depth);
+    output->width = output->height = 0;
+}
+
+// For arrays with something for each output.
+static u8 output_index_get(const RENDERER_SYSTEM_STATE* state_ptr, u8 index) {
+    return index < state_ptr->tonemap_target_count || index >= CAMERA_OUTPUT_FIRST ? index : 0;
+}
 
 static void renderer_flush_if_main(void) {
     if (render_extract_is_render_thread()) {
@@ -296,6 +341,8 @@ b8 renderer_system_init(u64* memory_requirement, void* state, void* config) {
     state_ptr->bloom_failed = false;
     state_ptr->in_renderpass = false;
     renderer_pass_state_reset(state_ptr);
+    yzero_memory(state_ptr->camera_outputs, sizeof(state_ptr->camera_outputs));
+    state_ptr->is_drawing_camera = false;
 
     RENDERER_BACKEND_CONFIG renderer_config = {0};
     renderer_config.application_name = typed_config->application_name;
@@ -427,8 +474,9 @@ void renderer_system_shutdown(void* state) {
             //START Destroy HDR offscreen color targets, Bloom, & tone-mapping resources.
             // Note: shader_system_shutdown() runs before renderer_system_shutdown() and releases shader instances.
             ambient_occlusion_destroy(&typed_state->ambient_occlusion);
+            for (u32 i = 0; i < CAMERA_OUTPUT_COUNT; ++i) camera_output_release(&typed_state->camera_outputs[i]);
             if (typed_state->bloom_initialized) {
-                for (u32 i = 0; i < typed_state->tonemap_target_count; ++i) {
+                for (u32 i = 0; i < RENDERER_MAX_HDR_TARGETS; ++i) {
                     if (typed_state->bloom_target_created[i]) {
                         renderer_render_target_destroy(&typed_state->bloom_targets_b[i], false);
                         typed_state->bloom_target_created[i] = false;
@@ -606,7 +654,14 @@ RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_get(void) {
     return state_ptr->graphics_settings;
 }
 
+static u64 graphics_settings_revision = 1;
+
+u64 renderer_graphics_settings_revision_get(void) {
+    return graphics_settings_revision;
+}
+
 void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings) {
+    ++graphics_settings_revision;
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     if (!state_ptr || !settings) {
         return;
@@ -731,6 +786,8 @@ typedef struct RENDERER_TONEMAP_GRAPH_EXEC_DATA {
     u8 attachment_index;
     // The renderpass goes on after tonemapping, so whoever ends it also ends the timing.
     b8 shares_pass;
+    // There is no world: what comes next starts with an empty picture.
+    b8 only_clears;
 } RENDERER_TONEMAP_GRAPH_EXEC_DATA;
 
 static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_index, void* user_data);
@@ -745,10 +802,10 @@ static void renderer_post_timing_end(RENDERER_SYSTEM_STATE* state_ptr) {
 // The world's depth buffer is only needed after its pass for ambient occlusion, the Hi-Z pyramid, and for UI panels and lines in the world.
 static void renderer_view_depth_store_set(const RENDER_VIEW* view, u8 attachment_index, b8 store) {
     for (u32 p = 0; p < view->renderpass_count; ++p) {
-        if (attachment_index >= view->passes[p].render_target_count) {
+        RENDER_TARGET* target = renderer_pass_target_get(&view->passes[p], attachment_index);
+        if (!target) {
             continue;
         }
-        RENDER_TARGET* target = &view->passes[p].targets[attachment_index];
         for (u32 a = 0; a < target->attachment_count; ++a) {
             if (target->attachments[a].type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH) {
                 target->attachments[a].store_operation = store ? RENDER_TARGET_ATTACHMENT_STORE_OPERATION_STORE : RENDER_TARGET_ATTACHMENT_STORE_OPERATION_DONT_CARE;
@@ -779,7 +836,7 @@ static b8 renderer_graph_view_pass_execute(const RENDER_GRAPH* graph, u32 pass_i
     (void)pass_index;
     RENDERER_VIEW_GRAPH_EXEC_DATA* exec = (RENDERER_VIEW_GRAPH_EXEC_DATA*)user_data;
     // Phones can't time a part of a renderpass, so the UI counts towards the post-processing it shares the pass with.
-    b8 time_ui = exec->view_packet && exec->view_packet->view && !exec->tonemap &&
+    b8 time_ui = exec->view_packet && exec->view_packet->view && (!exec->tonemap || exec->tonemap->only_clears) &&
                  exec->view_packet->view->type == RENDERER_VIEW_KNOWN_TYPE_UI;
     RENDER_VIEW_PACKET* packets[2] = {exec->first_packet, exec->view_packet};
     for (u32 i = 0; i < 2; ++i) {
@@ -927,6 +984,28 @@ static void renderer_bloom_ensure_targets_for_index(RENDERER_SYSTEM_STATE* state
     state_ptr->bloom_target_created[idx] = true;
 }
 
+static b8 post_map_create(TEXTURE_MAP* map, TEXTURE* texture) {
+    yzero_memory(map, sizeof(TEXTURE_MAP));
+    map->texture = texture;
+    map->filter_minify = map->filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
+    map->repeat_u = map->repeat_v = map->repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
+    map->use = TEXTURE_USE_UNKNOWN;
+    return renderer_texture_map_resources_acquire(map);
+}
+
+static b8 bloom_maps_create(RENDERER_SYSTEM_STATE* state_ptr, u8 index) {
+    state_ptr->bloom_map_acquired[index] = post_map_create(&state_ptr->bloom_a_maps[index], &state_ptr->bloom_a_textures[index]) &&
+                                           post_map_create(&state_ptr->bloom_b_maps[index], &state_ptr->bloom_b_textures[index]);
+    return state_ptr->bloom_map_acquired[index];
+}
+
+static b8 bloom_instances_create(RENDERER_SYSTEM_STATE* state_ptr, u8 index) {
+    TEXTURE_MAP* extract_maps[1] = {&state_ptr->hdr_color_maps[index]};
+    TEXTURE_MAP* blur_maps[1] = {&state_ptr->bloom_a_maps[index]};
+    return renderer_shader_instance_resources_acquire(state_ptr->bloom_shader, extract_maps, &state_ptr->bloom_extract_instance_ids[index]) &&
+           renderer_shader_instance_resources_acquire(state_ptr->bloom_shader, blur_maps, &state_ptr->bloom_blur_instance_ids[index]);
+}
+
 static b8 renderer_bloom_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
     if (state_ptr->bloom_initialized) {
         return true;
@@ -956,7 +1035,7 @@ static b8 renderer_bloom_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
     pass_cfg.render_area = (Vector4){{{0.0f, 0.0f, (f32)bw0, (f32)bh0}}};
     pass_cfg.clear_color = (Vector4){{{0.0f, 0.0f, 0.0f, 1.0f}}};
     pass_cfg.clear_flags = RENDERPASS_CLEAR_COLOR_BUFFER_FLAG;
-    pass_cfg.render_target_count = target_count;
+    pass_cfg.render_target_count = RENDERER_MAX_HDR_TARGETS;
     pass_cfg.target.attachment_count = 1;
     pass_cfg.target.attachments = &att_cfg;
 
@@ -972,31 +1051,11 @@ static b8 renderer_bloom_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
         u32 hh = hdr_i ? hdr_i->height : state_ptr->framebuffer_height;
         renderer_bloom_ensure_targets_for_index(state_ptr, i, hw, hh);
 
-        yzero_memory(&state_ptr->bloom_a_maps[i], sizeof(TEXTURE_MAP));
-        state_ptr->bloom_a_maps[i].texture = &state_ptr->bloom_a_textures[i];
-        state_ptr->bloom_a_maps[i].filter_minify = TEXTURE_FILTER_MODE_LINEAR;
-        state_ptr->bloom_a_maps[i].filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-        state_ptr->bloom_a_maps[i].repeat_u = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-        state_ptr->bloom_a_maps[i].repeat_v = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-        state_ptr->bloom_a_maps[i].repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-        state_ptr->bloom_a_maps[i].use = TEXTURE_USE_UNKNOWN;
-
-        yzero_memory(&state_ptr->bloom_b_maps[i], sizeof(TEXTURE_MAP));
-        state_ptr->bloom_b_maps[i].texture = &state_ptr->bloom_b_textures[i];
-        state_ptr->bloom_b_maps[i].filter_minify = TEXTURE_FILTER_MODE_LINEAR;
-        state_ptr->bloom_b_maps[i].filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-        state_ptr->bloom_b_maps[i].repeat_u = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-        state_ptr->bloom_b_maps[i].repeat_v = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-        state_ptr->bloom_b_maps[i].repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-        state_ptr->bloom_b_maps[i].use = TEXTURE_USE_UNKNOWN;
-
-        if (!renderer_texture_map_resources_acquire(&state_ptr->bloom_a_maps[i]) ||
-            !renderer_texture_map_resources_acquire(&state_ptr->bloom_b_maps[i])) {
+        if (!bloom_maps_create(state_ptr, i)) {
             PRINT_ERROR("renderer_bloom_ensure_initialized: failed to acquire bloom maps %u.", i);
             state_ptr->bloom_failed = true;
             return false;
         }
-        state_ptr->bloom_map_acquired[i] = true;
     }
 
     RESOURCE shader_res;
@@ -1020,10 +1079,7 @@ static b8 renderer_bloom_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
     state_ptr->bloom_source_texture_location = shader_system_uniform_index(state_ptr->bloom_shader, "source_texture");
 
     for (u8 i = 0; i < target_count; ++i) {
-        TEXTURE_MAP* ext_maps[1] = {&state_ptr->hdr_color_maps[i]};
-        TEXTURE_MAP* blur_maps[1] = {&state_ptr->bloom_a_maps[i]};
-        if (!renderer_shader_instance_resources_acquire(state_ptr->bloom_shader, ext_maps, &state_ptr->bloom_extract_instance_ids[i]) ||
-            !renderer_shader_instance_resources_acquire(state_ptr->bloom_shader, blur_maps, &state_ptr->bloom_blur_instance_ids[i])) {
+        if (!bloom_instances_create(state_ptr, i)) {
             PRINT_ERROR("renderer_bloom_ensure_initialized: failed to acquire bloom shader instances %u.", i);
             state_ptr->bloom_failed = true;
             return false;
@@ -1040,7 +1096,7 @@ static b8 renderer_bloom_pass_execute(const RENDER_GRAPH* graph, u32 pass_index,
     (void)pass_index;
     RENDERER_BLOOM_GRAPH_EXEC_DATA* exec = (RENDERER_BLOOM_GRAPH_EXEC_DATA*)user_data;
     RENDERER_SYSTEM_STATE* state_ptr = exec->state_ptr;
-    u8 idx = (exec->attachment_index < state_ptr->tonemap_target_count) ? exec->attachment_index : 0;
+    u8 idx = output_index_get(state_ptr, exec->attachment_index);
 
     u32 bw = state_ptr->bloom_widths[idx];
     u32 bh = state_ptr->bloom_heights[idx];
@@ -1132,6 +1188,15 @@ static b8 renderer_occlusion_pass_execute(const RENDER_GRAPH* graph, u32 pass_in
     return true;
 }
 
+static b8 tonemap_instance_create(RENDERER_SYSTEM_STATE* state_ptr, u8 index, b8 has_bloom) {
+    TEXTURE_MAP* maps[3] = {
+        &state_ptr->hdr_color_maps[index],
+        has_bloom ? &state_ptr->bloom_b_maps[index] : &state_ptr->hdr_color_maps[index],
+        &state_ptr->hdr_color_maps[index],
+    };
+    return renderer_shader_instance_resources_acquire(state_ptr->tonemap_shader, maps, &state_ptr->tonemap_instance_ids[index]);
+}
+
 static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) {
     if (state_ptr->tonemap_initialized) {
         return true;
@@ -1144,8 +1209,8 @@ static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) 
     if (target_count == 0) {
         target_count = 1;
     }
-    if (target_count > RENDERER_MAX_HDR_TARGETS) {
-        target_count = RENDERER_MAX_HDR_TARGETS;
+    if (target_count > CAMERA_OUTPUT_FIRST) {
+        target_count = CAMERA_OUTPUT_FIRST;
     }
     state_ptr->tonemap_target_count = target_count;
 
@@ -1184,15 +1249,7 @@ static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) 
             state_ptr->tonemap_failed = true;
             return false;
         }
-        yzero_memory(&state_ptr->hdr_color_maps[i], sizeof(TEXTURE_MAP));
-        state_ptr->hdr_color_maps[i].texture = hdr_tex;
-        state_ptr->hdr_color_maps[i].filter_minify = TEXTURE_FILTER_MODE_LINEAR;
-        state_ptr->hdr_color_maps[i].filter_magnify = TEXTURE_FILTER_MODE_LINEAR;
-        state_ptr->hdr_color_maps[i].repeat_u = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-        state_ptr->hdr_color_maps[i].repeat_v = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-        state_ptr->hdr_color_maps[i].repeat_w = TEXTURE_REPEAT_CLAMP_TO_EDGE;
-        state_ptr->hdr_color_maps[i].use = TEXTURE_USE_UNKNOWN;
-        if (!renderer_texture_map_resources_acquire(&state_ptr->hdr_color_maps[i])) {
+        if (!post_map_create(&state_ptr->hdr_color_maps[i], hdr_tex)) {
             PRINT_ERROR("renderer_tonemap_ensure_initialized: failed to acquire HDR color map %u.", i);
             state_ptr->tonemap_failed = true;
             return false;
@@ -1227,12 +1284,7 @@ static b8 renderer_tonemap_ensure_initialized(RENDERER_SYSTEM_STATE* state_ptr) 
     b8 bloom_ok = renderer_bloom_ensure_initialized(state_ptr);
 
     for (u8 i = 0; i < target_count; ++i) {
-        TEXTURE_MAP* maps[3] = {
-            &state_ptr->hdr_color_maps[i],
-            bloom_ok ? &state_ptr->bloom_b_maps[i] : &state_ptr->hdr_color_maps[i],
-            &state_ptr->hdr_color_maps[i],
-        };
-        if (!renderer_shader_instance_resources_acquire(state_ptr->tonemap_shader, maps, &state_ptr->tonemap_instance_ids[i])) {
+        if (!tonemap_instance_create(state_ptr, i, bloom_ok)) {
             PRINT_ERROR("renderer_tonemap_ensure_initialized: failed to acquire shader instance %u.", i);
             state_ptr->tonemap_failed = true;
             return false;
@@ -1263,15 +1315,19 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     (void)pass_index;
     RENDERER_TONEMAP_GRAPH_EXEC_DATA* exec = (RENDERER_TONEMAP_GRAPH_EXEC_DATA*)user_data;
     RENDERER_SYSTEM_STATE* state_ptr = exec->state_ptr;
-    u8 idx = (exec->attachment_index < state_ptr->tonemap_target_count) ? exec->attachment_index : 0;
+    u8 idx = output_index_get(state_ptr, exec->attachment_index);
+    const b8 is_camera = idx >= CAMERA_OUTPUT_FIRST;
 
-    TEXTURE* window_color = state_ptr->plugin.window_attachment_get(&state_ptr->plugin, idx);
+    TEXTURE* window_color = renderer_window_attachment_get(idx);
     if (!window_color) {
         return false;
     }
 
-    RENDER_TARGET* target = &state_ptr->tonemap_pass.targets[idx];
-    if (state_ptr->tonemap_target_widths[idx] != window_color->width ||
+    const b8 has_lines = is_camera && state_ptr->camera_shows_lines && render_view_ui_lines_camera_prepare(idx);
+    RENDER_TARGET* target = is_camera ? state_ptr->camera_target : &state_ptr->tonemap_pass.targets[idx];
+    if (is_camera) {
+        // Its picture comes with a target.
+    } else if (state_ptr->tonemap_target_widths[idx] != window_color->width ||
         state_ptr->tonemap_target_heights[idx] != window_color->height ||
         state_ptr->tonemap_target_generations[idx] != window_color->generation ||
         target->attachments[0].texture != window_color) {
@@ -1286,7 +1342,7 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     }
     state_ptr->tonemap_pass.render_area = (Vector4){{{0.0f, 0.0f, (f32)window_color->width, (f32)window_color->height}}};
 
-    if (!state_ptr->post_timing_open) {
+    if (!state_ptr->post_timing_open && !exec->only_clears) {
         renderer_gpu_timing_scope_begin(RHI_GPU_TIMING_SCOPE_POST);
         state_ptr->post_timing_open = true;
     }
@@ -1299,7 +1355,7 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
     renderer_viewport_reset();
     renderer_scissor_reset();
 
-    if (shader_system_use_by_id(state_ptr->tonemap_shader->id)) {
+    if (!exec->only_clears && shader_system_use_by_id(state_ptr->tonemap_shader->id)) {
         renderer_shader_use(state_ptr->tonemap_shader);
         renderer_shader_bind_globals(state_ptr->tonemap_shader);
         b8 use_bloom = state_ptr->bloom_initialized && state_ptr->graphics_settings.bloom_enabled;
@@ -1324,6 +1380,7 @@ static b8 renderer_tonemap_pass_execute(const RENDER_GRAPH* graph, u32 pass_inde
 
         renderer_renderbuffer_draw(&state_ptr->tonemap_vertex_buffer, 0, 3, false);
     }
+    if (has_lines) render_view_ui_lines_camera_draw(idx);
 
     if (!renderer_renderpass_end(&state_ptr->tonemap_pass)) {
         renderer_post_timing_end(state_ptr);
@@ -1393,8 +1450,8 @@ static b8 renderer_execute_views_via_graph(
     RENDER_GRAPH* graph = &state_ptr->frame_graph;
     render_graph_reset(graph);
 
-    TEXTURE* window_color = state_ptr->plugin.window_attachment_get(&state_ptr->plugin, attachment_index);
-    TEXTURE* window_depth = state_ptr->plugin.depth_attachment_get(&state_ptr->plugin, attachment_index);
+    TEXTURE* window_color = renderer_window_attachment_get(attachment_index);
+    TEXTURE* window_depth = renderer_depth_attachment_get(attachment_index);
 
     RENDERER_GRAPH_TRANSITION_CTX transition_ctx = {
         .swapchain_color = window_color,
@@ -1447,6 +1504,13 @@ static b8 renderer_execute_views_via_graph(
         }
     }
 
+    // Without a world, the UI's pass only clears the window first.
+    if (packet->has_no_world) {
+        tonemap_exec.only_clears = true;
+        tonemap_exec.shares_pass = true;
+        hdr_active = renderer_tonemap_ensure_initialized(state_ptr);
+    }
+
     RG_RESOURCE_HANDLE scene_color_res = color_res;
     RG_RESOURCE_HANDLE hdr_res = {RG_HANDLE_INVALID_ID};
     RG_RESOURCE_HANDLE bloom_a_res = {RG_HANDLE_INVALID_ID};
@@ -1455,7 +1519,9 @@ static b8 renderer_execute_views_via_graph(
     RG_RESOURCE_HANDLE occlusion_res[AMBIENT_OCCLUSION_PASS_COUNT] = {{RG_HANDLE_INVALID_ID}, {RG_HANDLE_INVALID_ID}};
     state_ptr->ambient_occlusion_drawn = false;
     b8 tonemap_pending = false;
-    if (hdr_active && renderer_tonemap_ensure_initialized(state_ptr)) {
+    if (packet->has_no_world) {
+        tonemap_pending = hdr_active;
+    } else if (hdr_active && renderer_tonemap_ensure_initialized(state_ptr)) {
         TEXTURE* hdr_color = renderer_hdr_attachment_get(attachment_index);
         if (hdr_color) {
             hdr_res = render_graph_import_texture(
@@ -1465,7 +1531,7 @@ static b8 renderer_execute_views_via_graph(
                 RHI_RESOURCE_STATE_UNDEFINED,
                 RHI_RESOURCE_STATE_UNDEFINED);
             if (state_ptr->bloom_initialized && state_ptr->graphics_settings.bloom_enabled) {
-                u8 b_idx = (attachment_index < state_ptr->tonemap_target_count) ? attachment_index : 0;
+                u8 b_idx = output_index_get(state_ptr, attachment_index);
                 renderer_bloom_ensure_targets_for_index(state_ptr, b_idx, hdr_color->width, hdr_color->height);
                 bloom_a_res = render_graph_import_texture(
                     graph,
@@ -1482,7 +1548,7 @@ static b8 renderer_execute_views_via_graph(
                 bloom_active = true;
             }
             if (world && state_ptr->graphics_settings.ambient_occlusion_enabled &&
-                ambient_occlusion_prepare(&state_ptr->ambient_occlusion, state_ptr->tonemap_target_count, attachment_index, hdr_color->width, hdr_color->height)) {
+                ambient_occlusion_prepare(&state_ptr->ambient_occlusion, RENDERER_MAX_HDR_TARGETS, attachment_index, hdr_color->width, hdr_color->height)) {
                 const char* names[AMBIENT_OCCLUSION_PASS_COUNT] = {"ambient_occlusion", "ambient_occlusion_smooth"};
                 for (u32 s = 0; s < AMBIENT_OCCLUSION_PASS_COUNT; ++s) {
                     occlusion_res[s] = render_graph_import_texture(
@@ -1563,7 +1629,9 @@ static b8 renderer_execute_views_via_graph(
                 render_graph_pass_write(graph, pass_idx, depth_res, RHI_RESOURCE_STATE_DEPTH_ATTACHMENT);
                 break;
             case RENDERER_VIEW_KNOWN_TYPE_UI:
-                if (tonemap) {
+                if (tonemap && tonemap->only_clears) {
+                    render_graph_pass_write(graph, pass_idx, color_res, RHI_RESOURCE_STATE_COLOR_ATTACHMENT);
+                } else if (tonemap) {
                     render_graph_pass_read(graph, pass_idx, hdr_res, RHI_RESOURCE_STATE_SHADER_READ);
                     if (bloom_active) {
                         render_graph_pass_read(graph, pass_idx, bloom_b_res, RHI_RESOURCE_STATE_SHADER_READ);
@@ -1675,6 +1743,77 @@ RENDER_TARGET* renderer_window_begin(PLATFORM_WINDOW window, u32 width, u32 heig
     return state_ptr->plugin.window_begin ? state_ptr->plugin.window_begin(&state_ptr->plugin, window, width, height, pass) : 0;
 }
 
+//START Camera textures
+static u8 camera_output_choose(RENDERER_SYSTEM_STATE* state_ptr, const RENDER_CAMERA_PACKET* camera) {
+    CAMERA_OUTPUT* outputs = state_ptr->camera_outputs;
+    i32 same_size = -1, own = -1, oldest = 0;
+    for (i32 i = 0; i < CAMERA_OUTPUT_COUNT; ++i) {
+        if (outputs[i].width == camera->width && outputs[i].height == camera->height) same_size = i;
+        if (outputs[i].user == camera->texture) own = i;
+        if (outputs[i].used_frame < outputs[oldest].used_frame) oldest = i;
+    }
+    return (u8)(CAMERA_OUTPUT_FIRST + (same_size >= 0 ? same_size : own >= 0 ? own : oldest));
+}
+
+// Makes what is missing, in the size of the camera texture.
+static b8 camera_output_prepare(RENDERER_SYSTEM_STATE* state_ptr, const RENDER_CAMERA_PACKET* camera, u8 index) {
+    CAMERA_OUTPUT* output = &state_ptr->camera_outputs[index - CAMERA_OUTPUT_FIRST];
+    if (output->width != camera->width || output->height != camera->height) {
+        const u32 generation = ++output->depth_generation;
+        camera_output_release(output);
+        output->width = camera->width;
+        output->height = camera->height;
+        output->depth = (TEXTURE){
+            .id = 0x77000000u + index,
+            .type = TEXTURE_TYPE_2D,
+            .width = camera->width,
+            .height = camera->height,
+            .channel_count = 4,
+            .flags = TEXTURE_FLAG_DEPTH | TEXTURE_FLAG_IS_WRITEABLE,
+            .generation = generation};
+        string_ncopy(output->depth.name, "__camera_depth__", TEXTURE_NAME_MAX_LENGTH);
+        renderer_texture_create_writeable(&output->depth);
+    }
+    output->user = camera->texture;
+    output->used_frame = state_ptr->plugin.frame_number;
+
+    TEXTURE* hdr = renderer_hdr_attachment_get(index);
+    if (!hdr) return false;
+    if (state_ptr->bloom_initialized) renderer_bloom_ensure_targets_for_index(state_ptr, index, hdr->width, hdr->height);
+    if (!state_ptr->hdr_map_acquired[index]) {
+        if (!post_map_create(&state_ptr->hdr_color_maps[index], hdr)) return false;
+        if (state_ptr->bloom_initialized && (!bloom_maps_create(state_ptr, index) || !bloom_instances_create(state_ptr, index))) return false;
+        if (!tonemap_instance_create(state_ptr, index, state_ptr->bloom_initialized)) return false;
+        state_ptr->hdr_map_acquired[index] = true;
+    }
+    return true;
+}
+
+// The same way as the world gets to the window, but into the texture.
+static b8 camera_texture_draw(RENDERER_SYSTEM_STATE* state_ptr, const RENDER_CAMERA_PACKET* camera) {
+    if (!renderer_tonemap_ensure_initialized(state_ptr)) return false;
+    state_ptr->is_drawing_camera = true;
+    state_ptr->camera_picture = camera_texture_picture_prepare(camera->texture, camera->width, camera->height, &state_ptr->tonemap_pass, &state_ptr->camera_target);
+    state_ptr->camera_shows_lines = camera->shows_debug_lines;
+    state_ptr->camera_viewport = (Vector4){{{0.0f, (f32)camera->height, (f32)camera->width, -(f32)camera->height}}};
+    state_ptr->camera_scissor = (Vector4){{{0.0f, 0.0f, (f32)camera->width, (f32)camera->height}}};
+    const u8 index = camera_output_choose(state_ptr, camera);
+    b8 is_drawn = state_ptr->camera_picture && camera_output_prepare(state_ptr, camera, index);
+    if (is_drawn) {
+        RENDER_PACKET packet = {.view_count = (u16)camera->view_count, .views = camera->views};
+        is_drawn = renderer_execute_views_via_graph(state_ptr, &packet, packet.view_count, index, false);
+        renderer_texture_transition(state_ptr->camera_picture, RHI_RESOURCE_STATE_COLOR_ATTACHMENT, RHI_RESOURCE_STATE_SHADER_READ);
+    }
+    state_ptr->is_drawing_camera = false;
+    state_ptr->camera_picture = 0;
+    state_ptr->camera_target = 0;
+    // The window has no world in this frame.
+    state_ptr->has_world_matrices = false;
+    if (!is_drawn) PRINT_ERROR("Failed to draw a camera texture.");
+    return is_drawn;
+}
+//END Camera textures
+
 static b8 draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_data) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->plugin.frame_number++;
@@ -1712,7 +1851,9 @@ static b8 draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_dat
         }
     }
     const b8 has_windows = packet->window_count > 0 && render_view_ui_windows_prepare(packet);
-    if (!has_main_window && !has_windows) return true;
+    const b8 has_camera = packet->camera.texture && !state_ptr->resizing;
+    if (packet->camera.texture && !has_camera) camera_texture_drawn_set(packet->camera.texture, false);
+    if (!has_main_window && !has_windows && !has_camera) return true;
 
     // If the begin frame returned successfully, mid-frame operations may continue.
     yzero_memory(&state_ptr->current_frame_stats, sizeof(RENDERER_FRAME_STATS));
@@ -1723,6 +1864,12 @@ static b8 draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_dat
         state_ptr->current_frame_stats.cpu_frame_begin_ms = (t_after_begin - t_total_start) * 1000.0;
 
         u8 eye_count = state_ptr->plugin.xr_eye_count_get ? state_ptr->plugin.xr_eye_count_get(&state_ptr->plugin) : 0;
+        if (has_camera) {
+            // A picture of the window that can't show it yet is out of date.
+            const b8 is_drawn = eye_count == 0 && camera_texture_draw(state_ptr, &packet->camera);
+            camera_texture_drawn_set(packet->camera.texture, is_drawn || eye_count > 0);
+            if (!has_main_window) engine_request_redraw();
+        }
         if (eye_count == 0 && has_main_window) {
             u8 attachment_index = state_ptr->plugin.window_attachment_index_get(&state_ptr->plugin);
             if (!renderer_execute_views_via_graph(state_ptr, packet, packet->view_count, attachment_index, false)) {
@@ -1773,9 +1920,10 @@ static b8 draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_dat
         state_ptr->average_shadow_draws += ((f32)state_ptr->last_frame_stats.shadow_draws - state_ptr->average_shadow_draws) * weight;
         state_ptr->average_gpu_shadow_ms += ((f32)state_ptr->last_frame_stats.gpu_shadow_ms - state_ptr->average_gpu_shadow_ms) * weight;
         rf_stats_unlock(&state_ptr->stats_lock);
-    } else if (render_extract_is_render_thread()) {
+    } else {
+        if (has_camera) camera_texture_drawn_set(packet->camera.texture, false);
         // Swapchain recreation must execute on the Main Thread (fires events).
-        render_extract_pipeline_request_main_sync(&state_ptr->extract_pipeline);
+        if (render_extract_is_render_thread()) render_extract_pipeline_request_main_sync(&state_ptr->extract_pipeline);
     }
 
     return true;
@@ -2012,6 +2160,10 @@ void renderer_viewport_set(Vector4 rect) {
 void renderer_viewport_reset(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->viewport_valid = false;
+    if (state_ptr->is_drawing_camera) {
+        renderer_viewport_set(state_ptr->camera_viewport);  // backends only know the size of the window
+        return;
+    }
     state_ptr->current_frame_stats.viewport_sets++;
     state_ptr->plugin.viewport_reset(&state_ptr->plugin);
 }
@@ -2036,6 +2188,10 @@ void renderer_scissor_set(Vector4 rect) {
 void renderer_scissor_reset(void) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     state_ptr->scissor_valid = false;
+    if (state_ptr->is_drawing_camera) {
+        renderer_scissor_set(state_ptr->camera_scissor);
+        return;
+    }
     state_ptr->current_frame_stats.scissor_sets++;
     state_ptr->plugin.scissor_reset(&state_ptr->plugin);
 }
@@ -2077,6 +2233,10 @@ void renderer_texture_destroy(struct TEXTURE* texture) {
     if (!state_ptr) {
         return;
     }
+    if (state_ptr->is_drawing_camera) {
+        state_ptr->plugin.texture_retire(&state_ptr->plugin, texture);
+        return;
+    }
     RF_FETCH_ADD(&resources_revision, 1u);
     state_ptr->plugin.texture_destroy(&state_ptr->plugin, texture);
 }
@@ -2084,7 +2244,8 @@ void renderer_texture_destroy(struct TEXTURE* texture) {
 void renderer_texture_create_writeable(TEXTURE* t) {
     renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
-    RF_FETCH_ADD(&resources_revision, 1u);
+    // No scene uses what camera textures are drawn with. Counting it would make all of them out of date again.
+    if (!state_ptr->is_drawing_camera) RF_FETCH_ADD(&resources_revision, 1u);
     state_ptr->plugin.texture_create_writeable(&state_ptr->plugin, t);
 }
 
@@ -2667,7 +2828,7 @@ b8 renderer_texture_map_resources_acquire(struct TEXTURE_MAP* map) {
     if (!state_ptr || !map) {
         return false;
     }
-    RF_FETCH_ADD(&resources_revision, 1u);
+    if (!state_ptr->is_drawing_camera) RF_FETCH_ADD(&resources_revision, 1u);
 
     RHI_SAMPLER_DESC desc = {0};
     desc.min_filter = map->filter_minify;
@@ -2736,6 +2897,10 @@ void renderer_render_target_create(u8 attachment_count, RENDER_TARGET_ATTACHMENT
 void renderer_render_target_destroy(RENDER_TARGET* target, b8 free_internal_memory) {
     renderer_flush_if_main();
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr->is_drawing_camera && !free_internal_memory) {
+        state_ptr->plugin.render_target_retire(&state_ptr->plugin, target);
+        return;
+    }
     state_ptr->plugin.render_target_destroy(&state_ptr->plugin, target, free_internal_memory);
 
     if (free_internal_memory) {
@@ -2745,12 +2910,50 @@ void renderer_render_target_destroy(RENDER_TARGET* target, b8 free_internal_memo
 
 TEXTURE* renderer_window_attachment_get(u8 index) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (index >= CAMERA_OUTPUT_FIRST) return state_ptr->camera_picture;
     return state_ptr->plugin.window_attachment_get(&state_ptr->plugin, index);
 }
 
 TEXTURE* renderer_depth_attachment_get(u8 index) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (index >= CAMERA_OUTPUT_FIRST) return &state_ptr->camera_outputs[index - CAMERA_OUTPUT_FIRST].depth;
     return state_ptr->plugin.depth_attachment_get(&state_ptr->plugin, index);
+}
+
+u32 renderer_frame_slot_get(u64 output_index) {
+    return output_index >= CAMERA_OUTPUT_FIRST ? renderer_window_attachment_index_get() : (u32)output_index;
+}
+
+RENDER_TARGET* renderer_pass_target_get(RENDERPASS* pass, u64 output_index) {
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    RENDER_TARGET* found = 0;
+    if (output_index < CAMERA_OUTPUT_FIRST) {
+        found = output_index < pass->render_target_count ? &pass->targets[output_index] : 0;
+    } else {
+        CAMERA_OUTPUT* output = &state_ptr->camera_outputs[output_index - CAMERA_OUTPUT_FIRST];
+        for (u32 i = 0; i < output->target_count && !found; ++i) {
+            if (output->targets[i].pass == pass) found = &output->targets[i].target;
+        }
+        if (!found && output->target_count < CAMERA_OUTPUT_MAX_PASSES && pass->targets[0].attachment_count <= 2) {
+            // The same as for the window, with other textures.
+            CAMERA_OUTPUT_TARGET* made = &output->targets[output->target_count++];
+            *made = (CAMERA_OUTPUT_TARGET){.pass = pass};
+            made->target.attachment_count = pass->targets[0].attachment_count;
+            made->target.attachments = made->attachments;
+            for (u32 i = 0; i < made->target.attachment_count; ++i) {
+                made->attachments[i] = pass->targets[0].attachments[i];
+                made->attachments[i].texture = made->attachments[i].type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH ? &output->depth : renderer_hdr_attachment_get((u8)output_index);
+            }
+            renderer_render_target_create(made->target.attachment_count, made->attachments, pass, output->width, output->height, &made->target);
+            found = &made->target;
+        }
+    }
+    if (found && found->attachment_count > 0 && found->attachments[0].texture) {
+        // The outputs have different sizes.
+        const TEXTURE* texture = found->attachments[0].texture;
+        pass->render_area = (Vector4){{{0.0f, 0.0f, (f32)texture->width, (f32)texture->height}}};
+    }
+    return found;
 }
 
 void renderer_depth_texture_copy(TEXTURE* copy, const TEXTURE* depth, u32 id) {
@@ -2764,7 +2967,7 @@ TEXTURE* renderer_hdr_attachment_get(u8 index) {
     if (!state_ptr || index >= RENDERER_MAX_HDR_TARGETS) {
         return 0;
     }
-    TEXTURE* win_tex = state_ptr->plugin.window_attachment_get(&state_ptr->plugin, index);
+    TEXTURE* win_tex = renderer_window_attachment_get(index);
     u32 target_w = (win_tex && win_tex->width > 0) ? win_tex->width : state_ptr->framebuffer_width;
     u32 target_h = (win_tex && win_tex->height > 0) ? win_tex->height : state_ptr->framebuffer_height;
 

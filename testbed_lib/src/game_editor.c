@@ -29,7 +29,7 @@ static void editor_toggle(TESTBED_GAME_STATE* state) {
     }
     keys_block(state);
     // Made when it is opened first: until then it costs nothing.
-    if (!state->editor) state->editor = editor_create(&(EDITOR_CONFIG){.project = engine_project_get(), .is_embedded = true});
+    if (!state->editor) state->editor = editor_create(&(EDITOR_CONFIG){.project = engine_project_get(), .is_embedded = true, .render_scene = state->scene, .camera = state->world_camera});
     editor_active_set(state->editor, true);
 }
 

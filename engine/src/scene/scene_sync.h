@@ -24,3 +24,4 @@ void scene_sync_destroy(SCENE_SYNC* sync);
 // Between moving the entities and clearing the dirty tag.
 void scene_sync_update(SCENE_SYNC* sync, SCENE_TREE* tree);
 RENDER_INSTANCE_HANDLE scene_sync_instance_get(const SCENE_SYNC* sync, const SCENE_TREE* tree, ENTITY_HANDLE entity);
+ENTITY_HANDLE scene_sync_entity_from_instance(const SCENE_SYNC* sync, const SCENE_TREE* tree, RENDER_INSTANCE_HANDLE instance);

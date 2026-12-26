@@ -665,31 +665,18 @@ b8 render_extract_copy_materials(RENDER_EXTRACT_MATERIAL_SNAPSHOT* dst, const RE
     return true;
 }
 
-b8 render_extract_frame_copy_packet(RENDER_EXTRACT_FRAME* frame, const RENDER_PACKET* src_packet) {
-    if (!frame || !src_packet) {
-        return false;
-    }
-    RENDER_PACKET* dst = &frame->packet;
-    yzero_memory(dst, sizeof(*dst));
-    dst->view_count = src_packet->view_count;
-    dst->window_count = src_packet->window_count;
-    dst->windows = src_packet->windows;  // Secondary windows always execute synchronously on Main Thread.
-    dst->skips_main_window = src_packet->skips_main_window;
+// All views show the same scene, or have no objects.
+typedef struct COPIED_PARTS {
+    b8 objects, ui_layers;
+} COPIED_PARTS;
 
-    if (src_packet->view_count == 0 || !src_packet->views) {
-        return true;
-    }
-
-    RENDER_VIEW_PACKET* views = linear_allocator_allocate_aligned(&frame->arena, (u64)src_packet->view_count * sizeof(RENDER_VIEW_PACKET), 16);
+static RENDER_VIEW_PACKET* views_copy(RENDER_EXTRACT_FRAME* frame, const RENDER_VIEW_PACKET* src_views, u32 count, COPIED_PARTS* copied) {
+    RENDER_VIEW_PACKET* views = linear_allocator_allocate_aligned(&frame->arena, (u64)count * sizeof(RENDER_VIEW_PACKET), 16);
     if (!views) {
-        return false;
+        return 0;
     }
-    dst->views = views;
-
-    b8 objects_copied = false;
-    b8 ui_layers_copied = false;
-    for (u32 i = 0; i < src_packet->view_count; ++i) {
-        const RENDER_VIEW_PACKET* src_v = &src_packet->views[i];
+    for (u32 i = 0; i < count; ++i) {
+        const RENDER_VIEW_PACKET* src_v = &src_views[i];
         RENDER_VIEW_PACKET* dst_v = &views[i];
         *dst_v = *src_v;
 
@@ -698,11 +685,11 @@ b8 render_extract_frame_copy_packet(RENDER_EXTRACT_FRAME* frame, const RENDER_PA
         }
 
         if (src_v->objects) {
-            if (!objects_copied) {
+            if (!copied->objects) {
                 if (!render_extract_copy_object_list(&frame->world_objects, src_v->objects)) {
-                    return false;
+                    return 0;
                 }
-                objects_copied = true;
+                copied->objects = true;
             }
             dst_v->objects = &frame->world_objects;
         }
@@ -711,7 +698,7 @@ b8 render_extract_frame_copy_packet(RENDER_EXTRACT_FRAME* frame, const RENDER_PA
             // Preserve full source capacity because XR re-runs render_view_world_packet_cull after pose acquisition.
             u32 cap = src_v->objects ? YMAX(src_v->objects->count, src_v->opaque_count) : src_v->opaque_count;
             u32* copy = linear_allocator_allocate_aligned(&frame->arena, (u64)YMAX(cap, 1u) * sizeof(u32), 8);
-            if (!copy) return false;
+            if (!copy) return 0;
             if (src_v->opaque_count > 0) {
                 ycopy_memory(copy, src_v->opaque_indices, (u64)src_v->opaque_count * sizeof(u32));
             }
@@ -723,7 +710,7 @@ b8 render_extract_frame_copy_packet(RENDER_EXTRACT_FRAME* frame, const RENDER_PA
         if (src_v->transparent_indices) {
             u32 cap = src_v->objects ? YMAX(src_v->objects->transparent_count, src_v->transparent_count) : src_v->transparent_count;
             u32* copy = linear_allocator_allocate_aligned(&frame->arena, (u64)YMAX(cap, 1u) * sizeof(u32), 8);
-            if (!copy) return false;
+            if (!copy) return 0;
             if (src_v->transparent_count > 0) {
                 ycopy_memory(copy, src_v->transparent_indices, (u64)src_v->transparent_count * sizeof(u32));
             }
@@ -735,7 +722,7 @@ b8 render_extract_frame_copy_packet(RENDER_EXTRACT_FRAME* frame, const RENDER_PA
         if (src_v->geometries && src_v->geometry_count > 0) {
             u64 bytes = (u64)src_v->geometry_count * sizeof(GEOMETRY_RENDER_DATA);
             GEOMETRY_RENDER_DATA* copy = linear_allocator_allocate_aligned(&frame->arena, bytes, 16);
-            if (!copy) return false;
+            if (!copy) return 0;
             ycopy_memory(copy, src_v->geometries, bytes);
             dst_v->geometries = copy;
         } else {
@@ -746,21 +733,21 @@ b8 render_extract_frame_copy_packet(RENDER_EXTRACT_FRAME* frame, const RENDER_PA
             switch (src_v->view->type) {
                 case RENDERER_VIEW_KNOWN_TYPE_SKYBOX: {
                     SKYBOX_PACKET_DATA* copy = linear_allocator_allocate_aligned(&frame->arena, sizeof(SKYBOX_PACKET_DATA), 16);
-                    if (!copy) return false;
+                    if (!copy) return 0;
                     ycopy_memory(copy, src_v->extended_data, sizeof(SKYBOX_PACKET_DATA));
                     dst_v->extended_data = copy;
                 } break;
                 case RENDERER_VIEW_KNOWN_TYPE_UI: {
                     const UI_PACKET_DATA* src_ui = (const UI_PACKET_DATA*)src_v->extended_data;
                     UI_PACKET_DATA* dst_ui = linear_allocator_allocate_aligned(&frame->arena, sizeof(UI_PACKET_DATA), 16);
-                    if (!dst_ui) return false;
+                    if (!dst_ui) return 0;
                     *dst_ui = *src_ui;
                     if (src_ui->ui_layers) {
-                        if (!ui_layers_copied) {
+                        if (!copied->ui_layers) {
                             if (!render_extract_copy_ui_layers(frame, src_ui->ui_layers)) {
-                                return false;
+                                return 0;
                             }
-                            ui_layers_copied = true;
+                            copied->ui_layers = true;
                         }
                         dst_ui->ui_layers = &frame->ui_layers.layers;
                     }
@@ -769,14 +756,14 @@ b8 render_extract_frame_copy_packet(RENDER_EXTRACT_FRAME* frame, const RENDER_PA
                 case RENDERER_VIEW_KNOWN_TYPE_PICK: {
                     const PICK_PACKET_DATA* src_pick = (const PICK_PACKET_DATA*)src_v->extended_data;
                     PICK_PACKET_DATA* dst_pick = linear_allocator_allocate_aligned(&frame->arena, sizeof(PICK_PACKET_DATA), 16);
-                    if (!dst_pick) return false;
+                    if (!dst_pick) return 0;
                     *dst_pick = *src_pick;
                     if (src_pick->objects) {
-                        if (!objects_copied) {
+                        if (!copied->objects) {
                             if (!render_extract_copy_object_list(&frame->world_objects, src_pick->objects)) {
-                                return false;
+                                return 0;
                             }
-                            objects_copied = true;
+                            copied->objects = true;
                         }
                         dst_pick->objects = &frame->world_objects;
                     }
@@ -788,7 +775,33 @@ b8 render_extract_frame_copy_packet(RENDER_EXTRACT_FRAME* frame, const RENDER_PA
         }
     }
 
-    return true;
+    return views;
+}
+
+b8 render_extract_frame_copy_packet(RENDER_EXTRACT_FRAME* frame, const RENDER_PACKET* src_packet) {
+    if (!frame || !src_packet) {
+        return false;
+    }
+    RENDER_PACKET* dst = &frame->packet;
+    yzero_memory(dst, sizeof(*dst));
+    dst->view_count = src_packet->view_count;
+    dst->window_count = src_packet->window_count;
+    dst->windows = src_packet->windows;  // Secondary windows always execute synchronously on Main Thread.
+    dst->skips_main_window = src_packet->skips_main_window;
+
+    dst->has_no_world = src_packet->has_no_world;
+    dst->camera = src_packet->camera;
+
+    COPIED_PARTS copied = {0};
+    if (src_packet->camera.texture) {
+        dst->camera.views = views_copy(frame, src_packet->camera.views, src_packet->camera.view_count, &copied);
+        if (!dst->camera.views) return false;
+    }
+    if (src_packet->view_count == 0 || !src_packet->views) {
+        return true;
+    }
+    dst->views = views_copy(frame, src_packet->views, src_packet->view_count, &copied);
+    return dst->views != 0;
 }
 
 b8 render_extract_pipeline_submit(RENDER_EXTRACT_PIPELINE* pipeline, RENDER_EXTRACT_FRAME* frame, b8 run_inline) {

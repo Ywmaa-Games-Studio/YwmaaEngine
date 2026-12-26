@@ -2,11 +2,13 @@
 
 #include "editor.h"
 #include "editor_console.h"
+#include "editor_gizmo.h"
 #include "editor_memory_overlay.h"
 #include "editor_settings.h"
 #include "panel_inspector.h"
 #include "panel_profiler.h"
 #include "panel_scene_tree.h"
+#include "panel_viewport.h"
 
 #include <core/yundo.h>
 #include <input/input.h>
@@ -21,6 +23,7 @@ typedef enum E_EDITOR_PANE {
     EDITOR_PANE_PROFILER,
     EDITOR_PANE_SCENE_TREE,
     EDITOR_PANE_INSPECTOR,
+    EDITOR_PANE_VIEWPORT,  // not inside a game, which shows its own view
     EDITOR_PANE_COUNT
 } E_EDITOR_PANE;
 
@@ -74,6 +77,8 @@ struct EDITOR {
     PANEL_PROFILER_STATE profiler;
     PANEL_SCENE_TREE_STATE scene_tree_panel;
     PANEL_INSPECTOR_STATE inspector_panel;
+    PANEL_VIEWPORT_STATE viewport;
+    EDITOR_GIZMO gizmo;
 };
 
 void editor_project_pane_build(EDITOR* editor);
@@ -89,6 +94,11 @@ b8 editor_selection_contains(const EDITOR* editor, ENTITY_HANDLE entity);
 void editor_selection_prune(EDITOR* editor);
 void editor_selection_remap(EDITOR* editor);
 void editor_selection_destroy(EDITOR* editor);
+
+/** @brief Whether keys go to a text field. */
+b8 editor_is_typing(void);
+/** @brief How much of a game's window the editor covers on the left, in UI units. */
+f32 editor_game_panel_width(void);
 
 // Undo/redo & shared scene actions.
 b8 editor_undo(EDITOR* editor);

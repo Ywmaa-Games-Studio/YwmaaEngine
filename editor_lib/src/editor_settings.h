@@ -29,3 +29,7 @@ b8 editor_settings_save(const char* path, const EDITOR_SETTINGS* settings);
 /** @brief The layout in a project's .ywmaa/local.cfg. The one inside a game has its own. False: none was saved. */
 b8 editor_layout_load(const PROJECT* project, b8 is_embedded, char out_layout[EDITOR_LAYOUT_MAX]);
 b8 editor_layout_save(const PROJECT* project, b8 is_embedded, const char* layout);
+
+/** @brief Where the Viewport's camera is, and its tools' settings. The same file. */
+b8 editor_view_load(const PROJECT* project, char out_view[256]);
+b8 editor_view_save(const PROJECT* project, const char* view);

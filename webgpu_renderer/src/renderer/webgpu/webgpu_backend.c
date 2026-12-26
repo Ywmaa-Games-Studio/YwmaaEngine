@@ -281,7 +281,7 @@ static void webgpu_shader_commit_instance_ubo(WEBGPU_CONTEXT* context, SHADER* f
     ycopy_memory(internal->cpu_instance_ring + dst_offset, internal->cpu_instance_shadow + src_offset, stride);
 
     u32 dynamic_offset = (u32)dst_offset;
-    webgpu_pass_set_bind_group(context, internal->renderpass->handle, BIND_GROUP_SET_INDEX_INSTANCE, internal->instance_bind_group, true, dynamic_offset);
+    webgpu_pass_set_bind_group(context, context->current_renderpass, BIND_GROUP_SET_INDEX_INSTANCE, internal->instance_bind_group, true, dynamic_offset);
     internal->instance_draw_dirty = false;
     //END Commit per-draw instance uniform slice.
 }
@@ -1597,7 +1597,7 @@ b8 webgpu_renderer_shader_use(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     context->current_shader = shader;
     WEBGPU_SHADER* internal_shader = shader->internal_data;
     if (context->bound_pipeline != internal_shader->pipeline.handle) {
-        wgpuRenderPassEncoderSetPipeline(internal_shader->renderpass->handle, internal_shader->pipeline.handle);
+        wgpuRenderPassEncoderSetPipeline(context->current_renderpass, internal_shader->pipeline.handle);
         context->bound_pipeline = internal_shader->pipeline.handle;
         internal_shader->instance_draw_dirty = true;
     }
@@ -1623,7 +1623,7 @@ b8 webgpu_renderer_shader_variant_use(RENDERER_PLUGIN* plugin, struct SHADER* sh
     }
     // The layouts of all variants are the same, so bind groups stay bound.
     if (context->bound_pipeline != pipeline->handle) {
-        wgpuRenderPassEncoderSetPipeline(internal->renderpass->handle, pipeline->handle);
+        wgpuRenderPassEncoderSetPipeline(context->current_renderpass, pipeline->handle);
         context->bound_pipeline = pipeline->handle;
     }
     return true;
@@ -1675,7 +1675,7 @@ b8 webgpu_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, struct SHADER *
         ycopy_memory(internal->cpu_global_ring + dst_offset, internal->cpu_global_shadow, s->global_ubo_stride);
 
         u32 dynamic_offset = (u32)dst_offset;
-        webgpu_pass_set_bind_group(context, internal->renderpass->handle, BIND_GROUP_SET_INDEX_GLOBAL, internal->global_bind_group, true, dynamic_offset);
+        webgpu_pass_set_bind_group(context, context->current_renderpass, BIND_GROUP_SET_INDEX_GLOBAL, internal->global_bind_group, true, dynamic_offset);
     }
 
     return true;
@@ -1791,7 +1791,7 @@ b8 webgpu_renderer_shader_apply_instance(RENDERER_PLUGIN* plugin, struct SHADER 
         }
         //END Check whether the textures bind group must be built or rebuilt.
 
-        webgpu_pass_set_bind_group(context, internal->renderpass->handle, BIND_GROUP_SET_INDEX_TEXTURES, object_state->instance_bind_state.textures_bind_group, false, 0);
+        webgpu_pass_set_bind_group(context, context->current_renderpass, BIND_GROUP_SET_INDEX_TEXTURES, object_state->instance_bind_state.textures_bind_group, false, 0);
     }
 
     return true;
@@ -1882,7 +1882,7 @@ b8 webgpu_renderer_uniform_set(RENDERER_PLUGIN* plugin, struct SHADER *frontend_
         if (uniform->scope == SHADER_SCOPE_LOCAL) {
             // Is local, using push constants. Do this immediately.
             wgpuRenderPassEncoderSetPushConstants(
-                internal->renderpass->handle,
+                context->current_renderpass,
                 WGPUShaderStage_Vertex | WGPUShaderStage_Fragment,
                 uniform->offset,
                 uniform->size,
@@ -2118,6 +2118,10 @@ void webgpu_renderer_render_target_destroy(RENDERER_PLUGIN* plugin, RENDER_TARGE
             target->attachment_count = 0;
         }
     }
+}
+
+void webgpu_renderer_render_target_retire(RENDERER_PLUGIN* plugin, RENDER_TARGET* target) {
+    webgpu_renderer_render_target_destroy(plugin, target, false);
 }
 
 TEXTURE* webgpu_renderer_window_attachment_get(RENDERER_PLUGIN* plugin, u8 index) {
@@ -2466,31 +2470,30 @@ b8 webgpu_buffer_copy_range(RENDERER_PLUGIN* plugin, RENDER_BUFFER* source, u64 
 
 b8 webgpu_buffer_draw(RENDERER_PLUGIN* plugin, RENDER_BUFFER* buffer, u64 offset, u32 element_count, b8 bind_only) {
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
-   WEBGPU_SHADER* internal = context->current_shader->internal_data;
    WEBGPU_BUFFER* webgpu_buffer = ((WEBGPU_BUFFER*)buffer->internal_data);
    WGPUBuffer buffer_handle = webgpu_buffer->handle;
     if (buffer->type == RENDERBUFFER_TYPE_VERTEX || buffer->type == RENDERBUFFER_TYPE_VERTEX_DYNAMIC) {
         // Bind vertex buffer at offset (skip if already bound at the exact offset).
         if (context->bound_vertex_buffer != buffer_handle || context->bound_vertex_offset != offset) {
-            wgpuRenderPassEncoderSetVertexBuffer(internal->renderpass->handle, 0, buffer_handle, offset, WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderSetVertexBuffer(context->current_renderpass, 0, buffer_handle, offset, WGPU_WHOLE_SIZE);
             context->bound_vertex_buffer = buffer_handle;
             context->bound_vertex_offset = offset;
         }
         if (!bind_only) {
             webgpu_shader_commit_instance_ubo(context, context->current_shader);
-            wgpuRenderPassEncoderDraw(internal->renderpass->handle, element_count, 1, 0, 0);
+            wgpuRenderPassEncoderDraw(context->current_renderpass, element_count, 1, 0, 0);
         }
         return true;
     } else if (buffer->type == RENDERBUFFER_TYPE_INDEX || buffer->type == RENDERBUFFER_TYPE_INDEX_DYNAMIC) {
         // Bind index buffer at offset using WGPU_WHOLE_SIZE so cached bindings remain valid for any index count.
         if (context->bound_index_buffer != buffer_handle || context->bound_index_offset != offset) {
-            wgpuRenderPassEncoderSetIndexBuffer(internal->renderpass->handle, buffer_handle, WGPUIndexFormat_Uint32, offset, WGPU_WHOLE_SIZE);
+            wgpuRenderPassEncoderSetIndexBuffer(context->current_renderpass, buffer_handle, WGPUIndexFormat_Uint32, offset, WGPU_WHOLE_SIZE);
             context->bound_index_buffer = buffer_handle;
             context->bound_index_offset = offset;
         }
         if (!bind_only) {
             webgpu_shader_commit_instance_ubo(context, context->current_shader);
-            wgpuRenderPassEncoderDrawIndexed(internal->renderpass->handle, element_count, 1, 0, 0, 0);
+            wgpuRenderPassEncoderDrawIndexed(context->current_renderpass, element_count, 1, 0, 0, 0);
         }
         return true;
     } else {
@@ -3338,7 +3341,8 @@ void webgpu_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* 
     } else {
         image_usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc | WGPUTextureUsage_RenderAttachment;
         image_aspect = WGPUTextureAspect_All;
-        image_format = webgpu_channel_count_to_format(t->channel_count, WGPUTextureFormat_RGBA8Unorm);
+        image_format = t->flags & TEXTURE_FLAG_WINDOW_FORMAT ? context->swapchain_format
+                                                             : webgpu_channel_count_to_format(t->channel_count, WGPUTextureFormat_RGBA8Unorm);
     }
     // NOTE: Lots of assumptions here, different texture types will require
     // different options here.
@@ -3419,7 +3423,12 @@ E_RHI_PIXEL_READ webgpu_renderer_texture_read_pixel_poll(RENDERER_PLUGIN* plugin
 void webgpu_renderer_texture_destroy(RENDERER_PLUGIN* plugin, TEXTURE* texture){
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     webgpu_device_poll(context);
+    webgpu_renderer_texture_retire(plugin, texture);
+}
 
+// WebGPU itself keeps what submitted frames use.
+void webgpu_renderer_texture_retire(RENDERER_PLUGIN* plugin, TEXTURE* texture) {
+    (void)plugin;
     WEBGPU_IMAGE* image = (WEBGPU_IMAGE*)texture->internal_data;
 
     if (image) {

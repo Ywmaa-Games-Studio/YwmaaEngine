@@ -459,6 +459,14 @@ typedef struct VULKAN_UPLOADS {
     u32 current;
 } VULKAN_UPLOADS;
 
+// Images and framebuffers that frames on their way may still use. A camera texture that changes its size retires a dozen.
+#define VULKAN_MAX_RETIRED 256
+typedef struct VULKAN_RETIRED {
+    VULKAN_IMAGE image;         // or nothing
+    VkFramebuffer framebuffer;  // or 0
+    u64 submission;             // the last one that can use it
+} VULKAN_RETIRED;
+
 typedef struct VULKAN_CONTEXT {
     // The framebuffer's current width.
     u32 framebuffer_width;
@@ -515,6 +523,10 @@ typedef struct VULKAN_CONTEXT {
     /** @brief The swapchain image (or XR eye image slot) being rendered to; also indexes per-image resources. */
     u32 image_index;
     u32 current_frame;
+    /** @brief Frames given to the GPU so far. */
+    u64 submission_count;
+    VULKAN_RETIRED retired[VULKAN_MAX_RETIRED];
+    u32 retired_count;
     /** @brief The command buffer recorded this frame: the image index, or the frame in flight in XR (where all eyes share one). */
     u32 command_buffer_index;
     /** @brief The Vulkan 1.x minor version in use (instance and device), shaders target it. */

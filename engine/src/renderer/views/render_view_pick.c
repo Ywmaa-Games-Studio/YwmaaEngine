@@ -2,6 +2,7 @@
 
 #include "core/logger.h"
 #include "core/ymemory.h"
+#include "core/engine.h"
 #include "core/event.h"
 #include "core/ystring.h"
 #include "core/uuid.h"
@@ -15,6 +16,7 @@
 #include "systems/camera_system.h"
 #include "systems/render_view_system.h"
 #include "renderer/render_objects.h"
+#include "renderer/render_scene.h"
 #include "renderer/render_extract.h"
 #include "renderer/renderer_frontend.h"
 #include "ui/ui_host.h"
@@ -71,6 +73,9 @@ typedef struct RENDER_VIEW_PICK_INTERNAL_DATA {
     u64 handled_pick_seq;
     // The pixel under the pointer is copied in the frame that draws the pick image, and arrives a frame or two later.
     b8 read_wanted;
+    // The request that the pixel on its way is for (0: the pointer), and the last one that was drawn.
+    u32 read_request;
+    u32 handled_request;
     Vector4 viewport;  // see render_view_pick_viewport_set
     // u32 render_mode;
 } RENDER_VIEW_PICK_INTERNAL_DATA;
@@ -82,7 +87,27 @@ static struct {
     Vector4 viewport;
 } last_pointer;
 
+// render_view_pick_request(). Only the main thread uses it.
+static struct {
+    u32 number;  // 0: there was none yet
+    b8 is_open;
+    struct RENDER_SCENE* scene;
+    Camera camera;
+    Vector4 viewport;
+    i32 x, y;
+#ifdef YPLATFORM_WEB
+    u32 answer;
+#endif
+} request;
+
 #ifndef YPLATFORM_WEB
+// The number of the last answered request above the ID.
+#if defined(RENDER_EXTRACT_NO_THREADS)
+static u64 request_answer;
+#else
+static _Atomic u64 request_answer;
+#endif
+
 // Hover ID published by Render Thread and dispatched on Main Thread via render_view_pick_flush_events().
 #if defined(RENDER_EXTRACT_NO_THREADS)
 static u32 pending_hover_id = INVALID_ID;
@@ -92,6 +117,51 @@ static _Atomic u32 pending_hover_id = INVALID_ID;
 static _Atomic b8 pending_hover_valid = false;
 #endif
 #endif
+
+u32 render_view_pick_request(struct RENDER_SCENE* scene, struct Camera* camera, Vector4 viewport, i32 x, i32 y) {
+    if (++request.number == 0) request.number = 1;
+    request.is_open = true;
+    request.scene = scene;
+    request.camera = *camera;
+    request.viewport = viewport;
+    request.x = x;
+    request.y = y;
+#ifdef YPLATFORM_WEB
+    // Pixels can't be read there, so the nearest box around an object is the answer.
+    Matrice4 view_projection = Matrice4_multiply(camera_view_get(&request.camera), camera_projection_get(&request.camera, viewport.z / viewport.w));
+    Matrice4 to_world = Matrice4_inverse(view_projection);
+    const f32 screen_x = 2.0f * ((f32)x + 0.5f - viewport.x) / viewport.z - 1.0f, screen_y = 1.0f - 2.0f * ((f32)y + 0.5f - viewport.y) / viewport.w;
+    const Vector4 far_point = Vector4_multiply_Matrice4((Vector4){{{screen_x, screen_y, 1.0f, 1.0f}}}, to_world);
+    const Vector3 target = {{{far_point.x / far_point.w, far_point.y / far_point.w, far_point.z / far_point.w}}};
+    request.answer = render_scene_box_hit_by_ray(scene, request.camera.position, Vector3_sub(target, request.camera.position));
+#endif
+    engine_request_redraw();
+    return request.number;
+}
+
+b8 render_view_pick_answer_get(u32 number, u32* out_id) {
+    if (number != request.number) return false;
+#ifdef YPLATFORM_WEB
+    *out_id = request.answer;
+#else
+    const u64 answer = PICK_LOAD_ACQUIRE(&request_answer);
+    if ((u32)(answer >> 32) != number) {
+        engine_request_redraw();
+        return false;
+    }
+    *out_id = (u32)answer;
+#endif
+    request.is_open = false;
+    return true;
+}
+
+struct RENDER_SCENE* render_view_pick_requested_scene_get(void) {
+#ifdef YPLATFORM_WEB
+    return 0;
+#else
+    return request.is_open && (u32)(PICK_LOAD_ACQUIRE(&request_answer) >> 32) != request.number ? request.scene : 0;
+#endif
+}
 
 static void pick_mark_dirty(RENDER_VIEW_PICK_INTERNAL_DATA* data) {
     PICK_FETCH_ADD(&data->pick_request_seq, 1u);
@@ -247,6 +317,8 @@ b8 render_view_pick_on_create(struct RENDER_VIEW* self) {
         PICK_STORE_RELEASE(&data->pick_request_seq, last_pointer.is_known ? 1u : 0u);
         data->handled_pick_seq = 0u;
         data->read_wanted = false;
+        data->read_request = 0;
+        data->handled_request = 0;
         data->viewport = last_pointer.viewport;
 
         yzero_memory(&data->color_target_attachment_texture, sizeof(TEXTURE));
@@ -380,6 +452,15 @@ b8 render_view_pick_on_packet_build(const struct RENDER_VIEW* self, struct LINEA
     packet_data->mouse_x = internal_data->mouse_x;
     packet_data->mouse_y = internal_data->mouse_y;
     packet_data->pick_request_seq = PICK_LOAD_ACQUIRE(&internal_data->pick_request_seq);
+    if (packet_data->request_number) {
+        world_camera = &request.camera;
+        packet_data->request_number = request.number;
+        packet_data->viewport = request.viewport;
+        packet_data->has_viewport = true;
+        packet_data->world_aspect = request.viewport.z / request.viewport.w;
+        packet_data->mouse_x = (i16)request.x;
+        packet_data->mouse_y = (i16)request.y;
+    }
     if (world_camera) {
         packet_data->world_view = camera_view_get(world_camera);
         packet_data->world_projection = camera_projection_get(world_camera, packet_data->world_aspect);
@@ -425,6 +506,10 @@ void render_view_pick_on_packet_destroy(const struct RENDER_VIEW* self, struct R
 }
 
 #ifndef YPLATFORM_WEB
+static void request_answered(u32 number, u32 id) {
+    PICK_STORE_RELEASE(&request_answer, (u64)number << 32 | id);
+}
+
 static void hover_changed(u32 id) {
     PICK_STORE_RELEASE(&pending_hover_id, id);
     PICK_STORE_RELEASE(&pending_hover_valid, true);
@@ -451,7 +536,9 @@ static b8 pick_result_read(RENDER_VIEW_PICK_INTERNAL_DATA* data) {
         u32 id = INVALID_ID;
         rgbu_to_u32(pixel[0], pixel[1], pixel[2], &id);
         // Pure white is where nothing was drawn.
-        hover_changed(id == 0x00FFFFFF ? INVALID_ID : id);
+        if (id == 0x00FFFFFF) id = INVALID_ID;
+        if (data->read_request) request_answered(data->read_request, id);
+        else hover_changed(id);
     }
     data->read_wanted = false;
     return true;
@@ -473,11 +560,17 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     PICK_PACKET_DATA* packet_data = (PICK_PACKET_DATA*)packet->extended_data;
     const u64 req_seq = packet_data->pick_request_seq;
     // While a pixel is on its way, a pointer that moves on is looked at in a later frame.
-    if (!pick_result_read(data) || req_seq == data->handled_pick_seq) {
+    const u32 request_number = packet_data->request_number;
+    if (!pick_result_read(data) || (request_number ? request_number == data->handled_request : req_seq == data->handled_pick_seq)) {
         return true;
     }
     u16 pixel_x = 0, pixel_y = 0;
     if (!render_view_pick_pixel_get(packet_data->viewport, packet_data->mouse_x, packet_data->mouse_y, self->width, self->height, &pixel_x, &pixel_y)) {
+        if (request_number) {
+            data->handled_request = request_number;
+            request_answered(request_number, INVALID_ID);
+            return true;
+        }
         data->handled_pick_seq = req_seq;
         hover_changed(INVALID_ID);
         return true;
@@ -622,7 +715,10 @@ b8 render_view_pick_on_render(const struct RENDER_VIEW* self, const struct RENDE
     }
 
     data->read_wanted = renderer_texture_read_pixel_begin(&data->color_target_attachment_texture, pixel_x, pixel_y);
-    data->handled_pick_seq = req_seq;
+    data->read_request = request_number;
+    // Without a copy, the next frame tries again.
+    if (!request_number) data->handled_pick_seq = req_seq;
+    else if (data->read_wanted) data->handled_request = request_number;
 
     return true;
 #endif
@@ -648,6 +744,7 @@ b8 render_view_pick_attachment_target_regenerate(struct RENDER_VIEW* self, u32 p
 
     // What was drawn is gone, so draw it again. A pixel still on its way is from before.
     data->read_wanted = false;
+    data->handled_request = 0;
     pick_mark_dirty(data);
 
     // Destroy current attachment if it exists.

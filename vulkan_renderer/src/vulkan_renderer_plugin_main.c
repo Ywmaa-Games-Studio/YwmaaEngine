@@ -28,6 +28,7 @@ b8 vulkan_renderer_create(void* out_interface) {
 
     out_renderer_backend->texture_create = vulkan_renderer_texture_create;
     out_renderer_backend->texture_destroy = vulkan_renderer_texture_destroy;
+    out_renderer_backend->texture_retire = vulkan_renderer_texture_retire;
     out_renderer_backend->texture_create_writeable = vulkan_renderer_texture_create_writeable;
     out_renderer_backend->texture_resize = vulkan_renderer_texture_resize;
     out_renderer_backend->texture_write_data = vulkan_renderer_texture_write_data;
@@ -56,6 +57,7 @@ b8 vulkan_renderer_create(void* out_interface) {
 
     out_renderer_backend->render_target_create = vulkan_renderer_render_target_create;
     out_renderer_backend->render_target_destroy = vulkan_renderer_render_target_destroy;
+    out_renderer_backend->render_target_retire = vulkan_renderer_render_target_retire;
 
     out_renderer_backend->renderpass_create = vulkan_renderpass_create;
     out_renderer_backend->renderpass_destroy = vulkan_renderpass_destroy;

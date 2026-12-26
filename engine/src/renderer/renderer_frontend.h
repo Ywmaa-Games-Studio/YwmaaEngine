@@ -472,6 +472,15 @@ YAPI b8 renderer_camera_matrices_get(Matrice4* out_view, Matrice4* out_projectio
 YAPI TEXTURE* renderer_hdr_attachment_get(u8 index);
 
 /**
+ * @brief The target of a view's pass for an output: an image of the window, or what a camera texture is drawn with
+ * (renderer/camera_texture.h). Sets the pass's render area to its size, so call it right before the pass begins.
+ * @return 0 if there is none.
+ */
+RENDER_TARGET* renderer_pass_target_get(RENDERPASS* pass, u64 output_index);
+/** @brief Which part of buffers with a part for each image of the window belongs to this frame. The output can be a camera texture's. */
+u32 renderer_frame_slot_get(u64 output_index);
+
+/**
  * @brief Returns the current window attachment index.
  */
 YAPI u8 renderer_window_attachment_index_get(void);
@@ -740,3 +749,5 @@ YAPI void renderer_scene_analysis_set(const SCENE_ANALYSIS* scene);
 YAPI SCENE_ANALYSIS renderer_scene_analysis_get(void);
 YAPI RENDERER_GRAPHICS_SETTINGS renderer_graphics_settings_get(void);
 YAPI void renderer_graphics_settings_set(const RENDERER_GRAPHICS_SETTINGS* settings);
+/** @brief Goes up when the settings are set. */
+YAPI u64 renderer_graphics_settings_revision_get(void);

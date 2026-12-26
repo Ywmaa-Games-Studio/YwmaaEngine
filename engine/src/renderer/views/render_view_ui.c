@@ -43,6 +43,16 @@ void render_view_ui_texture_forget(const TEXTURE_MAP* map) {
     render_view_ui_windows_texture_forget(map);
 }
 
+b8 render_view_ui_lines_camera_prepare(u8 output_index) {
+    if (!active_data || !render_view_ui_lines_prepare(&active_data->lines, &active_data->depth, output_index)) return false;
+    render_view_ui_depth_prepare(&active_data->depth, output_index);
+    return true;
+}
+
+void render_view_ui_lines_camera_draw(u8 output_index) {
+    render_view_ui_lines_draw(&active_data->lines, &active_data->depth, output_index);
+}
+
 static void layers_draw(RENDER_VIEW_UI_INTERNAL_DATA* data, const UI_DRAW_LAYERS* layers, const Matrice4* projection, const Matrice4* view, u64 frame_number) {
     const UI_HOST* host = ui_host_get_current();
     Matrice4 model = Matrice4_identity();

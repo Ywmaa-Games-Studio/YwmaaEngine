@@ -78,3 +78,42 @@ Finished steps of [roadmap-editor.md](roadmap-editor.md), with how they work, wh
 - **Linux, on a virtual X11 screen (`Xvfb`):** standalone `ywmaa` on Vulkan (**1.00%** idle CPU, 0 errors, exit 0) and WebGPU (**2.00%** idle CPU, 0 errors, exit 0) visually inspected via screenshots (Scene Tree, Inspector, `+` Create menu, `Edit` menu with dynamic `Undo Create Mesh   Ctrl+Z`, and `Ctrl+Z` undo); embedded testbed (`-Deditor=true`, `L` to load Sponza then `F7`, Vulkan, 0 errors, exit 0) showing live Scene Tree + Inspector side-by-side with the 3D scene.
 - **Builds:** `-Dui=none`, `-Dui=imgui`, Windows (`x86_64-windows`), Android (`aarch64-linux-android`), and web (`wasm32-emscripten`).
 - **Not tried:** Windows/Wayland/macOS runtime, or dragging/editing live with a physical mouse.
+
+## 3D viewport, picking, and gizmos (2026-12-26)
+
+**Use** (the keys work while the pointer is over the viewport):
+
+| | |
+|---|---|
+| Select | click, **Shift** to add |
+| Fly | hold the right button, **WASD**, **Q**/**E** down and up, **Shift** faster, wheel for the speed |
+| Turn around the target | middle button, or **Alt** and the left one |
+| Pan, zoom | **Shift** and the middle button, wheel |
+| Look at the selection | **F** |
+| Select, move, rotate, scale | **Q** **W** **E** **R**, or **1** **2** **3** and the buttons |
+| Local or world, snap, grid | **T**, **Y** (**Ctrl** turns snapping around during a drag), **G** |
+| Nudge | arrows, **Page Up**, **Page Down**; **Shift** ten times as far |
+| Cancel a drag | **Escape** |
+
+Inside a game (**F7**) picking and the gizmos work in the game's own view, without a pane, a grid or a camera of the editor. Only the number keys choose tools there, because **W** moves the game's camera, and the arrows don't nudge.
+
+**How it works:**
+- **The pane** ([panel_viewport.h](../editor_lib/src/panel_viewport.h)) shows a camera texture ([camera_texture.h](../engine/src/renderer/camera_texture.h), [how it works](renderer-history.md#cameras-that-draw-into-textures)). The camera is saved per project in `.ywmaa/local.cfg`.
+- **Gizmos** ([editor_gizmo.h](../editor_lib/src/editor_gizmo.h)), the grid, the boxes around the selection, and the signs for lights and cameras are debug lines. So they look the same in a game's view and on both backends.
+- **A drag is one step for undo.** Every frame starts from the values at the start of the drag, so nothing adds up. Of selected entities inside each other, only the outermost one is changed. Nudges of the same selection join into one step.
+- **Picking** asks the GPU for the pixel under the pointer and gets the answer some frames later. Signs of lights and cameras are picked on the CPU, as they have no mesh.
+
+**Known limits:**
+- Scaling is always along the entity's own axes.
+- The first time a letter or digit is shown, the UI's font atlas is uploaded, and Vulkan waits for that (7 times in the first drags, for the digits of the readout, then never again). It's the same for all text of the UI ([renderer roadmap](roadmap-renderer.md#smaller-items)).
+
+**Checked:**
+- **Linux, on virtual X11 screens,** on Vulkan and WebGPU with validation, by script and screenshots: everything in the table above, undo, Escape during a drag, several entities at once, resizing the pane. No validation errors. The two backends' pictures differ in about 840 pixels by more than 4%.
+- **Waiting for the GPU:** `vkDeviceWaitIdle` and `vkQueueWaitIdle` were counted where the renderer looks them up. Resizing the pane: 0. Picking, tools and undo: 0. Drags: 0 after the letters above.
+- **`--vulkan-legacy`, `--no-mdi`, with and without the Render Thread, `--stress-swap=2` and `--stress-rebuild=2`:** no failures, no leaked textures.
+- **While nothing happens:** 0 to 1% of a core.
+- **In the testbed (F7):** picking, tools, drags, undo, and closing the editor during a drag.
+- **Tests:** 8 new ones in [editor_viewport_tests.c](../test/src/editor/editor_viewport_tests.c). `zig build test`: 570 passed, 1 skipped, and all other suites passed.
+- **Pictures:** `zig build pictures -Doptimize=ReleaseFast`: all the same in the 5 modes. They don't show the editor.
+- **Builds:** `-Dui=none`, `-Dui=imgui`, Windows, Android and web.
+- **Not tried:** Windows, Wayland, a real mouse, a real desktop.

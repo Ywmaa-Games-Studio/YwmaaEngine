@@ -1,5 +1,8 @@
 #include "render_scene.h"
 
+#include "renderer/camera_texture.h"
+#include "renderer/views/render_view_pick.h"
+
 #include "core/frame_data.h"
 #include "core/identifier.h"
 #include "core/logger.h"
@@ -158,6 +161,7 @@ typedef struct RENDER_SCENE {
     u32* animation_batch_slots;
     u32 animation_batch_capacity;
     f32 animation_delta;     // seconds to move the animations by with the next frame
+    u64 picture_revision;    // counts what the list's revision doesn't
     //END World objects
 } RENDER_SCENE;
 
@@ -1486,7 +1490,103 @@ static void scene_objects_refresh(RENDER_SCENE* scene) {
 }
 //END World object list
 
+//START Asking about instances
+b8 render_scene_instance_box_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Extents3D* out_box, Matrice4* out_transform) {
+    const RENDER_SCENE_INSTANCE_SLOT* slot = instance_slot_get_const(scene, handle);
+    if (!slot || !slot->gpu_loaded || slot->gpu_mesh.generation == INVALID_ID_U8 || !slot->gpu_mesh.geometry_count) return false;
+    b8 has_box = false;
+    for (u32 i = 0; i < slot->gpu_mesh.geometry_count; ++i) {
+        const GEOMETRY* geometry = slot->gpu_mesh.geometries[i];
+        if (!geometry) continue;
+        if (!has_box) *out_box = geometry->extents;
+        for (u32 axis = 0; axis < 3; ++axis) {
+            out_box->min.elements[axis] = YMIN(out_box->min.elements[axis], geometry->extents.min.elements[axis]);
+            out_box->max.elements[axis] = YMAX(out_box->max.elements[axis], geometry->extents.max.elements[axis]);
+        }
+        has_box = true;
+    }
+    Transform transform = slot->transform;
+    *out_transform = transform_world_get(&transform);
+    return has_box;
+}
+
+RENDER_INSTANCE_HANDLE render_scene_instance_from_pick(const struct RENDER_SCENE* scene, u32 pick_id) {
+    for (u32 i = 0; scene && pick_id != INVALID_ID && i < RENDER_SCENE_MAX_INSTANCES; ++i) {
+        const RENDER_SCENE_INSTANCE_SLOT* slot = &scene->instances[i];
+        // Pick pictures have 24 bits.
+        if (slot->active && (slot->unique_id & 0xFFFFFFu) == pick_id) return (RENDER_INSTANCE_HANDLE){i, slot->generation};
+    }
+    return RENDER_INSTANCE_HANDLE_INVALID;
+}
+
+u32 render_scene_box_hit_by_ray(const struct RENDER_SCENE* scene, Vector3 origin, Vector3 direction) {
+    u32 found = INVALID_ID;
+    f32 nearest = Y_INFINITY;
+    for (u32 i = 0; scene && i < scene->objects.count; ++i) {
+        const RENDER_OBJECT* object = &scene->objects.objects[i];
+        f32 enter = 0.0f, leave = nearest;
+        for (u32 axis = 0; axis < 3 && enter <= leave; ++axis) {
+            const f32 distance = object->center.elements[axis] - origin.elements[axis], half = object->half_extents.elements[axis];
+            if (yabs(direction.elements[axis]) < 1e-9f) {
+                if (yabs(distance) > half) leave = -1.0f;
+                continue;
+            }
+            const f32 a = (distance - half) / direction.elements[axis], b = (distance + half) / direction.elements[axis];
+            enter = YMAX(enter, YMIN(a, b));
+            leave = YMIN(leave, YMAX(a, b));
+        }
+        if (enter > leave) continue;
+        nearest = enter;
+        found = object->draw.unique_id;
+    }
+    return found;
+}
+//END Asking about instances
+
 //START One-way frame packet submission
+static b8 sky_packet_build(RENDER_SCENE* scene, struct Camera* camera, f32 aspect, FRAME_DATA* frame_data, RENDER_VIEW_PACKET* out_packet) {
+    if (!scene->world_loaded || !scene->skybox.active || !scene->skybox.gpu_loaded || !scene->skybox.gpu_skybox) return true;
+    SKYBOX_PACKET_DATA data = {.sb = scene->skybox.gpu_skybox, .camera = camera, .aspect = aspect};
+    if (render_view_system_packet_build(out_packet->view, frame_data->frame_allocator, &data, out_packet)) return true;
+    PRINT_ERROR("Failed to build the packet for view 'skybox'.");
+    return false;
+}
+
+static b8 world_packet_build(RENDER_SCENE* scene, struct Camera* camera, f32 aspect, b8 is_exact, FRAME_DATA* frame_data, RENDER_VIEW_PACKET* out_packet) {
+    scene_objects_refresh(scene);
+    scene_animations_update(scene);
+    // Automatic culling uses this from the next frame on.
+    renderer_scene_analysis_set(&scene->analysis);
+    WORLD_PACKET_DATA data = {.objects = &scene->objects, .camera = camera, .aspect = aspect, .is_exact = is_exact};
+    const b8 is_built = render_view_system_packet_build(out_packet->view, frame_data->frame_allocator, &data, out_packet);
+    frame_data->drawn_mesh_count = out_packet->opaque_indices ? out_packet->opaque_count + out_packet->transparent_count : scene->objects.count;
+    if (!is_built) PRINT_ERROR("Failed to build the packet for view 'world'.");
+    return is_built;
+}
+
+u64 render_scene_picture_revision_get(struct RENDER_SCENE* scene) {
+    scene_objects_refresh(scene);
+    if (scene->animation_delta != 0.0f) {
+        for (u32 i = 0; i < scene->skinned_count; ++i) {
+            const ANIMATION_PLAYER* player = &scene->instances[scene->skinned_instances[i]].animation.player;
+            if ((player->current.clip >= 0 && player->speed != 0.0f) || player->fade_time < player->fade_duration) {
+                ++scene->picture_revision;
+                break;
+            }
+        }
+    }
+    const Skybox* sky = scene->world_loaded && scene->skybox.active && scene->skybox.gpu_loaded ? scene->skybox.gpu_skybox : 0;
+    return scene->objects.revision + scene->picture_revision * 0x9E3779B97F4A7C15ull + (u64)(uintptr_t)sky * 31u + (sky && sky->ibl_baked ? 1u : 0u);
+}
+
+b8 render_scene_camera_packets_build(struct RENDER_SCENE* scene, struct Camera* camera, f32 aspect, b8 is_exact, struct FRAME_DATA* frame_data, struct RENDER_VIEW_PACKET* out_packets) {
+    yzero_memory(out_packets, sizeof(RENDER_VIEW_PACKET) * 2);
+    out_packets[0].view = render_view_system_get("skybox");
+    out_packets[1].view = render_view_system_get("world");
+    return sky_packet_build(scene, camera, aspect, frame_data, &out_packets[0]) &&
+           world_packet_build(scene, camera, aspect, is_exact, frame_data, &out_packets[1]);
+}
+
 b8 render_scene_build_packet(
     struct RENDER_SCENE* scene,
     struct Camera* camera,
@@ -1495,58 +1595,40 @@ b8 render_scene_build_packet(
     struct FRAME_DATA* p_frame_data,
     struct RENDER_PACKET* out_packet) {
     (void)aspect;  // The world view culls with its own.
-    if (!scene || !p_frame_data || !out_packet) {
+    if (!p_frame_data || !out_packet) {
         return false;
     }
-    out_packet->view_count = 4;
+    if (!scene && !camera_textures_packet_add(out_packet, p_frame_data)) return false;
+    out_packet->has_no_world = !scene;
+    // Sky and world first, if there is one.
+    const u32 first = scene ? 2 : 0;
+    out_packet->view_count = (u16)(first + 2);
     out_packet->views = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(RENDER_VIEW_PACKET) * out_packet->view_count);
     yzero_memory(out_packet->views, sizeof(RENDER_VIEW_PACKET) * out_packet->view_count);
-
-    out_packet->views[0].view = render_view_system_get("skybox");
-    out_packet->views[1].view = render_view_system_get("world");
-    out_packet->views[2].view = render_view_system_get("ui");
-    out_packet->views[3].view = render_view_system_get("pick");
-
-    // Skybox view
-    if (scene->world_loaded && scene->skybox.active && scene->skybox.gpu_loaded && scene->skybox.gpu_skybox) {
-        SKYBOX_PACKET_DATA skybox_data = {0};
-        skybox_data.sb = scene->skybox.gpu_skybox;
-        if (!render_view_system_packet_build(out_packet->views[0].view, p_frame_data->frame_allocator, &skybox_data, &out_packet->views[0])) {
-            PRINT_ERROR("render_scene_build_packet: failed to build packet for view 'skybox'.");
-            return false;
+    RENDER_VIEW_PACKET* ui_view = &out_packet->views[first];
+    RENDER_VIEW_PACKET* pick_view = &out_packet->views[first + 1];
+    ui_view->view = render_view_system_get("ui");
+    pick_view->view = render_view_system_get("pick");
+    if (scene) {
+        out_packet->views[0].view = render_view_system_get("skybox");
+        out_packet->views[1].view = render_view_system_get("world");
+        if (!sky_packet_build(scene, 0, 0.0f, p_frame_data, &out_packet->views[0])) return false;
+        // The world is also active without a loaded world file for the 1M-cube stress scene and for UI panels.
+        const UI_HOST* ui_host = ui_host_get_current();
+        const b8 has_panels = ui_host && ui_host->panel_count > 0;
+        if ((scene->world_loaded || renderer_graphics_settings_get().cube_stress_count > 0 || has_panels) && camera) {
+            if (!world_packet_build(scene, 0, 0.0f, false, p_frame_data, &out_packet->views[1])) return false;
+        } else {
+            SCENE_ANALYSIS empty = {0};
+            renderer_scene_analysis_set(&empty);
         }
-    }
-
-    // World view (also active without a loaded world file for the 1M-cube stress scene and for UI panels).
-    RENDERER_GRAPHICS_SETTINGS world_gfx = renderer_graphics_settings_get();
-    const UI_HOST* ui_host = ui_host_get_current();
-    b8 has_panels = ui_host && ui_host->panel_count > 0;
-    if ((scene->world_loaded || world_gfx.cube_stress_count > 0 || has_panels) && camera) {
-        scene_objects_refresh(scene);
-        scene_animations_update(scene);
-        // Automatic culling uses this from the next frame on.
-        renderer_scene_analysis_set(&scene->analysis);
-
-        WORLD_PACKET_DATA world_data = {0};
-        world_data.objects = &scene->objects;
-        b8 world_ok = render_view_system_packet_build(out_packet->views[1].view, p_frame_data->frame_allocator, &world_data, &out_packet->views[1]);
-        p_frame_data->drawn_mesh_count = out_packet->views[1].opaque_indices
-            ? out_packet->views[1].opaque_count + out_packet->views[1].transparent_count
-            : scene->objects.count;
-        if (!world_ok) {
-            PRINT_ERROR("render_scene_build_packet: failed to build packet for view 'world'.");
-            return false;
-        }
-    } else {
-        SCENE_ANALYSIS empty = {0};
-        renderer_scene_analysis_set(&empty);
     }
 
     // UI view
     UI_PACKET_DATA ui_packet = {0};
     Mesh** ui_meshes = linear_allocator_allocate(p_frame_data->frame_allocator, sizeof(Mesh*) * RENDER_SCENE_MAX_UI_QUADS);
     u32 ui_mesh_count = 0;
-    for (u32 i = 0; i < RENDER_SCENE_MAX_UI_QUADS; ++i) {
+    for (u32 i = 0; scene && i < RENDER_SCENE_MAX_UI_QUADS; ++i) {
         RENDER_SCENE_UI_QUAD_SLOT* slot = &scene->ui_quads[i];
         if (slot->active && slot->gpu_loaded && slot->gpu_mesh.generation != INVALID_ID_U8) {
             slot->gpu_mesh.transform = slot->transform;
@@ -1556,7 +1638,7 @@ b8 render_scene_build_packet(
     ui_packet.mesh_data.mesh_count = ui_mesh_count;
     ui_packet.mesh_data.meshes = ui_meshes;
     ui_packet.ui_layers = ui_layers;
-    if (!render_view_system_packet_build(out_packet->views[2].view, p_frame_data->frame_allocator, &ui_packet, &out_packet->views[2])) {
+    if (!render_view_system_packet_build(ui_view->view, p_frame_data->frame_allocator, &ui_packet, ui_view)) {
         PRINT_ERROR("render_scene_build_packet: failed to build packet for view 'ui'.");
         return false;
     }
@@ -1564,8 +1646,19 @@ b8 render_scene_build_packet(
     // Pick view (uses both world and UI data)
     PICK_PACKET_DATA pick_packet = {0};
     pick_packet.ui_mesh_data = ui_packet.mesh_data;
-    pick_packet.objects = out_packet->views[1].objects;
-    if (!render_view_system_packet_build(out_packet->views[3].view, p_frame_data->frame_allocator, &pick_packet, &out_packet->views[3])) {
+    pick_packet.objects = scene ? out_packet->views[1].objects : 0;
+    // Someone asked about a picture. A frame has the objects of one scene only, so another scene has to wait.
+    RENDER_SCENE* picked = render_view_pick_requested_scene_get();
+    const RENDER_OBJECT_LIST* drawn = out_packet->camera.texture ? out_packet->camera.views[1].objects : pick_packet.objects;
+    if (picked && !drawn) {
+        scene_objects_refresh(picked);
+        pick_packet.objects = &picked->objects;
+        pick_packet.request_number = 1;
+    } else if (picked && drawn == &picked->objects) {
+        pick_packet.objects = drawn;
+        pick_packet.request_number = 1;
+    }
+    if (!render_view_system_packet_build(pick_view->view, p_frame_data->frame_allocator, &pick_packet, pick_view)) {
         PRINT_ERROR("render_scene_build_packet: failed to build packet for view 'pick'.");
         return false;
     }

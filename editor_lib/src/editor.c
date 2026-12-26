@@ -13,6 +13,7 @@
 #include <io/filesystem.h>
 #include <platform/platform.h>
 #include <platform/platform_shell.h>
+#include <renderer/render_scene.h>
 #include <scene/scene_file.h>
 #include <systems/resource_system.h>
 #include <ui/ui_core.h>
@@ -25,7 +26,7 @@
 
 #define SETTINGS_PATH "user://editor.cfg"
 
-static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector"};
+static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector", "Viewport"};
 
 //START Selection
 void editor_selection_clear(EDITOR* editor) {
@@ -168,6 +169,7 @@ void editor_selection_rename_begin(EDITOR* editor) {
 
 //START Scene lifecycle & undo
 static void scene_close(EDITOR* editor) {
+    panel_viewport_scene_close(editor);
     if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
     // Destroy SCENE_UNDO before both its journal and its SCENE_TREE (scene_tree_destroy touches tree->undo).
     if (editor->scene_undo) {
@@ -176,6 +178,7 @@ static void scene_close(EDITOR* editor) {
     }
     if (editor->owns_scene && editor->scene_tree) {
         scene_tree_destroy(editor->scene_tree);
+        if (editor->viewport.render_scene) render_scene_unload_world_deferred(editor->viewport.render_scene);
     }
     editor->scene_tree = 0;
     editor->owns_scene = false;
@@ -192,7 +195,7 @@ static void scene_close(EDITOR* editor) {
 static void scene_open_entry(EDITOR* editor) {
     scene_close(editor);
     if (!editor->has_project) return;
-    SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = 0});
+    SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = editor->viewport.render_scene});
     if (!tree) {
         PRINT_ERROR("Failed to create the editor's scene tree.");
         return;
@@ -238,6 +241,7 @@ static void scene_open_entry(EDITOR* editor) {
     editor->scene_root = root;
     scene_tree_update(tree);
     yundo_saved_set(journal);
+    if (editor_view_load(&editor->project, editor->viewport.view_saved)) panel_viewport_view_read(editor, editor->viewport.view_saved);
 }
 
 void editor_scene_set(EDITOR* editor, SCENE_TREE* tree) {
@@ -266,12 +270,14 @@ void editor_active_set(EDITOR* editor, b8 is_active) {
     if (!is_active) {
         editor->shortcut = (E_KEYS)0;
         editor->shortcut_shift = false;
+        editor_gizmo_finish(editor);
         if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
     }
 }
 
 static b8 undo_or_redo(EDITOR* editor, b8 is_redo) {
     if (!editor || !editor->undo_journal || !editor->scene_undo) return false;
+    editor_gizmo_finish(editor);
     panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
     const b8 ok = is_redo ? yundo_redo(editor->undo_journal) : yundo_undo(editor->undo_journal);
     if (!ok) return false;
@@ -308,11 +314,13 @@ static void layout_reset(EDITOR* editor) {
         ui_dock_add_tab(dock, bottom, EDITOR_PANE_CONSOLE);
         return;
     }
-    u32 left = 0, right = 0;
-    ui_dock_split(dock, dock->root, UI_AXIS_Y, 0.68f, &top, &bottom);
-    ui_dock_split(dock, top, UI_AXIS_X, 0.32f, &left, &right);
+    u32 left = 0, middle = 0, right = 0;
+    ui_dock_split(dock, dock->root, UI_AXIS_Y, 0.74f, &top, &bottom);
+    ui_dock_split(dock, top, UI_AXIS_X, 0.18f, &left, &right);
+    ui_dock_split(dock, right, UI_AXIS_X, 0.62f, &middle, &right);
     ui_dock_add_tab(dock, left, EDITOR_PANE_SCENE_TREE);
     ui_dock_add_tab(dock, left, EDITOR_PANE_PROJECT);
+    ui_dock_add_tab(dock, middle, EDITOR_PANE_VIEWPORT);
     ui_dock_add_tab(dock, right, EDITOR_PANE_INSPECTOR);
     ui_dock_add_tab(dock, bottom, EDITOR_PANE_CONSOLE);
 }
@@ -368,8 +376,20 @@ static void project_save_changes(EDITOR* editor) {
     if (!project_save(&editor->project)) ui_toast(UI_TOAST_ERROR, "The project couldn't be saved. The console says why.", 0.0f);
 }
 
+static void view_save(EDITOR* editor) {
+    PANEL_VIEWPORT_STATE* viewport = &editor->viewport;
+    viewport->drag_ended = false;
+    if (editor->is_embedded || !viewport->has_view) return;
+    char view[sizeof(viewport->view_saved)];
+    panel_viewport_view_write(editor, view);
+    if (strings_equal(view, viewport->view_saved)) return;
+    ycopy_memory(viewport->view_saved, view, sizeof(view));
+    editor_view_save(&editor->project, view);
+}
+
 static void editor_save(EDITOR* editor) {
     if (!editor->has_project) return;
+    view_save(editor);
     project_save_changes(editor);
     layout_save(editor);
 }
@@ -508,6 +528,8 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     panel_profiler_init(&editor->profiler);
     panel_scene_tree_init(&editor->scene_tree_panel);
     panel_inspector_init(&editor->inspector_panel);
+    panel_viewport_init(&editor->viewport, config->render_scene, config->is_embedded ? config->camera : 0);
+    editor_gizmo_init(&editor->gizmo);
     layout_reset(editor);
     events_listen(editor, true);
     if (!editor->is_embedded) {
@@ -530,6 +552,8 @@ void editor_destroy(EDITOR* editor) {
     editor_selection_destroy(editor);
     panel_scene_tree_destroy(&editor->scene_tree_panel);
     panel_inspector_destroy(&editor->inspector_panel);
+    panel_viewport_destroy(&editor->viewport);
+    editor_gizmo_destroy(&editor->gizmo);
     editor_scenes_clear(editor);
     editor_console_destroy(&editor->console);
     yfree(editor);
@@ -555,6 +579,7 @@ static void pane_build(u32 pane, void* user_data) {
     else if (pane == EDITOR_PANE_PROFILER) panel_profiler_draw_contents(&editor->profiler);
     else if (pane == EDITOR_PANE_SCENE_TREE) panel_scene_tree_build(editor);
     else if (pane == EDITOR_PANE_INSPECTOR) panel_inspector_build(editor);
+    else if (pane == EDITOR_PANE_VIEWPORT) panel_viewport_build(editor);
 }
 
 static void quit(void) {
@@ -595,6 +620,7 @@ static void menus_build(EDITOR* editor) {
     const b8 has_dock = editor->has_project || editor->scene_tree != 0;
     if (ui_submenu_begin("View")) {
         for (u32 i = 0; i < EDITOR_PANE_COUNT && has_dock; ++i) {
+            if (i == EDITOR_PANE_VIEWPORT && editor->is_embedded) continue;
             const b8 is_shown = ui_dock_find(&editor->dock, i) != UI_DOCK_NONE;
             if (!ui_menu_item_ex(pane_titles[i], &(UI_MENU_ITEM_CONFIG){.is_checked = is_shown, .keeps_open = true})) continue;
             if (is_shown) ui_dock_close(&editor->dock, i);
@@ -647,9 +673,14 @@ static void start_screen_build(EDITOR* editor) {
     ui_column_end();
 }
 
-static void shortcuts_update(EDITOR* editor) {
+b8 editor_is_typing(void) {
     const UI_BOX* focused = ui_box_from_id(ui_focus_get());
-    const b8 is_typing = focused && focused->role == UI_ROLE_TEXT_INPUT;
+    return focused && focused->role == UI_ROLE_TEXT_INPUT;
+}
+
+static void shortcuts_update(EDITOR* editor) {
+    // While something is dragged, the scene is the gizmo's.
+    const b8 is_typing = editor_is_typing() || editor_gizmo_is_dragging(&editor->gizmo);
 
     if (!editor->is_embedded) {
         if (input_is_key_just_pressed(KEY_F8)) ui_system_inspector_set(!ui_system_inspector_is_open());
@@ -670,6 +701,11 @@ static void shortcuts_update(EDITOR* editor) {
     editor->shortcut_shift = false;
 }
 
+f32 editor_game_panel_width(void) {
+    const f32 width = ui_box_root()->rect.w * 0.4f;
+    return width > 420.0f ? width : 420.0f;
+}
+
 void editor_build(EDITOR* editor) {
     if (!editor || !ui_host_plugin_get("ywmaa_ui")) return;
     if (!editor->is_theme_set) theme_apply(editor);
@@ -677,19 +713,21 @@ void editor_build(EDITOR* editor) {
     editor_selection_prune(editor);
     shortcuts_update(editor);
 
+    if (editor->is_embedded) panel_viewport_game_build(editor);
+
     UI_BOX* panel = ui_panel_begin("editor", 0);
     if (!panel) return;
     panel->flags |= UI_BOX_FLAG_FLOATING;
     panel->size[UI_AXIS_Y] = UI_GROW(1);
     if (editor->is_embedded) {
-        const f32 width = ui_box_root()->rect.w * 0.4f;
-        panel->size[UI_AXIS_X] = UI_FIXED(width > 420.0f ? width : 420.0f);
+        panel->size[UI_AXIS_X] = UI_FIXED(editor_game_panel_width());
     } else {
         panel->size[UI_AXIS_X] = UI_GROW(1);
     }
     panel->style.corner_radius = panel->style.border_width = 0.0f;
     panel->layout.padding = UI_EDGES_ALL(4);
     menus_build(editor);
+    if (editor->is_embedded && editor->scene_tree && editor->viewport.game_camera) panel_viewport_tools_build(editor);
     if (editor->has_project || editor->scene_tree) {
         ui_dock_render_ex(&editor->dock, "dock", &(UI_DOCK_CONFIG){.titles = pane_titles, .draw_pane = pane_build, .user_data = editor, .can_move = true, .can_close = true});
     } else {
@@ -703,10 +741,14 @@ void editor_build(EDITOR* editor) {
     }
 
     if (editor->owns_scene && editor->scene_tree) scene_tree_update(editor->scene_tree);
+    // Loads what is new and removes what is gone. Animations stand still.
+    if (!editor->is_embedded && editor->viewport.render_scene) render_scene_update(editor->viewport.render_scene, 0.0f);
+    panel_viewport_draw(editor);
 
     // A text is saved when its field is left, everything else right away.
     if (editor->has_project && !ui_wants_keyboard()) project_save_changes(editor);
     if (editor->has_project && !input_is_button_pressed(BUTTON_LEFT)) layout_save(editor);
+    if (editor->has_project && editor->viewport.drag_ended) view_save(editor);
     settings_save_changes(editor);
 }
 //END Building

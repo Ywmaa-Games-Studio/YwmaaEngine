@@ -91,7 +91,9 @@ typedef enum E_TEXTURE_FLAG {
     /** @brief Indicates the texture is a depth texture. */
     TEXTURE_FLAG_DEPTH = 0x8,
     /** @brief Indicates the texture uses a floating-point HDR format (RGBA16F). */
-    TEXTURE_FLAG_HDR = 0x10
+    TEXTURE_FLAG_HDR = 0x10,
+    /** @brief Indicates a texture to draw to in the format of the window, so that what draws to the window can draw to it too. */
+    TEXTURE_FLAG_WINDOW_FORMAT = 0x20
 } E_TEXTURE_FLAG;
 
 /** @brief Holds bit flags for textures.. */

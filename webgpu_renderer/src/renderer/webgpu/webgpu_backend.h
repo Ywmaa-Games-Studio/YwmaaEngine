@@ -31,6 +31,7 @@ RENDERPASS* webgpu_renderer_renderpass_get(RENDERER_PLUGIN* plugin, const char* 
 
 void webgpu_renderer_texture_create(RENDERER_PLUGIN* plugin, const u8* pixels, TEXTURE* texture);
 void webgpu_renderer_texture_destroy(RENDERER_PLUGIN* plugin, TEXTURE* texture);
+void webgpu_renderer_texture_retire(RENDERER_PLUGIN* plugin, TEXTURE* texture);
 void webgpu_renderer_texture_create_writeable(RENDERER_PLUGIN* plugin, TEXTURE* t);
 void webgpu_renderer_texture_resize(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 new_width, u32 new_height);
 void webgpu_renderer_texture_write_data(RENDERER_PLUGIN* plugin, TEXTURE* t, u32 offset, u32 size, const u8* pixels);
@@ -62,6 +63,7 @@ void webgpu_renderpass_destroy(RENDERER_PLUGIN* plugin, RENDERPASS* pass);
 
 b8 webgpu_renderer_render_target_create(RENDERER_PLUGIN* plugin, u8 attachment_count, RENDER_TARGET_ATTACHMENT* attachments, RENDERPASS* pass, u32 width, u32 height, RENDER_TARGET* out_target);
 void webgpu_renderer_render_target_destroy(RENDERER_PLUGIN* plugin, RENDER_TARGET* target, b8 free_internal_memory);
+void webgpu_renderer_render_target_retire(RENDERER_PLUGIN* plugin, RENDER_TARGET* target);
 
 TEXTURE* webgpu_renderer_window_attachment_get(RENDERER_PLUGIN* plugin, u8 index);
 b8 webgpu_renderer_window_picture_copy(RENDERER_PLUGIN* plugin, u8 index, u8 eye, struct RENDER_BUFFER* buffer, b8* out_is_bgra);

@@ -1,0 +1,352 @@
+#ifdef YUI_YWMAA
+#include "editor_viewport_tests.h"
+#include "../expect.h"
+#include "../test_manager.h"
+
+#include <core/ymemory.h>
+#include <core/yname.h>
+#include <editor_internal.h>
+#include <math/ymath.h>
+#include <renderer/camera.h>
+#include <renderer/camera_texture.h>
+#include <renderer/debug_lines.h>
+
+#include <math.h>
+#include <string.h>
+
+typedef struct VIEW_HOST {
+    EDITOR editor;
+    SCENE_TREE* tree;
+    ENTITY_HANDLE parent, child, other;
+    EDITOR_VIEW view;
+} VIEW_HOST;
+
+static ENTITY_HANDLE spawn(VIEW_HOST* host, TRANSFORM_COMP place, ENTITY_HANDLE parent) {
+    const ENTITY_HANDLE entity = yworld_spawn(host->tree->world, (COMPONENT_VALUE[]){{host->tree->transform, &place}, {host->tree->world_transform, 0}}, 2);
+    if (entity_handle_is_valid(parent)) scene_tree_parent_set(host->tree, entity, parent);
+    return entity;
+}
+
+static b8 host_begin(VIEW_HOST* host) {
+    memset(host, 0, sizeof(*host));
+    if (!yname_system_init()) return false;
+    host->tree = scene_tree_create(&(SCENE_TREE_CONFIG){0});
+    host->editor.scene_tree = host->tree;
+    host->editor.undo_journal = yundo_create(0);
+    host->editor.scene_undo = scene_undo_create(host->tree, host->editor.undo_journal);
+    panel_inspector_init(&host->editor.inspector_panel);
+    editor_gizmo_init(&host->editor.gizmo);
+
+    // A parent that is turned and twice as large, so that the world's and its own directions differ.
+    TRANSFORM_COMP place = TRANSFORM_COMP_DEFAULT;
+    place.position = (Vector3){{{1.0f, 0.0f, 0.0f}}};
+    place.rotation = Quaternion_from_axis_angle(Vector3_up(), Y_HALF_PI, true);
+    place.scale = (Vector3){{{2.0f, 2.0f, 2.0f}}};
+    host->parent = spawn(host, place, ENTITY_HANDLE_INVALID);
+    place = TRANSFORM_COMP_DEFAULT;
+    place.position = (Vector3){{{0.5f, 0.0f, 0.0f}}};
+    host->child = spawn(host, place, host->parent);
+    place.position = (Vector3){{{-3.0f, 1.0f, 0.0f}}};
+    host->other = spawn(host, place, ENTITY_HANDLE_INVALID);
+    scene_tree_update(host->tree);
+
+    // From above, a little from the side, so that no axis points at it.
+    Camera camera = camera_create();
+    camera_position_set(&camera, (Vector3){{{4.0f, 5.0f, 10.0f}}});
+    camera_rotation_euler_set(&camera, (Vector3){{{deg_to_rad(-25.0f), deg_to_rad(20.0f), 0.0f}}});
+    camera_lens_set(&camera, deg_to_rad(60.0f), 0.05f, 1000.0f);
+    host->view = editor_view_create(&camera, (Vector2){{{800.0f, 600.0f}}});
+    return true;
+}
+
+static void host_end(VIEW_HOST* host) {
+    scene_undo_destroy(host->editor.scene_undo);
+    scene_tree_destroy(host->tree);
+    yundo_destroy(host->editor.undo_journal);
+    editor_selection_destroy(&host->editor);
+    panel_inspector_destroy(&host->editor.inspector_panel);
+    editor_gizmo_destroy(&host->editor.gizmo);
+}
+
+static Vector3 world_position(const VIEW_HOST* host, ENTITY_HANDLE entity) {
+    const WORLD_TRANSFORM_COMP* world = yworld_get(host->tree->world, entity, host->tree->world_transform);
+    return (Vector3){{{world->matrix.data[12], world->matrix.data[13], world->matrix.data[14]}}};
+}
+
+static TRANSFORM_COMP transform_of(const VIEW_HOST* host, ENTITY_HANDLE entity) {
+    return *(const TRANSFORM_COMP*)yworld_get(host->tree->world, entity, host->tree->transform);
+}
+
+static b8 update(VIEW_HOST* host, Vector2 pointer, b8 is_down, b8 is_pressed, b8 is_cancelled) {
+    const b8 is_taken = editor_gizmo_update(&host->editor, &host->view, &(EDITOR_GIZMO_INPUT){
+        .pointer = pointer, .is_over = true, .is_down = is_down, .is_pressed = is_pressed, .is_cancelled = is_cancelled, .ui_scale = 1.0f});
+    scene_tree_update(host->tree);
+    return is_taken;
+}
+
+// Where a point of the world is in the picture.
+static Vector2 seen(const VIEW_HOST* host, Vector3 point) {
+    Vector2 result = {0};
+    editor_view_project(&host->view, point, &result);
+    return result;
+}
+
+static Vector3 on_handle(const VIEW_HOST* host, Vector3 pivot, Vector3 axis) {
+    return Vector3_add(pivot, Vector3_multiply_scalar(axis, editor_view_length(&host->view, pivot, 60.0f)));
+}
+
+static u8 editor_view_there_and_back(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    const Vector3 point = {{{-1.0f, 2.0f, 0.5f}}};
+    const Vector3 ray = editor_view_ray(&host.view, seen(&host, point));
+    const Vector3 way = Vector3_normalized(Vector3_sub(point, host.view.position));
+    expect_to_be_true(Vector3_compare(ray, way, 0.0001f));
+    Vector2 unused;
+    expect_to_be_false(editor_view_project(&host.view, (Vector3){{{4.0f, 5.0f, 20.0f}}}, &unused));
+
+    // The same as what the renderer does with the camera.
+    Camera camera = camera_create();
+    camera_position_set(&camera, (Vector3){{{4.0f, 5.0f, 10.0f}}});
+    camera_rotation_euler_set(&camera, (Vector3){{{deg_to_rad(-25.0f), deg_to_rad(20.0f), 0.0f}}});
+    camera_lens_set(&camera, deg_to_rad(60.0f), 0.05f, 1000.0f);
+    const Matrice4 both = Matrice4_multiply(camera_view_get(&camera), camera_projection_get(&camera, 800.0f / 600.0f));
+    const Vector4 clip = Vector4_multiply_Matrice4((Vector4){{{point.x, point.y, point.z, 1.0f}}}, both);
+    expect_float_to_be((clip.x / clip.w * 0.5f + 0.5f) * 800.0f, seen(&host, point).x);
+    host_end(&host);
+    return true;
+}
+
+static u8 editor_gizmo_moves_and_undoes(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    // The parent is selected too, and moves the child only once.
+    editor_selection_set(&host.editor, host.child);
+    const TRANSFORM_COMP before = transform_of(&host, host.child);
+    const Vector3 pivot = world_position(&host, host.child), axis = {{{1.0f, 0.0f, 0.0f}}};
+    const Vector3 grabbed = on_handle(&host, pivot, axis);
+
+    expect_to_be_true(update(&host, seen(&host, grabbed), false, false, false));
+    expect_should_be(GIZMO_HANDLE_X, host.editor.gizmo.hovered);
+    expect_to_be_true(update(&host, seen(&host, grabbed), true, true, false));
+    for (u32 i = 1; i <= 4; ++i) update(&host, seen(&host, Vector3_add(grabbed, (Vector3){{{0.5f * (f32)i, 0.0f, 0.0f}}})), true, false, false);
+    expect_to_be_true(Vector3_compare(world_position(&host, host.child), Vector3_add(pivot, (Vector3){{{2.0f, 0.0f, 0.0f}}}), 0.002f));
+    expect_to_be_true(yundo_is_in_group(host.editor.undo_journal));
+    update(&host, seen(&host, grabbed), false, false, false);
+    expect_to_be_false(yundo_is_in_group(host.editor.undo_journal));
+    const TRANSFORM_COMP after = transform_of(&host, host.child);
+
+    // The whole drag is one step, and every bit comes back.
+    expect_to_be_true(yundo_undo(host.editor.undo_journal));
+    TRANSFORM_COMP now = transform_of(&host, host.child);
+    expect_should_be(0, memcmp(&now, &before, sizeof(before)));
+    expect_to_be_false(yundo_undo(host.editor.undo_journal));
+    expect_to_be_true(yundo_redo(host.editor.undo_journal));
+    now = transform_of(&host, host.child);
+    expect_should_be(0, memcmp(&now, &after, sizeof(after)));
+    host_end(&host);
+    return true;
+}
+
+static u8 editor_gizmo_cancels_and_snaps(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    editor_selection_set(&host.editor, host.other);
+    const TRANSFORM_COMP before = transform_of(&host, host.other);
+    const Vector3 pivot = world_position(&host, host.other), axis = {{{0.0f, 1.0f, 0.0f}}}, grabbed = on_handle(&host, pivot, axis);
+    host.editor.gizmo.is_snapping = true;
+    update(&host, seen(&host, grabbed), true, true, false);
+    update(&host, seen(&host, Vector3_add(grabbed, (Vector3){{{0.0f, 1.13f, 0.0f}}})), true, false, false);
+    expect_float_to_be(2.0f, world_position(&host, host.other).y);  // 1 and two steps of 0.5
+
+    update(&host, seen(&host, grabbed), true, false, true);
+    TRANSFORM_COMP now = transform_of(&host, host.other);
+    expect_should_be(0, memcmp(&now, &before, sizeof(before)));
+    expect_to_be_false(yundo_is_in_group(host.editor.undo_journal));
+    // The button is still down, which must not start anything.
+    expect_to_be_true(update(&host, seen(&host, grabbed), true, false, false));
+    now = transform_of(&host, host.other);
+    expect_should_be(0, memcmp(&now, &before, sizeof(before)));
+    update(&host, seen(&host, grabbed), false, false, false);
+    expect_to_be_false(yundo_undo(host.editor.undo_journal));
+    host_end(&host);
+    return true;
+}
+
+static u8 editor_gizmo_rotates_and_scales(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    EDITOR_GIZMO* gizmo = &host.editor.gizmo;
+    editor_selection_set(&host.editor, host.child);
+    const TRANSFORM_COMP before = transform_of(&host, host.child);
+    const Vector3 pivot = world_position(&host, host.child);
+    gizmo->tool = EDITOR_TOOL_ROTATE;
+    const f32 radius = editor_view_length(&host.view, pivot, 88.0f);
+    // Around y, a quarter, on the side that faces the camera. Not from +z, where the ring around x is, too.
+    const f32 first = deg_to_rad(-30.0f);
+    const Vector3 start = Vector3_add(pivot, (Vector3){{{ysin(first) * radius, 0.0f, ycos(first) * radius}}});
+    update(&host, seen(&host, start), false, false, false);
+    expect_should_be(GIZMO_HANDLE_Y, gizmo->hovered);
+    update(&host, seen(&host, start), true, true, false);
+    for (u32 i = 1; i <= 9; ++i) {
+        const f32 angle = first + deg_to_rad(10.0f * (f32)i);
+        update(&host, seen(&host, Vector3_add(pivot, (Vector3){{{ysin(angle) * radius, 0.0f, ycos(angle) * radius}}})), true, false, false);
+    }
+    update(&host, seen(&host, start), false, false, false);
+    const Quaternion wanted = Quaternion_from_axis_angle(Vector3_up(), Y_HALF_PI, true), got = transform_of(&host, host.child).rotation;
+    expect_to_be_true(yabs(Quaternion_dot(wanted, got)) > 0.99999f);
+    expect_to_be_true(Vector3_compare(world_position(&host, host.child), pivot, 0.0001f));
+    expect_to_be_true(yundo_undo(host.editor.undo_journal));
+
+    gizmo->tool = EDITOR_TOOL_SCALE;
+    scene_tree_update(host.tree);
+    // Its own x axis is the world's -z, because of the parent.
+    const Vector3 handle = on_handle(&host, pivot, (Vector3){{{0.0f, 0.0f, -1.0f}}});
+    update(&host, seen(&host, handle), true, true, false);
+    expect_should_be(GIZMO_HANDLE_X, gizmo->dragged);
+    const Vector3 farther = Vector3_add(pivot, Vector3_multiply_scalar(Vector3_sub(handle, pivot), 1.5f));
+    update(&host, seen(&host, farther), true, false, false);
+    const Vector3 scale = transform_of(&host, host.child).scale;
+    expect_to_be_true(Vector3_compare(scale, (Vector3){{{1.5f, 1.0f, 1.0f}}}, 0.002f));
+    // Never flat or turned inside out.
+    update(&host, seen(&host, Vector3_sub(pivot, Vector3_sub(handle, pivot))), true, false, false);
+    expect_to_be_true(transform_of(&host, host.child).scale.x > 0.0f);
+    update(&host, seen(&host, handle), false, false, false);
+    expect_to_be_true(yundo_undo(host.editor.undo_journal));
+    const TRANSFORM_COMP now = transform_of(&host, host.child);
+    expect_should_be(0, memcmp(&now, &before, sizeof(before)));
+    host_end(&host);
+    return true;
+}
+
+static u8 editor_gizmo_many_at_once(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    editor_selection_set(&host.editor, host.parent);
+    editor_selection_add(&host.editor, host.child);
+    editor_selection_add(&host.editor, host.other);
+    const Vector3 child = world_position(&host, host.child), other = world_position(&host, host.other), step = {{{0.0f, 0.5f, -0.5f}}};
+    for (u32 i = 0; i < 3; ++i) {
+        expect_to_be_true(editor_gizmo_nudge(&host.editor, step));
+        scene_tree_update(host.tree);
+    }
+    const Vector3 way = Vector3_multiply_scalar(step, 3.0f);
+    // The child moves with its parent, not twice as far.
+    expect_to_be_true(Vector3_compare(world_position(&host, host.child), Vector3_add(child, way), 0.0001f));
+    expect_to_be_true(Vector3_compare(world_position(&host, host.other), Vector3_add(other, way), 0.0001f));
+    expect_to_be_true(yundo_undo(host.editor.undo_journal));
+    scene_tree_update(host.tree);
+    expect_to_be_true(Vector3_compare(world_position(&host, host.child), child, 0.0f));
+    expect_to_be_false(yundo_undo(host.editor.undo_journal));
+    host_end(&host);
+    return true;
+}
+
+static u8 editor_gizmo_drag_without_allocations(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    editor_selection_set(&host.editor, host.child);
+    editor_selection_add(&host.editor, host.other);
+    const Vector3 a = world_position(&host, host.child), b = world_position(&host, host.other);
+    const Vector3 pivot = Vector3_multiply_scalar(Vector3_add(a, b), 0.5f);
+    const Vector3 grabbed = on_handle(&host, pivot, (Vector3){{{1.0f, 0.0f, 0.0f}}});
+    update(&host, seen(&host, grabbed), true, true, false);
+    expect_should_be(GIZMO_HANDLE_X, host.editor.gizmo.dragged);
+    for (u32 i = 1; i < 4; ++i) update(&host, seen(&host, Vector3_add(grabbed, (Vector3){{{0.1f * (f32)i, 0.0f, 0.0f}}})), true, false, false);
+
+    MEMORY_HEAP_STATS before = {0}, after = {0};
+    ymemory_heap_stats(&before);
+    memory_system_lock(true);
+    for (u32 i = 0; i < 50; ++i) {
+        debug_lines_clear();
+        update(&host, seen(&host, Vector3_add(grabbed, (Vector3){{{0.05f * (f32)i, 0.0f, 0.0f}}})), true, false, false);
+        editor_gizmo_draw(&host.editor, &host.view, 1.0f);
+    }
+    memory_system_lock(false);
+    ymemory_heap_stats(&after);
+    expect_to_be_true(debug_lines_count() > 10);
+    debug_lines_clear();
+    expect_to_be_true(after.total_allocations == before.total_allocations);
+    editor_gizmo_finish(&host.editor);
+    host_end(&host);
+    return true;
+}
+
+static u8 editor_viewport_camera_and_settings(void) {
+    VIEW_HOST host;
+    expect_to_be_true(host_begin(&host));
+    PANEL_VIEWPORT_STATE* state = &host.editor.viewport;
+    panel_viewport_init(state, 0, 0);
+    editor_selection_set(&host.editor, host.other);
+    panel_viewport_focus(&host.editor);
+    // The entity is in the middle now, and stays there while the camera goes around it and nearer.
+    const Vector3 target = world_position(&host, host.other);
+    panel_viewport_orbit(state, 0.7f, -0.2f);
+    const f32 far_away = Vector3_distance(state->camera.position, target);
+    panel_viewport_zoom(state, 2.0f);
+    expect_float_to_be(far_away * 0.5f, Vector3_distance(state->camera.position, target));
+    const EDITOR_VIEW view = editor_view_create(&state->camera, (Vector2){{{640.0f, 480.0f}}});
+    Vector2 middle;
+    expect_to_be_true(editor_view_project(&view, target, &middle));
+    expect_to_be_true(yabs(middle.x - 320.0f) < 0.05f && yabs(middle.y - 240.0f) < 0.05f);
+
+    host.editor.gizmo.is_local = true;
+    host.editor.gizmo.snap_degrees = 7.5f;
+    char text[256];
+    panel_viewport_view_write(&host.editor, text);
+    const Vector3 position = state->camera.position;
+    panel_viewport_init(state, 0, 0);
+    editor_gizmo_init(&host.editor.gizmo);
+    expect_to_be_true(panel_viewport_view_read(&host.editor, text));
+    expect_to_be_true(Vector3_compare(position, state->camera.position, 0.001f));
+    expect_to_be_true(host.editor.gizmo.is_local);
+    expect_float_to_be(7.5f, host.editor.gizmo.snap_degrees);
+    // What is broken changes nothing.
+    expect_to_be_false(panel_viewport_view_read(&host.editor, "1 2 3"));
+    expect_to_be_false(panel_viewport_view_read(&host.editor, "nan 2 3 0 0 5 6 0 0 0 1 1 1"));
+    expect_to_be_true(Vector3_compare(position, state->camera.position, 0.001f));
+    host_end(&host);
+    return true;
+}
+
+static u8 camera_texture_turns(void) {
+    b8 is_waiting;
+    CAMERA_TEXTURE_TURN turns[3] = {
+        {.is_shown = true, .content = 5, .drawn_content = 5, .is_exact = true},
+        {.is_shown = true, .content = 6, .drawn_content = 5, .is_exact = true},
+        {.is_shown = false, .content = 7, .drawn_content = 0}};
+    expect_should_be(1, camera_texture_turn_get(turns, 3, INVALID_ID, &is_waiting));
+    expect_to_be_false(is_waiting);
+    // Nothing changed, or it isn't shown: nothing is drawn.
+    turns[1].drawn_content = 6;
+    expect_should_be(INVALID_ID, camera_texture_turn_get(turns, 3, 1, &is_waiting));
+    expect_to_be_false(is_waiting);
+    // A picture that is only a little late has to wait for those that show something old.
+    turns[1].is_exact = false;
+    turns[0].content = 8;
+    expect_should_be(0, camera_texture_turn_get(turns, 3, 1, &is_waiting));
+    expect_to_be_true(is_waiting);
+    turns[0].drawn_content = 8;
+    expect_should_be(1, camera_texture_turn_get(turns, 3, 0, &is_waiting));
+    // If all of them always change, each gets its turn.
+    u32 drawn[3] = {0}, last = INVALID_ID;
+    for (u32 i = 0; i < 3; ++i) turns[i] = (CAMERA_TEXTURE_TURN){.is_shown = true, .content = 1};
+    for (u32 i = 0; i < 30; ++i) {
+        last = camera_texture_turn_get(turns, 3, last, &is_waiting);
+        ++drawn[last];
+    }
+    for (u32 i = 0; i < 3; ++i) expect_should_be(10, drawn[i]);
+    return true;
+}
+
+void editor_viewport_register_tests(void) {
+    test_manager_register_test(editor_view_there_and_back, "Editor view converts between the world and the picture");
+    test_manager_register_test(editor_gizmo_moves_and_undoes, "Editor gizmo moves below a turned parent, one undo step for a drag");
+    test_manager_register_test(editor_gizmo_cancels_and_snaps, "Editor gizmo snaps, and Escape takes a drag back");
+    test_manager_register_test(editor_gizmo_rotates_and_scales, "Editor gizmo rotates and scales");
+    test_manager_register_test(editor_gizmo_many_at_once, "Editor gizmo nudges several entities, children only once");
+    test_manager_register_test(editor_gizmo_drag_without_allocations, "Editor gizmo allocates nothing while dragging");
+    test_manager_register_test(editor_viewport_camera_and_settings, "Editor viewport's camera focuses, orbits, zooms, and is saved");
+    test_manager_register_test(camera_texture_turns, "Camera textures are drawn in turn, and only when they change");
+}
+#endif  // YUI_YWMAA

@@ -7,6 +7,7 @@ struct Camera;
 struct UI_DRAW_LAYERS;
 struct FRAME_DATA;
 struct RENDER_PACKET;
+struct RENDER_VIEW_PACKET;
 struct RENDER_SCENE;
 
 //START Opaque generational handles
@@ -96,6 +97,15 @@ YAPI RENDER_INSTANCE_HANDLE render_scene_instance_find(const struct RENDER_SCENE
 YAPI RENDER_INSTANCE_HANDLE render_scene_instance_first(const struct RENDER_SCENE* scene);
 //END World instances
 
+//START Asking about instances
+/** @brief The box around an instance's mesh, before its transform. False while the mesh is loading. */
+YAPI b8 render_scene_instance_box_get(const struct RENDER_SCENE* scene, RENDER_INSTANCE_HANDLE handle, Extents3D* out_box, Matrice4* out_transform);
+/** @brief The instance of an ID from render_view_pick.h. */
+YAPI RENDER_INSTANCE_HANDLE render_scene_instance_from_pick(const struct RENDER_SCENE* scene, u32 pick_id);
+/** @brief The pick ID of the instance whose box in the world a ray meets first, or INVALID_ID. */
+YAPI u32 render_scene_box_hit_by_ray(const struct RENDER_SCENE* scene, Vector3 origin, Vector3 direction);
+//END Asking about instances
+
 //START Skeletal animation
 /**
  * @brief Plays an animation of an instance whose mesh has a skeleton. Works before the mesh has finished loading too.
@@ -159,6 +169,14 @@ YAPI b8 render_scene_gpu_rebuild_all(void);
 //END GPU teardown / re-hydration
 
 //START One-way frame packet submission
+/** @brief Changes when a picture of the scene would look different, apart from the camera, lights and materials. */
+u64 render_scene_picture_revision_get(struct RENDER_SCENE* scene);
+/** @brief The packets of the sky and the world for a camera texture. */
+b8 render_scene_camera_packets_build(struct RENDER_SCENE* scene, struct Camera* camera, f32 aspect, b8 is_exact, struct FRAME_DATA* frame_data, struct RENDER_VIEW_PACKET* out_packets);
+/**
+ * @brief Everything a frame of the window shows.
+ * @param scene 0: only UI, for a program that shows worlds in camera textures (renderer/camera_texture.h).
+ */
 YAPI b8 render_scene_build_packet(
     struct RENDER_SCENE* scene,
     struct Camera* camera,

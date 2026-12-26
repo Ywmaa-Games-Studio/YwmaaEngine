@@ -148,8 +148,16 @@ Ambient occlusion is built and off by default ([history](renderer-history.md#amb
 - **Files:** `mesh_loader.c`, `render_scene.c`, `gpu_driven.c`, `builtin.cull.compute.wgsl`.
 - **Done when:** Sponza's shadow triangles drop clearly without a visible difference.
 
+### 11. Several camera textures per frame
+Cameras draw into textures ([history](renderer-history.md#cameras-that-draw-into-textures)), but only one per frame, and none in a frame whose window shows a world. That is enough for the editor and for previews.
+- **Why:** split view in the editor, minimaps, mirrors, and a game with a second live view, all moving at the same time.
+- **Scope:** culling lists, instance data, uniforms, shadow cascades and picking per camera instead of once; HDR images shared between cameras of the same size; a limit per frame, so that the rest take turns as now.
+- **The API stays** ([camera_texture.h](../engine/src/renderer/camera_texture.h)), so nothing that uses it changes.
+- **Files:** `camera_texture.c`, `render_scene.c`, `render_extract.c`, `renderer_frontend.c`, `render_view_world.c`, `gpu_driven.c`.
+- **Done when:** a world in the window and three moving camera textures are drawn in the same frame, on both backends and with the Render Thread, and one view costs what it does today.
+
 ### Smaller items
-- **Camera-to-texture offscreen viewport (for [Editor](roadmap-editor.md), portals, minimaps):** render a `RENDER_SCENE` + `Camera` into a resizable `TEXTURE` (`TEXTURE_FLAG_IS_WRITEABLE`) displayed by `ywmaa_ui` inside `UI_ROLE_VIEWPORT`, with picking mapped to viewport-local coordinates. Done when resizing, rebuilding, or swapping Vulkan ↔ WebGPU leaves zero leaks or validation errors.
+- **New letters make Vulkan wait:** `vulkan_renderer_texture_write_data` waits for the queue (`vulkan_command_buffer_end_single_use`), once each time the UI's font atlas gets letters that were never shown. Copying them with the frame's own commands would avoid it.
 - **Automatic culling on WebGPU uses the CPU up to 25,000 objects.** That is right on a PC, but with 4,000 meshes on the phone GPU + Hi-Z takes 46.8 instead of 60.4 ms, as fast as Vulkan (47.2 ms). Other phones and numbers of meshes have to be measured before a rule for it ([numbers](renderer-history.md#4000-meshes-on-the-phone-webgpu-against-vulkan)).
 - **Point lights, further steps:** fill the grid of lights in a compute shader once more than 256 are needed, and give each cell a tighter fit (cells have about 3 times the lights that reach a place in them). Measure first: filling it on the CPU takes 0.1 ms on the PC.
 - **Sponza's 3 lights cost 5.4 of 22.8 ms on the phone,** because without a range they reach through the whole building. A `range` in the scene file would save most of that, but changes the pictures.
@@ -214,7 +222,7 @@ Also: baked lightmaps for static surfaces, if probes aren't detailed enough **(G
 - Transparent objects that overlap each other in the right order (they are sorted by object today)
 
 **Cameras and post-processing**
-- Orthographic world camera **(G)**, several cameras or split screen **(G)**, drawing a camera into a texture **(G)** for mirrors and monitors
+- Orthographic world camera **(G)**, several cameras or split screen **(G)**. Drawing a camera into a texture is built
 - Automatic exposure **(G)**
 - Depth of field **(G)**, motion blur, lens effects such as vignette and film grain
 - Color grading with a lookup texture **(G)**, brightness, contrast and saturation **(G)**

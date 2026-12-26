@@ -70,26 +70,20 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 - **Prerequisites from sibling roadmaps:**
   - **Assets Steps 1–3** ([roadmap-assets.md](roadmap-assets.md)): VFS, `ASSET_ID`, `yname`, `ytext`, `.import`, `asset_registry`, `ASSET_DOC` cooker & memory footprints.
   - **Scenes** ([roadmap-scenes.md](roadmap-scenes.md), done): `YWORLD`, Archetype ECS, `Hierarchy`, `YPROPERTY_DESC`, `.y_scene`, and shared `yundo`.
-  - **Renderer Editor Primitives** ([roadmap-renderer.md](roadmap-renderer.md)): Async Picking (done: `render_view_pick_viewport_set` for a world shown in a part of the window), Camera-to-Texture offscreen viewport, and debug lines (done: `renderer/debug_lines.h`).
+  - **Renderer Editor Primitives** ([roadmap-renderer.md](roadmap-renderer.md)): Async Picking (done: `render_view_pick_viewport_set` for a world shown in a part of the window), cameras that draw into textures (done: `renderer/camera_texture.h`), and debug lines (done: `renderer/debug_lines.h`).
 
 ## What's already in place
 
 - **Projects and the editor's window** ([editor-history.md](editor-history.md)): `project.yproj` (`core/project.h`), the program `ywmaa` (`zig build editor`), a menu bar, docked panes with a saved layout, a console, the thread profiler (`EDITOR_PANE_PROFILER`), and the same inside the testbed with `-Deditor=true` (**F7**). To add a pane: a number in `E_EDITOR_PANE` (`editor_internal.h`), its title, and its function in `pane_build` (`editor.c`).
 - **Scene Tree, Reflected Property Inspector, & Undo/Redo** ([editor-history.md](editor-history.md)): standalone headless opening of `entry_scene` (with empty fallback), embedded attachment to the testbed's live `SCENE_TREE`, Scene Tree (`panel_scene_tree.{h,c}`: presets, search, expand/collapse, visibility toggle, drag-and-drop reparenting, inline rename, multi-select), Inspector (`panel_inspector.{h,c}`: all `YPROPERTY_DESC` types, mixed values, reset-to-default, Add/Remove components, floating color picker), and shared `yundo` / `scene_undo` (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`, dynamic `Edit` menu labels, Escape drag cancel).
+- **3D viewport, picking, and gizmos** ([editor-history.md](editor-history.md#3d-viewport-picking-and-gizmos-2026-12-26)): the pane (`panel_viewport.{h,c}`) with a camera of its own, saved per project, and move, rotate and scale (`editor_gizmo.{h,c}`), which also work in a game's own view. For previews of assets: a `CAMERA_TEXTURE` each. For the place under the pointer: `editor_view_*` in `editor_gizmo.h` and `render_view_pick_request`.
 - **`ywmaa_ui`:** `ui_dock.c` (tabs, splits, saved layouts), `ui_menu.c`, `ui_table.c`, `ui_vlist`/`ui_list`, drag-and-drop, number drag inputs, `ui_color_picker.c`, `ui_graph.c` (200-node shader graph mockup), `ui_text_edit.c` + clipboard/IME, `platform_file_drop.h`, Lucide icons, themes, RTL/i18n, `edit_started`/`edit_committed` undo hooks, **F8** UI Inspector, and **F9** Memory Overlay.
 - **Prototype proof:** [game_editor_mockup.c](../testbed_lib/src/game_editor_mockup.c) already demonstrates the docked multi-pane editor layout inside `ywmaa_ui`.
 - **Engine pieces:** hot-reloadable library loading (`testbed_lib` precedent), `RENDER_SCENE` opaque generational handles, GPU picking (`shader.builtin.worldpick`), and leak-free mid-game renderer rebuild/swap.
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 and 2 are done: [editor-history.md](editor-history.md).
-
-### 3. 3D Viewport, Camera Controls, Viewport Picking, & Transform Gizmos
-- **Scope:** Embed the resizable offscreen camera texture (`UI_ROLE_VIEWPORT`) with fly/orbit/pan/focus (`F`) controls, viewport-local **async picking** (click to select entities, Shift-click multi-select), infinite floor grid, selection bounds/outline, light/camera debug icons, and interactive **Move / Rotate / Scale gizmos** (local/world space toggle, snap grid, undoable drag transactions).
-- **Files:** `editor_lib/src/{panel_viewport,editor_gizmo}.{h,c}`.
-- **Undo of gizmos:** begin a group when the drag starts. Set `position`, `rotation` and `scale` with `scene_undo_property_set`, or call `scene_undo_watch` for each entity once and write to the components. Use `yundo_group_begin_joined` for the arrow keys.
-- **Watch out:** Consume pointer/keyboard inside the viewport only when hovered/active so gizmo drags never leak to UI shortcuts, and resize the offscreen target smoothly without GPU stalls or leaks.
-- **Done when:** Clicking and dragging gizmos in the docked viewport moves/rotates/scales entities smoothly with zero GPU wait stalls, undo/redo restores exact transforms, and Vulkan/WebGPU render identically.
+Each step fits roughly one session. Steps 1 to 3 are done: [editor-history.md](editor-history.md).
 
 ### 4. Asset Browser & `.import` Inspector
 - **Scope:** Build the Asset Browser panel reading `asset_registry` (folder tree + filterable grid/list, search, rename/move preserving `ASSET_ID`, duplicate-UUID warning/fix, "used by" dependency warning before delete). Clicking an asset shows its `.import` settings, `[sub_asset_overrides]`, and cook-time per-target `ASSET_MEMORY_FOOTPRINT` (CPU + PC BC7 / Quest ASTC VRAM) in the Inspector with a **Reimport** button. Support dragging `ASSET_ID` payloads into the Scene Tree, Viewport (spawn prefab/model at hit point), and Inspector slots.

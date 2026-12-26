@@ -13,6 +13,7 @@
 #include "core/ytext_tests.h"
 #include "core/yreflect_tests.h"
 #include "editor/editor_scene_tests.h"
+#include "editor/editor_viewport_tests.h"
 #include "editor/editor_settings_tests.h"
 #include "io/vfs_tests.h"
 #include "io/folder_view_tests.h"
@@ -137,6 +138,7 @@ int main() {
     ui_language_register_tests();
     editor_settings_register_tests();
     editor_scene_register_tests();
+    editor_viewport_register_tests();
 #endif
     ui_host_register_tests();
     ui_gui_register_tests();

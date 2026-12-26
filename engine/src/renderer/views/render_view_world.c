@@ -798,17 +798,20 @@ b8 render_view_world_on_packet_build(const struct RENDER_VIEW* self, struct LINE
         return false;
     }
 
-    const RENDER_OBJECT_LIST* list = ((WORLD_PACKET_DATA*)data)->objects;
+    const WORLD_PACKET_DATA* world_data = data;
+    const RENDER_OBJECT_LIST* list = world_data->objects;
     RENDER_VIEW_WORLD_INTERNAL_DATA* internal_data = (RENDER_VIEW_WORLD_INTERNAL_DATA*)self->internal_data;
 
     out_packet->view = self;
 
     // Set matrices, etc. (Do not mutate internal_data->projection_matrix or hiz_history here;
     // the Render Thread compares projections and resets hiz_history in on_prepare.)
-    Matrice4 view = camera_view_get(internal_data->world_camera);
-    const f32 aspect = self->width > 0 && self->height > 0 ? (f32)self->width / self->height : 1280 / 720.0f;
-    const Matrice4 projection = camera_projection_get(internal_data->world_camera, aspect);
-    out_packet->shadow_position = camera_position_get(internal_data->world_camera);
+    Camera* camera = world_data->camera ? world_data->camera : internal_data->world_camera;
+    Matrice4 view = camera_view_get(camera);
+    const f32 aspect = world_data->camera ? world_data->aspect : self->width > 0 && self->height > 0 ? (f32)self->width / self->height : 1280 / 720.0f;
+    const Matrice4 projection = camera_projection_get(camera, aspect);
+    out_packet->is_exact = world_data->is_exact;
+    out_packet->shadow_position = camera_position_get(camera);
     out_packet->shadow_forward = Matrice4_forward(view);
     out_packet->eyes = render_eyes_single(projection, view, out_packet->shadow_position);
     out_packet->ambient_color = internal_data->ambient_color;
@@ -929,7 +932,8 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     const RHI_CAPABILITIES* caps = renderer_device_capabilities_get();
     const RENDER_OBJECT_LIST* list = packet->objects;
     u32 object_count = list ? list->count : 0;
-    u32 slot = (render_target_index < data->slot_count) ? (u32)render_target_index : 0;
+    u32 slot = renderer_frame_slot_get(render_target_index);
+    if (slot >= data->slot_count) slot = 0;
     u64 commands_offset = slot * WORLD_COMMAND_SLOT_SIZE;
     u64 visibility_offset = slot * WORLD_VISIBILITY_SLOT_SIZE;
 
@@ -946,6 +950,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         yzero_memory(&data->hiz_history, sizeof(data->hiz_history));
         break;
     }
+    if (packet->is_exact) yzero_memory(&data->hiz_history, sizeof(data->hiz_history));
 
     b8 objects_synced = world_objects_sync(data, list);
     if (!objects_synced && list && data->shadow_unsynced_revision != list->revision) {
@@ -975,7 +980,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
             ? (Vector3){{{dir_light->data.direction.x, dir_light->data.direction.y, dir_light->data.direction.z}}}
             : (Vector3){{{-0.5f, -1.0f, -0.5f}}};
         shadow_map_compute_cascades(light_dir, packet->shadow_position, packet->shadow_forward, &data->shadow_config, &cascades);
-        u32 outdated = shadow_cache_outdated_cascades(&data->shadow_cache, &cascades, gfx.shadow_lag_enabled);
+        u32 outdated = shadow_cache_outdated_cascades(&data->shadow_cache, &cascades, gfx.shadow_lag_enabled && !packet->is_exact);
         for (u32 c = 0; c < SHADOW_MAP_CASCADE_COUNT; ++c) {
             if (outdated & (1u << c)) {
                 shadow_map_cull_planes(&cascades.light_spaces[c], cascade_planes[drawn_cascade_count]);
@@ -1264,7 +1269,8 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
 
     for (u32 p = 0; p < self->renderpass_count; ++p) {
         RENDERPASS* pass = &self->passes[p];
-        if (!renderer_renderpass_begin(pass, &pass->targets[render_target_index])) {
+        RENDER_TARGET* target = renderer_pass_target_get(pass, render_target_index);
+        if (!target || !renderer_renderpass_begin(pass, target)) {
             renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
             PRINT_ERROR("render_view_world_on_render pass index %u failed to start.", p);
             return false;
@@ -1386,9 +1392,9 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     b8 hiz_built = false;
     if (gfx.hiz_occlusion_enabled && gfx.gpu_culling_enabled && data->hiz_ready && self->renderpass_count > 0) {
         RENDERPASS* last_pass = &self->passes[self->renderpass_count - 1];
-        RENDER_TARGET* rt = &last_pass->targets[render_target_index];
+        RENDER_TARGET* rt = renderer_pass_target_get(last_pass, render_target_index);
         TEXTURE* depth_tex = 0;
-        for (u32 a = 0; a < rt->attachment_count; ++a) {
+        for (u32 a = 0; rt && a < rt->attachment_count; ++a) {
             if (rt->attachments[a].type == RENDER_TARGET_ATTACHMENT_TYPE_DEPTH && rt->attachments[a].texture) {
                 depth_tex = rt->attachments[a].texture;
                 break;

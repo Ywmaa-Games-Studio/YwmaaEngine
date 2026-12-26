@@ -47,26 +47,42 @@ static const char* layout_key(b8 is_embedded) {
     return is_embedded ? "layout_in_game" : "layout";
 }
 
-b8 editor_layout_load(const PROJECT* project, b8 is_embedded, char out_layout[EDITOR_LAYOUT_MAX]) {
+static b8 local_text_load(const PROJECT* project, const char* key, char* out_value, u64 capacity) {
     char path[VFS_PATH_MAX];
     YTEXT* text = project_path(project, ".ywmaa/local.cfg", path) ? file_load(path) : 0;
     if (!text) return false;
     const YTEXT_SECTION* section = ytext_section(text, "editor");
-    const char* layout = ytext_get_string(section ? &section->values : 0, layout_key(is_embedded), "");
-    const u64 length = strlen(layout);
-    const b8 result = length > 0 && length < EDITOR_LAYOUT_MAX;
-    if (result) memcpy(out_layout, layout, length + 1);
+    const char* value = ytext_get_string(section ? &section->values : 0, key, "");
+    const u64 length = strlen(value);
+    const b8 result = length > 0 && length < capacity;
+    if (result) memcpy(out_value, value, length + 1);
     ytext_destroy(text);
     return result;
 }
 
-b8 editor_layout_save(const PROJECT* project, b8 is_embedded, const char* layout) {
+static b8 local_text_save(const PROJECT* project, const char* key, const char* value) {
     char path[VFS_PATH_MAX];
     if (!project_path(project, ".ywmaa/local.cfg", path) || !filesystem_create_parent_folders(path)) return false;
     YTEXT* text = file_load_or_create(path);
-    ytext_set_string(text, &ytext_section_ensure(text, "editor")->values, layout_key(is_embedded), layout);
+    ytext_set_string(text, &ytext_section_ensure(text, "editor")->values, key, value);
     const b8 result = ytext_save(text, path, 0);
     ytext_destroy(text);
     if (!result) PRINT_WARNING("The layout can't be written to '%s'.", path);
     return result;
+}
+
+b8 editor_layout_load(const PROJECT* project, b8 is_embedded, char out_layout[EDITOR_LAYOUT_MAX]) {
+    return local_text_load(project, layout_key(is_embedded), out_layout, EDITOR_LAYOUT_MAX);
+}
+
+b8 editor_layout_save(const PROJECT* project, b8 is_embedded, const char* layout) {
+    return local_text_save(project, layout_key(is_embedded), layout);
+}
+
+b8 editor_view_load(const PROJECT* project, char out_view[256]) {
+    return local_text_load(project, "view", out_view, 256);
+}
+
+b8 editor_view_save(const PROJECT* project, const char* view) {
+    return local_text_save(project, "view", view);
 }

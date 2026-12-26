@@ -26,6 +26,7 @@ b8 webgpu_renderer_create(void* out_interface) {
 
     out_renderer_backend->texture_create = webgpu_renderer_texture_create;
     out_renderer_backend->texture_destroy = webgpu_renderer_texture_destroy;
+    out_renderer_backend->texture_retire = webgpu_renderer_texture_retire;
     out_renderer_backend->texture_create_writeable = webgpu_renderer_texture_create_writeable;
     out_renderer_backend->texture_resize = webgpu_renderer_texture_resize;
     out_renderer_backend->texture_write_data = webgpu_renderer_texture_write_data;
@@ -57,6 +58,7 @@ b8 webgpu_renderer_create(void* out_interface) {
 
     out_renderer_backend->render_target_create = webgpu_renderer_render_target_create;
     out_renderer_backend->render_target_destroy = webgpu_renderer_render_target_destroy;
+    out_renderer_backend->render_target_retire = webgpu_renderer_render_target_retire;
 
     out_renderer_backend->window_attachment_get = webgpu_renderer_window_attachment_get;
     out_renderer_backend->window_picture_copy = webgpu_renderer_window_picture_copy;

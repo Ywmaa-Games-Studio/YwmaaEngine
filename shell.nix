@@ -43,7 +43,7 @@ with pkgs;
   ];
 
   #These are only specific to NixOS because it doesn't provide it at runtime
-  LD_LIBRARY_PATH = "${pkgs.wayland}/lib:${pkgs.libx11}/lib:${pkgs.libxcb}/lib:${pkgs.libxi}/lib:${pkgs.dbus.lib}/lib:${pkgs.libpulseaudio}/lib:${pkgs.alsa-lib}/lib:${vulkan-loader}/lib:${vulkan-validation-layers}/lib:${openxr-loader}/lib";
+  LD_LIBRARY_PATH = "${pkgs.wayland}/lib:${pkgs.libxkbcommon}/lib:${pkgs.libx11}/lib:${pkgs.libxcb}/lib:${pkgs.libxi}/lib:${pkgs.dbus.lib}/lib:${pkgs.libpulseaudio}/lib:${pkgs.alsa-lib}/lib:${vulkan-loader}/lib:${vulkan-validation-layers}/lib:${openxr-loader}/lib";
 
   # Android SDK build-tools (zipalign, aapt2) need their bundled libc++, otherwise nix-ld's
   # libc++.so (a linker script) is picked up and they fail with "file too short".

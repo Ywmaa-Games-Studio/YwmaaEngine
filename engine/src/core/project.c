@@ -1,0 +1,245 @@
+#include "project.h"
+
+#include "core/logger.h"
+#include "core/ytext.h"
+#include "io/filesystem.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define PROJECT_EXTENSION ".yproj"
+#define NEW_SCENE_PATH "scenes/main.y_scene"
+
+static b8 text_copy(char* out, u64 size, const char* text) {
+    const u64 length = strlen(text);
+    if (length >= size) return false;
+    memcpy(out, text, length + 1);
+    return true;
+}
+
+static b8 paths_set(PROJECT* project, const char* path) {
+    char folder[VFS_PATH_MAX];
+    if (!path || !path[0] || !text_copy(folder, sizeof(folder), path)) return false;
+    for (char* c = folder; *c; ++c) if (*c == '\\') *c = '/';
+    u64 length = strlen(folder);
+    const u64 extension_length = sizeof(PROJECT_EXTENSION) - 1;
+    const b8 is_file = length > extension_length && strcmp(folder + length - extension_length, PROJECT_EXTENSION) == 0;
+    if (is_file) {
+        text_copy(project->path, sizeof(project->path), folder);
+        char* slash = strrchr(folder, '/');
+        if (!slash) {
+            text_copy(folder, sizeof(folder), ".");
+        } else {
+            slash[slash == folder] = 0;  // "/" stays
+        }
+    } else {
+        while (length > 1 && folder[length - 1] == '/') folder[--length] = 0;
+        const i32 written = snprintf(project->path, sizeof(project->path), "%s/" PROJECT_FILE_NAME, folder);
+        if (written < 0 || written >= (i32)sizeof(project->path)) return false;
+    }
+    return text_copy(project->folder, sizeof(project->folder), folder);
+}
+
+b8 project_path(const PROJECT* project, const char* name, char out_path[VFS_PATH_MAX]) {
+    const i32 written = snprintf(out_path, VFS_PATH_MAX, "%s/%s", project->folder, name);
+    return written > 0 && written < VFS_PATH_MAX;
+}
+
+b8 project_exists(const char* folder) {
+    PROJECT project;
+    return paths_set(&project, folder) && filesystem_exists(project.path);
+}
+
+static b8 renderer_is_known(const char* name) {
+    return strcmp(name, "VULKAN") == 0 || strcmp(name, "WEBGPU") == 0;
+}
+
+// Shortens what doesn't fit, without half a character at the end.
+static void value_read(char* out, u64 size, const YTEXT_TABLE* table, const char* key, const char* default_value) {
+    const char* text = ytext_get_string(table, key, default_value);
+    u64 length = strlen(text);
+    if (length >= size) {
+        length = size - 1;
+        while (length && ((u8)text[length] & 0xC0) == 0x80) --length;
+        PRINT_WARNING("The project's '%s' is too long and was shortened.", key);
+    }
+    memcpy(out, text, length);
+    out[length] = 0;
+}
+
+static const YTEXT_TABLE* section_values(YTEXT* text, const char* name) {
+    YTEXT_SECTION* section = ytext_section(text, name);
+    return section ? &section->values : 0;
+}
+
+b8 project_load(const char* path, PROJECT* out_project) {
+    PROJECT project = {0};
+    if (!paths_set(&project, path)) {
+        PRINT_ERROR("'%s' can't be the path of a project.", path ? path : "");
+        return false;
+    }
+    if (!filesystem_exists(project.path)) {
+        PRINT_ERROR("There is no project at '%s'.", project.path);
+        return false;
+    }
+    YTEXT* text = ytext_load(project.path, false);
+    if (!text) return false;
+
+    const YTEXT_TABLE* root = ytext_root(text);
+    project.id = ytext_get_id(root, "id");
+    if (!asset_id_is_valid(project.id)) {
+        PRINT_ERROR("'%s' has no valid ID.", project.path);
+        ytext_destroy(text);
+        return false;
+    }
+    value_read(project.name, sizeof(project.name), root, "name", "Unnamed");
+
+    const YTEXT_TABLE* app = section_values(text, "app");
+    value_read(project.renderer, sizeof(project.renderer), app, "renderer", "VULKAN");
+    if (!renderer_is_known(project.renderer)) {
+        PRINT_WARNING("'%s': there is no renderer '%s', so it is Vulkan.", project.path, project.renderer);
+        text_copy(project.renderer, sizeof(project.renderer), "VULKAN");
+    }
+    const YTEXT_VALUE* scene = ytext_get(app, "entry_scene");
+    YTEXT_ASSET asset;
+    if (scene && ytext_value_asset(text, scene, &asset) && text_copy(project.entry_scene_path, sizeof(project.entry_scene_path), asset.path)) {
+        project.entry_scene = asset.id;
+    } else if (scene) {
+        PRINT_WARNING("'%s': entry_scene isn't an asset of [ext_resource].", project.path);
+    }
+
+    const i64 size = ytext_get_i64(section_values(text, "memory"), "initial_size_mib", 0);
+    project.initial_size_mib = size < 0 || size > 1024 * 1024 ? 0 : (u32)size;
+    value_read(project.game_lib, sizeof(project.game_lib), section_values(text, "plugins"), "game_lib", "");
+    ytext_destroy(text);
+    *out_project = project;
+    return true;
+}
+
+//START Saving
+static b8 value_refers_to(const YTEXT_VALUE* value, const char* name);
+
+static b8 table_refers_to(const YTEXT_TABLE* table, const char* name) {
+    for (u32 i = 0; i < table->count; ++i) if (value_refers_to(&table->entries[i].value, name)) return true;
+    return false;
+}
+
+static b8 value_refers_to(const YTEXT_VALUE* value, const char* name) {
+    if (value->type == YTEXT_TYPE_REFERENCE) return strcmp(value->reference.kind, "ext") == 0 && strcmp(value->reference.name, name) == 0;
+    if (value->type == YTEXT_TYPE_TABLE) return table_refers_to(value->table, name);
+    if (value->type != YTEXT_TYPE_ARRAY) return false;
+    for (u32 i = 0; i < value->count; ++i) if (value_refers_to(&value->items[i], name)) return true;
+    return false;
+}
+
+// Takes out the lines of [ext_resource] that nothing uses anymore, such as the entry scene before this one.
+static void unused_assets_remove(YTEXT* text) {
+    YTEXT_SECTION* assets = ytext_section(text, "ext_resource");
+    if (!assets) return;
+    for (u32 i = assets->values.count; i-- > 0;) {
+        const char* name = assets->values.entries[i].key;
+        b8 is_used = table_refers_to(ytext_root(text), name);
+        for (YTEXT_SECTION* section = ytext_sections(text); section && !is_used; section = section->next) {
+            if (section != assets) is_used = table_refers_to(&section->values, name) || table_refers_to(&section->attributes, name);
+        }
+        if (!is_used) ytext_remove(&assets->values, name);
+    }
+    if (!assets->values.count) ytext_section_remove(text, assets);
+}
+
+// A value that is the default isn't written, and a section without any isn't either.
+static void default_remove(YTEXT* text, const char* section_name, const char* key) {
+    YTEXT_SECTION* section = ytext_section(text, section_name);
+    if (!section) return;
+    ytext_remove(&section->values, key);
+    if (!section->values.count && !section->attributes.count) ytext_section_remove(text, section);
+}
+
+b8 project_save(const PROJECT* project) {
+    // Read again, so that changes from outside aren't lost. A broken file isn't replaced.
+    YTEXT* text = filesystem_exists(project->path) ? ytext_load(project->path, false) : ytext_create();
+    if (!text) {
+        PRINT_ERROR("'%s' has a mistake, so the project wasn't saved.", project->path);
+        return false;
+    }
+    ytext_set_id(text, ytext_root(text), "id", project->id);
+    ytext_set_string(text, ytext_root(text), "name", project->name);
+
+    ytext_set_string(text, &ytext_section_ensure(text, "app")->values, "renderer", project->renderer);
+    if (asset_id_is_valid(project->entry_scene) || project->entry_scene_path[0]) {
+        ytext_set_asset(text, &ytext_section_ensure(text, "app")->values, "entry_scene", project->entry_scene, project->entry_scene_path);
+    } else {
+        default_remove(text, "app", "entry_scene");
+    }
+    unused_assets_remove(text);
+
+    if (project->initial_size_mib) {
+        ytext_set_i64(text, &ytext_section_ensure(text, "memory")->values, "initial_size_mib", project->initial_size_mib);
+    } else {
+        default_remove(text, "memory", "initial_size_mib");
+    }
+    if (project->game_lib[0]) {
+        ytext_set_string(text, &ytext_section_ensure(text, "plugins")->values, "game_lib", project->game_lib);
+    } else {
+        default_remove(text, "plugins", "game_lib");
+    }
+    const b8 result = ytext_save(text, project->path, 0);
+    ytext_destroy(text);
+    if (!result) PRINT_ERROR("The project '%s' can't be written.", project->path);
+    return result;
+}
+//END Saving
+
+//START New projects
+static b8 scene_create(const char* path, ASSET_ID* out_id) {
+    if (filesystem_exists(path)) {
+        YTEXT* scene = ytext_load(path, true);
+        *out_id = scene ? ytext_get_id(ytext_root(scene), "id") : ASSET_ID_NONE;
+        ytext_destroy(scene);
+        return asset_id_is_valid(*out_id);
+    }
+    *out_id = asset_id_generate();
+    if (!asset_id_is_valid(*out_id) || !filesystem_create_parent_folders(path)) return false;
+    YTEXT* scene = ytext_create();
+    ytext_set_id(scene, ytext_root(scene), "id", *out_id);
+    YTEXT_SECTION* entity = ytext_section_add(scene, "entity");
+    ytext_set_string(scene, &entity->attributes, "id", "1");
+    ytext_set_string(scene, &entity->attributes, "name", "main");
+    const b8 result = ytext_save(scene, path, 0);
+    ytext_destroy(scene);
+    return result;
+}
+
+b8 project_create(const char* folder, const char* name, PROJECT* out_project) {
+    PROJECT project = {.renderer = "VULKAN"};
+    if (!paths_set(&project, folder)) {
+        PRINT_ERROR("'%s' can't be the folder of a project.", folder ? folder : "");
+        return false;
+    }
+    if (filesystem_exists(project.path)) {
+        PRINT_ERROR("There is a project at '%s' already.", project.path);
+        return false;
+    }
+    if (!name || !name[0]) {
+        const char* slash = strrchr(project.folder, '/');
+        name = slash && slash[1] ? slash + 1 : project.folder;
+    }
+    project.id = asset_id_generate();
+    char path[VFS_PATH_MAX];
+    b8 result = asset_id_is_valid(project.id) && text_copy(project.name, sizeof(project.name), name);
+    result = result && project_path(&project, "assets/" NEW_SCENE_PATH, path) && scene_create(path, &project.entry_scene);
+    text_copy(project.entry_scene_path, sizeof(project.entry_scene_path), "res://" NEW_SCENE_PATH);
+    if (result && project_path(&project, ".gitignore", path) && !filesystem_exists(path)) {
+        static const char ignored[] = "# What the engine makes again, and this computer's settings\n.ywmaa/\n";
+        result = filesystem_write_file(path, ignored, sizeof(ignored) - 1);
+    }
+    // Last, so that a folder with this file is a whole project.
+    result = result && project_save(&project);
+    if (!result) {
+        PRINT_ERROR("The project '%s' can't be made.", project.path);
+        return false;
+    }
+    *out_project = project;
+    return true;
+}
+//END New projects

@@ -1,0 +1,13 @@
+!version = 1
+id = "d0e401ac-d47d-4b5e-899d-da913b1c7006"
+name = "YwmaaEngine Testbed"
+
+[ext_resource]
+1 = { id = "66e50557-0293-4d4e-8fbd-29f24138c355", path = "res://scenes/test_scene.y_scene" }
+
+[app]
+entry_scene = @ext(1)
+renderer = "VULKAN"
+
+[plugins]
+game_lib = "testbed_lib"

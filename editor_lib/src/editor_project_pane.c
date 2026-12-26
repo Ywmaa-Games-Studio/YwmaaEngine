@@ -1,0 +1,95 @@
+#include "editor.h"
+
+#ifdef YUI_YWMAA
+#include "editor_internal.h"
+
+#include <assets/asset_registry.h>
+#include <core/ystring.h>
+#include <data_structures/darray.h>
+#include <systems/resource_system.h>
+#include <ui/ui_core.h>
+#include <ui/ui_widgets.h>
+
+#include <string.h>
+
+//START Scenes
+void editor_scenes_clear(EDITOR* editor) {
+    if (!editor->scenes.paths) return;
+    for (u32 i = 0; i < darray_length(editor->scenes.paths); ++i) string_free(editor->scenes.paths[i]);
+    darray_destroy(editor->scenes.paths);
+    darray_destroy(editor->scenes.ids);
+    editor->scenes = (EDITOR_SCENE_LIST){0};
+}
+
+void editor_scenes_find(EDITOR* editor) {
+    editor_scenes_clear(editor);
+    editor->scenes.paths = darray_create(char*);
+    editor->scenes.ids = darray_create(ASSET_ID);
+    ASSET_REGISTRY* registry = resource_system_registry();
+    const u32 count = registry ? asset_registry_count(registry) : 0;
+    for (u32 i = 0; i < count; ++i) {
+        ASSET_INFO info;
+        if (!asset_registry_at(registry, i, &info) || info.type != ASSET_TYPE_SCENE || strncmp(info.path, "res://", 6) != 0) continue;
+        char* path = string_duplicate(info.path);
+        darray_push(editor->scenes.paths, path);
+        darray_push(editor->scenes.ids, info.id);
+    }
+}
+
+static void scene_build(EDITOR* editor) {
+    const u32 count = editor->scenes.paths ? (u32)darray_length(editor->scenes.paths) : 0;
+    i32 chosen = -1;
+    for (u32 i = 0; i < count; ++i) if (asset_id_equal(editor->scenes.ids[i], editor->project.entry_scene)) chosen = (i32)i;
+    if (ui_combo("##scene", &chosen, (const char* const*)editor->scenes.paths, count) && chosen >= 0 && chosen < (i32)count) {
+        editor->project.entry_scene = editor->scenes.ids[chosen];
+        string_ncopy(editor->project.entry_scene_path, editor->scenes.paths[chosen], sizeof(editor->project.entry_scene_path) - 1);
+    }
+    ui_accessible_name("Entry scene");
+}
+//END Scenes
+
+static void name_build(const char* name, const char* help) {
+    UI_BOX* label = ui_label(name);
+    label->style.text_color = ui_theme_get()->text_muted;
+    if (help) ui_tooltip(help);
+}
+
+void editor_project_pane_build(EDITOR* editor) {
+    PROJECT* project = &editor->project;
+    UI_BOX* scroll = ui_scroll_begin("project", 0.0f);
+    scroll->size[UI_AXIS_X] = UI_GROW(1);
+    UI_SIZE field = UI_GROW(1);
+    field.min = 120.0f;
+    const UI_SIZE columns[] = {UI_FIT(), field};
+    UI_BOX* form = ui_grid_begin("form", columns, 2);
+    form->size[UI_AXIS_X] = UI_GROW(1);
+    form->layout.cross_align = UI_ALIGN_CENTER;
+
+    name_build("Name", 0);
+    ui_text_input("##name", project->name, sizeof(project->name));
+    ui_accessible_name("Name");
+
+    name_build("Entry scene", "The scene the game starts with");
+    scene_build(editor);
+
+    name_build("Renderer", 0);
+    static const char* const names[] = {"Vulkan", "WebGPU"};
+    i32 renderer = strings_equal(project->renderer, "WEBGPU");
+    if (ui_dropdown("##renderer", &renderer, names, 2)) string_ncopy(project->renderer, renderer ? "WEBGPU" : "VULKAN", sizeof(project->renderer) - 1);
+    ui_accessible_name("Renderer");
+
+    name_build("Start memory (MiB)", "What the game takes from the system when it starts. 0: the engine's default, 64 MiB");
+    i32 size = (i32)project->initial_size_mib;
+    if (ui_number_input_i32("##memory", &size, 0, 65536)) project->initial_size_mib = (u32)size;
+    ui_accessible_name("Start memory in MiB");
+
+    name_build("Game library", "The library with the game's C or Zig code, without lib and .so. Empty: there is none");
+    ui_text_input("##library", project->game_lib, sizeof(project->game_lib));
+    ui_accessible_name("Game library");
+
+    name_build("Folder", 0);
+    ui_text_selectable(ui_paragraph(project->folder));
+    ui_grid_end();
+    ui_scroll_end();
+}
+#endif  // YUI_YWMAA

@@ -104,6 +104,7 @@ static u32 mesh_stress_count = 0;
 static u32 character_stress_count = 0;
 static u32 light_stress_count = 0;
 static char character_model[64] = "Fox";
+static char project_to_open[512] = {0};
 static b8 pending_shadows_enabled = true;
 static b8 pending_shadow_lag_enabled = true;
 static b8 has_xr_foveation_override = false;
@@ -880,6 +881,14 @@ void engine_character_model_set(const char* name) {
 
 const char* engine_character_model_get(void) {
     return character_model;
+}
+
+void engine_project_set(const char* path) {
+    string_ncopy(project_to_open, path, sizeof(project_to_open) - 1);
+}
+
+const char* engine_project_get(void) {
+    return project_to_open;
 }
 
 void engine_moving_camera_set(b8 enabled) {

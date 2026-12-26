@@ -1,0 +1,187 @@
+#include "editor_console.h"
+
+#ifdef YUI_YWMAA
+
+#include <core/console.h>
+#include <core/engine.h>
+#include <core/ymemory.h>
+#include <core/ystring.h>
+#include <ui/ui_core.h>
+#include <ui/ui_icons.h>
+#include <ui/ui_widgets.h>
+
+#include <ctype.h>
+#include <string.h>
+
+#define LINE_HEIGHT 20.0f
+
+//START Lines
+static void line_add(EDITOR_CONSOLE* console, E_LOG_LEVEL level, const char* text, u64 length) {
+    if (console->count == EDITOR_CONSOLE_LINES) {
+        yfree(console->lines[console->first].text);
+        console->first = (console->first + 1) % EDITOR_CONSOLE_LINES;
+        console->count--;
+    }
+    char* copy = yallocate(length + 1, MEMORY_TAG_STRING);
+    memcpy(copy, text, length);
+    copy[length] = 0;
+    console->lines[(console->first + console->count++) % EDITOR_CONSOLE_LINES] = (EDITOR_CONSOLE_LINE){.text = copy, .level = level};
+    console->is_changed = true;
+}
+
+static b8 on_log(void* instance, E_LOG_LEVEL level, const char* message) {
+    EDITOR_CONSOLE* console = instance;
+    if (!console || !message) return true;
+    while (*message) {
+        const u64 length = strcspn(message, "\r\n");
+        if (length) line_add(console, level, message, length);
+        message += length;
+        message += strspn(message, "\r\n");
+    }
+    return true;
+}
+
+static void lines_clear(EDITOR_CONSOLE* console) {
+    for (u32 i = 0; i < console->count; ++i) yfree(console->lines[(console->first + i) % EDITOR_CONSOLE_LINES].text);
+    console->first = console->count = 0;
+    console->is_changed = true;
+}
+
+// Upper and lower case are the same, for ASCII.
+static b8 text_has(const char* text, const char* part) {
+    if (!part[0]) return true;
+    for (; *text; ++text) {
+        u32 i = 0;
+        while (part[i] && tolower((u8)text[i]) == tolower((u8)part[i])) ++i;
+        if (!part[i]) return true;
+    }
+    return false;
+}
+
+static void shown_update(EDITOR_CONSOLE* console) {
+    static const E_LOG_LEVEL levels[] = {LOG_LEVEL_TRACE, LOG_LEVEL_WARNING, LOG_LEVEL_ERROR};
+    console->shown_count = 0;
+    for (u32 i = 0; i < console->count; ++i) {
+        const EDITOR_CONSOLE_LINE* line = &console->lines[(console->first + i) % EDITOR_CONSOLE_LINES];
+        if (line->level <= levels[console->level] && text_has(line->text, console->search)) console->shown[console->shown_count++] = i;
+    }
+}
+//END Lines
+
+void editor_console_create(EDITOR_CONSOLE* console) {
+    console->follows = true;
+    console_consumer_register(console, on_log, &console->consumer);
+}
+
+void editor_console_destroy(EDITOR_CONSOLE* console) {
+    console_consumer_update(console->consumer, 0, 0);
+    lines_clear(console);
+}
+
+void editor_console_code_unload(EDITOR_CONSOLE* console) {
+    console_consumer_update(console->consumer, 0, 0);
+}
+
+void editor_console_code_load(EDITOR_CONSOLE* console) {
+    console_consumer_update(console->consumer, console, on_log);
+}
+
+//START Commands
+static void command_run(EDITOR_CONSOLE* console) {
+    if (!console->input[0]) return;
+    string_ncopy(console->commands[console->command_count++ % EDITOR_CONSOLE_COMMANDS], console->input, sizeof(console->input) - 1);
+    console->command_back = 0;
+    console->follows = true;
+    console_command_execute(console->input);
+    console->input[0] = 0;
+}
+
+static void command_recall(EDITOR_CONSOLE* console, i32 step) {
+    const u32 kept = console->command_count < EDITOR_CONSOLE_COMMANDS ? console->command_count : EDITOR_CONSOLE_COMMANDS;
+    const i32 back = (i32)console->command_back + step;
+    if (back < 0 || back > (i32)kept) return;
+    console->command_back = (u32)back;
+    const char* text = back ? console->commands[(console->command_count - (u32)back) % EDITOR_CONSOLE_COMMANDS] : "";
+    string_ncopy(console->input, text, sizeof(console->input) - 1);
+}
+
+static void command_line_build(EDITOR_CONSOLE* console) {
+    UI_BOX* row = ui_row_begin("command");
+    row->size[UI_AXIS_X] = UI_GROW(1);
+    const u32 result = ui_text_input("##command", console->input, sizeof(console->input));
+    ui_accessible_name("Command");
+    UI_BOX* input = ui_last_box();
+    if (input && ui_focus_get() == input->id) {
+        u32 count = 0;
+        const UI_KEY_EVENT* events = ui_key_events_get(&count);
+        for (u32 i = 0; i < count; ++i) {
+            if (events[i].type != UI_KEY_EVENT_KEY) continue;
+            if (events[i].key == UI_KEY_UP) command_recall(console, 1);
+            else if (events[i].key == UI_KEY_DOWN) command_recall(console, -1);
+        }
+    }
+    if (ui_button("Run") || (result & UI_TEXT_INPUT_SUBMITTED)) command_run(console);
+    ui_row_end();
+}
+//END Commands
+
+static Color level_color(E_LOG_LEVEL level, const UI_THEME* theme) {
+    const b8 is_dark = theme->text.r > 0.5f;
+    if (level == LOG_LEVEL_ERROR) return is_dark ? (Color){{{0.98f, 0.45f, 0.45f, 1.0f}}} : (Color){{{0.72f, 0.08f, 0.08f, 1.0f}}};
+    if (level == LOG_LEVEL_WARNING) return is_dark ? (Color){{{0.96f, 0.78f, 0.34f, 1.0f}}} : (Color){{{0.52f, 0.34f, 0.0f, 1.0f}}};
+    return level == LOG_LEVEL_INFO ? theme->text : theme->text_muted;
+}
+
+void editor_console_build(EDITOR_CONSOLE* console) {
+    UI_BOX* column = ui_column_begin("console");
+    column->size[UI_AXIS_X] = column->size[UI_AXIS_Y] = UI_GROW(1);
+
+    UI_BOX* tools = ui_row_begin("tools");
+    tools->layout.cross_align = UI_ALIGN_CENTER;
+    tools->size[UI_AXIS_X] = UI_GROW(1);
+    static const char* const levels[] = {"All", "Warnings", "Errors"};
+    if (ui_tabs("##level", &console->level, levels, 3)) console->is_changed = true;
+    ui_label(UI_ICON_SEARCH);
+    if (ui_text_input("##search", console->search, sizeof(console->search)) & UI_TEXT_INPUT_CHANGED) console->is_changed = true;
+    ui_accessible_name("Search the log");
+    ui_tooltip("Show only lines with this text");
+    if (ui_button(UI_ICON_TRASH_2 "##clear")) lines_clear(console);
+    ui_tooltip("Clear");
+    ui_row_end();
+
+    const b8 has_new = console->is_changed;
+    if (has_new) shown_update(console);
+    console->is_changed = false;
+
+    const UI_THEME* theme = ui_theme_get();
+    // Before the list is built, so that it has the rows for where it is then. Scrolled up to read something, it stays there.
+    UI_BOX* box = ui_box_from_id(ui_id_from_label("lines"));
+    const f32 end = box ? (f32)console->shown_count * LINE_HEIGHT - box->rect.h : 0.0f;
+    if (box && box->rect.h > 0.0f) {
+        if (!has_new && !console->is_new) console->follows = box->scroll[UI_AXIS_Y] >= end - LINE_HEIGHT;
+        else if (console->follows) ui_scroll_set(box, box->scroll[UI_AXIS_X], end > 0.0f ? end : 0.0f);
+        console->is_new = false;
+    } else {
+        // Its height is known from the next frame on. A pane that was hidden begins with the newest line again.
+        console->follows = console->is_new = true;
+        engine_request_redraw();
+    }
+    const UI_VLIST_RANGE range = ui_vlist_begin("lines", console->shown_count, LINE_HEIGHT, 0.0f);
+    for (u32 i = range.first; i < range.last; ++i) {
+        const EDITOR_CONSOLE_LINE* line = &console->lines[(console->first + console->shown[i]) % EDITOR_CONSOLE_LINES];
+        ui_push_id_u64(i);
+        UI_BOX* label = ui_label(line->text);
+        label->size[UI_AXIS_X] = UI_GROW(1);
+        label->size[UI_AXIS_Y] = UI_FIXED(LINE_HEIGHT);
+        label->style.font_size = 13.0f;
+        label->style.text_max_lines = 1;
+        label->style.text_color = level_color(line->level, theme);
+        ui_tooltip(line->text);
+        ui_pop_id();
+    }
+    ui_vlist_end();
+
+    command_line_build(console);
+    ui_column_end();
+}
+#endif  // YUI_YWMAA

@@ -6,10 +6,12 @@
 #include "core/job_system_tests.h"
 #include "core/language_tests.h"
 #include "core/plugin_schedule_tests.h"
+#include "core/project_tests.h"
 #include "core/yname_tests.h"
 #include "core/ystring_tests.h"
 #include "core/ytext_tests.h"
 #include "core/yreflect_tests.h"
+#include "editor/editor_settings_tests.h"
 #include "io/vfs_tests.h"
 #include "io/folder_view_tests.h"
 #include "memory/linear_allocator_tests.h"
@@ -95,6 +97,7 @@ int main() {
     yreflect_register_tests();
     property_register_tests();
     asset_registry_register_tests();
+    project_register_tests();
 
     yaudio_register_tests();
     hashtable_register_tests();
@@ -124,6 +127,7 @@ int main() {
     ui_inspector_register_tests();
     ui_access_register_tests();
     ui_language_register_tests();
+    editor_settings_register_tests();
 #endif
     ui_host_register_tests();
     ui_gui_register_tests();

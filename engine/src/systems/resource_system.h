@@ -4,7 +4,7 @@
 
 typedef struct RESOURCE_SYSTEM_CONFIG {
     u32 max_loader_count;
-    // The folder that res:// and engine:// show (io/vfs.h). Both are the same until the engine's assets get their own.
+    // The folder that engine:// shows (io/vfs.h), and res:// until resource_system_assets_folder_set.
     char* asset_base_path;
 } RESOURCE_SYSTEM_CONFIG;
 
@@ -22,6 +22,13 @@ YAPI void resource_system_shutdown(void* state);
 
 /** @brief Which assets there are, and where (assets/asset_registry.h). 0 while the system isn't running. */
 YAPI struct ASSET_REGISTRY* resource_system_registry(void);
+
+/**
+ * @brief Makes res:// show another folder, and looks which assets are in it. engine:// stays. For the editor, when it opens a
+ * project: nothing may be loading, and what is loaded already stays as it is.
+ * @returns False, and nothing changed, if the folder can't be read.
+ */
+YAPI b8 resource_system_assets_folder_set(const char* folder);
 
 YAPI b8 resource_system_loader_register(RESOURCE_LOADER loader);
 

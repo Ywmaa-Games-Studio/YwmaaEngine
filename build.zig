@@ -205,6 +205,9 @@ pub fn build(b: *std.Build) !void {
     }
     if (accesskit_file != null) try engine_flags.append("-DYACCESSKIT");
     if (audio == .miniaudio) try engine_flags.append("-DYAUDIO_MINIAUDIO");
+    const editor_in_game = b.option(bool, "editor", "The editor inside the testbed, next to the running game (F7)") orelse false;
+    if (editor_in_game and !ui_ywmaa) std.debug.panic("-Deditor=true needs the ywmaa UI.", .{});
+    if (editor_in_game) try engine_flags.append("-DYEDITOR");
     const use_malloc = b.option(bool, "malloc", "Every allocation of the engine from malloc, for tools like Valgrind") orelse false;
     if (use_malloc) try engine_flags.append("-DYMEMORY_MALLOC");
     var testbed_flags = std.array_list.Managed([]const u8).init(b.allocator);
@@ -478,6 +481,31 @@ pub fn build(b: *std.Build) !void {
     }
     //END ************ UI PLUGINS ************//
 
+    //START ************ EDITOR ************//
+    // A static library, so a game takes only the parts that it uses: without -Deditor=true just the memory overlay.
+    const editor_lib: ?*std.Build.Step.Compile = if (is_web) null else b.addLibrary(.{
+        .linkage = .static,
+        .name = "editor_lib",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .pic = true,
+        }),
+    });
+    {
+        const module = if (editor_lib) |library| library.root_module else libengine.root_module;
+        module.addIncludePath(b.path("editor_lib/src"));
+        module.addIncludePath(b.path("engine/src"));
+        if (ui_ywmaa) module.addIncludePath(b.path("ywmaa_ui/src"));
+        if (ui_imgui) {
+            module.addIncludePath(b.path("imgui_ui/src"));
+            module.addSystemIncludePath(b.path("imgui_ui/thirdparty/cimgui"));
+        }
+        try addCSources(b, io, module, "editor_lib/src", engine_flags.items);
+    }
+    //END ************ EDITOR ************//
+
     //START ************ GAME LIB ************//
     const testbed_lib = b.addLibrary(.{ //addStaticLibrary/addSharedLibrary
         .linkage = .dynamic, // make it a shared library
@@ -496,6 +524,8 @@ pub fn build(b: *std.Build) !void {
         testbed_lib.root_module.addIncludePath(.{ .cwd_relative = "engine/src" });
         testbed_lib.root_module.addIncludePath(.{ .cwd_relative = "testbed_lib/src" });
         testbed_lib.root_module.linkLibrary(libengine);
+        testbed_lib.root_module.linkLibrary(editor_lib.?);
+        testbed_lib.root_module.addIncludePath(b.path("editor_lib/src"));
         // It calls the UIs' own functions. The engine loads the same files as plugins.
         for ([_]?*std.Build.Step.Compile{ ywmaa_ui_plugin, imgui_ui_plugin }) |maybe_plugin| {
             const plugin = maybe_plugin orelse continue;
@@ -744,6 +774,36 @@ pub fn build(b: *std.Build) !void {
             if (ywmaa_ui_plugin) |plugin| b.installArtifact(plugin);
             if (imgui_ui_plugin) |plugin| b.installArtifact(plugin);
             b.installArtifact(testbed_lib); //use this when the game is compiled as a shared library
+            // The editor as a program of its own: `zig build editor -- <project>`.
+            if (ywmaa_ui_plugin) |ui_plugin| {
+                const editor = b.addExecutable(.{
+                    .name = "ywmaa",
+                    .root_module = b.createModule(.{
+                        .root_source_file = b.path("editor/src/main.zig"),
+                        .target = target,
+                        .optimize = optimize,
+                    }),
+                });
+                for ([_][]const u8{ "engine/src", "editor/src", "editor_lib/src", "ywmaa_ui/src" }) |path| editor.root_module.addIncludePath(b.path(path));
+                try addCSources(b, io, editor.root_module, "editor/src", testbed_flags.items);
+                editor.root_module.linkLibrary(editor_lib.?);
+                editor.root_module.linkLibrary(libengine);
+                editor.root_module.linkLibrary(ui_plugin);
+                editor.root_module.addRPathSpecial("$ORIGIN/../lib");
+                editor.root_module.addRPathSpecial("$ORIGIN");
+                b.installArtifact(editor);
+
+                // The installed one, which has the assets next to it.
+                const run_editor = std.Build.Step.Run.create(b, "run ywmaa");
+                run_editor.addFileArg(b.graph.path(.install_bin, if (target.result.os.tag == .windows) "ywmaa.exe" else "ywmaa"));
+                run_editor.has_side_effects = true;
+                run_editor.step.dependOn(b.getInstallStep());
+                // This folder is a project itself. One in the arguments comes later, and is taken instead.
+                run_editor.setCwd(b.path("."));
+                run_editor.addArg(".");
+                run_editor.addPassthruArgs();
+                b.step("editor", "Run the editor, with this folder's project or another one (-- <folder>)").dependOn(&run_editor.step);
+            }
         }
     }
 
@@ -944,6 +1004,7 @@ pub fn build(b: *std.Build) !void {
         run_cmd.setCwd(b.graph.path(.install_bin, ""));
         run_cmd.step.dependOn(b.getInstallStep());
 
+        if (editor_in_game) run_cmd.addPrefixedDirectoryArg("--project=", b.path("."));
         // zig build run -- --renderer=WEBGPU
         run_cmd.addPassthruArgs();
 
@@ -1001,6 +1062,8 @@ pub fn build(b: *std.Build) !void {
                 }
             }
         }
+        unit_tests.root_module.addIncludePath(b.path("editor_lib/src"));
+        unit_tests.root_module.linkLibrary(editor_lib.?);
         unit_tests.root_module.linkLibrary(libengine);
         if (ywmaa_ui_plugin) |plugin| {
             unit_tests.root_module.addIncludePath(b.path("ywmaa_ui/src"));

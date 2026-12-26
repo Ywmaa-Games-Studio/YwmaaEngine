@@ -93,6 +93,22 @@ void resource_system_shutdown(void* state) {
     }
 }
 
+static void entry_ignore(const char* name, b8 is_folder, void* user) {
+    (void)name;
+    (void)is_folder;
+    (void)user;
+}
+
+b8 resource_system_assets_folder_set(const char* folder) {
+    if (!state_ptr || !folder || !filesystem_list(folder, entry_ignore, 0)) {
+        PRINT_ERROR("The assets folder '%s' can't be read.", folder ? folder : "");
+        return false;
+    }
+    if (!vfs_mount("res", folder, false)) return false;
+    if (!state_ptr->registry || !registry_fill(state_ptr->registry)) PRINT_ERROR("The IDs of the assets are unknown.");
+    return true;
+}
+
 ASSET_REGISTRY* resource_system_registry(void) {
     return state_ptr ? state_ptr->registry : 0;
 }

@@ -33,6 +33,7 @@ extern fn engine_ambient_occlusion_set(enabled: bool) void;
 extern fn engine_sky_set(enabled: bool) void;
 extern fn engine_pictures_set(folder: [*:0]const u8) void;
 extern fn engine_ui_set(names: [*:0]const u8) void;
+extern fn engine_project_set(path: [*:0]const u8) void;
 
 // The main entry point of the application.
 
@@ -233,6 +234,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.startsWith(u8, arg, "--ui=")) {
             // Which of the built UIs to run: ywmaa, imgui, both separated by a comma, or none.
             engine_ui_set(arg["--ui=".len..]);
+        } else if (std.mem.startsWith(u8, arg, "--project=")) {
+            // What the editor in the game (F7, only with -Deditor=true) opens: a folder with a project.yproj, or that file.
+            engine_project_set(arg["--project=".len..]);
         } else if (std.mem.startsWith(u8, arg, "--gpu=")) {
             const value = arg["--gpu=".len..];
             if (std.mem.eql(u8, value, "low")) {

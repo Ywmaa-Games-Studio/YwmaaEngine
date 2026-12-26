@@ -1,5 +1,5 @@
 #include "game_ui.h"
-#include "game_memory_overlay.h"
+#include "editor_memory_overlay.h"
 #include "game_state.h"
 
 #include <core/language.h>
@@ -693,7 +693,7 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
         state->sun_azimuth_deg = 45.0f;
         state->sun_elevation_deg = 35.264f;
         state->sun_auto_rotate = false;
-        game_memory_overlay_init(&state->memory_overlay);
+        editor_memory_overlay_init(&state->memory_overlay);
         // Missing files aren't fatal: the keys are shown instead.
         static const char* const languages[] = {"en", "ar"};
         for (u32 i = 0; i < sizeof(languages) / sizeof(languages[0]); ++i) {
@@ -741,7 +741,7 @@ void game_ui_build(TESTBED_GAME_STATE* state) {
     if (windows_shown && imgui_ui_running()) imgui_window_build(state);
 #endif
 #if defined(YUI_YWMAA) || defined(YUI_IMGUI)
-    if (windows_shown && any_ui_running) game_memory_overlay_build(&state->memory_overlay);
+    if (windows_shown && any_ui_running) editor_memory_overlay_build(&state->memory_overlay);
 #endif
     game_panels_build(state);
 #if !defined(YUI_YWMAA) && !defined(YUI_IMGUI)

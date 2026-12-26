@@ -139,6 +139,9 @@ YAPI u32 engine_character_stress_get(void);
 /** @brief Asks the application to add N moving point lights to its main scene (used by --lights, 0 = none). */
 YAPI void engine_light_stress_set(u32 count);
 YAPI u32 engine_light_stress_get(void);
+/** @brief The project that the editor opens, a folder or a .yproj file (used by --project). "" without it. */
+YAPI void engine_project_set(const char* path);
+YAPI const char* engine_project_get(void);
 /** @brief Which model the characters are, a name in assets/models without extension (used by --character-model). */
 YAPI void engine_character_model_set(const char* name);
 YAPI const char* engine_character_model_get(void);

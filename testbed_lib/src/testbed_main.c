@@ -24,6 +24,7 @@
 #include "debug_console.h"
 #include "debug_lines_demo.h"
 #include "game_commands.h"
+#include "game_editor.h"
 #include "game_keybinds.h"
 #include "game_pictures.h"
 #include "game_xr_controls.h"
@@ -255,6 +256,7 @@ b8 application_init(APPLICATION* application_instance) {
 void application_shutdown(APPLICATION* application_instance) {
     TESTBED_GAME_STATE* state = (TESTBED_GAME_STATE*)application_instance->state;
 
+    game_editor_destroy(state);
     game_world_destroy(state);
     if (state->scene) {
         PRINT_DEBUG("Destroying render scene...");
@@ -386,6 +388,7 @@ p50/95/99: %.1f/%.1f/%.1fms  Passes: %u Draws: %u Tris: %llu  Shaders: %u Inst: 
     state->delta_time = p_frame_data->delta_time;
     game_ui_build(state);
     game_system_update(state);
+    game_editor_build(state);
     b8 console_was_open = debug_console_visible(&state->debug_console);
     debug_console_build_ui(&state->debug_console);
     if (console_was_open && !debug_console_visible(&state->debug_console)) {
@@ -443,6 +446,7 @@ void application_lib_on_unload(struct APPLICATION* application_instance) {
     game_system_remove(application_instance);
     game_windows_remove(application_instance);
     game_remove_keymaps(application_instance);
+    game_editor_code_unload((TESTBED_GAME_STATE*)application_instance->state);
 }
 
 void application_lib_on_load(struct APPLICATION* application_instance) {
@@ -456,6 +460,7 @@ void application_lib_on_load(struct APPLICATION* application_instance) {
         game_system_setup(application_instance);
         game_setup_keymaps(application_instance);
         game_actions_setup(application_instance);
+        game_editor_code_load((TESTBED_GAME_STATE*)application_instance->state);
     }
 }
 

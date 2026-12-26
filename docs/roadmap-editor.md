@@ -74,19 +74,14 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## What's already in place
 
+- **Projects and the editor's window** ([editor-history.md](editor-history.md)): `project.yproj` (`core/project.h`), the program `ywmaa` (`zig build editor`), a menu bar, docked panes with a saved layout, a console, and the same inside the testbed with `-Deditor=true` (**F7**). To add a pane: a number in `E_EDITOR_PANE` (`editor_internal.h`), its title, and its function in `pane_build` (`editor.c`).
 - **`ywmaa_ui`:** `ui_dock.c` (tabs, splits, saved layouts), `ui_menu.c`, `ui_table.c`, `ui_vlist`/`ui_list`, drag-and-drop, number drag inputs, `ui_color_picker.c`, `ui_graph.c` (200-node shader graph mockup), `ui_text_edit.c` + clipboard/IME, `platform_file_drop.h`, Lucide icons, themes, RTL/i18n, `edit_started`/`edit_committed` undo hooks, **F8** UI Inspector, and **F9** Memory Overlay.
 - **Prototype proof:** [game_editor_mockup.c](../testbed_lib/src/game_editor_mockup.c) already demonstrates the docked multi-pane editor layout inside `ywmaa_ui`.
 - **Engine pieces:** hot-reloadable library loading (`testbed_lib` precedent), `RENDER_SCENE` opaque generational handles, GPU picking (`shader.builtin.worldpick`), and leak-free mid-game renderer rebuild/swap.
 
 ## Steps
 
-Each step fits roughly one session.
-
-### 1. Project Manifest (`project.yproj`) & `editor_lib` Dock Shell
-- **Scope:** Add `project.yproj` load/save (via `ytext`), a standalone `editor` executable target loading `editor_lib`, and the optional `-Deditor=true` build flag hooking `editor_lib` into game builds as a toggleable mode. Build the main menu bar, toolbar, `ui_dock` saved layout (persisted in gitignored `.ywmaa/local.cfg`), Console/Log dock, and idle rendering loop. Wire existing **F8** UI Inspector and **F9** Memory Overlay into the Tools menu.
-- **Files:** `editor/` (`main.zig`), `editor_lib/src/{editor_app,editor_project,editor_dock}.{h,c}`, `build.zig`.
-- **Watch out:** Keep editor prefs, last open scene, and viewport camera strictly in `.ywmaa/local.cfg` (never in tracked `project.yproj`).
-- **Done when:** `zig build editor` opens a `project.yproj`, saves/restores its dock layout across restarts, toggles idle rendering cleanly, and `zig build -Deditor=true` embeds the editor shell inside the testbed.
+Each step fits roughly one session. Step 1 is done: [editor-history.md](editor-history.md).
 
 ### 2. Scene Tree, Reflected Property Inspector, & Undo/Redo
 - **Scope:** Build the Scene Tree panel displaying `YWORLD`'s `Hierarchy` (expand/collapse, search filter, visibility eye toggle, drag-and-drop reparenting, right-click context menu with `Empty`/`Mesh`/`Directional Light`/`Point Light`/`Camera` presets). Build the Inspector panel auto-generated from `YPROPERTY_DESC` tables (covering all scalar/vector/color/enum/flags/`ASSET_ID`/`ENTITY_HANDLE` fields) wired to `ui_core`'s `edit_started`/`edit_committed` hooks and shared `yundo` (`Ctrl+Z` / `Ctrl+Shift+Z`).
@@ -126,7 +121,7 @@ Each step fits roughly one session.
 
 ### 6. Play Mode (Child Process) & Embedded `-Deditor=true` Mode
 - **Scope:** Add **Play** (entry scene), **Play Current Scene**, and **Stop** toolbar buttons launching the **`ywmaa` binary itself** in runtime mode (`ywmaa --run <project.yproj> --scene <id>`) as a crash-isolated child process — running purely on `.yscript`/Visual Graph/`.wasm`/prebuilt plugins with zero compilation, and loading `game_lib` if configured. Pipe stdout/stderr/errors into the Editor Console dock and terminate cleanly on Stop. Verify toggling the embedded editor on/off inside a `-Deditor=true` game export (switching between live gameplay world and editor UI without losing state).
-- **Files:** `editor_lib/src/editor_play.{h,c}`, `editor/main.zig` (`--run` mode), platform process-spawn helpers in `engine/src/platform/`.
+- **Files:** `editor_lib/src/editor_play.{h,c}`, `editor/src/main.zig` (`--run` mode), platform process-spawn helpers in `engine/src/platform/`.
 - **Watch out:** A crash in the Play child process must report exit code/crash log in the Console without crashing or dirtying the Editor.
 - **Done when:** Both Play modes work on Linux (and child-process launch builds on Windows) on a zero-compiler `.yscript` project with no `game_lib`, and killing the child process leaves the Editor healthy.
 
@@ -140,7 +135,7 @@ Each step fits roughly one session.
 - **Scope:** Export dialog + standalone `ywmaa` CLI subcommands (`ywmaa run`, `ywmaa cook`, `ywmaa export`) supporting two seamless tiers stored per preset in `project.yproj`:
   - **Tier 1 — Zero-Compiler Default (pre-compiled Export Templates):** Calls the **in-process asset cooker & `.ypak` packer** directly inside `ywmaa`, verifies `LEVEL_MEMORY_MANIFEST` + Memory Roadmap Step 4 start-size profiles, pairs `game.ypak` with pre-compiled templates (`ywmaa-template-linux`, `-windows.exe`, `-web.zip`, `-android.apk`), injects prebuilt plugin `.so`/`.dll` on Desktop and Android (`lib/<abi>/`), patches `AndroidManifest.xml`/icon, and signs Android APKs using a built-in pure-C/Zig **APK v2 signer** — zero `zig`, zero JDK, zero Android SDK/NDK.
   - **Tier 2 — Optional Pro/Native `zig` Tier (when `zig` is in `PATH`, `.ywmaa/local.cfg`, or `.ywmaa/toolchain/`):** Runs `.yscript` → C99/Zig AOT (`aot_on_export = "auto"`), compiles `game_lib` / source plugins, and links custom static plugin sets (including stripped Web/iOS builds, `-Deditor=true`, and `-Druntime-importers=false`).
-- **Files:** `editor_lib/src/panel_export.{h,c}`, `editor/main.zig`, `engine/src/tools/apk_sign.{h,c}`.
+- **Files:** `editor_lib/src/panel_export.{h,c}`, `editor/src/main.zig`, `engine/src/tools/apk_sign.{h,c}`.
 - **Done when:** One click (or `ywmaa export`) exports a standalone runnable Linux bundle and signed Android APK on a clean machine with no `zig`, JDK, or Android SDK installed — strictly from packed `.ypak` assets — and automatically unlocks AOT/static linking when `zig` is present.
 
 ### 9. (Post-v0.1) Multi-Window Pop-Out Panes & Native File Dialogs

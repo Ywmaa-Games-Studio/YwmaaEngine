@@ -1,0 +1,31 @@
+#pragma once
+// The files with what belongs to this computer, not to the project.
+
+#include <defines.h>
+#include <core/project.h>
+
+#define EDITOR_LAYOUT_MAX 8192
+
+typedef enum E_EDITOR_THEME {
+    EDITOR_THEME_SYSTEM = 0,
+    EDITOR_THEME_LIGHT,
+    EDITOR_THEME_DARK,
+    EDITOR_THEME_COUNT
+} E_EDITOR_THEME;
+
+/** @brief user://editor.cfg: the same for all projects. */
+typedef struct EDITOR_SETTINGS {
+    char last_project[VFS_PATH_MAX];
+    E_EDITOR_THEME theme;
+    /** @brief Draws only when something changes. */
+    b8 idle_rendering;
+} EDITOR_SETTINGS;
+
+/** @brief The defaults for what isn't there or is broken. */
+void editor_settings_load(const char* path, EDITOR_SETTINGS* out_settings);
+/** @brief Keeps what else is in the file. */
+b8 editor_settings_save(const char* path, const EDITOR_SETTINGS* settings);
+
+/** @brief The layout in a project's .ywmaa/local.cfg. The one inside a game has its own. False: none was saved. */
+b8 editor_layout_load(const PROJECT* project, b8 is_embedded, char out_layout[EDITOR_LAYOUT_MAX]);
+b8 editor_layout_save(const PROJECT* project, b8 is_embedded, const char* layout);

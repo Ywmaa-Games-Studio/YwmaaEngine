@@ -1,4 +1,4 @@
-#include "game_memory_overlay.h"
+#include "editor_memory_overlay.h"
 
 #include <core/ystring.h>
 #include <renderer/renderer_frontend.h>
@@ -27,13 +27,13 @@ static const char* format_bytes(u64 bytes, char* buf, u64 cap) {
     return buf;
 }
 
-void game_memory_overlay_init(GAME_MEMORY_OVERLAY_STATE* overlay) {
+void editor_memory_overlay_init(EDITOR_MEMORY_OVERLAY_STATE* overlay) {
     if (!overlay) return;
     yzero_memory(overlay, sizeof(*overlay));
     overlay->selected_tag = -1;
 }
 
-static void draw_history_graph(GAME_MEMORY_OVERLAY_STATE* overlay, u32 count, f32 max_val, u64 budget, const char* summary_label) {
+static void draw_history_graph(EDITOR_MEMORY_OVERLAY_STATE* overlay, u32 count, f32 max_val, u64 budget, const char* summary_label) {
 #ifdef YUI_YWMAA
     if (gui_is("ywmaa_ui")) {
         const f32 w = 400.0f;
@@ -88,7 +88,7 @@ static void draw_history_graph(GAME_MEMORY_OVERLAY_STATE* overlay, u32 count, f3
     gui_label(summary_label);
 }
 
-void game_memory_overlay_build(GAME_MEMORY_OVERLAY_STATE* overlay) {
+void editor_memory_overlay_build(EDITOR_MEMORY_OVERLAY_STATE* overlay) {
     if (!overlay || !overlay->open) return;
 
     GUI_WINDOW_CONFIG cfg = {.position = {{{24.0f, 24.0f}}}, .size = {{{460.0f, 540.0f}}}};
@@ -197,7 +197,7 @@ void game_memory_overlay_build(GAME_MEMORY_OVERLAY_STATE* overlay) {
         overlay->selected_tag = combo_idx - 1;
     }
 
-    u32 count = ymemory_history_copy(overlay->snapshots, GAME_MEMORY_OVERLAY_MAX_SAMPLES);
+    u32 count = ymemory_history_copy(overlay->snapshots, EDITOR_MEMORY_OVERLAY_MAX_SAMPLES);
     f32 max_val = 1024.0f;
     u64 budget = 0;
     u64 cur_bytes = stats.used;

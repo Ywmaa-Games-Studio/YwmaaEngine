@@ -16,6 +16,8 @@ Made with C & Zig, the goal is to write a neat engine that is 1024% usable, low 
 - [Memory Roadmap](docs/roadmap-memory.md) — how the heap works, benchmarks and next steps
 - [Memory History](docs/memory-history.md) — finished steps and benchmark results
 - [Engine Roadmap](docs/roadmap-engine.md) — what is missing outside rendering (physics, audio, editor and more) and long-term directions
+- [Editor Roadmap](docs/roadmap-editor.md) — how the editor is planned, and next steps
+- [Editor History](docs/editor-history.md) — what the editor can do so far
 - [Renderer Roadmap](docs/roadmap-renderer.md) — architecture, how to build, test and benchmark, and next steps
 - [Renderer History](docs/renderer-history.md) — finished phases and benchmark results
 
@@ -43,6 +45,8 @@ Build : ```zig build```
 Build & Run : ```zig build run```
 
 Build & Run + choosing renderer : ```zig build run -- --renderer=VULKAN/WEBGPU```
+
+Build & Run the editor : ```zig build editor``` opens this repository as a project, ```zig build editor -- <folder>``` another one. ```zig build run -Deditor=true``` builds it into the testbed (F7).
 
 Choosing the UI libraries : ```zig build -Dui=ywmaa,imgui``` builds the engine's own UI (`ywmaa`, the default), Dear ImGui (`imgui`), both, or neither (`none`). Add ```-- --ui=imgui``` to `zig build run` to load only some of the built ones.
 

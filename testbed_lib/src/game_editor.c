@@ -1,0 +1,59 @@
+#include "game_editor.h"
+
+#ifdef YEDITOR
+#include "game_state.h"
+
+#include <core/engine.h>
+#include <editor.h>
+#include <input/input.h>
+
+// The game's keys do nothing while the editor is open: a keymap without keys that covers the others.
+static void keys_block(TESTBED_GAME_STATE* state) {
+    state->editor_keymap = keymap_create();
+    state->editor_keymap.overrides_all = true;
+    input_keymap_push(&state->editor_keymap);
+}
+
+static void editor_toggle(TESTBED_GAME_STATE* state) {
+    state->editor_open = !state->editor_open;
+    if (!state->editor_open) {
+        input_keymap_pop();
+        keymap_clear(&state->editor_keymap);
+        return;
+    }
+    // It has a keymap of its own, which has to go before this one. The editor shows the same lines.
+    if (debug_console_visible(&state->debug_console)) {
+        debug_console_visible_set(&state->debug_console, false);
+        input_keymap_pop();
+    }
+    keys_block(state);
+    // Made when it is opened first: until then it costs nothing.
+    if (!state->editor) state->editor = editor_create(&(EDITOR_CONFIG){.project = engine_project_get(), .is_embedded = true});
+}
+
+void game_editor_build(TESTBED_GAME_STATE* state) {
+    if (input_is_key_just_pressed(KEY_F7)) editor_toggle(state);
+    if (state->editor_open) editor_build(state->editor);
+}
+
+void game_editor_destroy(TESTBED_GAME_STATE* state) {
+    editor_destroy(state->editor);
+    state->editor = 0;
+}
+
+// game_remove_keymaps takes away all keymaps, and game_setup_keymaps doesn't know this one.
+void game_editor_code_unload(TESTBED_GAME_STATE* state) {
+    if (state->editor_open) keymap_clear(&state->editor_keymap);
+    editor_code_unload(state->editor);
+}
+
+void game_editor_code_load(TESTBED_GAME_STATE* state) {
+    editor_code_load(state->editor);
+    if (state->editor_open) keys_block(state);
+}
+#else
+void game_editor_build(struct TESTBED_GAME_STATE* state) { (void)state; }
+void game_editor_destroy(struct TESTBED_GAME_STATE* state) { (void)state; }
+void game_editor_code_unload(struct TESTBED_GAME_STATE* state) { (void)state; }
+void game_editor_code_load(struct TESTBED_GAME_STATE* state) { (void)state; }
+#endif

@@ -1,0 +1,137 @@
+#include "project_tests.h"
+#include "../expect.h"
+#include "../test_manager.h"
+
+#include <core/project.h>
+#include <core/ymemory.h>
+#include <core/ytext.h>
+#include <io/filesystem.h>
+#include <string.h>
+
+#define FOLDER ".zig-cache/project_test"
+
+static b8 file_write(const char* text) {
+    return filesystem_create_parent_folders(FOLDER "/project.yproj") && filesystem_write_file(FOLDER "/project.yproj", text, strlen(text));
+}
+
+static b8 file_is(const char* path, const char* expected) {
+    u64 size = 0;
+    char* text = filesystem_read_file(path, &size);
+    const b8 result = text && strcmp(text, expected) == 0;
+    if (text) yfree(text);
+    return result;
+}
+
+static const char full[] =
+    "!version = 1\n"
+    "id = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\n"
+    "name = \"My Game\"\n"
+    "\n"
+    "[ext_resource]\n"
+    "1 = { id = \"9b2a4c10-7e31-4f8a-9c12-3d4e5f607182\", path = \"res://scenes/main.y_scene\" }\n"
+    "2 = { id = \"0b2a4c10-7e31-4f8a-9c12-3d4e5f607182\", path = \"res://textures/icon.png\" }\n"
+    "\n"
+    "[app]\n"
+    "entry_scene = @ext(1)\n"
+    "renderer = \"WEBGPU\"\n"
+    "\n"
+    "[memory]\n"
+    "initial_size_mib = 64\n"
+    "\n"
+    "[plugins]\n"
+    "game_lib = \"my_game_lib\"\n"
+    "\n"
+    "[export.android]\n"
+    "icon = @ext(2)\n"
+    "keep_original_images = true\n";
+
+static u8 project_keeps_its_file(void) {
+    PROJECT project;
+    expect_to_be_true(file_write(full));
+    expect_to_be_true(project_load(FOLDER, &project));
+    expect_to_be_true(strcmp(project.name, "My Game") == 0 && strcmp(project.renderer, "WEBGPU") == 0 && strcmp(project.game_lib, "my_game_lib") == 0);
+    expect_to_be_true(project.initial_size_mib == 64 && strcmp(project.entry_scene_path, "res://scenes/main.y_scene") == 0);
+    expect_to_be_true(strcmp(project.folder, FOLDER) == 0 && strcmp(project.path, FOLDER "/project.yproj") == 0);
+    // Nothing changed, so not a byte does.
+    expect_to_be_true(project_save(&project) && file_is(FOLDER "/project.yproj", full));
+
+    // By the file, with slashes at the end, and from Windows.
+    PROJECT same;
+    expect_to_be_true(project_load(FOLDER "/project.yproj", &same) && strcmp(same.folder, FOLDER) == 0);
+    expect_to_be_true(project_load(FOLDER "//", &same) && strcmp(same.folder, FOLDER) == 0);
+    expect_to_be_true(project_load(".zig-cache\\project_test\\", &same) && strcmp(same.folder, FOLDER) == 0);
+
+    // Defaults aren't written, a scene that isn't used anymore goes, and what this code doesn't know stays.
+    project.entry_scene = ASSET_ID_NONE;
+    project.entry_scene_path[0] = project.game_lib[0] = 0;
+    project.initial_size_mib = 0;
+    expect_to_be_true(project_save(&project));
+    expect_to_be_true(file_is(FOLDER "/project.yproj",
+        "!version = 1\nid = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\nname = \"My Game\"\n\n"
+        "[ext_resource]\n2 = { id = \"0b2a4c10-7e31-4f8a-9c12-3d4e5f607182\", path = \"res://textures/icon.png\" }\n\n"
+        "[app]\nrenderer = \"WEBGPU\"\n\n[export.android]\nicon = @ext(2)\nkeep_original_images = true\n"));
+
+    // Changed by someone else in between.
+    expect_to_be_true(file_write("!version = 1\nid = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\nname = \"My Game\"\nauthor = \"Me\"\n"));
+    expect_to_be_true(project_save(&project));
+    expect_to_be_true(file_is(FOLDER "/project.yproj", "!version = 1\nid = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\nauthor = \"Me\"\nname = \"My Game\"\n\n[app]\nrenderer = \"WEBGPU\"\n"));
+    return true;
+}
+
+static u8 project_notices_mistakes(void) {
+    PROJECT project = {.name = "Before"};
+    expect_to_be_false(project_load(".zig-cache/no_such_project", &project));
+    expect_to_be_false(project_load("", &project));
+    expect_to_be_false(project_load(0, &project));
+    expect_to_be_true(file_write("!version = 1\nname = \"No ID\"\n"));
+    expect_to_be_false(project_load(FOLDER, &project));
+    const char* broken = "!version = 1\nid = \n";
+    expect_to_be_true(file_write(broken));
+    expect_to_be_false(project_load(FOLDER, &project));
+    expect_to_be_true(strcmp(project.name, "Before") == 0);
+
+    // A broken file isn't replaced.
+    PROJECT other = {.path = FOLDER "/project.yproj", .folder = FOLDER, .name = "Other", .renderer = "VULKAN"};
+    expect_to_be_false(project_save(&other));
+    expect_to_be_true(file_is(FOLDER "/project.yproj", broken));
+
+    // Values that make no sense become the defaults.
+    expect_to_be_true(file_write("!version = 1\nid = \"4a7c9e20-1b3d-4f6a-8c9e-0d1e2f3a4b5c\"\n\n[app]\nentry_scene = @ext(7)\nrenderer = \"GLIDE\"\n\n[memory]\ninitial_size_mib = -5\n"));
+    expect_to_be_true(project_load(FOLDER, &project));
+    expect_to_be_true(strcmp(project.renderer, "VULKAN") == 0 && project.initial_size_mib == 0 && !asset_id_is_valid(project.entry_scene));
+    return true;
+}
+
+static u8 project_new_is_whole(void) {
+    static const char* const files[] = {FOLDER "/new/project.yproj", FOLDER "/new/.gitignore", FOLDER "/new/assets/scenes/main.y_scene"};
+    for (u32 i = 0; i < 3; ++i) if (filesystem_exists(files[i])) filesystem_remove(files[i]);
+    expect_to_be_true(filesystem_create_parent_folders(files[0]));
+    PROJECT project, loaded;
+    expect_to_be_false(project_exists(FOLDER "/new"));
+    expect_to_be_true(project_create(FOLDER "/new", 0, &project));
+    expect_to_be_true(project_exists(FOLDER "/new") && project_load(FOLDER "/new", &loaded));
+    expect_to_be_true(strcmp(loaded.name, "new") == 0 && asset_id_equal(loaded.id, project.id));
+    for (u32 i = 0; i < 3; ++i) expect_to_be_true(filesystem_exists(files[i]));
+
+    // Its scene has the ID that the project names, and the one form of the format.
+    b8 changed = true;
+    YTEXT* scene = ytext_load(files[2], false);
+    expect_to_be_true(scene && asset_id_equal(ytext_get_id(ytext_root(scene), "id"), loaded.entry_scene));
+    expect_to_be_true(ytext_save(scene, files[2], &changed) && !changed);
+    ytext_destroy(scene);
+
+    // Never over another one.
+    expect_to_be_false(project_create(FOLDER "/new", "Again", &project));
+    expect_to_be_true(project_load(FOLDER "/new", &loaded) && strcmp(loaded.name, "new") == 0);
+    // In a folder that has a scene already, that one is taken.
+    const ASSET_ID scene_id = loaded.entry_scene;
+    filesystem_remove(files[0]);
+    expect_to_be_true(project_create(FOLDER "/new", "Again", &project) && asset_id_equal(project.entry_scene, scene_id));
+    return true;
+}
+
+void project_register_tests(void) {
+    test_manager_register_test(project_keeps_its_file, "A project is saved as it was, with what else is in its file");
+    test_manager_register_test(project_notices_mistakes, "Projects with mistakes aren't opened or replaced");
+    test_manager_register_test(project_new_is_whole, "A new project has a scene and can be opened");
+}

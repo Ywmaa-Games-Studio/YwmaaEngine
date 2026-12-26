@@ -69,7 +69,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 - **Crash-isolated Play by default:** Child-process Play ensures a segfault or assert in game code never loses unsaved scene edits.
 - **Prerequisites from sibling roadmaps:**
   - **Assets Steps 1–3** ([roadmap-assets.md](roadmap-assets.md)): VFS, `ASSET_ID`, `yname`, `ytext`, `.import`, `asset_registry`, `ASSET_DOC` cooker & memory footprints.
-  - **Scenes Steps 1–6** ([roadmap-scenes.md](roadmap-scenes.md)): `YWORLD`, Archetype ECS, `Hierarchy`, `YPROPERTY_DESC`, `.y_scene`, and shared `yundo`.
+  - **Scenes** ([roadmap-scenes.md](roadmap-scenes.md), done): `YWORLD`, Archetype ECS, `Hierarchy`, `YPROPERTY_DESC`, `.y_scene`, and shared `yundo`.
   - **Renderer Editor Primitives** ([roadmap-renderer.md](roadmap-renderer.md)): Async Picking (done: `render_view_pick_viewport_set` for a world shown in a part of the window), Camera-to-Texture offscreen viewport, and debug lines (done: `renderer/debug_lines.h`).
 
 ## What's already in place
@@ -92,12 +92,20 @@ Each step fits roughly one session.
 - **Scope:** Build the Scene Tree panel displaying `YWORLD`'s `Hierarchy` (expand/collapse, search filter, visibility eye toggle, drag-and-drop reparenting, right-click context menu with `Empty`/`Mesh`/`Directional Light`/`Point Light`/`Camera` presets). Build the Inspector panel auto-generated from `YPROPERTY_DESC` tables (covering all scalar/vector/color/enum/flags/`ASSET_ID`/`ENTITY_HANDLE` fields) wired to `ui_core`'s `edit_started`/`edit_committed` hooks and shared `yundo` (`Ctrl+Z` / `Ctrl+Shift+Z`).
 - **Files:** `editor_lib/src/{panel_scene_tree,panel_inspector}.{h,c}`.
 - **From the scenes roadmap:** a component's table is `yworld_component_desc(world, id)->properties` (`core/yreflect.h`), with labels, tooltips, limits and the type of an asset. Ask for it again after a reload. Write with `yworld_property_set` and reset with `yworld_property_reset`: the scene tree notices. For a part of a struct or list, copy the whole field, change it and write that. Types without a table aren't for the Inspector.
+- **Undo is done in the engine** ([scene_undo.h](../engine/src/scene/scene_undo.h), [yundo.h](../engine/src/core/yundo.h)):
+  - One `YUNDO` per open scene, and one `SCENE_UNDO` for its tree. Change everything with `scene_undo_*` instead of `yworld_*` and `scene_tree_*`.
+  - `edit_started` begins a group, `edit_committed` ends it, and Escape cancels it. For many selected entities, call the function for each of them in one group.
+  - After each undo and redo, get the selection's handles again with `scene_undo_entity_now`.
+  - A text field has its own undo while it is typed in. Its new value becomes one step when it is committed.
+  - Presets: make the entity, put it in its place, then `scene_undo_spawned`.
+  - `yundo_undo_label` is for "Undo ..." in the menu.
 - **Watch out:** Multi-select RTS-style editing should show mixed-value states and group edits into one `yundo` transaction; reset-to-default button clears field deltas cleanly.
 - **Done when:** Users can spawn presets, reparent, rename, edit any reflected property, undo/redo every action, and confirm zero steady-state allocations when idle.
 
 ### 3. 3D Viewport, Camera Controls, Viewport Picking, & Transform Gizmos
 - **Scope:** Embed the resizable offscreen camera texture (`UI_ROLE_VIEWPORT`) with fly/orbit/pan/focus (`F`) controls, viewport-local **async picking** (click to select entities, Shift-click multi-select), infinite floor grid, selection bounds/outline, light/camera debug icons, and interactive **Move / Rotate / Scale gizmos** (local/world space toggle, snap grid, undoable drag transactions).
 - **Files:** `editor_lib/src/{panel_viewport,editor_gizmo}.{h,c}`.
+- **Undo of gizmos:** begin a group when the drag starts. Set `position`, `rotation` and `scale` with `scene_undo_property_set`, or call `scene_undo_watch` for each entity once and write to the components. Use `yundo_group_begin_joined` for the arrow keys.
 - **Watch out:** Consume pointer/keyboard inside the viewport only when hovered/active so gizmo drags never leak to UI shortcuts, and resize the offscreen target smoothly without GPU stalls or leaks.
 - **Done when:** Clicking and dragging gizmos in the docked viewport moves/rotates/scales entities smoothly with zero GPU wait stalls, undo/redo restores exact transforms, and Vulkan/WebGPU render identically.
 
@@ -112,6 +120,7 @@ Each step fits roughly one session.
 - **Files:** `editor_lib/src/{editor_scene_io,editor_game_lib}.{h,c}`, updates to `panel_inspector.c`.
 - **From the scenes roadmap:** the world has its own copies of the tables, and registering the types again after the reload converts the components by field, so the `ytext` snapshot is only needed for types with a `drop`.
 - **Inherited scenes are done in the engine** ([scene_inherit.h](../engine/src/scene/scene_inherit.h)): which fields are different, and reverting a field, a component or everything. All need the first entity of the open scene. Copies in open scenes don't follow a file that changed: call `scene_file_forget` and load the scene again.
+- **Unsaved changes and undo:** the `*` in the tab is `!yundo_is_saved`. Call `yundo_saved_set` after saving. Reverting that can be undone is `scene_undo_property_revert`, `_component_revert` and `_instance_revert`. The journal stays after a reload of `game_lib`: older values are converted.
 - **Watch out:** Until its types are registered again, a world still has the old library's functions (`init`, `drop`, `changed`). Types that the new library doesn't have anymore need a way to go.
 - **Done when:** Recompiling `game_lib` with a new reflected field refreshes the open Inspector live while preserving entity values, and `.y_scene` overrides propagate correctly from base assets.
 

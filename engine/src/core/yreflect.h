@@ -223,6 +223,8 @@ YAPI b8 ystruct_is_same(const YSTRUCT_DESC* old_desc, const YSTRUCT_DESC* new_de
  * what isn't in the tables, gets its default. Both have to be aligned as their tables say.
  */
 YAPI void ystruct_convert(const YSTRUCT_DESC* old_desc, const void* old_struct, const YSTRUCT_DESC* new_desc, void* new_struct);
+/** @brief Which property of the old table ystruct_convert takes the value from. 0 if there is none, or none that fits. */
+YAPI const YPROPERTY_DESC* ystruct_convert_source(const YSTRUCT_DESC* old_desc, const YPROPERTY_DESC* new_property);
 /** @brief Tells the log which properties ystruct_convert can't keep. */
 YAPI void ystruct_convert_log(const YSTRUCT_DESC* old_desc, const YSTRUCT_DESC* new_desc, const char* name);
 //END Structs

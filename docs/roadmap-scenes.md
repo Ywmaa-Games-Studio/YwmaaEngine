@@ -40,6 +40,8 @@ YWORLD (zero-global instantiable handle backed by ALLOCATOR / YHEAP / LEVEL_MEMO
 | [yreflect.h](../engine/src/core/yreflect.h) | Property tables of C structs, and working with their values. How they are written is at the top of the file |
 | [scene_file.h](../engine/src/scene/scene_file.h) | Loads and saves scenes as `.y_scene` files. The format and how it is used are at the top of the file |
 | [scene_inherit.h](../engine/src/scene/scene_inherit.h) | Scenes that refer to other scenes or models: making one, asking what is different, and going back to the other scene's values. How it is used is at the top of the file |
+| [yundo.h](../engine/src/core/yundo.h) | Undo and redo for anything, up to a limit of memory. How it is used is at the top of the file |
+| [scene_undo.h](../engine/src/scene/scene_undo.h) | Undo and redo for the entities of a scene tree. How it is used is at the top of the file |
 | [scene_source.h](../engine/src/scene/scene_source.h) | What a tree keeps of each scene file that it read, ready to be copied, and which entity comes from where. Only for `scene_*.c` |
 | [scene_sync.h](../engine/src/scene/scene_sync.h) | How a scene tree is shown in a `RENDER_SCENE`. Only for `scene_tree.c` |
 | [yecs.h](../engine/src/scene/yecs.h) | How a world stores them. Only for the files in `engine/src/scene` and their tests |
@@ -118,12 +120,14 @@ PointLight = { range = 20.0 }
 
 `e103` is another scene, and `e103/2` is the entity `2` in it, of which only the range is different. The whole format is at the top of [scene_file.h](../engine/src/scene/scene_file.h).
 
-### Shared Undo/Redo Journal (`engine/src/core/yundo.{h,c}`)
+### Shared Undo/Redo Journal
 
-Because Undo/Redo lives in `engine/core` (not only inside `editor_lib`), both the standalone Editor, `-Deditor=true` game builds, and user apps built on YwmaaEngine share one system:
+Two layers, so that the editor, `-Deditor=true` game builds and other apps use the same thing:
 
-- Stores typed **property diffs** (before/after bytes via `YPROPERTY_DESC`), **structural commands** (spawn/destroy entity, add/remove component, reparent), and **grouped transactions** (`yundo_group_begin` / `yundo_group_end` wired directly to `ui_core`'s `edit_started`/`edit_committed` hooks).
-- Backed by a bounded ring/arena allocator (never leaks across long editing sessions).
+- **[yundo.h](../engine/src/core/yundo.h)** is the journal: groups of steps, a limit of memory, and whether everything is saved. It knows nothing about scenes. An app registers its own step types, and one journal can hold several kinds, so that Ctrl+Z goes through all of them in the order in which things were done.
+- **[scene_undo.h](../engine/src/scene/scene_undo.h)** has the step types for scene trees: properties, components, parents, spawned and removed entities, and going back to the other scene's values. Its functions change something and note how to take it back. For code that writes to components itself there is `scene_undo_watch`.
+
+One group is one Ctrl+Z. It begins with `edit_started` and ends with `edit_committed` of the UI, or is cancelled with Escape.
 
 ### Game Logic & Pluggable Scripting
 
@@ -132,16 +136,7 @@ Because Undo/Redo lives in `engine/core` (not only inside `editor_lib`), both th
 
 ## Steps
 
-Each step fits roughly one session.
-
-### 6. Shared Undo/Redo Journal (`engine/src/core/yundo.{h,c}`)
-- **Scope:** Implement the arena-bounded Undo/Redo stack in `engine/core` supporting property-diff commands (via `YPROPERTY_DESC`), structural ECS commands (spawn/destroy/add/remove/reparent), and coalesced drag/edit transactions.
-- **Files:** `engine/src/core/yundo.{h,c}`, `engine/src/scene/scene_undo.{h,c}`, tests in `test/src/core/` and `test/src/scene/`.
-- **From step 3:** keep the property's `yname` and its value before and after, and write it with `yworld_property_set`. Don't keep `YPROPERTY_DESC` pointers: registering a type again replaces them. After a reload that converted a type, old values of it have the old layout, so convert them with a table kept by `ystruct_copy`, or forget them. A part of a struct or list is changed by writing the whole field.
-- **From step 2:** removing an entity removes everything below it, so save the whole subtree before (`scene_tree_next`). `scene_tree_parent_set_before` puts a child back to its place between its siblings.
-- **From step 5:** each entity of a scene has a component (`SCENE_ENTITY_COMP` in `scene_source.h`) with its ID, the copy it belongs to, and what its file says that isn't a value: fields that count as different although they are the same, and text that isn't understood. A snapshot for undo must keep it, or a restored entity becomes a new one that was added. `scene_file_write` of a part doesn't have it. The revert functions of `scene_inherit.h` need to be undone too.
-- **Watch out:** Restoring a destroyed entity must preserve its original persistent scene ID and child subtree (using serialized snapshot bytes inside the command buffer) so subsequent redo/undo steps remain valid.
-- **Done when:** Multi-step edit/reparent/spawn/delete sequences undo and redo cleanly back to byte-identical `.y_scene` output with zero leaks.
+All steps are finished: [scenes-history.md](scenes-history.md). What is built on them is in [roadmap-editor.md](roadmap-editor.md) and [roadmap-assets.md](roadmap-assets.md).
 
 ## Decisions
 
@@ -160,4 +155,6 @@ Each step fits roughly one session.
 - **The world tells a component type that a property was written** (owner, 2026-12-25), with `COMPONENT_DESC.changed`. Scene trees set `tree->dirty` in it.
 - **Unified `ytext` `[section]` + `{}`/`[]` format** (owner, 2026-12-25): Godot-style `[section]` blocks with inline `{ ... }` / `[ ... ]` literals, sorted keys, omitted defaults, UTF-8/LF, `[ext_resource]` header.
 - **Shared `engine/core` Undo/Redo** (owner, 2026-12-25): usable by `editor_lib`, `-Deditor=true` game builds, and user apps.
+- **Undo with functions that change, and with watching** (owner, 2026-12-26): `scene_undo_property_set` and the others change something and note it. Code that writes to components itself calls `scene_undo_watch` first, and the journal compares.
+- **Undo keeps values as bytes** (owner, 2026-12-26), not as the text of a scene file: exact, small, and without going through the parser. After a reload they are converted by the fields' names, like the components.
 - **C/Zig `game_lib` first + reserved `Script` slot** (owner, 2026-12-25): `YScript` (`y_script` branch), WASM, or visual scripting plug in later behind a clean vtable.

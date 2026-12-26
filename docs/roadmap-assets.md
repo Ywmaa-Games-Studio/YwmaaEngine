@@ -218,7 +218,7 @@ Because cooking already inspects every vertex, texture mip, skeleton, animation,
 
 Each step fits roughly one session. Finished steps are in [assets-history.md](assets-history.md): 1 (paths with mounts, `ASSET_ID`, `yname`) and 2 (`ytext`, `.import` files, parts, registry).
 
-**Order:** first [scenes](roadmap-scenes.md) steps 1 to 6, then step 3 and on.
+**Order:** [scenes](roadmap-scenes.md) are done, so step 3 and on.
 
 ### 3. `ASSET_DOC` interchange IR, Asset Cooker (`zig build assets` + in-process `ywmaa cook`), & optional runtime importers
 - **Scope:** Define `ASSET_DOC` and the `ASSET_IMPORTER_PLUGIN` / `ASSET_EXPORTER_PLUGIN` C ABI. Build a shared linkable cooker module (`engine/src/assets/`) embedded **in-process inside the `ywmaa` Editor/CLI binary** (`ywmaa cook`) *and* wrapped by the standalone CLI (`asset_tool` via `zig build assets`) so end users never need `zig` installed. It reads source files + `.import` sidecars, converts via importers into `ASSET_DOC`, normalizes coordinates/units, runs the memory analyzer to compute `ASSET_MEMORY_FOOTPRINT` per target, and writes versioned binary blobs (`RESOURCE_MAGIC` + footprint header) into `.ywmaa/cache/<uuid>.<target>` plus the registry index and cache hash manifest. Core lightweight importers (`.obj`, images, `.y_material`, and glTF/GLB in Step 6) are linked into the engine **by default** (`-Druntime-importers=true`, Godot-style dynamic runtime import) and compiled out cleanly with **`-Druntime-importers=false`** (automatic on `YPLATFORM_NONE`).

@@ -310,3 +310,63 @@ Reading a scene once is 17% slower, because the values go through the ready enti
 - One of them does random things to a level with scenes in scenes: change, add, remove, move, revert, save, load. After each, the loaded file must be the same as the tree, and saving it again must give the same bytes. It ran 28,000 rounds. It found most of the bugs of this step, such as parents and children that swap places being taken for a circle, and entities lost when the root of a copy was moved below something of its own.
 - `zig build test`: 481 passed, 0 failed, 1 skipped. The picture tests show the same as before in all modes. Builds for Windows, the web and Android.
 - **Not tried:** loading or saving on Windows, on a phone or in a browser.
+
+## Step 6: undo and redo (2026-12-26)
+
+[yundo.h](../engine/src/core/yundo.h) is a journal of changes for any program, and [scene_undo.h](../engine/src/scene/scene_undo.h) uses it for scene trees. How both are used is at the top of the files.
+
+**The journal**
+- Most steps have the other value, and applying one exchanges the two. So one function does undo and redo, and a step doesn't grow.
+- A group is one Ctrl+Z. Groups can be in groups. While something is dragged, only the first value of each property is kept, so a long drag costs as much as a short one. Moving with the arrow keys again and again can go on with the last group (`yundo_group_begin_joined`).
+- The oldest groups go when the limit is reached (64 MiB if nothing else is said). A single group that is larger is made, but can't be undone, and `yundo_is_lost` says so.
+- `yundo_is_saved` is also true after undoing or redoing back to what was saved.
+- If all that a group is about is gone, `yundo_undo` goes on with the next one.
+
+**Entities**
+- An entity that comes back gets a new `ENTITY_HANDLE`, because a world never uses one twice. So the journal gives entities numbers of its own, and its values refer to those. After an undo, the `ENTITY_HANDLE` properties of all entities are corrected. For handles elsewhere, such as the selection, there is `scene_undo_entity_now`.
+- A removed entity is kept with everything below it: values as bytes (owner), its place between its siblings, and what the scene file knows about it, which is its ID, the copy it belongs to, changes that count although they are the same, and text that wasn't understood.
+- Saving gives new entities their IDs. That isn't a change of a person, but undo has to know it, or an entity would have another ID after undo and redo. Such steps are added to the last group (`yundo_attach`) and don't count as a change.
+- After `game_lib` is reloaded with other fields, old values are converted by the fields' names. Changes to fields that are gone or can't be converted are skipped.
+
+**How others do it** (from what is known about them, not looked up again for this step):
+- **Godot** has pairs of calls for do and undo, which the caller writes. Removed nodes stay in memory. Dragging is merged by a mode of the action.
+- **Unreal** copies whole objects before they change (`Modify`) inside a transaction.
+- **Unity** has both ways: functions that change and note (`Undo.AddComponent`), and `Undo.RecordObject`, which compares later. That is the closest to what is done here.
+- **Blender** keeps states of the whole file and shares what is the same.
+
+**Does it share anything with the text fields' undo?** (`ui_text_history.{h,c}` in `ywmaa_ui`) No, and it shouldn't:
+- `ywmaa_ui` has to work without the engine, also on small devices with a fixed block of memory. The text history lives in that block.
+- It solves another problem: typed letters are joined into words, and the caret comes back. It only lives while the field is in use.
+- They meet when the edit is committed: then the program puts one step with the whole new value into its journal. So Ctrl+Z goes through letters while typing, and through whole edits afterwards.
+
+**Limits**
+- Components without `properties` don't come back, fields that aren't in the table have their default, and sparse tags are gone.
+- Code that changes entities without telling the journal isn't undone. Changes to entities that it removed are skipped.
+- `scene_undo_entity_now` knows the last four handles of an entity before the current one.
+- If memory runs out while the end of a group compares watched entities, everything before is forgotten, because it couldn't be undone correctly.
+- If memory runs out in `scene_undo_instance_revert`, a part of it can be done. That part can be undone.
+
+### Numbers
+
+`zig build scene-benchmark`, one thread, with other work running on the computer: 10,000 entities with a `Transform` and a `PointLight`, all below one entity.
+
+| | Time | Per entity |
+|---|---|---|
+| Set the position while dragging, per frame | 1.35 ms | 135 ns |
+| Watch them, write to them, and compare | 9.95 ms | 995 ns |
+| Undo moving | 0.91 ms | 91 ns |
+| Remove them | 5.30 ms | 530 ns |
+| Undo removing | 5.85 ms | 584 ns |
+| Redo removing | 5.31 ms | 531 ns |
+
+A moved entity takes 132 bytes in the journal, a removed one about 160. So 64 MiB hold about 50 drags of 10,000 entities. Watching costs seven times as much as the functions, so it is for code that can't use them.
+
+### Checked
+
+- 14 tests: 6 in [yundo_tests.c](../test/src/core/yundo_tests.c) and 8 in [scene_undo_tests.c](../test/src/scene/scene_undo_tests.c), on all six variants of `zig build test-scene`, including every allocation failing once.
+- One of them does random things to two scenes: change, add, remove, move, revert, save. Then it undoes everything and does it again. After each step the file must have the same bytes as before. It ran 12,000 rounds without an error.
+- 16 errors put into the code on purpose. The tests find 15, after two more were added for this. The last one changes nothing that can be seen.
+- `zig build test`: 525 passed, 0 failed, 1 skipped, and one failure in the separate job system tests (see below). The picture tests show the same as before in all modes. Builds for Windows, the web and Android.
+- **Found by the 32-bit run:** a test expected that a step doesn't fit into the limit, but with small pointers it did, exactly.
+- **Found on the way, not from this step:** the test "owner_tag scoped job_system_quiesce" of the job system fails in about 1 of 13 runs if the computer is very busy. `job_system_is_idle` can still be false right after `job_system_quiesce`. Not fixed yet.
+- **Not tried:** the journal in an editor with a person, and undo on Windows, on a phone or in a browser.

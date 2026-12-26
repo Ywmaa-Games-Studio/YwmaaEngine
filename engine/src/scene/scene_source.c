@@ -427,7 +427,7 @@ SCENE_PLACE scene_place_find(SCENE_DOCUMENT* document, const SCENE_ENTITY_COMP* 
 
 // ---- Spawning ----
 
-static void handles_visit_value(const YPROPERTY_DESC* property, void* value, void (*function)(ENTITY_HANDLE* handle, void* context), void* context) {
+void scene_handles_visit_value(const YPROPERTY_DESC* property, void* value, void (*function)(ENTITY_HANDLE* handle, void* context), void* context) {
     if (property->type == YPROPERTY_TYPE_ENTITY_HANDLE) {
         function(value, context);
     } else if (property->type == YPROPERTY_TYPE_STRUCT) {
@@ -436,12 +436,12 @@ static void handles_visit_value(const YPROPERTY_DESC* property, void* value, voi
         const E_YPROPERTY_TYPE type = property->element->type;
         if (type != YPROPERTY_TYPE_ENTITY_HANDLE && type != YPROPERTY_TYPE_STRUCT && type != YPROPERTY_TYPE_ARRAY && type != YPROPERTY_TYPE_LIST) return;
         const u32 count = yproperty_item_count(property, value);
-        for (u32 i = 0; i < count; ++i) handles_visit_value(property->element, (void*)yproperty_item(property, value, i), function, context);
+        for (u32 i = 0; i < count; ++i) scene_handles_visit_value(property->element, (void*)yproperty_item(property, value, i), function, context);
     }
 }
 
 void scene_handles_visit(const YSTRUCT_DESC* desc, void* structure, void (*function)(ENTITY_HANDLE* handle, void* context), void* context) {
-    for (u32 i = 0; i < desc->property_count; ++i) handles_visit_value(&desc->properties[i], (u8*)structure + desc->properties[i].offset, function, context);
+    for (u32 i = 0; i < desc->property_count; ++i) scene_handles_visit_value(&desc->properties[i], (u8*)structure + desc->properties[i].offset, function, context);
 }
 
 static b8 property_has_handles(const YPROPERTY_DESC* property) {

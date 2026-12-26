@@ -53,6 +53,7 @@ typedef struct SCENE_TREE {
     COMPONENT_ID scene_entity;
     struct SCENE_SOURCES* scene_sources;
     u32 engine_component_count;  // Types up to here are the engine's.
+    struct SCENE_UNDO* undo;  // scene_undo.h. 0: nobody asked for it.
     struct SCENE_TREE_STATE* state;  // For the tree itself.
 } SCENE_TREE;
 

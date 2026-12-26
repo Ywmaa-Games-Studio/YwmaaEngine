@@ -8,6 +8,7 @@
 #include <memory/yheap.h>
 #include <platform/platform.h>
 #include <scene/scene_file.h>
+#include <scene/scene_undo.h>
 #include <scene/scene_tree.h>
 #include <scene/yworld_internal.h>
 #include <scene/yworld_jobs.h>
@@ -192,6 +193,65 @@ static void scene_copies_measure(void) {
     qsort(read, COPY_ROUNDS, sizeof(f64), compare);
     printf("10,000 copies of a scene with 5 entities: load each %.0f ns; a level with them, %.1f MiB: write %.1f ms (%.0f ns per copy), read %.1f ms (%.0f ns per copy)\n",
         spawned[2] / COPIES, (f64)length / (1024 * 1024), written[2] / 1e6, written[2] / COPIES, read[2] / 1e6, read[2] / COPIES);
+}
+
+// 10,000 selected entities: dragging them, removing them, and going back.
+static void undo_measure(void) {
+    enum { SELECTED = 10000, FRAMES = 20 };
+    enum { DRAG, WATCH, UNDO_MOVE, REMOVE_ALL, UNDO_REMOVE, REDO_REMOVE, UNDO_COUNT };
+    static const char* const what[UNDO_COUNT] = {"dragged, per frame", "watched, for a whole group", "undo moving", "remove", "undo removing", "redo removing"};
+    static f64 measured[UNDO_COUNT][ROUNDS];
+    SCENE_TREE* tree = scene_tree_create(0);
+    YUNDO* journal = yundo_create(0);
+    SCENE_UNDO* undo = scene_undo_create(tree, journal);
+    const ENTITY_HANDLE root = yworld_spawn(tree->world, 0, 0);
+    ENTITY_HANDLE* selected = yallocate_aligned(sizeof(ENTITY_HANDLE) * SELECTED, 8, MEMORY_TAG_SCENE);
+    for (u32 i = 0; i < SELECTED; ++i) {
+        selected[i] = yworld_spawn(tree->world, (COMPONENT_VALUE[]){{tree->transform, 0}, {tree->point_light, 0}}, 2);
+        scene_tree_parent_set(tree, selected[i], root);
+    }
+    const yname position = yname_hash("position");
+    u64 move_bytes = 0, remove_bytes = 0;
+    for (u32 round = 0; round < ROUNDS; ++round) {
+        yundo_clear(journal);
+        yundo_group_begin(journal, 0);
+        f64 start = now();
+        for (u32 frame = 1; frame <= FRAMES; ++frame) {
+            for (u32 i = 0; i < SELECTED; ++i) scene_undo_property_set(undo, selected[i], tree->transform, position, &(Vector3){.x = (f32)frame, .y = (f32)round});
+        }
+        measured[DRAG][round] = (now() - start) / FRAMES;
+        yundo_group_end(journal);
+        move_bytes = yundo_bytes(journal);
+        start = now();
+        yundo_undo(journal);
+        measured[UNDO_MOVE][round] = now() - start;
+        start = now();
+        yundo_group_begin(journal, 0);
+        for (u32 i = 0; i < SELECTED; ++i) scene_undo_watch(undo, selected[i]);
+        for (u32 i = 0; i < SELECTED; ++i) ((TRANSFORM_COMP*)yworld_get(tree->world, selected[i], tree->transform))->position.z += 1;
+        yundo_group_end(journal);
+        measured[WATCH][round] = now() - start;
+        // All of them are below one entity.
+        const ENTITY_HANDLE parent = ((const HIERARCHY_COMP*)yworld_get(tree->world, selected[0], tree->hierarchy))->parent;
+        start = now();
+        scene_undo_despawn(undo, parent);
+        measured[REMOVE_ALL][round] = now() - start;
+        start = now();
+        yundo_undo(journal);
+        measured[UNDO_REMOVE][round] = now() - start;
+        start = now();
+        yundo_redo(journal);
+        measured[REDO_REMOVE][round] = now() - start;
+        remove_bytes = yundo_bytes(journal) - move_bytes;
+        yundo_undo(journal);
+        for (u32 i = 0; i < SELECTED; ++i) selected[i] = scene_undo_entity_now(undo, selected[i]);
+    }
+    printf("\nUndo for 10,000 entities with a Transform and a PointLight: moving keeps %llu bytes for each, removing %llu\n\n| | Time | Per entity |\n|---|---|---|\n",
+        (unsigned long long)(move_bytes / SELECTED), (unsigned long long)(remove_bytes / SELECTED));
+    for (u32 i = 0; i < UNDO_COUNT; ++i) printf("| %s | %.3f ms | %.0f ns |\n", what[i], median_of(measured[i]) / 1e6, median_of(measured[i]) / SELECTED);
+    yfree(selected);
+    scene_tree_destroy(tree);
+    yundo_destroy(journal);
 }
 
 static void moved_mark(SCENE_TREE* tree, MOVED moved) {
@@ -562,6 +622,7 @@ int main(void) {
     }
     scene_file_measure();
     scene_copies_measure();
+    undo_measure();
     bench_parallel_scaling();
     yname_system_shutdown();
     memory_system_shutdown(0);

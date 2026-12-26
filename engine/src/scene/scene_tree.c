@@ -4,6 +4,7 @@
 #include "core/logger.h"
 #include "scene_source.h"
 #include "scene_sync.h"
+#include "scene_undo.h"
 #include "systems/job_system.h"
 #include "yworld_internal.h"
 #include "yworld_jobs.h"
@@ -581,6 +582,7 @@ SCENE_TREE* scene_tree_create(const SCENE_TREE_CONFIG* config) {
 void scene_tree_destroy(SCENE_TREE* tree) {
     if (!tree) return;
     SCENE_TREE_STATE* state = tree->state;
+    if (tree->undo && !yworld_is_busy(tree->world)) scene_undo_destroy(tree->undo);
     if (tree->world) {
         if (yworld_is_busy(tree->world)) {
             PRINT_ERROR("scene_tree_destroy was called while a query runs, or in a component's init or drop. The tree stays.");

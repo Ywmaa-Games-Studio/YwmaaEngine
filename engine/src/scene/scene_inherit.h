@@ -18,6 +18,8 @@
 // level, everything that the level's file says about an enemy, and seen from the enemy's own file, nothing. Values that are
 // the same as in the other scene can be overrides too: a file that has them keeps them until they are reverted.
 //
+// To undo reverting, use the functions with the same names in scene_undo.h.
+//
 // Not while a query runs, except scene_instance_root and scene_property_is_overridden.
 
 #include "scene_tree.h"

@@ -612,6 +612,11 @@ void ystruct_convert(const YSTRUCT_DESC* old_desc, const void* old_struct, const
     properties_convert(old_desc, old_struct, new_desc, new_struct);
 }
 
+const YPROPERTY_DESC* ystruct_convert_source(const YSTRUCT_DESC* old_desc, const YPROPERTY_DESC* new_property) {
+    const YPROPERTY_DESC* old_property = old_property_find(old_desc, new_property);
+    return old_property && can_convert(old_property, new_property) ? old_property : 0;
+}
+
 void ystruct_convert_log(const YSTRUCT_DESC* old_desc, const YSTRUCT_DESC* new_desc, const char* name) {
     for (u32 i = 0; i < old_desc->property_count; ++i) {
         const YPROPERTY_DESC* old_property = &old_desc->properties[i];

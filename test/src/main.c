@@ -45,6 +45,8 @@
 #include "scene/property_tests.h"
 #include "scene/scene_file_tests.h"
 #include "scene/scene_inherit_tests.h"
+#include "scene/scene_undo_tests.h"
+#include "core/yundo_tests.h"
 #include "scene/scene_tree_tests.h"
 #include "scene/yworld_jobs_tests.h"
 #include "scene/yworld_tests.h"
@@ -131,6 +133,8 @@ int main() {
     scene_tree_register_tests();
     scene_file_register_tests();
     scene_inherit_register_tests();
+    yundo_register_tests();
+    scene_undo_register_tests();
     render_graph_register_tests();
     shadow_map_register_tests();
     ibl_baker_register_tests();

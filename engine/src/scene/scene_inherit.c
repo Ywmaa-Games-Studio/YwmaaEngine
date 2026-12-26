@@ -3,6 +3,7 @@
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "scene_source.h"
+#include "scene_undo.h"
 
 #include <string.h>
 
@@ -70,8 +71,8 @@ static const YTEXT_VALUE* override_find(YTEXT* kept, const char* component) {
     return section ? ytext_get(&section->values, component) : 0;
 }
 
-// Without `property`: all of the component, also what isn't understood of it.
-static b8 override_forget(SCENE_TREE* tree, const BASE* base, ENTITY_HANDLE entity, const char* component, const char* property) {
+// Without `property`: all of the component, also what isn't understood of it. `undo` can be 0, here and below.
+static b8 override_forget(SCENE_TREE* tree, SCENE_UNDO* undo, const BASE* base, ENTITY_HANDLE entity, const char* component, const char* property) {
     SCENE_ENTITY_COMP* scene_entity = yworld_get(tree->world, entity, tree->scene_entity);
     if (!has_kept(base, scene_entity)) return true;
     YTEXT* kept = kept_parse(scene_entity);
@@ -95,7 +96,7 @@ static b8 override_forget(SCENE_TREE* tree, const BASE* base, ENTITY_HANDLE enti
     if (is_changed) {
         char* text;
         u32 size;
-        ok = scene_text_keep(tree, kept, &text, &size);
+        ok = (!undo || scene_undo_kept_push(undo, entity)) && scene_text_keep(tree, kept, &text, &size);
         if (ok) {
             scene_kept_free(tree, scene_entity);
             scene_entity->kept = text;
@@ -160,7 +161,7 @@ static b8 can_change(const SCENE_TREE* tree) {
     return false;
 }
 
-b8 scene_property_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component, yname property_name) {
+static b8 property_revert(SCENE_TREE* tree, SCENE_UNDO* undo, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component, yname property_name) {
     if (!can_change(tree)) return false;
     const BASE base = base_find(tree, document, entity);
     const COMPONENT_DESC* desc = yworld_component_desc(tree->world, component);
@@ -168,29 +169,45 @@ b8 scene_property_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE
     const PROTO_COMPONENT* was = base.entity ? scene_proto_component(base.entity, component) : 0;
     if (!was || !property || !yworld_has(tree->world, entity, component)) return false;
     void* value = value_make(&base, was, desc, 0);
-    const b8 ok = override_forget(tree, &base, entity, desc->name, property->name) &&
-        yworld_property_set(tree->world, entity, component, property_name, yproperty_get(property, value));
+    const b8 ok = override_forget(tree, undo, &base, entity, desc->name, property->name) &&
+        (undo ? scene_undo_property_set(undo, entity, component, property_name, yproperty_get(property, value))
+              : yworld_property_set(tree->world, entity, component, property_name, yproperty_get(property, value)));
     yfree(value);
     return ok;
 }
 
-static b8 component_revert(SCENE_TREE* tree, const BASE* base, ENTITY_HANDLE entity, COMPONENT_ID component, const COMPONENT_DESC* desc, const ENTITY_HANDLE* entities) {
+b8 scene_property_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component, yname property_name) {
+    return property_revert(tree, 0, document, entity, component, property_name);
+}
+
+static b8 component_add(SCENE_TREE* tree, SCENE_UNDO* undo, ENTITY_HANDLE entity, COMPONENT_ID component, const void* value) {
+    return undo ? scene_undo_component_add(undo, entity, component, value) : yworld_add(tree->world, entity, component, value);
+}
+
+static b8 component_revert(SCENE_TREE* tree, SCENE_UNDO* undo, const BASE* base, ENTITY_HANDLE entity, COMPONENT_ID component, const COMPONENT_DESC* desc, const ENTITY_HANDLE* entities) {
     const PROTO_COMPONENT* was = scene_proto_component(base->entity, component);
-    if (!was) return !yworld_has(tree->world, entity, component) || yworld_remove(tree->world, entity, component);
-    if (!desc->size) return yworld_add(tree->world, entity, component, 0);
+    if (!was) {
+        if (!yworld_has(tree->world, entity, component)) return true;
+        return undo ? scene_undo_component_remove(undo, entity, component) : yworld_remove(tree->world, entity, component);
+    }
+    if (!desc->size) return component_add(tree, undo, entity, component, 0);
     void* value = value_make(base, was, desc, entities);
     const void* there = yworld_get(tree->world, entity, component);
-    const b8 ok = (there && ystruct_equals(desc->properties, there, value)) || yworld_add(tree->world, entity, component, value);
+    const b8 ok = (there && ystruct_equals(desc->properties, there, value)) || component_add(tree, undo, entity, component, value);
     yfree(value);
     return ok;
 }
 
-b8 scene_component_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component) {
+static b8 whole_component_revert(SCENE_TREE* tree, SCENE_UNDO* undo, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component) {
     if (!can_change(tree)) return false;
     const BASE base = base_find(tree, document, entity);
     const COMPONENT_DESC* desc = yworld_component_desc(tree->world, component);
     if (!base.entity || !scene_component_is_in_files(tree, component, desc)) return false;
-    return override_forget(tree, &base, entity, desc->name, 0) && component_revert(tree, &base, entity, component, desc, 0);
+    return override_forget(tree, undo, &base, entity, desc->name, 0) && component_revert(tree, undo, &base, entity, component, desc, 0);
+}
+
+b8 scene_component_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component) {
+    return whole_component_revert(tree, 0, document, entity, component);
 }
 
 // The scopes in the instance that are there. All of them are above an entity.
@@ -202,7 +219,17 @@ static void scopes_find(SCENE_TREE* tree, const PROTO* proto, const ENTITY_HANDL
     }
 }
 
-b8 scene_instance_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE root) {
+// Whether an entity of the PROTO is below a new one that comes at or after `first`.
+static b8 is_below_new(const PROTO* proto, const b8* was_there, u32 place, u32 first) {
+    while (!was_there[proto->entities[place].parent]) place = proto->entities[place].parent;
+    return place >= first;
+}
+
+static b8 parent_change(SCENE_TREE* tree, SCENE_UNDO* undo, ENTITY_HANDLE entity, ENTITY_HANDLE parent) {
+    return undo ? scene_undo_parent_set(undo, entity, parent) : scene_tree_parent_set(tree, entity, parent);
+}
+
+static b8 instance_revert(SCENE_TREE* tree, SCENE_UNDO* undo, ENTITY_HANDLE document, ENTITY_HANDLE root) {
     if (!can_change(tree)) return false;
     BASE base = base_find(tree, document, root);
     if (!base.entity || base.place) return false;
@@ -223,6 +250,16 @@ b8 scene_instance_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE
         if (proto->scopes[i].root != NO_PLACE) scopes[i]->root = entities[proto->scopes[i].root];
         if (!old_scopes[i]) scene_scope_release(tree, scopes[i]);
     }
+    for (u32 i = 1; i < proto->entity_count && ok && undo; ++i) {
+        // Below a new one is only what is new.
+        if (was_there[i] || !was_there[proto->entities[i].parent]) continue;
+        ok = scene_undo_spawned(undo, entities[i]);
+        if (ok) continue;
+        // These and the next ones aren't in the journal, which takes back the rest.
+        for (u32 k = proto->entity_count; --k >= i;) {
+            if (!was_there[k] && is_below_new(proto, was_there, k, i)) yworld_despawn(world, entities[k]);
+        }
+    }
     MAP known = {0};
     for (u32 i = 0; i < proto->entity_count && ok; ++i) map_put(&known, (u64)entities[i].index + 1, 1);
     if (ok) {
@@ -234,18 +271,18 @@ b8 scene_instance_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE
             if (!entity_handle_equals(at, root) && map_get(&known, (u64)at.index + 1)) above = links->parent;
             at = links->parent;
         }
-        if (entity_handle_is_valid(above)) ok = scene_tree_parent_set(tree, root, above);
+        if (entity_handle_is_valid(above)) ok = parent_change(tree, undo, root, above);
     }
     // First to the root, so that none is below one that it has to be above.
-    for (u32 i = 1; i < proto->entity_count && ok; ++i) ok = scene_tree_parent_set(tree, entities[i], root);
-    for (u32 i = 1; i < proto->entity_count && ok; ++i) ok = scene_tree_parent_set(tree, entities[i], entities[proto->entities[i].parent]);
+    for (u32 i = 1; i < proto->entity_count && ok; ++i) ok = parent_change(tree, undo, entities[i], root);
+    for (u32 i = 1; i < proto->entity_count && ok; ++i) ok = parent_change(tree, undo, entities[i], entities[proto->entities[i].parent]);
     if (ok) {
         // What is left was added.
-        for (u32 i = 0; i < proto->entity_count; ++i) {
+        for (u32 i = 0; i < proto->entity_count && ok; ++i) {
             const HIERARCHY_COMP* links = yworld_get(world, entities[i], tree->hierarchy);
-            for (ENTITY_HANDLE child = links ? links->first_child : ENTITY_HANDLE_INVALID; entity_handle_is_valid(child);) {
+            for (ENTITY_HANDLE child = links ? links->first_child : ENTITY_HANDLE_INVALID; entity_handle_is_valid(child) && ok;) {
                 const ENTITY_HANDLE next = ((const HIERARCHY_COMP*)yworld_get(world, child, tree->hierarchy))->next_sibling;
-                if (!map_get(&known, (u64)child.index + 1)) yworld_despawn(world, child);
+                if (!map_get(&known, (u64)child.index + 1)) ok = undo ? scene_undo_despawn(undo, child) : yworld_despawn(world, child);
                 child = next;
             }
         }
@@ -255,11 +292,15 @@ b8 scene_instance_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE
         if (!was_there[i]) continue;
         base.entity = &proto->entities[i];
         SCENE_ENTITY_COMP* scene_entity = yworld_get(world, entities[i], tree->scene_entity);
-        if (has_kept(&base, scene_entity)) scene_kept_free(tree, scene_entity);
+        if (has_kept(&base, scene_entity)) {
+            ok = !undo || scene_undo_kept_push(undo, entities[i]);
+            if (!ok) break;
+            scene_kept_free(tree, scene_entity);
+        }
         for (COMPONENT_ID component = 1; component <= yworld_component_count(world) && ok; ++component) {
             const COMPONENT_DESC* desc = yworld_component_desc(world, component);
             if (!scene_component_is_in_files(tree, component, desc) || (!i && (component == tree->name || component == tree->transform))) continue;
-            ok = component_revert(tree, &base, entities[i], component, desc, entities);
+            ok = component_revert(tree, undo, &base, entities[i], component, desc, entities);
         }
     }
     if (!ok) PRINT_ERROR("There is no memory to revert a scene.");
@@ -267,4 +308,36 @@ b8 scene_instance_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE
     yfree(was_there);
     yfree(entities);
     return ok;
+}
+
+b8 scene_instance_revert(SCENE_TREE* tree, ENTITY_HANDLE document, ENTITY_HANDLE root) {
+    return instance_revert(tree, 0, document, root);
+}
+
+// ---- With undo ----
+
+// All of it or nothing, also in a larger group.
+static b8 group_end(SCENE_UNDO* undo, b8 ok) {
+    YUNDO* journal = scene_undo_journal(undo);
+    if (ok) {
+        yundo_group_end(journal);
+    } else {
+        yundo_group_cancel(journal);
+    }
+    return ok;
+}
+
+b8 scene_undo_property_revert(SCENE_UNDO* undo, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component, yname property) {
+    if (!yundo_group_begin(scene_undo_journal(undo), 0)) return false;
+    return group_end(undo, property_revert(scene_undo_tree(undo), undo, document, entity, component, property));
+}
+
+b8 scene_undo_component_revert(SCENE_UNDO* undo, ENTITY_HANDLE document, ENTITY_HANDLE entity, COMPONENT_ID component) {
+    if (!yundo_group_begin(scene_undo_journal(undo), 0)) return false;
+    return group_end(undo, whole_component_revert(scene_undo_tree(undo), undo, document, entity, component));
+}
+
+b8 scene_undo_instance_revert(SCENE_UNDO* undo, ENTITY_HANDLE document, ENTITY_HANDLE root) {
+    if (!yundo_group_begin(scene_undo_journal(undo), 0)) return false;
+    return group_end(undo, instance_revert(scene_undo_tree(undo), undo, document, root));
 }

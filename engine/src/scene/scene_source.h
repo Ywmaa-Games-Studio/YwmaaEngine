@@ -206,6 +206,8 @@ SCENE_PLACE scene_place_find(SCENE_DOCUMENT* document, const SCENE_ENTITY_COMP* 
 
 // Calls the function for each ENTITY_HANDLE in a struct.
 void scene_handles_visit(const YSTRUCT_DESC* desc, void* structure, void (*function)(ENTITY_HANDLE* handle, void* context), void* context);
+// The same for one property, whose value can be anywhere.
+void scene_handles_visit_value(const YPROPERTY_DESC* property, void* value, void (*function)(ENTITY_HANDLE* handle, void* context), void* context);
 b8 scene_has_handles(const YSTRUCT_DESC* desc);
 // Replaces the index of each ENTITY_HANDLE in a struct by an entity.
 void scene_handles_resolve(const YSTRUCT_DESC* desc, void* structure, const ENTITY_HANDLE* entities);
@@ -229,6 +231,16 @@ b8 scene_text_keep(SCENE_TREE* tree, const YTEXT* text, char** out_text, u32* ou
 void scene_kept_free(SCENE_TREE* tree, SCENE_ENTITY_COMP* entity);
 // Whether files have this component type.
 b8 scene_component_is_in_files(const SCENE_TREE* tree, COMPONENT_ID component, const COMPONENT_DESC* desc);
+
+// ---- Undo (scene_undo.c) ----
+// Before each change that isn't one of the program's: what saving does to a scene. It goes with the last change that can be
+// undone, so that a scene that goes back to what it was is also saved as it was. False without memory.
+
+b8 scene_undo_note_entity(SCENE_TREE* tree, ENTITY_HANDLE entity);  // Its scope, ID and kept_serial.
+b8 scene_undo_note_scope(SCENE_TREE* tree, SCENE_SCOPE* scope);     // Where it is.
+b8 scene_undo_note_text(SCENE_TREE* tree, SCENE_SCOPE* scope, const char* text, u32 text_size);
+// In a group, before `kept` changes.
+b8 scene_undo_kept_push(struct SCENE_UNDO* undo, ENTITY_HANDLE entity);
 
 // For scene_tree.c.
 b8 scene_sources_create(SCENE_TREE* tree);

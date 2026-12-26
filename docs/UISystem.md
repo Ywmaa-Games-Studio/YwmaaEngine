@@ -640,7 +640,7 @@ A docked tab dragged out of the main window becomes a window of the system, on L
   - **The content** is only read when it is picked up, but the files must exist when the other program reads them, so keep them after the drop.
   - **Where it can't leave the program** (web, Android, macOS, panels in the world, a finger or pen on Windows) it is the same as `ui_drag_source`.
 - Popups, menus and modals: layer order, outside-click dismissal, focus trap and restore, and flipping at screen edges.
-- Undo belongs to the application's command system. Widgets report edit begin, change and commit, so one slider drag is one undo step.
+- Undo belongs to the application's command system, such as the engine's `core/yundo.h`. Widgets report edit begin, change and commit, so one slider drag is one undo step.
 
 ### Docking
 - Split, tab, resize and float, with a serialisable layout. Tabs are dragged to other panes, to the sides of panes, or out into a window (`ui_dock_render_ex`). The tree of splits is data owned by the application and drawn with normal boxes.

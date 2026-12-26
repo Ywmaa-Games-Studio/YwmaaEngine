@@ -85,6 +85,7 @@ typedef struct WRITER {
     const char* component;
     const char* entity;
     WARNINGS warnings;
+    b8 is_out;  // There was no memory for undo.
 } WRITER;
 
 static SCENE_ENTITY_COMP* scene_entity_of(const WRITER* w, u32 place) {
@@ -304,6 +305,7 @@ static YTEXT* kept_find(WRITER* w, u32 place) {
         return kept_parse(source->proto.entities[proto].kept, source->proto.entities[proto].kept_size);
     }
     // The scene that it came with isn't above it anymore.
+    if (scene_entity->kept && !scene_undo_note_entity(w->tree, w->places_list[place].entity)) w->is_out = true;
     scene_entity->kept_serial = w->scope->serial;
     return scene_entity->kept ? kept_parse(scene_entity->kept, scene_entity->kept_size) : 0;
 }
@@ -542,11 +544,19 @@ static b8 ids_claim(WRITER* w, MAP* used, u64* state) {
         }
         if (!place.top) {
             const u32 id = id_claim(scene_entity->id, state, used);
+            // What becomes a file of its own stays one, whatever is undone.
+            const b8 is_moved = scene_entity->id && (scene_entity->id != id || scene_entity->scope != w->scope) && !is_above(scene_entity->scope, w->scope->parent);
+            ok = !is_moved || scene_undo_note_entity(w->tree, entity);
+            if (!ok) break;
             if (scene_entity->scope != w->scope) scene_entity_scope_set(w->tree, scene_entity, w->scope, id);
             scene_entity->id = id;
         } else if (!place.is_in_file || entity_handle_equals(place.top->root, entity)) {
             // Another entity of this scene can have come here before.
-            place.top->id_in_parent = id_claim(place.top->id_in_parent, state, used);
+            const u32 id = id_claim(place.top->id_in_parent, state, used);
+            const b8 is_moved = place.top->id_in_parent && (place.top->id_in_parent != id || (place.top->parent && place.top->parent != w->scope)) && !is_above(place.top->parent, w->scope->parent);
+            ok = !is_moved || scene_undo_note_scope(w->tree, place.top);
+            if (!ok) break;
+            place.top->id_in_parent = id;
             if (place.top->parent != w->scope) scene_scope_parent_set(w->tree, place.top, w->scope);
         }
     }
@@ -729,7 +739,13 @@ static b8 file_remember(WRITER* w) {
     }
     char* kept;
     u32 kept_size;
-    const b8 ok = scene_text_keep(w->tree, text, &kept, &kept_size);
+    b8 ok = scene_text_keep(w->tree, text, &kept, &kept_size);
+    const char* was = w->scope->text ? w->scope->text : w->scope->source ? w->scope->source->text : 0;
+    const u32 was_size = w->scope->text ? w->scope->text_size : was ? w->scope->source->text_size : 0;
+    if (ok && was && (was_size != kept_size || memcmp(was, kept, kept_size) != 0) && !scene_undo_note_text(w->tree, w->scope, was, was_size)) {
+        ecs_free(&yworld_storage(w->tree->world)->memory, kept, kept_size);
+        ok = false;
+    }
     if (ok) {
         ecs_free(&yworld_storage(w->tree->world)->memory, w->scope->text, w->scope->text_size);
         w->scope->text = kept;
@@ -797,6 +813,7 @@ static YTEXT* scene_document(SCENE_TREE* tree, ENTITY_HANDLE root, const char* p
             if (w.places_list[i].kind == KIND_INSTANCE) instance_write(&w, w.places_list[i].instance);
         }
     }
+    ok = ok && !w.is_out;
     if (w.assets) assets_destroy(w.assets, true);
     if (ok && !is_circle && !is_part) ok = file_remember(&w);
     if (!ok) PRINT_ERROR("A scene can't be saved, because there is no memory.");

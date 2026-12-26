@@ -84,7 +84,7 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## Steps
 
-Each step fits roughly one session. Steps 1 to 3 and 5 are done: [editor-history.md](editor-history.md). Step 4 can start: the asset cooker is done ([assets-history.md](assets-history.md)). Only the memory footprints it shows need the second part of step 3 in [roadmap-assets.md](roadmap-assets.md).
+Each step fits roughly one session. Steps 1 to 3 and 5 are done: [editor-history.md](editor-history.md). Step 4 can start: the asset cooker is done ([assets-history.md](assets-history.md)). The memory footprints it shows are there too: `asset_registry_footprint` gives them by ID.
 
 ### 4. Asset Browser & `.import` Inspector
 - **Scope:** Build the Asset Browser panel reading `asset_registry` (folder tree + filterable grid/list, search, rename/move preserving `ASSET_ID`, duplicate-UUID warning/fix, "used by" dependency warning before delete). Clicking an asset shows its `.import` settings, `[sub_asset_overrides]`, and cook-time per-target `ASSET_MEMORY_FOOTPRINT` (CPU + PC BC7 / Quest ASTC VRAM) in the Inspector with a **Reimport** button. Support dragging `ASSET_ID` payloads into the Scene Tree, Viewport (spawn prefab/model at hit point), and Inspector slots.

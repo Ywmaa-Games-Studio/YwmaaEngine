@@ -27,5 +27,12 @@ YAPI u64 image_mip_chain_size(u32 width, u32 height, u32 channel_count, u32 mip_
  */
 YAPI void image_mips_generate(u8* pixels, u32 width, u32 height, u32 mip_count);
 
+/**
+ * @brief Makes room for all levels behind an RGBA8 image, and fills them in.
+ * @param pixels From malloc(), and replaced.
+ * @returns The new address, or 0 if there isn't enough memory, and `pixels` is free then.
+ */
+YAPI u8* image_mips_add(u8* pixels, u32 width, u32 height, u32* out_mip_count);
+
 /** @brief Whether a pixel of an RGBA8 image is less than fully opaque. */
 YAPI b8 image_has_transparency(const u8* pixels, u32 width, u32 height);

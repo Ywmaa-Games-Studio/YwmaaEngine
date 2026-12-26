@@ -2,3 +2,6 @@
 id = "da9a9a2d-8e66-4682-9ca6-996908ac161c"
 importer = "image"
 type = "texture"
+
+[settings]
+usage = "picture"

@@ -29,7 +29,12 @@ static b8 id_generate(YTEXT* text, YTEXT_TABLE* table, const char* key) {
 static b8 parts_ensure(const char* asset_path, YTEXT* text, b8* out_changed) {
     YTEXT* scratch = ytext_create();
     YTEXT_TABLE* keys = ytext_root(scratch);
+#ifdef YASSETS_COOKED_ONLY
+    b8 result = false;
+    PRINT_ERROR("'%s' can't be read, as this program was built without importers.", asset_path);
+#else
     b8 result = asset_model_keys(asset_path, scratch, keys);
+#endif
     YTEXT_SECTION* parts = ytext_section(text, "sub_assets");
     if (result && keys->count && !parts) parts = ytext_section_add(text, "sub_assets");
     for (u32 i = 0; result && i < keys->count; ++i) {

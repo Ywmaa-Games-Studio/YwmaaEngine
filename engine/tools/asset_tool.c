@@ -2,11 +2,14 @@
 //   asset_tool <folder> [--target=pc]    Gives files without an ID one, and new parts of models theirs. Then cooks what changed
 //                                        into .ywmaa/cache/assets beside the folder
 //   asset_tool <folder> --check          Only looks whether something is missing or wrong
+//   asset_tool <folder> --no-app         Makes it an assets folder again, after an app was put there: removes asset_index.bin
 //   asset_tool <folder> --new-id <file>  Gives a file and its parts new IDs, after it was copied together with them
 //   asset_tool <folder> --app <folder> --target=android [--manifest <file>]
-//                                        Writes what an app has besides its assets: cooked/, asset_index.bin, the list of all
-//                                        assets in place of the .import files, and asset_manifest.txt, which is the given file
-//                                        with these files added. Leaves the assets as they are
+//                                        Cooks as above, and writes what an app has besides its assets: cooked/,
+//                                        asset_index.bin, the list of all assets in place of the .import files, and
+//                                        asset_manifest.txt, which is the given file with these files added. Leaves the
+//                                        assets as they are. With --cooked-only for an app without importers, which gets no
+//                                        sources: all that it needs is in cooked/ then
 
 #include "assets/asset_cooker.h"
 #include "assets/asset_import.h"
@@ -15,28 +18,33 @@
 #define YMEMORY_NO_DEBUG_MACROS
 #include "core/ymemory.h"
 #include "core/ymutex.h"
+#include "core/ythread.h"
 #include "io/filesystem.h"
 #include "io/vfs.h"
 #include "platform/platform.h"
 
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_NO_STDIO
-#include "vendor/stb_image.h"
+#ifdef YPLATFORM_WINDOWS
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 //START What the shared files need from the engine.
 void log_output(E_LOG_LEVEL level, const char* message, ...) {
     if (level > LOG_LEVEL_INFO) return;
+    // Written at once, as several threads do it.
+    char line[4096];
     va_list arguments;
     va_start(arguments, message);
-    vfprintf(stderr, message, arguments);
+    vsnprintf(line, sizeof(line), message, arguments);
     va_end(arguments);
-    fputc('\n', stderr);
+    fprintf(stderr, "%s\n", line);
 }
 void* yzero_memory(void* block, u64 size) { return memset(block, 0, size); }
 void* ycopy_memory(void* dest, const void* source, u64 size) { return memcpy(dest, source, size); }
@@ -92,15 +100,56 @@ f64 platform_get_absolute_time(void) {
     return (f64)now.tv_sec + (f64)now.tv_nsec * 1e-9;
 }
 
-// There is only one thread.
-b8 ymutex_create(YMUTEX* out_mutex) { return out_mutex != 0; }
-void ymutex_destroy(YMUTEX* mutex) { (void)mutex; }
-b8 ymutex_lock(YMUTEX* mutex) { return mutex != 0; }
-b8 ymutex_unlock(YMUTEX* mutex) { return mutex != 0; }
+b8 ymutex_create(YMUTEX* out_mutex) {
+    out_mutex->internal_data = calloc(1, sizeof(pthread_mutex_t));
+    return out_mutex->internal_data && pthread_mutex_init(out_mutex->internal_data, 0) == 0;
+}
+void ymutex_destroy(YMUTEX* mutex) {
+    pthread_mutex_destroy(mutex->internal_data);
+    free(mutex->internal_data);
+}
+b8 ymutex_lock(YMUTEX* mutex) { return pthread_mutex_lock(mutex->internal_data) == 0; }
+b8 ymutex_unlock(YMUTEX* mutex) { return pthread_mutex_unlock(mutex->internal_data) == 0; }
+
+typedef struct THREAD {
+    pthread_t handle;
+    PFN_THREAD_START start;
+    void* params;
+} THREAD;
+static void* thread_run(void* user) {
+    THREAD* thread = user;
+    thread->start(thread->params);
+    return 0;
+}
+b8 ythread_create(PFN_THREAD_START start, void* params, b8 auto_detach, YTHREAD* out_thread) {
+    (void)auto_detach;
+    THREAD* thread = calloc(1, sizeof(THREAD));
+    if (!thread) return false;
+    *thread = (THREAD){.start = start, .params = params};
+    out_thread->internal_data = thread;
+    if (pthread_create(&thread->handle, 0, thread_run, thread) == 0) return true;
+    free(thread);
+    return false;
+}
+b8 ythread_join(YTHREAD* thread) {
+    THREAD* data = thread->internal_data;
+    const b8 result = pthread_join(data->handle, 0) == 0;
+    free(data);
+    return result;
+}
+i32 platform_get_processor_count(void) {
+#ifdef YPLATFORM_WINDOWS
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    return (i32)info.dwNumberOfProcessors;
+#else
+    return (i32)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+}
 //END
 
 static int usage(void) {
-    fprintf(stderr, "Usage: asset_tool <folder> [--target=pc|android|quest|web|headless] [--check | --new-id <file in the folder> | --app <folder> [--manifest <file>]]\n");
+    fprintf(stderr, "Usage: asset_tool <folder> [--target=pc|android|quest|web|headless] [--check | --no-app | --new-id <file in the folder> | --app <folder> [--cooked-only] [--manifest <file>]]\n");
     return 1;
 }
 
@@ -140,7 +189,7 @@ static int compare_names(const void* a, const void* b) {
 // change without the sources, so it goes into that line.
 static b8 manifest_write(const char* base_path) {
     static COOKED_LIST list;
-    filesystem_list("cooked://", cooked_name, &list);
+    filesystem_list("app://cooked", cooked_name, &list);
     if (list.count) qsort(list.names, list.count, sizeof(char*), compare_names);
     if (list.count == 4096) {
         fprintf(stderr, "asset_tool: there are too many cooked files.\n");
@@ -154,7 +203,7 @@ static b8 manifest_write(const char* base_path) {
     u64 hash = 0xcbf29ce484222325ULL, written = 0;
     for (u32 i = 0; i < list.count; ++i) {
         char path[VFS_PATH_MAX];
-        snprintf(path, sizeof(path), "cooked://%s", list.names[i]);
+        snprintf(path, sizeof(path), "app://cooked/%s", list.names[i]);
         u64 size = 0;
         u8* bytes = filesystem_read_file(path, &size);
         for (u64 b = 0; bytes && b < size; ++b) hash = (hash ^ bytes[b]) * 0x100000001b3ULL;
@@ -174,17 +223,80 @@ static b8 manifest_write(const char* base_path) {
     return ok;
 }
 
-static int app_write(const char* folder, E_ASSET_TARGET target, const char* manifest) {
-    char cooked[VFS_PATH_MAX];
-    if (snprintf(cooked, sizeof(cooked), "%s/cooked", folder) >= (i32)sizeof(cooked) || !vfs_mount("app", folder, false) || !vfs_mount("cooked", cooked, false)) return 1;
+static void app_path(const char* cooked_path, char out_path[VFS_PATH_MAX]) {
+    snprintf(out_path, VFS_PATH_MAX, "app://cooked/%s", cooked_path + sizeof("cooked://") - 1);
+}
+
+static b8 app_has(const char* cooked_path, void* user) {
+    (void)user;
+    char path[VFS_PATH_MAX];
+    app_path(cooked_path, path);
+    return cooked_path[0] && filesystem_exists(path);
+}
+
+static b8 app_copy(const char* cooked_path) {
+    char path[VFS_PATH_MAX];
+    app_path(cooked_path, path);
+    return asset_cooked_copy(cooked_path, path);
+}
+
+static b8 is_picture_file(const char* path) {
+    const char* extension = strrchr(path, '.');
+    return extension && (strcmp(extension, ".png") == 0 || strcmp(extension, ".jpg") == 0 || strcmp(extension, ".webp") == 0);
+}
+
+// The file itself, at its place.
+static b8 source_copy(const char* path) {
+    char app[VFS_PATH_MAX];
+    snprintf(app, sizeof(app), "app://%s", strstr(path, "://") + 3);
+    u64 size = 0;
+    u8* bytes = filesystem_read_file(path, &size);
+    const b8 result = bytes && filesystem_write_file(app, bytes, size);
+    if (bytes) yfree(bytes);
+    return result;
+}
+
+// A model with its materials and pictures, or a texture. Apps with importers have the sources too, so they get only those
+// textures for which that saves time.
+static b8 app_asset_copy(const ASSET_INFO* info, b8 is_cooked_only) {
+    COOKED_FILE file;
+    if (!asset_cooked_open(info->cooked_path, info->type == ASSET_TYPE_MODEL, &file)) return false;
+    b8 ok = true;
+    if (info->type == ASSET_TYPE_TEXTURE) {
+        const u8* bytes;
+        const COOKED_TEXTURE* texture = asset_cooked_texture(&file, &bytes);
+        const b8 is_needed = is_cooked_only || (texture && (texture->flags & COOKED_TEXTURE_FLIPPED));
+        // On the web, the page itself shows pictures of the UI, by their path.
+        const b8 is_shown_by_page = is_cooked_only && texture && (texture->flags & COOKED_TEXTURE_FILE) && texture->mip_levels == 1;
+        asset_cooked_close(&file);
+        if (is_shown_by_page) return source_copy(info->path);
+        return !is_needed || app_copy(info->cooked_path);
+    }
+    for (u32 i = 0; ok && i < file.header->output_count; ++i) {
+        const char* output = asset_cooked_text(&file, file.outputs[i]);
+        if (!is_cooked_only || !is_picture_file(output)) ok = app_copy(output);
+    }
+    asset_cooked_close(&file);
+    return ok && app_copy(info->cooked_path);
+}
+
+static int app_write(const char* folder, E_ASSET_TARGET target, b8 is_cooked_only, const char* manifest) {
+    if (!vfs_mount("app", folder, false)) return 1;
     ASSET_REGISTRY* registry = asset_registry_create();
     asset_registry_target_set(registry, target);
     ASSET_COOK_RESULT result = {0};
     if (!asset_registry_scan(registry, false, 0)) return 1;
-    ASSET_COOKER* cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = registry, .target = target, .is_for_app = true});
+    ASSET_COOKER* cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = registry, .target = target});
     // An app can still be built with a mistake in the assets, which the log shows.
     asset_cook_all(cooker, &result);
-    const b8 ok = asset_registry_index_write(registry, "app://asset_index.bin") && (!manifest || manifest_write(manifest));
+    b8 ok = true;
+    const u32 count = asset_registry_count(registry);
+    for (u32 i = 0; ok && i < count; ++i) {
+        ASSET_INFO info;
+        if (asset_registry_at(registry, i, &info) && !info.key[0] && info.cooked_path[0]) ok = app_asset_copy(&info, is_cooked_only);
+    }
+    if (!ok) fprintf(stderr, "asset_tool: the cooked files can't be copied into the app.\n");
+    ok = ok && asset_registry_index_write(registry, "app://asset_index.bin", app_has, 0) && (!manifest || manifest_write(manifest));
     asset_cooker_destroy(cooker);
     asset_registry_destroy(registry);
     return ok ? 0 : 1;
@@ -194,7 +306,7 @@ int main(int argument_count, char** arguments) {
     if (argument_count < 2 || arguments[1][0] == '-') return usage();
     const char* folder = arguments[1];
     const char *new_id = 0, *app = 0, *manifest = 0;
-    b8 is_check = false;
+    b8 is_check = false, is_cooked_only = false, is_no_app = false;
     E_ASSET_TARGET target = ASSET_TARGET_PC;
     for (int i = 2; i < argument_count; ++i) {
         const char* option = arguments[i];
@@ -207,24 +319,27 @@ int main(int argument_count, char** arguments) {
             new_id = value, ++i;
         } else if (strcmp(option, "--app") == 0 && value) {
             app = value, ++i;
+        } else if (strcmp(option, "--no-app") == 0) {
+            is_no_app = true;
+        } else if (strcmp(option, "--cooked-only") == 0) {
+            is_cooked_only = true;
         } else if (strcmp(option, "--manifest") == 0 && value) {
             manifest = value, ++i;
         } else {
             return usage();
         }
     }
-    if (is_check + (new_id != 0) + (app != 0) > 1 || (manifest && !app)) return usage();
-    if (!is_check && !new_id && !app) {
-        // As in a project: the cache is beside the assets.
-        char cooked[VFS_PATH_MAX];
-        const char* slash = strrchr(folder, '/');
-        if (snprintf(cooked, sizeof(cooked), "%.*s.ywmaa/cache/assets", slash ? (i32)(slash - folder) + 1 : 0, folder) >= (i32)sizeof(cooked)) return 1;
-        return asset_cook_folder(folder, cooked, target) ? 0 : 1;
-    }
+    if (is_check + is_no_app + (new_id != 0) + (app != 0) > 1 || ((manifest || is_cooked_only) && !app)) return usage();
+    // As in a project: the cache is beside the assets.
+    char cooked[VFS_PATH_MAX];
+    const char* slash = strrchr(folder, '/');
+    if (snprintf(cooked, sizeof(cooked), "%.*s.ywmaa/cache/assets", slash ? (i32)(slash - folder) + 1 : 0, folder) >= (i32)sizeof(cooked)) return 1;
+    if (!is_check && !new_id && !app && !is_no_app) return asset_cook_folder(folder, cooked, target) ? 0 : 1;
 
-    if (!vfs_mount("res", folder, new_id == 0)) return 1;
+    if (!vfs_mount("res", folder, !new_id && !is_no_app)) return 1;
     if (is_check) return check();
-    if (app) return app_write(app, target, manifest);
+    if (is_no_app) return !filesystem_exists(ASSET_INDEX_PATH) || filesystem_remove(ASSET_INDEX_PATH) ? 0 : 1;
+    if (app) return vfs_mount("cooked", cooked, false) ? app_write(app, target, is_cooked_only, manifest) : 1;
     char path[VFS_PATH_MAX];
     if (!path_in_folder(folder, new_id, path) || !asset_id_renew(path)) return 1;
     fprintf(stderr, "'%s' has new IDs.\n", path);

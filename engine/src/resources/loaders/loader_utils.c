@@ -1,5 +1,6 @@
 #include "loader_utils.h"
 
+#include "assets/asset_registry.h"
 #include "core/ymemory.h"
 #include "core/logger.h"
 #include "core/ystring.h"
@@ -31,6 +32,21 @@ b8 resource_path_find(const RESOURCE_LOADER* self, const char* name, const char*
         ycopy_memory(out_path, engine_path, VFS_PATH_MAX);
     }
     return true;
+}
+
+b8 resource_source_find(const RESOURCE_LOADER* self, const char* name, const char* const* extensions, u32 extension_count, char* out_path, char* out_cooked_path) {
+    out_cooked_path[0] = 0;
+    ASSET_REGISTRY* registry = resource_system_assets_are_final() ? resource_system_registry() : 0;
+    for (u32 i = 0; i < extension_count; ++i) {
+        if (!resource_path_find(self, name, extensions[i], out_path)) return false;
+        ASSET_INFO info;
+        if (registry && asset_registry_find(registry, out_path, "", &info) && info.cooked_path[0]) {
+            snprintf(out_cooked_path, VFS_PATH_MAX, "%s", info.cooked_path);
+            return true;
+        }
+        if (filesystem_exists(out_path)) return true;
+    }
+    return false;
 }
 
 b8 resource_name_from_path(const char* type_path, const char* path, char* out_name, u64 size) {

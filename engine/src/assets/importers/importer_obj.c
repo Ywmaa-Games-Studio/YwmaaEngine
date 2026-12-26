@@ -6,7 +6,7 @@
 #include "io/filesystem.h"
 #include "io/vfs.h"
 #include "math/ymath.h"
-#include "resources/image_alpha.h"
+#include "resources/image_decode.h"
 
 #include <stdio.h>
 #include <stdlib.h>

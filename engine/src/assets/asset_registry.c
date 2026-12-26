@@ -16,7 +16,7 @@
 #include <string.h>
 
 #define ARENA_CHUNK_SIZE (32 * 1024)
-#define INDEX_VERSION 2
+#define INDEX_VERSION 3
 #define NO_ENTRY 0xFFFFFFFFu
 #define IGNORE_FILE ".yignore"
 
@@ -24,6 +24,7 @@
 typedef struct CONTENT {
     LINEAR_ALLOCATOR arena;  // The texts and dependencies.
     ASSET_INFO* entries;     // darray
+    ASSET_MEMORY_FOOTPRINT* footprints;  // darray, one per entry, only of an index
     // Open addressing, with indices into entries. As many slots as capacity, a power of two.
     u32* by_id;
     u32* by_path;
@@ -41,11 +42,13 @@ static void content_create(CONTENT* content) {
     yzero_memory(content, sizeof(CONTENT));
     linear_allocator_create_growable(ARENA_CHUNK_SIZE, ARENA_CHUNK_SIZE, &content->arena);
     content->entries = darray_create(ASSET_INFO);
+    content->footprints = darray_create(ASSET_MEMORY_FOOTPRINT);
 }
 
 static void content_destroy(CONTENT* content) {
     linear_allocator_destroy(&content->arena);
     darray_destroy(content->entries);
+    darray_destroy(content->footprints);
     if (content->by_id) yfree(content->by_id);
     if (content->by_path) yfree(content->by_path);
     yzero_memory(content, sizeof(CONTENT));
@@ -112,6 +115,7 @@ static u32 content_finish(CONTENT* content) {
     yset_memory(content->by_id, 0xFF, size);
     yset_memory(content->by_path, 0xFF, size);
 
+    const b8 has_footprints = darray_length(content->footprints) == count;
     u32 error_count = 0, kept = 0;
     b8 is_file_out = false;
     for (u32 i = 0; i < count; ++i) {
@@ -135,11 +139,13 @@ static u32 content_finish(CONTENT* content) {
             continue;
         }
         content->entries[kept] = entry;
+        if (has_footprints) content->footprints[kept] = content->footprints[i];
         *id_slot(content, entry.id) = kept;
         *path_slot(content, entry.path, entry.key) = kept;
         ++kept;
     }
     darray_length_set(content->entries, kept);
+    if (has_footprints) darray_length_set(content->footprints, kept);
     return error_count;
 }
 //END Content
@@ -234,19 +240,10 @@ static b8 cooked_is_there(const SCAN* scan, const char* path) {
 
 // The cooked file of an asset. False if there is none.
 static b8 cooked_find(const SCAN* scan, const ASSET_INFO* info, E_ASSET_TARGET target, char* out_path) {
-    if (info->type != ASSET_TYPE_MODEL && !info->key[0]) return false;
+    if (info->type != ASSET_TYPE_MODEL && info->type != ASSET_TYPE_TEXTURE && !info->key[0]) return false;
     asset_cooked_path(info->id, info->type, target, out_path);
-    if (info->type == ASSET_TYPE_TEXTURE) {
-        static const char* const extensions[] = {".png", ".jpg", ".webp"};
-        const u64 length = strlen(out_path);
-        for (u32 i = 0; i < 3; ++i) {
-            strcpy(out_path + length, extensions[i]);
-            if (cooked_is_there(scan, out_path)) return true;
-        }
-        return false;
-    }
     if (cooked_is_there(scan, out_path)) return true;
-    if (info->type == ASSET_TYPE_MODEL || info->type == ASSET_TYPE_MATERIAL) return false;
+    if (info->type == ASSET_TYPE_MODEL || info->type == ASSET_TYPE_MATERIAL || info->type == ASSET_TYPE_TEXTURE) return false;
     // In the file of the whole model.
     asset_cooked_path(info->file_id, ASSET_TYPE_MODEL, target, out_path);
     return cooked_is_there(scan, out_path);
@@ -481,6 +478,7 @@ typedef struct INDEX_HEADER {
 typedef struct INDEX_ENTRY {
     ASSET_ID id;
     ASSET_ID file_id;
+    ASSET_MEMORY_FOOTPRINT footprint;
     u32 type;
     u32 path;
     u32 key;
@@ -502,7 +500,22 @@ static u32 index_text_add(char** texts, const char* text, u32* previous) {
     return position;
 }
 
-b8 asset_registry_index_write(ASSET_REGISTRY* registry, const char* path) {
+// What a cooked file says about an asset in it.
+static ASSET_MEMORY_FOOTPRINT footprint_read(const ASSET_INFO* info) {
+    ASSET_MEMORY_FOOTPRINT footprint = {0};
+    // Materials are text, and all take the same.
+    if (info->type == ASSET_TYPE_MATERIAL) return (ASSET_MEMORY_FOOTPRINT){.material_count = 1};
+    COOKED_FILE file;
+    if (!info->cooked_path[0] || !asset_cooked_open(info->cooked_path, true, &file)) return footprint;
+    if (!info->key[0] || info->type == ASSET_TYPE_TEXTURE) footprint = file.header->footprint;
+    for (u32 i = 0; info->key[0] && i < file.header->chunk_count; ++i) {
+        if (asset_id_equal(file.chunks[i].id, info->id)) footprint = file.chunks[i].footprint;
+    }
+    asset_cooked_close(&file);
+    return footprint;
+}
+
+b8 asset_registry_index_write(ASSET_REGISTRY* registry, const char* path, b8 (*is_there)(const char* cooked_path, void* user), void* user) {
     INDEX_ENTRY* entries = darray_create(INDEX_ENTRY);
     ASSET_ID* dependencies = darray_create(ASSET_ID);
     char* texts = darray_create(char);
@@ -515,9 +528,10 @@ b8 asset_registry_index_write(ASSET_REGISTRY* registry, const char* path) {
     for (u32 i = 0; i < count; ++i) {
         const ASSET_INFO* info = &registry->content.entries[i];
         INDEX_ENTRY entry = {.id = info->id, .file_id = info->file_id, .type = (u32)info->type};
+        entry.footprint = darray_length(registry->content.footprints) ? registry->content.footprints[i] : footprint_read(info);
         entry.path = index_text_add(&texts, info->path, &previous_path);
         entry.key = index_text_add(&texts, info->key, 0);
-        entry.cooked_path = index_text_add(&texts, info->cooked_path, 0);
+        entry.cooked_path = index_text_add(&texts, !is_there || is_there(info->cooked_path, user) ? info->cooked_path : "", 0);
         entry.first_dependency = (u32)darray_length(dependencies);
         entry.dependency_count = info->dependency_count;
         for (u32 d = 0; d < info->dependency_count; ++d) darray_push(dependencies, info->dependencies[d]);
@@ -585,6 +599,7 @@ b8 asset_registry_index_read(ASSET_REGISTRY* registry, const char* path) {
             .dependency_count = entry.dependency_count,
         };
         darray_push(content.entries, info);
+        darray_push(content.footprints, entry.footprint);
     }
     yfree(bytes);
     if (!result) {
@@ -670,6 +685,17 @@ b8 asset_registry_find(ASSET_REGISTRY* registry, const char* path, const char* k
     return info_return(registry, content_find(&registry->content, path, key), out_info);
 }
 
+b8 asset_registry_footprint(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_MEMORY_FOOTPRINT* out_footprint) {
+    *out_footprint = (ASSET_MEMORY_FOOTPRINT){0};
+    ymutex_lock(&registry->mutex);
+    const ASSET_INFO* info = content_get(&registry->content, id);
+    const b8 has_index = darray_length(registry->content.footprints) != 0;
+    if (info) *out_footprint = has_index ? registry->content.footprints[info - registry->content.entries] : footprint_read(info);
+    const b8 result = info && (has_index || info->cooked_path[0]);
+    ymutex_unlock(&registry->mutex);
+    return result;
+}
+
 u32 asset_registry_users(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_ID* out_ids, u32 max_count) {
     u32 user_count = 0;
     ymutex_lock(&registry->mutex);
@@ -691,7 +717,12 @@ b8 asset_registry_resolve(ASSET_REGISTRY* registry, YTEXT_ASSET asset, char* out
     const char* path = asset.path ? asset.path : "";
     if (registry) ymutex_lock(&registry->mutex);
     const ASSET_INFO* info = registry ? content_get(&registry->content, asset.id) : 0;
+    char texture_name[VFS_PATH_MAX];
     if (info) path = info->key[0] ? info->cooked_path : info->path;
+    if (info && info->key[0] && info->type == ASSET_TYPE_TEXTURE && path[0]) {
+        asset_cooked_texture_name(info->id, texture_name);
+        path = texture_name;
+    }
     const b8 result = path[0] && strlen(path) < VFS_PATH_MAX;
     if (result) memcpy(out_path, path, strlen(path) + 1);
     if (registry) ymutex_unlock(&registry->mutex);

@@ -1,6 +1,7 @@
 #include "asset_cooker.h"
 
 #include "assets/asset_cook_model.h"
+#include "assets/asset_cook_texture.h"
 #include "assets/asset_import.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
@@ -13,6 +14,8 @@
 #include <string.h>
 
 #define IMPORTER_MAX 16
+// Raise it when a picture gives another texture: another encoder, or other mipmaps.
+#define TEXTURE_VERSION 1
 
 struct ASSET_COOKER {
     ASSET_COOKER_CONFIG config;
@@ -21,7 +24,7 @@ struct ASSET_COOKER {
     u32 importer_count;
 };
 
-// One model that is cooked.
+// One file that is cooked.
 typedef struct JOB {
     ASSET_COOKER* cooker;
     const char* path;
@@ -129,10 +132,10 @@ static void times_write(const char* path, const COOKED_SOURCE* sources, u32 coun
     yfree(bytes);
 }
 
-static b8 is_unchanged(const ASSET_COOKER* cooker, const ASSET_IMPORTER_PLUGIN* importer, const char* path) {
+static b8 is_unchanged(const ASSET_COOKER* cooker, u32 importer_version, const char* path) {
     COOKED_FILE file;
     if (!asset_cooked_open(path, true, &file)) return false;
-    b8 result = file.header->target == (u32)cooker->config.target && file.header->importer_version == importer->version;
+    b8 result = file.header->target == (u32)cooker->config.target && file.header->importer_version == importer_version;
     b8 has_new_times = false;
     u64 cooked_size = 0;
     i64 cooked = 0;
@@ -146,14 +149,14 @@ static b8 is_unchanged(const ASSET_COOKER* cooker, const ASSET_IMPORTER_PLUGIN* 
         darray_push(sources, now);
     }
     for (u32 i = 0; result && i < file.header->output_count; ++i) result = filesystem_exists(asset_cooked_text(&file, file.outputs[i]));
-    if (result && has_new_times && !cooker->config.is_for_app) times_write(path, sources, file.header->source_count);
+    if (result && has_new_times) times_write(path, sources, file.header->source_count);
     darray_destroy(sources);
     asset_cooked_close(&file);
     return result;
 }
 
-static COOKED_HASH key_make(const JOB* job, const ASSET_IMPORTER_PLUGIN* importer) {
-    const u32 versions[] = {ASSET_COOKED_VERSION, importer->version, job->cooker->config.target, 0};
+static COOKED_HASH key_make(const JOB* job, u32 importer_version) {
+    const u32 versions[] = {ASSET_COOKED_VERSION, importer_version, job->cooker->config.target, 0};
     COOKED_HASH key = hash_add(hash_start, versions, sizeof(versions));
     const u32 count = (u32)darray_length(job->sources);
     for (u32 i = 0; i < count; ++i) {
@@ -186,7 +189,7 @@ static ASSET_ID part_id(void* user, const char* key) {
     return id_from_text(job->id, key);
 }
 
-static ASSET_ID model_id(const ASSET_COOKER* cooker, const char* path, YTEXT* import) {
+static ASSET_ID file_id(const ASSET_COOKER* cooker, const char* path, YTEXT* import) {
     ASSET_INFO info;
     if (cooker->config.registry && asset_registry_find(cooker->config.registry, path, "", &info)) return info.id;
     const ASSET_ID id = import ? ytext_get_id(ytext_root(import), "id") : ASSET_ID_NONE;
@@ -198,12 +201,11 @@ static const YTEXT_TABLE* section_values(YTEXT* text, const char* name) {
     return section ? &section->values : 0;
 }
 
-static void settings_check(const char* import_path, const YTEXT_TABLE* settings) {
-    static const char* const known[] = {"import_animations", "scale", "separate_parts"};
+static void settings_check(const char* import_path, const YTEXT_TABLE* settings, const char* what, const char* const* known, u32 known_count) {
     for (u32 i = 0; settings && i < settings->count; ++i) {
         b8 is_known = false;
-        for (u32 k = 0; k < sizeof(known) / sizeof(known[0]); ++k) is_known = is_known || strcmp(settings->entries[i].key, known[k]) == 0;
-        if (!is_known) PRINT_WARNING("'%s': models have no setting '%s'.", import_path, settings->entries[i].key);
+        for (u32 k = 0; k < known_count; ++k) is_known = is_known || strcmp(settings->entries[i].key, known[k]) == 0;
+        if (!is_known) PRINT_WARNING("'%s': %s have no setting '%s'.", import_path, what, settings->entries[i].key);
     }
 }
 
@@ -211,7 +213,8 @@ static b8 job_cook(JOB* job, const ASSET_IMPORTER_PLUGIN* importer, const char* 
     source_add(job, job->path, true);
     source_add(job, import_path, true);
     const YTEXT_TABLE* settings = section_values(job->import, "settings");
-    settings_check(import_path, settings);
+    static const char* const known[] = {"import_animations", "scale", "separate_parts"};
+    settings_check(import_path, settings, "models", known, 3);
 
     ASSET_DOC doc;
     asset_doc_create(&doc);
@@ -225,8 +228,7 @@ static b8 job_cook(JOB* job, const ASSET_IMPORTER_PLUGIN* importer, const char* 
     if (result) {
         asset_doc_normalize(&doc, scale);
         const u32 count = (u32)darray_length(job->sources);
-        const COOKED_HASH key = key_make(job, importer);
-        for (u32 i = 0; job->cooker->config.is_for_app && i < count; ++i) job->sources[i].modified = 0;
+        const COOKED_HASH key = key_make(job, importer->version);
         const ASSET_COOK_MODEL model = {
             .doc = &doc, .source_name = job->path, .id = job->id, .target = job->cooker->config.target, .importer_version = importer->version,
             .has_separate_parts = ytext_get_b8(settings, "separate_parts", false), .key = key, .sources = job->sources, .source_texts = job->texts,
@@ -251,12 +253,11 @@ static void outputs_clean(const COOKED_FILE* before, const char* path) {
 }
 
 // With the lock held.
-static b8 model_cook(ASSET_COOKER* cooker, const char* path, ASSET_COOK_RESULT* result) {
-    const ASSET_FILE_TYPE* type = asset_file_type(path);
-    const ASSET_IMPORTER_PLUGIN* importer = type && type->type == ASSET_TYPE_MODEL ? importer_find(cooker, type->importer) : 0;
+static b8 model_cook(ASSET_COOKER* cooker, const char* path, const ASSET_FILE_TYPE* type, ASSET_COOK_RESULT* result) {
+    const ASSET_IMPORTER_PLUGIN* importer = importer_find(cooker, type->importer);
     char import_path[VFS_PATH_MAX];
     if (!importer || !asset_import_path(path, import_path)) {
-        PRINT_ERROR("'%s' isn't a model that can be cooked.", path);
+        PRINT_ERROR("'%s' is of a kind that no importer reads.", path);
         ++result->failed_count;
         return false;
     }
@@ -265,9 +266,9 @@ static b8 model_cook(ASSET_COOKER* cooker, const char* path, ASSET_COOK_RESULT* 
     const b8 is_known = cooker->config.registry && asset_registry_find(cooker->config.registry, path, "", &info);
     // The registry spares reading the file only to see that nothing has changed.
     if (!is_known && filesystem_exists(import_path)) job.import = ytext_load(import_path, false);
-    job.id = is_known ? info.id : model_id(cooker, path, job.import);
+    job.id = is_known ? info.id : file_id(cooker, path, job.import);
     asset_cooked_path(job.id, ASSET_TYPE_MODEL, cooker->config.target, result->path);
-    if (is_unchanged(cooker, importer, result->path)) {
+    if (is_unchanged(cooker, importer->version, result->path)) {
         ++result->unchanged_count;
         ytext_destroy(job.import);
         return true;
@@ -293,6 +294,87 @@ static b8 model_cook(ASSET_COOKER* cooker, const char* path, ASSET_COOK_RESULT* 
         ++result->failed_count;
     }
     return ok;
+}
+
+// Whether a picture is part of a sky, whose pixels the CPU reads.
+static b8 is_in_sky(ASSET_REGISTRY* registry, ASSET_ID id) {
+    ASSET_ID users[32];
+    const u32 count = YMIN(asset_registry_users(registry, id, users, 32), 32);
+    for (u32 i = 0; i < count; ++i) {
+        ASSET_INFO user;
+        if (asset_registry_get(registry, users[i], &user) && user.type == ASSET_TYPE_SKY) return true;
+    }
+    return false;
+}
+
+static b8 texture_make(JOB* job, const char* import_path, u32 version, b8 is_in_sky, const char* out_path) {
+    source_add(job, job->path, true);
+    source_add(job, import_path, true);
+    static const char* const known[] = {"usage"};
+    const YTEXT_TABLE* settings = section_values(job->import, "settings");
+    settings_check(import_path, settings, "textures", known, 1);
+    const char* usage = ytext_get_string(settings, "usage", is_in_sky ? "picture" : "material");
+    const b8 is_picture = strcmp(usage, "picture") == 0;
+    if (!is_picture && strcmp(usage, "material") != 0) PRINT_WARNING("'%s': usage has to be \"material\" or \"picture\".", import_path);
+
+    u64 size = 0;
+    u8* bytes = filesystem_read_file(job->path, &size);
+    if (!bytes) return false;
+    const ASSET_COOK_TEXTURE texture = {
+        .source_name = job->path, .bytes = bytes, .size = size, .is_picture = is_picture, .sources = job->sources, .source_texts = job->texts,
+        .header = {.target = job->cooker->config.target, .importer_version = version, .id = job->id, .key = key_make(job, version), .source_count = (u32)darray_length(job->sources)}};
+    const b8 result = asset_cook_texture_write(&texture, out_path, 0);
+    yfree(bytes);
+    return result;
+}
+
+// Needs no lock: two threads that make the same file write it one after the other, and it is the same.
+static b8 texture_cook(ASSET_COOKER* cooker, const char* path, ASSET_COOK_RESULT* result) {
+    char import_path[VFS_PATH_MAX];
+    if (!asset_import_path(path, import_path)) return ++result->failed_count, false;
+    JOB job = {.cooker = cooker, .path = path};
+    ASSET_INFO info;
+    const b8 is_known = cooker->config.registry && asset_registry_find(cooker->config.registry, path, "", &info);
+    if (!is_known && filesystem_exists(import_path)) job.import = ytext_load(import_path, false);
+    job.id = is_known ? info.id : file_id(cooker, path, job.import);
+    asset_cooked_path(job.id, ASSET_TYPE_TEXTURE, cooker->config.target, result->path);
+    // A sky that begins to use it, or stops, changes none of its sources.
+    const b8 is_sky = is_known && is_in_sky(cooker->config.registry, info.id);
+    const u32 version = TEXTURE_VERSION * 2 + is_sky;
+    if (is_unchanged(cooker, version, result->path)) {
+        ++result->unchanged_count;
+        ytext_destroy(job.import);
+        return true;
+    }
+    b8 ok = true;
+    if (!job.import && filesystem_exists(import_path)) ok = (job.import = ytext_load(import_path, false)) != 0;
+    job.sources = darray_create(COOKED_SOURCE);
+    job.texts = darray_reserve(char, 1024);
+    ok = ok && texture_make(&job, import_path, version, is_sky, result->path);
+    darray_destroy(job.sources);
+    darray_destroy(job.texts);
+    ytext_destroy(job.import);
+    if (!ok) return ++result->failed_count, false;
+    ++result->cooked_count;
+    if (is_known) asset_registry_cooked_update(cooker->config.registry, job.id, cooker->config.target);
+    return true;
+}
+
+typedef struct TEXTURE_LIST {
+    ASSET_COOKER* cooker;
+    const char** paths;  // darray
+    ASSET_COOK_RESULT* result;
+} TEXTURE_LIST;
+
+static void texture_list_cook(void* user, u32 index) {
+    TEXTURE_LIST* list = user;
+    ASSET_COOK_RESULT result = {0};
+    texture_cook(list->cooker, list->paths[index], &result);
+    ymutex_lock(&list->cooker->mutex);
+    list->result->cooked_count += result.cooked_count;
+    list->result->unchanged_count += result.unchanged_count;
+    list->result->failed_count += result.failed_count;
+    ymutex_unlock(&list->cooker->mutex);
 }
 //END Cooking
 
@@ -333,8 +415,16 @@ b8 asset_cooker_importer_add(ASSET_COOKER* cooker, const ASSET_IMPORTER_PLUGIN* 
 
 b8 asset_cook_path(ASSET_COOKER* cooker, const char* path, ASSET_COOK_RESULT* result) {
     ASSET_COOK_RESULT unused = {0};
+    if (!result) result = &unused;
+    const ASSET_FILE_TYPE* type = asset_file_type(path);
+    if (type && type->type == ASSET_TYPE_TEXTURE) return texture_cook(cooker, path, result);
+    if (!type || type->type != ASSET_TYPE_MODEL) {
+        PRINT_ERROR("'%s' is neither a model nor a picture, so it can't be cooked.", path);
+        ++result->failed_count;
+        return false;
+    }
     ymutex_lock(&cooker->mutex);
-    const b8 ok = model_cook(cooker, path, result ? result : &unused);
+    const b8 ok = model_cook(cooker, path, type, result);
     ymutex_unlock(&cooker->mutex);
     return ok;
 }
@@ -351,27 +441,48 @@ b8 asset_cook(ASSET_COOKER* cooker, ASSET_ID id, ASSET_COOK_RESULT* result) {
 
 b8 asset_cook_all(ASSET_COOKER* cooker, ASSET_COOK_RESULT* result) {
     b8 ok = true;
+    ASSET_COOK_RESULT textures = {0};
+    TEXTURE_LIST list = {.cooker = cooker, .paths = darray_create(const char*), .result = &textures};
     const u32 count = cooker->config.registry ? asset_registry_count(cooker->config.registry) : 0;
     for (u32 i = 0; i < count; ++i) {
         ASSET_INFO info;
-        if (!asset_registry_at(cooker->config.registry, i, &info) || info.type != ASSET_TYPE_MODEL || info.key[0]) continue;
-        ok = asset_cook_path(cooker, info.path, result) && ok;
+        if (!asset_registry_at(cooker->config.registry, i, &info) || info.key[0]) continue;
+        if (info.type == ASSET_TYPE_MODEL) ok = asset_cook_path(cooker, info.path, result) && ok;
+        if (info.type == ASSET_TYPE_TEXTURE) darray_push(list.paths, info.path);
     }
-    return ok;
+    asset_cook_parallel((u32)darray_length(list.paths), texture_list_cook, &list);
+    darray_destroy(list.paths);
+    if (result) {
+        result->cooked_count += textures.cooked_count;
+        result->unchanged_count += textures.unchanged_count;
+        result->failed_count += textures.failed_count;
+    }
+    return ok && !textures.failed_count;
 }
 
-b8 asset_cooked_mount(void) {
-    const b8 is_app = filesystem_exists(ASSET_INDEX_PATH);
-    char folder[VFS_PATH_MAX];
-    if (!vfs_mounts_same("cache", "cache") && !is_app) return vfs_mount(ASSET_COOKED_MOUNT, ".ywmaa/cache/assets", false), false;
-    if (vfs_resolve(is_app ? "res://cooked" : "cache://assets", true, folder, sizeof(folder))) vfs_mount(ASSET_COOKED_MOUNT, folder, false);
-    return is_app;
+static f64 mib(u64 bytes) {
+    return (f64)bytes / (1024.0 * 1024.0);
+}
+
+static void footprints_print(ASSET_REGISTRY* registry) {
+    ASSET_MEMORY_FOOTPRINT all = {0};
+    const u32 count = asset_registry_count(registry);
+    for (u32 i = 0; i < count; ++i) {
+        ASSET_INFO info;
+        ASSET_MEMORY_FOOTPRINT footprint;
+        // Parts are in what their model says.
+        if (asset_registry_at(registry, i, &info) && !info.key[0] && asset_registry_footprint(registry, info.id, &footprint)) asset_footprint_add(&all, &footprint);
+    }
+    PRINT_INFO("All of them loaded take %.1f MiB on the GPU (textures %.1f, vertices %.1f, indices %.1f, skinning %.1f) and %.1f MiB besides. The largest needs %.1f MiB while it loads.",
+               mib(all.gpu_texture_bytes + all.gpu_vertex_bytes + all.gpu_index_bytes + all.gpu_skinning_bytes), mib(all.gpu_texture_bytes), mib(all.gpu_vertex_bytes),
+               mib(all.gpu_index_bytes), mib(all.gpu_skinning_bytes), mib(all.cpu_persistent_bytes), mib(all.cpu_load_scratch_bytes));
 }
 
 b8 asset_cook_folder(const char* assets_folder, const char* cooked_folder, E_ASSET_TARGET target) {
     const f64 start = platform_get_absolute_time();
     if (!vfs_mount("res", assets_folder, false) || !vfs_mount(ASSET_COOKED_MOUNT, cooked_folder, false)) return false;
     ASSET_REGISTRY* registry = asset_registry_create();
+    asset_registry_target_set(registry, target);
     ASSET_SCAN_RESULT scan = {0};
     ASSET_COOK_RESULT cook = {0};
     b8 ok = asset_registry_scan(registry, true, &scan);
@@ -380,8 +491,9 @@ b8 asset_cook_folder(const char* assets_folder, const char* cooked_folder, E_ASS
         ASSET_COOKER* cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = registry, .target = target});
         ok = asset_cook_all(cooker, &cook) && !scan.error_count;
         asset_cooker_destroy(cooker);
-        PRINT_INFO("Models for %s: %u cooked, %u unchanged, %u failed (%.2f s).", asset_target_name(target), cook.cooked_count, cook.unchanged_count, cook.failed_count,
+        PRINT_INFO("Models and textures for %s: %u cooked, %u unchanged, %u failed (%.2f s).", asset_target_name(target), cook.cooked_count, cook.unchanged_count, cook.failed_count,
                    platform_get_absolute_time() - start);
+        footprints_print(registry);
     }
     asset_registry_destroy(registry);
     return ok;

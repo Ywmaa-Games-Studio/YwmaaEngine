@@ -223,8 +223,6 @@ static u8 assets_dependencies_and_index(void) {
     for (u32 i = 0; i < 4; ++i) {
         expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", cooked_keys[i], &info));
         asset_cooked_path(info.id, info.type, ASSET_TARGET_WEB, cooked[i]);
-        snprintf(path, sizeof(path), "%s%s", cooked[i], i == 2 ? ".png" : i == 3 ? ".jpg" : "");
-        snprintf(cooked[i], VFS_PATH_MAX, "%s", path);
         expect_to_be_true(write_file(cooked[i], ""));
     }
     expect_to_be_true(asset_registry_scan(registry, true, &result));
@@ -233,7 +231,7 @@ static u8 assets_dependencies_and_index(void) {
     expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "mat:Fur 1", &info) && strcmp(info.cooked_path, cooked[1]) == 0);
     expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "tex:#1", &info) && strcmp(info.cooked_path, cooked[2]) == 0);
     expect_to_be_true(asset_registry_find(registry, "res://models/Fox.gltf", "tex:a/b", &info) && strcmp(info.cooked_path, cooked[3]) == 0);
-    expect_to_be_true(asset_registry_resolve(registry, (YTEXT_ASSET){info.id, ""}, path) && strcmp(path, cooked[3]) == 0);
+    expect_to_be_true(asset_registry_resolve(registry, (YTEXT_ASSET){info.id, ""}, path) && strncmp(path, cooked[3], strlen(path)) == 0 && !strchr(path, '.'));
 
     expect_to_be_true(asset_registry_find(registry, "res://level.y_scene", "", &info) && info.dependency_count == 3 && info.type == ASSET_TYPE_SCENE);
     expect_to_be_true(asset_registry_get(registry, info.dependencies[1], &material) && material.type == ASSET_TYPE_MODEL);
@@ -243,7 +241,7 @@ static u8 assets_dependencies_and_index(void) {
     expect_should_be(0, asset_registry_users(registry, info.id, users, 2));
 
     ASSET_REGISTRY* loaded = asset_registry_create();
-    expect_to_be_true(asset_registry_index_write(registry, "res://index.bin") && asset_registry_index_read(loaded, "res://index.bin"));
+    expect_to_be_true(asset_registry_index_write(registry, "res://index.bin", 0, 0) && asset_registry_index_read(loaded, "res://index.bin"));
     expect_to_be_true(registry_same(registry, loaded));
 
     // A damaged index is refused, and what was known stays.
@@ -253,7 +251,7 @@ static u8 assets_dependencies_and_index(void) {
         expect_to_be_true(filesystem_write_file("res://damaged.bin", bytes, length));
         expect_to_be_false(asset_registry_index_read(loaded, "res://damaged.bin"));
     }
-    memset(bytes + 24 + 36, 0xFF, 4);  // Where the path of the first asset is.
+    memset(bytes + 24 + 36 + sizeof(ASSET_MEMORY_FOOTPRINT), 0xFF, 4);  // Where the path of the first asset is.
     expect_to_be_true(filesystem_write_file("res://damaged.bin", bytes, size));
     expect_to_be_false(asset_registry_index_read(loaded, "res://damaged.bin"));
     yfree(bytes);

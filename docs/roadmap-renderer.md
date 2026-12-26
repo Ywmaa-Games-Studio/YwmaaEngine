@@ -103,7 +103,7 @@ adb logcat -d -s YwmaaEngine | grep -E 'PERF|ERROR|FATAL'
 - `--debug-lines` shows every kind of debug line, in Sponza and above it. On Android: `--es debug_lines 1`.
 - `--meshes=N` (up to 4,096) draws a grid of boxes instead of Sponza, and `--no-shadows` turns shadows off. On Android: `--es meshes N` and `--es no_shadows 1`.
 - `--lights=N` adds up to 253 point lights that fly in circles through Sponza, by frames too. The scene has 3 of its own. On Android: `--es lights N`.
-- `--no-texture-compression` keeps the textures of materials uncompressed. On Android: `--es no_texture_compression 1`. `textures(...)` in the `[PERF]` line has their number, memory and loading time. Compressed ones are kept in `.ywmaa/cache/textures` beside the assets folder, which can be deleted.
+- `--no-texture-compression` keeps the textures of materials uncompressed. On Android: `--es no_texture_compression 1`. `textures(...)` in the `[PERF]` line has their number, memory and loading time. Compressed ones are made by the asset cooker in `.ywmaa/cache/assets`, which can be deleted. Builds with `-Druntime-importers=false` have only those, so this shows no textures there.
 - `--fxaa` smooths edges. On Android: `--es fxaa 1`. `aa=` in the `[PERF]` line says whether it is on.
 - `--foveation=N` draws the edge of view in VR with less detail, from 0 (off) to 3 (high), 2 (medium) if not given. On Android: `--es foveation N`. A picture from the Quest needs a long enough run (2,600 frames), because runs above 72 FPS end earlier.
 - `--ao` turns ambient occlusion on. On Android: `--es ao 1`. `ao=` in the `[PERF]` line says whether it was drawn.
@@ -124,10 +124,9 @@ The design is agreed: [materials-proposal.md](materials-proposal.md). Materials 
 - **Done when:** a toon, a realistic and an unlit object stand side by side with shadows, on both backends and in VR, and Sponza is not slower.
 
 ### 6. Compressed textures: size of Android apps
-Built and measured on PC, phone and Quest ([history](renderer-history.md#compressed-textures)).
-- **Decided:** each project chooses in its export settings (`project.yproj`, see [roadmap-editor.md](roadmap-editor.md#project-layout-projectyproj)) whether Android apps leave out the images that they have compressed. With both, the testbed's app is 433 instead of 276 MB; without the images about 200 MB, but GPUs without ASTC would then have no textures. So the images stay in unless a project says otherwise.
-- **Until there is a project file,** a build option next to `-Dcompress-textures` can do it.
-- **Watch out:** the sky, fonts and pictures of the UI aren't compressed, so their images always have to stay.
+Built and measured on PC, phone and Quest ([history](renderer-history.md#compressed-textures)). `-Druntime-importers=false` leaves the images out: 231 instead of 445 MB for the testbed ([history](assets-history.md#step-3-part-2-cooked-textures-memory-footprints-and-builds-without-importers-2026-12-26)).
+- **Decided:** each project chooses in its export settings (`project.yproj`, see [roadmap-editor.md](roadmap-editor.md#project-layout-projectyproj)). Only this setting is missing.
+- **Watch out:** without the images, a GPU that can't read ASTC has no textures.
 
 ### 7. Anti-aliasing in VR
 FXAA is built and off by default ([history](renderer-history.md#anti-aliasing-fxaa)).
@@ -164,7 +163,6 @@ Cameras draw into textures ([history](renderer-history.md#cameras-that-draw-into
 - **Automatic culling on WebGPU uses the CPU up to 25,000 objects.** That is right on a PC, but with 4,000 meshes on the phone GPU + Hi-Z takes 46.8 instead of 60.4 ms, as fast as Vulkan (47.2 ms). Other phones and numbers of meshes have to be measured before a rule for it ([numbers](renderer-history.md#4000-meshes-on-the-phone-webgpu-against-vulkan)).
 - **Point lights, further steps:** fill the grid of lights in a compute shader once more than 256 are needed, and give each cell a tighter fit (cells have about 3 times the lights that reach a place in them). Measure first: filling it on the CPU takes 0.1 ms on the PC.
 - **Sponza's 3 lights cost 5.4 of 22.8 ms on the phone,** because without a range they reach through the whole building. A `range` in the scene file would save most of that, but changes the pictures.
-- **Importing large models is slow:** `geometry_deduplicate_vertices` compares every vertex with all others. One with 184,000 vertices takes minutes, only the first time. A hash table would fix it.
 - **Sponza's plants and chains are drawn as *blend*,** as before, because their textures have an alpha channel. Cutout would sort them right and give their shadows holes, but changes the pictures.
 - **Tonemapping as a subpass (low priority):** see "Tried" below.
 

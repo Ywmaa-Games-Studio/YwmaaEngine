@@ -1,12 +1,17 @@
 #include "asset_cooked.h"
 
+#include "assets/asset_registry.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "data_structures/darray.h"
 #include "io/filesystem.h"
+#include "resources/image_mips.h"
+#include "resources/texture_compress.h"
 
 #include <stdio.h>
 #include <string.h>
+
+#define TEXTURE_MAX_DIMENSION 16384u
 
 static const char* const target_names[ASSET_TARGET_COUNT] = {"pc", "android", "quest", "web", "headless"};
 
@@ -41,12 +46,41 @@ void asset_cooked_path(ASSET_ID id, E_ASSET_TYPE type, E_ASSET_TARGET target, ch
     char text[UUID_TEXT_SIZE];
     asset_id_to_string(id, text);
     if (type == ASSET_TYPE_TEXTURE) {
-        snprintf(out_path, VFS_PATH_MAX, ASSET_COOKED_MOUNT "://%s", text);
+        snprintf(out_path, VFS_PATH_MAX, ASSET_COOKED_MOUNT "://%s.%s" ASSET_COOKED_TEXTURE_EXTENSION, text, asset_target_name(target));
     } else if (type == ASSET_TYPE_MATERIAL) {
         snprintf(out_path, VFS_PATH_MAX, ASSET_COOKED_MOUNT "://%s.y_material", text);
     } else {
         snprintf(out_path, VFS_PATH_MAX, ASSET_COOKED_MOUNT "://%s.%s" ASSET_COOKED_EXTENSION, text, asset_target_name(target));
     }
+}
+
+void asset_cooked_texture_name(ASSET_ID id, char* out_path) {
+    char text[UUID_TEXT_SIZE];
+    asset_id_to_string(id, text);
+    snprintf(out_path, VFS_PATH_MAX, ASSET_COOKED_MOUNT "://%s", text);
+}
+
+b8 asset_cooked_mount(void) {
+    const b8 is_app = filesystem_exists(ASSET_INDEX_PATH);
+    char folder[VFS_PATH_MAX];
+    if (!vfs_mounts_same("cache", "cache") && !is_app) return vfs_mount(ASSET_COOKED_MOUNT, ".ywmaa/cache/assets", false), false;
+    if (vfs_resolve(is_app ? "res://cooked" : "cache://assets", true, folder, sizeof(folder))) vfs_mount(ASSET_COOKED_MOUNT, folder, false);
+    return is_app;
+}
+
+void asset_footprint_add(ASSET_MEMORY_FOOTPRINT* footprint, const ASSET_MEMORY_FOOTPRINT* added) {
+    footprint->cpu_persistent_bytes += added->cpu_persistent_bytes;
+    footprint->cpu_load_scratch_bytes = YMAX(footprint->cpu_load_scratch_bytes, added->cpu_load_scratch_bytes);
+    footprint->gpu_vertex_bytes += added->gpu_vertex_bytes;
+    footprint->gpu_index_bytes += added->gpu_index_bytes;
+    footprint->gpu_skinning_bytes += added->gpu_skinning_bytes;
+    footprint->gpu_texture_bytes += added->gpu_texture_bytes;
+    footprint->geometry_count += added->geometry_count;
+    footprint->material_count += added->material_count;
+    footprint->texture_count += added->texture_count;
+    footprint->skeleton_count += added->skeleton_count;
+    footprint->bone_count += added->bone_count;
+    footprint->light_count += added->light_count;
 }
 
 //START File
@@ -56,7 +90,7 @@ static u64 lists_size(const COOKED_HEADER* header) {
 }
 
 static b8 header_is_right(const COOKED_HEADER* header, u64 file_size) {
-    return header->resource.magic_number == RESOURCE_MAGIC && header->resource.resource_type == RESOURCE_TYPE_MESH &&
+    return header->resource.magic_number == RESOURCE_MAGIC && (header->resource.resource_type == RESOURCE_TYPE_MESH || header->resource.resource_type == RESOURCE_TYPE_IMAGE) &&
            header->resource.version == ASSET_COOKED_VERSION && header->file_size == file_size && header->text_size && lists_size(header) <= file_size;
 }
 
@@ -104,5 +138,32 @@ void asset_cooked_close(COOKED_FILE* file) {
 
 const char* asset_cooked_text(const COOKED_FILE* file, u32 place) {
     return place < file->header->text_size ? file->texts + place : "";
+}
+
+const COOKED_TEXTURE* asset_cooked_texture(const COOKED_FILE* file, const u8** out_bytes) {
+    if (file->header->chunk_count != 1 || file->chunks[0].kind != COOKED_CHUNK_TEXTURE || file->chunks[0].size < sizeof(COOKED_TEXTURE)) return 0;
+    const COOKED_TEXTURE* texture = (const COOKED_TEXTURE*)(file->bytes + file->chunks[0].offset);
+    if (texture->format >= TEXTURE_FORMAT_COUNT || !texture->width || texture->width > TEXTURE_MAX_DIMENSION || !texture->height || texture->height > TEXTURE_MAX_DIMENSION ||
+        !texture->mip_levels || texture->mip_levels > image_mip_count(texture->width, texture->height) || texture->size > file->chunks[0].size - sizeof(COOKED_TEXTURE)) return 0;
+    const u64 size = texture_format_chain_size(texture->format, texture->width, texture->height, texture->mip_levels);
+    if (texture->size && !(texture->flags & COOKED_TEXTURE_FILE) && texture->size != size) return 0;
+    *out_bytes = (const u8*)(texture + 1);
+    return texture;
+}
+
+b8 asset_cooked_copy(const char* from, const char* to) {
+    u64 size = 0;
+    u8* bytes = filesystem_read_file(from, &size);
+    if (!bytes) return false;
+    COOKED_HEADER header;
+    if (size >= sizeof(header)) {
+        memcpy(&header, bytes, sizeof(header));
+        // Others, such as materials, have no such list.
+        COOKED_SOURCE* sources = (COOKED_SOURCE*)(bytes + sizeof(header));
+        for (u32 i = 0; header_is_right(&header, size) && i < header.source_count; ++i) sources[i].modified = 0;
+    }
+    const b8 result = filesystem_write_file(to, bytes, size);
+    yfree(bytes);
+    return result;
 }
 //END File

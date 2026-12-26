@@ -4,13 +4,8 @@
 
 #include <defines.h>
 #include <core/ymemory.h>
-#include <io/filesystem.h>
 #include <resources/resource_types.h>
 #include <resources/texture_compress.h>
-#include <resources/texture_file.h>
-
-#include <stdio.h>
-#include <stdlib.h>
 
 static u8 test_texture_format_sizes(void) {
     expect_should_be(16 * 16 * 4, texture_format_level_size(TEXTURE_FORMAT_RGBA8, 16, 16));
@@ -93,57 +88,8 @@ static u8 test_texture_compress_astc_one_color(void) {
     return true;
 }
 
-static u8 test_texture_file(void) {
-    const char* folder = "texture_file_test/a";
-    char path[256];
-    texture_file_path(path, sizeof(path), folder, "wall", TEXTURE_FORMAT_BC7);
-    remove(path);
-
-    u8 blocks[5 * TEXTURE_BLOCK_SIZE];
-    for (u32 i = 0; i < sizeof(blocks); ++i) {
-        blocks[i] = (u8)(i * 7);
-    }
-    IMAGE_RESOURCE_DATA image = {.channel_count = 4, .width = 8, .height = 4, .mip_levels = 4, .format = TEXTURE_FORMAT_BC7, .has_transparency = true, .pixels = blocks};
-    const TEXTURE_FILE_SOURCE source = texture_file_source((const u8*)"an image file", 13);
-    const TEXTURE_FILE_SOURCE changed = texture_file_source((const u8*)"an image filf", 13);
-    expect_should_not_be(source.hash, changed.hash);
-
-    IMAGE_RESOURCE_DATA read = {0};
-    expect_to_be_false(texture_file_read(path, TEXTURE_FORMAT_BC7, &source, &read));
-    expect_to_be_true(texture_file_write(path, &image, source));
-    expect_to_be_true(texture_file_write(path, &image, source));  // replaces the first
-    expect_to_be_false(texture_file_read(path, TEXTURE_FORMAT_BC7, &changed, &read));
-    expect_to_be_false(texture_file_read(path, TEXTURE_FORMAT_ASTC_4X4, &source, &read));
-    expect_to_be_true(texture_file_read(path, TEXTURE_FORMAT_BC7, 0, &read));
-    free(read.pixels);
-    expect_to_be_true(texture_file_read(path, TEXTURE_FORMAT_BC7, &source, &read));
-    expect_should_be(8, read.width);
-    expect_should_be(4, read.height);
-    expect_should_be(4, read.mip_levels);
-    expect_should_be(TEXTURE_FORMAT_BC7, read.format);
-    expect_to_be_true(read.has_transparency);
-    for (u32 i = 0; i < sizeof(blocks); ++i) {
-        expect_should_be(blocks[i], read.pixels[i]);
-    }
-    free(read.pixels);
-
-    // One that was cut off.
-    FILE_HANDLE file;
-    u64 written = 0;
-    expect_to_be_true(filesystem_open(path, FILE_MODE_WRITE, true, &file));
-    expect_to_be_true(filesystem_write(&file, 20, blocks, &written));
-    filesystem_close(&file);
-    expect_to_be_false(texture_file_read(path, TEXTURE_FORMAT_BC7, 0, &read));
-
-    remove(path);
-    remove(folder);
-    remove("texture_file_test");
-    return true;
-}
-
 void texture_compress_register_tests(void) {
     test_manager_register_test(test_texture_format_sizes, "Compressed textures: sizes in whole blocks");
     test_manager_register_test(test_texture_compress_bc7_gradient, "Compressed textures: a BC7 block is close to its pixels");
     test_manager_register_test(test_texture_compress_astc_one_color, "Compressed textures: an ASTC block of one color is exact");
-    test_manager_register_test(test_texture_file, "Compressed textures: files belong to one version of an image");
 }

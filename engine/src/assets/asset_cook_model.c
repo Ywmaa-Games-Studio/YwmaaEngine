@@ -1,21 +1,18 @@
 // From an ASSET_DOC to the files that the engine loads.
 #include "asset_cook_model.h"
 
+#include "assets/asset_cook_texture.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
 #include "data_structures/darray.h"
 #include "io/filesystem.h"
 #include "math/geometry_utils.h"
 #include "math/ymath.h"
+#include "renderer/skinning.h"
+#include "systems/geometry_system.h"
 
 #include <stdio.h>
 #include <string.h>
-
-typedef struct PART {
-    COOKED_CHUNK chunk;
-    const char* name;
-    u8* bytes;  // darray
-} PART;
 
 typedef struct COOK {
     const ASSET_COOK_MODEL* model;
@@ -23,7 +20,8 @@ typedef struct COOK {
     const char** materials;  // The same for materials.
     u32** joint_places;      // One list per skeleton: where each joint of the document is in the cooked one.
     LINEAR_ALLOCATOR arena;
-    PART* parts;           // darray
+    COOK_PART* parts;       // darray. Their bytes are darrays too.
+    ASSET_MEMORY_FOOTPRINT textures_footprint;  // Of the pictures inside the model.
     const char** outputs;  // darray
 } COOK;
 
@@ -70,9 +68,10 @@ static const char* text_keep(COOK* cook, const char* text) {
     return copy;
 }
 
-static void part_add(COOK* cook, E_COOKED_CHUNK kind, const char* key, const char* name, u8* bytes) {
+static void part_add(COOK* cook, E_COOKED_CHUNK kind, const char* key, const char* name, u8* bytes, const ASSET_MEMORY_FOOTPRINT* footprint) {
     bytes_align(&bytes, 16);
-    PART part = {.chunk = {.kind = (u32)kind}, .name = name, .bytes = bytes};
+    COOK_PART part = {.chunk = {.kind = (u32)kind}, .name = name, .bytes = bytes, .size = darray_length(bytes)};
+    if (footprint) part.chunk.footprint = *footprint;
     if (key) part.chunk.id = cook->model->part_id(cook->model->user, key);
     darray_push(cook->parts, part);
 }
@@ -84,18 +83,64 @@ static void output_add(COOK* cook, const char* path) {
 //END Bytes
 
 //START Textures and materials
-static b8 texture_write(COOK* cook, u32 index) {
-    const ASSET_DOC_TEXTURE* texture = &cook->model->doc->textures[index];
-    if (!texture->bytes) {
-        cook->textures[index] = texture->path;
-        return true;
+// A picture inside the model, which is cooked by a thread of its own.
+typedef struct PICTURE {
+    const COOK* cook;
+    const ASSET_DOC_TEXTURE* texture;
+    const char* path;       // Of the cooked file.
+    const char* file_path;  // Of the picture as it is, or 0.
+    ASSET_MEMORY_FOOTPRINT footprint;
+    b8 is_cooked;
+    b8 has_failed;
+} PICTURE;
+
+static void picture_write(void* user, u32 index) {
+    PICTURE* picture = &((PICTURE*)user)[index];
+    const ASSET_COOK_MODEL* model = picture->cook->model;
+    const ASSET_DOC_TEXTURE* texture = picture->texture;
+    const ASSET_COOK_TEXTURE cook = {.source_name = model->source_name, .bytes = texture->bytes, .size = texture->size,
+                                     .header = {.target = model->target, .importer_version = model->importer_version, .id = model->id, .key = model->key}};
+    // One that can't be read doesn't stop the model, which then shows its other textures.
+    picture->is_cooked = asset_cook_texture_write(&cook, picture->path, &picture->footprint);
+    picture->has_failed = picture->file_path && !filesystem_write_file(picture->file_path, texture->bytes, texture->size);
+}
+
+static b8 textures_write(COOK* cook) {
+    const ASSET_COOK_MODEL* model = cook->model;
+    const u32 count = model->doc->texture_count;
+    PICTURE* pictures = linear_allocator_allocate_aligned(&cook->arena, sizeof(PICTURE) * (count + 1ULL), 8);
+    u32 picture_count = 0;
+    for (u32 i = 0; i < count; ++i) {
+        const ASSET_DOC_TEXTURE* texture = &model->doc->textures[i];
+        if (!texture->bytes) {
+            cook->textures[i] = texture->path;
+            continue;
+        }
+        char name[VFS_PATH_MAX], path[VFS_PATH_MAX];
+        const ASSET_ID id = model->part_id(model->user, texture->key);
+        asset_cooked_texture_name(id, name);
+        cook->textures[i] = text_keep(cook, name);
+        asset_cooked_path(id, ASSET_TYPE_TEXTURE, model->target, path);
+        PICTURE picture = {.cook = cook, .texture = texture, .path = text_keep(cook, path)};
+        // On the web, the cooked file has it inside.
+        if (model->target != ASSET_TARGET_WEB) {
+            snprintf(path, sizeof(path), "%s%s", name, texture->extension);
+            picture.file_path = text_keep(cook, path);
+        }
+        pictures[picture_count++] = picture;
     }
-    char path[VFS_PATH_MAX], file[VFS_PATH_MAX];
-    asset_cooked_path(cook->model->part_id(cook->model->user, texture->key), ASSET_TYPE_TEXTURE, cook->model->target, path);
-    cook->textures[index] = text_keep(cook, path);
-    snprintf(file, sizeof(file), "%s%s", path, texture->extension);
-    output_add(cook, file);
-    return filesystem_write_file(file, texture->bytes, texture->size);
+    asset_cook_parallel(picture_count, picture_write, pictures);
+    b8 result = true;
+    for (u32 i = 0; i < picture_count; ++i) {
+        const PICTURE* picture = &pictures[i];
+        if (picture->is_cooked) {
+            output_add(cook, picture->path);
+            asset_footprint_add(&cook->textures_footprint, &picture->footprint);
+        }
+        if (picture->file_path) output_add(cook, picture->file_path);
+        result = result && !picture->has_failed;
+    }
+    return result;
 }
 
 static void numbers_set(YTEXT* text, const char* key, const f32* numbers, const f32* defaults, u32 count) {
@@ -149,9 +194,7 @@ static const char* material_name(COOK* cook, const char* path) {
 
 static b8 materials_write(COOK* cook) {
     const ASSET_DOC* doc = cook->model->doc;
-    for (u32 i = 0; i < doc->texture_count; ++i) {
-        if (!texture_write(cook, i)) return false;
-    }
+    if (!textures_write(cook)) return false;
     for (u32 i = 0; i < doc->material_count; ++i) {
         const ASSET_DOC_MATERIAL* material = &doc->materials[i];
         char path[VFS_PATH_MAX], key[512];
@@ -164,6 +207,7 @@ static b8 materials_write(COOK* cook) {
         asset_cooked_path(cook->model->part_id(cook->model->user, material->key), ASSET_TYPE_MATERIAL, cook->model->target, path);
         cook->materials[i] = material_name(cook, path);
         output_add(cook, path);
+        ++cook->textures_footprint.material_count;
         if (!material_write(cook, material, path)) return false;
     }
     return true;
@@ -229,7 +273,8 @@ static void skeletons_make(COOK* cook) {
             joint_make(doc, skeleton, i, places, &joint);
             list_set(bytes, places[i], &joint, sizeof(joint));
         }
-        part_add(cook, COOKED_CHUNK_SKELETON, skeleton->key, skeleton->name, bytes);
+        const ASSET_MEMORY_FOOTPRINT footprint = {.cpu_persistent_bytes = sizeof(SKELETON) + sizeof(SKELETON_JOINT) * (u64)skeleton->joint_count, .skeleton_count = 1, .bone_count = skeleton->joint_count};
+        part_add(cook, COOKED_CHUNK_SKELETON, skeleton->key, skeleton->name, bytes, &footprint);
     }
 }
 
@@ -239,6 +284,7 @@ static void animations_make(COOK* cook) {
         const ASSET_DOC_ANIMATION* animation = &doc->animations[a];
         u8* bytes = chunk_begin(animation->channel_count, sizeof(COOKED_CHANNEL));
         u32 other_count = 0;
+        ASSET_MEMORY_FOOTPRINT footprint = {.cpu_persistent_bytes = sizeof(ANIMATION_CLIP) + sizeof(ANIMATION_CHANNEL) * (u64)animation->channel_count};
         for (u32 i = 0; i < animation->channel_count; ++i) {
             const ASSET_DOC_CHANNEL* source = &animation->channels[i];
             COOKED_CHANNEL channel = {.node = source->node, .path = source->path, .interpolation = source->interpolation, .key_count = source->key_count};
@@ -248,9 +294,10 @@ static void animations_make(COOK* cook) {
             b8 is_joint = false;
             for (u32 s = 0; s < doc->skeleton_count; ++s) is_joint = is_joint || joint_of_node(&doc->skeletons[s], source->node) != ASSET_DOC_NONE;
             other_count += !is_joint;
+            if (is_joint) footprint.cpu_persistent_bytes += sizeof(f32) * (source->key_count + asset_doc_channel_value_count(source));
         }
         if (other_count) PRINT_WARNING("'%s': animation '%s' also moves %u things that aren't joints, which stay still for now.", cook->model->source_name, animation->name, other_count);
-        part_add(cook, COOKED_CHUNK_ANIMATION, animation->key, animation->name, bytes);
+        part_add(cook, COOKED_CHUNK_ANIMATION, animation->key, animation->name, bytes, &footprint);
     }
 }
 //END Skeletons
@@ -273,7 +320,7 @@ static SKIN_VERTEX skin_vertex_make(const ASSET_DOC_PRIMITIVE* primitive, u32 ve
     return skin;
 }
 
-static void primitive_make(COOK* cook, const ASSET_DOC_PRIMITIVE* source, const u32* places, u8** bytes, COOKED_PRIMITIVE* out) {
+static void primitive_make(COOK* cook, const ASSET_DOC_PRIMITIVE* source, const u32* places, u8** bytes, COOKED_PRIMITIVE* out, ASSET_MEMORY_FOOTPRINT* footprint) {
     // One vertex for each corner of a triangle first, then the same ones are put together.
     const u32 count = source->indices ? source->index_count : source->vertex_count;
     Vertex3D* corners = yallocate_aligned(sizeof(Vertex3D) * (u64)count, 16, MEMORY_TAG_RESOURCE);
@@ -310,6 +357,10 @@ static void primitive_make(COOK* cook, const ASSET_DOC_PRIMITIVE* source, const 
     out->vertices = bytes_add(bytes, vertices, sizeof(Vertex3D) * (u64)vertex_count);
     if (vertex_skin) out->skin = bytes_add(bytes, vertex_skin, sizeof(SKIN_VERTEX) * (u64)vertex_count);
     out->indices = bytes_add(bytes, indices, sizeof(u32) * (u64)count);
+    ++footprint->geometry_count;
+    footprint->gpu_vertex_bytes += sizeof(Vertex3D) * (u64)vertex_count;
+    footprint->gpu_index_bytes += sizeof(u32) * (u64)count;
+    if (vertex_skin) footprint->gpu_skinning_bytes += sizeof(SKIN_SOURCE_VERTEX) * (u64)vertex_count;
     const char* material = source->material != ASSET_DOC_NONE ? cook->materials[source->material] : "default";
     out->material = bytes_add(bytes, material, strlen(material) + 1);
     if (vertices) yfree(vertices);
@@ -317,6 +368,12 @@ static void primitive_make(COOK* cook, const ASSET_DOC_PRIMITIVE* source, const 
     if (skin) yfree(skin);
     yfree(indices);
     yfree(corners);
+}
+
+// What the loader makes of a mesh for the GPU.
+static u64 mesh_scratch(const ASSET_MEMORY_FOOTPRINT* mesh, b8 is_skinned) {
+    return sizeof(GEOMETRY_CONFIG) * (u64)mesh->geometry_count + mesh->gpu_vertex_bytes + mesh->gpu_index_bytes +
+           (is_skinned ? mesh->gpu_skinning_bytes / sizeof(SKIN_SOURCE_VERTEX) * sizeof(SKIN_VERTEX) : 0);
 }
 
 static void meshes_make(COOK* cook) {
@@ -331,14 +388,16 @@ static void meshes_make(COOK* cook) {
             if (skeleton != node->skeleton) PRINT_WARNING("'%s': mesh '%s' is moved by several skeletons. Only the first one can be used.", cook->model->source_name, mesh->name);
         }
         u8* bytes = chunk_begin(mesh->primitive_count, sizeof(COOKED_PRIMITIVE));
+        ASSET_MEMORY_FOOTPRINT footprint = {0};
         for (u32 p = 0; p < mesh->primitive_count; ++p) {
             const ASSET_DOC_PRIMITIVE* source = &mesh->primitives[p];
             if (skeleton != ASSET_DOC_NONE && !source->joints) PRINT_WARNING("'%s': a part of mesh '%s' has no joints, although a skeleton moves it.", cook->model->source_name, mesh->name);
             COOKED_PRIMITIVE primitive = {0};
-            primitive_make(cook, source, skeleton != ASSET_DOC_NONE ? cook->joint_places[skeleton] : 0, &bytes, &primitive);
+            primitive_make(cook, source, skeleton != ASSET_DOC_NONE ? cook->joint_places[skeleton] : 0, &bytes, &primitive, &footprint);
             list_set(bytes, p, &primitive, sizeof(primitive));
         }
-        part_add(cook, COOKED_CHUNK_MESH, mesh->key, mesh->name[0] ? mesh->name : "Unnamed Mesh", bytes);
+        footprint.cpu_load_scratch_bytes = mesh_scratch(&footprint, footprint.gpu_skinning_bytes != 0);
+        part_add(cook, COOKED_CHUNK_MESH, mesh->key, mesh->name[0] ? mesh->name : "Unnamed Mesh", bytes, &footprint);
     }
 }
 //END Meshes
@@ -348,22 +407,12 @@ static u32 place_or_none(u32 index) {
     return index == ASSET_DOC_NONE ? COOKED_NONE : index;
 }
 
-static u32 text_add(char** texts, const char* text) {
-    if (!text[0]) return 0;
-    const u32 place = (u32)darray_length(*texts);
-    do {
-        const char c = *text;
-        darray_push(*texts, c);
-    } while (*text++);
-    return place;
-}
-
 static void nodes_make(COOK* cook, char** texts) {
     const ASSET_DOC* doc = cook->model->doc;
     u8* bytes = chunk_begin(doc->node_count, sizeof(COOKED_NODE));
     for (u32 i = 0; i < doc->node_count; ++i) {
         const ASSET_DOC_NODE* source = &doc->nodes[i];
-        COOKED_NODE node = {.parent = place_or_none(source->parent), .mesh = place_or_none(source->mesh), .skeleton = place_or_none(source->skeleton), .name = text_add(texts, source->name)};
+        COOKED_NODE node = {.parent = place_or_none(source->parent), .mesh = place_or_none(source->mesh), .skeleton = place_or_none(source->skeleton), .name = asset_cook_text_add(texts, source->name)};
         node.flags = (source->has_matrix ? COOKED_NODE_MATRIX : 0) | (source->is_hidden ? COOKED_NODE_HIDDEN : 0) | (source->is_outside ? COOKED_NODE_OUTSIDE : 0);
         memcpy(node.matrix, source->matrix.data, sizeof(node.matrix));
         memcpy(node.translation, source->translation.elements, sizeof(node.translation));
@@ -371,86 +420,91 @@ static void nodes_make(COOK* cook, char** texts) {
         memcpy(node.scale, source->scale.elements, sizeof(node.scale));
         list_set(bytes, i, &node, sizeof(node));
     }
-    part_add(cook, COOKED_CHUNK_NODES, 0, "", bytes);
+    part_add(cook, COOKED_CHUNK_NODES, 0, "", bytes, 0);
+}
+
+static b8 node_is_drawn(const ASSET_DOC* doc, const ASSET_DOC_NODE* node) {
+    for (;; node = &doc->nodes[node->parent]) {
+        if (node->is_hidden || node->is_outside) return false;
+        if (node->parent == ASSET_DOC_NONE) return true;
+    }
+}
+
+// What asset_cooked_model_load() makes of it, and the pictures and materials.
+static ASSET_MEMORY_FOOTPRINT footprint_make(const COOK* cook) {
+    const ASSET_DOC* doc = cook->model->doc;
+    ASSET_MEMORY_FOOTPRINT result = {0};
+    // Parts are in the order nodes, skeletons, meshes, animations.
+    const COOK_PART *skeletons = cook->parts + 1, *meshes = skeletons + doc->skeleton_count, *animations = meshes + doc->mesh_count;
+    u32 skeleton = ASSET_DOC_NONE;
+    for (u32 i = 0; skeleton == ASSET_DOC_NONE && i < doc->node_count; ++i) {
+        if (doc->nodes[i].mesh != ASSET_DOC_NONE && node_is_drawn(doc, &doc->nodes[i])) skeleton = doc->nodes[i].skeleton;
+    }
+    u64 scratch = sizeof(Matrice4) * (u64)doc->node_count;
+    for (u32 m = 0; m < doc->mesh_count; ++m) {
+        // Each place where it is shown is a geometry of its own. The bound vertices are shared.
+        ASSET_MEMORY_FOOTPRINT mesh = meshes[m].chunk.footprint;
+        const u64 skinning_bytes = mesh.gpu_skinning_bytes;
+        b8 is_bound = false;
+        for (u32 i = 0; i < doc->node_count; ++i) {
+            const ASSET_DOC_NODE* node = &doc->nodes[i];
+            if (node->mesh != m || !node_is_drawn(doc, node)) continue;
+            const b8 is_skinned = skinning_bytes && node->skeleton != ASSET_DOC_NONE && node->skeleton == skeleton;
+            scratch += mesh_scratch(&meshes[m].chunk.footprint, is_skinned);
+            mesh.gpu_skinning_bytes = is_skinned && !is_bound ? skinning_bytes : 0;
+            is_bound = is_bound || is_skinned;
+            asset_footprint_add(&result, &mesh);
+        }
+    }
+    if (result.gpu_skinning_bytes) {
+        asset_footprint_add(&result, &skeletons[skeleton].chunk.footprint);
+        for (u32 a = 0; a < doc->animation_count; ++a) asset_footprint_add(&result, &animations[a].chunk.footprint);
+    }
+    result.cpu_load_scratch_bytes = scratch;
+    return result;
 }
 
 /**
  * @param texts The names of nodes. Gets the others. Destroyed here.
  * @param is_whole With the sources, the outputs and empty chunks for the parts that have their own file.
  */
-static b8 file_write(COOK* cook, const char* path, const PART* parts, u32 part_count, char* texts, b8 is_whole) {
+static b8 file_write(COOK* cook, const char* path, const COOK_PART* parts, u32 part_count, char* texts, b8 is_whole) {
     const ASSET_COOK_MODEL* model = cook->model;
-    COOKED_HEADER header = {
-        .resource = {.magic_number = RESOURCE_MAGIC, .resource_type = RESOURCE_TYPE_MESH, .version = ASSET_COOKED_VERSION},
-        .target = model->target, .importer_version = model->importer_version, .id = model->id, .key = model->key, .chunk_count = part_count};
+    COOK_PART* written = yallocate_aligned(sizeof(COOK_PART) * (part_count + 1ULL), 8, MEMORY_TAG_RESOURCE);
+    ASSET_COOK_FILE file = {
+        .header = {.resource = {.resource_type = RESOURCE_TYPE_MESH}, .target = model->target, .importer_version = model->importer_version, .id = model->id, .key = model->key, .chunk_count = part_count},
+        .sources = model->sources, .source_texts = model->source_texts, .outputs = cook->outputs, .parts = written, .texts = &texts};
+    for (u32 i = 0; i < part_count; ++i) {
+        written[i] = parts[i];
+        if (is_whole && model->has_separate_parts && parts[i].chunk.kind != COOKED_CHUNK_NODES) written[i].size = 0;
+    }
     if (is_whole) {
-        header.source_count = model->source_count;
-        header.output_count = (u32)darray_length(cook->outputs);
+        file.header.source_count = model->source_count;
+        file.header.output_count = (u32)darray_length(cook->outputs);
+        file.header.footprint = footprint_make(cook);
+        // The files of its parts are read too.
+        for (u32 i = 0; i < part_count; ++i) file.header.footprint.cpu_load_scratch_bytes += parts[i].size - written[i].size;
+        const u64 scratch = file.header.footprint.cpu_load_scratch_bytes;
+        asset_footprint_add(&file.header.footprint, &cook->textures_footprint);
+        file.header.footprint.cpu_load_scratch_bytes = scratch;
+    } else {
+        file.header.footprint = parts[0].chunk.footprint;
     }
-    COOKED_SOURCE* sources = darray_reserve(COOKED_SOURCE, header.source_count + 1);
-    for (u32 i = 0; i < header.source_count; ++i) {
-        COOKED_SOURCE source = model->sources[i];
-        source.path = text_add(&texts, model->source_texts + source.path);
-        darray_push(sources, source);
-    }
-    u32* outputs = darray_reserve(u32, header.output_count + 1);
-    for (u32 i = 0; i < header.output_count; ++i) {
-        const u32 place = text_add(&texts, cook->outputs[i]);
-        darray_push(outputs, place);
-    }
-    COOKED_CHUNK* chunks = darray_reserve(COOKED_CHUNK, part_count + 1);
-    for (u32 i = 0; i < part_count; ++i) {
-        COOKED_CHUNK chunk = parts[i].chunk;
-        chunk.name = text_add(&texts, parts[i].name);
-        const b8 is_elsewhere = is_whole && model->has_separate_parts && chunk.kind != COOKED_CHUNK_NODES;
-        chunk.size = is_elsewhere ? 0 : darray_length(parts[i].bytes);
-        darray_push(chunks, chunk);
-    }
-    header.text_size = (u32)darray_length(texts);
-    u64 size = sizeof(header) + sizeof(COOKED_SOURCE) * (u64)header.source_count + sizeof(COOKED_CHUNK) * (u64)part_count + sizeof(u32) * (u64)header.output_count + header.text_size;
-    for (u32 i = 0; i < part_count; ++i) {
-        size = (size + 15) & ~15ULL;
-        chunks[i].offset = size;
-        size += chunks[i].size;
-    }
-    header.file_size = size;
-
-    u8* bytes = yallocate_aligned(size, 16, MEMORY_TAG_RESOURCE);
-    yzero_memory(bytes, size);
-    u8* next = bytes;
-#define PUT(source, put_size) memcpy(next, source, put_size), next += (put_size)
-    PUT(&header, sizeof(header));
-    PUT(sources, sizeof(COOKED_SOURCE) * (u64)header.source_count);
-    PUT(chunks, sizeof(COOKED_CHUNK) * (u64)part_count);
-    PUT(outputs, sizeof(u32) * (u64)header.output_count);
-    PUT(texts, header.text_size);
-#undef PUT
-    for (u32 i = 0; i < part_count; ++i) memcpy(bytes + chunks[i].offset, parts[i].bytes, chunks[i].size);
-    const b8 result = filesystem_write_file(path, bytes, size);
-    yfree(bytes);
-    darray_destroy(sources);
-    darray_destroy(outputs);
-    darray_destroy(chunks);
+    const b8 result = asset_cook_file_write(&file, path);
+    yfree(written);
     darray_destroy(texts);
     return result;
 }
 
-static char* texts_begin(void) {
-    char* texts = darray_reserve(char, 1024);
-    const char end = 0;
-    darray_push(texts, end);
-    return texts;
-}
-
 b8 asset_cook_model_write(const ASSET_COOK_MODEL* model, const char* path) {
     const ASSET_DOC* doc = model->doc;
-    COOK cook = {.model = model, .parts = darray_create(PART), .outputs = darray_create(const char*)};
+    COOK cook = {.model = model, .parts = darray_create(COOK_PART), .outputs = darray_create(const char*)};
     linear_allocator_create_growable(64 * 1024, 64 * 1024, &cook.arena);
     cook.textures = linear_allocator_allocate_aligned(&cook.arena, sizeof(char*) * (doc->texture_count + 1ULL), 8);
     cook.materials = linear_allocator_allocate_aligned(&cook.arena, sizeof(char*) * (doc->material_count + 1ULL), 8);
     cook.joint_places = linear_allocator_allocate_aligned(&cook.arena, sizeof(u32*) * (doc->skeleton_count + 1ULL), 8);
 
-    char* texts = texts_begin();
+    char* texts = asset_cook_texts_create();
     b8 result = materials_write(&cook);
     if (result) {
         nodes_make(&cook, &texts);
@@ -464,7 +518,7 @@ b8 asset_cook_model_write(const ASSET_COOK_MODEL* model, const char* path) {
         char part_path[VFS_PATH_MAX];
         asset_cooked_path(cook.parts[i].chunk.id, ASSET_TYPE_MESH, model->target, part_path);
         output_add(&cook, part_path);
-        result = file_write(&cook, part_path, &cook.parts[i], 1, texts_begin(), false);
+        result = file_write(&cook, part_path, &cook.parts[i], 1, asset_cook_texts_create(), false);
     }
     if (result) {
         result = file_write(&cook, path, cook.parts, part_count, texts, true);
@@ -472,7 +526,7 @@ b8 asset_cook_model_write(const ASSET_COOK_MODEL* model, const char* path) {
         darray_destroy(texts);
     }
     if (!result) PRINT_ERROR("The cooked files of '%s' can't be written.", model->source_name);
-    for (u32 i = 0; i < part_count; ++i) darray_destroy(cook.parts[i].bytes);
+    for (u32 i = 0; i < part_count; ++i) darray_destroy((void*)cook.parts[i].bytes);
     darray_destroy(cook.parts);
     darray_destroy(cook.outputs);
     linear_allocator_destroy(&cook.arena);

@@ -86,6 +86,13 @@ pub fn build(b: *std.Build) !void {
         for (0..unused_assets.items.len) |i| try unused_assets.append(b.fmt("{s}.import", .{unused_assets.items[i]}));
     }
 
+    // Programs without importers get none of the sources: all that they need of them is in assets/cooked (addAppAssets).
+    const runtime_importers = b.option(bool, "runtime-importers", "Programs can load models and pictures that aren't cooked (.glb, .gltf, .obj, .png, .jpg, .tga, .bmp). Without, they are smaller and get only cooked files [default: true]") orelse true;
+    if (!runtime_importers) {
+        try unused_assets.appendSlice(&.{ ".glb", ".gltf", ".bin", ".obj", ".mtl", ".png", ".jpg", ".tga", ".bmp" });
+        if (!is_android and !is_web) try unused_assets.appendSlice(&.{ ".import", ".yignore" });
+    }
+
     // Screen readers on desktop: prebuilt, see engine/thirdparty/accesskit/README.md. Other platforms build without it.
     const wants_accessibility = b.option(bool, "accessibility", "Screen readers on Linux (glibc) and Windows (x86_64), through AccessKit [default: true, false with -Dui=none]") orelse (ui_ywmaa or ui_imgui);
     const accesskit_file: ?[]const u8 = if (!wants_accessibility or is_android or target.result.cpu.arch != .x86_64) null else switch (target.result.os.tag) {
@@ -101,8 +108,6 @@ pub fn build(b: *std.Build) !void {
     if (is_android) {
         std.debug.print("Building for Android...\n", .{});
     }
-
-    const compress_textures = b.option(bool, "compress-textures", "Android: ship textures that are compressed for the GPU, next to their images. Without, the app does it when it is first started [default: true]") orelse true;
 
     const AudioBackend = enum { miniaudio, none };
     const audio = b.option(AudioBackend, "audio", "What plays sound: miniaudio, or none, which can still mix into memory [default: miniaudio]") orelse .miniaudio;
@@ -174,14 +179,9 @@ pub fn build(b: *std.Build) !void {
         const apk_assets = b.addWriteFiles();
         _ = apk_assets.addCopyDirectory(b.path("assets"), "", .{ .exclude_extensions = unused_assets.items });
         apk.addAssetDirectory(apk_assets.getDirectory());
-        var manifest = try generateAssetManifest(b, io, "assets", version_str, unused_assets.items);
-        if (compress_textures) {
-            const compressed = b.addWriteFiles();
-            manifest = try addCompressedTextures(b, io, "assets/textures", compressed, manifest);
-            apk.addAssetDirectory(compressed.getDirectory());
-        }
+        const manifest = try generateAssetManifest(b, io, "assets", version_str, unused_assets.items);
         const manifest_file = b.addWriteFiles().add("asset_manifest.txt", manifest);
-        apk.addAssetDirectory(try addAppAssets(b, io, asset_tool, if (openxr) "quest" else "android", manifest_file));
+        apk.addAssetDirectory(try addAppAssets(b, io, asset_tool, if (openxr) "quest" else "android", runtime_importers, manifest_file));
 
         break :blk apk;
     };
@@ -209,6 +209,8 @@ pub fn build(b: *std.Build) !void {
     const editor_in_game = b.option(bool, "editor", "The editor inside the testbed, next to the running game (F7)") orelse false;
     if (editor_in_game and !ui_ywmaa) std.debug.panic("-Deditor=true needs the ywmaa UI.", .{});
     if (editor_in_game) try engine_flags.append("-DYEDITOR");
+    if (editor_in_game and !runtime_importers) std.debug.panic("-Deditor=true needs the importers.", .{});
+    if (!runtime_importers) try engine_flags.append("-DYASSETS_COOKED_ONLY");
     const use_malloc = b.option(bool, "malloc", "Every allocation of the engine from malloc, for tools like Valgrind") orelse false;
     if (use_malloc) try engine_flags.append("-DYMEMORY_MALLOC");
     var testbed_flags = std.array_list.Managed([]const u8).init(b.allocator);
@@ -234,7 +236,7 @@ pub fn build(b: *std.Build) !void {
     // Testbed Flag -DYIMPORT
 
     // The UI as a static library that doesn't need the engine (docs/UISystem.md, section 3).
-    const assets_step = b.step("assets", "Give new files in assets/ their IDs, and cook the models that changed (-- --target=pc). A copied file gets a new ID with -- --new-id <file>");
+    const assets_step = b.step("assets", "Give new files in assets/ their IDs, and cook the models and textures that changed (-- --target=pc). A copied file gets a new ID with -- --new-id <file>");
     const assets_run = b.addRunArtifact(asset_tool);
     assets_run.addArg("assets");
     assets_run.setCwd(b.path("."));
@@ -349,6 +351,7 @@ pub fn build(b: *std.Build) !void {
             } else false;
             // Built with flags of its own, below.
             if (std.mem.eql(u8, entry.basename, "miniaudio.c") or std.mem.eql(u8, entry.basename, "stb_vorbis.c")) continue;
+            if (!runtime_importers and isImporterFile(entry.path, is_web)) continue;
             if (include_file) {
                 std.debug.print("Engine: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
                 // Optimized in Debug too, as Sponza's textures take more than 5 minutes otherwise.
@@ -791,7 +794,7 @@ pub fn build(b: *std.Build) !void {
             if (physics_plugin) |plugin| b.installArtifact(plugin);
             b.installArtifact(testbed_lib); //use this when the game is compiled as a shared library
             // The editor as a program of its own: `zig build editor -- <project>`.
-            if (ywmaa_ui_plugin) |ui_plugin| {
+            if (runtime_importers) if (ywmaa_ui_plugin) |ui_plugin| {
                 const editor = b.addExecutable(.{
                     .name = "ywmaa",
                     .root_module = b.createModule(.{
@@ -820,7 +823,7 @@ pub fn build(b: *std.Build) !void {
                 run_editor.addArg(".");
                 run_editor.addPassthruArgs();
                 b.step("editor", "Run the editor, with this folder's project or another one (-- <folder>)").dependOn(&run_editor.step);
-            }
+            };
         }
     }
 
@@ -963,7 +966,7 @@ pub fn build(b: *std.Build) !void {
         emcc.addArg("--preload-file");
         const web_assets = b.addWriteFiles();
         _ = web_assets.addCopyDirectory(b.path("assets"), "", .{ .exclude_extensions = unused_assets.items });
-        _ = web_assets.addCopyDirectory(try addAppAssets(b, io, asset_tool, "web", null), "", .{});
+        _ = web_assets.addCopyDirectory(try addAppAssets(b, io, asset_tool, "web", runtime_importers, null), "", .{});
         emcc.addDecoratedDirectoryArg("", web_assets.getDirectory(), "@/assets");
 
         if (ui_ywmaa) {
@@ -1020,6 +1023,17 @@ pub fn build(b: *std.Build) !void {
             .install_subdir = "bin/assets",
             .exclude_extensions = unused_assets.items,
         });
+
+        if (runtime_importers) {
+            // A build without importers leaves this here: with it, changed assets wouldn't be seen.
+            const no_app = b.addRunArtifact(asset_tool);
+            no_app.addDirectoryArg(b.graph.path(.install_bin, "assets"));
+            no_app.addArg("--no-app");
+            no_app.has_side_effects = true;
+            b.getInstallStep().dependOn(&no_app.step);
+        } else {
+            b.installDirectory(.{ .source_dir = try addAppAssets(b, io, asset_tool, "pc", false, null), .install_dir = .prefix, .install_subdir = "bin/assets" });
+        }
 
         const run_cmd = b.addRunArtifact(exe);
         //run_cmd.cwd = "zig-out/bin"; // (relative to project root)
@@ -1117,6 +1131,8 @@ pub fn build(b: *std.Build) !void {
             run_unit_tests.addArtifactArg(game_lib);
         };
         const test_step = b.step("test", "Run unit tests");
+        if (!runtime_importers) test_step.dependOn(&b.addFail("The tests need the importers. test-cooked-only checks a build without them.").step);
+        if (!runtime_importers and target.result.ofmt == .elf) addSymbolCheck(b, b.step("test-cooked-only", "Check that nothing of the importers is left in the engine"), libengine, &.{ "+asset_cooked_model_load", "-cgltf_", "-stbi_", "-asset_cook_", "-asset_importer_", "-texture_compress_block" });
         test_step.dependOn(&run_unit_tests.step);
         b.step("test-unit", "Run only the unit tests, which are part of test").dependOn(&run_unit_tests.step);
         test_step.dependOn(language_check);
@@ -1302,7 +1318,9 @@ fn addAssetTool(b: *std.Build) *std.Build.Step.Compile {
     tool.root_module.addIncludePath(b.path("engine/src"));
     for ([_][]const u8{
         "engine/tools/asset_tool.c",
+        "engine/src/assets/asset_cook_file.c",
         "engine/src/assets/asset_cook_model.c",
+        "engine/src/assets/asset_cook_texture.c",
         "engine/src/assets/asset_cooked.c",
         "engine/src/assets/asset_cooker.c",
         "engine/src/assets/asset_doc.c",
@@ -1321,26 +1339,44 @@ fn addAssetTool(b: *std.Build) *std.Build.Step.Compile {
         "engine/src/math/ymath.c",
         "engine/src/memory/linear_allocator.c",
         "engine/src/resources/cgltf.c",
-        "engine/src/resources/image_alpha.c",
+        "engine/src/resources/image_decode.c",
         "engine/src/resources/image_mips.c",
+        "engine/src/resources/texture_compress.c",
+        "engine/src/resources/texture_format.c",
     }) |path| {
-        tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror", "-Wno-missing-braces" } });
+        // Checks for undefined behavior double the time that textures take.
+        const is_picture_code = std.mem.startsWith(u8, path, "engine/src/resources/image_") or std.mem.startsWith(u8, path, "engine/src/resources/texture_");
+        const flags: []const []const u8 = &.{ "-DYIMPORT", "-Wall", "-Werror", "-Wno-missing-braces" };
+        const fast_flags: []const []const u8 = &.{ "-DYIMPORT", "-Wall", "-Werror", "-Wno-missing-braces", "-O3", "-fno-sanitize=undefined" };
+        tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = if (is_picture_code) fast_flags else flags });
     }
     return tool;
 }
 
-/// What apps have besides the files in assets/: cooked models, and the list of all assets in place of the .import files. With
-/// a manifest, also that with these files in it. Zig keeps the result until one of the files changes.
-fn addAppAssets(b: *std.Build, io: std.Io, tool: *std.Build.Step.Compile, target_name: []const u8, manifest: ?std.Build.LazyPath) !std.Build.LazyPath {
+/// Which files of the engine only programs with importers have. Those on the web still read pictures.
+fn isImporterFile(path: []const u8, is_web: bool) bool {
+    if (std.mem.startsWith(u8, path, "assets/importers/") or std.mem.startsWith(u8, path, "assets/asset_cook_")) return true;
+    if (std.mem.eql(u8, path, "resources/image_decode.c")) return !is_web;
+    for ([_][]const u8{ "assets/asset_cooker.c", "assets/asset_doc.c", "assets/asset_model.c", "resources/cgltf.c", "resources/texture_compress.c" }) |name| {
+        if (std.mem.eql(u8, path, name)) return true;
+    }
+    return false;
+}
+
+/// What apps have besides the files in assets/: cooked models and textures, and the list of all assets in place of the .import files. With
+/// a manifest, also that with these files in it. Zig keeps the result until one of the files changes, and then only that one is
+/// cooked again: the tool has its own cache in .ywmaa/cache/assets, as `zig build assets`.
+fn addAppAssets(b: *std.Build, io: std.Io, tool: *std.Build.Step.Compile, target_name: []const u8, has_importers: bool, manifest: ?std.Build.LazyPath) !std.Build.LazyPath {
     const run = b.addRunArtifact(tool);
     run.setCwd(b.path("."));
     run.addArgs(&.{ "assets", b.fmt("--target={s}", .{target_name}), "--app" });
     const folder = run.addOutputDirectoryArg("app_assets");
+    if (!has_importers) run.addArg("--cooked-only");
     if (manifest) |file| {
         run.addArg("--manifest");
         run.addFileArg(file);
     }
-    // Models, what belongs to them, and the pictures: whether those have alpha counts for .obj files.
+    // Models, what belongs to them, and the pictures.
     try addAssetInputs(b, io, run, &.{ ".glb", ".gltf", ".bin", ".obj", ".mtl", ".tga", ".png", ".jpg", ".bmp" });
     return folder;
 }
@@ -1376,42 +1412,6 @@ fn addAssetInputs(b: *std.Build, io: std.Io, run: *std.Build.Step.Run, more_suff
         }
     }
     run.setEnvironmentVariable("YWMAA_ASSET_NAMES", b.fmt("{x}", .{name_sum}));
-}
-
-/// Compresses the images that materials may use for the GPUs of phones and headsets: engine/tools/texture_tool.c, for this
-/// computer. Zig keeps the results, so only new and changed images take time. Returns the manifest with the new files.
-fn addCompressedTextures(b: *std.Build, io: std.Io, dir_path: []const u8, output: *std.Build.Step.WriteFile, manifest: []const u8) ![]const u8 {
-    const tool = b.addExecutable(.{
-        .name = "texture_tool",
-        .root_module = b.createModule(.{ .target = b.graph.host, .optimize = .ReleaseFast, .link_libc = true }),
-    });
-    tool.root_module.addIncludePath(b.path("engine/src"));
-    for ([_][]const u8{ "engine/tools/texture_tool.c", "engine/src/io/filesystem.c", "engine/src/io/vfs.c", "engine/src/resources/image_mips.c", "engine/src/resources/texture_compress.c", "engine/src/resources/texture_file.c" }) |path| {
-        tool.root_module.addCSourceFile(.{ .file = b.path(path), .flags = &.{ "-DYIMPORT", "-Wall", "-Werror" } });
-    }
-
-    var files = std.array_list.Managed(u8).init(b.allocator);
-    try files.appendSlice(manifest);
-    var dir = try std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true });
-    defer dir.close(io);
-    var entries = dir.iterate();
-    next: while (try entries.next(io)) |entry| {
-        if (entry.kind != .file) continue;
-        const extension = std.fs.path.extension(entry.name);
-        for ([_][]const u8{ ".tga", ".png", ".jpg", ".bmp" }) |known| {
-            if (std.mem.eql(u8, extension, known)) break;
-        } else continue;
-        // The sky, fonts and pictures of the UI are read by the CPU or stay uncompressed.
-        if (std.mem.startsWith(u8, entry.name, "skybox_") or std.mem.endsWith(u8, entry.name, "_0.png") or std.mem.eql(u8, entry.name, "ywmaastudioicon.png")) continue :next;
-        const run = b.addRunArtifact(tool);
-        run.addArg("astc");
-        run.addFileArg(b.path(b.pathJoin(&.{ dir_path, entry.name })));
-        const name = b.fmt("textures_compressed/{s}.astc", .{std.fs.path.stem(entry.name)});
-        _ = output.addCopyFile(run.addOutputFileArg(std.fs.path.basename(name)), name);
-        try files.appendSlice(name);
-        try files.append('\n');
-    }
-    return files.items;
 }
 
 /// Compares assets/languages with English, and with the keys that the testbed, the UI and the engine use.

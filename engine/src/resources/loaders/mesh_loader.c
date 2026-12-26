@@ -14,15 +14,6 @@
 #include "systems/geometry_system.h"
 #include "systems/resource_system.h"
 
-// The model with this name. In the order in which they win if there are several.
-static b8 model_find(const RESOURCE_LOADER* self, const char* name, char* out_path) {
-    static const char* const extensions[] = {".obj", ".glb", ".gltf"};
-    for (u32 i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i) {
-        if (resource_path_find(self, name, extensions[i], out_path) && filesystem_exists(out_path)) return true;
-    }
-    return false;
-}
-
 static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void* params, RESOURCE* out_resource) {
     if (!self || !name || !out_resource) {
         return false;
@@ -31,17 +22,21 @@ static b8 mesh_loader_load(struct RESOURCE_LOADER* self, const char* name, void*
     out_resource->full_path = 0;
     out_resource->data = 0;
     out_resource->data_size = 0;
-    char path[VFS_PATH_MAX];
-    if (!model_find(self, name, path)) {
+    static const char* const extensions[] = {".obj", ".glb", ".gltf"};
+    char path[VFS_PATH_MAX], cooked_path[VFS_PATH_MAX];
+    if (!resource_source_find(self, name, extensions, 3, path, cooked_path)) {
         PRINT_ERROR("There is no model called '%s'.", name);
         return false;
     }
-    // Several instances of a new model, each loaded by its own job, wait here for the first one that cooks it.
-    ASSET_COOK_RESULT cooked = {0};
     GEOMETRY_CONFIG* geometries = 0;
     SKELETON* skeleton = 0;
     out_resource->full_path = string_duplicate(path);
-    if (!asset_cook_path(resource_system_cooker(), path, &cooked) || !asset_cooked_model_load(cooked.path, &geometries, &skeleton)) {
+#ifndef YASSETS_COOKED_ONLY
+    // Several instances of a new model, each loaded by its own job, wait here for the first one that cooks it.
+    ASSET_COOK_RESULT cooked = {0};
+    if (!cooked_path[0] && asset_cook_path(resource_system_cooker(), path, &cooked)) string_copy(cooked_path, cooked.path);
+#endif
+    if (!cooked_path[0] || !asset_cooked_model_load(cooked_path, &geometries, &skeleton)) {
         PRINT_ERROR("Failed to load the model '%s'.", path);
         return false;
     }

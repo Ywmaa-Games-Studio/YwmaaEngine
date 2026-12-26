@@ -52,6 +52,8 @@ typedef struct IMAGE_RESOURCE_DATA {
     /** @brief Whether a pixel is less than fully opaque. */
     b8 has_transparency;
     u8* pixels;
+    /** @brief The cooked file that pixels are in, or 0 if they are from malloc(). */
+    void* file;
 } IMAGE_RESOURCE_DATA;
 
 /** @brief Parameters used when loading an image. */
@@ -61,8 +63,8 @@ typedef struct IMAGE_RESOURCE_PARAMS {
     /** @brief Indicates if smaller versions of the image should be made too. */
     b8 generate_mips;
     /**
-     * @brief The format to get, if the image can have it: sizes that aren't made of whole blocks stay RGBA8. Compressed images are
-     * kept in files, see texture_file.h.
+     * @brief The format to get, if the image can have it: sizes that aren't made of whole blocks, and pictures for
+     * the UI (assets/asset_cooker.h), stay RGBA8.
      */
     E_TEXTURE_FORMAT format;
 } IMAGE_RESOURCE_PARAMS;

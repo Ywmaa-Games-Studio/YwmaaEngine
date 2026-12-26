@@ -100,3 +100,48 @@ Finished steps of the [asset system roadmap](roadmap-assets.md), what was learne
 - A Debug run with every leak listed: none from the cooker, the importers or the mesh loader. Older ones remain, most in the shader system.
 - Builds for Windows, Android, Quest and the web. The web page showed Sponza in a browser, from cooked files.
 - **Not tried:** running on Windows, macOS, a phone or the Quest.
+
+## Step 3, part 2: cooked textures, memory footprints and builds without importers (2026-12-26)
+
+**In short:** the cooker makes textures too, every cooked file says how much memory it takes once loaded, and `-Druntime-importers=false` makes programs that load only cooked files. The separate tool for textures is gone.
+
+**Textures** ([asset_cook_texture.h](../engine/src/assets/asset_cook_texture.h)) are `cooked://<id>.<target>.y_texture`, also those inside models. The engine loads those by `cooked://<id>`, the same name on all targets.
+
+| Target | Textures of materials | Pictures of the UI and the sky |
+|---|---|---|
+| PC | BC7 with mipmaps | RGBA8, one size |
+| Android, Quest | ASTC 4x4 with mipmaps | RGBA8, one size |
+| Web | The picture file as it is | The picture file as it is |
+| Headless | Only the size | Only the size |
+
+- **What a picture is used for** is `usage = "material"` or `"picture"` in `[settings]` of its `.import` file. Without it, pictures of a `.y_sky` are pictures and the rest is for materials. A picture used for both works: the loader reads the picture file if the cooked one has something else than what is asked for. That is slower, and needs the importers.
+- Sizes that aren't whole blocks of 4 pixels stay RGBA8, with mipmaps.
+- All kinds of materials' textures get the same format. BC5 for normals and one channel for roughness could be better, but only materials know what a texture is for.
+- **Fast:** pictures are made on up to 16 threads. All 116 files of the testbed take 5.2 s for PCs, 8.9 s for Android, 1.2 s for the web. A second run makes none and takes 0.02 s.
+- **The web keeps the files,** because a browser would have to download the raw pixels, 1.2 GiB here instead of 448 MB. So web programs keep `stb_image`, also without importers. Pictures of the UI stay at their own path there too, because the page shows them by it.
+
+**Memory footprints** (`ASSET_MEMORY_FOOTPRINT` in [asset_cooked.h](../engine/src/assets/asset_cooked.h)): bytes in RAM, bytes needed while loading, bytes on the GPU by kind, and how many geometries, materials, textures, skeletons, bones and lights. They are in the head of each cooked file, for each part of a model, and in `asset_index.bin`; `asset_registry_footprint` gives them, in apps without opening the file. `zig build assets` prints the sum: 435.6 MiB on the GPU for everything in the testbed on a PC, of which 418.3 MiB are textures.
+
+- A model's footprint has the materials and pictures inside it, but not files of their own, because others may use them too. Step 5 adds those up without counting one twice.
+- What each object in a scene needs, such as the vertices that its skeleton moved, isn't in it.
+
+**Builds without importers** (`-Druntime-importers=false`): without `cgltf`, the `.obj` reader, the cooker, the texture encoder and (not on the web) `stb_image`. `zig build test-cooked-only -Druntime-importers=false` looks for their symbols. The app contains the cooked files and not their sources.
+
+| Testbed, ReleaseFast | With importers | Without |
+|---|---:|---:|
+| Android app | 444.8 MB | 230.5 MB |
+| Quest app | 445.3 MB | 231.0 MB |
+| Files of the web page | 476 MB | 448 MB |
+| `libengine.so` for Android | 12.19 MB | 10.94 MB |
+
+- The editor needs the importers, so these builds have no editor, and `-Deditor=true` with it is an error.
+- A GPU that can't read the compressed textures shows none, and `--no-texture-compression` shows none either.
+
+**Left over in old folders:** `.ywmaa/cache/textures` of the old tool. Nothing reads it any more, and it can be deleted.
+
+**Checked:**
+- The compressed bytes are the same as those of the old tool: 98 of 98 for ASTC, 89 of 90 for BC7. The other one is a logo that is now a picture of the UI.
+- 593 unit tests. The new ones cover what is cooked for each use and target, and the memory of models and of one with a skeleton.
+- Picture tests in all five modes, with and without importers, in Release, and with importers in Debug. `--stress-swap=2` and `--stress-rebuild=2` in Debug.
+- Builds for Windows, web, Android and Quest, with and without importers. The web page showed Sponza in a browser both ways, the same but for 10 of 168,000 pixels.
+- **Not tried:** the new textures on a phone or a Quest, and running on Windows or macOS.

@@ -876,6 +876,8 @@ With the same culling they are about equal, or WebGPU is a little faster. The au
 
 ### Compressed textures
 
+*Since then the asset cooker makes the compressed textures, and the tool, its option and its cache named here are gone ([history](assets-history.md#step-3-part-2-cooked-textures-memory-footprints-and-builds-without-importers-2026-12-26)).*
+
 The GPU reads the textures of materials compressed: BC7 on PCs, ASTC 4x4 on phones and headsets, 1 byte per pixel instead of 4. The encoder is our own (`texture_compress.c`, about 640 lines) and only runs at import. An image is compressed when it is first loaded and then kept in `.ywmaa/cache/textures`, with a hash of the image, so a changed one is compressed again. Android apps bring their textures along already compressed (`engine/tools/texture_tool.c` runs during the build, `-Dcompress-textures=false` turns it off).
 
 Sponza with everything else in the scene, 1,800 frames, two runs each in turns:

@@ -9,6 +9,7 @@
 #include <io/filesystem.h>
 #include <io/vfs.h>
 #include <math/ymath.h>
+#include <renderer/skinning.h>
 #include <stdio.h>
 #include <string.h>
 #include <systems/animation_system.h>
@@ -188,17 +189,18 @@ static u8 only_changes_are_cooked(void) {
 
     // For an app, the same sources give the same bytes.
     expect_to_be_true(write_file("res://m.gltf", model));
-    ASSET_COOKER* app = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = test.registry, .target = ASSET_TARGET_WEB, .is_for_app = true});
+    ASSET_COOKER* web = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = test.registry, .target = ASSET_TARGET_WEB});
     ASSET_COOK_RESULT result = {0};
-    expect_to_be_true(asset_cook_all(app, &result) && result.cooked_count == 1);
+    expect_to_be_true(asset_cook_all(web, &result) && result.cooked_count == 1 && asset_cooked_copy(result.path, "cooked://copy"));
     u64 size[2] = {0};
-    void* first = filesystem_read_file(result.path, &size[0]);
-    expect_to_be_true(filesystem_remove(result.path) && write_file("res://m.gltf", model) && asset_cook_all(app, &result) && result.cooked_count == 2);
-    void* second = filesystem_read_file(result.path, &size[1]);
+    void* first = filesystem_read_file("cooked://copy", &size[0]);
+    expect_to_be_true(filesystem_remove(result.path) && write_file("res://m.gltf", model) && asset_cook_all(web, &result) && result.cooked_count == 2);
+    expect_to_be_true(asset_cooked_copy(result.path, "cooked://copy"));
+    void* second = filesystem_read_file("cooked://copy", &size[1]);
     expect_to_be_true(first && second && size[0] == size[1] && memcmp(first, second, size[0]) == 0);
     yfree(first);
     yfree(second);
-    asset_cooker_destroy(app);
+    asset_cooker_destroy(web);
     test_end(&test);
     return true;
 }
@@ -319,7 +321,182 @@ static u8 damaged_cooked_files(void) {
     return true;
 }
 
+// A picture of 8 x 4 pixels that isn't compressed. Its lowest row is first in the file, and is red. The others are blue.
+static b8 write_picture(const char* path, u8 width, u8 alpha) {
+    u8 bytes[18 + 8 * 4 * 4] = {0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, width, 0, 4, 0, 32, 8};
+    for (u32 i = 0; i < width * 4u; ++i) {
+        u8* pixel = bytes + 18 + i * 4;
+        pixel[0] = i < width ? 0 : 255;
+        pixel[2] = i < width ? 255 : 0;
+        pixel[3] = alpha;
+    }
+    return filesystem_write_file(path, bytes, 18 + width * 4u * 4u);
+}
+
+static const COOKED_TEXTURE* texture_open(const char* path, COOKED_FILE* file, const u8** pixels) {
+    return asset_cooked_open(path, false, file) ? asset_cooked_texture(file, pixels) : 0;
+}
+
+static u8 textures_for_each_use(void) {
+    TEST test;
+    expect_to_be_true(test_begin(&test, "res://notes.txt", "no asset") && write_picture("res://a.tga", 8, 255));
+    expect_to_be_true(asset_registry_scan(test.registry, true, 0));
+    asset_cooker_destroy(test.cooker);
+    test.cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = test.registry, .target = ASSET_TARGET_PC});
+    asset_registry_target_set(test.registry, ASSET_TARGET_PC);
+    expect_should_be('c', cook(&test, "res://a.tga"));
+    expect_should_be('u', cook(&test, "res://a.tga"));
+    ASSET_INFO info;
+    expect_to_be_true(asset_registry_find(test.registry, "res://a.tga", "", &info) && strcmp(info.cooked_path, test.result.path) == 0);
+
+    // For a material: compressed, with all levels.
+    COOKED_FILE file;
+    const u8* pixels = 0;
+    const COOKED_TEXTURE* texture = texture_open(test.result.path, &file, &pixels);
+    expect_to_be_true(texture && texture->format == TEXTURE_FORMAT_BC7 && texture->width == 8 && texture->height == 4 && texture->mip_levels == 4);
+    expect_should_be(COOKED_TEXTURE_FLIPPED, texture->flags);
+    expect_should_be((2 + 1 + 1 + 1) * 16, texture->size);
+    asset_cooked_close(&file);
+    ASSET_MEMORY_FOOTPRINT footprint;
+    expect_to_be_true(asset_registry_footprint(test.registry, info.id, &footprint) && footprint.texture_count == 1 && footprint.gpu_texture_bytes == 80);
+
+    // For the UI: as it is.
+    expect_to_be_true(setting("res://a.tga.import", "settings", "usage", "picture", false, 0));
+    expect_should_be('c', cook(&test, "res://a.tga"));
+    texture = texture_open(test.result.path, &file, &pixels);
+    expect_to_be_true(texture && texture->format == TEXTURE_FORMAT_RGBA8 && texture->mip_levels == 1 && texture->flags == 0 && texture->size == 8 * 4 * 4);
+    expect_to_be_true(pixels[0] == 0 && pixels[2] == 255 && pixels[8 * 3 * 4] == 255);
+    asset_cooked_close(&file);
+    expect_to_be_true(asset_registry_footprint(test.registry, info.id, &footprint) && footprint.gpu_texture_bytes == 8 * 4 * 4);
+    // Sizes that aren't whole blocks can't be compressed.
+    expect_to_be_true(setting("res://a.tga.import", "settings", "usage", "material", false, 0) && write_picture("res://a.tga", 6, 100));
+    expect_should_be('c', cook(&test, "res://a.tga"));
+    texture = texture_open(test.result.path, &file, &pixels);
+    expect_to_be_true(texture && texture->format == TEXTURE_FORMAT_RGBA8 && texture->mip_levels == 3 && texture->flags == (COOKED_TEXTURE_FLIPPED | COOKED_TEXTURE_TRANSPARENT));
+    expect_to_be_true(pixels[0] == 255 && pixels[2] == 0 && pixels[3] == 100);
+    asset_cooked_close(&file);
+
+    // One that a sky uses is for the CPU, from the moment it is used.
+    char id[UUID_TEXT_SIZE], sky[256], import[160];
+    asset_id_to_string(info.id, id);
+    snprintf(sky, sizeof(sky), "!version = 1\nup = @ext(1)\n\n[ext_resource]\n1 = { id = \"%s\", path = \"res://a.tga\" }\n", id);
+    expect_to_be_true(write_picture("res://a.tga", 8, 255));
+    snprintf(import, sizeof(import), "!version = 1\nid = \"%s\"\nimporter = \"image\"\ntype = \"texture\"\n", id);
+    expect_to_be_true(write_file("res://a.tga.import", import));
+    expect_should_be('c', cook(&test, "res://a.tga"));
+    expect_to_be_true(write_file("res://s.y_sky", sky) && asset_registry_scan(test.registry, true, 0));
+    expect_should_be('c', cook(&test, "res://a.tga"));
+    expect_should_be('u', cook(&test, "res://a.tga"));
+    texture = texture_open(test.result.path, &file, &pixels);
+    expect_to_be_true(texture && texture->format == TEXTURE_FORMAT_RGBA8 && texture->flags == 0);
+    asset_cooked_close(&file);
+
+    // The web gets the picture as it is. Something that isn't one is told.
+    ASSET_COOKER* web = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = test.registry, .target = ASSET_TARGET_WEB});
+    ASSET_COOK_RESULT result = {0};
+    expect_to_be_true(asset_cook_path(web, "res://a.tga", &result));
+    texture = texture_open(result.path, &file, &pixels);
+    expect_to_be_true(texture && texture->flags == COOKED_TEXTURE_FILE && texture->size == 18 + 8 * 4 * 4);
+    asset_cooked_close(&file);
+    expect_to_be_true(write_file("res://a.tga", "broken"));
+    expect_to_be_false(asset_cook_all(web, &result));
+    expect_should_be(1, result.failed_count);
+    asset_cooker_destroy(web);
+    test_end(&test);
+    return true;
+}
+
+static u8 models_know_their_memory(void) {
+    TEST test;
+    ASSET_INFO info;
+    ASSET_MEMORY_FOOTPRINT whole, part;
+    // A is drawn at both of its places, B isn't.
+    expect_to_be_true(test_begin(&test, "res://placed.gltf", placed));
+    expect_should_be('c', cook(&test, "res://placed.gltf"));
+    GEOMETRY_CONFIG* geometries = load(test.result.path);
+    u64 vertex_bytes = 0, index_bytes = 0;
+    for (u32 i = 0; geometries && i < darray_length(geometries); ++i) {
+        vertex_bytes += geometries[i].vertex_count * (u64)geometries[i].vertex_size;
+        index_bytes += geometries[i].index_count * (u64)geometries[i].index_size;
+    }
+    expect_to_be_true(asset_registry_find(test.registry, "res://placed.gltf", "", &info) && asset_registry_footprint(test.registry, info.id, &whole));
+    expect_to_be_true(whole.geometry_count == darray_length(geometries) && whole.gpu_vertex_bytes == vertex_bytes && whole.gpu_index_bytes == index_bytes);
+    expect_to_be_true(whole.material_count == 1 && !whole.texture_count && !whole.gpu_skinning_bytes && !whole.skeleton_count && !whole.cpu_persistent_bytes);
+    u64 size = 0;
+    i64 modified = 0;
+    expect_to_be_true(filesystem_file_info(test.result.path, &size, &modified) && whole.cpu_load_scratch_bytes > size + vertex_bytes + index_bytes);
+    geometries_free(geometries);
+    // A part is counted once.
+    expect_to_be_true(asset_registry_find(test.registry, "res://placed.gltf", "mesh:A", &info) && asset_registry_footprint(test.registry, info.id, &part));
+    expect_to_be_true(part.geometry_count == 1 && part.gpu_vertex_bytes == vertex_bytes / 2 && part.gpu_index_bytes == index_bytes / 2);
+    // Apps have it in their index.
+    ASSET_REGISTRY* app = asset_registry_create();
+    ASSET_MEMORY_FOOTPRINT read;
+    expect_to_be_true(asset_registry_index_write(test.registry, "cooked://index.bin", 0, 0) && asset_registry_index_read(app, "cooked://index.bin"));
+    expect_to_be_true(asset_registry_footprint(app, info.id, &read) && memcmp(&read, &part, sizeof(part)) == 0);
+    asset_registry_destroy(app);
+    test_end(&test);
+    return true;
+}
+
+// A fox with a skeleton, three animations and a picture inside.
+static u8 animated_models_know_their_memory(void) {
+    TEST test;
+    u64 size = 0;
+    void* bytes = filesystem_read_file("assets/models/Fox.glb", &size);
+    expect_to_be_true(bytes != 0 && test_begin(&test, "res://notes.txt", "no asset"));
+    expect_to_be_true(filesystem_write_file("res://fox.glb", bytes, size) && asset_registry_scan(test.registry, true, 0));
+    yfree(bytes);
+    asset_cooker_destroy(test.cooker);
+    test.cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = test.registry, .target = ASSET_TARGET_PC});
+    asset_registry_target_set(test.registry, ASSET_TARGET_PC);
+    expect_should_be('c', cook(&test, "res://fox.glb"));
+    ASSET_INFO info;
+    ASSET_MEMORY_FOOTPRINT footprint;
+    expect_to_be_true(asset_registry_find(test.registry, "res://fox.glb", "", &info) && asset_registry_footprint(test.registry, info.id, &footprint));
+
+    GEOMETRY_CONFIG* geometries = 0;
+    SKELETON* skeleton = 0;
+    expect_to_be_true(asset_cooked_model_load(test.result.path, &geometries, &skeleton) && skeleton);
+    u64 kept = sizeof(SKELETON) + sizeof(SKELETON_JOINT) * skeleton->joint_count + sizeof(ANIMATION_CLIP) * skeleton->clip_count;
+    for (u32 c = 0; c < skeleton->clip_count; ++c) {
+        const ANIMATION_CLIP* clip = &skeleton->clips[c];
+        kept += sizeof(ANIMATION_CHANNEL) * clip->channel_count;
+        for (u32 i = 0; i < clip->channel_count; ++i) {
+            const ANIMATION_CHANNEL* channel = &clip->channels[i];
+            const u32 numbers = (channel->path == ANIMATION_PATH_ROTATION ? 4 : 3) * (channel->interpolation == ANIMATION_INTERPOLATION_CUBIC ? 3 : 1);
+            kept += sizeof(f32) * channel->key_count * (1ULL + numbers);
+        }
+    }
+    expect_should_be(kept, footprint.cpu_persistent_bytes);
+    expect_to_be_true(footprint.skeleton_count == 1 && footprint.bone_count == skeleton->joint_count);
+    expect_should_be(geometries[0].vertex_count * sizeof(SKIN_SOURCE_VERTEX), footprint.gpu_skinning_bytes);
+    expect_should_be(geometries[0].vertex_count * sizeof(Vertex3D), footprint.gpu_vertex_bytes);
+    skeleton_destroy(skeleton);
+    geometries_free(geometries);
+
+    // Its picture, compressed and as it was.
+    expect_should_be(1, footprint.texture_count);
+    ASSET_INFO part = {0};
+    for (u32 i = 0; part.type != ASSET_TYPE_TEXTURE && asset_registry_at(test.registry, i, &part); ++i) {}
+    expect_to_be_true(part.type == ASSET_TYPE_TEXTURE && asset_registry_footprint(test.registry, part.id, &footprint) && footprint.texture_count == 1);
+    COOKED_FILE file;
+    const u8* pixels = 0;
+    const COOKED_TEXTURE* texture = texture_open(part.cooked_path, &file, &pixels);
+    expect_to_be_true(texture && texture->format == TEXTURE_FORMAT_BC7 && texture->size == footprint.gpu_texture_bytes);
+    asset_cooked_close(&file);
+    char path[VFS_PATH_MAX], name[VFS_PATH_MAX];
+    expect_to_be_true(asset_registry_resolve(test.registry, (YTEXT_ASSET){part.id, ""}, name));
+    snprintf(path, sizeof(path), "%s.png", name);
+    expect_to_be_true(filesystem_exists(path));
+    test_end(&test);
+    return true;
+}
+
 void asset_cooker_register_tests(void) {
+    test_manager_register_test(animated_models_know_their_memory, "Cooked models know the memory of their skeletons, animations and pictures");
+    test_manager_register_test(textures_for_each_use, "Textures are cooked for what uses them");
+    test_manager_register_test(models_know_their_memory, "Cooked models say what they take in memory");
     test_manager_register_test(only_changes_are_cooked, "Models are cooked again only if something changed");
     test_manager_register_test(nodes_place_meshes, "Nodes of a model place its meshes, also mirrored and several times");
     test_manager_register_test(obj_files, "Faces, groups and mistakes of .obj files");

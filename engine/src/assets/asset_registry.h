@@ -69,8 +69,11 @@ YAPI void asset_registry_target_set(ASSET_REGISTRY* registry, E_ASSET_TARGET tar
 /** @brief Looks again for the cooked files of a model and its parts. The cooker does this. */
 YAPI void asset_registry_cooked_update(ASSET_REGISTRY* registry, ASSET_ID model, E_ASSET_TARGET target);
 
-/** @brief Saves what the registry knows as one file. */
-YAPI b8 asset_registry_index_write(ASSET_REGISTRY* registry, const char* path);
+/**
+ * @brief Saves what the registry knows as one file, with what each asset takes in memory.
+ * @param is_there Whether an app has this cooked file: it may leave some out, whose sources it has. Can be 0, then it has all.
+ */
+YAPI b8 asset_registry_index_write(ASSET_REGISTRY* registry, const char* path, b8 (*is_there)(const char* cooked_path, void* user), void* user);
 YAPI b8 asset_registry_index_read(ASSET_REGISTRY* registry, const char* path);
 
 /** @brief Files and parts, in the order of their paths. */
@@ -81,11 +84,19 @@ YAPI b8 asset_registry_get(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_INFO* ou
 /** @brief Finds an asset by its path. @param key A part of the model, or "" for the file. */
 YAPI b8 asset_registry_find(ASSET_REGISTRY* registry, const char* path, const char* key, ASSET_INFO* out_info);
 
+/**
+ * @brief What an asset or a part of a model takes in memory, for the target of the registry. Reads it from its cooked file, or in
+ * apps from the index.
+ * @returns False, and 0 everywhere, if it isn't known: it wasn't cooked yet, or is of a kind that isn't.
+ */
+YAPI b8 asset_registry_footprint(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_MEMORY_FOOTPRINT* out_footprint);
+
 /** @brief The files that name an asset in [ext_resource]. @returns How many there are, which can be more than max_count. */
 YAPI u32 asset_registry_users(ASSET_REGISTRY* registry, ASSET_ID id, ASSET_ID* out_ids, u32 max_count);
 
 /**
  * @brief The file to load for an asset that a text file refers to: by its ID, or by its path if the ID is unknown.
+ * For a picture inside a model that is asset_cooked_texture_name().
  * @param registry Can be 0, then only the path counts.
  * @param out_path At least VFS_PATH_MAX bytes.
  * @returns False if neither is known, or it is a part of a model that wasn't cooked yet.

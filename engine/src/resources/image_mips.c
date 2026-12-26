@@ -1,5 +1,7 @@
 #include "image_mips.h"
 
+#include <stdlib.h>
+
 u32 image_mip_count(u32 width, u32 height) {
     u32 size = width > height ? width : height;
     u32 count = 1;
@@ -51,6 +53,17 @@ void image_mips_generate(u8* pixels, u32 width, u32 height, u32 mip_count) {
         }
         source = dest;
     }
+}
+
+u8* image_mips_add(u8* pixels, u32 width, u32 height, u32* out_mip_count) {
+    *out_mip_count = image_mip_count(width, height);
+    u8* chain = realloc(pixels, image_mip_chain_size(width, height, 4, *out_mip_count));
+    if (chain) {
+        image_mips_generate(chain, width, height, *out_mip_count);
+    } else {
+        free(pixels);
+    }
+    return chain;
 }
 
 b8 image_has_transparency(const u8* pixels, u32 width, u32 height) {

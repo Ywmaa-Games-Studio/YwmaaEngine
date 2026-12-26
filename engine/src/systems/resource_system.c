@@ -22,6 +22,7 @@ typedef struct RESOURCE_SYSTEM_STATE {
     RESOURCE_LOADER* registered_loaders;
     ASSET_REGISTRY* registry;
     ASSET_COOKER* cooker;
+    b8 is_app;
 } RESOURCE_SYSTEM_STATE;
 
 static RESOURCE_SYSTEM_STATE* state_ptr = 0;
@@ -40,11 +41,13 @@ static b8 registry_fill(ASSET_REGISTRY* registry) {
 
 // Where the assets are changed, so the registry and the cooker have to look again.
 static void assets_use(void) {
-    const b8 is_app = asset_cooked_mount();
+    state_ptr->is_app = asset_cooked_mount();
     // Without the registry everything still loads by its path.
     if (!state_ptr->registry || !registry_fill(state_ptr->registry)) PRINT_ERROR("The IDs of the assets are unknown.");
+#ifndef YASSETS_COOKED_ONLY
     asset_cooker_destroy(state_ptr->cooker);
-    state_ptr->cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = state_ptr->registry, .target = asset_target_current(), .is_app = is_app});
+    state_ptr->cooker = asset_cooker_create(&(ASSET_COOKER_CONFIG){.registry = state_ptr->registry, .target = asset_target_current(), .is_app = state_ptr->is_app});
+#endif
 }
 
 b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
@@ -97,7 +100,9 @@ b8 resource_system_init(u64* memory_requirement, void* state, void* config) {
 
 void resource_system_shutdown(void* state) {
     if (state_ptr) {
+#ifndef YASSETS_COOKED_ONLY
         asset_cooker_destroy(state_ptr->cooker);
+#endif
         asset_registry_destroy(state_ptr->registry);
         vfs_unmount("res");
         vfs_unmount("engine");
@@ -124,6 +129,10 @@ b8 resource_system_assets_folder_set(const char* folder) {
 
 ASSET_COOKER* resource_system_cooker(void) {
     return state_ptr ? state_ptr->cooker : 0;
+}
+
+b8 resource_system_assets_are_final(void) {
+    return state_ptr && (state_ptr->is_app || !state_ptr->cooker);
 }
 
 ASSET_REGISTRY* resource_system_registry(void) {

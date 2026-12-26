@@ -16,18 +16,23 @@ struct GEOMETRY_CONFIG;
  *     <ID of the model>.<target>.y_model    nodes, meshes, skeletons and animations
  *     <ID of a part>.<target>.y_model       only that part, with `separate_parts = true` in the .import file's [settings]
  *     <ID of a material>.y_material         as other materials, core/ytext.h
- *     <ID of a texture>.png                 a picture that is inside the model, as it is there
+ *     <ID of a texture>.<target>.y_texture  a picture, from a file of its own or from inside a model
+ *     <ID of a texture>.png                 a picture that is inside a model, as it is there. Only programs with importers need it,
+ *                                           for GPUs that can't read the format of the other file
  *
- * A .y_model file is a list of chunks behind one another, each with the ID of its part. Places in it are in bytes from its
- * start, or from the start of the chunk, and are multiples of 16 for lists of numbers. Everything is little-endian.
+ * .y_model and .y_texture files are a list of chunks behind one another, each with the ID of its part. Places in them are in
+ * bytes from the start, or from the start of the chunk, and are multiples of 16 for lists of numbers. Everything is
+ * little-endian.
  */
 
 #define ASSET_COOKED_MOUNT "cooked"
 #define ASSET_COOKED_EXTENSION ".y_model"
+#define ASSET_COOKED_TEXTURE_EXTENSION ".y_texture"
 /** @brief Raise it when the form of the file, or what the cooker does with a document, changes. Files are then made again. */
-#define ASSET_COOKED_VERSION 1
+#define ASSET_COOKED_VERSION 2
 
-/** @brief What the files are for. Models are the same for all of them so far, pictures won't be. */
+/** @brief What the files are for. Models are the same for all of them so far. Pictures are BC7 on PCs, ASTC on Android and Quest,
+ * and as they are on the web. Without a screen they have no pixels, only their size. */
 typedef enum E_ASSET_TARGET {
     ASSET_TARGET_PC,
     ASSET_TARGET_ANDROID,
@@ -45,11 +50,54 @@ YAPI E_ASSET_TARGET asset_target_current(void);
 
 /**
  * @brief The path of the cooked file of an asset or a part.
- * @param type ASSET_TYPE_MATERIAL and ASSET_TYPE_TEXTURE are files of their own kind. Textures get no extension, as the names of
- * textures have none.
+ * @param type ASSET_TYPE_MATERIAL and ASSET_TYPE_TEXTURE are files of their own kind.
  * @param out_path At least VFS_PATH_MAX bytes.
  */
 YAPI void asset_cooked_path(ASSET_ID id, E_ASSET_TYPE type, E_ASSET_TARGET target, char* out_path);
+/** @brief What the engine loads a texture inside a model by: the same on all targets, "cooked://<ID>". @param out_path At least VFS_PATH_MAX bytes. */
+YAPI void asset_cooked_texture_name(ASSET_ID id, char* out_path);
+
+/**
+ * @brief Shows cooked:// where this program has its cooked files: in the assets of an app, or else in cache://.
+ * Call it after the folder of res:// or cache:// changed.
+ * @returns Whether it is an app.
+ */
+YAPI b8 asset_cooked_mount(void);
+
+/** @brief Writes a cooked file to another place, without the times of its sources: the same sources give the same bytes then. */
+YAPI b8 asset_cooked_copy(const char* from, const char* to);
+
+//START Memory
+/**
+ * @brief What an asset takes once it is loaded, known without loading it. For models, with the materials and pictures inside
+ * them. What is in files of its own isn't in it, as others may use it too.
+ *
+ * Slots in the engine's fixed lists are only counted. What each object in a scene needs, such as the vertices that its skeleton
+ * has moved, isn't in it either.
+ */
+typedef struct ASSET_MEMORY_FOOTPRINT {
+    /** @brief Skeletons and animations. The rest is on the GPU. */
+    u64 cpu_persistent_bytes;
+    /** @brief At most, while it is loaded: the file, and what is made of it for the GPU. */
+    u64 cpu_load_scratch_bytes;
+    u64 gpu_vertex_bytes;
+    u64 gpu_index_bytes;
+    /** @brief The vertices as they were bound, for the shader that moves them. */
+    u64 gpu_skinning_bytes;
+    /** @brief With all mipmaps, in the format of the target. */
+    u64 gpu_texture_bytes;
+    u32 geometry_count;
+    u32 material_count;
+    u32 texture_count;
+    u32 skeleton_count;
+    u32 bone_count;
+    /** @brief Always 0 so far: the lights of models aren't loaded. */
+    u32 light_count;
+} ASSET_MEMORY_FOOTPRINT;
+
+/** @brief Adds one to another. Of the scratch memory the larger counts, as they are loaded one after the other. */
+YAPI void asset_footprint_add(ASSET_MEMORY_FOOTPRINT* footprint, const ASSET_MEMORY_FOOTPRINT* added);
+//END Memory
 
 //START Form
 typedef enum E_COOKED_SOURCE {
@@ -62,7 +110,7 @@ typedef struct COOKED_HASH {
     u64 lo, hi;
 } COOKED_HASH;
 
-/** @brief A file that the model was made of. */
+/** @brief A file that it was made of. */
 typedef struct COOKED_SOURCE {
     COOKED_HASH hash;  // Of its bytes.
     u64 size;
@@ -75,7 +123,8 @@ typedef enum E_COOKED_CHUNK {
     COOKED_CHUNK_NODES = 1,
     COOKED_CHUNK_MESH,
     COOKED_CHUNK_SKELETON,
-    COOKED_CHUNK_ANIMATION
+    COOKED_CHUNK_ANIMATION,
+    COOKED_CHUNK_TEXTURE
 } E_COOKED_CHUNK;
 
 typedef struct COOKED_CHUNK {
@@ -84,6 +133,7 @@ typedef struct COOKED_CHUNK {
     u64 size;     // 0: it is in a file of its own.
     u32 kind;     // E_COOKED_CHUNK
     u32 name;     // In the texts.
+    ASSET_MEMORY_FOOTPRINT footprint;  // Of a mesh that is there once.
 } COOKED_CHUNK;
 
 /** @brief Behind it: the sources, the chunks, the places of the paths of all other files that were made (u32) and the texts. */
@@ -91,8 +141,9 @@ typedef struct COOKED_HEADER {
     RESOURCE_HEADER resource;
     u32 target;
     u32 importer_version;
-    ASSET_ID id;      // Of the model, also in the file of a part.
+    ASSET_ID id;      // Of the model, also in the file of a part. Of the texture.
     COOKED_HASH key;  // Of everything it was made of: the sources and versions.
+    ASSET_MEMORY_FOOTPRINT footprint;  // Of all that is in the file, and of what was inside the model.
     u64 file_size;
     u32 source_count;
     u32 output_count;
@@ -149,6 +200,22 @@ typedef struct COOKED_CHANNEL {
     u32 times;
     u32 values;
 } COOKED_CHANNEL;
+typedef enum E_COOKED_TEXTURE {
+    COOKED_TEXTURE_FLIPPED = 0x1,      // Begins with the lowest row, as materials need it.
+    COOKED_TEXTURE_TRANSPARENT = 0x2,  // A pixel is less than fully opaque.
+    COOKED_TEXTURE_FILE = 0x4,         // Not pixels but the picture file as it was.
+} E_COOKED_TEXTURE;
+
+// A texture is this and, from byte 32 on, its pixels with the mip levels behind one another.
+typedef struct COOKED_TEXTURE {
+    u32 format;  // E_TEXTURE_FORMAT
+    u32 width;
+    u32 height;
+    u32 mip_levels;
+    u64 size;  // Of what follows. 0 for ASSET_TARGET_HEADLESS.
+    u32 flags;
+    u32 reserved;
+} COOKED_TEXTURE;
 //END Form
 
 //START Reading
@@ -179,4 +246,10 @@ YAPI const char* asset_cooked_text(const COOKED_FILE* file, u32 place);
  * @returns False, with an error in the log, and nothing to give back.
  */
 YAPI b8 asset_cooked_model_load(const char* path, struct GEOMETRY_CONFIG** out_geometries, SKELETON** out_skeleton);
+/**
+ * @brief The texture in a file.
+ * @param out_bytes What follows it, inside the file.
+ * @returns 0 if there is none or it is broken.
+ */
+YAPI const COOKED_TEXTURE* asset_cooked_texture(const COOKED_FILE* file, const u8** out_bytes);
 //END Reading

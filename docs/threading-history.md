@@ -219,4 +219,15 @@ Implemented compact double-buffered `RENDER_EXTRACT_FRAME` snapshotting and a co
 | `zig build -Dtarget=wasm32-emscripten` (full `emcc` link) | **Exited 0** |
 | `zig build -Dtarget=aarch64-linux-android` | **Exited 0** |
 
-*(Android Mali-G610 runtime benchmark remains pending device access.)*
+**Measured (2026-12-26, Android `23090RA98G`, 8 cores, Mali-G610 MC4, Vulkan, `ReleaseFast --es no_vsync 1 --es benchmark 300`):**
+
+| Scene | Mode | `frame_ms` avg / p50 / p95 / p99 | `cpu_render_ms` | `gpu_ms` | `fps` | Avg delta | Steady allocs (291 frames) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `characters=100` | `0-lag` (`off`) | **20.87 / 20.83 / 22.16 / 22.58** | 17.301 | 20.269 | 48.0 | — | **0** |
+| `characters=100` | `1-frame` (`on`) | 22.68 / 22.59 / 24.53 / 25.28 | 22.034 | 22.770 | 44.0 | +8.7% | **0** |
+| `meshes=1000` | `0-lag` (`off`) | **45.36 / 45.29 / 46.39 / 46.62** | 43.022 | 44.481 | 22.0 | — | **0** |
+| `meshes=1000` | `1-frame` (`on`) | 46.12 / 46.04 / 47.45 / 47.76 | 45.474 | 45.940 | 22.0 | +1.7% | **0** |
+| `cubes=100000` | `0-lag` (`off`) | **27.30 / 27.32 / 28.28 / 28.43** | 42.935 | 26.013 | 36.0 | — | 7 *(cold load)* |
+| `cubes=100000` | `1-frame` (`on`) | 28.67 / 28.60 / 31.12 / 31.68 | 26.894 | 25.079 | 35.0 | +5.0% | **0** |
+
+*(On Mali-G610 MC4, all three testbed stress scenes are **GPU-bound** — `gpu_ms` accounts for ~90–98% of `frame_ms` — so overlapping CPU work yields no FPS gain here and adds ~0.8–1.8 ms of Render Thread handoff/scheduling overhead (`characters=100` `on` also saw `post=4.67` vs `2.70 ms`, `draws=24` vs `11`, and `cubes=100000` `off` finished async Sponza loading mid-run: `textures=1` vs `84`). Keep `--render-thread=auto` and revisit P-core placement during Step 6 big.LITTLE core budgeting.)*

@@ -73,7 +73,7 @@ zig build -Dtarget=aarch64-linux-android -Doptimize=ReleaseFast # phone; add -Do
 
 **Checks for a renderer change:** unit tests; a Debug run with validation in the default, `--vulkan-legacy` and `--no-mdi` modes, and on WebGPU; `--stress-swap=2` and `--stress-rebuild=2`; Windows, web and Android builds; the picture tests; and a look at the picture, including the sky, from inside and outside the scene.
 
-**Picture tests** (`zig build pictures`, about 65 s, 40 s longer the first time): draws Sponza from inside and outside with CPU, GPU and GPU + Hi-Z culling, on Vulkan (default, `--vulkan-legacy`, `--no-mdi`), on WebGPU, and in VR with both eyes, in Monado's simulator without a headset.
+**Picture tests** (`zig build pictures`, about 55 s, up to 25 s longer the first time): draws Sponza from inside and outside with CPU, GPU and GPU + Hi-Z culling, on Vulkan (default, `--vulkan-legacy`, `--no-mdi`), on WebGPU, and in VR with both eyes, in Monado's simulator without a headset. Vulkan runs alone first, because it prepares the models, then the other modes at the same time. On Windows they run one after the other.
 
 - **Changes that need new shadows:** the sun turns, a box is added, moved, hidden, shown, given another color, moved for 60 frames and removed, shadows are switched off and on, a resize, a rebuild, the camera moves and turns for 60 frames. The first frame after each has to look the same as one whose shadows were certainly drawn anew. Distant shadows may not lag there, except for the box that moves for 60 frames: after it stops, they have 3 frames to catch up.
 - It also fails if the shadows are drawn again while nothing moves, twice in one frame (VR), all the time while the camera moves, or all four for a distant box.
@@ -82,7 +82,7 @@ zig build -Dtarget=aarch64-linux-android -Doptimize=ReleaseFast # phone; add -Do
 - **After a wanted change of the picture:** look at the new pictures, then save them with `zig build pictures -Doptimize=ReleaseFast -- --update` and commit them.
 - Other testbed flags go behind `--` too: `--gpu=low` tests the other GPU, and `--no-sky` has to fail. With `--characters=9`, the comparisons with the saved pictures fail, and so do the changes of the box, which is outside the view there. Everything else must not.
 - The testbed draws at 1280×720 here, whatever size its window gets. The UI is off, so UI changes don't matter.
-- In a Debug build it also checks with validation (about a minute): `zig build pictures`, then `grep -E "VUID|ERROR" zig-out/pictures/*/log.txt`. The message about `VkPhysicalDeviceTimelineSemaphoreFeatures` comes from Monado. The first start takes minutes, because Debug imports the models slowly.
+- In a Debug build it also checks with validation (about 75 s): `zig build pictures`, then `grep -E "VUID|ERROR" zig-out/pictures/*/log.txt`. The message about `VkPhysicalDeviceTimelineSemaphoreFeatures` comes from Monado. The first time takes about 30 s longer, for preparing the models.
 - Not covered: phones, the Quest, the web, Windows, a backend swap (use `--stress-swap=2`).
 
 **Benchmark** (print only errors and the `[PERF]` line):

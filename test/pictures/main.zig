@@ -1,6 +1,6 @@
 //! Picture tests: `zig build pictures`. See "Picture tests" in docs/roadmap-renderer.md.
 //!
-//! Starts the testbed once per render mode. It saves what the window (or headset) shows, for every kind of culling and
+//! Starts the testbed once per render mode, the first alone and then the others at the same time. It saves what the window (or headset) shows, for every kind of culling and
 //! every viewpoint (testbed_lib/src/game_pictures.c). Each picture is then compared twice:
 //! - with the one Vulkan drew with CPU culling, strictly: all modes have to show the same on one machine;
 //! - with the saved one in test/pictures/saved, loosely, because GPUs differ slightly. This is what notices
@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const Io = std.Io;
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 
 extern fn stbi_load_from_memory(buffer: [*]const u8, len: c_int, x: *c_int, y: *c_int, channels: *c_int, wanted: c_int) ?[*]u8;
@@ -71,6 +72,9 @@ const Tolerance = struct {
 const tolerance_modes: Tolerance = .{ .pixel = 6, .max_percent = 0.05 };
 const tolerance_saved: Tolerance = .{ .pixel = 16, .max_percent = 1.0 };
 
+/// Each mode then starts in a folder of its own, made of links, which need special rights on Windows.
+const is_parallel = builtin.os.tag != .windows;
+
 /// The testbed gives up by itself before that, see LOADING_MAX_SECONDS.
 const testbed_max_seconds = 330;
 
@@ -85,6 +89,13 @@ const Difference = struct {
     max: u8,
 };
 
+/// What came out of running the testbed in a mode.
+const Run = struct {
+    seconds: f64 = 0,
+    skipped: bool = false,
+    problem: ?[]const u8 = null,
+};
+
 const Context = struct {
     io: Io,
     arena: Allocator,
@@ -97,7 +108,7 @@ const Context = struct {
     failures: u32 = 0,
     checked: u32 = 0,
 
-    fn path(self: *Context, comptime format: []const u8, args: anytype) ![]const u8 {
+    fn path(self: *const Context, comptime format: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(self.arena, format, args);
     }
 
@@ -134,21 +145,26 @@ pub fn main(init: std.process.Init) !void {
         .extra_args = extra_args.items,
     };
 
-    var skipped = false;
-    for (modes) |mode| {
-        const folder = try context.path("{s}/{s}", .{ context.out_dir, mode.name });
-        // Pictures of an earlier run must not count for this one.
-        try cwd.deleteTree(init.io, folder);
-        try cwd.createDirPath(init.io, folder);
+    // The first mode runs alone, because it prepares the models and textures for all if they are new.
+    var runs: [modes.len]Run = @splat(.{});
+    var group: Io.Group = .init;
+    for (modes, &runs, 0..) |mode, *run, i| {
+        if (is_parallel and i > 0) {
+            try group.concurrent(init.io, runMode, .{ &context, mode, run });
+        } else {
+            runMode(&context, mode, run);
+        }
+    }
+    try group.await(init.io);
 
-        const start = Io.Timestamp.now(init.io, .awake);
-        const ran = if (mode.vr) try runInVr(&context, mode, folder) else try runTestbed(&context, mode, folder, init.environ_map);
-        if (!ran) {
+    var skipped = false;
+    for (modes, runs) |mode, run| {
+        if (run.skipped) {
             skipped = true;
             continue;
         }
-        const seconds = @as(f64, @floatFromInt(start.untilNow(init.io, .awake).toMilliseconds())) / 1000.0;
-        std.debug.print("{s} ({d:.1} s)\n", .{ mode.name, seconds });
+        std.debug.print("{s} ({d:.1} s)\n", .{ mode.name, run.seconds });
+        if (run.problem) |problem| context.fail("{s}: {s}", .{ mode.name, problem });
         try checkMode(&context, mode);
         try checkChanges(&context, mode);
     }
@@ -287,37 +303,71 @@ fn compare(context: *Context, name: []const u8, a: Picture, b: Picture, b_name: 
 }
 
 //START Running
-fn runTestbed(context: *Context, mode: Mode, folder: []const u8, environ: *const std.process.Environ.Map) !bool {
+/// Several run at the same time, so the context isn't changed here.
+fn runMode(context: *const Context, mode: Mode, run: *Run) void {
+    const start = Io.Timestamp.now(context.io, .awake);
+    runModeIn(context, mode, run) catch |err| {
+        run.problem = @errorName(err);
+    };
+    run.seconds = @as(f64, @floatFromInt(start.untilNow(context.io, .awake).toMilliseconds())) / 1000.0;
+}
+
+fn runModeIn(context: *const Context, mode: Mode, run: *Run) !void {
+    const cwd = Io.Dir.cwd();
+    const folder = try context.path("{s}/{s}", .{ context.out_dir, mode.name });
+    // Pictures of an earlier run must not count for this one.
+    try cwd.deleteTree(context.io, folder);
+    try cwd.createDirPath(context.io, folder);
+    if (mode.vr) try runInVr(context, mode, folder, run) else try runTestbed(context, mode, folder, context.environ, run);
+}
+
+/// The testbed writes its log and a copy of the game library where it is started. So each mode gets a folder with links to
+/// what they share: the assets, the prepared models and the libraries.
+fn startFolderMake(context: *const Context, folder: []const u8) ![]const u8 {
+    const cwd = Io.Dir.cwd();
+    const start_dir = try context.path("{s}/start/bin", .{folder});
+    try cwd.createDirPath(context.io, start_dir);
+    try cwd.createDirPath(context.io, try context.path("{s}/.ywmaa", .{context.bin_dir}));
+    for ([_][]const u8{ "assets", ".ywmaa" }) |name| {
+        try Io.Dir.symLinkAbsolute(context.io, try context.path("{s}/{s}", .{ context.bin_dir, name }), try context.path("{s}/{s}", .{ start_dir, name }), .{ .is_directory = true });
+    }
+    const lib_dir = try std.fs.path.resolve(context.arena, &.{ context.bin_dir, "../lib" });
+    try Io.Dir.symLinkAbsolute(context.io, lib_dir, try context.path("{s}/start/lib", .{folder}), .{ .is_directory = true });
+    return start_dir;
+}
+
+fn runTestbed(context: *const Context, mode: Mode, folder: []const u8, environ: *const std.process.Environ.Map, run: *Run) !void {
+    const start_dir = if (is_parallel) try startFolderMake(context, folder) else context.bin_dir;
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.append(context.arena, try context.path("{s}/testbed{s}", .{ context.bin_dir, @import("builtin").target.exeFileExt() }));
+    try argv.append(context.arena, try context.path("{s}/testbed{s}", .{ context.bin_dir, builtin.target.exeFileExt() }));
     try argv.append(context.arena, try context.path("--pictures={s}", .{folder}));
     try argv.appendSlice(context.arena, mode.args);
     try argv.appendSlice(context.arena, context.extra_args);
 
     const result = std.process.run(context.arena, context.io, .{
         .argv = argv.items,
-        .cwd = .{ .path = context.bin_dir },
+        .cwd = .{ .path = start_dir },
         .environ_map = environ,
         .timeout = (Io.Timeout{ .duration = .{ .raw = .fromSeconds(testbed_max_seconds), .clock = .awake } }).toDeadline(context.io),
     }) catch |err| {
-        context.fail("{s}: the testbed didn't finish ({s})", .{ mode.name, @errorName(err) });
-        return true;
+        run.problem = try context.path("the testbed didn't finish ({s})", .{@errorName(err)});
+        return;
     };
     const log = try std.mem.concat(context.arena, u8, &.{ result.stdout, result.stderr });
     try Io.Dir.cwd().writeFile(context.io, .{ .sub_path = try context.path("{s}/log.txt", .{folder}), .data = log });
     if (!result.term.success()) {
-        context.fail("{s}: the testbed crashed ({f}), see {s}/log.txt", .{ mode.name, result.term, folder });
+        run.problem = try context.path("the testbed crashed ({f}), see {s}/log.txt", .{ result.term, folder });
     }
-    return true;
 }
 
-/// Runs the testbed in Monado's simulated headset, without showing anything. Returns false if Monado isn't there.
-fn runInVr(context: *Context, mode: Mode, folder: []const u8) !bool {
+/// Runs the testbed in Monado's simulated headset, without showing anything.
+fn runInVr(context: *const Context, mode: Mode, folder: []const u8, run: *Run) !void {
     const io = context.io;
     const cwd = Io.Dir.cwd();
     const service = try findProgram(context, "monado-service") orelse {
         std.debug.print("vr: NOT checked, because monado-service isn't in PATH (nix-shell has it).\n", .{});
-        return false;
+        run.skipped = true;
+        return;
     };
     const prefix = std.fs.path.dirname(std.fs.path.dirname(service).?).?;
 
@@ -357,15 +407,15 @@ fn runInVr(context: *Context, mode: Mode, folder: []const u8) !bool {
     while (true) : (waited_ms += 50) {
         if (cwd.access(io, socket, .{})) |_| break else |_| {}
         if (waited_ms > 10_000) {
-            context.fail("vr: Monado didn't start, see {s}/monado.txt", .{folder});
-            return true;
+            run.problem = try context.path("Monado didn't start, see {s}/monado.txt", .{folder});
+            return;
         }
         try io.sleep(.fromMilliseconds(50), .awake);
     }
-    return runTestbed(context, mode, folder, &environ);
+    try runTestbed(context, mode, folder, &environ, run);
 }
 
-fn findProgram(context: *Context, name: []const u8) !?[]const u8 {
+fn findProgram(context: *const Context, name: []const u8) !?[]const u8 {
     var folders = std.mem.tokenizeScalar(u8, context.environ.get("PATH") orelse return null, std.fs.path.delimiter);
     while (folders.next()) |folder| {
         const candidate = try context.path("{s}/{s}", .{ folder, name });

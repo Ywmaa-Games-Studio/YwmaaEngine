@@ -337,6 +337,7 @@ pub fn build(b: *std.Build) !void {
         defer walker.deinit();
 
         const allowed_exts = [_][]const u8{ ".c", ".m" };
+        const optimized_flags = try std.mem.concat(b.allocator, []const u8, &.{ engine_flags.items, if (is_debug) &.{ "-O2", "-fno-sanitize=undefined" } else &.{} });
         // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
         b.dependOnDirectoryContents(.{ .cwd_relative = "engine/src" });
         while (try walker.next(io)) |entry| {
@@ -349,7 +350,9 @@ pub fn build(b: *std.Build) !void {
             if (std.mem.eql(u8, entry.basename, "miniaudio.c") or std.mem.eql(u8, entry.basename, "stb_vorbis.c")) continue;
             if (include_file) {
                 std.debug.print("Engine: Found {s} file to compile: '{s}'. path: '{s}'\n", .{ ext, entry.basename, entry.path });
-                libengine.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "engine/src", entry.path })), .flags = engine_flags.items });
+                // Optimized in Debug too, as Sponza's textures take more than 5 minutes otherwise.
+                const is_slow_in_debug = std.mem.eql(u8, entry.basename, "texture_compress.c");
+                libengine.root_module.addCSourceFile(.{ .file = b.path(b.pathJoin(&.{ "engine/src", entry.path })), .flags = if (is_slow_in_debug) optimized_flags else engine_flags.items });
             }
         }
     }

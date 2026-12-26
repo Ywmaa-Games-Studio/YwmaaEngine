@@ -368,5 +368,5 @@ A moved entity takes 132 bytes in the journal, a removed one about 160. So 64 Mi
 - 16 errors put into the code on purpose. The tests find 15, after two more were added for this. The last one changes nothing that can be seen.
 - `zig build test`: 525 passed, 0 failed, 1 skipped, and one failure in the separate job system tests (see below). The picture tests show the same as before in all modes. Builds for Windows, the web and Android.
 - **Found by the 32-bit run:** a test expected that a step doesn't fit into the limit, but with small pointers it did, exactly.
-- **Found on the way, not from this step:** the test "owner_tag scoped job_system_quiesce" of the job system fails in about 1 of 13 runs if the computer is very busy. `job_system_is_idle` can still be false right after `job_system_quiesce`. Not fixed yet.
+- **Found on the way, not from this step:** the test "owner_tag scoped job_system_quiesce" of the job system failed in about 1 of 13 runs if the computer was very busy. Fixed afterwards: [threading-history.md](threading-history.md).
 - **Not tried:** the journal in an editor with a person, and undo on Windows, on a phone or in a browser.

@@ -863,6 +863,8 @@ static void owner_inc(u32 tag) {
     }
 }
 
+// The last thing done for a finished job: job_system_quiesce can return right after it. Its caller may ask
+// job_system_is_idle then, or free the job's counter.
 static void owner_dec(u32 tag) {
     if (!state_ptr || tag == YJOB_OWNER_NONE) {
         return;
@@ -996,16 +998,16 @@ static void execute_desc(YJOB_DESC* desc, u32 worker_index) {
 }
 
 static void complete_frame_desc(const YJOB_DESC* desc) {
-    owner_dec(desc->owner_tag);
     atomic_fetch_sub_explicit(&state_ptr->frame_active, 1U, memory_order_seq_cst);
     counter_dec(desc->counter);
+    owner_dec(desc->owner_tag);
     maybe_wake_drain_waiters();
 }
 
 static void complete_io_desc(const YJOB_DESC* desc) {
-    owner_dec(desc->owner_tag);
     atomic_fetch_sub_explicit(&state_ptr->io_active, 1U, memory_order_seq_cst);
     counter_dec(desc->counter);
+    owner_dec(desc->owner_tag);
     maybe_wake_drain_waiters();
 }
 
@@ -1163,8 +1165,8 @@ static void store_legacy_result(PFN_JOB_ON_COMPLETE callback, u32 param_size, vo
     if (copy) {
         yfree(copy);
     }
-    owner_dec(owner_tag);
     atomic_fetch_sub_explicit(&state_ptr->legacy_active, 1U, memory_order_seq_cst);
+    owner_dec(owner_tag);
     maybe_wake_drain_waiters();
 }
 
@@ -1215,8 +1217,8 @@ static void execute_legacy_job_worker(JOB_INFO* info) {
     if (cb) {
         store_legacy_result(cb, info->result_data_size, info->result_data, info->owner_tag);
     } else {
-        owner_dec(info->owner_tag);
         atomic_fetch_sub_explicit(&state_ptr->legacy_active, 1U, memory_order_seq_cst);
+        owner_dec(info->owner_tag);
         maybe_wake_drain_waiters();
     }
     job_drop_legacy(info);
@@ -1251,8 +1253,8 @@ static void process_pending_results(u32 owner_tag, b8 match_all) {
             if (entry.params) {
                 yfree(entry.params);
             }
-            owner_dec(entry.owner_tag);
             atomic_fetch_sub_explicit(&state_ptr->legacy_active, 1U, memory_order_seq_cst);
+            owner_dec(entry.owner_tag);
             maybe_wake_drain_waiters();
         }
     }
@@ -1263,8 +1265,8 @@ static void drop_legacy_queue(RING_QUEUE* queue, YMUTEX* mutex) {
     JOB_INFO info;
     while (queue->length > 0 && ring_queue_dequeue(queue, &info)) {
         job_drop_legacy(&info);
-        owner_dec(info.owner_tag);
         atomic_fetch_sub_explicit(&state_ptr->legacy_active, 1U, memory_order_seq_cst);
+        owner_dec(info.owner_tag);
     }
     ymutex_unlock(mutex);
     maybe_wake_drain_waiters();

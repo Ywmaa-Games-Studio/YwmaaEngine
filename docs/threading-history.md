@@ -158,3 +158,11 @@ Parallelized per-character CPU skeletal animation evaluation (`animation_player_
 | `zig build -Dtarget=x86_64-windows` | **Exited 0** |
 | `zig build -Dtarget=aarch64-linux-android` | **Exited 0** |
 | `zig build -Dtarget=wasm32-emscripten` (full `emcc` link) | **Exited 0** |
+
+### Fix — Not idle right after `job_system_quiesce` (2026-12-26)
+
+The test "owner_tag scoped job_system_quiesce" failed in 30 of 400 runs on a very busy computer.
+
+- **Cause:** a finished job lowered its owner's count first, then the count of all running jobs, then its `YJOB_COUNTER`. So `job_system_quiesce` could return in between: `job_system_is_idle` was still false, and the worker still had to touch the counter, which the caller may have freed by then.
+- **Now** the owner's count comes last ([job_system.c](../engine/src/systems/job_system.c)). Waiting threads are woken as before.
+- **Checked:** a new test asks 6,000 times whether everything is idle right after a quiesce. Without the fix that was wrong about 500 times, also on a quiet computer. With it, 800 runs of all job tests on a busy computer had no failure.

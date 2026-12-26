@@ -421,6 +421,37 @@ static void legacy_cb_gamma(void* result) {
     yjt_add_u32(&g_legacy_cb_gamma, *(u32*)result);
 }
 
+// After a quiesce of the only owner, nothing may be left that counts as running, whichever kind of job came last.
+static u8 job_test_idle_after_quiesce(void) {
+    YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
+    void* state = 0;
+    expect_to_be_true(test_job_init_pool(2, 2, false, &state));
+    YJT_ATOMIC_U64 sum;
+    yjt_store_u64(&sum, 0ULL);
+    YJT_ATOMIC_U32 ran;
+    yjt_store_u32(&ran, 0U);
+    u32 not_idle = 0;
+    for (u32 round = 0; round < 6000; ++round) {
+        LEGACY_TAG_PARAM param = { 1, &ran };
+        switch (round % 3) {
+            case 0: job_dispatch(basic_add_job, &sum, 0, OWNER_ALPHA); break;
+            case 1: job_dispatch_io(basic_add_job, &sum, 0, OWNER_ALPHA); break;
+            default:
+                job_system_submit(job_create_tagged(legacy_tag_start, 0, 0, &param, sizeof(param), sizeof(u32),
+                    JOB_TYPE_RESOURCE_LOAD, JOB_PRIORITY_NORMAL, OWNER_ALPHA));
+                break;
+        }
+        job_system_quiesce(OWNER_ALPHA);
+        if (!job_system_is_idle()) ++not_idle;
+    }
+    // The pool goes first: a failed expectation leaves the function, and its workers use the variables above.
+    test_job_shutdown_pool(state);
+    expect_should_be(0U, not_idle);
+    expect_should_be(4000ULL, yjt_load_u64(&sum));
+    expect_to_be_true(ymemory_checkpoint_end(&cp, "job_test_idle_after_quiesce"));
+    return true;
+}
+
 static u8 job_test_owner_tag_quiesce(void) {
     YMEMORY_CHECKPOINT cp = ymemory_checkpoint_begin();
     void* state = 0;
@@ -662,6 +693,7 @@ void job_system_register_tests(void) {
 #if YJOB_TEST_THREADED
     test_manager_register_test(job_test_io_pool_isolation, "job_system: Background/I/O isolation from Frame-Compute");
     test_manager_register_test(job_test_owner_tag_quiesce, "job_system: owner_tag scoped job_system_quiesce");
+    test_manager_register_test(job_test_idle_after_quiesce, "job_system: idle right after job_system_quiesce");
     test_manager_register_test(job_test_idle_wakeup_and_zero_spin, "job_system: idle wakeup latency and zero idle spin");
 #endif
     test_manager_register_test(job_test_legacy_compatibility, "job_system: legacy API compatibility and stop drop");

@@ -19,7 +19,11 @@ attribute=vec3,in_tangent
 
 # Uniforms: type,scope,name
 # NOTE: For scope: 0=global, 1=instance, 2=local
+# material_shader_system.c adds the values and textures of each material's shader behind these.
 uniform=mat4,0,light_space
+uniform=vec3,0,view_position
+uniform=f32,0,time
+# To the light, and to the world.
 uniform=mat4,2,model
-uniform=samp,1,albedo_texture
-uniform=struct64,1,material_values
+uniform=mat4,2,world
+

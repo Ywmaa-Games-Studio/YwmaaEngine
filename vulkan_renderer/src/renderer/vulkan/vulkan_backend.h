@@ -42,6 +42,7 @@ void vulkan_renderer_shader_destroy(RENDERER_PLUGIN* backend, struct SHADER* sha
 b8 vulkan_renderer_shader_init(RENDERER_PLUGIN* backend, struct SHADER* shader);
 b8 vulkan_renderer_shader_use(RENDERER_PLUGIN* backend, struct SHADER* shader);
 b8 vulkan_renderer_shader_variant_use(RENDERER_PLUGIN* backend, struct SHADER* shader, u32 variant);
+E_RHI_SHADER_STATUS vulkan_renderer_shader_variant_prepare(RENDERER_PLUGIN* plugin, struct SHADER* shader, u32 variant);
 b8 vulkan_renderer_shader_bind_globals(RENDERER_PLUGIN* backend, struct SHADER* s);
 b8 vulkan_renderer_shader_bind_instance(RENDERER_PLUGIN* backend, struct SHADER* s, u32 instance_id);
 b8 vulkan_renderer_shader_apply_globals(RENDERER_PLUGIN* backend, struct SHADER* s);

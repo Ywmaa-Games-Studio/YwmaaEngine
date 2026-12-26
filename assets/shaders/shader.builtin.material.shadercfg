@@ -18,6 +18,7 @@ attribute=vec3,in_tangent
 
 # Uniforms: type,scope,name
 # NOTE: For scope: 0=global, 1=instance, 2=local
+# material_shader_system.c adds the values and textures of each material's shader behind these.
 uniform=mat4,0,projection,per_eye
 uniform=mat4,0,view,per_eye
 uniform=mat4,0,light_space_0
@@ -31,13 +32,8 @@ uniform=vec3,0,view_position,per_eye
 uniform=u32,0,mode
 uniform=vec4,0,pbr_params
 uniform=struct32,0,dir_light
+uniform=f32,0,time
 uniform=mat4,2,model
-uniform=samp,1,albedo_texture
-uniform=samp,1,metallic_roughness_texture
-uniform=samp,1,normal_texture
-uniform=samp,1,occlusion_texture
-uniform=samp,1,emissive_texture
-uniform=struct64,1,material_values
 uniform=depth_array_samp,0,shadow_map
 uniform=cube_samp,0,env_cubemap
 uniform=cube_samp,0,irradiance_map

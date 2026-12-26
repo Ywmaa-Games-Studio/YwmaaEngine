@@ -1,0 +1,15 @@
+!version = 1
+id = "208e2c19-f9eb-4a90-a4c4-ea8b81311f1c"
+# For the picture tests: a shader of its own.
+shader = @ext(1)
+colors = [[1.0, 0.25, 0.1, 1.0], [0.1, 0.6, 1.0, 1.0], [1.0, 0.85, 0.2, 1.0]]
+glow = [0.2, 0.9, 0.4]
+bumps = @ext(2)
+pattern = @ext(3)
+alpha = "cutout"
+double_sided = true
+
+[ext_resource]
+1 = { id = "7edf445b-53c2-4a84-a41d-d4ce72abb594", path = "res://shaders/pictures.y_shader.wgsl" }
+2 = { id = "8323493b-a05c-4396-a585-df9742c484a1", path = "res://textures/cobblestone_NRM.png" }
+3 = { id = "05f78145-1c52-4031-a261-bba13daf8bc3", path = "res://textures/cobblestone.png" }

@@ -27,6 +27,9 @@ b8 vulkan_renderer_mdi_shadow_draw(
     const RHI_MDI_SHADOW_CASCADE_BATCH* cascades,
     u32 cascade_count);
 
+b8 vulkan_renderer_mdi_shader_prepare(RENDERER_PLUGIN* plugin, RENDERPASS* pass, const char* shader, u32 variant, b8 is_shadow);
+void vulkan_renderer_mdi_shader_release(RENDERER_PLUGIN* plugin, const char* shader);
+
 b8 vulkan_renderer_instanced_cubes_draw(
     RENDERER_PLUGIN* plugin,
     RENDERPASS* pass,

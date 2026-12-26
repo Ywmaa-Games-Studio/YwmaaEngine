@@ -22,13 +22,29 @@
  *     alpha = "opaque"                  # opaque, cutout or blend
  *     alpha_cutoff = 0.5
  *     double_sided = false
- *     shader = "shader.builtin.material"
+ *
+ * With a shader of its own (renderer/material_shader.h), a material has alpha, alpha_cutoff and double_sided as above, and
+ * the values and textures that its shader declares. Those it leaves out have the shader's defaults:
+ *
+ *     shader = "res://shaders/water.y_shader.wgsl"  # or @ext(1)
+ *     tint = [0.1, 0.3, 0.4, 1.0]                   # lists for vectors, matrices (by column) and arrays
+ *     is_calm = true                                # 1 for a number
+ *     ripples = @ext(2)
  */
 
 RESOURCE_LOADER material_resource_loader_create(void);
 
 /** @brief What a material without any lines is like. It has no name and no shader. */
 YAPI MATERIAL_CONFIG material_config_default(void);
+
+/** @brief Whether it has a shader of its own, not one of the engine's. */
+YAPI b8 material_config_is_custom(const MATERIAL_CONFIG* config);
+/** @brief Copies also what it points to. Free it with material_config_free() and then yfree(). */
+MATERIAL_CONFIG* material_config_copy(const MATERIAL_CONFIG* config);
+/** @brief Changes a value for the material's own shader, or adds it. */
+void material_config_custom_value_set(MATERIAL_CONFIG* config, const char* name, const f64* numbers, u32 count);
+/** @brief Frees what it points to. */
+void material_config_free(MATERIAL_CONFIG* config);
 
 /**
  * @brief Writes a material as a .y_material file, without the values that are the defaults. Textures are written by their

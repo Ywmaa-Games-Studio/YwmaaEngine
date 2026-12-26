@@ -1,8 +1,7 @@
 #include "vulkan_shader_compiler.h"
 #include "core/logger.h"
 #include "core/ymemory.h"
-#include "renderer/shader_preprocessor.h"
-#include "systems/resource_system.h"
+#include "renderer/shader_source.h"
 #include "vulkan_utils.h"
 
 SpirVBinary compileWGSLToSPIRV_Vulkan(YNAGA_STAGE stage, const char* source, const char* entry_point, const char* fileName, const YNAGA_BINDING* bindings, u32 binding_count, u32 vulkan_minor_version) {
@@ -18,7 +17,7 @@ SpirVBinary compileWGSLToSPIRV_Vulkan(YNAGA_STAGE stage, const char* source, con
         PRINT_DEBUG("Shader '%s' (%s) compiled to SPIR-V with %d words.", fileName, entry_point, (i32)result.word_count);
     } else {
         PRINT_ERROR("WGSL compilation failed for '%s' (%s):", fileName, entry_point);
-        PRINT_ERROR("%s", result.error);
+        shader_source_error_print(fileName, result.error);
     }
     ynaga_result_free(&result);
     return bin;
@@ -33,16 +32,12 @@ void spirv_binary_free(SpirVBinary* bin) {
 }
 
 VkShaderModule vulkan_wgsl_module_create(VULKAN_CONTEXT* context, const char* file_name, YNAGA_STAGE stage, const char* entry_point, const char* defined_names, const YNAGA_BINDING* bindings, u32 binding_count) {
-    RESOURCE text_resource;
-    if (!resource_system_load(file_name, RESOURCE_TYPE_TEXT, 0, &text_resource)) {
-        PRINT_ERROR("Unable to read shader: %s.", file_name);
+    char* text = shader_source_load(file_name, defined_names, 0);
+    if (!text) {
         return VK_NULL_HANDLE;
     }
-    SpirVBinary spirv = {0};
-    if (shader_preprocess(text_resource.data, text_resource.data_size, defined_names)) {
-        spirv = compileWGSLToSPIRV_Vulkan(stage, text_resource.data, entry_point, file_name, bindings, binding_count, context->api_version_minor);
-    }
-    resource_system_unload(&text_resource);
+    SpirVBinary spirv = compileWGSLToSPIRV_Vulkan(stage, text, entry_point, file_name, bindings, binding_count, context->api_version_minor);
+    yfree(text);
     if (spirv.size == 0 || !spirv.words) {
         PRINT_ERROR("Failed to compile shader: %s (%s)", file_name, entry_point);
         return VK_NULL_HANDLE;

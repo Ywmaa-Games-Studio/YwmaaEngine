@@ -13,6 +13,7 @@
 #include "renderer/render_scene.h"
 #include "renderer/renderer_frontend.h"
 #include "renderer/views/render_view_ui.h"
+#include "systems/material_system.h"
 #include "systems/light_system.h"
 #include "systems/ui_host_system.h"
 
@@ -163,7 +164,7 @@ static u64 hash_add(u64 hash, const void* data, u64 size) {
 
 // What is the same for all of them.
 static u64 shared_content_get(void) {
-    const u64 revisions[2] = {renderer_resources_revision_get(), renderer_graphics_settings_revision_get()};
+    const u64 revisions[3] = {renderer_resources_revision_get(), renderer_graphics_settings_revision_get(), material_system_revision_get()};
     u64 hash = hash_add(1, revisions, sizeof(revisions));
     const DIRECTIONAL_LIGHT* sun = light_system_directional_light_get();
     if (sun) hash = hash_add(hash, &sun->data, sizeof(sun->data));

@@ -204,7 +204,8 @@ typedef struct VULKAN_PIPELINE {
 #define VULKAN_SHADER_MAX_UNIFORMS 128
 
 /** @brief The maximum number of bindings per descriptor set. */
-#define VULKAN_SHADER_MAX_BINDINGS 8
+// The uniforms and 8 textures of a material.
+#define VULKAN_SHADER_MAX_BINDINGS 10
 /** @brief The maximum number of push constant ranges for a shader. */
 #define VULKAN_SHADER_MAX_PUSH_CONST_RANGES 32
 

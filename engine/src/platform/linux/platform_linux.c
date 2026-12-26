@@ -30,13 +30,18 @@
 typedef struct LINUX_FILE_WATCH {
     u32 id;
     const char *file_path;
-    long last_write_time;
+    /** @brief In nanoseconds: a file can be saved twice in a second. */
+    i64 last_write_time;
 } LINUX_FILE_WATCH;
 
 // darray
 static LINUX_FILE_WATCH* file_watches;
 
 static void platform_update_watches(void);
+
+static i64 file_write_time(const struct stat* info) {
+    return (i64)info->st_mtim.tv_sec * 1000000000 + info->st_mtim.tv_nsec;
+}
 
 // Track which platform backend is active
 
@@ -465,7 +470,7 @@ static b8 register_watch(const char *file_path, u32 *out_watch_id) {
             // Found a free slot to use.
             w->id = i;
             w->file_path = string_duplicate(file_path);
-            w->last_write_time = info.st_mtime;
+            w->last_write_time = file_write_time(&info);
             *out_watch_id = i;
             return true;
         }
@@ -475,7 +480,7 @@ static b8 register_watch(const char *file_path, u32 *out_watch_id) {
     LINUX_FILE_WATCH w = {0};
     w.id = count;
     w.file_path = string_duplicate(file_path);
-    w.last_write_time = info.st_mtime;
+    w.last_write_time = file_write_time(&info);
     *out_watch_id = count;
     darray_push(file_watches, w);
 
@@ -496,7 +501,7 @@ static b8 unregister_watch(u32 watch_id) {
     w->id = INVALID_ID;
     yfree((void *)w->file_path);
     w->file_path = 0;
-    yzero_memory(&w->last_write_time, sizeof(long));
+    w->last_write_time = 0;
 
     return true;
 }
@@ -538,9 +543,9 @@ static void platform_update_watches(void) {
             }
 
             // Check the file time to see if it has been changed and update/notify if so.
-            if (info.st_mtime - f->last_write_time != 0) {
+            if (file_write_time(&info) != f->last_write_time) {
                 PRINT_TRACE("File update found.");
-                f->last_write_time = info.st_mtime;
+                f->last_write_time = file_write_time(&info);
                 // Notify listeners.
                 EVENT_CONTEXT context = {0};
                 context.data.u32[0] = f->id;

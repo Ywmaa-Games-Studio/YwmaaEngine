@@ -45,12 +45,15 @@ RENDER_DEVICE / RENDERER_PLUGIN (render_device.h, renderer_types.inl)
 | `engine/src/renderer/shadow_map.c` | Cascade sizes, matrices and culling planes, and which cascades are out of date (`SHADOW_CACHE`) |
 | `engine/src/renderer/gpu_driven.c` | Compute culling |
 | `engine/src/systems/material_system.c`, `engine/src/renderer/material_buffer.c` | Materials, and the buffer with the values of all of them |
+| `engine/src/renderer/material_shader.c`, `engine/src/systems/material_shader_system.c` | Shaders of materials: reading an author's file and putting it into the engine's shaders; loading, replacing and the fallback |
+| `engine/src/renderer/shader_source.c` | Text of generated shaders, and errors with the author's lines |
 | `engine/src/systems/animation_system.c` | Skeletal animation: sampling, blending and joint matrices on the CPU |
 | `engine/src/renderer/skinning.c`, `builtin.skinning.compute.wgsl` | Bends skinned meshes on the GPU, boxes around their poses |
 | `engine/src/renderer/views/render_view_pick.c` | Object under the pointer |
 | `vulkan_renderer/src/renderer/vulkan/` | `vulkan_backend.c`, `vulkan_mdi.c` (multi-draw), `vulkan_upload.c`, `vulkan_timing.c` (GPU times), `vulkan_xr.c` (VR) |
 | `webgpu_renderer/src/renderer/webgpu/webgpu_backend.c` | WebGPU backend |
-| `assets/shaders/shader.wgsl`, `shadow.wgsl` | World material (also samples the shadows), shadow pass. Both have variants: `CUTOUT`, and the world also `DOUBLE_SIDED` |
+| `assets/shaders/shader.wgsl`, `shadow.wgsl` | World material (also samples the shadows), shadow pass. Both have variants: `CUTOUT`, and the world also `DOUBLE_SIDED`. An author's file goes in at the `// @material` line |
+| `assets/shaders/material_common.wgsl`, `builtin.y_shader.wgsl` | What an author's `fragment()` can use, and the built-in material |
 | `builtin.cull.compute.wgsl`, `builtin.cull_pack.compute.wgsl` | GPU culling: what is visible, then one list of draws per pipeline |
 | `testbed/src/main.zig` | All command line flags and Android extras |
 | `test/pictures/main.zig`, `testbed_lib/src/game_pictures.c` | Picture tests: comparing, and taking the pictures |
@@ -117,7 +120,7 @@ Each step should fit in one session. Finished steps are removed, and the others 
 
 ### 4. Materials and custom shaders
 The design is agreed: [materials-proposal.md](materials-proposal.md). Materials are values and textures plus an author's `fragment()`, and `light()` and `ambient()` for stylized looks, in plain WGSL.
-- **Its steps 1 and 2 are done:** one buffer for the values of all materials with multi-draw, and a uniform buffer per material for single draws and WebGPU ([history](renderer-history.md#one-buffer-for-the-values-of-materials)); then metallic, roughness, emissive, occlusion, cutout and both sides ([history](renderer-history.md#fuller-materials)). Next is its step 3, custom `fragment()`, then `light()` and `ambient()`.
+- **Its steps 1 to 3 are done:** one buffer for the values of all materials with multi-draw, and a uniform buffer per material for single draws and WebGPU ([history](renderer-history.md#one-buffer-for-the-values-of-materials)); then metallic, roughness, emissive, occlusion, cutout and both sides ([history](renderer-history.md#fuller-materials)); then shaders by authors with `fragment()` ([history](renderer-history.md#custom-fragment)). Next is its step 4, `light()` and `ambient()`.
 - **Done when:** a toon, a realistic and an unlit object stand side by side with shadows, on both backends and in VR, and Sponza is not slower.
 
 ### 6. Compressed textures: size of Android apps
@@ -297,6 +300,8 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 - **`apksigner`:** two at the same time can crash.
 - **After changes to how models are read or cooked**, raise the importer's `version` or `ASSET_COOKED_VERSION`, so that all models are cooked again.
 - **A change that shadows depend on** (`alpha_cutoff`, the color's alpha, cutout itself) has to raise `material_system_shadow_revision_get()`, or the shadow cache shows the old one.
+- **More than 16 pairs of shader and variant in one scene,** or more than 3 shaders with holes, are drawn one by one instead of with multi-draw (`GPU_CULL_CAMERA_LISTS`, `GPU_CULL_SHADOW_LISTS`). A warning says so.
+- **An array in workgroup memory** must not have the same type and length as one in a storage buffer: `naga` then makes SPIR-V that the validation layer rejects.
 - **WGSL:** `select()` evaluates both sides, so branch around texture samples. Browsers are stricter than `naga`, so check new shaders in one.
 - **Testing on Quest:** the headset pauses the app or goes to sleep when it is taken off. To compare builds, don't wear it, because each run then looks elsewhere. Put it on a table, keep it awake with `adb shell am broadcast -a com.oculus.vrpowermanager.prox_close`, and afterwards go back to normal with `... -a com.oculus.vrpowermanager.automation_disable`. If it shows "Press the power button to enable cameras and microphones", no VR app starts until someone presses it. Compare a screenshot of each run. Connecting the phone at the same time makes `adb` fail with "more than one device", so use `adb -s`.
 

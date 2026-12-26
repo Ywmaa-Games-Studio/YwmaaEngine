@@ -41,6 +41,7 @@ b8 webgpu_renderer_create(void* out_interface) {
     out_renderer_backend->shader_init = webgpu_renderer_shader_init;
     out_renderer_backend->shader_use = webgpu_renderer_shader_use;
     out_renderer_backend->shader_variant_use = webgpu_renderer_shader_variant_use;
+    out_renderer_backend->shader_variant_prepare = webgpu_renderer_shader_variant_prepare;
     out_renderer_backend->shader_bind_globals = webgpu_renderer_shader_bind_globals;
     out_renderer_backend->shader_bind_instance = webgpu_renderer_shader_bind_instance;
 

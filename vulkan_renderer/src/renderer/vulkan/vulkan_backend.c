@@ -1938,9 +1938,13 @@ void vulkan_renderer_shader_destroy(RENDERER_PLUGIN* plugin, SHADER* s) {
         }
 
         // Uniform buffer.
-        vulkan_buffer_unmap_memory(plugin, &shader->uniform_buffer, 0, VK_WHOLE_SIZE);
-        shader->mapped_uniform_buffer_block = 0;
-        renderer_renderbuffer_destroy(&shader->uniform_buffer);
+        if (shader->mapped_uniform_buffer_block) {
+            vulkan_buffer_unmap_memory(plugin, &shader->uniform_buffer, 0, VK_WHOLE_SIZE);
+            shader->mapped_uniform_buffer_block = 0;
+        }
+        if (shader->uniform_buffer.internal_data) {
+            renderer_renderbuffer_destroy(&shader->uniform_buffer);
+        }
 
         // Pipelines
         vulkan_pipeline_destroy(context, &shader->pipeline);
@@ -1948,7 +1952,7 @@ void vulkan_renderer_shader_destroy(RENDERER_PLUGIN* plugin, SHADER* s) {
 
         // Shader modules
         for (u32 i = 0; i < shader->config.stage_count; ++i) {
-            vkDestroyShaderModule(context->device.logical_device, shader->stages[i].handle, context->allocator);
+            if (shader->stages[i].handle) vkDestroyShaderModule(context->device.logical_device, shader->stages[i].handle, context->allocator);
         }
 
         // Destroy the configuration.
@@ -2267,6 +2271,14 @@ b8 vulkan_renderer_shader_variant_use(RENDERER_PLUGIN* plugin, SHADER* shader, u
         context->bound_pipeline = pipeline->handle;
     }
     return true;
+}
+
+E_RHI_SHADER_STATUS vulkan_renderer_shader_variant_prepare(RENDERER_PLUGIN* plugin, SHADER* shader, u32 variant) {
+    VULKAN_SHADER* internal = shader->internal_data;
+    if (variant && !internal->variants[variant].handle && !internal->variant_failed[variant]) {
+        internal->variant_failed[variant] = !shader_variant_create((VULKAN_CONTEXT*)plugin->internal_context, shader, variant);
+    }
+    return internal->variant_failed[variant] ? RHI_SHADER_FAILED : RHI_SHADER_READY;
 }
 
 b8 vulkan_renderer_shader_bind_globals(RENDERER_PLUGIN* plugin, SHADER* s) {

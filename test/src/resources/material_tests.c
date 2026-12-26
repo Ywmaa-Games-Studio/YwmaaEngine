@@ -86,6 +86,30 @@ static MATERIAL_CONFIG material_expected(f32 metallic, const char* albedo_map) {
     return config;
 }
 
+static b8 custom_material_is_right(const char* name) {
+    RESOURCE resource;
+    if (!resource_system_load(name, RESOURCE_TYPE_MATERIAL, 0, &resource)) return false;
+    const MATERIAL_CONFIG* config = resource.data;
+    static const struct {
+        const char* name;
+        u32 count;
+        f64 numbers[4];
+        const char* texture;
+    } expected[] = {{"count", 1, {-3}, ""}, {"is_calm", 1, {1}, ""}, {"ripples", 0, {0}, "moved/bark"}, {"rows", 4, {1, 2, 3, 4.5}, ""}, {"tint", 3, {0.5, 1, 0}, ""}};
+    b8 result = material_config_is_custom(config) && strcmp(config->shader_name, "res://shaders/moved/water.y_shader.wgsl") == 0 && config->alpha == MATERIAL_ALPHA_CUTOUT &&
+                yabs(config->alpha_cutoff - 0.25f) < 0.001f && config->double_sided && config->custom_value_count == 5;
+    for (u32 i = 0; i < 5 && result; ++i) {
+        const MATERIAL_CUSTOM_VALUE* value = &config->custom_values[i];
+        result = strcmp(value->name, expected[i].name) == 0 && value->number_count == expected[i].count && strcmp(value->texture_name, expected[i].texture) == 0;
+        for (u32 n = 0; n < value->number_count && result; ++n) result = value->numbers[n] == expected[i].numbers[n];
+        if (!result) PRINT_ERROR("Value '%s' of material '%s' is wrong.", value->name, name);
+    }
+    // Saved and read again, nothing is lost.
+    if (result && strcmp(name, "water") == 0) result = material_config_save(config, "res://materials/water_saved.y_material") && custom_material_is_right("water_saved");
+    resource_system_unload(&resource);
+    return result;
+}
+
 static b8 materials_check(void) {
     // Those of a person. The first one's texture was moved since.
     MATERIAL_CONFIG expected = material_expected(0.25f, "moved/bark");
@@ -104,6 +128,7 @@ static b8 materials_check(void) {
     b8 ok = material_is("hand", &expected);
     // Saved and read again, nothing is lost.
     ok = material_config_save(&expected, "res://materials/saved.y_material") && material_is("saved", &expected) && ok;
+    ok = custom_material_is_right("water") && ok;
     expected = material_expected(0.0f, "");
     ok = material_is("empty", &expected) && ok;
     // Textures alone are shown as they are.
@@ -179,6 +204,13 @@ static u8 materials_and_their_textures(void) {
                                  "roughness_range = [1, 0.25]\nemissive = [1, 0.5, 0]\nemissive_strength = 4\nnormal_scale = 2\nocclusion = 0.75\nalpha = \"cutout\"\nalpha_cutoff = 0.3\ndouble_sided = true\n"
                                  "[ext_resource]\n1 = { id = \"711f9e37-b8ad-43cf-a297-127a25360e90\", path = \"res://textures/bark.png\" }\n2 = { path = \"res://models/pictures/my bark.png\" }\n"));
     expect_to_be_true(write_file("mtest://materials/empty.y_material", "!version = 1\n") && write_file("mtest://materials/broken.y_material", "!version = 1\nx\n"));
+    // With a shader of its own, which was moved too. Its values can have any name.
+    expect_to_be_true(write_file("mtest://shaders/moved/water.y_shader.wgsl", "x") &&
+                      write_file("mtest://shaders/moved/water.y_shader.wgsl.import", "!version = 1\nid = \"5f1c37a5-7c2f-4e39-bf0c-0d0f6fbb1a10\"\nimporter = \"wgsl\"\ntype = \"shader\"\n"));
+    expect_to_be_true(write_file("mtest://materials/water.y_material",
+                                 "!version = 1\nid = \"0c1f37a5-7c2f-4e39-bf0c-0d0f6fbb1a10\"\nshader = @ext(1)\ntint = [0.5, 1, 0]\nrows = [[1, 2], [3, 4.5]]\ncount = -3\nis_calm = true\nripples = @ext(2)\n"
+                                 "alpha = \"cutout\"\nalpha_cutoff = 0.25\ndouble_sided = true\n[ext_resource]\n1 = { id = \"5f1c37a5-7c2f-4e39-bf0c-0d0f6fbb1a10\", path = \"res://shaders/water.y_shader.wgsl\" }\n"
+                                 "2 = { id = \"711f9e37-b8ad-43cf-a297-127a25360e90\", path = \"res://textures/bark.png\" }\n"));
     expect_to_be_true(write_file("mtest://materials/textures.y_material", "!version = 1\nmetallic_roughness_map = \"rough\"\nemissive_map = \"glow\"\n"));
     expect_to_be_true(write_file("mtest://models/Box.obj", box) && write_file("mtest://models/Box.mtl", box_materials));
     vfs_unmount("mtest");

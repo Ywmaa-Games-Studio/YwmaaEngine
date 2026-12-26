@@ -20,13 +20,28 @@ YAPI void material_system_release(const char* name);
 YAPI MATERIAL* material_system_get_default(void);
 
 /**
- * @brief Changes one of a material's values, such as "albedo" or "roughness": all numbers of a .y_material file. Everything drawn with the material
- * shows it from the next frame on.
+ * @brief Changes one of a material's values, such as "albedo" or "roughness": all numbers of a .y_material file, also those
+ * of the material's own shader. Everything drawn with the material shows it from the next frame on.
  *
  * @param count How many numbers the value has.
  * @return False if the material has no such value.
  */
 YAPI b8 material_system_value_set(MATERIAL* m, const char* name, const f32* numbers, u32 count);
+
+/**
+ * @brief Once per frame on the main thread, before what the Render Thread needs is copied: goes on with shaders that are new
+ * or have changed, and sets their time.
+ */
+void material_system_update(void);
+
+/** @brief What to draw with: the material, or the default one as long as the material's shader isn't there or is wrong. */
+YAPI MATERIAL* material_system_drawn_get(MATERIAL* m);
+
+/** @brief What shaders of materials get as the time, in seconds. It starts again every hour. */
+f32 material_system_time_get(void);
+
+/** @brief Changes when material_system_drawn_get() does, or where the values of a material are. */
+YAPI u64 material_system_revision_get(void);
 
 /**
  * @brief Uploads the values that changed, for multi-draw. Call it once per frame outside a renderpass, before the world is
@@ -74,16 +89,24 @@ YAPI void material_system_ibl_maps_set(TEXTURE_MAP* env_cubemap, TEXTURE_MAP* ir
 YAPI b8 material_system_apply_instance(MATERIAL* m, b8 needs_update);
 
 /**
- * @brief Changes when a value does that shadows depend on: the alpha of a cutout material, or where it is cut off. Then
- * all shadows have to be drawn again.
+ * @brief Changes when something does that the holes in shadows depend on: a value, a shader, or the time if a shader uses it.
+ * Then all shadows have to be drawn again.
  */
 YAPI u64 material_system_shadow_revision_get(void);
 
 /**
- * @brief Applies a cutout material for drawing its shadow with shader.builtin.shadow_cutout, which has to be in use.
+ * @brief Applies what all materials with a shader have in common in shadows with holes. Its shadow shader has to be in use
+ * (systems/material_shader_system.h), here and below.
+ */
+b8 material_system_apply_shadow_global(u32 material_shader, const Matrice4* light_space, Vector3 view_position);
+
+/**
+ * @brief Applies a cutout material for drawing the shadow of an object.
+ * @param to_light From the object to the light, for light_space.
+ * @param model From the object to the world.
  * @return False if that failed, and the caster can't be drawn.
  */
-YAPI b8 material_system_apply_shadow(MATERIAL* m, u64 renderer_frame_number);
+b8 material_system_apply_shadow(MATERIAL* m, u64 renderer_frame_number, const Matrice4* to_light, const Matrice4* model);
 
 /**
  * @brief Applies local-level material data (typically just model matrix).

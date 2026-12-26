@@ -9,13 +9,13 @@
 #include "memory/scratch_arena.h"
 #include "data_structures/darray.h"
 #include "systems/resource_system.h"
+#include "systems/material_shader_system.h"
 #include "systems/material_system.h"
 #include "systems/render_view_system.h"
 #include "systems/shader_system.h"
 #include "systems/camera_system.h"
 #include "systems/light_system.h"
 #include "renderer/renderer_frontend.h"
-#include "renderer/render_extract.h"
 #include "renderer/shadow_map.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/light_grid.h"
@@ -25,7 +25,7 @@
 
 #define WORLD_MAX_SLOTS 16
 // Uniform buffer ranges have to start at a multiple of 256 bytes.
-#define WORLD_CULL_UNIFORM_STRIDE 1024u
+#define WORLD_CULL_UNIFORM_STRIDE 1280u
 STATIC_ASSERT(sizeof(GPU_CULL_UNIFORM) <= WORLD_CULL_UNIFORM_STRIDE, "WORLD_CULL_UNIFORM_STRIDE is too small.");
 // Draw commands: one range for the camera, then one per shadow cascade. Each has room for every object.
 #define WORLD_COMMAND_VIEWS (1u + SHADOW_MAP_CASCADE_COUNT)
@@ -51,6 +51,14 @@ typedef struct WORLD_HIZ_HISTORY {
     b8 valid;
 } WORLD_HIZ_HISTORY;
 
+/** @brief Objects that are drawn with the same pipeline, in one call with multi-draw. */
+typedef struct WORLD_GROUP {
+    /** @brief In the material shader system. */
+    u32 shader;
+    /** @brief E_SHADER_VARIANT bits. */
+    u32 variant;
+} WORLD_GROUP;
+
 /** @brief What on_prepare worked out for on_render of the same frame. */
 typedef struct WORLD_FRAME {
     b8 ready;
@@ -66,7 +74,6 @@ typedef struct WORLD_FRAME {
 
 typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     WORLD_FRAME frame;
-    SHADER* shader;
     Matrice4 projection_matrix;
     RENDER_LIGHT_GRID light_grid;
     Camera* world_camera;
@@ -82,10 +89,10 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     b8 shadow_layout_ready;
     SHADOW_CACHE shadow_cache;
     u64 shadow_unsynced_revision;  // of the object list, for when world_objects_sync() can't take it
-    // [1] is for casters with holes. It is missing if that shader doesn't work, and they are drawn like the others.
-    SHADER* shadow_shaders[2];
-    u16 shadow_light_space_locations[2];
-    u16 shadow_model_locations[2];
+    // For casters without holes. The others have one per material shader.
+    SHADER* shadow_shader;
+    u16 shadow_light_space_location;
+    u16 shadow_model_location;
     u64 shadow_material_revision;  // material_system_shadow_revision_get() of what is drawn
     b8 shadow_ready;
     //END Directional shadow map pass state.
@@ -114,9 +121,16 @@ typedef struct RENDER_VIEW_WORLD_INTERNAL_DATA {
     RHI_DRAW_INDEXED_INDIRECT_COMMAND* scratch_commands;
     u32* shadow_caster_indices;
     b8 all_support_mdi;
-    // How many objects each list of the culling has, see GPU_CULL_CAMERA_LISTS.
+    u64 synced_material_revision;  // material_system_revision_get()
+    // One per list of the culling, see GPU_CULL_CAMERA_LISTS, and how many objects are in each.
+    WORLD_GROUP camera_groups[GPU_CULL_CAMERA_LISTS];
+    u32 camera_group_count;
     u32 camera_list_counts[GPU_CULL_CAMERA_LISTS];
-    u32 shadow_list_counts[2];
+    // The first is for casters without holes, INVALID_ID. The others are material shaders.
+    u32 shadow_groups[GPU_CULL_SHADOW_LISTS];
+    u32 shadow_group_count;
+    u32 shadow_list_counts[GPU_CULL_SHADOW_LISTS];
+    b8 were_groups_full;
     b8 gpu_cull_ready;
     b8 objects_ready;
     //END World objects on the GPU.
@@ -378,6 +392,38 @@ static void world_objects_create(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
     }
 }
 
+static void world_groups_reset(RENDER_VIEW_WORLD_INTERNAL_DATA* data) {
+    data->camera_groups[0] = (WORLD_GROUP){.shader = MATERIAL_SHADER_BUILTIN};
+    data->camera_group_count = 1;
+    data->shadow_groups[0] = INVALID_ID;
+    data->shadow_group_count = 1;
+}
+
+// The material shader that a caster needs for its holes, or INVALID_ID if it has none.
+static u32 world_holes_shader_get(const MATERIAL* m) {
+    return m->alpha == MATERIAL_ALPHA_CUTOUT ? m->material_shader : INVALID_ID;
+}
+
+// Returns INVALID_ID if there are too many groups.
+static u32 world_camera_group_ensure(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const MATERIAL* m) {
+    for (u32 i = 0; i < data->camera_group_count; ++i) {
+        if (data->camera_groups[i].shader == m->material_shader && data->camera_groups[i].variant == m->variant) return i;
+    }
+    if (data->camera_group_count == GPU_CULL_CAMERA_LISTS) return INVALID_ID;
+    data->camera_groups[data->camera_group_count] = (WORLD_GROUP){.shader = m->material_shader, .variant = m->variant};
+    return data->camera_group_count++;
+}
+
+static u32 world_shadow_group_ensure(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const MATERIAL* m) {
+    const u32 shader = world_holes_shader_get(m);
+    for (u32 i = 0; i < data->shadow_group_count; ++i) {
+        if (data->shadow_groups[i] == shader) return i;
+    }
+    if (data->shadow_group_count == GPU_CULL_SHADOW_LISTS) return INVALID_ID;
+    data->shadow_groups[data->shadow_group_count] = shader;
+    return data->shadow_group_count++;
+}
+
 // Refreshes the CPU copies of the objects that changed since the last call, and tells the shadow cache where they are and
 // were.
 static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER_OBJECT_LIST* list) {
@@ -385,9 +431,12 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
         return false;
     }
     b8 same_list = data->synced_list_id != 0 && data->synced_list_id == list->source_id;
-    if (same_list && data->synced_list_revision == list->revision) {
+    const u64 material_revision = material_system_revision_get();
+    b8 same_materials = same_list && data->synced_material_revision == material_revision;
+    if (same_materials && data->synced_list_revision == list->revision) {
         return true;
     }
+    if (!same_materials) world_groups_reset(data);
 
     // Not the list's own revisions: switching to another list changes every object, however old they are.
     // Static, so that a recreated view never repeats a revision the backend has seen.
@@ -402,9 +451,21 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
     }
     for (u32 i = 0; i < list->count; ++i) {
         const RENDER_OBJECT* object = &list->objects[i];
-        if (!same_list || object->revision > data->synced_list_revision) {
+        if (!same_materials || object->revision > data->synced_list_revision) {
             GEOMETRY* g = object->draw.geometry;
-            MATERIAL* m = g->material ? g->material : material_system_get_default();
+            MATERIAL* m = material_system_drawn_get(g->material);
+            const u32 camera_group = object->transparent ? 0 : world_camera_group_ensure(data, m);
+            const u32 shadow_group = world_shadow_group_ensure(data, m);
+            if (camera_group == INVALID_ID || shadow_group == INVALID_ID) {
+                // Some groups may be from materials that are gone, so the next try starts from nothing.
+                data->synced_list_id = 0;
+                if (!same_materials) {
+                    if (!data->were_groups_full) PRINT_WARNING("There are too many different material shaders for multi-draw, so objects are drawn one by one.");
+                    data->were_groups_full = true;
+                    return false;
+                }
+                return world_objects_sync(data, list);
+            }
 
             RHI_MDI_OBJECT* mdi = &data->mdi_objects[i];
             mdi->revision = data->synced_revision;
@@ -412,15 +473,18 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
             mdi->material = m->place;
 
             GPU_CULL_OBJECT* cull = &data->cull_objects[i];
-            if (i < data->synced_count) {
-                shadow_cache_box_changed(&data->shadow_cache, cull->center, cull->half_extents);
+            // With only another shader, its shadow is the same. The material system knows about those with holes.
+            if (!same_list || i >= data->synced_count || object->revision > data->synced_list_revision) {
+                if (i < data->synced_count) {
+                    shadow_cache_box_changed(&data->shadow_cache, cull->center, cull->half_extents);
+                }
+                shadow_cache_box_changed(&data->shadow_cache, object->center, object->half_extents);
             }
-            shadow_cache_box_changed(&data->shadow_cache, object->center, object->half_extents);
             cull->center = object->center;
             cull->half_extents = object->half_extents;
             // Transparent objects are sorted and drawn by the CPU.
             cull->flags = GPU_CULL_OBJECT_FLAG_SHADOW | (object->transparent ? 0u : GPU_CULL_OBJECT_FLAG_CAMERA) |
-                          (m->variant << GPU_CULL_OBJECT_VARIANT_SHIFT);
+                          (camera_group << GPU_CULL_OBJECT_CAMERA_LIST_SHIFT) | (shadow_group << GPU_CULL_OBJECT_SHADOW_LIST_SHIFT);
 
             RHI_DRAW_INDEXED_INDIRECT_COMMAND* solo = &data->solo_commands[i];
             yzero_memory(solo, sizeof(*solo));
@@ -442,8 +506,8 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
             data->all_support_mdi = false;
         }
         const u32 flags = data->cull_objects[i].flags;
-        if (flags & GPU_CULL_OBJECT_FLAG_CAMERA) data->camera_list_counts[gpu_cull_list(0, flags)]++;
-        data->shadow_list_counts[gpu_cull_list(1, flags) - GPU_CULL_CAMERA_LISTS]++;
+        if (flags & GPU_CULL_OBJECT_FLAG_CAMERA) data->camera_list_counts[gpu_cull_view_list(0, flags)]++;
+        data->shadow_list_counts[gpu_cull_view_list(1, flags)]++;
     }
     // Objects that are gone.
     for (u32 i = list->count; i < data->synced_count; ++i) {
@@ -451,6 +515,7 @@ static b8 world_objects_sync(RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER
     }
     data->synced_list_id = list->source_id;
     data->synced_list_revision = list->revision;
+    data->synced_material_revision = material_revision;
     data->synced_count = list->count;
     return true;
 }
@@ -517,16 +582,15 @@ static b8 world_objects_upload(RENDER_VIEW_WORLD_INTERNAL_DATA* data, u32 count,
  * @param out_counts How many commands each list of the view has.
  */
 static b8 world_commands_upload(RENDER_VIEW_WORLD_INTERNAL_DATA* data, u64 offset, const u32* indices, u32 count, u32 view, u32* out_counts) {
-    const u32 list_count = view == 0 ? GPU_CULL_CAMERA_LISTS : 2u;
-    const u32 first_list = gpu_cull_list(view, 0);
+    const u32 list_count = view == 0 ? data->camera_group_count : data->shadow_group_count;
     u32 next[GPU_CULL_CAMERA_LISTS] = {0};
     yzero_memory(out_counts, list_count * sizeof(u32));
     for (u32 n = 0; n < count; ++n) {
-        out_counts[gpu_cull_list(view, data->cull_objects[indices[n]].flags) - first_list]++;
+        out_counts[gpu_cull_view_list(view, data->cull_objects[indices[n]].flags)]++;
     }
     for (u32 i = 1; i < list_count; ++i) next[i] = next[i - 1] + out_counts[i - 1];
     for (u32 n = 0; n < count; ++n) {
-        RHI_DRAW_INDEXED_INDIRECT_COMMAND* command = &data->scratch_commands[next[gpu_cull_list(view, data->cull_objects[indices[n]].flags) - first_list]++];
+        RHI_DRAW_INDEXED_INDIRECT_COMMAND* command = &data->scratch_commands[next[gpu_cull_view_list(view, data->cull_objects[indices[n]].flags)]++];
         *command = data->mdi_commands[indices[n]];
         command->instance_count = 1;
     }
@@ -607,23 +671,6 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
         yzero_memory(self->internal_data, sizeof(RENDER_VIEW_WORLD_INTERNAL_DATA));
         RENDER_VIEW_WORLD_INTERNAL_DATA* data = self->internal_data;
 
-        // TODO: move to material system and get a reference here instead.
-        // Builtin material shader.
-        const char* shader_name = "shader.builtin.material";
-        RESOURCE config_resource;
-        if (!resource_system_load(shader_name, RESOURCE_TYPE_SHADER, 0, &config_resource)) {
-            PRINT_ERROR("Failed to load builtin material shader.");
-            return false;
-        }
-        SHADER_CONFIG* config = (SHADER_CONFIG*)config_resource.data;
-        // NOTE: Assuming the first pass since that's all this view has.
-        if (!shader_system_create(&self->passes[0], config, renderer_get_backend_api())) {
-            PRINT_ERROR("Failed to load builtin material shader.");
-            return false;
-        }
-        resource_system_unload(&config_resource);
-        // Get either the custom shader override or the defined default.
-        data->shader = shader_system_get(self->custom_shader_name ? self->custom_shader_name : shader_name);
         data->world_camera = camera_system_get_default();
 
         // TODO: Obtain from scene
@@ -697,18 +744,17 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
 
             b8 map_ok = renderer_texture_map_resources_acquire(&data->shadow_map);
 
-            static const char* const shadow_shader_names[2] = {"shader.builtin.shadow", "shader.builtin.shadow_cutout"};
-            for (u32 i = 0; i < 2 && map_ok; ++i) {
-                RESOURCE shadow_shader_res;
-                if (!resource_system_load(shadow_shader_names[i], RESOURCE_TYPE_SHADER, 0, &shadow_shader_res)) continue;
+            static const char* const shadow_shader_name = "shader.builtin.shadow";
+            RESOURCE shadow_shader_res;
+            if (map_ok && resource_system_load(shadow_shader_name, RESOURCE_TYPE_SHADER, 0, &shadow_shader_res)) {
                 if (shader_system_create(&data->shadow_pass, (SHADER_CONFIG*)shadow_shader_res.data, renderer_get_backend_api())) {
-                    data->shadow_shaders[i] = shader_system_get(shadow_shader_names[i]);
-                    data->shadow_light_space_locations[i] = shader_system_uniform_index(data->shadow_shaders[i], "light_space");
-                    data->shadow_model_locations[i] = shader_system_uniform_index(data->shadow_shaders[i], "model");
+                    data->shadow_shader = shader_system_get(shadow_shader_name);
+                    data->shadow_light_space_location = shader_system_uniform_index(data->shadow_shader, "light_space");
+                    data->shadow_model_location = shader_system_uniform_index(data->shadow_shader, "model");
                 }
                 resource_system_unload(&shadow_shader_res);
             }
-            data->shadow_ready = data->shadow_shaders[0] != 0;
+            data->shadow_ready = data->shadow_shader != 0;
             if (data->shadow_ready) {
                 Vector4 disabled_splits = Vector4_zero();
                 material_system_shadow_state_set(0, 0, &disabled_splits, &data->shadow_map);
@@ -717,6 +763,12 @@ b8 render_view_world_on_create(struct RENDER_VIEW* self) {
             }
         }
         //END Directional shadow map setup.
+
+        // NOTE: Assuming the first pass since that's all this view has.
+        if (!material_shaders_init(&self->passes[0], data->shadow_ready ? &data->shadow_pass : 0)) {
+            PRINT_ERROR("Failed to load builtin material shader.");
+            return false;
+        }
 
         world_objects_create(data);
 
@@ -891,18 +943,31 @@ void render_view_world_on_packet_destroy(const struct RENDER_VIEW* self, struct 
     yzero_memory(packet, sizeof(RENDER_VIEW_PACKET));
 }
 
-// Draws the shadow casters with or without holes one by one, for when multi-draw can't.
+// Finds the groups of shadow casters in a list that isn't synced: first those without holes, then one per shader.
+static u32 world_shadow_groups_find(const RENDER_OBJECT_LIST* list, u32 out_groups[1 + MATERIAL_SHADERS_MAX]) {
+    u32 count = 0, known = 0;
+    out_groups[count++] = INVALID_ID;
+    for (u32 i = 0; i < list->count; ++i) {
+        const u32 shader = world_holes_shader_get(material_system_drawn_get(list->objects[i].draw.geometry->material));
+        if (shader == INVALID_ID || (known & (1u << shader))) continue;
+        known |= 1u << shader;
+        out_groups[count++] = shader;
+    }
+    return count;
+}
+
+// Draws the shadow casters of a group one by one, for when multi-draw can't.
 static b8 world_shadows_draw(
     RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER_OBJECT_LIST* list, const Vector4 planes[6], const Matrice4* light_space, Vector4 viewport,
-    Vector4 scissor, b8 has_holes, u64 frame_number) {
-    // Better shadows without holes than none.
-    const b8 is_cutout = has_holes && data->shadow_shaders[1];
-    SHADER* shader = data->shadow_shaders[is_cutout ? 1 : 0];
+    Vector4 scissor, u32 group, Vector3 view_position, u64 frame_number) {
+    const b8 has_holes = group != INVALID_ID;
+    SHADER* shader = has_holes ? shader_system_get_by_id(material_shader_get(group)->shadow_shader) : data->shadow_shader;
+    if (!shader) return false;
     b8 is_ready = false;
     for (u32 i = 0; i < list->count; ++i) {
         RENDER_OBJECT* object = &list->objects[i];
-        MATERIAL* m = object->draw.geometry->material;
-        if (has_holes != (m && m->alpha == MATERIAL_ALPHA_CUTOUT)) continue;
+        MATERIAL* m = material_system_drawn_get(object->draw.geometry->material);
+        if (world_holes_shader_get(m) != group) continue;
         if (!gpu_driven_aabb_in_planes(planes, object->center, object->half_extents)) continue;
         if (!is_ready) {
             // Also bound again if the pass before used it last, which the shader system would skip.
@@ -910,15 +975,72 @@ static b8 world_shadows_draw(
             // The global uniform is always the identity, so Vulkan's static global UBO never changes in a frame;
             // each draw multiplies model * light_space into its per-draw local uniform / push constant.
             Matrice4 identity = Matrice4_identity();
-            shader_system_uniform_set_by_index(data->shadow_light_space_locations[is_cutout ? 1 : 0], &identity);
-            shader_system_apply_global();
+            if (has_holes) {
+                if (!material_system_apply_shadow_global(group, &identity, view_position)) return false;
+            } else {
+                shader_system_uniform_set_by_index(data->shadow_light_space_location, &identity);
+                shader_system_apply_global();
+            }
             renderer_viewport_set(viewport);
             renderer_scissor_set(scissor);
             is_ready = true;
         }
-        if (is_cutout && (m->shadow_internal_id == INVALID_ID || !material_system_apply_shadow(m, frame_number))) continue;
         Matrice4 light_mvp = Matrice4_multiply(object->draw.model, *light_space);
-        shader_system_uniform_set_by_index(data->shadow_model_locations[is_cutout ? 1 : 0], &light_mvp);
+        if (has_holes) {
+            if (!material_system_apply_shadow(m, frame_number, &light_mvp, &object->draw.model)) continue;
+        } else {
+            shader_system_uniform_set_by_index(data->shadow_model_location, &light_mvp);
+        }
+        renderer_geometry_draw(&object->draw);
+    }
+    return true;
+}
+
+/** @brief What is bound while objects are drawn one by one. */
+typedef struct WORLD_BINDINGS {
+    /** @brief In the shader system. INVALID_ID at first. */
+    u32 shader_id;
+    /** @brief INVALID_ID if none is. */
+    u32 variant;
+} WORLD_BINDINGS;
+
+// Draws one object with everything it needs. False only if nothing can be drawn at all.
+static b8 world_object_draw(
+    RENDER_VIEW_WORLD_INTERNAL_DATA* data, const RENDER_VIEW_PACKET* packet, WORLD_BINDINGS* bindings, u32 index, b8 use_commands, u64 frame_number) {
+    RENDER_OBJECT* object = &packet->objects->objects[index];
+    MATERIAL* m = material_system_drawn_get(object->draw.geometry->material);
+    SHADER* shader = shader_system_get_by_id(m->shader_id);
+    if (bindings->shader_id != m->shader_id) {
+        // Also bound again if it was in use before multi-draw, which the shader system would skip.
+        if (!shader_system_use_by_id(m->shader_id) || !renderer_shader_use(shader)) {
+            PRINT_ERROR("Failed to use material shader. Render frame failed.");
+            return false;
+        }
+        // TODO: Find a generic way to request data such as ambient color (which should be from a scene),
+        // and mode (from the renderer)
+        if (!material_system_apply_global(m->shader_id, frame_number, &packet->eyes, &packet->ambient_color, data->render_mode)) {
+            PRINT_ERROR("Failed to use apply globals for material shader. Render frame failed.");
+            return false;
+        }
+        *bindings = (WORLD_BINDINGS){.shader_id = m->shader_id, .variant = INVALID_ID};
+    }
+    if (bindings->variant != m->variant) {
+        bindings->variant = INVALID_ID;
+        if (!renderer_shader_variant_use(shader, m->variant)) return true;
+        bindings->variant = m->variant;
+    }
+
+    if (!material_system_apply_instance(m, m->render_frame_number != (u32)frame_number)) {
+        PRINT_WARNING("Failed to apply material '%s'. Skipping draw.", m->name);
+        return true;
+    }
+    m->render_frame_number = (u32)frame_number;
+    material_system_apply_local(m, &object->draw.model);
+
+    if (use_commands && data->solo_commands[index].index_count > 0) {
+        renderer_geometry_draw_indirect(
+            &object->draw, &data->commands_buf, data->frame.commands_offset + (u64)index * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
+    } else {
         renderer_geometry_draw(&object->draw);
     }
     return true;
@@ -942,7 +1064,6 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
     light_grid_build(&data->light_grid, &packet->eyes, lights, light_count);
     renderer_light_grid_set(&data->light_grid);
 
-    const RENDER_EXTRACT_FRAME* active_extract = render_extract_active_get();
     for (u32 i = 0; i < 16; ++i) {
         if (packet->eyes.projections[0].data[i] == data->projection_matrix.data[i]) continue;
         // Another window size or lens.
@@ -960,9 +1081,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         data->shadow_cache = (SHADOW_CACHE){0};
     }
 
-    u64 shadow_material_rev = (active_extract && active_extract->materials.valid)
-        ? active_extract->materials.shadow_revision
-        : material_system_shadow_revision_get();
+    const u64 shadow_material_rev = material_system_shadow_revision_get();
     if (data->shadow_material_revision != shadow_material_rev) {
         data->shadow_material_revision = shadow_material_rev;
         data->shadow_cache = (SHADOW_CACHE){0};
@@ -1024,7 +1143,7 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         uniform.view_count = gpu_cull_shadows ? 1u + drawn_cascade_count : 1u;
         uniform.command_stride = RENDER_OBJECT_MAX_COUNT;
         uniform.pack_commands = world_mdi ? 1u : 0u;
-        gpu_driven_lists_set(&uniform, data->camera_list_counts, data->shadow_list_counts);
+        gpu_driven_lists_set(&uniform, data->camera_list_counts, data->camera_group_count, data->shadow_list_counts, data->shadow_group_count);
         if (gfx.hiz_occlusion_enabled && data->hiz_ready && hiz_history->valid) {
             uniform.hiz_enabled = 1u;
             uniform.hiz_slot_offset_floats = hiz_history->last_slot * WORLD_HIZ_SLOT_FLOATS;
@@ -1065,15 +1184,19 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
         } else if (!gpu_cull) {
             world_mdi = false;
         }
-        u64 first = 0;
-        for (u32 i = 0; i < GPU_CULL_CAMERA_LISTS && world_mdi; ++i) {
-            if (list_counts[i] == 0) continue;
-            world_ranges[world_range_count++] = (RHI_MDI_DRAW_RANGE){
-                .variant = i,
-                .draw_count = list_counts[i],
-                .indirect_offset = commands_offset + first * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
-                .count_offset = visibility_offset + i * sizeof(u32)};
-            first += list_counts[i];
+        // Those with holes come last, when more of what they cover is drawn already.
+        for (u32 cutout = 0; cutout < 2 && world_mdi; ++cutout) {
+            u64 first = 0;
+            for (u32 i = 0; i < data->camera_group_count; first += list_counts[i++]) {
+                const WORLD_GROUP group = data->camera_groups[i];
+                if (list_counts[i] == 0 || ((group.variant & SHADER_VARIANT_CUTOUT) != 0) != (cutout == 1)) continue;
+                world_ranges[world_range_count++] = (RHI_MDI_DRAW_RANGE){
+                    .shader = material_shader_get(group.shader)->world_source,
+                    .variant = group.variant,
+                    .draw_count = list_counts[i],
+                    .indirect_offset = commands_offset + first * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
+                    .count_offset = visibility_offset + i * sizeof(u32)};
+            }
         }
     }
     //END Bring the GPU's objects up to date and cull them.
@@ -1090,10 +1213,14 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
 
         // Shadow casters per cascade, for whatever the GPU doesn't cull.
         u32* caster_indices = data->shadow_caster_indices;
-        // Per cascade: casters without holes, and those with.
-        RHI_MDI_SHADOW_CASCADE_BATCH batches[SHADOW_MAP_CASCADE_COUNT][2];
+        // Per cascade: casters without holes, and those with, for each of their shaders.
+        RHI_MDI_SHADOW_CASCADE_BATCH batches[SHADOW_MAP_CASCADE_COUNT][GPU_CULL_SHADOW_LISTS];
+        u32 groups[1 + MATERIAL_SHADERS_MAX];
+        const u32 group_count = objects_synced ? data->shadow_group_count : world_shadow_groups_find(list, groups);
+        if (objects_synced) ycopy_memory(groups, data->shadow_groups, group_count * sizeof(u32));
         for (u32 d = 0; d < drawn_cascade_count && shadow_mdi; ++d) {
-            u32 counts[2] = {data->shadow_list_counts[0], data->shadow_list_counts[1]};
+            u32 counts[GPU_CULL_SHADOW_LISTS];
+            ycopy_memory(counts, data->shadow_list_counts, sizeof(counts));
             const u64 cascade_offset = commands_offset + (1u + d) * WORLD_COMMAND_RANGE_SIZE;
             if (!gpu_cull_shadows) {
                 u32 casters = 0;
@@ -1104,15 +1231,19 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
                 }
                 shadow_mdi = world_commands_upload(data, cascade_offset, caster_indices, casters, 1, counts);
             }
-            for (u32 i = 0; i < 2; ++i) {
+            const u32 first_list = gpu_cull_first_list(1u + d, data->camera_group_count, data->shadow_group_count);
+            u64 first = 0;
+            for (u32 i = 0; i < group_count; first += counts[i++]) {
                 batches[d][i] = (RHI_MDI_SHADOW_CASCADE_BATCH){
-                    .cutout = i == 1,
+                    .shader = i > 0 ? material_shader_get(groups[i])->shadow_source : 0,
                     .light_space = cascades.light_spaces[drawn_cascades[d]],
+                    .view_position = packet->shadow_position,
+                    .time = material_system_time_get(),
                     .viewport = viewport,
                     .scissor = scissor,
-                    .indirect_offset = cascade_offset + (i == 1 ? counts[0] : 0) * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
+                    .indirect_offset = cascade_offset + first * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND),
                     .draw_count = counts[i],
-                    .count_offset = visibility_offset + (gpu_cull_list(1u + d, 0) + i) * sizeof(u32)};
+                    .count_offset = visibility_offset + (first_list + i) * sizeof(u32)};
             }
         }
 
@@ -1126,15 +1257,15 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
                 continue;
             }
             b8 shadows_drawn = true;
-            for (u32 i = 0; i < 2; ++i) {
+            for (u32 i = 0; i < group_count; ++i) {
                 // Without a synced list, nobody has counted them.
-                const b8 has_holes = i == 1;
+                const b8 has_holes = i > 0;
                 if (objects_synced && data->shadow_list_counts[i] == 0) continue;
                 // Holes need the values and textures of the materials, which only world_mdi has uploaded.
                 b8 drawn = shadow_mdi && (!has_holes || materials_uploaded) &&
                            renderer_mdi_shadow_draw(&data->shadow_pass, &data->commands_buf, gpu_cull_shadows ? &data->visibility_buf : 0, &batches[d][i], 1);
                 if (!drawn) {
-                    drawn = world_shadows_draw(data, list, cascade_planes[d], light_space, viewport, scissor, has_holes, frame_number);
+                    drawn = world_shadows_draw(data, list, cascade_planes[d], light_space, viewport, scissor, groups[i], packet->shadow_position, frame_number);
                 }
                 shadows_drawn = shadows_drawn && drawn;
             }
@@ -1251,7 +1382,8 @@ b8 render_view_world_on_prepare(const struct RENDER_VIEW* self, const struct REN
 
 b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct RENDER_VIEW_PACKET* packet, u64 frame_number, u64 render_target_index) {
     RENDER_VIEW_WORLD_INTERNAL_DATA* data = self->internal_data;
-    u32 shader_id = data->shader->id;
+    // The last one that was in use.
+    u32 shader_id = material_shader_get(MATERIAL_SHADER_BUILTIN)->world_shader;
     if (!data->frame.ready) {
         PRINT_ERROR("render_view_world_on_render needs render_view_world_on_prepare first.");
         return false;
@@ -1260,7 +1392,6 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
     const b8 gpu_cull = data->frame.gpu_cull;
     const b8 world_mdi = data->frame.world_mdi;
     const b8 cubes_active = data->frame.cubes_active;
-    const u64 commands_offset = data->frame.commands_offset;
     const u64 cube_indirect_offset = data->frame.cube_indirect_offset;
 
     RENDERER_GRAPHICS_SETTINGS gfx = renderer_graphics_settings_get();
@@ -1292,63 +1423,34 @@ b8 render_view_world_on_render(const struct RENDER_VIEW* self, const struct REND
         }
 
         if ((!mdi_drawn && object_count > 0) || packet->transparent_count > 0) {
-            if (!shader_system_use_by_id(shader_id)) {
+            WORLD_BINDINGS bindings = {.shader_id = INVALID_ID, .variant = INVALID_ID};
+            b8 are_drawn = true;
+            // Opaque objects first (unless they are already drawn), shader by shader so that there is little to switch.
+            const u32 opaque_count = mdi_drawn ? 0 : (packet->opaque_indices ? packet->opaque_count : object_count);
+            u32 shaders = 0;
+            for (u32 n = 0; n < opaque_count; ++n) {
+                const u32 index = packet->opaque_indices ? packet->opaque_indices[n] : n;
+                shaders |= 1u << material_system_drawn_get(list->objects[index].draw.geometry->material)->material_shader;
+            }
+            for (u32 s = 0; s < MATERIAL_SHADERS_MAX && are_drawn; ++s) {
+                if (!(shaders & (1u << s))) continue;
+                for (u32 n = 0; n < opaque_count && are_drawn; ++n) {
+                    const u32 index = packet->opaque_indices ? packet->opaque_indices[n] : n;
+                    if (list->objects[index].transparent || material_system_drawn_get(list->objects[index].draw.geometry->material)->material_shader != s) continue;
+                    // world_mdi: the commands are for a single call, so they can't be used here if that call failed.
+                    are_drawn = world_object_draw(data, packet, &bindings, index, gpu_cull && !world_mdi, frame_number);
+                }
+            }
+            // Then the transparent ones, in their order.
+            for (u32 n = 0; n < packet->transparent_count && are_drawn; ++n) {
+                are_drawn = world_object_draw(data, packet, &bindings, packet->transparent_indices[n], false, frame_number);
+            }
+            if (!are_drawn) {
                 renderer_renderpass_end(pass);
                 renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
-                PRINT_ERROR("Failed to use material shader. Render frame failed.");
                 return false;
             }
-
-            // Apply globals
-            // TODO: Find a generic way to request data such as ambient color (which should be from a scene),
-            // and mode (from the renderer)
-            if (!material_system_apply_global(shader_id, frame_number, &packet->eyes, &packet->ambient_color, data->render_mode)) {
-                renderer_renderpass_end(pass);
-                renderer_gpu_timing_scope_end(RHI_GPU_TIMING_SCOPE_WORLD);
-                PRINT_ERROR("Failed to use apply globals for material shader. Render frame failed.");
-                return false;
-            }
-
-            // Which pipeline is bound. Materials mostly need variant 0, so there is little to switch.
-            u32 variant = 0;
-            // Opaque objects first (unless they are already drawn), then the sorted transparent ones.
-            u32 opaque_count = mdi_drawn ? 0 : (packet->opaque_indices ? packet->opaque_count : object_count);
-            for (u32 n = 0; n < opaque_count + packet->transparent_count; ++n) {
-                b8 is_opaque = n < opaque_count;
-                u32 index = !is_opaque ? packet->transparent_indices[n - opaque_count]
-                                       : (packet->opaque_indices ? packet->opaque_indices[n] : n);
-                RENDER_OBJECT* object = &list->objects[index];
-                if (is_opaque && object->transparent) {
-                    continue;
-                }
-                MATERIAL* m = object->draw.geometry->material ? object->draw.geometry->material : material_system_get_default();
-
-                b8 needs_update = m->render_frame_number != frame_number;
-                if (!material_system_apply_instance(m, needs_update)) {
-                    PRINT_WARNING("Failed to apply material '%s'. Skipping draw.", m->name);
-                    continue;
-                } else {
-                    m->render_frame_number = frame_number;
-                }
-
-                material_system_apply_local(m, &object->draw.model);
-                if (m->variant != variant && renderer_shader_variant_use(data->shader, m->variant)) {
-                    variant = m->variant;
-                }
-
-                // world_mdi: the commands are for a single call, so they can't be used here if that call failed.
-                if (is_opaque && gpu_cull && !world_mdi && data->solo_commands[index].index_count > 0) {
-                    renderer_geometry_draw_indirect(
-                        &object->draw,
-                        &data->commands_buf,
-                        commands_offset + (u64)index * sizeof(RHI_DRAW_INDEXED_INDIRECT_COMMAND));
-                } else {
-                    renderer_geometry_draw(&object->draw);
-                }
-            }
-            if (variant != 0) {
-                renderer_shader_variant_use(data->shader, 0);
-            }
+            if (bindings.shader_id != INVALID_ID) shader_id = bindings.shader_id;
         }
 
         if (cubes_active) {

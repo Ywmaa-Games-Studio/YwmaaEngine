@@ -95,7 +95,7 @@ static b8 shader_loader_load(struct RESOURCE_LOADER* self, const char* name, voi
             // Ignore this now.
         } else if (strings_equali(trimmed_var_name, "stages")) {
             // Parse the stages
-            char** stage_names = darray_create(char*);
+            char** stage_names = resource_data->stage_names;
             u32 count = string_split(trimmed_value, ',', &stage_names, true, true);
             resource_data->stage_names = stage_names;
             // Ensure stage name and stage file name count are the same, as they should align.
@@ -120,7 +120,6 @@ static b8 shader_loader_load(struct RESOURCE_LOADER* self, const char* name, voi
             }
         } else if (strings_equali(trimmed_var_name, "vulkan_stagefiles")) {
             // Parse the stage file names
-            resource_data->vulkan_stage_filenames = darray_create(char*);
             u32 count = string_split(trimmed_value, ',', &resource_data->vulkan_stage_filenames, true, true);
             // Ensure stage name and stage file name count are the same, as they should align.
             if (resource_data->stage_count == 0) {
@@ -130,7 +129,6 @@ static b8 shader_loader_load(struct RESOURCE_LOADER* self, const char* name, voi
             }
         } else if (strings_equali(trimmed_var_name, "webgpu_stagefiles")) {
             // Parse the stage file names
-            resource_data->webgpu_stage_filenames = darray_create(char*);
             u32 count = string_split(trimmed_value, ',', &resource_data->webgpu_stage_filenames, true, true);
             // Ensure stage name and stage file name count are the same, as they should align.
             if (resource_data->stage_count == 0) {

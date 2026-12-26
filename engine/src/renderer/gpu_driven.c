@@ -94,10 +94,12 @@ b8 gpu_driven_aabb_in_planes(const Vector4 planes[6], Vector3 center, Vector3 ha
     return true;
 }
 
-void gpu_driven_lists_set(GPU_CULL_UNIFORM* uniform, const u32 camera_counts[GPU_CULL_CAMERA_LISTS], const u32 shadow_counts[2]) {
+void gpu_driven_lists_set(GPU_CULL_UNIFORM* uniform, const u32* camera_counts, u32 camera_list_count, const u32* shadow_counts, u32 shadow_list_count) {
+    uniform->camera_list_count = camera_list_count;
+    uniform->shadow_list_count = shadow_list_count;
     for (u32 view = 0, list = 0; view < GPU_CULL_MAX_VIEWS; ++view) {
         const u32* counts = view == 0 ? camera_counts : shadow_counts;
-        const u32 list_count = view == 0 ? GPU_CULL_CAMERA_LISTS : 2u;
+        const u32 list_count = view == 0 ? camera_list_count : shadow_list_count;
         u32 first = view * uniform->command_stride;
         for (u32 i = 0; i < list_count; ++i, ++list) {
             uniform->lists[list] = (GPU_CULL_LIST){.first = first, .count = counts[i]};
@@ -118,7 +120,7 @@ u32 gpu_driven_cull_cpu(const GPU_CULL_UNIFORM* uniform, const GPU_CULL_OBJECT* 
         for (u32 i = 0; i < uniform->object_count; ++i) {
             b8 visible = (objects[i].flags & flag) != 0 &&
                          gpu_driven_aabb_in_planes(&uniform->planes[view * 6], objects[i].center, objects[i].half_extents);
-            const u32 list = gpu_cull_list(view, objects[i].flags);
+            const u32 list = gpu_cull_first_list(view, uniform->camera_list_count, uniform->shadow_list_count) + gpu_cull_view_list(view, objects[i].flags);
             if (!uniform->pack_commands) {
                 out_commands[view * uniform->command_stride + i].instance_count = visible ? 1u : 0u;
             } else if (visible) {
@@ -129,7 +131,8 @@ u32 gpu_driven_cull_cpu(const GPU_CULL_UNIFORM* uniform, const GPU_CULL_OBJECT* 
             total_visible += visible ? 1u : 0u;
         }
     }
-    for (u32 list = 0; uniform->pack_commands && view_count > 0 && list < GPU_CULL_CAMERA_LISTS + (view_count - 1u) * 2u; ++list) {
+    const u32 list_count = uniform->pack_commands ? gpu_cull_first_list(view_count, uniform->camera_list_count, uniform->shadow_list_count) : 0;
+    for (u32 list = 0; list < list_count; ++list) {
         for (u32 i = counts[list]; i < uniform->lists[list].count; ++i) {
             out_commands[uniform->lists[list].first + i].instance_count = 0;
         }

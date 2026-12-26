@@ -83,9 +83,11 @@ b8 load_game_lib(APPLICATION* app) {
 b8 watched_file_updated(u16 code, void* sender, void* listener_inst, EVENT_CONTEXT context) {
     if (code == EVENT_CODE_WATCHED_FILE_WRITTEN) {
         APPLICATION* app = (APPLICATION*)listener_inst;
-        if (context.data.u32[0] == app->game_library.watch_id) {
-            PRINT_INFO("Hot-Reloading game library.");
+        // Shaders are watched too.
+        if (context.data.u32[0] != app->game_library.watch_id) {
+            return false;
         }
+        PRINT_INFO("Hot-Reloading game library.");
 
         // Tell the app it is about to be unloaded.
         app->lib_on_unload(app);

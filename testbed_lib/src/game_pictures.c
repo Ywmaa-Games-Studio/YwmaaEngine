@@ -69,6 +69,13 @@ typedef enum PICTURE_CHANGE {
     // Without loading anything, but its shadow has to change too.
     PICTURE_CHANGE_HOLES_FILLED,
     PICTURE_CHANGE_HOLES_REMOVED,
+    // A material with a shader of its own, which has holes too.
+    PICTURE_CHANGE_SHADER_ADDED,
+    // Without loading anything, but its shadow has to change too.
+    PICTURE_CHANGE_SHADER_CHANGED,
+    // One whose shader doesn't work.
+    PICTURE_CHANGE_SHADER_WRONG,
+    PICTURE_CHANGE_SHADER_REMOVED,
     PICTURE_CHANGE_SHADOWS_OFF,
     PICTURE_CHANGE_SHADOWS_ON,
     // Debug lines, also in all changes after this one.
@@ -83,9 +90,10 @@ typedef enum PICTURE_CHANGE {
 
 // Also in test/pictures/main.zig.
 static const char* change_names[PICTURE_CHANGE_COUNT] = {
-    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shadows-off", "shadows-on", "lines-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
+    "sun-turned", "box-added", "box-moved", "box-hidden", "box-shown", "material-changed", "box-moving", "box-removed", "holes-added", "holes-filled", "holes-removed", "shader-added", "shader-changed", "shader-wrong", "shader-removed", "shadows-off", "shadows-on", "lines-shown", "resized", "rebuilt", "camera-moved", "camera-turned",
 };
 #define HOLES_MATERIAL "pictures_holes"
+#define SHADER_MATERIAL "pictures_shader"
 #define CHANGE_VIEWPOINT 1
 // Close to walls, where all cascades are seen.
 #define TRAVEL_VIEWPOINT 0
@@ -209,15 +217,15 @@ static void box_color_set(Vector4 color) {
     material_system_release("cobblestone");
 }
 
-static void holes_place(TESTBED_GAME_STATE* state) {
+static void holes_place(TESTBED_GAME_STATE* state, const char* material) {
     game_world_box_place(&state->world, &state->world.pictures_box, "pictures_box", (Vector3){{{-22.0f, 85.0f, 45.0f}}}, (Vector3){{{24.0f, 24.0f, 24.0f}}});
-    game_world_material_set(&state->world, state->world.pictures_box, HOLES_MATERIAL);
+    game_world_material_set(&state->world, state->world.pictures_box, material);
 }
 
-static void holes_cutoff_set(f32 cutoff) {
-    MATERIAL* material = material_system_acquire(HOLES_MATERIAL);
-    material_system_value_set(material, "alpha_cutoff", &cutoff, 1);
-    material_system_release(HOLES_MATERIAL);
+static void material_number_set(const char* material_name, const char* name, f32 number) {
+    MATERIAL* material = material_system_acquire(material_name);
+    material_system_value_set(material, name, &number, 1);
+    material_system_release(material_name);
 }
 
 static void box_remove(TESTBED_GAME_STATE* state) {
@@ -301,13 +309,26 @@ static b8 change_make(TESTBED_GAME_STATE* state, PICTURE_CHANGE change) {
             box_remove(state);
             return false;
         case PICTURE_CHANGE_HOLES_ADDED:
-            holes_place(state);
+            holes_place(state, HOLES_MATERIAL);
             return true;
         case PICTURE_CHANGE_HOLES_FILLED:
-            holes_cutoff_set(0.0f);
+            material_number_set(HOLES_MATERIAL, "alpha_cutoff", 0.0f);
             return false;
         case PICTURE_CHANGE_HOLES_REMOVED:
-            holes_cutoff_set(0.5f);
+            material_number_set(HOLES_MATERIAL, "alpha_cutoff", 0.5f);
+            box_remove(state);
+            return false;
+        case PICTURE_CHANGE_SHADER_ADDED:
+            holes_place(state, SHADER_MATERIAL);
+            return true;
+        case PICTURE_CHANGE_SHADER_CHANGED:
+            material_number_set(SHADER_MATERIAL, "gap", 0.7f);
+            return false;
+        case PICTURE_CHANGE_SHADER_WRONG:
+            material_number_set(SHADER_MATERIAL, "gap", 0.4f);
+            holes_place(state, "pictures_wrong");
+            return true;
+        case PICTURE_CHANGE_SHADER_REMOVED:
             box_remove(state);
             return false;
         case PICTURE_CHANGE_SHADOWS_OFF:

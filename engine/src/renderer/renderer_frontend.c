@@ -1979,6 +1979,9 @@ b8 renderer_draw_frame(RENDER_PACKET* packet, const struct FRAME_DATA* p_frame_d
     extract->camera_projection = state_ptr->camera_projection;
     extract->sync_after = renderer_picture_is_pending();
 
+    // May wait for the Render Thread: then it has nothing to do until this frame is submitted.
+    material_system_update();
+
     // STAGE_RENDER_EXTRACT: snapshot all inputs read by renderer_draw_frame.
     light_system_extract_snapshot(&extract->lights);
     material_system_extract_snapshot(&extract->materials);
@@ -2758,6 +2761,24 @@ b8 renderer_shader_use(SHADER* s) {
 b8 renderer_shader_variant_use(SHADER* s, u32 variant) {
     RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
     return state_ptr->plugin.shader_variant_use(&state_ptr->plugin, s, variant);
+}
+
+E_RHI_SHADER_STATUS renderer_shader_variant_prepare(SHADER* s, u32 variant) {
+    renderer_flush_if_main();
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return state_ptr->plugin.shader_variant_prepare(&state_ptr->plugin, s, variant);
+}
+
+b8 renderer_mdi_shader_prepare(RENDERPASS* pass, const char* shader, u32 variant, b8 is_shadow) {
+    renderer_flush_if_main();
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    return !state_ptr->plugin.mdi_shader_prepare || state_ptr->plugin.mdi_shader_prepare(&state_ptr->plugin, pass, shader, variant, is_shadow);
+}
+
+void renderer_mdi_shader_release(const char* shader) {
+    renderer_flush_if_main();
+    RENDERER_SYSTEM_STATE* state_ptr = (RENDERER_SYSTEM_STATE*)systems_manager_get_state(Y_SYSTEM_TYPE_RENDERER);
+    if (state_ptr->plugin.mdi_shader_release) state_ptr->plugin.mdi_shader_release(&state_ptr->plugin, shader);
 }
 
 b8 renderer_shader_bind_globals(SHADER* s) {

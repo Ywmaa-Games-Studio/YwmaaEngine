@@ -324,6 +324,20 @@ YAPI b8 renderer_shader_use(struct SHADER* s);
 YAPI b8 renderer_shader_variant_use(struct SHADER* s, u32 variant);
 
 /**
+ * @brief Starts making a variant of a shader, and says how far it is. See SHADER_CONFIG.is_async.
+ */
+YAPI E_RHI_SHADER_STATUS renderer_shader_variant_prepare(struct SHADER* s, u32 variant);
+
+/**
+ * @brief Makes what multi-draw needs for a shader, so that a mistake in it shows before something is drawn with it.
+ * @param shader Its WGSL, for shader_source_load(). With is_shadow, the one for casters with holes.
+ * @return False if the shader is wrong. True without device support, then it is drawn in another way.
+ */
+YAPI b8 renderer_mdi_shader_prepare(RENDERPASS* pass, const char* shader, u32 variant, b8 is_shadow);
+/** @brief Destroys what multi-draw made for a shader. The GPU has to be done with it. */
+YAPI void renderer_mdi_shader_release(const char* shader);
+
+/**
  * @brief Binds global resources for use and updating.
  *
  * @param s A pointer to the shader whose globals are to be bound.

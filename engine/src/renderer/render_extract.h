@@ -95,6 +95,10 @@ typedef struct RENDER_EXTRACT_MATERIAL_SNAPSHOT {
     RENDER_MATERIAL_BUFFER* buffer;
     u64 synced_revision;
     u64 shadow_revision;
+    /** @brief Of material_system_revision_get(). */
+    u64 revision;
+    /** @brief For the shaders of materials. */
+    f32 time;
     b8 valid;
 } RENDER_EXTRACT_MATERIAL_SNAPSHOT;
 

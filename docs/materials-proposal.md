@@ -1,14 +1,15 @@
 # Materials and Custom Shaders
 
-**Status: agreed (owner, 2026-12-25). [Steps 1 and 2](#steps) are built.** The design for step 4 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
+**Status: agreed (owner, 2026-12-25). [Steps 1 to 3](#steps) are built.** The design for step 4 of the [renderer roadmap](roadmap-renderer.md#4-materials-and-custom-shaders). What was decided is [at the end](#decided).
 
 **In short:** a material is a list of named values and textures, plus a small WGSL function that says how the surface looks. A second, optional function says how light falls on it, for stylized looks. They matter as much as realism and speed, so they are there from the start. The engine puts these functions into the world shader, so shadows, many lights, VR and multi-draw work with it without the author doing anything. The built-in material becomes the first of these functions. The later node editor writes such a function too.
 
 ## How it is today
 
-- **A material is fixed:** the values and textures of glTF, which are color, metallic, roughness, normal, occlusion and emissive, and opaque, cutout or blend, on one or both sides. A new value needs changes only in the loader, the table `builtin_values` in `material_system.c`, and the shader.
-- **Every shader is known by name in C.** `material_system.c` has a branch for the world shader and one for the UI, and refuses any other.
-- **Multi-draw has one pipeline per variant:** with or without cutout, one or both sides. All use the same shader.
+- **The built-in material has the values and textures of glTF:** color, metallic, roughness, normal, occlusion and emissive. It is a file like an author's, `assets/shaders/builtin.y_shader.wgsl`.
+- **Authors write `fragment()`** with values and textures of their own. Every material can be opaque, cutout or blend, on one or both sides.
+- **The light is the engine's.** Stylized looks need `light()` and `ambient()`, the next step.
+- **Multi-draw has one pipeline per shader and variant:** with or without cutout, one or both sides.
 - **Shaders are compiled at every start,** and there is no Vulkan pipeline cache.
 
 ## What an author writes
@@ -71,19 +72,19 @@ fn ambient(a: ambient_input, s: surface) -> vec3f {
 
 ## How it works inside
 
-**1. The shader is put together from text.** The engine takes `shader.wgsl`, inserts the author's file at a marked place, and writes three small parts itself: the function that reads `material_values`, one `sample_<name>()` per texture, and the calls of `fragment()`, `light()` and `ambient()`. The variants (`MDI`, `MULTIVIEW`, `WEBGPU`) stay in the engine's part, so an author's file never needs `#ifdef`. Errors show the author's own line numbers.
+**1. The shader is put together from text.** The engine takes `shader.wgsl`, inserts the author's file at a marked place, and writes three small parts itself: the function that reads `material_values`, one `sample_<name>()` per texture, and the calls of `fragment()`, `light()` and `ambient()`. For `fragment()` this is built (`material_shader.h` has the rules). The variants (`MDI`, `MULTIVIEW`, `WEBGPU`) stay in the engine's part, so an author's file never needs `#ifdef`. Errors show the author's own line numbers.
 
 **2. All materials' values are in one storage buffer** (built, `material_buffer.h`). Each material has a place in it, and a draw only stores the number of its material. Changing a value (`material_system_value_set()`) writes a few bytes, also while the game runs. The numbers of a material's textures in the bindless array follow directly behind its values.
 
 Only multi-draw reads the buffer. Single draws and WebGPU get the same bytes as a uniform buffer per material, and textures as bindings of a group per material, because the storage buffer made the Quest about 10% slower ([numbers](renderer-history.md#one-buffer-for-the-values-of-materials)). So the engine writes the function that reads `material_values` in two forms, and an author's struct has to fit the stricter rules of uniforms: in arrays, every element takes a multiple of 16 bytes.
 
-**3. Multi-draw makes one group per shader.** Draws are sorted by shader, then each group is one `vkCmdDrawIndexedIndirectCount` with its own pipeline. Sponza with only the built-in material stays exactly one call, as today. Ten custom shaders are ten calls. GPU culling already writes one list with its own counter per variant (built in step 2, `gpu_cull_list`), so shaders need more lists, not another way.
+**3. Multi-draw makes one group per shader.** Draws are sorted by shader, then each group is one `vkCmdDrawIndexedIndirectCount` with its own pipeline. Sponza with only the built-in material stays exactly one call, as today. Ten custom shaders are ten calls. GPU culling writes one list with its own counter per shader and variant, up to 16 for the camera and 4 for each shadow cascade (built in step 3). Scenes with more fall back to single draws.
 
 **4. Alpha.** *Opaque* works as today. *Cutout* throws pixels away, which slows down phones, so those objects are groups of their own, also in the shadow pass; everything else keeps the shadow pass without a pixel shader (built in step 2). *Blend* keeps today's sorted path.
 
 **5. Caching.** The SPIR-V of each variant goes into `.ywmaa/cache/`, named after a hash of the complete text, and Vulkan gets a pipeline cache file. An exported game can ship the SPIR-V. On the web the browser does its own caching.
 
-**6. While a shader is missing or broken,** its objects are drawn with a plain fallback material and the error is in the log. An old version that worked stays in use until the new one compiles. That also makes editing with a running game possible.
+**6. While a shader is missing or broken,** its objects are drawn with a plain fallback material and the error is in the log. An old version that worked stays in use until the new one compiles. That also makes editing with a running game possible: on Linux and Windows, a changed file is read again by itself (built in step 3).
 
 **On the web** everything works except multi-draw, which isn't there today either. New pipelines are created asynchronously, so a new shader shows the fallback for a few frames instead of stopping the page.
 
@@ -111,9 +112,9 @@ Each fits in about one session and leaves the engine working.
 
 1. **Done: one buffer for material values,** the built-in material only. Results are in the [history](renderer-history.md#one-buffer-for-the-values-of-materials).
 2. **Done: fuller materials,** with the new form of `.y_material`, cutout also in shadows, and both sides. Results are in the [history](renderer-history.md#fuller-materials).
-3. **Custom `fragment()`:** putting the shader together, groups in multi-draw, the fallback, errors with the right line. The built-in material becomes such a file.
+3. **Done: custom `fragment()`,** with groups in multi-draw, the fallback, and errors with the right line. The built-in material is such a file. Results are in the [history](renderer-history.md#custom-fragment).
 4. **`light()` and `ambient()`:** the four ready-made looks as files, `pbr_enabled` removed, and a toon object, a realistic one and an unlit one side by side in the testbed, with shadows and in VR.
-5. **`vertex()`, caching and reloading** while the game runs.
+5. **`vertex()` and caching.** Reloading while the game runs came with step 3.
 6. **Outlines and looks for the whole picture:** outlines per material, and an author's own full-screen passes.
 7. **Node editor,** with the editor.
 

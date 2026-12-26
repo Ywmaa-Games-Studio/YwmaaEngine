@@ -1010,3 +1010,39 @@ What a camera sees can be a texture that the UI shows: the editor's viewport, a 
 - Up to 4 sets of images for different sizes stay allocated.
 
 Checks and numbers: [editor history](editor-history.md#3d-viewport-picking-and-gizmos-2026-12-26).
+
+### Custom fragment()
+
+Step 3 of the [materials proposal](materials-proposal.md#steps). An author writes a `.y_shader.wgsl` file with values, textures and `fragment()`, and a `.y_material` names it. `material_shader.h` has the rules, `assets/shaders/pictures.y_shader.wgsl` is an example, and the built-in material is such a file too.
+
+- **The engine writes the rest** (`material_shader.c`): the function that reads the values, one `sample_<name>()` per texture and the call of `fragment()`, into the world shader and into the shadow pass for materials with holes. Multi-draw reads the values from the storage buffer, single draws and WebGPU from a uniform buffer, as before.
+- **One group per shader and variant** in multi-draw, each with its own list and counter from GPU culling: up to 16 for the camera and 4 per shadow cascade. Sponza is still a single call.
+- **Missing or broken shaders** are drawn with a plain fallback material, and the log names the author's file and line, on Vulkan and WebGPU. A version that worked stays in use until a new one does.
+- **Reading a changed file again while the game runs** works on Linux and Windows, which was planned for step 5.
+- **The web doesn't stop** while pipelines are made: they are created in the background, and the material looks plain until they are ready. Checked in Brave with a custom and a broken shader.
+- **The picture tests have four new changes** (`shader-added`, `shader-changed`, `shader-wrong`, `shader-removed`), with cutout, both sides and shadows, in all five modes. All older pictures stayed the same: exactly in VR, and elsewhere with single pixels that differ by 1 of 255.
+- **With the Render Thread,** the main thread makes and replaces shaders (`material_system_update()`), and waits for the Render Thread only when there is something to do. The time and what to draw with are part of each frame's copy.
+- **An author's struct is never the type of a buffer.** `naga` gives its arrays a buffer's layout everywhere, also in local variables, which the validation layer rejects. So single draws read plain numbers and put the struct together, as multi-draw does.
+- **The first version was slower on the phone and the Quest,** by 0.1 to 0.5 ms per frame. Three changes together, not measured one by one, removed most or all of it: flags are read from the uniform where they are used instead of from a copy, `branch_dx()` and `branch_dy()` only calculate derivatives with multi-draw, and `normal_direction_from_map()` leaves the normalizing to the engine, so it happens once. Authors can use them too, as `builtin.y_shader.wgsl` does.
+- **Bugfix:** every load of a `.shadercfg` leaked three small arrays.
+- **Bugfix:** on Linux, a file that was saved twice in a second was only noticed once.
+- **Bugfix:** the testbed loaded its game library again when any watched file changed, not only the library (`testbed/src/entry.c`).
+
+Sponza, frame p50 in ms, 1,800 frames, without the UI, old and new in turns:
+
+| | Before | Custom fragment() |
+| --- | ---: | ---: |
+| PC (RTX 3070 Laptop), multi-draw | 1.60, 1.61, 1.62 | 1.61, 1.62, 1.62 |
+| PC, single draws | 1.60, 1.61, 1.60, 1.63, 1.61, 1.63 | 1.65, 1.86 \*, 1.62, 1.60, 1.62, 1.64 |
+| PC, WebGPU | 1.97, 1.93, 1.97, 1.87, 2.00, 1.97 | 1.99, 1.97, 1.97, 1.99, 2.03, 1.97 |
+| Phone (Mali-G610), multi-draw | 22.27, 22.05, 22.59, 22.15 | 22.32, 22.29, 22.28, 22.40 |
+| Phone, single draws | 21.28, 21.21, 21.58, 21.32 | 21.70, 21.44, 21.62, 21.62 |
+| Phone, WebGPU | 22.84, 22.63, 22.72, 22.77 | 22.80, 22.77, 22.80, 22.63 |
+| Quest 3S, medium foveation | 14.16, 14.23, 13.82, 13.89, 14.62, 14.67 | 14.30, 14.32, 13.93, 14.20, 14.59, 14.64 |
+| Quest 3S, without foveation | 18.78, 18.77, 18.59, 18.57 | 18.76, 18.77, 18.61, 18.56 |
+
+\* Another program was busy during this run. The GPU took as long as in the others (0.42 ms).
+
+The phone drew 1,200 frames per run. Single draws on the phone (it uses multi-draw by default) are about 0.2 ms slower, 1%. With foveation, the Quest was 0.1 to 0.3 ms slower in the first four rounds and equal in the last two, which had the final version on a newer main. A trial that prepared the normal and the view direction later wasn't faster, so it was left out.
+
+**When the renderer is rebuilt on Android** (Home, then back), Sponza is there again after 1.6 instead of 1.2 seconds. Pipelines are now made while loading, not when the first object that needs them comes into view, which used to stop the picture for about 0.2 seconds.

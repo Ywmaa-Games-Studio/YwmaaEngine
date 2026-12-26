@@ -17,6 +17,7 @@
 #include <string.h>
 
 #define DEFAULT_SHADER_NAME "shader.builtin.material"
+#define UI_SHADER_NAME "shader.builtin.ui"
 
 static const char* const map_keys[MATERIAL_MAP_COUNT] = {"albedo_map", "metallic_roughness_map", "normal_map", "occlusion_map", "emissive_map"};
 static const char* const alpha_names[] = {"opaque", "cutout", "blend"};
@@ -38,6 +39,59 @@ static void map_defaults_set(MATERIAL_CONFIG* config) {
     if (config->map_names[MATERIAL_MAP_EMISSIVE][0]) config->emissive = (Vector3){{{1.0f, 1.0f, 1.0f}}};
 }
 
+b8 material_config_is_custom(const MATERIAL_CONFIG* config) {
+    return config->shader_name && strcmp(config->shader_name, DEFAULT_SHADER_NAME) != 0 && strcmp(config->shader_name, UI_SHADER_NAME) != 0;
+}
+
+MATERIAL_CONFIG* material_config_copy(const MATERIAL_CONFIG* config) {
+    MATERIAL_CONFIG* copy = yallocate_aligned(sizeof(MATERIAL_CONFIG), 8, MEMORY_TAG_MATERIAL_INSTANCE);
+    *copy = *config;
+    if (config->shader_name) copy->shader_name = string_duplicate(config->shader_name);
+    copy->custom_values = 0;
+    copy->custom_value_count = 0;
+    for (u32 i = 0; i < config->custom_value_count; ++i) {
+        const MATERIAL_CUSTOM_VALUE* value = &config->custom_values[i];
+        material_config_custom_value_set(copy, value->name, value->numbers, value->number_count);
+        ycopy_memory(copy->custom_values[i].texture_name, value->texture_name, sizeof(value->texture_name));
+    }
+    return copy;
+}
+
+void material_config_custom_value_set(MATERIAL_CONFIG* config, const char* name, const f64* numbers, u32 count) {
+    MATERIAL_CUSTOM_VALUE* value = 0;
+    for (u32 i = 0; i < config->custom_value_count && !value; ++i) {
+        if (strcmp(config->custom_values[i].name, name) == 0) value = &config->custom_values[i];
+    }
+    if (!value) {
+        MATERIAL_CUSTOM_VALUE* values = yallocate_aligned((config->custom_value_count + 1) * sizeof(MATERIAL_CUSTOM_VALUE), 8, MEMORY_TAG_MATERIAL_INSTANCE);
+        if (config->custom_values) {
+            ycopy_memory(values, config->custom_values, config->custom_value_count * sizeof(MATERIAL_CUSTOM_VALUE));
+            yfree(config->custom_values);
+        }
+        config->custom_values = values;
+        value = &values[config->custom_value_count++];
+        *value = (MATERIAL_CUSTOM_VALUE){0};
+        snprintf(value->name, sizeof(value->name), "%s", name);
+    }
+    if (value->number_count != count) {
+        if (value->numbers) yfree(value->numbers);
+        value->numbers = count > 0 ? yallocate_aligned(count * sizeof(f64), 8, MEMORY_TAG_MATERIAL_INSTANCE) : 0;
+        value->number_count = count;
+    }
+    if (count > 0) ycopy_memory(value->numbers, numbers, count * sizeof(f64));
+}
+
+void material_config_free(MATERIAL_CONFIG* config) {
+    if (config->shader_name) string_free(config->shader_name);
+    config->shader_name = 0;
+    for (u32 i = 0; i < config->custom_value_count; ++i) {
+        if (config->custom_values[i].numbers) yfree(config->custom_values[i].numbers);
+    }
+    if (config->custom_values) yfree(config->custom_values);
+    config->custom_values = 0;
+    config->custom_value_count = 0;
+}
+
 //START ytext files
 static void shader_name_set(MATERIAL_CONFIG* config, const char* name) {
     if (config->shader_name) string_free(config->shader_name);
@@ -45,9 +99,7 @@ static void shader_name_set(MATERIAL_CONFIG* config, const char* name) {
 }
 
 // "albedo_map = @ext(1)", or a text with the name or path of a texture.
-static void map_read(YTEXT* text, const char* key, const char* path, char* out_name) {
-    const YTEXT_VALUE* value = ytext_get(ytext_root(text), key);
-    if (!value) return;
+static void map_value_read(YTEXT* text, const YTEXT_VALUE* value, const char* key, const char* path, char* out_name) {
     YTEXT_ASSET asset;
     char texture_path[VFS_PATH_MAX];
     if (value->type == YTEXT_TYPE_STRING && !vfs_path_is(value->string)) {
@@ -58,6 +110,80 @@ static void map_read(YTEXT* text, const char* key, const char* path, char* out_n
         resource_name_from_path("textures", texture_path, out_name, TEXTURE_NAME_MAX_LENGTH);
     } else {
         PRINT_WARNING("'%s': the texture of '%s' is unknown.", path, key);
+    }
+}
+
+static void map_read(YTEXT* text, const char* key, const char* path, char* out_name) {
+    const YTEXT_VALUE* value = ytext_get(ytext_root(text), key);
+    if (value) map_value_read(text, value, key, path, out_name);
+}
+
+// Its path as a text, or @ext(1).
+static void shader_read(YTEXT* text, const char* path, MATERIAL_CONFIG* config) {
+    const YTEXT_VALUE* value = ytext_get(ytext_root(text), "shader");
+    YTEXT_ASSET asset;
+    char shader_path[VFS_PATH_MAX];
+    if (!value) {
+        shader_name_set(config, DEFAULT_SHADER_NAME);
+    } else if (value->type == YTEXT_TYPE_STRING) {
+        shader_name_set(config, value->string);
+    } else if (ytext_value_asset(text, value, &asset) && asset_registry_resolve(resource_system_registry(), asset, shader_path)) {
+        shader_name_set(config, shader_path);
+    } else {
+        PRINT_WARNING("'%s': its shader is unknown.", path);
+        shader_name_set(config, DEFAULT_SHADER_NAME);
+    }
+}
+
+// The numbers of a list, also of lists in it, as for a matrix. Without an array they are only counted.
+static b8 numbers_collect(const YTEXT_VALUE* value, f64* numbers, u32* count) {
+    f64 number = 0.0;
+    switch (value->type) {
+        case YTEXT_TYPE_BOOL: number = value->boolean ? 1.0 : 0.0; break;
+        case YTEXT_TYPE_INT: number = value->is_large ? (f64)(u64)value->integer : (f64)value->integer; break;
+        case YTEXT_TYPE_FLOAT: number = value->real; break;
+        case YTEXT_TYPE_ARRAY:
+            for (u32 i = 0; i < value->count; ++i) {
+                if (!numbers_collect(&value->items[i], numbers, count)) return false;
+            }
+            return true;
+        default: return false;
+    }
+    if (numbers) numbers[*count] = number;
+    (*count)++;
+    return true;
+}
+
+// Everything that the engine doesn't know is for the material's own shader. That says whether it fits.
+static void custom_values_read(YTEXT* text, const char* path, MATERIAL_CONFIG* config) {
+    static const char* const engine_keys[] = {"id", "shader", "alpha", "alpha_cutoff", "double_sided"};
+    const YTEXT_TABLE* root = ytext_root(text);
+    if (root->count == 0) return;
+    config->custom_values = yallocate_aligned(root->count * sizeof(MATERIAL_CUSTOM_VALUE), 8, MEMORY_TAG_MATERIAL_INSTANCE);
+    for (u32 i = 0; i < root->count; ++i) {
+        const char* key = root->entries[i].key;
+        const YTEXT_VALUE* value = &root->entries[i].value;
+        b8 is_engine_key = false;
+        for (u32 k = 0; k < sizeof(engine_keys) / sizeof(engine_keys[0]); ++k) is_engine_key = is_engine_key || strcmp(key, engine_keys[k]) == 0;
+        if (is_engine_key) continue;
+
+        MATERIAL_CUSTOM_VALUE custom = {0};
+        if (strlen(key) >= sizeof(custom.name)) {
+            PRINT_WARNING("'%s': the name '%s' is too long.", path, key);
+            continue;
+        }
+        snprintf(custom.name, sizeof(custom.name), "%s", key);
+        if (value->type == YTEXT_TYPE_STRING || value->type == YTEXT_TYPE_REFERENCE) {
+            map_value_read(text, value, key, path, custom.texture_name);
+        } else if (numbers_collect(value, 0, &custom.number_count) && custom.number_count > 0) {
+            custom.numbers = yallocate_aligned(custom.number_count * sizeof(f64), 8, MEMORY_TAG_MATERIAL_INSTANCE);
+            custom.number_count = 0;
+            numbers_collect(value, custom.numbers, &custom.number_count);
+        } else {
+            PRINT_WARNING("'%s': '%s' has to be a number, a list of numbers or a texture.", path, key);
+            continue;
+        }
+        config->custom_values[config->custom_value_count++] = custom;
     }
 }
 
@@ -78,25 +204,29 @@ static b8 material_read(const char* bytes, u64 size, const char* path, MATERIAL_
 
     static const char* const known_keys[] = {"id", "shader", "albedo", "metallic", "roughness", "roughness_range", "normal_scale", "occlusion",
                                              "emissive", "emissive_strength", "alpha", "alpha_cutoff", "double_sided"};
-    for (u32 i = 0; i < root->count; ++i) {
+    shader_read(text, path, config);
+    const b8 is_custom = material_config_is_custom(config);
+    if (is_custom) custom_values_read(text, path, config);
+    for (u32 i = 0; i < root->count && !is_custom; ++i) {
         b8 is_known = false;
         for (u32 k = 0; k < sizeof(known_keys) / sizeof(known_keys[0]); ++k) is_known = is_known || strcmp(root->entries[i].key, known_keys[k]) == 0;
         for (u32 k = 0; k < MATERIAL_MAP_COUNT; ++k) is_known = is_known || strcmp(root->entries[i].key, map_keys[k]) == 0;
         if (!is_known) PRINT_WARNING("'%s': materials have no '%s'.", path, root->entries[i].key);
     }
 
-    shader_name_set(config, ytext_get_string(root, "shader", DEFAULT_SHADER_NAME));
-    for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) map_read(text, map_keys[i], path, config->map_names[i]);
-    map_defaults_set(config);
+    if (!is_custom) {
+        for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) map_read(text, map_keys[i], path, config->map_names[i]);
+        map_defaults_set(config);
 
-    numbers_read(root, "albedo", path, config->albedo.elements, 4);
-    numbers_read(root, "roughness_range", path, config->roughness_range.elements, 2);
-    numbers_read(root, "emissive", path, config->emissive.elements, 3);
-    config->metallic = (f32)ytext_get_f64(root, "metallic", config->metallic);
-    config->roughness = (f32)ytext_get_f64(root, "roughness", config->roughness);
-    config->normal_scale = (f32)ytext_get_f64(root, "normal_scale", config->normal_scale);
-    config->occlusion = (f32)ytext_get_f64(root, "occlusion", config->occlusion);
-    config->emissive_strength = (f32)ytext_get_f64(root, "emissive_strength", config->emissive_strength);
+        numbers_read(root, "albedo", path, config->albedo.elements, 4);
+        numbers_read(root, "roughness_range", path, config->roughness_range.elements, 2);
+        numbers_read(root, "emissive", path, config->emissive.elements, 3);
+        config->metallic = (f32)ytext_get_f64(root, "metallic", config->metallic);
+        config->roughness = (f32)ytext_get_f64(root, "roughness", config->roughness);
+        config->normal_scale = (f32)ytext_get_f64(root, "normal_scale", config->normal_scale);
+        config->occlusion = (f32)ytext_get_f64(root, "occlusion", config->occlusion);
+        config->emissive_strength = (f32)ytext_get_f64(root, "emissive_strength", config->emissive_strength);
+    }
     config->alpha_cutoff = (f32)ytext_get_f64(root, "alpha_cutoff", config->alpha_cutoff);
     config->double_sided = ytext_get_b8(root, "double_sided", config->double_sided);
     const char* alpha = ytext_get_string(root, "alpha", alpha_names[config->alpha]);
@@ -143,6 +273,17 @@ b8 material_config_save(const MATERIAL_CONFIG* config, const char* path) {
     for (u32 i = 0; i < MATERIAL_MAP_COUNT; ++i) {
         if (config->map_names[i][0]) ytext_set_string(text, root, map_keys[i], config->map_names[i]);
     }
+    for (u32 i = 0; i < config->custom_value_count; ++i) {
+        const MATERIAL_CUSTOM_VALUE* value = &config->custom_values[i];
+        if (value->number_count == 0) {
+            ytext_set_string(text, root, value->name, value->texture_name);
+        } else if (value->number_count == 1) {
+            ytext_set_f64(text, root, value->name, value->numbers[0]);
+        } else {
+            YTEXT_VALUE* items = ytext_set_array(text, root, value->name, value->number_count);
+            for (u32 n = 0; n < value->number_count; ++n) items[n] = (YTEXT_VALUE){.type = YTEXT_TYPE_FLOAT, .real = value->numbers[n]};
+        }
+    }
     if (config->shader_name && strcmp(config->shader_name, DEFAULT_SHADER_NAME) != 0) ytext_set_string(text, root, "shader", config->shader_name);
     const b8 result = ytext_save(text, path, 0);
     ytext_destroy(text);
@@ -171,7 +312,7 @@ static b8 material_loader_load(RESOURCE_LOADER* self, const char* name, void* pa
     const b8 result = material_read(bytes, size, path, config);
     yfree(bytes);
     if (!result) {
-        string_free(config->shader_name);
+        material_config_free(config);
         yfree(config);
         return false;
     }
@@ -186,7 +327,7 @@ static b8 material_loader_load(RESOURCE_LOADER* self, const char* name, void* pa
 }
 
 static void material_loader_unload(RESOURCE_LOADER* self, RESOURCE* resource) {
-    if (resource && resource->data) string_free(((MATERIAL_CONFIG*)resource->data)->shader_name);
+    if (resource && resource->data) material_config_free(resource->data);
     if (!resource_unload(self, resource, MEMORY_TAG_MATERIAL_INSTANCE)) {
         PRINT_WARNING("material_loader_unload called with nullptr for self or resource.");
         return;

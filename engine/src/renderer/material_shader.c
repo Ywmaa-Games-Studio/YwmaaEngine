@@ -1,0 +1,503 @@
+#include "material_shader.h"
+
+#include "core/ymemory.h"
+#include "math/ymath.h"
+#include "renderer/shader_source.h"
+
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct PARSER {
+    const char* text;
+    /** @brief The text without comments: they are spaces in it. */
+    char* code;
+    char* error;
+} PARSER;
+
+static b8 fail(PARSER* parser, u64 at, const char* format, ...) {
+    u32 line = 1;
+    for (u64 i = 0; i < at && parser->text[i]; ++i) line += parser->text[i] == '\n';
+    const i32 length = snprintf(parser->error, MATERIAL_SHADER_ERROR_MAX, "%u: ", line);
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(parser->error + length, MATERIAL_SHADER_ERROR_MAX - (u32)length, format, arguments);
+    va_end(arguments);
+    return false;
+}
+
+static b8 is_name_char(char c) {
+    return isalnum((unsigned char)c) || c == '_';
+}
+
+static u64 spaces_skip(const char* text, u64 at) {
+    while (isspace((unsigned char)text[at])) ++at;
+    return at;
+}
+
+static u64 blanks_skip(const char* text, u64 at) {
+    while (text[at] == ' ' || text[at] == '\t') ++at;
+    return at;
+}
+
+// The length of the name at a place, 0 if there is none.
+static u64 name_length(const char* text) {
+    u64 length = 0;
+    if (isdigit((unsigned char)text[0])) return 0;
+    while (is_name_char(text[length])) ++length;
+    return length;
+}
+
+static b8 word_is(const char* text, u64 at, const char* word) {
+    const u64 length = strlen(word);
+    return strncmp(text + at, word, length) == 0 && !is_name_char(text[at + length]) && (at == 0 || !is_name_char(text[at - 1]));
+}
+
+// "fn fragment" with any space between. Returns where the second word ends, or INVALID_ID_U64.
+static u64 words_find(const char* text, const char* first, const char* second) {
+    for (u64 i = 0; text[i]; ++i) {
+        if (!word_is(text, i, first)) continue;
+        const u64 next = spaces_skip(text, i + strlen(first));
+        if (word_is(text, next, second)) return next + strlen(second);
+    }
+    return INVALID_ID_U64;
+}
+
+static void comments_blank(char* text) {
+    u32 depth = 0;
+    for (u64 i = 0; text[i]; ++i) {
+        const b8 is_open = text[i] == '/' && text[i + 1] == '*', is_close = text[i] == '*' && text[i + 1] == '/';
+        if (depth == 0 && text[i] == '/' && text[i + 1] == '/') {
+            while (text[i] && text[i] != '\n') text[i++] = ' ';
+            if (!text[i]) return;
+        } else if (is_open || (is_close && depth > 0)) {
+            depth += is_open ? 1 : (u32)-1;
+            text[i++] = ' ';
+            text[i] = ' ';
+        } else if (depth > 0 && text[i] != '\n') {
+            text[i] = ' ';
+        }
+    }
+}
+
+//START Values
+// "vec3f", "array<vec4<f32>,8>". Without spaces.
+static b8 type_read(const char* type, MATERIAL_SHADER_VALUE* value) {
+    static const char* const names[] = {"f32", "i32", "u32"};
+    value->element_count = 1;
+    for (u32 i = 0; i < 3; ++i) {
+        value->type = (E_MATERIAL_NUMBER)i;
+        value->numbers_per_element = 1;
+        if (strcmp(type, names[i]) == 0) return true;
+        for (u32 count = 2; count <= 4; ++count) {
+            char vector[2][16];
+            snprintf(vector[0], sizeof(vector[0]), "vec%u%c", count, names[i][0]);
+            snprintf(vector[1], sizeof(vector[1]), "vec%u<%s>", count, names[i]);
+            value->numbers_per_element = count;
+            if (strcmp(type, vector[0]) == 0 || strcmp(type, vector[1]) == 0) return true;
+        }
+    }
+    if (strcmp(type, "mat4x4f") == 0 || strcmp(type, "mat4x4<f32>") == 0) {
+        value->type = MATERIAL_NUMBER_F32;
+        value->numbers_per_element = 4;
+        value->element_count = 4;
+        value->is_matrix = true;
+        return true;
+    }
+    // Uniform buffers have 16 bytes per element, so only what fills them can be in an array.
+    const char* comma = strrchr(type, ',');
+    char element[64];
+    if (strncmp(type, "array<", 6) != 0 || !comma || (u64)(comma - type) - 6 >= sizeof(element)) return false;
+    snprintf(element, sizeof(element), "%.*s", (i32)(comma - type) - 6, type + 6);
+    char* end = 0;
+    const unsigned long count = strtoul(comma + 1, &end, 10);
+    if (end == comma + 1 || (strcmp(end, ">") != 0 && strcmp(end, "u>") != 0 && strcmp(end, "i>") != 0)) return false;
+    if (strncmp(element, "vec4", 4) != 0 || !type_read(element, value) || count == 0 || count * 4 > MATERIAL_SHADER_MAX_NUMBERS) return false;
+    value->element_count = (u32)count;
+    value->is_array = true;
+    return true;
+}
+
+// "(1, 2.5)". Returns how many there are, or 0 if something is wrong.
+static u32 numbers_read(const char* text, u64* at, f64* numbers, u32 max_count) {
+    u32 count = 0;
+    u64 i = blanks_skip(text, *at);
+    if (text[i++] != '(') return 0;
+    while (true) {
+        char* end = 0;
+        const f64 number = strtod(text + i, &end);
+        if (end == text + i || count == max_count) return 0;
+        numbers[count++] = number;
+        i = blanks_skip(text, (u64)(end - text));
+        if (text[i] == ')') break;
+        if (text[i++] != ',') return 0;
+    }
+    *at = i + 1;
+    return count;
+}
+
+// The @ words in the comment behind a value.
+static b8 hints_read(PARSER* parser, u64 start, u64 end, MATERIAL_SHADER_VALUE* value) {
+    const char* text = parser->text;
+    b8 has_default = false;
+    for (u64 i = start; i < end;) {
+        // Not an attribute of the code.
+        if (text[i] != '@' || parser->code[i] == '@') {
+            ++i;
+            continue;
+        }
+        const u64 hint = i;
+        const u64 length = name_length(text + ++i);
+        i += length;
+        if (word_is(text, hint + 1, "color")) {
+            if (value->type != MATERIAL_NUMBER_F32 || value->numbers_per_element < 3 || value->is_matrix) return fail(parser, hint, "'%s' can't be a color, only vec3f and vec4f can", value->name);
+            value->is_color = true;
+        } else if (word_is(text, hint + 1, "range")) {
+            if (numbers_read(text, &i, value->range, 2) != 2) return fail(parser, hint, "@range needs two numbers, as in @range(0, 1)");
+            value->has_range = true;
+        } else if (word_is(text, hint + 1, "default")) {
+            const u32 count = numbers_read(text, &i, value->defaults, 4);
+            if (count != 1 && count != value->numbers_per_element) return fail(parser, hint, "@default of '%s' needs one number or %u", value->name, value->numbers_per_element);
+            for (u32 n = 1; n < 4 && count == 1; ++n) value->defaults[n] = value->defaults[0];
+            has_default = true;
+        } else {
+            return fail(parser, hint, "'@%.*s' is unknown. There are @color, @range and @default", (i32)length, text + hint + 1);
+        }
+    }
+    for (u32 n = 0; n < 4 && value->is_color && !has_default; ++n) value->defaults[n] = 1.0;
+    return true;
+}
+
+static b8 name_check(PARSER* parser, u64 at, u64 length, const MATERIAL_SHADER_INFO* info, char out_name[MATERIAL_VALUE_NAME_MAX_LENGTH]) {
+    if (length >= MATERIAL_VALUE_NAME_MAX_LENGTH) return fail(parser, at, "this name is too long");
+    snprintf(out_name, MATERIAL_VALUE_NAME_MAX_LENGTH, "%.*s", (i32)length, parser->text + at);
+    // The keys that every .y_material file has.
+    static const char* const reserved[] = {"id", "shader", "alpha", "alpha_cutoff", "double_sided"};
+    b8 is_reserved = strncmp(out_name, "material_", 9) == 0;
+    for (u32 i = 0; i < sizeof(reserved) / sizeof(reserved[0]); ++i) is_reserved = is_reserved || strcmp(out_name, reserved[i]) == 0;
+    if (is_reserved) return fail(parser, at, "'%s' is a name of the engine", out_name);
+    for (u32 i = 0; i < info->texture_count; ++i) {
+        if (strcmp(info->textures[i].name, out_name) == 0) return fail(parser, at, "there are two of '%s'", out_name);
+    }
+    return !material_shader_value_find(info, out_name) || fail(parser, at, "there are two of '%s'", out_name);
+}
+
+static b8 values_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
+    const char* code = parser->code;
+    u64 at = words_find(code, "struct", "material_values");
+    u32 size = 0;
+    info->struct_end = INVALID_ID_U64;
+    if (at != INVALID_ID_U64) {
+        at = spaces_skip(code, at);
+        if (code[at] != '{') return fail(parser, at, "material_values has no {");
+        at = spaces_skip(code, at + 1);
+        info->struct_needs_comma = false;
+        while (code[at] != '}') {
+            if (info->struct_needs_comma) return fail(parser, at, "a comma is missing in material_values");
+            const u64 name_at = at;
+            const u64 length = name_length(code + at);
+            if (code[at] == '@') return fail(parser, at, "values can't have attributes, the engine places them");
+            if (length == 0) return fail(parser, at, "material_values needs 'name: type,' here");
+            if (info->value_count == MATERIAL_SHADER_MAX_VALUES) return fail(parser, at, "there can be at most %u values", MATERIAL_SHADER_MAX_VALUES);
+            MATERIAL_SHADER_VALUE value = {0};
+            if (!name_check(parser, at, length, info, value.name)) return false;
+            at = spaces_skip(code, at + length);
+            if (code[at] != ':') return fail(parser, at, "'%s' has no type", value.name);
+
+            char type[64];
+            u32 type_length = 0, depth = 0;
+            for (++at; code[at] && code[at] != '}' && (code[at] != ',' || depth > 0); ++at) {
+                if (code[at] == '<') ++depth;
+                if (code[at] == '>' && depth > 0) --depth;
+                if (!isspace((unsigned char)code[at]) && type_length + 1 < sizeof(type)) type[type_length++] = code[at];
+            }
+            type[type_length] = 0;
+            if (!type_read(type, &value)) {
+                return fail(parser, name_at, "'%s' can't be a '%s'. Values can be f32, i32, u32, vectors of them, mat4x4f, and arrays of up to %u vec4f, vec4i or vec4u",
+                            value.name, type, MATERIAL_SHADER_MAX_NUMBERS / 4);
+            }
+            // As WGSL lays out uniform buffers.
+            const b8 is_large = value.is_array || value.is_matrix;
+            const u32 alignment = is_large || value.numbers_per_element > 2 ? 16 : value.numbers_per_element * 4;
+            value.offset = (u32)get_aligned(size, alignment);
+            size = value.offset + (is_large ? value.element_count * 16 : value.numbers_per_element * 4);
+
+            info->struct_needs_comma = code[at] != ',';
+            u64 line_end = at;
+            while (parser->text[line_end] && parser->text[line_end] != '\n') ++line_end;
+            // Values can share a line, but not a comment.
+            u64 next = code[at] == ',' ? spaces_skip(code, at + 1) : at;
+            const u64 hints_end = next < line_end ? next : line_end;
+            if (!hints_read(parser, name_at, code[next] == '}' ? line_end : hints_end, &value)) return false;
+            info->values[info->value_count++] = value;
+            at = next;
+            if (!code[at]) return fail(parser, name_at, "material_values has no }");
+        }
+        info->struct_end = at;
+    }
+    info->alpha_cutoff_offset = size;
+    info->flags_offset = size + 4;
+    info->values_size = (u32)get_aligned(size + 8, 16);
+    return true;
+}
+//END Values
+
+// "// @texture name: kind" lines.
+static b8 textures_read(PARSER* parser, MATERIAL_SHADER_INFO* info) {
+    static const struct {
+        const char* name;
+        E_TEXTURE_USE use;
+    } kinds[] = {{"color", TEXTURE_USE_MAP_DIFFUSE}, {"normal", TEXTURE_USE_MAP_NORMAL}, {"data", TEXTURE_USE_MAP_METALLIC_ROUGHNESS},
+                 {"metallic_roughness", TEXTURE_USE_MAP_METALLIC_ROUGHNESS}, {"occlusion", TEXTURE_USE_MAP_OCCLUSION}, {"emissive", TEXTURE_USE_MAP_EMISSIVE}};
+    const char* text = parser->text;
+    for (u64 line = 0; text[line];) {
+        u64 at = blanks_skip(text, line);
+        const char* end = strchr(text + line, '\n');
+        const u64 next = end ? (u64)(end - text) + 1 : line + strlen(text + line);
+        line = next;
+        if (parser->code[at] == '#') return fail(parser, at, "a material's shader has no #ifdef, the engine writes what differs");
+        if (strncmp(text + at, "//", 2) != 0) continue;
+        at = blanks_skip(text, at + 2);
+        if (text[at] != '@') continue;
+        const u64 word = at + 1;
+        const u64 word_length = name_length(text + word);
+        if (word_is(text, word, "color") || word_is(text, word, "range") || word_is(text, word, "default")) {
+            return fail(parser, at, "'@%.*s' has to be on the same line as its value, behind it", (i32)word_length, text + word);
+        }
+        if (!word_is(text, word, "texture")) return fail(parser, at, "'@%.*s' is unknown", (i32)word_length, text + word);
+
+        at = blanks_skip(text, word + word_length);
+        const u64 length = name_length(text + at);
+        if (length == 0) return fail(parser, at, "a texture is declared as in '// @texture bark: color'");
+        if (info->texture_count == MATERIAL_MAX_TEXTURES) return fail(parser, at, "there can be at most %u textures", MATERIAL_MAX_TEXTURES);
+        MATERIAL_SHADER_TEXTURE texture = {0};
+        if (!name_check(parser, at, length, info, texture.name)) return false;
+        at = blanks_skip(text, at + length);
+        if (text[at] != ':') return fail(parser, at, "'%s' needs a kind, as in '// @texture %s: color'", texture.name, texture.name);
+        at = blanks_skip(text, at + 1);
+        for (u32 i = 0; i < sizeof(kinds) / sizeof(kinds[0]); ++i) {
+            if (word_is(text, at, kinds[i].name)) texture.use = kinds[i].use;
+        }
+        if (texture.use == TEXTURE_USE_UNKNOWN) {
+            return fail(parser, at, "'%.*s' is no kind of texture. There are color, normal, data, metallic_roughness, occlusion and emissive", (i32)name_length(text + at), text + at);
+        }
+        info->textures[info->texture_count++] = texture;
+    }
+    return true;
+}
+
+b8 material_shader_parse(const char* text, MATERIAL_SHADER_INFO* out_info, char* out_error) {
+    *out_info = (MATERIAL_SHADER_INFO){0};
+    out_error[0] = 0;
+    const u64 size = strlen(text);
+    PARSER parser = {.text = text, .code = yallocate(size + 1, MEMORY_TAG_STRING), .error = out_error};
+    ycopy_memory(parser.code, text, size + 1);
+    comments_blank(parser.code);
+
+    b8 result = values_read(&parser, out_info) && textures_read(&parser, out_info);
+    static const char* const forbidden[] = {"@group", "@binding", "@vertex", "@fragment", "@compute"};
+    for (u64 i = 0; result && parser.code[i]; ++i) {
+        for (u32 f = 0; f < sizeof(forbidden) / sizeof(forbidden[0]) && parser.code[i] == '@'; ++f) {
+            if (word_is(parser.code, i, forbidden[f])) result = fail(&parser, i, "%s is for the engine. A material's shader only has functions", forbidden[f]);
+        }
+        if (parser.code[i] == '.' && word_is(parser.code, i + 1, "time")) out_info->uses_time = true;
+    }
+    if (result && words_find(parser.code, "fn", "fragment") == INVALID_ID_U64) {
+        result = fail(&parser, 0, "there is no 'fn fragment(in: surface_input, m: material_values, s: ptr<function, surface>)'");
+    }
+    yfree(parser.code);
+    return result;
+}
+
+const MATERIAL_SHADER_VALUE* material_shader_value_find(const MATERIAL_SHADER_INFO* info, const char* name) {
+    for (u32 i = 0; i < info->value_count; ++i) {
+        if (strcmp(info->values[i].name, name) == 0) return &info->values[i];
+    }
+    return 0;
+}
+
+static void element_write(const MATERIAL_SHADER_VALUE* value, u32 element, const f64* numbers, u8* data) {
+    u8* to = data + value->offset + element * 16;
+    for (u32 n = 0; n < value->numbers_per_element; ++n) {
+        const f32 as_f32 = (f32)numbers[n];
+        const i32 as_i32 = (i32)YCLAMP(numbers[n], -2147483648.0, 2147483647.0);
+        const u32 as_u32 = (u32)YCLAMP(numbers[n], 0.0, 4294967295.0);
+        const void* from = value->type == MATERIAL_NUMBER_F32 ? (const void*)&as_f32 : (value->type == MATERIAL_NUMBER_I32 ? (const void*)&as_i32 : (const void*)&as_u32);
+        ycopy_memory(to + n * 4, from, 4);
+    }
+}
+
+void material_shader_value_write(const MATERIAL_SHADER_VALUE* value, const f64* numbers, void* data) {
+    for (u32 e = 0; e < value->element_count; ++e) element_write(value, e, numbers + e * value->numbers_per_element, data);
+}
+
+void material_shader_defaults_write(const MATERIAL_SHADER_INFO* info, void* data) {
+    yzero_memory(data, material_shader_data_size(info));
+    for (u32 i = 0; i < info->value_count; ++i) {
+        for (u32 e = 0; e < info->values[i].element_count; ++e) element_write(&info->values[i], e, info->values[i].defaults, data);
+    }
+}
+
+//START Putting it together
+typedef struct WRITER {
+    char* text;
+    u64 length, capacity;
+} WRITER;
+
+static void write_bytes(WRITER* writer, const char* bytes, u64 size) {
+    if (writer->length + size + 1 > writer->capacity) {
+        writer->capacity = (writer->length + size + 1) * 2;
+        char* larger = yallocate(writer->capacity, MEMORY_TAG_STRING);
+        if (writer->text) {
+            ycopy_memory(larger, writer->text, writer->length);
+            yfree(writer->text);
+        }
+        writer->text = larger;
+    }
+    ycopy_memory(writer->text + writer->length, bytes, size);
+    writer->length += size;
+    writer->text[writer->length] = 0;
+}
+
+static void write_format(WRITER* writer, const char* format, ...) {
+    char line[1024];
+    va_list arguments;
+    va_start(arguments, format);
+    const i32 length = vsnprintf(line, sizeof(line), format, arguments);
+    va_end(arguments);
+    write_bytes(writer, line, (u64)YMIN(length, (i32)sizeof(line) - 1));
+}
+
+static u32 lines_count(const char* text, u64 size) {
+    u32 count = 0;
+    for (u64 i = 0; i < size; ++i) count += text[i] == '\n';
+    return count;
+}
+
+// Everything written since the end of the part before.
+static void part_end(const WRITER* writer, SHADER_SOURCE_PART* parts, u32 index, const char* file, u32 file_line) {
+    const u32 lines = lines_count(writer->text, writer->length);
+    SHADER_SOURCE_PART* part = &parts[index];
+    *part = (SHADER_SOURCE_PART){.first_line = index ? parts[index - 1].first_line + parts[index - 1].line_count : 1, .file_line = file_line};
+    part->line_count = lines + 1 - part->first_line;
+    snprintf(part->file, sizeof(part->file), "%s", file);
+}
+
+static const char* const number_types[] = {"f32", "i32", "u32"};
+
+// One element of a value from the units (vec4u) that the engine keeps values in.
+static void element_read_write(WRITER* writer, const MATERIAL_SHADER_VALUE* value, u32 element) {
+    static const char* const parts[4][5] = {{0, "x", "xy", "xyz", "xyzw"}, {0, "y", "yz", "yzw", 0}, {0, "z", "zw", 0, 0}, {0, "w", 0, 0, 0}};
+    const u32 at = value->offset + element * 16;
+    const char* number = number_types[value->type];
+    if (value->numbers_per_element == 1) {
+        write_format(writer, "bitcast<%s>(unit_%u.%s)", number, at / 16, parts[at % 16 / 4][1]);
+    } else {
+        write_format(writer, "bitcast<vec%u<%s>>(unit_%u.%s)", value->numbers_per_element, number, at / 16, parts[at % 16 / 4][value->numbers_per_element]);
+    }
+}
+
+static void values_reader_write(WRITER* writer, const MATERIAL_SHADER_INFO* info) {
+    const u32 unit_count = info->values_size / 16;
+    write_format(writer, "#ifdef MDI\nvar<private> material_set_flags: u32;\nvar<private> material_place: u32;\nvar<private> material_textures: vec4u;\n");
+    write_format(writer, "fn material_load(place: u32) -> material_values {\n    material_place = place;\n");
+    if (info->texture_count > 0) write_format(writer, "    material_textures = material_buffer[place + %uu];\n", unit_count);
+    for (u32 i = 0; i < unit_count; ++i) write_format(writer, "    let unit_%u = material_buffer[place + %uu];\n", i, i);
+    // Also units, and not the author's struct: naga gives an array in it the layout of buffers everywhere, also in local
+    // variables, where SPIR-V doesn't allow one.
+    write_format(writer, "#else\nstruct material_unit {\n    numbers: vec4u,\n};\nstruct material_data {\n    units: array<material_unit, %u>,\n};\n", unit_count);
+    write_format(writer, "fn material_load() -> material_values {\n");
+    for (u32 i = 0; i < unit_count; ++i) write_format(writer, "    let unit_%u = object_ubo.material.units[%u].numbers;\n", i, i);
+    write_format(writer, "#endif\n");
+    static const char* const components = "xyzw";
+    const u32 flags_unit = info->flags_offset / 16;
+    const char flags_component = components[info->flags_offset % 16 / 4];
+    write_format(writer, "#ifdef MDI\n    material_set_flags = unit_%u.%c;\n#endif\n    return material_values(", flags_unit, flags_component);
+    for (u32 i = 0; i < info->value_count; ++i) {
+        const MATERIAL_SHADER_VALUE* value = &info->values[i];
+        if (value->is_matrix) write_format(writer, "mat4x4<f32>(");
+        if (value->is_array) write_format(writer, "array<vec4<%s>, %u>(", number_types[value->type], value->element_count);
+        for (u32 e = 0; e < value->element_count; ++e) {
+            if (e > 0) write_format(writer, ", ");
+            element_read_write(writer, value, e);
+        }
+        write_format(writer, value->is_matrix || value->is_array ? "), " : ", ");
+    }
+    write_format(writer, "bitcast<f32>(unit_%u.%c), unit_%u.%c);\n}\n", info->alpha_cutoff_offset / 16, components[info->alpha_cutoff_offset % 16 / 4], flags_unit, flags_component);
+}
+
+static void textures_reader_write(WRITER* writer, const MATERIAL_SHADER_INFO* info, u32 first_binding) {
+    write_format(writer, "#ifdef MDI\n#else\n");
+    for (u32 i = 0; i < info->texture_count; ++i) {
+        write_format(writer, "@group(2) @binding(%u) var material_sampler_%u: sampler;\n@group(2) @binding(%u) var material_texture_%u: texture_2d<f32>;\n",
+                     first_binding + i * 2, i, first_binding + i * 2 + 1, i);
+    }
+    write_format(writer, "#endif\n");
+
+    // Only multi-draw picks the level of a texture itself, see below.
+    write_format(writer, "#ifdef MDI\nfn branch_dx(uv: vec2f) -> vec2f {\n    return dpdx(uv);\n}\nfn branch_dy(uv: vec2f) -> vec2f {\n    return dpdy(uv);\n}\n#else\n");
+    write_format(writer, "fn branch_dx(uv: vec2f) -> vec2f {\n    return vec2f(0.0);\n}\nfn branch_dy(uv: vec2f) -> vec2f {\n    return vec2f(0.0);\n}\n#endif\n");
+    // {name, arguments, function for multi-draw, function for draws one by one, what both get}. With multi-draw, neighbors can
+    // have another material, so they may not all be in the same branch, even if it only depends on the material.
+    static const char* const ways[4][5] = {
+        {"", "", "textureSample", "textureSample", ""},
+        {"_in_branch", ", uv_dx: vec2f, uv_dy: vec2f", "textureSampleGrad", "textureSample", ", uv_dx, uv_dy"},
+        {"_grad", ", uv_dx: vec2f, uv_dy: vec2f", "textureSampleGrad", "textureSampleGrad", ", uv_dx, uv_dy"},
+        {"_level", ", level: f32", "textureSampleLevel", "textureSampleLevel", ", level"}};
+    for (u32 i = 0; i < info->texture_count; ++i) {
+        const char* name = info->textures[i].name;
+        char number[64];
+        if (i < 4) {
+            snprintf(number, sizeof(number), "material_textures.%c", "xyzw"[i]);
+        } else {
+            snprintf(number, sizeof(number), "material_buffer[material_place + %uu].%c", info->values_size / 16 + i / 4, "xyzw"[i % 4]);
+        }
+        for (u32 w = 0; w < 4; ++w) {
+            write_format(writer, "fn sample_%s%s(uv: vec2f%s) -> vec4f {\n#ifdef MDI\n    let number = %s;\n", name, ways[w][0], ways[w][1], number);
+            write_format(writer, "    return %s(bindless_textures[number], bindless_samplers[number], uv%s);\n#else\n", ways[w][2], ways[w][4]);
+            write_format(writer, "    return %s(material_texture_%u, material_sampler_%u, uv%s);\n#endif\n}\n", ways[w][3], i, i, w == 1 ? "" : ways[w][4]);
+        }
+        write_format(writer, "fn has_%s() -> bool {\n#ifdef MDI\n    return (material_set_flags & %uu) != 0u;\n#else\n    return (object_ubo.material.units[%u].numbers.%c & %uu) != 0u;\n#endif\n}\n",
+                     name, 1u << i, info->flags_offset / 16, "xyzw"[info->flags_offset % 16 / 4], 1u << i);
+    }
+}
+
+char* material_shader_assemble(
+    const MATERIAL_SHADER_INFO* info, const char* template_name, const char* template_text, const char* common_name, const char* common_text,
+    const char* author_name, const char* author_text, u32 first_binding, struct SHADER_SOURCE_PART out_parts[MATERIAL_SHADER_PART_COUNT]) {
+    static const char* const marker = "\n// @material";
+    const char* place = strstr(template_text, marker);
+    const char* after = place ? strchr(place + 1, '\n') : 0;
+    if (!after) return 0;
+    ++after;
+    WRITER writer = {0};
+    const u64 before = (u64)(place - template_text) + 1;
+    write_bytes(&writer, template_text, before);
+    part_end(&writer, out_parts, 0, template_name, 1);
+
+    write_bytes(&writer, common_text, strlen(common_text));
+    write_format(&writer, "\n");
+    part_end(&writer, out_parts, 1, common_name, 1);
+
+    if (info->struct_end == INVALID_ID_U64) write_format(&writer, "struct material_values {\n    material_alpha_cutoff: f32,\n    material_flags: u32,\n};\n");
+    values_reader_write(&writer, info);
+    textures_reader_write(&writer, info, first_binding);
+    part_end(&writer, out_parts, 2, "what the engine wrote for the material", 1);
+
+    // The engine's values go in without a new line, so lines stay the same.
+    const u64 author_size = strlen(author_text);
+    const u64 split = info->struct_end == INVALID_ID_U64 ? 0 : info->struct_end;
+    write_bytes(&writer, author_text, split);
+    if (split > 0) write_format(&writer, "%s material_alpha_cutoff: f32, material_flags: u32 ", info->struct_needs_comma ? "," : "");
+    write_bytes(&writer, author_text + split, author_size - split);
+    write_format(&writer, "\n");
+    part_end(&writer, out_parts, 3, author_name, 1);
+
+    write_bytes(&writer, after, strlen(after));
+    write_format(&writer, "\n");
+    part_end(&writer, out_parts, 4, template_name, lines_count(template_text, (u64)(after - template_text)) + 1);
+    return writer.text;
+}
+//END Putting it together

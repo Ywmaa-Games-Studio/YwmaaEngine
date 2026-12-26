@@ -93,7 +93,7 @@ typedef struct WEBGPU_BIND_GROUP_STATE {
     u32 ids;
 } WEBGPU_BIND_GROUP_STATE;
 
-#define WEBGPU_MAX_SHADERS 64
+#define WEBGPU_MAX_SHADERS 192
 #define WEBGPU_INITIAL_GLOBAL_RING_CAPACITY 16
 #define WEBGPU_INITIAL_INSTANCE_RING_CAPACITY 4096
 #define WEBGPU_MAX_SAMPLERS 64
@@ -193,7 +193,19 @@ typedef struct WEBGPU_PIPELINE_CONFIG {
     u32 push_constant_range_count;
     /** @brief An array of push constant data ranges. */
     range* push_constant_ranges;
+    /** @brief Only on the web: don't wait for the pipeline, this gets it. */
+    const WGPUCreateRenderPipelineAsyncCallbackInfo* async_callback;
 } WEBGPU_PIPELINE_CONFIG;
+
+/** @brief A pipeline that the browser is making. The callback that gets it also frees this. */
+typedef struct WEBGPU_PIPELINE_REQUEST {
+    /** @brief 0 if it was destroyed meanwhile. */
+    struct WEBGPU_SHADER* shader;
+    u32 variant;
+    /** @brief For error messages. */
+    char source_name[255];
+} WEBGPU_PIPELINE_REQUEST;
+
 typedef struct WEBGPU_SHADER {
 
     /** @brief The shader identifier. */
@@ -208,6 +220,9 @@ typedef struct WEBGPU_SHADER {
     /** @brief Those of its other variants, by E_SHADER_VARIANT bits. Made on first use. [0] is not used. */
     WEBGPU_PIPELINE variants[SHADER_VARIANT_COUNT];
     b8 variant_failed[SHADER_VARIANT_COUNT];
+    WEBGPU_PIPELINE_REQUEST* requests[SHADER_VARIANT_COUNT];
+    /** @brief SHADER_CONFIG.is_async: no variant is there before webgpu_renderer_shader_variant_prepare() made it. */
+    b8 is_async;
     // shader modules for each stage. (vertex, fragment, compute), or even pointing to the same module
     WGPUShaderModule shader_module[WEBGPU_SHADER_MAX_STAGES];
     /** @brief A pointer to the renderpass to be used with this shader. */

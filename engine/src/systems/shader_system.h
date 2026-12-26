@@ -185,6 +185,13 @@ void shader_system_shutdown(void* state);
 YAPI b8 shader_system_create(RENDERPASS* pass, const SHADER_CONFIG* config, E_RENDERER_BACKEND_API backend_api);
 
 /**
+ * @brief The same, but the shader can only be found by its id, and its name doesn't have to be the only one like it.
+ * @return 0 on failure.
+ */
+YAPI SHADER* shader_system_create_unnamed(RENDERPASS* pass, const SHADER_CONFIG* config, E_RENDERER_BACKEND_API backend_api);
+YAPI void shader_system_destroy_by_id(u32 shader_id);
+
+/**
  * @brief Gets the identifier of a shader by name.
  * 
  * @param shader_name The name of the shader.

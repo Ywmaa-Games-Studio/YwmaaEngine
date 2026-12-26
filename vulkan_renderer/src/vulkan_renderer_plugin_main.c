@@ -43,6 +43,7 @@ b8 vulkan_renderer_create(void* out_interface) {
     out_renderer_backend->shader_init = vulkan_renderer_shader_init;
     out_renderer_backend->shader_use = vulkan_renderer_shader_use;
     out_renderer_backend->shader_variant_use = vulkan_renderer_shader_variant_use;
+    out_renderer_backend->shader_variant_prepare = vulkan_renderer_shader_variant_prepare;
     out_renderer_backend->shader_bind_globals = vulkan_renderer_shader_bind_globals;
     out_renderer_backend->shader_bind_instance = vulkan_renderer_shader_bind_instance;
 
@@ -102,6 +103,8 @@ b8 vulkan_renderer_create(void* out_interface) {
     out_renderer_backend->texture_number_get = vulkan_renderer_texture_number_get;
     out_renderer_backend->mdi_world_draw = vulkan_renderer_mdi_world_draw;
     out_renderer_backend->mdi_shadow_draw = vulkan_renderer_mdi_shadow_draw;
+    out_renderer_backend->mdi_shader_prepare = vulkan_renderer_mdi_shader_prepare;
+    out_renderer_backend->mdi_shader_release = vulkan_renderer_mdi_shader_release;
     out_renderer_backend->instanced_cubes_draw = vulkan_renderer_instanced_cubes_draw;
     out_renderer_backend->gpu_timing_scope_begin = vulkan_renderer_gpu_timing_scope_begin;
     out_renderer_backend->gpu_timing_scope_end = vulkan_renderer_gpu_timing_scope_end;

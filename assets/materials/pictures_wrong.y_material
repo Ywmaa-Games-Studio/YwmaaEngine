@@ -1,0 +1,7 @@
+!version = 1
+id = "583ed3c8-f7bd-4012-8862-ce297f6feb05"
+# For the picture tests: its shader doesn't work.
+shader = @ext(1)
+
+[ext_resource]
+1 = { id = "254f9921-fa79-4d7e-b2a3-68c07400aa09", path = "res://shaders/pictures_wrong.y_shader.wgsl" }

@@ -131,6 +131,12 @@ b8 webgpu_pipeline_create(
     pipeline_desc.multisample.alphaToCoverageEnabled = false;
 
     pipeline_desc.layout = pipeline->layout;
+#ifdef YPLATFORM_WEB
+    if (config->async_callback) {
+        wgpuDeviceCreateRenderPipelineAsync(context->device, &pipeline_desc, *config->async_callback);
+        return true;
+    }
+#endif
     pipeline->handle = wgpuDeviceCreateRenderPipeline(context->device, &pipeline_desc);
 
     return true;
@@ -138,6 +144,7 @@ b8 webgpu_pipeline_create(
 
 void webgpu_pipeline_destroy(WEBGPU_CONTEXT* context, WEBGPU_PIPELINE* pipeline)
 {
-    wgpuRenderPipelineRelease(pipeline->handle);
-    wgpuPipelineLayoutRelease(pipeline->layout);
+    if (pipeline->handle) wgpuRenderPipelineRelease(pipeline->handle);
+    if (pipeline->layout) wgpuPipelineLayoutRelease(pipeline->layout);
+    yzero_memory(pipeline, sizeof(*pipeline));
 }

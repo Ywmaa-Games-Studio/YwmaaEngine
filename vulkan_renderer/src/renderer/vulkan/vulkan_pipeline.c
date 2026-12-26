@@ -118,21 +118,16 @@ b8 vulkan_graphics_pipeline_create(VULKAN_CONTEXT* context, const VULKAN_PIPELIN
     VkPipelineLayoutCreateInfo pipeline_layout_create_info = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
 
     // Push constants
-    VkPushConstantRange ranges[32];
+    VkPushConstantRange ranges[1];
     if (config->push_constant_range_count > 0) {
-        if (config->push_constant_range_count > 32) {
-            PRINT_ERROR("vulkan_graphics_pipeline_create: cannot have more than 32 push constant ranges. Passed count: %i", config->push_constant_range_count);
-            return false;
-        }
-
-        // NOTE: 32 is the max number of ranges we can ever have, since spec only guarantees 128 bytes with 4-byte alignment.
-        yzero_memory(ranges, sizeof(VkPushConstantRange) * 32);
+        yzero_memory(ranges, sizeof(ranges));
+        // One range for all of them, because two may not have the same stages.
+        ranges[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         for (u32 i = 0; i < config->push_constant_range_count; ++i) {
-            ranges[i].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-            ranges[i].offset = config->push_constant_ranges[i].offset;
-            ranges[i].size = config->push_constant_ranges[i].size;
+            const u32 end = (u32)(config->push_constant_ranges[i].offset + config->push_constant_ranges[i].size);
+            ranges[0].size = YMAX(ranges[0].size, end);
         }
-        pipeline_layout_create_info.pushConstantRangeCount = config->push_constant_range_count;
+        pipeline_layout_create_info.pushConstantRangeCount = 1;
         pipeline_layout_create_info.pPushConstantRanges = ranges;
     } else {
         pipeline_layout_create_info.pushConstantRangeCount = 0;

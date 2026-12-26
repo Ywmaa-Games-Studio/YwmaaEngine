@@ -209,6 +209,19 @@ typedef enum E_MATERIAL_MAP {
     MATERIAL_MAP_COUNT
 } E_MATERIAL_MAP;
 
+/** @brief How many textures a material can have. WebGPU has 16 per shader, and the engine needs some of them. */
+#define MATERIAL_MAX_TEXTURES 8
+#define MATERIAL_VALUE_NAME_MAX_LENGTH 64
+
+/** @brief A value or texture of a .y_material file that only the material's own shader knows. */
+typedef struct MATERIAL_CUSTOM_VALUE {
+    char name[MATERIAL_VALUE_NAME_MAX_LENGTH];
+    /** @brief 0 for a texture. */
+    u32 number_count;
+    f64* numbers;
+    char texture_name[TEXTURE_NAME_MAX_LENGTH];
+} MATERIAL_CUSTOM_VALUE;
+
 /** @brief What is in a .y_material file. material_config_default() has the values of what a file leaves out. */
 typedef struct MATERIAL_CONFIG {
     char name[MATERIAL_NAME_MAX_LENGTH];
@@ -234,6 +247,10 @@ typedef struct MATERIAL_CONFIG {
     b8 double_sided;
     /** @brief By E_MATERIAL_MAP, empty where the material has no texture. */
     char map_names[MATERIAL_MAP_COUNT][TEXTURE_NAME_MAX_LENGTH];
+
+    /** @brief Only for materials with a shader of their own, which use none of the values and textures above. */
+    MATERIAL_CUSTOM_VALUE* custom_values;
+    u32 custom_value_count;
 } MATERIAL_CONFIG;
 
 /** @brief What is compiled into a shader's pipeline for some of its materials only, so that others don't pay for it. */
@@ -252,11 +269,23 @@ typedef struct MATERIAL {
     char name[MATERIAL_NAME_MAX_LENGTH];
     /** @brief Where its values are in the material buffer. See material_system_value_set(). */
     u32 place;
-    TEXTURE_MAP maps[MATERIAL_MAP_COUNT];
+    /** @brief In the order of its shader: E_MATERIAL_MAP for the built-in one. */
+    TEXTURE_MAP maps[MATERIAL_MAX_TEXTURES];
+    u32 map_count;
     E_MATERIAL_ALPHA alpha;
     /** @brief E_SHADER_VARIANT bits. */
     u32 variant;
 
+    /** @brief Its shader in the material shader system, or INVALID_ID for UI. */
+    u32 material_shader;
+    /** @brief It has values, textures and pipelines. Until then, material_system_drawn_get() has another one to draw with. */
+    b8 is_ready;
+    /** @brief It has values and textures, for the version of the shader that is in use. */
+    b8 is_bound;
+    /** @brief What to bind it from again when the shader changes. Only if it has a shader of its own. */
+    MATERIAL_CONFIG* config;
+
+    /** @brief Its shader in the shader system. */
     u32 shader_id;
     /** @brief Its instance of the shader that draws shadows with holes one by one, or INVALID_ID. Only for cutout. */
     u32 shadow_internal_id;
@@ -550,6 +579,11 @@ typedef struct SHADER_CONFIG {
     b8 depth_write;
     /** @brief Indicates if the shader reads the point lights: light_grid, in the globals' group after the uniforms. */
     b8 light_grid;
+    /**
+     * @brief Nobody waits for it: a backend that can makes its pipelines without stopping the frame. It can only be drawn with
+     * once renderer_shader_variant_prepare() says so.
+     */
+    b8 is_async;
 } SHADER_CONFIG;
 
 /** @brief A sky (resources/loaders/sky_loader.h). */

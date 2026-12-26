@@ -107,15 +107,16 @@ void shader_system_shutdown(void* state) {
     state_ptr = 0;
 }
 
-b8 shader_system_create(RENDERPASS* pass, const SHADER_CONFIG* config, E_RENDERER_BACKEND_API backend_api) {
+SHADER* shader_system_create_unnamed(RENDERPASS* pass, const SHADER_CONFIG* config, E_RENDERER_BACKEND_API backend_api) {
     u32 id = new_shader_id();
+    if (id == INVALID_ID) {
+        PRINT_ERROR("Unable to find free slot to create new shader. Aborting.");
+        return 0;
+    }
     SHADER* out_shader = &state_ptr->shaders[id];
     yzero_memory(out_shader, sizeof(SHADER));
     out_shader->id = id;
-    if (out_shader->id == INVALID_ID) {
-        PRINT_ERROR("Unable to find free slot to create new shader. Aborting.");
-        return false;
-    }
+    out_shader->render_frame_number = INVALID_ID_U64;
     out_shader->state = SHADER_STATE_NOT_CREATED;
     out_shader->name = string_duplicate(config->name);
     out_shader->push_constant_range_count = 0;
@@ -167,14 +168,16 @@ b8 shader_system_create(RENDERPASS* pass, const SHADER_CONFIG* config, E_RENDERE
             // Create the shader with the renderer.
             if (!renderer_shader_create(out_shader, config, pass, config->stage_count, (const char**)config->vulkan_stage_filenames, config->stages)) {
                 PRINT_ERROR("Error creating shader.");
-                return false;
+                shader_destroy(out_shader);
+                return 0;
             }
             break;
         case RENDERER_BACKEND_API_WEBGPU:
             // Create the shader with the renderer.
             if (!renderer_shader_create(out_shader, config, pass, config->stage_count, (const char**)config->webgpu_stage_filenames, config->stages)) {
                 PRINT_ERROR("Error creating shader.");
-                return false;
+                shader_destroy(out_shader);
+                return 0;
             }
             break;
         default:
@@ -203,15 +206,23 @@ b8 shader_system_create(RENDERPASS* pass, const SHADER_CONFIG* config, E_RENDERE
     // Initialize the shader.
     if (!renderer_shader_init(out_shader)) {
         PRINT_ERROR("shader_system_create: initialization failed for shader '%s'.", config->name);
-        // NOTE: initialize automatically destroys the shader if it fails.
+        shader_destroy(out_shader);
+        return 0;
+    }
+    out_shader->state = SHADER_STATE_INITIALIZED;
+    return out_shader;
+}
+
+b8 shader_system_create(RENDERPASS* pass, const SHADER_CONFIG* config, E_RENDERER_BACKEND_API backend_api) {
+    SHADER* shader = shader_system_create_unnamed(pass, config, backend_api);
+    if (!shader) {
         return false;
     }
 
     // At this point, creation is successful, so store the shader id in the hashtable
     // so this can be looked up by name later.
-    if (!hashtable_set(&state_ptr->lookup, config->name, &out_shader->id)) {
-        // Dangit, we got so far... welp, nuke the shader and boot.
-        renderer_shader_destroy(out_shader);
+    if (!hashtable_set(&state_ptr->lookup, config->name, &shader->id)) {
+        shader_destroy(shader);
         return false;
     }
 
@@ -238,6 +249,9 @@ SHADER* shader_system_get(const char* shader_name) {
 }
 
 void shader_destroy(SHADER* s) {
+    if (state_ptr->current_shader_id == s->id) {
+        state_ptr->current_shader_id = INVALID_ID;
+    }
     renderer_shader_destroy(s);
 
     // Set it to be unusable right away.
@@ -259,11 +273,33 @@ void shader_destroy(SHADER* s) {
         s->global_texture_maps = 0;
     }
 
+    if (s->uniforms) {
+        darray_destroy(s->uniforms);
+        s->uniforms = 0;
+    }
+    if (s->attributes) {
+        for (u32 i = 0; i < darray_length(s->attributes); ++i) yfree(s->attributes[i].name);
+        darray_destroy(s->attributes);
+        s->attributes = 0;
+    }
+    if (s->hashtable_block) {
+        yfree(s->hashtable_block);
+        s->hashtable_block = 0;
+    }
+
     // Free the name.
     if (s->name) {
         yfree(s->name);
     }
     s->name = 0;
+    s->id = INVALID_ID;
+}
+
+void shader_system_destroy_by_id(u32 shader_id) {
+    SHADER* shader = shader_system_get_by_id(shader_id);
+    if (shader) {
+        shader_destroy(shader);
+    }
 }
 
 void shader_system_destroy(const char* shader_name) {
@@ -275,6 +311,8 @@ void shader_system_destroy(const char* shader_name) {
     SHADER* s = &state_ptr->shaders[shader_id];
 
     shader_destroy(s);
+    shader_id = INVALID_ID;
+    hashtable_set(&state_ptr->lookup, shader_name, &shader_id);
 }
 
 b8 shader_system_use(const char* shader_name) {

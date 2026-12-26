@@ -21,6 +21,7 @@
 #include "renderer/renderer_frontend.h"
 #include "renderer/gpu_driven.h"
 #include "renderer/light_grid.h"
+#include "renderer/shader_source.h"
 #include "resources/image_mips.h"
 #include "platform/platform.h"
 
@@ -1278,6 +1279,7 @@ b8 webgpu_renderer_shader_create(RENDERER_PLUGIN* plugin, struct SHADER *shader,
 
     // Keep a copy of the cull mode.
     internal_shader->config.cull_mode = config->cull_mode;
+    internal_shader->is_async = config->is_async;
     string_ncopy(internal_shader->config.defines, config->defines, sizeof(internal_shader->config.defines));
 
     return true;
@@ -1341,12 +1343,13 @@ void webgpu_renderer_shader_destroy(RENDERER_PLUGIN* plugin, struct SHADER *s)
         // Pipelines
         webgpu_pipeline_destroy(context, &shader->pipeline);
         for (u32 i = 0; i < SHADER_VARIANT_COUNT; ++i) {
-            if (shader->variants[i].handle) webgpu_pipeline_destroy(context, &shader->variants[i]);
+            webgpu_pipeline_destroy(context, &shader->variants[i]);
+            if (shader->requests[i]) shader->requests[i]->shader = 0;
         }
 
         // Shader modules
         for (u32 i = 0; i < shader->config.stage_count; ++i) {
-            wgpuShaderModuleRelease(shader->shader_module[i]);
+            if (shader->shader_module[i]) wgpuShaderModuleRelease(shader->shader_module[i]);
         }
 
         // Destroy the configuration.
@@ -1359,8 +1362,74 @@ void webgpu_renderer_shader_destroy(RENDERER_PLUGIN* plugin, struct SHADER *s)
 
 }
 
+#ifdef YPLATFORM_WEB
+static void on_compilation_info(WGPUCompilationInfoRequestStatus status, const WGPUCompilationInfo* info, void* source_name, void* unused) {
+    (void)status;
+    (void)unused;
+    for (u64 i = 0; info && i < info->messageCount; ++i) {
+        const WGPUCompilationMessage* message = &info->messages[i];
+        if (message->type != WGPUCompilationMessageType_Error) continue;
+        char text[1024];
+        snprintf(text, sizeof(text), ":%u:%u error: %.*s", (u32)message->lineNum, (u32)message->linePos, WGPU_SV_ARGS(message->message));
+        shader_source_error_print(source_name, text);
+    }
+    yfree(source_name);
+}
+
+static void on_module_error(WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void* unused_1, void* unused_2) {
+    // on_compilation_info() has the same with lines.
+    (void)status;
+    (void)type;
+    (void)message;
+    (void)unused_1;
+    (void)unused_2;
+}
+
+static void on_pipeline_created(WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline handle, WGPUStringView message, void* user, void* unused) {
+    (void)unused;
+    WEBGPU_PIPELINE_REQUEST* request = user;
+    WEBGPU_SHADER* shader = request->shader;
+    if (!shader) {
+        if (handle) wgpuRenderPipelineRelease(handle);
+        yfree(request);
+        return;
+    }
+    shader->requests[request->variant] = 0;
+    WEBGPU_PIPELINE* pipeline = request->variant ? &shader->variants[request->variant] : &shader->pipeline;
+    if (status == WGPUCreatePipelineAsyncStatus_Success && handle) {
+        pipeline->handle = handle;
+    } else {
+        if (handle) wgpuRenderPipelineRelease(handle);
+        shader->variant_failed[request->variant] = true;
+        PRINT_ERROR("A pipeline for '%s' could not be made: %.*s", request->source_name, WGPU_SV_ARGS(message));
+    }
+    yfree(request);
+}
+#else
+typedef struct WEBGPU_SCOPE_RESULT {
+    const char* source_name;
+    b8 failed;
+} WEBGPU_SCOPE_RESULT;
+
+// Before wgpuDevicePopErrorScope() returns.
+static void on_scope_popped(WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void* user, void* unused) {
+    (void)unused;
+    WEBGPU_SCOPE_RESULT* result = user;
+    if (status != WGPUPopErrorScopeStatus_Success || type == WGPUErrorType_NoError) return;
+    result->failed = true;
+    char* text = yallocate(message.length + 1, MEMORY_TAG_STRING);
+    ycopy_memory(text, message.data, message.length);
+    text[message.length] = 0;
+    shader_source_error_print(result->source_name, text);
+    yfree(text);
+}
+#endif
+
 // variant: E_SHADER_VARIANT bits. The modules are the caller's to release.
-static b8 shader_pipeline_create(WEBGPU_CONTEXT* context, struct SHADER* shader, u32 variant, WGPUShaderModule out_modules[WEBGPU_SHADER_MAX_STAGES], WEBGPU_PIPELINE* out_pipeline) {
+// request: 0, or for the web to not wait. Then on_pipeline_created() gets the pipeline.
+static b8 pipeline_create_unchecked(
+    WEBGPU_CONTEXT* context, struct SHADER* shader, u32 variant, WGPUShaderModule out_modules[WEBGPU_SHADER_MAX_STAGES], WEBGPU_PIPELINE* out_pipeline,
+    WEBGPU_PIPELINE_REQUEST* request) {
     WEBGPU_SHADER* shader_internal_data = (WEBGPU_SHADER*)shader->internal_data;
     char defined_names[128];
     snprintf(defined_names, sizeof(defined_names), "WEBGPU%s%s %s", (variant & SHADER_VARIANT_CUTOUT) ? " CUTOUT" : "",
@@ -1369,6 +1438,11 @@ static b8 shader_pipeline_create(WEBGPU_CONTEXT* context, struct SHADER* shader,
     // Create a module for each stage.
     yzero_memory(out_modules, sizeof(WGPUShaderModule) * WEBGPU_SHADER_MAX_STAGES);
     for (u32 i = 0; i < shader_internal_data->config.stage_count; ++i) {
+        if (i > 0 && strings_equal(shader_internal_data->config.stages[i].file_name, shader_internal_data->config.stages[0].file_name)) {
+            wgpuShaderModuleAddRef(out_modules[0]);
+            out_modules[i] = out_modules[0];
+            continue;
+        }
         if (!webgpu_create_shader_module(context, &out_modules[i], shader_internal_data->config.stages[i].file_name, defined_names)) {
             PRINT_ERROR("Unable to create %s shader module for '%s'. Shader will be destroyed.", shader_internal_data->config.stages[i].file_name, shader->name);
             return false;
@@ -1452,7 +1526,75 @@ static b8 shader_pipeline_create(WEBGPU_CONTEXT* context, struct SHADER* shader,
     pipeline_config.push_constant_range_count = shader->push_constant_range_count;
     pipeline_config.push_constant_ranges = shader->push_constant_ranges;
 
+#ifdef YPLATFORM_WEB
+    const WGPUCreateRenderPipelineAsyncCallbackInfo callback = {.mode = WGPUCallbackMode_AllowProcessEvents, .callback = on_pipeline_created, .userdata1 = request};
+    if (request) {
+        pipeline_config.async_callback = &callback;
+        return webgpu_pipeline_create(context, &pipeline_config, out_pipeline);
+    }
+#endif
     return webgpu_pipeline_create(context, &pipeline_config, out_pipeline) && out_pipeline->handle;
+}
+
+// Waits for it. With an error in the shader, the browser only says so later.
+static b8 shader_pipeline_create(WEBGPU_CONTEXT* context, struct SHADER* shader, u32 variant, WGPUShaderModule out_modules[WEBGPU_SHADER_MAX_STAGES], WEBGPU_PIPELINE* out_pipeline) {
+#ifdef YPLATFORM_WEB
+    return pipeline_create_unchecked(context, shader, variant, out_modules, out_pipeline, 0);
+#else
+    WEBGPU_SCOPE_RESULT result = {((WEBGPU_SHADER*)shader->internal_data)->config.stages[0].file_name, false};
+    wgpuDevicePushErrorScope(context->device, WGPUErrorFilter_Validation);
+    const b8 created = pipeline_create_unchecked(context, shader, variant, out_modules, out_pipeline, 0);
+    wgpuDevicePopErrorScope(context->device, (WGPUPopErrorScopeCallbackInfo){.mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_scope_popped, .userdata1 = &result});
+    if (result.failed) webgpu_pipeline_destroy(context, out_pipeline);
+    return created && !result.failed;
+#endif
+}
+
+// Starts making a variant that isn't there yet.
+static void variant_create(WEBGPU_CONTEXT* context, struct SHADER* shader, u32 variant) {
+    WEBGPU_SHADER* internal = shader->internal_data;
+    WEBGPU_PIPELINE* pipeline = variant ? &internal->variants[variant] : &internal->pipeline;
+    WGPUShaderModule modules[WEBGPU_SHADER_MAX_STAGES] = {0};
+    b8 created = false;
+#ifdef YPLATFORM_WEB
+    // The engine's own shaders are needed at once, but not their variants.
+    if (internal->is_async || variant != 0) {
+        WEBGPU_PIPELINE_REQUEST* request = yallocate_aligned(sizeof(WEBGPU_PIPELINE_REQUEST), 8, MEMORY_TAG_RENDERER);
+        request->shader = internal;
+        request->variant = variant;
+        string_ncopy(request->source_name, internal->config.stages[0].file_name, sizeof(request->source_name));
+        wgpuDevicePushErrorScope(context->device, WGPUErrorFilter_Validation);
+        created = pipeline_create_unchecked(context, shader, variant, modules, pipeline, request);
+        wgpuDevicePopErrorScope(context->device, (WGPUPopErrorScopeCallbackInfo){.mode = WGPUCallbackMode_AllowProcessEvents, .callback = on_module_error});
+        if (modules[0]) {
+            wgpuShaderModuleGetCompilationInfo(modules[0], (WGPUCompilationInfoCallbackInfo){
+                .mode = WGPUCallbackMode_AllowProcessEvents, .callback = on_compilation_info, .userdata1 = string_duplicate(request->source_name)});
+        }
+        if (created) {
+            internal->requests[variant] = request;
+        } else {
+            yfree(request);
+        }
+    } else
+#endif
+    {
+        created = shader_pipeline_create(context, shader, variant, modules, pipeline);
+    }
+    for (u32 i = 0; i < WEBGPU_SHADER_MAX_STAGES; ++i) {
+        if (modules[i]) wgpuShaderModuleRelease(modules[i]);
+    }
+    internal->variant_failed[variant] = !created;
+    if (!created) PRINT_ERROR("Variant %u of shader '%s' could not be made.", variant, shader->name);
+}
+
+E_RHI_SHADER_STATUS webgpu_renderer_shader_variant_prepare(RENDERER_PLUGIN* plugin, struct SHADER* shader, u32 variant) {
+    WEBGPU_SHADER* internal = shader->internal_data;
+    const WEBGPU_PIPELINE* pipeline = variant ? &internal->variants[variant] : &internal->pipeline;
+    if (!pipeline->handle && !internal->variant_failed[variant] && !internal->requests[variant]) {
+        variant_create((WEBGPU_CONTEXT*)plugin->internal_context, shader, variant);
+    }
+    if (pipeline->handle) return RHI_SHADER_READY;
+    return internal->variant_failed[variant] ? RHI_SHADER_FAILED : RHI_SHADER_PENDING;
 }
 
 b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
@@ -1547,7 +1689,7 @@ b8 webgpu_renderer_shader_init(RENDERER_PLUGIN* plugin, struct SHADER *shader)
         }
     }
 
-    if (!shader_pipeline_create(context, shader, 0, shader_internal_data->shader_module, &shader_internal_data->pipeline)) {
+    if (!shader_internal_data->is_async && !shader_pipeline_create(context, shader, 0, shader_internal_data->shader_module, &shader_internal_data->pipeline)) {
         PRINT_ERROR("Failed to load graphics pipeline for object shader.");
         return false;
     }
@@ -1596,7 +1738,10 @@ b8 webgpu_renderer_shader_use(RENDERER_PLUGIN* plugin, struct SHADER *shader)
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     context->current_shader = shader;
     WEBGPU_SHADER* internal_shader = shader->internal_data;
-    if (context->bound_pipeline != internal_shader->pipeline.handle) {
+    // An async shader may only have other variants, and shader_variant_use() is called for the one that is needed.
+    if (!internal_shader->pipeline.handle) {
+        internal_shader->instance_draw_dirty = true;
+    } else if (context->bound_pipeline != internal_shader->pipeline.handle) {
         wgpuRenderPassEncoderSetPipeline(context->current_renderpass, internal_shader->pipeline.handle);
         context->bound_pipeline = internal_shader->pipeline.handle;
         internal_shader->instance_draw_dirty = true;
@@ -1609,17 +1754,8 @@ b8 webgpu_renderer_shader_variant_use(RENDERER_PLUGIN* plugin, struct SHADER* sh
     WEBGPU_CONTEXT* context = (WEBGPU_CONTEXT*)plugin->internal_context;
     WEBGPU_SHADER* internal = shader->internal_data;
     WEBGPU_PIPELINE* pipeline = variant ? &internal->variants[variant] : &internal->pipeline;
-    if (!pipeline->handle) {
-        if (internal->variant_failed[variant]) return false;
-        WGPUShaderModule modules[WEBGPU_SHADER_MAX_STAGES] = {0};
-        internal->variant_failed[variant] = !shader_pipeline_create(context, shader, variant, modules, pipeline);
-        for (u32 i = 0; i < WEBGPU_SHADER_MAX_STAGES; ++i) {
-            if (modules[i]) wgpuShaderModuleRelease(modules[i]);
-        }
-        if (internal->variant_failed[variant]) {
-            PRINT_ERROR("Variant %u of shader '%s' could not be made.", variant, shader->name);
-            return false;
-        }
+    if (!pipeline->handle && webgpu_renderer_shader_variant_prepare(plugin, shader, variant) != RHI_SHADER_READY) {
+        return false;
     }
     // The layouts of all variants are the same, so bind groups stay bound.
     if (context->bound_pipeline != pipeline->handle) {
@@ -1661,7 +1797,11 @@ b8 webgpu_renderer_shader_apply_globals(RENDERER_PLUGIN* plugin, struct SHADER *
     // Global samplers are bound in group 2 alongside instance textures in WebGPU.
     if (internal->global_uniform_count > 0 && internal->global_bind_group && internal->cpu_global_shadow && internal->cpu_global_ring) {
         u32 slot = internal->global_ring_cursor;
-        if (slot >= internal->global_ring_capacity) {
+        // Shaders that take turns in a pass apply the same values again and again.
+        const b8 is_same = slot > 0 && memcmp(internal->cpu_global_ring + (u64)(slot - 1) * s->global_ubo_stride, internal->cpu_global_shadow, s->global_ubo_stride) == 0;
+        if (is_same) {
+            slot--;
+        } else if (slot >= internal->global_ring_capacity) {
             if (!internal->global_ring_needs_grow) {
                 PRINT_WARNING("WebGPU global uniform ring exhausted (%u slots) for shader '%s'; growing next frame.", internal->global_ring_capacity, s->name);
             }

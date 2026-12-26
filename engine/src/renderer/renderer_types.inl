@@ -306,10 +306,21 @@ typedef struct RHI_MDI_WORLD_GLOBALS {
     struct TEXTURE_MAP* irradiance_map;
     struct TEXTURE_MAP* prefilter_map;
     struct TEXTURE_MAP* brdf_lut;
+    /** @brief In seconds. */
+    f32 time;
 } RHI_MDI_WORLD_GLOBALS;
+
+typedef enum E_RHI_SHADER_STATUS {
+    RHI_SHADER_PENDING,
+    RHI_SHADER_READY,
+    /** @brief The shader is wrong. The log says why. */
+    RHI_SHADER_FAILED
+} E_RHI_SHADER_STATUS;
 
 /** @brief The draw commands of all objects that need the same pipeline, one after another. */
 typedef struct RHI_MDI_DRAW_RANGE {
+    /** @brief The WGSL, for shader_source_load(). */
+    const char* shader;
     /** @brief E_SHADER_VARIANT bits. */
     u32 variant;
     u32 draw_count;
@@ -319,9 +330,15 @@ typedef struct RHI_MDI_DRAW_RANGE {
 
 /** @brief Per-cascade indirect batch for a Multi-Draw Indirect shadow pass. */
 typedef struct RHI_MDI_SHADOW_CASCADE_BATCH {
-    /** @brief The materials have holes, which only a pixel shader can leave open. Needs a device with bindless textures. */
-    b8 cutout;
+    /**
+     * @brief 0, or for materials with holes, which only a pixel shader can leave open: the WGSL, for shader_source_load().
+     * Needs a device with bindless textures.
+     */
+    const char* shader;
     Matrice4 light_space;
+    // What only those materials can see.
+    Vector3 view_position;
+    f32 time;
     Vector4 viewport;
     Vector4 scissor;
     u64 indirect_offset;
@@ -553,6 +570,12 @@ typedef struct RENDERER_PLUGIN {
      * @param variant E_SHADER_VARIANT bits, 0 for the shader itself.
      */
     b8 (*shader_variant_use)(struct RENDERER_PLUGIN* plugin, struct SHADER* shader, u32 variant);
+
+    /**
+     * @brief Starts making a variant, and says how far it is. With SHADER_CONFIG.is_async this doesn't stop the frame, where
+     * the backend can do that. Backends that make it on first use say it is ready.
+     */
+    E_RHI_SHADER_STATUS (*shader_variant_prepare)(struct RENDERER_PLUGIN* plugin, struct SHADER* shader, u32 variant);
 
     /**
      * @brief Binds global resources for use and updating.
@@ -949,6 +972,15 @@ typedef struct RENDERER_PLUGIN {
      * all draw_count commands run, so unused ones must have no instances.
      */
     b8 (*mdi_world_draw)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const RHI_MDI_WORLD_GLOBALS* globals, RENDER_BUFFER* indirect_buffer, RENDER_BUFFER* count_buffer, const RHI_MDI_DRAW_RANGE* ranges, u32 range_count);
+
+    /**
+     * @brief Makes what multi-draw needs for a shader, so that a mistake in it shows before something is drawn with it.
+     * @param shader As in RHI_MDI_DRAW_RANGE, or if is_shadow as in RHI_MDI_SHADOW_CASCADE_BATCH.
+     * @return False if the shader is wrong. True without device support, then it is drawn in another way.
+     */
+    b8 (*mdi_shader_prepare)(struct RENDERER_PLUGIN* plugin, RENDERPASS* pass, const char* shader, u32 variant, b8 is_shadow);
+    /** @brief Destroys all that was made for a shader. The GPU has to be done with it. */
+    void (*mdi_shader_release)(struct RENDERER_PLUGIN* plugin, const char* shader);
 
     /** @brief Makes these the point lights of the world shader in this frame. Called outside a renderpass. */
     b8 (*light_grid_set)(struct RENDERER_PLUGIN* plugin, const struct RENDER_LIGHT_GRID* grid);

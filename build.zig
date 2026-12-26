@@ -337,7 +337,8 @@ pub fn build(b: *std.Build) !void {
         defer walker.deinit();
 
         const allowed_exts = [_][]const u8{ ".c", ".m" };
-        const optimized_flags = try std.mem.concat(b.allocator, []const u8, &.{ engine_flags.items, if (is_debug) &.{ "-O2", "-fno-sanitize=undefined" } else &.{} });
+        // Zig adds an argument for the sanitizer on Windows, which is unused without it.
+        const optimized_flags = try std.mem.concat(b.allocator, []const u8, &.{ engine_flags.items, if (is_debug) &.{ "-O2", "-fno-sanitize=undefined", "-Wno-unused-command-line-argument" } else &.{} });
         // Zig 0.17 caches the configure phase: declare walked directories so added or removed files rerun it.
         b.dependOnDirectoryContents(.{ .cwd_relative = "engine/src" });
         while (try walker.next(io)) |entry| {

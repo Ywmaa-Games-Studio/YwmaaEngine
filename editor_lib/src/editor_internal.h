@@ -4,9 +4,14 @@
 #include "editor_console.h"
 #include "editor_memory_overlay.h"
 #include "editor_settings.h"
+#include "panel_inspector.h"
 #include "panel_profiler.h"
+#include "panel_scene_tree.h"
 
+#include <core/yundo.h>
 #include <input/input.h>
+#include <scene/scene_tree.h>
+#include <scene/scene_undo.h>
 #include <ui/ui_dock.h>
 
 // Saved in layouts: a pane keeps its number, and new ones go at the end.
@@ -14,16 +19,28 @@ typedef enum E_EDITOR_PANE {
     EDITOR_PANE_PROJECT = 0,
     EDITOR_PANE_CONSOLE,
     EDITOR_PANE_PROFILER,
+    EDITOR_PANE_SCENE_TREE,
+    EDITOR_PANE_INSPECTOR,
     EDITOR_PANE_COUNT
 } E_EDITOR_PANE;
+
+#define EDITOR_DRAG_ENTITY 0x454E5454u  // "ENTT"
 
 typedef struct EDITOR_SCENE_LIST {
     char** paths;  // darrays
     ASSET_ID* ids;
 } EDITOR_SCENE_LIST;
 
+typedef struct EDITOR_SELECTION {
+    ENTITY_HANDLE* entities;
+    u32 count;
+    u32 capacity;
+    ENTITY_HANDLE primary;
+} EDITOR_SELECTION;
+
 struct EDITOR {
     b8 is_embedded;
+    b8 is_open;
     EDITOR_SETTINGS settings;
     EDITOR_SETTINGS settings_saved;
     b8 is_theme_set;
@@ -34,6 +51,13 @@ struct EDITOR {
     PROJECT project_saved;
     EDITOR_SCENE_LIST scenes;
 
+    SCENE_TREE* scene_tree;
+    b8 owns_scene;
+    ENTITY_HANDLE scene_root;
+    YUNDO* undo_journal;
+    SCENE_UNDO* scene_undo;
+    EDITOR_SELECTION selection;
+
     UI_DOCK_SPACE dock;
     UI_DOCK_SPACE dock_seen;  // to notice changes cheaply
     char layout_saved[EDITOR_LAYOUT_MAX];
@@ -43,12 +67,40 @@ struct EDITOR {
     char pending_path[VFS_PATH_MAX];  // what it answered
 
     E_KEYS shortcut;  // pressed with Ctrl since the last frame, or 0
+    b8 shortcut_shift;
 
     EDITOR_CONSOLE console;
     EDITOR_MEMORY_OVERLAY_STATE memory_overlay;
     PANEL_PROFILER_STATE profiler;
+    PANEL_SCENE_TREE_STATE scene_tree_panel;
+    PANEL_INSPECTOR_STATE inspector_panel;
 };
 
 void editor_project_pane_build(EDITOR* editor);
 void editor_scenes_find(EDITOR* editor);
 void editor_scenes_clear(EDITOR* editor);
+
+// Selection helpers.
+void editor_selection_clear(EDITOR* editor);
+void editor_selection_set(EDITOR* editor, ENTITY_HANDLE entity);
+void editor_selection_add(EDITOR* editor, ENTITY_HANDLE entity);
+void editor_selection_toggle(EDITOR* editor, ENTITY_HANDLE entity);
+b8 editor_selection_contains(const EDITOR* editor, ENTITY_HANDLE entity);
+void editor_selection_prune(EDITOR* editor);
+void editor_selection_remap(EDITOR* editor);
+void editor_selection_destroy(EDITOR* editor);
+
+// Undo/redo & shared scene actions.
+b8 editor_undo(EDITOR* editor);
+b8 editor_redo(EDITOR* editor);
+void editor_entity_display_name(const SCENE_TREE* tree, ENTITY_HANDLE entity, char* out_buf, u32 capacity);
+void editor_selection_delete(EDITOR* editor);
+void editor_selection_rename_begin(EDITOR* editor);
+
+static inline u64 editor_pack_entity(ENTITY_HANDLE entity) {
+    return ((u64)entity.generation << 32) | (u64)entity.index;
+}
+
+static inline ENTITY_HANDLE editor_unpack_entity(u64 packed) {
+    return (ENTITY_HANDLE){.index = (u32)(packed & 0xFFFFFFFFu), .generation = (u32)(packed >> 32)};
+}

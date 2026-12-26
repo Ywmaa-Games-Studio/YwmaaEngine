@@ -1,5 +1,6 @@
 #include "game_world.h"
 
+#include "game_editor.h"
 #include "game_pictures.h"
 #include "game_state.h"
 
@@ -163,6 +164,7 @@ void game_world_unload(TESTBED_GAME_STATE* state) {
 
 void game_world_destroy(TESTBED_GAME_STATE* state) {
     if (!state->world.tree) return;
+    game_editor_scene_detach(state);
     scene_tree_destroy(state->world.tree);
     render_scene_unload_world(state->scene);  // Nothing is drawn without a world.
     state->world = (GAME_WORLD){0};

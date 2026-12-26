@@ -17,6 +17,7 @@ static void keys_block(TESTBED_GAME_STATE* state) {
 static void editor_toggle(TESTBED_GAME_STATE* state) {
     state->editor_open = !state->editor_open;
     if (!state->editor_open) {
+        if (state->editor) editor_active_set(state->editor, false);
         input_keymap_pop();
         keymap_clear(&state->editor_keymap);
         return;
@@ -29,11 +30,19 @@ static void editor_toggle(TESTBED_GAME_STATE* state) {
     keys_block(state);
     // Made when it is opened first: until then it costs nothing.
     if (!state->editor) state->editor = editor_create(&(EDITOR_CONFIG){.project = engine_project_get(), .is_embedded = true});
+    editor_active_set(state->editor, true);
 }
 
 void game_editor_build(TESTBED_GAME_STATE* state) {
     if (input_is_key_just_pressed(KEY_F7)) editor_toggle(state);
-    if (state->editor_open) editor_build(state->editor);
+    if (state->editor_open) {
+        editor_scene_set(state->editor, state->world.tree);
+        editor_build(state->editor);
+    }
+}
+
+void game_editor_scene_detach(TESTBED_GAME_STATE* state) {
+    if (state->editor) editor_scene_set(state->editor, 0);
 }
 
 void game_editor_destroy(TESTBED_GAME_STATE* state) {
@@ -54,6 +63,7 @@ void game_editor_code_load(TESTBED_GAME_STATE* state) {
 #else
 void game_editor_build(struct TESTBED_GAME_STATE* state) { (void)state; }
 void game_editor_destroy(struct TESTBED_GAME_STATE* state) { (void)state; }
+void game_editor_scene_detach(struct TESTBED_GAME_STATE* state) { (void)state; }
 void game_editor_code_unload(struct TESTBED_GAME_STATE* state) { (void)state; }
 void game_editor_code_load(struct TESTBED_GAME_STATE* state) { (void)state; }
 #endif

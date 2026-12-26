@@ -3,6 +3,7 @@
 #ifdef YUI_YWMAA
 #include "editor_internal.h"
 
+#include <assets/asset_registry.h>
 #include <core/engine.h>
 #include <core/event.h>
 #include <core/logger.h>
@@ -12,6 +13,7 @@
 #include <io/filesystem.h>
 #include <platform/platform.h>
 #include <platform/platform_shell.h>
+#include <scene/scene_file.h>
 #include <systems/resource_system.h>
 #include <ui/ui_core.h>
 #include <ui/ui_host.h>
@@ -23,15 +25,295 @@
 
 #define SETTINGS_PATH "user://editor.cfg"
 
-static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler"};
+static const char* const pane_titles[EDITOR_PANE_COUNT] = {"Project", "Console", "Profiler", "Scene Tree", "Inspector"};
+
+//START Selection
+void editor_selection_clear(EDITOR* editor) {
+    editor->selection.count = 0;
+    editor->selection.primary = ENTITY_HANDLE_INVALID;
+}
+
+b8 editor_selection_contains(const EDITOR* editor, ENTITY_HANDLE entity) {
+    if (!entity_handle_is_valid(entity)) return false;
+    for (u32 i = 0; i < editor->selection.count; ++i) {
+        if (entity_handle_equals(editor->selection.entities[i], entity)) return true;
+    }
+    return false;
+}
+
+static b8 selection_reserve(EDITOR_SELECTION* sel, u32 needed) {
+    if (needed <= sel->capacity) return true;
+    u32 new_cap = sel->capacity ? sel->capacity * 2u : 16u;
+    while (new_cap < needed) new_cap *= 2u;
+    ENTITY_HANDLE* grown = yreallocate(sel->entities, (u64)sel->capacity * sizeof(ENTITY_HANDLE), (u64)new_cap * sizeof(ENTITY_HANDLE), MEMORY_TAG_GAME);
+    if (!grown) return false;
+    sel->entities = grown;
+    sel->capacity = new_cap;
+    return true;
+}
+
+void editor_selection_add(EDITOR* editor, ENTITY_HANDLE entity) {
+    if (!entity_handle_is_valid(entity) || !editor->scene_tree || !yworld_is_alive(editor->scene_tree->world, entity)) return;
+    if (editor_selection_contains(editor, entity)) {
+        editor->selection.primary = entity;
+        return;
+    }
+    if (!selection_reserve(&editor->selection, editor->selection.count + 1u)) return;
+    editor->selection.entities[editor->selection.count++] = entity;
+    editor->selection.primary = entity;
+}
+
+void editor_selection_set(EDITOR* editor, ENTITY_HANDLE entity) {
+    editor_selection_clear(editor);
+    if (entity_handle_is_valid(entity)) editor_selection_add(editor, entity);
+}
+
+void editor_selection_toggle(EDITOR* editor, ENTITY_HANDLE entity) {
+    if (!entity_handle_is_valid(entity)) return;
+    for (u32 i = 0; i < editor->selection.count; ++i) {
+        if (!entity_handle_equals(editor->selection.entities[i], entity)) continue;
+        for (u32 j = i + 1u; j < editor->selection.count; ++j) editor->selection.entities[j - 1u] = editor->selection.entities[j];
+        editor->selection.count--;
+        if (entity_handle_equals(editor->selection.primary, entity)) {
+            editor->selection.primary = editor->selection.count ? editor->selection.entities[editor->selection.count - 1u] : ENTITY_HANDLE_INVALID;
+        }
+        return;
+    }
+    editor_selection_add(editor, entity);
+}
+
+void editor_selection_prune(EDITOR* editor) {
+    if (!editor->scene_tree) {
+        editor_selection_clear(editor);
+        return;
+    }
+    YWORLD* world = editor->scene_tree->world;
+    u32 out = 0;
+    for (u32 i = 0; i < editor->selection.count; ++i) {
+        if (yworld_is_alive(world, editor->selection.entities[i])) editor->selection.entities[out++] = editor->selection.entities[i];
+    }
+    editor->selection.count = out;
+    if (!yworld_is_alive(world, editor->selection.primary)) {
+        editor->selection.primary = out ? editor->selection.entities[out - 1u] : ENTITY_HANDLE_INVALID;
+    }
+}
+
+void editor_selection_remap(EDITOR* editor) {
+    if (!editor->scene_undo || !editor->scene_tree) {
+        editor_selection_clear(editor);
+        return;
+    }
+    u32 out = 0;
+    for (u32 i = 0; i < editor->selection.count; ++i) {
+        ENTITY_HANDLE now = scene_undo_entity_now(editor->scene_undo, editor->selection.entities[i]);
+        if (!entity_handle_is_valid(now)) continue;
+        b8 dup = false;
+        for (u32 j = 0; j < out; ++j) {
+            if (entity_handle_equals(editor->selection.entities[j], now)) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) editor->selection.entities[out++] = now;
+    }
+    editor->selection.count = out;
+    if (entity_handle_is_valid(editor->selection.primary)) {
+        editor->selection.primary = scene_undo_entity_now(editor->scene_undo, editor->selection.primary);
+    }
+    if (!entity_handle_is_valid(editor->selection.primary)) {
+        editor->selection.primary = out ? editor->selection.entities[out - 1u] : ENTITY_HANDLE_INVALID;
+    }
+}
+
+void editor_selection_destroy(EDITOR* editor) {
+    if (editor->selection.entities) yfree(editor->selection.entities);
+    editor->selection = (EDITOR_SELECTION){0};
+}
+
+void editor_entity_display_name(const SCENE_TREE* tree, ENTITY_HANDLE entity, char* out_buf, u32 capacity) {
+    if (!out_buf || capacity == 0) return;
+    out_buf[0] = 0;
+    if (!tree || !entity_handle_is_valid(entity) || !yworld_is_alive(tree->world, entity)) return;
+    const NAME_COMP* name = yworld_get(tree->world, entity, tree->name);
+    if (name && name->name != YNAME_NONE) {
+        const char* str = yname_string(name->name);
+        if (str && str[0]) {
+            string_ncopy(out_buf, str, capacity - 1u);
+            out_buf[capacity - 1u] = 0;
+            return;
+        }
+    }
+    const char* fallback = 0;
+    if (yworld_has(tree->world, entity, tree->camera)) fallback = "Camera";
+    else if (yworld_has(tree->world, entity, tree->directional_light)) fallback = "Directional Light";
+    else if (yworld_has(tree->world, entity, tree->point_light)) fallback = "Point Light";
+    else if (yworld_has(tree->world, entity, tree->mesh_instance)) fallback = "Mesh";
+    else if (yworld_has(tree->world, entity, tree->sky)) fallback = "Sky";
+    if (fallback) {
+        string_ncopy(out_buf, fallback, capacity - 1u);
+        out_buf[capacity - 1u] = 0;
+    } else {
+        string_format(out_buf, "Entity %u", entity.index);
+    }
+}
+
+void editor_selection_delete(EDITOR* editor) {
+    panel_scene_tree_delete_selection(editor);
+}
+
+void editor_selection_rename_begin(EDITOR* editor) {
+    if (editor->selection.count == 1u) panel_scene_tree_rename_begin(editor, editor->selection.entities[0]);
+}
+//END Selection
+
+//START Scene lifecycle & undo
+static void scene_close(EDITOR* editor) {
+    if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
+    // Destroy SCENE_UNDO before both its journal and its SCENE_TREE (scene_tree_destroy touches tree->undo).
+    if (editor->scene_undo) {
+        scene_undo_destroy(editor->scene_undo);
+        editor->scene_undo = 0;
+    }
+    if (editor->owns_scene && editor->scene_tree) {
+        scene_tree_destroy(editor->scene_tree);
+    }
+    editor->scene_tree = 0;
+    editor->owns_scene = false;
+    editor->scene_root = ENTITY_HANDLE_INVALID;
+    if (editor->undo_journal) {
+        yundo_destroy(editor->undo_journal);
+        editor->undo_journal = 0;
+    }
+    editor_selection_clear(editor);
+    panel_scene_tree_reset(&editor->scene_tree_panel);
+    panel_inspector_reset(&editor->inspector_panel);
+}
+
+static void scene_open_entry(EDITOR* editor) {
+    scene_close(editor);
+    if (!editor->has_project) return;
+    SCENE_TREE* tree = scene_tree_create(&(SCENE_TREE_CONFIG){.render_scene = 0});
+    if (!tree) {
+        PRINT_ERROR("Failed to create the editor's scene tree.");
+        return;
+    }
+    YUNDO* journal = yundo_create(0);
+    SCENE_UNDO* undo = journal ? scene_undo_create(tree, journal) : 0;
+    if (!journal || !undo) {
+        if (undo) scene_undo_destroy(undo);
+        if (journal) yundo_destroy(journal);
+        scene_tree_destroy(tree);
+        PRINT_ERROR("Failed to create the editor's undo journal.");
+        return;
+    }
+    editor->scene_tree = tree;
+    editor->owns_scene = true;
+    editor->undo_journal = journal;
+    editor->scene_undo = undo;
+
+    const char* scene_path = 0;
+    ASSET_INFO info;
+    if (asset_id_is_valid(editor->project.entry_scene) && asset_registry_get(resource_system_registry(), editor->project.entry_scene, &info) && info.path[0]) {
+        scene_path = info.path;
+    } else if (editor->project.entry_scene_path[0]) {
+        scene_path = editor->project.entry_scene_path;
+    }
+
+    ENTITY_HANDLE root = ENTITY_HANDLE_INVALID;
+    if (scene_path && scene_path[0]) {
+        root = scene_file_load(tree, scene_path, ENTITY_HANDLE_INVALID);
+        if (!entity_handle_is_valid(root)) {
+            PRINT_WARNING("Couldn't open entry scene '%s'; starting with an empty scene.", scene_path);
+        }
+    }
+    if (!entity_handle_is_valid(root)) {
+        TRANSFORM_COMP place = TRANSFORM_COMP_DEFAULT;
+        NAME_COMP name = {yname_create("Scene")};
+        root = yworld_spawn(tree->world, (COMPONENT_VALUE[]){
+            {tree->name, &name},
+            {tree->transform, &place},
+            {tree->world_transform, 0},
+        }, 3);
+    }
+    editor->scene_root = root;
+    scene_tree_update(tree);
+    yundo_saved_set(journal);
+}
+
+void editor_scene_set(EDITOR* editor, SCENE_TREE* tree) {
+    if (!editor || editor->scene_tree == tree) return;
+    scene_close(editor);
+    if (!tree) return;
+    YUNDO* journal = yundo_create(0);
+    SCENE_UNDO* undo = journal ? scene_undo_create(tree, journal) : 0;
+    if (!journal || !undo) {
+        if (undo) scene_undo_destroy(undo);
+        if (journal) yundo_destroy(journal);
+        PRINT_ERROR("Failed to attach undo journal to the scene tree.");
+        return;
+    }
+    editor->scene_tree = tree;
+    editor->owns_scene = false;
+    editor->scene_root = ENTITY_HANDLE_INVALID;
+    editor->undo_journal = journal;
+    editor->scene_undo = undo;
+    yundo_saved_set(journal);
+}
+
+void editor_active_set(EDITOR* editor, b8 is_active) {
+    if (!editor) return;
+    editor->is_open = is_active;
+    if (!is_active) {
+        editor->shortcut = (E_KEYS)0;
+        editor->shortcut_shift = false;
+        if (editor->undo_journal) panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
+    }
+}
+
+static b8 undo_or_redo(EDITOR* editor, b8 is_redo) {
+    if (!editor || !editor->undo_journal || !editor->scene_undo) return false;
+    panel_inspector_edit_finish(&editor->inspector_panel, editor->undo_journal);
+    const b8 ok = is_redo ? yundo_redo(editor->undo_journal) : yundo_undo(editor->undo_journal);
+    if (!ok) return false;
+    if (entity_handle_is_valid(editor->scene_root)) {
+        editor->scene_root = scene_undo_entity_now(editor->scene_undo, editor->scene_root);
+    }
+    editor_selection_remap(editor);
+    panel_scene_tree_remap(&editor->scene_tree_panel, editor->scene_undo);
+    panel_inspector_on_undo(&editor->inspector_panel);
+    if (editor->owns_scene && editor->scene_tree) scene_tree_update(editor->scene_tree);
+    engine_request_redraw();
+    return true;
+}
+
+b8 editor_undo(EDITOR* editor) {
+    return undo_or_redo(editor, false);
+}
+
+b8 editor_redo(EDITOR* editor) {
+    return undo_or_redo(editor, true);
+}
+//END Scene lifecycle & undo
 
 //START Layout
 static void layout_reset(EDITOR* editor) {
     UI_DOCK_SPACE* dock = &editor->dock;
     ui_dock_init(dock);
     u32 top = 0, bottom = 0;
-    ui_dock_split(dock, dock->root, UI_AXIS_Y, 0.55f, &top, &bottom);
-    ui_dock_add_tab(dock, top, EDITOR_PANE_PROJECT);
+    if (editor->is_embedded) {
+        ui_dock_split(dock, dock->root, UI_AXIS_Y, 0.38f, &top, &bottom);
+        ui_dock_add_tab(dock, top, EDITOR_PANE_SCENE_TREE);
+        ui_dock_add_tab(dock, top, EDITOR_PANE_PROJECT);
+        ui_dock_add_tab(dock, bottom, EDITOR_PANE_INSPECTOR);
+        ui_dock_add_tab(dock, bottom, EDITOR_PANE_CONSOLE);
+        return;
+    }
+    u32 left = 0, right = 0;
+    ui_dock_split(dock, dock->root, UI_AXIS_Y, 0.68f, &top, &bottom);
+    ui_dock_split(dock, top, UI_AXIS_X, 0.32f, &left, &right);
+    ui_dock_add_tab(dock, left, EDITOR_PANE_SCENE_TREE);
+    ui_dock_add_tab(dock, left, EDITOR_PANE_PROJECT);
+    ui_dock_add_tab(dock, right, EDITOR_PANE_INSPECTOR);
     ui_dock_add_tab(dock, bottom, EDITOR_PANE_CONSOLE);
 }
 
@@ -112,6 +394,7 @@ b8 editor_project_open(EDITOR* editor, const char* path) {
     editor->message[0] = 0;
     string_ncopy(editor->settings.last_project, project.path, sizeof(editor->settings.last_project) - 1);
     editor_scenes_find(editor);
+    if (!editor->is_embedded) scene_open_entry(editor);
     layout_load(editor);
     title_update(editor);
     PRINT_INFO("Opened the project '%s' (%s).", project.name, project.path);
@@ -176,14 +459,18 @@ static void dialog_answer_take(EDITOR* editor) {
 static b8 on_key(u16 code, void* sender, void* listener, EVENT_CONTEXT context) {
     (void)code;
     (void)sender;
-    if (input_is_key_pressed(KEY_LCONTROL) || input_is_key_pressed(KEY_RCONTROL)) ((EDITOR*)listener)->shortcut = (E_KEYS)context.data.u16[0];
+    EDITOR* editor = listener;
+    if (!editor->is_open) return false;
+    if (input_is_key_pressed(KEY_LCONTROL) || input_is_key_pressed(KEY_RCONTROL)) {
+        editor->shortcut = (E_KEYS)context.data.u16[0];
+        editor->shortcut_shift = input_is_key_pressed(KEY_LSHIFT) || input_is_key_pressed(KEY_RSHIFT);
+    }
     return false;
 }
 
 static void events_listen(EDITOR* editor, b8 listens) {
-    if (editor->is_embedded) return;
     b8 (*change)(u16, void*, PFN_on_event) = listens ? event_register : event_unregister;
-    change(EVENT_CODE_FILE_DIALOG, editor, on_dialog);
+    if (!editor->is_embedded) change(EVENT_CODE_FILE_DIALOG, editor, on_dialog);
     change(EVENT_CODE_KEY_PRESSED, editor, on_key);
 }
 //END Events
@@ -215,11 +502,15 @@ EDITOR* editor_create(const EDITOR_CONFIG* config) {
     EDITOR* editor = yallocate_aligned(sizeof(EDITOR), 8, MEMORY_TAG_GAME);
     yzero_memory(editor, sizeof(EDITOR));
     editor->is_embedded = config->is_embedded;
+    editor->is_open = !config->is_embedded;
     editor_console_create(&editor->console);
     editor_memory_overlay_init(&editor->memory_overlay);
     panel_profiler_init(&editor->profiler);
+    panel_scene_tree_init(&editor->scene_tree_panel);
+    panel_inspector_init(&editor->inspector_panel);
+    layout_reset(editor);
+    events_listen(editor, true);
     if (!editor->is_embedded) {
-        events_listen(editor, true);
         editor_settings_load(SETTINGS_PATH, &editor->settings);
         editor->settings_saved = editor->settings;
         engine_idle_rendering_set(editor->settings.idle_rendering);
@@ -235,6 +526,10 @@ void editor_destroy(EDITOR* editor) {
     editor_save(editor);
     settings_save_changes(editor);
     events_listen(editor, false);
+    scene_close(editor);
+    editor_selection_destroy(editor);
+    panel_scene_tree_destroy(&editor->scene_tree_panel);
+    panel_inspector_destroy(&editor->inspector_panel);
     editor_scenes_clear(editor);
     editor_console_destroy(&editor->console);
     yfree(editor);
@@ -258,6 +553,8 @@ static void pane_build(u32 pane, void* user_data) {
     if (pane == EDITOR_PANE_PROJECT) editor_project_pane_build(editor);
     else if (pane == EDITOR_PANE_CONSOLE) editor_console_build(&editor->console);
     else if (pane == EDITOR_PANE_PROFILER) panel_profiler_draw_contents(&editor->profiler);
+    else if (pane == EDITOR_PANE_SCENE_TREE) panel_scene_tree_build(editor);
+    else if (pane == EDITOR_PANE_INSPECTOR) panel_inspector_build(editor);
 }
 
 static void quit(void) {
@@ -274,14 +571,36 @@ static void menus_build(EDITOR* editor) {
         if (ui_menu_item_ex("Quit", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_LOG_OUT, .shortcut = "Ctrl+Q"})) quit();
         ui_submenu_end();
     }
+    if ((editor->has_project || editor->scene_tree) && ui_submenu_begin("Edit")) {
+        const char* undo_label = editor->undo_journal ? yundo_undo_label(editor->undo_journal) : 0;
+        const char* redo_label = editor->undo_journal ? yundo_redo_label(editor->undo_journal) : 0;
+        char text[96];
+        if (undo_label && undo_label[0]) string_format(text, "Undo %.80s", undo_label);
+        else string_format(text, "Undo");
+        if (ui_menu_item_key("undo", text, &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_UNDO_2, .shortcut = "Ctrl+Z", .is_disabled = !undo_label})) editor_undo(editor);
+
+        if (redo_label && redo_label[0]) string_format(text, "Redo %.80s", redo_label);
+        else string_format(text, "Redo");
+        if (ui_menu_item_key("redo", text, &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_REDO_2, .shortcut = "Ctrl+Shift+Z", .is_disabled = !redo_label})) editor_redo(editor);
+
+        ui_separator(0);
+        if (ui_menu_item_ex("Rename", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_PENCIL, .shortcut = "F2", .is_disabled = editor->selection.count != 1u})) {
+            editor_selection_rename_begin(editor);
+        }
+        if (ui_menu_item_ex("Delete", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_TRASH_2, .shortcut = "Del", .is_disabled = editor->selection.count == 0u})) {
+            editor_selection_delete(editor);
+        }
+        ui_submenu_end();
+    }
+    const b8 has_dock = editor->has_project || editor->scene_tree != 0;
     if (ui_submenu_begin("View")) {
-        for (u32 i = 0; i < EDITOR_PANE_COUNT && editor->has_project; ++i) {
+        for (u32 i = 0; i < EDITOR_PANE_COUNT && has_dock; ++i) {
             const b8 is_shown = ui_dock_find(&editor->dock, i) != UI_DOCK_NONE;
             if (!ui_menu_item_ex(pane_titles[i], &(UI_MENU_ITEM_CONFIG){.is_checked = is_shown, .keeps_open = true})) continue;
             if (is_shown) ui_dock_close(&editor->dock, i);
             else ui_dock_show(&editor->dock, i);
         }
-        if (ui_menu_item_ex("Reset Layout", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_UNDO_2, .is_disabled = !editor->has_project})) layout_reset(editor);
+        if (ui_menu_item_ex("Reset Layout", &(UI_MENU_ITEM_CONFIG){.icon = UI_ICON_UNDO_2, .is_disabled = !has_dock})) layout_reset(editor);
         if (!editor->is_embedded) {
             ui_separator(0);
             if (ui_submenu_begin("Theme")) {
@@ -329,19 +648,33 @@ static void start_screen_build(EDITOR* editor) {
 }
 
 static void shortcuts_update(EDITOR* editor) {
-    if (editor->is_embedded) return;
-    if (input_is_key_just_pressed(KEY_F8)) ui_system_inspector_set(!ui_system_inspector_is_open());
-    if (input_is_key_just_pressed(KEY_F9)) editor->memory_overlay.open = !editor->memory_overlay.open;
-    if (input_is_key_just_pressed(KEY_F10)) editor->profiler.open = !editor->profiler.open;
-    if (editor->shortcut == KEY_O && !editor->dialog) dialog_open(editor, false);
-    if (editor->shortcut == KEY_Q) quit();
+    const UI_BOX* focused = ui_box_from_id(ui_focus_get());
+    const b8 is_typing = focused && focused->role == UI_ROLE_TEXT_INPUT;
+
+    if (!editor->is_embedded) {
+        if (input_is_key_just_pressed(KEY_F8)) ui_system_inspector_set(!ui_system_inspector_is_open());
+        if (input_is_key_just_pressed(KEY_F9)) editor->memory_overlay.open = !editor->memory_overlay.open;
+        if (input_is_key_just_pressed(KEY_F10)) editor->profiler.open = !editor->profiler.open;
+        if (editor->shortcut == KEY_O && !editor->dialog) dialog_open(editor, false);
+        if (editor->shortcut == KEY_Q) quit();
+    }
+    if (editor->undo_journal && !is_typing) {
+        if (editor->shortcut == KEY_Z && !editor->shortcut_shift) editor_undo(editor);
+        else if ((editor->shortcut == KEY_Z && editor->shortcut_shift) || editor->shortcut == KEY_Y) editor_redo(editor);
+    }
+    if (editor->scene_tree && !is_typing) {
+        if (input_is_key_just_pressed(KEY_F2) && editor->selection.count == 1u) editor_selection_rename_begin(editor);
+        if (input_is_key_just_pressed(KEY_DELETE) && editor->selection.count > 0u) editor_selection_delete(editor);
+    }
     editor->shortcut = (E_KEYS)0;
+    editor->shortcut_shift = false;
 }
 
 void editor_build(EDITOR* editor) {
     if (!editor || !ui_host_plugin_get("ywmaa_ui")) return;
     if (!editor->is_theme_set) theme_apply(editor);
     dialog_answer_take(editor);
+    editor_selection_prune(editor);
     shortcuts_update(editor);
 
     UI_BOX* panel = ui_panel_begin("editor", 0);
@@ -357,16 +690,19 @@ void editor_build(EDITOR* editor) {
     panel->style.corner_radius = panel->style.border_width = 0.0f;
     panel->layout.padding = UI_EDGES_ALL(4);
     menus_build(editor);
-    if (editor->has_project) {
+    if (editor->has_project || editor->scene_tree) {
         ui_dock_render_ex(&editor->dock, "dock", &(UI_DOCK_CONFIG){.titles = pane_titles, .draw_pane = pane_build, .user_data = editor, .can_move = true, .can_close = true});
     } else {
         start_screen_build(editor);
     }
     ui_panel_end();
+    panel_inspector_popups_build(editor);
     if (!editor->is_embedded) {
         editor_memory_overlay_build(&editor->memory_overlay);
         panel_profiler_overlay_build(&editor->profiler);
     }
+
+    if (editor->owns_scene && editor->scene_tree) scene_tree_update(editor->scene_tree);
 
     // A text is saved when its field is left, everything else right away.
     if (editor->has_project && !ui_wants_keyboard()) project_save_changes(editor);

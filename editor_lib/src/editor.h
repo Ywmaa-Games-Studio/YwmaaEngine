@@ -14,6 +14,8 @@
 #include <defines.h>
 #include <core/project.h>
 
+struct SCENE_TREE;
+
 typedef struct EDITOR EDITOR;
 
 typedef struct EDITOR_CONFIG {
@@ -35,6 +37,14 @@ void editor_build(EDITOR* editor);
 b8 editor_project_open(EDITOR* editor, const char* path);
 /** @brief 0: none is open. */
 const PROJECT* editor_project_get(const EDITOR* editor);
+
+/**
+ * @brief Attaches the editor (without taking ownership) to an external SCENE_TREE, or detaches with 0.
+ * Embedded hosts must detach before destroying or replacing their scene tree.
+ */
+void editor_scene_set(EDITOR* editor, struct SCENE_TREE* tree);
+/** @brief Tells the editor whether it is currently open and allowed to handle shortcuts (always true when standalone). */
+void editor_active_set(EDITOR* editor, b8 is_active);
 
 //START When the library with this code is reloaded
 void editor_code_unload(EDITOR* editor);

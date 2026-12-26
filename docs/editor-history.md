@@ -46,3 +46,35 @@ Finished steps of [roadmap-editor.md](roadmap-editor.md), with how they work, wh
 - **Builds:** Windows, web, Android, `-Dui=none` and `-Dui=imgui`.
 - **Not tried:** the editor on Windows, on Wayland and on a real desktop with its own file dialogs.
 - **Tests:** `test/src/core/project_tests.c` and `test/src/editor/editor_settings_tests.c`.
+
+## Scene Tree, Inspector, and undo/redo (2026-12-26)
+
+**Use:**
+- Standalone `ywmaa` automatically opens the project's `entry_scene` into a headless `SCENE_TREE` (falling back to an empty root entity if none is set or it fails to load). Full Open/Save/Save As comes in step 5.
+- Inside the testbed (`zig build run -Deditor=true`, **F7**), the editor attaches non-owningly to the game's live `SCENE_TREE` (showing `"No scene is open."` until a scene is loaded with **L**), and detaches cleanly before `scene_tree_destroy` on unload/switch/shutdown.
+- **Edit** menu and shortcuts: `Ctrl+Z` (undo), `Ctrl+Shift+Z` / `Ctrl+Y` (redo), `F2` (rename), `Delete` (delete selection). Dynamic menu labels show `"Undo <action>"` / `"Redo <action>"` via `yundo_undo_label` / `yundo_redo_label`. Text inputs keep `ywmaa_ui`'s character-level undo while focused and commit one `yundo` step on Enter or blur (Escape cancels).
+
+**What it has:**
+- **Scene Tree** ([panel_scene_tree.h](../editor_lib/src/panel_scene_tree.h)): virtualized hierarchy view (`ui_vlist`) with iterative DFS flattening (no C recursion), expand/collapse, case-insensitive search that reveals matching descendants with their ancestors, mesh and folder visibility eye toggle (`MeshInstance.is_hidden`), drag-and-drop reparenting (drop on top 25% to insert before sibling, bottom 75% to reparent as child, empty area to move to scene root), multi-select (`Ctrl+click`, `Shift+click` range), inline rename (double-click or `F2`), and `+` toolbar / right-click context menu presets (`Empty`, `Mesh`, `Directional Light`, `Point Light`, `Camera`).
+- **Reflected Property Inspector** ([panel_inspector.h](../editor_lib/src/panel_inspector.h)): re-queries `yworld_component_desc(world, id)->properties` every frame (ready for `game_lib` hot-reload), renders all `E_YPROPERTY_TYPE` fields (`BOOL`, `I32`, `U32`, `I64`, `U64`, `F32`, `F64`, `VEC2`/`3`/`4`, `QUAT` edited as Euler degrees matching `Matrice4_euler_xyz`, `COLOR` with floating `ui_color_picker_window`, `STRING`, `YNAME`, `ASSET_ID`, `ENTITY_HANDLE` with drag-and-drop from the Scene Tree, `ENUM`, `FLAGS`, nested `STRUCT`, fixed `ARRAY`, `YLIST`, and `YPROP_READONLY`), multi-select mixed-value states (`—`) with per-axis vector and per-bit flag edits, top-level reset-to-default buttons, and Add/Remove component controls.
+- **Undo/redo:** one `YUNDO` journal and `SCENE_UNDO` per open/attached scene; every mutation routes through `scene_undo_*` (presets call `scene_undo_spawned`). Continuous drags use `edit_started`/`edit_committed` to group into one step, and Escape cancels mid-drag via `yundo_group_cancel`. After undo/redo, handles in selection, collapsed set, and rename state are remapped via `scene_undo_entity_now`.
+
+**How it works:**
+- New panes `EDITOR_PANE_SCENE_TREE` and `EDITOR_PANE_INSPECTOR` were appended at the end of `E_EDITOR_PANE` to keep saved layout numbers valid.
+- All Scene Tree and Inspector scratch/list buffers persist inside the editor state (and combo option arrays live in `ui_frame_allocate`), so steady-state idle frames perform **zero heap allocations**.
+- Structural tree mutations (spawn preset, reparent, toggle visibility, unparent, delete) are deferred until after the `ui_vlist` loop.
+- `editor_scene_set(editor, tree)` / `editor_active_set(editor, is_active)` let embedded hosts manage attachment and shortcut gating cleanly; `scene_close` destroys `SCENE_UNDO` before both `YUNDO` and an owned `SCENE_TREE`.
+- `on_key` captures `Ctrl` and `Shift` state when the key goes down (guarding undo/redo while a `UI_ROLE_TEXT_INPUT` has focus).
+
+**Known limits:**
+- No 3D viewport or gizmos yet (step 3).
+- No scene Save / Save As / Open dialog yet (step 5).
+- Embedded mode shares the live world without saving edits to disk; the testbed's own animated objects (`point_light_1`) update directly on the world while running.
+- Editor texts are English only.
+
+**Checked:**
+- **Tests:** 5 new headless tests in [editor_scene_tests.c](../test/src/editor/editor_scene_tests.c) covering presets + undo/redo + handle remapping, reparenting/cycle rejection/rename/search/visibility/multi-select delete, all `YPROPERTY_DESC` types + Euler/Quaternion round-trip against `Matrice4_euler_xyz`, multi-select grouped edits + Escape drag cancel, and zero steady-state allocations under `memory_system_lock(true)`. `zig build test`: **562 passed, 0 failed, 1 skipped** (plus 164 standalone UI tests and all standalone subsystem suites).
+- **Pictures:** `zig build pictures -Doptimize=ReleaseFast`: `PICTURES: all the same` across all 5 modes (`vulkan`, `vulkan-legacy`, `vulkan-no-mdi`, `webgpu`, `vr`).
+- **Linux, on a virtual X11 screen (`Xvfb`):** standalone `ywmaa` on Vulkan (**1.00%** idle CPU, 0 errors, exit 0) and WebGPU (**2.00%** idle CPU, 0 errors, exit 0) visually inspected via screenshots (Scene Tree, Inspector, `+` Create menu, `Edit` menu with dynamic `Undo Create Mesh   Ctrl+Z`, and `Ctrl+Z` undo); embedded testbed (`-Deditor=true`, `L` to load Sponza then `F7`, Vulkan, 0 errors, exit 0) showing live Scene Tree + Inspector side-by-side with the 3D scene.
+- **Builds:** `-Dui=none`, `-Dui=imgui`, Windows (`x86_64-windows`), Android (`aarch64-linux-android`), and web (`wasm32-emscripten`).
+- **Not tried:** Windows/Wayland/macOS runtime, or dragging/editing live with a physical mouse.

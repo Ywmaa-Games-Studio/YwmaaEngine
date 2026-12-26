@@ -74,28 +74,15 @@ keep_original_images = true  # false: only compressed textures, a smaller app th
 
 ## What's already in place
 
-- **Projects and the editor's window** ([editor-history.md](editor-history.md)): `project.yproj` (`core/project.h`), the program `ywmaa` (`zig build editor`), a menu bar, docked panes with a saved layout, a console, and the same inside the testbed with `-Deditor=true` (**F7**). To add a pane: a number in `E_EDITOR_PANE` (`editor_internal.h`), its title, and its function in `pane_build` (`editor.c`).
+- **Projects and the editor's window** ([editor-history.md](editor-history.md)): `project.yproj` (`core/project.h`), the program `ywmaa` (`zig build editor`), a menu bar, docked panes with a saved layout, a console, the thread profiler (`EDITOR_PANE_PROFILER`), and the same inside the testbed with `-Deditor=true` (**F7**). To add a pane: a number in `E_EDITOR_PANE` (`editor_internal.h`), its title, and its function in `pane_build` (`editor.c`).
+- **Scene Tree, Reflected Property Inspector, & Undo/Redo** ([editor-history.md](editor-history.md)): standalone headless opening of `entry_scene` (with empty fallback), embedded attachment to the testbed's live `SCENE_TREE`, Scene Tree (`panel_scene_tree.{h,c}`: presets, search, expand/collapse, visibility toggle, drag-and-drop reparenting, inline rename, multi-select), Inspector (`panel_inspector.{h,c}`: all `YPROPERTY_DESC` types, mixed values, reset-to-default, Add/Remove components, floating color picker), and shared `yundo` / `scene_undo` (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`, dynamic `Edit` menu labels, Escape drag cancel).
 - **`ywmaa_ui`:** `ui_dock.c` (tabs, splits, saved layouts), `ui_menu.c`, `ui_table.c`, `ui_vlist`/`ui_list`, drag-and-drop, number drag inputs, `ui_color_picker.c`, `ui_graph.c` (200-node shader graph mockup), `ui_text_edit.c` + clipboard/IME, `platform_file_drop.h`, Lucide icons, themes, RTL/i18n, `edit_started`/`edit_committed` undo hooks, **F8** UI Inspector, and **F9** Memory Overlay.
 - **Prototype proof:** [game_editor_mockup.c](../testbed_lib/src/game_editor_mockup.c) already demonstrates the docked multi-pane editor layout inside `ywmaa_ui`.
 - **Engine pieces:** hot-reloadable library loading (`testbed_lib` precedent), `RENDER_SCENE` opaque generational handles, GPU picking (`shader.builtin.worldpick`), and leak-free mid-game renderer rebuild/swap.
 
 ## Steps
 
-Each step fits roughly one session. Step 1 is done: [editor-history.md](editor-history.md).
-
-### 2. Scene Tree, Reflected Property Inspector, & Undo/Redo
-- **Scope:** Build the Scene Tree panel displaying `YWORLD`'s `Hierarchy` (expand/collapse, search filter, visibility eye toggle, drag-and-drop reparenting, right-click context menu with `Empty`/`Mesh`/`Directional Light`/`Point Light`/`Camera` presets). Build the Inspector panel auto-generated from `YPROPERTY_DESC` tables (covering all scalar/vector/color/enum/flags/`ASSET_ID`/`ENTITY_HANDLE` fields) wired to `ui_core`'s `edit_started`/`edit_committed` hooks and shared `yundo` (`Ctrl+Z` / `Ctrl+Shift+Z`).
-- **Files:** `editor_lib/src/{panel_scene_tree,panel_inspector}.{h,c}`.
-- **From the scenes roadmap:** a component's table is `yworld_component_desc(world, id)->properties` (`core/yreflect.h`), with labels, tooltips, limits and the type of an asset. Ask for it again after a reload. Write with `yworld_property_set` and reset with `yworld_property_reset`: the scene tree notices. For a part of a struct or list, copy the whole field, change it and write that. Types without a table aren't for the Inspector.
-- **Undo is done in the engine** ([scene_undo.h](../engine/src/scene/scene_undo.h), [yundo.h](../engine/src/core/yundo.h)):
-  - One `YUNDO` per open scene, and one `SCENE_UNDO` for its tree. Change everything with `scene_undo_*` instead of `yworld_*` and `scene_tree_*`.
-  - `edit_started` begins a group, `edit_committed` ends it, and Escape cancels it. For many selected entities, call the function for each of them in one group.
-  - After each undo and redo, get the selection's handles again with `scene_undo_entity_now`.
-  - A text field has its own undo while it is typed in. Its new value becomes one step when it is committed.
-  - Presets: make the entity, put it in its place, then `scene_undo_spawned`.
-  - `yundo_undo_label` is for "Undo ..." in the menu.
-- **Watch out:** Multi-select RTS-style editing should show mixed-value states and group edits into one `yundo` transaction; reset-to-default button clears field deltas cleanly.
-- **Done when:** Users can spawn presets, reparent, rename, edit any reflected property, undo/redo every action, and confirm zero steady-state allocations when idle.
+Each step fits roughly one session. Steps 1 and 2 are done: [editor-history.md](editor-history.md).
 
 ### 3. 3D Viewport, Camera Controls, Viewport Picking, & Transform Gizmos
 - **Scope:** Embed the resizable offscreen camera texture (`UI_ROLE_VIEWPORT`) with fly/orbit/pan/focus (`F`) controls, viewport-local **async picking** (click to select entities, Shift-click multi-select), infinite floor grid, selection bounds/outline, light/camera debug icons, and interactive **Move / Rotate / Scale gizmos** (local/world space toggle, snap grid, undoable drag transactions).

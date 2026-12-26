@@ -297,6 +297,6 @@ The rest of the engine (physics, audio, editor and so on) and long-term directio
 
 ## Known Bugs
 
-- Loading and unloading Sponza every 20 frames, while its textures are still loading, crashes in `vulkan_command_buffer_end_single_use` after a few rounds (Vulkan, RTX 3070, ReleaseFast). The cause is unknown. Boxes and characters don't crash.
+- Loading and unloading Sponza every 20 frames, while its textures are still loading, crashes in `vulkan_command_buffer_end_single_use` after a few rounds (Vulkan, RTX 3070, ReleaseFast). Boxes and characters don't crash. *(2026-12-26: fixed the `texture_system.c` worker-thread `generation` race and stale-slot async upload bug using per-slot load tokens; awaiting RTX 3070 runtime re-verification to confirm no separate Vulkan issue remains. Note: `mesh.c` still holds a raw `Mesh* out_mesh` with no cancel token if destroyed mid-load.)*
 - `vkQueueSubmit` failed once while loading on the phone. An experiment that removed an upload barrier was on. Not seen again in about 50 runs; failed calls now print their error code.
 - One of six RTX 3070 runs took 4.5 instead of 1.4–1.7 ms per frame. The cause is unknown.

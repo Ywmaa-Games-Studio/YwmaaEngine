@@ -27,6 +27,10 @@ typedef struct TEXTURE_SYSTEM_STATE {
     // Hashtable for texture lookups.
     HASHTABLE registered_texture_table;
 
+    // Per-slot monotonic async load token (0 = no active load) to drop stale uploads after release/reuse.
+    u64* slot_load_tokens;
+    u64 next_load_token;
+
     // Loading, for texture_system_stats_get().
     u32 loading_count;
     f64 loading_start_time;
@@ -42,7 +46,8 @@ typedef struct TEXTURE_REFERENCE {
 // Also used as result_data from job.
 typedef struct TEXTURE_LOAD_PARAMS {
     char* resource_name;
-    TEXTURE* out_texture;
+    u32 slot_id;
+    u64 load_token;
     TEXTURE temp_texture;
     u32 current_generation;
     RESOURCE image_resource;
@@ -51,7 +56,7 @@ typedef struct TEXTURE_LOAD_PARAMS {
 static TEXTURE_SYSTEM_STATE* state_ptr = 0;
 static b8 create_default_textures(TEXTURE_SYSTEM_STATE* state);
 static void destroy_default_textures(TEXTURE_SYSTEM_STATE* state);
-static b8 load_texture(const char* texture_name, TEXTURE* t);
+static b8 load_texture(const char* texture_name, u32 slot_id, TEXTURE* t);
 static b8 load_cube_textures(const char* name, TEXTURE* t);
 static void destroy_texture(TEXTURE* t);
 static b8 process_texture_reference(const char* name, E_TEXTURE_TYPE type, i8 reference_diff, b8 auto_release, b8 skip_load, u32* out_texture_id);
@@ -63,26 +68,29 @@ b8 texture_system_init(u64* memory_requirement, void* state, void* config) {
         return false;
     }
 
-    // Block of memory will contain state structure, then block for array, then block for hashtable.
-    u64 struct_requirement = sizeof(TEXTURE_SYSTEM_STATE);
-    u64 array_requirement = sizeof(TEXTURE) * typed_config->max_texture_count;
-    u64 hashtable_requirement = sizeof(TEXTURE_REFERENCE) * typed_config->max_texture_count;
-    *memory_requirement = struct_requirement + array_requirement + hashtable_requirement;
+    // Single block layout: state struct, texture array, reference hashtable, per-slot load tokens.
+    u64 struct_req = get_aligned(sizeof(TEXTURE_SYSTEM_STATE), 8);
+    u64 array_req = get_aligned(sizeof(TEXTURE) * typed_config->max_texture_count, 8);
+    u64 table_req = get_aligned(sizeof(TEXTURE_REFERENCE) * typed_config->max_texture_count, 8);
+    u64 tokens_req = sizeof(u64) * typed_config->max_texture_count;
+    *memory_requirement = struct_req + array_req + table_req + tokens_req;
     if (!state) {
         return true;
     }
 
-    state_ptr = state;
+    u8* base = (u8*)state;
+    state_ptr = (TEXTURE_SYSTEM_STATE*)base;
     state_ptr->config = *typed_config;
     state_ptr->loading_count = 0;
     state_ptr->loading_seconds = 0;
+    state_ptr->next_load_token = 1ULL;
 
-    // The array block is after the state. Already allocated, so just set the pointer.
-    void* array_block = state + struct_requirement;
-    state_ptr->registered_textures = array_block;
+    u8* array_block = base + struct_req;
+    state_ptr->registered_textures = (TEXTURE*)array_block;
 
-    // Hashtable block is after array.
-    void* hashtable_block = array_block + array_requirement;
+    u8* hashtable_block = array_block + array_req;
+    state_ptr->slot_load_tokens = (u64*)(hashtable_block + table_req);
+    yzero_memory(state_ptr->slot_load_tokens, tokens_req);
 
     // Create a hashtable for texture lookups.
     hashtable_create(sizeof(TEXTURE_REFERENCE), typed_config->max_texture_count, hashtable_block, false, &state_ptr->registered_texture_table);
@@ -529,27 +537,48 @@ static void texture_load_ended(void) {
 static void texture_load_job_success(void* params) {
     TEXTURE_LOAD_PARAMS* texture_params = (TEXTURE_LOAD_PARAMS*)params;
 
+    const b8 is_current = state_ptr &&
+                          texture_params->load_token != 0ULL &&
+                          texture_params->slot_id < state_ptr->config.max_texture_count &&
+                          state_ptr->slot_load_tokens[texture_params->slot_id] == texture_params->load_token &&
+                          state_ptr->registered_textures[texture_params->slot_id].id == texture_params->slot_id;
+    if (!is_current) {
+        PRINT_TRACE("Discarding stale async texture load for '%s' (slot %u).",
+                    texture_params->resource_name ? texture_params->resource_name : "<null>",
+                    texture_params->slot_id);
+        texture_load_ended();
+        if (texture_params->image_resource.data) {
+            resource_system_unload(&texture_params->image_resource);
+        }
+        if (texture_params->resource_name) {
+            yfree(texture_params->resource_name);
+            texture_params->resource_name = 0;
+        }
+        return;
+    }
+
+    state_ptr->slot_load_tokens[texture_params->slot_id] = 0ULL;
+    TEXTURE* target = &state_ptr->registered_textures[texture_params->slot_id];
+
     // This also handles the GPU upload. Can't be jobified until the renderer is multithreaded.
     IMAGE_RESOURCE_DATA* resource_data = (IMAGE_RESOURCE_DATA*)texture_params->image_resource.data;
-
-    // Acquire internal texture resources and upload to GPU. Can't be jobified until the renderer is multithreaded.
     renderer_texture_create(resource_data->pixels, &texture_params->temp_texture);
 
     // Take a copy of the old texture.
-    TEXTURE old = *texture_params->out_texture;
+    TEXTURE old = *target;
 
-    // Assign the temp texture to the pointer, preserving the slot id.
-    *texture_params->out_texture = texture_params->temp_texture;
-    texture_params->out_texture->id = old.id;
+    // Assign the temp texture to the slot, preserving the slot id.
+    *target = texture_params->temp_texture;
+    target->id = old.id;
 
     // Destroy the old texture.
     renderer_texture_destroy(&old);
     yzero_memory(&old, sizeof(TEXTURE));
 
     if (texture_params->current_generation == INVALID_ID) {
-        texture_params->out_texture->generation = 0;
+        target->generation = 0;
     } else {
-        texture_params->out_texture->generation = texture_params->current_generation + 1;
+        target->generation = texture_params->current_generation + 1;
     }
 
     PRINT_TRACE("Successfully loaded texture '%s'.", texture_params->resource_name);
@@ -565,6 +594,13 @@ static void texture_load_job_success(void* params) {
 
 static void texture_load_job_fail(void* params) {
     TEXTURE_LOAD_PARAMS* texture_params = (TEXTURE_LOAD_PARAMS*)params;
+
+    if (state_ptr &&
+        texture_params->load_token != 0ULL &&
+        texture_params->slot_id < state_ptr->config.max_texture_count &&
+        state_ptr->slot_load_tokens[texture_params->slot_id] == texture_params->load_token) {
+        state_ptr->slot_load_tokens[texture_params->slot_id] = 0ULL;
+    }
 
     PRINT_ERROR("Failed to load texture '%s'.", texture_params->resource_name);
     texture_load_ended();
@@ -594,15 +630,12 @@ static b8 texture_load_job_start(void* params, void* result_data) {
         return false;
     }
 
-    // Use a temporary texture to load into.
+    // Use a temporary texture to load into (never touch slot memory or state_ptr from the worker thread).
     load_params->temp_texture.width = resource_data->width;
     load_params->temp_texture.height = resource_data->height;
     load_params->temp_texture.channel_count = resource_data->channel_count;
     load_params->temp_texture.mip_levels = (u8)resource_data->mip_levels;
     load_params->temp_texture.format = resource_data->format;
-
-    load_params->current_generation = load_params->out_texture->generation;
-    load_params->out_texture->generation = INVALID_ID;
 
     // Take a copy of the name.
     string_ncopy(load_params->temp_texture.name, load_params->resource_name, TEXTURE_NAME_MAX_LENGTH);
@@ -615,15 +648,24 @@ static b8 texture_load_job_start(void* params, void* result_data) {
     return result;
 }
 
-static b8 load_texture(const char* texture_name, TEXTURE* t) {
+static b8 load_texture(const char* texture_name, u32 slot_id, TEXTURE* t) {
     // Kick off a texture loading job. Only handles loading from disk
     // to CPU. GPU upload is handled after completion of this job.
+    u64 token = state_ptr->next_load_token++;
+    if (token == 0ULL) {
+        token = state_ptr->next_load_token++;
+    }
+    state_ptr->slot_load_tokens[slot_id] = token;
+
     TEXTURE_LOAD_PARAMS params;
     params.resource_name = string_duplicate(texture_name);
-    params.out_texture = t;
+    params.slot_id = slot_id;
+    params.load_token = token;
     params.image_resource = (RESOURCE){0};
     params.current_generation = t->generation;
     params.temp_texture = (TEXTURE){0};
+    // Mark slot generation invalid on the main thread before submitting so workers never mutate slot state.
+    t->generation = INVALID_ID;
 
     if (state_ptr->loading_count++ == 0) {
         state_ptr->loading_start_time = platform_get_absolute_time();
@@ -634,6 +676,10 @@ static b8 load_texture(const char* texture_name, TEXTURE* t) {
 }
 
 static void destroy_texture(TEXTURE* t) {
+    if (state_ptr && t && t->id < state_ptr->config.max_texture_count) {
+        state_ptr->slot_load_tokens[t->id] = 0ULL;
+    }
+
     // Clean up backend resources.
     renderer_texture_destroy(t);
 
@@ -724,20 +770,22 @@ static b8 process_texture_reference(const char* name, E_TEXTURE_TYPE type, i8 re
                             PRINT_TRACE("Load skipped for texture '%s'. This is expected behaviour.");
 #endif
                         } else {
+                            t->id = ref.handle;
                             if (type == TEXTURE_TYPE_CUBE) {
                                 if (!load_cube_textures(name, t)) {
+                                    t->id = INVALID_ID;
                                     *out_texture_id = INVALID_ID;
                                     PRINT_ERROR("Failed to load cube texture '%s'.", name);
                                     return false;
                                 }
                             } else {
-                                if (!load_texture(name, t)) {
+                                if (!load_texture(name, ref.handle, t)) {
+                                    t->id = INVALID_ID;
                                     *out_texture_id = INVALID_ID;
                                     PRINT_ERROR("Failed to load texture '%s'.", name);
                                     return false;
                                 }
                             }
-                            t->id = ref.handle;
                         }
 #ifdef DEBUG_LOG
                         PRINT_TRACE("Texture '%s' does not yet exist. Created, and ref_count is now %i.", name, ref.reference_count);

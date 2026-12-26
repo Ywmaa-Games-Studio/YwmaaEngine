@@ -829,8 +829,15 @@ static u8 test_animation_batch_determinism_1_vs_n(void) {
 #if YANIM_TEST_THREADED
 typedef struct SCRATCH_WARM_CTX {
     _Atomic u32 warmed_mask;
+    u32 full_mask;
+    f64 end_time;
 } SCRATCH_WARM_CTX;
 
+static b8 scratch_warm_is_done(SCRATCH_WARM_CTX* ctx) {
+    return atomic_load_explicit(&ctx->warmed_mask, memory_order_acquire) == ctx->full_mask || platform_get_absolute_time() > ctx->end_time;
+}
+
+// Keeps its worker until all have one of these jobs, so that none is left out, also on a busy computer.
 static void scratch_warm_job(void* ctx_ptr, u32 worker_index) {
     SCRATCH_WARM_CTX* ctx = (SCRATCH_WARM_CTX*)ctx_ptr;
     SCRATCH_SCOPE scope = scratch_arena_begin(0);
@@ -839,23 +846,23 @@ static void scratch_warm_job(void* ctx_ptr, u32 worker_index) {
         scratch_arena_end(scope);
         atomic_fetch_or_explicit(&ctx->warmed_mask, 1U << worker_index, memory_order_release);
     }
+    while (worker_index != 0U && !scratch_warm_is_done(ctx)) platform_sleep(1);
 }
 
-static void warm_all_worker_scratch_arenas(u32 worker_count) {
-    u32 full_mask = ((1U << (worker_count + 1U)) - 1U);
-    SCRATCH_WARM_CTX warm = {0};
+static b8 warm_all_worker_scratch_arenas(u32 worker_count) {
+    SCRATCH_WARM_CTX warm = {.full_mask = (1U << (worker_count + 1U)) - 1U, .end_time = platform_get_absolute_time() + 20.0};
     atomic_init(&warm.warmed_mask, 0U);
     // Main thread warms slot 0 directly.
     scratch_warm_job(&warm, 0U);
-    for (u32 round = 0; round < 64 && atomic_load_explicit(&warm.warmed_mask, memory_order_acquire) != full_mask; ++round) {
-        YJOB_COUNTER c;
-        job_counter_init(&c);
-        u32 jobs = (worker_count + 1U) * 4U;
-        for (u32 i = 0; i < jobs; ++i) {
-            job_dispatch(scratch_warm_job, &warm, &c, ANIMATION_JOB_OWNER_TAG);
-        }
-        job_counter_wait(&c);
+    YJOB_COUNTER c;
+    job_counter_init(&c);
+    for (u32 i = 0; i < worker_count; ++i) {
+        job_dispatch(scratch_warm_job, &warm, &c, ANIMATION_JOB_OWNER_TAG);
     }
+    // Not in job_counter_wait yet: that would take jobs away from the workers.
+    while (!scratch_warm_is_done(&warm)) platform_sleep(1);
+    job_counter_wait(&c);
+    return atomic_load_explicit(&warm.warmed_mask, memory_order_acquire) == warm.full_mask;
 }
 #endif
 
@@ -900,7 +907,7 @@ static u8 test_animation_batch_zero_steady_allocs(void) {
         items[i] = (ANIMATION_BATCH_ITEM){.skeleton = sk_large, .player = &players[i], .out_skin_matrices = skins_large + (u64)i * 192U};
     }
 #if YANIM_TEST_THREADED
-    warm_all_worker_scratch_arenas(job_system_worker_count());
+    expect_to_be_true(warm_all_worker_scratch_arenas(job_system_worker_count()));
 #else
     animation_batch_evaluate(items, count, 1.0f / 60.0f, 4, ANIMATION_JOB_OWNER_TAG);
 #endif

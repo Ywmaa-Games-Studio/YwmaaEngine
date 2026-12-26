@@ -45,10 +45,9 @@ typedef struct TEXTURE_REFERENCE {
 
 // Also used as result_data from job.
 typedef struct TEXTURE_LOAD_PARAMS {
-    char* resource_name;
     u32 slot_id;
     u64 load_token;
-    TEXTURE temp_texture;
+    TEXTURE temp_texture;  // has the name: nothing here is allocated, as jobs can be dropped when the program ends
     u32 current_generation;
     RESOURCE image_resource;
 } TEXTURE_LOAD_PARAMS;
@@ -561,15 +560,11 @@ static void texture_load_job_success(void* params) {
                           state_ptr->registered_textures[texture_params->slot_id].id == texture_params->slot_id;
     if (!is_current) {
         PRINT_TRACE("Discarding stale async texture load for '%s' (slot %u).",
-                    texture_params->resource_name ? texture_params->resource_name : "<null>",
+                    texture_params->temp_texture.name,
                     texture_params->slot_id);
         texture_load_ended();
         if (texture_params->image_resource.data) {
             resource_system_unload(&texture_params->image_resource);
-        }
-        if (texture_params->resource_name) {
-            yfree(texture_params->resource_name);
-            texture_params->resource_name = 0;
         }
         return;
     }
@@ -598,15 +593,11 @@ static void texture_load_job_success(void* params) {
         target->generation = texture_params->current_generation + 1;
     }
 
-    PRINT_TRACE("Successfully loaded texture '%s'.", texture_params->resource_name);
+    PRINT_TRACE("Successfully loaded texture '%s'.", texture_params->temp_texture.name);
     texture_load_ended();
 
     // Clean up data.
     resource_system_unload(&texture_params->image_resource);
-    if (texture_params->resource_name) {
-        yfree(texture_params->resource_name);
-        texture_params->resource_name = 0;
-    }
 }
 
 static void texture_load_job_fail(void* params) {
@@ -619,15 +610,11 @@ static void texture_load_job_fail(void* params) {
         state_ptr->slot_load_tokens[texture_params->slot_id] = 0ULL;
     }
 
-    PRINT_ERROR("Failed to load texture '%s'.", texture_params->resource_name);
+    PRINT_ERROR("Failed to load texture '%s'.", texture_params->temp_texture.name);
     texture_load_ended();
 
     if (texture_params->image_resource.data) {
         resource_system_unload(&texture_params->image_resource);
-    }
-    if (texture_params->resource_name) {
-        yfree(texture_params->resource_name);
-        texture_params->resource_name = 0;
     }
 }
 
@@ -639,7 +626,7 @@ static b8 texture_load_job_start(void* params, void* result_data) {
     resource_params.generate_mips = true;
     resource_params.format = renderer_texture_format_get();
 
-    b8 result = resource_system_load(load_params->resource_name, RESOURCE_TYPE_IMAGE, &resource_params, &load_params->image_resource);
+    b8 result = resource_system_load(load_params->temp_texture.name, RESOURCE_TYPE_IMAGE, &resource_params, &load_params->image_resource);
 
     IMAGE_RESOURCE_DATA* resource_data = load_params->image_resource.data;
     if (!result || !resource_data) {
@@ -654,8 +641,6 @@ static b8 texture_load_job_start(void* params, void* result_data) {
     load_params->temp_texture.mip_levels = (u8)resource_data->mip_levels;
     load_params->temp_texture.format = resource_data->format;
 
-    // Take a copy of the name.
-    string_ncopy(load_params->temp_texture.name, load_params->resource_name, TEXTURE_NAME_MAX_LENGTH);
     load_params->temp_texture.generation = INVALID_ID;
     load_params->temp_texture.flags |= resource_data->has_transparency ? TEXTURE_FLAG_HAS_TRANSPARENCY : 0;
 
@@ -675,12 +660,12 @@ static b8 load_texture(const char* texture_name, u32 slot_id, TEXTURE* t) {
     state_ptr->slot_load_tokens[slot_id] = token;
 
     TEXTURE_LOAD_PARAMS params;
-    params.resource_name = string_duplicate(texture_name);
     params.slot_id = slot_id;
     params.load_token = token;
     params.image_resource = (RESOURCE){0};
     params.current_generation = t->generation;
     params.temp_texture = (TEXTURE){0};
+    string_ncopy(params.temp_texture.name, texture_name, TEXTURE_NAME_MAX_LENGTH - 1);
     // Mark slot generation invalid on the main thread before submitting so workers never mutate slot state.
     t->generation = INVALID_ID;
 

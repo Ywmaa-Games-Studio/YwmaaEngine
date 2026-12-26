@@ -221,3 +221,13 @@ Expanded Step 6 with wrapper `file:line` propagation, scoped leak checkpoints, `
 
 - **Freestanding symbol check:** zero `ymutex_*`, `platform_allocate`, `platform_free`, `pthread_*`, or `__atomic_*` references in both Cortex-M7 and RISC-V 32 `libywmaa_memory.a`.
 - **UI build modes:** `zig build` (`-Dui=ywmaa`), `zig build -Dui=none`, and `zig build -Dui=ywmaa,imgui` all exited 0.
+
+## Leaks at the end of the program (2026-12-26)
+
+The leak report of Debug builds listed 65 allocations when the testbed closed and 32 for the editor, more with a scene loaded. Now it lists none.
+
+- **Order at the end:** the engine stops the memory system itself, after the systems, the names of plugins' libraries, the metrics and its own state. Libraries of plugins stay loaded, as before.
+- **Also leaked while running:** fonts, names and passes of render views with every renderer rebuild, and console commands and key bindings with every reload of the game library.
+- **Texture loading jobs own no memory:** they can be dropped when the program ends while textures load.
+- **Checked in Debug:** testbed and editor on Vulkan, WebGPU, X11 and Wayland, with the scene, the editor in the game, a second window, a reload of the game library, `--stress-rebuild=2` and `--stress-swap=2`.
+- **Open:** reloading the game library can crash with `-Deditor=true`, also before this. Probably the testbed's demo layers, which still call the old library.

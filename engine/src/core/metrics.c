@@ -23,6 +23,11 @@ void metrics_init(void) {
     }
 }
 
+void metrics_shutdown(void) {
+    if (state_ptr) yfree(state_ptr);
+    state_ptr = 0;
+}
+
 void metrics_update(f64 frame_elapsed_time) {
     if (!state_ptr) {
         return;

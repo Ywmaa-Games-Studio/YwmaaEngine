@@ -258,16 +258,9 @@ static b8 write_ysf_file(const char* out_ysf_filename, SYSTEM_FONT_RESOURCE_DATA
 static void system_font_loader_unload(struct RESOURCE_LOADER* self, RESOURCE* resource) {
     if (self && resource) {
         SYSTEM_FONT_RESOURCE_DATA* data = (SYSTEM_FONT_RESOURCE_DATA*)resource->data;
-        if (data->fonts) {
-            darray_destroy(data->fonts);
-            data->fonts = 0;
-        }
-
-        if (data->font_binary) {
-            yfree(data->font_binary);
-            data->font_binary = 0;
-            data->binary_size = 0;
-        }
+        if (data && data->fonts) darray_destroy(data->fonts);
+        if (data && data->font_binary) yfree(data->font_binary);
+        resource_unload(self, resource, MEMORY_TAG_RESOURCE);
     }
 }
 

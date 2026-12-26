@@ -2208,14 +2208,9 @@ b8 webgpu_renderpass_create(RENDERER_PLUGIN* plugin, const RENDERPASS_CONFIG* co
 
     internal_data->descriptor = render_pass_desc;
 
-    // WE NEED IT ALLOCATED HERE, BECAUSE IT IS USED IN THE RENDERPASS.
-/*     if (color_attachment_descs) {
-        darray_destroy(color_attachment_descs);
-    }
-
-    if (depth_attachment_descs) {
-        darray_destroy(depth_attachment_descs);
-    } */
+    // The descriptor uses the lists until webgpu_renderpass_destroy. Empty ones aren't in it.
+    if (color_attachment_count == 0) darray_destroy(color_attachment_descs);
+    if (depth_attachment_count == 0) darray_destroy(depth_attachment_descs);
    return true;
 }
 

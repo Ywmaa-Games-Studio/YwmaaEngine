@@ -70,6 +70,8 @@ b8 console_init(u64* memory_requirement, void* memory, void* config) {
 
 void console_shutdown(void* state) {
     if (state_ptr) {
+        u32 command_count = darray_length(state_ptr->registered_commands);
+        for (u32 i = 0; i < command_count; ++i) string_free((char*)state_ptr->registered_commands[i].name);
         darray_destroy(state_ptr->registered_commands);
         ymutex_destroy(&state_ptr->pending_mutex);
 
@@ -197,6 +199,7 @@ b8 console_command_unregister(const char* command) {
             // Command found, remove it.
             CONSOLE_COMMAND popped_command;
             darray_pop_at(state_ptr->registered_commands, i, &popped_command);
+            string_free((char*)popped_command.name);
             return true;
         }
     }

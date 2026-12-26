@@ -62,6 +62,13 @@ b8 render_view_system_init(u64* memory_requirement, void* state, void* config) {
     return true;
 }
 
+static void view_memory_free(RENDER_VIEW* view) {
+    string_free((char*)view->name);
+    yfree(view->passes);
+    view->name = 0;
+    view->passes = 0;
+}
+
 void render_view_system_shutdown(void* state) {
     // Destroy all views in the system.
     for (u32 i = 0; i < state_ptr->max_view_count; ++i) {
@@ -74,6 +81,7 @@ void render_view_system_shutdown(void* state) {
             for (u32 p = 0; p < view->renderpass_count; ++p) {
                 renderer_renderpass_destroy(&view->passes[p]);
             }
+            view_memory_free(view);
 
             view->id = INVALID_ID_U16;
         }
@@ -122,7 +130,6 @@ b8 render_view_system_create(const RENDER_VIEW_CONFIG* config) {
     RENDER_VIEW* view = &state_ptr->registered_views[id];
     view->id = id;
     view->type = config->type;
-    // TODO: Leaking the name, create a destroy method and kill this.
     view->name = string_duplicate(config->name);
     view->custom_shader_name = config->custom_shader_name;
     view->renderpass_count = config->pass_count;
@@ -179,7 +186,7 @@ b8 render_view_system_create(const RENDER_VIEW_CONFIG* config) {
     // Call the on create
     if (!view->on_create(view)) {
         PRINT_ERROR("Failed to create view.");
-        yfree(view->passes);
+        view_memory_free(view);
         yzero_memory(&state_ptr->registered_views[id], sizeof(RENDER_VIEW));
         return false;
     }

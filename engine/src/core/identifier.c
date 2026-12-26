@@ -43,3 +43,8 @@ void identifier_release_id(u32 id) {
     // Just zero out the entry, making it available for use.
     owners[id] = 0;
 }
+
+void identifier_shutdown(void) {
+    if (owners) darray_destroy(owners);
+    owners = 0;
+}

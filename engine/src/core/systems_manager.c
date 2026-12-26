@@ -70,7 +70,6 @@ b8 systems_manager_post_boot_init(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONF
 }
 
 void systems_manager_shutdown(SYSTEMS_MANAGER_STATE* state) {
-    // shutdown_known_systems destroys both arenas before shutting down the memory system (which frees state).
     shutdown_known_systems(state);
 }
 
@@ -279,8 +278,8 @@ void* systems_manager_get_state(u16 type) {
 }
 
 static b8 register_known_systems_pre_boot(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_config) {
-    // Memory
-    if (!systems_manager_register(state, Y_SYSTEM_TYPE_MEMORY, 0, memory_system_shutdown, 0, 0)) {
+    // Memory. The engine starts and stops it, as it holds this state too.
+    if (!systems_manager_register(state, Y_SYSTEM_TYPE_MEMORY, 0, 0, 0, 0)) {
         PRINT_ERROR("Failed to register memory system.");
         return false;
     }
@@ -453,9 +452,7 @@ static void shutdown_known_systems(SYSTEMS_MANAGER_STATE* state) {
 
     linear_allocator_destroy(&state->gpu_systems_allocator);
     linear_allocator_destroy(&state->systems_allocator);
-
-    yname_system_shutdown();
-    state->systems[Y_SYSTEM_TYPE_MEMORY].shutdown(state->systems[Y_SYSTEM_TYPE_MEMORY].state);
+    g_state = 0;
 }
 
 static b8 register_known_systems_post_boot(SYSTEMS_MANAGER_STATE* state, APPLICATION_CONFIG* app_config) {

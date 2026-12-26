@@ -55,8 +55,8 @@ static void shutdown(APPLICATION* application) {
     EDITOR_PROGRAM* program = application->state;
     editor_destroy(program->editor);
     if (program->scene) render_scene_destroy(program->scene);
-    program->editor = 0;
-    program->scene = 0;
+    yfree(program);
+    application->state = 0;
 }
 
 b8 create_application(APPLICATION* out_application) {

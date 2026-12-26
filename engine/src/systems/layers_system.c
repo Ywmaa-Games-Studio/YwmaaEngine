@@ -32,6 +32,7 @@ void layers_system_shutdown(void* state) {
     while (state_ptr->top > -1) {
         layers_system_pop();
     }
+    stack_destroy(&state_ptr->layers_stack);
     state_ptr = 0;
 }
 

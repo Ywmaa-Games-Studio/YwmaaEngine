@@ -22,6 +22,7 @@
 #include "core/ystring.h"
 #include "core/yname.h"
 #include "core/metrics.h"
+#include "core/identifier.h"
 #include "core/thread_profiler.h"
 #include "core/frame_data.h"
 
@@ -705,6 +706,17 @@ void post_render_shutdown(void) {
     picked_stop();
     systems_manager_shutdown(&engine_state->sys_manager_state);
 
+    // What was made before the systems. The memory system is last, and reports what is left.
+    APPLICATION* game_instance = engine_state->game_instance;
+    dynamic_library_names_free(&game_instance->game_library);
+    plugin_loader_shutdown();
+    identifier_shutdown();
+    metrics_shutdown();
+    yname_system_shutdown();
+    yfree(engine_state);
+    engine_state = 0;
+    game_instance->engine_state = 0;
+    memory_system_shutdown(0);
 }
 #ifdef YPLATFORM_WEB
 #include <emscripten.h>
@@ -758,6 +770,7 @@ b8 engine_run(APPLICATION* game_instance) {
 
     char* mem_usage = get_memory_usage_str();
     PRINT_INFO(mem_usage);
+    string_free(mem_usage);
 
 #ifndef YPLATFORM_WEB
     platform_windows_frame_set(frame_in_system_loop);

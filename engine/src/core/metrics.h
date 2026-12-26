@@ -7,6 +7,9 @@
  */
 YAPI void metrics_init(void);
 
+/** @brief Frees the metrics. Afterwards they read as 0. */
+YAPI void metrics_shutdown(void);
+
 /**
  * @brief Updates metrics; should be called once per frame.
  *

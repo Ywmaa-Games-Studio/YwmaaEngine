@@ -266,8 +266,17 @@ void application_shutdown(APPLICATION* application_instance) {
         PRINT_DEBUG("Done.");
     }
 
+    // The engine's systems stop after this, and still send events and log lines.
+    application_unregister_events(application_instance);
+    debug_console_on_lib_unload(&state->debug_console);
+    game_remove_commands(application_instance);
+    game_system_remove(application_instance);
+    game_windows_remove(application_instance);
+    game_remove_keymaps(application_instance);
     debug_console_unload(&state->debug_console);
     language_files_unload();
+    yfree(state);
+    application_instance->state = 0;
 }
 
 // Walks through the scene and looks around. By frames instead of time, so that every run draws the same.

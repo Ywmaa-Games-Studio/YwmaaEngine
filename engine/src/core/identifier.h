@@ -17,3 +17,6 @@ YAPI u32 identifier_aquire_new_id(void* owner);
  * @param id The identifier to be released.
  */
 YAPI void identifier_release_id(u32 id);
+
+/** @brief Frees the list of identifiers. All of them are invalid afterwards. */
+YAPI void identifier_shutdown(void);

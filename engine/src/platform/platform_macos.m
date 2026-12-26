@@ -94,6 +94,7 @@ static E_KEYS translate_keycode(u32 ns_keycode);
 // Modifier key handling
 static void handle_modifier_keys(u32 ns_keycode, u32 modifier_flags);
 static void platform_update_watches(void);
+static void watches_free(void);
 
 @interface WindowDelegate : NSObject <NSWindowDelegate> {
     PLATFORM_STATE* state;
@@ -557,6 +558,7 @@ b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
 void platform_system_shutdown(void* platform_state) {
     platform_windows_stop();
     if (state_ptr) {
+    watches_free();
     @autoreleasepool {
 
         [state_ptr->window orderOut:nil];
@@ -1029,6 +1031,16 @@ static b8 unregister_watch(u32 watch_id) {
     yzero_memory(&w->last_write_time, sizeof(long));
 
     return true;
+}
+
+static void watches_free(void) {
+    if (!state_ptr->watches) return;
+    const u32 count = darray_length(state_ptr->watches);
+    for (u32 i = 0; i < count; ++i) {
+        if (state_ptr->watches[i].file_path) yfree((void*)state_ptr->watches[i].file_path);
+    }
+    darray_destroy(state_ptr->watches);
+    state_ptr->watches = 0;
 }
 
 b8 platform_watch_file(const char *file_path, u32 *out_watch_id) {

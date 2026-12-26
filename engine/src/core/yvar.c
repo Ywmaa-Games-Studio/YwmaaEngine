@@ -40,8 +40,12 @@ b8 yvar_init(u64* memory_requirement, void* memory, void* config) {
 }
 void yvar_shutdown(void* state) {
     if (state_ptr) {
+        for (u32 i = 0; i < YVAR_INT_MAX_COUNT; ++i) {
+            if (state_ptr->ints[i].name) string_free((char*)state_ptr->ints[i].name);
+        }
         yzero_memory(state_ptr, sizeof(YVAR_SYSTEM_STATE));
     }
+    state_ptr = 0;
 }
 
 b8 yvar_int_create(const char* name, i32 value) {

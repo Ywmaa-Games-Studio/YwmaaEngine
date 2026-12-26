@@ -2225,7 +2225,7 @@ void input_keymap_push(const KEYMAP* map) {
 
 b8 input_keymap_pop(void) {
     INPUT_STATE* state_ptr = state_get();
-    if (state_ptr) {
+    if (state_ptr && state_ptr->keymap_stack.element_count > 0) {
         // Pop the KEYMAP from the stack, then re-apply the stack.
         KEYMAP popped = {0};
         return stack_pop(&state_ptr->keymap_stack, &popped);

@@ -56,6 +56,9 @@ typedef struct TESTBED_GAME_STATE {
     // The unique identifier of the currently hovered-over object.
     u32 hovered_object_id;
 
+    KEYMAP global_keymap;
+    KEYMAP testbed_keymap;
+    KEYMAP windows_keymap;
     KEYMAP console_keymap;
     GAME_ACTIONS actions;
 

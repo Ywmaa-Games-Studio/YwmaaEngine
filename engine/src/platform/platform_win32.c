@@ -93,6 +93,7 @@ static f64 clock_frequency;
 static LARGE_INTEGER start_time;
 
 static void platform_update_watches(void);
+static void watches_free(void);
 
 LRESULT CALLBACK win32_process_message(HWND hwnd, u32 msg, WPARAM w_param, LPARAM l_param);
 
@@ -573,6 +574,7 @@ b8 platform_system_startup(u64 *memory_requirement, void *state, void *config) {
 
 void platform_system_shutdown(void *plat_state) {
     platform_windows_stop();
+    if (state_ptr) watches_free();
     if (state_ptr && state_ptr->handle.hwnd) {
         platform_access_shutdown();
         win32_input_method_stop();
@@ -1023,6 +1025,16 @@ static b8 unregister_watch(u32 watch_id) {
     yzero_memory(&w->last_write_time, sizeof(FILETIME));
 
     return true;
+}
+
+static void watches_free(void) {
+    if (!state_ptr->watches) return;
+    const u32 count = darray_length(state_ptr->watches);
+    for (u32 i = 0; i < count; ++i) {
+        if (state_ptr->watches[i].file_path) yfree((void*)state_ptr->watches[i].file_path);
+    }
+    darray_destroy(state_ptr->watches);
+    state_ptr->watches = 0;
 }
 
 b8 platform_watch_file(const char *file_path, u32 *out_watch_id) {

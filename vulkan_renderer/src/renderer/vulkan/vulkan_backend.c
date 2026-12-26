@@ -311,13 +311,20 @@ b8 vulkan_renderer_backend_init(RENDERER_PLUGIN* plugin, const RENDERER_BACKEND_
 
     // With XR, the runtime creates the instance and device, adding the extensions it needs.
     b8 use_xr = vulkan_xr_initialize(context);
+    b8 has_xr_instance = false;
+    VkResult instance_result = VK_SUCCESS;
     if (use_xr) {
         app_info.apiVersion = vulkan_xr_api_version_clamp(app_info.apiVersion);
-        if (!vulkan_xr_instance_create(context, &create_info, &context->instance)) {
-            return false;
-        }
+        has_xr_instance = vulkan_xr_instance_create(context, &create_info, &context->instance);
     } else {
-        VkResult instance_result = vkCreateInstance(&create_info, context->allocator, &context->instance);
+        instance_result = vkCreateInstance(&create_info, context->allocator, &context->instance);
+    }
+    // The lists of names were only for creating it.
+    if (create_info.ppEnabledExtensionNames) darray_destroy((void*)create_info.ppEnabledExtensionNames);
+    if (create_info.ppEnabledLayerNames) darray_destroy((void*)create_info.ppEnabledLayerNames);
+    if (use_xr) {
+        if (!has_xr_instance) return false;
+    } else {
         if (!vulkan_result_is_success(instance_result)) {
             const char* result_string = vulkan_result_string(instance_result, true);
             PRINT_ERROR("Vulkan instance creation failed with result: '%s'", result_string);
@@ -1341,8 +1348,6 @@ b8 vulkan_setup_validation_layers(VkInstanceCreateInfo* create_info){
     create_info->flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
 #endif
 
-    // Clean up
-    //darray_destroy(required_validation_layer_names);
     //END Validation layers.
     return true;
 }

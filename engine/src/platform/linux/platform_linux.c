@@ -119,7 +119,18 @@ b8 platform_system_startup(u64* memory_requirement, void* state, void* config) {
     return false;
 }
 
+static void watches_free(void) {
+    if (!file_watches) return;
+    const u32 count = darray_length(file_watches);
+    for (u32 i = 0; i < count; ++i) {
+        if (file_watches[i].file_path) yfree((void*)file_watches[i].file_path);
+    }
+    darray_destroy(file_watches);
+    file_watches = 0;
+}
+
 void platform_system_shutdown(void* platform_state) {
+    watches_free();
     platform_windows_stop();
     switch (active_backend) {
         case PLATFORM_BACKEND_WAYLAND:

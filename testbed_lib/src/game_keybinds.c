@@ -173,44 +173,44 @@ void game_on_debug_console_history_back(E_KEYS key, E_KEYMAP_ENTRY_BIND_TYPE typ
 }
 
 void game_setup_keymaps(APPLICATION* game_instance) {
+    TESTBED_GAME_STATE* state = ((TESTBED_GAME_STATE*)game_instance->state);
 
     // Global KEYMAP
-    KEYMAP global_keymap = keymap_create();
-    keymap_binding_add(&global_keymap, KEY_ESCAPE, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_escape_callback);
+    state->global_keymap = keymap_create();
+    keymap_binding_add(&state->global_keymap, KEY_ESCAPE, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_escape_callback);
 
-    input_keymap_push(&global_keymap);
+    input_keymap_push(&state->global_keymap);
 
     // Testbed KEYMAP
-    KEYMAP testbed_keymap = keymap_create();
-    keymap_binding_add(&testbed_keymap, KEY_GRAVE, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_console_change_visibility);
+    state->testbed_keymap = keymap_create();
+    keymap_binding_add(&state->testbed_keymap, KEY_GRAVE, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_console_change_visibility);
 
 
-    keymap_binding_add(&testbed_keymap, KEY_0, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_set_render_mode_default);
-    keymap_binding_add(&testbed_keymap, KEY_1, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_set_render_mode_lighting);
-    keymap_binding_add(&testbed_keymap, KEY_2, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_set_render_mode_normals);
+    keymap_binding_add(&state->testbed_keymap, KEY_0, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_set_render_mode_default);
+    keymap_binding_add(&state->testbed_keymap, KEY_1, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_set_render_mode_lighting);
+    keymap_binding_add(&state->testbed_keymap, KEY_2, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_set_render_mode_normals);
 
-    keymap_binding_add(&testbed_keymap, KEY_L, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_load_scene);
-    keymap_binding_add(&testbed_keymap, KEY_U, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_unload_scene);
+    keymap_binding_add(&state->testbed_keymap, KEY_L, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_load_scene);
+    keymap_binding_add(&state->testbed_keymap, KEY_U, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_unload_scene);
 
-    keymap_binding_add(&testbed_keymap, KEY_T, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_texture_swap);
-    keymap_binding_add(&testbed_keymap, KEY_P, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_cam_position);
-    keymap_binding_add(&testbed_keymap, KEY_V, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_vsync_toggle);
-    keymap_binding_add(&testbed_keymap, KEY_M, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_print_memory_metrics);
+    keymap_binding_add(&state->testbed_keymap, KEY_T, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_texture_swap);
+    keymap_binding_add(&state->testbed_keymap, KEY_P, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_cam_position);
+    keymap_binding_add(&state->testbed_keymap, KEY_V, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_debug_vsync_toggle);
+    keymap_binding_add(&state->testbed_keymap, KEY_M, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_print_memory_metrics);
 #ifndef YPLATFORM_WEB
-    keymap_binding_add(&testbed_keymap, KEY_R, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_renderer_rebuild);
-    keymap_binding_add(&testbed_keymap, KEY_B, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_renderer_backend_swap);
+    keymap_binding_add(&state->testbed_keymap, KEY_R, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_renderer_rebuild);
+    keymap_binding_add(&state->testbed_keymap, KEY_B, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_renderer_backend_swap);
 #endif
 
-    input_keymap_push(&testbed_keymap);
+    input_keymap_push(&state->testbed_keymap);
 
     // Also closes the second window while that has the focus.
-    KEYMAP windows_keymap = keymap_create();
-    windows_keymap.in_all_windows = true;
-    keymap_binding_add(&windows_keymap, KEY_N, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_second_window);
-    input_keymap_push(&windows_keymap);
+    state->windows_keymap = keymap_create();
+    state->windows_keymap.in_all_windows = true;
+    keymap_binding_add(&state->windows_keymap, KEY_N, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_second_window);
+    input_keymap_push(&state->windows_keymap);
 
     // A console-specific KEYMAP. Is not pushed by default.
-    TESTBED_GAME_STATE* state = ((TESTBED_GAME_STATE*)game_instance->state);
     state->console_keymap = keymap_create();
     state->console_keymap.overrides_all = true;
     keymap_binding_add(&state->console_keymap, KEY_GRAVE, KEYMAP_BIND_TYPE_PRESS, KEYMAP_MODIFIER_NONE_BIT, game_instance, game_on_console_change_visibility);
@@ -238,6 +238,9 @@ void game_remove_keymaps(APPLICATION* game_instance) {
 
     TESTBED_GAME_STATE* state = ((TESTBED_GAME_STATE*)game_instance->state);
 
-    // Remove all bindings for the console keymap, since that's the only one we hold onto.
+    // The stack had copies, which share these bindings.
+    keymap_clear(&state->global_keymap);
+    keymap_clear(&state->testbed_keymap);
+    keymap_clear(&state->windows_keymap);
     keymap_clear(&state->console_keymap);
 }

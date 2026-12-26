@@ -73,6 +73,23 @@ static PLUGIN_ENTRY* entry_load(const char* name) {
 #endif
 }
 
+void dynamic_library_names_free(DYNAMIC_LIBRARY* library) {
+    if (library->name) yfree((void*)library->name);
+    if (library->filename) yfree((void*)library->filename);
+    if (library->functions) {
+        const u32 count = darray_length(library->functions);
+        for (u32 i = 0; i < count; ++i) yfree((void*)library->functions[i].name);
+        darray_destroy(library->functions);
+    }
+    library->name = 0;
+    library->filename = 0;
+    library->functions = 0;
+}
+
+void plugin_loader_shutdown(void) {
+    for (u32 i = 0; i < entry_count; ++i) dynamic_library_names_free(&entries[i].library);
+}
+
 b8 plugin_builtin_register(const char* name, PFN_plugin_create create) {
     if (!create || !name_is_valid(name)) return false;
     PLUGIN_ENTRY* entry = entry_find(name);
